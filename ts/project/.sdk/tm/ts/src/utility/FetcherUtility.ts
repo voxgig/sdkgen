@@ -384,7 +384,7 @@ async function fetcher(
     if (changed) {
       return changed
     }
-    fetchdef = { ...fetchdef, credentials: 'omit' }
+    fetchdef = { ...fetchdef, headers: { ...fetchdef.bare }, credentials: 'omit' }
   }
 
   if ('live' !== ctx.client._mode) {
@@ -468,6 +468,10 @@ async function bareRequest(ctx: Context, url: string, spec: {
     if (null != spec[key]) {
       fetchdef[key] = spec[key]
     }
+  }
+  // Node's fetch refuses a stream body without it.
+  if (isStream(fetchdef.body)) {
+    fetchdef.duplex = 'half'
   }
   return ctx.utility.fetcher(ctx, url, markBare(fetchdef))
 }

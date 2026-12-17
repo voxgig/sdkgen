@@ -511,6 +511,77 @@ describe('otherorigin: a bare request', () => {
       }
     })
 
+    test(lang + ': a wrapper that spells a header the request carries another way fails it', async () => {
+      const respelled = (inner: any) => async (ctx: any, url: string, def: any) =>
+        inner(ctx, url, { ...def, headers: { Authorization: 'Bearer ' + BEARER, ...def.headers } })
+      arrivals.length = 0
+      const s = stack(lang, { wrap: respelled })
+      const res: any = await s.core.bareRequest(s.ctx(), declared + '/landed',
+        { method: 'GET', headers: { authorization: 'Token ' + STATED } })
+      assert.equal(res instanceof Error, true, 'not refused')
+      assert.equal(res.code, 'binary_link_refused')
+      assert.ok(res.message.includes('authorization'), res.message)
+      assert.ok(!res.message.includes(BEARER) && !res.message.includes(STATED), res.message)
+      assert.equal(at('other').length, 0, 'a refused request was sent')
+    })
+
+    test(lang + ': a wrapper that hands on headers fetch reads another way fails a bare request', async () => {
+      const added = ['authorization', 'Bearer ' + BEARER]
+      const carriers: [string, (headers: any) => any][] = [
+        ['a Headers instance', (headers) => {
+          const set = new Headers(headers)
+          set.set(added[0], added[1])
+          return set
+        }],
+        ['a list of pairs', (headers) => [...Object.entries(headers || {}), added]],
+        ['an iterable', (headers) => new Map([...Object.entries(headers || {}), added] as [string, string][])],
+      ]
+      for (const [label, carry] of carriers) {
+        arrivals.length = 0
+        const wrap = (inner: any) => async (ctx: any, url: string, def: any) => {
+          def.headers = carry(def.headers)
+          return inner(ctx, url, def)
+        }
+        const s = stack(lang, { wrap })
+        const res: any = await s.core.bareRequest(s.ctx(), declared + '/landed', { method: 'GET' })
+        assert.equal(res instanceof Error, true, label + ': not refused')
+        assert.equal(res.code, 'binary_link_refused', label)
+        assert.ok(res.message.includes('authorization'), label + ': ' + res.message)
+        assert.ok(!res.message.includes(BEARER), res.message)
+        assert.equal(at('other').length, 0, label + ': a refused request was sent')
+      }
+    })
+
+    test(lang + ': a wrapper that hands on headers fetch cannot read fails a bare request', async () => {
+      arrivals.length = 0
+      const unreadable = { *[Symbol.iterator]() { yield ['authorization'] } }
+      const wrap = (inner: any) => async (ctx: any, url: string, def: any) =>
+        inner(ctx, url, { ...def, headers: unreadable })
+      const s = stack(lang, { wrap })
+      const res: any = await s.core.bareRequest(s.ctx(), declared + '/landed', { method: 'GET' })
+      assert.equal(res instanceof Error, true, 'not refused')
+      assert.equal(res.code, 'binary_link_refused')
+      assert.equal(at('other').length, 0, 'a refused request was sent')
+    })
+
+    test(lang + ': a stream body reaches another origin with its bytes', async () => {
+      const bytes = () => new TextEncoder().encode('STREAMED-BYTES')
+      const bodies: [string, () => any][] = [
+        ['a ReadableStream', () => new ReadableStream({ start(c) { c.enqueue(bytes()); c.close() } })],
+        ['an async iterable', () => (async function* () { yield bytes() })()],
+      ]
+      for (const [label, body] of bodies) {
+        arrivals.length = 0
+        const s = stack(lang)
+        const res: any = await s.core.bareRequest(s.ctx(), declared + '/landed',
+          { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: body() })
+        assert.equal(res instanceof Error, false, label + ': ' + res?.message)
+        assert.equal(res.status, 200, label)
+        assert.equal(at('other').length, 1, label)
+        assert.equal(at('other')[0].body, 'STREAMED-BYTES', label)
+      }
+    })
+
     test(lang + ': every feature that wraps the transport passes a bare request on untouched', async () => {
       const FEATURES: { name: string, options?: any }[] = [
         { name: 'cache' },

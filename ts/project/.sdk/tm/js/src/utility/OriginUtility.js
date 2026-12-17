@@ -52,16 +52,16 @@ function apiOrigin(ctx, url, link) {
 }
 
 
-// A bare request is a fetch definition whose `bare` key holds the headers it
-// was built with, by lower-cased name. No wrapper adds to it, signs it or
-// answers its refusal with a credential, and the base transport sends it
-// only while its headers are still those.
+// A bare request is a fetch definition whose `bare` key holds its headers as
+// fetch reads them. No wrapper adds to it, signs it or answers its refusal
+// with a credential; the base transport refuses it unless its headers still
+// read the same, and sends that record.
 /**
  * @param {Record<string, any>} fetchdef
  * @returns {Record<string, any>}
  */
 function markBare(fetchdef) {
-  fetchdef.bare = Object.freeze(headerRecord(fetchdef.headers))
+  fetchdef.bare = Object.freeze(headerRecord(fetchdef.headers) ?? Object.create(null))
   return fetchdef
 }
 
@@ -77,14 +77,22 @@ function isBare(fetchdef) {
 
 /**
  * @param {any} headers
- * @returns {Record<string, string>}
+ * @returns {Record<string, string> | undefined}
  */
 function headerRecord(headers) {
-  /** @type {Record<string, string>} */
-  const out = {}
-  for (const name of Object.keys(headers || {})) {
-    out[name.toLowerCase()] = String(headers[name])
+  /** @type {Headers} */
+  let read
+  try {
+    read = new Headers(headers || undefined)
   }
+  catch (_e) {
+    return undefined
+  }
+  /** @type {Record<string, string>} */
+  const out = Object.create(null)
+  read.forEach((value, name) => {
+    out[name] = name in out ? out[name] + ', ' + value : value
+  })
   return out
 }
 
@@ -98,6 +106,10 @@ function bareRefusal(ctx, fetchdef) {
   /** @type {Record<string, string>} */
   const built = fetchdef.bare
   const now = headerRecord(fetchdef.headers)
+  if (null == now) {
+    return ctx.error('binary_link_refused',
+      'a request to another origin carries headers that cannot be read')
+  }
   const names = [...new Set([...Object.keys(built), ...Object.keys(now)])]
     .filter((name) => built[name] !== now[name]).sort()
   return 0 === names.length ? undefined : ctx.error('binary_link_refused',
