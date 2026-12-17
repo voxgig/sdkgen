@@ -45,7 +45,7 @@ it through [`main.kit.fact.quick`](#what-a-quick-start-shows-of-the-credential).
 Optional `sv` lists the servers the operation declares for itself, or those
 its path item declares where it declares none, in declared order. Each has
 `url`, with every variable at its default, and may have `description` and
-`variables`. apidef writes `sv` from 10.1.0. `configDefinition` gives such a
+`variables`. apidef writes `sv` from 10.2.0. `configDefinition` gives such a
 point `servers`, each with its `url` and, where it declares any, `variables`
 mapping each name to its default. Every target's generated config carries
 it, and only the `ts` and `js` clients read it. An operation is still sent

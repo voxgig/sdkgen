@@ -3782,7 +3782,7 @@ and without any header the SDK holds as a secret, such as the header an
 server of the same API arrived there without the credential.
 
 An operation's definition can declare servers of its own, and apidef records
-them from 10.1.0. The generated config of every SDK target now carries them
+them from 10.2.0. The generated config of every SDK target now carries them
 on the operation's point, as `servers`, each with its `url` and the defaults
 of its variables. In `ts` and `js` those servers are origins of the API for
 that operation's requests: a hop from the client's base to one of them, from
@@ -3792,7 +3792,7 @@ drew it. A hop to any other origin goes without them as before, and a
 `direct()` call, which has no operation, counts the client's base alone.
 
 The operation is still sent to the client's base. A model that an apidef
-older than 10.1.0 built declares no such servers, and the client generated
+older than 10.2.0 built declares no such servers, and the client generated
 from it behaves as before.
 
 ### Know which generated files change in 4.78.1
@@ -3801,7 +3801,7 @@ The files of each target change as follows.
 
 | Target | File | What changes |
 | --- | --- | --- |
-| Each SDK target, where apidef 10.1.0 or later built the model | its generated config, such as `src/Config.ts` in `ts` | A point whose operation declares servers carries them as `servers`. Only `ts` and `js` read them. |
+| Each SDK target, where apidef 10.2.0 or later built the model | its generated config, such as `src/Config.ts` in `ts` | A point whose operation declares servers carries them as `servers`. Only `ts` and `js` read them. |
 | `ts` | `src/feature/secrets/SecretsFeature.ts`, `test/feature/secrets/Secrets.test.ts` | The `secrets` feature places a token it buys where the scheme carries the credential, and the suite reads the credential there. |
 | `ts` | `src/utility/OriginUtility.ts` | New: `apiOrigin`, which returns true where a URL is at one of the API's origins for a request, and the mark that a request to any other origin carries. |
 | `ts` | `src/utility/FetcherUtility.ts` | A redirect between two of the API's origins keeps the credential, and the signature of the request that drew it. New: `bareRequest`, which sends a request to an origin outside the API with only the headers it is given, and no credential, cookie or default user agent; nothing in the SDK calls it yet. The transport refuses such a request with `binary_link_refused` where its headers changed after it was built. |
