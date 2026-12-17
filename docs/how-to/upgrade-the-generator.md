@@ -4035,9 +4035,13 @@ The `secrets` feature changes these files in each target.
 | `swift` | `Sources/<Name>Sdk/feature/SecretsFeature.swift`, `Tests/<Name>SdkTests/feature/secrets/SecretsFeatureTest.swift` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
 | `clojure` | `feature/secrets/sdk/feature/secrets.clj`, `test/sdk/test/feature/secrets.clj` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
 
-## Upgrade to 4.79.1
+## Upgrade to 4.80.0
 
-4.79.1 is a release of fixes. Nothing an application calls changes.
+4.80.0 lets a target word a surface of its own with `term`, and carries
+the fixes that follow. Nothing an application calls changes. A project on
+[the safe path](#the-safe-path) needs no edit for `term`. Read
+[Word a surface of the target's own with `term`](#word-a-surface-of-the-targets-own-with-term)
+if a package's target declares a surface other than `sdk`, `cli` or `mcp`.
 
 The publish workflow of a `ts` or `js` SDK runs its tests with no build step
 before them, as
@@ -4056,6 +4060,36 @@ describes have returned: read
 A `clojure` client's `audit` feature also stops keeping each call it
 records: read
 [Expect a `clojure` client's `audit` feature to keep no finished call](#expect-a-clojure-clients-audit-feature-to-keep-no-finished-call).
+
+Each SDK target's struct corpus runner runs six more `validate` groups, and
+skips them by name on a project corpus that predates them, as
+[Expect the struct runner to run the newer validate groups](#expect-the-struct-runner-to-run-the-newer-validate-groups)
+describes.
+
+### Word a surface of the target's own with `term`
+
+The generator words three surfaces itself: `sdk`, `cli` and `mcp`. A target
+words any other surface with `term`. Its `word` names the surface in a list
+of surfaces, and its `noun` follows the target's title in the documents.
+The bundled `py-data` now declares
+`term: { word: 'data', noun: 'data package' }`, and the safe path brings
+that line into the project's copy. A copy of `py-data` from an earlier
+release keeps the same words without it.
+
+A target in a package that declares any other surface gives it a `term`:
+
+```aontu
+# .sdk/model/target/<name>.aontu
+surface: 'plugin'
+term: { word: 'plugin', noun: 'plugin' }
+```
+
+Earlier releases also worded `data` and `seneca-provider`. 4.80.0 words
+them only for a copy of the bundled `py-data`. Any other target that
+declares one of them, or any other word, without a `term` is named by its
+title, and `package check` warns about it. A release before 4.80.0 ignores
+`term`, and `package check` notes that when the package's `engines.sdkgen`
+admits one.
 
 ### Expect a `ts` or `js` publish workflow to run no build step
 
@@ -4140,7 +4174,7 @@ Each of these targets gains at least two tests, as `go` did: one makes
 requests at once on a client with each feature active in turn and checks the
 count each one keeps, and one loads a record from one test-mode client on
 eight threads at once. The table in [Know which generated files change in
-4.79.1](#know-which-generated-files-change-in-4791) names them. A project
+4.80.0](#know-which-generated-files-change-in-4800) names them. A project
 that keeps an edited copy of one of these feature files in its `.sdk/tm/`
 takes this release's change to it, or that feature keeps racing.
 
@@ -4159,7 +4193,23 @@ of the set, so it grew with every call for as long as the client lived. The
 feature now marks the call on the call's own context, as the other targets
 do, and keeps nothing of a call once it has finished.
 
-### Know which generated files change in 4.79.1
+### Expect the struct runner to run the newer validate groups
+
+`struct`'s `validate` gained the `$KEYS`, `$MATCH`, `$CONTAINS`, `$UNIQUE`,
+`$IF` and `$DEFS` commands in 4.78.0, and the `struct` corpus pins them in the
+groups `keys`, `match`, `contains`, `unique`, `if` and `defs`. Each SDK
+target's struct corpus runner now names the six groups and runs each with
+`null: false`, as `struct`'s own runners do. The `lua` runner leaves out the 12
+cases that turn on a stored JSON null, which a Lua table cannot hold, as
+`struct`'s own `lua` runner does.
+
+A project corpus from before these groups does not hold them. The runner
+skips each such group by name, with
+`corpus predates struct.validate.<group>`, so the suite passes until a
+re-scaffold refreshes `.sdk/test/struct` from create-sdkgen. A group that a
+corpus holds and the runner does not name still fails the runner, as before.
+
+### Know which generated files change in 4.80.0
 
 The files of each target change as follows.
 
@@ -4181,6 +4231,8 @@ The files of each target change as follows.
 | `scala` | `core/Schema.scala` | The same as in `java`. |
 | `java`, `kotlin`, `scala` | `README.md` | Where a type has more fields than a JVM method takes parameters, names each such type and says that it is a class with a member per field. A model with no such type keeps its text. |
 | `clojure` | `test/sdk/test/codec_test.clj`, `test/sdk/test/primary.clj`, `test/sdk/test/feature/hmac.clj`, `test/sdk/test/feature/secrets.clj` and `test/sdk/test/feature/binary/binary_test.clj` | Each reads the shared config, where it only reads it, rather than building a config of its own. |
+| Each SDK target | its struct corpus runner | Runs the `validate` groups `keys`, `match`, `contains`, `unique`, `if` and `defs`, and skips each one a project's corpus does not hold, by name. |
+| `rust` | `tests/omni_resolver/mod.rs` | Gains `predates`, which records such a group, and `report` names the groups it recorded. |
 | `ocaml` | `test/primary_utility_test.ml` | Gives each case of the primary corpus a control of its own. A case's `transfer` was written into the client's control, so the fetch definition of a later case carried it, and an SDK with the body codecs failed `makeFetchDef.encoded[0]`. |
 | `java` | `feature/<Name>Feature.java` for each feature that [Expect each feature to count requests made at once on one client](#expect-each-feature-to-count-requests-made-at-once-on-one-client) names | The feature updates its record under a lock of its own. |
 | `java` | `feature/TestFeature.java` | The mock answers one request of the client at a time. |
@@ -4225,38 +4277,6 @@ The files of each target change as follows.
 | `ocaml` | `sdk_clean.ml` | The registry takes its lock through `locked`. |
 | `ocaml` | `test/concurrency_test.ml` | Five new tests: "concurrent requests count once in each feature's record", "concurrent requests on one test-mode client keep every record", "requests pass a cache that keeps nothing", "concurrent first requests buy one token and are each signed once" and "concurrent first requests share one failed purchase". |
 | `ocaml` | `test/t_transfer.ml` | "store.missing" also checks that a write to a missing record answers `404` without reading its body. |
-
-## Upgrade to 4.80.0
-
-4.80.0 lets a target word a surface of its own with `term`. A project on
-[the safe path](#the-safe-path) needs no edit for it. Read
-[Word a surface of the target's own with `term`](#word-a-surface-of-the-targets-own-with-term)
-if a package's target declares a surface other than `sdk`, `cli` or `mcp`.
-
-### Word a surface of the target's own with `term`
-
-The generator words three surfaces itself: `sdk`, `cli` and `mcp`. A target
-words any other surface with `term`. Its `word` names the surface in a list
-of surfaces, and its `noun` follows the target's title in the documents.
-The bundled `py-data` now declares
-`term: { word: 'data', noun: 'data package' }`, and the safe path brings
-that line into the project's copy. A copy of `py-data` from an earlier
-release keeps the same words without it.
-
-A target in a package that declares any other surface gives it a `term`:
-
-```aontu
-# .sdk/model/target/<name>.aontu
-surface: 'plugin'
-term: { word: 'plugin', noun: 'plugin' }
-```
-
-Earlier releases also worded `data` and `seneca-provider`. 4.80.0 words
-them only for a copy of the bundled `py-data`. Any other target that
-declares one of them, or any other word, without a `term` is named by its
-title, and `package check` warns about it. A release before 4.80.0 ignores
-`term`, and `package check` notes that when the package's `engines.sdkgen`
-admits one.
 
 ## Upgrade to 5.0.0
 
