@@ -25,9 +25,10 @@ public class AuditFeature extends BaseFeature {
 
   private SdkClient client;
   private Map<String, Object> options;
-  private int seq = 0;
 
   // Activity tracking (mirrors the ts client._audit record).
+  private final Object lock = new Object();
+  private int seq = 0;
   public List<Map<String, Object>> records = new ArrayList<>();
 
   private static final String AUDIT_SEEN_KEY = "audit_seen";
@@ -72,8 +73,6 @@ public class AuditFeature extends BaseFeature {
     }
     ctx.out.put(AUDIT_SEEN_KEY, true);
 
-    this.seq++;
-
     String actor = "anonymous";
     String optActor = FeatureOptions.foptStr(this.options, "actor", "");
     if (!"".equals(optActor)) {
@@ -91,7 +90,6 @@ public class AuditFeature extends BaseFeature {
     }
 
     Map<String, Object> record = new LinkedHashMap<>();
-    record.put("seq", this.seq);
     record.put("ts", FeatureOptions.foptNow(this.options).getAsLong());
     record.put("actor", actor);
     record.put("entity", entity);
@@ -116,15 +114,23 @@ public class AuditFeature extends BaseFeature {
       record.put("action", action);
     }
 
-    if (ctx.utility != null && ctx.utility.clean != null) {
-      Map<String, Object> cleaned = Helpers.toMapAny(ctx.utility.clean.apply(ctx, record));
-      record = cleaned == null ? record : cleaned;
-    }
-
-    this.records.add(record);
-    int max = FeatureOptions.foptInt(this.options, "max", 1000);
-    while (this.records.size() > max) {
-      this.records.remove(0);
+    // The sequence number is taken with the append, so the records stay in
+    // its order when requests run at once.
+    synchronized (this.lock) {
+      this.seq++;
+      Map<String, Object> numbered = new LinkedHashMap<>();
+      numbered.put("seq", this.seq);
+      numbered.putAll(record);
+      record = numbered;
+      if (ctx.utility != null && ctx.utility.clean != null) {
+        Map<String, Object> cleaned = Helpers.toMapAny(ctx.utility.clean.apply(ctx, record));
+        record = cleaned == null ? record : cleaned;
+      }
+      this.records.add(record);
+      int max = FeatureOptions.foptInt(this.options, "max", 1000);
+      while (this.records.size() > max) {
+        this.records.remove(0);
+      }
     }
 
     if (this.options.get("sink") instanceof Consumer) {

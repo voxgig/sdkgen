@@ -1666,6 +1666,21 @@ public class FeatureActionKeysTest
         Assert.Single(cost.Ops);
     }
 
+    // The sequence number is cleaned with the record it numbers.
+    [Fact]
+    public void AuditSequenceNumberUnderASensitiveKeyIsMasked()
+    {
+        if (Fh.SkipWithout("audit")) return;
+        var f = new AuditFeature();
+        var h = Fh.MakeWith(new Dictionary<string, object?>
+        {
+            ["clean"] = new Dictionary<string, object?> { ["keys"] = "seq" },
+        }, null, (f, null));
+        Load(h, Audio());
+        Assert.Single(f.Records);
+        Assert.Equal(Mask, f.Records[0]["seq"]);
+    }
+
     [Fact]
     public void CostActionRateFallsBackToItsOperation()
     {

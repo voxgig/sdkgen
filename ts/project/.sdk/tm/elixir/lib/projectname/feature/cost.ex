@@ -86,16 +86,21 @@ defmodule ProjectName.Feature.Cost do
       cost = S.getprop(S.getprop(f, "client"), "_cost")
       total = S.getprop(cost, "total")
 
+      spent =
+        Feature.locked(f, fn ->
+          spent = S.getprop(total, "amount")
+          if lim > 0 and spent >= lim, do: S.setprop(S.getprop(cost, "budget"), "exceeded", true)
+          spent
+        end)
+
       cond do
         lim <= 0 ->
           nil
 
-        S.getprop(total, "amount") < lim ->
+        spent < lim ->
           nil
 
         true ->
-          S.setprop(S.getprop(cost, "budget"), "exceeded", true)
-
           if S.getprop(opts, "onBudget") != "deny" do
             nil
           else
@@ -110,7 +115,7 @@ defmodule ProjectName.Feature.Cost do
                   " " <>
                   to_string(currency) <>
                   " is spent (" <>
-                  to_string(S.getprop(total, "amount")) <>
+                  to_string(spent) <>
                   " " <> to_string(currency) <> " used)"
               )
 
@@ -159,7 +164,7 @@ defmodule ProjectName.Feature.Cost do
     S.setprop(pending, bucket, S.getprop(pending, bucket) + amount)
     S.setprop(pending, "source", source)
 
-    S.setprop(total, "attempts", S.getprop(total, "attempts") + 1)
+    Feature.locked(f, fn -> S.setprop(total, "attempts", S.getprop(total, "attempts") + 1) end)
 
     # direct() and graphql() reach the transport without dispatching any
     # pipeline hooks - no PrePoint to gate on, and no PreDone to commit. Their
@@ -256,33 +261,37 @@ defmodule ProjectName.Feature.Cost do
         {body, body, 0, "body"}
       end
 
-    spend(cost, amount, reported, estimated)
-
     ctrl = S.getprop(ctx, "ctrl")
     actor = if ctrl != nil, do: S.getprop(ctrl, "actor"), else: nil
     actor = if actor == nil, do: S.getprop(opts, "actor"), else: actor
     actor = if actor == nil, do: "anonymous", else: actor
 
-    S.setprop(total, "calls", S.getprop(total, "calls") + 1)
-    bump(S.getprop(cost, "ops"), call.key, amount)
-    bump(S.getprop(cost, "actors"), to_string(actor), amount)
-
-    seq = H.or_(S.getprop(f, "seq"), 0) + 1
-    S.setprop(f, "seq", seq)
-
+    # The spend, its sequence number and the last record change together.
     record =
-      Feature.clean(ctx, S.jm([
-        "seq", seq,
-        "entity", call.entity,
-        "op", call.op,
-        "actor", actor,
-        "amount", amount,
-        "currency", S.getprop(cost, "currency"),
-        "source", source,
-        "attempts", S.getprop(pending, "attempts")
-      ] ++ if(call.action == nil, do: [], else: ["action", call.action])))
+      Feature.locked(f, fn ->
+        spend(cost, amount, reported, estimated)
+        S.setprop(total, "calls", S.getprop(total, "calls") + 1)
+        bump(S.getprop(cost, "ops"), call.key, amount)
+        bump(S.getprop(cost, "actors"), to_string(actor), amount)
 
-    S.setprop(cost, "last", record)
+        seq = H.or_(S.getprop(f, "seq"), 0) + 1
+        S.setprop(f, "seq", seq)
+
+        record =
+          Feature.clean(ctx, S.jm([
+            "seq", seq,
+            "entity", call.entity,
+            "op", call.op,
+            "actor", actor,
+            "amount", amount,
+            "currency", S.getprop(cost, "currency"),
+            "source", source,
+            "attempts", S.getprop(pending, "attempts")
+          ] ++ if(call.action == nil, do: [], else: ["action", call.action])))
+
+        S.setprop(cost, "last", record)
+        record
+      end)
 
     sink = S.getprop(opts, "sink")
 

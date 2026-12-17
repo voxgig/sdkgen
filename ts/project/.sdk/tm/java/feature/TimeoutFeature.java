@@ -23,6 +23,7 @@ public class TimeoutFeature extends BaseFeature {
   private Map<String, Object> options;
 
   // Activity tracking (mirrors the ts client._timeout record).
+  private final Object lock = new Object();
   public int count = 0;
   public int ms = 0;
 
@@ -152,7 +153,9 @@ public class TimeoutFeature extends BaseFeature {
   }
 
   private void track(int deadline) {
-    this.count++;
-    this.ms = deadline;
+    synchronized (this.lock) {
+      this.count++;
+      this.ms = deadline;
+    }
   }
 }

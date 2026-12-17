@@ -58,39 +58,37 @@ defmodule ProjectName.Feature.Clienttrack do
           S.setprop(spec, "headers", S.jm([]))
         end
 
-        if S.getprop(f, "session") == "" do
-          sid = S.getprop(Feature.opts(f), "sessionId")
-          session = if pytrue?(sid), do: sid, else: genid(f, "session")
-          S.setprop(f, "session", session)
-        end
-
         opts = Feature.opts(f)
         headers = S.getprop(opts, "headers")
         headers = if S.ismap(headers), do: headers, else: S.jm([])
+        client = S.getprop(f, "client")
 
-        requests = S.getprop(f, "requests") + 1
-        S.setprop(f, "requests", requests)
-        request_id = genid(f, "request")
+        # Requests at once share the session the first of them sets.
+        {session, request_id} =
+          Feature.locked(f, fn ->
+            if S.getprop(f, "session") == "" do
+              sid = S.getprop(opts, "sessionId")
+              S.setprop(f, "session", if(pytrue?(sid), do: sid, else: genid(f, "session")))
+            end
+
+            session = S.getprop(f, "session")
+            requests = S.getprop(f, "requests") + 1
+            S.setprop(f, "requests", requests)
+            request_id = genid(f, "request")
+
+            track =
+              Feature.track_node(client, "_clienttrack",
+                S.jm(["session", session, "requests", 0, "clientName", name(f)]))
+
+            S.setprop(track, "requests", requests)
+            S.setprop(track, "lastRequestId", request_id)
+            {session, request_id}
+          end)
 
         spec_headers = S.getprop(spec, "headers")
         set_header(spec_headers, hdr_name(headers, "agent", "User-Agent"), name(f))
-        set_header(spec_headers, hdr_name(headers, "client", "X-Client-Id"), S.getprop(f, "session"))
+        set_header(spec_headers, hdr_name(headers, "client", "X-Client-Id"), session)
         S.setprop(spec_headers, hdr_name(headers, "request", "X-Request-Id"), request_id)
-
-        client = S.getprop(f, "client")
-        track = S.getprop(client, "_clienttrack")
-
-        track =
-          if track == nil do
-            t = S.jm(["session", S.getprop(f, "session"), "requests", 0, "clientName", name(f)])
-            S.setprop(client, "_clienttrack", t)
-            t
-          else
-            track
-          end
-
-        S.setprop(track, "requests", requests)
-        S.setprop(track, "lastRequestId", request_id)
       end
     end
 

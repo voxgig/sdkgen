@@ -16,7 +16,8 @@ class MetricsFeature : BaseFeature("metrics", "0.0.1", true) {
   private var client: SdkClient? = null
   private var options: MutableMap<String, Any?>? = null
 
-  // Aggregates (mirrors the ts client._metrics record).
+  // Aggregates (mirrors the ts client._metrics record), changed under the lock.
+  private val lock = Any()
   var total = MetricsBucket()
   var ops: MutableMap<String, MetricsBucket> = linkedMapOf()
 
@@ -78,26 +79,30 @@ class MetricsFeature : BaseFeature("metrics", "0.0.1", true) {
     }
 
     val key = opFileKey(ctx)
-
-    var op = this.ops[key]
-    if (op == null) {
-      op = MetricsBucket()
-      this.ops[key] = op
-    }
-
-    bump(this.total, ok, dur)
-    bump(op, ok, dur)
-
     val moved = KOTLINPACKAGE.utility.Transfer.moved(ctx)
-    if (moved != null && moved["bytes"] is Number) {
-      count(this.total, moved)
-      count(op, moved)
+    val sink = this.options?.get("sink")
+
+    val counted = synchronized(this.lock) {
+      var op = this.ops[key]
+      if (op == null) {
+        op = MetricsBucket()
+        this.ops[key] = op
+      }
+
+      bump(this.total, ok, dur)
+      bump(op, ok, dur)
+
+      if (moved != null && moved["bytes"] is Number) {
+        count(this.total, moved)
+        count(op, moved)
+      }
+
+      if (sink is Consumer<*>) Pair(this.total.record(), records()) else null
     }
 
-    val sink = this.options?.get("sink")
-    if (sink is Consumer<*>) {
+    if (counted != null) {
       @Suppress("UNCHECKED_CAST")
-      val counters = counters(ctx)
+      val counters = counters(ctx, counted.first, counted.second)
       // A failing sink never changes the operation's outcome.
       try {
         (sink as Consumer<MutableMap<String, Any?>>).accept(counters)
@@ -113,15 +118,28 @@ class MetricsFeature : BaseFeature("metrics", "0.0.1", true) {
     bytes[way] = (bytes[way] as Number).toLong() + (moved["bytes"] as Number).toLong()
   }
 
+  // records copies the counters, under the lock, for a sink to read.
+  private fun records(): Map<String, MutableMap<String, Any?>> {
+    val out = linkedMapOf<String, MutableMap<String, Any?>>()
+    for ((k, b) in this.ops) {
+      out[k] = b.record()
+    }
+    return out
+  }
+
   // Each bucket is cleaned on its own, so a sensitive word in an operation
   // name cannot mask the counters filed under it.
-  private fun counters(ctx: Context): MutableMap<String, Any?> {
+  private fun counters(
+    ctx: Context,
+    total: MutableMap<String, Any?>,
+    records: Map<String, MutableMap<String, Any?>>,
+  ): MutableMap<String, Any?> {
     val cleaned = { b: MutableMap<String, Any?> -> Helpers.toMapAny(ctx.utility?.clean?.invoke(ctx, b)) ?: b }
     val ops = linkedMapOf<String, Any?>()
-    for ((k, b) in this.ops) {
-      ops[k] = cleaned(b.record())
+    for ((k, b) in records) {
+      ops[k] = cleaned(b)
     }
-    return linkedMapOf("total" to cleaned(this.total.record()), "ops" to ops)
+    return linkedMapOf("total" to cleaned(total), "ops" to ops)
   }
 
   private fun bump(bucket: MetricsBucket, ok: Boolean, dur: Long) {
