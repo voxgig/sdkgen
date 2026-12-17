@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, cdTarget, directRoute, entityListVar, fact, stringLiteral } from '@voxgig/sdkgen'
+import { cmp, Content, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, cdTarget, directRoute, entityListVar, fact, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,7 +7,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { zigVarName } from './utility_zig'
+import { zigOptions, zigVarName } from './utility_zig'
 
 import { LANG } from './Language_zig'
 
@@ -31,9 +31,14 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { target, ctx$: { model } } = props
   const dx = directRoute(model)
 
+  const ENVVAR = fact(model.main[KIT], 'env')
   // The options a required credential needs, read as the quick start reads them.
-  const credential: [string, string][] = fact(model.main[KIT], 'auth').credential
-    .map((name: string) => [name, fact(model.main[KIT], 'env')[name]])
+  const required: string[] = fact(model.main[KIT], 'auth').credential
+  const credential: [string, any][] = [['apikey', ENVVAR.apikey], ['password', ENVVAR.secret]]
+    .filter(([id]) => required.includes(optionPath(model, id) as string))
+    .map(([id, env]) => [id, `h.vstr(init.environ_map.get("${env}") orelse "")`])
+  const baseClient = `sdk.${model.const.Name}SDK.new(` +
+    zigOptions(optionPairs(model, [...credential, ['base', 'h.vstr("http://localhost:8080")']]), '') + ')'
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
   // Pick an entity with a real op (prefer a read op). primaryOp is null only
@@ -138,9 +143,7 @@ ${testModeExample}
 Override the base URL to reach a local or staging server:
 
 \`\`\`zig
-const client = switch (sdk.${model.const.Name}SDK.new(h.jo(&.{${credential.map(([name, env]) => `\n    .{ "${name}", h.vstr(init.environ_map.get("${env}") orelse "") },`).join('')}
-    .{ "base", h.vstr("http://localhost:8080") },
-}))) {
+const client = switch (${baseClient}) {
     .ok => |c| c,
     .err => |e| std.debug.panic("{s}", .{e.msg}),
 };

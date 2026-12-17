@@ -124,7 +124,7 @@ defmodule ProjectName.Omni do
 
     found = S.getprop(ProjectName.Config.shared_config(), "schemes")
     schemes = if S.islist(found), do: for(i <- 0..(S.size(found) - 1)//1, do: S.getelem(found, i)), else: []
-    name = S.getpath(ProjectName.options_map(ProjectName.test(nil, scope)), "auth.scheme")
+    name = S.getpath(at_home(ProjectName.options_map(ProjectName.test(nil, at_path(scope)))), "auth.scheme")
     "hmac" == S.getprop(Enum.find(schemes, &(name == S.getprop(&1, "name"))), "kind")
   end
 
@@ -147,7 +147,7 @@ defmodule ProjectName.Omni do
       config = ProjectName.Config.shared_config()
       found = S.getprop(config, "schemes")
       schemes = if S.islist(found), do: for(i <- 0..(S.size(found) - 1)//1, do: S.getelem(found, i)), else: []
-      primary = placement(S.getpath(config, "options.auth"))
+      primary = placement(S.getprop(at_home(S.getprop(config, "options")), "auth"))
 
       case Enum.find(schemes, &("hmac" != S.getprop(&1, "kind") and primary == placement(S.getprop(&1, "auth")))) do
         nil ->
@@ -178,6 +178,172 @@ defmodule ProjectName.Omni do
       S.setprop(feature, "hmac", hmac)
       S.setprop(given, "feature", feature)
       given
+    end
+  end
+
+  # --- options where this SDK's model sets them ----------------------------
+  #
+  # Each option the model sets elsewhere than the generator: from where, to
+  # where, deepest first.
+
+  @moved ProjectName.Schema.option()
+         |> Map.values()
+         |> Enum.filter(&is_binary(&1["home"]))
+         |> Enum.sort_by(& &1["slot"])
+
+  @to_path @moved
+           |> Enum.map(&{&1["home"], &1["path"]})
+           |> Enum.sort_by(fn {from, _} -> -length(String.split(from, ".")) end)
+
+  @to_home @moved
+           |> Enum.map(&{&1["path"], &1["home"]})
+           |> Enum.sort_by(fn {from, _} -> -length(String.split(from, ".")) end)
+
+  @doc "Options a test writes at the generator's paths, at this SDK's model paths."
+  def at_path(opts), do: moved(opts, @to_path)
+
+  @doc "Options this SDK hands back, where the generator sets them."
+  def at_home(opts), do: moved(opts, @to_home)
+
+  @doc "Where this SDK's model sets what the generator sets at a path."
+  def path_of(home), do: renamed(home, @to_path)
+
+  @doc "Where the generator sets what this SDK's model sets at a path."
+  def home_of(path), do: renamed(path, @to_home)
+
+  defp renamed(path, moves) do
+    moves
+    |> Enum.filter(fn {from, _} -> path == from or String.starts_with?(path, from <> ".") end)
+    |> Enum.max_by(fn {from, _} -> byte_size(from) end, &>=/2, fn -> nil end)
+    |> case do
+      nil -> path
+      {from, to} -> to <> binary_part(path, byte_size(from), byte_size(path) - byte_size(from))
+    end
+  end
+
+  # Deepest first, each value leaves the maps it emptied and merges into a map
+  # already at its new path. A feature list is moved as the map it names.
+  defp moved(opts, moves) do
+    if moves == [] or not S.ismap(opts) do
+      opts
+    else
+      out = S.clone(opts)
+      list = if S.islist(S.getprop(out, "feature")), do: elements(S.getprop(out, "feature"))
+
+      if list != nil do
+        fmap = S.jm([])
+        for item <- list, named?(item), do: S.setprop(fmap, S.getprop(item, "name"), unnamed(item))
+        S.setprop(out, "feature", fmap)
+      end
+
+      Enum.each(moves, fn {from, to} ->
+        case take(out, String.split(from, ".")) do
+          {:ok, val} -> put(out, String.split(to, "."), val)
+          :none -> nil
+        end
+      end)
+
+      if list != nil do
+        fmap = if S.ismap(S.getprop(out, "feature")), do: S.getprop(out, "feature"), else: S.jm([])
+        names = for item <- list, named?(item), do: S.getprop(item, "name")
+
+        given =
+          Enum.map(list, fn item ->
+            if named?(item), do: renamed_feature(S.getprop(item, "name"), S.getprop(fmap, S.getprop(item, "name"))), else: item
+          end)
+
+        added = for name <- S.keysof(fmap), name not in names, do: renamed_feature(name, S.getprop(fmap, name))
+        S.setprop(out, "feature", S.jt(given ++ added))
+      end
+
+      out
+    end
+  end
+
+  defp named?(item), do: S.ismap(item) and is_binary(S.getprop(item, "name"))
+
+  defp unnamed(item) do
+    out = S.jm([])
+    for key <- S.keysof(item), key != "name", do: S.setprop(out, key, S.getprop(item, key))
+    out
+  end
+
+  defp renamed_feature(name, val) do
+    out = S.jm(["name", name])
+    if S.ismap(val), do: for(key <- S.keysof(val), do: S.setprop(out, key, S.getprop(val, key)))
+    out
+  end
+
+  defp elements(list), do: for(i <- 0..(S.size(list) - 1)//1, do: S.getelem(list, i))
+
+  # Whether the value was there, even as nil, and the value.
+  defp take(node, keys) do
+    {parents, [last]} = Enum.split(keys, -1)
+
+    chain =
+      Enum.reduce_while(parents, [node], fn key, [at | _] = chain ->
+        next = S.getprop(at, key)
+        if S.ismap(next), do: {:cont, [next | chain]}, else: {:halt, nil}
+      end)
+
+    if chain == nil or last not in S.keysof(hd(chain)) do
+      :none
+    else
+      val = S.getprop(hd(chain), last)
+      S.delprop(hd(chain), last)
+
+      # The maps the value leaves empty go with it.
+      chain
+      |> Enum.zip(Enum.reverse(parents))
+      |> Enum.zip(tl(chain))
+      |> Enum.reduce_while(nil, fn {{child, key}, parent}, _ ->
+        if S.size(child) == 0, do: {:cont, S.delprop(parent, key)}, else: {:halt, nil}
+      end)
+
+      {:ok, val}
+    end
+  end
+
+  defp put(node, keys, val) do
+    {parents, [last]} = Enum.split(keys, -1)
+
+    holder =
+      Enum.reduce(parents, node, fn key, at ->
+        if not S.ismap(S.getprop(at, key)), do: S.setprop(at, key, S.jm([]))
+        S.getprop(at, key)
+      end)
+
+    have = S.getprop(holder, last)
+
+    if S.ismap(have) and S.ismap(val) do
+      merged = S.jm([])
+      for key <- S.keysof(val), do: S.setprop(merged, key, S.getprop(val, key))
+      for key <- S.keysof(have), do: S.setprop(merged, key, S.getprop(have, key))
+      S.setprop(holder, last, merged)
+    else
+      S.setprop(holder, last, val)
+    end
+  end
+
+  # A client with features of a test's own, given as `extend`. Where this SDK
+  # retires that option, each active one joins the client after construction,
+  # at the end of its features, as the constructor would have added it.
+  def extended_client(opts) do
+    placed = at_path(opts)
+    extend = if S.ismap(placed), do: S.getprop(placed, "extend")
+
+    if nil == get_in(ProjectName.Schema.option(), ["extend", "retired"]) or not S.islist(extend) do
+      ProjectName.new(placed)
+    else
+      S.delprop(placed, "extend")
+      client = ProjectName.new(placed)
+      rootctx = ProjectName.get_root_ctx(client)
+
+      for f <- elements(extend), S.getprop(f, "active") == true do
+        ProjectName.Utility.feature_add(rootctx, f)
+      end
+
+      client
     end
   end
 

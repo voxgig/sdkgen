@@ -169,18 +169,12 @@ pub fn op_file_key(ctx: anytype) []const u8 {
     return std.fmt.allocPrint(A(), "{s}:{s}", .{ keys[1], cleaned }) catch keys[0];
 }
 
-// Whether a comma-separated allow option names the item: whole names, any case.
+// Whether a comma-separated allow option names the item: whole names, any
+// case. The SDK no longer calls this or secrets_active: they are kept for a
+// project's own code, and answer by the rules of utility/option.zig.
 pub fn allow_list_has(names: Value, item: []const u8) bool {
-    const list: []const u8 = switch (names) {
-        .string => |text| text,
-        else => return false,
-    };
-    if (item.len == 0) return false;
-    var it = std.mem.splitScalar(u8, list, ',');
-    while (it.next()) |name| {
-        if (std.ascii.eqlIgnoreCase(std.mem.trim(u8, name, " \t\r\n"), item)) return true;
-    }
-    return false;
+    const accessor = @import("../utility/option.zig");
+    return accessor.allows(accessor.allow_set(names), item);
 }
 
 // Path read on a Value store.
@@ -190,13 +184,10 @@ pub fn getpath(path: []const []const u8, store: Value) Value {
     return vs.getpath(A(), pl, store) catch vnull();
 }
 
-// The secrets feature supplies the credential at the transport, after the
-// construction check and the auth step.
+// Whether the secrets feature is on in an options map, wherever the model
+// places its switch.
 pub fn secrets_active(options: Value) bool {
-    return switch (getpath(&.{ "feature", "secrets", "active" }, options)) {
-        .bool => |b| b,
-        else => false,
-    };
+    return @import("../utility/make_options.zig").secrets_active(options);
 }
 
 // Path write on a Value store. The store's *MapRef nodes are mutated in

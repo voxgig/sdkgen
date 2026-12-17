@@ -22,6 +22,14 @@ let prefixed (value : string) : bool =
           || (match value.[n] with 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_' -> false | _ -> true)))
     ["basic"; "bearer"]
 
+(* Null at the path the model sets auth at, as the refusal words it. *)
+let auth_off () : string =
+  match List.rev (String.split_on_char '.' (path_of "auth")) with
+  | last :: up ->
+    List.fold_left (fun inner key -> "(\"" ^ key ^ "\", jo [" ^ inner ^ "])")
+      ("(\"" ^ last ^ "\", Null)") up
+  | [] -> "Null"
+
 let query_has (url : string) (name : string) : bool =
   match String.index_opt url '?' with
   | None -> false
@@ -32,7 +40,7 @@ let query_has (url : string) (name : string) : bool =
 let () =
   test "construction.keyless" (fun () ->
       let config = Sdk_config.make_config () in
-      let options = getp config "options" in
+      let options = at_home (getp config "options") in
       let scheme = match getp config "schemes" with
         | List r when !r <> [] -> List.hd !r | _ -> Noval in
       let credential = match getp scheme "credential" with
@@ -54,18 +62,18 @@ let () =
         let opts () = jo [("base", Str keyless_base); ("system", jo [("fetch", fetch)])] in
         let names = match credential with List r -> List.map text !r | _ -> [] in
         if names <> [] then begin
-          (match Sdk_client.make (opts ()) with
+          (match Sdk_client.make (at_path (opts ())) with
            | _ -> failwith "keyless: a client built without its credential was created"
            | exception Sdk_error_exc e ->
              check_str "keyless: the refusal" e.err_code "auth_required";
              List.iter (fun name ->
                  check ("keyless: the refusal names " ^ name) (substr_contains e.err_msg name))
-               (names @ ["(\"auth\", Null)"]));
+               (names @ [auth_off ()]));
           check_int "keyless: a refused client sends nothing" (List.length !sent) 0;
           print_endline ("keyless: refused without " ^ String.concat ", " names)
         end
         else begin
-          let client = Sdk_client.make (opts ()) in
+          let client = Sdk_client.make (at_path (opts ())) in
           let res = Sdk_client.direct client (jo [("path", Str "/keyless"); ("method", Str "GET")]) in
           check ("keyless: the request failed: " ^ stringify res) (getp res "ok" = Bool true);
           check_int "keyless: one request" (List.length !sent) 1;
@@ -91,7 +99,7 @@ let () =
 let () =
   test "construction.keyless 401" (fun () ->
       let config = Sdk_config.make_config () in
-      let options = getp config "options" in
+      let options = at_home (getp config "options") in
       let scheme = match getp config "schemes" with
         | List r when !r <> [] -> List.hd !r | _ -> Noval in
       let listed key = match getp scheme key with
@@ -117,7 +125,7 @@ let () =
         let step (_, err) = match err with Some e -> failwith e.err_msg | None -> () in
         let answer extra =
           let client = Sdk_client.make
-              (jo ([("base", Str keyless_base); ("system", jo [("fetch", fetch)])] @ extra)) in
+              (at_path (jo ([("base", Str keyless_base); ("system", jo [("fetch", fetch)])] @ extra))) in
           let u = client.cl_utility in
           let cs = { (Sdk_make_context.default_ctxspec ()) with
                      cs_opname = Some "list"; cs_point = Some point } in
@@ -142,7 +150,7 @@ let () =
           (match needs with
            | first :: (_ :: _ as others) ->
              check_str "keyless: the error names only the options not set"
-               (answer (List.map (fun name -> (name, Str "k1")) others)) (bare ^ unset [ first ]);
+               (answer (List.map (fun name -> (home_of name, Str "k1")) others)) (bare ^ unset [ first ]);
              print_endline ("keyless: 401 with " ^ String.concat " and " others ^ " set names " ^ first)
            | _ -> ())
         end;
@@ -151,7 +159,7 @@ let () =
             (bare ^ ": auth is switched off for this client");
           print_endline "keyless: 401 with auth off says so"
         end;
-        let keyed = answer (List.map (fun name -> (name, Str "k1"))
+        let keyed = answer (List.map (fun name -> (home_of name, Str "k1"))
                               (if needs = [] then ["apikey"] else needs)) in
         check_str "keyless: the error with a credential" keyed bare;
         print_endline ("keyless: 401 with a credential reads " ^ keyed);
@@ -198,11 +206,119 @@ let () =
       check "shared config: two clients hold one config" (config_of first == config_of second);
       check "shared config: it is the one shared_config returns" (config_of first == shared);
       let made base =
-        Sdk_client.make (jo [("base", Str base); ("feature", jo [("test", jo [("active", Bool true)])])]) in
+        Sdk_client.make (at_path (jo [("base", Str base); ("feature", jo [("test", jo [("active", Bool true)])])])) in
       let one = made "https://one.example.test" in
       let two = made "https://two.example.test" in
       check "shared config: clients of other options hold it too"
         (config_of one == shared && config_of two == shared);
-      check_vstr "shared config: the first client's base" (getp one.cl_options "base") "https://one.example.test";
-      check_vstr "shared config: the second client's base" (getp two.cl_options "base") "https://two.example.test";
+      let base_of client = getp (at_home (client_options_map client)) "base" in
+      check_vstr "shared config: the first client's base" (base_of one) "https://one.example.test";
+      check_vstr "shared config: the second client's base" (base_of two) "https://two.example.test";
       check "shared config: making clients changes nothing in it" (veq shared (Sdk_config.make_config ())))
+
+(* Each option the model moved, retired or requires: set where it was, set at
+ * all, or left unset, construction is refused, naming where it is set now. *)
+let () =
+  test "construction.refuses an option where it was" (fun () ->
+      let off () = at_path (jo [("auth", Null)]) in
+      let refusal given =
+        match Sdk_client.make given with
+        | _ -> None
+        | exception Sdk_error_exc e -> Some e in
+      let refused given code words =
+        match refusal given with
+        | None -> failwith ("options: no " ^ code ^ " error")
+        | Some e ->
+          check_str ("options: the refusal " ^ e.err_msg) e.err_code code;
+          List.iter (fun word ->
+              check ("options: the refusal names " ^ word ^ ": " ^ e.err_msg) (substr_contains e.err_msg word))
+            words in
+      let entries = Array.to_list Sdk_option.entries in
+      let moved = ref 0 and retired = ref 0 in
+      List.iter (fun (e : option_entry) ->
+          List.iter (fun was ->
+              let given = off () in
+              ignore (setpath given (Str was) (Str "x"));
+              (match refusal given with
+               | None -> failwith ("options: the " ^ was ^ " option was taken where it was")
+               | Some err ->
+                 check_str ("options: " ^ was ^ ": " ^ err.err_msg) err.err_code "option_moved";
+                 (* A path beneath another moved option is refused at the outer one. *)
+                 let named = List.find_opt (fun (at, now) ->
+                     substr_contains err.err_msg ("the " ^ at ^ " option has moved: set " ^ now ^ " instead"))
+                     (List.concat_map (fun (o : option_entry) ->
+                          List.map (fun at -> (at, o.oe_path)) o.oe_was) entries) in
+                 (match named with
+                  | Some (at, _) ->
+                    check ("options: " ^ was ^ ": " ^ err.err_msg) (was = at || starts_with was (at ^ "."))
+                  | None -> failwith ("options: " ^ was ^ ": " ^ err.err_msg)));
+              incr moved) e.oe_was;
+          match e.oe_retired with
+          | Some reason ->
+            let given = off () in
+            ignore (setpath given (Str e.oe_path) (Str "x"));
+            refused given "option_retired"
+              ["the " ^ e.oe_path ^ " option is retired" ^ (if reason = "" then "" else ": " ^ reason)];
+            incr retired
+          | None -> ()) entries;
+      let required = List.filter (fun (e : option_entry) -> e.oe_required) entries in
+      (match required with
+       | first :: _ -> refused (off ()) "option_required" ["the " ^ first.oe_path ^ " option is required"]
+       | [] -> ());
+      Printf.printf "options: refused %d moved, %d retired, %d required\n"
+        !moved !retired (List.length required))
+
+(* What a caller can write into: the client's options and its root context's,
+ * at any depth, or a new map in their place. None of it reaches a request or
+ * client_options_map. *)
+let () =
+  test "construction.a write into the options changes no request" (fun () ->
+      let sent = ref [] in
+      let fetch = Func (fun _ args _ _ ->
+          let headers = getp (getelem args (Num 1.)) "headers" in
+          sent := !sent @ [(text (getelem args (Num 0.)),
+                            List.map (fun k -> (String.lowercase_ascii k, text (getp headers k))) (keysof headers))];
+          jo [("status", Num 200.); ("statusText", Str "OK");
+              ("headers", jo [("content-type", Str "application/json")]);
+              ("json", json_thunk (empty_map ()))]) in
+      let before = "http://before.example.test" and after = "http://after.example.test" in
+      let root (client : sdk_client) = match client.cl_rootctx with
+        | Some ctx -> ctx | None -> failwith "options: a client has no root context" in
+      let holders = [
+        ("the client's options", (fun (c : sdk_client) -> c.cl_options),
+         (fun (c : sdk_client) v -> c.cl_options <- v));
+        ("the root context's options", (fun c -> (root c).c_options),
+         (fun c v -> (root c).c_options <- v)) ] in
+      let writes = [
+        ("a header added inside the headers map", Some (path_of "headers" ^ ".x-written", "written"));
+        ("base replaced", Some (path_of "base", after));
+        ("a new map assigned", None) ] in
+      List.iter (fun (holder, get, set) ->
+          List.iter (fun (write, at) ->
+              let label = "options: " ^ holder ^ ", " ^ write in
+              let client = Sdk_client.make (at_path (jo [
+                  ("auth", Null); ("base", Str before);
+                  ("headers", jo [("x-kept", Str "kept")]);
+                  ("system", jo [("fetch", fetch)])])) in
+              (match at with
+               | Some (path, value) ->
+                 ignore (setpath (get client) (Str path) (Str value));
+                 check_vstr (label ^ ": written in place") (getpath_s (get client) path) value
+               | None ->
+                 set client (at_path (jo [("base", Str after);
+                                          ("headers", jo [("x-written", Str "written")])])));
+              sent := [];
+              let res = Sdk_client.direct client (jo [("path", Str "/written"); ("method", Str "GET")]) in
+              check (label ^ ": the request failed: " ^ stringify res) (getp res "ok" = Bool true);
+              let (url, headers) = match !sent with
+                | first :: _ -> first | [] -> failwith (label ^ ": no request was sent") in
+              check_str (label ^ ": the request goes to the base built with") url (before ^ "/written");
+              check (label ^ ": the header built with is sent") (List.assoc_opt "x-kept" headers = Some "kept");
+              check (label ^ ": a header written in is sent") (not (List.mem_assoc "x-written" headers));
+              let read = at_home (client_options_map client) in
+              check_vstr (label ^ ": client_options_map reads the base built with") (getp read "base") before;
+              check (label ^ ": client_options_map reads a header written in")
+                (getp (getp read "headers") "x-written" = Noval))
+            writes)
+        holders;
+      print_endline "options: 3 writes into the client's options and 3 into the root context's, no request changed")

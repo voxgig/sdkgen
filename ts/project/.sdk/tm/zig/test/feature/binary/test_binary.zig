@@ -9,6 +9,7 @@
 
 const std = @import("std");
 const sdk = @import("sdk");
+const fh = @import("fh");
 const ents = @import("codec_entities.zig");
 
 const h = sdk.h;
@@ -340,7 +341,7 @@ fn client(opts: Value, sdkopts: Value) *sdk.SDK {
         .{ "feature", h.jo(&.{.{ "binary", binary }}) },
     });
     merge(all, sdkopts);
-    return switch (sdk.SDK.new(all)) {
+    return switch (sdk.SDK.new(fh.at_path(all))) {
         .ok => |c| c,
         .err => |e| std.debug.panic("{s}", .{e.msg}),
     };
@@ -1416,7 +1417,7 @@ fn offlineSeeded(s: Slot, digest: ?[]const u8, typed: bool) *sdk.SDK {
         .{ "entity", h.jo(&.{.{ s.entity, h.jo(&.{.{ "p1", params(s.point) }}) }}) },
         .{ "binary", h.jo(&.{.{ s.entity, h.jo(&.{.{ "p1", h.jo(&.{.{ key, seed }}) }}) }}) },
     });
-    return sdk.test_sdk(testopts, h.jo(&.{.{ "feature", h.jo(&.{.{ "binary", h.jo(&.{.{ "active", h.vbool(true) }}) }}) }}));
+    return sdk.test_sdk(testopts, fh.at_path(h.jo(&.{.{ "feature", h.jo(&.{.{ "binary", h.jo(&.{.{ "active", h.vbool(true) }}) }}) }})));
 }
 
 const StoreWhich = enum { read, untyped, range, if_match, digest, stream, save, put, put_digest, put_stream };
@@ -1674,7 +1675,7 @@ fn via(fetch: Value, opts: Value, sdkopts: Value) *sdk.SDK {
         .{ "feature", h.jo(&.{.{ "binary", binary }}) },
     });
     merge(all, sdkopts);
-    return switch (sdk.SDK.new(all)) {
+    return switch (sdk.SDK.new(fh.at_path(all))) {
         .ok => |c| c,
         .err => |e| std.debug.panic("{s}", .{e.msg}),
     };
@@ -3044,7 +3045,7 @@ fn offlineResume(net: Value, opts: Value) *sdk.SDK {
     });
     const binary = h.jo(&.{.{ "active", h.vbool(true) }});
     merge(binary, opts);
-    return sdk.test_sdk(testopts, h.jo(&.{.{ "feature", h.jo(&.{.{ "binary", binary }}) }}));
+    return sdk.test_sdk(testopts, fh.at_path(h.jo(&.{.{ "feature", h.jo(&.{.{ "binary", binary }}) }})));
 }
 
 fn bodyFault(kind: []const u8, fields: Value) Value {
@@ -3858,7 +3859,7 @@ fn tH38() !void {
         .{ "binary", h.jo(&.{.{ s.entity, h.jo(&.{.{ "p1", h.jo(&.{.{ s.slot, h.vstr(seed) }}) }}) }}) },
         .{ "net", h.jo(&.{.{ "body", h.jo(&.{ .{ "cut", h.jo(&.{.{ "after", h.vnum(10) }}) }, .{ "corrupt", h.jo(&.{.{ "at", h.vnum(2) }}) } }) }}) },
     });
-    const cl = sdk.test_sdk(testopts, h.jo(&.{.{ "feature", h.jo(&.{.{ "binary", h.jo(&.{.{ "active", h.vbool(true) }}) }}) }}));
+    const cl = sdk.test_sdk(testopts, fh.at_path(h.jo(&.{.{ "feature", h.jo(&.{.{ "binary", h.jo(&.{.{ "active", h.vbool(true) }}) }}) }})));
     const e = try ent(cl, s);
     _ = try okOf(e.op(e.ptr, "load", params(s.point), h.vnull(), .{}));
     try expectCode(e.xbytes.?(e.ptr, s.slot, h.vnull(), .{}), "binary_truncated", "the slot's first read");

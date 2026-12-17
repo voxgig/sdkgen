@@ -29,7 +29,7 @@ final class CustomUtilityTest: XCTestCase {
     opts.entries["apikey"] = .string("APIKEY01")
     opts.entries["utility"] = .map(utilityOpt)
 
-    let client = ProjectNameSDK.testSDK(nil, opts)
+    let client = ProjectNameSDK.testSDK(nil, SdkRunner.atPath(opts))
     let u = client.getUtility()
 
     for name in names {

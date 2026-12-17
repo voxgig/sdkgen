@@ -273,11 +273,12 @@ object SdkCodecTestMain {
     text(out.toByteArray)
   }
 
-  private def client(net: Listener): ProjectNameSDK = new ProjectNameSDK(om("base" -> net.base, "auth" -> null))
+  private def client(net: Listener): ProjectNameSDK =
+    new ProjectNameSDK(SdkTestSupport.atPath(om("base" -> net.base, "auth" -> null)))
 
   private def cases(): Seq[CodecCase] = {
     val out = scala.collection.mutable.ArrayBuffer[CodecCase]()
-    val probe = new ProjectNameSDK(om("base" -> "http://127.0.0.1:1", "auth" -> null))
+    val probe = new ProjectNameSDK(SdkTestSupport.atPath(om("base" -> "http://127.0.0.1:1", "auth" -> null)))
     val access = accessors(probe)
     val entities = mapOf(Config.sharedConfig().get("entity"))
     if (entities == null) return Seq.empty
@@ -342,8 +343,8 @@ object SdkCodecTestMain {
         if ("raw" == rbkind && writes) {
           out += CodecCase(label + " refuses a bare stream past maxBuffer, read no further", net => {
             net.answer("application/json", "{\"id\":\"p1\"}".getBytes(StandardCharsets.UTF_8))
-            val small = new ProjectNameSDK(om("base" -> net.base, "auth" -> null,
-              "maxBuffer" -> java.lang.Integer.valueOf(1024)))
+            val small = new ProjectNameSDK(SdkTestSupport.atPath(om("base" -> net.base, "auth" -> null,
+              "maxBuffer" -> java.lang.Integer.valueOf(1024))))
             var pulled = 0
             def chunks(n: Int): java.io.InputStream = new java.io.InputStream {
               private var left = n
@@ -429,7 +430,7 @@ object SdkCodecTestMain {
   // stored, of a declared type and its declared length, whatever
   // system.fetch did.
   private def coreCases(): Seq[CodecCase] = {
-    val probe = new ProjectNameSDK(om("base" -> "http://127.0.0.1:1", "auth" -> null))
+    val probe = new ProjectNameSDK(SdkTestSupport.atPath(om("base" -> "http://127.0.0.1:1", "auth" -> null)))
     val access = accessors(probe)
     val entities = mapOf(Config.sharedConfig().get("entity"))
     if (entities == null) return Seq.empty
@@ -473,7 +474,8 @@ object SdkCodecTestMain {
         val fetch: BiFunction[String, JMap[String, Object], Object] = (_, d) => { sent = mapOf(d.get("headers")); answer() }
         def read(): Array[Byte] = {
           cancels = 0
-          val c = new ProjectNameSDK(om("base" -> "http://core.test", "auth" -> null, "system" -> om("fetch" -> fetch)))
+          val c = new ProjectNameSDK(SdkTestSupport.atPath(om("base" -> "http://core.test", "auth" -> null,
+            "system" -> om("fetch" -> fetch))))
           val ent = access(ename).invoke(c, Seq[Object](null)*).asInstanceOf[SdkEntity]
           ent.data(params(point))
           ent.matchArgs(params(point))
@@ -726,7 +728,7 @@ object CodecJoins {
   }
 
   private def live(binary: (String, Object)*): ProjectNameSDK =
-    new ProjectNameSDK(om("base" -> api.base, "auth" -> null, "feature" -> om("binary" -> om(binary*))))
+    new ProjectNameSDK(SdkTestSupport.atPath(om("base" -> api.base, "auth" -> null, "feature" -> om("binary" -> om(binary*)))))
 
   private def fetch(client: ProjectNameSDK, url: String, fetchdef: JMap[String, Object], point: JMap[String, Object] = null): (Context, Object) = {
     val ctx = ctxOf(client, "load")
@@ -820,8 +822,8 @@ object CodecJoins {
         val client = live()
         val ctx = ctxOf(client, "load")
         def hop(from: String, to: String, write: Boolean = false, hosts: Seq[String] = Nil): String = {
-          val c = if (hosts.isEmpty) ctx else ctxOf(new ProjectNameSDK(om("base" -> api.base, "auth" -> null,
-            "feature" -> om("binary" -> om("hosts" -> java.util.List.of(hosts*))))), "load")
+          val c = if (hosts.isEmpty) ctx else ctxOf(new ProjectNameSDK(SdkTestSupport.atPath(om("base" -> api.base, "auth" -> null,
+            "feature" -> om("binary" -> om("hosts" -> java.util.List.of(hosts*)))))), "load")
           Transfer.hopRefusal(c, om("direction" -> (if (write) "write" else "read")), om(),
             java.net.URI.create(from), java.net.URI.create(to))
         }
@@ -844,7 +846,7 @@ object CodecJoins {
 
   private def limitCases(): Seq[CodecCase] = {
     def client(opts: (String, Object)*): ProjectNameSDK =
-      new ProjectNameSDK(om("base" -> limitsBase, "auth" -> null, "feature" -> om("binary" -> om(opts*))))
+      new ProjectNameSDK(SdkTestSupport.atPath(om("base" -> limitsBase, "auth" -> null, "feature" -> om("binary" -> om(opts*)))))
     def get(c: ProjectNameSDK, path: String, transfer: Boolean = true): Object = {
       val fetchdef = om("method" -> "GET")
       if (transfer) fetchdef.put("transfer", om("direction" -> "read"))

@@ -185,7 +185,7 @@ class TransferTest {
     if (binary != null) {
       opts["feature"] = map("binary", binary)
     }
-    return ProjectNameSDK(opts)
+    return ProjectNameSDK(RunnerSupport.atPath(opts))
   }
 
   // A call context: a raw response read as a stream, the caller's signal.
@@ -604,8 +604,8 @@ class TransferTest {
     val generated = Config.sharedConfig()["feature"] as? Map<*, *>
     Assumptions.assumeTrue(generated?.containsKey("timeout") == true,
       "the timeout feature is not in this SDK")
-    val client = ProjectNameSDK(map("base", apibase, "auth", null, "feature", map(
-      "timeout", map("active", true, "ms", 50), "binary", map("idle", 1500))))
+    val client = ProjectNameSDK(RunnerSupport.atPath(map("base", apibase, "auth", null, "feature", map(
+      "timeout", map("active", true, "ms", 50), "binary", map("idle", 1500)))))
     val res = fetch(ctx(client, true), "$limitbase/trickle", fetchdef("GET", null, "read"))
     assertEquals("xxxxxxxx", String(read(res["body"]), Charsets.UTF_8))
 

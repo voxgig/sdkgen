@@ -5,7 +5,12 @@
 -- project requires the credential, when construction is refused.
 
 local sdk = require("project-name-_sdk")
+local vs = require("utility.struct.struct")
+local runner = require("test.runner")
 local config = require("config_shared")()
+
+-- The config's options where the generator sets them.
+local CONFIGURED = runner.at_home(type(config.options) == "table" and config.options or {})
 
 
 -- A base of its own, so the client takes the first scheme, not a server's.
@@ -15,7 +20,7 @@ local KEYLESS_BASE = "https://keyless.example.test"
 describe("construction", function()
 
   it("keyless", function()
-    local options = type(config.options) == "table" and config.options or {}
+    local options = CONFIGURED
     local schemes = type(config.schemes) == "table" and config.schemes or {}
     local scheme = type(schemes[1]) == "table" and schemes[1] or {}
     local credential = type(scheme.credential) == "table" and scheme.credential
@@ -50,20 +55,20 @@ describe("construction", function()
     }
 
     if #credential > 0 then
-      local made, err = pcall(sdk.new, opts)
+      local made, err = pcall(sdk.new, runner.at_path(opts))
       assert.is_false(made, "a client built without its credential was created")
       local msg = type(err) == "table" and tostring(err.msg) or tostring(err)
       assert.are.equal("auth_required", type(err) == "table" and err.code or nil, msg)
       for _, name in ipairs(credential) do
         assert.is_truthy(string.find(msg, name, 1, true), name .. ": " .. msg)
       end
-      assert.is_truthy(string.find(msg, "auth = false", 1, true), msg)
+      assert.is_truthy(string.find(msg, runner.path_of("auth") .. " = false", 1, true), msg)
       assert.are.equal(0, #sent, "a refused client sent a request")
       print("keyless: refused without " .. table.concat(credential, ", "))
       return
     end
 
-    local res = sdk.new(opts):direct({ path = "/keyless", method = "GET" })
+    local res = sdk.new(runner.at_path(opts)):direct({ path = "/keyless", method = "GET" })
     assert.is_true(res.ok == true, "the request failed: " .. tostring(res.err))
     assert.are.equal(1, #sent, "one request")
 
@@ -103,7 +108,7 @@ describe("construction", function()
   -- scheme takes that the client has not set, and only those. With auth
   -- switched off it says that, and with a credential it reads as it always has.
   it("keyless 401", function()
-    local options = type(config.options) == "table" and config.options or {}
+    local options = CONFIGURED
     local schemes = type(config.schemes) == "table" and config.schemes or {}
     local scheme = type(schemes[1]) == "table" and schemes[1] or {}
     local credential = type(scheme.credential) == "table" and scheme.credential
@@ -138,7 +143,7 @@ describe("construction", function()
       for key, val in pairs(set) do
         opts[key] = val
       end
-      local client = sdk.new(opts)
+      local client = sdk.new(runner.at_path(opts))
       local utility = client:get_utility()
       local ctx = utility.make_context({ opname = "list", point = point }, client:get_root_ctx())
       for _, step in ipairs({ utility.make_spec, utility.make_request, utility.make_response }) do
@@ -166,7 +171,7 @@ describe("construction", function()
         local set, only = {}, {}
         for i = 2, #needs do
           set[#set + 1] = needs[i]
-          only[needs[i]] = "k1"
+          only[runner.home_of(needs[i])] = "k1"
         end
         assert.are.equal(bare .. unset({ needs[1] }), answer(only))
         print("keyless: 401 with " .. table.concat(set, " and ") .. " set names " .. needs[1])
@@ -178,8 +183,8 @@ describe("construction", function()
       print("keyless: 401 with auth off says so")
     end
     local keys = {}
-    for _, name in ipairs(#needs > 0 and needs or { "apikey" }) do
-      keys[name] = "k1"
+    for _, name in ipairs(#needs > 0 and needs or { runner.path_of("apikey") }) do
+      keys[runner.home_of(name)] = "k1"
     end
     local keyed = answer(keys)
     assert.are.equal(bare, keyed)
@@ -218,5 +223,66 @@ describe("construction", function()
     end
     print("keyless: 401 with the caller's own header: sent " .. sent .. ", bare " .. read ..
       (removed > 0 and ", removed " .. removed or ""))
+  end)
+
+
+  -- A required option is unset when it is nil or empty, as in ts: false is
+  -- a value.
+  it("a required option given false is set", function()
+    local entry = require("utility.option").OPTION["clean.active"]
+    local was = entry.required
+    entry.required = true
+    local ok, err = pcall(sdk.new, runner.at_path({ base = KEYLESS_BASE,
+      clean = { active = false } }))
+    entry.required = was
+    assert.is_true(ok, "construction refused: " ..
+      tostring(type(err) == "table" and (err.code or err.message) or err))
+  end)
+
+  -- The client reads its options once, from a map of its own that
+  -- options_map copies: a write into its options, at any depth, or a new map
+  -- assigned there, changes no request.
+  it("a write into the options changes no request", function()
+    local sent = {}
+    local fetcher = function(_ctx, fullurl, fetchdef)
+      local probes = {}
+      for k in pairs((fetchdef or {}).headers or {}) do
+        local name = string.lower(tostring(k))
+        if name:sub(1, 8) == "x-probe-" then
+          probes[#probes + 1] = name
+        end
+      end
+      table.sort(probes)
+      local url = tostring(fullurl)
+      sent[#sent + 1] = (url:sub(1, #KEYLESS_BASE) == KEYLESS_BASE and "base" or url) ..
+        " " .. table.concat(probes, ",")
+      return { status = 200, statusText = "OK", headers = {},
+        json = function() return {} end, body = "{}" }, nil
+    end
+    local client = sdk.new(runner.at_path({ base = KEYLESS_BASE, auth = false,
+      headers = { ["x-probe-a"] = "1" }, utility = { fetcher = fetcher } }))
+    local function call()
+      local res = client:direct({ path = "/probe", method = "GET" })
+      assert.is_true(res.ok == true, "the request failed: " .. tostring(res.err))
+    end
+
+    call()
+    vs.getpath(client.options, runner.path_of("headers"))["x-probe-b"] = "2"
+    call()
+    local written = "https://written.example.test"
+    vs.setpath(client.options, runner.path_of("base"), written)
+    call()
+    client.options = runner.at_path({ base = written, headers = { ["x-probe-c"] = "3" } })
+    call()
+    assert.are.same({ "base x-probe-a", "base x-probe-a", "base x-probe-a", "base x-probe-a" }, sent)
+    local held = vs.getpath(client:options_map(), runner.path_of("headers")) or {}
+    local probes = {}
+    for k in pairs(held) do
+      if tostring(k):sub(1, 8) == "x-probe-" then
+        probes[#probes + 1] = tostring(k)
+      end
+    end
+    assert.are.same({ "x-probe-a" }, probes)
+    assert.are.equal(KEYLESS_BASE, vs.getpath(client:options_map(), runner.path_of("base")))
   end)
 end)

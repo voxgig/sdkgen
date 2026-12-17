@@ -81,9 +81,6 @@ function renderHeader(Name: string, cred: string, basic: boolean, signed: boolea
   // HTTP Basic is header-only by definition (`Authorization: Basic
   // base64(user:pass)`), so the branch is emitted only here, and only when
   // the model says this API uses it.
-  const basicConst = basic ? `
-    private const string OptionSecret = "secret";` : ''
-
   const basicBlock = basic ? `
         // True HTTP Basic Auth joins the two credentials, base64-encoded - a
         // single token in the header (the branch below) can never
@@ -91,15 +88,12 @@ function renderHeader(Name: string, cred: string, basic: boolean, signed: boolea
         // \`Authorization: Basic base64(user:pass)\`. The password may be
         // empty (RFC 7617): Lob, for one, documents the key as the user with
         // a blank password (\`curl -u key:\`).
-        if (StructUtils.GetPath(options, StructUtils.Jt("auth", "basic")) is bool isBasic &&
-            isBasic)
+        if (SdkOption.Option(ctx, SdkOption.OPTION["auth.basic"]) is true)
         {
-            var secret = StructUtils.GetProp(options, OptionSecret, NotFound);
+            var secret = SdkOption.Option(ctx, SdkOption.OPTION["password"]);
 
-            var noApikey = apikey == null ||
-                (apikey is string akStr && (akStr == NotFound || akStr == ""));
-            var noSecret = secret == null ||
-                (secret is string skStr && (skStr == NotFound || skStr == ""));
+            var noApikey = apikey == null || (apikey is string akStr && akStr == "");
+            var noSecret = secret == null || (secret is string skStr && skStr == "");
 
             if (noApikey)
             {
@@ -108,7 +102,7 @@ function renderHeader(Name: string, cred: string, basic: boolean, signed: boolea
             else
             {
                 var basicPrefix = "";
-                if (StructUtils.GetPath(options, StructUtils.Jt("auth", "prefix")) is string bp)
+                if (SdkOption.Option(ctx, SdkOption.OPTION["auth.prefix"]) is string bp)
                 {
                     basicPrefix = bp;
                 }
@@ -122,7 +116,7 @@ function renderHeader(Name: string, cred: string, basic: boolean, signed: boolea
                     : basicPrefix + " " + b64;
             }
 
-            CredentialMark(ctx, options, !noApikey);
+            CredentialMark(ctx, !noApikey);
             return spec;
         }
 ` : ''
@@ -137,8 +131,6 @@ namespace ${Name}Sdk.Util;
 public static partial class SdkUtility
 {
     private const string HeaderAuth = "${cred}";
-    private const string OptionApikey = "apikey";${basicConst}
-    private const string NotFound = "__NOTFOUND__";
 ${authName('HeaderAuth', true)}
     internal static Spec PrepareAuthUtil(Context ctx)
     {
@@ -146,37 +138,48 @@ ${authName('HeaderAuth', true)}
             "Expected context spec property to be defined.");
 
         var headers = spec.Headers;
-        var options = ctx.Client!.OptionsMap();
 
         // A call passing the credential header as an argument its operation
         // declares sends that value, under the declared or the run-time name.
-        var declared = PrepareAuthName(options);
-        var own = false;
+        var declared = PrepareAuthName(ctx);
+        var own = new List<object?>();
         foreach (var arg in CallArgs(ctx, "header"))
         {
             var wire = arg.Wire.ToLowerInvariant();
             if (arg.Val != null && (wire == HeaderAuth.ToLowerInvariant() || wire == declared))
             {
-                // A redirect to another origin drops what the registry knows.
-                ctx.Utility!.CleanAdd(ctx, StructUtils.Stringify(arg.Val));
-                own = true;
+                own.Add(arg.Val);
             }
         }
-        if (own)
+        // A call's own header of that name is the caller's credential too.
+        foreach (var kv in ctx.Ctrl?.Headers ?? new Dictionary<string, object?>())
         {
-            CredentialMark(ctx, options, true);
+            var key = kv.Key.ToLowerInvariant();
+            if (kv.Value != null && (key == HeaderAuth.ToLowerInvariant() || key == declared))
+            {
+                own.Add(kv.Value);
+            }
+        }
+        if (0 < own.Count)
+        {
+            // A redirect to another origin drops what the registry knows.
+            foreach (var val in own)
+            {
+                ctx.Utility!.CleanAdd(ctx, StructUtils.Stringify(val));
+            }
+            CredentialMark(ctx, true);
             return spec;
         }
 
         // Public APIs that need no auth omit the options.auth block entirely.
-        if (!options.TryGetValue("auth", out var auth) || auth == null)
+        if (null == SdkOption.Option(ctx, SdkOption.OPTION["auth"]))
         {
             headers.Remove(HeaderAuth);
-            CredentialMark(ctx, options, false);
+            CredentialMark(ctx, false);
             return spec;
         }
 ${signedBlock(signed, 'headers.Remove(HeaderAuth);')}
-        var name = PrepareAuthName(options);
+        var name = PrepareAuthName(ctx);
 
         // A credential left under the declared name would travel beside the renamed one.
         if (name != HeaderAuth)
@@ -184,10 +187,9 @@ ${signedBlock(signed, 'headers.Remove(HeaderAuth);')}
             headers.Remove(HeaderAuth);
         }
 
-        var apikey = StructUtils.GetProp(options, OptionApikey, NotFound);
+        var apikey = SdkOption.Option(ctx, SdkOption.OPTION["apikey"]);
 ${basicBlock}
-        var skip = apikey == null ||
-            (apikey is string apikeyStr && (apikeyStr == NotFound || apikeyStr == ""));
+        var skip = apikey == null || (apikey is string apikeyStr && apikeyStr == "");
 
         if (skip)
         {
@@ -196,7 +198,7 @@ ${basicBlock}
         else
         {
             var authPrefix = "";
-            if (StructUtils.GetPath(options, StructUtils.Jt("auth", "prefix")) is string ap)
+            if (SdkOption.Option(ctx, SdkOption.OPTION["auth.prefix"]) is string ap)
             {
                 authPrefix = ap;
             }
@@ -207,7 +209,7 @@ ${basicBlock}
                 : authPrefix + " " + apikeyVal;
         }
 
-        CredentialMark(ctx, options, !skip);
+        CredentialMark(ctx, !skip);
         return spec;
     }
 }
@@ -222,7 +224,8 @@ ${basicBlock}
 // each attempt, so nothing is placed here.
 function signedBlock(signed: boolean, clear: string): string {
   return !signed ? '' : `
-        if ("hmac".Equals(StructUtils.GetPath(options, StructUtils.Jt("__derived__", "scheme", "kind"))))
+        if (SdkOption.Option(ctx, SdkOption.DERIVED.Scheme) is Dictionary<string, object?> scheme &&
+            "hmac".Equals(scheme.GetValueOrDefault("kind")))
         {
             ${clear}
             return spec;
@@ -242,8 +245,6 @@ namespace ${Name}Sdk.Util;
 public static partial class SdkUtility
 {
     private const string QueryAuth = "${cred}";
-    private const string OptionApikey = "apikey";
-    private const string NotFound = "__NOTFOUND__";
 ${authName('QueryAuth', false)}
     internal static Spec PrepareAuthUtil(Context ctx)
     {
@@ -251,17 +252,16 @@ ${authName('QueryAuth', false)}
             "Expected context spec property to be defined.");
 
         var query = spec.Query;
-        var options = ctx.Client!.OptionsMap();
 
         // Public APIs that need no auth omit the options.auth block entirely.
-        if (!options.TryGetValue("auth", out var auth) || auth == null)
+        if (null == SdkOption.Option(ctx, SdkOption.OPTION["auth"]))
         {
             query.Remove(QueryAuth);
-            CredentialMark(ctx, options, false);
+            CredentialMark(ctx, false);
             return spec;
         }
 ${signedBlock(signed, 'query.Remove(QueryAuth);')}
-        var name = PrepareAuthName(options);
+        var name = PrepareAuthName(ctx);
 
         // A credential left under the declared name would travel beside the renamed one.
         if (name != QueryAuth)
@@ -269,10 +269,9 @@ ${signedBlock(signed, 'query.Remove(QueryAuth);')}
             query.Remove(QueryAuth);
         }
 
-        var apikey = StructUtils.GetProp(options, OptionApikey, NotFound);
+        var apikey = SdkOption.Option(ctx, SdkOption.OPTION["apikey"]);
 
-        var skip = apikey == null ||
-            (apikey is string apikeyStr && (apikeyStr == NotFound || apikeyStr == ""));
+        var skip = apikey == null || (apikey is string apikeyStr && apikeyStr == "");
 
         if (skip)
         {
@@ -288,7 +287,7 @@ ${signedBlock(signed, 'query.Remove(QueryAuth);')}
             query[name] = apikeyVal;
         }
 
-        CredentialMark(ctx, options, !skip);
+        CredentialMark(ctx, !skip);
         return spec;
     }
 }
@@ -308,8 +307,6 @@ public static partial class SdkUtility
 {
     private const string CookieAuth = "${cred}";
     private const string HeaderCookie = "cookie";
-    private const string OptionApikey = "apikey";
-    private const string NotFound = "__NOTFOUND__";
 ${authName('CookieAuth', false)}
     // Rewrites the cookie header with the named pair removed, then set to the
     // value when it is not null; every other cookie is kept in order.
@@ -337,17 +334,16 @@ ${authName('CookieAuth', false)}
             "Expected context spec property to be defined.");
 
         var headers = spec.Headers;
-        var options = ctx.Client!.OptionsMap();
 
         // Public APIs that need no auth omit the options.auth block entirely.
-        if (!options.TryGetValue("auth", out var auth) || auth == null)
+        if (null == SdkOption.Option(ctx, SdkOption.OPTION["auth"]))
         {
             PrepareAuthCookie(headers, CookieAuth, null);
-            CredentialMark(ctx, options, false);
+            CredentialMark(ctx, false);
             return spec;
         }
 ${signedBlock(signed, 'PrepareAuthCookie(headers, CookieAuth, null);')}
-        var name = PrepareAuthName(options);
+        var name = PrepareAuthName(ctx);
 
         // A credential left under the declared name would travel beside the renamed one.
         if (name != CookieAuth)
@@ -355,17 +351,16 @@ ${signedBlock(signed, 'PrepareAuthCookie(headers, CookieAuth, null);')}
             PrepareAuthCookie(headers, CookieAuth, null);
         }
 
-        var apikey = StructUtils.GetProp(options, OptionApikey, NotFound);
+        var apikey = SdkOption.Option(ctx, SdkOption.OPTION["apikey"]);
 
-        var skip = apikey == null ||
-            (apikey is string apikeyStr && (apikeyStr == NotFound || apikeyStr == ""));
+        var skip = apikey == null || (apikey is string apikeyStr && apikeyStr == "");
 
         // Spliced in, replacing an earlier pair of the same name, beside any
         // cookie the caller set. No prefix - a cookie value is the credential
         // itself.
         PrepareAuthCookie(headers, name, skip ? null : apikey as string ?? "");
 
-        CredentialMark(ctx, options, !skip);
+        CredentialMark(ctx, !skip);
         return spec;
     }
 }
@@ -378,28 +373,28 @@ ${signedBlock(signed, 'PrepareAuthCookie(headers, CookieAuth, null);')}
 function authName(declared: string, header: boolean): string {
   return `
     // The client's auth.name option, when set, replaces the name the API declares.
-    private static string PrepareAuthName(object? options) =>
-        StructUtils.GetPath(options, StructUtils.Jt("auth", "name")) is string name && name != ""
+    private static string PrepareAuthName(Context ctx) =>
+        SdkOption.Option(ctx, SdkOption.OPTION["auth.name"]) is string name && name != ""
             ? ${header ? 'name.ToLowerInvariant()' : 'name'} : ${declared};
 
 ${!header ? '' : `    // A header the caller set under the scheme's name in another case is not
     // cleared, and goes out.
-    private static bool OwnSpelled(IDictionary<string, object?>? headers, object? options)
+    private static bool OwnSpelled(Context ctx, IDictionary<string, object?>? headers)
     {
-        var named = new[] { ${declared}.ToLowerInvariant(), PrepareAuthName(options) };
+        var named = new[] { ${declared}.ToLowerInvariant(), PrepareAuthName(ctx) };
         return headers != null && headers.Keys.Any(key => named.Contains(key.ToLowerInvariant()));
     }
 
 `}    // Whether a credential went onto this request under the scheme's name, kept on
     // the call's context for the error a 401 or 403 becomes. None where the secrets
     // feature places the credential, later and perhaps on another thread.
-    private static void CredentialMark(Context ctx, Dictionary<string, object?> options, bool sent)
+    private static void CredentialMark(Context ctx, bool sent)
     {
-        if (ctx.Out == null || SecretsActive(options))
+        if (ctx.Out == null || SdkOption.SecretsActive(ctx))
         {
             return;
         }
-${!header ? '' : `        if (!sent && OwnSpelled(ctx.Spec?.Headers, options))
+${!header ? '' : `        if (!sent && OwnSpelled(ctx, ctx.Spec?.Headers))
         {
             return;
         }
@@ -408,16 +403,17 @@ ${!header ? '' : `        if (!sent && OwnSpelled(ctx.Spec?.Headers, options))
             ctx.Out["credential"] = new Dictionary<string, object?> { ["sent"] = sent };
             return;
         }
-        var needs = StructUtils.GetPath(options, StructUtils.Jt("__derived__", "scheme", "needs")) as System.Collections.IList
+        var scheme = SdkOption.Option(ctx, SdkOption.DERIVED.Scheme) as Dictionary<string, object?>;
+        var needs = scheme?.GetValueOrDefault("needs") as System.Collections.IList
             ?? ctx.Config?.GetValueOrDefault("needs") as System.Collections.IList;
         var listed = null == needs ? new List<object?>() : needs.Cast<object?>().ToList();
         ctx.Out["credential"] = new Dictionary<string, object?>
         {
             ["sent"] = sent,
-            ["off"] = !options.TryGetValue("auth", out var auth) || auth == null,
+            ["off"] = null == SdkOption.Option(ctx, SdkOption.OPTION["auth"]),
             ["needs"] = listed,
             ["unset"] = listed.Where(need =>
-                !(options.GetValueOrDefault(need?.ToString() ?? "") is string value && 0 < value.Length)).ToList(),
+                !(SdkOption.OptionAt(ctx, need?.ToString() ?? "") is string value && 0 < value.Length)).ToList(),
         };
     }
 `

@@ -1,5 +1,5 @@
 
-import { cmp, Content, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,7 +7,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { kotlinVarName, kotlinPackage, kotlinListMatch, kotlinString } from './utility_kotlin'
+import { kotlinVarName, kotlinPackage, kotlinListMatch, kotlinString, quickClient, quickOptions } from './utility_kotlin'
 
 
 // A type-correct Kotlin literal for a param: numeric/boolean/array/object
@@ -45,18 +45,7 @@ import ${kotlinPackage(model)}.core.${SDK}
 ${shown ? `import ${kotlinPackage(model)}.core.SdkEntity\n` : ''}
 `)
 
-  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const ctorFields = [
-    ...(showKey ? [`"apikey" to System.getenv("${envName(model)}_APIKEY"),`] : []),
-    ...(showSecret ? [`"secret" to System.getenv("${envName(model)}_SECRET"),`] : []),
-    ...(0 === svars.length ? [] : [`"server" to mutableMapOf<String, Any?>(` +
-      svars.map((v: any) => `"${v.name}" to "<${v.name}>"`).join(', ') + `),`]),
-  ]
-  const ctor = 0 === ctorFields.length
-    ? `${SDK}()`
-    : `${SDK}(mutableMapOf<String, Any?>(${ctorFields.map((f: string) => '\n    ' + f).join('')}\n))`
-
-  Content(`val client = ${ctor}
+  Content(`val client = ${quickClient(model, quickOptions(model, showKey, showSecret))}
 
 `)
 

@@ -4,12 +4,18 @@ import {
   cmp,
   entitySpecMap,
   optionSpec,
+  optionTable,
+  stringLiteral,
+  templateSafe,
 } from '@voxgig/sdkgen'
 
 
 import {
   Model,
 } from '@voxgig/apidef'
+
+
+import { LANG } from './Language_zig'
 
 
 const Schema = cmp(async function Schema(props: any) {
@@ -20,6 +26,7 @@ const Schema = cmp(async function Schema(props: any) {
 
   const optspec = optionSpec(model, target.name)
   const entityspec = entitySpecMap(model, target.name) || {}
+  const option = optionTable(model, target.name).map(optionEntry).join('')
 
   // Beside config.zig, in core, and for the same reason: core owns the
   // generated data, so nothing in utility or feature has to reach up for it.
@@ -28,16 +35,22 @@ const Schema = cmp(async function Schema(props: any) {
     Content(`// ${model.const.Name} SDK: generated schemas. Do not edit.
 //
 // Built from the model: \`main.kit.optspec\` and each feature's
-// \`config.options\` for the option spec; entity \`fields{}.type\` for the
-// entity specs.
+// \`config.options\` for the option spec; the option records for OPTION;
+// entity \`fields{}.type\` for the entity specs.
 
 const h = @import("helpers.zig");
 const jsonparse = @import("../utility/jsonparse.zig");
+const OptionEntry = @import("../utility/option.zig").OptionEntry;
 const Value = h.Value;
 
 const OPTSPEC_DATA: []const u8 = ${JSON.stringify(JSON.stringify(optspec))};
 
 const ENTITYSPEC_DATA: []const u8 = ${JSON.stringify(JSON.stringify(entityspec))};
+
+/// Each option in slot order: the path a caller sets it at, the earlier
+/// paths a caller is refused at, and its flags.
+pub const OPTION = [_]OptionEntry{
+${templateSafe(LANG, option)}};
 
 /// The option spec make_options validates client options against.
 ///
@@ -84,6 +97,23 @@ pub fn shared_entityspec() Value {
 `)
   })
 })
+
+
+// Only what differs from a blank entry is written.
+function optionEntry(entry: any): string {
+  const text = (val: string) => stringLiteral(LANG, String(val))
+  const fields = ['.id = ' + text(entry.id), '.slot = ' + entry.slot, '.path = ' + text(entry.path)]
+  if (null != entry.home) fields.push('.home = ' + text(entry.home))
+  if (0 < entry.was.length) fields.push('.was = &.{ ' + entry.was.map(text).join(', ') + ' }')
+  for (const flag of ['active', 'required', 'secret']) {
+    if (true === entry[flag]) fields.push('.' + flag + ' = true')
+  }
+  if (null != entry.retired) fields.push('.retired = ' + text(entry.retired))
+  if (undefined !== entry.default) fields.push('.default = ' + text(JSON.stringify(entry.default)))
+  if (null != entry.feature) fields.push('.feature = ' + text(entry.feature))
+  if (null != entry.key) fields.push('.key = ' + text(entry.key))
+  return '    .{ ' + fields.join(', ') + ' },\n'
+}
 
 
 export {

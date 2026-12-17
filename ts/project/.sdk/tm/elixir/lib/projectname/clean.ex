@@ -72,14 +72,22 @@ defmodule ProjectName.Clean do
   end
 
   # A context without a registry (make_error accepts a bare one) still masks
-  # by the schema defaults.
+  # by the schema defaults, read where the option records put them.
   defp clean_config(ctx) do
     cfg = if S.ismap(ctx), do: S.getprop(ctx, "cleancfg"), else: nil
 
     if S.ismap(cfg) do
       cfg
     else
-      make_clean_config(S.getprop(ProjectName.Schema.optspec(), "clean"))
+      spec = ProjectName.Schema.optspec()
+
+      make_clean_config(
+        S.jm(
+          Enum.flat_map(["active", "keys", "mask", "hint", "min"], fn key ->
+            [key, ProjectName.Option.walk(spec, ProjectName.Option.path("clean." <> key))]
+          end)
+        )
+      )
     end
   end
 
@@ -168,9 +176,9 @@ defmodule ProjectName.Clean do
   # Every scalar under a sensitive name, at any depth and of any shape: a
   # credential mistyped as a map or a number is still a credential, and the
   # validation error that rejects it quotes it.
-  @spec clean_add_sensitive(Utility.vmap() | nil, term()) :: term()
-  def clean_add_sensitive(ctx, val) do
-    clean_add_sensitive_at(ctx, clean_config(ctx), val, false, 0, [])
+  @spec clean_add_sensitive(Utility.vmap() | nil, term(), boolean()) :: term()
+  def clean_add_sensitive(ctx, val, under \\ false) do
+    clean_add_sensitive_at(ctx, clean_config(ctx), val, under, 0, [])
   end
 
   defp clean_add_sensitive_at(ctx, cfg, val, under, depth, seen) do

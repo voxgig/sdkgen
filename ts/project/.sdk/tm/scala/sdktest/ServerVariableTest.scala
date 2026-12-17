@@ -18,7 +18,7 @@ object SdkServerTestMain {
     rep.scope("server.missing") {
       for (server <- List(om(), om("zzvar" -> ""))) {
         val err =
-          try { new ProjectNameSDK(om("base" -> BASE, "server" -> server, "auth" -> null)); null }
+          try { new ProjectNameSDK(SdkTestSupport.atPath(om("base" -> BASE, "server" -> server, "auth" -> null))); null }
           catch { case e: SdkError => e }
         rep.check("server.missing.fails", err != null,
           "construction should fail without a value for zzvar: " + server)
@@ -31,17 +31,19 @@ object SdkServerTestMain {
     }
 
     rep.scope("server.filled") {
-      val client = new ProjectNameSDK(om("base" -> BASE, "server" -> om("zzvar" -> "T1"), "auth" -> null))
-      rep.eq("server.filled", "https://api.example.test/botT1", client.optionsMap().get("base"))
+      val client = new ProjectNameSDK(SdkTestSupport.atPath(
+        om("base" -> BASE, "server" -> om("zzvar" -> "T1"), "auth" -> null)))
+      rep.eq("server.filled", "https://api.example.test/botT1", SdkTestSupport.atHome(client.optionsMap()).get("base"))
     }
 
     rep.scope("server.testmode") {
-      val client = new ProjectNameSDK(om("base" -> BASE, "test" -> om("active" -> SdkTestSupport.B(true))))
+      val client = new ProjectNameSDK(SdkTestSupport.atPath(
+        om("base" -> BASE, "test" -> om("active" -> SdkTestSupport.B(true)))))
       rep.eq("server.testmode.option", "https://api.example.test/bottest-zzvar",
-        client.optionsMap().get("base"))
-      val mock = ProjectNameSDK.testSDK(null, om("base" -> BASE))
+        SdkTestSupport.atHome(client.optionsMap()).get("base"))
+      val mock = ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(om("base" -> BASE)))
       rep.eq("server.testmode.feature", "https://api.example.test/bottest-zzvar",
-        mock.optionsMap().get("base"))
+        SdkTestSupport.atHome(mock.optionsMap()).get("base"))
     }
 
     rep.finish("SERVER")

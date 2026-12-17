@@ -24,6 +24,8 @@ public final class Control {
   public var cancelled: Bool { signal?() == true }
   // One of the point's declared response types, sent as Accept.
   public var accept: String? = nil
+  // Headers for this call alone, over the client's headers option.
+  public var headers: VMap? = nil
 
   public init() {}
 }

@@ -118,7 +118,7 @@ let () =
       if has_streaming then begin
         (* Streaming feature active: yields from the streaming iterator. *)
         let sfeat = jo [("feature", jo [("streaming", jo [("active", Bool true)])])] in
-        let sclient = Sdk_client.test_with (jo [("entity", mk_seed ())]) sfeat in
+        let sclient = Sdk_client.test_with (jo [("entity", mk_seed ())]) (at_path sfeat) in
         let sent = Sdk_client.${fn} sclient Noval in
         check_int "stream (streaming active) count"
           (List.length (List.of_seq (sent.e_stream "list" (empty_map ()) Noval))) 3;
@@ -126,7 +126,7 @@ let () =
         (* chunkSize groups items into batches: 3 items / 2 -> 2 batches. *)
         let cfeat = jo [("feature", jo [("streaming",
                           jo [("active", Bool true); ("chunkSize", Num 2.)])])] in
-        let cclient = Sdk_client.test_with (jo [("entity", mk_seed ())]) cfeat in
+        let cclient = Sdk_client.test_with (jo [("entity", mk_seed ())]) (at_path cfeat) in
         let cent = Sdk_client.${fn} cclient Noval in
         check_int "stream chunkSize batch count"
           (List.length (List.of_seq (cent.e_stream "list" (empty_map ()) Noval))) 2
@@ -151,7 +151,7 @@ let () =
         (List.length (List.of_seq (ent2.e_stream "list" (empty_map ()) quiet))) 0;
       if Harness.has_feature "rbac" then begin
         let denied = Sdk_client.test_with Noval
-            (jo [("feature", jo [("rbac", jo [("active", Bool true); ("deny", Bool true)])])]) in
+            (at_path (jo [("feature", jo [("rbac", jo [("active", Bool true); ("deny", Bool true)])])])) in
         let dent = Sdk_client.${fn} denied Noval in
         let derr = (try ignore (List.of_seq (dent.e_stream "list" (empty_map ()) Noval)); None
                     with e -> Some e) in
@@ -209,7 +209,7 @@ let () =
   test "${ocamlString(entity.name)}.validate" (fun () ->
       if Harness.has_feature "validate" then begin
         let client = Sdk_client.test_with Noval
-            (jo [("feature", jo [("validate", jo [("active", Bool true)])])]) in
+            (at_path (jo [("feature", jo [("validate", jo [("active", Bool true)])])])) in
         let ent = Sdk_client.${fn} client Noval in
         let err = (try ignore (ent.e_${bad.op} (jo [${args}]) Noval); None with e -> Some e) in
         check_str "validate refuses an invalid request"

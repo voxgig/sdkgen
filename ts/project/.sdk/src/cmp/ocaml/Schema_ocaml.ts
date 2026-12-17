@@ -4,6 +4,7 @@ import {
   cmp,
   entitySpecMap,
   optionSpec,
+  optionTable,
 } from '@voxgig/sdkgen'
 
 
@@ -25,13 +26,15 @@ const Schema = cmp(async function Schema(props: any) {
 
   const optspec = optionSpec(model, target.name)
   const entityspec = entitySpecMap(model, target.name) || {}
+  const option = optionTable(model, target.name).map(optionEntry).join('')
 
   File({ name: 'sdk_schema.' + target.ext }, () => {
 
     Content(`(* ${model.const.Name} SDK: generated schemas. Do not edit.
  *
  * Built from the model: main.kit.optspec and each feature's config.options
- * for the option spec; entity fields{}.type for the entity specs.
+ * for the option spec; the option records for option_table; entity
+ * fields{}.type for the entity specs.
  *
  * opt_spec_value () - the option spec make_options validates client options
  * against. entity_spec_value () - per-entity data and request specs, keyed by
@@ -42,10 +45,16 @@ const Schema = cmp(async function Schema(props: any) {
  * validates AGAINST the spec and writes into the options, never into it. *)
 
 open Voxgig_struct
+open Sdk_types
 
 let optspec_data = "${ocamlString(JSON.stringify(optspec))}"
 
 let entityspec_data = "${ocamlString(JSON.stringify(entityspec))}"
+
+(* Each option in slot order: the path a caller sets it at, the earlier paths
+ * a caller is refused at, and its flags. *)
+let option_table : option_entry array = [|
+${option}|]
 
 let optspec_memo : value option ref = ref None
 
@@ -69,6 +78,28 @@ let entity_spec_value () : value =
 `)
   })
 })
+
+
+// Only what differs from a blank entry is written.
+function optionEntry(entry: any): string {
+  const text = (val: any) => '"' + ocamlString(String(val)) + '"'
+  const list = (vals: string[]) => '[' + vals.map(text).join('; ') + ']'
+  const some = (val: any) => 'Some ' + text(val)
+  const fields = ['oe_id = ' + text(entry.id), 'oe_slot = ' + entry.slot,
+    'oe_path = ' + text(entry.path), 'oe_keys = ' + list(String(entry.path).split('.'))]
+  if (null != entry.home) fields.push('oe_home = ' + some(entry.home))
+  if (0 < entry.was.length) fields.push('oe_was = ' + list(entry.was))
+  for (const flag of ['active', 'required', 'secret']) {
+    if (true === entry[flag]) fields.push('oe_' + flag + ' = true')
+  }
+  if (null != entry.retired) fields.push('oe_retired = ' + some(entry.retired))
+  if (undefined !== entry.default) {
+    fields.push('oe_default = Sdk_json.json_read ' + text(JSON.stringify(entry.default)))
+  }
+  if (null != entry.feature) fields.push('oe_feature = ' + some(entry.feature))
+  if (null != entry.key) fields.push('oe_key = ' + some(entry.key))
+  return '  { blank_option with ' + fields.join('; ') + ' };\n'
+}
 
 
 export {

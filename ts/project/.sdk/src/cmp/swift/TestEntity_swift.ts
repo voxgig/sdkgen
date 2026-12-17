@@ -45,8 +45,8 @@ ${freedTest(Name, entity)}`)
     let fixtures = vm(("entity", .map(vm(("${entity.name}", .map(vm(
       ("s1", .map(vm(("id", .string("s1"))))),
       ("s2", .map(vm(("id", .string("s2"))))))))))))
-    let sdkopts: VMap? = !${entity.Name}EntityTest.hasFeature("streaming") ? nil : vm(
-      ("feature", .map(vm(("streaming", .map(vm(("active", .bool(true)))))))))
+    let sdkopts: VMap? = !${entity.Name}EntityTest.hasFeature("streaming") ? nil : SdkRunner.atPath(vm(
+      ("feature", .map(vm(("streaming", .map(vm(("active", .bool(true))))))))))
     let sdk = ${Name}SDK.testSDK(fixtures, sdkopts)
     let ent = sdk.${entity.Name}()
 
@@ -87,8 +87,8 @@ ${freedTest(Name, entity)}`)
     XCTAssertEqual(quiet.count, 0, "throw false should end the stream quietly")
 
     if ${entity.Name}EntityTest.hasFeature("rbac") {
-      let denied = ${Name}SDK.testSDK(nil,
-        vm(("feature", .map(vm(("rbac", .map(vm(("active", .bool(true)), ("deny", .bool(true))))))))))
+      let denied = ${Name}SDK.testSDK(nil, SdkRunner.atPath(
+        vm(("feature", .map(vm(("rbac", .map(vm(("active", .bool(true)), ("deny", .bool(true)))))))))))
       var denyerr: Error? = nil
       do { _ = try denied.${entity.Name}().stream("list", VMap(), nil) } catch { denyerr = error }
       XCTAssertEqual((denyerr as? ${Name}Error)?.code, "rbac_denied",
@@ -138,7 +138,8 @@ ${freedTest(Name, entity)}`)
   // An invalid request fails with validate's own error, before it is sent.
   func testValidate() throws {
     try XCTSkipUnless(${entity.Name}EntityTest.hasFeature("validate"), "feature not present in this SDK: validate")
-    let client = ${Name}SDK.testSDK(nil, vm(("feature", .map(vm(("validate", .map(vm(("active", .bool(true))))))))))
+    let client = ${Name}SDK.testSDK(nil, SdkRunner.atPath(
+      vm(("feature", .map(vm(("validate", .map(vm(("active", .bool(true)))))))))))
     var err: Error? = nil
     do { _ = try client.${entity.Name}().${bad.op}(vm(${args}), nil) } catch { err = error }
     XCTAssertEqual((err as? ${Name}Error)?.code, "validate_failed",
@@ -172,8 +173,8 @@ function freedTest(Name: string, entity: any): string {
   return `
   func testFreed() throws {
     struct Held { weak var ent: ${Name}EntityBase? }
-    let sdkopts: VMap? = !${entity.Name}EntityTest.hasFeature("streaming") ? nil : vm(
-      ("feature", .map(vm(("streaming", .map(vm(("active", .bool(true)))))))))
+    let sdkopts: VMap? = !${entity.Name}EntityTest.hasFeature("streaming") ? nil : SdkRunner.atPath(vm(
+      ("feature", .map(vm(("streaming", .map(vm(("active", .bool(true))))))))))
     let sdk = ${Name}SDK.testSDK(vm(("entity", .map(vm(("${entity.name}", .map(vm(
       ("f1", .map(vm(("id", .string("f1"))))),
       ("f2", .map(vm(("id", .string("f2")))))))))))), sdkopts)

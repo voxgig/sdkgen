@@ -76,7 +76,7 @@ test "${method}_stream_smoke" {
     }) }});
     if (fh.fh_has_feature("streaming")) {
         const sdkopts = h.jo(&.{.{ "feature", h.jo(&.{.{ "streaming", h.jo(&.{.{ "active", h.vbool(true) }}) }}) }});
-        const testsdk = sdk.test_sdk(h.jo(&.{.{ "entity", fixture }}), sdkopts);
+        const testsdk = sdk.test_sdk(h.jo(&.{.{ "entity", fixture }}), fh.at_path(sdkopts));
         const e = testsdk.${method}(vnull());
         const items = e.stream("list", vnull(), vnull());
         try std.testing.expect(items == .ok and items.ok.len == 2);
@@ -104,7 +104,7 @@ test "${method}_stream_error" {
             .{ "active", h.vbool(true) },
             .{ "deny", h.vbool(true) },
         }) }}) }});
-        switch (sdk.test_sdk(vnull(), deny).${method}(vnull()).stream("list", vnull(), vnull())) {
+        switch (sdk.test_sdk(vnull(), fh.at_path(deny)).${method}(vnull()).stream("list", vnull(), vnull())) {
             .err => |er| try std.testing.expect(std.mem.eql(u8, er.code, "rbac_denied")),
             .ok => try std.testing.expect(false),
         }
@@ -130,7 +130,7 @@ test "${method}_stream_ctrl" {
 test "${method}_validate" {
     if (!fh.fh_has_feature("validate")) return error.SkipZigTest;
     const opts = h.jo(&.{.{ "feature", h.jo(&.{.{ "validate", h.jo(&.{.{ "active", h.vbool(true) }}) }}) }});
-    switch (sdk.test_sdk(vnull(), opts).${method}(vnull()).${bad.op}(h.jo(&.${zigElems(args)}), vnull())) {
+    switch (sdk.test_sdk(vnull(), fh.at_path(opts)).${method}(vnull()).${bad.op}(h.jo(&.${zigElems(args)}), vnull())) {
         .err => |er| try std.testing.expect(std.mem.eql(u8, er.code, "validate_failed")),
         .ok => try std.testing.expect(false),
     }

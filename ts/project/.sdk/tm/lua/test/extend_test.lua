@@ -12,7 +12,11 @@
 -- it runs in every generated SDK.
 
 local sdk = require("project-name-_sdk")
+local runner = require("test.runner")
 local BaseFeature = require("feature.base_feature")
+
+-- Why this SDK has no extend option, where its model retires it.
+local RETIRED = require("schema").OPTION.extend.retired
 
 
 -- The smallest feature that reproduces the cycle: an init that keeps the
@@ -40,7 +44,7 @@ end
 -- is the one every consumer takes. The transport records and answers.
 local function live_client(extend)
   local calls = 0
-  local client = sdk.new({
+  local client = sdk.new(runner.at_path({
     auth = false,
     base = "http://extend.test/api",
     system = {
@@ -54,7 +58,7 @@ local function live_client(extend)
     },
     feature = { probe = { active = true } },
     extend = extend,
-  })
+  }))
   return client, function() return calls end
 end
 
@@ -62,6 +66,10 @@ end
 describe("extend", function()
 
   it("installs the instance and initialises it", function()
+    if RETIRED ~= nil then
+      pending("this SDK retires the extend option: " .. tostring(RETIRED))
+      return
+    end
     local probe = probe_feature()
     local client = live_client({ probe })
 
@@ -75,6 +83,10 @@ describe("extend", function()
   end)
 
   it("consumes options.extend so the options map is not cyclic", function()
+    if RETIRED ~= nil then
+      pending("this SDK retires the extend option: " .. tostring(RETIRED))
+      return
+    end
     local probe = probe_feature()
     local client = live_client({ probe })
 
@@ -88,6 +100,10 @@ describe("extend", function()
   end)
 
   it("a request runs prepare_auth over the options with the feature installed", function()
+    if RETIRED ~= nil then
+      pending("this SDK retires the extend option: " .. tostring(RETIRED))
+      return
+    end
     local probe = probe_feature()
     local client, calls = live_client({ probe })
 

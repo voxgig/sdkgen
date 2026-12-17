@@ -15,6 +15,7 @@ const control = @import("../core/control.zig");
 const response_mod = @import("../core/response.zig");
 const sup = @import("support.zig");
 const transfer = @import("../core/transfer.zig");
+const option = @import("../utility/option.zig");
 pub const table = @import("binary/plugins.zig");
 const session = @import("binary/session.zig");
 
@@ -767,7 +768,7 @@ pub const Core = struct {
         const max: u64 = binary.max_buffer(ctx);
         if (memory) {
             if (length) |len| {
-                if (len > max) return .{ .err = mk("binary_too_large", fmt("response: body of {d} bytes exceeds maxBuffer ({d} bytes)", .{ len, max })) };
+                if (len > max) return .{ .err = mk("binary_too_large", fmt("response: body of {d} bytes exceeds {s} ({d} bytes)", .{ len, option.path("limit.buffer"), max })) };
             }
         }
 
@@ -805,7 +806,7 @@ pub const Core = struct {
         return .{ .ok = .{
             .length = length,
             .cap = if (memory) max else if (length == null) max_bytes else null,
-            .cap_name = if (memory) "maxBuffer" else "maxBytes",
+            .cap_name = if (memory) option.path("limit.buffer") else "maxBytes",
             .digest = if (self.plugins.digest != null) digest else null,
         } };
     }

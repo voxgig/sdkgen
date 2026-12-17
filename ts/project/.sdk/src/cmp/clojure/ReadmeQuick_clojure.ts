@@ -1,12 +1,12 @@
 
-import { cmp, each, Content, envName, canonKey, canonScalarKey, opRequestShape, entityIdField, entityDataIdField, entityOps, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList, hasParamAncestors } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonKey, canonScalarKey, opRequestShape, entityIdField, entityDataIdField, entityOps, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList, hasParamAncestors } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-import { cljListMatch, cljString } from './utility_clojure'
+import { cljListMatch, cljString, quickClient } from './utility_clojure'
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
@@ -31,16 +31,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
   // The constructor refuses a templated URL it has no value for, so the quick
   // start passes each variable the URL uses with no default.
-  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const ctorFields = [
-    ...(showKey ? [`"apikey" (System/getenv "${envName(model)}_APIKEY")`] : []),
-    ...(showSecret ? [`"secret" (System/getenv "${envName(model)}_SECRET")`] : []),
-    ...(0 === svars.length ? [] : [`"server" (vs/jm ` +
-      svars.map((v: any) => `"${v.name}" "<${v.name}>"`).join(' ') + `)`]),
-  ]
-  const ctor = 0 === ctorFields.length
-    ? `(api/make-sdk nil)`
-    : `(api/make-sdk (vs/jm ${ctorFields.join(' ')}))`
+  const ctor = quickClient(model, showKey, showSecret)
 
   // A type-correct Clojure literal for a param.
   const cljLit = (type: any, placeholder: string = 'example'): string => {

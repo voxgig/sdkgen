@@ -84,6 +84,9 @@ defmodule ProjectName.Context do
         if is_function(sg, 0), do: S.setprop(ctrl, "signal", sg)
         acc = S.getprop(ctrl_raw, "accept")
         if is_binary(acc), do: S.setprop(ctrl, "accept", acc)
+        # This call's own headers, over the client's: a nil removes one.
+        hd = S.getprop(ctrl_raw, "headers")
+        if S.ismap(hd), do: S.setprop(ctrl, "headers", hd)
         S.setprop(ctx, "ctrl", ctrl)
 
       basectx != nil and bp.("ctrl") != nil and gp.("opname") == nil ->
@@ -104,6 +107,8 @@ defmodule ProjectName.Context do
     S.setprop(ctx, "config", inh_map.("config"))
     S.setprop(ctx, "entopts", inh_map.("entopts"))
     S.setprop(ctx, "options", inh_map.("options"))
+    # The options as make_options read them, each in its slot.
+    S.setprop(ctx, "optable", inh.("optable"))
     # The clean registry, beside the options rather than in them.
     S.setprop(ctx, "cleancfg", inh_map.("cleancfg"))
     S.setprop(ctx, "entity", inh.("entity"))

@@ -102,31 +102,31 @@ const SUITES: Record<string, Suite> = {
   },
   kotlin: {
     file: 'kotlin/test/feature/secrets/SecretsTest.kt',
-    gate: /@BeforeEach\s*fun \w+\(test: TestInfo\) \{\s*if \(true == test\.testMethod\.map \{ it\.name\.startsWith\("authOff"\) \}\.orElse\(false\)\) \{\s*return\s*\}\s*Assumptions\.assumeTrue\(\s*true == Helpers\.toMapAny\(Config\.sharedConfig\(\)\["options"\]\)\?\.containsKey\("auth"\),/,
+    gate: /@BeforeEach\s*fun \w+\(test: TestInfo\) \{\s*if \(true == test\.testMethod\.map \{ it\.name\.startsWith\("authOff"\) \}\.orElse\(false\)\) \{\s*return\s*\}\s*Assumptions\.assumeTrue\(\s*RunnerSupport\.atHome\(Helpers\.toMapAny\(Config\.sharedConfig\(\)\["options"\]\) \?: linkedMapOf\(\)\)\s*\.containsKey\("auth"\),/,
     whole: (src) => 1 === count(src, /fun authOff\w+\(\)/g) ? null : 'not one auth-off test',
   },
   scala: {
     file: 'scala/sdktest/feature/secrets/SecretsTestMain.scala',
-    gate: /def main\(args: Array\[String\]\): Unit = \{\s*(\/\/[^\n]*\n\s*)*val declared = SCALAPACKAGE\.core\.Config\.sharedConfig\(\)\.get\("options"\)\.asInstanceOf\[JMap\[String, Object\]\]\s*\.containsKey\("auth"\)\s*if \(!declared\) \{\s*println\("SKIP secrets: [^"]+"\)\s*\}\s*val placing: List\[\(String, \(\) => Unit\)\] = List\(/,
+    gate: /def main\(args: Array\[String\]\): Unit = \{\s*(\/\/[^\n]*\n\s*)*val declared = SdkTestSupport\.atHome\(\s*SCALAPACKAGE\.core\.Config\.sharedConfig\(\)\.get\("options"\)\.asInstanceOf\[JMap\[String, Object\]\]\)\.containsKey\("auth"\)\s*if \(!declared\) \{\s*println\("SKIP secrets: [^"]+"\)\s*\}\s*val placing: List\[\(String, \(\) => Unit\)\] = List\(/,
     whole: (src) => /val cases: List\[\(String, \(\) => Unit\)\] =\s*\(if \(declared\) placing else Nil\) :\+ \("authOff" -> \(\(\) => testAuthOff\(declared\)\)\)/.test(src)
       ? null : 'the auth-off case is not run whatever the config declares',
   },
   lua: {
     file: 'lua/test/feature/secrets/secrets_feature_test.lua',
-    gate: /^describe\("secrets", function\(\)\s*(--[^\n]*\n\s*)*if nil == \(require\("config_shared"\)\(\)\.options or \{\}\)\.auth then\s*pending\("[^"]+"\)\s*return\s*end/m,
+    gate: /^describe\("secrets", function\(\)\s*(--[^\n]*\n\s*)*if nil == runner\.at_home\(require\("config_shared"\)\(\)\.options or \{\}\)\.auth then\s*pending\("[^"]+"\)\s*return\s*end/m,
     whole: (src) => 2 === count(src, /^describe\(/gm) &&
       1 === count(src, /^describe\("secrets with auth off", function\(\)$/gm)
       ? null : 'not the gated describe and the auth-off one',
   },
   swift: {
     file: 'swift/Tests/ProjectNameSDKTests/feature/secrets/SecretsFeatureTest.swift',
-    gate: /override func setUpWithError\(\) throws \{\s*try super\.setUpWithError\(\)\s*guard nil != gp\(SdkConfig\.sharedConfig\(\), "options"\)\.asMap\?\.entries\["auth"\]\s*\|\| name\.contains\("testAuthOff"\) else \{\s*throw XCTSkip\(/,
+    gate: /override func setUpWithError\(\) throws \{\s*try super\.setUpWithError\(\)\s*guard nil != SdkRunner\.atHome\(gp\(SdkConfig\.sharedConfig\(\), "options"\)\.asMap\)\.entries\["auth"\]\s*\|\| name\.contains\("testAuthOff"\) else \{\s*throw XCTSkip\(/,
     whole: (src) => 1 !== count(src, /: XCTestCase \{$/gm) ? 'not one test class'
       : 1 === count(src, /func testAuthOff\w+\(\)/g) ? null : 'not one auth-off test',
   },
   csharp: {
     file: 'csharp/test/feature/secrets/SecretsFeatureTest.cs',
-    gate: /if \(DeclaresAuth\(\)\)\s*\{\s*return false;\s*\}\s*Console\.WriteLine\("SKIP " \+ test \+ ": [^"]+"\);\s*return true;\s*\}\s*private static bool DeclaresAuth\(\) =>\s*SdkConfig\.SharedConfig\(\)\["options"\] is Dictionary<string, object\?> options &&\s*options\.ContainsKey\("auth"\);/,
+    gate: /if \(DeclaresAuth\(\)\)\s*\{\s*return false;\s*\}\s*Console\.WriteLine\("SKIP " \+ test \+ ": [^"]+"\);\s*return true;\s*\}\s*private static bool DeclaresAuth\(\) =>\s*SdkConfig\.SharedConfig\(\)\["options"\] is Dictionary<string, object\?> options &&\s*TestRunner\.AtHome\(options\)\.ContainsKey\("auth"\);/,
     each: {
       test: /^ {4}\[(Fact|Theory)\b[^\n]*\n {4}public void (?!AuthOff)/gm,
       guarded: /^ {4}\[Fact\]\n {4}public void \w+\(\)\n {4}\{\n {8}if \(SkippedWithoutAuth\(\)\) return;\n/gm,
@@ -142,7 +142,7 @@ const SUITES: Record<string, Suite> = {
   },
   zig: {
     file: 'zig/test/feature/secrets/secrets_test.zig',
-    gate: /fn placesCredential\(\) bool \{\s*if \(h\.getp\(h\.getp\(sdk\.make_config\(\), "options"\), "auth"\) == \.object\) return placesKey\(\);\s*std\.debug\.print\("\\n {2}SKIP secrets: [^"]+\\n", \.\{\}\);\s*return false;\s*\}\s*(\/\/[^\n]*\n\s*)*fn placesKey\(\) bool \{\s*if \(keyed\(vnull\(\)\) != null\) return true;\s*std\.debug\.print\("\\n {2}SKIP secrets: \{s\}\\n", \.\{UNKEYED\}\);\s*return false;/,
+    gate: /fn placesCredential\(\) bool \{\s*if \(h\.getp\(fh\.at_home\(h\.getp\(sdk\.make_config\(\), "options"\)\), "auth"\) == \.object\) return placesKey\(\);\s*std\.debug\.print\("\\n {2}SKIP secrets: [^"]+\\n", \.\{\}\);\s*return false;\s*\}\s*(\/\/[^\n]*\n\s*)*fn placesKey\(\) bool \{\s*if \(fh\.keyed\(vnull\(\)\) != null\) return true;\s*std\.debug\.print\("\\n {2}SKIP secrets: \{s\}\\n", \.\{fh\.UNKEYED\}\);\s*return false;/,
     each: {
       test: /^test "(?!auth off)/gm,
       guarded: /^test "[^"]*" \{\n {4}if \(!present\(\) or !placesCredential\(\)\) return error\.SkipZigTest;\n/gm,
@@ -160,21 +160,21 @@ const SUITES: Record<string, Suite> = {
   },
   ocaml: {
     file: 'ocaml/test/feature/secrets/t_secrets.ml',
-    gate: /let places_credential =\s*match getp \(getp \(Sdk_config\.make_config \(\)\) "options"\) "auth" with Map _ -> true \| _ -> false[\s\S]*?let test \(name : string\) \(f : unit -> unit\) : unit =\s*if places_credential then begin/,
+    gate: /let places_credential =\s*match getp \(at_home \(getp \(Sdk_config\.make_config \(\)\) "options"\)\) "auth" with Map _ -> true \| _ -> false[\s\S]*?let test \(name : string\) \(f : unit -> unit\) : unit =\s*if places_credential then begin/,
     whole: (src) => 2 === count(src, /Testutil\.test /g) &&
       1 === count(src, /Testutil\.test "secrets\.auth_off\./g)
       ? null : 'a case other than the auth-off one bypasses the gated test wrapper',
   },
   clojure: {
     file: 'clojure/test/sdk/test/feature/secrets.clj',
-    gate: /\(defn run \[rec\]\s*\(if \(vs\/ismap \(vs\/getprop \(vs\/getprop \(config\/make-config\) "options"\) "auth"\)\)\s*\(do \(run-checks rec\)\s*\(auth-off rec true\)\)\s*\(do \(println "SKIP secrets: [^"]+"\)\s*\(auth-off rec false\)\s*:skipped\)\)\)/,
+    gate: /\(defn run \[rec\]\s*\(if \(vs\/ismap \(vs\/getprop \(t\/at-home \(vs\/getprop \(config\/make-config\) "options"\)\) "auth"\)\)\s*\(do \(run-checks rec\)\s*\(auth-off rec true\)\)\s*\(do \(println "SKIP secrets: [^"]+"\)\s*\(auth-off rec false\)\s*:skipped\)\)\)/,
     whole: () => /\(when \(and \(zero\? @ran\) \(not= :skipped outcome\)\)/.test(
       readFileSync(Path.join(TM, 'clojure/test/sdk/test_runner.clj'), 'utf8'))
       ? null : 'the runner fails a suite that skips',
   },
   elixir: {
     file: 'elixir/test/feature/secrets/secrets_test.exs',
-    gate: /@noauth if\(nil == S\.getprop\(S\.getprop\(ProjectName\.Config\.shared_config\(\), "options"\), "auth"\),\s*do: "[^"]+"\)\s*if @noauth, do: IO\.puts\("SKIP secrets: " <> @noauth\)/,
+    gate: /@noauth if\(nil == S\.getprop\(ProjectName\.Omni\.at_home\(S\.getprop\(ProjectName\.Config\.shared_config\(\), "options"\)\), "auth"\),\s*do: "[^"]+"\)\s*if @noauth, do: IO\.puts\("SKIP secrets: " <> @noauth\)/,
     before: /^\s*(test|describe) "/m,
     whole: (src) => {
       const all = count(src, /^ {2}describe "/gm)

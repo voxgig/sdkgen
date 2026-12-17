@@ -17,7 +17,7 @@ class ServerVariableTest {
   private val base = "https://api.example.test/bot{zzvar}"
 
   private fun build(vararg kv: Pair<String, Any?>): ProjectNameSDK =
-    ProjectNameSDK(linkedMapOf<String, Any?>("base" to base, "auth" to null, *kv))
+    ProjectNameSDK(RunnerSupport.atPath(linkedMapOf<String, Any?>("base" to base, "auth" to null, *kv)))
 
   @Test
   fun aMissingOrEmptyValueFailsConstruction() {
@@ -36,15 +36,15 @@ class ServerVariableTest {
   @Test
   fun aServerValueFillsTheBase() {
     val client = build("server" to linkedMapOf<String, Any?>("zzvar" to "T1"))
-    assertEquals("https://api.example.test/botT1", client.optionsMap()["base"])
+    assertEquals("https://api.example.test/botT1", RunnerSupport.atHome(client.optionsMap())["base"])
   }
 
   @Test
   fun testModeFillsTheBase() {
     val client = build("test" to linkedMapOf<String, Any?>("active" to true))
-    assertEquals("https://api.example.test/bottest-zzvar", client.optionsMap()["base"])
+    assertEquals("https://api.example.test/bottest-zzvar", RunnerSupport.atHome(client.optionsMap())["base"])
 
-    val mock = ProjectNameSDK.testSDK(null, linkedMapOf<String, Any?>("base" to base))
-    assertEquals("https://api.example.test/bottest-zzvar", mock.optionsMap()["base"])
+    val mock = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(linkedMapOf<String, Any?>("base" to base)))
+    assertEquals("https://api.example.test/bottest-zzvar", RunnerSupport.atHome(mock.optionsMap())["base"])
   }
 }

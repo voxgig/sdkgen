@@ -84,13 +84,17 @@ object Clean {
   }
 
   // A context without a registry (makeError accepts a bare one) still masks
-  // by the schema defaults.
+  // by the schema defaults, read where the option records put them.
   private def cleanConfig(ctx: Context): CleanConfig = {
     if (ctx != null) ctx.cleancfg match {
       case c: CleanConfig => return c
       case _ =>
     }
-    makeCleanConfig(Schema.optspec.get("clean"))
+    val dflts = new LinkedHashMap[String, Object]()
+    for (key <- List("active", "keys", "mask", "hint", "min")) {
+      dflts.put(key, OptionUtility.walk(Schema.optspec, OptionUtility.path("clean." + key)))
+    }
+    makeCleanConfig(dflts)
   }
 
   // encodeURIComponent, byte for byte: URLEncoder differs on space and `~!'()*`.
@@ -456,6 +460,13 @@ object Clean {
   private[utility] def addSensitiveWith(cfg: CleanConfig, v: Object): Unit =
     addSensitive(cfg, v, false, 0, new IdentityHashMap[Object, Object]())
 
+  private[utility] def cleanAddSensitive(ctx: Context, v: Object): Unit =
+    addSensitiveWith(cleanConfig(ctx), v)
+
+  // A credential by its record: every scalar it holds, whatever its key.
+  private[utility] def addSecret(cfg: CleanConfig, v: Object): Unit =
+    addSensitive(cfg, v, true, 0, new IdentityHashMap[Object, Object]())
+
   private def addSensitive(cfg: CleanConfig, v: Object, under: Boolean, depth: Int,
       seen: IdentityHashMap[Object, Object]): Unit = {
     if (v == null || MAXDEPTH <= depth) return
@@ -587,7 +598,7 @@ object Param {
   // The client's params option for a parameter, under the model's name for
   // it, else the API's.
   def paramDefault(ctx: Context, name: String, orig: String = null): Object = {
-    val params = Struct.getprop(ctx.options, "params", null)
+    val params = OptionUtility.option(ctx, OptionUtility.OPTION.get("params"))
 
     var v = Struct.getprop(params, name, null)
     if (v == null && orig != null && orig.nonEmpty) v = Struct.getprop(params, orig, null)

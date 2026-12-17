@@ -411,7 +411,7 @@ function ${entity.name}_direct_setup(mockres)
         merged_opts[_k] = _v
       end
     end
-    local client = sdk.new(merged_opts)
+    local client = sdk.new(runner.at_path(merged_opts))
     local idmap = env[${lit(entidEnvVar)}]
 ${0 === exampleIds.length ? '' : `    if type(idmap) ~= "table" then
       idmap = {}
@@ -448,13 +448,13 @@ ${0 === exampleIds.length ? '' : `    if type(idmap) ~= "table" then
     }, nil
   end
 
-  local client = sdk.new({
+  local client = sdk.new(runner.at_path({
     auth = false,
     base = "http://localhost:8080",
     system = {
       fetch = mock_fetch,
     },
-  })
+  }))
 
   return {
     client = client,

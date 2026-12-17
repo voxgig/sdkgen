@@ -116,7 +116,7 @@ test "primary utility exists" {
     try testing.expect(utility.prepare_headers(ctx) == .object);
     try testing.expect(util.prepare_query_util(ctx) == .object);
     try testing.expect(util.prepare_params_util(ctx) == .object);
-    ctx.options = h.jo(&.{.{ "auth", h.vnull() }});
+    ctx.options = fh.at_path(h.jo(&.{.{ "auth", h.vnull() }}));
     try testing.expect((try utility.make_options(ctx)) == .object);
     _ = utility.clean(ctx, h.vstr("x"));
 }
@@ -144,8 +144,8 @@ test "primary make_options basic" {
     const client = baseClient();
     const utility = client.get_utility();
     const ctx = makeTestCtx(client, utility);
-    ctx.options = h.jo(&.{.{ "auth", h.vnull() }});
-    const opts = try utility.make_options(ctx);
+    ctx.options = fh.at_path(h.jo(&.{.{ "auth", h.vnull() }}));
+    const opts = fh.at_home(try utility.make_options(ctx));
     try testing.expect(opts == .object);
     try testing.expect(!h.is_noval(h.getp(opts, "base")));
 }
@@ -320,12 +320,20 @@ test "primary feature_hook basic" {
     try testing.expect(hooked);
 }
 
+// A context built by hand reads its own options, not its client's table.
+fn featureCtx(client: *sdk.SDK, utility: *sdk.Utility, feature: Value) *sdk.Context {
+    return utility.make_context(sdk.CtxSpec{
+        .opname = "load",
+        .client = client,
+        .utility = utility,
+        .options = fh.at_path(h.jo(&.{.{ "feature", feature }})),
+    }, null);
+}
+
 test "primary feature_init basic" {
     const client = baseClient();
     const utility = client.get_utility();
-    const ctx = makeTestCtx(client, utility);
-    const fmap = h.to_map(h.getp(ctx.options, "feature"));
-    h.setp(fmap, "initfeat", h.jo(&.{.{ "active", h.vbool(true) }}));
+    const ctx = featureCtx(client, utility, h.jo(&.{.{ "initfeat", h.jo(&.{.{ "active", h.vbool(true) }}) }}));
 
     var hooked = false;
     var inited = false;
@@ -337,9 +345,7 @@ test "primary feature_init basic" {
 test "primary feature_init inactive" {
     const client = baseClient();
     const utility = client.get_utility();
-    const ctx = makeTestCtx(client, utility);
-    const fmap = h.to_map(h.getp(ctx.options, "feature"));
-    h.setp(fmap, "nofeat", h.jo(&.{.{ "active", h.vbool(false) }}));
+    const ctx = featureCtx(client, utility, h.jo(&.{.{ "nofeat", h.jo(&.{.{ "active", h.vbool(false) }}) }}));
 
     var hooked = false;
     var inited = false;
@@ -444,7 +450,7 @@ fn corpusCtx(alloc: std.mem.Allocator, ctxstd: StdJson) !*sdk.Context {
 /// via client.options(), so a section's DEF.setup cannot reach them through
 /// ctx.options.
 fn corpusCtxOpts(alloc: std.mem.Allocator, ctxstd: StdJson, sdkopts: sdk.Value) !*sdk.Context {
-    const client = sdk.test_sdk(sdk.Value{ .null = {} }, sdkopts);
+    const client = sdk.test_sdk(sdk.Value{ .null = {} }, fh.at_path(sdkopts));
     const utility = client.get_utility();
 
     // Only when the corpus names one. Defaulting to "load" made the SDK report
@@ -651,12 +657,16 @@ test "primary corpus: the shared cases drive this SDK's utilities" {
             const inv = entryarg(args, 0);
             const ctx = try corpusCtx(a, StdJson{ .null = {} });
             if (inv == .object) {
-                if (inv.object.get("config")) |c| ctx.config = try vs.fromStdJson(a, c);
-                if (inv.object.get("options")) |o| ctx.options = try vs.fromStdJson(a, o);
+                if (inv.object.get("config")) |c| {
+                    ctx.config = try vs.fromStdJson(a, c);
+                    const copts = h.getp(ctx.config, "options");
+                    if (copts == .object) h.setp(ctx.config, "options", fh.at_path(copts));
+                }
+                if (inv.object.get("options")) |o| ctx.options = fh.at_path(try vs.fromStdJson(a, o));
             }
             const v = util.make_options_util(ctx) catch |er| return sdkfail(ctx, em, er);
             po.* = try publishCtx(a, ctx);
-            return try vs.toStdJson(a, v);
+            return try vs.toStdJson(a, fh.at_home(v));
         }
 
         fn makeRequest(a: std.mem.Allocator, args: []const StdJson, po: *?StdJson, em: *?[]const u8) anyerror!StdJson {
@@ -805,7 +815,11 @@ test "primary corpus: the shared cases drive this SDK's utilities" {
             if (m == .object) {
                 if (m.object.get("data")) |v| ctx.data = try vs.fromStdJson(a, v);
                 if (m.object.get("match")) |v| ctx.mtch = try vs.fromStdJson(a, v);
-                if (m.object.get("options")) |v| ctx.options = try vs.fromStdJson(a, v);
+                if (m.object.get("options")) |v| {
+                    // A context given options of its own reads them, not its client's table.
+                    ctx.options = fh.at_path(try vs.fromStdJson(a, v));
+                    ctx.optable = null;
+                }
                 if (m.object.get("config")) |v| ctx.config = try vs.fromStdJson(a, v);
             }
             const map = try vs.fromStdJson(a, m);
@@ -889,10 +903,10 @@ const AuthCred = struct { query: bool, name: []const u8, pair: []const u8 };
 fn authCredential(scheme: Value) ?AuthCred {
     const auth = h.jo(&.{ .{ "prefix", h.vstr("") }, .{ "basic", h.vbool(false) } });
     if (scheme == .string) h.setp(auth, "scheme", scheme);
-    const client = sdk.test_sdk(vnull(), h.jo(&.{
+    const client = sdk.test_sdk(vnull(), fh.at_path(h.jo(&.{
         .{ "apikey", h.vstr("PROBE") },
         .{ "auth", auth },
-    }));
+    })));
     const ctx = makeTestCtx(client, client.get_utility());
     const spec = sdk.Spec.make(h.jo(&.{
         .{ "headers", h.omap() },
@@ -988,7 +1002,7 @@ fn authSubject(a: std.mem.Allocator, args: []const StdJson, po: *?StdJson, em: *
 // Read from the config, never from a probe: a probe that finds no credential
 // is the regression this section exists to catch.
 test "primary corpus: prepareAuth, on this SDK's own credential" {
-    if (h.getp(h.getp(sdk.make_config(), "options"), "auth") != .object) {
+    if (h.getp(fh.at_home(h.getp(sdk.make_config(), "options")), "auth") != .object) {
         std.debug.print("\n  SKIP primary prepareAuth: this SDK's config declares no auth, so it places no credential\n", .{});
         return error.SkipZigTest;
     }
@@ -1130,7 +1144,11 @@ fn codecCtx(a: std.mem.Allocator, raw: StdJson) !*sdk.Context {
     const ctx = try corpusCtx(a, raw);
     ctx.ctrl = sdk.Control.make();
     if (raw == .object) {
-        if (raw.object.get("options")) |o| ctx.options = try vs.fromStdJson(a, o);
+        if (raw.object.get("options")) |o| {
+            // A context given options of its own reads them, not its client's table.
+            ctx.options = fh.at_path(try vs.fromStdJson(a, o));
+            ctx.optable = null;
+        }
         if (raw.object.get("ctrl")) |c| {
             if (c == .object) {
                 if (c.object.get("transfer")) |t| {
