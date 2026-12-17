@@ -71,7 +71,7 @@ sub new {
   # The root context holds a copy of its own and takes no other map, so no
   # write into its options reaches the maps the option table reads.
   $self->{_rootctx}{options} = Voxgig::Struct::clone($self->{_options});
-  Internals::SvREADONLY($self->{_rootctx}{options}, 1);
+  $self->{_rootctx}->fix_options;
 
   # Add features in the resolved order (make_options records an explicit
   # array order, else defaults to test-first). Ordering matters: the `test`
