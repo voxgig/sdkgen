@@ -7423,15 +7423,17 @@ describe('the corpus runs from an SDK whose options moved', () => {
 })
 
 
+type ProbeCmd = { bin: string, args: string[], env?: NodeJS.ProcessEnv }
+
 type ClosedOptionsLane = {
   target: string,
   needs: string,
-  // The probe's path in the SDK, and its source: a read that compiles beside
-  // an assignment that must not.
-  probe: (sdkroot: string) => { file: string, text: string },
-  compile: (sdkroot: string) => { bin: string, args: string[], env?: NodeJS.ProcessEnv }[] | null,
-  // What the compiler says of the assignment, and of nothing else.
-  said: RegExp,
+  // Each probe's path in the SDK, its source, a read that compiles beside one
+  // assignment that must not, and what the compiler says of that assignment.
+  probes: (sdkroot: string) => { file: string, text: string, said: RegExp }[],
+  // The commands that build what a probe reads, and the one that compiles a probe.
+  compile: (sdkroot: string) => { build: ProbeCmd[], check: (file: string) => ProbeCmd } | null,
+  // An error that is not about the assignment.
   other: RegExp,
 }
 
@@ -7439,25 +7441,55 @@ const CLOSED_OPTIONS_LANES: ClosedOptionsLane[] = [
   {
     target: 'rust',
     needs: 'cargo',
-    probe: (sdkroot) => {
+    probes: (sdkroot) => {
       const crate = /\[lib\]\s*name = "(\w+)"/.exec(
         Fs.readFileSync(Path.join(sdkroot, 'Cargo.toml'), 'utf8'))![1]
-      return {
+      return [{
         file: Path.join('tests', 'options_probe.rs'),
         text: '#[test]\nfn probe() {\n    let root = ' + crate + '::test().get_root_ctx();\n' +
           '    let _ = root.options();\n' +
           '    *root.options.borrow_mut() = ' + crate + '::Value::empty_map();\n}\n',
-      }
+        said: /error\[E0616\]: field `options` of struct `(\w+::)*Context` is private/,
+      }]
     },
     compile: () => {
       const cargo = toolchain('cargo')
-      return null == cargo ? null : [{
-        bin: cargo, args: ['test', '--no-run', '--test', 'options_probe'],
-        env: { ...process.env, CARGO_TARGET_DIR: Path.join('..', 'rust-target') },
+      return null == cargo ? null : {
+        build: [],
+        check: (file) => ({
+          bin: cargo, args: ['test', '--no-run', '--test', Path.basename(file, '.rs')],
+          env: { ...process.env, CARGO_TARGET_DIR: Path.join('..', 'rust-target') },
+        }),
+      }
+    },
+    other: /error\[E(?!0616\])\d+\]/,
+  },
+  {
+    target: 'c',
+    needs: 'C compiler and make',
+    probes: (sdkroot) => {
+      const sdk = /^struct (\w+SDK) \{/m.exec(
+        Fs.readFileSync(Path.join(sdkroot, 'core', 'sdk.h'), 'utf8'))![1]
+      return [{
+        file: Path.join('_probe', 'options_probe.c'),
+        text: '#include "core/api.h"\n\nvoid probe(void) {\n  ' + sdk + '* client = test_sdk(NULL, NULL);\n' +
+          '  voxgig_value* held = sdk_options_map(client);\n' +
+          '  client->options = held;\n}\n',
+        said: /no member named .options./,
       }]
     },
-    said: /error\[E0616\]: field `options` of struct `(\w+::)*Context` is private/,
-    other: /error\[E(?!0616\])\d+\]/,
+    compile: () => {
+      const cc = cCompiler()
+      const make = toolchain('make')
+      return null == cc || null == make ? null : {
+        build: [{ bin: make, args: ['CC=' + cc, 'core/prefix_api.h'] }],
+        check: (file) => ({
+          bin: cc, args: ['-fsyntax-only', '-std=c11', '-D_GNU_SOURCE', '-iquote', '.', '-I', 'core',
+            '-I', 'utility/struct', '-I', 'feature', file],
+        }),
+      }
+    },
+    other: /error: (?!.*no member named .options.)/,
   },
 ]
 
@@ -7481,19 +7513,20 @@ describe('an assignment to the options a client holds does not compile', () => {
       if (null == cmds) {
         return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
       }
-      const probe = lane.probe(sdkroot)
-      Fs.mkdirSync(Path.dirname(Path.join(sdkroot, probe.file)), { recursive: true })
-      Fs.writeFileSync(Path.join(sdkroot, probe.file), probe.text)
-      const last = cmds.length - 1
-      for (let at = 0; at < last; at++) {
-        const built = run(cmds[at].bin, cmds[at].args, sdkroot, cmds[at].env)
+      for (const cmd of cmds.build) {
+        const built = run(cmd.bin, cmd.args, sdkroot, cmd.env)
         ok(built.ok, lane.target + ': the SDK does not build:\n' + tail(built.out))
       }
-      const ran = run(cmds[last].bin, cmds[last].args, sdkroot, cmds[last].env)
-      ok(!ran.ok, lane.target + ': an assignment to the options compiled:\n' + tail(ran.out))
-      ok(lane.said.test(ran.out) && !lane.other.test(ran.out), lane.target +
-        ': the probe failed, but not on the assignment alone (' + lane.said.source + '):\n' +
-        tail(ran.out))
+      for (const probe of lane.probes(sdkroot)) {
+        Fs.mkdirSync(Path.dirname(Path.join(sdkroot, probe.file)), { recursive: true })
+        Fs.writeFileSync(Path.join(sdkroot, probe.file), probe.text)
+        const cmd = cmds.check(probe.file)
+        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+        ok(!ran.ok, lane.target + ': an assignment to the options compiled:\n' + tail(ran.out))
+        ok(probe.said.test(ran.out) && !lane.other.test(ran.out), lane.target +
+          ': the probe failed, but not on the assignment alone (' + probe.said.source + '):\n' +
+          tail(ran.out))
+      }
     })
   }
 })
