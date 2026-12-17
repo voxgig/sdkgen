@@ -739,6 +739,22 @@ class CodecTest {
     return out.stream()
   }
 
+  // A maxBuffer that is not a whole number of bytes is no limit: a raw body
+  // is read within the default.
+  @Test
+  fun aFractionalMaxBufferReadsARawBodyWithinTheDefault() {
+    val utility = probe.getRootCtx().utility!!
+    Assumptions.assumeTrue(utility.codec["raw"] != null, "this SDK was generated without a raw codec")
+    val ctx = OmniResolver.omniCtx(nest(
+      "options", RunnerSupport.atPath(nest("maxBuffer", 2.5)),
+      "point", nest("response", nest("kind", "raw", "media", "text/plain")),
+      "response", nest("status", 200, "body", "01234567",
+        "headers", nest("content-length", "8", "content-type", "text/plain")),
+      "result", nest("status", 200, "headers", nest())), probe, utility)
+    utility.resultBody(ctx)
+    assertEquals(nest("\$body", "01234567"), ctx.result!!.body, ctx.result!!.err.toString())
+  }
+
   @Test
   fun thisSdkHasAPointToDrive() {
     assertFalse(cases().isEmpty(), "no form, multipart or raw point was found")

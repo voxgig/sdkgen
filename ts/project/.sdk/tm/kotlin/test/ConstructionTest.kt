@@ -4,6 +4,7 @@ package KOTLINPACKAGE.sdktest
 // describes it: created, with its one request carrying none, unless the
 // project requires the credential, when construction is refused.
 
+import java.lang.reflect.Modifier
 import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
@@ -18,9 +19,11 @@ import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 
 import KOTLINPACKAGE.core.Config
+import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.FetcherFn
 import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.core.ProjectNameSDK
+import KOTLINPACKAGE.core.SdkClient
 import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.utility.Option
 
@@ -265,6 +268,17 @@ class ConstructionTest {
     val held = Option.walk(client.optionsMap(), RunnerSupport.pathOf("headers")) as? Map<*, *>
     assertEquals(listOf("x-probe-a"), held?.keys?.map { it.toString() }?.filter { it.startsWith("x-probe-") })
     assertEquals(base, Option.walk(client.optionsMap(), RunnerSupport.pathOf("base")))
+  }
+
+  // The client's options are a private field that optionsMap copies, and
+  // outside this SDK the root context's take no assignment: Kotlin names an
+  // internal setter for its module.
+  @Test
+  fun theOptionsTakeNoAssignment() {
+    val held = SdkClient::class.java.getDeclaredField("options")
+    assertTrue(Modifier.isPrivate(held.modifiers) && Modifier.isFinal(held.modifiers),
+      "the client's options are " + Modifier.toString(held.modifiers))
+    assertEquals(listOf<String>(), Context::class.java.methods.map { it.name }.filter { "setOptions" == it })
   }
 
   // Where the model moves or retires an option, a caller setting it at its
