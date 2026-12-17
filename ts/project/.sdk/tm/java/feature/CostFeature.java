@@ -39,9 +39,10 @@ public class CostFeature extends BaseFeature {
 
   private SdkClient client;
   private Map<String, Object> options;
-  private int seq = 0;
 
-  // Aggregates (mirrors the ts client._cost record).
+  // Aggregates (mirrors the ts client._cost record), changed under the lock.
+  private final Object lock = new Object();
+  private int seq = 0;
   public String currency = "USD";
   public CostTotal total = new CostTotal();
   public Map<String, CostBucket> ops = new LinkedHashMap<>();
@@ -131,11 +132,19 @@ public class CostFeature extends BaseFeature {
     ctx.out.put(COST_PENDING_KEY, pending);
 
     double limit = this.budget.limit;
-    if (limit <= 0.0 || this.total.amount < limit) {
+    if (limit <= 0.0) {
       return;
     }
-
-    this.budget.exceeded = true;
+    double spent;
+    synchronized (this.lock) {
+      spent = this.total.amount;
+      if (spent >= limit) {
+        this.budget.exceeded = true;
+      }
+    }
+    if (spent < limit) {
+      return;
+    }
 
     if (!"deny".equals(FeatureOptions.foptStr(this.options, "onBudget", "warn"))) {
       return;
@@ -143,7 +152,7 @@ public class CostFeature extends BaseFeature {
 
     RuntimeException err = ctx.makeError("cost_budget",
         "Cost budget of " + numstr(limit) + " " + this.currency + " is spent ("
-            + numstr(this.total.amount) + " " + this.currency + " used)");
+            + numstr(spent) + " " + this.currency + " used)");
 
     // Short-circuit endpoint resolution; makePoint surfaces this error
     // before any network activity.
@@ -190,7 +199,9 @@ public class CostFeature extends BaseFeature {
     }
     pending.source = source;
 
-    this.total.attempts++;
+    synchronized (this.lock) {
+      this.total.attempts++;
+    }
 
     // direct() and graphql() reach the transport without dispatching any
     // pipeline hooks, so there is no prePoint to gate on and no preDone to
@@ -278,8 +289,6 @@ public class CostFeature extends BaseFeature {
       source = "body";
     }
 
-    spend(amount, reported, estimated);
-
     String actor = "anonymous";
     String optActor = FeatureOptions.foptStr(this.options, "actor", "");
     if (!"".equals(optActor)) {
@@ -289,13 +298,7 @@ public class CostFeature extends BaseFeature {
       actor = ctx.ctrl.actor;
     }
 
-    this.total.calls++;
-    bump(this.ops, key, amount);
-    bump(this.actors, actor, amount);
-
-    this.seq++;
     Map<String, Object> record = new LinkedHashMap<>();
-    record.put("seq", this.seq);
     record.put("entity", entity);
     record.put("op", opname);
     record.put("actor", actor);
@@ -306,11 +309,24 @@ public class CostFeature extends BaseFeature {
     if (action != null) {
       record.put("action", action);
     }
-    if (ctx.utility != null && ctx.utility.clean != null) {
-      Map<String, Object> cleaned = Helpers.toMapAny(ctx.utility.clean.apply(ctx, record));
-      record = cleaned == null ? record : cleaned;
+
+    // The spend, its sequence number and the last record change together.
+    synchronized (this.lock) {
+      spend(amount, reported, estimated);
+      this.total.calls++;
+      bump(this.ops, key, amount);
+      bump(this.actors, actor, amount);
+      this.seq++;
+      Map<String, Object> numbered = new LinkedHashMap<>();
+      numbered.put("seq", this.seq);
+      numbered.putAll(record);
+      record = numbered;
+      if (ctx.utility != null && ctx.utility.clean != null) {
+        Map<String, Object> cleaned = Helpers.toMapAny(ctx.utility.clean.apply(ctx, record));
+        record = cleaned == null ? record : cleaned;
+      }
+      this.last = record;
     }
-    this.last = record;
 
     if (this.options.get("sink") instanceof Consumer) {
       // A failing sink never changes the operation's outcome.
@@ -383,6 +399,7 @@ public class CostFeature extends BaseFeature {
     return n * perUnit();
   }
 
+  // spend and bump run under the lock.
   private void spend(double amount, double reported, double estimated) {
     this.total.amount += amount;
     this.total.reported += reported;

@@ -935,6 +935,27 @@ public class FeatureTest {
     assertEquals(5.0, cost.ops.get("episode.load:[redacted]").amount);
   }
 
+  // The sequence number is cleaned with the record it numbers.
+  @Test
+  public void actionKeys_auditSequenceUnderSensitiveKeyIsMasked() {
+    assumeFeatures("audit");
+    AuditFeature f = new AuditFeature();
+    FhHarness h = fhMakeWith(fhMap("clean", fhMap("keys", "seq")), null, fhF(f, null));
+    h.op(fhOp("load").entity("episode").reqmatch(akAudio()));
+    assertEquals(1, f.records.size(), "expected one record");
+    assertEquals("[redacted]", f.records.get(0).get("seq"));
+  }
+
+  @Test
+  public void actionKeys_costSequenceUnderSensitiveKeyIsMasked() {
+    assumeFeatures("cost");
+    CostFeature f = new CostFeature();
+    FhHarness h = fhMakeWith(fhMap("clean", fhMap("keys", "seq")), null,
+        fhF(f, fhMap("rates", fhMap("*", 1))));
+    h.op(fhOp("load").entity("episode").reqmatch(akAudio()));
+    assertEquals("[redacted]", f.last.get("seq"));
+  }
+
   // --- metrics --------------------------------------------------------------------
 
   @Test

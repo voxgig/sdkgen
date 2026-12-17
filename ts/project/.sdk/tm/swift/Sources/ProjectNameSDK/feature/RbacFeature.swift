@@ -17,6 +17,7 @@ public final class RbacFeature: BaseFeature {
   private var granted: Set<String> = []
 
   // Activity tracking (mirrors the ts client._rbac record).
+  private let lock = NSLock()
   public var allowed = 0
   public var denied = 0
   public var last: VMap?
@@ -86,11 +87,6 @@ public final class RbacFeature: BaseFeature {
   }
 
   private func track(_ ctx: Context, _ required: String, _ isAllowed: Bool) {
-    if isAllowed {
-      allowed += 1
-    } else {
-      denied += 1
-    }
     let l = VMap()
     l.entries["required"] = .string(required)
     l.entries["allowed"] = .bool(isAllowed)
@@ -98,7 +94,16 @@ public final class RbacFeature: BaseFeature {
     if let action = opAction(ctx) {
       l.entries["action"] = .string(action)
     }
-    last = fclean(ctx, l)
+    let cleaned = fclean(ctx, l)
+
+    lock.lock()
+    if isAllowed {
+      allowed += 1
+    } else {
+      denied += 1
+    }
+    last = cleaned
+    lock.unlock()
   }
 
   private func opName(_ ctx: Context) -> String {

@@ -137,7 +137,7 @@ public class HmacFeature : BaseFeature
         values["signature"] = Encode(Hmac(Str(format, "digest"), key,
             Encoding.UTF8.GetBytes(Fill(signParts, values))), Str(format, "output"));
 
-        Signed++;
+        Interlocked.Increment(ref Signed);
         var output = new Dictionary<string, object?>(fetchdef)
         {
             ["headers"] = WithHeader(StructUtils.GetProp(fetchdef, "headers"), Str(format, "header"),
@@ -148,7 +148,7 @@ public class HmacFeature : BaseFeature
 
     private ProjectNameError Refuse(Context ctx, string code, string why)
     {
-        Refused++;
+        Interlocked.Increment(ref Refused);
         return ctx.MakeError(code, why);
     }
 

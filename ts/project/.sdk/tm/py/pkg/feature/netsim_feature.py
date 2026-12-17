@@ -1,6 +1,7 @@
 # ProjectName SDK netsim feature
 
 from __future__ import annotations
+import threading
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.utility.transfer import body_faults
@@ -22,6 +23,9 @@ class ProjectNameNetsimFeature(ProjectNameBaseFeature):
         self.active = True
         self.client = None
         self.options = {}
+        # The generator's seed and the activity tracking (mirrors the ts
+        # client._netsim record) change under the lock.
+        self._lock = threading.Lock()
         self.calls = 0
         self.seed = 1
 
@@ -52,8 +56,9 @@ class ProjectNameNetsimFeature(ProjectNameBaseFeature):
 
     def _simulate(self, ctx, url, fetchdef, inner):
         opts = self.options
-        self.calls += 1
-        call = self.calls
+        with self._lock:
+            self.calls += 1
+            call = self.calls
 
         # Record the simulated conditions for test/debug inspection.
         applied = {}
@@ -136,20 +141,23 @@ class ProjectNameNetsimFeature(ProjectNameBaseFeature):
 
     # Deterministic 0..1 pseudo-random via a linear congruential generator.
     def _rand(self):
-        self.seed = (self.seed * 1103515245 + 12345) & 0x7FFFFFFF
-        return self.seed / 0x7FFFFFFF
+        with self._lock:
+            self.seed = (self.seed * 1103515245 + 12345) & 0x7FFFFFFF
+            return self.seed / 0x7FFFFFFF
 
     def _track(self, ctx, applied):
         client = self.client
-        track = getattr(client, "_netsim", None)
-        if track is None:
-            track = {"calls": 0, "applied": []}
-            client._netsim = track
-        track["calls"] += 1
-        track["applied"].append(applied)
         explain = getattr(ctx.ctrl, "explain", None) if ctx.ctrl is not None else None
+        with self._lock:
+            track = getattr(client, "_netsim", None)
+            if track is None:
+                track = {"calls": 0, "applied": []}
+                client._netsim = track
+            track["calls"] += 1
+            track["applied"].append(applied)
+            seen = {"calls": track["calls"], "applied": list(track["applied"])}
         if isinstance(explain, dict):
-            explain["netsim"] = track
+            explain["netsim"] = seen
 
     # Build a transport-shaped response (matching the test feature's mock)
     # with a lower-cased header map the result pipeline understands.

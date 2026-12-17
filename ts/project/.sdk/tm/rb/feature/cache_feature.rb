@@ -22,6 +22,8 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
     @active = false
     @client = nil
     @options = {}
+    # The store and the client's @_cache record change under the lock.
+    @lock = Mutex.new
     @store = {}
   end
 
@@ -60,7 +62,7 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
     headers = fetchdef.is_a?(Hash) ? fetchdef["headers"] : nil
     key = "#{method} #{url} #{_digest(headers)}"
     now = _now
-    hit = @store[key]
+    hit = @lock.synchronize { @store[key] }
 
     if !hit.nil? && hit["expiry"] > now
       _track("hit")
@@ -82,9 +84,12 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
         _track("bypass")
         return _replay(snapshot), nil
       end
-      @store.delete(key)
-      _evict
-      @store[key] = { "expiry" => now + ttl, "scope" => self.class.scope(url), "snapshot" => snapshot }
+      stored = { "expiry" => now + ttl, "scope" => self.class.scope(url), "snapshot" => snapshot }
+      @lock.synchronize do
+        @store.delete(key)
+        _evict
+        @store[key] = stored
+      end
       _track("miss")
       return _replay(snapshot), nil
     end
@@ -105,8 +110,10 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
   def _invalidate(url)
     path = self.class.scope(url)
     collection = self.class.parent(path)
-    @store.delete_if do |_k, e|
-      self.class.under(e["scope"], path) || e["scope"] == collection
+    @lock.synchronize do
+      @store.delete_if do |_k, e|
+        self.class.under(e["scope"], path) || e["scope"] == collection
+      end
     end
   end
 
@@ -187,6 +194,7 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
     }
   end
 
+  # Runs under the lock.
   def _evict
     # Ruby hashes preserve insertion order, so the first key is the oldest.
     max = @options["max"].nil? ? 256 : @options["max"]
@@ -204,11 +212,13 @@ class ProjectNameCacheFeature < ProjectNameBaseFeature
   end
 
   def _track(kind)
-    track = @client.instance_variable_get(:@_cache)
-    if track.nil?
-      track = { "hit" => 0, "miss" => 0, "bypass" => 0 }
-      @client.instance_variable_set(:@_cache, track)
+    @lock.synchronize do
+      track = @client.instance_variable_get(:@_cache)
+      if track.nil?
+        track = { "hit" => 0, "miss" => 0, "bypass" => 0 }
+        @client.instance_variable_set(:@_cache, track)
+      end
+      track[kind] += 1
     end
-    track[kind] += 1
   end
 end

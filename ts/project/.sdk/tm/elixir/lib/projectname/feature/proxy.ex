@@ -130,8 +130,11 @@ defmodule ProjectName.Feature.Proxy do
 
   defp track(f) do
     client = S.getprop(f, "client")
-    track = F.track_node(client, "_proxy", S.jm(["routed", 0, "url", S.getprop(f, "clean_url")]))
-    S.setprop(track, "routed", S.getprop(track, "routed") + 1)
+
+    F.locked(f, fn ->
+      track = F.track_node(client, "_proxy", S.jm(["routed", 0, "url", S.getprop(f, "clean_url")]))
+      S.setprop(track, "routed", S.getprop(track, "routed") + 1)
+    end)
   end
 
   # First present value (Python `a or b or ...`): nil / false / "" and empty

@@ -18,6 +18,7 @@ class ProjectNameIdempotencyFeature < ProjectNameBaseFeature
     @active = false
     @client = nil
     @options = {}
+    @lock = Mutex.new
   end
 
   def init(ctx, options)
@@ -43,13 +44,15 @@ class ProjectNameIdempotencyFeature < ProjectNameBaseFeature
     key = _genkey
     spec.headers[header] = key
 
-    track = @client.instance_variable_get(:@_idempotency)
-    if track.nil?
-      track = { "issued" => 0, "last" => nil }
-      @client.instance_variable_set(:@_idempotency, track)
+    @lock.synchronize do
+      track = @client.instance_variable_get(:@_idempotency)
+      if track.nil?
+        track = { "issued" => 0, "last" => nil }
+        @client.instance_variable_set(:@_idempotency, track)
+      end
+      track["issued"] += 1
+      track["last"] = key
     end
-    track["issued"] += 1
-    track["last"] = key
   end
 
   def _mutating(ctx)

@@ -184,9 +184,6 @@ defmodule ProjectName.Feature.Retry do
 
   defp track(f, _ctx, attempt, res, err, raised, wait) do
     client = S.getprop(f, "client")
-    track = F.track_node(client, "_retry", S.jm(["attempts", 0, "retries", S.jt([])]))
-    S.setprop(track, "attempts", S.getprop(track, "attempts") + 1)
-
     status = if S.ismap(res), do: S.getprop(res, "status"), else: nil
 
     error =
@@ -196,10 +193,13 @@ defmodule ProjectName.Feature.Retry do
         true -> nil
       end
 
-    F.list_push(
-      S.getprop(track, "retries"),
-      S.jm(["attempt", attempt, "status", status, "error", error, "wait", wait])
-    )
+    entry = S.jm(["attempt", attempt, "status", status, "error", error, "wait", wait])
+
+    F.locked(f, fn ->
+      track = F.track_node(client, "_retry", S.jm(["attempts", 0, "retries", S.jt([])]))
+      S.setprop(track, "attempts", S.getprop(track, "attempts") + 1)
+      F.list_push(S.getprop(track, "retries"), entry)
+    end)
   end
 
   defp err_str(e) do

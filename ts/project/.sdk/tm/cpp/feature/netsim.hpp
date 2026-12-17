@@ -6,6 +6,7 @@
 #ifndef SDK_FEATURE_NETSIM_HPP
 #define SDK_FEATURE_NETSIM_HPP
 
+#include <mutex>
 #include <string>
 
 #include "../core/types.hpp"
@@ -19,11 +20,13 @@ class NetsimFeature : public BaseFeature {
 public:
   SdkClient* client = nullptr;
   Value options = Value::undef();
-  long long seed = 1;
+  util::BodyFaultsPtr faults;
 
+  // The generator's seed and the activity tracking (mirrors the ts
+  // client._netsim record) change under the lock.
+  long long seed = 1;
   int calls = 0;
   Value applied = vlist();
-  util::BodyFaultsPtr faults;
 
   NetsimFeature() : BaseFeature("netsim", "0.0.1", true) {}
 
@@ -46,11 +49,16 @@ public:
   }
 
 private:
+  std::mutex lock;
+
   Value simulate(CtxPtr ctx, const std::string& url, const Value& fetchdef,
                  std::function<Value(CtxPtr, const std::string&, const Value&)> inner) {
     Value opts = options;
-    calls++;
-    int call = calls;
+    int call = 0;
+    {
+      std::lock_guard<std::mutex> hold(lock);
+      call = ++calls;
+    }
 
     Value appliedRec = vmap();
 
@@ -123,18 +131,25 @@ private:
 
   // Deterministic 0..1 pseudo-random via a linear congruential generator.
   double rand01() {
+    std::lock_guard<std::mutex> hold(lock);
     seed = (seed * 1103515245LL + 12345LL) & 0x7fffffffLL;
     return (double)seed / (double)0x7fffffffLL;
   }
 
   void track(CtxPtr ctx, const Value& appliedRec) {
-    applied.as_list()->push_back(appliedRec);
-    if (ctx->ctrl && ctx->ctrl->explain.is_map()) {
-      Value rec = vmap();
-      map_put(rec, "calls", Value(calls));
-      map_put(rec, "applied", applied);
-      map_put(ctx->ctrl->explain, "netsim", rec);
+    bool explain = ctx->ctrl && ctx->ctrl->explain.is_map();
+    Value rec = vmap();
+    {
+      std::lock_guard<std::mutex> hold(lock);
+      applied.as_list()->push_back(appliedRec);
+      if (explain) {
+        Value all = vlist();
+        *all.as_list() = *applied.as_list();
+        map_put(rec, "calls", Value(calls));
+        map_put(rec, "applied", all);
+      }
     }
+    if (explain) map_put(ctx->ctrl->explain, "netsim", rec);
   }
 
   Value respond(int status, const Value& data, const Value& extra) {

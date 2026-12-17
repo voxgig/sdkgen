@@ -23,6 +23,7 @@ class ProjectNameRbacFeature < ProjectNameBaseFeature
     @client = nil
     @options = {}
     @granted = {}
+    @lock = Mutex.new
   end
 
   def init(ctx, options)
@@ -74,12 +75,6 @@ class ProjectNameRbacFeature < ProjectNameBaseFeature
   end
 
   def _track(ctx, required, allowed)
-    track = @client.instance_variable_get(:@_rbac)
-    if track.nil?
-      track = { "allowed" => 0, "denied" => 0, "last" => nil }
-      @client.instance_variable_set(:@_rbac, track)
-    end
-    track[allowed ? "allowed" : "denied"] += 1
     last = {
       "required" => required,
       "allowed" => allowed,
@@ -87,7 +82,17 @@ class ProjectNameRbacFeature < ProjectNameBaseFeature
     }
     action = ProjectNameUtilities.op_action(ctx)
     last["action"] = action unless action.nil?
-    track["last"] = ctx.utility.clean.call(ctx, last)
+    last = ctx.utility.clean.call(ctx, last)
+
+    @lock.synchronize do
+      track = @client.instance_variable_get(:@_rbac)
+      if track.nil?
+        track = { "allowed" => 0, "denied" => 0, "last" => nil }
+        @client.instance_variable_set(:@_rbac, track)
+      end
+      track[allowed ? "allowed" : "denied"] += 1
+      track["last"] = last
+    end
   end
 
   def _opname(ctx)

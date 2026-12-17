@@ -15,6 +15,7 @@ public class RetryFeature : BaseFeature
 {
     private ProjectNameSDK? _client;
     private Dictionary<string, object?>? _options;
+    private readonly object _lock = new();
 
     // Activity tracking (mirrors the ts client._retry record).
     public int Attempts;
@@ -222,8 +223,6 @@ public class RetryFeature : BaseFeature
 
     private void Track(int attempt, object? res, Exception? err, int wait)
     {
-        Attempts++;
-
         var entry = new Dictionary<string, object?>
         {
             ["attempt"] = attempt,
@@ -238,6 +237,11 @@ public class RetryFeature : BaseFeature
         {
             entry["error"] = err.Message;
         }
-        Retries.Add(entry);
+
+        lock (_lock)
+        {
+            Attempts++;
+            Retries.Add(entry);
+        }
     }
 }

@@ -25,10 +25,12 @@ public class NetsimFeature extends BaseFeature {
 
   private SdkClient client;
   private Map<String, Object> options;
-  private long seed = 1;
   private Transfer.Faults faults = (ctx, res, fetchdef) -> res;
 
-  // Activity tracking (mirrors the ts client._netsim record).
+  // The generator's seed and the activity tracking (mirrors the ts
+  // client._netsim record) change under the lock.
+  private final Object lock = new Object();
+  private long seed = 1;
   public int calls = 0;
   public List<Map<String, Object>> applied = new ArrayList<>();
 
@@ -63,8 +65,11 @@ public class NetsimFeature extends BaseFeature {
       Utility.FetcherFn inner) {
 
     Map<String, Object> opts = this.options;
-    this.calls++;
-    int call = this.calls;
+    int call;
+    synchronized (this.lock) {
+      this.calls++;
+      call = this.calls;
+    }
 
     // Record the simulated conditions for test/debug inspection.
     Map<String, Object> appliedRec = new LinkedHashMap<>();
@@ -154,16 +159,23 @@ public class NetsimFeature extends BaseFeature {
   // rand yields a deterministic 0..1 pseudo-random via a linear congruential
   // generator.
   private double rand() {
-    this.seed = (this.seed * 1103515245L + 12345L) & 0x7fffffffL;
-    return (double) this.seed / (double) 0x7fffffffL;
+    synchronized (this.lock) {
+      this.seed = (this.seed * 1103515245L + 12345L) & 0x7fffffffL;
+      return (double) this.seed / (double) 0x7fffffffL;
+    }
   }
 
   private void track(Context ctx, Map<String, Object> appliedRec) {
-    this.applied.add(appliedRec);
-    if (ctx.ctrl != null && ctx.ctrl.explain != null) {
-      Map<String, Object> rec = new LinkedHashMap<>();
-      rec.put("calls", this.calls);
-      rec.put("applied", this.applied);
+    boolean explain = ctx.ctrl != null && ctx.ctrl.explain != null;
+    Map<String, Object> rec = new LinkedHashMap<>();
+    synchronized (this.lock) {
+      this.applied.add(appliedRec);
+      if (explain) {
+        rec.put("calls", this.calls);
+        rec.put("applied", new ArrayList<>(this.applied));
+      }
+    }
+    if (explain) {
       ctx.ctrl.explain.put("netsim", rec);
     }
   }
