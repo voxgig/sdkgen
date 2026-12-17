@@ -45,7 +45,9 @@ function render(spec: {
 import { Context, Spec } from '../types'
 ` + ('cookie' === spec.where && !spec.suppressed ? `import { cookieKeep } from './PrepareHeadersUtility'
 ` : '') + ('header' === spec.where && !spec.suppressed ? `import { callArgs } from './ParamUtility'
-` : '') + (!spec.suppressed ? `import { DERIVED, OPTION, option, optionAt, secretsActive } from './OptionUtility'
+` : '') + (!spec.suppressed ? `import {
+  OPTION, authScheme, option, optionAt, secretsActive, slotOption,
+} from './OptionUtility'
 ` : '') + `
 `
 
@@ -91,10 +93,10 @@ function credentialMark(ctx: Context, sent: boolean): void {
   if (null == ctx.out || secretsActive(ctx)${'header' === spec.where ? ' || (!sent && ownSpelled(ctx, ctx.spec?.headers))' : ''}) {
     return
   }
-  const listed = option(ctx, DERIVED.scheme)?.needs ?? ctx.config?.needs
+  const listed = authScheme(ctx)?.needs ?? ctx.config?.needs
   const needs: string[] = Array.isArray(listed) ? [...listed] : []
   ctx.out.credential = sent ? { sent } : {
-    sent, off: null == option(ctx, OPTION.auth), needs,
+    sent, off: false === option(ctx, OPTION['auth.active']), needs,
     unset: needs.filter((need) => 'string' !== typeof optionAt(ctx, need) || '' === optionAt(ctx, need)),
   }
 }
@@ -117,12 +119,14 @@ function prepareAuth(ctx: Context): Spec | Error {
 
   const ${target(spec.where)} = spec.${target(spec.where)}
 ${cookieHelper(spec.where)}${ownHeader(spec.where)}
-  // Public APIs that need no auth omit the options.auth block entirely.
-  if (null == option(ctx, OPTION.auth)) {
+  // A client with auth switched off sends no credential.
+  if (false === option(ctx, OPTION['auth.active'])) {
     ${clear(spec.where, 'CRED_name')}
     credentialMark(ctx, false)
     return spec
   }
+
+  const scheme = authScheme(ctx)
 ${signedBlock(spec.signed, spec.where)}
   const prefix = option(ctx, OPTION['auth.prefix'])
   const name = credName(option(ctx, OPTION['auth.name']))
@@ -138,34 +142,31 @@ ${credential(spec.secrets)}`
   // query parameter or a cookie, so the branch is emitted only where it
   // can mean something.
   const basicBlock = (spec.basic && 'header' === spec.where) ? `
-  // True HTTP Basic Auth joins the two credentials, base64-encoded - a single
-  // token in the header (the branch below) can never authenticate against
-  // an API that actually checks \`Authorization: Basic base64(user:pass)\`.
-  // The password may be empty (RFC 7617): Lob, for one, documents the key as
-  // the user with a blank password (\`curl -u key:\`).
-  if (true === option(ctx, OPTION['auth.basic'])) {
-    const secret = option(ctx, OPTION.password)
-    const noApikey = null == apikey || '' === apikey
-    const pass = null == secret ? '' : secret
+  // HTTP Basic joins the user and the password, base64-encoded. The password
+  // may be empty (RFC 7617): Lob, for one, documents the key as the user with
+  // a blank password (\`curl -u key:\`).
+  if ('basic' === scheme?.kind) {
+    const pass = slotOption(ctx, scheme, 'pass')
+    const none = null == cred || '' === cred
 
-    if (noApikey) {
+    if (none) {
       delprop(headers, name)
     }
     else {
-      const b64 = Buffer.from(apikey + ':' + pass).toString('base64')
+      const b64 = Buffer.from(cred + ':' + (null == pass ? '' : pass)).toString('base64')
       // The joined, encoded pair is a wire form neither credential's own
       // registration covers.
       utility.cleanAdd(ctx, b64)
       setprop(headers, name, prefix ? prefix + ' ' + b64 : b64)
     }
 
-    credentialMark(ctx, !noApikey)
+    credentialMark(ctx, !none)
     return spec
   }
 ` : ''
 
   return head + preamble + basicBlock + `
-  const sent = !(null == apikey || '' === apikey)
+  const sent = !(null == cred || '' === cred)
   if (sent) {
 ${place(spec.where, 'name')}
   }
@@ -189,7 +190,7 @@ export {
 // each attempt, so nothing is placed here.
 function signedBlock(signed: boolean, where: string): string {
   return !signed ? '' : `
-  if ('hmac' === option(ctx, DERIVED.scheme)?.kind) {
+  if ('hmac' === scheme?.kind) {
     ${clear(where, 'CRED_name')}
     return spec
   }
@@ -201,9 +202,9 @@ function credential(secrets: boolean): string {
   return secrets ? `
   // The secrets feature holds what it resolved or bought; the options hold what the caller set.
   const held = client._secrets?.credential()
-  const apikey = null == held || '' === held ? option(ctx, OPTION.apikey) : held
+  const cred = null == held || '' === held ? slotOption(ctx, scheme) : held
 ` : `
-  const apikey = option(ctx, OPTION.apikey)
+  const cred = slotOption(ctx, scheme)
 `
 }
 
@@ -298,16 +299,16 @@ function cookieHelper(where: string): string {
 
 function place(where: string, name: string): string {
   if ('query' === where) {
-    return `    setprop(query, ${name}, apikey)`
+    return `    setprop(query, ${name}, cred)`
   }
 
   if ('cookie' === where) {
-    return `    cookieSet(headers, ${name}, apikey)`
+    return `    cookieSet(headers, ${name}, cred)`
   }
 
   return `    // A raw credential (empty prefix, e.g. an apiKey scheme) must go in
     // as-is; only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
-    setprop(headers, ${name}, prefix ? prefix + ' ' + apikey : apikey)`
+    setprop(headers, ${name}, prefix ? prefix + ' ' + cred : cred)`
 }
 
 

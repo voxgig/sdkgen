@@ -106,7 +106,8 @@ function loadTestControl() {
 // redirect the whole suite - credential included - to another host. The
 // reserved fields are stripped once, where the block is read, so every
 // caller gets the same guarantee whether or not it happens to emit them.
-const LIVE_RESERVED = ['base', 'prefix', 'suffix', 'server', 'apikey', 'secret']
+const LIVE_RESERVED = ['base', 'path', 'server', 'apikey', 'token', 'username', 'password', 'key',
+  'prefix', 'suffix', 'secret']
 
 function liveClientOptions() {
   const ctrl = loadTestControl()

@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, entityClassName, entityCollection, fact, optionDocs, entityOps, entityPath, introOps, optionPairs } from '@voxgig/sdkgen'
+import { cmp, each, Content, entityClassName, entityCollection, fact, credentialIds, optionDocs, entityOps, entityPath, introOps, optionPairs } from '@voxgig/sdkgen'
 import type { OptionPairs } from '@voxgig/sdkgen'
 
 import {
@@ -60,9 +60,8 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
   const member = (id: string, type: string, required?: boolean): [string, any] =>
     [id, { type, required: required ?? true === records[id]?.required }]
   const signature = optionPairs(model, [
-    ...(listed.has('apikey') ? [member('apikey', 'string')] : []),
-    ...(listed.has('password') ? [member('password', 'string')] : []),
-    ...(0 === svars.length ? [] : [member('server.name', `{ ${svars.map((v: any) =>
+    ...credentialIds(model).filter((id) => listed.has(id)).map((id) => member(id, 'string')),
+    ...(0 === svars.length ? [] : [member('server.variable', `{ ${svars.map((v: any) =>
       `${v.name}${optional(v.required)}: string`).join(', ')} }`, svarsRequired)]),
     member('base', 'string'),
     member('path.prefix', 'string'),

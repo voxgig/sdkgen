@@ -51,13 +51,6 @@
     ],
     "reason": "pending: the port of java to the option table of sdkgen 5"
   },
-  "js": {
-    "components": [
-      "ReadmeHowto_js",
-      "utility_js"
-    ],
-    "reason": "pending: the port of js to the option table of sdkgen 5"
-  },
   "lua": {
     "components": [
       "ReadmeHowto_lua",
@@ -120,13 +113,6 @@
       "utility_swift"
     ],
     "reason": "pending: the port of swift to the option table of sdkgen 5"
-  },
-  "ts": {
-    "components": [
-      "ReadmeHowto_ts",
-      "utility_ts"
-    ],
-    "reason": "pending: the port of ts to the option table of sdkgen 5"
   },
   "zig": {
     "components": [

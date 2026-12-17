@@ -7,8 +7,11 @@ import Path from 'node:path'
 import { Aontu } from 'aontu'
 import * as struct from '@voxgig/struct'
 
-import { CLEAN_DEFAULTS, sandboxLoad, schema } from './featureharness'
+import { CLEAN_DEFAULTS, sandboxLoad, schema, struct as vendored } from './featureharness'
+import { API_MODEL, makeModel } from './generateharness'
+import { configDefinition } from '../dist/sdkgen'
 import { applyFacts, fact } from '../dist/helpers/facts'
+import { optionSpec, optionTable } from '../dist/helpers/optspec'
 
 
 // The shipped ts clean utility, run for real against a case table (the
@@ -72,6 +75,9 @@ function clientOptspec(): any {
 }
 
 
+const ctxerror = (code: string, msg: string) => Object.assign(new Error(msg), { code })
+
+
 // A context carrying a clean registry, as makeOptions leaves it.
 function ctxWith(mod: any, over?: any, values?: string[]): any {
   const ctx = { cleancfg: mod.makeCleanConfig({ ...CLEAN_DEFAULTS, ...(over || {}) }) }
@@ -83,7 +89,10 @@ function ctxWith(mod: any, over?: any, values?: string[]): any {
 describe('clean: the shipped ts utility', () => {
 
   test('the harness defaults are the model defaults', () => {
-    deepStrictEqual(clientOptspec().clean, CLEAN_DEFAULTS)
+    const OPTSPEC = clientOptspec()
+    for (const load of [loadClean, loadCleanJs]) {
+      deepStrictEqual(load(schema({ OPTSPEC })).cleanDefaults(), CLEAN_DEFAULTS)
+    }
   })
 
 
@@ -117,14 +126,17 @@ describe('clean: the shipped ts utility', () => {
     const mod = loadClean()
     const ctx = ctxWith(mod, {}, ['abc'])
     strictEqual(mod.clean(ctx, 'abc abc'), 'abc abc')
-    const ctx2 = ctxWith(mod, { min: '2' }, ['abc'])
+    const ctx2 = ctxWith(mod, { min: 2 }, ['abc'])
     strictEqual(mod.clean(ctx2, 'abc abc'), MASK + ' ' + MASK)
+    // makeOptions refuses any other type; here it reads as the default.
+    const ctx3 = ctxWith(mod, { min: '2' }, ['abc'])
+    strictEqual(mod.clean(ctx3, 'abc abc'), 'abc abc')
   })
 
 
   test('mask and hint are configurable', () => {
     const mod = loadClean()
-    const ctx = ctxWith(mod, { mask: '***', hint: '3' }, ['SECRET-abc123'])
+    const ctx = ctxWith(mod, { mask: '***', hint: 3 }, ['SECRET-abc123'])
     strictEqual(mod.clean(ctx, 'SECRET-abc123'), '***123')
     strictEqual(mod.clean(ctx, { apikey: 'plain-value-xyz' }).apikey, '***xyz')
   })
@@ -320,11 +332,12 @@ describe('clean: the shipped ts utility', () => {
   })
 
 
-  test('splitvalues reads the comma-separated option and a list alike', () => {
-    const mod = loadClean()
-    deepStrictEqual(mod.splitvalues('a1234, b5678,,'), ['a1234', 'b5678'])
-    deepStrictEqual(mod.splitvalues(['x', 1, 'y']), ['x', 'y'])
-    deepStrictEqual(mod.splitvalues(undefined), [])
+  test('cleanValues reads the strings of a list, and nothing else', () => {
+    for (const mod of [loadClean(), loadCleanJs()]) {
+      deepStrictEqual(mod.cleanValues(['x', 1, 'y']), ['x', 'y'])
+      deepStrictEqual(mod.cleanValues('a1234,b5678'), [])
+      deepStrictEqual(mod.cleanValues(undefined), [])
+    }
   })
 })
 
@@ -355,57 +368,68 @@ describe('clean: the error makeError throws', () => {
 })
 
 
+// An API whose primary scheme is HTTP Basic, as apidef records it.
+const BASIC_API = API_MODEL.replace('auth: false', 'auth: true')
+const BASIC = "main: kit: info: security: { scheme: 'basicAuth', type: 'http', in: 'header', " +
+  "name: 'Authorization', prefix: 'Basic' }\n"
+
+
+// makeOptions with the option table, spec and config a model generates.
+function modelOptions(lang: 'ts' | 'js', extra: string = '', features: string[] = ['test']):
+  { cleanmod: any, makeOptions: any, config: any } {
+  const model = makeModel(['ts'], undefined, BASIC + extra, features, undefined, BASIC_API)
+  model.const = { name: model.name, Name: 'Demo' }
+  const config = configDefinition(model, 'ts').def
+  const OPTION = Object.fromEntries(optionTable(model, 'ts').map(({ id, ...entry }) => [id, entry]))
+  const sch = schema({ OPTION, OPTSPEC: optionSpec(model, 'ts') })
+  const dir = Path.join(TM, lang, 'src', 'utility')
+  const cleanmod = 'ts' === lang ? loadClean(sch) : loadCleanJs(sch)
+  const option = sandboxLoad(Path.join(dir, 'OptionUtility.' + lang), { '../types': {}, '../Schema': sch })
+  const { makeOptions } = sandboxLoad(Path.join(dir, 'MakeOptionsUtility.' + lang), {
+    '../types': {}, '../Schema': sch, './CleanUtility': cleanmod, './OptionUtility': option })
+  return { cleanmod, makeOptions, config }
+}
+
+
+// The struct a generated SDK vendors validates the feature options; the npm peer can lag it.
+function construct(made: { makeOptions: any, config: any }, options: any, config: any = made.config): any {
+  const ctx: any = { utility: { struct: vendored }, error: ctxerror, config: struct.clone(config), options }
+  ctx.options = made.makeOptions(ctx)
+  return ctx
+}
+
+
 describe('clean: the registry makeOptions builds', () => {
 
-  function loadOptions(extra?: any): { cleanmod: any, makeOptions: any } {
-    const OPTSPEC = { ...clientOptspec(), ...(extra || {}) }
-    const cleanmod = loadClean()
-    const { makeOptions } = sandboxLoad(
-      Path.join(TM, 'ts', 'src', 'utility', 'MakeOptionsUtility.ts'), {
-        '../types': {},
-        '../Schema': schema({ OPTSPEC }),
-        './CleanUtility': cleanmod,
-      })
-    return { cleanmod, makeOptions }
-  }
-
-
   test('with no clean block the defaults still register and mask', () => {
-    const { cleanmod, makeOptions } = loadOptions()
+    const made = modelOptions('ts')
     for (const block of [{}, { clean: null }]) {
-      const ctx: any = { utility: { struct }, config: {}, options: {
-        apikey: 'NOCLEAN-KEY-12345', headers: { 'x-api-key': 'NOCLEAN-HDR-67890' }, ...block,
-      } }
-      ctx.options = makeOptions(ctx)
-      strictEqual(cleanmod.clean(ctx, 'a NOCLEAN-KEY-12345 b NOCLEAN-HDR-67890'), 'a ' + MASK + ' b ' + MASK)
-      deepStrictEqual(cleanmod.clean(ctx, { authorization: 'Bearer zz' }), { authorization: MASK })
+      const ctx = construct(made, {
+        username: 'NOCLEAN-KEY-12345', headers: { 'x-api-key': 'NOCLEAN-HDR-67890' }, ...block,
+      })
+      strictEqual(made.cleanmod.clean(ctx, 'a NOCLEAN-KEY-12345 b NOCLEAN-HDR-67890'), 'a ' + MASK + ' b ' + MASK)
+      deepStrictEqual(made.cleanmod.clean(ctx, { authorization: 'Bearer zz' }), { authorization: MASK })
     }
   })
 
 
-  test('an entity block is not read: entity names, record ids and aliases are not field names', () => {
-    const { cleanmod, makeOptions } = loadOptions({ feature: { '`$OPEN`': true } })
+  test('the test feature\'s entity block is not read: entity names and record ids are not field names', () => {
+    const made = modelOptions('ts')
     const seed = { token: { TOKEN01: { id: 'TOKEN01', note: 'SEEDED-RECORD-1' } } }
-    const plain = 'TOKEN01 SEEDED-RECORD-1 CONFIG-ALIAS-2 CALLER-ALIAS-3'
+    const plain = 'TOKEN01 SEEDED-RECORD-1'
     for (const feature of [
       { test: { active: true, entity: seed } },
       [{ name: 'test', active: true, entity: seed }],
     ]) {
-      // The config declares each feature switched on here: makeOptions refuses any other.
-      const config = { options: { entity: { token: { alias: { key: 'CONFIG-ALIAS-2' } } } }, feature: { test: {} } }
-      const ctx: any = { utility: { struct }, config, options: {
-        apikey: 'ENTITY-KEY-12345', feature, test: { entity: seed },
-        entity: { secret: { alias: { apikey: 'CALLER-ALIAS-3' } } },
-      } }
-      ctx.options = makeOptions(ctx)
-      strictEqual(cleanmod.clean(ctx, plain), plain)
-      strictEqual(cleanmod.clean(ctx, 'a ENTITY-KEY-12345'), 'a ' + MASK)
+      const ctx = construct(made, { username: 'ENTITY-KEY-12345', feature })
+      strictEqual(made.cleanmod.clean(ctx, plain), plain)
+      strictEqual(made.cleanmod.clean(ctx, 'a ENTITY-KEY-12345'), 'a ' + MASK)
     }
   })
 
 
   test('rbac\'s rules are not read: their keys name an entity and an operation', () => {
-    const { cleanmod, makeOptions } = loadOptions({ feature: { '`$OPEN`': true } })
+    const made = modelOptions('ts', '', ['test', 'rbac'])
     const rules = { 'token.load': 'RULE-PERMISSION-1', 'secret.remove': 'RULE-PERMISSION-2' }
     const other = { 'token.load': 'OTHER-RULE-3' }
     const plain = 'RULE-PERMISSION-1 RULE-PERMISSION-2'
@@ -413,12 +437,10 @@ describe('clean: the registry makeOptions builds', () => {
       { rbac: { active: true, permissions: ['reader'], rules }, zzfeat: { rules: other } },
       [{ name: 'rbac', active: true, permissions: ['reader'], rules }, { name: 'zzfeat', rules: other }],
     ]) {
-      const ctx: any = { utility: { struct }, config: { feature: { rbac: {} } },
-        options: { apikey: 'RBAC-KEY-12345', feature } }
-      ctx.options = makeOptions(ctx)
-      strictEqual(cleanmod.clean(ctx, plain), plain)
-      strictEqual(cleanmod.clean(ctx, 'b OTHER-RULE-3'), 'b ' + MASK)
-      strictEqual(cleanmod.clean(ctx, 'a RBAC-KEY-12345'), 'a ' + MASK)
+      const ctx = construct(made, { username: 'RBAC-KEY-12345', feature })
+      strictEqual(made.cleanmod.clean(ctx, plain), plain)
+      strictEqual(made.cleanmod.clean(ctx, 'b OTHER-RULE-3'), 'b ' + MASK)
+      strictEqual(made.cleanmod.clean(ctx, 'a RBAC-KEY-12345'), 'a ' + MASK)
     }
   })
 
@@ -444,35 +466,45 @@ describe('clean: the registry makeOptions builds', () => {
   })
 
 
-  test('an exchange refresh token is registered before validation, so a rejection cannot quote it', () => {
-    const { cleanmod, makeOptions } = loadOptions({ feature: { '`$OPEN`': true } })
-    const ctx: any = { utility: { struct }, config: { feature: { secrets: {} } },
-      options: { feature: { secrets: {
-        active: true, exchange: { active: true, refresh: 'RT-REFRESH-12345' } } } } }
-    ctx.options = makeOptions(ctx)
-    strictEqual(cleanmod.clean(ctx, 'found map: {refresh:RT-REFRESH-12345}'),
-      'found map: {refresh:' + MASK + '}')
+  test('a refresh token is registered before validation, so a rejection cannot quote it', () => {
+    for (const lang of ['ts', 'js'] as const) {
+      const made = modelOptions(lang, '', ['test', 'secrets'])
+      const exchange = { feature: { secrets: { active: true, exchange: { active: true } } } }
+      const ctx = construct(made, { refresh: 'RT-REFRESH-12345', ...exchange })
+      strictEqual(made.cleanmod.clean(ctx, 'found map: {refresh:RT-REFRESH-12345}'),
+        'found map: {refresh:' + MASK + '}')
+      throws(() => construct(made, { refresh: { held: 'RT-REFRESH-12345' }, ...exchange }), (err: any) => {
+        strictEqual(err.code, 'options_invalid', err.message)
+        ok(!err.message.includes('RT-REFRESH-12345'), err.message)
+        return true
+      })
+      throws(() => construct(made, { feature: { secrets: { active: true,
+        exchange: { active: true, refresh: 'RT-REFRESH-12345' } } } }), (err: any) => {
+        strictEqual(err.code, 'option_moved', err.message)
+        ok(!err.message.includes('RT-REFRESH-12345'), err.message)
+        return true
+      })
+    }
   })
 
 
   test('the registry is held beside the options, not in them', () => {
-    const { cleanmod, makeOptions } = loadOptions()
-    const ctx: any = { utility: { struct }, config: {}, options: { apikey: 'BESIDE-KEY-12345' } }
-    ctx.options = makeOptions(ctx)
+    const made = modelOptions('ts')
+    const ctx = construct(made, { username: 'BESIDE-KEY-12345' })
     strictEqual(JSON.stringify(ctx.options).split('BESIDE-KEY-12345').length, 2)
     ok(ctx.cleancfg.values.includes('BESIDE-KEY-12345'))
-    strictEqual(cleanmod.clean(ctx, 'a BESIDE-KEY-12345'), 'a ' + MASK)
+    strictEqual(made.cleanmod.clean(ctx, 'a BESIDE-KEY-12345'), 'a ' + MASK)
   })
 
 
   test('the generated config\'s own clean block is honoured', () => {
-    const { cleanmod, makeOptions } = loadOptions()
-    const config = { options: { clean: { keys: 'zzsens', values: 'CONFIG-SEEDED-1' } } }
-    const ctx: any = { utility: { struct }, config, options: { clean: { values: 'CALLER-SEEDED-2' } } }
-    ctx.options = makeOptions(ctx)
-    strictEqual(cleanmod.clean(ctx, 'a CONFIG-SEEDED-1 b CALLER-SEEDED-2'), 'a ' + MASK + ' b ' + MASK)
-    deepStrictEqual(cleanmod.clean(ctx, { my_zzsens: 'x', other: 'y' }), { my_zzsens: MASK, other: 'y' })
-    strictEqual(config.options.clean.values, 'CONFIG-SEEDED-1')
+    const made = modelOptions('ts')
+    const clean = { keys: ['zzsens'], values: ['CONFIG-SEEDED-1'] }
+    const config = { ...made.config, options: { ...made.config.options, clean } }
+    const ctx = construct(made, { clean: { values: ['CALLER-SEEDED-2'] } }, config)
+    strictEqual(made.cleanmod.clean(ctx, 'a CONFIG-SEEDED-1 b CALLER-SEEDED-2'), 'a ' + MASK + ' b ' + MASK)
+    deepStrictEqual(made.cleanmod.clean(ctx, { my_zzsens: 'x', other: 'y' }), { my_zzsens: MASK, other: 'y' })
+    deepStrictEqual(config.options.clean.values, ['CONFIG-SEEDED-1'])
   })
 })
 
@@ -481,56 +513,28 @@ describe('clean: the registry makeOptions builds', () => {
 // record's secret flag registers it there, before validation and after merge.
 describe('clean: a credential registers at the path its record names', () => {
 
-  const MOVED: Record<string, string> = { apikey: 'login.value', password: 'login.pass' }
-
-  function movedOptions(lang: 'ts' | 'js', moved: Record<string, string> = MOVED):
-    { cleanmod: any, makeOptions: any } {
-    const errs: any[] = []
-    const base: any = new Aontu().generate(readFileSync(MODEL, 'utf8'), { path: MODEL, errs })
-    strictEqual(errs.length, 0, 'model errors: ' + errs.map((e: any) => e.msg).join(' | '))
-    const option = base.main.kit.option
-    const shipped = schema().OPTION
-    const OPTION = { ...shipped }
-    for (const [id, path] of Object.entries(moved)) {
-      option[id].path = path
-      OPTION[id] = { ...shipped[id], path }
-    }
-    const model = applyFacts({ name: 'demo', main: { kit: { option } } })
-    const { feature, ...OPTSPEC } = fact(model.main.kit, 'optspec')
-    const cleanmod = 'ts' === lang ? loadClean() : loadCleanJs()
-    const { makeOptions } = sandboxLoad(
-      Path.join(TM, lang, 'src', 'utility', 'MakeOptionsUtility.' + lang), {
-        '../types': {},
-        '../Schema': schema({ OPTSPEC, OPTION }),
-        './CleanUtility': cleanmod,
-      })
-    return { cleanmod, makeOptions }
-  }
+  const MOVED = "main: kit: option: { username: path: 'login.value', password: path: 'login.pass' }\n"
 
   for (const lang of ['ts', 'js'] as const) {
     test(lang + ': the caller\'s credentials are masked', () => {
-      const { cleanmod, makeOptions } = movedOptions(lang)
-      const ctx: any = { utility: { struct }, config: {}, options: {
-        login: { value: 'MOVED-KEY-12345', pass: 'MOVED-PASS-67890' } } }
-      ctx.options = makeOptions(ctx)
+      const made = modelOptions(lang, MOVED)
+      const ctx = construct(made, { login: { value: 'MOVED-KEY-12345', pass: 'MOVED-PASS-67890' } })
       strictEqual(ctx.options.login.value, 'MOVED-KEY-12345')
-      strictEqual(cleanmod.clean(ctx, 'a MOVED-KEY-12345 b MOVED-PASS-67890'),
+      strictEqual(made.cleanmod.clean(ctx, 'a MOVED-KEY-12345 b MOVED-PASS-67890'),
         'a ' + MASK + ' b ' + MASK)
     })
 
     test(lang + ': a credential the config sets there is masked', () => {
-      const { cleanmod, makeOptions } = movedOptions(lang)
-      const ctx: any = { utility: { struct },
-        config: { options: { login: { value: 'CONFIG-KEY-12345' } } }, options: {} }
-      ctx.options = makeOptions(ctx)
-      strictEqual(cleanmod.clean(ctx, 'a CONFIG-KEY-12345'), 'a ' + MASK)
+      const made = modelOptions(lang, MOVED)
+      const config = { ...made.config, options: { ...made.config.options, login: { value: 'CONFIG-KEY-12345' } } }
+      const ctx = construct(made, {}, config)
+      strictEqual(made.cleanmod.clean(ctx, 'a CONFIG-KEY-12345'), 'a ' + MASK)
     })
 
     test(lang + ': the validation that rejects a mistyped credential cannot quote it', () => {
-      const { makeOptions } = movedOptions(lang)
-      throws(() => makeOptions({ utility: { struct }, config: {},
-        options: { login: { value: { held: 'TYPED-KEY-12345' } } } }),
-      (err: any) => {
+      const made = modelOptions(lang, MOVED)
+      throws(() => construct(made, { login: { value: { held: 'TYPED-KEY-12345' } } }), (err: any) => {
+        strictEqual(err.code, 'options_invalid', err.message)
         ok(!String(err.message).includes('TYPED-KEY-12345'), err.message)
         ok(String(err.message).includes(MASK), err.message)
         return true
@@ -538,11 +542,10 @@ describe('clean: a credential registers at the path its record names', () => {
     })
 
     test(lang + ': a clean setting registers nothing where the model moves it', () => {
-      const { cleanmod, makeOptions } = movedOptions(lang, { 'clean.keys': 'redact.keys' })
-      const ctx: any = { utility: { struct }, config: {}, options: { redact: { keys: 'key,pass' } } }
-      ctx.options = makeOptions(ctx)
-      strictEqual(cleanmod.clean(ctx, 'a key,pass b'), 'a key,pass b')
-      deepStrictEqual(cleanmod.clean(ctx, { pass: 'v' }), { pass: MASK })
+      const made = modelOptions(lang, "main: kit: option: 'clean.keys': path: 'redact.keys'\n")
+      const ctx = construct(made, { redact: { keys: ['key', 'pass'] } })
+      strictEqual(made.cleanmod.clean(ctx, 'a key pass b'), 'a key pass b')
+      deepStrictEqual(made.cleanmod.clean(ctx, { pass: 'v' }), { pass: MASK })
     })
   }
 })
@@ -621,14 +624,16 @@ describe('clean: the fetch definition in the explain record', () => {
 
 describe('clean: the option spec', () => {
 
-  test('the clean block validates by example and rejects a wrong type', () => {
+  test('the clean block takes lists and integers, and rejects their earlier strings', () => {
     const spec = struct.clone(clientOptspec().clean)
 
-    const good = struct.validate({ keys: 'a,b', values: 'v1', hint: '2' }, spec)
+    const good = struct.validate({ keys: ['a', 'b'], values: ['v1'], hint: 2, min: 4 }, spec)
     strictEqual(good.active, true)
     strictEqual(good.mask, MASK)
-    strictEqual(good.min, '4')
+    strictEqual(good.min, 4)
 
-    throws(() => struct.validate({ active: 'yes' }, struct.clone(spec)))
+    for (const bad of [{ active: 'yes' }, { keys: 'a,b' }, { values: 'v1' }, { hint: '2' }, { min: '4' }]) {
+      throws(() => struct.validate({ hint: 0, min: 4, ...bad }, struct.clone(spec)), JSON.stringify(bad))
+    }
   })
 })

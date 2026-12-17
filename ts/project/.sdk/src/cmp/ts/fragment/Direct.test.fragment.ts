@@ -18,7 +18,7 @@ import {
   liveEmpty,
   describeLive,
 } from '../../utility'
-import { atPath } from '../../utility/index'
+import { atPath, credential } from '../../utility/index'
 
 
 loadEnvLocal(__dirname + '/../../../SDKREL/.env.local')
@@ -32,7 +32,7 @@ describe('EntityNameDirect', async () => {
 
   test('direct-exists', async () => {
     const sdk = new ProjectNameSDK(atPath({
-      auth: null,
+      auth: { active: false },
       base: 'http://localhost:8080',
       system: { fetch: async () => ({}) }
     }))
