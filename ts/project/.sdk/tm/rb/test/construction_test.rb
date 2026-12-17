@@ -275,21 +275,25 @@ class ConstructionTest < Minitest::Test
     [client, call]
   end
 
-  # The client's options and its root context's are frozen, a string's
-  # included, and neither takes another map.
+  # The client's options are a copy made on each read, and its root
+  # context's a copy of its own: a write into either, a string's included,
+  # changes no request, and neither takes another map.
   def test_construction_the_options_take_no_write
     sent = []
     client, call = probe_client(sent)
     call.call
-    headers = ProjectNameStruct.getpath(client.options, RUNNER.path_of("headers"))
-    assert_raises(FrozenError) { headers["x-probe-b"] = "2" }
-    assert_raises(FrozenError) { ProjectNameStruct.getpath(client.options, RUNNER.path_of("base")) << "/x" }
+    ProjectNameStruct.getpath(client.options, RUNNER.path_of("headers"))["x-probe-b"] = "2"
+    ProjectNameStruct.getpath(client.options, RUNNER.path_of("base")) << "/x"
+    call.call
+    assert_nil ProjectNameStruct.getpath(client.options, RUNNER.path_of("headers"))["x-probe-b"],
+      "a write stayed in the client options"
     assert_raises(NoMethodError) { client.options = RUNNER.at_path({ "headers" => { "x-probe-c" => "3" } }) }
     root = client.get_root_ctx
-    assert_raises(FrozenError) do
-      ProjectNameStruct.getpath(root.options, RUNNER.path_of("headers"))["x-probe-d"] = "4"
-    end
-    assert_raises(FrozenError) { root.options = RUNNER.at_path({ "headers" => { "x-probe-e" => "5" } }) }
+    ProjectNameStruct.getpath(root.options, RUNNER.path_of("headers"))["x-probe-d"] = "4"
+    ProjectNameStruct.getpath(root.options, RUNNER.path_of("base")) << "/y"
+    call.call
+    refused = assert_raises(FrozenError) { root.options = RUNNER.at_path({ "headers" => { "x-probe-e" => "5" } }) }
+    assert_includes refused.message, "fixed at construction"
     call.call
   end
 
