@@ -21,6 +21,9 @@ public class Point
     public Dictionary<string, object?> Transform = new();
     // The fields a list, load or remove sends in a request body.
     public List<object?>? Fields;
+    // The operation's declared servers: origins of the API for this point
+    // alone, while the request still goes to the client's base.
+    public List<object?>? Servers;
 
     public Point(Dictionary<string, object?>? pointmap)
     {
@@ -71,6 +74,10 @@ public class Point
         if (StructUtils.GetProp(pointmap, "fields") is List<object?> fl)
         {
             Fields = fl;
+        }
+        if (StructUtils.GetProp(pointmap, "servers") is List<object?> sv)
+        {
+            Servers = sv;
         }
     }
 }

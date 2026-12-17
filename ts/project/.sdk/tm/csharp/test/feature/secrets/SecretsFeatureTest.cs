@@ -48,6 +48,7 @@ using Voxgig.Sekreto;
 
 using ProjectNameSdk;
 using ProjectNameSdk.Feature;
+using ProjectNameSdk.Util;
 
 namespace ProjectNameSdk.Test.Secrets;
 
@@ -1513,6 +1514,53 @@ public class SecretsFeatureTest
             CredentialIs(w.Api()[1].Auth, "ACCESS02");
 
             Assert.True(Equals(res["ok"], true), "the caller sees the successful retry");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", null);
+        }
+    }
+
+    // A bare request to another origin carries nothing the feature resolves or
+    // buys, and a refusal from there buys nothing.
+    [Fact]
+    public void ARefusalFromAnotherOriginBuysNoTokenAndCarriesNone()
+    {
+        if (SkippedWithoutAuth()) return;
+
+        Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", "REFRESH01");
+        try
+        {
+            var w = new Wire { ApiStatus = new List<int> { 403, 200, 403 } };
+            var client = SecretsClient(w, new Dictionary<string, object?>
+            {
+                ["feature"] = ExchangeOpts(new Dictionary<string, object?>
+                {
+                    ["statuses"] = new List<object?> { 401, 403 },
+                }),
+            });
+
+            client.Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
+            Assert.True(2 == w.Token().Count, "the API's own refusal buys a token");
+            CredentialIs(w.Api()[1].Auth, "ACCESS02");
+
+            var ctx = client.GetUtility().MakeContext(new Dictionary<string, object?> { ["opname"] = "load" },
+                client.GetRootCtx());
+            var res = SdkUtility.BareRequest(ctx, "http://elsewhere.test/denied", new Dictionary<string, object?>
+            {
+                ["headers"] = new Dictionary<string, object?> { ["Range"] = "bytes=0-9" },
+            });
+
+            Assert.Equal(403, StructUtils.GetProp(res, "status"));
+            Assert.True(2 == w.Token().Count, "another origin's refusal bought a token");
+            Assert.True(3 == w.Api().Count, "another origin's refusal was sent again");
+            var bare = w.Api()[2];
+            Assert.False(bare.HasAuth, "a credential went to another origin: " + w.Report());
+            Assert.Equal("bytes=0-9", bare.Values);
+            foreach (var secret in new[] { "REFRESH01", "ACCESS01", "ACCESS02" })
+            {
+                Assert.DoesNotContain(secret, bare.Url);
+            }
         }
         finally
         {

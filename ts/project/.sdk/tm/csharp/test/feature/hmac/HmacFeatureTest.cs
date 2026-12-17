@@ -14,6 +14,7 @@ using Xunit;
 
 using ProjectNameSdk;
 using ProjectNameSdk.Feature;
+using ProjectNameSdk.Util;
 
 namespace ProjectNameSdk.Test.Hmac;
 
@@ -467,6 +468,100 @@ public class HmacFeatureTest
             {
                 Assert.False(req.Headers.ContainsKey("authorization"), pass + ": " + req.Url + " carries a signature");
             }
+            Assert.Equal((1, 0), Counts(sdk));
+        }
+    }
+
+    // A bare request is never signed, nor is a hop of it, by either loop.
+    [Fact]
+    public void ABareRequestIsNeverSignedNorIsAHopOfIt()
+    {
+        if (NoScheme()) return;
+        var transfer = new Dictionary<string, object?> { ["direction"] = "read" };
+        foreach (var (pass, extra) in new[]
+        {
+            ("plain", new Dictionary<string, object?>()),
+            ("transfer", new Dictionary<string, object?> { ["transfer"] = transfer }),
+        })
+        {
+            using var away = new Server(ex =>
+            {
+                if ("/hop" == ex.Request.Url!.AbsolutePath)
+                {
+                    ex.Response.StatusCode = 302;
+                    ex.Response.RedirectLocation = "/landed";
+                }
+                else
+                {
+                    Server.Ok(ex);
+                }
+            });
+            using var home = new Server(Server.Ok);
+            var sdk = home.Client();
+            var ctx = sdk.GetUtility().MakeContext(new Dictionary<string, object?> { ["opname"] = "load" },
+                sdk.GetRootCtx());
+            var res = SdkUtility.BareRequest(ctx, away.Base + "/hop", new Dictionary<string, object?>(extra)
+            {
+                ["headers"] = new Dictionary<string, object?> { ["Authorization"] = "Token STATED" },
+            });
+            Assert.Equal(200, StructUtils.GetProp(res, "status"));
+            Assert.Equal(2, away.Seen.Count);
+            foreach (var req in away.Seen)
+            {
+                Assert.True("Token STATED".Equals(req.Headers.GetValueOrDefault("authorization")),
+                    pass + ": " + req.Url + " was signed");
+            }
+            Assert.Equal((0, 0), Counts(sdk));
+
+            var own = sdk.Direct(new Dictionary<string, object?> { ["method"] = "GET", ["path"] = "/own" });
+            Assert.True(true.Equals(own.GetValueOrDefault("ok")), pass + ": " + own.GetValueOrDefault("err"));
+            Verify(home.Seen[0]);
+            Assert.Equal((1, 0), Counts(sdk));
+        }
+    }
+
+    // A hop to a server the request's point declares stays on the API: it keeps
+    // the signature it was sent with and is not signed again.
+    [Fact]
+    public void AHopToAServerThePointDeclaresKeepsItsSignature()
+    {
+        if (NoScheme()) return;
+        var transfer = new Dictionary<string, object?> { ["direction"] = "read" };
+        foreach (var (pass, extra) in new[]
+        {
+            ("plain", new Dictionary<string, object?>()),
+            ("transfer", new Dictionary<string, object?> { ["transfer"] = transfer }),
+        })
+        {
+            using var away = new Server(Server.Ok);
+            using var home = new Server(ex =>
+            {
+                ex.Response.StatusCode = 307;
+                ex.Response.RedirectLocation = away.Base + "/landed";
+            });
+            var sdk = home.Client();
+            var ctx = sdk.GetUtility().MakeContext(new Dictionary<string, object?>
+            {
+                ["opname"] = "load",
+                ["point"] = new Dictionary<string, object?>
+                {
+                    ["servers"] = new List<object?>
+                    {
+                        new Dictionary<string, object?> { ["url"] = away.Base + "/api/2.0" },
+                    },
+                },
+            }, sdk.GetRootCtx());
+            var res = ctx.Utility!.Fetcher(ctx, home.Base + "/up", new Dictionary<string, object?>(extra)
+            {
+                ["method"] = "GET",
+                ["headers"] = new Dictionary<string, object?>(),
+            });
+            Assert.Equal(200, StructUtils.GetProp(res, "status"));
+            Assert.Single(away.Seen);
+            var signature = home.Seen[0].Headers.GetValueOrDefault("authorization");
+            Verify(home.Seen[0]);
+            Assert.True(Equals(signature, away.Seen[0].Headers.GetValueOrDefault("authorization")),
+                pass + ": the hop to a declared server lost its signature");
             Assert.Equal((1, 0), Counts(sdk));
         }
     }

@@ -563,6 +563,13 @@ public class SecretsFeature : BaseFeature
     private object? Transport(Context ctx, string url,
         Dictionary<string, object?> fetchdef, FetcherFunc inner)
     {
+        // A bare request carries nothing of the client's: no credential is
+        // resolved, placed or bought for it.
+        if (SdkUtility.IsBare(fetchdef))
+        {
+            return inner(ctx, url, fetchdef);
+        }
+
         // Fail-closed, at the ONE seam every wire path crosses. Entity ops,
         // Direct, Graphql and the exchange retries all come through this
         // wrapper. Resolve() is shared and cached: concurrent callers join

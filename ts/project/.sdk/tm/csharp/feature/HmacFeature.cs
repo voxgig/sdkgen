@@ -70,6 +70,10 @@ public class HmacFeature : BaseFeature
 
     private Dictionary<string, object?> Sign(Context ctx, string url, Dictionary<string, object?> fetchdef)
     {
+        if (SdkUtility.IsBare(fetchdef))
+        {
+            return fetchdef;
+        }
         var format = Format!;
         var testmode = SdkOption.Option(ctx, SdkOption.DERIVED.TestMode) is true;
 
