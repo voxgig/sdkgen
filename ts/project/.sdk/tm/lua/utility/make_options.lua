@@ -597,9 +597,15 @@ local function make_options_util(ctx)
   merged = densify_lists(merged)
   add_secrets(cleanctx, merged)
 
-  local vok, validated = pcall(vs.validate, merged, given_optspec(optspec, merged))
+  -- Collected, so the message is struct's own, without the place an error adds.
+  local verrs = {}
+  local vok, validated = pcall(vs.validate, merged, given_optspec(optspec, merged), { errs = verrs })
   if not vok then
     error(cleanmod.clean(cleanctx, validated), 0)
+  end
+  if #verrs > 0 then
+    -- The message quotes the offending value.
+    error(cleanmod.clean(cleanctx, ctx:make_error("options_invalid", table.concat(verrs, " | "))), 0)
   end
   if type(validated) ~= "table" then
     validated = {}
@@ -694,10 +700,11 @@ local function make_options_util(ctx)
         if testmode then
           return "test-" .. name
         end
-        error(sdkname .. ": the server variable '" .. name .. "' is required: " ..
+        error(cleanmod.clean(cleanctx, ctx:make_error("server_var_required",
+          sdkname .. ": the server variable '" .. name .. "' is required: " ..
           "the API base URL is '" .. base .. "' — pass " ..
           passed(OPTION["server.name"].path, "{ " .. name .. " = \"...\" }") ..
-          " in the SDK options", 0)
+          " in the SDK options")), 0)
       end
       return val
     end)))

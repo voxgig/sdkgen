@@ -1036,6 +1036,17 @@ describe("feature", function()
       assert.are.equal("fixed-key", h.client._idempotency.last)
     end)
 
+    it("reads an empty header option as the default", function()
+      local rec = recording_server()
+      local h = make_client({ features = {
+        { name = "idempotency", options = { header = "" } },
+      }, server = rec.server })
+      h.op({ op = "create", path = "/w" })
+      assert.is_not_nil(rec.calls[1].fetchdef.headers["Idempotency-Key"])
+      assert.is_true(require("utility.transfer").idempotent(h.rootctx,
+        { method = "POST", headers = { ["Idempotency-Key"] = "k1" } }))
+    end)
+
     it("inactive idempotency adds nothing", function()
       local rec = recording_server()
       local h = make_client({ features = {
