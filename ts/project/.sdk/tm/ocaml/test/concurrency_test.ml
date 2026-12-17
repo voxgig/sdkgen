@@ -312,6 +312,18 @@ let () = test "concurrent requests on one test-mode client keep every record" (f
       Printf.printf "test mode: kept %d of %d records\n%!" kept (width * made);
       check_int "records kept" kept (width * made))
 
+(* A cache that keeps nothing passes each request by, and its eviction ends
+ * at an empty store, which it does holding the cache's lock. *)
+let () = test "requests pass a cache that keeps nothing" (fun () ->
+    match first_lister () with
+    | None -> print_endline "cache: skipped, no entity of this SDK lists"
+    | Some entname ->
+      let cl = feature_client (Some ("cache", Sdk_helpers.jo [("active", Bool true); ("max", Num 0.)])) "" in
+      let answered = List.length (List.filter (fun _ ->
+          try ignore (list_on cl entname); true with _ -> false) [1; 2]) in
+      Printf.printf "cache: max 0 answered %d of 2 requests\n%!" answered;
+      check_int "requests answered" answered 2)
+
 let () =
   List.iter (fun m -> print_endline ("FAIL " ^ m)) (List.rev !failures);
   Printf.printf "concurrency_test: %d passed, %d failed\n" !npass !nfail;

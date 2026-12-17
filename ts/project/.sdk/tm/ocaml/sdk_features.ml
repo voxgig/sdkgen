@@ -500,7 +500,10 @@ let cache_feature () : feature =
         ("headers", (match clone (getp snap "headers") with Map _ as m -> m | _ -> empty_map ()))] in
   let evict () =
     let mx = opt_int !options "max" ~default:256 in
-    while List.length !store >= mx do (match !store with _ :: tl -> store := tl | [] -> ()) done in
+    let rec drop () = match !store with
+      | _ :: tl when List.length !store >= mx -> store := tl; drop ()
+      | _ -> () in
+    drop () in
   let invalidate url =
     let path = cache_scope url in
     let collection = cache_parent path in
