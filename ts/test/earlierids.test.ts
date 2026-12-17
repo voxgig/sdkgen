@@ -10,10 +10,8 @@ import { API_MODEL, BASIC_TEMPLATED, generateFiles, makeModel, makeRoot } from '
 import { watchEarlierIds } from '../dist/helpers/optionkey.js'
 
 
-// The components that name a credential by its sdkgen 4 id, `apikey` or
-// `password`, and so read it through the scaffolding in helpers/optionkey,
-// pinned by target with the reason each remains. A target's port removes its
-// entry; when none is left, the scaffolding goes, and this test with it.
+// Components that read a credential by its sdkgen 4 id, via
+// helpers/optionkey, pinned by target until its port removes the entry.
 const PINS_FILE = Path.join(__dirname, '..', 'test', 'earlierids-pins.json')
 const PINS: Record<string, { components: string[], reason: string }> =
   JSON.parse(Fs.readFileSync(PINS_FILE, 'utf8'))
@@ -22,8 +20,7 @@ const TARGETS = Fs.readdirSync(Path.resolve(__dirname, '..', 'project', '.sdk', 
   .filter((f: string) => f.endsWith('.aontu') && 'target-index.aontu' !== f)
   .map((f: string) => f.replace(/\.aontu$/, '')).sort()
 
-// A key pair bound to `key.id` and `key.secret`: neither earlier id names an
-// active record, so every read of one goes through the scaffolding.
+// Under a key pair neither earlier id names an active record.
 const SIGNED = `
 main: kit: info: scheme: hmac: {
   type: 'hmac'
@@ -37,8 +34,7 @@ main: kit: info: scheme: hmac: {
 main: kit: info: requirement: [ [ 'hmac' ] ]
 `
 
-// A component's compiled file, as the staged scaffold holds it, or its source
-// where the stack is source-mapped.
+// A component's compiled file, or its source under source maps.
 const COMPONENT = /[\\/]\.sdk[\\/](?:dist|src)[\\/]cmp[\\/]([^\\/]+)[\\/]([^\\/.]+)\.[jt]s:/
 
 

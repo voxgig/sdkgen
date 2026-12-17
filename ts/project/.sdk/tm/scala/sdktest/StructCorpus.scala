@@ -279,9 +279,17 @@ object Runner {
       "basic" -> false, "child" -> true, "nof" -> false, "exact" -> true,
       "invalid" -> false, "special" -> true, "directive" -> false, "all" -> false,
       "len" -> false, "range" -> false, "rest" -> false, "like" -> false,
-      "unknown" -> false)
+      "keys" -> false, "match" -> false, "contains" -> false, "unique" -> false,
+      "if" -> false, "defs" -> false, "unknown" -> false)
+    // A project corpus older than these groups lacks them from a section it
+    // carries: a version skew, so each is skipped by name rather than failed.
+    val newerGroups = Set("keys", "match", "contains", "unique", "if", "defs")
     validateGroups.foreach { case (gn, nulls) =>
-      run.runset("validate." + gn, g("validate", gn), nulls)(vin => {
+      val grp = g("validate", gn)
+      if (newerGroups(gn) && grp.node.isabsent && !grp.parent.isabsent)
+        run.report.skip("validate." + gn, "corpus predates struct.validate." + gn +
+          " - refresh .sdk/test/struct from create-sdkgen")
+      else run.runset("validate." + gn, grp, nulls)(vin => {
         val injm = vget(vin, "inj")
         val d = new InjDef; d.dMeta = getprop(injm, VStr("meta"))
         validate(vget(vin, "data"), vget(vin, "spec"), if (isNullish(injm)) INone else IDef(d))

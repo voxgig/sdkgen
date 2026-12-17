@@ -109,6 +109,20 @@ static void run(const char* cat, const char* name, int nullflag, omnivx_subject_
   sb_add(full, cases, failed, err);
 }
 
+/* A group a project corpus may predate: absent from a category the corpus
+ * carries, it is skipped by name rather than failed. */
+static void run_newer(const char* cat, const char* name, int nullflag, omnivx_subject_fn fn,
+                      void* ud) {
+  omni_json* cats = omni_set(PACK, cat);
+  if (omni_ismap(cats) && !omni_ismap(omni_map_get(cats, name))) {
+    printf("SKIP %s.%s: corpus predates struct.%s.%s - refresh .sdk/test/struct from "
+           "create-sdkgen\n",
+           cat, name, cat, name);
+    return;
+  }
+  run(cat, name, nullflag, fn, ud);
+}
+
 /* `struct.merge.basic` and `struct.inject.basic` are authored as a bare
  * {in, out} node with no `set`, so the old runner scored them 0/0 and
  * asserted nothing. Wrap each as a one-entry set. */
@@ -1016,6 +1030,12 @@ int main(void) {
   run("validate", "range", 0, subj_validate, NULL);
   run("validate", "rest", 0, subj_validate, NULL);
   run("validate", "like", 0, subj_validate, NULL);
+  run_newer("validate", "keys", 0, subj_validate, NULL);
+  run_newer("validate", "match", 0, subj_validate, NULL);
+  run_newer("validate", "contains", 0, subj_validate, NULL);
+  run_newer("validate", "unique", 0, subj_validate, NULL);
+  run_newer("validate", "if", 0, subj_validate, NULL);
+  run_newer("validate", "defs", 0, subj_validate, NULL);
   run("validate", "unknown", 0, subj_validate, NULL);
   runs_every_group("validate");
 
