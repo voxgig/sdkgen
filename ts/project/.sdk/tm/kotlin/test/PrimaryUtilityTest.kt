@@ -566,11 +566,12 @@ class PrimaryUtilityTest {
       return server
     }
 
-    // Sent by a live client that holds the secret as its credential, which is
-    // how a caller's reaches the registry.
+    // Sent by a live client that holds the secret as a caller's is registered:
+    // as its credential, and as a value to clean where this SDK binds none.
     fun send(cleanactive: Boolean, method: String, path: String, body: String?): Map<*, *> {
       val opts = RunnerSupport.credential(SECRET, SECRET)
-      opts.putAll(fhMap("base", apibase, "auth", mapOf("active" to false), "clean", fhMap("active", cleanactive)))
+      opts.putAll(fhMap("base", apibase, "auth", mapOf("active" to false),
+        "clean", fhMap("active", cleanactive, "values", listOf(SECRET))))
       val liveClient = ProjectNameSDK(RunnerSupport.atPath(opts))
       val liveUtility = liveClient.getUtility()
       val ctx = liveUtility.makeContext(fhMap("opname", "load"), liveClient.getRootCtx())
@@ -1057,9 +1058,10 @@ class PrimaryUtilityTest {
     )
 
     // The case sends its key as given: a scheme that encodes or signs it cannot.
-    val setupOpts = RunnerSupport.keyed(
-      RunnerSupport.getSpec(run().spec, "prepareAuth", "DEF", "setup", "a"), RunnerSupport.RAW)
-    Assumptions.assumeTrue(null != setupOpts, RunnerSupport.UNKEYED)
+    val setup = RunnerSupport.getSpec(run().spec, "prepareAuth", "DEF", "setup", "a")
+    val setupOpts = RunnerSupport.keyed(setup, RunnerSupport.RAW)
+    Assumptions.assumeTrue(null != setupOpts,
+      if (null == RunnerSupport.keyed(setup)) RunnerSupport.UNKEYED else RunnerSupport.UNRAW)
     val authClient = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(setupOpts!!))
     val authUtility = authClient.getUtility()
 

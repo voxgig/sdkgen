@@ -19,13 +19,6 @@
     ],
     "reason": "pending: the port of cpp to the option table of sdkgen 5"
   },
-  "csharp": {
-    "components": [
-      "ReadmeHowto_csharp",
-      "utility_csharp"
-    ],
-    "reason": "pending: the port of csharp to the option table of sdkgen 5"
-  },
   "elixir": {
     "components": [
       "ReadmeHowto_elixir",
@@ -64,13 +57,6 @@
       "utility_js"
     ],
     "reason": "pending: the port of js to the option table of sdkgen 5"
-  },
-  "kotlin": {
-    "components": [
-      "ReadmeHowto_kotlin",
-      "utility_kotlin"
-    ],
-    "reason": "pending: the port of kotlin to the option table of sdkgen 5"
   },
   "lua": {
     "components": [

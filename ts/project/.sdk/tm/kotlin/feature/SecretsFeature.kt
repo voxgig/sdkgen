@@ -34,9 +34,9 @@ import KOTLINPACKAGE.utility.struct.Struct
 // tm/ts/src/feature/secrets/SecretsFeature.ts - same contract, and (for
 // the reasons below) the go file's structure rather than the ts one's.
 //
-// The SDK's `apikey` option keeps exactly its old meaning: an explicit
+// The credential option the client's scheme binds keeps its meaning: an explicit
 // credential given in code. This feature makes it ONE SOURCE among several
-// rather than the only one: when active, the apikey is resolved through a
+// rather than the only one: when active, the credential is resolved through a
 // sekreto chain in which the explicit option (when set) is the FIRST
 // provider - a `memory` store named `options` - so an explicit value always
 // wins, by sekreto's own first-hit rule rather than by special-case logic.
@@ -484,7 +484,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
       this.lock.withLock {
         // An UNCACHED miss after an earlier hit is a revocation: the chain
         // now says no provider has the secret, so the resolved value must
-        // not keep going out on the wire. (An explicit apikey OPTION is
+        // not keep going out on the wire. (An explicit credential OPTION is
         // never lost here - it seats FIRST in the chain as a memory
         // provider, so the chain HITS while one is set and this branch is
         // unreachable.)
@@ -494,7 +494,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     }
 
     // Exchanging: what the chain resolved is the REFRESH token, kept for
-    // every later purchase. A miss is not fatal here - an explicit `apikey`
+    // every later purchase. A miss is not fatal here - an explicit credential
     // may already hold a usable access token, and the API is what gets to
     // say whether it does.
     this.refresh = found ?: ""
@@ -552,7 +552,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     renew()
 
     // Inject the resolved credential into THIS request, where prepareAuth
-    // placed the options apikey; the chain-resolved value lives in feature
+    // placed the credential option; the chain-resolved value lives in feature
     // state instead (see `cred`), so the wrapper writes it here - same
     // construction, same suppression rules - and the shared options map
     // stays untouched.

@@ -491,8 +491,12 @@ object RunnerSupport {
   val PLACING = listOf("apikey", "bearer", "basic")
   val RAW = listOf("apikey", "bearer")
 
+  // Why a test of where the credential goes skips: no scheme places one where
+  // the client signs, or each that does encodes the key a raw case sends as given.
   const val UNKEYED = "a client of these options signs, and this SDK declares" +
     " no scheme placing a credential where its primary does"
+  const val UNRAW = "this SDK declares no scheme sending a key as given where its primary" +
+    " places one"
 
   // A test of where the credential goes needs a scheme of one of `kinds`.
   // Options whose client would use another are pinned to the first declared

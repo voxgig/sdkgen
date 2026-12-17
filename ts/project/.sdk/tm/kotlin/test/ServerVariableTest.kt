@@ -32,8 +32,9 @@ class ServerVariableTest {
         assertEquals("server_var_required", e.code)
         assertTrue(e.message.contains("the server variable 'zzvar' is required"), e.message)
         assertTrue(e.message.contains(base), e.message)
-        assertTrue(e.message.contains("pass { server: { variable: { zzvar: '...' } } } in the SDK options"),
-          e.message)
+        val passed = RunnerSupport.pathOf("server.variable").split(".")
+          .foldRight("{ zzvar: '...' }") { key, inner -> "{ $key: $inner }" }
+        assertTrue(e.message.contains("pass $passed in the SDK options"), e.message)
       }
     }
   }

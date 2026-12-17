@@ -651,7 +651,8 @@ public class PrimaryUtilityTest
     }
 
     // The API's origin redirects; the other origin, another port, keeps what
-    // reaches it. The secret is registered as a caller's is: as the apikey.
+    // reaches it. The secret is registered as a caller's is: as the credential,
+    // and as a value to clean where this SDK binds none.
     private static (Dictionary<string, object?> Res, List<Arrival> Arrived) RedirectFetch(
         string method, string path, string? body = null, string? type = null,
         Dictionary<string, object?>? options = null)
@@ -669,12 +670,14 @@ public class PrimaryUtilityTest
             _ => null,
         });
 
-        // The secret is the client's credential, which is how a caller's reaches the registry.
         var liveopts = TestRunner.Credential(RedirectSecret, RedirectSecret);
         foreach (var kv in options ?? new Dictionary<string, object?>())
         {
             liveopts[kv.Key] = kv.Value;
         }
+        var clean = liveopts.GetValueOrDefault("clean") as Dictionary<string, object?> ?? new();
+        clean["values"] = new List<object?> { RedirectSecret };
+        liveopts["clean"] = clean;
         liveopts["base"] = api.Base;
         liveopts["auth"] = new Dictionary<string, object?> { ["active"] = false };
         var liveClient = new ProjectNameSDK(TestRunner.AtPath(liveopts));
@@ -1219,11 +1222,12 @@ public class PrimaryUtilityTest
         }
 
         // The case sends its key as given: a scheme that encodes or signs it cannot.
-        var setupOpts = TestRunner.Keyed(TestRunner.GetSpec(Run().Spec, "prepareAuth", "DEF", "setup", "a"),
-            TestRunner.Raw);
+        var setup = TestRunner.GetSpec(Run().Spec, "prepareAuth", "DEF", "setup", "a");
+        var setupOpts = TestRunner.Keyed(setup, TestRunner.Raw);
         if (setupOpts == null)
         {
-            Console.WriteLine("SKIP PrepareAuthBasic: " + TestRunner.Unkeyed);
+            Console.WriteLine("SKIP PrepareAuthBasic: " +
+                (null == TestRunner.Keyed(setup) ? TestRunner.Unkeyed : TestRunner.Unraw));
             return;
         }
         var authClient = ProjectNameSDK.TestSDK(null, TestRunner.AtPath(setupOpts));

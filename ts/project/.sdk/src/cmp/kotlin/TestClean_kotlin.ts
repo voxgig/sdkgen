@@ -121,33 +121,17 @@ class CleanTest {
   private val authWhere = "${ktstr(auth.where)}"
   private val authName = "${ktstr(auth.name)}"
 
-  private val canaryApikey = "CANARY-APIKEY-k9x2m7q4p1"
+  private val canaryCredential = "CANARY-APIKEY-k9x2m7q4p1"
   private val canarySecret = "CANARY-SECRET-w3e8r5t2y6"
   private val canaryHeader = "CANARY-HEADER-z1x4c7v0b3"
   private val canaryValue = "CANARY-VALUE-n5m8b2v9c4"
 
-  // The options the primary scheme binds, its credential first.
-  private val bound: List<String> =
-    RunnerSupport.slotIds((Config.sharedConfig()["schemes"] as? List<*>)?.firstOrNull() as? Map<*, *>)
+  // The options the client's scheme binds, its credential's first.
+  private val keys: List<String> = RunnerSupport.slotIds(RunnerSupport.schemeOf())
 
-  // A canary in each secret option this SDK takes: the two above in the
-  // primary's slots, and one of its own in every other.
-  private val canaries: Map<String, String> = linkedMapOf<String, String>().also { out ->
-    bound.zip(listOf(canaryApikey, canarySecret)).forEach { (id, canary) -> out[id] = canary }
-    for ((id, entry) in Option.OPTION.entries.sortedBy { it.key }) {
-      if (entry.active && entry.secret && id !in out) {
-        out[id] = "CANARY-" + id.uppercase().replace('.', '-') + "-h6g4f2d8s0"
-      }
-    }
-  }
-
-  // Options carrying every canary, beside the given ones.
-  private fun secrets(opts: MutableMap<String, Any?>): MutableMap<String, Any?> {
-    for ((id, canary) in canaries) {
-      RunnerSupport.place(opts, id, canary)
-    }
-    return opts
-  }
+  // The values a sweep's client registers. Where the client takes no
+  // credential, nothing else registers the credential canary the scenarios quote.
+  private val values: List<String> = listOf(canaryValue) + (if (keys.isEmpty()) listOf(canaryCredential) else listOf())
 
   private val mask = "[redacted]"
 
@@ -161,12 +145,12 @@ class CleanTest {
   // Every form a canary can travel in.
   private val forms: List<String> = run {
     val out = mutableListOf<String>()
-    for (v in canaries.values + listOf(canaryApikey, canarySecret, canaryHeader, canaryValue)) {
+    for (v in listOf(canaryCredential, canarySecret, canaryHeader, canaryValue)) {
       out.add(v)
       out.add(b64(v))
       out.add(URLEncoder.encode(v, StandardCharsets.UTF_8))
     }
-    out.add(b64(canaryApikey + ":" + canarySecret))
+    out.add(b64(canaryCredential + ":" + canarySecret))
     out
   }
 
@@ -317,7 +301,7 @@ class CleanTest {
     override fun preDone(ctx: Context) {
       ctx.result?.stream = Supplier<Iterator<Any?>> {
         object : Iterator<Any?> {
-          override fun hasNext(): Boolean = throw RuntimeException("stream saw " + canaryApikey)
+          override fun hasNext(): Boolean = throw RuntimeException("stream saw " + canaryCredential)
           override fun next(): Any? = throw NoSuchElementException()
         }
       }
@@ -459,13 +443,13 @@ class CleanTest {
     vararg extra: BaseFeature, auth: MutableMap<String, Any?>? = null): ${SDK} {
     val feature = diagnostics(sinks)
 
-    val clean = linkedMapOf<String, Any?>("values" to listOf(canaryValue))
+    val clean = linkedMapOf<String, Any?>("values" to values)
     cleanopts?.forEach { (k, v) -> clean[k] = v }
 
     val fetcher: (Context, String, MutableMap<String, Any?>) -> Any? =
       { _, url, fetchdef -> scenario.respond(url, fetchdef) }
 
-    val opts = secrets(linkedMapOf())
+    val opts = RunnerSupport.credential(canaryCredential, canarySecret)
     opts["headers"] = linkedMapOf<String, Any?>("X-Custom-Token" to canaryHeader)
     opts["clean"] = clean
     opts["feature"] = feature
@@ -539,7 +523,7 @@ class CleanTest {
   private fun usableOp(): Target? {
     val plainFetch: (Context, String, MutableMap<String, Any?>) -> Any? =
       { _, _, _ -> response(200, linkedMapOf<String, Any?>("id" to "i1"), null) }
-    val plain = construct(RunnerSupport.credential(canaryApikey).apply {
+    val plain = construct(RunnerSupport.credential(canaryCredential).apply {
       put("utility", linkedMapOf<String, Any?>("fetcher" to plainFetch))
     })
     val entities = Helpers.toMapAny(Config.sharedConfig()["entity"]) ?: linkedMapOf()
@@ -572,7 +556,7 @@ class CleanTest {
   // The first operation with a point that sends a raw body the model marks
   // binary, with every path parameter of that point filled in.
   private fun binaryOp(): Target? {
-    val plain = construct(RunnerSupport.credential(canaryApikey))
+    val plain = construct(RunnerSupport.credential(canaryCredential))
     val entities = Helpers.toMapAny(Config.sharedConfig()["entity"]) ?: linkedMapOf()
     for (m in accessors()) {
       val inst = entityOf(plain, m) ?: continue
@@ -678,7 +662,7 @@ class CleanTest {
     val match: Map<String, Any?>, val media: String?)
 
   private fun binarySlots(): List<Slot> {
-    val probe = construct(RunnerSupport.credential(canaryApikey))
+    val probe = construct(RunnerSupport.credential(canaryCredential))
     val entities = Helpers.toMapAny(Config.sharedConfig()["entity"]) ?: linkedMapOf()
     val out = mutableListOf<Slot>()
     for (m in accessors()) {
@@ -858,13 +842,14 @@ class CleanTest {
     if (signs) {
       feature["hmac"] = linkedMapOf<String, Any?>("active" to true)
     }
-    val clean = linkedMapOf<String, Any?>("values" to listOf(canaryValue))
+    val clean = linkedMapOf<String, Any?>("values" to values)
     cleanopts?.forEach { (k, v) -> clean[k] = v }
-    return RunnerSupport.extendedClient(secrets(linkedMapOf<String, Any?>(
-      "base" to "https://api.example.test",
-      "feature" to feature,
-      "extend" to mutableListOf<Any?>(CaptureFeature(sinks)),
-      "clean" to clean)))
+    return RunnerSupport.extendedClient(RunnerSupport.credential(canaryCredential, canarySecret).apply {
+      put("base", "https://api.example.test")
+      put("feature", feature)
+      put("extend", mutableListOf<Any?>(CaptureFeature(sinks)))
+      put("clean", clean)
+    })
   }
 
   private fun transfer(sdk: ${SDK}, slot: Slot, ctrl: MutableMap<String, Any?>,
@@ -960,9 +945,10 @@ class CleanTest {
     // No clean option at all: the schema defaults still apply.
     val bareFetch: (Context, String, MutableMap<String, Any?>) -> Any? =
       { _, url, fetchdef -> scenarios[1].respond(url, fetchdef) }
-    val bare = construct(secrets(linkedMapOf<String, Any?>(
-      "headers" to linkedMapOf<String, Any?>("X-Custom-Token" to canaryHeader),
-      "utility" to linkedMapOf<String, Any?>("fetcher" to bareFetch))))
+    val bare = construct(RunnerSupport.credential(canaryCredential, canarySecret).apply {
+      put("headers", linkedMapOf<String, Any?>("X-Custom-Token" to canaryHeader))
+      put("utility", linkedMapOf<String, Any?>("fetcher" to bareFetch))
+    })
     assertNotNull(drive(bare, target, null, sinks), "the 404 should fail")
 
     // A credential mistyped as a map. The kotlin validator collects its
@@ -971,18 +957,18 @@ class CleanTest {
     // value should anything quote it.
     try {
       val mistyped = ${SDK}(RunnerSupport.atPath(offline(RunnerSupport.credential(
-        linkedMapOf<String, Any?>("value" to canaryApikey)).apply {
+        linkedMapOf<String, Any?>("value" to canaryCredential)).apply {
         put("clean", linkedMapOf<String, Any?>("values" to listOf(canaryValue)))
       })))
       sinks.addAll(surfaces("mistyped", mistyped))
       sinks.addAll(surfaces("mistyped:quoted",
-        mistyped.getUtility().clean(mistyped.getRootCtx(), "found map: " + canaryApikey)))
+        mistyped.getUtility().clean(mistyped.getRootCtx(), "found map: " + canaryCredential)))
     } catch (e: RuntimeException) {
       sinks.addAll(surfaces("mistyped:rejected", e))
     }
 
     // A number is registered as the text the refusal quotes it in.
-    val numbered = if (bound.isEmpty()) null else try {
+    val numbered = if (keys.isEmpty()) null else try {
       ${SDK}(RunnerSupport.atPath(offline(RunnerSupport.credential(918273645))))
       null
     } catch (e: RuntimeException) {
@@ -1033,12 +1019,10 @@ class CleanTest {
     sinks.addAll(surfaces("named", named))
 
     // The clean registry holds every credential in plain form, and is no option.
-    val held = RunnerSupport.atHome(construct(secrets(linkedMapOf())).optionsMap())
+    val held = RunnerSupport.atHome(construct(RunnerSupport.credential(canaryCredential)).optionsMap())
     val helddump = dump(held)
-    for ((id, canary) in canaries) {
-      assertEquals(canary, Option.walk(held, id))
-    }
-    assertEquals(listOf<String>(), leaks(canaries.values.fold(helddump) { text, canary -> text.replaceFirst(canary, "") }),
+    assertEquals(if (keys.isEmpty()) null else canaryCredential, keys.firstOrNull()?.let { Option.walk(held, it) })
+    assertEquals(listOf<String>(), leaks(helddump.replaceFirst(canaryCredential, "")),
       "optionsMap carries a credential beyond the option the caller set: " + helddump)
 
     val leaked = sinks
@@ -1050,7 +1034,7 @@ class CleanTest {
     assertEquals(0, leaked.size, "credential leaked through: " +
       leaked.joinToString("; ") { it.first + " [" + it.second.joinToString(", ") + "]" })
 
-    if (bound.isNotEmpty()) {
+    if (keys.isNotEmpty()) {
       assertTrue(null != numbered && numbered.contains(mask) && !numbered.contains("918273645"),
         "a numeric credential: " + numbered)
     }
@@ -1102,7 +1086,7 @@ class CleanTest {
 
     if (!authSuppressed && !signs) {
       val text = Struct.jsonify(plain((err as? SdkError)?.spec))
-      assertTrue(text.contains(canaryApikey) || text.contains(b64(canaryApikey + ":" + canarySecret)),
+      assertTrue(text.contains(canaryCredential) || text.contains(b64(canaryCredential + ":" + canarySecret)),
         "the raw spec should carry the credential when clean is off")
     }
   }
@@ -1281,7 +1265,7 @@ class CleanTest {
   // operation names.
   @Test
   fun aFeatureNameDoesNotMakeItsSettingsSecret() {
-    val sdk = construct(RunnerSupport.credential(canaryApikey).apply { put(
+    val sdk = construct(RunnerSupport.credential(canaryCredential).apply { put(
       "feature", linkedMapOf<String, Any?>(
         "zzsecrets" to linkedMapOf<String, Any?>(
           "active" to false, "kind" to "SETTING-KIND-4829", "token" to canarySecret),

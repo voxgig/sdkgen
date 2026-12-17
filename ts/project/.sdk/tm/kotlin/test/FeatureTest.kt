@@ -853,6 +853,11 @@ class FeatureTest {
 
   private fun akSecret(): MutableMap<String, Any?> = fhMap("\$action", akSecretValue, "id", "e1")
 
+  private fun akWithSecret(h: FhHarness): FhHarness {
+    h.utility.cleanAdd(h.rootctx, akSecretValue)
+    return h
+  }
+
   private fun akNoSecret(what: String, keys: Iterable<String>) {
     for (key in keys) {
       assertFalse(key.contains(akSecretValue), "$what names the secret: $key")
@@ -863,9 +868,9 @@ class FeatureTest {
   fun actionKeys_rbacCleansTheRecordedAction() {
     assumeFeatures("rbac")
     val f = RbacFeature()
-    val h = fhMakeWith(RunnerSupport.credential(akSecretValue), null, fhF(f, fhMap(
+    val h = akWithSecret(fhMakeWith(null, null, fhF(f, fhMap(
       "rules", fhMap("episode.load:" + akSecretValue, "audio"),
-      "permissions", mutableListOf<Any?>())))
+      "permissions", mutableListOf<Any?>()))))
     assertEquals("rbac_denied",
       fhErrCode(h.op(fhOp("load").entity("episode").reqmatch(akSecret())).err))
     assertFalse(f.last!!["action"].toString().contains(akSecretValue),
@@ -877,7 +882,7 @@ class FeatureTest {
   fun actionKeys_metricsCleansTheBucketName() {
     assumeFeatures("metrics")
     val f = MetricsFeature()
-    val h = fhMakeWith(RunnerSupport.credential(akSecretValue), null, fhF(f, null))
+    val h = akWithSecret(fhMakeWith(null, null, fhF(f, null)))
     h.op(fhOp("load").entity("episode").reqmatch(akSecret()))
     h.op(fhOp("load").entity("episode").reqmatch(akAudio()))
     akNoSecret("metrics.ops", f.ops.keys)
@@ -889,8 +894,8 @@ class FeatureTest {
   fun actionKeys_costCleansTheBucketName() {
     assumeFeatures("cost")
     val f = CostFeature()
-    val h = fhMakeWith(RunnerSupport.credential(akSecretValue), null, fhF(f, fhMap(
-      "rates", fhMap("episode.load:" + akSecretValue, 7, "episode.load", 1))))
+    val h = akWithSecret(fhMakeWith(null, null, fhF(f, fhMap(
+      "rates", fhMap("episode.load:" + akSecretValue, 7, "episode.load", 1)))))
     h.op(fhOp("load").entity("episode").reqmatch(akSecret()))
     h.op(fhOp("load").entity("episode").reqmatch(akAudio()))
     akNoSecret("cost.ops", f.ops.keys)

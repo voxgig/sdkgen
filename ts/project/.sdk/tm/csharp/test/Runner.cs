@@ -1184,8 +1184,12 @@ public static class TestRunner
     public static readonly string[] Placing = { "apikey", "bearer", "basic" };
     public static readonly string[] Raw = { "apikey", "bearer" };
 
+    // Why a test of where the credential goes skips: no scheme places one where
+    // the client signs, or each that does encodes the key a raw case sends as given.
     public const string Unkeyed = "a client of these options signs, and this SDK declares" +
         " no scheme placing a credential where its primary does";
+    public const string Unraw = "this SDK declares no scheme sending a key as given where its primary" +
+        " places one";
 
     // A test of where the credential goes needs a scheme of one of kinds.
     // Options whose client would use another are pinned to the first declared
