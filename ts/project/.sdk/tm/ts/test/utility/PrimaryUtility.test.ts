@@ -14,7 +14,11 @@ import {
   atHome,
   atPath,
   keyed,
+  RAW,
+  renamedText,
+  translated,
   UNKEYED,
+  UNRAW,
 } from './index'
 
 import { config } from '../..'
@@ -58,11 +62,41 @@ describe('PrimaryUtility', async () => {
   }
 
 
+  // The options a case gives, by id or by a former path, where this SDK sets
+  // them, with what makeOptions returns; an error naming an option by a former
+  // name names it by today's.
+  function translatedCorpus(spec: any) {
+    const at = (node: any, keys: string[]) => keys.reduce((n: any, k: string) => n?.[k], node)
+    for (const [name, section] of Object.entries<any>(spec)) {
+      for (const [key, opts] of Object.entries<any>(section?.DEF?.setup || {})) {
+        section.DEF.setup[key] = translated(opts)
+      }
+      for (const group of Object.values<any>(section || {})) {
+        for (const kase of Array.isArray(group?.set) ? group.set : []) {
+          for (const keys of [['ctx'], ['in'], ['in', 'config']]) {
+            const holder = at(kase, keys)
+            if (null != holder?.options && 'object' === typeof holder.options) {
+              holder.options = translated(holder.options)
+            }
+          }
+          if ('makeOptions' === name && null != kase.match?.out) {
+            kase.match.out = translated(kase.match.out)
+          }
+          if ('string' === typeof kase.err) {
+            kase.err = renamedText(kase.err)
+          }
+        }
+      }
+    }
+  }
+
+
   before(async () => {
     const runner = await makeRunner(TEST_JSON_FILE, await SDK.test())
     const run = await runner('primary')
 
     spec = run.spec
+    translatedCorpus(spec)
     runset = run.runset
     runsetflags = run.runsetflags
     client = (run.client as any).sdk
@@ -102,10 +136,11 @@ describe('PrimaryUtility', async () => {
   })
 
 
-  function credential(name?: string) {
+  // Where a client's credential goes, as prepareAuth places it on a blank spec.
+  function credential(authClient: any) {
     const ctx: any = {
       utility,
-      client: { options: () => atPath({ apikey: 'PROBE', auth: { prefix: '', name } }) },
+      client: authClient,
       spec: { headers: {}, query: {} },
       error: (code: string, msg: string) => Object.assign(new Error(msg), { code }),
     }
@@ -145,13 +180,15 @@ describe('PrimaryUtility', async () => {
       return t.skip("this SDK's config declares no auth, so it places no credential")
     }
 
-    const sdkopts = keyed(spec.prepareAuth?.DEF?.setup?.a || {})
+    // The case sends its key as given: a scheme that encodes or signs it cannot.
+    const setup = spec.prepareAuth?.DEF?.setup?.a || {}
+    const sdkopts = keyed(setup, RAW)
     if (null == sdkopts) {
-      return t.skip(UNKEYED)
+      return t.skip(undefined === keyed(setup) ? UNKEYED : UNRAW)
     }
-    const authClient = SDK.test({}, atPath(sdkopts))
+    const authClient = SDK.test({}, sdkopts)
 
-    const cred = credential(atHome(authClient.options()).auth?.name)
+    const cred = credential(authClient)
     ok(null != cred, 'prepareAuth placed no credential in headers or query')
 
     const section = spec.prepareAuth
@@ -161,9 +198,9 @@ describe('PrimaryUtility', async () => {
     }
 
     try {
+      // The client's own option table, scheme and all.
       await runsection('prepareAuth', (ctx: any) => {
         ctx.client = authClient
-        fixctx(ctx)
         return utility.prepareAuth(ctx)
       })
     }
@@ -217,19 +254,17 @@ describe('PrimaryUtility', async () => {
 
   test('options-basic', async () => {
     await runsection('makeOptions', (vin: any) => {
-      const cfg = null == vin.config?.options ? vin.config :
-        { ...vin.config, options: atPath(vin.config.options) }
-      const ctx = utility.makeContext({ options: atPath(vin.options), config: cfg })
+      const ctx = utility.makeContext({ options: vin.options, config: vin.config })
       ctx.client = client
       ctx.utility = utility
-      return atHome(utility.makeOptions(ctx))
+      return utility.makeOptions(ctx)
     })
   })
 
 
   test('spec-basic', async () => {
     const sdkopts = spec.makeSpec?.DEF?.setup?.a || {}
-    const specClient = SDK.test({}, atPath(sdkopts))
+    const specClient = SDK.test({}, sdkopts)
     await runsection('makeSpec', (ctx: any) => {
       ctx.client = specClient
       ctx.options = specClient.options()
@@ -344,7 +379,6 @@ describe('PrimaryUtility', async () => {
 
   test('resbody-raw', async (t) => {
     await runcodec(t, 'resultBody', 'raw', 'raw', async (ctx: any) => {
-      ctx.options = atPath(ctx.options)
       ctx.response.body = sourced(ctx.response.body)
       await utility.resultBody(ctx)
       const transfer = ctx.ctrl?.transfer
@@ -376,7 +410,7 @@ describe('PrimaryUtility', async () => {
   test('resbody-empty', async () => {
     const read = async (res: any) => {
       const reqClient = new (SDK as any)(atPath({
-        auth: null,
+        auth: { active: false },
         base: 'http://localhost:8080',
         system: { fetch: async () => res },
       }))
@@ -407,7 +441,7 @@ describe('PrimaryUtility', async () => {
       body: 'present',
     })
     const reqClient = new (SDK as any)(atPath({
-      auth: null,
+      auth: { active: false },
       base: 'http://localhost:8080',
       system: { fetch: mockFetch }
     }))
@@ -458,10 +492,7 @@ describe('PrimaryUtility', async () => {
 
 
   test('makePoint-basic', async () => {
-    await runsection('makePoint', (ctx: any) => {
-      ctx.options = atPath(ctx.options)
-      return utility.makePoint(ctx)
-    })
+    await runsection('makePoint', (ctx: any) => utility.makePoint(ctx))
   })
 
 
@@ -617,7 +648,7 @@ describe('PrimaryUtility', async () => {
   test('fetcher-live', async () => {
     const calls: any[] = []
     const liveClient = new (SDK as any)(atPath({
-      auth: null,
+      auth: { active: false },
       base: 'http://localhost:8080',
       system: {
         fetch: async (url: string, init: any) => {
@@ -640,7 +671,7 @@ describe('PrimaryUtility', async () => {
 
   test('fetcher-blocked-test-mode', async () => {
     const blockedClient = new (SDK as any)(atPath({
-      auth: null,
+      auth: { active: false },
       base: 'http://localhost:8080',
       system: { fetch: async () => ({}) }
     }))
@@ -659,7 +690,7 @@ describe('PrimaryUtility', async () => {
 
   // Nothing listens on port 9: a request the guard let through fails there.
   test('fetcher-getonly-guard', async () => {
-    const liveClient = new (SDK as any)(atPath({ base: 'http://127.0.0.1:9', auth: null }))
+    const liveClient = new (SDK as any)(atPath({ base: 'http://127.0.0.1:9', auth: { active: false } }))
     const liveUtility = liveClient.utility()
     const ctx = liveUtility.makeContext({ opname: 'create' }, liveClient._rootctx)
     ctx.client = liveClient
@@ -701,7 +732,7 @@ describe('PrimaryUtility', async () => {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
     const base = 'http://127.0.0.1:' + (server.address() as any).port
     try {
-      const liveClient = new (SDK as any)(atPath({ base, auth: null }))
+      const liveClient = new (SDK as any)(atPath({ base, auth: { active: false } }))
       const liveUtility = liveClient.utility()
       const ctx = liveUtility.makeContext({ opname: 'load' }, liveClient._rootctx)
       ctx.client = liveClient

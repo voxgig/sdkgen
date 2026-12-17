@@ -5,7 +5,7 @@ import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 
 import { ProjectNameSDK } from '..'
-import { atHome, atPath, signed } from './utility/index'
+import { atHome, atPath, credential, signed } from './utility/index'
 
 
 // Every form, multipart and raw point this SDK has, driven through a real
@@ -27,7 +27,7 @@ type Net = {
 }
 
 
-const PROBE: any = new (ProjectNameSDK as any)(atPath({ base: 'http://127.0.0.1:1', auth: null }))
+const PROBE: any = new (ProjectNameSDK as any)(atPath({ base: 'http://127.0.0.1:1', auth: { active: false } }))
 const CONFIG: any = PROBE._rootctx.config
 
 
@@ -240,10 +240,10 @@ function cases(): CodecCase[] {
 
         if ('raw' === rb?.kind && ['create', 'update', 'patch'].includes(opname)) {
           out.push({
-            name: label + ' refuses a bare stream past maxBuffer, read no further',
+            name: label + ' refuses a bare stream past limit.buffer, read no further',
             run: async (client, net) => {
               const small = new (ProjectNameSDK as any)(atPath({
-                base: atHome(client.options()).base, auth: null, maxBuffer: 1024 }))
+                base: atHome(client.options()).base, auth: { active: false }, limit: { buffer: 1024 } }))
               let pulled = 0
               const stream = (async function* () {
                 for (let i = 0; i < 64; i++) { pulled++; yield new Uint8Array(512) }
@@ -490,7 +490,7 @@ describe('codec', () => {
       arrivals.length = 0
       answer = {}
       try {
-        await kase.run(new (ProjectNameSDK as any)(atPath({ base, auth: null })), net)
+        await kase.run(new (ProjectNameSDK as any)(atPath({ base, auth: { active: false } })), net)
       }
       catch (err) {
         failed++
@@ -616,8 +616,8 @@ describe('binary: origins', {
     async () => {
       arrived.length = 0
       const want = 'read' === way ? point.response.media : 'application/json'
-      const client = new (ProjectNameSDK as any)(atPath(signed({ base: apibase, apikey: SECRET, secret: SECRET,
-        clean: { values: SECRET }, headers: { authorization: 'Bearer ' + SECRET, 'x-want': want } })))
+      const client = new (ProjectNameSDK as any)(atPath(signed({ base: apibase, ...credential(SECRET, SECRET),
+        clean: { values: [SECRET] }, headers: { authorization: 'Bearer ' + SECRET, 'x-want': want } })))
       const { match } = needs(point)
       const ent = client[accessor]()
       ent.data(match)
@@ -662,7 +662,7 @@ describe('codec: core read', () => {
 
   const core = (status: number, headers: Record<string, string>, body: any) => {
     const sent: any[] = []
-    const client = new (ProjectNameSDK as any)(atPath({ base: 'http://api.test', auth: null, system: {
+    const client = new (ProjectNameSDK as any)(atPath({ base: 'http://api.test', auth: { active: false }, system: {
       fetch: async (_url: string, def: any) => {
         sent.push(def.headers)
         return new Response(body, { status, headers })

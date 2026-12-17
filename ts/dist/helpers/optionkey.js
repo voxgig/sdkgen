@@ -1,5 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.credentialIds = credentialIds;
 exports.optionPairs = optionPairs;
 exports.optionMap = optionMap;
 exports.optionPath = optionPath;
@@ -15,8 +16,7 @@ function activeRecord(model, id) {
 // Scaffolding for components not yet ported to the option table of sdkgen 5,
 // which name the primary scheme's credentials `apikey` and `password`: where
 // that id names no active record, it reads as the record the scheme binds to
-// the slot it stood for. It goes when the last bundled target is ported, as
-// test/earlierids.test.ts says.
+// the slot it stood for, until test/earlierids.test.ts has no pin left.
 const EARLIER_SLOT = { apikey: 0, password: 1 };
 let earlierWatch;
 function credentialId(model, id) {
@@ -33,6 +33,11 @@ function credentialId(model, id) {
 }
 function watchEarlierIds(watch) {
     earlierWatch = watch;
+}
+// The options the primary scheme binds, by slot: its credential first.
+function credentialIds(model) {
+    return Object.values((0, facts_1.fact)(model.main[apidef_1.KIT], 'auth').slot ?? {})
+        .filter((id) => 'string' === typeof id && null != activeRecord(model, id));
 }
 // Null where the record is retired or the model has none.
 function optionPath(model, id) {

@@ -45,7 +45,7 @@ const { SDK } = require('SDK_MODULE')
 
 ;(async () => {
   for (const kind of ${JSON.stringify(HOOK_KINDS)}) {
-    const client = SDK.test(undefined, { apikey: 'CANARY_SECRET' })
+    const client = SDK.test(undefined, { clean: { values: ['CANARY_SECRET'] } })
     let fired = 0
     let done = 0
     let seen = 'none'

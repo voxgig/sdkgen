@@ -9,6 +9,7 @@ import {
   opParams,
   envName,
   fact,
+  credentialIds,
   optionPairs,
   serverVariableOption,
   templateSafe,
@@ -151,9 +152,12 @@ function parsedJson(value: any): string {
 // for, every option at its path.
 function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const [credId, secretId] = credentialIds(model)
   const pairs = optionPairs(model, [
-    ...(showKey ? [['apikey', `process.env.${envName(model)}_APIKEY`] as [string, any]] : []),
-    ...(showSecret ? [['password', `process.env.${envName(model)}_SECRET`] as [string, any]] : []),
+    ...(showKey && null != credId ?
+      [[credId, `process.env.${envName(model)}_APIKEY`] as [string, any]] : []),
+    ...(showSecret && null != secretId ?
+      [[secretId, `process.env.${envName(model)}_SECRET`] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, `'<${v.name}>'`]),
       'Required: this API\'s server URL is templated on these.'] as [string, any, string]]),
