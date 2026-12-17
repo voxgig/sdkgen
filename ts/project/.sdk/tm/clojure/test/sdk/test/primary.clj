@@ -281,7 +281,7 @@
         (runset "makeSpec" spec-sdk     (fn [c _ _2] (first ((u :make-spec) c))))
         ;; Read from the config, never from a probe: a probe that finds no
         ;; credential is the regression this section exists to catch.
-        (if (vs/ismap (vs/getprop (t/at-home (vs/getprop (config/make-config) "options")) "auth"))
+        (if (vs/ismap (vs/getprop (t/at-home (vs/getprop (config/shared-config) "options")) "auth"))
           (if (some? auth-sdk)
             (runset "prepareAuth" auth-sdk  (fn [c _ _2] (first ((u :prepare-auth) c))))
             (println (str "PRIMARY-SKIP prepareAuth - " t/UNKEYED)))

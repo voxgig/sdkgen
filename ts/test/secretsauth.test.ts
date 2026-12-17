@@ -167,7 +167,7 @@ const SUITES: Record<string, Suite> = {
   },
   clojure: {
     file: 'clojure/test/sdk/test/feature/secrets.clj',
-    gate: /\(defn run \[rec\]\s*\(if \(vs\/ismap \(vs\/getprop \(t\/at-home \(vs\/getprop \(config\/make-config\) "options"\)\) "auth"\)\)\s*\(do \(run-checks rec\)\s*\(auth-off rec true\)\)\s*\(do \(println "SKIP secrets: [^"]+"\)\s*\(auth-off rec false\)\s*:skipped\)\)\)/,
+    gate: /\(defn run \[rec\]\s*\(if \(vs\/ismap \(vs\/getprop \(t\/at-home \(vs\/getprop \(config\/shared-config\) "options"\)\) "auth"\)\)\s*\(do \(run-checks rec\)\s*\(auth-off rec true\)\)\s*\(do \(println "SKIP secrets: [^"]+"\)\s*\(auth-off rec false\)\s*:skipped\)\)\)/,
     whole: () => /\(when \(and \(zero\? @ran\) \(not= :skipped outcome\)\)/.test(
       readFileSync(Path.join(TM, 'clojure/test/sdk/test_runner.clj'), 'utf8'))
       ? null : 'the runner fails a suite that skips',

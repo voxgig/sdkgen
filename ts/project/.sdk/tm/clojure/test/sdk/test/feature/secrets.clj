@@ -49,7 +49,7 @@
 ;; name the API declares. Read from a default client because a test's
 ;; `auth: nil` leaves no name.
 (def ^:private CREDIN
-  (let [place (vs/getpath (t/at-home (vs/getprop (config/make-config) "options")) "auth.in")]
+  (let [place (vs/getpath (t/at-home (vs/getprop (config/shared-config) "options")) "auth.in")]
     (if (and (string? place) (not= "" place)) place "header")))
 
 (def ^:private CREDNAME
@@ -1166,7 +1166,7 @@
 ;; Read from the config, never from a probe: an SDK whose config declares no
 ;; auth places no credential, and these tests assert on the one it places.
 (defn run [rec]
-  (if (vs/ismap (vs/getprop (t/at-home (vs/getprop (config/make-config) "options")) "auth"))
+  (if (vs/ismap (vs/getprop (t/at-home (vs/getprop (config/shared-config) "options")) "auth"))
     (do (run-checks rec)
         (auth-off rec true))
     (do (println "SKIP secrets: this SDK's config declares no auth, so it places no credential")
