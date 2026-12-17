@@ -1007,6 +1007,19 @@ class FeatureTest extends TestCase
         $this->assertSame('K-1', $h->client->_idempotency['last']);
     }
 
+    public function test_idempotency_an_empty_header_option_reads_as_the_default(): void
+    {
+        $this->needs('idempotency');
+        $rec = new FtRecorder();
+        $h = new FtHarness([
+            ['name' => 'idempotency', 'options' => ['header' => '']],
+        ], $rec->server());
+        $h->op(['op' => 'create', 'path' => '/w']);
+        $this->assertNotNull($rec->calls[0]['fetchdef']['headers']['Idempotency-Key'] ?? null);
+        $this->assertTrue(ProjectNameTransfer::idempotent($h->rootctx,
+            ['method' => 'POST', 'headers' => ['Idempotency-Key' => 'k1']]));
+    }
+
 
     // --- rbac -----------------------------------------------------------------
 

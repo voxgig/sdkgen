@@ -113,6 +113,30 @@ class ConstructionTest extends TestCase
             'server_unknown');
     }
 
+    public function test_construction_refuses_an_unfillable_server_variable(): void
+    {
+        $this->refused(['auth' => null, 'server' => ['region' => '']], 'server_var_required',
+            "the server variable 'region' is required", 'https://{region}.api.example.test');
+        $this->assertSame('https://test-region.api.example.test',
+            self::construct(['server' => ['region' => ''], 'test' => ['active' => true]])['base']);
+    }
+
+    public function test_construction_refuses_an_invalid_option(): void
+    {
+        $this->refused(['auth' => null, 'base' => ['zz' => 'ZZVALUE1']], 'options_invalid',
+            Runner::pathOf('base'), 'ZZVALUE1');
+        try {
+            self::construct(['apikey' => 'ZZSECRET1', 'secret' => 's1', 'base' => ['zz' => 'ZZSECRET1']]);
+        } catch (ProjectNameError $err) {
+            $this->assertSame('options_invalid', $err->sdk_code, $err->getMessage());
+            foreach ([$err->getMessage(), (string)$err, (string)json_encode($err), print_r($err, true)] as $form) {
+                $this->assertStringNotContainsString('ZZSECRET1', $form);
+            }
+            return;
+        }
+        $this->fail('expected an options_invalid error');
+    }
+
     public function test_construction_refuses_a_feature_the_sdk_does_not_generate(): void
     {
         $on = ['active' => true];
@@ -324,9 +348,10 @@ class ConstructionTest extends TestCase
     }
 
     // The client reads its options once, at construction, from a map of its
-    // own that options_map() copies: a write into its options, at any depth,
-    // a replaced entry, or a new map assigned there, changes no request,
-    // whether sent directly or by an operation's steps.
+    // own that options_map() copies. Its options take no write and no new
+    // map, and a write into that copy or into the root context's options, at
+    // any depth, or a new map assigned there, changes no request, whether
+    // sent directly or by an operation's steps.
     public function test_construction_a_write_into_the_options_changes_no_request(): void
     {
         $sent = [];
@@ -363,13 +388,32 @@ class ConstructionTest extends TestCase
 
         $written = 'https://written.example.test';
         $call();
-        self::place($client->options, Runner::pathOf('headers') . '.x-probe-b', '2');
-        $call();
-        self::place($client->options, Runner::pathOf('base'), $written);
-        $call();
+        foreach ([
+            fn() => self::place($client->options, Runner::pathOf('headers') . '.x-probe-b', '2'),
+            fn() => self::place($client->options, Runner::pathOf('base'), $written),
+            function () use ($client, $written): void {
+                $client->options = Runner::atPath(['base' => $written, 'headers' => ['x-probe-c' => '3']]);
+            },
+        ] as $write) {
+            try {
+                $write();
+            } catch (\Error $err) {
+                $this->assertStringContainsString('readonly', $err->getMessage());
+                continue;
+            }
+            $this->fail('the client options took a write');
+        }
         $held = Runner::atHome($client->options);
-        $this->assertSame(['2', $written], [$held['headers']['x-probe-b'] ?? null, $held['base'] ?? null]);
-        $client->options = Runner::atPath(['base' => $written, 'headers' => ['x-probe-c' => '3']]);
+        $this->assertSame([self::KEYLESS_BASE, null], [$held['base'] ?? null, $held['headers']['x-probe-b'] ?? null]);
+        $copy = $client->options_map();
+        self::place($copy, Runner::pathOf('headers') . '.x-probe-b', '2');
+        self::place($copy, Runner::pathOf('base'), $written);
+        $call();
+        $root = $client->get_root_ctx();
+        self::place($root->options, Runner::pathOf('headers') . '.x-probe-d', '4');
+        self::place($root->options, Runner::pathOf('base'), $written);
+        $call();
+        $root->options = Runner::atPath(['base' => $written, 'headers' => ['x-probe-c' => '3']]);
         $call();
         $this->assertSame(array_fill(0, 8, ['keyless.example.test', ['x-probe-a']]), $sent);
         $read = Runner::atHome($client->options_map());

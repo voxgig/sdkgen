@@ -27,14 +27,15 @@ local ProjectNameSDK = {}
 
 -- The options and the root context both hold the credential. They live in
 -- a side table rather than in the client, so a dump or an encoder walking
--- the client's fields never reaches them; `sdk.options` still reads and
--- writes through the metamethods, and options_map() is the documented way
--- to read the credential back.
+-- the client's fields never reaches them; `sdk.options` still reads
+-- through the metamethods, and options_map() is the documented way to read
+-- the credential back.
 --
--- `sdk.options` is a copy of the options as construction validated them.
--- The client reads each one once, at construction, from a map of its own
--- (`_options`): a change written into the copy, or a new map assigned in its
--- place, changes no request, so build another client for other options.
+-- `sdk.options` is a copy of the options as construction validated them,
+-- which takes no new map. The client reads each one once, at construction,
+-- from a map of its own (`_options`), so a change written into the copy
+-- changes no request: build another client for other options. Lua could
+-- refuse that write only with a proxy that `next` and `rawget` see as empty.
 local HIDDEN = { options = true, _options = true, _rootctx = true }
 local SLOTS = setmetatable({}, { __mode = "k" })
 
@@ -56,6 +57,9 @@ ProjectNameSDK.__newindex = function(self, key, val)
     if slots == nil then
       slots = {}
       SLOTS[self] = slots
+    end
+    if key == "options" and slots.fixed then
+      error("the client's options are fixed at construction: build another client for other options", 2)
     end
     slots[key] = val
   else
@@ -209,6 +213,11 @@ function ProjectNameSDK.new(options)
     rootctx.optable[OPTION.extend.slot] = nil
   end
   self.options = vs.clone(self._options)
+  SLOTS[self].fixed = true
+  -- The root context holds a copy of its own and takes no other map, so no
+  -- write into its options reaches the maps the option table reads.
+  rootctx.options = vs.clone(self._options)
+  rootctx:fix_options()
 
   -- A signer wraps the base transport wherever it sits in the order: it
   -- inits after the last base feature and before every wrapping one.

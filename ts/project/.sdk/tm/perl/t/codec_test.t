@@ -1031,10 +1031,9 @@ sub drain {
     $refused->($err, 'O7', qr/hosts option/);
     same($wheres->(), ['api'], 'O7: only the API reached');
 
-    my $ctx = $client->get_root_ctx;
     my $hop = sub {
       my ($from, $to, $hosts, $up) = @_;
-      local $ctx->{options}{feature}{binary}{hosts} = $hosts || [];
+      my $ctx = $client_with->(feature => { binary => { hosts => $hosts || [] } })->get_root_ctx;
       return ProjectNameUtilities::hop_refusal($ctx, { direction => $up ? 'write' : 'read' }, {},
         $from, $to);
     };

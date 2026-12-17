@@ -239,9 +239,33 @@ describe("construction", function()
       tostring(type(err) == "table" and (err.code or err.message) or err))
   end)
 
+  it("refuses an unfillable server variable", function()
+    local templated = "https://{region}.api.example.test"
+    local ok, err = pcall(sdk.new, runner.at_path({ base = templated, auth = false }))
+    assert.is_false(ok)
+    assert.are.equal("server_var_required", type(err) == "table" and err.code or tostring(err))
+    assert.is_truthy(string.find(err.msg, "the server variable 'region' is required", 1, true))
+    assert.is_truthy(string.find(err.msg, templated, 1, true))
+    local client = sdk.test(nil, runner.at_path({ base = templated }))
+    assert.are.equal("https://test-region.api.example.test",
+      vs.getpath(client:options_map(), runner.path_of("base")))
+  end)
+
+  it("refuses an invalid option", function()
+    local ok, err = pcall(sdk.new, runner.at_path({ auth = false, base = { zz = "ZZVALUE1" } }))
+    assert.is_false(ok)
+    assert.are.equal("options_invalid", type(err) == "table" and err.code or tostring(err))
+    assert.is_truthy(string.find(err.msg, runner.path_of("base"), 1, true))
+    assert.is_truthy(string.find(err.msg, "ZZVALUE1", 1, true))
+    ok, err = pcall(sdk.new, runner.at_path({ apikey = "ZZSECRET1", base = { zz = "ZZSECRET1" } }))
+    assert.is_false(ok)
+    assert.are.equal("options_invalid", type(err) == "table" and err.code or tostring(err))
+    assert.is_nil(string.find(tostring(err) .. err.msg .. err:to_json(), "ZZSECRET1", 1, true))
+  end)
+
   -- The client reads its options once, from a map of its own that
-  -- options_map copies: a write into its options, at any depth, or a new map
-  -- assigned there, changes no request.
+  -- options_map copies. Its options and its root context's take no new map,
+  -- and a write into either, at any depth, changes no request.
   it("a write into the options changes no request", function()
     local sent = {}
     local fetcher = function(_ctx, fullurl, fetchdef)
@@ -272,9 +296,19 @@ describe("construction", function()
     local written = "https://written.example.test"
     vs.setpath(client.options, runner.path_of("base"), written)
     call()
-    client.options = runner.at_path({ base = written, headers = { ["x-probe-c"] = "3" } })
+    local root = client:get_root_ctx()
+    vs.getpath(root.options, runner.path_of("headers"))["x-probe-d"] = "4"
+    vs.setpath(root.options, runner.path_of("base"), written)
     call()
-    assert.are.same({ "base x-probe-a", "base x-probe-a", "base x-probe-a", "base x-probe-a" }, sent)
+    local other = runner.at_path({ base = written, headers = { ["x-probe-c"] = "3" } })
+    for _, holder in ipairs({ client, root }) do
+      local ok, err = pcall(function() holder.options = other end)
+      assert.is_false(ok, "the options took a new map")
+      assert.is_truthy(string.find(tostring(err), "fixed at construction", 1, true), tostring(err))
+    end
+    call()
+    assert.are.same({ "base x-probe-a", "base x-probe-a", "base x-probe-a", "base x-probe-a",
+      "base x-probe-a" }, sent)
     local held = vs.getpath(client:options_map(), runner.path_of("headers")) or {}
     local probes = {}
     for k in pairs(held) do

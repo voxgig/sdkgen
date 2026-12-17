@@ -388,8 +388,8 @@ class ProjectNameMakeOptions
         try {
             $validated = \Voxgig\Struct\Struct::validate($merged, self::given_optspec($optspec, $merged));
         } catch (\Throwable $err) {
-            ProjectNameClean::call($cleanctx, $err);
-            throw $err;
+            // The message quotes the offending value.
+            throw ProjectNameClean::call($cleanctx, $ctx->make_error('options_invalid', $err->getMessage()));
         }
         $opts = self::to_array_deep($validated);
         if (!is_array($opts)) {
@@ -458,7 +458,7 @@ class ProjectNameMakeOptions
             $vpath = ProjectNameOption::path('server.name');
             self::place($opts, ProjectNameOption::path('base'), preg_replace_callback(
                 '/\{([A-Za-z0-9_]+)\}/',
-                function ($m) use ($server, $testmode, $sdkname, $base, $cleanctx, $vpath) {
+                function ($m) use ($ctx, $server, $testmode, $sdkname, $base, $cleanctx, $vpath) {
                     $name = $m[1];
                     $val = $server[$name] ?? '';
                     if (!is_string($val)) {
@@ -469,7 +469,7 @@ class ProjectNameMakeOptions
                             return 'test-' . $name;
                         }
                         // Its trace holds the raw options.
-                        throw ProjectNameClean::call($cleanctx, new \InvalidArgumentException(
+                        throw ProjectNameClean::call($cleanctx, $ctx->make_error('server_var_required',
                             $sdkname . ": the server variable '" . $name . "' is required: " .
                             "the API base URL is '" . $base . "' — pass " .
                             self::passed($vpath, "['" . $name . "' => '...']") . ' in the SDK options'));

@@ -101,6 +101,16 @@ refused({ 'auth' => undef, 'clean' => { 'values' => 'nosuch' },
   'feature' => { 'nosuch' => { 'active' => 1 } } }, 'feature_unknown', 'an unknown feature, cleaned',
   "no feature is named '[redacted]'");
 
+refused({ 'auth' => undef, 'base' => { 'zz' => 'ZZVALUE1' } }, 'options_invalid', 'an invalid option',
+  ProjectNameTestRunner::path_of('base'), 'ZZVALUE1');
+{
+  my $opts = eval { construct({ 'apikey' => 'ZZSECRET1', 'secret' => 's1',
+    'base' => { 'zz' => 'ZZSECRET1' } }) };
+  my $err = $@;
+  is(ref $err ? $err->{code} : '', 'options_invalid', 'an invalid option holding a credential is refused');
+  unlike("$err" . (ref $err ? $err->{msg} : ''), qr/ZZSECRET1/, 'an invalid option is refused cleaned');
+}
+
 {
   package ConstructionCarrier;
   sub new { return bless {}, shift }
@@ -127,8 +137,9 @@ for my $case (
   }
 }
 
-# A write into the options a client exposes, at any depth, or a new map in
-# their place, reaches neither a request nor options_map.
+# A write into the options a client exposes, or into its root context's, at
+# any depth, reaches neither a request nor options_map, and neither takes a
+# new map.
 {
   my @sent;
   my $fetcher = sub {
@@ -141,20 +152,38 @@ for my $case (
   my ($before, $after) = ('http://before.example.test', 'http://after.example.test');
   my $hpath = ProjectNameTestRunner::path_of('headers') . '.x-written';
   my $bpath = ProjectNameTestRunner::path_of('base');
+  my $written = ProjectNameTestRunner::at_path({ 'base' => $after, 'headers' => { 'x-written' => 'written' } });
+  my $assign = sub {
+    my ($slot, $holder) = @_;
+    my $old = $holder->{options};
+    ok(!eval { $holder->{options} = $written; 1 }, "options written: $slot takes no new map");
+    like("$@", qr/read-only/, "options written: $slot refuses the map as read-only");
+    return $old;
+  };
   for my $case (
     ['a header added inside the headers map', $hpath, 'written',
-      sub { Voxgig::Struct::setpath($_[0]{options}, $hpath, 'written') }],
-    ['base replaced', $bpath, $after, sub { Voxgig::Struct::setpath($_[0]{options}, $bpath, $after) }],
-    ['a new map assigned', $bpath, $after, sub {
-      $_[0]{options} = ProjectNameTestRunner::at_path({ 'base' => $after,
-        'headers' => { 'x-written' => 'written' } });
+      sub { Voxgig::Struct::setpath($_[0]{options}, $hpath, 'written'); $_[0]{options} }],
+    ['base replaced', $bpath, $after,
+      sub { Voxgig::Struct::setpath($_[0]{options}, $bpath, $after); $_[0]{options} }],
+    ['a header added inside the root context headers map', $hpath, 'written', sub {
+      my $root = $_[0]->get_root_ctx;
+      Voxgig::Struct::setpath($root->{options}, $hpath, 'written');
+      $root->{options};
     }],
+    ['the root context base replaced', $bpath, $after, sub {
+      my $root = $_[0]->get_root_ctx;
+      Voxgig::Struct::setpath($root->{options}, $bpath, $after);
+      $root->{options};
+    }],
+    ['a new map assigned', $bpath, $before, sub { $assign->('the client', $_[0]) }],
+    ['a new map assigned to the root context', $bpath, $before,
+      sub { $assign->('the root context', $_[0]->get_root_ctx) }],
   ) {
     my ($label, $path, $value, $write) = @$case;
     my $client = ProjectNameSDK->new(ProjectNameTestRunner::at_path({ 'auth' => undef, 'base' => $before,
       'headers' => { 'x-kept' => 'kept' }, 'utility' => { 'fetcher' => $fetcher } }));
-    $write->($client);
-    is(Voxgig::Struct::getpath($client->{options}, $path), $value, "options written: $label, in place");
+    my $map = $write->($client);
+    is(Voxgig::Struct::getpath($map, $path), $value, "options written: $label, in place");
     @sent = ();
     my $res = $client->direct({ 'path' => '/written', 'method' => 'GET' });
     ok(ref $res eq 'HASH' && $res->{ok}, "options written: $label, the request succeeds")

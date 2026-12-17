@@ -412,7 +412,9 @@ describe("PrimaryUtility", function()
     local init_client = sdk.test(nil, nil)
     local init_utility = init_client:get_utility()
     local ctx = make_test_ctx(init_client, init_utility, nil)
-    ctx.options["feature"]["initfeat"] = { active = true }
+    -- The context reads the options it holds, not its client's table.
+    ctx.optable = nil
+    ctx.options = { feature = { initfeat = { active = true } } }
 
     local init_called = false
     local feature = BaseFeature.new()
@@ -433,7 +435,9 @@ describe("PrimaryUtility", function()
     local init_client = sdk.test(nil, nil)
     local init_utility = init_client:get_utility()
     local ctx = make_test_ctx(init_client, init_utility, nil)
-    ctx.options["feature"]["nofeat"] = { active = false }
+    -- The context reads the options it holds, not its client's table.
+    ctx.optable = nil
+    ctx.options = { feature = { nofeat = { active = false } } }
 
     local init_called = false
     local feature = BaseFeature.new()

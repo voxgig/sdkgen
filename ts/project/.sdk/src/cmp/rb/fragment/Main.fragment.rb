@@ -22,11 +22,10 @@ require_relative 'ProjectName_types'
 class ProjectNameSDK
   attr_accessor :mode, :features
 
-  # A copy of the options as construction validated them. The client reads
-  # each one once, at construction, from a map of its own: a change written
-  # into this one, or a new map assigned here, changes no request, so build
-  # another client for other options.
-  attr_accessor :options
+  # A copy of the options as construction validated them, frozen. The
+  # client reads each one once, at construction, from a map of its own, so
+  # build another client for other options.
+  attr_reader :options
 
   def initialize(options = {})
     @mode = "live"
@@ -47,7 +46,7 @@ class ProjectNameSDK
     }, nil)
 
     @_options = utility.make_options.call(@_rootctx)
-    @options = ProjectNameStruct.clone(@_options)
+    @options = ProjectNameHelpers.options_copy(@_options, true)
 
     rootctx = @_rootctx
 
@@ -55,7 +54,8 @@ class ProjectNameSDK
       @mode = "test"
     end
 
-    @_rootctx.options = @_options
+    @_rootctx.options = @options
+    @_rootctx.fix_options
 
     # Add features in the resolved order (make_options puts an explicit array
     # order first, else defaults to test-first). Ordering matters: the `test`
@@ -109,9 +109,9 @@ class ProjectNameSDK
     utility.feature_hook.call(@_rootctx, "PostConstruct")
   end
 
-  # What the client reads, not the copy a caller may have written into.
+  # What the client reads, in a copy of the caller's own.
   def options_map
-    out = ProjectNameStruct.clone(@_options)
+    out = ProjectNameHelpers.options_copy(@_options)
     out.is_a?(Hash) ? out : {}
   end
 

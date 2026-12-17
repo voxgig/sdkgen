@@ -850,6 +850,17 @@ if (has_feature('idempotency')) {
     is($calls->[0]{fetchdef}{headers}{'Idempotency-Key'}, 'K1',
       'idempotency injected keygen');
   }
+
+  {
+    my ($server, $calls) = recording_server();
+    my $h = harness([fspec('idempotency', 'header' => '')], server => $server);
+    $h->op('opname' => 'create', 'path' => '/w');
+    ok(defined $calls->[0]{fetchdef}{headers}{'Idempotency-Key'},
+      'idempotency reads an empty header option as the default');
+    ok(ProjectNameUtilities::idempotent($h->{rootctx},
+      { 'method' => 'POST', 'headers' => { 'Idempotency-Key' => 'k1' } }),
+      'a transfer reads an empty header option as the default');
+  }
 }
 else { note('feature "idempotency" not present in this SDK') }
 

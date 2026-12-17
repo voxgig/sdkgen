@@ -319,7 +319,9 @@ class TestPrimaryUtility:
         init_client = ProjectNameSDK.test(None, None)
         init_utility = init_client._utility
         ctx = _make_test_ctx(init_client, init_utility)
-        ctx.options["feature"]["initfeat"] = {"active": True}
+        # The context reads the options it holds, not its client's table.
+        ctx.optable = None
+        ctx.options = {"feature": {"initfeat": {"active": True}}}
 
         state = {"called": False}
 

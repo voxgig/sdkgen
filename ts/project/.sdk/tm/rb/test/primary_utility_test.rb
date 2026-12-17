@@ -203,7 +203,9 @@ class PrimaryUtilityTest < Minitest::Test
     init_client = ProjectNameSDK.test(nil, nil)
     init_utility = init_client.get_utility
     ctx = make_test_ctx(init_client, init_utility, nil)
-    ctx.options["feature"]["initfeat"] = { "active" => true }
+    # The context reads the options it holds, not its client's table.
+    ctx.optable = nil
+    ctx.options = { "feature" => { "initfeat" => { "active" => true } } }
 
     called = false
     feature = TestInitFeature.new("initfeat", true) { called = true }
@@ -215,7 +217,9 @@ class PrimaryUtilityTest < Minitest::Test
     init_client = ProjectNameSDK.test(nil, nil)
     init_utility = init_client.get_utility
     ctx = make_test_ctx(init_client, init_utility, nil)
-    ctx.options["feature"]["nofeat"] = { "active" => false }
+    # The context reads the options it holds, not its client's table.
+    ctx.optable = nil
+    ctx.options = { "feature" => { "nofeat" => { "active" => false } } }
 
     called = false
     feature = TestInitFeature.new("nofeat", false) { called = true }

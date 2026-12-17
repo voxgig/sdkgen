@@ -87,6 +87,21 @@ def test_construction_names_a_server():
     refused({"auth": None, "server": "prod", "test": {"active": True}}, "server_unknown")
 
 
+def test_construction_refuses_an_unfillable_server_variable():
+    refused({"auth": None, "server": {"region": ""}}, "server_var_required",
+            "the server variable 'region' is required", "https://{region}.api.example.test")
+    assert "https://test-region.api.example.test" == construct(
+        {"server": {"region": ""}, "test": {"active": True}})["base"]
+
+
+def test_construction_refuses_an_invalid_option():
+    refused({"auth": None, "base": {"zz": "ZZVALUE1"}}, "options_invalid", "base", "ZZVALUE1")
+    with pytest.raises(Exception) as caught:
+        construct({"apikey": "ZZSECRET1", "secret": "s1", "base": {"zz": "ZZSECRET1"}})
+    assert "options_invalid" == getattr(caught.value, "code", None), str(caught.value)
+    assert "ZZSECRET1" not in str(caught.value) + repr(caught.value.to_json())
+
+
 class _Carrier:
     name = "nosuch"
 
@@ -264,8 +279,8 @@ def test_construction_keyless_401():
 
 
 # The client reads its options once, from a map of its own that options_map
-# copies: a write into its options, at any depth, a replaced entry, or a new
-# map assigned there, changes no request.
+# copies: a write into its options or its root context's, at any depth, or a
+# replaced entry, changes no request, and neither takes another map.
 def test_construction_a_write_into_the_options_changes_no_request():
     sent = []
 
@@ -282,6 +297,7 @@ def test_construction_a_write_into_the_options_changes_no_request():
     def call():
         res = client.direct({"path": "/probe", "method": "GET"})
         assert res.get("ok") is True, "the request failed: %r" % (res.get("err"),)
+        assert ["x-probe-a"] == sent[-1], "a write reached the request: %r" % (sent[-1],)
 
     call()
     vs.getpath(client.options, path_of("headers"))["x-probe-b"] = "2"
@@ -292,8 +308,14 @@ def test_construction_a_write_into_the_options_changes_no_request():
         parent = parent[name]
     parent[key] = {"x-probe-c": "3"}
     call()
-    client.options = at_path({"headers": {"x-probe-d": "4"}})
+    root = client.get_root_ctx()
+    vs.getpath(root.options, path_of("headers"))["x-probe-d"] = "4"
     call()
-    assert [["x-probe-a"]] * 4 == sent
+    with pytest.raises(AttributeError):
+        client.options = at_path({"headers": {"x-probe-e": "5"}})
+    with pytest.raises(AttributeError):
+        root.options = at_path({"headers": {"x-probe-f": "6"}})
+    call()
+    assert [["x-probe-a"]] * 5 == sent
     held = vs.getpath(client.options_map(), path_of("headers")) or {}
     assert ["x-probe-a"] == [k for k in held if str(k).startswith("x-probe-")]

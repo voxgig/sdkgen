@@ -51,8 +51,8 @@ sub PreRequest {
 
   return unless $self->_mutating($ctx);
 
-  my $header = defined $self->{options}{header}
-    ? $self->{options}{header} : 'Idempotency-Key';
+  my $header = $self->{options}{header};
+  $header = 'Idempotency-Key' unless defined $header && !ref $header && '' ne $header;
   $spec->{headers} = {} unless defined $spec->{headers};
 
   # Respect a key the caller already provided.
