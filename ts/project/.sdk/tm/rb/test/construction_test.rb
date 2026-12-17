@@ -77,6 +77,22 @@ class ConstructionTest < Minitest::Test
     refused({ "auth" => nil, "server" => "prod", "test" => { "active" => true } }, "server_unknown")
   end
 
+  def test_construction_refuses_an_unfillable_server_variable
+    refused({ "auth" => nil, "server" => { "region" => "" } }, "server_var_required",
+      "the server variable 'region' is required", "https://{region}.api.example.test")
+    assert_equal "https://test-region.api.example.test",
+      construct({ "server" => { "region" => "" }, "test" => { "active" => true } })["base"]
+  end
+
+  def test_construction_refuses_an_invalid_option
+    refused({ "auth" => nil, "base" => { "zz" => "ZZVALUE1" } }, "options_invalid", "base", "ZZVALUE1")
+    err = assert_raises(ProjectNameError) do
+      construct({ "apikey" => "ZZSECRET1", "secret" => "s1", "base" => { "zz" => "ZZSECRET1" } })
+    end
+    assert_equal "options_invalid", err.code, err.message
+    refute_includes err.message + err.full_message, "ZZSECRET1"
+  end
+
   class Carrier
     def get_name
       "nosuch"
@@ -238,31 +254,57 @@ class ConstructionTest < Minitest::Test
       "#{removed.positive? ? ", removed #{removed}" : ""}"
   end
 
-  # The client reads its options once, from a map of its own that options_map
-  # copies: a write into its options, at any depth, or a new map assigned
-  # there, changes no request.
-  def test_construction_a_write_into_the_options_changes_no_request
-    sent = []
+  # A client that records each request it sends, by its URL and the probe
+  # headers it carries.
+  def probe_client(sent)
     fetcher = lambda do |_ctx, fullurl, fetchdef|
       given = (fetchdef || {})["headers"] || {}
-      sent << [fullurl.to_s.start_with?(KEYLESS_BASE),
+      sent << [fullurl.to_s,
         given.keys.map { |k| k.to_s.downcase }.select { |k| k.start_with?("x-probe-") }.sort]
       [{ "status" => 200, "statusText" => "OK", "headers" => {}, "json" => -> { {} }, "body" => "{}" }, nil]
     end
     client = ProjectNameSDK.new(RUNNER.at_path({ "base" => KEYLESS_BASE, "auth" => nil,
       "headers" => { "x-probe-a" => "1" }, "utility" => { "fetcher" => fetcher } }))
-    call = -> { assert_equal true, client.direct({ "path" => "/probe", "method" => "GET" })["ok"] }
+    call = lambda do
+      assert_equal true, client.direct({ "path" => "/probe", "method" => "GET" })["ok"]
+      assert_equal [KEYLESS_BASE + "/probe", ["x-probe-a"]], sent.last, "a write reached the request"
+    end
+    [client, call]
+  end
 
+  # The client's options and its root context's are frozen, a string's
+  # included, and neither takes another map.
+  def test_construction_the_options_take_no_write
+    sent = []
+    client, call = probe_client(sent)
     call.call
-    ProjectNameStruct.getpath(client.options, RUNNER.path_of("headers"))["x-probe-b"] = "2"
+    headers = ProjectNameStruct.getpath(client.options, RUNNER.path_of("headers"))
+    assert_raises(FrozenError) { headers["x-probe-b"] = "2" }
+    assert_raises(FrozenError) { ProjectNameStruct.getpath(client.options, RUNNER.path_of("base")) << "/x" }
+    assert_raises(NoMethodError) { client.options = RUNNER.at_path({ "headers" => { "x-probe-c" => "3" } }) }
+    root = client.get_root_ctx
+    assert_raises(FrozenError) do
+      ProjectNameStruct.getpath(root.options, RUNNER.path_of("headers"))["x-probe-d"] = "4"
+    end
+    assert_raises(FrozenError) { root.options = RUNNER.at_path({ "headers" => { "x-probe-e" => "5" } }) }
     call.call
-    written = "https://written.example.test"
+  end
+
+  # The client reads its options once, from a map of its own that options_map
+  # copies: a write into the copy, at any depth or into a string, changes no
+  # request.
+  def test_construction_a_write_into_the_options_changes_no_request
+    sent = []
+    client, call = probe_client(sent)
+    call.call
+    copy = client.options_map
+    ProjectNameStruct.getpath(copy, RUNNER.path_of("headers"))["x-probe-b"] = "2"
+    ProjectNameStruct.getpath(copy, RUNNER.path_of("base")) << "/written"
+    call.call
     *up, key = RUNNER.path_of("base").split(".")
-    (up.empty? ? client.options : ProjectNameStruct.getpath(client.options, up.join(".")))[key] = written
+    (up.empty? ? copy : ProjectNameStruct.getpath(copy, up.join(".")))[key] = "https://written.example.test"
     call.call
-    client.options = RUNNER.at_path({ "base" => written, "headers" => { "x-probe-c" => "3" } })
-    call.call
-    assert_equal [[true, ["x-probe-a"]]] * 4, sent
+    assert_equal 3, sent.length
     held = ProjectNameStruct.getpath(client.options_map, RUNNER.path_of("headers")) || {}
     assert_equal ["x-probe-a"], held.keys.select { |k| k.to_s.start_with?("x-probe-") }
     assert_equal KEYLESS_BASE, ProjectNameStruct.getpath(client.options_map, RUNNER.path_of("base"))

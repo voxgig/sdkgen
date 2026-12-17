@@ -315,7 +315,7 @@ module ProjectNameUtilities
       validated = ProjectNameStruct.validate(merged, ProjectNameUtilities.given_optspec(optspec, merged))
     rescue StandardError => e
       # Not a cause: the raw error would print beneath the cleaned one.
-      raise CleanSupport.clean(cleanctx, e), cause: nil
+      raise CleanSupport.clean(cleanctx, ctx.make_error("options_invalid", e.message)), cause: nil
     end
     opts = validated.is_a?(Hash) ? validated : {}
 
@@ -369,10 +369,10 @@ module ProjectNameUtilities
           if testmode
             "test-#{name}"
           else
-            raise ArgumentError,
+            raise CleanSupport.clean(cleanctx, ctx.make_error("server_var_required",
               "#{sdkname}: the server variable '#{name}' is required: " \
               "the API base URL is '#{base}' — pass " \
-              "#{passed(OPTION["server.name"]["path"], "{ \"#{name}\" => \"...\" }")} in the SDK options"
+              "#{passed(OPTION["server.name"]["path"], "{ \"#{name}\" => \"...\" }")} in the SDK options")), cause: nil
           end
         else
           val
