@@ -2462,7 +2462,7 @@ let test_feature () : feature =
       let ent = getelem (select entmap (build_args fctx op args)) (Num 0.0) in
       (match ent with Map _ -> ignore (delprop ent (Str "$KEY")) | _ -> ());
       ent in
-  let slot_answer fctx op entmap fetchdef way =
+  let slot_answer fctx op entmap fetchdef way data =
     let ent = slot_record fctx op entmap in
     if is_nullish ent then respond fctx 404 Noval (Some (jo [("statusText", Str "Not found")]))
     else begin
@@ -2471,7 +2471,6 @@ let test_feature () : feature =
       let headers = getp fetchdef "headers" in
       let stored = Option.map tagged (Hashtbl.find_opt store key) in
       if way = "write" then begin
-        let data = body_bytes (getp fetchdef "body") in
         if precondition stored headers false <> None then
           respond fctx 412 Noval (Some (jo [("statusText", Str "Precondition Failed")]))
         else if not (digest_holds (vstr_of (header_ci headers "repr-digest")) data) then
@@ -2519,11 +2518,11 @@ let test_feature () : feature =
                  (Some st.sd_data), None)
     end in
   (* A multipart write fills a slot per binary field, named for the field. *)
-  let parts_answer fctx entity id fetchdef answer =
+  let parts_answer fctx entity id fetchdef data answer =
     let binary = match getp (getp fctx.c_point "body") "fields" with
       | List r -> List.filter_map (fun f -> if getp f "binary" = Bool true then Some (vstr_of (getp f "name")) else None) !r
       | _ -> [] in
-    match multipart_parts (body_bytes (getp fetchdef "body")) (vstr_of (header_ci (getp fetchdef "headers") "content-type")) with
+    match multipart_parts data (vstr_of (header_ci (getp fetchdef "headers") "content-type")) with
     | None -> (jo [("status", vint_of 400); ("statusText", Str "Bad Request"); ("json", json_thunk Noval);
                    ("headers", empty_map ())], None)
     | Some parts ->
@@ -2534,7 +2533,7 @@ let test_feature () : feature =
                         sd_etag = None; sd_digest = None })) parts;
       answer () in
   let make_mock entity =
-    let answer fctx fetchdef =
+    let answer fctx fetchdef data =
       let op = fctx.c_op in
       (* A record created for an entity nothing seeded is kept for the next call. *)
       let entmap = match getp entity op.op_entity with
@@ -2542,10 +2541,10 @@ let test_feature () : feature =
         | _ -> let m = empty_map () in setp entity op.op_entity m; m in
       let slotkind = slot_kind fctx.c_config op.op_entity fctx.c_point op.op_name in
       match slotkind with
-      | Some ("read" | "write" as way) -> slot_answer fctx op entmap fetchdef way
+      | Some ("read" | "write" as way) -> slot_answer fctx op entmap fetchdef way data
       | _ ->
       let parts out_ent answer = match slotkind with
-        | Some "parts" -> parts_answer fctx op.op_entity (getp out_ent "id") fetchdef answer
+        | Some "parts" -> parts_answer fctx op.op_entity (getp out_ent "id") fetchdef data answer
         | _ -> answer () in
       (match op.op_name with
        | "load" ->
@@ -2597,7 +2596,13 @@ let test_feature () : feature =
             parts ent (fun () -> respond fctx 200 (clone ent) None)
           | _ -> respond fctx 200 ent None)
        | _ -> respond fctx 404 Noval (Some (jo [("statusText", Str "Unknown operation")]))) in
-    fun fctx _url fetchdef -> locked lock (fun () -> answer fctx fetchdef) in
+    (* A body an answer reads is read before the lock, as a caller's reader can block. *)
+    fun fctx _url fetchdef ->
+      let op = fctx.c_op in
+      let data = match slot_kind fctx.c_config op.op_entity fctx.c_point op.op_name with
+        | Some ("write" | "parts") -> body_bytes (getp fetchdef "body")
+        | _ -> "" in
+      locked lock (fun () -> answer fctx fetchdef data) in
   let make_netsim net inner =
     let netcalls = ref 0 in
     let pick_latency () =

@@ -130,10 +130,16 @@ let scratch_del (ctx : ctx) (key : string) : unit =
 (* ----- client feature-tracking sink (py client._retry / _cache / ...) ----- *)
 
 (* Runs fn holding lock, which is not reentrant. Requests on several threads
- * or domains at once take turns this way, as at the clean registry: the
- * stdlib this SDK links has no mutex without the threads library. *)
+ * or domains at once take turns this way: the stdlib this SDK links has no
+ * mutex without the threads library. A waiter sleeps between tries, from
+ * 50us doubling to 1ms, so a holder on its domain can run. *)
 let locked (lock : bool Atomic.t) (fn : unit -> 'a) : 'a =
-  while not (Atomic.compare_and_set lock false true) do () done;
+  let rec take pause =
+    if Atomic.get lock || not (Atomic.compare_and_set lock false true) then begin
+      Unix.sleepf pause;
+      take (Float.min (2. *. pause) 0.001)
+    end in
+  take 0.00005;
   Fun.protect ~finally:(fun () -> Atomic.set lock false) fn
 
 (* A write to a client's map of records replaces its entries whole. *)
