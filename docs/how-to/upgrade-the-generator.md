@@ -4035,9 +4035,13 @@ The `secrets` feature changes these files in each target.
 | `swift` | `Sources/<Name>Sdk/feature/SecretsFeature.swift`, `Tests/<Name>SdkTests/feature/secrets/SecretsFeatureTest.swift` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
 | `clojure` | `feature/secrets/sdk/feature/secrets.clj`, `test/sdk/test/feature/secrets.clj` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
 
-## Upgrade to 4.79.1
+## Upgrade to 4.80.0
 
-4.79.1 is a release of fixes. Nothing an application calls changes.
+4.80.0 lets a target word a surface of its own with `term`, and carries
+the fixes that follow. Nothing an application calls changes. A project on
+[the safe path](#the-safe-path) needs no edit for `term`. Read
+[Word a surface of the target's own with `term`](#word-a-surface-of-the-targets-own-with-term)
+if a package's target declares a surface other than `sdk`, `cli` or `mcp`.
 
 The publish workflow of a `ts` or `js` SDK runs its tests with no build step
 before them, as
@@ -4061,6 +4065,31 @@ Each SDK target's struct corpus runner runs six more `validate` groups, and
 skips them by name on a project corpus that predates them, as
 [Expect the struct runner to run the newer validate groups](#expect-the-struct-runner-to-run-the-newer-validate-groups)
 describes.
+
+### Word a surface of the target's own with `term`
+
+The generator words three surfaces itself: `sdk`, `cli` and `mcp`. A target
+words any other surface with `term`. Its `word` names the surface in a list
+of surfaces, and its `noun` follows the target's title in the documents.
+The bundled `py-data` now declares
+`term: { word: 'data', noun: 'data package' }`, and the safe path brings
+that line into the project's copy. A copy of `py-data` from an earlier
+release keeps the same words without it.
+
+A target in a package that declares any other surface gives it a `term`:
+
+```aontu
+# .sdk/model/target/<name>.aontu
+surface: 'plugin'
+term: { word: 'plugin', noun: 'plugin' }
+```
+
+Earlier releases also worded `data` and `seneca-provider`. 4.80.0 words
+them only for a copy of the bundled `py-data`. Any other target that
+declares one of them, or any other word, without a `term` is named by its
+title, and `package check` warns about it. A release before 4.80.0 ignores
+`term`, and `package check` notes that when the package's `engines.sdkgen`
+admits one.
 
 ### Expect a `ts` or `js` publish workflow to run no build step
 
@@ -4145,7 +4174,7 @@ Each of these targets gains at least two tests, as `go` did: one makes
 requests at once on a client with each feature active in turn and checks the
 count each one keeps, and one loads a record from one test-mode client on
 eight threads at once. The table in [Know which generated files change in
-4.79.1](#know-which-generated-files-change-in-4791) names them. A project
+4.80.0](#know-which-generated-files-change-in-4800) names them. A project
 that keeps an edited copy of one of these feature files in its `.sdk/tm/`
 takes this release's change to it, or that feature keeps racing.
 
@@ -4180,7 +4209,7 @@ skips each such group by name, with
 re-scaffold refreshes `.sdk/test/struct` from create-sdkgen. A group that a
 corpus holds and the runner does not name still fails the runner, as before.
 
-### Know which generated files change in 4.79.1
+### Know which generated files change in 4.80.0
 
 The files of each target change as follows.
 
@@ -4248,38 +4277,6 @@ The files of each target change as follows.
 | `ocaml` | `sdk_clean.ml` | The registry takes its lock through `locked`. |
 | `ocaml` | `test/concurrency_test.ml` | Five new tests: "concurrent requests count once in each feature's record", "concurrent requests on one test-mode client keep every record", "requests pass a cache that keeps nothing", "concurrent first requests buy one token and are each signed once" and "concurrent first requests share one failed purchase". |
 | `ocaml` | `test/t_transfer.ml` | "store.missing" also checks that a write to a missing record answers `404` without reading its body. |
-
-## Upgrade to 4.80.0
-
-4.80.0 lets a target word a surface of its own with `term`. A project on
-[the safe path](#the-safe-path) needs no edit for it. Read
-[Word a surface of the target's own with `term`](#word-a-surface-of-the-targets-own-with-term)
-if a package's target declares a surface other than `sdk`, `cli` or `mcp`.
-
-### Word a surface of the target's own with `term`
-
-The generator words three surfaces itself: `sdk`, `cli` and `mcp`. A target
-words any other surface with `term`. Its `word` names the surface in a list
-of surfaces, and its `noun` follows the target's title in the documents.
-The bundled `py-data` now declares
-`term: { word: 'data', noun: 'data package' }`, and the safe path brings
-that line into the project's copy. A copy of `py-data` from an earlier
-release keeps the same words without it.
-
-A target in a package that declares any other surface gives it a `term`:
-
-```aontu
-# .sdk/model/target/<name>.aontu
-surface: 'plugin'
-term: { word: 'plugin', noun: 'plugin' }
-```
-
-Earlier releases also worded `data` and `seneca-provider`. 4.80.0 words
-them only for a copy of the bundled `py-data`. Any other target that
-declares one of them, or any other word, without a `term` is named by its
-title, and `package check` warns about it. A release before 4.80.0 ignores
-`term`, and `package check` notes that when the package's `engines.sdkgen`
-admits one.
 
 ## Constructors in Go, Rust, Zig and C return an error
 
