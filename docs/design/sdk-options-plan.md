@@ -6,7 +6,8 @@ and revised 2026-12-03 and 2026-12-04, approved 2026-12-04, amended
 2026-12-09 by R29 to R38, the rulings on the design note of D33, and by
 the points P1 settled as it was built, and 2026-12-10 by R39 and R40, on
 apidef's next major as it was built, and by the point P2 settled as it was
-built). The packages are built in the
+built, and 2026-12-17 by R41 and R42, on the canonical release). The
+packages are built in the
 order of section 11, starting with P1. Checked
 against sdkgen `main` at 3b14ad14 (4.60.0) and apidef `main` at 3edaf0d
 (8.38.0), and read beside sdkgen pull request #579 at 0ddd61b3, which is
@@ -25,12 +26,13 @@ is named, and `tm/` and `src/cmp/` stand for `ts/project/.sdk/tm/` and
 
 The maintainer asked for a plan to put the options of a generated SDK on a
 designed footing. Section 2 restates the request as requirements. Section 9
-records the forty rulings given on it: one replaces another, R24
+records the forty-two rulings given on it: one replaces another, R24
 approves the plan, R25 to R27 settle the binary feature's names, R28
 makes the refusal of a client without its credential opt-in per project,
 R29 to R38 answer the questions of the design note of D33, and R39 and
 R40 settle the order of apidef's requirement sets and the release of its
-next major. Sections
+next major, and R41 and R42 clear the canonical release and resolve the
+differences between targets it removes toward ts. Sections
 6 to 11 are written to them, and where a ruling from R28 on changed one
 of them after approval the amendment is dated in place, as are the
 points a package settled as it was built. The draft the
@@ -1223,6 +1225,8 @@ answer recommended.
 | R38 | When does `hmac_inactive`, a default refusal since #596, move under the project's requirement? | In P7, with the credential mark's `feature` field, as the D33 note has it. Until then a project with an HMAC scheme switches the `hmac` feature on. |
 | R39 | Which set comes first in apidef's `info.requirement`? | The set that holds the scheme apidef 8 names primary, a set holding it alone before one that pairs it, then the rest in the order they first appear. A guide's primary still leads. |
 | R40 | When is apidef's next major released? | Once it is merged and sdkgen 4.66.0, which caps its range below it, is on npm: npm 9.0.0 and Go 0.37.0. apidef-validate's goldens and pins follow in a pull request of their own, merged as the others. |
+| R41 | Is 5.0.0, the canonical release, built and released? | Yes: built, merged once its checks pass and released, then the repositories outside sdkgen move to it, and the credentials work follows. |
+| R42 | How does 5.0.0 resolve the differences between targets that P4 left for it? | Toward ts, in behaviour and in public API shape: read-only options, the same error codes and words, a thrown SDK error rather than an abort. Each change goes in the upgrade notes. |
 
 What the rulings changed, against the draft:
 
@@ -1295,6 +1299,20 @@ built:
 - **R40** cleared that major for release as npm 9.0.0 and Go 0.37.0, once
   merged and once sdkgen 4.66.0 was on npm, with apidef-validate's goldens
   and pins to follow (P8).
+
+R41 and R42 were given on 2026-12-17, when every SDK target and both packs
+read their options through the table:
+
+- **R41** cleared 5.0.0 to be built and released (P6), with the rest of
+  P8 after it and P7 after that.
+- **R42** resolved toward ts each difference between targets that section
+  12 filed for the canonical release. The question said that ts throws its
+  SDK error on bad options. For an invalid option it raises struct's
+  validation error, and for a server variable it cannot fill a plain
+  error. Read with the answer's "the same error codes and words, a thrown
+  SDK error", R42 has every target, ts included, raise the SDK error coded
+  `options_invalid` and `server_var_required`, as section 12 filed for
+  this release, with the words of ts.
 
 Three things said with the questions need correcting. The question on
 reach said that some 35 of the feature options are camel case: the count
