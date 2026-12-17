@@ -130,7 +130,7 @@ class ProjectNameNetsimFeature < ProjectNameBaseFeature
   end
 
   def _track(ctx, applied)
-    track = @lock.synchronize do
+    seen = @lock.synchronize do
       kept = @client.instance_variable_get(:@_netsim)
       if kept.nil?
         kept = { "calls" => 0, "applied" => [] }
@@ -138,10 +138,10 @@ class ProjectNameNetsimFeature < ProjectNameBaseFeature
       end
       kept["calls"] += 1
       kept["applied"] << applied
-      kept
+      { "calls" => kept["calls"], "applied" => kept["applied"].dup }
     end
     if ctx.ctrl && ctx.ctrl.explain
-      ctx.ctrl.explain["netsim"] = track
+      ctx.ctrl.explain["netsim"] = seen
     end
   end
 

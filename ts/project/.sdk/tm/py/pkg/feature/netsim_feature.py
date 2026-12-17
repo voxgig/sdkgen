@@ -147,6 +147,7 @@ class ProjectNameNetsimFeature(ProjectNameBaseFeature):
 
     def _track(self, ctx, applied):
         client = self.client
+        explain = getattr(ctx.ctrl, "explain", None) if ctx.ctrl is not None else None
         with self._lock:
             track = getattr(client, "_netsim", None)
             if track is None:
@@ -154,9 +155,9 @@ class ProjectNameNetsimFeature(ProjectNameBaseFeature):
                 client._netsim = track
             track["calls"] += 1
             track["applied"].append(applied)
-        explain = getattr(ctx.ctrl, "explain", None) if ctx.ctrl is not None else None
+            seen = {"calls": track["calls"], "applied": list(track["applied"])}
         if isinstance(explain, dict):
-            explain["netsim"] = track
+            explain["netsim"] = seen
 
     # Build a transport-shaped response (matching the test feature's mock)
     # with a lower-cased header map the result pipeline understands.

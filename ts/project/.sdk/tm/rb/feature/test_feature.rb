@@ -243,9 +243,11 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
   # Slots described, never their bytes: `{ entity => { id => { slot => { size, type, etag } } } }`.
   def slots
     out = {}
-    @bytes.each do |(entity, id, slot), stored|
-      tagged(stored)
-      ((out[entity] ||= {})[id] ||= {})[slot] = describe_slot(stored)
+    @mock_lock.synchronize do
+      @bytes.each do |(entity, id, slot), stored|
+        tagged(stored)
+        ((out[entity] ||= {})[id] ||= {})[slot] = describe_slot(stored)
+      end
     end
     out
   end
