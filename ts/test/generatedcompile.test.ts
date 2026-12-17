@@ -14594,6 +14594,58 @@ describe('the README examples run for a slug carrying the word client', () => {
         ok(!/RAN-\d/.test(ran.out), 'rb: the syntax check ' + how + ' ran a block:\n' + tail(ran.out, 40))
       }
     })
+
+  // A BEGIN block runs when perl compiles it, in process as under perl -c, so
+  // none is planted. Blocks declaring the same sub in one package must not warn.
+  test('perl: the README syntax check fails a block that does not parse, and names its document and block',
+    async (t) => {
+      const sdkroot = Path.join(tmp, 'perl-broken-block', 'perl')
+      const files = await generateTo('perl', sdkroot, undefined, undefined, { name: README_SLUG, top: true })
+      const before = (String(files['README.md']).match(/^```perl$/gm) ?? []).length
+      const twice = (n: number) => 'package ReadmeShared;\nuse warnings;\nsub twice { print "RAN-' + n + '\\n" }'
+      const stoppers = ['print "RAN-1\\n";', 'exit 3;', 'die "RAN-2\\n";', twice(3), twice(4),
+        'print "RAN-5\\n";\n__END__\nprint("after the end, " .']
+      const broken = 'print("broken block, " .'
+      Fs.appendFileSync(Path.join(sdkroot, 'README.md'),
+        [...stoppers, broken].map((code) => '\n```perl\n' + code + '\n```\n').join(''))
+
+      const perl = toolchain('perl')
+      if (null == perl) return t.skip('no usable perl toolchain here (perl)')
+      const ran = run(perl, ['-Ilib', 't/readme_examples.t'], sdkroot)
+      if (ran.unlaunchable) return t.skip('perl: the toolchain could not be started here: ' + tail(ran.out, 3))
+      const label = 'perl README #' + (before + stoppers.length)
+      ok(!ran.ok && /^not ok \d+ - all perl doc blocks have valid syntax$/m.test(ran.out) &&
+        /Looks like you failed 1 test of \d+/.test(ran.out),
+      'perl: the syntax check passed a block that does not parse:\n' + tail(ran.out, 40))
+      ok(new RegExp('^# ' + label + ':\\r?$', 'm').test(ran.out) && ran.out.includes(broken) &&
+        ran.out.includes('syntax error at ' + label + ' line '),
+      'perl: the syntax check does not name the block:\n' + tail(ran.out, 40))
+      ok(!/RAN-\d|redefined/.test(ran.out), 'perl: the syntax check ran a block or failed one that compiles:\n' +
+        tail(ran.out, 40))
+    })
+
+  test('php: the README syntax check fails a block that does not parse, and names its document and block',
+    async (t) => {
+      const sdkroot = Path.join(tmp, 'php-broken-block', 'php')
+      const files = await generateTo('php', sdkroot, undefined, undefined, { name: README_SLUG, top: true })
+      const before = (String(files['README.md']).match(/^```php$/gm) ?? []).length
+      const stoppers = ['echo "RAN-1\\n";', 'exit(3);', 'throw new \\Exception("RAN-2");',
+        'register_shutdown_function(function () { echo "RAN-3\\n"; });']
+      const broken = 'echo("broken block, " .'
+      Fs.appendFileSync(Path.join(sdkroot, 'README.md'),
+        [...stoppers, broken].map((code) => '\n```php\n' + code + '\n```\n').join(''))
+
+      const cmd = phpunitViaComposer(['test/ReadmeExamplesTest.php', '--filter', 'test_php_snippets_have_valid_syntax'])
+      if (null == cmd) return t.skip('no usable php toolchain here (php with phpunit, or composer to install it)')
+      const ran = run(cmd.bin, cmd.args, sdkroot)
+      if (ran.unlaunchable) return t.skip('php: the toolchain could not be started here: ' + tail(ran.out, 3))
+      ok(!ran.ok && /Tests: 1, Assertions: \d+, Failures: 1\./.test(ran.out),
+        'php: the syntax check passed a block that does not parse:\n' + tail(ran.out, 40))
+      ok(new RegExp('php README #' + (before + stoppers.length) + ':\\r?\\nline [1-9]\\d*: \\S').test(ran.out) &&
+        ran.out.includes(broken),
+      'php: the syntax check does not name the block, and the line it does not parse at:\n' + tail(ran.out, 40))
+      ok(!/RAN-\d/.test(ran.out), 'php: the syntax check ran a block:\n' + tail(ran.out, 40))
+    })
 })
 
 
@@ -21276,6 +21328,51 @@ describe('each generated SDK\'s whole suite passes in a full project', () => {
       await wholeSuite(t, lane, tmp)
     })
   }
+})
+
+
+// The corpus's codec sections run only on an SDK with the codecs, and the
+// whole-suite model has none.
+describe('the primary corpus passes on a model with the body codecs', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-codeccorpus-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  test('ocaml: the primary corpus passes on a model with the body codecs', async (t) => {
+    const corpus = projectCorpus()
+    if (null == corpus) {
+      return t.skip('no compiled corpus: set SDKGEN_CORPUS to a create-sdkgen ' +
+        '.sdk/test/test.json, or check create-sdkgen out beside this repository')
+    }
+    const cmd = ocamlMake('test-primary')
+    if (null == cmd) return t.skip('no usable ocaml toolchain here (ocamlc, make and a C compiler)')
+
+    const project = Path.join(tmp, 'ocaml')
+    const sdkroot = Path.join(project, 'ocaml')
+    const model = SECRETS_MODEL + CODEC_MODEL
+    try {
+      await generateTo('ocaml', sdkroot, model, EVERY_FEATURE)
+      materialise(projectTestFiles(makeModel(['ocaml'], undefined, model, EVERY_FEATURE), corpus), project)
+      const ran = run(cmd.bin, cmd.args, sdkroot)
+      t.diagnostic('ocaml:\n' + tail(ran.out, 8))
+      const skip = suiteVerdict('ocaml', 'primary corpus', ran)
+      if (null != skip) return t.skip(skip)
+      ok(/^PRIMARY CORPUS: PASS [1-9]\d* {2}FAIL 0$/m.test(ran.out),
+        'ocaml: the primary corpus passed no case:\n' + tail(ran.out))
+      ok(!/^SKIP (?:prepareBody|resultBody|makeFetchDef)\./m.test(ran.out),
+        'ocaml: a codec section of the primary corpus did not run:\n' + tail(ran.out))
+    }
+    finally {
+      removeTree(project)
+    }
+  })
 })
 
 

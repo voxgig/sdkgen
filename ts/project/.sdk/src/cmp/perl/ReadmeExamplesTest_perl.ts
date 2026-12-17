@@ -74,7 +74,8 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
 # ../REFERENCE.md, extracts every fenced perl block (tagged by source doc +
 # index) and enforces:
 #
-#   1. SYNTAX - 'perl -c' on every block (SDK lib on \@INC).
+#   1. SYNTAX - every block compiles in this process, as the body of a sub
+#      nothing calls (SDK lib on \@INC).
 #   2. RUN    - every RUNNABLE block (constructs the SDK, drives \$client, or
 #      performs an entity op) is EXECUTED offline in seeded test mode
 #      (${sdkClass}->test) against the real SDK. Captured output is scanned for
@@ -456,6 +457,21 @@ sub write_temp {
 }
 
 
+# The error compiling a block, or undef. As under perl -c, its use lines and
+# BEGIN blocks run, strict and warnings are its own to turn on, and what
+# follows __END__ or __DATA__ is not code. A package of its own keeps its subs
+# from another block's.
+sub compile_error {
+  my ($blk, $k) = @_;
+  (my $code = $blk->{code}) =~ s/^__(?:END|DATA)__\\b.*//ms;
+  my @warnings;
+  local $SIG{__WARN__} = sub { push @warnings, @_ };
+  return undef
+    if eval "no strict; no warnings; package ReadmeBlock::N$k; sub {\\n#line 1 \\"$blk->{doc} #$blk->{n}\\"\\n$code\\n}";
+  return join '', $@, @warnings;
+}
+
+
 # --- tests -----------------------------------------------------------------
 
 my @BLOCKS = all_blocks();
@@ -465,13 +481,12 @@ ok(scalar(@BLOCKS) > 0, 'docs contain perl examples');
 
 # 1. SYNTAX gate: every documented perl block must compile.
 {
+  local @INC = ($LIB, @INC);
   my @failures;
+  my $k = 0;
   for my $blk (@BLOCKS) {
-    my $path = write_temp($blk->{code});
-    my $out = qx{"$^X" -I"$LIB" -c "$path" 2>&1};
-    if (0 != $?) {
-      push @failures, "$blk->{doc} #$blk->{n}:\\n$out\\n$blk->{code}";
-    }
+    my $error = compile_error($blk, $k++);
+    push @failures, "$blk->{doc} #$blk->{n}:\\n$error\\n$blk->{code}" if defined $error;
   }
   is(scalar(@failures), 0, 'all perl doc blocks have valid syntax')
     or diag(join("\\n\\n", @failures));

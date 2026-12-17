@@ -47,6 +47,9 @@ let ctx_from (cl : sdk_client) (ctxmap : value) : ctx =
     | Str s -> { (default_ctxspec ()) with cs_opname = Some s }
     | _ -> default_ctxspec ()
   in
+  (* A control of the case's own: with none, a context with no op name shares
+   * the client's root control, and a case's write there reaches every later one. *)
+  cs.cs_ctrl <- Some (match R.getp ctxmap "ctrl" with Map _ as m -> m | _ -> empty_map ());
   let c = u.u_make_context cs cl.cl_rootctx in
   (match R.getp ctxmap "spec" with
    | Map _ as m -> c.c_spec <- Some (new_spec m)
@@ -379,8 +382,6 @@ let () =
            let ctxmap = arg args 0 in
            let c = ctx_from cl ctxmap in
            (match R.getp ctxmap "options" with Map _ as o -> own_options c o | _ -> ());
-           (match R.getp (R.getp ctxmap "ctrl") "transfer" with
-            | Map _ as t -> c.c_ctrl.ctrl_transfer <- t | _ -> ());
            let out = body_guarded f c in
            publish ctxmap c;
            out)
