@@ -19,6 +19,8 @@ public class TestFeature : BaseFeature
 {
     private ProjectNameSDK? _client;
     private Dictionary<string, object?>? _options;
+    // Requests at once share the records and the call count, under _lock.
+    private readonly object _lock = new();
     private int _netcalls;
 
     // A slot's bytes, kept beside the records and never inside one.
@@ -45,7 +47,9 @@ public class TestFeature : BaseFeature
         _client = ctx.Client;
         _options = options;
 
-        var entity = Helpers.ToMapAny(StructUtils.GetProp(options, "entity"))
+        // The mock writes its own copy of the records: every request reads the
+        // client's options, so they stay as the client was built.
+        var entity = Helpers.ToMapAny(StructUtils.Clone(StructUtils.GetProp(options, "entity")))
             ?? new Dictionary<string, object?>();
 
         _client!.Mode = "test";
@@ -258,13 +262,20 @@ public class TestFeature : BaseFeature
                 ["statusText"] = "Unknown operation",
             });
         };
+        FetcherFunc shared = (ctx2, fullurl, fetchdef) =>
+        {
+            lock (_lock)
+            {
+                return testFetcher(ctx2, fullurl, fetchdef);
+            }
+        };
 
         // Optional network behaviour simulation over the mock transport.
         // Enable per test via `TestSDK(new(){["net"]=...}, null)`. When `net`
         // is absent the mock behaves exactly as before (no wrapping), so
         // existing generated tests are unaffected.
         var net = Helpers.ToMapAny(StructUtils.GetProp(options, "net"));
-        ctx.Utility!.Fetcher = net == null ? testFetcher : MakeNetsim(net, testFetcher);
+        ctx.Utility!.Fetcher = net == null ? shared : MakeNetsim(net, shared);
     }
 
     // MakeNetsim wraps a transport with simulated network conditions: latency
@@ -307,8 +318,12 @@ public class TestFeature : BaseFeature
 
         return (ctx, url, fetchdef) =>
         {
-            _netcalls++;
-            var call = _netcalls;
+            int call;
+            lock (_lock)
+            {
+                _netcalls++;
+                call = _netcalls;
+            }
 
             if (net.TryGetValue("offline", out var off) && off is bool netOffline && netOffline)
             {

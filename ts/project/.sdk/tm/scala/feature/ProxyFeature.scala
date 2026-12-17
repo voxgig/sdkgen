@@ -19,6 +19,7 @@ class ProxyFeature extends BaseFeature("proxy", "0.0.1", true) {
   private var noProxy: JList[String] = new ArrayList[String]()
 
   // Activity tracking (mirrors the ts client._proxy record).
+  private val lock = new Object()
   var routed: Int = 0
   var url: String = ""
 
@@ -93,7 +94,9 @@ class ProxyFeature extends BaseFeature("proxy", "0.0.1", true) {
     val out = new LinkedHashMap[String, Object](fetchdef)
     out.put("proxy", this.target)
 
-    this.routed += 1
+    lock.synchronized {
+      this.routed += 1
+    }
     out
   }
 

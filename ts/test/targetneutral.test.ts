@@ -29,6 +29,13 @@ const LEGACY_IMPORTERS = ['src/helpers/targetLanguage.ts', 'src/sdkgen.ts', 'src
 
 const SCANNED = /\.(ts|aontu)$|^voxgig-sdkgen$/
 
+// Upstream's source, vendored into the generator at the targets' tag: only a
+// resync changes it, and the vendor guard holds it to its hash.
+const VENDORED = new Set(Object.values<any>(JSON.parse(
+  Fs.readFileSync(Path.join(TS, 'test', 'vendored.json'), 'utf8')).library)
+  .filter((entry) => 'generator' === entry.root)
+  .flatMap((entry) => Object.keys(entry.file)))
+
 const MANIFEST = JSON.parse(
   Fs.readFileSync(Path.join(TS, 'project', 'sdkgen-package.json'), 'utf8'))
 
@@ -261,9 +268,11 @@ function findings(): Record<string, Record<string, number>> {
   const out: Record<string, Record<string, number>> = {}
   for (const dir of CORE) {
     for (const file of files(Path.join(TS, dir))) {
+      const rel = Path.relative(TS, file).split(Path.sep).join('/')
+      if (VENDORED.has(rel)) continue
       const found = scan(file)
       if (0 < Object.keys(found).length) {
-        out[Path.relative(TS, file).split(Path.sep).join('/')] = found
+        out[rel] = found
       }
     }
   }
@@ -368,6 +377,14 @@ describe('the generator names no target', () => {
       else scanText(piece.value, clean)
     }
     deepStrictEqual(clean, {})
+  })
+
+  test('the scan skips a file only while the vendor manifest holds it there', () => {
+    ok(0 < VENDORED.size, 'the generator vendors nothing, so the skip has nothing to excuse')
+    for (const rel of VENDORED) {
+      ok(Fs.existsSync(Path.join(TS, rel)), rel + ' is in the vendor manifest but not on disk')
+      ok(CORE.some((dir) => rel.startsWith(dir + '/')), rel + ' is outside the scanned trees')
+    }
   })
 
   test('the pending total is reported', () => {

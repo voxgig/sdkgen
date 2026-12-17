@@ -48,8 +48,12 @@ defmodule ProjectName.Feature.Streaming do
           S.setprop(result, "stream", fn -> stream_items(f, result) end)
 
           client = S.getprop(f, "client")
-          track = F.track_node(client, "_streaming", S.jm(["opened", 0]))
-          S.setprop(track, "opened", S.getprop(track, "opened") + 1)
+
+          F.locked(f, fn ->
+            track = F.track_node(client, "_streaming", S.jm(["opened", 0]))
+            S.setprop(track, "opened", S.getprop(track, "opened") + 1)
+          end)
+
           nil
         end
       end

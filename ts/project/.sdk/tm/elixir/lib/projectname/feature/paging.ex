@@ -303,7 +303,10 @@ defmodule ProjectName.Feature.Paging do
 
         S.setprop(result, "paging", paging)
         write_back(S.getprop(ctx, "ctrl"), paging)
-        S.setprop(S.getprop(f, "client"), "_paging", S.jm(["last", paging]))
+        client = S.getprop(f, "client")
+        last = S.jm(["last", paging])
+        # Each feature of the client writes the client node.
+        F.locked(client, fn -> S.setprop(client, "_paging", last) end)
       end
     end
 

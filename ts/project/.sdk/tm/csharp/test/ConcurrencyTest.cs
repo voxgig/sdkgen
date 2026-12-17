@@ -3,6 +3,7 @@
 // registers and cleans secrets through the one registry the client holds.
 
 using System.Collections.Concurrent;
+using System.Reflection;
 
 using Xunit;
 
@@ -235,5 +236,190 @@ public class ConcurrencyTest
             Assert.True(failed.IsEmpty, "round " + round + ", a request failed: " + string.Join(" | ", failed));
             AssertEverySecretMasked(utility, root, round);
         }
+    }
+
+    // A feature's options, how the transport answers it, and the field of its
+    // record that counts each request.
+    private static (Dictionary<string, object?> Options, string Answer, string Count) FeatureRun(
+        string name) => name switch
+    {
+        "audit" => (new(), "", "Records"),
+        "clienttrack" => (new(), "", "Requests"),
+        "cost" => (new(), "", "Total.Calls"),
+        "idempotency" => (new() { ["methods"] = new List<object?> { "GET" } }, "", "Issued"),
+        "metrics" => (new(), "", "Total.Count"),
+        "netsim" => (new(), "", "Calls"),
+        "proxy" => (new() { ["url"] = "http://proxy.concurrency.test:3128" }, "", "Routed"),
+        "ratelimit" => (new() { ["rate"] = 1000000 }, "", ""),
+        "rbac" => (new()
+        {
+            ["rules"] = new Dictionary<string, object?> { ["*"] = "read" },
+            ["permissions"] = new List<object?> { "read" },
+        }, "", "Allowed"),
+        "retry" => (new() { ["retries"] = 1, ["minDelay"] = 0, ["maxDelay"] = 0 }, "fail", "Attempts"),
+        "streaming" => (new(), "", "Opened"),
+        "telemetry" => (new(), "", "Spans"),
+        "timeout" => (new() { ["ms"] = 1 }, "slow", "Count"),
+        _ => (new(), "", ""),
+    };
+
+    // Answers each request with a list of one record, or as answer says.
+    private static Func<string, Dictionary<string, object?>, Dictionary<string, object?>> ListAnswer(
+        string answer)
+    {
+        return (url, fetchdef) =>
+        {
+            if ("slow" == answer)
+            {
+                Thread.Sleep(50);
+            }
+            var fail = "fail" == answer;
+            return new Dictionary<string, object?>
+            {
+                ["status"] = fail ? 503 : 200,
+                ["statusText"] = fail ? "Service Unavailable" : "OK",
+                ["headers"] = new Dictionary<string, object?> { ["content-type"] = "application/json" },
+                ["json"] = (Func<object?>)(() => new List<object?>
+                {
+                    new Dictionary<string, object?> { ["id"] = "c1" },
+                }),
+            };
+        };
+    }
+
+    // A live client with the named feature active, or with none where name is "".
+    private static ProjectNameSDK FeatureClient(string name,
+        Dictionary<string, object?> options, string answer)
+    {
+        var opts = new Dictionary<string, object?>
+        {
+            ["auth"] = null,
+            ["base"] = "http://concurrency.test/api",
+            ["system"] = new Dictionary<string, object?> { ["fetch"] = ListAnswer(answer) },
+        };
+        if ("" != name)
+        {
+            options["active"] = true;
+            opts["feature"] = new Dictionary<string, object?> { [name] = options };
+        }
+        return new ProjectNameSDK(TestRunner.AtPath(opts));
+    }
+
+    // Lists the entity the client's accessor makes.
+    private static void ListWith(ProjectNameSDK client, MethodInfo accessor)
+    {
+        var entity = (ProjectNameEntityBase)accessor.Invoke(client, new object?[] { null })!;
+        entity.List(null);
+    }
+
+    // The first of the client's entity accessors whose list succeeds, or null
+    // where none does.
+    private static MethodInfo? Lister(ProjectNameSDK client)
+    {
+        var accessors = typeof(ProjectNameSDK).GetMethods(BindingFlags.Public | BindingFlags.Instance)
+            .Where(m => typeof(ProjectNameEntityBase) == m.ReturnType && 1 == m.GetParameters().Length)
+            .OrderBy(m => m.Name, StringComparer.Ordinal);
+        foreach (var accessor in accessors)
+        {
+            try
+            {
+                ListWith(client, accessor);
+                return accessor;
+            }
+            catch (Exception)
+            {
+            }
+        }
+        return null;
+    }
+
+    // The field of the client's feature that path names: an int, or the
+    // length of a list.
+    private static int Counted(ProjectNameSDK client, string name, string path)
+    {
+        object? v = client.Features.FirstOrDefault(f => name == f.GetName());
+        foreach (var field in path.Split('.'))
+        {
+            v = v?.GetType().GetField(field)?.GetValue(v);
+        }
+        return v is System.Collections.ICollection list ? list.Count : null == v ? -1 : Convert.ToInt32(v);
+    }
+
+    // Requests at once on one client with each of the SDK's features active:
+    // what a feature keeps for the client is shared by every request, and
+    // counts each request once.
+    [Fact]
+    public void ConcurrentFeatures()
+    {
+        var lister = Lister(FeatureClient("", new(), ""));
+        if (null == lister)
+        {
+            Console.WriteLine("features: skipped, no entity of this SDK lists");
+            return;
+        }
+
+        var configured = SdkConfig.SharedConfig().GetValueOrDefault("feature")
+            as Dictionary<string, object?> ?? new Dictionary<string, object?>();
+        // The test feature answers in place of the transport.
+        var names = configured.Keys.Where(n => "test" != n)
+            .OrderBy(n => n, StringComparer.Ordinal).ToList();
+
+        var ran = 0;
+        var failures = new List<string>();
+        foreach (var name in names)
+        {
+            var (options, answer, count) = FeatureRun(name);
+            ProjectNameSDK client;
+            try
+            {
+                client = FeatureClient(name, options, answer);
+            }
+            catch (Exception e)
+            {
+                failures.Add(name + ": the client refuses it: " + e.Message);
+                continue;
+            }
+            // A feature can refuse a request by its shape, as validate refuses a
+            // list missing a required parameter: list an entity it accepts.
+            var accepted = Lister(FeatureClient(name, new Dictionary<string, object?>(options), ""));
+            if (null == accepted)
+            {
+                Console.WriteLine("features: no entity lists with " + name + " active");
+                continue;
+            }
+            var failed = new Exception?[Rounds / 10 * Width];
+            for (var round = 0; round < Rounds / 10; round++)
+            {
+                var at = round * Width;
+                AtOnce(n =>
+                {
+                    try
+                    {
+                        ListWith(client, accepted);
+                    }
+                    catch (Exception e)
+                    {
+                        failed[at + n] = e;
+                    }
+                });
+            }
+            var problem = failed.Select((e, i) => "" == answer
+                ? (null == e ? null : "request " + i + " failed: " + e.Message)
+                : (null != e ? null : "request " + i + " succeeded against a " + answer + " transport"))
+                .FirstOrDefault(p => null != p);
+            if (null == problem && "" != count && failed.Length != Counted(client, name, count))
+            {
+                problem = count + " is " + Counted(client, name, count) + " after " +
+                    failed.Length + " requests";
+            }
+            if (null != problem)
+            {
+                failures.Add(name + ": " + problem);
+                continue;
+            }
+            ran++;
+        }
+        Console.WriteLine("features: ran " + ran + " of " + names.Count);
+        Assert.True(0 == failures.Count, string.Join("\n", failures));
     }
 }

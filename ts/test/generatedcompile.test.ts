@@ -11051,21 +11051,26 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
         sdkroot, undefined, 30 * 60 * 1000)
       return built.ok ? null : 'the generated csharp test project does not build:\n' + tail(built.out)
     },
+    // The detailed console logger shows what a passing test printed.
     command: () => {
       const dotnet = toolchain('dotnet')
       return null == dotnet ? null : {
         bin: dotnet,
         args: ['test', '--nologo', '--no-build', '-v', 'quiet',
-          '--logger', 'console;verbosity=normal',
+          '--logger', 'console;verbosity=detailed',
           '--filter', 'FullyQualifiedName~ConcurrencyTest', 'test'],
       }
     },
+    every: true,
     ran: [
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentFirstRequestsSucceed\b/m,
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentResolutionsShareOneCachedOperation\b/m,
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentRegistrationKeepsEverySecretMasked\b/m,
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentRequestsSurviveRegistration\b/m,
-      /^\s*Total tests: 4\b/m,
+      /^\s*Passed \S*\.ConcurrencyTestModeTest\.ConcurrentTestModeRequests\b/m,
+      /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentFeatures\b/m,
+      /^\s*Total tests: 6\b/m,
+      /^\s*features: ran ([1-9]\d*) of \1\s*$/m,
     ],
   },
   {
@@ -11103,7 +11108,11 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
         args: ['-B', 'test', '-Dtest=ConcurrencyTest', '-DfailIfNoSpecifiedTests=false'],
       }
     },
-    ran: [/Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: .* in [\w.]*\.ConcurrencyTest$/m],
+    every: true,
+    ran: [
+      /Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: .* in [\w.]*\.ConcurrencyTest$/m,
+      /^features: ran ([1-9]\d*) of \1$/m,
+    ],
   },
   {
     target: 'kotlin',
@@ -11116,7 +11125,11 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       return null == gradle ? null
         : { bin: gradle, args: ['--console=plain', 'test', '--tests', '*ConcurrencyTest*'] }
     },
-    ran: [/<testsuite name="[^"]*ConcurrencyTest" tests="4" skipped="0" failures="0" errors="0"/],
+    every: true,
+    ran: [
+      /<testsuite name="[^"]*ConcurrencyTest" tests="6" skipped="0" failures="0" errors="0"/,
+      /^\s*features: ran ([1-9]\d*) of \1$/m,
+    ],
     report: (sdkroot) => {
       const dir = Path.join(sdkroot, 'build', 'test-results', 'test')
       return Fs.existsSync(dir)
@@ -11134,9 +11147,10 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       return null == scalacli ? null
         : { bin: scalacli, args: ['run', '.', '--main-class', 'SdkConcurrencyTestMain'] }
     },
+    every: true,
     // The concurrency checks, and the shared config check that ends every
     // report.
-    ran: [/CONCURRENCY PASS 5 {2}FAIL 0/],
+    ran: [/CONCURRENCY PASS 7 {2}FAIL 0/, /^features: ran ([1-9]\d*) of \1$/m],
   },
   {
     target: 'cpp',
@@ -11153,9 +11167,12 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
         .includes('"' + CPP_ROUNDS_ENV + '"'), 'cpp: the generated test reads no ' + CPP_ROUNDS_ENV)
       return cppConcurrency(sdkroot, make)
     },
+    every: true,
     ran: [
-      /concurrency_test: 5 tests, 5 checks, 0 failures/,
+      /concurrency_test: 7 tests, 7 checks, 0 failures/,
       /concurrency_test: ([1-9]\d*) of \1 requests carried the Basic pair/,
+      /concurrency_test: test mode: ([1-9]\d*) of \1 loads of \w+ succeeded/,
+      /concurrency_test: features: ran ([1-9]\d*) of \1$/m,
     ],
     race: CPP_TSAN_REPORT,
   },
@@ -11163,11 +11180,16 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     target: 'py',
     runner: 'test/test_concurrency.py',
     needs: 'python3 with pytest',
-    command: () => pytest(['test/test_concurrency.py', '-v', '-p', 'no:cacheprovider']),
+    // -rP shows what a passing test printed, the features line among it.
+    command: () => pytest(['test/test_concurrency.py', '-v', '-rP', '-p', 'no:cacheprovider']),
+    every: true,
     ran: [
       /::test_concurrent_resolutions_share_one_cached_operation PASSED/,
       /::test_concurrent_registration_keeps_every_secret_masked PASSED/,
       /::test_concurrent_requests_survive_registration PASSED/,
+      /::test_concurrent_features_count_each_request_once PASSED/,
+      /::test_concurrent_test_mode_requests_succeed PASSED/,
+      /^features: ran ([1-9]\d*) of \1$/m,
     ],
   },
   {
@@ -11175,11 +11197,16 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     runner: 'test/concurrency_test.rb',
     needs: 'ruby with minitest',
     command: () => minitest(['test/concurrency_test.rb', '-v']),
+    every: true,
     ran: [
       /ConcurrencyTest#test_concurrent_resolutions_share_one_cached_operation = [\d.]+ s = \./,
       /ConcurrencyTest#test_concurrent_registration_keeps_every_secret_masked = [\d.]+ s = \./,
       /ConcurrencyTest#test_concurrent_requests_survive_registration = [\d.]+ s = \./,
-      /^3 runs, \d+ assertions, 0 failures, 0 errors, 0 skips$/m,
+      // The features line is printed between the test's name and its result.
+      /ConcurrencyTest#test_concurrent_features_count_each_request_once = [^=]*[\d.]+ s = \./,
+      /ConcurrencyTest#test_concurrent_test_mode_requests_succeed = [\d.]+ s = \./,
+      /^features: ran ([1-9]\d*) of \1$/m,
+      /^5 runs, \d+ assertions, 0 failures, 0 errors, 0 skips$/m,
     ],
   },
   {
@@ -11191,7 +11218,11 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       const clj = toolchain('clojure')
       return null == clj ? null : { bin: clj, args: ['-M:test', '--sdk-only'] }
     },
-    ran: [/^concurrency: 3 check\(s\), 0 failed$/m],
+    every: true,
+    ran: [
+      /^concurrency: 5 check\(s\), 0 failed$/m,
+      /^features: ran ([1-9]\d*) of \1$/m,
+    ],
   },
   {
     target: 'elixir',
@@ -11203,14 +11234,28 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       return null == mix || null == toolchain('elixir') ? null
         : {
           bin: mix,
-          args: ['test', '--no-color', '--trace', Path.join('test', 'concurrency_test.exs')],
+          args: ['test', '--no-color', '--trace', Path.join('test', 'concurrency_test.exs'),
+            Path.join('test', 'concurrency_testmode_test.exs')],
           env: { ...process.env, MIX_ENV: 'test' },
         }
     },
+    every: true,
+    // An hmac scheme, so the signing case has one to sign with.
+    extra: SIGNING_OFF,
     ran: [
       /\* test concurrent registration keeps every secret masked \(/,
       /\* test concurrent requests survive registration \(/,
-      exunitPassed('2'),
+      /\* test concurrent requests count once in each feature's record \(/,
+      /\* test concurrent requests on one test-mode client keep every record \(/,
+      /\* test concurrent first requests buy one token and are each signed once \(/,
+      /\* test concurrent first requests share one failed purchase \(/,
+      /\* test the lock server outlives the application of the process that started it \(/,
+      // ExUnit's trace prints a test's name and then what the test prints.
+      /\bfeatures: ran ([1-9]\d*) of \1$/m,
+      /\bsigning: signed ([1-9]\d*) of \1 requests, bought ([1-9]\d*) token\(s\) for \2 clients$/m,
+      /\bpurchase: ([1-9]\d*) of \1 first requests shared 1 failed purchase\(s\)$/m,
+      /\block: the server outlived its starter's application$/m,
+      exunitPassed('7'),
     ],
   },
   {
@@ -11228,7 +11273,13 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       return null == swift ? null
         : { bin: swift, args: ['test', '-j', '2', '--skip-build', '--filter', 'ConcurrencyTest'] }
     },
-    ran: [/Executed 3 tests, with 0 failures/],
+    every: true,
+    ran: [
+      /Test Case '[^']*testConcurrentFeaturesCountEachRequestOnce[^']*' passed/,
+      /Test Case '[^']*testConcurrentTestModeRequestsSucceed[^']*' passed/,
+      /^features: ran ([1-9]\d*) of \1$/m,
+      /Executed 5 tests, with 0 failures/,
+    ],
   },
   {
     target: 'ocaml',
@@ -11241,7 +11292,17 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       return null == ocamlc || null == make || null == cc ? null
         : { bin: make, args: ['CC=' + cc, 'OCAMLC=' + ocamlc, 'test-concurrency'] }
     },
-    ran: [/concurrency_test: 3 passed, 0 failed/],
+    every: true,
+    // An hmac scheme, so the signing case has one to sign with.
+    extra: SIGNING_OFF,
+    ran: [
+      /^features: ran ([1-9]\d*) of \1$/m,
+      /^test mode: kept ([1-9]\d*) of \1 records$/m,
+      /^cache: max 0 answered 2 of 2 requests$/m,
+      /^signing: signed ([1-9]\d*) and resolved \1 of \1 requests, bought ([1-9]\d*) token\(s\) for \2 clients$/m,
+      /^purchase: ([1-9]\d*) of \1 first requests shared 1 failed purchase\(s\)$/m,
+      /concurrency_test: 8 passed, 0 failed/,
+    ],
     unsupported: /Cannot find file .*threads\.cma/,
   },
 ]
@@ -11334,7 +11395,7 @@ describe('the cpp concurrency lane', () => {
   const RACE = 'WARNING: ThreadSanitizer: data race (pid=8672)'
   const ASLR = 'WARNING: ThreadSanitizer: memory layout is incompatible, possibly due to ' +
     'high-entropy ASLR.'
-  const PASSED = 'concurrency_test: 5 tests, 5 checks, 0 failures'
+  const PASSED = 'concurrency_test: 7 tests, 7 checks, 0 failures'
   const FAILED = 'the concurrency test FAILED against the generated cpp SDK:'
   const failed = (out: string): Run => ({ ok: false, out, unlaunchable: false, timedOut: false })
   const cpp = CONCURRENCY_LANES.find((lane) => 'cpp' === lane.target)!

@@ -45,6 +45,8 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     @active = true
     @client = nil
     @options = nil
+    # Requests at once share the records and the call count, under this lock.
+    @mock_lock = Mutex.new
   end
 
   def init(ctx, options)
@@ -71,7 +73,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
 
     test_self = self
 
-    test_fetcher = ->(fctx, _fullurl, _fetchdef) {
+    answer = ->(fctx, _fullurl, _fetchdef) {
       # Shape the mock payload the way the real API would, so the op's
       # response transform recovers the entity from it. A point carrying
       # transform.res of `body.item` describes an API that answers
@@ -187,6 +189,10 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
       end
     }
 
+    test_fetcher = ->(fctx, fullurl, fetchdef) {
+      @mock_lock.synchronize { answer.call(fctx, fullurl, fetchdef) }
+    }
+
     # Optional network behaviour simulation over the mock transport. Enable
     # per test via `SDK.test({ "net" => { "latency" => ..., ... } })`. When
     # "net" is absent the mock behaves exactly as before (no wrapping), so
@@ -237,9 +243,11 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
   # Slots described, never their bytes: `{ entity => { id => { slot => { size, type, etag } } } }`.
   def slots
     out = {}
-    @bytes.each do |(entity, id, slot), stored|
-      tagged(stored)
-      ((out[entity] ||= {})[id] ||= {})[slot] = describe_slot(stored)
+    @mock_lock.synchronize do
+      @bytes.each do |(entity, id, slot), stored|
+        tagged(stored)
+        ((out[entity] ||= {})[id] ||= {})[slot] = describe_slot(stored)
+      end
     end
     out
   end
@@ -461,8 +469,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     faults = ProjectNameUtilities.body_faults(net["body"], ->(ms) { _wait(ms, net["sleep"], nil) })
 
     ->(fctx, fullurl, fetchdef) {
-      @netcalls += 1
-      call = @netcalls
+      call = @mock_lock.synchronize { @netcalls += 1 }
 
       if net["offline"] == true
         return nil, _aborted(fctx) if do_sleep.call(pick_latency.call, fetchdef)

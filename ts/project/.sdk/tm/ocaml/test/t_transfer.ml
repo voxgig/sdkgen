@@ -126,7 +126,11 @@ let () =
         let cl = Sdk_client.test_with (jo [("entity", jo [("doc", jo [("d2", jo [("id", Str "d2")])])])]) Noval in
         check_int "never written" (status (at_mock cl "load" read_point (Some "d2") [] Noval)) 404;
         check_int "if-match *" (status (at_mock cl "load" read_point (Some "d2") [("if-match", Str "*")] Noval)) 404;
-        check_int "no record" (status (at_mock cl "update" write_point (Some "zz") [] (Str "x"))) 404);
+        check_int "no record" (status (at_mock cl "update" write_point (Some "zz") [] (Str "x"))) 404;
+        let pulled = ref 0 in
+        let reader = Func (fun _ _ _ _ -> incr pulled; Noval) in
+        check_int "no record, a reader" (status (at_mock cl "update" write_point (Some "zz") [] reader)) 404;
+        check_int "body pulled for no record" !pulled 0);
     test "store.multipart_and_unseeded_create" (fun () ->
         let cl = Sdk_client.test () in
         let mp = "--B\r\nContent-Disposition: form-data; name=\"file\"\r\nContent-Type: image/png\r\n\r\n\000PART\r\n" ^

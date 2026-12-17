@@ -12,10 +12,12 @@ import Foundation
 public final class NetsimFeature: BaseFeature {
   private weak var client: ProjectNameSDK?
   private var options: VMap?
-  private var seed: Int64 = 0
   private var faults: (Context, Value, VMap?) -> Value = { _, res, _ in res }
 
-  // Activity tracking (mirrors the ts client._netsim record).
+  // The generator's seed and the activity tracking (mirrors the ts
+  // client._netsim record) change under the lock.
+  private let lock = NSLock()
+  private var seed: Int64 = 0
   public var calls = 0
   public var applied: [VMap] = []
 
@@ -51,8 +53,10 @@ public final class NetsimFeature: BaseFeature {
   private func simulate(_ ctx: Context, _ url: String, _ fetchdef: VMap,
                         _ inner: FetcherFunc) throws -> Value {
     let opts = options
+    lock.lock()
     calls += 1
     let call = calls
+    lock.unlock()
 
     // Record the simulated conditions for test/debug inspection.
     let applied = VMap()
@@ -141,17 +145,22 @@ public final class NetsimFeature: BaseFeature {
   // Rand yields a deterministic 0..1 pseudo-random via a linear congruential
   // generator. `&*`/`&+` avoid overflow traps on the 64-bit accumulator.
   private func rand() -> Double {
+    lock.lock()
+    defer { lock.unlock() }
     seed = (seed &* 1103515245 &+ 12345) & 0x7fffffff
     return Double(seed) / Double(0x7fffffff)
   }
 
   private func track(_ ctx: Context, _ applied: VMap) {
+    lock.lock()
     self.applied.append(applied)
+    let (calls, all) = (self.calls, self.applied)
+    lock.unlock()
     if let explain = ctx.ctrl.explain {
       let obj = VMap()
       obj.entries["calls"] = .int(Int64(calls))
       let list = VList()
-      for a in self.applied {
+      for a in all {
         list.items.append(.map(a))
       }
       obj.entries["applied"] = .list(list)

@@ -916,6 +916,17 @@ class FeatureTest {
     assertEquals(5.0, cost.ops["episode.load:[redacted]"]!!.amount)
   }
 
+  // The sequence number is cleaned with the record it numbers.
+  @Test
+  fun actionKeys_auditSequenceUnderSensitiveKeyIsMasked() {
+    assumeFeatures("audit")
+    val f = AuditFeature()
+    val h = fhMakeWith(fhMap("clean", fhMap("keys", "seq")), null, fhF(f, null))
+    h.op(fhOp("load").entity("episode").reqmatch(akAudio()))
+    assertEquals(1, f.records.size, "expected one record")
+    assertEquals("[redacted]", f.records[0]["seq"])
+  }
+
   // --- metrics --------------------------------------------------------------------
 
   @Test
