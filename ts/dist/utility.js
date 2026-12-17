@@ -264,6 +264,21 @@ function matchBodyFields(opname, pt) {
     return MATCH_OPS.includes(opname) && BODY_METHODS.includes(String(pt.m).toUpperCase()) &&
         Array.isArray(pt.bf) && 0 < pt.bf.length ? [...pt.bf] : undefined;
 }
+// A point's own servers (apidef's `sv`), shaped as the config gives the client's.
+function pointServers(pt) {
+    const servers = (Array.isArray(pt.sv) ? pt.sv : [])
+        .filter((server) => 'string' === typeof server?.url && '' !== server.url)
+        .map((server) => {
+        const declared = server.variables ?? {};
+        const names = Object.keys(declared).filter((name) => !MODEL_META.includes(name));
+        return {
+            url: server.url,
+            ...(0 === names.length ? {} :
+                { variables: Object.fromEntries(names.map((name) => [name, (0, facts_1.variableDefault)(declared[name])])) }),
+        };
+    });
+    return 0 === servers.length ? undefined : servers;
+}
 // A query argument's style and explode, where not OpenAPI's form and exploded.
 function querySerialization(arg) {
     const style = 'string' === typeof arg.style && '' !== arg.style ? arg.style : 'form';
@@ -300,6 +315,7 @@ function withPointParts(op, fields = [], entityName = '', ident) {
                     transform: pt.t, args, select: pt.q, live: pt.li, credential: (0, quickstart_1.pointCredential)(pt),
                     graphql: (0, graphqlPoint_1.pointGraphql)(pt),
                     body: pt.rb, response: pt.rs, alias, fields: matchBodyFields(opname, pt),
+                    servers: pointServers(pt),
                 };
             }),
         };
