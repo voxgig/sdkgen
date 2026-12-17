@@ -2365,6 +2365,7 @@
         sign
         (fn [ctx url fetchdef inner]
           (let [fmt (:format @fa)
+                bare (core/bare? fetchdef)
                 testmode (true? (core/option ctx (core/DERIVED "testmode")))
                 h (held)
                 id (if (and (string? h) (seq h)) h (let [k (core/option ctx (core/OPTION "apikey"))] (if (string? k) k "")))
@@ -2372,13 +2373,16 @@
                 sign-parts (vec (mget fmt "sign"))
                 value-parts (vec (mget fmt "value"))
                 hashed (some #(= "bodyhash" %) (concat sign-parts value-parts))]
-            (if (or (= "" id) (= "" secret))
+            (cond
+              bare (inner ctx url fetchdef)
+              (or (= "" id) (= "" secret))
               (if testmode
                 (inner ctx url fetchdef)
                 (refuse ctx "hmac_credential"
                         (str "the hmac scheme signs with the " (:path (core/OPTION "apikey")) " and "
                              (:path (core/OPTION "password")) " options, and "
                              (:path (core/OPTION (if (not= "" id) "password" "apikey"))) " is not set")))
+              :else
               (let [key (hmac-key-bytes secret (mget fmt "decode"))
                     body (if hashed (hmac-body-bytes ctx fetchdef) (byte-array 0))]
                 (cond

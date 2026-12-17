@@ -64,7 +64,7 @@ const ORIGIN = 'the origin rule, apiOrigin and the bare mark, is in ts and js fi
 // entry that differs from what the target lacks fails, so the list shrinks
 // as each target is split.
 const PENDING: Record<string, { missing: string[], reason: string }> = {
-  clojure: { missing: allBut('Binary', 'MakeOptions', 'Option', 'PrepareAuth'),
+  clojure: { missing: allBut('Binary', 'MakeOptions', 'Option', 'Origin', 'PrepareAuth'),
     reason: 'the pipeline is one namespace, src/sdk/core.clj' },
   scala: { missing: allBut('Binary', 'Fetcher', 'Graphql', 'MakeOptions', 'MakeSpec', 'Media',
     'Option', 'Origin', 'PrepareAuth', 'Transfer'),

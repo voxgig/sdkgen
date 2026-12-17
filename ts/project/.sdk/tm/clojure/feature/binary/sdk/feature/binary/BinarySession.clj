@@ -208,7 +208,7 @@
     (str scheme "://" (str/lower-case (str (.getHost u)))
          (if (or (neg? port) (= port (get {"http" 80 "https" 443} scheme))) "" (str ":" port)))))
 
-(defn- api-origin [ctx]
+(defn- base-origin [ctx]
   (try (origin (URI/create (str (core/option ctx (core/OPTION "base"))))) (catch Throwable _ nil)))
 
 ;; The API's own origin, or a host the hosts option names.
@@ -296,7 +296,7 @@
                         (invalid "holds a session URL that is not http or https"))
                       (when (some? (.getRawUserInfo u))
                         (invalid "holds a session URL with credentials in it"))
-                      (when-not (reachable? ctx (api-origin ctx) u)
+                      (when-not (reachable? ctx (base-origin ctx) u)
                         (invalid "holds a session URL on an origin this client does not reach"))
                       u))]
           (capability! ctx t)
@@ -304,7 +304,7 @@
             ((:match-set next) (vs/clone match))
             ((:data-set next) (vs/clone match))
             (state! next {:offset offset :size size* :sha256 (get t "sha256")
-                          :location (when url (str url)) :origin (api-origin ctx) :resumed true})
+                          :location (when url (str url)) :origin (base-origin ctx) :resumed true})
             next))))))
 
 ;; ---- the loop ----------------------------------------------------------------

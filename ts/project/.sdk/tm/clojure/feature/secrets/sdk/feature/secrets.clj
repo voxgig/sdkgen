@@ -602,9 +602,11 @@
   ;; resolving HERE is what gives the raw paths - which run no feature
   ;; hooks at all - the same credential the entity pipeline gets. A
   ;; provider ERROR refuses the request with the provider's own message,
-  ;; and never an unauthenticated send.
-  (let [failed (resolve! fa)]
+  ;; and never an unauthenticated send. A bare request carries nothing of the
+  ;; client's: no credential is resolved, placed or bought for it.
+  (let [failed (when-not (core/bare? fetchdef) (resolve! fa))]
     (cond
+      (core/bare? fetchdef) (inner ctx url fetchdef)
       (core/sdk-error? (core/ex->sdk failed)) [nil (core/ex->sdk failed)]
       (some? failed)
       [nil (core/ctx-error ctx ERROR-CODE (str "secrets: " (core/err-msg failed)))]

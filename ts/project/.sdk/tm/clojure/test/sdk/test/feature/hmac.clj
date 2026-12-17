@@ -275,6 +275,59 @@
               (t/is-eq (counts sdk) [1 0] (str how ": signed once")))
             (finally (.stop home-http 0) (.stop away-http 0))))))]
 
+   ;; A request to another origin goes bare: neither it nor a hop of it is
+   ;; signed, and the credential it states goes as stated.
+   ["a bare request is never signed, nor is a hop of it"
+    (fn []
+      (scheme!)
+      (let [away-seen (atom [])
+            [^com.sun.net.httpserver.HttpServer away-http away]
+            (listening away-seen (fn [^com.sun.net.httpserver.HttpExchange ex]
+                                   (if (= "/hop" (.getPath (.getRequestURI ex))) (redirect ex "/landed") (answer-ok ex))))]
+        (try
+          (serving answer-ok
+                   (fn [sdk seen]
+                     (let [ctx (core/make-context (vs/jm "opname" "load") (core/client-root-ctx sdk))
+                           [res err] (core/bare-request ctx (str away "/hop")
+                                                        (vs/jm "headers" (vs/jm "Authorization" "Token STATED")))]
+                       (t/is-nil err "error")
+                       (t/is-eq (vs/getprop res "status") 200 "status")
+                       (t/is-eq (mapv #(.getPath (java.net.URI. ^String (:url %))) @away-seen) ["/hop" "/landed"]
+                                "each path requested")
+                       (doseq [req @away-seen]
+                         (t/is-eq (get (:headers req) "authorization") "Token STATED" (str (:url req) " was signed")))
+                       (t/is-eq (counts sdk) [0 0] "neither signed nor refused")
+                       (ok! (client/direct sdk (vs/jm "method" "GET" "path" "/own")))
+                       (verify (first @seen))
+                       (t/is-eq (counts sdk) [1 0] "the API's own request is signed"))))
+          (finally (.stop away-http 0)))))]
+
+   ;; A hop to a server the request's point declares stays on the API: it
+   ;; keeps the signature it was sent with and is not signed again.
+   ["a hop to a server the point declares keeps its signature"
+    (fn []
+      (scheme!)
+      (let [away-seen (atom [])
+            [^com.sun.net.httpserver.HttpServer away-http away] (listening away-seen answer-ok)]
+        (try
+          (serving (fn [ex] (redirect ex (str away "/landed")))
+                   (fn [sdk seen]
+                     (let [root (core/client-root-ctx sdk)
+                           ctx (core/make-context (vs/jm "opname" "load"
+                                                         "point" (vs/jm "servers" (vs/jt (vs/jm "url" (str away "/api/2.0")))))
+                                                  root)
+                           [res err] ((core/uget ctx :fetcher) ctx (str (core/option root (core/OPTION "base")) "/up")
+                                      (vs/jm "method" "GET" "headers" (vs/jm)))]
+                       (t/is-nil err "error")
+                       (t/is-eq (vs/getprop res "status") 200 "status")
+                       (t/is-eq (count @away-seen) 1 "one hop")
+                       (verify (first @seen))
+                       (t/is-eq (get (:headers (first @away-seen)) "authorization")
+                                (get (:headers (first @seen)) "authorization")
+                                "the hop to a declared server lost its signature")
+                       (t/is-eq (counts sdk) [1 0] "signed once"))))
+          (finally (.stop away-http 0)))))]
+
    ;; java.net.http adds no Content-Type of its own, so an untyped body is
    ;; signed and sent untyped.
    ["an untyped body is signed with the type it is sent with"

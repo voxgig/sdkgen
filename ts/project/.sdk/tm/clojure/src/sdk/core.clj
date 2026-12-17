@@ -216,6 +216,9 @@
 ;; Every option is read through the table make-options builds: see option.clj.
 (load "option")
 
+;; The API's origins, and the bare request sent to any other: see origin.clj.
+(load "origin")
+
 ;; ---------------------------------------------------------------------------
 ;; Utility object: an atom wrapping a map of pipeline functions plus :struct,
 ;; :custom and the swappable :fetcher. Sibling functions are always looked up
@@ -2741,7 +2744,7 @@
 ;; A Location an answer gives on another origin than the request's names a
 ;; resource there, such as an upload session: a capability from the moment
 ;; the answer arrives, before any hook sees it.
-(declare origin-of resolve-location)
+(declare uri-origin resolve-location)
 
 (defn transfer-register-location [ctx requested response]
   (let [location (header (vs/getprop response "headers") "location")]
@@ -2749,7 +2752,7 @@
       (try
         (let [from (URI/create (str requested))
               to (resolve-location from location)]
-          (when (not= (origin-of to) (origin-of from))
+          (when (not= (uri-origin to) (uri-origin from))
             (transfer-register-capability ctx (str to))))
         (catch Exception _ nil)))))
 
@@ -3053,7 +3056,8 @@
               (when (= (str/lower-case (str k)) "user-agent") (reset! has-ua true))
               (.setHeader builder (str k) v))))
         ;; The default User-Agent is recorded with the headers the request sent.
-        (when-not @has-ua
+        ;; A bare request goes without it.
+        (when-not (or @has-ua (bare? fetchdef))
           (let [ua "PROJECTUSERAGENT"]
             (.setHeader builder "User-Agent" ua)
             (vs/setprop headers "user-agent" ua)))
@@ -3129,7 +3133,7 @@
 (def ^:private REDIRECT-MAX 5)
 (def ^:private CREDENTIAL-HEADERS #{"authorization" "cookie" "proxy-authorization"})
 
-(defn- origin-of [^URI uri]
+(defn- uri-origin [^URI uri]
   (let [scheme (.toLowerCase (str (.getScheme uri)) java.util.Locale/ROOT)
         port (.getPort uri)]
     [scheme
@@ -3166,7 +3170,9 @@
                           (.equalsIgnoreCase ^String scheme "https")))
       (let [method (.toUpperCase (str (or (vs/getprop fetchdef "method") "GET")) java.util.Locale/ROOT)
             toget (or (= 303 status) (and (= "POST" method) (contains? #{301 302} status)))
-            cross (not= (origin-of to) (origin-of from))
+            cross (not= (uri-origin to) (uri-origin from))
+            ;; A credential crosses origins only between two of the API's own.
+            leaves (and cross (not (and (api-origin ctx url) (api-origin ctx (str to)))))
             body (when-not toget (vs/getprop fetchdef "body"))
             reopen (vs/getprop fetchdef "reopen")
             ;; A streamed body is sent again only from its reopen, never read twice.
@@ -3179,7 +3185,7 @@
               (let [k (vs/getprop item 0) v (vs/getprop item 1)]
                 (when-not (or (and toget (str/starts-with? (.toLowerCase (str k) java.util.Locale/ROOT)
                                                            "content-"))
-                              (and cross (credential? ctx k v)))
+                              (and leaves (credential? ctx k v)))
                   (.put ^java.util.Map headers k v))))
             (.put hop "method" (if toget "GET" method))
             (.put hop "headers" headers)
@@ -3211,7 +3217,8 @@
       (>= hops REDIRECT-MAX) (when filed (refuse "it is past the redirect limit"))
       (and filed toget (not= 303 status)) (refuse "it would send the request again without its file")
       :else
-      (let [cross (not= (origin-of to) (origin-of from))
+      (let [cross (not= (uri-origin to) (uri-origin from))
+            leaves (and cross (not (and (api-origin ctx url) (api-origin ctx (str to)))))
             _ (when cross (transfer-register-capability ctx (str to)))
             why (transfer-hop-refusal ctx transfer fetchdef (str from) (str to))
             body (when-not toget (vs/getprop fetchdef "body"))
@@ -3228,7 +3235,7 @@
             (doseq [item (or (vs/items (vs/getprop fetchdef "headers")) [])]
               (let [k (vs/getprop item 0) v (vs/getprop item 1)]
                 (when-not (or (and toget (str/starts-with? (.toLowerCase (str k) java.util.Locale/ROOT) "content-"))
-                              (and cross (credential? ctx k v)))
+                              (and leaves (credential? ctx k v)))
                   (.put ^java.util.Map headers k v))))
             (.put hop "method" (if toget "GET" method))
             (.put hop "headers" headers)
@@ -3241,17 +3248,17 @@
   (let [final (vs/getprop res "url")]
     (or (true? (vs/getprop res "redirected"))
         (and (string? final) (not= "" final)
-             (not= (origin-of (URI/create final)) (origin-of (URI/create url)))))))
+             (not= (uri-origin (URI/create final)) (uri-origin (URI/create url)))))))
 
 ;; java.net.http has no hook on a redirect, so the hops its NORMAL policy took
 ;; are taken here, around the platform's client or a supplied fetch. Each
 ;; passes the GET-only guard; past the last hop allowed, the 3xx is the
 ;; answer, unless the request moves a file. A signature covers one request,
 ;; so a hop is signed afresh while the chain is on its first origin; once it
-;; has left, no hop is signed.
+;; has left, no hop is signed, and a bare request never is.
 (defn- follow-redirects [ctx fullurl fetchdef send governed follows]
   (let [^java.util.Map given (if (vs/ismap fetchdef) fetchdef {})
-        signer (some-> (oget ctx :client) :signer deref)]
+        signer (when-not (bare? fetchdef) (some-> (oget ctx :client) :signer deref))]
     (loop [url fullurl
            fdef (doto (java.util.LinkedHashMap. given) (.put "redirect" "manual"))
            hops 0
@@ -3270,7 +3277,7 @@
                       (= :refused next-url) next-def
                       hop (getonly-refusal ctx next-url (vs/getprop next-def "method")))
             left (or left (and hop (nil? refused)
-                               (not= (origin-of (URI/create next-url)) (origin-of (URI/create url)))))
+                               (not= (uri-origin (URI/create next-url)) (uri-origin (URI/create url)))))
             signed (when (and hop (nil? refused) signer (not left))
                      (signer ctx next-url next-def))]
         (cond
@@ -3311,33 +3318,78 @@
   "Sends one request. ctx: the context atom; fullurl: a string; fetchdef: a
   java.util.Map. Returns [response err]."
   [ctx fullurl fetchdef]
-  (let [client (oget ctx :client)]
-    (if (not= (client-mode client) "live")
+  ;; A bare request goes with the headers it was built with. The JDK client
+  ;; keeps no cookie or credential of its own, so nothing else is left out.
+  (let [bare (bare? fetchdef)
+        changed (when bare (bare-refusal ctx fetchdef))
+        fetchdef (if bare
+                   (doto (java.util.LinkedHashMap. ^java.util.Map fetchdef)
+                     (.put "headers" (bare-headers fetchdef)))
+                   fetchdef)
+        client (oget ctx :client)]
+    (cond
+      changed [nil changed]
+      (not= (client-mode client) "live")
       [nil (ctx-error ctx "fetch_mode_block"
                       (str "Request blocked by mode: \"" (client-mode client) "\" (URL was: \"" fullurl "\")"))]
-      (if (= true (feature-option ctx "test" "active"))
-        [nil (ctx-error ctx "fetch_test_block"
-                        (str "Request blocked as test feature is active (URL was: \"" fullurl "\")"))]
-        (let [sys-fetch (option ctx (OPTION "system.fetch"))
-              ;; A request that moves a file asks any fetch not to follow,
-              ;; and the hop rule decides each redirect, unless the caller set one.
-              governed (or (some? (transfer-of ctx fetchdef)) (boolean (seq (oget ctx :sources))))
-              follows (contains? #{nil "follow"} (vs/getprop fetchdef "redirect"))]
-          (when (and governed (instance? java.util.Map fetchdef)) (.put ^java.util.Map fetchdef "redirect" "manual"))
-          (cond
-            (nil? sys-fetch) (let [refused (getonly-refusal ctx fullurl (vs/getprop fetchdef "method"))
-                                   trust (tls-trust (option ctx (OPTION "tls.fingerprint"))
-                                                    (option ctx (OPTION "tls.ca")))]
-                               (cond
-                                 refused [nil refused]
-                                 (string? trust) [nil (ctx-error ctx "fetch_tls" trust)]
-                                 :else (follow-redirects ctx fullurl fetchdef
-                                                         (fn [u d] (default-http-fetch u d trust ctx)) governed follows)))
-            (vs/isfunc sys-fetch)
-            (let [send (fn [u d] (timed-supplied ctx sys-fetch u d))]
-              (if governed (follow-redirects ctx fullurl fetchdef send true follows) (send fullurl fetchdef)))
-            :else [nil (ctx-error ctx "fetch_invalid"
-                                  (str (:path (OPTION "system.fetch")) " is not a valid function"))]))))))
+      (= true (feature-option ctx "test" "active"))
+      [nil (ctx-error ctx "fetch_test_block"
+                      (str "Request blocked as test feature is active (URL was: \"" fullurl "\")"))]
+      :else
+      (let [sys-fetch (option ctx (OPTION "system.fetch"))
+            ;; A request that moves a file asks any fetch not to follow,
+            ;; and the hop rule decides each redirect, unless the caller set one.
+            governed (or (some? (transfer-of ctx fetchdef)) (boolean (seq (oget ctx :sources))))
+            follows (contains? #{nil "follow"} (vs/getprop fetchdef "redirect"))]
+        (when (and governed (instance? java.util.Map fetchdef)) (.put ^java.util.Map fetchdef "redirect" "manual"))
+        (cond
+          (nil? sys-fetch) (let [refused (getonly-refusal ctx fullurl (vs/getprop fetchdef "method"))
+                                 trust (tls-trust (option ctx (OPTION "tls.fingerprint"))
+                                                  (option ctx (OPTION "tls.ca")))]
+                             (cond
+                               refused [nil refused]
+                               (string? trust) [nil (ctx-error ctx "fetch_tls" trust)]
+                               :else (follow-redirects ctx fullurl fetchdef
+                                                       (fn [u d] (default-http-fetch u d trust ctx)) governed follows)))
+          (vs/isfunc sys-fetch)
+          (let [send (fn [u d] (timed-supplied ctx sys-fetch u d))]
+            (if governed (follow-redirects ctx fullurl fetchdef send true follows) (send fullurl fetchdef)))
+          :else [nil (ctx-error ctx "fetch_invalid"
+                                (str (:path (OPTION "system.fetch")) " is not a valid function"))])))))
+
+;; The one way to send a request to another origin: bare, with the headers
+;; given and nothing of the client's. A credential among them is the link's
+;; own, sent as stated and masked from then on.
+(declare stated)
+
+(defn bare-request
+  "ctx: the context atom; url: a string; spec: a map of method, headers,
+  body, signal and transfer, each optional. Returns [response err]."
+  [ctx url spec]
+  (let [headers (vs/jm)]
+    (doseq [[k v] (vs/items (vs/getprop spec "headers"))]
+      (let [value (str v)]
+        (.put ^java.util.Map headers (.toLowerCase (str k) java.util.Locale/ROOT) value)
+        (when (credential? ctx k value)
+          (stated ctx value))))
+    (let [method (vs/getprop spec "method")
+          fetchdef (vs/jm "method" (.toUpperCase (if (and (string? method) (not= "" method)) ^String method "GET")
+                                                 java.util.Locale/ROOT)
+                          "headers" headers)]
+      (doseq [k ["body" "signal" "transfer"]]
+        (when (some? (vs/getprop spec k))
+          (.put ^java.util.Map fetchdef k (vs/getprop spec k))))
+      ((uget ctx :fetcher) ctx url (mark-bare fetchdef)))))
+
+(def ^:private SCHEME-TOKEN #"^[A-Za-z][\w.+-]*\s+(\S+)$")
+
+;; The whole value, and the token after a scheme word.
+(defn- stated [ctx ^String value]
+  (let [add (uget ctx :clean-add)]
+    (when (fn? add)
+      (add ctx value)
+      (when-let [[_ token] (re-matches SCHEME-TOKEN (str/trim value))]
+        (add ctx token)))))
 
 ;; ---------------------------------------------------------------------------
 ;; The base utility map (keys mirror the reference utility members).
