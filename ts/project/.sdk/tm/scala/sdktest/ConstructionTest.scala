@@ -26,6 +26,7 @@ object SdkConstructionTestMain {
     keyless401(rep)
     refusals(rep)
     written(rep)
+    closed(rep)
     callHeaders(rep)
     rep.finish("CONSTRUCTION")
   }
@@ -368,6 +369,15 @@ object SdkConstructionTestMain {
       }
     }
     if (fails == rep.failures.size()) println("options written: " + cases.size + " writes, no request changed")
+  }
+
+  // The client's options are a private field that optionsMap copies: a
+  // subclass can neither read nor assign them.
+  private def closed(rep: SdkTestReport): Unit = {
+    val open = classOf[SCALAPACKAGE.core.SdkClient].getDeclaredMethods.filter(m =>
+      ("options" == m.getName || "options_$eq" == m.getName) &&
+        !java.lang.reflect.Modifier.isPrivate(m.getModifiers))
+    rep.check("closed.options", open.isEmpty, "the client's options are reached through " + open.mkString(", "))
   }
 
   // A call's own headers go with that call alone, over the client's of the same

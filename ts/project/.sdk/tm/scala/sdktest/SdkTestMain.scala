@@ -1652,6 +1652,23 @@ object SdkTestMain {
       taken + " bytes, one making its control " + ctrl + ", one making its meta " + meta)
   }
 
+  // A maxBuffer that is not a whole number of bytes is no limit: a stream
+  // given as a raw body is read within the default.
+  private def testStreamBodyFractionalMaxBuffer(): Unit = {
+    val client = new ProjectNameSDK(SdkTestSupport.atPath(om("base" -> "http://127.0.0.1:9", "auth" -> null,
+      "maxBuffer" -> java.lang.Double.valueOf(2.5))))
+    val utility = client.getUtility()
+    val ctx = utility.makeContext(om("opname" -> "create"), client.getRootCtx())
+    ctx.op = new Operation(om("input" -> "data"))
+    ctx.point = om("body" -> om("kind" -> "raw"))
+    ctx.reqdata = om("$body" -> new java.io.ByteArrayInputStream("0123456789".getBytes("UTF-8")))
+    val body = try utility.prepareBody(ctx) catch { case e: SdkError => e.msg }
+    check("streamBodyFractionalMaxBuffer", body match {
+      case bytes: Array[Byte] => "0123456789" == new String(bytes, "UTF-8")
+      case _ => false
+    }, "expected the stream read whole, got " + body)
+  }
+
   def main(args: Array[String]): Unit = {
     val suites: Seq[(String, () => Unit)] = Seq(
       "netsim" -> testNetsim, "netsimBody" -> testNetsimBody, "retry" -> testRetry, "timeout" -> testTimeout, "cancel" -> testCancel,
@@ -1674,7 +1691,7 @@ object SdkTestMain {
       "explainBodySize" -> testExplainBodySize, "fetchDefCompactBody" -> testFetchDefCompactBody,
       "fetchDefNumberDigits" -> testFetchDefNumberDigits,
       "listedRecord" -> testListedRecord, "utilityMemberSetLater" -> testUtilityMemberSetLater,
-      "contextTakesBase" -> testContextTakesBase)
+      "contextTakesBase" -> testContextTakesBase, "streamBodyFractionalMaxBuffer" -> testStreamBodyFractionalMaxBuffer)
 
     suites.foreach { case (name, fn) =>
       try fn()
