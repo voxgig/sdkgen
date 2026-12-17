@@ -99,7 +99,8 @@ function TestModeRequests({ model, entity }: { model: any, entity: any[] }) {
   const params = routeParams(found.op.load)
   const record = '(vs/jm ' + params.map((p) =>
     JSON.stringify(p.name) + ' ' + JSON.stringify(p.value)).join(' ') + ')'
-  const key = JSON.stringify(String(params[0].value))
+  const recordId = params.find((p) => 'id' === p.name) ?? params[params.length - 1]
+  const key = JSON.stringify(String(recordId.value))
 
   File({ name: 'concurrency_testmode.clj' }, () => {
     Content(`;; ${model.const.Name} SDK concurrency test in test mode.

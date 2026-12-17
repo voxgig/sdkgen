@@ -53,7 +53,8 @@ function TestModeRequests({ entity, Name }: { entity: any[], Name: string }) {
   const params = routeParams(found.op.load)
   const record = 'new Dictionary<string, object?> { ' + params.map((p) =>
     '[' + JSON.stringify(p.name) + '] = ' + JSON.stringify(p.value)).join(', ') + ' }'
-  const key = JSON.stringify(String(params[0].value))
+  const recordId = params.find((p) => 'id' === p.name) ?? params[params.length - 1]
+  const key = JSON.stringify(String(recordId.value))
 
   File({ name: 'ConcurrencyTestModeTest.cs' }, () => {
     Content(`using System.Collections.Concurrent;
