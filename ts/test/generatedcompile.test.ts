@@ -21279,6 +21279,51 @@ describe('each generated SDK\'s whole suite passes in a full project', () => {
 })
 
 
+// The corpus's codec sections run only on an SDK with the codecs, and the
+// whole-suite model has none.
+describe('the primary corpus passes on a model with the body codecs', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-codeccorpus-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  test('ocaml: the primary corpus passes on a model with the body codecs', async (t) => {
+    const corpus = projectCorpus()
+    if (null == corpus) {
+      return t.skip('no compiled corpus: set SDKGEN_CORPUS to a create-sdkgen ' +
+        '.sdk/test/test.json, or check create-sdkgen out beside this repository')
+    }
+    const cmd = ocamlMake('test-primary')
+    if (null == cmd) return t.skip('no usable ocaml toolchain here (ocamlc, make and a C compiler)')
+
+    const project = Path.join(tmp, 'ocaml')
+    const sdkroot = Path.join(project, 'ocaml')
+    const model = SECRETS_MODEL + CODEC_MODEL
+    try {
+      await generateTo('ocaml', sdkroot, model, EVERY_FEATURE)
+      materialise(projectTestFiles(makeModel(['ocaml'], undefined, model, EVERY_FEATURE), corpus), project)
+      const ran = run(cmd.bin, cmd.args, sdkroot)
+      t.diagnostic('ocaml:\n' + tail(ran.out, 8))
+      const skip = suiteVerdict('ocaml', 'primary corpus', ran)
+      if (null != skip) return t.skip(skip)
+      ok(/^PRIMARY CORPUS: PASS [1-9]\d* {2}FAIL 0$/m.test(ran.out),
+        'ocaml: the primary corpus passed no case:\n' + tail(ran.out))
+      ok(!/^SKIP (?:prepareBody|resultBody|makeFetchDef)\./m.test(ran.out),
+        'ocaml: a codec section of the primary corpus did not run:\n' + tail(ran.out))
+    }
+    finally {
+      removeTree(project)
+    }
+  })
+})
+
+
 // Loaded before a ruby suite, it prints how often the run read the corpus.
 const CORPUS_READS_RB = `module CorpusReads
   CORPUS = File.join('.sdk', 'test', 'test.json')
