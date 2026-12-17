@@ -1006,23 +1006,25 @@ describe('generate', () => {
 
   // A test that only reads the config reads the one every client shares, as
   // the construction test alone changes what it reads, and the shared config
-  // check compares it with a new one.
+  // check compares it with a new one. File points ship the codec suite too.
   const FRESH_CONFIG: Record<string, string[]> = {
     java: ['java/test/ConstructionTest.java', 'java/test/SharedConfigTest.java'],
     kotlin: ['kotlin/test/ConstructionTest.kt', 'kotlin/test/SharedConfigTest.kt'],
     scala: ['scala/sdktest/ConstructionTest.scala', 'scala/sdktest/SdkTestMain.scala',
       'scala/sdktest/SdkTestSupport.scala'],
     csharp: ['csharp/test/ConstructionTest.cs', 'csharp/test/SharedConfigTest.cs'],
+    clojure: ['clojure/test/sdk/test/construction.clj', 'clojure/test/sdk/test_runner.clj'],
   }
   const everyFeature = readdirSync(Path.resolve(__dirname, '..', 'project', '.sdk', 'model', 'feature'))
     .filter((f: string) => f.endsWith('.aontu') && 'feature-index.aontu' !== f)
     .map((f: string) => f.replace(/\.aontu$/, ''))
   for (const [target, fresh] of Object.entries(FRESH_CONFIG)) {
     test(target + ': only the construction test builds a config of its own', async () => {
-      const files = await generate([target], undefined, undefined, undefined, everyFeature)
+      const files = await generate([target], undefined, CODEC_MODEL, undefined, everyFeature)
       const builders = Object.keys(files)
-        .filter((path) => path.startsWith(target + '/') && /\b(makeConfig|MakeConfig)\(\)/.test(files[path]))
-        .filter((path) => !/\/core\/Config\.\w+$|\/SdkConfig\.cs$|\/Config\.cs$/.test(path))
+        .filter((path) => path.startsWith(target + '/') &&
+          /\b(makeConfig|MakeConfig)\(\)|\(([\w.-]+\/)?make-config\)/.test(files[path]))
+        .filter((path) => !/\/core\/Config\.\w+$|\/SdkConfig\.cs$|\/Config\.cs$|\/sdk\/config\.clj$/.test(path))
         .sort()
       deepStrictEqual(builders, fresh)
     })

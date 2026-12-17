@@ -48,7 +48,7 @@
                   "4a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737")]])
 
 (def ^:private SCHEME
-  (let [schemes (vs/getprop (config/make-config) "schemes")]
+  (let [schemes (vs/getprop (config/shared-config) "schemes")]
     (first (filter #(and (vs/ismap %) (= "hmac" (vs/getprop % "kind")))
                    (if (vs/islist schemes) (vec schemes) [])))))
 
