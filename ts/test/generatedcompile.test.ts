@@ -11164,14 +11164,18 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
         }
     },
     every: true,
+    // An hmac scheme, so the signing case has one to sign with.
+    extra: SIGNING_OFF,
     ran: [
       /\* test concurrent registration keeps every secret masked \(/,
       /\* test concurrent requests survive registration \(/,
       /\* test concurrent requests count once in each feature's record \(/,
       /\* test concurrent requests on one test-mode client keep every record \(/,
+      /\* test concurrent first requests buy one token and are each signed once \(/,
       // ExUnit's trace prints a test's name and then what the test prints.
       /\bfeatures: ran ([1-9]\d*) of \1$/m,
-      exunitPassed('4'),
+      /\bsigning: signed ([1-9]\d*) of \1 requests, bought ([1-9]\d*) token\(s\) for \2 clients$/m,
+      exunitPassed('5'),
     ],
   },
   {

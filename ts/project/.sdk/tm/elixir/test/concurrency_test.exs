@@ -12,6 +12,7 @@ defmodule ProjectName.ConcurrencyTest do
 
   @rounds 3
   @feature_rounds 20
+  @signing_rounds 20
   @width 8
   @added 16
   @masked "a [redacted] b [redacted] c"
@@ -336,6 +337,111 @@ defmodule ProjectName.ConcurrencyTest do
         IO.puts("features: ran #{Enum.count(outcomes, &(:ran == &1))} of #{length(names)}")
         failed = for {:failed, message} <- outcomes, do: message
         assert [] == failed, Enum.join(failed, "; ")
+    end
+  end
+
+  # The name of the SDK's hmac scheme, or nil.
+  defp hmac_scheme do
+    schemes = S.getprop(ProjectName.Config.shared_config(), "schemes")
+    n = if S.islist(schemes), do: S.size(schemes), else: 0
+
+    Enum.find_value(0..(n - 1)//1, fn i ->
+      scheme = S.getelem(schemes, i)
+      if "hmac" == S.getprop(scheme, "kind"), do: S.getprop(scheme, "name")
+    end)
+  end
+
+  # Answers a token request with a new access token and an API request with a
+  # list of one record, counting each.
+  defp signing_fetch(bought, sent) do
+    fn url, _fetchdef ->
+      body =
+        if String.ends_with?(url, "/auth/token") do
+          S.jm(["access_token", "ACCESS#{:atomics.add_get(bought, 1, 1)}"])
+        else
+          :atomics.add(sent, 1, 1)
+          S.jt([S.jm(["id", "c1"])])
+        end
+
+      {S.jm([
+         "status", 200,
+         "statusText", "OK",
+         "headers", S.jm(["content-type", "application/json"]),
+         "json", fn -> body end
+       ]), nil}
+    end
+  end
+
+  # A live client that signs each request with the access token its secrets
+  # feature buys.
+  defp signing_client(scheme, fetch) do
+    exchange = S.jm(["active", true, "refresh", "CONCURRENCY-REFRESH"])
+
+    ProjectName.new(
+      ProjectName.Omni.at_path(
+        S.jm([
+          "secret", "concurrency-signing-key",
+          "auth", S.jm(["scheme", scheme]),
+          "base", "http://concurrency.test/api",
+          "system", S.jm(["fetch", fetch]),
+          "feature",
+          S.jm([
+            "hmac", S.jm(["active", true]),
+            "secrets", S.jm(["active", true, "exchange", exchange])
+          ])
+        ])
+      )
+    )
+  end
+
+  # Rounds of first requests at once, each on a new client: the requests of a
+  # client buy one token between them, and each is signed once.
+  @tag timeout: 600_000
+  test "concurrent first requests buy one token and are each signed once" do
+    features = S.getprop(ProjectName.Config.shared_config(), "feature")
+    entname = first_lister()
+    scheme = hmac_scheme()
+
+    cond do
+      nil == S.getprop(features, "hmac") or nil == S.getprop(features, "secrets") ->
+        IO.puts("signing: skipped, this SDK lacks the hmac or the secrets feature")
+
+      nil == scheme ->
+        IO.puts("signing: skipped, this SDK declares no hmac scheme")
+
+      nil == entname ->
+        IO.puts("signing: skipped, no entity of this SDK lists")
+
+      true ->
+        bought = :atomics.new(1, [])
+        sent = :atomics.new(1, [])
+
+        rounds =
+          for _ <- 1..@signing_rounds do
+            client = signing_client(scheme, signing_fetch(bought, sent))
+
+            raised =
+              at_once(fn _n ->
+                failed = list_on(client, entname)
+                if nil != failed, do: raise("a list failed: " <> inspect(failed))
+              end)
+
+            hmac = Enum.find(S.getprop(client, "features"), &("hmac" == S.getprop(&1, "name")))
+            {length(raised), S.getprop(hmac, "signed")}
+          end
+
+        total = @signing_rounds * @width
+        failed = rounds |> Enum.map(&elem(&1, 0)) |> Enum.sum()
+        signed = rounds |> Enum.map(&elem(&1, 1)) |> Enum.sum()
+        tokens = :atomics.get(bought, 1)
+
+        IO.puts("signing: signed #{signed} of #{total} requests, " <>
+                  "bought #{tokens} token(s) for #{@signing_rounds} clients")
+
+        assert 0 == failed, "#{failed} of #{total} requests failed"
+        assert total == :atomics.get(sent, 1)
+        assert total == signed, "hmac.signed is #{signed} after #{total} requests"
+        assert @signing_rounds == tokens, "#{@signing_rounds} clients bought #{tokens} tokens"
     end
   end
 end

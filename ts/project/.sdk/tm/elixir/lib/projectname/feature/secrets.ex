@@ -51,14 +51,12 @@
 # buys another and retries the same request once. Test mode buys nothing
 # and answers with a deterministic fake token.
 #
-# CONCURRENCY is weaker than go's, deliberately. There is no mutex idiom
-# here, and the obvious substitute - an Agent for single-flight resolution -
-# would reintroduce exactly the lifetime hazard documented below. The
-# resolved credential is held on the feature's own ETS-backed struct node,
-# so individual reads and writes are atomic and a lost update is benign
-# (both values are valid credentials); two concurrent FIRST resolutions may
-# each ask the chain, and sekreto's own read cache absorbs that from the
-# second hit onwards. Stated rather than discovered later.
+# CONCURRENCY. A struct write rewrites the whole node, so each write of this
+# feature's state takes the feature's lock, and a purchase holds it: requests
+# that find the token missing, expired or spent at once buy one between them,
+# as go's single flight does. The chain is asked outside the lock, so two
+# concurrent FIRST resolutions may each ask it; sekreto's own read cache
+# absorbs that from the second hit onwards.
 #
 # THE DEAD CELL. `Sekreto.Cell.new/1` is `Agent.start_link`, so the chain's
 # state process is LINKED to whichever process built the client. A client
@@ -447,9 +445,12 @@ defmodule ProjectName.Feature.Secrets do
              {:ok, secret} <- tryget(f, S.getprop(f, "_sekreto"), @client_secret) do
           register(f, id)
           register(f, secret)
-          S.setprop(f, "_clientid", tostr(id))
-          S.setprop(f, "_clientsecret", tostr(secret))
-          hold(f, x)
+
+          F.locked(f, fn ->
+            S.setprop(f, "_clientid", tostr(id))
+            S.setprop(f, "_clientsecret", tostr(secret))
+            hold(f, x)
+          end)
         end
 
       true ->
@@ -479,7 +480,7 @@ defmodule ProjectName.Feature.Secrets do
   defp revive(f, name, reason) do
     try do
       sek = build(f, S.getprop(f, "_specs"), S.getprop(f, "_plugins"), S.getprop(f, "_cache"))
-      S.setprop(f, "_sekreto", sek)
+      F.locked(f, fn -> S.setprop(f, "_sekreto", sek) end)
 
       try do
         {:ok, Sekreto.tryget(sek, name)}
@@ -509,24 +510,26 @@ defmodule ProjectName.Feature.Secrets do
     register(f, found)
     x = S.getprop(f, "_exchange")
 
-    if x == nil do
-      # An UNCACHED miss after an earlier hit is a revocation: the chain now
-      # says no provider has the secret, so the resolved value must not keep
-      # going out on the wire. (An explicit apikey OPTION is never lost here
-      # - it seats FIRST in the chain as a memory provider, so the chain
-      # HITS while one is set and the miss branch is unreachable.)
-      S.setprop(f, "_cred", tostr(found))
-      # Only a HIT is kept: see resolve/1.
-      if found != nil, do: keep(f)
-      :ok
-    else
-      # Exchanging: what the chain resolved is the REFRESH token, kept for
-      # every later purchase. A miss is not fatal here - an explicit
-      # `apikey` may already hold a usable access token, and the API is what
-      # gets to say whether it does.
-      S.setprop(f, "_refresh", tostr(found))
-      hold(f, x)
-    end
+    F.locked(f, fn ->
+      if x == nil do
+        # An UNCACHED miss after an earlier hit is a revocation: the chain now
+        # says no provider has the secret, so the resolved value must not keep
+        # going out on the wire. (An explicit apikey OPTION is never lost here
+        # - it seats FIRST in the chain as a memory provider, so the chain
+        # HITS while one is set and the miss branch is unreachable.)
+        S.setprop(f, "_cred", tostr(found))
+        # Only a HIT is kept: see resolve/1.
+        if found != nil, do: keep(f)
+        :ok
+      else
+        # Exchanging: what the chain resolved is the REFRESH token, kept for
+        # every later purchase. A miss is not fatal here - an explicit
+        # `apikey` may already hold a usable access token, and the API is what
+        # gets to say whether it does.
+        S.setprop(f, "_refresh", tostr(found))
+        hold(f, x)
+      end
+    end)
   end
 
   defp hold(f, x) do
@@ -582,7 +585,7 @@ defmodule ProjectName.Feature.Secrets do
   # A failed renewal leaves the token held for the API to judge, as a failed
   # purchase on a refusal does.
   defp renew(f, x) do
-    if x != nil and expired?(f), do: buy(f, x)
+    if x != nil and expired?(f), do: F.locked(f, fn -> if expired?(f), do: buy(f, x) end)
     nil
   end
 
@@ -655,14 +658,11 @@ defmodule ProjectName.Feature.Secrets do
       # token that is already fresh is wasted, and on a provider that
       # invalidates the previous credential on issuance it breaks the first
       # request's own retry.
-      current = getcred(f)
-
       bought =
-        if current != "" and current != used do
-          {:ok, current}
-        else
-          buy(f, x)
-        end
+        F.locked(f, fn ->
+          current = getcred(f)
+          if current != "" and current != used, do: {:ok, current}, else: buy(f, x)
+        end)
 
       case bought do
         {:ok, token} ->
