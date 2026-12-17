@@ -274,7 +274,7 @@ final class ConcurrencyTest: XCTestCase {
       }
       options.entries["feature"] = .map(vm((name, .map(feature))))
     }
-    return ProjectNameSDK(options)
+    return ProjectNameSDK(SdkRunner.atPath(options))
   }
 
   // The first of the SDK's entities, by name, whose list succeeds on client.
@@ -312,7 +312,7 @@ final class ConcurrencyTest: XCTestCase {
   // what a feature keeps for the client is shared by every request, and
   // counts each request once.
   func testConcurrentFeaturesCountEachRequestOnce() throws {
-    guard let make = ConcurrencyTest.lister(ConcurrencyTest.featureClient("", FeatureRun())) else {
+    guard nil != ConcurrencyTest.lister(ConcurrencyTest.featureClient("", FeatureRun())) else {
       throw XCTSkip("no entity of this SDK lists")
     }
 
@@ -327,6 +327,13 @@ final class ConcurrencyTest: XCTestCase {
     for name in names {
       let run = ConcurrencyTest.featureRuns[name] ?? FeatureRun()
       let client = ConcurrencyTest.featureClient(name, run)
+      // A feature can refuse a request by its shape, as validate refuses a
+      // list missing a required parameter: list an entity it accepts.
+      guard let make = ConcurrencyTest.lister(
+        ConcurrencyTest.featureClient(name, FeatureRun(options: run.options))) else {
+        print("features: no entity lists with \(name) active")
+        continue
+      }
       let outcome = Outcome(registering: 0)
       for _ in 0..<rounds {
         ConcurrencyTest.atOnce(outcome) { _ in

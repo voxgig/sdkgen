@@ -167,7 +167,7 @@ object SdkConcurrencyTestMain {
       if (run.options != null) options.putAll(run.options)
       opts.put("feature", om(name -> options))
     }
-    new ProjectNameSDK(opts)
+    new ProjectNameSDK(SdkTestSupport.atPath(opts))
   }
 
   // Rounds of lists at once on the client, and what went wrong, or null.
@@ -307,7 +307,7 @@ object SdkConcurrencyTestMain {
     rep.scope("concurrency.features") {
       concurrentLister(concurrentFeatureClient(null, Plain)) match {
         case None => println("features: skipped, no entity of this SDK lists")
-        case Some(accessor) =>
+        case Some(_) =>
           val names = Config.sharedConfig().get("feature").asInstanceOf[JMap[String, Object]]
             .keySet.asScala.toList
             // The test feature answers in place of the transport.
@@ -324,8 +324,14 @@ object SdkConcurrencyTestMain {
                   null
               }
             if (client != null) {
-              val failure = concurrentRequests(client, name, run, accessor)
-              if (failure == null) ran += 1 else failures += name + ": " + failure
+              // A feature can refuse a request by its shape, as validate refuses a
+              // list missing a required parameter: list an entity it accepts.
+              concurrentLister(concurrentFeatureClient(name, ConcurrentFeature(run.options))) match {
+                case None => println("features: no entity lists with " + name + " active")
+                case Some(lister) =>
+                  val failure = concurrentRequests(client, name, run, lister)
+                  if (failure == null) ran += 1 else failures += name + ": " + failure
+              }
             }
           }
           println("features: ran " + ran + " of " + names.size)

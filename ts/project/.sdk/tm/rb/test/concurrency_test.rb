@@ -304,12 +304,19 @@ class ConcurrencyTest < Minitest::Test
     names.each do |name|
       run = FEATURE_RUNS[name] || {}
       client = feature_client(name, run)
+      # A feature can refuse a request by its shape, as validate refuses a
+      # list missing a required parameter: list an entity it accepts.
+      accepted = lister(feature_client(name, { "options" => run["options"] }))
+      if accepted.nil?
+        puts "\nfeatures: no entity lists with #{name} active"
+        next
+      end
       outcomes = Queue.new
       raised = []
       switching(client) do
         FEATURE_ROUNDS.times do
           round = at_once do
-            client.public_send(accessor).list
+            client.public_send(accepted).list
             outcomes << nil
           rescue StandardError => e
             outcomes << e

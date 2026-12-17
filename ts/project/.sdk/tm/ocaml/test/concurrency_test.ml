@@ -215,10 +215,12 @@ let list_on (cl : sdk_client) (entname : string) : entity_obj list =
   | Some ent -> ent.e_list Noval Noval
   | None -> failwith ("no entity " ^ entname)
 
-(* The first of the SDK's entities whose list succeeds, if any. *)
-let first_lister () : string option =
-  let probe = feature_client None "" in
+(* The first of the SDK's entities whose list succeeds on probe, if any. *)
+let first_lister_on (probe : sdk_client) : string option =
   List.find_opt (fun name -> try ignore (list_on probe name); true with _ -> false) (entity_names ())
+
+(* The first of the SDK's entities whose list succeeds, if any. *)
+let first_lister () : string option = first_lister_on (feature_client None "")
 
 (* The figure at path in the client's records: a count, or the length of a list. *)
 let recorded (cl : sdk_client) (path : string) : int =
@@ -229,7 +231,7 @@ let recorded (cl : sdk_client) (path : string) : int =
 
 (* Rounds of lists at once on one client with the feature active; false where
  * the client refuses the feature's options. *)
-let feature_requests (name : string) (run : feature_run) (entname : string) : bool =
+let feature_requests (name : string) (run : feature_run) : bool =
   let sunk = ref [] and sunk_lock = Mutex.create () in
   let options = Sdk_helpers.jo (("active", Bool true) :: run.fr_options) in
   if run.fr_sink <> "" then
@@ -243,24 +245,32 @@ let feature_requests (name : string) (run : feature_run) (entname : string) : bo
     print_endline ("features: the client refuses " ^ name ^ ": " ^ fail_msg e);
     false
   | cl ->
-    let rounds = if run.fr_count = "" then feature_rounds else counted_rounds in
-    let total = rounds * width in
-    let raised = List.concat (List.init rounds (fun _ ->
-        at_once (fun _ -> ignore (list_on cl entname)))) in
-    (if run.fr_answer = "" then
-       check (Printf.sprintf "%d of %d requests failed: %s" (List.length raised) total
-                (match raised with m :: _ -> m | [] -> "")) (raised = [])
-     else
-       check (Printf.sprintf "%d of %d requests succeeded against a %s transport"
-                (total - List.length raised) total run.fr_answer) (List.length raised = total));
-    (if run.fr_count <> "" then
-       let got = recorded cl run.fr_count in
-       check (Printf.sprintf "%s is %d after %d requests" run.fr_count got total) (got = total));
-    (if run.fr_sink <> "" then
-       let distinct = List.length (List.sort_uniq compare !sunk) in
-       check (Printf.sprintf "%d records carry %d distinct sequence numbers" (List.length !sunk) distinct)
-         (distinct = total));
-    true
+    (* A feature can refuse a request by its shape, as validate refuses a list
+     * missing a required parameter: list an entity it accepts. *)
+    let probe = feature_client (Some (name, Sdk_helpers.jo (("active", Bool true) :: run.fr_options))) "" in
+    match first_lister_on probe with
+    | None ->
+      print_endline ("features: no entity lists with " ^ name ^ " active");
+      false
+    | Some entname ->
+      let rounds = if run.fr_count = "" then feature_rounds else counted_rounds in
+      let total = rounds * width in
+      let raised = List.concat (List.init rounds (fun _ ->
+          at_once (fun _ -> ignore (list_on cl entname)))) in
+      (if run.fr_answer = "" then
+         check (Printf.sprintf "%d of %d requests failed: %s" (List.length raised) total
+                  (match raised with m :: _ -> m | [] -> "")) (raised = [])
+       else
+         check (Printf.sprintf "%d of %d requests succeeded against a %s transport"
+                  (total - List.length raised) total run.fr_answer) (List.length raised = total));
+      (if run.fr_count <> "" then
+         let got = recorded cl run.fr_count in
+         check (Printf.sprintf "%s is %d after %d requests" run.fr_count got total) (got = total));
+      (if run.fr_sink <> "" then
+         let distinct = List.length (List.sort_uniq compare !sunk) in
+         check (Printf.sprintf "%d records carry %d distinct sequence numbers" (List.length !sunk) distinct)
+           (distinct = total));
+      true
 
 (* Requests at once on one client with each of the SDK's features active: what
  * a feature keeps for the client is shared by every request, and counts each
@@ -268,12 +278,12 @@ let feature_requests (name : string) (run : feature_run) (entname : string) : bo
 let () = test "concurrent requests count once in each feature's record" (fun () ->
     match first_lister () with
     | None -> print_endline "features: skipped, no entity of this SDK lists"
-    | Some entname ->
+    | Some _ ->
       let names = List.filter (fun name -> name <> "test")
           (keysof (Sdk_helpers.getp (Sdk_config.shared_config ()) "feature")) in
       let ran = ref 0 and failed = ref [] in
       List.iter (fun name ->
-          match feature_requests name (feature_run name) entname with
+          match feature_requests name (feature_run name) with
           | true -> incr ran
           | false -> ()
           | exception Failure m -> failed := (name ^ ": " ^ m) :: !failed) names;

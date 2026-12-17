@@ -290,7 +290,7 @@ class ConcurrencyTest {
       run.options?.let { options.putAll(it) }
       opts["feature"] = linkedMapOf<String, Any?>(name to options)
     }
-    return ProjectNameSDK(opts)
+    return ProjectNameSDK(RunnerSupport.atPath(opts))
   }
 
   // Rounds of lists at once on the client, and what went wrong, or null.
@@ -344,7 +344,15 @@ class ConcurrencyTest {
         println("features: the client refuses $name: ${err.message}")
         continue
       }
-      val failure = concurrentRequests(client, name, run, accessor!!)
+      // A feature can refuse a request by its shape, as validate refuses a
+      // list missing a required parameter: list an entity it accepts.
+      val probe = concurrentFeatureClient(name, ConcurrentFeature(run.options))
+      val lister = accessors().firstOrNull { null == concurrentList(probe, it) }
+      if (null == lister) {
+        println("features: no entity lists with $name active")
+        continue
+      }
+      val failure = concurrentRequests(client, name, run, lister)
       if (null == failure) {
         ran++
       } else {

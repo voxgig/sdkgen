@@ -160,10 +160,11 @@
 ;; A live client with the named feature active under options, or with none.
 (defn- feature-client [name options answer]
   (client/make-sdk
-   (vs/jm "auth" nil
-          "base" "http://concurrency.test/api"
-          "system" (vs/jm "fetch" (feature-fetch answer))
-          "feature" (if (nil? name) (vs/jm) (vs/jm name options)))))
+   (t/at-path
+    (vs/jm "auth" nil
+           "base" "http://concurrency.test/api"
+           "system" (vs/jm "fetch" (feature-fetch answer))
+           "feature" (if (nil? name) (vs/jm) (vs/jm name options))))))
 
 ;; A list of the named entity on a client, and what it raised.
 (defn- entity-lister [entname]
@@ -173,14 +174,15 @@
       (try (list-op (accessor sdk nil) nil nil) nil
            (catch Throwable e e)))))
 
+;; The first of the SDK's entities whose list succeeds on probe, or nil.
+(defn- first-lister-on [probe]
+  (some (fn [entname]
+          (let [lister (entity-lister entname)]
+            (when (nil? (lister probe)) lister)))
+        (sort (vs/keysof (vs/getprop (config/shared-config) "entity")))))
+
 ;; The first of the SDK's entities whose list succeeds, or nil.
-(defn- first-lister []
-  (let [probe (feature-client nil nil nil)
-        names (sort (vs/keysof (vs/getprop (config/shared-config) "entity")))]
-    (some (fn [entname]
-            (let [lister (entity-lister entname)]
-              (when (nil? (lister probe)) lister)))
-          names)))
+(defn- first-lister [] (first-lister-on (feature-client nil nil nil)))
 
 ;; The figure at path in the client's record of a feature: a count, or the
 ;; length of a list.
@@ -190,7 +192,7 @@
 
 ;; Rounds of lists at once on one client with the feature active; nil where the
 ;; client refuses the feature's options.
-(defn- feature-requests [name run lister]
+(defn- feature-requests [name run]
   (let [sunk (ConcurrentLinkedQueue.)
         options (vs/jm "active" true)
         _ (doseq [[k v] (partition 2 (:options run))] (.put ^java.util.Map options k v))
@@ -198,8 +200,16 @@
         sdk (try (feature-client name options (:answer run))
                  (catch Throwable e
                    (println (str "features: the client refuses " name ": " (.getMessage e)))
-                   nil))]
-    (when (some? sdk)
+                   nil))
+        ;; A feature can refuse a request by its shape, as validate refuses a
+        ;; list missing a required parameter: list an entity it accepts.
+        lister (when (some? sdk)
+                 (let [probe (vs/jm "active" true)]
+                   (doseq [[k v] (partition 2 (:options run))] (.put ^java.util.Map probe k v))
+                   (first-lister-on (feature-client name probe nil))))]
+    (when (and (some? sdk) (nil? lister))
+      (println (str "features: no entity lists with " name " active")))
+    (when (some? lister)
       (let [rounds (quot rounds 10)
             total (* rounds width)
             raised (object-array total)]
@@ -224,13 +234,13 @@
 ;; a feature keeps for the client is shared by every request, and counts each
 ;; request once.
 (defn- features-count-every-request []
-  (if-let [lister (first-lister)]
+  (if (first-lister)
     (let [names (sort (remove #{"test"} (vs/keysof (vs/getprop (config/shared-config) "feature"))))
           failed (atom [])
           ran (atom 0)]
       (doseq [name names]
         (try
-          (when (feature-requests name (get feature-runs name {}) lister)
+          (when (feature-requests name (get feature-runs name {}))
             (swap! ran inc))
           (catch Throwable e (swap! failed conj (str name ": " (.getMessage e))))))
       (println (str "features: ran " @ran " of " (count names)))

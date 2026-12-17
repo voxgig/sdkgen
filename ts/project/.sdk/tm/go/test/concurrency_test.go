@@ -455,11 +455,21 @@ func TestConcurrentFeatures(t *testing.T) {
 			if nil != err {
 				t.Skipf("the client refuses %s: %v", name, err)
 			}
+			// A feature can refuse a request by its shape, as validate refuses
+			// a list missing a required parameter: list an entity it accepts.
+			probe, err := concurrentFeatureClient(name, concurrentFeature{options: run.options})
+			lister := ""
+			if nil == err {
+				lister = concurrentLister(probe)
+			}
+			if "" == lister {
+				t.Skipf("no entity lists with %s active", name)
+			}
 			rounds := concurrencyRounds / 10
 			failed := make([]error, rounds*concurrencyWidth)
 			for round := 0; round < rounds; round++ {
 				atOnce(func(n int) {
-					failed[round*concurrencyWidth+n] = concurrentList(client, entity)
+					failed[round*concurrencyWidth+n] = concurrentList(client, lister)
 				})
 			}
 			for i, err := range failed {

@@ -243,9 +243,11 @@ defmodule ProjectName.ConcurrencyTest do
   end
 
   # The first of the SDK's entities whose list succeeds, or nil.
-  defp first_lister do
+  defp first_lister, do: first_lister(feature_client(nil, nil, nil))
+
+  # The first of the SDK's entities whose list succeeds on probe, or nil.
+  defp first_lister(probe) do
     Code.ensure_loaded(ProjectName)
-    probe = feature_client(nil, nil, nil)
 
     S.keysof(S.getprop(ProjectName.Config.shared_config(), "entity"))
     |> Enum.find(fn name ->
@@ -262,7 +264,7 @@ defmodule ProjectName.ConcurrencyTest do
 
   # Rounds of lists at once on one client with the feature active; false where
   # the client refuses the feature's options.
-  defp feature_requests(name, run, entname) do
+  defp feature_requests(name, run) do
     {:ok, sunk} = Agent.start_link(fn -> [] end)
     options = S.jm(["active", true] ++ Map.get(run, :options, []))
 
@@ -278,13 +280,22 @@ defmodule ProjectName.ConcurrencyTest do
           nil
       end
 
-    if nil != client do
+    # A feature can refuse a request by its shape, as validate refuses a list
+    # missing a required parameter: list an entity it accepts.
+    accepted =
+      if nil != client,
+        do: first_lister(feature_client(name, S.jm(["active", true] ++ Map.get(run, :options, [])), nil))
+
+    if nil != client and nil == accepted,
+      do: IO.puts("features: no entity lists with #{name} active")
+
+    if nil != accepted do
       total = @feature_rounds * @width
 
       raised =
         Enum.flat_map(1..@feature_rounds, fn _ ->
           at_once(fn _n ->
-            failed = list_on(client, entname)
+            failed = list_on(client, accepted)
             if nil != failed, do: raise("a list failed: " <> inspect(failed))
           end)
         end)
@@ -309,7 +320,7 @@ defmodule ProjectName.ConcurrencyTest do
     end
 
     Agent.stop(sunk)
-    nil != client
+    nil != accepted
   end
 
   # Requests at once on one client with each of the SDK's features active: what
@@ -321,7 +332,7 @@ defmodule ProjectName.ConcurrencyTest do
       nil ->
         IO.puts("features: skipped, no entity of this SDK lists")
 
-      entname ->
+      _ ->
         names =
           S.keysof(S.getprop(ProjectName.Config.shared_config(), "feature"))
           |> Enum.reject(&("test" == &1))
@@ -329,7 +340,7 @@ defmodule ProjectName.ConcurrencyTest do
         outcomes =
           for name <- names do
             try do
-              if feature_requests(name, feature_run(name), entname), do: :ran, else: :skipped
+              if feature_requests(name, feature_run(name)), do: :ran, else: :skipped
             rescue
               err in ExUnit.AssertionError -> {:failed, name <> ": " <> err.message}
             end

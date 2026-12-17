@@ -302,7 +302,7 @@ public class ConcurrencyTest
             options["active"] = true;
             opts["feature"] = new Dictionary<string, object?> { [name] = options };
         }
-        return new ProjectNameSDK(opts);
+        return new ProjectNameSDK(TestRunner.AtPath(opts));
     }
 
     // Lists the entity the client's accessor makes.
@@ -379,6 +379,14 @@ public class ConcurrencyTest
                 failures.Add(name + ": the client refuses it: " + e.Message);
                 continue;
             }
+            // A feature can refuse a request by its shape, as validate refuses a
+            // list missing a required parameter: list an entity it accepts.
+            var accepted = Lister(FeatureClient(name, new Dictionary<string, object?>(options), ""));
+            if (null == accepted)
+            {
+                Console.WriteLine("features: no entity lists with " + name + " active");
+                continue;
+            }
             var failed = new Exception?[Rounds / 10 * Width];
             for (var round = 0; round < Rounds / 10; round++)
             {
@@ -387,7 +395,7 @@ public class ConcurrencyTest
                 {
                     try
                     {
-                        ListWith(client, lister);
+                        ListWith(client, accepted);
                     }
                     catch (Exception e)
                     {

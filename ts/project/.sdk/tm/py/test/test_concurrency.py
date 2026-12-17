@@ -309,11 +309,17 @@ class TestConcurrency:
         for name in names:
             run = FEATURE_RUNS.get(name, {})
             client = _feature_client(name, run)
+            # A feature can refuse a request by its shape, as validate refuses
+            # a list missing a required parameter: list an entity it accepts.
+            lister = _lister(_feature_client(name, {"options": run.get("options")}))
+            if lister is None:
+                print("features: no entity lists with %s active" % name)
+                continue
             outcomes = []
 
             def request(n):
                 try:
-                    getattr(client, accessor)().list()
+                    getattr(client, lister)().list()
                     outcomes.append(None)
                 except Exception as err:
                     outcomes.append(err)

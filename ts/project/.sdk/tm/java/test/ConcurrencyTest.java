@@ -420,7 +420,15 @@ public class ConcurrencyTest {
         System.out.println("features: the client refuses " + name + ": " + err.getMessage());
         continue;
       }
-      String failure = concurrentRequests(client, name, run, accessor);
+      // A feature can refuse a request by its shape, as validate refuses a
+      // list missing a required parameter: list an entity it accepts.
+      String lister = concurrentLister(
+          concurrentFeatureClient(name, new ConcurrentFeature(run.options(), "", null)));
+      if (null == lister) {
+        System.out.println("features: no entity lists with " + name + " active");
+        continue;
+      }
+      String failure = concurrentRequests(client, name, run, lister);
       if (null == failure) {
         ran++;
       }
