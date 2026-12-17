@@ -7423,6 +7423,82 @@ describe('the corpus runs from an SDK whose options moved', () => {
 })
 
 
+type ClosedOptionsLane = {
+  target: string,
+  needs: string,
+  // The probe's path in the SDK, and its source: a read that compiles beside
+  // an assignment that must not.
+  probe: (sdkroot: string) => { file: string, text: string },
+  compile: (sdkroot: string) => { bin: string, args: string[], env?: NodeJS.ProcessEnv }[] | null,
+  // What the compiler says of the assignment, and of nothing else.
+  said: RegExp,
+  other: RegExp,
+}
+
+const CLOSED_OPTIONS_LANES: ClosedOptionsLane[] = [
+  {
+    target: 'rust',
+    needs: 'cargo',
+    probe: (sdkroot) => {
+      const crate = /\[lib\]\s*name = "(\w+)"/.exec(
+        Fs.readFileSync(Path.join(sdkroot, 'Cargo.toml'), 'utf8'))![1]
+      return {
+        file: Path.join('tests', 'options_probe.rs'),
+        text: '#[test]\nfn probe() {\n    let root = ' + crate + '::test().get_root_ctx();\n' +
+          '    let _ = root.options();\n' +
+          '    *root.options.borrow_mut() = ' + crate + '::Value::empty_map();\n}\n',
+      }
+    },
+    compile: () => {
+      const cargo = toolchain('cargo')
+      return null == cargo ? null : [{
+        bin: cargo, args: ['test', '--no-run', '--test', 'options_probe'],
+        env: { ...process.env, CARGO_TARGET_DIR: Path.join('..', 'rust-target') },
+      }]
+    },
+    said: /error\[E0616\]: field `options` of struct `(\w+::)*Context` is private/,
+    other: /error\[E(?!0616\])\d+\]/,
+  },
+]
+
+describe('an assignment to the options a client holds does not compile', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-closed-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  for (const lane of CLOSED_OPTIONS_LANES) {
+    test(lane.target + ': an assignment to the options does not compile', async (t) => {
+      const sdkroot = Path.join(tmp, lane.target)
+      await generateTo(lane.target, sdkroot)
+      const cmds = lane.compile(sdkroot)
+      if (null == cmds) {
+        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      }
+      const probe = lane.probe(sdkroot)
+      Fs.mkdirSync(Path.dirname(Path.join(sdkroot, probe.file)), { recursive: true })
+      Fs.writeFileSync(Path.join(sdkroot, probe.file), probe.text)
+      const last = cmds.length - 1
+      for (let at = 0; at < last; at++) {
+        const built = run(cmds[at].bin, cmds[at].args, sdkroot, cmds[at].env)
+        ok(built.ok, lane.target + ': the SDK does not build:\n' + tail(built.out))
+      }
+      const ran = run(cmds[last].bin, cmds[last].args, sdkroot, cmds[last].env)
+      ok(!ran.ok, lane.target + ': an assignment to the options compiled:\n' + tail(ran.out))
+      ok(lane.said.test(ran.out) && !lane.other.test(ran.out), lane.target +
+        ': the probe failed, but not on the assignment alone (' + lane.said.source + '):\n' +
+        tail(ran.out))
+    })
+  }
+})
+
+
 // P3: an option read through the accessor costs no more than a direct read of
 // the validated map, on a generated client. Each side keeps its best round, and
 // the margin allows for a runner other jobs share.

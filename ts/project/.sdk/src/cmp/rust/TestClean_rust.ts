@@ -1150,8 +1150,7 @@ fn clean_honours_the_generated_config_clean_block() {
         },
         None,
     );
-    let opts = utility.make_options(&ctx).unwrap();
-    *ctx.options.borrow_mut() = opts;
+    utility.make_options(&ctx).unwrap();
     assert_eq!(
         clean::clean_str(&ctx, "a CONFIG-SEEDED-1 b CALLER-SEEDED-2"),
         format!("a {} b {}", MASK, MASK)
@@ -1175,8 +1174,7 @@ fn clean_honours_the_generated_config_clean_block() {
         },
         None,
     );
-    let keysopts = utility.make_options(&keysctx).unwrap();
-    *keysctx.options.borrow_mut() = keysopts;
+    utility.make_options(&keysctx).unwrap();
     assert_eq!(
         clean::clean_str(&keysctx, "a key,pass b"),
         "a key,pass b",

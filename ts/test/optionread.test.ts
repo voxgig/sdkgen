@@ -111,7 +111,7 @@ const PERL_FORMS: [string, RegExp][] = [
 // A feature reads its own options by key, so only the client's map is a form.
 const RUST_FORMS: [string, RegExp][] = [
   ['a derived value in the options map', /__derived__/],
-  ['the options map on a context', /\b(ctx|rootctx)\.options\.borrow\(\)/],
+  ['the options map on a context', /\b(ctx|rootctx)\.options(\.borrow)?\(\)/],
   ['the copy options_map() hands a caller', /\.options_map\(\)/],
   ['an option by a literal key in a map', /\bvs::get_prop\(\s*&?options\b|\bgetpath\(&\[[^\]]*\],\s*&?options\b/],
   ['a config default by its id',
@@ -740,6 +740,7 @@ describe('options are read through the table', () => {
     const old = [
       '        let needs = match getpath(&["__derived__", "scheme", "needs"], options) {',
       '    let base = getp(&ctx.options.borrow(), "base");',
+      '    let base = getp(&ctx.options(), "base");',
       '    let options = client.options_map();',
       '    let apikey = vs::get_prop(&options, &Value::str(OPTION_APIKEY), Value::str(NOT_FOUND));',
       '        let declared = getpath(&["options", "auth"], &config);',
