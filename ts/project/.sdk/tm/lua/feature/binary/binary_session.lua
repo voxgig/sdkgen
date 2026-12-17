@@ -75,7 +75,7 @@ local function code_of(err)
 end
 
 
-local function api_origin(ctx)
+local function base_origin(ctx)
   local base = optionmod.option(ctx, optionmod.OPTION.base)
   local u = type(base) == "string" and xfer.parse_url(base) or nil
   return u ~= nil and u.hostname ~= "" and xfer.url_origin(u) or nil
@@ -424,7 +424,7 @@ function Sessions:resume(entity, def, token)
     if string.find(string.match(token.url, "^[^:]*://([^/?#]*)") or "", "@", 1, true) then
       invalid("holds a session URL with credentials in it")
     end
-    if not reachable(ctx, api_origin(ctx), u) then
+    if not reachable(ctx, base_origin(ctx), u) then
       invalid("holds a session URL on an origin this client does not reach")
     end
     url = token.url
@@ -439,7 +439,7 @@ function Sessions:resume(entity, def, token)
   state.size = size
   state.sha256 = token.sha256
   state.location = url
-  state.origin = api_origin(ctx)
+  state.origin = base_origin(ctx)
   state.resumed = true
   return fresh
 end

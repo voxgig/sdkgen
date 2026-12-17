@@ -64,10 +64,11 @@ local helpers = require("core.helpers")
 local BaseFeature = require("feature.base_feature")
 local sekreto = require("feature.secrets.sekreto")
 local base64 = require("utility.clean").base64
-local fetcher_util = require("utility.fetcher")
+local fetcher_util = require("utility.fetcher").fetcher
 local transfer = require("utility.transfer")
 local getonly_refusal = require("utility.getonly")
 local optionmod = require("utility.option")
+local is_bare = require("utility.origin").is_bare
 
 local option = optionmod.option
 local OPTION = optionmod.OPTION
@@ -572,6 +573,10 @@ end
 -- The transport wrapper: whatever transport was current at init, behind
 -- the fail-closed gate.
 function SecretsFeature:_transport(ctx, fullurl, fetchdef, inner)
+  if is_bare(fetchdef) then
+    return inner(ctx, fullurl, fetchdef)
+  end
+
   -- Fail-closed, at the ONE seam every wire path crosses. A construction
   -- failure or a provider ERROR refuses the request with sekreto's own
   -- message - never an unauthenticated send. resolve() is cached: a

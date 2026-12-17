@@ -12,6 +12,7 @@ local cleanmod = require("utility.clean")
 local media = require("utility.media")
 local transfer = require("utility.transfer")
 local optionmod = require("utility.option")
+local is_bare = require("utility.origin").is_bare
 
 local option = optionmod.option
 local OPTION = optionmod.OPTION
@@ -249,6 +250,9 @@ end
 
 
 function HmacFeature:_sign(ctx, url, fetchdef)
+  if is_bare(fetchdef) then
+    return fetchdef
+  end
   local format = self._format
   local testmode = option(ctx, DERIVED.testmode) == true
   local secret = option(ctx, OPTION.password)
