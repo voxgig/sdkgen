@@ -797,7 +797,12 @@ pub const FhHarness = struct {
 // the mock server, and the requested features initialised against it. Fires
 // PostConstruct once wiring is complete. Mirrors rust fh_make.
 pub fn fh_make(server: ?Fetcher, feats: []const FeatSpec) *FhHarness {
-    const client = sdk.test_sdk(vnull(), vnull());
+    return fh_make_with(server, feats, vnull());
+}
+
+// fh_make over a client built from these options.
+pub fn fh_make_with(server: ?Fetcher, feats: []const FeatSpec, sdkopts: Value) *FhHarness {
+    const client = sdk.test_sdk(vnull(), sdkopts);
     client.features.clearRetainingCapacity();
 
     const utility = client.get_utility();

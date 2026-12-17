@@ -30,11 +30,10 @@ pub const NewResult = union(enum) {
 
 pub const ProjectNameSDK = struct {
     mode: []const u8 = "live",
-    // A copy of the options: no request reads it, so a write into it changes none.
-    options: Value = .{ .null = {} },
     // The options as make_options resolved them, whose maps the option table
-    // shares. A field, not a private value, since zig has none: the uppercase
-    // letter keeps it out of every entity accessor's reach, as with sdkUtility.
+    // shares, and which options_map() copies. zig has no private field, so
+    // nothing stops a write here: the uppercase letter keeps it out of every
+    // entity accessor's reach, as with sdkUtility.
     sdkOptions: Value = .{ .null = {} },
     // NOT named `utility`, and NOT a name `zigVarName` can produce.
     //
@@ -79,7 +78,6 @@ pub const ProjectNameSDK = struct {
         const sdk = h.A().create(ProjectNameSDK) catch unreachable;
         sdk.* = .{
             .mode = "live",
-            .options = h.vnull(),
             .sdkUtility = Utility.new(),
             .features = .empty,
             .rootctx = null,
@@ -105,7 +103,6 @@ pub const ProjectNameSDK = struct {
 
         const opts = sdk.sdkUtility.make_options(rootctx) catch return .{ .err = rootctx.take_err().? };
         sdk.sdkOptions = opts;
-        sdk.options = h.clone(opts);
 
         if (h.veq(option.feature_option(rootctx, "test", "active"), h.vbool(true))) {
             sdk.mode = "test";

@@ -71,6 +71,8 @@ pub const Context = struct {
     point: Value,
     config: Value,
     entopts: Value,
+    // The validated options, as a hook sees them. zig cannot stop a write here;
+    // a context made from a client reads its option table instead.
     options: Value,
     // The clean registry, beside the options rather than in them.
     cleancfg: Value,
