@@ -6161,10 +6161,6 @@ const AUTHNULL_UNCOVERED: Record<string, string> = {
     '("testAuthNullSuppressesTheCredentialChainOrNoChain"), which the swift ' +
     'secrets lane in this file runs through `swift test`',
 
-  lua: 'a table stores no nil, so the suppression is spelt `auth = false`, which ' +
-    'make_options holds out of validate and then drops, leaving prepare_auth no ' +
-    'auth block; no lane pins it yet',
-
   clojure: 'pinned by the shipped tm/clojure/test/sdk/test/feature/' +
     'secrets.clj ("secrets-auth-nil-suppresses-the-credential"), which the ' +
     'clojure secrets lane in this file runs through the generated runner',
@@ -6197,7 +6193,7 @@ const AUTHNULL_NOT_APPLICABLE = ['go-cli', 'go-mcp', 'py-data']
 
 // Targets that refuse `auth: null` and switch auth off with `auth.active`,
 // which their own lanes pin.
-const AUTHNULL_REFUSED = ['ts', 'js', 'perl']
+const AUTHNULL_REFUSED = ['ts', 'js', 'perl', 'lua']
 
 
 // The lists above are only worth having if something holds them to the
@@ -7522,8 +7518,115 @@ const MIGRATION_TESTS: Record<string, string> = {
 }
 
 
-// The ts and js constructors refuse every key the migration page lists. A
-// target joins with a probe of its own language.
+// MIGRATION_PROBE in perl: '#FN' is a function, and a JSON boolean the
+// struct's own.
+const PERL_MIGRATION_PROBE = `
+use strict;
+use warnings;
+use lib 'lib';
+use JSON::PP;
+use Scalar::Util;
+my ($pm) = glob('lib/*SDK.pm');
+require "./$pm";
+(my $cls = $pm) =~ s{.*/|\\.pm$}{}g;
+
+sub live {
+  my ($v) = @_;
+  return sub { undef } if defined $v && !ref $v && '#FN' eq $v;
+  return $v ? Voxgig::Struct::JTRUE() : Voxgig::Struct::JFALSE() if JSON::PP::is_bool($v);
+  return [ map { live($_) } @$v ] if 'ARRAY' eq ref $v;
+  return { map { ($_ => live($v->{$_})) } keys %$v } if 'HASH' eq ref $v;
+  return $v;
+}
+
+open(my $fh, '<', 'migration-cases.json') or die "migration-cases.json: $!";
+my $cases = JSON::PP->new->decode(do { local $/; <$fh> });
+my $json = JSON::PP->new->canonical;
+for my $c (@$cases) {
+  my $out = { name => $c->{name}, made => JSON::PP::true() };
+  unless (eval { $cls->new(live($c->{opts})); 1 }) {
+    my $err = $@;
+    my $obj = ref $err && 'HASH' eq Scalar::Util::reftype($err);
+    $out = { name => $c->{name}, code => $obj ? $err->{code} : undef,
+      message => $obj ? "$err->{msg}" : "$err" };
+  }
+  print 'migration ' . $json->encode($out) . "\\n";
+}
+`
+
+// MIGRATION_PROBE in lua: '#FN' is a function, and a null is false, since a
+// lua table cannot hold nil.
+const LUA_MIGRATION_PROBE = `
+local json = require('dkjson')
+local ls = io.popen('ls *_sdk.lua')
+local mod = ls:read('*l'):gsub('%.lua$', '')
+ls:close()
+local sdk = require(mod)
+
+local function live(v)
+  if v == json.null then return false end
+  if v == '#FN' then return function() return nil end end
+  if type(v) ~= 'table' then return v end
+  local out = {}
+  for k, x in pairs(v) do out[k] = live(x) end
+  return setmetatable(out, getmetatable(v))
+end
+
+local fh = assert(io.open('migration-cases.json'))
+local cases = json.decode(fh:read('a'), 1, json.null)
+fh:close()
+for _, c in ipairs(cases) do
+  local made, err = pcall(sdk.new, live(c.opts))
+  local out = { name = c.name, made = true }
+  if not made then
+    local obj = type(err) == 'table'
+    out = { name = c.name, code = obj and err.code or json.null,
+      message = obj and tostring(err.msg) or tostring(err) }
+  end
+  print('migration ' .. json.encode(out))
+end
+`
+
+// Each target's probe: the file it writes in the generated SDK, and the
+// command that runs it there, or null where the toolchain is missing.
+type MigrationLane = {
+  file: string, text: string, needs: string,
+  command: () => { bin: string, args: string[], env?: NodeJS.ProcessEnv } | null,
+}
+
+const nodeMigrationLane: MigrationLane = {
+  file: 'migration-probe.cjs',
+  text: MIGRATION_PROBE.replace('SDK_MODULE', '.'),
+  needs: 'node',
+  command: () => ({ bin: process.execPath, args: ['migration-probe.cjs'], env: nestedTestEnv() }),
+}
+
+const MIGRATION_LANES: Record<string, MigrationLane> = {
+  ts: nodeMigrationLane,
+  js: nodeMigrationLane,
+  perl: {
+    file: 'migration-probe.pl',
+    text: PERL_MIGRATION_PROBE,
+    needs: 'perl',
+    command: () => {
+      const perl = toolchain('perl')
+      return null == perl ? null : { bin: perl, args: ['migration-probe.pl'] }
+    },
+  },
+  lua: {
+    file: 'migration-probe.lua',
+    text: LUA_MIGRATION_PROBE,
+    needs: 'lua 5.4 with the dkjson rock',
+    command: () => {
+      const lua = mediaLua()
+      return null == lua ? null : { bin: lua, args: ['migration-probe.lua'] }
+    },
+  },
+}
+
+
+// Every key the migration page lists is refused by each target's constructor,
+// which a probe of the target's own language builds with each case.
 describe('a client refuses each option key 5.0.0 moves, retypes or retires', () => {
 
   let tmp = ''
@@ -7552,10 +7655,12 @@ describe('a client refuses each option key 5.0.0 moves, retypes or retires', () 
     if ('' !== tmp) removeTree(tmp)
   })
 
-  for (const target of ['ts', 'js']) {
+  for (const [target, lane] of Object.entries(MIGRATION_LANES)) {
     for (const [group, title] of Object.entries(MIGRATION_TESTS)) {
       test(target + ': ' + title, async (t) => {
         if ('ts' === target && !Fs.existsSync(TSC)) return t.skip('typescript is not installed here')
+        const cmd = lane.command()
+        if (null == cmd) return t.skip(target + ': needs ' + lane.needs)
 
         const m = migration(target)
         const cases = migrationCases(m, group)
@@ -7565,9 +7670,8 @@ describe('a client refuses each option key 5.0.0 moves, retypes or retires', () 
 
         const sdkroot = await sdkFor(target)
         Fs.writeFileSync(Path.join(sdkroot, 'migration-cases.json'), JSON.stringify(cases))
-        Fs.writeFileSync(Path.join(sdkroot, 'migration-probe.cjs'),
-          MIGRATION_PROBE.replace('SDK_MODULE', '.'))
-        const ran = run(process.execPath, ['migration-probe.cjs'], sdkroot, nestedTestEnv())
+        Fs.writeFileSync(Path.join(sdkroot, lane.file), lane.text)
+        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
 
         ok(ran.ok, target + ': the migration probe failed:\n' + tail(ran.out, 60))
         deepStrictEqual(migrationFailures(cases, ran.out), [],
@@ -15000,8 +15104,7 @@ const AS_WRITTEN_LANES: {
     envOption: () => '```lua\nlocal client = sdk.new({ apikey = os.getenv("HQ_LIVE_SPORTS_README_KEY") })\n' +
       'local feature, err = client:Feature():load({ feature = "example_feature", sport = "example_sport" })\n' +
       'if err then error(err) end\nprint(feature:data_get())\n```',
-    // A lua table holds no nil: false asks for no credential.
-    authNull: () => '```lua\nlocal client = sdk.new({ auth = false })\n' +
+    authNull: () => '```lua\nlocal client = sdk.new({ auth = { active = false } })\n' +
       'local feature, err = client:Feature():load({ feature = "example_feature", sport = "example_sport" })\n' +
       'if err then error(err) end\nprint(feature:data_get())\n```',
     assigned: () => '```lua\nlocal options = { base = "http://localhost:8080" }\nlocal client = sdk.new(options)\n' +
@@ -15026,7 +15129,7 @@ const AS_WRITTEN_LANES: {
     envOption: () => '```perl\nmy $client = HqLiveSportsSDK->new({ \'apikey\' => $ENV{\'HQ_LIVE_SPORTS_README_KEY\'} });\n' +
       'my $feature = $client->Feature->load({ \'feature\' => \'example_feature\', \'sport\' => \'example_sport\' });\n' +
       'print ref($feature), "\\n";\n```',
-    authNull: () => '```perl\nmy $client = HqLiveSportsSDK->new({ \'auth\' => undef });\n' +
+    authNull: () => '```perl\nmy $client = HqLiveSportsSDK->new({ \'auth\' => { \'active\' => 0 } });\n' +
       'my $feature = $client->Feature->load({ \'feature\' => \'example_feature\', \'sport\' => \'example_sport\' });\n' +
       'print ref($feature), "\\n";\n```',
     assigned: () => '```perl\nmy $options = { \'base\' => \'http://localhost:8080\' };\n' +

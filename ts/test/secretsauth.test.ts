@@ -92,7 +92,7 @@ const SUITES: Record<string, Suite> = {
     file: 'perl/t/feature/secrets/secrets.t',
     gate: /^if \(!exists ProjectNameTestRunner::at_home\(ProjectNameConfig::make_config\(\)->\{options\} \/\/ \{\}\)->\{auth\}\) \{\s*auth_off\('config'\);\s*SKIP: \{\s*skip\("[^"]+", 1\);\s*\}\s*done_testing;\s*exit 0;\s*\}/m,
     before: /^(SKIP: )?\{$|^subtest\b/m,
-    whole: (src) => 1 === count(src, /^auth_off\('option', 'auth' => undef\);$/gm)
+    whole: (src) => 1 === count(src, /^auth_off\('option', 'auth' => \{ 'active' => 0 \}\);$/gm)
       ? null : 'the auth-off case does not run where the config declares auth',
   },
   java: {
