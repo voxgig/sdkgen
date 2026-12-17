@@ -52,11 +52,12 @@
 # and answers with a deterministic fake token.
 #
 # CONCURRENCY. A struct write rewrites the whole node, so each write of this
-# feature's state takes the feature's lock, and a purchase holds it: requests
-# that find the token missing, expired or spent at once buy one between them,
-# as go's single flight does. The chain is asked outside the lock, so two
-# concurrent FIRST resolutions may each ask it; sekreto's own read cache
-# absorbs that from the second hit onwards.
+# feature's state takes the feature's lock, for that write alone. A purchase
+# is a flight, as go's is: a request that needs a token while one is being
+# bought, or that found it needed one before a purchase ended, takes that
+# purchase's token or its error, and a request after it buys again. The chain
+# is asked outside every lock, so two concurrent FIRST resolutions may each
+# ask it; sekreto's own read cache absorbs that from the second hit onwards.
 #
 # THE DEAD CELL. `Sekreto.Cell.new/1` is `Agent.start_link`, so the chain's
 # state process is LINKED to whichever process built the client. A client
@@ -130,6 +131,7 @@ defmodule ProjectName.Feature.Secrets do
       S.setprop(f, "_clientid", "")
       S.setprop(f, "_clientsecret", "")
       S.setprop(f, "_resolved", false)
+      S.setprop(f, "_bought", 0)
 
       # Exchange config, normalised once. nil when off, so every later
       # decision is a nil check rather than a repeated active test.
@@ -449,8 +451,9 @@ defmodule ProjectName.Feature.Secrets do
           F.locked(f, fn ->
             S.setprop(f, "_clientid", tostr(id))
             S.setprop(f, "_clientsecret", tostr(secret))
-            hold(f, x)
           end)
+
+          hold(f, x)
         end
 
       true ->
@@ -510,30 +513,28 @@ defmodule ProjectName.Feature.Secrets do
     register(f, found)
     x = S.getprop(f, "_exchange")
 
-    F.locked(f, fn ->
-      if x == nil do
-        # An UNCACHED miss after an earlier hit is a revocation: the chain now
-        # says no provider has the secret, so the resolved value must not keep
-        # going out on the wire. (An explicit apikey OPTION is never lost here
-        # - it seats FIRST in the chain as a memory provider, so the chain
-        # HITS while one is set and the miss branch is unreachable.)
-        S.setprop(f, "_cred", tostr(found))
-        # Only a HIT is kept: see resolve/1.
-        if found != nil, do: keep(f)
-        :ok
-      else
-        # Exchanging: what the chain resolved is the REFRESH token, kept for
-        # every later purchase. A miss is not fatal here - an explicit
-        # `apikey` may already hold a usable access token, and the API is what
-        # gets to say whether it does.
-        S.setprop(f, "_refresh", tostr(found))
-        hold(f, x)
-      end
-    end)
+    if x == nil do
+      # An UNCACHED miss after an earlier hit is a revocation: the chain now
+      # says no provider has the secret, so the resolved value must not keep
+      # going out on the wire. (An explicit apikey OPTION is never lost here
+      # - it seats FIRST in the chain as a memory provider, so the chain
+      # HITS while one is set and the miss branch is unreachable.)
+      F.locked(f, fn -> S.setprop(f, "_cred", tostr(found)) end)
+      # Only a HIT is kept: see resolve/1.
+      if found != nil, do: keep(f)
+      :ok
+    else
+      # Exchanging: what the chain resolved is the REFRESH token, kept for
+      # every later purchase. A miss is not fatal here - an explicit
+      # `apikey` may already hold a usable access token, and the API is what
+      # gets to say whether it does.
+      F.locked(f, fn -> S.setprop(f, "_refresh", tostr(found)) end)
+      hold(f, x)
+    end
   end
 
   defp hold(f, x) do
-    cred = held(f)
+    {cred, seen} = held(f)
 
     if cred != "" do
       # A starting access token was supplied. Spend it: if it is stale the
@@ -545,7 +546,7 @@ defmodule ProjectName.Feature.Secrets do
       # No suppression check here: transport/5 returns before resolve/1
       # when auth is off, so a suppressed request never reaches this
       # purchase at all.
-      case buy(f, x) do
+      case buy(f, x, seen) do
         {:ok, _token} ->
           keep(f)
           :ok
@@ -557,21 +558,23 @@ defmodule ProjectName.Feature.Secrets do
   end
 
   # The access token this client already holds: the resolved one, else the
-  # starting `apikey` option.
+  # starting `apikey` option; and the purchases ended when it looked.
   defp held(f) do
-    cred = getcred(f)
+    F.locked(f, fn ->
+      cred = getcred(f)
 
-    if cred != "" do
-      cred
-    else
-      k = tostr(opt(f, "apikey"))
-      S.setprop(f, "_cred", k)
-      k
-    end
+      if cred != "" do
+        {cred, S.getprop(f, "_bought")}
+      else
+        k = tostr(opt(f, "apikey"))
+        S.setprop(f, "_cred", k)
+        {k, S.getprop(f, "_bought")}
+      end
+    end)
   end
 
   defp keep(f) do
-    if S.getprop(f, "_cache") == true, do: S.setprop(f, "_resolved", true)
+    if S.getprop(f, "_cache") == true, do: F.locked(f, fn -> S.setprop(f, "_resolved", true) end)
     nil
   end
 
@@ -585,7 +588,8 @@ defmodule ProjectName.Feature.Secrets do
   # A failed renewal leaves the token held for the API to judge, as a failed
   # purchase on a refusal does.
   defp renew(f, x) do
-    if x != nil and expired?(f), do: F.locked(f, fn -> if expired?(f), do: buy(f, x) end)
+    seen = S.getprop(f, "_bought")
+    if x != nil and expired?(f), do: buy(f, x, seen)
     nil
   end
 
@@ -658,11 +662,9 @@ defmodule ProjectName.Feature.Secrets do
       # token that is already fresh is wasted, and on a provider that
       # invalidates the previous credential on issuance it breaks the first
       # request's own retry.
-      bought =
-        F.locked(f, fn ->
-          current = getcred(f)
-          if current != "" and current != used, do: {:ok, current}, else: buy(f, x)
-        end)
+      seen = S.getprop(f, "_bought")
+      current = getcred(f)
+      bought = if current != "" and current != used, do: {:ok, current}, else: buy(f, x, seen)
 
       case bought do
         {:ok, token} ->
@@ -782,8 +784,10 @@ defmodule ProjectName.Feature.Secrets do
 
   # ---- the exchange --------------------------------------------------------
 
-  # Buy an access token with the refresh token.
-  defp buy(f, x) do
+  # Buy an access token with the refresh token, one purchase at a time. `seen`
+  # counts the purchases that had ended when the request found it needed one:
+  # the result of any that ended since is its result too.
+  defp buy(f, x, seen) do
     client = S.getprop(f, "client")
 
     # TEST MODE BUYS NOTHING. The test feature replaces the transport so no
@@ -794,19 +798,32 @@ defmodule ProjectName.Feature.Secrets do
     # required server variable, for the same reason.
     if S.getprop(client, "mode") != "live" do
       token = "test-" <> x.response
-      S.setprop(f, "_cred", token)
       register(f, token)
+      F.locked(f, fn -> S.setprop(f, "_cred", token) end)
       {:ok, token}
     else
-      case buy_once(f, x) do
-        {:ok, token} ->
-          S.setprop(f, "_cred", token)
-          register(f, token)
-          {:ok, token}
+      {ended, result} =
+        F.flight(f, fn ->
+          ended = S.getprop(f, "_bought")
 
-        other ->
-          other
-      end
+          if ended != seen do
+            {ended, S.getprop(f, "_last")}
+          else
+            result = buy_once(f, x)
+
+            with {:ok, token} <- result, do: register(f, token)
+
+            F.locked(f, fn ->
+              with {:ok, token} <- result, do: S.setprop(f, "_cred", token)
+              S.setprop(f, "_last", result)
+              S.setprop(f, "_bought", ended + 1)
+            end)
+
+            {ended + 1, result}
+          end
+        end)
+
+      if ended > seen, do: result, else: buy(f, x, seen)
     end
   end
 
@@ -888,7 +905,8 @@ defmodule ProjectName.Feature.Secrets do
                err("secrets_exchange_failed",
                  "secrets: token exchange returned no '" <> x.response <> "' field from " <> url)}
             else
-              S.setprop(f, "_renewat", expiry(bodyfield(res, "expires_in")))
+              renewat = expiry(bodyfield(res, "expires_in"))
+              F.locked(f, fn -> S.setprop(f, "_renewat", renewat) end)
               {:ok, token}
             end
           end

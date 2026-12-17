@@ -141,6 +141,10 @@ defmodule ProjectName.Feature do
     end
   end
 
+  # Runs fun once for every process that asks while it runs: each of them
+  # takes its result, and the next to ask after it ends runs it again.
+  def flight(owner, fun), do: ProjectName.Feature.Lock.flight({__MODULE__, :flight, owner}, fun)
+
   # Get-or-create a tracking node on the client under `key`. Each feature of
   # the client writes the client node, so a create takes the client's lock.
   def track_node(client, key, init_node) do
@@ -181,6 +185,7 @@ end
 
 # Grants each lock to one process at a time, in the order they asked, and
 # takes it back from a holder that dies, as the timeout feature's worker can.
+# A flight whose runner fails or dies passes to the first process waiting.
 defmodule ProjectName.Feature.Lock do
   @moduledoc false
   use GenServer
@@ -188,6 +193,26 @@ defmodule ProjectName.Feature.Lock do
   def take(key), do: GenServer.call(server(), {:take, key}, :infinity)
 
   def give(key), do: GenServer.cast(server(), {:give, key, self()})
+
+  def flight(key, fun) do
+    case GenServer.call(server(), {:join, key}, :infinity) do
+      {:landed, result} ->
+        result
+
+      :run ->
+        try do
+          fun.()
+        catch
+          kind, reason ->
+            GenServer.cast(server(), {:land, key, self(), nil})
+            :erlang.raise(kind, reason, __STACKTRACE__)
+        else
+          result ->
+            GenServer.cast(server(), {:land, key, self(), {:landed, result}})
+            result
+        end
+    end
+  end
 
   defp server do
     case Process.whereis(__MODULE__) do
@@ -202,16 +227,30 @@ defmodule ProjectName.Feature.Lock do
     end
   end
 
-  # held: key => {pid, ref}; waiting: key => queue of {from, ref}; keys: ref => key.
+  # held: key => {pid, ref}; waiting: key => queue of {from, ref}; keys: ref => key;
+  # flights: key => {{pid, ref}, [{from, ref}]}, runner and waiters; flying: ref => key.
   # Led by init: an application stopping kills every process its master leads,
   # and this one would go with the application of the process that started it.
   @impl true
   def init(nil) do
     Process.group_leader(self(), Process.whereis(:init))
-    {:ok, %{held: %{}, waiting: %{}, keys: %{}}}
+    {:ok, %{held: %{}, waiting: %{}, keys: %{}, flights: %{}, flying: %{}}}
   end
 
   @impl true
+  def handle_call({:join, key}, {pid, _} = from, state) do
+    ref = Process.monitor(pid)
+    state = %{state | flying: Map.put(state.flying, ref, key)}
+
+    case Map.get(state.flights, key) do
+      nil ->
+        {:reply, :run, %{state | flights: Map.put(state.flights, key, {{pid, ref}, []})}}
+
+      {runner, waiters} ->
+        {:noreply, %{state | flights: Map.put(state.flights, key, {runner, waiters ++ [{from, ref}]})}}
+    end
+  end
+
   def handle_call({:take, key}, {pid, _} = from, state) do
     ref = Process.monitor(pid)
     state = %{state | keys: Map.put(state.keys, ref, key)}
@@ -225,6 +264,30 @@ defmodule ProjectName.Feature.Lock do
   end
 
   @impl true
+  def handle_cast({:land, key, pid, landed}, state) do
+    case Map.get(state.flights, key) do
+      {{^pid, ref}, waiters} ->
+        Process.demonitor(ref, [:flush])
+        state = %{state | flying: Map.delete(state.flying, ref)}
+
+        if nil == landed do
+          {:noreply, rerun(state, key, waiters)}
+        else
+          flying =
+            Enum.reduce(waiters, state.flying, fn {from, wref}, flying ->
+              Process.demonitor(wref, [:flush])
+              GenServer.reply(from, landed)
+              Map.delete(flying, wref)
+            end)
+
+          {:noreply, %{state | flying: flying, flights: Map.delete(state.flights, key)}}
+        end
+
+      _ ->
+        {:noreply, state}
+    end
+  end
+
   def handle_cast({:give, key, pid}, state) do
     case Map.get(state.held, key) do
       {^pid, ref} ->
@@ -253,11 +316,45 @@ defmodule ProjectName.Feature.Lock do
         end
 
       :error ->
-        {:noreply, state}
+        {:noreply, flown(state, ref)}
     end
   end
 
   def handle_info(_msg, state), do: {:noreply, state}
+
+  # A dead runner's flight passes on; a dead waiter is dropped.
+  defp flown(state, ref) do
+    case Map.pop(state.flying, ref) do
+      {nil, _} ->
+        state
+
+      {key, flying} ->
+        state = %{state | flying: flying}
+
+        case Map.get(state.flights, key) do
+          {{_, ^ref}, waiters} ->
+            rerun(state, key, waiters)
+
+          {runner, waiters} ->
+            waiters = Enum.reject(waiters, fn {_, wref} -> wref == ref end)
+            %{state | flights: Map.put(state.flights, key, {runner, waiters})}
+
+          nil ->
+            state
+        end
+    end
+  end
+
+  defp rerun(state, key, waiters) do
+    case waiters do
+      [{{pid, _} = from, ref} | rest] ->
+        GenServer.reply(from, :run)
+        %{state | flights: Map.put(state.flights, key, {{pid, ref}, rest})}
+
+      [] ->
+        %{state | flights: Map.delete(state.flights, key)}
+    end
+  end
 
   # The key goes to the first waiter, or is free when none waits.
   defp pass(state, key) do

@@ -13,6 +13,7 @@ defmodule ProjectName.ConcurrencyTest do
   @rounds 3
   @feature_rounds 20
   @signing_rounds 20
+  @purchase_ms 300
   @width 8
   @added 16
   @masked "a [redacted] b [redacted] c"
@@ -352,20 +353,28 @@ defmodule ProjectName.ConcurrencyTest do
   end
 
   # Answers a token request with a new access token and an API request with a
-  # list of one record, counting each.
-  defp signing_fetch(bought, sent) do
+  # list of one record, counting each. While failing is set, a token request
+  # takes the moment a token endpoint takes and is answered 503.
+  defp signing_fetch(bought, sent, failing \\ nil) do
     fn url, _fetchdef ->
-      body =
-        if String.ends_with?(url, "/auth/token") do
-          S.jm(["access_token", "ACCESS#{:atomics.add_get(bought, 1, 1)}"])
-        else
-          :atomics.add(sent, 1, 1)
-          S.jt([S.jm(["id", "c1"])])
+      {status, body} =
+        cond do
+          not String.ends_with?(url, "/auth/token") ->
+            :atomics.add(sent, 1, 1)
+            {200, S.jt([S.jm(["id", "c1"])])}
+
+          nil != failing and 1 == :atomics.get(failing, 1) ->
+            :atomics.add(bought, 1, 1)
+            Process.sleep(@purchase_ms)
+            {503, nil}
+
+          true ->
+            {200, S.jm(["access_token", "ACCESS#{:atomics.add_get(bought, 1, 1)}"])}
         end
 
       {S.jm([
-         "status", 200,
-         "statusText", "OK",
+         "status", status,
+         "statusText", if(200 == status, do: "OK", else: "Service Unavailable"),
          "headers", S.jm(["content-type", "application/json"]),
          "json", fn -> body end
        ]), nil}
@@ -442,6 +451,54 @@ defmodule ProjectName.ConcurrencyTest do
         assert total == :atomics.get(sent, 1)
         assert total == signed, "hmac.signed is #{signed} after #{total} requests"
         assert @signing_rounds == tokens, "#{@signing_rounds} clients bought #{tokens} tokens"
+    end
+  end
+
+  # First requests at once on one client while its token endpoint fails: they
+  # make one purchase between them and each fails with its error, and the
+  # first request after it buys again.
+  @tag timeout: 120_000
+  test "concurrent first requests share one failed purchase" do
+    features = S.getprop(ProjectName.Config.shared_config(), "feature")
+    entname = first_lister()
+    scheme = hmac_scheme()
+
+    cond do
+      nil == S.getprop(features, "hmac") or nil == S.getprop(features, "secrets") ->
+        IO.puts("purchase: skipped, this SDK lacks the hmac or the secrets feature")
+
+      nil == scheme ->
+        IO.puts("purchase: skipped, this SDK declares no hmac scheme")
+
+      nil == entname ->
+        IO.puts("purchase: skipped, no entity of this SDK lists")
+
+      true ->
+        made = :atomics.new(1, [])
+        sent = :atomics.new(1, [])
+        failing = :atomics.new(1, [])
+        :atomics.put(failing, 1, 1)
+        client = signing_client(scheme, signing_fetch(made, sent, failing))
+
+        raised =
+          at_once(fn _n ->
+            failed = list_on(client, entname)
+            if nil != failed, do: raise(inspect(failed))
+          end)
+
+        shared =
+          Enum.count(raised, &String.contains?(Exception.message(&1), "token exchange failed: 503"))
+
+        first = :atomics.get(made, 1)
+        :atomics.put(failing, 1, 0)
+        after_failure = list_on(client, entname)
+
+        IO.puts("purchase: #{shared} of #{@width} first requests shared #{first} failed purchase(s)")
+
+        assert 1 == first, "#{@width} first requests made #{first} purchases"
+        assert @width == shared, "#{shared} of #{@width} first requests failed with the purchase's error"
+        assert nil == after_failure, "the request after the failure failed: " <> inspect(after_failure)
+        assert 2 == :atomics.get(made, 1)
     end
   end
 
