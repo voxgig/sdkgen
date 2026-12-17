@@ -5187,323 +5187,6 @@ fn authnull_probe() {
       return run(cargo, ['test', '--test', 'authnull_probe'], sdkroot)
     },
   },
-  {
-    target: 'kotlin',
-    needs: 'gradle (which resolves the Kotlin plugin from the network)',
-    probe: 'test/AuthNullProbe.kt',
-    source: `package voxgig.demosdk.sdktest
-
-// \`auth: null\` must suppress an explicit apikey ON THE WIRE - in the headers
-// the transport is handed - not merely in the options map.
-//
-// An options-level assertion is not enough: lean's prepareAuth never read
-// options.auth at all, so a port of that shape passes an options check while
-// still transmitting the credential. This drives the real makeOptions (through
-// the constructor) and a real entity operation, and asserts on what a mock
-// fetcher receives.
-//
-// The baseline fails loudly if an ordinary apikey stops being sent, because
-// the suppression alone cannot fail visibly: with no apikey nothing goes on
-// the wire either way, so a probe without the baseline passes with the defect
-// live.
-
-import org.junit.jupiter.api.Assertions.assertTrue
-import org.junit.jupiter.api.Test
-
-import voxgig.demosdk.core.Context
-import voxgig.demosdk.core.DemoSDK
-
-class AuthNullProbe {
-
-  private var seen: String? = null
-  private var had = false
-
-  // \`called\` matters as much as \`had\`. If the suppressed path fails before
-  // the transport runs, \`had\` stays false - indistinguishable from a
-  // successful suppression - and this would pass on a broken SDK. The baseline
-  // cannot catch that, since it exercises different options.
-  private var called = false
-
-  private fun wire(opts: MutableMap<String, Any?>) {
-    seen = null
-    had = false
-    called = false
-
-    val full = LinkedHashMap<String, Any?>(opts)
-    val mock: (Context, String, MutableMap<String, Any?>) -> Any? = { _, _, fetchdef ->
-      called = true
-      val h = fetchdef["headers"]
-      if (h is Map<*, *>) {
-        // Presence separately from value: a present-but-empty header is not
-        // suppression, and reading the value alone cannot tell them apart.
-        had = h.containsKey("authorization")
-        seen = h["authorization"]?.toString()
-      }
-      val res = linkedMapOf<String, Any?>()
-      res["status"] = 200
-      res["statusText"] = "OK"
-      res["headers"] = linkedMapOf<String, Any?>()
-      res["body"] = "{}"
-      res
-    }
-    full["utility"] = linkedMapOf<String, Any?>("fetcher" to mock)
-
-    // The plain constructor, not a test client: the \`test\` feature is
-    // transport: 'base' and REPLACES the transport by design, so a client in
-    // test mode would shadow the mock and this would assert nothing.
-    val sdk = DemoSDK(full)
-    try {
-      sdk.planet(null).create(linkedMapOf<String, Any?>("name" to "p1"), null)
-    }
-    catch (ignored: Throwable) {
-    }
-  }
-
-  @Test
-  fun authNullBeatsAnExplicitApikey() {
-    val fail = ArrayList<String>()
-
-    wire(linkedMapOf<String, Any?>("apikey" to "OPTKEY01"))
-    if (!had || "OPTKEY01" != seen) {
-      fail.add("baseline broken: an ordinary apikey was not sent (had=" + had +
-        " value=" + seen + ")")
-    }
-
-    val supp = linkedMapOf<String, Any?>("apikey" to "OPTKEY01")
-    supp["auth"] = null
-    wire(supp)
-    if (!called) {
-      fail.add("the request never reached the transport, so nothing was proved " +
-        "about suppression - the suppressed path failed earlier")
-    }
-    if (had) {
-      fail.add("auth null did not suppress the credential - sent " + seen)
-    }
-
-    assertTrue(fail.isEmpty(), fail.joinToString("; "))
-  }
-}
-`,
-    exec: (sdkroot) => {
-      if ('win32' === process.platform) {
-        return {
-          skip: 'gradle hangs on windows (it does not fail - it never ' +
-            'returns), and this lane already runs on ubuntu and macos, ' +
-            'where the behaviour it pins is identical',
-        }
-      }
-
-      const gradle = toolchain('gradle')
-      if (null == gradle) return null
-
-      const built = run(gradle, ['--console=plain', 'compileTestKotlin'], sdkroot)
-      if (built.timedOut) return built
-      if (!built.ok) return { ...built, phase: 'build' }
-
-      return run(gradle, ['--console=plain', 'test', '--tests', '*AuthNullProbe*'],
-        sdkroot)
-    },
-  },
-  {
-    target: 'csharp',
-    needs: 'dotnet',
-    probe: 'test/AuthNullProbe.cs',
-    source: `// \`auth: null\` must suppress an explicit apikey ON THE WIRE - in the headers
-// the transport is handed - not merely in the options map.
-//
-// An options-level assertion is not enough: lean's prepareAuth never read
-// options.auth at all, so a port of that shape passes an options check while
-// still transmitting the credential. This drives the real MakeOptions (through
-// the constructor) and a real entity operation, and asserts on what a mock
-// fetcher receives.
-//
-// The baseline fails loudly if an ordinary apikey stops being sent, because
-// the suppression alone cannot fail visibly: with no apikey nothing goes on
-// the wire either way, so a probe without the baseline passes with the defect
-// live.
-
-using DemoSdk;
-
-public static class AuthNullProbe
-{
-    private static string? seen;
-    private static bool had;
-
-    // \`called\` matters as much as \`had\`. If the suppressed path fails before
-    // the transport runs, \`had\` stays false - indistinguishable from a
-    // successful suppression - and this would pass on a broken SDK. The
-    // baseline cannot catch that, since it exercises different options.
-    private static bool called;
-
-    private static void Wire(Dictionary<string, object?> opts)
-    {
-        seen = null;
-        had = false;
-        called = false;
-
-        var full = new Dictionary<string, object?>(opts);
-
-        // A NATURAL lambda, as a caller writes it - NOT declared as
-        // FetcherFunc. C# delegate types are nominal, so this is a Func and
-        // not an instance of FetcherFunc at all; declaring it as the named
-        // type would exercise only the form that already worked.
-        var mock = (Context ctx, string fullurl, Dictionary<string, object?> fetchdef) =>
-        {
-            called = true;
-            if (fetchdef.TryGetValue("headers", out var hraw) &&
-                hraw is Dictionary<string, object?> headers)
-            {
-                // Presence separately from value: a present-but-empty header
-                // is not suppression, and reading the value alone cannot tell
-                // the two apart.
-                had = headers.ContainsKey("authorization");
-                seen = headers.TryGetValue("authorization", out var v) && null != v
-                    ? Convert.ToString(v)
-                    : null;
-            }
-            return (object?)new Dictionary<string, object?>
-            {
-                ["status"] = 200,
-                ["statusText"] = "OK",
-                ["headers"] = new Dictionary<string, object?>(),
-                ["json"] = (Func<object?>)(() => new Dictionary<string, object?>()),
-                ["body"] = "{}",
-            };
-        };
-        full["utility"] = new Dictionary<string, object?> { ["fetcher"] = mock };
-
-        // The plain constructor, not a test client: the \`test\` feature is
-        // transport: 'base' and REPLACES the transport by design, so a client
-        // in test mode would shadow the mock and this would assert nothing.
-        var sdk = new DemoSDK(full);
-        try
-        {
-            sdk.Planet(null).Create(new Dictionary<string, object?> { ["name"] = "p1" }, null);
-        }
-        catch (Exception)
-        {
-        }
-    }
-
-    public static int Main()
-    {
-        var fail = new List<string>();
-
-        foreach (var explicitNull in new[] { false, true })
-        {
-            // A client without a credential says so with auth null; an empty
-            // auth block is refused at construction.
-            var options = new Dictionary<string, object?>
-            {
-                ["auth"] = null,
-                ["base"] = "http://localhost:8000",
-            };
-            var keys = new[] { "apikey", "secret", "prefix", "suffix" };
-            if (explicitNull)
-            {
-                foreach (var key in keys) options[key] = null;
-            }
-            var normalized = new DemoSDK(options).OptionsMap();
-            foreach (var key in keys)
-            {
-                if (!normalized.TryGetValue(key, out var value) || !Equals(value, ""))
-                    fail.Add(key + " did not receive its scalar default");
-            }
-            if (!Equals(normalized["base"], "http://localhost:8000"))
-                fail.Add("base override was lost");
-            Wire(options);
-            if (!called || had) fail.Add("credential-free request did not reach the transport");
-        }
-
-        Wire(new Dictionary<string, object?> { ["apikey"] = "OPTKEY01" });
-        if (!had || "OPTKEY01" != seen)
-        {
-            fail.Add("baseline broken: an ordinary apikey was not sent (had=" + had +
-                " value=" + seen + ")");
-        }
-
-        var supp = new Dictionary<string, object?> { ["apikey"] = "OPTKEY01" };
-        supp["auth"] = null;
-        Wire(supp);
-        if (!called)
-        {
-            fail.Add("the request never reached the transport, so nothing was proved " +
-                "about suppression - the suppressed path failed earlier");
-        }
-        if (had)
-        {
-            fail.Add("auth null did not suppress the credential - sent " + seen);
-        }
-
-        foreach (var f in fail)
-        {
-            Console.WriteLine("FAIL: " + f);
-        }
-        Console.WriteLine("auth-null probe: " + (0 == fail.Count ? "ok" : "FAILED"));
-        return 0 == fail.Count ? 0 : 1;
-    }
-}
-`,
-    exec: (sdkroot) => {
-      const dotnet = toolchain('dotnet')
-      if (null == dotnet) return null
-
-      // A standalone console project referencing the SDK, rather than the
-      // generated xunit test project: with no PackageReference there is no
-      // nuget graph to restore, and no test framework that can fail
-      // independently of what is being probed.
-      const sdkproj = Fs.readdirSync(sdkroot).filter((n) => n.endsWith('.csproj'))
-      if (1 !== sdkproj.length) {
-        return {
-          ok: false,
-          phase: 'build',
-          out: 'expected exactly one .csproj at the SDK root, found: ' +
-            JSON.stringify(sdkproj),
-        }
-      }
-
-      // Read the framework rather than hardcode it: the probe and the library
-      // it references have to agree, and a bumped TargetFramework should not
-      // silently strand this lane.
-      const csproj = Fs.readFileSync(Path.join(sdkroot, sdkproj[0]), 'utf8')
-      const tfm = (csproj.match(/<TargetFramework>([^<]+)<\/TargetFramework>/) || [])[1]
-      if (null == tfm) {
-        return { ok: false, phase: 'build', out: 'no <TargetFramework> in ' + sdkproj[0] }
-      }
-
-      const dir = Path.join(sdkroot, 'zz-authnull')
-      Fs.mkdirSync(dir, { recursive: true })
-
-      // EnableDefaultCompileItems off, and the probe pulled in by an explicit
-      // path: the default glob would take nothing here (the .cs lives in
-      // test/) and adding a .cs beside this csproj would put it into the
-      // library's glob as well.
-      Fs.writeFileSync(Path.join(dir, 'AuthNullProbe.csproj'),
-        '<Project Sdk="Microsoft.NET.Sdk">\n' +
-        '  <PropertyGroup>\n' +
-        '    <OutputType>Exe</OutputType>\n' +
-        '    <TargetFramework>' + tfm + '</TargetFramework>\n' +
-        '    <Nullable>enable</Nullable>\n' +
-        '    <ImplicitUsings>enable</ImplicitUsings>\n' +
-        '    <LangVersion>12</LangVersion>\n' +
-        '    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>\n' +
-        '    <AssemblyName>AuthNullProbe</AssemblyName>\n' +
-        '    <NoWarn>$(NoWarn);CS8600;CS8601;CS8602;CS8603;CS8604;CS8618;CS8625</NoWarn>\n' +
-        '  </PropertyGroup>\n' +
-        '  <ItemGroup>\n' +
-        '    <Compile Include="../test/AuthNullProbe.cs" />\n' +
-        '    <ProjectReference Include="../' + sdkproj[0] + '" />\n' +
-        '  </ItemGroup>\n' +
-        '</Project>\n')
-
-      const proj = Path.join(dir, 'AuthNullProbe.csproj')
-      const built = run(dotnet, ['build', '--nologo', '-v', 'quiet', proj], sdkroot)
-      if (built.timedOut) return built
-      if (!built.ok) return { ...built, phase: 'build' }
-
-      return run(dotnet, ['run', '--no-build', '--project', proj], sdkroot)
-    },
-  },
 ]
 
 
@@ -6212,11 +5895,6 @@ const AUTHNULL_STANDALONE = ['go', 'elixir']
 
 
 const AUTHNULL_UNCOVERED: Record<string, string> = {
-  swift: 'pinned by the shipped tm/swift/Tests/ProjectNameSDKTests/feature/' +
-    'secrets/SecretsFeatureTest.swift ' +
-    '("testAuthNullSuppressesTheCredentialChainOrNoChain"), which the swift ' +
-    'secrets lane in this file runs through `swift test`',
-
   lua: 'a table stores no nil, so the suppression is spelt `auth = false`, which ' +
     'make_options holds out of validate and then drops, leaving prepare_auth no ' +
     'auth block; no lane pins it yet',
@@ -6233,10 +5911,6 @@ const AUTHNULL_UNCOVERED: Record<string, string> = {
   ocaml: 'pinned by the shipped tm/ocaml/test/feature/secrets/t_secrets.ml ' +
     '("auth.null_suppresses_the_credential_chain_or_no_chain"), which the ' +
     'ocaml secrets lane in this file runs through the generated Makefile',
-
-  scala: 'compiled and executed by hand on scala-cli 1.15.0 / Scala 3.8.4 ' +
-    '(the generated SDK\'s own `make test`, plus a direct auth:null probe ' +
-    'on header, query and cookie placements); no sdkgen CI lane yet',
 }
 
 
@@ -6253,7 +5927,7 @@ const AUTHNULL_NOT_APPLICABLE = ['go-cli', 'go-mcp', 'py-data']
 
 // Targets that refuse `auth: null` and switch auth off with `auth.active`,
 // which their own lanes pin.
-const AUTHNULL_REFUSED = ['ts', 'js']
+const AUTHNULL_REFUSED = ['ts', 'js', 'csharp', 'kotlin', 'scala', 'swift']
 
 
 // The lists above are only worth having if something holds them to the
@@ -7578,8 +7252,304 @@ const MIGRATION_TESTS: Record<string, string> = {
 }
 
 
-// The ts and js constructors refuse every key the migration page lists. A
-// target joins with a probe of its own language.
+// The client class of an SDK and what its source opens with: the line that
+// names its package or namespace.
+function migrationClient(sdkroot: string, ext: string): { cls: string, src: string } {
+  const core = Path.join(sdkroot, 'core')
+  const file = Fs.readdirSync(core).find((f: string) => f.endsWith('SDK.' + ext))!
+  return { cls: file.slice(0, -('.' + ext).length), src: Fs.readFileSync(Path.join(core, file), 'utf8') }
+}
+
+
+// A port's form of MIGRATION_PROBE: it reads each group's cases from
+// migration-<group>.json and writes a line per case to migration-<group>.out.
+const MIGRATION_PROBE_KOTLIN = (pkg: string, cls: string) => `package ${pkg}.sdktest
+
+import java.io.File
+
+import org.junit.jupiter.api.Test
+
+import ${pkg}.core.${cls}
+import ${pkg}.core.SdkError
+import ${pkg}.utility.Json
+
+class MigrationProbe {
+
+  private fun live(v: Any?): Any? = when (v) {
+    "#FN" -> { _: Any? -> null }
+    is List<*> -> v.mapTo(ArrayList<Any?>()) { live(it) }
+    is Map<*, *> -> LinkedHashMap<String, Any?>().also { m -> v.forEach { (k, x) -> m[k.toString()] = live(x) } }
+    else -> v
+  }
+
+  private fun quote(s: String?): String {
+    if (null == s) return "null"
+    val out = StringBuilder("\\"")
+    for (c in s) {
+      when {
+        '"' == c || '\\\\' == c -> out.append('\\\\').append(c)
+        c < ' ' -> out.append(String.format("\\\\u%04x", c.code))
+        else -> out.append(c)
+      }
+    }
+    return out.append('"').toString()
+  }
+
+  @Test
+  fun eachCase() {
+    for (group in listOf(${Object.keys(MIGRATION_TESTS).map((g) => '"' + g + '"').join(', ')})) {
+      val out = StringBuilder()
+      for (c in Json.parse(File("migration-" + group + ".json").readText()) as List<*>) {
+        val case = c as Map<*, *>
+        val name = quote(case["name"].toString())
+        val line = try {
+          @Suppress("UNCHECKED_CAST")
+          ${cls}(live(case["opts"]) as MutableMap<String, Any?>)
+          "{\\"name\\":" + name + ",\\"made\\":true}"
+        }
+        catch (err: SdkError) {
+          "{\\"name\\":" + name + ",\\"code\\":" + quote(err.code) + ",\\"message\\":" + quote(err.message) + "}"
+        }
+        catch (err: Throwable) {
+          "{\\"name\\":" + name + ",\\"code\\":null,\\"message\\":" + quote(err.toString()) + "}"
+        }
+        out.append("migration ").append(line).append('\\n')
+      }
+      File("migration-" + group + ".out").writeText(out.toString())
+    }
+  }
+}
+`
+
+const MIGRATION_PROBE_CSHARP = (ns: string, cls: string, error: string) => `using System.Text.Json;
+
+using ${ns};
+
+public static class MigrationProbe
+{
+    private static object? Live(JsonElement e) => e.ValueKind switch
+    {
+        JsonValueKind.Object => e.EnumerateObject().ToDictionary(p => p.Name, p => Live(p.Value)),
+        JsonValueKind.Array => e.EnumerateArray().Select(Live).ToList(),
+        JsonValueKind.String => "#FN" == e.GetString() ? (Func<object?, object?>)(_ => null) : e.GetString(),
+        JsonValueKind.Number => e.TryGetInt64(out var n) ? n : e.GetDouble(),
+        JsonValueKind.True => true,
+        JsonValueKind.False => false,
+        _ => null,
+    };
+
+    public static int Main()
+    {
+        foreach (var group in new[] { ${Object.keys(MIGRATION_TESTS).map((g) => '"' + g + '"').join(', ')} })
+        {
+            var lines = new List<string>();
+            using var cases = JsonDocument.Parse(File.ReadAllText("migration-" + group + ".json"));
+            foreach (var c in cases.RootElement.EnumerateArray())
+            {
+                var name = c.GetProperty("name").GetString();
+                Dictionary<string, object?> line;
+                try
+                {
+                    new ${cls}((Dictionary<string, object?>?)Live(c.GetProperty("opts")));
+                    line = new() { ["name"] = name, ["made"] = true };
+                }
+                catch (${error} err)
+                {
+                    line = new() { ["name"] = name, ["code"] = err.Code, ["message"] = err.Message };
+                }
+                catch (Exception err)
+                {
+                    line = new() { ["name"] = name, ["code"] = null, ["message"] = err.ToString() };
+                }
+                lines.Add("migration " + JsonSerializer.Serialize(line));
+            }
+            File.WriteAllLines("migration-" + group + ".out", lines);
+        }
+        return 0;
+    }
+}
+`
+
+const MIGRATION_PROBE_SCALA = (pkg: string, cls: string) => `import java.nio.file.{Files, Path}
+import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
+
+import ${pkg}.core.{${cls}, SdkError}
+import ${pkg}.utility.Json
+
+object MigrationProbe {
+
+  private def live(v: Object): Object = v match {
+    case "#FN" => ((_: Object) => null): Object
+    case list: JList[?] =>
+      val out = new ArrayList[Object]()
+      list.forEach(x => out.add(live(x.asInstanceOf[Object])))
+      out
+    case map: JMap[?, ?] =>
+      val out = new LinkedHashMap[String, Object]()
+      map.forEach((k, x) => out.put(String.valueOf(k), live(x.asInstanceOf[Object])))
+      out
+    case _ => v
+  }
+
+  private def quote(s: String): String =
+    if (null == s) "null"
+    else s.flatMap {
+      case c @ ('"' | '\\\\') => "\\\\" + c
+      case c if c < ' ' => "\\\\u%04x".format(c.toInt)
+      case c => c.toString
+    }.mkString("\\"", "", "\\"")
+
+  def main(args: Array[String]): Unit = {
+    for (group <- Seq(${Object.keys(MIGRATION_TESTS).map((g) => '"' + g + '"').join(', ')})) {
+      val out = new StringBuilder
+      Json.parse(Files.readString(Path.of("migration-" + group + ".json"))).asInstanceOf[JList[Object]].forEach { c =>
+        val one = c.asInstanceOf[JMap[String, Object]]
+        val name = quote(String.valueOf(one.get("name")))
+        val line =
+          try {
+            new ${cls}(live(one.get("opts")).asInstanceOf[JMap[String, Object]])
+            "{\\"name\\":" + name + ",\\"made\\":true}"
+          }
+          catch {
+            case err: SdkError =>
+              "{\\"name\\":" + name + ",\\"code\\":" + quote(err.code) + ",\\"message\\":" + quote(err.getMessage) + "}"
+            case err: Throwable =>
+              "{\\"name\\":" + name + ",\\"code\\":null,\\"message\\":" + quote(err.toString) + "}"
+          }
+        out.append("migration ").append(line).append('\\n')
+      }
+      Files.writeString(Path.of("migration-" + group + ".out"), out.toString)
+    }
+  }
+}
+`
+
+const MIGRATION_PROBE_SWIFT = (module: string, cls: string, error: string) => `import Foundation
+import XCTest
+
+@testable import ${module}
+
+final class MigrationProbe: XCTestCase {
+
+  private func live(_ v: Value) -> Value {
+    switch v {
+    case .string(let s) where "#FN" == s: return .nat({ (_: Value) -> Value in .null })
+    case .list(let l): return .list(l.items.map(live))
+    case .map(let m): return .map(m.entries.map { ($0.key, live($0.value)) })
+    default: return v
+    }
+  }
+
+  func testEachCase() throws {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    for group in [${Object.keys(MIGRATION_TESTS).map((g) => '"' + g + '"').join(', ')}] {
+      let text = try String(contentsOf: root.appendingPathComponent("migration-" + group + ".json"), encoding: .utf8)
+      guard case .list(let cases) = try JSON.parse(text) else { return XCTFail("no cases") }
+      var out = ""
+      for c in cases.items {
+        guard case .map(let one) = c else { continue }
+        let name = one.entries["name"] ?? .null
+        var line: [(String, Value)]
+        do {
+          guard case .map(let opts) = live(one.entries["opts"] ?? .map([(String, Value)]())) else { continue }
+          _ = try ${cls}(opts)
+          line = [("name", name), ("made", .bool(true))]
+        } catch let err as ${error} {
+          line = [("name", name), ("code", .string(err.code)), ("message", .string(err.message))]
+        } catch {
+          line = [("name", name), ("code", .null), ("message", .string(String(describing: error)))]
+        }
+        out += "migration " + JSON.stringify(.map(line)) + "\\n"
+      }
+      try out.write(to: root.appendingPathComponent("migration-" + group + ".out"), atomically: true, encoding: .utf8)
+    }
+  }
+}
+`
+
+
+// A port's lane: its probe written into the SDK, then built and run by the
+// target's own toolchain; null where that toolchain is missing.
+const MIGRATION_LANES: { target: string, needs: string, run: (sdkroot: string) => Run | null }[] = [
+  {
+    target: 'kotlin',
+    needs: 'gradle (which resolves the Kotlin plugin from the network)',
+    run: (sdkroot) => {
+      const cmd = gradleTest('*MigrationProbe*')
+      if (null == cmd) return null
+      const { cls, src } = migrationClient(sdkroot, 'kt')
+      const pkg = /^package\s+([\w.]+)\.core/m.exec(src)![1]
+      Fs.writeFileSync(Path.join(sdkroot, 'test', 'MigrationProbe.kt'), MIGRATION_PROBE_KOTLIN(pkg, cls))
+      return run(cmd.bin, cmd.args, sdkroot, undefined, 30 * 60 * 1000)
+    },
+  },
+  {
+    target: 'csharp',
+    needs: 'dotnet',
+    // A console project referencing the SDK, as the probe needs no test framework.
+    run: (sdkroot) => {
+      const dotnet = toolchain('dotnet')
+      if (null == dotnet) return null
+      const { cls, src } = migrationClient(sdkroot, 'cs')
+      const ns = /^namespace\s+([\w.]+)/m.exec(src)![1]
+      const sdkproj = Fs.readdirSync(sdkroot).find((n: string) => n.endsWith('.csproj'))!
+      const tfm = /<TargetFramework>([^<]+)<\/TargetFramework>/
+        .exec(Fs.readFileSync(Path.join(sdkroot, sdkproj), 'utf8'))![1]
+      const dir = Path.join(sdkroot, 'zz-migration')
+      Fs.mkdirSync(dir, { recursive: true })
+      Fs.writeFileSync(Path.join(dir, 'MigrationProbe.cs'),
+        MIGRATION_PROBE_CSHARP(ns, cls, cls.replace(/SDK$/, 'Error')))
+      Fs.writeFileSync(Path.join(dir, 'MigrationProbe.csproj'),
+        '<Project Sdk="Microsoft.NET.Sdk">\n' +
+        '  <PropertyGroup>\n' +
+        '    <OutputType>Exe</OutputType>\n' +
+        '    <TargetFramework>' + tfm + '</TargetFramework>\n' +
+        '    <Nullable>enable</Nullable>\n' +
+        '    <ImplicitUsings>enable</ImplicitUsings>\n' +
+        '    <AssemblyName>MigrationProbe</AssemblyName>\n' +
+        '  </PropertyGroup>\n' +
+        '  <ItemGroup>\n' +
+        '    <ProjectReference Include="../' + sdkproj + '" />\n' +
+        '  </ItemGroup>\n' +
+        '</Project>\n')
+      const proj = Path.join(dir, 'MigrationProbe.csproj')
+      const built = run(dotnet, ['build', '--nologo', '-v', 'quiet', proj], sdkroot, undefined, 30 * 60 * 1000)
+      return built.ok ? run(dotnet, ['run', '--no-build', '--project', proj], sdkroot) : built
+    },
+  },
+  {
+    target: 'scala',
+    needs: 'scala-cli (which resolves the Scala compiler from the network)',
+    run: (sdkroot) => {
+      const scalacli = toolchain('scala-cli')
+      if (null == scalacli) return null
+      const { cls, src } = migrationClient(sdkroot, 'scala')
+      const pkg = /^package\s+([\w.]+)\.core/m.exec(src)![1]
+      Fs.writeFileSync(Path.join(sdkroot, 'sdktest', 'MigrationProbe.scala'), MIGRATION_PROBE_SCALA(pkg, cls))
+      return run(scalacli, ['run', '.', '--main-class', 'MigrationProbe'], sdkroot, undefined,
+        30 * 60 * 1000)
+    },
+  },
+  {
+    target: 'swift',
+    needs: 'swift',
+    run: (sdkroot) => {
+      const swift = toolchain('swift')
+      if (null == swift) return null
+      const tests = Fs.readdirSync(Path.join(sdkroot, 'Tests')).find((n: string) => n.endsWith('SdkTests'))!
+      const module = tests.slice(0, -'Tests'.length)
+      Fs.writeFileSync(Path.join(sdkroot, 'Tests', tests, 'MigrationProbe.swift'), MIGRATION_PROBE_SWIFT(
+        module, module.replace(/Sdk$/, 'SDK'), module.replace(/Sdk$/, 'Error')))
+      return run(swift, ['test', '-j', '2', '--filter', 'MigrationProbe'], sdkroot, undefined,
+        30 * 60 * 1000)
+    },
+  },
+]
+
+
+// The ts and js constructors refuse every key the migration page lists, and
+// each port that has a probe of its own language in MIGRATION_LANES.
 describe('a client refuses each option key 5.0.0 moves, retypes or retires', () => {
 
   let tmp = ''
@@ -7591,7 +7561,7 @@ describe('a client refuses each option key 5.0.0 moves, retypes or retires', () 
       Fs.mkdirSync(sdkroot, { recursive: true })
       built.set(target, generateTo(target, sdkroot, MIGRATION_MODEL, MIGRATION_FEATURES)
         .then(() => {
-          linkDeps(sdkroot)
+          if ('ts' === target || 'js' === target) linkDeps(sdkroot)
           const res = 'ts' === target ? tsc(sdkroot, 'src') : null
           ok(null == res || res.ok, target + ': the SDK did not build:\n' + tail(res?.out ?? ''))
           return sdkroot
@@ -7628,6 +7598,40 @@ describe('a client refuses each option key 5.0.0 moves, retypes or retires', () 
         ok(ran.ok, target + ': the migration probe failed:\n' + tail(ran.out, 60))
         deepStrictEqual(migrationFailures(cases, ran.out), [],
           target + ': ' + cases.length + ' case(s), probe output:\n' + tail(ran.out))
+      })
+    }
+  }
+
+  // A port builds and runs its probe once, over the cases of every group.
+  const probed = new Map<string, Promise<{ sdkroot: string, ran: Run | null }>>()
+  const probeFor = (lane: typeof MIGRATION_LANES[number]) => {
+    if (!probed.has(lane.target)) {
+      probed.set(lane.target, sdkFor(lane.target).then((sdkroot) => {
+        const m = migration(lane.target)
+        for (const group of Object.keys(MIGRATION_TESTS)) {
+          Fs.writeFileSync(Path.join(sdkroot, 'migration-' + group + '.json'),
+            JSON.stringify(migrationCases(m, group)))
+        }
+        return { sdkroot, ran: lane.run(sdkroot) }
+      }))
+    }
+    return probed.get(lane.target)!
+  }
+
+  for (const lane of MIGRATION_LANES) {
+    for (const [group, title] of Object.entries(MIGRATION_TESTS)) {
+      test(lane.target + ': ' + title, async (t) => {
+        const cases = migrationCases(migration(lane.target), group)
+        ok(cases.some((c) => null != c.code), lane.target + ': no ' + group + ' option to refuse')
+
+        const { sdkroot, ran } = await probeFor(lane)
+        if (null == ran) return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+        ok(ran.ok, lane.target + ': the migration probe failed:\n' + tail(ran.out, 60))
+
+        const file = Path.join(sdkroot, 'migration-' + group + '.out')
+        const out = Fs.existsSync(file) ? Fs.readFileSync(file, 'utf8') : ''
+        deepStrictEqual(migrationFailures(cases, out), [],
+          lane.target + ': ' + cases.length + ' case(s), probe output:\n' + tail(out))
       })
     }
   }

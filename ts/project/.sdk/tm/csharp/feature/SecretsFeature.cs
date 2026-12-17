@@ -463,7 +463,7 @@ public class SecretsFeature : BaseFeature
     // from a miss it must not keep.
     private bool ResolveOnce()
     {
-        if (null == _sek || AuthSuppressed())
+        if (null == _sek || !AuthOn())
         {
             return false;
         }
@@ -624,7 +624,7 @@ public class SecretsFeature : BaseFeature
     {
         // A refusal of an unauthenticated request is not an expired token,
         // and retrying would transmit the credential that auth off withholds.
-        if (AuthSuppressed())
+        if (!AuthOn())
         {
             return inner(ctx, url, fetchdef);
         }
@@ -699,22 +699,21 @@ public class SecretsFeature : BaseFeature
         return false;
     }
 
-    // PrepareAuth's decision: suppressed where the config declares no auth,
-    // and where the caller switched auth off.
-    private bool AuthSuppressed()
+    // PrepareAuth's decision: auth the config declares, not switched off by the caller.
+    private bool AuthOn()
     {
-        return !_declared || SdkOption.Option(_rootctx, SdkOption.OPTION["auth.active"]) is false;
+        return _declared && SdkOption.Option(_rootctx, SdkOption.OPTION["auth.active"]) is not false;
     }
 
     // Where PrepareAuth placed the credential the API refused: a header, the
     // query of the URL sent again, or the cookie.
     private string Reauth(string url, Dictionary<string, object?>? fetchdef, string token)
     {
-        // Suppressed auth means NO credential, the same answer PrepareAuth
-        // gives. Reached defensively - WithRefresh does not retry at all
-        // when auth is suppressed - but this is the function that writes
-        // the credential, so it is where the rule has to hold.
-        var on = !AuthSuppressed();
+        // Auth off means NO credential, the same answer PrepareAuth gives.
+        // Reached defensively - WithRefresh does not retry at all with auth
+        // off - but this is the function that writes the credential, so it
+        // is where the rule has to hold.
+        var on = AuthOn();
         var given = SdkOption.Option(_rootctx, SdkOption.OPTION["auth.name"]) as string;
         var name = string.IsNullOrEmpty(given) ? _credname : given;
 

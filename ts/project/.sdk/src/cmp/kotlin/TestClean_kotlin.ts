@@ -419,7 +419,8 @@ class CleanTest {
       feature["log"] = linkedMapOf<String, Any?>("active" to true, "logger" to logger)
     }
     if (fhHasFeature("debug")) {
-      feature["debug"] = linkedMapOf<String, Any?>("active" to true, "trace" to true, "sink" to capture("debug"))
+      val sink = capture("debug")
+      feature["debug"] = linkedMapOf<String, Any?>("active" to true, "trace" to true, "sink" to sink)
     }
     if (fhHasFeature("audit")) {
       feature["audit"] = linkedMapOf<String, Any?>("active" to true, "sink" to capture("audit"))
