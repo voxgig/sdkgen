@@ -4115,14 +4115,17 @@ the request that updated the record most recently, which need not be the
 request that started last, and a program reads a record once the requests it
 describes have returned.
 
-In `elixir` and `ocaml` the `secrets` feature now buys one token at a time,
-as in `go`: requests that find the token missing, expired or spent at once
+In `elixir` and `ocaml` the `secrets` feature now buys one token at a time, as
+in `go`: requests at once that find no token, or find it expired or spent,
 wait for one purchase and send the token it bought, where each of them bought
-a token of its own before. An `elixir` SDK grants each feature's lock to one
-process at a time, in the order the processes asked, through a process of its
-own, `<Name>.Feature.Lock`, which it starts when a feature first takes a lock.
-A process that dies holding a lock, as the `timeout` feature's worker can,
-passes it on.
+a token of its own before. When that purchase fails, each of them fails with
+its error, and no lock is held while the token is bought. An `elixir` SDK
+grants each feature's lock to one process at a time, in the order the
+processes asked, through a process of its own, `<Name>.Feature.Lock`, which it
+starts when a feature first takes a lock. A process that dies holding a lock,
+as the `timeout` feature's worker can, passes it on, and the lock process
+takes `init` as its group leader, so an application that stops does not stop
+it too.
 
 The `test` feature's mock kept the records of a test-mode client where each
 request of the client read and wrote them, so requests made at once on one
@@ -4211,16 +4214,17 @@ The files of each target change as follows.
 | `clojure` | `test/sdk/test/concurrency.clj` | Two new checks: one makes requests at once with each feature active, and one runs the check of `test/sdk/test/concurrency_testmode.clj` where the SDK has that file. |
 | `clojure` | `test/sdk/test/concurrency_testmode.clj` | New, where an entity's load takes a path parameter: a check loads it from one test-mode client on eight threads at once. |
 | `clojure` | `test/sdk/test/feature.clj` | A check that twenty calls, half of them failing, leave the `audit` feature holding none of them. |
-| `elixir` | `lib/<name>/feature.ex` | `locked/2` takes a feature's lock from `<Name>.Feature.Lock`, which grants it to one process at a time in the order they asked. |
-| `elixir` | `lib/<name>/feature/<feature>.ex` for each feature named there, and `hmac.ex`, `ratelimit.ex` and `secrets.ex` | As in `java`. The `secrets` feature buys one token at a time. |
+| `elixir` | `lib/<name>/feature.ex` | `locked/2` takes a feature's lock from `<Name>.Feature.Lock`, which grants it to one process at a time in the order they asked, and `flight/2` runs a function once for every process that asks while it runs. |
+| `elixir` | `lib/<name>/feature/<feature>.ex` for each feature named there, and `hmac.ex`, `ratelimit.ex` and `secrets.ex` | As in `java`. The `secrets` feature shares one purchase of a token, and its error. |
 | `elixir` | `lib/<name>/feature/test.ex` | As in `java`. |
-| `elixir` | `test/concurrency_test.exs` | Two new tests: "concurrent requests count once in each feature's record" makes requests at once with each feature active, and "concurrent first requests buy one token and are each signed once" makes first requests at once on new clients with `hmac` and `secrets` active. |
+| `elixir` | `test/concurrency_test.exs` | Four new tests: "concurrent requests count once in each feature's record" makes requests at once with each feature active, "concurrent first requests buy one token and are each signed once" makes first requests at once on new clients with `hmac` and `secrets` active, "concurrent first requests share one failed purchase" makes them on one client while the token endpoint fails, and "the lock server outlives the application of the process that started it" stops every process of a stand-in group leader. |
 | `elixir` | `test/concurrency_testmode_test.exs` | New, where an entity's load takes a path parameter: "concurrent requests on one test-mode client keep every record" loads it from one test-mode client at once. |
 | `ocaml` | `sdk_helpers.ml` | Gains `locked`, which runs a section holding a lock; a thread that waits for the lock sleeps between tries, so the holder can run. |
-| `ocaml` | `sdk_features.ml` | Each feature named there, and `ratelimit`, updates its record under a lock of its own, and the mock answers as in `java`, reading a request's body before it takes its lock. A `cache` whose `max` is 0 or less no longer stops the first request it stores; it keeps the latest entry, as in `go`. |
-| `ocaml` | `feature/hmac_feature.ml` and `feature/secrets_feature.ml` | As in `java`. The `secrets` feature buys one token at a time. |
+| `ocaml` | `sdk_features.ml` | Each feature named there, and `ratelimit`, updates its record under a lock of its own, and the mock answers as in `java`, reading the body of a write only once it has found the record, outside its lock. A `cache` whose `max` is 0 or less no longer stops the first request it stores; it keeps the latest entry, as in `go`. |
+| `ocaml` | `feature/hmac_feature.ml` and `feature/secrets_feature.ml` | As in `java`. The `secrets` feature shares one purchase of a token, and its error. |
 | `ocaml` | `sdk_clean.ml` | The registry takes its lock through `locked`. |
-| `ocaml` | `test/concurrency_test.ml` | Four new tests: "concurrent requests count once in each feature's record", "concurrent requests on one test-mode client keep every record", "requests pass a cache that keeps nothing" and "concurrent first requests buy one token and are each signed once". |
+| `ocaml` | `test/concurrency_test.ml` | Five new tests: "concurrent requests count once in each feature's record", "concurrent requests on one test-mode client keep every record", "requests pass a cache that keeps nothing", "concurrent first requests buy one token and are each signed once" and "concurrent first requests share one failed purchase". |
+| `ocaml` | `test/t_transfer.ml` | "store.missing" also checks that a write to a missing record answers `404` without reading its body. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 
