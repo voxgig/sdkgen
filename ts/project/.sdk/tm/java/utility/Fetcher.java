@@ -32,6 +32,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.Inflater;
 import java.util.zip.InflaterInputStream;
@@ -345,6 +347,9 @@ public final class Fetcher {
       int code = statusOf(status);
       boolean toget = 303 == code || ("POST".equals(method) && 307 != code && 308 != code);
       boolean cross = next.getHost() == null || !originOf(next).equals(originOf(from));
+      // A credential crosses origins only between two of the API's own.
+      boolean leaves = cross
+          && !(Origin.apiOrigin(ctx, url) && Origin.apiOrigin(ctx, next.toString()));
       Object body = toget ? null : def.get("body");
 
       if (toget && 303 != code && Transfer.carriesFile(ctx)) {
@@ -381,7 +386,7 @@ public final class Fetcher {
       if (def.get("headers") instanceof Map) {
         for (Map.Entry<String, Object> h : ((Map<String, Object>) def.get("headers")).entrySet()) {
           boolean dropped = (toget && h.getKey().toLowerCase(Locale.ROOT).startsWith("content-"))
-              || (cross && isCredential(ctx, h.getKey(), h.getValue()));
+              || (leaves && isCredential(ctx, h.getKey(), h.getValue()));
           if (!dropped) {
             headers.put(h.getKey(), h.getValue());
           }
@@ -401,10 +406,12 @@ public final class Fetcher {
       release(res);
 
       // A signature covers one request, so a hop is signed afresh while the
-      // chain is on its first origin; once it has left, no hop is signed.
-      // A hop the GET-only guard refuses is refused unsigned, as it is sent.
+      // chain is on its first origin; once it has left, no hop is signed, and
+      // a bare request never is. A hop the GET-only guard refuses is refused
+      // unsigned, as it is sent.
       left = left || cross;
-      SdkClient.Signer signer = ctx == null || ctx.client == null ? null : ctx.client.signer;
+      SdkClient.Signer signer = ctx == null || ctx.client == null || Origin.isBare(def)
+          ? null : ctx.client.signer;
       if (!left && signer != null
           && getOnlyRefusal(next.toString(), (String) nextdef.get("method")) == null) {
         nextdef = signer.sign(ctx, next.toString(), nextdef);
@@ -514,8 +521,9 @@ public final class Fetcher {
     }
     // Default User-Agent — some CDNs block Java's default. Use the project's
     // agent (main.kit.http.useragent, browser-shaped by default) unless the
-    // caller already set one, and record it with the headers the request sent.
-    if (!hasUA) {
+    // caller already set one or the request is bare, and record it with the
+    // headers the request sent.
+    if (!hasUA && !Origin.isBare(fetchdef)) {
       String agent = "PROJECTUSERAGENT";
       reqb.setHeader("User-Agent", agent);
       if (headersRaw instanceof Map) {
@@ -712,6 +720,17 @@ public final class Fetcher {
   }
 
   public static Object fetcher(Context ctx, String fullurl, Map<String, Object> fetchdef) {
+    // A bare request goes with the headers it was built with. The JDK client
+    // keeps no cookie or credential of its own, so nothing else is left out.
+    if (Origin.isBare(fetchdef)) {
+      SdkError changed = Origin.bareRefusal(ctx, fetchdef);
+      if (changed != null) {
+        throw changed;
+      }
+      fetchdef = new LinkedHashMap<>(fetchdef);
+      fetchdef.put("headers", new LinkedHashMap<>((Map<String, Object>) fetchdef.get("bare")));
+    }
+
     if (!"live".equals(ctx.client.mode)) {
       throw ctx.makeError("fetch_mode_block",
           "Request blocked by mode: \"" + ctx.client.mode
@@ -756,5 +775,47 @@ public final class Fetcher {
       return supplied.apply(fullurl, fetchdef);
     }
     return followRedirects(ctx, fullurl, fetchdef, supplied);
+  }
+
+  // The one way to send a request to another origin: bare, with the headers
+  // given and nothing of the client's. A credential among them is the link's
+  // own, sent as stated and masked from then on.
+  public static Object bareRequest(Context ctx, String url, Map<String, Object> spec) {
+    Map<String, Object> given = null == spec ? Map.of() : spec;
+    Map<String, Object> headers = new LinkedHashMap<>();
+    if (given.get("headers") instanceof Map) {
+      for (Map.Entry<String, Object> h : ((Map<String, Object>) given.get("headers")).entrySet()) {
+        String value = String.valueOf(h.getValue());
+        headers.put(h.getKey().toLowerCase(Locale.ROOT), value);
+        if (isCredential(ctx, h.getKey(), value)) {
+          stated(ctx, value);
+        }
+      }
+    }
+    Object method = given.get("method");
+    Map<String, Object> fetchdef = new LinkedHashMap<>();
+    fetchdef.put("method", (method instanceof String && !"".equals(method)
+        ? (String) method : "GET").toUpperCase(Locale.ROOT));
+    fetchdef.put("headers", headers);
+    for (String key : List.of("body", "signal", "transfer")) {
+      if (given.get(key) != null) {
+        fetchdef.put(key, given.get(key));
+      }
+    }
+    return ctx.utility.fetcher.fetch(ctx, url, Origin.markBare(fetchdef));
+  }
+
+  private static final Pattern SCHEME_TOKEN = Pattern.compile("^[A-Za-z][\\w.+-]*\\s+(\\S+)$");
+
+  // The whole value, and the token after a scheme word.
+  private static void stated(Context ctx, String value) {
+    if (ctx.utility == null || ctx.utility.cleanAdd == null) {
+      return;
+    }
+    ctx.utility.cleanAdd.apply(ctx, value);
+    Matcher token = SCHEME_TOKEN.matcher(value.trim());
+    if (token.matches()) {
+      ctx.utility.cleanAdd.apply(ctx, token.group(1));
+    }
   }
 }

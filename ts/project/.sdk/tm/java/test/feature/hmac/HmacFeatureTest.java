@@ -44,6 +44,7 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
 import JAVAPACKAGE.core.Config;
+import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Feature;
 import JAVAPACKAGE.core.ProjectNameSDK;
 import JAVAPACKAGE.core.SdkEntity;
@@ -51,6 +52,7 @@ import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.feature.HmacFeature;
 import JAVAPACKAGE.sdktest.RunnerSupport;
+import JAVAPACKAGE.utility.Fetcher;
 
 @SuppressWarnings({"unchecked"})
 public class HmacFeatureTest {
@@ -538,6 +540,66 @@ public class HmacFeatureTest {
         assertFalse(((Map<String, Object>) req.get("headers")).containsKey("authorization"),
             req.get("url") + " carries a signature");
       }
+      assertEquals(counts(1, 0), signedBy(sdk));
+    }
+  }
+
+  // A request to another origin goes bare: neither it nor a hop of it is
+  // signed, and the credential it states goes as stated.
+  @Test
+  void aBareRequestIsNeverSignedNorIsAHopOfIt() throws Exception {
+    skipUnless(NO_SCHEME);
+    try (Server away = new Server(ex -> {
+          if ("/hop".equals(ex.getRequestURI().getPath())) {
+            ex.getResponseHeaders().set("location", "/landed");
+            ex.sendResponseHeaders(302, -1);
+          }
+          else {
+            Server.ok(ex);
+          }
+        });
+        Server home = new Server(Server::ok)) {
+      ProjectNameSDK sdk = home.client();
+      Context ctx = sdk.getUtility().makeContext.apply(map("opname", "load"), sdk.getRootCtx());
+      Object res = Fetcher.bareRequest(ctx, away.base() + "/hop",
+          map("headers", map("Authorization", "Token STATED")));
+      assertEquals(200, ((Map<String, Object>) res).get("status"));
+      assertEquals(2, away.seen.size());
+      for (Map<String, Object> req : away.seen) {
+        assertEquals("Token STATED", ((Map<String, Object>) req.get("headers")).get("authorization"),
+            req.get("url") + " was signed");
+      }
+      assertEquals(counts(0, 0), signedBy(sdk));
+
+      Map<String, Object> own = sdk.direct(map("method", "GET", "path", "/own"));
+      assertEquals(true, own.get("ok"), String.valueOf(own.get("err")));
+      verify(home.seen.get(0));
+      assertEquals(counts(1, 0), signedBy(sdk));
+    }
+  }
+
+  // A hop to a server the request's point declares stays on the API: it keeps
+  // the signature it was sent with and is not signed again.
+  @Test
+  void aHopToAServerThePointDeclaresKeepsItsSignature() throws Exception {
+    skipUnless(NO_SCHEME);
+    try (Server away = new Server(Server::ok);
+        Server home = new Server(ex -> {
+          ex.getResponseHeaders().set("location", away.base() + "/landed");
+          ex.sendResponseHeaders(307, -1);
+        })) {
+      ProjectNameSDK sdk = home.client();
+      Context ctx = sdk.getUtility().makeContext.apply(map("opname", "load",
+          "point", map("servers", List.of(map("url", away.base() + "/api/2.0")))),
+          sdk.getRootCtx());
+      Object res = ctx.utility.fetcher.fetch(ctx, home.base() + "/up",
+          map("method", "GET", "headers", new LinkedHashMap<String, Object>()));
+      assertEquals(200, ((Map<String, Object>) res).get("status"));
+      assertEquals(1, away.seen.size());
+      Object signature = ((Map<String, Object>) home.seen.get(0).get("headers")).get("authorization");
+      verify(home.seen.get(0));
+      assertEquals(signature, ((Map<String, Object>) away.seen.get(0).get("headers"))
+          .get("authorization"), "the hop to a declared server lost its signature");
       assertEquals(counts(1, 0), signedBy(sdk));
     }
   }

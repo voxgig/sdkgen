@@ -59,6 +59,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
 
 import JAVAPACKAGE.core.Config;
+import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Feature;
 import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.ProjectNameSDK;
@@ -68,6 +69,7 @@ import JAVAPACKAGE.feature.secrets.plugin.Definition;
 import JAVAPACKAGE.feature.secrets.sekreto.Provider;
 import JAVAPACKAGE.sdktest.FeatureHarness.FhLetGo;
 import JAVAPACKAGE.sdktest.RunnerSupport;
+import JAVAPACKAGE.utility.Fetcher;
 
 @SuppressWarnings({"unchecked"})
 public class SecretsFeatureTest {
@@ -1296,6 +1298,34 @@ public class SecretsFeatureTest {
     assertEquals(0, wire.calls.size(), "test mode must not do IO");
     // A deterministic placeholder, so offline suites need no configuration.
     assertEquals("test-access_token", requireFeature(client).credential());
+  }
+
+  // A bare request to another origin carries nothing the feature resolves or
+  // buys, and a refusal from there buys nothing.
+  @Test
+  public void exchange_aRefusalFromAnotherOriginBuysNoTokenAndCarriesNone() {
+    Wire wire = new Wire();
+    wire.apistatus = new ArrayList<>(List.of(403, 200, 403));
+    ProjectNameSDK client = liveClient(wire, exchangeOpts("statuses", List.of(401, 403)));
+
+    client.direct(map("path", "/thing"));
+    assertEquals(2, wire.token().size(), "the API's own refusal buys a token");
+    credentialIs(wire.api().get(1).auth, "ACCESS02");
+
+    Context ctx = client.getUtility().makeContext.apply(map("opname", "load"),
+        client.getRootCtx());
+    Object res = Fetcher.bareRequest(ctx, "http://elsewhere.test/denied",
+        map("headers", map("Range", "bytes=0-9")));
+
+    assertEquals(403, ((Map<String, Object>) res).get("status"));
+    assertEquals(2, wire.token().size(), "another origin's refusal bought a token");
+    assertEquals(3, wire.api().size(), "another origin's refusal was sent again");
+    Call bare = wire.api().get(2);
+    assertFalse(bare.has, "a credential went to another origin: " + wire.leak());
+    assertEquals("bytes=0-9", bare.values, "another origin was sent more than was stated");
+    for (String secret : List.of("REFRESH01", "ACCESS01", "ACCESS02")) {
+      assertFalse(bare.url.contains(secret), secret + " went to another origin");
+    }
   }
 
   // Two real listeners and the feature's own HTTP client: a stub follows
