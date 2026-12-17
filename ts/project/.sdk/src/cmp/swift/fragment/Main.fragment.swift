@@ -133,7 +133,7 @@ public final class ProjectNameSDK {
     if !allows(option(ctx, DERIVED.allowmethod), method) {
       throw ctx.makeError("spec_method_allow",
         "Method \"\(method)\" not allowed by SDK option " + optionPath("allow.method") + " value: \""
-          + (option(ctx, OPTION["allow.method"]).asString ?? "") + "\"")
+          + listText(option(ctx, OPTION["allow.method"])) + "\"")
     }
 
     let pathParams = directParams(ctx, path, gp(fetchargs, "params").asMap)
@@ -194,7 +194,7 @@ public final class ProjectNameSDK {
   }
 
   private func opDenied(_ op: String) -> ProjectNameSdk.VMap {
-    let allow = option(rootctx, OPTION["allow.op"]).asString ?? ""
+    let allow = listText(option(rootctx, OPTION["allow.op"]))
     let r = ProjectNameSdk.VMap()
     r.entries["ok"] = .bool(false)
     r.entries["err"] = .nat(ProjectNameError(

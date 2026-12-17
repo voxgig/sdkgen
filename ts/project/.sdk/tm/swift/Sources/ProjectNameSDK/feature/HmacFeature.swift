@@ -60,18 +60,19 @@ public final class HmacFeature: BaseFeature {
                     _ format: VMap) throws -> VMap {
     let testmode = option(ctx, DERIVED.testmode) == .bool(true)
 
+    let scheme = authScheme(ctx)
+    let secret = slotOption(ctx, scheme, "secret").asString ?? ""
+
     let held = (gp(ctx.shared, "secrets").asNative as? () -> String)?() ?? ""
-    let id = held.isEmpty ? (option(ctx, OPTION["apikey"]).asString ?? "") : held
-    let secret = option(ctx, OPTION["password"]).asString ?? ""
+    let id = held.isEmpty ? (slotOption(ctx, scheme, "id").asString ?? "") : held
     if id.isEmpty || secret.isEmpty {
       if testmode { return fetchdef }
-      throw refuse(ctx, "hmac_credential", "the hmac scheme signs with the " + optionPath("apikey")
-        + " and " + optionPath("password") + " options, and "
-        + optionPath(id.isEmpty ? "apikey" : "password") + " is not set")
+      throw refuse(ctx, "hmac_credential", "the hmac scheme signs with the "
+        + hmacSlotPath(scheme, "id") + " and " + hmacSlotPath(scheme, "secret") + " options, and "
+        + hmacSlotPath(scheme, id.isEmpty ? "id" : "secret") + " is not set")
     }
 
-    let scheme = option(ctx, DERIVED.scheme).asMap ?? VMap()
-    if let digest = uncarriedDigest(scheme) {
+    if let scheme = scheme, let digest = uncarriedDigest(scheme) {
       var sdkname = gpath(ctx.config, "main", "name").asString ?? ""
       if sdkname.isEmpty { sdkname = "SDK" }
       throw refuse(ctx, "hmac_digest",
@@ -80,7 +81,8 @@ public final class HmacFeature: BaseFeature {
 
     let decode = gp(format, "decode").asString ?? ""
     guard let key = hmacKeyBytes(secret, decode) else {
-      throw refuse(ctx, "hmac_secret", "the " + optionPath("password") + " option is not " + decode)
+      throw refuse(ctx, "hmac_secret", "the " + hmacSlotPath(scheme, "secret") + " option is not "
+        + decode)
     }
 
     let signParts = hmacParts(format, "sign")
@@ -150,11 +152,13 @@ public final class HmacFeature: BaseFeature {
 
 // The chosen scheme's format; none where the client authenticates some other way.
 private func hmacSigningFormat(_ ctx: Context) -> VMap? {
-  let scheme = option(ctx, DERIVED.scheme)
-  if option(ctx, OPTION["auth"]).asMap == nil || "hmac" != gp(scheme, "kind").asString {
-    return nil
-  }
-  return gp(scheme, "hmac").asMap
+  let scheme = authScheme(ctx)
+  return "hmac" == gp(scheme, "kind").asString ? gp(scheme, "hmac").asMap : nil
+}
+
+// Where a caller sets the option a slot of the scheme reads.
+private func hmacSlotPath(_ scheme: VMap?, _ slot: String) -> String {
+  optionPath(slotId(scheme, slot) ?? slot)
 }
 
 private func hmacParts(_ format: VMap, _ key: String) -> [String] {

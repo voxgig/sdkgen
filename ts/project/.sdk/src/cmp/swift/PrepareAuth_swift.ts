@@ -125,12 +125,14 @@ func prepareAuthUtil(_ ctx: Context) throws -> Spec {
     return spec
   }
 
-  // Public APIs that need no auth omit the options.auth block entirely.
-  if isNil(option(ctx, OPTION["auth"])) {
+  // A client with auth switched off sends no credential.
+  if option(ctx, OPTION["auth.active"]) == .bool(false) {
     headers.entries.removeValue(forKey: headerAuth)
     credentialMark(ctx, false)
     return spec
   }
+
+  let scheme = authScheme(ctx)
 ${signedBlock(spec, 'headers.entries.removeValue(forKey: headerAuth)')}
   let name = declared
 
@@ -139,16 +141,16 @@ ${signedBlock(spec, 'headers.entries.removeValue(forKey: headerAuth)')}
     headers.entries.removeValue(forKey: headerAuth)
   }
 
-  let apikey = option(ctx, OPTION["apikey"])
-  let skip = isNil(apikey) || apikey == .string("")
+  let cred = slotOption(ctx, scheme)
+  let skip = isNil(cred) || cred == .string("")
 ${basicBlock(spec)}
   if skip {
     headers.entries.removeValue(forKey: name)
   } else {
     let authPrefix = option(ctx, OPTION["auth.prefix"]).asString ?? ""
-    let apikeyVal = apikey.asString ?? ""
+    let credVal = cred.asString ?? ""
     // Empty prefix (raw apiKey credential) must not add a leading space.
-    headers.entries[name] = .string(authPrefix == "" ? apikeyVal : authPrefix + " " + apikeyVal)
+    headers.entries[name] = .string(authPrefix == "" ? credVal : authPrefix + " " + credVal)
   }
 
   credentialMark(ctx, !skip)
@@ -162,7 +164,7 @@ ${basicBlock(spec)}
 // each attempt, so nothing is placed here.
 function signedBlock(spec: AuthSpec, clear: string): string {
   return !spec.signed ? '' : `
-  if "hmac" == gp(option(ctx, DERIVED.scheme), "kind").asString {
+  if "hmac" == gp(scheme, "kind").asString {
     ${clear}
     return spec
   }
@@ -179,20 +181,17 @@ function basicBlock(spec: AuthSpec): string {
   if (!spec.basic) return ''
 
   return `
-  // True HTTP Basic Auth joins the two credentials, base64-encoded - a single
-  // token in the header (the branch below) can never authenticate against
-  // an API that actually checks \`Authorization: Basic base64(user:pass)\`.
-  // The password may be empty (RFC 7617): Lob, for one, documents the key as
-  // the user with a blank password (\`curl -u key:\`).
-  if true == option(ctx, OPTION["auth.basic"]).asBool {
-    let secret = option(ctx, OPTION["password"])
-    let noSecret = isNil(secret) || secret == .string("")
+  // HTTP Basic joins the user and the password, base64-encoded. The password
+  // may be empty (RFC 7617): Lob, for one, documents the key as the user with
+  // a blank password (\`curl -u key:\`).
+  if "basic" == gp(scheme, "kind").asString {
+    let pass = slotOption(ctx, scheme, "pass")
 
     if skip {
       headers.entries.removeValue(forKey: name)
     } else {
       let authPrefix = option(ctx, OPTION["auth.prefix"]).asString ?? ""
-      let joined = (apikey.asString ?? "") + ":" + (noSecret ? "" : (secret.asString ?? ""))
+      let joined = (cred.asString ?? "") + ":" + (pass.asString ?? "")
       let b64 = Data(joined.utf8).base64EncodedString()
       // The joined, encoded pair is a wire form neither credential's own
       // registration covers.
@@ -219,12 +218,14 @@ func prepareAuthUtil(_ ctx: Context) throws -> Spec {
 
   let query = spec.query
 
-  // Public APIs that need no auth omit the options.auth block entirely.
-  if isNil(option(ctx, OPTION["auth"])) {
+  // A client with auth switched off sends no credential.
+  if option(ctx, OPTION["auth.active"]) == .bool(false) {
     query.entries.removeValue(forKey: queryAuth)
     credentialMark(ctx, false)
     return spec
   }
+
+  let scheme = authScheme(ctx)
 ${signedBlock(spec, 'query.entries.removeValue(forKey: queryAuth)')}
   let name = prepareAuthName(ctx)
 
@@ -233,17 +234,17 @@ ${signedBlock(spec, 'query.entries.removeValue(forKey: queryAuth)')}
     query.entries.removeValue(forKey: queryAuth)
   }
 
-  let apikey = option(ctx, OPTION["apikey"])
-  let skip = isNil(apikey) || apikey == .string("")
+  let cred = slotOption(ctx, scheme)
+  let skip = isNil(cred) || cred == .string("")
 
   if skip {
     query.entries.removeValue(forKey: name)
   } else {
-    let apikeyVal = apikey.asString ?? ""
+    let credVal = cred.asString ?? ""
     // NO PREFIX IN A QUERY STRING. \`?${spec.name}=Bearer%20abc\` is not a
     // thing any API reads: the prefix is a header convention, so it is
     // dropped here deliberately rather than silently concatenated.
-    query.entries[name] = .string(apikeyVal)
+    query.entries[name] = .string(credVal)
   }
 
   credentialMark(ctx, !skip)
@@ -293,12 +294,14 @@ func prepareAuthUtil(_ ctx: Context) throws -> Spec {
 
   let headers = spec.headers
 
-  // Public APIs that need no auth omit the options.auth block entirely.
-  if isNil(option(ctx, OPTION["auth"])) {
+  // A client with auth switched off sends no credential.
+  if option(ctx, OPTION["auth.active"]) == .bool(false) {
     applyCookie(headers, cookieAuth, nil)
     credentialMark(ctx, false)
     return spec
   }
+
+  let scheme = authScheme(ctx)
 ${signedBlock(spec, 'applyCookie(headers, cookieAuth, nil)')}
   let name = prepareAuthName(ctx)
 
@@ -307,15 +310,15 @@ ${signedBlock(spec, 'applyCookie(headers, cookieAuth, nil)')}
     applyCookie(headers, cookieAuth, nil)
   }
 
-  let apikey = option(ctx, OPTION["apikey"])
-  let skip = isNil(apikey) || apikey == .string("")
+  let cred = slotOption(ctx, scheme)
+  let skip = isNil(cred) || cred == .string("")
 
   if skip {
     applyCookie(headers, name, nil)
   } else {
     // NO PREFIX IN A COOKIE either - a cookie carries a bare \`name=value\`
     // pair, not a header's scheme-prefixed credential.
-    applyCookie(headers, name, apikey.asString ?? "")
+    applyCookie(headers, name, cred.asString ?? "")
   }
 
   credentialMark(ctx, !skip)
@@ -348,7 +351,7 @@ private func credentialMark(_ ctx: Context, _ sent: Bool) {
     ctx.out["credential"] = VMap([("sent", .bool(true))])
     return
   }
-  var needs = gp(option(ctx, DERIVED.scheme), "needs")
+  var needs = gp(authScheme(ctx), "needs")
   if case .list = needs {} else { needs = gp(ctx.config, "needs") }
   var copied: [Value] = []
   if case .list(let listed) = needs { copied = listed.items }
@@ -358,7 +361,7 @@ private func credentialMark(_ ctx: Context, _ sent: Bool) {
   }
   ctx.out["credential"] = VMap([
     ("sent", .bool(false)),
-    ("off", .bool(isNil(option(ctx, OPTION["auth"])))),
+    ("off", .bool(option(ctx, OPTION["auth.active"]) == .bool(false))),
     ("needs", .list(VList(copied))),
     ("unset", .list(VList(unset))),
   ])

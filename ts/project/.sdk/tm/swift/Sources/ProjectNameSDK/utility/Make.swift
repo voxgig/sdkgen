@@ -81,7 +81,7 @@ private func selectPoint(_ ctx: Context) throws -> VMap? {
   let allowop = option(ctx, DERIVED.allowop)
   if !opKeys(ctx).contains(where: { allows(allowop, $0) }) {
     let action = opAction(ctx).map { ":" + $0 } ?? ""
-    let allowOp = option(ctx, OPTION["allow.op"]).asString ?? ""
+    let allowOp = listText(option(ctx, OPTION["allow.op"]))
     throw ctx.makeError("point_op_allow",
       "Operation \"\(op.name)\(action)\" not allowed by SDK option " + optionPath("allow.op")
         + " value: \"\(allowOp)\"")
@@ -269,7 +269,7 @@ func makeSpecUtil(_ ctx: Context) throws -> Spec {
   ctx.spec!.method = utility.prepareMethod(ctx)
 
   if !allows(option(ctx, DERIVED.allowmethod), ctx.spec!.method) {
-    let allowMethod = option(ctx, OPTION["allow.method"]).asString ?? ""
+    let allowMethod = listText(option(ctx, OPTION["allow.method"]))
     throw ctx.makeError("spec_method_allow",
       "Method \"\(ctx.spec!.method)\" not allowed by SDK option " + optionPath("allow.method")
         + " value: \"\(allowMethod)\"")

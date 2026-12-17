@@ -67,6 +67,7 @@ public struct OptionEntry {
   public let required: Bool
   public let secret: Bool
   public let retired: String?
+  public let earlier: OptionEarlier?
   // `default` is a Swift keyword, so the default is dflt.
   public let dflt: Value
   public let feature: String?
@@ -83,8 +84,25 @@ public struct OptionEntry {
     required = gp(entry, "required") == .bool(true)
     secret = gp(entry, "secret") == .bool(true)
     retired = gp(entry, "retired").asString
+    earlier = OptionEarlier(gp(entry, "earlier"))
     dflt = entry.asMap?.entries["default"] ?? .noval
     feature = gp(entry, "feature").asString
     key = gp(entry, "key").asString
+  }
+}
+
+// A value of kind `from` at `at`, refused with `code` and `text`.
+public struct OptionEarlier {
+  public let at: String
+  public let from: String
+  public let code: String
+  public let text: String
+
+  init?(_ earlier: Value) {
+    guard earlier.isMap else { return nil }
+    at = gp(earlier, "at").asString ?? ""
+    from = gp(earlier, "from").asString ?? ""
+    code = gp(earlier, "code").asString ?? ""
+    text = gp(earlier, "text").asString ?? ""
   }
 }

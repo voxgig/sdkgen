@@ -349,39 +349,43 @@ private func cleanNormKey(_ key: String) -> String {
     .replacingOccurrences(of: "_", with: "")
 }
 
-private func cleanSplit(_ v: Value) -> [String] {
-  let text = v.asString ?? (isNil(v) ? "" : stringify(v))
-  return text.split(separator: ",", omittingEmptySubsequences: false)
-    .map { $0.trimmingCharacters(in: .whitespaces) }
-    .filter { $0 != "" }
+// The names a list of keys gives, each as a key is compared.
+private func cleanKeys(_ v: Value) -> [String] {
+  cleanValues(v).map(cleanNormKey).filter { "" != $0 }
 }
 
-func cleanSplitValues(_ v: Value) -> [String] {
-  if let l = v.asList {
-    return l.items.compactMap { $0.asString }
-  }
-  return cleanSplit(v)
+func cleanValues(_ v: Value) -> [String] {
+  v.asList?.items.compactMap { $0.asString } ?? []
 }
 
 private func cleanCount(_ v: Value, _ dflt: Int) -> Int {
-  var n: Double
   switch v {
-  case .int(let i): n = Double(i)
-  case .double(let d): n = d
-  case .string(let s):
-    guard let d = Double(s.trimmingCharacters(in: .whitespaces)) else { return dflt }
-    n = d
-  default: return dflt
+  case .int(let i):
+    return 0 <= i ? Int(i) : dflt
+  case .double(let d):
+    return d.rounded(.down) == d && 0 <= d && d < 9.0e15 ? Int(d) : dflt
+  default:
+    return dflt
   }
-  n = n.rounded(.down)
-  return n.isFinite && 0 <= n ? Int(n) : dflt
+}
+
+// Each clean setting's default: the table's where the spec holds a type, else the spec's.
+func cleanDefaults() -> VMap {
+  let out = VMap()
+  for key in ["active", "keys", "values", "mask", "hint", "min"] {
+    let entry = OPTION["clean." + key]
+    let dflt = entry?.dflt ?? .noval
+    out.entries[key] = dflt.isNoval
+      ? optionWalk(SdkSchema.optspec, entry?.path ?? "clean." + key) : clone(dflt)
+  }
+  return out
 }
 
 func makeCleanConfig(_ cleanopts: Value) -> Utility.CleanConfig {
   let opts = cleanopts.asMap ?? VMap()
   let cfg = Utility.CleanConfig()
   cfg.active = gp(opts, "active") != .bool(false)
-  cfg.keys = cleanSplit(gp(opts, "keys")).map(cleanNormKey)
+  cfg.keys = cleanKeys(gp(opts, "keys"))
   cfg.values = []
   cfg.mask = gp(opts, "mask").asString ?? "[redacted]"
   cfg.hint = cleanCount(gp(opts, "hint"), 0)
@@ -390,16 +394,12 @@ func makeCleanConfig(_ cleanopts: Value) -> Utility.CleanConfig {
 }
 
 // A context without a registry (makeError accepts a bare one) still masks by
-// the schema defaults, read where the option records put them.
+// the defaults.
 func cleanConfigOf(_ ctx: Context) -> Utility.CleanConfig {
   if let cfg = ctx.cleancfg {
     return cfg
   }
-  let dflts = VMap()
-  for key in ["active", "keys", "mask", "hint", "min"] {
-    dflts.entries[key] = optionWalk(SdkSchema.optspec, optionPath("clean." + key))
-  }
-  return makeCleanConfig(.map(dflts))
+  return makeCleanConfig(.map(cleanDefaults()))
 }
 
 // The encoded forms a value travels in.
@@ -421,20 +421,16 @@ func cleanAddUtil(_ ctx: Context, _ value: Value) {
 }
 
 // Every scalar under a sensitive name, at any depth and of any shape: a
-// credential mistyped as a map or a number is still a credential.
-func cleanAddSensitiveUtil(_ ctx: Context, _ val: Value) {
+// credential mistyped as a map or a number is still a credential, and the
+// validation error that rejects it quotes it.
+func cleanAddSensitiveUtil(_ ctx: Context, _ val: Value, _ under: Bool = false) {
   var seen: [ObjectIdentifier] = []
-  cleanAddSensitiveAt(ctx, val, false, 0, &seen)
-}
-
-// Every scalar of a value an option record marks secret, whatever its name.
-func cleanAddSecretUtil(_ ctx: Context, _ val: Value) {
-  var seen: [ObjectIdentifier] = []
-  cleanAddSensitiveAt(ctx, val, true, 0, &seen)
+  cleanAddSensitiveAt(ctx, val, under, 0, &seen, nil)
 }
 
 private func cleanAddSensitiveAt(
-  _ ctx: Context, _ val: Value, _ under: Bool, _ depth: Int, _ seen: inout [ObjectIdentifier]
+  _ ctx: Context, _ val: Value, _ under: Bool, _ depth: Int, _ seen: inout [ObjectIdentifier],
+  _ parent: String?
 ) {
   if cleanMaxDepth <= depth { return }
   switch val {
@@ -447,14 +443,16 @@ private func cleanAddSensitiveAt(
   case .list(let l):
     if seen.contains(ObjectIdentifier(l)) { return }
     seen.append(ObjectIdentifier(l))
-    for item in l.items {
-      cleanAddSensitiveAt(ctx, item, under, depth + 1, &seen)
+    for (i, item) in l.items.enumerated() {
+      cleanAddSensitiveAt(ctx, item, under, depth + 1, &seen, String(i))
     }
   case .map(let m):
     if seen.contains(ObjectIdentifier(m)) { return }
     seen.append(ObjectIdentifier(m))
+    // The keys under `feature` name features, not fields: `secrets` is no secret.
+    let named = !(1 == depth && "feature" == parent)
     for (k, item) in m.entries {
-      cleanAddSensitiveAt(ctx, item, under || cleanKeyUtil(ctx, k), depth + 1, &seen)
+      cleanAddSensitiveAt(ctx, item, under || (named && cleanKeyUtil(ctx, k)), depth + 1, &seen, k)
     }
   default:
     return
