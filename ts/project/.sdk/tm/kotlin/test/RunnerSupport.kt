@@ -647,7 +647,8 @@ object RunnerSupport {
       BYNAME.keys.none { it == "$name.$key" || it.startsWith("$name.$key.") }
     }
     val found = Option.OPTION.entries.firstOrNull {
-      name == it.value.earlier?.at && kind == it.value.earlier?.from && map
+      (name == it.value.earlier?.at || pathOf(name) == it.value.earlier?.at) &&
+        kind == it.value.earlier?.from && map
     } ?: return false
     val id = found.key
     when {

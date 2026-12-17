@@ -858,7 +858,8 @@ public static class TestRunner
         var map = "map" != kind || ((Dictionary<string, object?>)value!).Keys.Any(key =>
             !ByName.Keys.Any(n => n == name + "." + key || n.StartsWith(name + "." + key + ".", StringComparison.Ordinal)));
         var found = SdkSchema.Option.FirstOrDefault(kv =>
-            name == kv.Value.Earlier?.At && kind == kv.Value.Earlier?.From && map);
+            (name == kv.Value.Earlier?.At || PathOf(name) == kv.Value.Earlier?.At) &&
+            kind == kv.Value.Earlier?.From && map);
         if (null == found.Value)
         {
             return false;

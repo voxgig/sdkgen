@@ -530,7 +530,7 @@ tm/csharp/test/OmniResolver.cs 07f5271e4631
 tm/csharp/test/OmniSmokeTest.cs adbc2519341d
 tm/csharp/test/PipelineTest.cs 23c276328c89
 tm/csharp/test/PrimaryUtilityTest.cs aec65f5afca5
-tm/csharp/test/Runner.cs a52048695a03
+tm/csharp/test/Runner.cs 52de25388af4
 tm/csharp/test/SharedConfigTest.cs 679dba883350
 tm/csharp/test/StructUtilityTest.cs 4fb8c992be9d
 tm/csharp/test/sdk-test-control.json 1368770ffc61
@@ -1226,7 +1226,7 @@ tm/kotlin/test/OmniResolver.kt 1166ec11a972
 tm/kotlin/test/OmniSmokeTest.kt ec9e888beb69
 tm/kotlin/test/PipelineTest.kt 704c9f3b6074
 tm/kotlin/test/PrimaryUtilityTest.kt d2078bc3c91f
-tm/kotlin/test/RunnerSupport.kt 43ca5d9ef76d
+tm/kotlin/test/RunnerSupport.kt 933aeb1ba63f
 tm/kotlin/test/ServerVariableTest.kt 425fb588344c
 tm/kotlin/test/SharedConfigTest.kt 11050d8009a3
 tm/kotlin/test/StructCorpusTest.kt e240d16295a8
