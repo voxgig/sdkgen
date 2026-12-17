@@ -185,7 +185,7 @@ sub recording_server {
   sub clean_config {
     my ($self) = @_;
     return $self->{rootctx}{cleancfg}
-      ||= ProjectNameCleanSupport::make_config(ProjectNameTestRunner::at_home(ProjectNameSchema::optspec())->{clean});
+      ||= ProjectNameCleanSupport::make_config(ProjectNameCleanSupport::clean_defaults());
   }
 
   sub track {

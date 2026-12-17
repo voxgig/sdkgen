@@ -4658,62 +4658,6 @@ exit(fail_msgs.empty? ? 0 : 1)
     },
   },
   {
-    target: 'perl',
-    needs: 'perl',
-    probe: 'authnull_probe.pl',
-    source: `# \`auth => undef\` must suppress an explicit apikey. See authnull.py for why
-# that pairing is the only discriminating case; the baseline guards vacuity.
-use strict;
-use warnings;
-use lib "lib";
-use DemoSDK;
-
-sub wire {
-  my ($opts) = @_;
-  # \`called\` matters as much as \`had\` - see authnull.py.
-  my %seen = (called => 0, had => 0, val => undef);
-  my %full = (%$opts, utility => { fetcher => sub {
-    my (undef, undef, $fetchdef) = @_;
-    $seen{called} = 1;
-    my $h = $fetchdef->{headers} || {};
-    $seen{had} = exists $h->{authorization} ? 1 : 0;
-    $seen{val} = $h->{authorization};
-    return { status => 200, ok => 1, json => sub { {} } };
-  } });
-  my $sdk = DemoSDK->new(\\%full);
-  eval { $sdk->Planet->create({ name => 'p1' }); 1 };
-  return \\%seen;
-}
-
-my @fail;
-
-my $base = wire({ apikey => 'OPTKEY01' });
-push @fail, "baseline broken: an ordinary apikey was not sent"
-  unless $base->{had} && defined $base->{val} && 'OPTKEY01' eq $base->{val};
-
-my $supp = wire({ apikey => 'OPTKEY01', auth => undef });
-push @fail, "the request never reached the transport, so nothing was proved about suppression"
-  unless $supp->{called};
-push @fail, "auth undef did not suppress the credential - sent "
-  . (defined $supp->{val} ? $supp->{val} : 'undef')
-  if $supp->{had};
-
-my $sdk = DemoSDK->new({ apikey => 'OPTKEY01', auth => undef });
-my $om = $sdk->options_map;
-push @fail, "options.auth is defined - validate replaced the suppression"
-  unless exists $om->{auth} && !defined $om->{auth};
-
-print "FAIL: $_\\n" for @fail;
-print "auth-null probe: " . (@fail ? "FAILED" : "ok") . "\\n";
-exit(@fail ? 1 : 0);
-`,
-    exec: (sdkroot) => {
-      const pl = toolchain('perl')
-      if (null == pl) return null
-      return run(pl, ['authnull_probe.pl'], sdkroot)
-    },
-  },
-  {
     target: 'php',
     needs: 'php',
     probe: 'authnull_probe.php',
@@ -6255,6 +6199,11 @@ const AUTHNULL_INEXPRESSIBLE: string[] = []
 const AUTHNULL_NOT_APPLICABLE = ['go-cli', 'go-mcp', 'py-data']
 
 
+// Targets that refuse `auth: null` and switch auth off with `auth.active`,
+// which their own lanes pin.
+const AUTHNULL_REFUSED = ['perl']
+
+
 // The lists above are only worth having if something holds them to the
 // templates. This scans EVERY file of every target for the suppression
 // marker - never a filename - and requires each target's real state to match
@@ -6327,6 +6276,7 @@ describe('auth null coverage is honest', () => {
     ...Object.keys(AUTHNULL_OUTSTANDING),
     ...AUTHNULL_INEXPRESSIBLE,
     ...AUTHNULL_NOT_APPLICABLE,
+    ...AUTHNULL_REFUSED,
   ]
 
 

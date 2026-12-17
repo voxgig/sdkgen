@@ -55,9 +55,9 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
     .map((e: any) => nom(e, 'Name')).sort()
   const sdkopts = featureDocs(model, target).some((f: any) => 'binary' === f.name) ?
     ', ' + perlObject(optionPairs(model, [['feature.binary.active', '1']])) : ''
-  const auth = optionPath(model, 'auth')
-  const credhint = 'Pass the credential it names' +
-    (null == auth ? '.' : ', or ' + auth + ' => undef for a client that calls only operations needing none.')
+  const authActive = optionPath(model, 'auth.active')
+  const credhint = 'Pass the credential it names' + (null == authActive ? '.' :
+    ', or set ' + authActive + ' to false for a client that calls only operations needing none.')
   const kit = model.main[KIT]
   const credentials = [...new Set([fact(kit, 'auth'), ...fact(kit, 'schemes')]
     .flatMap((s: any) => s.needs))].sort()

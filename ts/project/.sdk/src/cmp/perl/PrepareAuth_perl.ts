@@ -49,7 +49,6 @@ type AuthSpec = {
 // The hmac feature writes a signing scheme's credential on each attempt.
 function signedBlock(spec: AuthSpec): string {
   return !spec.signed ? '' : `
-  my $scheme = ${spec.Name}Option::option($ctx, $${spec.Name}Option::DERIVED{scheme});
   if (Voxgig::Struct::ismap($scheme) && 'hmac' eq ($scheme->{kind} // '')) {
 ${clear(spec, '$CRED_NAME', '    ')}    return ($spec, undef);
   }
@@ -168,11 +167,12 @@ ${bag(spec)}${'header' !== spec.where ? '' : `
     return ($spec, undef);
   }
 `}
-  # Public APIs that need no auth omit the options.auth block entirely.
-  if (!defined ${spec.Name}Option::option($ctx, $OPTION->{auth})) {
+  if (${spec.Name}Helpers::is_false(${spec.Name}Option::option($ctx, $OPTION->{'auth.active'}))) {
 ${clear(spec, '$CRED_NAME', '    ')}    $credential_mark->($ctx, 0);
     return ($spec, undef);
   }
+
+  my $scheme = ${spec.Name}Option::auth_scheme($ctx);
 ${signedBlock(spec)}
   my $name = $auth_name->($ctx);
 
@@ -180,7 +180,7 @@ ${signedBlock(spec)}
   if ($name ne $CRED_NAME) {
 ${clear(spec, '$CRED_NAME', '    ')}  }
 
-  my $apikey = ${spec.Name}Option::option($ctx, $OPTION->{apikey});
+  my $cred = ${spec.Name}Option::slot_option($ctx, $scheme);
 ${basicBlock(spec, wantBasic)}${credBlock(spec)}
   return ($spec, undef);
 };
@@ -192,13 +192,13 @@ ${basicBlock(spec, wantBasic)}${credBlock(spec)}
 
 // The missing-credential test: undef, the NONE sentinel, a JSON null or an
 // empty string.
-const MISSING = `!defined $apikey || Voxgig::Struct::is_none($apikey)
-    || Voxgig::Struct::is_jnull($apikey) || (!ref $apikey && $apikey eq '')`
+const missing = (v: string) => `!defined ${v} || Voxgig::Struct::is_none(${v})
+    || Voxgig::Struct::is_jnull(${v}) || (!ref ${v} && ${v} eq '')`
 
 
 function credBlock(spec: AuthSpec): string {
   return `
-  my $sent = !(${MISSING});
+  my $sent = !(${missing('$cred')});
   if ($sent) {
 ${place(spec)}  }
   else {
@@ -232,7 +232,7 @@ my $credential_mark = sub {
     $ctx->{out}{credential} = { sent => Voxgig::Struct::JTRUE() };
     return;
   }
-  my $scheme = ${spec.Name}Option::option($ctx, $${spec.Name}Option::DERIVED{scheme});
+  my $scheme = ${spec.Name}Option::auth_scheme($ctx);
   my $needs = Voxgig::Struct::ismap($scheme) ? $scheme->{needs} : undef;
   $needs = ${spec.Name}Helpers::gp($ctx->{config}, 'needs') unless Voxgig::Struct::islist($needs);
   $needs = Voxgig::Struct::islist($needs) ? [@$needs] : [];
@@ -242,7 +242,8 @@ my $credential_mark = sub {
   } @$needs;
   $ctx->{out}{credential} = {
     sent => Voxgig::Struct::JFALSE(),
-    off => Voxgig::Struct::jbool(!defined ${spec.Name}Option::option($ctx, $OPTION->{auth})),
+    off => Voxgig::Struct::jbool(
+      ${spec.Name}Helpers::is_false(${spec.Name}Option::option($ctx, $OPTION->{'auth.active'}))),
     needs => $needs,
     unset => [@unset],
   };
@@ -327,24 +328,24 @@ function place(spec: AuthSpec): string {
     # any API reads. The prefix is a header convention, and is dropped
     # here deliberately rather than silently concatenated. make_url
     # url-encodes both the name and the value.
-    $query->{$name} = (!ref $apikey) ? "$apikey" : '';
+    $query->{$name} = (!ref $cred) ? "$cred" : '';
 `
   }
 
   if ('cookie' === spec.where) {
-    return `    my $apikey_val = (!ref $apikey) ? "$apikey" : '';
+    return `    my $cred_val = (!ref $cred) ? "$cred" : '';
     # Spliced in, replacing an earlier pair of the same name, beside any
     # session or consent pair the caller's own cookie header carries.
-    $set_cookie->($headers, $name, $apikey_val);
+    $set_cookie->($headers, $name, $cred_val);
 `
   }
 
   return `    my $auth_prefix = ${spec.Name}Option::option($ctx, $OPTION->{'auth.prefix'});
     $auth_prefix = '' unless defined $auth_prefix && !ref $auth_prefix;
-    my $apikey_val = (!ref $apikey) ? "$apikey" : '';
+    my $cred_val = (!ref $cred) ? "$cred" : '';
     # Empty prefix (raw apiKey credential) must not add a leading space.
     $headers->{$name} =
-      ('' eq $auth_prefix) ? $apikey_val : "$auth_prefix $apikey_val";
+      ('' eq $auth_prefix) ? $cred_val : "$auth_prefix $cred_val";
 `
 }
 
@@ -355,18 +356,14 @@ function basicBlock(spec: AuthSpec, wantBasic: boolean): string {
   }
 
   return `
-  # True HTTP Basic Auth joins the two credentials, base64-encoded - a single
-  # token in the header (the branch below) can never authenticate against
-  # an API that actually checks \`Authorization: Basic base64(user:pass)\`.
-  # The password may be empty (RFC 7617): Lob, for one, documents the key as
-  # the user with a blank password (\`curl -u key:\`).
-  if (${spec.Name}Helpers::is_true(${spec.Name}Option::option($ctx, $OPTION->{'auth.basic'}))) {
-    my $secret = ${spec.Name}Option::option($ctx, $OPTION->{password});
+  # HTTP Basic joins the user and the password, base64-encoded. The password
+  # may be empty (RFC 7617): Lob, for one, documents the key as the user
+  # with a blank password (\`curl -u key:\`).
+  if (Voxgig::Struct::ismap($scheme) && 'basic' eq ($scheme->{kind} // '')) {
+    my $secret = ${spec.Name}Option::slot_option($ctx, $scheme, 'pass');
 
-    my $no_apikey = !defined $apikey || Voxgig::Struct::is_none($apikey)
-      || Voxgig::Struct::is_jnull($apikey) || (!ref $apikey && $apikey eq '');
-    my $no_secret = !defined $secret || Voxgig::Struct::is_none($secret)
-      || Voxgig::Struct::is_jnull($secret) || (!ref $secret && $secret eq '');
+    my $no_apikey = ${missing('$cred')};
+    my $no_secret = ${missing('$secret')};
 
     if ($no_apikey) {
       delete $headers->{$name};
@@ -377,7 +374,7 @@ function basicBlock(spec: AuthSpec, wantBasic: boolean): string {
       # '' as the eol: encode_base64 wraps at 76 columns by default, and a
       # newline inside a header value is not a header value.
       my $pass = $no_secret ? '' : $secret;
-      my $b64 = MIME::Base64::encode_base64("$apikey:$pass", '');
+      my $b64 = MIME::Base64::encode_base64("$cred:$pass", '');
       # The joined, encoded pair is a wire form neither credential's own
       # registration covers.
       $ctx->{utility}{clean_add}->($ctx, $b64);
