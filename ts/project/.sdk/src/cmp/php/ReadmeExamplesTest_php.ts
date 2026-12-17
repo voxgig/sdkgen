@@ -79,8 +79,9 @@ declare(strict_types=1);
 // ../REFERENCE.md, extracts every fenced php block (tagged by source doc +
 // index) and enforces:
 //
-//   1. SYNTAX — 'php -l' on every block (a leading <?php is prepended when the
-//      snippet omits one). Every documented php example must parse.
+//   1. SYNTAX — every block the RUN gate does not execute is parsed in this
+//      process (a leading <?php is prepended when the snippet omits one).
+//      Every documented php example must parse.
 //   2. RUN — every RUNNABLE block (one that constructs the SDK, drives
 //      \\$client->, or performs an entity op load/list/create/update/patch/remove) is
 //      EXECUTED offline in seeded test mode (${model.const.Name}SDK::test)
@@ -307,12 +308,14 @@ ${'' === link ? '' : `            'root README' => __DIR__ . '/../${link}',
     }
 
     /**
-     * Every php block that is NOT executed must parse (php -l).
+     * Every php block that is NOT executed must parse, by PHP's own parser in
+     * this process. It parses without compiling, so what only a compile
+     * refuses, such as a function declared twice in one block, passes here.
      *
      * Runnable blocks are deliberately excluded: test_php_examples_run_offline
      * executes them, and a syntax error there fails that gate with a better
-     * message than a lint pass gives. Linting them as well spawned a second php
-     * process per runnable block for a result the run already establishes.
+     * message than a parse alone gives, so parsing them as well would repeat
+     * what the run already establishes.
      *
      * The non-runnable blocks — illustrations and signature snippets — are
      * never executed, so this is the ONLY syntax check they get, and dropping
@@ -326,15 +329,12 @@ ${'' === link ? '' : `            'root README' => __DIR__ . '/../${link}',
                 continue;
             }
             $block = $blk['code'];
-            $code = preg_match('/^\\s*<\\?php/', $block) ? $block : "<?php\\n" . $block;
-            $tmp = tempnam(sys_get_temp_dir(), 'readme_php_') . '.php';
-            file_put_contents($tmp, $code);
-            $out = [];
-            $rc = 0;
-            exec('php -l ' . escapeshellarg($tmp) . ' 2>&1', $out, $rc);
-            @unlink($tmp);
-            if ($rc !== 0) {
-                $failures[] = $blk['doc'] . ' #' . $blk['n'] . ":\\n" . implode("\\n", $out) . "\\n" . $block;
+            $code = preg_match('/^\\s*<\\?php/', $block) ? $block : '<?php ' . $block;
+            try {
+                token_get_all($code, TOKEN_PARSE);
+            } catch (\\ParseError $e) {
+                $failures[] = $blk['doc'] . ' #' . $blk['n'] . ":\\nline " . $e->getLine() . ': '
+                    . $e->getMessage() . "\\n" . $block;
             }
         }
         $this->assertSame([], $failures, "docs php blocks with syntax errors:\\n" . implode("\\n\\n", $failures));
