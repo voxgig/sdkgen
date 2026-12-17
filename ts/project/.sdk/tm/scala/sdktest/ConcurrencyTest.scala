@@ -21,11 +21,11 @@ object SdkConcurrencyTestMain {
     val json: Supplier[Object] = () => om("ok" -> SdkTestSupport.B(true))
     val fetch: BiFunction[String, JMap[String, Object], Object] = (_, _) =>
       om("status" -> SdkTestSupport.I(200), "statusText" -> "OK", "headers" -> om(), "json" -> json)
-    new ProjectNameSDK(om(
+    new ProjectNameSDK(SdkTestSupport.atPath(om(
       "auth" -> null,
       "base" -> "http://concurrency.test/api",
       "allow" -> om("op" -> "direct"),
-      "system" -> om("fetch" -> fetch)))
+      "system" -> om("fetch" -> fetch))))
   }
 
   // Runs body on Width threads released together, and returns what they threw.

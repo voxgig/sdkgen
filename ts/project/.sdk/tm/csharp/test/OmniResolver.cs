@@ -345,7 +345,7 @@ public static class OmniResolver
             {
                 var opts = FixNums(options) as Dictionary<string, object?>
                     ?? new Dictionary<string, object?>();
-                var sub = SdkProvider(ProjectNameSDK.TestSDK(null, opts));
+                var sub = SdkProvider(ProjectNameSDK.TestSDK(null, TestRunner.AtPath(opts)));
                 MarkDefProvider(sub);
                 return sub;
             },

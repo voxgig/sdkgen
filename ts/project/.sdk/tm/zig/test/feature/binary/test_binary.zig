@@ -9,6 +9,7 @@
 
 const std = @import("std");
 const sdk = @import("sdk");
+const fh = @import("fh");
 const ents = @import("codec_entities.zig");
 
 const h = sdk.h;
@@ -340,7 +341,7 @@ fn client(opts: Value, sdkopts: Value) *sdk.SDK {
         .{ "feature", h.jo(&.{.{ "binary", binary }}) },
     });
     merge(all, sdkopts);
-    return switch (sdk.SDK.new(all)) {
+    return switch (sdk.SDK.new(fh.at_path(all))) {
         .ok => |c| c,
         .err => |e| std.debug.panic("{s}", .{e.msg}),
     };
@@ -1416,7 +1417,7 @@ fn offlineSeeded(s: Slot, digest: ?[]const u8, typed: bool) *sdk.SDK {
         .{ "entity", h.jo(&.{.{ s.entity, h.jo(&.{.{ "p1", params(s.point) }}) }}) },
         .{ "binary", h.jo(&.{.{ s.entity, h.jo(&.{.{ "p1", h.jo(&.{.{ key, seed }}) }}) }}) },
     });
-    return sdk.test_sdk(testopts, h.jo(&.{.{ "feature", h.jo(&.{.{ "binary", h.jo(&.{.{ "active", h.vbool(true) }}) }}) }}));
+    return sdk.test_sdk(testopts, fh.at_path(h.jo(&.{.{ "feature", h.jo(&.{.{ "binary", h.jo(&.{.{ "active", h.vbool(true) }}) }}) }})));
 }
 
 const StoreWhich = enum { read, untyped, range, if_match, digest, stream, save, put, put_digest, put_stream };
@@ -1674,7 +1675,7 @@ fn via(fetch: Value, opts: Value, sdkopts: Value) *sdk.SDK {
         .{ "feature", h.jo(&.{.{ "binary", binary }}) },
     });
     merge(all, sdkopts);
-    return switch (sdk.SDK.new(all)) {
+    return switch (sdk.SDK.new(fh.at_path(all))) {
         .ok => |c| c,
         .err => |e| std.debug.panic("{s}", .{e.msg}),
     };
@@ -2612,6 +2613,59 @@ fn tH34Body() !void {
     try redirected(sendBody);
 }
 
+// The same rule holds a file given as data, a string here.
+fn redirectedData(send: *const fn (cl: *sdk.SDK, given: Value) sdk.binary.Res(Value)) !void {
+    const refusals = [_][2][]const u8{
+        .{ "https://elsewhere.test/moved", "an upload never follows a redirect to another origin" },
+        .{ "", "it names no location" },
+    };
+    for ([_]i64{ 307, 308 }) |status| {
+        moved_status = status;
+        for (refusals) |r| {
+            moved_far = r[0];
+            const s = scriptWith(moved);
+            const e = try errOf(send(via(s.fetch(), h.vnull(), h.vnull()), h.vstr(HFILE)));
+            try eqStr(e.code, "binary_redirect_refused", fmt("{d} {s}: {s}", .{ status, r[0], e.msg }));
+            try check(std.mem.indexOf(u8, e.msg, r[1]) != null, e.msg);
+            try eqNum(s.calls(), 1, "requests");
+        }
+        moved_far = null;
+        moved_sizes.clearRetainingCapacity();
+        const near = scriptWith(moved);
+        _ = try okOf(send(via(near.fetch(), h.vnull(), h.vnull()), h.vstr(HFILE)));
+        try eqNum(near.calls(), 2, "requests");
+        try check(std.mem.endsWith(u8, near.urls.items[1], "/moved"), near.urls.items[1]);
+        try eqNum(moved_sizes.items[1], moved_sizes.items[0], "the body went again whole");
+        try check(HFILE.len <= moved_sizes.items[1], "the file went again");
+    }
+}
+
+fn dataOp(cl: *sdk.SDK, slot: Slot, name: []const u8, given: Value) sdk.binary.Res(Value) {
+    const e = ents.entity(cl, slot.entity) orelse return .{ .err = Err.make("no_entity", "no entity") };
+    const args = opArgs(slot);
+    h.setp(args, name, given);
+    return switch (e.op(e.ptr, slot.op, args, h.vnull(), .{})) {
+        .err => |x| .{ .err = x },
+        .ok => |v| .{ .ok = v },
+    };
+}
+
+fn sendMultiData(cl: *sdk.SDK, given: Value) sdk.binary.Res(Value) {
+    return dataOp(cl, hm.?, multiField(), given);
+}
+
+fn sendBodyData(cl: *sdk.SDK, given: Value) sdk.binary.Res(Value) {
+    return dataOp(cl, hw.?, "$body", given);
+}
+
+fn tH34MultiData() !void {
+    try redirectedData(sendMultiData);
+}
+
+fn tH34BodyData() !void {
+    try redirectedData(sendBodyData);
+}
+
 test "binary: transport" {
     const found = slots();
     if (nothing(found)) return noSlot();
@@ -2642,6 +2696,8 @@ test "binary: transport" {
     }
     if (hm != null) add(&all, "H34: a multipart create answered 307 or 308 follows by the upload rule, or fails", tH34Multi);
     if (hw != null) add(&all, "H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or fails", tH34Body);
+    if (hm != null) add(&all, "H34: a multipart create sending a file as data follows a 307 or 308 by the upload rule, or fails", tH34MultiData);
+    if (hw != null) add(&all, "H34: a plain operation sending a file as data in $body follows a 307 or 308 by the upload rule, or fails", tH34BodyData);
 
     var failed: usize = 0;
     for (all.items) |c| {
@@ -2989,7 +3045,7 @@ fn offlineResume(net: Value, opts: Value) *sdk.SDK {
     });
     const binary = h.jo(&.{.{ "active", h.vbool(true) }});
     merge(binary, opts);
-    return sdk.test_sdk(testopts, h.jo(&.{.{ "feature", h.jo(&.{.{ "binary", binary }}) }}));
+    return sdk.test_sdk(testopts, fh.at_path(h.jo(&.{.{ "feature", h.jo(&.{.{ "binary", binary }}) }})));
 }
 
 fn bodyFault(kind: []const u8, fields: Value) Value {
@@ -3803,7 +3859,7 @@ fn tH38() !void {
         .{ "binary", h.jo(&.{.{ s.entity, h.jo(&.{.{ "p1", h.jo(&.{.{ s.slot, h.vstr(seed) }}) }}) }}) },
         .{ "net", h.jo(&.{.{ "body", h.jo(&.{ .{ "cut", h.jo(&.{.{ "after", h.vnum(10) }}) }, .{ "corrupt", h.jo(&.{.{ "at", h.vnum(2) }}) } }) }}) },
     });
-    const cl = sdk.test_sdk(testopts, h.jo(&.{.{ "feature", h.jo(&.{.{ "binary", h.jo(&.{.{ "active", h.vbool(true) }}) }}) }}));
+    const cl = sdk.test_sdk(testopts, fh.at_path(h.jo(&.{.{ "feature", h.jo(&.{.{ "binary", h.jo(&.{.{ "active", h.vbool(true) }}) }}) }})));
     const e = try ent(cl, s);
     _ = try okOf(e.op(e.ptr, "load", params(s.point), h.vnull(), .{}));
     try expectCode(e.xbytes.?(e.ptr, s.slot, h.vnull(), .{}), "binary_truncated", "the slot's first read");

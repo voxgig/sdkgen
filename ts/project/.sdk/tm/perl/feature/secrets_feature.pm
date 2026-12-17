@@ -36,7 +36,7 @@
 # generated client.
 #
 # So the resolved credential lives in FEATURE STATE (`cred`) and the
-# Authorization header is rewritten HERE, at the seam, the same way
+# credential prepare_auth placed is rewritten HERE, at the seam, the same way
 # prepare_auth builds it (utility/prepare_auth.pm) and honouring the same
 # `auth => undef` suppression. The shared options map is never written.
 #
@@ -79,6 +79,7 @@ require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/base_feature.pm"));
 require(Cwd::abs_path("$__dir/../utility/option.pm"));
+require(Cwd::abs_path("$__dir/../utility/prepare_headers.pm"));
 require(Cwd::abs_path("$__dir/../utility/transfer.pm"));
 
 use Voxgig::Sekreto ();
@@ -109,6 +110,8 @@ sub new {
 
   $self->{declared} = 0;
   $self->{basic} = 0;
+  $self->{where} = 'header';
+  $self->{credname} = 'Authorization';
 
   $self->{secretname} = 'apikey';
   $self->{cache} = 1;
@@ -162,6 +165,10 @@ sub init {
     && ProjectNameHelpers::is_true(ProjectNameOption::config_option($ctx, $OPTION{'auth.basic'})))
     || (Voxgig::Struct::islist($schemes)
       && grep { Voxgig::Struct::ismap($_) && 'basic' eq ($_->{kind} // '') } @$schemes) ? 1 : 0;
+  my $where = _str(ProjectNameOption::config_option($ctx, $OPTION{'auth.in'}), 'header');
+  $self->{where} = 'query' eq $where || 'cookie' eq $where ? $where : 'header';
+  $self->{credname} =
+    _str(ProjectNameOption::config_option($ctx, $OPTION{'auth.name'}), 'Authorization');
 
   return unless $self->{active};
 
@@ -373,11 +380,11 @@ sub transport {
 
   $self->_renew();
 
-  # Inject the resolved credential into THIS request's header. The header
-  # was built by prepare_auth from the options apikey; the chain-resolved
-  # value lives in feature state instead, so the wrapper writes it here -
-  # same construction, same suppression rules.
-  $self->_reauth($fetchdef, $self->{cred}) if '' ne $self->{cred};
+  # Inject the resolved credential into THIS request, where prepare_auth
+  # placed the options apikey; the chain-resolved value lives in feature
+  # state instead, so the wrapper writes it here - same construction, same
+  # suppression rules.
+  $url = $self->_reauth($url, $fetchdef, $self->{cred}) if '' ne $self->{cred};
 
   return $inner->($ctx, $url, $fetchdef) if !defined $self->{exchange};
 
@@ -509,11 +516,10 @@ sub _renew {
 # _with_refresh buys a token and tries the request again when the API says
 # the current one is spent.
 #
-# The retry rewrites the authorization header IN PLACE on the fetchdef,
-# because the header was built by the synchronous prepare_auth before this
-# request left and it carries the token that just failed. Rebuilt the way
-# prepare_auth builds it, from the same options auth.prefix, so the two
-# cannot drift.
+# The retry places the credential again, because the synchronous
+# prepare_auth placed it before this request left and it carries the token
+# that just failed. Rebuilt the way prepare_auth builds it, from the same
+# options auth.prefix, so the two cannot drift.
 sub _with_refresh {
   my ($self, $ctx, $url, $fetchdef, $inner) = @_;
 
@@ -558,7 +564,7 @@ sub _with_refresh {
     }
 
     ProjectNameUtilities::cancel_body($res);
-    $self->_reauth($fetchdef, $token);
+    $url = $self->_reauth($url, $fetchdef, $token);
 
     $attempt++;
   }
@@ -576,17 +582,40 @@ sub _spent {
 }
 
 
+# Where prepare_auth placed the credential the API refused: a header, the
+# query of the URL it returns, or the cookie. With auth off it is taken away.
 sub _reauth {
-  my ($self, $fetchdef, $token) = @_;
+  my ($self, $url, $fetchdef, $token) = @_;
 
-  return unless Voxgig::Struct::ismap($fetchdef);
-  my $headers = $fetchdef->{headers};
-  return unless Voxgig::Struct::ismap($headers);
+  my $headers = Voxgig::Struct::ismap($fetchdef) ? $fetchdef->{headers} : undef;
+
+  if ('header' ne $self->{where}) {
+    my $name = _str(ProjectNameOption::option($self->{ctx}, $OPTION{'auth.name'}),
+      $self->{credname});
+    $token = undef unless $self->_authon();
+    return _requery($url, $name, $token) if 'query' eq $self->{where};
+    if (Voxgig::Struct::ismap($headers)) {
+      # As prepare_auth's set_cookie: another cookie the caller set survives.
+      my $existing = $headers->{cookie};
+      my @kept = defined $existing && !ref $existing
+        ? @{ ProjectNameUtilities::cookie_keep($existing, { $name => 1 }) } : ();
+      push @kept, "$name=$token" if defined $token;
+      if (@kept) {
+        $headers->{cookie} = join('; ', @kept);
+      }
+      else {
+        delete $headers->{cookie};
+      }
+    }
+    return $url;
+  }
+
+  return $url unless Voxgig::Struct::ismap($headers);
 
   # Suppressed auth means NO header, the same answer prepare_auth gives.
   if (!$self->_authon()) {
     delete $headers->{'authorization'};
-    return;
+    return $url;
   }
 
   # The header prepare_auth wrote: auth.name, lower-cased.
@@ -603,7 +632,30 @@ sub _reauth {
   # Empty prefix (raw apiKey credential) must not add a leading space.
   $headers->{$name} = ('' eq $prefix) ? $value : "$prefix $value";
 
-  return;
+  return $url;
+}
+
+
+# The URL with the credential's pair in its query, as make_url writes one,
+# holding the token in place of the one the API refused; with no token the
+# pair is taken out.
+sub _requery {
+  my ($url, $name, $token) = @_;
+  my $key = Voxgig::Struct::escurl("$name");
+  my ($base, $query) = split /\?/, "$url", 2;
+  my ($first, @kept);
+  for my $pair (defined $query ? split(/&/, $query) : ()) {
+    my ($k) = split /=/, $pair, 2;
+    if ($key eq ($k // '')) {
+      $first //= scalar @kept;
+    }
+    else {
+      push @kept, $pair;
+    }
+  }
+  splice @kept, $first // scalar(@kept), 0, "$key=" . Voxgig::Struct::escurl("$token")
+    if defined $token;
+  return @kept ? "$base?" . join('&', @kept) : $base;
 }
 
 

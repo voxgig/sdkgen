@@ -211,8 +211,8 @@ internal class BinaryResume(private val t: BinaryTest, private val harden: Binar
   private fun client(opts: Map<String, Any?>): ProjectNameSDK {
     val binary = LinkedHashMap(opts)
     binary["active"] = true
-    return ProjectNameSDK(linkedMapOf("base" to listen(), "auth" to null,
-      "feature" to linkedMapOf("binary" to binary)))
+    return ProjectNameSDK(RunnerSupport.atPath(linkedMapOf("base" to listen(), "auth" to null,
+      "feature" to linkedMapOf("binary" to binary))))
   }
 
   private fun partials(dir: Path): List<String> = t.listing(dir).filter { it.endsWith(".part") }
@@ -450,7 +450,7 @@ internal class BinaryResume(private val t: BinaryTest, private val harden: Binar
             (if ("" == read.slot) "\$body" else read.slot) to
               linkedMapOf("data" to seed.clone(), "type" to media)))),
           "net" to net),
-        linkedMapOf("feature" to linkedMapOf("binary" to linkedMapOf("active" to true))))
+        RunnerSupport.atPath(linkedMapOf("feature" to linkedMapOf("binary" to linkedMapOf("active" to true)))))
     }
 
     add("offline: a cut in the store's answer is resumed to the whole file") {

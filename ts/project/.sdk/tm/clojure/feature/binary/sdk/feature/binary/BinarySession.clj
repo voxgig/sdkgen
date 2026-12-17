@@ -209,7 +209,7 @@
          (if (or (neg? port) (= port (get {"http" 80 "https" 443} scheme))) "" (str ":" port)))))
 
 (defn- api-origin [ctx]
-  (try (origin (URI/create (str (vs/getprop (core/oget ctx :options) "base")))) (catch Throwable _ nil)))
+  (try (origin (URI/create (str (core/option ctx (core/OPTION "base"))))) (catch Throwable _ nil)))
 
 ;; The API's own origin, or a host the hosts option names.
 (defn- reachable? [ctx from ^URI url]

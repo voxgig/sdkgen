@@ -1,5 +1,5 @@
 
-import { cmp, Content, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,12 +7,11 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { swiftVarName, swiftListMatch, swiftString } from './utility_swift'
+import { swiftVarName, swiftListMatch, swiftString, quickClient, quickOptions } from './utility_swift'
 
 
-// A type-correct Swift `Value` literal for a param: numeric/boolean/array/
-// object params render a typed literal; strings render the quoted placeholder.
-// The SDK's loose object model means every value is a `Value` inside a `VMap`.
+// A type-correct Swift `Value` literal for a param: a typed literal for a
+// number, boolean, array or object, else the quoted placeholder.
 function swiftLit(type: any, placeholder: string = 'example'): string {
   const k = canonScalarKey(type)
   if ('NULL' === k) return '.null'
@@ -28,7 +27,6 @@ function swiftLit(type: any, placeholder: string = 'example'): string {
 const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
   const { target, ctx$: { model } } = props
 
-  const SDK = model.const.Name + 'SDK'
   const MODULE = model.const.Name + 'Sdk'
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
@@ -44,17 +42,7 @@ import ${MODULE}
 ${showKey ? 'import Foundation\n' : ''}
 `)
 
-  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const ctorLines = [
-    ...(showKey ? [`options.entries["apikey"] = .string(\n    ProcessInfo.processInfo.environment["${envName(model)}_APIKEY"] ?? "")`] : []),
-    ...(showSecret ? [`options.entries["secret"] = .string(\n    ProcessInfo.processInfo.environment["${envName(model)}_SECRET"] ?? "")`] : []),
-    ...(0 === svars.length ? [] : ['let server = VMap()',
-      ...svars.map((v: any) => `server.entries["${v.name}"] = .string("<${v.name}>")`),
-      'options.entries["server"] = .map(server)']),
-  ]
-  const ctor = 0 === ctorLines.length
-    ? `let client = ${SDK}()`
-    : ['let options = VMap()', ...ctorLines, `let client = ${SDK}(options)`].join('\n')
+  const ctor = quickClient(model, quickOptions(model, showKey, showSecret))
 
   Content(`${ctor}
 

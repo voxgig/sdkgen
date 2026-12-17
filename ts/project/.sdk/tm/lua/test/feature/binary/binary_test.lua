@@ -8,14 +8,15 @@
 
 local sdk = require("project-name-_sdk")
 local json = require("dkjson")
+local runner = require("test.runner")
 
-local PROBE = sdk.new({ base = "http://127.0.0.1:1", auth = false })
+local PROBE = sdk.new(runner.at_path({ base = "http://127.0.0.1:1", auth = false }))
 local CONFIG = PROBE:get_root_ctx().config
 
 -- The plugins this SDK was generated with, as the active feature holds them.
 local PLUGINS = {}
-for _, name in ipairs(rawget(sdk.new({ base = "http://127.0.0.1:1", auth = false,
-  feature = { binary = { active = true } } }), "_binary"):plugin_names()) do
+for _, name in ipairs(rawget(sdk.new(runner.at_path({ base = "http://127.0.0.1:1", auth = false,
+  feature = { binary = { active = true } } })), "_binary"):plugin_names()) do
   PLUGINS[name] = true
 end
 local function has(name) return PLUGINS[name] == true end
@@ -451,7 +452,7 @@ local function client(base, opts, sdkopts)
     fopts[k] = v
   end
   options.feature = { binary = fopts }
-  return sdk.new(options)
+  return sdk.new(runner.at_path(options))
 end
 
 
@@ -1113,7 +1114,7 @@ local function store_cases()
           for k, v in pairs(extra or {}) do seedopts[k] = v end
           return seedopts
         end)() } } },
-      }, { feature = { binary = { active = true } } })
+      }, runner.at_path({ feature = { binary = { active = true } } }))
       return c, handle(c, slot)
     end
 
@@ -1130,7 +1131,7 @@ local function store_cases()
       local c = sdk.test({
         entity = { [slot.entity] = { p1 = params(slot.point) } },
         binary = { [slot.entity] = { p1 = { [slot.slot == "" and "$body" or slot.slot] = seed } } },
-      }, { feature = { binary = { active = true } } })
+      }, runner.at_path({ feature = { binary = { active = true } } }))
       local _, h = handle(c, slot)
       assert.are.equal(seed, assert(h:bytes()))
       assert.are.equal(slot.point.response.media, h:info().type)
@@ -1216,7 +1217,7 @@ local function store_cases()
           entity = { [slot.entity] = { p1 = params(slot.point) } },
           binary = { [slot.entity] = { p1 = { [slot.slot == "" and "$body" or slot.slot] =
             { data = "before", type = read.point.response.media } } } },
-        }, { feature = { binary = { active = true } } })
+        }, runner.at_path({ feature = { binary = { active = true } } }))
         return c, handle(c, slot)
       end
 
@@ -2658,8 +2659,8 @@ local function hardening_cases(listener)
   if read ~= nil and has("stream") and featured("metrics") and featured("audit") then
     add("A6: a stream() is recorded as handed over, with no byte count", function()
       local _, fetch = scripted(function() return reply(200, typed({ ["content-length"] = #FILE }), FILE) end)
-      local c = sdk.new({ base = "http://api.test", auth = false, system = { fetch = fetch },
-        feature = { binary = { active = true }, metrics = { active = true }, audit = { active = true } } })
+      local c = sdk.new(runner.at_path({ base = "http://api.test", auth = false, system = { fetch = fetch },
+        feature = { binary = { active = true }, metrics = { active = true }, audit = { active = true } } }))
       local _, h = handle(c, read)
       local reader = assert(h:stream())
       local size = 0
@@ -2796,9 +2797,9 @@ local function transport_cases(listener)
           end
           return reply(200, typed(), FILE)
         end)
-        local c = sdk.new({ base = "http://api.test", auth = false, system = { fetch = fetch },
+        local c = sdk.new(runner.at_path({ base = "http://api.test", auth = false, system = { fetch = fetch },
           feature = { binary = { active = true },
-            netsim = { active = true, body = { cut = { after = 10 }, corrupt = { at = 2 } } } } })
+            netsim = { active = true, body = { cut = { after = 10 }, corrupt = { at = 2 } } } } }))
         local plain = c:direct({ path = "/plain" })
         assert.is_true(plain.ok)
         assert.are.same({ id = "p1", pad = string.rep("z", 40) }, plain.data)
@@ -3340,7 +3341,7 @@ describe("binary: resume", function()
         binary = { [read.entity] = { p1 = { [read.slot == "" and "$body" or read.slot] = {
           data = seed, type = read.point.response.media } } } },
         net = net,
-      }, { feature = { binary = fopts } })
+      }, runner.at_path({ feature = { binary = fopts } }))
       local _, h = handle(c, read)
       return h
     end

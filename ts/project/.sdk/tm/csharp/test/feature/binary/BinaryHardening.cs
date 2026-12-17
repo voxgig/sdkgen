@@ -137,13 +137,13 @@ public partial class BinaryTest
         {
             feature[kv.Key] = kv.Value;
         }
-        return new ProjectNameSDK(new Dictionary<string, object?>
+        return new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
         {
             ["base"] = "http://api.test",
             ["auth"] = null,
             ["feature"] = feature,
             ["system"] = Map(("fetch", (Func<string, Dictionary<string, object?>, Dictionary<string, object?>>)s.Fetch)),
-        });
+        }));
     }
 
     // A body that counts what its reader pulled, and whether it was closed.
@@ -1877,7 +1877,7 @@ public partial class BinaryTest
         {
             binary[kv.Key] = kv.Value;
         }
-        return new ProjectNameSDK(Map(("base", base_), ("auth", null), ("feature", Map(("binary", binary)))));
+        return new ProjectNameSDK(TestRunner.AtPath(Map(("base", base_), ("auth", null), ("feature", Map(("binary", binary))))));
     }
 
     private static List<Case> TransportCases(List<Slot> reads, List<Slot> writes, List<Slot> multiparts)

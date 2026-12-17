@@ -8,6 +8,7 @@ const ctxmod = @import("../../core/context.zig");
 const binary = @import("../../core/binary.zig");
 const response_mod = @import("../../core/response.zig");
 const transfer = @import("../../core/transfer.zig");
+const option = @import("../option.zig");
 
 const Value = h.Value;
 const Context = ctxmod.Context;
@@ -25,11 +26,12 @@ fn header(headers: Value, name: []const u8) []const u8 {
 }
 
 fn too_large(ctx: *Context, code: []const u8, max: usize, declared: ?usize) err.E {
+    const at = option.path("limit.buffer");
     const msg = if (declared) |n|
-        std.fmt.allocPrint(h.A(), "response: body of {d} bytes exceeds maxBuffer ({d} bytes)", .{ n, max })
+        std.fmt.allocPrint(h.A(), "response: body of {d} bytes exceeds {s} ({d} bytes)", .{ n, at, max })
     else
-        std.fmt.allocPrint(h.A(), "response: body is longer than maxBuffer ({d} bytes)", .{max});
-    return ctx.fail(code, msg catch "response: body exceeds maxBuffer");
+        std.fmt.allocPrint(h.A(), "response: body is longer than {s} ({d} bytes)", .{ at, max });
+    return ctx.fail(code, msg catch "response: body exceeds its limit");
 }
 
 // A body in chunks, as one slice: each chunk's bytes, in order.

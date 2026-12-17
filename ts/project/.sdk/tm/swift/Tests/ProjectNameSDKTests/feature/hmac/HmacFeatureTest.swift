@@ -141,7 +141,7 @@ final class HmacFeatureTest: XCTestCase {
   }
 
   private func client(_ o: HmacOver, _ w: HmacWire) -> ProjectNameSDK {
-    ProjectNameSDK(options(o, w))
+    ProjectNameSDK(SdkRunner.atPath(options(o, w)))
   }
 
   private func direct(_ sdk: ProjectNameSDK, _ method: String, _ body: String? = nil,
@@ -193,7 +193,7 @@ final class HmacFeatureTest: XCTestCase {
 
   // The client signing with the format given in place of its API's.
   private func signingAs(_ sdk: ProjectNameSDK, _ format: VMap) {
-    let held = gpath(sdk.getRootCtx().options, "__derived__", "scheme", "hmac").asMap ?? VMap()
+    let held = gp(option(sdk.getRootCtx(), DERIVED.scheme), "hmac").asMap ?? VMap()
     for (k, v) in format.entries { held.entries[k] = v }
   }
 
@@ -325,7 +325,7 @@ final class HmacFeatureTest: XCTestCase {
       }
     }
 
-    let sdk = ProjectNameSDK(vm(
+    let sdk = ProjectNameSDK(SdkRunner.atPath(vm(
       ("test", .map(vm(("active", .bool(false))))),
       ("apikey", .string(APIKEY)),
       ("secret", .string(SECRET)),
@@ -334,7 +334,7 @@ final class HmacFeatureTest: XCTestCase {
       ("suffix", .string("")),
       ("allow", .map(vm(("op", .string("direct,graphql"))))),
       ("auth", .map(vm(("scheme", .string(gp(hmacScheme(), "name").asString ?? ""))))),
-      ("feature", .map(vm(("hmac", .map(vm(("active", .bool(true))))))))))
+      ("feature", .map(vm(("hmac", .map(vm(("active", .bool(true)))))))))))
     signingAs(sdk, vendorFormat())
     let res = sdk.direct(vm(("method", .string("GET")), ("path", .string("/first"))))
     XCTAssertTrue(ok(res), "redirect: the request completes: " + message(res))
@@ -414,7 +414,7 @@ final class HmacFeatureTest: XCTestCase {
       }
     }
 
-    let sdk = ProjectNameSDK(vm(
+    let sdk = ProjectNameSDK(SdkRunner.atPath(vm(
       ("test", .map(vm(("active", .bool(false))))),
       ("apikey", .string(APIKEY)),
       ("secret", .string(SECRET)),
@@ -423,7 +423,7 @@ final class HmacFeatureTest: XCTestCase {
       ("suffix", .string("")),
       ("allow", .map(vm(("op", .string("direct,graphql"))))),
       ("auth", .map(vm(("scheme", .string(gp(hmacScheme(), "name").asString ?? ""))))),
-      ("feature", .map(vm(("hmac", .map(vm(("active", .bool(true))))))))))
+      ("feature", .map(vm(("hmac", .map(vm(("active", .bool(true)))))))))))
     signingAs(sdk, vendorFormat())
     let res = sdk.direct(vm(("method", .string("GET")), ("path", .string("/first"))))
     XCTAssertTrue(ok(res), "chain: the request completes: " + message(res))

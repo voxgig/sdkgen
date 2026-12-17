@@ -3,20 +3,30 @@
 defmodule ProjectName.PrepareHeaders do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Media, Param, Utility}
+  alias ProjectName.{Clean, Media, Param, Utility}
+  alias ProjectName.Option, as: O
 
   @spec prepare_headers_impl(Utility.vmap()) :: Utility.vmap()
   def prepare_headers_impl(ctx) do
-    options = H.opts_map(S.getprop(ctx, "client"))
-    headers = S.getprop(options, "headers")
+    out = S.clone(O.option(ctx, O.entry("headers")))
+    out = if S.ismap(out), do: out, else: S.jm([])
 
-    out =
-      if headers == nil do
-        S.jm([])
-      else
-        cloned = S.clone(headers)
-        if S.ismap(cloned), do: cloned, else: S.jm([])
-      end
+    # A call's own headers replace the client's of the same name, whatever its case.
+    call = S.getpath(ctx, "ctrl.headers")
+
+    if S.ismap(call) do
+      Clean.clean_add_sensitive(ctx, call)
+
+      Enum.each(H.entries(call), fn {name, val} ->
+        lower = String.downcase(to_string(name))
+
+        Enum.each(H.entries(out), fn {k, _} ->
+          if is_binary(k) and String.downcase(k) == lower, do: S.delprop(out, k)
+        end)
+
+        if val != nil, do: S.setprop(out, name, val)
+      end)
+    end
 
     out = Media.media_headers(S.getprop(ctx, "point"), out)
 

@@ -325,7 +325,7 @@ object SdkCleanTestMain {
   // A client the sweep cannot build leaves nothing swept: a harness error, not
   // a leak.
   private def construct(opts: JMap[String, Object]): ${SDK} =
-    try new ${SDK}(offline(opts))
+    try SdkTestSupport.extendedClient(offline(opts))
     catch {
       case e: RuntimeException => throw new IllegalStateException(
         "clean harness: the client could not be constructed, so nothing was swept: " + e.getMessage, e)
@@ -338,7 +338,7 @@ object SdkCleanTestMain {
     opts.put("apikey", CANARY_APIKEY)
     opts.put("secret", CANARY_SECRET)
     val sdk = construct(opts)
-    val name = Struct.getpath(sdk.optionsMap(), java.util.List.of("auth", "scheme"))
+    val name = Struct.getpath(SdkTestSupport.atHome(sdk.optionsMap()), java.util.List.of("auth", "scheme"))
     val schemes = sdk.getRootCtx().config.get("schemes") match {
       case l: JList[_] => l.toArray.toList
       case _ => Nil
@@ -605,8 +605,8 @@ object SdkCleanTestMain {
     // quotes the value it rejected.
     val rejected =
       try {
-        new ${SDK}(offline(om("apikey" -> om("value" -> CANARY_APIKEY),
-          "clean" -> om("values" -> CANARY_VALUE))))
+        new ${SDK}(SdkTestSupport.atPath(offline(om("apikey" -> om("value" -> CANARY_APIKEY),
+          "clean" -> om("values" -> CANARY_VALUE)))))
         null
       }
       catch { case e: RuntimeException => e }
@@ -655,7 +655,7 @@ object SdkCleanTestMain {
     collect(sinks, "coded", coded)
 
     // The clean registry holds every credential in plain form, and is no option.
-    val held = construct(om("apikey" -> CANARY_APIKEY)).optionsMap()
+    val held = SdkTestSupport.atHome(construct(om("apikey" -> CANARY_APIKEY)).optionsMap())
     val helddump = dump(held)
     rep.check("clean.options-apikey", CANARY_APIKEY == held.get("apikey"), "optionsMap lost the caller's apikey")
     rep.check("clean.options-registry",
@@ -1103,7 +1103,7 @@ object SdkCleanTestMain {
     val clean = new LinkedHashMap[String, Object]()
     clean.put("values", CANARY_VALUE)
     if (cleanopts != null) clean.putAll(cleanopts)
-    new ${SDK}(om(
+    SdkTestSupport.extendedClient(om(
       "base" -> "https://api.example.test",
       "apikey" -> CANARY_APIKEY,
       "secret" -> CANARY_SECRET,
@@ -1246,9 +1246,10 @@ object SdkCleanTestMain {
 
   private def configBlock(rep: SdkTestReport): Unit = {
     val utility = construct(om()).getUtility()
-    val config = om("options" -> om("clean" -> om("keys" -> "zzsens", "values" -> "CONFIG-SEEDED-1")))
+    val config = om("options" ->
+      SdkTestSupport.atPath(om("clean" -> om("keys" -> "zzsens", "values" -> "CONFIG-SEEDED-1"))))
     val ctx = utility.makeContext(om("utility" -> utility, "config" -> config,
-      "options" -> om("clean" -> om("values" -> "CALLER-SEEDED-2"))), null)
+      "options" -> SdkTestSupport.atPath(om("clean" -> om("values" -> "CALLER-SEEDED-2")))), null)
     ctx.options = utility.makeOptions(ctx)
 
     rep.eq("clean.config.values", "a " + MASK + " b " + MASK,
@@ -1256,13 +1257,24 @@ object SdkCleanTestMain {
     val masked = Helpers.toMapAny(utility.clean(ctx, om("my_zzsens" -> "x", "other" -> "y")))
     rep.eq("clean.config.keys", om("my_zzsens" -> MASK, "other" -> "y"), masked)
     rep.eq("clean.config.unchanged", "CONFIG-SEEDED-1",
-      Struct.getpath(config, java.util.List.of("options", "clean", "values")))
+      Struct.getpath(config, "options." + SdkTestSupport.pathOf("clean.values")))
+  }
+
+  // A clean setting is no credential, wherever the model places it.
+  private def cleanSetting(rep: SdkTestReport): Unit = {
+    val utility = construct(om()).getUtility()
+    val ctx = utility.makeContext(om("utility" -> utility, "config" -> om("options" -> om()),
+      "options" -> SdkTestSupport.atPath(om("clean" -> om("keys" -> "key,pass")))), null)
+    ctx.options = utility.makeOptions(ctx)
+
+    rep.eq("clean.setting.values", "a key,pass b", utility.clean(ctx, "a key,pass b"))
+    rep.eq("clean.setting.keys", om("pass" -> MASK), Helpers.toMapAny(utility.clean(ctx, om("pass" -> "v"))))
   }
 
   private def noBlock(rep: SdkTestReport): Unit = {
     val utility = construct(om()).getUtility()
     val ctx = utility.makeContext(om("utility" -> utility,
-      "options" -> om("apikey" -> "NOBLOCK-APIKEY-k3j5h7")), null)
+      "options" -> SdkTestSupport.atPath(om("apikey" -> "NOBLOCK-APIKEY-k3j5h7"))), null)
     ctx.options = utility.makeOptions(ctx)
 
     rep.eq("clean.no-block.values", "failed with " + MASK,
@@ -1284,6 +1296,7 @@ object SdkCleanTestMain {
     rep.scope("clean-the-sweep-can-see-a-capability-url") { capabilitySensitivity(rep) }
     rep.scope("clean-a-feature-name-does-not-make-its-settings-secret") { featureNames(rep) }
     rep.scope("clean-the-config-clean-block-is-honoured") { configBlock(rep) }
+    rep.scope("clean-a-clean-setting-registers-nothing-where-the-model-places-it") { cleanSetting(rep) }
     rep.scope("clean-with-no-clean-block-the-schema-defaults-apply") { noBlock(rep) }
 
     rep.finish("CLEAN")

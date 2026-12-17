@@ -6,22 +6,7 @@ defmodule ProjectName.FeatureInit do
 
   @spec feature_init_impl(Utility.vmap(), term()) :: term()
   def feature_init_impl(ctx, f) do
-    fname = S.getprop(f, "name")
-    options = S.getprop(ctx, "options")
-
-    fopts =
-      if options != nil do
-        feature_opts = S.getprop(options, "feature")
-
-        if S.ismap(feature_opts) do
-          fo = S.getprop(feature_opts, fname)
-          if S.ismap(fo), do: fo, else: S.jm([])
-        else
-          S.jm([])
-        end
-      else
-        S.jm([])
-      end
+    fopts = ProjectName.Option.feature_options(ctx, S.getprop(f, "name"))
 
     if S.getprop(fopts, "active") == true do
       init_fn = S.getprop(f, "init")

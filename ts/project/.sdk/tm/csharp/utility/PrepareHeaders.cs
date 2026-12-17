@@ -10,12 +10,32 @@ public static partial class SdkUtility
 {
     internal static Dictionary<string, object?> PrepareHeadersUtil(Context ctx)
     {
-        var options = ctx.Client!.OptionsMap();
+        // A call's own headers replace the client's of the same name, whatever its case.
+        var headers = SdkOption.Option(ctx, SdkOption.OPTION["headers"]);
+        var own = (headers == null ? null : StructUtils.Clone(headers) as Dictionary<string, object?>)
+            ?? new Dictionary<string, object?>();
+        var call = ctx.Ctrl?.Headers;
+        if (call != null)
+        {
+            CleanAddSensitive(ctx, new Dictionary<string, object?> { ["headers"] = call });
+            foreach (var kv in call)
+            {
+                var lower = kv.Key.ToLowerInvariant();
+                foreach (var k in new List<string>(own.Keys))
+                {
+                    if (k.ToLowerInvariant() == lower)
+                    {
+                        own.Remove(k);
+                    }
+                }
+                if (kv.Value != null)
+                {
+                    own[kv.Key] = kv.Value;
+                }
+            }
+        }
 
-        var headers = StructUtils.GetProp(options, "headers");
-        var result = MediaHeaders(ctx.Point,
-            (headers == null ? null : StructUtils.Clone(headers) as Dictionary<string, object?>)
-            ?? new Dictionary<string, object?>());
+        var result = MediaHeaders(ctx.Point, own);
 
         // A header argument replaces a default of the same name, whatever its
         // case.

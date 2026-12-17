@@ -43,13 +43,7 @@ func featureHookUtil(_ ctx: Context, _ name: String) {
 }
 
 func featureInitUtil(_ ctx: Context, _ f: BaseFeature) {
-  let fname = f.getName()
-  var fopts = VMap()
-
-  if let fm = gp(ctx.options, "feature").asMap, let fom = gp(fm, fname).asMap {
-    fopts = fom
-  }
-
+  let fopts = featureOptions(ctx, f.getName())
   if fopts.entries["active"]?.asBool == true {
     f.initFeature(ctx, fopts)
   }

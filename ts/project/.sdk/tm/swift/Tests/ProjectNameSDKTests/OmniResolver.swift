@@ -314,7 +314,7 @@ enum OmniResolver {
     // way and marked DEF-built so omniCtx resolves it back.
     provider.client = { options in
       let opts = tovalue(options).asMap ?? VMap()
-      return sdkProvider(ProjectNameSDK.testSDK(nil, opts), true)
+      return sdkProvider(ProjectNameSDK.testSDK(nil, SdkRunner.atPath(opts)), true)
     }
 
     // Client options may reference the runner store.

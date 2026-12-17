@@ -4,7 +4,7 @@ package SCALAPACKAGE.core
 // Mirrors the @FunctionalInterface set in the java donor's Utility class,
 // but expressed as idiomatic Scala function types.
 
-import java.util.{Map => JMap}
+import java.util.{List => JList, Map => JMap}
 
 // A context-consuming pipeline step producing a T.
 type CtxFn[T] = Context => T
@@ -38,3 +38,28 @@ type ParamFn = (Context, ParamDef) => Object
 
 // A form or multipart encoder of the codec registry: (ctx, data, sources) -> encoded body
 type BodyEncoder = (Context, Object, JMap[String, Object]) => BodyEncoded
+
+// An option as the generated table holds it (Schema.option): its slot, the
+// path a caller sets it at, the generator's path where the model moved it, the
+// earlier paths a caller is refused at, its flags, and for an option that is
+// off, its default and whether it is retired.
+final case class OptionEntry(slot: Int, path: String, home: String, was: List[String],
+    active: Boolean, required: Boolean, secret: Boolean, retired: String, default: Object,
+    feature: String, key: String)
+
+object OptionEntry {
+  def of(raw: Object): OptionEntry = raw match {
+    case m: JMap[_, _] =>
+      val e = m.asInstanceOf[JMap[String, Object]]
+      def text(key: String): String = e.get(key) match { case s: String => s; case _ => null }
+      def flag(key: String): Boolean = java.lang.Boolean.TRUE == e.get(key)
+      val was = e.get("was") match {
+        case l: JList[_] => l.toArray.toList.collect { case s: String => s }
+        case _ => Nil
+      }
+      OptionEntry(e.get("slot") match { case n: java.lang.Number => n.intValue; case _ => -1 },
+        text("path"), text("home"), was, flag("active"), flag("required"), flag("secret"),
+        text("retired"), e.get("default"), text("feature"), text("key"))
+    case _ => null
+  }
+}

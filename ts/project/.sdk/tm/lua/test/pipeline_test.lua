@@ -18,6 +18,8 @@
 require("utility.register")
 
 local vs = require("utility.struct.struct")
+local optionmod = require("utility.option")
+local runner = require("test.runner")
 local Utility = require("core.utility_type")
 local Context = require("core.context")
 local Spec = require("core.spec")
@@ -73,7 +75,7 @@ local function base_ctx(over)
   if over.op ~= nil then
     ctx.op = over.op
   end
-  ctx.options = over.options or { allow = ALLOW }
+  ctx.options = runner.at_path(over.options or { allow = ALLOW })
   return ctx
 end
 
@@ -83,16 +85,16 @@ describe("pipeline", function()
   describe("feature order", function()
     -- options.feature accepts an ordered LIST (developer add-order)
     -- or a map (defaults test-first); make_options records the resolved order
-    -- in __derived__.featureorder.
+    -- in the option table.
 
     -- The config declares each feature named here: make_options refuses any other.
     local function resolve(feature)
       local ctx = Context.new({}, nil)
       ctx.utility = Utility.new()
-      ctx.options = { feature = feature }
+      ctx.options = runner.at_path({ feature = feature })
       ctx.config = { options = {}, feature = { cache = {}, metrics = {}, retry = {}, test = {} } }
-      local opts = ctx.utility.make_options(ctx)
-      return table.concat(opts["__derived__"].featureorder, ",")
+      ctx.utility.make_options(ctx)
+      return table.concat(optionmod.option(ctx, optionmod.DERIVED.featureorder), ",")
     end
 
     it("map form is ordered test-first", function()
@@ -809,9 +811,11 @@ describe("pipeline", function()
     -- Fake client so the exact options.auth / apikey shape is controlled.
     local function auth_ctx(options, spec)
       local ctx = base_ctx({})
+      -- No options of its own: the accessor reads the client's.
+      ctx.options = nil
       ctx.client = {
         options_map = function(_self)
-          return options
+          return runner.at_path(options)
         end,
       }
       ctx.spec = spec

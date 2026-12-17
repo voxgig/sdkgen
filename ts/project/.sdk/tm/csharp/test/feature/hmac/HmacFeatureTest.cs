@@ -133,7 +133,7 @@ public class HmacFeatureTest
         {
             system[kv.Key] = kv.Value;
         }
-        var sdk = new ProjectNameSDK(new Dictionary<string, object?>
+        var sdk = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
         {
             ["test"] = new Dictionary<string, object?> { ["active"] = test },
             ["apikey"] = apikey,
@@ -142,7 +142,7 @@ public class HmacFeatureTest
             ["auth"] = new Dictionary<string, object?> { ["scheme"] = Scheme?.GetValueOrDefault("name") },
             ["system"] = system,
             ["feature"] = feature ?? HmacOn(),
-        });
+        }));
         return (sdk, sent);
     }
 
@@ -241,14 +241,14 @@ public class HmacFeatureTest
         }
 
         // A live client of this server, signing in the vendor's format.
-        public ProjectNameSDK Client() => SigningAs(new ProjectNameSDK(new Dictionary<string, object?>
+        public ProjectNameSDK Client() => SigningAs(new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
         {
             ["test"] = new Dictionary<string, object?> { ["active"] = false },
             ["apikey"] = Apikey, ["secret"] = Secret,
             ["base"] = Base, ["prefix"] = "", ["suffix"] = "",
             ["auth"] = new Dictionary<string, object?> { ["scheme"] = Scheme?.GetValueOrDefault("name") },
             ["feature"] = HmacOn(),
-        }), VendorFormatMap());
+        })), VendorFormatMap());
 
         public static void Ok(HttpListenerContext ex)
         {

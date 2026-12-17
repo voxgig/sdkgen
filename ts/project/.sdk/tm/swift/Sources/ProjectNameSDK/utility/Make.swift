@@ -77,13 +77,14 @@ private func selectPoint(_ ctx: Context) throws -> VMap? {
   }
 
   let op = ctx.op!
-  let options = ctx.options
 
-  let allowOp = gpath(options, "allow", "op").asString ?? ""
-  if !opKeys(ctx).contains(where: { allowed(gpath(options, "allow", "op"), $0) }) {
+  let allowop = option(ctx, DERIVED.allowop)
+  if !opKeys(ctx).contains(where: { allows(allowop, $0) }) {
     let action = opAction(ctx).map { ":" + $0 } ?? ""
+    let allowOp = option(ctx, OPTION["allow.op"]).asString ?? ""
     throw ctx.makeError("point_op_allow",
-      "Operation \"\(op.name)\(action)\" not allowed by SDK option allow.op value: \"\(allowOp)\"")
+      "Operation \"\(op.name)\(action)\" not allowed by SDK option " + optionPath("allow.op")
+        + " value: \"\(allowOp)\"")
   }
 
   if op.points.isEmpty {
@@ -250,12 +251,11 @@ func makeSpecUtil(_ ctx: Context) throws -> Spec {
     }
   }
 
-  let options = ctx.options
   let utility = ctx.utility!
 
-  let basev = gp(options, "base").asString ?? ""
-  let prefix = gp(options, "prefix").asString ?? ""
-  let suffix = gp(options, "suffix").asString ?? ""
+  let basev = option(ctx, OPTION["base"]).asString ?? ""
+  let prefix = option(ctx, OPTION["path.prefix"]).asString ?? ""
+  let suffix = option(ctx, OPTION["path.suffix"]).asString ?? ""
   let parts = gp(ctx.point, "parts").asList
 
   let specmap = VMap()
@@ -268,10 +268,11 @@ func makeSpecUtil(_ ctx: Context) throws -> Spec {
   ctx.spec = Spec(specmap)
   ctx.spec!.method = utility.prepareMethod(ctx)
 
-  let allowMethod = gpath(options, "allow", "method").asString ?? ""
-  if !allowed(gpath(options, "allow", "method"), ctx.spec!.method) {
+  if !allows(option(ctx, DERIVED.allowmethod), ctx.spec!.method) {
+    let allowMethod = option(ctx, OPTION["allow.method"]).asString ?? ""
     throw ctx.makeError("spec_method_allow",
-      "Method \"\(ctx.spec!.method)\" not allowed by SDK option allow.method value: \"\(allowMethod)\"")
+      "Method \"\(ctx.spec!.method)\" not allowed by SDK option " + optionPath("allow.method")
+        + " value: \"\(allowMethod)\"")
   }
 
   ctx.spec!.params = utility.prepareParams(ctx)

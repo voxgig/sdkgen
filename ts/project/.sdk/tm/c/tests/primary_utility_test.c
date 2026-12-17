@@ -7,6 +7,7 @@
 
 #include "feature_harness.h" // fh_response + Fetcher helpers + ctest.h
 
+#include <locale.h>
 #include <stdio.h>
 
 static int TESTS = 0;
@@ -280,6 +281,58 @@ static void test_primary_make_fetch_def_compact_body(void) {
   fd = make_fetch_def_util(ctx, &err);
   CHECK(err == NULL, "make_fetch_def string: no error");
   CHECK_STR_EQ(get_str(fd, "body"), given, "make_fetch_def string: as given");
+}
+
+static void test_primary_make_fetch_def_number_digits(void) {
+  base_client();
+  Context* ctx = full_ctx();
+  ctx->spec = spec_new(cmap(8, "base", v_str("http://localhost:8080"), "prefix", v_str(""),
+                            "path", v_str("items"), "suffix", v_str(""), "params", v_map(),
+                            "query", v_map(), "headers", v_map(), "method", v_str("POST")));
+  ctx->spec->body = cmap(1, "n", clist(3, v_num(1234567.89), v_num(0.1234567890123456),
+                                       v_int(INT64_C(9007199254740993))));
+  ctx->result = result_new(v_map());
+  PNError* err = NULL;
+  voxgig_value* fd = make_fetch_def_util(ctx, &err);
+  CHECK(err == NULL, "make_fetch_def number digits: no error");
+  CHECK_STR_EQ(get_str(fd, "body"), "{\"n\":[1234567.89,0.1234567890123456,9007199254740993]}",
+               "make_fetch_def number digits: every digit");
+}
+
+static void test_primary_make_fetch_def_decimal_comma(void) {
+  const char* names[] = { "de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "nl_NL.UTF-8" };
+  const char* name = NULL;
+  for (size_t i = 0; NULL == name && i < sizeof(names) / sizeof(names[0]); i++) {
+    if (NULL != setlocale(LC_ALL, names[i]) && 0 == strcmp(localeconv()->decimal_point, ",")) {
+      name = names[i];
+    }
+  }
+  if (NULL == name) {
+    setlocale(LC_ALL, "C");
+    printf("primary: the decimal-comma test was skipped: no decimal-comma locale is installed\n");
+    return;
+  }
+
+  base_client();
+  Context* ctx = full_ctx();
+  ctx->spec = spec_new(cmap(8, "base", v_str("http://localhost:8080"), "prefix", v_str(""),
+                            "path", v_str("items"), "suffix", v_str(""), "params", v_map(),
+                            "query", v_map(), "headers", v_map(), "method", v_str("POST")));
+  ctx->spec->body = cmap(1, "n", clist(2, v_num(53.3498053), v_num(1234567.89)));
+  ctx->result = result_new(v_map());
+  PNError* err = NULL;
+  voxgig_value* fd = make_fetch_def_util(ctx, &err);
+  CHECK(err == NULL, "make_fetch_def decimal comma: no error");
+  CHECK_STR_EQ(get_str(fd, "body"), "{\"n\":[53.3498053,1234567.89]}",
+               "make_fetch_def decimal comma: the body");
+
+  voxgig_value* parsed = json_parse("[53.3498053,1234567.89]");
+  voxgig_list* nums = voxgig_is_list(parsed) ? voxgig_as_list(parsed) : NULL;
+  CHECK(NULL != nums && 2 == voxgig_list_len(nums) &&
+          53.3498053 == voxgig_as_double(voxgig_list_get(nums, 0)) &&
+          1234567.89 == voxgig_as_double(voxgig_list_get(nums, 1)),
+        "make_fetch_def decimal comma: a response reads every digit");
+  setlocale(LC_ALL, "C");
 }
 
 static void test_primary_make_point_basic(void) {
@@ -611,6 +664,8 @@ int main(void) {
   RUN(test_primary_make_fetch_def_basic);
   RUN(test_primary_make_fetch_def_with_body);
   RUN(test_primary_make_fetch_def_compact_body);
+  RUN(test_primary_make_fetch_def_number_digits);
+  RUN(test_primary_make_fetch_def_decimal_comma);
   RUN(test_primary_make_point_basic);
   RUN(test_primary_make_request_basic);
   RUN(test_primary_make_response_basic);

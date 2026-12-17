@@ -7,8 +7,8 @@ const {
 const { RAW_BODY, headerInteger, headerValue, isStream } = require('../../utility/MediaUtility')
 const { OPTION, option } = require('../../utility/OptionUtility')
 const {
-  answeredFile, bodyFailure, contentCoding, contentRange, lengthFailure, numericOption,
-  rangeAnswered,
+  answeredFile, bodyFailure, cancelBody, contentCoding, contentRange, lengthFailure,
+  numericOption, rangeAnswered,
 } = require('../../utility/TransferUtility')
 const { BinarySessions, sessionAnswer } = require('./BinarySession')
 
@@ -178,21 +178,6 @@ async function* bodyChunks(response) {
       yield toBytes(text)
     }
   }
-}
-
-
-// A body that is not read is let go: a stream cancelled, an iterator returned.
-async function cancelBody(response) {
-  const body = response?.stream ?? response?.body
-  try {
-    if ('function' === typeof body?.cancel) {
-      await body.cancel()
-    }
-    else {
-      await body?.return?.()
-    }
-  }
-  catch (_e) { }
 }
 
 

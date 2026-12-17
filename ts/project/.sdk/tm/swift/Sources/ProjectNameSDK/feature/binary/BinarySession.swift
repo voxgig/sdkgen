@@ -6,6 +6,11 @@
 
 import Foundation
 
+// BinaryFeature's own option(_:) hides the client's accessor inside its types.
+private func clientOption(_ ctx: Context, _ id: String) -> Value {
+  return option(ctx, OPTION[id])
+}
+
 extension BinaryFeature {
   final class SessionRun {
     private static let plugin: [String: String] = ["tus": "session-tus", "ietf": "session-rufh"]
@@ -56,7 +61,7 @@ extension BinaryFeature {
     }
 
     static func apiOrigin(_ ctx: Context) -> String? {
-      return gp(ctx.options, "base").asString.flatMap { origin($0) }
+      return clientOption(ctx, "base").asString.flatMap { origin($0) }
     }
 
     // The API's own origin, or a host the hosts option names.

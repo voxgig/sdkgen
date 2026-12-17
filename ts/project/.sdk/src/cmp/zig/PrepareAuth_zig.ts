@@ -90,12 +90,9 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
 function renderHeader(spec: AuthSpec): string {
   const withBasic = spec.basic
 
-  return HEAD + imports({ vs: true, fmt: true }) +
+  return HEAD + imports({ fmt: true }) +
     facts(spec.where, withBasic, true) + `
 const CRED_NAME = ${zigstr(credLiteral(spec.where, spec.name))};
-const OPTION_APIKEY = "apikey";
-` + (withBasic ? `const OPTION_SECRET = "secret";
-` : '') + `const NOT_FOUND = "__NOTFOUND__";
 ` + authName(true) + markHelper(true) + (withBasic ? basicHelpers() : '') + `
 // A call passing the credential header as an argument its operation
 // declares sends that value, under the declared or the run-time name.
@@ -116,6 +113,18 @@ fn own_header(ctx: *Context, declared: []const u8) bool {
         ctx.util().clean_add(ctx, h.stringify(val));
         own = true;
     }
+    // A call's own header of that name is the caller's credential too.
+    const call = ctx.ctrl.headers;
+    if (call == .object) {
+        var it = call.object.iterator();
+        while (it.next()) |kv| {
+            if (h.is_noval(kv.value_ptr.*)) continue;
+            const key = kv.key_ptr.*;
+            if (!std.ascii.eqlIgnoreCase(key, CRED_NAME) and !std.ascii.eqlIgnoreCase(key, declared)) continue;
+            ctx.util().clean_add(ctx, h.stringify(kv.value_ptr.*));
+            own = true;
+        }
+    }
     return own;
 }
 
@@ -123,39 +132,38 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
     const spec = ctx.spec orelse return ctx.fail("auth_no_spec", "Expected context spec property to be defined.");
 
     const headers = spec.headers;
-    const options: Value = if (ctx.client) |client| client.options_map() else ctx.options;
-    if (own_header(ctx, auth_name(options))) {
-        credential_mark(ctx, options, true);
+    if (own_header(ctx, auth_name(ctx))) {
+        credential_mark(ctx, true);
         return spec;
     }
 
     // Public APIs that need no auth omit the options.auth block entirely.
-    const auth = h.getp(options, "auth");
+    const auth = option.held(ctx, option.entry("auth"));
     if (h.is_noval(auth)) {
         h.del_prop(headers, h.vstr(CRED_NAME));
-        credential_mark(ctx, options, false);
+        credential_mark(ctx, false);
         return spec;
     }
 ` + signedBlock(spec.signed, 'h.del_prop(headers, h.vstr(CRED_NAME));') + `
-    const name = auth_name(options);
+    const name = auth_name(ctx);
 
     // A credential left under the declared name would travel beside the renamed one.
     if (!std.mem.eql(u8, name, CRED_NAME)) {
         h.del_prop(headers, h.vstr(CRED_NAME));
     }
 
-    const apikey = vs.getprop(h.A(), options, h.vstr(OPTION_APIKEY), h.vstr(NOT_FOUND)) catch h.vstr(NOT_FOUND);
+    const apikey = option.held(ctx, option.entry("apikey"));
 
     const skip = switch (apikey) {
         .null => true,
-        .string => |s| std.mem.eql(u8, s, NOT_FOUND) or s.len == 0,
+        .string => |s| s.len == 0,
         else => false,
     };
 ` + (withBasic ? basicBlock() : '') + `
     if (skip) {
         h.del_prop(headers, h.vstr(name));
     } else {
-        const auth_prefix: []const u8 = switch (h.getpath(&.{ "auth", "prefix" }, options)) {
+        const auth_prefix: []const u8 = switch (option.held(ctx, option.entry("auth.prefix"))) {
             .string => |s| s,
             else => "",
         };
@@ -172,7 +180,7 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
         }
     }
 
-    credential_mark(ctx, options, !skip);
+    credential_mark(ctx, !skip);
     return spec;
 }
 `
@@ -180,38 +188,35 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
 
 
 function renderQuery(spec: AuthSpec): string {
-  return HEAD + imports({ vs: true, fmt: false }) +
+  return HEAD + imports({ fmt: false }) +
     facts(spec.where, false, true) + `
 const CRED_NAME = ${zigstr(credLiteral(spec.where, spec.name))};
-const OPTION_APIKEY = "apikey";
-const NOT_FOUND = "__NOTFOUND__";
 ` + authName(false) + markHelper(false) + `
 pub fn prepare_auth_util(ctx: *Context) E!*Spec {
     const spec = ctx.spec orelse return ctx.fail("auth_no_spec", "Expected context spec property to be defined.");
 
     const query = spec.query;
-    const options: Value = if (ctx.client) |client| client.options_map() else ctx.options;
 
     // Public APIs that need no auth omit the options.auth block entirely.
-    const auth = h.getp(options, "auth");
+    const auth = option.held(ctx, option.entry("auth"));
     if (h.is_noval(auth)) {
         h.del_prop(query, h.vstr(CRED_NAME));
-        credential_mark(ctx, options, false);
+        credential_mark(ctx, false);
         return spec;
     }
 ` + signedBlock(spec.signed, 'h.del_prop(query, h.vstr(CRED_NAME));') + `
-    const name = auth_name(options);
+    const name = auth_name(ctx);
 
     // A credential left under the declared name would travel beside the renamed one.
     if (!std.mem.eql(u8, name, CRED_NAME)) {
         h.del_prop(query, h.vstr(CRED_NAME));
     }
 
-    const apikey = vs.getprop(h.A(), options, h.vstr(OPTION_APIKEY), h.vstr(NOT_FOUND)) catch h.vstr(NOT_FOUND);
+    const apikey = option.held(ctx, option.entry("apikey"));
 
     const skip = switch (apikey) {
         .null => true,
-        .string => |s| std.mem.eql(u8, s, NOT_FOUND) or s.len == 0,
+        .string => |s| s.len == 0,
         else => false,
     };
 
@@ -230,7 +235,7 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
         h.setp(query, name, h.vstr(apikey_val));
     }
 
-    credential_mark(ctx, options, !skip);
+    credential_mark(ctx, !skip);
     return spec;
 }
 `
@@ -242,12 +247,10 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
 // pair is spliced in and out rather than assigned over. Splicing is also what
 // makes this idempotent: a retried request cannot carry the credential twice.
 function renderCookie(spec: AuthSpec): string {
-  return HEAD + imports({ vs: true, fmt: true }) +
+  return HEAD + imports({ fmt: true }) +
     facts(spec.where, false, true) + `
 const COOKIE_HEADER = "cookie";
 const CRED_NAME = ${zigstr(credLiteral(spec.where, spec.name))};
-const OPTION_APIKEY = "apikey";
-const NOT_FOUND = "__NOTFOUND__";
 ` + authName(false) + markHelper(false) + `
 // The cookie header minus the named pair, every other cookie left alone.
 fn cookies_without_cred(headers: Value, name: []const u8) []const u8 {
@@ -283,28 +286,27 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
     const spec = ctx.spec orelse return ctx.fail("auth_no_spec", "Expected context spec property to be defined.");
 
     const headers = spec.headers;
-    const options: Value = if (ctx.client) |client| client.options_map() else ctx.options;
 
     // Public APIs that need no auth omit the options.auth block entirely.
-    const auth = h.getp(options, "auth");
+    const auth = option.held(ctx, option.entry("auth"));
     if (h.is_noval(auth)) {
         apply_cookie(headers, CRED_NAME, null);
-        credential_mark(ctx, options, false);
+        credential_mark(ctx, false);
         return spec;
     }
 ` + signedBlock(spec.signed, 'apply_cookie(headers, CRED_NAME, null);') + `
-    const name = auth_name(options);
+    const name = auth_name(ctx);
 
     // A credential left under the declared name would travel beside the renamed one.
     if (!std.mem.eql(u8, name, CRED_NAME)) {
         apply_cookie(headers, CRED_NAME, null);
     }
 
-    const apikey = vs.getprop(h.A(), options, h.vstr(OPTION_APIKEY), h.vstr(NOT_FOUND)) catch h.vstr(NOT_FOUND);
+    const apikey = option.held(ctx, option.entry("apikey"));
 
     const skip = switch (apikey) {
         .null => true,
-        .string => |s| std.mem.eql(u8, s, NOT_FOUND) or s.len == 0,
+        .string => |s| s.len == 0,
         else => false,
     };
 
@@ -318,7 +320,7 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
         apply_cookie(headers, name, apikey_val);
     }
 
-    credential_mark(ctx, options, !skip);
+    credential_mark(ctx, !skip);
     return spec;
 }
 `
@@ -329,7 +331,7 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
 // each attempt, so nothing is placed here.
 function signedBlock(signed: boolean, clear: string): string {
   return !signed ? '' : `
-    const kind = h.getpath(&.{ "__derived__", "scheme", "kind" }, options);
+    const kind = h.getp(option.held(ctx, &option.DERIVED.scheme), "kind");
     if (kind == .string and std.mem.eql(u8, kind.string, "hmac")) {
         ${clear}
         return spec;
@@ -342,9 +344,9 @@ function markHelper(header: boolean): string {
   return (!header ? '' : `
 // A header the caller set under the scheme's name in another case is not
 // cleared, and goes out.
-fn own_spelled(headers: Value, options: Value) bool {
+fn own_spelled(ctx: *Context, headers: Value) bool {
     if (headers != .object) return false;
-    const declared = auth_name(options);
+    const declared = auth_name(ctx);
     var it = headers.object.iterator();
     while (it.next()) |e| {
         const key = e.key_ptr.*;
@@ -356,29 +358,29 @@ fn own_spelled(headers: Value, options: Value) bool {
 // Whether a credential went onto this request under the scheme's name, kept on
 // the call's context for the error a 401 or 403 becomes. None where the secrets
 // feature places the credential, later and perhaps on another thread.
-fn credential_mark(ctx: *Context, options: Value, sent: bool) void {
-    if (h.secrets_active(options)) return;
+fn credential_mark(ctx: *Context, sent: bool) void {
+    if (option.secrets_active(ctx)) return;
 ` + (!header ? '' : `    if (!sent) {
         if (ctx.spec) |spec| {
-            if (own_spelled(spec.headers, options)) return;
+            if (own_spelled(ctx, spec.headers)) return;
         }
     }
 `) + `    if (sent) {
         ctx.out_set("credential", .{ .val = h.jo(&.{.{ "sent", h.vbool(true) }}) });
         return;
     }
-    var needs = h.getpath(&.{ "__derived__", "scheme", "needs" }, options);
+    var needs = h.getp(option.held(ctx, &option.DERIVED.scheme), "needs");
     if (needs != .array) needs = h.getp(ctx.config, "needs");
     const unset = h.olist();
     if (needs == .array) {
         for (needs.array.data.items) |need| {
-            const value: []const u8 = if (need == .string) (h.get_str(options, need.string) orelse "") else "";
-            if (value.len == 0) unset.array.append(need) catch {};
+            const value = if (need == .string) option.option_at(ctx, need.string) else h.vnull();
+            if (value != .string or value.string.len == 0) unset.array.append(need) catch {};
         }
     }
     ctx.out_set("credential", .{ .val = h.jo(&.{
         .{ "sent", h.vbool(false) },
-        .{ "off", h.vbool(h.is_noval(h.getp(options, "auth"))) },
+        .{ "off", h.vbool(h.is_noval(option.held(ctx, option.entry("auth")))) },
         .{ "needs", if (needs == .array) h.clone(needs) else h.olist() },
         .{ "unset", unset },
     }) });
@@ -392,8 +394,8 @@ fn credential_mark(ctx: *Context, options: Value, sent: bool) void {
 function authName(header: boolean): string {
   return `
 // The client's auth.name option, when set, replaces the name the API declares.
-fn auth_name(options: Value) []const u8 {
-    return switch (h.getpath(&.{ "auth", "name" }, options)) {
+fn auth_name(ctx: *Context) []const u8 {
+    return switch (option.held(ctx, option.entry("auth.name"))) {
         .string => |s| if (s.len == 0) CRED_NAME else ${header ? 'std.ascii.allocLowerString(h.A(), s) catch CRED_NAME' : 's'},
         else => CRED_NAME,
     };
@@ -402,13 +404,13 @@ fn auth_name(options: Value) []const u8 {
 }
 
 
-function imports(need: { vs: boolean, fmt: boolean }): string {
+function imports(need: { fmt: boolean }): string {
   return `
 const std = @import("std");
-` + (need.vs ? `const vs = @import("voxgig-struct");
-` : '') + `const h = @import("helpers.zig");
+const h = @import("helpers.zig");
 const ctxmod = @import("context.zig");
 const spec_mod = @import("spec.zig");
+const option = @import("../utility/option.zig");
 
 const Value = h.Value;
 const Context = ctxmod.Context;
@@ -454,19 +456,19 @@ function basicBlock(): string {
     // an API that actually checks \`Authorization: Basic base64(user:pass)\`.
     // The password may be empty (RFC 7617): Lob, for one, documents the key as
     // the user with a blank password (\`curl -u key:\`).
-    if (is_true(h.getpath(&.{ "auth", "basic" }, options))) {
-        const secret = vs.getprop(h.A(), options, h.vstr(OPTION_SECRET), h.vstr(NOT_FOUND)) catch h.vstr(NOT_FOUND);
+    if (is_true(option.held(ctx, option.entry("auth.basic")))) {
+        const secret = option.held(ctx, option.entry("password"));
 
         const no_secret = switch (secret) {
             .null => true,
-            .string => |s| std.mem.eql(u8, s, NOT_FOUND) or s.len == 0,
+            .string => |s| s.len == 0,
             else => false,
         };
 
         if (skip) {
             h.del_prop(headers, h.vstr(name));
         } else {
-            const basic_prefix: []const u8 = switch (h.getpath(&.{ "auth", "prefix" }, options)) {
+            const basic_prefix: []const u8 = switch (option.held(ctx, option.entry("auth.prefix"))) {
                 .string => |s| s,
                 else => "",
             };
@@ -489,7 +491,7 @@ function basicBlock(): string {
             }
         }
 
-        credential_mark(ctx, options, !skip);
+        credential_mark(ctx, !skip);
         return spec;
     }
 `

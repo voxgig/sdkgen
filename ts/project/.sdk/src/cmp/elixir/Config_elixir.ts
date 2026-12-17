@@ -146,7 +146,8 @@ defmodule ${Name}.Config do
     if cached != nil and usable?(cached) do
       cached
     else
-      cfg = make_config()
+      # Kept: built inside a caller's struct scope, it would be freed with it.
+      cfg = Voxgig.Struct.keep(make_config())
       :persistent_term.put(@shared_key, cfg)
       cfg
     end
@@ -215,7 +216,8 @@ defmodule ${Name}.Config do
     if cached != nil and usable?(cached) do
       cached
     else
-      cfg = make_config()
+      # Kept: built inside a caller's struct scope, it would be freed with it.
+      cfg = Voxgig.Struct.keep(make_config())
       :persistent_term.put(@shared_key, cfg)
       cfg
     end

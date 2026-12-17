@@ -1,12 +1,12 @@
 
-import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-import { kotlinVarName, kotlinString } from './utility_kotlin'
+import { kotlinVarName, kotlinString, kotlinOptions } from './utility_kotlin'
 
 import { LANG } from './Language_kotlin'
 
@@ -31,10 +31,16 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { target, ctx$: { model } } = props
   const dx = directRoute(model)
 
-  // The options a required credential needs, read as the quick start reads them.
-  const credential: [string, string][] = fact(model.main[KIT], 'auth').credential
-    .map((name: string) => [name, fact(model.main[KIT], 'env')[name]])
   const ENVVAR = fact(model.main[KIT], 'env')
+  // A required credential, read as the quick start reads it.
+  const required: string[] = fact(model.main[KIT], 'auth').credential
+  const fetchOptions = kotlinOptions(optionPairs(model, [
+    ...[['apikey', ENVVAR.apikey], ['password', ENVVAR.secret]]
+      .filter(([id]) => required.includes(optionPath(model, id) as string))
+      .map(([id, env]) => [id, `System.getenv("${env}")`] as [string, any]),
+    ['base', '"http://localhost:8080"'],
+    ['system.fetch', 'mockFetch'],
+  ]), 'mapOf(', true)
 
   const SDK = model.const.Name + 'SDK'
 
@@ -161,10 +167,7 @@ val mockFetch = java.util.function.BiFunction<String, MutableMap<String, Any?>, 
     )
 }
 
-val client = ${SDK}(mutableMapOf<String, Any?>(${credential.map(([name, env]) => `\n    "${name}" to System.getenv("${env}"),`).join('')}
-    "base" to "http://localhost:8080",
-    "system" to mapOf("fetch" to mockFetch),
-))
+val client = ${SDK}(${fetchOptions})
 \`\`\`
 
 ### Run live tests

@@ -22,6 +22,7 @@
 require "minitest/autorun"
 require "json"
 require "socket"
+require "uri"
 
 require_relative "../../../ProjectName_sdk"
 require_relative "../../runner"
@@ -35,25 +36,59 @@ class SecretsFeatureTest < Minitest::Test
   # changes.
   ENVPREFIX = "PROJECTENV_TEST_SECRETS_"
 
-  # The header the credential travels in: the DEFAULT client's auth.name,
-  # lower-cased as prepare_auth sends it. Read from a default client because
-  # a test's `auth: nil` leaves no name to read.
-  CREDHEADER = begin
+  # Where the credential travels, as the config says prepare_auth places it.
+  CREDIN = begin
+    auth = ProjectNameTestRunner.at_home(ProjectNameConfig.shared_config["options"] || {})["auth"]
+    where = auth.is_a?(Hash) ? auth["in"] : nil
+    where.is_a?(String) && !where.empty? ? where : "header"
+  end
+
+  # The name the credential travels under: the DEFAULT client's auth.name, a
+  # header's lower-cased as prepare_auth sends it. Read from a default client
+  # because a test's `auth: nil` leaves no name to read.
+  CREDNAME = begin
     auth = ProjectNameTestRunner.at_home(ProjectNameSDK.test(nil,
       ProjectNameTestRunner.at_path(ProjectNameTestRunner.keyed({}) || {})).options_map)["auth"]
     name = auth.is_a?(Hash) ? auth["name"] : nil
-    name.is_a?(String) && !name.empty? ? name.downcase : "authorization"
+    if name.is_a?(String) && !name.empty?
+      "header" == CREDIN ? name.downcase : name
+    else
+      "authorization"
+    end
   end
 
   # The form prepare_auth writes, from the DEFAULT client's auth: under Basic
   # the token is the key half of the encoded pair, and a prefix is
-  # space-joined.
+  # space-joined. The query and the cookie take the key as it is.
   CREDFORM = begin
-    auth = ProjectNameTestRunner.at_home(ProjectNameSDK.test(nil,
-      ProjectNameTestRunner.at_path(ProjectNameTestRunner.keyed({}) || {})).options_map)["auth"]
+    auth = "header" == CREDIN ? ProjectNameTestRunner.at_home(ProjectNameSDK.test(nil,
+      ProjectNameTestRunner.at_path(ProjectNameTestRunner.keyed({}) || {})).options_map)["auth"] : {}
     auth = {} unless auth.is_a?(Hash)
     prefix = auth["prefix"].is_a?(String) ? auth["prefix"] : ""
     { "prefix" => prefix, "basic" => auth["basic"] == true }
+  end
+
+  # The credential a request carries where the scheme places it, nil where
+  # it carries none. A second copy reads as both, joined, so a request still
+  # holding the refused one fails.
+  def self.placed(url, headers)
+    headers = {} unless headers.is_a?(Hash)
+    found = []
+    if "query" == CREDIN
+      query = url.to_s.partition("?")[2]
+      query.split("&").each do |pair|
+        key, val = pair.split("=", 2)
+        found << URI.decode_www_form_component(val.to_s) if CREDNAME == URI.decode_www_form_component(key.to_s)
+      end
+    elsif "cookie" == CREDIN
+      headers["cookie"].to_s.split(";").each do |piece|
+        key, val = piece.strip.split("=", 2)
+        found << val.to_s if CREDNAME == key
+      end
+    elsif headers.key?(CREDNAME)
+      found << headers[CREDNAME].to_s
+    end
+    found.empty? ? nil : found.join(", ")
   end
 
   # ---------------------------------------------------------------------
@@ -88,10 +123,11 @@ class SecretsFeatureTest < Minitest::Test
     def record(fullurl, fetchdef)
       @lock.synchronize do
         headers = fetchdef["headers"].is_a?(Hash) ? fetchdef["headers"] : {}
+        auth = SecretsFeatureTest.placed(fullurl, headers)
         @calls << {
           "url" => fullurl,
-          "auth" => headers[CREDHEADER],
-          "has" => headers.key?(CREDHEADER),
+          "auth" => auth,
+          "has" => !auth.nil?,
           "values" => headers.values.map(&:to_s).join("\n"),
           "body" => fetchdef["body"],
           "redirect" => fetchdef["redirect"],
@@ -241,7 +277,7 @@ class SecretsFeatureTest < Minitest::Test
         @lock.synchronize { @refresh = parsed["refresh_token"] }
         payload = '{"access_token": "RAWTOK01"}'
       else
-        @lock.synchronize { @auth = headers[CREDHEADER] }
+        @lock.synchronize { @auth = SecretsFeatureTest.placed(path, headers) }
         payload = "{}"
       end
 
@@ -263,7 +299,11 @@ class SecretsFeatureTest < Minitest::Test
 
   def assert_credential(header, token, secret = "")
     assert_equal credential(token, secret), header,
-      "expected the #{CREDHEADER} header to carry #{token}"
+      "expected the #{CREDIN} #{CREDNAME} to carry #{token}"
+  end
+
+  def credential_of(fetchdef)
+    SecretsFeatureTest.placed(fetchdef["url"], fetchdef["headers"])
   end
 
   def secrets_feature_of(client)
@@ -412,7 +452,7 @@ class SecretsFeatureTest < Minitest::Test
   def test_inactive_apikey_option_behaves_exactly_as_before
     client = ProjectNameSDK.test(nil, ProjectNameTestRunner.at_path(keyed({ "apikey" => "OPTKEY01" })))
     fetchdef = client.prepare({ "path" => "/" })
-    assert_credential(fetchdef["headers"][CREDHEADER], "OPTKEY01")
+    assert_credential(credential_of(fetchdef), "OPTKEY01")
 
     assert_nil secrets_feature_of(client),
       "no activation and no extend: the feature must not be installed"
@@ -421,8 +461,8 @@ class SecretsFeatureTest < Minitest::Test
   def test_inactive_no_apikey_means_no_credential_header
     client = ProjectNameSDK.test(nil, ProjectNameTestRunner.at_path(keyed({})))
     fetchdef = client.prepare({ "path" => "/" })
-    refute fetchdef["headers"].key?(CREDHEADER),
-      "unexpected #{CREDHEADER} header: #{fetchdef['headers'][CREDHEADER].inspect}"
+    auth = credential_of(fetchdef)
+    assert_nil auth, "unexpected #{CREDIN} #{CREDNAME}: #{auth.inspect}"
   end
 
   # -------------------------------------------------------------------
@@ -867,7 +907,8 @@ class SecretsFeatureTest < Minitest::Test
   # re-placed token is what prepare_auth places with it as the credential.
   def test_a_token_bought_on_a_refusal_is_re_placed_as_prepare_auth_places_it_for_the_same_options
     setenv("REFRESH_TOKEN", "REFRESH01")
-    [{}, { "basic" => true }].each do |auth|
+    auths = [{}, { "basic" => true }]
+    auths.each do |auth|
       sdkopts = { "secret" => "PASS01", "auth" => auth }
       wire = Wire.new
       wire.apistatus = [401, 200]
@@ -880,9 +921,10 @@ class SecretsFeatureTest < Minitest::Test
         .prepare({ "path" => "/" })
 
       assert_equal 2, wire.api.length, "expected the request to be retried"
-      assert_equal fetchdef["headers"][CREDHEADER], wire.api[1]["auth"],
+      assert_equal credential_of(fetchdef), wire.api[1]["auth"],
         "auth #{auth}: the re-placed token differs from prepare_auth's"
     end
+    puts "secrets: re-placed #{auths.length} bought token(s) in the #{CREDIN} as prepareAuth places one"
   ensure
     clearenv("REFRESH_TOKEN")
   end
@@ -1589,7 +1631,7 @@ class SecretsFeatureTest < Minitest::Test
     by = declared ? "option" : "config"
     off = declared ? { "auth" => nil } : {}
     secrets = ["OFFKEY01", "OFFKEY02", "OFFREFRESH01", "ACCESS01"]
-    carries = ->(call) { call["has"] || secrets.any? { |s| call["values"].include?(s) } }
+    carries = ->(call) { call["has"] || secrets.any? { |s| "#{call["url"]}\n#{call["values"]}".include?(s) } }
     sent = []
     bought = 0
 
@@ -1657,7 +1699,7 @@ class SecretsFeatureTest < Minitest::Test
     wire = Wire.new
     wire.apistatus = [401]
     refused.call(wire, {})
-    refute wire.api[0]["has"], "nothing resolved, yet the #{CREDHEADER} header went out"
+    refute wire.api[0]["has"], "nothing resolved, yet the #{CREDIN} #{CREDNAME} went out"
     seen["none"] += 1
 
     puts "secrets: 401 bare with a resolved credential: #{seen["resolved"]}, " \

@@ -118,15 +118,17 @@ defmodule ProjectName.HmacTest do
 
     sdk =
       ProjectName.new(
-        S.jm([
-          "test", S.jm(["active", Keyword.get(over, :test, true)]),
-          "apikey", Keyword.get(over, :apikey, @apikey),
-          "secret", Keyword.get(over, :secret, @secret),
-          "base", @base, "prefix", "", "suffix", "",
-          "auth", S.jm(["scheme", scheme() && S.getprop(scheme(), "name")]),
-          "system", S.jm(["fetch", fetch] ++ seam),
-          "feature", Keyword.get(over, :feature, hmac_on())
-        ])
+        ProjectName.Omni.at_path(
+          S.jm([
+            "test", S.jm(["active", Keyword.get(over, :test, true)]),
+            "apikey", Keyword.get(over, :apikey, @apikey),
+            "secret", Keyword.get(over, :secret, @secret),
+            "base", @base, "prefix", "", "suffix", "",
+            "auth", S.jm(["scheme", scheme() && S.getprop(scheme(), "name")]),
+            "system", S.jm(["fetch", fetch] ++ seam),
+            "feature", Keyword.get(over, :feature, hmac_on())
+          ])
+        )
       )
 
     {sdk, fn -> :ets.tab2list(t) |> Enum.map(&elem(&1, 1)) end}
@@ -169,13 +171,15 @@ defmodule ProjectName.HmacTest do
 
   defp live_client(base) do
     ProjectName.new(
-      S.jm([
-        "test", S.jm(["active", false]),
-        "apikey", @apikey, "secret", @secret,
-        "base", base, "prefix", "", "suffix", "",
-        "auth", S.jm(["scheme", S.getprop(scheme(), "name")]),
-        "feature", hmac_on()
-      ])
+      ProjectName.Omni.at_path(
+        S.jm([
+          "test", S.jm(["active", false]),
+          "apikey", @apikey, "secret", @secret,
+          "base", base, "prefix", "", "suffix", "",
+          "auth", S.jm(["scheme", S.getprop(scheme(), "name")]),
+          "feature", hmac_on()
+        ])
+      )
     )
   end
 
@@ -532,7 +536,8 @@ defmodule ProjectName.HmacTest do
       canary = ["CANARY-ID-r4t7y1u3i9", "CANARY-SECRET-o2p5a8s1d4"]
       forms = Enum.flat_map(canary, fn v -> [v, Base.encode64(v), URI.encode_www_form(v)] end)
       records = :ets.new(:hmac_records, [:public, :duplicate_bag])
-      sink = fn rec -> :ets.insert(records, {:rec, rec}) end
+      # A record kept outside the struct heap outlives the call that freed it.
+      sink = fn rec -> :ets.insert(records, {:rec, S.keep(rec)}) end
       feature = hmac_on()
 
       on = fn name, kvs ->

@@ -6,6 +6,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/BaseFeature.php';
 require_once __DIR__ . '/../utility/Fetcher.php';
 require_once __DIR__ . '/../utility/Option.php';
+require_once __DIR__ . '/../utility/PrepareHeaders.php';
 require_once __DIR__ . '/secrets/sekreto/src/Sekreto.php';
 
 // A custom provider given as a MAP of callables, adapted to the object
@@ -75,8 +76,8 @@ class ProjectNameSecretsMapProvider implements \Voxgig\Sekreto\Provider
 // no way to refuse them when the chain is broken. The transport is the ONE
 // seam every wire path crosses (utility/MakeRequest.php and Main's
 // raw_request both call `$utility->fetcher`), so the wrapper installed in
-// init() resolves there, rewrites the credential header prepare_auth
-// built, and refuses the request outright when a provider errors.
+// init() resolves there, rewrites the credential prepare_auth placed,
+// and refuses the request outright when a provider errors.
 //
 // MISS vs ERROR (sekreto's invariant): a provider MISS falls through - the
 // op proceeds, unauthenticated if nothing else supplies a credential. A
@@ -113,6 +114,8 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
     // scheme the caller may choose is Basic.
     private bool $declared = false;
     private bool $basic = false;
+    private string $where = 'header';
+    private string $credname = 'Authorization';
 
     private string $secretname = 'apikey';
     private bool $cache = true;
@@ -179,6 +182,10 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
                 && true === ProjectNameOption::configOption($ctx, ProjectNameOption::entry('auth.basic')))
             || (is_array($schemes) && [] !== array_filter($schemes,
                 fn ($s) => is_array($s) && 'basic' === ($s['kind'] ?? null)));
+        $where = ProjectNameOption::configOption($ctx, ProjectNameOption::entry('auth.in'));
+        $this->where = 'query' === $where || 'cookie' === $where ? $where : 'header';
+        $this->credname = self::str(
+            ProjectNameOption::configOption($ctx, ProjectNameOption::entry('auth.name')), 'Authorization');
 
         if (!$this->active) {
             return;
@@ -350,13 +357,13 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
 
         $this->renew();
 
-        // Inject the resolved credential into THIS request's header, the
-        // way prepare_auth built it, from the same options auth.prefix so
-        // the two cannot drift. An EMPTY credential removes the header:
-        // with the feature active the chain is the authority, and an
-        // uncached miss after an earlier hit (a revoked secret) must stop
-        // transmitting the value the previous hit put there.
-        $this->inject($fetchdef, $this->cred);
+        // Inject the resolved credential into THIS request, where
+        // prepare_auth placed it, from the same options auth.prefix so the
+        // two cannot drift. An EMPTY credential removes it: with the feature
+        // active the chain is the authority, and an uncached miss after an
+        // earlier hit (a revoked secret) must stop transmitting the value the
+        // previous hit put there.
+        $url = $this->inject($url, $fetchdef, $this->cred);
 
         if (null === $this->exchange) {
             return $inner($ctx, $url, $fetchdef);
@@ -498,9 +505,9 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
     // Buy a token and try the request again when the API says the current
     // one is spent.
     //
-    // The retry rewrites the credential header IN PLACE on the fetchdef,
-    // because the header was built by the synchronous prepare_auth before
-    // this request left, and it carries the token that just failed.
+    // The retry places the credential again, because the synchronous
+    // prepare_auth placed it before this request left, and it carries the
+    // token that just failed.
     private function with_refresh(ProjectNameContext $ctx, string $url, array $fetchdef, mixed $inner): array
     {
         // A refusal of an unauthenticated request is not an expired token,
@@ -546,7 +553,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
             }
 
             ProjectNameTransfer::cancelBody($res);
-            $this->inject($fetchdef, $token);
+            $url = $this->inject($url, $fetchdef, $token);
 
             $attempt++;
         }
@@ -749,12 +756,36 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         $this->cred = is_string($value) ? $value : '';
     }
 
-    // Rebuild the credential header from the credential, exactly as
-    // prepare_auth builds it.
-    private function inject(array &$fetchdef, string $token): void
+    // Rebuild the credential from the token where prepare_auth places it,
+    // and exactly as it builds it: a header, the query of the URL it
+    // returns, or the cookie.
+    private function inject(string $url, array &$fetchdef, string $token): string
     {
+        if ('header' !== $this->where) {
+            $name = self::str($this->opt('auth.name'), $this->credname);
+            $value = $this->authon() && '' !== $token ? $token : null;
+            if ('query' === $this->where) {
+                return self::requery($url, $name, $value);
+            }
+            if (is_array($fetchdef['headers'] ?? null)) {
+                // As prepare_auth's applyCookie: another cookie the caller set survives.
+                $existing = $fetchdef['headers']['cookie'] ?? '';
+                $kept = is_string($existing)
+                    ? ProjectNamePrepareHeaders::cookieKeep($existing, [$name]) : [];
+                if (null !== $value) {
+                    $kept[] = $name . '=' . $value;
+                }
+                if ([] === $kept) {
+                    unset($fetchdef['headers']['cookie']);
+                } else {
+                    $fetchdef['headers']['cookie'] = implode('; ', $kept);
+                }
+            }
+            return $url;
+        }
+
         if (!is_array($fetchdef['headers'] ?? null)) {
-            return;
+            return $url;
         }
 
         // The header prepare_auth writes: auth.name, lower-cased.
@@ -766,7 +797,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         // gives - and so does an empty credential.
         if (!$this->authon() || '' === $token) {
             unset($fetchdef['headers'][$name]);
-            return;
+            return $url;
         }
 
         $value = $this->basic
@@ -781,6 +812,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         // Empty prefix (raw apiKey credential) must not add a leading space.
         $fetchdef['headers'][$name] = '' === $prefix
             ? $value : $prefix . ' ' . $value;
+        return $url;
     }
 
     // prepare_auth's decision: auth the config declares, not suppressed by
@@ -890,6 +922,29 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         };
         $here = $origin($url);
         return null !== $here && $here === $origin($next) ? $next : null;
+    }
+
+    // The URL with the credential's pair in its query, as MakeUrl writes one,
+    // holding the token in place of the one the API refused; with no token
+    // the pair is taken out.
+    private static function requery(string $url, string $name, ?string $token): string
+    {
+        $key = \Voxgig\Struct\Struct::escurl($name);
+        $at = strpos($url, '?');
+        $first = null;
+        $kept = [];
+        foreach (false === $at ? [] : explode('&', substr($url, $at + 1)) as $pair) {
+            if ($key === explode('=', $pair, 2)[0]) {
+                $first ??= count($kept);
+            } else {
+                $kept[] = $pair;
+            }
+        }
+        if (null !== $token) {
+            array_splice($kept, $first ?? count($kept), 0, [$key . '=' . \Voxgig\Struct\Struct::escurl($token)]);
+        }
+        $base = false === $at ? $url : substr($url, 0, $at);
+        return [] === $kept ? $base : $base . '?' . implode('&', $kept);
     }
 
     private static function str(mixed $value, string $dflt): string

@@ -145,10 +145,10 @@ object ${EntityName}DirectTest {
           "json" -> js,
           "body" -> body)
       }
-    val client = new ${SDK}(SdkTestSupport.om(
+    val client = new ${SDK}(SdkTestSupport.atPath(SdkTestSupport.om(
       "auth" -> null,
       "base" -> "http://localhost:8080",
-      "system" -> SdkTestSupport.om("fetch" -> mockFetch)))
+      "system" -> SdkTestSupport.om("fetch" -> mockFetch))))
     new DirectSetup(client, calls, body)
   }
 

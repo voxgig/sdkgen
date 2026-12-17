@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/omni sdk-20261209-1102-0 (csharp/src/Util.cs)
-// Source: https://github.com/voxgig/omni @ ef55ad0fa48470146a81a1d652c859b03ebab6fc  [tag: sdk-20261209-1102-0]
+// VENDORED: @voxgig/omni sdk-20261216-1154-0 (csharp/src/Util.cs)
+// Source: https://github.com/voxgig/omni @ f9c0720177a8c52ee5316ea1f1afca81b2d2e097  [tag: sdk-20261216-1154-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // Omni internal JSON utilities.
 //
@@ -254,7 +254,12 @@ namespace Voxgig.Omni
         }
 
         /// <summary>Compact JSON text with map keys sorted, identical in every port.</summary>
-        public static string JsonStr(object val)
+        public static string JsonStr(object val) =>
+            JsonStr(val, new HashSet<object>(ReferenceEqualityComparer.Instance));
+
+        // `seen` holds the ancestors of `val` by reference, so a cycle renders
+        // as "[Circular]" while a value shared by two siblings renders in full.
+        private static string JsonStr(object val, HashSet<object> seen)
         {
             if (IsAbsent(val))
             {
@@ -281,16 +286,28 @@ namespace Voxgig.Omni
                 return NumStr(ToNum(val));
             }
 
-            if (val is IList<object> list)
+            if (val is IList<object> || val is IDictionary<string, object>)
             {
-                return "[" + string.Join(",", list.Select(JsonStr)) + "]";
-            }
+                if (!seen.Add(val))
+                {
+                    return Quote("[Circular]");
+                }
 
-            if (val is IDictionary<string, object> map)
-            {
-                var keys = map.Keys.ToList();
-                keys.Sort(StringComparer.Ordinal);
-                return "{" + string.Join(",", keys.Select(key => Quote(key) + ":" + JsonStr(map[key]))) + "}";
+                string out_;
+                if (val is IList<object> list)
+                {
+                    out_ = "[" + string.Join(",", list.Select(entry => JsonStr(entry, seen))) + "]";
+                }
+                else
+                {
+                    var map = (IDictionary<string, object>)val;
+                    var keys = map.Keys.ToList();
+                    keys.Sort(StringComparer.Ordinal);
+                    out_ = "{" + string.Join(",", keys.Select(key => Quote(key) + ":" + JsonStr(map[key], seen))) + "}";
+                }
+
+                seen.Remove(val);
+                return out_;
             }
 
             return Quote(val.ToString());

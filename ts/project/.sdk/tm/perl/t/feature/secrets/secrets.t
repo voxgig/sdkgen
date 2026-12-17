@@ -84,7 +84,8 @@ sub counting_fetch {
       'url' => $url,
       'method' => $fetchdef->{method},
       'body' => $fetchdef->{body},
-      'auth' => $headers->{'authorization'},
+      'auth' => placed($url, $headers),
+      'authorization' => $headers->{'authorization'},
       'values' => join("\n", map { defined $_ ? "$_" : '' } values %$headers),
       'redirect' => $fetchdef->{redirect},
       'ctype' => $headers->{'content-type'},
@@ -159,12 +160,69 @@ sub keyed {
 }
 
 
-# The form prepare_auth writes, from the DEFAULT client's auth: under Basic
-# the token is the key half of the encoded pair, and a prefix is
-# space-joined.
-my $CREDFORM = do {
+# Where the credential travels, as the config says prepare_auth places it.
+my $CREDIN = do {
+  my $auth = ProjectNameTestRunner::at_home(ProjectNameConfig::make_config()->{options} // {})->{auth};
+  my $in = 'HASH' eq ref $auth ? $auth->{in} : undef;
+  defined $in && !ref $in && '' ne $in ? "$in" : 'header';
+};
+
+
+# The name it travels under: the DEFAULT client's auth.name, a header's
+# lower-cased as prepare_auth sends it. Read from a default client because a
+# test's `auth => undef` leaves no name to read.
+my $CREDNAME = do {
   my $auth = ProjectNameTestRunner::at_home(
     ProjectNameSDK->test(undef, ProjectNameTestRunner::at_path(keyed({})))->options_map)->{auth};
+  my $name = 'HASH' eq ref $auth ? $auth->{name} : undef;
+  !defined $name || ref $name || '' eq $name ? 'authorization'
+    : 'header' eq $CREDIN ? lc $name : "$name";
+};
+
+my $CREDPLACE = 'header' eq $CREDIN ? 'Authorization header' : "$CREDIN $CREDNAME";
+
+
+sub unescape {
+  my ($s) = @_;
+  $s =~ s/%([0-9A-Fa-f]{2})/chr(hex($1))/ge;
+  return $s;
+}
+
+
+# The credential a request carries where the scheme places it, undef where it
+# carries none. A second copy reads as both, joined, so a request still
+# holding the refused one fails.
+sub placed {
+  my ($url, $headers) = @_;
+  $headers = {} unless 'HASH' eq ref $headers;
+  my @found;
+  if ('query' eq $CREDIN) {
+    my (undef, $query) = split /\?/, (defined $url ? "$url" : ''), 2;
+    for my $pair (split /&/, $query // '') {
+      my ($key, $val) = split /=/, $pair, 2;
+      push @found, unescape($val // '') if $CREDNAME eq unescape($key // '');
+    }
+  }
+  elsif ('cookie' eq $CREDIN) {
+    for my $piece (split /;/, $headers->{cookie} // '') {
+      (my $cookie = $piece) =~ s/^\s+|\s+$//g;
+      my ($key, $val) = split /=/, $cookie, 2;
+      push @found, $val // '' if $CREDNAME eq ($key // '');
+    }
+  }
+  elsif (defined $headers->{$CREDNAME}) {
+    push @found, $headers->{$CREDNAME};
+  }
+  return @found ? join(', ', @found) : undef;
+}
+
+
+# The form prepare_auth writes, from the DEFAULT client's auth: under Basic
+# the token is the key half of the encoded pair, and a prefix is
+# space-joined. The query and the cookie take the key as it is.
+my $CREDFORM = do {
+  my $auth = 'header' eq $CREDIN ? ProjectNameTestRunner::at_home(
+    ProjectNameSDK->test(undef, ProjectNameTestRunner::at_path(keyed({})))->options_map)->{auth} : {};
   $auth = {} unless 'HASH' eq ref $auth;
   my $prefix = $auth->{prefix};
   { 'prefix' => (defined $prefix && !ref $prefix ? "$prefix" : ''),
@@ -185,14 +243,14 @@ sub credential {
 sub credential_is {
   my ($header, $token, $label, $secret) = @_;
   is($header, credential($token, $secret),
-    ($label || 'credential') . ": expected the Authorization header to carry $token");
+    ($label || 'credential') . ": expected the $CREDPLACE to carry $token");
 }
 
 
 sub no_credential {
   my ($header, $label) = @_;
   ok(!defined $header,
-    ($label || 'credential') . ': expected NO Authorization header, got: '
+    ($label || 'credential') . ": expected NO $CREDPLACE, got: "
       . (defined $header ? "'$header'" : '(none)'));
 }
 
@@ -283,7 +341,7 @@ sub auth_off {
   my $carries = sub {
     my ($call) = @_;
     return 1 if defined $call->{auth};
-    return scalar grep { 0 <= index($call->{values}, $_) } @secrets;
+    return scalar grep { 0 <= index("$call->{url}\n$call->{values}", $_) } @secrets;
   };
   my @sent;
   my $bought = 0;
@@ -1019,21 +1077,27 @@ sub exchange_sdk {
 
 # Whichever scheme the client chose, and whatever it says of Basic, the
 # re-placed token is what prepare_auth places with it as the credential.
-for my $auth ({}, { 'basic' => 1 }) {
-  clear_env();
-  $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01';
+{
+  my @auths = ({}, { 'basic' => 1 });
+  my $replaced = 0;
+  for my $auth (@auths) {
+    clear_env();
+    $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01';
 
-  my %sdkopts = ('secret' => 'PASS01', 'auth' => $auth);
-  my $stub = counting_fetch('apistatus' => [401, 200]);
-  exchange_sdk($stub, {}, { %sdkopts })->direct({ 'path' => '/thing' });
+    my %sdkopts = ('secret' => 'PASS01', 'auth' => $auth);
+    my $stub = counting_fetch('apistatus' => [401, 200]);
+    exchange_sdk($stub, {}, { %sdkopts })->direct({ 'path' => '/thing' });
 
-  my $fetchdef = ProjectNameSDK->test(undef, ProjectNameTestRunner::at_path(keyed({ %sdkopts, 'apikey' => 'ACCESS02' })))
-    ->prepare({ 'path' => '/' });
+    my $fetchdef = ProjectNameSDK->test(undef, ProjectNameTestRunner::at_path(keyed({ %sdkopts, 'apikey' => 'ACCESS02' })))
+      ->prepare({ 'path' => '/' });
 
-  my $what = 'exchange: auth ' . join(',', %$auth);
-  is(scalar @{ api_calls($stub) }, 2, "$what: the request was retried");
-  is(api_calls($stub)->[1]{auth}, $fetchdef->{headers}{'authorization'},
-    "$what: the re-placed token is what prepare_auth places for the same options");
+    my $what = 'exchange: auth ' . join(',', %$auth);
+    is(scalar @{ api_calls($stub) }, 2, "$what: the request was retried");
+    $replaced++ if is(api_calls($stub)->[1]{auth}, placed($fetchdef->{url}, $fetchdef->{headers}),
+      "$what: the re-placed token is what prepare_auth places for the same options");
+  }
+  print STDERR 'secrets: re-placed ' . scalar(@auths)
+    . " bought token(s) in the $CREDIN as prepareAuth places one\n" if @auths == $replaced;
 }
 
 {
@@ -1469,7 +1533,7 @@ SKIP: {
     my ($stub, $body, $basic, $what) = @_;
     for my $call (@{ token_calls($stub) }) {
       is($call->{ctype}, 'application/x-www-form-urlencoded', "grant: $what: form-encoded");
-      is($call->{auth}, 'Basic ' . (defined $basic ? $basic : $pair),
+      is($call->{authorization}, 'Basic ' . (defined $basic ? $basic : $pair),
         "grant: $what: the client's Basic credentials");
       is($call->{body}, $body, "grant: $what: the form body");
       is($call->{redirect}, 'manual', "grant: $what: no redirect followed");

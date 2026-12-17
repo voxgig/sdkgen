@@ -11,7 +11,8 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 import SCALAPACKAGE.core.{Context, FetcherFn, SdkClient, SdkError}
-import SCALAPACKAGE.utility.CleanConfig
+import SCALAPACKAGE.utility.{CleanConfig, OptionUtility}
+import SCALAPACKAGE.utility.OptionUtility.{DERIVED, OPTION, option}
 import SCALAPACKAGE.utility.struct.Struct
 
 // Each attempt that reaches the base transport is signed afresh, with a new
@@ -32,7 +33,7 @@ class HmacFeature extends BaseFeature("hmac", "0.0.1", true) {
     this.active = FeatureOptions.foptBool(options, "active", false)
     if (!this.active) return
 
-    this.format = HmacFeature.signingFormat(ctx.options)
+    this.format = HmacFeature.signingFormat(ctx)
     if (this.format == null) return
 
     // The signature's header is masked by its name, as a credential header is.
@@ -53,20 +54,22 @@ class HmacFeature extends BaseFeature("hmac", "0.0.1", true) {
   private def sign(ctx: Context, url: String, fetchdef: JMap[String, Object]): JMap[String, Object] = {
     import HmacFeature._
     val fmt = this.format
-    val options = if (ctx.options != null) ctx.options else this.client.optionsMap()
-    val testmode = java.lang.Boolean.TRUE == Struct.getpath(options, java.util.List.of("__derived__", "testmode"))
+    val testmode = java.lang.Boolean.TRUE == option(ctx, DERIVED.testmode)
 
     val held = this.held()
-    val id = if (filled(held)) held else str(options.get("apikey"))
-    val secret = str(options.get("secret"))
+    val id = if (filled(held)) held else str(option(ctx, OPTION.get("apikey")))
+    val secret = str(option(ctx, OPTION.get("password")))
     if ("" == id || "" == secret) {
       if (testmode) return fetchdef
-      throw refuse(ctx, "hmac_credential", "the hmac scheme signs with the apikey and secret " +
-        "options, and " + (if ("" != id) "secret" else "apikey") + " is not set")
+      throw refuse(ctx, "hmac_credential", "the hmac scheme signs with the " + OptionUtility.path("apikey") +
+        " and " + OptionUtility.path("password") + " options, and " +
+        OptionUtility.path(if ("" != id) "password" else "apikey") + " is not set")
     }
 
     val key = keyBytes(secret, String.valueOf(fmt.get("decode")))
-    if (key == null) throw refuse(ctx, "hmac_secret", "the secret option is not " + fmt.get("decode"))
+    if (key == null) {
+      throw refuse(ctx, "hmac_secret", "the " + OptionUtility.path("password") + " option is not " + fmt.get("decode"))
+    }
 
     val signParts = parts(fmt.get("sign"))
     val valueParts = parts(fmt.get("value"))
@@ -79,7 +82,8 @@ class HmacFeature extends BaseFeature("hmac", "0.0.1", true) {
       case _ =>
     }
 
-    val seam = if (testmode) Struct.getprop(options, "system", null) else null
+    val seamNonce = if (testmode) option(ctx, OPTION.get("system.nonce")) else null
+    val seamNow = if (testmode) option(ctx, OPTION.get("system.now")) else null
     val nonce = Maps.map(fmt.get("nonce"))
     val bodyFormat = Maps.map(fmt.get("body"))
     val at = new URI(url)
@@ -92,12 +96,12 @@ class HmacFeature extends BaseFeature("hmac", "0.0.1", true) {
       "query" -> query,
       "host" -> host(at),
       "contenttype" -> headerValue(fetchdef.get("headers"), "content-type"),
-      "nonce" -> (Struct.getprop(seam, "nonce", null) match {
+      "nonce" -> (seamNonce match {
         case s: String => s
         case _ => encode(random(nonce.get("bytes").asInstanceOf[Number].intValue()),
           String.valueOf(nonce.get("output")))
       }),
-      "timestamp" -> stamp(Struct.getprop(seam, "now", null) match {
+      "timestamp" -> stamp(seamNow match {
         case n: Number => (n.doubleValue() * 1000).toLong
         case _ => System.currentTimeMillis()
       }, String.valueOf(fmt.get("time"))),
@@ -141,9 +145,9 @@ class HmacFeature extends BaseFeature("hmac", "0.0.1", true) {
 object HmacFeature {
 
   // The chosen scheme's format; none where the client authenticates some other way.
-  def signingFormat(options: JMap[String, Object]): JMap[String, Object] = {
-    if (options == null || options.get("auth") == null) return null
-    val scheme = Maps.map(Struct.getpath(options, java.util.List.of("__derived__", "scheme")))
+  def signingFormat(ctx: Context): JMap[String, Object] = {
+    if (null == OptionUtility.option(ctx, OptionUtility.OPTION.get("auth"))) return null
+    val scheme = Maps.map(OptionUtility.option(ctx, OptionUtility.DERIVED.scheme))
     if (scheme == null || "hmac" != scheme.get("kind")) null else Maps.map(scheme.get("hmac"))
   }
 

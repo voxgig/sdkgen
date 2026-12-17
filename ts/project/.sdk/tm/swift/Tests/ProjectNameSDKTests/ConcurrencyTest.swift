@@ -58,11 +58,11 @@ final class ConcurrencyTest: XCTestCase {
       res.entries["json"] = .nat({ () -> Value in .map(vm(("ok", .bool(true)))) } as NativeCall0)
       return .map(res)
     }
-    return ProjectNameSDK(vm(
+    return ProjectNameSDK(SdkRunner.atPath(vm(
       ("auth", .null),
       ("base", .string("http://concurrency.test/api")),
       ("allow", .map(vm(("op", .string("direct"))))),
-      ("utility", .map(vm(("fetcher", .nat(fetcher)))))))
+      ("utility", .map(vm(("fetcher", .nat(fetcher))))))))
   }
 
   // Runs body on width threads, released once every one is waiting; a

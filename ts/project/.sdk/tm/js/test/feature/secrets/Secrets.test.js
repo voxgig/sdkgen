@@ -42,15 +42,47 @@ function keyedTest(sdkopts) {
 }
 
 
-// The header the credential travels in: the DEFAULT client's auth.name,
-// lower-cased as prepareAuth sends it. Read from a default client because
-// a test's `auth: null` leaves no name to read.
-const CREDHEADER = (() => {
+// Where the credential travels, as the config says prepareAuth places it,
+// and under the DEFAULT client's auth.name, a header's lower-cased. Read from
+// a default client because a test's `auth: null` leaves no name to read.
+const CREDIN = atHome(config.options)?.auth?.in || 'header'
+
+const CREDNAME = (() => {
   const auth = atHome(keyedTest({}).options()).auth
   const name = null == auth ? null : auth.name
-  return 'string' === typeof name && '' !== name ?
-    name.toLowerCase() : 'authorization'
+  return 'string' !== typeof name || '' === name ? 'authorization' :
+    'header' === CREDIN ? name.toLowerCase() : name
 })()
+
+
+// The credential a request carries where the scheme places it. A request
+// carrying it more than once reads as every copy, joined, so one still
+// holding the refused credential fails.
+function placed(url, headers) {
+  const found = []
+  if ('query' === CREDIN) {
+    const at = 'string' === typeof url ? url.indexOf('?') : -1
+    for (const pair of at < 0 ? [] : url.slice(at + 1).split('&')) {
+      const [key, ...val] = pair.split('=')
+      if (CREDNAME === decodeURIComponent(key)) found.push(decodeURIComponent(val.join('=')))
+    }
+  }
+  else if ('cookie' === CREDIN) {
+    for (const piece of String(headers?.cookie ?? '').split(';')) {
+      const [key, ...val] = piece.trim().split('=')
+      if (CREDNAME === key) found.push(val.join('='))
+    }
+  }
+  else if (undefined !== headers?.[CREDNAME]) {
+    found.push(headers[CREDNAME])
+  }
+  return 0 === found.length ? undefined : found.join(', ')
+}
+
+
+function credentialOf(fetchdef) {
+  return placed(fetchdef?.url, fetchdef?.headers)
+}
 
 
 // prepare() returns the fetchdef the transport would receive — the closest
@@ -66,8 +98,9 @@ async function prepared(sdkopts) {
 
 // The form prepareAuth writes, from the DEFAULT client's auth: under Basic the
 // token is the key half of the encoded pair, and a prefix is space-joined.
+// The query and the cookie take the key as it is.
 const CREDFORM = (() => {
-  const auth = atHome(keyedTest({}).options()).auth || {}
+  const auth = 'header' === CREDIN ? atHome(keyedTest({}).options()).auth || {} : {}
   return { prefix: 'string' === typeof auth.prefix ? auth.prefix : '', basic: true === auth.basic }
 })()
 
@@ -76,7 +109,7 @@ function credentialIs(header, token, secret) {
   const value = CREDFORM.basic ?
     Buffer.from(token + ':' + (secret || '')).toString('base64') : token
   assert.equal(header, '' === CREDFORM.prefix ? value : CREDFORM.prefix + ' ' + value,
-    'expected the ' + CREDHEADER + ' header to carry ' + token)
+    'expected the ' + CREDIN + ' ' + CREDNAME + ' to carry ' + token)
 }
 
 
@@ -95,7 +128,7 @@ function stubfetch(opts) {
   let apicall = -1
 
   const fetch = async (url, init) => {
-    calls.push({ url, init, auth: (init.headers || {})[CREDHEADER] })
+    calls.push({ url, init, auth: placed(url, init.headers) })
 
     if (url.endsWith('/' + (o.path || 'auth/token'))) {
       if (true === o.tokenfails) {
@@ -128,7 +161,7 @@ function stubfetch(opts) {
 }
 
 
-// Same rule as credentialIs, reading the header off a recorded call.
+// Same rule as credentialIs, reading the credential off a recorded call.
 function authIs(call, token, secret) {
   credentialIs(null == call ? undefined : call.auth, token, secret)
 }
@@ -156,7 +189,7 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
 
   test('inactive: apikey option behaves exactly as before', async () => {
     const { sdk, fetchdef } = await prepared({ apikey: 'OPTKEY01' })
-    credentialIs(fetchdef.headers[CREDHEADER], 'OPTKEY01')
+    credentialIs(credentialOf(fetchdef), 'OPTKEY01')
 
     // No feature, no instance: the accessor is the only way in.
     assert.equal(sdk.secrets(), undefined)
@@ -165,7 +198,7 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
 
   test('inactive: no apikey means no credential header', async () => {
     const { fetchdef } = await prepared({})
-    assert.equal(fetchdef.headers[CREDHEADER], undefined)
+    assert.equal(credentialOf(fetchdef), undefined)
   })
 
 
@@ -174,7 +207,7 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
     const { sdk, fetchdef } = await prepared(
       Object.assign({ apikey: 'OPTKEY01' }, envchain()))
 
-    credentialIs(fetchdef.headers[CREDHEADER], 'OPTKEY01')
+    credentialIs(credentialOf(fetchdef), 'OPTKEY01')
 
     // The explicit option is a real store, not a special case: a directed
     // read names it like any other.
@@ -192,14 +225,14 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
   test('active: an OMITTED apikey defers to the chain', async () => {
     process.env[ENVPREFIX + 'APIKEY'] = 'ENVKEY01'
     const { fetchdef } = await prepared(envchain())
-    credentialIs(fetchdef.headers[CREDHEADER], 'ENVKEY01')
+    credentialIs(credentialOf(fetchdef), 'ENVKEY01')
   })
 
 
   test('active: a resolved key is placed as prepareAuth places it, the secret kept', async () => {
     process.env[ENVPREFIX + 'APIKEY'] = 'ENVKEY03'
     const { fetchdef } = await prepared(Object.assign({ secret: 'PASS01' }, envchain()))
-    credentialIs(fetchdef.headers[CREDHEADER], 'ENVKEY03', 'PASS01')
+    credentialIs(credentialOf(fetchdef), 'ENVKEY03', 'PASS01')
   })
 
 
@@ -207,7 +240,7 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
     process.env[ENVPREFIX + 'APIKEY'] = 'ENVKEY01'
     const { fetchdef } = await prepared(
       Object.assign({ apikey: '' }, envchain()))
-    credentialIs(fetchdef.headers[CREDHEADER], 'ENVKEY01')
+    credentialIs(credentialOf(fetchdef), 'ENVKEY01')
   })
 
 
@@ -233,7 +266,7 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
         Object.assign({ auth: null }, envchain()))
 
       // Nothing on the wire, even though the chain would have resolved.
-      assert.equal(fetchdef.headers[CREDHEADER], undefined)
+      assert.equal(credentialOf(fetchdef), undefined)
 
       // The suppression survives option validation rather than being
       // replaced by the optspec's default auth map.
@@ -244,7 +277,7 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
   test('active: auth null suppresses an EXPLICIT apikey too', async () => {
     const { fetchdef } = await prepared(
       Object.assign({ apikey: 'OPTKEY01', auth: null }, envchain()))
-    assert.equal(fetchdef.headers[CREDHEADER], undefined)
+    assert.equal(credentialOf(fetchdef), undefined)
   })
 
 
@@ -261,14 +294,14 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
         },
       },
     })
-    credentialIs(fetchdef.headers[CREDHEADER], 'CUSTOM01')
+    credentialIs(credentialOf(fetchdef), 'CUSTOM01')
     assert.deepEqual(asked, ['apikey'])
   })
 
 
   test('active: a miss everywhere leaves the header off', async () => {
     const { sdk, fetchdef } = await prepared(envchain())
-    assert.equal(fetchdef.headers[CREDHEADER], undefined)
+    assert.equal(credentialOf(fetchdef), undefined)
     assert.equal(atHome(sdk.options()).apikey, '')
   })
 
@@ -330,7 +363,7 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
       stub.calls.push({
         url,
         init,
-        auth: ((init || {}).headers || {})[CREDHEADER],
+        auth: placed(url, (init || {}).headers),
       })
       return { status: 200, json: async () => ({ ok: true }), headers: {} }
     }
@@ -447,7 +480,7 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
 
     const second = await sdk.prepare({ path: '/' })
     assert.ok(!(second instanceof Error), 'second attempt should recover, got ' + String(second))
-    credentialIs(second.headers[CREDHEADER], 'RECOVERED01')
+    credentialIs(credentialOf(second), 'RECOVERED01')
   })
 
 
@@ -504,11 +537,11 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
       })
 
       const first = await sdk.prepare({ path: '/' })
-      assert.equal(first.headers[CREDHEADER], undefined,
+      assert.equal(credentialOf(first), undefined,
         'the first resolve missed, so no credential should go out')
 
       const second = await sdk.prepare({ path: '/' })
-      credentialIs(second.headers[CREDHEADER], 'LATEKEY')
+      credentialIs(credentialOf(second), 'LATEKEY')
 
       assert.ok(1 < calls,
         'the chain was asked once and the MISS cached: a secret that ' +
@@ -544,7 +577,7 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
     process.env[ENVPREFIX + 'API_TOKEN'] = 'TOKKEY01'
     try {
       const { fetchdef } = await prepared(envchain({ name: 'api.token' }))
-      credentialIs(fetchdef.headers[CREDHEADER], 'TOKKEY01')
+      credentialIs(credentialOf(fetchdef), 'TOKKEY01')
     }
     finally {
       delete process.env[ENVPREFIX + 'API_TOKEN']
@@ -615,7 +648,7 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
 
     const fetchdef = await sdk.prepare({ path: '/' })
     assert.ok(!(fetchdef instanceof Error), String(fetchdef))
-    credentialIs(fetchdef.headers[CREDHEADER], 'VOCAB01')
+    credentialIs(credentialOf(fetchdef), 'VOCAB01')
   })
 
 
@@ -850,15 +883,18 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
   test('a token bought on a refusal is re-placed as prepareAuth places it for the same options', async () => {
     process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
 
-    for (const auth of [{}, { basic: true }]) {
+    const auths = [{}, { basic: true }]
+    for (const auth of auths) {
       const sdkopts = { secret: 'PASS01', auth }
       const stub = stubfetch({ apiStatus: [401, 200] })
       await exchangeSdk(stub, {}, sdkopts).direct({ path: '/thing' })
 
       const { fetchdef } = await prepared({ ...sdkopts, apikey: 'ACCESS02' })
-      assert.equal(stub.api()[1]?.auth, fetchdef.headers[CREDHEADER],
+      assert.equal(stub.api()[1]?.auth, credentialOf(fetchdef),
         'auth ' + JSON.stringify(auth) + ': the re-placed token differs from prepareAuth\'s')
     }
+    console.log('secrets: re-placed ' + auths.length + ' bought token(s) in the ' + CREDIN +
+      ' as prepareAuth places one')
   })
 
 
@@ -1060,7 +1096,7 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
         fetch: async (url, init) => {
           const res = await fetch(url, init)
           res.body = { released: 0, cancel() { this.released++; return Promise.resolve() } }
-          seen.push({ what: res.status + ' ' + url.slice(BASE.length), body: res.body })
+          seen.push({ what: res.status + ' ' + url.slice(BASE.length).split('?')[0], body: res.body })
           return res
         },
       }
@@ -1089,6 +1125,52 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
       refused: ['200 /auth/token: 0', '401 /thing: 0', '500 /auth/token: 1'],
       moved: ['307 /auth/token: 1', '200 /moved/token: 0', '200 /thing: 0'],
     })
+  })
+
+
+  // A teed body's cancel settles only once its twin is cancelled or read to the end.
+  test('an answer whose clone is kept unread holds up neither the retry nor the refusal', async () => {
+    process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
+
+    const teed = (stub, status) => {
+      const kept = []
+      return {
+        kept,
+        fetch: async (url, init) => {
+          const res = await stub.fetch(url, init)
+          if (status !== res.status) {
+            return res
+          }
+          const real = new Response('{}', { status, headers: { 'content-type': 'application/json' } })
+          kept.push(real.clone())
+          return real
+        },
+      }
+    }
+    const settled = async (call) => {
+      let timer
+      const late = new Promise((resolve) => { timer = setTimeout(() => resolve('late'), 2000) })
+      try {
+        return await Promise.race([call, late])
+      }
+      finally {
+        clearTimeout(timer)
+      }
+    }
+
+    const retried = teed(stubfetch({ apiStatus: [401, 200] }), 401)
+    const refused = teed(stubfetch({ apiStatus: [401], tokenok: 1 }), 500)
+    const shapes = {
+      retried: await settled(exchangeSdk(retried).direct({ path: '/thing' })),
+      refused: await settled(exchangeSdk(refused).direct({ path: '/thing' })),
+    }
+    for (const res of [...retried.kept, ...refused.kept]) {
+      await res.body.cancel()
+    }
+
+    assert.deepEqual(
+      Object.entries(shapes).map(([k, v]) => k + ': ' + ('late' === v ? 'late' : v.status)),
+      ['retried: 200', 'refused: 401'])
   })
 
 
@@ -1150,13 +1232,15 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
     const bought = stub.token().length
 
     const feature = sdk._secrets
-    const fetchdef = { headers: { [CREDHEADER]: 'Bearer STALE01' } }
+    const { fetchdef } = await prepared({ apikey: 'STALE01' })
 
     feature._cred = 'STALE01'
 
     let calls = 0
-    const inner = async () => {
+    let last
+    const inner = async (_ctx, url, def) => {
       calls++
+      last = placed(url, def.headers)
       if (1 === calls) {
         // While this request was in flight, another one refreshed.
         feature._cred = 'ACCESS09'
@@ -1165,13 +1249,13 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
       return { status: 200, json: async () => ({ ok: true }), headers: {} }
     }
 
-    const res = await feature._withRefresh({}, BASE + '/two', fetchdef, inner)
+    const res = await feature._withRefresh({}, fetchdef.url, fetchdef, inner)
 
     assert.equal(res.status, 200)
     assert.equal(calls, 2, 'the request was retried once')
     assert.equal(stub.token().length, bought,
       'the retry must reuse the token another request already bought')
-    authIs({ auth: fetchdef.headers[CREDHEADER] }, 'ACCESS09')
+    authIs({ auth: last }, 'ACCESS09')
   })
 
 
@@ -1204,7 +1288,7 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
 
     const { fetchdef } = await prepared(envchain())
 
-    credentialIs(fetchdef.headers[CREDHEADER], 'PLAINKEY01')
+    credentialIs(credentialOf(fetchdef), 'PLAINKEY01')
     delete process.env[ENVPREFIX + 'APIKEY']
   })
 
@@ -1230,7 +1314,7 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
 
     assert.equal(stub.calls.length, 0, 'test mode must not do IO')
     // A deterministic placeholder, so offline suites need no configuration.
-    credentialIs(fetchdef.headers[CREDHEADER], 'test-access_token')
+    credentialIs(credentialOf(fetchdef), 'test-access_token')
   })
 
 
@@ -1405,7 +1489,7 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
       const res = await sdk().direct({ path: '/thing' })
       assert.equal(true, res.ok, String(res.err?.message))
       assert.deepEqual(o.followed, ['POST /api/moved/token {"refresh_token":"' + REFRESH + '"}'])
-      assert.deepEqual(o.elsewhere.map((r) => r.url), ['/api/thing'])
+      assert.deepEqual(o.elsewhere.map((r) => r.url.split('?')[0]), ['/api/thing'])
 
       o.followed.length = 0
       o.elsewhere.length = 0
@@ -1656,10 +1740,10 @@ describe('secrets with auth off', () => {
   })
 
 
-  // The header prepareAuth writes, or any header holding one of the secrets.
+  // The credential prepareAuth places, or a header or URL holding one of the secrets.
   function carries(call) {
     const headers = call.init.headers || {}
-    return undefined !== headers[CREDHEADER] || Object.values(headers)
+    return undefined !== placed(call.url, headers) || [call.url, ...Object.values(headers)]
       .some((v) => SECRETS.some((secret) => String(v).includes(secret)))
   }
 

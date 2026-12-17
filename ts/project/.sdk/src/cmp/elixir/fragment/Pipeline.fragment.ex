@@ -11,6 +11,15 @@ defmodule ProjectName.Pipeline do
   alias Voxgig.Struct, as: S
   alias ProjectName.Utility
 
+  # Elixir alone keeps a struct heap, and nothing collects it: every call
+  # runs in a struct scope (Voxgig.Struct.scope/1), which frees the rows it
+  # allocated that neither its result nor its writes into older nodes reach.
+  # A stream read after the call is reached through what it captures. The
+  # process key turns this off, as the heap test's control.
+  def scoped(fun) do
+    if Process.get({__MODULE__, :unscoped}) == true, do: fun.(), else: S.scope(fun)
+  end
+
   def run_op(ctx, post_done) do
     out = S.getprop(ctx, "out")
 

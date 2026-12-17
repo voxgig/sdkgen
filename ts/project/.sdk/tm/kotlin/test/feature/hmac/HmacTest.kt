@@ -145,7 +145,7 @@ class HmacTest {
     }
     val system = linkedMapOf<String, Any?>("fetch" to fetch)
     system.putAll(seam)
-    val sdk = ProjectNameSDK(linkedMapOf(
+    val sdk = ProjectNameSDK(RunnerSupport.atPath(linkedMapOf(
       "test" to linkedMapOf<String, Any?>("active" to test),
       "apikey" to apikey,
       "secret" to secret,
@@ -153,7 +153,7 @@ class HmacTest {
       "auth" to linkedMapOf<String, Any?>("scheme" to SCHEME?.get("name")),
       "system" to system,
       "feature" to feature,
-    ))
+    )))
     return sdk to sent
   }
 
@@ -208,13 +208,13 @@ class HmacTest {
     }
   }
 
-  private fun live(base: String): ProjectNameSDK = signingAs(ProjectNameSDK(linkedMapOf(
+  private fun live(base: String): ProjectNameSDK = signingAs(ProjectNameSDK(RunnerSupport.atPath(linkedMapOf(
     "test" to linkedMapOf<String, Any?>("active" to false),
     "apikey" to APIKEY, "secret" to SECRET,
     "base" to base, "prefix" to "", "suffix" to "",
     "auth" to linkedMapOf<String, Any?>("scheme" to SCHEME?.get("name")),
     "feature" to hmacOn(),
-  )), VENDOR_FORMAT)
+  ))), VENDOR_FORMAT)
 
   private fun answerOk(ex: HttpExchange) {
     val out = "{\"id\":\"i1\"}".toByteArray(Charsets.UTF_8)

@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261209-1102-0 (go/plugins/minivault/minivault.go)
-// Source: https://github.com/voxgig/sekreto @ ece11f20498efe001b027ae87a4b02250c66c964  [tag: sdk-20261209-1102-0]
+// VENDORED: @voxgig/sekreto sdk-20261216-1154-0 (go/plugins/minivault/minivault.go)
+// Source: https://github.com/voxgig/sekreto @ 42ade41e66683dafdc0527339b9e89ae98f60c16  [tag: sdk-20261216-1154-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 package minivault
 
@@ -11,12 +11,15 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"sync"
 
 	plugin "GOMODULE/feature/secrets/plugin"
 
 	"GOMODULE/feature/secrets/sekreto"
 )
+
+const iterMax int64 = 0xffffffff
 
 var (
 	locksmu sync.Mutex
@@ -60,6 +63,10 @@ type GrantSpec struct {
 	// and means what it says: the key reads it once a master writes it.
 	Names      []string
 	Write      bool
+	Iterations int
+}
+
+type RekeyOptions struct {
 	Iterations int
 }
 
@@ -774,6 +781,73 @@ func (vault *Vault) Rotate() error {
 	vault.root = root
 	vault.grants = map[string][]byte{}
 	vault.info = &KeyInfo{Key: vault.key, Master: true, Write: true, Grants: []string{}}
+
+	return nil
+}
+
+func (vault *Vault) Rekey(passphrase string, options *RekeyOptions) error {
+	if "" == passphrase {
+		return fail("a rekey needs a passphrase")
+	}
+
+	asked := 0
+	if nil != options {
+		asked = options.Iterations
+	}
+	if 0 != asked && (0 > asked || iterMax < int64(asked)) {
+		return fail("rekey iterations must be a whole number from 1 to " +
+			strconv.FormatInt(iterMax, 10))
+	}
+
+	vault.write.Lock()
+	defer vault.write.Unlock()
+
+	vault.mu.Lock()
+	defer vault.mu.Unlock()
+
+	file, _, err := vault.load()
+	if nil != err {
+		return err
+	}
+
+	at := 0
+	for file.Keys[at].ID != vault.key {
+		at++
+	}
+	record := file.Keys[at]
+
+	// The ring's own bytes, so that a key's role and grants are carried
+	// over exactly rather than rebuilt from what this handle derived.
+	plain, err := unseal(kek(vault.passphrase, record.Salt, record.Iters), record.Ring,
+		aadRing+vault.key, "wrong passphrase for key "+vault.key+", or a damaged vault")
+	if nil != err {
+		return err
+	}
+
+	iters := asked
+	if 0 == iters {
+		iters = record.Iters
+	}
+
+	salt, err := random(saltLen)
+	if nil != err {
+		return err
+	}
+
+	sealedring, err := seal(kek(passphrase, salt, iters), plain, aadRing+vault.key)
+	if nil != err {
+		return err
+	}
+
+	file.Keys[at] = &keyRecord{
+		ID: vault.key, Salt: salt, Iters: iters, Ring: sealedring, Meta: record.Meta}
+
+	if err := vault.save(file); nil != err {
+		return err
+	}
+
+	vault.passphrase = passphrase
+	vault.ring = sealedring
 
 	return nil
 }

@@ -3,6 +3,10 @@
 local vs = require("utility.struct.struct")
 local helpers = require("core.helpers")
 local media = require("utility.media")
+local cleanmod = require("utility.clean")
+local optionmod = require("utility.option")
+
+local OPTION = optionmod.OPTION
 
 -- The form style of a cookie parameter: a list repeats the name, a map sends
 -- its own keys, and every value is percent-encoded.
@@ -28,8 +32,7 @@ end
 ---@param ctx ProjectNameContext
 ---@return table<string, any>
 local function prepare_headers_util(ctx)
-  local options = ctx.client:options_map()
-  local headers = vs.getprop(options, "headers")
+  local headers = optionmod.option(ctx, OPTION.headers)
 
   local out = {}
   if headers ~= nil then
@@ -38,6 +41,25 @@ local function prepare_headers_util(ctx)
       out = cloned
     end
   end
+
+  -- A call's own headers replace the client's of the same name, whatever its
+  -- case. A table holds no nil, so a false value removes one.
+  local call = type(ctx.ctrl) == "table" and ctx.ctrl.headers or nil
+  if type(call) == "table" then
+    cleanmod.clean_add_sensitive(ctx, { headers = call })
+    for name, val in pairs(call) do
+      local lower = string.lower(tostring(name))
+      for key in pairs(out) do
+        if type(key) == "string" and string.lower(key) == lower then
+          out[key] = nil
+        end
+      end
+      if val ~= false then
+        out[name] = val
+      end
+    end
+  end
+
   out = media.media_headers(ctx.point, out)
 
   -- A header argument replaces a default of the same name, whatever its case.

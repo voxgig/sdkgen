@@ -412,9 +412,7 @@ describe("PrimaryUtility", function()
     local init_client = sdk.test(nil, nil)
     local init_utility = init_client:get_utility()
     local ctx = make_test_ctx(init_client, init_utility, nil)
-    ctx.options["feature"] = {
-      initfeat = { active = true },
-    }
+    ctx.options["feature"]["initfeat"] = { active = true }
 
     local init_called = false
     local feature = BaseFeature.new()
@@ -435,9 +433,7 @@ describe("PrimaryUtility", function()
     local init_client = sdk.test(nil, nil)
     local init_utility = init_client:get_utility()
     local ctx = make_test_ctx(init_client, init_utility, nil)
-    ctx.options["feature"] = {
-      nofeat = { active = false },
-    }
+    ctx.options["feature"]["nofeat"] = { active = false }
 
     local init_called = false
     local feature = BaseFeature.new()
@@ -456,7 +452,7 @@ describe("PrimaryUtility", function()
 
   it("fetcher-live", function()
     local calls = {}
-    local live_client = sdk.new({
+    local live_client = sdk.new(testrunner.at_path({
       auth = false,
       -- Concrete base: a live construction must satisfy any server variables
       -- a templated base URL declares; a literal base sidesteps the requirement.
@@ -467,7 +463,7 @@ describe("PrimaryUtility", function()
           return { status = 200, statusText = "OK" }, nil
         end,
       },
-    })
+    }))
     local live_utility = live_client:get_utility()
     local ctx = live_utility.make_context({
       opname = "load",
@@ -484,7 +480,7 @@ describe("PrimaryUtility", function()
 
 
   it("fetcher-blocked-test-mode", function()
-    local blocked_client = sdk.new({
+    local blocked_client = sdk.new(testrunner.at_path({
       auth = false,
       base = "http://localhost:8080",
       system = {
@@ -492,7 +488,7 @@ describe("PrimaryUtility", function()
           return {}, nil
         end,
       },
-    })
+    }))
     blocked_client.mode = "test"
 
     local blocked_utility = blocked_client:get_utility()
@@ -552,7 +548,7 @@ describe("PrimaryUtility", function()
     local child = assert(io.popen(string.format("%q %q", lua, script)))
     local base = "http://127.0.0.1:" .. assert(child:read("*l"))
 
-    local live_client = sdk.new({ base = base, auth = false })
+    local live_client = sdk.new(testrunner.at_path({ base = base, auth = false }))
     local live_utility = live_client:get_utility()
     local ctx = live_utility.make_context({
       opname = "load",
@@ -647,7 +643,7 @@ describe("PrimaryUtility", function()
     for k, v in pairs(options) do
       live_options[k] = v
     end
-    local live_client = sdk.new(live_options)
+    local live_client = sdk.new(testrunner.at_path(live_options))
     local live_utility = live_client:get_utility()
     local ctx = live_utility.make_context({ opname = "load" }, live_client:get_root_ctx())
     local res, err = live_utility.fetcher(ctx, base .. path, fetchdef)
@@ -730,7 +726,7 @@ describe("PrimaryUtility", function()
   -- Nothing listens on port 9: a request the guard let through fails there.
   -- Lua cannot set its own environment, so the test answers for os.getenv.
   it("fetcher-getonly-guard", function()
-    local live_client = sdk.new({ base = "http://127.0.0.1:9", auth = false })
+    local live_client = sdk.new(testrunner.at_path({ base = "http://127.0.0.1:9", auth = false }))
     local live_utility = live_client:get_utility()
     local ctx = live_utility.make_context({
       opname = "create",
@@ -862,18 +858,42 @@ describe("PrimaryUtility", function()
   end)
 
 
+  it("makeFetchDef-number-digits", function()
+    local ctx = make_test_full_ctx(client, utility)
+    local body = { n = { 1234567.89, 0.1234567890123456, 9007199254740993 } }
+    ctx.spec = Spec.new({
+      base = "http://localhost:8080", prefix = "", path = "items", suffix = "",
+      params = {}, query = {}, headers = {}, method = "POST", step = "start",
+      body = body,
+    })
+    ctx.result = Result.new({})
+
+    local fetchdef, err = utility.make_fetch_def(ctx)
+    assert.is_nil(err, "should not be error")
+    assert.are.equal('{"n":[1234567.89,0.1234567890123456,9007199254740993]}', fetchdef["body"])
+    assert.are.same(body, require("dkjson").decode(fetchdef["body"]))
+  end)
+
+
   it("makeOptions-basic", function()
     runsection("makeOptions", function(vin)
       if type(vin) ~= "table" then
         vin = {}
       end
+      local config = vin["config"]
+      if type(config) == "table" and config["options"] ~= nil then
+        local placed = {}
+        for k, v in pairs(config) do placed[k] = v end
+        placed["options"] = testrunner.at_path(config["options"])
+        config = placed
+      end
       local ctx = utility.make_context({
-        options = vin["options"],
-        config = vin["config"],
+        options = testrunner.at_path(vin["options"]),
+        config = config,
       }, nil)
       ctx.client = client
       ctx.utility = utility
-      return (utility.make_options(ctx))
+      return (testrunner.at_home(utility.make_options(ctx)))
     end)
   end)
 
@@ -983,7 +1003,7 @@ describe("PrimaryUtility", function()
 
   it("makeSpec-basic", function()
     local setup_opts = omni.tostruct(get_spec(spec, "makeSpec", "DEF", "setup", "a"))
-    local spec_client = sdk.test(nil, setup_opts)
+    local spec_client = sdk.test(nil, testrunner.at_path(setup_opts))
     local spec_utility = spec_client:get_utility()
 
     runsection("makeSpec", function(cin)
@@ -1020,6 +1040,7 @@ describe("PrimaryUtility", function()
         cin = {}
       end
       local ctx = make_ctx_from_map(cin, client, utility)
+      ctx.options = testrunner.at_path(ctx.options)
       -- The case names its entity by a table, which the context cannot resolve an op from.
       local entname = (type(cin.entity) == "table" and cin.entity.name) or ""
       local opname = cin.opname or ""
@@ -1118,7 +1139,7 @@ describe("PrimaryUtility", function()
   -- Read from the config, never from a probe: a probe that finds no
   -- credential is the regression this section exists to catch.
   it("prepareAuth-basic", function()
-    if nil == (require("config_shared")().options or {}).auth then
+    if nil == testrunner.at_home(require("config_shared")().options or {}).auth then
       pending("this SDK's config declares no auth, so it places no credential")
       return
     end
@@ -1128,7 +1149,7 @@ describe("PrimaryUtility", function()
       pending(testrunner.UNKEYED)
       return
     end
-    local auth_client = sdk.test(nil, setup_opts)
+    local auth_client = sdk.test(nil, testrunner.at_path(setup_opts))
     local auth_utility = auth_client:get_utility()
 
     -- The corpus writes the credential as `headers.authorization`: a

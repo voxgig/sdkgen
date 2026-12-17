@@ -84,20 +84,22 @@ return prepare_auth_util
 
   const consts =
     `local ${CRED} = "${luastr(spec.name)}"\n` +
-    ('cookie' === where ? `local HEADER_COOKIE = "cookie"\n` : '') +
-    `local OPTION_APIKEY = "apikey"\n` +
-    (basic ? `local OPTION_SECRET = "secret"\n` : '') +
-    `local NOT_FOUND = "__NOTFOUND__"\n`
+    ('cookie' === where ? `local HEADER_COOKIE = "cookie"\n` : '')
 
   return head + `
 local vs = require("utility.struct.struct")
 local helpers = require("core.helpers")
+local optionmod = require("utility.option")
+
+local option = optionmod.option
+local OPTION = optionmod.OPTION
+local DERIVED = optionmod.DERIVED
 
 ` + consts + `
 
 -- The client's auth.name option, when set, replaces the name the API declares.
-local function auth_name(options)
-  local name = vs.getpath(options, "auth.name")
+local function auth_name(ctx)
+  local name = option(ctx, OPTION["auth.name"])
   if type(name) == "string" and name ~= "" then${'header' === where ? `
     -- ASCII rules, as a field name is ASCII: lower-casing in the string library follows the C locale.` : ''}
     return ${'header' === where ? FOLD : 'name'}
@@ -115,56 +117,67 @@ local function prepare_auth_util(ctx)
       "Expected context spec property to be defined.")
   end
 
-${bag(where)}  local options = ctx.client:options_map()
-${'header' !== where ? '' : `
+${bag(where)}${'header' !== where ? '' : `
   -- A call passing the credential header as an argument its operation
   -- declares sends that value, under the declared or the run-time name.
-  local declared = auth_name(options)
-  local own = false
+  local declared = auth_name(ctx)
+  local own = {}
   for _, arg in ipairs(helpers.call_args(ctx, "header")) do
     local wire = (arg.wire:gsub("[A-Z]", function(c) return string.char(c:byte() + 32) end))
     if arg.val ~= nil and (wire == ${CRED} or wire == declared) then
-      -- A redirect to another origin drops what the registry knows.
-      ctx.utility.clean_add(ctx, vs.stringify(arg.val))
-      own = true
+      own[#own + 1] = arg.val
     end
   end
-  if own then
-    credential_mark(ctx, options, true)
+  -- A call's own header of that name is the caller's credential too.
+  local call = type(ctx.ctrl) == "table" and ctx.ctrl.headers or nil
+  if type(call) == "table" then
+    for key, val in pairs(call) do
+      local lower = (tostring(key):gsub("[A-Z]", function(c) return string.char(c:byte() + 32) end))
+      if val ~= false and (lower == ${CRED} or lower == declared) then
+        own[#own + 1] = val
+      end
+    end
+  end
+  if #own > 0 then
+    -- A redirect to another origin drops what the registry knows.
+    for _, val in ipairs(own) do
+      ctx.utility.clean_add(ctx, vs.stringify(val))
+    end
+    credential_mark(ctx, true)
     return spec, nil
   end
 `}
   -- Public APIs that need no auth omit the options.auth block entirely.
-  if options.auth == nil then
+  if option(ctx, OPTION.auth) == nil then
 ${clear(where, CRED, 4)}
-    credential_mark(ctx, options, false)
+    credential_mark(ctx, false)
     return spec, nil
   end
 ${!spec.signed ? '' : `
   -- A signing scheme places no credential: the hmac feature signs each attempt.
-  if vs.getpath(options, "__derived__.scheme.kind") == "hmac" then
+  local scheme = option(ctx, DERIVED.scheme)
+  if type(scheme) == "table" and scheme.kind == "hmac" then
 ${clear(where, CRED, 4)}
     return spec, nil
   end
 `}
-  local name = auth_name(options)
+  local name = auth_name(ctx)
 
   -- A credential left under the declared name would travel beside the renamed one.
   if name ~= ${CRED} then
 ${clear(where, CRED, 4)}
   end
 
-  local apikey = vs.getprop(options, OPTION_APIKEY, NOT_FOUND)
+  local apikey = option(ctx, OPTION.apikey)
 ` + (basic ? BASIC : '') + `
-  local sent = not (apikey == nil
-    or (type(apikey) == "string" and (apikey == NOT_FOUND or apikey == "")))
+  local sent = not (apikey == nil or (type(apikey) == "string" and apikey == ""))
   if sent then
 ${place(where)}
   else
 ${clear(where, 'name', 4)}
   end
 
-  credential_mark(ctx, options, sent)
+  credential_mark(ctx, sent)
   return spec, nil
 end
 
@@ -231,7 +244,7 @@ function place(where: string): string {
   }
 
   return `    local auth_prefix = ""
-    local ap = vs.getpath(options, "auth.prefix")
+    local ap = option(ctx, OPTION["auth.prefix"])
     if type(ap) == "string" then
       auth_prefix = ap
     end
@@ -254,19 +267,18 @@ const BASIC = `
   -- an API that actually checks "Authorization: Basic base64(user:pass)".
   -- The password may be empty (RFC 7617): Lob, for one, documents the key as
   -- the user with a blank password ("curl -u key:").
-  if vs.getpath(options, "auth.basic") == true then
-    local secret = vs.getprop(options, OPTION_SECRET, NOT_FOUND)
-    if secret == nil or secret == NOT_FOUND then
+  if option(ctx, OPTION["auth.basic"]) == true then
+    local secret = option(ctx, OPTION.password)
+    if secret == nil then
       secret = ""
     end
 
-    local sent = not (apikey == nil
-      or (type(apikey) == "string" and (apikey == NOT_FOUND or apikey == "")))
+    local sent = not (apikey == nil or (type(apikey) == "string" and apikey == ""))
     if not sent then
       headers[name] = nil
     else
       local auth_prefix = ""
-      local ap = vs.getpath(options, "auth.prefix")
+      local ap = option(ctx, OPTION["auth.prefix"])
       if type(ap) == "string" then
         auth_prefix = ap
       end
@@ -281,7 +293,7 @@ const BASIC = `
       end
     end
 
-    credential_mark(ctx, options, sent)
+    credential_mark(ctx, sent)
     return spec, nil
   end
 `
@@ -293,11 +305,11 @@ function mark(where: string): string {
   return (!header ? '' : `
 -- A header the caller set under the scheme's name in another case is not
 -- cleared, and goes out.
-local function own_spelled(headers, options)
+local function own_spelled(ctx, headers)
   if type(headers) ~= "table" then
     return false
   end
-  local declared = auth_name(options)
+  local declared = auth_name(ctx)
   for key in pairs(headers) do
     local lower = (tostring(key):gsub("[A-Z]", function(c) return string.char(c:byte() + 32) end))
     if lower == HEADER_AUTH or lower == declared then
@@ -307,18 +319,19 @@ local function own_spelled(headers, options)
   return false
 end
 `) + `
-local function credential_mark(ctx, options, sent)
-  if ctx.out == nil or helpers.secrets_active(options) then
+local function credential_mark(ctx, sent)
+  if ctx.out == nil or optionmod.secrets_active(ctx) then
     return
   end
-` + (!header ? '' : `  if not sent and own_spelled(ctx.spec and ctx.spec.headers, options) then
+` + (!header ? '' : `  if not sent and own_spelled(ctx, ctx.spec and ctx.spec.headers) then
     return
   end
 `) + `  if sent then
     ctx.out.credential = { sent = true }
     return
   end
-  local needs = vs.getpath(options, "__derived__.scheme.needs")
+  local scheme = option(ctx, DERIVED.scheme)
+  local needs = type(scheme) == "table" and scheme.needs or nil
   if not vs.islist(needs) then
     needs = vs.getprop(ctx.config, "needs")
   end
@@ -327,13 +340,13 @@ local function credential_mark(ctx, options, sent)
   if vs.islist(needs) then
     for i, need in ipairs(needs) do
       copy[i] = need
-      local value = options[need]
+      local value = optionmod.option_at(ctx, need)
       if type(value) ~= "string" or value == "" then
         unset[#unset + 1] = need
       end
     end
   end
-  ctx.out.credential = { sent = false, off = options.auth == nil, needs = copy, unset = unset }
+  ctx.out.credential = { sent = false, off = option(ctx, OPTION.auth) == nil, needs = copy, unset = unset }
 end
 
 `

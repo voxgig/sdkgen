@@ -62,6 +62,7 @@ let make_context_impl (cs : ctxspec) (basectx : ctx option) : ctx =
       (match getp cr "transfer" with Map _ as m -> c.ctrl_transfer <- m | _ -> ());
       (match getp cr "signal" with Func _ as s -> c.ctrl_signal <- s | _ -> ());
       (match getp cr "accept" with Str a -> c.ctrl_accept <- Some a | _ -> ());
+      (match getp cr "headers" with Map _ as m -> c.ctrl_headers <- m | _ -> ());
       c
     | _ -> (match basectx with
         | Some b when cs.cs_opname = None -> b.c_ctrl
@@ -81,6 +82,7 @@ let make_context_impl (cs : ctxspec) (basectx : ctx option) : ctx =
   let options =
     match cs.cs_options with Some (Map _ as m) -> m
     | _ -> (match basectx with Some b -> b.c_options | None -> Noval) in
+  let optable = match basectx with Some b -> b.c_optable | None -> None in
   let cleancfg = match basectx with Some b -> b.c_cleancfg | None -> Noval in
   let entity =
     match cs.cs_entity with Some _ as e -> e
@@ -104,7 +106,7 @@ let make_context_impl (cs : ctxspec) (basectx : ctx option) : ctx =
     c_id = id; c_out = Hashtbl.create 8; c_ctrl = ctrl; c_meta = meta;
     c_client = client; c_utility = utility; c_op = new_operation (empty_map ());
     c_point = point; c_config = config; c_entopts = entopts; c_options = options;
-    c_cleancfg = cleancfg;
+    c_optable = optable; c_cleancfg = cleancfg;
     c_opmap = opmap; c_response = response; c_result = result; c_spec = spec;
     c_data = data; c_reqdata = reqdata; c_match = mtch; c_reqmatch = reqmatch;
     c_entity = entity; c_shared = shared; c_scratch = Hashtbl.create 8;

@@ -20,6 +20,8 @@ class Context(ctxmap: MutableMap<String, Any?>?, basectx: Context?) {
   var config: MutableMap<String, Any?>? = null
   var entopts: MutableMap<String, Any?>? = null
   var options: MutableMap<String, Any?>? = null
+  // The options make-options read, each in its slot, then what it derives.
+  var optable: Array<Any?>? = null
   // The clean registry, beside the options rather than in them.
   var cleancfg: Any? = null
   var opmap: MutableMap<String, Operation>? = null
@@ -78,6 +80,10 @@ class Context(ctxmap: MutableMap<String, Any?>?, basectx: Context?) {
           this.ctrl.actor = a
         }
         (cm["accept"] as? String)?.let { this.ctrl.accept = it }
+        val h = cm["headers"]
+        if (h is MutableMap<*, *>) {
+          this.ctrl.headers = h as MutableMap<String, Any?>
+        }
         val p = cm["paging"]
         if (p is MutableMap<*, *>) {
           this.ctrl.paging = p as MutableMap<String, Any?>
@@ -143,6 +149,7 @@ class Context(ctxmap: MutableMap<String, Any?>?, basectx: Context?) {
     if (this.options == null && basectx != null) {
       this.options = basectx.options
     }
+    this.optable = Helpers.getCtxProp(ctxmap, "optable") as? Array<Any?> ?: basectx?.optable
     this.cleancfg = Helpers.getCtxProp(ctxmap, "cleancfg") ?: basectx?.cleancfg
 
     // Entity

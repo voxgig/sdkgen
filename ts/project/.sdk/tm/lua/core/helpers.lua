@@ -1,6 +1,7 @@
 -- ProjectName SDK helpers
 
 local vs = require("utility.struct.struct")
+local optionmod = require("utility.option")
 
 local helpers = {}
 
@@ -97,7 +98,7 @@ end
 ---@param orig string?
 ---@return any
 function helpers.param_default(ctx, name, orig)
-  local params = vs.getprop(ctx.options, "params")
+  local params = optionmod.option(ctx, optionmod.OPTION.params)
 
   local val = vs.getprop(params, name)
 
@@ -266,9 +267,10 @@ end
 
 
 -- The secrets feature supplies the credential at the transport, after the
--- construction check and the auth step.
+-- construction check and the auth step. Given an options map, it is read
+-- as make_options reads it.
 function helpers.secrets_active(options)
-  return vs.getpath(options, "feature.secrets.active") == true
+  return optionmod.secrets_active({ options = options })
 end
 
 

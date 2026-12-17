@@ -160,6 +160,21 @@
                ;; A string or bytes on a point that declares no JSON body go as given.
                (doseq [given ["{\n  \"box\": 1\n}" (.getBytes "{\n  }" "UTF-8")]]
                  (t/is-true (identical? given (fetch given)) "as given")))))
+
+    (t/run-check rec "primary-make-fetch-def-number-digits"
+      (fn [] (let [ctx (core/make-context (vs/jm "opname" "create" "client" sdk "utility" utility) nil)]
+               (core/oset! ctx :options (core/client-options-map sdk))
+               (core/oset! ctx :spec (core/make-spec (vs/jm "base" "http://localhost:8080" "prefix" ""
+                                                           "path" "items" "suffix" "" "params" (vs/jm)
+                                                           "query" (vs/jm) "headers" (vs/jm)
+                                                           "method" "POST" "step" "start"
+                                                           "body" (vs/jm "n" (vs/jt 1234567.89 0.1234567890123456
+                                                                                    9007199254740993)))))
+               (core/oset! ctx :result (core/make-result (vs/jm)))
+               (let [[fetchdef err] ((core/uget ctx :make-fetch-def) ctx)]
+                 (t/is-nil err "no err")
+                 (t/is-eq (vs/getprop fetchdef "body")
+                          "{\"n\":[1234567.89,0.1234567890123456,9007199254740993]}" "every digit")))))
     nil))
 
 (defn run-corpus
@@ -181,14 +196,14 @@
         u (fn [k] (get (deref utility) k))
         setup-of (fn [nm] (omni/->struct (get-in primary [nm "DEF" "setup" "a"])))
         client-for (fn [nm] (let [su (setup-of nm)]
-                              (if (vs/ismap su) (client/test-sdk nil su) sdk)))
+                              (if (vs/ismap su) (client/test-sdk nil (t/at-path su)) sdk)))
         ;; make-spec and prepare-auth read defaults off the CLIENT, as the ts
         ;; reference does via client.options(), so a section's DEF.setup cannot
         ;; reach them through ctx options.
         spec-sdk (client-for "makeSpec")
         ;; Where the API's scheme signs, the section's client is pinned to one
         ;; placing a key; nil where the SDK declares none.
-        auth-sdk (when-let [opts (t/keyed (setup-of "prepareAuth"))] (client/test-sdk nil opts))
+        auth-sdk (when-let [opts (t/keyed (setup-of "prepareAuth"))] (client/test-sdk nil (t/at-path opts)))
         ran (atom 0)
         npass (atom 0)
         fails (atom [])
@@ -251,7 +266,7 @@
         (runset "makePoint" sdk
                 (fn [c m _2]
                   (doseq [[k kw] [["match" :match] ["options" :options] ["config" :config]]]
-                    (when-let [v (vs/getprop m k)] (core/oset! c kw v)))
+                    (when-let [v (vs/getprop m k)] (core/oset! c kw (if (= :options kw) (t/at-path v) v))))
                   (let [entname (or (vs/getprop (vs/getprop m "entity") "name") "")
                         opname (or (vs/getprop m "opname") "")
                         input (if (#{"update" "create" "patch"} opname) "data" "match")
@@ -266,7 +281,7 @@
         (runset "makeSpec" spec-sdk     (fn [c _ _2] (first ((u :make-spec) c))))
         ;; Read from the config, never from a probe: a probe that finds no
         ;; credential is the regression this section exists to catch.
-        (if (vs/ismap (vs/getprop (vs/getprop (config/make-config) "options") "auth"))
+        (if (vs/ismap (vs/getprop (t/at-home (vs/getprop (config/make-config) "options")) "auth"))
           (if (some? auth-sdk)
             (runset "prepareAuth" auth-sdk  (fn [c _ _2] (first ((u :prepare-auth) c))))
             (println (str "PRIMARY-SKIP prepareAuth - " t/UNKEYED)))
@@ -283,9 +298,15 @@
         (runset "transformRequest" sdk  (fn [c _ _2] ((u :transform-request) c)))
         (runset "transformResponse" sdk (fn [c _ _2] ((u :transform-response) c)))
         (runset "makeOptions" sdk       (fn [c m _2]
-                                         (core/oset! c :config (argof m "config"))
-                                         (core/oset! c :options (argof m "options"))
-                                         ((u :make-options) c)))
+                                         (let [cfg (argof m "config")
+                                               copts (when (vs/ismap cfg) (vs/getprop cfg "options"))]
+                                           (core/oset! c :config
+                                                       (if (some? copts)
+                                                         (doto (java.util.LinkedHashMap. ^java.util.Map cfg)
+                                                           (.put "options" (t/at-path copts)))
+                                                         cfg))
+                                           (core/oset! c :options (t/at-path (argof m "options")))
+                                           (t/at-home ((u :make-options) c)))))
         (runset "makeContext" sdk       (fn [c _ _2]
                                          (let [op (core/oget c :op)]
                                            (vs/jm "op" (neutral op)))))

@@ -104,12 +104,13 @@
                           "json" (fn [] (vs/jm "id" "i1")))
                    nil]))
         sdk (client/make-sdk
-             (vs/jm "test" (vs/jm "active" test)
-                    "apikey" apikey "secret" secret
-                    "base" BASE "prefix" "" "suffix" ""
-                    "auth" (vs/jm "scheme" (when SCHEME (vs/getprop SCHEME "name")))
-                    "system" (apply vs/jm "fetch" fetch seam)
-                    "feature" (or feature (hmac-on))))]
+             (t/at-path
+              (vs/jm "test" (vs/jm "active" test)
+                     "apikey" apikey "secret" secret
+                     "base" BASE "prefix" "" "suffix" ""
+                     "auth" (vs/jm "scheme" (when SCHEME (vs/getprop SCHEME "name")))
+                     "system" (apply vs/jm "fetch" fetch seam)
+                     "feature" (or feature (hmac-on)))))]
     [sdk sent]))
 
 (defn- hmac-of [sdk]
@@ -155,11 +156,12 @@
 ;; A live client of base, signing in the vendor's format.
 (defn- live-client [base]
   (signing-as (client/make-sdk
-               (vs/jm "test" (vs/jm "active" false)
-                      "apikey" APIKEY "secret" SECRET
-                      "base" base "prefix" "" "suffix" ""
-                      "auth" (vs/jm "scheme" (vs/getprop SCHEME "name"))
-                      "feature" (hmac-on)))
+               (t/at-path
+                (vs/jm "test" (vs/jm "active" false)
+                       "apikey" APIKEY "secret" SECRET
+                       "base" base "prefix" "" "suffix" ""
+                       "auth" (vs/jm "scheme" (vs/getprop SCHEME "name"))
+                       "feature" (hmac-on))))
               VENDOR-FORMAT))
 
 ;; A local server recording each request, and a live client of it signing in

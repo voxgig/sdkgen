@@ -675,8 +675,8 @@ function failureScopes(SDK: string, entity: ModelEntity, accessor: string): stri
         .stream("list", null, om("ctrl" -> om("throw" -> B(false)))).toList
 
       if (hasFeature("rbac")) {
-        val denied = ${SDK}.testSDK(null,
-          om("feature" -> om("rbac" -> om("active" -> B(true), "deny" -> B(true)))))
+        val denied = ${SDK}.testSDK(null, SdkTestSupport.atPath(
+          om("feature" -> om("rbac" -> om("active" -> B(true), "deny" -> B(true))))))
         val denyerr = try {
           denied.${accessor}(null).stream("list", null, null).toList
           null
@@ -697,7 +697,8 @@ function failureScopes(SDK: string, entity: ModelEntity, accessor: string): stri
 
     rep.scope("${name}.unexpected") {
       val hook = new FailHook()
-      val client = new ${SDK}(om("feature" -> om("test" -> om("active" -> B(true))), "extend" -> jl(hook)))
+      val client = SdkTestSupport.extendedClient(
+        om("feature" -> om("test" -> om("active" -> B(true))), "extend" -> jl(hook)))
       val err = try {
         client.${accessor}(null).list(null, null)
         null
@@ -723,7 +724,8 @@ function failureScopes(SDK: string, entity: ModelEntity, accessor: string): stri
     out += `
     rep.scope("${name}.validate") {
       if (hasFeature("validate")) {
-        val client = ${SDK}.testSDK(null, om("feature" -> om("validate" -> om("active" -> B(true)))))
+        val client = ${SDK}.testSDK(null, SdkTestSupport.atPath(
+          om("feature" -> om("validate" -> om("active" -> B(true))))))
         val err = try {
           client.${accessor}(null).${bad.op}(om(${args}), null)
           null

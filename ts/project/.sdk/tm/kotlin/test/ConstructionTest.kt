@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeFalse
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 
 import KOTLINPACKAGE.core.Config
@@ -21,16 +22,32 @@ import KOTLINPACKAGE.core.FetcherFn
 import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.core.ProjectNameSDK
 import KOTLINPACKAGE.core.SdkError
+import KOTLINPACKAGE.utility.Option
 
+@Suppress("UNCHECKED_CAST")
 class ConstructionTest {
 
   // A base of its own, so the client takes the first scheme, not a server's.
   private val base = "https://keyless.example.test"
 
+  // The config's options where the generator sets them.
+  private fun configured(config: Map<String, Any?>): MutableMap<String, Any?> =
+    RunnerSupport.atHome(Helpers.toMapAny(config["options"]) ?: linkedMapOf())
+
+  // How a refusal spells passing null at an option's path.
+  private fun nullAt(path: String): String {
+    val keys = path.split(".")
+    var inner = "null"
+    for (key in keys.drop(1).asReversed()) {
+      inner = "mapOf(\"$key\" to $inner)"
+    }
+    return "\"" + keys[0] + "\" to " + inner
+  }
+
   @Test
   fun keyless() {
     val config = Config.makeConfig()
-    val options = Helpers.toMapAny(config["options"]) ?: linkedMapOf()
+    val options = configured(config)
     val scheme = (config["schemes"] as? List<*>)?.firstOrNull()?.let { Helpers.toMapAny(it) }
     val credential = ((scheme?.get("credential") as? List<*>) ?: (config["credential"] as? List<*>)
       ?: listOf<Any?>()).map { it.toString() }
@@ -58,18 +75,19 @@ class ConstructionTest {
       "utility" to linkedMapOf<String, Any?>("fetcher" to fetcher))
 
     if (credential.isNotEmpty()) {
-      val err = assertThrows(SdkError::class.java) { ProjectNameSDK(opts) }
+      val err = assertThrows(SdkError::class.java) { ProjectNameSDK(RunnerSupport.atPath(opts)) }
       assertEquals("auth_required", err.code, err.msg)
       for (name in credential) {
         assertTrue(err.msg.contains(name), "$name: ${err.msg}")
       }
-      assertTrue(err.msg.contains("pass \"auth\" to null"), err.msg)
+      assertTrue(err.msg.contains("pass " + nullAt(RunnerSupport.pathOf("auth"))), err.msg)
       assertEquals(0, sent.size, "a refused client sent a request")
       println("keyless: refused without " + credential.joinToString(", "))
       return
     }
 
-    val res = ProjectNameSDK(opts).direct(linkedMapOf<String, Any?>("path" to "/keyless", "method" to "GET"))
+    val res = ProjectNameSDK(RunnerSupport.atPath(opts))
+      .direct(linkedMapOf<String, Any?>("path" to "/keyless", "method" to "GET"))
     assertTrue(true == res["ok"], "the request failed: ${res["err"]}")
     assertEquals(1, sent.size, "one request")
 
@@ -104,7 +122,7 @@ class ConstructionTest {
   @Test
   fun keyless401() {
     val config = Config.makeConfig()
-    val options = Helpers.toMapAny(config["options"]) ?: linkedMapOf()
+    val options = configured(config)
     val scheme = (config["schemes"] as? List<*>)?.firstOrNull()?.let { Helpers.toMapAny(it) }
     val credential = ((scheme?.get("credential") as? List<*>) ?: (config["credential"] as? List<*>)
       ?: listOf<Any?>()).map { it.toString() }
@@ -136,7 +154,7 @@ class ConstructionTest {
       val opts = linkedMapOf<String, Any?>("base" to base,
         "utility" to linkedMapOf<String, Any?>("fetcher" to fetcher))
       opts.putAll(set)
-      val client = ProjectNameSDK(opts)
+      val client = ProjectNameSDK(RunnerSupport.atPath(opts))
       val utility = client.getUtility()
       val ctx = utility.makeContext(linkedMapOf<String, Any?>("opname" to "list", "point" to point),
         client.getRootCtx())
@@ -160,7 +178,7 @@ class ConstructionTest {
       println("keyless: 401 names " + (if (needs.isEmpty()) "no option" else named))
       if (1 < needs.size) {
         val set = needs.drop(1)
-        assertEquals(bare + unset(needs.take(1)), answer(set.associateWith { "k1" }))
+        assertEquals(bare + unset(needs.take(1)), answer(set.associate { RunnerSupport.homeOf(it) to "k1" }))
         println("keyless: 401 with " + set.joinToString(" and ") + " set names " + needs[0])
       }
     }
@@ -169,7 +187,8 @@ class ConstructionTest {
         answer(mapOf("auth" to null)))
       println("keyless: 401 with auth off says so")
     }
-    val keyed = answer((if (needs.isEmpty()) listOf("apikey") else needs).associateWith { "k1" })
+    val keyed = answer((if (needs.isEmpty()) listOf("apikey") else needs.map { RunnerSupport.homeOf(it) })
+      .associateWith { "k1" })
     assertEquals(bare, keyed)
     println("keyless: 401 with a credential reads " + keyed)
     if (credential.isNotEmpty()) {
@@ -207,5 +226,85 @@ class ConstructionTest {
     }
     println("keyless: 401 with the caller's own header: sent $sent, bare $read" +
       (if (0 < removed) ", removed $removed" else ""))
+  }
+
+  // The client reads its options once, from a map of its own that optionsMap
+  // copies: a write into its options, at any depth, or a new map assigned
+  // there, changes no request.
+  @Test
+  fun aWriteIntoTheOptionsChangesNoRequest() {
+    val sent = mutableListOf<Pair<Boolean, List<String>>>()
+    val fetcher: FetcherFn = { _, fullurl, fetchdef ->
+      val given = (fetchdef["headers"] as? Map<*, *>) ?: mapOf<Any?, Any?>()
+      sent.add(fullurl.startsWith(base) to
+        given.keys.map { it.toString().lowercase() }.filter { it.startsWith("x-probe-") }.sorted())
+      linkedMapOf<String, Any?>("status" to 200, "ok" to true,
+        "json" to Supplier<Any?> { linkedMapOf<String, Any?>() })
+    }
+    val client = ProjectNameSDK(RunnerSupport.atPath(linkedMapOf<String, Any?>("base" to base,
+      "auth" to null, "headers" to linkedMapOf<String, Any?>("x-probe-a" to "1"),
+      "utility" to linkedMapOf<String, Any?>("fetcher" to fetcher))))
+    val call = {
+      val res = client.direct(linkedMapOf<String, Any?>("path" to "/probe", "method" to "GET"))
+      assertTrue(true == res["ok"], "the request failed: ${res["err"]}")
+    }
+    val root = client.getRootCtx()
+
+    call()
+    (Option.walk(root.options, RunnerSupport.pathOf("headers")) as MutableMap<String, Any?>)["x-probe-b"] = "2"
+    call()
+    val written = "https://written.example.test"
+    val at = RunnerSupport.pathOf("base").split(".")
+    val up = if (1 == at.size) root.options else Option.walk(root.options, at.dropLast(1).joinToString("."))
+    (up as MutableMap<String, Any?>)[at.last()] = written
+    call()
+    root.options = RunnerSupport.atPath(linkedMapOf<String, Any?>("base" to written,
+      "headers" to linkedMapOf<String, Any?>("x-probe-c" to "3")))
+    call()
+    assertEquals(List(4) { true to listOf("x-probe-a") }, sent)
+    val held = Option.walk(client.optionsMap(), RunnerSupport.pathOf("headers")) as? Map<*, *>
+    assertEquals(listOf("x-probe-a"), held?.keys?.map { it.toString() }?.filter { it.startsWith("x-probe-") })
+    assertEquals(base, Option.walk(client.optionsMap(), RunnerSupport.pathOf("base")))
+  }
+
+  // Where the model moves or retires an option, a caller setting it at its
+  // earlier path is refused, naming where to set it now.
+  @Test
+  fun refusesAMovedOrRetiredOption() {
+    val moved = Option.OPTION.values.sortedBy { it.slot }.filter { it.was.isNotEmpty() }
+    val retired = Option.OPTION.values.sortedBy { it.slot }.filter { null != it.retired }
+    assumeTrue(moved.isNotEmpty() || retired.isNotEmpty(), "this SDK moves and retires no option")
+    val name = (Helpers.toMapAny(Config.makeConfig()["main"])?.get("name") as? String)
+      ?.takeIf { "" != it } ?: "SDK"
+    // A path beneath another earlier path is refused as that one.
+    val earlier = moved.flatMap { it.was }
+    var refused = 0
+    for (entry in moved) {
+      for (was in entry.was.filter { was -> earlier.none { was.startsWith("$it.") } }) {
+        val err = assertThrows(SdkError::class.java) { ProjectNameSDK(placed(was, "x")) }
+        assertEquals("option_moved", err.code, err.msg)
+        assertEquals("$name: the $was option has moved: set ${entry.path} instead", err.msg)
+        refused++
+      }
+    }
+    for (entry in retired) {
+      val err = assertThrows(SdkError::class.java) { ProjectNameSDK(placed(entry.path, "x")) }
+      assertEquals("option_retired", err.code, err.msg)
+      assertEquals("$name: the ${entry.path} option is retired" +
+        (if ("" == entry.retired) "" else ": " + entry.retired), err.msg)
+    }
+    println("construction: refused $refused moved and ${retired.size} retired option(s)")
+  }
+
+  // Options holding one value, at a dotted path.
+  private fun placed(path: String, value: Any?): MutableMap<String, Any?> {
+    val out = linkedMapOf<String, Any?>()
+    val keys = path.split(".")
+    var node: MutableMap<String, Any?> = out
+    for (key in keys.dropLast(1)) {
+      node = node.getOrPut(key) { linkedMapOf<String, Any?>() } as MutableMap<String, Any?>
+    }
+    node[keys.last()] = value
+    return out
   }
 }
