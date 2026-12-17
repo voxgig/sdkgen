@@ -16,6 +16,7 @@ from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.core.binary_source import is_stream
 from projectname_sdk.utility.media import header_value
 from projectname_sdk.utility.option import DERIVED, OPTION, option
+from projectname_sdk.utility.origin import is_bare
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
 
@@ -70,6 +71,8 @@ class ProjectNameHmacFeature(ProjectNameBaseFeature):
         client._signer = self._sign
 
     def _sign(self, ctx, url, fetchdef):
+        if is_bare(fetchdef):
+            return fetchdef, None
         fmt = self._format
         testmode = option(ctx, DERIVED["testmode"]) is True
         secret = option(ctx, OPTION["password"])

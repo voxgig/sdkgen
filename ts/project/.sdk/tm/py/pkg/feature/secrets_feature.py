@@ -11,6 +11,7 @@ from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.feature.secrets.voxgig_sekreto import Sekreto, envkey
 from projectname_sdk.utility.fetcher import _getonly_refusal, fetcher_util
 from projectname_sdk.utility.option import OPTION, config_option, feature_path, option
+from projectname_sdk.utility.origin import is_bare
 from projectname_sdk.utility.prepare_headers import cookie_keep
 from projectname_sdk.utility.transfer import cancel_body
 from projectname_sdk.core.error import ProjectNameError
@@ -508,7 +509,7 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
 
         # A refusal of an unauthenticated request is not an expired token,
         # and retrying would transmit the credential that auth off withholds.
-        if not self._authon():
+        if is_bare(fetchdef) or not self._authon():
             return inner(ctx, url, fetchdef)
 
         attempt = 0

@@ -99,7 +99,7 @@ def _origin(url):
         return None
 
 
-def _api_origin(ctx):
+def _base_origin(ctx):
     return _origin(str(option(ctx, OPTION["base"]) or ""))
 
 
@@ -363,7 +363,7 @@ class BinarySessions:
             parts = urlsplit(url)
             if parts.username is not None or parts.password is not None:
                 raise invalid("holds a session URL with credentials in it")
-            if not _reachable(ctx, _api_origin(ctx), url):
+            if not _reachable(ctx, _base_origin(ctx), url):
                 raise invalid("holds a session URL on an origin this client does not reach")
         self._capability(ctx, token)
 
@@ -375,7 +375,7 @@ class BinarySessions:
         state["size"] = token.get("size")
         state["sha256"] = sha
         state["location"] = url
-        state["origin"] = _api_origin(ctx)
+        state["origin"] = _base_origin(ctx)
         state["resumed"] = True
         return fresh
 

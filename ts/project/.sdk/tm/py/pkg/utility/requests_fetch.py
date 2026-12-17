@@ -11,18 +11,23 @@ from __future__ import annotations
 from typing import Any
 import threading
 from http.cookiejar import DefaultCookiePolicy
+from contextvars import ContextVar
 from urllib.parse import urljoin
 
 import requests
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.utility.fetcher import (
-    _REDIRECT_MAX, _SENDING, _getonly_refusal, _is_credential, _origin_of, _request_data,
-    _request_headers, _response)
+    _REDIRECT_MAX, _SENDING, _getonly_refusal, _is_credential, _request_data, _request_headers,
+    _response)
+from projectname_sdk.utility.origin import api_origin, is_bare, origin_of
 
 
 _SESSION: _Session | None = None
 _SESSION_LOCK = threading.Lock()
+
+# Whether the request being sent is bare, for the hops requests follows.
+_BARE: ContextVar[bool] = ContextVar("bare", default=False)
 
 
 # A hop the client's signer refused, carried out of requests' redirect loop.
@@ -35,29 +40,34 @@ class _Refused(Exception):
 # requests rebuilds each hop from the one before it, without its Cookie
 # and, on a change of host or port, without its Authorization.
 class _Session(requests.Session):
-    # Another origin is sent no credential, under any name; the same origin
-    # keeps the Cookie it was sent.
+    # A credential crosses origins only between two of the API's own, under
+    # any name; a hop that keeps it keeps the Cookie and Authorization too.
     def rebuild_auth(self, prepared_request: requests.PreparedRequest,
                      response: requests.Response) -> None:
         sent = response.request
         headers = prepared_request.headers
         ctx = _SENDING.get()
-        crosses = _origin_of(prepared_request.url) != _origin_of(sent.url)
-        if crosses:
+        crosses = origin_of(prepared_request.url) != origin_of(sent.url)
+        leaves = crosses and \
+            not (api_origin(ctx, sent.url) and api_origin(ctx, prepared_request.url))
+        if leaves:
             for name in list(headers):
                 if _is_credential(ctx, name, headers[name]):
                     del headers[name]
         elif "Cookie" in sent.headers:
             headers.setdefault("Cookie", sent.headers["Cookie"])
         super().rebuild_auth(prepared_request, response)
+        if not leaves and "Authorization" in sent.headers:
+            headers.setdefault("Authorization", sent.headers["Authorization"])
 
         # A signature covers one request, so a hop is signed afresh while the
-        # chain is on its first origin; once it has left, no hop is signed.
-        # requests can give a hop a history without its first response, so
-        # each request carries whether its chain has left.
+        # chain is on its first origin; once it has left, no hop is signed,
+        # and a bare request's never is. requests can give a hop a history
+        # without its first response, so each request carries whether its
+        # chain has left.
         left = crosses or getattr(sent, "_chain_left", False)
         setattr(prepared_request, "_chain_left", left)
-        signer = getattr(getattr(ctx, "client", None), "_signer", None)
+        signer = None if _BARE.get() else getattr(getattr(ctx, "client", None), "_signer", None)
         if not left and signer is not None:
             signed, refused = signer(ctx, prepared_request.url, {
                 "method": prepared_request.method, "headers": dict(headers),
@@ -71,7 +81,7 @@ class _Session(requests.Session):
     def get_redirect_target(self, resp: requests.Response) -> str | None:
         target = super().get_redirect_target(resp)
         crosses = target is not None and \
-            _origin_of(urljoin(resp.url, target)) != _origin_of(resp.url)
+            origin_of(urljoin(resp.url, target)) != origin_of(resp.url)
         if crosses and resp.request.body is not None and resp.status_code in (307, 308):
             return None
         return target
@@ -141,6 +151,7 @@ def requests_fetch(fullurl: str, fetchdef: dict[str, Any]) -> tuple[dict[str, An
     if raw:
         kwargs["stream"] = True
 
+    bare = _BARE.set(is_bare(fetchdef))
     try:
         resp = _session().request(method, fullurl, data=data, headers=headers, **kwargs)
         if raw and resp.status_code < 400:
@@ -159,6 +170,8 @@ def requests_fetch(fullurl: str, fetchdef: dict[str, Any]) -> tuple[dict[str, An
         if fetchdef.get("timed") is True and "Timeout" in type(e).__name__:
             return None, e
         return None, str(e)
+    finally:
+        _BARE.reset(bare)
 
     resp_headers = {k.lower(): v for k, v in resp.headers.items()}
     return _response(resp.status_code, resp.reason, resp_headers, body), None
