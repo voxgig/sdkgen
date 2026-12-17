@@ -65,26 +65,12 @@
     ],
     "reason": "pending: the port of kotlin to the option table of sdkgen 5"
   },
-  "lua": {
-    "components": [
-      "ReadmeHowto_lua",
-      "utility_lua"
-    ],
-    "reason": "pending: the port of lua to the option table of sdkgen 5"
-  },
   "ocaml": {
     "components": [
       "ReadmeHowto_ocaml",
       "utility_ocaml"
     ],
     "reason": "pending: the port of ocaml to the option table of sdkgen 5"
-  },
-  "perl": {
-    "components": [
-      "ReadmeHowto_perl",
-      "utility_perl"
-    ],
-    "reason": "pending: the port of perl to the option table of sdkgen 5"
   },
   "php": {
     "components": [

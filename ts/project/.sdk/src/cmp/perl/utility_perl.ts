@@ -7,7 +7,8 @@ import {
 } from '@voxgig/struct'
 
 import {
-  targetFeatures, canonScalarKey, requiredItems, envName, fact, optionPairs, serverVariableOption,
+  targetFeatures, canonScalarKey, requiredItems, envName, fact, credentialIds, optionPairs,
+  serverVariableOption,
 } from '@voxgig/sdkgen'
 
 import type { OptionPairs } from '@voxgig/sdkgen'
@@ -103,9 +104,12 @@ function perlObject(pairs: OptionPairs, indent?: string, step: string = '    '):
 // The constructor refuses a templated URL it has no value for.
 function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const [credId, secretId] = credentialIds(model)
   const pairs = optionPairs(model, [
-    ...(showKey ? [['apikey', `$ENV{'${envName(model)}_APIKEY'}`] as [string, any]] : []),
-    ...(showSecret ? [['password', `$ENV{'${envName(model)}_SECRET'}`] as [string, any]] : []),
+    ...(showKey && null != credId ?
+      [[credId, `$ENV{'${envName(model)}_APIKEY'}`] as [string, any]] : []),
+    ...(showSecret && null != secretId ?
+      [[secretId, `$ENV{'${envName(model)}_SECRET'}`] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, perlStringLiteral('<' + v.name + '>')])] as [string, any]]),
   ])

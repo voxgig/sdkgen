@@ -46,9 +46,9 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
   const binary = featureDocs(model, target).some((f: any) => 'binary' === f.name) ?
     optionPairs(model, [['feature.binary.active', 'true']]) : []
   const sdkopts = 0 === binary.length ? '{}' : luaObject(binary)
-  const auth = optionPath(model, 'auth')
-  const credhint = 'Pass the credential it names' + (null == auth ? '.' :
-    ', or ' + auth + ' = false for a client that calls only operations needing none.')
+  const authActive = optionPath(model, 'auth.active')
+  const credhint = 'Pass the credential it names' + (null == authActive ? '.' :
+    ', or set ' + authActive + ' to false for a client that calls only operations needing none.')
   const kit = model.main[KIT]
   const credentials = [...new Set([fact(kit, 'auth'), ...fact(kit, 'schemes')]
     .flatMap((s: any) => s.needs))].sort()
