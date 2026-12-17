@@ -23,7 +23,7 @@ import {
   REQUEST_SHAPED_ENTITY, ownIdRoutes, matchSlotModel, exampleParams, wireNameParams, slashRoutes, getOnlyFlows, getOnlyBuildctx, multiRouteLoad, keylessLoad,
   directDiscovery, liveFallbacks, slugKeyed, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, offFeature,
   stageAlias, CREATE_ONLY_ENTITY, quotedRoute, QUOTED_SEGMENT, QUOTED_LIST_PATH, QUOTED_QUERY, QUOTED_EXAMPLE,
-  bundledLanguage,
+  bundledLanguage, wideModel, WIDE_WIDTHS,
 } from './generateharness'
 import { CODEC_MODEL, FILE_ALONE_MODEL } from './codeccases'
 import { optionUtility } from './featureharness'
@@ -344,6 +344,12 @@ function liveArgs(src: string): { entity: any, flow: any, facts: any } | undefin
     flow: JSON.parse(JSON.parse(m[2])),
     facts: JSON.parse(JSON.parse(m[3])),
   }
+}
+
+// A ts or js live or definition test's plan, as a JSON string.
+const PLAN_CALL: Record<string, RegExp> = {
+  live: new RegExp('runLiveScenarios\\(SDK, JSON\\.parse\\(' + LIVE_STRING + '\\), '),
+  definition: new RegExp('\\nconst PLAN(?:: any\\[\\])? = JSON\\.parse\\(' + LIVE_STRING + '\\)\\n'),
 }
 
 // The test with each live argument written out as its JSON, for a pattern to read.
@@ -1000,25 +1006,56 @@ describe('generate', () => {
 
   // A test that only reads the config reads the one every client shares, as
   // the construction test alone changes what it reads, and the shared config
-  // check compares it with a new one.
+  // check compares it with a new one. File points ship the codec suite too.
   const FRESH_CONFIG: Record<string, string[]> = {
     java: ['java/test/ConstructionTest.java', 'java/test/SharedConfigTest.java'],
     kotlin: ['kotlin/test/ConstructionTest.kt', 'kotlin/test/SharedConfigTest.kt'],
     scala: ['scala/sdktest/ConstructionTest.scala', 'scala/sdktest/SdkTestMain.scala',
       'scala/sdktest/SdkTestSupport.scala'],
     csharp: ['csharp/test/ConstructionTest.cs', 'csharp/test/SharedConfigTest.cs'],
+    clojure: ['clojure/test/sdk/test/construction.clj', 'clojure/test/sdk/test_runner.clj'],
   }
   const everyFeature = readdirSync(Path.resolve(__dirname, '..', 'project', '.sdk', 'model', 'feature'))
     .filter((f: string) => f.endsWith('.aontu') && 'feature-index.aontu' !== f)
     .map((f: string) => f.replace(/\.aontu$/, ''))
   for (const [target, fresh] of Object.entries(FRESH_CONFIG)) {
     test(target + ': only the construction test builds a config of its own', async () => {
-      const files = await generate([target], undefined, undefined, undefined, everyFeature)
+      const files = await generate([target], undefined, CODEC_MODEL, undefined, everyFeature)
       const builders = Object.keys(files)
-        .filter((path) => path.startsWith(target + '/') && /\b(makeConfig|MakeConfig)\(\)/.test(files[path]))
-        .filter((path) => !/\/core\/Config\.\w+$|\/SdkConfig\.cs$|\/Config\.cs$/.test(path))
+        .filter((path) => path.startsWith(target + '/') &&
+          /\b(makeConfig|MakeConfig)\(\)|\(([\w.-]+\/)?make-config\)/.test(files[path]))
+        .filter((path) => !/\/core\/Config\.\w+$|\/SdkConfig\.cs$|\/Config\.cs$|\/sdk\/config\.clj$/.test(path))
         .sort()
       deepStrictEqual(builders, fresh)
+    })
+  }
+
+
+  const RECORD_KIND: Record<string, string> = { java: 'record', kotlin: 'data class', scala: 'case class' }
+  for (const [target, widths] of Object.entries(WIDE_WIDTHS)) {
+    test(target + ': the readme names each type past the JVM parameter limit', async () => {
+      const classes = (files: Record<string, string>): string[] => {
+        const types = Object.keys(files).find((path) => new RegExp('^' + target + '/core/DemoTypes\\.').test(path))
+        return [...files[types!].matchAll(/^ {2}(?:public static final |final )?class (\w+) \{$/gm)].map((m) => m[1])
+      }
+      const closing = (readme: string): string => {
+        const at = readme.indexOf(' types is also generated for editor documentation.')
+        return readme.slice(at, readme.indexOf('\n### Project structure', at))
+      }
+
+      const at = await generate([target], undefined, wideModel(widths.slice(0, 1)))
+      deepStrictEqual(classes(at), [], 'a type at the limit is a class of members')
+      strictEqual(closing(at[target + '/README.md']), ' types is also generated for editor documentation.\n',
+        'the readme of a model with no type past the limit changed')
+
+      const past = await generate([target], undefined, wideModel(widths))
+      const plain = classes(past)
+      ok(0 < plain.length && plain.every((name) => name.startsWith('Wideb')), plain.join(', '))
+      const note = new RegExp('^(.+) have too many fields for a `' + RECORD_KIND[target] + '`, whose [^,]+ would take more ' +
+        'parameters than a JVM method can, so each is a class with a constructor of no arguments and a ' +
+        'mutable member per field\\.$', 'm').exec(closing(past[target + '/README.md']))
+      ok(null != note, 'the readme names no type past the limit:\n' + closing(past[target + '/README.md']))
+      deepStrictEqual([...note![1].matchAll(/`(\w+)`/g)].map((m) => m[1]), plain)
     })
   }
 
@@ -4803,11 +4840,13 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
   })
 
 
-  // tsc types an object literal key by key, and only a live run reads these.
-  test('ts and js entity tests pass runLiveEntity its model as JSON strings', async () => {
-    const out = await generate(['ts', 'js'], undefined, getOnlyFlows(), undefined, undefined,
-      getOnlyBuildctx())
+  // tsc types an object literal key by key, and only a test run reads these.
+  test('ts and js entity, live and definition tests pass their plans as JSON strings', async () => {
+    const out = await generate(['ts', 'js'], undefined,
+      getOnlyFlows() + 'main: kit: entity: quote: op: list: points: [ { li: { id: "quotes" } } ]\n',
+      undefined, undefined, getOnlyBuildctx())
     const passed: Record<string, Record<string, any>> = { ts: {}, js: {} }
+    const plans: Record<string, Record<string, any>> = { ts: {}, js: {} }
     const gaps: string[] = []
     for (const target of ['ts', 'js']) {
       for (const [name, src] of testFiles(out, target)) {
@@ -4816,14 +4855,21 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
         if (null == args) gaps.push(`${target}:${name} passes runLiveEntity an object literal`)
         else passed[target][args.entity.name] = args
       }
+      for (const [kind, call] of Object.entries(PLAN_CALL)) {
+        const name = `${target}/test/${kind}.test.${target}`
+        const m = call.exec(out[name] ?? '')
+        if (null == m) gaps.push(`${name} does not pass its plan as a JSON string`)
+        else plans[target][kind] = JSON.parse(JSON.parse(m[1]))
+      }
     }
     deepStrictEqual(gaps, [])
     ok(Object.values(passed.ts).some((args: any) => 0 < Object.keys(args.facts).length),
       'no entity test carries definition facts, so the fixture tests nothing of them')
-    // The ts flow steps also carry the model's index$, which no live run reads.
-    const data = (value: any) => JSON.parse(JSON.stringify(value,
-      (key: string, v: any) => key.endsWith('$') ? undefined : v))
-    deepStrictEqual(data(passed.js), data(passed.ts), 'ts and js pass runLiveEntity different values')
+    ok(plans.ts.live.some((point: any) => null != point.facts.live) && 0 < plans.ts.definition.length,
+      'the fixture plans no live or definition point')
+    deepStrictEqual([passed.js, plans.js], [passed.ts, plans.ts], 'ts and js pass their tests different values')
+    deepStrictEqual(JSON.stringify([passed, plans]).match(/"(index|key|val)\$"/g), null,
+      'a test carries the marks generation leaves on the model')
   })
 
 
@@ -7453,6 +7499,43 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       strictEqual(suite!.split('"ruby", "-c"').length - 1, 1,
         'rb: ruby -c is started from more than the fallback')
       ok(method('ruby_c_error').includes('"ruby", "-c"'), 'rb: the fallback does not run ruby -c')
+    })
+
+
+  test('perl: the README syntax check compiles every block inside the test process, starting none per block',
+    async () => {
+      const out = await generate(['perl'])
+      const suite = findFile(out, 't/readme_examples.t')
+      ok(null != suite, 'perl: no readme_examples.t generated')
+      const gate = /\n# 1\. SYNTAX gate[\s\S]*?\n# 2\. RUN gate/.exec(suite!)
+      ok(null != gate, 'perl: readme_examples.t has no SYNTAX gate before its RUN gate')
+      ok(/for my \$blk \(@BLOCKS\) \{\n\s+my \$error = compile_error\(\$blk, \$k\+\+\);/.test(gate![0]),
+        'perl: the SYNTAX gate does not check each block through compile_error:\n' + gate![0])
+      ok(!/qx|system|exec|`|\$\^X|write_temp/.test(gate![0]),
+        'perl: the SYNTAX gate starts a process for each block:\n' + gate![0])
+      const compile = /\nsub compile_error \{\n[\s\S]*?\n\}\n/.exec(suite!)
+      ok(null != compile, 'perl: readme_examples.t defines no compile_error')
+      ok(compile![0].includes('eval "no strict; no warnings; package ReadmeBlock::N$k; ' +
+        'sub {\\n#line 1 \\"$blk->{doc} #$blk->{n}\\"\\n$code\\n}"'),
+      'perl: compile_error does not compile the block in process, as an uncalled sub under its label:\n' +
+        compile![0])
+      ok(compile![0].includes('=~ s/^__(?:END|DATA)__\\b.*//ms;'),
+        'perl: compile_error compiles what follows __END__ or __DATA__:\n' + compile![0])
+    })
+
+
+  test('php: the README syntax check parses every block inside the test process, starting none per block',
+    async () => {
+      const out = await generate(['php'])
+      const suite = findFile(out, 'test/ReadmeExamplesTest.php')
+      ok(null != suite, 'php: no ReadmeExamplesTest.php generated')
+      const m = /\n {4}public function test_php_snippets_have_valid_syntax\(\): void\n[\s\S]*?\n {4}\}\n/
+        .exec(suite!)
+      ok(null != m, 'php: ReadmeExamplesTest.php defines no test_php_snippets_have_valid_syntax')
+      ok(/try \{\n\s+token_get_all\(\$code, TOKEN_PARSE\);\n\s+\} catch \(\\ParseError \$e\) \{/.test(m![0]),
+        'php: the syntax test does not parse each block in process:\n' + m![0])
+      ok(!/exec|proc_open|popen|passthru|system|`|php -l|tempnam/.test(m![0]),
+        'php: the syntax test starts a process for each block:\n' + m![0])
     })
 
 

@@ -54,7 +54,7 @@
 
 ;; An upload session's append is its driver's, not a slot.
 (defn- slots []
-  (let [all (for [[ename ent] (entries (vs/getprop (config/make-config) "entity"))
+  (let [all (for [[ename ent] (entries (vs/getprop (config/shared-config) "entity"))
                   :when (not (session-entity? ename))
                   [opname op] (entries (vs/getprop ent "op"))
                   point (let [p (vs/getprop op "points")] (if (vs/islist p) (vec p) []))
@@ -2187,7 +2187,7 @@
     b))
 
 (defn- sessions []
-  (vec (for [[ename ent] (entries (vs/getprop (config/make-config) "entity"))
+  (vec (for [[ename ent] (entries (vs/getprop (config/shared-config) "entity"))
              :when (session-entity? ename)
              :let [create (first (let [p (vs/getpath ent "op.create.points")] (if (vs/islist p) (vec p) [])))]
              :when (some? create)]
