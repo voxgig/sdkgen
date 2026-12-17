@@ -315,8 +315,7 @@ let make_options_util (ctx : ctx) : value =
   add_secrets cleanctx merged;
   let validated =
     try validate merged (given_optspec optspec merged)
-    with Struct_error msg ->
-      raise (Struct_error (match clean_util cleanctx (Str msg) with Str s -> s | _ -> msg)) in
+    with Struct_error msg -> refuse "options_invalid" msg in
   let opts = match validated with Map _ as m -> m | _ -> empty_map () in
   (* There is no platform fetch to place as a default. *)
   if not (is_noval sys_fetch) then place_at opts "system.fetch" sys_fetch;

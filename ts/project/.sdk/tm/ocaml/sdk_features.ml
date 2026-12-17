@@ -229,7 +229,7 @@ let retry_feature () : feature =
     List.mem meth ["GET"; "HEAD"; "OPTIONS"; "PUT"; "DELETE"; "TRACE"]
     || (let name = String.lowercase_ascii
             (match Sdk_option.feature_option ctx "idempotency" "header" with
-             | Str s -> s
+             | Str s when s <> "" -> s
              | _ -> "idempotency-key") in
         List.exists (fun k -> String.lowercase_ascii k = name) (keysof (getp fetchdef "headers"))) in
   let spent res err raised =
@@ -578,7 +578,9 @@ let idempotency_feature () : feature =
         | None -> ()
         | Some spec ->
           if mutating ctx then begin
-            let header = opt_str !options "header" ~default:"Idempotency-Key" in
+            let header = match opt_str !options "header" ~default:"" with
+              | "" -> "Idempotency-Key"
+              | named -> named in
             if is_noval (header_ci spec.sp_headers header) then begin
               let key = genkey () in
               setp spec.sp_headers header (Str key);
@@ -2681,20 +2683,21 @@ let test_feature () : feature =
 let make_client_base ~(config : value) ~(make_feature : string -> feature) (options : value) : sdk_client =
   let utility = new_utility () in
   register utility;
-  let client = { cl_mode = "live"; cl_features = []; cl_options = Noval; cl_held = Noval;
+  let client = { cl_mode = "live"; cl_features = []; cl_held = empty_map ();
                  cl_utility = utility; cl_rootctx = None; cl_track = empty_map (); cl_binary = None;
                  cl_signer = None } in
   let rootopts = if is_noval options then empty_map () else options in
-  let rootctx = utility.u_make_context
+  let given = utility.u_make_context
       { (default_ctxspec ()) with cs_client = Some client; cs_utility = Some utility;
                                   cs_config = Some config; cs_options = Some rootopts;
                                   cs_shared = Some (empty_map ()) } None in
+  client.cl_rootctx <- Some given;
+  let opts = utility.u_make_options given in
+  (* Filled in place: the root context holds the client before its options are validated. *)
+  (match opts with Map o -> List.iter (fun (k, v) -> setp client.cl_held k v) o.entries | _ -> ());
+  (* A copy: the pipeline reads the table, so a write inside it changes no request. *)
+  let rootctx = { given with c_options = clone opts } in
   client.cl_rootctx <- Some rootctx;
-  let opts = utility.u_make_options rootctx in
-  client.cl_held <- opts;
-  (* Copies: the pipeline reads the table, so a write into either changes no request. *)
-  client.cl_options <- clone opts;
-  rootctx.c_options <- clone opts;
   if is_true (Sdk_option.feature_option rootctx "test" "active") then client.cl_mode <- "test";
   (* Add features in the resolved order (make_options records an explicit
      array order, else defaults to test-first). Ordering matters: the `test`

@@ -268,9 +268,9 @@ let () =
       Printf.printf "options: refused %d moved, %d retired, %d required\n"
         !moved !retired (List.length required))
 
-(* What a caller can write into: the client's options and its root context's,
- * at any depth, or a new map in their place. None of it reaches a request or
- * client_options_map. *)
+(* What a caller can write into: the copy client_options_map hands out and the
+ * root context's options, at any depth. None of it reaches a request or
+ * client_options_map, and neither field takes an assignment. *)
 let () =
   test "construction.a write into the options changes no request" (fun () ->
       let sent = ref [] in
@@ -285,28 +285,21 @@ let () =
       let root (client : sdk_client) = match client.cl_rootctx with
         | Some ctx -> ctx | None -> failwith "options: a client has no root context" in
       let holders = [
-        ("the client's options", (fun (c : sdk_client) -> c.cl_options),
-         (fun (c : sdk_client) v -> c.cl_options <- v));
-        ("the root context's options", (fun c -> (root c).c_options),
-         (fun c v -> (root c).c_options <- v)) ] in
+        ("the copy client_options_map hands out", (fun (c : sdk_client) -> client_options_map c));
+        ("the root context's options", (fun c -> (root c).c_options)) ] in
       let writes = [
-        ("a header added inside the headers map", Some (path_of "headers" ^ ".x-written", "written"));
-        ("base replaced", Some (path_of "base", after));
-        ("a new map assigned", None) ] in
-      List.iter (fun (holder, get, set) ->
-          List.iter (fun (write, at) ->
+        ("a header added inside the headers map", path_of "headers" ^ ".x-written", "written");
+        ("base replaced", path_of "base", after) ] in
+      List.iter (fun (holder, get) ->
+          List.iter (fun (write, path, value) ->
               let label = "options: " ^ holder ^ ", " ^ write in
               let client = Sdk_client.make (at_path (jo [
                   ("auth", Null); ("base", Str before);
                   ("headers", jo [("x-kept", Str "kept")]);
                   ("system", jo [("fetch", fetch)])])) in
-              (match at with
-               | Some (path, value) ->
-                 ignore (setpath (get client) (Str path) (Str value));
-                 check_vstr (label ^ ": written in place") (getpath_s (get client) path) value
-               | None ->
-                 set client (at_path (jo [("base", Str after);
-                                          ("headers", jo [("x-written", Str "written")])])));
+              let held = get client in
+              ignore (setpath held (Str path) (Str value));
+              check_vstr (label ^ ": written in place") (getpath_s held path) value;
               sent := [];
               let res = Sdk_client.direct client (jo [("path", Str "/written"); ("method", Str "GET")]) in
               check (label ^ ": the request failed: " ^ stringify res) (getp res "ok" = Bool true);
@@ -321,4 +314,14 @@ let () =
                 (getp (getp read "headers") "x-written" = Noval))
             writes)
         holders;
-      print_endline "options: 3 writes into the client's options and 3 into the root context's, no request changed")
+      print_endline "options: 2 writes into the copy client_options_map hands out and 2 into the root context's, no request changed")
+
+(* An invalid option is refused with the struct port's own validation message. *)
+let () =
+  test "construction.refuses an invalid option" (fun () ->
+      match Sdk_client.make (at_path (jo [("auth", Null); ("headers", Str "none")])) with
+      | _ -> failwith "options: an invalid option constructs"
+      | exception Sdk_error_exc e ->
+        check_str ("options: the refusal " ^ e.err_msg) e.err_code "options_invalid";
+        let says = "Expected field " ^ path_of "headers" ^ " to be map, but found string" in
+        check ("options: the struct port's message: " ^ e.err_msg) (starts_with e.err_msg says))

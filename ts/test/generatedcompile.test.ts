@@ -7437,6 +7437,14 @@ type ClosedOptionsLane = {
   other: RegExp,
 }
 
+// Newer OCaml releases quote the names in a message, and older ones do not.
+const OCAML_NAME = (name: string) => '["\'`]?' + name + '["\'`]?'
+const OCAML_IMMUTABLE = (field: string) =>
+  new RegExp('The record field ' + OCAML_NAME(field) + ' is not mutable')
+const OCAML_NO_FIELD = (field: string) =>
+  new RegExp('(This expression has type ' + OCAML_NAME('[\\w.]+') + '\\s+There is no field ' +
+    OCAML_NAME(field) + '|Unbound record field ' + OCAML_NAME(field) + ')')
+
 const CLOSED_OPTIONS_LANES: ClosedOptionsLane[] = [
   {
     target: 'rust',
@@ -7490,6 +7498,34 @@ const CLOSED_OPTIONS_LANES: ClosedOptionsLane[] = [
       }
     },
     other: /error: (?!.*no member named .options.)/,
+  },
+  {
+    target: 'ocaml',
+    needs: 'ocamlc and make',
+    probes: () => {
+      const probe = (name: string, write: string, said: RegExp) => ({
+        file: 'options_probe_' + name + '.ml',
+        text: 'open Sdk_types\n\nlet () =\n  let client = Sdk_client.test () in\n' +
+          '  let held = Sdk_helpers.client_options_map client in\n' + write + '\n',
+        said,
+      })
+      return [
+        probe('held', '  client.cl_held <- held', OCAML_IMMUTABLE('cl_held')),
+        probe('copy', '  client.cl_options <- held', OCAML_NO_FIELD('cl_options')),
+        probe('root', '  match client.cl_rootctx with\n  | Some root -> root.c_options <- held\n  | None -> ()',
+          OCAML_IMMUTABLE('c_options')),
+      ]
+    },
+    compile: () => {
+      const ocamlc = toolchain('ocamlc')
+      const make = toolchain('make')
+      return null == ocamlc || null == make ? null : {
+        build: [{ bin: make, args: ['OCAMLC=' + ocamlc, 'build'] }],
+        check: (file) => ({ bin: ocamlc, args: ['-I', 'utility', '-I', 'codec', '-I', '.', '-I', '+unix', '-c', file] }),
+      }
+    },
+    other: new RegExp('Error: (?!(' + OCAML_IMMUTABLE('(cl_held|c_options)').source + '|' +
+      OCAML_NO_FIELD('cl_options').source + '))'),
   },
 ]
 

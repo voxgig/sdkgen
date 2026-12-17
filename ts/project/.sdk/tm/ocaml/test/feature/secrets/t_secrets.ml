@@ -791,9 +791,10 @@ let () =
             match live spare [refresh_chain "R1"; ("name", Str "refresh_token");
                               xchg [("url", Str b)]] with
             | _ -> ""
-            | exception Struct_error m -> m in
+            | exception Sdk_error_exc e -> e.err_code ^ ": " ^ e.err_msg in
           check ("exchange.url " ^ b ^ " was not refused at construction: " ^ message)
-            (contains message "feature.secrets" && contains message ("url:" ^ b))) bad;
+            (starts_with message "options_invalid: " && contains message "feature.secrets"
+             && contains message ("url:" ^ b))) bad;
       Printf.printf "secrets: exchange.url bought %d token(s) at its endpoint, and construction refused %d url(s)\n"
         (List.length (token_calls r)) (List.length bad));
 
