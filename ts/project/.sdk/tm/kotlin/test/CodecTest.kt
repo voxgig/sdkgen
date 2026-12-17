@@ -62,7 +62,7 @@ class CodecTest {
   private var ran = 0
   private var failed = 0
 
-  private val probe = ProjectNameSDK(RunnerSupport.atPath(linkedMapOf<String, Any?>("base" to "http://127.0.0.1:1", "auth" to null)))
+  private val probe = ProjectNameSDK(RunnerSupport.atPath(linkedMapOf<String, Any?>("base" to "http://127.0.0.1:1", "auth" to mapOf("active" to false))))
 
   private fun config(): MutableMap<String, Any?> = probe.getRootCtx().config!!
 
@@ -289,9 +289,9 @@ class CodecTest {
           }
 
           if ("raw" == rbkind && writes.contains(opname)) {
-            out.add(Case("$label refuses a bare stream past maxBuffer, read no further") { _ ->
+            out.add(Case("$label refuses a bare stream past limit.buffer, read no further") { _ ->
               val small = ProjectNameSDK(RunnerSupport.atPath(
-                linkedMapOf<String, Any?>("base" to base, "auth" to null, "maxBuffer" to 1024)))
+                linkedMapOf<String, Any?>("base" to base, "auth" to mapOf("active" to false), "limit" to mapOf("buffer" to 1024))))
               var pulled = 0
               val stream = object : java.io.InputStream() {
                 override fun read(): Int = -1
@@ -316,7 +316,7 @@ class CodecTest {
               } catch (err: SdkError) {
                 err
               }
-              assertNotNull(refused, "a bare stream past maxBuffer was sent")
+              assertNotNull(refused, "a bare stream past limit.buffer was sent")
               assertEquals("binary_too_large", refused!!.code)
               assertTrue(refused.message.contains("client.binary.stream("), refused.message)
               assertTrue(pulled <= 4, "the stream was read on to chunk $pulled")
@@ -685,13 +685,13 @@ class CodecTest {
             (if (read) "a download follows to another origin, bare"
             else "an upload never follows to another origin")) {
             synchronized(hops) { hops.clear() }
-            val client = ProjectNameSDK(RunnerSupport.atPath(RunnerSupport.signed(linkedMapOf<String, Any?>(
+            val opts = RunnerSupport.credential(secret, secret)
+            opts.putAll(linkedMapOf<String, Any?>(
               "base" to "http://127.0.0.1:" + api!!.address.port,
-              "apikey" to secret,
-              "secret" to secret,
-              "clean" to mapOf("values" to secret),
+              "clean" to mapOf("values" to listOf(secret)),
               "headers" to linkedMapOf<String, Any?>("authorization" to "Bearer $secret",
-                "x-want" to (if (read) rs["media"] else "application/json"))))))
+                "x-want" to (if (read) rs["media"] else "application/json"))))
+            val client = ProjectNameSDK(RunnerSupport.atPath(RunnerSupport.signed(opts)))
             val ent = accessor.invoke(client, *arrayOf<Any?>(null)) as SdkEntity
             ent.data(params(point))
             ent.match(params(point))
@@ -739,14 +739,14 @@ class CodecTest {
     return out.stream()
   }
 
-  // A maxBuffer that is not a whole number of bytes is no limit: a raw body
+  // A limit.buffer that is not a whole number of bytes is no limit: a raw body
   // is read within the default.
   @Test
-  fun aFractionalMaxBufferReadsARawBodyWithinTheDefault() {
+  fun aFractionalBufferLimitReadsARawBodyWithinTheDefault() {
     val utility = probe.getRootCtx().utility!!
     Assumptions.assumeTrue(utility.codec["raw"] != null, "this SDK was generated without a raw codec")
     val ctx = OmniResolver.omniCtx(nest(
-      "options", RunnerSupport.atPath(nest("maxBuffer", 2.5)),
+      "options", RunnerSupport.atPath(nest("limit", nest("buffer", 2.5))),
       "point", nest("response", nest("kind", "raw", "media", "text/plain")),
       "response", nest("status", 200, "body", "01234567",
         "headers", nest("content-length", "8", "content-type", "text/plain")),
@@ -767,7 +767,7 @@ class CodecTest {
       synchronized(arrivals) { arrivals.clear() }
       answer = Answer(200, "application/json", ByteArray(0))
       try {
-        kase.run(ProjectNameSDK(RunnerSupport.atPath(linkedMapOf<String, Any?>("base" to base, "auth" to null))))
+        kase.run(ProjectNameSDK(RunnerSupport.atPath(linkedMapOf<String, Any?>("base" to base, "auth" to mapOf("active" to false)))))
       } catch (err: Throwable) {
         failed++
         throw err
@@ -918,7 +918,7 @@ class CodecTest {
       linkedMapOf<String, Any?>("status" to status, "statusText" to "OK", "headers" to headers,
         "body" to body)
     }
-    val client = ProjectNameSDK(RunnerSupport.atPath(linkedMapOf<String, Any?>("base" to "http://api.test", "auth" to null,
+    val client = ProjectNameSDK(RunnerSupport.atPath(linkedMapOf<String, Any?>("base" to "http://api.test", "auth" to mapOf("active" to false),
       "system" to linkedMapOf<String, Any?>("fetch" to fetch))))
     val ent = accessors()[accessor]!!.invoke(client, *arrayOf<Any?>(null)) as SdkEntity
     ent.data(params(read!!))

@@ -90,7 +90,7 @@ function head(spec: AuthSpec): string {
 }
 
 
-const SKIP = `  val skip = apikey == null || "" == apikey
+const SKIP = `  val skip = cred == null || "" == cred
 `
 
 
@@ -135,12 +135,14 @@ fun prepareAuth(ctx: Context): Spec {
     return spec
   }
 
-  // Public APIs that need no auth omit the options.auth block entirely.
-  if (Option.option(ctx, Option.OPTION["auth"]) == null) {
+  // A client with auth switched off sends no credential.
+  if (false == Option.option(ctx, Option.OPTION["auth.active"])) {
     headers.remove(HEADER_AUTH)
     credentialMark(ctx, false)
     return spec
   }
+
+  val scheme = Option.authScheme(ctx)
 ` + signedBlock(spec.signed, 'headers.remove(HEADER_AUTH)') + `
   val name = prepareAuthName(ctx)
 
@@ -149,7 +151,7 @@ fun prepareAuth(ctx: Context): Spec {
     headers.remove(HEADER_AUTH)
   }
 
-  val apikey = Option.option(ctx, Option.OPTION["apikey"])
+  val cred = Option.slotOption(ctx, scheme)
 ` + basicBlock(spec) + `
 ` + SKIP + `
   if (skip) {
@@ -160,12 +162,12 @@ fun prepareAuth(ctx: Context): Spec {
     if (ap is String) {
       authPrefix = ap
     }
-    val apikeyVal = if (apikey is String) apikey else ""
+    val credVal = if (cred is String) cred else ""
     // Empty prefix (raw apiKey credential) must not add a leading space.
     if ("" == authPrefix) {
-      headers[name] = apikeyVal
+      headers[name] = credVal
     } else {
-      headers[name] = "\$authPrefix \$apikeyVal"
+      headers[name] = "\$authPrefix \$credVal"
     }
   }
 
@@ -180,17 +182,14 @@ function basicBlock(spec: AuthSpec): string {
   if (!spec.basic) return ''
 
   return `
-  // True HTTP Basic Auth joins the two credentials, base64-encoded - a single
-  // token in the header (the branch below) can never authenticate against
-  // an API that actually checks \`Authorization: Basic base64(user:pass)\`.
-  // The password may be empty (RFC 7617): Lob, for one, documents the key as
-  // the user with a blank password (\`curl -u key:\`).
-  if (true == Option.option(ctx, Option.OPTION["auth.basic"])) {
-    val secret = Option.option(ctx, Option.OPTION["password"])
-    val noApikey = apikey == null || "" == apikey
-    val noSecret = secret == null || "" == secret
+  // HTTP Basic joins the user and the password, base64-encoded. The password
+  // may be empty (RFC 7617): Lob, for one, documents the key as the user with
+  // a blank password (\`curl -u key:\`).
+  if ("basic" == scheme?.get("kind")) {
+    val pass = Option.slotOption(ctx, scheme, "pass")
+    val none = cred == null || "" == cred
 
-    if (noApikey) {
+    if (none) {
       headers.remove(name)
     } else {
       var basicPrefix = ""
@@ -199,7 +198,7 @@ function basicBlock(spec: AuthSpec): string {
         basicPrefix = bp
       }
       val b64 = Base64.getEncoder().encodeToString(
-        (apikey.toString() + ":" + (if (noSecret) "" else secret.toString())).toByteArray(Charsets.UTF_8))
+        (cred.toString() + ":" + (pass?.toString() ?: "")).toByteArray(Charsets.UTF_8))
       // The joined, encoded pair is a wire form neither credential's own
       // registration covers.
       ctx.utility!!.cleanAdd(ctx, b64)
@@ -210,7 +209,7 @@ function basicBlock(spec: AuthSpec): string {
       }
     }
 
-    credentialMark(ctx, !noApikey)
+    credentialMark(ctx, !none)
     return spec
   }
 `
@@ -229,12 +228,14 @@ fun prepareAuth(ctx: Context): Spec {
 
   val query = spec.query
 
-  // Public APIs that need no auth omit the options.auth block entirely.
-  if (Option.option(ctx, Option.OPTION["auth"]) == null) {
+  // A client with auth switched off sends no credential.
+  if (false == Option.option(ctx, Option.OPTION["auth.active"])) {
     query.remove(QUERY_AUTH)
     credentialMark(ctx, false)
     return spec
   }
+
+  val scheme = Option.authScheme(ctx)
 ` + signedBlock(spec.signed, 'query.remove(QUERY_AUTH)') + `
   val name = prepareAuthName(ctx)
 
@@ -243,18 +244,18 @@ fun prepareAuth(ctx: Context): Spec {
     query.remove(QUERY_AUTH)
   }
 
-  val apikey = Option.option(ctx, Option.OPTION["apikey"])
+  val cred = Option.slotOption(ctx, scheme)
 
 ` + SKIP + `
   if (skip) {
     query.remove(name)
   } else {
-    val apikeyVal = if (apikey is String) apikey else ""
+    val credVal = if (cred is String) cred else ""
     // NO PREFIX IN A QUERY STRING. \`?${spec.name}=Bearer%20abc\` is not a
     // thing any API reads; the prefix is a header convention, so
     // options.auth.prefix is dropped here deliberately rather than silently
     // concatenated.
-    query[name] = apikeyVal
+    query[name] = credVal
   }
 
   credentialMark(ctx, !skip)
@@ -305,12 +306,14 @@ fun prepareAuth(ctx: Context): Spec {
 
   val headers = spec.headers
 
-  // Public APIs that need no auth omit the options.auth block entirely.
-  if (Option.option(ctx, Option.OPTION["auth"]) == null) {
+  // A client with auth switched off sends no credential.
+  if (false == Option.option(ctx, Option.OPTION["auth.active"])) {
     applyCookie(headers, COOKIE_AUTH, null)
     credentialMark(ctx, false)
     return spec
   }
+
+  val scheme = Option.authScheme(ctx)
 ` + signedBlock(spec.signed, 'applyCookie(headers, COOKIE_AUTH, null)') + `
   val name = prepareAuthName(ctx)
 
@@ -319,16 +322,16 @@ fun prepareAuth(ctx: Context): Spec {
     applyCookie(headers, COOKIE_AUTH, null)
   }
 
-  val apikey = Option.option(ctx, Option.OPTION["apikey"])
+  val cred = Option.slotOption(ctx, scheme)
 
 ` + SKIP + `
   if (skip) {
     applyCookie(headers, name, null)
   } else {
-    val apikeyVal = if (apikey is String) apikey else ""
+    val credVal = if (cred is String) cred else ""
     // NO PREFIX IN A COOKIE either - a cookie carries a bare \`name=value\`
     // pair, not a header's scheme-prefixed credential.
-    applyCookie(headers, name, apikeyVal)
+    applyCookie(headers, name, credVal)
   }
 
   credentialMark(ctx, !skip)
@@ -342,7 +345,7 @@ fun prepareAuth(ctx: Context): Spec {
 // each attempt, so nothing is placed here.
 function signedBlock(signed: boolean, clear: string): string {
   return !signed ? '' : `
-  if ("hmac" == (Option.option(ctx, Option.DERIVED.scheme) as? Map<*, *>)?.get("kind")) {
+  if ("hmac" == scheme?.get("kind")) {
     ${clear}
     return spec
   }
@@ -381,12 +384,12 @@ ${!header ? '' : `  if (!sent && ownSpelled(ctx, ctx.spec?.headers)) {
     ctx.out["credential"] = linkedMapOf<String, Any?>("sent" to sent)
     return
   }
-  val needs = (Option.option(ctx, Option.DERIVED.scheme) as? Map<*, *>)?.get("needs") as? List<*>
+  val needs = Option.authScheme(ctx)?.get("needs") as? List<*>
     ?: ctx.config?.get("needs") as? List<*>
   val listed = needs?.toMutableList() ?: mutableListOf<Any?>()
   val unset = listed.filter { (Option.optionAt(ctx, it.toString()) as? String).isNullOrEmpty() }.toMutableList()
   ctx.out["credential"] = linkedMapOf<String, Any?>("sent" to sent,
-    "off" to (Option.option(ctx, Option.OPTION["auth"]) == null), "needs" to listed, "unset" to unset)
+    "off" to (false == Option.option(ctx, Option.OPTION["auth.active"])), "needs" to listed, "unset" to unset)
 }
 `
 }

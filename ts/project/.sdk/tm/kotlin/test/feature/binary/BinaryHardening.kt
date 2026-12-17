@@ -151,7 +151,7 @@ internal class BinaryHardening(private val t: BinaryTest) {
   private fun at(base: String, opts: Map<String, Any?>, sdkopts: Map<String, Any?>): ProjectNameSDK {
     val binary = LinkedHashMap(opts)
     binary["active"] = true
-    val options = linkedMapOf<String, Any?>("auth" to null)
+    val options = linkedMapOf<String, Any?>("auth" to mapOf("active" to false))
     options.putAll(sdkopts)
     options["base"] = base
     val features = linkedMapOf<String, Any?>()
@@ -321,8 +321,8 @@ internal class BinaryHardening(private val t: BinaryTest) {
         if (t.has("stream")) {
           for (bad in listOf<Any>(-1, Double.NaN, Double.POSITIVE_INFINITY, 1.5)) {
             val s = Scripted { _, _, _ -> answer(200, typed(read), FILE) }
-            val reader = t.H(via(s, map("maxBytes", bad)), read).stream()
-            assertEquals(FILE.size, readAll(reader).size, "maxBytes $bad")
+            val reader = t.H(via(s, map("size", map("max", bad))), read).stream()
+            assertEquals(FILE.size, readAll(reader).size, "size.max $bad")
           }
         }
         val s = Scripted { _, _, _ -> answer(200, typed(read), FILE) }
@@ -452,7 +452,7 @@ internal class BinaryHardening(private val t: BinaryTest) {
           answer(200, typed(read, "content-encoding", "gzip", *digests), FILE)
         }
         assertEquals("binary_digest_required", t.refused {
-          t.H(via(required, map("identity", false, "requireDigest", true)), read).bytes()
+          t.H(via(required, map("identity", false, "digest", map("required", true))), read).bytes()
         }.code)
         for (listed in listOf("identity, identity", " IDENTITY ,identity")) {
           val u = Scripted { _, _, _ ->

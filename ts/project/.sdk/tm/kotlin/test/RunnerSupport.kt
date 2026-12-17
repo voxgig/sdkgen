@@ -20,6 +20,7 @@ import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.Entity
 import KOTLINPACKAGE.core.Feature
 import KOTLINPACKAGE.core.Helpers
+import KOTLINPACKAGE.core.OptionEntry
 import KOTLINPACKAGE.core.ProjectNameSDK
 import KOTLINPACKAGE.core.Response
 import KOTLINPACKAGE.core.Result
@@ -529,8 +530,32 @@ object RunnerSupport {
   // Options this SDK hands back, where the generator sets them.
   fun atHome(opts: Map<String, Any?>): MutableMap<String, Any?> = moved(opts, TO_HOME)
 
-  // Where this SDK's model sets what the generator sets at a path, and back.
-  fun pathOf(home: String): String = renamed(home, TO_PATH)
+  // The option ids the first scheme binds, a key or user slot before a secret.
+  private val SLOTS = listOf("key", "token", "user", "id", "pass", "secret")
+  private val BOUND: List<String> =
+    (((Config.sharedConfig()["schemes"] as? List<*>)?.firstOrNull() as? Map<*, *>)?.get("slot") as? Map<*, *>)
+      ?.entries?.sortedBy { SLOTS.indexOf(it.key.toString()) }?.map { it.value.toString() } ?: listOf()
+
+  // Each option by its id and by each path it was set at. An earlier path
+  // several options list names the one the first scheme binds, else the first.
+  private val BYNAME: Map<String, OptionEntry> = run {
+    val out = LinkedHashMap(Option.OPTION)
+    val claims = { id: String -> if (id in BOUND) 0 else 1 }
+    for ((id, entry) in Option.OPTION.entries.sortedWith(compareBy({ claims(it.key) }, { it.value.slot }))) {
+      for (was in entry.was) {
+        if (true != out[was]?.active) out[was] = entry
+      }
+    }
+    out
+  }
+
+  // Where this SDK sets an option a test names by its id or by a path it was
+  // set at, and back. A name no option has, beneath one that has, follows it.
+  fun pathOf(name: String): String {
+    val head = BYNAME.keys.filter { name == it || name.startsWith("$it.") }.maxByOrNull { it.length }
+      ?: return renamed(name, TO_PATH)
+    return BYNAME.getValue(head).path + name.substring(head.length)
+  }
 
   fun homeOf(path: String): String = renamed(path, TO_HOME)
 
@@ -538,6 +563,30 @@ object RunnerSupport {
     val move = moves.filter { path == it.first || path.startsWith(it.first + ".") }
       .maxByOrNull { it.first.length } ?: return path
     return move.second + path.substring(move.first.length)
+  }
+
+  // The options that give the first scheme a credential, at their ids: its
+  // first slot takes value, its second second.
+  fun credential(value: Any?, second: Any? = null): MutableMap<String, Any?> {
+    val opts = linkedMapOf<String, Any?>()
+    BOUND.forEachIndexed { i, id ->
+      val v = if (0 == i) value else second
+      if (null != v) place(opts, id, v)
+    }
+    return opts
+  }
+
+  // A value at a dotted path, merged with a map already there.
+  fun place(node: MutableMap<String, Any?>, path: String, value: Any?) {
+    val keys = path.split(".")
+    var at = node
+    for (key in keys.dropLast(1)) {
+      if (at[key] !is MutableMap<*, *>) at[key] = linkedMapOf<String, Any?>()
+      at = at[key] as MutableMap<String, Any?>
+    }
+    val here = at[keys.last()]
+    at[keys.last()] = if (here is Map<*, *> && value is Map<*, *>)
+      LinkedHashMap(here as Map<String, Any?>).apply { putAll(value as Map<String, Any?>) } else value
   }
 
   private val ABSENT = Any()

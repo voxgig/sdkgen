@@ -102,7 +102,7 @@ class BinaryTest {
     ProjectNameSDK {
     val binary = LinkedHashMap(opts)
     binary["active"] = true
-    val options = linkedMapOf<String, Any?>("auth" to null)
+    val options = linkedMapOf<String, Any?>("auth" to mapOf("active" to false))
     options.putAll(sdkopts)
     options["base"] = if ("" == base) "http://127.0.0.1:1" else base
     options["feature"] = linkedMapOf<String, Any?>("binary" to binary)
@@ -402,14 +402,14 @@ class BinaryTest {
       assertEquals("binary_truncated", refused { h.bytes() }.code)
     }
 
-    add("past maxBuffer is refused in memory") {
-      val h = H(client(mapOf(), linkedMapOf("maxBuffer" to 100)), slot)
+    add("past limit.buffer is refused in memory") {
+      val h = H(client(mapOf(), linkedMapOf("limit" to mapOf("buffer" to 100))), slot)
       assertEquals("binary_too_large", refused { h.bytes() }.code)
     }
 
-    add("past maxBuffer with no declared length is refused as it arrives") {
+    add("past limit.buffer with no declared length is refused as it arrives") {
       fault = "chunked"
-      val h = H(client(mapOf(), linkedMapOf("maxBuffer" to 100)), slot)
+      val h = H(client(mapOf(), linkedMapOf("limit" to mapOf("buffer" to 100))), slot)
       assertEquals("binary_too_large", refused { h.bytes() }.code)
     }
 
@@ -432,9 +432,9 @@ class BinaryTest {
         sub(h.info(), "digest"))
     }
 
-    add("requireDigest refuses a file with no digest") {
+    add("digest.required refuses a file with no digest") {
       fault = "nodigest"
-      val h = H(client(linkedMapOf("requireDigest" to true)), slot)
+      val h = H(client(linkedMapOf("digest" to mapOf("required" to true))), slot)
       assertEquals("binary_digest_required", refused { h.bytes() }.code)
     }
 
@@ -571,10 +571,10 @@ class BinaryTest {
         assertEquals(listOf<String>(), listing(dir))
       }
 
-      add("an undeclared length past maxBytes fails, and leaves no partial file") {
+      add("an undeclared length past size.max fails, and leaves no partial file") {
         fault = "chunked"
         val dir = tmpdir()
-        val h = H(client(linkedMapOf("maxBytes" to 100)), slot)
+        val h = H(client(linkedMapOf("size" to mapOf("max" to 100))), slot)
         assertEquals("binary_too_large", refused { h.save(dir.resolve("x.bin")) }.code)
         assertEquals(listOf<String>(), listing(dir))
       }
@@ -757,8 +757,8 @@ class BinaryTest {
         assertFalse(defs[0].containsKey("reopen"), "a stream was given a reopen")
       }
 
-      add("a stream source past maxBuffer still moves, unbuffered") {
-        val sdk = client(mapOf(), linkedMapOf("maxBuffer" to 1024))
+      add("a stream source past limit.buffer still moves, unbuffered") {
+        val sdk = client(mapOf(), linkedMapOf("limit" to mapOf("buffer" to 1024)))
         val h = H(sdk, slot)
         h.put(sdk.binary.stream((0 until 64).map { i -> ByteArray(512) { i.toByte() } }))
         val body = arrived()[0].body

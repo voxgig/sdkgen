@@ -85,7 +85,7 @@ class PrimaryUtilityTest {
     }
 
     fun getOnlyProbe(): String {
-      val liveClient = ProjectNameSDK(RunnerSupport.atPath(fhMap("base", "http://127.0.0.1:9", "auth", null)))
+      val liveClient = ProjectNameSDK(RunnerSupport.atPath(fhMap("base", "http://127.0.0.1:9", "auth", mapOf("active" to false))))
       val liveUtility = liveClient.getUtility()
       val ctx = liveUtility.makeContext(
         fhMap("opname", "create", "client", liveClient, "utility", liveUtility), null)
@@ -359,7 +359,7 @@ class PrimaryUtilityTest {
     // templated base URL declares; a literal base sidesteps the requirement.
     val liveClient = ProjectNameSDK(
       RunnerSupport.atPath(fhMap(
-        "auth", null,
+        "auth", mapOf("active" to false),
         "base", "http://localhost:8080",
         "system",
         fhMap(
@@ -392,7 +392,7 @@ class PrimaryUtilityTest {
     // templated base URL declares; a literal base sidesteps the requirement.
     val blockedClient = ProjectNameSDK(
       RunnerSupport.atPath(fhMap(
-        "auth", null,
+        "auth", mapOf("active" to false),
         "base", "http://localhost:8080",
         "system",
         fhMap("fetch", BiFunction<String, MutableMap<String, Any?>, MutableMap<String, Any?>> { _, _ -> linkedMapOf() }),
@@ -438,7 +438,7 @@ class PrimaryUtilityTest {
     server.start()
     val base = "http://127.0.0.1:" + server.address.port
     try {
-      val liveClient = ProjectNameSDK(RunnerSupport.atPath(fhMap("base", base, "auth", null)))
+      val liveClient = ProjectNameSDK(RunnerSupport.atPath(fhMap("base", base, "auth", mapOf("active" to false))))
       val liveUtility = liveClient.getUtility()
       val ctx = liveUtility.makeContext(
         fhMap("opname", "load", "client", liveClient, "utility", liveUtility), null)
@@ -479,7 +479,7 @@ class PrimaryUtilityTest {
     server.start()
     val base = "http://127.0.0.1:" + server.address.port
     try {
-      val liveClient = ProjectNameSDK(RunnerSupport.atPath(fhMap("base", base, "auth", null)))
+      val liveClient = ProjectNameSDK(RunnerSupport.atPath(fhMap("base", base, "auth", mapOf("active" to false))))
       val liveUtility = liveClient.getUtility()
       val ctx = liveUtility.makeContext(
         fhMap("opname", "load", "client", liveClient, "utility", liveUtility), null)
@@ -538,11 +538,12 @@ class PrimaryUtilityTest {
       return server
     }
 
-    // Sent by a live client that holds the secret as its apikey, which is
+    // Sent by a live client that holds the secret as its credential, which is
     // how a caller's reaches the registry.
     fun send(cleanactive: Boolean, method: String, path: String, body: String?): Map<*, *> {
-      val liveClient = ProjectNameSDK(RunnerSupport.atPath(fhMap(
-        "base", apibase, "apikey", SECRET, "auth", null, "clean", fhMap("active", cleanactive))))
+      val opts = RunnerSupport.credential(SECRET, SECRET)
+      opts.putAll(fhMap("base", apibase, "auth", mapOf("active" to false), "clean", fhMap("active", cleanactive)))
+      val liveClient = ProjectNameSDK(RunnerSupport.atPath(opts))
       val liveUtility = liveClient.getUtility()
       val ctx = liveUtility.makeContext(fhMap("opname", "load"), liveClient.getRootCtx())
       val headers = fhMap(

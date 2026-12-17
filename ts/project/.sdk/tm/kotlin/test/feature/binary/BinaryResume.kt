@@ -211,7 +211,7 @@ internal class BinaryResume(private val t: BinaryTest, private val harden: Binar
   private fun client(opts: Map<String, Any?>): ProjectNameSDK {
     val binary = LinkedHashMap(opts)
     binary["active"] = true
-    return ProjectNameSDK(RunnerSupport.atPath(linkedMapOf("base" to listen(), "auth" to null,
+    return ProjectNameSDK(RunnerSupport.atPath(linkedMapOf("base" to listen(), "auth" to mapOf("active" to false),
       "feature" to linkedMapOf("binary" to binary))))
   }
 
@@ -825,7 +825,7 @@ internal class BinaryResume(private val t: BinaryTest, private val harden: Binar
         assertEquals("binary_digest_mismatch", code(r.err), "a wrong digest of the part passed")
         assertFalse(Files.exists(r.k.file))
 
-        r = resumed(map("content-digest", t.sha("sha-256", partBytes)), map("requireDigest", true))
+        r = resumed(map("content-digest", t.sha("sha-256", partBytes)), map("digest", map("required", true)))
         assertEquals("binary_digest_required", code(r.err), "a digest of the part stood for the file")
         assertFalse(Files.exists(r.k.file))
         assertArrayEquals(r.before, r.k.bytes())
@@ -836,7 +836,7 @@ internal class BinaryResume(private val t: BinaryTest, private val harden: Binar
           "a digest of the part verified the file")
 
         for (alg in listOf("sha-256", "sha-512")) {
-          r = resumed(map("repr-digest", t.sha(alg, FULL)), map("requireDigest", true))
+          r = resumed(map("repr-digest", t.sha(alg, FULL)), map("digest", map("required", true)))
           assertNull(r.err, alg)
           assertArrayEquals(FULL, Files.readAllBytes(r.k.file), alg)
           assertEquals(mapOf("algorithm" to alg, "verified" to true), r.h.info()["digest"], alg)
