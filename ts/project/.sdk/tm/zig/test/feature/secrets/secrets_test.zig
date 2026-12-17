@@ -81,7 +81,7 @@ fn placesCredential() bool {
 
 // An SDK whose clients sign, and that declares no scheme to pin, places no key.
 fn placesKey() bool {
-    if (fh.keyed(vnull()) != null) return true;
+    if (fh.keyed(vnull(), fh.PLACING) != null) return true;
     std.debug.print("\n  SKIP secrets: {s}\n", .{fh.UNKEYED});
     return false;
 }
@@ -89,7 +89,7 @@ fn placesKey() bool {
 // Where the API's scheme signs, each client is pinned to one placing a key,
 // and the options go where this SDK's model sets them.
 fn keyed_or(opts: Value) Value {
-    return fh.at_path(fh.keyed(opts) orelse opts);
+    return fh.at_path(fh.keyed(opts, fh.PLACING) orelse opts);
 }
 
 // The scheme these clients send by, and the option its credential slot binds:
@@ -98,7 +98,7 @@ var credscheme: ?Value = null;
 
 fn cred_scheme() Value {
     if (credscheme) |scheme| return scheme;
-    const scheme = fh.scheme_of(fh.keyed(vnull()) orelse vnull());
+    const scheme = fh.scheme_of(fh.keyed(vnull(), fh.PLACING) orelse vnull());
     credscheme = scheme;
     return scheme;
 }
@@ -118,7 +118,7 @@ fn env_key(name: []const u8) []const u8 {
 // password where the scheme takes one.
 fn with_cred(opts: Value, key: ?[]const u8, pass: ?[]const u8) Value {
     const given: Value = if (opts == .object) opts else h.omap();
-    return fh.bound(fh.keyed(given) orelse given, key, pass);
+    return fh.bound(fh.keyed(given, fh.PLACING) orelse given, key, pass);
 }
 
 // The credential option as a client holds it.

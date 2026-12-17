@@ -134,9 +134,18 @@ pub fn at_home(opts: Value) Value {
     return moved(opts, moves(false));
 }
 
-/// Where this SDK's model sets what the generator sets at a path.
-pub fn path_of(path: []const u8) []const u8 {
-    return renamed(path, moves(true));
+/// Where this SDK sets an option a test names by its id or by a path it was
+/// set at. A name no option has, beneath one that has, follows it.
+pub fn path_of(name: []const u8) []const u8 {
+    const table = option_names();
+    var head: ?[]const u8 = null;
+    for (table.by_name.keys()) |n| {
+        if (!std.mem.eql(u8, name, n) and !below(name, n)) continue;
+        if (head == null or n.len > head.?.len) head = n;
+    }
+    const found = head orelse return renamed(name, moves(true));
+    const e = table.by_name.get(found).?;
+    return std.mem.concat(h.A(), u8, &.{ e.path, name[found.len..] }) catch name;
 }
 
 pub fn home_of(path: []const u8) []const u8 {
@@ -277,120 +286,298 @@ fn put(node: Value, path: []const u8, val: Value) void {
     h.setp(at, last, val);
 }
 
-// ---- the shared corpus's options -------------------------------------------
+// ---- options by id or former path ------------------------------------------
 
-/// Options the shared corpus states with sdkgen 4's keys, at the paths this
-/// SDK takes them: an option set where it was goes where it is set now, one
-/// in a form that moved goes to the option that took it, a number where a map
-/// of numbers is now sets each of them, and a retired one is left out.
-pub fn translated(opts: Value) Value {
-    return translated_for(opts, vnull());
+const SLOTS = [_][]const u8{ "key", "token", "user", "id", "pass", "secret" };
+
+/// The options a scheme's slots bind, a key or user slot before a secret.
+pub fn slot_ids(scheme: Value) []const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    const slots = h.getp(scheme, "slot");
+    for (SLOTS) |slot| {
+        const id = h.getp(slots, slot);
+        if (id == .string) out.append(h.A(), id.string) catch {};
+    }
+    return out.items;
 }
 
-/// As translated, an earlier path several options took going to the one this
-/// scheme binds, where null the primary's.
-pub fn translated_for(opts: Value, scheme: Value) Value {
+const Entry = sdk.option.OptionEntry;
+
+const Names = struct {
+    by_name: std.StringArrayHashMapUnmanaged(*const Entry) = .empty,
+    quoted: []const []const u8 = &.{},
+    by_key: std.StringArrayHashMapUnmanaged([]const u8) = .empty,
+};
+
+var OPTION_NAMES: ?Names = null;
+
+fn among(item: []const u8, list: []const []const u8) bool {
+    for (list) |one| {
+        if (std.mem.eql(u8, one, item)) return true;
+    }
+    return false;
+}
+
+fn longer(_: void, a: []const u8, b: []const u8) bool {
+    return a.len > b.len;
+}
+
+// Each option by its id and by each path it was set at, a former path several
+// options list naming the one the first scheme binds, else the first; the
+// earlier names a message can quote, camel-cased or dotted, longest first; and
+// a feature's option by the key its source reads, where nothing else names it.
+fn option_names() *const Names {
+    if (OPTION_NAMES) |*table| return table;
+    const a = h.A();
+    var table: Names = .{};
+    const schemes = h.getp(sdk.make_config(), "schemes");
+    const bound_ids: []const []const u8 = if (schemes == .array and 0 < schemes.array.data.items.len)
+        slot_ids(schemes.array.data.items[0])
+    else
+        &.{};
+    for (sdk.option.OPTION) |*e| table.by_name.put(a, e.id, e) catch {};
+    for ([_]bool{ true, false }) |claimed| {
+        for (sdk.option.OPTION) |*e| {
+            if (among(e.id, bound_ids) != claimed) continue;
+            for (e.was) |was| {
+                if (table.by_name.get(was)) |held_by| {
+                    if (held_by.active) continue;
+                }
+                table.by_name.put(a, was, e) catch {};
+            }
+        }
+    }
+    var quoted: std.ArrayList([]const u8) = .empty;
+    for (table.by_name.keys(), table.by_name.values()) |name, e| {
+        if (std.mem.eql(u8, name, e.id)) continue;
+        for (name) |c| {
+            if (c == '.' or std.ascii.isUpper(c)) {
+                quoted.append(a, name) catch {};
+                break;
+            }
+        }
+    }
+    std.mem.sort([]const u8, quoted.items, {}, longer);
+    table.quoted = quoted.items;
+    for (sdk.option.OPTION) |*e| {
+        if (!e.active) continue;
+        const feature = e.feature orelse continue;
+        const key = e.key orelse continue;
+        const at = std.mem.concat(a, u8, &.{ "feature.", feature, ".", key }) catch continue;
+        if (!table.by_name.contains(at)) table.by_key.put(a, at, e.id) catch {};
+    }
+    OPTION_NAMES = table;
+    return &OPTION_NAMES.?;
+}
+
+/// A value at a dotted path, merged with a map already there unless it replaces it.
+pub fn place(node: Value, at: []const u8, value: Value, replace: bool) void {
+    var here = node;
+    var keys = std.mem.splitScalar(u8, at, '.');
+    var key = keys.next() orelse return;
+    while (keys.next()) |next| {
+        var inner = h.getp(here, key);
+        if (inner != .object) {
+            inner = h.omap();
+            h.setp(here, key, inner);
+        }
+        here = inner;
+        key = next;
+    }
+    const was = h.getp(here, key);
+    if (!replace and was == .object and value == .object) {
+        const merged = h.omap();
+        var wit = was.object.iterator();
+        while (wit.next()) |kv| h.setp(merged, kv.key_ptr.*, kv.value_ptr.*);
+        var vit = value.object.iterator();
+        while (vit.next()) |kv| h.setp(merged, kv.key_ptr.*, kv.value_ptr.*);
+        h.setp(here, key, merged);
+        return;
+    }
+    h.setp(here, key, value);
+}
+
+fn value_kind(v: Value) []const u8 {
+    return switch (v) {
+        .null => "null",
+        .array => "list",
+        .object => "map",
+        .string => "string",
+        .integer, .float, .number_string => "number",
+        .bool => "boolean",
+        .function => "function",
+    };
+}
+
+// Where a translated option goes: its own entry in the array form of
+// `feature`, where it is one of that feature's, else the options.
+const Into = struct {
+    out: Value,
+    entry: ?Value = null,
+    own: []const u8 = "",
+
+    fn call(self: Into, name: []const u8, value: Value) void {
+        const path = path_of(option_names().by_key.get(name) orelse name);
+        if (self.entry) |entry| {
+            if (std.mem.startsWith(u8, path, self.own)) {
+                place(entry, path[self.own.len..], value, false);
+                return;
+            }
+        }
+        place(self.out, path, value, false);
+    }
+};
+
+// A string option's value as a number, as JavaScript's Number reads it.
+fn number(value: Value) Value {
+    if (value != .string) return value;
+    const text = std.mem.trim(u8, value.string, " \t\r\n");
+    if (0 == text.len) return h.vnum(0);
+    if (std.fmt.parseInt(i64, text, 10)) |n| return h.vnum(n) else |_| {}
+    if (std.fmt.parseFloat(f64, text)) |f| return h.vfloat(f) else |_| {}
+    return h.vfloat(std.math.nan(f64));
+}
+
+// A corpus value in a former form, given to `into` in today's; true where it was one.
+// A map holding keys no option has replaced a scalar: a number sets each leaf; a string
+// sets a list of its comma-separated parts, or a number; null switches it off.
+fn former(name: []const u8, value: Value, into: Into) bool {
+    const kind = value_kind(value);
+    if (value == .object) {
+        var unknown = false;
+        var it = value.object.iterator();
+        while (it.next()) |kv| {
+            const under = std.mem.concat(h.A(), u8, &.{ name, ".", kv.key_ptr.* }) catch continue;
+            var known = false;
+            for (option_names().by_name.keys()) |n| {
+                if (std.mem.eql(u8, n, under) or below(n, under)) known = true;
+            }
+            if (!known) unknown = true;
+        }
+        if (!unknown) return false;
+    }
+    const at = path_of(name);
+    const e = for (sdk.option.OPTION) |*cand| {
+        const earlier = cand.earlier orelse continue;
+        if ((std.mem.eql(u8, earlier.at, name) or std.mem.eql(u8, earlier.at, at)) and
+            std.mem.eql(u8, earlier.from, kind)) break cand;
+    } else return false;
+    if (std.mem.eql(u8, e.earlier.?.code, "option_moved")) {
+        into.call(e.id, value);
+    } else if (value == .null) {
+        into.call(std.mem.concat(h.A(), u8, &.{ name, ".active" }) catch name, h.vbool(false));
+    } else if (!std.mem.eql(u8, e.id, name)) {
+        for (sdk.option.OPTION) |*leaf| {
+            if (leaf.active and below(leaf.id, name)) into.call(leaf.id, value);
+        }
+    } else if (e.default_value() == .array) {
+        const list = h.olist();
+        var parts = std.mem.splitScalar(u8, h.scalar_str(value), ',');
+        while (parts.next()) |part| {
+            const item = std.mem.trim(u8, part, " \t\r\n");
+            if (0 < item.len) list.array.append(h.vstr(item)) catch {};
+        }
+        into.call(e.id, list);
+    } else {
+        into.call(e.id, number(value));
+    }
+    return true;
+}
+
+// Whether some option is named beneath this name.
+fn holds(name: []const u8) bool {
+    for (option_names().by_name.keys()) |n| {
+        if (below(n, name)) return true;
+    }
+    return false;
+}
+
+fn visit(node: Value, prefix: []const u8, into: Into) void {
+    if (node != .object) return;
+    var it = node.object.iterator();
+    while (it.next()) |kv| {
+        const name = if (0 == prefix.len) kv.key_ptr.* else std.mem.concat(h.A(), u8, &.{ prefix, ".", kv.key_ptr.* }) catch continue;
+        const value = kv.value_ptr.*;
+        if (former(name, value, into)) continue;
+        if (value == .object and 0 < value.object.count() and holds(name)) {
+            visit(value, name, into);
+        } else if (option_names().by_name.get(name)) |e| {
+            if (e.active) into.call(name, value);
+        } else {
+            into.call(name, value);
+        }
+    }
+}
+
+/// The options a corpus case writes, where this SDK sets them: by id or former
+/// path, in today's form, less any it does not take, a retired one among them.
+/// A feature's options in the array form of `feature` stay in its entry.
+pub fn translated(opts: Value) Value {
     const out = h.omap();
-    if (opts == .object) {
-        var it = opts.object.iterator();
-        while (it.next()) |kv| translate_into(out, kv.key_ptr.*, kv.value_ptr.*, scheme);
+    if (opts != .object) return out;
+    const feature = h.getp(opts, "feature");
+    const top = h.omap();
+    var it = opts.object.iterator();
+    while (it.next()) |kv| {
+        if (feature == .array and std.mem.eql(u8, kv.key_ptr.*, "feature")) continue;
+        h.setp(top, kv.key_ptr.*, kv.value_ptr.*);
+    }
+    visit(top, "", .{ .out = out });
+    if (feature == .array) {
+        const block = std.mem.concat(h.A(), u8, &.{ path_of("feature"), "." }) catch "feature.";
+        const items = h.olist();
+        for (feature.array.data.items) |item| {
+            const fname = named(item) orelse {
+                items.array.append(item) catch {};
+                continue;
+            };
+            const entry = h.jo(&.{.{ "name", h.vstr(fname) }});
+            const rest = h.omap();
+            var iit = item.object.iterator();
+            while (iit.next()) |kv| {
+                if (!std.mem.eql(u8, kv.key_ptr.*, "name")) h.setp(rest, kv.key_ptr.*, kv.value_ptr.*);
+            }
+            const own = std.mem.concat(h.A(), u8, &.{ block, fname, "." }) catch block;
+            const prefix = std.mem.concat(h.A(), u8, &.{ "feature.", fname }) catch "feature";
+            visit(rest, prefix, .{ .out = out, .entry = entry, .own = own });
+            items.array.append(entry) catch {};
+        }
+        place(out, path_of("feature"), items, true);
     }
     return out;
 }
 
-fn translate_into(out: Value, at: []const u8, val: Value, scheme: Value) void {
-    for (sdk.option.OPTION) |*e| {
-        const earlier = e.earlier orelse continue;
-        if (!std.mem.eql(u8, earlier.at, at) or !earlier_form(val, earlier)) continue;
-        if (std.mem.eql(u8, earlier.code, "option_moved")) {
-            sdk.option.place(out, e.path, val);
-            return;
-        }
-        if (std.mem.eql(u8, earlier.from, "number")) {
-            for (sdk.option.OPTION) |*leaf| {
-                if (leaf.active and below(leaf.path, at)) sdk.option.place(out, leaf.path, val);
+fn word(c: u8) bool {
+    return std.ascii.isAlphanumeric(c) or c == '_' or c == '$';
+}
+
+/// A message naming an option by a former name, renamed as this SDK sets it.
+pub fn renamed_text(text: []const u8) []const u8 {
+    const table = option_names();
+    var out = text;
+    for (table.quoted) |name| {
+        const into = table.by_name.get(name).?.path;
+        var buf: std.ArrayList(u8) = .empty;
+        var i: usize = 0;
+        while (i < out.len) {
+            if (i + name.len <= out.len and std.mem.eql(u8, out[i .. i + name.len], name) and
+                (i == 0 or !(word(out[i - 1]) or out[i - 1] == '.')) and
+                (i + name.len == out.len or !word(out[i + name.len])))
+            {
+                buf.appendSlice(h.A(), into) catch {};
+                i += name.len;
+            } else {
+                buf.append(h.A(), out[i]) catch {};
+                i += 1;
             }
-            return;
         }
+        out = buf.items;
     }
-    if (val == .object and holds_options(at)) {
-        var it = val.object.iterator();
-        while (it.next()) |kv| {
-            translate_into(out, std.mem.concat(h.A(), u8, &.{ at, ".", kv.key_ptr.* }) catch at, kv.value_ptr.*, scheme);
-        }
-        if (0 == val.object.count()) sdk.option.place(out, at, val);
-        return;
-    }
-    if (sdk.option.entry(at)) |e| {
-        if (e.retired != null) return;
-        if (e.active) {
-            sdk.option.place(out, e.path, val);
-            return;
-        }
-    }
-    sdk.option.place(out, moved_to(at, scheme) orelse at, val);
+    return out;
 }
 
 fn below(path: []const u8, at: []const u8) bool {
     return path.len > at.len and std.mem.startsWith(u8, path, at) and '.' == path[at.len];
-}
-
-// Whether some option, or some path an option was set at, sits under this one.
-fn holds_options(at: []const u8) bool {
-    for (sdk.option.OPTION) |*e| {
-        if (below(e.path, at)) return true;
-        for (e.was) |was| {
-            if (below(was, at)) return true;
-        }
-    }
-    return false;
-}
-
-fn earlier_form(val: Value, earlier: sdk.option.OptionEarlier) bool {
-    const from = earlier.from;
-    if (std.mem.eql(u8, from, "null")) return val == .null;
-    if (std.mem.eql(u8, from, "list")) return val == .array;
-    if (std.mem.eql(u8, from, "string")) return val == .string;
-    if (std.mem.eql(u8, from, "boolean")) return val == .bool;
-    if (std.mem.eql(u8, from, "number")) return val == .integer or val == .float;
-    if (!std.mem.eql(u8, from, "map") or val != .object) return false;
-    var it = val.object.iterator();
-    while (it.next()) |kv| {
-        const inner = std.mem.concat(h.A(), u8, &.{ earlier.at, ".", kv.key_ptr.* }) catch continue;
-        var known = false;
-        for (sdk.option.OPTION) |*e| {
-            if (e.active and (std.mem.eql(u8, e.path, inner) or below(e.path, inner))) known = true;
-        }
-        if (!known) return true;
-    }
-    return false;
-}
-
-// The option an earlier path became: where several did, the one the scheme
-// binds, else the first.
-fn moved_to(at: []const u8, scheme: Value) ?[]const u8 {
-    var first: ?[]const u8 = null;
-    const schemes = h.getp(sdk.make_config(), "schemes");
-    const primary = if (scheme == .object)
-        h.getp(scheme, "slot")
-    else if (schemes == .array and 0 < schemes.array.data.items.len)
-        h.getp(schemes.array.data.items[0], "slot")
-    else
-        h.vnull();
-    for (sdk.option.OPTION) |*e| {
-        if (!e.active) continue;
-        for (e.was) |was| {
-            if (!std.mem.eql(u8, was, at)) continue;
-            if (primary == .object) {
-                var it = primary.object.iterator();
-                while (it.next()) |kv| {
-                    if (kv.value_ptr.* == .string and std.mem.eql(u8, kv.value_ptr.string, e.id)) return e.path;
-                }
-            }
-            if (first == null) first = e.path;
-        }
-    }
-    return first;
 }
 
 // ---- feature presence guard (mirrors rust fh_present) -------------------
@@ -401,37 +588,45 @@ pub fn signs(opts: Value) bool {
     return std.mem.eql(u8, kind_of(scheme_of(opts)), "hmac");
 }
 
-// A test of where the credential goes needs a scheme that places one. Where a
-// client of these options would sign, they are pinned to the first declared
-// scheme placing a key where the primary does; null where there is none.
+// Why a test of where the credential goes skips: no scheme places one where
+// the client signs, or each that does encodes the key a raw case sends as given.
 pub const UNKEYED = "a client of these options signs, and this SDK declares no scheme " ++
     "placing a credential where its primary does";
+pub const UNRAW = "this SDK declares no scheme sending a key as given where its primary places one";
+
+/// The kinds of scheme that place a credential, and those that send it as given.
+pub const PLACING: []const []const u8 = &.{ "apikey", "bearer", "basic" };
+pub const RAW: []const []const u8 = &.{ "apikey", "bearer" };
 
 pub fn placement(auth: Value) []const u8 {
     const in = h.get_str(auth, "in") orelse "";
     return if (0 == in.len) "header" else in;
 }
 
-pub fn keyed(opts: Value) ?Value {
-    const given = h.omap();
-    if (opts == .object) {
-        var it = opts.object.iterator();
-        while (it.next()) |kv| h.setp(given, kv.key_ptr.*, kv.value_ptr.*);
-    }
-    if (!signs(given)) return given;
+/// A test of where the credential goes needs a scheme of one of `kinds`:
+/// options whose client would use another are pinned to the first such scheme
+/// placing it where the primary does, each credential at the option of its
+/// slot; null where there is none.
+pub fn keyed(opts: Value, kinds: []const []const u8) ?Value {
+    const given = if (opts == .object) h.clone(opts) else h.omap();
+    const off = sdk.option.walk(given, id_home("auth.active"));
+    const chosen = if (off == .bool and !off.bool) vnull() else scheme_of(given);
+    if (chosen != .object or among(kind_of(chosen), kinds)) return given;
     const schemes = h.getp(sdk.make_config(), "schemes");
+    if (schemes != .array or 0 == schemes.array.data.items.len) return null;
     const primary = placement(h.getp(schemes.array.data.items[0], "auth"));
     for (schemes.array.data.items) |s| {
-        if (std.mem.eql(u8, h.get_str(s, "kind") orelse "", "hmac")) continue;
+        if (!among(kind_of(s), kinds)) continue;
         if (!std.mem.eql(u8, placement(h.getp(s, "auth")), primary)) continue;
-        const auth = h.omap();
-        const was = h.getp(given, "auth");
-        if (was == .object) {
-            var it = was.object.iterator();
-            while (it.next()) |kv| h.setp(auth, kv.key_ptr.*, kv.value_ptr.*);
+        const from = slot_ids(chosen);
+        const to = slot_ids(s);
+        var values: std.ArrayList(?Value) = .empty;
+        for (from) |id| values.append(h.A(), take(given, id_home(id))) catch {};
+        put(given, id_home("auth.scheme"), h.getp(s, "name"));
+        for (values.items, 0..) |value, i| {
+            const v = value orelse continue;
+            if (i < to.len) put(given, id_home(to[i]), v);
         }
-        h.setp(auth, "scheme", h.getp(s, "name"));
-        h.setp(given, "auth", auth);
         return given;
     }
     return null;

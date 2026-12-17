@@ -784,11 +784,11 @@ pub const Core = struct {
         // A resume's partial answer: the plugin asks for a digest of the whole file.
         const resuming = 206 == status and t.resume_from != null;
         if (digest == null and require and !resuming) {
-            const named = option.feature_path("binary", "requireDigest");
+            const at = option.feature_path("binary", "requireDigest");
             return .{ .err = mk("binary_digest_required", if (encoded)
-                fmt("The server answered a coded file, whose digest cannot be verified, and this SDK requires one (option {s}).", .{named})
+                fmt("The server answered a coded file, whose digest cannot be verified, and this SDK requires one (option {s}).", .{at})
             else
-                fmt("The server offered no SHA-256 or SHA-512 digest, and this SDK requires one (option {s}).", .{named})) };
+                fmt("The server offered no SHA-256 or SHA-512 digest, and this SDK requires one (option {s}).", .{at})) };
         }
         if (encoded) {
             if (named) |n| {

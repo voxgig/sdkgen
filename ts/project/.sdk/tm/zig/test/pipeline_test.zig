@@ -414,7 +414,7 @@ fn plAuth(prefix: []const u8) Value {
 // The credential as the scheme the cases run on sends it: under HTTP Basic
 // the key is the user of the encoded pair, its password empty.
 fn plSent(key: []const u8) []const u8 {
-    const opts = fh.keyed(h.jo(&.{.{ "auth", plAuth("Bearer") }})) orelse return key;
+    const opts = fh.keyed(h.jo(&.{.{ "auth", plAuth("Bearer") }}), fh.PLACING) orelse return key;
     if (!std.mem.eql(u8, fh.kind_of(fh.scheme_of(opts)), "basic")) return key;
     const text = std.mem.concat(h.A(), u8, &.{ key, ":" }) catch unreachable;
     const enc = std.base64.standard.Encoder;
@@ -424,7 +424,7 @@ fn plSent(key: []const u8) []const u8 {
 
 // These options, on the scheme the cases run on, with the key where it binds one.
 fn plKeyed(key: []const u8, opts: Value) ?Value {
-    return fh.bound(fh.keyed(opts) orelse return null, key, null);
+    return fh.bound(fh.keyed(opts, fh.PLACING) orelse return null, key, null);
 }
 
 fn plBags() *sdk.Spec {
@@ -477,7 +477,7 @@ fn plAuthProbe(sdkopts: Value) ?PlCred {
 // A client that signs leaves the credential to the hmac feature, so these
 // cases run on the scheme fh.keyed pins, and skip where the API declares none.
 fn plAuthKeyed() !void {
-    if (null == fh.keyed(vnull())) {
+    if (null == fh.keyed(vnull(), fh.PLACING)) {
         std.debug.print("\n  SKIP pipeline prepare_auth: {s}\n", .{fh.UNKEYED});
         return error.SkipZigTest;
     }
@@ -490,7 +490,7 @@ fn plAuthCredential() ?PlCred {
 // Every credential the scheme takes, a Basic password included, so something
 // lands unless the API is public.
 fn plAuthAnyCredential() ?PlCred {
-    const opts = fh.keyed(h.jo(&.{.{ "auth", plAuth("Bearer") }})) orelse return null;
+    const opts = fh.keyed(h.jo(&.{.{ "auth", plAuth("Bearer") }}), fh.PLACING) orelse return null;
     return plAuthProbe(fh.bound(opts, "K", "S"));
 }
 
@@ -565,7 +565,7 @@ test "pipeline prepare_auth: empty apikey drops the credential" {
 
 test "pipeline prepare_auth: missing apikey drops the credential" {
     try plAuthKeyed();
-    const opts = fh.keyed(h.jo(&.{.{ "auth", plAuth("Bearer") }})) orelse return;
+    const opts = fh.keyed(h.jo(&.{.{ "auth", plAuth("Bearer") }}), fh.PLACING) orelse return;
     const client = sdk.test_sdk(vnull(), fh.at_path(opts));
     // Skip if this SDK's options happen to carry a configured credential.
     const id = sdk.option.slot_id(fh.scheme_of(opts), null) orelse return;

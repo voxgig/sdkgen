@@ -181,6 +181,26 @@ fn hmac_on() Value {
     return h.jo(&.{.{ "hmac", h.jo(&.{.{ "active", h.vbool(true) }}) }});
 }
 
+// Test mode answers from the mock unless the test feature is switched off,
+// as these clients' own transport must answer.
+fn unmocked(feature: Value) Value {
+    if (h.getp(h.getp(sdk.make_config(), "feature"), "test") != .object) return feature;
+    switch (feature) {
+        .array => {
+            const out = h.clone(feature);
+            out.array.append(h.jo(&.{ .{ "name", h.vstr("test") }, .{ "active", h.vbool(false) } })) catch {};
+            return out;
+        },
+        .object => {
+            if (h.getp(feature, "test") != .null) return feature;
+            const out = h.clone(feature);
+            h.setp(out, "test", h.jo(&.{.{ "active", h.vbool(false) }}));
+            return out;
+        },
+        else => return feature,
+    }
+}
+
 fn feature_list(entries: []const Value) Value {
     return h.ja(entries);
 }
@@ -211,7 +231,7 @@ fn build(over: Over) sdk.NewResult {
         .{ "path", h.jo(&.{ .{ "prefix", h.vstr("") }, .{ "suffix", h.vstr("") } }) },
         .{ "auth", auth },
         .{ "system", system },
-        .{ "feature", over.feature orelse hmac_on() },
+        .{ "feature", unmocked(over.feature orelse hmac_on()) },
     }), over.id, over.secret)));
 }
 
