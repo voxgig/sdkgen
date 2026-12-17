@@ -489,9 +489,9 @@ object SdkTestSupport {
   // scheme of those kinds placing it where the primary does, each credential
   // moved to the option of the same slot there; null where there is none.
   def keyed(opts: JMap[String, Object], kinds: List[String] = PLACING): JMap[String, Object] = {
-    val given = copy(if (opts == null) new LinkedHashMap[String, Object]() else opts).asInstanceOf[JMap[String, Object]]
-    val chosen = schemeOf(given)
-    if (chosen == null || kinds.contains(chosen.get("kind"))) return given
+    val out = copy(if (opts == null) new LinkedHashMap[String, Object]() else opts).asInstanceOf[JMap[String, Object]]
+    val chosen = schemeOf(out)
+    if (chosen == null || kinds.contains(chosen.get("kind"))) return out
     val all = schemes()
     def where(scheme: JMap[String, Object]): Object =
       (if (scheme == null) null else Helpers.toMapAny(scheme.get("auth"))) match {
@@ -502,12 +502,12 @@ object SdkTestSupport {
       case None => null
       case Some(scheme) =>
         val to = slotIds(scheme)
-        val values = slotIds(chosen).map(id => take(given, OptionUtility.OPTION.get(id).path.split("\\.", -1)))
-        place(given, pathOf("auth.scheme"), scheme.get("name"))
+        val values = slotIds(chosen).map(id => take(out, OptionUtility.OPTION.get(id).path.split("\\.", -1)))
+        place(out, pathOf("auth.scheme"), scheme.get("name"))
         values.zipWithIndex.foreach { case (v, i) =>
-          if ((v ne ABSENT) && i < to.size) place(given, OptionUtility.OPTION.get(to(i)).path, v)
+          if ((v ne ABSENT) && i < to.size) place(out, OptionUtility.OPTION.get(to(i)).path, v)
         }
-        given
+        out
     }
   }
 

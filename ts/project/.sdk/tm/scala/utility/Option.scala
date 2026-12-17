@@ -22,8 +22,8 @@ object OptionUtility {
     val featureorder: Slot = Slot(SIZE, null)
     val testmode: Slot = Slot(SIZE + 1, null)
     val scheme: Slot = Slot(SIZE + 2, null)
-    val allowmethod: Slot = Slot(SIZE + 3, options => allowSet(given(options, OPTION.get("allow.method"))))
-    val allowop: Slot = Slot(SIZE + 4, options => allowSet(given(options, OPTION.get("allow.op"))))
+    val allowmethod: Slot = Slot(SIZE + 3, options => allowSet(givenOption(options, OPTION.get("allow.method"))))
+    val allowop: Slot = Slot(SIZE + 4, options => allowSet(givenOption(options, OPTION.get("allow.op"))))
   }
 
   // The slot of a scheme's kind that carries its credential. Basic's password
@@ -79,11 +79,11 @@ object OptionUtility {
     if (derive != null) derive(options)
     else if (entry == null) null
     else if (!entry.active) Struct.clone(entry.default)
-    else given(options, entry)
+    else givenOption(options, entry)
   }
 
   // The value at an option's path, else the default make-options fills there.
-  private def given(options: Object, entry: OptionEntry): Object =
+  private def givenOption(options: Object, entry: OptionEntry): Object =
     if (entry == null) null
     else walk(options, entry.path) match {
       case null if entry.active => Struct.clone(entry.default)

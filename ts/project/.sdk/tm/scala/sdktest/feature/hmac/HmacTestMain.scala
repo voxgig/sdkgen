@@ -189,8 +189,8 @@ object HmacTestMain {
         out
       case _ =>
         val out = jmap("test" -> jmap("active" -> java.lang.Boolean.FALSE))
-        val given = asMap(feature)
-        if (given != null) out.putAll(given)
+        val set = asMap(feature)
+        if (set != null) out.putAll(set)
         out
     }
 

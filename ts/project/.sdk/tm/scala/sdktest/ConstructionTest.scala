@@ -482,15 +482,15 @@ object SdkConstructionTestMain {
           val value = if ("basic" == kind)
             Base64.getEncoder.encodeToString("k1:p1".getBytes(StandardCharsets.UTF_8)) else "k1"
           for (on <- List(true, false)) {
-            val given = new LinkedHashMap[String, Object](opts)
+            val set = new LinkedHashMap[String, Object](opts)
             if (!on) {
-              val off = new LinkedHashMap[String, Object](Option(map(given.get("auth"))).getOrElse(om()))
+              val off = new LinkedHashMap[String, Object](Option(map(set.get("auth"))).getOrElse(om()))
               off.put("active", java.lang.Boolean.FALSE)
-              given.put("auth", off)
+              set.put("auth", off)
             }
             sent.clear()
             urls.clear()
-            val res = client(given).direct(om("path" -> "/bound", "method" -> "GET"))
+            val res = client(set).direct(om("path" -> "/bound", "method" -> "GET"))
             rep.check("bound.ok", java.lang.Boolean.TRUE == res.get("ok"), kind + ": the request failed: " + res.get("err"))
             if (1 == sent.size()) {
               val headers = sent.get(0)
