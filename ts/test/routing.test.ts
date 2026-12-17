@@ -93,7 +93,7 @@ function call(
   const ctx: any = {
     out: {},
     op: { name: opname, input, points: opoints },
-    options: { allow: { op: opname } },
+    options: { allow: { op: [opname] } },
     client: { options: () => ({ headers: {} }) },
     utility: { struct, param: pipe.param, makeError: (_c: any, err: any) => { throw err } },
     match: stored.match || {},
