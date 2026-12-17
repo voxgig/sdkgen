@@ -90,7 +90,7 @@ function renderHeader(spec: AuthSpec, head: string): string {
 import java.util.Base64
 
 ` : ''}import ${spec.scalapackage}.core.{Context, Spec}
-import ${spec.scalapackage}.utility.OptionUtility.{${spec.signed ? 'DERIVED, ' : ''}OPTION, option}
+import ${spec.scalapackage}.utility.OptionUtility.{OPTION, authScheme, option, slotOption}
 import ${spec.scalapackage}.utility.struct.Struct
 
 // Places the credential as the \`${spec.name}\` request header.
@@ -125,12 +125,14 @@ ${authName(true)}
       return spec
     }
 
-    // Public APIs that need no auth omit the options.auth block entirely.
-    if (option(ctx, OPTION.get("auth")) == null) {
+    // A client with auth switched off sends no credential.
+    if (java.lang.Boolean.FALSE == option(ctx, OPTION.get("auth.active"))) {
       headers.remove(CRED_NAME)
       credentialMark(ctx, false)
       return spec
     }
+
+    val scheme = authScheme(ctx)
 ` + signedBlock(spec.signed, 'headers.remove(CRED_NAME)') + `
     val name = authName(ctx)
 
@@ -139,20 +141,20 @@ ${authName(true)}
       headers.remove(CRED_NAME)
     }
 
-    val apikey = option(ctx, OPTION.get("apikey"))
+    val cred = slotOption(ctx, scheme)
 ${basicBlock(spec)}
-    val skip = apikey == null || "" == apikey
+    val skip = cred == null || "" == cred
 
     if (skip) {
       headers.remove(name)
     } else {
       var authPrefix = ""
       option(ctx, OPTION.get("auth.prefix")) match { case s: String => authPrefix = s; case _ => }
-      val apikeyVal = apikey match { case s: String => s; case _ => "" }
+      val credVal = cred match { case s: String => s; case _ => "" }
       // A raw credential (empty prefix, e.g. an apiKey scheme) must go in
       // as-is; only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
-      if ("" == authPrefix) headers.put(name, apikeyVal)
-      else headers.put(name, authPrefix + " " + apikeyVal)
+      if ("" == authPrefix) headers.put(name, credVal)
+      else headers.put(name, authPrefix + " " + credVal)
     }
 
     credentialMark(ctx, !skip)
@@ -172,24 +174,21 @@ function basicBlock(spec: AuthSpec): string {
   if (!spec.basic) return ''
 
   return `
-    // True HTTP Basic Auth joins the two credentials, base64-encoded - a single
-    // token in the header (the branch below) can never authenticate against
-    // an API that actually checks \`Authorization: Basic base64(user:pass)\`.
-    // The password may be empty (RFC 7617): Lob, for one, documents the key as
-    // the user with a blank password (\`curl -u key:\`).
-    if (java.lang.Boolean.TRUE == option(ctx, OPTION.get("auth.basic"))) {
-      val secret = option(ctx, OPTION.get("password"))
-      val noApikey = apikey == null || "" == apikey
-      val noSecret = secret == null || "" == secret
+    // HTTP Basic joins the user and the password, base64-encoded. The password
+    // may be empty (RFC 7617): Lob, for one, documents the key as the user with
+    // a blank password (\`curl -u key:\`).
+    if (scheme != null && "basic" == scheme.get("kind")) {
+      val pass = slotOption(ctx, scheme, "pass")
+      val none = cred == null || "" == cred
 
-      if (noApikey) {
+      if (none) {
         headers.remove(name)
       } else {
         var basicPrefix = ""
         option(ctx, OPTION.get("auth.prefix")) match { case s: String => basicPrefix = s; case _ => }
         val b64 = Base64.getEncoder.encodeToString(
-          ((apikey match { case s: String => s; case _ => "" }) + ":" +
-            (if (noSecret) "" else secret match { case s: String => s; case _ => "" })).getBytes(StandardCharsets.UTF_8))
+          ((cred match { case s: String => s; case _ => "" }) + ":" +
+            (pass match { case s: String => s; case _ => "" })).getBytes(StandardCharsets.UTF_8))
         // The joined, encoded pair is a wire form neither credential's own
         // registration covers.
         if (ctx.utility != null && ctx.utility.cleanAdd != null) ctx.utility.cleanAdd(ctx, b64)
@@ -197,7 +196,7 @@ function basicBlock(spec: AuthSpec): string {
         else headers.put(name, basicPrefix + " " + b64)
       }
 
-      credentialMark(ctx, !noApikey)
+      credentialMark(ctx, !none)
       return spec
     }
 `
@@ -206,7 +205,7 @@ function basicBlock(spec: AuthSpec): string {
 
 function renderQuery(spec: AuthSpec, head: string): string {
   return head + `import ${spec.scalapackage}.core.{Context, Spec}
-import ${spec.scalapackage}.utility.OptionUtility.{${spec.signed ? 'DERIVED, ' : ''}OPTION, option}
+import ${spec.scalapackage}.utility.OptionUtility.{OPTION, authScheme, option, slotOption}
 import ${spec.scalapackage}.utility.struct.Struct
 
 // Places the credential as the \`${spec.name}\` query parameter.
@@ -221,12 +220,14 @@ ${authName(false)}
 
     val query = spec.query
 
-    // Public APIs that need no auth omit the options.auth block entirely.
-    if (option(ctx, OPTION.get("auth")) == null) {
+    // A client with auth switched off sends no credential.
+    if (java.lang.Boolean.FALSE == option(ctx, OPTION.get("auth.active"))) {
       query.remove(CRED_NAME)
       credentialMark(ctx, false)
       return spec
     }
+
+    val scheme = authScheme(ctx)
 ` + signedBlock(spec.signed, 'query.remove(CRED_NAME)') + `
     val name = authName(ctx)
 
@@ -235,19 +236,19 @@ ${authName(false)}
       query.remove(CRED_NAME)
     }
 
-    val apikey = option(ctx, OPTION.get("apikey"))
+    val cred = slotOption(ctx, scheme)
 
-    val skip = apikey == null || "" == apikey
+    val skip = cred == null || "" == cred
 
     if (skip) {
       query.remove(name)
     } else {
-      val apikeyVal = apikey match { case s: String => s; case _ => "" }
+      val credVal = cred match { case s: String => s; case _ => "" }
       // NO PREFIX IN A QUERY STRING. \`?${spec.name}=Bearer%20abc\` is not a
       // thing any API reads: the prefix is a header convention, so the
       // options auth.prefix is dropped here deliberately rather than
       // silently concatenated.
-      query.put(name, apikeyVal)
+      query.put(name, credVal)
     }
 
     credentialMark(ctx, !skip)
@@ -262,7 +263,7 @@ function renderCookie(spec: AuthSpec, head: string): string {
   return head + `import java.util.{Map => JMap}
 
 import ${spec.scalapackage}.core.{Context, Spec}
-import ${spec.scalapackage}.utility.OptionUtility.{${spec.signed ? 'DERIVED, ' : ''}OPTION, option}
+import ${spec.scalapackage}.utility.OptionUtility.{OPTION, authScheme, option, slotOption}
 import ${spec.scalapackage}.utility.struct.Struct
 
 // Places the credential as the \`${spec.name}\` cookie.
@@ -301,12 +302,14 @@ ${authName(false)}
 
     val headers = spec.headers
 
-    // Public APIs that need no auth omit the options.auth block entirely.
-    if (option(ctx, OPTION.get("auth")) == null) {
+    // A client with auth switched off sends no credential.
+    if (java.lang.Boolean.FALSE == option(ctx, OPTION.get("auth.active"))) {
       place(headers, CRED_NAME, null)
       credentialMark(ctx, false)
       return spec
     }
+
+    val scheme = authScheme(ctx)
 ` + signedBlock(spec.signed, 'place(headers, CRED_NAME, null)') + `
     val name = authName(ctx)
 
@@ -315,17 +318,17 @@ ${authName(false)}
       place(headers, CRED_NAME, null)
     }
 
-    val apikey = option(ctx, OPTION.get("apikey"))
+    val cred = slotOption(ctx, scheme)
 
-    val skip = apikey == null || "" == apikey
+    val skip = cred == null || "" == cred
 
     if (skip) {
       place(headers, name, null)
     } else {
-      val apikeyVal = apikey match { case s: String => s; case _ => "" }
+      val credVal = cred match { case s: String => s; case _ => "" }
       // NO PREFIX IN A COOKIE either - a cookie carries a bare
       // \`name=value\` pair, not a header's scheme-prefixed credential.
-      place(headers, name, apikeyVal)
+      place(headers, name, credVal)
     }
 
     credentialMark(ctx, !skip)
@@ -343,11 +346,9 @@ ${authName(false)}
 function signedBlock(signed: boolean, clear: string): string {
   return !signed ? '' : `
     // The hmac feature writes a signing scheme's credential on each attempt.
-    option(ctx, DERIVED.scheme) match {
-      case scheme: java.util.Map[?, ?] if "hmac" == scheme.get("kind") =>
-        ${clear}
-        return spec
-      case _ =>
+    if (scheme != null && "hmac" == scheme.get("kind")) {
+      ${clear}
+      return spec
     }
 `
 }
@@ -380,7 +381,7 @@ ${!header ? '' : `    if (!sent && ctx.spec != null && ownSpelled(ctx, ctx.spec.
 `}    val mark = new java.util.LinkedHashMap[String, Object]()
     mark.put("sent", java.lang.Boolean.valueOf(sent))
     if (!sent) {
-      val needs = Struct.getprop(option(ctx, OptionUtility.DERIVED.scheme), "needs") match {
+      val needs = Struct.getprop(authScheme(ctx), "needs") match {
         case l: java.util.List[?] => l
         case _ => if (ctx.config == null) null else ctx.config.get("needs") match {
           case l: java.util.List[?] => l
@@ -394,7 +395,7 @@ ${!header ? '' : `    if (!sent && ctx.spec != null && ownSpelled(ctx, ctx.spec.
         case value: String if value.nonEmpty => ()
         case _ => { unset.add(one); () }
       })
-      mark.put("off", java.lang.Boolean.valueOf(option(ctx, OPTION.get("auth")) == null))
+      mark.put("off", java.lang.Boolean.valueOf(java.lang.Boolean.FALSE == option(ctx, OPTION.get("auth.active"))))
       mark.put("needs", copy)
       mark.put("unset", unset)
     }

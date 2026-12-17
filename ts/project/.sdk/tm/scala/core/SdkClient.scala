@@ -157,10 +157,10 @@ abstract class SdkClient(options0: JMap[String, Object]) {
     method = method.toUpperCase(java.util.Locale.ROOT)
 
     if (!OptionUtility.allows(option(ctx, DERIVED.allowmethod), method)) {
-      val allowMethod = option(ctx, OPTION.get("allow.method"))
+      val allowMethod = OptionUtility.listText(option(ctx, OPTION.get("allow.method")))
       throw ctx.makeError("spec_method_allow",
         "Method \"" + method + "\" not allowed by SDK option " + OptionUtility.path("allow.method") +
-          " value: \"" + (allowMethod match { case s: String => s; case _ => "" }) + "\"")
+          " value: \"" + allowMethod + "\"")
     }
 
     val params = SCALAPACKAGE.utility.Param.directParams(ctx, path,
@@ -215,10 +215,7 @@ abstract class SdkClient(options0: JMap[String, Object]) {
     OptionUtility.allows(option(this.rootctx, DERIVED.allowop), op)
 
   private def opDenied(op: String): JMap[String, Object] = {
-    val allow = option(this.rootctx, OPTION.get("allow.op")) match {
-      case s: String => s
-      case _ => ""
-    }
+    val allow = OptionUtility.listText(option(this.rootctx, OPTION.get("allow.op")))
     val out = new LinkedHashMap[String, Object]()
     out.put("ok", java.lang.Boolean.FALSE)
     out.put("err", new SdkError(op + "_allow",

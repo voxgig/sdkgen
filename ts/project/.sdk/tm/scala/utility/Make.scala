@@ -171,10 +171,7 @@ object MakePoint {
     val allowop = OptionUtility.option(ctx, OptionUtility.DERIVED.allowop)
     if (!Helpers.opKeys(ctx).stream().anyMatch(key => OptionUtility.allows(allowop, key))) {
       val action = Helpers.opAction(ctx)
-      val allowOp = OptionUtility.option(ctx, OptionUtility.OPTION.get("allow.op")) match {
-        case s: String => s
-        case _ => ""
-      }
+      val allowOp = OptionUtility.listText(OptionUtility.option(ctx, OptionUtility.OPTION.get("allow.op")))
       throw ctx.makeError("point_op_allow",
         "Operation \"" + op.name + (if (action == null) "" else ":" + action) + "\" not allowed by SDK option " +
           OptionUtility.path("allow.op") + " value: \"" + allowOp + "\"")
