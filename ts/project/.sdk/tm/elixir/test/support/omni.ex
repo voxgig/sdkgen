@@ -152,7 +152,7 @@ defmodule ProjectName.Omni do
   """
   def keyed(opts \\ nil, kinds \\ @placing) do
     given = if S.ismap(opts), do: S.clone(opts), else: S.jm([])
-    chosen = if false == S.getpath(given, path_of("auth.active")), do: nil, else: scheme_of(given)
+    chosen = if false == S.getpath(given, id_home("auth.active")), do: nil, else: scheme_of(given)
 
     if chosen == nil or S.getprop(chosen, "kind") in kinds do
       given
@@ -165,13 +165,13 @@ defmodule ProjectName.Omni do
           nil
 
         scheme ->
-          values = Enum.map(slot_ids(chosen), &take(given, String.split(ProjectName.Option.path(&1), ".")))
-          put(given, String.split(path_of("auth.scheme"), "."), S.getprop(scheme, "name"))
+          values = Enum.map(slot_ids(chosen), &take(given, String.split(id_home(&1), ".")))
+          put(given, String.split(id_home("auth.scheme"), "."), S.getprop(scheme, "name"))
 
           values
           |> Enum.zip(slot_ids(scheme) ++ List.duplicate(nil, length(values)))
           |> Enum.each(fn
-            {{:ok, value}, id} when id != nil -> put(given, String.split(ProjectName.Option.path(id), "."), value)
+            {{:ok, value}, id} when id != nil -> put(given, String.split(id_home(id), "."), value)
             _ -> nil
           end)
 

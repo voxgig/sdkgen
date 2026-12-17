@@ -297,6 +297,174 @@ defmodule ProjectName.ConstructionTest do
     refute String.contains?(ProjectName.Utility.clean(ProjectName.get_root_ctx(client), "CALLTOKEN01"), "CALLTOKEN01")
   end
 
+  # Each option the model moved, retired or requires: set where it was, set at
+  # all, or left unset, construction is refused, naming where it is set now.
+  test "an option where it was is refused" do
+    off = fn -> Omni.at_path(S.jm(["auth", Omni.auth_off()])) end
+    moves = for entry <- O.entries(), at <- entry["was"] || [], do: at
+
+    {moved, retired} =
+      Enum.reduce(O.entries(), {0, 0}, fn entry, {moved, retired} ->
+        moved =
+          Enum.reduce(entry["was"] || [], moved, fn was, moved ->
+            given = off.()
+            S.setpath(given, was, "x")
+            err = refusal(given) || flunk("the #{was} option was taken where it was")
+            assert "option_moved" == err.code, err.msg
+            # A path beneath another moved option is refused at the outer one.
+            at = Enum.find(moves, &String.contains?(err.msg, "the #{&1} option has moved: set "))
+            assert at != nil and (was == at or String.starts_with?(was, at <> ".")), err.msg
+            moved + 1
+          end)
+
+        case entry["retired"] do
+          nil ->
+            {moved, retired}
+
+          reason ->
+            given = off.()
+            S.setpath(given, entry["path"], "x")
+            refused_with(given, "option_retired", "the #{entry["path"]} option is retired: #{reason}")
+            {moved, retired + 1}
+        end
+      end)
+
+    required = Enum.filter(O.entries(), &(&1["required"] == true))
+
+    case required do
+      [first | _] -> refused_with(off.(), "option_required", "the #{first["path"]} option is required")
+      [] -> nil
+    end
+
+    IO.puts("options: refused #{moved} moved, #{retired} retired, #{length(required)} required")
+  end
+
+  # Each option passed in its earlier form is refused before validation, with
+  # the code and the words its table entry carries: the first entry, in slot
+  # order, whose earlier form the value is.
+  test "an option in its earlier form is refused" do
+    entries = O.entries()
+
+    refused =
+      Enum.count(entries, fn entry ->
+        case entry["earlier"] do
+          %{"at" => at, "from" => from} ->
+            given =
+              if at == Omni.path_of("auth"),
+                do: Omni.at_path(S.jm([])),
+                else: Omni.at_path(S.jm(["auth", Omni.auth_off()]))
+
+            S.setpath(given, at, former_value(entry, from))
+
+            first =
+              Enum.find_value(entries, entry["earlier"], fn other ->
+                earlier = other["earlier"]
+                if is_map(earlier) and earlier["at"] == at and earlier["from"] == from, do: earlier
+              end)
+
+            refused_with(given, first["code"], "the #{first["at"]} option #{first["text"]}")
+            true
+
+          _ ->
+            false
+        end
+      end)
+
+    IO.puts("options: refused #{refused} earlier form(s)")
+  end
+
+  # test.active puts a client in test mode as ProjectName.test/2 does: the test
+  # feature on, so the mock answers, unless the caller switched it off itself.
+  test "test.active switches test mode on" do
+    client = ProjectName.new(Omni.at_path(S.jm(["test", S.jm(["active", true])])))
+    root = ProjectName.get_root_ctx(client)
+    assert true == O.option(root, O.derived("testmode"))
+
+    if nil != S.getpath(ProjectName.Config.shared_config(), "feature.test") do
+      assert "test" == ProjectName.mode(client)
+      assert true == O.feature_option(root, "test", "active")
+
+      off =
+        ProjectName.new(
+          Omni.at_path(
+            S.jm(["test", S.jm(["active", true]), "feature", S.jm(["test", S.jm(["active", false])])])
+          )
+        )
+
+      offroot = ProjectName.get_root_ctx(off)
+      assert true == O.option(offroot, O.derived("testmode"))
+      assert false == O.feature_option(offroot, "test", "active")
+    end
+  end
+
+  # A list a caller passes replaces the option's default whole, and one left
+  # unset holds the default.
+  test "a list option replaces its default" do
+    client =
+      ProjectName.new(
+        Omni.at_path(
+          S.jm([
+            "auth", Omni.auth_off(),
+            "allow", S.jm(["method", S.jt(["GET"])]),
+            "clean", S.jm(["values", S.jt(["zzvalue-q1w2e3"])])
+          ])
+        )
+      )
+
+    root = ProjectName.get_root_ctx(client)
+    held = fn id -> O.option(root, O.entry(id)) end
+    assert ["GET"] == listed(held.("allow.method"))
+    set = O.option(root, O.derived("allowmethod"))
+    assert O.allows?(set, "get")
+    refute O.allows?(set, "POST")
+    assert ["zzvalue-q1w2e3"] == listed(held.("clean.values"))
+    assert O.entry("clean.keys")["default"] == listed(held.("clean.keys"))
+    refute String.contains?(ProjectName.Utility.clean(root, "zzvalue-q1w2e3"), "zzvalue-q1w2e3")
+  end
+
+  # With auth switched off a client is built without a credential even where
+  # the project requires one, and its requests carry none.
+  test "auth.active false builds a client that sends no credential" do
+    {:ok, sent} = Agent.start_link(fn -> [] end)
+    opts = keyless_opts(sent)
+    S.setprop(opts, "auth", Omni.auth_off())
+    client = ProjectName.new(Omni.at_path(Omni.bound(opts, key: "OFFKEY-z9x8", pass: "OFFPASS-z9x8")))
+    res = ProjectName.direct(client, S.jm(["path", "/off", "method", "GET"]))
+    assert true == S.getprop(res, "ok"), "the request failed: " <> inspect(S.getprop(res, "err"))
+    requests = Agent.get(sent, & &1)
+    assert 1 == length(requests), "one request"
+
+    for req <- requests, secret <- ["OFFKEY-z9x8", "OFFPASS-z9x8"] do
+      refute String.contains?(inspect(req), secret), secret <> " was sent: " <> inspect(req)
+    end
+  end
+
+  defp refusal(given) do
+    ProjectName.new(given)
+    nil
+  rescue
+    err in ProjectName.Error -> err
+  end
+
+  defp refused_with(given, code, said) do
+    err = refusal(given) || flunk("no #{code} error: #{said}")
+    assert code == err.code, err.msg
+    assert String.contains?(err.msg, said), err.msg
+  end
+
+  # The value a caller passed in an option's earlier form: a comma string for
+  # a list, a numeric string for an integer, else a value of the kind it was.
+  defp former_value(entry, from) do
+    case from do
+      "null" -> nil
+      "number" -> 20
+      "boolean" -> true
+      "list" -> S.jt(["x"])
+      "map" -> S.jm(["tenant", "x"])
+      _ -> if(is_list(entry["default"]), do: "a,b", else: if(is_number(entry["default"]), do: "4", else: "x"))
+    end
+  end
+
   defp refused(credential) do
     {:ok, sent} = Agent.start_link(fn -> [] end)
     err = assert_raise ProjectName.Error, fn -> ProjectName.new(Omni.at_path(keyless_opts(sent))) end
