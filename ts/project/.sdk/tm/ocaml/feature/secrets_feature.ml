@@ -296,6 +296,10 @@ let make ?(plugins : Defs.definition list = [])
   (* The transport's refusal of the last purchase, which the gate answers in
    * place of a resolution error. *)
   let refused : sdk_error option ref = ref None in
+  (* Held for each count and each write of this state, and for nothing else:
+   * never across a purchase or a lookup. *)
+  let lock = Atomic.make false in
+  let refuse_with (e : sdk_error option) = locked lock (fun () -> refused := e) in
 
   (* A vault provider's own requests meet the GET-only guard too. sekreto
    * raises the message; the error itself waits for the gate in `refused`. *)
@@ -303,7 +307,7 @@ let make ?(plugins : Defs.definition list = [])
     match !client with
     | Some { cl_rootctx = Some rctx; _ } ->
       (match Sdk_runtime.getonly_refusal rctx url (jo [ ("method", Str meth) ]) with
-       | Some e -> refused := Some e; Some (Failure e.err_msg)
+       | Some e -> refuse_with (Some e); Some (Failure e.err_msg)
        | None -> None)
     | _ -> None in
   let refuse (msg : string) =
@@ -340,10 +344,6 @@ let make ?(plugins : Defs.definition list = [])
         jo [("resolves", Num 0.); ("refusals", Num 0.); ("buys", Num 0.); ("retries", Num 0.)])
     | None -> empty_map () in
 
-  (* Each count and each write of the token holds this, and so does a
-   * purchase, so requests that find the token missing, expired or spent at
-   * once buy one between them. The chain is asked outside it. *)
-  let lock = Atomic.make false in
   let count key = let b = bucket () in locked lock (fun () -> bump_num b key 1.) in
 
   (* Rewrite the credential on THIS request from the resolved credential,
@@ -440,11 +440,12 @@ let make ?(plugins : Defs.definition list = [])
         | _ -> transport in
       (* Not fetcher_util, as every other target does: the core bundles no
        * client, so only its GET-only guard precedes the vendored one. *)
-      refused := (match sysfetch, !client with
+      let blocked = match sysfetch, !client with
         | Func _, _ -> None
         | _, Some { cl_rootctx = Some rctx; _ } -> Sdk_runtime.getonly_refusal rctx url fetchdef
-        | _ -> None);
-      match !refused, fetch with
+        | _ -> None in
+      refuse_with blocked;
+      match blocked, fetch with
       | Some e, _ -> Error e.err_msg
       | None, None ->
         Error ("secrets: the token exchange has no HTTP transport: this SDK's core bundles "
@@ -476,31 +477,61 @@ let make ?(plugins : Defs.definition list = [])
                   | b -> b in
                 match getp body x.xresponse with
                 | Str t when "" <> t ->
-                  renewat := expiry (getp body "expires_in");
+                  let at = expiry (getp body "expires_in") in
+                  locked lock (fun () -> renewat := at);
                   Ok t
                 | _ -> Error ("secrets: token exchange returned no '" ^ x.xresponse
                               ^ "' field from " ^ url)
               end))
     end in
 
+  (* The purchase in flight, whose result its waiters take; the purchases
+   * ended, and the last one's result. *)
+  let buying : (string, string) Stdlib.result option Atomic.t option ref = ref None in
+  let bought = ref 0 and last : (string, string) Stdlib.result ref = ref (Error "") in
+
   (* Buy an access token by the exchange's grant. TEST MODE BUYS NOTHING:
    * the test feature replaces the transport so no request leaves the
    * process; an exchange here would be the one call it could not stop. A
    * deterministic, obviously-fake token instead - the same answer
    * make_options gives a required server variable, for the same reason. *)
-  let buy (x : xchg) : (string, string) Stdlib.result =
+  let buy (x : xchg) (seen : int) : (string, string) Stdlib.result =
     let mode = match !client with Some c -> c.cl_mode | None -> "live" in
-    bump_num (bucket ()) "buys" 1.;
     if "live" <> mode then begin
+      count "buys";
       let t = "test-" ^ x.xresponse in
-      cred := t;
       register t;
+      locked lock (fun () -> cred := t);
       Ok t
     end
-    else
-      match buyonce x with
-      | Ok t -> cred := t; register t; Ok t
-      | Error m -> Error m in
+    else begin
+      (* A request that needs a purchase while one runs waits for it, sleeping
+       * as `locked` does, and takes its token or its error; so does one that
+       * found it needed a purchase (`seen` had ended then) before one ended. *)
+      let (landed, mine) = locked lock (fun () ->
+          match !buying with
+          | Some landed -> (landed, false)
+          | None when !bought > seen -> (Atomic.make (Some !last), false)
+          | None -> let landed = Atomic.make None in buying := Some landed; (landed, true)) in
+      if mine then begin
+        count "buys";
+        let result = try buyonce x with e -> Error (exn_message e) in
+        (match result with Ok t -> register t | Error _ -> ());
+        locked lock (fun () ->
+            (match result with Ok t -> cred := t | Error _ -> ());
+            last := result;
+            incr bought;
+            buying := None);
+        Atomic.set landed (Some result);
+        result
+      end
+      else
+        let rec wait pause =
+          match Atomic.get landed with
+          | Some result -> result
+          | None -> Unix.sleepf pause; wait (Float.min (2. *. pause) 0.001) in
+        wait 0.00005
+    end in
 
   (* One resolution. sekreto caches a hit itself when `cache` is on, so
    * asking it per request is the cost of a list walk; with `cache: false`
@@ -508,10 +539,13 @@ let make ?(plugins : Defs.definition list = [])
    * provider ERROR is the caller's to refuse with; only a MISS falls
    * through. *)
   let hold (x : xchg) : (unit, string) Stdlib.result =
-    if "" = !cred then
-      cred := (match live "apikey" with Str s -> s | _ -> "");
     if "" <> !cred then Ok ()
-    else (match buy x with Ok _ -> Ok () | Error m -> Error m) in
+    else
+      let (held, seen) = locked lock (fun () ->
+          if "" = !cred then cred := (match live "apikey" with Str s -> s | _ -> "");
+          (!cred, !bought)) in
+      if "" <> held then Ok ()
+      else (match buy x seen with Ok _ -> Ok () | Error m -> Error m) in
 
   let resolve () : (unit, string) Stdlib.result =
     match !sek with
@@ -521,24 +555,22 @@ let make ?(plugins : Defs.definition list = [])
       (* The client-credentials grant asks the chain for the client's pair,
        * not for `name`. *)
       count "resolves";
-      refused := None;
+      refuse_with None;
       (match (Sekreto.tryget s client_id, Sekreto.tryget s client_secret) with
        | exception e -> Error (exn_message e)
        | (id, secret) ->
          let id = Option.value id ~default:"" and secret = Option.value secret ~default:"" in
          List.iter (fun v -> if "" <> v then register v) [ id; secret ];
-         locked lock (fun () ->
-             clientid := id;
-             clientsecret := secret;
-             match !exchange with Some x -> hold x | None -> Ok ()))
+         locked lock (fun () -> clientid := id; clientsecret := secret);
+         (match !exchange with Some x -> hold x | None -> Ok ()))
     | Some s ->
       count "resolves";
-      refused := None;
+      refuse_with None;
       (match Sekreto.tryget s !secretname with
        | exception e -> Error (exn_message e)
        | found ->
          (match found with Some v -> register v | None -> ());
-         locked lock (fun () -> match !exchange with
+         (match !exchange with
           | None ->
             (* An UNCACHED miss after an earlier hit is a revocation: the
              * chain now says no provider has the secret, so the resolved
@@ -546,7 +578,7 @@ let make ?(plugins : Defs.definition list = [])
              * apikey OPTION is never lost here - it seats FIRST in the
              * chain as a memory provider, so the chain HITS while one is
              * set and the miss branch is unreachable.) *)
-            cred := (match found with Some v -> v | None -> "");
+            locked lock (fun () -> cred := (match found with Some v -> v | None -> ""));
             Ok ()
           | Some x ->
             (* Exchanging: what the chain resolved is the REFRESH token. A
@@ -554,7 +586,7 @@ let make ?(plugins : Defs.definition list = [])
              * a usable access token, and the API gets to say whether it
              * does: if it is stale the API answers with an expiry status
              * and the wrapper buys another, the same path expiry takes. *)
-            refresh := (match found with Some v -> v | None -> "");
+            locked lock (fun () -> refresh := (match found with Some v -> v | None -> ""));
             hold x)) in
 
   (* A token past the life its purchase stated is replaced before it is
@@ -564,8 +596,9 @@ let make ?(plugins : Defs.definition list = [])
     let expired () = !renewat > 0. && Unix.gettimeofday () >= !renewat in
     match !exchange with
     | Some x when expired () ->
-      locked lock (fun () ->
-          if expired () then (match buy x with Ok _ -> () | Error _ -> refused := None))
+      (match locked lock (fun () -> if expired () then Some !bought else None) with
+       | Some seen -> (match buy x seen with Ok _ -> () | Error _ -> refuse_with None)
+       | None -> ())
     | _ -> () in
 
   (* Buy a token and try the request again when the API says the current
@@ -586,10 +619,10 @@ let make ?(plugins : Defs.definition list = [])
         else begin
           (* Another request may have bought a token while this one was in
            * flight (a threaded host): spend what is current before buying. *)
-          let token = locked lock (fun () ->
-              let current = !cred in
-              if "" <> current && current <> used then Some current
-              else (match buy x with Ok t -> Some t | Error _ -> refused := None; None)) in
+          let (current, seen) = locked lock (fun () -> (!cred, !bought)) in
+          let token =
+            if "" <> current && current <> used then Some current
+            else (match buy x seen with Ok t -> Some t | Error _ -> refuse_with None; None) in
           match token with
           (* The purchase failed: answer with the API's own refusal rather
            * than this one - the refusal is the more useful of the two. *)

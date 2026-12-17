@@ -337,30 +337,37 @@ let hmac_scheme () : string option =
   | _ -> None
 
 (* Answers a token request with a new access token, after the moment a token
- * endpoint takes, and an API request with a list of one record. *)
-let signing_fetch (bought : int Atomic.t) : value =
+ * endpoint takes, and an API request with a list of one record. While failing
+ * is set, a token request takes longer and is answered 503. *)
+let signing_fetch ?(failing = Atomic.make false) (bought : int Atomic.t) : value =
   Func (fun _ args _ _ ->
       let url = match args with List l -> (match !l with Str u :: _ -> u | _ -> "") | _ -> "" in
-      let body =
-        if String.ends_with ~suffix:"/auth/token" url then begin
-          Thread.delay 0.001;
-          Sdk_helpers.jo [("access_token", Str ("ACCESS" ^ string_of_int (Atomic.fetch_and_add bought 1)))]
+      let (status, body) =
+        if not (String.ends_with ~suffix:"/auth/token" url) then
+          (200., Sdk_helpers.ja [Sdk_helpers.jo [("id", Str "c1")]])
+        else if Atomic.get failing then begin
+          Atomic.incr bought;
+          Thread.delay 0.3;
+          (503., Noval)
         end
-        else Sdk_helpers.ja [Sdk_helpers.jo [("id", Str "c1")]] in
+        else begin
+          Thread.delay 0.001;
+          (200., Sdk_helpers.jo [("access_token", Str ("ACCESS" ^ string_of_int (Atomic.fetch_and_add bought 1)))])
+        end in
       Sdk_helpers.jo [
-        ("status", Num 200.); ("statusText", Str "OK");
+        ("status", Num status); ("statusText", Str (if status = 200. then "OK" else "Service Unavailable"));
         ("headers", Sdk_helpers.jo [("content-type", Str "application/json")]);
         ("json", Sdk_helpers.json_thunk body)])
 
 (* A live client that signs each request with the access token its secrets
  * feature buys. *)
-let signing_client (scheme : string) (bought : int Atomic.t) : sdk_client =
+let signing_client (scheme : string) (fetch : value) : sdk_client =
   let exchange = Sdk_helpers.jo [("active", Bool true); ("refresh", Str "CONCURRENCY-REFRESH")] in
   Sdk_client.make (Testutil.at_path (Sdk_helpers.jo [
       ("secret", Str "concurrency-signing-key");
       ("auth", Sdk_helpers.jo [("scheme", Str scheme)]);
       ("base", Str "http://concurrency.test/api");
-      ("system", Sdk_helpers.jo [("fetch", signing_fetch bought)]);
+      ("system", Sdk_helpers.jo [("fetch", fetch)]);
       ("feature", Sdk_helpers.jo [
           ("hmac", Sdk_helpers.jo [("active", Bool true)]);
           ("secrets", Sdk_helpers.jo [("active", Bool true); ("exchange", exchange)])])]))
@@ -382,7 +389,7 @@ let () = test "concurrent first requests buy one token and are each signed once"
       let paths = ["hmac.signed"; "secrets.resolves"; "secrets.buys"] in
       let sums = Array.make (List.length paths) 0 and raised = ref [] in
       for _ = 1 to signing_clients do
-        let cl = signing_client scheme bought in
+        let cl = signing_client scheme (signing_fetch bought) in
         raised := !raised @ at_once (fun _ ->
             for _ = 1 to signing_each do ignore (list_on cl entname) done);
         List.iteri (fun i path -> sums.(i) <- sums.(i) + max 0 (recorded cl path)) paths
@@ -395,6 +402,37 @@ let () = test "concurrent first requests buy one token and are each signed once"
       check_int "secrets.resolves" sums.(1) total;
       check_int "secrets.buys" sums.(2) signing_clients;
       check_int "tokens bought" (Atomic.get bought) signing_clients)
+
+let contains (text : string) (part : string) : bool =
+  let n = String.length part in
+  let rec at i = i + n <= String.length text && (String.sub text i n = part || at (i + 1)) in
+  at 0
+
+(* First requests at once on one client while its token endpoint fails: they
+ * make one purchase between them and each fails with its error, and the first
+ * request after it buys again. *)
+let () = test "concurrent first requests share one failed purchase" (fun () ->
+    let has name = match Sdk_helpers.getpath_s (Sdk_config.shared_config ()) ("feature." ^ name) with
+      | Map _ -> true
+      | _ -> false in
+    match first_lister (), hmac_scheme () with
+    | _ when not (has "hmac" && has "secrets") ->
+      print_endline "purchase: skipped, this SDK lacks the hmac or the secrets feature"
+    | _, None -> print_endline "purchase: skipped, this SDK declares no hmac scheme"
+    | None, _ -> print_endline "purchase: skipped, no entity of this SDK lists"
+    | Some entname, Some scheme ->
+      let made = Atomic.make 0 and failing = Atomic.make true in
+      let cl = signing_client scheme (signing_fetch ~failing made) in
+      let raised = at_once (fun _ -> ignore (list_on cl entname)) in
+      let shared = List.length (List.filter (fun m -> contains m "token exchange failed: 503") raised) in
+      let first = Atomic.get made in
+      Atomic.set failing false;
+      let next = match list_on cl entname with _ -> "" | exception e -> fail_msg e in
+      Printf.printf "purchase: %d of %d first requests shared %d failed purchase(s)\n%!" shared width first;
+      check_int "purchases by the first requests" first 1;
+      check_int "first requests failed with the purchase's error" shared width;
+      check ("the request after the failure failed: " ^ next) (next = "");
+      check_int "purchases" (Atomic.get made) 2)
 
 let () =
   List.iter (fun m -> print_endline ("FAIL " ^ m)) (List.rev !failures);
