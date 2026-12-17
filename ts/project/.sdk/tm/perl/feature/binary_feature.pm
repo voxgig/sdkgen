@@ -552,10 +552,11 @@ sub _expect {
   my $require = ProjectNameHelpers::is_true($self->{options}{requireDigest});
   # A resume's partial answer: the plugin asks for a digest of the whole file.
   my $resuming = 206 == $status && $transfer->{resumeFrom};
+  my $requirepath = ProjectNameOption::feature_path('binary', 'requireDigest');
   die $ctx->make_error('binary_digest_required', $encoded ? 'The server answered a coded file, '
-    . 'whose digest cannot be verified, and this SDK requires one (option requireDigest).'
+    . "whose digest cannot be verified, and this SDK requires one (option $requirepath)."
     : 'The server offered no SHA-256 or SHA-512 digest, and this SDK requires one '
-    . '(option requireDigest).') if !$digest && $require && !$resuming;
+    . "(option $requirepath).") if !$digest && $require && !$resuming;
   $info->{digest} = { algorithm => $named->{algorithm}, verified => Voxgig::Struct::JFALSE(),
     reason => 'coded' } if $encoded && $named && !$named->{invalid};
   if ($digest) {
@@ -569,7 +570,7 @@ sub _expect {
     length => $length,
     cap => ($memory ? $max : !defined $length
       ? ProjectNameUtilities::numeric_option($self->{options}{maxBytes}, $MAX_BYTES) : undef),
-    capname => ($memory ? $bufferpath : 'maxBytes'),
+    capname => ($memory ? $bufferpath : ProjectNameOption::feature_path('binary', 'maxBytes')),
     digest => ($self->{plugins}{digest} ? $digest : undef),
     coded => ($encoded ? 1 : 0),
   };

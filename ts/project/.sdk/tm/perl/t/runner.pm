@@ -402,9 +402,11 @@ sub former {
     my $sub = "$name.$_";
     !grep { $sub eq $_ || 0 == index($_, "$sub.") } @NAMES;
   } keys %$value;
+  my $path = path_of($name);
   my ($entry) = grep {
     my $earlier = $_->{earlier};
-    'HASH' eq ref $earlier && $name eq ($earlier->{at} // '') && $kind eq ($earlier->{from} // '') && $map
+    'HASH' eq ref $earlier && defined $earlier->{at} && ($name eq $earlier->{at} || $path eq $earlier->{at})
+      && $kind eq ($earlier->{from} // '') && $map
   } @ENTRIES;
   return 0 unless defined $entry;
   if ('option_moved' eq $entry->{earlier}{code}) {

@@ -126,9 +126,12 @@ sub translated_corpus {
       next unless ref($group) eq 'HASH' && ref($group->{set}) eq 'ARRAY';
       for my $kase (grep { ref($_) eq 'HASH' } @{ $group->{set} }) {
         my $in = $kase->{in};
-        for my $holder ($kase->{ctx}, $in, ref($in) eq 'HASH' ? $in->{config} : undef) {
+        # Read by value: a foreach alias would create the keys a case lacks.
+        my @holders = grep { ref($_) eq 'HASH' }
+          map { $_->[0] } [$kase->{ctx}], [$in], [ref($in) eq 'HASH' ? $in->{config} : undef];
+        for my $holder (@holders) {
           $holder->{options} = ProjectNameTestRunner::translated($holder->{options})
-            if ref($holder) eq 'HASH' && ref($holder->{options}) eq 'HASH';
+            if ref($holder->{options}) eq 'HASH';
         }
         $kase->{match}{out} = ProjectNameTestRunner::translated($kase->{match}{out})
           if 'makeOptions' eq $name && ref($kase->{match}) eq 'HASH' && defined $kase->{match}{out};

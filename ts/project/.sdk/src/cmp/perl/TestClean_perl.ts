@@ -473,11 +473,18 @@ sub has_feature {
   return (Voxgig::Struct::ismap($f) && defined $f->{$name}) ? 1 : 0;
 }
 
-# Offline, as every generated suite is: the test OPTION resolves a required
-# server variable to test-<name>, and installs no transport.
+# Offline, as every generated suite is: test mode resolves a required server
+# variable to test-<name>, and with the test feature off the scenario's own
+# transport answers.
 sub offline {
   my ($opts) = @_;
-  return { %$opts, 'test' => { 'active' => 1 } };
+  my %out = ( %$opts, 'test' => { 'active' => 1 } );
+  if (has_feature('test')) {
+    my $feature = 'HASH' eq ref $opts->{feature} ? $opts->{feature} : {};
+    my $test = 'HASH' eq ref $feature->{test} ? $feature->{test} : {};
+    $out{feature} = { %$feature, 'test' => { 'active' => 0, %$test } };
+  }
+  return \\%out;
 }
 
 # A client the sweep cannot build leaves nothing swept: a harness error, not a
@@ -492,6 +499,10 @@ sub construct {
 
 # The options the client's scheme binds, its credential's first.
 my @KEYS = ${Name}TestRunner::slot_ids(${Name}TestRunner::scheme_of());
+
+# The values a client registers to mask: with no credential option, the
+# credential canary too, as the scenarios quote it.
+my @VALUES = ($CANARY{value}, @KEYS ? () : $CANARY{credential});
 
 # A signing scheme places no credential in the request: its signature is
 # written on the transport's own copy, which no diagnostic reads.
@@ -530,7 +541,7 @@ sub make_sdk {
   my $opts = {
     %{ ${Name}TestRunner::credential($CANARY{credential}, $CANARY{secret}) },
     'headers' => { 'X-Custom-Token' => $CANARY{header} },
-    'clean' => { 'values' => [$CANARY{value}], %{ $cleanopts || {} } },
+    'clean' => { 'values' => [@VALUES], %{ $cleanopts || {} } },
     'feature' => diagnostics($sinks),
     'extend' => [ ${Name}CleanCaptureFeature->new($sinks), @{ $extra || [] } ],
     'utility' => { 'fetcher' => sub {
@@ -758,7 +769,7 @@ sub capability_sdk {
     %{ ${Name}TestRunner::credential($CANARY{credential}, $CANARY{secret}) },
     'feature' => $feature,
     'extend' => [ ${Name}CleanCaptureFeature->new($sinks) ],
-    'clean' => { 'values' => [$CANARY{value}], %{ $cleanopts || {} } },
+    'clean' => { 'values' => [@VALUES], %{ $cleanopts || {} } },
   }) };
   die "clean harness: the client could not be constructed, so nothing was swept: $@"
     unless defined $client;

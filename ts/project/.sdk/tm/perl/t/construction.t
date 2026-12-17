@@ -103,8 +103,8 @@ SKIP: {
     my $opts = eval { construct($case->[0]) };
     ok(defined $opts, 'exempt: ' . $case->[1]) or diag("$@");
   }
-  refused({ %{ holding([$BOUND[0]], 'k1') }, 'clean' => { 'values' => ['credential'] } },
-    'auth_required', 'a refusal, cleaned', 'requires a [redacted]');
+  refused({ 'clean' => { 'values' => ['credential'] } }, 'auth_required', 'a refusal, cleaned',
+    'requires a [redacted]');
 }
 
 for my $case (
