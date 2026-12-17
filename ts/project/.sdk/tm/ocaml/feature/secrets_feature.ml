@@ -340,6 +340,12 @@ let make ?(plugins : Defs.definition list = [])
         jo [("resolves", Num 0.); ("refusals", Num 0.); ("buys", Num 0.); ("retries", Num 0.)])
     | None -> empty_map () in
 
+  (* Each count and each write of the token holds this, and so does a
+   * purchase, so requests that find the token missing, expired or spent at
+   * once buy one between them. The chain is asked outside it. *)
+  let lock = Atomic.make false in
+  let count key = let b = bucket () in locked lock (fun () -> bump_num b key 1.) in
+
   (* Rewrite the credential on THIS request from the resolved credential,
    * where prepare_auth places it and the way it builds it: `auth: null`
    * (Noval or a stored Null - the documented way to send NO credential)
@@ -514,23 +520,25 @@ let make ?(plugins : Defs.definition list = [])
     | Some s when (match !exchange with Some x -> x.xclient | None -> false) ->
       (* The client-credentials grant asks the chain for the client's pair,
        * not for `name`. *)
-      bump_num (bucket ()) "resolves" 1.;
+      count "resolves";
       refused := None;
       (match (Sekreto.tryget s client_id, Sekreto.tryget s client_secret) with
        | exception e -> Error (exn_message e)
        | (id, secret) ->
-         clientid := Option.value id ~default:"";
-         clientsecret := Option.value secret ~default:"";
-         List.iter (fun v -> if "" <> v then register v) [ !clientid; !clientsecret ];
-         (match !exchange with Some x -> hold x | None -> Ok ()))
+         let id = Option.value id ~default:"" and secret = Option.value secret ~default:"" in
+         List.iter (fun v -> if "" <> v then register v) [ id; secret ];
+         locked lock (fun () ->
+             clientid := id;
+             clientsecret := secret;
+             match !exchange with Some x -> hold x | None -> Ok ()))
     | Some s ->
-      bump_num (bucket ()) "resolves" 1.;
+      count "resolves";
       refused := None;
       (match Sekreto.tryget s !secretname with
        | exception e -> Error (exn_message e)
        | found ->
          (match found with Some v -> register v | None -> ());
-         (match !exchange with
+         locked lock (fun () -> match !exchange with
           | None ->
             (* An UNCACHED miss after an earlier hit is a revocation: the
              * chain now says no provider has the secret, so the resolved
@@ -553,9 +561,11 @@ let make ?(plugins : Defs.definition list = [])
    * sent. A failed purchase leaves it held for the API to judge, as a failed
    * purchase on a refusal does. *)
   let renew () : unit =
+    let expired () = !renewat > 0. && Unix.gettimeofday () >= !renewat in
     match !exchange with
-    | Some x when !renewat > 0. && Unix.gettimeofday () >= !renewat ->
-      (match buy x with Ok _ -> () | Error _ -> refused := None)
+    | Some x when expired () ->
+      locked lock (fun () ->
+          if expired () then (match buy x with Ok _ -> () | Error _ -> refused := None))
     | _ -> () in
 
   (* Buy a token and try the request again when the API says the current
@@ -576,17 +586,17 @@ let make ?(plugins : Defs.definition list = [])
         else begin
           (* Another request may have bought a token while this one was in
            * flight (a threaded host): spend what is current before buying. *)
-          let current = !cred in
-          let token =
-            if "" <> current && current <> used then Some current
-            else (match buy x with Ok t -> Some t | Error _ -> refused := None; None) in
+          let token = locked lock (fun () ->
+              let current = !cred in
+              if "" <> current && current <> used then Some current
+              else (match buy x with Ok t -> Some t | Error _ -> refused := None; None)) in
           match token with
           (* The purchase failed: answer with the API's own refusal rather
            * than this one - the refusal is the more useful of the two. *)
           | None -> (res, err)
           | Some t ->
             let url = reauth url fetchdef t in
-            bump_num (bucket ()) "retries" 1.;
+            count "retries";
             attempt (n + 1) url
         end in
       attempt 0 url in
@@ -598,14 +608,13 @@ let make ?(plugins : Defs.definition list = [])
   let transport fctx url fetchdef inner : (value * sdk_error option) =
     match !initerr with
     | Some msg ->
-      bump_num (bucket ()) "refusals" 1.;
+      count "refusals";
       (Noval, Some (ctx_make_error fctx "secrets_init" msg))
     | None ->
       (match resolve () with
        | Error msg ->
-         bump_num (bucket ()) "refusals" 1.;
-         let blocked = !refused in
-         refused := None;
+         count "refusals";
+         let blocked = locked lock (fun () -> let b = !refused in refused := None; b) in
          (Noval, Some (match blocked with
             | Some e -> e
             | None -> ctx_make_error fctx "secrets_provider" msg))

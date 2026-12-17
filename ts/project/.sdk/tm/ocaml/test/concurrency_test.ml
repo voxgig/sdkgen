@@ -324,6 +324,78 @@ let () = test "requests pass a cache that keeps nothing" (fun () ->
       Printf.printf "cache: max 0 answered %d of 2 requests\n%!" answered;
       check_int "requests answered" answered 2)
 
+let signing_clients = 20
+let signing_each = 10
+
+(* The name of the SDK's hmac scheme, if it declares one. *)
+let hmac_scheme () : string option =
+  match Sdk_helpers.getp (Sdk_config.shared_config ()) "schemes" with
+  | List r ->
+    List.find_map (fun s -> match Sdk_helpers.getp s "kind", Sdk_helpers.getp s "name" with
+        | Str "hmac", Str name -> Some name
+        | _ -> None) !r
+  | _ -> None
+
+(* Answers a token request with a new access token, after the moment a token
+ * endpoint takes, and an API request with a list of one record. *)
+let signing_fetch (bought : int Atomic.t) : value =
+  Func (fun _ args _ _ ->
+      let url = match args with List l -> (match !l with Str u :: _ -> u | _ -> "") | _ -> "" in
+      let body =
+        if String.ends_with ~suffix:"/auth/token" url then begin
+          Thread.delay 0.001;
+          Sdk_helpers.jo [("access_token", Str ("ACCESS" ^ string_of_int (Atomic.fetch_and_add bought 1)))]
+        end
+        else Sdk_helpers.ja [Sdk_helpers.jo [("id", Str "c1")]] in
+      Sdk_helpers.jo [
+        ("status", Num 200.); ("statusText", Str "OK");
+        ("headers", Sdk_helpers.jo [("content-type", Str "application/json")]);
+        ("json", Sdk_helpers.json_thunk body)])
+
+(* A live client that signs each request with the access token its secrets
+ * feature buys. *)
+let signing_client (scheme : string) (bought : int Atomic.t) : sdk_client =
+  let exchange = Sdk_helpers.jo [("active", Bool true); ("refresh", Str "CONCURRENCY-REFRESH")] in
+  Sdk_client.make (Testutil.at_path (Sdk_helpers.jo [
+      ("secret", Str "concurrency-signing-key");
+      ("auth", Sdk_helpers.jo [("scheme", Str scheme)]);
+      ("base", Str "http://concurrency.test/api");
+      ("system", Sdk_helpers.jo [("fetch", signing_fetch bought)]);
+      ("feature", Sdk_helpers.jo [
+          ("hmac", Sdk_helpers.jo [("active", Bool true)]);
+          ("secrets", Sdk_helpers.jo [("active", Bool true); ("exchange", exchange)])])]))
+
+(* Rounds of first requests at once, each on a new client: the requests of a
+ * client buy one token between them, and each is resolved and signed once. *)
+let () = test "concurrent first requests buy one token and are each signed once" (fun () ->
+    let has name = match Sdk_helpers.getpath_s (Sdk_config.shared_config ()) ("feature." ^ name) with
+      | Map _ -> true
+      | _ -> false in
+    match first_lister (), hmac_scheme () with
+    | _ when not (has "hmac" && has "secrets") ->
+      print_endline "signing: skipped, this SDK lacks the hmac or the secrets feature"
+    | _, None -> print_endline "signing: skipped, this SDK declares no hmac scheme"
+    | None, _ -> print_endline "signing: skipped, no entity of this SDK lists"
+    | Some entname, Some scheme ->
+      let bought = Atomic.make 0 in
+      let total = signing_clients * width * signing_each in
+      let paths = ["hmac.signed"; "secrets.resolves"; "secrets.buys"] in
+      let sums = Array.make (List.length paths) 0 and raised = ref [] in
+      for _ = 1 to signing_clients do
+        let cl = signing_client scheme bought in
+        raised := !raised @ at_once (fun _ ->
+            for _ = 1 to signing_each do ignore (list_on cl entname) done);
+        List.iteri (fun i path -> sums.(i) <- sums.(i) + max 0 (recorded cl path)) paths
+      done;
+      Printf.printf "signing: signed %d and resolved %d of %d requests, bought %d token(s) for %d clients\n%!"
+        sums.(0) sums.(1) total (Atomic.get bought) signing_clients;
+      check (Printf.sprintf "%d requests failed: %s" (List.length !raised)
+               (match !raised with m :: _ -> m | [] -> "")) (!raised = []);
+      check_int "hmac.signed" sums.(0) total;
+      check_int "secrets.resolves" sums.(1) total;
+      check_int "secrets.buys" sums.(2) signing_clients;
+      check_int "tokens bought" (Atomic.get bought) signing_clients)
+
 let () =
   List.iter (fun m -> print_endline ("FAIL " ^ m)) (List.rev !failures);
   Printf.printf "concurrency_test: %d passed, %d failed\n" !npass !nfail;

@@ -11213,11 +11213,14 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
         : { bin: make, args: ['CC=' + cc, 'OCAMLC=' + ocamlc, 'test-concurrency'] }
     },
     every: true,
+    // An hmac scheme, so the signing case has one to sign with.
+    extra: SIGNING_OFF,
     ran: [
       /^features: ran ([1-9]\d*) of \1$/m,
       /^test mode: kept ([1-9]\d*) of \1 records$/m,
       /^cache: max 0 answered 2 of 2 requests$/m,
-      /concurrency_test: 6 passed, 0 failed/,
+      /^signing: signed ([1-9]\d*) and resolved \1 of \1 requests, bought ([1-9]\d*) token\(s\) for \2 clients$/m,
+      /concurrency_test: 7 passed, 0 failed/,
     ],
     unsupported: /Cannot find file .*threads\.cma/,
   },
