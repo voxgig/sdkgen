@@ -7100,7 +7100,7 @@ describe('the corpus runs from an SDK whose options moved', () => {
 })
 
 
-type ProbeCmd = { bin: string, args: string[], env?: NodeJS.ProcessEnv }
+type ProbeCmd = { bin: string, args: string[], env?: NodeJS.ProcessEnv, timeoutMs?: number }
 
 type ClosedOptionsLane = {
   target: string,
@@ -7121,6 +7121,8 @@ const OCAML_IMMUTABLE = (field: string) =>
 const OCAML_NO_FIELD = (field: string) =>
   new RegExp('(This expression has type ' + OCAML_NAME('[\\w.]+') + '\\s+There is no field ' +
     OCAML_NAME(field) + '|Unbound record field ' + OCAML_NAME(field) + ')')
+
+const SWIFT_SETTER = /error: cannot assign to property: '?options'? setter is inaccessible/
 
 const CLOSED_OPTIONS_LANES: ClosedOptionsLane[] = [
   {
@@ -7204,6 +7206,51 @@ const CLOSED_OPTIONS_LANES: ClosedOptionsLane[] = [
     other: new RegExp('Error: (?!(' + OCAML_IMMUTABLE('(cl_held|c_options)').source + '|' +
       OCAML_NO_FIELD('cl_options').source + '))'),
   },
+  {
+    target: 'swift',
+    needs: 'swift',
+    probes: (sdkroot) => {
+      const module = /name:\s*"([^"]+)"/.exec(Fs.readFileSync(Path.join(sdkroot, 'Package.swift'), 'utf8'))![1]
+      return [{
+        file: Path.join('_probe', 'Sources', 'OptionsProbe', 'OptionsProbe.swift'),
+        text: 'import ' + module + '\n\npublic func probe() throws {\n' +
+          '  let root = try ' + module.replace(/Sdk$/, 'SDK') + '.testSDK(nil, nil).getRootCtx()\n' +
+          '  _ = root.options\n' +
+          '  root.options = VMap()\n}\n',
+        said: SWIFT_SETTER,
+      }]
+    },
+    compile: (sdkroot) => {
+      const swift = toolchain('swift')
+      if (null == swift) return null
+      // A consumer's package, with a plain import: the SDK's own tests import
+      // it as testable, which opens an internal setter to them.
+      const product = /name:\s*"([^"]+)"/.exec(Fs.readFileSync(Path.join(sdkroot, 'Package.swift'), 'utf8'))![1]
+      Fs.mkdirSync(Path.join(sdkroot, '_probe'), { recursive: true })
+      Fs.writeFileSync(Path.join(sdkroot, '_probe', 'Package.swift'), [
+        '// swift-tools-version:5.9',
+        'import PackageDescription',
+        '',
+        'let package = Package(',
+        '    name: "OptionsProbe",',
+        '    platforms: [.macOS(.v10_15)],',
+        '    dependencies: [.package(path: "..")],',
+        '    targets: [',
+        '        .target(name: "OptionsProbe", dependencies: [',
+        '            .product(name: "' + product + '", package: "' + Path.basename(sdkroot).toLowerCase() + '"),',
+        '        ]),',
+        '    ]',
+        ')',
+        ''].join('\n'))
+      return {
+        build: [],
+        check: () => ({
+          bin: swift, args: ['build', '--package-path', '_probe', '-j', '2'], timeoutMs: 30 * 60 * 1000,
+        }),
+      }
+    },
+    other: new RegExp('\\.swift:\\d+:\\d+: error: (?!' + SWIFT_SETTER.source.replace(/^error: /, '') + ')'),
+  },
 ]
 
 describe('an assignment to the options a client holds does not compile', () => {
@@ -7227,14 +7274,14 @@ describe('an assignment to the options a client holds does not compile', () => {
         return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
       }
       for (const cmd of cmds.build) {
-        const built = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+        const built = run(cmd.bin, cmd.args, sdkroot, cmd.env, cmd.timeoutMs)
         ok(built.ok, lane.target + ': the SDK does not build:\n' + tail(built.out))
       }
       for (const probe of lane.probes(sdkroot)) {
         Fs.mkdirSync(Path.dirname(Path.join(sdkroot, probe.file)), { recursive: true })
         Fs.writeFileSync(Path.join(sdkroot, probe.file), probe.text)
         const cmd = cmds.check(probe.file)
-        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env, cmd.timeoutMs)
         ok(!ran.ok, lane.target + ': an assignment to the options compiled:\n' + tail(ran.out))
         ok(probe.said.test(ran.out) && !lane.other.test(ran.out), lane.target +
           ': the probe failed, but not on the assignment alone (' + probe.said.source + '):\n' +
