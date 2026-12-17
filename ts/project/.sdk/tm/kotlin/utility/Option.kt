@@ -293,6 +293,10 @@ object Option {
   fun allows(set: Any?, item: Any?): Boolean =
     item is String && set is Set<*> && set.contains(item.uppercase(Locale.ROOT))
 
+  /** An allow list as a refusal names it: its entries joined by commas. */
+  fun listText(value: Any?): String =
+    if (value is List<*>) value.joinToString(",") { it?.toString() ?: "" } else value?.toString() ?: ""
+
   /** A value at a dotted path through nested maps; null where any step is not a map. */
   fun walk(map: Any?, path: String): Any? {
     var node = map

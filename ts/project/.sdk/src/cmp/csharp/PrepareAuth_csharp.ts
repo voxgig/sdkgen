@@ -82,20 +82,15 @@ function renderHeader(Name: string, cred: string, basic: boolean, signed: boolea
   // base64(user:pass)`), so the branch is emitted only here, and only when
   // the model says this API uses it.
   const basicBlock = basic ? `
-        // True HTTP Basic Auth joins the two credentials, base64-encoded - a
-        // single token in the header (the branch below) can never
-        // authenticate against an API that actually checks
-        // \`Authorization: Basic base64(user:pass)\`. The password may be
-        // empty (RFC 7617): Lob, for one, documents the key as the user with
-        // a blank password (\`curl -u key:\`).
-        if (SdkOption.Option(ctx, SdkOption.OPTION["auth.basic"]) is true)
+        // HTTP Basic joins the user and the password, base64-encoded. The
+        // password may be empty (RFC 7617): Lob, for one, documents the key
+        // as the user with a blank password (\`curl -u key:\`).
+        if ("basic".Equals(scheme?.GetValueOrDefault("kind")))
         {
-            var secret = SdkOption.Option(ctx, SdkOption.OPTION["password"]);
+            var pass = SdkOption.SlotOption(ctx, scheme, "pass");
+            var none = cred == null || (cred is string userStr && userStr == "");
 
-            var noApikey = apikey == null || (apikey is string akStr && akStr == "");
-            var noSecret = secret == null || (secret is string skStr && skStr == "");
-
-            if (noApikey)
+            if (none)
             {
                 headers.Remove(name);
             }
@@ -107,7 +102,7 @@ function renderHeader(Name: string, cred: string, basic: boolean, signed: boolea
                     basicPrefix = bp;
                 }
                 var b64 = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(
-                    (apikey as string ?? "") + ":" + (noSecret ? "" : secret as string ?? "")));
+                    (cred as string ?? "") + ":" + (pass as string ?? "")));
                 // The joined, encoded pair is a wire form neither credential's
                 // own registration covers.
                 ctx.Utility!.CleanAdd(ctx, b64);
@@ -116,7 +111,7 @@ function renderHeader(Name: string, cred: string, basic: boolean, signed: boolea
                     : basicPrefix + " " + b64;
             }
 
-            CredentialMark(ctx, !noApikey);
+            CredentialMark(ctx, !none);
             return spec;
         }
 ` : ''
@@ -171,13 +166,15 @@ ${authName('HeaderAuth', true)}
             return spec;
         }
 
-        // Public APIs that need no auth omit the options.auth block entirely.
-        if (null == SdkOption.Option(ctx, SdkOption.OPTION["auth"]))
+        // A client with auth switched off sends no credential.
+        if (SdkOption.Option(ctx, SdkOption.OPTION["auth.active"]) is false)
         {
             headers.Remove(HeaderAuth);
             CredentialMark(ctx, false);
             return spec;
         }
+
+        var scheme = SdkOption.AuthScheme(ctx);
 ${signedBlock(signed, 'headers.Remove(HeaderAuth);')}
         var name = PrepareAuthName(ctx);
 
@@ -187,9 +184,9 @@ ${signedBlock(signed, 'headers.Remove(HeaderAuth);')}
             headers.Remove(HeaderAuth);
         }
 
-        var apikey = SdkOption.Option(ctx, SdkOption.OPTION["apikey"]);
+        var cred = SdkOption.SlotOption(ctx, scheme);
 ${basicBlock}
-        var skip = apikey == null || (apikey is string apikeyStr && apikeyStr == "");
+        var skip = cred == null || (cred is string credStr && credStr == "");
 
         if (skip)
         {
@@ -202,11 +199,11 @@ ${basicBlock}
             {
                 authPrefix = ap;
             }
-            var apikeyVal = apikey as string ?? "";
+            var credVal = cred as string ?? "";
             // Empty prefix (raw apiKey credential) must not add a leading space.
             headers[name] = authPrefix == ""
-                ? apikeyVal
-                : authPrefix + " " + apikeyVal;
+                ? credVal
+                : authPrefix + " " + credVal;
         }
 
         CredentialMark(ctx, !skip);
@@ -224,8 +221,7 @@ ${basicBlock}
 // each attempt, so nothing is placed here.
 function signedBlock(signed: boolean, clear: string): string {
   return !signed ? '' : `
-        if (SdkOption.Option(ctx, SdkOption.DERIVED.Scheme) is Dictionary<string, object?> scheme &&
-            "hmac".Equals(scheme.GetValueOrDefault("kind")))
+        if ("hmac".Equals(scheme?.GetValueOrDefault("kind")))
         {
             ${clear}
             return spec;
@@ -253,13 +249,15 @@ ${authName('QueryAuth', false)}
 
         var query = spec.Query;
 
-        // Public APIs that need no auth omit the options.auth block entirely.
-        if (null == SdkOption.Option(ctx, SdkOption.OPTION["auth"]))
+        // A client with auth switched off sends no credential.
+        if (SdkOption.Option(ctx, SdkOption.OPTION["auth.active"]) is false)
         {
             query.Remove(QueryAuth);
             CredentialMark(ctx, false);
             return spec;
         }
+
+        var scheme = SdkOption.AuthScheme(ctx);
 ${signedBlock(signed, 'query.Remove(QueryAuth);')}
         var name = PrepareAuthName(ctx);
 
@@ -269,9 +267,9 @@ ${signedBlock(signed, 'query.Remove(QueryAuth);')}
             query.Remove(QueryAuth);
         }
 
-        var apikey = SdkOption.Option(ctx, SdkOption.OPTION["apikey"]);
+        var cred = SdkOption.SlotOption(ctx, scheme);
 
-        var skip = apikey == null || (apikey is string apikeyStr && apikeyStr == "");
+        var skip = cred == null || (cred is string credStr && credStr == "");
 
         if (skip)
         {
@@ -279,12 +277,12 @@ ${signedBlock(signed, 'query.Remove(QueryAuth);')}
         }
         else
         {
-            var apikeyVal = apikey as string ?? "";
+            var credVal = cred as string ?? "";
             // NO PREFIX IN A QUERY STRING. \`?token=Bearer%20abc\` is not a thing
             // any API reads; the prefix is a header convention, so
             // options.auth.prefix is dropped here deliberately rather than
             // silently concatenated.
-            query[name] = apikeyVal;
+            query[name] = credVal;
         }
 
         CredentialMark(ctx, !skip);
@@ -335,13 +333,15 @@ ${authName('CookieAuth', false)}
 
         var headers = spec.Headers;
 
-        // Public APIs that need no auth omit the options.auth block entirely.
-        if (null == SdkOption.Option(ctx, SdkOption.OPTION["auth"]))
+        // A client with auth switched off sends no credential.
+        if (SdkOption.Option(ctx, SdkOption.OPTION["auth.active"]) is false)
         {
             PrepareAuthCookie(headers, CookieAuth, null);
             CredentialMark(ctx, false);
             return spec;
         }
+
+        var scheme = SdkOption.AuthScheme(ctx);
 ${signedBlock(signed, 'PrepareAuthCookie(headers, CookieAuth, null);')}
         var name = PrepareAuthName(ctx);
 
@@ -351,14 +351,14 @@ ${signedBlock(signed, 'PrepareAuthCookie(headers, CookieAuth, null);')}
             PrepareAuthCookie(headers, CookieAuth, null);
         }
 
-        var apikey = SdkOption.Option(ctx, SdkOption.OPTION["apikey"]);
+        var cred = SdkOption.SlotOption(ctx, scheme);
 
-        var skip = apikey == null || (apikey is string apikeyStr && apikeyStr == "");
+        var skip = cred == null || (cred is string credStr && credStr == "");
 
         // Spliced in, replacing an earlier pair of the same name, beside any
         // cookie the caller set. No prefix - a cookie value is the credential
         // itself.
-        PrepareAuthCookie(headers, name, skip ? null : apikey as string ?? "");
+        PrepareAuthCookie(headers, name, skip ? null : cred as string ?? "");
 
         CredentialMark(ctx, !skip);
         return spec;
@@ -403,14 +403,13 @@ ${!header ? '' : `        if (!sent && OwnSpelled(ctx, ctx.Spec?.Headers))
             ctx.Out["credential"] = new Dictionary<string, object?> { ["sent"] = sent };
             return;
         }
-        var scheme = SdkOption.Option(ctx, SdkOption.DERIVED.Scheme) as Dictionary<string, object?>;
-        var needs = scheme?.GetValueOrDefault("needs") as System.Collections.IList
+        var needs = SdkOption.AuthScheme(ctx)?.GetValueOrDefault("needs") as System.Collections.IList
             ?? ctx.Config?.GetValueOrDefault("needs") as System.Collections.IList;
         var listed = null == needs ? new List<object?>() : needs.Cast<object?>().ToList();
         ctx.Out["credential"] = new Dictionary<string, object?>
         {
             ["sent"] = sent,
-            ["off"] = null == SdkOption.Option(ctx, SdkOption.OPTION["auth"]),
+            ["off"] = SdkOption.Option(ctx, SdkOption.OPTION["auth.active"]) is false,
             ["needs"] = listed,
             ["unset"] = listed.Where(need =>
                 !(SdkOption.OptionAt(ctx, need?.ToString() ?? "") is string value && 0 < value.Length)).ToList(),

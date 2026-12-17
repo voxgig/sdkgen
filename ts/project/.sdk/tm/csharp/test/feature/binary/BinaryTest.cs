@@ -405,7 +405,7 @@ public partial class BinaryTest
         var read = new List<Slot>();
         var write = new List<Slot>();
         var multipart = new List<Slot>();
-        var probe = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?> { ["base"] = "http://127.0.0.1:1", ["auth"] = null }));
+        var probe = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?> { ["base"] = "http://127.0.0.1:1", ["auth"] = new Dictionary<string, object?> { ["active"] = false } }));
         var accessors = Accessors(probe);
         var entities = SdkConfig.SharedConfig().GetValueOrDefault("entity") as Dictionary<string, object?> ??
             new Dictionary<string, object?>();
@@ -517,7 +517,7 @@ public partial class BinaryTest
         var options = new Dictionary<string, object?>
         {
             ["base"] = net.Base,
-            ["auth"] = null,
+            ["auth"] = new Dictionary<string, object?> { ["active"] = false },
             ["feature"] = new Dictionary<string, object?> { ["binary"] = binary },
         };
         foreach (var kv in sdkopts ?? new Dictionary<string, object?>())
@@ -756,17 +756,17 @@ public partial class BinaryTest
             Check("binary_truncated" == err.Code, err.Code);
         });
 
-        Add("past maxBuffer is refused in memory", net =>
+        Add("past limit.buffer is refused in memory", net =>
         {
-            var (_, h) = HandleOf(Client(net, null, Map(("maxBuffer", 100L))), slot);
+            var (_, h) = HandleOf(Client(net, null, Map(("limit", Map(("buffer", 100L))))), slot);
             var err = Refused(() => h.Bytes());
             Check("binary_too_large" == err.Code, err.Code);
         });
 
-        Add("past maxBuffer with no declared length is refused as it arrives", net =>
+        Add("past limit.buffer with no declared length is refused as it arrives", net =>
         {
             net.Fault = "chunked";
-            var (_, h) = HandleOf(Client(net, null, Map(("maxBuffer", 100L))), slot);
+            var (_, h) = HandleOf(Client(net, null, Map(("limit", Map(("buffer", 100L))))), slot);
             var err = Refused(() => h.Bytes());
             Check("binary_too_large" == err.Code, err.Code);
         });
@@ -796,10 +796,10 @@ public partial class BinaryTest
                 Text(h.Info()));
         });
 
-        Add("requireDigest refuses a file with no digest", net =>
+        Add("digest.required refuses a file with no digest", net =>
         {
             net.Fault = "nodigest";
-            var (_, h) = HandleOf(Client(net, Map(("requireDigest", true))), slot);
+            var (_, h) = HandleOf(Client(net, Map(("digest", Map(("required", true))))), slot);
             var err = Refused(() => h.Bytes());
             Check("binary_digest_required" == err.Code, err.Code);
         });
@@ -948,12 +948,12 @@ public partial class BinaryTest
                 Check(0 == Entries(dir).Length, string.Join(",", Entries(dir)));
             });
 
-            Add("an undeclared length past maxBytes fails, and leaves no partial file", net =>
+            Add("an undeclared length past size.max fails, and leaves no partial file", net =>
             {
                 net.Fault = "chunked";
                 var dir = Tmpdir();
-                var (_, h) = HandleOf(Client(net, Map(("maxBytes", 100L))), slot);
-                Check("binary_too_large" == Refused(() => h.Save(Path.Combine(dir, "x.bin"))).Code, "maxBytes");
+                var (_, h) = HandleOf(Client(net, Map(("size", Map(("max", 100L))))), slot);
+                Check("binary_too_large" == Refused(() => h.Save(Path.Combine(dir, "x.bin"))).Code, "size.max");
                 Check(0 == Entries(dir).Length, string.Join(",", Entries(dir)));
             });
 
@@ -1142,9 +1142,9 @@ public partial class BinaryTest
                 Check(!defs[0].ContainsKey("reopen"), "a stream has a reopen");
             });
 
-            Add("a stream source past maxBuffer still moves, unbuffered", net =>
+            Add("a stream source past limit.buffer still moves, unbuffered", net =>
             {
-                var sdk = Client(net, null, Map(("maxBuffer", 1024)));
+                var sdk = Client(net, null, Map(("limit", Map(("buffer", 1024)))));
                 var (_, h) = HandleOf(sdk, slot);
                 h.Put(BinarySource.Stream(sdk, Enumerable.Range(0, 64)
                     .Select(i => Enumerable.Repeat((byte)i, 512).ToArray()).ToList()));

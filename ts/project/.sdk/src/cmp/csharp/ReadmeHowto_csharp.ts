@@ -7,7 +7,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { csVarName, csStringLiteral, csOptionMap } from './utility_csharp'
+import { credentialIds, csVarName, csStringLiteral, csOptionMap } from './utility_csharp'
 
 import { LANG } from './Language_csharp'
 
@@ -36,7 +36,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // A required credential, read as the quick start reads it.
   const required: string[] = fact(model.main[KIT], 'auth').credential
   const fetchOptions = optionPairs(model, [
-    ...[['apikey', ENVVAR.apikey], ['password', ENVVAR.secret]]
+    ...credentialIds(model).slice(0, 2).map((id, at) => [id, [ENVVAR.apikey, ENVVAR.secret][at]])
       .filter(([id]) => required.includes(optionPath(model, id) as string))
       .map(([id, env]) => [id, `Environment.GetEnvironmentVariable("${env}")`] as [string, any]),
     ['base', '"http://localhost:8080"'],

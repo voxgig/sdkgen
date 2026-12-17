@@ -6,7 +6,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { kotlinVarName, kotlinString, kotlinOptions } from './utility_kotlin'
+import { credentialIds, kotlinVarName, kotlinString, kotlinOptions } from './utility_kotlin'
 
 import { LANG } from './Language_kotlin'
 
@@ -35,7 +35,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // A required credential, read as the quick start reads it.
   const required: string[] = fact(model.main[KIT], 'auth').credential
   const fetchOptions = kotlinOptions(optionPairs(model, [
-    ...[['apikey', ENVVAR.apikey], ['password', ENVVAR.secret]]
+    ...credentialIds(model).slice(0, 2).map((id, at) => [id, [ENVVAR.apikey, ENVVAR.secret][at]])
       .filter(([id]) => required.includes(optionPath(model, id) as string))
       .map(([id, env]) => [id, `System.getenv("${env}")`] as [string, any]),
     ['base', '"http://localhost:8080"'],

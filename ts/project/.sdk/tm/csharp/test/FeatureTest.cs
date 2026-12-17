@@ -1566,7 +1566,7 @@ public class FeatureActionKeysTest
     private const string Secret = "ACTION-SECRET-q7w8e9r0";
     private const string Mask = "[redacted]";
 
-    private static Dictionary<string, object?> SecretOpts() => new() { ["apikey"] = Secret };
+    private static Dictionary<string, object?> SecretOpts() => TestRunner.Credential(Secret);
 
     private static Dictionary<string, object?> SecretArg() =>
         new() { ["$action"] = Secret, ["id"] = "e1" };
@@ -1646,7 +1646,7 @@ public class FeatureActionKeysTest
         var cost = new CostFeature();
         var h = Fh.MakeWith(new Dictionary<string, object?>
         {
-            ["clean"] = new Dictionary<string, object?> { ["keys"] = "action" },
+            ["clean"] = new Dictionary<string, object?> { ["keys"] = new List<object?> { "action" } },
         }, null,
             (rbac, new Dictionary<string, object?>
             {
@@ -1674,7 +1674,7 @@ public class FeatureActionKeysTest
         var f = new AuditFeature();
         var h = Fh.MakeWith(new Dictionary<string, object?>
         {
-            ["clean"] = new Dictionary<string, object?> { ["keys"] = "seq" },
+            ["clean"] = new Dictionary<string, object?> { ["keys"] = new List<object?> { "seq" } },
         }, null, (f, null));
         Load(h, Audio());
         Assert.Single(f.Records);

@@ -254,15 +254,26 @@ function csOptionMap(pairs: OptionPairs, indent: number = 0,
 }
 
 
+const SLOT_ORDER = ['key', 'token', 'user', 'id', 'pass', 'secret']
+
+// The options the primary scheme binds, its first slot's first.
+function credentialIds(model: any): string[] {
+  const slot: Record<string, string> = fact(model.main[KIT], 'auth').slot ?? {}
+  return Object.keys(slot).sort((a, b) => SLOT_ORDER.indexOf(a) - SLOT_ORDER.indexOf(b))
+    .map((name) => slot[name])
+}
+
+
 // The options a quick start's client is given: its credential read from the
 // environment where the start shows one, and each server variable the URL has
 // no default for.
 function quickOptions(model: any, showKey: boolean, showSecret: boolean): OptionPairs {
   const env = (name: string) => `Environment.GetEnvironmentVariable("${envName(model)}_${name}")`
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const [first, second] = credentialIds(model)
   return optionPairs(model, [
-    ...(showKey ? [['apikey', env('APIKEY')] as [string, any]] : []),
-    ...(showSecret ? [['password', env('SECRET')] as [string, any]] : []),
+    ...(showKey && null != first ? [[first, env('APIKEY')] as [string, any]] : []),
+    ...(showSecret && null != second ? [[second, env('SECRET')] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, `"<${v.name}>"`])] as [string, any]]),
   ])
@@ -276,6 +287,7 @@ function quickClient(model: any, options: OptionPairs): string {
 
 
 export {
+  credentialIds,
   csListMatch,
   csOptionMap,
   quickClient,

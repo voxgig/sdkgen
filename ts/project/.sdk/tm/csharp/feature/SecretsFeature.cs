@@ -87,15 +87,14 @@ public class SecretsFeature : BaseFeature
     private ProjectNameSDK? _client;
     private Context? _rootctx;
 
-    // What PrepareAuth was generated from: the config declares auth only
-    // where it places a credential, and composes Basic where the primary or a
-    // scheme the caller may choose is Basic.
+    // What PrepareAuth places: the config declares auth only where it places
+    // a credential, and the client's scheme gives its kind and placement.
     private bool _declared;
     private bool _basic;
     private string _where = "header";
     private string _credname = "Authorization";
 
-    private string _secretname = "apikey";
+    private string _secretname = "";
     private bool _cache = true;
     private Sekreto? _sek;
 
@@ -146,19 +145,10 @@ public class SecretsFeature : BaseFeature
         _rootctx = ctx;
         Active = FoptBool(options, "active", false);
 
+        var scheme = SdkOption.AuthScheme(ctx);
         _declared = SdkOption.ConfigOption(ctx, SdkOption.OPTION["auth"]) is Dictionary<string, object?>;
-        _basic = true.Equals(SdkOption.ConfigOption(ctx, SdkOption.OPTION["auth.basic"]));
-        if (StructUtils.GetProp(ctx.Config, "schemes") is System.Collections.IList schemes)
-        {
-            foreach (var scheme in schemes)
-            {
-                if ("basic".Equals(StructUtils.GetProp(scheme, "kind")))
-                {
-                    _basic = true;
-                }
-            }
-        }
-        var authin = SdkOption.ConfigOption(ctx, SdkOption.OPTION["auth.in"]) as string;
+        _basic = "basic".Equals(StructUtils.GetProp(scheme, "kind"));
+        var authin = StructUtils.GetProp(StructUtils.GetProp(scheme, "auth"), "in") as string;
         _where = authin is "query" or "cookie" ? authin : "header";
         var credname = SdkOption.ConfigOption(ctx, SdkOption.OPTION["auth.name"]) as string;
         _credname = string.IsNullOrEmpty(credname) ? "Authorization" : credname;
@@ -177,7 +167,12 @@ public class SecretsFeature : BaseFeature
         var inner = ctx.Utility!.Fetcher;
         ctx.Utility.Fetcher = (ctx2, url, fetchdef) => Transport(ctx2, url, fetchdef, inner);
 
-        _secretname = FoptStr(options, "name", "apikey");
+        // The provider chain is asked for the credential by its option's id.
+        _secretname = FoptStr(options, "name", "");
+        if ("" == _secretname)
+        {
+            _secretname = SdkOption.SlotId(scheme) ?? "";
+        }
         _cache = FoptBool(options, "cache", true);
 
         // Exchange config, normalised once. Null when off, so every later
@@ -214,15 +209,16 @@ public class SecretsFeature : BaseFeature
         //
         // WHICH option that is depends on the exchange. Without one, the
         // secret being resolved IS the credential the transport sends, so
-        // `apikey` is it. With one, the secret is a REFRESH token, or the
-        // client's own id and secret, and `apikey` means the opposite thing
-        // - an access token the caller already holds - so the explicit
-        // seats belong to the exchange's options, and apikey is left alone
-        // to serve as the starting access token (see Hold).
+        // the scheme's credential option is it. With one, the secret is a
+        // REFRESH token, or the client's own id and secret, and the
+        // credential option means the opposite thing - an access token the
+        // caller already holds - so the explicit seats belong to the
+        // exchange's options, and the credential is left alone to serve as
+        // the starting access token (see Hold).
         var seats = new List<(string Name, string Value)>();
         if (null == _exchange)
         {
-            seats.Add((_secretname, SdkOption.Option(ctx, SdkOption.OPTION["apikey"]) as string ?? ""));
+            seats.Add((_secretname, SdkOption.SlotOption(ctx, scheme) as string ?? ""));
         }
         else if (_exchange.Client)
         {
@@ -536,7 +532,7 @@ public class SecretsFeature : BaseFeature
         {
             // A starting access token supplied as the OPTION: read from
             // the option table (nothing writes it).
-            apikey = SdkOption.Option(_rootctx, SdkOption.OPTION["apikey"]) as string ?? "";
+            apikey = SdkOption.SlotOption(_rootctx, SdkOption.AuthScheme(_rootctx)) as string ?? "";
             lock (_mu)
             {
                 _cred = apikey;
@@ -704,10 +700,10 @@ public class SecretsFeature : BaseFeature
     }
 
     // PrepareAuth's decision: suppressed where the config declares no auth,
-    // and where the auth option is null.
+    // and where the caller switched auth off.
     private bool AuthSuppressed()
     {
-        return !_declared || null == SdkOption.Option(_rootctx, SdkOption.OPTION["auth"]);
+        return !_declared || SdkOption.Option(_rootctx, SdkOption.OPTION["auth.active"]) is false;
     }
 
     // Where PrepareAuth placed the credential the API refused: a header, the
@@ -749,8 +745,7 @@ public class SecretsFeature : BaseFeature
             return url;
         }
 
-        var value = _basic && true.Equals(SdkOption.Option(_rootctx, SdkOption.OPTION["auth.basic"]))
-            ? Pair(token) : token;
+        var value = _basic ? Pair(token) : token;
 
         var prefix = SdkOption.Option(_rootctx, SdkOption.OPTION["auth.prefix"]) as string ?? "";
 
@@ -797,11 +792,11 @@ public class SecretsFeature : BaseFeature
         }
     }
 
-    // Under Basic the token is the key half, as apikey is: PrepareAuth's pair.
+    // Under Basic the token is the user half: PrepareAuth's pair.
     private string Pair(string token)
     {
-        var secret = SdkOption.Option(_rootctx, SdkOption.OPTION["password"]) as string ?? "";
-        var pair = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(token + ":" + secret));
+        var pass = SdkOption.SlotOption(_rootctx, SdkOption.AuthScheme(_rootctx), "pass") as string ?? "";
+        var pair = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(token + ":" + pass));
         Register(pair);
         return pair;
     }
@@ -906,17 +901,17 @@ public class SecretsFeature : BaseFeature
 
         if (x.Client)
         {
-            foreach (var (held, name, option) in new[]
+            foreach (var (held, name, key) in new[]
             {
-                (clientid, ClientIdName, "clientid"),
-                (clientsecret, ClientSecretName, "clientsecret"),
+                (clientid, ClientIdName, "exchange.clientid"),
+                (clientsecret, ClientSecretName, "exchange.clientsecret"),
             })
             {
                 if ("" == held)
                 {
                     throw new SekretoError(
                         "secrets: no client credentials: the provider chain has no '" + name +
-                        "', and " + SdkOption.FeaturePath("secrets", "exchange") + "." + option + " is unset");
+                        "', and " + SdkOption.FeaturePath("secrets", key) + " is unset");
                 }
             }
         }
@@ -924,7 +919,7 @@ public class SecretsFeature : BaseFeature
         {
             throw new SekretoError(
                 "secrets: no refresh token: the provider chain has no '" +
-                _secretname + "', and " + SdkOption.FeaturePath("secrets", "exchange") + ".refresh is unset");
+                _secretname + "', and " + SdkOption.FeaturePath("secrets", "exchange.refresh") + " is unset");
         }
 
         // Without exchange.url the token endpoint is RELATIVE to the base, which

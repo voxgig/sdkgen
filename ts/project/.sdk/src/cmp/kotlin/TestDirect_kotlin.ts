@@ -27,6 +27,7 @@ import {
   liveDirectGetOnly, liveExcludedLines, liveExcludedSummary, LIVE_GETONLY_ENV,
   liveDirectDiscovery,
   fact,
+  optionPath,
   stringLiteral,
 } from '@voxgig/sdkgen'
 
@@ -109,8 +110,10 @@ const TestDirect = cmp(function TestDirect(props: any) {
   const serverEnvEntry = svars.map((v: any) =>
     `      envm[${kotlinLiteral(ENVVAR.server[v.name])}] = ${kotlinLiteral(v.dflt)}\n`).join('')
   const serverLiveField = 0 === svars.length ? '' :
-    '        mergedOpts["server"] = linkedMapOf<String, Any?>(' + svars.map((v: any) =>
-      kotlinLiteral(v.name) + ' to env[' + kotlinLiteral(ENVVAR.server[v.name]) + ']').join(', ') + ')\n'
+    '        RunnerSupport.place(mergedOpts, ' +
+      kotlinLiteral(optionPath(model, 'server.variable') ?? 'server.variable') + ', linkedMapOf<String, Any?>(' +
+      svars.map((v: any) => kotlinLiteral(v.name) + ' to env[' + kotlinLiteral(ENVVAR.server[v.name]) + ']')
+        .join(', ') + '))\n'
 
   const opnames = Object.keys(entity.op || {})
   const hasLoad = opnames.includes('load')
@@ -531,7 +534,7 @@ ${authActive ? `      envm[${lit(ENVVAR.apikey)}] = ""\n` : ''}${authSecret ? ` 
         // sdk-test-control.json's test.client.options seeds the live
         // client; the generated fields below overwrite anything they name.
         val mergedOpts = RunnerSupport.liveClientOptions()
-${authActive ? `        mergedOpts["apikey"] = env[${lit(ENVVAR.apikey)}]\n` : ''}${authSecret ? `        mergedOpts["secret"] = env[${lit(ENVVAR.secret)}]\n` : ''}${serverLiveField}        setup.client = ${SDK}(RunnerSupport.atPath(mergedOpts))
+${authActive ? `        mergedOpts.putAll(RunnerSupport.credential(env[${lit(ENVVAR.apikey)}]${authSecret ? `, env[${lit(ENVVAR.secret)}]` : ''}))\n` : ''}${serverLiveField}        setup.client = ${SDK}(RunnerSupport.atPath(mergedOpts))
         setup.live = true
 
         var idmap: MutableMap<String, Any?> = linkedMapOf()
@@ -564,7 +567,7 @@ ${exampleIds.map(([key, ex]) => `        if (idmap[${lit(key)}] == null) idmap[$
       }
 
       setup.client = ${SDK}(RunnerSupport.atPath(jm(
-          "auth", null,
+          "auth", jm("active", false),
           "base", "http://localhost:8080",
           "system", jm("fetch", mockFetch))))
       setup.live = false

@@ -14,6 +14,27 @@ public class CustomUtilityTest
         return () => new Dictionary<string, object?> { ["util"] = tag };
     }
 
+    // The plain constructor, not TestSDK, in test mode: a required OpenAPI
+    // server variable resolves to test-<name>. The test feature is switched
+    // off, as it REPLACES the transport by design and would shadow a scripted
+    // fetcher.
+    private static ProjectNameSDK Offline(Dictionary<string, object?> utility)
+    {
+        var opts = new Dictionary<string, object?>
+        {
+            ["test"] = new Dictionary<string, object?> { ["active"] = true },
+            ["utility"] = utility,
+        };
+        if (Fh.HasFeature("test"))
+        {
+            opts["feature"] = new Dictionary<string, object?>
+            {
+                ["test"] = new Dictionary<string, object?> { ["active"] = false },
+            };
+        }
+        return new ProjectNameSDK(TestRunner.AtPath(opts));
+    }
+
     [Fact]
     public void Basic()
     {
@@ -31,11 +52,9 @@ public class CustomUtilityTest
             utilityOpt[name] = Util(name.ToUpperInvariant());
         }
 
-        var client = ProjectNameSDK.TestSDK(null, TestRunner.AtPath(new Dictionary<string, object?>
-        {
-            ["apikey"] = "APIKEY01",
-            ["utility"] = utilityOpt,
-        }));
+        var opts = TestRunner.Credential("APIKEY01");
+        opts["utility"] = utilityOpt;
+        var client = ProjectNameSDK.TestSDK(null, TestRunner.AtPath(opts));
 
         var u = client.GetUtility();
 
@@ -81,19 +100,7 @@ public class CustomUtilityTest
             };
         };
 
-        // The plain constructor, not TestSDK. The `test` feature is
-        // transport: 'base' - it REPLACES the transport by design - so a client
-        // in test mode would shadow the scripted fetcher and this would assert
-        // nothing.
-        // ["test"] is the OPTION, not the `test` FEATURE: it says "this
-        // client is not live", so a REQUIRED OpenAPI server variable resolves
-        // to a deterministic test-<name> instead of failing construction. It
-        // installs no transport, so the override under test still stands.
-        var client = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
-        {
-            ["test"] = new Dictionary<string, object?> { ["active"] = true },
-            ["utility"] = new Dictionary<string, object?> { ["fetcher"] = scripted },
-        }));
+        var client = Offline(new Dictionary<string, object?> { ["fetcher"] = scripted });
 
         var u = client.GetUtility();
 
@@ -127,15 +134,7 @@ public class CustomUtilityTest
             };
         };
 
-        // ["test"] is the OPTION, not the `test` FEATURE: it says "this
-        // client is not live", so a REQUIRED OpenAPI server variable resolves
-        // to a deterministic test-<name> instead of failing construction. It
-        // installs no transport, so the override under test still stands.
-        var client = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
-        {
-            ["test"] = new Dictionary<string, object?> { ["active"] = true },
-            ["utility"] = new Dictionary<string, object?> { ["fetcher"] = scripted },
-        }));
+        var client = Offline(new Dictionary<string, object?> { ["fetcher"] = scripted });
 
         var u = client.GetUtility();
         Assert.False(u.Custom.ContainsKey("fetcher"),
@@ -151,18 +150,10 @@ public class CustomUtilityTest
     [Fact]
     public void AnUnknownKeyIsStillAttached()
     {
-        // ["test"] is the OPTION, not the `test` FEATURE: it says "this
-        // client is not live", so a REQUIRED OpenAPI server variable resolves
-        // to a deterministic test-<name> instead of failing construction. It
-        // installs no transport, so the override under test still stands.
-        var client = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
+        var client = Offline(new Dictionary<string, object?>
         {
-            ["test"] = new Dictionary<string, object?> { ["active"] = true },
-            ["utility"] = new Dictionary<string, object?>
-            {
-                ["notAUtilityMember"] = Util("EXTRA"),
-            },
-        }));
+            ["notAUtilityMember"] = Util("EXTRA"),
+        });
 
         Assert.True(client.GetUtility().Custom.ContainsKey("notAUtilityMember"),
             "an unknown utility key was dropped instead of kept in Custom");

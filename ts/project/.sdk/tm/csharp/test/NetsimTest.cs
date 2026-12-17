@@ -27,14 +27,13 @@ public class NetsimTest
     }
 
     [Fact]
-    public void FailstatusSimulationSurfacesStatus()
+    public void ASimulatedFailureSurfacesItsStatus()
     {
         var client = ProjectNameSDK.TestSDK(new Dictionary<string, object?>
         {
             ["net"] = new Dictionary<string, object?>
             {
-                ["failTimes"] = 1,
-                ["failStatus"] = 503,
+                ["fail"] = new Dictionary<string, object?> { ["times"] = 1, ["status"] = 503 },
             },
         }, null);
         var res = client.Direct(new Dictionary<string, object?> { ["path"] = "/ping" });
@@ -48,7 +47,10 @@ public class NetsimTest
         var delay = 60;
         var client = ProjectNameSDK.TestSDK(new Dictionary<string, object?>
         {
-            ["net"] = new Dictionary<string, object?> { ["latency"] = delay },
+            ["net"] = new Dictionary<string, object?>
+            {
+                ["latency"] = new Dictionary<string, object?> { ["min"] = delay, ["max"] = delay },
+            },
         }, null);
         var sw = Stopwatch.StartNew();
         client.Direct(new Dictionary<string, object?> { ["path"] = "/ping" });
@@ -75,8 +77,7 @@ public class NetsimTest
             {
                 ["net"] = new Dictionary<string, object?>
                 {
-                    ["failTimes"] = 1,
-                    ["failStatus"] = 503,
+                    ["fail"] = new Dictionary<string, object?> { ["times"] = 1, ["status"] = 503 },
                 },
             }, null),
         };

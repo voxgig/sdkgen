@@ -435,11 +435,27 @@ public class CleanTest
         }),
     };
 
-    // Offline, as every generated suite is: the test OPTION resolves a
-    // required server variable to test-<name>, and installs no transport.
+    // Offline, as every generated suite is: test mode resolves a required
+    // server variable to test-<name>, and with the test feature off the
+    // scenario's own transport answers.
     private static Dictionary<string, object?> Offline(Dictionary<string, object?> opts)
     {
         var copy = new Dictionary<string, object?>(opts);
+        if (Fh.HasFeature("test"))
+        {
+            var feature = opts.GetValueOrDefault("feature") is Dictionary<string, object?> given
+                ? new Dictionary<string, object?>(given) : new Dictionary<string, object?>();
+            var test = new Dictionary<string, object?> { ["active"] = false };
+            if (feature.GetValueOrDefault("test") is Dictionary<string, object?> was)
+            {
+                foreach (var kv in was)
+                {
+                    test[kv.Key] = kv.Value;
+                }
+            }
+            feature["test"] = test;
+            copy["feature"] = feature;
+        }
         copy["test"] = new Dictionary<string, object?> { ["active"] = true };
         return copy;
     }

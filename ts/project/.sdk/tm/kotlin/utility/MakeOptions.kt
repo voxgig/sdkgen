@@ -95,8 +95,10 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
       "$sdkname: the ${refused.at} option ${refused.text}", ctx)) as SdkError
   }
 
-  // Either switch puts the client in test mode, the mock transport included.
-  if (true == read(opts, "test.active") && null != Helpers.toMapAny(config["feature"])?.get("test")) {
+  // Either switch puts the client in test mode; the mock transport is on
+  // unless the caller switched the feature off itself.
+  if (true == read(opts, "test.active") && null != Helpers.toMapAny(config["feature"])?.get("test") &&
+    !Option.has(opts, Option.featurePath("test", "active"))) {
     place(opts, Option.featurePath("test", "active"), true)
   }
 
@@ -187,6 +189,7 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
     }
     variables = overlay(Struct.clone(found["variables"] ?: linkedMapOf<String, Any?>()),
       read(options, "server.variable"))
+    place(opts, Option.path("server.variable"), variables)
   }
 
   // A templated base URL takes each {name} from the server variables. An empty

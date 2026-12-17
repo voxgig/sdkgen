@@ -183,20 +183,9 @@ class SecretsTest {
 
     val KEY: String by lazy { Option.slotId(SCHEME) ?: "apikey" }
 
-    // A value at the option a slot of a scheme reads, its credential slot by
-    // default; nothing where the scheme has no such slot.
-    fun slotted(scheme: Map<String, Any?>?, slot: String?, value: Any?): MutableMap<String, Any?> {
-      val opts = linkedMapOf<String, Any?>()
-      Option.slotId(scheme, slot)?.let { RunnerSupport.place(opts, it, value) }
-      return opts
-    }
-
     // The options giving the scheme its credential, and Basic its password.
-    fun cred(value: Any?, pass: Any? = null): MutableMap<String, Any?> {
-      val opts = if (null == value) linkedMapOf() else slotted(SCHEME, null, value)
-      if (null != pass) Option.slotId(SCHEME, "pass")?.let { RunnerSupport.place(opts, it, pass) }
-      return opts
-    }
+    fun cred(value: Any?, pass: Any? = null): MutableMap<String, Any?> =
+      RunnerSupport.credential(value, pass, SCHEME)
 
     // Where the credential travels, as the scheme places it, and under the
     // DEFAULT client's auth.name, a header's lower-cased. Read from a default
@@ -1267,11 +1256,10 @@ class SecretsTest {
       }
       val w = Wire()
       w.apistatus = listOf(401, 200)
-      exchangeClient(w, "REFRESH01", null, chosen(slotted(scheme, "pass", "PASS01")))
+      exchangeClient(w, "REFRESH01", null, chosen(RunnerSupport.credential(null, "PASS01", scheme)))
         .direct(map("path" to "/thing"))
 
-      val opts = chosen(slotted(scheme, "pass", "PASS01"))
-      Option.slotId(scheme)?.let { RunnerSupport.place(opts, it, "ACCESS02") }
+      val opts = chosen(RunnerSupport.credential("ACCESS02", "PASS01", scheme))
       val fetchdef = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(keyed(opts)))
         .prepare(map("path" to "/"))
 

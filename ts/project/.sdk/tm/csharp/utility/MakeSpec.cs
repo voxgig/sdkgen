@@ -48,7 +48,7 @@ public static partial class SdkUtility
         // PrepareMethod), which the allow list can never contain.
         if (!SdkOption.Allows(SdkOption.Option(ctx, SdkOption.DERIVED.AllowMethod), ctx.Spec.Method))
         {
-            var allowMethod = SdkOption.Option(ctx, SdkOption.OPTION["allow.method"]) as string ?? "";
+            var allowMethod = SdkOption.ListText(SdkOption.Option(ctx, SdkOption.OPTION["allow.method"]));
             throw ctx.MakeError("spec_method_allow",
                 "Method \"" + ctx.Spec.Method + "\" not allowed by SDK option " +
                 SdkOption.Path("allow.method") + " value: \"" + allowMethod + "\"");

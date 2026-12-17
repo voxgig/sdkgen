@@ -145,25 +145,30 @@ class HmacTest {
     }
     val system = linkedMapOf<String, Any?>("fetch" to fetch)
     system.putAll(seam)
-    val opts = keyed(apikey, secret)
+    val opts = RunnerSupport.credential(apikey, secret, SCHEME)
     opts.putAll(linkedMapOf(
       "test" to linkedMapOf<String, Any?>("active" to test),
       "base" to BASE, "path" to linkedMapOf<String, Any?>("prefix" to "", "suffix" to ""),
       "auth" to linkedMapOf<String, Any?>("scheme" to SCHEME?.get("name")),
       "system" to system,
-      "feature" to feature,
+      "feature" to unmocked(feature),
     ))
     val sdk = ProjectNameSDK(RunnerSupport.atPath(opts))
     return sdk to sent
   }
 
-  // The options the signing scheme binds: its key's id and its secret.
-  private fun keyed(id: Any?, secret: Any?): MutableMap<String, Any?> {
-    val opts = linkedMapOf<String, Any?>()
-    val slot = Helpers.toMapAny(SCHEME?.get("slot")) ?: mapOf()
-    (slot["id"] as? String)?.let { RunnerSupport.place(opts, it, id) }
-    (slot["secret"] as? String)?.let { RunnerSupport.place(opts, it, secret) }
-    return opts
+  // Test mode answers from the mock unless the test feature is switched off,
+  // as these clients' own transport must answer.
+  private fun unmocked(feature: Any?): Any? {
+    if (!hasFeature("test")) {
+      return feature
+    }
+    if (feature is List<*>) {
+      return feature + listOf(linkedMapOf<String, Any?>("name" to "test", "active" to false))
+    }
+    val out = linkedMapOf<String, Any?>("test" to linkedMapOf<String, Any?>("active" to false))
+    (feature as? Map<String, Any?>)?.let { out.putAll(it) }
+    return out
   }
 
   private fun hmacOf(sdk: ProjectNameSDK): HmacFeature = sdk.features.first { it is HmacFeature } as HmacFeature
@@ -218,7 +223,7 @@ class HmacTest {
   }
 
   private fun live(base: String): ProjectNameSDK = signingAs(ProjectNameSDK(RunnerSupport.atPath(
-    keyed(APIKEY, SECRET).apply {
+    RunnerSupport.credential(APIKEY, SECRET, SCHEME).apply {
       putAll(linkedMapOf(
         "test" to linkedMapOf<String, Any?>("active" to false),
         "base" to base, "path" to linkedMapOf<String, Any?>("prefix" to "", "suffix" to ""),
@@ -553,7 +558,7 @@ class HmacTest {
         listOf("trace", "debug", "info", "warn", "error", "fatal").associateWith { sink }.toMutableMap())
     }
     if (hasFeature("debug")) {
-      feature["debug"] = linkedMapOf<String, Any?>("active" to true, "trace" to true, "onEntry" to sink)
+      feature["debug"] = linkedMapOf<String, Any?>("active" to true, "trace" to true, "sink" to sink)
     }
     if (hasFeature("audit")) {
       feature["audit"] = linkedMapOf<String, Any?>("active" to true, "sink" to sink)

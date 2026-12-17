@@ -64,9 +64,37 @@ class PrimaryUtilityTest {
         UTILITY = client.getUtility()
         r = OmniResolver.makeRunner(TEST_JSON_FILE, client).runner("primary", null)
         assertNotNull(r.spec, "primary section not found in test.json")
+        translatedCorpus(r.spec)
         RUN = r
       }
       return r
+    }
+
+    // The options a case gives, by id or by an earlier path, where this SDK sets
+    // them, with what makeOptions returns; an error naming an option by an
+    // earlier name names it by today's.
+    private fun translatedCorpus(spec: MutableMap<String, Any?>) {
+      for ((name, section) in spec) {
+        val sect = section as? MutableMap<String, Any?> ?: continue
+        val setup = Helpers.toMapAny(sect["DEF"])?.get("setup") as? MutableMap<String, Any?>
+        setup?.keys?.toList()?.forEach { key -> setup[key] = RunnerSupport.translated(Helpers.toMapAny(setup[key])) }
+        for (group in sect.values) {
+          val set = Helpers.toMapAny(group)?.get("set") as? List<*> ?: continue
+          for (kase in set.filterIsInstance<MutableMap<String, Any?>>()) {
+            for (keys in listOf(listOf("ctx"), listOf("in"), listOf("in", "config"))) {
+              val holder = keys.fold(kase as Any?) { node, key -> (node as? Map<*, *>)?.get(key) }
+                as? MutableMap<String, Any?>
+              val options = holder?.get("options")
+              if (options is Map<*, *>) holder["options"] = RunnerSupport.translated(options as Map<String, Any?>)
+            }
+            val match = kase["match"] as? MutableMap<String, Any?>
+            val out = match?.get("out")
+            if ("makeOptions" == name && out is Map<*, *>) match["out"] = RunnerSupport.translated(out as Map<String, Any?>)
+            val err = kase["err"]
+            if (err is String) kase["err"] = RunnerSupport.renamedText(err)
+          }
+        }
+      }
     }
 
     fun client(): ProjectNameSDK {
@@ -790,9 +818,6 @@ class PrimaryUtilityTest {
     }
   }
 
-  private fun placed(options: Any?): Any? =
-    if (options is Map<*, *>) RunnerSupport.atPath(options as Map<String, Any?>) else options
-
   @Test
   fun makeFetchDefNumberDigits() {
     val client = client()
@@ -818,18 +843,13 @@ class PrimaryUtilityTest {
       val inm = Helpers.toMapAny(args.getOrNull(0))
       val ctxmap = linkedMapOf<String, Any?>()
       if (inm != null) {
-        ctxmap["options"] = placed(inm["options"])
-        var config = Helpers.toMapAny(inm["config"])
-        if (config != null && config["options"] is Map<*, *>) {
-          config = LinkedHashMap(config)
-          config["options"] = placed(config["options"])
-        }
-        ctxmap["config"] = config ?: inm["config"]
+        ctxmap["options"] = inm["options"]
+        ctxmap["config"] = inm["config"]
       }
       val ctx = utility().makeContext(ctxmap, null)
       ctx.client = client()
       ctx.utility = utility()
-      RunnerSupport.atHome(utility().makeOptions(ctx))
+      utility().makeOptions(ctx)
     }
   }
 
@@ -1036,8 +1056,9 @@ class PrimaryUtilityTest {
       "this SDK's config declares no auth, so it places no credential",
     )
 
+    // The case sends its key as given: a scheme that encodes or signs it cannot.
     val setupOpts = RunnerSupport.keyed(
-      RunnerSupport.getSpec(run().spec, "prepareAuth", "DEF", "setup", "a"))
+      RunnerSupport.getSpec(run().spec, "prepareAuth", "DEF", "setup", "a"), RunnerSupport.RAW)
     Assumptions.assumeTrue(null != setupOpts, RunnerSupport.UNKEYED)
     val authClient = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(setupOpts!!))
     val authUtility = authClient.getUtility()

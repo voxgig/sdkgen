@@ -15,7 +15,6 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions
 import org.junit.jupiter.api.Test
 
-import KOTLINPACKAGE.core.Config
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.Entity
 import KOTLINPACKAGE.core.Helpers
@@ -664,12 +663,13 @@ class PipelineTest {
 
   private fun authScheme(sdkopts: Map<String, Any?>): Any? = Helpers.toMapAny(sdkopts["auth"])?.get("scheme")
 
-  // The first scheme decides what goes out: a key or a token as it is, HTTP
-  // Basic the user and password joined and base64-encoded (RFC 7617).
-  private val basic = "basic" == ((Config.sharedConfig()["schemes"] as? List<*>)?.firstOrNull() as? Map<*, *>)?.get("kind")
+  // The scheme decides what goes out: a key or a token as it is, HTTP Basic
+  // the user and password joined and base64-encoded (RFC 7617).
+  private fun basic(sdkopts: Map<String, Any?>?): Boolean =
+    "basic" == RunnerSupport.schemeOf(RunnerSupport.atPath(sdkopts ?: mapOf()))?.get("kind")
 
-  private fun sent(key: String, pass: String? = null): String =
-    if (basic) Base64.getEncoder().encodeToString("$key:${pass ?: ""}".toByteArray(Charsets.UTF_8)) else key
+  private fun sent(sdkopts: Map<String, Any?>?, key: String, pass: String? = null): String =
+    if (basic(sdkopts)) Base64.getEncoder().encodeToString("$key:${pass ?: ""}".toByteArray(Charsets.UTF_8)) else key
 
   // The credential the first scheme binds, with auth options of the test's own.
   private fun authOpts(key: Any?, auth: MutableMap<String, Any?>, pass: Any? = null): MutableMap<String, Any?> {
@@ -696,7 +696,7 @@ class PipelineTest {
     val ctx = plCtx(client, utility, null)
     ctx.spec = authSpec(null)
     utility.prepareAuth(ctx)
-    assertEquals(AuthCredential.expected(cred, "Bearer", sent("K")), AuthCredential.actual(ctx.spec!!, cred))
+    assertEquals(AuthCredential.expected(cred, "Bearer", sent(sdkopts, "K")), AuthCredential.actual(ctx.spec!!, cred))
   }
 
   @Test
@@ -708,7 +708,7 @@ class PipelineTest {
     val ctx = plCtx(client, utility, null)
     ctx.spec = authSpec(null)
     utility.prepareAuth(ctx)
-    assertEquals(AuthCredential.expected(cred, "", sent("K")), AuthCredential.actual(ctx.spec!!, cred))
+    assertEquals(AuthCredential.expected(cred, "", sent(sdkopts, "K")), AuthCredential.actual(ctx.spec!!, cred))
   }
 
   @Test
@@ -728,8 +728,8 @@ class PipelineTest {
     val sdkopts = authKeyed(fhMap("auth", fhMap("prefix", "Bearer")))
     val cred = AuthCredential.discover(authScheme(sdkopts))
     val client = plClient(sdkopts)
-    val options = RunnerSupport.atHome(client.optionsMap())
-    if (RunnerSupport.credential("").keys.any { Option.walk(options, it).let { v -> v is String && "" != v } }) {
+    if (RunnerSupport.slotIds(RunnerSupport.schemeOf(RunnerSupport.atPath(sdkopts)))
+        .any { Option.walk(client.optionsMap(), Option.OPTION.getValue(it).path).let { v -> v is String && "" != v } }) {
       // SDK options carry a configured credential; case not reproducible here.
       return
     }
@@ -757,7 +757,7 @@ class PipelineTest {
   @Test
   fun prepareAuth_basicSendsTheUserWithABlankPassword() {
     val cred = AuthCredential.discover(null)
-    if (!basic || null == cred || "headers" != cred.bag || "" != cred.pair) return
+    if (!basic(null) || null == cred || "headers" != cred.bag || "" != cred.pair) return
     val placed = { key: String, pass: String?, seed: Boolean ->
       val client = plClient(authOpts(key, fhMap("prefix", "Basic"), pass))
       val utility = client.getUtility()
@@ -766,9 +766,9 @@ class PipelineTest {
       utility.prepareAuth(ctx)
       AuthCredential.actual(ctx.spec!!, cred)
     }
-    assertEquals("Basic " + sent("K", "S"), placed("K", "S", false))
-    assertEquals("Basic " + sent("K"), placed("K", null, false))
-    assertEquals("Basic " + sent("K"), placed("K", "", false))
+    assertEquals("Basic " + sent(null, "K", "S"), placed("K", "S", false))
+    assertEquals("Basic " + sent(null, "K"), placed("K", null, false))
+    assertEquals("Basic " + sent(null, "K"), placed("K", "", false))
     assertEquals(null, placed("", "S", true))
   }
 
@@ -781,7 +781,7 @@ class PipelineTest {
     ctx.op = Operation(fhMap("name", "load", "entity", "episode", "input", "match", "points", points))
     // Options of its own, read as given: a context with no table.
     ctx.optable = null
-    ctx.options = RunnerSupport.atPath(fhMap("allow", fhMap("op", allow)))
+    ctx.options = RunnerSupport.atPath(fhMap("allow", fhMap("op", mutableListOf<Any?>(allow))))
     ctx.reqmatch = reqmatch
     ctx.match = linkedMapOf()
     return try {

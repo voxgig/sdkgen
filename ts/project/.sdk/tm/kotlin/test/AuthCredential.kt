@@ -24,7 +24,7 @@ data class AuthCredential(val bag: String, val name: String, val pair: String) {
     fun probe(both: Boolean, scheme: Any? = null): AuthCredential? {
       val auth = linkedMapOf<String, Any?>("prefix" to "Bearer")
       if (null != scheme) auth["scheme"] = scheme
-      val opts = RunnerSupport.credential("K", if (both) "S" else null)
+      val opts = RunnerSupport.credential("K", if (both) "S" else null, RunnerSupport.schemeNamed(scheme))
       opts["auth"] = auth
       val client = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(opts))
       val utility = client.getUtility()
