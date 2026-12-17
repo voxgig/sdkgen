@@ -232,7 +232,7 @@ describe("construction", function()
     local entry = require("utility.option").OPTION["clean.active"]
     local was = entry.required
     entry.required = true
-    local ok, err = pcall(sdk.new, runner.at_path({ base = KEYLESS_BASE,
+    local ok, err = pcall(sdk.new, runner.at_path({ base = KEYLESS_BASE, auth = false,
       clean = { active = false } }))
     entry.required = was
     assert.is_true(ok, "construction refused: " ..
