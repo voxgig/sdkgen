@@ -4037,7 +4037,12 @@ The `secrets` feature changes these files in each target.
 
 ## Upgrade to 4.79.1
 
-4.79.1 is a release of fixes. Nothing an application calls changes.
+4.79.1 is a release of fixes. Nothing an application calls changes but
+one `rust` call: given a raw body that is a list holding a value other than
+a byte, it now fails, where it sent no body and answered as if the body had
+gone, as
+[Expect a `rust` raw body that is not bytes to be refused](#expect-a-rust-raw-body-that-is-not-bytes-to-be-refused)
+describes.
 
 The publish workflow of a `ts` or `js` SDK runs its tests with no build step
 before them, as
@@ -4075,6 +4080,25 @@ a replacement. It now takes every member the client's utility holds, as in
 copy of the `custom` map. Requests are unchanged: the SDK reads the client's
 utility through the context, not through a copy.
 
+### Expect a `rust` raw body that is not bytes to be refused
+
+A `rust` SDK carries bytes as a list of byte values, the whole numbers from
+0 to 255 that `bytes_value` makes, since its `Value` has no type of its own
+for bytes. Before 4.79.1, a raw body given as a list that held any other
+value, such as `256`, `-1` or `1.5`, went out as a request with no body,
+and the call answered as if the body had gone. From 4.79.1 the call fails
+before anything is sent, with the code `binary_source_refused` and a
+message that names the first such item and its index: `The raw body is a
+list, which is sent as bytes, but it holds 256 at index 1, which is not a
+byte (a whole number from 0 to 255).`
+
+The `hmac` feature hashes a body as the transport reads it. Before 4.79.1 a
+`rust` client hashed such a list, or a number or boolean its transport sends
+as nothing, as JSON text. From 4.79.1 it hashes the body the transport sends.
+
+A string, or bytes made with `bytes_value(&[u8])`, goes as before. So does a
+raw body in every other target, which sends a list as its JSON text.
+
 ### Know which generated files change in 4.79.1
 
 The files of each target change as follows.
@@ -4096,6 +4120,10 @@ The files of each target change as follows.
 | `kotlin` | `core/Schema.kt` | The same as in `java`. |
 | `scala` | `core/Schema.scala` | The same as in `java`. |
 | `java`, `kotlin`, `scala` | `README.md` | Where a type has more fields than a JVM method takes parameters, names each such type and says that it is a class with a member per field. A model with no such type keeps its text. |
+| `rust` | `utility/prepare_body.rs` and `utility/media.rs` | A raw body that is a list holding a value other than a byte is refused with `binary_source_refused`. |
+| `rust` | `feature/hmac.rs` | The `hmac` feature hashes a body as the transport reads it, where it hashed a body that was not yet text as JSON. |
+| `rust` | `tests/codec_test.rs` | Tests that each raw write point refuses such a list and sends nothing. |
+| `rust` | `tests/feature/hmac/main.rs` | Tests that a list in the fetch definition is hashed as the transport reads it. |
 | `clojure` | `test/sdk/test/codec_test.clj`, `test/sdk/test/primary.clj`, `test/sdk/test/feature/hmac.clj`, `test/sdk/test/feature/secrets.clj` and `test/sdk/test/feature/binary/binary_test.clj` | Each reads the shared config, where it only reads it, rather than building a config of its own. |
 | `ocaml` | `test/primary_utility_test.ml` | Gives each case of the primary corpus a control of its own. A case's `transfer` was written into the client's control, so the fetch definition of a later case carried it, and an SDK with the body codecs failed `makeFetchDef.encoded[0]`. |
 
