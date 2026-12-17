@@ -1,7 +1,7 @@
 
 const { headerValue, isStream, defineHeader } = require('./MediaUtility')
 const {
-  hopRefusal, redirectRefused, registerCapability, resendBody, timedTransfer, transferOf,
+  cancelBody, hopRefusal, redirectRefused, registerCapability, resendBody, timedTransfer, transferOf,
 } = require('./TransferUtility')
 const { OPTION, featureOption, option } = require('./OptionUtility')
 const { apiOrigin, bareRefusal, isBare, markBare, originOf } = require('./OriginUtility')
@@ -85,19 +85,6 @@ function governed(ctx, fetchdef) {
  */
 function carriesFile(ctx) {
   return 0 < Object.keys(ctx.sources || {}).length
-}
-
-
-/**
- * @param {any} res
- * @returns {Promise<void>}
- */
-async function cancelBody(res) {
-  const body = res?.stream ?? res?.body
-  try {
-    await ('function' === typeof body?.cancel ? body.cancel() : body?.return?.())
-  }
-  catch (_e) { }
 }
 
 

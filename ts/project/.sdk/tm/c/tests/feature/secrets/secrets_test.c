@@ -77,20 +77,110 @@ static voxgig_value* keyed_or(voxgig_value* opts) {
     fn();                                                                      \
   } while (0)
 
-// The header the credential travels in: the DEFAULT client's auth.name,
-// lower-cased as prepare_auth sends it. Read from a default client because a
-// test's `auth: null` leaves no name to read. Computed once, held for the run.
-static const char* cred_header(void) {
+// Where the credential travels, as the config says prepare_auth places it,
+// and under the DEFAULT client's auth.name, a header's lower-cased. Read from
+// a default client because a test's `auth: null` leaves no name to read.
+// Computed once, held for the run.
+static const char* cred_in(void) {
+  return fh_placement(getp(at_home(getp(shared_config(), "options")), "auth"));
+}
+
+static const char* cred_name(void) {
   static char* name = NULL;
   if (NULL != name) return name;
   voxgig_value* v = getpath2(at_home(sdk_options_map(test_sdk(NULL, at_path(keyed_or(NULL))))),
     "auth", "name");
   const char* given = voxgig_is_string(v) ? voxgig_as_string(v) : "";
   name = strdup('\0' == given[0] ? "authorization" : given);
-  for (char* c = name; '\0' != *c; c++) {
-    if ('A' <= *c && *c <= 'Z') *c = (char)(*c - 'A' + 'a');
+  if (0 == strcmp(cred_in(), "header")) {
+    for (char* c = name; '\0' != *c; c++) {
+      if ('A' <= *c && *c <= 'Z') *c = (char)(*c - 'A' + 'a');
+    }
   }
   return name;
+}
+
+static int hex_digit(char c) {
+  if ('0' <= c && c <= '9') return c - '0';
+  if ('a' <= c && c <= 'f') return c - 'a' + 10;
+  if ('A' <= c && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+// n bytes of a query, percent-decoded, malloc'd.
+static char* pct_decode(const char* text, size_t n) {
+  char* out = (char*)malloc(n + 1);
+  size_t len = 0;
+  for (size_t i = 0; i < n; i++) {
+    if ('%' == text[i] && i + 2 < n && 0 <= hex_digit(text[i + 1]) && 0 <= hex_digit(text[i + 2])) {
+      out[len++] = (char)(hex_digit(text[i + 1]) * 16 + hex_digit(text[i + 2]));
+      i += 2;
+    } else {
+      out[len++] = text[i];
+    }
+  }
+  out[len] = '\0';
+  return out;
+}
+
+// n bytes of text after *found, a malloc'd text or NULL, joined with ", ".
+static void found_add(char** found, const char* text, size_t n) {
+  size_t have = NULL == *found ? 0 : strlen(*found) + 2;
+  char* next = (char*)realloc(*found, have + n + 1);
+  if (0 < have) memcpy(next + have - 2, ", ", 2);
+  memcpy(next + have, text, n);
+  next[have + n] = '\0';
+  *found = next;
+}
+
+// The credential a request carries where the scheme places it, or undef. A
+// request carrying it more than once reads as every copy, joined, so one still
+// holding the refused credential fails.
+static voxgig_value* placed(const char* url, voxgig_value* headers) {
+  const char* name = cred_name();
+  char* found = NULL;
+  if (0 == strcmp(cred_in(), "query")) {
+    const char* at = NULL == url ? NULL : strchr(url, '?');
+    for (const char* pair = NULL == at ? NULL : at + 1; NULL != pair;) {
+      size_t plen = strcspn(pair, "&");
+      size_t klen = strcspn(pair, "=&");
+      char* key = pct_decode(pair, klen);
+      if (0 == strcmp(key, name)) {
+        size_t from = klen < plen ? klen + 1 : plen;
+        char* value = pct_decode(pair + from, plen - from);
+        found_add(&found, value, strlen(value));
+        free(value);
+      }
+      free(key);
+      pair = '\0' == pair[plen] ? NULL : pair + plen + 1;
+    }
+  } else if (0 == strcmp(cred_in(), "cookie")) {
+    for (const char* piece = get_str(headers, "cookie"); NULL != piece;) {
+      size_t plen = strcspn(piece, ";");
+      size_t from = 0;
+      while (from < plen && ' ' == piece[from]) from++;
+      size_t to = plen;
+      while (from < to && ' ' == piece[to - 1]) to--;
+      size_t klen = strcspn(piece + from, "=;");
+      if (klen > to - from) klen = to - from;
+      if (strlen(name) == klen && 0 == strncmp(piece + from, name, klen)) {
+        size_t vfrom = from + klen < to ? from + klen + 1 : to;
+        found_add(&found, piece + vfrom, to - vfrom);
+      }
+      piece = '\0' == piece[plen] ? NULL : piece + plen + 1;
+    }
+  } else {
+    const char* value = get_str(headers, name);
+    if (NULL != value) found_add(&found, value, strlen(value));
+  }
+  voxgig_value* out = NULL == found ? v_undef() : v_str(found);
+  free(found);
+  return out;
+}
+
+static const char* placed_str(const char* url, voxgig_value* headers) {
+  voxgig_value* v = placed(url, headers);
+  return voxgig_is_string(v) ? voxgig_as_string(v) : NULL;
 }
 
 // ---- the recording live transport ------------------------------------------
@@ -140,7 +230,8 @@ static voxgig_value* live_fetch(void* ud, voxgig_value* args) {
   // of the SAME fetchdef in place before it retries, so a shared reference
   // would show the retry's token on the first attempt's record.
   voxgig_list_push(voxgig_as_list(r->calls),
-                   cmap(2, "url", v_str(url), "fetchdef", voxgig_clone(fetchdef)));
+                   cmap(3, "url", v_str(url), "fetchdef", voxgig_clone(fetchdef),
+                        "auth", placed(url, getp(fetchdef, "headers"))));
 
   if (NULL != strstr(url, r->tokenpath)) {
     int n = r->token++;
@@ -163,25 +254,21 @@ static voxgig_value* call_fetchdef(Rec* r, int i) {
   return getp(voxgig_getelem(r->calls, v_int(i), voxgig_new_undef()), "fetchdef");
 }
 
-// The credential header of call i, or NULL when absent. Presence is read
-// off the map directly: a present-but-EMPTY header is not suppression, and
-// get_str alone cannot tell the two apart.
+// The credential call i carried, or NULL when it carried none: a present but
+// EMPTY one is not suppression.
 static const char* call_auth(Rec* r, int i, bool* present) {
-  voxgig_value* headers = getp(call_fetchdef(r, i), "headers");
-  if (present) {
-    *present = voxgig_is_map(headers) &&
-      NULL != voxgig_map_get(voxgig_as_map(headers), cred_header());
-  }
-  return get_str(headers, cred_header());
+  const char* auth = get_str(voxgig_getelem(r->calls, v_int(i), voxgig_new_undef()), "auth");
+  if (present) *present = NULL != auth;
+  return auth;
 }
 
-// The header value prepare_auth writes for a token, in the form the DEFAULT
-// client's auth gives: under Basic the token is the key half of the encoded
-// pair, and a prefix is space-joined.
+// The value prepare_auth places for a token, in the form the DEFAULT client's
+// auth gives: under Basic the token is the key half of the encoded pair, and
+// a prefix is space-joined. The query and the cookie take the key as it is.
 static bool paired_is(const char* header, const char* token, const char* secret) {
   if (NULL == header) return false;
-  voxgig_value* auth = getp(at_home(sdk_options_map(test_sdk(NULL, at_path(keyed_or(NULL))))),
-    "auth");
+  voxgig_value* auth = 0 != strcmp(cred_in(), "header") ? v_map() :
+    getp(at_home(sdk_options_map(test_sdk(NULL, at_path(keyed_or(NULL))))), "auth");
   const char* prefix = get_str(auth, "prefix");
   bool basic = false;
   get_bool(auth, "basic", &basic);
@@ -496,7 +583,7 @@ static void t_provider_error_fails_entity_op(void) {
   FhOpResult res2 = fh_op(&h2, o);
   CHECK(res2.ok, "control: the entity op with a working chain succeeds");
   CHECK_INT_EQ(rec_count(calls2), 1, "control: the entity op reached the transport once");
-  CHECK(credential_is(get_str(rec_headers(calls2, 0), cred_header()), "CUSTOM01"),
+  CHECK(credential_is(placed_str(rec_url(calls2, 0), rec_headers(calls2, 0)), "CUSTOM01"),
         "control: the entity op carried the credential");
 }
 
@@ -713,7 +800,9 @@ static void t_exchange_401_rebuys_and_retries(void) {
 // Whichever scheme the client chose, and whatever it says of Basic, the
 // re-placed token is what prepare_auth places with it as the credential.
 static void t_exchange_retry_as_prepare_auth(void) {
-  for (int basic = 0; basic < 2; basic++) {
+  int fails = CT_FAILS;
+  int auths = 2;
+  for (int basic = 0; basic < auths; basic++) {
     const char* what = basic ? "auth {basic: true}" : "auth {}";
     Rec* r = rec_new();
     r->script[0] = 401;
@@ -731,7 +820,13 @@ static void t_exchange_retry_as_prepare_auth(void) {
     snprintf(why, sizeof(why), "%s: the re-placed token differs from prepare_auth's", what);
     CHECK_INT_EQ(r->api, 2, "re-placed: the request was tried again once");
     CHECK_STR_EQ(call_auth(r, 3, NULL),
-                 NULL == pe ? get_str(getp(fetchdef, "headers"), cred_header()) : NULL, why);
+                 NULL == pe ? placed_str(get_str(fetchdef, "url"), getp(fetchdef, "headers"))
+                            : NULL,
+                 why);
+  }
+  if (fails == CT_FAILS) {
+    printf("secrets: re-placed %d bought token(s) in the %s as prepareAuth places one\n",
+           auths, cred_in());
   }
 }
 
@@ -946,7 +1041,7 @@ static void t_exchange_test_mode_buys_nothing(void) {
   FhOpResult res = fh_op(&h, o);
   CHECK(res.ok, "test mode: the op succeeds");
   CHECK_INT_EQ(rec_count(calls), 1, "test mode: one call, and it is the API call");
-  CHECK(credential_is(get_str(rec_headers(calls, 0), cred_header()), "test-access_token"),
+  CHECK(credential_is(placed_str(rec_url(calls, 0), rec_headers(calls, 0)), "test-access_token"),
         "test mode: buys nothing and carries the deterministic fake token");
   CHECK_INT_EQ(fh_track_int(feats[0].f, "buys"), 1, "test mode: counted as a (fake) purchase");
 }
@@ -1460,11 +1555,16 @@ static void t_exchange_client_credentials(void) {
 
 // Off by the config where it declares no auth, else by `auth: null`: either
 // way the feature places no credential, buys no token and retries nothing.
+// The credential prepare_auth places, or a header or URL holding a secret.
 static bool carries(Rec* r, int i) {
   static const char* SECRETS[] = {"OFFKEY01", "OFFKEY02", "OFFREFRESH01", "ACCESS01", NULL};
   bool present = false;
   call_auth(r, i, &present);
   if (present) return true;
+  const char* url = get_str(voxgig_getelem(r->calls, v_int(i), voxgig_new_undef()), "url");
+  for (int s = 0; NULL != url && NULL != SECRETS[s]; s++) {
+    if (NULL != strstr(url, SECRETS[s])) return true;
+  }
   voxgig_value* headers = getp(call_fetchdef(r, i), "headers");
   if (!voxgig_is_map(headers)) return false;
   voxgig_map* m = voxgig_as_map(headers);

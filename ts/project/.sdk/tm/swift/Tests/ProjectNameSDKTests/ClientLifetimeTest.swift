@@ -49,9 +49,9 @@ final class ClientLifetimeTest: XCTestCase {
   }
 
   func liveOptions(_ wire: Wire, _ features: Value) -> VMap {
-    return vm(
+    return SdkRunner.atPath(vm(
       ("auth", .null), ("base", .string("http://127.0.0.1:1")),
-      ("system", .map(vm(("fetch", .nat(wire.fetch))))), ("feature", features))
+      ("system", .map(vm(("fetch", .nat(wire.fetch))))), ("feature", features)))
   }
 
   func testFreedWithEveryFeature() throws {
@@ -63,7 +63,7 @@ final class ClientLifetimeTest: XCTestCase {
       for name in gp(SdkConfig.makeConfig(), "feature").asMap.map({ Array($0.entries.keys) }) ?? [] {
         on.entries[name] = .map(vm(("active", .bool(true))))
       }
-      let client = ProjectNameSDK.testSDK(nil, vm(("feature", .map(on))))
+      let client = ProjectNameSDK.testSDK(nil, SdkRunner.atPath(vm(("feature", .map(on)))))
       _ = client.direct(vm(("path", .string("/thing"))))
       let failed = client.getUtility().makeContext(["opname": "load"], client.getRootCtx())
       XCTAssertThrowsError(try client.getUtility().makeError(failed, failed.makeError("thing_failed", "failed")))

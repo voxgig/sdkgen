@@ -64,21 +64,23 @@ const ORIGIN = 'the origin rule, apiOrigin and the bare mark, is in ts and js fi
 // entry that differs from what the target lacks fails, so the list shrinks
 // as each target is split.
 const PENDING: Record<string, { missing: string[], reason: string }> = {
-  clojure: { missing: allBut('Binary', 'PrepareAuth'),
+  clojure: { missing: allBut('Binary', 'MakeOptions', 'Option', 'PrepareAuth'),
     reason: 'the pipeline is one namespace, src/sdk/core.clj' },
-  scala: { missing: allBut('Binary', 'Fetcher', 'Graphql', 'MakeSpec', 'Media', 'PrepareAuth',
-    'Transfer'),
+  scala: { missing: allBut('Binary', 'Fetcher', 'Graphql', 'MakeOptions', 'MakeSpec', 'Media',
+    'Option', 'PrepareAuth', 'Transfer'),
     reason: 'grouped: FeatureUtils.scala, Make.scala, Misc.scala, Prepare.scala, ' +
       'Results.scala and Transform.scala' },
   swift: { missing: allBut('Binary', 'Fetcher', 'Graphql', 'MakeError', 'MakeOptions', 'Media',
-    'OpKey', 'PrepareAuth', 'Transfer'),
+    'OpKey', 'Option', 'PrepareAuth', 'Transfer'),
     reason: 'grouped: Feature.swift, Make.swift, Prepare.swift and ResultUtil.swift' },
-  zig: { missing: allBut('PrepareAuth'), reason: 'the pipeline is one file, core/utility.zig' },
-  ...Object.fromEntries(['csharp', 'elixir', 'go', 'kotlin', 'lua',
-    'ocaml'].map((target) => [target, { missing: ['Option', 'Origin'],
-    reason: 'the target does not read its options through the table yet, and ' + ORIGIN }])),
-  ...Object.fromEntries(['c', 'cpp', 'java', 'perl', 'php', 'py', 'rb',
-    'rust'].map((target) => [target, { missing: ['Origin'], reason: ORIGIN }])),
+  zig: { missing: allBut('MakeOptions', 'Option', 'PrepareAuth'),
+    reason: 'the pipeline beyond the option utilities is one file, core/utility.zig' },
+  go: { missing: ['Option', 'Origin'],
+    reason: 'the accessors are in core/option.go, where templates call them; ' +
+      'moving them waits for 5.0.0; and ' + ORIGIN },
+  ...Object.fromEntries(['c', 'cpp', 'csharp', 'elixir', 'java', 'kotlin', 'lua', 'ocaml',
+    'perl', 'php', 'py', 'rb', 'rust'].map((target) =>
+    [target, { missing: ['Origin'], reason: ORIGIN }])),
 }
 
 

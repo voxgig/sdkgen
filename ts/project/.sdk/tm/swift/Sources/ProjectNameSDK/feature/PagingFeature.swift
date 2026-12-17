@@ -224,7 +224,7 @@ public final class PagingFeature: BaseFeature {
     }
 
     // A link to another origin is recorded, never followed, and ends the walk.
-    let base = ctx.spec?.base ?? gp(ctx.options, "base").asString ?? ""
+    let base = ctx.spec?.base ?? option(ctx, OPTION["base"]).asString ?? ""
     if let link = gp(paging, "next").asString, let spec = ctx.spec {
       paging.entries["next"] = .string(PagingFeature.resolve(link, spec.url))
     }

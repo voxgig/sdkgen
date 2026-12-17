@@ -86,10 +86,10 @@ const TestEntity = cmp(function TestEntity(props: any) {
                (t/is-eq (count items) 1 "stream signal stops after first yield"))
              ;; Streaming feature active: yields from the streaming iterator.
              (when (vs/getpath (config/shared-config) "feature.streaming")
-               (let [ssdk (api/test-sdk (vs/jm "entity" seed) (vs/jm "feature" (vs/jm "streaming" (vs/jm "active" true))))]
+               (let [ssdk (api/test-sdk (vs/jm "entity" seed) (t/at-path (vs/jm "feature" (vs/jm "streaming" (vs/jm "active" true)))))]
                  (t/is-eq (count (vec (e-${e.name}/stream (api/${e.name} ssdk nil) "list" (vs/jm) nil))) 3
                           "stream (streaming active) yields all items"))
-               (let [csdk (api/test-sdk (vs/jm "entity" seed) (vs/jm "feature" (vs/jm "streaming" (vs/jm "active" true "chunkSize" 2))))
+               (let [csdk (api/test-sdk (vs/jm "entity" seed) (t/at-path (vs/jm "feature" (vs/jm "streaming" (vs/jm "active" true "chunkSize" 2)))))
                      batches (vec (e-${e.name}/stream (api/${e.name} csdk nil) "list" (vs/jm) nil))]
                  (t/is-eq (count batches) 2 "stream chunkSize groups items into 2 batches"))))))
 `)
@@ -105,7 +105,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
                                                  (vs/jm "ctrl" (vs/jm "throw" false)))))
                       0 "throw false ends the stream quietly")
              (when (vs/getpath (config/shared-config) "feature.rbac")
-               (let [denied (api/test-sdk nil (vs/jm "feature" (vs/jm "rbac" (vs/jm "active" true "deny" true))))]
+               (let [denied (api/test-sdk nil (t/at-path (vs/jm "feature" (vs/jm "rbac" (vs/jm "active" true "deny" true)))))]
                  (t/is-throws (fn [] (vec (e-${e.name}/stream (api/${e.name} denied nil) "list" (vs/jm) nil)))
                               "rbac_denied" "the rbac denial raises from the stream"))))))
   (t/run-check rec "gen-stream-ctrl-${e.name}"
@@ -121,7 +121,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
                              "init" (fn [_ctx _opts] nil)
                              "PreSpec" (fn [_ctx] (throw (RuntimeException. "${e.name} hook failed")))
                              "PreUnexpected" (fn [_ctx] (swap! seen inc))})
-                 ent (api/${e.name} (api/make-sdk (vs/jm "feature" (vs/jm "test" (vs/jm "active" true)) "extend" [hook])) nil)
+                 ent (api/${e.name} (t/extended-client (vs/jm "feature" (vs/jm "test" (vs/jm "active" true)) "extend" [hook])) nil)
                  err (try (e-${e.name}/list ent (vs/jm) nil) nil (catch Throwable e e))]
              (t/is-true (and (some? err) (.contains (str (.getMessage ^Throwable err)) "hook failed"))
                         "the hook's failure is raised")
@@ -143,7 +143,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
       .map(([k, v]) => JSON.stringify(k) + ' ' + JSON.stringify(v)).join(' ')
     Content(`  (t/run-check rec "gen-validate-${e.name}"
     (fn [] (when (vs/getpath (config/shared-config) "feature.validate")
-             (let [client (api/test-sdk nil (vs/jm "feature" (vs/jm "validate" (vs/jm "active" true))))]
+             (let [client (api/test-sdk nil (t/at-path (vs/jm "feature" (vs/jm "validate" (vs/jm "active" true)))))]
                (t/is-throws (fn [] (e-${e.name}/${bad.op} (api/${e.name} client nil) (vs/jm ${args}) nil))
                             "validate_failed" "validate refuses an invalid request")))))
 `)

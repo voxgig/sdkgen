@@ -15,6 +15,7 @@ local HmacFeature = require("feature.hmac_feature")
 local crypto = require("feature.hmac.crypto")
 local sign_digest = require("utility.sign_digest")
 local base64 = require("utility.clean").base64
+local runner = require("test.runner")
 
 
 -- The vendor's published example request, and the same request as a POST.
@@ -135,7 +136,7 @@ local function client(over, w)
     seam = { now = NOW, nonce = NONCE }
   end
   for k, v in pairs(seam) do system[k] = v end
-  return sdk.new({
+  return sdk.new(runner.at_path({
     test = { active = not over.live },
     apikey = over.apikey == nil and APIKEY or over.apikey,
     secret = over.secret == nil and SECRET or over.secret,
@@ -146,7 +147,7 @@ local function client(over, w)
     auth = { scheme = scheme().name },
     system = system,
     feature = over.feature or { hmac = { active = true } },
-  })
+  }))
 end
 
 local function direct(c, method, body, headers)
@@ -296,14 +297,14 @@ end
 local has_socket = pcall(require, "socket.http")
 
 local function live_client(base)
-  return sdk.new({
+  return sdk.new(runner.at_path({
     test = { active = false },
     apikey = APIKEY, secret = SECRET,
     base = base, prefix = "", suffix = "",
     allow = { op = "direct,graphql" },
     auth = { scheme = scheme().name },
     feature = { hmac = { active = true } },
-  })
+  }))
 end
 
 local function retry()

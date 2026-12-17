@@ -19,6 +19,33 @@ open Voxgig_struct
 
 module OpMap = Map.Make (String)
 
+(* An option as the generated table holds it (Sdk_schema.option_table): its
+ * slot, the path a caller sets it at, split once so a read parses nothing,
+ * the generator's path where the model moved it, the earlier paths a caller
+ * is refused at, its flags, and for an option that is off, its default and
+ * whether it is retired. *)
+type option_entry = {
+  oe_id : string;
+  oe_slot : int;
+  oe_path : string;
+  oe_keys : string list;
+  oe_home : string option;
+  oe_was : string list;
+  oe_active : bool;
+  oe_required : bool;
+  oe_secret : bool;
+  oe_retired : string option;
+  oe_default : value;
+  oe_feature : string option;
+  oe_key : string option;
+}
+
+let blank_option = {
+  oe_id = ""; oe_slot = -1; oe_path = ""; oe_keys = []; oe_home = None; oe_was = [];
+  oe_active = false; oe_required = false; oe_secret = false; oe_retired = None;
+  oe_default = Noval; oe_feature = None; oe_key = None;
+}
+
 (* The token of a kept partial download: plain data, never bytes or a path.
  * `tk_part` is the partial's base name beside the destination, `tk_sha256`
  * binds its content. The request data is a closed value union, so the token
@@ -158,6 +185,8 @@ and control = {
   (* Cancels the request: a Func answering true once cancelled, else Noval. *)
   mutable ctrl_signal : value;
   mutable ctrl_accept : string option; (* one of the point's declared response types *)
+  (* Headers for this call alone, over the client's headers option: a Map. *)
+  mutable ctrl_headers : value;
 }
 
 and operation = {
@@ -314,7 +343,11 @@ and feature = {
 and sdk_client = {
   mutable cl_mode : string;
   mutable cl_features : feature list;
+  (* A copy of the options construction validated: a write into it changes
+   * no request, since the pipeline reads the table on the root context. *)
   mutable cl_options : value;
+  (* The options the table holds, which client_options_map copies. *)
+  mutable cl_held : value;
   mutable cl_utility : utility;
   mutable cl_rootctx : ctx option;
   (* Feature tracking sink (py's dynamic client._retry / _cache / ...): a
@@ -587,6 +620,9 @@ and ctx = {
   mutable c_config : value;
   mutable c_entopts : value;
   mutable c_options : value;
+  (* Each option read once at construction, by slot: what the pipeline reads,
+   * shared by every context of one client. *)
+  mutable c_optable : value array option;
   (* The clean registry, beside the options rather than in them. *)
   mutable c_cleancfg : value;
   (* Shared by every context of one client, so by requests on other domains:

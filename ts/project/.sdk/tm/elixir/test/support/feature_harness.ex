@@ -169,7 +169,7 @@ defmodule ProjectName.FeatureHarness do
     utility = mk_utility(server)
 
     client =
-      mk_client(mode, S.jm(["base", base, "headers", S.clone(headers), "feature", S.jm([])]))
+      mk_client(mode, ProjectName.Omni.at_path(S.jm(["base", base, "headers", S.clone(headers), "feature", S.jm([])])))
 
     rootctx = mk_ctx(client, utility, mk_op("root", "_"), nil, nil)
 
@@ -188,7 +188,7 @@ defmodule ProjectName.FeatureHarness do
           Enum.each(H.entries(fspec_opts), fn {k, v} -> S.setprop(fopts, k, v) end)
         end
 
-        S.setprop(S.getprop(client, "options") |> S.getprop("feature"), S.getprop(feature, "name"), fopts)
+        S.setprop(S.getpath(S.getprop(client, "options"), ProjectName.Option.path("feature")), S.getprop(feature, "name"), fopts)
         init_fn = S.getprop(feature, "init")
         if S.isfunc(init_fn), do: init_fn.(rootctx, fopts)
         S.setprop(client, "features", S.getprop(client, "features") ++ [feature])

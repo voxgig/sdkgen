@@ -546,11 +546,11 @@ const Transport = struct {
 // A signing scheme places no credential in the request: its signature is
 // written on the transport's own copy, which no diagnostic reads.
 fn signs() bool {
-    const client = sdk.SDK.new(offline(h.jo(&.{
+    const client = sdk.SDK.new(fh.at_path(offline(h.jo(&.{
         .{ "apikey", h.vstr(CANARY_APIKEY) },
         .{ "secret", h.vstr(CANARY_SECRET) },
-    }))).ok;
-    const name = h.getpath(&.{ "auth", "scheme" }, client.options_map());
+    })))).ok;
+    const name = h.getpath(&.{ "auth", "scheme" }, fh.at_home(client.options_map()));
     const schemes = h.getp(client.get_root_ctx().config, "schemes");
     if (name != .string or schemes != .array) return false;
     for (schemes.array.data.items) |s| {
@@ -613,8 +613,8 @@ fn makeSdkWith(scenario: Scenario, sinks: *Sinks, clean_active: bool, extra: ?sd
     }));
     if (auth == .object) h.setp(options, "auth", auth);
 
-    if (extra) |f| return sdk.SDK.new_with(options, &.{ CaptureFeature.make(sinks), f }).ok;
-    return sdk.SDK.new_with(options, &.{CaptureFeature.make(sinks)}).ok;
+    if (extra) |f| return fh.extended_client(options, &.{ CaptureFeature.make(sinks), f }).ok;
+    return fh.extended_client(options, &.{CaptureFeature.make(sinks)}).ok;
 }
 
 // ---- the candidate operations, from the model ---------------------------
@@ -649,10 +649,10 @@ fn usableOp() ?Target {
         const filled = h.omap();
         for (cand.params) |p| h.setp(filled, p, h.vstr("p1"));
         for ([_]Value{ h.omap(), filled }) |mtch| {
-            const plain = sdk.SDK.new(offline(h.jo(&.{
+            const plain = sdk.SDK.new(fh.at_path(offline(h.jo(&.{
                 .{ "apikey", h.vstr(CANARY_APIKEY) },
                 .{ "system", h.jo(&.{.{ "fetch", Transport.make(.ok) }}) },
-            }))).ok;
+            })))).ok;
             if (cand.run(plain, h.clone(mtch), h.omap()).ok) {
                 return .{ .run = cand.run, .stream = cand.stream, .mtch = mtch };
             }
@@ -671,7 +671,7 @@ const BinaryTarget = struct { target: Target, media: Value };
 // binary, with every path parameter of that point filled in, and the media
 // type the point declares.
 fn binaryOp() ?BinaryTarget {
-    const plain = sdk.SDK.new(offline(h.jo(&.{.{ "apikey", h.vstr(CANARY_APIKEY) }}))).ok;
+    const plain = sdk.SDK.new(fh.at_path(offline(h.jo(&.{.{ "apikey", h.vstr(CANARY_APIKEY) }})))).ok;
     const entities = h.getp(plain.get_root_ctx().config, "entity");
     for (CANDIDATES) |cand| {
         const dot = std.mem.indexOfScalar(u8, cand.name, '.') orelse continue;
@@ -924,7 +924,7 @@ fn capabilitySdk(sinks: *Sinks, listed: bool, clean_active: bool, fetch: Value) 
         .{ "feature", feature },
         .{ "system", h.jo(&.{.{ "fetch", fetch }}) },
     }));
-    return sdk.SDK.new_with(options, &.{CaptureFeature.make(sinks)}).ok;
+    return fh.extended_client(options, &.{CaptureFeature.make(sinks)}).ok;
 }
 
 fn transfer(client: *sdk.SDK, def: TransferDef, ctrl: Value, sinks: *Sinks) ?*sdk.h.SdkError {
@@ -974,10 +974,10 @@ test "clean: no credential leaves the SDK in any form" {
 
     // A credential mistyped as a map is rejected by validation, whose message
     // quotes the value it rejected.
-    switch (sdk.SDK.new(offline(h.jo(&.{
+    switch (sdk.SDK.new(fh.at_path(offline(h.jo(&.{
         .{ "apikey", h.jo(&.{.{ "value", h.vstr(CANARY_APIKEY) }}) },
         .{ "clean", h.jo(&.{.{ "values", h.vstr(CANARY_VALUE) }}) },
-    })))) {
+    }))))) {
         .ok => try testing.expect(false),
         .err => |e| sinks.push("rejected", e.msg),
     }
@@ -1014,12 +1014,12 @@ test "clean: no credential leaves the SDK in any form" {
     try testing.expect(denied != null);
 
     // A client given no clean block at all masks by the schema defaults.
-    const bare = sdk.SDK.new(offline(h.jo(&.{
+    const bare = sdk.SDK.new(fh.at_path(offline(h.jo(&.{
         .{ "apikey", h.vstr(CANARY_APIKEY) },
         .{ "secret", h.vstr(CANARY_SECRET) },
         .{ "headers", h.jo(&.{.{ "X-Custom-Token", h.vstr(CANARY_HEADER) }}) },
         .{ "system", h.jo(&.{.{ "fetch", Transport.make(.notfound) }}) },
-    }))).ok;
+    })))).ok;
     const barerr = drive(bare, target, h.omap(), &sinks);
     try testing.expect(barerr != null);
 
@@ -1029,10 +1029,10 @@ test "clean: no credential leaves the SDK in any form" {
     sinks.value("direct", direct);
 
     // The clean registry holds every credential in plain form, and is no option.
-    const held = sdk.SDK.new(offline(h.jo(&.{
+    const held = fh.at_home(sdk.SDK.new(fh.at_path(offline(h.jo(&.{
         .{ "apikey", h.vstr(CANARY_APIKEY) },
         .{ "system", h.jo(&.{.{ "fetch", Transport.make(.ok) }}) },
-    }))).ok.options_map();
+    })))).ok.options_map());
     const heldjson = h.jsonify_compact(held);
     try testing.expectEqualStrings(CANARY_APIKEY, h.get_str(held, "apikey") orelse "");
     const heldat = std.mem.indexOf(u8, heldjson, CANARY_APIKEY) orelse heldjson.len;
@@ -1119,9 +1119,9 @@ test "clean: the sweep can see a leak: clean switched off shows the credential" 
 }
 
 test "clean: a registered value used as a property name is masked, collisions kept" {
-    const client = sdk.SDK.new(offline(h.jo(&.{
+    const client = sdk.SDK.new(fh.at_path(offline(h.jo(&.{
         .{ "clean", h.jo(&.{.{ "values", h.vstr("ZZVAL-abc123,ZZVAL-xyz789") }}) },
-    }))).ok;
+    })))).ok;
     const out = sdk.utilmod.clean_util(client.get_root_ctx(), h.jo(&.{
         .{ "ZZVAL-abc123", h.vnum(1) },
         .{ "ZZVAL-xyz789", h.vnum(2) },
@@ -1139,13 +1139,13 @@ test "clean: a registered value used as a property name is masked, collisions ke
 
 test "clean: the generated config's own clean block is honoured" {
     const utility = sdk.test_sdk(vnull(), vnull()).get_utility();
-    const config = h.jo(&.{.{ "options", h.jo(&.{.{ "clean", h.jo(&.{
+    const config = h.jo(&.{.{ "options", fh.at_path(h.jo(&.{.{ "clean", h.jo(&.{
         .{ "keys", h.vstr("zzsens") },
         .{ "values", h.vstr("CONFIG-SEEDED-1") },
-    }) }}) }});
+    }) }})) }});
     const ctx = utility.make_context(sdk.CtxSpec{
         .utility = utility,
-        .options = h.jo(&.{.{ "clean", h.jo(&.{.{ "values", h.vstr("CALLER-SEEDED-2") }}) }}),
+        .options = fh.at_path(h.jo(&.{.{ "clean", h.jo(&.{.{ "values", h.vstr("CALLER-SEEDED-2") }}) }})),
         .config = config,
     }, null);
     ctx.options = try utility.make_options(ctx);
@@ -1156,9 +1156,22 @@ test "clean: the generated config's own clean block is honoured" {
     const out = sdk.utilmod.clean_util(ctx, h.jo(&.{ .{ "my_zzsens", h.vstr("x") }, .{ "other", h.vstr("y") } }));
     try testing.expectEqualStrings(MASK, h.get_str(out, "my_zzsens") orelse "");
     try testing.expectEqualStrings("y", h.get_str(out, "other") orelse "");
-    const cfgclean = h.getp(h.getp(config, "options"), "clean");
+    const cfgclean = h.getp(fh.at_home(h.getp(config, "options")), "clean");
     try testing.expectEqualStrings("zzsens", h.get_str(cfgclean, "keys") orelse "");
     try testing.expectEqualStrings("CONFIG-SEEDED-1", h.get_str(cfgclean, "values") orelse "");
+}
+
+test "clean: a clean setting registers nothing, wherever the model places it" {
+    const utility = sdk.test_sdk(vnull(), vnull()).get_utility();
+    const ctx = utility.make_context(sdk.CtxSpec{
+        .utility = utility,
+        .options = fh.at_path(h.jo(&.{.{ "clean", h.jo(&.{.{ "keys", h.vstr("key,pass") }}) }})),
+        .config = h.jo(&.{.{ "options", h.omap() }}),
+    }, null);
+    ctx.options = try utility.make_options(ctx);
+    try testing.expectEqualStrings("a key,pass b", sdk.utilmod.clean_str_util(ctx, "a key,pass b"));
+    const out = sdk.utilmod.clean_util(ctx, h.jo(&.{.{ "pass", h.vstr("v") }}));
+    try testing.expectEqualStrings(MASK, h.get_str(out, "pass") orelse "");
 }
 
 // A feature's name is not a field name: a feature called secrets does not
@@ -1167,7 +1180,7 @@ test "clean: the generated config's own clean block is honoured" {
 // and id, is not read at all, and nor are rbac's rules, keyed by entity and
 // operation names.
 test "clean: a feature's name is read as a name" {
-    const client = sdk.SDK.new(offline(h.jo(&.{
+    const client = sdk.SDK.new(fh.at_path(offline(h.jo(&.{
         .{ "apikey", h.vstr(CANARY_APIKEY) },
         .{ "feature", h.jo(&.{
             .{ "secrets", h.jo(&.{
@@ -1192,7 +1205,7 @@ test "clean: a feature's name is read as a name" {
         .{ "entity", h.jo(&.{.{ "zztoken", h.jo(&.{.{ "alias", h.jo(&.{
             .{ "zzkey", h.vstr("PLAINALIAS-m2n4b6v8") },
         }) }}) }}) },
-    }))).ok;
+    })))).ok;
     const ctx = client.get_root_ctx();
     try testing.expectEqualStrings(
         "ZZNAME-feat123 " ++ MASK,

@@ -16,6 +16,7 @@ import KOTLINPACKAGE.core.FetcherFn
 import KOTLINPACKAGE.core.SdkClient
 import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.utility.CleanConfig
+import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.struct.Struct
 
 // Each attempt that reaches the base transport is signed afresh, with a new
@@ -39,7 +40,7 @@ class HmacFeature : BaseFeature("hmac", "0.0.1", true) {
       return
     }
 
-    val format = signingFormat(ctx.options) ?: return
+    val format = signingFormat(ctx) ?: return
     this.format = format
 
     // The signature's header is masked by its name, as a credential header is.
@@ -59,22 +60,23 @@ class HmacFeature : BaseFeature("hmac", "0.0.1", true) {
   @Suppress("UNCHECKED_CAST")
   private fun sign(ctx: Context, url: String, fetchdef: MutableMap<String, Any?>): MutableMap<String, Any?> {
     val format = this.format!!
-    val options = ctx.options ?: ctx.client?.optionsMap() ?: linkedMapOf()
-    val testmode = true == Struct.getpath(options, listOf("__derived__", "testmode"))
+    val testmode = true == Option.option(ctx, Option.DERIVED.testmode)
 
     val held = held()
-    val id = if (filled(held)) held!! else (options["apikey"] as? String ?: "")
-    val secret = options["secret"] as? String ?: ""
+    val id = if (filled(held)) held!! else (Option.option(ctx, Option.OPTION["apikey"]) as? String ?: "")
+    val secret = Option.option(ctx, Option.OPTION["password"]) as? String ?: ""
     if ("" == id || "" == secret) {
       if (testmode) {
         return fetchdef
       }
-      throw refuse(ctx, "hmac_credential", "the hmac scheme signs with the apikey and secret " +
-        "options, and " + (if ("" != id) "secret" else "apikey") + " is not set")
+      throw refuse(ctx, "hmac_credential", "the hmac scheme signs with the " + Option.path("apikey") +
+        " and " + Option.path("password") + " options, and " +
+        Option.path(if ("" != id) "password" else "apikey") + " is not set")
     }
 
     val key = keyBytes(secret, format["decode"].toString())
-      ?: throw refuse(ctx, "hmac_secret", "the secret option is not " + format["decode"])
+      ?: throw refuse(ctx, "hmac_secret", "the " + Option.path("password") + " option is not " +
+        format["decode"])
 
     val signParts = format["sign"] as List<Any?>
     val valueParts = format["value"] as List<Any?>
@@ -85,9 +87,8 @@ class HmacFeature : BaseFeature("hmac", "0.0.1", true) {
         body + " body cannot be hashed without buffering it")
     }
 
-    val seam = if (testmode) Struct.getprop(options, "system", null) else null
-    val seamNonce = Struct.getprop(seam, "nonce", null)
-    val seamNow = Struct.getprop(seam, "now", null)
+    val seamNonce = if (testmode) Option.option(ctx, Option.OPTION["system.nonce"]) else null
+    val seamNow = if (testmode) Option.option(ctx, Option.OPTION["system.now"]) else null
     val nonce = format["nonce"] as Map<String, Any?>
     val bodyFormat = format["body"] as Map<String, Any?>
     val at = URI(url)
@@ -136,9 +137,9 @@ class HmacFeature : BaseFeature("hmac", "0.0.1", true) {
 
     // The chosen scheme's format; none where the client authenticates some other way.
     @Suppress("UNCHECKED_CAST")
-    fun signingFormat(options: Map<String, Any?>?): Map<String, Any?>? {
-      val scheme = Struct.getpath(options, listOf("__derived__", "scheme")) as? Map<String, Any?>
-      return if (null == options?.get("auth") || "hmac" != scheme?.get("kind")) null
+    fun signingFormat(ctx: Context): Map<String, Any?>? {
+      val scheme = Option.option(ctx, Option.DERIVED.scheme) as? Map<String, Any?>
+      return if (null == Option.option(ctx, Option.OPTION["auth"]) || "hmac" != scheme?.get("kind")) null
         else scheme["hmac"] as? Map<String, Any?>
     }
 

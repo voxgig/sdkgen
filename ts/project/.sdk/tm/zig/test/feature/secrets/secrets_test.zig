@@ -38,12 +38,12 @@
 // names it only when the model activates `secrets`, alongside the feature
 // source and the vendored library.
 //
-// ONE MODULE. A zig test module reaches only its own directory subtree, so
-// this file cannot `@import("../../fh.zig")`; the small harness it needs is
-// here, and the SDK is reached by module name.
+// A zig test module reaches only its own directory subtree, so the SDK and
+// the shared harness, test/fh.zig, are reached by module name.
 
 const std = @import("std");
 const sdk = @import("sdk");
+const fh = @import("fh");
 const h = sdk.h;
 const Value = sdk.Value;
 const testing = std.testing;
@@ -73,87 +73,97 @@ fn present() bool {
 // Read from the config, never from a probe: an SDK whose config declares no
 // auth places no credential, and these tests assert on the one it places.
 fn placesCredential() bool {
-    if (h.getp(h.getp(sdk.make_config(), "options"), "auth") == .object) return placesKey();
+    if (h.getp(fh.at_home(h.getp(sdk.make_config(), "options")), "auth") == .object) return placesKey();
     std.debug.print("\n  SKIP secrets: this SDK's config declares no auth, so it places no credential\n", .{});
     return false;
 }
 
 // An SDK whose clients sign, and that declares no scheme to pin, places no key.
 fn placesKey() bool {
-    if (keyed(vnull()) != null) return true;
-    std.debug.print("\n  SKIP secrets: {s}\n", .{UNKEYED});
+    if (fh.keyed(vnull()) != null) return true;
+    std.debug.print("\n  SKIP secrets: {s}\n", .{fh.UNKEYED});
     return false;
 }
 
-// fh.zig's keyed, which this module cannot import: where a client of these
-// options would sign, they are pinned to the first declared scheme placing a
-// key where the primary does; null where there is none.
-const UNKEYED = "a client of these options signs, and this SDK declares no scheme " ++
-    "placing a credential where its primary does";
-
-fn placement(auth: Value) []const u8 {
-    const in = h.get_str(auth, "in") orelse "";
-    return if (0 == in.len) "header" else in;
-}
-
-fn keyed(opts: Value) ?Value {
-    const given = h.omap();
-    if (opts == .object) {
-        var it = opts.object.iterator();
-        while (it.next()) |kv| h.setp(given, kv.key_ptr.*, kv.value_ptr.*);
-    }
-    const scope = h.omap();
-    for ([_][]const u8{ "auth", "server", "base" }) |key| {
-        if (given.object.get(key)) |val| h.setp(scope, key, val);
-    }
-    const config = sdk.make_config();
-    const schemes = h.getp(config, "schemes");
-    if (schemes != .array) return given;
-    const name = h.get_str(h.getp(sdk.test_sdk(vnull(), scope).options_map(), "auth"), "scheme") orelse return given;
-    var signs = false;
-    for (schemes.array.data.items) |s| {
-        if (std.mem.eql(u8, h.get_str(s, "name") orelse "", name)) {
-            signs = std.mem.eql(u8, h.get_str(s, "kind") orelse "", "hmac");
-            break;
-        }
-    }
-    if (!signs) return given;
-    const primary = placement(h.getpath(&.{ "options", "auth" }, config));
-    for (schemes.array.data.items) |s| {
-        if (std.mem.eql(u8, h.get_str(s, "kind") orelse "", "hmac")) continue;
-        if (!std.mem.eql(u8, placement(h.getp(s, "auth")), primary)) continue;
-        const auth = h.omap();
-        const was = h.getp(given, "auth");
-        if (was == .object) {
-            var it = was.object.iterator();
-            while (it.next()) |kv| h.setp(auth, kv.key_ptr.*, kv.value_ptr.*);
-        }
-        h.setp(auth, "scheme", h.getp(s, "name"));
-        h.setp(given, "auth", auth);
-        return given;
-    }
-    return null;
-}
-
-// Where the API's scheme signs, each client is pinned to one placing a key.
+// Where the API's scheme signs, each client is pinned to one placing a key,
+// and the options go where this SDK's model sets them.
 fn keyed_or(opts: Value) Value {
-    return keyed(opts) orelse opts;
+    return fh.at_path(fh.keyed(opts) orelse opts);
 }
 
-// The header the credential travels in: the DEFAULT client's auth.name,
-// lower-cased as prepare_auth sends it. Read from a default client because a
-// test's `auth: null` leaves no name to read. Computed once.
-var credheader: ?[]const u8 = null;
+// Where the credential travels, as the config says prepare_auth places it,
+// and under the DEFAULT client's auth.name, a header's lower-cased. Read from
+// a default client because a test's `auth: null` leaves no name to read.
+// Computed once.
+var credin: ?[]const u8 = null;
+var credname: ?[]const u8 = null;
 
-fn cred_header() []const u8 {
-    if (credheader) |name| return name;
+fn cred_in() []const u8 {
+    if (credin) |in| return in;
+    const in = fh.placement(h.getp(fh.at_home(h.getp(sdk.make_config(), "options")), "auth"));
+    credin = in;
+    return in;
+}
+
+fn cred_name() []const u8 {
+    if (credname) |name| return name;
     const client = sdk.test_sdk(vnull(), keyed_or(vnull()));
-    const name: []const u8 = switch (h.getpath(&.{ "auth", "name" }, client.options_map())) {
-        .string => |s| if (s.len == 0) "authorization" else std.ascii.allocLowerString(h.A(), s) catch "authorization",
+    const header = std.mem.eql(u8, cred_in(), "header");
+    const name: []const u8 = switch (h.getpath(&.{ "auth", "name" }, fh.at_home(client.options_map()))) {
+        .string => |s| if (s.len == 0) "authorization" else if (!header) s else std.ascii.allocLowerString(h.A(), s) catch "authorization",
         else => "authorization",
     };
-    credheader = name;
+    credname = name;
     return name;
+}
+
+fn pct_decode(text: []const u8) []const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < text.len) : (i += 1) {
+        if ('%' == text[i] and i + 2 < text.len and std.ascii.isHex(text[i + 1]) and std.ascii.isHex(text[i + 2])) {
+            out.append(h.A(), std.fmt.parseInt(u8, text[i + 1 .. i + 3], 16) catch 0) catch {};
+            i += 2;
+        } else {
+            out.append(h.A(), text[i]) catch {};
+        }
+    }
+    return out.items;
+}
+
+// The credential a request carries where the scheme places it. A request
+// carrying it more than once reads as every copy, joined, so one still
+// holding the refused credential fails.
+fn placed(url: []const u8, headers: Value) ?[]const u8 {
+    var found: std.ArrayList([]const u8) = .empty;
+    if (std.mem.eql(u8, cred_in(), "query")) {
+        if (std.mem.indexOfScalar(u8, url, '?')) |at| {
+            var pairs = std.mem.splitScalar(u8, url[at + 1 ..], '&');
+            while (pairs.next()) |pair| {
+                const eq = std.mem.indexOfScalar(u8, pair, '=') orelse pair.len;
+                if (!std.mem.eql(u8, pct_decode(pair[0..eq]), cred_name())) continue;
+                found.append(h.A(), pct_decode(pair[@min(eq + 1, pair.len)..])) catch {};
+            }
+        }
+    } else if (std.mem.eql(u8, cred_in(), "cookie")) {
+        var pieces = std.mem.splitScalar(u8, h.get_str(headers, "cookie") orelse "", ';');
+        while (pieces.next()) |piece| {
+            const cookie = std.mem.trim(u8, piece, " \t");
+            const eq = std.mem.indexOfScalar(u8, cookie, '=') orelse cookie.len;
+            if (!std.mem.eql(u8, cookie[0..eq], cred_name())) continue;
+            found.append(h.A(), cookie[@min(eq + 1, cookie.len)..]) catch {};
+        }
+    } else if (h.get_str(headers, cred_name())) |value| {
+        found.append(h.A(), value) catch {};
+    }
+    if (0 == found.items.len) return null;
+    return std.mem.join(h.A(), ", ", found.items) catch null;
+}
+
+// A URL as sent, but for the query where the credential rides in it.
+fn sans_query(url: []const u8) []const u8 {
+    if (!std.mem.eql(u8, cred_in(), "query")) return url;
+    return url[0 .. std.mem.indexOfScalar(u8, url, '?') orelse url.len];
 }
 
 // ---- the counted transport ---------------------------------------------
@@ -204,7 +214,7 @@ const Wire = struct {
             "";
         const fetchdef: Value = if (arg == .array and 2 <= arg.array.data.items.len) arg.array.data.items[1] else vnull();
         const headers = h.getp(fetchdef, "headers");
-        const auth: ?[]const u8 = if (h.get_str(headers, cred_header())) |a| (h.A().dupe(u8, a) catch a) else null;
+        const auth = placed(url, headers);
         const body: ?[]const u8 = if (h.get_str(fetchdef, "body")) |b| (h.A().dupe(u8, b) catch b) else null;
         const redirect = h.get_str(fetchdef, "redirect");
         var values: std.ArrayList(u8) = .empty;
@@ -349,11 +359,13 @@ fn count_named(client: *sdk.SDK, name: []const u8) usize {
     return n;
 }
 
-// The header value prepare_auth writes for a token, in the form the DEFAULT
+// The value prepare_auth writes for a token, in the form the DEFAULT
 // client's auth gives: under Basic the token is the key half of the encoded
-// pair, and a prefix is space-joined.
+// pair, and a prefix is space-joined. The query and the cookie take the key
+// as it is.
 fn credential(token: []const u8, secret: []const u8) []const u8 {
-    const auth = h.getp(sdk.test_sdk(vnull(), keyed_or(vnull())).options_map(), "auth");
+    if (!std.mem.eql(u8, cred_in(), "header")) return token;
+    const auth = h.getp(fh.at_home(sdk.test_sdk(vnull(), keyed_or(vnull())).options_map()), "auth");
     const prefix: []const u8 = switch (h.getp(auth, "prefix")) {
         .string => |p| p,
         else => "",
@@ -377,7 +389,7 @@ fn paired_is(auth: ?[]const u8, token: []const u8, secret: []const u8) !void {
     const got = auth orelse "";
     const want = credential(token, secret);
     if (!std.mem.eql(u8, got, want)) {
-        std.debug.print("expected the {s} header to carry {s} as {s}, got: {s}\n", .{ cred_header(), token, want, got });
+        std.debug.print("expected the {s} {s} to carry {s} as {s}, got: {s}\n", .{ cred_in(), cred_name(), token, want, got });
         return error.TestUnexpectedResult;
     }
 }
@@ -518,7 +530,7 @@ test "secrets active: an omitted apikey defers to the chain at the transport sea
 
     // The options map is never written: the credential lives in feature
     // state and is injected on the wire.
-    try testing.expectEqualStrings("", h.get_str(client.options_map(), "apikey") orelse "");
+    try testing.expectEqualStrings("", h.get_str(fh.at_home(client.options_map()), "apikey") orelse "");
 }
 
 test "secrets active: the env provider reads the environment handed in" {
@@ -763,7 +775,7 @@ test "secrets active: auth null suppresses the credential, chain or no chain" {
     try testing.expect(w.api()[0].auth == null);
 
     // And options.auth survives validate as a PRESENT null, not a default.
-    const opts = client.options_map();
+    const opts = fh.at_home(client.options_map());
     try testing.expect(opts == .object);
     const raw = opts.object.get("auth") orelse return error.TestUnexpectedResult;
     try testing.expect(raw == .null);
@@ -910,7 +922,7 @@ test "secrets exchange: a 401 buys another token and retries the SAME request" {
     try testing.expect(w.api().len == 2);
     try credential_is(w.api()[0].auth, "ACCESS01");
     try credential_is(w.api()[1].auth, "ACCESS02");
-    try testing.expectEqualStrings(w.api()[0].url, w.api()[1].url);
+    try testing.expectEqualStrings(sans_query(w.api()[0].url), sans_query(w.api()[1].url));
 }
 
 test "secrets exchange: a token bought on a refusal is placed as prepare_auth places it" {
@@ -928,7 +940,8 @@ test "secrets exchange: a token bought on a refusal is placed as prepare_auth pl
 // re-placed token is what prepare_auth places with it as the credential.
 test "secrets exchange: a token bought on a refusal is re-placed as prepare_auth places it for the same options" {
     if (!present() or !placesCredential()) return error.SkipZigTest;
-    for ([_]bool{ false, true }) |basic| {
+    const basics = [_]bool{ false, true };
+    for (basics) |basic| {
         const auth = if (basic) h.jo(&.{.{ "basic", h.vbool(true) }}) else h.omap();
         const w = Wire.new();
         w.apistatus = &.{ 401, 200 };
@@ -942,14 +955,15 @@ test "secrets exchange: a token bought on a refusal is re-placed as prepare_auth
             .{ "auth", h.clone(auth) },
         })));
         const fetchdef = try prepared.prepare(h.jo(&.{.{ "path", h.vstr("/") }}));
-        const placed = h.get_str(h.getp(fetchdef, "headers"), cred_header()) orelse "";
-        if (!std.mem.eql(u8, w.api()[1].auth orelse "", placed)) {
+        const expected = placed(h.get_str(fetchdef, "url") orelse "", h.getp(fetchdef, "headers")) orelse "";
+        if (!std.mem.eql(u8, w.api()[1].auth orelse "", expected)) {
             std.debug.print("auth {s}: the re-placed token differs from prepare_auth's: {s} against {s}\n", .{
-                h.jsonify_compact(auth), w.api()[1].auth orelse "", placed,
+                h.jsonify_compact(auth), w.api()[1].auth orelse "", expected,
             });
             return error.TestUnexpectedResult;
         }
     }
+    std.debug.print("\nsecrets: re-placed {d} bought token(s) in the {s} as prepareAuth places one\n", .{ basics.len, cred_in() });
 }
 
 // The refresh grant renews a token past its expires_in before it is sent, as
@@ -1316,7 +1330,7 @@ const Mover = struct {
         const url: []const u8 = if (arg.array.data.items[0] == .string) arg.array.data.items[0].string else "";
         const fetchdef = arg.array.data.items[1];
         if (!std.mem.startsWith(u8, url, "http://api.test/")) self.elsewhere += 1;
-        if (std.mem.endsWith(u8, url, "/api/thing")) return response(200, h.jo(&.{.{ "ok", h.vbool(true) }}));
+        if (std.mem.endsWith(u8, sans_query(url), "/api/thing")) return response(200, h.jo(&.{.{ "ok", h.vbool(true) }}));
         try self.calls.append(h.A(), try std.fmt.allocPrint(h.A(), "{s} {s} {s} {s}", .{
             url,
             h.get_str(fetchdef, "method") orelse "",
@@ -1526,8 +1540,9 @@ test "secrets client credentials: the grant buys a token with the client's own c
     w = Wire.new();
     res = direct_probe(secrets_client(w, h.omap(), grant_opts(vnull(), h.ja(&.{}))));
     try testing.expect(!(h.get_bool(res, "ok") orelse true));
-    try testing.expect(contains(h.get_str(res, "err") orelse "", "no client credentials: the provider chain has no " ++
-        "'client.id', and feature.secrets.exchange.clientid is unset"));
+    const unset = std.fmt.allocPrint(h.A(), "no client credentials: the provider chain has no " ++
+        "'client.id', and {s}.clientid is unset", .{sdk.option.feature_path("secrets", "exchange")}) catch unreachable;
+    try testing.expect(contains(h.get_str(res, "err") orelse "", unset));
     try testing.expect(w.calls.items.len == 0);
 
     // No system.fetch: a supplied one is the caller's, and is not guarded.
@@ -1599,14 +1614,14 @@ fn carries(c: Call) bool {
     if (c.auth != null) return true;
     const secrets = [_][]const u8{ "OFFKEY01", "OFFKEY02", "OFFREFRESH01", "ACCESS01" };
     for (secrets) |secret| {
-        if (contains(c.values, secret)) return true;
+        if (contains(c.values, secret) or contains(c.url, secret)) return true;
     }
     return false;
 }
 
 test "auth off: the feature places no credential and buys no token" {
     if (!present()) return error.SkipZigTest;
-    const declared = h.getp(h.getp(sdk.make_config(), "options"), "auth") == .object;
+    const declared = h.getp(fh.at_home(h.getp(sdk.make_config(), "options")), "auth") == .object;
     var sent: usize = 0;
     var credentials: usize = 0;
     var bought: usize = 0;

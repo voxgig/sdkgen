@@ -425,12 +425,7 @@ final class ${Name}CleanTest: XCTestCase {
   // A signing scheme places no credential in the request: its signature is
   // written on the transport's own copy, which no diagnostic reads.
   static func signs() -> Bool {
-    let sdk = ${Name}SDK(offline(vm(("apikey", .string(canaryApikey)),
-                                     ("secret", .string(canarySecret)))))
-    let name = gpath(sdk.optionsMap(), "auth", "scheme")
-    return (gp(SdkConfig.sharedConfig(), "schemes").asList?.items ?? []).contains {
-      name == gp($0, "name") && "hmac" == gp($0, "kind").asString
-    }
+    SdkRunner.signs(nil)
   }
 
   // Every diagnostic feature this SDK ships, each with a capturing sink.
@@ -493,7 +488,7 @@ ${cost ? `    if hasFeature("cost") {
     opts.entries["extend"] = .list(VList(extend))
     opts.entries["utility"] = .map(vm(("fetcher", .nat(fetch))))
     if let a = auth { opts.entries["auth"] = .map(a) }
-    return ${Name}SDK(${Name}CleanTest.offline(opts))
+    return SdkRunner.extendedClient(${Name}CleanTest.offline(opts))
   }
 
   // Emitted from the model: every active entity with the operations it
@@ -529,7 +524,7 @@ ${candidateLines}
     let opts = VMap()
     opts.entries["apikey"] = .string(canaryApikey)
     opts.entries["utility"] = .map(vm(("fetcher", .nat(fetch))))
-    let plain = ${Name}SDK(${Name}CleanTest.offline(opts))
+    let plain = ${Name}SDK(SdkRunner.atPath(${Name}CleanTest.offline(opts)))
     for candidate in candidates {
       for op in candidate.ops {
         let filled: [String] = candidate.params[op] ?? []
@@ -672,7 +667,7 @@ ${candidateLines}
     let entities = gp(SdkConfig.makeConfig(), "entity").asMap?.entries ?? [:]
     let plainopts = VMap()
     plainopts.entries["apikey"] = .string(canaryApikey)
-    let plain = ${Name}SDK(${Name}CleanTest.offline(plainopts))
+    let plain = ${Name}SDK(SdkRunner.atPath(${Name}CleanTest.offline(plainopts)))
     var out: [CapSlot] = []
     for name in entities.keys.sorted() {
       guard let make = CodecEntities.entities[name] else { continue }
@@ -776,7 +771,7 @@ ${candidateLines}
     opts.entries["feature"] = .map(feature)
     opts.entries["extend"] = .list(VList([.nat(CaptureFeature(box))]))
     opts.entries["system"] = .map(vm(("fetch", .nat(fetch))))
-    return ${Name}SDK(opts)
+    return SdkRunner.extendedClient(opts)
   }
 
   static func capTransfer(_ sdk: ${Name}SDK, _ slot: CapSlot, _ ctrl: VMap, _ box: SinkBox) -> Error? {
@@ -839,8 +834,8 @@ ${candidateLines}
 
     // A credential mistyped as a map traps at construction, so the refusal
     // that trap carries is cleaned here as makeOptions cleans it.
-    let quotectx = Context(["options": vm(("apikey", .string(canaryApikey)),
-      ("clean", .map(vm(("values", .string(canaryValue))))))], nil)
+    let quotectx = Context(["options": SdkRunner.atPath(vm(("apikey", .string(canaryApikey)),
+      ("clean", .map(vm(("values", .string(canaryValue)))))))], nil)
     quotectx.options = makeOptionsUtil(quotectx)
     let refusal = cleanUtil(quotectx, .string("invalid options: Expected field apikey to be string, " +
       "but found map: {\\"value\\":\\"" + canaryApikey + "\\",\\"note\\":\\"" + canaryValue + "\\"}"))
@@ -870,10 +865,10 @@ ${candidateLines}
 
     // The generated config's own clean block is read beside the caller's,
     // and is not changed by it.
-    let config = vm(("options", .map(vm(("clean", .map(vm(
-      ("keys", .string("zzsens")), ("values", .string(canaryConfig)))))))))
-    let cfgctx = Context(
-      ["config": config, "options": vm(("clean", .map(vm(("values", .string(canaryValue))))))], nil)
+    let config = vm(("options", .map(SdkRunner.atPath(vm(("clean", .map(vm(
+      ("keys", .string("zzsens")), ("values", .string(canaryConfig))))))))))
+    let cfgctx = Context(["config": config,
+      "options": SdkRunner.atPath(vm(("clean", .map(vm(("values", .string(canaryValue)))))))], nil)
     cfgctx.options = makeOptionsUtil(cfgctx)
     let seeded = cleanUtil(cfgctx, .string("config " + canaryConfig + " caller " + canaryValue)).asString ?? ""
     box.sinks.append(Sink(name: "config-clean", text: seeded))
@@ -881,8 +876,9 @@ ${candidateLines}
     let bykey = cleanUtil(cfgctx, .map(vm(("my_zzsens", .string("x")), ("other", .string("y"))))).asMap
     XCTAssertEqual(bykey?.entries["my_zzsens"], Value.string(mask))
     XCTAssertEqual(bykey?.entries["other"], Value.string("y"))
-    XCTAssertEqual(gpath(config, "options", "clean", "values"), .string(canaryConfig))
-    XCTAssertEqual(gpath(config, "options", "clean", "keys"), .string("zzsens"))
+    let cfgheld = SdkRunner.atHome(gp(config, "options").asMap)
+    XCTAssertEqual(gpath(cfgheld, "clean", "values"), .string(canaryConfig))
+    XCTAssertEqual(gpath(cfgheld, "clean", "keys"), .string("zzsens"))
 
     // A coded SDK error inside a structure is cleaned like any other field.
     let nested = cleanUtil(cfgctx, .map(vm(
@@ -900,10 +896,12 @@ ${candidateLines}
       bareopts.entries["headers"] = .map(vm(("X-Custom-Token", .string(canaryHeader))))
       bareopts.entries["utility"] = .map(vm(("fetcher", .nat(fetch404))))
       if !clean.isNoval {
-        bareopts.entries["clean"] = clean
+        // A null block goes where the model puts the clean settings.
+        let block = SdkRunner.pathOf("clean.active").split(separator: ".").dropLast().joined(separator: ".")
+        try setpath(.map(bareopts), .string(block), clean)
       }
-      let bareerr = ${Name}CleanTest.drive(
-        ${Name}SDK(${Name}CleanTest.offline(bareopts)), target, vm(("explain", .map(VMap()))), box)
+      let bareerr = ${Name}CleanTest.drive(${Name}SDK(SdkRunner.atPath(${Name}CleanTest.offline(bareopts))),
+        target, vm(("explain", .map(VMap()))), box)
       XCTAssertNotNil(bareerr, "the 404 should fail with clean: " + stringify(clean))
     }
 
@@ -922,7 +920,7 @@ ${candidateLines}
         ("rules", .map(vm(("zztoken.load", .string("PLAINRULE-k7j5h3g1")))))))),
       ("test", .map(vm(("active", .bool(false)), ("entity", .map(record)))))))
     featopts.entries["entity"] = .map(alias)
-    let fctx = Context(["options": featopts], nil)
+    let fctx = Context(["options": SdkRunner.atPath(featopts)], nil)
     fctx.options = makeOptionsUtil(fctx)
     let fplain = cleanUtil(fctx, .string("kind PLAINSETTING-q8w2e4r6")).asString
     let ftoken = cleanUtil(fctx, .string("token FEATTOKEN-z9y8x7w6")).asString
@@ -940,7 +938,7 @@ ${candidateLines}
     // The clean registry holds every credential in plain form, and is no option.
     let heldopts = VMap()
     heldopts.entries["apikey"] = .string(canaryApikey)
-    let held = ${Name}SDK(${Name}CleanTest.offline(heldopts)).optionsMap()
+    let held = SdkRunner.atHome(${Name}SDK(SdkRunner.atPath(${Name}CleanTest.offline(heldopts))).optionsMap())
     var helddump = ""
     dump(held, to: &helddump, maxDepth: 16)
     XCTAssertEqual(gp(held, "apikey"), .string(canaryApikey))
@@ -1020,7 +1018,7 @@ ${candidateLines}
   }
 
   func testARegisteredValueUsedAsAPropertyNameIsMaskedCollisionsKept() {
-    let cfg = makeCleanConfig(gp(SdkSchema.optspec, "clean"))
+    let cfg = cleanConfigOf(Context([:], nil))
     let ctx = Context(["cleancfg": cfg], nil)
     cleanAddUtil(ctx, .string("ZZVAL-abc123"))
     cleanAddUtil(ctx, .string("ZZVAL-xyz789"))
@@ -1036,7 +1034,7 @@ ${candidateLines}
   }
 
   func testCleanAddSensitiveRegistersEveryScalarUnderASensitiveName() {
-    let cfg = makeCleanConfig(gp(SdkSchema.optspec, "clean"))
+    let cfg = cleanConfigOf(Context([:], nil))
     let ctx = Context(["cleancfg": cfg], nil)
     cleanAddSensitiveUtil(ctx, .map(vm(
       ("apikey", .map(vm(("value", .string("NESTED-SECRET-1"))))),
@@ -1047,6 +1045,15 @@ ${candidateLines}
     XCTAssertTrue(cfg.values.contains("LISTED-SECRET-2"))
     XCTAssertTrue(cfg.values.contains("123456789"))
     XCTAssertFalse(cfg.values.contains("not-a-secret"))
+  }
+
+  func testACleanSettingRegistersNothingWhereTheModelPlacesIt() {
+    let ctx = Context(["config": vm(("options", .map(VMap()))),
+      "options": SdkRunner.atPath(vm(("clean", .map(vm(("keys", .string("key,pass")))))))], nil)
+    ctx.options = makeOptionsUtil(ctx)
+
+    XCTAssertEqual(cleanUtil(ctx, .string("a key,pass b")), .string("a key,pass b"))
+    XCTAssertEqual(gp(cleanUtil(ctx, .map(vm(("pass", .string("v"))))), "pass"), .string(mask))
   }
 
   func testNoBodyOfBytesLeavesTheSdkInAnyForm() throws {
@@ -1137,7 +1144,7 @@ ${candidateLines}
   }
 
   func testBytesAreDescribedWhereverTheySit() {
-    let cfg = makeCleanConfig(gp(SdkSchema.optspec, "clean"))
+    let cfg = cleanConfigOf(Context([:], nil))
     let ctx = Context(["cleancfg": cfg], nil)
     let bytes = ${Name}CleanTest.described(canaryContentBytes.count, nil)
 

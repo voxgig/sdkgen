@@ -10,9 +10,7 @@ import {
 
 
 import {
-  KIT,
   Model,
-  getModelPath,
 } from '@voxgig/apidef'
 
 
@@ -34,39 +32,16 @@ const Config = cmp(async function Config(props: any) {
   const model: Model = ctx$.model
   const kotlinpackage = kotlinPackage(model)
 
-  const entity = getModelPath(model, `main.${KIT}.entity`)
   const feature = targetFeatures(model, target)
-
-  const headers = getModelPath(model, `main.${KIT}.config.headers`) || {}
 
   const { def: configDef } = configDefinition(model, target.name)
 
-  // The feature block comes from configDefinition's def, not from
-  // f.config, so it carries each feature's `transport` role (station
-  // design §8.4) beside its options and cannot drift from the shared
-  // emitter.
+  // The feature block is configDefinition's, so it carries each feature's
+  // `transport` role beside its options and cannot drift from the shared emitter.
   const featureConfig: Record<string, any> = {}
   each(feature, (f: any) => {
     featureConfig[f.name] = cleanModel(configDef.feature[f.name] || {})
   })
-
-  const optionsEntity: Record<string, any> = {}
-  each(entity, (ent: any) => {
-    optionsEntity[ent.name] = {}
-  })
-
-  const options: Record<string, any> = {
-    base: configDef.options.base,
-  }
-  // The declared defaults makeOptions fills a templated base URL from.
-  if (null != configDef.options.server) {
-    options.server = configDef.options.server
-  }
-  if (null != configDef.options.auth) {
-    options.auth = configDef.options.auth
-  }
-  options.headers = headers
-  options.entity = optionsEntity
 
   const entityConfig = configDef.entity
 
@@ -103,7 +78,7 @@ const Config = cmp(async function Config(props: any) {
   const config = {
     main: configDef.main,
     feature: featureConfig,
-    options,
+    options: configDef.options,
     entity: entityConfig,
     ...(null == configDef.servers ? {} : { servers: configDef.servers }),
     ...(null == configDef.credential ? {} : { credential: configDef.credential }),

@@ -3,7 +3,7 @@ import type { Context, FeatureOptions } from '../../types'
 import type { ProjectNameSDK } from '../../ProjectNameSDK'
 
 import { BaseFeature } from '../base/BaseFeature'
-import { timedTransfer, transferOf } from '../../utility/TransferUtility'
+import { cancelBody, timedTransfer, transferOf } from '../../utility/TransferUtility'
 
 
 // Per-request timeout. Wraps the active transport and races each attempt
@@ -81,14 +81,16 @@ class TimeoutFeature extends BaseFeature {
     })
 
     try {
-      const res = await Promise.race([
-        Promise.resolve().then(() => inner(ctx, url, fetchdef)),
-        timeout,
-      ])
+      const sent = Promise.resolve().then(() => inner(ctx, url, fetchdef))
+      const res = await Promise.race([sent, timeout])
 
-      if (res instanceof Error && (res as any).code === 'timeout' && null != controller) {
-        try { controller.abort() } catch (_e) { }
-        this._track(ctx, ms)
+      if (res instanceof Error && (res as any).code === 'timeout') {
+        // A transport that does not heed the abort still answers; that is let go.
+        sent.then(cancelBody, () => undefined)
+        if (null != controller) {
+          try { controller.abort() } catch (_e) { }
+          this._track(ctx, ms)
+        }
       }
 
       return res

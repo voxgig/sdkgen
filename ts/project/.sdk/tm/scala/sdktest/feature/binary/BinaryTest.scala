@@ -53,7 +53,8 @@ object SdkBinaryTestMain {
   // to build the probe is the suite's own.
   private def featured(feature: String): Boolean =
     try {
-      val sdk = new ProjectNameSDK(om("base" -> "http://api.test", "auth" -> null, "feature" -> om(feature -> om("active" -> B(true)))))
+      val sdk = new ProjectNameSDK(SdkTestSupport.atPath(om("base" -> "http://api.test", "auth" -> null,
+        "feature" -> om(feature -> om("active" -> B(true))))))
       sdk.features.toArray.exists {
         case f: SCALAPACKAGE.core.Feature => feature == f.getName()
         case _ => false
@@ -359,7 +360,8 @@ object SdkBinaryTestMain {
 
   private def client(base: String, opts: JMap[String, Object] = om(), sdkopts: JMap[String, Object] = om()): ProjectNameSDK = {
     val binary = merge(om("active" -> B(true)), opts)
-    new ProjectNameSDK(merge(om("base" -> base, "auth" -> null), sdkopts, om("feature" -> om("binary" -> binary))))
+    new ProjectNameSDK(SdkTestSupport.atPath(
+      merge(om("base" -> base, "auth" -> null), sdkopts, om("feature" -> om("binary" -> binary)))))
   }
 
   // The runs at once, each on a thread of its own; the first failure is the case's.
@@ -552,9 +554,9 @@ object SdkBinaryTestMain {
     add("origins through the handle: a download follows, an upload does not") { net =>
       net.fault = "far"
       net.farMedia = Helpers.toMapAny(slot.point.get("response")).get("media").asInstanceOf[String]
-      val sdk = new ProjectNameSDK(SdkTestSupport.signed(om("base" -> net.base, "apikey" -> "CRED-z7x1",
+      val sdk = new ProjectNameSDK(SdkTestSupport.atPath(SdkTestSupport.signed(om("base" -> net.base, "apikey" -> "CRED-z7x1",
         "secret" -> "CRED-z7x1", "headers" -> om("authorization" -> "Bearer CRED-z7x1"),
-        "feature" -> om("binary" -> om("active" -> B(true))))))
+        "feature" -> om("binary" -> om("active" -> B(true)))))))
       val (ent, h) = handle(sdk, slot)
       same("bytes", "FAR-BYTES", new String(bytes(h), StandardCharsets.UTF_8))
       check(net.at(0).headers.contains("authorization"), "the API did not get the credential")
@@ -944,7 +946,7 @@ object SdkBinaryTestMain {
       ProjectNameSDK.testSDK(om(
         "entity" -> om(slot.entity -> om(id -> om("id" -> id))),
         "binary" -> om(slot.entity -> om(id -> om((if ("" == slot.slot) "$body" else slot.slot) -> content)))),
-        om("feature" -> om("binary" -> om("active" -> B(true)))))
+        SdkTestSupport.atPath(om("feature" -> om("binary" -> om("active" -> B(true))))))
     }
     val out = scala.collection.mutable.ArrayBuffer[(String, () => Unit)]()
     def add(name: String)(run: => Unit): Unit = out += ((label + ": " + name, () => run))
@@ -987,7 +989,7 @@ object SdkBinaryTestMain {
       val sdk = ProjectNameSDK.testSDK(om(
         "entity" -> om(slot.entity -> om(id -> om("id" -> id))),
         "binary" -> om(slot.entity -> om(id -> om((if ("" == slot.slot) "$body" else slot.slot) -> values)))),
-        om("feature" -> om("binary" -> om("active" -> B(true)))))
+        SdkTestSupport.atPath(om("feature" -> om("binary" -> om("active" -> B(true))))))
       val (_, h) = handle(sdk, slot)
       same("bytes", seed, bytes(h))
       same("type", media, info(h).get("type"))
@@ -1388,8 +1390,8 @@ object SdkBinaryTestMain {
           val feature = om("binary" -> om("active" -> B(true)))
           if (featured("metrics")) feature.put("metrics", om("active" -> B(true), "sink" -> keepM))
           if (featured("audit")) feature.put("audit", om("active" -> B(true), "sink" -> keepA))
-          val sdk = new ProjectNameSDK(om("base" -> "http://api.test", "auth" -> null, "system" -> om("fetch" -> s.fetch),
-            "feature" -> feature))
+          val sdk = new ProjectNameSDK(SdkTestSupport.atPath(om("base" -> "http://api.test", "auth" -> null,
+            "system" -> om("fetch" -> s.fetch), "feature" -> feature)))
           val (_, h) = handle(sdk, r)
           readAll(call(h, "stream", null, null).asInstanceOf[InputStream])
           if (metrics == null || audit == null) println("skip A6 record: this SDK has no metrics and audit features on")
@@ -1707,7 +1709,7 @@ object SdkBinaryTestMain {
       add("B10: a put the store answers counts the bytes sent") { s =>
         val id = params(w.point).values().toArray.headOption.map(String.valueOf).getOrElse("p1")
         val sdk = ProjectNameSDK.testSDK(om("entity" -> om(w.entity -> om(id -> om("id" -> id)))),
-          om("feature" -> om("binary" -> om("active" -> B(true)))))
+          SdkTestSupport.atPath(om("feature" -> om("binary" -> om("active" -> B(true))))))
         val (_, h) = handle(sdk, w)
         call(h, "put", sdk.binary.bytes(content), null, null)
         same("size", I(content.length), info(h).get("size"))
@@ -1862,9 +1864,9 @@ object SdkBinaryTestMain {
           om("status" -> I(200), "statusText" -> "OK", "headers" -> om("content-type" -> "application/json"),
             "json" -> json, "body" -> "{\"name\":\"whole\"}")
         } else s.reply(media, Seq(file))
-        val sdk = new ProjectNameSDK(om("base" -> "http://api.test", "auth" -> null, "system" -> om("fetch" -> s.fetch),
-          "feature" -> om("binary" -> om("active" -> B(true)), "netsim" -> om("active" -> B(true),
-            "body" -> om("cut" -> om("after" -> I(10)), "corrupt" -> om("at" -> I(2)))))))
+        val sdk = new ProjectNameSDK(SdkTestSupport.atPath(om("base" -> "http://api.test", "auth" -> null,
+          "system" -> om("fetch" -> s.fetch), "feature" -> om("binary" -> om("active" -> B(true)), "netsim" -> om("active" -> B(true),
+            "body" -> om("cut" -> om("after" -> I(10)), "corrupt" -> om("at" -> I(2))))))))
         val res = sdk.direct(om("path" -> "json"))
         same("ok", B(true), res.get("ok"))
         same("data", "whole", prop(res.get("data"), "name"))
@@ -2306,7 +2308,7 @@ object SdkBinaryTestMain {
         "entity" -> om(read.entity -> om("p1" -> params(read.point))),
         "binary" -> om(read.entity -> om("p1" -> om((if ("" == read.slot) "$body" else read.slot) ->
           om("data" -> seed.clone(), "type" -> mediaOf(read))))),
-        "net" -> netopts), om("feature" -> om("binary" -> merge(om("active" -> B(true)), opts))))
+        "net" -> netopts), SdkTestSupport.atPath(om("feature" -> om("binary" -> merge(om("active" -> B(true)), opts)))))
 
     add("offline: a cut in the store's answer is resumed to the whole file") { _ =>
       val (_, h) = handle(offline(om("body" -> om("cut" -> om("after" -> I(12345), "times" -> I(2))))), read)

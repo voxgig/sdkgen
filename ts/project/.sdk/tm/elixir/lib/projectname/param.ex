@@ -4,6 +4,7 @@ defmodule ProjectName.Param do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
   alias ProjectName.Utility
+  alias ProjectName.Option, as: O
 
   @spec param_impl(Utility.vmap(), Utility.param_def()) :: term()
   def param_impl(ctx, paramdef) do
@@ -71,7 +72,7 @@ defmodule ProjectName.Param do
   # else the API's.
   @spec param_default(Utility.vmap(), binary(), binary() | nil) :: term()
   def param_default(ctx, name, orig \\ nil) do
-    params = S.getprop(S.getprop(ctx, "options"), "params")
+    params = O.option(ctx, O.entry("params"))
     val = S.getprop(params, name)
 
     if val == nil and is_binary(orig) and orig != "",

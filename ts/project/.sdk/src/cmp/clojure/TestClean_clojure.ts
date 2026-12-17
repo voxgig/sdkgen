@@ -230,7 +230,7 @@ function render(model: any, entity: any[], auth: {
 ;; A client the sweep cannot build leaves nothing swept: a harness error, not
 ;; a leak.
 (defn- construct [opts]
-  (try (api/make-sdk (offline opts))
+  (try (t/extended-client (offline opts))
        (catch Throwable e
          (throw (IllegalStateException.
                  (str "clean harness: the client could not be constructed, so nothing was swept: "
@@ -267,13 +267,7 @@ function render(model: any, entity: any[], auth: {
 
 ;; A signing scheme places no credential in the request: its signature is
 ;; written on the transport's own copy, which no diagnostic reads.
-(def ^:private SIGNS
-  (delay
-    (let [sdk (construct (vs/jm "apikey" (:apikey CANARY) "secret" (:secret CANARY)))
-          sname (vs/getpath (core/client-options-map sdk) "auth.scheme")
-          schemes (vs/getprop (core/oget (core/client-root-ctx sdk) :config) "schemes")]
-      (boolean (some #(and (some? sname) (= sname (vs/getprop % "name")) (= "hmac" (vs/getprop % "kind")))
-                     (if (vs/islist schemes) (filter vs/ismap (vec schemes)) []))))))
+(def ^:private SIGNS (delay (t/signs?)))
 
 (defn- make-sdk [scenario sinks cleanopts & extra]
   (construct (sdk-opts scenario sinks cleanopts extra)))
@@ -483,13 +477,13 @@ ${candidates(entity)}
           (vs/jm "active" false "hosts" (apply vs/jt (if listed [CAP-HOST] []))))
     ;; Live, a signing scheme is refused without its feature.
     (when @SIGNS (.put ^java.util.Map feature "hmac" (vs/jm "active" true)))
-    (api/make-sdk (vs/jm "base" "https://api.example.test"
-                         "apikey" (:apikey CANARY)
-                         "secret" (:secret CANARY)
-                         "feature" feature
-                         "extend" (vs/jt (capture-feature sinks))
-                         "clean" (clean-opts cleanopts)
-                         "system" (vs/jm "fetch" fetch)))))
+    (t/extended-client (vs/jm "base" "https://api.example.test"
+                              "apikey" (:apikey CANARY)
+                              "secret" (:secret CANARY)
+                              "feature" feature
+                              "extend" (vs/jt (capture-feature sinks))
+                              "clean" (clean-opts cleanopts)
+                              "system" (vs/jm "fetch" fetch)))))
 
 (defn- transfer [sdk slot ctrl sinks]
   (let [held (vs/getprop ctrl "explain")
@@ -540,8 +534,8 @@ ${candidates(entity)}
             (drive (construct opts) target (vs/jm) sinks))
           ;; A credential mistyped as a map is rejected by validation, whose
           ;; message quotes the value it rejected.
-          (let [rejected (try (api/make-sdk (offline (vs/jm "apikey" (vs/jm "value" (:apikey CANARY))
-                                                            "clean" (vs/jm "values" (:value CANARY)))))
+          (let [rejected (try (api/make-sdk (t/at-path (offline (vs/jm "apikey" (vs/jm "value" (:apikey CANARY))
+                                                                       "clean" (vs/jm "values" (:value CANARY))))))
                               nil
                               (catch Throwable e e))]
             (t/is-some rejected "a credential mistyped as a map should be rejected")
@@ -577,15 +571,16 @@ ${candidates(entity)}
               (swap! sinks into (forms "direct" (vs/getprop raw "err")))))
           ;; The generated config's own clean block is read beside the
           ;; caller's, and is not changed by it.
-          (let [config (vs/jm "options" (vs/jm "clean" (vs/jm "keys" "zzsens" "values" (:config CANARY))))
-                cfgctx (atom {:config config :options (vs/jm "clean" (vs/jm "values" (:value CANARY)))})
+          (let [config (vs/jm "options" (t/at-path (vs/jm "clean" (vs/jm "keys" "zzsens" "values" (:config CANARY)))))
+                cfgctx (atom {:config config :options (t/at-path (vs/jm "clean" (vs/jm "values" (:value CANARY))))})
                 _ (core/oset! cfgctx :options (core/u-make-options cfgctx))
                 seeded (core/u-clean cfgctx (str "config " (:config CANARY) " caller " (:value CANARY)))]
             (swap! sinks conj {:name "config-clean" :text (str seeded)})
             (t/is-eq seeded (str "config " MASK " caller " MASK) "the config's clean values are registered")
             (t/is-deep (core/u-clean cfgctx (vs/jm "my_zzsens" "x" "other" "y"))
                        (vs/jm "my_zzsens" MASK "other" "y") "the config's clean keys apply")
-            (t/is-deep (vs/getpath config "options.clean") (vs/jm "keys" "zzsens" "values" (:config CANARY))
+            (t/is-deep (vs/getprop (t/at-home (vs/getprop config "options")) "clean")
+                       (vs/jm "keys" "zzsens" "values" (:config CANARY))
                        "the config's clean block is unchanged"))
           ;; With no clean option at all, the schema defaults still apply.
           (let [bare (construct (vs/jm "apikey" (:apikey CANARY) "secret" (:secret CANARY)
@@ -611,7 +606,7 @@ ${candidates(entity)}
                               :alias (core/u-clean root "alias PLAINALIAS-m2n4b6v8")
                               :rule (core/u-clean root "rule PLAINRULE-k7j5h3g1")}))
           ;; The clean registry holds every credential in plain form, and is no option.
-          (let [held (core/client-options-map (construct (vs/jm "apikey" (:apikey CANARY))))
+          (let [held (t/at-home (core/client-options-map (construct (vs/jm "apikey" (:apikey CANARY)))))
                 text (pr-str held)]
             (t/is-eq (vs/getprop held "apikey") (:apikey CANARY) "options-map keeps the caller's apikey")
             (t/is-eq (leaks (str/replace-first text (:apikey CANARY) "")) []
@@ -704,6 +699,16 @@ ${candidates(entity)}
         (t/is-true (.contains ^java.util.List values "LISTED-SECRET-2") "listed under a token header")
         (t/is-true (.contains ^java.util.List values "123456789") "a number, as its text")
         (t/is-false (.contains ^java.util.List values "not-a-secret") "an ordinary name"))))
+
+  ;; A clean setting is configuration, not a credential, wherever the model
+  ;; places it: a list of key names is not masked for holding one.
+  (t/run-check rec "clean-a-clean-setting-registers-nothing-where-the-model-places-it"
+    (fn []
+      (let [ctx (atom {:config (vs/jm "options" (vs/jm))
+                       :options (t/at-path (vs/jm "clean" (vs/jm "keys" "key,pass")))})]
+        (core/oset! ctx :options (core/u-make-options ctx))
+        (t/is-eq (core/u-clean ctx "a key,pass b") "a key,pass b" "the list of key names")
+        (t/is-deep (core/u-clean ctx (vs/jm "pass" "v")) (vs/jm "pass" MASK) "a key the list names"))))
 
   (t/run-check rec "clean-no-body-of-bytes-leaves-the-sdk"
     (fn []

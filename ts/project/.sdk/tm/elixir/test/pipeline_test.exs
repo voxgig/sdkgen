@@ -26,12 +26,21 @@ defmodule ProjectName.PipelineTest do
 
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
-  alias ProjectName.{Utility, Context, Spec, Result, Response}
+  alias ProjectName.{Utility, Context, Spec, Result, Response, Omni}
+  alias ProjectName.Option, as: O
 
   defp client, do: ProjectName.test()
 
   defp make_ctx(client, opname \\ "load") do
     Context.new(S.jm(["opname", opname, "ctrl", S.jm([])]), ProjectName.get_root_ctx(client))
+  end
+
+  # A context with options of its own, read as make_options would read them:
+  # at this SDK's paths, and without the client's table.
+  defp own(ctx, options) do
+    S.setprop(ctx, "options", Omni.at_path(options))
+    S.setprop(ctx, "optable", nil)
+    ctx
   end
 
   # Transport-shaped response node with a re-readable body + lowercase headers.
@@ -67,39 +76,34 @@ defmodule ProjectName.PipelineTest do
 
   # === feature order ===
 
-  # make_options resolves the feature add-order into __derived__.featureorder:
-  # a map defaults test-first (so the test mock is the base transport), an
-  # explicit array preserves the developer order, and a map without test is
+  # make_options resolves the feature add-order into the table's featureorder
+  # slot: a map defaults test-first (so the test mock is the base transport),
+  # an explicit array preserves the developer order, and a map without test is
   # deterministic (names sorted). The config declares each feature named here:
   # make_options refuses any other.
   defp resolve_order(feature) do
     ctx = Context.new(S.jm(["opname", "load", "ctrl", S.jm([])]), ProjectName.get_root_ctx(client()))
-    S.setprop(ctx, "options", S.jm(["feature", feature]))
+    S.setprop(ctx, "options", Omni.at_path(S.jm(["feature", feature])))
     generated = S.jm(["cache", S.jm([]), "metrics", S.jm([]), "retry", S.jm([]), "test", S.jm([])])
     S.setprop(ctx, "config", S.jm(["options", S.jm([]), "feature", generated]))
-    Utility.make_options(ctx)
-  end
-
-  defp order_list(opts) do
-    fo = S.getpath(opts, "__derived__.featureorder")
-    if S.islist(fo), do: Enum.map(0..(S.size(fo) - 1), fn i -> S.getelem(fo, i) end), else: []
+    {Omni.at_home(Utility.make_options(ctx)), H.or_(O.option(ctx, O.derived("featureorder")), [])}
   end
 
   test "feature order: map form is ordered test-first" do
-    o = resolve_order(S.jm(["metrics", S.jm(["active", true]), "test", S.jm(["active", true])]))
-    assert order_list(o) == ["test", "metrics"]
+    {_o, order} = resolve_order(S.jm(["metrics", S.jm(["active", true]), "test", S.jm(["active", true])]))
+    assert order == ["test", "metrics"]
   end
 
   test "feature order: array form preserves the explicit developer order" do
-    o = resolve_order(S.jt([S.jm(["name", "metrics", "active", true]), S.jm(["name", "test", "active", true])]))
-    assert order_list(o) == ["metrics", "test"]
+    {o, order} = resolve_order(S.jt([S.jm(["name", "metrics", "active", true]), S.jm(["name", "test", "active", true])]))
+    assert order == ["metrics", "test"]
     assert S.getpath(o, "feature.metrics.active") == true
     assert S.getpath(o, "feature.test.active") == true
   end
 
   test "feature order: map form with no test orders names deterministically" do
-    o = resolve_order(S.jm(["retry", S.jm(["active", true]), "cache", S.jm(["active", true])]))
-    assert order_list(o) == ["cache", "retry"]
+    {_o, order} = resolve_order(S.jm(["retry", S.jm(["active", true]), "cache", S.jm(["active", true])]))
+    assert order == ["cache", "retry"]
   end
 
   # === make_point ===
@@ -124,7 +128,7 @@ defmodule ProjectName.PipelineTest do
       S.setprop(op, "entity", "episode")
       S.setprop(op, "input", "match")
       S.setprop(op, "points", S.jt([plain, audio]))
-      S.setprop(ctx, "options", S.jm(["allow", S.jm(["op", allow])]))
+      own(ctx, S.jm(["allow", S.jm(["op", allow])]))
       S.setprop(ctx, "reqmatch", H.deep(reqmatch))
       S.setprop(ctx, "match", S.jm([]))
       {out, err} = Utility.make_point(ctx)
@@ -373,7 +377,7 @@ defmodule ProjectName.PipelineTest do
 
     spawn(fn -> serve.(serve, 4) end)
     base = "http://127.0.0.1:#{port}"
-    ctx = make_ctx(ProjectName.new(S.jm(["base", base, "auth", nil])), "load")
+    ctx = make_ctx(ProjectName.new(Omni.at_path(S.jm(["base", base, "auth", nil]))), "load")
     fetchdef = fn extra -> S.jm(["method", "GET", "headers", S.jm([])] ++ extra) end
 
     try do
@@ -505,7 +509,7 @@ defmodule ProjectName.PipelineTest do
   defp redirect_ctx(base, clean) do
     options =
       S.jm(["base", base, "apikey", @redirect_secret, "auth", nil, "clean", S.jm(["active", clean])])
-    make_ctx(ProjectName.new(options), "load")
+    make_ctx(ProjectName.new(Omni.at_path(options)), "load")
   end
 
   for clean <- [true, false] do
@@ -552,7 +556,7 @@ defmodule ProjectName.PipelineTest do
   test "fetcher keeps a response that is not valid UTF-8 as text" do
     bytes = <<"RIFF", 0, 255, 254, "wav", 195>>
     base = "http://127.0.0.1:#{origin(:api, fn _path -> {200, nil, bytes} end)}"
-    ctx = make_ctx(ProjectName.new(S.jm(["base", base, "auth", nil])), "load")
+    ctx = make_ctx(ProjectName.new(Omni.at_path(S.jm(["base", base, "auth", nil]))), "load")
     {res, err} = Utility.fetcher(ctx, base <> "/file", S.jm(["method", "GET", "headers", S.jm([])]))
     assert err == nil
     assert S.getprop(res, "unreadable") == true
@@ -561,7 +565,7 @@ defmodule ProjectName.PipelineTest do
 
   # Nothing listens on port 9: a request the guard let through fails there.
   test "fetcher refuses a non-GET under the GET-only guard" do
-    c = ProjectName.new(S.jm(["base", "http://127.0.0.1:9", "auth", nil]))
+    c = ProjectName.new(Omni.at_path(S.jm(["base", "http://127.0.0.1:9", "auth", nil])))
     ctx = make_ctx(c, "create")
     url = "http://127.0.0.1:9/planet/p1?apikey=GUARDKEY01"
     fetchdef = fn method -> S.jm(["method", method, "headers", S.jm([])]) end
@@ -712,6 +716,15 @@ defmodule ProjectName.PipelineTest do
     assert S.getprop(fetchdef, "body") == given
   end
 
+  test "make_fetch_def sends every digit of a number in a JSON body" do
+    ctx = make_ctx(client(), "create")
+    body = %{"n" => [1234567.89, 0.1234567890123456, 9007199254740993]}
+    S.setprop(ctx, "spec", spec_of(%{"method" => "POST", "base" => "http://h", "path" => "a", "body" => body}))
+    {fetchdef, err} = Utility.make_fetch_def(ctx)
+    assert err == nil
+    assert S.getprop(fetchdef, "body") == ~s({"n":[1234567.89,0.1234567890123456,9007199254740993]})
+  end
+
   # === make_error + done ===
 
   test "done returns resdata on success" do
@@ -819,7 +832,7 @@ defmodule ProjectName.PipelineTest do
   # `<scheme>=` lead-in of a cookie credential, which rides the header bag
   # under "cookie". `basic` is false so an HTTP Basic SDK places the key as is.
   defp auth_ctx(c, options, spec) do
-    fakeclient = S.jm(["options", H.deep(options)])
+    fakeclient = S.jm(["options", Omni.at_path(H.deep(options))])
 
     ctx =
       Context.new(

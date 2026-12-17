@@ -1039,9 +1039,10 @@ new default, and added.
 
 A target says that it reads its options through the table with
 `provides: { option: true }` in its model. The `ts`, `js`, `go`, `py`, `rb`,
-`php`, `perl`, `java`, `rust`, `c` and `cpp` targets do. A target that
-wraps another declares it where each option it sets for its client goes at
-the option's path, as `go-cli`, `go-mcp` and `py-data` do.
+`php`, `perl`, `java`, `rust`, `c`, `cpp`, `clojure`, `swift`, `lua`,
+`csharp`, `ocaml`, `kotlin`, `elixir`, `scala` and `zig` targets do. A target
+that wraps another declares it where each option it sets for its client goes
+at the option's path, as `go-cli`, `go-mcp` and `py-data` do.
 
 The generated `Schema` module of such a target carries `OPTION`, one entry
 for each record the target carries, active or not, keyed by id. An entry
@@ -1068,9 +1069,12 @@ holds each default at its option's path, and leaves out a default whose
 option is off. Where the records move or switch off a default the config
 holds, the config is written as data, whatever
 `main.kit.config.repr` says, since the literal form writes each default at
-its id. `options()` still returns the validated map, a copy, keyed by path,
-as `options_map()` does in `py`, `php`, `perl` and `rust`, `options_map`
-in `rb`, `sdk_options_map(client)` in `c` and `optionsMap()` in `cpp`.
+its id. `options()` still returns the validated map, a copy, keyed by path, as
+`options_map()` does in `py`, `php`, `perl`, `rust`, `lua` and `zig`,
+`options_map` in `rb`, `sdk_options_map(client)` in `c`, `optionsMap()` in
+`cpp`, `swift`, `kotlin` and `scala`, `(options-map client)` in `clojure`,
+`OptionsMap()` in `csharp`, `Sdk_helpers.client_options_map client` in
+`ocaml`, and `<Name>.options_map(client)` in `elixir`.
 
 ### Feature options are records too
 

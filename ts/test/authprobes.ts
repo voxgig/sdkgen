@@ -736,6 +736,7 @@ class AuthProbe {
 `,
   csharp: String.raw`
 using DemoSdk;
+using DemoSdk.Util;
 using System.Text.Json;
 
 public static class AuthProbe
@@ -765,22 +766,19 @@ public static class AuthProbe
             foreach (var s in ((List<object?>)c["steps"]!).Cast<Dictionary<string, object?>>())
             {
                 var options = (Dictionary<string, object?>)s["options"]!;
-                var hasKey = options.TryGetValue("apikey", out var apikey);
-                // Construct with a valid key, then exercise raw missing/null values in prepareAuth.
+                options.TryGetValue("apikey", out var apikey);
+                // Construct with a valid key. A client's options are fixed at construction, so the
+                // raw missing/null values reach prepareAuth through a context with no option table.
                 var client = new DemoSDK(new(options)
                     { ["apikey"] = apikey is string key && "" != key ? key : "PROBE-KEY" });
-                var resolved = client.GetRootCtx().Options
-                    ?? throw new Exception("Expected resolved client options");
-                if (hasKey) resolved["apikey"] = apikey;
-                else resolved.Remove("apikey");
-                var actual = client.OptionsMap();
-                if (actual.TryGetValue("apikey", out var actualKey) != hasKey || !Equals(actualKey, apikey))
-                    throw new Exception("API key fixture was not applied: " + c["name"]);
                 var ctx = new Context(new()
                 {
                     ["client"] = client, ["spec"] = spec, ["point"] = c.GetValueOrDefault("point"),
                     ["reqmatch"] = s.GetValueOrDefault("reqmatch"), ["reqdata"] = s.GetValueOrDefault("reqdata"),
-                }, client.GetRootCtx());
+                    ["options"] = options,
+                }, client.GetRootCtx()) { Optable = null };
+                if (!Equals(SdkOption.Option(ctx, SdkOption.OPTION["apikey"]), apikey))
+                    throw new Exception("API key fixture was not applied: " + c["name"]);
                 var utility = client.GetUtility();
                 var secret = s.GetValueOrDefault("secret") as List<object?>;
                 if (secret != null && utility.CleanSecret(ctx, secret[0], secret[1]))

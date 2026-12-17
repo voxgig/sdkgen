@@ -1,12 +1,12 @@
 
-import { cmp, Content, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityListVar } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-import { ocamlVarName, ocamlListMatch, ocamlString } from './utility_ocaml'
+import { ocamlVarName, ocamlListMatch, ocamlString, quickClient } from './utility_ocaml'
 
 import { LANG } from './Language_ocaml'
 
@@ -33,16 +33,7 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
 
   const showKey = fact(model.main[KIT], 'quick').top.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
-  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const ctorFields = [
-    ...(showKey ? [`("apikey", Str (Sys.getenv "${envName(model)}_APIKEY"))`] : []),
-    ...(showSecret ? [`("secret", Str (Sys.getenv "${envName(model)}_SECRET"))`] : []),
-    ...(0 === svars.length ? [] : [`("server", jo [` +
-      svars.map((v: any) => `("${v.name}", Str "<${v.name}>")`).join('; ') + `])`]),
-  ]
-  const ctor = 0 === ctorFields.length
-    ? `Sdk_client.make0 ()`
-    : `Sdk_client.make (jo [${ctorFields.join('; ')}])`
+  const ctor = quickClient(model, showKey, showSecret)
 
   Content(`\`\`\`ocaml
 open Voxgig_struct

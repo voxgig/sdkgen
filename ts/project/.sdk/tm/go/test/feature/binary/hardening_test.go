@@ -516,6 +516,31 @@ func hardeningCases(reads []slot, writes []slot, multiparts []slot, stallBase st
 			}
 		})
 
+		add("H47: an answer that comes once the transfer timer has lapsed is let go", func(t *testing.T) {
+			shapes := map[string]int{}
+			for _, shape := range []string{"after the lapse", "at the lapse"} {
+				body := letGoOf(file)
+				returned := make(chan struct{})
+				s := scripted(func(_ string, def map[string]any, _ int) (map[string]any, error) {
+					if signal, ok := def["signal"].(context.Context); ok && "at the lapse" == shape {
+						<-signal.Done()
+					} else {
+						<-returned
+					}
+					return answer(200, typed(nil), body), nil
+				})
+				_, h := handleOf(t, via(t, s, map[string]any{"connect": 20}, nil), read)
+				_, err := h.Bytes(bg(), nil, nil)
+				close(returned)
+				refused(t, err, "timeout")
+				settle(func() bool { return 0 < body.count() })
+				shapes[shape] = body.count()
+			}
+			if 1 != shapes["after the lapse"] || 1 != shapes["at the lapse"] {
+				t.Fatalf("the answers were let go %v time(s)", shapes)
+			}
+		})
+
 		if has["stream"] {
 			add("H42: a stream() that was never read is let go by cancel()", func(t *testing.T) {
 				for _, times := range []int{1, 2} {

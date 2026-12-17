@@ -9,6 +9,7 @@ local binary = require("utility.binary")
 local xfer = require("utility.transfer")
 local sha = require("utility.sha")
 local Control = require("core.control")
+local optionmod = require("utility.option")
 
 local PLUGIN = { tus = "session-tus", ietf = "session-rufh" }
 
@@ -75,7 +76,7 @@ end
 
 
 local function api_origin(ctx)
-  local base = type(ctx.options) == "table" and ctx.options.base or nil
+  local base = optionmod.option(ctx, optionmod.OPTION.base)
   local u = type(base) == "string" and xfer.parse_url(base) or nil
   return u ~= nil and u.hostname ~= "" and xfer.url_origin(u) or nil
 end

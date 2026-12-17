@@ -104,9 +104,10 @@
   (let [headers (or headers (vs/jm))
         utility (core/make-utility)
         _ (core/oset! utility :fetcher (or server (default-server)))
+        fpath (:path (core/OPTION "feature"))
         opts (if (vs/ismap options)
-               (doto ^java.util.Map options (.put "feature" (vs/jm)))
-               (vs/jm "base" base "headers" headers "feature" (vs/jm)))
+               (doto ^java.util.Map options (vs/setpath fpath (vs/jm)))
+               (t/at-path (vs/jm "base" base "headers" headers "feature" (vs/jm))))
         client {:features (atom []) :mode (atom "test") :store (atom {})
                 :options (atom opts)}
         rootctx (core/make-context (vs/jm "client" client "utility" utility "options" (deref (:options client))
@@ -119,7 +120,7 @@
                         (doseq [item (or (vs/items (or (get fs "options") (vs/jm))) [])]
                           (.put ^java.util.Map o (vs/getprop item 0) (vs/getprop item 1)))
                         o)]
-            (.put ^java.util.Map (vs/getprop (deref (:options client)) "feature") name fopts)
+            (.put ^java.util.Map (vs/getpath (deref (:options client)) fpath) name fopts)
             ((get (deref f) "init") rootctx fopts)
             (swap! (:features client) conj f)))))
     {:client client :utility utility :rootctx rootctx :base base :headers headers :booted (atom false)}))
@@ -802,7 +803,7 @@
                              (let [ctx (core/make-context (vs/jm "utility" (core/make-utility)) nil)
                                    cleanopts (vs/jm "active" active)]
                                (when keys (.put ^java.util.Map cleanopts "keys" keys))
-                               (core/oset! ctx :options (vs/jm "apikey" secret "clean" cleanopts))
+                               (core/oset! ctx :options (t/at-path (vs/jm "apikey" secret "clean" cleanopts)))
                                (core/oset! ctx :config (vs/jm "options" (vs/jm)))
                                {:options (core/u-make-options ctx) :cleancfg (core/oget ctx :cleancfg)}))
             secret-harness (fn [specs active]

@@ -5,6 +5,10 @@ local json = require("dkjson")
 local tls = require("utility.tls")
 local transfer = require("utility.transfer")
 local media = require("utility.media")
+local optionmod = require("utility.option")
+
+local option = optionmod.option
+local OPTION = optionmod.OPTION
 
 local getonly_refusal = require("utility.getonly")
 
@@ -547,8 +551,8 @@ end
 -- origin is not sent the credentials. A governed request always says
 -- "manual": follow_redirects decides its hops, around whatever fetch is used.
 local function default_http_fetch(ctx, fullurl, fetchdef)
-  local trust, untrusted = tls.trust(type(ctx) == "table" and ctx.client ~= nil
-    and ctx.client:options_map() or {})
+  local trust, untrusted = tls.trust(option(ctx, OPTION["tls.fingerprint"]),
+    option(ctx, OPTION["tls.ca"]))
   if untrusted ~= nil then
     return nil, untrusted
   end
@@ -748,17 +752,17 @@ local function fetcher_util(ctx, fullurl, fetchdef)
       '" (URL was: "' .. fullurl .. '")')
   end
 
-  local options = ctx.client:options_map()
-  if vs.getpath(options, "feature.test.active") == true then
+  if optionmod.feature_option(ctx, "test", "active") == true then
     return nil, ctx:make_error("fetch_test_block",
       'Request blocked as test feature is active' ..
       ' (URL was: "' .. fullurl .. '")')
   end
 
-  local sys_fetch = vs.getpath(options, "system.fetch")
+  local sys_fetch = option(ctx, OPTION["system.fetch"])
 
   if sys_fetch ~= nil and type(sys_fetch) ~= "function" then
-    return nil, ctx:make_error("fetch_invalid", "system.fetch is not a valid function")
+    return nil, ctx:make_error("fetch_invalid",
+      OPTION["system.fetch"].path .. " is not a valid function")
   end
 
   local base = function(url, def)

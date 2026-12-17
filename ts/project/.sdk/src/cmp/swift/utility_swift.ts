@@ -6,7 +6,15 @@ import {
   targetFeatures,
   canonScalarKey,
   requiredItems,
+  envName,
+  fact,
+  optionPairs,
+  serverVariableOption,
 } from '@voxgig/sdkgen'
+
+import type { OptionPairs } from '@voxgig/sdkgen'
+
+import { KIT } from '@voxgig/apidef'
 
 import {
   clone,
@@ -128,7 +136,101 @@ function swiftListMatch(entity: any): string {
 }
 
 
+function freshName(key: string, taken: string[]): string {
+  let name = swiftVarName(key)
+  for (let n = 2; taken.includes(name); n++) {
+    name = swiftVarName(key) + n
+  }
+  taken.push(name)
+  return name
+}
+
+
+// A line per option set on the map `on`, each at its record's path; a block is
+// a map of its own, declared before it is set.
+function swiftOptionLines(pairs: OptionPairs, on: string, taken: string[]): string[] {
+  return pairs.flatMap(([key, value]) => {
+    if (!Array.isArray(value)) {
+      return [on + '.entries[' + swiftString(key) + '] = ' + value]
+    }
+    const name = freshName(key, taken)
+    return ['let ' + name + ' = VMap()', ...swiftOptionLines(value, name, taken),
+      on + '.entries[' + swiftString(key) + '] = .map(' + name + ')']
+  })
+}
+
+
+// The map `on` declared after the blocks it holds, then each option set on it.
+function swiftOptionsAfterBlocks(pairs: OptionPairs, on: string, taken: string[]): string[] {
+  const blocks: string[] = []
+  const sets = pairs.map(([key, value]) => {
+    if (!Array.isArray(value)) {
+      return on + '.entries[' + swiftString(key) + '] = ' + value
+    }
+    const name = freshName(key, taken)
+    blocks.push(...swiftOptionsAfterBlocks(value, name, taken))
+    return on + '.entries[' + swiftString(key) + '] = .map(' + name + ')'
+  })
+  return [...blocks, 'let ' + on + ' = VMap()', ...sets]
+}
+
+
+function swiftOptionMap(pairs: OptionPairs): string {
+  return 'VMap([' + pairs.map(([key, value]) => '(' + swiftString(key) + ', ' +
+    (Array.isArray(value) ? '.map(' + swiftOptionMap(value) + ')' : value) + ')').join(', ') + '])'
+}
+
+
+// A client of these options, each block at the top declared first as a map.
+function swiftClient(Name: string, pairs: OptionPairs, taken: string[]): string {
+  const blocks: string[] = []
+  const items = pairs.map(([key, value]) => {
+    if (!Array.isArray(value)) {
+      return '(' + swiftString(key) + ', ' + value + ')'
+    }
+    const name = freshName(key, taken)
+    blocks.push('let ' + name + ' = ' + swiftOptionMap(value) + '\n')
+    return '(' + swiftString(key) + ', .map(' + name + '))'
+  })
+  return blocks.join('') + 'let client = ' + Name + 'SDK(' +
+    (0 === items.length ? 'nil' : 'VMap([' + items.join(', ') + '])') + ')\n'
+}
+
+
+function swiftEnv(name: string): string {
+  return '.string(\n    ProcessInfo.processInfo.environment["' + name + '"] ?? "")'
+}
+
+
+// The options a quick start's client is given: its credential read from the
+// environment where the start shows one, and each server variable the URL has
+// no default for.
+function quickOptions(model: any, showKey: boolean, showSecret: boolean): OptionPairs {
+  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  return optionPairs(model, [
+    ...(showKey ? [['apikey', swiftEnv(envName(model) + '_APIKEY')] as [string, any]] : []),
+    ...(showSecret ? [['password', swiftEnv(envName(model) + '_SECRET')] as [string, any]] : []),
+    ...(0 === svars.length ? [] : [[serverVariableOption(model), svars.map((v: any) =>
+      [v.name, '.string(' + swiftString('<' + v.name + '>') + ')'])] as [string, any]]),
+  ])
+}
+
+
+function quickClient(model: any, options: OptionPairs): string {
+  const SDK = model.const.Name + 'SDK'
+  return 0 === options.length ? `let client = ${SDK}()` :
+    ['let options = VMap()', ...swiftOptionLines(options, 'options', ['options', 'client']),
+      `let client = ${SDK}(options)`].join('\n')
+}
+
+
 export {
+  quickClient,
+  quickOptions,
+  swiftClient,
+  swiftEnv,
+  swiftOptionLines,
+  swiftOptionsAfterBlocks,
   swiftListMatch,
   clean,
   projectPath,

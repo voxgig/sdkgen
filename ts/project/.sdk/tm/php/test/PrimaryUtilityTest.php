@@ -595,6 +595,25 @@ class PrimaryUtilityTest extends TestCase
         $this->assertSame($given, $fetchdef['body']);
     }
 
+    public function test_make_fetch_def_number_digits(): void
+    {
+        $client = ProjectNameSDK::test(null, null);
+        $utility = $client->get_utility();
+        $ctx = self::make_test_full_ctx($client, $utility);
+        $body = ['n' => [1234567.89, 0.1234567890123456, 9007199254740993]];
+        $ctx->spec = new ProjectNameSpec([
+            'base' => 'http://localhost:8080', 'prefix' => '', 'path' => 'items', 'suffix' => '',
+            'params' => [], 'query' => [], 'headers' => [], 'method' => 'POST', 'step' => 'start',
+            'body' => $body,
+        ]);
+        $ctx->result = new ProjectNameResult([]);
+
+        [$fetchdef, $err] = ($utility->make_fetch_def)($ctx);
+        $this->assertNull($err, 'should not be error');
+        $this->assertSame('{"n":[1234567.89,0.1234567890123456,9007199254740993]}', $fetchdef['body']);
+        $this->assertSame($body, json_decode($fetchdef['body'], true));
+    }
+
 
     // === Test: makeOptions-basic ===
 

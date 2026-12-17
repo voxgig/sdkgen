@@ -3,6 +3,7 @@ package SCALAPACKAGE.feature
 import java.util.{LinkedHashMap, List => JList, Map => JMap}
 import java.util.regex.{Matcher, Pattern}
 import SCALAPACKAGE.core.{Context, SdkClient}
+import SCALAPACKAGE.utility.OptionUtility
 import SCALAPACKAGE.utility.struct.Struct
 
 // Pagination support for list operations. On the way out (PreRequest) it
@@ -244,9 +245,11 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
 
     // A link to another origin is recorded, never followed, and ends the walk.
     val base: String =
-      if (ctx.spec != null) ctx.spec.base
-      else if (ctx.options != null && ctx.options.get("base").isInstanceOf[String]) ctx.options.get("base").asInstanceOf[String]
-      else ""
+      (if (ctx.spec != null) ctx.spec.base
+      else OptionUtility.option(ctx, OptionUtility.OPTION.get("base"))) match {
+        case s: String => s
+        case _ => ""
+      }
     paging.get("next") match {
       case link: String if ctx.spec != null => paging.put("next", PagingFeature.resolve(link, ctx.spec.url))
       case _ =>

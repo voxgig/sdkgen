@@ -8,6 +8,7 @@ const h = @import("helpers.zig");
 const errmod = @import("error.zig");
 const ctxmod = @import("context.zig");
 const control = @import("control.zig");
+const option = @import("../utility/option.zig");
 
 const Value = h.Value;
 const Context = ctxmod.Context;
@@ -18,11 +19,6 @@ pub const TRANSFER_CONNECT: u64 = 10000;
 pub const TRANSFER_IDLE: u64 = 30000;
 
 const IDEMPOTENT = [_][]const u8{ "GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE" };
-
-fn options(ctx: *Context) Value {
-    const client = ctx.client orelse return h.vnull();
-    return client.options_map();
-}
 
 pub const SAFE_MAX: u64 = 9007199254740991;
 pub const ERROR_BODY_MAX: usize = 65536;
@@ -204,11 +200,10 @@ pub const Limits = struct { connect: u64, idle: u64, now: Value = .{ .null = {} 
 
 // Zero switches a limit off. `now` is a suite's injected clock.
 pub fn limits(ctx: *Context) Limits {
-    const opts = h.getpath(&.{ "feature", "binary" }, options(ctx));
     return .{
-        .connect = limit(h.getp(opts, "connect"), TRANSFER_CONNECT),
-        .idle = limit(h.getp(opts, "idle"), TRANSFER_IDLE),
-        .now = h.getp(opts, "now"),
+        .connect = limit(option.feature_option(ctx, "binary", "connect"), TRANSFER_CONNECT),
+        .idle = limit(option.feature_option(ctx, "binary", "idle"), TRANSFER_IDLE),
+        .now = option.feature_option(ctx, "binary", "now"),
     };
 }
 
@@ -343,7 +338,10 @@ pub fn idempotent(ctx: *Context, fetchdef: Value) bool {
     for (IDEMPOTENT) |m| {
         if (std.ascii.eqlIgnoreCase(m, method)) return true;
     }
-    const name = h.get_str(h.getpath(&.{ "feature", "idempotency" }, options(ctx)), "header") orelse "idempotency-key";
+    const name = switch (option.feature_option(ctx, "idempotency", "header")) {
+        .string => |s| s,
+        else => "idempotency-key",
+    };
     const headers = h.getp(fetchdef, "headers");
     if (headers != .object) return false;
     var it = headers.object.iterator();
@@ -421,7 +419,7 @@ pub fn crossOrigin(from: []const u8, to: []const u8) bool {
 
 pub fn transferHosts(ctx: *Context) []const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
-    const hosts = h.getp(h.getpath(&.{ "feature", "binary" }, options(ctx)), "hosts");
+    const hosts = option.feature_option(ctx, "binary", "hosts");
     if (hosts == .array) {
         for (hosts.array.data.items) |v| {
             if (v != .string) continue;
@@ -496,13 +494,10 @@ pub fn joinUrl(base: []const u8, location: []const u8) ?[]const u8 {
     return std.fmt.allocPrint(h.A(), "{s}{s}/{s}", .{ base[0..path_at], dir, location }) catch null;
 }
 
-// A request whose body was built from a binary source.
+// A request that lifted a value under a binary name: a source, or data, null included.
 pub fn carriesFile(ctx: *Context) bool {
     const lifted = ctx.sources orelse return false;
-    for (lifted) |l| {
-        if (l.source != null) return true;
-    }
-    return false;
+    return 0 < lifted.len;
 }
 
 // A transfer, or a request that carries a file: held to the hop rule

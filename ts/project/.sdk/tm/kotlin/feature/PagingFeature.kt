@@ -4,6 +4,7 @@ import java.util.regex.Pattern
 
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.SdkClient
+import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.struct.Struct
 
 // Pagination support for list operations. On the way out (PreRequest) it
@@ -210,7 +211,7 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
     }
 
     // A link to another origin is recorded, never followed, and ends the walk.
-    val base = ctx.spec?.base ?: (ctx.options?.get("base") as? String) ?: ""
+    val base = ctx.spec?.base ?: (Option.option(ctx, Option.OPTION["base"]) as? String) ?: ""
     val spec = ctx.spec
     var nextLink = paging["next"]
     if (nextLink is String && spec != null) {

@@ -15,6 +15,7 @@
 
 local BaseFeature = require("feature.base_feature")
 local vs = require("utility.struct.struct")
+local optionmod = require("utility.option")
 
 local PagingFeature = {}
 PagingFeature.__index = PagingFeature
@@ -386,7 +387,7 @@ function PagingFeature:PreResult(ctx)
   end
 
   -- A link to another origin is recorded, never followed, and ends the walk.
-  local base = ctx.spec ~= nil and ctx.spec.base or (ctx.options or {})["base"]
+  local base = ctx.spec ~= nil and ctx.spec.base or optionmod.option(ctx, optionmod.OPTION.base)
   if type(paging.next) == "string" and ctx.spec ~= nil then
     paging.next = resolve(paging.next, ctx.spec.url)
   end

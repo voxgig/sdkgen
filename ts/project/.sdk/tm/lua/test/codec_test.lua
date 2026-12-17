@@ -8,7 +8,7 @@
 local sdk = require("project-name-_sdk")
 local runner = require("test.runner")
 
-local PROBE = sdk.new({ base = "http://127.0.0.1:1", auth = false })
+local PROBE = sdk.new(runner.at_path({ base = "http://127.0.0.1:1", auth = false }))
 local CONFIG = PROBE:get_root_ctx().config
 
 -- Busted's progress marks share stdout, so a suite line starts a line of
@@ -370,7 +370,7 @@ local function mock_store_case(ename, accessor, read, write)
     local idmap = {}
     for k in pairs(params(read)) do idmap[k] = "d1" end
     local mock = function(opts)
-      local client = sdk.new({ feature = { test = merge({ active = true }, opts) }, extend = { hook } })
+      local client = runner.extended_client({ feature = { test = merge({ active = true }, opts) }, extend = { hook } })
       client.mode = "test"
       return client
     end
@@ -497,7 +497,7 @@ local function store_cases(acc)
     if next(reads) ~= nil then
       out[#out + 1] = { name = ename .. ": data_set() refuses a binary source, and keeps the record it had",
         run = function()
-        local client = sdk.new({ base = "http://127.0.0.1:1", auth = false })
+        local client = sdk.new(runner.at_path({ base = "http://127.0.0.1:1", auth = false }))
         local ent = client[accessor](client)
         ent:data_set({ title = "kept" })
         local ok, refused = pcall(ent.data_set, ent, { title = "lost", meta = { file = client.binary.bytes("x") } })
@@ -626,7 +626,7 @@ local function cases()
         if type(rb) == "table" and writes and (rb.kind == "form" or rb.kind == "multipart") then
           out[#out + 1] = { name = label .. " sends a " .. rb.kind .. " body", run = function()
             local net = serve({ body = '{"id":"p1"}' })
-            local client = sdk.new({ base = net.base, auth = false })
+            local client = sdk.new(runner.at_path({ base = net.base, auth = false }))
             local data, expect = plan(client, rb)
             local ent = client[accessor](client)
             local _, err = ent[opname](ent, merge(params(point), select_of(point), data))
@@ -650,7 +650,7 @@ local function cases()
           out[#out + 1] = { name = label .. " sends a raw " .. (rb.binary == true and "binary" or "text") ..
             " body", run = function()
             local net = serve({ body = '{"id":"p1"}' })
-            local client = sdk.new({ base = net.base, auth = false })
+            local client = sdk.new(runner.at_path({ base = net.base, auth = false }))
             local ent = client[accessor](client)
             ent:data_set(params(point))
             ent:match_set(params(point))
@@ -677,7 +677,7 @@ local function cases()
         if type(rb) == "table" and writes and rb.kind == "raw" then
           out[#out + 1] = { name = label .. " refuses a bare stream past maxBuffer, read no further",
             run = function()
-            local client = sdk.new({ base = "http://127.0.0.1:1", auth = false, maxBuffer = 1024 })
+            local client = sdk.new(runner.at_path({ base = "http://127.0.0.1:1", auth = false, maxBuffer = 1024 }))
             local pulled = 0
             local stream = function()
               if 64 <= pulled then return nil end
@@ -693,7 +693,7 @@ local function cases()
             assert.is_true(pulled <= 4, "read past the bound: " .. pulled)
 
             local net = serve({ body = '{"id":"p1"}' })
-            local sclient = sdk.new({ base = net.base, auth = false })
+            local sclient = sdk.new(runner.at_path({ base = net.base, auth = false }))
             local sent = sclient[accessor](sclient)
             sent:data_set(params(point))
             sent:match_set(params(point))
@@ -710,7 +710,7 @@ local function cases()
             " body", run = function()
             if rs.binary == true then
               local net = serve({ type = rs.media, body = content(label) })
-              local client = sdk.new({ base = net.base, auth = false })
+              local client = sdk.new(runner.at_path({ base = net.base, auth = false }))
               local ent = client[accessor](client)
               ent:data_set(params(point))
               ent:match_set(params(point))
@@ -722,7 +722,7 @@ local function cases()
               assert.are.equal("binary_sink_required", type(refused) == "table" and refused.code or refused)
             else
               local net = serve({ type = rs.media, body = "caf\195\169 " .. label })
-              local client = sdk.new({ base = net.base, auth = false })
+              local client = sdk.new(runner.at_path({ base = net.base, auth = false }))
               local ent = client[accessor](client)
               local explain = {}
               local got, err = ent:load(merge(params(point), select_of(point)), { explain = explain })
@@ -1024,13 +1024,13 @@ describe("binary: origins", function()
       clean = { values = SECRET }, headers = { authorization = "Bearer " .. SECRET } }, extra or {}))
   end
   local function client_with(extra)
-    return sdk.new(client_opts(extra))
+    return sdk.new(runner.at_path(client_opts(extra)))
   end
   -- A signer that hashes the body cannot read a stream, so a stream goes out
   -- on the scheme keyed pins; nil where the API declares none.
   local function stream_with()
     local opts = runner.keyed(client_opts())
-    return opts ~= nil and sdk.new(opts) or nil
+    return opts ~= nil and sdk.new(runner.at_path(opts)) or nil
   end
   local function fetch(client, path, def)
     local ctx = client:get_root_ctx()
@@ -1072,8 +1072,8 @@ describe("binary: origins", function()
       "a download follows to another origin, bare" or "an upload never follows to another origin"), function()
       clear()
       local want = s.way == "read" and s.point.response.media or "application/json"
-      local client = sdk.new(runner.signed({ base = api.base, apikey = SECRET, secret = SECRET,
-        clean = { values = SECRET }, headers = { authorization = "Bearer " .. SECRET, ["x-want"] = want } }))
+      local client = sdk.new(runner.at_path(runner.signed({ base = api.base, apikey = SECRET, secret = SECRET,
+        clean = { values = SECRET }, headers = { authorization = "Bearer " .. SECRET, ["x-want"] = want } })))
       local ent = client[s.accessor](client)
       ent:data_set(params(s.point))
       ent:match_set(params(s.point))
@@ -1183,7 +1183,7 @@ describe("binary: origins", function()
 
       local transfer = require("utility.transfer")
       local hop = function(from, to, hosts, up)
-        local hctx = { options = { feature = { binary = { hosts = hosts or {} } } } }
+        local hctx = { options = runner.at_path({ feature = { binary = { hosts = hosts or {} } } }) }
         return transfer.hop_refusal(hctx, { direction = up and "write" or "read" }, {}, from, to)
       end
       assert.is_nil(hop("https://a.example.com/x", "https://b.example.com/y"))
@@ -1211,7 +1211,7 @@ describe("binary: limits", function()
   teardown(function() net.stop() end)
 
   local function fetch(binary, path, def, extra)
-    local client = sdk.new({ base = net.base, auth = false, feature = merge({ binary = binary }, extra or {}) })
+    local client = sdk.new(runner.at_path({ base = net.base, auth = false, feature = merge({ binary = binary }, extra or {}) }))
     local ctx = client:get_root_ctx()
     return ctx.utility.fetcher(ctx, net.base .. path, merge({ method = "GET" }, def))
   end
@@ -1291,12 +1291,12 @@ describe("codec: core read", function()
     local media = read.point.response.media
     local function core(status, headers, body)
       local sent = {}
-      local c = sdk.new({ base = "http://api.test", auth = false, system = { fetch = function(_, def)
+      local c = sdk.new(runner.at_path({ base = "http://api.test", auth = false, system = { fetch = function(_, def)
         sent[#sent + 1] = def.headers
         local once = body
         return { status = status, statusText = "X", headers = headers, json = function() return nil end,
           stream = type(body) == "function" and body or function() local x = once once = nil return x end }, nil
-      end } })
+      end } }))
       local ent = c[read.accessor](c)
       ent:data_set(params(read.point))
       ent:match_set(params(read.point))

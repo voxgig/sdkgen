@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/struct 0.2.1 (c/src/inject.c)
-// Source: https://github.com/voxgig/struct @ a43afc1bcb34a8d58a870cc5f35875316ac355b8  [tag: sdk-20261209-1102-0]
+// VENDORED: @voxgig/struct 0.2.3 (c/src/inject.c)
+// Source: https://github.com/voxgig/struct @ 3e976d1eb66000e7c0e33f8854a37b0acc9d53bf  [tag: sdk-20261216-1154-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /* Copyright (c) 2025-2026 Voxgig Ltd. MIT LICENSE.
  *
@@ -84,6 +84,7 @@ void voxgig_inj_free(voxgig_injection* inj) {
     return;
   voxgig_release(inj->val);
   voxgig_release(inj->parent);
+  voxgig_release(inj->dparent);
   voxgig_strvec_free(&inj->keys);
   free(inj->key);
   voxgig_strvec_free(&inj->path);
@@ -333,7 +334,7 @@ voxgig_injection* voxgig_inject_child(voxgig_value* child, voxgig_value* store,
     }
   }
 
-  voxgig_inject(child, store, cinj);
+  voxgig_release(voxgig_inject(child, store, cinj));
   return cinj;
 }
 
@@ -659,7 +660,7 @@ voxgig_value* voxgig_inject(voxgig_value* val, voxgig_value* store, voxgig_injec
         free(pks);
         childinj->mode = VOXGIG_M_VAL;
 
-        voxgig_inject(childinj->val, store, childinj);
+        voxgig_release(voxgig_inject(childinj->val, store, childinj));
 
         nkI = childinj->keyI_neg ? (size_t)-1 : childinj->keyI;
         voxgig_strvec_clear(&nodekeys);

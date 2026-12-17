@@ -6,6 +6,7 @@ defmodule ProjectName.Transfer do
   alias Voxgig.Struct, as: S
   alias ProjectName.Helpers, as: H
   alias ProjectName.Context
+  alias ProjectName.Option, as: O
 
   @connect 10000
   @idle 30000
@@ -19,11 +20,7 @@ defmodule ProjectName.Transfer do
     |> Enum.find(&S.ismap/1)
   end
 
-  defp feature_options(ctx) do
-    opts = S.getprop(ctx, "options")
-    opts = if S.ismap(opts), do: opts, else: S.getprop(S.getprop(ctx, "client"), "options")
-    S.getpath(opts, "feature.binary")
-  end
+  defp feature_options(ctx), do: O.feature_options(ctx, "binary")
 
   @safe 9_007_199_254_740_991
 
@@ -260,7 +257,7 @@ defmodule ProjectName.Transfer do
   # idempotency feature keyed.
   def idempotent?(ctx, fetchdef) do
     method = fetchdef |> S.getprop("method") |> H.or_("GET") |> to_string() |> String.upcase()
-    key = S.getpath(S.getprop(ctx, "options"), "feature.idempotency.header")
+    key = O.feature_option(ctx, "idempotency", "header")
     key = String.downcase(if is_binary(key) and key != "", do: key, else: "idempotency-key")
 
     method in @idempotent or
@@ -483,10 +480,13 @@ defmodule ProjectName.Transfer do
     if of(ctx, fetchdef) == nil or (limits.connect <= 0 and limits.idle <= 0) do
       sys_fetch.(fullurl, fetchdef)
     else
+      # Joins the call's struct scope, as the timeout feature's exchange does.
+      token = S.scope_token()
+
       task =
         Task.async(fn ->
           try do
-            {:ok, sys_fetch.(fullurl, fetchdef)}
+            {:ok, S.scope_join(token, fn -> sys_fetch.(fullurl, fetchdef) end)}
           rescue
             e -> {:raised, e, __STACKTRACE__}
           end
@@ -614,7 +614,7 @@ defmodule ProjectName.Transfer do
   # A request body read into memory is bounded too, so this lives here and
   # not on the raw codec, which an SDK with no raw response does not carry.
   def max_buffer(ctx) do
-    dflt = numeric_option(S.getprop(ProjectName.Schema.optspec(), "maxBuffer"), @default_max)
-    numeric_option(S.getprop(S.getprop(ctx, "options"), "maxBuffer"), dflt)
+    dflt = numeric_option(O.walk(ProjectName.Schema.optspec(), O.path("limit.buffer")), @default_max)
+    numeric_option(O.option(ctx, O.entry("limit.buffer")), dflt)
   end
 end

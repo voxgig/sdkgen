@@ -100,7 +100,7 @@ defmodule ProjectName.StreamTest do
         ssdk =
           ProjectName.test(
             S.jm(["entity", seed(name)]),
-            S.jm(["feature", S.jm(["streaming", S.jm(["active", true])])])
+            ProjectName.Omni.at_path(S.jm(["feature", S.jm(["streaming", S.jm(["active", true])])]))
           )
 
         assert length(do_stream(ssdk, name, nil)) == 3
@@ -109,7 +109,7 @@ defmodule ProjectName.StreamTest do
         csdk =
           ProjectName.test(
             S.jm(["entity", seed(name)]),
-            S.jm(["feature", S.jm(["streaming", S.jm(["active", true, "chunkSize", 2])])])
+            ProjectName.Omni.at_path(S.jm(["feature", S.jm(["streaming", S.jm(["active", true, "chunkSize", 2])])]))
           )
 
         assert length(do_stream(csdk, name, nil)) == 2

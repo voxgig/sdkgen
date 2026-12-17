@@ -2,7 +2,7 @@
 
 const { BaseFeature } = require('../base/BaseFeature')
 const { isStream } = require('../../utility/MediaUtility')
-const { idempotent, resendBody } = require('../../utility/TransferUtility')
+const { cancelBody, idempotent, resendBody } = require('../../utility/TransferUtility')
 
 
 // Automatic retry of transient failures with exponential backoff and
@@ -80,6 +80,7 @@ class RetryFeature extends BaseFeature {
       }
 
       if (true === signal?.aborted) {
+        await cancelBody(res)
         throw signal.reason
       }
 
@@ -93,11 +94,13 @@ class RetryFeature extends BaseFeature {
         return res
       }
       if (streamed && 'function' !== typeof fetchdef.reopen) {
+        await cancelBody(res)
         return this._spent(ctx, res)
       }
 
       const wait = this._backoff(res, attempt, minDelay, maxDelay, factor)
       this._track(ctx, attempt + 1, res, wait)
+      await cancelBody(res)
       await this._sleep(wait, signal)
       attempt++
 

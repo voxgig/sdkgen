@@ -11,7 +11,6 @@ import (
 	"hash"
 	"io"
 	"net/url"
-	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -233,24 +232,13 @@ func headerValue(headers any, name string) string {
 	return core.HeaderValue(headers, name)
 }
 
-func oneCloser(a io.Closer, b io.Closer) bool {
-	return nil != a && reflect.ValueOf(a).Comparable() && a == b
-}
-
 // Every chunk of a response body, as bytes: from its reader where it has one.
 func bodyChunks(response *core.Response) (func() ([]byte, error), func()) {
 	if nil == response {
 		return func() ([]byte, error) { return nil, io.EOF }, func() {}
 	}
 	closer := func() {
-		stream, _ := response.Stream.(io.Closer)
-		if nil != stream {
-			stream.Close()
-		}
-		// A reader given as the body is the stream as well, closed once.
-		if body, ok := response.Body.(io.Closer); ok && !oneCloser(body, stream) {
-			body.Close()
-		}
+		core.LetGo(response.Stream, response.Body)
 	}
 	if nil != response.Stream {
 		reader := response.Stream

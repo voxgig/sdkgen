@@ -802,7 +802,8 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     let memory = mode == "memory"
     let max = maxBuffer(ctx)
     if memory, let length = length, length > max {
-      throw ctx.makeError("binary_too_large", "response: body of \(length) bytes exceeds maxBuffer (\(max) bytes)")
+      throw ctx.makeError("binary_too_large", "response: body of \(length) bytes exceeds "
+        + optionPath("limit.buffer") + " (\(max) bytes)")
     }
 
     let named = BinaryFeature.offeredDigest(Response.headerValue(headers, "content-digest")) ??
@@ -840,7 +841,7 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     return Expected(
       length: length,
       cap: memory ? max : (length == nil ? maxBytes : nil),
-      capName: memory ? "maxBuffer" : "maxBytes",
+      capName: memory ? optionPath("limit.buffer") : "maxBytes",
       algorithm: hashing ? digest?.algorithm : nil,
       value: hashing ? digest?.value : nil,
       coded: encoded)

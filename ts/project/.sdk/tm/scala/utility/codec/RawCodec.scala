@@ -12,8 +12,8 @@ object RawCodec {
   private val DefaultMax = 16777216L
 
   def maxBuffer(ctx: Context): Long =
-    Transfer.numericOption(Struct.getprop(ctx.options, "maxBuffer"),
-      Transfer.numericOption(Schema.optspec.get("maxBuffer"), DefaultMax))
+    Transfer.numericOption(OptionUtility.option(ctx, OptionUtility.OPTION.get("limit.buffer")),
+      Transfer.numericOption(OptionUtility.walk(Schema.optspec, OptionUtility.path("limit.buffer")), DefaultMax))
 
   private def cancel(body: Object): Unit = body match {
     case in: InputStream => try in.close() catch { case _: Exception => }
@@ -22,7 +22,7 @@ object RawCodec {
 
   private def tooLarge(ctx: Context, code: String, max: Long, declared: java.lang.Long): SdkError =
     ctx.makeError(code, "response: body " + (if (declared == null) "is longer than" else
-      "of " + declared + " bytes exceeds") + " maxBuffer (" + max + " bytes)")
+      "of " + declared + " bytes exceeds") + " " + OptionUtility.path("limit.buffer") + " (" + max + " bytes)")
 
   // The whole body, refused past the bound: by its declared length before a
   // byte is read, else by the count as it arrives. A file is held to its

@@ -76,7 +76,7 @@ internal class BinarySessionCases(private val t: BinaryTest) {
     options.putAll(sdkopts)
     options["base"] = base
     options["feature"] = linkedMapOf<String, Any?>("binary" to binary)
-    return ProjectNameSDK(options)
+    return ProjectNameSDK(RunnerSupport.atPath(options))
   }
 
   private fun entity(sdk: ProjectNameSDK, ref: Ref): BinaryDelegate.SessionEntity =

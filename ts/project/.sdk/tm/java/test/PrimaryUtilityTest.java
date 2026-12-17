@@ -330,7 +330,9 @@ public class PrimaryUtilityTest {
     ProjectNameSDK initClient = ProjectNameSDK.testSDK();
     Utility initUtility = initClient.getUtility();
     Context ctx = makeTestCtx(initClient, initUtility, null);
-    ((Map<String, Object>) ctx.options.get("feature")).put("initfeat", fhMap("active", true));
+    // Options of its own, read as given: a context with no table.
+    ctx.optable = null;
+    ctx.options = RunnerSupport.atPath(fhMap("feature", fhMap("initfeat", fhMap("active", true))));
 
     final boolean[] initCalled = { false };
     TestInitFeature feature = new TestInitFeature();
@@ -347,7 +349,8 @@ public class PrimaryUtilityTest {
     ProjectNameSDK initClient = ProjectNameSDK.testSDK();
     Utility initUtility = initClient.getUtility();
     Context ctx = makeTestCtx(initClient, initUtility, null);
-    ((Map<String, Object>) ctx.options.get("feature")).put("nofeat", fhMap("active", false));
+    ctx.optable = null;
+    ctx.options = RunnerSupport.atPath(fhMap("feature", fhMap("nofeat", fhMap("active", false))));
 
     final boolean[] initCalled = { false };
     TestInitFeature feature = new TestInitFeature();
@@ -828,6 +831,22 @@ public class PrimaryUtilityTest {
       ctx.spec.body = given;
       assertTrue(given == utility.makeFetchDef.apply(ctx).get("body"), "expected the body as given");
     }
+  }
+
+  @Test
+  public void makeFetchDefNumberDigits() {
+    ProjectNameSDK client = client();
+    Utility utility = utility();
+    Context ctx = makeTestFullCtx(client, utility);
+    ctx.spec = new Spec(fhMap(
+        "base", "http://localhost:8080", "prefix", "", "path", "items", "suffix", "",
+        "params", new LinkedHashMap<>(), "query", new LinkedHashMap<>(),
+        "headers", new LinkedHashMap<>(), "method", "POST", "step", "start",
+        "body", fhMap("n", List.of(1234567.89, 0.1234567890123456, 9007199254740993L))));
+    ctx.result = new Result(new LinkedHashMap<>());
+
+    Map<String, Object> fetchdef = utility.makeFetchDef.apply(ctx);
+    assertEquals("{\"n\":[1234567.89,0.1234567890123456,9007199254740993]}", fetchdef.get("body"));
   }
 
   static Object placed(Object options) {
