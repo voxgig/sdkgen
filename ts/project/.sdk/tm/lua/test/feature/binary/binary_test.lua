@@ -10,12 +10,12 @@ local sdk = require("project-name-_sdk")
 local json = require("dkjson")
 local runner = require("test.runner")
 
-local PROBE = sdk.new(runner.at_path({ base = "http://127.0.0.1:1", auth = false }))
+local PROBE = sdk.new(runner.at_path({ base = "http://127.0.0.1:1", auth = { active = false } }))
 local CONFIG = PROBE:get_root_ctx().config
 
 -- The plugins this SDK was generated with, as the active feature holds them.
 local PLUGINS = {}
-for _, name in ipairs(rawget(sdk.new(runner.at_path({ base = "http://127.0.0.1:1", auth = false,
+for _, name in ipairs(rawget(sdk.new(runner.at_path({ base = "http://127.0.0.1:1", auth = { active = false },
   feature = { binary = { active = true } } })), "_binary"):plugin_names()) do
   PLUGINS[name] = true
 end
@@ -443,7 +443,7 @@ end
 
 
 local function client(base, opts, sdkopts)
-  local options = { base = base, auth = false }
+  local options = { base = base, auth = { active = false } }
   for k, v in pairs(sdkopts or {}) do
     options[k] = v
   end
@@ -618,14 +618,14 @@ local function read_cases(slot)
     assert.are.equal("binary_truncated", code_of(refused(function() return h:bytes() end)))
   end)
 
-  add("past maxBuffer is refused in memory", function(base)
-    local _, h = handle(client(base, {}, { maxBuffer = 100 }), slot)
+  add("past limit.buffer is refused in memory", function(base)
+    local _, h = handle(client(base, {}, { limit = { buffer = 100 } }), slot)
     assert.are.equal("binary_too_large", code_of(refused(function() return h:bytes() end)))
   end)
 
-  add("past maxBuffer with no declared length is refused as it arrives", function(base)
+  add("past limit.buffer with no declared length is refused as it arrives", function(base)
     set_fault("chunked")
-    local _, h = handle(client(base, {}, { maxBuffer = 100 }), slot)
+    local _, h = handle(client(base, {}, { limit = { buffer = 100 } }), slot)
     assert.are.equal("binary_too_large", code_of(refused(function() return h:bytes() end)))
   end)
 
@@ -647,9 +647,9 @@ local function read_cases(slot)
     assert.are.same({ algorithm = "sha-512", verified = has("digest") }, h:info().digest)
   end)
 
-  add("requireDigest refuses a file with no digest", function(base)
+  add("digest.required refuses a file with no digest", function(base)
     set_fault("nodigest")
-    local _, h = handle(client(base, { requireDigest = true }), slot)
+    local _, h = handle(client(base, { digest = { required = true } }), slot)
     assert.are.equal("binary_digest_required", code_of(refused(function() return h:bytes() end)))
   end)
 
@@ -769,10 +769,10 @@ local function read_cases(slot)
       assert.are.same({}, listing(dir))
     end)
 
-    add("an undeclared length past maxBytes fails, and leaves no partial file", function(base)
+    add("an undeclared length past size.max fails, and leaves no partial file", function(base)
       set_fault("chunked")
       local dir = tmpdir()
-      local _, h = handle(client(base, { maxBytes = 100 }), slot)
+      local _, h = handle(client(base, { size = { max = 100 } }), slot)
       assert.are.equal("binary_too_large", code_of(refused(function() return h:save(dir .. "/x.bin") end)))
       assert.are.same({}, listing(dir))
     end)
@@ -998,8 +998,8 @@ local function write_cases(slot)
       end
     end)
 
-    add("a stream source moves past maxBuffer", function(base)
-      local c = client(base, {}, { maxBuffer = 1024 })
+    add("a stream source moves past limit.buffer", function(base)
+      local c = client(base, {}, { limit = { buffer = 1024 } })
       local _, h = handle(c, slot)
       local n = 0
       assert(h:put(c.binary.stream(function()
@@ -1445,9 +1445,9 @@ local function hardening_cases(listener)
       if has("stream") then
         for _, bad in ipairs({ -1, 0 / 0, math.huge, 1.5 }) do
           local _, fetch = scripted(function() return reply(200, typed(), FILE) end)
-          local ok, c = pcall(via, fetch, { maxBytes = bad })
+          local ok, c = pcall(via, fetch, { size = { max = bad } })
           if not ok then
-            print("H5: maxBytes " .. tostring(bad) .. " is refused by the options validation")
+            print("H5: size.max " .. tostring(bad) .. " is refused by the options validation")
           else
             local _, h = handle(c, read)
             local reader = assert(h:stream())
@@ -1457,7 +1457,7 @@ local function hardening_cases(listener)
               if chunk == nil then break end
               n = n + #chunk
             end
-            assert.are.equal(#FILE, n, "maxBytes " .. tostring(bad))
+            assert.are.equal(#FILE, n, "size.max " .. tostring(bad))
           end
         end
       end
@@ -1598,7 +1598,7 @@ local function hardening_cases(listener)
       assert.are.same({ algorithm = "sha-256", verified = false, reason = "coded" }, h:info().digest)
       local _, required = scripted(function() return reply(200, headers({ ["content-encoding"] = "gzip" }), FILE) end)
       assert.are.equal("binary_digest_required", code_of(refused(function()
-        return hbytes(required, { identity = false, requireDigest = true }) end)))
+        return hbytes(required, { identity = false, digest = { required = true } }) end)))
       for _, listed in ipairs({ "identity, identity", " IDENTITY ,identity" }) do
         local _, t = scripted(function() return reply(200, typed({ ["content-encoding"] = listed,
           ["repr-digest"] = sha256_field(FILE) }), FILE) end)
@@ -1978,7 +1978,7 @@ local function hardening_cases(listener)
           assert.are.equal("binary_digest_mismatch", code_of(r.err), "a wrong digest of the part passed")
           assert.is_false(exists(r.k.file))
 
-          r = resumed({ ["content-digest"] = part("sha-256") }, { requireDigest = true })
+          r = resumed({ ["content-digest"] = part("sha-256") }, { digest = { required = true } })
           assert.are.equal("binary_digest_required", code_of(r.err), "a digest of the part stood for the file")
           assert.is_false(exists(r.k.file))
           assert.are.equal(r.before, r.k.bytes())
@@ -1989,7 +1989,7 @@ local function hardening_cases(listener)
           assert.is_true(info.digest == nil or info.digest.verified ~= true, "a digest of the part verified the file")
 
           for _, alg in ipairs({ "sha-256", "sha-512" }) do
-            r = resumed({ ["repr-digest"] = sha(alg, FULL) }, { requireDigest = true })
+            r = resumed({ ["repr-digest"] = sha(alg, FULL) }, { digest = { required = true } })
             assert.is_nil(r.err, alg .. ": " .. text_of(r.err))
             assert.are.equal(FULL, slurp(r.k.file), alg)
             assert.are.same({ algorithm = alg, verified = true }, r.h:info().digest, alg)
@@ -2626,7 +2626,7 @@ local function hardening_cases(listener)
   if read ~= nil and has("stream") and featured("metrics") and featured("audit") then
     add("A6: a stream() is recorded as handed over, with no byte count", function()
       local _, fetch = scripted(function() return reply(200, typed({ ["content-length"] = #FILE }), FILE) end)
-      local c = sdk.new(runner.at_path({ base = "http://api.test", auth = false, system = { fetch = fetch },
+      local c = sdk.new(runner.at_path({ base = "http://api.test", auth = { active = false }, system = { fetch = fetch },
         feature = { binary = { active = true }, metrics = { active = true }, audit = { active = true } } }))
       local _, h = handle(c, read)
       local reader = assert(h:stream())
@@ -2764,7 +2764,7 @@ local function transport_cases(listener)
           end
           return reply(200, typed(), FILE)
         end)
-        local c = sdk.new(runner.at_path({ base = "http://api.test", auth = false, system = { fetch = fetch },
+        local c = sdk.new(runner.at_path({ base = "http://api.test", auth = { active = false }, system = { fetch = fetch },
           feature = { binary = { active = true },
             netsim = { active = true, body = { cut = { after = 10 }, corrupt = { at = 2 } } } } }))
         local plain = c:direct({ path = "/plain" })

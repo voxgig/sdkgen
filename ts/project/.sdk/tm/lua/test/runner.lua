@@ -165,8 +165,8 @@ end
 -- "base" in this block would face no competing value and would silently
 -- redirect the whole suite - credential included - to another host.
 local LIVE_RESERVED = {
-  base = true, prefix = true, suffix = true,
-  server = true, apikey = true, secret = true,
+  base = true, path = true, server = true, apikey = true, token = true, username = true,
+  password = true, key = true, prefix = true, suffix = true, secret = true,
 }
 
 function runner.live_client_options()
@@ -919,8 +919,13 @@ function runner.keyed(opts, kinds)
   return out
 end
 
-runner.UNKEYED = "this SDK declares no scheme placing a credential of the kind this test " ..
-  "reads where its primary places one"
+-- Why a test of where the credential goes skips: no scheme places one where
+-- the client signs, or each that does encodes the key a raw case sends as given.
+runner.UNKEYED = "a client of these options signs, and this SDK declares no scheme " ..
+  "placing a credential where its primary does"
+
+runner.UNRAW = "this SDK declares no scheme sending a key as given where its primary " ..
+  "places one"
 
 -- A client that would sign is refused while the signer is off, so where this
 -- SDK carries the signer these options switch it on, as a caller would.
