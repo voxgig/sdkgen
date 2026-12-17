@@ -162,8 +162,10 @@ let make () : feature =
   let f = { f_name = "hmac"; f_version = "0.0.1"; f_active = true; f_options = Noval;
             f_init = (fun _ _ -> ()); f_hook = (fun _ _ -> ()) } in
   let record ctx = track_bucket (cc ctx) "hmac" (fun () -> jo [("signed", Num 0.); ("refused", Num 0.)]) in
+  let lock = Atomic.make false in
+  let count ctx key = let bucket = record ctx in locked lock (fun () -> bump_num bucket key 1.) in
   let refuse ctx code why =
-    bump_num (record ctx) "refused" 1.;
+    count ctx "refused";
     let why = match clean_util ctx (Str why) with Str s -> s | _ -> why in
     Error (ctx_make_error ctx code why) in
   let sign format ctx url fetchdef =
@@ -217,7 +219,7 @@ let make () : feature =
               ("id", id);
             ] in
             let signature = encode (hmac key (fill sign_parts values)) (text format "output") in
-            bump_num (record ctx) "signed" 1.;
+            count ctx "signed";
             Ok (with_header fetchdef (text format "header")
                   (fill value_parts (values @ [("signature", signature)]))) in
   f.f_init <- (fun ctx opts ->

@@ -14,7 +14,8 @@ import {
 import { warnServerSets } from '../dist/helpers/facts'
 import { API_MODEL, BASIC_QUERY, BASIC_TEMPLATED, STAGE, makeModel } from './generateharness'
 import { PAYCONEX_FORMAT, PAYCONEX_MODEL, PAYCONEX_MODEL_9, PAYCONEX_SCHEME } from './hmacvectors'
-import { SURFACES, surfaceOf } from '../dist/helpers/surface'
+import { surfaceOf, surfaceName } from '../dist/helpers/surface'
+import { SURFACE_TERM } from '../dist/helpers/term'
 
 
 const KIT = 'kit'
@@ -107,8 +108,9 @@ describe('facts', () => {
       const legacy = applyFacts({ main: { [KIT]: { target: {
         [t]: { name: t }, [wraps]: { name: wraps },
       } } } }).main[KIT].target[t]
-      deepStrictEqual([fact(legacy, 'surfaceFrom'), fact(legacy, 'surface'), fact(legacy, 'consumes')],
-        ['legacy', target[t].surface, wraps], t + ': the legacy table disagrees with its model file')
+      deepStrictEqual([fact(legacy, 'surfaceFrom'), fact(legacy, 'surface'), fact(legacy, 'consumes'),
+        fact(legacy, 'term')], ['legacy', target[t].surface, wraps, fact(target[t], 'term')],
+      t + ': the legacy table disagrees with its model file')
     }
 
     ok(TARGETS.filter((t) => !consumers.includes(t))
@@ -132,16 +134,60 @@ describe('facts', () => {
     deepStrictEqual(fact(target.go, 'consumers'), ['cli2'])
   })
 
-  test('surface: a declared word wins, and a word outside the list reads as unknown', () => {
+  test('surface: a declared word wins, and a word the generator and the target leave unworded reads as unknown', () => {
+    const off = { entity: { active: false } }
     const target = applyFacts({ main: { [KIT]: { target: {
-      sp: { name: 'sp', surface: 'seneca-provider', phase: { entity: { active: false } } },
+      sp: { name: 'sp', title: 'Seneca Provider', surface: 'seneca-provider', phase: off,
+        term: { word: 'Seneca provider', noun: 'Seneca provider' } },
+      half: { name: 'half', surface: 'seneca-provider', phase: off, term: { word: 'Seneca provider' } },
       odd: { name: 'odd', surface: 'banana' },
-      bare: { name: 'bare', phase: { entity: { active: false } } },
+      bare: { name: 'bare', phase: off },
     } } } }).main[KIT].target
-    ok(SURFACES.includes('seneca-provider'))
-    deepStrictEqual([surfaceOf(target.sp), fact(target.sp, 'surfaceFrom')], ['seneca-provider', 'slot'])
+    deepStrictEqual([...SURFACE_TERM.keys()], ['sdk', 'cli', 'mcp'])
+    deepStrictEqual([surfaceOf(target.sp), fact(target.sp, 'surfaceFrom'), surfaceName(target.sp)],
+      ['seneca-provider', 'slot', 'Seneca Provider'])
+    deepStrictEqual(fact(target.sp, 'term'), { word: 'Seneca provider', noun: 'Seneca provider' })
+    deepStrictEqual([surfaceOf(target.half), fact(target.half, 'term')], ['', { word: '', noun: '' }])
     deepStrictEqual([fact(target.odd, 'surface'), surfaceOf(target.odd)], ['banana', ''])
     deepStrictEqual([surfaceOf(target.bare), fact(target.bare, 'surfaceFrom')], ['', 'unknown'])
+  })
+
+  test('term: a bundled target words a surface the generator does not branch on', () => {
+    const target = makeModel(TARGETS).main[KIT].target
+    const own = TARGETS.filter((t) => !SURFACE_TERM.has(fact(target[t], 'surface')))
+    deepStrictEqual(Object.fromEntries(own.map((t) => [t, fact(target[t], 'term')])),
+      { 'py-data': { word: 'data', noun: 'data package' } })
+  })
+
+  // A copy made before the definition declared `term` has none of its own.
+  test('term: an older copy of a bundled consumer keeps its words while it declares that surface', () => {
+    const off = { entity: { active: false } }
+    const target = applyFacts({ main: { [KIT]: { target: {
+      py: { name: 'py' },
+      'py-data': { name: 'py-data', surface: 'data', consumes: 'py', phase: off },
+      frame: { name: 'frame', origname: 'py-data', surface: 'frame', consumes: 'py', phase: off },
+      other: { name: 'other', origname: 'py-data', surface: 'data', consumes: 'py', phase: off,
+        base: 'node_modules/@acme/sdkgen-data/.sdk' },
+    } } } }).main[KIT].target
+    deepStrictEqual([fact(target['py-data'], 'term'), surfaceOf(target['py-data']),
+      surfaceName(target['py-data'])],
+    [{ word: 'data', noun: 'data package' }, 'data', 'Python Data package'])
+    deepStrictEqual([fact(target.frame, 'term'), surfaceOf(target.frame)],
+      [{ word: '', noun: '' }, ''])
+    deepStrictEqual([fact(target.other, 'term'), surfaceOf(target.other)],
+      [{ word: '', noun: '' }, ''])
+  })
+
+  test('term: the generator words its own surfaces, whatever the target declares', () => {
+    const target = applyFacts({ main: { [KIT]: { target: {
+      cli: { name: 'cli', title: 'Go CLI', surface: 'cli', phase: { entity: { active: false } },
+        term: { word: 'command line', noun: 'command line' } },
+      ts: { name: 'ts', title: 'TypeScript' },
+    } } } }).main[KIT].target
+    deepStrictEqual([fact(target.cli, 'term'), surfaceName(target.cli)],
+      [{ word: 'CLI', noun: 'CLI' }, 'Go CLI'])
+    deepStrictEqual([fact(target.ts, 'term'), surfaceName(target.ts)],
+      [{ word: 'SDK', noun: 'SDK' }, 'TypeScript SDK'])
   })
 
   test('consumes: an alias of the wrapped target answers, and two of them name both', () => {
@@ -624,8 +670,10 @@ describe('target, entity and project facts', () => {
       'main: kit: target: go: output: root: true',
     ].join('\n')).main[KIT]
     deepStrictEqual(fact(kit, 'external'), [
-      { name: 'go-cli', title: 'Go CLI', surface: 'cli', dir: '../acme-cli', url: 'https://github.com/acme/demo-cli' },
-      { name: 'py', title: 'Python', surface: 'sdk', dir: '../acme-py', url: '' },
+      { name: 'go-cli', title: 'Go CLI', surface: 'cli', term: { word: 'CLI', noun: 'CLI' },
+        dir: '../acme-cli', url: 'https://github.com/acme/demo-cli' },
+      { name: 'py', title: 'Python', surface: 'sdk', term: { word: 'SDK', noun: 'SDK' },
+        dir: '../acme-py', url: '' },
     ])
 
     const hosted = makeModel(['ts'], undefined, [

@@ -114,7 +114,7 @@ public class ProxyFeature : BaseFeature
             ["proxy"] = _target,
         };
 
-        Routed++;
+        Interlocked.Increment(ref Routed);
         return routed;
     }
 

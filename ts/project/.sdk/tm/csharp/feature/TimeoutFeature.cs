@@ -14,6 +14,7 @@ public class TimeoutFeature : BaseFeature
 {
     private ProjectNameSDK? _client;
     private Dictionary<string, object?>? _options;
+    private readonly object _lock = new();
 
     // Activity tracking (mirrors the ts client._timeout record).
     public int Count;
@@ -105,7 +106,10 @@ public class TimeoutFeature : BaseFeature
 
     private void Track(int ms)
     {
-        Count++;
-        Ms = ms;
+        lock (_lock)
+        {
+            Count++;
+            Ms = ms;
+        }
     }
 }

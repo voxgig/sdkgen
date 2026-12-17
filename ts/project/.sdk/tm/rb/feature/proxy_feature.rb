@@ -25,6 +25,7 @@ class ProjectNameProxyFeature < ProjectNameBaseFeature
     @url = nil
     @no_proxy = []
     @ctx = nil
+    @lock = Mutex.new
   end
 
   def init(ctx, options)
@@ -106,12 +107,14 @@ class ProjectNameProxyFeature < ProjectNameBaseFeature
   end
 
   def _track(url)
-    track = @client.instance_variable_get(:@_proxy)
-    if track.nil?
-      ctx = @ctx
-      track = { "routed" => 0, "url" => ctx.nil? ? @url : ctx.utility.clean.call(ctx, @url) }
-      @client.instance_variable_set(:@_proxy, track)
+    @lock.synchronize do
+      track = @client.instance_variable_get(:@_proxy)
+      if track.nil?
+        ctx = @ctx
+        track = { "routed" => 0, "url" => ctx.nil? ? @url : ctx.utility.clean.call(ctx, @url) }
+        @client.instance_variable_set(:@_proxy, track)
+      end
+      track["routed"] += 1
     end
-    track["routed"] += 1
   end
 end

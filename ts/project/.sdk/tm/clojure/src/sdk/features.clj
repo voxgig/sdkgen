@@ -67,8 +67,10 @@
 
 (defn- track-get [fa k] (core/client-track (:client @fa) k))
 (defn- track-set! [fa k v] (core/client-track-set! (:client @fa) k v))
+;; Requests at once share the record the first of them makes.
 (defn- track-ensure! [fa k default]
-  (or (track-get fa k) (track-set! fa k default)))
+  (or (track-get fa k)
+      (get (core/client-track-update! (:client @fa) k #(or % default)) k)))
 
 ;; A feature atom seeded with the common metadata.
 (defn- new-feature [name active version]
@@ -402,7 +404,8 @@
            "init"
            (fn [ctx options]
              (swap! fa assoc :client (core/oget ctx :client) :options options)
-             (let [entity (let [e (vs/getprop options "entity")] (if (vs/ismap e) e (vs/jm)))]
+             ;; The mock's own records, apart from the options every request copies.
+             (let [entity (let [e (vs/getprop options "entity")] (if (vs/ismap e) (vs/clone e) (vs/jm)))]
                (core/client-set-mode! (core/oget ctx :client) "test")
                ;; Ensure entity ids are correct (id = key at depth 2).
                (vs/walk entity (fn [key val _parent path]
@@ -417,7 +420,7 @@
                       ;; More slots, in the shape of the `binary` option, for a
                       ;; test that reads content it did not write.
                       "seed-slots" (fn [seeds] (swap! fa update :bytes merge (seed-slots seeds))))
-               (let [test-fetcher
+               (let [answer
                      (fn [fctx _fullurl fetchdef]
                        ;; THE MOCK HAS TO AGREE WITH THE MODEL. A point carrying
                        ;; `transform.res: `body.item`` describes an API that answers
@@ -513,6 +516,8 @@
                                        (respond 200 (vs/clone ent) nil))
                                    (respond 200 ent nil))))
                            :else (respond 404 nil (vs/jm "statusText" "Unknown operation"))))))
+                     ;; Requests at once read and write the records one at a time.
+                     test-fetcher (fn [fctx fullurl fetchdef] (locking fa (answer fctx fullurl fetchdef)))
                      net (let [nn (vs/getprop options "net")] (when (vs/ismap nn) nn))]
                  (core/oset! (core/oget ctx :utility) :fetcher
                              (if (nil? net) test-fetcher (make-netsim fa net test-fetcher)))))))
@@ -604,8 +609,7 @@
                     (let [[res err] (inner fctx fullurl fetchdef)]
                       [(if (some? res) (faults fctx res fetchdef) res) err])))]
     (fn [fctx fullurl fetchdef]
-      (swap! fa update :netcalls inc)
-      (let [call (:netcalls @fa)
+      (let [call (:netcalls (swap! fa update :netcalls inc))
             do-sleep #(do-sleep % fetchdef)]
         (cond
           (= true (mget net "offline"))
@@ -718,12 +722,13 @@
 
                   :else
                   (let [wait (retry-backoff fa res attempt min-delay max-delay factor)]
-                    (let [track (track-ensure! fa "_retry" (vs/jm "attempts" 0 "retries" (vs/jt)))]
-                      (.put ^java.util.Map track "attempts" (inc (long (mget track "attempts"))))
-                      (.add ^java.util.List (mget track "retries")
-                            (vs/jm "attempt" (inc attempt)
-                                   "status" (when (vs/ismap res) (vs/getprop res "status"))
-                                   "error" (when (some? err) (core/err-msg err)) "wait" wait)))
+                    (let [entry (vs/jm "attempt" (inc attempt)
+                                       "status" (when (vs/ismap res) (vs/getprop res "status"))
+                                       "error" (when (some? err) (core/err-msg err)) "wait" wait)]
+                      (locking fa
+                        (let [track (track-ensure! fa "_retry" (vs/jm "attempts" 0 "retries" (vs/jt)))]
+                          (.put ^java.util.Map track "attempts" (inc (long (mget track "attempts"))))
+                          (.add ^java.util.List (mget track "retries") entry))))
                     ;; A transport may return an answer beside its error.
                     (when (some? err) (core/cancel-body res))
                     (if (cancel-wait fa wait fetchdef)
@@ -747,8 +752,9 @@
 (defn timeout-feature []
   (let [fa (new-feature "timeout" false "0.0.1")
         track! (fn [ms]
-                 (let [t (track-ensure! fa "_timeout" (vs/jm "count" 0 "ms" ms))]
-                   (.put ^java.util.Map t "count" (inc (long (mget t "count"))))))
+                 (locking fa
+                   (let [t (track-ensure! fa "_timeout" (vs/jm "count" 0 "ms" ms))]
+                     (.put ^java.util.Map t "count" (inc (long (mget t "count")))))))
         with-timeout
         (fn [ctx url fetchdef inner]
           (let [ms (opt fa "ms" 30000)]
@@ -871,8 +877,9 @@
 (defn cache-feature []
   (let [fa (new-feature "cache" false "0.0.1")
         track! (fn [kind]
-                 (let [t (track-ensure! fa "_cache" (vs/jm "hit" 0 "miss" 0 "bypass" 0))]
-                   (.put ^java.util.Map t kind (inc (long (mget t kind))))))
+                 (locking fa
+                   (let [t (track-ensure! fa "_cache" (vs/jm "hit" 0 "miss" 0 "bypass" 0))]
+                     (.put ^java.util.Map t kind (inc (long (mget t kind)))))))
         ;; A body the transport could not read as JSON passes through, for the operation to report.
         cacheable? (fn [res] (and (vs/ismap res)
                                   (not (true? (vs/getprop res "unreadable")))
@@ -901,19 +908,21 @@
                           "headers" (if (vs/ismap (mget snap "headers")) (vs/clone (mget snap "headers")) (vs/jm)))))
         evict! (fn []
                  (let [max (opt fa "max" 256)]
-                   (while (>= (count (:store @fa)) max)
-                     (let [oldest (first (keys (:store @fa)))]
-                       (if (nil? oldest) (swap! fa assoc :store {})
-                           (swap! fa update :store dissoc oldest))))))
+                   (loop []
+                     (when (>= (count (:store @fa)) max)
+                       (when-let [oldest (first (keys (:store @fa)))]
+                         (swap! fa update :store dissoc oldest)
+                         (recur))))))
         invalidate! (fn [url]
                       (let [path (cache-scope url)
                             collection (cache-parent path)]
-                        (swap! fa update :store
-                               (fn [store]
-                                 (into {} (remove (fn [[_ e]] (let [scope (mget e "scope")]
-                                                                (or (cache-under? scope path)
-                                                                    (= scope collection))))
-                                                  store))))))
+                        (locking fa
+                          (swap! fa update :store
+                                 (fn [store]
+                                   (into {} (remove (fn [[_ e]] (let [scope (mget e "scope")]
+                                                                  (or (cache-under? scope path)
+                                                                      (= scope collection))))
+                                                    store)))))))
         through (fn [ctx url fetchdef inner]
                   (let [method (str/upper-case (str (or (and (vs/ismap fetchdef) (vs/getprop fetchdef "method")) "GET")))
                         methods (or (opt fa "methods") (vs/jt "GET"))]
@@ -937,11 +946,12 @@
                                 (if (<= ttl 0)
                                   (do (track! "bypass") [(replay snap) nil])
                                   (do
-                                    (swap! fa update :store dissoc key)
-                                    (evict!)
-                                    (swap! fa update :store assoc key
-                                           (vs/jm "expiry" (+ now ttl) "scope" (cache-scope url) "snapshot" snap))
-                                    (track! "miss")
+                                    (locking fa
+                                      (swap! fa update :store dissoc key)
+                                      (evict!)
+                                      (swap! fa update :store assoc key
+                                             (vs/jm "expiry" (+ now ttl) "scope" (cache-scope url) "snapshot" snap))
+                                      (track! "miss"))
                                     [(replay snap) nil])))
 
                               :else (do (track! "bypass") [res err])))))
@@ -1000,9 +1010,10 @@
                                   (when (nil? (existing (core/oget spec :headers) header))
                                     (let [key (genkey)]
                                       (.put ^java.util.Map (core/oget spec :headers) header key)
-                                      (let [track (track-ensure! fa "_idempotency" (vs/jm "issued" 0 "last" nil))]
-                                        (.put ^java.util.Map track "issued" (inc (long (mget track "issued"))))
-                                        (.put ^java.util.Map track "last" key))))))))))
+                                      (locking fa
+                                        (let [track (track-ensure! fa "_idempotency" (vs/jm "issued" 0 "last" nil))]
+                                          (.put ^java.util.Map track "issued" (inc (long (mget track "issued"))))
+                                          (.put ^java.util.Map track "last" key)))))))))))
     fa))
 
 ;; ---------------------------------------------------------------------------
@@ -1351,20 +1362,23 @@
                         estimated (if (some? body) 0 (or (mget p "estimated") 0))
                         source (if (some? body) "body" (mget p "source"))
                         actor (or (core/oget (core/oget ctx :ctrl) :actor)
-                                  (opt fa "actor") "anonymous")]
-                    (spend! rec amount reported estimated)
-                    (bump! (mget rec "total") "calls" 1)
-                    (bump-bucket! (mget rec "ops") (:key call) amount)
-                    (bump-bucket! (mget rec "actors") (str actor) amount)
-                    (swap! fa update :seq (fnil inc 0))
-                    (let [entry (vs/jm "seq" (:seq @fa) "entity" (:entity call) "op" (:op call) "actor" (str actor)
-                                       "amount" amount "currency" (mget rec "currency")
-                                       "source" source "attempts" (mget p "attempts"))
-                          _ (when-let [action (:action call)] (.put ^java.util.Map entry "action" action))
-                          last (core/ucall ctx :clean entry)]
-                      (.put ^java.util.Map rec "last" last)
-                      (let [sink (opt fa "sink")]
-                        (when (fn? sink) (try (sink last) (catch Throwable _ nil)))))))
+                                  (opt fa "actor") "anonymous")
+                        ;; The spend, its sequence number and the last record change together.
+                        last (locking fa
+                               (spend! rec amount reported estimated)
+                               (bump! (mget rec "total") "calls" 1)
+                               (bump-bucket! (mget rec "ops") (:key call) amount)
+                               (bump-bucket! (mget rec "actors") (str actor) amount)
+                               (let [entry (vs/jm "seq" (:seq (swap! fa update :seq (fnil inc 0)))
+                                                  "entity" (:entity call) "op" (:op call) "actor" (str actor)
+                                                  "amount" amount "currency" (mget rec "currency")
+                                                  "source" source "attempts" (mget p "attempts"))
+                                     _ (when-let [action (:action call)] (.put ^java.util.Map entry "action" action))
+                                     last (core/ucall ctx :clean entry)]
+                                 (.put ^java.util.Map rec "last" last)
+                                 last))]
+                    (let [sink (opt fa "sink")]
+                      (when (fn? sink) (try (sink last) (catch Throwable _ nil))))))
         finish! (fn [ctx done]
                   (when (active? fa)
                     (let [id (core/oget ctx :id) p (get (:pending @fa) id)]
@@ -1394,7 +1408,7 @@
                    (bump! p "amount" amount)
                    (bump! p (if (or (= source "header") (= source "body")) "reported" "estimated") amount)
                    (.put ^java.util.Map p "source" source)
-                   (bump! (mget (record!) "total") "attempts" 1)
+                   (locking fa (bump! (mget (record!) "total") "attempts" 1))
                    ;; direct() and graphql() dispatch no pipeline hooks, so
                    ;; their spend is committed here or never. `piped` is set by
                    ;; PrePoint, so its absence is the signal.
@@ -1419,9 +1433,11 @@
                (let [lim (budget-limit)]
                  (when (> lim 0)
                    (let [rec (record!)
-                         spent (or (mget (mget rec "total") "amount") 0)]
+                         spent (locking fa
+                                 (let [spent (or (mget (mget rec "total") "amount") 0)]
+                                   (when (>= spent lim) (.put ^java.util.Map (mget rec "budget") "exceeded" true))
+                                   spent))]
                      (when (>= spent lim)
-                       (.put ^java.util.Map (mget rec "budget") "exceeded" true)
                        (when (= "deny" (opt fa "onBudget"))
                          (let [err (core/ctx-error ctx "cost_budget"
                                      (str "Cost budget of " lim " " (mget rec "currency")
@@ -1469,8 +1485,9 @@
                  (when (and result (nil? (core/oget result :err)))
                    (core/oset! result :streaming true)
                    (core/oset! result :stream (make-stream result))
-                   (let [t (track-ensure! fa "_streaming" (vs/jm "opened" 0))]
-                     (.put ^java.util.Map t "opened" (inc (long (mget t "opened"))))))))))
+                   (locking fa
+                     (let [t (track-ensure! fa "_streaming" (vs/jm "opened" 0))]
+                       (.put ^java.util.Map t "opened" (inc (long (mget t "opened")))))))))))
     fa))
 
 ;; ---------------------------------------------------------------------------
@@ -1494,8 +1511,9 @@
                           (let [made (agent (:url @fa) url)]
                             (.put ^java.util.Map out "dispatcher" made)
                             (.put ^java.util.Map out "agent" made))))
-                      (let [t (track-ensure! fa "_proxy" (vs/jm "routed" 0 "url" (:clean-url @fa)))]
-                        (.put ^java.util.Map t "routed" (inc (long (mget t "routed")))))
+                      (locking fa
+                        (let [t (track-ensure! fa "_proxy" (vs/jm "routed" 0 "url" (:clean-url @fa)))]
+                          (.put ^java.util.Map t "routed" (inc (long (mget t "routed"))))))
                       out)))
         ;; A proxy URL may carry credentials as userinfo, from the option or
         ;; the environment, and neither is under a sensitive key name.
@@ -1561,8 +1579,9 @@
                     (.put ^java.util.Map span "ok" ok)
                     (let [out (core/ucall ctx :clean span)]
                       (when-let [t (telem)]
-                        (.put ^java.util.Map t "active" (dec (long (mget t "active"))))
-                        (.add ^java.util.List (mget t "spans") out))
+                        (locking fa
+                          (.put ^java.util.Map t "active" (dec (long (mget t "active"))))
+                          (.add ^java.util.List (mget t "spans") out)))
                       (let [exporter (opt fa "exporter")]
                         (when (fn? exporter) (try (exporter out) (catch Throwable _ nil))))))))]
     (swap! fa assoc :spans {})
@@ -1582,7 +1601,8 @@
                                  "name" (str (if op (core/op-entity op) "_") "." (if op (core/op-name op) "_"))
                                  "start" (now-ms fa) "end" nil "durationMs" nil "ok" nil)]
                  (swap! fa update :spans assoc ctx span)
-                 (when-let [t (telem)] (.put ^java.util.Map t "active" (inc (long (mget t "active"))))))))
+                 (when-let [t (telem)]
+                   (locking fa (.put ^java.util.Map t "active" (inc (long (mget t "active")))))))))
            "PreRequest"
            (fn [ctx]
              (when (active? fa)
@@ -1634,14 +1654,19 @@
                           m (track-get fa "_metrics")]
                       (when m
                         (let [key (core/op-file-key ctx)
-                              opm (or (mget (mget m "ops") key)
-                                      (let [b (vs/jm "count" 0 "ok" 0 "err" 0 "totalMs" 0 "maxMs" 0)]
-                                        (.put ^java.util.Map (mget m "ops") key b) b))
-                              moved (core/transfer-moved ctx)]
-                          (bump! (mget m "total") ok dur moved)
-                          (bump! opm ok dur moved)
-                          (let [sink (opt fa "sink")]
-                            (when (fn? sink) (try (sink (counters ctx m)) (catch Throwable _ nil)))))))))]
+                              moved (core/transfer-moved ctx)
+                              sink (opt fa "sink")
+                              ;; The sink is handed counters copied under the lock and cleaned outside it.
+                              copied (locking fa
+                                       (let [opm (or (mget (mget m "ops") key)
+                                                     (let [b (vs/jm "count" 0 "ok" 0 "err" 0 "totalMs" 0 "maxMs" 0)]
+                                                       (.put ^java.util.Map (mget m "ops") key b) b))]
+                                         (bump! (mget m "total") ok dur moved)
+                                         (bump! opm ok dur moved)
+                                         (when (fn? sink) (vs/clone m))))]
+                          (when (some? copied)
+                            (let [sent (counters ctx copied)]
+                              (try (sink sent) (catch Throwable _ nil)))))))))]
     (swap! fa assoc :starts {})
     (swap! fa assoc
            "init" (fn [ctx options]
@@ -1710,8 +1735,9 @@
                              track (track-ensure! fa "_debug" (vs/jm "entries" (vs/jt)))
                              buf (mget track "entries")
                              max (opt fa "max" 100)]
-                         (.add ^java.util.List buf entry)
-                         (while (> (.size ^java.util.List buf) max) (.remove ^java.util.List buf 0))
+                         (locking fa
+                           (.add ^java.util.List buf entry)
+                           (while (> (.size ^java.util.List buf) max) (.remove ^java.util.List buf 0)))
                          (let [on-entry (opt fa "onEntry")]
                            (when (fn? on-entry) (try (on-entry entry) (catch Throwable _ nil)))))))))]
     (swap! fa assoc :entries {})
@@ -1797,13 +1823,14 @@
                 (let [ctrl (core/oget ctx :ctrl)]
                   (if (and ctrl (some? (core/oget ctrl :actor))) (core/oget ctrl :actor)
                       (opt fa "actor" "anonymous"))))
+        ;; One record per call, as a failed call reaches PreDone and then
+        ;; PreUnexpected. The mark ends with the call's own context.
         emit (fn [ctx outcome]
-               (when-not (contains? (:seen @fa) ctx)
-                 (swap! fa update :seen conj ctx)
-                 (swap! fa update :seq inc)
+               (when-not (true? (core/out-get ctx "audit_seen"))
+                 (core/out-set! ctx "audit_seen" true)
                  (let [op (core/oget ctx :op)
                        result (core/oget ctx :result)
-                       entry (vs/jm "seq" (:seq @fa) "ts" (now-ms fa) "actor" (actor ctx)
+                       entry (vs/jm "seq" nil "ts" (now-ms fa) "actor" (actor ctx)
                                     "entity" (if op (core/op-entity op) "_") "op" (if op (core/op-name op) "_")
                                     "outcome" outcome "status" (when result (core/oget result :status))
                                     "correlationId" (core/oget ctx :id))
@@ -1813,18 +1840,22 @@
                            (if (true? (get moved "streamed"))
                              (.put ^java.util.Map entry "streamed" true)
                              (.put ^java.util.Map entry "bytes" (get moved "bytes"))))
-                       record (core/ucall ctx :clean entry)
-                       track (track-ensure! fa "_audit" (vs/jm "records" (vs/jt)))
-                       recs (mget track "records")
-                       max (opt fa "max" 1000)]
-                   (.add ^java.util.List recs record)
-                   (while (> (.size ^java.util.List recs) max) (.remove ^java.util.List recs 0))
+                       max (opt fa "max" 1000)
+                       ;; The sequence number is taken with the append, so the
+                       ;; records stay in its order when requests run at once.
+                       record (locking fa
+                                (.put ^java.util.Map entry "seq" (:seq (swap! fa update :seq inc)))
+                                (let [record (core/ucall ctx :clean entry)
+                                      recs (mget (track-ensure! fa "_audit" (vs/jm "records" (vs/jt))) "records")]
+                                  (.add ^java.util.List recs record)
+                                  (while (> (.size ^java.util.List recs) max) (.remove ^java.util.List recs 0))
+                                  record))]
                    (let [sink (opt fa "sink")] (when (fn? sink) (try (sink record) (catch Throwable _ nil)))))))]
-    (swap! fa assoc :seq 0 :seen #{})
+    (swap! fa assoc :seq 0)
     (swap! fa assoc
            "init" (fn [ctx options]
                     (swap! fa assoc :client (core/oget ctx :client)
-                           :options (if (vs/ismap options) options (vs/jm)) :active (opts-active? options) :seq 0 :seen #{})
+                           :options (if (vs/ismap options) options (vs/jm)) :active (opts-active? options) :seq 0)
                     (when (active? fa)
                       (when (nil? (track-get fa "_audit")) (track-set! fa "_audit" (vs/jm "records" (vs/jt))))))
            "PreDone" (fn [ctx]
@@ -1868,18 +1899,22 @@
                (let [spec (core/oget ctx :spec)]
                  (when spec
                    (when (nil? (core/oget spec :headers)) (core/oset! spec :headers (vs/jm)))
-                   (when (= "" (:session @fa)) (swap! fa assoc :session (or (opt fa "sessionId") (gen-id "session"))))
                    (let [h (or (opt fa "headers") (vs/jm))
-                         headers (core/oget spec :headers)]
-                     (swap! fa update :requests inc)
-                     (let [request-id (gen-id "request")]
-                       (setk headers (or (mget h "agent") "User-Agent") (client-name))
-                       (setk headers (or (mget h "client") "X-Client-Id") (:session @fa))
-                       (.put ^java.util.Map headers (or (mget h "request") "X-Request-Id") request-id)
-                       (let [track (track-ensure! fa "_clienttrack"
-                                                  (vs/jm "session" (:session @fa) "requests" 0 "clientName" (client-name)))]
-                         (.put ^java.util.Map track "requests" (:requests @fa))
-                         (.put ^java.util.Map track "lastRequestId" request-id)))))))))
+                         headers (core/oget spec :headers)
+                         ;; Requests at once share the session the first of them sets.
+                         [session request-id]
+                         (locking fa
+                           (when (= "" (:session @fa)) (swap! fa assoc :session (or (opt fa "sessionId") (gen-id "session"))))
+                           (let [{:keys [session requests]} (swap! fa update :requests inc)
+                                 request-id (gen-id "request")
+                                 track (track-ensure! fa "_clienttrack"
+                                                      (vs/jm "session" session "requests" 0 "clientName" (client-name)))]
+                             (.put ^java.util.Map track "requests" requests)
+                             (.put ^java.util.Map track "lastRequestId" request-id)
+                             [session request-id]))]
+                     (setk headers (or (mget h "agent") "User-Agent") (client-name))
+                     (setk headers (or (mget h "client") "X-Client-Id") session)
+                     (.put ^java.util.Map headers (or (mget h "request") "X-Request-Id") request-id)))))))
     fa))
 
 ;; ---------------------------------------------------------------------------
@@ -1892,12 +1927,15 @@
                    (let [rules (or (opt fa "rules") (vs/jm))]
                      (some #(mget rules %) (core/op-keys ctx))))
         track! (fn [ctx req allowed]
-                 (let [t (track-ensure! fa "_rbac" (vs/jm "allowed" 0 "denied" 0 "last" nil))]
-                   (.put ^java.util.Map t (if allowed "allowed" "denied") (inc (long (mget t (if allowed "allowed" "denied")))))
-                   (let [last (vs/jm "required" req "allowed" allowed
-                                     "op" (when (core/oget ctx :op) (core/op-name (core/oget ctx :op))))]
-                     (when-let [action (core/op-action ctx)] (.put ^java.util.Map last "action" action))
-                     (.put ^java.util.Map t "last" (core/ucall ctx :clean last)))))
+                 (let [last (vs/jm "required" req "allowed" allowed
+                                   "op" (when (core/oget ctx :op) (core/op-name (core/oget ctx :op))))
+                       _ (when-let [action (core/op-action ctx)] (.put ^java.util.Map last "action" action))
+                       last (core/ucall ctx :clean last)
+                       k (if allowed "allowed" "denied")]
+                   (locking fa
+                     (let [t (track-ensure! fa "_rbac" (vs/jm "allowed" 0 "denied" 0 "last" nil))]
+                       (.put ^java.util.Map t k (inc (long (mget t k))))
+                       (.put ^java.util.Map t "last" last)))))
         reject (fn [ctx req]
                  (track! ctx req false)
                  (let [op (core/oget ctx :op)
@@ -1932,8 +1970,8 @@
 (defn netsim-feature []
   (let [fa (new-feature "netsim" false "0.0.1")
         lcg-rand (fn []
-                   (swap! fa update :seed (fn [s] (bit-and (+ (* (long s) 1103515245) 12345) 0x7fffffff)))
-                   (/ (double (:seed @fa)) 0x7fffffff))
+                   (/ (double (:seed (swap! fa update :seed (fn [s] (bit-and (+ (* (long s) 1103515245) 12345) 0x7fffffff)))))
+                      0x7fffffff))
         pick-latency (fn []
                        (let [l (opt fa "latency")]
                          (cond (nil? l) 0
@@ -1954,14 +1992,18 @@
                             (.put ^java.util.Map out k v)))))
                     out))
         track! (fn [ctx applied]
-                 (let [t (track-ensure! fa "_netsim" (vs/jm "calls" 0 "applied" (vs/jt)))]
-                   (.put ^java.util.Map t "calls" (inc (long (mget t "calls"))))
-                   (.add ^java.util.List (mget t "applied") applied)
-                   (when-let [ex (core/oget (core/oget ctx :ctrl) :explain)] (.put ^java.util.Map ex "netsim" t))))
+                 (let [ex (core/oget (core/oget ctx :ctrl) :explain)
+                       copied (locking fa
+                                (let [t (track-ensure! fa "_netsim" (vs/jm "calls" 0 "applied" (vs/jt)))]
+                                  (.put ^java.util.Map t "calls" (inc (long (mget t "calls"))))
+                                  (.add ^java.util.List (mget t "applied") applied)
+                                  (when ex
+                                    (vs/jm "calls" (mget t "calls")
+                                           "applied" (java.util.ArrayList. ^java.util.Collection (mget t "applied"))))))]
+                   (when ex (.put ^java.util.Map ex "netsim" copied))))
         simulate
         (fn [ctx url fetchdef inner]
-          (swap! fa update :calls inc)
-          (let [call (:calls @fa) applied (vs/jm)
+          (let [call (:calls (swap! fa update :calls inc)) applied (vs/jm)
                 do-sleep #(cancel-wait fa % fetchdef)]
             (cond
               (= true (opt fa "offline"))

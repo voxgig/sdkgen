@@ -13,6 +13,7 @@ class TimeoutFeature extends BaseFeature("timeout", "0.0.1", true) {
   private var client: SdkClient = null
   private var options: JMap[String, Object] = null
 
+  private val lock = new Object()
   var count: Int = 0
   var ms: Int = 0
 
@@ -101,7 +102,7 @@ class TimeoutFeature extends BaseFeature("timeout", "0.0.1", true) {
     ctx.makeError("timeout", "Request exceeded timeout of " + deadline + "ms")
   }
 
-  private def track(deadline: Int): Unit = {
+  private def track(deadline: Int): Unit = lock.synchronized {
     this.count += 1
     this.ms = deadline
   }

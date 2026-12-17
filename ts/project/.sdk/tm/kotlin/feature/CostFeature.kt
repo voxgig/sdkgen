@@ -33,9 +33,10 @@ class CostFeature : BaseFeature("cost", "0.0.1", true) {
 
   private var client: SdkClient? = null
   private var options: MutableMap<String, Any?>? = null
-  private var seq = 0
 
-  // Aggregates (mirrors the ts client._cost record).
+  // Aggregates (mirrors the ts client._cost record), changed under the lock.
+  private val lock = Any()
+  private var seq = 0
   var currency = "USD"
   var total = CostTotal()
   var ops: MutableMap<String, CostBucket> = linkedMapOf()
@@ -132,11 +133,15 @@ class CostFeature : BaseFeature("cost", "0.0.1", true) {
       return
     }
 
-    if (this.total.amount < lim) {
+    val spent = synchronized(this.lock) {
+      if (this.total.amount >= lim) {
+        this.budget.exceeded = true
+      }
+      this.total.amount
+    }
+    if (spent < lim) {
       return
     }
-
-    this.budget.exceeded = true
 
     if ("deny" != FeatureOptions.foptStr(this.options, "onBudget", "warn")) {
       return
@@ -145,7 +150,7 @@ class CostFeature : BaseFeature("cost", "0.0.1", true) {
     val err = ctx.makeError(
       "cost_budget",
       "Cost budget of " + lim + " " + this.currency + " is spent (" +
-        this.total.amount + " " + this.currency + " used)",
+        spent + " " + this.currency + " used)",
     )
 
     // Short-circuit endpoint resolution; makePoint surfaces this error
@@ -196,7 +201,9 @@ class CostFeature : BaseFeature("cost", "0.0.1", true) {
     }
     pending.source = source
 
-    this.total.attempts++
+    synchronized(this.lock) {
+      this.total.attempts++
+    }
 
     // direct() and graphql() reach the transport without dispatching any
     // pipeline hooks - no prePoint to gate on, and no preDone to commit.
@@ -296,8 +303,6 @@ class CostFeature : BaseFeature("cost", "0.0.1", true) {
       source = "body"
     }
 
-    spend(amount, reported, estimated)
-
     var actor = "anonymous"
     val optActor = FeatureOptions.foptStr(this.options, "actor", "")
     if ("" != optActor) {
@@ -307,16 +312,10 @@ class CostFeature : BaseFeature("cost", "0.0.1", true) {
       actor = ctx.ctrl.actor
     }
 
-    this.total.calls++
-    bump(this.ops, key, amount)
-    bump(this.actors, actor, amount)
-
     // The record leaves through `last` and the sink, so its text is cleaned.
     val cs = { s: String -> ctx.utility?.clean?.invoke(ctx, s)?.toString() ?: s }
 
-    this.seq++
     val record = CostRecord()
-    record.seq = this.seq
     record.entity = cs(entity)
     record.op = cs(opname)
     record.actor = cs(actor)
@@ -325,7 +324,17 @@ class CostFeature : BaseFeature("cost", "0.0.1", true) {
     record.source = cs(source)
     record.attempts = pending.attempts
     record.action = action?.let { cs(it) }
-    this.last = record
+
+    // The spend, its sequence number and the last record change together.
+    synchronized(this.lock) {
+      spend(amount, reported, estimated)
+      this.total.calls++
+      bump(this.ops, key, amount)
+      bump(this.actors, actor, amount)
+      this.seq++
+      record.seq = this.seq
+      this.last = record
+    }
 
     val sink = this.options?.get("sink")
     if (sink is java.util.function.Consumer<*>) {
@@ -389,6 +398,7 @@ class CostFeature : BaseFeature("cost", "0.0.1", true) {
     return v.toDouble() * perUnit()
   }
 
+  // spend and bump run under the lock.
   private fun spend(amount: Double, reported: Double, estimated: Double) {
     this.total.amount += amount
     this.total.reported += reported

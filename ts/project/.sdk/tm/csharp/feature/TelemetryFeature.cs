@@ -15,6 +15,7 @@ public class TelemetryFeature : BaseFeature
 {
     private ProjectNameSDK? _client;
     private Dictionary<string, object?>? _options;
+    private readonly object _lock = new();
 
     // Activity tracking (mirrors the ts client._telemetry record).
     public List<Dictionary<string, object?>> Spans = new();
@@ -55,7 +56,10 @@ public class TelemetryFeature : BaseFeature
             ["start"] = FoptNow(_options)(),
         };
         ctx.Out[SpanKey] = span;
-        ActiveSpans++;
+        lock (_lock)
+        {
+            ActiveSpans++;
+        }
     }
 
     public override void PreRequest(Context ctx)
@@ -118,8 +122,11 @@ public class TelemetryFeature : BaseFeature
 
         var finished = Fclean(ctx, span);
 
-        ActiveSpans--;
-        Spans.Add(finished);
+        lock (_lock)
+        {
+            ActiveSpans--;
+            Spans.Add(finished);
+        }
 
         if (Opt(_options, "exporter") is Action<Dictionary<string, object?>> exporter)
         {

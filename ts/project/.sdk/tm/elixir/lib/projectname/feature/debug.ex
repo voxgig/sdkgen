@@ -250,10 +250,12 @@ defmodule ProjectName.Feature.Debug do
 
       client = S.getprop(f, "client")
       buf = S.getprop(S.getprop(client, "_debug"), "entries")
-      F.list_push(buf, entry)
-
       mx = case S.getprop(F.opts(f), "max") do nil -> 100; v -> v end
-      trim_front(buf, mx)
+
+      F.locked(f, fn ->
+        F.list_push(buf, entry)
+        trim_front(buf, mx)
+      end)
 
       on_entry = S.getprop(F.opts(f), "onEntry")
 

@@ -10,6 +10,7 @@
 #include <cctype>
 #include <cstdio>
 #include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -70,6 +71,7 @@ public:
   // The byte store's slots described, never their bytes:
   // {entity: {id: {slot: {size, type, etag}}}}, the unnamed slot as `$body`.
   Value slots() {
+    std::lock_guard<std::mutex> hold(lock);
     Value out = vmap();
     for (auto& kv : store) {
       StoredSlot& s = tagged(kv.second);
@@ -88,6 +90,7 @@ public:
   // operation declares; a seeded digest is answered as given.
   void seedSlots(const Value& seeds) {
     if (!seeds.is_map()) return;
+    std::lock_guard<std::mutex> hold(lock);
     for (const auto& e : *seeds.as_map()) {
       if (!e.second.is_map()) continue;
       for (const auto& i : *e.second.as_map()) {
@@ -119,6 +122,9 @@ public:
   }
 
 private:
+  // Requests at once share the records, the byte store and the call count,
+  // under the lock.
+  std::mutex lock;
   Value entities = Value::undef();
 
   // The byte store: bytes per (entity, record id, slot), beside the records
@@ -630,6 +636,7 @@ private:
 
   Value serve(CtxPtr ctx, const Value& fetchdef) {
     OperationPtr op = ctx->op;
+    std::lock_guard<std::mutex> hold(lock);
     // A record created for an entity nothing seeded is kept for the next call.
     Value entmap = getp(entities, op->entity);
     if (!entmap.is_map()) {
@@ -687,8 +694,10 @@ private:
       buildArgs(ctx, op, ctx->reqdata);
       Value id = util::paramValue(ctx, ctx->point, "id");
       if (is_nullish(id)) {
-        // deterministic-ish 16-hex-digit id
+        // deterministic-ish 16-hex-digit id, from a sequence every client shares
+        static std::mutex drawing;
         static unsigned long long s = 0x2545F4914F6CDD1DULL;
+        std::lock_guard<std::mutex> draw(drawing);
         auto nib = [&]() {
           s = s * 6364136223846793005ULL + 1442695040888963407ULL;
           return (unsigned)((s >> 48) & 0xffff);
@@ -722,8 +731,11 @@ private:
     netcalls = 0;
     auto faults = std::make_shared<util::BodyFaults>(getp(net, "body"), net);
     return [this, net, inner, faults](CtxPtr ctx, const std::string& url, const Value& fetchdef) -> Value {
-      netcalls++;
-      int call = netcalls;
+      int call = 0;
+      {
+        std::lock_guard<std::mutex> hold(lock);
+        call = ++netcalls;
+      }
 
       if (fopt::foptBool(net, "offline", false)) {
         netSleep(ctx, fetchdef, net, pickLatency(net));

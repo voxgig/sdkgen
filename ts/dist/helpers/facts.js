@@ -20,6 +20,7 @@ const utility_1 = require("../utility");
 const resolve_1 = require("../action/resolve");
 const applicability_1 = require("./applicability");
 const title_1 = require("./title");
+const term_1 = require("./term");
 const graphqlPoint_1 = require("./graphqlPoint");
 const optiondoc_1 = require("./optiondoc");
 const option_1 = require("./option");
@@ -99,6 +100,7 @@ function applyFacts(model) {
     }
     copyFacts(out.main[apidef_1.KIT], kit);
     linkConsumers(kit.target, out.main[apidef_1.KIT].target);
+    (0, term_1.termFacts)(kit.target);
     kit.fact = isMap(kit.fact) ? kit.fact : {};
     kit.fact.active = activeNames(kit.target);
     serverFacts(kit.fact, server, out.server.variables);
@@ -204,6 +206,7 @@ function externalTargets(model) {
         name,
         title: target[name].fact.title,
         surface: target[name].fact.surface,
+        term: target[name].fact.term,
         dir: target[name].fact.dir,
         url: '' === String(target[name].output?.repo ?? '') ? '' : (0, packageMeta_1.repoInfo)(model, name).repoUrl,
     }));

@@ -1,7 +1,7 @@
 "use strict";
 /* Copyright (c) 2024-2026 Voxgig Ltd, MIT License */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.legacyTitle = exports.legacyProjectPackages = exports.legacyConsumer = void 0;
+exports.legacyTitle = exports.legacyTerm = exports.legacyProjectPackages = exports.legacyConsumer = void 0;
 exports.bindTargets = bindTargets;
 exports.languageFor = languageFor;
 exports.wordingFor = wordingFor;
@@ -11,6 +11,7 @@ const types_1 = require("../types");
 const utility_1 = require("../utility");
 const consumer_1 = require("../legacy/consumer");
 Object.defineProperty(exports, "legacyConsumer", { enumerable: true, get: function () { return consumer_1.legacyConsumer; } });
+Object.defineProperty(exports, "legacyTerm", { enumerable: true, get: function () { return consumer_1.legacyTerm; } });
 const language_1 = require("../legacy/language");
 const package_1 = require("../legacy/package");
 Object.defineProperty(exports, "legacyProjectPackages", { enumerable: true, get: function () { return package_1.legacyProjectPackages; } });

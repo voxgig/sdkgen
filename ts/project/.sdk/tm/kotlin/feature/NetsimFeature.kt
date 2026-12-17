@@ -16,10 +16,12 @@ class NetsimFeature : BaseFeature("netsim", "0.0.1", true) {
 
   private var client: SdkClient? = null
   private var options: MutableMap<String, Any?>? = null
-  private var seed = 1L
   private var faults = Transfer.Faults { _, res, _ -> res }
 
-  // Activity tracking (mirrors the ts client._netsim record).
+  // The generator's seed and the activity tracking (mirrors the ts
+  // client._netsim record) change under the lock.
+  private val lock = Any()
+  private var seed = 1L
   var calls = 0
   var applied: MutableList<MutableMap<String, Any?>> = mutableListOf()
 
@@ -45,8 +47,10 @@ class NetsimFeature : BaseFeature("netsim", "0.0.1", true) {
 
   private fun simulate(ctx: Context, url: String, fetchdef: MutableMap<String, Any?>, inner: FetcherFn): Any? {
     val opts = this.options
-    this.calls++
-    val call = this.calls
+    val call = synchronized(this.lock) {
+      this.calls++
+      this.calls
+    }
 
     // Record the simulated conditions for test/debug inspection.
     val appliedRec = linkedMapOf<String, Any?>()
@@ -133,17 +137,24 @@ class NetsimFeature : BaseFeature("netsim", "0.0.1", true) {
   // rand yields a deterministic 0..1 pseudo-random via a linear congruential
   // generator.
   private fun rand(): Double {
-    this.seed = (this.seed * 1103515245L + 12345L) and 0x7fffffffL
-    return this.seed.toDouble() / 0x7fffffffL.toDouble()
+    synchronized(this.lock) {
+      this.seed = (this.seed * 1103515245L + 12345L) and 0x7fffffffL
+      return this.seed.toDouble() / 0x7fffffffL.toDouble()
+    }
   }
 
   private fun track(ctx: Context, appliedRec: MutableMap<String, Any?>) {
-    this.applied.add(appliedRec)
-    if (ctx.ctrl.explain != null) {
-      val rec = linkedMapOf<String, Any?>()
-      rec["calls"] = this.calls
-      rec["applied"] = this.applied
-      ctx.ctrl.explain!!["netsim"] = rec
+    val explain = ctx.ctrl.explain
+    val rec = linkedMapOf<String, Any?>()
+    synchronized(this.lock) {
+      this.applied.add(appliedRec)
+      if (explain != null) {
+        rec["calls"] = this.calls
+        rec["applied"] = ArrayList(this.applied)
+      }
+    }
+    if (explain != null) {
+      explain["netsim"] = rec
     }
   }
 

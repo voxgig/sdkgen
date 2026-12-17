@@ -10,6 +10,7 @@
 #ifndef SDK_FEATURE_AUDIT_HPP
 #define SDK_FEATURE_AUDIT_HPP
 
+#include <mutex>
 #include <string>
 
 #include "../core/types.hpp"
@@ -24,9 +25,10 @@ class AuditFeature : public BaseFeature {
 public:
   SdkClient* client = nullptr;
   Value options = Value::undef();
-  int seq = 0;
 
-  // Activity tracking (mirrors the ts client._audit record).
+  // Activity tracking (mirrors the ts client._audit record), changed under
+  // the lock.
+  int seq = 0;
   Value records = vlist();
 
   AuditFeature() : BaseFeature("audit", "0.0.1", true) {}
@@ -53,6 +55,8 @@ public:
   }
 
 private:
+  std::mutex lock;
+
   void emit(CtxPtr ctx, const std::string& outcome) {
     if (!active) return;
 
@@ -62,8 +66,6 @@ private:
     auto at = extra.find("audit_seen");
     if (at != extra.end() && at->second.is_bool() && at->second.as_bool()) return;
     extra["audit_seen"] = Value(true);
-
-    seq++;
 
     std::string actor = "anonymous";
     std::string optActor = fopt::foptStr(options, "actor", "");
@@ -78,7 +80,7 @@ private:
     }
 
     Value record = vmap();
-    map_put(record, "seq", Value(seq));
+    map_put(record, "seq", Value(0));
     map_put(record, "ts", Value((long long) fopt::foptNow(options)()));
     map_put(record, "actor", Value(actor));
     map_put(record, "entity", Value(entity));
@@ -97,12 +99,19 @@ private:
       if (0 <= bytes) map_put(record, "bytes", Value(static_cast<long long>(bytes)));
       else map_put(record, "streamed", Value(true));
     }
-    record = ctx->utility->clean(ctx, record);
-
-    records.as_list()->push_back(record);
     int max = fopt::foptInt(options, "max", 1000);
-    while ((int) records.as_list()->size() > max) {
-      records.as_list()->erase(records.as_list()->begin());
+
+    // The sequence number is taken with the append, so the records stay in
+    // its order when requests run at once.
+    {
+      std::lock_guard<std::mutex> hold(lock);
+      seq++;
+      map_put(record, "seq", Value(seq));
+      record = ctx->utility->clean(ctx, record);
+      records.as_list()->push_back(record);
+      while ((int) records.as_list()->size() > max) {
+        records.as_list()->erase(records.as_list()->begin());
+      }
     }
 
     Value sink = getp(options, "sink");
