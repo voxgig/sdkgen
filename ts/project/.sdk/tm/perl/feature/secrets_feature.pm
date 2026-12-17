@@ -79,6 +79,7 @@ require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/base_feature.pm"));
 require(Cwd::abs_path("$__dir/../utility/option.pm"));
+require(Cwd::abs_path("$__dir/../utility/origin.pm"));
 require(Cwd::abs_path("$__dir/../utility/prepare_headers.pm"));
 require(Cwd::abs_path("$__dir/../utility/transfer.pm"));
 
@@ -365,6 +366,7 @@ sub credential {
 # transport wraps whatever transport was current at init.
 sub transport {
   my ($self, $ctx, $url, $fetchdef, $inner) = @_;
+  return $inner->($ctx, $url, $fetchdef) if ProjectNameUtilities::is_bare($fetchdef);
 
   # FAIL-CLOSED, at the ONE seam every wire path crosses. Entity ops,
   # direct(), graphql() and the exchange retries all come through this

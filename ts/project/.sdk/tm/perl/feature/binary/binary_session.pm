@@ -99,7 +99,7 @@ sub origin_of {
   return $u && '' ne $u->{hostname} ? ProjectNameUtilities::_url_origin($u) : undef;
 }
 
-sub api_origin {
+sub base_origin {
   my ($ctx) = @_;
   return origin_of(ProjectNameOption::option($ctx, $ProjectNameOption::OPTION{base}));
 }
@@ -385,7 +385,7 @@ sub resume {
     my ($authority) = "$url" =~ m{\A[^:]*://([^/?#]*)};
     die $invalid->('holds a session URL with credentials in it') if ($authority // '') =~ /@/;
     die $invalid->('holds a session URL on an origin this client does not reach')
-      unless ProjectNameBinarySession::reachable($ctx, ProjectNameBinarySession::api_origin($ctx), $url);
+      unless ProjectNameBinarySession::reachable($ctx, ProjectNameBinarySession::base_origin($ctx), $url);
   }
   $self->_capability($ctx, $token);
 
@@ -397,7 +397,7 @@ sub resume {
   $state->{size} = defined $token->{size} ? 0 + $token->{size} : undef;
   $state->{sha256} = $sha;
   $state->{location} = defined $url ? "$url" : undef;
-  $state->{origin} = ProjectNameBinarySession::api_origin($ctx);
+  $state->{origin} = ProjectNameBinarySession::base_origin($ctx);
   $state->{resumed} = 1;
   return $next;
 }

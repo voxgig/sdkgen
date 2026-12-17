@@ -16,6 +16,7 @@ require(Cwd::abs_path("$__dir/../core/error.pm"));
 require(Cwd::abs_path("$__dir/transfer.pm"));
 require(Cwd::abs_path("$__dir/media.pm"));
 require(Cwd::abs_path("$__dir/option.pm"));
+require(Cwd::abs_path("$__dir/origin.pm"));
 
 package ProjectNameUtilities;
 
@@ -81,12 +82,6 @@ sub resolve_location {
   }
   push @out, '' if $lpath =~ m{(?:\A|/)\.\.?\z};
   return "$scheme://" . ($auth // '') . join('/', @out) . ($lquery // '');
-}
-
-sub _origin {
-  my ($url) = @_;
-  my ($scheme, $host, $port) = lc($url) =~ m{\A([^:/?#]+)://(?:[^@/?#]*@)?(\[[^\]]*\]|[^:/?#]*)(?::(\d+))?};
-  return join ':', $scheme // '', $host // '', $port // ('https' eq ($scheme // '') ? 443 : 80);
 }
 
 # What another origin is not sent: the names every client drops, and
@@ -181,8 +176,9 @@ sub _signer {
 # A GET or HEAD follows a redirect, unless the fetch definition says "manual",
 # each hop passing the GET-only guard first; past $REDIRECT_MAX hops, or where
 # a body would go to another origin, the 3xx is the answer. Another origin is
-# not sent the request's credentials. A governed request always says
-# "manual": follow_redirects decides its hops, around whatever fetch is used.
+# not sent the request's credentials unless both are the API's own. A
+# governed request always says "manual": follow_redirects decides its hops,
+# around whatever fetch is used.
 our $DefaultHttpFetch = sub {
   my ($fullurl, $fetchdef, $ctx) = @_;
   $fetchdef = {} unless defined $fetchdef;
@@ -193,7 +189,7 @@ our $DefaultHttpFetch = sub {
   my $manual = defined $fetchdef->{redirect} && !ref $fetchdef->{redirect}
     && 'manual' eq $fetchdef->{redirect};
   my $follow = ($method eq 'GET' || $method eq 'HEAD') && !$manual;
-  my $signer = _signer($ctx);
+  my $signer = is_bare($fetchdef) ? undef : _signer($ctx);
   my $resign = 0;
   my $left = 0;
   my $url = $fullurl;
@@ -201,7 +197,8 @@ our $DefaultHttpFetch = sub {
     my $refused = getonly_refusal($url, $method);
     return (undef, $refused) if $refused;
     # A signature covers one request, so a hop is signed afresh while the
-    # chain is on its first origin; once it has left, no hop is signed.
+    # chain is on its first origin; once it has left, no hop is signed, and
+    # a bare request never is.
     if ($resign) {
       ($fetchdef, $refused) = $signer->($ctx, $url, $fetchdef);
       return (undef, $refused) if defined $refused;
@@ -212,9 +209,10 @@ our $DefaultHttpFetch = sub {
       && (grep { $_ == $res->{status} } @REDIRECT_STATUS) ? resolve_location($url, $location) : undef;
     return ($res, $err) unless defined $next;
     cancel_body($res);
-    my $crosses = _origin($next) ne _origin($url);
-    if ($crosses) {
-      return ($res, $err) if defined $fetchdef->{body};
+    my $crosses = origin_of($next) ne origin_of($url);
+    return ($res, $err) if $crosses && defined $fetchdef->{body};
+    # A credential crosses origins only between two of the API's own.
+    if ($crosses && !(api_origin($ctx, $url) && api_origin($ctx, $next))) {
       my $headers = Voxgig::Struct::ismap($fetchdef->{headers}) ? $fetchdef->{headers} : {};
       $fetchdef = { %$fetchdef, headers => { map { $_ => $headers->{$_} }
         grep { !_is_credential($ctx, $_, $headers->{$_}) } keys %$headers } };
@@ -245,7 +243,7 @@ sub follow_redirects {
 
     return $unfollowed->('the transport followed a redirect itself')
       if $res->{redirected} || (defined $res->{url} && !ref $res->{url} && '' ne $res->{url}
-        && _origin("$res->{url}") ne _origin($url));
+        && origin_of("$res->{url}") ne origin_of($url));
 
     my $filed = !defined transfer_of($ctx, $def) && carries_file($ctx)
       && (grep { $_ == $status } @FILE_REDIRECT) ? 1 : 0;
@@ -265,7 +263,9 @@ sub follow_redirects {
     my $method = uc($def->{method} // 'GET');
     my $toget = 303 == $status ? ('HEAD' ne $method && 'GET' ne $method)
       : ('POST' eq $method && 307 != $status && 308 != $status);
-    my $cross = _origin($next) ne _origin($url);
+    my $cross = origin_of($next) ne origin_of($url);
+    # A credential crosses origins only between two of the API's own.
+    my $leaves = $cross && !(api_origin($ctx, $url) && api_origin($ctx, $next));
     my $body = $toget ? undef : $def->{body};
 
     return $unfollowed->('it would send the request again without its file')
@@ -288,7 +288,7 @@ sub follow_redirects {
 
     my $headers = Voxgig::Struct::ismap($def->{headers}) ? $def->{headers} : {};
     my %kept = map { $_ => $headers->{$_} } grep {
-      !($toget && /\Acontent-/i) && !($cross && _is_credential($ctx, $_, $headers->{$_}))
+      !($toget && /\Acontent-/i) && !($leaves && _is_credential($ctx, $_, $headers->{$_}))
     } keys %$headers;
     my $nextdef = { %$def, method => ($toget ? 'GET' : $method), headers => \%kept };
     if (defined $body) {
@@ -301,9 +301,10 @@ sub follow_redirects {
     my $refused = getonly_refusal($next, $nextdef->{method});
     return (undef, $refused) if $refused;
 
-    # As in $DefaultHttpFetch: a hop is signed afresh while the chain is on its first origin.
+    # As in $DefaultHttpFetch: a hop is signed afresh while the chain is on
+    # its first origin, and a bare request never is.
     $left ||= $cross;
-    my $signer = _signer($ctx);
+    my $signer = is_bare($def) ? undef : _signer($ctx);
     if (!$left && $signer) {
       ($nextdef, $refused) = $signer->($ctx, $next, $nextdef);
       if (defined $refused) {
@@ -334,7 +335,7 @@ sub _send_once {
   # Default User-Agent - some CDNs block library defaults. Use the project's
   # agent (main.kit.http.useragent, browser-shaped by default) unless the
   # caller already set one, and record it with the headers the request sent.
-  unless ($has_ua) {
+  unless ($has_ua || is_bare($fetchdef)) {
     $hdrs{'User-Agent'} = 'PROJECTUSERAGENT';
     $headers->{'user-agent'} = $hdrs{'User-Agent'};
   }
@@ -575,6 +576,12 @@ sub _decode_body {
 $REGISTRY{fetcher} = sub {
   my ($ctx, $fullurl, $fetchdef) = @_;
 
+  if (is_bare($fetchdef)) {
+    my $changed = bare_refusal($ctx, $fetchdef);
+    return (undef, $changed) if $changed;
+    $fetchdef = { %$fetchdef, headers => { %{ $fetchdef->{bare} } }, credentials => 'omit' };
+  }
+
   my $mode = $ctx->{client}{mode};
   $mode = '' unless defined $mode;
   if ('live' ne $mode) {
@@ -607,5 +614,43 @@ $REGISTRY{fetcher} = sub {
   return defined transfer_of($ctx, $fetchdef) ? timed_transfer($ctx, $fetchdef, $send)
     : $send->($fetchdef);
 };
+
+# The one way to send a request to another origin: bare, with the headers
+# given and nothing of the client's. A credential among them is the link's
+# own, sent as stated and masked from then on.
+# (ProjectNameContext $ctx, Str $fullurl, HashRef|undef $spec) -> (HashRef|undef, ProjectNameError|undef)
+sub bare_request {
+  my ($ctx, $fullurl, $spec) = @_;
+  $spec = {} unless Voxgig::Struct::ismap($spec);
+  my $given = Voxgig::Struct::ismap($spec->{headers}) ? $spec->{headers} : {};
+  my %headers;
+  for my $name (sort keys %$given) {
+    my $value = $given->{$name} // '';
+    $value = "$value";
+    $headers{ lc $name } = $value;
+    stated($ctx, $value) if _is_credential($ctx, $name, $value);
+  }
+  my $method = defined $spec->{method} ? uc "$spec->{method}" : '';
+  my $fetchdef = { method => ('' eq $method ? 'GET' : $method), headers => \%headers,
+    credentials => 'omit' };
+  for my $key (qw(body signal transfer)) {
+    $fetchdef->{$key} = $spec->{$key} if defined $spec->{$key};
+  }
+  return $ctx->{utility}{fetcher}->($ctx, $fullurl, mark_bare($fetchdef));
+}
+
+# The whole value, and the token after a scheme word.
+# (ProjectNameContext $ctx, Str $value) -> undef
+sub stated {
+  my ($ctx, $value) = @_;
+  my $utility = Voxgig::Struct::ismap($ctx) ? $ctx->{utility} : undef;
+  my $add = Voxgig::Struct::ismap($utility) ? $utility->{clean_add} : undef;
+  return unless ref $add eq 'CODE';
+  $add->($ctx, $value);
+  (my $trimmed = $value) =~ s/\A\s+|\s+\z//g;
+  my ($token) = $trimmed =~ /\A[A-Za-z][A-Za-z0-9_.+-]*\s+(\S+)\z/;
+  $add->($ctx, $token) if defined $token;
+  return;
+}
 
 1;

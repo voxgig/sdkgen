@@ -19,6 +19,7 @@ require(Cwd::abs_path("$__dir/../utility/media.pm"));
 require(Cwd::abs_path("$__dir/../utility/clean.pm"));
 require(Cwd::abs_path("$__dir/../utility/transfer.pm"));
 require(Cwd::abs_path("$__dir/../utility/option.pm"));
+require(Cwd::abs_path("$__dir/../utility/origin.pm"));
 require(Cwd::abs_path("$__dir/base_feature.pm"));
 
 # Each attempt that reaches the base transport is signed afresh, with a new
@@ -78,6 +79,7 @@ sub init {
 
 sub sign {
   my ($self, $ctx, $url, $fetchdef) = @_;
+  return ($fetchdef, undef) if ProjectNameUtilities::is_bare($fetchdef);
   my $fmt = $self->{format};
   my %option = map { ($_ => $ProjectNameOption::OPTION{$_}) } qw(apikey password system.now system.nonce);
   my $testmode = ProjectNameHelpers::is_true(
