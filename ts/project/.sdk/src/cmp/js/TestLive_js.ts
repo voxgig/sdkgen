@@ -1,5 +1,6 @@
 import { cmp, File, Content, entityCollection, liveHint, pointFacts, liveStrict, liveStrictNote, fact, activeArgs } from '@voxgig/sdkgen'
 import { KIT, nom } from '@voxgig/apidef'
+import { parsedJson } from './utility_js'
 
 const TestLive = cmp(function TestLive(props: any) {
   const model = props.ctx$.model
@@ -35,7 +36,7 @@ const { atPath } = require('./utility/index')
 loadEnvLocal(__dirname + '/../${props.ctx$.stdrep.SDKREL}/.env.local')
 ${liveStrictNote(liveStrict(model, props.target.name), '//')}
 test('live operation coverage', { skip: process.env.${ENVVAR.live} !== 'TRUE' }, async (t) => {
-  await runLiveScenarios(SDK, ${JSON.stringify(plan, null, 2)}, '${ENVVAR.prefix}', { server: { ${server} }, secret: process.env.${ENVVAR.secret} }, { strict: ${liveStrict(model, props.target.name)}, t }, atPath)
+  await runLiveScenarios(SDK, ${parsedJson(plan)}, '${ENVVAR.prefix}', { server: { ${server} }, secret: process.env.${ENVVAR.secret} }, { strict: ${liveStrict(model, props.target.name)}, t }, atPath)
 })
 `))
 })

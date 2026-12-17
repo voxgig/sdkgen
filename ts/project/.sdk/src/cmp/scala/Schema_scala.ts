@@ -59,17 +59,17 @@ object Schema {
 
   // The option spec makeOptions validates client options against.
   lazy val optspec: JMap[String, Object] =
-    Json.parse(optspecJson()).asInstanceOf[JMap[String, Object]]
+    Json.parseModel(optspecJson()).asInstanceOf[JMap[String, Object]]
 
   // Per-entity data and request specs, keyed by entity name.
   lazy val entityspec: JMap[String, Object] =
-    Json.parse(entityspecJson()).asInstanceOf[JMap[String, Object]]
+    Json.parseModel(entityspecJson()).asInstanceOf[JMap[String, Object]]
 
   // Each option by id: its slot in the table makeOptions builds, the path a
   // caller sets it at, the earlier paths a caller is refused at, and its flags.
   lazy val option: JMap[String, OptionEntry] = {
     val out = new java.util.LinkedHashMap[String, OptionEntry]()
-    Json.parse(optionJson()).asInstanceOf[JMap[String, Object]]
+    Json.parseModel(optionJson()).asInstanceOf[JMap[String, Object]]
       .forEach((id, raw) => out.put(id, OptionEntry.of(raw)))
     java.util.Collections.unmodifiableMap(out)
   }

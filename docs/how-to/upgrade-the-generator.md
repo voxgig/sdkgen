@@ -4037,10 +4037,48 @@ The `secrets` feature changes these files in each target.
 
 ## Upgrade to 4.79.1
 
-A `rust` SDK now refuses a raw body that is a list holding a value other
-than a byte, which it sent as no body. A `rust` call given such a list as
-its raw body fails, where it answered as if the body had gone: read
-[Expect a `rust` raw body that is not bytes to be refused](#expect-a-rust-raw-body-that-is-not-bytes-to-be-refused).
+4.79.1 is a release of fixes. Nothing an application calls changes but
+one `rust` call: given a raw body that is a list holding a value other than
+a byte, it now fails, where it sent no body and answered as if the body had
+gone, as
+[Expect a `rust` raw body that is not bytes to be refused](#expect-a-rust-raw-body-that-is-not-bytes-to-be-refused)
+describes.
+
+The publish workflow of a `ts` or `js` SDK runs its tests with no build step
+before them, as
+[Expect a `ts` or `js` publish workflow to run no build step](#expect-a-ts-or-js-publish-workflow-to-run-no-build-step)
+describes, and a copy of a `py`, `php` or `lua` client's utility keeps every
+member, as
+[Expect a copy of the utility to keep every member in `py`, `php` and `lua`](#expect-a-copy-of-the-utility-to-keep-every-member-in-py-php-and-lua)
+describes.
+
+### Expect a `ts` or `js` publish workflow to run no build step
+
+The `verify` job of the publish workflow generated for a `ts` or `js` target
+that publishes to npm, `.github/workflows/publish-ts.yml` or
+`publish-js.yml`, runs `npm install` and then `npm test`. Earlier releases
+ran `npm run build` between the two. A `js` package has no `build` script,
+so that step failed, and the job stopped before the tests and the release.
+The `npm test` of a `ts` package builds it first, so the step built it
+twice. The workflow of every other npm target keeps its build step.
+
+The agent guide of a `ts` or `js` SDK names `make test` alone for the same
+reason, with no `make build` before it. A target's language module says
+whether its package needs a build before its tests as `commands.buildFirst`,
+which
+[the project layout reference](../reference/project-layout.md#the-language-module)
+describes, so a target that a package supplies keeps the build step until its
+own module answers `false`.
+
+### Expect a copy of the utility to keep every member in `py`, `php` and `lua`
+
+`get_utility()` returns a copy of the client's utility. In `py`, `php` and
+`lua` that copy named each member it took and left out `graphql_body` and
+`graphql_errors`, so it held their defaults where the client's utility held
+a replacement. It now takes every member the client's utility holds, as in
+`rb` and `perl`, any member that a project's own code added as well, and a
+copy of the `custom` map. Requests are unchanged: the SDK reads the client's
+utility through the context, not through a copy.
 
 ### Expect a `rust` raw body that is not bytes to be refused
 
@@ -4067,10 +4105,24 @@ The files of each target change as follows.
 
 | Target | File | What changes |
 | --- | --- | --- |
+| `ts`, `js` | the repository's `.github/workflows/publish-ts.yml` and `publish-js.yml` | The `verify` job runs no `npm run build`. |
+| `ts`, `js` | the target's agent guide | Names `make test` alone. |
+| `ts`, `js` | `test/live.test.ts`, `test/live.test.js` and `test/definition.test.js` | Each passes its plan as `JSON.parse` of a JSON string, as the entity tests pass theirs, so the compiler no longer types it key by key. |
+| `ts` | each entity's test in `test/entity/` | The flow steps it passes `runLiveEntity` no longer carry an `index$` key, as in `js`. Nothing read it. |
+| `js` | `src/Context.js` | `resolveOp` keeps an operation it resolves under the entity's name and the operation's, as in `ts`. With the operation's name alone, a context that shared its `opmap` with another entity's would be given that entity's operation. The SDK gives no context an `opmap`, so no request changes. |
+| `ts`, `js` | `test/pipeline.test.ts`, `test/pipeline.test.js` | A new test: contexts that share an `opmap` keep each entity's operation. |
+| `py` | `<name>_sdk/core/utility_type.py` and `test/test_pipeline.py` | The copy of the utility takes every member, and a new test checks that it does. |
+| `php` | `core/UtilityType.php` and `test/PipelineTest.php` | The same as in `py`. |
+| `lua` | `core/utility_type.lua` and `test/pipeline_test.lua` | The same as in `py`. |
+| `java` | `core/Schema.java` | Parses its option spec, entity spec and option table as the config is parsed, so the module holds each distinct key once. The values it returns are unchanged. |
+| `kotlin` | `core/Schema.kt` | The same as in `java`. |
+| `scala` | `core/Schema.scala` | The same as in `java`. |
+| `java`, `kotlin`, `scala` | `README.md` | Where a type has more fields than a JVM method takes parameters, names each such type and says that it is a class with a member per field. A model with no such type keeps its text. |
 | `rust` | `utility/prepare_body.rs` and `utility/media.rs` | A raw body that is a list holding a value other than a byte is refused with `binary_source_refused`. |
 | `rust` | `feature/hmac.rs` | The `hmac` feature hashes a body as the transport reads it, where it hashed a body that was not yet text as JSON. |
 | `rust` | `tests/codec_test.rs` | Tests that each raw write point refuses such a list and sends nothing. |
 | `rust` | `tests/feature/hmac/main.rs` | Tests that a list in the fetch definition is hashed as the transport reads it. |
+| `clojure` | `test/sdk/test/codec_test.clj`, `test/sdk/test/primary.clj`, `test/sdk/test/feature/hmac.clj`, `test/sdk/test/feature/secrets.clj` and `test/sdk/test/feature/binary/binary_test.clj` | Each reads the shared config, where it only reads it, rather than building a config of its own. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 
