@@ -346,6 +346,12 @@ function liveArgs(src: string): { entity: any, flow: any, facts: any } | undefin
   }
 }
 
+// A ts or js live or definition test's plan, as a JSON string.
+const PLAN_CALL: Record<string, RegExp> = {
+  live: new RegExp('runLiveScenarios\\(SDK, JSON\\.parse\\(' + LIVE_STRING + '\\), '),
+  definition: new RegExp('\\nconst PLAN(?:: any\\[\\])? = JSON\\.parse\\(' + LIVE_STRING + '\\)\\n'),
+}
+
 // The test with each live argument written out as its JSON, for a pattern to read.
 function liveSource(src: string): string {
   return src.replace(new RegExp(LIVE_CALL.source, 'g'), (call: string) =>
@@ -4803,11 +4809,13 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
   })
 
 
-  // tsc types an object literal key by key, and only a live run reads these.
-  test('ts and js entity tests pass runLiveEntity its model as JSON strings', async () => {
-    const out = await generate(['ts', 'js'], undefined, getOnlyFlows(), undefined, undefined,
-      getOnlyBuildctx())
+  // tsc types an object literal key by key, and only a test run reads these.
+  test('ts and js entity, live and definition tests pass their plans as JSON strings', async () => {
+    const out = await generate(['ts', 'js'], undefined,
+      getOnlyFlows() + 'main: kit: entity: quote: op: list: points: [ { li: { id: "quotes" } } ]\n',
+      undefined, undefined, getOnlyBuildctx())
     const passed: Record<string, Record<string, any>> = { ts: {}, js: {} }
+    const plans: Record<string, Record<string, any>> = { ts: {}, js: {} }
     const gaps: string[] = []
     for (const target of ['ts', 'js']) {
       for (const [name, src] of testFiles(out, target)) {
@@ -4816,14 +4824,21 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
         if (null == args) gaps.push(`${target}:${name} passes runLiveEntity an object literal`)
         else passed[target][args.entity.name] = args
       }
+      for (const [kind, call] of Object.entries(PLAN_CALL)) {
+        const name = `${target}/test/${kind}.test.${target}`
+        const m = call.exec(out[name] ?? '')
+        if (null == m) gaps.push(`${name} does not pass its plan as a JSON string`)
+        else plans[target][kind] = JSON.parse(JSON.parse(m[1]))
+      }
     }
     deepStrictEqual(gaps, [])
     ok(Object.values(passed.ts).some((args: any) => 0 < Object.keys(args.facts).length),
       'no entity test carries definition facts, so the fixture tests nothing of them')
-    // The ts flow steps also carry the model's index$, which no live run reads.
-    const data = (value: any) => JSON.parse(JSON.stringify(value,
-      (key: string, v: any) => key.endsWith('$') ? undefined : v))
-    deepStrictEqual(data(passed.js), data(passed.ts), 'ts and js pass runLiveEntity different values')
+    ok(plans.ts.live.some((point: any) => null != point.facts.live) && 0 < plans.ts.definition.length,
+      'the fixture plans no live or definition point')
+    deepStrictEqual([passed.js, plans.js], [passed.ts, plans.ts], 'ts and js pass their tests different values')
+    deepStrictEqual(JSON.stringify([passed, plans]).match(/"(index|key|val)\$"/g), null,
+      'a test carries the marks generation leaves on the model')
   })
 
 

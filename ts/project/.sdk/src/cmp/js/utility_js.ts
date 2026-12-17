@@ -11,6 +11,7 @@ import {
   fact,
   optionPairs,
   serverVariableOption,
+  templateSafe,
 } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
@@ -20,7 +21,7 @@ import {
   walk,
 } from '@voxgig/struct'
 
-import { jsObject, jsQuote } from './Language_js'
+import { LANG, jsObject, jsQuote } from './Language_js'
 
 
 
@@ -135,6 +136,15 @@ function clean(o: any, dropDefaults?: boolean): any {
 }
 
 
+// A value only a test run reads, as JSON.parse of a JSON string, as the ts
+// target writes it. The marks generation leaves on the model are dropped.
+function parsedJson(value: any): string {
+  if (undefined === value) return 'undefined'
+  const json = JSON.stringify(value, (key: string, v: any) => MODEL_META.includes(key) ? undefined : v)
+  return 'JSON.parse(' + templateSafe(LANG, JSON.stringify(json)) + ')'
+}
+
+
 // The client a quick start creates: its credential read from the environment
 // where the start shows one, and each server variable the URL has no default
 // for, every option at its path.
@@ -155,6 +165,7 @@ export {
   clean,
   formatJSONSrc,
   formatJson,
+  parsedJson,
   projectPath,
   exampleValue,
   quickClient,

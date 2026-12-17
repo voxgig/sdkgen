@@ -1,5 +1,7 @@
 import { cmp, File, Content, definitionPlan } from '@voxgig/sdkgen'
 
+import { parsedJson } from './utility_js'
+
 
 // Every operation checked against the API definition, offline, in the SDK's
 // own suite: see test/definition-runner. Mirrors the ts component.
@@ -17,7 +19,7 @@ const { atPath } = require('./utility/index')
 // Generated from the API definition, not from the model this SDK was built
 // from: the route, the declared query parameters, the credential the security
 // scheme names, and the definition's own response example.
-const PLAN = ${JSON.stringify(plan, null, 2)}
+const PLAN = ${parsedJson(plan)}
 
 
 describe('definition', () => {
