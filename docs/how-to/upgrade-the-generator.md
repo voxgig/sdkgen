@@ -4089,12 +4089,15 @@ The files of each target change as follows.
 | `ts`, `js` | `test/pipeline.test.ts`, `test/pipeline.test.js` | A new test: contexts that share an `opmap` keep each entity's operation. |
 | `py` | `<name>_sdk/core/utility_type.py` and `test/test_pipeline.py` | The copy of the utility takes every member, and a new test checks that it does. |
 | `php` | `core/UtilityType.php` and `test/PipelineTest.php` | The same as in `py`. |
+| `php` | `test/ReadmeExamplesTest.php` | Parses each code block it does not run with `token_get_all` in the test process, where it started `php -l` once per block. A duplicate declaration within one block, which only `php -l` refuses, now passes this check. |
+| `perl` | `t/readme_examples.t` | Checks the syntax of each code block in the test process, compiling it as the body of a sub that nothing calls, in a package of its own. It started `perl -c` once per block, which for a model of 40 entities took 2.1 seconds for 380 blocks, and takes 0.08 seconds now. |
 | `lua` | `core/utility_type.lua` and `test/pipeline_test.lua` | The same as in `py`. |
 | `java` | `core/Schema.java` | Parses its option spec, entity spec and option table as the config is parsed, so the module holds each distinct key once. The values it returns are unchanged. |
 | `kotlin` | `core/Schema.kt` | The same as in `java`. |
 | `scala` | `core/Schema.scala` | The same as in `java`. |
 | `java`, `kotlin`, `scala` | `README.md` | Where a type has more fields than a JVM method takes parameters, names each such type and says that it is a class with a member per field. A model with no such type keeps its text. |
 | `clojure` | `test/sdk/test/codec_test.clj`, `test/sdk/test/primary.clj`, `test/sdk/test/feature/hmac.clj`, `test/sdk/test/feature/secrets.clj` and `test/sdk/test/feature/binary/binary_test.clj` | Each reads the shared config, where it only reads it, rather than building a config of its own. |
+| `ocaml` | `test/primary_utility_test.ml` | Gives each case of the primary corpus a control of its own. A case's `transfer` was written into the client's control, so the fetch definition of a later case carried it, and an SDK with the body codecs failed `makeFetchDef.encoded[0]`. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 
