@@ -7153,7 +7153,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
     target: 'swift',
     runner: 'Tests/DemoSdkTests/feature/hmac/HmacFeatureTest.swift',
     needs: 'swift',
-    tests: 15,
+    tests: 17,
     command: () => {
       const swift = toolchain('swift')
       return null == swift ? null

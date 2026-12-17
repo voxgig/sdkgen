@@ -1012,6 +1012,40 @@ final class SecretsFeatureTest: XCTestCase {
     credentialIs(w.api()[1].auth, "ACCESS02")
   }
 
+  // A bare request to another origin carries nothing the feature resolves or
+  // buys, and a refusal from there buys nothing.
+  func testARefusalFromAnotherOriginBuysNoTokenAndCarriesNone() throws {
+    let w = SecretsWire()
+    w.apistatus = [403, 200, 403]
+    let client = secretsClient(w, [
+      ("feature", chainOpts(working("REFRESH01"),
+        [exchangeOn([("statuses", .list([.int(401), .int(403)]))])])),
+    ])
+
+    let res = client.direct(vm(("path", .string("/thing"))))
+    XCTAssertEqual(.bool(true), res.entries["ok"], "direct refused: " + messageOf(errOf(res)))
+    XCTAssertEqual(2, w.token().count, "the API's own refusal buys a token: " + w.wire())
+    if 2 == w.api().count {
+      credentialIs(w.api()[1].auth, "ACCESS02")
+    }
+
+    let ctx = client.getUtility().makeContext(["opname": "load"], client.getRootCtx())
+    let bare = try bareRequest(ctx, "http://elsewhere.test/denied",
+      vm(("headers", .map(vm(("Range", .string("bytes=0-9")))))))
+
+    XCTAssertEqual(403, gp(bare, "status").asInt)
+    XCTAssertEqual(2, w.token().count, "another origin's refusal bought a token: " + w.wire())
+    XCTAssertEqual(3, w.api().count, "another origin's refusal was sent again: " + w.wire())
+    if 3 == w.api().count {
+      let sent = w.api()[2]
+      XCTAssertFalse(sent.hasAuth, "a credential went to another origin: " + w.wire())
+      XCTAssertEqual("bytes=0-9", sent.values, "another origin was sent more than was stated")
+      for secret in ["REFRESH01", "ACCESS01", "ACCESS02"] {
+        XCTAssertFalse(sent.url.contains(secret), secret + " went to another origin")
+      }
+    }
+  }
+
   func testATokenBoughtOnARefusalIsPlacedAsPrepareAuthPlacesIt() {
     let w = SecretsWire()
     w.apistatus = [401, 200]

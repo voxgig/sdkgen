@@ -58,6 +58,9 @@ public final class HmacFeature: BaseFeature {
 
   private func sign(_ ctx: Context, _ url: String, _ fetchdef: VMap,
                     _ format: VMap) throws -> VMap {
+    if isBare(fetchdef) {
+      return fetchdef
+    }
     let testmode = option(ctx, DERIVED.testmode) == .bool(true)
 
     let held = (gp(ctx.shared, "secrets").asNative as? () -> String)?() ?? ""

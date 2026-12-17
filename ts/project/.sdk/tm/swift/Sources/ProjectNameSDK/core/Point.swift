@@ -18,6 +18,9 @@ public final class Point {
   public var transform: VMap = VMap()
   // The fields a list, load or remove sends in a request body.
   public var fields: VList? = nil
+  // The operation's declared servers: origins of the API for this point
+  // alone, while the request still goes to the client's base.
+  public var servers: VList? = nil
 
   public init(_ pointmap: VMap?) {
     args = VMap()
@@ -38,5 +41,6 @@ public final class Point {
     if let al = getprop(pm, .string("alias")).asMap { alias = al }
     if let tf = getprop(pm, .string("transform")).asMap { transform = tf }
     if let fl = getprop(pm, .string("fields")).asList { fields = fl }
+    if let sv = getprop(pm, .string("servers")).asList { servers = sv }
   }
 }

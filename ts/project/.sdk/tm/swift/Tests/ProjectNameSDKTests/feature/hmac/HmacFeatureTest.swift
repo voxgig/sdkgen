@@ -438,6 +438,75 @@ final class HmacFeatureTest: XCTestCase {
     XCTAssertEqual(feature(sdk)?.refused, 0, "chain: refused none")
   }
 
+  // A live client of the listener at base, signing as the vendor does.
+  private func liveSigner(_ base: String) -> ProjectNameSDK {
+    let sdk = ProjectNameSDK(SdkRunner.atPath(vm(
+      ("test", .map(vm(("active", .bool(false))))),
+      ("apikey", .string(APIKEY)),
+      ("secret", .string(SECRET)),
+      ("base", .string(base)),
+      ("prefix", .string("")),
+      ("suffix", .string("")),
+      ("allow", .map(vm(("op", .string("direct,graphql"))))),
+      ("auth", .map(vm(("scheme", .string(gp(hmacScheme(), "name").asString ?? ""))))),
+      ("feature", .map(vm(("hmac", .map(vm(("active", .bool(true)))))))))))
+    signingAs(sdk, vendorFormat())
+    return sdk
+  }
+
+  // A request to another origin goes bare: neither it nor a hop of it is
+  // signed, and the credential it states goes as stated.
+  func testBareRequestNeverSignedNorAHopOfIt() throws {
+    try skipped(noScheme())
+    let away = OriginListener { $0.path == "/hop" ? (302, "/landed") : (200, nil) }
+    let home = OriginListener { _ in (200, nil) }
+    defer {
+      away.stop()
+      home.stop()
+    }
+    let sdk = liveSigner("http://127.0.0.1:\(home.port)")
+    let ctx = sdk.getUtility().makeContext(["opname": "load"], sdk.getRootCtx())
+    let res = try bareRequest(ctx, "http://127.0.0.1:\(away.port)/hop",
+      vm(("headers", .map(vm(("Authorization", .string("Token STATED")))))))
+    XCTAssertEqual(200, gp(res, "status").asInt, "bare: the request completes")
+    XCTAssertEqual(["/hop", "/landed"], away.seen.map { $0.path }, "bare: the hop followed")
+    for request in away.seen {
+      XCTAssertEqual("Token STATED", request.headers["authorization"], request.path + " was signed")
+    }
+    XCTAssertEqual(feature(sdk)?.signed, 0, "bare: signed none")
+    XCTAssertEqual(feature(sdk)?.refused, 0, "bare: refused none")
+
+    let own = sdk.direct(vm(("method", .string("GET")), ("path", .string("/own"))))
+    XCTAssertTrue(ok(own), "bare: the API's own request completes: " + message(own))
+    _ = verify("GET", "/own", home.seen.first?.headers["authorization"] ?? "", SECRET)
+    XCTAssertEqual(feature(sdk)?.signed, 1, "bare: the API's own request signed")
+  }
+
+  // A hop to a server the request's point declares stays on the API: it keeps
+  // the signature it was sent with and is not signed again.
+  func testHopToDeclaredServerKeepsItsSignature() throws {
+    try skipped(noScheme())
+    let away = OriginListener { _ in (200, nil) }
+    let awaybase = "http://127.0.0.1:\(away.port)"
+    let home = OriginListener { _ in (307, awaybase + "/landed") }
+    defer {
+      away.stop()
+      home.stop()
+    }
+    let sdk = liveSigner("http://127.0.0.1:\(home.port)")
+    let point = vm(("servers", .list([.map(vm(("url", .string(awaybase + "/api/2.0"))))])))
+    let ctx = sdk.getUtility().makeContext(["opname": "load", "point": point], sdk.getRootCtx())
+    let res = try ctx.utility!.fetcher(ctx, "http://127.0.0.1:\(home.port)/up",
+      vm(("method", .string("GET")), ("headers", .map(VMap()))))
+    XCTAssertEqual(200, gp(res, "status").asInt, "declared: the request completes")
+    XCTAssertEqual(1, away.seen.count, "declared: the hop followed")
+    let signature = home.seen.first?.headers["authorization"] ?? ""
+    _ = verify("GET", "/up", signature, SECRET)
+    XCTAssertEqual(signature, away.seen.first?.headers["authorization"],
+      "declared: the hop to a declared server lost its signature")
+    XCTAssertEqual(feature(sdk)?.signed, 1, "declared: signed once")
+  }
+
   // SHA-512 is not carried: the client refuses a scheme that needs it instead.
   func testRfc4231Case2() {
     let mac = HmacFeature.hmac(Array("Jefe".utf8), Array("what do ya want for nothing?".utf8))

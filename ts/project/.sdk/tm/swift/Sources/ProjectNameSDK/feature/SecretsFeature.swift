@@ -471,6 +471,12 @@ public final class SecretsFeature: BaseFeature {
   // transport wraps whatever transport was current at init.
   private func transport(_ ctx: Context, _ url: String, _ fetchdef: VMap,
                          _ inner: FetcherFunc) throws -> Value {
+    // A bare request carries nothing of the client's: no credential is
+    // resolved, placed or bought for it.
+    if isBare(fetchdef) {
+      return try inner(ctx, url, fetchdef)
+    }
+
     // Fail-closed, at the ONE seam every wire path crosses. Entity ops,
     // direct(), graphql() and the exchange retries all come through this
     // wrapper. resolve() is shared and cached: concurrent callers join the
