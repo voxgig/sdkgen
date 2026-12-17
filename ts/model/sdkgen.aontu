@@ -453,9 +453,10 @@ main: kit: option: {
     group: *'endpoint' | string
     desc: *'The name of a declared server. A non-empty base URL option wins.' | string
   }
+  # An empty variable is unset: the base URL fill asks for it.
   'server.variable': {
     was: *['server'] | [&: string]
-    type: *{ '`$CHILD`': '`$STRING`' } | top
+    type: *{ '`$CHILD`': '' } | top
     group: *'endpoint' | string
     desc: *'Values for the variables in the base URL, keyed by variable name.' | string
   }
