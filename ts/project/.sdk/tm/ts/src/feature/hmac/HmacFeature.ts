@@ -5,6 +5,7 @@ import type { ProjectNameSDK } from '../../ProjectNameSDK'
 import { BaseFeature } from '../base/BaseFeature'
 import { headerValue, isStream } from '../../utility/MediaUtility'
 import { DERIVED, OPTION, option } from '../../utility/OptionUtility'
+import { isBare } from '../../utility/OriginUtility'
 
 
 // Each attempt that reaches the base transport is signed afresh, with a new
@@ -60,6 +61,9 @@ class HmacFeature extends BaseFeature {
 
 
   async _sign(this: any, ctx: any, url: string, fetchdef: any): Promise<any> {
+    if (isBare(fetchdef)) {
+      return fetchdef
+    }
     const format = this._format
     const testmode = true === option(ctx, DERIVED.testmode)
     const secret = option(ctx, OPTION.password)

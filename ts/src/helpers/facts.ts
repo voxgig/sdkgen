@@ -735,6 +735,7 @@ export {
   fact,
   refuseRootPlan,
   unsignedDigests,
+  variableDefault,
   warnRequiredCredentials,
   warnUnreadRenames,
   warnServerSets,

@@ -4,6 +4,7 @@ exports.applyFacts = applyFacts;
 exports.fact = fact;
 exports.refuseRootPlan = refuseRootPlan;
 exports.unsignedDigests = unsignedDigests;
+exports.variableDefault = variableDefault;
 exports.warnRequiredCredentials = warnRequiredCredentials;
 exports.warnUnreadRenames = warnUnreadRenames;
 exports.warnServerSets = warnServerSets;

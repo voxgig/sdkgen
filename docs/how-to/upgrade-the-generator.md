@@ -4047,6 +4047,12 @@ member, as
 [Expect a copy of the utility to keep every member in `py`, `php` and `lua`](#expect-a-copy-of-the-utility-to-keep-every-member-in-py-php-and-lua)
 describes.
 
+In `ts` and `js`, a redirect from the client's base to a server that an
+operation declares for itself now keeps the client's credential, as a
+redirect on one origin does, as
+[Expect a `ts` or `js` client to keep its credential on a redirect to an operation's server](#expect-a-ts-or-js-client-to-keep-its-credential-on-a-redirect-to-an-operations-server)
+describes.
+
 ### Expect a `ts` or `js` publish workflow to run no build step
 
 The `verify` job of the publish workflow generated for a `ts` or `js` target
@@ -4075,18 +4081,48 @@ a replacement. It now takes every member the client's utility holds, as in
 copy of the `custom` map. Requests are unchanged: the SDK reads the client's
 utility through the context, not through a copy.
 
+### Expect a `ts` or `js` client to keep its credential on a redirect to an operation's server
+
+A `ts` or `js` client follows a redirect itself. A hop that changes origin
+goes without the `authorization`, `cookie` and `proxy-authorization` headers
+and without any header the SDK holds as a secret, such as the header an
+`hmac` scheme signs into, so a redirect from the client's base to another
+server of the same API arrived there without the credential.
+
+An operation's definition can declare servers of its own, and apidef records
+them from 10.2.0. The generated config of every SDK target now carries them
+on the operation's point, as `servers`, each with its `url` and the defaults
+of its variables. In `ts` and `js` those servers are origins of the API for
+that operation's requests: a hop from the client's base to one of them, from
+one of them to the base, or between two of them keeps those headers. The
+hop is not signed again, so it carries the signature of the request that
+drew it. A hop to any other origin goes without them as before, and a
+`direct()` call, which has no operation, counts the client's base alone.
+
+The operation is still sent to the client's base. A model that an apidef
+older than 10.2.0 built declares no such servers, and the client generated
+from it behaves as before.
+
 ### Know which generated files change in 4.79.1
 
 The files of each target change as follows.
 
 | Target | File | What changes |
 | --- | --- | --- |
+| Each SDK target, where apidef 10.2.0 or later built the model | its generated config, such as `src/Config.ts` in `ts` | A point whose operation declares servers carries them as `servers`. Only `ts` and `js` read them. |
 | `ts`, `js` | the repository's `.github/workflows/publish-ts.yml` and `publish-js.yml` | The `verify` job runs no `npm run build`. |
 | `ts`, `js` | the target's agent guide | Names `make test` alone. |
 | `ts`, `js` | `test/live.test.ts`, `test/live.test.js` and `test/definition.test.js` | Each passes its plan as `JSON.parse` of a JSON string, as the entity tests pass theirs, so the compiler no longer types it key by key. |
 | `ts` | each entity's test in `test/entity/` | The flow steps it passes `runLiveEntity` no longer carry an `index$` key, as in `js`. Nothing read it. |
 | `js` | `src/Context.js` | `resolveOp` keeps an operation it resolves under the entity's name and the operation's, as in `ts`. With the operation's name alone, a context that shared its `opmap` with another entity's would be given that entity's operation. The SDK gives no context an `opmap`, so no request changes. |
 | `ts`, `js` | `test/pipeline.test.ts`, `test/pipeline.test.js` | A new test: contexts that share an `opmap` keep each entity's operation. |
+| `ts` | `src/utility/OriginUtility.ts` | New: `apiOrigin`, which returns true where a URL is at one of the API's origins for a request, and the mark that a request to any other origin carries. |
+| `ts` | `src/utility/FetcherUtility.ts` | A redirect between two of the API's origins keeps the credential, and the signature of the request that drew it. New: `bareRequest`, which sends a request to an origin outside the API with only the headers it is given, and no credential, cookie or default user agent; nothing in the SDK calls it yet. The transport refuses such a request with `binary_link_refused` where its headers changed after it was built. |
+| `ts` | `src/Point.ts` | A point holds the servers its operation declares, as `servers`. |
+| `ts` | `src/feature/hmac/HmacFeature.ts` | Signs no request that `bareRequest` built. |
+| `ts` | `src/feature/secrets/SecretsFeature.ts` | Places no credential on a request that `bareRequest` built, and buys no token on its `401` or `403`. |
+| `ts` | `src/feature/binary/BinarySession.ts` | A private method is renamed; nothing a caller reads changes. |
+| `js` | `src/utility/OriginUtility.js`, `src/utility/FetcherUtility.js`, `src/Point.js`, `src/feature/hmac/HmacFeature.js`, `src/feature/secrets/SecretsFeature.js` and `src/feature/binary/BinarySession.js` | As in `ts`. |
 | `py` | `<name>_sdk/core/utility_type.py` and `test/test_pipeline.py` | The copy of the utility takes every member, and a new test checks that it does. |
 | `php` | `core/UtilityType.php` and `test/PipelineTest.php` | The same as in `py`. |
 | `lua` | `core/utility_type.lua` and `test/pipeline_test.lua` | The same as in `py`. |
