@@ -41,39 +41,40 @@ function normkey(key: any): string {
 }
 
 
-function splitkeys(keys: any): string[] {
-  return String(null == keys ? '' : keys)
-    .split(/\s*,\s*/)
-    .map(normkey)
-    .filter((k: string) => '' !== k)
+// The names a list of keys gives, each as a key is compared.
+function cleanKeys(keys: any): string[] {
+  return cleanValues(keys).map(normkey).filter((k: string) => '' !== k)
 }
 
 
-function splitvalues(values: any): string[] {
-  if (Array.isArray(values)) {
-    return values.filter((v: any) => 'string' === typeof v)
-  }
-  return String(null == values ? '' : values)
-    .split(/\s*,\s*/)
-    .filter((v: string) => '' !== v)
+function cleanValues(values: any): string[] {
+  return Array.isArray(values) ? values.filter((v: any) => 'string' === typeof v) : []
 }
 
 
 function count(val: any, dflt: number): number {
-  const n = Math.floor(Number(val))
-  return Number.isFinite(n) && 0 <= n ? n : dflt
+  return Number.isInteger(val) && 0 <= val ? val : dflt
+}
+
+
+// Each clean setting's default: the table's where the spec holds a type, else the spec's.
+function cleanDefaults(): Record<string, any> {
+  return Object.fromEntries(['active', 'keys', 'values', 'mask', 'hint', 'min'].map((key) => {
+    const entry = OPTION['clean.' + key]
+    return [key, undefined !== entry?.default ? entry.default :
+      getpath(OPTSPEC, entry?.path ?? 'clean.' + key)]
+  }))
 }
 
 
 // A context without options (makeError accepts a bare one) still masks by
-// the schema defaults, read where the option records put them.
+// the defaults.
 function cleanConfig(ctx?: Partial<Context>): CleanConfig {
   const derived = ctx?.cleancfg
   if (null != derived) {
     return derived
   }
-  return makeCleanConfig(Object.fromEntries(['active', 'keys', 'mask', 'hint', 'min']
-    .map((key) => [key, getpath(OPTSPEC, OPTION['clean.' + key]?.path ?? 'clean.' + key)])))
+  return makeCleanConfig(cleanDefaults())
 }
 
 
@@ -81,7 +82,7 @@ function makeCleanConfig(cleanopts: any): CleanConfig {
   const opts = cleanopts || {}
   return {
     active: false !== opts.active,
-    keys: splitkeys(opts.keys),
+    keys: cleanKeys(opts.keys),
     values: [],
     mask: 'string' === typeof opts.mask ? opts.mask : '[redacted]',
     hint: count(opts.hint, 0),
@@ -436,9 +437,10 @@ export {
   clean,
   cleanAdd,
   cleanAddSensitive,
+  cleanDefaults,
   cleanKey,
   cleanSecret,
+  cleanValues,
   makeCleanConfig,
   setMessage,
-  splitvalues,
 }

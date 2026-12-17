@@ -3,14 +3,14 @@ import { test, describe } from 'node:test'
 import { equal } from 'node:assert'
 
 import { ProjectNameSDK } from '../..'
-import { atPath } from './index'
+import { atPath, credential } from './index'
 
 
 describe('Custom', () => {
 
   test('basic', async () => {
     const client = ProjectNameSDK.test({}, atPath({
-      apikey: 'APIKEY01',
+      ...credential('APIKEY01'),
 
       // NOTE: original utility.options must remain in place.
       utility: {

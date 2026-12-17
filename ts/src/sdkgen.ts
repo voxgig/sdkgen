@@ -108,7 +108,7 @@ import { constructorNames, entityItemsPhrase, entityCacheField, entityNames, mat
 import type { MatchTypeRule } from './helpers/naming'
 import { serverVariables, hasServerVariables, serverVarEnv } from './helpers/serverVars'
 import { clientOptions } from './helpers/clientOptions'
-import { optionMap, optionPairs, optionPath, serverVariableOption } from './helpers/optionkey'
+import { credentialIds, optionMap, optionPairs, optionPath, serverVariableOption } from './helpers/optionkey'
 import type { OptionPairs } from './helpers/optionkey'
 import { mcpTools, MCP_READ_OPS, MCP_WRITE_OPS } from './helpers/mcpTools'
 import type { McpTool } from './helpers/mcpTools'
@@ -1402,6 +1402,7 @@ export {
   optionPath,
   optionPairs,
   optionMap,
+  credentialIds,
   serverVariableOption,
   featureTags,
   unknownTags,

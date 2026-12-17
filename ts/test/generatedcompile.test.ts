@@ -38,6 +38,9 @@ import {
   AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, largeModel, wideModel, WIDE_WIDTHS,
 } from './generateharness'
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
+import {
+  MIGRATION_FEATURES, MIGRATION_MODEL, MIGRATION_PROBE, migration, migrationCases, migrationFailures,
+} from './migration'
 import { test, describe } from './lanepart'
 import { heldLines } from './heldwords'
 import { unusable } from './unusable'
@@ -1032,7 +1035,7 @@ async function generateAsWritten(
 
 // Blocks a README might hold, for that SDK: a client built with no credential,
 // one given its key from an environment variable read first or in the options,
-// and one told to send none.
+// and one with auth switched off.
 const AS_WRITTEN_TS = {
   keyless: 'const client = new HqLiveSportsSDK()\n' +
     'const feature = await client.Feature().load({ feature: \'example_feature\', sport: \'example_sport\' })\n' +
@@ -1045,7 +1048,7 @@ const AS_WRITTEN_TS = {
   envOption: 'const client = new HqLiveSportsSDK({ apikey: process.env.HQ_LIVE_SPORTS_README_KEY })\n' +
     'const feature = await client.Feature().load({ feature: \'example_feature\', sport: \'example_sport\' })\n' +
     'console.log(feature.data())',
-  authNull: 'const client = new HqLiveSportsSDK({ auth: null })\n' +
+  authOff: 'const client = new HqLiveSportsSDK({ auth: { active: false } })\n' +
     'const feature = await client.Feature().load({ feature: \'example_feature\', sport: \'example_sport\' })\n' +
     'console.log(feature.data())',
   assigned: 'const options = { base: \'http://localhost:8080\' }\n' +
@@ -1659,8 +1662,8 @@ pub fn main() void {
         const readme = Fs.readFileSync(Path.join(sdkroot, 'README.md'), 'utf8')
         const code = (readme.match(/```[a-z]*\n[\s\S]*?```/g) ?? []).join('\n')
         ok(BASIC_TEMPLATED === extra ?
-          /apikey:/.test(code) && /secret:/.test(code) && /tenant:/.test(code) && !/region:/.test(code) :
-          /apikey:/.test(code) && !/secret:/.test(code),
+          /username:/.test(code) && /password:/.test(code) && /tenant:/.test(code) && !/region:/.test(code) :
+          /apikey:/.test(code) && !/password:/.test(code),
           'the README examples do not pass exactly what the constructor needs')
       }
       if (BASIC_OPEN === extra) {
@@ -1669,7 +1672,7 @@ pub fn main() void {
         ok(-1 < at, 'the README has no tutorial')
         const tutorial = readme.slice(at + 1, readme.indexOf('\n## ', at + 4))
         const code = (tutorial.match(/```[a-z]*\n[\s\S]*?```/g) ?? []).join('\n')
-        ok(!/apikey:|secret:/.test(code) && /tenant:/.test(code),
+        ok(!/username:|password:/.test(code) && /tenant:/.test(code),
           'the README tutorial passes a key no call it makes needs')
       }
 
@@ -1732,7 +1735,7 @@ pub fn main() void {
     await generateTo('ts', sdkroot, undefined, undefined, { top: true })
     linkDeps(sdkroot)
     Fs.appendFileSync(Path.join(sdkroot, 'README.md'),
-      '\n```ts\nconst client = new DemoSDK({ apikey: String(process.env.DEMO_APIKEY ?? \'none\') })\n' +
+      '\n```ts\nconst client = new DemoSDK({ base: String(process.env.DEMO_BASE ?? \'http://localhost:8080\') })\n' +
       'console.log(String(client))\n```\n')
 
     const built = run(process.execPath, [TSC, '--build', 'src', 'test'], sdkroot)
@@ -1770,7 +1773,7 @@ pub fn main() void {
       const suite = await asWrittenSuite('ts-readme-keyless-required', true, [AS_WRITTEN_TS.keyless])
       ok(!suite.ok, 'the README example tests passed a client the SDK refuses:\n' + tail(suite.out, 60))
       ok(/auth_required: HqLiveSports: the API requires a credential: set the apikey option/.test(suite.out) &&
-        /Pass the credential it names, or auth: null/.test(suite.out) &&
+        /Pass the credential it names, or set auth.active to false/.test(suite.out) &&
         suite.out.includes('const client = new HqLiveSportsSDK()'),
       'the failure does not quote the refusal and the block:\n' + tail(suite.out, 60))
     })
@@ -1783,9 +1786,9 @@ pub fn main() void {
         tail(suite.out, 40))
     })
 
-  test('typescript: the README example tests pass blocks that pass the credential from the environment, or auth: null',
+  test('typescript: the README example tests pass blocks that pass the credential from the environment, or switch auth off',
     async () => {
-      const blocks = [AS_WRITTEN_TS.envRead, AS_WRITTEN_TS.envOption, AS_WRITTEN_TS.authNull]
+      const blocks = [AS_WRITTEN_TS.envRead, AS_WRITTEN_TS.envOption, AS_WRITTEN_TS.authOff]
       const suite = await asWrittenSuite('ts-readme-credential-required', true, blocks)
       ok(suite.ok, 'the README example tests failed:\n' + tail(suite.out, 60))
       ok(blocks.length < readmeSummary(suite.out).built,
@@ -2565,7 +2568,7 @@ func TestAuthNullProbe(t *testing.T) {
   })
 
 
-  test('js: auth null suppresses the credential', async () => {
+  test('js: auth.active false suppresses the credential', async () => {
     const sdkroot = Path.join(tmp, 'js-authnull')
     await generateTo('js', sdkroot, AUTHNULL_MODEL)
     linkDeps(sdkroot)
@@ -2578,16 +2581,11 @@ const assert = require('node:assert')
 
 const { SDK } = require('../..')
 
-// \`auth: null\` is the documented way to disable auth outright. It must beat
-// an explicit apikey, because that is the only case that DISCRIMINATES: with
-// no apikey nothing goes on the wire anyway.
-//
-// On struct 0.0.10 this target's validate rejected a stored null, so the
-// pre-fix failure was a CONSTRUCTION ERROR ("Expected field auth to be map").
-// Since the tag resync (struct-js 0.1.4, 0.3.x behaviour) validate returns
-// the optspec default instead, so without the fix this would now be the
-// fail-open LEAK - the assertions below pin against both.
-describe('auth null', () => {
+// \`auth: { active: false }\` switches auth off. It must beat an explicit
+// apikey, because that is the only case that DISCRIMINATES: with no apikey
+// nothing goes on the wire anyway. \`auth: null\`, the switch it replaces,
+// is refused, naming the form to pass.
+describe('auth off', () => {
 
   // What the transport would actually send.
   async function wire(opts) {
@@ -2620,21 +2618,22 @@ describe('auth null', () => {
     assert.equal(seen, 'OPTKEY01')
   })
 
-  test('auth null suppresses an explicit apikey', async () => {
-    const { seen, had } = await wire({ apikey: 'OPTKEY01', auth: null })
+  test('auth.active false suppresses an explicit apikey', async () => {
+    const { seen, had } = await wire({ apikey: 'OPTKEY01', auth: { active: false } })
     assert.equal(had, false,
-      'auth null did not suppress the credential - sent authorization ' + seen)
+      'auth.active false did not suppress the credential - sent authorization ' + seen)
   })
 
-  test('constructing with auth null does not throw', async () => {
-    // The pre-fix failure mode on this target: validate rejected the null.
-    assert.doesNotThrow(() => SDK.test({}, { apikey: 'OPTKEY01', auth: null }))
+  test('options.auth.active survives validation as false', async () => {
+    const sdk = SDK.test({}, { apikey: 'OPTKEY01', auth: { active: false } })
+    assert.equal(sdk.options().auth.active, false,
+      'validate replaced the switch with the default')
   })
 
-  test('options.auth survives validation as null', async () => {
-    const sdk = SDK.test({}, { apikey: 'OPTKEY01', auth: null })
-    assert.equal(sdk.options().auth, null,
-      'validate replaced the suppression with the optspec default')
+  test('auth null is refused, naming the form to pass', async () => {
+    assert.throws(() => SDK.test({}, { apikey: 'OPTKEY01', auth: null }),
+      (err) => 'option_retyped' === err.code &&
+        err.message.includes('the auth option is a map now: pass { active: false } in place of null'))
   })
 })
 `)
@@ -2643,7 +2642,7 @@ describe('auth null', () => {
       ['--test', '--test-reporter=tap', Path.join('test', 'utility', 'authnull.test.js')],
       sdkroot, nestedTestEnv())
 
-    ok(probe.ok, 'js auth null did not suppress the credential:\n' + tail(probe.out))
+    ok(probe.ok, 'js auth.active false did not suppress the credential:\n' + tail(probe.out))
   })
 
 
@@ -6153,13 +6152,10 @@ describe('a secrets suite re-places a bought token where the scheme carries the 
 })
 
 
-const AUTHNULL_STANDALONE = ['go', 'js', 'elixir']
+const AUTHNULL_STANDALONE = ['go', 'elixir']
 
 
 const AUTHNULL_UNCOVERED: Record<string, string> = {
-  ts: 'pinned instead by the shipped tm/ts/test/feature/secrets/Secrets.test.ts ' +
-    '("auth null suppresses the credential, chain or no chain"), which runs in ' +
-    'a generated SDK rather than in sdkgen CI',
   swift: 'pinned by the shipped tm/swift/Tests/ProjectNameSDKTests/feature/' +
     'secrets/SecretsFeatureTest.swift ' +
     '("testAuthNullSuppressesTheCredentialChainOrNoChain"), which the swift ' +
@@ -6201,7 +6197,7 @@ const AUTHNULL_NOT_APPLICABLE = ['go-cli', 'go-mcp', 'py-data']
 
 // Targets that refuse `auth: null` and switch auth off with `auth.active`,
 // which their own lanes pin.
-const AUTHNULL_REFUSED = ['perl']
+const AUTHNULL_REFUSED = ['ts', 'js', 'perl']
 
 
 // The lists above are only worth having if something holds them to the
@@ -7293,6 +7289,8 @@ const MOVED_OPTIONS = `
 main: kit: option: {
   apikey: { path: 'login.value', was: ['apikey'] }
   password: { path: 'login.pass', was: ['secret'] }
+  'key.id': { path: 'signer.ident', was: ['apikey'] }
+  'key.secret': { path: 'signer.code', was: ['secret'] }
   headers: { path: 'request.headers', was: ['headers'] }
   params: { path: 'request.params', was: ['params'] }
   base: { path: 'endpoint.base', was: ['base'] }
@@ -7308,8 +7306,7 @@ main: kit: option: {
   'tls.fingerprint': { path: 'trust.fingerprint', was: ['tls.fingerprint'] }
   'limit.buffer': { path: 'limit.buffer', was: ['maxBuffer'] }
   auth: { path: 'security', was: ['auth'] }
-  'auth.basic': { path: 'security.basic', was: ['auth.basic'] }
-  'auth.in': { path: 'security.in', was: ['auth.in'] }
+  'auth.active': { path: 'security.active', was: ['auth.active'] }
   'auth.name': { path: 'security.name', was: ['auth.name'] }
   'auth.prefix': { path: 'security.prefix', was: ['auth.prefix'] }
   'auth.scheme': { path: 'security.scheme', was: ['auth.scheme'] }
@@ -7514,6 +7511,69 @@ describe('an assignment to the options a client holds does not compile', () => {
           tail(ran.out))
       }
     })
+  }
+})
+
+
+const MIGRATION_TESTS: Record<string, string> = {
+  moved: 'a client refuses each option key 5.0.0 moves, naming the key to set',
+  retyped: 'a client refuses a value of the type an option had, naming the form to pass',
+  retired: 'a client refuses each retired option, naming why',
+}
+
+
+// The ts and js constructors refuse every key the migration page lists. A
+// target joins with a probe of its own language.
+describe('a client refuses each option key 5.0.0 moves, retypes or retires', () => {
+
+  let tmp = ''
+  const built = new Map<string, Promise<string>>()
+
+  const sdkFor = (target: string): Promise<string> => {
+    if (!built.has(target)) {
+      const sdkroot = Path.join(tmp, target)
+      Fs.mkdirSync(sdkroot, { recursive: true })
+      built.set(target, generateTo(target, sdkroot, MIGRATION_MODEL, MIGRATION_FEATURES)
+        .then(() => {
+          linkDeps(sdkroot)
+          const res = 'ts' === target ? tsc(sdkroot, 'src') : null
+          ok(null == res || res.ok, target + ': the SDK did not build:\n' + tail(res?.out ?? ''))
+          return sdkroot
+        }))
+    }
+    return built.get(target)!
+  }
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-migration-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  for (const target of ['ts', 'js']) {
+    for (const [group, title] of Object.entries(MIGRATION_TESTS)) {
+      test(target + ': ' + title, async (t) => {
+        if ('ts' === target && !Fs.existsSync(TSC)) return t.skip('typescript is not installed here')
+
+        const m = migration(target)
+        const cases = migrationCases(m, group)
+        ok(cases.some((c) => null != c.code), target + ': no ' + group + ' option to refuse')
+        strictEqual(new Set(cases.map((c) => c.name)).size, cases.length,
+          target + ': two cases share a name')
+
+        const sdkroot = await sdkFor(target)
+        Fs.writeFileSync(Path.join(sdkroot, 'migration-cases.json'), JSON.stringify(cases))
+        Fs.writeFileSync(Path.join(sdkroot, 'migration-probe.cjs'),
+          MIGRATION_PROBE.replace('SDK_MODULE', '.'))
+        const ran = run(process.execPath, ['migration-probe.cjs'], sdkroot, nestedTestEnv())
+
+        ok(ran.ok, target + ': the migration probe failed:\n' + tail(ran.out, 60))
+        deepStrictEqual(migrationFailures(cases, ran.out), [],
+          target + ': ' + cases.length + ' case(s), probe output:\n' + tail(ran.out))
+      })
+    }
   }
 })
 
@@ -8681,7 +8741,7 @@ main: kit: config: auth: { active: true, prefix: '', in: 'header', name: 'X-Api-
     extra: `
 main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'header', name: 'X-Api-Key' }
 `,
-    names: 'apikey and secret',
+    names: 'username and password',
   },
   {
     name: 'a credential carried as a cookie',
@@ -8726,20 +8786,20 @@ main: kit: config: auth: { active: false }
     extra: `
 main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'header', name: 'X-Api-Key', required: true }
 `,
-    names: 'apikey and secret',
+    names: 'username and password',
     required: true,
   },
   {
     name: CREDNAME_SIGNING,
     extra: SIGNING_ON,
-    names: 'apikey and secret',
+    names: 'key.id and key.secret',
     features: ['test', 'log', 'hmac'],
     signs: true,
   },
   {
     name: CREDNAME_UNKEYED,
     extra: SIGNING_ONLY,
-    names: 'apikey and secret',
+    names: 'key.id and key.secret',
     features: ['test', 'log', 'hmac'],
     signs: true,
     unkeyed: true,
@@ -8752,7 +8812,7 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
 // where the project requires the credential, the options it was refused
 // without. A test that skipped prints neither.
 const KEYLESS_SENT = /keyless: sent 1 request, no credential/
-const KEYLESS_REFUSED = /keyless: refused without apikey, secret/
+const KEYLESS_REFUSED = /keyless: refused without username, password/
 
 // What the same test prints once a 401 has answered it: the options the keyless
 // client's error names, and with all but the first set, that only the first is;
@@ -10035,6 +10095,13 @@ main: kit: config: auth: { active: true, prefix: 'Bearer', in: 'header', name: '
     only: (target) => CLEAN_STREAMED.includes(target),
     dir: '-only',
     unkeyed: true,
+  },
+  // An API that declares no scheme: the client takes no credential option,
+  // and its errors still quote the credential canary.
+  {
+    name: 'no',
+    server: 'no security scheme',
+    extra: '',
   },
 ]
 
