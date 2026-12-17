@@ -302,14 +302,8 @@ public static partial class SdkUtility
         catch (Exception verr)
         {
             // The struct port's message quotes the offending value, which is
-            // the credential when that is what was mistyped. Exception's
-            // message is read-only, so a changed message travels as the SDK's
-            // own error; an unchanged one is the original, rethrown.
+            // the credential when that is what was mistyped.
             var cleaned = CleanUtil(cleanctx, verr.Message) as string ?? verr.Message;
-            if (cleaned == verr.Message)
-            {
-                throw;
-            }
             throw new ProjectNameError("options_invalid", cleaned, null);
         }
         opts = validated as Dictionary<string, object?> ?? new Dictionary<string, object?>();
