@@ -1135,7 +1135,9 @@
                                             (.put ^java.util.Map res "stream"
                                                   (proxy [java.io.ByteArrayInputStream] [(byte-array 0)]
                                                     (close [] (swap! released inc))))
-                                            (swap! seen conj [(str (vs/getprop res "status") " " (subs url (count BASE)))
+                                            ;; Named by its path alone: a query may carry the credential.
+                                            (swap! seen conj [(str (vs/getprop res "status") " "
+                                                                   (first (str/split (subs url (count BASE)) #"\?")))
                                                               released]))
                                           [res err])))
                                 secrets (doto (xsecrets)

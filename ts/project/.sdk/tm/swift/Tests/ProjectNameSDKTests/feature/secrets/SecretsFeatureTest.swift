@@ -1537,7 +1537,8 @@ final class SecretsFeatureTest: XCTestCase {
     var count = 0
   }
 
-  // Each answer a direct call came by, with the times it was let go.
+  // Each answer a direct call came by, with the times it was let go. It is
+  // named by its path alone, since a query may carry the credential.
   private func heldBy(_ fetch: @escaping SystemFetch, _ exchange: (String, Value)) -> [String] {
     var seen: [(String, LetGo)] = []
     let counting: SystemFetch = { url, fetchdef in
@@ -1546,7 +1547,8 @@ final class SecretsFeatureTest: XCTestCase {
         let held = LetGo()
         let cancel: () -> Void = { held.count += 1 }
         m.entries["cancel"] = .nat(cancel)
-        seen.append(("\(toInt(gp(m, "status"))) " + String(url.dropFirst(SecretsFeatureTest.BASE.count)), held))
+        let path = String(url.dropFirst(SecretsFeatureTest.BASE.count).prefix(while: { $0 != "?" }))
+        seen.append(("\(toInt(gp(m, "status"))) " + path, held))
       }
       return res
     }

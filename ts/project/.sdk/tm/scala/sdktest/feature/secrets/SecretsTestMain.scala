@@ -1403,7 +1403,8 @@ object SecretsTestMain {
       heldBy(movedfetch, "redirect" -> "same-origin"))
   }
 
-  // Each answer a direct call came by, with the times it was let go.
+  // Each answer a direct call came by, with the times it was let go. It is
+  // named by its path alone, since a query may carry the credential.
   private def heldBy(fetch: BiFunction[String, JMap[String, Object], Object],
       exchange: (String, Object)*): String = {
     val held = ListBuffer.empty[(String, FhLetGo)]
@@ -1413,7 +1414,8 @@ object SecretsTestMain {
           val res = answer.asInstanceOf[JMap[String, Object]]
           val body = new FhLetGo()
           res.put("body", body)
-          held += ((String.valueOf(res.get("status")) + " " + url.substring(BASE.length), body))
+          val path = url.substring(BASE.length).takeWhile(_ != '?')
+          held += ((String.valueOf(res.get("status")) + " " + path, body))
           res
         case other => other
       }

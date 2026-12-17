@@ -2441,7 +2441,8 @@ public class SecretsFeatureTest
         }
     }
 
-    // Each answer a direct call came by, with the times it was let go.
+    // Each answer a direct call came by, with the times it was let go. It is
+    // named by its path alone, since a query may carry the credential.
     private static string HeldBy(Func<string, Dictionary<string, object?>, Dictionary<string, object?>> fetch,
         Dictionary<string, object?> feature)
     {
@@ -2451,7 +2452,8 @@ public class SecretsFeatureTest
             var res = fetch(url, fetchdef);
             var body = new FhLetGo();
             res["body"] = body;
-            seen.Add((res["status"] + " " + url.Substring(SecretsBase.Length), body));
+            var path = url.Substring(SecretsBase.Length).Split('?')[0];
+            seen.Add((res["status"] + " " + path, body));
             return res;
         };
         WithSecrets(extend =>

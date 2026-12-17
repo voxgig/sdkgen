@@ -1522,7 +1522,8 @@ public class SecretsFeatureTest {
         got, "the answers were let go " + got + " time(s)");
   }
 
-  // Each answer a direct call came by, with the times it was let go.
+  // Each answer a direct call came by, with the times it was let go. It is
+  // named by its path alone, since a query may carry the credential.
   static List<String> heldBy(BiFunction<String, Map<String, Object>, Object> fetch,
       Map<String, Object> secrets) {
     List<String> names = new ArrayList<>();
@@ -1532,7 +1533,8 @@ public class SecretsFeatureTest {
       if (res instanceof Map) {
         FhLetGo body = new FhLetGo();
         ((Map<String, Object>) res).put("body", body);
-        names.add(((Map<String, Object>) res).get("status") + " " + url.substring(BASE.length()));
+        String path = url.substring(BASE.length()).split("\\?")[0];
+        names.add(((Map<String, Object>) res).get("status") + " " + path);
         bodies.add(body);
       }
       return res;

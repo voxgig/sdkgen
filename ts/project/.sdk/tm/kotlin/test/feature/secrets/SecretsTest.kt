@@ -1820,7 +1820,8 @@ class SecretsTest {
       got, "the answers were let go $got time(s)")
   }
 
-  // Each answer a direct call came by, with the times it was let go.
+  // Each answer a direct call came by, with the times it was let go. It is
+  // named by its path alone, since a query may carry the credential.
   private fun heldBy(fetch: BiFunction<String, MutableMap<String, Any?>, Any?>,
     exchange: Map<String, Any?>): List<String> {
     val names = mutableListOf<String>()
@@ -1830,7 +1831,7 @@ class SecretsTest {
       if (res is MutableMap<*, *>) {
         val body = FhLetGo()
         (res as MutableMap<String, Any?>)["body"] = body
-        names.add("${res["status"]} ${url.substring(BASE.length)}")
+        names.add("${res["status"]} ${url.substring(BASE.length).substringBefore('?')}")
         bodies.add(body)
       }
       res
