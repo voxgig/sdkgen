@@ -14,16 +14,16 @@ network behaviour over the mock transport. Nothing else to enable — the
 
 ```ts
 // Slow network: every request delayed 250ms
-const slow = SDK.test({ net: { latency: 250 } })
+const slow = SDK.test({ net: { latency: { min: 250, max: 250 } } })
 
 // Latency jitter: uniform sample between 50–400ms
 const jittery = SDK.test({ net: { latency: { min: 50, max: 400 } } })
 
 // Transient failures: the first 2 calls return HTTP 503, then succeed
-const flaky = SDK.test({ net: { failTimes: 2, failStatus: 503 } })
+const flaky = SDK.test({ net: { fail: { times: 2, status: 503 } } })
 
 // Connection errors: the first call throws a connection-level error
-const dropped = SDK.test({ net: { errorTimes: 1 } })
+const dropped = SDK.test({ net: { error: { times: 1 } } })
 
 // Total outage: every call fails at the transport level
 const down = SDK.test({ net: { offline: true } })
@@ -31,10 +31,10 @@ const down = SDK.test({ net: { offline: true } })
 
 | `net` field | Meaning |
 | --- | --- |
-| `latency` | Delay per request: a fixed number of ms, or `{ min, max }`. |
-| `failTimes` | The first N calls return `failStatus` (default 503). |
-| `failStatus` | The status returned by `failTimes` failures. |
-| `errorTimes` | The first N calls throw a connection-level error. |
+| `latency.min`, `latency.max` | Delay per request in ms, sampled uniformly between the two; the same for both is a fixed delay. |
+| `fail.times` | The first N calls return `fail.status` (default 503). |
+| `fail.status` | The status returned by `fail.times` failures. |
+| `error.times` | The first N calls throw a connection-level error. |
 | `offline` | Every call fails at the transport level. |
 | `sleep` | Injectable delay function (tests can pass a virtual clock). |
 
@@ -52,16 +52,17 @@ composes with the other transport features, it is how you prove `retry`,
 // retry should recover from two transient failures
 const sdk = new SDK({
   feature: {
-    netsim: { active: true, failTimes: 2, failStatus: 503 },
-    retry:  { active: true, retries: 3, minDelay: 50 },
+    netsim: { active: true, fail: { times: 2, status: 503 } },
+    retry:  { active: true, count: 3, delay: { min: 50 } },
   },
 })
 // A single logical call now makes three transport attempts and succeeds.
 ```
 
-`netsim` options additionally include `failEvery`, `rateLimitTimes` +
-`retryAfter` (HTTP 429), `failRate` + `seed` (seeded random failures), and
-`latency`. See `model/feature/netsim.aontu` for the full list.
+`netsim` options additionally include `fail.every`, `ratelimit.times` and
+`ratelimit.after` (HTTP 429), `fail.rate` and `seed` (seeded random
+failures), and `latency.min` and `latency.max`. See
+`model/feature/netsim.aontu` for the full list.
 
 > **Ordering:** transport features wrap `ctx.utility.fetcher` in `init()`,
 > so a feature initialised later wraps one initialised earlier. To make
@@ -88,8 +89,8 @@ Pass a virtual clock to assert on elapsed time without real waits:
 let t = 0
 const clock = { now: () => t, sleep: (ms: number) => { t += ms } }
 const sdk = new SDK({ feature: {
-  netsim: { active: true, rateLimitTimes: 1, retryAfter: 2 },
-  retry:  { active: true, retries: 2, sleep: clock.sleep },
+  netsim: { active: true, ratelimit: { times: 1, after: 2 } },
+  retry:  { active: true, count: 2, sleep: clock.sleep },
 } })
 // after a recovered call, t === 2000 (the honoured Retry-After)
 ```

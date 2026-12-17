@@ -63,6 +63,10 @@ voxgig-sdkgen target add go~go2
 
 This creates a `go2` target whose templates come from `go`. Edit
 `.sdk/model/target/go2.aontu` to differentiate it (module name, deps).
+The file starts as a copy of the origin's, `provides` included, so an
+alias made before 5.0.0 declares `provides: { option: true }`, which
+generation refuses. Resync its trees from 5.0.0 with the same
+`target add go~go2`, which keeps the file, then change it to `option: 5`.
 
 An ALIAS is the one target model file a project is meant to edit: nothing
 in the scaffold is named `go2`, so `target add` never rewrites it. For a
@@ -105,6 +109,12 @@ voxgig-sdkgen package add @acme/sdkgen-iot --alias iot-go=acme-go
 Either way, the copied model file records where the item came from, so
 `voxgig-sdkgen package list` can tell you later, and
 `voxgig-sdkgen package update` can refresh it.
+
+Generation refuses a target whose model file does not declare that it reads
+its options through the option table of sdkgen 5, as
+`provides: { option: 5 }`. Every bundled target does. The error names the
+target and what it declares instead, and says how to resync or port it: a
+target from a package needs a release of that package written for sdkgen 5.
 
 `package add` refuses a name already installed from a **different**
 source rather than replacing it — install that one under an alias, or by
