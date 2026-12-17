@@ -58,13 +58,6 @@
     ],
     "reason": "pending: the port of java to the option table of sdkgen 5"
   },
-  "js": {
-    "components": [
-      "ReadmeHowto_js",
-      "utility_js"
-    ],
-    "reason": "pending: the port of js to the option table of sdkgen 5"
-  },
   "kotlin": {
     "components": [
       "ReadmeHowto_kotlin",
