@@ -26,6 +26,9 @@ class Point {
     this.fields = getprop(altmap, 'fields')
     this.body = getprop(altmap, 'body')
     this.response = getprop(altmap, 'response')
+    // The operation's declared servers: origins of the API for this point
+    // alone, while the request still goes to the client's base.
+    this.servers = getprop(altmap, 'servers')
   }
 }
 
