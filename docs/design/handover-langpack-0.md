@@ -42,6 +42,12 @@ voxgig/sdkgen#858 and an "Upgrade to 4.78.1", merged in as `f145baac`,
 so every lane runs again on the head that follows. The rows and steps
 that changed say so.
 
+Updated again at about 00:40 UTC on 2026-12-17: main at `9cc3d8c2`, with
+voxgig/sdkgen#860 and an "Upgrade to 4.79.0" of its own, merged in as
+`f7414f35`. The lanes wait for a fix to main's own `lua` lane and for
+main's 4.79.0 version bump, voxgig/sdkgen#864. The rows and steps that
+changed say so.
+
 ## Read first
 
 - `sketch/OPENAPI-GENERATOR-COVERAGE-PLAN.0.md` (on main): what is assigned
@@ -94,7 +100,7 @@ does not. The maintainer has ruled:
 | --- | --- | --- |
 | The plan | `sketch/OPENAPI-GENERATOR-COVERAGE-PLAN.0.md`, voxgig/sdkgen#796 | Merged. R1 to R10 await rulings. |
 | Each target's language, in sdkgen | voxgig/sdkgen#834, merge commit `d3ab055b` | Merged at 13:32 UTC. Released in 4.76.0. |
-| Two places in sdkgen that named a target | `ts/src/helpers/option.ts`, `ts/src/helpers/surface.ts` | Fixed on branch `claude/pensive-ride-09ve7m`, commit `8ef19bda`. Main merged in at `2adb29ac`, after 4.76.0, and moved to 4.77.0 by `bf8e83a0`; main merged in again at `418c0f28` (`119d7724`), `9c8ce459` (`6912c232`), `012f930d` (`707e36b8`) and `8cfa981f` (`7924d146`), and moved to 4.78.0 by `42899dfc`, once 4.77.0 shipped without it; main at `c708a097` merged in after that as `33ba25f3`, main at `efb0e398` as `8f44f1d5`, and main at `239a5892`, with the 2026-12-16 checkpoint, as `5543c410`. 4.78.0 shipped from `239a5892` without it; main at `e1470828` merged in as `8c0921ac`, `e331096b` moves it to 4.79.0, and main at `a9bc8287` merged in as `f145baac`. Pull request voxgig/sdkgen#851, opened at 18:27 UTC. CodeQL fails it with one alert, which waits on the maintainer. No `pending:` pin remains. See next step 1. |
+| Two places in sdkgen that named a target | `ts/src/helpers/option.ts`, `ts/src/helpers/surface.ts` | Fixed on branch `claude/pensive-ride-09ve7m`, commit `8ef19bda`. Main merged in at `2adb29ac`, after 4.76.0, and moved to 4.77.0 by `bf8e83a0`; main merged in again at `418c0f28` (`119d7724`), `9c8ce459` (`6912c232`), `012f930d` (`707e36b8`) and `8cfa981f` (`7924d146`), and moved to 4.78.0 by `42899dfc`, once 4.77.0 shipped without it; main at `c708a097` merged in after that as `33ba25f3`, main at `efb0e398` as `8f44f1d5`, and main at `239a5892`, with the 2026-12-16 checkpoint, as `5543c410`. 4.78.0 shipped from `239a5892` without it; main at `e1470828` merged in as `8c0921ac`, `e331096b` moves it to 4.79.0, main at `a9bc8287` merged in as `f145baac`, and main at `9cc3d8c2` as `f7414f35`. Pull request voxgig/sdkgen#851, opened at 18:27 UTC. CodeQL fails it with one alert, which waits on the maintainer. No `pending:` pin remains. See next step 1. |
 | The release that carries #834 | 4.76.0, tag `v4.76.0` at `ead640bc` | Published to npm at 16:44 UTC, without next step 1. |
 | The release after it | 4.77.0, tag `v4.77.0` at `8cfa981f` | Published to npm at 19:30 UTC, without next step 1. |
 | The release after that | 4.78.0, tag `v4.78.0` at `239a5892` | Published to npm at 22:03 UTC, without next step 1, which now goes in 4.79.0. |
@@ -235,14 +241,34 @@ does not. The maintainer has ruled:
      add-output golden takes both sides' lines. The build leaves `ts/dist`
      unchanged, the five gates are clean, and the 11 suites the merges
      touch pass, 815 tests. Every lane runs again on the head that follows.
-2. **The release.** 4.76.0 shipped at 16:44 UTC with #834, and 4.77.0 at
-   19:30 UTC and 4.78.0 at 22:03 UTC without step 1. Main's upgrade guide
-   names the next release 4.78.1, for voxgig/sdkgen#858's fix, while step
-   1 names 4.79.0, a minor release for a new capability. A release that
-   carries both takes one of the two numbers: at 4.79.0, main's 4.78.1
-   part moves into it; at 4.78.1, `TERM_SINCE`, `package check`'s note
-   and the `term` part move to 4.78.1. The maintainer starts it, or asks
-   for it.
+   - **The lanes on `dd4f9f61`**, run 49931615273, passed 87 of 88 jobs.
+     `kotlin 2/5` failed before it compiled anything: Maven Central
+     answered 429 Too Many Requests for the BOM of the Kotlin Gradle
+     plugin. Main at `9cc3d8c2` then gained voxgig/sdkgen#860, which reads
+     the options of the nine remaining SDK targets through the generated
+     table and opens main's own "Upgrade to 4.79.0", so the job was not
+     re-run. It merged in as `f7414f35`: the `term` paragraph joins that
+     section's introduction, and the `term` part sits before its list of
+     changed files. The model reference, the add-output golden and the
+     option tests merged cleanly, and main changed nothing under `ts/src`,
+     `ts/model` or `ts/bin`. The build leaves `ts/dist` unchanged, the five
+     gates are clean, and 19 suites pass, 1,163 tests, among them every
+     suite main changed outside the lanes' file. Main's own lanes on
+     `9cc3d8c2` fail `lua 1/2`: "a required option given false is set",
+     which voxgig/sdkgen#860 added, builds a client without its credential,
+     and a project that requires one refuses it with `auth_required`. The
+     lanes here would fail the same way until main fixes it, and main's
+     4.79.0 version bump, voxgig/sdkgen#864, is open, so the lanes on the
+     head that follows wait for that fix and for 4.79.0 to ship or stay
+     open, rather than run twice.
+2. **The release.** 4.76.0 shipped at 16:44 UTC with voxgig/sdkgen#834,
+   and 4.77.0 at 19:30 UTC and 4.78.0 at 22:03 UTC without step 1. Step
+   1's `term` part joins main's own "Upgrade to 4.79.0", and its floor is
+   4.79.0. Main's version bump to 4.79.0, voxgig/sdkgen#864, is open, and
+   moves the notes written for 4.78.1 into that section. If 4.79.0 ships
+   without step 1, `TERM_SINCE`, `package check`'s note and the `term`
+   part move to the release after. The maintainer starts it, or asks for
+   it.
 3. **The language pack's pull request.** The branch adds `Language_<t>.ts`
    and `Wording_<t>.ts` for `dart`, `haskell` and `lean`, and raises the
    floor to sdkgen 4.76.0 in `package.json` and `sdkgen-package.json`. Its
