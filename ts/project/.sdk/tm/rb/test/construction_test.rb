@@ -263,11 +263,14 @@ class ConstructionTest < Minitest::Test
         given.keys.map { |k| k.to_s.downcase }.select { |k| k.start_with?("x-probe-") }.sort]
       [{ "status" => 200, "statusText" => "OK", "headers" => {}, "json" => -> { {} }, "body" => "{}" }, nil]
     end
-    client = ProjectNameSDK.new(RUNNER.at_path({ "base" => KEYLESS_BASE, "auth" => nil,
+    # A base of the client's own: a write into the constant would move the
+    # expected URL with it.
+    client = ProjectNameSDK.new(RUNNER.at_path({ "base" => KEYLESS_BASE.dup, "auth" => nil,
       "headers" => { "x-probe-a" => "1" }, "utility" => { "fetcher" => fetcher } }))
+    url = "https://keyless.example.test/probe"
     call = lambda do
       assert_equal true, client.direct({ "path" => "/probe", "method" => "GET" })["ok"]
-      assert_equal [KEYLESS_BASE + "/probe", ["x-probe-a"]], sent.last, "a write reached the request"
+      assert_equal [url, ["x-probe-a"]], sent.last, "a write reached the request"
     end
     [client, call]
   end
@@ -307,6 +310,6 @@ class ConstructionTest < Minitest::Test
     assert_equal 3, sent.length
     held = ProjectNameStruct.getpath(client.options_map, RUNNER.path_of("headers")) || {}
     assert_equal ["x-probe-a"], held.keys.select { |k| k.to_s.start_with?("x-probe-") }
-    assert_equal KEYLESS_BASE, ProjectNameStruct.getpath(client.options_map, RUNNER.path_of("base"))
+    assert_equal "https://keyless.example.test", ProjectNameStruct.getpath(client.options_map, RUNNER.path_of("base"))
   end
 end
