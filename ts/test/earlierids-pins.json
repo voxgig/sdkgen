@@ -100,20 +100,6 @@
     ],
     "reason": "pending: the port of rust to the option table of sdkgen 5"
   },
-  "scala": {
-    "components": [
-      "ReadmeHowto_scala",
-      "utility_scala"
-    ],
-    "reason": "pending: the port of scala to the option table of sdkgen 5"
-  },
-  "swift": {
-    "components": [
-      "ReadmeHowto_swift",
-      "utility_swift"
-    ],
-    "reason": "pending: the port of swift to the option table of sdkgen 5"
-  },
   "zig": {
     "components": [
       "ReadmeHowto_zig",

@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, cdTarget, directRoute, fact, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
+import { cmp, Content, canonScalarKey, credentialIds, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, cdTarget, directRoute, fact, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -35,7 +35,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const ENVVAR = fact(model.main[KIT], 'env')
   const required: string[] = fact(model.main[KIT], 'auth').credential
   const fetchOptions = swiftOptionsAfterBlocks(optionPairs(model, [
-    ...[['apikey', ENVVAR.apikey], ['password', ENVVAR.secret]]
+    ...credentialIds(model).slice(0, 2).map((id, at) => [id, [ENVVAR.apikey, ENVVAR.secret][at]])
       .filter(([id]) => required.includes(optionPath(model, id) as string))
       .map(([id, env]) => [id, swiftEnv(env)] as [string, any]),
     ['base', '.string("http://localhost:8080")'],

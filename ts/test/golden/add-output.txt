@@ -469,7 +469,7 @@ src/cmp/csharp/PrepareAuth_csharp.ts 0d216b17f232
 src/cmp/csharp/ReadmeEntity_csharp.ts b5387459e013
 src/cmp/csharp/ReadmeExamplesTest_csharp.ts e2beaa8aad0a
 src/cmp/csharp/ReadmeExplanation_csharp.ts abb62895ddb9
-src/cmp/csharp/ReadmeHowto_csharp.ts e4d32987ed5c
+src/cmp/csharp/ReadmeHowto_csharp.ts 1e1685a0aa0d
 src/cmp/csharp/ReadmeInstall_csharp.ts a1a5bb46916b
 src/cmp/csharp/ReadmeIntro_csharp.ts dbd688d23107
 src/cmp/csharp/ReadmeModel_csharp.ts 4026929bd4d1
@@ -497,7 +497,7 @@ src/cmp/csharp/fragment/EntityUpdateOp.fragment.cs bced8d6613a6
 src/cmp/csharp/fragment/Main.fragment.cs 32eb8cd01060
 src/cmp/csharp/fragment/SdkError.fragment.cs 1df4cc69ab30
 src/cmp/csharp/tsconfig.json 720a3f229019
-src/cmp/csharp/utility_csharp.ts 710276a73b14
+src/cmp/csharp/utility_csharp.ts 6eca9262fadf
 tm/csharp/Makefile 59becc309702
 tm/csharp/core/BinarySource.cs b4d7c1aa3ce5
 tm/csharp/core/Context.cs 10cfc18aa6cd
@@ -1160,7 +1160,7 @@ src/cmp/kotlin/PrepareAuth_kotlin.ts 473f9a51b5a7
 src/cmp/kotlin/ReadmeEntity_kotlin.ts 81e3d8efa148
 src/cmp/kotlin/ReadmeExamplesTest_kotlin.ts 538d99af98da
 src/cmp/kotlin/ReadmeExplanation_kotlin.ts a73771a590b8
-src/cmp/kotlin/ReadmeHowto_kotlin.ts 17988ffc0591
+src/cmp/kotlin/ReadmeHowto_kotlin.ts d60256ee0a1b
 src/cmp/kotlin/ReadmeInstall_kotlin.ts 31dbcf1c575f
 src/cmp/kotlin/ReadmeIntro_kotlin.ts 841279e630ae
 src/cmp/kotlin/ReadmeModel_kotlin.ts e27141d83f26
@@ -1188,7 +1188,7 @@ src/cmp/kotlin/fragment/EntityUpdateOp.fragment.kt 0d106792f6c1
 src/cmp/kotlin/fragment/Main.fragment.kt da2bcd732d11
 src/cmp/kotlin/fragment/SdkError.fragment.kt fb77ed5434f3
 src/cmp/kotlin/tsconfig.json 720a3f229019
-src/cmp/kotlin/utility_kotlin.ts 9562253011d3
+src/cmp/kotlin/utility_kotlin.ts 36b02032024e
 tm/kotlin/Makefile cee247c08a4c
 tm/kotlin/core/BinaryDelegate.kt fcbb923b4183
 tm/kotlin/core/BinarySource.kt 295a2160a972
@@ -2187,7 +2187,7 @@ src/cmp/scala/PrepareAuth_scala.ts 0c78b8ab54de
 src/cmp/scala/ReadmeEntity_scala.ts 67f6ad524e70
 src/cmp/scala/ReadmeExamplesTest_scala.ts e7f4f9c4516e
 src/cmp/scala/ReadmeExplanation_scala.ts 34cabf64887e
-src/cmp/scala/ReadmeHowto_scala.ts 488d3924237e
+src/cmp/scala/ReadmeHowto_scala.ts 9ec1469904d1
 src/cmp/scala/ReadmeInstall_scala.ts 38f2b5e44f44
 src/cmp/scala/ReadmeIntro_scala.ts 865653864754
 src/cmp/scala/ReadmeModel_scala.ts e1401a1a6f22
@@ -2197,8 +2197,8 @@ src/cmp/scala/ReadmeTopHowto_scala.ts 8b1654aa31bf
 src/cmp/scala/ReadmeTopQuick_scala.ts f46aa2ed2462
 src/cmp/scala/ReadmeTopTest_scala.ts 96db9d3d5cd8
 src/cmp/scala/Schema_scala.ts a6a2aedbaff3
-src/cmp/scala/TestClean_scala.ts bc1fb668444c
-src/cmp/scala/TestDirect_scala.ts bc27c469bf03
+src/cmp/scala/TestClean_scala.ts 2ad21d03531c
+src/cmp/scala/TestDirect_scala.ts 15bd34ffaec3
 src/cmp/scala/TestEntity_scala.ts f4b368eeaf1b
 src/cmp/scala/Test_scala.ts d61c44d8daca
 src/cmp/scala/Wording_scala.ts 21191efe468e
@@ -2213,7 +2213,7 @@ src/cmp/scala/fragment/EntityRemoveOp.fragment.scala b2b382ba8af4
 src/cmp/scala/fragment/EntityUpdateOp.fragment.scala e7b5cdee3a50
 src/cmp/scala/fragment/Main.fragment.scala 48af9dfdab50
 src/cmp/scala/tsconfig.json 720a3f229019
-src/cmp/scala/utility_scala.ts 5a39e0b63cdb
+src/cmp/scala/utility_scala.ts 57367be60402
 tm/scala/Makefile 016522184cf3
 tm/scala/core/BinarySource.scala f850f34d7eca
 tm/scala/core/Context.scala 83d97995c290
@@ -2383,7 +2383,7 @@ src/cmp/swift/PrepareAuth_swift.ts 7775facb2b35
 src/cmp/swift/ReadmeEntity_swift.ts effc219be01f
 src/cmp/swift/ReadmeExamplesTest_swift.ts cc471fcab010
 src/cmp/swift/ReadmeExplanation_swift.ts a82c92acc625
-src/cmp/swift/ReadmeHowto_swift.ts 8c1ea213fff5
+src/cmp/swift/ReadmeHowto_swift.ts 887f702d7f07
 src/cmp/swift/ReadmeInstall_swift.ts 223bf968b092
 src/cmp/swift/ReadmeIntro_swift.ts 628ba2c46e9b
 src/cmp/swift/ReadmeModel_swift.ts 9a6a7f9dd6fc
@@ -2411,7 +2411,7 @@ src/cmp/swift/fragment/EntityUpdateOp.fragment.swift a4e849adaa27
 src/cmp/swift/fragment/Main.fragment.swift 10f2b74149a2
 src/cmp/swift/fragment/SdkError.fragment.swift e5e450dde396
 src/cmp/swift/tsconfig.json 720a3f229019
-src/cmp/swift/utility_swift.ts 532ecd9e0564
+src/cmp/swift/utility_swift.ts c8af3733dfd8
 tm/swift/Makefile 3304517b9ee6
 tm/swift/Sources/ProjectNameSDK/Struct/Condense.swift 851b833f7e15
 tm/swift/Sources/ProjectNameSDK/Struct/Constants.swift be7ebe43fc98
