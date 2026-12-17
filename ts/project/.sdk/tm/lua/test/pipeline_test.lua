@@ -419,6 +419,35 @@ describe("pipeline", function()
   end)
 
 
+  describe("get_utility", function()
+    local sdk = require("project-name-_sdk")
+
+    it("the copy holds every member the client utility holds", function()
+      local client = sdk.test(nil, nil)
+      local utility = client:get_root_ctx().utility
+      local markers = {}
+      for name in pairs(utility) do
+        if name ~= "custom" then
+          markers[name] = "marker:" .. name
+        end
+      end
+      for name, marker in pairs(markers) do
+        utility[name] = marker
+      end
+      utility.custom = { extra = "marker:custom" }
+
+      local copied = client:get_utility()
+      local held = {}
+      for name in pairs(markers) do
+        held[name] = copied[name]
+      end
+      assert.are.same(markers, held)
+      assert.are.same(utility.custom, copied.custom)
+      assert.are_not.equal(utility.custom, copied.custom)
+    end)
+  end)
+
+
   describe("makeRequest", function()
 
     local function request_ctx(fetcher)

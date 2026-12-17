@@ -4037,10 +4037,49 @@ The `secrets` feature changes these files in each target.
 
 ## Upgrade to 4.79.1
 
+4.79.1 is a release of fixes. Nothing an application calls changes.
+
+The publish workflow of a `ts` or `js` SDK runs its tests with no build step
+before them, as
+[Expect a `ts` or `js` publish workflow to run no build step](#expect-a-ts-or-js-publish-workflow-to-run-no-build-step)
+describes, and a copy of a `py`, `php` or `lua` client's utility keeps every
+member, as
+[Expect a copy of the utility to keep every member in `py`, `php` and `lua`](#expect-a-copy-of-the-utility-to-keep-every-member-in-py-php-and-lua)
+describes.
+
 In `ts` and `js`, a redirect from the client's base to a server that an
 operation declares for itself now keeps the client's credential, as a
-redirect on one origin does: read
-[Expect a `ts` or `js` client to keep its credential on a redirect to an operation's server](#expect-a-ts-or-js-client-to-keep-its-credential-on-a-redirect-to-an-operations-server).
+redirect on one origin does, as
+[Expect a `ts` or `js` client to keep its credential on a redirect to an operation's server](#expect-a-ts-or-js-client-to-keep-its-credential-on-a-redirect-to-an-operations-server)
+describes.
+
+### Expect a `ts` or `js` publish workflow to run no build step
+
+The `verify` job of the publish workflow generated for a `ts` or `js` target
+that publishes to npm, `.github/workflows/publish-ts.yml` or
+`publish-js.yml`, runs `npm install` and then `npm test`. Earlier releases
+ran `npm run build` between the two. A `js` package has no `build` script,
+so that step failed, and the job stopped before the tests and the release.
+The `npm test` of a `ts` package builds it first, so the step built it
+twice. The workflow of every other npm target keeps its build step.
+
+The agent guide of a `ts` or `js` SDK names `make test` alone for the same
+reason, with no `make build` before it. A target's language module says
+whether its package needs a build before its tests as `commands.buildFirst`,
+which
+[the project layout reference](../reference/project-layout.md#the-language-module)
+describes, so a target that a package supplies keeps the build step until its
+own module answers `false`.
+
+### Expect a copy of the utility to keep every member in `py`, `php` and `lua`
+
+`get_utility()` returns a copy of the client's utility. In `py`, `php` and
+`lua` that copy named each member it took and left out `graphql_body` and
+`graphql_errors`, so it held their defaults where the client's utility held
+a replacement. It now takes every member the client's utility holds, as in
+`rb` and `perl`, any member that a project's own code added as well, and a
+copy of the `custom` map. Requests are unchanged: the SDK reads the client's
+utility through the context, not through a copy.
 
 ### Expect a `ts` or `js` client to keep its credential on a redirect to an operation's server
 
@@ -4071,6 +4110,12 @@ The files of each target change as follows.
 | Target | File | What changes |
 | --- | --- | --- |
 | Each SDK target, where apidef 10.2.0 or later built the model | its generated config, such as `src/Config.ts` in `ts` | A point whose operation declares servers carries them as `servers`. Only `ts` and `js` read them. |
+| `ts`, `js` | the repository's `.github/workflows/publish-ts.yml` and `publish-js.yml` | The `verify` job runs no `npm run build`. |
+| `ts`, `js` | the target's agent guide | Names `make test` alone. |
+| `ts`, `js` | `test/live.test.ts`, `test/live.test.js` and `test/definition.test.js` | Each passes its plan as `JSON.parse` of a JSON string, as the entity tests pass theirs, so the compiler no longer types it key by key. |
+| `ts` | each entity's test in `test/entity/` | The flow steps it passes `runLiveEntity` no longer carry an `index$` key, as in `js`. Nothing read it. |
+| `js` | `src/Context.js` | `resolveOp` keeps an operation it resolves under the entity's name and the operation's, as in `ts`. With the operation's name alone, a context that shared its `opmap` with another entity's would be given that entity's operation. The SDK gives no context an `opmap`, so no request changes. |
+| `ts`, `js` | `test/pipeline.test.ts`, `test/pipeline.test.js` | A new test: contexts that share an `opmap` keep each entity's operation. |
 | `ts` | `src/utility/OriginUtility.ts` | New: `apiOrigin`, which returns true where a URL is at one of the API's origins for a request, and the mark that a request to any other origin carries. |
 | `ts` | `src/utility/FetcherUtility.ts` | A redirect between two of the API's origins keeps the credential, and the signature of the request that drew it. New: `bareRequest`, which sends a request to an origin outside the API with only the headers it is given, and no credential, cookie or default user agent; nothing in the SDK calls it yet. The transport refuses such a request with `binary_link_refused` where its headers changed after it was built. |
 | `ts` | `src/Point.ts` | A point holds the servers its operation declares, as `servers`. |
@@ -4078,6 +4123,14 @@ The files of each target change as follows.
 | `ts` | `src/feature/secrets/SecretsFeature.ts` | Places no credential on a request that `bareRequest` built, and buys no token on its `401` or `403`. |
 | `ts` | `src/feature/binary/BinarySession.ts` | A private method is renamed; nothing a caller reads changes. |
 | `js` | `src/utility/OriginUtility.js`, `src/utility/FetcherUtility.js`, `src/Point.js`, `src/feature/hmac/HmacFeature.js`, `src/feature/secrets/SecretsFeature.js` and `src/feature/binary/BinarySession.js` | As in `ts`. |
+| `py` | `<name>_sdk/core/utility_type.py` and `test/test_pipeline.py` | The copy of the utility takes every member, and a new test checks that it does. |
+| `php` | `core/UtilityType.php` and `test/PipelineTest.php` | The same as in `py`. |
+| `lua` | `core/utility_type.lua` and `test/pipeline_test.lua` | The same as in `py`. |
+| `java` | `core/Schema.java` | Parses its option spec, entity spec and option table as the config is parsed, so the module holds each distinct key once. The values it returns are unchanged. |
+| `kotlin` | `core/Schema.kt` | The same as in `java`. |
+| `scala` | `core/Schema.scala` | The same as in `java`. |
+| `java`, `kotlin`, `scala` | `README.md` | Where a type has more fields than a JVM method takes parameters, names each such type and says that it is a class with a member per field. A model with no such type keeps its text. |
+| `clojure` | `test/sdk/test/codec_test.clj`, `test/sdk/test/primary.clj`, `test/sdk/test/feature/hmac.clj`, `test/sdk/test/feature/secrets.clj` and `test/sdk/test/feature/binary/binary_test.clj` | Each reads the shared config, where it only reads it, rather than building a config of its own. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 

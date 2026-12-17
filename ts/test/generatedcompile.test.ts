@@ -35,7 +35,7 @@ import {
   searchOnly, listOnly, retypedList, seedableList, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, routeShapes, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, NEW_PREFIX_ENTITY, CRUD_MODEL, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, nestedEntity, quotedRoute,
-  AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, largeModel, wideModel,
+  AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, largeModel, wideModel, WIDE_WIDTHS,
 } from './generateharness'
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
 import { test, describe } from './lanepart'
@@ -22910,12 +22910,10 @@ describe('a model past what one JVM method holds compiles', () => {
 })
 
 
-// Each target's widest type that keeps its shape, beside one a field wider.
-// Each width is the fields beside the id.
 const WIDE_TYPES: Record<string, { widths: number[], kept: RegExp, past: RegExp }> = {
-  java: { widths: [253, 254], kept: /^ {2}public record Widea\(/m, past: /^ {2}public static final class Wideb \{$/m },
-  kotlin: { widths: [244, 245], kept: /^ {2}data class Widea\(/m, past: /^ {2}class Wideb \{$/m },
-  scala: { widths: [253, 254], kept: /^ {2}final case class Widea\(/m, past: /^ {2}final class Wideb \{$/m },
+  java: { widths: WIDE_WIDTHS.java, kept: /^ {2}public record Widea\(/m, past: /^ {2}public static final class Wideb \{$/m },
+  kotlin: { widths: WIDE_WIDTHS.kotlin, kept: /^ {2}data class Widea\(/m, past: /^ {2}class Wideb \{$/m },
+  scala: { widths: WIDE_WIDTHS.scala, kept: /^ {2}final case class Widea\(/m, past: /^ {2}final class Wideb \{$/m },
 }
 
 
@@ -23079,8 +23077,10 @@ describe('generated tests past what one JVM method holds load', () => {
 })
 
 
-// Each probe walks the config a fresh parse builds and counts each key that is
-// not the first String of its text, of every key the config holds.
+// Each probe walks the config a fresh parse builds, and the Schema module's
+// entity spec, which validate fills, and counts each key that is not the first
+// String of its text, of every key each holds.
+const KEYS_FEATURES = ['test', 'log', 'validate']
 const KEYS_PROBE: Record<string, { file: string, source: (pkg: string) => string }> = {
   java: {
     file: 'test/ConfigKeysProbeTest.java',
@@ -23093,6 +23093,7 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 import ${pkg}.core.Config;
+import ${pkg}.core.Schema;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -23100,11 +23101,21 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class ConfigKeysProbeTest {
   @Test
   public void eachKeyIsHeldOnce() {
+    int[] config = count("config", Config.makeConfig());
+    int[] entityspec = count("entityspec", Schema.entityspec());
+    assertTrue(config[0] > config[2], "no config key repeats, of " + config[0]);
+    assertEquals(0, config[1], "config keys held again, of " + config[0]);
+    assertTrue(entityspec[0] > entityspec[2], "no entity spec key repeats, of " + entityspec[0]);
+    assertEquals(0, entityspec[1], "entity spec keys held again, of " + entityspec[0]);
+  }
+
+  static int[] count(String name, Object v) {
     Map<String, String> first = new HashMap<>();
-    int[] count = { 0, 0 };
-    walk(Config.makeConfig(), first, count);
-    assertTrue(count[0] > first.size(), "no key repeats, of " + count[0]);
-    assertEquals(0, count[1], "keys held again, of " + count[0]);
+    int[] count = { 0, 0, 0 };
+    walk(v, first, count);
+    count[2] = first.size();
+    System.out.println(name + " keys: " + count[0] + " held, " + count[1] + " held again");
+    return count;
   }
 
   static void walk(Object v, Map<String, String> first, int[] count) {
@@ -23133,15 +23144,26 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 import ${pkg}.core.Config
+import ${pkg}.core.Schema
 
 class ConfigKeysProbeTest {
   @Test
   fun eachKeyIsHeldOnce() {
+    val config = count("config", Config.makeConfig())
+    val entityspec = count("entityspec", Schema.entityspec)
+    assertTrue(config[0] > config[2], "no config key repeats, of " + config[0])
+    assertEquals(0, config[1], "config keys held again, of " + config[0])
+    assertTrue(entityspec[0] > entityspec[2], "no entity spec key repeats, of " + entityspec[0])
+    assertEquals(0, entityspec[1], "entity spec keys held again, of " + entityspec[0])
+  }
+
+  private fun count(name: String, v: Any?): IntArray {
     val first = HashMap<String, String>()
-    val count = intArrayOf(0, 0)
-    walk(Config.makeConfig(), first, count)
-    assertTrue(count[0] > first.size, "no key repeats, of " + count[0])
-    assertEquals(0, count[1], "keys held again, of " + count[0])
+    val count = intArrayOf(0, 0, 0)
+    walk(v, first, count)
+    count[2] = first.size
+    println(name + " keys: " + count[0] + " held, " + count[1] + " held again")
+    return count
   }
 
   private fun walk(v: Any?, first: HashMap<String, String>, count: IntArray) {
@@ -23163,10 +23185,15 @@ class ConfigKeysProbeTest {
     file: 'sdktest/ConfigKeysProbe.scala',
     source: (pkg) => `import java.util.{HashMap, List => JList, Map => JMap}
 
-import ${pkg}.core.Config
+import ${pkg}.core.{Config, Schema}
 
 object ConfigKeysProbe {
   def main(args: Array[String]): Unit = {
+    val counts = Seq(count("config", Config.makeConfig()), count("entityspec", Schema.entityspec))
+    if (counts.exists { case (held, again, texts) => held <= texts || again != 0 }) sys.exit(1)
+  }
+
+  def count(name: String, v: Any): (Int, Int, Int) = {
     val first = new HashMap[String, String]()
     var held = 0
     var again = 0
@@ -23182,13 +23209,19 @@ object ConfigKeysProbe {
       case l: JList[_] => l.forEach(x => walk(x))
       case _ =>
     }
-    walk(Config.makeConfig())
-    println(s"config keys: $held held, $again held again")
-    if (held <= first.size || again != 0) sys.exit(1)
+    walk(v)
+    println(s"$name keys: $held held, $again held again")
+    (held, again, first.size)
   }
 }
 `,
   },
+}
+
+
+// The counts each probe prints, for the lane's record.
+function keyCounts(out: string): string {
+  return (out.match(/^\s*\w+ keys: \d+ held, \d+ held again$/gm) || []).map((line) => line.trim()).join('; ')
 }
 
 
@@ -23201,7 +23234,7 @@ function testPackage(files: Record<string, string>, path: string): string {
 }
 
 
-describe('a config parse holds each key once', () => {
+describe('a config or schema parse holds each key once', () => {
 
   let tmp = ''
 
@@ -23214,49 +23247,53 @@ describe('a config parse holds each key once', () => {
   })
 
 
-  test('java: a config parse holds each key once', async (t) => {
+  test('java: a config or schema parse holds each key once', async (t) => {
     const command = maven(['-Dtest=ConfigKeysProbeTest'])
     if (null == command) return t.skip('needs maven and a JDK')
 
     const sdkroot = Path.join(tmp, 'java')
-    const files = await generateTo('java', sdkroot)
+    const files = await generateTo('java', sdkroot, undefined, KEYS_FEATURES)
     Fs.writeFileSync(Path.join(sdkroot, KEYS_PROBE.java.file),
       KEYS_PROBE.java.source(testPackage(files, 'test/ConstructionTest.java')))
 
     const ran = run(command.bin, command.args, sdkroot, undefined, LARGE_TIMEOUT_MS)
     if (ran.timedOut) return t.skip('java: ' + tail(ran.out, 3))
+    t.diagnostic('java: ' + keyCounts(ran.out))
     ok(ran.ok && /Tests run: 1, Failures: 0, Errors: 0/.test(ran.out),
       'java: a key is held more than once:\n' + tail(ran.out))
   })
 
 
-  test('kotlin: a config parse holds each key once', async (t) => {
+  test('kotlin: a config or schema parse holds each key once', async (t) => {
     const command = gradleTest('*.ConfigKeysProbeTest')
     if (null == command) return t.skip('needs gradle (and not windows, where gradle hangs)')
 
     const sdkroot = Path.join(tmp, 'kotlin')
-    const files = await generateTo('kotlin', sdkroot)
+    const files = await generateTo('kotlin', sdkroot, undefined, KEYS_FEATURES)
     Fs.writeFileSync(Path.join(sdkroot, KEYS_PROBE.kotlin.file),
       KEYS_PROBE.kotlin.source(testPackage(files, 'test/ConstructionTest.kt')))
 
     const ran = run(command.bin, command.args, sdkroot, undefined, LARGE_TIMEOUT_MS)
     if (ran.timedOut) return t.skip('kotlin: ' + tail(ran.out, 3))
+    t.diagnostic('kotlin: ' + keyCounts(ran.out))
     ok(ran.ok, 'kotlin: a key is held more than once:\n' + tail(ran.out))
   })
 
 
-  test('scala: a config parse holds each key once', async (t) => {
+  test('scala: a config or schema parse holds each key once', async (t) => {
     const scalacli = toolchain('scala-cli')
     if (null == scalacli) return t.skip('needs scala-cli')
 
     const sdkroot = Path.join(tmp, 'scala')
-    const files = await generateTo('scala', sdkroot)
+    const files = await generateTo('scala', sdkroot, undefined, KEYS_FEATURES)
     Fs.writeFileSync(Path.join(sdkroot, KEYS_PROBE.scala.file),
       KEYS_PROBE.scala.source(testPackage(files, 'sdktest/ConstructionTest.scala')))
 
     const ran = run(scalacli, ['run', '.', '--main-class', 'ConfigKeysProbe'], sdkroot, undefined, LARGE_TIMEOUT_MS)
     if (ran.timedOut) return t.skip('scala: ' + tail(ran.out, 3))
-    ok(ran.ok && /^config keys: [1-9]\d* held, 0 held again$/m.test(ran.out),
+    t.diagnostic('scala: ' + keyCounts(ran.out))
+    ok(ran.ok && /^config keys: [1-9]\d* held, 0 held again$/m.test(ran.out) &&
+      /^entityspec keys: [1-9]\d* held, 0 held again$/m.test(ran.out),
       'scala: a key is held more than once:\n' + tail(ran.out))
   })
 })

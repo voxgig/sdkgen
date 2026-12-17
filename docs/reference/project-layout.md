@@ -157,8 +157,10 @@ The parts of `sdk`:
 | `recipes` | `true` where the target runs declarative live recipes | it does not |
 
 `commands` holds `install`, `build` and `test` as the commands themselves,
-`viaMake: true` to give `make build` and `make test` in their place, and a
-`note` for a guide to print.
+`viaMake: true` to give `make build` and `make test` in their place,
+`buildFirst: false` where the package needs no build before its tests, so
+that a guide names `make test` alone and a publish workflow runs no build
+step, and a `note` for a guide to print.
 
 A consumer target writes the language of the target it wraps and carries its
 own module for it. A target that has no module at all, such as one a project
