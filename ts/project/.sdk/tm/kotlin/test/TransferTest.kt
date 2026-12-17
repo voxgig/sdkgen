@@ -517,6 +517,16 @@ class TransferTest {
     assertNotNull(hop(null, "https://a.example/f", "https://b.example/f", true))
   }
 
+  // An empty idempotency header names the default, as the idempotency feature reads it.
+  @Test
+  fun aKeyedWriteIsKnownByTheDefaultHeaderWhereTheOptionIsEmpty() {
+    val client = ProjectNameSDK(RunnerSupport.atPath(map("base", apibase,
+      "auth", null, "feature", map("idempotency", map("header", "")))))
+    assertTrue(Transfer.idempotent(client.getRootCtx(),
+      map("method", "POST", "headers", map("Idempotency-Key", "k1"))))
+    assertFalse(Transfer.idempotent(client.getRootCtx(), map("method", "POST", "headers", map())))
+  }
+
   // --- connect and idle limits -----------------------------------------------
 
   private fun timesOut(kind: String, ms: Long, run: () -> Unit) {

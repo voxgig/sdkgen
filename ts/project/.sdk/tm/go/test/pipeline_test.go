@@ -519,6 +519,21 @@ func TestPipelineDirectLetsGo(t *testing.T) {
 	}
 }
 
+func TestPipelinePrepareBody(t *testing.T) {
+	t.Run("a-fractional-maxBuffer-reads-a-bare-stream-within-the-default", func(t *testing.T) {
+		client, utility := plClient(t, map[string]any{"maxBuffer": 2.5})
+		ctx := plCtx(client, utility, nil)
+		ctx.Op = sdk.NewOperation(map[string]any{"input": "data"})
+		ctx.Point = map[string]any{"body": map[string]any{"kind": "raw"}}
+		ctx.Reqdata = map[string]any{"$body": strings.NewReader("0123456789")}
+		ctx.Spec = sdk.NewSpec(map[string]any{"headers": map[string]any{}})
+		body := utility.PrepareBody(ctx)
+		if data, ok := body.([]byte); !ok || "0123456789" != string(data) {
+			t.Fatalf("expected the whole stream, got %v", body)
+		}
+	})
+}
+
 func TestPipelineDoneMakeError(t *testing.T) {
 	client, utility := plClient(t, nil)
 

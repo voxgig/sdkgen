@@ -22,16 +22,9 @@ object RawCodec {
 
   private const val RAW_BODY = "\$body"
 
-  fun maxBuffer(ctx: Context): Long {
-    for (v in listOf(Option.option(ctx, Option.OPTION["limit.buffer"]),
-      Option.walk(Schema.optspec, Option.path("limit.buffer")))) {
-      if (v is Number) {
-        val n = v.toDouble()
-        if (n.isFinite() && 0 <= n) return n.toLong()
-      }
-    }
-    return DEFAULT_MAX
-  }
+  fun maxBuffer(ctx: Context): Long =
+    Transfer.numericOption(Option.option(ctx, Option.OPTION["limit.buffer"]),
+      Transfer.numericOption(Option.walk(Schema.optspec, Option.path("limit.buffer")), DEFAULT_MAX))
 
   private fun cancel(body: Any?) {
     if (body is Closeable) {

@@ -18,7 +18,7 @@ abstract class SdkClient(options0: JMap[String, Object]) {
   // Declared before the features are initialised, which set it.
   var signer: (Context, String, JMap[String, Object]) => JMap[String, Object] = null
 
-  protected var options: JMap[String, Object] = null
+  private var options: JMap[String, Object] = null
   protected var utility: Utility = new Utility()
   protected var rootctx: Context = null
 

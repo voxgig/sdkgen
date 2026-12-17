@@ -19,7 +19,10 @@ class Context(ctxmap: MutableMap<String, Any?>?, basectx: Context?) {
   var point: MutableMap<String, Any?>? = null
   var config: MutableMap<String, Any?>? = null
   var entopts: MutableMap<String, Any?>? = null
+  // Read-only outside this SDK. The root context's is a copy, so a write
+  // into it reaches no request.
   var options: MutableMap<String, Any?>? = null
+    internal set
   // The options make-options read, each in its slot, then what it derives.
   var optable: Array<Any?>? = null
   // The clean registry, beside the options rather than in them.

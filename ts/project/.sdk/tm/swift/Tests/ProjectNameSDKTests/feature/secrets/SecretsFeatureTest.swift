@@ -103,7 +103,7 @@ let secretsCredForm: (prefix: String, basic: Bool) = {
 private func keyed(_ opts: VMap = VMap()) -> VMap { SdkRunner.keyed(opts) ?? opts }
 
 private func defaultOptions() -> VMap {
-  SdkRunner.atHome(ProjectNameSDK.testSDK(nil, SdkRunner.atPath(keyed())).optionsMap())
+  SdkRunner.atHome(try! ProjectNameSDK.testSDK(nil, SdkRunner.atPath(keyed())).optionsMap())
 }
 
 // -------------------------------------------------------------------
@@ -314,7 +314,7 @@ final class SecretsFeatureTest: XCTestCase {
       if extend {
         opts.entries["extend"] = .list([.nat(SecretsFeature())])
       }
-      return SdkRunner.extendedClient(keyed(opts))
+      return try! SdkRunner.extendedClient(keyed(opts))
     }
   }
 
@@ -423,7 +423,7 @@ final class SecretsFeatureTest: XCTestCase {
   // The feature-inactive baseline: bit-identical behaviour.
 
   func testInactiveApikeyOptionBehavesExactlyAsBefore() throws {
-    let client = ProjectNameSDK.testSDK(nil, SdkRunner.atPath(keyed(vm(("apikey", .string("OPTKEY01"))))))
+    let client = try ProjectNameSDK.testSDK(nil, SdkRunner.atPath(keyed(vm(("apikey", .string("OPTKEY01"))))))
     let fetchdef = try client.prepare(vm(("path", .string("/"))))
     credentialIs(secretsCredentialOf(fetchdef) ?? "", "OPTKEY01")
 
@@ -434,7 +434,7 @@ final class SecretsFeatureTest: XCTestCase {
   }
 
   func testInactiveNoApikeyMeansNoCredentialHeader() throws {
-    let client = ProjectNameSDK.testSDK(nil, SdkRunner.atPath(keyed()))
+    let client = try ProjectNameSDK.testSDK(nil, SdkRunner.atPath(keyed()))
     let fetchdef = try client.prepare(vm(("path", .string("/"))))
     let found = secretsCredentialOf(fetchdef)
     XCTAssertNil(found, "unexpected \(secretsCredIn) \(secretsCredName): \(found ?? "")")
@@ -1113,20 +1113,18 @@ final class SecretsFeatureTest: XCTestCase {
       credentialIs(w.api()[0].auth, "ACCESS01")
     }
 
-    // The initializer traps on what the spec refuses, and XCTest cannot catch
-    // a trap, so this validates as makeOptions does.
-    let cfgopts = gp(.map(SdkConfig.sharedConfig()), "options")
     var refused = 0
     for bad in ["auth/token", "/auth/token", "ftp://auth.example.com/token", "https://",
       "auth.example.com/token", "http://?x"] {
-      let opts = vm(("feature", chainOpts(working("REFRESH01"), [exchangeOn([("url", .string(bad))])])))
-      let vinj = Injection(val: .noval, parent: .noval)
-      vinj.errs = VList()
-      _ = try? validate(merge(.list([.map(VMap()), clone(cfgopts), .map(SdkRunner.atPath(opts))])),
-        SdkSchema.optspec, vinj)
-      let message = vinj.errs.items.map { $0.asString ?? stringify($0) }.joined(separator: " | ")
+      var message = ""
+      do {
+        _ = try SdkRunner.extendedClient(keyed(vm(("base", .string(SecretsFeatureTest.BASE)),
+          ("feature", chainOpts(working("REFRESH01"), [exchangeOn([("url", .string(bad))])])))))
+      } catch {
+        message = messageOf(error)
+      }
       XCTAssertTrue(message.contains("feature.secrets") && message.contains("url:" + bad),
-        "exchange.url \(bad) was not refused: " + message)
+        "exchange.url \(bad) was not refused at construction: " + message)
       refused += 1
     }
     print("secrets: exchange.url bought \(w.token().count) token(s) at its endpoint, " +
@@ -1227,7 +1225,7 @@ final class SecretsFeatureTest: XCTestCase {
       if extend {
         use.entries["extend"] = .list([.nat(SecretsFeature())])
       }
-      return SdkRunner.extendedClient(keyed(use)) { ProjectNameSDK.testSDK(nil, $0) }
+      return try! SdkRunner.extendedClient(keyed(use)) { try ProjectNameSDK.testSDK(nil, $0) }
     }
     XCTAssertEqual("test", client.mode)
 
@@ -1390,7 +1388,7 @@ final class SecretsFeatureTest: XCTestCase {
       if extend {
         opts.entries["extend"] = .list([.nat(SecretsFeature())])
       }
-      return SdkRunner.extendedClient(keyed(opts))
+      return try! SdkRunner.extendedClient(keyed(opts))
     }
   }
 
@@ -1538,7 +1536,7 @@ final class SecretsFeatureTest: XCTestCase {
           if extend {
             opts.entries["extend"] = .list([.nat(SecretsFeature())])
           }
-          return SdkRunner.extendedClient(keyed(opts))
+          return try! SdkRunner.extendedClient(keyed(opts))
         }
       }
       return secretsClient(w, [("feature", feature)])

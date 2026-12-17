@@ -28,7 +28,7 @@ public final class ProjectNameSDK {
   // redirect hop it follows itself.
   public var signer: ((ProjectNameSdk.Context, String, ProjectNameSdk.VMap) throws -> ProjectNameSdk.VMap)?
 
-  public init(_ optionsIn: ProjectNameSdk.VMap? = nil) {
+  public init(_ optionsIn: ProjectNameSdk.VMap? = nil) throws {
     utility = ProjectNameSdk.Utility()
 
     // The process-wide config (sdkgen rung L2): read-only on the request path,
@@ -45,7 +45,7 @@ public final class ProjectNameSDK {
 
     rootctx = utility.makeContext(ctxmap, nil)
 
-    options = utility.makeOptions(rootctx)
+    options = try utility.makeOptions(rootctx)
 
     if featureOption(rootctx, "test", "active") == .bool(true) {
       mode = "test"
@@ -355,7 +355,7 @@ public final class ProjectNameSDK {
 
   // <[SLOT]>
 
-  public static func testSDK(_ testoptsIn: ProjectNameSdk.VMap?, _ sdkoptsIn: ProjectNameSdk.VMap?) -> ProjectNameSDK {
+  public static func testSDK(_ testoptsIn: ProjectNameSdk.VMap?, _ sdkoptsIn: ProjectNameSdk.VMap?) throws -> ProjectNameSDK {
     let sdkopts = clone(.map(sdkoptsIn ?? ProjectNameSdk.VMap())).asMap ?? ProjectNameSdk.VMap()
 
     let testopts = clone(.map(testoptsIn ?? ProjectNameSdk.VMap())).asMap ?? ProjectNameSdk.VMap()
@@ -367,7 +367,7 @@ public final class ProjectNameSDK {
       _ = try? setpath(.map(sdkopts), .string(featurePath("test", key)), val)
     }
 
-    let sdk = ProjectNameSDK(sdkopts)
+    let sdk = try ProjectNameSDK(sdkopts)
     sdk.mode = "test"
     return sdk
   }

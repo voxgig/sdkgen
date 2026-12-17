@@ -18,7 +18,7 @@ public class ProjectNameSDK
     // (field and return types) are unaffected and stay unqualified.
 
     public string Mode = "live";
-    private Dictionary<string, object?> _options;
+    private readonly Dictionary<string, object?> _options;
     private readonly Utility _utility;
     public List<BaseFeature> Features = new();
     // Signs a redirect hop the transport follows; set by a signing feature.

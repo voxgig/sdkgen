@@ -17,6 +17,8 @@ class Context(ctxmap: JMap[String, Object], basectx: Context) {
   var point: JMap[String, Object] = null
   var config: JMap[String, Object] = null
   var entopts: JMap[String, Object] = null
+  // Open, as the tests build contexts by hand outside the SDK's package: the
+  // root context's is a copy, and neither a write nor a new map reaches a request.
   var options: JMap[String, Object] = null
   // The option table makeOptions builds; read it through utility/Option.scala.
   var optable: Array[Object] = null

@@ -847,7 +847,7 @@ struct ObserveSinkFailure: Error {}
 
 final class ObserveProbeTest: XCTestCase {
   func client(_ sdkopts: VMap?) -> DemoSDK {
-    return DemoSDK.testSDK(vm(("entity", ${lit(OBSERVE_SEED, SWIFT_LIT)})), sdkopts)
+    return try! DemoSDK.testSDK(vm(("entity", ${lit(OBSERVE_SEED, SWIFT_LIT)})), sdkopts)
   }
 
   // An operation's entity is the one it was called on, whose data the op updates.

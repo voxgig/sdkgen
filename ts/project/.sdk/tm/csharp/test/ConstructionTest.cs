@@ -450,6 +450,40 @@ public class ConstructionTest
         Assert.Equal(KeylessBase, held.GetValueOrDefault("base"));
     }
 
+    // Outside this SDK the root context's options take no assignment, and the
+    // client's own are fixed when it is built.
+    [Fact]
+    public void TheOptionsTakeNoAssignment()
+    {
+        var setter = typeof(Context).GetProperty("Options")?.SetMethod;
+        Assert.True(null != setter && setter.IsAssembly, "the context's options are assigned through " +
+            (setter?.ToString() ?? "a public field"));
+        var held = typeof(ProjectNameSDK).GetField("_options",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        Assert.True(null != held && held.IsPrivate && held.IsInitOnly, "the client's options are " + held);
+    }
+
+    // An invalid option is refused as the SDK's own error, its message the
+    // struct port's: as it is, or cleaned of the credential it quotes.
+    [Fact]
+    public void RefusesAnInvalidOption()
+    {
+        const string plain = "INVALID-p4q5r6";
+        const string secret = "INVALID-k1j2h3";
+        foreach (var (given, apikey) in new (string, string?)[] { (plain, null), (secret, secret) })
+        {
+            var opts = new Dictionary<string, object?> { ["base"] = KeylessBase, ["headers"] = given };
+            if (null != apikey)
+            {
+                opts["apikey"] = apikey;
+            }
+            var err = Assert.Throws<ProjectNameError>(() => new ProjectNameSDK(TestRunner.AtPath(opts)));
+            Assert.True("options_invalid" == err.Code, err.Message);
+            Assert.True(err.Message.Contains(TestRunner.PathOf("headers")), err.Message);
+            Assert.True((null == apikey) == err.Message.Contains(given), err.Message);
+        }
+    }
+
     // A call's own headers, in its control, reach that call alone: a name in any
     // case replaces the client's, null removes one, and a credential is masked.
     [Fact]

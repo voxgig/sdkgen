@@ -237,7 +237,9 @@ func TestPrimaryUtility(t *testing.T) {
 		initClient := sdk.TestSDK(nil, nil)
 		initUtility := initClient.GetUtility()
 		ctx := makeTestCtx(initClient, initUtility, nil)
-		ctx.Options["feature"].(map[string]any)["initfeat"] = map[string]any{"active": true}
+		// Options of its own, read as given: a context with no table.
+		ctx.Optable = nil
+		ctx.Options = atPath(map[string]any{"feature": map[string]any{"initfeat": map[string]any{"active": true}}})
 
 		initCalled := false
 		feature := &testInitFeature{
@@ -257,7 +259,8 @@ func TestPrimaryUtility(t *testing.T) {
 		initClient := sdk.TestSDK(nil, nil)
 		initUtility := initClient.GetUtility()
 		ctx := makeTestCtx(initClient, initUtility, nil)
-		ctx.Options["feature"].(map[string]any)["nofeat"] = map[string]any{"active": false}
+		ctx.Optable = nil
+		ctx.Options = atPath(map[string]any{"feature": map[string]any{"nofeat": map[string]any{"active": false}}})
 
 		initCalled := false
 		feature := &testInitFeature{

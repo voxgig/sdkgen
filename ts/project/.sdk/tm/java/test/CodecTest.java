@@ -38,10 +38,12 @@ import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 
+import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Entity;
 import JAVAPACKAGE.core.ProjectNameSDK;
 import JAVAPACKAGE.core.SdkEntity;
 import JAVAPACKAGE.core.SdkError;
+import JAVAPACKAGE.core.Utility;
 
 @SuppressWarnings({"unchecked"})
 public class CodecTest {
@@ -958,6 +960,25 @@ public class CodecTest {
     org.junit.jupiter.api.Assumptions.assumeFalse(out.isEmpty(), "this SDK declares no binary slot");
     originsRan = true;
     return out.stream();
+  }
+
+  // A maxBuffer that is not a whole number of bytes is no limit: a raw body
+  // is read within the default.
+  @Test
+  public void aFractionalMaxBufferReadsARawBodyWithinTheDefault() {
+    ProjectNameSDK client = new ProjectNameSDK(RunnerSupport.atPath(
+        nest("base", "http://127.0.0.1:1", "auth", null)));
+    Utility utility = client.getRootCtx().utility;
+    Assumptions.assumeTrue(utility.codec.get("raw") != null,
+        "this SDK was generated without a raw codec");
+    Context ctx = OmniResolver.omniCtx(nest(
+        "options", RunnerSupport.atPath(nest("maxBuffer", 2.5)),
+        "point", nest("response", nest("kind", "raw", "media", "text/plain")),
+        "response", nest("status", 200, "body", "01234567",
+            "headers", nest("content-length", "8", "content-type", "text/plain")),
+        "result", nest("status", 200, "headers", nest())), client, utility);
+    utility.resultBody.apply(ctx);
+    assertEquals(nest("$body", "01234567"), ctx.result.body, String.valueOf(ctx.result.err));
   }
 
   @Test

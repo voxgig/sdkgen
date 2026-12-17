@@ -28,7 +28,7 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
   var signer: ((Context, String, MutableMap<String, Any?>) -> MutableMap<String, Any?>)? = null
 
   protected val util: Utility = Utility()
-  protected var options: MutableMap<String, Any?> = linkedMapOf()
+  private val options: MutableMap<String, Any?>
   protected val rootctx: Context
 
   init {

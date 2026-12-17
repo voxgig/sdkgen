@@ -32,9 +32,9 @@ servers:
 
 A variable with no usable default is REQUIRED: the SDK refuses to construct
 rather than issue requests to a URL with a literal `{account_id}` in it. Every
-target but Swift reports that refusal as an error from the constructor, and
-Swift stops the process. So a live suite for such an API cannot run at all
-until it is given the values, which is what `<PROJ>_SERVER_<NAME>` is for.
+target reports that refusal as an error from the constructor, so a live suite
+for such an API cannot run at all until it is given the values, which is what
+`<PROJ>_SERVER_<NAME>` is for.
 `account_id` becomes `<PROJ>_SERVER_ACCOUNT_ID`.
 
 In MOCK mode nothing needs supplying: a required variable resolves to the

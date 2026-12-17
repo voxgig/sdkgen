@@ -278,10 +278,8 @@ final class MakeOptions {
       validated = Struct.validate(merged, givenOptspec(optspec, merged));
     }
     catch (IllegalArgumentException err) {
-      // The message quotes the offending value; a rewrite is the only way to
-      // clean a JDK exception, so the type is kept and the text replaced.
-      throw new IllegalArgumentException(
-          (String) Clean.cleanWith(cleancfg, String.valueOf(err.getMessage())), err.getCause());
+      throw (SdkError) Clean.cleanWith(cleancfg, ctx.makeError("options_invalid",
+          String.valueOf(err.getMessage())));
     }
     opts = (Map<String, Object>) validated;
 
@@ -357,7 +355,7 @@ final class MakeOptions {
             val = "test-" + name;
           }
           else {
-            throw new IllegalArgumentException(
+            throw ctx.makeError("server_var_required",
                 sdkname + ": the server variable '" + name + "' is required: "
                 + "the API base URL is '" + base + "' - pass "
                 + passed(Option.path("server.name"), "Map.of(\"" + name + "\", \"...\")")

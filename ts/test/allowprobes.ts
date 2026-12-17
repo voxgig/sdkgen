@@ -646,11 +646,11 @@ final class AllowProbeTest: XCTestCase {
     print("allow-probe: \(name): \(result)")
   }
 
-  func client(_ allow: VMap) -> DemoSDK {
+  func client(_ allow: VMap) throws -> DemoSDK {
     let opts = VMap()
     opts.entries["base"] = .string(ProcessInfo.processInfo.environment["ALLOW_BASE"] ?? "")
     opts.entries["allow"] = .map(allow)
-    return DemoSDK(opts)
+    return try DemoSDK(opts)
   }
 
   func testAllowProbe() throws {
@@ -659,8 +659,8 @@ final class AllowProbeTest: XCTestCase {
     la.entries["op"] = .string("direct,load")
     let lb = VMap()
     lb.entries["op"] = .string("indirect,reload")
-    let a = client(la)
-    let b = client(lb)
+    let a = try client(la)
+    let b = try client(lb)
 
     for method in ["get", "POST", "PU"] {
       let args = VMap()

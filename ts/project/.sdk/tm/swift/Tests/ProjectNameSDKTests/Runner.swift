@@ -161,14 +161,14 @@ enum SdkRunner {
   // retires that option, each active one joins the client after construction,
   // at the end of its features, as the constructor would have added it.
   static func extendedClient(
-    _ opts: VMap?, _ build: (VMap) -> ProjectNameSDK = { ProjectNameSDK($0) }
-  ) -> ProjectNameSDK {
+    _ opts: VMap?, _ build: (VMap) throws -> ProjectNameSDK = { try ProjectNameSDK($0) }
+  ) throws -> ProjectNameSDK {
     let placed = atPath(opts)
     guard nil != OPTION["extend"]?.retired, let extend = placed.entries["extend"]?.asList else {
-      return build(placed)
+      return try build(placed)
     }
     placed.entries.removeValue(forKey: "extend")
-    let client = build(placed)
+    let client = try build(placed)
     let root = client.getRootCtx()
     let utility = client.getUtility()
     for feature in extend.items.compactMap({ $0.asNative as? BaseFeature }) {
@@ -190,7 +190,9 @@ enum SdkRunner {
       if let v = opts?.entries[key] { scope.entries[key] = v }
     }
     let schemes = gp(SdkConfig.sharedConfig(), "schemes").asList?.items ?? []
-    let name = gpath(atHome(ProjectNameSDK.testSDK(nil, atPath(scope)).optionsMap()), "auth", "scheme")
+    // Options no client takes sign nothing; building the client says why.
+    guard let probe = try? ProjectNameSDK.testSDK(nil, atPath(scope)) else { return false }
+    let name = gpath(atHome(probe.optionsMap()), "auth", "scheme")
     return schemes.contains(where: { name == gp($0, "name") && "hmac" == gp($0, "kind").asString })
   }
 

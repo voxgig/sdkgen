@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 	"testing"
 
@@ -132,6 +133,75 @@ func TestConstructionRefusesAFeatureTheSdkDoesNotGenerate(t *testing.T) {
 
 // A base of its own, so the client takes the first scheme, not a server's.
 const keylessBase = "https://keyless.example.test"
+
+// The client reads its options once, from a map of its own that OptionsMap
+// copies: a write into the root context's options, at any depth, or a new map
+// assigned there, changes no request.
+func TestConstructionAWriteIntoTheOptionsChangesNoRequest(t *testing.T) {
+	sent := []string{}
+	fetcher := sdk.FetcherFunc(func(ctx *sdk.Context, fullurl string, fetchdef map[string]any) (any, error) {
+		probes := []string{}
+		if given, ok := fetchdef["headers"].(map[string]any); ok {
+			for name := range given {
+				if lower := strings.ToLower(name); strings.HasPrefix(lower, "x-probe-") {
+					probes = append(probes, lower)
+				}
+			}
+		}
+		sort.Strings(probes)
+		sent = append(sent, fmt.Sprintf("%t %v", strings.HasPrefix(fullurl, keylessBase), probes))
+		return map[string]any{"status": 200, "ok": true,
+			"json": func() (any, error) { return map[string]any{}, nil }}, nil
+	})
+	client, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": keylessBase, "auth": nil,
+		"headers": map[string]any{"x-probe-a": "1"}, "utility": map[string]any{"fetcher": fetcher}}))
+	if nil != err {
+		t.Fatal(err)
+	}
+	call := func() {
+		t.Helper()
+		res, err := client.Direct(map[string]any{"path": "/probe", "method": "GET"})
+		if nil != err || true != res["ok"] {
+			t.Fatalf("the request failed: %v %v", err, res["err"])
+		}
+	}
+	root := client.GetRootCtx()
+
+	call()
+	core.OptionWalk(root.Options, pathOf("headers")).(map[string]any)["x-probe-b"] = "2"
+	call()
+	written := "https://written.example.test"
+	at := strings.Split(pathOf("base"), ".")
+	up := root.Options
+	if 1 < len(at) {
+		up = core.OptionWalk(root.Options, strings.Join(at[:len(at)-1], ".")).(map[string]any)
+	}
+	up[at[len(at)-1]] = written
+	call()
+	root.Options = atPath(map[string]any{"base": written, "headers": map[string]any{"x-probe-c": "3"}})
+	call()
+
+	if 4 != len(sent) {
+		t.Fatalf("expected 4 requests, got %v", sent)
+	}
+	for i, one := range sent {
+		if "true [x-probe-a]" != one {
+			t.Errorf("a write reached request %d: %s", i+1, one)
+		}
+	}
+	held := []string{}
+	for name := range core.ToMapAny(core.OptionWalk(client.OptionsMap(), pathOf("headers"))) {
+		if strings.HasPrefix(name, "x-probe-") {
+			held = append(held, name)
+		}
+	}
+	if "[x-probe-a]" != fmt.Sprint(held) {
+		t.Fatalf("OptionsMap holds %v", held)
+	}
+	if base := core.OptionWalk(client.OptionsMap(), pathOf("base")); keylessBase != base {
+		t.Fatalf("OptionsMap holds base %v", base)
+	}
+}
 
 type keylessRequest struct {
 	url     string

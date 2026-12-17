@@ -15304,7 +15304,7 @@ function swiftExample(block: DocBlock, i: number, imports: string[]): string {
     '// ' + block.doc + ':' + block.line,
     'func ' + docKey(block.doc).toLowerCase() + 'Example' + i + '() throws {',
     ...given.map((name) => '    ' + ('client' === name
-      ? 'let client = DemoSDK.testSDK(nil, nil)'
+      ? 'let client = try DemoSDK.testSDK(nil, nil)'
       : 'let ' + name + ': VMap? = nil')),
     '    do {',
     ...body,
@@ -18475,8 +18475,8 @@ import XCTest
 @testable import DemoSdk
 
 final class BinaryOffProbe: XCTestCase {
-  func testProbe() {
-    let client = DemoSDK(vm(("base", .string("http://127.0.0.1:1"))))
+  func testProbe() throws {
+    let client = try DemoSDK(vm(("base", .string("http://127.0.0.1:1"))))
     var codes: [String] = []
     func attempt(_ fn: () throws -> Void) {
       do {

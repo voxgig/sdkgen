@@ -95,7 +95,7 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
     Content(`\`\`\`swift
 import ${MODULE}
 
-let client = ${SDK}(options)
+let client = try ${SDK}(options)
 \`\`\`
 
 Create a new SDK client instance. \`options\` is a \`VMap\` of \`Value\`.
@@ -120,7 +120,7 @@ Create a new SDK client instance. \`options\` is a \`VMap\` of \`Value\`.
 Create a test client with mock features active. Both arguments may be \`nil\`.
 
 \`\`\`swift
-let client = ${SDK}.testSDK(nil, nil)
+let client = try ${SDK}.testSDK(nil, nil)
 \`\`\`
 
 `)
@@ -410,7 +410,7 @@ let feature = VMap()
       })
       Content(`let options = VMap()
 options.entries["feature"] = .map(feature)
-let client = ${SDK}(options)
+let client = try ${SDK}(options)
 \`\`\`
 
 `)

@@ -22,9 +22,9 @@ type Context struct {
 	Point    map[string]any
 	Config   map[string]any
 	Entopts  map[string]any
-	Options  map[string]any
-	Optable  []any // the option table make-options builds; read it through Option
-	CleanCfg any   // the clean registry, beside the options rather than in them
+	Options  map[string]any // Go cannot guard it; the root context's is a copy, so no write reaches a request
+	Optable  []any          // the option table make-options builds; read it through Option
+	CleanCfg any            // the clean registry, beside the options rather than in them
 	Opmap    map[string]*Operation
 	Opmu     *sync.Mutex
 	Response *Response

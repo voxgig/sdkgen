@@ -101,7 +101,8 @@ undeclared keys declares them in `config.options` or `config.optspec`, or
 sets `config.strict: false`. The targets whose constructor collected option
 errors without acting on them (`go`, `java`, `kotlin`, `scala`, `swift`,
 `rust`, `c` and `zig`) now refuse a mistyped option of any kind, as the
-others already did; `swift`'s constructor cannot throw, so it traps.
+others already did. `swift`'s constructor trapped on the refusal until
+5.0.0, when it began to throw it.
 
 **Migration.** Before this release a feature's `config.options` in the
 model were documentation only: every feature stayed off until the caller

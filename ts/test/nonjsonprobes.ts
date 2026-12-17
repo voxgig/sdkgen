@@ -1498,7 +1498,7 @@ final class NonjsonProbeTest: XCTestCase {
         headers.entries["user-agent"] = .string(agent)
         opts.entries["headers"] = .map(headers)
       }
-      let client = DemoSDK(opts)
+      let client = try DemoSDK(opts)
       do {
         _ = try client.Cat(nil).list(VMap(), nil)
         report("probe", name, "ok", nil)
@@ -1529,7 +1529,7 @@ final class NonjsonProbeTest: XCTestCase {
       let feature = VMap()
       feature.entries["cache"] = .map(active)
       copts.entries["feature"] = .map(feature)
-      let cached = DemoSDK(copts)
+      let cached = try DemoSDK(copts)
       for path in ["cache1", "cache2"] {
         do {
           _ = try cached.Cat(nil).list(VMap(), nil)

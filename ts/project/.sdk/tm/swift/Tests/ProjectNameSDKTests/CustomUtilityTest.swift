@@ -6,7 +6,7 @@ import XCTest
 @testable import ProjectNameSdk
 
 final class CustomUtilityTest: XCTestCase {
-  func testBasic() {
+  func testBasic() throws {
     let names = [
       "auth", "body", "contextify", "done", "error", "findparam",
       "fullurl", "headers", "method", "operator", "params", "query",
@@ -29,7 +29,7 @@ final class CustomUtilityTest: XCTestCase {
     opts.entries["apikey"] = .string("APIKEY01")
     opts.entries["utility"] = .map(utilityOpt)
 
-    let client = ProjectNameSDK.testSDK(nil, SdkRunner.atPath(opts))
+    let client = try ProjectNameSDK.testSDK(nil, SdkRunner.atPath(opts))
     let u = client.getUtility()
 
     for name in names {

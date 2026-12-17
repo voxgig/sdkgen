@@ -141,7 +141,7 @@ print(fetchdef.entries["headers"] ?? .noval)
 Create a mock client for unit testing — no server required:
 
 \`\`\`swift
-let client = ${SDK}.testSDK(nil, nil)
+let client = try ${SDK}.testSDK(nil, nil)
 
 ${testModeExample}
 \`\`\`
@@ -161,7 +161,7 @@ let fetch: SystemFetch = { url, _ in
 }
 
 ${fetchOptions.join('\n')}
-let client = ${SDK}(options)
+let client = try ${SDK}(options)
 \`\`\`
 
 ### Run the test suite

@@ -76,6 +76,10 @@ const Package = cmp(async function Package(props: any) {
   <ItemGroup>
     <Compile Remove="test/**" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- The tests build contexts by hand, which only this SDK can do. -->
+    <InternalsVisibleTo Include="${Name}SDKTest" />
+  </ItemGroup>
 ${depGroup}</Project>
 `)
   })
