@@ -1500,7 +1500,7 @@ tm/ocaml/test/filecontent_test.ml fa521fa66680
 tm/ocaml/test/harness.ml f296efaf2335
 tm/ocaml/test/omni_resolver.ml 7c2c69fdba75
 tm/ocaml/test/omni_smoke_test.ml 108355ab7c65
-tm/ocaml/test/primary_utility_test.ml a2433bdc7377
+tm/ocaml/test/primary_utility_test.ml 0c9fe417800c
 tm/ocaml/test/struct_corpus.ml 594f9fc91102
 tm/ocaml/test/t_construction.ml 3b57f2102740
 tm/ocaml/test/t_feature.ml 8eeea0618b16
@@ -1529,7 +1529,7 @@ src/cmp/perl/Main_perl.ts 8ca7f0b1e7a0
 src/cmp/perl/Package_perl.ts d2ec55eddbfc
 src/cmp/perl/PrepareAuth_perl.ts d6ba912e7744
 src/cmp/perl/ReadmeEntity_perl.ts c8db0303c4c6
-src/cmp/perl/ReadmeExamplesTest_perl.ts bf3fa04badc2
+src/cmp/perl/ReadmeExamplesTest_perl.ts 5197357c12d9
 src/cmp/perl/ReadmeExplanation_perl.ts 955c9fd61eee
 src/cmp/perl/ReadmeHowto_perl.ts f1427f22fb88
 src/cmp/perl/ReadmeInstall_perl.ts 911456ae0bbe
@@ -1651,7 +1651,7 @@ src/cmp/php/Main_php.ts 47a8de7f58af
 src/cmp/php/Package_php.ts 8eb0037c3e3e
 src/cmp/php/PrepareAuth_php.ts 56fdb145f47f
 src/cmp/php/ReadmeEntity_php.ts c512066a9acf
-src/cmp/php/ReadmeExamplesTest_php.ts ec912649e9dc
+src/cmp/php/ReadmeExamplesTest_php.ts f7ddac2846f2
 src/cmp/php/ReadmeExplanation_php.ts 7fe26ca80832
 src/cmp/php/ReadmeHowto_php.ts 270d3449d180
 src/cmp/php/ReadmeInstall_php.ts 3d4e0d182519

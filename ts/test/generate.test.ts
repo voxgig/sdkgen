@@ -7502,6 +7502,43 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     })
 
 
+  test('perl: the README syntax check compiles every block inside the test process, starting none per block',
+    async () => {
+      const out = await generate(['perl'])
+      const suite = findFile(out, 't/readme_examples.t')
+      ok(null != suite, 'perl: no readme_examples.t generated')
+      const gate = /\n# 1\. SYNTAX gate[\s\S]*?\n# 2\. RUN gate/.exec(suite!)
+      ok(null != gate, 'perl: readme_examples.t has no SYNTAX gate before its RUN gate')
+      ok(/for my \$blk \(@BLOCKS\) \{\n\s+my \$error = compile_error\(\$blk, \$k\+\+\);/.test(gate![0]),
+        'perl: the SYNTAX gate does not check each block through compile_error:\n' + gate![0])
+      ok(!/qx|system|exec|`|\$\^X|write_temp/.test(gate![0]),
+        'perl: the SYNTAX gate starts a process for each block:\n' + gate![0])
+      const compile = /\nsub compile_error \{\n[\s\S]*?\n\}\n/.exec(suite!)
+      ok(null != compile, 'perl: readme_examples.t defines no compile_error')
+      ok(compile![0].includes('eval "no strict; no warnings; package ReadmeBlock::N$k; ' +
+        'sub {\\n#line 1 \\"$blk->{doc} #$blk->{n}\\"\\n$code\\n}"'),
+      'perl: compile_error does not compile the block in process, as an uncalled sub under its label:\n' +
+        compile![0])
+      ok(compile![0].includes('=~ s/^__(?:END|DATA)__\\b.*//ms;'),
+        'perl: compile_error compiles what follows __END__ or __DATA__:\n' + compile![0])
+    })
+
+
+  test('php: the README syntax check parses every block inside the test process, starting none per block',
+    async () => {
+      const out = await generate(['php'])
+      const suite = findFile(out, 'test/ReadmeExamplesTest.php')
+      ok(null != suite, 'php: no ReadmeExamplesTest.php generated')
+      const m = /\n {4}public function test_php_snippets_have_valid_syntax\(\): void\n[\s\S]*?\n {4}\}\n/
+        .exec(suite!)
+      ok(null != m, 'php: ReadmeExamplesTest.php defines no test_php_snippets_have_valid_syntax')
+      ok(/try \{\n\s+token_get_all\(\$code, TOKEN_PARSE\);\n\s+\} catch \(\\ParseError \$e\) \{/.test(m![0]),
+        'php: the syntax test does not parse each block in process:\n' + m![0])
+      ok(!/exec|proc_open|popen|passthru|system|`|php -l|tempnam/.test(m![0]),
+        'php: the syntax test starts a process for each block:\n' + m![0])
+    })
+
+
   // lua runner swap: the omni resolver, its vendored port and the
   // must-fail smoke test are generated; the superseded struct runner is
   // not. The struct resync rides along: the vendored struct is now the
