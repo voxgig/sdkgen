@@ -119,15 +119,56 @@ defmodule ProjectName.Feature do
   # Push onto a struct list node (append).
   def list_push(vlist, val), do: S.setprop(vlist, S.size(vlist), val)
 
-  # Get-or-create a tracking node on the client under `key`.
-  def track_node(client, key, init_node) do
-    t = S.getprop(client, key)
+  # Runs fun as the one process at a time that holds owner's lock: a struct
+  # write rewrites the whole node, so requests in other processes writing at
+  # once would drop each other's changes. Retried after a millisecond, as a
+  # clean registration is; the lock is released if its holder dies, and a
+  # holder that asks again runs at once.
+  def locked(owner, fun) do
+    key = {__MODULE__, owner}
 
-    if t == nil do
-      S.setprop(client, key, init_node)
-      init_node
+    if Process.get(key) == true do
+      fun.()
     else
-      t
+      held = fn ->
+        Process.put(key, true)
+
+        try do
+          fun.()
+        after
+          Process.delete(key)
+        end
+      end
+
+      case :global.trans({key, self()}, held, [node()], 0) do
+        :aborted ->
+          Process.sleep(1)
+          locked(owner, fun)
+
+        done ->
+          done
+      end
+    end
+  end
+
+  # Get-or-create a tracking node on the client under `key`. Each feature of
+  # the client writes the client node, so a create takes the client's lock.
+  def track_node(client, key, init_node) do
+    case S.getprop(client, key) do
+      nil ->
+        locked(client, fn ->
+          case S.getprop(client, key) do
+            nil ->
+              S.setprop(client, key, init_node)
+              init_node
+
+            t ->
+              t
+          end
+        end)
+
+      t ->
+        t
     end
   end
 

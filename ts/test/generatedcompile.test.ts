@@ -11158,14 +11158,20 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       return null == mix || null == toolchain('elixir') ? null
         : {
           bin: mix,
-          args: ['test', '--no-color', '--trace', Path.join('test', 'concurrency_test.exs')],
+          args: ['test', '--no-color', '--trace', Path.join('test', 'concurrency_test.exs'),
+            Path.join('test', 'concurrency_testmode_test.exs')],
           env: { ...process.env, MIX_ENV: 'test' },
         }
     },
+    every: true,
     ran: [
       /\* test concurrent registration keeps every secret masked \(/,
       /\* test concurrent requests survive registration \(/,
-      exunitPassed('2'),
+      /\* test concurrent requests count once in each feature's record \(/,
+      /\* test concurrent requests on one test-mode client keep every record \(/,
+      // ExUnit's trace prints a test's name and then what the test prints.
+      /\bfeatures: ran ([1-9]\d*) of \1$/m,
+      exunitPassed('4'),
     ],
   },
   {

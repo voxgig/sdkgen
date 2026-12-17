@@ -1,7 +1,8 @@
 # ProjectName SDK concurrency test
 #
 # Requests in flight at once on one client, each in its own process, register
-# and clean secrets through the one registry the client holds.
+# and clean secrets through the one registry the client holds, and update the
+# one record each of the client's features keeps.
 
 defmodule ProjectName.ConcurrencyTest do
   use ExUnit.Case
@@ -10,6 +11,7 @@ defmodule ProjectName.ConcurrencyTest do
   alias Voxgig.Struct, as: S
 
   @rounds 3
+  @feature_rounds 20
   @width 8
   @added 16
   @masked "a [redacted] b [redacted] c"
@@ -174,6 +176,166 @@ defmodule ProjectName.ConcurrencyTest do
 
       assert [] == raised, "round #{round} raised: #{inspect(raised)}"
       assert_every_secret_masked(root, round)
+    end
+  end
+
+  # What a feature's requests need beside active: its options, the transport's
+  # answer (:fail with a 503, :slow after the deadline), the figure in its
+  # record that counts each request once, and the option a record is sunk to.
+  defp feature_run(name) do
+    case name do
+      "audit" -> %{count: ["_audit", "records"], sink: "sink"}
+      "clienttrack" -> %{count: ["_clienttrack", "requests"]}
+      "cost" -> %{count: ["_cost", "total", "calls"], sink: "sink"}
+      "idempotency" -> %{options: ["methods", S.jt(["GET"])], count: ["_idempotency", "issued"]}
+      "log" -> %{options: ["logger", fn _record -> nil end]}
+      "metrics" -> %{count: ["_metrics", "total", "count"]}
+      "netsim" -> %{count: ["_netsim", "calls"]}
+      "proxy" -> %{options: ["url", "http://proxy.concurrency.test:3128"], count: ["_proxy", "routed"]}
+      "ratelimit" -> %{options: ["rate", 1_000_000]}
+      "rbac" -> %{options: ["rules", S.jm(["*", "read"]), "permissions", S.jt(["read"])], count: ["_rbac", "allowed"]}
+      "retry" -> %{options: ["retries", 1, "minDelay", 0, "maxDelay", 0], answer: :fail, count: ["_retry", "attempts"]}
+      "streaming" -> %{count: ["_streaming", "opened"]}
+      "telemetry" -> %{count: ["_telemetry", "spans"]}
+      "timeout" -> %{options: ["ms", 1], answer: :slow, count: ["_timeout", "count"]}
+      _ -> %{}
+    end
+  end
+
+  # A list of one record, or as answer says.
+  defp feature_fetch(answer) do
+    fn _url, _fetchdef ->
+      if :slow == answer, do: Process.sleep(50)
+      {status, text} = if :fail == answer, do: {503, "Service Unavailable"}, else: {200, "OK"}
+
+      {S.jm([
+         "status", status,
+         "statusText", text,
+         "headers", S.jm(["content-type", "application/json"]),
+         "json", fn -> S.jt([S.jm(["id", "c1"])]) end
+       ]), nil}
+    end
+  end
+
+  # A live client with the named feature active under options, or with none.
+  defp feature_client(name, options, answer) do
+    ProjectName.new(
+      ProjectName.Omni.at_path(
+        S.jm([
+          "auth", nil,
+          "base", "http://concurrency.test/api",
+          "system", S.jm(["fetch", feature_fetch(answer)]),
+          "feature", if(nil == name, do: S.jm([]), else: S.jm([name, options]))
+        ])
+      )
+    )
+  end
+
+  # A list of the named entity on a client: nil, or what failed.
+  defp list_on(client, entname) do
+    ent = apply(ProjectName, String.to_atom(entname), [client, nil])
+    res = S.getprop(ent, "_module").list(ent, nil, nil)
+    if S.islist(res), do: nil, else: res
+  rescue
+    err -> err
+  end
+
+  # The first of the SDK's entities whose list succeeds, or nil.
+  defp first_lister do
+    Code.ensure_loaded(ProjectName)
+    probe = feature_client(nil, nil, nil)
+
+    S.keysof(S.getprop(ProjectName.Config.shared_config(), "entity"))
+    |> Enum.find(fn name ->
+      function_exported?(ProjectName, String.to_atom(name), 2) and nil == list_on(probe, name)
+    end)
+  end
+
+  # The figure at path in the client's record of a feature: a count, or the
+  # length of a list.
+  defp recorded(client, path) do
+    v = Enum.reduce(path, client, &S.getprop(&2, &1))
+    if S.islist(v), do: S.size(v), else: v
+  end
+
+  # Rounds of lists at once on one client with the feature active; false where
+  # the client refuses the feature's options.
+  defp feature_requests(name, run, entname) do
+    {:ok, sunk} = Agent.start_link(fn -> [] end)
+    options = S.jm(["active", true] ++ Map.get(run, :options, []))
+
+    if nil != run[:sink],
+      do: S.setprop(options, run.sink, fn record -> Agent.update(sunk, &[S.getprop(record, "seq") | &1]) end)
+
+    client =
+      try do
+        feature_client(name, options, run[:answer])
+      rescue
+        err ->
+          IO.puts("features: the client refuses #{name}: #{Exception.message(err)}")
+          nil
+      end
+
+    if nil != client do
+      total = @feature_rounds * @width
+
+      raised =
+        Enum.flat_map(1..@feature_rounds, fn _ ->
+          at_once(fn _n ->
+            failed = list_on(client, entname)
+            if nil != failed, do: raise("a list failed: " <> inspect(failed))
+          end)
+        end)
+
+      if nil == run[:answer] do
+        assert [] == raised, "#{length(raised)} of #{total} requests failed: #{inspect(hd(raised ++ [nil]))}"
+      else
+        assert total == length(raised),
+               "#{total - length(raised)} of #{total} requests succeeded against a #{run.answer} transport"
+      end
+
+      if nil != run[:count] do
+        got = recorded(client, run.count)
+        assert total == got, "#{Enum.join(tl(run.count), ".")} is #{got} after #{total} requests"
+      end
+
+      if nil != run[:sink] do
+        seqs = Agent.get(sunk, & &1)
+        distinct = length(Enum.uniq(seqs))
+        assert total == distinct, "#{length(seqs)} records carry #{distinct} distinct sequence numbers"
+      end
+    end
+
+    Agent.stop(sunk)
+    nil != client
+  end
+
+  # Requests at once on one client with each of the SDK's features active: what
+  # a feature keeps for the client is shared by every request, and counts each
+  # request once.
+  @tag timeout: 600_000
+  test "concurrent requests count once in each feature's record" do
+    case first_lister() do
+      nil ->
+        IO.puts("features: skipped, no entity of this SDK lists")
+
+      entname ->
+        names =
+          S.keysof(S.getprop(ProjectName.Config.shared_config(), "feature"))
+          |> Enum.reject(&("test" == &1))
+
+        outcomes =
+          for name <- names do
+            try do
+              if feature_requests(name, feature_run(name), entname), do: :ran, else: :skipped
+            rescue
+              err in ExUnit.AssertionError -> {:failed, name <> ": " <> err.message}
+            end
+          end
+
+        IO.puts("features: ran #{Enum.count(outcomes, &(:ran == &1))} of #{length(names)}")
+        failed = for {:failed, message} <- outcomes, do: message
+        assert [] == failed, Enum.join(failed, "; ")
     end
   end
 end
