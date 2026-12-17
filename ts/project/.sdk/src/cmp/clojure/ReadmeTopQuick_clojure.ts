@@ -1,5 +1,5 @@
 
-import { cmp, Content, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,7 +7,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { cljListMatch, cljString } from './utility_clojure'
+import { cljListMatch, cljString, quickClient } from './utility_clojure'
 
 
 // A type-correct Clojure literal for a param: numeric/boolean/array/object
@@ -32,16 +32,7 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
 
   const showKey = fact(model.main[KIT], 'quick').top.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
-  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const ctorFields = [
-    ...(showKey ? [`"apikey" (System/getenv "${envName(model)}_APIKEY")`] : []),
-    ...(showSecret ? [`"secret" (System/getenv "${envName(model)}_SECRET")`] : []),
-    ...(0 === svars.length ? [] : [`"server" (vs/jm ` +
-      svars.map((v: any) => `"${v.name}" "<${v.name}>"`).join(' ') + `)`]),
-  ]
-  const ctor = 0 === ctorFields.length
-    ? `(api/make-sdk nil)`
-    : `(api/make-sdk (vs/jm ${ctorFields.join(' ')}))`
+  const ctor = quickClient(model, showKey, showSecret)
 
   if (exampleEntity) {
     const eName = nom(exampleEntity, 'Name')

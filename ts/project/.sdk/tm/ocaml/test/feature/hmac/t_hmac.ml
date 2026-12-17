@@ -118,7 +118,7 @@ let over () = {
    answers with the statuses given. *)
 let client (o : over) : sdk_client * wire =
   let w = { sent = ref []; statuses = o.statuses } in
-  let c = Sdk_client.make (jo [
+  let c = Sdk_client.make (at_path (jo [
       ("test", jo [("active", Bool (not o.live))]);
       ("apikey", Str o.key);
       ("secret", Str o.secret_);
@@ -128,7 +128,7 @@ let client (o : over) : sdk_client * wire =
       ("allow", jo [("op", Str "direct,graphql")]);
       ("auth", jo [("scheme", getp scheme "name")]);
       ("system", jo (o.seam @ [("fetch", wire_fetch w)]));
-      ("feature", o.feature)]) in
+      ("feature", o.feature)])) in
   (c, w)
 
 let direct ?body ?headers (c : sdk_client) (meth : string) : value =
@@ -157,7 +157,7 @@ let named name opts = setp opts "name" (Str name); opts
 let signing_as (c : sdk_client) (format : value) : unit =
   match c.cl_rootctx with
   | Some root ->
-    let held = getpath_s root.c_options "__derived__.scheme.hmac" in
+    let held = getp (Sdk_option.option root Sdk_option.derived_scheme) "hmac" in
     List.iter (fun k -> setp held k (getp format k)) (keysof format)
   | None -> ()
 
@@ -288,7 +288,7 @@ let () =
                    ("headers", jo [("content-type", Str "application/json")]);
                    ("body", Str "{\"id\":\"i1\"}");
                    ("json", json_thunk (jo [("id", Str "i1")]))]) in
-      let c = Sdk_client.make (jo [
+      let c = Sdk_client.make (at_path (jo [
           ("test", jo [("active", Bool false)]);
           ("apikey", Str apikey);
           ("secret", Str secret);
@@ -298,7 +298,7 @@ let () =
           ("allow", jo [("op", Str "direct,graphql")]);
           ("auth", jo [("scheme", getp scheme "name")]);
           ("system", jo [("fetch", fetch)]);
-          ("feature", jo [("hmac", jo [("active", Bool true)])])]) in
+          ("feature", jo [("hmac", jo [("active", Bool true)])])])) in
       signing_as c (Sdk_json.json_read vendor_format);
       let res = Sdk_client.direct c (jo [("method", Str "GET"); ("path", Str "/first");
                                          ("ctrl", jo [("transfer", jo [("direction", Str "read")])])]) in

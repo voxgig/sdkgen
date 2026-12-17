@@ -19,12 +19,12 @@ internal record AuthCredential(string Bag, string Name, string Pair)
     {
         var auth = new Dictionary<string, object?> { ["prefix"] = "Bearer", ["basic"] = basic };
         if (scheme != null) auth["scheme"] = scheme;
-        var client = ProjectNameSDK.TestSDK(null, new Dictionary<string, object?>
+        var client = ProjectNameSDK.TestSDK(null, TestRunner.AtPath(new Dictionary<string, object?>
         {
             ["apikey"] = "K",
             ["secret"] = basic ? "S" : "",
             ["auth"] = auth,
-        });
+        }));
         var utility = client.GetUtility();
         var ctx = utility.MakeContext(new Dictionary<string, object?>
         {

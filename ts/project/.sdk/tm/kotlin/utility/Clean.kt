@@ -94,13 +94,14 @@ fun makeCleanConfig(cleanopts: Any?): CleanConfig {
 }
 
 // A context without a registry (makeError accepts a bare one) still masks by
-// the schema defaults.
-private fun cleanConfig(ctx: Context?): CleanConfig {
+// the schema defaults, read where the option records put them.
+internal fun cleanConfig(ctx: Context?): CleanConfig {
   val cfg = ctx?.cleancfg
   if (cfg is CleanConfig) {
     return cfg
   }
-  return makeCleanConfig(Schema.optspec["clean"])
+  return makeCleanConfig(listOf("active", "keys", "mask", "hint", "min")
+    .associateWithTo(linkedMapOf<String, Any?>()) { Option.walk(Schema.optspec, Option.path("clean.$it")) })
 }
 
 // encodeURIComponent, byte for byte: URLEncoder differs on space and `~!'()*`.
@@ -189,6 +190,11 @@ internal fun registerSensitive(cfg: CleanConfig, opts: Map<String, Any?>) {
       else -> addSensitive(cfg, if ("test" == k) plainSettings(v, null) else v, under, 1, seen)
     }
   }
+}
+
+// A credential by its record: every scalar it holds, whatever its key.
+internal fun addSecret(cfg: CleanConfig, value: Any?) {
+  addSensitive(cfg, value, true, 0, mutableListOf())
 }
 
 private fun plainSettings(block: Any?, name: String?): Any? =

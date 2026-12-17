@@ -13,6 +13,7 @@ const std = @import("std");
 const h = @import("../core/helpers.zig");
 const types = @import("../core/types.zig");
 const sup = @import("support.zig");
+const option = @import("../utility/option.zig");
 
 const Value = h.Value;
 const Context = types.Context;
@@ -444,7 +445,7 @@ pub const PagingFeature = struct {
         }
 
         // A link to another origin is recorded, never followed, and ends the walk.
-        const base: []const u8 = if (ctx.spec) |sp| sp.base else switch (h.getp(ctx.options, "base")) {
+        const base: []const u8 = if (ctx.spec) |sp| sp.base else switch (option.option(ctx, option.entry("base"))) {
             .string => |b| b,
             else => "",
         };

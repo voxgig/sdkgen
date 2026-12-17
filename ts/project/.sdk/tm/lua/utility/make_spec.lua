@@ -3,8 +3,11 @@
 local vs = require("utility.struct.struct")
 local graphql = require("utility.graphql")
 local Spec = require("core.spec")
-local helpers = require("core.helpers")
 local media = require("utility.media")
+local optionmod = require("utility.option")
+
+local option = optionmod.option
+local OPTION = optionmod.OPTION
 
 ---@param ctx ProjectNameContext
 ---@return ProjectNameSpec?
@@ -23,19 +26,18 @@ local function make_spec_util(ctx)
   end
 
   local point = ctx.point
-  local options = ctx.options
   local utility = ctx.utility
 
   local base = ""
-  local b = vs.getprop(options, "base")
+  local b = option(ctx, OPTION.base)
   if type(b) == "string" then base = b end
 
   local prefix = ""
-  local p = vs.getprop(options, "prefix")
+  local p = option(ctx, OPTION["path.prefix"])
   if type(p) == "string" then prefix = p end
 
   local suffix = ""
-  local s = vs.getprop(options, "suffix")
+  local s = option(ctx, OPTION["path.suffix"])
   if type(s) == "string" then suffix = s end
 
   local parts = {}
@@ -56,11 +58,11 @@ local function make_spec_util(ctx)
 
   ctx.spec.method = utility.prepare_method(ctx)
 
-  local allow_method = vs.getpath(options, "allow.method")
-  if not helpers.allowed(allow_method, ctx.spec.method) then
+  if not optionmod.allows(option(ctx, optionmod.DERIVED.allowmethod), ctx.spec.method) then
     return nil, ctx:make_error("spec_method_allow",
       'Method "' .. tostring(ctx.spec.method or "") ..
-      '" not allowed by SDK option allow.method value: "' .. tostring(allow_method or "") .. '"')
+      '" not allowed by SDK option ' .. OPTION["allow.method"].path .. ' value: "' ..
+      tostring(option(ctx, OPTION["allow.method"]) or "") .. '"')
   end
 
   ctx.spec.params = utility.prepare_params(ctx)

@@ -96,9 +96,7 @@ defmodule ProjectName.BinarySession do
     do: String.downcase(to_string(uri.scheme)) <> "://" <> String.downcase(to_string(uri.host)) <> ":" <> to_string(uri.port)
 
   defp api_origin(ctx) do
-    opts = S.getprop(ctx, "options")
-    opts = if S.ismap(opts), do: opts, else: S.getprop(S.getprop(ctx, "client"), "options")
-    base = S.getprop(opts, "base")
+    base = ProjectName.Option.option(ctx, ProjectName.Option.entry("base"))
     uri = if is_binary(base), do: URI.parse(base)
     if uri != nil and is_binary(uri.host) and uri.host != "", do: origin(uri)
   end

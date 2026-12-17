@@ -3797,10 +3797,196 @@ The files of each target change as follows.
 
 ## Upgrade to 4.79.0
 
-4.79.0 lets a target word a surface of its own with `term`. A project on
+The options table of 4.67.0 reaches the `clojure`, `swift`, `lua`, `csharp`,
+`ocaml`, `kotlin`, `elixir`, `scala` and `zig` targets in 4.79.0, as it
+reached `rust`, `c` and `cpp` in 4.77.0, so every bundled SDK target now reads
+its options through it. Construction builds a table of the options, and the
+client reads each option once, from the table, at the path the project's
+model gives it. The parts from
+[Catch a refused option by its new code in the remaining targets](#catch-a-refused-option-by-its-new-code-in-the-remaining-targets)
+to
+[Move an option for every bundled target](#move-an-option-for-every-bundled-target)
+say which words a test of one of these SDKs must change. Code of a project's
+own changes where it calls a helper whose arguments changed, as
+[Call the helpers of the remaining targets by their new arguments](#call-the-helpers-of-the-remaining-targets-by-their-new-arguments)
+lists, or where it switches a `lua` client's credential off after the client
+is built: read
+[Switch a `lua` client's auth off when it is built](#switch-a-lua-clients-auth-off-when-it-is-built).
+
+A `java` client's root context now holds a copy of the options, as the root
+contexts of the other targets do, so a write into it reaches no request: read
+[Expect a write into a `java` root context to reach no request](#expect-a-write-into-a-java-root-context-to-reach-no-request).
+
+A target can now word a surface of its own with `term`. A project on
 [the safe path](#the-safe-path) needs no edit for it. Read
 [Word a surface of the target's own with `term`](#word-a-surface-of-the-targets-own-with-term)
 if a package's target declares a surface other than `sdk`, `cli` or `mcp`.
+
+### Catch a refused option by its new code in the remaining targets
+
+A `clojure`, `swift`, `lua`, `csharp`, `ocaml`, `kotlin`, `elixir`, `scala`
+or `zig` client given an option at a path the model has moved it from is
+refused with `option_moved`, naming the path the option is set at now. One
+given a retired option is refused with `option_retired`, giving the reason
+the model records. 4.78.0 refused both as keys the spec does not hold, with
+`options_invalid` or with the `struct` library's own
+`Unexpected keys at field <root>` error. The refusal takes the form each
+target's other construction refusals take: an `SdkError` in `kotlin` and
+`scala`, the SDK's own error in `clojure`, `csharp` and `elixir`,
+`Sdk_error_exc` in `ocaml`, an error raised as `auth_required` is raised in
+`lua`, the error a `zig` constructor returns, and in `swift` a trap that ends
+the process, since a `swift` constructor cannot throw. So a test that
+expects `options_invalid` or the `struct` error for a moved or retired
+option expects the new code instead. Any other invalid option is refused as
+in 4.78.0.
+
+### Expect a refusal where an option is required in the remaining targets
+
+Where the project's model marks an option `required`, a client of these nine
+targets made without it is refused with `option_required`, naming its path,
+unless the client is in test mode. 4.78.0 did not read the mark in them. As
+in the targets that read the table before them, the mark is not read on an
+option a declared security scheme authenticates with.
+
+### Read options without `__derived__` in the remaining targets
+
+The copy of its options each of these clients returns no longer carries
+`__derived__`, which held the values construction derives. That copy is
+`(options-map client)` in `clojure`, `optionsMap()` in `swift`, `kotlin` and
+`scala`, `options_map()` in `lua` and `zig`, `OptionsMap()` in `csharp`,
+`Sdk_helpers.client_options_map client` in `ocaml`, and
+`<Name>.options_map(client)` in `elixir`. Nor do the options each client
+holds, such as `@(:options client)` in `clojure`, `client.options` in `lua`
+and `zig`, `client.cl_options` in `ocaml`, `client["options"]` in `elixir`,
+and the root context's options, nor the map make-options returns. A hook or
+component reads those values through the accessor, by the entries of
+`DERIVED`, as [the API reference](../reference/api.md#options-in-a-template)
+describes. Where the API declares a scheme and auth is on, a `zig` client's
+options hold the name of the scheme it uses at `auth.scheme`, as in `ts`;
+4.78.0 recorded it only where the options already held an `auth` map.
+
+### Build another client for other options in the remaining targets
+
+A client of these nine targets now reads each option once. The options it
+holds are copies made when it is built, so a change written into them at any
+depth, or a new map assigned in their place, reaches no request, and the copy
+it returns no longer shows such a change. In 4.78.0 they were the map the
+client read on each call, with these results:
+
+| Target | Options | What reached a request in 4.78.0 |
+| --- | --- | --- |
+| `clojure` | `(:options client)` | A header written inside `headers`, a new `base`, and a new map: one without `allow` made each `direct` call fail. |
+| `swift` | `getRootCtx().options` | A header written inside `headers`, a new `base`, and the `base` of a new map. |
+| `lua` | `client.options` | A header written inside `headers`, a new `base`, a new `apikey`, an `auth` set to `nil`, and a new map: one without `allow` made each `direct()` call fail. |
+| `csharp` | `GetRootCtx().Options` | A header written inside `headers` and a new `base`. A new map made each operation throw, naming `allow.method`. |
+| `ocaml` | `client.cl_options`, and the root context's `c_options`, the same map | A header written inside `headers` and a new `base`. A new map without `allow` in `cl_options` made each `direct` call fail. |
+| `kotlin` | `getRootCtx().options` | A header written inside `headers` and a new `base`. A new map gave each entity operation its `base` and permissions: one without `allow` refused each operation. |
+| `elixir` | `client["options"]` | A header written inside `headers`, a new `base`, and a new map: one without `allow` made each `direct/2` call fail. |
+| `scala` | `getRootCtx().options` | A header written inside `headers` and a new `base`. |
+| `zig` | `client.options`, and `get_root_ctx().options`, the same map | A header written inside `headers`, a new `base`, and a new map, whose `base` and `allow` lists `direct()` read. |
+
+A feature's `init` now receives a map of its own options in all nine, so a
+key it writes there leaves the client's options as they were. Build another
+client for other options, or give one call its own headers, as the next
+section describes.
+
+### Give one call its own headers in the remaining targets
+
+An entity operation of a client of these nine targets takes `headers` in its
+control, for that call alone, as
+[the API reference](../reference/api.md#a-calls-headers) describes. Each
+header replaces the client's header of the same name, in any case. One given
+as the language's null is removed from that call, and in `lua`, whose tables
+hold no `nil`, one given as `false`. A header named as the scheme's
+credential header carries the call's own credential, so the client places
+none for that call. 4.78.0 ignored a `headers` key in the controls of these
+targets, so a call that passed one now sends those headers.
+
+`Control` gains a field `headers` in `swift`, `kotlin`, `scala` and `zig`, and
+`Headers` in `csharp`, and `ocaml`'s control record gains `ctrl_headers`.
+Each takes an empty default where the SDK builds a control, so only code
+that builds an `ocaml` control with a full record literal changes, as the
+next section describes.
+
+### Call the helpers of the remaining targets by their new arguments
+
+The `hmac` feature's signing-format helper takes the call's context in place
+of an options map: `HmacFeature.SigningFormat` in `csharp`,
+`HmacFeature.signingFormat` in `kotlin` and `scala`,
+`Hmac_feature.signing_format` in `ocaml`, `signing_format` in `zig`,
+`Feature.Hmac.signing_format/1` in `elixir`, and
+`sdk.features/hmac-signing-format` in `clojure`. Only the feature calls it in
+a generated SDK. A call written for the old argument stops compiling in the
+first five, and returns `nil` in `elixir` and `clojure`.
+
+Other helpers change as follows.
+
+- `ocaml`: `Sdk_option.secrets_active ctx` replaces
+  `Sdk_helpers.secrets_active options`. In `sdk_prepare_auth.ml`,
+  `auth_name`, `own_header`, `own_spelled` and `credential_mark` take the
+  call's context, and `option_apikey`, `option_secret` and `not_found` are
+  gone. `Sdk_transfer.timed_transfer`, `transfer_hosts` and `hop_refusal`
+  take the call's context, `Sdk_fetcher.follow_redirects` drops its options
+  argument, and `Sdk_make_options.secret_scan` is gone. The client, context
+  and control records gain `cl_held`, `c_optable` and `ctrl_headers`, so code
+  that builds one with a full record literal stops compiling; the SDK builds
+  them through `make_client_base`, `make_context_impl` and `new_control`.
+- `lua`: `require("utility.tls").trust(options)` becomes
+  `trust(fingerprint, ca)`, and given an options table it now returns `nil`.
+  Only the fetcher calls it.
+- `clojure` and `scala`: the generated `prepare_auth` drops its constants
+  `OPTION-APIKEY`, `OPTION-SECRET` and `NOT-FOUND` in `clojure`, and
+  `PrepareAuth` drops `OPTION_APIKEY`, `OPTION_SECRET` and `NOT_FOUND` in
+  `scala`.
+- `kotlin`, `scala` and `elixir`: an `apikey`, or a Basic `secret`, that
+  holds the text `__NOTFOUND__` is now sent like any other value, where
+  4.78.0 read it as unset.
+- `swift`: the internal `allowed(_:_:)` gives way to the public `allowSet` and
+  `allows`, with the same matching; only `@testable` code could call it. The
+  public names `OptionEntry`, `OptionSlot` and `OptionDerived` join those the
+  SDK declares, so an entity named for one of them takes a suffixed type
+  name, as one named for any other declared name does.
+- `scala`: `object MakeOptions` moves from `utility/Make.scala` to the new
+  `utility/MakeOptions.scala`, with the same package and members. A project
+  that keeps its own copy of `utility/Make.scala` drops the object from it,
+  or the build defines it twice.
+
+`Helpers.Allowed` in `csharp`, `Helpers.allowed` in `kotlin`, `allowed?` in
+`clojure`, and `h.allow_list_has` and `h.secrets_active` in `zig` stay, and
+answer as before, though the SDK no longer calls them.
+
+### Switch a `lua` client's auth off when it is built
+
+A `lua` client reads its options once, when it is built, so an `auth` set to
+`nil` in `client.options` afterwards no longer stops the client sending its
+credential. 4.78.0's `secrets` feature named that write as the way to stop
+the credential it resolves, and its suite pinned it. Pass `auth = false`
+when the client is built instead, which 4.78.0 honoured as well. The two
+suite tests of it are renamed from "clearing options.auth suppresses the
+chain credential" to "auth = false suppresses the chain credential", on
+`direct()` and on the entity path.
+
+### Expect a write into a `java` root context to reach no request
+
+A `java` client's root context, which `getRootCtx()` returns, held the map
+the client's table was built from, and the table held that map's own nested
+maps. So a header written inside the root context's `headers` went with
+every later request. The root context now holds a copy, as those of the
+other targets do, and a write into it at any depth, or a new map assigned in
+its place, reaches no request. A test that changed a client's options that
+way builds another client instead. A test that gives a context options of
+its own sets the context's `optable` to `null`, so the context reads them as
+given.
+
+### Move an option for every bundled target
+
+A project's model can move an option to another `path`, and every bundled
+SDK target now reads it there. Generation warns of a move, as
+`option-unread`, only for a target that still reads each option at the
+generator's path, such as one supplied by a package that has not moved to
+the table. A feature, hook or component of the project's own reads a moved
+option at its new path where it reads the option through the accessor
+[the API reference](../reference/api.md#options-in-a-template) describes.
 
 ### Word a surface of the target's own with `term`
 
@@ -3826,6 +4012,62 @@ declares one of them, or any other word, without a `term` is named by its
 title, and `package check` warns about it. A release before 4.79.0 ignores
 `term`, and `package check` notes that when the package's `engines.sdkgen`
 admits one.
+
+### Know which generated files change in 4.79.0
+
+The files of each target change as follows.
+
+| Target | File | What changes |
+| --- | --- | --- |
+| `clojure` | `src/sdk/option.clj` | New: the accessor every read of an option goes through, over the table construction builds. |
+| `clojure` | `src/sdk/make_options.clj`, `src/sdk/schema.clj`, `src/sdk/client.clj` and `src/sdk/core.clj` | Construction builds the table from the option records `src/sdk/schema.clj` now carries as `OPTION`, refuses a moved, retired or missing required option, and keeps the map it reads; the options the client holds are a copy, and a feature's `init` receives a map of its own. A context holds the client's table, and a call's control takes `headers` for that call alone. |
+| `clojure` | `src/sdk/prepare_auth.clj`, `src/sdk/features.clj` and the other files under `src/sdk/` that read an option | Each reads it through the accessor, at the option's path. |
+| `clojure` | The tests under `test/` | Test the refusals, a call's headers, and that a write into the options reaches no request, and set each option at its path. |
+| `swift` | `Sources/<Name>Sdk/utility/Option.swift` | New: the accessor, as in `clojure`. |
+| `swift` | `Sources/<Name>Sdk/core/Schema.swift`, `utility/MakeOptions.swift` and `utility/Feature.swift` | The same as in `clojure`, with the root context's options the copy. A schema or config whose JSON does not parse now traps when first read. |
+| `swift` | `Sources/<Name>Sdk/core/Context.swift`, `core/Control.swift` and `utility/Prepare.swift` | A context holds the client's table, and `Control` takes `headers` for that call alone. |
+| `swift` | `Sources/<Name>Sdk/utility/PrepareAuth.swift` and the other files under `utility/` and `feature/` that read an option | The same as in `clojure`. |
+| `swift` | The tests under `Tests/` | The same as in `clojure`. |
+| `lua` | `utility/option.lua` | New: the accessor, as in `clojure`. |
+| `lua` | `schema.lua`, `utility/make_options.lua` and `utility/feature_init.lua` | The same as in `clojure`, with `client.options` the copy. |
+| `lua` | `core/context.lua`, `core/control.lua` and `utility/prepare_headers.lua` | The same as in `clojure`, with a header given as `false` removed from the call. |
+| `lua` | `utility/prepare_auth.lua`, `utility/tls.lua` and the other files under `utility/` and `feature/` that read an option | The same as in `clojure`; `trust` in `utility/tls.lua` takes the fingerprint and the CA. |
+| `lua` | The tests under `test/` | The same as in `clojure`; the `secrets` suite switches auth off with `auth = false` when the client is built. |
+| `csharp` | `utility/Option.cs` | New: the accessor, as in `clojure`. |
+| `csharp` | `core/Schema.cs`, `utility/MakeOptions.cs` and `utility/FeatureInit.cs` | The same as in `clojure`, with the root context's `Options` the copy. |
+| `csharp` | `core/Context.cs`, `core/Control.cs` and `utility/PrepareHeaders.cs` | The same as in `swift`. |
+| `csharp` | `utility/PrepareAuth.cs`, `feature/HmacFeature.cs` and the other files under `utility/` and `feature/` that read an option | The same as in `clojure`; `HmacFeature.SigningFormat` takes the call's context. |
+| `csharp` | The tests under `test/` | The same as in `clojure`. |
+| `ocaml` | `sdk_option.ml` | New: the accessor, as in `clojure`. |
+| `ocaml` | `sdk_schema.ml`, `sdk_make_options.ml`, `sdk_feature_init.ml`, `sdk_make_context.ml` and `sdk_types.ml` | The same as in `clojure`, with `cl_options` and the root context's `c_options` the copies; the client, context and control records gain `cl_held`, `c_optable` and `ctrl_headers`. |
+| `ocaml` | `sdk_prepare_headers.ml` | A call's control takes `headers` for that call alone. |
+| `ocaml` | `sdk_prepare_auth.ml`, `sdk_helpers.ml`, `sdk_transfer.ml`, `sdk_fetcher.ml` and the other files that read an option | The same as in `clojure`, with the helpers that took an options map taking the call's context. |
+| `ocaml` | `Makefile` | Compiles `sdk_option.ml` after `sdk_schema.ml`, and links `test/testutil.ml` into the binary suite. |
+| `ocaml` | The tests under `test/` | The same as in `clojure`. |
+| `kotlin` | `utility/Option.kt` and `core/OptionEntry.kt` | New: the accessor, as in `clojure`, and the type of its entries. |
+| `kotlin` | `core/Schema.kt`, `utility/MakeOptions.kt`, `utility/FeatureInit.kt` and `core/SdkClient.kt` | The same as in `clojure`, with the root context's options the copy. |
+| `kotlin` | `core/Context.kt`, `core/Control.kt` and `utility/PrepareHeaders.kt` | The same as in `swift`. |
+| `kotlin` | `utility/PrepareAuth.kt`, `feature/HmacFeature.kt` and the other files under `utility/` and `feature/` that read an option | The same as in `clojure`; `HmacFeature.signingFormat` takes the call's context. |
+| `kotlin` | The tests under `test/` | The same as in `clojure`. |
+| `elixir` | `lib/<name>/option.ex` | New: the accessor, as in `clojure`. |
+| `elixir` | `lib/schema.ex`, `lib/<name>/make_options.ex`, `lib/<name>/feature_init.ex` and `lib/<name>/core.ex` | The same as in `clojure`, with `client["options"]` the copy and the map the client reads under `"_options"`. |
+| `elixir` | `lib/<name>/context.ex` and `lib/<name>/prepare_headers.ex` | A context holds the client's table, and a call's control takes `headers` for that call alone. |
+| `elixir` | `lib/<name>/prepare_auth.ex`, `lib/<name>/feature/hmac.ex` and the other files under `lib/<name>/` that read an option | The same as in `clojure`; `Feature.Hmac.signing_format/1` takes the call's context. |
+| `elixir` | The tests under `test/` | The same as in `clojure`. |
+| `scala` | `utility/Option.scala` | New: the accessor, as in `clojure`. |
+| `scala` | `core/Schema.scala`, `utility/MakeOptions.scala`, `utility/Make.scala`, `utility/FeatureUtils.scala` and `core/SdkClient.scala` | The same as in `clojure`, with the root context's options the copy; `MakeOptions` moves out of `utility/Make.scala` into a file of its own. |
+| `scala` | `core/Context.scala`, `core/Control.scala` and `utility/Prepare.scala` | The same as in `swift`. |
+| `scala` | `utility/PrepareAuth.scala`, `feature/HmacFeature.scala` and the other files under `utility/` and `feature/` that read an option | The same as in `clojure`; `HmacFeature.signingFormat` takes the call's context, and `PrepareAuth` drops three constants. |
+| `scala` | The tests under `sdktest/` | The same as in `clojure`. |
+| `zig` | `utility/option.zig` and `utility/make_options.zig` | New: the accessor, as in `clojure`, and make-options, which moves out of `core/utility.zig`. |
+| `zig` | `core/schema.zig` | Carries the option records as `OPTION`, from which construction builds the table as in `clojure`, with `client.options` and the root context's `options` the copies. |
+| `zig` | `core/context.zig`, `core/control.zig` and `core/utility.zig` | The same as in `swift`. |
+| `zig` | `core/prepare_auth.zig`, `core/helpers.zig`, `core/transfer.zig` and the other files under `core/` and `feature/` that read an option | The same as in `clojure`; `signing_format` in `feature/hmac.zig` takes the call's context. |
+| `zig` | `build.zig` | Adds the tests' shared helpers as the module `fh`. |
+| `zig` | The tests under `test/` | The same as in `clojure`. |
+| `java` | `core/SdkClient.java` | The root context holds a copy of the options. |
+| `java` | `test/ConstructionTest.java` | A new test: a write into the options reaches no request. |
+| `java` | `test/PrimaryUtilityTest.java` | The feature `init` tests give their context options of its own. |
 
 ## Constructors in Go, Rust, Zig and C return an error
 

@@ -4,6 +4,7 @@ import {
   cmp,
   entitySpecMap,
   optionSpec,
+  optionTable,
 } from '@voxgig/sdkgen'
 
 
@@ -14,7 +15,29 @@ import {
 
 import {
   formatCsMap,
+  formatCsString,
+  formatCsValue,
 } from './utility_csharp'
+
+
+// One option of the table as an initializer, naming only what it sets.
+function csOptionEntry(entry: any): string {
+  const parts = [
+    'Slot = ' + entry.slot,
+    'Path = ' + formatCsString(entry.path),
+    ...(null == entry.home ? [] : ['Home = ' + formatCsString(entry.home)]),
+    ...(0 === entry.was.length ? [] :
+      ['Was = new[] { ' + entry.was.map((path: string) => formatCsString(path)).join(', ') + ' }']),
+    'Active = ' + entry.active,
+    ...(entry.required ? ['Required = true'] : []),
+    ...(entry.secret ? ['Secret = true'] : []),
+    ...(null == entry.retired ? [] : ['Retired = ' + formatCsString(entry.retired)]),
+    ...(undefined === entry.default ? [] : ['Default = ' + formatCsValue(entry.default, 3)]),
+    ...(null == entry.feature ? [] : ['Feature = ' + formatCsString(entry.feature)]),
+    ...(null == entry.key ? [] : ['Key = ' + formatCsString(entry.key)]),
+  ]
+  return 'new OptionEntry { ' + parts.join(', ') + ' }'
+}
 
 
 const Schema = cmp(async function Schema(props: any) {
@@ -25,6 +48,7 @@ const Schema = cmp(async function Schema(props: any) {
 
   const optspec = optionSpec(model, target.name)
   const entityspec = entitySpecMap(model, target.name) || {}
+  const option = optionTable(model, target.name)
 
   // Beside Config.cs, and for the same reason: core owns the generated data,
   // so nothing in the copied runtime has to reach up for it.
@@ -34,7 +58,8 @@ const Schema = cmp(async function Schema(props: any) {
 // do not edit by hand.
 //
 // Built from the model: \`main.kit.optspec\` and each feature's
-// \`config.options\` for Optspec; entity \`fields{}.type\` for Entityspec.
+// \`config.options\` for Optspec; the option records for Option; entity
+// \`fields{}.type\` for Entityspec.
 
 namespace ${model.const.Name}Sdk;
 
@@ -52,6 +77,14 @@ public static class SdkSchema
     /// <summary>The option spec MakeOptions validates client options against.</summary>
     public static readonly Dictionary<string, object?> Optspec =
         ${formatCsMap(optspec, 2)};
+
+    /// <summary>
+    /// Each option by id: its slot in the table make-options builds, the path
+    /// a caller sets it at, the earlier paths a caller is refused at, and its flags.
+    /// </summary>
+    public static readonly Dictionary<string, OptionEntry> Option = new()
+    {
+${option.map((entry: any) => '        [' + formatCsString(entry.id) + '] = ' + csOptionEntry(entry) + ',\n').join('')}    };
 
     /// <summary>Per-entity data and request specs, keyed by entity name.</summary>
     public static readonly Dictionary<string, object?> Entityspec =

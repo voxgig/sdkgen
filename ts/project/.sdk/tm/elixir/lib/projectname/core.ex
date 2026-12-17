@@ -21,7 +21,8 @@ defmodule ProjectName.Control do
       "transfer", S.getprop(m, "transfer"),
       "signal", S.getprop(m, "signal"),
       # One of the point's declared response types, sent as Accept.
-      "accept", S.getprop(m, "accept")
+      "accept", S.getprop(m, "accept"),
+      "headers", S.getprop(m, "headers")
     ])
   end
 end

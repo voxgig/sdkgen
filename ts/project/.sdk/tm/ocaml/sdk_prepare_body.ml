@@ -69,9 +69,11 @@ let encode_body (ctx : ctx) (kind : string) (data : value) : value =
  * into memory before the first attempt, within maxBuffer, so that a retry
  * sends the same bytes. Past the bound the read stops before any request. *)
 let read_within (ctx : ctx) (reader : value) : value =
-  let max = match getp ctx.c_options "maxBuffer" with
+  let limit = Sdk_option.entry "limit.buffer" in
+  let max = match Sdk_option.option ctx limit with
     | Num n -> int_of_float n
-    | _ -> (match getp (Sdk_schema.opt_spec_value ()) "maxBuffer" with Num n -> int_of_float n | _ -> 16777216) in
+    | _ -> (match Sdk_option.walk (Sdk_schema.opt_spec_value ()) limit.oe_keys with
+        | Num n -> int_of_float n | _ -> 16777216) in
   let b = Buffer.create 1024 in
   let rec go () =
     match call_vfn reader Noval with
@@ -79,7 +81,7 @@ let read_within (ctx : ctx) (reader : value) : value =
       Buffer.add_string b c;
       if Buffer.length b > max then
         raise (Body_error (mk_error "binary_too_large"
-                             ("A stream given as the body is read into memory before it is sent, and this one is longer than maxBuffer (" ^
+                             ("A stream given as the body is read into memory before it is sent, and this one is longer than " ^ limit.oe_path ^ " (" ^
                               string_of_int max ^ " bytes): send it as Sdk_binary.stream client reader, which the binary feature streams.")));
       go ()
     | _ -> () in

@@ -59,7 +59,7 @@ final class ${entity.Name}DirectTest: XCTestCase {
     opts.entries["auth"] = .null
     opts.entries["base"] = .string("http://localhost:8080")
     opts.entries["system"] = .map(system)
-    let sdk = ${Name}SDK(opts)
+    let sdk = ${Name}SDK(SdkRunner.atPath(opts))
 
     let args = VMap()
     args.entries["path"] = .string("/${entity.name}")

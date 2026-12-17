@@ -42,6 +42,118 @@ let rec veq (a : value) (b : value) : bool =
   | Func _, Func _ -> a == b
   | _ -> false
 
+(* ---- options where this SDK's model sets them ---- *)
+
+(* Each option the model moves, from where the generator sets it to where the
+ * model does, or back; deepest first. *)
+let moves (to_path : bool) : (string * string) list =
+  let pairs = List.filter_map (fun e ->
+      match e.oe_home with
+      | Some home -> Some (if to_path then (home, e.oe_path) else (e.oe_path, home))
+      | None -> None) (Array.to_list Sdk_option.entries) in
+  let depth (from, _) = List.length (String.split_on_char '.' from) in
+  List.stable_sort (fun a b -> compare (depth b) (depth a)) pairs
+
+let renamed (path : string) (moves : (string * string) list) : string =
+  let found = List.fold_left (fun found (from, to_) ->
+      if (path = from || starts_with path (from ^ "."))
+         && (match found with None -> true | Some (longest, _) -> String.length from > String.length longest)
+      then Some (from, to_) else found) None moves in
+  match found with
+  | Some (from, to_) -> to_ ^ String.sub path (String.length from) (String.length path - String.length from)
+  | None -> path
+
+(* Where this SDK's model sets what the generator sets at a path. *)
+let path_of (path : string) : string = renamed path (moves true)
+
+let home_of (path : string) : string = renamed path (moves false)
+
+(* The value at a path, removed with every map that held only it; null is a value. *)
+let take (node : value) (path : string) : value option =
+  let keys = Array.of_list (String.split_on_char '.' path) in
+  let n = Array.length keys in
+  let chain = Array.make n node in
+  let rec reach i =
+    i = n - 1 || (match getprop_raw chain.(i) keys.(i) with
+        | Map _ as next -> chain.(i + 1) <- next; reach (i + 1)
+        | _ -> false) in
+  match reach 0, chain.(n - 1) with
+  | true, (Map _ as m) ->
+    (match getprop_raw m keys.(n - 1) with
+     | Noval -> None
+     | v ->
+       ignore (delprop m (Str keys.(n - 1)));
+       let rec prune i =
+         if i >= 1 && keysof chain.(i) = [] then begin
+           ignore (delprop chain.(i - 1) (Str keys.(i - 1)));
+           prune (i - 1)
+         end in
+       prune (n - 1);
+       Some v)
+  | _ -> None
+
+let put (node : value) (path : string) (v : value) : unit =
+  let rec go node = function
+    | [] -> ()
+    | [last] ->
+      let v = match getprop_raw node last, v with
+        | (Map _ as here), (Map _ as given) ->
+          let merged = empty_map () in
+          List.iter (fun k -> Sdk_helpers.setp merged k (getprop_raw given k)) (keysof given);
+          List.iter (fun k -> Sdk_helpers.setp merged k (getprop_raw here k)) (keysof here);
+          merged
+        | _ -> v in
+      Sdk_helpers.setp node last v
+    | key :: rest ->
+      let next = match getprop_raw node key with
+        | Map _ as m -> m
+        | _ -> let m = empty_map () in Sdk_helpers.setp node key m; m in
+      go next rest in
+  go node (String.split_on_char '.' path)
+
+(* Deepest first, each value leaves the maps it emptied and merges into a map
+ * already at its new path. A feature list is moved as the map it names. *)
+let moved (opts : value) (moves : (string * string) list) : value =
+  match opts with
+  | Map _ when moves <> [] ->
+    let out = clone opts in
+    let named item = match Sdk_helpers.getp item "name" with Str n -> Some n | _ -> None in
+    let flist = match getprop_raw out "feature" with List r -> Some !r | _ -> None in
+    (match flist with
+     | Some items ->
+       let fmap = empty_map () in
+       List.iter (fun item -> match named item with
+           | Some name ->
+             let rest = clone item in
+             ignore (delprop rest (Str "name"));
+             Sdk_helpers.setp fmap name rest
+           | None -> ()) items;
+       Sdk_helpers.setp out "feature" fmap
+     | None -> ());
+    List.iter (fun (from, to_) -> match take out from with Some v -> put out to_ v | None -> ()) moves;
+    (match flist with
+     | Some items ->
+       let fmap = match getprop_raw out "feature" with Map _ as m -> m | _ -> empty_map () in
+       let held name =
+         let item = Sdk_helpers.jo [("name", Str name)] in
+         (match getprop_raw fmap name with
+          | Map _ as given -> List.iter (fun k -> Sdk_helpers.setp item k (getprop_raw given k)) (keysof given)
+          | _ -> ());
+         item in
+       let listed = List.filter_map named items in
+       let kept = List.map (fun item -> match named item with Some n -> held n | None -> item) items in
+       let rest = List.filter (fun n -> not (List.mem n listed)) (keysof fmap) in
+       Sdk_helpers.setp out "feature" (lst (kept @ List.map held rest))
+     | None -> ());
+    out
+  | _ -> opts
+
+(* Options a test writes where the generator sets them, at this SDK's model paths. *)
+let at_path (opts : value) : value = moved opts (moves true)
+
+(* Options this SDK hands back, where the generator sets them. *)
+let at_home (opts : value) : value = moved opts (moves false)
+
 (* Whether a client of these options would sign: its scheme is one the hmac
  * feature signs with. *)
 let signs (opts : value) : bool =
@@ -50,7 +162,8 @@ let signs (opts : value) : bool =
       | Noval -> ()
       | v -> Sdk_helpers.setp scope key v) ["auth"; "server"; "base"];
   let schemes = match Sdk_helpers.getp (Sdk_config.make_config ()) "schemes" with List r -> !r | _ -> [] in
-  let name = Sdk_helpers.getpath_s (Sdk_client.test_with Noval scope).cl_options "auth.scheme" in
+  let held = at_home (Sdk_helpers.client_options_map (Sdk_client.test_with Noval (at_path scope))) in
+  let name = Sdk_helpers.getpath_s held "auth.scheme" in
   match List.find_opt (fun s -> veq (Sdk_helpers.getp s "name") name) schemes with
   | Some s -> Sdk_helpers.getp s "kind" = Str "hmac"
   | None -> false
@@ -70,7 +183,7 @@ let keyed (opts : value) : value option =
   let placement (auth : value) : string =
     match Sdk_helpers.getp auth "in" with Str s when s <> "" -> s | _ -> "header" in
   let signing (s : value) : bool = Sdk_helpers.getp s "kind" = Str "hmac" in
-  let primary = placement (Sdk_helpers.getpath_s config "options.auth") in
+  let primary = placement (Sdk_helpers.getp (at_home (Sdk_helpers.getp config "options")) "auth") in
   match List.find_opt (fun s ->
       not (signing s) && placement (Sdk_helpers.getp s "auth") = primary) schemes with
   | None -> None

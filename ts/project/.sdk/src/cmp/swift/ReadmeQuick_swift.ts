@@ -1,5 +1,5 @@
 
-import { cmp, Content, envName, canonKey, canonScalarKey, opRequestShape, entityIdField, entityOps, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList, hasParamAncestors } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, opRequestShape, entityIdField, entityOps, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList, hasParamAncestors } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,14 +7,13 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { swiftVarName, swiftListMatch, swiftString } from './utility_swift'
+import { swiftVarName, swiftListMatch, swiftString, quickClient, quickOptions } from './utility_swift'
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
   const { target, ctx$: { model } } = props
   let step = 0
 
-  const SDK = model.const.Name + 'SDK'
   const MODULE = model.const.Name + 'Sdk'
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
@@ -50,17 +49,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
 
   // The constructor refuses a templated URL it has no value for, so the quick
   // start passes each variable the URL uses with no default.
-  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const ctorLines = [
-    ...(showKey ? [`options.entries["apikey"] = .string(\n    ProcessInfo.processInfo.environment["${envName(model)}_APIKEY"] ?? "")`] : []),
-    ...(showSecret ? [`options.entries["secret"] = .string(\n    ProcessInfo.processInfo.environment["${envName(model)}_SECRET"] ?? "")`] : []),
-    ...(0 === svars.length ? [] : ['let server = VMap()',
-      ...svars.map((v: any) => `server.entries["${v.name}"] = .string("<${v.name}>")`),
-      'options.entries["server"] = .map(server)']),
-  ]
-  const ctor = 0 === ctorLines.length
-    ? `let client = ${SDK}()`
-    : ['let options = VMap()', ...ctorLines, `let client = ${SDK}(options)`].join('\n')
+  const ctor = quickClient(model, quickOptions(model, showKey, showSecret))
 
   Content(`### ${++step}. Create a client
 

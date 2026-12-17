@@ -39,7 +39,7 @@ open Testutil
 (* Read from the config, never from a probe: an SDK whose config declares no
  * auth places no credential, and these tests assert on the one it places. *)
 let places_credential =
-  match getp (getp (Sdk_config.make_config ()) "options") "auth" with Map _ -> true | _ -> false
+  match getp (at_home (getp (Sdk_config.make_config ()) "options")) "auth" with Map _ -> true | _ -> false
 
 let () =
   if not places_credential then
@@ -64,16 +64,20 @@ let test (name : string) (f : unit -> unit) : unit =
 
 let envprefix = "PROJECTENV_TEST_SECRETS_"
 
+(* The DEFAULT client's options, where the generator sets them. *)
+let default_options () : value =
+  at_home (client_options_map (Sdk_client.test_with Noval (at_path (keyed_or (empty_map ())))))
+
 (* Where the credential travels, as the config says prepare_auth places it,
  * and under the DEFAULT client's auth.name, a header's lower-cased. Read from
  * a default client because a test's `auth: null` leaves no name to read. *)
 let credin : string =
-  match getpath_s (Sdk_config.make_config ()) "options.auth.in" with
+  match getpath_s (at_home (getp (Sdk_config.make_config ()) "options")) "auth.in" with
   | Str s when s <> "" -> s
   | _ -> "header"
 
 let credname : string =
-  match getpath_s (Sdk_client.test_with Noval (keyed_or (empty_map ()))).cl_options "auth.name" with
+  match getpath_s (default_options ()) "auth.name" with
   | Str s when s <> "" -> if "header" = credin then String.lowercase_ascii s else s
   | _ -> "authorization"
 
@@ -186,7 +190,7 @@ let auth_of (r : recorder) (i : int) : value =
  * pair, and a prefix is space-joined. The query and the cookie take the key
  * as it is. *)
 let credential ?(secret = "") (token : string) : string =
-  let opts = (Sdk_client.test_with Noval (keyed_or (empty_map ()))).cl_options in
+  let opts = default_options () in
   let value = match getpath_s opts "auth.basic" with
     | Bool true when "header" = credin -> base64_encode (token ^ ":" ^ secret)
     | _ -> token in
@@ -209,19 +213,19 @@ let absent (header : value) : bool = is_nullish header
  * transport. `sdkopts` are extra top-level options (apikey, auth, name...). *)
 let live ?(sdkopts : (string * value) list = []) ?(base = "http://secrets.test/api")
     (fetch : value) (fopts : (string * value) list) : sdk_client =
-  Sdk_client.make (keyed_or (jo ([
+  Sdk_client.make (at_path (keyed_or (jo ([
       ("base", Str base);
       ("system", jo [("fetch", fetch)]);
       ("feature", jo [("secrets", jo (("active", Bool true) :: fopts))]);
-    ] @ sdkopts)))
+    ] @ sdkopts))))
 
 (* The same construction with the feature declared INACTIVE. *)
 let inactive ?(sdkopts : (string * value) list = []) (fetch : value) : sdk_client =
-  Sdk_client.make (keyed_or (jo ([
+  Sdk_client.make (at_path (keyed_or (jo ([
       ("base", Str "http://secrets.test/api");
       ("system", jo [("fetch", fetch)]);
       ("feature", jo [("secrets", jo [("active", Bool false)])]);
-    ] @ sdkopts)))
+    ] @ sdkopts))))
 
 let direct (client : sdk_client) : value =
   Sdk_client.direct client (jo [("path", Str "/thing"); ("method", Str "GET")])
@@ -559,7 +563,7 @@ let () =
       check "nothing placed, though the chain resolved" (absent (auth_of r 0));
       (* The suppression survives option validation as a present null. *)
       check "options.auth survives as a present null"
-        (getprop_raw client.cl_options "auth" = Null));
+        (getprop_raw (at_home (client_options_map client)) "auth" = Null));
 
   test "chain.a_resolved_key_is_placed_as_prepare_auth_places_it" (fun () ->
       let (r, fetch) = recorder () in
@@ -719,7 +723,7 @@ let () =
               [refresh_chain "R1"; ("name", Str "refresh_token"); xchg []] in
           ignore (direct client);
           let fd = Sdk_client.prepare
-              (Sdk_client.test_with Noval (keyed_or (jo (("apikey", Str "ACCESS2") :: sdkopts ()))))
+              (Sdk_client.test_with Noval (at_path (keyed_or (jo (("apikey", Str "ACCESS2") :: sdkopts ())))))
               (jo [("path", Str "/")]) in
           let expected = placed (match getp fd "url" with Str u -> u | _ -> "") (getp fd "headers") in
           check ("auth " ^ what ^ ": the re-placed token differs from prepare_auth's")
@@ -844,10 +848,10 @@ let () =
        * group needing one is active: it dials the loopback port nothing
        * listens on and says so) or nothing at all (and says so). Never a
        * silent unauthenticated send. *)
-      let client = Sdk_client.make (keyed_or (jo [
+      let client = Sdk_client.make (at_path (keyed_or (jo [
           ("base", Str "http://127.0.0.1:1");
           ("feature", jo [("secrets", jo [("active", Bool true); refresh_chain "R1";
-                                          ("name", Str "refresh_token"); xchg []])])])) in
+                                          ("name", Str "refresh_token"); xchg []])])]))) in
       let res = direct client in
       check "refused" (not (res_ok res));
       let msg = res_err res in
@@ -934,10 +938,10 @@ let () =
           Unix.close origin;
           Unix.close other;
           let base = "http://127.0.0.1:" ^ string_of_int oport ^ "/api" in
-          let client = Sdk_client.make (keyed_or (jo [
+          let client = Sdk_client.make (at_path (keyed_or (jo [
               ("base", Str base);
               ("feature", jo [("secrets", jo [("active", Bool true); ("name", Str "refresh_token");
-                                              xchg [("refresh", Str "REFRESH01")]])])])) in
+                                              xchg [("refresh", Str "REFRESH01")]])])]))) in
           let message = res_err (direct client) in
           let stop = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
           (try
@@ -1063,10 +1067,10 @@ let () =
        * ctrl.explain, which records the live fetchdef whose headers map
        * the wrapper rewrites in place. The explain record is cleaned, so
        * clean is off for the header to read raw. *)
-      let client = Sdk_client.test_with Noval (keyed_or (jo [
+      let client = Sdk_client.test_with Noval (at_path (keyed_or (jo [
           ("clean", jo [("active", Bool false)]);
           ("feature", jo [("secrets", jo [("active", Bool true); refresh_chain "R1";
-                                          ("name", Str "refresh_token"); xchg []])])])) in
+                                          ("name", Str "refresh_token"); xchg []])])]))) in
       let explain = empty_map () in
       let seen = ref false in
       List.iter (fun name ->
@@ -1201,9 +1205,9 @@ let () =
        * fails there. *)
       let prior = Option.value (Sys.getenv_opt "VOXGIG_GETONLY_GUARD") ~default:"" in
       Unix.putenv "VOXGIG_GETONLY_GUARD" "TRUE";
-      let res = direct (Sdk_client.make (keyed_or (jo [
+      let res = direct (Sdk_client.make (at_path (keyed_or (jo [
           ("base", Str "http://127.0.0.1:9/api");
-          ("feature", jo [("secrets", jo (("active", Bool true) :: grant_opts []))])]))) in
+          ("feature", jo [("secrets", jo (("active", Bool true) :: grant_opts []))])])))) in
       Unix.putenv "VOXGIG_GETONLY_GUARD" prior;
       check ("grant: a GET-only run refuses the purchase before anything is sent: " ^ res_err res)
         (not (res_ok res)
@@ -1228,7 +1232,7 @@ let () =
       let rootctx = match client.cl_rootctx with Some c -> c | None -> failwith "no root context" in
       let cleaned = (cu rootctx).u_clean rootctx
           (Str ("id " ^ clientid ^ ", secret " ^ clientsecret ^ ", basic " ^ basic)) in
-      let surfaces = [ stringify client.cl_options; stringify failed; stringify broken;
+      let surfaces = [ stringify (client_options_map client); stringify failed; stringify broken;
                        res_err broken; stringify cleaned ] in
       let leaks = List.length (List.filter (fun s ->
           List.exists (contains s) [clientid; clientsecret; basic]) surfaces) in

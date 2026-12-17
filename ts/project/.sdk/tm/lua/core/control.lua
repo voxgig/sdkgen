@@ -21,6 +21,8 @@ function Control.new(opts)
   self.signal = opts.signal
   -- One of the point's declared response types, sent as Accept.
   self.accept = opts.accept
+  -- Headers for this call alone, over the client's; a false value removes one.
+  self.headers = opts.headers
   return self
 end
 

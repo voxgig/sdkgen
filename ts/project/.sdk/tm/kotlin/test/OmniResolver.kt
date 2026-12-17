@@ -232,7 +232,7 @@ object OmniResolver {
     // constructs it at the call site.)
     client = { options ->
       val opts = toStruct(options) as? MutableMap<String, Any?>
-      sdkProvider(ProjectNameSDK.testSDK(null, opts ?: linkedMapOf()))
+      sdkProvider(ProjectNameSDK.testSDK(null, opts?.let { RunnerSupport.atPath(it) } ?: linkedMapOf()))
     },
 
     contextify = null,

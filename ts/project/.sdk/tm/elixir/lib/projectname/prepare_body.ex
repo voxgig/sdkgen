@@ -50,7 +50,7 @@ defmodule ProjectName.PrepareBody do
     |> case do
       :over ->
         Context.make_error(ctx, "binary_too_large", "A stream given as the body is read into memory before " <>
-          "it is sent, and this one is longer than maxBuffer (#{max} bytes): send it as " <>
+          "it is sent, and this one is longer than #{ProjectName.Option.path("limit.buffer")} (#{max} bytes): send it as " <>
           "ProjectName.Binary.stream(client, stream), which the binary feature streams.")
 
       {acc, _} ->

@@ -32,10 +32,183 @@ pub fn live_client(opts: Value) *sdk.SDK {
     const o: Value = if (opts == .object) opts else h.omap();
     if (h.getp(o, "base") != .string) h.setp(o, "base", h.vstr("http://localhost:8080"));
     if (h.getp(o, "apikey") != .string and h.getp(o, "auth") == .null) h.setp(o, "auth", vnull());
-    return switch (sdk.SDK.new(o)) {
+    return switch (sdk.SDK.new(at_path(o))) {
         .ok => |client| client,
         .err => |e| std.debug.panic("{s}", .{e.msg}),
     };
+}
+
+// ---- options ----------------------------------------------------------------
+
+const Move = struct { from: []const u8, to: []const u8 };
+
+fn deeper(_: void, a: Move, b: Move) bool {
+    return std.mem.count(u8, a.from, ".") > std.mem.count(u8, b.from, ".");
+}
+
+// Each option the model sets elsewhere than the generator: from where, to
+// where, deepest first.
+fn moves(to_path: bool) []const Move {
+    var out: std.ArrayList(Move) = .empty;
+    for (sdk.option.OPTION) |*entry| {
+        const home = entry.home orelse continue;
+        out.append(h.A(), if (to_path) .{ .from = home, .to = entry.path } else .{ .from = entry.path, .to = home }) catch {};
+    }
+    std.mem.sort(Move, out.items, {}, deeper);
+    return out.items;
+}
+
+/// Options a test writes at the generator's paths, at this SDK's model paths.
+pub fn at_path(opts: Value) Value {
+    return moved(opts, moves(true));
+}
+
+/// Options this SDK hands back, where the generator sets them.
+pub fn at_home(opts: Value) Value {
+    return moved(opts, moves(false));
+}
+
+/// Where this SDK's model sets what the generator sets at a path.
+pub fn path_of(path: []const u8) []const u8 {
+    return renamed(path, moves(true));
+}
+
+pub fn home_of(path: []const u8) []const u8 {
+    return renamed(path, moves(false));
+}
+
+/// A client with features of a test's own: zig takes them beside the
+/// options, so only the options move.
+pub fn extended_client(opts: Value, extend: []const sdk.Feature) sdk.NewResult {
+    return sdk.SDK.new_with(at_path(opts), extend);
+}
+
+fn renamed(path: []const u8, list: []const Move) []const u8 {
+    var found: ?Move = null;
+    for (list) |m| {
+        const under = std.mem.startsWith(u8, path, m.from) and path.len > m.from.len and path[m.from.len] == '.';
+        if (!std.mem.eql(u8, path, m.from) and !under) continue;
+        if (found == null or m.from.len > found.?.from.len) found = m;
+    }
+    const m = found orelse return path;
+    return std.mem.concat(h.A(), u8, &.{ m.to, path[m.from.len..] }) catch path;
+}
+
+fn named(item: Value) ?[]const u8 {
+    const name = h.getp(item, "name");
+    return if (name == .string) name.string else null;
+}
+
+fn str_less(_: void, a: []const u8, b: []const u8) bool {
+    return std.mem.lessThan(u8, a, b);
+}
+
+// Deepest first, each value leaves the maps it emptied and merges into a map
+// already at its new path. A feature list is moved as the map it names.
+fn moved(opts: Value, list: []const Move) Value {
+    if (list.len == 0 or opts != .object) return opts;
+    const out = h.clone(opts);
+    const flist = h.getp(out, "feature");
+    if (flist == .array) {
+        const fmap = h.omap();
+        for (flist.array.data.items) |item| {
+            const name = named(item) orelse continue;
+            const rest = h.clone(item);
+            h.del_prop(rest, h.vstr("name"));
+            h.setp(fmap, name, rest);
+        }
+        h.setp(out, "feature", fmap);
+    }
+    for (list) |m| {
+        if (take(out, m.from)) |val| put(out, m.to, val);
+    }
+    if (flist == .array) {
+        const fmap = h.to_map(h.getp(out, "feature"));
+        const items = h.olist();
+        var listed: std.ArrayList([]const u8) = .empty;
+        for (flist.array.data.items) |item| {
+            const name = named(item) orelse {
+                items.array.append(item) catch {};
+                continue;
+            };
+            listed.append(h.A(), name) catch {};
+            items.array.append(held(fmap, name)) catch {};
+        }
+        var rest: std.ArrayList([]const u8) = .empty;
+        if (fmap == .object) {
+            var it = fmap.object.iterator();
+            outer: while (it.next()) |kv| {
+                for (listed.items) |name| {
+                    if (std.mem.eql(u8, name, kv.key_ptr.*)) continue :outer;
+                }
+                rest.append(h.A(), kv.key_ptr.*) catch {};
+            }
+        }
+        std.mem.sort([]const u8, rest.items, {}, str_less);
+        for (rest.items) |name| items.array.append(held(fmap, name)) catch {};
+        h.setp(out, "feature", items);
+    }
+    return out;
+}
+
+fn held(fmap: Value, name: []const u8) Value {
+    const item = h.jo(&.{.{ "name", h.vstr(name) }});
+    const given = h.getp(fmap, name);
+    if (given == .object) {
+        var it = given.object.iterator();
+        while (it.next()) |kv| h.setp(item, kv.key_ptr.*, kv.value_ptr.*);
+    }
+    return item;
+}
+
+// The value at a path, removed with every map that held only it; null is a value.
+fn take(node: Value, path: []const u8) ?Value {
+    var keys: std.ArrayList([]const u8) = .empty;
+    var split = std.mem.splitScalar(u8, path, '.');
+    while (split.next()) |key| keys.append(h.A(), key) catch {};
+    var chain: std.ArrayList(Value) = .empty;
+    chain.append(h.A(), node) catch {};
+    for (keys.items[0 .. keys.items.len - 1]) |key| {
+        const at = chain.items[chain.items.len - 1];
+        const next = if (at == .object) at.object.get(key) else null;
+        if (next == null or next.? != .object) return null;
+        chain.append(h.A(), next.?) catch {};
+    }
+    const last = chain.items[chain.items.len - 1];
+    if (last != .object) return null;
+    const removed = last.object.fetchOrderedRemove(keys.items[keys.items.len - 1]) orelse return null;
+    var i = chain.items.len - 1;
+    while (0 < i and chain.items[i].object.count() == 0) : (i -= 1) {
+        _ = chain.items[i - 1].object.fetchOrderedRemove(keys.items[i - 1]);
+    }
+    return removed.value;
+}
+
+fn put(node: Value, path: []const u8, val: Value) void {
+    var keys: std.ArrayList([]const u8) = .empty;
+    var split = std.mem.splitScalar(u8, path, '.');
+    while (split.next()) |key| keys.append(h.A(), key) catch {};
+    var at = node;
+    for (keys.items[0 .. keys.items.len - 1]) |key| {
+        var next = h.getp(at, key);
+        if (next != .object) {
+            next = h.omap();
+            h.setp(at, key, next);
+        }
+        at = next;
+    }
+    const last = keys.items[keys.items.len - 1];
+    const here = h.getp(at, last);
+    if (here == .object and val == .object) {
+        const merged = h.omap();
+        var git = val.object.iterator();
+        while (git.next()) |kv| h.setp(merged, kv.key_ptr.*, kv.value_ptr.*);
+        var hit = here.object.iterator();
+        while (hit.next()) |kv| h.setp(merged, kv.key_ptr.*, kv.value_ptr.*);
+        h.setp(at, last, merged);
+        return;
+    }
+    h.setp(at, last, val);
 }
 
 // ---- feature presence guard (mirrors rust fh_present) -------------------
@@ -51,7 +224,8 @@ pub fn signs(opts: Value) bool {
     }
     const schemes = h.getp(sdk.make_config(), "schemes");
     if (schemes != .array) return false;
-    const name = h.get_str(h.getp(sdk.test_sdk(vnull(), scope).options_map(), "auth"), "scheme") orelse return false;
+    const resolved = at_home(sdk.test_sdk(vnull(), at_path(scope)).options_map());
+    const name = h.get_str(h.getp(resolved, "auth"), "scheme") orelse return false;
     for (schemes.array.data.items) |s| {
         if (std.mem.eql(u8, h.get_str(s, "name") orelse "", name)) {
             return std.mem.eql(u8, h.get_str(s, "kind") orelse "", "hmac");
@@ -66,7 +240,7 @@ pub fn signs(opts: Value) bool {
 pub const UNKEYED = "a client of these options signs, and this SDK declares no scheme " ++
     "placing a credential where its primary does";
 
-fn placement(auth: Value) []const u8 {
+pub fn placement(auth: Value) []const u8 {
     const in = h.get_str(auth, "in") orelse "";
     return if (0 == in.len) "header" else in;
 }
@@ -80,7 +254,7 @@ pub fn keyed(opts: Value) ?Value {
     if (!signs(given)) return given;
     const config = sdk.make_config();
     const schemes = h.getp(config, "schemes");
-    const primary = placement(h.getpath(&.{ "options", "auth" }, config));
+    const primary = placement(h.getp(at_home(h.getp(config, "options")), "auth"));
     for (schemes.array.data.items) |s| {
         if (std.mem.eql(u8, h.get_str(s, "kind") orelse "", "hmac")) continue;
         if (!std.mem.eql(u8, placement(h.getp(s, "auth")), primary)) continue;

@@ -118,15 +118,17 @@ defmodule ProjectName.HmacTest do
 
     sdk =
       ProjectName.new(
-        S.jm([
-          "test", S.jm(["active", Keyword.get(over, :test, true)]),
-          "apikey", Keyword.get(over, :apikey, @apikey),
-          "secret", Keyword.get(over, :secret, @secret),
-          "base", @base, "prefix", "", "suffix", "",
-          "auth", S.jm(["scheme", scheme() && S.getprop(scheme(), "name")]),
-          "system", S.jm(["fetch", fetch] ++ seam),
-          "feature", Keyword.get(over, :feature, hmac_on())
-        ])
+        ProjectName.Omni.at_path(
+          S.jm([
+            "test", S.jm(["active", Keyword.get(over, :test, true)]),
+            "apikey", Keyword.get(over, :apikey, @apikey),
+            "secret", Keyword.get(over, :secret, @secret),
+            "base", @base, "prefix", "", "suffix", "",
+            "auth", S.jm(["scheme", scheme() && S.getprop(scheme(), "name")]),
+            "system", S.jm(["fetch", fetch] ++ seam),
+            "feature", Keyword.get(over, :feature, hmac_on())
+          ])
+        )
       )
 
     {sdk, fn -> :ets.tab2list(t) |> Enum.map(&elem(&1, 1)) end}
@@ -169,13 +171,15 @@ defmodule ProjectName.HmacTest do
 
   defp live_client(base) do
     ProjectName.new(
-      S.jm([
-        "test", S.jm(["active", false]),
-        "apikey", @apikey, "secret", @secret,
-        "base", base, "prefix", "", "suffix", "",
-        "auth", S.jm(["scheme", S.getprop(scheme(), "name")]),
-        "feature", hmac_on()
-      ])
+      ProjectName.Omni.at_path(
+        S.jm([
+          "test", S.jm(["active", false]),
+          "apikey", @apikey, "secret", @secret,
+          "base", base, "prefix", "", "suffix", "",
+          "auth", S.jm(["scheme", S.getprop(scheme(), "name")]),
+          "feature", hmac_on()
+        ])
+      )
     )
   end
 

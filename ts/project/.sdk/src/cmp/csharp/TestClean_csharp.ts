@@ -450,7 +450,7 @@ public class CleanTest
     {
         try
         {
-            return new ${Name}SDK(Offline(opts));
+            return TestRunner.ExtendedClient(Offline(opts));
         }
         catch (Exception e)
         {
@@ -465,7 +465,7 @@ public class CleanTest
     private static readonly Lazy<bool> Signs = new(() =>
     {
         var sdk = Construct(new Dictionary<string, object?> { ["apikey"] = CanaryApikey, ["secret"] = CanarySecret });
-        var name = StructUtils.GetPath(sdk.OptionsMap(), StructUtils.Jt("auth", "scheme"));
+        var name = StructUtils.GetPath(TestRunner.AtHome(sdk.OptionsMap()), StructUtils.Jt("auth", "scheme"));
         var schemes = StructUtils.GetProp(sdk.GetRootCtx().Config, "schemes") as System.Collections.IList;
         return "hmac".Equals(schemes?.Cast<object?>()
             .FirstOrDefault(s => null != name && name.Equals(StructUtils.GetProp(s, "name"))) is { } scheme
@@ -815,11 +815,11 @@ ${candidateLines}
         Exception? rejected = null;
         try
         {
-            new ${Name}SDK(Offline(new Dictionary<string, object?>
+            new ${Name}SDK(TestRunner.AtPath(Offline(new Dictionary<string, object?>
             {
                 ["apikey"] = new Dictionary<string, object?> { ["value"] = CanaryApikey },
                 ["clean"] = new Dictionary<string, object?> { ["values"] = CanaryValue },
-            }));
+            })));
         }
         catch (Exception e)
         {
@@ -897,7 +897,7 @@ ${candidateLines}
         sinks.AddRange(FormsOf("coded", coded));
 
         // The clean registry holds every credential in plain form, and is no option.
-        var held = Construct(new Dictionary<string, object?> { ["apikey"] = CanaryApikey }).OptionsMap();
+        var held = TestRunner.AtHome(Construct(new Dictionary<string, object?> { ["apikey"] = CanaryApikey }).OptionsMap());
         var heldtext = Render(held);
         Assert.Equal(CanaryApikey, held.GetValueOrDefault("apikey"));
         var heldat = heldtext.IndexOf(CanaryApikey, StringComparison.Ordinal);
@@ -1045,23 +1045,23 @@ ${candidateLines}
         var utility = Construct(new Dictionary<string, object?>()).GetUtility();
         var config = new Dictionary<string, object?>
         {
-            ["options"] = new Dictionary<string, object?>
+            ["options"] = TestRunner.AtPath(new Dictionary<string, object?>
             {
                 ["clean"] = new Dictionary<string, object?>
                 {
                     ["keys"] = "zzsens",
                     ["values"] = "CONFIG-SEEDED-1",
                 },
-            },
+            }),
         };
         var ctx = utility.MakeContext(new Dictionary<string, object?>
         {
             ["utility"] = utility,
             ["config"] = config,
-            ["options"] = new Dictionary<string, object?>
+            ["options"] = TestRunner.AtPath(new Dictionary<string, object?>
             {
                 ["clean"] = new Dictionary<string, object?> { ["values"] = "CALLER-SEEDED-2" },
-            },
+            }),
         }, null);
         ctx.Options = utility.MakeOptions(ctx);
 
@@ -1074,7 +1074,29 @@ ${candidateLines}
         Assert.Equal(Mask, masked?.GetValueOrDefault("my_zzsens"));
         Assert.Equal("y", masked?.GetValueOrDefault("other"));
         Assert.Equal("CONFIG-SEEDED-1",
-            StructUtils.GetPath(config, StructUtils.Jt("options", "clean", "values")));
+            StructUtils.GetPath(TestRunner.AtHome(config["options"] as Dictionary<string, object?>),
+                StructUtils.Jt("clean", "values")));
+    }
+
+    [Fact]
+    public void ACleanSettingRegistersNothingWhereTheModelPlacesIt()
+    {
+        var utility = Construct(new Dictionary<string, object?>()).GetUtility();
+        var ctx = utility.MakeContext(new Dictionary<string, object?>
+        {
+            ["utility"] = utility,
+            ["config"] = new Dictionary<string, object?> { ["options"] = new Dictionary<string, object?>() },
+            ["options"] = TestRunner.AtPath(new Dictionary<string, object?>
+            {
+                ["clean"] = new Dictionary<string, object?> { ["keys"] = "key,pass" },
+            }),
+        }, null);
+        ctx.Options = utility.MakeOptions(ctx);
+
+        Assert.Equal("a key,pass b", utility.Clean(ctx, "a key,pass b"));
+        var masked = utility.Clean(ctx, new Dictionary<string, object?> { ["pass"] = "v" })
+            as Dictionary<string, object?>;
+        Assert.Equal(Mask, masked?.GetValueOrDefault("pass"));
     }
 
     [Fact]
@@ -1084,7 +1106,7 @@ ${candidateLines}
         var ctx = utility.MakeContext(new Dictionary<string, object?>
         {
             ["utility"] = utility,
-            ["options"] = new Dictionary<string, object?> { ["apikey"] = "NOBLOCK-APIKEY-k3j5h7" },
+            ["options"] = TestRunner.AtPath(new Dictionary<string, object?> { ["apikey"] = "NOBLOCK-APIKEY-k3j5h7" }),
         }, null);
         ctx.Options = utility.MakeOptions(ctx);
 
@@ -1454,7 +1476,7 @@ ${candidateLines}
         {
             clean[kv.Key] = kv.Value;
         }
-        return new ${Name}SDK(new Dictionary<string, object?>
+        return TestRunner.ExtendedClient(new Dictionary<string, object?>
         {
             ["base"] = "https://api.example.test",
             ["apikey"] = CanaryApikey,

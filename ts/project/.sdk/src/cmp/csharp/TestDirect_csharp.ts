@@ -585,7 +585,7 @@ ${loadSkipBlock}        if (setup.Live)
             {
                 liveOpts[_kv.Key] = _kv.Value;
             }
-            var liveClient = new ${Name}SDK(liveOpts);
+            var liveClient = new ${Name}SDK(TestRunner.AtPath(liveOpts));
 
             var idmap = new Dictionary<string, object?>();
             var entidRaw = env[${lit(entidEnvVar)}];
@@ -639,7 +639,7 @@ ${exampleIds.map(([key, ex]) => `            idmap.TryAdd(${lit(key)}, ${formatC
                 };
             };
 
-        var client = new ${Name}SDK(new Dictionary<string, object?>
+        var client = new ${Name}SDK(TestRunner.AtPath(new Dictionary<string, object?>
         {
             ["auth"] = null,
             ["base"] = "http://localhost:8080",
@@ -647,7 +647,7 @@ ${exampleIds.map(([key, ex]) => `            idmap.TryAdd(${lit(key)}, ${formatC
             {
                 ["fetch"] = mockFetch,
             },
-        });
+        }));
 
         return new ${entity.Name}DirectSetupResult
         {

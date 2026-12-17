@@ -32,14 +32,14 @@
 // chain is built, so a construction failure of any kind still leaves the
 // gate in place.
 //
-// WHERE THE CREDENTIAL LIVES, and why it is not the options map. As in
-// every port, this feature never writes `options.apikey`. `options_map()`
-// deep-clones on every prepare_auth call and the root options Value is
-// shared by every context, so a feature that mutated it would be visible
-// everywhere at once and would defeat the `auth: null` suppression pin. The
-// resolved credential is held in FEATURE STATE and placed on each request
-// at the transport, where and as prepare_auth places it, so the wire is
-// identical and the options map stays frozen after construction.
+// WHERE THE CREDENTIAL LIVES, and why it is not the options. As in every
+// port, this feature never writes the apikey option. The option table on
+// the root context is what every request reads, so a feature that wrote into
+// it would be visible everywhere at once and would defeat the `auth: null`
+// suppression pin. The resolved credential is held in FEATURE STATE and
+// placed on each request at the transport, where and as prepare_auth places
+// it, so the wire is identical and the table stays frozen after
+// construction.
 //
 // EXCHANGE: some APIs will not take a long-lived credential at all. What
 // the chain resolves is then a REFRESH token, which buys a short-lived
@@ -83,6 +83,7 @@ const err = @import("../core/error.zig");
 const types = @import("../core/types.zig");
 const utility = @import("../core/utility.zig");
 const sup = @import("support.zig");
+const option = @import("../utility/option.zig");
 
 // NAMED BUILD MODULES, not paths: the vendored trees under feature/secrets/
 // are the roots of the `sekreto` and `sekretoplugins` modules build.zig
@@ -131,10 +132,9 @@ const Exchange = struct {
 /// so the wrapper's closure context and the feature share it.
 pub const State = struct {
     /// The root context this feature was initialised against: its `client`
-    /// carries the mode (test mode buys nothing) and its `options` are the
-    /// resolved live options, READ-ONLY here - see the header note.
+    /// carries the mode (test mode buys nothing) and its option table holds
+    /// the resolved options, READ-ONLY here - see the header note.
     rootctx: ?*Context = null,
-    liveopts: Value = .{ .null = {} },
 
     /// What prepare_auth was generated from: the config declares auth only
     /// where it places a credential, and composes Basic where the primary or
@@ -273,23 +273,18 @@ pub const SecretsFeature = struct {
 
         const st = self.state;
         st.rootctx = ctx;
-        st.liveopts = ctx.options;
 
-        const declared = h.getpath(&.{ "options", "auth" }, ctx.config);
-        st.declared = declared == .object;
-        st.basic = st.declared and switch (h.getp(declared, "basic")) {
-            .bool => |b| b,
-            else => false,
-        };
+        st.declared = option.config_option(ctx, option.entry("auth")) == .object;
+        st.basic = st.declared and h.veq(option.config_option(ctx, option.entry("auth.basic")), h.vbool(true));
         const schemes = h.getp(ctx.config, "schemes");
         if (schemes == .array) {
             for (schemes.array.data.items) |scheme| {
                 if (std.mem.eql(u8, h.get_str(scheme, "kind") orelse "", "basic")) st.basic = true;
             }
         }
-        const credin = h.get_str(declared, "in") orelse "";
+        const credin = str_of(option.config_option(ctx, option.entry("auth.in")));
         if (std.mem.eql(u8, credin, "query") or std.mem.eql(u8, credin, "cookie")) st.credin = credin;
-        const credname = h.get_str(declared, "name") orelse "";
+        const credname = str_of(option.config_option(ctx, option.entry("auth.name")));
         if (0 != credname.len) st.credname = credname;
 
         // Wrap the transport FIRST. The fail-closed gate needs the seam
@@ -352,7 +347,7 @@ pub const SecretsFeature = struct {
                 seats[0] = .{ .key = st.secretname, .value = sup.fopt_str(xopts, "refresh", "") };
             }
         } else {
-            seats[0] = .{ .key = st.secretname, .value = h.get_str(st.liveopts, "apikey") orelse "" };
+            seats[0] = .{ .key = st.secretname, .value = str_of(client_option(st, "apikey")) };
         }
 
         var specs: std.ArrayList(sekreto.ProviderSpec) = .empty;
@@ -697,8 +692,8 @@ fn lookup(st: *State, ctx: *Context, s: *sekreto.Sekreto, name: []const u8) E!?[
 fn hold(st: *State, ctx: *Context) E!void {
     if (0 == st.cred.len) {
         // A starting access token supplied as the OPTION: read from the
-        // frozen options map (no feature ever writes it).
-        st.cred = h.get_str(st.liveopts, "apikey") orelse "";
+        // frozen option table (no feature ever writes it).
+        st.cred = str_of(client_option(st, "apikey"));
     }
     if (0 != st.cred.len) {
         // A starting access token was supplied. Spend it: if it is stale
@@ -780,29 +775,25 @@ fn spent(st: *State, res: Value) bool {
     return false;
 }
 
-// Is auth ACTIVE? Read the raw map rather than through getp, which applies
-// the Group A rule and reads a stored null as "no value" - so it cannot tell
-// an absent auth from a suppressed one, and only the latter is a
-// suppression. Same reading make_options uses to preserve `auth: null`.
-fn auth_active(options: Value) bool {
-    return switch (options) {
-        .object => |m| if (m.get("auth")) |a| a == .object else false,
-        else => false,
-    };
+// An option of the client, as its table holds it.
+fn client_option(st: *State, id: []const u8) Value {
+    const ctx = st.rootctx orelse return h.vnull();
+    return option.held(ctx, option.entry(id));
+}
+
+fn str_of(v: Value) []const u8 {
+    return if (v == .string) v.string else "";
 }
 
 // prepare_auth's decision: auth the config declares, not suppressed by
 // `auth: null`.
 fn auth_on(st: *State) bool {
-    return st.declared and auth_active(st.liveopts);
+    return st.declared and client_option(st, "auth") == .object;
 }
 
 // Under Basic the token is the key half, as apikey is: prepare_auth's pair.
 fn pair(st: *State, token: []const u8) []const u8 {
-    const secret: []const u8 = switch (h.getp(st.liveopts, "secret")) {
-        .string => |s| s,
-        else => "",
-    };
+    const secret = str_of(client_option(st, "password"));
     const text = std.fmt.allocPrint(h.A(), "{s}:{s}", .{ token, secret }) catch return token;
     const enc = std.base64.standard.Encoder;
     const buf = h.A().alloc(u8, enc.calcSize(text.len)) catch return token;
@@ -819,7 +810,7 @@ fn reauth(st: *State, url: []const u8, fetchdef: Value, token: []const u8) []con
         return url;
     }
 
-    const name: []const u8 = switch (h.getpath(&.{ "auth", "name" }, st.liveopts)) {
+    const name: []const u8 = switch (client_option(st, "auth.name")) {
         .string => |s| if (0 == s.len) st.credname else s,
         else => st.credname,
     };
@@ -882,7 +873,7 @@ fn reheader(st: *State, fetchdef: Value, token: []const u8) void {
     if (headers != .object) return;
 
     // The header prepare_auth writes: auth.name, lower-cased.
-    const name: []const u8 = switch (h.getpath(&.{ "auth", "name" }, st.liveopts)) {
+    const name: []const u8 = switch (client_option(st, "auth.name")) {
         .string => |s| if (s.len == 0) HEADER_AUTH else std.ascii.allocLowerString(h.A(), s) catch HEADER_AUTH,
         else => HEADER_AUTH,
     };
@@ -893,16 +884,10 @@ fn reheader(st: *State, fetchdef: Value, token: []const u8) void {
         return;
     }
 
-    const basic = st.basic and switch (h.getpath(&.{ "auth", "basic" }, st.liveopts)) {
-        .bool => |b| b,
-        else => false,
-    };
+    const basic = st.basic and h.veq(client_option(st, "auth.basic"), h.vbool(true));
     const value = if (basic) pair(st, token) else token;
 
-    const prefix: []const u8 = switch (h.getpath(&.{ "auth", "prefix" }, st.liveopts)) {
-        .string => |s| s,
-        else => "",
-    };
+    const prefix = str_of(client_option(st, "auth.prefix"));
 
     // Empty prefix (a raw apiKey credential) must not add a leading space.
     if (0 == prefix.len) {
@@ -947,24 +932,22 @@ fn buy(st: *State, ctx: *Context) E![]const u8 {
             if (0 == one[0].len) {
                 return ctx.fail(ERRCODE, std.fmt.allocPrint(
                     h.A(),
-                    "secrets: no client credentials: the provider chain has no '{s}', and feature.secrets.exchange.{s} is unset",
-                    .{ one[1], one[2] },
+                    "secrets: no client credentials: the provider chain has no '{s}', and {s}.{s} is unset",
+                    .{ one[1], option.feature_path("secrets", "exchange"), one[2] },
                 ) catch "secrets: no client credentials");
             }
         }
     } else if (0 == st.refresh.len) {
         return ctx.fail(ERRCODE, std.fmt.allocPrint(
             h.A(),
-            "secrets: no refresh token: the provider chain has no '{s}', and feature.secrets.exchange.refresh is unset",
-            .{st.secretname},
+            "secrets: no refresh token: the provider chain has no '{s}', and {s}.refresh is unset",
+            .{ st.secretname, option.feature_path("secrets", "exchange") },
         ) catch "secrets: no refresh token");
     }
 
-    const options: Value = if (ctx.client) |client| client.options_map() else st.liveopts;
-
     // Without exchange.url the token endpoint is RELATIVE to the base, which
     // already carries whatever account or tenant segment the server URL declares.
-    const base = std.mem.trimEnd(u8, h.get_str(options, "base") orelse "", "/");
+    const base = std.mem.trimEnd(u8, str_of(client_option(st, "base")), "/");
     const path = std.mem.trimStart(u8, x.path, "/");
     const url = if (0 < x.url.len) x.url else std.fmt.allocPrint(h.A(), "{s}/{s}", .{ base, path }) catch x.path;
 
@@ -980,7 +963,7 @@ fn buy(st: *State, ctx: *Context) E![]const u8 {
         .{ .name = "content-type", .value = "application/json" },
     };
 
-    const sysfetch = h.getpath(&.{ "system", "fetch" }, options);
+    const sysfetch = client_option(st, "system.fetch");
 
     var res = try send(ctx, sysfetch, url, x.method, headers, body);
 

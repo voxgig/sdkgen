@@ -77,7 +77,9 @@ public abstract class SdkClient {
       this.mode = "test";
     }
 
-    this.rootctx.options = this.options;
+    // A copy, as the context is the caller's to reach: the client reads its
+    // table, and optionsMap copies the map the table was read from.
+    this.rootctx.options = (Map<String, Object>) Struct.clone(this.options);
 
     // Add features in the resolved order (makeOptions puts an explicit list
     // order first, else defaults to test-first). Ordering matters: the `test`

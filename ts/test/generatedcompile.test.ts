@@ -21089,11 +21089,13 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
       return null == lua || null == toolchain('busted') || !probeOk(lua, ['-e', 'require "dkjson"'])
         ? null : makeTest()
     },
+    ran: /^[1-9]\d* success(es)? \/ 0 failures \/ 0 errors \//m,
   },
   {
     target: 'csharp',
     needs: 'make and dotnet',
     command: () => null == toolchain('dotnet') ? null : makeTest(),
+    ran: /Passed!\s+-\s+Failed:\s+0, Passed:\s+[1-9]/,
   },
   {
     target: 'java',
@@ -21108,6 +21110,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
       const gradle = 'win32' === process.platform ? null : toolchain('gradle')
       return null == gradle ? null : makeTest(['GRADLE=' + gradle])
     },
+    ran: /^\s*clean: swept [1-9]\d* surface\(s\), 0 leak\(s\)$/m,
   },
   {
     target: 'scala',
@@ -21117,11 +21120,13 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
       return null == scalacli || !probeOk(scalacli, ['--version']) ||
         null == toolchain('java') || null == toolchain('javac') ? null : makeTest()
     },
+    ran: /^clean: swept [1-9]\d* surface\(s\), 0 leak\(s\)$/m,
   },
   {
     target: 'swift',
     needs: 'make and swift',
     command: () => null == toolchain('swift') ? null : makeTest(),
+    ran: /^\s*Executed [1-9]\d* tests?, with (?:[1-9]\d* tests? skipped and )?0 failures\b/m,
   },
   {
     target: 'rust',
@@ -21151,22 +21156,26 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
     target: 'zig',
     needs: 'make and zig 0.16',
     command: () => null == zigTest('') ? null : makeTest(),
+    ran: /^Build Summary: \d+\/\d+ steps succeeded; [1-9]\d*\/\d+ tests passed/m,
   },
   {
     target: 'clojure',
     needs: 'make and the Clojure CLI',
     command: () => null == toolchain('clojure') ? null : makeTest(),
+    ran: /^SDK: PASS [1-9]\d*  FAIL 0\b/m,
   },
   {
     target: 'elixir',
     needs: 'elixir + mix',
     command: () => mixTest([]),
     twice: true,
+    ran: /^(?:\d+ doctests?, )?[1-9]\d* tests?, 0 failures\b/m,
   },
   {
     target: 'ocaml',
     needs: 'ocamlc, make and a C compiler',
     command: () => ocamlMake('test'),
+    ran: /^SDK PASS [1-9]\d* {2}FAIL 0$/m,
   },
 ]
 
@@ -22755,7 +22764,7 @@ const JVM_METHOD_APPENDS = 9400
 function appendedJson(src: string, method: string): string {
   const start = src.search(new RegExp('(?:String|fun|def) ' + method + '\\(\\)'))
   ok(0 <= start, 'no method ' + method + ' in the source')
-  const body = src.slice(start, src.indexOf('toString()', start))
+  const body = src.slice(start, src.indexOf('toString', start))
   return [...body.matchAll(/\.append\(("(?:[^"\\]|\\.)*")\)/g)]
     .map((m) => JSON.parse(m[1].replace(/\\(.)/g, (pair, c) => '$' === c ? c : pair))).join('')
 }

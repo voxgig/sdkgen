@@ -4,10 +4,18 @@ import * as Path from 'node:path'
 
 import {
   camelify,
+  envName,
   exampleValue,
+  fact,
+  optionPairs,
   requiredItems,
+  serverVariableOption,
   stringLiteral,
 } from '@voxgig/sdkgen'
+
+import type { OptionPairs } from '@voxgig/sdkgen'
+
+import { KIT } from '@voxgig/apidef'
 
 import {
   clone,
@@ -107,7 +115,62 @@ function scalaListMatch(entity: any): string {
 }
 
 
+// A put per option on the map `on`, each at its record's path. A block is one
+// java.util.Map.of where `inline` says so, else a map declared before its own puts.
+function scalaOptionPuts(pairs: OptionPairs, on: string, taken: string[],
+  inline: (block: OptionPairs) => boolean = () => false): string {
+  return pairs.map(([key, value]) => {
+    if (!Array.isArray(value) || inline(value)) {
+      return on + '.put(' + JSON.stringify(key) + ', ' +
+        (Array.isArray(value) ? scalaOptionMap(value) : value) + ')\n'
+    }
+    let name = scalaVarName(key)
+    for (let n = 2; taken.includes(name); n++) {
+      name = scalaVarName(key) + n
+    }
+    taken.push(name)
+    return 'val ' + name + ' = new java.util.LinkedHashMap[String, Object]()\n' +
+      scalaOptionPuts(value, name, taken, inline) +
+      on + '.put(' + JSON.stringify(key) + ', ' + name + ')\n'
+  }).join('')
+}
+
+
+function scalaOptionMap(pairs: OptionPairs): string {
+  return javaMapOf(pairs.map(([key, value]) =>
+    JSON.stringify(key) + ', ' + (Array.isArray(value) ? scalaOptionMap(value) : value)), 'java.util.')
+}
+
+
+// The options a quick start's client is given: its credential read from the
+// environment where the start shows one, and each server variable the URL has
+// no default for.
+function quickOptions(model: any, showKey: boolean, showSecret: boolean): OptionPairs {
+  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  return optionPairs(model, [
+    ...(showKey ? [['apikey', `System.getenv("${envName(model)}_APIKEY")`] as [string, any]] : []),
+    ...(showSecret ?
+      [['password', `System.getenv("${envName(model)}_SECRET")`] as [string, any]] : []),
+    ...(0 === svars.length ? [] : [[serverVariableOption(model),
+      svars.map((v: any) => [v.name, `"<${v.name}>"`])] as [string, any]]),
+  ])
+}
+
+
+function quickClient(model: any, options: OptionPairs): string {
+  const SDK = model.const.Name + 'SDK'
+  return 0 === options.length ? `val client = new ${SDK}()` :
+    'val options = new java.util.LinkedHashMap[String, Object]()\n' +
+    scalaOptionPuts(options, 'options', ['options', 'client']) +
+    `val client = new ${SDK}(options)`
+}
+
+
 export {
+  quickClient,
+  quickOptions,
+  scalaOptionMap,
+  scalaOptionPuts,
   scalaLit,
   scalaListMatch,
   cleanModel,

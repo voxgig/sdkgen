@@ -31,11 +31,11 @@ public class CustomUtilityTest
             utilityOpt[name] = Util(name.ToUpperInvariant());
         }
 
-        var client = ProjectNameSDK.TestSDK(null, new Dictionary<string, object?>
+        var client = ProjectNameSDK.TestSDK(null, TestRunner.AtPath(new Dictionary<string, object?>
         {
             ["apikey"] = "APIKEY01",
             ["utility"] = utilityOpt,
-        });
+        }));
 
         var u = client.GetUtility();
 
@@ -89,11 +89,11 @@ public class CustomUtilityTest
         // client is not live", so a REQUIRED OpenAPI server variable resolves
         // to a deterministic test-<name> instead of failing construction. It
         // installs no transport, so the override under test still stands.
-        var client = new ProjectNameSDK(new Dictionary<string, object?>
+        var client = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
         {
             ["test"] = new Dictionary<string, object?> { ["active"] = true },
             ["utility"] = new Dictionary<string, object?> { ["fetcher"] = scripted },
-        });
+        }));
 
         var u = client.GetUtility();
 
@@ -131,11 +131,11 @@ public class CustomUtilityTest
         // client is not live", so a REQUIRED OpenAPI server variable resolves
         // to a deterministic test-<name> instead of failing construction. It
         // installs no transport, so the override under test still stands.
-        var client = new ProjectNameSDK(new Dictionary<string, object?>
+        var client = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
         {
             ["test"] = new Dictionary<string, object?> { ["active"] = true },
             ["utility"] = new Dictionary<string, object?> { ["fetcher"] = scripted },
-        });
+        }));
 
         var u = client.GetUtility();
         Assert.False(u.Custom.ContainsKey("fetcher"),
@@ -155,14 +155,14 @@ public class CustomUtilityTest
         // client is not live", so a REQUIRED OpenAPI server variable resolves
         // to a deterministic test-<name> instead of failing construction. It
         // installs no transport, so the override under test still stands.
-        var client = new ProjectNameSDK(new Dictionary<string, object?>
+        var client = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
         {
             ["test"] = new Dictionary<string, object?> { ["active"] = true },
             ["utility"] = new Dictionary<string, object?>
             {
                 ["notAUtilityMember"] = Util("EXTRA"),
             },
-        });
+        }));
 
         Assert.True(client.GetUtility().Custom.ContainsKey("notAUtilityMember"),
             "an unknown utility key was dropped instead of kept in Custom");

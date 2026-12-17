@@ -405,7 +405,7 @@ public partial class BinaryTest
         var read = new List<Slot>();
         var write = new List<Slot>();
         var multipart = new List<Slot>();
-        var probe = new ProjectNameSDK(new Dictionary<string, object?> { ["base"] = "http://127.0.0.1:1", ["auth"] = null });
+        var probe = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?> { ["base"] = "http://127.0.0.1:1", ["auth"] = null }));
         var accessors = Accessors(probe);
         var entities = SdkConfig.SharedConfig().GetValueOrDefault("entity") as Dictionary<string, object?> ??
             new Dictionary<string, object?>();
@@ -524,7 +524,7 @@ public partial class BinaryTest
         {
             options[kv.Key] = kv.Value;
         }
-        return new ProjectNameSDK(options);
+        return new ProjectNameSDK(TestRunner.AtPath(options));
     }
 
     private static (ProjectNameEntityBase Ent, IBinaryHandle H) HandleOf(ProjectNameSDK sdk, Slot slot)
@@ -1315,7 +1315,7 @@ public partial class BinaryTest
         return ProjectNameSDK.TestSDK(Map(
             ("entity", Map((slot.Entity, Map(("p1", Params(slot.Point)))))),
             ("binary", Map((slot.Entity, Map(("p1", Map(("" == slot.Name ? "$body" : slot.Name, seed)))))))),
-            Map(("feature", Map(("binary", Map(("active", true)))))));
+            TestRunner.AtPath(Map(("feature", Map(("binary", Map(("active", true))))))));
     }
 
     private static List<(string Name, Action Run)> StoreCases()
@@ -1344,7 +1344,7 @@ public partial class BinaryTest
                     ("entity", Map((slot.Entity, Map(("p1", Params(slot.Point)))))),
                     ("binary", Map((slot.Entity, Map(("p1", Map(("" == slot.Name ? "$body" : slot.Name,
                         Map(("data", Seeded(slot).Select(b => (object?)(int)b).ToList())))))))))),
-                    Map(("feature", Map(("binary", Map(("active", true)))))));
+                    TestRunner.AtPath(Map(("feature", Map(("binary", Map(("active", true))))))));
                 var (_, h) = HandleOf(sdk, slot);
                 Check(h.Bytes().SequenceEqual(Seeded(slot)), "the seed differs");
                 var media = ((slot.Point.GetValueOrDefault("response") as Dictionary<string, object?>)?

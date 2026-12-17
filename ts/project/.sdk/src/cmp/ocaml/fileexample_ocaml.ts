@@ -1,11 +1,12 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, canonScalarKey,
   fileMethods, entitySession, fileExampleVarName,
+  optionPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
-import { entityModule, ocamlString, ocamlVarName } from './utility_ocaml'
+import { entityModule, ocamlOptions, ocamlString, ocamlVarName } from './utility_ocaml'
 
 import { LANG } from './Language_ocaml'
 
@@ -83,8 +84,10 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const accessor = ocamlVarName(ent.name)
   const eVar = fileExampleVarName(accessor, LANG, LOCALS)
   const handle = handleOf(ent, eVar)
-  const opened = feature ? 'let client = Sdk_client.make (jo [("feature", jo [("binary", ' +
-    'jo [("active", Bool true)])])])\n' : ''
+  const opened = feature ? 'let client = Sdk_client.make (' +
+    ocamlOptions(optionPairs(model, [['feature.binary.active', 'Bool true']])) + ')\n' : ''
+  const buffer = optionPath(model, 'limit.buffer')
+  const within = null == buffer ? '' : ', within `' + buffer + '`'
   const digest = plugins.includes('digest')
   const resumes = plugins.includes('resume')
   const instance = 'let ' + eVar + ' = Sdk_client.' + accessor + ' client Noval\n'
@@ -154,9 +157,9 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         returns: 'string',
         desc: feature ?
           'The content as a string of bytes, whole or one `"range"` (`{ start, length }` or ' +
-          '`{ last }`, as a map of `Num`), within `maxBuffer`. Options: `"range"`, ' +
+          '`{ last }`, as a map of `Num`)' + within + '. Options: `"range"`, ' +
           '`"acceptWhole"`, `"ifMatch"`.' :
-          'The whole content as a string of bytes, within `maxBuffer`.',
+          'The whole content as a string of bytes' + within + '.',
       },
       put: {
         name: '`bh_put`',

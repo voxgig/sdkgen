@@ -1,5 +1,5 @@
 
-import { cmp, Content, envName, canonKey, canonScalarKey, opRequestShape, entityIdField, entityDataIdField, entityOps, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList, entityListVar, hasParamAncestors } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, opRequestShape, entityIdField, entityDataIdField, entityOps, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList, entityListVar, hasParamAncestors } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,7 +7,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { ocamlVarName, ocamlListMatch, ocamlString } from './utility_ocaml'
+import { ocamlVarName, ocamlListMatch, ocamlString, quickClient } from './utility_ocaml'
 
 import { LANG } from './Language_ocaml'
 
@@ -34,16 +34,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
   // The constructor refuses a templated URL it has no value for, so the quick
   // start passes each variable the URL uses with no default.
-  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const ctorFields = [
-    ...(showKey ? [`("apikey", Str (Sys.getenv "${envName(model)}_APIKEY"))`] : []),
-    ...(showSecret ? [`("secret", Str (Sys.getenv "${envName(model)}_SECRET"))`] : []),
-    ...(0 === svars.length ? [] : [`("server", jo [` +
-      svars.map((v: any) => `("${v.name}", Str "<${v.name}>")`).join('; ') + `])`]),
-  ]
-  const ctor = 0 === ctorFields.length
-    ? `Sdk_client.make0 ()`
-    : `Sdk_client.make (jo [${ctorFields.join('; ')}])`
+  const ctor = quickClient(model, showKey, showSecret)
 
   Content(`### ${++step}. Create a client
 

@@ -9,6 +9,8 @@ using System.Text.RegularExpressions;
 
 using Voxgig.Struct;
 
+using ProjectNameSdk.Util;
+
 using static ProjectNameSdk.Feature.FeatureOptions;
 
 namespace ProjectNameSdk.Feature;
@@ -42,7 +44,7 @@ public class HmacFeature : BaseFeature
             return;
         }
 
-        Format = SigningFormat(ctx.Options);
+        Format = SigningFormat(ctx);
         if (null == Format)
         {
             return;
@@ -69,24 +71,25 @@ public class HmacFeature : BaseFeature
     private Dictionary<string, object?> Sign(Context ctx, string url, Dictionary<string, object?> fetchdef)
     {
         var format = Format!;
-        var options = ctx.Options ?? new Dictionary<string, object?>();
-        var testmode = StructUtils.GetPath(options, StructUtils.Jt("__derived__", "testmode")) is bool tm && tm;
+        var testmode = SdkOption.Option(ctx, SdkOption.DERIVED.TestMode) is true;
 
         var held = Held();
-        var id = Filled(held) ? held! : StructUtils.GetProp(options, "apikey") as string ?? "";
-        var secret = StructUtils.GetProp(options, "secret") as string ?? "";
+        var id = Filled(held) ? held! : SdkOption.Option(ctx, SdkOption.OPTION["apikey"]) as string ?? "";
+        var secret = SdkOption.Option(ctx, SdkOption.OPTION["password"]) as string ?? "";
         if ("" == id || "" == secret)
         {
             if (testmode)
             {
                 return fetchdef;
             }
-            throw Refuse(ctx, "hmac_credential", "the hmac scheme signs with the apikey and secret " +
-                "options, and " + ("" != id ? "secret" : "apikey") + " is not set");
+            throw Refuse(ctx, "hmac_credential", "the hmac scheme signs with the " + SdkOption.Path("apikey") +
+                " and " + SdkOption.Path("password") + " options, and " +
+                SdkOption.Path("" != id ? "password" : "apikey") + " is not set");
         }
 
         var key = KeyBytes(secret, Str(format, "decode")) ??
-            throw Refuse(ctx, "hmac_secret", "the secret option is not " + Str(format, "decode"));
+            throw Refuse(ctx, "hmac_secret",
+                "the " + SdkOption.Path("password") + " option is not " + Str(format, "decode"));
 
         var signParts = Parts(format, "sign");
         var valueParts = Parts(format, "value");
@@ -103,7 +106,11 @@ public class HmacFeature : BaseFeature
             fetchdef = WithBodyType(fetchdef);
         }
 
-        var seam = testmode ? StructUtils.GetProp(options, "system") : null;
+        var seam = testmode ? new Dictionary<string, object?>
+        {
+            ["now"] = SdkOption.Option(ctx, SdkOption.OPTION["system.now"]),
+            ["nonce"] = SdkOption.Option(ctx, SdkOption.OPTION["system.nonce"]),
+        } : null;
         var nonce = StructUtils.GetProp(format, "nonce");
         var bodyFormat = StructUtils.GetProp(format, "body");
         var at = new Uri(new Uri("file:///"), url);
@@ -154,10 +161,10 @@ public class HmacFeature : BaseFeature
     }
 
     // The chosen scheme's format; none where the client authenticates some other way.
-    public static Dictionary<string, object?>? SigningFormat(Dictionary<string, object?>? options)
+    public static Dictionary<string, object?>? SigningFormat(Context ctx)
     {
-        var scheme = StructUtils.GetPath(options, StructUtils.Jt("__derived__", "scheme"));
-        return null == StructUtils.GetProp(options, "auth") || !"hmac".Equals(StructUtils.GetProp(scheme, "kind"))
+        var scheme = SdkOption.Option(ctx, SdkOption.DERIVED.Scheme);
+        return null == SdkOption.Option(ctx, SdkOption.OPTION["auth"]) || !"hmac".Equals(StructUtils.GetProp(scheme, "kind"))
             ? null : StructUtils.GetProp(scheme, "hmac") as Dictionary<string, object?>;
     }
 

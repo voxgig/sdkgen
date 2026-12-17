@@ -54,11 +54,15 @@ let make_clean_config (cleanopts : value) : value =
       ("min", vint_of (max 1 (count_opt (getp cleanopts "min") 4)))]
 
 (* A context without a registry (make_error accepts a bare one) still masks
- * by the schema defaults. *)
+ * by the schema defaults, read where the option records put them. *)
 let clean_config (ctx : ctx) : value =
   match ctx.c_cleancfg with
   | Map _ as m -> m
-  | _ -> make_clean_config (getp (Sdk_schema.opt_spec_value ()) "clean")
+  | _ ->
+    let spec = Sdk_schema.opt_spec_value () in
+    make_clean_config (jo (List.map (fun key ->
+        (key, Sdk_option.walk spec (Sdk_option.entry ("clean." ^ key)).oe_keys))
+        ["active"; "keys"; "mask"; "hint"; "min"]))
 
 let str_values (v : value) : string list =
   match v with List r -> List.filter_map (function Str s -> Some s | _ -> None) !r | _ -> []
@@ -120,7 +124,7 @@ let sensitive_key (cfg : value) (key : string option) : bool =
 (* Every scalar under a sensitive name, at any depth and of any shape: a
  * credential mistyped as a map or a number is still a credential, and the
  * validation error that rejects it quotes it. *)
-let clean_add_sensitive (ctx : ctx) (v : value) : unit =
+let clean_add_sensitive ?(under = false) (ctx : ctx) (v : value) : unit =
   let cfg = clean_config ctx in
   let rec walk v under depth seen =
     if depth < clean_maxdepth then begin
@@ -134,7 +138,7 @@ let clean_add_sensitive (ctx : ctx) (v : value) : unit =
         List.iter (fun x -> walk x under (depth + 1) (v :: seen)) !r
       | _ -> ()
     end in
-  walk v false 0 []
+  walk v under 0 []
 
 (* A registered value used as a property name is masked like any other
  * string; names that mask alike take a counter, so none is lost. *)

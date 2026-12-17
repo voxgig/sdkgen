@@ -111,16 +111,15 @@ private fun selectPoint(ctx: Context): Map<String, Any?> {
   }
 
   val op = ctx.op
-  val options = ctx.options
 
-  val allowOpRaw = Struct.getpath(options, listOf("allow", "op"))
-  val allowOp = if (allowOpRaw is String) allowOpRaw else ""
-  if (opKeys(ctx).none { Helpers.allowed(allowOpRaw, it) }) {
+  val allowop = Option.option(ctx, Option.DERIVED.allowop)
+  if (opKeys(ctx).none { Option.allows(allowop, it) }) {
+    val allowOp = Option.option(ctx, Option.OPTION["allow.op"]) as? String ?: ""
     val action = opAction(ctx)
     throw ctx.makeError(
       "point_op_allow",
       "Operation \"" + op.name + (if (action == null) "" else ":" + action) +
-        "\" not allowed by SDK option allow.op value: \"" + allowOp + "\"",
+        "\" not allowed by SDK option " + Option.path("allow.op") + " value: \"" + allowOp + "\"",
     )
   }
 

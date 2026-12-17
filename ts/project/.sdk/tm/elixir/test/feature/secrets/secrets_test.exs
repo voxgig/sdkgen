@@ -40,7 +40,7 @@ defmodule ProjectName.SecretsTest do
   # auth places no credential, and the tests that assert on the one it
   # places skip. Decided as this file compiles, which `mix test` does after
   # the SDK, so ExUnit can skip them and say so.
-  @noauth if(nil == S.getprop(S.getprop(ProjectName.Config.shared_config(), "options"), "auth"),
+  @noauth if(nil == S.getprop(ProjectName.Omni.at_home(S.getprop(ProjectName.Config.shared_config(), "options")), "auth"),
             do: "this SDK's config declares no auth, so it places no credential")
   if @noauth, do: IO.puts("SKIP secrets: " <> @noauth)
 
@@ -52,7 +52,7 @@ defmodule ProjectName.SecretsTest do
   @base "http://raw.test/api"
 
   # Where the credential travels, as the config says prepare_auth places it.
-  @credin (case S.getpath(ProjectName.Config.shared_config(), "options.auth.in") do
+  @credin (case S.getpath(ProjectName.Omni.at_home(S.getprop(ProjectName.Config.shared_config(), "options")), "auth.in") do
              where when is_binary(where) and where != "" -> where
              _ -> "header"
            end)
@@ -64,7 +64,7 @@ defmodule ProjectName.SecretsTest do
   defp default_auth do
     case :persistent_term.get({__MODULE__, :default_auth}, nil) do
       nil ->
-        auth = S.getprop(ProjectName.options_map(ProjectName.test(nil, keyed(nil))), "auth")
+        auth = S.getprop(ProjectName.Omni.at_home(ProjectName.options_map(ProjectName.test(nil, keyed(nil)))), "auth")
         name = S.getprop(auth, "name")
         prefix = S.getprop(auth, "prefix")
 
@@ -228,7 +228,10 @@ defmodule ProjectName.SecretsTest do
     ProjectName.new(keyed(opts))
   end
 
-  defp keyed(opts), do: ProjectName.Omni.keyed(opts) || opts
+  # Options at this SDK's model paths, pinned to a scheme placing a key.
+  defp keyed(opts), do: ProjectName.Omni.at_path(ProjectName.Omni.keyed(opts) || opts)
+
+  defp held(client, id), do: S.getprop(ProjectName.Omni.at_home(ProjectName.options_map(client)), id)
 
   defp secrets(fopts) do
     node = S.jm(["active", true])
@@ -406,7 +409,7 @@ defmodule ProjectName.SecretsTest do
 
       # The suppression survives option validation rather than being replaced
       # by the optspec's default auth map.
-      assert S.getprop(ProjectName.options_map(client), "auth") == nil
+      assert held(client, "auth") == nil
     end
 
     test "active: auth nil suppresses an EXPLICIT apikey too" do
@@ -454,14 +457,11 @@ defmodule ProjectName.SecretsTest do
       assert Secrets.credential(client) == ""
     end
 
-    # WHERE THE CREDENTIAL LIVES: in feature state, NEVER in the shared
-    # options map. That is the structural choice the header of
-    # feature/secrets.ex spends two paragraphs on - the options node is the
-    # client's single live struct node, read raw by every concurrent
-    # operation, so a feature that wrote into it would race them - and
-    # nothing else here would notice it being undone: publish the resolved
-    # token into `_liveopts` before `reauth` and every case above stays
-    # green, because the wire sees the same header either way.
+    # WHERE THE CREDENTIAL LIVES: in feature state, NEVER in the options
+    # map. That is the structural choice the header of feature/secrets.ex
+    # states, and nothing else here would notice it being undone: publish
+    # the resolved token into the client's options before `reauth` and every
+    # case above stays green, because the wire sees the same header either way.
     #
     # So this pins the map itself, on BOTH sides of a resolution, and the
     # control leg comes first: the request must reach the transport exactly
@@ -473,7 +473,7 @@ defmodule ProjectName.SecretsTest do
 
       # What the map holds BEFORE anything is resolved. make_options
       # normalises an omitted apikey to "", and that is what must survive.
-      before = S.getprop(ProjectName.options_map(client), "apikey")
+      before = held(client, "apikey")
       refute credential?(before, "RAWKEY01")
 
       assert S.getprop(ProjectName.direct(client, S.jm(["path", "/thing"])), "ok") == true
@@ -486,10 +486,9 @@ defmodule ProjectName.SecretsTest do
       auth_is(hd(api(r)), "RAWKEY01")
       assert Secrets.credential(client) == "RAWKEY01", "the feature state holds the credential"
 
-      # THE RULE. The public clone, and the live node behind it - the one
-      # prepare_auth clones on every request and the feature keeps as
-      # `_liveopts` - both unchanged, and neither carrying the token.
-      after_ = S.getprop(ProjectName.options_map(client), "apikey")
+      # THE RULE. The public copy, and the map behind it that the client
+      # reads, both unchanged, and neither carrying the token.
+      after_ = held(client, "apikey")
 
       assert after_ == before,
              "resolving the credential changed options.apikey from " <>
@@ -499,7 +498,7 @@ defmodule ProjectName.SecretsTest do
       refute credential?(after_, "RAWKEY01"),
              "the resolved credential was published into the options map"
 
-      live = S.getprop(S.getprop(client, "options"), "apikey")
+      live = S.getpath(S.getprop(client, "_options"), ProjectName.Omni.path_of("apikey"))
 
       assert live == before,
              "the LIVE options node was written: " <> inspect(live)
@@ -509,7 +508,7 @@ defmodule ProjectName.SecretsTest do
       ProjectName.direct(client, S.jm(["path", "/again"]))
       assert length(api(r)) == 2
       auth_is(Enum.at(api(r), 1), "RAWKEY01")
-      assert S.getprop(ProjectName.options_map(client), "apikey") == before
+      assert held(client, "apikey") == before
     end
 
     # sekreto's miss-vs-error invariant: a MISS falls through to the next
@@ -980,7 +979,7 @@ defmodule ProjectName.SecretsTest do
 
       r = recorder()
       client = exchange_sdk(r)
-      before = S.getprop(ProjectName.options_map(client), "apikey")
+      before = held(client, "apikey")
 
       ProjectName.direct(client, S.jm(["path", "/thing"]))
 
@@ -990,7 +989,7 @@ defmodule ProjectName.SecretsTest do
       auth_is(hd(api(r)), "ACCESS01")
       assert Secrets.credential(client) == "ACCESS01"
 
-      after_ = S.getprop(ProjectName.options_map(client), "apikey")
+      after_ = held(client, "apikey")
 
       assert after_ == before,
              "the token purchase changed options.apikey from " <> inspect(before) <>

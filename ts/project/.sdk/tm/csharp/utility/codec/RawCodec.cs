@@ -23,7 +23,7 @@ public static partial class SdkUtility
     private static ProjectNameError RawTooLarge(Context ctx, string code, long max, long? declared)
     {
         return ctx.MakeError(code, "response: body " + (declared == null ? "is longer than" :
-            "of " + declared + " bytes exceeds") + " maxBuffer (" + max + " bytes)");
+            "of " + declared + " bytes exceeds") + " " + SdkOption.Path("limit.buffer") + " (" + max + " bytes)");
     }
 
     // The whole body, refused past the bound: by its declared length before a

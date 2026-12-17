@@ -18,6 +18,8 @@ class Context(ctxmap: JMap[String, Object], basectx: Context) {
   var config: JMap[String, Object] = null
   var entopts: JMap[String, Object] = null
   var options: JMap[String, Object] = null
+  // The option table makeOptions builds; read it through utility/Option.scala.
+  var optable: Array[Object] = null
   // The clean registry, beside the options rather than in them.
   var cleancfg: Object = null
   var opmap: JMap[String, Operation] = null
@@ -56,6 +58,7 @@ class Context(ctxmap: JMap[String, Object], basectx: Context) {
           m.get("explain") match { case e: JMap[_, _] => ctrl.explain = e.asInstanceOf[JMap[String, Object]]; case _ => }
           m.get("actor") match { case a: String => ctrl.actor = a; case _ => }
           m.get("accept") match { case a: String => ctrl.accept = a; case _ => }
+          m.get("headers") match { case h: JMap[_, _] => ctrl.headers = h.asInstanceOf[JMap[String, Object]]; case _ => }
           m.get("paging") match { case p: JMap[_, _] => ctrl.paging = p.asInstanceOf[JMap[String, Object]]; case _ => }
           m.get("transfer") match { case t: JMap[_, _] => ctrl.transfer = t.asInstanceOf[JMap[String, Object]]; case _ => }
           ctrl.progress = m.get("progress")
@@ -88,6 +91,8 @@ class Context(ctxmap: JMap[String, Object], basectx: Context) {
     // Options
     Helpers.getCtxProp(ctxmap, "options") match { case o: JMap[_, _] => options = o.asInstanceOf[JMap[String, Object]]; case _ => }
     if (options == null && basectx != null) options = basectx.options
+    Helpers.getCtxProp(ctxmap, "optable") match { case t: Array[Object] => optable = t; case _ => }
+    if (optable == null && basectx != null) optable = basectx.optable
     cleancfg = Helpers.getCtxProp(ctxmap, "cleancfg")
     if (cleancfg == null && basectx != null) cleancfg = basectx.cleancfg
 

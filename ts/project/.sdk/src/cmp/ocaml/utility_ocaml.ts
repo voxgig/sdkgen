@@ -4,7 +4,10 @@ import {
   walk,
 } from '@voxgig/struct'
 
-import { sdkName, canonScalarKey, requiredItems } from '@voxgig/sdkgen'
+import { sdkName, canonScalarKey, requiredItems, envName, fact, optionPairs, serverVariableOption } from '@voxgig/sdkgen'
+import type { OptionPairs } from '@voxgig/sdkgen'
+
+import { KIT } from '@voxgig/apidef'
 
 
 // OCaml keywords that are illegal as a lowercase identifier. sdkgen's shared
@@ -154,12 +157,41 @@ function ocamlListMatch(entity: any): string {
 }
 
 
+// Option pairs as a `jo` map; with an indent, one pair to a line and a nested
+// map on its key's line.
+function ocamlOptions(pairs: OptionPairs, indent?: string): string {
+  const pair = ([k, v]: [string, any, string?]): string =>
+    '("' + ocamlString(k) + '", ' + (Array.isArray(v) ? ocamlOptions(v) : v) + ')'
+  if (null == indent) {
+    return 'jo [' + pairs.map(pair).join('; ') + ']'
+  }
+  return 'jo [' + pairs.map((p) => (null == p[2] ? '' : '\n' + indent + '    (* ' + p[2] + ' *)') +
+    '\n' + indent + '    ' + pair(p) + ';').join('') + '\n' + indent + ']'
+}
+
+
+// The constructor refuses a templated URL it has no value for.
+function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
+  const env = (name: string) => `Str (Sys.getenv "${envName(model)}_${name}")`
+  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const pairs = optionPairs(model, [
+    ...(showKey ? [['apikey', env('APIKEY')] as [string, any]] : []),
+    ...(showSecret ? [['password', env('SECRET')] as [string, any]] : []),
+    ...(0 === svars.length ? [] : [[serverVariableOption(model),
+      svars.map((v: any) => [v.name, `Str "<${v.name}>"`])] as [string, any]]),
+  ])
+  return 0 === pairs.length ? 'Sdk_client.make0 ()' : 'Sdk_client.make (' + ocamlOptions(pairs) + ')'
+}
+
+
 export {
   clean,
   entityModule,
   formatOcamlValue,
   ocamlListMatch,
   ocamlOpField,
+  ocamlOptions,
   ocamlString,
   ocamlVarName,
+  quickClient,
 }

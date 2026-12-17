@@ -89,14 +89,14 @@ let def_of (ent : entity_obj) : session_def =
   | None -> raise (error "binary_feature_inactive" ("Entity \"" ^ ent.e_name ^ "\" is not an upload session."))
 
 let api_origin (ent : entity_obj) : string option =
-  match getp (client_options_map ent.e_client) "base" with
+  match Sdk_option.option ent.e_entctx (Sdk_option.entry "base") with
   | Str b -> Option.map Sdk_runtime.origin_of (Sdk_runtime.parse_url b)
   | _ -> None
 
 (* The API's own origin, or a host the hosts option names. *)
 let reachable (ent : entity_obj) (origin : string option) (url : Sdk_runtime.url_parts) : bool =
   Some (Sdk_runtime.origin_of url) = origin
-  || (let hosts = Sdk_runtime.transfer_hosts (client_options_map ent.e_client) in
+  || (let hosts = Sdk_runtime.transfer_hosts ent.e_entctx in
       List.mem url.Sdk_runtime.u_hostname hosts || List.mem url.Sdk_runtime.u_host hosts)
 
 (* ---- the source, read from an offset ---- *)

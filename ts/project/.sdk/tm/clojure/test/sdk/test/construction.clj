@@ -18,19 +18,24 @@
 (defn- listed [v] (when (vs/islist v) (vec v)))
 
 (defn- keyless-opts [sent]
-  (vs/jm "base" keyless-base
-         "utility"
-         (vs/jm "fetcher"
-                (fn [_ctx url fetchdef]
-                  (let [given (vs/getprop fetchdef "headers")
-                        headers (if (vs/ismap given)
-                                  (into {} (map (fn [k] [(str/lower-case (str k)) (str (vs/getprop given k))])
-                                                (vs/keysof given)))
-                                  {})]
-                    (swap! sent conj {:url (str url) :headers headers})
-                    [(vs/jm "status" 200 "statusText" "OK" "headers" (vs/jm) "body" "{}"
-                            "json" (fn [] (vs/jm)))
-                     nil])))))
+  (t/at-path
+   (vs/jm "base" keyless-base
+          "utility"
+          (vs/jm "fetcher"
+                 (fn [_ctx url fetchdef]
+                   (let [given (vs/getprop fetchdef "headers")
+                         headers (if (vs/ismap given)
+                                   (into {} (map (fn [k] [(str/lower-case (str k)) (str (vs/getprop given k))])
+                                                 (vs/keysof given)))
+                                   {})]
+                     (swap! sent conj {:url (str url) :headers headers})
+                     [(vs/jm "status" 200 "statusText" "OK" "headers" (vs/jm) "body" "{}"
+                             "json" (fn [] (vs/jm)))
+                      nil]))))))
+
+;; What a caller passes to switch auth off, as a refusal spells it.
+(defn- auth-off []
+  (reduce (fn [inner k] (str "{\"" k "\" " inner "}")) "nil" (reverse (str/split (t/path-of "auth") #"\."))))
 
 (defn- refused [credential]
   (let [sent (atom [])
@@ -39,7 +44,7 @@
         msg (str (or (:msg e) thrown))]
     (t/is-true (instance? Throwable thrown) "a client built without its credential was refused")
     (t/is-eq (:code e) "auth_required" msg)
-    (doseq [word (conj credential "{\"auth\" nil}")]
+    (doseq [word (conj credential (auth-off))]
       (t/is-true (str/includes? msg word) (str word ": " msg)))
     (t/is-eq (count @sent) 0 "a refused client sent a request")
     (println (str "keyless: refused without " (str/join ", " credential)))))
@@ -88,7 +93,7 @@
                                                     "body" "{}" "json" (fn [] (vs/jm)))
                                              nil])))
                        _ (.putAll ^java.util.Map opts ^java.util.Map extra)
-                       cl (client/make-sdk opts)
+                       cl (client/make-sdk (t/at-path opts))
                        utility (client/get-utility cl)
                        ctx ((get (deref utility) :make-context) (vs/jm "opname" "list" "point" point)
                                                                 (client/get-root-ctx cl))]
@@ -110,14 +115,14 @@
       (println (str "keyless: 401 names " (if (empty? needs) "no option" named)))
       (when (< 1 (count needs))
         (let [others (rest needs)]
-          (t/is-eq (answer (apply vs/jm (mapcat (fn [n] [n "k1"]) others))) (str bare (unset (take 1 needs)))
+          (t/is-eq (answer (apply vs/jm (mapcat (fn [n] [(t/home-of n) "k1"]) others))) (str bare (unset (take 1 needs)))
                    "a 401 names only the options not set")
           (println (str "keyless: 401 with " (str/join " and " others) " set names " (first needs))))))
     (when (seq needs)
       (t/is-eq (answer (vs/jm "auth" nil)) (str bare ": auth is switched off for this client")
                "a 401 with auth off")
       (println "keyless: 401 with auth off says so"))
-    (let [keyed (answer (apply vs/jm (mapcat (fn [n] [n "k1"]) (if (seq needs) needs ["apikey"]))))]
+    (let [keyed (answer (apply vs/jm (mapcat (fn [n] [(t/home-of n) "k1"]) (if (seq needs) needs ["apikey"]))))]
       (t/is-eq keyed bare "a 401 with a credential")
       (println (str "keyless: 401 with a credential reads " keyed)))
     ;; The caller's own header under the scheme's name, its first letter upper
@@ -164,13 +169,14 @@
     (fn []
       (let [given {"one" "https://one.example.test" "two" "https://two.example.test"}
             made (into {} (for [[k base] given]
-                            [k (client/test-sdk nil (vs/jm "base" base "headers" (vs/jm "x-client" k)))]))
+                            [k (client/test-sdk nil (t/at-path (vs/jm "base" base "headers" (vs/jm "x-client" k))))]))
             config-of (fn [c] (core/oget (core/client-root-ctx c) :config))
             shared (config/shared-config)]
         (doseq [[k c] made]
           (t/is-true (identical? shared (config-of c)) (str "client " k " reads the shared config"))
-          (t/is-eq (vs/getprop (client/options-map c) "base") (get given k) (str "client " k " keeps its base"))
-          (t/is-eq (vs/getpath (client/options-map c) "headers.x-client") k (str "client " k " keeps its headers")))
+          (let [held (t/at-home (client/options-map c))]
+            (t/is-eq (vs/getprop held "base") (get given k) (str "client " k " keeps its base"))
+            (t/is-eq (vs/getpath held "headers.x-client") k (str "client " k " keeps its headers"))))
         ;; A test-mode load reads its point's parameters from the config.
         (when-let [[ename accessor load] (param-load)]
           (let [c (client/test-sdk (vs/jm "entity" (vs/jm ename (vs/jm "L1" (vs/jm "id" "L1")))) nil)]
@@ -181,7 +187,7 @@
   (t/run-check rec "construction-keyless"
     (fn []
       (let [cfg (config/make-config)
-            options (map-or (vs/getprop cfg "options") (vs/jm))
+            options (t/at-home (map-or (vs/getprop cfg "options") (vs/jm)))
             scheme (map-or (first (listed (vs/getprop cfg "schemes"))) (vs/jm))
             credential (or (listed (vs/getprop scheme "credential")) (listed (vs/getprop cfg "credential")) [])
             auth (map-or (vs/getprop scheme "auth") (map-or (vs/getprop options "auth") (vs/jm)))]
@@ -203,7 +209,7 @@
   (t/run-check rec "construction-keyless-401"
     (fn []
       (let [cfg (config/make-config)
-            options (map-or (vs/getprop cfg "options") (vs/jm))
+            options (t/at-home (map-or (vs/getprop cfg "options") (vs/jm)))
             scheme (map-or (first (listed (vs/getprop cfg "schemes"))) (vs/jm))
             credential (or (listed (vs/getprop scheme "credential")) (listed (vs/getprop cfg "credential")) [])
             needs (mapv str (or (listed (vs/getprop scheme "needs")) (listed (vs/getprop cfg "needs")) []))
@@ -215,4 +221,41 @@
           (some #(let [v (vs/getprop options %)] (and (string? v) (seq v))) ["apikey" "secret"])
           (println "keyless: skipped, this SDK's config sets a credential")
 
-          :else (unauthorized credential needs auth))))))
+          :else (unauthorized credential needs auth)))))
+
+  ;; The client reads its options once, from a map of its own that options-map
+  ;; copies: a write into its options, at any depth, or a new map assigned
+  ;; there, changes no request.
+  (t/run-check rec "construction-a-write-into-the-options-changes-no-request"
+    (fn []
+      (let [sent (atom [])
+            fetcher (fn [_ctx url fetchdef]
+                      (let [given (vs/getprop fetchdef "headers")
+                            probes (if (vs/ismap given)
+                                     (vec (sort (filter #(str/starts-with? % "x-probe-")
+                                                        (map #(str/lower-case (str %)) (vs/keysof given)))))
+                                     [])]
+                        (swap! sent conj [(str/starts-with? (str url) keyless-base) probes])
+                        [(vs/jm "status" 200 "statusText" "OK" "headers" (vs/jm) "body" "{}"
+                                "json" (fn [] (vs/jm)))
+                         nil]))
+            c (client/make-sdk (t/at-path (vs/jm "base" keyless-base "auth" nil
+                                                 "headers" (vs/jm "x-probe-a" "1")
+                                                 "utility" (vs/jm "fetcher" fetcher))))
+            call (fn [] (let [res (client/direct c (vs/jm "path" "/probe" "method" "GET"))]
+                          (t/is-eq (vs/getprop res "ok") true
+                                   (str "the request failed: " (core/err-msg (vs/getprop res "err"))))))
+            written "https://written.example.test"]
+        (call)
+        (.put ^java.util.Map (vs/getpath @(:options c) (t/path-of "headers")) "x-probe-b" "2")
+        (call)
+        (vs/setpath @(:options c) (t/path-of "base") written)
+        (call)
+        (reset! (:options c) (t/at-path (vs/jm "base" written "headers" (vs/jm "x-probe-c" "3"))))
+        (call)
+        (t/is-eq @sent (vec (repeat 4 [true ["x-probe-a"]])) "a request after a write")
+        (let [held (client/options-map c)]
+          (t/is-eq (vec (filter #(str/starts-with? (str %) "x-probe-")
+                                (vs/keysof (vs/getpath held (t/path-of "headers")))))
+                   ["x-probe-a"] "the headers the client holds")
+          (t/is-eq (vs/getpath held (t/path-of "base")) keyless-base "the base the client holds"))))))

@@ -1,4 +1,4 @@
-;; ProjectName SDK raw codec: a success body read whole, to the maxBuffer bound.
+;; ProjectName SDK raw codec: a success body read whole, to the buffer limit.
 (ns sdk.codec.raw
   (:refer-clojure :exclude [read])
   (:require [voxgig.struct :as vs]
@@ -10,7 +10,7 @@
 (defn- too-large [ctx code max declared]
   (core/ctx-error ctx code (str "response: body " (if (nil? declared) "is longer than"
                                                        (str "of " declared " bytes exceeds"))
-                                " maxBuffer (" max " bytes)")))
+                                " " (:path (core/OPTION "limit.buffer")) " (" max " bytes)")))
 
 ;; The transport's bytes where it kept them beside the text it decoded; a
 ;; body that arrives in chunks is a stream or a sequence of chunks.

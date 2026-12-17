@@ -1,12 +1,12 @@
 
-import { cmp, Content, canonKey, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, cdTarget, directRoute, entityListVar, fact, stringLiteral } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, cdTarget, directRoute, entityListVar, fact, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-import { cljString } from './utility_clojure'
+import { cljOptions, cljString } from './utility_clojure'
 
 import { LANG } from './Language_clojure'
 
@@ -31,8 +31,13 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const dx = directRoute(model)
 
   // The options a required credential needs, read as the quick start reads them.
-  const credential: [string, string][] = fact(model.main[KIT], 'auth').credential
-    .map((name: string) => [name, fact(model.main[KIT], 'env')[name]])
+  const ENVVAR = fact(model.main[KIT], 'env')
+  const required: string[] = fact(model.main[KIT], 'auth').credential
+  const credential: [string, any][] = [['apikey', ENVVAR.apikey], ['password', ENVVAR.secret]]
+    .filter(([id]) => required.includes(optionPath(model, id) as string))
+    .map(([id, env]) => [id, `(System/getenv "${env}")`])
+  const fetchOptions = cljOptions(optionPairs(model, [['base', '"http://localhost:8080"'], ...credential,
+    ['system.fetch', 'mock-fetch']]), '           ')
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
   // Pick an entity with a real op (prefer a read op). primaryOp is null only
@@ -142,8 +147,7 @@ is a struct map carrying \`status\`, \`headers\`, and a \`json\` thunk:
 
 (def client
   (api/make-sdk
-    (vs/jm "base" "http://localhost:8080"${credential.map(([name, env]) => `\n           "${name}" (System/getenv "${env}")`).join('')}
-           "system" (vs/jm "fetch" mock-fetch))))
+    ${fetchOptions}))
 \`\`\`
 
 ### Run the test suite

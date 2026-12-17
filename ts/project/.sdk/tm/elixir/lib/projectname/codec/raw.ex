@@ -9,7 +9,7 @@ defmodule ProjectName.Codec.Raw do
   defp too_large(ctx, code, max, declared) do
     Context.make_error(ctx, code, "response: body " <>
       if(declared == nil, do: "is longer than", else: "of #{declared} bytes exceeds") <>
-      " maxBuffer (#{max} bytes)")
+      " " <> ProjectName.Option.path("limit.buffer") <> " (#{max} bytes)")
   end
 
   # The transport's bytes where it kept them apart from the text it decoded;

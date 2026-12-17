@@ -1,11 +1,11 @@
 import {
   canonScalarKey, entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems,
-  entityClassName, entityCollection, fileMethods, entitySession,
+  entityClassName, entityCollection, fileMethods, entitySession, optionPairs, optionPath,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
 
-import { swiftString, swiftVarName } from './utility_swift'
+import { swiftClient, swiftString, swiftVarName } from './utility_swift'
 
 
 type Item = { name: string, code: string }
@@ -56,10 +56,11 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const file = swiftString(ent.name + '.bin')
 
   const imports = 'import Foundation\nimport ' + Name + 'Sdk\n\n'
-  const opened = feature ?
-    'let feature = VMap([("binary", .map(VMap([("active", .bool(true))])))])\n' +
-    'let client = ' + Name + 'SDK(VMap([("feature", .map(feature))]))\n' :
-    'let client = ' + Name + 'SDK(nil)\n'
+  const switched = feature ? optionPairs(model, [['feature.binary.active', '.bool(true)']]) : []
+  const opened = swiftClient(Name, switched,
+    ['client', eVar, 'handle', 'range', 'head', 'info', 'content', 'token'])
+  const buffer = optionPath(model, 'limit.buffer')
+  const within = null == buffer ? '' : ', within `' + buffer + '`'
   const entity = 'let ' + eVar + ' = client.' + ent.Name + '() as! ' + cls + '\n'
 
   const reader = slots.find((s: any) => null != s.read)
@@ -118,9 +119,9 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         sig: 'bytes(opts, ctrl) throws',
         returns: 'Data',
         desc: feature ?
-          'The content, whole or one `"range"` (`{ "start", "length" }` or `{ "last" }`), ' +
-          'within `maxBuffer`. Options: `"range"`, `"acceptWhole"`, `"ifMatch"`.' :
-          'The whole content, within `maxBuffer`.',
+          'The content, whole or one `"range"` (`{ "start", "length" }` or `{ "last" }`)' +
+          within + '. Options: `"range"`, `"acceptWhole"`, `"ifMatch"`.' :
+          'The whole content' + within + '.',
       },
       put: {
         name: '`put()`',

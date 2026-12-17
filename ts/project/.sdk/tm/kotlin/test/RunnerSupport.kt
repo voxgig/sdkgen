@@ -18,6 +18,7 @@ import java.util.function.Supplier
 import KOTLINPACKAGE.core.Config
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.Entity
+import KOTLINPACKAGE.core.Feature
 import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.core.ProjectNameSDK
 import KOTLINPACKAGE.core.Response
@@ -26,6 +27,7 @@ import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.core.Spec
 import KOTLINPACKAGE.core.Utility
 import KOTLINPACKAGE.utility.Json
+import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.struct.Struct
 
 @Suppress("UNCHECKED_CAST")
@@ -472,7 +474,7 @@ object RunnerSupport {
       if (opts?.containsKey(key) == true) scope[key] = opts[key]
     }
     val schemes = (Config.sharedConfig()["schemes"] as? List<*> ?: listOf<Any?>()).mapNotNull { it as? Map<*, *> }
-    val name = Struct.getpath(ProjectNameSDK.testSDK(null, scope).optionsMap(), listOf("auth", "scheme"))
+    val name = Option.walk(atHome(ProjectNameSDK.testSDK(null, atPath(scope)).optionsMap()), "auth.scheme")
     return "hmac" == schemes.firstOrNull { name == it["name"] }?.get("kind")
   }
 
@@ -488,7 +490,7 @@ object RunnerSupport {
     if (!signs(given)) return given
     val config = Config.sharedConfig()
     val schemes = (config["schemes"] as? List<*> ?: listOf<Any?>()).mapNotNull { it as? Map<*, *> }
-    val primary = placement(Struct.getpath(config, listOf("options", "auth")))
+    val primary = placement(Option.walk(atHome(Helpers.toMapAny(config["options"]) ?: linkedMapOf()), "auth"))
     val scheme = schemes.firstOrNull { "hmac" != it["kind"] && primary == placement(it["auth"]) }
       ?: return null
     val auth = LinkedHashMap<String, Any?>(Helpers.toMapAny(given["auth"]) ?: mapOf())
@@ -510,5 +512,168 @@ object RunnerSupport {
     feature["hmac"] = hmac
     given["feature"] = feature
     return given
+  }
+
+  // Each option the model sets elsewhere than the generator: from where, to where.
+  private val TO_PATH: List<Pair<String, String>> = moves(false)
+  private val TO_HOME: List<Pair<String, String>> = moves(true)
+
+  private fun moves(back: Boolean): List<Pair<String, String>> =
+    Option.OPTION.values.sortedBy { it.slot }
+      .mapNotNull { entry -> entry.home?.let { home -> if (back) entry.path to home else home to entry.path } }
+      .sortedByDescending { it.first.split(".").size }
+
+  // Options a test writes at the generator's paths, at this SDK's model paths.
+  fun atPath(opts: Map<String, Any?>): MutableMap<String, Any?> = moved(opts, TO_PATH)
+
+  // Options this SDK hands back, where the generator sets them.
+  fun atHome(opts: Map<String, Any?>): MutableMap<String, Any?> = moved(opts, TO_HOME)
+
+  // Where this SDK's model sets what the generator sets at a path, and back.
+  fun pathOf(home: String): String = renamed(home, TO_PATH)
+
+  fun homeOf(path: String): String = renamed(path, TO_HOME)
+
+  private fun renamed(path: String, moves: List<Pair<String, String>>): String {
+    val move = moves.filter { path == it.first || path.startsWith(it.first + ".") }
+      .maxByOrNull { it.first.length } ?: return path
+    return move.second + path.substring(move.first.length)
+  }
+
+  private val ABSENT = Any()
+
+  // Deepest first, each value leaves the maps it emptied and merges into a map
+  // already at its new path. A feature list is moved as the map it names.
+  private fun moved(opts: Map<String, Any?>, moves: List<Pair<String, String>>): MutableMap<String, Any?> {
+    if (moves.isEmpty()) {
+      return opts as? MutableMap<String, Any?> ?: LinkedHashMap(opts)
+    }
+    val out = copy(opts) as MutableMap<String, Any?>
+    val list = out["feature"] as? List<*>
+    if (list != null) {
+      val fmap = linkedMapOf<String, Any?>()
+      for (item in list) {
+        if (named(item)) {
+          val rest = copy(item) as MutableMap<String, Any?>
+          rest.remove("name")
+          fmap[(item as Map<*, *>)["name"] as String] = rest
+        }
+      }
+      out["feature"] = fmap
+    }
+    for ((from, to) in moves) {
+      val value = take(out, from.split("."))
+      if (ABSENT !== value) {
+        put(out, to.split("."), value)
+      }
+    }
+    if (list != null) {
+      val fmap = out["feature"] as? Map<String, Any?> ?: linkedMapOf()
+      val rebuilt = mutableListOf<Any?>()
+      val listed = mutableListOf<String>()
+      for (item in list) {
+        if (named(item)) {
+          val name = (item as Map<*, *>)["name"] as String
+          listed.add(name)
+          rebuilt.add(entry(name, fmap[name]))
+        } else {
+          rebuilt.add(item)
+        }
+      }
+      for ((name, rest) in fmap) {
+        if (name !in listed) {
+          rebuilt.add(entry(name, rest))
+        }
+      }
+      out["feature"] = rebuilt
+    }
+    return out
+  }
+
+  private fun named(item: Any?): Boolean = item is Map<*, *> && item["name"] is String
+
+  private fun entry(name: String, rest: Any?): MutableMap<String, Any?> {
+    val out = linkedMapOf<String, Any?>("name" to name)
+    (rest as? Map<String, Any?>)?.let { out.putAll(it) }
+    return out
+  }
+
+  private fun copy(value: Any?): Any? {
+    if (value !is Map<*, *>) {
+      return value
+    }
+    val out = linkedMapOf<String, Any?>()
+    for ((key, v) in value) {
+      out[key as String] = copy(v)
+    }
+    return out
+  }
+
+  private fun take(node: MutableMap<String, Any?>, keys: List<String>): Any? {
+    val chain = mutableListOf(node)
+    var at = node
+    for (key in keys.dropLast(1)) {
+      at = at[key] as? MutableMap<String, Any?> ?: return ABSENT
+      chain.add(at)
+    }
+    val last = keys.last()
+    if (!at.containsKey(last)) {
+      return ABSENT
+    }
+    val value = at.remove(last)
+    var i = chain.size - 1
+    while (0 < i && chain[i].isEmpty()) {
+      chain[i - 1].remove(keys[i - 1])
+      i--
+    }
+    return value
+  }
+
+  private fun put(node: MutableMap<String, Any?>, keys: List<String>, value: Any?) {
+    var at = node
+    for (key in keys.dropLast(1)) {
+      if (at[key] !is MutableMap<*, *>) {
+        at[key] = linkedMapOf<String, Any?>()
+      }
+      at = at[key] as MutableMap<String, Any?>
+    }
+    val last = keys.last()
+    val there = at[last]
+    if (there is Map<*, *> && value is Map<*, *>) {
+      val merged = LinkedHashMap(value as Map<String, Any?>)
+      merged.putAll(there as Map<String, Any?>)
+      at[last] = merged
+    } else {
+      at[last] = value
+    }
+  }
+
+  // A client with features of a test's own, given as extend. Where this SDK
+  // retires that option, each active one joins the client after construction,
+  // at the end of its features, as the constructor would have added it.
+  fun extendedClient(
+    opts: Map<String, Any?>,
+    build: (MutableMap<String, Any?>) -> ProjectNameSDK = { ProjectNameSDK(it) },
+  ): ProjectNameSDK {
+    val placed = atPath(opts)
+    val extend = Option.OPTION["extend"]
+    if (extend?.retired == null || placed["extend"] !is List<*>) {
+      return build(placed)
+    }
+    val rest = LinkedHashMap(placed)
+    val features = rest.remove("extend") as List<*>
+    val client = build(rest)
+    val root = client.getRootCtx()
+    val utility = client.getUtility()
+    for (item in features) {
+      val f = item as? Feature ?: continue
+      val active = Option.featureOption(root, f.name, "active")
+      if (if (active is Boolean) active else f.active) {
+        utility.featureAdd(root, f)
+        // A kotlin feature does nothing until initialised, as the constructor does.
+        utility.featureInit(root, f)
+      }
+    }
+    return client
   }
 }

@@ -53,6 +53,7 @@ function render(model: any, auth: {
 local json = require("dkjson")
 local vs = require("utility.struct.struct")
 local sdk = require("${model.name}_sdk")
+local runner = require("test.runner")
 local BaseFeature = require("feature.base_feature")
 
 
@@ -481,7 +482,7 @@ end
 -- A client the sweep cannot build leaves nothing swept: a harness error, not
 -- a leak.
 local function construct(opts)
-  local ok, client = pcall(sdk.new, offline(opts))
+  local ok, client = pcall(runner.extended_client, offline(opts))
   if not ok then
     error("clean harness: the client could not be constructed, so nothing was swept: " ..
       tostring(client), 0)
@@ -494,9 +495,8 @@ end
 -- written on the transport's own copy, which no diagnostic reads.
 local function signs()
   local client = construct({ apikey = CANARY.apikey, secret = CANARY.secret })
-  local rootctx = client._rootctx
-  local name = vs.getpath(rootctx.options, "auth.scheme")
-  local schemes = vs.getpath(rootctx.config, "schemes")
+  local name = vs.getpath(runner.at_home(client:options_map()), "auth.scheme")
+  local schemes = vs.getpath(client:get_root_ctx().config, "schemes")
   for _, s in ipairs(type(schemes) == "table" and schemes or {}) do
     if s.name == name and s.kind == "hmac" then
       return true
@@ -949,7 +949,7 @@ local function capability_sdk(sinks, listed, cleanopts)
   for k, v in pairs(cleanopts or {}) do
     clean[k] = v
   end
-  local ok, client = pcall(sdk.new, {
+  local ok, client = pcall(runner.extended_client, {
     base = "https://api.example.test",
     apikey = CANARY.apikey,
     secret = CANARY.secret,
@@ -1038,10 +1038,10 @@ describe("clean", function()
 
     -- A credential mistyped as a table is rejected by validation, whose
     -- message quotes the value it rejected.
-    local built, rejected = pcall(sdk.new, offline({
+    local built, rejected = pcall(sdk.new, runner.at_path(offline({
       apikey = { value = CANARY.apikey },
       clean = { values = CANARY.value },
-    }))
+    })))
     assert.is_false(built, "a credential mistyped as a table should be rejected")
     append(sinks, surfaces("rejected", rejected))
 
@@ -1115,7 +1115,7 @@ describe("clean", function()
     append(sinks, surfaces("named", named))
 
     -- The clean registry holds every credential in plain form, and is no option.
-    local held = construct({ apikey = CANARY.apikey }):options_map()
+    local held = runner.at_home(construct({ apikey = CANARY.apikey }):options_map())
     local heldjson = tojson(held)
     assert.are.equal(CANARY.apikey, held.apikey)
     local at, upto = string.find(heldjson, CANARY.apikey, 1, true)
@@ -1223,17 +1223,33 @@ describe("clean", function()
 
   it("the generated config's own clean block is honoured", function()
     local utility = construct({}):get_utility()
-    local config = { options = { clean = { keys = "zzsens", values = "CONFIG-SEEDED-1" } } }
+    local cfgclean = { keys = "zzsens", values = "CONFIG-SEEDED-1" }
+    local config = { options = runner.at_path({ clean = cfgclean }) }
     local ctx = {
       utility = utility,
       config = config,
-      options = { clean = { values = "CALLER-SEEDED-2" } },
+      options = runner.at_path({ clean = { values = "CALLER-SEEDED-2" } }),
     }
     ctx.options = utility.make_options(ctx)
     assert.are.equal("a " .. MASK .. " b " .. MASK,
       utility.clean(ctx, "a CONFIG-SEEDED-1 b CALLER-SEEDED-2"))
     assert.are.same({ my_zzsens = MASK, other = "y" }, utility.clean(ctx, { my_zzsens = "x", other = "y" }))
-    assert.are.same({ keys = "zzsens", values = "CONFIG-SEEDED-1" }, config.options.clean)
+    assert.are.same({ keys = "zzsens", values = "CONFIG-SEEDED-1" }, cfgclean)
+  end)
+
+
+  -- A clean setting is configuration, not a credential, wherever the model
+  -- places it: a list of key names is not masked for holding one.
+  it("a clean setting registers nothing where the model places it", function()
+    local utility = construct({}):get_utility()
+    local ctx = {
+      utility = utility,
+      config = { options = {} },
+      options = runner.at_path({ clean = { keys = "key,pass" } }),
+    }
+    ctx.options = utility.make_options(ctx)
+    assert.are.equal("a key,pass b", utility.clean(ctx, "a key,pass b"))
+    assert.are.same({ pass = MASK }, utility.clean(ctx, { pass = "v" }))
   end)
 
 

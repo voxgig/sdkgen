@@ -17,6 +17,171 @@ import XCTest
 @testable import ProjectNameSdk
 
 enum SdkRunner {
+  // Each option the model sets elsewhere than the generator: from where, to where.
+  private static let TO_PATH = moves(false)
+  private static let TO_HOME = moves(true)
+
+  private static func moves(_ back: Bool) -> [(from: String, to: String)] {
+    var out: [(from: String, to: String)] = []
+    for entry in OPTION.values.sorted(by: { $0.slot < $1.slot }) {
+      guard let home = entry.home else { continue }
+      out.append(back ? (from: entry.path, to: home) : (from: home, to: entry.path))
+    }
+    // Deepest first, equal depths in slot order.
+    let depth = { (path: String) -> Int in path.split(separator: ".").count }
+    return out.enumerated().sorted { a, b in
+      let da = depth(a.element.from)
+      let db = depth(b.element.from)
+      return da != db ? da > db : a.offset < b.offset
+    }.map { $0.element }
+  }
+
+  // Options a test writes at the generator's paths, at this SDK's model paths.
+  static func atPath(_ opts: VMap?) -> VMap {
+    moved(opts, TO_PATH)
+  }
+
+  // Options this SDK hands back, where the generator sets them.
+  static func atHome(_ opts: VMap?) -> VMap {
+    moved(opts, TO_HOME)
+  }
+
+  // Where this SDK's model sets what the generator sets at a path, and back.
+  static func pathOf(_ home: String) -> String {
+    renamed(home, TO_PATH)
+  }
+
+  static func homeOf(_ path: String) -> String {
+    renamed(path, TO_HOME)
+  }
+
+  private static func renamed(_ path: String, _ moves: [(from: String, to: String)]) -> String {
+    var best: (from: String, to: String)? = nil
+    for move in moves where path == move.from || path.hasPrefix(move.from + ".") {
+      if let had = best, had.from.count >= move.from.count { continue }
+      best = move
+    }
+    guard let move = best else { return path }
+    return move.to + String(path.dropFirst(move.from.count))
+  }
+
+  // Deepest first, each value leaves the maps it emptied and merges into a map
+  // already at its new path. A feature list is moved as the map it names.
+  private static func moved(_ opts: VMap?, _ moves: [(from: String, to: String)]) -> VMap {
+    let out = clone(.map(opts ?? VMap())).asMap ?? VMap()
+    if moves.isEmpty { return out }
+    let named = { (item: Value) -> String? in item.asMap?.entries["name"]?.asString }
+    let list = out.entries["feature"]?.asList?.items
+    if let list = list {
+      let fmap = VMap()
+      for item in list {
+        guard let name = named(item), let rest = clone(item).asMap else { continue }
+        rest.entries.removeValue(forKey: "name")
+        fmap.entries[name] = .map(rest)
+      }
+      out.entries["feature"] = .map(fmap)
+    }
+    for move in moves {
+      if let val = take(out, keys(move.from)) {
+        put(out, keys(move.to), val)
+      }
+    }
+    if let list = list {
+      let fmap = out.entries["feature"]?.asMap ?? VMap()
+      var listed: [String] = []
+      var rebuilt: [Value] = []
+      for item in list {
+        if let name = named(item) {
+          listed.append(name)
+          rebuilt.append(entry(name, fmap.entries[name]))
+        } else {
+          rebuilt.append(item)
+        }
+      }
+      for (name, rest) in fmap.entries where !listed.contains(name) {
+        rebuilt.append(entry(name, rest))
+      }
+      out.entries["feature"] = .list(rebuilt)
+    }
+    return out
+  }
+
+  private static func keys(_ path: String) -> [String] {
+    path.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+  }
+
+  private static func entry(_ name: String, _ rest: Value?) -> Value {
+    let out = vm(("name", .string(name)))
+    for (key, val) in rest?.asMap?.entries ?? [:] {
+      out.entries[key] = val
+    }
+    return .map(out)
+  }
+
+  private static func take(_ node: VMap, _ keys: [String]) -> Value? {
+    var chain = [node]
+    for key in keys.dropLast() {
+      guard let next = chain[chain.count - 1].entries[key]?.asMap else { return nil }
+      chain.append(next)
+    }
+    guard let last = keys.last,
+      let val = chain[chain.count - 1].entries.removeValue(forKey: last) else { return nil }
+    var at = chain.count - 1
+    while 0 < at && chain[at].entries.isEmpty {
+      chain[at - 1].entries.removeValue(forKey: keys[at - 1])
+      at -= 1
+    }
+    return val
+  }
+
+  private static func put(_ node: VMap, _ keys: [String], _ val: Value) {
+    var at = node
+    for key in keys.dropLast() {
+      if let next = at.entries[key]?.asMap {
+        at = next
+      } else {
+        let next = VMap()
+        at.entries[key] = .map(next)
+        at = next
+      }
+    }
+    guard let last = keys.last else { return }
+    if let had = at.entries[last]?.asMap, let given = val.asMap {
+      let merged = VMap(given.entries)
+      for (key, kept) in had.entries {
+        merged.entries[key] = kept
+      }
+      at.entries[last] = .map(merged)
+    } else {
+      at.entries[last] = val
+    }
+  }
+
+  // A client with features of a test's own, given as `extend`. Where this SDK
+  // retires that option, each active one joins the client after construction,
+  // at the end of its features, as the constructor would have added it.
+  static func extendedClient(
+    _ opts: VMap?, _ build: (VMap) -> ProjectNameSDK = { ProjectNameSDK($0) }
+  ) -> ProjectNameSDK {
+    let placed = atPath(opts)
+    guard nil != OPTION["extend"]?.retired, let extend = placed.entries["extend"]?.asList else {
+      return build(placed)
+    }
+    placed.entries.removeValue(forKey: "extend")
+    let client = build(placed)
+    let root = client.getRootCtx()
+    let utility = client.getUtility()
+    for feature in extend.items.compactMap({ $0.asNative as? BaseFeature }) {
+      guard featureOption(root, feature.getName(), "active").asBool ?? feature.getActive() else {
+        continue
+      }
+      utility.featureAdd(root, feature)
+      // A swift feature does nothing until initialised, as the constructor does.
+      utility.featureInit(root, feature)
+    }
+    return client
+  }
+
   // Whether a client of these options would sign: its scheme is one the hmac
   // feature signs with.
   static func signs(_ opts: VMap?) -> Bool {
@@ -25,7 +190,7 @@ enum SdkRunner {
       if let v = opts?.entries[key] { scope.entries[key] = v }
     }
     let schemes = gp(SdkConfig.sharedConfig(), "schemes").asList?.items ?? []
-    let name = gpath(ProjectNameSDK.testSDK(nil, scope).optionsMap(), "auth", "scheme")
+    let name = gpath(atHome(ProjectNameSDK.testSDK(nil, atPath(scope)).optionsMap()), "auth", "scheme")
     return schemes.contains(where: { name == gp($0, "name") && "hmac" == gp($0, "kind").asString })
   }
 
@@ -41,7 +206,7 @@ enum SdkRunner {
     guard signs(out) else { return out }
     let schemes = gp(SdkConfig.sharedConfig(), "schemes").asList?.items ?? []
     let placement = { (auth: Value) -> String in gp(auth, "in").asString ?? "header" }
-    let primary = placement(gpath(SdkConfig.sharedConfig(), "options", "auth"))
+    let primary = placement(gp(atHome(gp(SdkConfig.sharedConfig(), "options").asMap), "auth"))
     guard let scheme = schemes.first(where: {
       "hmac" != gp($0, "kind").asString && primary == placement(gp($0, "auth"))
     }) else { return nil }
@@ -143,7 +308,10 @@ enum SdkRunner {
       ctx.client = client
       ctx.utility = utility
     }
-    if ctx.options == nil, let client = client {
+    // The corpus writes options where the generator sets them.
+    if let given = ctxmap.entries["options"]?.asMap {
+      ctx.options = atPath(given)
+    } else if let client = client {
       ctx.options = client.optionsMap()
     }
 
