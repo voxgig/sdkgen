@@ -194,12 +194,16 @@ def make_options_util(ctx: ProjectNameContext) -> dict[str, Any]:
     # ...) would contaminate every instance constructed after it.
     merged = vs.merge([{}, vs.clone(cfgopts), opts])
     _add_secrets(cleanctx, merged)
+    invalid: str | None = None
     try:
         validated = vs.validate(merged, _given_optspec(optspec, merged))
     except Exception as failed:
+        invalid = str(failed)
+    if invalid is not None:
         # The message quotes the offending value.
-        clean_util(cleanctx, failed)
-        raise
+        err = ctx.make_error("options_invalid", invalid)
+        clean_util(cleanctx, err)
+        raise err
     opts = validated if isinstance(validated, dict) else {}
 
     if sys_fetch is not None:
@@ -258,11 +262,14 @@ def make_options_util(ctx: ProjectNameContext) -> dict[str, Any]:
             if val == "":
                 if testmode:
                     return "test-" + name
-                raise ValueError(
+                err = ctx.make_error(
+                    "server_var_required",
                     sdkname + ": the server variable '" + name + "' is required: "
                     "the API base URL is '" + base + "' — pass " +
                     _passed(OPTION["server.name"]["path"], '{"' + name + '": "..."}') +
                     " in the SDK options")
+                clean_util(cleanctx, err)
+                raise err
             return val
 
         _place(opts, basepath, re.sub(r"\{([A-Za-z0-9_]+)\}", _sub, base))
