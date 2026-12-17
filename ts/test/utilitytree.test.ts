@@ -79,7 +79,7 @@ const PENDING: Record<string, { missing: string[], reason: string }> = {
     reason: 'the accessors are in core/option.go, where templates call them; ' +
       'moving them waits for 5.0.0' },
   ...Object.fromEntries(['c', 'cpp', 'csharp', 'elixir', 'java', 'kotlin', 'lua', 'ocaml',
-    'perl', 'php', 'rb', 'rust'].map((target) =>
+    'perl', 'rb', 'rust'].map((target) =>
     [target, { missing: ['Origin'], reason: ORIGIN }])),
 }
 

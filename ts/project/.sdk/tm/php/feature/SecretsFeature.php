@@ -6,6 +6,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/BaseFeature.php';
 require_once __DIR__ . '/../utility/Fetcher.php';
 require_once __DIR__ . '/../utility/Option.php';
+require_once __DIR__ . '/../utility/Origin.php';
 require_once __DIR__ . '/../utility/PrepareHeaders.php';
 require_once __DIR__ . '/secrets/sekreto/src/Sekreto.php';
 
@@ -341,6 +342,10 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
     // transport wraps whatever transport was current at init.
     public function transport(ProjectNameContext $ctx, string $url, array $fetchdef, mixed $inner): array
     {
+        if (ProjectNameOrigin::isBare($fetchdef)) {
+            return $inner($ctx, $url, $fetchdef);
+        }
+
         // Fail-closed, at the ONE seam every wire path crosses. Entity ops,
         // direct, graphql and the exchange retries all come through here,
         // so resolving HERE is what gives the raw paths - which run no

@@ -77,7 +77,7 @@ class ProjectNameBinarySessions
         return $entity->get_client()->get_root_ctx();
     }
 
-    private static function apiOrigin(ProjectNameContext $ctx): ?array
+    private static function baseOrigin(ProjectNameContext $ctx): ?array
     {
         $base = ProjectNameOption::option($ctx, ProjectNameOption::entry('base'));
         if (!is_string($base) || '' === (string)parse_url($base, PHP_URL_HOST)) {
@@ -222,7 +222,7 @@ class ProjectNameBinarySessions
             if (isset($parts['user']) || isset($parts['pass'])) {
                 throw $invalid('holds a session URL with credentials in it');
             }
-            if (!self::reachable($ctx, self::apiOrigin($ctx), $url)) {
+            if (!self::reachable($ctx, self::baseOrigin($ctx), $url)) {
                 throw $invalid('holds a session URL on an origin this client does not reach');
             }
         }
@@ -236,7 +236,7 @@ class ProjectNameBinarySessions
         $state['size'] = $size;
         $state['sha256'] = $sha;
         $state['location'] = $url;
-        $state['origin'] = self::apiOrigin($ctx);
+        $state['origin'] = self::baseOrigin($ctx);
         $state['resumed'] = true;
         return $fresh;
     }

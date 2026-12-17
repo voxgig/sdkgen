@@ -8,6 +8,7 @@ require_once __DIR__ . '/../utility/Media.php';
 require_once __DIR__ . '/../utility/Binary.php';
 require_once __DIR__ . '/../utility/Transfer.php';
 require_once __DIR__ . '/../utility/Option.php';
+require_once __DIR__ . '/../utility/Origin.php';
 
 // Each attempt that reaches the base transport is signed afresh, with a new
 // nonce and timestamp, so a retry is never a replay; a response that never
@@ -69,6 +70,9 @@ class ProjectNameHmacFeature extends ProjectNameBaseFeature
 
     private function sign(ProjectNameContext $ctx, string $url, array $fetchdef): array
     {
+        if (ProjectNameOrigin::isBare($fetchdef)) {
+            return [$fetchdef, null];
+        }
         $fmt = $this->format;
         $testmode = true === ProjectNameOption::option($ctx, ProjectNameOption::derived('testmode'));
         $secret = ProjectNameOption::option($ctx, ProjectNameOption::entry('password'));
