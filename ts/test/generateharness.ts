@@ -3059,6 +3059,15 @@ function wideModel(widths: number[]): string {
 }
 
 
+// Each JVM target's widest type that keeps its shape, beside one a field wider.
+// Each width is the fields beside the id.
+const WIDE_WIDTHS: Record<string, number[]> = {
+  java: [253, 254],
+  kotlin: [244, 245],
+  scala: [253, 254],
+}
+
+
 // Named to sort after the fixture's own entities.
 const OPLESS_ENTITY = `
 main: kit: entity: zone: {
@@ -3236,6 +3245,7 @@ export {
   KIT,
   largeModel,
   wideModel,
+  WIDE_WIDTHS,
   matchSlotModel,
   STAGE,
   SCAFFOLD,

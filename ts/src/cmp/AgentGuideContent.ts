@@ -25,13 +25,14 @@ function langCmd(name: string, model?: any): LanguageCommands {
 
 // A fenced shell block of the per-target build/test commands, run **in the
 // target directory** (the per-language guide already lives there). Prefers the
-// target's Makefile recipes (`make build` / `make test`).
+// target's Makefile recipes (`make build` / `make test`), and `make test` alone
+// where the language says its tests need no build first.
 function langCommandsBlock(name: string, model?: any): string {
   const c = langCmd(name, model)
   const lines: string[] = []
   if (c.install) lines.push(c.install)
   if (c.viaMake) {
-    lines.push('make build')
+    if (false !== c.buildFirst) lines.push('make build')
     lines.push('make test')
   }
   else {

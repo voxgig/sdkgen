@@ -560,6 +560,28 @@ class PipelineTest extends TestCase
         $this->assertSame(['SetData'], $seen);
     }
 
+    public function test_get_utility_copies_every_member_the_client_utility_holds(): void
+    {
+        $client = ProjectNameSDK::test(null, null);
+        $utility = $client->get_root_ctx()->utility;
+        $markers = [];
+        foreach (array_keys(get_object_vars($utility)) as $name) {
+            if ('custom' !== $name) {
+                $markers[$name] = 'marker:' . $name;
+                $utility->$name = $markers[$name];
+            }
+        }
+        $utility->custom = ['extra' => 'marker:custom'];
+
+        $copied = $client->get_utility();
+        $held = [];
+        foreach (array_keys($markers) as $name) {
+            $held[$name] = $copied->$name;
+        }
+        $this->assertSame($markers, $held);
+        $this->assertSame($utility->custom, $copied->custom);
+    }
+
 
     // --- make_request -----------------------------------------------------------
 

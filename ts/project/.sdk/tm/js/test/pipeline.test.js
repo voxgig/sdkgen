@@ -350,6 +350,20 @@ describe('pipeline:makeResult holds each listed record once', () => {
 })
 
 
+describe('pipeline:makeContext', () => {
+
+  test("contexts that share an opmap keep each entity's operation", () => {
+    const client = ProjectNameSDK.test()
+    const opmap = {}
+    const resolve = (name) => client._rootctx.utility
+      .makeContext({ opname: 'list', entity: { name }, opmap }, client._rootctx).op
+    const alpha = resolve('alpha')
+    deepStrictEqual([alpha.entity, resolve('beta').entity], ['alpha', 'beta'])
+    strictEqual(resolve('alpha'), alpha)
+  })
+})
+
+
 describe('pipeline:makeRequest', () => {
 
   test('guards a missing spec', async () => {

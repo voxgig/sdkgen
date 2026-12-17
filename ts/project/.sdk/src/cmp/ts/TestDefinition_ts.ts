@@ -1,5 +1,7 @@
 import { cmp, File, Content, definitionPlan } from '@voxgig/sdkgen'
 
+import { parsedJson } from './utility_ts'
+
 
 // Every operation checked against the API definition, offline, in the SDK's
 // own suite: see test/definition-runner.
@@ -19,7 +21,7 @@ import { atPath } from './utility/index'
 // scheme names, and the definition's own response example.
 // A JSON string, not an array literal: tsc types a literal as the union of its
 // elements, and past about a thousand routes fails with TS2590.
-const PLAN: any[] = JSON.parse(${JSON.stringify(JSON.stringify(plan))})
+const PLAN: any[] = ${parsedJson(plan)}
 
 
 describe('definition', () => {

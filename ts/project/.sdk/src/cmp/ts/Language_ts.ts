@@ -150,6 +150,7 @@ const LANG: Language = {
   commands: {
     install: 'npm install',
     viaMake: true,
+    buildFirst: false,
   },
 }
 

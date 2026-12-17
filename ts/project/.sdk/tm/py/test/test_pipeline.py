@@ -447,6 +447,22 @@ class TestListedRecords:
         assert seen == ["SetData"]
 
 
+class TestGetUtility:
+
+    def test_the_copy_holds_every_member_the_client_utility_holds(self):
+        client = _client()
+        utility = client._utility
+        markers = {name: "marker:" + name for name in vars(utility) if "custom" != name}
+        for name, marker in markers.items():
+            setattr(utility, name, marker)
+        utility.custom = {"extra": "marker:custom"}
+
+        copied = client.get_utility()
+        assert {name: getattr(copied, name, None) for name in markers} == markers
+        assert copied.custom == utility.custom
+        assert copied.custom is not utility.custom
+
+
 class TestMakeRequest:
 
     def _util_with_fetcher(self, client, fetcher):

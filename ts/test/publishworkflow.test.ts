@@ -4,10 +4,12 @@ import { test, describe } from 'node:test'
 import { ok, strictEqual, deepStrictEqual } from 'node:assert'
 import Path from 'node:path'
 
-import { Jostraca, Project } from 'jostraca'
+import { Folder, Jostraca, Project } from 'jostraca'
 import { memfs } from 'memfs'
 
-import { PublishWorkflow, applyFacts } from '../dist/sdkgen.js'
+import { Main, PublishWorkflow, applyFacts, cmp, each, names } from '../dist/sdkgen.js'
+
+import { KIT, generateFiles, makeModel as fixtureModel } from './generateharness'
 
 
 const noop = () => {}
@@ -66,6 +68,35 @@ const NPM_TS = {
     active: true, name: 'ts',
     publish: { registry: { name: 'npm', url: 'https://registry.npmjs.org' } },
   },
+}
+
+
+// The npm commands a workflow's verify job runs, in order.
+function verifySteps(wf: string): string[] {
+  const job = wf.slice(wf.indexOf('\n  verify:\n'), wf.indexOf('\n  publish:\n'))
+  return Array.from(job.matchAll(/^ {6}- run: (npm .+)$/gm), (m) => m[1])
+}
+
+
+// Each target's publish workflow beside the package manifest it releases.
+function releaseRoot(): any {
+  return cmp(function Root(props: any) {
+    const { model, ctx$ } = props
+    model.const = { name: model.name, year: 2026 }
+    names(model.const, model.name)
+    names(model, model.name)
+    ctx$.model = model
+    ctx$.stdrep = {}
+    names(ctx$.stdrep, model.Name, 'ProjectName')
+
+    Project({}, () => {
+      PublishWorkflow({})
+      each(model.main[KIT].target, (target: any) => {
+        names(target, target.name)
+        Folder({ name: target.name }, () => Main({ target }))
+      })
+    })
+  })
 }
 
 
@@ -465,6 +496,44 @@ describe('PublishWorkflow', () => {
       }
       ok(/@[0-9a-f]{40}$/.test(m[1]), 'action named by tag: ' + m[1])
     }
+  })
+
+
+  test('a target that supplies no language module builds before it tests', async () => {
+    const wf = (await render(NPM_TS))['.github/workflows/publish-ts.yml']
+    deepStrictEqual(verifySteps(wf), ['npm install', 'npm run build', 'npm test'])
+  })
+
+})
+
+
+describe('PublishWorkflow beside the generated packages', () => {
+
+  test('a verify job runs only scripts its package declares, and none that npm test runs first', async () => {
+    const files = await generateFiles(fixtureModel(['ts', 'js']), releaseRoot())
+
+    const found: string[] = []
+    for (const target of ['ts', 'js']) {
+      const wf = files['.github/workflows/publish-' + target + '.yml']
+      ok(null != wf, target + ': no workflow, among ' +
+        Object.keys(files).filter((f) => f.startsWith('.github/')).join(', '))
+      const scripts = JSON.parse(files[target + '/package.json']).scripts
+      const pretest = String(scripts.pretest ?? '').split('&&').map((s) => s.trim())
+      const steps = verifySteps(wf)
+      ok(steps.includes('npm test'), target + ': the verify job runs no tests: ' + steps.join(' | '))
+
+      for (const step of steps) {
+        const script = /^npm (?:run (\S+)|(test))$/.exec(step)
+        if (null == script) continue
+        if (null == scripts[script[1] ?? script[2]]) {
+          found.push(target + ': `' + step + '` names a script its package.json does not declare')
+        }
+        if (pretest.includes(step)) {
+          found.push(target + ': `' + step + '` runs again what npm test runs first')
+        }
+      }
+    }
+    deepStrictEqual(found, [])
   })
 
 })

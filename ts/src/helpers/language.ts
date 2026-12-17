@@ -101,6 +101,7 @@ type LanguageCommands = {
   build?: string
   test?: string
   viaMake?: boolean
+  buildFirst?: boolean
   note?: string
 }
 
