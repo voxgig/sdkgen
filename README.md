@@ -136,7 +136,7 @@ voxgig-sdkgen feature add retry,timeout,idempotency
 ```ts
 const client = new MyapiSDK({
   feature: {
-    retry:       { active: true, retries: 4, maxDelay: 5000 },
+    retry:       { active: true, count: 4, delay: { max: 5000 } },
     timeout:     { active: true, ms: 10000 },
     idempotency: { active: true },
   },
@@ -155,7 +155,7 @@ compose.
 
 `secrets` resolves the API credential through a
 [sekreto](https://github.com/voxgig/sekreto) provider chain rather than from
-a hard-coded `apikey`. **A generated SDK can reach every provider kind
+a credential hard-coded in the client's options. **A generated SDK can reach every provider kind
 sekreto ships** — the chain is a project decision, made in the model, not a
 limit built into the generator.
 

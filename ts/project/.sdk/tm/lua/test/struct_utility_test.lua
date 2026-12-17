@@ -928,8 +928,18 @@ describe("struct", function()
   -- The validate groups registered below. validate-every-group fails on a
   -- group the corpus holds and nothing here runs.
   local validated = {}
+  -- A project corpus older than these groups lacks them, so each is skipped
+  -- by name there rather than failed.
+  local newer = {
+    keys = true, match = true, contains = true, unique = true, ["if"] = true, defs = true,
+  }
   local function validategroup(name, flags, drops)
     validated[name] = true
+    if newer[name] and nil == validateSpec[name] then
+      pending("validate-" .. name .. ": corpus predates struct.validate." .. name
+        .. " - refresh .sdk/test/struct from create-sdkgen")
+      return
+    end
     test("validate-" .. name, function()
       local group = validateSpec[name]
       if nil ~= drops then
@@ -1063,6 +1073,57 @@ describe("struct", function()
     end },
   })
   validategroup("like", { null = false })
+  validategroup("keys", { null = false })
+  validategroup("match", { null = false }, {
+    -- A null map member arrives absent, as in validate-rest.
+    { at = 24, why = "$MATCH admitting a null map member", is = function(entry)
+      return "`$NIL`" == entryin(entry, "spec.`$MATCH`.^x-") and isnull(entryin(entry, "data.x-a"))
+    end },
+    { at = 25, why = "$MATCH refusing a null map member", is = function(entry)
+      return "`$STRING`" == entryin(entry, "spec.`$MATCH`.^x-") and isnull(entryin(entry, "data.x-a"))
+    end },
+  })
+  validategroup("contains", { null = false }, {
+    -- A null list element arrives as the string "null".
+    { at = 25, why = "$CONTAINS counting a null list element", is = function(entry)
+      return "`$NULL`" == entryin(entry, "spec.2") and isnull(entryin(entry, "data.0"))
+    end },
+    { at = 27, why = "$CONTAINS refusing a null list element", is = function(entry)
+      return "`$STRING`" == entryin(entry, "spec.2") and isnull(entryin(entry, "data.0"))
+    end },
+  })
+  validategroup("unique", { null = false }, {
+    -- A null list element arrives as the string "null", a null map member
+    -- absent.
+    { at = 8, why = "$UNIQUE giving back a null list element", is = function(entry)
+      return "`$UNIQUE`" == entryin(entry, "spec.0") and isnull(entryin(entry, "data.3"))
+    end },
+    { at = 10, why = "$UNIQUE comparing maps that differ by a null member", is = function(entry)
+      return "`$UNIQUE`" == entryin(entry, "spec.0") and isnull(entryin(entry, "data.1.b"))
+    end },
+    { at = 15, why = "$UNIQUE giving back a lone null", is = function(entry)
+      return "`$UNIQUE`" == entryin(entry, "spec.0") and isnull(entryin(entry, "data.0"))
+    end },
+    { at = 25, why = "$UNIQUE comparing null key values", is = function(entry)
+      return "id" == entryin(entry, "spec.1") and isnull(entryin(entry, "data.1.id"))
+    end },
+    { at = 26, why = "$UNIQUE keeping a null key value", is = function(entry)
+      return "id" == entryin(entry, "spec.1") and isnull(entryin(entry, "data.0.id"))
+    end },
+    { at = 38, why = "$UNIQUE refusing a null key", is = function(entry)
+      return "`$UNIQUE`" == entryin(entry, "spec.0") and isnull(entryin(entry, "spec.1"))
+    end },
+  })
+  validategroup("if", { null = false }, {
+    -- A null map member arrives absent, so `$NULL` never meets it.
+    { at = 26, why = "$IF giving back a null map member through else", is = function(entry)
+      return "`$NULL`" == entryin(entry, "spec.3.a") and isnull(entryin(entry, "data.a"))
+    end },
+    { at = 27, why = "$IF giving back a null map member through then", is = function(entry)
+      return "`$NULL`" == entryin(entry, "spec.2.a") and isnull(entryin(entry, "data.a"))
+    end },
+  })
+  validategroup("defs", { null = false })
   validategroup("unknown", { null = false })
 
 
