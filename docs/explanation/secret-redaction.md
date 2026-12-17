@@ -9,13 +9,15 @@ where its edges are.
 ## Two layers
 
 **The value registry.** The SDK registers every secret it handles at the
-moment it receives it: the `apikey` and `secret` options, at whatever path the
-project's model gives them, any option whose key name is sensitive (a custom
-auth header, a feature credential), every value
-in `clean.values`, the Basic credential it composes, the value a call passes
-for an argument that carries the credential header, every value the
-`secrets` feature resolves or exchanges, and the credentials embedded in a
-proxy URL. A redirect to another origin reads the same registry, so none of
+moment it receives it. That is each option its record marks as a secret,
+at whatever path the project's model gives it: the credentials (`apikey`,
+`token`, `username`, `password`, `key.id`, `key.secret` and those named for
+a scheme) and the exchange's `refresh`, `client.id` and `client.secret`. It
+is also any option whose key name is sensitive (a custom auth header, a
+feature credential), every value in `clean.values`, the Basic credential it
+composes, the value a call passes for an argument that carries the
+credential header, every value the `secrets` feature resolves or exchanges,
+and the credentials embedded in a proxy URL. A redirect to another origin reads the same registry, so none of
 these values follows it.
 Only field names count. The keys under `feature` name features, so the
 `secrets` feature does not make its own settings secret. An `entity` block
@@ -109,21 +111,22 @@ carried into every target by the generated `Schema` module:
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `active` | `true` | The one opt-out, for secrets and for bodies of bytes alike. Off means raw diagnostics, for local debugging only. |
-| `keys` | `key,secret,token,refresh,password,passwd,authorization,cookie,credential,signature` | Field names whose values are masked, by normalised containment. |
-| `values` | `''` | Extra literal values to register, comma-separated. |
+| `keys` | `['key', 'secret', 'token', 'refresh', 'password', 'passwd', 'authorization', 'cookie', 'credential', 'signature']` | Field names whose values are masked, by normalised containment. |
+| `values` | `[]` | Extra literal values to register. |
 | `mask` | `[redacted]` | The replacement text. |
-| `hint` | `'0'` | Trailing characters of a masked value left visible. |
-| `min` | `'4'` | The shortest value the registry accepts. |
+| `hint` | `0` | Trailing characters of a masked value left visible. |
+| `min` | `4` | The shortest value the registry accepts. |
 
-The numbers are written as strings, like every value in the option spec,
-so each target reads the same schema. A project that extends the generated
+`keys` and `values` are lists, and `hint` and `min` integers, in every
+target. A constructor refuses the comma-separated string or the number in a
+string that releases before 5.0.0 took, naming the form to pass now. A project that extends the generated
 config can give it a `clean` block too: the client's block is merged over
 it, and the values both blocks list are registered.
 
 ```ts
 const sdk = new ProjectSDK({
   apikey: process.env.PROJECT_APIKEY,
-  clean: { values: process.env.WEBHOOK_SECRET, hint: '4' },
+  clean: { values: [process.env.WEBHOOK_SECRET], hint: 4 },
 })
 ```
 

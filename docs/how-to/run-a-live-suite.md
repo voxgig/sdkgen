@@ -73,8 +73,8 @@ pointed at the token endpoint:
 ```
 
 These options are merged UNDER the generated fields, so the suite's own
-`apikey` and `server` values still win: this block ADDS to the live client, it
-does not redirect it. The credential itself is NOT in the file — the providers
+credential and `server.variable` values still win: this block ADDS to the live
+client, it does not redirect it. The credential itself is NOT in the file — the providers
 it names read that from the environment or a gitignored `.env`.
 
 ## Target coverage
@@ -272,7 +272,7 @@ sent, and the start of the body, with credentials masked:
 | `response_content_type` | A body that is not JSON and is not labelled as JSON. |
 | `response_json_invalid` | A body labelled as JSON, or not labelled at all, that does not parse. |
 | `request_status` | An HTTP failure; its message also describes a body that is not JSON, and, unless the client's `secrets` feature is active, says when a `401` or `403` answered a request that carried no credential. |
-| `response_too_large` | A raw text body, which an operation that declares one returns as `$body`, longer than the `maxBuffer` client option. |
+| `response_too_large` | A raw text body, which an operation that declares one returns as `$body`, longer than the `limit.buffer` client option. |
 
 `direct()` returns the same error as `err`, with `ok` set to `false`. The
 Rust, C and Zig SDKs return a plain value from `direct()`, so there `err`

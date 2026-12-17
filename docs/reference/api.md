@@ -175,7 +175,7 @@ carries, as `{ feature, plugins, methods }`: the two of core, then what the
 
 The servers section of a target's `REFERENCE.md`, which each per-language
 `ReadmeRef` writes after the constructor's options. It lists each server the
-API declares, by the name the `server` option takes and with its URL, from the
+API declares, by the name the `server.name` option takes and with its URL, from the
 `servers` fact. Where the model declares one server or none, it writes nothing.
 
 #### `TargetLicense` and `TargetVersion`
@@ -279,7 +279,7 @@ here, and its path through `optionPath` or `optionPairs`.
 
 The id of the option a caller passes the server URL's variables in:
 `server.variable` where the model has that record active, else
-`server.name`, which takes a server's name or its variables.
+`server.name`.
 
 ### `guardModel(model, log?) → model`
 

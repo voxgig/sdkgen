@@ -229,7 +229,8 @@ let run_all (r : R.run) =
     [ ("basic", false); ("child", true); ("nof", false); ("exact", true);
       ("invalid", false); ("special", true); ("directive", false); ("all", false);
       ("len", false); ("range", false); ("rest", false); ("like", false);
-      ("unknown", false) ] in
+      ("keys", false); ("match", false); ("contains", false); ("unique", false);
+      ("if", false); ("defs", false); ("unknown", false) ] in
   List.iter (fun (gn, nullflag) ->
       set ~nullflag ("validate." ^ gn) (O.jget validates gn)
         (fun vin ->
