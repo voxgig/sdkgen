@@ -354,25 +354,54 @@ describe('package check — the model rules', () => {
     provides: { target: ['iotgo'], feature: ['retry'] },
   }
 
-  const surfaced = (word: string, manifest: any = MANIFEST_BASE) => check((dir) => {
+  const TERM = "\n  term: { word: 'Seneca provider', noun: 'Seneca provider' }"
+
+  const surfaced = (word: string, manifest: any = MANIFEST_BASE, term: string = '') => check((dir) => {
     editModel(dir, 'target', 'iotgo', (src) =>
       src.replace('main: kit: target: iotgo: {',
-        "main: kit: target: iotgo: {\n  surface: '" + word + "'"))
+        "main: kit: target: iotgo: {\n  surface: '" + word + "'" + term))
     writeManifest(dir, manifest)
   })
 
 
-  // Generation reads a word it does not know as unknown, so the check names
-  // the release instead of failing a pack whose floor predates the word.
+  // Generation reads a word neither it nor the target words as unknown, so the
+  // check warns instead of failing the pack.
   test('a surface outside the word list warns, naming this release, and fails nothing', () => {
     const odd = surfaced('banana')
     ok(points(odd, 'warn').includes('target-surface-unknown'), points(odd).join(','))
-    ok(/`banana`, which sdkgen \d+\.\d+\.\d+ does not know/.test(noted(odd, 'target-surface-unknown')),
+    ok(/`banana`, which sdkgen \d+\.\d+\.\d+ does not word itself \(sdk, cli, mcp\)/
+      .test(noted(odd, 'target-surface-unknown')),
       noted(odd, 'target-surface-unknown'))
     ok(!points(odd).includes('target-facts'), noted(odd, 'target-facts'))
     strictEqual(odd.ok, true)
 
-    ok(!points(surfaced('seneca-provider')).includes('target-surface-unknown'))
+    ok(points(surfaced('seneca-provider'), 'warn').includes('target-surface-unknown'))
+    ok(!points(surfaced('seneca-provider', MANIFEST_BASE, TERM)).includes('target-surface-unknown'))
+  })
+
+
+  test('a target\'s own term names the release that reads it, while the floor admits older ones', () => {
+    const floor = (range: string) =>
+      surfaced('seneca-provider', { ...MANIFEST_BASE, engines: { sdkgen: range } }, TERM)
+
+    const low = floor('>=4.41.1')
+    ok(points(low, 'info').includes('target-term-since'), points(low).join(','))
+    ok(/`seneca-provider` with its own `term`, which sdkgen reads from 4\.80\.0; `engines.sdkgen` `>=4\.41\.1` admits older releases/
+      .test(noted(low, 'target-term-since')), noted(low, 'target-term-since'))
+    strictEqual(low.ok, true)
+
+    ok(!points(floor('>=4.80.0')).includes('target-term-since'))
+    ok(!points(floor('>=4.41.1')).includes('target-surface-since'))
+  })
+
+
+  test('a term on a surface sdkgen words itself warns that it is ignored', () => {
+    const cli = surfaced('cli', { ...MANIFEST_BASE, engines: { sdkgen: '>=4.80.0' } }, TERM)
+    ok(points(cli, 'warn').includes('target-term-ignored'), points(cli).join(','))
+    ok(/`cli`, which sdkgen words itself, so its `term` is ignored/.test(noted(cli, 'target-term-ignored')),
+      noted(cli, 'target-term-ignored'))
+    strictEqual(cli.ok, true)
+    ok(!points(surfaced('cli')).includes('target-term-ignored'))
   })
 
 

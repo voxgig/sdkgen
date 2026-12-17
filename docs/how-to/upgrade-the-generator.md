@@ -4099,6 +4099,38 @@ The files of each target change as follows.
 | `clojure` | `test/sdk/test/codec_test.clj`, `test/sdk/test/primary.clj`, `test/sdk/test/feature/hmac.clj`, `test/sdk/test/feature/secrets.clj` and `test/sdk/test/feature/binary/binary_test.clj` | Each reads the shared config, where it only reads it, rather than building a config of its own. |
 | `ocaml` | `test/primary_utility_test.ml` | Gives each case of the primary corpus a control of its own. A case's `transfer` was written into the client's control, so the fetch definition of a later case carried it, and an SDK with the body codecs failed `makeFetchDef.encoded[0]`. |
 
+## Upgrade to 4.80.0
+
+4.80.0 lets a target word a surface of its own with `term`. A project on
+[the safe path](#the-safe-path) needs no edit for it. Read
+[Word a surface of the target's own with `term`](#word-a-surface-of-the-targets-own-with-term)
+if a package's target declares a surface other than `sdk`, `cli` or `mcp`.
+
+### Word a surface of the target's own with `term`
+
+The generator words three surfaces itself: `sdk`, `cli` and `mcp`. A target
+words any other surface with `term`. Its `word` names the surface in a list
+of surfaces, and its `noun` follows the target's title in the documents.
+The bundled `py-data` now declares
+`term: { word: 'data', noun: 'data package' }`, and the safe path brings
+that line into the project's copy. A copy of `py-data` from an earlier
+release keeps the same words without it.
+
+A target in a package that declares any other surface gives it a `term`:
+
+```aontu
+# .sdk/model/target/<name>.aontu
+surface: 'plugin'
+term: { word: 'plugin', noun: 'plugin' }
+```
+
+Earlier releases also worded `data` and `seneca-provider`. 4.80.0 words
+them only for a copy of the bundled `py-data`. Any other target that
+declares one of them, or any other word, without a `term` is named by its
+title, and `package check` warns about it. A release before 4.80.0 ignores
+`term`, and `package check` notes that when the package's `engines.sdkgen`
+admits one.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a
