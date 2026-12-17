@@ -12,7 +12,7 @@ const SURFACE_TERM = new Map([
     ['mcp', { since: '4.47.0', word: 'MCP', noun: 'MCP server' }],
 ]);
 exports.SURFACE_TERM = SURFACE_TERM;
-const TERM_SINCE = '4.79.0';
+const TERM_SINCE = '4.80.0';
 exports.TERM_SINCE = TERM_SINCE;
 function given(value) {
     return 'string' === typeof value && '' !== value;

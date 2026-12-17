@@ -9,7 +9,7 @@ const SURFACE_TERM = new Map<string, { since: string, word: string, noun: string
   ['mcp', { since: '4.47.0', word: 'MCP', noun: 'MCP server' }],
 ])
 
-const TERM_SINCE = '4.79.0'
+const TERM_SINCE = '4.80.0'
 
 
 function given(value: any): value is string {

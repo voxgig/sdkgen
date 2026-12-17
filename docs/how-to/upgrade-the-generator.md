@@ -3757,11 +3757,6 @@ carries it in the query or in a cookie now receives the feature's
 credential where it reads one: read
 [Expect the `secrets` feature to send its credential where the scheme carries it](#expect-the-secrets-feature-to-send-its-credential-where-the-scheme-carries-it).
 
-A target can now word a surface of its own with `term`. A project on
-[the safe path](#the-safe-path) needs no edit for it. Read
-[Word a surface of the target's own with `term`](#word-a-surface-of-the-targets-own-with-term)
-if a package's target declares a surface other than `sdk`, `cli` or `mcp`.
-
 ### Expect the `secrets` feature to send its credential where the scheme carries it
 
 An API's scheme carries the credential in a header, in a parameter of the
@@ -3959,31 +3954,6 @@ the table. A feature, hook or component of the project's own reads a moved
 option at its new path where it reads the option through the accessor
 [the API reference](../reference/api.md#options-in-a-template) describes.
 
-### Word a surface of the target's own with `term`
-
-The generator words three surfaces itself: `sdk`, `cli` and `mcp`. A target
-words any other surface with `term`. Its `word` names the surface in a list
-of surfaces, and its `noun` follows the target's title in the documents.
-The bundled `py-data` now declares
-`term: { word: 'data', noun: 'data package' }`, and the safe path brings
-that line into the project's copy. A copy of `py-data` from an earlier
-release keeps the same words without it.
-
-A target in a package that declares any other surface gives it a `term`:
-
-```aontu
-# .sdk/model/target/<name>.aontu
-surface: 'plugin'
-term: { word: 'plugin', noun: 'plugin' }
-```
-
-Earlier releases also worded `data` and `seneca-provider`. 4.79.0 words
-them only for a copy of the bundled `py-data`. Any other target that
-declares one of them, or any other word, without a `term` is named by its
-title, and `package check` warns about it. A release before 4.79.0 ignores
-`term`, and `package check` notes that when the package's `engines.sdkgen`
-admits one.
-
 ### Know which generated files change in 4.79.0
 
 The files of each target change as follows.
@@ -4064,6 +4034,38 @@ The `secrets` feature changes these files in each target.
 | `ocaml` | `feature/secrets_feature.ml`, `test/feature/secrets/t_secrets.ml` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
 | `swift` | `Sources/<Name>Sdk/feature/SecretsFeature.swift`, `Tests/<Name>SdkTests/feature/secrets/SecretsFeatureTest.swift` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
 | `clojure` | `feature/secrets/sdk/feature/secrets.clj`, `test/sdk/test/feature/secrets.clj` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+
+## Upgrade to 4.80.0
+
+4.80.0 lets a target word a surface of its own with `term`. A project on
+[the safe path](#the-safe-path) needs no edit for it. Read
+[Word a surface of the target's own with `term`](#word-a-surface-of-the-targets-own-with-term)
+if a package's target declares a surface other than `sdk`, `cli` or `mcp`.
+
+### Word a surface of the target's own with `term`
+
+The generator words three surfaces itself: `sdk`, `cli` and `mcp`. A target
+words any other surface with `term`. Its `word` names the surface in a list
+of surfaces, and its `noun` follows the target's title in the documents.
+The bundled `py-data` now declares
+`term: { word: 'data', noun: 'data package' }`, and the safe path brings
+that line into the project's copy. A copy of `py-data` from an earlier
+release keeps the same words without it.
+
+A target in a package that declares any other surface gives it a `term`:
+
+```aontu
+# .sdk/model/target/<name>.aontu
+surface: 'plugin'
+term: { word: 'plugin', noun: 'plugin' }
+```
+
+Earlier releases also worded `data` and `seneca-provider`. 4.80.0 words
+them only for a copy of the bundled `py-data`. Any other target that
+declares one of them, or any other word, without a `term` is named by its
+title, and `package check` warns about it. A release before 4.80.0 ignores
+`term`, and `package check` notes that when the package's `engines.sdkgen`
+admits one.
 
 ## Constructors in Go, Rust, Zig and C return an error
 
