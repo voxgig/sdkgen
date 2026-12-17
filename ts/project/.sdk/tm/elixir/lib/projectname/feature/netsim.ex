@@ -184,18 +184,19 @@ defmodule ProjectName.Feature.Netsim do
 
   defp track(f, ctx, applied) do
     client = S.getprop(f, "client")
+    ctrl = S.getprop(ctx, "ctrl")
+    explain = if ctrl != nil, do: S.getprop(ctrl, "explain"), else: nil
 
-    t =
+    # A call's explain record gets a copy of the record as this call left it.
+    seen =
       Feature.locked(f, fn ->
         t = Feature.track_node(client, "_netsim", S.jm(["calls", 0, "applied", S.jt([])]))
         S.setprop(t, "calls", S.getprop(t, "calls") + 1)
         Feature.list_push(S.getprop(t, "applied"), applied)
-        t
+        if S.ismap(explain), do: S.clone(t)
       end)
 
-    ctrl = S.getprop(ctx, "ctrl")
-    explain = if ctrl != nil, do: S.getprop(ctrl, "explain"), else: nil
-    if S.ismap(explain), do: S.setprop(explain, "netsim", t)
+    if S.ismap(explain), do: S.setprop(explain, "netsim", seen)
     nil
   end
 

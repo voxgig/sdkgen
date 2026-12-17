@@ -87,7 +87,7 @@ defmodule ProjectName.Feature.Metrics do
       moved = ProjectName.Transfer.moved(ctx)
       sink = S.getprop(F.opts(f), "sink")
 
-      # The sink is handed counters copied under the lock.
+      # The sink is handed counters copied under the lock and cleaned outside it.
       copied =
         F.locked(f, fn ->
           ops = S.getprop(metrics, "ops")
@@ -104,12 +104,12 @@ defmodule ProjectName.Feature.Metrics do
 
           bump(S.getprop(metrics, "total"), ok, dur, moved)
           bump(op_bucket, ok, dur, moved)
-          if S.isfunc(sink), do: counters(ctx, metrics)
+          if S.isfunc(sink), do: S.clone(metrics)
         end)
 
       if S.isfunc(sink) do
         try do
-          sink.(copied)
+          sink.(counters(ctx, copied))
         rescue
           _ -> nil
         catch

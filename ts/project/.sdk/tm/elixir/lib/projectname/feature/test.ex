@@ -44,7 +44,10 @@ defmodule ProjectName.Feature.Test do
     Feature.install(f, "slots", fn -> slots(f) end)
     # More slots, in the shape of the `binary` option, for a test that reads
     # content it did not write.
-    Feature.install(f, "seed_slots", fn seeds -> S.setprop(f, "_bytes", Map.merge(S.getprop(f, "_bytes"), seed_slots(seeds))) end)
+    Feature.install(f, "seed_slots", fn seeds ->
+      more = seed_slots(seeds)
+      Feature.locked(f, fn -> S.setprop(f, "_bytes", Map.merge(S.getprop(f, "_bytes"), more)) end)
+    end)
 
     # Requests at once read and write the records one at a time.
     test_fetcher = fn fctx, _url, fetchdef ->
