@@ -124,7 +124,7 @@ final class BinarySessions(feature: BinaryFeature) {
         throw invalid("holds a session URL that is not http or https")
       }
       if (url.getRawUserInfo != null) throw invalid("holds a session URL with credentials in it")
-      if (!reachable(ctx, apiOrigin(ctx), url)) {
+      if (!reachable(ctx, baseOrigin(ctx), url)) {
         throw invalid("holds a session URL on an origin this client does not reach")
       }
     }
@@ -138,7 +138,7 @@ final class BinarySessions(feature: BinaryFeature) {
     one.size = if (size == null) null else java.lang.Long.valueOf(size.asInstanceOf[Number].longValue)
     one.sha256 = sha.asInstanceOf[String]
     one.location = if (url == null) null else url.toString
-    one.origin = apiOrigin(ctx)
+    one.origin = baseOrigin(ctx)
     one.resumed = true
     next
   }
@@ -435,7 +435,7 @@ object BinarySessions {
   private def lastAnswerCompletes(signals: Boolean, confirms: java.lang.Boolean): Boolean =
     !signals || java.lang.Boolean.FALSE != confirms
 
-  private def apiOrigin(ctx: Context): String = {
+  private def baseOrigin(ctx: Context): String = {
     val base = OptionUtility.option(ctx, OptionUtility.OPTION.get("base"))
     try {
       val uri = new URI(String.valueOf(base))

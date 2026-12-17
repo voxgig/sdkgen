@@ -244,6 +244,8 @@ object Fetcher {
     }
     val toget = 303 == status || ("POST" == method && 307 != status && 308 != status)
     val cross = originOf(next) != originOf(from)
+    // A credential crosses origins only between two of the API's own.
+    val leaves = cross && !(Origin.apiOrigin(ctx, fullurl) && Origin.apiOrigin(ctx, next.toString))
     var body = if (toget) null else fetchdef.get("body")
 
     if (toget && 303 != status && carriesFile(ctx)) unfollowed("it would send the request again without its file")
@@ -282,7 +284,7 @@ object Fetcher {
           val h = it.next()
           val dropped =
             (toget && h.getKey.toLowerCase(java.util.Locale.ROOT).startsWith("content-")) ||
-              (cross && isCredential(ctx, h.getKey, h.getValue))
+              (leaves && isCredential(ctx, h.getKey, h.getValue))
           if (!dropped) headers.put(h.getKey, h.getValue)
         }
       case _ =>
@@ -296,10 +298,11 @@ object Fetcher {
     closeBody(res)
 
     // A signature covers one request, so a hop is signed afresh while the
-    // chain is on its first origin; once it has left, no hop is signed.
-    // A hop the GET-only guard refuses is refused unsigned, as it is sent.
+    // chain is on its first origin; once it has left, no hop is signed, and a
+    // bare request never is. A hop the GET-only guard refuses is refused
+    // unsigned, as it is sent.
     val gone = left || cross
-    val signer = if (ctx == null || ctx.client == null) null else ctx.client.signer
+    val signer = if (ctx == null || ctx.client == null || Origin.isBare(fetchdef)) null else ctx.client.signer
     val signed =
       if (gone || signer == null || getOnlyRefusal(next.toString, String.valueOf(nextdef.get("method"))) != null)
         nextdef
@@ -386,8 +389,9 @@ object Fetcher {
         }
       case _ =>
     }
-    // The default User-Agent is recorded with the headers the request sent.
-    if (!hasUA) {
+    // The default User-Agent, unless the request is bare, is recorded with the
+    // headers the request sent.
+    if (!hasUA && !Origin.isBare(fetchdef)) {
       val agent = "PROJECTUSERAGENT"
       reqb.setHeader("User-Agent", agent)
       fetchdef.get("headers") match {
@@ -548,7 +552,19 @@ object Fetcher {
     case _ => ""
   }
 
-  def fetcher(ctx: Context, fullurl: String, fetchdef: JMap[String, Object]): Object = {
+  def fetcher(ctx: Context, fullurl: String, fetchdef0: JMap[String, Object]): Object = {
+    // A bare request goes with the headers it was built with. The JDK client
+    // keeps no cookie or credential of its own, so nothing else is left out.
+    val fetchdef =
+      if (!Origin.isBare(fetchdef0)) fetchdef0
+      else {
+        val changed = Origin.bareRefusal(ctx, fetchdef0)
+        if (changed != null) throw changed
+        val sent = new LinkedHashMap[String, Object](fetchdef0)
+        sent.put("headers", new LinkedHashMap[String, Object](fetchdef0.get("bare").asInstanceOf[JMap[String, Object]]))
+        sent
+      }
+
     if ("live" != ctx.client.mode) {
       throw ctx.makeError("fetch_mode_block",
         "Request blocked by mode: \"" + ctx.client.mode + "\" (URL was: \"" + fullurl + "\")")
@@ -577,5 +593,42 @@ object Fetcher {
         throw ctx.makeError("fetch_invalid", OptionUtility.path("system.fetch") + " is not a valid function")
     }
     if (transfer == null) send(fetchdef) else Transfer.timed(ctx, fetchdef, send)
+  }
+
+  // The one way to send a request to another origin: bare, with the headers
+  // given and nothing of the client's. A credential among them is the link's
+  // own, sent as stated and masked from then on.
+  def bareRequest(ctx: Context, url: String, spec: JMap[String, Object]): Object = {
+    val args = if (spec == null) new LinkedHashMap[String, Object]() else spec
+    val headers = new LinkedHashMap[String, Object]()
+    args.get("headers") match {
+      case hm: JMap[_, _] =>
+        hm.forEach((name, raw) => {
+          val value = String.valueOf(raw)
+          headers.put(String.valueOf(name).toLowerCase(java.util.Locale.ROOT), value)
+          if (isCredential(ctx, String.valueOf(name), value)) stated(ctx, value)
+        })
+      case _ =>
+    }
+    val fetchdef = new LinkedHashMap[String, Object]()
+    fetchdef.put("method", (args.get("method") match {
+      case m: String if m.nonEmpty => m
+      case _ => "GET"
+    }).toUpperCase(java.util.Locale.ROOT))
+    fetchdef.put("headers", headers)
+    for (key <- List("body", "signal", "transfer") if args.get(key) != null) fetchdef.put(key, args.get(key))
+    ctx.utility.fetcher(ctx, url, Origin.markBare(fetchdef))
+  }
+
+  private val SCHEME_TOKEN = "^[A-Za-z][\\w.+-]*\\s+(\\S+)$".r
+
+  // The whole value, and the token after a scheme word.
+  private def stated(ctx: Context, value: String): Unit = {
+    if (ctx.utility == null || ctx.utility.cleanAdd == null) return
+    ctx.utility.cleanAdd(ctx, value)
+    value.trim match {
+      case SCHEME_TOKEN(token) => ctx.utility.cleanAdd(ctx, token)
+      case _ =>
+    }
   }
 }

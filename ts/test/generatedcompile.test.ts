@@ -7024,7 +7024,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
   {
     target: 'scala',
     runner: 'sdktest/feature/hmac/HmacTestMain.scala',
-    tests: 15,
+    tests: 17,
     needs: 'scala-cli (which resolves the Scala compiler from the network)',
     command: () => {
       const scalacli = toolchain('scala-cli')

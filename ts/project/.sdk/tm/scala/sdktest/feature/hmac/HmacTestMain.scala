@@ -16,6 +16,7 @@ import com.sun.net.httpserver.{HttpExchange, HttpServer}
 
 import SCALAPACKAGE.core._
 import SCALAPACKAGE.feature._
+import SCALAPACKAGE.utility.Fetcher
 import SCALAPACKAGE.utility.struct.Struct
 
 object HmacTestMain {
@@ -390,6 +391,58 @@ object HmacTestMain {
     }
   }
 
+  // A request to another origin goes bare: neither it nor a hop of it is
+  // signed, and the credential it states goes as stated.
+  def aBareRequestIsNeverSignedNorIsAHopOfIt(): Unit = {
+    scheme()
+    listening { ex =>
+      if ("/hop" == ex.getRequestURI.getPath) {
+        ex.getResponseHeaders.set("location", "/landed")
+        ex.sendResponseHeaders(302, -1)
+      }
+      else answerOk(ex)
+    } { (there, away) =>
+      serving(answerOk) { (sdk, home) =>
+        val ctx = sdk.getUtility().makeContext(jmap("opname" -> "load"), sdk.getRootCtx())
+        val res = Fetcher.bareRequest(ctx, there + "/hop", jmap("headers" -> jmap("Authorization" -> "Token STATED")))
+        same(200, asMap(res).get("status"))
+        same(2, away.size)
+        for (req <- away.toArray.toList.map(_.asInstanceOf[Sent])) {
+          same("Token STATED", req.headers.get("authorization"), req.url + " was signed")
+        }
+        same((0, 0), counts(sdk))
+
+        okOf(sdk.direct(jmap("method" -> "GET", "path" -> "/own")))
+        verify(home.get(0))
+        same((1, 0), counts(sdk))
+      }
+    }
+  }
+
+  // A hop to a server the request's point declares stays on the API: it keeps
+  // the signature it was sent with and is not signed again.
+  def aHopToAServerThePointDeclaresKeepsItsSignature(): Unit = {
+    scheme()
+    listening(answerOk) { (there, away) =>
+      listening { ex =>
+        ex.getResponseHeaders.set("location", there + "/landed")
+        ex.sendResponseHeaders(307, -1)
+      } { (here, home) =>
+        val sdk = live(here)
+        val ctx = sdk.getUtility().makeContext(jmap("opname" -> "load",
+          "point" -> jmap("servers" -> jlist(jmap("url" -> (there + "/api/2.0"))))), sdk.getRootCtx())
+        val res = ctx.utility.fetcher(ctx, here + "/up",
+          jmap("method" -> "GET", "headers" -> new LinkedHashMap[String, Object]()))
+        same(200, asMap(res).get("status"))
+        same(1, away.size)
+        verify(home.get(0))
+        same(home.get(0).headers.get("authorization"), away.get(0).headers.get("authorization"),
+          "the hop to a declared server lost its signature")
+        same((1, 0), counts(sdk))
+      }
+    }
+  }
+
   // java.net.http adds no Content-Type of its own, so an untyped body is
   // signed and sent untyped.
   def anUntypedBodyIsSignedWithTheTypeItIsSentWith(): Unit = {
@@ -589,6 +642,8 @@ object HmacTestMain {
         (() => aRedirectOnTheSameOriginIsSignedAfreshForItsOwnPath()),
       "aRedirectChainThatHasLeftItsFirstOriginIsNeverSignedAgain" ->
         (() => aRedirectChainThatHasLeftItsFirstOriginIsNeverSignedAgain()),
+      "aBareRequestIsNeverSignedNorIsAHopOfIt" -> (() => aBareRequestIsNeverSignedNorIsAHopOfIt()),
+      "aHopToAServerThePointDeclaresKeepsItsSignature" -> (() => aHopToAServerThePointDeclaresKeepsItsSignature()),
       "anUntypedBodyIsSignedWithTheTypeItIsSentWith" -> (() => anUntypedBodyIsSignedWithTheTypeItIsSentWith()),
       "aHexKeySignsAsTheBytesItSpells" -> (() => aHexKeySignsAsTheBytesItSpells()),
       "aRetryIsSignedAfreshWhereverHmacIsActivated" -> (() => aRetryIsSignedAfreshWhereverHmacIsActivated()),

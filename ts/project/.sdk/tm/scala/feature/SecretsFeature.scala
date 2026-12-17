@@ -9,7 +9,7 @@ import scala.collection.immutable.ListMap
 import scala.collection.mutable.ListBuffer
 
 import SCALAPACKAGE.core.{Config, Context, FetcherFn, SdkClient}
-import SCALAPACKAGE.utility.{Fetcher, OptionUtility, PrepareHeaders}
+import SCALAPACKAGE.utility.{Fetcher, OptionUtility, Origin, PrepareHeaders}
 import SCALAPACKAGE.utility.OptionUtility.OPTION
 import SCALAPACKAGE.utility.struct.Struct
 
@@ -310,6 +310,10 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     fetchdef: JMap[String, Object],
     inner: FetcherFn,
   ): Object = {
+    // A bare request carries nothing of the client's: no credential is
+    // resolved, placed or bought for it.
+    if (Origin.isBare(fetchdef)) return inner(ctx, url, fetchdef)
+
     // Fail-closed, at the ONE seam every wire path crosses. A provider ERROR
     // refuses the request WITH THE PROVIDER'S OWN error - never an
     // unauthenticated send.
