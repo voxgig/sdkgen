@@ -19,6 +19,7 @@ import (
 	vs "github.com/voxgig/struct"
 
 	"GOMODULE/core"
+	"GOMODULE/utility"
 )
 
 // Each attempt that reaches the base transport is signed afresh, with a new
@@ -84,6 +85,9 @@ func (f *HmacFeature) Init(ctx *core.Context, options map[string]any) {
 
 func (f *HmacFeature) sign(ctx *core.Context, fullurl string,
 	fetchdef map[string]any) (map[string]any, error) {
+	if utility.IsBare(fetchdef) {
+		return fetchdef, nil
+	}
 	format := f.Format
 	testmode := true == core.Option(ctx, core.DERIVED.TestMode)
 	apikey, password := core.OptionPath("apikey"), core.OptionPath("password")

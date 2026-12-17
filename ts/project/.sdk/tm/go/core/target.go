@@ -18,6 +18,9 @@ type Point struct {
 	Transform map[string]any
 	// The fields a list, load or remove sends in a request body.
 	Fields []any
+	// The operation's declared servers: origins of the API for this point
+	// alone, while the request still goes to the client's base.
+	Servers []any
 }
 
 func NewPoint(altmap map[string]any) *Point {
@@ -103,6 +106,12 @@ func NewPoint(altmap map[string]any) *Point {
 	if f := vs.GetProp(altmap, "fields"); f != nil {
 		if fl, ok := f.([]any); ok {
 			t.Fields = fl
+		}
+	}
+
+	if s := vs.GetProp(altmap, "servers"); s != nil {
+		if sl, ok := s.([]any); ok {
+			t.Servers = sl
 		}
 	}
 

@@ -19,6 +19,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -214,21 +216,15 @@ func isCredential(ctx *core.Context, name string, value string) bool {
 		ctx.Utility.CleanSecret(ctx, name, value)
 }
 
-// Scheme, host and port; a URL that names no port is on its scheme's own.
-func originOf(u *url.URL) string {
-	scheme := strings.ToLower(u.Scheme)
-	port := u.Port()
-	if "" == port {
-		port = map[string]string{"http": "80", "https": "443"}[scheme]
-	}
-	return scheme + "://" + strings.ToLower(u.Hostname()) + ":" + port
-}
+// What net/http drops from a hop to another host, unasked.
+var hostCredentials = map[string]bool{"Authorization": true, "Www-Authenticate": true,
+	"Cookie": true, "Cookie2": true, "Proxy-Authorization": true, "Proxy-Authenticate": true}
 
 // Each redirect passes the GET-only guard; past maxRedirects hops, or where a
 // body would go on to another origin, the last 3xx is the answer. net/http
-// copies the first request's headers onto every hop, so once a chain has left
-// its first origin no request in it keeps a credential. A file transfer is
-// decided by followRedirects instead.
+// copies the first request's headers onto every hop, so the chain is read
+// whole: a credential is kept until a hop leaves the API's origins. A file
+// transfer is decided by followRedirects instead.
 func followRedirect(ctx *core.Context, fetchdef map[string]any) func(req *http.Request, via []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
 		if len(via) > maxRedirects {
@@ -247,10 +243,28 @@ func followRedirect(ctx *core.Context, fetchdef map[string]any) func(req *http.R
 			}
 			// net/http adds a Referer naming the URL it came from, query and all.
 			req.Header.Del("Referer")
-			for name, values := range req.Header {
-				if isCredential(ctx, name, strings.Join(values, ", ")) {
-					delete(req.Header, name)
-				}
+		}
+
+		// A credential crosses origins only between two of the API's own.
+		chain := make([]*url.URL, 0, len(via)+1)
+		for _, sent := range via {
+			chain = append(chain, sent.URL)
+		}
+		chain = append(chain, req.URL)
+		leaves := false
+		for i := 1; i < len(chain); i++ {
+			leaves = leaves || (originOf(chain[i-1]) != originOf(chain[i]) &&
+				!(ApiOrigin(ctx, chain[i-1].String(), nil) && ApiOrigin(ctx, chain[i].String(), nil)))
+		}
+
+		for name, values := range req.Header {
+			if leaves && isCredential(ctx, name, strings.Join(values, ", ")) {
+				delete(req.Header, name)
+			}
+		}
+		for name, values := range via[0].Header {
+			if _, has := req.Header[name]; !leaves && !has && hostCredentials[http.CanonicalHeaderKey(name)] {
+				req.Header[name] = values
 			}
 		}
 
@@ -259,8 +273,9 @@ func followRedirect(ctx *core.Context, fetchdef map[string]any) func(req *http.R
 		}
 
 		// A signature covers one request, so a same-origin hop is signed afresh;
-		// a hop once the chain has left has already lost the signature.
-		if left || nil == ctx || nil == ctx.Client || nil == ctx.Client.Signer {
+		// a hop once the chain has left has already lost the signature, and a
+		// bare request's is never signed.
+		if left || IsBare(fetchdef) || nil == ctx || nil == ctx.Client || nil == ctx.Client.Signer {
 			return nil
 		}
 		return signHop(ctx, req)
@@ -359,6 +374,8 @@ func followRedirects(ctx *core.Context, fetch func(string, map[string]any) (any,
 			toget = "HEAD" != method && "GET" != method
 		}
 		cross := originOf(from) != originOf(next)
+		// A credential crosses origins only between two of the API's own.
+		leaves := cross && !(ApiOrigin(ctx, from.String(), nil) && ApiOrigin(ctx, next.String(), nil))
 		body := def["body"]
 		if toget {
 			body = nil
@@ -395,7 +412,7 @@ func followRedirects(ctx *core.Context, fetch func(string, map[string]any) (any,
 		given, _ := def["headers"].(map[string]any)
 		for name, value := range given {
 			dropped := (toget && strings.HasPrefix(strings.ToLower(name), "content-")) ||
-				(cross && isCredential(ctx, name, fmt.Sprint(value)))
+				(leaves && isCredential(ctx, name, fmt.Sprint(value)))
 			if !dropped {
 				headers[name] = value
 			}
@@ -422,9 +439,10 @@ func followRedirects(ctx *core.Context, fetch func(string, map[string]any) (any,
 			return nil, refused
 		}
 
-		// As followRedirect: a hop is signed afresh while the chain is on its first origin.
+		// As followRedirect: a hop is signed afresh while the chain is on its
+		// first origin, and a bare request's never.
 		left = left || cross
-		if !left && nil != ctx.Client && nil != ctx.Client.Signer {
+		if !left && !IsBare(def) && nil != ctx.Client && nil != ctx.Client.Signer {
 			signed, serr := ctx.Client.Signer(ctx, next.String(), nextdef)
 			if nil != serr {
 				cancelBody(res)
@@ -437,14 +455,6 @@ func followRedirects(ctx *core.Context, fetch func(string, map[string]any) (any,
 		current = next.String()
 		def = nextdef
 	}
-}
-
-func originText(text string) string {
-	parsed, err := url.Parse(text)
-	if nil != err {
-		return ""
-	}
-	return originOf(parsed)
 }
 
 // The body for another attempt: a stream only from its reopen, never a
@@ -573,7 +583,7 @@ func defaultHTTPFetch(ctx *core.Context, fullurl string, fetchdef map[string]any
 	// which some CDNs block. Use the project's agent (main.kit.http.useragent,
 	// browser-shaped by default) unless the caller already set one, and record
 	// it with the headers the request sent.
-	if !hasUA {
+	if !hasUA && !IsBare(fetchdef) {
 		agent := "PROJECTUSERAGENT"
 		req.Header.Set("User-Agent", agent)
 		if headers, ok := fetchdef["headers"].(map[string]any); ok {
@@ -737,6 +747,23 @@ func Fetcher(ctx *core.Context, fullurl string, fetchdef map[string]any) (any, e
 }
 
 func fetcherUtil(ctx *core.Context, fullurl string, fetchdef map[string]any) (any, error) {
+	if IsBare(fetchdef) {
+		if changed := bareRefusal(ctx, fetchdef); nil != changed {
+			return nil, changed
+		}
+		sent := make(map[string]any, len(fetchdef)+1)
+		for k, v := range fetchdef {
+			sent[k] = v
+		}
+		headers := map[string]any{}
+		for name, value := range fetchdef["bare"].(*bareRecord).headers {
+			headers[name] = value
+		}
+		sent["headers"] = headers
+		sent["credentials"] = "omit"
+		fetchdef = sent
+	}
+
 	if ctx.Client.Mode != "live" {
 		return nil, ctx.MakeError("fetch_mode_block",
 			"Request blocked by mode: \""+ctx.Client.Mode+
@@ -777,4 +804,52 @@ func fetcherUtil(ctx *core.Context, fullurl string, fetchdef map[string]any) (an
 		return send(fetchdef)
 	}
 	return timedTransfer(ctx, fetchdef, send)
+}
+
+// The one way to send a request to another origin: bare, with the headers
+// given and nothing of the client's. A credential among them is the link's
+// own, sent as stated and masked from then on.
+func BareRequest(ctx *core.Context, fullurl string, spec map[string]any) (any, error) {
+	given, _ := spec["headers"].(map[string]any)
+	names := make([]string, 0, len(given))
+	for name := range given {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	headers := map[string]any{}
+	for _, name := range names {
+		value := fmt.Sprint(given[name])
+		headers[strings.ToLower(name)] = value
+		if isCredential(ctx, name, value) {
+			stated(ctx, value)
+		}
+	}
+	method, _ := spec["method"].(string)
+	if "" == method {
+		method = "GET"
+	}
+	fetchdef := map[string]any{
+		"method":      strings.ToUpper(method),
+		"headers":     headers,
+		"credentials": "omit",
+	}
+	for _, key := range []string{"body", "signal", "transfer"} {
+		if nil != spec[key] {
+			fetchdef[key] = spec[key]
+		}
+	}
+	return ctx.Utility.Fetcher(ctx, fullurl, MarkBare(fetchdef))
+}
+
+var schemeToken = regexp.MustCompile(`^[A-Za-z][\w.+-]*\s+(\S+)$`)
+
+// The whole value, and the token after a scheme word.
+func stated(ctx *core.Context, value string) {
+	if nil == ctx.Utility.CleanAdd {
+		return
+	}
+	ctx.Utility.CleanAdd(ctx, value)
+	if found := schemeToken.FindStringSubmatch(strings.TrimSpace(value)); nil != found {
+		ctx.Utility.CleanAdd(ctx, found[1])
+	}
 }
