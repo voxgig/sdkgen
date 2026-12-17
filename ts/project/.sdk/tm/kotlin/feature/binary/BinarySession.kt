@@ -108,7 +108,7 @@ private fun originOf(uri: URI): String {
   return scheme + "://" + uri.host.lowercase() + ":" + port
 }
 
-private fun apiOrigin(ctx: Context): String? = try {
+private fun baseOrigin(ctx: Context): String? = try {
   val base = Option.option(ctx, Option.OPTION["base"]) as? String
   base?.let { URI(it) }?.takeIf { it.scheme != null && it.host != null }?.let { originOf(it) }
 } catch (e: Exception) {
@@ -378,7 +378,7 @@ internal class BinarySessions(
         throw invalid("holds a session URL that is not http or https")
       }
       if (u.rawUserInfo != null) throw invalid("holds a session URL with credentials in it")
-      if (!reachable(ctx, apiOrigin(ctx), u)) {
+      if (!reachable(ctx, baseOrigin(ctx), u)) {
         throw invalid("holds a session URL on an origin this client does not reach")
       }
     }
@@ -392,7 +392,7 @@ internal class BinarySessions(
     state.size = size
     state.sha256 = digest
     state.location = url?.toString()
-    state.origin = apiOrigin(ctx)
+    state.origin = baseOrigin(ctx)
     state.resumed = true
     return next
   }

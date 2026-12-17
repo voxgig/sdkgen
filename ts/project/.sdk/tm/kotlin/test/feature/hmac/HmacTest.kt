@@ -31,6 +31,7 @@ import KOTLINPACKAGE.core.ProjectNameSDK
 import KOTLINPACKAGE.core.SdkEntity
 import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.feature.HmacFeature
+import KOTLINPACKAGE.utility.bareRequest
 import KOTLINPACKAGE.utility.struct.Struct
 
 // The kotlin port of tm/ts/test/feature/hmac/Hmac.test.ts.
@@ -373,6 +374,65 @@ class HmacTest {
         for (req in listOf(away[0], away[1], home[1])) {
           assertFalse(req.headers.containsKey("authorization"), req.url + " carries a signature")
         }
+        assertEquals(1 to 0, counts(sdk))
+      }
+    }
+  }
+
+  // A request to another origin goes bare: neither it nor a hop of it is
+  // signed, and the credential it states goes as stated.
+  @Test
+  fun aBareRequestIsNeverSignedNorIsAHopOfIt() {
+    scheme()
+    listening({ ex ->
+      if ("/hop" == ex.requestURI.path) {
+        ex.responseHeaders.set("location", "/landed")
+        ex.sendResponseHeaders(302, -1)
+      } else {
+        answerOk(ex)
+      }
+    }) { there, away ->
+      serving({ answerOk(it) }) { sdk, home ->
+        val ctx = sdk.getUtility().makeContext(linkedMapOf<String, Any?>("opname" to "load"),
+          sdk.getRootCtx())
+        val res = bareRequest(ctx, "$there/hop",
+          linkedMapOf("headers" to linkedMapOf("Authorization" to "Token STATED")))
+        assertEquals(200, (res as Map<*, *>)["status"])
+        assertEquals(2, away.size)
+        for (req in away) {
+          assertEquals("Token STATED", req.headers["authorization"], req.url + " was signed")
+        }
+        assertEquals(0 to 0, counts(sdk))
+
+        val own = sdk.direct(linkedMapOf("method" to "GET", "path" to "/own"))
+        assertEquals(true, own["ok"], own["err"].toString())
+        verify(home[0])
+        assertEquals(1 to 0, counts(sdk))
+      }
+    }
+  }
+
+  // A hop to a server the request's point declares stays on the API: it keeps
+  // the signature it was sent with and is not signed again.
+  @Test
+  fun aHopToAServerThePointDeclaresKeepsItsSignature() {
+    scheme()
+    listening({ answerOk(it) }) { there, away ->
+      listening({ ex ->
+        ex.responseHeaders.set("location", "$there/landed")
+        ex.sendResponseHeaders(307, -1)
+      }) { here, home ->
+        val sdk = live(here)
+        val point = linkedMapOf<String, Any?>("servers" to listOf(linkedMapOf("url" to "$there/api/2.0")))
+        val ctx = sdk.getUtility().makeContext(linkedMapOf<String, Any?>("opname" to "load",
+          "point" to point), sdk.getRootCtx())
+        val res = ctx.utility!!.fetcher(ctx, "$here/up",
+          linkedMapOf<String, Any?>("method" to "GET", "headers" to linkedMapOf<String, Any?>()))
+        assertEquals(200, (res as Map<*, *>)["status"])
+        assertEquals(1, away.size)
+        verify(home[0])
+        assertEquals(home[0].headers["authorization"], away[0].headers["authorization"],
+          "the hop to a declared server lost its signature")
         assertEquals(1 to 0, counts(sdk))
       }
     }

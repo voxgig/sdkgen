@@ -6995,7 +6995,7 @@ const HMAC_PORT_LANES: (FeatureSuiteLane & { tests?: number })[] = [
   {
     target: 'kotlin',
     runner: 'test/feature/hmac/HmacTest.kt',
-    tests: 15,
+    tests: 17,
     needs: 'gradle (which resolves the Kotlin plugin from the network)',
     command: () => gradleTest('*.HmacTest'),
     passed: (out) => counted(out,

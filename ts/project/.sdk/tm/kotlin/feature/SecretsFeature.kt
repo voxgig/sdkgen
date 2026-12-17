@@ -26,6 +26,7 @@ import KOTLINPACKAGE.utility.cookieKeep
 import KOTLINPACKAGE.utility.fetcher
 import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.getOnlyRefusal
+import KOTLINPACKAGE.utility.isBare
 import KOTLINPACKAGE.utility.release
 import KOTLINPACKAGE.utility.resolveLocation
 import KOTLINPACKAGE.utility.struct.Struct
@@ -536,6 +537,12 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     fetchdef: MutableMap<String, Any?>,
     inner: FetcherFn,
   ): Any? {
+    // A bare request carries nothing of the client's: no credential is
+    // resolved, placed or bought for it.
+    if (isBare(fetchdef)) {
+      return inner(ctx, url, fetchdef)
+    }
+
     // Fail-closed, at the ONE seam every wire path crosses. Entity ops,
     // direct(), graphql() and the exchange retries all come through this
     // wrapper. resolve() is shared and cached: concurrent callers join the

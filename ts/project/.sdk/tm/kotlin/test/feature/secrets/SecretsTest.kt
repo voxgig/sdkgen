@@ -64,6 +64,7 @@ import KOTLINPACKAGE.feature.SecretsFeature
 import KOTLINPACKAGE.feature.secrets.sekreto.Provider
 import KOTLINPACKAGE.feature.secrets.sekreto.ProviderSpec
 import KOTLINPACKAGE.sdktest.FeatureHarness.FhLetGo
+import KOTLINPACKAGE.utility.bareRequest
 
 @Suppress("UNCHECKED_CAST")
 class SecretsTest {
@@ -1351,6 +1352,33 @@ class SecretsTest {
 
     client.direct(map("path" to "/thing"))
     assertEquals(2, w.api().size, "403 was declared an expiry")
+  }
+
+  // A bare request to another origin carries nothing the feature resolves or
+  // buys, and a refusal from there buys nothing.
+  @Test
+  fun aRefusalFromAnotherOriginBuysNoTokenAndCarriesNone() {
+    val w = Wire()
+    w.apistatus = listOf(403, 200, 403)
+    val client = exchangeClient(w, "REFRESH01", map("statuses" to mutableListOf<Any?>(401, 403)), null)
+
+    client.direct(map("path" to "/thing"))
+    assertEquals(2, w.token().size, "the API's own refusal buys a token")
+    credentialIs(w.api()[1].auth, "ACCESS02")
+
+    val ctx = client.getUtility().makeContext(map("opname" to "load"), client.getRootCtx())
+    val res = bareRequest(ctx, "http://elsewhere.test/denied",
+      map("headers" to map("Range" to "bytes=0-9")))
+
+    assertEquals(403, (res as Map<*, *>)["status"])
+    assertEquals(2, w.token().size, "another origin's refusal bought a token")
+    assertEquals(3, w.api().size, "another origin's refusal was sent again")
+    val bare = w.api()[2]
+    assertFalse(bare.hasAuth, "a credential went to another origin: " + w.wire())
+    assertEquals("bytes=0-9", bare.values, "another origin was sent more than was stated")
+    for (secret in listOf("REFRESH01", "ACCESS01", "ACCESS02")) {
+      assertFalse(bare.url.contains(secret), "$secret went to another origin")
+    }
   }
 
   @Test
