@@ -57,8 +57,8 @@ sub new {
   $self->{_options} = $utility->{make_options}->($self->{_rootctx});
 
   # The caller's copy, which takes no new map. The client reads _options, so
-  # a write inside it changes no request and nothing options_map returns;
-  # perl could refuse that write only by making a read of an absent key die.
+  # a write inside it changes no request and nothing options_map returns. It
+  # is not locked, since a locked hash dies on a read of an absent key.
   $self->{options} = Voxgig::Struct::clone($self->{_options});
   Internals::SvREADONLY($self->{options}, 1);
 
