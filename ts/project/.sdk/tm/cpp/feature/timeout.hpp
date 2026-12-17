@@ -15,6 +15,7 @@
 #include <exception>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -30,7 +31,8 @@ public:
   SdkClient* client = nullptr;
   Value options = Value::undef();
 
-  // Activity tracking (mirrors the ts client._timeout record).
+  // Activity tracking (mirrors the ts client._timeout record), changed under
+  // the lock.
   int count = 0;
   int ms = 0;
 
@@ -50,6 +52,8 @@ public:
   }
 
 private:
+  std::mutex lock;
+
   Value withTimeout(CtxPtr ctx, const std::string& url, const Value& fetchdef,
                     std::function<Value(CtxPtr, const std::string&, const Value&)> inner) {
     // A file transfer is bounded by its connect and idle limits instead,
@@ -119,6 +123,7 @@ private:
   }
 
   void track(int deadline) {
+    std::lock_guard<std::mutex> hold(lock);
     count++;
     ms = deadline;
   }

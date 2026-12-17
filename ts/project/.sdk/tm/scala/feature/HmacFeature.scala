@@ -25,6 +25,7 @@ class HmacFeature extends BaseFeature("hmac", "0.0.1", true) {
   var format: JMap[String, Object] = null
 
   // Activity tracking (mirrors the ts client._hmac record).
+  private val lock = new Object()
   var signed: Int = 0
   var refused: Int = 0
 
@@ -112,7 +113,9 @@ class HmacFeature extends BaseFeature("hmac", "0.0.1", true) {
     values("signature") = encode(hmac(String.valueOf(fmt.get("digest")), key,
       fill(signParts, values).getBytes(StandardCharsets.UTF_8)), String.valueOf(fmt.get("output")))
 
-    this.signed += 1
+    lock.synchronized {
+      this.signed += 1
+    }
     val out = new LinkedHashMap[String, Object](fetchdef)
     out.put("headers", withHeader(fetchdef.get("headers"), String.valueOf(fmt.get("header")),
       fill(valueParts, values)))
@@ -120,7 +123,9 @@ class HmacFeature extends BaseFeature("hmac", "0.0.1", true) {
   }
 
   private def refuse(ctx: Context, code: String, why: String): SdkError = {
-    this.refused += 1
+    lock.synchronized {
+      this.refused += 1
+    }
     ctx.makeError(code, why)
   }
 

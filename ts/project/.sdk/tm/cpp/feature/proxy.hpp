@@ -11,6 +11,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <initializer_list>
+#include <mutex>
 #include <regex>
 #include <string>
 #include <vector>
@@ -29,7 +30,7 @@ public:
 
   // Activity tracking (mirrors the ts client._proxy record). `url` is the
   // CLEANED target: the raw one, userinfo included, stays in target_ for
-  // routing.
+  // routing. The count changes under the lock.
   int routed = 0;
   std::string url = "";
 
@@ -84,6 +85,7 @@ public:
 
 private:
   std::string target_ = "";
+  std::mutex lock;
 
   Value route(const std::string& u, const Value& fetchdef) {
     if (target_.empty() || bypass(u)) {
@@ -97,6 +99,7 @@ private:
     }
     map_put(out, "proxy", Value(target_));
 
+    std::lock_guard<std::mutex> hold(lock);
     routed++;
     return out;
   }

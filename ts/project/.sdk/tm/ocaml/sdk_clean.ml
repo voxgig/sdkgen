@@ -88,8 +88,7 @@ let clean_add_util (ctx : ctx) (value : string) : unit =
   let minlen = match getp cfg "min" with Num n -> int_of_float n | _ -> 4 in
   match getp cfg "values" with
   | List r when String.length value >= minlen ->
-    while not (Atomic.compare_and_set clean_registering false true) do () done;
-    Fun.protect ~finally:(fun () -> Atomic.set clean_registering false) (fun () ->
+    locked clean_registering (fun () ->
         let have = str_values (List r) in
         let add = List.filter (fun f -> String.length f >= minlen && not (List.mem f have))
             (clean_forms value) in

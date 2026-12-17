@@ -17,6 +17,8 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
 
   private var client: SdkClient = null
   private var options: JMap[String, Object] = null
+  // Requests at once share the records and the call count, under the lock.
+  private val lock = new Object()
   private var netcalls: Int = 0
 
   // A slot's bytes, kept beside the records and never inside one, keyed by
@@ -44,9 +46,14 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
       valx
     })
 
-    val entities: JMap[String, Object] = if (entity == null) new LinkedHashMap[String, Object]() else entity
+    // The records are the feature's own copy: every request deep-copies the
+    // client's options, from whatever thread makes it, so nothing may change
+    // them after construction.
+    val entities: JMap[String, Object] =
+      if (entity == null) new LinkedHashMap[String, Object]() else Helpers.toMapAny(Struct.clone(entity))
 
-    val testFetcher: FetcherFn = (fctx, fullurl, fetchdef) => serve(fctx, entities, fetchdef)
+    val testFetcher: FetcherFn = (fctx, fullurl, fetchdef) =>
+      lock.synchronized(serve(fctx, entities, fetchdef))
 
     val net = Helpers.toMapAny(Struct.getprop(options, "net"))
     if (net == null) ctx.utility.fetcher = testFetcher
@@ -378,8 +385,10 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
     val faults = SCALAPACKAGE.utility.Transfer.bodyFaults(net.get("body"),
       ms => FeatureOptions.fwait(net, null, ms))
     (ctx, url, fetchdef) => {
-      this.netcalls += 1
-      val call = this.netcalls
+      val call = lock.synchronized {
+        this.netcalls += 1
+        this.netcalls
+      }
 
       if (FeatureOptions.foptBool(net, "offline", false)) {
         netSleep(ctx, fetchdef, net, pickLatency(net))

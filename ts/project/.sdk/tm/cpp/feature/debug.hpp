@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cctype>
 #include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -25,7 +26,8 @@ public:
   SdkClient* client = nullptr;
   Value options = Value::undef();
 
-  // Activity tracking (mirrors the ts client._debug record).
+  // Activity tracking (mirrors the ts client._debug record), changed under
+  // the lock.
   Value entries = vlist();
 
   DebugFeature() : BaseFeature("debug", "0.0.1", true) {}
@@ -124,9 +126,11 @@ public:
   }
 
 private:
+  std::mutex lock;
   std::map<std::string, Value> pending;
 
   Value getPending(CtxPtr ctx) {
+    std::lock_guard<std::mutex> hold(lock);
     auto it = pending.find(ctx->id);
     return it == pending.end() ? Value::undef() : it->second;
   }
@@ -153,6 +157,7 @@ private:
     if (tracing()) {
       map_put(entry, "trace", vmap());
     }
+    std::lock_guard<std::mutex> hold(lock);
     pending[ctx->id] = entry;
     return entry;
   }
@@ -192,9 +197,14 @@ private:
 
   void finish(CtxPtr ctx, bool ok) {
     // Finish once per operation: the marker is consumed here.
-    Value entry = Helpers::toMapAny(getPending(ctx));
-    if (!entry.is_map()) return;
-    pending.erase(ctx->id);
+    Value entry;
+    {
+      std::lock_guard<std::mutex> hold(lock);
+      auto it = pending.find(ctx->id);
+      if (it == pending.end() || !it->second.is_map()) return;
+      entry = it->second;
+      pending.erase(it);
+    }
 
     map_put(entry, "ok", Value(ok && (!ctx->result || ctx->result->ok)));
     long long start = Helpers::toLong(getp(entry, "start"), 0);
@@ -210,10 +220,13 @@ private:
     // above never saw.
     entry = ctx->utility->clean(ctx, entry);
 
-    entries.as_list()->push_back(entry);
     int max = fopt::foptInt(options, "max", 100);
-    while ((int) entries.as_list()->size() > max) {
-      entries.as_list()->erase(entries.as_list()->begin());
+    {
+      std::lock_guard<std::mutex> hold(lock);
+      entries.as_list()->push_back(entry);
+      while ((int) entries.as_list()->size() > max) {
+        entries.as_list()->erase(entries.as_list()->begin());
+      }
     }
 
     Value onEntry = getp(options, "onEntry");

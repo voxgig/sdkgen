@@ -132,7 +132,7 @@ defmodule ProjectName.Feature.Hmac do
           encode(hmac(S.getprop(format, "digest"), key, fill(sign_parts, values)), S.getprop(format, "output"))
 
         values = Map.put(values, "signature", signature)
-        S.setprop(f, "signed", S.getprop(f, "signed") + 1)
+        count(f, "signed")
 
         out = S.jm([])
         Enum.each(S.keysof(fetchdef), fn k -> S.setprop(out, k, S.getprop(fetchdef, k)) end)
@@ -149,9 +149,11 @@ defmodule ProjectName.Feature.Hmac do
   end
 
   defp refuse(f, ctx, code, why) do
-    S.setprop(f, "refused", S.getprop(f, "refused") + 1)
+    count(f, "refused")
     {nil, ProjectName.Context.make_error(ctx, code, why)}
   end
+
+  defp count(f, key), do: F.locked(f, fn -> S.setprop(f, key, S.getprop(f, key) + 1) end)
 
   # The secrets feature, where this SDK carries it, holds what it resolved or
   # bought; it is reached by name because a trimmed SDK has no such module.

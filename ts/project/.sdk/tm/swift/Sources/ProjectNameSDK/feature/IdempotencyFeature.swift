@@ -12,6 +12,7 @@ public final class IdempotencyFeature: BaseFeature {
   private var options: VMap?
 
   // Activity tracking (mirrors the ts client._idempotency record).
+  private let lock = NSLock()
   public var issued = 0
   public var last = ""
 
@@ -52,8 +53,10 @@ public final class IdempotencyFeature: BaseFeature {
     let key = genkey()
     spec.headers.entries[header] = .string(key)
 
+    lock.lock()
     issued += 1
     last = key
+    lock.unlock()
   }
 
   private func isMutating(_ ctx: Context) -> Bool {

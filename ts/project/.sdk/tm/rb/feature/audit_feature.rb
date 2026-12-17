@@ -25,6 +25,7 @@ class ProjectNameAuditFeature < ProjectNameBaseFeature
     @client = nil
     @options = {}
     @seq = 0
+    @lock = Mutex.new
   end
 
   def init(ctx, options)
@@ -59,10 +60,9 @@ class ProjectNameAuditFeature < ProjectNameBaseFeature
     # goes when the call does.
     return if ctx.out[AUDIT_SEEN_KEY] == true
     ctx.out[AUDIT_SEEN_KEY] = true
-    @seq += 1
 
     entry = {
-      "seq" => @seq,
+      "seq" => nil,
       "ts" => _now,
       "actor" => _actor(ctx),
       "entity" => ctx.op ? ctx.op.entity : "_",
@@ -79,17 +79,24 @@ class ProjectNameAuditFeature < ProjectNameBaseFeature
       entry["bytes"] = moved["bytes"] if moved["bytes"].is_a?(Numeric)
       entry["streamed"] = true if moved["streamed"] == true
     end
-    record = ctx.utility.clean.call(ctx, entry)
 
-    track = @client.instance_variable_get(:@_audit)
-    if track.nil?
-      track = { "records" => [] }
-      @client.instance_variable_set(:@_audit, track)
-    end
-    recs = track["records"]
-    recs << record
+    # The sequence number is taken with the append, so the records stay in
+    # its order when requests run at once.
     max = @options["max"].nil? ? 1000 : @options["max"]
-    recs.shift while recs.length > max
+    record = @lock.synchronize do
+      @seq += 1
+      entry["seq"] = @seq
+      cleaned = ctx.utility.clean.call(ctx, entry)
+      track = @client.instance_variable_get(:@_audit)
+      if track.nil?
+        track = { "records" => [] }
+        @client.instance_variable_set(:@_audit, track)
+      end
+      recs = track["records"]
+      recs << cleaned
+      recs.shift while recs.length > max
+      cleaned
+    end
 
     sink = @options["sink"]
     if sink.is_a?(Proc)

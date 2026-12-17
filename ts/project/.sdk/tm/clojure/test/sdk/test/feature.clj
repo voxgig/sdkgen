@@ -1020,6 +1020,19 @@
                       (t/is-eq (vs/size recs) 2 "2")
                       (t/is-eq (mget (vs/getelem recs 0) "seq") 2 "seq 2")
                       (t/is-eq (mget (vs/getelem recs 1) "seq") 3 "seq 3")))))
+    ;; Half the calls fail, so each reaches PreDone and then PreUnexpected.
+    (check "audit-keeps-nothing-of-a-finished-call" "audit"
+           (fn [] (when (present? "netsim")
+                    (let [h (make-harness [(fspec "netsim" "failEvery" 2 "failStatus" 500) (fspec "audit")])
+                          calls (mapv (fn [i] (get (h-op h :path (str "/w/" i)) "ctx")) (range 20))
+                          called (set calls)
+                          held (reduce + (map (fn [v] (cond (map? v) (count (filter called (keys v)))
+                                                            (coll? v) (count (filter called v))
+                                                            :else 0))
+                                              (vals @(h-feature h "audit"))))]
+                      (t/is-eq (vs/size (mget (h-track h "_audit") "records")) 20 "one record per call")
+                      (t/is-eq held 0 (str "the feature still holds " held " of 20 finished calls"))
+                      (t/is-true (every? #(true? (core/out-get % "audit_seen")) calls) "each call's context carries the mark")))))
 
     ;; ---- one call, one id ----
     (check "telemetry-debug-audit-one-call-context-id" "telemetry"

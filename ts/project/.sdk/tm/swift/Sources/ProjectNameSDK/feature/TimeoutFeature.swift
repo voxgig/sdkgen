@@ -11,6 +11,7 @@ public final class TimeoutFeature: BaseFeature {
   private var options: VMap?
 
   // Activity tracking (mirrors the ts client._timeout record).
+  private let lock = NSLock()
   public var count = 0
   public var ms = 0
 
@@ -119,7 +120,9 @@ public final class TimeoutFeature: BaseFeature {
   }
 
   private func track(_ msLimit: Int) {
+    lock.lock()
     count += 1
     ms = msLimit
+    lock.unlock()
   }
 }

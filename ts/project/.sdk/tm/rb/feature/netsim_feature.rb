@@ -21,6 +21,9 @@ class ProjectNameNetsimFeature < ProjectNameBaseFeature
     @active = false
     @client = nil
     @options = {}
+    # The call count, the generator's seed and the client's @_netsim record
+    # change under the lock.
+    @lock = Mutex.new
     @calls = 0
     @seed = 1
   end
@@ -47,8 +50,7 @@ class ProjectNameNetsimFeature < ProjectNameBaseFeature
 
   def simulate(ctx, url, fetchdef, inner)
     opts = @options
-    @calls += 1
-    call = @calls
+    call = @lock.synchronize { @calls += 1 }
 
     # Record the simulated conditions for test/debug inspection.
     applied = {}
@@ -121,20 +123,25 @@ class ProjectNameNetsimFeature < ProjectNameBaseFeature
 
   # Deterministic 0..1 pseudo-random via a linear congruential generator.
   def _rand
-    @seed = (@seed * 1103515245 + 12345) & 0x7fffffff
-    @seed.to_f / 0x7fffffff
+    @lock.synchronize do
+      @seed = (@seed * 1103515245 + 12345) & 0x7fffffff
+      @seed.to_f / 0x7fffffff
+    end
   end
 
   def _track(ctx, applied)
-    track = @client.instance_variable_get(:@_netsim)
-    if track.nil?
-      track = { "calls" => 0, "applied" => [] }
-      @client.instance_variable_set(:@_netsim, track)
+    seen = @lock.synchronize do
+      kept = @client.instance_variable_get(:@_netsim)
+      if kept.nil?
+        kept = { "calls" => 0, "applied" => [] }
+        @client.instance_variable_set(:@_netsim, kept)
+      end
+      kept["calls"] += 1
+      kept["applied"] << applied
+      { "calls" => kept["calls"], "applied" => kept["applied"].dup }
     end
-    track["calls"] += 1
-    track["applied"] << applied
     if ctx.ctrl && ctx.ctrl.explain
-      ctx.ctrl.explain["netsim"] = track
+      ctx.ctrl.explain["netsim"] = seen
     end
   end
 

@@ -20,6 +20,7 @@ public class RbacFeature : BaseFeature
     private ProjectNameSDK? _client;
     private Dictionary<string, object?>? _options;
     private HashSet<string> _granted = new();
+    private readonly object _lock = new();
 
     // Activity tracking (mirrors the ts client._rbac record).
     public int Allowed;
@@ -105,14 +106,6 @@ public class RbacFeature : BaseFeature
 
     private void Track(Context ctx, string required, bool allowed)
     {
-        if (allowed)
-        {
-            Allowed++;
-        }
-        else
-        {
-            Denied++;
-        }
         var last = new Dictionary<string, object?>
         {
             ["required"] = required,
@@ -124,7 +117,20 @@ public class RbacFeature : BaseFeature
         {
             last["action"] = action;
         }
-        Last = Fclean(ctx, last);
+        last = Fclean(ctx, last);
+
+        lock (_lock)
+        {
+            if (allowed)
+            {
+                Allowed++;
+            }
+            else
+            {
+                Denied++;
+            }
+            Last = last;
+        }
     }
 
     private static string OpName(Context ctx)

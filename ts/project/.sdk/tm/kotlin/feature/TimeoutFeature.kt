@@ -20,6 +20,7 @@ class TimeoutFeature : BaseFeature("timeout", "0.0.1", true) {
   private var options: MutableMap<String, Any?>? = null
 
   // Activity tracking (mirrors the ts client._timeout record).
+  private val lock = Any()
   var count = 0
   var ms = 0
 
@@ -128,7 +129,9 @@ class TimeoutFeature : BaseFeature("timeout", "0.0.1", true) {
   }
 
   private fun track(deadline: Int) {
-    this.count++
-    this.ms = deadline
+    synchronized(this.lock) {
+      this.count++
+      this.ms = deadline
+    }
   }
 }
