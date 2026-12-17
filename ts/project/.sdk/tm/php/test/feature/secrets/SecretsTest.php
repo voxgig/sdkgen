@@ -1180,7 +1180,8 @@ class ProjectNameSecretsTest extends TestCase
                         }
                     };
                     $res['body'] = $body;
-                    $seen[] = [$res['status'] . ' ' . str_replace('http://exchange.test/api', '', $url), $body];
+                    $path = explode('?', str_replace('http://exchange.test/api', '', $url))[0];
+                    $seen[] = [$res['status'] . ' ' . $path, $body];
                 }
                 return [$res, $err];
             };

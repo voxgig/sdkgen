@@ -919,8 +919,8 @@ describe("secrets", function()
         local function counting(url, fetchdef)
           local res, err = fetch(url, fetchdef)
           if type(res) == "table" then
-            local entry = { what = res.status .. " " .. (url:gsub("^http://secrets%.test/api", "")),
-              released = 0 }
+            local path = url:gsub("^http://secrets%.test/api", ""):gsub("%?.*$", "")
+            local entry = { what = res.status .. " " .. path, released = 0 }
             res.cancel = function() entry.released = entry.released + 1 end
             seen[#seen + 1] = entry
           end

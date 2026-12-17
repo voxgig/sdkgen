@@ -924,8 +924,8 @@ class TestSecretsReviewPins(unittest.TestCase):
                     if res is not None:
                         body = HeldBody()
                         res["body"] = body
-                        seen.append((str(res["status"]) + " " +
-                                     url.replace("http://exchange.test/api", ""), body))
+                        path = url.replace("http://exchange.test/api", "").split("?")[0]
+                        seen.append((str(res["status"]) + " " + path, body))
                     return res, err
 
                 secrets_sdk({

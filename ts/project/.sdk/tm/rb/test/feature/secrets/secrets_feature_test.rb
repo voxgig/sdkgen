@@ -1165,7 +1165,7 @@ class SecretsFeatureTest < Minitest::Test
         if res.is_a?(Hash)
           body = LetGo.new
           res = res.merge("body" => body)
-          seen << ["#{res['status']} #{url.sub('http://exchange.test/api', '')}", body]
+          seen << ["#{res['status']} #{url.sub('http://exchange.test/api', '').split('?').first}", body]
         end
         [res, err]
       end

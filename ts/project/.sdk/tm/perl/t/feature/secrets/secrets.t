@@ -1239,6 +1239,7 @@ sub exchange_sdk {
         my $let = { 'released' => 0 };
         $res = { %$res, 'cancel' => sub { $let->{released}++ } };
         (my $path = $url) =~ s{\A\Q$XBASE\E}{};
+        $path =~ s{\?.*\z}{}s;
         push @seen, ["$res->{status} $path", $let];
       }
       return ($res, $err);
