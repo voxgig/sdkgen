@@ -274,7 +274,7 @@ describe('ReadmeErrors', () => {
       strictEqual(said(await render(ReadmeErrors, lang, makeModel(key))),
         'Unauthorized: the apikey option is not set', lang)
       strictEqual(said(await render(ReadmeErrors, lang, makeModel(basic))),
-        'Unauthorized: the apikey and secret options are not set', lang + ': Basic')
+        'Unauthorized: the username and password options are not set', lang + ': Basic')
       const none = await render(ReadmeErrors, lang, makeModel({ auth: { active: false } }))
       ok(!/not set|switched off/.test(none), lang + ': no scheme, no option to name')
     }
@@ -290,7 +290,7 @@ describe('ReadmeErrors', () => {
     }
     const key = { scheme: 'apiKey', type: 'apiKey', in: 'header', name: 'X-Api-Key' }
     const signs = makeModel({ auth: { active: true } }, {}, { security: { scheme: 'hmac', type: 'hmac', hmac } })
-    deepStrictEqual(signs.main.kit.fact.auth.needs, ['apikey', 'secret'], 'the signing scheme takes both options')
+    deepStrictEqual(signs.main.kit.fact.auth.needs, ['key.id', 'key.secret'], 'the signing scheme takes both options')
     const either = makeModel({ auth: { active: true } }, {},
       { security: { ...key, alternatives: [[{ scheme: 'hmac', type: 'hmac', hmac }]] } })
     const plain = makeModel({ auth: { active: true } }, {}, { security: key })
@@ -333,7 +333,7 @@ scheme's own header name.
       ok(one.includes('`request: 401: Unauthorized: auth is switched off for this client`'), lang)
       ok(!/not set|neither ending/.test(one), lang + ': an ending the client cannot reach')
       const two = await render(ReadmeErrors, lang, makeModel(basic))
-      ok(two.includes('`apikey` or `secret` option unset is refused'), lang + ': Basic')
+      ok(two.includes('`username` or `password` option unset is refused'), lang + ': Basic')
       ok(!/not set/.test(two), lang + ': Basic, an ending the client cannot reach')
       const kept = await render(ReadmeErrors, lang, makeModel(key, secrets))
       ok(kept.includes('option unset is refused unless its `secrets` feature\nis active'), lang + ': secrets')
