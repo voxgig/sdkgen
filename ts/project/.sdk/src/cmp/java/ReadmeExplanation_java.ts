@@ -1,7 +1,17 @@
 
-import { cmp, Content } from '@voxgig/sdkgen'
+import { cmp, Content, seriesList } from '@voxgig/sdkgen'
 
 import { javaPackage } from './utility_java'
+import { plainClassTypes } from './EntityTypes_java'
+
+
+// The types past the JVM's parameter limit, named where the model has any.
+function plainClassNote(types: string[]): string {
+  return 0 === types.length ? '' : '\n' + seriesList(types.map((name) => '`' + name + '`')) +
+    (1 === types.length ? ' has' : ' have') + ' too many fields for a `record`, whose constructor would take' +
+    ' more parameters than a JVM method can, so ' + (1 === types.length ? 'it is' : 'each is') +
+    ' a class with a constructor of no arguments and a mutable member per field.'
+}
 
 
 const ReadmeExplanation = cmp(function ReadmeExplanation(props: any) {
@@ -18,7 +28,7 @@ the API schema changes.
 
 Use \`Helpers.toMapAny(value)\` to safely coerce a value to a
 \`Map<String, Object>\`. A \`${model.const.Name}Types.java\` module of reference
-\`record\` types is also generated for editor documentation.
+\`record\` types is also generated for editor documentation.${plainClassNote(plainClassTypes(model))}
 
 ### Project structure
 

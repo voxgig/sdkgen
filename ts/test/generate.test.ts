@@ -23,7 +23,7 @@ import {
   REQUEST_SHAPED_ENTITY, ownIdRoutes, matchSlotModel, exampleParams, wireNameParams, slashRoutes, getOnlyFlows, getOnlyBuildctx, multiRouteLoad, keylessLoad,
   directDiscovery, liveFallbacks, slugKeyed, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, offFeature,
   stageAlias, CREATE_ONLY_ENTITY, quotedRoute, QUOTED_SEGMENT, QUOTED_LIST_PATH, QUOTED_QUERY, QUOTED_EXAMPLE,
-  bundledLanguage,
+  bundledLanguage, wideModel, WIDE_WIDTHS,
 } from './generateharness'
 import { CODEC_MODEL, FILE_ALONE_MODEL } from './codeccases'
 import { optionUtility } from './featureharness'
@@ -1027,6 +1027,35 @@ describe('generate', () => {
         .filter((path) => !/\/core\/Config\.\w+$|\/SdkConfig\.cs$|\/Config\.cs$|\/sdk\/config\.clj$/.test(path))
         .sort()
       deepStrictEqual(builders, fresh)
+    })
+  }
+
+
+  const RECORD_KIND: Record<string, string> = { java: 'record', kotlin: 'data class', scala: 'case class' }
+  for (const [target, widths] of Object.entries(WIDE_WIDTHS)) {
+    test(target + ': the readme names each type past the JVM parameter limit', async () => {
+      const classes = (files: Record<string, string>): string[] => {
+        const types = Object.keys(files).find((path) => new RegExp('^' + target + '/core/DemoTypes\\.').test(path))
+        return [...files[types!].matchAll(/^ {2}(?:public static final |final )?class (\w+) \{$/gm)].map((m) => m[1])
+      }
+      const closing = (readme: string): string => {
+        const at = readme.indexOf(' types is also generated for editor documentation.')
+        return readme.slice(at, readme.indexOf('\n### Project structure', at))
+      }
+
+      const at = await generate([target], undefined, wideModel(widths.slice(0, 1)))
+      deepStrictEqual(classes(at), [], 'a type at the limit is a class of members')
+      strictEqual(closing(at[target + '/README.md']), ' types is also generated for editor documentation.\n',
+        'the readme of a model with no type past the limit changed')
+
+      const past = await generate([target], undefined, wideModel(widths))
+      const plain = classes(past)
+      ok(0 < plain.length && plain.every((name) => name.startsWith('Wideb')), plain.join(', '))
+      const note = new RegExp('^(.+) have too many fields for a `' + RECORD_KIND[target] + '`, whose [^,]+ would take more ' +
+        'parameters than a JVM method can, so each is a class with a constructor of no arguments and a ' +
+        'mutable member per field\\.$', 'm').exec(closing(past[target + '/README.md']))
+      ok(null != note, 'the readme names no type past the limit:\n' + closing(past[target + '/README.md']))
+      deepStrictEqual([...note![1].matchAll(/`(\w+)`/g)].map((m) => m[1]), plain)
     })
   }
 

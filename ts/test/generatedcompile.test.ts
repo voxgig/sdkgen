@@ -35,7 +35,7 @@ import {
   searchOnly, listOnly, retypedList, seedableList, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, routeShapes, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, NEW_PREFIX_ENTITY, CRUD_MODEL, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, nestedEntity, quotedRoute,
-  AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, largeModel, wideModel,
+  AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, largeModel, wideModel, WIDE_WIDTHS,
 } from './generateharness'
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
 import { test, describe } from './lanepart'
@@ -22910,12 +22910,10 @@ describe('a model past what one JVM method holds compiles', () => {
 })
 
 
-// Each target's widest type that keeps its shape, beside one a field wider.
-// Each width is the fields beside the id.
 const WIDE_TYPES: Record<string, { widths: number[], kept: RegExp, past: RegExp }> = {
-  java: { widths: [253, 254], kept: /^ {2}public record Widea\(/m, past: /^ {2}public static final class Wideb \{$/m },
-  kotlin: { widths: [244, 245], kept: /^ {2}data class Widea\(/m, past: /^ {2}class Wideb \{$/m },
-  scala: { widths: [253, 254], kept: /^ {2}final case class Widea\(/m, past: /^ {2}final class Wideb \{$/m },
+  java: { widths: WIDE_WIDTHS.java, kept: /^ {2}public record Widea\(/m, past: /^ {2}public static final class Wideb \{$/m },
+  kotlin: { widths: WIDE_WIDTHS.kotlin, kept: /^ {2}data class Widea\(/m, past: /^ {2}class Wideb \{$/m },
+  scala: { widths: WIDE_WIDTHS.scala, kept: /^ {2}final case class Widea\(/m, past: /^ {2}final class Wideb \{$/m },
 }
 
 
