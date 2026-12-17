@@ -9,7 +9,7 @@ main: kit: target: ocaml: {
   srcfeature: false
 
   # `sign`: it carries the hmac signer, whose vendored crypto has SHA-256 alone.
-  provides: { sekreto: true, schema: true, binary: true, sign: true, option: true }
+  provides: { sekreto: true, schema: true, binary: true, sign: true, option: 5 }
   sign: digest: ['sha256']
   codec: tier: 'resumable'
 
