@@ -58,26 +58,17 @@ end
 })
 
 
-// An entity whose list names no path parameter and whose create names none
-// but the id, or a test that says there is none.
+// Creates through an entity whose list names no path parameter and whose
+// create names none but the id; an SDK with none gets no file, as in go.
 function TestModeRequests({ Name, entity, all }: { Name: string, entity: any[], all: any }) {
   const free = (e: any, op: string, allowed: string[]) =>
     null != e.op?.[op] && pointParams(e.op[op]).every((p: string) => allowed.includes(p))
   const found = entity.find((e: any) => free(e, 'list', []) && free(e, 'create', ['id']))
-  const test = 'test "concurrent requests on one test-mode client keep every record" do'
+  if (null == found) {
+    return
+  }
 
-  File({ name: 'concurrency_testmode_test.exs' }, () => Content(null == found
-    ? `# ${Name} SDK concurrency test in test mode.
-
-defmodule ${Name}.ConcurrencyTestModeTest do
-  use ExUnit.Case
-
-  ${test}
-    IO.puts("test mode: no entity with a list and a create that name no parent")
-  end
-end
-`
-    : `# ${Name} SDK concurrency test in test mode.
+  File({ name: 'concurrency_testmode_test.exs' }, () => Content(`# ${Name} SDK concurrency test in test mode.
 
 defmodule ${Name}.ConcurrencyTestModeTest do
   use ExUnit.Case
@@ -92,7 +83,7 @@ defmodule ${Name}.ConcurrencyTestModeTest do
   # Processes create records at once on one test-mode client: the mock reads
   # and writes the records every request of the client shares, and a write
   # that dropped another's would leave the list short.
-  ${test}
+  test "concurrent requests on one test-mode client keep every record" do
     client = ${Name}.test()
     parent = self()
 
