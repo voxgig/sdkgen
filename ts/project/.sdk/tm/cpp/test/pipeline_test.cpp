@@ -22,12 +22,14 @@ static std::shared_ptr<ProjectNameSDK> plClient(const Value& sdkopts) {
   return ProjectNameSDK::testSDK(Value::undef(), sdktest::atPath(sdkopts));
 }
 
-static CtxPtr plCtx(std::shared_ptr<ProjectNameSDK> client, UtilityPtr utility, const Value& ctrl) {
+static CtxPtr plCtx(std::shared_ptr<ProjectNameSDK> client, UtilityPtr utility, const Value& ctrl,
+                    const Value& options = Value::undef()) {
   CtxSpec cs;
   cs.setOpname("load");
   cs.client = client.get();
   cs.utility = utility;
   if (ctrl.is_map()) cs.ctrlMap = ctrl;
+  if (options.is_map()) cs.options = options;
   return utility->makeContext(cs, client->getRootCtx());
 }
 
@@ -496,7 +498,7 @@ static void prepareAuth_publicApiNoAuthBlockDropsHeader() {
 // --- feature order (array form + test-first default) ------------------------
 
 // The config declares each feature named here: makeOptions refuses any other.
-static CtxPtr featureOrderCtx(const Value& feature) {
+static CtxPtr featureOrderCtx(const Value& feature, Value* validated = nullptr) {
   auto client = plClient(Value::undef());
   UtilityPtr utility = client->getUtility();
   CtxSpec cs;
@@ -505,7 +507,8 @@ static CtxPtr featureOrderCtx(const Value& feature) {
   cs.config = fhMap({{"options", vmap()}, {"feature", fhMap({{"cache", vmap()},
     {"metrics", vmap()}, {"retry", vmap()}, {"test", vmap()}})}});
   CtxPtr ctx = utility->makeContext(cs, nullptr);
-  ctx->options = utility->makeOptions(ctx);
+  Value options = utility->makeOptions(ctx);
+  if (nullptr != validated) *validated = options;
   return ctx;
 }
 
@@ -531,11 +534,12 @@ static void featureOrder_mapIsTestFirst() {
 }
 
 static void featureOrder_arrayIsExplicit() {
+  Value validated;
   CtxPtr ctx = featureOrderCtx(vlist({
       fhMap({{"name", Value("metrics")}, {"active", Value(true)}}),
-      fhMap({{"name", Value("test")}, {"active", Value(true)}})}));
+      fhMap({{"name", Value("test")}, {"active", Value(true)}})}), &validated);
   ASSERT_EQ(orderJoin(ctx), std::string("metrics,test"), "array is explicit");
-  Value opts = sdktest::atHome(ctx->options);
+  Value opts = sdktest::atHome(validated);
   // the list is normalized to a map for merge/init, opts preserved.
   ASSERT_TRUE(is_true(Struct::getpath(opts, {"feature", "metrics", "active"})),
               "metrics.active preserved");
@@ -561,12 +565,12 @@ static void makePoint_allowEntryMayNameAnAction() {
   auto client = plClient(Value::undef());
   UtilityPtr utility = client->getUtility();
   auto run = [&](const std::string& allow, const Value& reqmatch) {
-    CtxPtr ctx = plCtx(client, utility, Value::undef());
+    // A context built by hand reads its own options, not its client's table.
+    CtxPtr ctx = plCtx(client, utility, Value::undef(),
+                       sdktest::atPath(vmap({{"allow", vmap({{"op", Value(allow)}})}})));
+    ctx->optable = Value::undef();
     ctx->op = std::make_shared<Operation>(vmap({{"entity", Value("episode")}, {"name", Value("load")},
         {"input", Value("match")}, {"points", vlist({plain, audio})}}));
-    // A context built by hand reads its own options, not its client's table.
-    ctx->options = sdktest::atPath(vmap({{"allow", vmap({{"op", Value(allow)}})}}));
-    ctx->optable = Value::undef();
     ctx->reqmatch = reqmatch;
     ctx->match = vmap();
     return utility->makePoint(ctx);

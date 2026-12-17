@@ -1054,7 +1054,6 @@ public:
   Value point = Value::undef();
   Value config = Value::undef();
   Value entopts = Value::undef();
-  Value options = Value::undef();
   // The clean registry, beside the options rather than in them.
   Value cleancfg = Value::undef();
   // The option table make-options builds: read it through util::option.
@@ -1081,6 +1080,10 @@ public:
 
   Context(const CtxSpec& cs, const CtxPtr& basectx);
 
+  // The validated options, as a hook sees them: a copy, so a write into it
+  // reaches no request. A context built by hand takes its own in CtxSpec.
+  Value options() const;
+
   SdkErrorPtr makeError(const std::string& code, const std::string& msg);
 
   // The raw record, for the pipeline's own use.
@@ -1091,6 +1094,9 @@ public:
   std::string to_string() const;
 
 private:
+  Value _options = Value::undef();
+  friend class SdkClient;
+
   OperationPtr resolveOp(const std::string& opname);
 };
 
@@ -1234,9 +1240,6 @@ public:
   std::string mode = "live";
   std::vector<FeaturePtr> features;
 
-  // A copy of the options, for the caller: the pipeline reads the table
-  // make-options builds, so a write here reaches no request.
-  Value options = Value::undef();
   UtilityPtr utility;
   CtxPtr rootctx;
   // The active binary feature's answers, else null.
@@ -1248,6 +1251,9 @@ public:
   explicit SdkClient(const Value& options_);
   virtual ~SdkClient() = default;
 
+  // A copy of the validated options, as ts's options() returns; optionsMap()
+  // is the same copy.
+  Value options();
   Value optionsMap();
   UtilityPtr getUtility();
   CtxPtr getRootCtx() { return rootctx; }
@@ -1509,8 +1515,8 @@ inline Context::Context(const CtxSpec& cs, const CtxPtr& basectx) {
   if (entopts.is_undef() && basectx) entopts = basectx->entopts;
 
   // Options
-  if (cs.options.is_map()) options = cs.options;
-  if (options.is_undef() && basectx) options = basectx->options;
+  if (cs.options.is_map()) _options = cs.options;
+  if (_options.is_undef() && basectx) _options = basectx->_options;
   if (cs.cleancfg.is_map()) cleancfg = cs.cleancfg;
   if (cleancfg.is_undef() && basectx) cleancfg = basectx->cleancfg;
   if (cs.optable.is_list()) optable = cs.optable;
@@ -1594,6 +1600,8 @@ inline SdkErrorPtr Context::makeError(const std::string& code, const std::string
   return std::make_shared<SdkError>(code, msg, this);
 }
 
+inline Value Context::options() const { return Struct::clone(_options); }
+
 inline Value Context::toValue() const {
   Value o = vmap();
   map_put(o, "id", Value(id));
@@ -1650,8 +1658,7 @@ inline SdkClient::SdkClient(const Value& options_) {
     mode = "test";
   }
 
-  rootctx->options = _options;
-  options = optionsMap();
+  rootctx->_options = _options;
 
   // Add features in the resolved order (makeOptions puts an explicit list
   // order first, else defaults to test-first). Ordering matters: the `test`
@@ -1703,6 +1710,8 @@ inline Value SdkClient::optionsMap() {
   Value out = Struct::clone(_options);
   return out.is_map() ? out : vmap();
 }
+
+inline Value SdkClient::options() { return optionsMap(); }
 
 inline UtilityPtr SdkClient::getUtility() { return utility->copy(); }
 

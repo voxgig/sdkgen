@@ -55,7 +55,7 @@ defmodule ProjectName.Option do
   end
 
   # A context built by hand has no table: its options map is read as
-  # make_options would read it, else its client's table, else its client's options.
+  # make_options would read it, else its client's table, else its client's own.
   defp untabled(ctx, entry) do
     client = prop(ctx, "client")
     options = prop(ctx, "options")
@@ -64,7 +64,7 @@ defmodule ProjectName.Option do
     if options == nil and is_tuple(table) do
       elem(table, entry["slot"])
     else
-      options = if options == nil, do: client_options(client), else: options
+      options = if options == nil, do: prop(client, "_options"), else: options
 
       cond do
         entry["derive"] != nil -> allow_set(walk(options, path(entry["derive"])))
@@ -73,12 +73,6 @@ defmodule ProjectName.Option do
         true -> nil
       end
     end
-  end
-
-  # A client built by hand holds its options in the field a caller reads.
-  defp client_options(client) do
-    own = prop(client, "_options")
-    if S.ismap(own), do: own, else: prop(client, "options")
   end
 
   def config_option(_ctx, nil), do: nil

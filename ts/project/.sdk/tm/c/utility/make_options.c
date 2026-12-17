@@ -847,13 +847,13 @@ voxgig_value* make_options_util(Context* ctx, PNError** err) {
   voxgig_value* validated = voxgig_validate(merged, mo_given_optspec(optspec, merged), vinj);
   voxgig_list* verrs = voxgig_as_list(vinj->errs);
   if (0 < verrs->len) {
-    size_t mlen = strlen("invalid options: ") + 1;
+    size_t mlen = 1;
     for (size_t i = 0; i < verrs->len; i++) {
       const char* e = voxgig_is_string(verrs->items[i]) ? voxgig_as_string(verrs->items[i]) : "";
       mlen += strlen(e) + 3;
     }
     char* msg = (char*)malloc(mlen);
-    strcpy(msg, "invalid options: ");
+    msg[0] = '\0';
     for (size_t i = 0; i < verrs->len; i++) {
       if (0 < i) strcat(msg, " | ");
       strcat(msg, voxgig_is_string(verrs->items[i]) ? voxgig_as_string(verrs->items[i]) : "");

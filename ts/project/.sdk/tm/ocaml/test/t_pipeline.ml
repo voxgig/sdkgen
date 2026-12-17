@@ -18,9 +18,8 @@ let mk_ctx ?(ctrl = Noval) (cl : sdk_client) (opname : string) : ctx =
     cl.cl_rootctx
 
 (* A context built by hand reads its own options, not its client's table. *)
-let own_options (ctx : ctx) (opts : value) : unit =
-  ctx.c_options <- at_path opts;
-  ctx.c_optable <- None
+let own_options (ctx : ctx) (opts : value) : ctx =
+  { ctx with c_options = at_path opts; c_optable = None }
 
 let full_spec () : spec =
   new_spec (jo [("base", Str "http://h"); ("prefix", Str ""); ("suffix", Str "");
@@ -61,8 +60,7 @@ let make_factory (cl : sdk_client) (made : value list ref) : entity_obj =
    make_options refuses any other. Answers the order and the options. *)
 let resolve_order (feature : value) : string * value =
   let cl = client () in
-  let ctx = mk_ctx cl "load" in
-  ctx.c_options <- at_path (jo [("feature", feature)]);
+  let ctx = { (mk_ctx cl "load") with c_options = at_path (jo [("feature", feature)]) } in
   ctx.c_config <- jo [("options", empty_map ());
                       ("feature", jo [("cache", empty_map ()); ("metrics", empty_map ());
                                       ("retry", empty_map ()); ("test", empty_map ())])];
@@ -92,8 +90,7 @@ let () =
 
   test "make_point.rejects_disallowed_op" (fun () ->
       let cl = client () in
-      let ctx = mk_ctx cl "nope" in
-      own_options ctx (jo [("allow", jo [("op", Str "load")])]);
+      let ctx = own_options (mk_ctx cl "nope") (jo [("allow", jo [("op", Str "load")])]) in
       match cl.cl_utility.u_make_point ctx with
       | (_, Some e) -> check_str "code" e.err_code "point_op_allow"
       | _ -> failwith "expected error");
@@ -105,10 +102,9 @@ let () =
       let audio = jo [("method", Str "GET"); ("parts", ja [Str "episode"; Str "{id}"; Str "audio"]);
                       ("select", jo [("exist", ja [Str "id"]); ("$action", Str "audio")])] in
       let point allow reqmatch =
-        let ctx = mk_ctx cl "load" in
+        let ctx = own_options (mk_ctx cl "load") (jo [("allow", jo [("op", Str allow)])]) in
         ctx.c_op <- new_operation (jo [("name", Str "load"); ("entity", Str "episode");
                                        ("input", Str "match"); ("points", ja [plain; audio])]);
-        own_options ctx (jo [("allow", jo [("op", Str allow)])]);
         ctx.c_reqmatch <- reqmatch;
         ctx.c_match <- empty_map ();
         match cl.cl_utility.u_make_point ctx with
@@ -444,8 +440,7 @@ let () =
   let auth_bag (sp : spec) (query : bool) = if query then sp.sp_query else sp.sp_headers in
   let auth_run (opts : value) (sp : spec) =
     let cl = client () in
-    let ctx = mk_ctx cl "load" in
-    own_options ctx opts;
+    let ctx = own_options (mk_ctx cl "load") opts in
     ctx.c_spec <- Some sp;
     ignore (cl.cl_utility.u_prepare_auth ctx) in
   let cookie_pair (v : value) =

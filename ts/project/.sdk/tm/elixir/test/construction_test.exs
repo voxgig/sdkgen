@@ -187,9 +187,10 @@ defmodule ProjectName.ConstructionTest do
   end
 
   # The client reads its options once, from a map of its own that options_map
-  # copies. Its maps are mutable nodes, so each write below has an elixir form:
-  # a header added inside the options' headers, a replaced base, and a new map
-  # assigned to the options field. None changes a request.
+  # copies, and holds no options key beside it. Its maps are mutable nodes, so
+  # each write below has an elixir form: a header added inside the headers of
+  # the copy options_map hands out and of the root context's, a replaced base,
+  # and a new map assigned to the root context's options. None changes a request.
   test "a write into the options changes no request" do
     {:ok, sent} = Agent.start_link(fn -> [] end)
 
@@ -215,25 +216,42 @@ defmodule ProjectName.ConstructionTest do
         )
       )
 
+    assert nil == S.getprop(client, "options")
+    root = ProjectName.get_root_ctx(client)
+
     call = fn ->
       res = ProjectName.direct(client, S.jm(["path", "/probe", "method", "GET"]))
       assert true == S.getprop(res, "ok"), inspect(S.getprop(res, "err"))
     end
 
     call.()
-    S.setprop(S.getpath(S.getprop(client, "options"), Omni.path_of("headers")), "x-probe-b", "2")
+    S.setprop(S.getpath(ProjectName.options_map(client), Omni.path_of("headers")), "x-probe-b", "2")
     call.()
-    S.setpath(S.getprop(client, "options"), Omni.path_of("base"), "https://elsewhere.example.test")
+    S.setprop(S.getpath(S.getprop(root, "options"), Omni.path_of("headers")), "x-probe-c", "3")
     call.()
-
-    S.setprop(client, "options",
-      Omni.at_path(S.jm(["base", "https://other.example.test", "headers", S.jm(["x-probe-c", "3"])])))
-
+    S.setpath(S.getprop(root, "options"), Omni.path_of("base"), "https://elsewhere.example.test")
     call.()
 
-    assert List.duplicate({URI.parse(@keyless_base).host, ["x-probe-a"]}, 4) == Agent.get(sent, & &1)
+    S.setprop(root, "options",
+      Omni.at_path(S.jm(["base", "https://other.example.test", "headers", S.jm(["x-probe-d", "4"])])))
+
+    call.()
+
+    assert List.duplicate({URI.parse(@keyless_base).host, ["x-probe-a"]}, 5) == Agent.get(sent, & &1)
     held = S.getpath(ProjectName.options_map(client), Omni.path_of("headers"))
     assert ["x-probe-a"] == Enum.filter(S.keysof(held), &String.starts_with?(&1, "x-probe-"))
+  end
+
+  # An option the spec refuses is the SDK's own error, with struct's words.
+  test "an invalid option is refused as options_invalid" do
+    err =
+      assert_raise ProjectName.Error, fn ->
+        ProjectName.new(Omni.at_path(S.jm(["auth", nil, "headers", "none"])))
+      end
+
+    assert "options_invalid" == err.code
+    says = "Expected field " <> Omni.path_of("headers") <> " to be map, but found string"
+    assert String.starts_with?(Exception.message(err), says), Exception.message(err)
   end
 
   # A call's own headers replace the client's of the same name in any case,

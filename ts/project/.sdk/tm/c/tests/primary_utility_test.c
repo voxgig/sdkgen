@@ -534,13 +534,22 @@ static void test_primary_feature_hook_basic(void) {
   CHECK(called, "feature_hook dispatched TestHook");
 }
 
+// A context with options of its own and no table, from which a feature's
+// options are read.
+static Context* feature_ctx(const char* name, bool active) {
+  CtxSpec cs;
+  memset(&cs, 0, sizeof(cs));
+  cs.opname = "load";
+  cs.client = C;
+  cs.utility = U;
+  cs.options = at_path(cmap(1, "feature", cmap(1, name, cmap(1, "active", v_bool(active)))));
+  return make_context_util(cs, NULL);
+}
+
 static void test_primary_feature_init_basic(void) {
   base_client();
   bool init_called = false;
-  Context* ctx = test_ctx();
-  char* path = feature_path("initfeat", "active");
-  option_place(ctx->options, path, v_bool(true));
-  free(path);
+  Context* ctx = feature_ctx("initfeat", true);
   feature_init_util(ctx, init_feature("initfeat", &init_called));
   CHECK(init_called, "feature_init calls init for active feature");
 }
@@ -548,10 +557,7 @@ static void test_primary_feature_init_basic(void) {
 static void test_primary_feature_init_inactive(void) {
   base_client();
   bool init_called = false;
-  Context* ctx = test_ctx();
-  char* path = feature_path("nofeat", "active");
-  option_place(ctx->options, path, v_bool(false));
-  free(path);
+  Context* ctx = feature_ctx("nofeat", false);
   feature_init_util(ctx, init_feature("nofeat", &init_called));
   CHECK(!init_called, "feature_init skips inactive feature");
 }

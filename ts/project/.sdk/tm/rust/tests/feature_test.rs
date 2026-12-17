@@ -3283,6 +3283,27 @@ fn feature_retry_sends_a_stream_again_only_from_a_fresh_open() {
     assert_eq!(bodies.borrow().len(), 3);
 }
 
+// An empty header option names the default header, as the idempotency
+// feature reads it.
+#[test]
+fn feature_retry_reads_an_empty_idempotency_header_as_the_default() {
+    let client = RUSTCRATE::test_sdk(Value::Noval, at_path(&jo(vec![(
+        "feature",
+        jo(vec![("idempotency", jo(vec![("header", Value::str(""))]))]),
+    )])));
+    let ctx = client.get_root_ctx();
+    let write = |headers: Value| jo(vec![("method", Value::str("POST")), ("headers", headers)]);
+    assert!(
+        RUSTCRATE::utility::transfer::idempotent(
+            &ctx, &write(jo(vec![("Idempotency-Key", Value::str("k1"))]))),
+        "a write keyed under the default header may be sent again"
+    );
+    assert!(
+        !RUSTCRATE::utility::transfer::idempotent(&ctx, &write(Value::empty_map())),
+        "an unkeyed write may not"
+    );
+}
+
 #[test]
 fn feature_retry_never_asks_again_for_a_body_that_fails_inside() {
     if !fh_present(&["retry"]) {

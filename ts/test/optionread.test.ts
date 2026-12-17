@@ -111,7 +111,7 @@ const PERL_FORMS: [string, RegExp][] = [
 // A feature reads its own options by key, so only the client's map is a form.
 const RUST_FORMS: [string, RegExp][] = [
   ['a derived value in the options map', /__derived__/],
-  ['the options map on a context', /\b(ctx|rootctx)\.options\.borrow\(\)/],
+  ['the options map on a context', /\b(ctx|rootctx)\.options(\.borrow)?\(\)/],
   ['the copy options_map() hands a caller', /\.options_map\(\)/],
   ['an option by a literal key in a map', /\bvs::get_prop\(\s*&?options\b|\bgetpath\(&\[[^\]]*\],\s*&?options\b/],
   ['a config default by its id',
@@ -247,7 +247,7 @@ const OCAML_FORMS: [string, RegExp][] = [
   ['a derived value in the options map', /__derived__/],
   ['the options map on a context', /\b(ctx|rootctx)\.c_options\b(?!\s*<-)/],
   ['the copy client_options_map hands a caller', /\bclient_options_map\s+(?!\(\w+\s*:)/],
-  ['the client\'s options map', /(?<!\bclone\s+\w+)\.cl_(options|held)\b(?!\s*<-)/],
+  ['the client\'s options map', /(?<!\b(clone|setp)\s+\w+)\.cl_(options|held)\b(?!\s*<-)/],
   ['an option by a literal key in a map',
     /\b(getp|getpath_s|getprop|getprop_raw|get_str_d|opt_str)\s+\(?(ctx\.c_)?(options|opts)\)?\s+(\(Str\s+)?"(apikey|secret|base|prefix|suffix|server|headers|params|auth|allow|system|tls|maxBuffer|feature|clean|test|utility|extend)\b/],
   ['a config default by its id',
@@ -740,6 +740,7 @@ describe('options are read through the table', () => {
     const old = [
       '        let needs = match getpath(&["__derived__", "scheme", "needs"], options) {',
       '    let base = getp(&ctx.options.borrow(), "base");',
+      '    let base = getp(&ctx.options(), "base");',
       '    let options = client.options_map();',
       '    let apikey = vs::get_prop(&options, &Value::str(OPTION_APIKEY), Value::str(NOT_FOUND));',
       '        let declared = getpath(&["options", "auth"], &config);',
@@ -1041,10 +1042,10 @@ describe('options are read through the table', () => {
       assert.ok(OCAML_FORMS.some(([, form]) => form.test(line)), line)
     }
     for (const line of [
-      '  rootctx.c_options <- clone opts;',
+      '  let rootctx = { given with c_options = clone opts } in',
       '    | _ -> (match basectx with Some b -> b.c_options | None -> Noval) in',
       '    c_point = point; c_config = config; c_entopts = entopts; c_options = options;',
-      '  client.cl_held <- opts;',
+      '  (match opts with Map o -> List.iter (fun (k, v) -> setp client.cl_held k v) o.entries | _ -> ());',
       '  match clone client.cl_held with Map _ as m -> m | _ -> empty_map ()',
       'let client_options_map (client : sdk_client) : value =',
       '    (Sdk_binary.numeric_option (Sdk_option.walk (Sdk_schema.opt_spec_value ()) limit.oe_keys) default_max)',

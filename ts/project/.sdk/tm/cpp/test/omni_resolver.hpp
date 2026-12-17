@@ -7,7 +7,7 @@
 // the engine half of runner_support.hpp (runset/match_deep/canon) and the
 // whole of struct_runner.hpp; the SUPPORT half of runner_support.hpp
 // (read_file, load_env_local, env_override, load_test_control,
-// is_control_skipped, get_spec, make_ctx_from_map, fixctx,
+// is_control_skipped, get_spec, make_ctx_from_map,
 // entity_list_to_data, now_ms) lives on, name unchanged, because the
 // generated entity suites include it.
 //
@@ -408,16 +408,13 @@ inline NamedRunner makeRunnerSpec(const Value& spec, std::shared_ptr<ProjectName
  * Build the typed Context a generated utility takes from the ctx MAP omni
  * handed the subject (args[0]). The map's `client` entry is omni's
  * presence marker (Json::boolean(true)) and is deliberately ignored — see
- * decision 5. (The engine half of the retired runset call sites did this
- * as make_ctx_from_map + fixctx, per section, by hand.)
+ * decision 5. Options given here take the place of the entry's.
  */
 inline CtxPtr omni_ctx(const Value& arg, std::shared_ptr<ProjectNameSDK> client,
-                       UtilityPtr utility) {
+                       UtilityPtr utility, const Value& options = Value::undef()) {
   Value ctxmap = Helpers::toMapAny(arg);
   if (!ctxmap.is_map()) ctxmap = vmap();
-  CtxPtr ctx = rs::make_ctx_from_map(ctxmap, client, utility);
-  rs::fixctx(ctx, client);
-  return ctx;
+  return rs::make_ctx_from_map(ctxmap, client, utility, options);
 }
 
 /**

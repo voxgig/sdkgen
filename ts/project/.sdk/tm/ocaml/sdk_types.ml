@@ -343,11 +343,10 @@ and feature = {
 and sdk_client = {
   mutable cl_mode : string;
   mutable cl_features : feature list;
-  (* A copy of the options construction validated: a write into it changes
-   * no request, since the pipeline reads the table on the root context. *)
-  mutable cl_options : value;
-  (* The options the table holds, which client_options_map copies. *)
-  mutable cl_held : value;
+  (* The validated options, the client's own, which the table on the root
+   * context was read from: client_options_map hands out a copy. ocaml stops
+   * an assignment here, not a write inside the map. *)
+  cl_held : value;
   mutable cl_utility : utility;
   mutable cl_rootctx : ctx option;
   (* Feature tracking sink (py's dynamic client._retry / _cache / ...): a
@@ -619,7 +618,10 @@ and ctx = {
   mutable c_point : value;        (* Map or Noval *)
   mutable c_config : value;
   mutable c_entopts : value;
-  mutable c_options : value;
+  (* The validated options, as a hook sees them: the root context's is a copy,
+   * so a write inside it reaches no request. ocaml stops an assignment here,
+   * not a write inside the map. *)
+  c_options : value;
   (* Each option read once at construction, by slot: what the pipeline reads,
    * shared by every context of one client. *)
   mutable c_optable : value array option;

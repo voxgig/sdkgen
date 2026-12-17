@@ -106,9 +106,8 @@ let ctx_from (cl : sdk_client) (ctxmap : value) : ctx =
   c
 
 (* A case's options, read by its context rather than its client's table. *)
-let own_options (c : ctx) (given : value) : unit =
-  c.c_options <- Testutil.at_path given;
-  c.c_optable <- None
+let own_options (c : ctx) (given : value) : ctx =
+  { c with c_options = Testutil.at_path given; c_optable = None }
 
 (* The corpus speaks camelCase; this port stores rs_status_text / rt_ok. A
  * neutral-named view is what the match assertions read. *)
@@ -308,7 +307,7 @@ let () =
     (fun args ->
        let ctxmap = arg args 0 in
        let c = ctx_from cl ctxmap in
-       (match R.getp ctxmap "options" with Map _ as m -> own_options c m | _ -> ());
+       let c = match R.getp ctxmap "options" with Map _ as m -> own_options c m | _ -> c in
        let config = R.getp ctxmap "config" in
        (match config with Map _ -> c.c_config <- config | _ -> ());
        let str v = match v with Str s -> s | _ -> "" in
@@ -381,7 +380,7 @@ let () =
         (fun args ->
            let ctxmap = arg args 0 in
            let c = ctx_from cl ctxmap in
-           (match R.getp ctxmap "options" with Map _ as o -> own_options c o | _ -> ());
+           let c = match R.getp ctxmap "options" with Map _ as o -> own_options c o | _ -> c in
            let out = body_guarded f c in
            publish ctxmap c;
            out)
@@ -452,12 +451,11 @@ let () =
 
   primary_args "makeOptions" (fun args ->
       let inv = arg args 0 in
-      let c = ctx_from cl (jo []) in
+      let c = { (ctx_from cl (jo [])) with c_options = Testutil.at_path (R.getp inv "options") } in
       let config = R.getp inv "config" in
       (match getp config "options" with
        | Map _ as given -> let cfg = clone config in setp cfg "options" (Testutil.at_path given); c.c_config <- cfg
        | _ -> c.c_config <- config);
-      c.c_options <- Testutil.at_path (R.getp inv "options");
       Testutil.at_home (make_options_util c));
 
   primary_args "makeError" (fun args ->

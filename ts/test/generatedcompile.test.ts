@@ -7423,6 +7423,151 @@ describe('the corpus runs from an SDK whose options moved', () => {
 })
 
 
+type ProbeCmd = { bin: string, args: string[], env?: NodeJS.ProcessEnv }
+
+type ClosedOptionsLane = {
+  target: string,
+  needs: string,
+  // Each probe's path in the SDK, its source, a read that compiles beside one
+  // assignment that must not, and what the compiler says of that assignment.
+  probes: (sdkroot: string) => { file: string, text: string, said: RegExp }[],
+  // The commands that build what a probe reads, and the one that compiles a probe.
+  compile: (sdkroot: string) => { build: ProbeCmd[], check: (file: string) => ProbeCmd } | null,
+  // An error that is not about the assignment.
+  other: RegExp,
+}
+
+// Newer OCaml releases quote the names in a message, and older ones do not.
+const OCAML_NAME = (name: string) => '["\'`]?' + name + '["\'`]?'
+const OCAML_IMMUTABLE = (field: string) =>
+  new RegExp('The record field ' + OCAML_NAME(field) + ' is not mutable')
+const OCAML_NO_FIELD = (field: string) =>
+  new RegExp('(This expression has type ' + OCAML_NAME('[\\w.]+') + '\\s+There is no field ' +
+    OCAML_NAME(field) + '|Unbound record field ' + OCAML_NAME(field) + ')')
+
+const CLOSED_OPTIONS_LANES: ClosedOptionsLane[] = [
+  {
+    target: 'rust',
+    needs: 'cargo',
+    probes: (sdkroot) => {
+      const crate = /\[lib\]\s*name = "(\w+)"/.exec(
+        Fs.readFileSync(Path.join(sdkroot, 'Cargo.toml'), 'utf8'))![1]
+      return [{
+        file: Path.join('tests', 'options_probe.rs'),
+        text: '#[test]\nfn probe() {\n    let root = ' + crate + '::test().get_root_ctx();\n' +
+          '    let _ = root.options();\n' +
+          '    *root.options.borrow_mut() = ' + crate + '::Value::empty_map();\n}\n',
+        said: /error\[E0616\]: field `options` of struct `(\w+::)*Context` is private/,
+      }]
+    },
+    compile: () => {
+      const cargo = toolchain('cargo')
+      return null == cargo ? null : {
+        build: [],
+        check: (file) => ({
+          bin: cargo, args: ['test', '--no-run', '--test', Path.basename(file, '.rs')],
+          env: { ...process.env, CARGO_TARGET_DIR: Path.join('..', 'rust-target') },
+        }),
+      }
+    },
+    other: /error\[E(?!0616\])\d+\]/,
+  },
+  {
+    target: 'c',
+    needs: 'C compiler and make',
+    probes: (sdkroot) => {
+      const sdk = /^struct (\w+SDK) \{/m.exec(
+        Fs.readFileSync(Path.join(sdkroot, 'core', 'sdk.h'), 'utf8'))![1]
+      return [{
+        file: Path.join('_probe', 'options_probe.c'),
+        text: '#include "core/api.h"\n\nvoid probe(void) {\n  ' + sdk + '* client = test_sdk(NULL, NULL);\n' +
+          '  voxgig_value* held = sdk_options_map(client);\n' +
+          '  client->options = held;\n}\n',
+        said: /no member named .options./,
+      }]
+    },
+    compile: () => {
+      const cc = cCompiler()
+      const make = toolchain('make')
+      return null == cc || null == make ? null : {
+        build: [{ bin: make, args: ['CC=' + cc, 'core/prefix_api.h'] }],
+        check: (file) => ({
+          bin: cc, args: ['-fsyntax-only', '-std=c11', '-D_GNU_SOURCE', '-iquote', '.', '-I', 'core',
+            '-I', 'utility/struct', '-I', 'feature', file],
+        }),
+      }
+    },
+    other: /error: (?!.*no member named .options.)/,
+  },
+  {
+    target: 'ocaml',
+    needs: 'ocamlc and make',
+    probes: () => {
+      const probe = (name: string, write: string, said: RegExp) => ({
+        file: 'options_probe_' + name + '.ml',
+        text: 'open Sdk_types\n\nlet () =\n  let client = Sdk_client.test () in\n' +
+          '  let held = Sdk_helpers.client_options_map client in\n' + write + '\n',
+        said,
+      })
+      return [
+        probe('held', '  client.cl_held <- held', OCAML_IMMUTABLE('cl_held')),
+        probe('copy', '  client.cl_options <- held', OCAML_NO_FIELD('cl_options')),
+        probe('root', '  match client.cl_rootctx with\n  | Some root -> root.c_options <- held\n  | None -> ()',
+          OCAML_IMMUTABLE('c_options')),
+      ]
+    },
+    compile: () => {
+      const ocamlc = toolchain('ocamlc')
+      const make = toolchain('make')
+      return null == ocamlc || null == make ? null : {
+        build: [{ bin: make, args: ['OCAMLC=' + ocamlc, 'build'] }],
+        check: (file) => ({ bin: ocamlc, args: ['-I', 'utility', '-I', 'codec', '-I', '.', '-I', '+unix', '-c', file] }),
+      }
+    },
+    other: new RegExp('Error: (?!(' + OCAML_IMMUTABLE('(cl_held|c_options)').source + '|' +
+      OCAML_NO_FIELD('cl_options').source + '))'),
+  },
+]
+
+describe('an assignment to the options a client holds does not compile', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-closed-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  for (const lane of CLOSED_OPTIONS_LANES) {
+    test(lane.target + ': an assignment to the options does not compile', async (t) => {
+      const sdkroot = Path.join(tmp, lane.target)
+      await generateTo(lane.target, sdkroot)
+      const cmds = lane.compile(sdkroot)
+      if (null == cmds) {
+        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      }
+      for (const cmd of cmds.build) {
+        const built = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+        ok(built.ok, lane.target + ': the SDK does not build:\n' + tail(built.out))
+      }
+      for (const probe of lane.probes(sdkroot)) {
+        Fs.mkdirSync(Path.dirname(Path.join(sdkroot, probe.file)), { recursive: true })
+        Fs.writeFileSync(Path.join(sdkroot, probe.file), probe.text)
+        const cmd = cmds.check(probe.file)
+        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+        ok(!ran.ok, lane.target + ': an assignment to the options compiled:\n' + tail(ran.out))
+        ok(probe.said.test(ran.out) && !lane.other.test(ran.out), lane.target +
+          ': the probe failed, but not on the assignment alone (' + probe.said.source + '):\n' +
+          tail(ran.out))
+      }
+    })
+  }
+})
+
+
 // P3: an option read through the accessor costs no more than a direct read of
 // the validated map, on a generated client. Each side keeps its best round, and
 // the margin allows for a runner other jobs share.

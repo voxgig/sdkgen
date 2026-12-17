@@ -464,8 +464,9 @@ fn refused_raw(options: Value, code: &str, words: &[&str]) {
     }
 }
 
-// What a caller can write into: the root context's options, at any depth, or
-// a new map in their place. None of it reaches a request or options_map.
+// What a caller can write into: the copies the root context's options() and
+// the client's options_map() return, at any depth. None of it reaches a
+// request or a later read; the field itself is the crate's own.
 #[test]
 fn a_write_into_the_options_changes_no_request() {
     let sent: Rc<RefCell<Vec<(String, Vec<(String, String)>)>>> = Rc::new(RefCell::new(Vec::new()));
@@ -491,9 +492,9 @@ fn a_write_into_the_options_changes_no_request() {
     let hpath = path_of("headers") + ".x-written";
     let bpath = path_of("base");
     let cases = [
-        ("a header added inside the headers map", hpath.as_str(), "written"),
-        ("base replaced", bpath.as_str(), after),
-        ("a new map assigned", bpath.as_str(), after),
+        ("a header added inside the root context's headers", hpath.as_str(), "written"),
+        ("base replaced in the root context's options", bpath.as_str(), after),
+        ("base replaced in options_map", bpath.as_str(), after),
     ];
     for (i, (label, path, value)) in cases.into_iter().enumerate() {
         let client = ProjectNameSDK::new(at_path(&jo(vec![
@@ -504,15 +505,10 @@ fn a_write_into_the_options_changes_no_request() {
         ])))
         .unwrap_or_else(|err| panic!("no client: {}", err.msg));
         let root = client.get_root_ctx();
-        if 2 == i {
-            *root.options.borrow_mut() = at_path(&jo(vec![
-                ("base", Value::str(after)),
-                ("headers", jo(vec![("x-written", Value::str("written"))])),
-            ]));
-        } else {
-            vs::set_path(&root.options.borrow(), &Value::str(path), Value::str(value), None);
-        }
-        assert_eq!(walk(&root.options.borrow(), path), Value::str(value), "{}: written in place", label);
+        let copy = if 2 == i { client.options_map() } else { root.options() };
+        vs::set_path(&copy, &Value::str(path), Value::str(value), None);
+        assert_eq!(walk(&copy, path), Value::str(value), "{}: written in the copy", label);
+        assert_ne!(walk(&root.options(), path), Value::str(value), "{}: read again", label);
 
         sent.borrow_mut().clear();
         let res = client
@@ -531,5 +527,5 @@ fn a_write_into_the_options_changes_no_request() {
         assert!(getp(&getp(&read, "headers"), "x-written").is_noval(),
             "{}: options_map reads a header written in", label);
     }
-    println!("options: 3 writes into the root context's options, no request changed");
+    println!("options: 3 writes into the copies the client hands out, no request changed");
 }

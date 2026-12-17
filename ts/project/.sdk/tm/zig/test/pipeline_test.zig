@@ -1087,19 +1087,21 @@ const WrittenFetch = struct {
     }
 };
 
-// What a caller can write into: the client's options and its root context's,
-// at any depth, or a new map in their place. None of it reaches a request or
-// options_map. The copies they hold are the SDK arena's (core/mem.zig).
+// What a caller can write into: the root context's options, at any depth or
+// a new map in their place, and the copy options_map() returns. None of it
+// reaches a request or a later options_map(); the client has no options field
+// to assign. The copies they hold are the SDK arena's (core/mem.zig).
 test "construction: a write into the options changes no request" {
+    try testing.expect(!@hasField(sdk.SDK, "options"));
     const before = "http://before.example.test";
     const after = "http://after.example.test";
     const hpath = try std.mem.concat(h.A(), u8, &.{ fh.path_of("headers"), ".x-written" });
     const bpath = fh.path_of("base");
     const Case = struct { label: []const u8, path: []const u8, value: []const u8 };
     const cases = [_]Case{
-        .{ .label = "a header added inside the headers map", .path = hpath, .value = "written" },
-        .{ .label = "base replaced", .path = bpath, .value = after },
-        .{ .label = "a new map assigned", .path = bpath, .value = after },
+        .{ .label = "a header added inside the root context's options", .path = hpath, .value = "written" },
+        .{ .label = "base replaced in the copy options_map() returns", .path = bpath, .value = after },
+        .{ .label = "a new map assigned to the root context's options", .path = bpath, .value = after },
     };
     var rec: WrittenFetch = .{ .gpa = testing.allocator };
     defer rec.deinit();
@@ -1117,20 +1119,17 @@ test "construction: a write into the options changes no request" {
             },
         };
         const root = client.get_root_ctx();
+        var into = if (1 == i) client.options_map() else root.options;
         if (2 == i) {
-            const fresh = fh.at_path(h.jo(&.{
+            into = fh.at_path(h.jo(&.{
                 .{ "base", h.vstr(after) },
                 .{ "headers", h.jo(&.{.{ "x-written", h.vstr("written") }}) },
             }));
-            client.options = fresh;
-            root.options = h.clone(fresh);
+            root.options = into;
         } else {
-            sdk.option.place(client.options, case.path, h.vstr(case.value));
-            sdk.option.place(root.options, case.path, h.vstr(case.value));
+            sdk.option.place(into, case.path, h.vstr(case.value));
         }
-        for ([_]Value{ client.options, root.options }) |slot| {
-            try testing.expect(h.veq(sdk.option.walk(slot, case.path), h.vstr(case.value)));
-        }
+        try testing.expect(h.veq(sdk.option.walk(into, case.path), h.vstr(case.value)));
 
         const start = rec.sent.items.len;
         const res = client.direct(h.jo(&.{ .{ "path", h.vstr("/written") }, .{ "method", h.vstr("GET") } }));
@@ -1148,7 +1147,7 @@ test "construction: a write into the options changes no request" {
         try testing.expect(h.veq(h.getp(read, "base"), h.vstr(before)));
         try testing.expect(h.is_noval(h.getp(h.getp(read, "headers"), "x-written")));
     }
-    std.debug.print("options: 3 writes into the client's and its root context's options, no request changed\n", .{});
+    std.debug.print("options: 3 writes into the root context's options and the copy the client hands out, no request changed\n", .{});
 }
 
 // The headers each request carried, as sent.

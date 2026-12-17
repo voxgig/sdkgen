@@ -11,7 +11,6 @@ ProjectNameSDK* projectname_sdk_new(voxgig_value* options, PNError** err) {
   if (err) *err = NULL;
   ProjectNameSDK* sdk = (ProjectNameSDK*)calloc(1, sizeof(ProjectNameSDK));
   sdk->mode = strdup("live");
-  sdk->options = voxgig_new_undef();
   sdk->utility = utility_new();
   sdk->features = NULL;
   sdk->features_len = 0;
@@ -38,7 +37,6 @@ ProjectNameSDK* projectname_sdk_new(voxgig_value* options, PNError** err) {
     return NULL;
   }
   sdk->_options = opts;
-  sdk->options = voxgig_clone(opts);
 
   voxgig_value* testactive = feature_option(rootctx, "test", "active");
   if (voxgig_is_bool(testactive) && voxgig_as_bool(testactive)) {
@@ -47,7 +45,8 @@ ProjectNameSDK* projectname_sdk_new(voxgig_value* options, PNError** err) {
   }
   voxgig_release(testactive);
 
-  rootctx->options = v_share(opts);
+  // A copy, so a write into the context's leaves the client's own as built.
+  rootctx->options = voxgig_clone(opts);
   sdk->rootctx = rootctx;
 
   // Add features in the resolved order (make_options puts an explicit list

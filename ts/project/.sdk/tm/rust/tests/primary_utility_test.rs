@@ -115,8 +115,16 @@ fn primary_utility_exists() {
     assert!(matches!(utility.prepare_headers(&ctx), Value::Map(_)));
     assert!(matches!(utility.prepare_query(&ctx), Value::Map(_)));
     assert!(matches!(utility.prepare_params(&ctx), Value::Map(_)));
-    *ctx.options.borrow_mut() = at_path(&jo(vec![("auth", Value::Null)]));
-    assert!(matches!(utility.make_options(&ctx), Ok(Value::Map(_))));
+    let optctx = utility.make_context(
+        CtxSpec {
+            options: Some(at_path(&jo(vec![("auth", Value::Null)]))),
+            client: Some(client.clone()),
+            utility: Some(utility.clone()),
+            ..Default::default()
+        },
+        Some(&client.get_root_ctx()),
+    );
+    assert!(matches!(utility.make_options(&optctx), Ok(Value::Map(_))));
     let _ = utility.clean(&ctx, &Value::str("x"));
 }
 
@@ -138,7 +146,6 @@ fn primary_done_basic() {
     let mut run = primary_run();
     runsection(&mut run, "done", move |args| {
         let ctx = make_ctx_from_map(&args[0], &client, &utility);
-        fixctx(&ctx, &client);
         utility.done(&ctx)
     });
 }
@@ -151,7 +158,6 @@ fn primary_make_error_basic() {
         let arglist = Value::list(args.clone());
         let ctxmap = vs::get_elem(&arglist, &Value::Num(0.0), Value::empty_map());
         let ctx = make_ctx_from_map(&ctxmap, &client, &utility);
-        fixctx(&ctx, &client);
 
         let err = match vs::get_elem(&arglist, &Value::Num(1.0), Value::Noval) {
             Value::Map(m) => err_from_map(&Value::Map(m)),
@@ -953,8 +959,7 @@ fn primary_make_request_basic() {
     let mut run = primary_run();
     runsection(&mut run, "makeRequest", move |args| {
         let ctxmap = args[0].clone();
-        let ctx = make_ctx_from_map(&ctxmap, &client, &utility);
-        *ctx.options.borrow_mut() = client.options_map();
+        let ctx = make_ctx_with(&ctxmap, &client, &utility, Some(client.options_map()));
 
         utility.make_request(&ctx)?;
 
@@ -979,7 +984,6 @@ fn primary_make_response_basic() {
     runsection(&mut run, "makeResponse", move |args| {
         let ctxmap = args[0].clone();
         let ctx = make_ctx_from_map(&ctxmap, &client, &utility);
-        fixctx(&ctx, &client);
 
         utility.make_response(&ctx)?;
 
@@ -1074,8 +1078,7 @@ fn primary_make_spec_basic() {
 
     runsection(&mut run, "makeSpec", move |args| {
         let ctxmap = args[0].clone();
-        let ctx = make_ctx_from_map(&ctxmap, &spec_client, &spec_utility);
-        *ctx.options.borrow_mut() = spec_client.options_map();
+        let ctx = make_ctx_with(&ctxmap, &spec_client, &spec_utility, Some(spec_client.options_map()));
 
         spec_utility.make_spec(&ctx)?;
 
@@ -1341,7 +1344,6 @@ fn primary_prepare_auth_basic() {
     runsection(&mut run, "prepareAuth", move |args| {
         let ctxmap = args[0].clone();
         let ctx = make_ctx_from_map(&ctxmap, &auth_client, &auth_utility);
-        fixctx(&ctx, &auth_client);
 
         auth_utility.prepare_auth(&ctx)?;
 
@@ -1365,7 +1367,6 @@ fn primary_prepare_body_basic() {
     let mut run = primary_run();
     runsection(&mut run, "prepareBody", move |args| {
         let ctx = make_ctx_from_map(&args[0].clone(), &client, &utility);
-        fixctx(&ctx, &client);
         utility.prepare_body(&ctx)
     });
 }
@@ -1436,7 +1437,6 @@ fn primary_result_basic_basic() {
     let mut run = primary_run();
     runsection(&mut run, "resultBasic", move |args| {
         let ctx = make_ctx_from_map(&args[0].clone(), &client, &utility);
-        fixctx(&ctx, &client);
 
         let result = utility.result_basic(&ctx);
 
@@ -1687,7 +1687,6 @@ fn body_codec(kind: &'static str) {
         let (reqdata, sources) = sourced_data(&getp(&ctxmap, "reqdata"));
         setp(&ctxmap, "reqdata", reqdata);
         let ctx = make_ctx_from_map(&ctxmap, &client, &utility);
-        fixctx(&ctx, &client);
         *ctx.passed.borrow_mut() = sources;
         *ctx.spec.borrow_mut() =
             Some(Rc::new(RefCell::new(Spec::new(&jo(vec![("headers", Value::empty_map())])))));
@@ -1726,9 +1725,6 @@ fn primary_resbody_raw() {
             setp(&response, "body", sourced_bytes(&getp(&response, "body")));
         }
         let ctx = make_ctx_from_map(&ctxmap, &client, &utility);
-        if let Value::Map(_) = getp(&ctxmap, "options") {
-            *ctx.options.borrow_mut() = at_path(&getp(&ctxmap, "options"));
-        }
         let result = utility.result_body(&ctx).expect("a result");
         if let Some(err) = result.borrow().err.clone() {
             return Err(err);
@@ -1751,7 +1747,6 @@ fn primary_fetchdef_encoded() {
         let spec = getp(&ctxmap, "spec");
         setp(&spec, "body", sourced_bytes(&getp(&spec, "body")));
         let ctx = make_ctx_from_map(&ctxmap, &client, &utility);
-        fixctx(&ctx, &client);
         let fetchdef = utility.make_fetch_def(&ctx)?;
         setp(&fetchdef, "body", latin1_of(&getp(&fetchdef, "body")));
         Ok(fetchdef)

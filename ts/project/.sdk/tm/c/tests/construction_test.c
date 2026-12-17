@@ -474,8 +474,9 @@ static voxgig_value* written_fetch(void* ud, voxgig_value* args) {
     "json", json_thunk(v_map()));
 }
 
-// A write into the options a client exposes, at any depth, or a new map in
-// their place, reaches neither a request nor sdk_options_map.
+// A write a caller can make into the options, the root context's at any
+// depth or a new map in their place, or the copy sdk_options_map returns,
+// reaches neither a request nor a later sdk_options_map.
 static void written(void) {
   int fails = CT_FAILS;
   const char* before = "http://before.example.test";
@@ -484,8 +485,9 @@ static void written(void) {
   char hpath[256];
   snprintf(hpath, sizeof(hpath), "%s.x-written", headers);
   char* bpath = path_of("base");
-  const char* labels[] = { "a header added inside the headers map", "base replaced",
-    "a new map assigned" };
+  const char* labels[] = { "a header added inside the root context's options",
+    "base replaced in the copy sdk_options_map returns",
+    "a new map assigned to the root context's options" };
   char msg[512];
   for (int c = 0; c < 3; c++) {
     PNError* err = NULL;
@@ -497,17 +499,20 @@ static void written(void) {
     snprintf(msg, sizeof(msg), "options written: %s, the client is created", labels[c]);
     CHECK(NULL != client && NULL == err, msg);
     if (NULL == client) continue;
+    Context* root = sdk_get_root_ctx(client);
     const char* path = 0 == c ? hpath : bpath;
     const char* value = 0 == c ? "written" : after;
-    if (0 == c) option_place(client->options, hpath, v_str("written"));
-    if (1 == c) option_place(client->options, bpath, v_str(after));
+    voxgig_value* into = 1 == c ? sdk_options_map(client) : root->options;
     if (2 == c) {
-      voxgig_release(client->options);
-      client->options = at_path(cmap(2, "base", v_str(after),
+      into = at_path(cmap(2, "base", v_str(after),
         "headers", cmap(1, "x-written", v_str("written"))));
+      root->options = into;
+    }
+    else {
+      option_place(into, path, v_str(value));
     }
     snprintf(msg, sizeof(msg), "options written: %s, in place", labels[c]);
-    CHECK(v_str_eq(option_walk(client->options, path), value), msg);
+    CHECK(v_str_eq(option_walk(into, path), value), msg);
 
     WRITTEN_SENT = NULL;
     voxgig_value* res = sdk_direct(client, cmap(2, "path", v_str("/written"), "method", v_str("GET")), &err);
@@ -662,6 +667,18 @@ int main(void) {
     cmap(1, "nosuch", cmap(1, "active", v_bool(false)))), "an unknown inactive feature constructs");
   constructs(cmap(2, "auth", v_null(), "feature", cmap(1, "nosuch", v_map())),
     "an unknown feature with no active flag constructs");
+
+  PNError* invalid = NULL;
+  char* hdrs = path_of("headers");
+  char struct_says[256];
+  snprintf(struct_says, sizeof(struct_says), "Expected field %s to be map, but found string", hdrs);
+  CHECK(NULL == construct(cmap(2, "auth", v_null(), "headers", v_str("none")), &invalid),
+    "an invalid option is refused");
+  CHECK(NULL != invalid && 0 == strcmp(invalid->code, "options_invalid"),
+    "an invalid option is refused as options_invalid");
+  CHECK(NULL != invalid && 0 == strncmp(invalid->msg, struct_says, strlen(struct_says)),
+    "an invalid option's refusal is struct's validation message");
+  free(hdrs);
 
   keyless();
   keyless_401();

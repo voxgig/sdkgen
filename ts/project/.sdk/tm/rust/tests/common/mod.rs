@@ -378,6 +378,16 @@ pub fn make_ctx_from_map(
     client: &Rc<ProjectNameSDK>,
     utility: &Rc<Utility>,
 ) -> Rc<Context> {
+    make_ctx_with(ctxmap, client, utility, None)
+}
+
+/// As make_ctx_from_map, with these options in place of the entry's.
+pub fn make_ctx_with(
+    ctxmap: &Value,
+    client: &Rc<ProjectNameSDK>,
+    utility: &Rc<Utility>,
+    options: Option<Value>,
+) -> Rc<Context> {
     let ctxmap = match ctxmap {
         Value::Map(m) => Value::Map(m.clone()),
         _ => Value::empty_map(),
@@ -396,10 +406,10 @@ pub fn make_ctx_from_map(
             reqdata: Some(getp(&ctxmap, "reqdata")),
             mtch: Some(getp(&ctxmap, "match")),
             reqmatch: Some(getp(&ctxmap, "reqmatch")),
-            options: match getp(&ctxmap, "options") {
+            options: options.or_else(|| match getp(&ctxmap, "options") {
                 Value::Map(m) => Some(at_path(&Value::Map(m))),
-                _ => None,
-            },
+                _ => Some(client.options_map()),
+            }),
             config: match getp(&ctxmap, "config") {
                 Value::Map(m) => Some(Value::Map(m)),
                 _ => None,
@@ -414,10 +424,6 @@ pub fn make_ctx_from_map(
         },
         None,
     );
-
-    if ctx.options.borrow().is_noval() {
-        *ctx.options.borrow_mut() = client.options_map();
-    }
 
     // A context starts with no step output; a case may set some, such as the auth step's mark.
     if let Value::Map(out) = getp(&ctxmap, "out") {
@@ -464,12 +470,6 @@ pub fn make_ctx_from_map(
     }
 
     ctx
-}
-
-pub fn fixctx(ctx: &Rc<Context>, client: &Rc<ProjectNameSDK>) {
-    if ctx.options.borrow().is_noval() {
-        *ctx.options.borrow_mut() = client.options_map();
-    }
 }
 
 /// An error from a JSON map like {"message": "...", "code": "..."}.

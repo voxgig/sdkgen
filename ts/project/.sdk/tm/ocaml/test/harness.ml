@@ -91,12 +91,12 @@ let make_client ?(server : server option) ?(mode = "test") ?(base = "http://api.
   (* Where the generator sets them; the client holds them where this SDK's model does. *)
   let home = jo [("base", Str base); ("headers", clone hheaders); ("feature", empty_map ())] in
   let held = Testutil.at_path home in
-  let client = { cl_mode = mode; cl_features = []; cl_options = held; cl_held = held;
+  let client = { cl_mode = mode; cl_features = []; cl_held = held;
                  cl_utility = utility; cl_rootctx = None; cl_track = empty_map (); cl_binary = None;
                  cl_signer = None } in
-  let rootctx = make_context_impl { (default_ctxspec ()) with cs_client = Some client; cs_utility = Some utility } None in
+  let rootctx = make_context_impl { (default_ctxspec ()) with cs_client = Some client; cs_utility = Some utility;
+                                                             cs_options = Some options } None in
   rootctx.c_op <- new_operation (jo [("name", Str "root"); ("entity", Str "_")]);
-  (match options with Map _ -> rootctx.c_options <- options | _ -> ());
   (match cleancfg with Map _ -> rootctx.c_cleancfg <- cleancfg | _ -> ());
   client.cl_rootctx <- Some rootctx;
   List.iter (fun (name, opts) ->
@@ -116,8 +116,9 @@ let make_client ?(server : server option) ?(mode = "test") ?(base = "http://api.
         let fopts = jo [("active", Bool true)] in
         (match opts with Map _ -> List.iter (fun k -> setp fopts k (getp opts k)) (keysof opts) | _ -> ());
         setp (getp home "feature") name fopts;
-        client.cl_held <- Testutil.at_path home;
-        client.cl_options <- client.cl_held;
+        (match client.cl_held, Testutil.at_path home with
+         | Map held, Map now -> held.entries <- now.entries
+         | _ -> ());
         ftr.f_init rootctx fopts;
         client.cl_features <- client.cl_features @ [ftr]) features;
   feature_hook_util rootctx "PostConstruct";

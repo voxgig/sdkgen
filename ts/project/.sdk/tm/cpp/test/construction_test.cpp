@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <memory>
+#include <type_traits>
 
 #include "harness.hpp"
 
@@ -91,6 +92,17 @@ static void exemptions() {
          vmap({{"feature", vmap({{"test", vmap({{"active", Value(true)}})}})}}),
          vmap({{"feature", vmap({{"secrets", vmap({{"active", Value(true)}})}})}})}) {
     ASSERT_FALSE((bool)refusal(options), "an exempt client constructs");
+  }
+}
+
+// An invalid option is refused with the struct port's own validation message.
+static void refuses_an_invalid_option() {
+  SdkErrorPtr err = refusal(sdktest::atPath(vmap({{"auth", Value(nullptr)}, {"headers", Value("none")}})), true);
+  ASSERT_TRUE((bool)err, "an invalid option is refused");
+  if (err) {
+    std::string says = "Expected field " + sdktest::pathOf("headers") + " to be map, but found string";
+    ASSERT_EQ(err->code, std::string("options_invalid"), err->msg);
+    ASSERT_TRUE(0 == err->msg.rfind(says, 0), "the struct port's message: " + err->msg);
   }
 }
 
@@ -443,9 +455,18 @@ static void keyless_401() {
             << (0 < removed ? ", removed " + std::to_string(removed) : std::string()) << "\n";
 }
 
-// The client reads its options once, from a map of its own that optionsMap()
-// copies: a write into its options, at any depth, or a new map assigned
-// there, changes no request.
+template <typename T, typename = void>
+struct AssignableOptions : std::false_type {};
+template <typename T>
+struct AssignableOptions<T, std::void_t<decltype(&T::options)>>
+    : std::is_member_object_pointer<decltype(&T::options)> {};
+
+static_assert(!AssignableOptions<ProjectNameSDK>::value && !AssignableOptions<Context>::value,
+              "the options of a client and of its contexts take no assignment");
+
+// The client reads its options once, from a map of its own: options(),
+// optionsMap() and a context's options() each hand out a copy, so a write
+// into one, at any depth, changes no request.
 static void a_write_into_the_options_changes_no_request() {
   auto sent = std::make_shared<std::vector<std::string>>();
   vs::Injector fetch = [sent](vs::Injection&, const Value& args, const std::string&, const Value&) -> Value {
@@ -473,20 +494,27 @@ static void a_write_into_the_options_changes_no_request() {
   };
 
   call();
-  map_put(util::optionWalk(client->options, sdktest::pathOf("headers")), "x-probe-b", Value("2"));
+  Value copy = client->options();
+  map_put(util::optionWalk(copy, sdktest::pathOf("headers")), "x-probe-b", Value("2"));
+  ASSERT_TRUE(map_contains(util::optionWalk(copy, sdktest::pathOf("headers")), "x-probe-b"),
+              "the copy options() returns takes a write");
   call();
   const std::string written = "https://written.example.test";
   std::vector<std::string> keys = sdktest::pathKeys(sdktest::pathOf("base"));
-  Value up = client->options;
+  Value root = client->getRootCtx()->options();
+  Value up = root;
   for (size_t i = 0; i + 1 < keys.size(); i++) up = mapget(up, keys[i]);
   map_put(up, keys.back(), Value(written));
+  ASSERT_EQ_VAL(util::optionWalk(root, sdktest::pathOf("base")), Value(written),
+                "the copy the root context's options() returns takes a write");
   call();
-  client->options = sdktest::atPath(vmap({{"base", Value(written)},
-                                          {"headers", vmap({{"x-probe-c", Value("3")}})}}));
+  map_put(util::optionWalk(client->optionsMap(), sdktest::pathOf("headers")), "x-probe-c", Value("3"));
   call();
 
   ASSERT_EQ((int)sent->size(), 4, "one request a call");
   for (const auto& line : *sent) ASSERT_EQ(line, std::string("base x-probe-a"), "a write reached a request");
+  ASSERT_FALSE(map_contains(util::optionWalk(client->getRootCtx()->options(), sdktest::pathOf("headers")),
+                            "x-probe-b"), "the root context's options hold the caller's headers");
   Value held = util::optionWalk(client->optionsMap(), sdktest::pathOf("headers"));
   ASSERT_TRUE(held.is_map() && map_contains(held, "x-probe-a") && !map_contains(held, "x-probe-b") &&
               !map_contains(held, "x-probe-c"), "the options hold the caller's headers: " + sdktest::vstr(held));
@@ -572,6 +600,7 @@ static void headers_in_a_call_s_control_reach_that_call_alone() {
 int main() {
   T_RUN(refuses_a_client_with_no_credential);
   T_RUN(exemptions);
+  T_RUN(refuses_an_invalid_option);
   T_RUN(names_a_server);
   T_RUN(refuses_an_unknown_feature);
   T_RUN(refuses_an_option_where_it_was);

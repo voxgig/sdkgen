@@ -483,7 +483,13 @@ let () =
         let (srv, calls) = recording_server () in
         let h = make_client ~server:srv [("idempotency", jo [("active", Bool false)])] in
         ignore (op h ~op:"create" ~path:"/w" ());
-        check "no key" (is_nullish (getp (hdr calls) "Idempotency-Key")))
+        check "no key" (is_nullish (getp (hdr calls) "Idempotency-Key")));
+    test "idempotency.empty_header_is_the_default" (fun () ->
+        let (srv, calls) = recording_server () in
+        let h = make_client ~server:srv [("idempotency", jo [("header", Str "")])] in
+        ignore (op h ~op:"create" ~path:"/w" ());
+        check "key" (not (is_nullish (getp (hdr calls) "Idempotency-Key")));
+        check "no unnamed header" (is_nullish (getp (hdr calls) "")))
   end;
 
   (* ---------------- rbac ---------------- *)
@@ -592,11 +598,11 @@ let () =
   let secret_action () = jo [("$action", Str secret); ("id", Str "e1")] in
   let secret_options ?(keys = Noval) active =
     let cl = Sdk_client.test () in
-    let ctx = cl.cl_utility.u_make_context
-        { (Sdk_runtime.default_ctxspec ()) with cs_opname = Some "load" } cl.cl_rootctx in
     let cleanopts = jo [("active", Bool active)] in
     (match keys with Str _ -> setp cleanopts "keys" keys | _ -> ());
-    ctx.c_options <- at_path (jo [("apikey", Str secret); ("clean", cleanopts)]);
+    let ctx = cl.cl_utility.u_make_context
+        { (Sdk_runtime.default_ctxspec ()) with cs_opname = Some "load";
+          cs_options = Some (at_path (jo [("apikey", Str secret); ("clean", cleanopts)])) } cl.cl_rootctx in
     ctx.c_config <- jo [("options", empty_map ())];
     let opts = cl.cl_utility.u_make_options ctx in
     (opts, ctx.c_cleancfg) in

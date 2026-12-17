@@ -903,6 +903,8 @@ struct Context {
   voxgig_value* point;
   voxgig_value* config;
   voxgig_value* entopts;
+  // The validated options, as a hook sees them. C cannot stop a write here;
+  // a context made from a client reads its option table instead.
   voxgig_value* options;
   // The clean registry, beside the options rather than in them.
   voxgig_value* cleancfg;
@@ -951,9 +953,8 @@ void ctx_out_extra_set(Context* ctx, const char* key, voxgig_value* v);
 
 struct ProjectNameSDK {
   char* mode;             // "live" | "test"
-  // A copy of the options, made at construction: a write to it reaches no
-  // request. The client reads _options, its own.
-  voxgig_value* options;
+  // The validated options, the client's own: the option table shares their
+  // maps, and sdk_options_map copies them. C cannot stop a write here.
   voxgig_value* _options;
   Utility* utility;
   // feature list (dynamic array of Feature*).
