@@ -51,6 +51,9 @@ function optionType(spec: any): string {
     return 'map'
   }
   if (Array.isArray(spec)) {
+    if (S_CHILD === spec[0]) {
+      return 'list'
+    }
     const members = isAnyOf(spec) ? alternatives(spec) : isSentinel(spec[0]) ? spec.slice(1) : null
     return null == members ? 'list' : [...new Set(members.map(optionType))].join(' | ')
   }
@@ -78,6 +81,12 @@ function startValue(spec: any, configured: any): any {
   const entries = Object.entries({ ...specDefault(spec), ...(isMap(configured) ? configured : {}) })
     .filter(([, v]: [string, any]) => !(isMap(v) && 0 === Object.keys(v).length))
   return 0 === entries.length ? undefined : Object.fromEntries(entries)
+}
+
+
+// A record typed apart from its default: the spec holds the type, the table the default.
+function typedDefault(rec: OptionRecord | undefined): any {
+  return undefined === rec?.type ? undefined : rec.default
 }
 
 
@@ -135,7 +144,8 @@ function optionDocRows(model: any, records: OptionRecord[]): OptionDocRow[] {
           id: rec?.name,
           group: rec?.group ?? '',
           type: optionType(spec[key]),
-          value: credential ? undefined : shown(startValue(spec[key], valueAt(configured, at)), name),
+          value: credential ? undefined : shown(startValue(spec[key],
+            valueAt(configured, at) ?? typedDefault(rec)), name),
           desc: rec?.desc ?? '',
           required: rec?.when?.required.desc ?? '',
           credential,

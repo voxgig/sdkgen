@@ -111,7 +111,7 @@ describe('a quick start shows the key its calls need: hand-built models', () => 
     strictEqual(TARGETS.length, 20, TARGETS.join(' '))
   })
 
-  test('Basic whose calls need no credential: neither the key nor the secret, and the ' +
+  test('Basic whose calls need no credential: neither the user name nor the password, and the ' +
     'sentence names both options', () => {
     const quick = fact(model.basic.main[KIT], 'quick')
     deepStrictEqual([quick.top.key, quick.top.note, quick.readme.key, quick.readme.note],
@@ -119,11 +119,11 @@ describe('a quick start shows the key its calls need: hand-built models', () => 
     const env = fact(model.basic.main[KIT], 'env')
     const shown = quickStarts(files.basic)
     const said = 'The calls shown here need no credential, though the API also accepts one, ' +
-      'as the `apikey` and `secret` options.'
+      'as the `username` and `password` options.'
     for (const text of [shown.top, ...Object.values(shown.readme)]) {
       ok(!text.includes(env.apikey) && !text.includes(env.secret), text)
     }
-    ok(!shown.top.includes('apikey:') && !shown.top.includes('secret:'), shown.top)
+    ok(!shown.top.includes('username:') && !shown.top.includes('password:'), shown.top)
     ok(section(files.basic['README.md'], '## Quickstart').includes('\n' + said + '\n'))
     for (const t of TARGETS) {
       ok(shown.readme[t].includes(' ' + said + '\n'), t + ':\n' + shown.readme[t])
@@ -131,7 +131,7 @@ describe('a quick start shows the key its calls need: hand-built models', () => 
   })
 
   test('a project\'s own sentence replaces the base wording', () => {
-    const said = 'No call here needs the `apikey` and `secret` options.'
+    const said = 'No call here needs the `username` and `password` options.'
     ok(section(files.worded['README.md'], '## Quickstart').includes('\n' + said + '\n'))
     for (const t of TARGETS) {
       ok(quickStarts(files.worded).readme[t].includes(' ' + said + '\n'), t)
@@ -139,7 +139,7 @@ describe('a quick start shows the key its calls need: hand-built models', () => 
     strictEqual((files.worded['README.md'].match(SAID) ?? []).length, 0)
   })
 
-  test('Basic where the project requires the credential: the key and the secret, and no sentence', () => {
+  test('Basic where the project requires the credential: the user name and the password, and no sentence', () => {
     const env = fact(model.basicRequired.main[KIT], 'env')
     const shown = quickStarts(files.basicRequired)
     for (const [t, text] of Object.entries(shown.readme)) {

@@ -238,7 +238,6 @@ Object.defineProperty(exports, "optionSpec", { enumerable: true, get: function (
 Object.defineProperty(exports, "optionTable", { enumerable: true, get: function () { return optspec_1.optionTable; } });
 Object.defineProperty(exports, "featureOptionSpec", { enumerable: true, get: function () { return optspec_1.featureOptionSpec; } });
 Object.defineProperty(exports, "entitySpecMap", { enumerable: true, get: function () { return optspec_1.entitySpecMap; } });
-const option_1 = require("./helpers/option");
 const fileFlow_1 = require("./helpers/fileFlow");
 Object.defineProperty(exports, "fileContentDigest", { enumerable: true, get: function () { return fileFlow_1.fileContentDigest; } });
 const opShape_1 = require("./helpers/opShape");
@@ -513,9 +512,7 @@ function SdkGen(opts) {
         (0, opShape_1.warnUngeneratedOps)(model, log, (0, resolve_1.targetOrigins)(model));
         (0, facts_1.warnUnsignedDigests)(model, log);
         (0, facts_1.warnServerSets)(model, log);
-        (0, option_1.warnAdoptedOptions)(model, log);
-        (0, facts_1.warnUnreadRenames)(model, log);
-        (0, facts_1.warnRequiredCredentials)(model, log);
+        (0, facts_1.warnCredentialNames)(model, log);
         const jopts = {
             fs: () => fs,
             folder,

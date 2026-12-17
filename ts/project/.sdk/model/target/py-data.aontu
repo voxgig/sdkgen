@@ -13,7 +13,7 @@ main: kit: target: 'py-data': {
 
   # It sets each option of the clients it builds where the py SDK's table
   # puts it, so a project's move reaches it as it reaches the SDK.
-  provides: { option: true }
+  provides: { option: 5 }
 
   phase: {
     entity:     { active: false }

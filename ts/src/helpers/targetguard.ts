@@ -2,6 +2,7 @@ import { KIT } from '@voxgig/apidef'
 
 import { fact } from './facts'
 import { surfaceOf } from './surface'
+import { optionContractNote } from './optioncontract'
 import { SdkGenError } from '../utility'
 
 
@@ -11,7 +12,7 @@ const REQUIRED_FEATURE = 'test'
 
 type BrokenTarget = {
   target: string
-  problem: 'untested' | 'entityless'
+  problem: 'untested' | 'entityless' | 'option'
   note: string
 }
 
@@ -69,8 +70,19 @@ function entitylessNote(name: string): string {
 }
 
 
+// A target that reads another release's option table builds a client that
+// reads keys this release's config does not hold.
+function uncontractedTargets(model: any): BrokenTarget[] {
+  return activeTargets(model)
+    .map(([name, target]: [string, any]) => ({ target: name, problem: 'option' as const,
+      note: optionContractNote(name, target) }))
+    .filter((b: BrokenTarget) => '' !== b.note)
+}
+
+
 function refuseBrokenTargets(model: any): void {
-  const broken = [...untestedTargets(model), ...entitylessTargets(model)]
+  const broken = [...uncontractedTargets(model), ...untestedTargets(model),
+    ...entitylessTargets(model)]
   if (0 < broken.length) {
     throw new SdkGenError(broken.map((b: BrokenTarget) => b.note).join('\n'))
   }
@@ -88,4 +100,5 @@ export {
   entitylessTargets,
   entitylessNote,
   refuseBrokenTargets,
+  uncontractedTargets,
 }

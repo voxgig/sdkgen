@@ -80,9 +80,6 @@ main: kit: info: {
 
 main: kit: derive: auth: {
   declared: match(maybe($.main.kit.info.auth), false, false, true)
-  basic: match(maybe($.main.kit.info.security.type), "http",
-    match(maybe($.main.kit.info.security.prefix), false, false,
-      match(lower(maybe($.main.kit.info.security.prefix)), "basic", true, false)), false)
   in: match(maybe($.main.kit.info.security.in), "", "header", lower(maybe($.main.kit.info.security.in)))
   name: match(maybe($.main.kit.info.security.name), "", "Authorization", maybe($.main.kit.info.security.name))
   prefix: match(maybe($.main.kit.info.security.prefix), false, "Bearer", maybe($.main.kit.info.security.prefix))
@@ -101,8 +98,7 @@ main: kit: fact: auth: {
   apikey: match(maybe($.main.kit.config.auth.active), true, true, false, false,
     maybe($.main.kit.derive.auth.declared))
   suppressed: match(maybe($.main.kit.fact.auth.apikey), true, false, true)
-  basic: match(maybe($.main.kit.config.auth.basic), true, true, false, false,
-    "", maybe($.main.kit.derive.auth.basic), true)
+  basic: maybe($.main.kit.derive.auth.basic)
   in: match(maybe($.main.kit.config.auth.in), "", maybe($.main.kit.derive.auth.in),
     lower(maybe($.main.kit.config.auth.in)))
   name: match(maybe($.main.kit.config.auth.name), "", maybe($.main.kit.derive.auth.name),
@@ -115,13 +111,8 @@ main: kit: fact: auth: {
         match(maybe($.main.kit.fact.auth.in), "header", true, false), false)))
   required: match(maybe($.main.kit.config.auth.required), true,
     match(maybe($.main.kit.fact.auth.suppressed), true, false, true), false)
-  # The paths of the options the scheme authenticates with, from their records.
-  needs: match(maybe($.main.kit.derive.auth.takes), false, [],
-    match(maybe($.main.kit.fact.auth.secret), true,
-      [maybe($.main.kit.option.apikey.path), maybe($.main.kit.option.password.path)],
-      [maybe($.main.kit.option.apikey.path)]))
-  # The options construction is refused without: none unless the project requires them.
-  credential: match(maybe($.main.kit.fact.auth.required), true, maybe($.main.kit.fact.auth.needs), [])
+  # Whether the client takes its credential as options, as the pass binds them.
+  takes: maybe($.main.kit.derive.auth.takes)
 }
 
 # Every scheme the client can be told to use, the primary first, as the pass
@@ -133,6 +124,7 @@ schemes: &: {
   name: *'' | top
   prefix: *false | top
   primary: *false | boolean
+  kind: *'' | string
   hmac: {
     digest: *'sha256' | string
     key: *'utf8' | string
@@ -143,11 +135,7 @@ schemes: &: {
     path: *'path' | string
   }
   fact: {
-    kind: match(lower(maybe(..type)), "hmac", "hmac",
-      match(maybe(..primary), true, match(maybe($.main.kit.fact.auth.basic), true, "basic", "key"),
-        match(lower(maybe(..type)), "basic", "basic", "http",
-          match(maybe(..prefix), false, "key", match(lower(maybe(..prefix)), "basic", "basic", "key")),
-          "key")))
+    kind: maybe(..kind)
     in: match(maybe(..primary), true, maybe($.main.kit.fact.auth.in),
       match(maybe(..in), "", "header", lower(maybe(..in))))
     name: match(maybe(..primary), true, maybe($.main.kit.fact.auth.name),
@@ -155,15 +143,12 @@ schemes: &: {
     prefix: match(maybe(..primary), true, maybe($.main.kit.fact.auth.prefix),
       match(maybe(..prefix), false, "Bearer", maybe(..prefix)))
     static: match(lower(maybe(..type)), "http", true, "basic", true, "apikey", true, "hmac", true, false)
-    needs: match(maybe($.main.kit.fact.auth.suppressed), true, [],
-      match(maybe(.kind), "hmac", [maybe($.main.kit.option.apikey.path), maybe($.main.kit.option.password.path)],
-        match(maybe(..primary), true, maybe($.main.kit.fact.auth.needs),
-          match(maybe(.in), "cookie", [], match(maybe(.static), false, [],
-            match(maybe(.kind), "basic", match(maybe(.in), "header",
-              [maybe($.main.kit.option.apikey.path), maybe($.main.kit.option.password.path)],
-              [maybe($.main.kit.option.apikey.path)]),
-              [maybe($.main.kit.option.apikey.path)]))))))
-    credential: match(maybe($.main.kit.fact.auth.required), true, maybe(.needs), [])
+    takes: match(maybe($.main.kit.fact.auth.suppressed), true, 0,
+      match(maybe(.kind), "hmac", 2,
+        match(maybe(..primary), true, match(maybe($.main.kit.derive.auth.takes), false, 0,
+          match(maybe($.main.kit.fact.auth.secret), true, 2, 1)),
+          match(maybe(.in), "cookie", 0, match(maybe(.static), false, 0,
+            match(maybe(.kind), "basic", match(maybe(.in), "header", 2, 1), 1))))))
     hmac: match(maybe(.kind), "hmac", {
       header: lower(maybe(...hmac.header))
       value: split(maybe(...hmac.value), re("[{}]"))
@@ -179,13 +164,10 @@ schemes: &: {
   }
 }
 
-# A credential and its placement, by option id, only where the client takes it.
+# The placement of a credential, by option id, only where the client takes one.
 main: kit: fact: optdoc: {
-  apikey: listed: match(maybe($.main.kit.fact.auth.apikey), true, true, false)
-  password: listed: match(maybe($.main.kit.fact.auth.secret), true, true, false)
   auth: listed: match(maybe($.main.kit.fact.auth.apikey), true, true, false)
-  'auth.basic': listed: match(maybe($.main.kit.fact.auth.apikey), true, true, false)
-  'auth.in': listed: match(maybe($.main.kit.fact.auth.apikey), true, true, false)
+  'auth.active': listed: match(maybe($.main.kit.fact.auth.apikey), true, true, false)
   'auth.name': listed: match(maybe($.main.kit.fact.auth.apikey), true, true, false)
   'auth.prefix': listed: match(maybe($.main.kit.fact.auth.apikey), true, true, false)
 }
@@ -217,8 +199,7 @@ quick: &: {
   }
 }
 
-# How a quick start's sentence names the credential: as the client's options,
-# or as the variables a consumer reads them from.
+# How a quick start's sentence names the credential: as options or as variables.
 quickname: {
   option: match(maybe($.main.kit.fact.auth.secret), true,
     "the `" + $.main.kit.optname.apikey + "` and `" + $.main.kit.optname.password + "` options",

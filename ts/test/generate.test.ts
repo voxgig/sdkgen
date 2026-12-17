@@ -2192,7 +2192,7 @@ main: kit: feature: station: {
         }
       }
     }
-    const row = String(out['ts/README.md']).split('\n').find((l: string) => l.startsWith('| `server` |'))
+    const row = String(out['ts/README.md']).split('\n').find((l: string) => l.startsWith('| `server.variable` |'))
     ok(null != row && row.includes('**Required.**') &&
       row.includes("The base URL's variables: `tenant`, `region` (default `eu`)."),
     'the ts options row does not say which variable has a default: ' + row)
@@ -2214,20 +2214,24 @@ main: kit: feature: station: {
 
   test('the go quick start indents its server block as its other keys', async () => {
     const readme = String((await generate(['go'], undefined, BASIC_TEMPLATED))['go/README.md'])
-    ok(/\n {8}"apikey": [^\n]*\n( {8}"secret": [^\n]*\n)? {8}"server": map\[string\]any\{\n {12}"tenant": "<tenant>",\n {8}\},/.test(readme),
-      readme.slice(readme.indexOf('"apikey"') - 80, readme.indexOf('"apikey"') + 200))
+    ok(/\n {8}"username": [^\n]*\n {8}"password": [^\n]*\n {8}"server": map\[string\]any\{\n {12}"variable": map\[string\]any\{\n {16}"tenant": "<tenant>",\n {12}\},\n {8}\},/.test(readme),
+      readme.slice(readme.indexOf('"username"') - 80, readme.indexOf('"username"') + 240))
   })
 
-  // PrepareAuth composes a Basic credential only with the key in the header.
-  // The redaction keys' default names `secret` as a field to mask, not a credential.
-  test('every target\'s documents ask for a secret exactly where PrepareAuth reads one', async () => {
+  // A Basic scheme binds `username` and `password` only with the pair in the
+  // header; in the query it is a key. The redaction keys' default names both
+  // as fields to mask, not credentials.
+  test('every target\'s documents ask for a password exactly where the scheme binds one', async () => {
     const targets = allTargets().filter((t) => !NON_SDK_TARGETS.includes(t))
     for (const [extra, wanted] of [[BASIC_TEMPLATED, true], [BASIC_QUERY, false]] as [string, boolean][]) {
       const out = await generate(targets, undefined, extra)
       for (const file of ['README.md', ...targets.flatMap((t) => [t + '/README.md', t + '/REFERENCE.md'])]) {
         const text = String(out[file]).replace(/^\| `clean\.keys` \|.*\n/m, '')
-        strictEqual(/secret/i.test(text), wanted, file + ', ' +
-          (wanted ? 'Basic in the header' : 'Basic in the query'))
+        const where = wanted ? 'Basic in the header' : 'Basic in the query'
+        strictEqual(/\bpassword\b/i.test(text), wanted, file + ', ' + where)
+        if (!wanted) {
+          strictEqual(/secret|\busername\b/i.test(text), false, file + ', ' + where)
+        }
       }
     }
   })
@@ -2586,9 +2590,10 @@ main: kit: feature: station: {
   // prepareAuth base64-encodes `key:secret` only when the config marks the
   // scheme as HTTP Basic. A literal config that drops the mark sends the raw
   // key after `Basic `, which no Basic-auth API accepts.
-  test('every SDK target marks HTTP Basic in its config', async () => {
+  test('every SDK target carries the kind of its scheme in its config', async () => {
     const targets = allTargets().filter((t) => !NON_SDK_TARGETS.includes(t))
-    const BASIC = /\bbasic\b[\\"'\]]*(\.to_string\(\))?\s*(:|=>|=|,)?\s*(\(?\s*Bool\s+|h\.vbool\(|Value::[Bb]ool\(|v_bool\()?\(?(true|True|#t)\b/
+    const kind = (name: string) =>
+      new RegExp('\\bkind\\b(?:\\W|\\.to_string\\(\\)|Value::str|v_str|h\\.vstr|Str){0,12}?\\b' + name + '\\b')
     const configOf = (out: any, target: string) => filesFor(out, target).filter(([path]) =>
       /(^|\/)(sdk_)?config\.[a-z]+$/i.test(path) && !/(^|\/)feature\//.test(path))
 
@@ -2605,11 +2610,12 @@ main: kit: feature: station: {
         gaps.push(target + ': no config file')
         continue
       }
-      if (!BASIC.test(withBasic[1])) gaps.push(withBasic[0] + ' drops auth.basic')
-      if (BASIC.test(withBearer[1])) gaps.push(withBearer[0] + ' marks a Bearer scheme as Basic')
+      if (!kind('basic').test(withBasic[1])) gaps.push(withBasic[0] + ' drops the basic kind')
+      if (!kind('bearer').test(withBearer[1])) gaps.push(withBearer[0] + ' drops the bearer kind')
+      if (kind('basic').test(withBearer[1])) gaps.push(withBearer[0] + ' marks a Bearer scheme as Basic')
     }
 
-    deepStrictEqual(gaps, [], 'HTTP Basic is not marked in every config')
+    deepStrictEqual(gaps, [], 'a scheme\'s kind is not in every config')
   })
 
 
@@ -8160,9 +8166,9 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
         ok(readme.includes('| `' + name + '` |'), target + ': the README does not list ' + name)
       }
       ok(!/DEMO_SERVER_REGION/.test(readme + main), target + ': asks for the defaulted region')
-      ok(/os\.Getenv\("DEMO_SECRET"\)/.test(main) && /opts\["secret"\] = secret/.test(main),
+      ok(/os\.Getenv\("DEMO_SECRET"\)/.test(main) && /opts\["password"\] = secret/.test(main),
         target + ': main.go does not read the secret')
-      ok(/"tenant": "DEMO_SERVER_TENANT"/.test(main) && /opts\["server"\] = serverVars/.test(main),
+      ok(/"tenant": "DEMO_SERVER_TENANT"/.test(main) && /at\["variable"\] = serverVars/.test(main),
         target + ': main.go does not read the server variable')
     }
     const found = basic['py-data/demo_data/__init__.py']
@@ -9087,20 +9093,24 @@ main: kit: flow: BasicNoteFlow: {
       const ref = String(out[target + '/REFERENCE.md'])
       ok(ref.includes('[Client options](#client-options)'), target + '/REFERENCE.md: no pointer to its table')
       deepStrictEqual(ref.split('\n').filter((l: string) =>
-        l.startsWith('| `apikey` |') || /^\| `\$?options(\.|\[|->)/.test(l)).length, 1,
+        l.startsWith('| `username` |') || /^\| `\$?options(\.|\[|->)/.test(l)).length, 1,
       target + '/REFERENCE.md: an option listed outside its table')
     }
   })
 
-  // A component written against 4.66.0, such as the language pack's or a
-  // project's unrefreshed copy, prints `kind`.
-  test('clientOptions keeps the rows 4.66.0 gave', () => {
+  // The exported rows are the table's own, as a pack's component prints them.
+  test('clientOptions gives the rows of the client options table', () => {
     const targets = allTargets().filter((t) => !NON_SDK_TARGETS.includes(t))
-    const rows = clientOptions(makeModel(targets, undefined, BASIC_TEMPLATED))
-    deepStrictEqual(rows.map((o: any) => o.name), ['server', 'apikey', 'secret', 'base', 'prefix',
-      'suffix', 'headers', 'params', 'feature', 'extend', 'system', 'tls'])
-    deepStrictEqual(rows.filter((o: any) => !['string', 'map', 'list'].includes(o.kind) ||
-      'name,kind,desc' !== Object.keys(o).join(',')), [])
+    const model = makeModel(targets, undefined, BASIC_TEMPLATED)
+    const rows = clientOptions(model)
+    deepStrictEqual(rows, optionDocs(model))
+    deepStrictEqual(rows.map((o: any) => o.name), ['password', 'username', 'auth', 'auth.active',
+      'auth.name', 'auth.prefix', 'base', 'path.prefix', 'path.suffix', 'server.name', 'server.variable',
+      'headers', 'params', 'limit.buffer', 'system.fetch', 'test.active', 'tls.ca', 'tls.fingerprint',
+      'allow.method', 'allow.op', 'clean.active', 'clean.hint', 'clean.keys', 'clean.mask', 'clean.min',
+      'clean.values', 'extend', 'feature', 'utility'])
+    deepStrictEqual(rows.filter((o: any) => 'name,id,group,type,typeCell,value,desc,credential' !==
+      Object.keys(o).join(',')), [])
   })
 
   // Every SDK target's REFERENCE carries the one client options table, row for
@@ -9126,24 +9136,24 @@ main: kit: flow: BasicNoteFlow: {
 
     // The defaults the project's configuration gives, over the schema's.
     const dflt = Object.fromEntries(optionDocs(model).map((o: any) => [o.name, o.value || 'none']))
-    deepStrictEqual([dflt.base, dflt['auth.prefix'], dflt.server, dflt.headers,
-      dflt.apikey, dflt.secret, dflt['clean.mask']], [
+    deepStrictEqual([dflt.base, dflt['auth.prefix'], dflt['server.variable'], dflt.headers,
+      dflt.username, dflt.password, dflt['clean.mask']], [
       "`'https://{tenant}.example.test/{region}'`", "`'Basic'`", "`{tenant: '', region: 'eu'}`",
       "`{content-type: 'application/json'}`", 'none', 'none', "`'[redacted]'`",
     ])
   })
 
-  // BASIC_TEMPLATED's client needs its key, its secret and `tenant`, not `region`.
+  // BASIC_TEMPLATED's client needs its user name, its password and `tenant`, not `region`.
   test('the root entities example builds its client with what the constructor needs', async () => {
     for (const [target, ctor] of [
-      ['ts', "const client = new DemoSDK({ apikey: '...', secret: '...', server: { tenant: '...' } })"],
-      ['js', "const client = new DemoSDK({ apikey: '...', secret: '...', server: { tenant: '...' } })"],
-      ['py', 'client = DemoSDK({"apikey": "...", "secret": "...", "server": {"tenant": "..."}})'],
-      ['go', 'client, err := sdk.NewDemoSDK(map[string]any{"apikey": "...", "secret": "...", ' +
-        '"server": map[string]any{"tenant": "..."}})'],
-      ['php', '$client = new DemoSDK(["apikey" => "...", "secret" => "...", "server" => ["tenant" => "..."]]);'],
-      ['rb', 'client = DemoSDK.new({"apikey" => "...", "secret" => "...", "server" => {"tenant" => "..."}})'],
-      ['lua', 'local client = sdk.new({["apikey"] = "...", ["secret"] = "...", ["server"] = {["tenant"] = "..."}})'],
+      ['ts', "const client = new DemoSDK({ username: '...', password: '...', server: { variable: { tenant: '...' } } })"],
+      ['js', "const client = new DemoSDK({ username: '...', password: '...', server: { variable: { tenant: '...' } } })"],
+      ['py', 'client = DemoSDK({"username": "...", "password": "...", "server": {"variable": {"tenant": "..."}}})'],
+      ['go', 'client, err := sdk.NewDemoSDK(map[string]any{"username": "...", "password": "...", ' +
+        '"server": map[string]any{"variable": map[string]any{"tenant": "..."}}})'],
+      ['php', '$client = new DemoSDK(["username" => "...", "password" => "...", "server" => ["variable" => ["tenant" => "..."]]]);'],
+      ['rb', 'client = DemoSDK.new({"username" => "...", "password" => "...", "server" => {"variable" => {"tenant" => "..."}}})'],
+      ['lua', 'local client = sdk.new({["username"] = "...", ["password"] = "...", ["server"] = {["variable"] = {["tenant"] = "..."}}})'],
     ]) {
       const readme = String((await generate([target], undefined, BASIC_TEMPLATED))['README.md'])
       const at = readme.indexOf('## Entities, not endpoints')

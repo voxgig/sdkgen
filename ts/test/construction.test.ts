@@ -52,10 +52,10 @@ const SERVERS = `main: kit: info: servers: [
 describe('construction facts: the credential a static scheme needs', () => {
 
   const CASES: [string, string, string, string[]][] = [
-    ['HTTP Basic', SECURED, BASIC, ['apikey', 'secret']],
-    ['HTTP bearer', SECURED, BEARER, ['apikey']],
-    ['Swagger basic, whose secret no PrepareAuth composes', SECURED,
-      scheme("type: 'basic', prefix: 'Basic'"), ['apikey']],
+    ['HTTP Basic', SECURED, BASIC, ['username', 'password']],
+    ['HTTP bearer', SECURED, BEARER, ['token']],
+    ['Swagger basic, which is HTTP Basic', SECURED,
+      scheme("type: 'basic', prefix: 'Basic'"), ['username', 'password']],
     ['an API key in a header', SECURED, HEADER_KEY, ['apikey']],
     ['an API key in the query', SECURED, QUERY_KEY, ['apikey']],
     ['an API key in a cookie', SECURED, scheme("type: 'apiKey', in: 'cookie', name: 'session'"), []],
@@ -64,7 +64,7 @@ describe('construction facts: the credential a static scheme needs', () => {
     ['no security', API_MODEL, '', []],
     ['auth unstated, with no scheme', UNSTATED, '', []],
     ['a project that declares auth', API_MODEL, "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n",
-      ['apikey']],
+      ['token']],
     ['a project that switches the scheme off', SECURED, BASIC + 'main: kit: config: auth: active: false\n', []],
   ]
 
