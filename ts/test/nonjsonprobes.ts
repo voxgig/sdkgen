@@ -221,7 +221,7 @@ const report = (path, name, code, message) => console.log('nonjson-' + path + ':
 ;(async () => {
   for (let i = 0; i < cases.length; i++) {
     const c = cases[i]
-    const client = new SDK({ base: base + '/c' + i, apikey: '${NONJSON_SECRET}',
+    const client = new SDK({ base: base + '/c' + i, clean: { values: ['${NONJSON_SECRET}'] },
       ...(c.agent ? { headers: { 'user-agent': c.agent } } : {}) })
     try {
       await client.Cat().list({})
@@ -234,7 +234,7 @@ const report = (path, name, code, message) => console.log('nonjson-' + path + ':
     if (res.ok) report('direct', c.name, 'ok')
     else report('direct', c.name, String(res.err?.code), res.err?.message)
     report('text', c.name, null == res.text ? 'none' : c.body === res.text ? 'same' : 'differs')
-    const cached = new SDK({ base: base + '/c' + i, apikey: '${NONJSON_SECRET}',
+    const cached = new SDK({ base: base + '/c' + i, clean: { values: ['${NONJSON_SECRET}'] },
       feature: { cache: { active: true } },
       ...(c.agent ? { headers: { 'user-agent': c.agent } } : {}) })
     for (const path of ['cache1', 'cache2']) {

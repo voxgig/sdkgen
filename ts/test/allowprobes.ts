@@ -45,8 +45,8 @@ const call = async (name, fn) => {
 }
 
 ;(async () => {
-  const a = new SDK({ base, allow: { method: 'PUT,\\n get', op: 'direct,load' } })
-  const b = new SDK({ base, allow: { op: 'indirect,reload' } })
+  const a = new SDK({ base, allow: { method: ['PUT', '\\n get'], op: ['direct', 'load'] } })
+  const b = new SDK({ base, allow: { op: ['indirect', 'reload'] } })
 
   for (const method of ['get', 'POST', 'PU']) {
     const fetchdef = await a.prepare({ path: 'a', method })
