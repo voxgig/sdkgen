@@ -61,7 +61,9 @@ func NewProjectNameSDK(options map[string]any) (*ProjectNameSDK, error) {
 		sdk.Mode = "test"
 	}
 
-	sdk.rootctx.Options = sdk.options
+	// A copy, as the context is the caller's to reach: the client reads its
+	// table, and OptionsMap copies the map the table was read from.
+	sdk.rootctx.Options = vs.Clone(sdk.options).(map[string]any)
 
 	// Add features in the resolved order (MakeOptions puts an explicit array
 	// order first, else defaults to test-first). Ordering matters: the `test`
