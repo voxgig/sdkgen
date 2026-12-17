@@ -129,11 +129,21 @@ let scratch_del (ctx : ctx) (key : string) : unit =
 
 (* ----- client feature-tracking sink (py client._retry / _cache / ...) ----- *)
 
+(* Runs fn holding lock, which is not reentrant. Requests on several threads
+ * or domains at once take turns this way, as at the clean registry: the
+ * stdlib this SDK links has no mutex without the threads library. *)
+let locked (lock : bool Atomic.t) (fn : unit -> 'a) : 'a =
+  while not (Atomic.compare_and_set lock false true) do () done;
+  Fun.protect ~finally:(fun () -> Atomic.set lock false) fn
+
+(* A write to a client's map of records replaces its entries whole. *)
+let track_lock = Atomic.make false
+
 let track_get (client : sdk_client) (name : string) : value =
   getp client.cl_track name
 
 let track_set (client : sdk_client) (name : string) (v : value) : unit =
-  setp client.cl_track name v
+  locked track_lock (fun () -> setp client.cl_track name v)
 
 (* ----- default clock ----- *)
 

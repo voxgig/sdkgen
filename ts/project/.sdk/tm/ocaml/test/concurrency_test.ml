@@ -1,16 +1,20 @@
 (* Requests in flight at once on one client. Each resolves its operation
- * through the cache the client's root context shares with every request, and
- * registers and cleans secrets through the one registry the client holds.
+ * through the cache the client's root context shares with every request,
+ * registers and cleans secrets through the one registry the client holds, and
+ * updates the one record each of the client's features keeps.
  *
  * Threads take turns on one domain and switch when the runtime's tick lands,
- * so each test runs long enough to be switched inside a resolution or a
- * registration. *)
+ * so each test runs long enough to be switched inside a resolution, a
+ * registration or a feature's update of its record. *)
 
 open Voxgig_struct
 open Sdk_types
 open Testutil
 
 let rounds = 3
+let feature_rounds = 20
+(* A feature with a count runs more rounds, for the tick to land inside its updates. *)
+let counted_rounds = 200
 let width = 8
 let ops = 4000
 let seeded = 600
@@ -142,6 +146,171 @@ let () = test "concurrent requests survive registration" (fun () ->
       check (Printf.sprintf "round %d raised: %s" round (String.concat "; " raised)) (raised = []);
       every_secret_masked cl round
     done)
+
+(* What a feature's requests need beside active: its options, the transport's
+ * answer ("fail" with a 503, "slow" after the deadline), the figure in the
+ * client's records that counts each request once, and the option a record
+ * is sunk to. *)
+type feature_run = {
+  fr_options : (string * value) list;
+  fr_answer : string;
+  fr_count : string;
+  fr_sink : string;
+}
+
+let feature_run (name : string) : feature_run =
+  let run = { fr_options = []; fr_answer = ""; fr_count = ""; fr_sink = "" } in
+  match name with
+  | "audit" ->
+    { run with fr_options = [("max", Num (float_of_int (counted_rounds * width)))];
+               fr_count = "audit.records"; fr_sink = "sink" }
+  | "clienttrack" -> { run with fr_count = "clienttrack.requests" }
+  | "cost" -> { run with fr_count = "cost.total.calls"; fr_sink = "sink" }
+  | "idempotency" ->
+    { run with fr_options = [("methods", Sdk_helpers.ja [Str "GET"])]; fr_count = "idempotency.issued" }
+  | "log" -> { run with fr_options = [("logger", Func (fun _ _ _ _ -> Noval))] }
+  | "metrics" -> { run with fr_count = "metrics.total.count" }
+  | "netsim" -> { run with fr_count = "netsim.calls" }
+  | "proxy" ->
+    { run with fr_options = [("url", Str "http://proxy.concurrency.test:3128")]; fr_count = "proxy.routed" }
+  | "ratelimit" -> { run with fr_options = [("rate", Num 1000000.)] }
+  | "rbac" ->
+    { run with fr_options = [("rules", Sdk_helpers.jo [("*", Str "read")]);
+                             ("permissions", Sdk_helpers.ja [Str "read"])];
+               fr_count = "rbac.allowed" }
+  | "retry" ->
+    { run with fr_options = [("retries", Num 1.); ("minDelay", Num 0.); ("maxDelay", Num 0.)];
+               fr_answer = "fail"; fr_count = "retry.attempts" }
+  | "streaming" -> { run with fr_count = "streaming.opened" }
+  | "telemetry" -> { run with fr_count = "telemetry.spans" }
+  | "timeout" -> { run with fr_options = [("ms", Num 1.)]; fr_answer = "slow"; fr_count = "timeout.count" }
+  | _ -> run
+
+(* A list of one record, or as answer says. *)
+let feature_fetch (answer : string) : value =
+  Func (fun _ _ _ _ ->
+      if answer = "slow" then Thread.delay 0.01;
+      let (status, text) = if answer = "fail" then (503., "Service Unavailable") else (200., "OK") in
+      Sdk_helpers.jo [
+        ("status", Num status); ("statusText", Str text);
+        ("headers", Sdk_helpers.jo [("content-type", Str "application/json")]);
+        ("json", Sdk_helpers.json_thunk (Sdk_helpers.ja [Sdk_helpers.jo [("id", Str "c1")]]))])
+
+(* A live client with the named feature active under options, or with none. *)
+let feature_client (feature : (string * value) option) (answer : string) : sdk_client =
+  Sdk_client.make (Testutil.at_path (Sdk_helpers.jo ([
+      ("auth", Null);
+      ("base", Str "http://concurrency.test/api");
+      ("system", Sdk_helpers.jo [("fetch", feature_fetch answer)])]
+      @ (match feature with
+          | Some (name, options) -> [("feature", Sdk_helpers.jo [(name, options)])]
+          | None -> []))))
+
+let entity_names () : string list =
+  keysof (Sdk_helpers.getp (Sdk_config.shared_config ()) "entity")
+
+(* Raises what failed. *)
+let list_on (cl : sdk_client) (entname : string) : entity_obj list =
+  match Sdk_client.entity cl entname Noval with
+  | Some ent -> ent.e_list Noval Noval
+  | None -> failwith ("no entity " ^ entname)
+
+(* The first of the SDK's entities whose list succeeds, if any. *)
+let first_lister () : string option =
+  let probe = feature_client None "" in
+  List.find_opt (fun name -> try ignore (list_on probe name); true with _ -> false) (entity_names ())
+
+(* The figure at path in the client's records: a count, or the length of a list. *)
+let recorded (cl : sdk_client) (path : string) : int =
+  match Sdk_helpers.getpath_s cl.cl_track path with
+  | Num n -> int_of_float n
+  | List r -> List.length !r
+  | _ -> -1
+
+(* Rounds of lists at once on one client with the feature active; false where
+ * the client refuses the feature's options. *)
+let feature_requests (name : string) (run : feature_run) (entname : string) : bool =
+  let sunk = ref [] and sunk_lock = Mutex.create () in
+  let options = Sdk_helpers.jo (("active", Bool true) :: run.fr_options) in
+  if run.fr_sink <> "" then
+    Sdk_helpers.setp options run.fr_sink (Func (fun _ record _ _ ->
+        Mutex.lock sunk_lock;
+        sunk := Sdk_helpers.getp record "seq" :: !sunk;
+        Mutex.unlock sunk_lock;
+        Noval));
+  match feature_client (Some (name, options)) run.fr_answer with
+  | exception e ->
+    print_endline ("features: the client refuses " ^ name ^ ": " ^ fail_msg e);
+    false
+  | cl ->
+    let rounds = if run.fr_count = "" then feature_rounds else counted_rounds in
+    let total = rounds * width in
+    let raised = List.concat (List.init rounds (fun _ ->
+        at_once (fun _ -> ignore (list_on cl entname)))) in
+    (if run.fr_answer = "" then
+       check (Printf.sprintf "%d of %d requests failed: %s" (List.length raised) total
+                (match raised with m :: _ -> m | [] -> "")) (raised = [])
+     else
+       check (Printf.sprintf "%d of %d requests succeeded against a %s transport"
+                (total - List.length raised) total run.fr_answer) (List.length raised = total));
+    (if run.fr_count <> "" then
+       let got = recorded cl run.fr_count in
+       check (Printf.sprintf "%s is %d after %d requests" run.fr_count got total) (got = total));
+    (if run.fr_sink <> "" then
+       let distinct = List.length (List.sort_uniq compare !sunk) in
+       check (Printf.sprintf "%d records carry %d distinct sequence numbers" (List.length !sunk) distinct)
+         (distinct = total));
+    true
+
+(* Requests at once on one client with each of the SDK's features active: what
+ * a feature keeps for the client is shared by every request, and counts each
+ * request once. *)
+let () = test "concurrent requests count once in each feature's record" (fun () ->
+    match first_lister () with
+    | None -> print_endline "features: skipped, no entity of this SDK lists"
+    | Some entname ->
+      let names = List.filter (fun name -> name <> "test")
+          (keysof (Sdk_helpers.getp (Sdk_config.shared_config ()) "feature")) in
+      let ran = ref 0 and failed = ref [] in
+      List.iter (fun name ->
+          match feature_requests name (feature_run name) entname with
+          | true -> incr ran
+          | false -> ()
+          | exception Failure m -> failed := (name ^ ": " ^ m) :: !failed) names;
+      Printf.printf "features: ran %d of %d\n%!" !ran (List.length names);
+      check (String.concat "; " (List.rev !failed)) (!failed = []))
+
+let made = 25
+
+(* The first of the SDK's entities a test client creates and then lists, if any. *)
+let first_creator () : string option =
+  List.find_opt (fun name ->
+      try
+        let probe = Sdk_client.test () in
+        match Sdk_client.entity probe name Noval with
+        | Some ent ->
+          ignore (ent.e_create (Sdk_helpers.jo [("id", Str "probe")]) Noval);
+          List.length (ent.e_list Noval Noval) = 1
+        | None -> false
+      with _ -> false) (entity_names ())
+
+(* Records created at once on one test-mode client: its mock keeps every one. *)
+let () = test "concurrent requests on one test-mode client keep every record" (fun () ->
+    match first_creator () with
+    | None -> print_endline "test mode: no entity a test client creates and lists"
+    | Some name ->
+      let cl = Sdk_client.test () in
+      let raised = at_once (fun n ->
+          match Sdk_client.entity cl name Noval with
+          | Some ent ->
+            for i = 1 to made do
+              ignore (ent.e_create (Sdk_helpers.jo [("id", Str (Printf.sprintf "c%d-%d" n i))]) Noval)
+            done
+          | None -> ()) in
+      check ("raised: " ^ String.concat "; " raised) (raised = []);
+      let kept = List.length (list_on cl name) in
+      Printf.printf "test mode: kept %d of %d records\n%!" kept (width * made);
+      check_int "records kept" kept (width * made))
 
 let () =
   List.iter (fun m -> print_endline ("FAIL " ^ m)) (List.rev !failures);

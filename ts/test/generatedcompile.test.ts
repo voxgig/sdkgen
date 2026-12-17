@@ -11208,7 +11208,12 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       return null == ocamlc || null == make || null == cc ? null
         : { bin: make, args: ['CC=' + cc, 'OCAMLC=' + ocamlc, 'test-concurrency'] }
     },
-    ran: [/concurrency_test: 3 passed, 0 failed/],
+    every: true,
+    ran: [
+      /^features: ran ([1-9]\d*) of \1$/m,
+      /^test mode: kept ([1-9]\d*) of \1 records$/m,
+      /concurrency_test: 5 passed, 0 failed/,
+    ],
     unsupported: /Cannot find file .*threads\.cma/,
   },
 ]
