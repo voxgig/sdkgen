@@ -393,11 +393,18 @@ $REGISTRY{make_options} = sub {
   # written into the shared config and inherited by every client after it.
   my $merged = Voxgig::Struct::merge([{}, Voxgig::Struct::clone($cfgopts), $opts]);
   add_secrets($cleanctx, $merged);
+  # Collected, so the message is struct's own, without the place a die adds.
+  my @verrs;
   my $validated = eval {
-    Voxgig::Struct::validate($merged, given_optspec($optspec, $merged))
+    Voxgig::Struct::validate($merged, given_optspec($optspec, $merged), { 'errs' => \@verrs })
   };
   if (my $verr = $@) {
     die ProjectNameCleanSupport::clean($cleanctx, $verr);
+  }
+  if (@verrs) {
+    # The message quotes the offending value.
+    die ProjectNameCleanSupport::clean($cleanctx, ProjectNameError->new('options_invalid',
+      join(' | ', map { defined $_ ? "$_" : '' } @verrs), $ctx));
   }
   $opts = Voxgig::Struct::ismap($validated) ? $validated : {};
 
