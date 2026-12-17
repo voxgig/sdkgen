@@ -29,10 +29,10 @@ class ProjectNameSDK implements \JsonSerializable
     public string $mode;
     public array $features;
 
-    // The options as construction validated them. The client reads each one
-    // once, at construction: a change written into this map, or a new map
-    // assigned here, changes no request, so build another client for other options.
-    public ?array $options;
+    // The options as construction validated them, read-only. The client reads
+    // each one once, at construction, from a map of its own, so build another
+    // client for other options.
+    public readonly array $options;
 
     private $_utility;
 
@@ -46,7 +46,6 @@ class ProjectNameSDK implements \JsonSerializable
     {
         $this->mode = "live";
         $this->features = [];
-        $this->options = null;
 
         $utility = new ProjectNameUtility();
         $this->_utility = $utility;
