@@ -1993,11 +1993,16 @@ let netsim_feature () : feature =
   let track ctx applied =
     let cl = cc ctx in
     let bucket = track_bucket cl "netsim" (fun () -> jo [("calls", Num 0.); ("applied", empty_list ())]) in
-    (* A call's explain record gets the bucket as this call left it. *)
+    (* A call's explain record gets the bucket as this call left it. An append
+       replaces the list, so the record can share it. *)
     locked lock (fun () ->
         bump_num bucket "calls" 1.;
-        (match getp bucket "applied" with List r -> r := !r @ [applied] | _ -> ());
-        match ctx.c_ctrl.ctrl_explain with Map _ as ex -> setp ex "netsim" (clone bucket) | _ -> ()) in
+        let seen = match getp bucket "applied" with
+          | List r -> r := !r @ [applied]; List (ref !r)
+          | v -> v in
+        match ctx.c_ctrl.ctrl_explain with
+        | Map _ as ex -> setp ex "netsim" (jo [("calls", getp bucket "calls"); ("applied", seen)])
+        | _ -> ()) in
   let respond ctx status data extra =
     ignore ctx;
     let out = jo [("status", vint_of status); ("statusText", Str "OK"); ("json", json_thunk data); ("body", ja [Str "not-used"])] in
