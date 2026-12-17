@@ -92,13 +92,12 @@ public static partial class SdkUtility
     // as the authority. Empty is unset; null for neither.
     internal static (string Pin, string Ca)? TlsTrust(Context? ctx)
     {
-        var options = ctx?.Client?.OptionsMap();
-        if (options == null)
+        if (ctx?.Client == null)
         {
             return null;
         }
-        var fingerprint = (StructUtils.GetPath(options, StructUtils.Jt("tls", "fingerprint")) as string ?? "").Trim();
-        var ca = (StructUtils.GetPath(options, StructUtils.Jt("tls", "ca")) as string ?? "").Trim();
+        var fingerprint = (SdkOption.Option(ctx, SdkOption.OPTION["tls.fingerprint"]) as string ?? "").Trim();
+        var ca = (SdkOption.Option(ctx, SdkOption.OPTION["tls.ca"]) as string ?? "").Trim();
         if (fingerprint == "" && ca == "")
         {
             return null;
@@ -107,7 +106,8 @@ public static partial class SdkUtility
         pin = (pin.StartsWith("sha256:", StringComparison.Ordinal) ? pin.Substring(7) : pin).Replace(":", "");
         if (fingerprint != "" && !System.Text.RegularExpressions.Regex.IsMatch(pin, "^[0-9a-f]{64}$"))
         {
-            throw ctx!.MakeError("fetch_tls", "tls.fingerprint is not a SHA-256 fingerprint of 64 hex digits");
+            throw ctx.MakeError("fetch_tls",
+                SdkOption.Path("tls.fingerprint") + " is not a SHA-256 fingerprint of 64 hex digits");
         }
         return (fingerprint == "" ? "" : pin, ca);
     }
@@ -667,15 +667,14 @@ public static partial class SdkUtility
                 "\" (URL was: \"" + fullurl + "\")");
         }
 
-        var options = ctx.Client.OptionsMap();
-        if (Equals(StructUtils.GetPath(options, StructUtils.Jt("feature", "test", "active")), true))
+        if (SdkOption.FeatureOption(ctx, "test", "active") is true)
         {
             throw ctx.MakeError("fetch_test_block",
                 "Request blocked as test feature is active" +
                 " (URL was: \"" + fullurl + "\")");
         }
 
-        var sysFetch = StructUtils.GetPath(options, StructUtils.Jt("system", "fetch"));
+        var sysFetch = SdkOption.Option(ctx, SdkOption.OPTION["system.fetch"]);
 
         Func<string, Dictionary<string, object?>, object?> fetch;
         if (sysFetch == null)
@@ -692,7 +691,7 @@ public static partial class SdkUtility
         }
         else
         {
-            throw ctx.MakeError("fetch_invalid", "system.fetch is not a valid function");
+            throw ctx.MakeError("fetch_invalid", SdkOption.Path("system.fetch") + " is not a valid function");
         }
 
         // A transfer, or a request carrying a file, is held to the hop rule

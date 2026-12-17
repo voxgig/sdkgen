@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"GOMODULE/core"
 	"GOMODULE/utility"
@@ -18,11 +19,13 @@ type CacheFeature struct {
 	BaseFeature
 	client  *core.ProjectNameSDK
 	options map[string]any
-	store   map[string]*cacheEntry
-	order   []string
 	secret  []byte
 
-	// Activity tracking (mirrors the ts client._cache record).
+	// The store, its order and the activity tracking (mirrors the ts
+	// client._cache record) change under mu.
+	mu     sync.Mutex
+	store  map[string]*cacheEntry
+	order  []string
 	Hit    int
 	Miss   int
 	Bypass int
@@ -105,29 +108,37 @@ func (f *CacheFeature) through(ctx *core.Context, url string, fetchdef map[strin
 	key := method + " " + url + " " + f.digest(fetchdef["headers"])
 	now := foptNow(f.options)()
 
-	if hit, ok := f.store[key]; ok && hit.expiry > now {
+	f.mu.Lock()
+	hit, ok := f.store[key]
+	if ok && hit.expiry > now {
 		f.Hit++
+		f.mu.Unlock()
 		return f.replay(hit.snapshot), nil
 	}
+	f.mu.Unlock()
 
 	res, err := inner(ctx, url, fetchdef)
 
 	if err == nil && f.storable(res) {
 		snapshot := f.snapshot(res)
 		ttl := cacheLifetime(snapshot.headers, int64(foptInt(f.options, "ttl", 5000)))
+		f.mu.Lock()
 		if ttl <= 0 {
 			f.Bypass++
-			return f.replay(snapshot), nil
+		} else {
+			f.drop(key)
+			f.evict()
+			f.store[key] = &cacheEntry{expiry: now + ttl, scope: cacheScope(url), snapshot: snapshot}
+			f.order = append(f.order, key)
+			f.Miss++
 		}
-		f.drop(key)
-		f.evict()
-		f.store[key] = &cacheEntry{expiry: now + ttl, scope: cacheScope(url), snapshot: snapshot}
-		f.order = append(f.order, key)
-		f.Miss++
+		f.mu.Unlock()
 		return f.replay(snapshot), nil
 	}
 
+	f.mu.Lock()
 	f.Bypass++
+	f.mu.Unlock()
 	return res, err
 }
 
@@ -160,6 +171,8 @@ func (f *CacheFeature) digest(headers any) string {
 func (f *CacheFeature) invalidate(url string) {
 	path := cacheScope(url)
 	collection := cacheParent(path)
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	for key, entry := range f.store {
 		if cacheUnder(entry.scope, path) || entry.scope == collection {
 			f.drop(key)
@@ -167,6 +180,7 @@ func (f *CacheFeature) invalidate(url string) {
 	}
 }
 
+// drop and evict run under mu.
 func (f *CacheFeature) drop(key string) {
 	if _, ok := f.store[key]; !ok {
 		return

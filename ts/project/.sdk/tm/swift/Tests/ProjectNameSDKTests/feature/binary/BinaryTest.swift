@@ -812,7 +812,7 @@ final class BinaryTest: XCTestCase {
 
   // A client that sends nothing: it makes the entities whose marker says
   // which are upload sessions.
-  static let probe = ProjectNameSDK(vm(("base", .string("http://127.0.0.1:1")), ("auth", .null)))
+  static let probe = ProjectNameSDK(SdkRunner.atPath(vm(("base", .string("http://127.0.0.1:1")), ("auth", .null))))
 
   static let noSlot = "binary: skipped, this SDK declares no binary slot"
   // Lazily initialised: the first test that skips prints the line.
@@ -860,7 +860,7 @@ final class BinaryTest: XCTestCase {
     for (key, value) in sdkopts?.entries ?? [:] {
       options.entries[key] = value
     }
-    return ProjectNameSDK(options)
+    return ProjectNameSDK(SdkRunner.atPath(options))
   }
 
   static func handleOf(_ sdk: ProjectNameSDK, _ slot: Slot) throws
@@ -1555,7 +1555,7 @@ final class BinaryTest: XCTestCase {
       vm(("entity", .map(vm((slot.entity, .map(vm(("p1", .map(needs(slot.point))))))))),
         ("binary", .map(vm((slot.entity, .map(vm(("p1", .map(vm((slot.name.isEmpty ? "$body" : slot.name,
           .map(seed)))))))))))),
-      vm(("feature", .map(vm(("binary", .map(vm(("active", .bool(true))))))))))
+      SdkRunner.atPath(vm(("feature", .map(vm(("binary", .map(vm(("active", .bool(true)))))))))))
   }
 
   static func storeCases() -> [Case] {
@@ -1754,7 +1754,7 @@ final class BinaryTest: XCTestCase {
     let entity = vm((read.entity, .map(vm(("p1", .map(needs(read.point)))))))
     let test = vm(("entity", .map(entity)), ("binary", .map(binary)), ("net", .map(net)))
     let active = vm(("binary", .map(vm(("active", .bool(true))))))
-    return ProjectNameSDK.testSDK(test, vm(("feature", .map(active))))
+    return ProjectNameSDK.testSDK(test, SdkRunner.atPath(vm(("feature", .map(active)))))
   }
 
   // A download into a file that survives a broken body, against the listener's
@@ -1776,9 +1776,10 @@ final class BinaryTest: XCTestCase {
     // what the save counted where it reports, and what it kept.
     func told(_ net: Server, _ dir: String, _ reports: Reports? = nil) -> String {
       let counted = reports.map { "counted " + jsonify(.map($0.last ?? VMap()), indent: 0) + ", " } ?? ""
-      return "asked [" + ranges(net).map { $0.isEmpty ? "the whole" : $0 }.joined(separator: ", ") +
-        "], served [" + net.answers.joined(separator: ", ") + "], " + counted +
-        (BinaryTest.read(dir + "/r.bin").map { "kept \($0.count) bytes" } ?? "kept no file")
+      let asked: String = ranges(net).map { $0.isEmpty ? "the whole" : $0 }.joined(separator: ", ")
+      let served: String = net.answers.joined(separator: ", ")
+      let kept: String = BinaryTest.read(dir + "/r.bin").map { "kept \($0.count) bytes" } ?? "kept no file"
+      return "asked [\(asked)], served [\(served)], \(counted)\(kept)"
     }
 
     if !has("resume") {
@@ -2405,7 +2406,7 @@ final class BinaryTest: XCTestCase {
     }
     options.entries["base"] = .string(base)
     options.entries["feature"] = .map(features)
-    return ProjectNameSDK(options)
+    return ProjectNameSDK(SdkRunner.atPath(options))
   }
 
   static func via(_ s: Scripted, _ opts: VMap? = nil, _ sdkopts: VMap? = nil) -> ProjectNameSDK {
@@ -2522,7 +2523,7 @@ final class BinaryTest: XCTestCase {
     // A session append reads its own share of a bytes source from an offset,
     // never a copy of the rest of it.
     add("a bytes source read from an offset hands back bounded chunks that sum to the rest") { _ in
-      let ctx = ProjectNameSDK(vm(("base", .string("http://api.test")), ("auth", .null))).getRootCtx()
+      let ctx = ProjectNameSDK(SdkRunner.atPath(vm(("base", .string("http://api.test")), ("auth", .null)))).getRootCtx()
       let size = 300_000
       let content = Data((0..<size).map { UInt8(truncatingIfNeeded: $0 * 7 + 3) })
       for offset in [0, 1, 65_535, 65_536, 200_001, size - 1, size] {
@@ -3958,7 +3959,7 @@ final class BinaryTest: XCTestCase {
       }
 
       add("faults: a cut, a corrupt byte and a stall fall on their bytes, and spend their times") { _ in
-        let ctx = ProjectNameSDK(vm(("base", .string("http://api.test")), ("auth", .null))).getRootCtx()
+        let ctx = ProjectNameSDK(SdkRunner.atPath(vm(("base", .string("http://api.test")), ("auth", .null)))).getRootCtx()
         let carried = vm(("transfer", .map(VMap())))
         let two: () -> Value = {
           var chunks = [Data("abcde".utf8), Data("fghij".utf8)]

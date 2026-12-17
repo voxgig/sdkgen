@@ -29,8 +29,8 @@
 //
 // WHERE THE CREDENTIAL LIVES, and why it is not the options map. As in
 // every port, this feature never writes `options.apikey`. prepare_auth
-// builds the header from the client's options on every request, and this
-// feature rewrites that header at the seam from a value it holds itself -
+// places the credential from the client's options on every request, and
+// this feature re-places it at the seam from a value it holds itself -
 // same construction, same suppression rules - so `sdk_options_map` stays
 // exactly what the caller passed, and the raw paths and the entity path
 // cannot disagree about it. (go's structural rule, kept here for the same
@@ -130,6 +130,10 @@ typedef struct {
   // scheme the caller may choose is Basic.
   bool declared;
   bool basic;
+  // Where it places the credential, "header", "query" or "cookie", and the
+  // name the config declares for it.
+  const char* where;
+  char* credname;
 
   const char* secretname;
   bool cache;
@@ -319,7 +323,7 @@ static const char* secrets_text(SecretsFeature* f, const char* id) {
 // credential leaves prepare_auth's header alone: nothing was resolved, so
 // there is nothing to inject and nothing to retract that prepare_auth did
 // not already decide.
-static void secrets_reauth(SecretsFeature* f, voxgig_value* fetchdef) {
+static void secrets_reheader(SecretsFeature* f, voxgig_value* fetchdef) {
   voxgig_value* headers = getp(fetchdef, "headers");
   if (!voxgig_is_map(headers)) return;
 
@@ -383,6 +387,113 @@ static void secrets_reauth(SecretsFeature* f, voxgig_value* fetchdef) {
   }
   free(value);
   free(name);
+}
+
+static char* secrets_escurl(const char* text) {
+  voxgig_value* v = voxgig_new_string(text);
+  char* out = voxgig_escurl(v);
+  voxgig_release(v);
+  return out;
+}
+
+// The URL with the credential's pair in its query, as make_url writes one:
+// the token in place of the first pair of that name, any repeat dropped, and
+// appended when absent. A NULL token leaves no pair of that name, and no `?`
+// before nothing. Malloc'd.
+static char* secrets_requery(const char* url, const char* name, const char* token) {
+  char* key = secrets_escurl(name);
+  char* value = NULL == token ? NULL : secrets_escurl(token);
+  size_t klen = strlen(key);
+  const char* query = strchr(url, '?');
+  size_t len = NULL == query ? strlen(url) : (size_t)(query - url);
+  char* out = (char*)malloc(strlen(url) + klen + (NULL == value ? 0 : strlen(value)) + 3);
+  if (NULL != out) {
+    memcpy(out, url, len);
+    out[len] = '\0';
+    const char* sep = "?";
+    bool held = false;
+    for (const char* pair = NULL == query ? NULL : query + 1; NULL != pair;) {
+      size_t plen = strcspn(pair, "&");
+      bool mine = klen == strcspn(pair, "=&") && 0 == strncmp(pair, key, klen);
+      if (!mine) {
+        len += (size_t)sprintf(out + len, "%s%.*s", sep, (int)plen, pair);
+        sep = "&";
+      } else if (NULL != value && !held) {
+        len += (size_t)sprintf(out + len, "%s%s=%s", sep, key, value);
+        sep = "&";
+        held = true;
+      }
+      pair = '\0' == pair[plen] ? NULL : pair + plen + 1;
+    }
+    if (NULL != value && !held) sprintf(out + len, "%s%s=%s", sep, key, value);
+  }
+  free(key);
+  free(value);
+  return out;
+}
+
+static bool secrets_named(const char* name, size_t nlen, void* ud) {
+  const char* cred = (const char*)ud;
+  return strlen(cred) == nlen && 0 == strncmp(cred, name, nlen);
+}
+
+// The cookie header with the credential's cookie holding the token, every
+// other cookie kept. A NULL token leaves no cookie of that name, and no
+// header when no cookie is left.
+static void secrets_recookie(voxgig_value* headers, const char* name, const char* token) {
+  const char* existing = get_str(headers, "cookie");
+  char* kept = NULL == existing ? NULL : cookie_keep(existing, secrets_named, (void*)name);
+  char* out = kept;
+  if (NULL != token) {
+    size_t n = (NULL == kept ? 0 : strlen(kept) + 2) + strlen(name) + 1 + strlen(token) + 1;
+    out = (char*)malloc(n);
+    if (NULL != out) {
+      snprintf(out, n, "%s%s%s=%s", NULL == kept ? "" : kept, NULL == kept ? "" : "; ", name,
+               token);
+    }
+    free(kept);
+    if (NULL == out) return;
+  }
+  if (NULL == out) {
+    voxgig_value* k = voxgig_new_string("cookie");
+    voxgig_delprop(headers, k);
+    voxgig_release(k);
+    return;
+  }
+  voxgig_value* v = voxgig_new_string(out);
+  setp(headers, "cookie", v);
+  voxgig_release(v);
+  free(out);
+}
+
+// Place the resolved credential where prepare_auth places it for the declared
+// scheme: a header, the query of the URL sent, or the cookie. Answers the URL
+// to send; one rebuilt here replaces *owned, which the caller frees.
+static const char* secrets_reauth(SecretsFeature* f, const char* url, voxgig_value* fetchdef,
+                                  char** owned) {
+  if (0 == strcmp(f->where, "header")) {
+    secrets_reheader(f, fetchdef);
+    return url;
+  }
+
+  // As in a header: removed with auth off, left alone when nothing resolved.
+  bool on = secrets_authon(f);
+  if (on && (NULL == f->cred || '\0' == f->cred[0])) return url;
+  const char* token = on ? f->cred : NULL;
+  const char* given = secrets_text(f, "auth.name");
+  const char* name = NULL == given || '\0' == given[0] ? f->credname : given;
+
+  if (0 == strcmp(f->where, "query")) {
+    char* next = secrets_requery(url, name, token);
+    if (NULL == next) return url;
+    free(*owned);
+    *owned = next;
+    return next;
+  }
+
+  voxgig_value* headers = getp(fetchdef, "headers");
+  if (voxgig_is_map(headers)) secrets_recookie(headers, name, token);
+  return url;
 }
 
 // Every value this feature resolves or buys is a secret the SDK handles,
@@ -800,19 +911,18 @@ static voxgig_value* secrets_fetch(Fetcher* self, Context* ctx, const char* url,
 
   secrets_renew(f, ctx);
 
-  // Inject the resolved credential into THIS request's header (the header
-  // was built by prepare_auth from the options apikey; the chain-resolved
-  // value lives in feature state instead).
-  secrets_reauth(f, fetchdef);
-
-  if (NULL == f->exchange) {
-    return st->inner->fn(st->inner, ctx, url, fetchdef, err);
-  }
+  // Inject the resolved credential into THIS request (prepare_auth placed it
+  // from the options apikey; the chain-resolved value lives in feature state
+  // instead). A credential in the query rides in the URL sent.
+  char* owned = NULL;
+  const char* sent = secrets_reauth(f, url, fetchdef, &owned);
 
   // A refusal of an unauthenticated request is not an expired token, and
   // retrying would transmit the credential that auth off withholds.
-  if (!secrets_authon(f)) {
-    return st->inner->fn(st->inner, ctx, url, fetchdef, err);
+  if (NULL == f->exchange || !secrets_authon(f)) {
+    voxgig_value* out = st->inner->fn(st->inner, ctx, sent, fetchdef, err);
+    free(owned);
+    return out;
   }
 
   int64_t max = f->exchange->retries;
@@ -823,10 +933,11 @@ static voxgig_value* secrets_fetch(Fetcher* self, Context* ctx, const char* url,
     char* used = strdup(f->cred);
 
     PNError* e = NULL;
-    voxgig_value* out = st->inner->fn(st->inner, ctx, url, fetchdef, &e);
+    voxgig_value* out = st->inner->fn(st->inner, ctx, sent, fetchdef, &e);
 
     if (NULL != e || attempt >= max || !secrets_spent(f, out)) {
       free(used);
+      free(owned);
       *err = e;
       return out;
     }
@@ -844,12 +955,13 @@ static voxgig_value* secrets_fetch(Fetcher* self, Context* ctx, const char* url,
         // the more useful of the two - the exchange error is a symptom.
         f->refused = NULL;
         free(used);
+        free(owned);
         return out;
       }
     }
     free(used);
 
-    secrets_reauth(f, fetchdef);
+    sent = secrets_reauth(f, sent, fetchdef, &owned);
     attempt++;
   }
 }
@@ -884,6 +996,13 @@ static void secrets_init(Feature* fb, Context* ctx, voxgig_value* options) {
   voxgig_value* schemes = NULL == ctx->config ? NULL : getp(ctx->config, "schemes");
   for (size_t i = 0; v_is_list(schemes) && i < voxgig_as_list(schemes)->len; i++) {
     if (v_str_eq(getp(voxgig_as_list(schemes)->items[i], "kind"), "basic")) f->basic = true;
+  }
+  voxgig_value* where = config_option(ctx, option_entry("auth.in"));
+  f->where = v_str_eq(where, "query") ? "query" : v_str_eq(where, "cookie") ? "cookie" : "header";
+  voxgig_value* credname = config_option(ctx, option_entry("auth.name"));
+  if (voxgig_is_string(credname) && '\0' != voxgig_as_string(credname)[0]) {
+    free(f->credname);
+    f->credname = strdup(voxgig_as_string(credname));
   }
 
   // WRAP FIRST. The fail-closed gate needs the seam whatever happens
@@ -1086,6 +1205,8 @@ Feature* feature_secrets_new(void) {
   f->active = true; // overridden by init from options
   f->add_opts = NULL;
   f->options = voxgig_new_undef();
+  f->where = "header";
+  f->credname = strdup("Authorization");
   f->cred = strdup("");
   f->refresh = strdup("");
   f->clientid = strdup("");

@@ -1,5 +1,5 @@
 # VENDORED: @voxgig/sekreto 0.1.0 (perl/plugins/Voxgig/Sekreto/Plugins/Secretspec.pm)
-# Source: https://github.com/voxgig/sekreto @ ece11f20498efe001b027ae87a4b02250c66c964  [tag: sdk-20261209-1102-0]
+# Source: https://github.com/voxgig/sekreto @ 42ade41e66683dafdc0527339b9e89ae98f60c16  [tag: sdk-20261216-1154-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 package Voxgig::Sekreto::Plugins::Secretspec;
 

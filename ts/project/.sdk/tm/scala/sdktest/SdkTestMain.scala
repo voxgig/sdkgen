@@ -9,6 +9,7 @@ import java.util.function.{BiFunction, Consumer, Function => JFunction, IntConsu
 
 import SCALAPACKAGE.core._
 import SCALAPACKAGE.feature._
+import SCALAPACKAGE.utility.OptionUtility
 import SCALAPACKAGE.utility.struct.Struct
 
 object SdkTestMain {
@@ -256,7 +257,7 @@ object SdkTestMain {
   // fhMakeWith is fhMake over a client built with the given SDK options, so a
   // test can reach the SDK's real clean with a registered secret.
   def fhMakeWith(sdkopts: JMap[String, Object], server: FetcherFn, features: FhFeature*): FhHarness = {
-    val client = ProjectNameSDK.testSDK(null, sdkopts)
+    val client = ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(sdkopts))
     client.features = new ArrayList[Feature]()
 
     val utility = client.getUtility()
@@ -787,7 +788,8 @@ object SdkTestMain {
       ctxmap.put("opname", "load"); ctxmap.put("client", client); ctxmap.put("utility", utility)
       val ctx = utility.makeContext(ctxmap, client.getRootCtx())
       ctx.op = new Operation(om("name" -> "load", "entity" -> "episode", "input" -> "match", "points" -> jl(plain, audio)))
-      ctx.options = om("allow" -> om("op" -> allow))
+      ctx.optable = null
+      ctx.options = SdkTestSupport.atPath(om("allow" -> om("op" -> allow)))
       ctx.reqmatch = reqmatch
       ctx.matchData = new LinkedHashMap[String, Object]()
       try utility.makePoint(ctx)
@@ -1219,6 +1221,20 @@ object SdkTestMain {
     }
   }
 
+  private def testFetchDefNumberDigits(): Unit = {
+    val client = ProjectNameSDK.testSDK()
+    val utility = client.getUtility()
+    val ctxmap = new LinkedHashMap[String, Object]()
+    ctxmap.put("opname", "create"); ctxmap.put("client", client); ctxmap.put("utility", utility)
+    val ctx = utility.makeContext(ctxmap, client.getRootCtx())
+    ctx.spec = new Spec(om("base" -> "http://h", "path" -> "a", "method" -> "POST",
+      "headers" -> om(), "step" -> "s"))
+    ctx.spec.body = om("n" -> jl(java.lang.Double.valueOf(1234567.89),
+      java.lang.Double.valueOf(0.1234567890123456), java.lang.Long.valueOf(9007199254740993L)))
+    eq("fetchdef.body.digits", "{\"n\":[1234567.89,0.1234567890123456,9007199254740993]}",
+      utility.makeFetchDef(ctx).get("body"))
+  }
+
   // ---- end-to-end entity CRUD through the mock transport -------------------
 
   private def testEntityCrud(): Unit = {
@@ -1236,18 +1252,20 @@ object SdkTestMain {
     val utility = client.getUtility()
 
     // The config declares each feature named here: makeOptions refuses any other.
+    // The order makeOptions resolves is in the table it leaves on the context.
+    var resolved: Context = null
     def resolve(feature: Object): JMap[String, Object] = {
-      val options = om("feature" -> feature)
+      val options = SdkTestSupport.atPath(om("feature" -> feature))
       val cfg = om("options" -> new LinkedHashMap[String, Object](),
         "feature" -> om("cache" -> om(), "metrics" -> om(), "retry" -> om(), "test" -> om()))
       val ctxmap = new LinkedHashMap[String, Object]()
       ctxmap.put("client", client); ctxmap.put("utility", utility)
       ctxmap.put("options", options); ctxmap.put("config", cfg)
-      val ctx = utility.makeContext(ctxmap, client.getRootCtx())
-      utility.makeOptions(ctx)
+      resolved = utility.makeContext(ctxmap, client.getRootCtx())
+      SdkTestSupport.atHome(utility.makeOptions(resolved))
     }
     def order(opts: JMap[String, Object]): String = {
-      Struct.getpath(opts, java.util.List.of("__derived__", "featureorder")) match {
+      OptionUtility.option(resolved, OptionUtility.DERIVED.featureorder) match {
         case l: JList[_] =>
           val sb = new StringBuilder(); var i = 0
           val li = l.asInstanceOf[JList[Object]]
@@ -1315,7 +1333,7 @@ object SdkTestMain {
       val opts = new LinkedHashMap[String, Object]()
       opts.put("base", base)
       opts.put("auth", null)
-      val client = new ProjectNameSDK(opts)
+      val client = new ProjectNameSDK(SdkTestSupport.atPath(opts))
       val utility = client.getUtility()
       val cm = new LinkedHashMap[String, Object]()
       cm.put("opname", "load")
@@ -1361,7 +1379,7 @@ object SdkTestMain {
       val opts = new LinkedHashMap[String, Object]()
       opts.put("base", base)
       opts.put("auth", null)
-      val client = new ProjectNameSDK(opts)
+      val client = new ProjectNameSDK(SdkTestSupport.atPath(opts))
       val utility = client.getUtility()
       val cm = new LinkedHashMap[String, Object]()
       cm.put("opname", "load")
@@ -1426,8 +1444,8 @@ object SdkTestMain {
     // Sent by a live client that holds the secret as its apikey, which is
     // how a caller's reaches the registry.
     def send(cleanactive: Boolean, method: String, path: String, body: String): JMap[String, Object] = {
-      val client = new ProjectNameSDK(om("base" -> apibase, "apikey" -> REDIRECT_SECRET, "auth" -> null,
-        "clean" -> om("active" -> B(cleanactive))))
+      val client = new ProjectNameSDK(SdkTestSupport.atPath(om("base" -> apibase, "apikey" -> REDIRECT_SECRET,
+        "auth" -> null, "clean" -> om("active" -> B(cleanactive)))))
       val utility = client.getUtility()
       val ctx = utility.makeContext(om("opname" -> "load"), client.getRootCtx())
       val headers = om(
@@ -1732,6 +1750,7 @@ object SdkTestMain {
       "transformResponseNoValue" -> testTransformResponseNoValue,
       "directLetsGo" -> testDirectLetsGo,
       "explainBodySize" -> testExplainBodySize, "fetchDefCompactBody" -> testFetchDefCompactBody,
+      "fetchDefNumberDigits" -> testFetchDefNumberDigits,
       "listedRecord" -> testListedRecord, "utilityMemberSetLater" -> testUtilityMemberSetLater,
       "contextTakesBase" -> testContextTakesBase)
 
@@ -1758,7 +1777,7 @@ object SdkGetOnlyProbe {
     val opts = new LinkedHashMap[String, Object]()
     opts.put("base", "http://127.0.0.1:9")
     opts.put("auth", null)
-    val client = new ProjectNameSDK(opts)
+    val client = new ProjectNameSDK(SdkTestSupport.atPath(opts))
     val utility = client.getUtility()
     val cm = new LinkedHashMap[String, Object]()
     cm.put("opname", "create")

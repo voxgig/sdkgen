@@ -15,12 +15,14 @@ import { warnAdoptedOptions } from '../dist/helpers/option'
 import { sentinel } from '../dist/helpers/canonSpec'
 
 import {
-  KIT, SCAFFOLD, API_MODEL, AUTH_REQUIRED, makeModel, BASIC_TEMPLATED, bundledModule,
+  KIT, SCAFFOLD, API_MODEL, AUTH_REQUIRED, makeModel, BASIC_TEMPLATED, bundledModule, OWNED_TARGET,
 } from './generateharness'
 import { PAYCONEX_MODEL } from './hmacvectors'
 import { sandboxLoad } from './featureharness'
 
 const { jsObject } = bundledModule('ts')
+// The struct port a client validates its options with, as the fact pass does.
+const { validate } = require(Path.join(SCAFFOLD, 'tm', 'js', 'src', 'utility', 'StructUtility.js'))
 
 
 const BT = String.fromCharCode(96)
@@ -567,6 +569,38 @@ describe('option records: the table a target reads them through', () => {
       ['', { 'content-type': 'application/json' }])
   })
 
+  test('a feature option the project moves keeps its feature\'s type, and stays optional', () => {
+    const home = optionSpec(model(''), 'ts').feature.retry[2].minDelay
+    const moved: any = optionSpec(model(`main: kit: option: 'feature.retry.delay.min': path: 'retry.delay.min'`), 'ts')
+    deepStrictEqual(moved.retry.delay.min, home)
+    const spec = { retry: { delay: { min: moved.retry.delay.min } } }
+    deepStrictEqual(validate({ retry: { delay: { min: 1.5 } } }, spec), { retry: { delay: { min: 1.5 } } })
+    deepStrictEqual(validate({}, spec).retry.delay.min, undefined)
+    throws(() => validate({ retry: { delay: { min: 'soon' } } }, spec), /retry\.delay\.min/)
+  })
+
+  test('a moved feature option of a map type keeps its fields when an option is placed beneath it', () => {
+    const moved: any = optionSpec(model(`
+main: kit: feature: custom: {
+  name: 'custom'
+  title: "Custom"
+  description: "A project's own feature"
+  version: '0.0.1'
+  active: true
+  config: options: active: *false | boolean
+  config: optspec: settings: { enabled: '${BT}$BOOLEAN${BT}' }
+}
+main: kit: option: {
+  'feature.custom.settings': path: 'customSettings'
+  'customSettings.label': { default: 'none', desc: 'A label.' }
+}`), 'ts')
+    const spec = { customSettings: moved.customSettings }
+    deepStrictEqual(validate({ customSettings: { enabled: true, label: 'x' } }, spec),
+      { customSettings: { enabled: true, label: 'x' } })
+    deepStrictEqual(validate({}, spec).customSettings, undefined)
+    throws(() => validate({ customSettings: { enabled: 'yes' } }, spec), /field customSettings .*enabled:boolean/)
+  })
+
   test('the config holds each default where the project sets its option, and the model keeps its own', () => {
     const moved = model(`main: kit: option: {
   base: path: 'endpoint.base'
@@ -586,7 +620,7 @@ describe('option records: the table a target reads them through', () => {
   test('a move warns, and generates, while an active target does not read options through the table', () => {
     const warned = (extra: string) => {
       const out: any[] = []
-      warnUnreadRenames(model(extra, ['ts', 'go', 'lua']), { warn: (w: any) => out.push(w) })
+      warnUnreadRenames(model(OWNED_TARGET + extra, ['ts', 'go', 'lua']), { warn: (w: any) => out.push(w) })
       return out
     }
     const move = `main: kit: option: {
@@ -594,14 +628,14 @@ describe('option records: the table a target reads them through', () => {
   'feature.retry.count': path: 'feature.retry.attempts'
 }\n`
     const [w] = warned(move)
-    deepStrictEqual([w.point, w.targets, w.moved], ['option-unread', ['lua'], [
+    deepStrictEqual([w.point, w.targets, w.moved], ['option-unread', ['bash'], [
       { option: 'base', from: 'base', to: 'endpoint.base' },
       { option: 'feature.retry.count', from: 'feature.retry.retries', to: 'feature.retry.attempts' },
     ]])
-    match(w.note, /moves option `base` from `base` to `endpoint.base`, .* and target `lua` does not read options through the table/)
+    match(w.note, /moves option `base` from `base` to `endpoint.base`, .* and target `bash` does not read options through the table/)
     match(w.note, /the next major release refuses it/)
     deepStrictEqual([
-      warned(move + `main: kit: target: lua: active: false\n`),
+      warned(move + `main: kit: target: bash: active: false\n`),
       warned(`main: kit: option: 'path.suffix': active: false\n`),
       warned(`main: kit: option: base: path: 'base'\n`),
     ], [[], [], []])

@@ -405,7 +405,7 @@ public class CodecTest
     private static List<CodecCase> Cases()
     {
         var cases = new List<CodecCase>();
-        var probe = new ProjectNameSDK(new Dictionary<string, object?> { ["base"] = "http://127.0.0.1:1", ["auth"] = null });
+        var probe = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?> { ["base"] = "http://127.0.0.1:1", ["auth"] = null }));
         var accessors = Accessors(probe);
         var entities = Config().GetValueOrDefault("entity") as Dictionary<string, object?> ??
             new Dictionary<string, object?>();
@@ -497,12 +497,12 @@ public class CodecTest
                     {
                         cases.Add(new CodecCase(label + " refuses a bare stream past maxBuffer, read no further", net =>
                         {
-                            var small = new ProjectNameSDK(new Dictionary<string, object?>
+                            var small = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
                             {
                                 ["base"] = net.Base,
                                 ["auth"] = null,
                                 ["maxBuffer"] = 1024,
-                            });
+                            }));
                             var stream = new Pulled(64, 512);
                             var ent = Entity(small);
                             ent.Data(Params(point));
@@ -1117,7 +1117,7 @@ public class CodecTest
     {
         var reads = new List<(MethodInfo, string, Dictionary<string, object?>, string)>();
         var writes = new List<(MethodInfo, string, Dictionary<string, object?>, string)>();
-        var probe = new ProjectNameSDK(new Dictionary<string, object?> { ["base"] = "http://127.0.0.1:1", ["auth"] = null });
+        var probe = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?> { ["base"] = "http://127.0.0.1:1", ["auth"] = null }));
         var accessors = Accessors(probe);
         var entities = Config().GetValueOrDefault("entity") as Dictionary<string, object?> ??
             new Dictionary<string, object?>();
@@ -1265,7 +1265,7 @@ public class CodecTest
                     ["binary"] = new Dictionary<string, object?> { ["hosts"] = hosts },
                 };
             }
-            last = new ProjectNameSDK(TestRunner.Signed(options));
+            last = new ProjectNameSDK(TestRunner.AtPath(TestRunner.Signed(options)));
             var ent = (ProjectNameEntityBase)accessor.Invoke(last, new object?[] { null })!;
             ent.Data(Params(point));
             ent.Match(Params(point));
@@ -1401,12 +1401,12 @@ public class CodecTest
 
         object Handle(Dictionary<string, object?> limits)
         {
-            var client = new ProjectNameSDK(new Dictionary<string, object?>
+            var client = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
             {
                 ["base"] = wire.Base,
                 ["auth"] = null,
                 ["feature"] = new Dictionary<string, object?> { ["binary"] = limits },
-            });
+            }));
             var ent = (ProjectNameEntityBase)read.Accessor.Invoke(client, new object?[] { null })!;
             ent.Data(Params(read.Point));
             ent.Match(Params(read.Point));
@@ -1496,12 +1496,12 @@ public class CodecTest
                     ["stream"] = body,
                 };
             };
-            var client = new ProjectNameSDK(new Dictionary<string, object?>
+            var client = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
             {
                 ["base"] = "http://api.test",
                 ["auth"] = null,
                 ["system"] = new Dictionary<string, object?> { ["fetch"] = fetch },
-            });
+            }));
             var ent = (ProjectNameEntityBase)read.Accessor.Invoke(client, new object?[] { null })!;
             ent.Data(Params(read.Point));
             ent.Match(Params(read.Point));

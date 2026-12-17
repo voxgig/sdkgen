@@ -166,7 +166,7 @@ object HmacTestMain {
         )
       }
     val system = jmap((Seq("fetch" -> fetch) ++ seam)*)
-    val sdk = new ProjectNameSDK(jmap(
+    val sdk = new ProjectNameSDK(SdkTestSupport.atPath(jmap(
       "test" -> jmap("active" -> java.lang.Boolean.valueOf(test)),
       "apikey" -> apikey,
       "secret" -> secret,
@@ -174,7 +174,7 @@ object HmacTestMain {
       "auth" -> jmap("scheme" -> (if (SCHEME == null) null else SCHEME.get("name"))),
       "system" -> system,
       "feature" -> (if (feature == null) hmacOn() else feature),
-    ))
+    )))
     (sdk, sent)
   }
 
@@ -233,13 +233,13 @@ object HmacTestMain {
     finally http.stop(0)
   }
 
-  private def live(base: String): ProjectNameSDK = signingAs(new ProjectNameSDK(jmap(
+  private def live(base: String): ProjectNameSDK = signingAs(new ProjectNameSDK(SdkTestSupport.atPath(jmap(
     "test" -> jmap("active" -> java.lang.Boolean.FALSE),
     "apikey" -> APIKEY, "secret" -> SECRET,
     "base" -> base, "prefix" -> "", "suffix" -> "",
     "auth" -> jmap("scheme" -> SCHEME.get("name")),
     "feature" -> hmacOn(),
-  )), VENDOR_FORMAT)
+  ))), VENDOR_FORMAT)
 
   private def answerOk(ex: HttpExchange): Unit = {
     val out = "{\"id\":\"i1\"}".getBytes(StandardCharsets.UTF_8)

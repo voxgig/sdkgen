@@ -1235,7 +1235,7 @@
                        ;; A link to another origin is recorded, never followed,
                        ;; and ends the walk.
                        (let [spec (core/oget ctx :spec)
-                             base (if spec (core/oget spec :base) (mget (core/oget ctx :options) "base"))]
+                             base (if spec (core/oget spec :base) (core/option ctx (core/OPTION "base")))]
                          (when (and spec (string? (mget paging "next")))
                            (.put ^java.util.Map paging "next" (paging-resolve (mget paging "next") (core/oget spec :url))))
                          (when (and (string? (mget paging "next")) (paging-foreign? (mget paging "next") base))
@@ -2268,9 +2268,9 @@
 ;; ---------------------------------------------------------------------------
 
 ;; The chosen scheme's format; none where the client authenticates some other way.
-(defn hmac-signing-format [options]
-  (let [scheme (vs/getpath options "__derived__.scheme")]
-    (when (and (some? (mget options "auth")) (vs/ismap scheme) (= "hmac" (mget scheme "kind")))
+(defn hmac-signing-format [ctx]
+  (let [scheme (core/option ctx (core/DERIVED "scheme"))]
+    (when (and (some? (core/option ctx (core/OPTION "auth"))) (vs/ismap scheme) (= "hmac" (mget scheme "kind")))
       (let [f (mget scheme "hmac")] (when (vs/ismap f) f)))))
 
 (defn- hmac-header-value [headers name]
@@ -2365,11 +2365,10 @@
         sign
         (fn [ctx url fetchdef inner]
           (let [fmt (:format @fa)
-                options (or (core/oget ctx :options) (vs/jm))
-                testmode (true? (vs/getpath options "__derived__.testmode"))
+                testmode (true? (core/option ctx (core/DERIVED "testmode")))
                 h (held)
-                id (if (and (string? h) (seq h)) h (let [k (mget options "apikey")] (if (string? k) k "")))
-                secret (let [s (mget options "secret")] (if (string? s) s ""))
+                id (if (and (string? h) (seq h)) h (let [k (core/option ctx (core/OPTION "apikey"))] (if (string? k) k "")))
+                secret (let [s (core/option ctx (core/OPTION "password"))] (if (string? s) s ""))
                 sign-parts (vec (mget fmt "sign"))
                 value-parts (vec (mget fmt "value"))
                 hashed (some #(= "bodyhash" %) (concat sign-parts value-parts))]
@@ -2377,24 +2376,25 @@
               (if testmode
                 (inner ctx url fetchdef)
                 (refuse ctx "hmac_credential"
-                        (str "the hmac scheme signs with the apikey and secret options, and "
-                             (if (not= "" id) "secret" "apikey") " is not set")))
+                        (str "the hmac scheme signs with the " (:path (core/OPTION "apikey")) " and "
+                             (:path (core/OPTION "password")) " options, and "
+                             (:path (core/OPTION (if (not= "" id) "password" "apikey"))) " is not set")))
               (let [key (hmac-key-bytes secret (mget fmt "decode"))
                     body (if hashed (hmac-body-bytes ctx fetchdef) (byte-array 0))]
                 (cond
-                  (nil? key) (refuse ctx "hmac_secret" (str "the secret option is not " (mget fmt "decode")))
+                  (nil? key) (refuse ctx "hmac_secret" (str "the " (:path (core/OPTION "password"))
+                                                            " option is not " (mget fmt "decode")))
                   (string? body) (refuse ctx "hmac_body"
                                          (str "the hmac scheme hashes the body it signs, and a " body
                                               " body cannot be hashed without buffering it"))
                   :else
-                  (let [seam (when testmode (mget options "system"))
-                        nonce (mget fmt "nonce")
+                  (let [nonce (mget fmt "nonce")
                         body-format (mget fmt "body")
                         at (java.net.URI. url)
                         path (or (.getRawPath at) "")
                         query (or (.getRawQuery at) "")
-                        seam-nonce (mget seam "nonce")
-                        seam-now (mget seam "now")
+                        seam-nonce (when testmode (core/option ctx (core/OPTION "system.nonce")))
+                        seam-now (when testmode (core/option ctx (core/OPTION "system.now")))
                         values {"method" (str/upper-case (let [m (mget fetchdef "method")] (if (string? m) m "GET")))
                                 "path" (str path (when (and (= "path+query" (mget fmt "path")) (not= "" query))
                                                    (str "?" query)))
@@ -2429,7 +2429,7 @@
                     (swap! fa assoc :client (core/oget ctx :client)
                            :options (if (vs/ismap options) options (vs/jm)) :active (opts-active? options))
                     (when (active? fa)
-                      (when-let [fmt (hmac-signing-format (core/oget ctx :options))]
+                      (when-let [fmt (hmac-signing-format ctx)]
                         (swap! fa assoc :format fmt)
                         ;; The signature's header is masked by its name, as a credential header is.
                         (let [header (str (mget fmt "header"))

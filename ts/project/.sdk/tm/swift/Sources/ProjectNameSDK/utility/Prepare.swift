@@ -54,9 +54,22 @@ func callArgs(_ ctx: Context, _ kind: String) -> [(name: String, wire: String, v
 }
 
 func prepareHeadersUtil(_ ctx: Context) -> VMap {
-  let options = ctx.client?.optionsMap() ?? ctx.options ?? VMap()
-  let headers = gp(options, "headers")
-  let out = mediaHeaders(ctx.point, isNil(headers) ? VMap() : (clone(headers).asMap ?? VMap()))
+  // A call's own headers replace the client's of the same name, whatever its case.
+  let own = clone(option(ctx, OPTION["headers"])).asMap ?? VMap()
+  if let call = ctx.ctrl.headers {
+    cleanAddSensitiveUtil(ctx, .map(VMap([("headers", .map(call))])))
+    for (name, val) in call.entries {
+      let lower = name.lowercased()
+      for key in own.entries.keys where key.lowercased() == lower {
+        own.entries.removeValue(forKey: key)
+      }
+      if !isNil(val) {
+        own.entries[name] = val
+      }
+    }
+  }
+
+  let out = mediaHeaders(ctx.point, own)
 
   // A header argument replaces a default of the same name, whatever its case.
   for arg in callArgs(ctx, "header") where !isNil(arg.val) {
@@ -334,7 +347,7 @@ func paramValue(_ ctx: Context, _ point: VMap?, _ key: String) -> Value {
 // The client's params option for a parameter, under the model's name for it,
 // else the API's.
 func paramDefault(_ ctx: Context, _ name: String, _ orig: String? = nil) -> Value {
-  let params = gp(ctx.options, "params")
+  let params = option(ctx, OPTION["params"])
 
   var val = gp(params, name)
   if isNil(val), let orig = orig, !orig.isEmpty { val = gp(params, orig) }

@@ -13,6 +13,7 @@ local vs = require("utility.struct.struct")
 local media = require("utility.media")
 local binary = require("utility.binary")
 local xfer = require("utility.transfer")
+local optionmod = require("utility.option")
 local BaseFeature = require("feature.base_feature")
 local session = require("feature.binary.binary_session")
 
@@ -751,10 +752,11 @@ function BinaryFeature:_expect(ctx, response, transfer, mode)
   transfer.total = length
 
   local memory = mode == "memory"
-  local max = xfer.numeric_option(vs.getprop(ctx.options, "maxBuffer"), MAX_BUFFER)
+  local buffer = optionmod.OPTION["limit.buffer"]
+  local max = xfer.numeric_option(optionmod.option(ctx, buffer), MAX_BUFFER)
   if memory and length ~= nil and length > max then
     raise(ctx:make_error("binary_too_large", "response: body of " .. string.format("%d", length) ..
-      " bytes exceeds maxBuffer (" .. string.format("%d", max) .. " bytes)"))
+      " bytes exceeds " .. buffer.path .. " (" .. string.format("%d", max) .. " bytes)"))
   end
 
   local offered = status ~= 206 and hv("repr-digest") or nil
@@ -791,7 +793,7 @@ function BinaryFeature:_expect(ctx, response, transfer, mode)
   return {
     length = length,
     cap = memory and max or (length == nil and maxbytes or nil),
-    capname = memory and "maxBuffer" or "maxBytes",
+    capname = memory and buffer.path or "maxBytes",
     digest = self.plugins.digest ~= nil and digest or nil,
     coded = encoded,
   }

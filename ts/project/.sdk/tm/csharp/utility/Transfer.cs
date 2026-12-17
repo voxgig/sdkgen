@@ -33,8 +33,7 @@ public static partial class SdkUtility
 
     private static object? BinaryOption(Context? ctx, string name)
     {
-        var options = ctx?.Options ?? ctx?.Client?.OptionsMap();
-        return StructUtils.GetPath(options, StructUtils.Jt("feature", "binary", name));
+        return SdkOption.FeatureOptions(ctx, "binary").GetValueOrDefault(name);
     }
 
     // A timer holds no more than int milliseconds.
@@ -482,8 +481,7 @@ public static partial class SdkUtility
         {
             return true;
         }
-        var options = ctx?.Options ?? ctx?.Client?.OptionsMap();
-        var name = (StructUtils.GetPath(options, StructUtils.Jt("feature", "idempotency", "header")) as string
+        var name = (SdkOption.FeatureOption(ctx, "idempotency", "header") as string
             is { Length: > 0 } header ? header : "idempotency-key").ToLowerInvariant();
         return fetchdef?.GetValueOrDefault("headers") is Dictionary<string, object?> headers &&
             headers.Keys.Any(key => name == key.ToLowerInvariant());

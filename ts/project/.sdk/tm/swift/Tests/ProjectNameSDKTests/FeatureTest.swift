@@ -260,7 +260,7 @@ enum Fh {
   // real clean utility with a registered secret.
   static func makeWith(_ sdkopts: VMap?, _ server: FetcherFunc?,
                        _ features: [(BaseFeature, VMap?)]) -> FhHarness {
-    let client = ProjectNameSDK.testSDK(nil, sdkopts)
+    let client = ProjectNameSDK.testSDK(nil, SdkRunner.atPath(sdkopts))
     client.features = []
 
     let utility = client.getUtility()

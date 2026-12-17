@@ -24,11 +24,11 @@ data class AuthCredential(val bag: String, val name: String, val pair: String) {
     fun probe(basic: Boolean, scheme: Any? = null): AuthCredential? {
       val auth = linkedMapOf<String, Any?>("prefix" to "Bearer", "basic" to basic)
       if (null != scheme) auth["scheme"] = scheme
-      val client = ProjectNameSDK.testSDK(null, linkedMapOf<String, Any?>(
+      val client = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(linkedMapOf<String, Any?>(
         "apikey" to "K",
         "secret" to (if (basic) "S" else ""),
         "auth" to auth,
-      ))
+      )))
       val utility = client.getUtility()
       val ctx = utility.makeContext(
         linkedMapOf<String, Any?>("client" to client, "utility" to utility), client.getRootCtx())

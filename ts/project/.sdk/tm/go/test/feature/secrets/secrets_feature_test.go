@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	neturl "net/url"
 	"os"
 	"reflect"
 	"strconv"
@@ -55,21 +56,92 @@ func keyedTest(opts map[string]any) *sdk.ProjectNameSDK {
 	return sdk.TestSDK(nil, atPath(keyed(opts)))
 }
 
-// credheader is the header the credential travels in: the DEFAULT
-// client's auth.name, lower-cased as prepare_auth sends it. Read from a
-// default client because a test's `auth: nil` leaves no name to read.
-var credheader = func() string {
+// credin is where the credential travels, as the config says prepare_auth
+// places it, and credname its name: the DEFAULT client's auth.name, a
+// header's lower-cased. Read from a default client because a test's
+// `auth: nil` leaves no name to read.
+var credin = func() string {
+	options, _ := sdk.MakeConfig()["options"].(map[string]any)
+	auth, _ := atHome(options)["auth"].(map[string]any)
+	if in, _ := auth["in"].(string); "" != in {
+		return in
+	}
+	return "header"
+}()
+
+var credname = func() string {
 	auth, _ := atHome(keyedTest(nil).OptionsMap())["auth"].(map[string]any)
-	if name, _ := auth["name"].(string); "" != name {
+	name, _ := auth["name"].(string)
+	if "" == name {
+		return "authorization"
+	}
+	if "header" == credin {
 		return strings.ToLower(name)
 	}
-	return "authorization"
+	return name
 }()
+
+// placed is the credential a request carries where the scheme places it. A
+// second copy reads as both, joined, so a request still holding the refused
+// one fails.
+func placed(url string, headers map[string]any) (string, bool) {
+	found := []string{}
+	switch credin {
+	case "query":
+		if _, query, has := strings.Cut(url, "?"); has {
+			for _, pair := range strings.Split(query, "&") {
+				key, val, _ := strings.Cut(pair, "=")
+				if credname == unescape(key) {
+					found = append(found, unescape(val))
+				}
+			}
+		}
+	case "cookie":
+		cookie, _ := headers["cookie"].(string)
+		for _, piece := range strings.Split(cookie, ";") {
+			key, val, _ := strings.Cut(strings.TrimSpace(piece), "=")
+			if credname == key {
+				found = append(found, val)
+			}
+		}
+	default:
+		if v, has := headers[credname]; has {
+			found = append(found, fmt.Sprint(v))
+		}
+	}
+	return strings.Join(found, ", "), 0 < len(found)
+}
+
+func unescape(text string) string {
+	if decoded, err := neturl.PathUnescape(text); nil == err {
+		return decoded
+	}
+	return text
+}
+
+// credentialOf reads the credential off a prepared fetchdef.
+func credentialOf(fetchdef map[string]any) (string, bool) {
+	url, _ := fetchdef["url"].(string)
+	headers, _ := fetchdef["headers"].(map[string]any)
+	return placed(url, headers)
+}
+
+// wireheaders is a request's headers as the SDK names them, lower-cased.
+func wireheaders(req *http.Request) map[string]any {
+	headers := map[string]any{}
+	for name := range req.Header {
+		headers[strings.ToLower(name)] = req.Header.Get(name)
+	}
+	return headers
+}
 
 // credform is the form prepare_auth writes, from the DEFAULT client's auth:
 // under Basic the token is the key half of the encoded pair, and a prefix is
-// space-joined.
+// space-joined. The query and the cookie take the key as it is.
 var credform = func() authform {
+	if "header" != credin {
+		return authform{}
+	}
 	auth, _ := atHome(keyedTest(nil).OptionsMap())["auth"].(map[string]any)
 	prefix, _ := auth["prefix"].(string)
 	basic, _ := auth["basic"].(bool)
@@ -126,22 +198,14 @@ func (w *wire) fetch(url string, fetchdef map[string]any) (map[string]any, error
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	auth := ""
-	has := false
 	values := ""
-	ctype := ""
-	authz := ""
-	if headers, is := fetchdef["headers"].(map[string]any); is {
-		if v, found := headers[credheader]; found {
-			auth, _ = v.(string)
-			has = true
-		}
-		for _, v := range headers {
-			values += fmt.Sprint(v) + "\n"
-		}
-		ctype, _ = headers["content-type"].(string)
-		authz, _ = headers["authorization"].(string)
+	headers, _ := fetchdef["headers"].(map[string]any)
+	auth, has := placed(url, headers)
+	for _, v := range headers {
+		values += fmt.Sprint(v) + "\n"
 	}
+	ctype, _ := headers["content-type"].(string)
+	authz, _ := headers["authorization"].(string)
 	body, _ := fetchdef["body"].(string)
 	redirect, _ := fetchdef["redirect"].(string)
 	w.calls = append(w.calls, wirecall{url: url, auth: auth, has: has, values: values,
@@ -233,8 +297,8 @@ func credentialIs(t *testing.T, header string, token string) {
 func pairedIs(t *testing.T, header string, token string, secret string) {
 	t.Helper()
 	if want := credential(token, secret); header != want {
-		t.Fatalf("expected the %s header to carry %s as %q, got: %q",
-			credheader, token, want, header)
+		t.Fatalf("expected the %s %s to carry %s as %q, got: %q",
+			credin, credname, token, want, header)
 	}
 }
 
@@ -428,8 +492,7 @@ func TestSecretsInactive(t *testing.T) {
 		if err != nil {
 			t.Fatalf("prepare failed: %v", err)
 		}
-		headers, _ := fetchdef["headers"].(map[string]any)
-		auth, _ := headers[credheader].(string)
+		auth, _ := credentialOf(fetchdef)
 		credentialIs(t, auth, "OPTKEY01")
 
 		if nil != secretsFeatureOf(client) {
@@ -443,9 +506,8 @@ func TestSecretsInactive(t *testing.T) {
 		if err != nil {
 			t.Fatalf("prepare failed: %v", err)
 		}
-		headers, _ := fetchdef["headers"].(map[string]any)
-		if _, has := headers[credheader]; has {
-			t.Fatalf("unexpected %s header: %v", credheader, headers[credheader])
+		if auth, has := credentialOf(fetchdef); has {
+			t.Fatalf("unexpected %s %s: %v", credin, credname, auth)
 		}
 	})
 }
@@ -807,7 +869,8 @@ func TestSecretsExchange(t *testing.T) {
 		os.Setenv(envprefix+"REFRESH_TOKEN", "REFRESH01")
 		defer os.Unsetenv(envprefix + "REFRESH_TOKEN")
 
-		for _, auth := range []map[string]any{{}, {"basic": true}} {
+		auths := []map[string]any{{}, {"basic": true}}
+		for _, auth := range auths {
 			w := makewire()
 			w.apistatus = []int{401, 200}
 			client := secretsClient(w, map[string]any{
@@ -826,18 +889,19 @@ func TestSecretsExchange(t *testing.T) {
 			if err != nil {
 				t.Fatalf("prepare failed: %v", err)
 			}
-			headers, _ := fetchdef["headers"].(map[string]any)
-			placed, _ := headers[credheader].(string)
+			prepared, _ := credentialOf(fetchdef)
 
 			api := w.api()
 			if 2 != len(api) {
 				t.Fatalf("auth %v: expected the request to be retried, got %d calls", auth, len(api))
 			}
-			if placed != api[1].auth {
+			if prepared != api[1].auth {
 				t.Fatalf("auth %v: the re-placed token %q differs from prepare_auth's %q",
-					auth, api[1].auth, placed)
+					auth, api[1].auth, prepared)
 			}
 		}
+		fmt.Printf("secrets: re-placed %d bought token(s) in the %s as prepareAuth places one\n",
+			len(auths), credin)
 	})
 
 	t.Run("a token past its expires_in is renewed before it is sent, and one in its life is not", func(t *testing.T) {
@@ -1020,7 +1084,7 @@ func TestSecretsExchangeRawFetch(t *testing.T) {
 			return
 		}
 		mu.Lock()
-		gotauth = req.Header.Get(credheader)
+		gotauth, _ = placed(req.URL.RequestURI(), wireheaders(req))
 		mu.Unlock()
 		res.Header().Set("content-type", "application/json")
 		res.Write([]byte(`{}`))
@@ -1417,7 +1481,7 @@ func TestSecretsExchangeLetsGo(t *testing.T) {
 				body := &heldBody{}
 				res["body"] = body
 				names = append(names, fmt.Sprint(res["status"])+" "+
-					strings.TrimPrefix(url, "http://secrets.test/api"))
+					strings.SplitN(strings.TrimPrefix(url, "http://secrets.test/api"), "?", 2)[0])
 				bodies = append(bodies, body)
 			}
 			return res, err
@@ -1900,13 +1964,13 @@ func TestAuthOff(t *testing.T) {
 	sent := []wirecall{}
 	bought := 0
 
-	// The header prepare_auth writes, or any header holding one of the secrets.
+	// The credential prepare_auth places, or a header or URL holding one of the secrets.
 	carries := func(call wirecall) bool {
 		if call.has {
 			return true
 		}
 		for _, secret := range secrets {
-			if strings.Contains(call.values, secret) {
+			if strings.Contains(call.url+"\n"+call.values, secret) {
 				return true
 			}
 		}
@@ -2041,7 +2105,7 @@ func TestSecretsRefusalReadsBare(t *testing.T) {
 		w.apistatus = []int{401}
 		refused(t, w, nil)
 		if w.api()[0].has {
-			t.Fatalf("nothing resolved, yet the %s header went out: %q", credheader, w.api()[0].auth)
+			t.Fatalf("nothing resolved, yet the %s %s went out: %q", credin, credname, w.api()[0].auth)
 		}
 		none++
 	})

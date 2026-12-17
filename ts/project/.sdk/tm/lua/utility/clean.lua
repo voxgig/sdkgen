@@ -156,7 +156,17 @@ local function clean_config(ctx)
   local ok, schema = pcall(require, "schema")
   local spec = nil
   if ok and type(schema) == "table" and type(schema.OPTSPEC) == "table" then
-    spec = schema.OPTSPEC.clean
+    -- Each setting's default at its option's path, wherever the model places it.
+    local option = type(schema.OPTION) == "table" and schema.OPTION or {}
+    spec = {}
+    for _, key in ipairs({ "active", "keys", "mask", "hint", "min" }) do
+      local entry = option["clean." .. key]
+      local node = schema.OPTSPEC
+      for part in string.gmatch(entry ~= nil and entry.path or "clean." .. key, "[^.]+") do
+        node = type(node) == "table" and node[part] or nil
+      end
+      spec[key] = node
+    end
   end
   return make_clean_config(spec)
 end

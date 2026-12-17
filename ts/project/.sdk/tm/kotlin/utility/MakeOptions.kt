@@ -3,6 +3,7 @@ package KOTLINPACKAGE.utility
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.Feature
 import KOTLINPACKAGE.core.Helpers
+import KOTLINPACKAGE.core.OptionEntry
 import KOTLINPACKAGE.core.Schema
 import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.core.Utility
@@ -11,86 +12,51 @@ import KOTLINPACKAGE.utility.struct.Struct
 // A {name} placeholder in a templated server URL (an OpenAPI server variable).
 private val SERVER_VAR = Regex("\\{([A-Za-z0-9_]+)\\}")
 
+private val CLEAN = listOf("active", "keys", "values", "mask", "hint", "min")
+
+// The auth options a scheme sets, by the key after `auth.` in each option's id.
+private val SCHEME_AUTH = listOf("prefix", "basic", "in", "name")
+
+// A credential is one by its record, wherever the model moves it.
+private val SECRETS: List<OptionEntry> = Option.ENTRIES.filter { it.active && it.secret }
+
 // The secrets feature supplies the credential at the transport, after the
 // construction check and the auth step.
 internal fun secretsActive(options: Map<String, Any?>): Boolean =
-  true == Struct.getpath(options, listOf("feature", "secrets", "active"))
+  Option.secretsActive(Context(linkedMapOf<String, Any?>("options" to options), null))
 
 @Suppress("UNCHECKED_CAST")
 fun makeOptions(ctx: Context): MutableMap<String, Any?> {
-  var options = ctx.options
-  if (options == null) {
-    options = linkedMapOf()
-  }
+  val options: MutableMap<String, Any?> = ctx.options ?: linkedMapOf()
 
-  // Merge utility overrides from options onto the utility object.
-  // Read from original options before clone for parity with the donors.
-  //
-  // A key naming a real utility member REPLACES it; anything else is attached
-  // as a custom extra. Shelving everything in `custom` - a map nothing reads -
-  // made `utility = mapOf("fetcher" to ...)`, the documented transport seam, a
-  // silent no-op here while ts honoured it.
-  val customUtils = Helpers.toMapAny(options["utility"])
-  if (customUtils != null && ctx.utility != null) {
-    for ((key, value) in customUtils) {
-      if (!overrideUtil(ctx.utility!!, key, value)) {
-        ctx.utility!!.custom[key] = value
-      }
-    }
-  }
+  var opts = Struct.clone(options) as MutableMap<String, Any?>
 
   // `auth: null` is the documented way to disable auth outright, and
   // PrepareAuth honours it before it ever reads the apikey. It cannot survive
   // validate: depending on the struct port a stored null is either REPLACED
   // by the optspec default - transmitting the credential the caller withheld
   // - or REJECTED outright. Withhold the key for validate, then put the null
-  // back. Same fix as ts/js/go makeOptions.
-  //
-  // Suppliedness cannot be recovered after validate, hence here, and it must
-  // tell an ABSENT auth from a present null: containsKey rather than a null
-  // check on the value, which cannot distinguish them.
-  val authSuppressed = options.containsKey("auth") && null == options["auth"]
-
-  var config = ctx.config
-  if (config == null) {
-    config = linkedMapOf()
-  }
-  var cfgopts = Helpers.toMapAny(config["options"])
-  if (cfgopts == null) {
-    cfgopts = linkedMapOf()
+  // back, telling an absent auth from a present null.
+  val authSuppressed = suppressed(options, Option.path("auth"))
+  if (authSuppressed) {
+    remove(opts, Option.path("auth"))
   }
 
-  // The secret registry exists BEFORE validation, fed from the raw input, so
-  // the constructor's own rejection of a mistyped credential is clean too.
-  // Both clean blocks are cloned for the reason the options merge below is,
-  // and an absent one is left out: merge lets a null replace everything.
-  val cleanblocks = listOf(Helpers.toMapAny(cfgopts["clean"]), Helpers.toMapAny(options["clean"]))
-  val cleanmerge = mutableListOf<Any?>(linkedMapOf<String, Any?>(), Struct.clone(Schema.optspec["clean"]))
-  for (block in cleanblocks.filterNotNull()) {
-    cleanmerge.add(Struct.clone(block))
-  }
-  val cleancfg = makeCleanConfig(Struct.merge(cleanmerge))
-  registerSensitive(cleancfg, options - "clean")
-  for (block in cleanblocks) {
-    for (raw in splitvalues(block?.get("values"))) {
-      registerValue(cleancfg, raw)
-    }
-  }
+  val config: MutableMap<String, Any?> = ctx.config ?: linkedMapOf()
+  var cfgopts: MutableMap<String, Any?> = Helpers.toMapAny(config["options"]) ?: linkedMapOf()
 
   val mainName = Struct.getpath(config, listOf("main", "name"))
   val sdkname = if (mainName is String && "" != mainName) mainName else "SDK"
 
-  // The chosen scheme's auth options sit beneath the caller's, as the primary's do.
-  val scheme = authScheme(ctx, cleancfg, config, options, sdkname)
-  val schemeAuth = Helpers.toMapAny(scheme?.get("auth"))
-  if (schemeAuth != null) {
-    cfgopts = LinkedHashMap(cfgopts).also { it["auth"] = schemeAuth }
-  }
-
-  var opts = Struct.clone(options) as MutableMap<String, Any?>
-
-  if (authSuppressed) {
-    opts.remove("auth")
+  // The registry exists BEFORE validation, so rejecting a mistyped credential
+  // is clean too. An absent setting is left out, or merge would erase the defaults.
+  val cleancfg = makeCleanConfig(Struct.merge(mutableListOf<Any?>(linkedMapOf<String, Any?>(),
+    layer(Schema.optspec), Struct.clone(layer(cfgopts)), layer(opts))))
+  registerSensitive(cleancfg, withoutClean(opts))
+  for (values in listOf(read(cfgopts, "clean.values"), read(opts, "clean.values"))) {
+    for (raw in splitvalues(values)) {
+      registerValue(cleancfg, raw)
+    }
   }
 
   // Feature add-order. options.feature may be given as an ordered LIST of
@@ -99,7 +65,7 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
   // map (so merge/validate/init are unchanged) and remember the explicit
   // order; a map defaults to test-first so the `test` mock transport is
   // installed as the base of the transport wrapper chain.
-  val featureorder = mutableListOf<Any?>()
+  val featureorder = mutableListOf<String>()
   val frawInit = opts["feature"]
   if (frawInit is List<*>) {
     val fmap = linkedMapOf<String, Any?>()
@@ -116,37 +82,57 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
     }
     opts["feature"] = fmap
   }
+  addSecrets(cleancfg, opts)
+
+  // Refused before validation: a moved or retired option, naming where it is set now.
+  val refused = Option.refusedOption(opts)
+  if (refused != null) {
+    val entry = refused.entry
+    throw cleanWith(cleancfg, if (refused.moved)
+      SdkError("option_moved", "$sdkname: the ${refused.at} option has moved: set " +
+        "${entry.path} instead", ctx)
+    else
+      SdkError("option_retired", "$sdkname: the ${refused.at} option is retired" +
+        (if ("" == entry.retired) "" else ": " + entry.retired), ctx)) as SdkError
+  }
 
   featureDefaults(config["feature"], opts["feature"])?.let { opts["feature"] = it }
 
-  // THE OPTION SPEC IS GENERATED, NOT WRITTEN HERE.
-  //
-  // Built from the model: `main.kit.optspec` for the standard options, plus
-  // one entry per feature this target carries, from that feature's own
-  // `config.options` / `config.optspec`. Editing this file to add an option
-  // would put it back where it was — one of twenty hand-maintained copies of
-  // a schema nothing cross-checked — so add it to the model instead and every
-  // ported target validates it.
-  //
-  // Already parsed, and shared: makeOptions validates AGAINST the spec and
-  // writes into the options, never into the spec.
+  // The chosen scheme's auth options sit beneath the caller's, as the primary's do.
+  val scheme = authScheme(ctx, cleancfg, config, options, sdkname)
+  val auth = Helpers.toMapAny(scheme?.get("auth"))
+  if (auth != null) {
+    cfgopts = schemeAuth(cfgopts, auth)
+  }
+
+  // A key naming a real utility member REPLACES it; anything else is attached
+  // as a custom extra. Shelving everything in `custom` - a map nothing reads -
+  // made `utility = mapOf("fetcher" to ...)`, the documented transport seam, a
+  // silent no-op here while ts honoured it.
+  val customUtils = Helpers.toMapAny(read(opts, "utility"))
+  if (customUtils != null && ctx.utility != null) {
+    for ((key, value) in customUtils) {
+      if (!overrideUtil(ctx.utility!!, key, value)) {
+        ctx.utility!!.custom[key] = value
+      }
+    }
+  }
+
+  // THE OPTION SPEC IS GENERATED, NOT WRITTEN HERE: add an option to the
+  // model, and every ported target validates it. Already parsed, and shared:
+  // makeOptions validates AGAINST the spec and writes into the options, never
+  // into the spec.
   val optspec = Schema.optspec
 
   // Preserve system.fetch before merge/validate.
-  var sysFetch = Struct.getpath(opts, listOf("system", "fetch"))
-  if (sysFetch === Struct.UNDEF) {
-    sysFetch = null
-  }
+  val sysFetch = read(opts, "system.fetch")
 
-  val mergeList = mutableListOf<Any?>()
-  mergeList.add(linkedMapOf<String, Any?>())
   // CLONE the config side: `config` is a process-wide singleton
   // (Config.sharedConfig) and merge uses its nested maps as merge TARGETS, so
   // without this one client's options (headers, server, ...) are written into
   // the shared config and inherited by every client constructed afterwards.
-  mergeList.add(Struct.clone(cfgopts))
-  mergeList.add(opts)
-  val merged = Struct.merge(mergeList)
+  val merged = Struct.merge(mutableListOf<Any?>(linkedMapOf<String, Any?>(), Struct.clone(cfgopts), opts))
+  (merged as? Map<String, Any?>)?.let { addSecrets(cleancfg, it) }
 
   val validated = try {
     Struct.validate(merged, givenOptspec(optspec, merged))
@@ -157,68 +143,70 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
   }
   opts = validated as MutableMap<String, Any?>
 
+  if (sysFetch != null) {
+    place(opts, Option.path("system.fetch"), sysFetch)
+  }
+
   // Restore the suppression the optspec default would otherwise erase.
   if (authSuppressed) {
-    opts["auth"] = null
+    place(opts, Option.path("auth"), null)
   }
 
-  // Restore system.fetch.
-  if (sysFetch != null) {
-    val sys = Helpers.toMapAny(opts["system"])
-    if (sys != null) {
-      sys["fetch"] = sysFetch
-    } else {
-      val sm = linkedMapOf<String, Any?>()
-      sm["fetch"] = sysFetch
-      opts["system"] = sm
-    }
-  }
+  val testmode = true == read(opts, "test.active") || true == read(opts, "feature.test.active")
 
-  val testmode = true == Struct.getpath(opts, listOf("test", "active")) ||
-    true == Struct.getpath(opts, listOf("feature", "test", "active"))
+  val unset = if (testmode) null else Option.ENTRIES.firstOrNull { entry ->
+    entry.required && Option.walk(opts, entry.path).let { it == null || "" == it }
+  }
+  if (unset != null) {
+    throw cleanWith(cleancfg, SdkError("option_required",
+      "$sdkname: the ${unset.path} option is required", ctx)) as SdkError
+  }
 
   // A server named by the caller gives the base URL, unless the caller gave
   // one, and its own variables' defaults.
-  var server = Helpers.toMapAny(opts["server"])
-  val given = options["server"]
-  if (given is String) {
+  var server: Any? = read(opts, "server.name")
+  val named = read(options, "server.name")
+  if (named is String) {
     val servers = (config["servers"] as? List<*>)?.mapNotNull { Helpers.toMapAny(it) } ?: listOf()
-    val named = servers.firstOrNull { given == it["name"] }
-    if (named == null) {
+    val found = servers.firstOrNull { named == it["name"] }
+    if (found == null) {
       val names = servers.mapNotNull { it["name"] as? String }
       throw cleanWith(cleancfg, SdkError("server_unknown",
-        "$sdkname: no server is named '$given': the API declares " +
+        "$sdkname: no server is named '$named': the API declares " +
           (if (names.isEmpty()) "none" else names.joinToString(", ")), ctx)) as SdkError
     }
-    val givenBase = options["base"]
+    val givenBase = read(options, "base")
     if (givenBase !is String || "" == givenBase) {
-      opts["base"] = named["url"]
+      place(opts, Option.path("base"), found["url"])
     }
-    server = Helpers.toMapAny(named["variables"])
+    server = found["variables"]
   }
 
   // A templated base URL takes each {name} from the server variables. An empty
   // value cannot make a working URL, so it fails construction, except in test
   // mode, where it becomes test-<name>.
-  val base = opts["base"]
+  val base = read(opts, "base")
   if (base is String && base.contains('{')) {
-    opts["base"] = SERVER_VAR.replace(base) { m ->
+    val vars = server as? Map<*, *>
+    place(opts, Option.path("base"), SERVER_VAR.replace(base) { m ->
       val name = m.groupValues[1]
-      val value = server?.get(name) as? String ?: ""
+      val value = vars?.get(name) as? String ?: ""
       when {
         "" != value -> value
         testmode -> "test-$name"
         else -> throw SdkError("server_var_required",
           "$sdkname: the server variable '$name' is required: the API base URL is " +
-            "'$base' - pass \"server\" to mapOf(\"$name\" to \"...\") in the SDK options", ctx)
+            "'$base' - pass " + passed(Option.path("server.name"), "mapOf(\"$name\" to \"...\")") +
+            " in the SDK options", ctx)
       }
-    }
+    })
   }
 
   // An active feature is one this SDK generates, or one an extend instance
   // carries (station's adopt path): the constructor can add no other.
   val generated = (Helpers.toMapAny(config["feature"])?.keys ?: setOf()).sorted()
-  val extended = (opts["extend"] as? List<*>)?.filterIsInstance<Feature>()?.map { it.name } ?: listOf()
+  val extended = (read(opts, "extend") as? List<*>)?.filterIsInstance<Feature>()?.map { it.name }
+    ?: listOf()
   val fmap = Helpers.toMapAny(opts["feature"]) ?: linkedMapOf()
   val unknown = fmap.keys.sorted().firstOrNull { fname ->
     true == Helpers.toMapAny(fmap[fname])?.get("active") &&
@@ -235,40 +223,38 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
   val missing = ((scheme?.get("credential") as? List<*>) ?: (config["credential"] as? List<*>)
     ?: listOf<Any?>())
     .filterIsInstance<String>()
-    .filter { val v = opts[it]; v !is String || "" == v }
+    .filter { val v = Option.walk(opts, it); v !is String || "" == v }
   if (missing.isNotEmpty() && !authSuppressed && !testmode && !secretsActive(opts)) {
     throw cleanWith(cleancfg, SdkError("auth_required",
       "$sdkname: the API requires a credential: set the ${missing.joinToString(" and ")} option" +
         (if (1 < missing.size) "s" else "") + ", or, for a client that calls only endpoints " +
-        "needing no credential, pass \"auth\" to null", ctx)) as SdkError
+        "needing no credential, pass " + passed(Option.path("auth"), "null"), ctx)) as SdkError
   }
 
   if (scheme != null && !authSuppressed) {
-    Helpers.toMapAny(opts["auth"])?.put("scheme", scheme["name"])
-    if ("hmac" == scheme["kind"] && !testmode &&
-      true != Struct.getpath(opts, listOf("feature", "hmac", "active"))) {
+    place(opts, Option.path("auth.scheme"), scheme["name"])
+    if ("hmac" == scheme["kind"] && !testmode && true != read(opts, "feature.hmac.active")) {
       throw cleanWith(cleancfg, SdkError("hmac_inactive",
         "$sdkname: the auth scheme '${scheme["name"]}' signs every request, and the hmac feature " +
-          "that signs " + (if ("hmac" in generated) "is not active: set feature.hmac.active, or"
-          else "is not in this SDK:") + " choose another scheme with auth.scheme", ctx)) as SdkError
+          "that signs " + (if ("hmac" in generated) "is not active: set " +
+            Option.featurePath("hmac", "active") + ", or" else "is not in this SDK:") +
+          " choose another scheme with " + Option.path("auth.scheme"), ctx)) as SdkError
     }
   }
 
   // Resolve the feature add-order: an explicit list order (above) wins, and
   // the names it leaves out follow it test-first, then sorted, so the outcome
-  // is deterministic and `test` is the base transport of a map.
+  // is deterministic and `test` is the base transport of a map. A feature
+  // this SDK generates is placed too where its switch sits outside the map.
   run {
-    val fmap = Helpers.toMapAny(opts["feature"])
-    val names = (fmap?.keys?.filter { !featureorder.contains(it) }?.toMutableList()
-      ?: mutableListOf()).also { it.sort() }
-    val rest = mutableListOf<Any?>()
+    val listed = Helpers.toMapAny(opts["feature"])?.keys?.toList() ?: listOf()
+    val names = (listed + generated.filter { n ->
+      n !in listed && true == read(opts, "feature.$n.active")
+    }).filter { it !in featureorder }.sorted()
+    val rest = mutableListOf<String>()
     if (names.contains("test")) {
       rest.add("test")
-      for (n in names) {
-        if ("test" != n) {
-          rest.add(n)
-        }
-      }
+      rest.addAll(names.filter { "test" != it })
     } else {
       rest.addAll(names)
     }
@@ -286,19 +272,16 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
     featureorder.addAll(rest)
   }
 
-  val derived = linkedMapOf<String, Any?>()
-  derived["featureorder"] = featureorder
-  derived["testmode"] = testmode
-  if (scheme != null && !authSuppressed) {
-    derived["scheme"] = Struct.clone(scheme)
-  }
-  opts["__derived__"] = derived
-
   // Beside the options, not in them: optionsMap hands them to callers.
   ctx.cleancfg = cleancfg
 
   // Again over the merged result: the config's own defaults can carry one.
-  registerSensitive(cleancfg, opts - "clean" - "__derived__")
+  registerSensitive(cleancfg, withoutClean(opts))
+
+  // Last, once the options are final: each is read here, once, by its path.
+  ctx.optable = Option.makeOptionTable(opts, featureorder, testmode,
+    if (scheme == null || authSuppressed) null else Struct.clone(scheme) as Map<String, Any?>,
+    Option.allowSet(read(opts, "allow.method")), Option.allowSet(read(opts, "allow.op")))
 
   return opts
 }
@@ -309,19 +292,19 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
 internal fun authScheme(ctx: Context, cleancfg: CleanConfig, config: Map<String, Any?>,
   given: Map<String, Any?>, sdkname: String): Map<String, Any?>? {
   val schemes = (config["schemes"] as? List<*>)?.mapNotNull { Helpers.toMapAny(it) } ?: listOf()
-  if ((given.containsKey("auth") && null == given["auth"]) || schemes.isEmpty()) {
+  if (suppressed(given, Option.path("auth")) || schemes.isEmpty()) {
     return null
   }
 
   val servers = (config["servers"] as? List<*>)?.mapNotNull { Helpers.toMapAny(it) } ?: listOf()
-  val givenServer = given["server"]
-  val givenBase = given["base"]
+  val givenServer = read(given, "server.name")
+  val givenBase = read(given, "base")
   val server = when {
     givenServer is String -> servers.firstOrNull { givenServer == it["name"] }
     givenBase !is String || "" == givenBase -> servers.firstOrNull()
     else -> null
   }
-  val asked = (given["auth"] as? Map<*, *>)?.get("scheme")
+  val asked = read(given, "auth.scheme")
   val name = if (asked is String && "" != asked) asked else server?.get("scheme") as? String
   if (name == null || "" == name) {
     return schemes[0]
@@ -345,7 +328,7 @@ internal fun authScheme(ctx: Context, cleancfg: CleanConfig, config: Map<String,
   // PrepareAuth places a credential where the primary scheme does, and nowhere else.
   fun where(auth: Any?): String =
     (Struct.getprop(auth, "in", null) as? String)?.takeIf { "" != it } ?: "header"
-  val primary = where(Struct.getpath(config, listOf("options", "auth")))
+  val primary = (read(config["options"], "auth.in") as? String)?.takeIf { "" != it } ?: "header"
   if ("hmac" != found["kind"] && where(found["auth"]) != primary) {
     throw cleanWith(cleancfg, SdkError("scheme_placement",
       "$sdkname: the auth scheme '$name' sends its credential in the ${where(found["auth"])}, " +
@@ -353,6 +336,104 @@ internal fun authScheme(ctx: Context, cleancfg: CleanConfig, config: Map<String,
   }
 
   return found
+}
+
+
+// A copy of the config's options with the primary's auth options replaced by
+// the scheme's, each at its option's path.
+@Suppress("UNCHECKED_CAST")
+private fun schemeAuth(cfgopts: Map<String, Any?>, auth: Map<String, Any?>): MutableMap<String, Any?> {
+  val out = Struct.clone(cfgopts) as MutableMap<String, Any?>
+  place(out, Option.path("auth"), linkedMapOf<String, Any?>())
+  for (key in SCHEME_AUTH) {
+    val value = auth[key]
+    if (value == null) {
+      remove(out, Option.path("auth.$key"))
+    } else {
+      place(out, Option.path("auth.$key"), value)
+    }
+  }
+  return out
+}
+
+
+// An option's value at its path in a map, by its id.
+private fun read(map: Any?, id: String): Any? = Option.walk(map, Option.path(id))
+
+// The clean settings a map sets, by key.
+private fun layer(map: Any?): MutableMap<String, Any?> {
+  val out = linkedMapOf<String, Any?>()
+  for (key in CLEAN) {
+    val value = read(map, "clean.$key")
+    if (value != null) {
+      out[key] = value
+    }
+  }
+  return out
+}
+
+private fun addSecrets(cleancfg: CleanConfig, opts: Map<String, Any?>) {
+  for (entry in SECRETS) {
+    addSecret(cleancfg, Option.walk(opts, entry.path))
+  }
+}
+
+private fun suppressed(map: Map<String, Any?>, path: String): Boolean =
+  Option.has(map, path) && null == Option.walk(map, path)
+
+// A value as a caller passes it at a path: "a" to mapOf("b" to value).
+private fun passed(path: String, value: String): String {
+  val keys = path.split(".")
+  var inner = value
+  for (key in keys.drop(1).asReversed()) {
+    inner = "mapOf(\"$key\" to $inner)"
+  }
+  return "\"" + keys[0] + "\" to " + inner
+}
+
+// Sets a value at a path, making the maps on the way.
+@Suppress("UNCHECKED_CAST")
+private fun place(map: MutableMap<String, Any?>, path: String, value: Any?) {
+  val keys = path.split(".")
+  var node = map
+  for (key in keys.dropLast(1)) {
+    val next = node[key]
+    node = if (next is MutableMap<*, *>) {
+      next as MutableMap<String, Any?>
+    } else {
+      linkedMapOf<String, Any?>().also { node[key] = it }
+    }
+  }
+  node[keys.last()] = value
+}
+
+@Suppress("UNCHECKED_CAST")
+private fun remove(map: MutableMap<String, Any?>, path: String) {
+  val dot = path.lastIndexOf('.')
+  val parent = if (dot < 0) map else Option.walk(map, path.substring(0, dot))
+  (parent as? MutableMap<String, Any?>)?.remove(path.substring(dot + 1))
+}
+
+// The options without the clean settings, wherever the model places them.
+private fun withoutClean(map: Map<String, Any?>): Map<String, Any?> =
+  CLEAN.fold(map - "clean") { out, key -> withoutPath(out, Option.path("clean.$key")) }
+
+// A copy without the value at a path, copying each map on the way.
+@Suppress("UNCHECKED_CAST")
+private fun withoutPath(map: Map<String, Any?>, path: String): Map<String, Any?> {
+  val dot = path.indexOf('.')
+  val key = if (dot < 0) path else path.substring(0, dot)
+  val value = map[key]
+  if (!map.containsKey(key) || (dot >= 0 && value !is Map<*, *>)) {
+    return map
+  }
+  val out = LinkedHashMap(map)
+  if (dot < 0) {
+    out.remove(key)
+  } else {
+    out[key] = withoutPath(value as Map<String, Any?>, path.substring(dot + 1))
+  }
+  return out
 }
 
 

@@ -3,6 +3,7 @@ package feature
 import (
 	"fmt"
 	"math/rand"
+	"sync"
 
 	"GOMODULE/core"
 )
@@ -13,6 +14,7 @@ type ClienttrackFeature struct {
 	options map[string]any
 
 	// Activity tracking (mirrors the ts client._clienttrack record).
+	mu            sync.Mutex
 	Session       string
 	Requests      int
 	LastRequestID string
@@ -40,8 +42,10 @@ func (f *ClienttrackFeature) PostConstruct(ctx *core.Context) {
 	if !f.Active {
 		return
 	}
+	f.mu.Lock()
 	f.Session = foptStr(f.options, "sessionId", f.genid("session"))
 	f.ClientName = f.name()
+	f.mu.Unlock()
 }
 
 func (f *ClienttrackFeature) PreRequest(ctx *core.Context) {
@@ -57,21 +61,24 @@ func (f *ClienttrackFeature) PreRequest(ctx *core.Context) {
 		spec.Headers = map[string]any{}
 	}
 
+	// Requests at once share the session the first of them sets, and the
+	// last request id is the one generated last.
+	f.mu.Lock()
 	// Lazily establish the session when PostConstruct never fired.
 	if f.Session == "" {
 		f.Session = foptStr(f.options, "sessionId", f.genid("session"))
 	}
-
-	h := foptMap(f.options, "headers")
+	session := f.Session
 	f.Requests++
 	requestId := f.genid("request")
-
-	fheaderSetDefault(spec.Headers, foptStr(h, "agent", "User-Agent"), f.name())
-	fheaderSetDefault(spec.Headers, foptStr(h, "client", "X-Client-Id"), f.Session)
-	spec.Headers[foptStr(h, "request", "X-Request-Id")] = requestId
-
 	f.LastRequestID = requestId
 	f.ClientName = f.name()
+	f.mu.Unlock()
+
+	h := foptMap(f.options, "headers")
+	fheaderSetDefault(spec.Headers, foptStr(h, "agent", "User-Agent"), f.name())
+	fheaderSetDefault(spec.Headers, foptStr(h, "client", "X-Client-Id"), session)
+	spec.Headers[foptStr(h, "request", "X-Request-Id")] = requestId
 }
 
 func (f *ClienttrackFeature) name() string {

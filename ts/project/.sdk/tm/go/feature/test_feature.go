@@ -53,8 +53,10 @@ func declaredIdField(config map[string]any, entityName string) string {
 
 type TestFeature struct {
 	BaseFeature
-	client   *core.ProjectNameSDK
-	options  map[string]any
+	client  *core.ProjectNameSDK
+	options map[string]any
+	// Requests at once share the records and the call count, under mu.
+	mu       sync.Mutex
 	netcalls int
 	// A slot's bytes, beside the records and never in them.
 	slotsMu sync.Mutex
@@ -153,6 +155,8 @@ func (f *TestFeature) Init(ctx *core.Context, options map[string]any) {
 		}
 
 		op := ctx.Op
+		self.mu.Lock()
+		defer self.mu.Unlock()
 		// A record created for an entity nothing seeded is kept for the next call.
 		entmap := core.ToMapAny(vs.GetProp(entity, op.Entity))
 		if entmap == nil {
@@ -293,8 +297,10 @@ func (f *TestFeature) makeNetsim(net map[string]any, inner core.FetcherFunc) cor
 	faults := core.BodyFaults(body, func(ms int) error { return fwait(net, nil, ms) })
 
 	return func(ctx *core.Context, url string, fetchdef map[string]any) (any, error) {
+		f.mu.Lock()
 		f.netcalls++
 		call := f.netcalls
+		f.mu.Unlock()
 
 		if netOffline, ok := net["offline"].(bool); ok && netOffline {
 			if err := sleep(pickLatency(), fetchdef); err != nil {

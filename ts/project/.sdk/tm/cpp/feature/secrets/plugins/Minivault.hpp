@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261209-1102-0 (cpp/plugins/Minivault.hpp)
-// Source: https://github.com/voxgig/sekreto @ ece11f20498efe001b027ae87a4b02250c66c964  [tag: sdk-20261209-1102-0]
+// VENDORED: @voxgig/sekreto sdk-20261216-1154-0 (cpp/plugins/Minivault.hpp)
+// Source: https://github.com/voxgig/sekreto @ 42ade41e66683dafdc0527339b9e89ae98f60c16  [tag: sdk-20261216-1154-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // A mini vault: every secret a project owns, encrypted, in ONE FILE.
 //
@@ -89,6 +89,12 @@ struct VaultOptions {
   bool create = false;
 };
 
+/// How a key's passphrase is changed.
+struct RekeyOptions {
+  /// PBKDF2 rounds for the new passphrase. Zero keeps the key's own.
+  int iterations = 0;
+};
+
 /// What mints a restricted key.
 struct GrantSpec {
   /// The id the new key answers to.
@@ -169,6 +175,10 @@ class MiniVault {
   /// passphrases this process does not have, so there is no way to hand
   /// them keys they can unwrap. Re-grant afterwards.
   void rotate();
+  /// Re-seal this handle's own key under a new passphrase and a fresh
+  /// salt, keeping its id, role and grants. Any key may do this to
+  /// itself; the handle carries on under the new passphrase.
+  void rekey(const std::string& passphrase, const RekeyOptions& options = {});
 
  private:
   minivaultfile::Vault read();

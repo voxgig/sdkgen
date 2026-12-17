@@ -11,7 +11,7 @@ final class PipelineTest: XCTestCase {
   // --- helpers ------------------------------------------------------------
 
   private func plClient(_ sdkopts: VMap?) -> (ProjectNameSDK, Utility) {
-    let client = ProjectNameSDK.testSDK(nil, sdkopts)
+    let client = ProjectNameSDK.testSDK(nil, SdkRunner.atPath(sdkopts))
     return (client, client.getUtility())
   }
 
@@ -60,7 +60,9 @@ final class PipelineTest: XCTestCase {
         ("entity", .string("episode")),
         ("input", .string("match")),
         ("points", .list([.map(plain), .map(audio)]))))
-      ctx.options = vm(("allow", .map(vm(("op", .string(allow))))))
+      // Options of its own, read as given: a context with no table.
+      ctx.optable = nil
+      ctx.options = SdkRunner.atPath(vm(("allow", .map(vm(("op", .string(allow)))))))
       ctx.reqmatch = reqmatch
       ctx.match = VMap()
       do {
@@ -87,11 +89,11 @@ final class PipelineTest: XCTestCase {
 
   // --- feature order ------------------------------------------------------
 
-  // resolveOpts runs makeOptions over an options.feature value (map or list)
-  // and returns the derived options so __derived__.featureorder can be
-  // asserted. The config declares each feature named here: makeOptions
+  // resolveOpts runs makeOptions over an options.feature value (map or list),
+  // returning the options and the context whose table holds the order it
+  // derives. The config declares each feature named here: makeOptions
   // refuses any other.
-  private func resolveOpts(_ feature: Value) -> VMap {
+  private func resolveOpts(_ feature: Value) -> (opts: VMap, ctx: Context) {
     let (client, utility) = plClient(nil)
     let options = VMap()
     options.entries["feature"] = feature
@@ -101,14 +103,14 @@ final class PipelineTest: XCTestCase {
     for name in ["cache", "metrics", "retry", "test"] { generated.entries[name] = .map(VMap()) }
     cfg.entries["feature"] = .map(generated)
     let ctxmap: [String: Any?] = [
-      "client": client, "utility": utility, "options": options, "config": cfg,
+      "client": client, "utility": utility, "options": SdkRunner.atPath(options), "config": cfg,
     ]
     let ctx = utility.makeContext(ctxmap, client.getRootCtx())
-    return utility.makeOptions(ctx)
+    return (SdkRunner.atHome(utility.makeOptions(ctx)), ctx)
   }
 
-  private func featureOrder(_ opts: VMap) -> String {
-    guard let list = gpath(opts, "__derived__", "featureorder").asList else { return "" }
+  private func featureOrder(_ resolved: (opts: VMap, ctx: Context)) -> String {
+    guard let list = option(resolved.ctx, DERIVED.featureorder).asList else { return "" }
     return list.items.map { $0.asString ?? "" }.joined(separator: ",")
   }
 
@@ -125,8 +127,8 @@ final class PipelineTest: XCTestCase {
     let o = resolveOpts(.list(VList([.map(e1), .map(e2)])))
     XCTAssertEqual(featureOrder(o), "metrics,test")
     // The list is normalized to a map for merge/init; opts are preserved.
-    XCTAssertEqual(gpath(o, "feature", "metrics", "active"), .bool(true))
-    XCTAssertEqual(gpath(o, "feature", "test", "active"), .bool(true))
+    XCTAssertEqual(gpath(o.opts, "feature", "metrics", "active"), .bool(true))
+    XCTAssertEqual(gpath(o.opts, "feature", "test", "active"), .bool(true))
   }
 
   func testFeatureOrderMapNoTestIsSorted() {
@@ -626,7 +628,7 @@ final class PipelineTest: XCTestCase {
     try authKeyed()
     let sdkopts = vm(("auth", authOpts("Bearer")))
     let (client, _) = plClient(sdkopts)
-    if let apikey = client.optionsMap().entries["apikey"]?.asString, apikey != "" { return }
+    if let apikey = SdkRunner.atHome(client.optionsMap()).entries["apikey"]?.asString, apikey != "" { return }
     XCTAssertNil(authPlaced(sdkopts, "stale"))
   }
 
@@ -634,7 +636,7 @@ final class PipelineTest: XCTestCase {
     try authKeyed()
     let sdkopts = vm(("apikey", .string("K")))
     let (client, _) = plClient(sdkopts)
-    if let auth = client.optionsMap().entries["auth"], !isNil(auth) { return }
+    if let auth = SdkRunner.atHome(client.optionsMap()).entries["auth"], !isNil(auth) { return }
     XCTAssertNil(authPlaced(sdkopts, "stale"))
   }
 }

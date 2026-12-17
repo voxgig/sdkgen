@@ -7,9 +7,8 @@
 
 import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
 
-import SCALAPACKAGE.core.{Config, Entity, Helpers, ProjectNameSDK}
-import SCALAPACKAGE.utility.Json
-import SCALAPACKAGE.utility.struct.Struct
+import SCALAPACKAGE.core.{Config, Entity, Feature, Helpers, OptionEntry, ProjectNameSDK}
+import SCALAPACKAGE.utility.{Json, OptionUtility}
 
 // Pass/fail accumulator shared by all generated entity/direct test objects.
 class SdkTestReport {
@@ -127,6 +126,166 @@ object SdkTestSupport {
     out
   }
 
+  // Each option the model sets elsewhere than the generator: from where, to where.
+  private lazy val TO_PATH: List[(String, String)] = moves(false)
+  private lazy val TO_HOME: List[(String, String)] = moves(true)
+
+  private def moves(back: Boolean): List[(String, String)] =
+    OptionUtility.OPTION.values().toArray(new Array[OptionEntry](0)).toList.sortBy(_.slot)
+      .filter(_.home != null)
+      .map(e => if (back) (e.path, e.home) else (e.home, e.path))
+      .sortBy(m => -m._1.split("\\.").length)
+
+  // Options a test writes at the generator's paths, at this SDK's model paths.
+  def atPath(opts: JMap[String, Object]): JMap[String, Object] = moved(opts, TO_PATH)
+
+  // Options this SDK hands back, where the generator sets them.
+  def atHome(opts: JMap[String, Object]): JMap[String, Object] = moved(opts, TO_HOME)
+
+  // Where this SDK's model sets what the generator sets at a path, and back.
+  def pathOf(home: String): String = renamed(home, TO_PATH)
+
+  def homeOf(path: String): String = renamed(path, TO_HOME)
+
+  private def renamed(path: String, moves: List[(String, String)]): String =
+    moves.filter(m => path == m._1 || path.startsWith(m._1 + ".")).maxByOption(_._1.length) match {
+      case Some((from, to)) => to + path.substring(from.length)
+      case None => path
+    }
+
+  private val ABSENT = new Object()
+
+  // Deepest first, each value leaves the maps it emptied and merges into a map
+  // already at its new path. A feature list is moved as the map it names.
+  private def moved(opts: JMap[String, Object], moves: List[(String, String)]): JMap[String, Object] = {
+    if (moves.isEmpty || opts == null) return opts
+    val out = copy(opts).asInstanceOf[JMap[String, Object]]
+    val list = out.get("feature") match {
+      case l: JList[_] => l.asInstanceOf[JList[Object]]
+      case _ => null
+    }
+    if (list != null) {
+      val fmap = new LinkedHashMap[String, Object]()
+      list.forEach(item => if (named(item)) {
+        val rest = copy(item).asInstanceOf[JMap[String, Object]]
+        rest.remove("name")
+        fmap.put(nameOf(item), rest)
+      })
+      out.put("feature", fmap)
+    }
+    for ((from, to) <- moves) {
+      val v = take(out, from.split("\\.", -1))
+      if (v ne ABSENT) put(out, to.split("\\.", -1), v)
+    }
+    if (list != null) {
+      val fmap = Option(Helpers.toMapAny(out.get("feature"))).getOrElse(new LinkedHashMap[String, Object]())
+      val rebuilt = new ArrayList[Object]()
+      val listed = new ArrayList[String]()
+      list.forEach(item =>
+        if (named(item)) {
+          listed.add(nameOf(item))
+          rebuilt.add(entry(nameOf(item), fmap.get(nameOf(item))))
+        }
+        else rebuilt.add(item))
+      fmap.forEach((name, rest) => if (!listed.contains(name)) rebuilt.add(entry(name, rest)))
+      out.put("feature", rebuilt)
+    }
+    out
+  }
+
+  private def named(item: Object): Boolean = item match {
+    case m: JMap[_, _] => m.get("name").isInstanceOf[String]
+    case _ => false
+  }
+
+  private def nameOf(item: Object): String = item.asInstanceOf[JMap[String, Object]].get("name").asInstanceOf[String]
+
+  private def entry(name: String, rest: Object): JMap[String, Object] = {
+    val out = new LinkedHashMap[String, Object]()
+    out.put("name", name)
+    rest match {
+      case m: JMap[_, _] => out.putAll(m.asInstanceOf[JMap[String, Object]])
+      case _ =>
+    }
+    out
+  }
+
+  private def copy(v: Object): Object = v match {
+    case m: JMap[_, _] =>
+      val out = new LinkedHashMap[String, Object]()
+      m.asInstanceOf[JMap[String, Object]].forEach((k, x) => out.put(k, copy(x)))
+      out
+    case _ => v
+  }
+
+  private def take(node: JMap[String, Object], keys: Array[String]): Object = {
+    val chain = new ArrayList[JMap[String, Object]]()
+    chain.add(node)
+    var at = node
+    var k = 0
+    while (at != null && k < keys.length - 1) {
+      at = Helpers.toMapAny(at.get(keys(k)))
+      if (at != null) chain.add(at)
+      k += 1
+    }
+    if (at == null || !at.containsKey(keys.last)) return ABSENT
+    val v = at.remove(keys.last)
+    var i = chain.size() - 1
+    while (0 < i && chain.get(i).isEmpty()) {
+      chain.get(i - 1).remove(keys(i - 1))
+      i -= 1
+    }
+    v
+  }
+
+  private def put(node: JMap[String, Object], keys: Array[String], v: Object): Unit = {
+    var at = node
+    for (key <- keys.init) {
+      if (!at.get(key).isInstanceOf[JMap[?, ?]]) at.put(key, new LinkedHashMap[String, Object]())
+      at = at.get(key).asInstanceOf[JMap[String, Object]]
+    }
+    (at.get(keys.last), v) match {
+      case (had: JMap[_, _], moving: JMap[_, _]) =>
+        val merged = new LinkedHashMap[String, Object](moving.asInstanceOf[JMap[String, Object]])
+        merged.putAll(had.asInstanceOf[JMap[String, Object]])
+        at.put(keys.last, merged)
+      case _ => at.put(keys.last, v)
+    }
+  }
+
+  // A client with features of a test's own, given as extend. Where this SDK
+  // retires that option, each active one joins the client after construction,
+  // at the end of its features, as the constructor would have added it.
+  def extendedClient(opts: JMap[String, Object]): ProjectNameSDK =
+    extendedClient(opts, (o: JMap[String, Object]) => new ProjectNameSDK(o))
+
+  def extendedClient(opts: JMap[String, Object],
+      build: JMap[String, Object] => ProjectNameSDK): ProjectNameSDK = {
+    val placed = atPath(opts)
+    val extend = OptionUtility.OPTION.get("extend")
+    if (extend == null || extend.retired == null || placed == null || !placed.get("extend").isInstanceOf[JList[?]]) {
+      return build(placed)
+    }
+    val rest = new LinkedHashMap[String, Object](placed)
+    val features = rest.remove("extend").asInstanceOf[JList[Object]]
+    val client = build(rest)
+    val root = client.getRootCtx()
+    val utility = client.getUtility()
+    features.forEach {
+      case f: Feature =>
+        val on = OptionUtility.featureOption(root, f.getName(), "active") match {
+          case b: java.lang.Boolean => b.booleanValue
+          case _ => f.getActive()
+        }
+        if (on) {
+          utility.featureAdd(root, f)
+          utility.featureInit(root, f)
+        }
+      case _ =>
+    }
+    client
+  }
+
   // Whether a client of these options would sign: its scheme is one the hmac
   // feature signs with.
   def signs(opts: JMap[String, Object]): Boolean = {
@@ -136,7 +295,7 @@ object SdkTestSupport {
       case l: JList[_] => l.toArray.toList.collect { case m: JMap[_, _] => m.asInstanceOf[JMap[String, Object]] }
       case _ => Nil
     }
-    val name = Struct.getpath(ProjectNameSDK.testSDK(null, scope).optionsMap(), java.util.List.of("auth", "scheme"))
+    val name = OptionUtility.walk(atHome(ProjectNameSDK.testSDK(null, atPath(scope)).optionsMap()), "auth.scheme")
     schemes.exists(s => name != null && name == s.get("name") && "hmac" == s.get("kind"))
   }
 
@@ -157,7 +316,7 @@ object SdkTestSupport {
         case l: JList[_] => l.toArray.toList.collect { case m: JMap[_, _] => m.asInstanceOf[JMap[String, Object]] }
         case _ => Nil
       }
-      val primary = placement(Struct.getpath(config, java.util.List.of("options", "auth")))
+      val primary = placement(OptionUtility.walk(atHome(Helpers.toMapAny(config.get("options"))), "auth"))
       schemes.find(s => "hmac" != s.get("kind") && primary == placement(s.get("auth"))) match {
         case Some(scheme) =>
           val auth = new LinkedHashMap[String, Object]()

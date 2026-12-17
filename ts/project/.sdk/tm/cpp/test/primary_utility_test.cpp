@@ -11,6 +11,7 @@
 // throws omni::OmniError naming the entry, which T_RUN records.
 
 #include <algorithm>
+#include <clocale>
 #include <cstdlib>
 #include <memory>
 #include <set>
@@ -530,6 +531,64 @@ static void makeFetchDefCompactBody() {
   ASSERT_EQ_VAL(getp(utility->makeFetchDef(ctx), "body"), Value(given), "expected the body as given");
 }
 
+static Value postSpec(const Value& body) {
+  return fhMap({
+      {"base", Value("http://localhost:8080")},
+      {"prefix", Value("")},
+      {"path", Value("items")},
+      {"suffix", Value("")},
+      {"params", vmap()},
+      {"query", vmap()},
+      {"headers", vmap()},
+      {"method", Value("POST")},
+      {"step", Value("start")},
+      {"body", body}});
+}
+
+static void makeFetchDefNumberDigits() {
+  auto c = client();
+  UtilityPtr utility = c->getUtility();
+  CtxPtr ctx = makeTestFullCtx(c, utility);
+  Value n = vlist({Value(1234567.89), Value(0.1234567890123456), Value(9007199254740993LL)});
+  ctx->spec = std::make_shared<Spec>(postSpec(fhMap({{"n", n}})));
+  ctx->result = std::make_shared<Result>(vmap());
+
+  ASSERT_EQ_VAL(getp(utility->makeFetchDef(ctx), "body"),
+                Value("{\"n\":[1234567.89,0.1234567890123456,9007199254740993]}"),
+                "expected every digit of each number");
+}
+
+static void makeFetchDefDecimalComma() {
+  const char* name = nullptr;
+  for (const char* candidate : {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "nl_NL.UTF-8"}) {
+    if (nullptr != std::setlocale(LC_ALL, candidate) &&
+        std::string(",") == std::localeconv()->decimal_point) {
+      name = candidate;
+      break;
+    }
+  }
+  struct RestoreLocale {
+    ~RestoreLocale() { std::setlocale(LC_ALL, "C"); }
+  } restore;
+  if (nullptr == name) {
+    std::cout << "primary_utility_test: the decimal-comma test was skipped: "
+                 "no decimal-comma locale is installed\n";
+    return;
+  }
+
+  auto c = client();
+  UtilityPtr utility = c->getUtility();
+  CtxPtr ctx = makeTestFullCtx(c, utility);
+  Value n = vlist({Value(53.3498053), Value(1234567.89)});
+  ctx->spec = std::make_shared<Spec>(postSpec(fhMap({{"n", n}})));
+  ctx->result = std::make_shared<Result>(vmap());
+
+  ASSERT_EQ_VAL(getp(utility->makeFetchDef(ctx), "body"), Value("{\"n\":[53.3498053,1234567.89]}"),
+                std::string("expected the body as the C locale writes it, under ") + name);
+  ASSERT_EQ_VAL(vs::parse_json("[53.3498053,1234567.89]"), n,
+                std::string("expected a response to read every digit, under ") + name);
+}
+
 // --- makeOptions ------------------------------------------------------------
 
 static void makeOptionsBasic() {
@@ -983,6 +1042,8 @@ int main(int argc, char** argv) {
   T_RUN(makeFetchDefBasic);
   T_RUN(makeFetchDefWithBody);
   T_RUN(makeFetchDefCompactBody);
+  T_RUN(makeFetchDefNumberDigits);
+  T_RUN(makeFetchDefDecimalComma);
   T_RUN(makeOptionsBasic);
   T_RUN(makeRequestBasic);
   T_RUN(makeResponseBasic);

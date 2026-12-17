@@ -397,7 +397,7 @@ ${fixtureIdentity(entity)}
             ["entity"] = entityData["existing"],
         };
 
-        var client = ${Name}SDK.TestSDK(options, extra);
+        var client = ${Name}SDK.TestSDK(options, TestRunner.AtPath(extra));
 
         // Generate idmap via transform, matching the TS pattern.
         var idmap = StructUtils.Transform(
@@ -463,7 +463,7 @@ ${fixtureIdentity(entity)}
                 },
                 extraOpts,
             });
-            client = new ${Name}SDK(Helpers.ToMapAny(mergedOpts));
+            client = new ${Name}SDK(TestRunner.AtPath(Helpers.ToMapAny(mergedOpts)));
         }
 
         var live = Equals(env["${ENVVAR.live}"], "TRUE");
@@ -1164,8 +1164,8 @@ function failureTests(Name: string, entity: ModelEntity, hasList: boolean): stri
 
         if (Fh.HasFeature("rbac"))
         {
-            var denied = ${Name}SDK.TestSDK(null,
-                ${map('["feature"] = ' + map('["rbac"] = ' + map('["active"] = true, ["deny"] = true')))});
+            var denied = ${Name}SDK.TestSDK(null, TestRunner.AtPath(
+                ${map('["feature"] = ' + map('["rbac"] = ' + map('["active"] = true, ["deny"] = true')))}));
             var denyerr = await Assert.ThrowsAnyAsync<${Name}Error>(async () =>
             {
                 await foreach (var _ in denied.${Entity}().Stream("list", null, null)) { }
@@ -1190,7 +1190,7 @@ function failureTests(Name: string, entity: ModelEntity, hasList: boolean): stri
     public void Unexpected()
     {
         var hook = new FailHook();
-        var client = new ${Name}SDK(new Dictionary<string, object?>
+        var client = TestRunner.ExtendedClient(new Dictionary<string, object?>
         {
             ["feature"] = ${map('["test"] = ' + map('["active"] = true'))},
             ["extend"] = new List<object?> { hook },
@@ -1221,8 +1221,8 @@ function failureTests(Name: string, entity: ModelEntity, hasList: boolean): stri
             Console.WriteLine("skip: feature not present in this SDK: validate");
             return;
         }
-        var client = ${Name}SDK.TestSDK(null,
-            ${map('["feature"] = ' + map('["validate"] = ' + map('["active"] = true')))});
+        var client = ${Name}SDK.TestSDK(null, TestRunner.AtPath(
+            ${map('["feature"] = ' + map('["validate"] = ' + map('["active"] = true')))}));
         var err = Assert.ThrowsAny<${Name}Error>(() => client.${Entity}().${Op}(
             ${map(args)}, null));
         Assert.Equal("validate_failed", err.Code);

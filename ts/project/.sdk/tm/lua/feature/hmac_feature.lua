@@ -11,6 +11,11 @@ local crypto = require("feature.hmac.crypto")
 local cleanmod = require("utility.clean")
 local media = require("utility.media")
 local transfer = require("utility.transfer")
+local optionmod = require("utility.option")
+
+local option = optionmod.option
+local OPTION = optionmod.OPTION
+local DERIVED = optionmod.DERIVED
 
 
 local HmacFeature = {}
@@ -24,14 +29,12 @@ end
 
 
 -- The chosen scheme's format; nil where the client authenticates some other way.
-local function signing_format(options)
-  if type(options) ~= "table" or options.auth == nil then
+local function signing_format(ctx)
+  local scheme = option(ctx, DERIVED.scheme)
+  if option(ctx, OPTION.auth) == nil or type(scheme) ~= "table" or scheme.kind ~= "hmac" then
     return nil
   end
-  if vs.getpath(options, "__derived__.scheme.kind") ~= "hmac" then
-    return nil
-  end
-  local format = vs.getpath(options, "__derived__.scheme.hmac")
+  local format = scheme.hmac
   return type(format) == "table" and format or nil
 end
 
@@ -200,7 +203,7 @@ function HmacFeature:init(ctx, options)
     client._hmac = { signed = 0, refused = 0 }
   end
 
-  self._format = signing_format(ctx.options)
+  self._format = signing_format(ctx)
   if self._format == nil then
     return
   end
@@ -247,24 +250,25 @@ end
 
 function HmacFeature:_sign(ctx, url, fetchdef)
   local format = self._format
-  local options = ctx.options or {}
-  local testmode = vs.getpath(options, "__derived__.testmode") == true
+  local testmode = option(ctx, DERIVED.testmode) == true
+  local secret = option(ctx, OPTION.password)
 
   local held = self:_held()
-  local id = filled(held) and held or options.apikey
-  if not filled(id) or not filled(options.secret) then
+  local id = filled(held) and held or option(ctx, OPTION.apikey)
+  if not filled(id) or not filled(secret) then
     if testmode then
       return fetchdef
     end
     return nil, self:_refuse(ctx, "hmac_credential",
-      "the hmac scheme signs with the apikey and secret options, and " ..
-      (filled(id) and "secret" or "apikey") .. " is not set")
+      "the hmac scheme signs with the " .. OPTION.apikey.path .. " and " ..
+      OPTION.password.path .. " options, and " ..
+      (filled(id) and OPTION.password or OPTION.apikey).path .. " is not set")
   end
 
-  local key = key_bytes(options.secret, format.decode)
+  local key = key_bytes(secret, format.decode)
   if key == nil then
-    return nil, self:_refuse(ctx, "hmac_secret", "the secret option is not " ..
-      tostring(format.decode))
+    return nil, self:_refuse(ctx, "hmac_secret", "the " .. OPTION.password.path ..
+      " option is not " .. tostring(format.decode))
   end
 
   local hashed = has(format.sign, "bodyhash") or has(format.value, "bodyhash")
@@ -278,7 +282,8 @@ function HmacFeature:_sign(ctx, url, fetchdef)
       " body cannot be hashed without buffering it")
   end
 
-  local seam = testmode and type(options.system) == "table" and options.system or {}
+  local seam = testmode and
+    { now = option(ctx, OPTION["system.now"]), nonce = option(ctx, OPTION["system.nonce"]) } or {}
   local host, path, query = split_url(url)
   local nonce = format.nonce or {}
   local values = {

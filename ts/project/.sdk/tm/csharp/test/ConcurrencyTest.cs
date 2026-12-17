@@ -30,7 +30,7 @@ public class ConcurrencyTest
     // A live client whose transport answers at once.
     private static ProjectNameSDK LiveClient()
     {
-        return new ProjectNameSDK(new Dictionary<string, object?>
+        return new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
         {
             ["auth"] = null,
             ["base"] = "http://concurrency.test/api",
@@ -40,7 +40,7 @@ public class ConcurrencyTest
                 ["fetch"] = (Func<string, Dictionary<string, object?>,
                     Dictionary<string, object?>>)Answer,
             },
-        });
+        }));
     }
 
     // Runs body on Width threads released together, and returns what they threw.

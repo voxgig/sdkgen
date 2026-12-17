@@ -17,12 +17,23 @@ let cookie_pair (wire : string) (v : value) : string =
   String.concat "; " pairs
 
 let prepare_headers_util (ctx : ctx) : value =
-  let options = client_options_map (cc ctx) in
-  let out =
-    match getp options "headers" with
-    | Noval -> empty_map ()
-    | h -> (match clone h with Map _ as m -> m | _ -> empty_map ())
-  in
+  let out = match clone (Sdk_option.option ctx (Sdk_option.entry "headers")) with
+    | Map _ as m -> m
+    | _ -> empty_map () in
+  (* A call's own headers replace the client's of the same name, whatever its case. *)
+  (match ctx.c_ctrl.ctrl_headers with
+   | Map _ as call ->
+     Sdk_clean.clean_add_sensitive ctx (jo [("headers", call)]);
+     List.iter (fun name ->
+         let lower = String.lowercase_ascii name in
+         List.iter (fun k ->
+             if String.lowercase_ascii k = lower then ignore (delprop out (Str k)))
+           (keysof out);
+         match getprop_raw call name with
+         | Noval | Null -> ()
+         | v -> setp out name v)
+       (keysof call)
+   | _ -> ());
   media_headers ctx.c_point out;
   (* A header argument replaces a default of the same name, whatever its
    * case. *)

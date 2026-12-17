@@ -19,9 +19,8 @@ func transferOf(_ ctx: Context?, _ fetchdef: VMap? = nil) -> VMap? {
   return gp(fetchdef, "transfer").asMap ?? ctx?.transfer ?? ctx?.ctrl.transfer
 }
 
-private func binaryOption(_ ctx: Context?, _ name: String) -> Value {
-  let options = ctx?.options ?? ctx?.client?.optionsMap()
-  return gpath(options, "feature", "binary", name)
+private func binaryOptions(_ ctx: Context?) -> VMap {
+  return featureOptions(ctx, "binary")
 }
 
 // The largest integer every target holds exactly: 2^53 - 1.
@@ -221,12 +220,13 @@ func governed(_ ctx: Context?, _ fetchdef: VMap?) -> Bool {
 
 // Zero switches a limit off.
 func transferLimits(_ ctx: Context?) -> (connect: Int, idle: Int) {
-  return (Int(numericOption(binaryOption(ctx, "connect"), Int64(transferConnect))),
-    Int(numericOption(binaryOption(ctx, "idle"), Int64(transferIdle))))
+  let opts = binaryOptions(ctx)
+  return (Int(numericOption(gp(opts, "connect"), Int64(transferConnect))),
+    Int(numericOption(gp(opts, "idle"), Int64(transferIdle))))
 }
 
 func transferHosts(_ ctx: Context?) -> [String] {
-  return (binaryOption(ctx, "hosts").asList?.items ?? []).compactMap { host -> String? in
+  return (gp(binaryOptions(ctx), "hosts").asList?.items ?? []).compactMap { host -> String? in
     guard let name = host.asString?.trimmingCharacters(in: .whitespaces), !name.isEmpty else {
       return nil
     }
@@ -353,8 +353,7 @@ func isIdempotent(_ ctx: Context?, _ fetchdef: VMap?) -> Bool {
   if idempotentMethods.contains(given.isEmpty ? "GET" : given) {
     return true
   }
-  let options = ctx?.options ?? ctx?.client?.optionsMap()
-  let configured = gpath(options, "feature", "idempotency", "header").asString ?? ""
+  let configured = featureOption(ctx, "idempotency", "header").asString ?? ""
   let name = (configured.isEmpty ? "idempotency-key" : configured).lowercased()
   return (gp(fetchdef, "headers").asMap?.entries.keys ?? []).contains { $0.lowercased() == name }
 }

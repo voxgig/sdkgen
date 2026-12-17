@@ -11,7 +11,6 @@ import java.util.concurrent.TimeUnit
 
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.SdkError
-import KOTLINPACKAGE.utility.struct.Struct
 
 /**
  * What a file transfer adds to the transport: its record on the fetch
@@ -47,10 +46,7 @@ object Transfer {
     return ctx?.transfer ?: ctx?.ctrl?.transfer
   }
 
-  private fun binaryOptions(ctx: Context?): Map<String, Any?> {
-    val options = ctx?.options ?: ctx?.client?.optionsMap()
-    return Struct.getpath(options, listOf("feature", "binary")) as? Map<String, Any?> ?: mapOf()
-  }
+  private fun binaryOptions(ctx: Context?): Map<String, Any?> = Option.featureOptions(ctx, "binary")
 
   // A whole number from zero to 2^53 - 1; anything else takes the default,
   // never "no limit".
@@ -315,7 +311,7 @@ object Transfer {
     if (IDEMPOTENT.contains(method)) {
       return true
     }
-    val header = Struct.getpath(ctx?.options, listOf("feature", "idempotency", "header"))
+    val header = Option.featureOption(ctx, "idempotency", "header")
     val name = (header as? String ?: "idempotency-key").lowercase()
     val headers = fetchdef?.get("headers") as? Map<*, *> ?: return false
     return headers.keys.any { name == it.toString().lowercase() }

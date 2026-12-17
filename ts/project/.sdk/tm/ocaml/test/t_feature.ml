@@ -596,7 +596,7 @@ let () =
         { (Sdk_runtime.default_ctxspec ()) with cs_opname = Some "load" } cl.cl_rootctx in
     let cleanopts = jo [("active", Bool active)] in
     (match keys with Str _ -> setp cleanopts "keys" keys | _ -> ());
-    ctx.c_options <- jo [("apikey", Str secret); ("clean", cleanopts)];
+    ctx.c_options <- at_path (jo [("apikey", Str secret); ("clean", cleanopts)]);
     ctx.c_config <- jo [("options", empty_map ())];
     let opts = cl.cl_utility.u_make_options ctx in
     (opts, ctx.c_cleancfg) in

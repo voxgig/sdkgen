@@ -38,6 +38,7 @@ package KOTLINPACKAGE.sdktest
 // answers when the option does not - is identical either way.
 
 import java.lang.reflect.Method
+import java.net.URLDecoder
 import java.util.Base64
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -110,25 +111,20 @@ class SecretsTest {
 
     private fun serve(url: String, fetchdef: MutableMap<String, Any?>): Any? {
       synchronized(lock) {
-        // The header value is SNAPSHOT here, not referenced: the retry path
+        // The credential is SNAPSHOT here, not referenced: the retry path
         // rewrites the same headers map in place, so a stored reference
         // would make every earlier record show the newest token.
-        var auth = ""
-        var hasAuth = false
         val values = mutableListOf<String>()
         val headers = fetchdef["headers"]
         if (headers is Map<*, *>) {
           for (e in headers.entries) {
-            if (CREDHEADER.equals(e.key.toString(), ignoreCase = true)) {
-              hasAuth = true
-              auth = e.value?.toString() ?: ""
-            }
             values.add(e.value?.toString() ?: "")
           }
         }
         val body = fetchdef["body"]
         val named = headers as? Map<*, *>
-        recorded.add(Call(url, auth, hasAuth, if (body is String) body else "", fetchdef["redirect"],
+        val auth = placed(url, named)
+        recorded.add(Call(url, auth ?: "", null != auth, if (body is String) body else "", fetchdef["redirect"],
           values.joinToString("\n"), named?.get("content-type") as? String ?: "",
           named?.get("authorization") as? String ?: ""))
 
@@ -177,20 +173,64 @@ class SecretsTest {
   companion object {
     const val BASE = "http://secrets.test/api"
 
-    // The header the credential travels in: the DEFAULT client's auth.name,
-    // lower-cased as prepareAuth sends it. Read from a default client
-    // because a test's `auth: null` leaves no name to read.
-    val CREDHEADER: String by lazy {
-      val auth = ProjectNameSDK.testSDK(null, keyed(null)).optionsMap()["auth"]
-      val name = if (auth is Map<*, *>) auth["name"] else null
-      if (name is String && "" != name) name.lowercase() else "authorization"
+    // Where the credential travels, as the config says prepareAuth places
+    // it, and under the DEFAULT client's auth.name, a header's lower-cased.
+    // Read from a default client because a test's `auth: null` leaves no
+    // name to read.
+    val CREDIN: String by lazy {
+      val options = Helpers.toMapAny(Config.sharedConfig()["options"]) ?: mapOf<String, Any?>()
+      val auth = RunnerSupport.atHome(options)["auth"] as? Map<*, *>
+      auth?.get("in") as? String ?: "header"
     }
+
+    val CREDNAME: String by lazy {
+      val auth = RunnerSupport.atHome(
+        ProjectNameSDK.testSDK(null, RunnerSupport.atPath(keyed(null))).optionsMap())["auth"]
+      val name = if (auth is Map<*, *>) auth["name"] else null
+      if (name !is String || "" == name) "authorization"
+      else if ("header" == CREDIN) name.lowercase() else name
+    }
+
+    // The credential a request carries where the scheme places it. A request
+    // carrying it more than once reads as every copy, joined, so one still
+    // holding the refused credential fails.
+    fun placed(url: String?, headers: Map<*, *>?): String? {
+      val found = mutableListOf<String>()
+      if ("query" == CREDIN) {
+        val at = url?.indexOf('?') ?: -1
+        for (pair in if (null == url || at < 0) listOf<String>() else url.substring(at + 1).split("&")) {
+          if (CREDNAME == URLDecoder.decode(pair.substringBefore("="), Charsets.UTF_8)) {
+            found.add(URLDecoder.decode(pair.substringAfter("=", ""), Charsets.UTF_8))
+          }
+        }
+      } else if ("cookie" == CREDIN) {
+        for (piece in (headers?.get("cookie")?.toString() ?: "").split(";")) {
+          val cookie = piece.trim()
+          if (CREDNAME == cookie.substringBefore("=")) {
+            found.add(cookie.substringAfter("=", ""))
+          }
+        }
+      } else {
+        for (e in headers?.entries.orEmpty()) {
+          if (CREDNAME.equals(e.key.toString(), ignoreCase = true)) {
+            found.add(e.value?.toString() ?: "")
+          }
+        }
+      }
+      return if (found.isEmpty()) null else found.joinToString(", ")
+    }
+
+    fun credentialOf(fetchdef: Map<String, Any?>): String? =
+      placed(fetchdef["url"] as? String, fetchdef["headers"] as? Map<*, *>)
 
     // The form prepareAuth writes, from the DEFAULT client's auth: under
     // Basic the token is the key half of the encoded pair, and a prefix is
-    // space-joined.
+    // space-joined. The query and the cookie take the key as it is.
     val CREDFORM: Pair<String, Boolean> by lazy {
-      val auth = ProjectNameSDK.testSDK(null, keyed(null)).optionsMap()["auth"] as? Map<*, *>
+      val auth = if ("header" == CREDIN)
+        RunnerSupport.atHome(
+          ProjectNameSDK.testSDK(null, RunnerSupport.atPath(keyed(null))).optionsMap())["auth"] as? Map<*, *>
+      else null
       Pair(auth?.get("prefix") as? String ?: "", true == auth?.get("basic"))
     }
 
@@ -241,10 +281,10 @@ class SecretsTest {
         "allow" to linkedMapOf<String, Any?>("op" to "direct,graphql"),
         "feature" to grantOpts(linkedMapOf(), clientStore()),
       ))
-      var client = ProjectNameSDK(LinkedHashMap(opts))
+      var client = ProjectNameSDK(RunnerSupport.atPath(opts))
       if (client.features.none { it is SecretsFeature }) {
         opts["extend"] = mutableListOf<Any?>(SecretsFeature())
-        client = ProjectNameSDK(opts)
+        client = RunnerSupport.extendedClient(opts)
       }
       val err = client.direct(linkedMapOf<String, Any?>("path" to "/thing"))["err"] as? Throwable
       return err?.message ?: "sent"
@@ -270,7 +310,7 @@ class SecretsTest {
 
   private fun credentialIs(header: String?, token: String, secret: String = "") {
     assertEquals(credential(token, secret), header,
-      "expected the $CREDHEADER header to carry $token")
+      "expected the $CREDIN $CREDNAME to carry $token")
   }
 
   private fun map(vararg pairs: Pair<String, Any?>): MutableMap<String, Any?> =
@@ -307,7 +347,7 @@ class SecretsTest {
       if (extend) {
         use["extend"] = mutableListOf<Any?>(SecretsFeature())
       }
-      ProjectNameSDK(use)
+      RunnerSupport.extendedClient(use)
     }
   }
 
@@ -410,7 +450,8 @@ class SecretsTest {
       return
     }
     Assumptions.assumeTrue(
-      true == Helpers.toMapAny(Config.sharedConfig()["options"])?.containsKey("auth"),
+      RunnerSupport.atHome(Helpers.toMapAny(Config.sharedConfig()["options"]) ?: linkedMapOf())
+        .containsKey("auth"),
       "this SDK's config declares no auth, so it places no credential",
     )
     Assumptions.assumeTrue(null != RunnerSupport.keyed(null), RunnerSupport.UNKEYED)
@@ -421,10 +462,9 @@ class SecretsTest {
 
   @Test
   fun inactiveApikeyOptionBehavesExactlyAsBefore() {
-    val client = ProjectNameSDK.testSDK(null, keyed(map("apikey" to "OPTKEY01")))
+    val client = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(keyed(map("apikey" to "OPTKEY01"))))
     val fetchdef = client.prepare(map("path" to "/"))
-    val headers = fetchdef["headers"] as MutableMap<String, Any?>
-    credentialIs(headers[CREDHEADER] as? String, "OPTKEY01")
+    credentialIs(credentialOf(fetchdef), "OPTKEY01")
 
     // No runtime activation, no extend: the feature must not be installed,
     // whatever this project's model says.
@@ -434,11 +474,10 @@ class SecretsTest {
 
   @Test
   fun inactiveNoApikeyMeansNoCredentialHeader() {
-    val client = ProjectNameSDK.testSDK(null, keyed(null))
+    val client = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(keyed(null)))
     val fetchdef = client.prepare(map("path" to "/"))
-    val headers = fetchdef["headers"] as MutableMap<String, Any?>
-    assertFalse(headers.containsKey(CREDHEADER),
-      "unexpected $CREDHEADER header: " + headers[CREDHEADER])
+    val found = credentialOf(fetchdef)
+    assertNull(found, "unexpected $CREDIN $CREDNAME: $found")
   }
 
   // ===================================================================
@@ -483,7 +522,7 @@ class SecretsTest {
     // And the shared options map stays FROZEN: prepareAuth clones it on
     // every request, so a feature writing to it would race every concurrent
     // operation.
-    assertEquals("", client.optionsMap()["apikey"],
+    assertEquals("", RunnerSupport.atHome(client.optionsMap())["apikey"],
       "the options map must stay unwritten after construction")
   }
 
@@ -654,7 +693,7 @@ class SecretsTest {
 
     // The suppression survives option validation rather than being replaced
     // by the optspec's default auth map.
-    val opts = client.optionsMap()
+    val opts = RunnerSupport.atHome(client.optionsMap())
     assertTrue(opts.containsKey("auth"), "options.auth must stay present")
     assertNull(opts["auth"], "options.auth must stay a null")
   }
@@ -1199,22 +1238,24 @@ class SecretsTest {
   // re-placed token is what prepareAuth places with it as the credential.
   @Test
   fun aTokenBoughtOnARefusalIsRePlacedAsPrepareAuthPlacesItForTheSameOptions() {
-    for (basic in listOf(false, true)) {
+    val basics = listOf(false, true)
+    for (basic in basics) {
       val auth = { if (basic) map("basic" to true) else map() }
       val w = Wire()
       w.apistatus = listOf(401, 200)
       exchangeClient(w, "REFRESH01", null, map("secret" to "PASS01", "auth" to auth()))
         .direct(map("path" to "/thing"))
 
-      val fetchdef = ProjectNameSDK.testSDK(null,
-        keyed(map("secret" to "PASS01", "auth" to auth(), "apikey" to "ACCESS02")))
+      val fetchdef = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(
+        keyed(map("secret" to "PASS01", "auth" to auth(), "apikey" to "ACCESS02"))))
         .prepare(map("path" to "/"))
-      val headers = fetchdef["headers"] as MutableMap<String, Any?>
 
       assertEquals(2, w.api().size, "expected the request to be retried")
-      assertEquals(headers[CREDHEADER], w.api()[1].auth,
+      assertEquals(credentialOf(fetchdef), w.api()[1].auth,
         "auth ${auth()}: the re-placed token differs from prepareAuth's")
     }
+    println("secrets: re-placed " + basics.size + " bought token(s) in the " + CREDIN +
+      " as prepareAuth places one")
   }
 
   // The refresh grant renews a token past its expires_in before it is sent,
@@ -1556,7 +1597,7 @@ class SecretsTest {
       if (extend) {
         opts["extend"] = mutableListOf<Any?>(SecretsFeature())
       }
-      ProjectNameSDK.testSDK(null, keyed(opts))
+      RunnerSupport.extendedClient(keyed(opts)) { ProjectNameSDK.testSDK(null, it) }
     }
 
     client.direct(map("path" to "/thing"))
@@ -1645,7 +1686,7 @@ class SecretsTest {
       if (extend) {
         opts["extend"] = mutableListOf<Any?>(SecretsFeature())
       }
-      ProjectNameSDK(keyed(opts))
+      RunnerSupport.extendedClient(keyed(opts))
     }
 
   // The direct call's result, and its error message (the result when none).
@@ -1825,9 +1866,12 @@ class SecretsTest {
 
   @Test
   fun authOffPlacesNoCredentialAndBuysNoToken() {
-    val declared = true == Helpers.toMapAny(Config.sharedConfig()["options"])?.containsKey("auth")
+    val declared = true ==
+      Helpers.toMapAny(Config.sharedConfig()["options"])?.let { RunnerSupport.atHome(it) }?.containsKey("auth")
     val secrets = listOf("OFFKEY01", "OFFKEY02", "OFFREFRESH01", "ACCESS01")
-    val carries = { call: Call -> call.hasAuth || secrets.any { call.values.contains(it) } }
+    val carries = { call: Call ->
+      call.hasAuth || secrets.any { call.values.contains(it) || call.url.contains(it) }
+    }
     val sent = mutableListOf<Call>()
     var bought = 0
 

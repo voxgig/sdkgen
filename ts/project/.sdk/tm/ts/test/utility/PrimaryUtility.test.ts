@@ -534,6 +534,21 @@ describe('PrimaryUtility', async () => {
   })
 
 
+  test('makeFetchDef-number-digits', () => {
+    const ctx = makeFullCtx()
+    const body = { n: [1234567.89, 0.1234567890123456] }
+    ctx.spec = {
+      base: 'http://localhost:8080', prefix: '', path: 'items', suffix: '',
+      params: {}, query: {}, headers: {}, method: 'POST', step: 'start', body,
+    } as any
+
+    const fetchdef = utility.makeFetchDef(ctx)
+    ok(!(fetchdef instanceof Error))
+    equal(fetchdef.body, '{"n":[1234567.89,0.1234567890123456]}')
+    deepStrictEqual(JSON.parse(fetchdef.body), body)
+  })
+
+
   test('featureAdd', () => {
     const ctx = makeCtx()
     const startLen = client._features.length

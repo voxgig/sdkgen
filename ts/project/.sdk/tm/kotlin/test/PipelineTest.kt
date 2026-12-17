@@ -26,6 +26,7 @@ import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.core.Spec
 import KOTLINPACKAGE.core.Utility
 import KOTLINPACKAGE.feature.BaseFeature
+import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.struct.Struct
 import KOTLINPACKAGE.sdktest.FeatureHarness.FhLetGo
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhErrCode
@@ -37,7 +38,7 @@ import KOTLINPACKAGE.sdktest.FeatureHarness.fhResponse
 class PipelineTest {
 
   private fun plClient(sdkopts: MutableMap<String, Any?>?): ProjectNameSDK {
-    return ProjectNameSDK.testSDK(null, sdkopts)
+    return ProjectNameSDK.testSDK(null, sdkopts?.let { RunnerSupport.atPath(it) })
   }
 
   private fun plCtx(client: ProjectNameSDK, utility: Utility, ctrl: MutableMap<String, Any?>?): Context {
@@ -53,11 +54,13 @@ class PipelineTest {
 
   // --- feature order ------------------------------------------------------
 
-  // resolveOpts runs makeOptions over an options.feature value (map or list)
-  // and returns the derived options so __derived__.featureorder can be
-  // asserted. The config declares each feature named here: makeOptions
-  // refuses any other.
-  private fun resolveOpts(feature: Any?): MutableMap<String, Any?> {
+  // The options makeOptions resolves, and the context whose table holds the
+  // order it derives.
+  private data class Resolved(val opts: MutableMap<String, Any?>, val ctx: Context)
+
+  // resolveOpts runs makeOptions over an options.feature value (map or list).
+  // The config declares each feature named here: makeOptions refuses any other.
+  private fun resolveOpts(feature: Any?): Resolved {
     val client = plClient(null)
     val utility = client.getUtility()
     val options = linkedMapOf<String, Any?>("feature" to feature)
@@ -67,14 +70,14 @@ class PipelineTest {
     val ctxmap = linkedMapOf<String, Any?>()
     ctxmap["client"] = client
     ctxmap["utility"] = utility
-    ctxmap["options"] = options
+    ctxmap["options"] = RunnerSupport.atPath(options)
     ctxmap["config"] = cfg
     val ctx = utility.makeContext(ctxmap, client.getRootCtx())
-    return utility.makeOptions(ctx)
+    return Resolved(utility.makeOptions(ctx), ctx)
   }
 
-  private fun featureOrder(opts: MutableMap<String, Any?>): String {
-    val raw = Struct.getpath(opts, listOf("__derived__", "featureorder"))
+  private fun featureOrder(resolved: Resolved): String {
+    val raw = Option.option(resolved.ctx, Option.DERIVED.featureorder)
     val names = mutableListOf<String>()
     if (raw is List<*>) {
       for (o in raw) {
@@ -102,8 +105,8 @@ class PipelineTest {
     val o = resolveOpts(feature)
     assertEquals("metrics,test", featureOrder(o))
     // The list is normalized to a map for merge/init; opts are preserved.
-    assertEquals(true, Struct.getpath(o, listOf("feature", "metrics", "active")))
-    assertEquals(true, Struct.getpath(o, listOf("feature", "test", "active")))
+    assertEquals(true, Struct.getpath(o.opts, listOf("feature", "metrics", "active")))
+    assertEquals(true, Struct.getpath(o.opts, listOf("feature", "test", "active")))
   }
 
   @Test
@@ -740,7 +743,7 @@ class PipelineTest {
     val sdkopts = authKeyed(fhMap("auth", fhMap("prefix", "Bearer", "basic", false)))
     val cred = AuthCredential.discover(authScheme(sdkopts))
     val client = plClient(sdkopts)
-    val options = client.optionsMap()
+    val options = RunnerSupport.atHome(client.optionsMap())
     val apikey = options["apikey"]
     if (apikey is String && "" != apikey) {
       // SDK options carry a configured apikey; case not reproducible here.
@@ -758,7 +761,7 @@ class PipelineTest {
     val sdkopts = authKeyed(fhMap("apikey", "K"))
     val cred = AuthCredential.discover(authScheme(sdkopts))
     val client = plClient(sdkopts)
-    val options = client.optionsMap()
+    val options = RunnerSupport.atHome(client.optionsMap())
     if (options["auth"] != null) {
       // Option validation supplies an auth shape for this SDK.
       return
@@ -777,7 +780,9 @@ class PipelineTest {
     val utility = client.getUtility()
     val ctx = plCtx(client, utility, null)
     ctx.op = Operation(fhMap("name", "load", "entity", "episode", "input", "match", "points", points))
-    ctx.options = fhMap("allow", fhMap("op", allow))
+    // Options of its own, read as given: a context with no table.
+    ctx.optable = null
+    ctx.options = RunnerSupport.atPath(fhMap("allow", fhMap("op", allow)))
     ctx.reqmatch = reqmatch
     ctx.match = linkedMapOf()
     return try {

@@ -334,7 +334,7 @@ object FeatureHarness {
     server: FetcherFn?,
     vararg features: FhFeature,
   ): FhHarness {
-    val client = ProjectNameSDK.testSDK(null, sdkopts)
+    val client = ProjectNameSDK.testSDK(null, sdkopts?.let { RunnerSupport.atPath(it) })
     client.features = mutableListOf()
 
     val utility = client.getUtility()

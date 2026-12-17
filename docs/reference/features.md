@@ -523,6 +523,13 @@ of the way of your API's own surface.
 `onEntry`, `exporter`, `sink`) so records can be forwarded as they happen
 instead of polled.
 
+A record belongs to the client rather than to one call, so every request the
+client makes updates the same record. Where requests run at once, each one
+is still counted once, and a field that holds a last value (`last`,
+`lastRequestId`, `ms`) holds the value of the request that updated the
+record most recently, which need not be the request that started last. Read
+a record once the requests it describes have returned.
+
 ### Deterministic tests
 
 Every feature that measures time or invents an identifier takes an
@@ -1801,6 +1808,13 @@ exchange buys, is the key half of the pair, as `apikey` is. The feature
 writes the header `prepareAuth` writes for it: `Basic` and the base64 of
 the value joined to the `secret` option by a colon, so the secret survives
 a token bought on a refusal.
+
+**Where the credential goes.** The value the chain resolves, and a token the
+exchange buys on a refusal, go where `prepareAuth` places a credential for
+the scheme the API declares: the header the scheme names, a parameter of the
+query, or a pair in the `cookie` header beside the request's other cookies.
+The request sent again after a refusal carries the new token there, and no
+longer the one refused.
 
 **Seam:** `PreSpec` (awaited), plus a transport wrapper installed only when
 `exchange.active`. Resolution is async and the auth header is built

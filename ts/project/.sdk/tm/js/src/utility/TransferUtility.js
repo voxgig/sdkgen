@@ -427,14 +427,15 @@ function letGo(source, reason) {
 }
 
 
-// An answer the SDK does not hand on, its body unread.
+// An answer the SDK does not hand on, its body unread. The cancel is not
+// waited on: a teed body's settles only once its twin is cancelled or read.
 /**
  * @param {any} res
  * @returns {Promise<void>}
  */
 async function cancelBody(res) {
   try {
-    await letGo(res?.stream ?? res?.body)
+    Promise.resolve(letGo(res?.stream ?? res?.body)).catch(() => undefined)
   }
   catch (_e) { }
 }

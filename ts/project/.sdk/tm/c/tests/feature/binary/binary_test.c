@@ -2868,6 +2868,52 @@ static bool h34_raw(void) {
   return NULL == WRITE0 || h34_case(false);
 }
 
+// The same rule holds a file given as data, a string here.
+static bool h34_data_case(const Slot* slot, const char* name) {
+  static const char* refusals[][2] = {
+    { "https://elsewhere.test/moved", "an upload never follows a redirect to another origin" },
+    { NULL, "it names no location" },
+  };
+  int statuses[] = { 307, 308 };
+  for (size_t i = 0; i < 2; i++) {
+    MOVED = statuses[i];
+    for (size_t j = 0; j < 3; j++) {
+      MOVED_TO = j < 2 ? refusals[j][0] : "/moved";
+      ProjectNameSDK* sdk = scripted(moved_once, NULL, NULL);
+      Entity* e = sdk_entity(sdk, slot->entity, NULL);
+      voxgig_value* data = call_data(slot);
+      setp(data, name, v_str("DATA-FILE"));
+      PNError* err = NULL;
+      if (0 == strcmp(slot->op, "update")) entity_update_with(e, data, NULL, 0, NULL, &err);
+      else if (0 == strcmp(slot->op, "patch")) entity_patch_with(e, data, NULL, 0, NULL, &err);
+      else entity_create_with(e, data, NULL, 0, NULL, &err);
+      if (j < 2) {
+        EXPECT_CODE(err, "binary_redirect_refused");
+        EXPECT(NULL != strstr(err->msg, refusals[j][1]), err->msg);
+        EXPECT(1 == CALLS, "a refused redirect was followed");
+      } else {
+        EXPECT(NULL == err && 2 == CALLS, NULL == err ? "a same-origin 307 or 308 was not followed"
+          : err->msg);
+        char* first = drain_body(CALL_DEF[0]);
+        char* again = drain_body(CALL_DEF[1]);
+        bool same = strlen(first) == strlen(again) && NULL != strstr(again, "DATA-FILE");
+        free(first);
+        free(again);
+        EXPECT(same, "the body was not sent again whole");
+      }
+    }
+  }
+  return true;
+}
+
+static bool h34_data_multipart(void) {
+  return NULL == PART0 || h34_data_case(PART0, PART0->field);
+}
+
+static bool h34_data_raw(void) {
+  return NULL == WRITE0 || h34_data_case(WRITE0, "$body");
+}
+
 // ---- H22, B10, H29, A11, A6 ------------------------------------------------------------
 
 static BinaryHandle* PROGRESS_HANDLE = NULL;
@@ -6881,10 +6927,14 @@ int main(void) {
   }
   if (NULL != PART0) {
     wire("H34: a multipart create answered 307 or 308 follows by the upload rule, or fails", h34_multipart);
+    wire("H34: a multipart create sending a file as data follows a 307 or 308 by the upload rule, "
+      "or fails", h34_data_multipart);
   }
   if (NULL != WRITE0) {
     wire("H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or "
       "fails", h34_raw);
+    wire("H34: a plain operation sending a file as data in $body follows a 307 or 308 by the upload "
+      "rule, or fails", h34_data_raw);
   }
   if (any) printf("binary: transport ran %d case(s), %d failed\n", WIRE_RAN, WIRE_FAILED);
   else lacking("transport", ONLY_SESSIONS);

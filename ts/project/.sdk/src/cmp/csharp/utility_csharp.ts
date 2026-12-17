@@ -8,7 +8,15 @@ import {
   safeVarName,
   canonScalarKey,
   requiredItems,
+  envName,
+  fact,
+  optionPairs,
+  serverVariableOption,
 } from '@voxgig/sdkgen'
+
+import type { OptionPairs } from '@voxgig/sdkgen'
+
+import { KIT } from '@voxgig/apidef'
 
 import {
   clone,
@@ -228,8 +236,50 @@ function csListMatch(entity: any): string {
 }
 
 
+// A Dictionary of option pairs, each at its record's path, nested as the
+// pairs are, `indent` levels in. A block is one line where `inline` says so.
+function csOptionMap(pairs: OptionPairs, indent: number = 0,
+  inline: (block: OptionPairs) => boolean = () => false): string {
+  const value = (v: any, depth: number): string =>
+    Array.isArray(v) ? csOptionMap(v, depth, inline) : v
+  if (inline(pairs)) {
+    return 'new Dictionary<string, object?> { ' + pairs.map(([key, v]) =>
+      '[' + csStringLiteral(key) + '] = ' + value(v, indent)).join(', ') + ' }'
+  }
+  const pad = '    '.repeat(indent)
+  const inner = '    '.repeat(indent + 1)
+  return 'new Dictionary<string, object?>\n' + pad + '{' + pairs.map(([key, v]) =>
+    '\n' + inner + '[' + csStringLiteral(key) + '] = ' + value(v, indent + 1) + ',').join('') +
+    '\n' + pad + '}'
+}
+
+
+// The options a quick start's client is given: its credential read from the
+// environment where the start shows one, and each server variable the URL has
+// no default for.
+function quickOptions(model: any, showKey: boolean, showSecret: boolean): OptionPairs {
+  const env = (name: string) => `Environment.GetEnvironmentVariable("${envName(model)}_${name}")`
+  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  return optionPairs(model, [
+    ...(showKey ? [['apikey', env('APIKEY')] as [string, any]] : []),
+    ...(showSecret ? [['password', env('SECRET')] as [string, any]] : []),
+    ...(0 === svars.length ? [] : [[serverVariableOption(model),
+      svars.map((v: any) => [v.name, `"<${v.name}>"`])] as [string, any]]),
+  ])
+}
+
+
+function quickClient(model: any, options: OptionPairs): string {
+  const SDK = model.const.Name + 'SDK'
+  return 0 === options.length ? `new ${SDK}()` : `new ${SDK}(${csOptionMap(options)})`
+}
+
+
 export {
   csListMatch,
+  csOptionMap,
+  quickClient,
+  quickOptions,
   csLit,
   clean,
   csPascalName,

@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"GOMODULE/core"
@@ -19,6 +20,7 @@ type RetryFeature struct {
 	options map[string]any
 
 	// Activity tracking (mirrors the ts client._retry record).
+	mu       sync.Mutex
 	Attempts int
 	Retries  []map[string]any
 }
@@ -282,8 +284,6 @@ func fimfFixdate(s string) (int64, bool) {
 }
 
 func (f *RetryFeature) track(attempt int, res any, err error, wait int) {
-	f.Attempts++
-
 	entry := map[string]any{
 		"attempt": attempt,
 		"wait":    wait,
@@ -294,5 +294,9 @@ func (f *RetryFeature) track(attempt int, res any, err error, wait int) {
 	if err != nil {
 		entry["error"] = err.Error()
 	}
+
+	f.mu.Lock()
+	f.Attempts++
 	f.Retries = append(f.Retries, entry)
+	f.mu.Unlock()
 }

@@ -531,7 +531,7 @@ ${authActive ? `      envm[${lit(ENVVAR.apikey)}] = ""\n` : ''}${authSecret ? ` 
         // sdk-test-control.json's test.client.options seeds the live
         // client; the generated fields below overwrite anything they name.
         val mergedOpts = RunnerSupport.liveClientOptions()
-${authActive ? `        mergedOpts["apikey"] = env[${lit(ENVVAR.apikey)}]\n` : ''}${authSecret ? `        mergedOpts["secret"] = env[${lit(ENVVAR.secret)}]\n` : ''}${serverLiveField}        setup.client = ${SDK}(mergedOpts)
+${authActive ? `        mergedOpts["apikey"] = env[${lit(ENVVAR.apikey)}]\n` : ''}${authSecret ? `        mergedOpts["secret"] = env[${lit(ENVVAR.secret)}]\n` : ''}${serverLiveField}        setup.client = ${SDK}(RunnerSupport.atPath(mergedOpts))
         setup.live = true
 
         var idmap: MutableMap<String, Any?> = linkedMapOf()
@@ -563,10 +563,10 @@ ${exampleIds.map(([key, ex]) => `        if (idmap[${lit(key)}] == null) idmap[$
             "body", body)
       }
 
-      setup.client = ${SDK}(jm(
+      setup.client = ${SDK}(RunnerSupport.atPath(jm(
           "auth", null,
           "base", "http://localhost:8080",
-          "system", jm("fetch", mockFetch)))
+          "system", jm("fetch", mockFetch))))
       setup.live = false
       setup.idmap = linkedMapOf()
       setup.body = body

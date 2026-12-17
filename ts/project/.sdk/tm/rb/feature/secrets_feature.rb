@@ -23,7 +23,7 @@
 # the chain is broken. The transport is the ONE seam every wire path
 # crosses (utility/make_request.rb and Main's raw_request both call
 # `utility.fetcher`), so the wrapper installed in `init` resolves there,
-# rewrites the credential header prepare_auth built, and refuses the
+# rewrites the credential prepare_auth placed, and refuses the
 # request outright when a provider errors.
 #
 # MISS vs ERROR (sekreto's invariant): a provider MISS falls through - the
@@ -53,6 +53,7 @@ require_relative 'base_feature'
 require_relative '../utility/struct/voxgig_struct'
 require_relative '../utility/fetcher'
 require_relative '../utility/option'
+require_relative '../utility/prepare_headers'
 require_relative 'secrets/voxgig_sekreto'
 
 class ProjectNameSecretsFeature < ProjectNameBaseFeature
@@ -102,6 +103,21 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     nil
   end
 
+  # The URL with the credential's pair in its query, as make_url writes one,
+  # holding the token in place of the one the API refused; with no token the
+  # pair is taken out.
+  def self.requery(url, name, token)
+    key = ProjectNameStruct.escurl(name)
+    base, sep, query = url.to_s.partition("?")
+    pairs = sep.empty? ? [] : query.split("&")
+    kept = pairs.reject { |pair| key == pair.split("=", 2)[0] }
+    unless token.nil?
+      first = pairs.index { |pair| key == pair.split("=", 2)[0] } || kept.length
+      kept.insert(first, key + "=" + ProjectNameStruct.escurl(token))
+    end
+    kept.empty? ? base : base + "?" + kept.join("&")
+  end
+
   def initialize
     super
     @version = "0.1.0"
@@ -113,6 +129,8 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     @options = {}
     @declared = false
     @basic = false
+    @where = "header"
+    @credname = "Authorization"
 
     @secretname = "apikey"
     @cache = true
@@ -160,6 +178,10 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     @basic = (@declared &&
       ProjectNameUtilities.config_option(ctx, ProjectNameUtilities::OPTION["auth.basic"]) == true) ||
       (schemes.is_a?(Array) && schemes.any? { |s| s.is_a?(Hash) && "basic" == s["kind"] })
+    where = ProjectNameUtilities.config_option(ctx, ProjectNameUtilities::OPTION["auth.in"])
+    @where = ["query", "cookie"].include?(where) ? where : "header"
+    @credname = _str(ProjectNameUtilities.config_option(ctx, ProjectNameUtilities::OPTION["auth.name"]),
+      "Authorization")
 
     return unless @active
 
@@ -291,13 +313,13 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
 
     _renew
 
-    # Inject the resolved credential into THIS request's header, the way
-    # prepare_auth built it, from the same options.auth.prefix so the two
-    # cannot drift. An EMPTY credential removes the header: with the
-    # feature active the chain is the authority, and an uncached miss after
-    # an earlier hit (a revoked secret) must stop transmitting the value
-    # prepare_auth placed from this feature's own earlier credential.
-    _inject(fetchdef, credential)
+    # Inject the resolved credential into THIS request, where prepare_auth
+    # placed it, from the same options.auth.prefix so the two cannot drift.
+    # An EMPTY credential removes it: with the feature active the chain is
+    # the authority, and an uncached miss after an earlier hit (a revoked
+    # secret) must stop transmitting the value prepare_auth placed from this
+    # feature's own earlier credential.
+    url = _inject(url, fetchdef, credential)
 
     return inner.call(ctx, url, fetchdef) if @exchange.nil?
 
@@ -440,9 +462,9 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
   # Buy a token and try the request again when the API says the current one
   # is spent.
   #
-  # The retry rewrites the credential header IN PLACE on the fetchdef,
-  # because the header was built by the synchronous prepare_auth before
-  # this request left, and it carries the token that just failed.
+  # The retry places the credential again, because the synchronous
+  # prepare_auth placed it before this request left, and it carries the
+  # token that just failed.
   def _with_refresh(ctx, url, fetchdef, inner)
     # A refusal of an unauthenticated request is not an expired token, and
     # retrying would transmit the credential that auth off withholds.
@@ -481,7 +503,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
         end
       end
 
-      _inject(fetchdef, token)
+      url = _inject(url, fetchdef, token)
 
       attempt += 1
     end
@@ -644,12 +666,31 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     @statelock.synchronize { @cred = value }
   end
 
-  # Rebuild the credential header from the credential, exactly as
-  # prepare_auth builds it.
-  def _inject(fetchdef, token)
-    return unless fetchdef.is_a?(Hash)
-    headers = fetchdef["headers"]
-    return unless headers.is_a?(Hash)
+  # Rebuild the credential from the token where prepare_auth places it, and
+  # exactly as it builds it: a header, the query of the URL it returns, or
+  # the cookie.
+  def _inject(url, fetchdef, token)
+    headers = fetchdef.is_a?(Hash) ? fetchdef["headers"] : nil
+
+    unless "header" == @where
+      name = _str(_option("auth.name"), @credname)
+      token = nil if !_authon || token.nil? || token.empty?
+      return ProjectNameSecretsFeature.requery(url, name, token) if "query" == @where
+      return url unless headers.is_a?(Hash)
+
+      # As prepare_auth's set_cookie: another cookie the caller set survives.
+      cookie = headers["cookie"]
+      kept = cookie.is_a?(String) ? ProjectNameUtilities.cookie_keep(cookie, [name]) : []
+      kept << "#{name}=#{token}" unless token.nil?
+      if kept.empty?
+        headers.delete("cookie")
+      else
+        headers["cookie"] = kept.join("; ")
+      end
+      return url
+    end
+
+    return url unless headers.is_a?(Hash)
 
     # The header prepare_auth writes: auth.name, lower-cased.
     name = _option("auth.name")
@@ -658,7 +699,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     # Suppressed auth means NO header, the same answer prepare_auth gives.
     if !_authon || token.nil? || token.empty?
       headers.delete(name)
-      return
+      return url
     end
 
     value = @basic && _option("auth.basic") == true ? _pair(token) : token
@@ -668,6 +709,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
 
     # Empty prefix (raw apiKey credential) must not add a leading space.
     headers[name] = prefix.empty? ? value : "#{prefix} #{value}"
+    url
   end
 
   # Under Basic the token is the key half, as apikey is: prepare_auth's pair.

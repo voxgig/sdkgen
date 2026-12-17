@@ -21,6 +21,7 @@ type TimeoutFeature struct {
 	options map[string]any
 
 	// Activity tracking (mirrors the ts client._timeout record).
+	mu    sync.Mutex
 	Count int
 	Ms    int
 }
@@ -150,8 +151,10 @@ func (f *TimeoutFeature) timeout(ctx *core.Context, ms int) error {
 }
 
 func (f *TimeoutFeature) track(ms int) {
+	f.mu.Lock()
 	f.Count++
 	f.Ms = ms
+	f.mu.Unlock()
 }
 
 func isTransfer(ctx *core.Context, fetchdef map[string]any) bool {

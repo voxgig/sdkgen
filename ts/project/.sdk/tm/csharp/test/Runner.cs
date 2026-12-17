@@ -8,6 +8,7 @@
 // (TestRunner.IsControlSkipped, StructRunner.ConvertElement, ...) need no
 // churn - the go split's zero-churn rule, class-scoped.
 
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 
@@ -15,6 +16,8 @@ using Voxgig.Struct;
 using Xunit;
 
 using ProjectNameSdk;
+using ProjectNameSdk.Feature;
+using ProjectNameSdk.Util;
 
 // Env-var driven tests (proxy fromEnv, live overrides) require serial
 // execution; determinism beats speed here.
@@ -681,6 +684,236 @@ public static class TestRunner
         return outlist;
     }
 
+    // Each option the model sets elsewhere than the generator: from where, to where.
+    private static readonly List<(string From, string To)> ToPath = Moves(false);
+    private static readonly List<(string From, string To)> ToHome = Moves(true);
+
+    private static List<(string From, string To)> Moves(bool back)
+    {
+        return SdkSchema.Option.Values.OrderBy(entry => entry.Slot)
+            .Where(entry => null != entry.Home)
+            .Select(entry => back ? (entry.Path, entry.Home!) : (entry.Home!, entry.Path))
+            .OrderByDescending(move => move.Item1.Split('.').Length)
+            .ToList();
+    }
+
+    // Options a test writes at the generator's paths, at this SDK's model paths.
+    [return: NotNullIfNotNull(nameof(opts))]
+    public static Dictionary<string, object?>? AtPath(Dictionary<string, object?>? opts)
+    {
+        return Moved(opts, ToPath);
+    }
+
+    // Options this SDK hands back, where the generator sets them.
+    [return: NotNullIfNotNull(nameof(opts))]
+    public static Dictionary<string, object?>? AtHome(Dictionary<string, object?>? opts)
+    {
+        return Moved(opts, ToHome);
+    }
+
+    // Where this SDK's model sets what the generator sets at a path, and back.
+    public static string PathOf(string home)
+    {
+        return Renamed(home, ToPath);
+    }
+
+    public static string HomeOf(string path)
+    {
+        return Renamed(path, ToHome);
+    }
+
+    private static string Renamed(string path, List<(string From, string To)> moves)
+    {
+        (string From, string To)? move = null;
+        foreach (var m in moves)
+        {
+            if ((path == m.From || path.StartsWith(m.From + ".", StringComparison.Ordinal))
+                && (null == move || move.Value.From.Length < m.From.Length))
+            {
+                move = m;
+            }
+        }
+        return null == move ? path : move.Value.To + path.Substring(move.Value.From.Length);
+    }
+
+    // Deepest first, each value leaves the maps it emptied and merges into a map
+    // already at its new path. A feature list is moved as the map it names.
+    private static Dictionary<string, object?>? Moved(Dictionary<string, object?>? opts,
+        List<(string From, string To)> moves)
+    {
+        if (0 == moves.Count || null == opts)
+        {
+            return opts;
+        }
+        var out_ = (Dictionary<string, object?>)Copy(opts)!;
+        var list = out_.GetValueOrDefault("feature") as List<object?>;
+        if (null != list)
+        {
+            var named = new Dictionary<string, object?>();
+            foreach (var item in list)
+            {
+                if (FeatureName(item) is string name)
+                {
+                    var rest = (Dictionary<string, object?>)Copy(item)!;
+                    rest.Remove("name");
+                    named[name] = rest;
+                }
+            }
+            out_["feature"] = named;
+        }
+        foreach (var (from, to) in moves)
+        {
+            if (Take(out_, from.Split('.'), out var val))
+            {
+                Put(out_, to.Split('.'), val);
+            }
+        }
+        if (null != list)
+        {
+            var fmap = out_.GetValueOrDefault("feature") as Dictionary<string, object?>
+                ?? new Dictionary<string, object?>();
+            var rebuilt = new List<object?>();
+            var listed = new List<string>();
+            foreach (var item in list)
+            {
+                if (FeatureName(item) is string name)
+                {
+                    listed.Add(name);
+                    rebuilt.Add(FeatureEntry(name, fmap.GetValueOrDefault(name)));
+                }
+                else
+                {
+                    rebuilt.Add(item);
+                }
+            }
+            foreach (var kv in fmap)
+            {
+                if (!listed.Contains(kv.Key))
+                {
+                    rebuilt.Add(FeatureEntry(kv.Key, kv.Value));
+                }
+            }
+            out_["feature"] = rebuilt;
+        }
+        return out_;
+    }
+
+    private static string? FeatureName(object? item)
+    {
+        return (item as Dictionary<string, object?>)?.GetValueOrDefault("name") as string;
+    }
+
+    private static Dictionary<string, object?> FeatureEntry(string name, object? rest)
+    {
+        var out_ = new Dictionary<string, object?> { ["name"] = name };
+        if (rest is Dictionary<string, object?> restMap)
+        {
+            foreach (var kv in restMap)
+            {
+                out_[kv.Key] = kv.Value;
+            }
+        }
+        return out_;
+    }
+
+    private static object? Copy(object? val)
+    {
+        if (val is not Dictionary<string, object?> map)
+        {
+            return val;
+        }
+        var out_ = new Dictionary<string, object?>();
+        foreach (var kv in map)
+        {
+            out_[kv.Key] = Copy(kv.Value);
+        }
+        return out_;
+    }
+
+    private static bool Take(Dictionary<string, object?> node, string[] keys, out object? val)
+    {
+        val = null;
+        var chain = new List<Dictionary<string, object?>> { node };
+        var at = node;
+        for (var i = 0; i < keys.Length - 1; i++)
+        {
+            if (at.GetValueOrDefault(keys[i]) is not Dictionary<string, object?> next)
+            {
+                return false;
+            }
+            at = next;
+            chain.Add(at);
+        }
+        if (!at.Remove(keys[^1], out val))
+        {
+            return false;
+        }
+        for (var i = chain.Count - 1; 0 < i && 0 == chain[i].Count; i--)
+        {
+            chain[i - 1].Remove(keys[i - 1]);
+        }
+        return true;
+    }
+
+    private static void Put(Dictionary<string, object?> node, string[] keys, object? val)
+    {
+        var at = node;
+        for (var i = 0; i < keys.Length - 1; i++)
+        {
+            if (at.GetValueOrDefault(keys[i]) is not Dictionary<string, object?> next)
+            {
+                next = new Dictionary<string, object?>();
+                at[keys[i]] = next;
+            }
+            at = next;
+        }
+        var last = keys[^1];
+        if (at.GetValueOrDefault(last) is Dictionary<string, object?> held
+            && val is Dictionary<string, object?> given)
+        {
+            var merged = new Dictionary<string, object?>(given);
+            foreach (var kv in held)
+            {
+                merged[kv.Key] = kv.Value;
+            }
+            at[last] = merged;
+        }
+        else
+        {
+            at[last] = val;
+        }
+    }
+
+    // A client with features of a test's own, given as extend. Where this SDK
+    // retires that option, each active one joins the client after construction,
+    // at the end of its features, as the constructor would have added it.
+    public static ProjectNameSDK ExtendedClient(Dictionary<string, object?>? opts,
+        Func<Dictionary<string, object?>?, ProjectNameSDK>? build = null)
+    {
+        build ??= (given) => new ProjectNameSDK(given);
+        var placed = AtPath(opts);
+        if (null == SdkOption.OPTION["extend"]?.Retired
+            || placed?.GetValueOrDefault("extend") is not List<object?> extend)
+        {
+            return build(placed);
+        }
+        var rest = new Dictionary<string, object?>(placed);
+        rest.Remove("extend");
+        var client = build(rest);
+        var root = client.GetRootCtx();
+        var utility = client.GetUtility();
+        foreach (var f in extend.OfType<BaseFeature>())
+        {
+            if (SdkOption.FeatureOption(root, f.GetName(), "active") is bool on ? on : f.GetActive())
+            {
+                utility.FeatureAdd(root, f);
+                // A csharp feature does nothing until initialised, as the constructor does.
+                utility.FeatureInit(root, f);
+            }
+        }
+        return client;
+    }
+
     // Whether a client of these options would sign: its scheme is one the
     // hmac feature signs with.
     public static bool Signs(Dictionary<string, object?>? opts)
@@ -692,8 +925,8 @@ public static class TestRunner
         }
         var schemes = (StructUtils.GetProp(SdkConfig.SharedConfig(), "schemes") as System.Collections.IList)?
             .Cast<object?>().ToList() ?? new List<object?>();
-        var name = StructUtils.GetPath(ProjectNameSDK.TestSDK(null, scope).OptionsMap(),
-            StructUtils.Jt("auth", "scheme"));
+        var name = SdkOption.Walk(AtHome(ProjectNameSDK.TestSDK(null, AtPath(scope)).OptionsMap()),
+            "auth.scheme");
         var chosen = schemes.FirstOrDefault(s => null != name && name.Equals(StructUtils.GetProp(s, "name")));
         return "hmac".Equals(StructUtils.GetProp(chosen, "kind"));
     }
@@ -716,7 +949,7 @@ public static class TestRunner
         var schemes = (StructUtils.GetProp(config, "schemes") as System.Collections.IList)?
             .Cast<object?>().ToList() ?? new List<object?>();
         static object Placement(object? auth) => StructUtils.GetProp(auth, "in") ?? "header";
-        var primary = Placement(StructUtils.GetPath(config, StructUtils.Jt("options", "auth")));
+        var primary = Placement(SdkOption.Walk(AtHome(config.GetValueOrDefault("options") as Dictionary<string, object?>), "auth"));
         var scheme = schemes.FirstOrDefault(s => !"hmac".Equals(StructUtils.GetProp(s, "kind"))
             && primary.Equals(Placement(StructUtils.GetProp(s, "auth"))));
         if (scheme == null)

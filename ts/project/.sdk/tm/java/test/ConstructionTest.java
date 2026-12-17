@@ -257,6 +257,62 @@ public class ConstructionTest {
     return names;
   }
 
+  // The client reads its options once, from a map of its own that optionsMap
+  // copies: a write into its options, at any depth, or a new map assigned
+  // there, changes no request.
+  @Test
+  @SuppressWarnings("unchecked")
+  public void aWriteIntoTheOptionsChangesNoRequest() {
+    List<String> sent = new ArrayList<>();
+    Utility.FetcherFn fetcher = (ctx, fullurl, fetchdef) -> {
+      List<String> probes = new ArrayList<>();
+      if (fetchdef.get("headers") instanceof Map) {
+        for (String name : ((Map<String, Object>) fetchdef.get("headers")).keySet()) {
+          String lower = name.toLowerCase(Locale.ROOT);
+          if (lower.startsWith("x-probe-")) {
+            probes.add(lower);
+          }
+        }
+      }
+      probes.sort(null);
+      sent.add(fullurl.startsWith(KEYLESS_BASE) + " " + probes);
+      Map<String, Object> res = new LinkedHashMap<>();
+      res.put("status", 200);
+      res.put("ok", true);
+      res.put("json", (Supplier<Object>) LinkedHashMap::new);
+      return res;
+    };
+    ProjectNameSDK client = new ProjectNameSDK(RunnerSupport.atPath(fhMap("base", KEYLESS_BASE,
+        "auth", null, "headers", fhMap("x-probe-a", "1"), "utility", fhMap("fetcher", fetcher))));
+    Runnable call = () -> {
+      Map<String, Object> res = client.direct(fhMap("path", "/probe", "method", "GET"));
+      assertTrue(Boolean.TRUE.equals(res.get("ok")), "the request failed: " + res.get("err"));
+    };
+    Context root = client.getRootCtx();
+
+    call.run();
+    ((Map<String, Object>) Option.walk(root.options, RunnerSupport.pathOf("headers"))).put("x-probe-b", "2");
+    call.run();
+    String written = "https://written.example.test";
+    String[] at = RunnerSupport.pathOf("base").split("\\.");
+    Object up = 1 == at.length ? root.options
+        : Option.walk(root.options, String.join(".", java.util.Arrays.copyOf(at, at.length - 1)));
+    ((Map<String, Object>) up).put(at[at.length - 1], written);
+    call.run();
+    root.options = RunnerSupport.atPath(fhMap("base", written, "headers", fhMap("x-probe-c", "3")));
+    call.run();
+    assertEquals(java.util.Collections.nCopies(4, "true [x-probe-a]"), sent);
+    Object held = Option.walk(client.optionsMap(), RunnerSupport.pathOf("headers"));
+    List<String> heldProbes = new ArrayList<>();
+    for (Object name : ((Map<String, Object>) held).keySet()) {
+      if (String.valueOf(name).startsWith("x-probe-")) {
+        heldProbes.add(String.valueOf(name));
+      }
+    }
+    assertEquals(List.of("x-probe-a"), heldProbes);
+    assertEquals(KEYLESS_BASE, Option.walk(client.optionsMap(), RunnerSupport.pathOf("base")));
+  }
+
   // The keyless client's request answered 401, through the steps an operation
   // takes from its point to its response: the error names the options the
   // scheme takes that the client has not set, and only those. With auth

@@ -119,14 +119,19 @@ public static partial class SdkUtility
     }
 
     // A context without a registry (MakeError accepts a bare one) still masks
-    // by the schema defaults.
+    // by the schema defaults, read where the option records put them.
     internal static CleanConfig CleanConfigOf(Context? ctx)
     {
         if (ctx?.CleanCfg is CleanConfig cfg)
         {
             return cfg;
         }
-        return MakeCleanConfig(StructUtils.GetProp(SdkSchema.Optspec, "clean"));
+        var dflts = new Dictionary<string, object?>();
+        foreach (var key in new[] { "active", "keys", "mask", "hint", "min" })
+        {
+            dflts[key] = SdkOption.Walk(SdkSchema.Optspec, SdkOption.Path("clean." + key));
+        }
+        return MakeCleanConfig(dflts);
     }
 
     // The encoded forms a value travels in.
@@ -543,9 +548,10 @@ public static partial class SdkUtility
     // Every scalar under a sensitive name, at any depth and of any shape: a
     // credential mistyped as a map or a number is still a credential, and the
     // validation error that rejects it quotes it.
-    internal static void CleanAddSensitive(Context ctx, object? val)
+    // Under a credential's own record, every scalar it holds is one, whatever its key.
+    internal static void CleanAddSensitive(Context ctx, object? val, bool under = false)
     {
-        CleanAddSensitiveIn(CleanConfigOf(ctx), val, false, 0, new List<object>());
+        CleanAddSensitiveIn(CleanConfigOf(ctx), val, under, 0, new List<object>());
     }
 
     private static void CleanAddSensitiveIn(CleanConfig cfg, object? val, bool under,

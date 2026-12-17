@@ -1,5 +1,5 @@
-# VENDORED: @voxgig/omni sdk-20261209-1102-0 (ruby/lib/voxgig_omni/runner.rb)
-# Source: https://github.com/voxgig/omni @ ef55ad0fa48470146a81a1d652c859b03ebab6fc  [tag: sdk-20261209-1102-0]
+# VENDORED: @voxgig/omni sdk-20261216-1154-0 (ruby/lib/voxgig_omni/runner.rb)
+# Source: https://github.com/voxgig/omni @ f9c0720177a8c52ee5316ea1f1afca81b2d2e097  [tag: sdk-20261216-1154-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 # Omni: the shared multi-language test runner.
 #
@@ -270,6 +270,7 @@ module VoxgigOmni
     # carry a `code` reaches `match: {err: {code}}` through
     # `Provider.errify`, which replaces this entirely.
     def errify(err)
+      return { 'name' => 'Error' }.merge(err) if err.is_a?(Hash)
       return { 'name' => 'Error', 'message' => err.to_s } unless err.is_a?(Exception)
 
       { 'name' => err.class.name, 'message' => err.message }
@@ -282,7 +283,10 @@ module VoxgigOmni
     end
 
     def errmessage(err)
-      err.is_a?(Exception) ? err.message : err.to_s
+      return err.message if err.is_a?(Exception)
+      return err['message'] if err.is_a?(Hash) && err['message'].is_a?(String)
+
+      err.to_s
     end
 
     # The label of one entry, for failure messages.
@@ -356,7 +360,8 @@ module VoxgigOmni
 
     # Check that every leaf of `check` is present, and matches, in `base`.
     def match(flags, index, entry, check, base)
-      cbase = U.clone(base)
+      # Read the base directly: a clone recurses forever on a cyclic base.
+      cbase = base
 
       at = ->(path) { path.empty? ? '<root>' : U.pathify(path) }
 

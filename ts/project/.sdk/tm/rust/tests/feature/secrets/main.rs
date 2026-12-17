@@ -143,7 +143,7 @@ impl Wire {
             };
             w.calls.borrow_mut().push(Call {
                 url: url.clone(),
-                auth: authof(&fetchdef),
+                auth: placed(&url, &getp(&fetchdef, "headers")),
                 values,
                 body: get_str(&fetchdef, "body"),
                 redirect: get_str(&fetchdef, "redirect"),
@@ -227,33 +227,96 @@ fn response(status: i64, body: Value) -> Value {
     ])
 }
 
-// The header the credential travels in: the DEFAULT client's auth.name,
-// lower-cased as prepare_auth sends it. Read from a default client because a
-// test's `auth: null` leaves no name to read.
-fn cred_header() -> &'static str {
+// Where the credential travels, as the config says prepare_auth places it,
+// and under the DEFAULT client's auth.name, a header's lower-cased. Read from
+// a default client because a test's `auth: null` leaves no name to read.
+fn cred_in() -> &'static str {
+    static IN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    IN.get_or_init(|| {
+        match getp(&getp(&at_home(&getp(&RUSTCRATE::make_config(), "options")), "auth"), "in") {
+            Value::Str(s) if "query" == s || "cookie" == s => s,
+            _ => "header".to_string(),
+        }
+    })
+}
+
+fn cred_name() -> &'static str {
     static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     NAME.get_or_init(|| {
         let client = RUSTCRATE::test_sdk(Value::Noval, keyed_or(Value::Noval));
         match getpath(&["auth", "name"], &at_home(&client.options_map())) {
-            Value::Str(s) if !s.is_empty() => s.to_ascii_lowercase(),
+            Value::Str(s) if !s.is_empty() && "header" == cred_in() => s.to_ascii_lowercase(),
+            Value::Str(s) if !s.is_empty() => s,
             _ => "authorization".to_string(),
         }
     })
 }
 
-fn authof(fetchdef: &Value) -> Option<String> {
-    match getpath(&["headers", cred_header()], fetchdef) {
-        Value::Str(s) => Some(s),
-        _ => None,
+fn pct_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = text
+            .get(i + 1..i + 3)
+            .filter(|h| b'%' == bytes[i] && h.bytes().all(|c| c.is_ascii_hexdigit()));
+        match hex {
+            Some(h) => {
+                out.push(u8::from_str_radix(h, 16).unwrap_or(0));
+                i += 3;
+            }
+            None => {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
     }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+// The credential a request carries where the scheme places it. A request
+// carrying it more than once reads as every copy, joined, so one still
+// holding the refused credential fails.
+fn placed(url: &str, headers: &Value) -> Option<String> {
+    let mut found: Vec<String> = Vec::new();
+    if "query" == cred_in() {
+        let query = url.split_once('?').map_or("", |(_, query)| query);
+        for pair in query.split('&') {
+            let (key, val) = pair.split_once('=').unwrap_or((pair, ""));
+            if cred_name() == pct_decode(key) {
+                found.push(pct_decode(val));
+            }
+        }
+    } else if "cookie" == cred_in() {
+        for piece in get_str(headers, "cookie").unwrap_or_default().split(';') {
+            let (key, val) = piece.trim().split_once('=').unwrap_or((piece.trim(), ""));
+            if cred_name() == key {
+                found.push(val.to_string());
+            }
+        }
+    } else if let Some(value) = get_str(headers, cred_name()) {
+        found.push(value);
+    }
+    if found.is_empty() {
+        None
+    } else {
+        Some(found.join(", "))
+    }
+}
+
+fn authof(fetchdef: &Value) -> Option<String> {
+    placed(&get_str(fetchdef, "url").unwrap_or_default(), &getp(fetchdef, "headers"))
 }
 
 // The form prepare_auth writes, from the DEFAULT client's auth: under Basic
 // the token is the key half of the encoded pair, and a prefix is
-// space-joined.
+// space-joined. The query and the cookie take the key as it is.
 fn cred_form() -> &'static (String, bool) {
     static FORM: std::sync::OnceLock<(String, bool)> = std::sync::OnceLock::new();
     FORM.get_or_init(|| {
+        if "header" != cred_in() {
+            return (String::new(), false);
+        }
         let auth = getp(&at_home(&RUSTCRATE::test_sdk(Value::Noval, keyed_or(Value::Noval)).options_map()), "auth");
         let prefix = match getp(&auth, "prefix") {
             Value::Str(s) => s,
@@ -286,8 +349,9 @@ fn paired_is(header: Option<String>, token: &str, secret: &str) {
     assert_eq!(
         header,
         Some(credential(token, secret)),
-        "expected the {} header to carry {}",
-        cred_header(),
+        "expected the {} {} to carry {}",
+        cred_in(),
+        cred_name(),
         token
     );
 }
@@ -1467,7 +1531,9 @@ fn a_token_bought_on_a_refusal_is_re_placed_as_prepare_auth_places_it_for_the_sa
     if skipped_without_auth() {
         return;
     }
-    for auth in [jo(vec![]), jo(vec![("basic", Value::Bool(true))])] {
+    let auths = [jo(vec![]), jo(vec![("basic", Value::Bool(true))])];
+    let count = auths.len();
+    for auth in auths {
         let shown = RUSTCRATE::utility::voxgigstruct::stringify(&auth, None, false);
         let wire = Wire::new().apistatus(&[401, 200]);
         let client = sdk_with(
@@ -1500,6 +1566,11 @@ fn a_token_bought_on_a_refusal_is_re_placed_as_prepare_auth_places_it_for_the_sa
             shown
         );
     }
+    println!(
+        "secrets: re-placed {} bought token(s) in the {} as prepareAuth places one",
+        count,
+        cred_in()
+    );
 }
 
 // The refresh grant renews a token past its expires_in before it is sent, as
@@ -2472,8 +2543,10 @@ fn the_client_credentials_grant() {
 fn auth_off_places_no_credential_and_buys_no_token() {
     let declared = declares_auth();
     let secrets = ["OFFKEY01", "OFFKEY02", "OFFREFRESH01", "ACCESS01"];
-    let carries =
-        |call: &Call| call.auth.is_some() || secrets.iter().any(|s| call.values.contains(s));
+    // The credential prepare_auth places, or a header or URL holding a secret.
+    let carries = |call: &Call| {
+        call.auth.is_some() || secrets.iter().any(|s| call.values.contains(s) || call.url.contains(s))
+    };
     let mut sent: Vec<Call> = Vec::new();
     let mut bought = 0;
 

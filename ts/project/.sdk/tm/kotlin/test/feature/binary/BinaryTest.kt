@@ -106,7 +106,7 @@ class BinaryTest {
     options.putAll(sdkopts)
     options["base"] = if ("" == base) "http://127.0.0.1:1" else base
     options["feature"] = linkedMapOf<String, Any?>("binary" to binary)
-    return ProjectNameSDK(options)
+    return ProjectNameSDK(RunnerSupport.atPath(options))
   }
 
   internal fun accessors(): Map<String, Method> {
@@ -961,7 +961,7 @@ class BinaryTest {
     linkedMapOf("entity" to linkedMapOf(slot.entity to linkedMapOf("p1" to params(slot.point))),
       "binary" to linkedMapOf(slot.entity to linkedMapOf("p1" to
         linkedMapOf((if ("" == slot.slot) "\$body" else slot.slot) to seed)))),
-    linkedMapOf("feature" to linkedMapOf("binary" to linkedMapOf("active" to true))))
+    RunnerSupport.atPath(linkedMapOf("feature" to linkedMapOf("binary" to linkedMapOf("active" to true)))))
 
   // A test client whose slot holds the seeded content, served as the point declares.
   private fun offline(slot: Slot, extra: Map<String, Any?> = mapOf()): ProjectNameSDK {

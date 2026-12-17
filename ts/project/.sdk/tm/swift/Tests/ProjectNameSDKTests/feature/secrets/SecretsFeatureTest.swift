@@ -44,23 +44,67 @@ import XCTest
 import Sekreto
 import struct VoxgigPlugin.Definition
 
-// The header the credential travels in: the DEFAULT client's auth.name,
-// lower-cased as prepareAuth sends it. Read from a default client because a
-// test's `auth: nil` leaves no name to read.
-let secretsCredHeader: String = {
-  let name = gp(gp(ProjectNameSDK.testSDK(nil, keyed()).optionsMap(), "auth"), "name").asString ?? ""
-  return "" == name ? "authorization" : name.lowercased()
+// Where the credential travels, as the config says prepareAuth places it,
+// and under the DEFAULT client's auth.name, a header's lower-cased. Read from
+// a default client because a test's `auth: nil` leaves no name to read.
+let secretsCredIn: String = {
+  let options = SdkRunner.atHome(gp(SdkConfig.sharedConfig(), "options").asMap)
+  let place = gp(gp(options, "auth"), "in").asString ?? ""
+  return "" == place ? "header" : place
 }()
+
+let secretsCredName: String = {
+  let name = gp(gp(defaultOptions(), "auth"), "name").asString ?? ""
+  return "" == name ? "authorization" : "header" == secretsCredIn ? name.lowercased() : name
+}()
+
+// The credential a request carries where the scheme places it. Two copies
+// read as both, joined, so a request still holding the refused one fails.
+func secretsPlaced(_ url: String, _ headers: VMap?) -> String? {
+  var found: [String] = []
+  if "query" == secretsCredIn {
+    let query = url.firstIndex(of: "?").map { String(url[url.index(after: $0)...]) } ?? ""
+    for pair in query.split(separator: "&", omittingEmptySubsequences: false) {
+      let kv = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+      if secretsCredName == String(kv[0]).removingPercentEncoding {
+        let raw = 1 < kv.count ? String(kv[1]) : ""
+        found.append(raw.removingPercentEncoding ?? raw)
+      }
+    }
+  } else if "cookie" == secretsCredIn {
+    for piece in (gp(headers, "cookie").asString ?? "").split(separator: ";") {
+      let kv = piece.trimmingCharacters(in: .whitespaces)
+        .split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+      if secretsCredName == String(kv[0]) {
+        found.append(1 < kv.count ? String(kv[1]) : "")
+      }
+    }
+  } else {
+    for (k, v) in headers?.entries ?? [:] where k.lowercased() == secretsCredName {
+      found.append(v.asString ?? stringify(v))
+    }
+  }
+  return found.isEmpty ? nil : found.joined(separator: ", ")
+}
+
+func secretsCredentialOf(_ fetchdef: VMap) -> String? {
+  return secretsPlaced(gp(fetchdef, "url").asString ?? "", gp(fetchdef, "headers").asMap)
+}
 
 // The form prepareAuth writes, from the DEFAULT client's auth: under Basic the
 // token is the key half of the encoded pair, and a prefix is space-joined.
+// The query and the cookie take the key as it is.
 let secretsCredForm: (prefix: String, basic: Bool) = {
-  let auth = gp(ProjectNameSDK.testSDK(nil, keyed()).optionsMap(), "auth")
+  let auth = "header" == secretsCredIn ? gp(defaultOptions(), "auth") : Value.noval
   return (gp(auth, "prefix").asString ?? "", true == gp(auth, "basic").asBool)
 }()
 
 // Where the API's scheme signs, each client is pinned to one placing a key.
 private func keyed(_ opts: VMap = VMap()) -> VMap { SdkRunner.keyed(opts) ?? opts }
+
+private func defaultOptions() -> VMap {
+  SdkRunner.atHome(ProjectNameSDK.testSDK(nil, SdkRunner.atPath(keyed())).optionsMap())
+}
 
 // -------------------------------------------------------------------
 // The recording transport: system.fetch for a LIVE client, scripting one
@@ -108,18 +152,15 @@ final class SecretsWire {
     lock.lock()
     defer { lock.unlock() }
 
-    // The header value is SNAPSHOT here, not referenced: the retry path
+    // The credential is SNAPSHOT here, not referenced: the retry path
     // rewrites the same headers map in place, so a stored reference would
     // make every earlier record show the newest token.
-    var auth = ""
-    var hasAuth = false
+    let placed = secretsPlaced(url, gp(fetchdef, "headers").asMap)
+    let auth = placed ?? ""
+    let hasAuth = nil != placed
     var values: [String] = []
     if let headers = gp(fetchdef, "headers").asMap {
-      for (k, v) in headers.entries {
-        if k.lowercased() == secretsCredHeader {
-          hasAuth = true
-          auth = v.asString ?? stringify(v)
-        }
+      for (_, v) in headers.entries {
         values.append(v.asString ?? stringify(v))
       }
     }
@@ -224,7 +265,7 @@ final class SecretsFeatureTest: XCTestCase {
   private func credentialIs(_ header: String, _ token: String, _ secret: String = "",
                             file: StaticString = #filePath, line: UInt = #line) {
     XCTAssertEqual(credential(token, secret), header,
-      "expected the \(secretsCredHeader) header to carry \(token)", file: file, line: line)
+      "expected the \(secretsCredIn) \(secretsCredName) to carry \(token)", file: file, line: line)
   }
 
   private func secretsOf(_ client: ProjectNameSDK) -> SecretsFeature? {
@@ -273,7 +314,7 @@ final class SecretsFeatureTest: XCTestCase {
       if extend {
         opts.entries["extend"] = .list([.nat(SecretsFeature())])
       }
-      return ProjectNameSDK(keyed(opts))
+      return SdkRunner.extendedClient(keyed(opts))
     }
   }
 
@@ -369,7 +410,7 @@ final class SecretsFeatureTest: XCTestCase {
   // The auth-off test asserts it places none.
   override func setUpWithError() throws {
     try super.setUpWithError()
-    guard nil != gp(SdkConfig.sharedConfig(), "options").asMap?.entries["auth"]
+    guard nil != SdkRunner.atHome(gp(SdkConfig.sharedConfig(), "options").asMap).entries["auth"]
       || name.contains("testAuthOff") else {
       throw XCTSkip("this SDK's config declares no auth, so it places no credential")
     }
@@ -382,10 +423,9 @@ final class SecretsFeatureTest: XCTestCase {
   // The feature-inactive baseline: bit-identical behaviour.
 
   func testInactiveApikeyOptionBehavesExactlyAsBefore() throws {
-    let client = ProjectNameSDK.testSDK(nil, keyed(vm(("apikey", .string("OPTKEY01")))))
+    let client = ProjectNameSDK.testSDK(nil, SdkRunner.atPath(keyed(vm(("apikey", .string("OPTKEY01"))))))
     let fetchdef = try client.prepare(vm(("path", .string("/"))))
-    let headers = gp(fetchdef, "headers").asMap ?? VMap()
-    credentialIs(gp(headers, secretsCredHeader).asString ?? "", "OPTKEY01")
+    credentialIs(secretsCredentialOf(fetchdef) ?? "", "OPTKEY01")
 
     // No runtime activation, no extend: the feature must not be installed,
     // whatever this project's model says.
@@ -394,11 +434,10 @@ final class SecretsFeatureTest: XCTestCase {
   }
 
   func testInactiveNoApikeyMeansNoCredentialHeader() throws {
-    let client = ProjectNameSDK.testSDK(nil, keyed())
+    let client = ProjectNameSDK.testSDK(nil, SdkRunner.atPath(keyed()))
     let fetchdef = try client.prepare(vm(("path", .string("/"))))
-    let headers = gp(fetchdef, "headers").asMap ?? VMap()
-    XCTAssertNil(headers.entries[secretsCredHeader],
-      "unexpected \(secretsCredHeader) header: \(stringify(gp(headers, secretsCredHeader)))")
+    let found = secretsCredentialOf(fetchdef)
+    XCTAssertNil(found, "unexpected \(secretsCredIn) \(secretsCredName): \(found ?? "")")
   }
 
   // ===================================================================
@@ -442,7 +481,7 @@ final class SecretsFeatureTest: XCTestCase {
     // And the shared options map stays FROZEN: prepareAuth clones it on
     // every request, so a feature writing to it would race every concurrent
     // operation.
-    XCTAssertEqual("", gp(client.optionsMap(), "apikey").asString ?? "",
+    XCTAssertEqual("", gp(SdkRunner.atHome(client.optionsMap()), "apikey").asString ?? "",
       "the options map must stay unwritten after construction")
   }
 
@@ -547,7 +586,7 @@ final class SecretsFeatureTest: XCTestCase {
 
     // The suppression survives option validation rather than being replaced
     // by the optspec's default auth map.
-    let opts = client.optionsMap()
+    let opts = SdkRunner.atHome(client.optionsMap())
     XCTAssertNotNil(opts.entries["auth"], "options.auth must stay present")
     XCTAssertTrue(opts.entries["auth"]?.isNull ?? false, "options.auth must stay a null")
   }
@@ -993,6 +1032,7 @@ final class SecretsFeatureTest: XCTestCase {
   // Whichever scheme the client chose, and whatever it says of Basic, the
   // re-placed token is what prepareAuth places with it as the credential.
   func testATokenBoughtOnARefusalIsRePlacedAsPrepareAuthPlacesItForTheSameOptions() throws {
+    var replaced = 0
     for basic in [false, true] {
       let auth = { basic ? Value.map(vm(("basic", .bool(true)))) : Value.map(VMap()) }
       let w = SecretsWire()
@@ -1003,17 +1043,21 @@ final class SecretsFeatureTest: XCTestCase {
         ("feature", chainOpts(working("REFRESH01"), [exchangeOn()])),
       ]).direct(vm(("path", .string("/thing"))))
 
-      let fetchdef = try ProjectNameSDK.testSDK(nil, keyed(vm(
-        ("secret", .string("PASS01")), ("auth", auth()), ("apikey", .string("ACCESS02")))))
+      let fetchdef = try ProjectNameSDK.testSDK(nil, SdkRunner.atPath(keyed(vm(
+        ("secret", .string("PASS01")), ("auth", auth()), ("apikey", .string("ACCESS02"))))))
         .prepare(vm(("path", .string("/"))))
-      let headers = gp(fetchdef, "headers").asMap ?? VMap()
+      let want = secretsCredentialOf(fetchdef) ?? ""
 
       XCTAssertEqual(2, w.api().count, "expected the refused request to be retried once: " + w.wire())
       if 2 == w.api().count {
-        XCTAssertEqual(gp(headers, secretsCredHeader).asString ?? "", w.api()[1].auth,
+        XCTAssertEqual(want, w.api()[1].auth,
           "auth \(stringify(auth())): the re-placed token differs from prepareAuth's")
+        if "" != want && want == w.api()[1].auth {
+          replaced += 1
+        }
       }
     }
+    print("secrets: re-placed \(replaced) bought token(s) in the \(secretsCredIn) as prepareAuth places one")
   }
 
   // The refresh grant renews a token past its expires_in before it is sent,
@@ -1078,7 +1122,8 @@ final class SecretsFeatureTest: XCTestCase {
       let opts = vm(("feature", chainOpts(working("REFRESH01"), [exchangeOn([("url", .string(bad))])])))
       let vinj = Injection(val: .noval, parent: .noval)
       vinj.errs = VList()
-      _ = try? validate(merge(.list([.map(VMap()), clone(cfgopts), .map(opts)])), SdkSchema.optspec, vinj)
+      _ = try? validate(merge(.list([.map(VMap()), clone(cfgopts), .map(SdkRunner.atPath(opts))])),
+        SdkSchema.optspec, vinj)
       let message = vinj.errs.items.map { $0.asString ?? stringify($0) }.joined(separator: " | ")
       XCTAssertTrue(message.contains("feature.secrets") && message.contains("url:" + bad),
         "exchange.url \(bad) was not refused: " + message)
@@ -1182,7 +1227,7 @@ final class SecretsFeatureTest: XCTestCase {
       if extend {
         use.entries["extend"] = .list([.nat(SecretsFeature())])
       }
-      return ProjectNameSDK.testSDK(nil, keyed(use))
+      return SdkRunner.extendedClient(keyed(use)) { ProjectNameSDK.testSDK(nil, $0) }
     }
     XCTAssertEqual("test", client.mode)
 
@@ -1345,7 +1390,7 @@ final class SecretsFeatureTest: XCTestCase {
       if extend {
         opts.entries["extend"] = .list([.nat(SecretsFeature())])
       }
-      return ProjectNameSDK(keyed(opts))
+      return SdkRunner.extendedClient(keyed(opts))
     }
   }
 
@@ -1553,7 +1598,7 @@ final class SecretsFeatureTest: XCTestCase {
           if extend {
             opts.entries["extend"] = .list([.nat(SecretsFeature())])
           }
-          return ProjectNameSDK(keyed(opts))
+          return SdkRunner.extendedClient(keyed(opts))
         }
       }
       return secretsClient(w, [("feature", feature)])
@@ -1668,10 +1713,10 @@ final class SecretsFeatureTest: XCTestCase {
   }
 
   func testAuthOffPlacesNoCredentialAndBuysNoToken() {
-    let declared = nil != gp(SdkConfig.sharedConfig(), "options").asMap?.entries["auth"]
+    let declared = nil != SdkRunner.atHome(gp(SdkConfig.sharedConfig(), "options").asMap).entries["auth"]
     let secrets = ["OFFKEY01", "OFFKEY02", "OFFREFRESH01", "ACCESS01"]
     let carries = { (call: SecretsWire.Call) -> Bool in
-      call.hasAuth || secrets.contains { call.values.contains($0) }
+      call.hasAuth || secrets.contains { call.url.contains($0) || call.values.contains($0) }
     }
     var sent: [SecretsWire.Call] = []
     var bought = 0

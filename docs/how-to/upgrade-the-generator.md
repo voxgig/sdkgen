@@ -3433,6 +3433,608 @@ The files of each target change as follows.
 | `cpp` | The tests under `test/` | The same as in `rust`. |
 | `cpp` | `README.md`, and the root `README.md` | The quick start reads the key into a variable named `key`. |
 
+## Upgrade to 4.78.0
+
+4.78.0 takes its copies of the `struct`, `omni`, `plugin` and `sekreto`
+libraries from a newer checkpoint, and three of the changes reach what an
+application sends, reads, or stores. In `ts`, `js`, `py`, `rb` and `php` a
+request body's keys now go out in the order the caller gave them, and in
+`py`, `rb` and `php` an entity's data keeps the order of the response, as
+[Expect a map's keys in the order they arrived](#expect-a-maps-keys-in-the-order-they-arrived)
+describes. In `c`, `cpp`, `java`, `kotlin`, `scala`, `lua` and `perl` a JSON
+request body now carries every digit of each number, where it rounded some,
+as
+[Expect every digit of a number in a JSON body](#expect-every-digit-of-a-number-in-a-json-body)
+describes. An `elixir` SDK now frees the struct rows each call made, which
+breaks a callback that stores what the SDK hands it, as
+[Keep what an `elixir` callback stores](#keep-what-an-elixir-callback-stores)
+describes. A project with a `haskell` or `lean` target also reads
+[Move a `haskell` or `lean` target to the language pack 0.11.0](#move-a-haskell-or-lean-target-to-the-language-pack-0110).
+
+4.78.0 also lets each feature of a `go` client count every request the client
+makes at once, from several goroutines. It corrects two things as well. A
+feature option that a project's model moves out of its feature takes, at its
+new path, the values its feature declares, and a `c` request that outlives
+the `timeout` feature's deadline fails with that feature's error, whichever
+clock reaches the deadline first. None of the three changes what an
+application calls, but a `go` program reads a feature's record once the
+requests it describes have returned: read
+[Expect a `go` client's features to count requests made at once](#expect-a-go-clients-features-to-count-requests-made-at-once).
+A test that caught the `c` transport's own failure for such a request
+catches the timeout instead: read
+[Catch a lapsed `c` deadline as the feature's timeout](#catch-a-lapsed-c-deadline-as-the-features-timeout).
+
+### Expect a map's keys in the order they arrived
+
+Most vendored files change by their header alone, which names the new
+checkpoint. Two changes in content reach what an application sends or
+reads: the digits of a number, as
+[Expect every digit of a number in a JSON body](#expect-every-digit-of-a-number-in-a-json-body)
+describes, and this one: `transform` copies a map whole in the order of its keys, at every depth, where it
+sorted them by name. The SDK builds a request body from the caller's data
+with `transform`, and in `py`, `rb` and `php` it builds an entity's data
+from the response the same way. So the keys now come out in the order the
+caller or the server gave them:
+
+| Where | Targets | Keys in 4.77.0 | Keys in 4.78.0 |
+| --- | --- | --- | --- |
+| The request body of a create called with `{"zeta":1,"alpha":2}` | `ts`, `js`, `py`, `rb`, `php` | `alpha`, then `zeta` | `zeta`, then `alpha` |
+| An entity's data from the response `{"z":1,"a":2}` | `py`, `rb`, `php` | `a`, then `z` | `z`, then `a` |
+
+The values are the same. In `ts` and `js` an entity's data already kept
+the response's order, and a `perl` SDK still sends its keys sorted. A test
+of the project's own that compares a request body, or an entity's data, as
+serialized text with its keys in sorted order needs its expected text
+reordered, or a comparison that ignores key order.
+
+The table holds the targets checked through a generated SDK for this
+release. The same library change is in the `go`, `rust`, `csharp`,
+`elixir`, `ocaml`, `clojure` and `scala` copies, so an SDK in one of those
+targets shows it wherever its maps keep the order their keys were added in.
+
+The rest of the library change is additions and corrections:
+
+- `struct`'s `validate` gains the `$KEYS`, `$MATCH`, `$CONTAINS`, `$UNIQUE`,
+  `$IF` and `$DEFS` commands in every target.
+- `struct`'s `select` reads the `$KEY` tag as the record's alone: a map
+  inside a record keeps a `$KEY` key of its own, and `$LEN` no longer
+  counts the tag.
+- The mini vault plugin carried with the `secrets` feature gains `rekey`,
+  in every target that carries the plugin. It puts one of the vault's keys
+  under a new passphrase and keeps the key's id, role, grants and secrets.
+- The `plugin` host keeps an option value that is not a plain map or list
+  as given, in `ts`, `js`, `elixir` and `clojure`. It used to copy a class
+  instance or a `Date` as a plain map, and to merge a struct or a record
+  into a map at the same key.
+- The `omni` runner carried with the generated tests reads a cyclic or
+  live value in `match`, `jsonstr` and `errify` in the ports that failed on
+  one, and its `ts` and `js` copies move to 0.3.0.
+
+### Expect every digit of a number in a JSON body
+
+An SDK in `c`, `cpp`, `java`, `kotlin`, `scala`, `lua` or `perl` now writes
+each number of a JSON request body with the digits `JSON.stringify` writes:
+the fewest that read back as the same number. Until 4.78.0 those SDKs
+rounded some numbers, so the server received a value other than the one the
+caller passed:
+
+| Target | What 4.77.0 sent |
+| --- | --- |
+| `c`, `cpp`, `java`, `kotlin`, `scala` | Six significant digits for a number with a fraction, or for a whole number of 10^15 or more: 53.3498053 went as `53.3498`, and 1765432109876.5 as `1.76543e+12`. In `java`, `kotlin` and `scala` a `long` went the same way. |
+| `perl` | Fifteen significant digits: 0.1234567890123456 went as `0.123456789012346`. |
+| `lua` | Fourteen significant digits: 0.1234567890123456 went as `0.12345678901235`. A body that held a whole number of 2^63 or more went as the text `__JSONIFY_FAILED__`. |
+| `clojure` | A body that held a whole number of 2^63 or more went as the text `null`. |
+
+From 4.78.0 each of them sends 53.3498053 as `53.3498053` and
+1765432109876.5 as `1765432109876.5`. `clojure` and `zig` keep their own
+form of a number, such as `1.0E21` in `clojure`, which a JSON parser reads
+as the same value.
+
+In `c` and `cpp` the JSON reader and writer no longer follow the program's
+locale. A program that set a locale with a decimal comma, such as
+`de_DE.UTF-8`, read 53.3498053 in a response as 53, and sent it as
+`53,3498`, which a server reads as two numbers in a list and refuses in a
+map. Both now read and write `53.3498053` in every locale.
+
+In `lua` and `zig`, a map key that held a quote or a backslash, or a string
+that held a control character, could make the body invalid JSON. Keys and
+control characters are now escaped as `JSON.stringify` escapes them.
+
+The server now reads the value the caller passed, so an application needs no
+change for this. A test of the project's own that compares a body's text, or
+a recorded fixture that holds it, needs the new digits. The `hmac` feature
+signs the body as the transport sends it, so its signature follows.
+
+### Keep what an `elixir` callback stores
+
+This part breaks one kind of code in an `elixir` SDK's application: a
+function you supply that stores a struct node the SDK hands it, and reads
+that node after the call returns. Code that reads what it is handed and
+returns, as a transport does, needs no change.
+
+Struct nodes are rows in an ETS table, and nothing collects them. Until
+4.78.0 every call left the rows it made there for as long as the program
+ran. Each entity operation, `direct/2`, `graphql/4`, `prepare/2` and an
+entity's `stream` now runs in a struct scope, `Voxgig.Struct.scope/1`. When
+the call returns, the scope frees the rows the call made. Two kinds of row
+stay: those the call's result reaches, and those the call wrote into a node
+that outlives it. The client is such a node.
+
+The SDK's own `test/heap_test.exs` measures this against a control. In an
+SDK with every feature on, 20 rounds of 11 calls left no row that neither a
+result nor a client holds. Three rounds of the same calls with the scopes
+switched off left more than 160,000 such rows.
+
+What the SDK hands a callback is among the rows the call frees: the fetch
+definition that `system.fetch` receives, the arguments of a function in the
+`utility` option, the context a feature's hooks receive, the record the
+`log` logger receives and the counters the `metrics` sink receives. A
+callback that puts such a node somewhere outside the struct heap, such as
+an Agent, an ETS table of its own or the process dictionary, finds it gone
+after the call: the read raises `ArgumentError` with `3rd argument: not a
+list` from `Voxgig.Struct.getprop/2`. Pass the node through
+`Voxgig.Struct.keep/1` where you store it, or store plain data taken from
+it:
+
+| 4.77.0 | 4.78.0 |
+| --- | --- |
+| `Agent.update(seen, fn _ -> fetchdef end)` | `Agent.update(seen, fn _ -> Voxgig.Struct.keep(fetchdef) end)` |
+| `Agent.update(seen, fn _ -> fetchdef end)` | `Agent.update(seen, fn _ -> Voxgig.Struct.jsonify(fetchdef) end)` |
+
+`keep/1` makes the node, and everything it reaches, permanent. A callback
+that keeps one node per call therefore grows the heap as every call did
+before, which suits a test. A callback that runs in production stores plain
+data.
+
+Three generated test files keep what their callbacks store:
+`test/codec_test.exs`, `test/feature/binary/binary_test.exs` and
+`test/feature/hmac/hmac_test.exs`. A project that keeps an edited copy of
+one in `.sdk/tm/elixir/test/` takes this release's change to it, or the
+test fails with that `ArgumentError`.
+
+Two more rules follow from the scope, and the generated README states both
+under "Memory: struct scopes":
+
+- Build a client outside every scope, or return it from the scope that
+  builds it. A client a scope does not return is freed with the scope.
+- A long-running program wraps each unit of its own work in
+  `Voxgig.Struct.scope/1` and returns plain Elixir data from it. The rows a
+  result reaches stay while the program runs, so an entity returned from
+  each call still adds its rows to the heap.
+
+### Move a `haskell` or `lean` target to the language pack 0.11.0
+
+The language pack takes the same checkpoint in its 0.11.0, so the library
+change to key order is in its `dart`, `haskell` and `lean` copies too. Its
+`haskell` and `lean` targets also change for code a project wrote itself.
+Update the pack as
+[Move apidef, the language pack and docgen with the generator](#move-apidef-the-language-pack-and-docgen-with-the-generator)
+describes, then regenerate.
+
+A `haskell` SDK now holds a string as `Data.Text`. The `VStr` constructor
+of the struct value type takes a `Text`, and so does each key of a map, so
+code that builds or matches a `VStr` with a `String` no longer compiles.
+Write the `Str` pattern in its place, which takes and gives a `String`:
+
+| 0.10.3 | 0.11.0 |
+| --- | --- |
+| `VStr "mercury"` | `Str "mercury"` |
+| `case v of VStr s -> s` | `case v of Str s -> s` |
+
+A module that names `Str` turns on `PatternSynonyms` and imports it as
+`import VoxgigStruct (Value (..), pattern Str)`. A `VStr` with a literal
+also compiles under `OverloadedStrings`. The helpers `jo` and `getp` still
+take `String` keys, and the generated cabal file now depends on `text`.
+
+A `lean` SDK now releases what each operation made when the operation
+returns, apart from its result and what it wrote into a node that existed
+before the call. A `Value` handle kept past its operation, in an `IO.Ref`,
+a closure or a structure field, raises `struct: a node handle ... was used
+after the scope that made it ended` when it is next used. The same holds
+for a transport passed to `SdkRuntime.mkClientWith` and for a feature the
+project defines: each may keep strings, numbers, and its own Lean data
+between operations, and may not keep a node it was handed. The generated
+README states the rules under "Memory", among them one struct context for
+each thread.
+
+### Expect a `go` client's features to count requests made at once
+
+Each feature of a `go` client keeps one record of what it did for the
+client, such as the request count and last request id of `clienttrack` or
+the records of `audit`, and every request the client makes updates it.
+Requests made at once on one client, from several goroutines, updated it
+with no lock between them: counts came out short, records went missing, and
+`go test -race` reported a data race inside the SDK. In one run of the
+generated suite, twenty rounds of eight list requests at once on one client
+left `clienttrack` counting 151 of the 160 requests and `audit` holding 136
+of their records. Fifteen features raced in that way: `audit`, `cache`,
+`clienttrack`, `cost`, `debug`, `idempotency`, `metrics`, `netsim`,
+`paging`, `proxy`, `rbac`, `retry`, `streaming`, `telemetry` and `timeout`.
+
+Each of those features now updates its record under a lock of its own, so
+it counts each request once. A field that holds a last value, such as
+`LastRequestID` or `Last`, holds the value of the request that updated the
+record most recently, which need not be the request that started last. The
+fields stay exported, and a program reads them once the requests they
+describe have returned, since a read takes no lock.
+
+The `test` feature's mock kept the records of a test-mode client in maps
+that every request of the client read and wrote, so requests made at once on
+one test-mode client could stop the program with
+`fatal error: concurrent map read and map write`. The mock now reads and
+writes those records for one request of the client at a time.
+
+Two new tests check this. `TestConcurrentFeatures`, in
+`test/concurrency_test.go`, makes requests at once on a client with each
+feature of the SDK active in turn, and checks the count each one keeps.
+`TestConcurrentTestModeRequests`, in `test/concurrency_testmode_test.go`,
+loads a record from one test-mode client on eight goroutines at once. The
+first defines `concurrentFeature`, `concurrentFeatures`, `concurrentFetch`,
+`concurrentList`, `concurrentLister`, `concurrentCount` and
+`concurrentFeatureClient` in the `test` package, and a test of the project's
+own in that package that defines one of those names renames it. A project
+that keeps an edited copy of one of these feature files in its
+`.sdk/tm/go/` takes this release's change to it, or that feature keeps
+racing.
+
+### Give a moved feature option the values it takes at home
+
+A feature option that a project's model moves out of `feature.<name>` was
+typed by its default at its new path, and was required there. A client
+refused a value its feature takes at home: a fraction at a moved
+`retry.delay.min`, whose default is the whole number `50`, in every target
+that reads options through the table. The option now takes the type its
+feature declares, and a client made without it is built, at any path the
+model gives it. Its default is what it was, since the config holds it at
+that path. The change reaches only a project that moves a feature option,
+and only where a value refused before is now taken.
+
+### Catch a lapsed `c` deadline as the feature's timeout
+
+The `c` transport bounds a record request by the deadline the `timeout`
+feature gives it, and reported a lapse of that deadline as its own failure,
+`fetch_transport`, with `the request failed: timed out`. The feature times
+the call by its own clock, so the error a request met at the deadline
+depended on which clock reached it first, and the feature counted only the
+lapses its own clock measured. Such a request now fails with `timeout`,
+`Request exceeded timeout of <ms>ms`, and the feature counts each lapse. The
+same holds at the feature's default of 30 seconds, which is also the
+transport's own limit. A file transfer's connect and idle limits are
+unchanged, and their errors still carry the limit in `timeout`.
+
+### Know which generated files change in 4.78.0
+
+The files of each target change as follows.
+
+| Target | File | What changes |
+| --- | --- | --- |
+| Every target | each vendored `struct`, `omni`, `plugin` and `sekreto` file | Its header names the checkpoint `sdk-20261216-1154-0`, and a file that one of this release's library changes reaches changes in content. |
+| Each SDK target, in a project that moves a feature option | its generated `Schema` module | The moved option takes its feature's type, and a client made without it is built. |
+| `c` | `utility/http.c` | A lapse of the `timeout` feature's deadline is reported as that feature's `timeout`. |
+| `c` | `feature/timeout.c` | The feature counts the lapse its transport reports. |
+| `c` | `core/sdk.h` | It declares `request_timeout_error`, the error both report. |
+| `c` | `tests/transport_test.c` and `tests/feature_test.c` | Three checks of a lapse, one on a clock that never moves. |
+| `elixir` | `lib/pipeline.ex` | Gains `scoped/1`, which runs a call in a struct scope. |
+| `elixir` | `lib/<name>.ex`, `lib/<name>/entity_base.ex` and each `lib/entity/<entity>_entity.ex` | `prepare/2`, `direct/2`, `graphql/4`, `stream` and each operation run through `scoped/1`. |
+| `elixir` | `lib/config.ex`, `lib/schema.ex`, `lib/<name>/make_options.ex`, and `lib/<name>/feature/secrets.ex` in a project that has the `secrets` feature | Each keeps what it caches outside the struct heap. |
+| `elixir` | `lib/<name>/transfer.ex`, and `lib/<name>/feature/timeout.ex` in a project that has the `timeout` feature | The process that sends the request joins the call's scope. |
+| `elixir` | `test/heap_test.exs`, new | Measures the rows that calls leave, against a control that runs without scopes. |
+| `elixir` | `test/codec_test.exs`, and `test/feature/binary/binary_test.exs` and `test/feature/hmac/hmac_test.exs` in a project that has those features | Each keeps what its callback stores. |
+| `elixir` | `README.md` | Gains "Memory: struct scopes". |
+| `go` | `feature/<feature>_feature.go` | Each feature named in [Expect a `go` client's features to count requests made at once](#expect-a-go-clients-features-to-count-requests-made-at-once) updates its record under a lock of its own. |
+| `go` | `feature/test_feature.go` | The `test` feature's mock reads and writes its records for one request at a time. |
+| `go` | `test/concurrency_test.go` | A new test, `TestConcurrentFeatures`, makes requests at once on a client with each feature active. |
+| `go` | `test/concurrency_testmode_test.go` | A new test, `TestConcurrentTestModeRequests`, loads a record from one test-mode client on eight goroutines at once. |
+| `go` | `test/feature_test.go` | Two cases check that a sensitive key named `seq` masks the sequence number of an `audit` and a `cost` record. |
+
+## Upgrade to 4.79.0
+
+The options table of 4.67.0 reaches the `clojure`, `swift`, `lua`, `csharp`,
+`ocaml`, `kotlin`, `elixir`, `scala` and `zig` targets in 4.79.0, as it
+reached `rust`, `c` and `cpp` in 4.77.0, so every bundled SDK target now reads
+its options through it. Construction builds a table of the options, and the
+client reads each option once, from the table, at the path the project's
+model gives it. The parts from
+[Catch a refused option by its new code in the remaining targets](#catch-a-refused-option-by-its-new-code-in-the-remaining-targets)
+to
+[Move an option for every bundled target](#move-an-option-for-every-bundled-target)
+say which words a test of one of these SDKs must change. Code of a project's
+own changes where it calls a helper whose arguments changed, as
+[Call the helpers of the remaining targets by their new arguments](#call-the-helpers-of-the-remaining-targets-by-their-new-arguments)
+lists, or where it switches a `lua` client's credential off after the client
+is built: read
+[Switch a `lua` client's auth off when it is built](#switch-a-lua-clients-auth-off-when-it-is-built).
+
+A `java` client's root context now holds a copy of the options, as the root
+contexts of the other targets do, so a write into it reaches no request: read
+[Expect a write into a `java` root context to reach no request](#expect-a-write-into-a-java-root-context-to-reach-no-request).
+
+4.79.0 also lets the `secrets` feature send its credential where the API's
+scheme carries one: in a header, in the query, or in a cookie. Nothing an
+application calls changes, and under a scheme that carries the credential
+in a header every target sends what it sent before. An API whose scheme
+carries it in the query or in a cookie now receives the feature's
+credential where it reads one: read
+[Expect the `secrets` feature to send its credential where the scheme carries it](#expect-the-secrets-feature-to-send-its-credential-where-the-scheme-carries-it).
+
+### Expect the `secrets` feature to send its credential where the scheme carries it
+
+An API's scheme carries the credential in a header, in a parameter of the
+query or in a cookie, and `prepareAuth` places the client's own credential
+there. The `secrets` feature wrote its credential to a header whatever the
+scheme said. It did so with the token it buys after a refusal, when it sends
+the request again. In every target but `ts`, `js` and `py`, it also did so
+with the credential its provider chain resolves, which it writes onto each
+request. Under a scheme that carries the credential in the query or in a
+cookie, the API received the refused token again where it reads one, or no
+credential at all, beside a header named after the parameter that it does
+not read. Each attempt was refused, and the call ended with the API's
+refusal although the feature held a good token.
+
+The feature now places its credential as `prepareAuth` places the client's:
+in the header the scheme names, with the scheme's prefix or as the HTTP
+Basic pair; in the query, escaped as the SDK escapes a parameter, in place
+of the refused one; or in the `cookie` header, beside the request's other
+cookies. With auth switched off for the client, the feature takes that
+parameter or cookie away, as it already took the header away. Under a
+scheme that carries the credential in a header, every target sends what it
+sent before.
+
+The generated secrets suite of each target now reads the credential where
+the scheme places it, and prints
+`secrets: re-placed N bought token(s) in the <place> as prepareAuth places one`
+once its check of a bought token passes. A project that keeps an edited
+copy of a secrets feature file in its `.sdk/tm/` takes this release's
+change to it, or its feature keeps writing a header under a query or cookie
+scheme.
+
+### Catch a refused option by its new code in the remaining targets
+
+A `clojure`, `swift`, `lua`, `csharp`, `ocaml`, `kotlin`, `elixir`, `scala`
+or `zig` client given an option at a path the model has moved it from is
+refused with `option_moved`, naming the path the option is set at now. One
+given a retired option is refused with `option_retired`, giving the reason
+the model records. 4.78.0 refused both as keys the spec does not hold, with
+`options_invalid` or with the `struct` library's own
+`Unexpected keys at field <root>` error. The refusal takes the form each
+target's other construction refusals take: an `SdkError` in `kotlin` and
+`scala`, the SDK's own error in `clojure`, `csharp` and `elixir`,
+`Sdk_error_exc` in `ocaml`, an error raised as `auth_required` is raised in
+`lua`, the error a `zig` constructor returns, and in `swift` a trap that ends
+the process, since a `swift` constructor cannot throw. So a test that
+expects `options_invalid` or the `struct` error for a moved or retired
+option expects the new code instead. Any other invalid option is refused as
+in 4.78.0.
+
+### Expect a refusal where an option is required in the remaining targets
+
+Where the project's model marks an option `required`, a client of these nine
+targets made without it is refused with `option_required`, naming its path,
+unless the client is in test mode. 4.78.0 did not read the mark in them. As
+in the targets that read the table before them, the mark is not read on an
+option a declared security scheme authenticates with.
+
+### Read options without `__derived__` in the remaining targets
+
+The copy of its options each of these clients returns no longer carries
+`__derived__`, which held the values construction derives. That copy is
+`(options-map client)` in `clojure`, `optionsMap()` in `swift`, `kotlin` and
+`scala`, `options_map()` in `lua` and `zig`, `OptionsMap()` in `csharp`,
+`Sdk_helpers.client_options_map client` in `ocaml`, and
+`<Name>.options_map(client)` in `elixir`. Nor do the options each client
+holds, such as `@(:options client)` in `clojure`, `client.options` in `lua`
+and `zig`, `client.cl_options` in `ocaml`, `client["options"]` in `elixir`,
+and the root context's options, nor the map make-options returns. A hook or
+component reads those values through the accessor, by the entries of
+`DERIVED`, as [the API reference](../reference/api.md#options-in-a-template)
+describes. Where the API declares a scheme and auth is on, a `zig` client's
+options hold the name of the scheme it uses at `auth.scheme`, as in `ts`;
+4.78.0 recorded it only where the options already held an `auth` map.
+
+### Build another client for other options in the remaining targets
+
+A client of these nine targets now reads each option once. The options it
+holds are copies made when it is built, so a change written into them at any
+depth, or a new map assigned in their place, reaches no request, and the copy
+it returns no longer shows such a change. In 4.78.0 they were the map the
+client read on each call, with these results:
+
+| Target | Options | What reached a request in 4.78.0 |
+| --- | --- | --- |
+| `clojure` | `(:options client)` | A header written inside `headers`, a new `base`, and a new map: one without `allow` made each `direct` call fail. |
+| `swift` | `getRootCtx().options` | A header written inside `headers`, a new `base`, and the `base` of a new map. |
+| `lua` | `client.options` | A header written inside `headers`, a new `base`, a new `apikey`, an `auth` set to `nil`, and a new map: one without `allow` made each `direct()` call fail. |
+| `csharp` | `GetRootCtx().Options` | A header written inside `headers` and a new `base`. A new map made each operation throw, naming `allow.method`. |
+| `ocaml` | `client.cl_options`, and the root context's `c_options`, the same map | A header written inside `headers` and a new `base`. A new map without `allow` in `cl_options` made each `direct` call fail. |
+| `kotlin` | `getRootCtx().options` | A header written inside `headers` and a new `base`. A new map gave each entity operation its `base` and permissions: one without `allow` refused each operation. |
+| `elixir` | `client["options"]` | A header written inside `headers`, a new `base`, and a new map: one without `allow` made each `direct/2` call fail. |
+| `scala` | `getRootCtx().options` | A header written inside `headers` and a new `base`. |
+| `zig` | `client.options`, and `get_root_ctx().options`, the same map | A header written inside `headers`, a new `base`, and a new map, whose `base` and `allow` lists `direct()` read. |
+
+A feature's `init` now receives a map of its own options in all nine, so a
+key it writes there leaves the client's options as they were. Build another
+client for other options, or give one call its own headers, as the next
+section describes.
+
+### Give one call its own headers in the remaining targets
+
+An entity operation of a client of these nine targets takes `headers` in its
+control, for that call alone, as
+[the API reference](../reference/api.md#a-calls-headers) describes. Each
+header replaces the client's header of the same name, in any case. One given
+as the language's null is removed from that call, and in `lua`, whose tables
+hold no `nil`, one given as `false`. A header named as the scheme's
+credential header carries the call's own credential, so the client places
+none for that call. 4.78.0 ignored a `headers` key in the controls of these
+targets, so a call that passed one now sends those headers.
+
+`Control` gains a field `headers` in `swift`, `kotlin`, `scala` and `zig`, and
+`Headers` in `csharp`, and `ocaml`'s control record gains `ctrl_headers`.
+Each takes an empty default where the SDK builds a control, so only code
+that builds an `ocaml` control with a full record literal changes, as the
+next section describes.
+
+### Call the helpers of the remaining targets by their new arguments
+
+The `hmac` feature's signing-format helper takes the call's context in place
+of an options map: `HmacFeature.SigningFormat` in `csharp`,
+`HmacFeature.signingFormat` in `kotlin` and `scala`,
+`Hmac_feature.signing_format` in `ocaml`, `signing_format` in `zig`,
+`Feature.Hmac.signing_format/1` in `elixir`, and
+`sdk.features/hmac-signing-format` in `clojure`. Only the feature calls it in
+a generated SDK. A call written for the old argument stops compiling in the
+first five, and returns `nil` in `elixir` and `clojure`.
+
+Other helpers change as follows.
+
+- `ocaml`: `Sdk_option.secrets_active ctx` replaces
+  `Sdk_helpers.secrets_active options`. In `sdk_prepare_auth.ml`,
+  `auth_name`, `own_header`, `own_spelled` and `credential_mark` take the
+  call's context, and `option_apikey`, `option_secret` and `not_found` are
+  gone. `Sdk_transfer.timed_transfer`, `transfer_hosts` and `hop_refusal`
+  take the call's context, `Sdk_fetcher.follow_redirects` drops its options
+  argument, and `Sdk_make_options.secret_scan` is gone. The client, context
+  and control records gain `cl_held`, `c_optable` and `ctrl_headers`, so code
+  that builds one with a full record literal stops compiling; the SDK builds
+  them through `make_client_base`, `make_context_impl` and `new_control`.
+- `lua`: `require("utility.tls").trust(options)` becomes
+  `trust(fingerprint, ca)`, and given an options table it now returns `nil`.
+  Only the fetcher calls it.
+- `clojure` and `scala`: the generated `prepare_auth` drops its constants
+  `OPTION-APIKEY`, `OPTION-SECRET` and `NOT-FOUND` in `clojure`, and
+  `PrepareAuth` drops `OPTION_APIKEY`, `OPTION_SECRET` and `NOT_FOUND` in
+  `scala`.
+- `kotlin`, `scala` and `elixir`: an `apikey`, or a Basic `secret`, that
+  holds the text `__NOTFOUND__` is now sent like any other value, where
+  4.78.0 read it as unset.
+- `swift`: the internal `allowed(_:_:)` gives way to the public `allowSet` and
+  `allows`, with the same matching; only `@testable` code could call it. The
+  public names `OptionEntry`, `OptionSlot` and `OptionDerived` join those the
+  SDK declares, so an entity named for one of them takes a suffixed type
+  name, as one named for any other declared name does.
+- `scala`: `object MakeOptions` moves from `utility/Make.scala` to the new
+  `utility/MakeOptions.scala`, with the same package and members. A project
+  that keeps its own copy of `utility/Make.scala` drops the object from it,
+  or the build defines it twice.
+
+`Helpers.Allowed` in `csharp`, `Helpers.allowed` in `kotlin`, `allowed?` in
+`clojure`, and `h.allow_list_has` and `h.secrets_active` in `zig` stay, and
+answer as before, though the SDK no longer calls them.
+
+### Switch a `lua` client's auth off when it is built
+
+A `lua` client reads its options once, when it is built, so an `auth` set to
+`nil` in `client.options` afterwards no longer stops the client sending its
+credential. 4.78.0's `secrets` feature named that write as the way to stop
+the credential it resolves, and its suite pinned it. Pass `auth = false`
+when the client is built instead, which 4.78.0 honoured as well. The two
+suite tests of it are renamed from "clearing options.auth suppresses the
+chain credential" to "auth = false suppresses the chain credential", on
+`direct()` and on the entity path.
+
+### Expect a write into a `java` root context to reach no request
+
+A `java` client's root context, which `getRootCtx()` returns, held the map
+the client's table was built from, and the table held that map's own nested
+maps. So a header written inside the root context's `headers` went with
+every later request. The root context now holds a copy, as those of the
+other targets do, and a write into it at any depth, or a new map assigned in
+its place, reaches no request. A test that changed a client's options that
+way builds another client instead. A test that gives a context options of
+its own sets the context's `optable` to `null`, so the context reads them as
+given.
+
+### Move an option for every bundled target
+
+A project's model can move an option to another `path`, and every bundled
+SDK target now reads it there. Generation warns of a move, as
+`option-unread`, only for a target that still reads each option at the
+generator's path, such as one supplied by a package that has not moved to
+the table. A feature, hook or component of the project's own reads a moved
+option at its new path where it reads the option through the accessor
+[the API reference](../reference/api.md#options-in-a-template) describes.
+
+### Know which generated files change in 4.79.0
+
+The files of each target change as follows.
+
+| Target | File | What changes |
+| --- | --- | --- |
+| `clojure` | `src/sdk/option.clj` | New: the accessor every read of an option goes through, over the table construction builds. |
+| `clojure` | `src/sdk/make_options.clj`, `src/sdk/schema.clj`, `src/sdk/client.clj` and `src/sdk/core.clj` | Construction builds the table from the option records `src/sdk/schema.clj` now carries as `OPTION`, refuses a moved, retired or missing required option, and keeps the map it reads; the options the client holds are a copy, and a feature's `init` receives a map of its own. A context holds the client's table, and a call's control takes `headers` for that call alone. |
+| `clojure` | `src/sdk/prepare_auth.clj`, `src/sdk/features.clj` and the other files under `src/sdk/` that read an option | Each reads it through the accessor, at the option's path. |
+| `clojure` | The tests under `test/` | Test the refusals, a call's headers, and that a write into the options reaches no request, and set each option at its path. |
+| `swift` | `Sources/<Name>Sdk/utility/Option.swift` | New: the accessor, as in `clojure`. |
+| `swift` | `Sources/<Name>Sdk/core/Schema.swift`, `utility/MakeOptions.swift` and `utility/Feature.swift` | The same as in `clojure`, with the root context's options the copy. A schema or config whose JSON does not parse now traps when first read. |
+| `swift` | `Sources/<Name>Sdk/core/Context.swift`, `core/Control.swift` and `utility/Prepare.swift` | A context holds the client's table, and `Control` takes `headers` for that call alone. |
+| `swift` | `Sources/<Name>Sdk/utility/PrepareAuth.swift` and the other files under `utility/` and `feature/` that read an option | The same as in `clojure`. |
+| `swift` | The tests under `Tests/` | The same as in `clojure`. |
+| `lua` | `utility/option.lua` | New: the accessor, as in `clojure`. |
+| `lua` | `schema.lua`, `utility/make_options.lua` and `utility/feature_init.lua` | The same as in `clojure`, with `client.options` the copy. |
+| `lua` | `core/context.lua`, `core/control.lua` and `utility/prepare_headers.lua` | The same as in `clojure`, with a header given as `false` removed from the call. |
+| `lua` | `utility/prepare_auth.lua`, `utility/tls.lua` and the other files under `utility/` and `feature/` that read an option | The same as in `clojure`; `trust` in `utility/tls.lua` takes the fingerprint and the CA. |
+| `lua` | The tests under `test/` | The same as in `clojure`; the `secrets` suite switches auth off with `auth = false` when the client is built. |
+| `csharp` | `utility/Option.cs` | New: the accessor, as in `clojure`. |
+| `csharp` | `core/Schema.cs`, `utility/MakeOptions.cs` and `utility/FeatureInit.cs` | The same as in `clojure`, with the root context's `Options` the copy. |
+| `csharp` | `core/Context.cs`, `core/Control.cs` and `utility/PrepareHeaders.cs` | The same as in `swift`. |
+| `csharp` | `utility/PrepareAuth.cs`, `feature/HmacFeature.cs` and the other files under `utility/` and `feature/` that read an option | The same as in `clojure`; `HmacFeature.SigningFormat` takes the call's context. |
+| `csharp` | The tests under `test/` | The same as in `clojure`. |
+| `ocaml` | `sdk_option.ml` | New: the accessor, as in `clojure`. |
+| `ocaml` | `sdk_schema.ml`, `sdk_make_options.ml`, `sdk_feature_init.ml`, `sdk_make_context.ml` and `sdk_types.ml` | The same as in `clojure`, with `cl_options` and the root context's `c_options` the copies; the client, context and control records gain `cl_held`, `c_optable` and `ctrl_headers`. |
+| `ocaml` | `sdk_prepare_headers.ml` | A call's control takes `headers` for that call alone. |
+| `ocaml` | `sdk_prepare_auth.ml`, `sdk_helpers.ml`, `sdk_transfer.ml`, `sdk_fetcher.ml` and the other files that read an option | The same as in `clojure`, with the helpers that took an options map taking the call's context. |
+| `ocaml` | `Makefile` | Compiles `sdk_option.ml` after `sdk_schema.ml`, and links `test/testutil.ml` into the binary suite. |
+| `ocaml` | The tests under `test/` | The same as in `clojure`. |
+| `kotlin` | `utility/Option.kt` and `core/OptionEntry.kt` | New: the accessor, as in `clojure`, and the type of its entries. |
+| `kotlin` | `core/Schema.kt`, `utility/MakeOptions.kt`, `utility/FeatureInit.kt` and `core/SdkClient.kt` | The same as in `clojure`, with the root context's options the copy. |
+| `kotlin` | `core/Context.kt`, `core/Control.kt` and `utility/PrepareHeaders.kt` | The same as in `swift`. |
+| `kotlin` | `utility/PrepareAuth.kt`, `feature/HmacFeature.kt` and the other files under `utility/` and `feature/` that read an option | The same as in `clojure`; `HmacFeature.signingFormat` takes the call's context. |
+| `kotlin` | The tests under `test/` | The same as in `clojure`. |
+| `elixir` | `lib/<name>/option.ex` | New: the accessor, as in `clojure`. |
+| `elixir` | `lib/schema.ex`, `lib/<name>/make_options.ex`, `lib/<name>/feature_init.ex` and `lib/<name>/core.ex` | The same as in `clojure`, with `client["options"]` the copy and the map the client reads under `"_options"`. |
+| `elixir` | `lib/<name>/context.ex` and `lib/<name>/prepare_headers.ex` | A context holds the client's table, and a call's control takes `headers` for that call alone. |
+| `elixir` | `lib/<name>/prepare_auth.ex`, `lib/<name>/feature/hmac.ex` and the other files under `lib/<name>/` that read an option | The same as in `clojure`; `Feature.Hmac.signing_format/1` takes the call's context. |
+| `elixir` | The tests under `test/` | The same as in `clojure`. |
+| `scala` | `utility/Option.scala` | New: the accessor, as in `clojure`. |
+| `scala` | `core/Schema.scala`, `utility/MakeOptions.scala`, `utility/Make.scala`, `utility/FeatureUtils.scala` and `core/SdkClient.scala` | The same as in `clojure`, with the root context's options the copy; `MakeOptions` moves out of `utility/Make.scala` into a file of its own. |
+| `scala` | `core/Context.scala`, `core/Control.scala` and `utility/Prepare.scala` | The same as in `swift`. |
+| `scala` | `utility/PrepareAuth.scala`, `feature/HmacFeature.scala` and the other files under `utility/` and `feature/` that read an option | The same as in `clojure`; `HmacFeature.signingFormat` takes the call's context, and `PrepareAuth` drops three constants. |
+| `scala` | The tests under `sdktest/` | The same as in `clojure`. |
+| `zig` | `utility/option.zig` and `utility/make_options.zig` | New: the accessor, as in `clojure`, and make-options, which moves out of `core/utility.zig`. |
+| `zig` | `core/schema.zig` | Carries the option records as `OPTION`, from which construction builds the table as in `clojure`, with `client.options` and the root context's `options` the copies. |
+| `zig` | `core/context.zig`, `core/control.zig` and `core/utility.zig` | The same as in `swift`. |
+| `zig` | `core/prepare_auth.zig`, `core/helpers.zig`, `core/transfer.zig` and the other files under `core/` and `feature/` that read an option | The same as in `clojure`; `signing_format` in `feature/hmac.zig` takes the call's context. |
+| `zig` | `build.zig` | Adds the tests' shared helpers as the module `fh`. |
+| `zig` | The tests under `test/` | The same as in `clojure`. |
+| `java` | `core/SdkClient.java` | The root context holds a copy of the options. |
+| `java` | `test/ConstructionTest.java` | A new test: a write into the options reaches no request. |
+| `java` | `test/PrimaryUtilityTest.java` | The feature `init` tests give their context options of its own. |
+
+The `secrets` feature changes these files in each target.
+
+| Target | File | What changes |
+| --- | --- | --- |
+| `ts` | `src/feature/secrets/SecretsFeature.ts`, `test/feature/secrets/Secrets.test.ts` | The `secrets` feature places a token it buys where the scheme carries the credential, and the suite reads the credential there. |
+| `js` | `src/feature/secrets/SecretsFeature.js`, `test/feature/secrets/Secrets.test.js` | The `secrets` feature places a token it buys where the scheme carries the credential, and the suite reads the credential there. |
+| `go` | `feature/secrets_feature.go`, `test/feature/secrets/secrets_feature_test.go` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `py` | `<name>_sdk/feature/secrets_feature.py`, `test/feature/secrets/test_secrets.py` | The `secrets` feature places a token it buys where the scheme carries the credential, and the suite reads the credential there. |
+| `rb` | `feature/secrets_feature.rb`, `test/feature/secrets/secrets_feature_test.rb` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `php` | `feature/SecretsFeature.php`, `test/feature/secrets/SecretsTest.php` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `perl` | `feature/secrets_feature.pm`, `t/feature/secrets/secrets.t` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `java` | `feature/SecretsFeature.java`, `test/feature/secrets/SecretsFeatureTest.java` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `kotlin` | `feature/SecretsFeature.kt`, `test/feature/secrets/SecretsTest.kt` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `csharp` | `feature/SecretsFeature.cs`, `test/feature/secrets/SecretsFeatureTest.cs` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `scala` | `feature/SecretsFeature.scala`, `sdktest/feature/secrets/SecretsTestMain.scala` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `c` | `feature/secrets.c`, `tests/feature/secrets/secrets_test.c` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `cpp` | `feature/secrets.hpp`, `test/feature/secrets/secrets_test.cpp` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `rust` | `feature/secrets.rs`, `tests/feature/secrets/main.rs` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `zig` | `feature/secrets.zig`, `test/feature/secrets/secrets_test.zig` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `lua` | `feature/secrets_feature.lua`, `test/feature/secrets/secrets_feature_test.lua` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `elixir` | `lib/<name>/feature/secrets.ex`, `test/feature/secrets/secrets_test.exs` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `ocaml` | `feature/secrets_feature.ml`, `test/feature/secrets/t_secrets.ml` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `swift` | `Sources/<Name>Sdk/feature/SecretsFeature.swift`, `Tests/<Name>SdkTests/feature/secrets/SecretsFeatureTest.swift` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+| `clojure` | `feature/secrets/sdk/feature/secrets.clj`, `test/sdk/test/feature/secrets.clj` | The `secrets` feature places the credential it resolves, and a token it buys, where the scheme carries the credential, and the suite reads the credential there. |
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

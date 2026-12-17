@@ -15,6 +15,7 @@ using Voxgig.Struct;
 
 using ProjectNameSdk;
 using ProjectNameSdk.Feature;
+using ProjectNameSdk.Util;
 
 namespace ProjectNameSdk.Test;
 
@@ -23,7 +24,7 @@ public class PipelineTest
     // PlClient builds a client + isolated utility for pipeline utility tests.
     private static (ProjectNameSDK, Utility) PlClient(Dictionary<string, object?>? sdkopts)
     {
-        var client = ProjectNameSDK.TestSDK(null, sdkopts);
+        var client = ProjectNameSDK.TestSDK(null, TestRunner.AtPath(sdkopts));
         return (client, client.GetUtility());
     }
 
@@ -121,10 +122,12 @@ public class PipelineTest
                 ["input"] = "match",
                 ["points"] = new List<object?> { plain, audio },
             });
-            ctx.Options = new Dictionary<string, object?>
+            // Options of its own, read as given: a context with no table.
+            ctx.Optable = null;
+            ctx.Options = TestRunner.AtPath(new Dictionary<string, object?>
             {
                 ["allow"] = new Dictionary<string, object?> { ["op"] = allow },
-            };
+            });
             ctx.Reqmatch = reqmatch;
             ctx.Match = new Dictionary<string, object?>();
             try
@@ -153,10 +156,10 @@ public class PipelineTest
     // --- feature order ------------------------------------------------------
 
     // ResolveOpts runs makeOptions over an options.feature value (map or list)
-    // and returns the derived options so __derived__.featureorder can be
-    // asserted. The config declares each feature named here: makeOptions
-    // refuses any other.
-    private static Dictionary<string, object?> ResolveOpts(object? feature)
+    // and returns the options it resolves, and the context whose table holds
+    // the order it derives. The config declares each feature named here:
+    // makeOptions refuses any other.
+    private static (Dictionary<string, object?> Opts, Context Ctx) ResolveOpts(object? feature)
     {
         var (client, utility) = PlClient(null);
         var generated = new Dictionary<string, object?>();
@@ -168,22 +171,21 @@ public class PipelineTest
         {
             ["client"] = client,
             ["utility"] = utility,
-            ["options"] = new Dictionary<string, object?> { ["feature"] = feature },
+            ["options"] = TestRunner.AtPath(new Dictionary<string, object?> { ["feature"] = feature }),
             ["config"] = new Dictionary<string, object?>
             {
                 ["options"] = new Dictionary<string, object?>(),
                 ["feature"] = generated,
             },
         }, client.GetRootCtx());
-        return utility.MakeOptions(ctx);
+        return (utility.MakeOptions(ctx), ctx);
     }
 
-    private static string FeatureOrder(Dictionary<string, object?> opts)
+    private static string FeatureOrder((Dictionary<string, object?> Opts, Context Ctx) resolved)
     {
-        var raw = StructUtils.GetPath(opts,
-            StructUtils.Jt("__derived__", "featureorder")) as List<object?>
-            ?? new List<object?>();
-        return string.Join(",", raw.Select(x => x as string ?? ""));
+        var raw = SdkOption.Option(resolved.Ctx, SdkOption.DERIVED.FeatureOrder) as List<string>
+            ?? new List<string>();
+        return string.Join(",", raw);
     }
 
     [Fact]
@@ -207,9 +209,9 @@ public class PipelineTest
         });
         Assert.Equal("metrics,test", FeatureOrder(o));
         // The list is normalized to a map for merge/init; opts are preserved.
-        Assert.True(Equals(StructUtils.GetPath(o,
+        Assert.True(Equals(StructUtils.GetPath(TestRunner.AtHome(o.Opts),
             StructUtils.Jt("feature", "metrics", "active")), true));
-        Assert.True(Equals(StructUtils.GetPath(o,
+        Assert.True(Equals(StructUtils.GetPath(TestRunner.AtHome(o.Opts),
             StructUtils.Jt("feature", "test", "active")), true));
     }
 
@@ -914,10 +916,13 @@ public class PipelineTest
         var cred = AuthCredential.Discover(AuthScheme(sdkopts));
         var (client, utility) = PlClient(sdkopts);
         // Removed after the constructor has validated the options, so the
-        // case runs whatever the SDK's own configuration supplies.
-        client.GetRootCtx().Options!.Remove("apikey");
-        Assert.False(client.OptionsMap().ContainsKey("apikey"));
+        // case runs whatever the SDK's own configuration supplies. The rest
+        // are read as given: a context with no table.
+        var options = TestRunner.AtHome(client.OptionsMap());
+        options.Remove("apikey");
         var ctx = PlCtx(client, utility, null);
+        ctx.Optable = null;
+        ctx.Options = TestRunner.AtPath(options);
         ctx.Spec = AuthCredential.Seed(cred);
         utility.PrepareAuth(ctx);
         Assert.False(AuthCredential.Contains(ctx.Spec!, cred),
@@ -934,7 +939,7 @@ public class PipelineTest
         if (null == sdkopts) return;
         var cred = AuthCredential.Discover(AuthScheme(sdkopts));
         var (client, utility) = PlClient(sdkopts);
-        var options = client.OptionsMap();
+        var options = TestRunner.AtHome(client.OptionsMap());
         if (options.TryGetValue("auth", out var auth) && auth != null)
         {
             // Option validation supplies an auth shape for this SDK, so a

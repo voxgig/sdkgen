@@ -160,7 +160,7 @@ internal class BinaryHardening(private val t: BinaryTest) {
     (sdkopts["feature"] as? Map<String, Any?>)?.let { features.putAll(it) }
     features["binary"] = binary
     options["feature"] = features
-    return ProjectNameSDK(options)
+    return ProjectNameSDK(RunnerSupport.atPath(options))
   }
 
   internal fun via(s: Scripted, opts: Map<String, Any?> = mapOf()): ProjectNameSDK =

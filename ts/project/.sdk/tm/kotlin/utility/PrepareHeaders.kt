@@ -4,13 +4,22 @@ import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.utility.struct.Struct
 
-@Suppress("UNCHECKED_CAST")
 fun prepareHeaders(ctx: Context): MutableMap<String, Any?> {
-  val options = ctx.client!!.optionsMap()
+  val headers = Option.option(ctx, Option.OPTION["headers"])
+  val own = (if (headers == null) null else Helpers.toMapAny(Struct.clone(headers))) ?: linkedMapOf()
 
-  val headers = Struct.getprop(options, "headers", null)
-  val out: MutableMap<String, Any?> = Media.headers(ctx.point,
-    (if (headers == null) null else Helpers.toMapAny(Struct.clone(headers))) ?: linkedMapOf())
+  // A call's own headers replace the client's of the same name, whatever its case.
+  val call = ctx.ctrl.headers
+  if (call != null) {
+    registerSensitive(cleanConfig(ctx), linkedMapOf<String, Any?>("headers" to call))
+    for ((name, value) in call) {
+      val lower = name.lowercase()
+      own.keys.removeAll { it.lowercase() == lower }
+      if (value != null) own[name] = value
+    }
+  }
+
+  val out: MutableMap<String, Any?> = Media.headers(ctx.point, own)
 
   // A header argument replaces a default of the same name, whatever its case.
   for (arg in callArgs(ctx, "header")) {

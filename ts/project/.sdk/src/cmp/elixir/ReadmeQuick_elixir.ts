@@ -1,5 +1,5 @@
 
-import { cmp, Content, envName, opRequestShape, entityIdField, entityDataIdField, entityOps, entityCollection, exampleVarName, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList, entityListVar, hasParamAncestors } from '@voxgig/sdkgen'
+import { cmp, Content, opRequestShape, entityIdField, entityDataIdField, entityOps, entityCollection, exampleVarName, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList, entityListVar, hasParamAncestors } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,7 +7,7 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { elixirLit, elixirListArgs, elixirString } from './utility_elixir'
+import { elixirLit, elixirListArgs, elixirString, quickClient } from './utility_elixir'
 
 import { LANG, elixirAccessor } from './Language_elixir'
 
@@ -33,18 +33,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
 
   const showKey = fact(model.main[KIT], 'quick').readme.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
-  // The constructor refuses a templated URL it has no value for, so the quick
-  // start passes each variable the URL uses with no default.
-  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const ctorFields = [
-    ...(showKey ? [`"apikey" => System.get_env("${envName(model)}_APIKEY")`] : []),
-    ...(showSecret ? [`"secret" => System.get_env("${envName(model)}_SECRET")`] : []),
-    ...(0 === svars.length ? [] : [`"server" => %{` +
-      svars.map((v: any) => `"${v.name}" => "<${v.name}>"`).join(', ') + `}`]),
-  ]
-  const ctor = 0 === ctorFields.length
-    ? `${Name}.new()`
-    : `${Name}.new(H.deep(%{${ctorFields.join(', ')}}))`
+  const ctor = quickClient(model, showKey, showSecret)
 
   Content(`### ${++step}. Create a client
 

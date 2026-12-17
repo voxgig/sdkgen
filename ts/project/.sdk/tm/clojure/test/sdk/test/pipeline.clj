@@ -29,7 +29,7 @@
     (core/make-response (vs/jm "status" status "statusText" (if (< status 400) "OK" "ERR")
                                "body" "body" "json" (fn [] data) "headers" h))))
 
-(defn- fake-client-opts [opts] {:options (atom opts) :mode (atom "test") :features (atom []) :store (atom {})})
+(defn- fake-client-opts [opts] {:options (atom (t/at-path opts)) :mode (atom "test") :features (atom []) :store (atom {})})
 
 ;; The first entity the client makes, whatever this API names it.
 (defn- an-entity [sdk]
@@ -39,7 +39,7 @@
 ;; A POST, then a GET, to a closed port: the guard's code and message, or
 ;; "sent" for a request it let through.
 (defn getonly-probe []
-  (let [sdk (client/make-sdk (vs/jm "base" "http://127.0.0.1:9" "auth" nil))
+  (let [sdk (client/make-sdk (t/at-path (vs/jm "base" "http://127.0.0.1:9" "auth" nil)))
         ctx (make-ctx sdk "create")
         url "http://127.0.0.1:9/planet/p1?apikey=GUARDKEY01"]
     (apply str (for [method ["POST" "GET"]]
@@ -70,7 +70,7 @@
     (.start server)
     (try
       (let [base (str "http://127.0.0.1:" (.getPort (.getAddress server)))
-            sdk (client/make-sdk (vs/jm "base" base "auth" nil))
+            sdk (client/make-sdk (t/at-path (vs/jm "base" base "auth" nil)))
             ctx (make-ctx sdk "load")
             fetch (fn [& kvs] ((core/uget ctx :fetcher) ctx (str base "/redirect/r1")
                                (apply vs/jm "method" "GET" "headers" (vs/jm) kvs)))
@@ -127,7 +127,7 @@
         api (origin-server api-seen (fn [path] (get moved path [200 nil])))
         base (str "http://127.0.0.1:" (.getPort (.getAddress api)))
         fetch (fn [path method body & opts]
-                (let [sdk (client/make-sdk (apply vs/jm "base" base "apikey" redirect-secret "auth" nil opts))
+                (let [sdk (client/make-sdk (t/at-path (apply vs/jm "base" base "apikey" redirect-secret "auth" nil opts)))
                       ctx (make-ctx sdk "load")
                       fetchdef (vs/jm "method" method
                                       "headers" (vs/jm "authorization" "Bearer abc" "cookie" "sid=abc"
@@ -210,6 +210,12 @@
       (chk "fetcher-redirect-same-origin" #(with-origins redirect-same-origin-check))
       (chk "fetcher-redirect-body" #(with-origins redirect-body-check))
       (chk "fetcher-redirect-limit" #(with-origins redirect-limit-check))
+      (chk "fetcher-tls-trust-reads-an-options-map"
+           (fn [] (let [pin (apply str (repeat 64 "a"))
+                        opts (fn [fp ca] (t/at-path (vs/jm "tls" (vs/jm "fingerprint" fp "ca" ca))))]
+                    (t/is-nil (core/tls-trust (opts "" "")) "neither")
+                    (t/is-eq (core/tls-trust (opts (str "sha256:" pin) "")) (core/tls-trust pin "") "pin")
+                    (t/is-eq (core/tls-trust (opts "zz" "")) (core/tls-trust "zz" "") "not a pin"))))
 
       ;; ---- direct ----
       ;; direct() hands on no reader, so it lets go of the answer it ends with,
@@ -249,7 +255,7 @@
                                   (core/oset! ctx :op (core/make-operation
                                                         (vs/jm "name" "load" "entity" "episode" "input" "match"
                                                                "points" (vs/jt plain audio))))
-                                  (core/oset! ctx :options (vs/jm "allow" (vs/jm "op" allow)))
+                                  (core/oset! ctx :options (t/at-path (vs/jm "allow" (vs/jm "op" allow))))
                                   (core/oset! ctx :reqmatch reqmatch)
                                   (core/oset! ctx :match (vs/jm))
                                   (let [[out err] ((core/uget ctx :make-point) ctx)]
@@ -521,32 +527,32 @@
                     (t/is-deep (names) ["a" "z2" "z3" "b" "z4"] "append fallback"))))
 
       ;; ---- feature order ----
-      ;; make-options resolves the feature add-order into
-      ;; __derived__.featureorder: a map defaults test-first (so the test mock
-      ;; is the base transport), an explicit array preserves the developer
-      ;; order, and a map without test is deterministic (names sorted). The
-      ;; config declares each feature named here: make-options refuses any other.
+      ;; make-options resolves the feature add-order into the option table: a
+      ;; map defaults test-first (so the test mock is the base transport), an
+      ;; explicit array preserves the developer order, and a map without test
+      ;; is deterministic (names sorted). The config declares each feature
+      ;; named here: make-options refuses any other.
       (let [resolve-order
             (fn [feature]
               (let [ctx (make-ctx sdk "load")]
-                (core/oset! ctx :options (vs/jm "feature" feature))
+                (core/oset! ctx :options (t/at-path (vs/jm "feature" feature)))
                 (core/oset! ctx :config (vs/jm "options" (vs/jm)
                                                "feature" (vs/jm "cache" (vs/jm) "metrics" (vs/jm)
                                                                 "retry" (vs/jm) "test" (vs/jm))))
                 (let [o ((core/uget ctx :make-options) ctx)]
-                  o)))]
+                  [(t/at-home o) (vec (or (core/option ctx (core/DERIVED "featureorder")) []))])))]
         (chk "feature-order-map-test-first"
-             (fn [] (let [o (resolve-order (vs/jm "metrics" (vs/jm "active" true) "test" (vs/jm "active" true)))]
-                      (t/is-deep (vec (vs/getpath o "__derived__.featureorder")) ["test" "metrics"] "test-first"))))
+             (fn [] (let [[_ order] (resolve-order (vs/jm "metrics" (vs/jm "active" true) "test" (vs/jm "active" true)))]
+                      (t/is-deep order ["test" "metrics"] "test-first"))))
         (chk "feature-order-array-preserves-order"
-             (fn [] (let [o (resolve-order (vs/jt (vs/jm "name" "metrics" "active" true)
-                                                  (vs/jm "name" "test" "active" true)))]
-                      (t/is-deep (vec (vs/getpath o "__derived__.featureorder")) ["metrics" "test"] "explicit order")
+             (fn [] (let [[o order] (resolve-order (vs/jt (vs/jm "name" "metrics" "active" true)
+                                                          (vs/jm "name" "test" "active" true)))]
+                      (t/is-deep order ["metrics" "test"] "explicit order")
                       (t/is-eq (vs/getpath o "feature.metrics.active") true "metrics normalized")
                       (t/is-eq (vs/getpath o "feature.test.active") true "test normalized"))))
         (chk "feature-order-no-test-deterministic"
-             (fn [] (let [o (resolve-order (vs/jm "retry" (vs/jm "active" true) "cache" (vs/jm "active" true)))]
-                      (t/is-deep (vec (vs/getpath o "__derived__.featureorder")) ["cache" "retry"] "sorted")))))
+             (fn [] (let [[_ order] (resolve-order (vs/jm "retry" (vs/jm "active" true) "cache" (vs/jm "active" true)))]
+                      (t/is-deep order ["cache" "retry"] "sorted")))))
 
       ;; ---- prepare-auth ----
       ;; The credential's container and name are this API's own, so the cases

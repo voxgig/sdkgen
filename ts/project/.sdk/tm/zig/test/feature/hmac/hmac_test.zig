@@ -1,10 +1,11 @@
 // The zig port of tm/ts/test/feature/hmac/Hmac.test.ts.
 //
 // ONE MODULE: build.zig names this file only when the model activates hmac,
-// and the SDK is reached by module name.
+// and the SDK and the shared harness, test/fh.zig, are reached by module name.
 
 const std = @import("std");
 const sdk = @import("sdk");
+const fh = @import("fh");
 const h = sdk.h;
 const Value = sdk.Value;
 const testing = std.testing;
@@ -204,7 +205,7 @@ fn build(over: Over) sdk.NewResult {
     const auth = h.omap();
     const name = h.getp(scheme(), "name");
     if (name == .string) h.setp(auth, "scheme", name);
-    return sdk.SDK.new(h.jo(&.{
+    return sdk.SDK.new(fh.at_path(h.jo(&.{
         .{ "test", h.jo(&.{.{ "active", h.vbool(over.testmode) }}) },
         .{ "apikey", h.vstr(over.apikey) },
         .{ "secret", h.vstr(over.secret) },
@@ -214,7 +215,7 @@ fn build(over: Over) sdk.NewResult {
         .{ "auth", auth },
         .{ "system", system },
         .{ "feature", over.feature orelse hmac_on() },
-    }));
+    })));
 }
 
 var last_wire: ?*Wire = null;
@@ -306,7 +307,7 @@ fn strs(items: []const []const u8) Value {
 
 // The client signing with the vendor's format, its sign and decode given.
 fn signing_as(c: Client, sign: []const []const u8, decode: []const u8) void {
-    const held = h.getpath(&.{ "__derived__", "scheme", "hmac" }, c.sdk.get_root_ctx().options);
+    const held = h.getp(sdk.option.held(c.sdk.get_root_ctx(), &sdk.option.DERIVED.scheme), "hmac");
     h.setp(held, "header", h.vstr("authorization"));
     h.setp(held, "value", strs(&VENDOR_VALUE));
     h.setp(held, "sign", strs(sign));
@@ -565,7 +566,7 @@ test "a redirect chain that has left its first origin is never signed again" {
     const auth = h.omap();
     const name = h.getp(scheme(), "name");
     if (name == .string) h.setp(auth, "scheme", name);
-    const c: Client = switch (sdk.SDK.new(h.jo(&.{
+    const c: Client = switch (sdk.SDK.new(fh.at_path(h.jo(&.{
         .{ "test", h.jo(&.{.{ "active", h.vbool(false) }}) },
         .{ "apikey", h.vstr(APIKEY) },
         .{ "secret", h.vstr(SECRET) },
@@ -576,7 +577,7 @@ test "a redirect chain that has left its first origin is never signed again" {
         .{ "auth", auth },
         .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(chain), Chain.call) }}) },
         .{ "feature", hmac_on() },
-    }))) {
+    })))) {
         .ok => |s| .{ .sdk = s, .wire = &chain.wire },
         .err => |e| {
             std.debug.print("the client could not be constructed: {s}: {s}\n", .{ e.code, e.msg });

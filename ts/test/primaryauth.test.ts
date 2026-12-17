@@ -66,7 +66,7 @@ const RUNNERS: Record<string, { file: string, reads: RegExp, runs: RegExp }> = {
   },
   lua: {
     file: 'lua/test/primary_utility_test.lua',
-    reads: /if nil == \(require\("config_shared"\)\(\)\.options or \{\}\)\.auth then\s*pending\(/,
+    reads: /if nil == testrunner\.at_home\(require\("config_shared"\)\(\)\.options or \{\}\)\.auth then\s*pending\(/,
     runs: /runsection, "prepareAuth"/,
   },
   c: {
@@ -86,42 +86,42 @@ const RUNNERS: Record<string, { file: string, reads: RegExp, runs: RegExp }> = {
   },
   zig: {
     file: 'zig/test/primary_utility_test.zig',
-    reads: /if \(h\.getp\(h\.getp\(sdk\.make_config\(\), "options"\), "auth"\) != \.object\) \{\s*std\.debug\.print\("\\n  SKIP primary prepareAuth: /,
+    reads: /if \(h\.getp\(fh\.at_home\(h\.getp\(sdk\.make_config\(\), "options"\)\), "auth"\) != \.object\) \{\s*std\.debug\.print\("\\n  SKIP primary prepareAuth: /,
     runs: /\.name = "prepareAuth" \}, authSubject\)/,
   },
   ocaml: {
     file: 'ocaml/test/primary_utility_test.ml',
-    reads: /match getp \(getp \(Sdk_config\.make_config \(\)\) "options"\) "auth" with\s*\| Map _ ->/,
-    runs: /\(Sdk_client\.test_with Noval setup\) "prepareAuth"/,
+    reads: /match getp \(Testutil\.at_home \(getp \(Sdk_config\.make_config \(\)\) "options"\)\) "auth" with\s*\| Map _ ->/,
+    runs: /Sdk_client\.test_with Noval \(Testutil\.at_path setup\) in\s*primary_ctx_with ~prep:\(auth_retarget cred\) client "prepareAuth"/,
   },
   csharp: {
     file: 'csharp/test/PrimaryUtilityTest.cs',
-    reads: /if \(SdkConfig\.SharedConfig\(\)\["options"\] is not Dictionary<string, object\?> options \|\|\s*!options\.ContainsKey\("auth"\)\)\s*\{\s*Console\.WriteLine\("SKIP PrepareAuthBasic: /,
+    reads: /if \(SdkConfig\.SharedConfig\(\)\["options"\] is not Dictionary<string, object\?> options \|\|\s*!TestRunner\.AtHome\(options\)\.ContainsKey\("auth"\)\)\s*\{\s*Console\.WriteLine\("SKIP PrepareAuthBasic: /,
     runs: /runsection\("prepareAuth"/,
   },
   kotlin: {
     file: 'kotlin/test/PrimaryUtilityTest.kt',
-    reads: /Assumptions\.assumeTrue\(\s*true == Helpers\.toMapAny\(Config\.sharedConfig\(\)\["options"\]\)\?\.containsKey\("auth"\),/,
+    reads: /Assumptions\.assumeTrue\(\s*RunnerSupport\.atHome\(Helpers\.toMapAny\(Config\.sharedConfig\(\)\["options"\]\) \?: linkedMapOf\(\)\)\s*\.containsKey\("auth"\),/,
     runs: /runsection\("prepareAuth", scheme\)/,
   },
   scala: {
     file: 'scala/sdktest/PrimaryCorpus.scala',
-    reads: /if \(SCALAPACKAGE\.core\.Config\.sharedConfig\(\)\.get\("options"\)\.asInstanceOf\[JMap\[String, Object\]\]\s*\.containsKey\("auth"\)\) \{[\s\S]*?runset\("prepareAuth"[\s\S]*?\}\s*\}\s*else REPORT\.skip\("prepareAuth", /,
-    runs: /runset\("prepareAuth", ProjectNameSDK\.testSDK\(null, pinned\)\)/,
+    reads: /if \(SdkTestSupport\.atHome\(SCALAPACKAGE\.core\.Config\.sharedConfig\(\)\.get\("options"\)\.asInstanceOf\[JMap\[String, Object\]\]\)\s*\.containsKey\("auth"\)\) \{[\s\S]*?runset\("prepareAuth"[\s\S]*?\}\s*\}\s*else REPORT\.skip\("prepareAuth", /,
+    runs: /runset\("prepareAuth", ProjectNameSDK\.testSDK\(null, SdkTestSupport\.atPath\(pinned\)\)\)/,
   },
   swift: {
     file: 'swift/Tests/ProjectNameSDKTests/PrimaryUtilityTest.swift',
-    reads: /guard nil != gp\(SdkConfig\.sharedConfig\(\), "options"\)\.asMap\?\.entries\["auth"\] else \{\s*throw XCTSkip\(/,
+    reads: /guard nil != SdkRunner\.atHome\(gp\(SdkConfig\.sharedConfig\(\), "options"\)\.asMap\)\.entries\["auth"\] else \{\s*throw XCTSkip\(/,
     runs: /runsection\("prepareAuth"\)/,
   },
   elixir: {
     file: 'elixir/test/primary_utility_test.exs',
-    reads: /if nil == S\.getprop\(S\.getprop\(ProjectName\.Config\.shared_config\(\), "options"\), "auth"\) do\s*IO\.puts\("SKIP /,
+    reads: /if nil == S\.getprop\(O\.at_home\(S\.getprop\(ProjectName\.Config\.shared_config\(\), "options"\)\), "auth"\) do\s*IO\.puts\("SKIP /,
     runs: /run\.runsetflags\.\(node, %\{name: "primary\.prepareAuth"\}/,
   },
   clojure: {
     file: 'clojure/test/sdk/test/primary.clj',
-    reads: /\(if \(vs\/ismap \(vs\/getprop \(vs\/getprop \(config\/make-config\) "options"\) "auth"\)\)\s*\(if \(some\? auth-sdk\)\s*\(runset "prepareAuth"[^\n]*\n\s*\(println \(str "PRIMARY-SKIP prepareAuth - " t\/UNKEYED\)\)\)\s*\(println "PRIMARY-SKIP prepareAuth - /,
+    reads: /\(if \(vs\/ismap \(vs\/getprop \(t\/at-home \(vs\/getprop \(config\/make-config\) "options"\)\) "auth"\)\)\s*\(if \(some\? auth-sdk\)\s*\(runset "prepareAuth"[^\n]*\n\s*\(println \(str "PRIMARY-SKIP prepareAuth - " t\/UNKEYED\)\)\)\s*\(println "PRIMARY-SKIP prepareAuth - /,
     runs: /\(runset "prepareAuth" auth-sdk/,
   },
 }

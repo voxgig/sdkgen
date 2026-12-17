@@ -292,7 +292,7 @@ defmodule ${Name}.CleanTest do
   # A client the sweep cannot build leaves nothing swept: a harness error, not
   # a leak.
   defp construct(opts) do
-    ${Name}.new(offline(opts))
+    ${Name}.Omni.extended_client(offline(opts))
   rescue
     e ->
       reraise "clean harness: the client could not be constructed, so nothing was swept: " <>
@@ -304,7 +304,7 @@ defmodule ${Name}.CleanTest do
   # written on the transport's own copy, which no diagnostic reads.
   defp signs? do
     sdk = construct(S.jm(["apikey", @canary.apikey, "secret", @canary.secret]))
-    name = S.getpath(${Name}.options_map(sdk), "auth.scheme")
+    name = S.getpath(${Name}.Omni.at_home(${Name}.options_map(sdk)), "auth.scheme")
     schemes = S.getprop(S.getprop(${Name}.get_root_ctx(sdk), "config"), "schemes")
 
     name != nil and S.islist(schemes) and
@@ -563,7 +563,8 @@ ${candidates(Name, entity, model)}
     # quotes the value it rejected.
     rejected =
       try do
-        ${Name}.new(offline(S.jm(["apikey", S.jm(["value", @canary.apikey]), "clean", S.jm(["values", @canary.value])])))
+        ${Name}.new(${Name}.Omni.at_path(
+          offline(S.jm(["apikey", S.jm(["value", @canary.apikey]), "clean", S.jm(["values", @canary.value])]))))
         nil
       rescue
         e -> e
@@ -637,7 +638,7 @@ ${candidates(Name, entity, model)}
     add(sinks, forms("direct", S.getprop(direct, "err")))
 
     # The clean registry holds every credential in plain form, and is no option.
-    held = ${Name}.options_map(construct(S.jm(["apikey", @canary.apikey])))
+    held = ${Name}.Omni.at_home(${Name}.options_map(construct(S.jm(["apikey", @canary.apikey]))))
     heldjson = S.jsonify(held)
     assert S.getprop(held, "apikey") == @canary.apikey
     assert leaks(String.replace(heldjson, @canary.apikey, "", global: false)) == [],
@@ -753,8 +754,12 @@ ${candidates(Name, entity, model)}
   end
 
   test "the generated config's own clean block is honoured" do
-    config = S.jm(["options", S.jm(["clean", S.jm(["keys", "zzsens", "values", "CONFIG-SEEDED-1"])])])
-    ctx = S.jm(["config", config, "options", S.jm(["clean", S.jm(["values", "CALLER-SEEDED-2"])])])
+    config =
+      S.jm(["options", ${Name}.Omni.at_path(S.jm(["clean", S.jm(["keys", "zzsens", "values", "CONFIG-SEEDED-1"])]))])
+
+    ctx =
+      S.jm(["config", config, "options", ${Name}.Omni.at_path(S.jm(["clean", S.jm(["values", "CALLER-SEEDED-2"])]))])
+
     S.setprop(ctx, "options", ${Name}.Utility.make_options_impl(ctx))
     cctx = ctx
 
@@ -764,8 +769,20 @@ ${candidates(Name, entity, model)}
     out = ${Name}.Utility.clean_impl(cctx, S.jm(["my_zzsens", "x", "other", "y"]))
     assert S.getprop(out, "my_zzsens") == @mask
     assert S.getprop(out, "other") == "y"
-    assert S.getpath(config, "options.clean.keys") == "zzsens"
-    assert S.getpath(config, "options.clean.values") == "CONFIG-SEEDED-1"
+    assert S.getpath(config, "options." <> ${Name}.Omni.path_of("clean.keys")) == "zzsens"
+    assert S.getpath(config, "options." <> ${Name}.Omni.path_of("clean.values")) == "CONFIG-SEEDED-1"
+  end
+
+  # A clean setting is configuration, not a credential, wherever the model
+  # places it: a list of key names is not masked for holding one.
+  test "a clean setting registers nothing where the model places it" do
+    ctx =
+      S.jm(["config", S.jm(["options", S.jm([])]),
+            "options", ${Name}.Omni.at_path(S.jm(["clean", S.jm(["keys", "key,pass"])]))])
+
+    S.setprop(ctx, "options", ${Name}.Utility.make_options_impl(ctx))
+    assert ${Name}.Utility.clean_impl(ctx, "a key,pass b") == "a key,pass b"
+    assert S.getprop(${Name}.Utility.clean_impl(ctx, S.jm(["pass", "v"])), "pass") == @mask
   end
 
   test "clean_add_sensitive registers every scalar under a sensitive name, at any depth" do
@@ -1070,7 +1087,7 @@ ${candidates(Name, entity, model)}
     clean = S.jm(["values", @canary.value])
     Enum.each(cleanopts, fn {k, v} -> S.setprop(clean, k, v) end)
 
-    ${Name}.new(
+    ${Name}.Omni.extended_client(
       S.jm([
         "base", "https://api.example.test",
         "apikey", @canary.apikey,
@@ -1190,5 +1207,6 @@ end
 
 
 export {
-  TestClean
+  TestClean,
+  pointParams,
 }
