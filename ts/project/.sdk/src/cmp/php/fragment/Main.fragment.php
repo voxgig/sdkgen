@@ -131,7 +131,7 @@ class ProjectNameSDK implements \JsonSerializable
         ($utility->feature_hook)($this->_rootctx, "PostConstruct");
     }
 
-    // What the client reads, not the copy a caller may have written into.
+    // What the client reads, in a copy of the caller's own.
     public function options_map(): array
     {
         $out = Struct::clone($this->_options);
