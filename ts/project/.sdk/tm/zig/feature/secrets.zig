@@ -3,9 +3,9 @@
 // tm/ts/src/feature/secrets/SecretsFeature.ts, following the GO port's
 // structure (feature/secrets_feature.go) - same contract, zig idiom.
 //
-// The SDK's `apikey` option keeps exactly its old meaning: an explicit
+// The credential option the scheme binds keeps its old meaning: an explicit
 // credential given in code. This feature makes it ONE SOURCE among several
-// rather than the only one: when active, the apikey is resolved through a
+// rather than the only one: when active, the credential is resolved through a
 // sekreto chain in which the explicit option (when set) is the FIRST
 // provider - a `memory` store named `options` - so an explicit value always
 // wins, by sekreto's own first-hit rule rather than by special-case logic.
@@ -33,7 +33,7 @@
 // gate in place.
 //
 // WHERE THE CREDENTIAL LIVES, and why it is not the options. As in every
-// port, this feature never writes the apikey option. The option table on
+// port, this feature never writes the credential option. The option table on
 // the root context is what every request reads, so a feature that wrote into
 // it would be visible everywhere at once and would defeat the `auth: null`
 // suppression pin. The resolved credential is held in FEATURE STATE and
@@ -137,14 +137,18 @@ pub const State = struct {
     rootctx: ?*Context = null,
 
     /// What prepare_auth was generated from: the config declares auth only
-    /// where it places a credential, and composes Basic where the primary or
-    /// a scheme the caller may choose is Basic.
+    /// where it places a credential, and the scheme the client sends decides
+    /// whether a credential is composed as Basic, and where it goes.
     declared: bool = false,
     basic: bool = false,
     credin: []const u8 = "header",
     credname: []const u8 = "Authorization",
 
-    secretname: []const u8 = "apikey",
+    /// The options the scheme's slots bind: the credential, and Basic's password.
+    credid: []const u8 = "",
+    passid: []const u8 = "",
+
+    secretname: []const u8 = "",
     cache: bool = true,
     exchange: ?Exchange = null,
 
@@ -275,14 +279,11 @@ pub const SecretsFeature = struct {
         st.rootctx = ctx;
 
         st.declared = option.config_option(ctx, option.entry("auth")) == .object;
-        st.basic = st.declared and h.veq(option.config_option(ctx, option.entry("auth.basic")), h.vbool(true));
-        const schemes = h.getp(ctx.config, "schemes");
-        if (schemes == .array) {
-            for (schemes.array.data.items) |scheme| {
-                if (std.mem.eql(u8, h.get_str(scheme, "kind") orelse "", "basic")) st.basic = true;
-            }
-        }
-        const credin = str_of(option.config_option(ctx, option.entry("auth.in")));
+        const scheme = option.scheme(ctx);
+        st.basic = std.mem.eql(u8, h.get_str(scheme, "kind") orelse "", "basic");
+        st.credid = option.slot_id(scheme, null) orelse st.credid;
+        if (st.basic) st.passid = option.slot_id(scheme, "pass") orelse st.passid;
+        const credin = h.get_str(h.getp(scheme, "auth"), "in") orelse "";
         if (std.mem.eql(u8, credin, "query") or std.mem.eql(u8, credin, "cookie")) st.credin = credin;
         const credname = str_of(option.config_option(ctx, option.entry("auth.name")));
         if (0 != credname.len) st.credname = credname;
@@ -299,7 +300,8 @@ pub const SecretsFeature = struct {
         w.* = .{ .inner = util.fetcher, .state = st };
         util.fetcher = .{ .ctx = @ptrCast(w), .call = wrapCall };
 
-        st.secretname = sup.fopt_str(options, "name", "apikey");
+        const named = sup.fopt_str(options, "name", "");
+        st.secretname = if (0 < named.len) named else st.credid;
         st.cache = sup.fopt_bool(options, "cache", true);
 
         const xopts = sup.fopt_map(options, "exchange");
@@ -331,11 +333,12 @@ pub const SecretsFeature = struct {
         //
         // WHICH option that is depends on the exchange. Without one, the
         // secret being resolved IS the credential the transport sends, so
-        // `apikey` is it. With one, the secret is a REFRESH token, or the
-        // client's own id and secret, and `apikey` means the opposite thing
-        // - an access token the caller already holds - so the explicit
-        // seats belong to the exchange's options, and apikey is left alone
-        // to serve as the starting access token (see hold).
+        // the option the scheme binds is it. With one, the secret is a
+        // REFRESH token, or the client's own id and secret, and that option
+        // means the opposite thing - an access token the caller already
+        // holds - so the explicit seats belong to the exchange's options,
+        // and it is left alone to serve as the starting access token (see
+        // hold).
         var seats: [2]sekreto.KeyValue = undefined;
         var nseats: usize = 1;
         if (st.exchange) |x| {
@@ -347,7 +350,7 @@ pub const SecretsFeature = struct {
                 seats[0] = .{ .key = st.secretname, .value = sup.fopt_str(xopts, "refresh", "") };
             }
         } else {
-            seats[0] = .{ .key = st.secretname, .value = str_of(client_option(st, "apikey")) };
+            seats[0] = .{ .key = st.secretname, .value = str_of(client_option(st, st.credid)) };
         }
 
         var specs: std.ArrayList(sekreto.ProviderSpec) = .empty;
@@ -596,7 +599,7 @@ fn transport(st: *State, ctx: *Context, url: []const u8, fetchdef: Value, inner:
     renew(st, ctx);
 
     // Place the resolved credential on THIS request. What prepare_auth
-    // placed came from the options apikey; the chain-resolved value lives in
+    // placed came from the credential option; the chain-resolved value lives in
     // feature state instead, so the wrapper places it here - same
     // construction, same suppression rules - and the shared options map
     // stays untouched. A MISS leaves whatever prepare_auth built, which is
@@ -649,7 +652,7 @@ fn resolve_once(st: *State, ctx: *Context) E!void {
     if (st.exchange == null) {
         // An UNCACHED miss after an earlier hit is a revocation: the chain
         // now says no provider has the secret, so the resolved value must
-        // not keep going out on the wire. (An explicit apikey OPTION is
+        // not keep going out on the wire. (An explicit credential OPTION is
         // never lost here - it seats FIRST in the chain as a memory
         // provider, so the chain HITS while one is set and the miss branch
         // is unreachable.)
@@ -658,7 +661,7 @@ fn resolve_once(st: *State, ctx: *Context) E!void {
     }
 
     // Exchanging: what the chain resolved is the REFRESH token, kept for
-    // every later purchase. A miss is not fatal here - an explicit `apikey`
+    // every later purchase. A miss is not fatal here - an explicit credential
     // may already hold a usable access token, and the API is what gets to
     // say whether it does.
     st.refresh = value orelse "";
@@ -693,7 +696,7 @@ fn hold(st: *State, ctx: *Context) E!void {
     if (0 == st.cred.len) {
         // A starting access token supplied as the OPTION: read from the
         // frozen option table (no feature ever writes it).
-        st.cred = str_of(client_option(st, "apikey"));
+        st.cred = str_of(client_option(st, st.credid));
     }
     if (0 != st.cred.len) {
         // A starting access token was supplied. Spend it: if it is stale
@@ -785,15 +788,14 @@ fn str_of(v: Value) []const u8 {
     return if (v == .string) v.string else "";
 }
 
-// prepare_auth's decision: auth the config declares, not suppressed by
-// `auth: null`.
+// prepare_auth's decision: auth the config declares, not switched off.
 fn auth_on(st: *State) bool {
-    return st.declared and client_option(st, "auth") == .object;
+    return st.declared and !h.veq(client_option(st, "auth.active"), h.vbool(false));
 }
 
-// Under Basic the token is the key half, as apikey is: prepare_auth's pair.
+// Under Basic the token is the user half: prepare_auth's pair.
 fn pair(st: *State, token: []const u8) []const u8 {
-    const secret = str_of(client_option(st, "password"));
+    const secret = str_of(client_option(st, st.passid));
     const text = std.fmt.allocPrint(h.A(), "{s}:{s}", .{ token, secret }) catch return token;
     const enc = std.base64.standard.Encoder;
     const buf = h.A().alloc(u8, enc.calcSize(text.len)) catch return token;
@@ -884,8 +886,7 @@ fn reheader(st: *State, fetchdef: Value, token: []const u8) void {
         return;
     }
 
-    const basic = st.basic and h.veq(client_option(st, "auth.basic"), h.vbool(true));
-    const value = if (basic) pair(st, token) else token;
+    const value = if (st.basic) pair(st, token) else token;
 
     const prefix = str_of(client_option(st, "auth.prefix"));
 
@@ -925,23 +926,23 @@ fn buy(st: *State, ctx: *Context) E![]const u8 {
 
     if (x.client) {
         const held = [_][3][]const u8{
-            .{ st.clientid, CLIENT_ID, "clientid" },
-            .{ st.clientsecret, CLIENT_SECRET, "clientsecret" },
+            .{ st.clientid, CLIENT_ID, "exchange.clientid" },
+            .{ st.clientsecret, CLIENT_SECRET, "exchange.clientsecret" },
         };
         for (held) |one| {
             if (0 == one[0].len) {
                 return ctx.fail(ERRCODE, std.fmt.allocPrint(
                     h.A(),
-                    "secrets: no client credentials: the provider chain has no '{s}', and {s}.{s} is unset",
-                    .{ one[1], option.feature_path("secrets", "exchange"), one[2] },
+                    "secrets: no client credentials: the provider chain has no '{s}', and {s} is unset",
+                    .{ one[1], option.feature_path("secrets", one[2]) },
                 ) catch "secrets: no client credentials");
             }
         }
     } else if (0 == st.refresh.len) {
         return ctx.fail(ERRCODE, std.fmt.allocPrint(
             h.A(),
-            "secrets: no refresh token: the provider chain has no '{s}', and {s}.refresh is unset",
-            .{ st.secretname, option.feature_path("secrets", "exchange") },
+            "secrets: no refresh token: the provider chain has no '{s}', and {s} is unset",
+            .{ st.secretname, option.feature_path("secrets", "exchange.refresh") },
         ) catch "secrets: no refresh token");
     }
 

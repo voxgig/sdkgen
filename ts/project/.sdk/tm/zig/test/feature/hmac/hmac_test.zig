@@ -168,7 +168,7 @@ const Over = struct {
     statuses: []const i64 = &.{200},
     nonce: bool = true,
     testmode: bool = true,
-    apikey: []const u8 = APIKEY,
+    id: []const u8 = APIKEY,
     secret: []const u8 = SECRET,
 };
 
@@ -205,17 +205,14 @@ fn build(over: Over) sdk.NewResult {
     const auth = h.omap();
     const name = h.getp(scheme(), "name");
     if (name == .string) h.setp(auth, "scheme", name);
-    return sdk.SDK.new(fh.at_path(h.jo(&.{
+    return sdk.SDK.new(fh.at_path(fh.bound(h.jo(&.{
         .{ "test", h.jo(&.{.{ "active", h.vbool(over.testmode) }}) },
-        .{ "apikey", h.vstr(over.apikey) },
-        .{ "secret", h.vstr(over.secret) },
         .{ "base", h.vstr(BASE) },
-        .{ "prefix", h.vstr("") },
-        .{ "suffix", h.vstr("") },
+        .{ "path", h.jo(&.{ .{ "prefix", h.vstr("") }, .{ "suffix", h.vstr("") } }) },
         .{ "auth", auth },
         .{ "system", system },
         .{ "feature", over.feature orelse hmac_on() },
-    })));
+    }), over.id, over.secret)));
 }
 
 var last_wire: ?*Wire = null;
@@ -516,7 +513,7 @@ test "the signing primitive meets RFC 4231 test case 2" {
 
 test "a retry is signed afresh, wherever hmac is activated" {
     if (!has_scheme() or !need("retry")) return error.SkipZigTest;
-    const retry = [_]h.Pair{ .{ "minDelay", h.vnum(1) }, .{ "jitter", h.vbool(false) } };
+    const retry = [_]h.Pair{ .{ "delay", h.jo(&.{.{ "min", h.vnum(1) }}) }, .{ "jitter", h.vbool(false) } };
     const orders = [_]Value{
         feature_list(&.{ entry("hmac", &.{}), entry("retry", &retry) }),
         feature_list(&.{ entry("retry", &retry), entry("hmac", &.{}) }),
@@ -566,18 +563,15 @@ test "a redirect chain that has left its first origin is never signed again" {
     const auth = h.omap();
     const name = h.getp(scheme(), "name");
     if (name == .string) h.setp(auth, "scheme", name);
-    const c: Client = switch (sdk.SDK.new(fh.at_path(h.jo(&.{
+    const c: Client = switch (sdk.SDK.new(fh.at_path(fh.bound(h.jo(&.{
         .{ "test", h.jo(&.{.{ "active", h.vbool(false) }}) },
-        .{ "apikey", h.vstr(APIKEY) },
-        .{ "secret", h.vstr(SECRET) },
         .{ "base", h.vstr(HOME) },
-        .{ "prefix", h.vstr("") },
-        .{ "suffix", h.vstr("") },
-        .{ "allow", h.jo(&.{.{ "op", h.vstr("direct,graphql") }}) },
+        .{ "path", h.jo(&.{ .{ "prefix", h.vstr("") }, .{ "suffix", h.vstr("") } }) },
+        .{ "allow", h.jo(&.{.{ "op", h.ja(&.{ h.vstr("direct"), h.vstr("graphql") }) }}) },
         .{ "auth", auth },
         .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(chain), Chain.call) }}) },
         .{ "feature", hmac_on() },
-    })))) {
+    }), APIKEY, SECRET)))) {
         .ok => |s| .{ .sdk = s, .wire = &chain.wire },
         .err => |e| {
             std.debug.print("the client could not be constructed: {s}: {s}\n", .{ e.code, e.msg });
@@ -612,7 +606,7 @@ test "a retried write keeps its idempotency key and is signed afresh" {
     };
     const c = try client(.{ .statuses = &.{ 503, 200 }, .nonce = false, .feature = feature_list(&.{
         entry("idempotency", &.{}),
-        entry("retry", &.{ .{ "minDelay", h.vnum(1) }, .{ "jitter", h.vbool(false) } }),
+        entry("retry", &.{ .{ "delay", h.jo(&.{.{ "min", h.vnum(1) }}) }, .{ "jitter", h.vbool(false) } }),
         entry("hmac", &.{}),
     }) });
     _ = call(c, write);
@@ -695,7 +689,7 @@ test "the time and nonce options are read in test mode only" {
 
 test "a test client without its credentials is sent unsigned" {
     if (!has_scheme()) return error.SkipZigTest;
-    const c = try client(.{ .apikey = "", .secret = "" });
+    const c = try client(.{ .id = "", .secret = "" });
     try expect_ok(direct(c, "GET", null, null));
     try testing.expect(c.wire.sent.items[0].header(sign_header()) == null);
     try expect_counts(c, 0, 0);
@@ -734,7 +728,7 @@ test "neither a credential nor a signature reaches a diagnostic" {
         h.setp(feature, "log", h.jo(&.{.{ "active", h.vbool(true) }}));
     }
     if (h.getp(h.getp(sdk.make_config(), "feature"), "debug") == .object) {
-        h.setp(feature, "debug", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "trace", h.vbool(true) }, .{ "onEntry", sink } }));
+        h.setp(feature, "debug", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "trace", h.vbool(true) }, .{ "sink", sink } }));
         diagnostics += 1;
     }
     if (h.getp(h.getp(sdk.make_config(), "feature"), "audit") == .object) {
@@ -748,7 +742,7 @@ test "neither a credential nor a signature reaches a diagnostic" {
 
     // Each call is answered once with success and once with a failure.
     const op = try usable_op(null);
-    const c = try client(.{ .apikey = canary[0], .secret = canary[1], .feature = feature, .statuses = &.{ 200, 401, 200, 401 } });
+    const c = try client(.{ .id = canary[0], .secret = canary[1], .feature = feature, .statuses = &.{ 200, 401, 200, 401 } });
     var swept: std.ArrayList(u8) = .empty;
     if (op) |target| {
         for (0..2) |_| {

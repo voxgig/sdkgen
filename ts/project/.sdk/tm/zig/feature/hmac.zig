@@ -113,19 +113,22 @@ fn sign(w: *WrapCtx, ctx: *Context, url: []const u8, fetchdef: Value) err.E!Valu
     const format = w.format;
     const testmode = h.veq(option.held(ctx, &option.DERIVED.testmode), h.vbool(true));
 
+    const scheme = option.scheme(ctx);
+    const id_option = option.slot_id(scheme, "id") orelse "key.id";
+    const secret_option = option.slot_id(scheme, "secret") orelse "key.secret";
     const held = held_credential(ctx);
-    const id: []const u8 = if (0 < held.len) held else str_of(option.held(ctx, option.entry("apikey")));
-    const secret: []const u8 = str_of(option.held(ctx, option.entry("password")));
+    const id: []const u8 = if (0 < held.len) held else str_of(option.held(ctx, option.entry(id_option)));
+    const secret: []const u8 = str_of(option.held(ctx, option.entry(secret_option)));
     if (0 == id.len or 0 == secret.len) {
         if (testmode) return fetchdef;
-        const unset = option.path(if (0 < id.len) "password" else "apikey");
+        const unset = option.path(if (0 < id.len) secret_option else id_option);
         return refuse(w, ctx, "hmac_credential", fmt("the hmac scheme signs with the {s} and {s} " ++
-            "options, and {s} is not set", .{ option.path("apikey"), option.path("password"), unset }));
+            "options, and {s} is not set", .{ option.path(id_option), option.path(secret_option), unset }));
     }
 
     const decode = h.scalar_str(h.getp(format, "decode"));
     const key = key_bytes(secret, decode) orelse
-        return refuse(w, ctx, "hmac_secret", fmt("the {s} option is not {s}", .{ option.path("password"), decode }));
+        return refuse(w, ctx, "hmac_secret", fmt("the {s} option is not {s}", .{ option.path(secret_option), decode }));
 
     const sign_parts = h.getp(format, "sign");
     const value_parts = h.getp(format, "value");
@@ -207,7 +210,8 @@ fn held_credential(ctx: *Context) []const u8 {
 
 /// The chosen scheme's format; none where the client authenticates some other way.
 pub fn signing_format(ctx: *Context) ?Value {
-    if (h.is_noval(option.held(ctx, option.entry("auth")))) return null;
+    const active = option.held(ctx, option.entry("auth.active"));
+    if (active == .bool and !active.bool) return null;
     const scheme = option.held(ctx, &option.DERIVED.scheme);
     const kind = h.getp(scheme, "kind");
     if (kind != .string or !std.mem.eql(u8, kind.string, "hmac")) return null;

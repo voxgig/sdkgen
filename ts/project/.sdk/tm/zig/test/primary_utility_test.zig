@@ -116,7 +116,7 @@ test "primary utility exists" {
     try testing.expect(utility.prepare_headers(ctx) == .object);
     try testing.expect(util.prepare_query_util(ctx) == .object);
     try testing.expect(util.prepare_params_util(ctx) == .object);
-    ctx.options = fh.at_path(h.jo(&.{.{ "auth", h.vnull() }}));
+    ctx.options = fh.at_path(h.jo(&.{.{ "auth", fh.auth_off() }}));
     try testing.expect((try utility.make_options(ctx)) == .object);
     _ = utility.clean(ctx, h.vstr("x"));
 }
@@ -144,7 +144,7 @@ test "primary make_options basic" {
     const client = baseClient();
     const utility = client.get_utility();
     const ctx = makeTestCtx(client, utility);
-    ctx.options = fh.at_path(h.jo(&.{.{ "auth", h.vnull() }}));
+    ctx.options = fh.at_path(h.jo(&.{.{ "auth", fh.auth_off() }}));
     const opts = fh.at_home(try utility.make_options(ctx));
     try testing.expect(opts == .object);
     try testing.expect(!h.is_noval(h.getp(opts, "base")));
@@ -557,10 +557,15 @@ fn publishCtx(alloc: std.mem.Allocator, ctx: *sdk.Context) !StdJson {
     return StdJson{ .object = out };
 }
 
-/// A section's DEF.setup.a block, as SDK options. Read straight off the
-/// loaded spec, BEFORE omni's null normalisation — a DEF block is
-/// configuration, not a test entry.
+/// A section's DEF.setup.a block, as SDK options at the paths this SDK takes
+/// them. Read straight off the loaded spec, BEFORE omni's null normalisation —
+/// a DEF block is configuration, not a test entry.
 fn setupOpts(r: *const omnirun.Runner, name: []const u8) !sdk.Value {
+    return fh.translated(try setupRaw(r, name));
+}
+
+/// The block as the corpus states it, with sdkgen 4's keys.
+fn setupRaw(r: *const omnirun.Runner, name: []const u8) !sdk.Value {
     // The SDK's own arena, not the testing allocator: these values outlive the
     // call and are owned by the SDK for the run, so allocating them from the
     // test allocator reports a leak at teardown.
@@ -898,15 +903,19 @@ test "primary corpus: the shared cases drive this SDK's utilities" {
 // headers and query. `pair` is the `<scheme>=` lead-in of a cookie
 // credential, which rides the header bag under "cookie". A `scheme` given is
 // the one the section's own client was pinned to.
-const AuthCred = struct { query: bool, name: []const u8, pair: []const u8 };
+const AuthCred = struct { query: bool, name: []const u8, pair: []const u8, basic: bool = false };
+
+fn basicPair(user: []const u8) []const u8 {
+    const text = std.mem.concat(h.A(), u8, &.{ user, ":" }) catch unreachable;
+    const enc = std.base64.standard.Encoder;
+    const buf = h.A().alloc(u8, enc.calcSize(text.len)) catch unreachable;
+    return enc.encode(buf, text);
+}
 
 fn authCredential(scheme: Value) ?AuthCred {
-    const auth = h.jo(&.{ .{ "prefix", h.vstr("") }, .{ "basic", h.vbool(false) } });
+    const auth = h.jo(&.{.{ "prefix", h.vstr("") }});
     if (scheme == .string) h.setp(auth, "scheme", scheme);
-    const client = sdk.test_sdk(vnull(), fh.at_path(h.jo(&.{
-        .{ "apikey", h.vstr("PROBE") },
-        .{ "auth", auth },
-    })));
+    const client = sdk.test_sdk(vnull(), fh.at_path(fh.bound(h.jo(&.{.{ "auth", auth }}), "PROBE", null)));
     const ctx = makeTestCtx(client, client.get_utility());
     const spec = sdk.Spec.make(h.jo(&.{
         .{ "headers", h.omap() },
@@ -928,7 +937,9 @@ fn authCredential(scheme: Value) ?AuthCred {
         {
             pair = value.string[0 .. value.string.len - "PROBE".len];
         }
-        return .{ .query = query, .name = name, .pair = pair };
+        // An HTTP Basic scheme sends the key as the user of an encoded pair.
+        const basic = value == .string and std.mem.eql(u8, value.string, basicPair("PROBE"));
+        return .{ .query = query, .name = name, .pair = pair, .basic = basic };
     }
     return null;
 }
@@ -962,7 +973,8 @@ fn authRetarget(a: std.mem.Allocator, node: StdJson, cred: AuthCred) !StdJson {
                     if (!std.mem.eql(u8, bkv.key_ptr.*, "authorization")) {
                         try bag.put(a, bkv.key_ptr.*, bv);
                     } else if (bv == .string) {
-                        placed = StdJson{ .string = try std.mem.concat(a, u8, &.{ cred.pair, bv.string }) };
+                        const sent = if (cred.basic) basicPair(bv.string) else bv.string;
+                        placed = StdJson{ .string = try std.mem.concat(a, u8, &.{ cred.pair, sent }) };
                     } else {
                         placed = bv;
                     }
@@ -1011,10 +1023,13 @@ test "primary corpus: prepareAuth, on this SDK's own credential" {
     var run = try omnirun.makeRunner(testing.allocator, "primary");
     defer run.deinit();
 
-    setup_auth = fh.keyed(try setupOpts(&run, "prepareAuth")) orelse {
+    const raw = try setupRaw(&run, "prepareAuth");
+    const pinned = fh.keyed(fh.translated(raw)) orelse {
         std.debug.print("\n  SKIP primary prepareAuth: {s}\n", .{fh.UNKEYED});
         return error.SkipZigTest;
     };
+    // The corpus's key goes to the option the scheme the cases run on binds.
+    setup_auth = fh.keyed(fh.translated_for(raw, fh.scheme_of(pinned))).?;
     const cred = authCredential(h.getpath(&.{ "auth", "scheme" }, setup_auth)) orelse {
         std.debug.print("\n  prepare_auth placed no credential in headers or query\n", .{});
         return error.NoCredentialPlaced;
