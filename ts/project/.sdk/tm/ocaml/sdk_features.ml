@@ -2122,6 +2122,12 @@ let seed_bytes (v : value) : string =
       | Num n -> String.make 1 (Char.chr (int_of_float n land 255)) | _ -> "") !r)
   | _ -> ""
 
+(* Raised by a mock answer that needs the request body it was not given. *)
+exception Body_needed
+
+let body_given (data : string option) : string =
+  match data with Some d -> d | None -> raise Body_needed
+
 (* The whole request body, as the server reads it: a string, or a reader
  * pulled to its end. *)
 let body_bytes (body : value) : string =
@@ -2479,6 +2485,7 @@ let test_feature () : feature =
       let headers = getp fetchdef "headers" in
       let stored = Option.map tagged (Hashtbl.find_opt store key) in
       if way = "write" then begin
+        let data = body_given data in
         if precondition stored headers false <> None then
           respond fctx 412 Noval (Some (jo [("statusText", Str "Precondition Failed")]))
         else if not (digest_holds (vstr_of (header_ci headers "repr-digest")) data) then
@@ -2527,6 +2534,7 @@ let test_feature () : feature =
     end in
   (* A multipart write fills a slot per binary field, named for the field. *)
   let parts_answer fctx entity id fetchdef data answer =
+    let data = body_given data in
     let binary = match getp (getp fctx.c_point "body") "fields" with
       | List r -> List.filter_map (fun f -> if getp f "binary" = Bool true then Some (vstr_of (getp f "name")) else None) !r
       | _ -> [] in
@@ -2577,6 +2585,7 @@ let test_feature () : feature =
          (* update miss: 404, never another record *)
          if is_nullish ent then respond fctx 404 Noval (Some (jo [("statusText", Str "Not found")]))
          else begin
+           if slotkind = Some "parts" then ignore (body_given data);
            (match ent, fctx.c_reqdata with
             | Map _, Map _ -> ignore (merge (ja [ent; rest]))
             | _ -> ());
@@ -2590,6 +2599,7 @@ let test_feature () : feature =
          respond fctx 200 Noval None
        | "create" ->
          ignore (build_args fctx op fctx.c_reqdata);
+         if slotkind = Some "parts" then ignore (body_given data);
          let eid = let v = param_value fctx fctx.c_point "id" in if is_nullish v then Str (random_id16 ()) else v in
          let ent = clone fctx.c_reqdata in
          (match ent with
@@ -2604,13 +2614,13 @@ let test_feature () : feature =
             parts ent (fun () -> respond fctx 200 (clone ent) None)
           | _ -> respond fctx 200 ent None)
        | _ -> respond fctx 404 Noval (Some (jo [("statusText", Str "Unknown operation")]))) in
-    (* A body an answer reads is read before the lock, as a caller's reader can block. *)
+    (* A body is read only for a record that is there, and outside the lock,
+     * as a caller's reader can block; the answer then looks the record up again. *)
     fun fctx _url fetchdef ->
-      let op = fctx.c_op in
-      let data = match slot_kind fctx.c_config op.op_entity fctx.c_point op.op_name with
-        | Some ("write" | "parts") -> body_bytes (getp fetchdef "body")
-        | _ -> "" in
-      locked lock (fun () -> answer fctx fetchdef data) in
+      try locked lock (fun () -> answer fctx fetchdef None)
+      with Body_needed ->
+        let data = body_bytes (getp fetchdef "body") in
+        locked lock (fun () -> answer fctx fetchdef (Some data)) in
   let make_netsim net inner =
     let netcalls = ref 0 in
     let pick_latency () =
