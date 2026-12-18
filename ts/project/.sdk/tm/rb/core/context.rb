@@ -22,8 +22,8 @@ class ProjectNameContext
   attr_writer :out, :data, :reqdata, :match, :reqmatch
   attr_reader :options
 
-  # A built client's root context holds its options frozen and takes no
-  # other map; a context built by hand takes one.
+  # A built client's root context takes no other map; a context built by
+  # hand takes one.
   def options=(value)
     if @fixed
       raise FrozenError.new("the client's options are fixed at construction: " \

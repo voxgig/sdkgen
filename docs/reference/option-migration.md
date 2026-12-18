@@ -26,7 +26,8 @@ rewrites it.
 Where several options take over one key, the message names each of them,
 joined by `or`. An SDK refuses a key only where none of its own options
 uses it, so an SDK whose API declares an API key scheme keeps `apikey` as
-its credential.
+its credential. Given several such keys, a constructor refuses the deepest,
+and of keys as deep, the first in its option table.
 
 ## Client options
 

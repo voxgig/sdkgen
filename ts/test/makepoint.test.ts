@@ -65,7 +65,7 @@ function makeCtx(points: any[], match: any = { id: 'x' }) {
   return {
     out: {},
     op: { name: 'load', input: 'match', points },
-    options: { allow: { op: 'load' } },
+    options: { allow: { op: ['load'] } },
     match,
     reqmatch: match,
     utility: { struct: { getprop: (o: any, k: string) => (o ? o[k] : undefined) } },
