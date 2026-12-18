@@ -607,7 +607,7 @@ src/cmp/elixir/ReadmeTopHowto_elixir.ts b7b8d64b1cd3
 src/cmp/elixir/ReadmeTopQuick_elixir.ts 277bd5e23f12
 src/cmp/elixir/ReadmeTopTest_elixir.ts 05a0315a48be
 src/cmp/elixir/Schema_elixir.ts 877088e6f279
-src/cmp/elixir/TestClean_elixir.ts 7230e92d0f60
+src/cmp/elixir/TestClean_elixir.ts 712a3b79c5ec
 src/cmp/elixir/TestDirect_elixir.ts bf0faa8ad372
 src/cmp/elixir/TestEntity_elixir.ts f773151fc8fd
 src/cmp/elixir/TestHeap_elixir.ts 45567747bdad
@@ -1435,7 +1435,7 @@ src/cmp/ocaml/ReadmeTopQuick_ocaml.ts cf28f73d629c
 src/cmp/ocaml/ReadmeTopTest_ocaml.ts c497e73f87fb
 src/cmp/ocaml/Schema_ocaml.ts b82cdf9cae3a
 src/cmp/ocaml/SdkError_ocaml.ts b810d6ced5f3
-src/cmp/ocaml/TestClean_ocaml.ts 67aa9feaabd0
+src/cmp/ocaml/TestClean_ocaml.ts c45f19f0056c
 src/cmp/ocaml/TestDirect_ocaml.ts d03232835473
 src/cmp/ocaml/TestEntity_ocaml.ts a7ae8ead75c2
 src/cmp/ocaml/Test_ocaml.ts 97451223ef72
@@ -1463,7 +1463,7 @@ tm/ocaml/sdk_json.ml 7514a4177ebb
 tm/ocaml/sdk_make_context.ml 14db3c7479fe
 tm/ocaml/sdk_make_error.ml 2eaecbad25ca
 tm/ocaml/sdk_make_fetch_def.ml cab6debe410e
-tm/ocaml/sdk_make_options.ml 5f88f624fd5d
+tm/ocaml/sdk_make_options.ml 40a9d51b294b
 tm/ocaml/sdk_make_point.ml 1c9e8503b619
 tm/ocaml/sdk_make_request.ml 0bed85964488
 tm/ocaml/sdk_make_response.ml a0b54a5f3c54
@@ -1500,7 +1500,7 @@ tm/ocaml/test/filecontent_test.ml fa521fa66680
 tm/ocaml/test/harness.ml d553ab91d1e8
 tm/ocaml/test/omni_resolver.ml 7c2c69fdba75
 tm/ocaml/test/omni_smoke_test.ml 108355ab7c65
-tm/ocaml/test/primary_utility_test.ml fe4ea8e2f453
+tm/ocaml/test/primary_utility_test.ml e25cf42dddf9
 tm/ocaml/test/struct_corpus.ml c2da78edc42b
 tm/ocaml/test/t_construction.ml 2f600ccb62db
 tm/ocaml/test/t_feature.ml b90c0c1b352e
@@ -2781,14 +2781,14 @@ tm/zig/src/feature/validate/.gitkeep e3b0c44298fc
 tm/zig/test/codec_test.zig 231bba90afa4
 tm/zig/test/feature/binary/test_binary.zig b5c7f5189c6e
 tm/zig/test/feature/hmac/hmac_test.zig 2dd75aa8eadd
-tm/zig/test/feature/secrets/secrets_test.zig ace62e990b61
+tm/zig/test/feature/secrets/secrets_test.zig 1ef05f0ff023
 tm/zig/test/feature_test.zig 3297972bde60
-tm/zig/test/fh.zig 9bf582c1bb73
+tm/zig/test/fh.zig 86565d33f037
 tm/zig/test/gotcha_test.zig 54ccbdcfdad4
 tm/zig/test/omniresolver.zig d7def53f0590
 tm/zig/test/omnismoke_test.zig b70b834e00fd
-tm/zig/test/pipeline_test.zig f31d50b5a4c1
-tm/zig/test/primary_utility_test.zig 0baced7d9117
+tm/zig/test/pipeline_test.zig 5a68f71719a2
+tm/zig/test/primary_utility_test.zig fe9f5b2951b0
 tm/zig/test/server_variable_test.zig f7abc4e2b269
 tm/zig/test/struct_corpus.zig de599fb44c6f
 tm/zig/test/vendor/omni/omni.zig 1af522e74283
@@ -2798,7 +2798,7 @@ tm/zig/utility/codec/handle.zig 0b4d801d2350
 tm/zig/utility/codec/multipart.zig cdf51af09502
 tm/zig/utility/codec/raw.zig f56952f6517e
 tm/zig/utility/jsonparse.zig 3bf825b60025
-tm/zig/utility/make_options.zig bcc2283b1b74
+tm/zig/utility/make_options.zig 05d6e7832e7b
 tm/zig/utility/option.zig 172ee4b051b3
 tm/zig/utility/session.zig 0fefd217890e
 tm/zig/utility/voxgigstruct/regex.zig 5faf4af6ec90
