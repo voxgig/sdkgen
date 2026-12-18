@@ -372,8 +372,9 @@ let () =
    * credential is the regression this section exists to catch. *)
   (match getp (Testutil.at_home (getp (Sdk_config.make_config ()) "options")) "auth" with
    | Map _ ->
+     (* Testutil keys options where the generator sets them, so the setup goes there and back. *)
      let setup = match R.tostruct (R.getset r ["prepareAuth"; "DEF"; "setup"; "a"]) with
-       | Map _ as m -> m | _ -> empty_map () in
+       | Map _ as m -> Testutil.at_home m | _ -> empty_map () in
      (* The case sends its key as given: a scheme that encodes or signs it cannot. *)
      (match Testutil.keyed ~kinds:Testutil.raw setup with
       | None ->
@@ -381,12 +382,12 @@ let () =
           (if Option.is_none (Testutil.keyed setup) then Testutil.unkeyed else Testutil.unraw)
           (R.getset r ["prepareAuth"; "basic"])
       | Some setup ->
-        match auth_credential (getpath_s setup "auth.scheme") with
+        match auth_credential (getpath_s setup (Testutil.id_home "auth.scheme")) with
         | None ->
           r.R.failures <- "prepareAuth: prepare_auth placed no credential in headers or query"
                           :: r.R.failures
         | Some cred ->
-          let client = Sdk_client.test_with Noval setup in
+          let client = Sdk_client.test_with Noval (Testutil.at_path setup) in
           primary_ctx_with ~prep:(auth_retarget cred) client "prepareAuth"
             (fun c -> ignore (prepare_auth_util c);
               match c.c_spec with Some s -> spec_to_value s | None -> Noval))

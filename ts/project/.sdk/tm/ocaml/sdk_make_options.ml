@@ -99,14 +99,13 @@ let feature_layer (cfgfeature : value) (given : value) : value =
    | _ -> ());
   out
 
-(* A copy of base with top over it: maps merge key by key at every depth,
-   and anything else, a list included, replaces. *)
+(* The top values on base, which it changes: maps merge at every depth, and
+   anything else, a list among them, replaces what is beneath it. *)
 let rec overlay (base : value) (top : value) : value =
   match base, top with
   | Map _, Map _ ->
-    let out = clone base in
-    List.iter (fun k -> setp out k (overlay (getprop_raw out k) (getprop_raw top k))) (keysof top);
-    out
+    List.iter (fun k -> setp base k (overlay (getprop_raw base k) (getprop_raw top k))) (keysof top);
+    base
   | _ -> clone top
 
 (* The digests the signer carries: the vendored crypto has SHA-256 alone. *)
@@ -312,7 +311,7 @@ let make_options_util (ctx : ctx) : value =
      is never merged by index. *)
   let layers = empty_map () in
   Sdk_option.place layers fkeys (feature_layer (getp config "feature") (Sdk_option.walk opts fkeys));
-  let merged = overlay (overlay cfgopts layers) opts in
+  let merged = overlay (overlay (clone cfgopts) layers) opts in
   Array.iter (fun e ->
       match e.oe_default with
       | Noval -> ()
@@ -361,7 +360,7 @@ let make_options_util (ctx : ctx) : value =
           | _ -> place_at opts "base" (getp named "url"));
          let defaults = match getp named "variables" with Map _ as m -> m | _ -> empty_map () in
          let vars = match read options "server.variable" with
-           | Map _ as given -> overlay defaults given
+           | Map _ as given -> overlay (clone defaults) given
            | _ -> clone defaults in
          place_at opts "server.variable" vars;
          vars)

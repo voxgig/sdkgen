@@ -268,11 +268,11 @@ let diagnostics (sinks : sinks) : value =
   let capture name = vfunc1 (fun record -> value_forms sinks name record; Noval) in
   let feature = empty_map () in
   let on name kvs = if Harness.has_feature name then setp feature name (jo (("active", Bool true) :: kvs)) in
-  on "log" [("logger", capture "log")];
-  on "debug" [("sink", capture "debug"); ("trace", Bool true)];
-  on "audit" [("sink", capture "audit")];
-  on "telemetry" [("exporter", capture "telemetry")];
-  on "cost" [("sink", capture "cost")];
+  on "log" [("logger", capture("log"))];
+  on "debug" [("sink", capture("debug")); ("trace", Bool true)];
+  on "audit" [("sink", capture("audit"))];
+  on "telemetry" [("exporter", capture("telemetry"))];
+  on "cost" [("sink", capture("cost"))];
   on "metrics" [];
   on "clienttrack" [];
   feature
