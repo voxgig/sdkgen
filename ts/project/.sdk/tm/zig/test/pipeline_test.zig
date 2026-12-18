@@ -1130,6 +1130,8 @@ test "construction: an option in its earlier form is refused" {
         refused += 1;
     }
     std.debug.print("options: refused {d} earlier form(s)\n", .{refused});
+    // The base model's lists and integers each had an earlier form.
+    try testing.expect(0 < refused);
 }
 
 // `test.active` puts a client in test mode as SDK.test does: the test feature

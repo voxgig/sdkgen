@@ -114,21 +114,19 @@ fn sign(w: *WrapCtx, ctx: *Context, url: []const u8, fetchdef: Value) err.E!Valu
     const testmode = h.veq(option.held(ctx, &option.DERIVED.testmode), h.vbool(true));
 
     const scheme = option.scheme(ctx);
-    const id_option = option.slot_id(scheme, "id") orelse "key.id";
-    const secret_option = option.slot_id(scheme, "secret") orelse "key.secret";
     const held = held_credential(ctx);
-    const id: []const u8 = if (0 < held.len) held else str_of(option.held(ctx, option.entry(id_option)));
-    const secret: []const u8 = str_of(option.held(ctx, option.entry(secret_option)));
+    const id: []const u8 = if (0 < held.len) held else slot_text(ctx, scheme, "id");
+    const secret: []const u8 = slot_text(ctx, scheme, "secret");
     if (0 == id.len or 0 == secret.len) {
         if (testmode) return fetchdef;
-        const unset = option.path(if (0 < id.len) secret_option else id_option);
+        const unset = slot_path(scheme, if (0 < id.len) "secret" else "id");
         return refuse(w, ctx, "hmac_credential", fmt("the hmac scheme signs with the {s} and {s} " ++
-            "options, and {s} is not set", .{ option.path(id_option), option.path(secret_option), unset }));
+            "options, and {s} is not set", .{ slot_path(scheme, "id"), slot_path(scheme, "secret"), unset }));
     }
 
     const decode = h.scalar_str(h.getp(format, "decode"));
     const key = key_bytes(secret, decode) orelse
-        return refuse(w, ctx, "hmac_secret", fmt("the {s} option is not {s}", .{ option.path(secret_option), decode }));
+        return refuse(w, ctx, "hmac_secret", fmt("the {s} option is not {s}", .{ slot_path(scheme, "secret"), decode }));
 
     const sign_parts = h.getp(format, "sign");
     const value_parts = h.getp(format, "value");
@@ -221,6 +219,16 @@ pub fn signing_format(ctx: *Context) ?Value {
 
 fn str_of(v: Value) []const u8 {
     return if (v == .string) v.string else "";
+}
+
+// Where a caller sets the option a slot of the scheme binds; the slot's name where none does.
+fn slot_path(scheme: Value, slot: []const u8) []const u8 {
+    return option.path(option.slot_id(scheme, slot) orelse slot);
+}
+
+fn slot_text(ctx: *Context, scheme: Value, slot: []const u8) []const u8 {
+    const id = option.slot_id(scheme, slot) orelse return "";
+    return str_of(option.held(ctx, option.entry(id)));
 }
 
 fn fmt(comptime f: []const u8, args: anytype) []const u8 {

@@ -32,6 +32,23 @@ test "server variable: a missing or empty value refuses construction" {
     }
 }
 
+// The refusal is cleaned: a credential the base URL carries is masked.
+test "server variable: the refusal masks a credential the base URL carries" {
+    const canary = "zzsecret-q7w8e9";
+    switch (sdk.SDK.new(fh.at_path(h.jo(&.{
+        .{ "base", h.vstr("https://user:" ++ canary ++ "@api.example.test/bot{zzvar}") },
+        .{ "clean", h.jo(&.{.{ "values", h.ja(&.{h.vstr(canary)}) }}) },
+    })))) {
+        .ok => return error.ConstructionShouldRefuse,
+        .err => |e| {
+            try testing.expectEqualStrings("server_var_required", e.code);
+            try testing.expect(null != std.mem.indexOf(u8, e.msg, "the server variable 'zzvar' is required"));
+            try testing.expect(null == std.mem.indexOf(u8, e.msg, canary));
+            try testing.expect(null != std.mem.indexOf(u8, e.msg, "https://user:[redacted]@api.example.test/bot{zzvar}"));
+        },
+    }
+}
+
 // The variables directly under `server`, as a client passed them before, are
 // refused, naming where they are set now.
 test "server variable: a map at server is refused" {

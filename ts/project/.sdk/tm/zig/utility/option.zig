@@ -92,6 +92,17 @@ pub fn initial(id: []const u8) Value {
     return walk(schema.shared_optspec(), e.path);
 }
 
+/// A value's JSON kind, by the names the option records use.
+pub fn kind_of(val: Value) []const u8 {
+    if (val == .null) return "null";
+    if (val == .array) return "list";
+    if (val == .object) return "map";
+    if (val == .string) return "string";
+    if (val == .bool) return "boolean";
+    if (val == .integer or val == .float or val == .number_string) return "number";
+    return "other";
+}
+
 // Each feature's options by the key its source reads.
 fn feature_entry(name: []const u8, key: []const u8) ?*const OptionEntry {
     for (&schema.OPTION) |*e| {

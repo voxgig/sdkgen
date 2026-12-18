@@ -246,11 +246,11 @@ pub fn make_options_util(ctx: *Context) E!Value {
                             out.appendSlice(h.A(), "test-") catch {};
                             out.appendSlice(h.A(), name) catch {};
                         } else {
-                            return ctx.fail("server_var_required", fmt(
+                            return ctx.fail("server_var_required", clean_text(cleancfg, fmt(
                                 "{s}: the server variable '{s}' is required: the API " ++
                                     "base URL is '{s}' — pass {s} in the SDK options",
                                 .{ sdkname, name, base, passed(option.path("server.variable"), fmt(".{{ .{s} = \"...\" }}", .{name})) },
-                            ));
+                            )));
                         }
                     } else {
                         out.appendSlice(h.A(), val) catch {};
@@ -614,14 +614,16 @@ pub fn overlay(base: Value, top: Value) Value {
 }
 
 // The clean settings, each read at its option's path: the caller's over the
-// config's over the option's own.
+// config's over the option's own, each of its default's kind.
 fn clean_settings(cfgopts: Value, opts: Value) Value {
     const out = h.omap();
     inline for (CLEAN) |key| {
         const at = option.path("clean." ++ key);
+        const kind = option.kind_of(option.initial("clean." ++ key));
         var val = option.initial("clean." ++ key);
         for ([_]Value{ cfgopts, opts }) |src| {
-            if (option.lookup(src, at)) |given| val = given;
+            const given = option.lookup(src, at) orelse continue;
+            if (std.mem.eql(u8, option.kind_of(given), kind)) val = given;
         }
         h.setp(out, key, h.clone(val));
     }
