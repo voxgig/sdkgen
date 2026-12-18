@@ -187,25 +187,32 @@ sub make_option_table {
   return \@table;
 }
 
-# The first option, by id, a caller set in a former form, at a former path,
-# or at all where it is retired: the refusal's code, the path, and the words
-# that follow it.
+# The refusal for the deepest path a caller set in a former form or path, or
+# at all where retired, the first by id of paths as deep: its code, the path,
+# and the words that follow it.
 # (HashRef $opts) -> (Str $code, Str $at, Str $text) | ()
 sub refused_option {
   my ($opts) = @_;
+  my @refused;
+  my $deeper = sub { !@refused || depth($refused[1]) < depth($_[0]) };
   for my $entry (@ENTRIES) {
     my $earlier = $entry->{earlier};
-    if (Voxgig::Struct::ismap($earlier) && former($opts, $earlier->{at}, $earlier->{from})) {
-      return ($earlier->{code}, $earlier->{at}, $earlier->{text});
-    }
+    @refused = ($earlier->{code}, $earlier->{at}, $earlier->{text})
+      if Voxgig::Struct::ismap($earlier) && $deeper->($earlier->{at})
+        && former($opts, $earlier->{at}, $earlier->{from});
     for my $at (@{ $entry->{was} || [] }) {
-      return ('option_moved', $at, 'has moved: set ' . moved_to($at) . ' instead')
-        if present($opts, $at);
+      @refused = ('option_moved', $at, 'has moved: set ' . moved_to($at) . ' instead')
+        if $deeper->($at) && present($opts, $at);
     }
-    return ('option_retired', $entry->{path}, "is retired: $entry->{retired}")
-      if defined $entry->{retired} && present($opts, $entry->{path});
+    @refused = ('option_retired', $entry->{path}, "is retired: $entry->{retired}")
+      if defined $entry->{retired} && $deeper->($entry->{path}) && present($opts, $entry->{path});
   }
-  return ();
+  return @refused;
+}
+
+sub depth {
+  my @parts = split /\./, $_[0], -1;
+  return scalar @parts;
 }
 
 # A value of the kind an option's former form took. A map where the options

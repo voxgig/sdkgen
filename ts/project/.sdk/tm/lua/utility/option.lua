@@ -375,25 +375,39 @@ local function moved_to(at)
 end
 
 
--- The first option, by id, a caller set in a former form, at a former path,
--- or at all where it is retired: the refusal's code, the path, and the words
--- that follow it.
+local function depth(path)
+  local _, dots = string.gsub(path, "%.", "")
+  return dots + 1
+end
+
+
+-- The refusal for the deepest path a caller set in a former form or path, or
+-- at all where retired, the first by id of paths as deep: its code, the path,
+-- and the words that follow it.
 local function refused_option(opts)
+  local refused = nil
+  local function deeper(at)
+    return refused == nil or depth(refused.at) < depth(at)
+  end
   for _, entry in ipairs(ENTRIES) do
     local earlier = entry.earlier
-    if type(earlier) == "table" and former(walk(opts, earlier.at), earlier.at, earlier.from) then
-      return earlier.code, earlier.at, earlier.text
+    if type(earlier) == "table" and deeper(earlier.at)
+      and former(walk(opts, earlier.at), earlier.at, earlier.from) then
+      refused = { code = earlier.code, at = earlier.at, text = earlier.text }
     end
     for _, at in ipairs(entry.was or {}) do
-      if walk(opts, at) ~= nil then
-        return "option_moved", at, "has moved: set " .. moved_to(at) .. " instead"
+      if deeper(at) and walk(opts, at) ~= nil then
+        refused = { code = "option_moved", at = at, text = "has moved: set " .. moved_to(at) .. " instead" }
       end
     end
-    if entry.retired ~= nil and walk(opts, entry.path) ~= nil then
-      return "option_retired", entry.path, "is retired: " .. tostring(entry.retired)
+    if entry.retired ~= nil and deeper(entry.path) and walk(opts, entry.path) ~= nil then
+      refused = { code = "option_retired", at = entry.path, text = "is retired: " .. tostring(entry.retired) }
     end
   end
-  return nil
+  if refused == nil then
+    return nil
+  end
+  return refused.code, refused.at, refused.text
 end
 
 
