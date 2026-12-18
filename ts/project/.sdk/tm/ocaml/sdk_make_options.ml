@@ -74,12 +74,15 @@ let add_secrets (cleanctx : ctx) (opts : value) : unit =
     secret_entries
 
 (* The clean settings, each read at its option's path: the caller's over the
-   config's over the option's own. *)
+   config's over the option's own, each of its default's kind. *)
 let clean_settings (cfgopts : value) (opts : value) : value =
   let out = empty_map () in
   List.iter (fun key ->
       let id = "clean." ^ key in
-      let v = List.fold_left (fun v src -> match read src id with Noval -> v | given -> given)
+      let kind = Sdk_option.kind_of (Sdk_option.initial id) in
+      let v = List.fold_left (fun v src -> match read src id with
+          | Noval -> v
+          | given -> if Sdk_option.kind_of given = kind then given else v)
           (Sdk_option.initial id) [cfgopts; opts] in
       setp out key (clone v)) clean_keys;
   out
@@ -399,11 +402,11 @@ let make_options_util (ctx : ctx) : value =
            if value <> "" then Buffer.add_string buf value
            else if testmode then Buffer.add_string buf ("test-" ^ name)
            else
-             raise (Sdk_error_exc (ctx_make_error ctx "server_var_required"
+             refuse "server_var_required"
                (sdkname ^ ": the server variable '" ^ name ^ "' is required: the API "
                 ^ "base URL is '" ^ base ^ "' — pass jo ["
                 ^ passed (Sdk_option.path "server.variable") ("jo [(\"" ^ name ^ "\", Str \"...\")]")
-                ^ "] in the SDK options")));
+                ^ "] in the SDK options");
            i := !j + 1
          end
        end

@@ -172,12 +172,15 @@ let make () : feature =
   let sign format ctx url fetchdef =
     let testmode = Sdk_option.option ctx Sdk_option.derived_testmode = Bool true in
     let bound = Sdk_option.scheme ctx in
-    let id_option = Option.value (Sdk_option.slot_id ~name:"id" bound) ~default:"key.id" in
-    let secret_option = Option.value (Sdk_option.slot_id ~name:"secret" bound) ~default:"key.secret" in
+    (* The option a slot of the scheme binds; the slot's name where none does. *)
+    let slot_path slot = Sdk_option.path (Option.value (Sdk_option.slot_id ~name:slot bound) ~default:slot) in
+    let slot_text slot = match Sdk_option.slot_id ~name:slot bound with
+      | Some id -> option_text ctx id
+      | None -> "" in
     let held = match call_vfn (getp ctx.c_shared "secrets") Noval with Str s -> s | _ -> "" in
-    let id = if held <> "" then held else option_text ctx id_option in
-    let secret = option_text ctx secret_option in
-    let id_at = Sdk_option.path id_option and secret_at = Sdk_option.path secret_option in
+    let id = if held <> "" then held else slot_text "id" in
+    let secret = slot_text "secret" in
+    let id_at = slot_path "id" and secret_at = slot_path "secret" in
     if id = "" || secret = "" then
       (if testmode then Ok fetchdef
        else refuse ctx "hmac_credential"

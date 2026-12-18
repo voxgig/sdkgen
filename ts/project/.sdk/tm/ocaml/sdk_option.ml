@@ -222,6 +222,12 @@ let begins_path (at : string) (key : string) : bool =
     | _ -> false in
   Array.exists (fun e -> e.oe_active && prefix under e.oe_keys) entries
 
+(* A value's JSON kind, by the names the option records use. *)
+let kind_of (v : value) : string =
+  match v with
+  | Null -> "null" | List _ -> "list" | Map _ -> "map" | Str _ -> "string"
+  | Num _ -> "number" | Bool _ -> "boolean" | _ -> "other"
+
 (* Whether a value has the JSON kind an option took before. *)
 let former (v : value) (earlier : option_earlier) : bool =
   match earlier.oee_from, v with

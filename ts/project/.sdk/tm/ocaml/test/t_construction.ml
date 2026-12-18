@@ -368,7 +368,27 @@ let () =
             let first = Option.value first ~default:earlier in
             refused_with given first.oee_code ("the " ^ first.oee_at ^ " option " ^ first.oee_text);
             incr refused) entries;
-      Printf.printf "options: refused %d earlier form(s)\n" !refused)
+      Printf.printf "options: refused %d earlier form(s)\n" !refused;
+      (* The base model's lists and integers each had an earlier form. *)
+      check "options: an earlier form is refused" (!refused > 0))
+
+(* The server_var_required refusal is cleaned: a credential the base URL
+ * carries is masked. *)
+let () =
+  test "construction.a server variable refusal masks a credential the base URL carries" (fun () ->
+      let canary = "zzsecret-q7w8e9" in
+      match Sdk_client.make (at_path (jo [
+          ("base", Str ("https://user:" ^ canary ^ "@api.example.test/bot{zzvar}"));
+          ("clean", jo [("values", lst [Str canary])])])) with
+      | _ -> failwith "server variable: the client was built without its variable"
+      | exception Sdk_error_exc e ->
+        check_str ("server variable: " ^ e.err_msg) e.err_code "server_var_required";
+        check ("server variable: names the variable: " ^ e.err_msg)
+          (substr_contains e.err_msg "the server variable 'zzvar' is required");
+        check ("server variable: the credential is sent out: " ^ e.err_msg)
+          (not (substr_contains e.err_msg canary));
+        check ("server variable: the base URL is masked: " ^ e.err_msg)
+          (substr_contains e.err_msg "https://user:[redacted]@api.example.test/bot{zzvar}"))
 
 (* test.active puts a client in test mode as Sdk_client.test does: the test
  * feature on, so the mock answers. *)
