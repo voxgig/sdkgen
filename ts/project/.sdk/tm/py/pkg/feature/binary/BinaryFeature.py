@@ -13,7 +13,7 @@ from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.feature.binary.BinarySession import BinarySessions, session_answer
 from projectname_sdk.core.binary_source import is_bytes, is_source, is_stream, to_bytes
 from projectname_sdk.utility.media import RAW_BODY, header_value
-from projectname_sdk.utility.option import OPTION, option
+from projectname_sdk.utility.option import OPTION, feature_path, option
 from projectname_sdk.utility.transfer import (
     MAX_SAFE_INTEGER, answered_file, body_failure, content_coding, content_range, cut_utf8,
     header_integer, length_failure, numeric_option, range_answered)
@@ -661,9 +661,11 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
         if digest is None and require and not resuming:
             raise ctx.make_error("binary_digest_required", "The server answered a coded file, "
                                  "whose digest cannot be verified, and this SDK requires one "
-                                 "(option requireDigest)." if encoded else
+                                 "(option " + feature_path("binary", "requireDigest") + ")."
+                                 if encoded else
                                  "The server offered no SHA-256 or SHA-512 digest, and this SDK "
-                                 "requires one (option requireDigest).")
+                                 "requires one (option " + feature_path("binary", "requireDigest") +
+                                 ").")
         if encoded and named is not None and not named.get("invalid"):
             info["digest"] = {"algorithm": named["algorithm"], "verified": False, "reason": "coded"}
         if digest is not None:
@@ -677,7 +679,8 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
             "length": length,
             "cap": limit if memory else
             numeric_option(self._options.get("maxBytes"), 1073741824) if length is None else None,
-            "capName": OPTION["limit.buffer"]["path"] if memory else "maxBytes",
+            "capName": OPTION["limit.buffer"]["path"] if memory else
+            feature_path("binary", "maxBytes"),
             "digest": None if self._plugins.get("digest") is None else digest,
             "coded": encoded,
         }

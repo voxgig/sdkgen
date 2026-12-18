@@ -90,15 +90,11 @@ const Config = cmp(async function Config(props: any) {
   const baseUrl = configDef.options.base
 
   const serverBlock = null == server ? '' :
-    '            "server": {\n' +
-    Object.entries(server).map(([name, dflt]: [string, any]) => `                ${JSON.stringify(name)}: ${JSON.stringify(dflt)},\n`).join('') +
-    '            },\n'
+    `            "server": ${formatPyDict(server, 3)},\n`
 
   const authBlock = null != auth
     ? `            "auth": {
-                "prefix": "${auth.prefix}",${auth.basic ? `
-                "basic": True,` : ''}${null == auth.in ? '' : `
-                "in": "${auth.in}",`}${null == auth.name ? '' : `
+                "prefix": "${auth.prefix}",${null == auth.name ? '' : `
                 "name": "${auth.name}",`}
             },\n`
     : ''

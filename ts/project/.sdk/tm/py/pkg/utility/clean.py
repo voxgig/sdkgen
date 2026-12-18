@@ -33,35 +33,29 @@ def _normkey(key: Any) -> str:
     return str(key).lower().replace("-", "").replace("_", "")
 
 
-def _splitkeys(keys: Any) -> list[str]:
-    out: list[str] = []
-    for part in str("" if keys is None else keys).split(","):
-        k = _normkey(part.strip())
-        if k != "":
-            out.append(k)
-    return out
+# The names a list of keys gives, each as a key is compared.
+def _clean_keys(keys: Any) -> list[str]:
+    return [k for k in (_normkey(v) for v in clean_values(keys)) if k != ""]
 
 
-# The comma-separated literal values a caller registers; a list is taken
-# as-is for a caller that has one.
-def split_values(values: Any) -> list[str]:
-    if isinstance(values, list):
-        return [v for v in values if isinstance(v, str)]
-    out: list[str] = []
-    for part in str("" if values is None else values).split(","):
-        v = part.strip()
-        if v != "":
-            out.append(v)
-    return out
+def clean_values(values: Any) -> list[str]:
+    return [v for v in values if isinstance(v, str)] if isinstance(values, list) else []
 
 
-# The spec carries numbers as strings, so every target reads it alike.
 def _count(val: Any, dflt: int) -> int:
-    try:
-        n = int(float(val))
-    except (TypeError, ValueError):
-        return dflt
-    return n if n >= 0 else dflt
+    if isinstance(val, float) and val.is_integer():
+        val = int(val)
+    return val if isinstance(val, int) and not isinstance(val, bool) and 0 <= val else dflt
+
+
+def clean_defaults() -> dict[str, Any]:
+    """Each clean setting's default: the table's where the spec holds a type, else the spec's."""
+    out: dict[str, Any] = {}
+    for key in ["active", "keys", "values", "mask", "hint", "min"]:
+        entry = OPTION.get("clean." + key) or {}
+        out[key] = vs.clone(entry["default"]) if "default" in entry else \
+            vs.getpath(OPTSPEC, entry.get("path", "clean." + key))
+    return out
 
 
 def _prop(obj: Any, name: str) -> Any:
@@ -70,17 +64,13 @@ def _prop(obj: Any, name: str) -> Any:
     return getattr(obj, name, None)
 
 
-# The registry make_options builds; a context without one (make_error is
-# reached with a bare one) falls back to the schema defaults, so nothing
-# leaves raw for want of a constructor.
 # A context without options (make_error accepts a bare one) still masks by
-# the schema defaults, read where the option records put them.
+# the defaults.
 def _clean_config(ctx: Any) -> dict[str, Any]:
     cfg = _prop(ctx, "cleancfg")
     if isinstance(cfg, dict) and isinstance(cfg.get("values"), list):
         return cfg
-    return make_clean_config({key: vs.getpath(OPTSPEC, (OPTION.get("clean." + key) or {}).get(
-        "path", "clean." + key)) for key in ["active", "keys", "mask", "hint", "min"]})
+    return make_clean_config(clean_defaults())
 
 
 def make_clean_config(cleanopts: Any) -> dict[str, Any]:
@@ -88,7 +78,7 @@ def make_clean_config(cleanopts: Any) -> dict[str, Any]:
     mask = opts.get("mask")
     return {
         "active": opts.get("active") is not False,
-        "keys": _splitkeys(opts.get("keys")),
+        "keys": _clean_keys(opts.get("keys")),
         "values": [],
         "mask": mask if isinstance(mask, str) else "[redacted]",
         "hint": _count(opts.get("hint"), 0),
