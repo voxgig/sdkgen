@@ -1077,8 +1077,8 @@ test "primary corpus: prepareAuth, on this SDK's own credential" {
     // The case sends its key as given: a scheme that encodes or signs it cannot.
     // fh keys options where the generator sets them, so the setup goes there and back.
     const setup = fh.at_home(try setupOpts(&run, "prepareAuth"));
-    const pinned = fh.keyed(setup, fh.RAW) orelse {
-        std.debug.print("\n  SKIP primary prepareAuth: {s}\n", .{if (null == fh.keyed(setup, fh.PLACING)) fh.UNKEYED else fh.UNRAW});
+    const pinned = fh.keyed_by(setup, fh.RAW) orelse {
+        std.debug.print("\n  SKIP primary prepareAuth: {s}\n", .{if (null == fh.keyed(setup)) fh.UNKEYED else fh.UNRAW});
         return error.SkipZigTest;
     };
     setup_auth = fh.at_path(pinned);

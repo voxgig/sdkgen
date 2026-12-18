@@ -131,7 +131,7 @@ pub fn make_options_util(ctx: *Context) E!Value {
     // is never merged by index.
     const layers = h.omap();
     place(layers, fpath, feature_layer(h.getp(config, "feature"), option.walk(opts, fpath)));
-    const merged = overlay(overlay(cfgopts, layers), opts);
+    const merged = overlay(overlay(h.clone(cfgopts), layers), opts);
     for (&schema.OPTION) |*entry| {
         if (entry.active and null != entry.default and null == option.lookup(merged, entry.path)) {
             place(merged, entry.path, entry.default_value());
@@ -202,7 +202,7 @@ pub fn make_options_util(ctx: *Context) E!Value {
             const own = h.getp(found, "variables");
             const defaults = if (own == .object) own else h.omap();
             const given = read(options, "server.variable");
-            server = if (given == .object) overlay(defaults, given) else h.clone(defaults);
+            server = if (given == .object) overlay(h.clone(defaults), given) else h.clone(defaults);
             place(opts, option.path("server.variable"), server);
         },
         else => {},
@@ -604,17 +604,13 @@ fn feature_layer(cfgfeature: Value, feature: Value) Value {
     return out;
 }
 
-/// A copy of `base` with `top` over it: maps merge key by key at every depth,
-/// and anything else, a list included, replaces.
+/// The `top` values on `base`, which it changes: maps merge at every depth,
+/// and anything else, a list among them, replaces what is beneath it.
 pub fn overlay(base: Value, top: Value) Value {
-    return overlay_into(h.clone(base), top);
-}
-
-fn overlay_into(into: Value, top: Value) Value {
-    if (into != .object or top != .object) return h.clone(top);
+    if (base != .object or top != .object) return h.clone(top);
     var it = top.object.iterator();
-    while (it.next()) |kv| h.setp(into, kv.key_ptr.*, overlay_into(h.getp(into, kv.key_ptr.*), kv.value_ptr.*));
-    return into;
+    while (it.next()) |kv| h.setp(base, kv.key_ptr.*, overlay(h.getp(base, kv.key_ptr.*), kv.value_ptr.*));
+    return base;
 }
 
 // The clean settings, each read at its option's path: the caller's over the

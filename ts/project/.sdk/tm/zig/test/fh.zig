@@ -603,11 +603,16 @@ pub fn placement(auth: Value) []const u8 {
     return if (0 == in.len) "header" else in;
 }
 
+/// `keyed_by` the kinds that place a credential: zig has no default argument.
+pub fn keyed(opts: Value) ?Value {
+    return keyed_by(opts, PLACING);
+}
+
 /// A test of where the credential goes needs a scheme of one of `kinds`:
 /// options whose client would use another are pinned to the first such scheme
 /// placing it where the primary does, each credential at the option of its
 /// slot; null where there is none.
-pub fn keyed(opts: Value, kinds: []const []const u8) ?Value {
+pub fn keyed_by(opts: Value, kinds: []const []const u8) ?Value {
     const given = if (opts == .object) h.clone(opts) else h.omap();
     const off = sdk.option.walk(given, id_home("auth.active"));
     const chosen = if (off == .bool and !off.bool) vnull() else scheme_of(given);
