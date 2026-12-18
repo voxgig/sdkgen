@@ -196,26 +196,30 @@ object Option {
   /** A refusal before validation: its code, the path, and the words that follow it. */
   internal class Refused(val code: String, val at: String, val text: String)
 
-  // The first option, by id, a caller set in a former form, at a former path,
-  // or at all where it is retired.
+  // The refusal for the deepest path a caller set in a former form or path, or
+  // at all where retired, the first by id of paths as deep.
   internal fun refusedOption(opts: Map<String, Any?>): Refused? {
+    var refused: Refused? = null
+    fun deeper(at: String): Boolean = refused?.let { depth(it.at) < depth(at) } ?: true
     for (entry in ENTRIES) {
       val earlier = entry.earlier
-      if (earlier != null && has(opts, earlier.at) &&
+      if (earlier != null && deeper(earlier.at) && has(opts, earlier.at) &&
         former(walk(opts, earlier.at), earlier.at, earlier.from)) {
-        return Refused(earlier.code, earlier.at, earlier.text)
+        refused = Refused(earlier.code, earlier.at, earlier.text)
       }
       for (at in entry.was) {
-        if (has(opts, at)) {
-          return Refused("option_moved", at, "has moved: set " + movedTo(at) + " instead")
+        if (deeper(at) && has(opts, at)) {
+          refused = Refused("option_moved", at, "has moved: set " + movedTo(at) + " instead")
         }
       }
-      if (entry.retired != null && has(opts, entry.path)) {
-        return Refused("option_retired", entry.path, "is retired: " + entry.retired)
+      if (entry.retired != null && deeper(entry.path) && has(opts, entry.path)) {
+        refused = Refused("option_retired", entry.path, "is retired: " + entry.retired)
       }
     }
-    return null
+    return refused
   }
+
+  private fun depth(path: String): Int = path.split(".").size
 
   // A value of the kind an option's former form took. A map where the options
   // now sit beneath the same path is the former form only with a key of its own.

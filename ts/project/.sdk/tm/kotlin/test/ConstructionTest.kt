@@ -294,9 +294,7 @@ class ConstructionTest {
     val retired = Option.OPTION.values.sortedBy { it.slot }.filter { null != it.retired }
     assumeTrue(moved.isNotEmpty() || retired.isNotEmpty(), "this SDK moves and retires no option")
     val name = sdkName()
-    // A path beneath another earlier path is refused as that one.
-    val earlier = moved.flatMap { it.was }
-    val paths = earlier.distinct().filter { was -> earlier.none { was.startsWith("$it.") } }
+    val paths = moved.flatMap { it.was }.distinct()
     for (was in paths) {
       val to = Option.OPTION.values.filter { it.active && was in it.was }.map { it.path }.sorted()
       val err = assertThrows(SdkError::class.java) { ProjectNameSDK(placed(was, "x")) }
@@ -330,6 +328,45 @@ class ConstructionTest {
     assertEquals("$name: the $auth option is a map now: pass { active: false } in place of null", err.msg)
     println("construction: refused ${seen.size} option(s) in an earlier form")
   }
+
+  // Given several keys it refuses, a client names the deepest, and of keys as
+  // deep, the first in its option table.
+  @Test
+  fun refusesTheDeepestKeyItIsGiven() {
+    val all = refusals()
+    assumeTrue(all.isNotEmpty(), "this SDK refuses no option")
+    val first = all[0]
+    val apart = { other: Refusal ->
+      other.at != first.at && !other.at.startsWith(first.at + ".") && !first.at.startsWith(other.at + ".")
+    }
+    val deeper = all.firstOrNull { apart(it) && depth(it.at) > depth(first.at) }
+    val level = all.firstOrNull { apart(it) && depth(it.at) == depth(first.at) }
+    val name = sdkName()
+    for ((refused, other) in listOf(deeper to deeper, first to level)) {
+      if (null == refused || null == other) continue
+      // The later key first, so the order a caller writes them in decides nothing.
+      val opts = linkedMapOf<String, Any?>()
+      RunnerSupport.place(opts, other.at, other.value)
+      RunnerSupport.place(opts, first.at, first.value)
+      val err = assertThrows(SdkError::class.java) { ProjectNameSDK(opts) }
+      assertEquals(refused.code, err.code, err.msg)
+      assertEquals("$name: the ${refused.at} option ${refused.text}", err.msg)
+    }
+  }
+
+  private class Refusal(val at: String, val value: Any?, val code: String, val text: String)
+
+  // Each key the option table refuses alone, in the order a client looks for them.
+  private fun refusals(): List<Refusal> = Option.OPTION.values.sortedBy { it.slot }.flatMap { entry ->
+    listOfNotNull(entry.earlier?.let { Refusal(it.at, former(it.from), it.code, it.text) }) +
+      entry.was.map { was ->
+        Refusal(was, "x", "option_moved", "has moved: set " + Option.OPTION.values
+          .filter { it.active && was in it.was }.map { it.path }.sorted().joinToString(" or ") + " instead")
+      } +
+      listOfNotNull(entry.retired?.let { Refusal(entry.path, "x", "option_retired", "is retired: $it") })
+  }
+
+  private fun depth(path: String): Int = path.split(".").size
 
   // A value of the kind an earlier form took.
   private fun former(from: String): Any? = when (from) {
