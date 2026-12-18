@@ -2977,7 +2977,7 @@ main: kit: feature: station: {
     const out = await generate(['ts', 'js'], undefined, `
 main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'header', name: 'Authorization' }
 `)
-    const config = JSON.parse(JSON.parse(/const CONFIG_DATA = (".*")/.exec(out['ts/src/Config.ts'])![1]))
+    const config = loadTsConfig(out['ts/src/Config.ts'])
     deepStrictEqual(config.schemes[0].slot, { user: 'username', pass: 'password' })
 
     const struct = {
