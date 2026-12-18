@@ -23,11 +23,12 @@ final class NetsimTest: XCTestCase {
     XCTAssertEqual(gp(.map(res), "ok"), .bool(false), "offline network must fail the call")
   }
 
-  func testFailstatusSimulationSurfacesStatus() throws {
-    let net = VMap()
-    net.entries["failTimes"] = .int(1)
-    net.entries["failStatus"] = .int(503)
-    let res = try directPing(net)
+  private func failing() -> VMap {
+    vm(("fail", .map(vm(("times", .int(1)), ("status", .int(503))))))
+  }
+
+  func testASimulatedFailureSurfacesItsStatus() throws {
+    let res = try directPing(failing())
     XCTAssertEqual(gp(.map(res), "ok"), .bool(false), "expected failed call")
     XCTAssertEqual(toInt(gp(.map(res), "status")), 503)
   }
@@ -35,7 +36,7 @@ final class NetsimTest: XCTestCase {
   func testLatencySimulationDelaysRequest() throws {
     let delay = 60
     let net = VMap()
-    net.entries["latency"] = .int(Int64(delay))
+    net.entries["latency"] = .map(vm(("min", .int(Int64(delay))), ("max", .int(Int64(delay)))))
     let start = Date()
     _ = try directPing(net)
     let elapsedMs = Date().timeIntervalSince(start) * 1000
@@ -54,10 +55,7 @@ final class NetsimTest: XCTestCase {
     let plain = try ProjectNameSDK.testSDK(nil, nil).direct(args)
     XCTAssertNil(plain.entries["text"], "a test-mode result has no text")
 
-    let net = VMap()
-    net.entries["failTimes"] = .int(1)
-    net.entries["failStatus"] = .int(503)
-    let failed = try directPing(net)
+    let failed = try directPing(failing())
     XCTAssertNil(failed.entries["text"], "a test-mode result has no text")
   }
 }

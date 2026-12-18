@@ -60,9 +60,9 @@ final class ConcurrencyTest: XCTestCase {
       return .map(res)
     }
     return try ProjectNameSDK(SdkRunner.atPath(vm(
-      ("auth", .null),
+      ("auth", .map(vm(("active", .bool(false))))),
       ("base", .string("http://concurrency.test/api")),
-      ("allow", .map(vm(("op", .string("direct"))))),
+      ("allow", .map(vm(("op", .list(VList([.string("direct")])))))),
       ("utility", .map(vm(("fetcher", .nat(fetcher))))))))
   }
 
@@ -239,7 +239,7 @@ final class ConcurrencyTest: XCTestCase {
       options: [("rules", .map(vm(("*", .string("read"))))), ("permissions", .list(VList([.string("read")])))],
       count: "allowed"),
     "retry": FeatureRun(
-      options: [("retries", .int(1)), ("minDelay", .int(0)), ("maxDelay", .int(0))],
+      options: [("count", .int(1)), ("delay", .map(vm(("min", .int(0)), ("max", .int(0)))))],
       answer: "fail", count: "attempts"),
     "streaming": FeatureRun(count: "opened"),
     "telemetry": FeatureRun(count: "spans"),
@@ -264,7 +264,7 @@ final class ConcurrencyTest: XCTestCase {
   // A live client with the named feature active, or with none where name is "".
   private static func featureClient(_ name: String, _ run: FeatureRun) throws -> ProjectNameSDK {
     let options = vm(
-      ("auth", .null),
+      ("auth", .map(vm(("active", .bool(false))))),
       ("base", .string("http://concurrency.test/api")),
       ("system", .map(vm(("fetch", .nat(featureFetch(run.answer)))))))
     if name != "" {
