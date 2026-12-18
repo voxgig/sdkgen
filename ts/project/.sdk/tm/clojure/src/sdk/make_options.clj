@@ -321,7 +321,9 @@
         _ (add-secrets cleanctx merged)
         validated (try (vs/validate merged (given-optspec optspec merged))
                        (catch RuntimeException e
-                         (throw (RuntimeException. ^String (u-clean cleanctx (str (.getMessage e)))))))
+                         ;; The message quotes the offending value.
+                         (sdk-throw (ctx-error ctx "options_invalid"
+                                               (u-clean cleanctx (str (.getMessage e)))))))
         opts (if (vs/ismap validated) validated (vs/jm))
         _ (when sys-fetch (place! opts (:path (OPTION "system.fetch")) sys-fetch))
         ;; Restore the suppression the optspec default would otherwise erase.
@@ -381,13 +383,15 @@
                             (seq v) v
                             testmode (str "test-" name)
                             :else
-                            (throw (IllegalArgumentException.
-                                     (str sdkname ": the server variable '" name
-                                          "' is required: the API base URL is '" base
-                                          "' - pass "
-                                          (passed (:path (OPTION "server.name"))
-                                                  (str "{\"" name "\" \"...\"}"))
-                                          " in the SDK options")))))))))
+                            (sdk-throw
+                              (ctx-error ctx "server_var_required"
+                                         (u-clean cleanctx
+                                                  (str sdkname ": the server variable '" name
+                                                       "' is required: the API base URL is '" base
+                                                       "' - pass "
+                                                       (passed (:path (OPTION "server.name"))
+                                                               (str "{\"" name "\" \"...\"}"))
+                                                       " in the SDK options"))))))))))
         ;; An active feature is one this SDK generates, or one an extend atom
         ;; carries: the constructor can add no other.
         generated (let [cfgf (vs/getprop config "feature")]

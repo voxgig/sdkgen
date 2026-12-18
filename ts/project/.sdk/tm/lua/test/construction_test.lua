@@ -555,8 +555,9 @@ describe("construction", function()
   end)
 
   -- The client reads its options once, from a map of its own that
-  -- options_map copies. Its options and its root context's take no new map,
-  -- and a write into either, at any depth, changes no request.
+  -- options_map and client.options copy on each read. Its options and its
+  -- root context's take no new map, and a write into either, at any depth,
+  -- changes no request.
   it("a write into the options changes no request", function()
     local sent = {}
     local fetcher = function(_ctx, fullurl, fetchdef)
@@ -584,6 +585,8 @@ describe("construction", function()
     call()
     vs.getpath(client.options, runner.path_of("headers"))["x-probe-b"] = "2"
     call()
+    assert.is_nil((vs.getpath(client.options, runner.path_of("headers")) or {})["x-probe-b"],
+      "a write stayed in the client options")
     local written = "https://written.example.test"
     vs.setpath(client.options, runner.path_of("base"), written)
     call()
