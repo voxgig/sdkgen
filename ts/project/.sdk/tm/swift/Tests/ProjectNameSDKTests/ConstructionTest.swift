@@ -242,17 +242,14 @@ final class ConstructionTest: XCTestCase {
   // path moved to. One the model requires is refused unset.
   func testRefusesAMovedOrRetiredOption() throws {
     let name = sdkName()
-    // A path beneath another earlier path is refused as that one.
-    let earlier = OPTION_ENTRIES.flatMap { $0.was }
     var paths: [String] = []
-    for was in earlier where !paths.contains(was) && !earlier.contains(where: { was.hasPrefix($0 + ".") }) {
+    for was in OPTION_ENTRIES.flatMap({ $0.was }) where !paths.contains(was) {
       paths.append(was)
     }
     let retired = OPTION_ENTRIES.filter { nil != $0.retired }
     for was in paths {
-      let to = OPTION_ENTRIES.filter { $0.active && $0.was.contains(was) }.map { $0.path }.sorted()
       refused(placed(was, .string("x")), "option_moved",
-              name + ": the " + was + " option has moved: set " + to.joined(separator: " or ") + " instead")
+              name + ": the " + was + " option has moved: set " + movedTo(was) + " instead")
     }
     for entry in retired {
       refused(placed(entry.path, .string("x")), "option_retired",
@@ -287,6 +284,66 @@ final class ConstructionTest: XCTestCase {
     refused(placed(auth, .null), "option_retyped",
             name + ": the " + auth + " option is a map now: pass { active: false } in place of null")
     print("construction: refused \(seen.count) option(s) in an earlier form")
+  }
+
+  // Given several keys it refuses, a client names the deepest, and of keys as
+  // deep, the first in its option table.
+  func testRefusesTheDeepestKeyItIsGiven() throws {
+    let all = refusals()
+    guard let first = all.first else {
+      throw XCTSkip("this SDK refuses no option")
+    }
+    func apart(_ other: Refusal) -> Bool {
+      other.at != first.at && !other.at.hasPrefix(first.at + ".") && !first.at.hasPrefix(other.at + ".")
+    }
+    let deeper = all.first { apart($0) && depth($0.at) > depth(first.at) }
+    let level = all.first { apart($0) && depth($0.at) == depth(first.at) }
+    let name = sdkName()
+    let pairs: [(Refusal?, Refusal?)] = [(deeper, deeper), (first, level)]
+    for (expected, other) in pairs {
+      guard let expected = expected, let other = other else { continue }
+      // The later key first, so the order a caller writes them in decides nothing.
+      let opts = VMap()
+      SdkRunner.place(opts, other.at, other.value)
+      SdkRunner.place(opts, first.at, first.value)
+      refused(opts, expected.code, name + ": the " + expected.at + " option " + expected.text)
+    }
+  }
+
+  private struct Refusal {
+    let at: String
+    let value: Value
+    let code: String
+    let text: String
+  }
+
+  // Each key the option table refuses alone, in the order a client looks for them.
+  private func refusals() -> [Refusal] {
+    OPTION_ENTRIES.flatMap { entry -> [Refusal] in
+      var out: [Refusal] = []
+      if let earlier = entry.earlier {
+        out.append(Refusal(at: earlier.at, value: former(earlier.from), code: earlier.code, text: earlier.text))
+      }
+      for was in entry.was {
+        out.append(Refusal(at: was, value: .string("x"), code: "option_moved",
+                           text: "has moved: set " + movedTo(was) + " instead"))
+      }
+      if let retired = entry.retired {
+        out.append(Refusal(at: entry.path, value: .string("x"), code: "option_retired",
+                           text: "is retired: " + retired))
+      }
+      return out
+    }
+  }
+
+  // Where an option set at a former path is set now: each option that names it.
+  private func movedTo(_ was: String) -> String {
+    OPTION_ENTRIES.filter { $0.active && $0.was.contains(was) }.map { $0.path }.sorted()
+      .joined(separator: " or ")
+  }
+
+  private func depth(_ path: String) -> Int {
+    path.split(separator: ".", omittingEmptySubsequences: false).count
   }
 
   // A value of the kind an earlier form took.

@@ -198,23 +198,33 @@ func makeOptionTable(_ opts: VMap, _ featureorder: [Value], _ testmode: Bool, _ 
   return table
 }
 
-// The first option, by id, set in a former form or path, or at all where retired:
-// the refusal's code, the path, and the words that follow it.
+// The refusal for the deepest path a caller set in a former form or path, or at
+// all where retired, the first by id of paths as deep: its code, the path, and
+// the words that follow it.
 func refusedOption(_ opts: VMap) -> (code: String, at: String, text: String)? {
   let given = Value.map(opts)
+  var refused: (code: String, at: String, text: String)? = nil
+  func deeper(_ at: String) -> Bool {
+    guard let refused = refused else { return true }
+    return optionDepth(refused.at) < optionDepth(at)
+  }
   for entry in OPTION_ENTRIES {
-    if let earlier = entry.earlier,
+    if let earlier = entry.earlier, deeper(earlier.at),
        optionFormer(optionWalk(given, earlier.at), earlier.at, earlier.from) {
-      return (earlier.code, earlier.at, earlier.text)
+      refused = (earlier.code, earlier.at, earlier.text)
     }
-    for at in entry.was where !optionWalk(given, at).isNoval {
-      return ("option_moved", at, "has moved: set " + optionMovedTo(at) + " instead")
+    for at in entry.was where deeper(at) && !optionWalk(given, at).isNoval {
+      refused = ("option_moved", at, "has moved: set " + optionMovedTo(at) + " instead")
     }
-    if let retired = entry.retired, !optionWalk(given, entry.path).isNoval {
-      return ("option_retired", entry.path, "is retired: " + retired)
+    if let retired = entry.retired, deeper(entry.path), !optionWalk(given, entry.path).isNoval {
+      refused = ("option_retired", entry.path, "is retired: " + retired)
     }
   }
-  return nil
+  return refused
+}
+
+private func optionDepth(_ path: String) -> Int {
+  optionKeys(path).count
 }
 
 // A value of the kind an option's former form took. A map where the options
