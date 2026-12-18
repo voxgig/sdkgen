@@ -1005,7 +1005,8 @@
                           (when (active? fa)
                             (let [spec (core/oget ctx :spec)]
                               (when (and spec (mutating? ctx))
-                                (let [header (opt fa "header" "Idempotency-Key")]
+                                (let [header (let [h (opt fa "header")]
+                                               (if (and (string? h) (not= "" h)) h "Idempotency-Key"))]
                                   (when (nil? (core/oget spec :headers)) (core/oset! spec :headers (vs/jm)))
                                   (when (nil? (existing (core/oget spec :headers) header))
                                     (let [key (genkey)]
