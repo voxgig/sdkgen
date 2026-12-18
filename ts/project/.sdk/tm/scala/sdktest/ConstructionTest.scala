@@ -32,6 +32,7 @@ object SdkConstructionTestMain {
     keyless401(rep)
     refusals(rep)
     earlierForms(rep)
+    deepest(rep)
     testSwitch(rep)
     listsReplace(rep)
     bound(rep)
@@ -301,16 +302,13 @@ object SdkConstructionTestMain {
       rep.check(label, err != null && code == err.code && said == err.msg, "expected " + code + ": " + said +
         ", got " + (if (err == null) "a client" else err.code + ": " + err.msg))
     }
-    // A path beneath another earlier path is refused as that one.
-    val earlier = ENTRIES.flatMap(_.was)
-    val paths = earlier.distinct.filter(was => !earlier.exists(at => was.startsWith(at + ".")))
+    val paths = ENTRIES.flatMap(_.was).distinct
     val retired = ENTRIES.filter(_.retired != null)
     var required = 0
     rep.scope("refusals") {
       for (was <- paths) {
-        val to = ENTRIES.filter(e => e.active && e.was.contains(was)).map(_.path).sorted
         refused("refusals.moved", placed(was, "x"), "option_moved",
-          name + ": the " + was + " option has moved: set " + to.mkString(" or ") + " instead")
+          name + ": the " + was + " option has moved: set " + movedTo(was) + " instead")
       }
       for (entry <- retired) {
         refused("refusals.retired", placed(entry.path, "x"), "option_retired",
@@ -355,6 +353,50 @@ object SdkConstructionTestMain {
     }
     if (fails == rep.failures.size()) println("construction: refused " + seen.size + " option(s) in an earlier form")
   }
+
+  // Given several keys it refuses, a client names the deepest, and of keys as
+  // deep, the first in its option table.
+  private def deepest(rep: SdkTestReport): Unit = {
+    val all = refusable()
+    if (all.isEmpty) {
+      println("construction: the deepest refusal: skipped, this SDK refuses no option")
+      return
+    }
+    val first = all.head
+    def apart(other: Refusable): Boolean = other.at != first.at &&
+      !other.at.startsWith(first.at + ".") && !first.at.startsWith(other.at + ".")
+    val deeper = all.find(other => apart(other) && depth(other.at) > depth(first.at))
+    val level = all.find(other => apart(other) && depth(other.at) == depth(first.at))
+    val name = sdkName()
+    rep.scope("deepest") {
+      for ((refused, other) <- List(deeper -> deeper, Some(first) -> level);
+           r <- refused; o <- other) {
+        // The later key first, so the order a caller writes them in decides nothing.
+        val opts = new java.util.LinkedHashMap[String, Object]()
+        SdkTestSupport.place(opts, o.at, o.value)
+        SdkTestSupport.place(opts, first.at, first.value)
+        val err = refusal(opts)
+        val said = name + ": the " + r.at + " option " + r.text
+        rep.check("deepest." + r.at, err != null && r.code == err.code && said == err.msg,
+          "expected " + r.code + ": " + said + ", got " + (if (err == null) "a client" else err.code + ": " + err.msg))
+      }
+    }
+  }
+
+  private final case class Refusable(at: String, value: Object, code: String, text: String)
+
+  // Each key the option table refuses alone, in the order a client looks for them.
+  private def refusable(): List[Refusable] = ENTRIES.toList.flatMap { entry =>
+    Option(entry.earlier).map(e => Refusable(e.at, former(e.from), e.code, e.text)).toList ++
+      entry.was.map(was => Refusable(was, "x", "option_moved", "has moved: set " + movedTo(was) + " instead")) ++
+      Option(entry.retired).map(reason => Refusable(entry.path, "x", "option_retired", "is retired: " + reason)).toList
+  }
+
+  // Where an option set at a former path is set now: each option that names it.
+  private def movedTo(was: String): String =
+    ENTRIES.filter(e => e.active && e.was.contains(was)).map(_.path).sorted.mkString(" or ")
+
+  private def depth(path: String): Int = path.split("\\.", -1).length
 
   // A value of the kind an earlier form took.
   private def former(from: String): Object = from match {

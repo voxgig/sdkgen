@@ -193,22 +193,30 @@ object OptionUtility {
   // A refusal before validation: its code, the path, and the words that follow it.
   private[utility] final case class Refused(code: String, at: String, text: String)
 
-  // The first option, by id, a caller set in a former form, at a former path,
-  // or at all where it is retired.
-  private[utility] def refusedOption(opts: JMap[String, Object]): Refused =
-    ENTRIES.iterator.map(entry => {
+  // The refusal for the deepest path a caller set in a former form or path, or
+  // at all where retired, the first by id of paths as deep.
+  private[utility] def refusedOption(opts: JMap[String, Object]): Refused = {
+    var refused: Refused = null
+    def deeper(at: String): Boolean = refused == null || depth(refused.at) < depth(at)
+    for (entry <- ENTRIES) {
       val earlier = entry.earlier
-      if (earlier != null && has(opts, earlier.at) &&
+      if (earlier != null && deeper(earlier.at) && has(opts, earlier.at) &&
           former(walk(opts, earlier.at), earlier.at, earlier.from)) {
-        Refused(earlier.code, earlier.at, earlier.text)
+        refused = Refused(earlier.code, earlier.at, earlier.text)
       }
-      else entry.was.find(at => has(opts, at)) match {
-        case Some(at) => Refused("option_moved", at, "has moved: set " + movedTo(at) + " instead")
-        case None if entry.retired != null && has(opts, entry.path) =>
-          Refused("option_retired", entry.path, "is retired: " + entry.retired)
-        case None => null
+      for (at <- entry.was) {
+        if (deeper(at) && has(opts, at)) {
+          refused = Refused("option_moved", at, "has moved: set " + movedTo(at) + " instead")
+        }
       }
-    }).find(_ != null).orNull
+      if (entry.retired != null && deeper(entry.path) && has(opts, entry.path)) {
+        refused = Refused("option_retired", entry.path, "is retired: " + entry.retired)
+      }
+    }
+    refused
+  }
+
+  private def depth(path: String): Int = path.split("\\.", -1).length
 
   // A value of the kind an option's former form took. A map where the options
   // now sit beneath the same path is the former form only with a key of its own.
