@@ -2641,7 +2641,7 @@ src/cmp/zig/Language_zig.ts cb226f37dd9d
 src/cmp/zig/MainEntity_zig.ts 8e47341d77ac
 src/cmp/zig/Main_zig.ts ec4154c616ae
 src/cmp/zig/Package_zig.ts 5da49f4a8d5b
-src/cmp/zig/PrepareAuth_zig.ts 312869ce3747
+src/cmp/zig/PrepareAuth_zig.ts f29b894754a0
 src/cmp/zig/ReadmeEntity_zig.ts 13dc3f3ed2e3
 src/cmp/zig/ReadmeExamplesTest_zig.ts 6b852efb1a40
 src/cmp/zig/ReadmeExplanation_zig.ts 3bcfd192aa00

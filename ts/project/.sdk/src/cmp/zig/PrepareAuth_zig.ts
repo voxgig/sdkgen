@@ -364,9 +364,8 @@ fn credential_mark(ctx: *Context, sent: bool) void {
 }
 
 
-// The client's `auth.name` option, when set, replaces the declared name; a
-// header name travels lower-cased. Beside it, how the client reads its
-// credential: through the slots of the scheme it sends.
+// The `auth.name` option replaces the declared name, lower-cased for a header;
+// beside it, the credential is read through the slots of the scheme it sends.
 function authName(header: boolean): string {
   return `
 fn auth_off(ctx: *Context) bool {
