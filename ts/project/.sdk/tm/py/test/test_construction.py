@@ -279,8 +279,9 @@ def test_construction_keyless_401():
 
 
 # The client reads its options once, from a map of its own that options_map
-# copies: a write into its options or its root context's, at any depth, or a
-# replaced entry, changes no request, and neither takes another map.
+# and client.options copy on each read: a write into its options or its root
+# context's, at any depth, or a replaced entry, changes no request, and
+# neither takes another map.
 def test_construction_a_write_into_the_options_changes_no_request():
     sent = []
 
@@ -302,6 +303,8 @@ def test_construction_a_write_into_the_options_changes_no_request():
     call()
     vs.getpath(client.options, path_of("headers"))["x-probe-b"] = "2"
     call()
+    assert "x-probe-b" not in (vs.getpath(client.options, path_of("headers")) or {}), \
+        "a write stayed in the client options"
     *up, key = path_of("headers").split(".")
     parent = client.options
     for name in up:

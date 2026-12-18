@@ -24,6 +24,26 @@
     (.write w (str "#sdk/options "
                    (vs/jsonify (core/u-clean (or (:ctx (meta a)) (atom {})) opts) (vs/jm "indent" 0))))))
 
+;; A copy of what construction validated whose maps and lists, at every
+;; depth, refuse a write. A function or a feature it holds is the caller's own.
+(defn- fixed [v]
+  (cond
+    (vs/ismap v) (let [o (java.util.LinkedHashMap.)]
+                   (doseq [^java.util.Map$Entry e (.entrySet ^java.util.Map v)]
+                     (.put o (.getKey e) (fixed (.getValue e))))
+                   (java.util.Collections/unmodifiableMap o))
+    (vs/islist v) (java.util.Collections/unmodifiableList
+                   (java.util.ArrayList. ^java.util.Collection (mapv fixed v)))
+    :else v))
+
+;; A reference that refuses any value whose options are not the ones it holds.
+(defn- fix! [ref read held]
+  (set-validator! ref (fn [v]
+                        (or (identical? (read v) held)
+                            (throw (IllegalStateException.
+                                    (str "the client's options are fixed at construction: "
+                                         "build another client for other options")))))))
+
 (defn make-sdk [options]
   (let [options (or options (vs/jm))
         utility (core/make-utility)
@@ -32,7 +52,8 @@
                  {:features (atom []) :mode (atom "live") :store (atom {})
                   :options (atom (vs/jm) :meta {:type ::options})
                   ;; The map the client reads, made once at construction:
-                  ;; options-map copies it, and :options holds a copy.
+                  ;; options-map copies it, and :options holds a fixed copy
+                  ;; that takes no write and no other value.
                   :_options (atom nil :meta {:type ::options})
                   :root-ctx (atom nil) :utility utility
                   ;; Signs a redirect hop the transport follows; set by a signing feature.
@@ -40,16 +61,21 @@
                  {:type ::client})
         rootctx (core/make-context
                  (vs/jm "client" client "utility" utility "config" cfg "options" options "shared" (vs/jm)) nil)
-        validated ((core/uget rootctx :make-options) rootctx)]
+        validated ((core/uget rootctx :make-options) rootctx)
+        held (fixed validated)]
     (reset! (:root-ctx client) rootctx)
     ;; The options print cleans against the registry the root context holds.
     (alter-meta! (:options client) assoc :ctx rootctx)
     (alter-meta! (:_options client) assoc :ctx rootctx)
     (reset! (:_options client) validated)
-    (reset! (:options client) (vs/clone validated))
+    (reset! (:options client) held)
+    (fix! (:options client) identity held)
     (when (= true (core/feature-option rootctx "test" "active"))
       (reset! (:mode client) "test"))
-    (core/oset! rootctx :options validated)
+    ;; The root context holds the fixed copy too, so no write into its
+    ;; options reaches the maps the option table reads.
+    (core/oset! rootctx :options held)
+    (fix! rootctx :options held)
     ;; Add features in the resolved order (make-options records an explicit
     ;; array order, else defaults to test-first). Ordering matters: the `test`
     ;; feature installs the base mock transport and the features whose model

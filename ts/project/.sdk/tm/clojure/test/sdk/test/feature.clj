@@ -718,6 +718,16 @@
                         h (make-harness [(fspec "idempotency" "keygen" (fn [] "K1"))] :server server)]
                     (h-op h :opname "create" :path "/w")
                     (t/is-eq (mget (vs/getprop (vs/getprop (nth @calls 0) "fetchdef") "headers") "Idempotency-Key") "K1" "K1"))))
+    (check "idempotency-empty-header-reads-as-the-default" "idempotency"
+           (fn [] (let [[server calls] (recording-server nil)
+                        h (make-harness [(fspec "idempotency" "header" "")] :server server)]
+                    (h-op h :opname "create" :path "/w")
+                    (let [headers (vs/getprop (vs/getprop (nth @calls 0) "fetchdef") "headers")]
+                      (t/is-some (mget headers "Idempotency-Key") "key")
+                      (t/is-false (.containsKey ^java.util.Map headers "") "a header with no name"))
+                    (t/is-true (core/transfer-idempotent?
+                                (:rootctx h) (vs/jm "method" "POST" "headers" (vs/jm "Idempotency-Key" "k1")))
+                               "the transfer reads the key the feature sends"))))
 
     ;; ---- rbac (short-circuit) ----
     (check "rbac-denies-before-network" "rbac"

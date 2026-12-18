@@ -32,10 +32,9 @@ local ProjectNameSDK = {}
 -- the credential back.
 --
 -- `sdk.options` is a copy of the options as construction validated them,
--- which takes no new map. The client reads each one once, at construction,
--- from a map of its own (`_options`), so a change written into the copy
--- changes no request: build another client for other options. Lua could
--- refuse that write only with a proxy that `next` and `rawget` see as empty.
+-- made on each read, and takes no new map. The client reads each one once,
+-- at construction, from a map of its own (`_options`), so build another
+-- client for other options.
 local HIDDEN = { options = true, _options = true, _rootctx = true }
 local SLOTS = setmetatable({}, { __mode = "k" })
 
@@ -46,6 +45,9 @@ ProjectNameSDK.__index = function(self, key)
   end
   if HIDDEN[key] then
     local slots = SLOTS[self]
+    if slots ~= nil and key == "options" and slots.fixed then
+      return self:options_map()
+    end
     return slots ~= nil and slots[key] or nil
   end
   return nil
@@ -212,7 +214,6 @@ function ProjectNameSDK.new(options)
   if type(rootctx.optable) == "table" then
     rootctx.optable[OPTION.extend.slot] = nil
   end
-  self.options = vs.clone(self._options)
   SLOTS[self].fixed = true
   -- The root context holds a copy of its own and takes no other map, so no
   -- write into its options reaches the maps the option table reads.
@@ -248,7 +249,7 @@ function ProjectNameSDK.new(options)
 end
 
 
--- What the client reads, not the copy a caller may have written into.
+-- What the client reads, in a copy of the caller's own.
 function ProjectNameSDK:options_map()
   local out = vs.clone(self._options)
   if type(out) == "table" then
