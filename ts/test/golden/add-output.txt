@@ -1340,7 +1340,7 @@ tm/lua/src/feature/README.md 74fc01b8a34f
 tm/lua/src/feature/base/.gitkeep e3b0c44298fc
 tm/lua/src/feature/test/.gitkeep e3b0c44298fc
 tm/lua/test/codec_test.lua 26a04ce85e5b
-tm/lua/test/construction_test.lua d0c925b7464c
+tm/lua/test/construction_test.lua 523a6bffe734
 tm/lua/test/extend_test.lua 1fd5f44e39c9
 tm/lua/test/filecontent_test.lua 83c86f2157d5
 tm/lua/test/netsim_test.lua 9261de9bd775
@@ -1585,7 +1585,7 @@ tm/perl/t/pipeline.t 868ce48d3b65
 tm/perl/t/primary_utility.t 2b266080e6f3
 tm/perl/t/runner.pm 73122a1f7c83
 tm/perl/t/sdk-test-control.json b75ea700c514
-tm/perl/t/server_variables.t d3a83416ff32
+tm/perl/t/server_variables.t c1d0605c0125
 tm/perl/t/shared_config.t 61e1700fe636
 tm/perl/t/stream.t 01a7aafc9b62
 tm/perl/t/struct_utility.t 4eca798fb74a

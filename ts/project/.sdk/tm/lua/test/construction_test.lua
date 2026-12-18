@@ -534,6 +534,12 @@ describe("construction", function()
     assert.are.equal("server_var_required", type(err) == "table" and err.code or tostring(err))
     assert.is_truthy(string.find(err.msg, "the server variable 'zzregion' is required", 1, true))
     assert.is_truthy(string.find(err.msg, templated, 1, true))
+    -- The URL it quotes can carry userinfo, so the refusal is cleaned.
+    ok, err = pcall(sdk.new, runner.at_path(with(off(), {
+      base = "https://probe:ZZPASS7@{zzregion}.api.example.test", clean = { values = { "ZZPASS7" } } })))
+    assert.is_false(ok)
+    assert.are.equal("server_var_required", type(err) == "table" and err.code or tostring(err))
+    assert.is_nil(string.find(tostring(err) .. err.msg .. err:to_json(), "ZZPASS7", 1, true))
     local client = sdk.test(nil, runner.at_path({ base = templated }))
     assert.are.equal("https://test-zzregion.api.example.test",
       vs.getpath(client:options_map(), runner.path_of("base")))

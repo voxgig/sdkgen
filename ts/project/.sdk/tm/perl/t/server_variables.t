@@ -39,6 +39,15 @@ for my $server ({}, { 'zzvar' => '' }) {
   like("$err", qr/pass \Q$PASSED\E in the SDK options/, 'the error says where the value goes');
 }
 
+# The URL it quotes can carry userinfo, so the refusal is cleaned.
+{
+  my $client = eval { client({ 'base' => 'https://probe:ZZPASS7@api.example.test/bot{zzvar}',
+    'clean' => { 'values' => ['ZZPASS7'] }, %$OFF }) };
+  my $err = $@;
+  is(ref $err ? $err->{code} : '', 'server_var_required', 'a URL holding userinfo is refused');
+  unlike("$err" . (ref $err ? $err->{msg} : ''), qr/ZZPASS7/, 'the refusal is cleaned');
+}
+
 my $filled = client({ 'base' => $base, 'server' => { 'variable' => { 'zzvar' => 'T1' } }, %$OFF });
 is(base_of($filled), 'https://api.example.test/botT1',
   'a server value fills the base');
