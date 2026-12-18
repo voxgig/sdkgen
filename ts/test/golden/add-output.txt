@@ -1347,7 +1347,7 @@ tm/lua/test/netsim_test.lua 9261de9bd775
 tm/lua/test/omni.lua a726441f6dff
 tm/lua/test/omni_smoke_test.lua f889b585f462
 tm/lua/test/pipeline_test.lua fb82cfe292a4
-tm/lua/test/primary_utility_test.lua 2147c9ee6f8a
+tm/lua/test/primary_utility_test.lua b443af64b6bb
 tm/lua/test/runner.lua acc826d26235
 tm/lua/test/sdk-test-control.json da0a617f04f6
 tm/lua/test/shared_config_test.lua 407ad1618111
@@ -1382,7 +1382,7 @@ tm/lua/utility/make_spec.lua 8b0ec1726304
 tm/lua/utility/make_url.lua 3bb4f5ea1010
 tm/lua/utility/media.lua c7935d0e650e
 tm/lua/utility/op_key.lua 04ceb0af3295
-tm/lua/utility/option.lua 17e67e6a9bdd
+tm/lua/utility/option.lua 30bc333272c5
 tm/lua/utility/param.lua 419dfec17de9
 tm/lua/utility/prepare_body.lua 3fa6cf99c339
 tm/lua/utility/prepare_headers.lua 3649e6523b77
@@ -1576,7 +1576,7 @@ tm/perl/src/feature/test/.gitkeep e3b0c44298fc
 tm/perl/t/codec_test.t 2dffeb9dafdc
 tm/perl/t/construction.t 959001f4eb18
 tm/perl/t/feature.t cfd898982563
-tm/perl/t/feature_corpus.t e25f54e847fc
+tm/perl/t/feature_corpus.t 75cbff9b1c4e
 tm/perl/t/filecontent.t 17e89ad97d9b
 tm/perl/t/netsim.t f037bc9ef11b
 tm/perl/t/omni.pm f5f29c5b970f
@@ -1616,7 +1616,7 @@ tm/perl/utility/make_spec.pm c51d55d57357
 tm/perl/utility/make_url.pm ae3bc40eb7b9
 tm/perl/utility/media.pm 102dbc6a1b64
 tm/perl/utility/op_key.pm 3f511ddd2ebe
-tm/perl/utility/option.pm fe6ee4e92266
+tm/perl/utility/option.pm 42db549fdcf1
 tm/perl/utility/param.pm 3933a0f3c82a
 tm/perl/utility/prepare_body.pm 90c6124595d0
 tm/perl/utility/prepare_headers.pm 4431cdfebdee
