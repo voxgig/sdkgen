@@ -342,17 +342,12 @@ public class ConstructionTest
     {
         var name = SdkName();
         var retired = SdkOption.ENTRIES.Where(entry => null != entry.Retired).ToList();
-        // A path beneath another earlier path is refused as that one.
-        var earlier = SdkOption.ENTRIES.SelectMany(entry => entry.Was).Distinct().ToList();
-        var paths = earlier.Where(was => !earlier.Any(other => was.StartsWith(other + ".", StringComparison.Ordinal)))
-            .ToList();
+        var paths = SdkOption.ENTRIES.SelectMany(entry => entry.Was).Distinct().ToList();
         foreach (var was in paths)
         {
-            var to = SdkOption.ENTRIES.Where(entry => entry.Active && entry.Was.Contains(was))
-                .Select(entry => entry.Path).OrderBy(path => path, StringComparer.Ordinal);
             var err = Assert.Throws<ProjectNameError>(() => new ProjectNameSDK(Placed(was, "x")));
             Assert.True("option_moved" == err.Code, err.Message);
-            Assert.Equal(name + ": the " + was + " option has moved: set " + string.Join(" or ", to) + " instead",
+            Assert.Equal(name + ": the " + was + " option has moved: set " + MovedTo(was) + " instead",
                 err.Message);
         }
         foreach (var entry in retired)
@@ -391,6 +386,58 @@ public class ConstructionTest
             nulled.Message);
         Console.WriteLine("construction: refused " + seen.Count + " option(s) in an earlier form");
     }
+
+    // Given several keys it refuses, a client names the deepest, and of keys as
+    // deep, the first in its option table.
+    [Fact]
+    public void RefusesTheDeepestKeyItIsGiven()
+    {
+        var refusals = Refusals();
+        if (0 == refusals.Count)
+        {
+            Console.WriteLine("construction: this SDK refuses no option");
+            return;
+        }
+        var first = refusals[0];
+        bool Apart(Refusal other) => other.At != first.At &&
+            !other.At.StartsWith(first.At + ".", StringComparison.Ordinal) &&
+            !first.At.StartsWith(other.At + ".", StringComparison.Ordinal);
+        var deeper = refusals.FirstOrDefault(other => Apart(other) && Depth(other.At) > Depth(first.At));
+        var level = refusals.FirstOrDefault(other => Apart(other) && Depth(other.At) == Depth(first.At));
+        var name = SdkName();
+        foreach (var (refused, other) in new[] { (deeper, deeper), (first, level) })
+        {
+            if (null == refused || null == other)
+            {
+                continue;
+            }
+            // The later key first, so the order a caller writes them in decides nothing.
+            var opts = new Dictionary<string, object?>();
+            TestRunner.Place(opts, other.At, other.Value);
+            TestRunner.Place(opts, first.At, first.Value);
+            var err = Assert.Throws<ProjectNameError>(() => new ProjectNameSDK(opts));
+            Assert.True(refused.Code == err.Code, err.Message);
+            Assert.Equal(name + ": the " + refused.At + " option " + refused.Text, err.Message);
+        }
+    }
+
+    private sealed record Refusal(string At, object? Value, string Code, string Text);
+
+    // Each key the option table refuses alone, in the order a client looks for them.
+    private static List<Refusal> Refusals() => SdkOption.ENTRIES.SelectMany(entry =>
+        (null == entry.Earlier ? new List<Refusal>() :
+            new List<Refusal> { new(entry.Earlier.At, Former(entry.Earlier.From), entry.Earlier.Code, entry.Earlier.Text) })
+        .Concat(entry.Was.Select(was => new Refusal(was, "x", "option_moved", "has moved: set " + MovedTo(was) + " instead")))
+        .Concat(null == entry.Retired ? new List<Refusal>() :
+            new List<Refusal> { new(entry.Path, "x", "option_retired", "is retired: " + entry.Retired) }))
+        .ToList();
+
+    // Where an option set at a former path is set now: each option that names it.
+    private static string MovedTo(string was) => string.Join(" or ", SdkOption.ENTRIES
+        .Where(entry => entry.Active && entry.Was.Contains(was)).Select(entry => entry.Path)
+        .OrderBy(path => path, StringComparer.Ordinal));
+
+    private static int Depth(string path) => path.Split('.').Length;
 
     // A value of the kind an earlier form took.
     private static object? Former(string from) => from switch

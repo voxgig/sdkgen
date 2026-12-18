@@ -249,32 +249,36 @@ public static class SdkOption
     // A refusal before validation: its code, the path, and the words that follow it.
     internal sealed record Refused(string Code, string At, string Text);
 
-    // The first option, by id, a caller set in a former form, at a former path,
-    // or at all where it is retired.
+    // The refusal for the deepest path a caller set in a former form or path, or
+    // at all where retired, the first by id of paths as deep.
     internal static Refused? RefusedOption(Dictionary<string, object?> opts)
     {
+        Refused? refused = null;
+        bool Deeper(string at) => null == refused || Depth(refused.At) < Depth(at);
         foreach (var entry in ENTRIES)
         {
             var earlier = entry.Earlier;
-            if (null != earlier && Has(opts, earlier.At) &&
+            if (null != earlier && Deeper(earlier.At) && Has(opts, earlier.At) &&
                 Former(Walk(opts, earlier.At), earlier.At, earlier.From))
             {
-                return new Refused(earlier.Code, earlier.At, earlier.Text);
+                refused = new Refused(earlier.Code, earlier.At, earlier.Text);
             }
             foreach (var at in entry.Was)
             {
-                if (Has(opts, at))
+                if (Deeper(at) && Has(opts, at))
                 {
-                    return new Refused("option_moved", at, "has moved: set " + MovedTo(at) + " instead");
+                    refused = new Refused("option_moved", at, "has moved: set " + MovedTo(at) + " instead");
                 }
             }
-            if (null != entry.Retired && Has(opts, entry.Path))
+            if (null != entry.Retired && Deeper(entry.Path) && Has(opts, entry.Path))
             {
-                return new Refused("option_retired", entry.Path, "is retired: " + entry.Retired);
+                refused = new Refused("option_retired", entry.Path, "is retired: " + entry.Retired);
             }
         }
-        return null;
+        return refused;
     }
+
+    private static int Depth(string path) => path.Split('.').Length;
 
     // A value of the kind an option's former form took. A map where the options
     // now sit beneath the same path is the former form only with a key of its own.
