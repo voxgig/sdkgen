@@ -7330,10 +7330,11 @@ const OPTION_RUNNERS = CORPUS_LANES.map((lane) => lane.target)
   .filter((target) => OPTION_TARGETS.includes(target))
 const OPTION_BENCH = ['ts', 'js']
 
-// What the corpus lane's SDK, which moves no option, makes of each option
-// section: the cases it runs, or the tokens every case lacks.
+// What the corpus lane's SDK makes of each option section: the cases it runs,
+// or the tokens every case lacks. Its project moves no option, and its table
+// holds the paths and the options this release moved and retired.
 const OPTION_LANE: Record<string, number | string[]> = {
-  rename: 2, was: ['#RETIRED', '#WAS'], required: ['#REQUIRED'],
+  rename: 2, was: 2, required: ['#REQUIRED'],
 }
 
 // D37: every option a caller sets that a project can move, moved, each with
