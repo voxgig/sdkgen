@@ -684,11 +684,16 @@ describe('definitionPlan', () => {
 })
 
 
-function loadRunner(): any {
-  const file = Path.join(TM, 'ts', 'test', 'definition-runner.ts')
-  const js = transform(readFileSync(file, 'utf8'), { transforms: ['typescript', 'imports'] }).code
+// The test utility a runner reads the credential's options from, as an SDK
+// whose primary is HTTP Basic has it.
+const UTILITY = { credential: (value: any, second?: any) => ({ username: value, password: second }) }
+
+function loadRunner(lang: 'ts' | 'js'): any {
+  const text = readFileSync(Path.join(TM, lang, 'test', 'definition-runner.' + lang), 'utf8')
+  const js = 'ts' === lang ? transform(text, { transforms: ['typescript', 'imports'] }).code : text
   const mod: any = { exports: {} }
-  new Function('exports', 'require', 'module', js)(mod.exports, require, mod)
+  const load = (id: string) => './utility/index' === id ? UTILITY : require(id)
+  new Function('exports', 'require', 'module', js)(mod.exports, load, mod)
   return mod.exports
 }
 
@@ -704,11 +709,11 @@ function fakeSDK(defect: '' | 'basic-blank' | 'basic-password' | 'unwrap' | 'que
     Address() {
       const opts = this.opts
       const send = async (method: string, path: string, match: any, query: any) => {
-        if (null != keyQuery) query = { ...query, [keyQuery]: opts.apikey }
+        if (null != keyQuery) query = { ...query, [keyQuery]: opts.username }
         const headers: any = {}
         if ('basic-blank' !== defect) {
-          const pass = 'basic-password' === defect ? 'x' : opts.secret
-          headers.authorization = 'Basic ' + Buffer.from(opts.apikey + ':' + pass).toString('base64')
+          const pass = 'basic-password' === defect ? 'x' : opts.password
+          headers.authorization = 'Basic ' + Buffer.from(opts.username + ':' + pass).toString('base64')
         }
         if (undefined !== match.idempotency_key) {
           if ('header-query' === defect) query = { ...query, idempotency_key: match.idempotency_key }
@@ -743,8 +748,8 @@ function fakeSDK(defect: '' | 'basic-blank' | 'basic-password' | 'unwrap' | 'que
 
 
 for (const [lang, runner] of [
-  ['ts', loadRunner()],
-  ['js', require(Path.join(TM, 'js', 'test', 'definition-runner.js'))],
+  ['ts', loadRunner('ts')],
+  ['js', loadRunner('js')],
 ] as [string, any][]) {
   describe(lang + ' definition runner', () => {
 
@@ -892,7 +897,7 @@ for (const [lang, runner] of [
         constructor(opts: any) { this.opts = opts }
         Address() {
           return { load: async () => {
-            const auth = 'Basic ' + Buffer.from(this.opts.apikey + ':' + this.opts.secret).toString('base64')
+            const auth = 'Basic ' + Buffer.from(this.opts.username + ':' + this.opts.password).toString('base64')
             await this.opts.system.fetch(this.opts.base + path,
               { method: 'GET', headers: { authorization: auth } })
             return { data: () => ({}) }
@@ -1132,8 +1137,8 @@ function mediaSDK(defect: '' | 'accept-none' | 'accept-any' | 'accept-all' |
 
 
 for (const [lang, runner] of [
-  ['ts', loadRunner()],
-  ['js', require(Path.join(TM, 'js', 'test', 'definition-runner.js'))],
+  ['ts', loadRunner('ts')],
+  ['js', loadRunner('js')],
 ] as [string, any][]) {
   describe(lang + ' definition runner: media types', () => {
 
@@ -1234,8 +1239,8 @@ function bytesSDK(defect: '' | 'bytes-lost' | 'match-lost' | 'put-lost' | 'query
 
 
 for (const [lang, runner] of [
-  ['ts', loadRunner()],
-  ['js', require(Path.join(TM, 'js', 'test', 'definition-runner.js'))],
+  ['ts', loadRunner('ts')],
+  ['js', loadRunner('js')],
 ] as [string, any][]) {
   describe(lang + ' definition runner: bytes', () => {
 

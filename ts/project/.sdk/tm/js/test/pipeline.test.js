@@ -11,7 +11,7 @@ const { strictEqual, ok, deepStrictEqual } = require('node:assert')
 
 const { ProjectNameSDK, config, stdutil } = require('..')
 const { DERIVED, option } = require('../src/utility/OptionUtility')
-const { atHome, atPath, credential } = require('./utility/index')
+const { atHome, atPath, credential, pathOf, place, walk } = require('./utility/index')
 
 
 const struct = stdutil.struct
@@ -500,16 +500,18 @@ describe('pipeline:makeOptions', () => {
   test('clients built from one options object keep its maps and see its edits', () => {
     const probe = { x: 1 }
     const testopts = { active: true, entity: { probe } }
-    const options = atPath({ feature: { test: testopts } })
+    const at = pathOf('feature.test')
+    const options = {}
+    place(options, at, testopts)
 
     const first = new ProjectNameSDK(options)
-    strictEqual(options.feature.test, testopts)
+    strictEqual(walk(options, at), testopts)
     strictEqual(testopts.entity.probe, probe)
 
     probe.x = 2
     const second = new ProjectNameSDK(options)
-    strictEqual(second.options().feature.test.entity.probe.x, 2)
-    strictEqual(first.options().feature.test.entity.probe.x, 1)
+    strictEqual(walk(second.options(), at).entity.probe.x, 2)
+    strictEqual(walk(first.options(), at).entity.probe.x, 1)
   })
 
   test('a config option does not reach the caller\'s maps', () => {
