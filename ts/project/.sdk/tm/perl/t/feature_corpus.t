@@ -596,16 +596,24 @@ sub subset {
 }
 
 
-# #WAS and #NOW: an option's earlier path and the path it is set at now;
-# #RETIRED: an option that is retired; #REQUIRED: one that is required.
+# #WAS and #NOW: a former path of one option alone, and the path that option
+# is set at now; #RETIRED: an option that is retired; #REQUIRED: one that is
+# required. Each is one a case's options can hold: none is in the feature or
+# utility map, which its client is given whole.
 sub option_tokens {
+  my @whole = (path_of('feature'), path_of('utility'));
+  my $held = sub { my ($path) = @_; !grep { $path eq $_ || 0 == index($path, "$_.") } @whole };
   my @entries = map { $OPTION->{$_} } sort keys %$OPTION;
+  my $sole = sub {
+    my ($path) = @_;
+    $held->($path) && 1 == grep { my $e = $_; $e->{active} && grep { $_ eq $path } @{ $e->{was} || [] } } @entries;
+  };
   my %tokens;
-  my ($moved) = grep { $_->{active} && @{ $_->{was} || [] } } @entries;
-  @tokens{ '#WAS', '#NOW' } = ($moved->{was}[0], $moved->{path}) if $moved;
-  my ($retired) = grep { defined $_->{retired} } @entries;
+  my ($moved) = grep { $_->{active} && $held->($_->{path}) && grep { $sole->($_) } @{ $_->{was} || [] } } @entries;
+  @tokens{ '#WAS', '#NOW' } = ((grep { $sole->($_) } @{ $moved->{was} })[0], $moved->{path}) if $moved;
+  my ($retired) = grep { defined $_->{retired} && $held->($_->{path}) } @entries;
   $tokens{'#RETIRED'} = $retired->{path} if $retired;
-  my ($required) = grep { $_->{active} && $_->{required} } @entries;
+  my ($required) = grep { $_->{active} && $_->{required} && $held->($_->{path}) } @entries;
   $tokens{'#REQUIRED'} = $required->{path} if $required;
   return \%tokens;
 }
