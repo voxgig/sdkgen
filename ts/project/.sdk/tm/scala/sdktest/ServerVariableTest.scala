@@ -40,6 +40,24 @@ object SdkServerTestMain {
       }
     }
 
+    // The refusal quotes the base URL, which can carry a credential.
+    rep.scope("server.cleaned") {
+      val secret = "ZZSECRET9"
+      val err =
+        try {
+          build("base" -> ("https://zzuser:" + secret + "@api.example.test/bot{zzvar}"),
+            "clean" -> om("values" -> SdkTestSupport.jl(secret)))
+          null
+        }
+        catch { case e: SdkError => e }
+      rep.check("server.cleaned.fails", err != null, "construction should fail without a value for zzvar")
+      if (err != null) {
+        rep.eq("server.cleaned.code", "server_var_required", err.code)
+        rep.check("server.cleaned.message",
+          err.msg.contains("the server variable 'zzvar' is required") && !err.msg.contains(secret), err.msg)
+      }
+    }
+
     rep.scope("server.filled") {
       val client = build(variable(om("zzvar" -> "T1")))
       rep.eq("server.filled", "https://api.example.test/botT1", SdkTestSupport.atHome(client.optionsMap()).get("base"))
