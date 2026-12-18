@@ -126,7 +126,7 @@ public class PipelineTest
             ctx.Optable = null;
             ctx.Options = TestRunner.AtPath(new Dictionary<string, object?>
             {
-                ["allow"] = new Dictionary<string, object?> { ["op"] = allow },
+                ["allow"] = new Dictionary<string, object?> { ["op"] = new List<object?> { allow } },
             });
             ctx.Reqmatch = reqmatch;
             ctx.Match = new Dictionary<string, object?>();

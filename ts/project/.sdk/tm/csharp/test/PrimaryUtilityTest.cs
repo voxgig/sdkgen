@@ -1238,6 +1238,8 @@ public class PrimaryUtilityTest
         runsection("prepareAuth", args =>
         {
             var ctx = OmniResolver.OmniCtx(args[0], authClient, authUtility);
+            // The client's own option table, scheme and all.
+            ctx.Optable = authClient.GetRootCtx().Optable;
 
             authUtility.PrepareAuth(ctx);
 

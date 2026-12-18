@@ -404,6 +404,23 @@ public class ConstructionTest
         _ => new object(),
     };
 
+    // A base URL variable left unset is refused, and the refusal, which quotes
+    // the base URL, is cleaned of a credential that URL carries.
+    [Fact]
+    public void AServerVariableRefusalIsCleaned()
+    {
+        const string secret = "ZZSECRET9";
+        var opts = Quiet(new Dictionary<string, object?>
+        {
+            ["clean"] = new Dictionary<string, object?> { ["values"] = new List<object?> { secret } },
+        });
+        opts["base"] = "https://zzuser:" + secret + "@api.example.test/bot{zzvar}";
+        var err = Assert.Throws<ProjectNameError>(() => new ProjectNameSDK(TestRunner.AtPath(opts)));
+        Assert.True("server_var_required" == err.Code, err.Message);
+        Assert.Contains("the server variable 'zzvar' is required", err.Message);
+        Assert.DoesNotContain(secret, err.Message);
+    }
+
     // The first required option, unset, is refused outside test mode.
     [Fact]
     public void RefusesARequiredOptionUnset()
