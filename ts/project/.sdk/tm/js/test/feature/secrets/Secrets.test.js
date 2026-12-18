@@ -49,7 +49,8 @@ function keyedTest(sdkopts) {
 // the variable an env provider finds it in.
 const SCHEME = KEYLESS ? undefined : schemeOf(keyed({}))
 const CREDID = slotIds(SCHEME)[0] ?? 'apikey'
-const CREDENV = ENVPREFIX + CREDID.split('.').join('_').toUpperCase()
+const CREDVAR = CREDID.split('.').join('_').toUpperCase()
+const CREDENV = ENVPREFIX + CREDVAR
 
 // The credential at its option, for the scheme these clients use.
 function cred(value, second) {
@@ -635,7 +636,7 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
         secrets: {
           active: true,
           providers: [
-            { kind: 'memory', values: { APIKEY: 'VOCAB01' } },
+            { kind: 'memory', values: { [CREDVAR]: 'VOCAB01' } },
             { kind: 'hashicorp', addr: 'https://vault.test', token: 'x' },
           ],
         },

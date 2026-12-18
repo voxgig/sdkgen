@@ -110,7 +110,7 @@ describe('the params client option, a default for declared parameters', () => {
   })
 
   function client(target: string, params?: any): any {
-    return new mods[target].DemoSDK({ apikey: 'k', system: { fetch }, ...(null == params ? {} : { params }) })
+    return new mods[target].DemoSDK({ system: { fetch }, ...(null == params ? {} : { params }) })
   }
 
   async function call(run: () => Promise<any>): Promise<Sent> {

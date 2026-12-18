@@ -243,28 +243,41 @@ function makeOptionTable(opts, derived) {
 
 
 /**
- * The first option, by id, a caller set in a former form, at a former path,
- * or at all where it is retired: the refusal's code, the path, and the words
- * that follow it.
+ * The refusal for the deepest path a caller set in a former form, at a former
+ * path, or at all where it is retired, the first by id of paths as deep: its
+ * code, the path, and the words that follow it.
  * @param {Record<string, any>} opts
  * @returns {{ code: string, at: string, text: string } | undefined}
  */
 function refusedOption(opts) {
+  /** @type {{ code: string, at: string, text: string } | undefined} */
+  let refused
+  const deeper = (/** @type {string} */ at) => null == refused || depth(refused.at) < depth(at)
   for (const entry of ENTRIES) {
     const earlier = entry.earlier
-    if (null != earlier && former(walk(opts, earlier.at), earlier.at, earlier.from)) {
-      return { code: earlier.code, at: earlier.at, text: earlier.text }
+    if (null != earlier && deeper(earlier.at) &&
+      former(walk(opts, earlier.at), earlier.at, earlier.from)) {
+      refused = { code: earlier.code, at: earlier.at, text: earlier.text }
     }
     for (const at of entry.was) {
-      if (undefined !== walk(opts, at)) {
-        return { code: 'option_moved', at, text: 'has moved: set ' + movedTo(at) + ' instead' }
+      if (deeper(at) && undefined !== walk(opts, at)) {
+        refused = { code: 'option_moved', at, text: 'has moved: set ' + movedTo(at) + ' instead' }
       }
     }
-    if (null != entry.retired && undefined !== walk(opts, entry.path)) {
-      return { code: 'option_retired', at: entry.path, text: 'is retired: ' + entry.retired }
+    if (null != entry.retired && deeper(entry.path) && undefined !== walk(opts, entry.path)) {
+      refused = { code: 'option_retired', at: entry.path, text: 'is retired: ' + entry.retired }
     }
   }
-  return undefined
+  return refused
+}
+
+
+/**
+ * @param {string} path
+ * @returns {number}
+ */
+function depth(path) {
+  return path.split('.').length
 }
 
 
