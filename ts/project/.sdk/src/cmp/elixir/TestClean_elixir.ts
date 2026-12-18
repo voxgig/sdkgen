@@ -340,22 +340,23 @@ defmodule ${Name}.CleanTest do
 
   # Every diagnostic feature this SDK ships, switched on with a capturing sink.
   defp diagnostics(sinks) do
-    capture = fn name -> fn rec -> add(sinks, data_forms(name, rec)) end end
     feature = S.jm([])
 
     on = fn name, kvs ->
       if FH.has_feature(name), do: S.setprop(feature, name, S.jm(["active", true] ++ kvs))
     end
 
-    on.("log", ["logger", capture.("log")])
-    on.("debug", ["sink", capture.("debug"), "trace", true])
-    on.("audit", ["sink", capture.("audit")])
-    on.("telemetry", ["exporter", capture.("telemetry")])
-    on.("cost", ["sink", capture.("cost")])
+    on.("log", ["logger", capture(sinks, "log")])
+    on.("debug", ["sink", capture(sinks, "debug"), "trace", true])
+    on.("audit", ["sink", capture(sinks, "audit")])
+    on.("telemetry", ["exporter", capture(sinks, "telemetry")])
+    on.("cost", ["sink", capture(sinks, "cost")])
     on.("metrics", [])
     on.("clienttrack", [])
     feature
   end
+
+  defp capture(sinks, name), do: fn rec -> add(sinks, data_forms(name, rec)) end
 
   defp make_sdk(respond, sinks, cleanopts, extra \\\\ [], auth \\\\ nil) do
     feature = diagnostics(sinks)
