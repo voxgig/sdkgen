@@ -662,18 +662,20 @@ async function runCase(kase: any, byKey: Record<string, OpRef>, feature?: string
 }
 
 
-// #WAS and #NOW: an option's earlier path and the path it is set at now;
-// #RETIRED: an option that is retired; #REQUIRED: one that is required. Each
-// is one a case's options can hold: none is in the feature or utility map,
-// which its client is given whole.
+// #WAS and #NOW: a former path of one option alone, and the path that option
+// is set at now; #RETIRED: an option that is retired; #REQUIRED: one that is
+// required. Each is one a case's options can hold: none is in the feature or
+// utility map, which its client is given whole.
 function optionTokens(): Record<string, string> {
   const whole = [pathOf('feature'), pathOf('utility')]
   const held = (path: string) => !whole.some((at) => path === at || path.startsWith(at + '.'))
   const entries = Object.keys(OPTION).sort().map((id) => (OPTION as any)[id])
+  const sole = (path: string) => held(path) &&
+    1 === entries.filter((e) => e.active && (e.was || []).includes(path)).length
   const tokens: Record<string, string> = {}
-  const moved = entries.find((e) => e.active && held(e.path) && (e.was || []).some(held))
+  const moved = entries.find((e) => e.active && held(e.path) && (e.was || []).some(sole))
   if (null != moved) {
-    tokens['#WAS'] = moved.was.find(held)
+    tokens['#WAS'] = moved.was.find(sole)
     tokens['#NOW'] = moved.path
   }
   const retired = entries.find((e) => undefined !== e.retired && held(e.path))

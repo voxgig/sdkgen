@@ -7263,9 +7263,10 @@ const HMAC_VENDOR = {
 
 
 // The option sections, which the ts and js runners read: an option named by
-// its id (D36), set where it was (D8) and required. `#WAS` is an option's
-// earlier path and `#NOW` its path, `#RETIRED` a retired option and
-// `#REQUIRED` a required one; a case needing one an SDK lacks skips by name.
+// its id (D36), set where it was (D8) and required. `#WAS` is a former path of
+// one option alone and `#NOW` that option's path, `#RETIRED` a retired option
+// and `#REQUIRED` a required one; a case needing one an SDK lacks skips by
+// name.
 const OPTION_CASES: Record<string, any> = {
   rename: {
     basic: {
