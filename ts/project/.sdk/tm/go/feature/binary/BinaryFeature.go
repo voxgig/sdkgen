@@ -1010,7 +1010,8 @@ func (f *BinaryFeature) expect(ctx *core.Context, response *core.Response, trans
 	if memory {
 		expect.cap, expect.capName, expect.hasCap = max, core.OptionPath("limit.buffer"), true
 	} else if !expect.hasLength {
-		expect.cap, expect.capName, expect.hasCap = optNumber(f.options, "maxBytes", 1073741824), "maxBytes", true
+		expect.cap, expect.capName, expect.hasCap = optNumber(f.options, "maxBytes", 1073741824),
+			core.FeaturePath("binary", "maxBytes"), true
 	}
 
 	algorithm, value, invalid := OfferedDigest(headerValue(headers, "content-digest"))
@@ -1035,10 +1036,11 @@ func (f *BinaryFeature) expect(ctx *core.Context, response *core.Response, trans
 	if "" == algorithm && requireDigest && !resuming {
 		if encoded {
 			return nil, ctx.MakeError("binary_digest_required", "The server answered a coded file, "+
-				"whose digest cannot be verified, and this SDK requires one (option requireDigest).")
+				"whose digest cannot be verified, and this SDK requires one (option "+
+				core.FeaturePath("binary", "requireDigest")+").")
 		}
 		return nil, ctx.MakeError("binary_digest_required", "The server offered no SHA-256 or SHA-512 "+
-			"digest, and this SDK requires one (option requireDigest).")
+			"digest, and this SDK requires one (option "+core.FeaturePath("binary", "requireDigest")+").")
 	}
 	if "" != algorithm {
 		plugin, has := f.plugins["digest"].(digestPlugin)

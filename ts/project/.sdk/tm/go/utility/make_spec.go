@@ -47,7 +47,7 @@ func makeSpecUtil(ctx *core.Context) (*core.Spec, error) {
 	ctx.Spec.Method = utility.PrepareMethod(ctx)
 
 	if !core.Allows(core.Option(ctx, core.DERIVED.AllowMethod), ctx.Spec.Method) {
-		allowMethod, _ := core.Option(ctx, core.OPTION["allow.method"]).(string)
+		allowMethod := core.AllowText(core.Option(ctx, core.OPTION["allow.method"]))
 		return nil, ctx.MakeError("spec_method_allow",
 			"Method \""+ctx.Spec.Method+
 				"\" not allowed by SDK option "+core.OptionPath("allow.method")+" value: \""+allowMethod+"\"")

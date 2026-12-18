@@ -50,6 +50,8 @@ func (plugin) PluginName() string {
 // and the transfer record it counts in. An answer is opaque here.
 type Job interface {
 	Option(name string) any
+	// Where a caller sets the feature's option of that name.
+	OptionPath(name string) string
 	// The token this save continues, checked, or nil.
 	From() map[string]any
 	// A range the caller asked for is one answer, never resumed.
@@ -351,7 +353,8 @@ func (plugin) Receive(given any) error {
 				cancel()
 				out.Keep()
 				return job.Error("binary_digest_required", "The server offered no digest of the whole "+
-					"file with the rest of it, and this SDK requires one (option requireDigest).")
+					"file with the rest of it, and this SDK requires one (option "+
+					job.OptionPath("requireDigest")+").")
 			}
 			if err := partOf(res); nil != err {
 				return err

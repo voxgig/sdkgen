@@ -208,7 +208,7 @@ func (sdk *ProjectNameSDK) Prepare(fetchargs map[string]any) (map[string]any, er
 	method = strings.ToUpper(method)
 
 	if !Allows(Option(ctx, DERIVED.AllowMethod), method) {
-		allowMethod, _ := Option(ctx, OPTION["allow.method"]).(string)
+		allowMethod := AllowText(Option(ctx, OPTION["allow.method"]))
 		return nil, ctx.MakeError("spec_method_allow", "Method \""+method+
 			"\" not allowed by SDK option "+OptionPath("allow.method")+" value: \""+allowMethod+"\"")
 	}
@@ -286,7 +286,7 @@ func (sdk *ProjectNameSDK) opAllowed(op string) bool {
 }
 
 func (sdk *ProjectNameSDK) opDenied(op string) map[string]any {
-	allowOp, _ := Option(sdk.rootctx, OPTION["allow.op"]).(string)
+	allowOp := AllowText(Option(sdk.rootctx, OPTION["allow.op"]))
 	return map[string]any{
 		"ok": false,
 		"err": fmt.Errorf("ProjectNameSDK: %s: operation not allowed by"+
