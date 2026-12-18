@@ -223,9 +223,42 @@
 
           :else (unauthorized credential needs auth)))))
 
+  ;; A base whose variable no option fills is refused outside test mode, and
+  ;; takes the variable's test value in it.
+  (t/run-check rec "construction-refuses-an-unfillable-server-variable"
+    (fn []
+      (let [templated "https://{region}.api.example.test"
+            thrown (try (client/make-sdk (t/at-path (vs/jm "base" templated "auth" nil))) nil
+                        (catch Throwable e e))
+            e (when (instance? Throwable thrown) (core/ex->sdk thrown))
+            msg (str (:msg e))]
+        (t/is-eq (:code e) "server_var_required" (str thrown))
+        (doseq [word ["the server variable 'region' is required" templated]]
+          (t/is-true (str/includes? msg word) (str word ": " msg)))
+        (t/is-eq (vs/getpath (client/options-map (client/test-sdk nil (t/at-path (vs/jm "base" templated))))
+                             (t/path-of "base"))
+                 "https://test-region.api.example.test" "the base in test mode"))))
+
+  ;; An option of the wrong type is refused, naming the option and the value
+  ;; given, with a credential in that value masked.
+  (t/run-check rec "construction-refuses-an-invalid-option"
+    (fn []
+      (let [attempt (fn [opts]
+                      (let [thrown (try (client/make-sdk (t/at-path opts)) nil (catch Throwable e e))]
+                        [thrown (when (instance? Throwable thrown) (core/ex->sdk thrown))]))
+            [thrown e] (attempt (vs/jm "auth" nil "base" (vs/jm "zz" "ZZVALUE1")))
+            msg (str (:msg e))]
+        (t/is-eq (:code e) "options_invalid" (str thrown))
+        (doseq [word [(t/path-of "base") "ZZVALUE1"]]
+          (t/is-true (str/includes? msg word) (str word ": " msg)))
+        (let [[thrown e] (attempt (vs/jm "apikey" "ZZSECRET1" "base" (vs/jm "zz" "ZZSECRET1")))]
+          (t/is-eq (:code e) "options_invalid" (str thrown))
+          (doseq [form [(str (:msg e)) (str thrown) (pr-str e)]]
+            (t/is-false (str/includes? form "ZZSECRET1") form))))))
+
   ;; The client reads its options once, from a map of its own that options-map
-  ;; copies: a write into its options, at any depth, or a new map assigned
-  ;; there, changes no request.
+  ;; copies. Its options and its root context's take no write, at any depth,
+  ;; and no other value, and a write into the copy changes no request.
   (t/run-check rec "construction-a-write-into-the-options-changes-no-request"
     (fn []
       (let [sent (atom [])
@@ -245,15 +278,32 @@
             call (fn [] (let [res (client/direct c (vs/jm "path" "/probe" "method" "GET"))]
                           (t/is-eq (vs/getprop res "ok") true
                                    (str "the request failed: " (core/err-msg (vs/getprop res "err"))))))
-            written "https://written.example.test"]
+            written "https://written.example.test"
+            root (client/get-root-ctx c)
+            refused (fn [what write]
+                      (let [thrown (try (write) nil (catch Throwable e e))]
+                        (t/is-true (or (instance? UnsupportedOperationException thrown)
+                                       (and (instance? IllegalStateException thrown)
+                                            (str/includes? (str (.getMessage ^Throwable thrown))
+                                                           "fixed at construction")))
+                                   (str what " took a write: " (or thrown "accepted")))))]
         (call)
-        (.put ^java.util.Map (vs/getpath @(:options c) (t/path-of "headers")) "x-probe-b" "2")
+        (refused "the client options"
+                 #(.put ^java.util.Map (vs/getpath @(:options c) (t/path-of "headers")) "x-probe-b" "2"))
+        (refused "the client options" #(vs/setpath @(:options c) (t/path-of "base") written))
+        (refused "the client options slot"
+                 #(reset! (:options c) (t/at-path (vs/jm "base" written "headers" (vs/jm "x-probe-c" "3")))))
+        (refused "the root context options"
+                 #(.put ^java.util.Map (vs/getpath (core/oget root :options) (t/path-of "headers")) "x-probe-d" "4"))
+        (refused "the root context options" #(vs/setpath (core/oget root :options) (t/path-of "base") written))
+        (refused "the root context options slot"
+                 #(core/oset! root :options (t/at-path (vs/jm "base" written "headers" (vs/jm "x-probe-c" "3")))))
         (call)
-        (vs/setpath @(:options c) (t/path-of "base") written)
+        (let [copy (client/options-map c)]
+          (.put ^java.util.Map (vs/getpath copy (t/path-of "headers")) "x-probe-b" "2")
+          (vs/setpath copy (t/path-of "base") written))
         (call)
-        (reset! (:options c) (t/at-path (vs/jm "base" written "headers" (vs/jm "x-probe-c" "3"))))
-        (call)
-        (t/is-eq @sent (vec (repeat 4 [true ["x-probe-a"]])) "a request after a write")
+        (t/is-eq @sent (vec (repeat 3 [true ["x-probe-a"]])) "a request after a write")
         (let [held (client/options-map c)]
           (t/is-eq (vec (filter #(str/starts-with? (str %) "x-probe-")
                                 (vs/keysof (vs/getpath held (t/path-of "headers")))))
