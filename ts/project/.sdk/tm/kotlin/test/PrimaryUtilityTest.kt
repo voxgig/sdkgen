@@ -1069,6 +1069,8 @@ class PrimaryUtilityTest {
     val scheme = Helpers.toMapAny(setupOpts!!["auth"])?.get("scheme")
     runsection("prepareAuth", scheme) { args ->
       val ctx = OmniResolver.omniCtx(args[0], authClient, authUtility)
+      // The client's own option table, scheme and all.
+      ctx.optable = authClient.getRootCtx().optable
 
       authUtility.prepareAuth(ctx)
 

@@ -4,6 +4,7 @@ package KOTLINPACKAGE.sdktest
 // missing or empty value fails construction; test mode fills in test-<name>.
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.fail
 import org.junit.jupiter.api.Test
@@ -36,6 +37,21 @@ class ServerVariableTest {
           .foldRight("{ zzvar: '...' }") { key, inner -> "{ $key: $inner }" }
         assertTrue(e.message.contains("pass $passed in the SDK options"), e.message)
       }
+    }
+  }
+
+  // The refusal quotes the base URL, which can carry a credential.
+  @Test
+  fun aCredentialInTheBaseIsCleanedFromTheRefusal() {
+    val secret = "ZZSECRET9"
+    try {
+      build("base" to "https://zzuser:$secret@api.example.test/bot{zzvar}",
+        "clean" to linkedMapOf<String, Any?>("values" to listOf(secret)))
+      fail<Unit>("construction should fail without a value for zzvar")
+    } catch (e: SdkError) {
+      assertEquals("server_var_required", e.code)
+      assertTrue(e.message.contains("the server variable 'zzvar' is required"), e.message)
+      assertFalse(e.message.contains(secret), e.message)
     }
   }
 
