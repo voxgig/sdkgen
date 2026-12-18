@@ -1233,7 +1233,10 @@ describe("PrimaryUtility", function()
         cin = {}
       end
       local ctx = make_ctx_from_map(cin, auth_client, auth_utility)
-      fixctx(ctx, auth_client)
+      -- The client's own option table, scheme and all.
+      if cin["options"] == nil then
+        ctx.options = nil
+      end
 
       unwrap(utility.prepare_auth(ctx))
 
