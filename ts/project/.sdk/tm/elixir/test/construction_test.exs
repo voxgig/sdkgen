@@ -337,6 +337,7 @@ defmodule ProjectName.ConstructionTest do
     end
 
     IO.puts("options: refused #{moved} moved, #{retired} retired, #{length(required)} required")
+    assert moved > 0 and retired > 0
   end
 
   # Each option passed in its earlier form is refused before validation, with
@@ -371,6 +372,28 @@ defmodule ProjectName.ConstructionTest do
       end)
 
     IO.puts("options: refused #{refused} earlier form(s)")
+    # The base model's lists and integers each had an earlier form.
+    assert refused > 0
+  end
+
+  # The server_var_required refusal is cleaned: a credential the base URL
+  # carries is masked.
+  test "a server variable refusal masks a credential the base URL carries" do
+    canary = "zzsecret-q7w8e9"
+
+    given =
+      Omni.at_path(
+        S.jm([
+          "base", "https://user:#{canary}@api.example.test/bot{zzvar}",
+          "clean", S.jm(["values", S.jt([canary])])
+        ])
+      )
+
+    err = refusal(given) || flunk("the client was built without its server variable")
+    assert "server_var_required" == err.code, err.msg
+    assert String.contains?(err.msg, "the server variable 'zzvar' is required"), err.msg
+    refute String.contains?(err.msg, canary), err.msg
+    assert String.contains?(err.msg, "https://user:[redacted]@api.example.test/bot{zzvar}"), err.msg
   end
 
   # test.active puts a client in test mode as ProjectName.test/2 does: the test
