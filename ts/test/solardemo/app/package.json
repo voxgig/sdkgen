@@ -29,13 +29,13 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "fastify": "^5.12.8",
+    "fastify": "^5.12.10",
     "graphql": "^17.1.0",
     "nid": "^2.0.1"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11",
-    "tsx": "^4.21.0",
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
     "typescript": "^7.0.2"
   }
 }
