@@ -196,8 +196,11 @@ ${ENVVAR.live}=TRUE${apikeyEnvLine}${serverEnvLine}
 ${liveEnvNote}Then run:
 
 \`\`\`bash
-${cdTarget(target)}go test ./test/...
+${cdTarget(target)}go test -count=1 ./test/...
 \`\`\`
+
+Go caches test results and does not track \`.env.local\`, so \`-count=1\` makes
+it run the tests again rather than report the last run.
 
 `)
 
