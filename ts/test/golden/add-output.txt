@@ -718,7 +718,7 @@ src/cmp/go/PrepareAuth_go.ts 15c23573bd05
 src/cmp/go/ReadmeEntity_go.ts 264f342c2d2a
 src/cmp/go/ReadmeExamplesTest_go.ts 3fefaa6643cc
 src/cmp/go/ReadmeExplanation_go.ts a41dc992f4af
-src/cmp/go/ReadmeHowto_go.ts c57a2e5a98f4
+src/cmp/go/ReadmeHowto_go.ts e08e6204710e
 src/cmp/go/ReadmeInstall_go.ts eebf5bfe33ae
 src/cmp/go/ReadmeIntro_go.ts 112d11b8d069
 src/cmp/go/ReadmeModel_go.ts e317e78779a3
@@ -746,7 +746,7 @@ src/cmp/go/fragment/Main.fragment.go f6561b45447e
 src/cmp/go/fragment/MainStation.fragment.go e616381f6804
 src/cmp/go/tsconfig.json 720a3f229019
 src/cmp/go/utility_go.ts e66b833546df
-tm/go/Makefile 94bfc52440e9
+tm/go/Makefile 0eccbc88c1ee
 tm/go/core/binary_source.go 720d6edfaf41
 tm/go/core/context.go 34b31e2b6033
 tm/go/core/control.go 09a6d5dc3872
@@ -1155,7 +1155,7 @@ src/cmp/kotlin/Gitignore_kotlin.ts f164b2f3bdde
 src/cmp/kotlin/Language_kotlin.ts 17b682ca370d
 src/cmp/kotlin/MainEntity_kotlin.ts bca2e71d5f00
 src/cmp/kotlin/Main_kotlin.ts 4f524fd6e734
-src/cmp/kotlin/Package_kotlin.ts a24499d897a0
+src/cmp/kotlin/Package_kotlin.ts dd9a29060bd2
 src/cmp/kotlin/PrepareAuth_kotlin.ts 293e82a7fcda
 src/cmp/kotlin/ReadmeEntity_kotlin.ts 81e3d8efa148
 src/cmp/kotlin/ReadmeExamplesTest_kotlin.ts 538d99af98da

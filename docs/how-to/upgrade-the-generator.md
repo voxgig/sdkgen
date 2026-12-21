@@ -4278,6 +4278,21 @@ The files of each target change as follows.
 | `ocaml` | `test/concurrency_test.ml` | Five new tests: "concurrent requests count once in each feature's record", "concurrent requests on one test-mode client keep every record", "requests pass a cache that keeps nothing", "concurrent first requests buy one token and are each signed once" and "concurrent first requests share one failed purchase". |
 | `ocaml` | `test/t_transfer.ml` | "store.missing" also checks that a write to a missing record answers `404` without reading its body. |
 
+## Upgrade to 4.80.1
+
+4.80.1 makes the `go` and `kotlin` suites run again when a file they read
+changes. Up to 4.80.0, `make test` in either SDK could report its last
+result after a change to the project's test corpus, its entity test data or
+`.env.local`, because Go and Gradle replay a result while the SDK's own code
+is unchanged, and neither checks a file a test opens outside its sources.
+
+The `go` Makefile's `test` recipe now passes `-count=1`, and so does the live
+test command in the README. A `kotlin` SDK's `test` task now declares what
+its tests read as inputs: the files under `.sdk/test`, `.env.local`,
+`test/sdk-test-control.json` and the README files. Gradle still skips the
+task when none of them changed. [The safe path](#the-safe-path) is the whole
+upgrade.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a
