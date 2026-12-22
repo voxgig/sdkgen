@@ -4325,7 +4325,7 @@ describes. The parts after it say what a caller, a test and a project's
 model each change. Each part states the change for every SDK target, then
 the words and forms particular to a target, starting with `ts` and `js`.
 
-<!-- TODO(merge): every statement here about go, java, go-cli, go-mcp, rust, c and cpp waits on their branches merging; confirm each then. -->
+<!-- TODO(merge): every statement here about rust, c and cpp waits on their branch merging; confirm each then. -->
 
 ### Resync every target before you generate
 
@@ -4434,7 +4434,7 @@ Every SDK target refuses a credential option that none of its schemes reads
 with `option_unused`, before it validates anything, in the same words. The
 reason says why:
 
-<!-- TODO(R43): go and java, and rust, c and cpp: confirm once their branches merge. -->
+<!-- TODO(R43): rust, c and cpp: confirm once their branch merges. -->
 
 ```text
 <Name>: the apikey option is not used: this API declares no credential
@@ -4613,7 +4613,7 @@ every SDK target, in the language's own form, and the name it replaces is
 gone, with no alias. It returns what that accessor returned: a copy of the
 validated options, keyed by path, so a write into it changes no request.
 
-<!-- TODO(R44): go and java, and rust, c and cpp: confirm once their branches merge. -->
+<!-- TODO(R44): rust, c and cpp: confirm once their branch merges. -->
 
 | Target | Before 5.0.0 | In 5.0.0 |
 | --- | --- | --- |
@@ -4700,15 +4700,13 @@ A message that names an option names it at its 5.0.0 key:
   `maxBytes`, in every target but `clojure`, whose errors name them as 4.x
   did.
 
-<!-- TODO(merge): go and java, and rust, c and cpp, change these words on their branches; confirm once they merge. -->
+<!-- TODO(merge): rust, c and cpp change these words on their branch; confirm once it merges. -->
 
 The shared corpus names options by id. The corpus runners of `ts`, `js`,
 `go`, `py`, `rb`, `php`, `perl` and `java` translate a case's options to
 the SDK's keys before they build a client, and translate a key or form
 from 4.x as well, so a project's materialised `.sdk/test/test.json` from
 4.x runs unchanged.
-
-<!-- TODO(merge): the go runner's translation is on its branch; confirm once it merges. -->
 
 ### Write each option as a record
 
@@ -4856,7 +4854,14 @@ table as a port does.
 
 The generated schema of every target changes as well: an option's entry
 carries `earlier` and `unused`, as the
-[port](#port-a-target-to-the-option-table-of-sdkgen-5) describes.
+[port](#port-a-target-to-the-option-table-of-sdkgen-5) describes. In
+`java`, the constructor of the record `OptionEntry` takes both, `unused`
+after `retired` and `earlier` after `dflt`. The refusal a client finds
+before it validates holds its code, the path and the words that follow:
+`refusedOption` in `ts` returns `code`, `at` and `text`, where it returned
+`entry`, `at` and `moved`, and the `OptionRefusal` that `RefusedOption`
+returns in `go` holds `Code`, `At` and `Text`, where it held `Entry`, `At`
+and `Moved`.
 
 ## Constructors in Go, Rust, Zig and C return an error
 
