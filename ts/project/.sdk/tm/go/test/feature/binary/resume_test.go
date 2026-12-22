@@ -841,7 +841,7 @@ func resumeHardeningCases(reads []slot) []kase {
 			refused(t, r.err, "binary_digest_mismatch")
 			absent(t, r.k.file)
 
-			r = resume(map[string]string{"content-digest": part("sha-256")}, map[string]any{"requireDigest": true})
+			r = resume(map[string]string{"content-digest": part("sha-256")}, map[string]any{"digest": map[string]any{"required": true}})
 			refused(t, r.err, "binary_digest_required")
 			absent(t, r.k.file)
 			if !bytes.Equal(r.before, bytesOf(t, r.k.part)) {
@@ -854,7 +854,7 @@ func resumeHardeningCases(reads []slot) []kase {
 			}
 
 			for _, alg := range []string{"sha-256", "sha-512"} {
-				r = resume(map[string]string{"repr-digest": sha(alg, full)}, map[string]any{"requireDigest": true})
+				r = resume(map[string]string{"repr-digest": sha(alg, full)}, map[string]any{"digest": map[string]any{"required": true}})
 				if nil != r.err {
 					t.Fatalf("%s: %v", alg, r.err)
 				}

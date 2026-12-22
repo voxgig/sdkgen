@@ -123,7 +123,7 @@ func TestFeatureOptionNumericTypes(t *testing.T) {
 		}, client.GetRootCtx())
 		ctx.Options = atPath(map[string]any{
 			"feature": map[string]any{
-				"retry": map[string]any{"active": true, "retries": jsonNum["retries"]},
+				"retry": map[string]any{"active": true, "count": jsonNum["retries"]},
 			},
 		})
 		ctx.Config = map[string]any{"options": map[string]any{},
@@ -133,7 +133,7 @@ func TestFeatureOptionNumericTypes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := vsGetPath(atHome(opts), "feature", "retry", "retries")
+		got := vsGetPath(atHome(opts), "feature", "retry", "count")
 		if n, ok := got.(int64); !ok || n != 4 {
 			t.Fatalf("MakeOptions did not canonicalise the option: %v (%T), want int64(4)", got, got)
 		}
@@ -1512,7 +1512,7 @@ func TestFeatureActionKeys(t *testing.T) {
 	}
 
 	// A sensitive key named `action` masks a plain action where it is read.
-	actionKey := map[string]any{"clean": map[string]any{"keys": "action"}}
+	actionKey := map[string]any{"clean": map[string]any{"keys": []any{"action"}}}
 
 	t.Run("rbac-an-action-under-a-sensitive-key-is-masked-in-the-record", func(t *testing.T) {
 		fhSkipWithout(t, "rbac")
@@ -1549,7 +1549,7 @@ func TestFeatureActionKeys(t *testing.T) {
 	})
 
 	// The sequence number is cleaned with the record it numbers.
-	seqKey := map[string]any{"clean": map[string]any{"keys": "seq"}}
+	seqKey := map[string]any{"clean": map[string]any{"keys": []any{"seq"}}}
 
 	t.Run("audit-a-sequence-number-under-a-sensitive-key-is-masked-in-the-record", func(t *testing.T) {
 		fhSkipWithout(t, "audit")
@@ -2494,7 +2494,7 @@ func TestFeatureTimeoutTransfer(t *testing.T) {
 		server.Close()
 	}()
 
-	client, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": server.URL, "auth": nil, "feature": map[string]any{
+	client, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": server.URL, "auth": map[string]any{"active": false}, "feature": map[string]any{
 		"timeout": map[string]any{"active": true, "ms": 50},
 		// An idle limit well above the trickle's pace, so a loaded machine
 		// cannot read a slow tick as a stall.

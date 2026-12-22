@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, litPair, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, litPair, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar, stringLiteral, credentialIds, optionPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -38,9 +38,10 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // The options a required credential needs, read as the quick start reads them.
   const records = fact(model.main[KIT], 'option')
   const credential = fact(model.main[KIT], 'auth').credential
+  const [credId, secretId] = credentialIds(model)
   const fetchPairs = optionPairs(model, [
-    ...[['apikey', ENVVAR.apikey], ['password', ENVVAR.secret]]
-      .filter(([id]) => credential.includes(records[id]?.path))
+    ...[[credId, ENVVAR.apikey], [secretId, ENVVAR.secret]]
+      .filter(([id]) => null != id && credential.includes(records[id]?.path))
       .map(([id, env]) => [id, `os.Getenv("${env}")`] as [string, any]),
     ['base', '"http://localhost:8080"'],
     ['system.fetch', '(func(string, map[string]any) (map[string]any, error))(mockFetch)'],

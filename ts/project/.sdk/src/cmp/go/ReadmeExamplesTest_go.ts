@@ -45,9 +45,9 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
   // The examples of an SDK with the binary feature turn it on.
   const goOpts = featureDocs(model, target).some((f: any) => 'binary' === f.name) ?
     goObject(optionPairs(model, [['feature.binary.active', 'true']])) : 'map[string]any(nil)'
-  const auth = optionPath(model, 'auth')
-  const credhint = 'Pass the credential it names' + (null == auth ? '.' : ', or \\"' + auth +
-    '\\": nil for a client that calls only operations needing none.')
+  const authActive = optionPath(model, 'auth.active')
+  const credhint = 'Pass the credential it names' + (null == authActive ? '.' :
+    ', or set ' + authActive + ' to false for a client that calls only operations needing none.')
   const sessions = active.filter((e: any) => null != entitySession(e))
     .map((e: any) => e.Name).sort()
   const sessionCall = 0 === sessions.length ? '' :

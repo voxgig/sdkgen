@@ -322,9 +322,10 @@ func credentialAt(ids []string, values []any) map[string]any {
 	return opts
 }
 
-// Place sets a value at a dotted path, merged with a map already there.
-func Place(node map[string]any, path string, value any) {
-	place(node, path, value, false)
+// Place sets a value at a dotted path, merged with a map already there unless
+// it replaces it.
+func Place(node map[string]any, path string, value any, replace ...bool) {
+	place(node, path, value, 0 < len(replace) && replace[0])
 }
 
 func place(node map[string]any, path string, value any, replace bool) {
@@ -580,9 +581,9 @@ func SchemeOf(opts map[string]any) map[string]any {
 			Place(scope, PathOf(id), val)
 		}
 	}
-	name, _ := Walk(sdk.TestSDK(nil, scope).OptionsMap(), PathOf("auth.scheme")).(string)
+	name, named := Walk(sdk.TestSDK(nil, scope).OptionsMap(), PathOf("auth.scheme")).(string)
 	for _, scheme := range schemes() {
-		if "" != name && name == scheme["name"] {
+		if named && name == scheme["name"] {
 			return scheme
 		}
 	}

@@ -28,11 +28,11 @@ import (
 
 // The vendor's published example request, and the same request as a POST.
 var vendor = struct {
-	apikey, secret, nonce string
-	now                   int
-	base, path, header    string
+	id, secret, nonce  string
+	now                int
+	base, path, header string
 }{
-	apikey: "api_0c169931aa624727a6d7202ab1e9d320",
+	id:     "api_0c169931aa624727a6d7202ab1e9d320",
 	secret: "6bf6b48e1794489598bbef89aab69948",
 	nonce:  "42bb8a1624ce4273adf2f81a3af564386b91512a71f74cf6b2766edaa0d70e67",
 	now:    1664932648,
@@ -146,11 +146,27 @@ type over struct {
 	statuses []int
 	seam     map[string]any
 	live     bool
-	apikey   *string
+	id       *string
 	secret   *string
 }
 
 func str(s string) *string { return &s }
+
+// Test mode answers from the mock unless the test feature is switched off, as
+// these clients' own transport must answer.
+func unmocked(feature any) any {
+	if nil == core.ToMapAny(sdk.MakeConfig()["feature"])["test"] {
+		return feature
+	}
+	if list, ok := feature.([]any); ok {
+		return append(append([]any{}, list...), map[string]any{"name": "test", "active": false})
+	}
+	out := map[string]any{"test": map[string]any{"active": false}}
+	for k, v := range core.ToMapAny(feature) {
+		out[k] = v
+	}
+	return out
+}
 
 // A client of the hmac scheme, in test mode unless told otherwise, whose
 // transport records what it is sent and answers with the statuses given.
@@ -194,22 +210,22 @@ func client(o over) (*sdk.ProjectNameSDK, *wire, error) {
 	if nil == feature {
 		feature = map[string]any{"hmac": map[string]any{"active": true}}
 	}
-	apikey, secret := vendor.apikey, vendor.secret
-	if nil != o.apikey {
-		apikey = *o.apikey
+	id, secret := vendor.id, vendor.secret
+	if nil != o.id {
+		id = *o.id
 	}
 	if nil != o.secret {
 		secret = *o.secret
 	}
 	name, _ := scheme["name"].(string)
-	client, err := sdk.NewProjectNameSDK(testsupport.AtPath(map[string]any{
-		"test":   map[string]any{"active": !o.live},
-		"apikey": apikey, "secret": secret,
-		"base": vendor.base, "prefix": "", "suffix": "",
-		"auth":    map[string]any{"scheme": name},
-		"system":  system,
-		"feature": feature,
-	}))
+	opts := testsupport.SchemeCredential(scheme, id, secret)
+	opts["test"] = map[string]any{"active": !o.live}
+	opts["base"] = vendor.base
+	opts["path"] = map[string]any{"prefix": "", "suffix": ""}
+	opts["auth"] = map[string]any{"scheme": name}
+	opts["system"] = system
+	opts["feature"] = unmocked(feature)
+	client, err := sdk.NewProjectNameSDK(testsupport.AtPath(opts))
 	return client, w, err
 }
 
@@ -317,13 +333,13 @@ func liveServer(t *testing.T, handle func(w http.ResponseWriter, r *http.Request
 	server := httptest.NewServer(recording(w, handle))
 	t.Cleanup(server.Close)
 	name, _ := scheme["name"].(string)
-	client, err := sdk.NewProjectNameSDK(testsupport.AtPath(map[string]any{
-		"test":   map[string]any{"active": false},
-		"apikey": vendor.apikey, "secret": vendor.secret,
-		"base": server.URL, "prefix": "", "suffix": "",
-		"auth":    map[string]any{"scheme": name},
-		"feature": map[string]any{"hmac": map[string]any{"active": true}},
-	}))
+	opts := testsupport.SchemeCredential(scheme, vendor.id, vendor.secret)
+	opts["test"] = map[string]any{"active": false}
+	opts["base"] = server.URL
+	opts["path"] = map[string]any{"prefix": "", "suffix": ""}
+	opts["auth"] = map[string]any{"scheme": name}
+	opts["feature"] = map[string]any{"hmac": map[string]any{"active": true}}
+	client, err := sdk.NewProjectNameSDK(testsupport.AtPath(opts))
 	if err != nil {
 		t.Fatalf("the client could not be built: %v", err)
 	}
@@ -612,7 +628,7 @@ func TestHmacHexKeySignsAsItsBytes(t *testing.T) {
 func TestHmacRetrySignedAfresh(t *testing.T) {
 	noScheme(t)
 	without(t, "retry")
-	retry := map[string]any{"name": "retry", "active": true, "minDelay": 1, "jitter": false}
+	retry := map[string]any{"name": "retry", "active": true, "delay": map[string]any{"min": 1}, "jitter": false}
 	signer := map[string]any{"name": "hmac", "active": true}
 	for _, order := range [][]any{{signer, retry}, {retry, signer}} {
 		client, w := must(t, over{feature: order, statuses: []int{503, 200},
@@ -647,7 +663,7 @@ func TestHmacRetriedWriteKeepsIdempotencyKey(t *testing.T) {
 	client, w := must(t, over{statuses: []int{503, 200}, seam: map[string]any{"now": vendor.now},
 		feature: []any{
 			map[string]any{"name": "idempotency", "active": true},
-			map[string]any{"name": "retry", "active": true, "minDelay": 1, "jitter": false},
+			map[string]any{"name": "retry", "active": true, "delay": map[string]any{"min": 1}, "jitter": false},
 			map[string]any{"name": "hmac", "active": true},
 		}})
 	_ = write.call(client)
@@ -724,7 +740,7 @@ func TestHmacSeamReadInTestModeOnly(t *testing.T) {
 
 func TestHmacTestClientWithoutCredentialsUnsigned(t *testing.T) {
 	noScheme(t)
-	client, w := must(t, over{apikey: str(""), secret: str("")})
+	client, w := must(t, over{id: str(""), secret: str("")})
 	if res := direct(t, client, "GET", nil); true != res["ok"] {
 		t.Fatalf("not ok: %v", res["err"])
 	}
@@ -747,7 +763,7 @@ func TestHmacLiveClientRefusedWithoutFeature(t *testing.T) {
 
 func TestHmacNothingReachesDiagnostics(t *testing.T) {
 	noScheme(t)
-	canary := map[string]string{"apikey": "CANARY-ID-r4t7y1u3i9", "secret": "CANARY-SECRET-o2p5a8s1d4"}
+	canary := map[string]string{"id": "CANARY-ID-r4t7y1u3i9", "secret": "CANARY-SECRET-o2p5a8s1d4"}
 	forms := []string{}
 	for _, v := range canary {
 		forms = append(forms, v, base64.StdEncoding.EncodeToString([]byte(v)), url.QueryEscape(v))
@@ -767,7 +783,7 @@ func TestHmacNothingReachesDiagnostics(t *testing.T) {
 			"logger": slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))}
 	}
 	if nil != features["debug"] {
-		feature["debug"] = map[string]any{"active": true, "trace": true, "onEntry": sink}
+		feature["debug"] = map[string]any{"active": true, "trace": true, "sink": sink}
 	}
 	if nil != features["audit"] {
 		feature["audit"] = map[string]any{"active": true, "sink": sink}
@@ -778,7 +794,7 @@ func TestHmacNothingReachesDiagnostics(t *testing.T) {
 
 	// Each call is answered once with success and once with a failure.
 	op := usableOp()
-	client, w := must(t, over{apikey: str(canary["apikey"]), secret: str(canary["secret"]),
+	client, w := must(t, over{id: str(canary["id"]), secret: str(canary["secret"]),
 		feature: feature, statuses: []int{200, 401, 200, 401}})
 	results := []any{}
 	if nil != op {

@@ -257,6 +257,9 @@ var (
 	slotIds        = testsupport.SlotIds
 	keyed          = testsupport.Keyed
 	signed         = testsupport.Signed
+	raw            = testsupport.Raw
+
+	schemeCredential = testsupport.SchemeCredential
 )
 
 const (
