@@ -8,7 +8,7 @@ import { factRulesFile } from './shipped'
 import { CANON_OP_ORDER } from './opShape'
 import { diagramHref, hasPackageName, mainPackage, packageName, registryState, repoInfo } from './packageMeta'
 import { legacyConsumer, legacyProjectPackages } from './targetLanguage'
-import { SdkGenError } from '../utility'
+import { SdkGenError, isAuthActive } from '../utility'
 import { resolvesBundled } from '../action/resolve'
 import { providedBy, targetFeatures } from './applicability'
 import { titleFacts } from './title'
@@ -90,7 +90,7 @@ function applyFacts(model: any): any {
   // name the options the primary scheme reads.
   const options = optionRecords(model)
   const binding = bindCredentials(kit, schemes, options)
-  options.push(...applyBinding(options, schemes, binding, mapOr(kit.feature)))
+  options.push(...applyBinding(options, schemes, binding, mapOr(kit.feature), !isAuthActive(model)))
   refuseRequiredCredentials(options, binding, schemes)
   schemes.forEach((s: any, i: number) => { s.kind = binding.kind[i] })
   input.derive = { ...mapOr(kit.derive), auth: { ...mapOr(kit.derive?.auth), basic: primaryBasic(kit) } }

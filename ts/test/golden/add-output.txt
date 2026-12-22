@@ -1069,7 +1069,7 @@ tm/js/src/Spec.js 641da1cfddbd
 tm/js/src/feature/README.md 630422c5567f
 tm/js/src/feature/base/BaseFeature.js 264e0b98075b
 tm/js/src/feature/test/TestFeature.js 6584ac53937b
-tm/js/src/types.js 5f3d372860e2
+tm/js/src/types.js f9c28fc58859
 tm/js/src/utility/BinaryUtility.js f5d86c524592
 tm/js/src/utility/CleanUtility.js b6a3ed19a206
 tm/js/src/utility/DoneUtility.js de0123754d74
@@ -1090,7 +1090,7 @@ tm/js/src/utility/MakeSpecUtility.js a850a16a5d72
 tm/js/src/utility/MakeUrlUtility.js e4741698b4a9
 tm/js/src/utility/MediaUtility.js bb72366c3cbc
 tm/js/src/utility/OpKeyUtility.js 675160be785a
-tm/js/src/utility/OptionUtility.js cc9403b06e26
+tm/js/src/utility/OptionUtility.js 0b6ca8469cb6
 tm/js/src/utility/ParamUtility.js cf25fdddc2e5
 tm/js/src/utility/PrepareBodyUtility.js a6e54e26b64f
 tm/js/src/utility/PrepareHeadersUtility.js 73a173036d2e
@@ -1134,7 +1134,7 @@ tm/js/test/utility.js b5c8d83ad502
 tm/js/test/utility/Custom.test.js c64571cd29d9
 tm/js/test/utility/PrimaryUtility.test.js a6f0e37504aa
 tm/js/test/utility/StructUtility.test.js 5af8547cc9c4
-tm/js/test/utility/index.js 400d99e4328d
+tm/js/test/utility/index.js 302938922e66
 tm/js/test/vendor/omni/index.js 5a17f4edb719
 tm/js/test/vendor/omni/runner.js 1e7b75ee9bbb
 tm/js/test/vendor/omni/util.js 1bc77639bedf
@@ -2553,7 +2553,7 @@ tm/ts/src/feature/README.md 630422c5567f
 tm/ts/src/feature/base/BaseFeature.ts f42ad986da12
 tm/ts/src/feature/test/TestFeature.ts eb83b41acbef
 tm/ts/src/tsconfig.json 8276b533f6e4
-tm/ts/src/types.ts 8a642de43e2c
+tm/ts/src/types.ts 1ab0f8701b88
 tm/ts/src/utility/BinaryUtility.ts d658d87b01f5
 tm/ts/src/utility/CleanUtility.ts e3c4c77b8903
 tm/ts/src/utility/DoneUtility.ts 40cf25c4ca9d
@@ -2574,7 +2574,7 @@ tm/ts/src/utility/MakeSpecUtility.ts 22c66d8e8c73
 tm/ts/src/utility/MakeUrlUtility.ts 43c68a8c2224
 tm/ts/src/utility/MediaUtility.ts 161c5bc23d16
 tm/ts/src/utility/OpKeyUtility.ts 7ec327b4367d
-tm/ts/src/utility/OptionUtility.ts 79ab48378ff5
+tm/ts/src/utility/OptionUtility.ts 065d6a5847a8
 tm/ts/src/utility/ParamUtility.ts 06cf5bac06a6
 tm/ts/src/utility/PrepareBodyUtility.ts 321788aea3cb
 tm/ts/src/utility/PrepareHeadersUtility.ts 0a490200cbbd
@@ -2620,7 +2620,7 @@ tm/ts/test/utility/Corpus.test.ts e7efaa88df0f
 tm/ts/test/utility/Custom.test.ts 393baf6dd541
 tm/ts/test/utility/PrimaryUtility.test.ts 6eb7de503e12
 tm/ts/test/utility/StructUtility.test.ts 63decac1f19d
-tm/ts/test/utility/index.ts 57e64f1f68e7
+tm/ts/test/utility/index.ts b418e225e3a2
 tm/ts/test/vendor/omni/Runner.ts dde1d9809b3d
 tm/ts/test/vendor/omni/Util.ts fcee733e533a
 tm/ts/test/vendor/omni/index.ts 3f18929cc729

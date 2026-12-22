@@ -19,7 +19,7 @@ type OptionRecord = {
     feature?: string;
     key?: string;
     keys?: string[];
-    unused?: boolean;
+    unused?: string;
     retyped?: Retyped;
     serves?: {
         feature: string;
@@ -48,6 +48,7 @@ type OptionEntry = {
     required: boolean;
     secret: boolean;
     retired?: string;
+    unused?: string;
     earlier?: Earlier;
     default?: any;
     feature?: string;
