@@ -67,6 +67,14 @@ voxgig/struct#227 filed for the fix, and 4.80.0 shipped at 20:19 UTC with
 it. Next steps 1 and 2 are done, and the language pack's 0.12.0 carries
 next step 3. The rows and steps that changed say so.
 
+Updated again at about 13:50 UTC on 2026-12-22: this handover's last
+update, voxgig/sdkgen#873, merged at 12:40 UTC. Next step 4 is built on
+three branches, each waiting on the maintainer's word for its pull
+request: the infrastructure pack's; sdkgen's `example.bind`, for 4.81.0,
+which the branch that carries this update adds; and docgen's, which can
+follow only once 4.81.0 is published. Next step 5's questions are put to
+the maintainer. The rows and steps that changed say so.
+
 ## Read first
 
 - `sketch/OPENAPI-GENERATOR-COVERAGE-PLAN.0.md` (on main): what is assigned
@@ -126,10 +134,11 @@ does not. The maintainer has ruled:
 | The release after 4.78.0 | 4.79.0, tag `v4.79.0` at `29258ff0` | Published to npm at 01:21 UTC on 2026-12-17, without next step 1, which now goes in 4.80.0. |
 | The release after 4.79.0 | 4.80.0, tag `v4.80.0` at `41af4064` | Published to npm at 20:19 UTC on 2026-12-17, with next step 1. voxgig/sdkgen#872, which carried the version bump, folded the notes written for 4.79.1 into "Upgrade to 4.80.0". See next step 2. |
 | The language pack's targets: `dart`, `haskell`, `lean` | voxgig/sdkgen-langpack#118, merge commit `93a8e00` | Merged at 19:29 UTC, after the pack's main at `4dfb9f0` and then at `45c3045`, which carries 0.11.0, merged in without conflicts. Its floor, 4.76.0, is published. Released in 0.12.0, tag `v0.12.0` at `916abb0`, published at 01:59 UTC on 2026-12-17. See next step 3. |
-| docgen's example table | voxgig/docgen, `ts/src/examples.ts` | Untouched: P8 in the plan. |
-| The infrastructure pack's calls by name | voxgig/sdkgen-infrapack, `Catalogue_postman.ts` and `Standalone_seneca-provider.ts` | Untouched. |
+| How a statement keeps an example call's result | sdkgen, `Language.example.bind`, branch `claude/pensive-ride-09ve7m` | Built for 4.81.0 on `d5656a32`; `ts`, `js`, `py`, `rb`, `php`, `lua` and `go` answer it as docgen's table did. Waits on the maintainer's word for its pull request. See next step 4. |
+| docgen's example table | voxgig/docgen, `ts/src/examples.ts`, branch `claude/pensive-ride-09ve7m`, commit `a483105` | Built on docgen's main at `1d1917b`: the table is gone, and docgen reads `example.bind` from the target's module. Its peer range names 4.81.0, so its lockfile, and then its pull request, wait for that release. See next step 4. |
+| The infrastructure pack's calls by name | voxgig/sdkgen-infrapack, branch `claude/pensive-ride-09ve7m`, commit `f5e27d5` | Built on the pack's main at `1a58f60`: `postman` and `seneca-provider` each carry their language in a module of their own. Waits on the maintainer's word for its pull request. See next step 4. |
 | The frozen tables | sdkgen, `ts/src/legacy/` | Kept for a target that supplies no module and a caller that passes a name. Deleting them is a major release, on the maintainer's ruling. |
-| A question to the maintainer | the session that built next step 1 | Its chain was approved, with next step 3's: open each pull request, run every target's lanes, answer the automated review, and merge once all of it passes. Asked since, and answered on 2026-12-17: merge voxgig/sdkgen#851 with its CodeQL alert open, and file an issue on struct for the expression, which is voxgig/struct#227. Both are done. No question is open. |
+| A question to the maintainer | the session that built next step 1 | Its chain was approved, with next step 3's: open each pull request, run every target's lanes, answer the automated review, and merge once all of it passes. Asked since, and answered on 2026-12-17: merge voxgig/sdkgen#851 with its CodeQL alert open, and file an issue on struct for the expression, which is voxgig/struct#227. Both are done. Asked on 2026-12-22: the chain for next step 4's three pull requests, and next step 5's ten rulings. |
 
 ## Next steps, in order
 
@@ -361,8 +370,47 @@ does not. The maintainer has ruled:
      carry `goModule`.
 
    Both read sdkgen's frozen tables until they move.
+
+   **Built on 2026-12-22**, on a branch named `claude/pensive-ride-09ve7m`
+   in each repository, with no pull request open:
+   - The infrastructure pack, commit `f5e27d5`: `Language_postman.ts`
+     names `yaml` and carries the ts example phrasing that postman's
+     catalogue shows; `Language_seneca-provider.ts` names `ts` and carries
+     the helpers its components called by language name. The pack's floor
+     rises to 4.76.0. Its suite passes, `check-package` finds nothing, and
+     both targets' generated trees match main's by content. A generation
+     with it reads the frozen tables for no target, where main read them
+     for `postman`, `seneca-provider` and `ts`.
+   - sdkgen, the branch that carries this update: docgen's table said how a
+     statement keeps a call's result, which no part of `Language` said, so
+     `example.bind` takes a call, as `primaryOpCall` returns it, to that
+     statement. The seven bundled targets answer it as the table did; the
+     consumer targets answer nothing, as docgen shows them no example.
+     Nothing in sdkgen reads it, so no generated SDK changes.
+   - docgen, commit `a483105`: reads `example.bind` through
+     `targetLanguage`, from the bound model or, run on its own, from the
+     project's compiled copies under `.sdk/dist/cmp/`, so `view` takes the
+     project root. Three of its tests failed on current sdkgen before the
+     change, which reads their hand-built models differently from the
+     4.35.0 docgen's lockfile pins; they now model what apidef emits. A
+     site generated for every bundled target is identical to one from
+     docgen's main.
+
+   The order is fixed: sdkgen's pull request, its merge, the maintainer's
+   4.81.0 release, then docgen's lockfile and pull request. The pack's
+   pull request depends on none of them.
+
+   Left for later, and outside P8: docgen names targets in other places.
+   `surface()` in `content.ts` keys a table by `go-cli`, `go-mcp` and
+   `py-data`, where `target.fact.surface` says the same; the tutorial
+   prefers `ts` by name and writes its steps in ts and js; the reference's
+   tool contracts default to `go-mcp`; `exampleValues` calls the frozen
+   `goModule` and `packageName` by name; and the setup templates are keyed
+   by `origname` or `name`. The language pack's `dart`, `haskell` and
+   `lean` answer no `bind`, so docgen shows them no example, as before.
 5. **The plan's ten rulings.** Each question in "Rulings needed" carries a
-   recommendation. Put them to the maintainer.
+   recommendation. Put them to the maintainer. **Put on 2026-12-22**; none
+   is ruled yet.
 6. **P2, then F#**, by the plan's waves 0 and 1: a target declares the
    features it carries, and F# is the first new language, ported from
    `csharp`.
