@@ -549,6 +549,10 @@ static const char* pl_auth_placed(voxgig_value* sdkopts, const char* seed) {
 static void test_prepare_auth_probe_finds_the_credential_this_sdk_places(void) {
   CHECK(pl_auth_credential().found == pl_auth_any_credential().found,
         "prepare_auth: the probe missed a credential this SDK places");
+  // A static scheme that does not sign places a credential, so the probe finds one.
+  voxgig_value* primary = ct_primary();
+  CHECK(NULL == primary || !ct_kinded(primary, PLACING) || pl_auth_credential().found,
+        "prepare_auth: the probe found no credential, where the primary scheme places one");
 }
 
 static void test_prepare_auth_credential_placed_where_this_api_puts_it(void) {
@@ -618,7 +622,11 @@ static void test_prepare_auth_missing_credential_drops_it(void) {
 // HTTP Basic joins the user with a password, which may be empty (RFC 7617).
 static void test_prepare_auth_basic_sends_the_user_with_a_blank_password(void) {
   PlCred cred = pl_auth_credential();
-  if (!pl_basic() || !cred.found || cred.query || '\0' != cred.pair[0]) {
+  if (pl_basic() && !cred.found) {
+    CHECK(false, "prepare_auth: this SDK's first scheme is HTTP Basic, and the probe found no credential");
+    return;
+  }
+  if (!pl_basic() || cred.query || '\0' != cred.pair[0]) {
     printf("SKIP HTTP Basic: this SDK's first scheme is not HTTP Basic in a header\n");
     return;
   }

@@ -783,6 +783,15 @@ fn pipeline_prepare_auth_probe_finds_the_credential_this_sdk_places() {
         pl_auth_any_credential().is_none(),
         "the probe missed a credential this SDK places"
     );
+    // A static scheme that does not sign places a credential, so the probe finds one.
+    let placing = schemes()
+        .first()
+        .and_then(|scheme| get_str(scheme, "kind"))
+        .is_some_and(|kind| PLACING.contains(&kind.as_str()));
+    assert!(
+        !placing || pl_auth_credential().is_some(),
+        "the probe found no credential, where the primary scheme places one"
+    );
 }
 
 #[test]
@@ -847,7 +856,12 @@ fn pipeline_prepare_auth_missing_credential_drops_it() {
 // HTTP Basic joins the user with a password, which may be empty (RFC 7617).
 #[test]
 fn pipeline_prepare_auth_basic_sends_the_user_with_a_blank_password() {
-    let cred = match pl_auth_credential() {
+    let found = pl_auth_credential();
+    assert!(
+        !pl_basic() || found.is_some(),
+        "this SDK's first scheme is HTTP Basic, and the probe found no credential"
+    );
+    let cred = match found {
         Some(cred) if pl_basic() && !cred.query && cred.pair.is_empty() => cred,
         _ => {
             println!("SKIP HTTP Basic: this SDK's first scheme is not HTTP Basic in a header");
