@@ -601,6 +601,56 @@ describe('option records: the table a target reads them through', () => {
     strictEqual('retired' in entry(table, 'apikey'), false, 'a credential no scheme reads is no retirement')
   })
 
+  // What a caller who sets one is told, and the former paths it is told at.
+  test('a credential no scheme reads is refused at its path and its former paths, saying why', () => {
+    const declared = (extra: string, features = ['test', 'log']) => withConst(makeModel(['ts'],
+      undefined, extra, features, 'target', API_MODEL.replace('auth: false', 'auth: true')))
+    const unused = (m: any) => Object.fromEntries(optionTable(m, 'ts')
+      .filter((e: any) => 'unused' in e).map((e: any) => [e.id, [e.unused, e.was]]))
+    const basicScheme = "main: kit: info: security: { scheme: 'basic', type: 'http', in: 'header', " +
+      "name: 'Authorization', prefix: 'Basic' }\n"
+
+    const none = 'this API declares no credential'
+    deepStrictEqual(unused(model('')), {
+      apikey: [none, []], 'key.id': [none, ['apikey']], 'key.secret': [none, ['secret']],
+      password: [none, ['secret']], token: [none, ['apikey']], username: [none, ['apikey']],
+    })
+    const key = "this API's credential is set with the apikey option"
+    deepStrictEqual(unused(declared("main: kit: info: security: { scheme: 'key', type: 'apiKey', " +
+      "in: 'header', name: 'X-Key' }\n")), {
+      'key.id': [key, []], 'key.secret': [key, ['secret']], password: [key, ['secret']],
+      token: [key, []], username: [key, []],
+    })
+    const basic = "this API's credential is set with the password and username options"
+    deepStrictEqual(unused(model(BASIC_TEMPLATED)), {
+      apikey: [basic, []], 'key.id': [basic, ['apikey']], 'key.secret': [basic, ['secret']],
+      token: [basic, ['apikey']],
+    })
+    const signed = "this API's credential is set with the key.id, key.secret, password and username options"
+    deepStrictEqual(unused(declared(PAYCONEX_MODEL, ['test', 'log', 'hmac'])),
+      { apikey: [signed, []], token: [signed, ['apikey']] })
+    const bound = "this API's credential is set with the key.id and key.secret options"
+    deepStrictEqual(unused(declared(PAYCONEX_MODEL +
+      "main: kit: config: auth: bind: basicAuth: { user: 'key.id', pass: 'key.secret' }\n",
+    ['test', 'log', 'hmac'])), {
+      apikey: [bound, []], password: [bound, ['secret']], token: [bound, ['apikey']],
+      username: [bound, ['apikey']],
+    })
+
+    // The project switches auth off, so the scheme's own records send nothing either.
+    const off = 'this SDK sends no credential'
+    deepStrictEqual(unused(declared(basicScheme + 'main: kit: config: auth: active: false\n')), {
+      apikey: [off, []], 'key.id': [off, ['apikey']], 'key.secret': [off, ['secret']],
+      token: [off, ['apikey']],
+    })
+
+    // A credential the secrets feature reads is no scheme's to explain.
+    const table = optionTable(model(''), 'ts')
+    deepStrictEqual(['client.id', 'client.secret', 'client.scope', 'refresh']
+      .map((id) => ['unused' in entry(table, id), 'retired' in entry(table, id), entry(table, id).was]),
+    [[false, false, []], [false, false, []], [false, false, []], [false, false, []]])
+  })
+
   // One former path, a form per kind of value: the value's kind says which it was.
   test('an earlier form is told apart by the kind of value a caller gives', () => {
     const table = optionTable(model(''), 'ts')

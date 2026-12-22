@@ -107,7 +107,7 @@ function migration(target: string = 'ts'): Migration {
     const kind = ROLE_KIND.get(entry.id)
     const where = null != kind ? KIND_WHERE[kind] ?? '' :
       EXCHANGE_IDS.includes(entry.id) ? 'the `secrets` feature' : ''
-    for (const from of entry.was) {
+    for (const from of entry.active ? entry.was : []) {
       moved.push({ from, kind: '', to: entry.path, where, value: valueKind(rec, entry) })
     }
     const earlier = entry.earlier

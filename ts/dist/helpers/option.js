@@ -698,17 +698,24 @@ function tableEntries(records, features, target, off = new Map(), bound = new Se
     return held.map((rec, slot) => {
         const home = !rec.active ? undefined : null != rec.feature ? rec.name :
             shipped.get(rec.name)?.active ? shipped.get(rec.name)?.path : undefined;
+        const unused = !rec.active && '' !== (rec.unused ?? '') && free(rec.path) ?
+            rec.unused : undefined;
         const entry = {
             id: rec.name, slot, path: rec.path,
             ...(null == home || home === rec.path ? {} : { home }),
-            was: rec.active ? rec.was.filter((path) => path !== rec.path && free(path)) : [],
+            was: rec.active || undefined !== unused ?
+                rec.was.filter((path) => path !== rec.path && free(path)) : [],
             // A credential a scheme takes is the auth switch's to demand, not its record's.
             active: rec.active, required: rec.active && rec.required && !bound.has(rec.path),
             secret: rec.secret,
         };
         if (!rec.active) {
             const own = shipped.get(rec.name);
-            if (!rec.unused && (false !== own?.active || '' !== own?.reason) && free(rec.path)) {
+            if (undefined !== unused) {
+                entry.unused = unused;
+            }
+            else if (undefined === rec.unused && (false !== own?.active || '' !== own?.reason) &&
+                free(rec.path)) {
                 entry.retired = rec.reason;
             }
             const dflt = off.has(rec.name) ? off.get(rec.name) : rec.default;

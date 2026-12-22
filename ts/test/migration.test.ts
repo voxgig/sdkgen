@@ -38,7 +38,7 @@ describe('the option migration page', () => {
       if ('' !== (rec.retyped?.from ?? '') && !m.retyped.some((r) => r.key === at)) {
         missing.push(at + ' retyped')
       }
-      if (!rec.active && !rec.unused && '' !== rec.reason &&
+      if (!rec.active && undefined === rec.unused && '' !== rec.reason &&
         !m.retired.some((r) => r.key === rec.path)) {
         missing.push(rec.path + ' retired')
       }
