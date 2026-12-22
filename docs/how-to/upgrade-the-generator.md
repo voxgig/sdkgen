@@ -4413,11 +4413,21 @@ gets the kind its configuration has the shape of: HTTP Basic where it sets
 `basic: true` in a header, a bearer token where its prefix is `Bearer` in
 the `Authorization` header, and an API key otherwise.
 
-A client with no option at a key, and none that took the key over, does
-not know it, and validation refuses it with `options_invalid`, naming the
-key. So an SDK whose API declares no scheme, and whose model leaves auth
-off, takes no credential option at all: 4.x accepted `apikey` there and
-sent nothing.
+A client refuses a credential option that none of its schemes reads with
+`option_unused`, before it validates anything, and the reason says why:
+
+```text
+<Name>: the apikey option is not used: this API declares no credential
+```
+
+So an SDK whose API declares no scheme, and whose model configures none,
+takes no credential option at all: 4.x accepted `apikey` and `secret`
+there and sent nothing. Under a scheme, the reason names the options it
+reads: `secret` under an API key scheme gives `this API's credential is
+set with the apikey option`. Where the project's model switches auth off,
+the client sends no credential, and the reason for an option its scheme
+does not read is `this SDK sends no credential`. A key that one of the
+client's own options took over is refused as moved instead.
 
 `auth.scheme` chooses a scheme by its declared name, or by a kind exactly
 one scheme has: `apikey`, `bearer`, `basic` or `hmac`. 4.x named the kind
@@ -4600,6 +4610,10 @@ What a port changes, beside the keys the preceding parts list:
 - Each entry of the table may carry `earlier`: a form at a path that the
   constructor refuses with that entry's `code` and `text`, before the
   entry's `was` paths and its retirement.
+- An inactive entry may carry `unused`, the reason a credential no scheme
+  reads is refused with `option_unused`, at its path and at its `was`
+  paths. A path an active entry lists in its own `was` is refused as moved
+  instead, so the moved refusal reads `was` from active entries alone.
 
 The `ts` target is the archetype: its `OptionUtility` and
 `MakeOptionsUtility` templates and its `PrepareAuth_ts` component read the
@@ -4609,12 +4623,12 @@ table as a port does.
 
 | Target | File | What changes |
 | --- | --- | --- |
-| `ts` | `src/utility/OptionUtility.ts` | Refuses an option at a key it has left, of a type it no longer takes, or retired, and reads a scheme's options by slot (`authScheme`, `slotId`, `slotOption`). |
+| `ts` | `src/utility/OptionUtility.ts` | Refuses an option at a key it has left, of a type it no longer takes, retired, or a credential no scheme reads, and reads a scheme's options by slot (`authScheme`, `slotId`, `slotOption`). |
 | `ts` | `src/utility/MakeOptionsUtility.ts` | Refuses before it validates, raises `options_invalid` and `server_var_required` as the SDK's error, switches the `test` feature on with `test.active`, merges a feature's maps at every depth, reads `server.name` and `server.variable`, and places a chosen scheme's options. |
 | `ts` | `src/utility/CleanUtility.ts` | Reads `clean.keys` and `clean.values` as lists, and `clean.hint` and `clean.min` as integers. |
 | `ts` | `src/utility/PrepareAuthUtility.ts` | Places the credential of the client's scheme from the options its slots read, and switches auth off with `auth.active`. |
 | `ts` | `src/Config.ts` | Holds `server.variable`, `auth` with `prefix` and `name`, no `entity`, and each scheme's `kind` and `slot`. |
-| `ts` | `src/types.ts` | `OptionEntry` gains `earlier`, of the new type `OptionEarlier`. |
+| `ts` | `src/types.ts` | `OptionEntry` gains `earlier`, of the new type `OptionEarlier`, and `unused`. |
 | `ts` | `src/feature/secrets/SecretsFeature.ts` | Asks for the credential by its option's id, and reads `client.id`, `client.secret`, `client.scope` and `refresh`. |
 | `ts` | `src/feature/hmac/HmacFeature.ts` | Reads `key.id` and `key.secret`. |
 | `ts` | `src/feature/binary/BinaryFeature.ts` and `plugin/resume/ResumePlugin.ts` | Name `feature.binary.size.max` and `feature.binary.digest.required` in their errors. |

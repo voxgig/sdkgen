@@ -171,9 +171,9 @@ function makeOptionTable(opts: Record<string, any>, derived: {
 }
 
 
-// The refusal for the deepest path a caller set in a former form or path, or at
-// all where retired, the first by id of paths as deep: its code, the path, and
-// the words that follow it.
+// The refusal for the deepest path a caller set in a former form or path, at
+// all where retired, or as a credential no scheme reads, the first by id of
+// paths as deep. A path an active option took over is refused as moved.
 function refusedOption(opts: Record<string, any>):
   { code: string, at: string, text: string } | undefined {
   let refused: { code: string, at: string, text: string } | undefined
@@ -191,6 +191,11 @@ function refusedOption(opts: Record<string, any>):
     }
     if (null != entry.retired && deeper(entry.path) && undefined !== walk(opts, entry.path)) {
       refused = { code: 'option_retired', at: entry.path, text: 'is retired: ' + entry.retired }
+    }
+    for (const at of null == entry.unused ? [] : [entry.path, ...entry.was]) {
+      if (deeper(at) && undefined !== walk(opts, at) && '' === movedTo(at)) {
+        refused = { code: 'option_unused', at, text: 'is not used: ' + entry.unused }
+      }
     }
   }
   return refused

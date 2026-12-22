@@ -39,8 +39,10 @@ import {
 } from './generateharness'
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
 import {
-  MIGRATION_FEATURES, MIGRATION_MODEL, MIGRATION_PROBE, migration, migrationCases, migrationFailures,
+  MIGRATION_FEATURES, MIGRATION_MODEL, MIGRATION_PROBE, UNUSED_SDKS, migration, migrationCases,
+  migrationFailures, unusedCases,
 } from './migration'
+import type { MigrationCase } from './migration'
 import { test, describe } from './lanepart'
 import { heldLines } from './heldwords'
 import { unusable } from './unusable'
@@ -7508,6 +7510,11 @@ const MIGRATION_TESTS: Record<string, string> = {
   retired: 'a client refuses each retired option, naming why',
 }
 
+// The targets whose clients refuse a credential option no scheme reads. A port
+// adds its target here, and its probe to MIGRATION_PROBES where ts's is not it.
+const UNUSED_TARGETS = ['ts', 'js', 'perl', 'lua', 'clojure']
+const UNUSED_TITLE = 'a client refuses a credential option no scheme reads, naming why'
+
 
 // MIGRATION_PROBE in perl: '#FN' is a function, and a JSON boolean the
 // struct's own.
@@ -7603,53 +7610,6 @@ const CLOJURE_MIGRATION_PROBE = `
 (flush)
 (System/exit 0)
 `
-
-// Each target's probe: the file it writes in the generated SDK, and the
-// command that runs it there, or null where the toolchain is missing.
-type MigrationLane = {
-  file: string, text: string, needs: string,
-  command: () => { bin: string, args: string[], env?: NodeJS.ProcessEnv } | null,
-}
-
-const nodeMigrationLane: MigrationLane = {
-  file: 'migration-probe.cjs',
-  text: MIGRATION_PROBE.replace('SDK_MODULE', '.'),
-  needs: 'node',
-  command: () => ({ bin: process.execPath, args: ['migration-probe.cjs'], env: nestedTestEnv() }),
-}
-
-const MIGRATION_LANES: Record<string, MigrationLane> = {
-  ts: nodeMigrationLane,
-  js: nodeMigrationLane,
-  perl: {
-    file: 'migration-probe.pl',
-    text: PERL_MIGRATION_PROBE,
-    needs: 'perl',
-    command: () => {
-      const perl = toolchain('perl')
-      return null == perl ? null : { bin: perl, args: ['migration-probe.pl'] }
-    },
-  },
-  lua: {
-    file: 'migration-probe.lua',
-    text: LUA_MIGRATION_PROBE,
-    needs: 'lua 5.4 with the dkjson rock',
-    command: () => {
-      const lua = mediaLua()
-      return null == lua ? null : { bin: lua, args: ['migration-probe.lua'] }
-    },
-  },
-  clojure: {
-    file: 'migration-probe.clj',
-    text: CLOJURE_MIGRATION_PROBE,
-    needs: 'the clojure CLI',
-    command: () => {
-      const clj = toolchain('clojure')
-      return null == clj ? null : { bin: clj, args: ['-M', 'migration-probe.clj'] }
-    },
-  },
-}
-
 
 // Each case's options build one client, and the line the probe prints is the
 // refusal, or that the client was made: the zig, ocaml and elixir probes.
@@ -7776,6 +7736,24 @@ const MIGRATION_TIMEOUT_MS = 30 * 60 * 1000
 // Each target's probe, written into its SDK, and the commands that build and
 // run it, the last printing a line per case; null without the toolchain.
 const MIGRATION_PROBES: Record<string, (sdkroot: string) => ProbeCmd[] | null> = {
+  perl: (sdkroot) => {
+    const perl = toolchain('perl')
+    if (null == perl) return null
+    Fs.writeFileSync(Path.join(sdkroot, 'migration-probe.pl'), PERL_MIGRATION_PROBE)
+    return [{ bin: perl, args: ['migration-probe.pl'] }]
+  },
+  lua: (sdkroot) => {
+    const lua = mediaLua()
+    if (null == lua) return null
+    Fs.writeFileSync(Path.join(sdkroot, 'migration-probe.lua'), LUA_MIGRATION_PROBE)
+    return [{ bin: lua, args: ['migration-probe.lua'] }]
+  },
+  clojure: (sdkroot) => {
+    const clj = toolchain('clojure')
+    if (null == clj) return null
+    Fs.writeFileSync(Path.join(sdkroot, 'migration-probe.clj'), CLOJURE_MIGRATION_PROBE)
+    return [{ bin: clj, args: ['-M', 'migration-probe.clj'] }]
+  },
   zig: (sdkroot) => {
     const cmd = zigTest('migration probe')
     if (null == cmd) return null
@@ -7814,18 +7792,22 @@ const MIGRATION_PROBES: Record<string, (sdkroot: string) => ProbeCmd[] | null> =
 }
 
 
-// Every key the migration page lists is refused by each target's constructor,
-// which a probe of the target's own language builds with each case.
-describe('a client refuses each option key 5.0.0 moves, retypes or retires', () => {
+// The ts and js constructors refuse every key the migration page lists, and
+// so does each client of MIGRATION_PROBES, through a probe of its own; and a
+// client of UNUSED_TARGETS refuses a credential no scheme reads.
+describe('a client refuses each option key 5.0.0 moves, retypes, retires or does not use', () => {
 
   let tmp = ''
   const built = new Map<string, Promise<string>>()
 
-  const sdkFor = (target: string): Promise<string> => {
-    if (!built.has(target)) {
-      const sdkroot = Path.join(tmp, target)
+  // The SDK of the migration model, or of one of UNUSED_SDKS.
+  const sdkFor = (target: string, sdk?: string): Promise<string> => {
+    const key = target + (null == sdk ? '' : '-' + Object.keys(UNUSED_SDKS).indexOf(sdk))
+    if (!built.has(key)) {
+      const sdkroot = Path.join(tmp, key)
       Fs.mkdirSync(sdkroot, { recursive: true })
-      built.set(target, generateTo(target, sdkroot, MIGRATION_MODEL, MIGRATION_FEATURES)
+      built.set(key, (null == sdk ? generateTo(target, sdkroot, MIGRATION_MODEL, MIGRATION_FEATURES) :
+        generateTo(target, sdkroot, UNUSED_SDKS[sdk]))
         .then(() => {
           linkDeps(sdkroot)
           const res = 'ts' === target ? tsc(sdkroot, 'src') : null
@@ -7833,7 +7815,26 @@ describe('a client refuses each option key 5.0.0 moves, retypes or retires', () 
           return sdkroot
         }))
     }
-    return built.get(target)!
+    return built.get(key)!
+  }
+
+  // What a target's probe printed for the cases, or null without its toolchain.
+  const probed = (target: string, sdkroot: string, cases: MigrationCase[]): string | null => {
+    Fs.writeFileSync(Path.join(sdkroot, 'migration-cases.json'), JSON.stringify(cases))
+    const cmds: ProbeCmd[] | null = null == MIGRATION_PROBES[target] ? [] : MIGRATION_PROBES[target](sdkroot)
+    if (null == cmds) return null
+    if (0 === cmds.length) {
+      Fs.writeFileSync(Path.join(sdkroot, 'migration-probe.cjs'),
+        MIGRATION_PROBE.replace('SDK_MODULE', '.'))
+      cmds.push({ bin: process.execPath, args: ['migration-probe.cjs'], env: nestedTestEnv() })
+    }
+    let out = ''
+    for (const cmd of cmds) {
+      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env, MIGRATION_TIMEOUT_MS)
+      ok(ran.ok, target + ': the migration probe failed:\n' + tail(ran.out, 60))
+      out = ran.out
+    }
+    return out
   }
 
   before(() => {
@@ -7844,12 +7845,10 @@ describe('a client refuses each option key 5.0.0 moves, retypes or retires', () 
     if ('' !== tmp) removeTree(tmp)
   })
 
-  for (const [target, lane] of Object.entries(MIGRATION_LANES)) {
+  for (const target of ['ts', 'js']) {
     for (const [group, title] of Object.entries(MIGRATION_TESTS)) {
       test(target + ': ' + title, async (t) => {
         if ('ts' === target && !Fs.existsSync(TSC)) return t.skip('typescript is not installed here')
-        const cmd = lane.command()
-        if (null == cmd) return t.skip(target + ': needs ' + lane.needs)
 
         const m = migration(target)
         const cases = migrationCases(m, group)
@@ -7859,8 +7858,9 @@ describe('a client refuses each option key 5.0.0 moves, retypes or retires', () 
 
         const sdkroot = await sdkFor(target)
         Fs.writeFileSync(Path.join(sdkroot, 'migration-cases.json'), JSON.stringify(cases))
-        Fs.writeFileSync(Path.join(sdkroot, lane.file), lane.text)
-        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+        Fs.writeFileSync(Path.join(sdkroot, 'migration-probe.cjs'),
+          MIGRATION_PROBE.replace('SDK_MODULE', '.'))
+        const ran = run(process.execPath, ['migration-probe.cjs'], sdkroot, nestedTestEnv())
 
         ok(ran.ok, target + ': the migration probe failed:\n' + tail(ran.out, 60))
         deepStrictEqual(migrationFailures(cases, ran.out), [],
@@ -7892,6 +7892,20 @@ describe('a client refuses each option key 5.0.0 moves, retypes or retires', () 
           target + ': ' + cases.length + ' case(s), probe output:\n' + tail(out))
       })
     }
+  }
+
+  for (const target of UNUSED_TARGETS) {
+    test(target + ': ' + UNUSED_TITLE, async (t) => {
+      if ('ts' === target && !Fs.existsSync(TSC)) return t.skip('typescript is not installed here')
+      for (const sdk of Object.keys(UNUSED_SDKS)) {
+        const cases = unusedCases(target, sdk)
+        ok(cases.some((c) => 'option_unused' === c.code), target + ': ' + sdk + ': nothing unused')
+        const out = probed(target, await sdkFor(target, sdk), cases)
+        if (null == out) return t.skip('no usable ' + target + ' toolchain here')
+        deepStrictEqual(migrationFailures(cases, out), [],
+          target + ': ' + sdk + ': ' + cases.length + ' case(s), probe output:\n' + tail(out))
+      }
+    })
   }
 })
 
