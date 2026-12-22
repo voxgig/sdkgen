@@ -85,7 +85,7 @@ let envprefix = "PROJECTENV_TEST_SECRETS_"
 
 (* The DEFAULT client's options, where the generator sets them. *)
 let default_options () : value =
-  at_home (client_options_map (Sdk_client.test_with Noval (at_path (keyed_or (empty_map ())))))
+  at_home (client_options (Sdk_client.test_with Noval (at_path (keyed_or (empty_map ())))))
 
 (* Where the credential travels, as the scheme these clients send by places
  * it, and under the DEFAULT client's auth.name, a header's lower-cased. *)
@@ -581,7 +581,7 @@ let () =
       check "nothing placed, though the chain resolved" (absent (auth_of r 0));
       (* auth.active survives option validation as the caller set it. *)
       check "auth.active survives as false"
-        (getpath_s (at_home (client_options_map client)) "auth.active" = Bool false));
+        (getpath_s (at_home (client_options client)) "auth.active" = Bool false));
 
   test "chain.a_resolved_key_is_placed_as_prepare_auth_places_it" (fun () ->
       let (r, fetch) = recorder () in
@@ -1262,7 +1262,7 @@ let () =
       let rootctx = match client.cl_rootctx with Some c -> c | None -> failwith "no root context" in
       let cleaned = (cu rootctx).u_clean rootctx
           (Str ("id " ^ clientid ^ ", secret " ^ clientsecret ^ ", basic " ^ basic)) in
-      let surfaces = [ stringify (client_options_map client); stringify failed; stringify broken;
+      let surfaces = [ stringify (client_options client); stringify failed; stringify broken;
                        res_err broken; stringify cleaned ] in
       let leaks = List.length (List.filter (fun s ->
           List.exists (contains s) [clientid; clientsecret; basic]) surfaces) in

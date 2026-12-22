@@ -569,7 +569,7 @@ test "pipeline prepare_auth: missing apikey drops the credential" {
     const client = sdk.test_sdk(vnull(), fh.at_path(opts));
     // Skip if this SDK's options happen to carry a configured credential.
     const id = sdk.option.slot_id(fh.scheme_of(opts), null) orelse return;
-    const held = sdk.option.walk(fh.at_home(client.options_map()), id);
+    const held = sdk.option.walk(fh.at_home(client.options()), id);
     if (held == .string and held.string.len != 0) return;
     try testing.expect(null == plAuthPlaced(opts, "stale"));
 }
@@ -1349,8 +1349,8 @@ const WrittenFetch = struct {
 };
 
 // What a caller can write into: the root context's options, at any depth or
-// a new map in their place, and the copy options_map() returns. None of it
-// reaches a request or a later options_map(); the client has no options field
+// a new map in their place, and the copy options() returns. None of it
+// reaches a request or a later options(); the client has no options field
 // to assign. The copies they hold are the SDK arena's (core/mem.zig).
 test "construction: a write into the options changes no request" {
     try testing.expect(!@hasField(sdk.SDK, "options"));
@@ -1361,7 +1361,7 @@ test "construction: a write into the options changes no request" {
     const Case = struct { label: []const u8, path: []const u8, value: []const u8 };
     const cases = [_]Case{
         .{ .label = "a header added inside the root context's options", .path = hpath, .value = "written" },
-        .{ .label = "base replaced in the copy options_map() returns", .path = bpath, .value = after },
+        .{ .label = "base replaced in the copy options() returns", .path = bpath, .value = after },
         .{ .label = "a new map assigned to the root context's options", .path = bpath, .value = after },
     };
     var rec: WrittenFetch = .{ .gpa = testing.allocator };
@@ -1380,7 +1380,7 @@ test "construction: a write into the options changes no request" {
             },
         };
         const root = client.get_root_ctx();
-        var into = if (1 == i) client.options_map() else root.options;
+        var into = if (1 == i) client.options() else root.options;
         if (2 == i) {
             into = fh.at_path(h.jo(&.{
                 .{ "base", h.vstr(after) },
@@ -1404,7 +1404,7 @@ test "construction: a write into the options changes no request" {
         try testing.expectEqualStrings(before ++ "/written", sent.url);
         try testing.expect(sent.kept and !sent.written);
 
-        const read = fh.at_home(client.options_map());
+        const read = fh.at_home(client.options());
         try testing.expect(h.veq(h.getp(read, "base"), h.vstr(before)));
         try testing.expect(h.is_noval(h.getp(h.getp(read, "headers"), "x-written")));
     }

@@ -138,7 +138,7 @@ const ZIG_OPTION_KEY = '"(apikey|secret|base|prefix|suffix|server|headers|params
 const ZIG_FORMS: [string, RegExp][] = [
   ['a derived value in the options map', /__derived__/],
   ['the options map on a context', /\b(ctx|rootctx)\.options\b(?!\s*=[^=])/],
-  ['the copy options_map() hands a caller', /\.options_map\(\)/],
+  ['the copy options() hands a caller', /\.options\(\)/],
   ['an option by a literal key in a map', new RegExp(
     '\\bget(p|_str|_bool)\\(\\s*(options|opts)\\b\\s*,\\s*' + ZIG_OPTION_KEY +
     '|\\bgetpath\\(&\\.\\{\\s*' + ZIG_OPTION_KEY + '[^}]*\\},\\s*(options|opts)\\b')],
@@ -246,7 +246,7 @@ const CSHARP_FORMS: [string, RegExp][] = [
 const OCAML_FORMS: [string, RegExp][] = [
   ['a derived value in the options map', /__derived__/],
   ['the options map on a context', /\b(ctx|rootctx)\.c_options\b(?!\s*<-)/],
-  ['the copy client_options_map hands a caller', /\bclient_options_map\s+(?!\(\w+\s*:)/],
+  ['the copy client_options hands a caller', /\bclient_options\s+(?!\(\w+\s*:)/],
   ['the client\'s options map', /(?<!\b(clone|setp)\s+\w+)\.cl_(options|held)\b(?!\s*<-)/],
   ['an option by a literal key in a map',
     /\b(getp|getpath_s|getprop|getprop_raw|get_str_d|opt_str)\s+\(?(ctx\.c_)?(options|opts)\)?\s+(\(Str\s+)?"(apikey|secret|base|prefix|suffix|server|headers|params|auth|allow|system|tls|maxBuffer|feature|clean|test|utility|extend)\b/],
@@ -264,7 +264,7 @@ const ELIXIR_FORMS: [string, RegExp][] = [
   ['the options map on a context', /\bS\.get(prop|path)\(\s*_?(ctx|rootctx)\s*,\s*"options\b/],
   ['the client\'s options map',
     /(?<!S\.clone\()\bS\.get(prop|path)\(\s*(client|S\.getprop\(\s*ctx\s*,\s*"client"\s*\))\s*,\s*"_?options"/],
-  ['the copy options_map hands a caller', /\.(options_map|opts_map)\(/],
+  ['the copy options/1 hands a caller', /(\bProjectName|\$\{Name\})\.options\(/],
   ['an option by a literal key in a map',
     /\bS\.get(prop|path)\(\s*options\s*,\s*"(apikey|secret|base|prefix|suffix|server|headers|params|auth|allow|system|tls|maxBuffer|feature|clean|test|utility|extend)\b/],
   ['a config default by its id',
@@ -1030,7 +1030,7 @@ describe('options are read through the table', () => {
       '    let needs = match getpath_s options "__derived__.scheme.needs" with',
       '    let options = ctx.c_options in',
       '        (opt_str (getpath_s ctx.c_options "feature.idempotency") "header" ~default:"idempotency-key") in',
-      '    let options = client_options_map (cc ctx) in',
+      '    let options = client_options (cc ctx) in',
       '  allow_list_has (getpath_s client.cl_options "allow.op") op',
       '          | None -> [ (!secretname, text (getp c.cl_options "apikey")) ]',
       '  match getp options "auth", getpath_s options "__derived__.scheme.kind" with',
@@ -1047,7 +1047,7 @@ describe('options are read through the table', () => {
       '    c_point = point; c_config = config; c_entopts = entopts; c_options = options;',
       '  (match opts with Map o -> List.iter (fun (k, v) -> setp client.cl_held k v) o.entries | _ -> ());',
       '  match clone client.cl_held with Map _ as m -> m | _ -> empty_map ()',
-      'let client_options_map (client : sdk_client) : value =',
+      'let client_options (client : sdk_client) : value =',
       '    (Sdk_binary.numeric_option (Sdk_option.walk (Sdk_schema.opt_spec_value ()) limit.oe_keys) default_max)',
       '    if getp opts "offline" = Bool true then begin',
       '      let entity = match getp opts "entity" with Map _ as m -> m | _ -> empty_map () in',
@@ -1063,8 +1063,8 @@ describe('options are read through the table', () => {
       'numeric_option(S.getprop(S.getprop(ctx, "options"), "maxBuffer"), dflt)',
       'Utility.allowed?(S.getpath(S.getprop(client, "options"), "allow.op"), op)',
       'opts = if S.ismap(opts), do: opts, else: S.getprop(S.getprop(ctx, "client"), "options")',
-      'options = H.opts_map(S.getprop(ctx, "client"))',
-      'options = ProjectName.options_map(S.getprop(f, "client"))',
+      'options = ${Name}.options(S.getprop(ctx, "client"))',
+      'options = ProjectName.options(S.getprop(f, "client"))',
       'id = if filled?(held), do: held, else: str(S.getprop(options, "apikey"))',
       'declared = S.getpath(S.getprop(ctx, "config"), "options.auth")',
       'dflt = numeric_option(S.getprop(ProjectName.Schema.optspec(), "maxBuffer"), @default_max)',
@@ -1077,8 +1077,8 @@ describe('options are read through the table', () => {
       '    S.setprop(rootctx, "options", opts)',
       '    out = S.clone(S.getprop(client, "_options"))',
       '    S.setprop(ctx, "options", inh_map.("options"))',
-      '  defdelegate opts_map(client), to: ProjectName, as: :options_map',
-      '  def options_map(client) do',
+      '  def options(client) do',
+      '        options = vaultoptions(Inst.options(inst))',
     ]
     for (const line of builds) {
       assert.ok(!ELIXIR_FORMS.some(([, form]) => form.test(line)) && !ELIXIR_CLIENT_MAP.test(line), line)
@@ -1098,7 +1098,7 @@ describe('options are read through the table', () => {
     const old = [
       '    const kind = h.getpath(&.{ "__derived__", "scheme", "kind" }, options);',
       '    return @intCast(transfer.numericOption(h.getp(ctx.options, "maxBuffer"), spec, 0));',
-      '    const options: Value = if (ctx.client) |client| client.options_map() else ctx.options;',
+      '    const options: Value = if (ctx.client) |client| client.options() else ctx.options;',
       '    const apikey = vs.getprop(h.A(), options, h.vstr(OPTION_APIKEY), h.vstr(NOT_FOUND)) catch h.vstr(NOT_FOUND);',
       '    const primary = scheme_where(h.getpath(&.{ "options", "auth" }, config));',
       '    var cfgopts: Value = switch (h.to_map(h.getp(config, "options"))) {',

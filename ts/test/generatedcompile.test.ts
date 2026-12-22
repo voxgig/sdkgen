@@ -7504,7 +7504,7 @@ const CLOSED_OPTIONS_LANES: ClosedOptionsLane[] = [
       const probe = (name: string, write: string, said: RegExp) => ({
         file: 'options_probe_' + name + '.ml',
         text: 'open Sdk_types\n\nlet () =\n  let client = Sdk_client.test () in\n' +
-          '  let held = Sdk_helpers.client_options_map client in\n' + write + '\n',
+          '  let held = Sdk_helpers.client_options client in\n' + write + '\n',
         said,
       })
       return [

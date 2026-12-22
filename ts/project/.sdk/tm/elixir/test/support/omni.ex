@@ -124,7 +124,7 @@ defmodule ProjectName.Omni do
 
     found = S.getprop(ProjectName.Config.shared_config(), "schemes")
     schemes = if S.islist(found), do: for(i <- 0..(S.size(found) - 1)//1, do: S.getelem(found, i)), else: []
-    name = S.getpath(at_home(ProjectName.options_map(ProjectName.test(nil, at_path(scope)))), "auth.scheme")
+    name = S.getpath(at_home(ProjectName.options(ProjectName.test(nil, at_path(scope)))), "auth.scheme")
     "hmac" == S.getprop(Enum.find(schemes, &(name == S.getprop(&1, "name"))), "kind")
   end
 

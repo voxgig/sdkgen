@@ -135,7 +135,7 @@ fn untabled(ctx: *Context, e: *const OptionEntry) Value {
             if (client.rootctx) |root| {
                 if (root.optable) |table| return slot(table, e.slot);
             }
-            options = client.options_map();
+            options = client.options();
         }
     }
     if (e.derive) |derive| return derive(options);

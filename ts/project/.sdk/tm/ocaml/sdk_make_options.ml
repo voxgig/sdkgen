@@ -490,7 +490,7 @@ let make_options_util (ctx : ctx) : value =
         | _ -> "station" :: rest
       else names in
     explicit_order @ names in
-  (* Beside the options, not in them: client_options_map hands them to callers. *)
+  (* Beside the options, not in them: client_options hands them to callers. *)
   ctx.c_cleancfg <- cleancfg;
   (* Again over the merged result: the config's own defaults can carry one. *)
   clean_add_sensitive cleanctx (settings opts);

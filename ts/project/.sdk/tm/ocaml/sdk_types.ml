@@ -354,7 +354,7 @@ and sdk_client = {
   mutable cl_mode : string;
   mutable cl_features : feature list;
   (* The validated options, the client's own, which the table on the root
-   * context was read from: client_options_map hands out a copy. ocaml stops
+   * context was read from: client_options hands out a copy. ocaml stops
    * an assignment here, not a write inside the map. *)
   cl_held : value;
   mutable cl_utility : utility;

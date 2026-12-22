@@ -215,7 +215,7 @@ let () =
       let two = made "https://two.example.test" in
       check "shared config: clients of other options hold it too"
         (config_of one == shared && config_of two == shared);
-      let base_of client = getp (at_home (client_options_map client)) "base" in
+      let base_of client = getp (at_home (client_options client)) "base" in
       check_vstr "shared config: the first client's base" (base_of one) "https://one.example.test";
       check_vstr "shared config: the second client's base" (base_of two) "https://two.example.test";
       check "shared config: making clients changes nothing in it" (veq shared (Sdk_config.make_config ())))
@@ -307,9 +307,9 @@ let () =
       Printf.printf "options: of keys set together, refused the deeper of %d pair(s) and the first of %d as deep\n"
         !deeper !level)
 
-(* What a caller can write into: the copy client_options_map hands out and the
+(* What a caller can write into: the copy client_options hands out and the
  * root context's options, at any depth. None of it reaches a request or
- * client_options_map, and neither field takes an assignment. *)
+ * client_options, and neither field takes an assignment. *)
 let () =
   test "construction.a write into the options changes no request" (fun () ->
       let sent = ref [] in
@@ -324,7 +324,7 @@ let () =
       let root (client : sdk_client) = match client.cl_rootctx with
         | Some ctx -> ctx | None -> failwith "options: a client has no root context" in
       let holders = [
-        ("the copy client_options_map hands out", (fun (c : sdk_client) -> client_options_map c));
+        ("the copy client_options hands out", (fun (c : sdk_client) -> client_options c));
         ("the root context's options", (fun c -> (root c).c_options)) ] in
       let writes = [
         ("a header added inside the headers map", path_of "headers" ^ ".x-written", "written");
@@ -347,13 +347,13 @@ let () =
               check_str (label ^ ": the request goes to the base built with") url (before ^ "/written");
               check (label ^ ": the header built with is sent") (List.assoc_opt "x-kept" headers = Some "kept");
               check (label ^ ": a header written in is sent") (not (List.mem_assoc "x-written" headers));
-              let read = at_home (client_options_map client) in
-              check_vstr (label ^ ": client_options_map reads the base built with") (getp read "base") before;
-              check (label ^ ": client_options_map reads a header written in")
+              let read = at_home (client_options client) in
+              check_vstr (label ^ ": client_options reads the base built with") (getp read "base") before;
+              check (label ^ ": client_options reads a header written in")
                 (getp (getp read "headers") "x-written" = Noval))
             writes)
         holders;
-      print_endline "options: 2 writes into the copy client_options_map hands out and 2 into the root context's, no request changed")
+      print_endline "options: 2 writes into the copy client_options hands out and 2 into the root context's, no request changed")
 
 (* An invalid option is refused with the struct port's own validation message. *)
 let () =

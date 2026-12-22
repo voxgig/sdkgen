@@ -545,7 +545,7 @@ const Transport = struct {
 // written on the transport's own copy, which no diagnostic reads.
 fn signs() bool {
     const client = sdk.SDK.new(fh.at_path(credential(offline(h.omap()), true))).ok;
-    const name = h.getpath(&.{ "auth", "scheme" }, fh.at_home(client.options_map()));
+    const name = h.getpath(&.{ "auth", "scheme" }, fh.at_home(client.options()));
     const schemes = h.getp(client.get_root_ctx().config, "schemes");
     if (name != .string or schemes != .array) return false;
     for (schemes.array.data.items) |s| {
@@ -952,7 +952,7 @@ fn transfer(client: *sdk.SDK, def: TransferDef, ctrl: Value, sinks: *Sinks) ?*sd
     if (held == .object and (explain != .object or held.object != explain.object)) {
         sinks.value("explain:held", held);
     }
-    sinks.value("sdk:options", client.options_map());
+    sinks.value("sdk:options", client.options());
     sinks.ctx("sdk:root", client.get_root_ctx());
     return out.err;
 }
@@ -1044,7 +1044,7 @@ test "clean: no credential leaves the SDK in any form" {
     // The clean registry holds every credential in plain form, and is no option.
     const held = fh.at_home(sdk.SDK.new(fh.at_path(credential(offline(h.jo(&.{
         .{ "system", h.jo(&.{.{ "fetch", Transport.make(.ok) }}) },
-    })), false))).ok.options_map());
+    })), false))).ok.options());
     const heldjson = h.jsonify_compact(held);
     const heldcred = if (credentialId()) |id| sdk.option.walk(held, fh.id_home(id)) else vnull();
     try testing.expectEqualStrings(
@@ -1053,7 +1053,7 @@ test "clean: no credential leaves the SDK in any form" {
     );
     const heldat = std.mem.indexOf(u8, heldjson, CANARY_CREDENTIAL) orelse heldjson.len;
     const heldrest = fmt("{s}{s}", .{ heldjson[0..heldat], heldjson[@min(heldjson.len, heldat + CANARY_CREDENTIAL.len)..] });
-    if (0 < leaks(heldrest).len) std.debug.print("clean: options_map carries {s}\\n", .{heldjson});
+    if (0 < leaks(heldrest).len) std.debug.print("clean: options() carries {s}\\n", .{heldjson});
     try testing.expect(0 == leaks(heldrest).len);
 
     var leaked: usize = 0;

@@ -446,7 +446,7 @@ fn corpusCtx(alloc: std.mem.Allocator, ctxstd: StdJson) !*sdk.Context {
 }
 
 /// As corpusCtx, with SDK options — make_spec and prepare_auth read their
-/// defaults off the CLIENT (client.options_map()), as the ts reference does
+/// defaults off the CLIENT (client.options()), as the ts reference does
 /// via client.options(), so a section's DEF.setup cannot reach them through
 /// ctx.options.
 fn corpusCtxOpts(alloc: std.mem.Allocator, ctxstd: StdJson, sdkopts: sdk.Value) !*sdk.Context {

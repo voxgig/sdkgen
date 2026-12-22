@@ -1107,11 +1107,11 @@ option is off. Where the records move or switch off a default the config
 holds, the config is written as data, whatever
 `main.kit.config.repr` says, since the literal form writes each default at
 its id. `options()` still returns the validated map, a copy, keyed by path, as
-`options_map()` does in `py`, `php`, `perl`, `rust`, `lua` and `zig`,
-`options_map` in `rb`, `sdk_options_map(client)` in `c`, `optionsMap()` in
-`cpp`, `swift`, `kotlin` and `scala`, `(options-map client)` in `clojure`,
-`OptionsMap()` in `csharp`, `Sdk_helpers.client_options_map client` in
-`ocaml`, and `<Name>.options_map(client)` in `elixir`.
+it does in `zig`, and as `options_map()` does in `py`, `php`, `perl`, `rust`
+and `lua`, `options_map` in `rb`, `sdk_options_map(client)` in `c`,
+`optionsMap()` in `cpp`, `swift`, `kotlin` and `scala`, `(options-map client)`
+in `clojure`, `OptionsMap()` in `csharp`, `Sdk_helpers.client_options client`
+in `ocaml`, and `<Name>.options(client)` in `elixir`.
 
 ### Feature options are records too
 

@@ -125,7 +125,7 @@ let untabled (ctx : ctx) (e : option_entry) : value =
     | None -> None in
   match ctx.c_options, client_table, ctx.c_client with
   | (Noval | Null), Some table, _ -> slot table e.oe_slot
-  | (Noval | Null), None, Some cl -> read_options (client_options_map cl) e
+  | (Noval | Null), None, Some cl -> read_options (client_options cl) e
   | options, _, _ -> read_options options e
 
 (* An option's value, from the table the client's context carries. *)

@@ -185,10 +185,10 @@ defmodule ProjectName.ConstructionTest do
     end
   end
 
-  # The client reads its options once, from a map of its own that options_map
+  # The client reads its options once, from a map of its own that options/1
   # copies, and holds no options key beside it. Its maps are mutable nodes, so
   # each write below has an elixir form: a header added inside the headers of
-  # the copy options_map hands out and of the root context's, a replaced base,
+  # the copy options/1 hands out and of the root context's, a replaced base,
   # and a new map assigned to the root context's options. None changes a request.
   test "a write into the options changes no request" do
     {:ok, sent} = Agent.start_link(fn -> [] end)
@@ -224,7 +224,7 @@ defmodule ProjectName.ConstructionTest do
     end
 
     call.()
-    S.setprop(S.getpath(ProjectName.options_map(client), Omni.path_of("headers")), "x-probe-b", "2")
+    S.setprop(S.getpath(ProjectName.options(client), Omni.path_of("headers")), "x-probe-b", "2")
     call.()
     S.setprop(S.getpath(S.getprop(root, "options"), Omni.path_of("headers")), "x-probe-c", "3")
     call.()
@@ -237,7 +237,7 @@ defmodule ProjectName.ConstructionTest do
     call.()
 
     assert List.duplicate({URI.parse(@keyless_base).host, ["x-probe-a"]}, 5) == Agent.get(sent, & &1)
-    held = S.getpath(ProjectName.options_map(client), Omni.path_of("headers"))
+    held = S.getpath(ProjectName.options(client), Omni.path_of("headers"))
     assert ["x-probe-a"] == Enum.filter(S.keysof(held), &String.starts_with?(&1, "x-probe-"))
   end
 

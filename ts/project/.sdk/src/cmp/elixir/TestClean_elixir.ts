@@ -328,7 +328,7 @@ defmodule ${Name}.CleanTest do
   # written on the transport's own copy, which no diagnostic reads.
   defp signs? do
     sdk = construct(credential(S.jm([]), true))
-    name = S.getpath(${Name}.Omni.at_home(${Name}.options_map(sdk)), "auth.scheme")
+    name = S.getpath(${Name}.Omni.at_home(${Name}.options(sdk)), "auth.scheme")
     schemes = S.getprop(S.getprop(${Name}.get_root_ctx(sdk), "config"), "schemes")
 
     name != nil and S.islist(schemes) and
@@ -665,14 +665,14 @@ ${candidates(Name, entity, model)}
     add(sinks, forms("direct", S.getprop(direct, "err")))
 
     # The clean registry holds every credential in plain form, and is no option.
-    held = ${Name}.Omni.at_home(${Name}.options_map(construct(credential(S.jm([])))))
+    held = ${Name}.Omni.at_home(${Name}.options(construct(credential(S.jm([])))))
     heldjson = S.jsonify(held)
 
     with [id | _] <- keys() do
       assert ${Name}.Option.walk(held, ${Name}.Omni.id_home(id)) == @canary.credential
     end
     assert leaks(String.replace(heldjson, @canary.credential, "", global: false)) == [],
-           "options_map carries a credential beyond the option the caller set: " <> heldjson
+           "options/1 carries a credential beyond the option the caller set: " <> heldjson
 
     all = sink_list(sinks)
     leaked = Enum.filter(all, fn s -> leaks(s.text) != [] end)

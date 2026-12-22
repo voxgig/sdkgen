@@ -333,7 +333,7 @@ defmodule ProjectName.MakeOptions do
 
     feature_order = given_order ++ rest
 
-    # Beside the options, not in them: options_map hands them to callers.
+    # Beside the options, not in them: options/1 hands them to callers.
     S.setprop(ctx, "cleancfg", cleancfg)
 
     # Again over the merged result: the config's own defaults can carry one.

@@ -64,8 +64,6 @@ defmodule ProjectName.Helpers do
   def str_or(v, d) when is_binary(v), do: if(v == "", do: d, else: v)
   def str_or(_, d), do: d
 
-  defdelegate opts_map(client), to: ProjectName, as: :options_map
-
   def strv(v), do: if(is_binary(v), do: v, else: "")
 
   def without(node, key) do

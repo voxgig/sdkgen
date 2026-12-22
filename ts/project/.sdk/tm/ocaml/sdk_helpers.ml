@@ -113,7 +113,7 @@ let cc (ctx : ctx) : sdk_client =
  * write into it changes no request. Here, beside the other client
  * accessors, since Sdk_option and the generated sdk_prepare_auth.ml compile
  * before Sdk_runtime. *)
-let client_options_map (client : sdk_client) : value =
+let client_options (client : sdk_client) : value =
   match clone client.cl_held with Map _ as m -> m | _ -> empty_map ()
 
 (* ----- per-op feature scratch ----- *)

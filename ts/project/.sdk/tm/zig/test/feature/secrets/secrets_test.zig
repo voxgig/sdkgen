@@ -123,7 +123,7 @@ fn with_cred(opts: Value, key: ?[]const u8, pass: ?[]const u8) Value {
 
 // The credential option as a client holds it.
 fn held_cred(client: *sdk.SDK) []const u8 {
-    return switch (sdk.option.walk(client.options_map(), sdk.option.path(cred_id()))) {
+    return switch (sdk.option.walk(client.options(), sdk.option.path(cred_id()))) {
         .string => |v| v,
         else => "",
     };
@@ -146,7 +146,7 @@ fn cred_name() []const u8 {
     if (credname) |name| return name;
     const client = sdk.test_sdk(vnull(), keyed_or(vnull()));
     const header = std.mem.eql(u8, cred_in(), "header");
-    const name: []const u8 = switch (h.getpath(&.{ "auth", "name" }, fh.at_home(client.options_map()))) {
+    const name: []const u8 = switch (h.getpath(&.{ "auth", "name" }, fh.at_home(client.options()))) {
         .string => |s| if (s.len == 0) "authorization" else if (!header) s else std.ascii.allocLowerString(h.A(), s) catch "authorization",
         else => "authorization",
     };
@@ -402,7 +402,7 @@ fn count_named(client: *sdk.SDK, name: []const u8) usize {
 // the key as it is.
 fn credential(token: []const u8, secret: []const u8) []const u8 {
     if (!std.mem.eql(u8, cred_in(), "header")) return token;
-    const auth = h.getp(fh.at_home(sdk.test_sdk(vnull(), keyed_or(vnull())).options_map()), "auth");
+    const auth = h.getp(fh.at_home(sdk.test_sdk(vnull(), keyed_or(vnull())).options()), "auth");
     const prefix: []const u8 = switch (h.getp(auth, "prefix")) {
         .string => |p| p,
         else => "",
@@ -807,7 +807,7 @@ test "secrets active: auth switched off suppresses the credential, chain or no c
     try testing.expect(!contains(w.api()[0].values, "OPTKEY01"));
 
     // And auth.active survives validate as the caller set it.
-    try testing.expect(h.veq(sdk.option.walk(client.options_map(), sdk.option.path("auth.active")), h.vbool(false)));
+    try testing.expect(h.veq(sdk.option.walk(client.options(), sdk.option.path("auth.active")), h.vbool(false)));
 }
 
 test "secrets active: a resolved key is placed as prepare_auth places it, the secret kept" {
@@ -1615,7 +1615,7 @@ test "secrets client credentials: the grant buys a token with the client's own c
     const said = std.fmt.allocPrint(h.A(), "id {s}, secret {s}, basic {s}", .{ CLIENTID, CLIENTSECRET, basic }) catch unreachable;
     const cleaned = client.get_utility().clean(client.get_root_ctx(), h.vstr(said));
     const surfaces = [_][]const u8{
-        h.stringify(client.options_map()),
+        h.stringify(client.options()),
         h.stringify(failed),
         h.stringify(broken),
         h.stringify(cleaned),
