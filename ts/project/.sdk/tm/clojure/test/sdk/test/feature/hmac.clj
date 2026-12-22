@@ -84,6 +84,15 @@
 (defn- hmac-on [] (vs/jm "hmac" (vs/jm "active" true)))
 (defn- named [name & kvs] (apply vs/jm "name" name "active" true kvs))
 
+;; Test mode answers from the mock unless the test feature is switched off,
+;; as these clients' own transport must answer.
+(defn- unmocked [feature]
+  (cond
+    (not (feature/feature-present? "test")) feature
+    (vs/islist feature) (doto (java.util.ArrayList. ^java.util.List feature)
+                          (.add (vs/jm "name" "test" "active" false)))
+    :else (doto (vs/jm "test" (vs/jm "active" false)) (.putAll ^java.util.Map feature))))
+
 ;; A client of the hmac scheme, in test mode unless told otherwise, whose
 ;; transport records what it is sent and answers with the statuses given.
 (defn- make-client [& {:keys [feature statuses seam test apikey secret]
@@ -111,7 +120,7 @@
                                 "base" BASE "path" (vs/jm "prefix" "" "suffix" "")
                                 "auth" (vs/jm "scheme" (when SCHEME (vs/getprop SCHEME "name")))
                                 "system" (apply vs/jm "fetch" fetch seam)
-                                "feature" (or feature (hmac-on)))))))]
+                                "feature" (unmocked (or feature (hmac-on))))))))]
     [sdk sent]))
 
 (defn- hmac-of [sdk]

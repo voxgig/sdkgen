@@ -275,7 +275,7 @@ tm/clojure/test/sdk/test/concurrency.clj 046466863dcf
 tm/clojure/test/sdk/test/construction.clj 2a5762b0576e
 tm/clojure/test/sdk/test/feature.clj 75179b49f226
 tm/clojure/test/sdk/test/feature/binary/binary_test.clj 96de4c2a32e9
-tm/clojure/test/sdk/test/feature/hmac.clj 1d91ee9e5d23
+tm/clojure/test/sdk/test/feature/hmac.clj 2e426dc4e759
 tm/clojure/test/sdk/test/feature/secrets.clj df8d6d4a41e0
 tm/clojure/test/sdk/test/netsim.clj 4c939263e8ff
 tm/clojure/test/sdk/test/omni.clj 7fa7c90b1bb7
