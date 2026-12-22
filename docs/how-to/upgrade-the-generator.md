@@ -4631,7 +4631,7 @@ validated options, keyed by path, so a write into it changes no request.
 | `c` | `sdk_options_map(client)`, or `client->options` | `sdk_options(client)` |
 | `cpp` | `client->optionsMap()`, or the member `client->options` | `client->options()` |
 | `ocaml` | `Sdk_helpers.client_options_map client`, or `client.cl_options` | `Sdk_helpers.client_options client` |
-| `elixir` | `<Name>.options_map(client)`, or `client["options"]` | `<Name>.options(client)` |
+| `elixir` | `<Name>.options_map(client)`, `<Name>.Helpers.opts_map(client)`, or `client["options"]` | `<Name>.options(client)` |
 | `clojure` | `(api/options-map client)`, or `@(:options client)` | `(api/options client)` |
 
 What held the options beside the accessor is gone, or refuses a write.
@@ -4641,10 +4641,13 @@ fixed at construction: build another client for other options`, and reading
 `client.options` gives the method. `$client->{options}` in `perl` refuses a
 new map, and `(:options client)` in `clojure` refuses `reset!` and `swap!`
 with `IllegalStateException`. `c`, `cpp`, `zig`, `ocaml` and `elixir` drop
-the field or key.
+the field or key. In `java`, `kotlin` and `scala` the client's own map, a
+`protected` member in 4.x, is private, so a subclass reads `options()` as
+any caller does.
 
 A context's options follow. Only the SDK assigns them in `kotlin`,
-`csharp` and `swift`, and in `ocaml` the field is immutable. The root
+`csharp` and `swift`, and in `ocaml` the field is immutable. In `rust` the
+field is the SDK's own, and a hook reads a copy with `ctx.options()`. The root
 context holds a copy of the options in `go`, `py`, `rb`, `perl`, `lua`,
 `clojure` and `c`, where 4.x gave it the map the client reads, so a write
 into the root context's options no longer reaches a request. In `py`,
@@ -4815,13 +4818,13 @@ table as a port does.
 | `clojure` | `src/sdk/client.clj`, `src/sdk/api.clj` and `src/sdk/core.clj` | `options-map` becomes `options` in `sdk.client` and `sdk.api`, and `client-options-map` becomes `client-options` in `sdk.core`; `(:options client)` and the root context's options refuse a change, and a feature given in `extend` is added only where it is active, in the place `ts` gives it. |
 | `clojure` | `src/sdk/prepare_auth.clj`, `src/sdk/features.clj`, `feature/secrets/sdk/feature/secrets.clj`, the generated config, the other files under `src/sdk/` that read an option, `README.md`, `REFERENCE.md` and the tests under `test/` | The same as in `ts`, but for the `binary` feature, which does not change; `src/sdk/features.clj` reads an empty idempotency header as `Idempotency-Key`. |
 | `java` | `utility/Option.java`, `core/OptionEntry.java` and `utility/MakeOptions.java` | The same as in `go`. |
-| `java` | `core/SdkClient.java` | `optionsMap()` becomes `options()`. |
+| `java` | `core/SdkClient.java` | `optionsMap()` becomes `options()`, and the client's own map is private. |
 | `java` | `utility/Clean.java`, `utility/PrepareAuth.java`, `utility/Transfer.java`, `utility/codec/RawCodec.java`, the generated config, the `secrets`, `hmac` and `binary` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `test/` | The same as in `ts`; `utility/Transfer.java` reads an empty idempotency header as `Idempotency-Key`, and `utility/codec/RawCodec.java` reads a `limit.buffer` that is not a whole number as unset. |
 | `kotlin` | `utility/Option.kt`, `core/OptionEntry.kt` and `utility/MakeOptions.kt` | The same as in `go`. |
-| `kotlin` | `core/SdkClient.kt` and `core/Context.kt` | `optionsMap()` becomes `options()`, and only the SDK assigns a context's `options`. |
+| `kotlin` | `core/SdkClient.kt` and `core/Context.kt` | `optionsMap()` becomes `options()`, the client's own map is private, and only the SDK assigns a context's `options`. |
 | `kotlin` | `utility/Clean.kt`, `utility/PrepareAuth.kt`, `utility/Transfer.kt`, `utility/codec/RawCodec.kt`, the generated config, the `secrets`, `hmac` and `binary` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `test/` | The same as in `java`. |
 | `scala` | `utility/Option.scala`, `core/Types.scala` and `utility/MakeOptions.scala` | The same as in `go`. |
-| `scala` | `core/SdkClient.scala` | `optionsMap()` becomes `options()`. |
+| `scala` | `core/SdkClient.scala` | `optionsMap()` becomes `options()`, and the client's own map is private. |
 | `scala` | `utility/Misc.scala`, `utility/PrepareAuth.scala`, `utility/Media.scala`, the generated config, the `secrets`, `hmac` and `binary` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `sdktest/` | The same as in `ts`; `utility/Media.scala` reads a `limit.buffer` that is not a whole number as unset. |
 | `csharp` | `utility/Option.cs`, `core/Types.cs` and `utility/MakeOptions.cs` | The same as in `go`. |
 | `csharp` | `core/<Name>SDK.cs` and `core/Context.cs` | `OptionsMap()` becomes `Options()`, and only the SDK assigns a context's `Options`. |
@@ -4831,7 +4834,7 @@ table as a port does.
 | `swift` | `Sources/<Name>Sdk/core/<Name>SDK.swift`, `core/Context.swift` and `core/Utility.swift` | `init` and `testSDK` throw, `optionsMap()` becomes `options()`, only the SDK assigns a context's `options`, and `utility.makeOptions` throws. |
 | `swift` | `Sources/<Name>Sdk/utility/ResultUtil.swift`, `utility/PrepareAuth.swift`, the generated config, the `secrets`, `hmac` and `binary` features, the other files under `utility/` and `feature/` that read an option, `README.md`, `REFERENCE.md` and the tests under `Tests/` | The same as in `ts`, with `try` where an example or a test builds a client. |
 | `rust` | `utility/option.rs` and `utility/make_options.rs` | The same as in `go`. |
-| `rust` | `core/sdk.rs` | `options_map()` becomes `options()`. |
+| `rust` | `core/sdk.rs` and `core/context.rs` | `options_map()` becomes `options()`, and a context's `options` field is the SDK's own, read through `options()`. |
 | `rust` | `utility/clean.rs`, `utility/prepare_auth.rs`, `utility/transfer.rs`, the generated config, the `secrets`, `hmac` and `binary` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `tests/` | The same as in `ts`; `utility/transfer.rs` reads an empty idempotency header as `Idempotency-Key`. |
 | `c` | `utility/option.c` and `utility/make_options.c` | The same as in `go`; an invalid option's message no longer starts `invalid options: `. |
 | `c` | `core/client.c`, `core/sdk.h` and `core/utility.c` | `sdk_options_map` becomes `sdk_options`, `client->options` is gone, and the root context holds a copy of the options. |
@@ -4846,7 +4849,7 @@ table as a port does.
 | `ocaml` | `sdk_helpers.ml` | `client_options_map` becomes `client_options`. |
 | `ocaml` | `sdk_clean.ml`, `sdk_prepare_auth.ml`, `sdk_features.ml`, the generated config, the `secrets`, `hmac` and `binary` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `test/` | The same as in `ts`; `sdk_features.ml` reads an empty idempotency header as `Idempotency-Key`. |
 | `elixir` | `lib/<name>/option.ex` and `lib/<name>/make_options.ex` | The same as in `go`. |
-| `elixir` | `lib/<name>.ex` | `options_map/1` becomes `options/1`, and the client holds no `"options"` key. |
+| `elixir` | `lib/<name>.ex` and `lib/<name>/helpers.ex` | `options_map/1` becomes `options/1`, `Helpers.opts_map/1` is gone, and the client holds no `"options"` key. |
 | `elixir` | `lib/<name>/clean.ex`, `lib/<name>/prepare_auth.ex`, the generated config, the `secrets`, `hmac` and `binary` features, the other files under `lib/<name>/` that read an option, `README.md`, `REFERENCE.md` and the tests under `test/` | The same as in `ts`. |
 | `go-cli`, `go-mcp` | `main.go` and `README.md` | `<NAME>_APIKEY` and `<NAME>_SECRET` set the options the scheme reads, such as `token` under a bearer scheme, where they set `apikey` and `password`. |
 | `py-data` | `<name>_data/__init__.py` | The `token` and `secret` arguments of `data()` set the options the scheme reads, where they set `apikey` and `password`, and its documentation switches auth off with `auth.active`. |
