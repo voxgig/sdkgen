@@ -1113,7 +1113,7 @@ tm/js/src/utility/codec/MultipartCodec.js e6b1a42e2261
 tm/js/src/utility/codec/RawCodec.js ba83ec168a26
 tm/js/test/README.md e621bcce9282
 tm/js/test/codec.test.js b101d2926414
-tm/js/test/construction.test.js f71fb0d58a59
+tm/js/test/construction.test.js 40ccfd1e2e9a
 tm/js/test/definition-runner.js 22813bc21db1
 tm/js/test/exists.test.js ba7655664d5c
 tm/js/test/feature.test.js 1e05c79d4873
@@ -2597,7 +2597,7 @@ tm/ts/src/utility/codec/MultipartCodec.ts 5f11a2c0b162
 tm/ts/src/utility/codec/RawCodec.ts eb42d2cab84a
 tm/ts/test/README.md 087d364e7b4f
 tm/ts/test/codec.test.ts 8b6e8b09783c
-tm/ts/test/construction.test.ts 7d12ef3431f9
+tm/ts/test/construction.test.ts ec0e4e390765
 tm/ts/test/definition-runner.ts e5d12950db98
 tm/ts/test/exists.test.ts 0b0e94cf2d76
 tm/ts/test/feature.test.ts 0683ae5723f3
