@@ -1806,7 +1806,7 @@ To be confirmed and filed, and fixed in P4 unless noted.
   *Kept in 5.0.0, 2026-12-22:* the refusal stays opt-in, as R28 settled. Its
   message, `auth_required`, ends `set auth.active to false` in every target,
   where 4.x ended with each language's spelling of `auth: null`.
-  <!-- TODO(merge): go, java, rust, c and cpp end it so on their branches; confirm once they merge. -->
+  <!-- TODO(merge): rust, c and cpp end it so on their branch; confirm once it merges. -->
 - **`hmac_inactive` refuses by default.** Not a P4 item. Since #596 every
   bundled target refuses a client whose chosen scheme signs while the
   `hmac` feature is off, outside test mode, whether or not the project
@@ -1893,7 +1893,6 @@ To be confirmed and filed, and fixed in P4 unless noted.
   unset, as ts did; ts raises `options_invalid`, as go did; and go ends
   `auth_required` with `set auth.active to false` and writes
   `server_var_required` in ts's words, cleaned.
-  <!-- TODO(merge): go's `auth_required` and `server_var_required` words are on its branch; confirm once it merges. -->
 - py-data named the `py` SDK it wraps with no version floor, and now
   imports `schema.OPTION` and `utility.option`, which an older SDK lacks.
   *Filed 2026-12-11 from P4, and fixed in P4:* its `pyproject.toml`
@@ -1910,7 +1909,7 @@ To be confirmed and filed, and fixed in P4 unless noted.
   error, `options_invalid` and `server_var_required`, cleaned, the second in
   ts's words, naming `server.variable`, with the map in their own syntax in
   zig, ocaml and elixir.
-  <!-- TODO(merge): go and java, and rust, c and cpp, write the second in ts's words on their branches; confirm once they merge. -->
+  <!-- TODO(merge): rust, c and cpp write the second in ts's words on their branch; confirm once it merges. -->
 - py's `client.options` still takes an assignment, which reaches no
   request since D20 closed F16 in py. The canonical release makes it
   read-only, so the assignment fails where it now does nothing. *Filed
