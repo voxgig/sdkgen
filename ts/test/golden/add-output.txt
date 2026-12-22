@@ -1471,7 +1471,7 @@ tm/ocaml/sdk_make_spec.ml eadd8ba074a2
 tm/ocaml/sdk_make_url.ml dc2001595b97
 tm/ocaml/sdk_media.ml 15bb762f2ff1
 tm/ocaml/sdk_op_key.ml 28f3bb8b58c6
-tm/ocaml/sdk_option.ml a2bf7a70c38f
+tm/ocaml/sdk_option.ml 1b36d747ad16
 tm/ocaml/sdk_param.ml c3dce7d3025b
 tm/ocaml/sdk_prepare_body.ml 17ab50347f21
 tm/ocaml/sdk_prepare_headers.ml a35e21c74887
@@ -2798,7 +2798,7 @@ tm/zig/utility/codec/multipart.zig cdf51af09502
 tm/zig/utility/codec/raw.zig f56952f6517e
 tm/zig/utility/jsonparse.zig 3bf825b60025
 tm/zig/utility/make_options.zig 34cecdb5635c
-tm/zig/utility/option.zig ac113c6a7fa3
+tm/zig/utility/option.zig 6001a67f8a38
 tm/zig/utility/session.zig 0fefd217890e
 tm/zig/utility/voxgigstruct/regex.zig 5faf4af6ec90
 tm/zig/utility/voxgigstruct/struct.zig 2c026c02bebe

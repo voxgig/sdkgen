@@ -85,13 +85,15 @@ let initial (id : string) : value =
   | Noval -> walk (Sdk_schema.opt_spec_value ()) e.oe_keys
   | d -> clone d
 
-(* The names an allow option lists, upper-cased. *)
+(* The names an allow option lists, trimmed and upper-cased. *)
 let allow_set (list : value) : value =
   let set = empty_map () in
   (match list with
    | List r ->
      List.iter (function
-         | Str name when name <> "" -> setp set (String.uppercase_ascii name) (Bool true)
+         | Str name ->
+           let name = String.trim name in
+           if name <> "" then setp set (String.uppercase_ascii name) (Bool true)
          | _ -> ()) !r
    | _ -> ());
   set
