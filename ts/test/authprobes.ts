@@ -428,8 +428,9 @@ require './utility/prepare_auth.pm';
 require './utility/clean.pm';
 require './config.pm';
 { package AuthProbeClient; sub options { $_[0]->{opts} } }
-open my $fh, '<', 'auth-cases.json' or die $!;
-my $cases = decode_json(do { local $/; <$fh> });
+# Read as the SDK's own runners read the corpus, booleans as a client holds them.
+open my $fh, '<:encoding(UTF-8)', 'auth-cases.json' or die $!;
+my $cases = Voxgig::Struct::parse_json(do { local $/; <$fh> });
 my $json = JSON::PP->new->canonical;
 my $config = DemoConfig::make_config();
 for my $c (@$cases) {
