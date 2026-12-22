@@ -83,7 +83,7 @@ function makeOptions(ctx) {
   addSecrets(cleanctx, opts)
 
   // Refused before validation: an option in a former form, at a former path,
-  // or retired, naming what to set now.
+  // retired, or a credential no scheme reads, saying why.
   const refused = refusedOption(opts)
   if (null != refused) {
     throw clean(cleanctx, ctx.error(refused.code,
