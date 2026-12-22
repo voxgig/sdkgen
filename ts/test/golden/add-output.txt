@@ -2788,7 +2788,7 @@ tm/zig/test/omniresolver.zig d7def53f0590
 tm/zig/test/omnismoke_test.zig b70b834e00fd
 tm/zig/test/pipeline_test.zig 4403f6cd483d
 tm/zig/test/primary_utility_test.zig 146c8a183ebf
-tm/zig/test/server_variable_test.zig ef085c00d974
+tm/zig/test/server_variable_test.zig a8f1e7b89ee1
 tm/zig/test/struct_corpus.zig de599fb44c6f
 tm/zig/test/vendor/omni/omni.zig 1af522e74283
 tm/zig/test/vendor/omni/regex.zig 428fac128d4b

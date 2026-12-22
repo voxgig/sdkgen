@@ -10876,7 +10876,10 @@ const SERVER_LANES: ServerLane[] = [
     runner: 'test/server_variable_test.zig',
     needs: 'zig 0.16',
     command: () => zigTest('server variable:'),
-    ran: [/\b3\/3 tests passed/],
+    ran: [
+      /\b([1-9]\d*)\/\1 tests passed/,
+      /^server variable: \d+ named server\(s\) gave the base and only their own variables$/m,
+    ],
   },
   {
     target: 'kotlin',
