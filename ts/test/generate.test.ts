@@ -8193,7 +8193,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     const client = out['py-data/demo_data/__init__.py']
     ok(!/if not (token|secret):/.test(client), 'data() refuses before the SDK decides:\n' + client)
     ok(client.includes('    opts: dict = dict(options)\n    if token:\n' +
-      '        opts = with_default(opts, OPTION["apikey"]["path"], token)\n    if secret:\n' +
+      '        opts = with_default(opts, OPTION["username"]["path"], token)\n    if secret:\n' +
       '        opts = with_default(opts, OPTION["password"]["path"], secret)\n    if base_url:'), client)
     ok(client.includes('    try:\n        sdk = DemoSDK(opts)\n    except Exception as err:\n' +
       '        if "auth_required" != getattr(err, "code", None):\n            raise\n' +
