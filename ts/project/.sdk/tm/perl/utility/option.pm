@@ -188,8 +188,8 @@ sub make_option_table {
 }
 
 # The refusal for the deepest path a caller set in a former form or path, or
-# at all where retired, the first by id of paths as deep: its code, the path,
-# and the words that follow it.
+# at all where retired or unused, the first by id of paths as deep: its code,
+# the path, and the words that follow it.
 # (HashRef $opts) -> (Str $code, Str $at, Str $text) | ()
 sub refused_option {
   my ($opts) = @_;
@@ -201,9 +201,10 @@ sub refused_option {
       if Voxgig::Struct::ismap($earlier) && $deeper->($earlier->{at})
         && former($opts, $earlier->{at}, $earlier->{from});
     for my $at (@{ $entry->{was} || [] }) {
-      @refused = ('option_moved', $at, 'has moved: set ' . moved_to($at) . ' instead')
-        if $deeper->($at) && present($opts, $at);
+      @refused = moved_or_unused($entry, $at) if $deeper->($at) && present($opts, $at);
     }
+    @refused = moved_or_unused($entry, $entry->{path})
+      if defined $entry->{unused} && $deeper->($entry->{path}) && present($opts, $entry->{path});
     @refused = ('option_retired', $entry->{path}, "is retired: $entry->{retired}")
       if defined $entry->{retired} && $deeper->($entry->{path}) && present($opts, $entry->{path});
   }
@@ -226,6 +227,15 @@ sub former {
   my %keys = map { ((split /\./, substr($_->{path}, length($at) + 1))[0] => 1) }
     grep { $_->{active} && 0 == index($_->{path}, "$at.") } @ENTRIES;
   return (!%keys || grep { !$keys{$_} } keys %$val) ? 1 : 0;
+}
+
+# A path an active option lists as its former one has moved, though an
+# option no scheme reads names it too.
+sub moved_or_unused {
+  my ($entry, $at) = @_;
+  my $to = moved_to($at);
+  return ('' eq $to && defined $entry->{unused}) ? ('option_unused', $at, "is not used: $entry->{unused}")
+    : ('option_moved', $at, "has moved: set $to instead");
 }
 
 # Where an option set at a former path is set now: each option that names it.

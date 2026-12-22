@@ -14,6 +14,7 @@
            :secret (true? (.get e "secret"))}
     (.containsKey e "home") (assoc :home (.get e "home"))
     (.containsKey e "retired") (assoc :retired (.get e "retired"))
+    (.containsKey e "unused") (assoc :unused (.get e "unused"))
     (.containsKey e "default") (assoc :default (.get e "default"))
     (.containsKey e "earlier")
     (assoc :earlier (let [^java.util.Map r (.get e "earlier")]
@@ -224,10 +225,18 @@
   (str/join " or " (sort (keep #(when (and (:active %) (some #{at} (:was %))) (:path %))
                                OPTION-ENTRIES))))
 
+;; A path an active option lists as its former one has moved, though an
+;; option no scheme reads names it too.
+(defn- moved-or-unused [e at]
+  (let [to (moved-to at)]
+    (if (and (= "" to) (some? (:unused e)))
+      {:code "option_unused" :at at :text (str "is not used: " (:unused e))}
+      {:code "option_moved" :at at :text (str "has moved: set " to " instead")})))
+
 (defn refused-option
   "The refusal for the deepest path a caller set in a former form or path, or
-  at all where retired, the first by id of paths as deep. opts: the options.
-  Returns {:code :at :text}, the words that follow the path, or nil."
+  at all where retired or unused, the first by id of paths as deep. opts: the
+  options. Returns {:code :at :text}, the words that follow the path, or nil."
   [opts]
   (let [refused (volatile! nil)
         deeper? (fn [at] (or (nil? @refused) (< (depth (:at @refused)) (depth at))))]
@@ -237,8 +246,9 @@
           (vreset! refused (select-keys earlier [:code :at :text]))))
       (doseq [at (:was e)]
         (when (and (deeper? at) (present? opts at))
-          (vreset! refused {:code "option_moved" :at at
-                            :text (str "has moved: set " (moved-to at) " instead")})))
+          (vreset! refused (moved-or-unused e at))))
+      (when (and (some? (:unused e)) (deeper? (:path e)) (present? opts (:path e)))
+        (vreset! refused (moved-or-unused e (:path e))))
       (when (and (some? (:retired e)) (deeper? (:path e)) (present? opts (:path e)))
         (vreset! refused {:code "option_retired" :at (:path e)
                           :text (str "is retired: " (:retired e))})))
