@@ -321,10 +321,11 @@
         (refusal (with-off (vs/jm "server" (vs/jm "name" "edge") "clean" (vs/jm "values" (vs/jt "zone"))))
                  "server_var_required" "a variable refusal, cleaned"
                  ["the server variable '[redacted]' is required"] cfg false))
-      (let [templated "https://{region}.api.example.test"]
+      ;; A variable no API declares, so no default fills it.
+      (let [templated "https://{zzvar}.api.example.test"]
         (t/is-eq (vs/getpath (client/options (client/test-sdk nil (t/at-path (vs/jm "base" templated))))
                              (t/path-of "base"))
-                 "https://test-region.api.example.test" "the base in test mode"))))
+                 "https://test-zzvar.api.example.test" "the base in test mode"))))
 
   ;; An option of the wrong type is refused, naming the option and the value
   ;; given, with a credential in that value masked.
