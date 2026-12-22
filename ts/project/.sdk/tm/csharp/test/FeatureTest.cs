@@ -1566,7 +1566,11 @@ public class FeatureActionKeysTest
     private const string Secret = "ACTION-SECRET-q7w8e9r0";
     private const string Mask = "[redacted]";
 
-    private static Dictionary<string, object?> SecretOpts() => new() { ["apikey"] = Secret };
+    private static FhHarness WithSecret(FhHarness h)
+    {
+        h.Utility.CleanAdd(h.Rootctx, Secret);
+        return h;
+    }
 
     private static Dictionary<string, object?> SecretArg() =>
         new() { ["$action"] = Secret, ["id"] = "e1" };
@@ -1576,7 +1580,7 @@ public class FeatureActionKeysTest
     {
         if (Fh.SkipWithout("rbac")) return;
         var f = new RbacFeature();
-        var h = Fh.MakeWith(SecretOpts(), null, (f, new Dictionary<string, object?>
+        var h = WithSecret(Fh.MakeWith(null, null, (f, new Dictionary<string, object?>
         {
             ["rules"] = new Dictionary<string, object?>
             {
@@ -1584,7 +1588,7 @@ public class FeatureActionKeysTest
                 ["episode.load:" + Secret] = "secret",
             },
             ["permissions"] = new List<object?> { "read" },
-        }));
+        })));
         Assert.Equal("rbac_denied", Fh.ErrCode(Load(h, SecretArg()).Err));
         Assert.Equal(Mask, f.Last!["action"]);
         Assert.Equal("secret", f.Last!["required"]);
@@ -1596,7 +1600,7 @@ public class FeatureActionKeysTest
     {
         if (Fh.SkipWithout("metrics")) return;
         var f = new MetricsFeature();
-        var h = Fh.MakeWith(SecretOpts(), null, (f, null));
+        var h = WithSecret(Fh.MakeWith(null, null, (f, null)));
         Load(h, SecretArg());
         Load(h, Audio());
         Assert.DoesNotContain(f.Ops.Keys, k => k.Contains(Secret));
@@ -1609,9 +1613,10 @@ public class FeatureActionKeysTest
     {
         if (Fh.SkipWithout("metrics")) return;
         var f = new MetricsFeature();
-        var opts = SecretOpts();
-        opts["clean"] = new Dictionary<string, object?> { ["active"] = false };
-        var h = Fh.MakeWith(opts, null, (f, null));
+        var h = WithSecret(Fh.MakeWith(new Dictionary<string, object?>
+        {
+            ["clean"] = new Dictionary<string, object?> { ["active"] = false },
+        }, null, (f, null)));
         Load(h, SecretArg());
         Assert.Equal(1, f.Ops["episode.load:" + Secret].Count);
     }
@@ -1621,14 +1626,14 @@ public class FeatureActionKeysTest
     {
         if (Fh.SkipWithout("cost")) return;
         var f = new CostFeature();
-        var h = Fh.MakeWith(SecretOpts(), null, (f, new Dictionary<string, object?>
+        var h = WithSecret(Fh.MakeWith(null, null, (f, new Dictionary<string, object?>
         {
             ["rates"] = new Dictionary<string, object?>
             {
                 ["episode.load"] = 1,
                 ["episode.load:" + Secret] = 7,
             },
-        }));
+        })));
         Load(h, SecretArg());
         Load(h, Audio());
         Assert.DoesNotContain(f.Ops.Keys, k => k.Contains(Secret));
@@ -1646,7 +1651,7 @@ public class FeatureActionKeysTest
         var cost = new CostFeature();
         var h = Fh.MakeWith(new Dictionary<string, object?>
         {
-            ["clean"] = new Dictionary<string, object?> { ["keys"] = "action" },
+            ["clean"] = new Dictionary<string, object?> { ["keys"] = new List<object?> { "action" } },
         }, null,
             (rbac, new Dictionary<string, object?>
             {
@@ -1674,7 +1679,7 @@ public class FeatureActionKeysTest
         var f = new AuditFeature();
         var h = Fh.MakeWith(new Dictionary<string, object?>
         {
-            ["clean"] = new Dictionary<string, object?> { ["keys"] = "seq" },
+            ["clean"] = new Dictionary<string, object?> { ["keys"] = new List<object?> { "seq" } },
         }, null, (f, null));
         Load(h, Audio());
         Assert.Single(f.Records);

@@ -34,9 +34,9 @@ import KOTLINPACKAGE.utility.struct.Struct
 // tm/ts/src/feature/secrets/SecretsFeature.ts - same contract, and (for
 // the reasons below) the go file's structure rather than the ts one's.
 //
-// The SDK's `apikey` option keeps exactly its old meaning: an explicit
+// The credential option the client's scheme binds keeps its meaning: an explicit
 // credential given in code. This feature makes it ONE SOURCE among several
-// rather than the only one: when active, the apikey is resolved through a
+// rather than the only one: when active, the credential is resolved through a
 // sekreto chain in which the explicit option (when set) is the FIRST
 // provider - a `memory` store named `options` - so an explicit value always
 // wins, by sekreto's own first-hit rule rather than by special-case logic.
@@ -154,7 +154,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
   private var where: String = "header"
   private var credname: String = "Authorization"
 
-  private var secretname: String = "apikey"
+  private var secretname: String = ""
   private var cache: Boolean = true
   private var sek: Sekreto? = null
 
@@ -235,10 +235,12 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     this.fopts = options
     this.active = FeatureOptions.foptBool(options, "active", false)
 
+    // What prepareAuth places: the config declares auth only where it places
+    // a credential, and the client's scheme gives its kind and placement.
+    val scheme = Option.authScheme(ctx)
     this.declared = Option.configOption(ctx, Option.OPTION["auth"]) is Map<*, *>
-    this.basic = (this.declared && true == Option.configOption(ctx, Option.OPTION["auth.basic"])) ||
-      (ctx.config?.get("schemes") as? List<*>).orEmpty().any { "basic" == (it as? Map<*, *>)?.get("kind") }
-    val where = Option.configOption(ctx, Option.OPTION["auth.in"])
+    this.basic = "basic" == scheme?.get("kind")
+    val where = Struct.getprop(scheme?.get("auth"), "in", null)
     this.where = if ("query" == where || "cookie" == where) where.toString() else "header"
     val credname = Option.configOption(ctx, Option.OPTION["auth.name"])
     this.credname = if (credname is String && "" != credname) credname else "Authorization"
@@ -247,7 +249,8 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
       return
     }
 
-    this.secretname = FeatureOptions.foptStr(options, "name", "apikey")
+    // The provider chain is asked for the credential by its option's id.
+    this.secretname = FeatureOptions.foptStr(options, "name", "").ifEmpty { Option.slotId(scheme) ?: "" }
     this.cache = FeatureOptions.foptBool(options, "cache", true)
 
     val xopts = FeatureOptions.foptMap(options, "exchange")
@@ -279,15 +282,15 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     // The explicit credential, when set, is the first store in the chain.
     //
     // WHICH option that is depends on the exchange. Without one, the secret
-    // being resolved IS the credential the transport sends, so `apikey` is
-    // it. With one, the secret is a REFRESH token, or the client's own id and
-    // secret, and `apikey` means the opposite thing - an access token the
-    // caller already holds - so the explicit seats belong to the exchange's
-    // options, and apikey is left alone to serve as the starting access
-    // token (see hold).
+    // being resolved IS the credential the transport sends, so the scheme's
+    // credential option is it. With one, the secret is a REFRESH token, or
+    // the client's own id and secret, and the credential option means the
+    // opposite thing - an access token the caller already holds - so the
+    // explicit seats belong to the exchange's options, and the credential is
+    // left alone to serve as the starting access token (see hold).
     val x = this.exchange
     val seats = when {
-      null == x -> listOf(this.secretname to (Option.option(ctx, Option.OPTION["apikey"]) as? String ?: ""))
+      null == x -> listOf(this.secretname to (Option.slotOption(ctx, scheme) as? String ?: ""))
       x.client -> listOf(
         CLIENT_ID to FeatureOptions.foptStr(xopts, "clientid", ""),
         CLIENT_SECRET to FeatureOptions.foptStr(xopts, "clientsecret", ""),
@@ -449,10 +452,9 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     }
   }
 
-  // prepareAuth's decision: auth the config declares, not suppressed by
-  // `auth: null`.
+  // prepareAuth's decision: auth the config declares, not switched off by the caller.
   private fun authon(): Boolean =
-    this.declared && null != Option.option(this.rootctx, Option.OPTION["auth"])
+    this.declared && false != Option.option(this.rootctx, Option.OPTION["auth.active"])
 
   // Resolve once, reporting whether a credential came out of it. That
   // boolean is the whole of what resolve() needs to tell a cacheable HIT
@@ -482,7 +484,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
       this.lock.withLock {
         // An UNCACHED miss after an earlier hit is a revocation: the chain
         // now says no provider has the secret, so the resolved value must
-        // not keep going out on the wire. (An explicit apikey OPTION is
+        // not keep going out on the wire. (An explicit credential OPTION is
         // never lost here - it seats FIRST in the chain as a memory
         // provider, so the chain HITS while one is set and this branch is
         // unreachable.)
@@ -492,7 +494,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     }
 
     // Exchanging: what the chain resolved is the REFRESH token, kept for
-    // every later purchase. A miss is not fatal here - an explicit `apikey`
+    // every later purchase. A miss is not fatal here - an explicit credential
     // may already hold a usable access token, and the API is what gets to
     // say whether it does.
     this.refresh = found ?: ""
@@ -510,7 +512,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     var apikey = getcred()
     if ("" == apikey) {
       // A starting access token supplied as the OPTION.
-      val given = Option.option(this.rootctx, Option.OPTION["apikey"])
+      val given = Option.slotOption(this.rootctx, Option.authScheme(this.rootctx))
       if (given is String) {
         apikey = given
       }
@@ -550,7 +552,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     renew()
 
     // Inject the resolved credential into THIS request, where prepareAuth
-    // placed the options apikey; the chain-resolved value lives in feature
+    // placed the credential option; the chain-resolved value lives in feature
     // state instead (see `cred`), so the wrapper writes it here - same
     // construction, same suppression rules - and the shared options map
     // stays untouched.
@@ -657,11 +659,11 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
   // Where prepareAuth placed the credential the API refused: a header, the
   // query of the URL sent again, or the cookie.
   private fun reauth(url: String, fetchdef: MutableMap<String, Any?>, token: String): String {
-    // Suppressed auth means NO credential, the same answer prepareAuth gives.
-    // Reached defensively - withrefresh does not retry at all when auth is
-    // null - but this is the function that writes the credential, so it is
-    // where the rule has to hold.
-    val on = authon() && Option.option(this.rootctx, Option.OPTION["auth"]) is Map<*, *>
+    // Auth switched off means NO credential, the same answer prepareAuth
+    // gives. Reached defensively - withrefresh does not retry at all when
+    // auth is off - but this is the function that writes the credential, so
+    // it is where the rule has to hold.
+    val on = authon()
     val given = Option.option(this.rootctx, Option.OPTION["auth.name"])
     val name = if (given is String && "" != given) given else this.credname
 
@@ -685,8 +687,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     val header =
       if (given is String && "" != given) given.lowercase() else "authorization"
 
-    val value = if (this.basic && true == Option.option(this.rootctx, Option.OPTION["auth.basic"]))
-      pair(token) else token
+    val value = if (this.basic) pair(token) else token
 
     val prefix = Option.option(this.rootctx, Option.OPTION["auth.prefix"])
     headers[header] =
@@ -694,10 +695,10 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     return url
   }
 
-  // Under Basic the token is the key half, as apikey is: prepareAuth's pair.
+  // Under Basic the token is the user half: prepareAuth's pair.
   private fun pair(token: String): String {
-    val secret = Option.option(this.rootctx, Option.OPTION["password"]) as? String ?: ""
-    val pair = Base64.getEncoder().encodeToString("$token:$secret".toByteArray(Charsets.UTF_8))
+    val pass = Option.slotOption(this.rootctx, Option.authScheme(this.rootctx), "pass") as? String ?: ""
+    val pair = Base64.getEncoder().encodeToString("$token:$pass".toByteArray(Charsets.UTF_8))
     register(pair)
     return pair
   }
@@ -811,19 +812,19 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
 
     if (x.client) {
       for ((held, name, option) in listOf(
-        Triple(clientid, CLIENT_ID, "clientid"),
-        Triple(clientsecret, CLIENT_SECRET, "clientsecret"),
+        Triple(clientid, CLIENT_ID, "exchange.clientid"),
+        Triple(clientsecret, CLIENT_SECRET, "exchange.clientsecret"),
       )) {
         if ("" == held) {
           throw SekretoError(
             "secrets: no client credentials: the provider chain has no '" + name +
-              "', and " + Option.featurePath("secrets", "exchange") + "." + option + " is unset")
+              "', and " + Option.featurePath("secrets", option) + " is unset")
         }
       }
     } else if ("" == this.refresh) {
       throw SekretoError(
         "secrets: no refresh token: the provider chain has no '" +
-          this.secretname + "', and " + Option.featurePath("secrets", "exchange") + ".refresh is unset")
+          this.secretname + "', and " + Option.featurePath("secrets", "exchange.refresh") + " is unset")
     }
 
     // Without exchange.url the token endpoint is RELATIVE to the base, which

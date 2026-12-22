@@ -8,13 +8,20 @@ import SCALAPACKAGE.utility.OptionUtility.{ENTRIES, path, walk}
 
 object MakeOptions {
 
-  private val CLEAN = List("active", "keys", "values", "mask", "hint", "min")
-
   // The auth options a scheme sets, by the key after `auth.` in each option's id.
-  private val SCHEME_AUTH = List("prefix", "basic", "in", "name")
+  private val SCHEME_AUTH = List("prefix", "name")
 
   // A credential is one by its record, wherever the model moves it.
   private lazy val SECRETS: List[OptionEntry] = ENTRIES.filter(e => e.active && e.secret)
+
+  // The options whose type the spec cannot default: lists and integers.
+  private lazy val TYPED: List[OptionEntry] = ENTRIES.filter(e => e.active && e.default != null)
+
+  private lazy val CLEAN_DEFAULTS: JMap[String, Object] = Clean.cleanDefaults()
+
+  // The clean settings, wherever the model places them.
+  private lazy val CLEAN_PATHS: List[String] =
+    "clean" :: CLEAN_DEFAULTS.keySet().asScala.toList.map(key => path("clean." + key))
 
   // The secrets feature supplies the credential at the transport, after the
   // construction check and the auth step.
@@ -96,15 +103,6 @@ object MakeOptions {
 
     var opts = Struct.clone(options).asInstanceOf[JMap[String, Object]]
 
-    // `auth: null` is the documented way to suppress auth outright, and
-    // prepareAuth honours it before it ever reads the apikey. It cannot survive
-    // validate: a stored null reads as "no value", so the optspec `auth`
-    // default fires and the suppression becomes "use the default auth" -
-    // transmitting the credential the caller withheld. Withhold the key for
-    // validate, then put the null back. Same fix as ts/js/go/java makeOptions.
-    val authSuppressed = suppressed(options, path("auth"))
-    if (authSuppressed) remove(opts, path("auth"))
-
     val config = if (ctx.config == null) new LinkedHashMap[String, Object]() else ctx.config
     var cfgopts = Helpers.toMapAny(config.get("options")) match {
       case null => new LinkedHashMap[String, Object]()
@@ -117,16 +115,21 @@ object MakeOptions {
     }
 
     // The registry exists BEFORE validation, so rejecting a mistyped credential
-    // is clean too. An absent setting is left out, or merge would erase the defaults.
-    val layers = new ArrayList[Object]()
-    layers.add(new LinkedHashMap[String, Object]())
-    layers.add(layer(Schema.optspec))
-    layers.add(Struct.clone(layer(cfgopts)))
-    layers.add(layer(opts))
-    val cleancfg = Clean.makeCleanConfig(Struct.merge(layers))
-    addSensitiveOptions(cleancfg, withoutClean(opts))
-    for (values <- List(read(cfgopts, "clean.values"), read(opts, "clean.values"))) {
-      for (raw <- Clean.splitvalues(values)) Clean.registerValue(cleancfg, raw)
+    // is clean too. A setting of another type than its default's is refused
+    // below, and masks nothing meanwhile.
+    val cleanopts = new LinkedHashMap[String, Object](CLEAN_DEFAULTS)
+    for (layer <- List(cfgopts, opts)) {
+      CLEAN_DEFAULTS.forEach((key, dflt) => {
+        val value = read(layer, "clean." + key)
+        if (value != null && OptionUtility.kindOf(value) == OptionUtility.kindOf(dflt)) {
+          cleanopts.put(key, value)
+        }
+      })
+    }
+    val cleancfg = Clean.makeCleanConfig(cleanopts)
+    addSensitiveOptions(cleancfg, settings(opts))
+    for (raw <- Clean.cleanValues(read(cfgopts, "clean.values")) ++ Clean.cleanValues(read(opts, "clean.values"))) {
+      Clean.registerValue(cleancfg, raw)
     }
     val refuse = (code: String, msg: String) =>
       new SdkError(code, Clean.cleanWith(cleancfg, msg).asInstanceOf[String], ctx)
@@ -160,14 +163,20 @@ object MakeOptions {
     }
     addSecrets(cleancfg, opts)
 
-    // Refused before validation: a moved or retired option, naming where it is set now.
+    // Refused before validation: an option in a former form, at a former path,
+    // retired, or one no scheme of the SDK reads, naming what to set now.
     val refused = OptionUtility.refusedOption(opts)
     if (refused != null) {
-      val entry = refused.entry
-      throw (if (refused.moved) refuse("option_moved", sdkname + ": the " + refused.at +
-        " option has moved: set " + entry.path + " instead")
-      else refuse("option_retired", sdkname + ": the " + refused.at + " option is retired" +
-        (if ("" == entry.retired) "" else ": " + entry.retired)))
+      throw refuse(refused.code, sdkname + ": the " + refused.at + " option " + refused.text)
+    }
+
+    // Either switch puts the client in test mode; the mock transport is on
+    // unless the caller switched the feature off itself.
+    if (java.lang.Boolean.TRUE == read(opts, "test.active") &&
+        Helpers.toMapAny(config.get("feature")) != null &&
+        Helpers.toMapAny(config.get("feature")).get("test") != null &&
+        !OptionUtility.has(opts, OptionUtility.featurePath("test", "active"))) {
+      place(opts, OptionUtility.featurePath("test", "active"), java.lang.Boolean.TRUE)
     }
 
     val fdefaults = featureDefaults(config.get("feature"), opts.get("feature"))
@@ -195,29 +204,25 @@ object MakeOptions {
     // makeOptions validates AGAINST the spec, never writing into it.
     val optspec = Schema.optspec
 
-    // Preserve system.fetch before merge/validate.
+    // Preserve system.fetch before validate.
     val sysFetch = read(opts, "system.fetch") match {
       case u if u eq Struct.UNDEF => null
       case f => f
     }
 
-    val mergeList = new ArrayList[Object]()
-    mergeList.add(new LinkedHashMap[String, Object]())
     // CLONE the config side: `config` is a process-wide singleton
-    // (Config.sharedConfig) and merge uses its nested maps as merge TARGETS, so
-    // without this one client's options (headers, server, ...) are written into
-    // the shared config and inherited by every client constructed afterwards.
-    mergeList.add(Struct.clone(cfgopts))
-    mergeList.add(opts)
-    val merged = Struct.merge(mergeList)
-    merged match {
-      case m: JMap[_, _] => addSecrets(cleancfg, m.asInstanceOf[JMap[String, Object]])
-      case _ =>
+    // (Config.sharedConfig), and the overlay keeps a map it does not replace,
+    // so without this one client's options (headers, server, ...) are written
+    // into the shared config and inherited by every client constructed afterwards.
+    opts = overlay(Struct.clone(cfgopts), opts).asInstanceOf[JMap[String, Object]]
+    for (entry <- TYPED if !OptionUtility.has(opts, entry.path)) {
+      place(opts, entry.path, Struct.clone(entry.default))
     }
+    addSecrets(cleancfg, opts)
 
     // A rejection quotes the value it rejected.
     val validated =
-      try Struct.validate(merged, givenOptspec(optspec, merged))
+      try Struct.validate(opts, givenOptspec(optspec, opts))
       catch {
         case err: RuntimeException =>
           val text = if (err.getMessage == null) String.valueOf(err) else err.getMessage
@@ -228,8 +233,7 @@ object MakeOptions {
     // ts defaults this to its global fetch; the JVM has none, so Fetcher's own serves.
     if (sysFetch != null) place(opts, path("system.fetch"), sysFetch)
 
-    // Restore the suppression the optspec default would otherwise erase.
-    if (authSuppressed) place(opts, path("auth"), null)
+    val authoff = java.lang.Boolean.FALSE == read(opts, "auth.active")
 
     val testmode = java.lang.Boolean.TRUE == read(opts, "test.active") ||
       java.lang.Boolean.TRUE == read(opts, "feature.test.active")
@@ -242,8 +246,8 @@ object MakeOptions {
       throw refuse("option_required", sdkname + ": the " + entry.path + " option is required"))
 
     // A server named by the caller gives the base URL, unless the caller gave
-    // one, and its own variables' defaults.
-    var server = read(opts, "server.name")
+    // one, and its variables' defaults, beneath the caller's.
+    var variables = read(opts, "server.variable")
     read(options, "server.name") match {
       case wanted: String =>
         val names = new ArrayList[String]()
@@ -262,7 +266,11 @@ object MakeOptions {
           case b: String if b.nonEmpty =>
           case _ => place(opts, path("base"), named.get("url"))
         }
-        server = named.get("variables")
+        variables = overlay(Struct.clone(named.get("variables") match {
+          case null => new LinkedHashMap[String, Object]()
+          case v => v
+        }), read(options, "server.variable"))
+        place(opts, path("server.variable"), variables)
       case _ =>
     }
 
@@ -271,7 +279,7 @@ object MakeOptions {
     // in test mode, where it becomes test-<name>.
     read(opts, "base") match {
       case base: String if base.contains("{") =>
-        val vars = Helpers.toMapAny(server)
+        val vars = Helpers.toMapAny(variables)
         val resolved = SERVER_VAR.replaceAllIn(base, (m: scala.util.matching.Regex.Match) => {
           val name = m.group(1)
           val value = (if (vars == null) null else vars.get(name)) match {
@@ -281,10 +289,10 @@ object MakeOptions {
           val filled =
             if ("" != value) value
             else if (testmode) "test-" + name
-            else throw new SdkError("server_var_required",
+            else throw refuse("server_var_required",
               sdkname + ": the server variable '" + name + "' is required: the API base URL is '" +
-                base + "' - pass " + passed(path("server.name"),
-                  "java.util.Map.of(\"" + name + "\", \"...\")") + " in the SDK options", ctx)
+                base + "' — pass " + passed(path("server.variable"), "{ " + name + ": '...' }") +
+                " in the SDK options")
           scala.util.matching.Regex.quoteReplacement(filled)
         })
         place(opts, path("base"), resolved)
@@ -341,14 +349,14 @@ object MakeOptions {
         }
       case _ =>
     }
-    if (!missing.isEmpty && !authSuppressed && !testmode && !secretsActive(opts)) {
+    if (!missing.isEmpty && !authoff && !testmode && !secretsActive(opts)) {
       throw refuse("auth_required", sdkname + ": the API requires a credential: set the " +
         String.join(" and ", missing) + " option" + (if (missing.size > 1) "s" else "") +
-        ", or, for a client that calls only endpoints needing no credential, pass " +
-        passed(path("auth"), "null"))
+        ", or, for a client that calls only endpoints needing no credential, set " +
+        path("auth.active") + " to false")
     }
 
-    if (scheme != null && !authSuppressed) {
+    if (scheme != null && !authoff) {
       place(opts, path("auth.scheme"), scheme.get("name"))
       if ("hmac" == scheme.get("kind") && !testmode &&
           java.lang.Boolean.TRUE != read(opts, "feature.hmac.active")) {
@@ -388,18 +396,30 @@ object MakeOptions {
       featureorder.addAll(rest)
     }
 
-    // Beside the options, not in them: optionsMap hands them to callers.
+    // Beside the options, not in them: options() hands them to callers.
     ctx.cleancfg = cleancfg
 
     // Again over the merged result: the config's own defaults can carry one.
-    addSensitiveOptions(cleancfg, withoutClean(opts))
+    addSensitiveOptions(cleancfg, settings(opts))
 
     // Last, once the options are final: each is read here, once, by its path.
     ctx.optable = OptionUtility.makeOptionTable(opts, featureorder, testmode,
-      if (scheme == null || authSuppressed) null else Struct.clone(scheme).asInstanceOf[JMap[String, Object]],
+      if (scheme == null || authoff) null else Struct.clone(scheme).asInstanceOf[JMap[String, Object]],
       OptionUtility.allowSet(read(opts, "allow.method")), OptionUtility.allowSet(read(opts, "allow.op")))
 
     opts
+  }
+
+  // The over values on base, which it changes: maps merge at every depth, and
+  // anything else, a list among them, replaces what is beneath it.
+  private[utility] def overlay(base: Object, over: Object): Object = (base, over) match {
+    case (_, null) => base
+    case (b: JMap[_, _], o: JMap[_, _]) =>
+      val out = b.asInstanceOf[JMap[String, Object]]
+      o.asInstanceOf[JMap[String, Object]].forEach((key, value) =>
+        out.put(key, if (value == null) null else overlay(out.get(key), value)))
+      out
+    case _ => over
   }
 
   private def maps(v: Object): List[JMap[String, Object]] = v match {
@@ -413,7 +433,7 @@ object MakeOptions {
   }
 
   // prepareAuth places a credential where the primary scheme does, and nowhere else.
-  private def where(auth: Object): String = Helpers.toMapAny(auth) match {
+  private def where(scheme: JMap[String, Object]): String = Helpers.toMapAny(scheme.get("auth")) match {
     case null => "header"
     case m => m.get("in") match { case w: String if w.nonEmpty => w; case _ => "header" }
   }
@@ -424,7 +444,7 @@ object MakeOptions {
       passed: JMap[String, Object], sdkname: String,
       refuse: (String, String) => SdkError): JMap[String, Object] = {
     val schemes = maps(config.get("schemes"))
-    if (suppressed(passed, path("auth")) || schemes.isEmpty) return null
+    if (java.lang.Boolean.FALSE == read(passed, "auth.active") || schemes.isEmpty) return null
 
     val servers = maps(config.get("servers"))
     val server = read(passed, "server.name") match {
@@ -449,13 +469,10 @@ object MakeOptions {
         "': the API declares " + (if (names.isEmpty) "none" else names.mkString(", ")))
     }
 
-    val primary = read(config.get("options"), "auth.in") match {
-      case w: String if w.nonEmpty => w
-      case _ => "header"
-    }
-    if ("hmac" != found.get("kind") && where(found.get("auth")) != primary) {
+    val primary = where(schemes.head)
+    if ("hmac" != found.get("kind") && where(found) != primary) {
       throw refuse("scheme_placement", sdkname + ": the auth scheme '" + name +
-        "' sends its credential in the " + where(found.get("auth")) +
+        "' sends its credential in the " + where(found) +
         ", and this client places one in the " + primary)
     }
     found
@@ -465,7 +482,6 @@ object MakeOptions {
   // the scheme's, each at its option's path.
   private def schemeAuth(cfgopts: JMap[String, Object], auth: JMap[String, Object]): JMap[String, Object] = {
     val out = Struct.clone(cfgopts).asInstanceOf[JMap[String, Object]]
-    place(out, path("auth"), new LinkedHashMap[String, Object]())
     for (key <- SCHEME_AUTH) {
       auth.get(key) match {
         case null => remove(out, path("auth." + key))
@@ -478,32 +494,12 @@ object MakeOptions {
   // An option's value at its path in a map, by its id.
   private def read(map: Object, id: String): Object = walk(map, path(id))
 
-  // The clean settings a map sets, by key.
-  private def layer(map: Object): JMap[String, Object] = {
-    val out = new LinkedHashMap[String, Object]()
-    for (key <- CLEAN) {
-      val value = read(map, "clean." + key)
-      if (value != null) out.put(key, value)
-    }
-    out
-  }
-
   private def addSecrets(cleancfg: CleanConfig, opts: JMap[String, Object]): Unit =
     for (entry <- SECRETS) Clean.addSecret(cleancfg, walk(opts, entry.path))
 
-  private def suppressed(map: JMap[String, Object], at: String): Boolean =
-    OptionUtility.has(map, at) && null == walk(map, at)
-
-  // A value as a caller passes it at a path: options.put("a", java.util.Map.of("b", value)).
-  private def passed(at: String, value: String): String = {
-    val keys = at.split("\\.", -1)
-    var inner = value
-    for (i <- keys.length - 1 until 0 by -1) {
-      inner = (if ("null" == inner) "java.util.Collections.singletonMap(\"" else "java.util.Map.of(\"") +
-        keys(i) + "\", " + inner + ")"
-    }
-    "options.put(\"" + keys(0) + "\", " + inner + ")"
-  }
+  // A value as a caller passes it at a path: `{ a: { b: value } }`.
+  private def passed(at: String, value: String): String =
+    at.split("\\.", -1).foldRight(value)((key, inner) => "{ " + key + ": " + inner + " }")
 
   // Sets a value at a path, making the maps on the way.
   private def place(map: JMap[String, Object], at: String, value: Object): Unit = {
@@ -572,8 +568,8 @@ object MakeOptions {
       (least match { case n: Number => 1.0 == n.doubleValue; case _ => false })
   }
 
-  // The model's options for a feature sit beneath the caller's, key by key: a
-  // key the caller sets replaces the default whole, so a list is never merged.
+  // The model's options for a feature sit beneath the caller's: maps merge at
+  // every depth, and a list or a scalar the caller sets replaces the default whole.
   private def featureDefaults(cfgfeature: Object, feature: Object): JMap[String, Object] = {
     if (feature != null && !feature.isInstanceOf[JMap[?, ?]]) return null
     val out = new LinkedHashMap[String, Object]()
@@ -586,18 +582,15 @@ object MakeOptions {
       val skip = dflt == null ||
         (supplied == null && java.lang.Boolean.TRUE != dflt.get("active")) ||
         (supplied != null && !supplied.isInstanceOf[JMap[?, ?]])
-      if (!skip) {
-        val merged = new LinkedHashMap[String, Object](Helpers.toMapAny(Struct.clone(dflt)))
-        if (supplied != null) merged.putAll(supplied.asInstanceOf[JMap[String, Object]])
-        out.put(name, merged)
-      }
+      if (!skip) out.put(name, overlay(Struct.clone(dflt), supplied))
     })
     out
   }
 
-  // The options without the clean settings, wherever the model places them.
-  private def withoutClean(map: JMap[String, Object]): JMap[String, Object] =
-    CLEAN.foldLeft(omit(map, "clean"))((out, key) => withoutPath(out, path("clean." + key)))
+  // The options registration reads: without the clean settings, wherever the
+  // model places them.
+  private def settings(map: JMap[String, Object]): JMap[String, Object] =
+    CLEAN_PATHS.foldLeft(map)((out, at) => withoutPath(out, at))
 
   // A copy without the value at a path, copying each map on the way.
   private def withoutPath(map: JMap[String, Object], at: String): JMap[String, Object] = {
@@ -614,13 +607,11 @@ object MakeOptions {
   }
 
   // A feature's name is not a field name: a feature called `secrets` does not
-  // make every one of its options a secret. Entity blocks (entity settings,
-  // seeded records) hold no credential, and nor do rbac's rules, keyed by
-  // entity and operation names.
+  // make every one of its options a secret. The test feature's entity data
+  // holds no credential, and nor do rbac's rules, keyed by entity and
+  // operation names.
   private def addSensitiveOptions(cfg: CleanConfig, m: JMap[String, Object]): Unit = {
-    val top = omit(m, "feature", "entity")
-    if (top.containsKey("test")) top.put("test", plain(top.get("test"), null))
-    Clean.addSensitiveWith(cfg, top)
+    Clean.addSensitiveWith(cfg, omit(m, "feature"))
     m.get("feature") match {
       case fm: JMap[_, _] =>
         fm.asInstanceOf[JMap[Object, Object]].forEach((k, v) => Clean.addSensitiveWith(cfg, plain(v, String.valueOf(k))))

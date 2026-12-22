@@ -69,10 +69,35 @@ final class PrimaryUtilityTest: XCTestCase {
     utility = client.getUtility()
   }
 
+  // The options a case gives, by id or by an earlier path, where this SDK sets
+  // them, with what makeOptions returns; an error naming an option by an
+  // earlier name names it by today's.
+  private static func translated(_ name: String, _ group: Value) -> Value {
+    for kase in group.asMap?.entries["set"]?.asList?.items.compactMap({ $0.asMap }) ?? [] {
+      for keys in [["ctx"], ["in"], ["in", "config"]] {
+        var holder: VMap? = kase
+        for key in keys { holder = holder?.entries[key]?.asMap }
+        if let holder = holder, let options = holder.entries["options"]?.asMap {
+          holder.entries["options"] = .map(SdkRunner.translated(options))
+        }
+      }
+      if "makeOptions" == name, let match = kase.entries["match"]?.asMap,
+        let out = match.entries["out"]?.asMap
+      {
+        match.entries["out"] = .map(SdkRunner.translated(out))
+      }
+      if let err = kase.entries["err"]?.asString {
+        kase.entries["err"] = .string(SdkRunner.renamedText(err))
+      }
+    }
+    return group
+  }
+
   // Run one corpus section through the vendored engine, failing loudly when
-  // it would run ZERO cases.
+  // it would run ZERO cases. A `scheme` given is the one the subject's own
+  // client was pinned to.
   private func runsection(
-    _ name: String, _ subject: @escaping OmniResolver.Subject,
+    _ name: String, scheme: Value? = nil, _ subject: @escaping OmniResolver.Subject,
     file: StaticString = #filePath, line: UInt = #line
   ) {
     do {
@@ -94,9 +119,10 @@ final class PrimaryUtilityTest: XCTestCase {
           ".sdk/test/primary/", file: file, line: line)
       }
       if 0 == count { return }
+      basic = basic.mapping { PrimaryUtilityTest.translated(name, $0) }
 
       if "prepareAuth" == name {
-        guard let cred = try authCredential() else {
+        guard let cred = try authCredential(scheme) else {
           return XCTFail("prepareAuth placed no credential in headers or query",
             file: file, line: line)
         }
@@ -111,13 +137,16 @@ final class PrimaryUtilityTest: XCTestCase {
     }
   }
 
-  // Where this SDK's prepareAuth puts the credential, probed once over empty
-  // headers and query. `pair` is the `<scheme>=` lead-in of a cookie
-  // credential, which rides the header bag under "cookie".
-  private func authCredential() throws -> (query: Bool, name: String, pair: String)? {
-    let probeopts = vm(("apikey", .string("PROBE")),
-      ("auth", .map(vm(("prefix", .string("")), ("basic", .bool(false))))))
-    let probe = try ProjectNameSDK.testSDK(nil, SdkRunner.atPath(SdkRunner.keyed(probeopts) ?? probeopts))
+  // Where this SDK's prepareAuth puts the credential under `scheme` (the first
+  // by default), probed once over empty headers and query. `pair` is the
+  // `<scheme>=` lead-in of a cookie credential, which rides the header bag
+  // under "cookie".
+  private func authCredential(_ scheme: Value?) throws -> (query: Bool, name: String, pair: String)? {
+    let auth = vm(("prefix", .string("")))
+    if let scheme = scheme { auth.entries["scheme"] = scheme }
+    let probeopts = SdkRunner.credential(.string("PROBE"), .noval, SdkRunner.schemeNamed(scheme))
+    probeopts.entries["auth"] = .map(auth)
+    let probe = try ProjectNameSDK.testSDK(nil, SdkRunner.atPath(probeopts))
     let utility = probe.getUtility()
     let ctx = utility.makeContext(["opname": "load", "client": probe, "utility": utility],
       probe.getRootCtx())
@@ -135,10 +164,10 @@ final class PrimaryUtilityTest: XCTestCase {
     return nil
   }
 
-  // The DEF.setup options a section names, as SDK options.
-  private func setupOptions(_ name: String, _ key: String) throws -> VMap? {
-    try PrimaryUtilityTest.primaryRun().spec
-      .get([name, "DEF", "setup", key]).value.asMap
+  // The DEF.setup options a section names, where this SDK sets them.
+  private func setupOptions(_ name: String, _ key: String) throws -> VMap {
+    SdkRunner.translated(try PrimaryUtilityTest.primaryRun().spec
+      .get([name, "DEF", "setup", key]).value.asMap)
   }
 
   // MARK: - Local helpers
@@ -352,7 +381,7 @@ final class PrimaryUtilityTest: XCTestCase {
         + client.features.map { $0.getName() }.joined(separator: ","))
     XCTAssertTrue(initCalled,
       "the extended feature was installed but never initialised")
-    XCTAssertFalse(isNil(gp(SdkRunner.atHome(client.optionsMap()), "extend")),
+    XCTAssertFalse(isNil(gp(SdkRunner.atHome(client.options()), "extend")),
       "options.extend was validated away by makeOptions")
   }
 
@@ -389,7 +418,7 @@ final class PrimaryUtilityTest: XCTestCase {
     // Concrete base: a live construction must satisfy any server variables a
     // templated base URL declares; a literal base sidesteps the requirement.
     let opts = VMap()
-    opts.entries["auth"] = .null
+    opts.entries["auth"] = .map(vm(("active", .bool(false))))
     opts.entries["base"] = .string("http://localhost:8080")
     opts.entries["system"] = .map(vm(("fetch", .nat(fetch))))
     let liveClient = try ProjectNameSDK(SdkRunner.atPath(opts))
@@ -413,7 +442,7 @@ final class PrimaryUtilityTest: XCTestCase {
     // Concrete base: a live construction must satisfy any server variables a
     // templated base URL declares; a literal base sidesteps the requirement.
     let opts = VMap()
-    opts.entries["auth"] = .null
+    opts.entries["auth"] = .map(vm(("active", .bool(false))))
     opts.entries["base"] = .string("http://localhost:8080")
     opts.entries["system"] = .map(vm(("fetch", .nat(fetch))))
     let blockedClient = try ProjectNameSDK(SdkRunner.atPath(opts))
@@ -493,7 +522,7 @@ final class PrimaryUtilityTest: XCTestCase {
     }
 
     let opts = VMap()
-    opts.entries["auth"] = .null
+    opts.entries["auth"] = .map(vm(("active", .bool(false))))
     opts.entries["base"] = .string(base)
     let liveClient = try ProjectNameSDK(SdkRunner.atPath(opts))
     let liveUtility = liveClient.getUtility()
@@ -637,10 +666,14 @@ final class PrimaryUtilityTest: XCTestCase {
       close(otherfd)
     }
 
-    let opts = VMap(options.entries)
+    // The secret as a caller's is registered: as the credential, and as a
+    // value to clean where this SDK binds none.
+    let secret = Value.string(PrimaryUtilityTest.redirectSecret)
+    let opts = SdkRunner.credential(secret, secret)
+    SdkRunner.place(opts, "clean", .map(vm(("values", .list([secret])))))
+    for (key, val) in options.entries { SdkRunner.place(opts, key, val) }
     opts.entries["base"] = .string(apibase)
-    opts.entries["apikey"] = .string(PrimaryUtilityTest.redirectSecret)
-    opts.entries["auth"] = .null
+    opts.entries["auth"] = .map(vm(("active", .bool(false))))
     let liveClient = try ProjectNameSDK(SdkRunner.atPath(opts))
     let liveUtility = liveClient.getUtility()
     let ctx = liveUtility.makeContext(["opname": "load"], liveClient.getRootCtx())
@@ -707,7 +740,7 @@ final class PrimaryUtilityTest: XCTestCase {
   // Nothing listens on port 9: a request the guard let through fails there.
   func testFetcherGetOnlyGuard() throws {
     let opts = VMap()
-    opts.entries["auth"] = .null
+    opts.entries["auth"] = .map(vm(("active", .bool(false))))
     opts.entries["base"] = .string("http://127.0.0.1:9")
     let liveClient = try ProjectNameSDK(SdkRunner.atPath(opts))
     let liveUtility = liveClient.getUtility()
@@ -834,24 +867,19 @@ final class PrimaryUtilityTest: XCTestCase {
     runsection("makeOptions") { args in
       let inMap = args.first?.asMap ?? VMap()
       var nctx: [String: Any?] = [:]
-      if let o = inMap.entries["options"]?.asMap { nctx["options"] = SdkRunner.atPath(o) }
-      if let c = inMap.entries["config"]?.asMap {
-        let config = VMap(c.entries)
-        if let o = c.entries["options"]?.asMap { config.entries["options"] = .map(SdkRunner.atPath(o)) }
-        nctx["config"] = config
-      }
+      if let o = inMap.entries["options"]?.asMap { nctx["options"] = o }
+      if let c = inMap.entries["config"]?.asMap { nctx["config"] = c }
       let ctx = self.utility.makeContext(nctx, nil)
       ctx.client = self.client
       ctx.utility = self.utility
-      let made = try self.utility.makeOptions(ctx)
-      return .map(SdkRunner.atHome(made))
+      return .map(try self.utility.makeOptions(ctx))
     }
   }
 
   func testMakeRequestBasic() {
     runsection("makeRequest") { args in
       let ctx = OmniResolver.omniCtx(args[0], self.client, self.utility)
-      ctx.options = self.client.optionsMap()
+      ctx.options = self.client.options()
 
       _ = try self.utility.makeRequest(ctx)
 
@@ -924,7 +952,7 @@ final class PrimaryUtilityTest: XCTestCase {
 
     runsection("makeSpec") { args in
       let ctx = OmniResolver.omniCtx(args[0], specClient, specUtility)
-      ctx.options = specClient.optionsMap()
+      ctx.options = specClient.options()
 
       _ = try specUtility.makeSpec(ctx)
 
@@ -1017,15 +1045,20 @@ final class PrimaryUtilityTest: XCTestCase {
       throw XCTSkip("this SDK's config declares no auth, so it places no credential")
     }
 
+    // The case sends its key as given: a scheme that encodes or signs it cannot.
     let setup = try setupOptions("prepareAuth", "a")
-    guard let setupOpts = SdkRunner.keyed(setup) else {
-      throw XCTSkip(SdkRunner.UNKEYED)
+    guard let setupOpts = SdkRunner.keyed(setup, SdkRunner.RAW) else {
+      throw XCTSkip(nil == SdkRunner.keyed(setup) ? SdkRunner.UNKEYED : SdkRunner.UNRAW)
     }
     let authClient = try ProjectNameSDK.testSDK(nil, SdkRunner.atPath(setupOpts))
     let authUtility = authClient.getUtility()
 
-    runsection("prepareAuth") { args in
+    // The probe asks prepareAuth under the scheme this client chose.
+    let scheme = optionWalk(.map(authClient.options()), SdkRunner.pathOf("auth.scheme"))
+    runsection("prepareAuth", scheme: scheme.isNoval ? nil : scheme) { args in
       let ctx = OmniResolver.omniCtx(args[0], authClient, authUtility)
+      // The client's own option table, scheme and all.
+      ctx.optable = authClient.getRootCtx().optable
 
       _ = try authUtility.prepareAuth(ctx)
 

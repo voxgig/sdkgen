@@ -126,7 +126,7 @@ public class PipelineTest
             ctx.Optable = null;
             ctx.Options = TestRunner.AtPath(new Dictionary<string, object?>
             {
-                ["allow"] = new Dictionary<string, object?> { ["op"] = allow },
+                ["allow"] = new Dictionary<string, object?> { ["op"] = new List<object?> { allow } },
             });
             ctx.Reqmatch = reqmatch;
             ctx.Match = new Dictionary<string, object?>();
@@ -801,60 +801,64 @@ public class PipelineTest
     private static object? AuthScheme(Dictionary<string, object?> sdkopts) =>
         (sdkopts.GetValueOrDefault("auth") as Dictionary<string, object?>)?.GetValueOrDefault("scheme");
 
+    // The scheme decides what goes out: a key or a token as it is, HTTP
+    // Basic the user and password joined and base64-encoded (RFC 7617).
+    private static bool Basic(Dictionary<string, object?>? sdkopts) =>
+        "basic".Equals(StructUtils.GetProp(TestRunner.SchemeOf(TestRunner.AtPath(sdkopts)), "kind"));
+
+    private static string Sent(Dictionary<string, object?>? sdkopts, string key, string? pass = null) =>
+        Basic(sdkopts) ? Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(key + ":" + (pass ?? ""))) : key;
+
+    // The credential the first scheme binds, with auth options of the test's own.
+    private static Dictionary<string, object?> AuthOpts(object? key, Dictionary<string, object?> auth,
+        object? pass = null)
+    {
+        var opts = TestRunner.Credential(key, pass);
+        opts["auth"] = auth;
+        return opts;
+    }
+
     [Fact]
     public void PrepareAuthGuardsMissingSpec()
     {
-        var (client, utility) = PlClient(new Dictionary<string, object?>
-        {
-            ["apikey"] = "K",
-        });
+        var (client, utility) = PlClient(TestRunner.Credential("K"));
         var ctx = PlCtx(client, utility, null);
         ctx.Spec = null;
         Assert.Equal("auth_no_spec", ErrCode(() => utility.PrepareAuth(ctx)));
     }
 
     [Fact]
-    public void PrepareAuthApikeyWithPrefixSpaceJoined()
+    public void PrepareAuthCredentialWithPrefixSpaceJoined()
     {
-        var sdkopts = AuthKeyed(new Dictionary<string, object?>
-        {
-            ["apikey"] = "K",
-            ["auth"] = new Dictionary<string, object?> { ["prefix"] = "Bearer", ["basic"] = false },
-        });
+        var sdkopts = AuthKeyed(AuthOpts("K", new Dictionary<string, object?> { ["prefix"] = "Bearer" }));
         if (null == sdkopts) return;
         var cred = AuthCredential.Discover(AuthScheme(sdkopts));
         var (client, utility) = PlClient(sdkopts);
         var ctx = PlCtx(client, utility, null);
         ctx.Spec = AuthSpec(null);
         utility.PrepareAuth(ctx);
-        Assert.Equal(AuthCredential.Expected(cred, "Bearer", "K"), AuthCredential.Actual(ctx.Spec!, cred));
+        Assert.Equal(AuthCredential.Expected(cred, "Bearer", Sent(sdkopts, "K")),
+            AuthCredential.Actual(ctx.Spec!, cred));
     }
 
     [Fact]
-    public void PrepareAuthRawApikeyEmptyPrefixAsIs()
+    public void PrepareAuthRawCredentialEmptyPrefixAsIs()
     {
-        var sdkopts = AuthKeyed(new Dictionary<string, object?>
-        {
-            ["apikey"] = "K",
-            ["auth"] = new Dictionary<string, object?> { ["prefix"] = "", ["basic"] = false },
-        });
+        var sdkopts = AuthKeyed(AuthOpts("K", new Dictionary<string, object?> { ["prefix"] = "" }));
         if (null == sdkopts) return;
         var cred = AuthCredential.Discover(AuthScheme(sdkopts));
         var (client, utility) = PlClient(sdkopts);
         var ctx = PlCtx(client, utility, null);
         ctx.Spec = AuthSpec(null);
         utility.PrepareAuth(ctx);
-        Assert.Equal(AuthCredential.Expected(cred, "", "K"), AuthCredential.Actual(ctx.Spec!, cred));
+        Assert.Equal(AuthCredential.Expected(cred, "", Sent(sdkopts, "K")),
+            AuthCredential.Actual(ctx.Spec!, cred));
     }
 
     [Fact]
-    public void PrepareAuthEmptyApikeyDropsHeader()
+    public void PrepareAuthEmptyCredentialDropsHeader()
     {
-        var sdkopts = AuthKeyed(new Dictionary<string, object?>
-        {
-            ["apikey"] = "",
-            ["auth"] = new Dictionary<string, object?> { ["prefix"] = "Bearer", ["basic"] = false },
-        });
+        var sdkopts = AuthKeyed(AuthOpts("", new Dictionary<string, object?> { ["prefix"] = "Bearer" }));
         if (null == sdkopts) return;
         var cred = AuthCredential.Discover(AuthScheme(sdkopts));
         var (client, utility) = PlClient(sdkopts);
@@ -866,45 +870,20 @@ public class PipelineTest
     }
 
     [Fact]
-    public void PrepareAuthMissingApikeyDropsHeader()
+    public void PrepareAuthMissingCredentialDropsHeader()
     {
         var sdkopts = AuthKeyed(new Dictionary<string, object?>
         {
-            ["apikey"] = "",
-            ["auth"] = new Dictionary<string, object?> { ["prefix"] = "Bearer", ["basic"] = false },
+            ["auth"] = new Dictionary<string, object?> { ["prefix"] = "Bearer" },
         });
         if (null == sdkopts) return;
         var cred = AuthCredential.Discover(AuthScheme(sdkopts));
         var (client, utility) = PlClient(sdkopts);
-        // Removed after the constructor has validated the options, so the
-        // case runs whatever the SDK's own configuration supplies. The rest
-        // are read as given: a context with no table.
-        var options = TestRunner.AtHome(client.OptionsMap());
-        options.Remove("apikey");
-        var ctx = PlCtx(client, utility, null);
-        ctx.Optable = null;
-        ctx.Options = TestRunner.AtPath(options);
-        ctx.Spec = AuthCredential.Seed(cred);
-        utility.PrepareAuth(ctx);
-        Assert.False(AuthCredential.Contains(ctx.Spec!, cred),
-            "expected credential dropped");
-    }
-
-    [Fact]
-    public void PrepareAuthPublicApiNoAuthBlockDropsHeader()
-    {
-        var sdkopts = AuthKeyed(new Dictionary<string, object?>
+        var options = client.Options();
+        if (TestRunner.SlotIds(TestRunner.SchemeOf(TestRunner.AtPath(sdkopts)))
+            .Any(id => SdkOption.Walk(options, SdkOption.Path(id)) is string v && "" != v))
         {
-            ["apikey"] = "K",
-        });
-        if (null == sdkopts) return;
-        var cred = AuthCredential.Discover(AuthScheme(sdkopts));
-        var (client, utility) = PlClient(sdkopts);
-        var options = TestRunner.AtHome(client.OptionsMap());
-        if (options.TryGetValue("auth", out var auth) && auth != null)
-        {
-            // Option validation supplies an auth shape for this SDK, so a
-            // truly auth-less client cannot be constructed here.
+            // SDK options carry a configured credential; case not reproducible here.
             return;
         }
         var ctx = PlCtx(client, utility, null);
@@ -912,5 +891,42 @@ public class PipelineTest
         utility.PrepareAuth(ctx);
         Assert.False(AuthCredential.Contains(ctx.Spec!, cred),
             "expected credential dropped");
+    }
+
+    [Fact]
+    public void PrepareAuthAuthOffDropsHeader()
+    {
+        var sdkopts = AuthKeyed(AuthOpts("K", new Dictionary<string, object?> { ["active"] = false }));
+        if (null == sdkopts) return;
+        var cred = AuthCredential.Discover(AuthScheme(sdkopts));
+        var (client, utility) = PlClient(sdkopts);
+        var ctx = PlCtx(client, utility, null);
+        ctx.Spec = AuthCredential.Seed(cred);
+        utility.PrepareAuth(ctx);
+        Assert.False(AuthCredential.Contains(ctx.Spec!, cred),
+            "expected credential dropped");
+    }
+
+    // HTTP Basic joins the user with a password, which may be empty (RFC 7617):
+    // Lob documents its key as the user with a blank password.
+    [Fact]
+    public void PrepareAuthBasicSendsTheUserWithABlankPassword()
+    {
+        if (!Basic(null)) return;
+        var cred = AuthCredential.Discover(null);
+        Assert.True(null != cred && "headers" == cred.Bag && "" == cred.Pair,
+            "the probe found no HTTP Basic credential in a header, where this SDK's first scheme is HTTP Basic: " + cred);
+        string? Placed(string key, string? pass, bool seed)
+        {
+            var (client, utility) = PlClient(AuthOpts(key, new Dictionary<string, object?> { ["prefix"] = "Basic" }, pass));
+            var ctx = PlCtx(client, utility, null);
+            ctx.Spec = seed ? AuthCredential.Seed(cred) : AuthSpec(null);
+            utility.PrepareAuth(ctx);
+            return AuthCredential.Actual(ctx.Spec!, cred) as string;
+        }
+        Assert.Equal("Basic " + Sent(null, "K", "S"), Placed("K", "S", false));
+        Assert.Equal("Basic " + Sent(null, "K"), Placed("K", null, false));
+        Assert.Equal("Basic " + Sent(null, "K"), Placed("K", "", false));
+        Assert.Null(Placed("", "S", true));
     }
 }

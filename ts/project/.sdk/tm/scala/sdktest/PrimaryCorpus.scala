@@ -366,8 +366,52 @@ object PrimaryCorpus {
     }
   }
 
+  // The options a case gives, by id or by an earlier path, where this SDK sets
+  // them, with what makeOptions returns; an error naming an option by an
+  // earlier name names it by today's.
+  private def translatedCorpus(all: voxgig.omni.Json): voxgig.omni.Json = {
+    import voxgig.omni.Json as OJson
+    def opts(node: OJson): OJson = node match {
+      case OJson.JMap(_) =>
+        OmniResolver.toomni(toValue(SdkTestSupport.translated(jmap(OmniResolver.tostruct(node)))))
+      case other => other
+    }
+    def at(node: OJson, key: String)(f: OJson => OJson): OJson = node match {
+      case OJson.JMap(xs) if xs.contains(key) =>
+        OJson.JMap(xs.map { case (k, v) => (k, if (k == key) f(v) else v) })
+      case other => other
+    }
+    def kase(name: String, node: OJson): OJson = {
+      var out = at(node, "ctx")(at(_, "options")(opts))
+      out = at(out, "in")(at(_, "options")(opts))
+      out = at(out, "in")(at(_, "config")(at(_, "options")(opts)))
+      if ("makeOptions" == name) out = at(out, "match")(at(_, "out")(opts))
+      at(out, "err") {
+        case OJson.Str(text) => OJson.Str(SdkTestSupport.renamedText(text))
+        case other => other
+      }
+    }
+    def section(name: String, node: OJson): OJson = node match {
+      case OJson.JMap(xs) => OJson.JMap(xs.map {
+        case ("DEF", d) => ("DEF", at(d, "setup") {
+          case OJson.JMap(setups) => OJson.JMap(setups.map { case (k, v) => (k, opts(v)) })
+          case other => other
+        })
+        case (key, group) => (key, at(group, "set") {
+          case OJson.JList(cases) => OJson.JList(cases.map(c => kase(name, c)))
+          case other => other
+        })
+      })
+      case other => other
+    }
+    at(all, "primary") {
+      case OJson.JMap(sections) => OJson.JMap(sections.map { case (name, node) => (name, section(name, node)) })
+      case other => other
+    }
+  }
+
   def run(testfile: String): Int = {
-    ALL = OmniResolver.loadspec(testfile)
+    ALL = translatedCorpus(OmniResolver.loadspec(testfile))
     PACK = OmniResolver.makeRunner(ALL)
     REPORT = new OmniReport("PRIMARY CORPUS: ")
 
@@ -401,11 +445,14 @@ object PrimaryCorpus {
     // credential is the regression this section exists to catch.
     if (SdkTestSupport.atHome(SCALAPACKAGE.core.Config.sharedConfig().get("options").asInstanceOf[JMap[String, Object]])
       .containsKey("auth")) {
-      val pinned = SdkTestSupport.keyed(sectionSetup(sectionRun("prepareAuth")) match {
+      // The case sends its key as given: a scheme that encodes or signs it cannot.
+      val setup = sectionSetup(sectionRun("prepareAuth")) match {
         case m @ VMap(_) => jmap(m)
         case _           => null
-      })
-      if (null == pinned) REPORT.skip("prepareAuth", SdkTestSupport.UNKEYED)
+      }
+      val pinned = SdkTestSupport.keyed(setup, SdkTestSupport.RAW)
+      if (null == pinned) REPORT.skip("prepareAuth",
+        if (null == SdkTestSupport.keyed(setup)) SdkTestSupport.UNKEYED else SdkTestSupport.UNRAW)
       else runset("prepareAuth", ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(pinned))) { (c, _) =>
         u.prepareAuth(c); specValue(c.spec)
       }
@@ -458,17 +505,9 @@ object PrimaryCorpus {
     runsetArgs("makeOptions") { args =>
       val in = argAt(args, 0)
       val c = corpusCtx(sdk, VMap(MLinkedHashMap.empty[String, Value]))
-      vget(in, "config") match {
-        case Noval => ()
-        case v =>
-          c.config = jmap(v)
-          c.config.get("options") match {
-            case o: JMap[_, _] => c.config.put("options", SdkTestSupport.atPath(o.asInstanceOf[JMap[String, Object]]))
-            case _ =>
-          }
-      }
-      vget(in, "options") match { case Noval => (); case v => c.options = SdkTestSupport.atPath(jmap(v)) }
-      toValue(SdkTestSupport.atHome(u.makeOptions(c)))
+      vget(in, "config") match { case Noval => (); case v => c.config = jmap(v) }
+      vget(in, "options") match { case Noval => (); case v => c.options = jmap(v) }
+      toValue(u.makeOptions(c))
     }
     runsetArgs("operator") { args =>
       val in = argAt(args, 0)

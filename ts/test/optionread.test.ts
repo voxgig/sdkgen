@@ -42,7 +42,7 @@ const JAVA_FORMS: [string, RegExp][] = [
 const SCALA_FORMS: [string, RegExp][] = [
   ['a derived value in the options map', /__derived__/],
   ['the options map on a context', /\b(ctx|rootctx)\.options\b(?!\s*=[^=])/],
-  ['the copy optionsMap() hands a caller', /\bclient\.optionsMap\(\)/],
+  ['the copy options() hands a caller', /\bclient\.options\(\)/],
   ['an option by a literal key in a map', /\bget(prop|path)\(\s*(ctx\.)?options\b/],
   ['a config default by its id', /\bconfig\.get\("options"\)/],
   ['a credential key constant', /\bOPTION_(APIKEY|SECRET)\b/],
@@ -53,7 +53,7 @@ const SCALA_FORMS: [string, RegExp][] = [
 const KOTLIN_FORMS: [string, RegExp][] = [
   ['a derived value in the options map', /__derived__/],
   ['the options map on a context', /\b(ctx|rootctx)\??\.options\b(?!\s*=[^=])/],
-  ['the copy optionsMap() hands a caller', /\bclient(!!|\?)?\.optionsMap\(\)/],
+  ['the copy options() hands a caller', /\bclient(!!|\?)?\.options\(\)/],
   ['an option by a literal key in a map', /\bget(prop|path)\(\s*(ctx\??\.)?options\b/],
   ['a config default by its id', /\bconfig\??\.get\(\s*"options"\s*\)|\bconfig\??\[\s*"options"\s*\]/],
   ['a credential key constant', /\bOPTION_(APIKEY|SECRET)\b/],
@@ -202,7 +202,7 @@ const CLJ_FORMS: [string, RegExp][] = [
 const SWIFT_FORMS: [string, RegExp][] = [
   ['a derived value in the options map', /__derived__/],
   ['the options map on a context', /\b(ctx|rootctx)\??\.options\b(?!\s*=[^=])/],
-  ['the copy optionsMap() hands a caller', /\bclient\??\.optionsMap\(\)/],
+  ['the copy options() hands a caller', /\bclient\??\.options\(\)/],
   ['an option by a literal key in a map',
     /\b(gp|gpath|getprop|getpath)\(\s*(\.map\()?options\)?\s*,\s*(\.string\()?"(apikey|secret|base|prefix|suffix|server|headers|params|auth|allow|system|tls|maxBuffer|feature|clean|test|utility|extend)"/],
   ['a config default by its id', /\b(gp|gpath|getprop|getpath)\(\s*(ctx\??\.)?config\s*,\s*(\.string\()?"options"/],
@@ -230,7 +230,7 @@ const LUA_FORMS: [string, RegExp][] = [
 const CSHARP_FORMS: [string, RegExp][] = [
   ['a derived value in the options map', /__derived__/],
   ['the options map on a context', /\b_?(ctx|rootctx)\??\.Options\b(?!\s*=[^=])/],
-  ['the copy OptionsMap() hands a caller', /\.OptionsMap\(\)/],
+  ['the copy Options() hands a caller', /\b_?[cC]lient[?!]*\.Options\(\)/],
   ['an option by a literal key in a map',
     /(\bStructUtils\.Get(Prop|Path)\(\s*(ctx\.)?_?options\s*,\s*(StructUtils\.Jt\(\s*)?|\b_?options\??\.(GetValueOrDefault|TryGetValue|ContainsKey)\(\s*|\b_?options\s*\[\s*)"(apikey|secret|base|prefix|suffix|server|headers|params|auth|allow|system|tls|maxBuffer|feature|clean|test|utility|extend)"/],
   ['a config default by its id',
@@ -280,7 +280,7 @@ const RB_CLIENT_MAP = /@options\b\s*\[|\bget(prop|path)\(\s*@options\b/
 const PERL_CLIENT_MAP = /\$self->\{options\}\s*(->)?\s*\{|\b(gpath|gp|getpath|getprop)\(\s*\$self->\{options\}/
 const CPP_CLIENT_MAP = /\b(getp|mapget|Struct::getpath|Struct::getprop)\(\s*_?options\b/
 const CLJ_CLIENT_MAP = /@\(:_?options\s+client\)/
-const SWIFT_CLIENT_MAP = /\b(gp|gpath|getprop|getpath)\(\s*(\.map\()?(self\.)?options\b|=\s*self\.options\b/
+const SWIFT_CLIENT_MAP = /\b(gp|gpath|getprop|getpath)\(\s*(\.map\()?(self\.)?_options\b|=\s*(self\.)?_options\b/
 const LUA_CLIENT_MAP = /\bself\._?options\b\s*(\.\w|\[)|\bget(prop|path)\(\s*self\._?options\b/
 const CSHARP_CLIENT_MAP =
   /\bStructUtils\.Get(Prop|Path)\(\s*_options\b|\b_options\s*\[|\b_options\??\.(GetValueOrDefault|TryGetValue|ContainsKey)\(/
@@ -345,7 +345,7 @@ const READERS: Record<string, Reader> = {
     boundary: /[\\/]utility[\\/](MakeOptions|Option)\.scala$/,
     main: /[\\/]core[\\/]SdkClient\.scala$/,
     roots: ['core', 'utility', 'feature'],
-    client: /\bthis\.options\.get\(|\bget(prop|path)\(\s*this\.options\b/,
+    client: /\bthis\._options\.get\(|\bget(prop|path)\(\s*this\._options\b/,
   },
   // A kotlin template's runtime sits in its package folders, as java's does.
   kotlin: {
@@ -631,8 +631,8 @@ describe('options are read through the table', () => {
       '  if ("hmac" == Struct.getpath(options, listOf("__derived__", "scheme", "kind"))) {',
       '    val max = Transfer.numericOption(ctx.options?.get("maxBuffer"),',
       '    val base = ctx.spec?.base ?: (ctx.options?.get("base") as? String) ?: ""',
-      '  val options = ctx.client!!.optionsMap()',
-      '  val options = ctx.client?.optionsMap() ?: return null',
+      '  val options = ctx.client!!.options()',
+      '  val options = ctx.client?.options() ?: return null',
       '  val apikey = Struct.getprop(options, OPTION_APIKEY, NOT_FOUND)',
       '    val ap = Struct.getpath(options, listOf("auth", "prefix"))',
       '    val authdecl = (ctx.config?.get("options") as? Map<*, *>)?.get("auth") as? Map<*, *>',
@@ -791,8 +791,8 @@ describe('options are read through the table', () => {
 
   test('scala: each form finds the read it names', () => {
     const old = [
-      '    Struct.getpath(this.options, java.util.List.of("__derived__", "featureorder")) match {',
-      '    val options = ctx.client.optionsMap()',
+      '    Struct.getpath(this._options, java.util.List.of("__derived__", "featureorder")) match {',
+      '    val options = ctx.client.options()',
       '    val max = Struct.getprop(ctx.options, "maxBuffer") match {',
       '    val base = Struct.getprop(options, "base")',
       '    val configopts = if (ctx.config == null) null else ctx.config.get("options")',
@@ -804,10 +804,10 @@ describe('options are read through the table', () => {
       assert.ok(SCALA_FORMS.some(([, form]) => form.test(line)), line)
     }
     assert.ok(READERS.scala.client?.test(
-      '    Helpers.allowed(Struct.getpath(this.options, java.util.List.of("allow", "op")), op)'))
+      '    Helpers.allowed(Struct.getpath(this._options, java.util.List.of("allow", "op")), op)'))
     for (const line of [
-      '    this.rootctx.options = Struct.clone(this.options).asInstanceOf[JMap[String, Object]]',
-      '    Struct.clone(this.options).asInstanceOf[JMap[String, Object]]',
+      '    this.rootctx.options = Struct.clone(this._options).asInstanceOf[JMap[String, Object]]',
+      '    Struct.clone(this._options).asInstanceOf[JMap[String, Object]]',
       '        OptionUtility.walk(Schema.optspec, OptionUtility.path("limit.buffer")),',
     ]) {
       assert.ok(!SCALA_FORMS.some(([, form]) => form.test(line)) && !READERS.scala.client?.test(line), line)
@@ -912,7 +912,7 @@ describe('options are read through the table', () => {
     const old = [
       '  if "hmac" == gpath(options, "__derived__", "scheme", "kind").asString {',
       '    let base = ctx.spec?.base ?? gp(ctx.options, "base").asString ?? ""',
-      '  let options = ctx.client?.optionsMap() ?? ctx.options ?? VMap()',
+      '  let options = ctx.client?.options() ?? ctx.options ?? VMap()',
       '  let apikey = getprop(.map(options), .string(optionApikey), .string(notFound))',
       '  let auth = getprop(.map(options), .string("auth"))',
       '  let allowOp = gpath(options, "allow", "op").asString ?? ""',
@@ -924,15 +924,15 @@ describe('options are read through the table', () => {
       assert.ok(SWIFT_FORMS.some(([, form]) => form.test(line)), line)
     }
     for (const line of [
-      '    return allowed(gpath(options, "allow", "op"), op)',
-      '    let extend: [BaseFeature] = (gp(options, "extend").asList?.items ?? [])',
-      '    let options = self.options',
+      '    return allowed(gpath(_options, "allow", "op"), op)',
+      '    let extend: [BaseFeature] = (gp(_options, "extend").asList?.items ?? [])',
+      '    let options = self._options',
     ]) {
       assert.ok(SWIFT_CLIENT_MAP.test(line), line)
     }
     for (const line of [
-      '    rootctx.options = clone(.map(options)).asMap ?? ProjectNameSdk.VMap()',
-      '    return clone(.map(options)).asMap ?? ProjectNameSdk.VMap()',
+      '    rootctx.options = clone(.map(_options)).asMap ?? ProjectNameSdk.VMap()',
+      '    return clone(.map(_options)).asMap ?? ProjectNameSdk.VMap()',
       '    if options == nil, let b = basectx { options = b.options }',
     ]) {
       assert.ok(!SWIFT_FORMS.some(([, form]) => form.test(line)) && !SWIFT_CLIENT_MAP.test(line), line)
@@ -990,7 +990,7 @@ describe('options are read through the table', () => {
     const old = [
       'var featureOrder = global::Voxgig.Struct.StructUtils.GetPath(_options, Jt("__derived__", "featureorder"));',
       'var max = Util.SdkUtility.NumericOption(StructUtils.GetProp(ctx.Options, "maxBuffer"), MaxBuffer);',
-      'var options = ctx.Client!.OptionsMap();',
+      'var options = ctx.Client!.Options();',
       'var id = Filled(held) ? held! : StructUtils.GetProp(options, "apikey") as string ?? "";',
       'var name = StructUtils.GetPath(options, StructUtils.Jt("auth", "name")) as string;',
       'var basev = options.GetValueOrDefault("base") as string ?? "";',
@@ -1014,8 +1014,9 @@ describe('options are read through the table', () => {
     for (const line of builds) {
       assert.ok(!CSHARP_FORMS.some(([, form]) => form.test(line)) && !CSHARP_CLIENT_MAP.test(line), line)
     }
-    // A feature's own map, where no client option is named.
+    // A feature's own map, where no client option is named, and its own accessor.
     for (const line of [
+      '        var options = _feature.Options().GetValueOrDefault("session") as Dictionary<string, object?>;',
       '        var entity = Helpers.ToMapAny(StructUtils.GetProp(options, "entity"))',
       '        var attempts = SdkUtility.NumericOption(options?.GetValueOrDefault("attempts"), Attempts, 1);',
       '        var fallback = NumericOption(SdkOption.Walk(SdkSchema.Optspec, SdkOption.Path("limit.buffer")), RawMaxBuffer);',

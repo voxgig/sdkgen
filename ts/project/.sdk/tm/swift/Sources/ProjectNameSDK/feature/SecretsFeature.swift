@@ -3,9 +3,9 @@
 // tm/ts/src/feature/secrets/SecretsFeature.ts - same contract, and (for the
 // reasons below) the go file's structure rather than the ts one's.
 //
-// The SDK's `apikey` option keeps exactly its old meaning: an explicit
+// The credential option the client's scheme binds keeps its meaning: an explicit
 // credential given in code. This feature makes it ONE SOURCE among several
-// rather than the only one: when active, the apikey is resolved through a
+// rather than the only one: when active, the credential is resolved through a
 // sekreto chain in which the explicit option (when set) is the FIRST
 // provider - a `memory` store named `options` - so an explicit value always
 // wins, by sekreto's own first-hit rule rather than by special-case logic.
@@ -82,7 +82,7 @@ public final class SecretsFeature: BaseFeature {
   private var credin = "header"
   private var credname = "Authorization"
 
-  private var secretname = "apikey"
+  private var secretname = ""
   private var cache = true
   private var sek: Sekreto?
 
@@ -193,10 +193,12 @@ public final class SecretsFeature: BaseFeature {
     fopts = options
     active = foptBool(options, "active", false)
 
+    // What prepareAuth places: the config declares auth only where it places
+    // a credential, and the client's scheme gives its kind and placement.
+    let scheme = authScheme(ctx)
     declared = nil != configOption(ctx, OPTION["auth"]).asMap
-    basic = true == configOption(ctx, OPTION["auth.basic"]).asBool
-      || (gp(ctx.config, "schemes").asList?.items ?? []).contains { "basic" == gp($0, "kind").asString }
-    let authin = configOption(ctx, OPTION["auth.in"]).asString ?? ""
+    basic = "basic" == gp(scheme, "kind").asString
+    let authin = gpath(scheme, "auth", "in").asString ?? ""
     credin = "query" == authin || "cookie" == authin ? authin : "header"
     let authname = configOption(ctx, OPTION["auth.name"]).asString ?? ""
     credname = "" == authname ? "Authorization" : authname
@@ -209,7 +211,11 @@ public final class SecretsFeature: BaseFeature {
     let held: () -> String = { [weak self] in self?.credential() ?? "" }
     ctx.shared?.entries["secrets"] = .nat(held)
 
-    secretname = foptStr(options, "name", "apikey")
+    // The provider chain is asked for the credential by its option's id.
+    secretname = foptStr(options, "name", "")
+    if secretname.isEmpty {
+      secretname = slotId(scheme) ?? ""
+    }
     cache = foptBool(options, "cache", true)
 
     let xopts = foptMap(options, "exchange")
@@ -253,13 +259,13 @@ public final class SecretsFeature: BaseFeature {
     // The explicit credential, when set, is the first store in the chain.
     //
     // WHICH option that is depends on the exchange. Without one, the secret
-    // being resolved IS the credential the transport sends, so `apikey` is
-    // it. With one, the secret is a REFRESH token, or the client's own id and
-    // secret, and `apikey` means the opposite thing - an access token the
-    // caller already holds - so the explicit seats belong to the exchange's
-    // options, and apikey is left alone to serve as the starting access
-    // token (see hold).
-    var seats: [(String, String)] = [(secretname, option(ctx, OPTION["apikey"]).asString ?? "")]
+    // being resolved IS the credential the transport sends, so the scheme's
+    // credential option is it. With one, the secret is a REFRESH token, or
+    // the client's own id and secret, and the credential option means the
+    // opposite thing - an access token the caller already holds - so the
+    // explicit seats belong to the exchange's options, and the credential is
+    // left alone to serve as the starting access token (see hold).
+    var seats: [(String, String)] = [(secretname, slotOption(ctx, scheme).asString ?? "")]
     if let x = exchange {
       seats = x.client
         ? [(SecretsFeature.clientID, foptStr(xopts, "clientid", "")),
@@ -402,10 +408,9 @@ public final class SecretsFeature: BaseFeature {
     }
   }
 
-  // prepareAuth's decision: auth the config declares, not suppressed by
-  // `auth: null`.
+  // prepareAuth's decision: auth the config declares, not switched off by the caller.
   private func authon() -> Bool {
-    return declared && !isNil(option(rootctx, OPTION["auth"]))
+    return declared && option(rootctx, OPTION["auth.active"]) != .bool(false)
   }
 
   private func resolveonce() throws {
@@ -427,7 +432,7 @@ public final class SecretsFeature: BaseFeature {
     if nil == exchange {
       // An UNCACHED miss after an earlier hit is a revocation: the chain
       // now says no provider has the secret, so the resolved value must
-      // not keep going out on the wire. (An explicit apikey OPTION is
+      // not keep going out on the wire. (An explicit credential OPTION is
       // never lost here - it seats FIRST in the chain as a memory
       // provider, so the chain HITS while one is set and this branch is
       // unreachable.)
@@ -436,7 +441,7 @@ public final class SecretsFeature: BaseFeature {
     }
 
     // Exchanging: what the chain resolved is the REFRESH token, kept for
-    // every later purchase. A miss is not fatal here - an explicit `apikey`
+    // every later purchase. A miss is not fatal here - an explicit credential
     // may already hold a usable access token, and the API is what gets to
     // say whether it does.
     refresh = found ?? ""
@@ -455,7 +460,7 @@ public final class SecretsFeature: BaseFeature {
     if "" == apikey {
       // A starting access token supplied as the OPTION: read from the
       // frozen option table (no feature ever writes it).
-      apikey = option(rootctx, OPTION["apikey"]).asString ?? ""
+      apikey = slotOption(rootctx, authScheme(rootctx)).asString ?? ""
       setcred(apikey)
     }
     if "" != apikey {
@@ -485,7 +490,7 @@ public final class SecretsFeature: BaseFeature {
     renew()
 
     // Inject the resolved credential into THIS request, where prepareAuth
-    // placed the options apikey; the chain-resolved value lives in feature
+    // placed the credential option; the chain-resolved value lives in feature
     // state instead (see `cred`), so the wrapper writes it here - same
     // construction, same suppression rules - and the shared options map
     // stays untouched.
@@ -595,13 +600,13 @@ public final class SecretsFeature: BaseFeature {
   // Where prepareAuth placed the credential the API refused: a header, the
   // query of the URL sent again, or the cookie.
   private func reauth(_ url: String, _ fetchdef: VMap, _ token: String) -> String {
-    // Suppressed auth means NO credential, the same answer prepareAuth gives.
-    // Reached defensively - withrefresh does not retry at all when auth is
-    // nil - but this is the function that writes the credential, so it is
-    // where the rule has to hold. The option table is FROZEN after
+    // Auth switched off means NO credential, the same answer prepareAuth
+    // gives. Reached defensively - withrefresh does not retry at all when
+    // auth is off - but this is the function that writes the credential, so
+    // it is where the rule has to hold. The option table is FROZEN after
     // construction (this feature never writes it), so the read is safe
     // on any thread.
-    let on = authon() && nil != option(rootctx, OPTION["auth"]).asMap
+    let on = authon()
     let given = option(rootctx, OPTION["auth.name"]).asString ?? ""
     let name = "" == given ? credname : given
 
@@ -626,7 +631,7 @@ public final class SecretsFeature: BaseFeature {
     // The header prepareAuth writes: auth.name, lower-cased.
     let header = "" == given ? "authorization" : given.lowercased()
 
-    let value = basic && true == option(rootctx, OPTION["auth.basic"]).asBool ? pair(token) : token
+    let value = basic ? pair(token) : token
 
     let prefix = option(rootctx, OPTION["auth.prefix"]).asString ?? ""
     // Empty prefix (raw apiKey credential) must not add a leading space -
@@ -635,10 +640,10 @@ public final class SecretsFeature: BaseFeature {
     return url
   }
 
-  // Under Basic the token is the key half, as apikey is: prepareAuth's pair.
+  // Under Basic the token is the user half: prepareAuth's pair.
   private func pair(_ token: String) -> String {
-    let secret = option(rootctx, OPTION["password"]).asString ?? ""
-    let pair = Data((token + ":" + secret).utf8).base64EncodedString()
+    let pass = slotOption(rootctx, authScheme(rootctx), "pass").asString ?? ""
+    let pair = Data((token + ":" + pass).utf8).base64EncodedString()
     register(pair)
     return pair
   }
@@ -710,17 +715,17 @@ public final class SecretsFeature: BaseFeature {
     let x = exchange!
 
     if x.client {
-      for (held, name, option) in [(clientid, SecretsFeature.clientID, "clientid"),
-                                   (clientsecret, SecretsFeature.clientSecret, "clientsecret")]
+      for (held, name, option) in [(clientid, SecretsFeature.clientID, "exchange.clientid"),
+                                   (clientsecret, SecretsFeature.clientSecret, "exchange.clientsecret")]
       where "" == held {
         throw SekretoError(
           "secrets: no client credentials: the provider chain has no '" + name +
-            "', and " + featurePath("secrets", "exchange") + "." + option + " is unset")
+            "', and " + featurePath("secrets", option) + " is unset")
       }
     } else if "" == refresh {
       throw SekretoError(
         "secrets: no refresh token: the provider chain has no '" +
-          secretname + "', and " + featurePath("secrets", "exchange") + ".refresh is unset")
+          secretname + "', and " + featurePath("secrets", "exchange.refresh") + " is unset")
     }
 
     guard nil != client else {

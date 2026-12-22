@@ -166,17 +166,33 @@ object HmacTestMain {
         )
       }
     val system = jmap((Seq("fetch" -> fetch) ++ seam)*)
-    val sdk = new ProjectNameSDK(SdkTestSupport.atPath(jmap(
+    val opts = SdkTestSupport.credential(apikey, secret, SCHEME)
+    opts.putAll(jmap(
       "test" -> jmap("active" -> java.lang.Boolean.valueOf(test)),
-      "apikey" -> apikey,
-      "secret" -> secret,
-      "base" -> BASE, "prefix" -> "", "suffix" -> "",
+      "base" -> BASE, "path" -> jmap("prefix" -> "", "suffix" -> ""),
       "auth" -> jmap("scheme" -> (if (SCHEME == null) null else SCHEME.get("name"))),
       "system" -> system,
-      "feature" -> (if (feature == null) hmacOn() else feature),
-    )))
+      "feature" -> unmocked(if (feature == null) hmacOn() else feature),
+    ))
+    val sdk = new ProjectNameSDK(SdkTestSupport.atPath(opts))
     (sdk, sent)
   }
+
+  // Test mode answers from the mock unless the test feature is switched off,
+  // as these clients' own transport must answer.
+  private def unmocked(feature: Object): Object =
+    if (!hasFeature("test")) feature
+    else feature match {
+      case list: JList[_] =>
+        val out = new ArrayList[Object](list.asInstanceOf[JList[Object]])
+        out.add(named("test", "active" -> java.lang.Boolean.FALSE))
+        out
+      case _ =>
+        val out = jmap("test" -> jmap("active" -> java.lang.Boolean.FALSE))
+        val set = asMap(feature)
+        if (set != null) out.putAll(set)
+        out
+    }
 
   private def hmacOf(sdk: ProjectNameSDK): HmacFeature =
     sdk.features.toArray.collectFirst { case f: HmacFeature => f }.get
@@ -233,13 +249,16 @@ object HmacTestMain {
     finally http.stop(0)
   }
 
-  private def live(base: String): ProjectNameSDK = signingAs(new ProjectNameSDK(SdkTestSupport.atPath(jmap(
-    "test" -> jmap("active" -> java.lang.Boolean.FALSE),
-    "apikey" -> APIKEY, "secret" -> SECRET,
-    "base" -> base, "prefix" -> "", "suffix" -> "",
-    "auth" -> jmap("scheme" -> SCHEME.get("name")),
-    "feature" -> hmacOn(),
-  ))), VENDOR_FORMAT)
+  private def live(base: String): ProjectNameSDK = {
+    val opts = SdkTestSupport.credential(APIKEY, SECRET, SCHEME)
+    opts.putAll(jmap(
+      "test" -> jmap("active" -> java.lang.Boolean.FALSE),
+      "base" -> base, "path" -> jmap("prefix" -> "", "suffix" -> ""),
+      "auth" -> jmap("scheme" -> SCHEME.get("name")),
+      "feature" -> hmacOn(),
+    ))
+    signingAs(new ProjectNameSDK(SdkTestSupport.atPath(opts)), VENDOR_FORMAT)
+  }
 
   private def answerOk(ex: HttpExchange): Unit = {
     val out = "{\"id\":\"i1\"}".getBytes(StandardCharsets.UTF_8)
@@ -434,7 +453,7 @@ object HmacTestMain {
   def aRetryIsSignedAfreshWhereverHmacIsActivated(): Unit = {
     scheme()
     need("retry")
-    val retry = named("retry", "minDelay" -> java.lang.Integer.valueOf(1), "jitter" -> java.lang.Boolean.FALSE)
+    val retry = named("retry", "delay" -> jmap("min" -> java.lang.Integer.valueOf(1)), "jitter" -> java.lang.Boolean.FALSE)
     val hmac = named("hmac")
     for (feature <- List(jlist(hmac, retry), jlist(retry, hmac))) {
       val (sdk, sent) = client(feature = feature, statuses = List(503, 200), seam = Seq("now" -> NOW))
@@ -454,7 +473,7 @@ object HmacTestMain {
     assume(write != null, "no write of this SDK completes against a plain 200")
     val (sdk, sent) = client(statuses = List(503, 200), seam = Seq("now" -> NOW), feature = jlist(
       named("idempotency"),
-      named("retry", "minDelay" -> java.lang.Integer.valueOf(1), "jitter" -> java.lang.Boolean.FALSE),
+      named("retry", "delay" -> jmap("min" -> java.lang.Integer.valueOf(1)), "jitter" -> java.lang.Boolean.FALSE),
       named("hmac"),
     ))
     call(sdk, write)
@@ -535,7 +554,7 @@ object HmacTestMain {
     }
     if (hasFeature("debug")) {
       feature.put("debug", jmap("active" -> java.lang.Boolean.TRUE, "trace" -> java.lang.Boolean.TRUE,
-        "onEntry" -> sink))
+        "sink" -> sink))
     }
     if (hasFeature("audit")) feature.put("audit", jmap("active" -> java.lang.Boolean.TRUE, "sink" -> sink))
     if (hasFeature("telemetry")) {

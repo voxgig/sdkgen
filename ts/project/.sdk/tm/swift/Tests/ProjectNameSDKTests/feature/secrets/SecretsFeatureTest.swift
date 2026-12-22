@@ -102,8 +102,29 @@ let secretsCredForm: (prefix: String, basic: Bool) = {
 // Where the API's scheme signs, each client is pinned to one placing a key.
 private func keyed(_ opts: VMap = VMap()) -> VMap { SdkRunner.keyed(opts) ?? opts }
 
+// The scheme a default client places its credential with. Its credential slot
+// names the option, and the secret the chain is asked for.
+private let secretsScheme: Value? = SdkRunner.schemeOf(keyed())
+private let secretsKey: String = SdkRunner.slotIds(secretsScheme).first ?? "apikey"
+// That secret as a memory or env provider names it.
+private let secretsKeyEnv: String = secretsKey.split(separator: ".").joined(separator: "_").uppercased()
+
+// The options giving the scheme its credential, and Basic its password.
+private func cred(_ value: Value, _ pass: Value = .noval) -> VMap {
+  SdkRunner.credential(value, pass, secretsScheme)
+}
+
+// Every operation these tests call, named so that a project narrowing the
+// default set still reaches the raw-path cases.
+private var everyOp: Value {
+  .map(vm(("op", .list(["create", "update", "load", "list", "remove", "command", "direct", "graphql"]
+    .map { Value.string($0) }))))
+}
+
+private var authOff: Value { .map(vm(("active", .bool(false)))) }
+
 private func defaultOptions() -> VMap {
-  SdkRunner.atHome(try! ProjectNameSDK.testSDK(nil, SdkRunner.atPath(keyed())).optionsMap())
+  SdkRunner.atHome(try! ProjectNameSDK.testSDK(nil, SdkRunner.atPath(keyed())).options())
 }
 
 // -------------------------------------------------------------------
@@ -301,13 +322,16 @@ final class SecretsFeatureTest: XCTestCase {
   // `allow.op` is named explicitly: a project that narrows the default set
   // would otherwise turn the raw-path cases into a false RED (the control
   // leg refused before it reached the transport).
-  private func secretsClient(_ w: SecretsWire, _ extra: [(String, Value)]) -> ProjectNameSDK {
+  private func secretsClient(_ w: SecretsWire, _ extra: [(String, Value)],
+                             creds: VMap = VMap()) -> ProjectNameSDK {
     return withSecrets { extend in
       let opts = VMap()
       opts.entries["base"] = .string(SecretsFeatureTest.BASE)
-      opts.entries["allow"] = .map(vm(
-        ("op", .string("create,update,load,list,remove,command,direct,graphql"))))
+      opts.entries["allow"] = everyOp
       opts.entries["system"] = .map(vm(("fetch", .nat(w.fetch))))
+      for (k, v) in creds.entries {
+        SdkRunner.place(opts, k, v)
+      }
       for (k, v) in extra {
         opts.entries[k] = v
       }
@@ -332,7 +356,7 @@ final class SecretsFeatureTest: XCTestCase {
 
   private func working(_ value: String) -> Value {
     return .nat(SecretsProbeProvider("working:test") { name in
-      "apikey" == name ? value : nil
+      secretsKey == name ? value : nil
     })
   }
 
@@ -423,7 +447,7 @@ final class SecretsFeatureTest: XCTestCase {
   // The feature-inactive baseline: bit-identical behaviour.
 
   func testInactiveApikeyOptionBehavesExactlyAsBefore() throws {
-    let client = try ProjectNameSDK.testSDK(nil, SdkRunner.atPath(keyed(vm(("apikey", .string("OPTKEY01"))))))
+    let client = try ProjectNameSDK.testSDK(nil, SdkRunner.atPath(keyed(cred(.string("OPTKEY01")))))
     let fetchdef = try client.prepare(vm(("path", .string("/"))))
     credentialIs(secretsCredentialOf(fetchdef) ?? "", "OPTKEY01")
 
@@ -446,9 +470,8 @@ final class SecretsFeatureTest: XCTestCase {
   func testApikeyOptionStillWinsOverTheChain() throws {
     let w = SecretsWire()
     let client = secretsClient(w, [
-      ("apikey", .string("OPTKEY01")),
       ("feature", chainOpts(working("CHAINKEY01"))),
-    ])
+    ], creds: cred(.string("OPTKEY01")))
 
     driveEntityOp(client, w)
     credentialIs(w.api()[0].auth, "OPTKEY01")
@@ -458,7 +481,7 @@ final class SecretsFeatureTest: XCTestCase {
     guard let sf = secretsOf(client) else {
       return XCTFail("the extend seam did not install the feature")
     }
-    XCTAssertEqual("OPTKEY01", try sf.sekreto()!.getfrom("options", "apikey"))
+    XCTAssertEqual("OPTKEY01", try sf.sekreto()!.getfrom("options", secretsKey))
   }
 
   func testAnOmittedApikeyDefersToTheChainAtTheTransportSeam() {
@@ -481,16 +504,15 @@ final class SecretsFeatureTest: XCTestCase {
     // And the shared options map stays FROZEN: prepareAuth clones it on
     // every request, so a feature writing to it would race every concurrent
     // operation.
-    XCTAssertEqual("", gp(SdkRunner.atHome(client.optionsMap()), "apikey").asString ?? "",
+    XCTAssertEqual("", optionWalk(.map(client.options()), SdkRunner.pathOf(secretsKey)).asString ?? "",
       "the options map must stay unwritten after construction")
   }
 
   func testAnExplicitlyEmptyApikeyAlsoDefersToTheChain() {
     let w = SecretsWire()
     let client = secretsClient(w, [
-      ("apikey", .string("")),
       ("feature", chainOpts(working("CHAINKEY03"))),
-    ])
+    ], creds: cred(.string("")))
 
     driveEntityOp(client, w)
     credentialIs(w.api()[0].auth, "CHAINKEY03")
@@ -499,9 +521,8 @@ final class SecretsFeatureTest: XCTestCase {
   func testAResolvedKeyIsPlacedAsPrepareAuthPlacesItTheSecretKept() {
     let w = SecretsWire()
     let client = secretsClient(w, [
-      ("secret", .string("PASS01")),
       ("feature", chainOpts(working("CHAINKEY05"))),
-    ])
+    ], creds: cred(.noval, .string("PASS01")))
 
     driveEntityOp(client, w)
     XCTAssertFalse(w.api().isEmpty, "no request reached the wire")
@@ -525,8 +546,8 @@ final class SecretsFeatureTest: XCTestCase {
 
     driveEntityOp(client, w)
     credentialIs(w.api()[0].auth, "CUSTOM01")
-    XCTAssertTrue(asked.contains("apikey"),
-      "the custom provider was asked \(asked), want it to include apikey")
+    XCTAssertTrue(asked.contains(secretsKey),
+      "the custom provider was asked \(asked), want it to include " + secretsKey)
   }
 
   func testTypedProviderSpecsAreAcceptedVerbatim() {
@@ -536,7 +557,7 @@ final class SecretsFeatureTest: XCTestCase {
     let client = secretsClient(w, [
       ("feature", chainOpts(.nat(ProviderSpec(
         kind: "memory",
-        values: Ordered<String>([("APIKEY", "SPECKEY01")]))))),
+        values: Ordered<String>([(secretsKeyEnv, "SPECKEY01")]))))),
     ])
 
     driveEntityOp(client, w)
@@ -548,7 +569,7 @@ final class SecretsFeatureTest: XCTestCase {
     // turned into ProviderSpecs by sekreto's own `specof`.
     let w = SecretsWire()
     let client = secretsClient(w, [
-      ("feature", chainOpts(memorySpec("APIKEY", "MAPKEY01"))),
+      ("feature", chainOpts(memorySpec(secretsKeyEnv, "MAPKEY01"))),
     ])
 
     driveEntityOp(client, w)
@@ -569,26 +590,23 @@ final class SecretsFeatureTest: XCTestCase {
       "a chain MISS must leave the header off, got \"\(w.api()[0].auth)\"")
   }
 
-  func testAuthNullSuppressesTheCredentialChainOrNoChain() {
+  func testSwitchingAuthOffSuppressesTheCredentialChainOrNoChain() {
     let w = SecretsWire()
     let client = secretsClient(w, [
-      ("auth", .null),
-      ("apikey", .string("OPTKEY01")),
+      ("auth", authOff),
       ("feature", chainOpts(working("CHAINKEY04"))),
-    ])
+    ], creds: cred(.string("OPTKEY01")))
 
     driveEntityOp(client, w)
 
     // Nothing on the wire, even though the chain would have resolved AND an
-    // explicit apikey was given.
+    // explicit credential was given.
     XCTAssertFalse(w.api()[0].hasAuth,
-      "auth null must suppress the credential, got \"\(w.api()[0].auth)\"")
+      "auth switched off must suppress the credential, got \"\(w.api()[0].auth)\"")
 
-    // The suppression survives option validation rather than being replaced
-    // by the optspec's default auth map.
-    let opts = SdkRunner.atHome(client.optionsMap())
-    XCTAssertNotNil(opts.entries["auth"], "options.auth must stay present")
-    XCTAssertTrue(opts.entries["auth"]?.isNull ?? false, "options.auth must stay a null")
+    // The switch survives option validation.
+    XCTAssertEqual(Value.bool(false), optionWalk(.map(client.options()), SdkRunner.pathOf("auth.active")),
+      "auth.active must stay false")
   }
 
   func testSecretNameIsConfigurable() {
@@ -632,7 +650,7 @@ final class SecretsFeatureTest: XCTestCase {
 
     let w = SecretsWire()
     let client = secretsClient(w, [
-      ("feature", chainOpts(memorySpec("APIKEY", "VOCAB01"))),
+      ("feature", chainOpts(memorySpec(secretsKeyEnv, "VOCAB01"))),
     ])
 
     let catalog = secretsOf(client)!.sekreto()!.catalog
@@ -1016,9 +1034,8 @@ final class SecretsFeatureTest: XCTestCase {
     let w = SecretsWire()
     w.apistatus = [401, 200]
     let client = secretsClient(w, [
-      ("secret", .string("PASS01")),
       ("feature", chainOpts(working("REFRESH01"), [exchangeOn()])),
-    ])
+    ], creds: cred(.noval, .string("PASS01")))
 
     _ = client.direct(vm(("path", .string("/thing"))))
 
@@ -1029,29 +1046,39 @@ final class SecretsFeatureTest: XCTestCase {
     }
   }
 
-  // Whichever scheme the client chose, and whatever it says of Basic, the
-  // re-placed token is what prepareAuth places with it as the credential.
+  // Whichever scheme the client chose, the re-placed token is what
+  // prepareAuth places with it as the credential.
   func testATokenBoughtOnARefusalIsRePlacedAsPrepareAuthPlacesItForTheSameOptions() throws {
+    let schemes = gp(SdkConfig.sharedConfig(), "schemes").asList?.items ?? []
+    let placement = { (scheme: Value?) -> String in
+      let at = scheme.flatMap { gp(gp($0, "auth"), "in").asString } ?? ""
+      return at.isEmpty ? "header" : at
+    }
+    var auths: [VMap] = [VMap()]
+    for scheme in schemes where "" != (gp(scheme, "name").asString ?? "") && scheme != secretsScheme &&
+      SdkRunner.PLACING.contains(gp(scheme, "kind").asString ?? "") && placement(scheme) == placement(schemes.first) {
+      auths.append(vm(("scheme", gp(scheme, "name"))))
+    }
     var replaced = 0
-    for basic in [false, true] {
-      let auth = { basic ? Value.map(vm(("basic", .bool(true)))) : Value.map(VMap()) }
+    for auth in auths {
+      let chosen = SdkRunner.schemeNamed(auth.entries["scheme"]) ?? secretsScheme
       let w = SecretsWire()
       w.apistatus = [401, 200]
       _ = secretsClient(w, [
-        ("secret", .string("PASS01")),
-        ("auth", auth()),
+        ("auth", .map(auth)),
         ("feature", chainOpts(working("REFRESH01"), [exchangeOn()])),
-      ]).direct(vm(("path", .string("/thing"))))
+      ], creds: SdkRunner.credential(.noval, .string("PASS01"), chosen)).direct(vm(("path", .string("/thing"))))
 
-      let fetchdef = try ProjectNameSDK.testSDK(nil, SdkRunner.atPath(keyed(vm(
-        ("secret", .string("PASS01")), ("auth", auth()), ("apikey", .string("ACCESS02"))))))
+      let opts = SdkRunner.credential(.string("ACCESS02"), .string("PASS01"), chosen)
+      SdkRunner.place(opts, "auth", .map(auth))
+      let fetchdef = try ProjectNameSDK.testSDK(nil, SdkRunner.atPath(keyed(opts)))
         .prepare(vm(("path", .string("/"))))
       let want = secretsCredentialOf(fetchdef) ?? ""
 
       XCTAssertEqual(2, w.api().count, "expected the refused request to be retried once: " + w.wire())
       if 2 == w.api().count {
         XCTAssertEqual(want, w.api()[1].auth,
-          "auth \(stringify(auth())): the re-placed token differs from prepareAuth's")
+          "auth \(stringify(.map(auth))): the re-placed token differs from prepareAuth's")
         if "" != want && want == w.api()[1].auth {
           replaced += 1
         }
@@ -1137,9 +1164,8 @@ final class SecretsFeatureTest: XCTestCase {
     let w = SecretsWire()
     w.apistatus = [401, 200]
     let client = secretsClient(w, [
-      ("apikey", .string("STARTACCESS01")),
       ("feature", chainOpts(working("REFRESH01"), [exchangeOn()])),
-    ])
+    ], creds: cred(.string("STARTACCESS01")))
 
     let res = client.direct(vm(("path", .string("/thing"))))
     XCTAssertEqual(.bool(true), res.entries["ok"], "direct refused: " + messageOf(errOf(res)))
@@ -1190,20 +1216,20 @@ final class SecretsFeatureTest: XCTestCase {
   }
 
   func testExchangeDoesNotRetryADeliberatelyUnauthenticatedRefusal() {
-    // `auth: null` sends NO credential; a 401 on such a request is not an
+    // Auth switched off sends NO credential; a 401 on such a request is not an
     // expired token and buying one would transmit exactly what the caller
     // suppressed.
     let w = SecretsWire()
     w.apistatus = [401]
     let client = secretsClient(w, [
-      ("auth", .null),
+      ("auth", authOff),
       ("feature", chainOpts(working("REFRESH01"), [exchangeOn()])),
     ])
 
     let res = client.direct(vm(("path", .string("/thing"))))
     XCTAssertEqual(.bool(false), res.entries["ok"])
     XCTAssertEqual(1, w.api().count, "a suppressed-auth 401 must not be retried: " + w.wire())
-    XCTAssertFalse(w.api()[0].hasAuth, "auth null must keep the header off, got: " + w.api()[0].auth)
+    XCTAssertFalse(w.api()[0].hasAuth, "auth off must keep the header off, got: " + w.api()[0].auth)
     XCTAssertEqual(0, w.token().count,
       "a suppressed-auth request must buy no token: " + w.wire())
   }
@@ -1217,7 +1243,7 @@ final class SecretsFeatureTest: XCTestCase {
     fopts.entries["exchange"] = exchangeOn().1
     let opts = VMap()
     opts.entries["base"] = .string(SecretsFeatureTest.BASE)
-    opts.entries["allow"] = .map(vm(("op", .string("direct,graphql"))))
+    opts.entries["allow"] = everyOp
     opts.entries["feature"] = .map(vm(("secrets", .map(fopts))))
 
     let client = withSecrets { extend in
@@ -1372,7 +1398,7 @@ final class SecretsFeatureTest: XCTestCase {
 
   private func redirectClient(_ o: RedirectOrigins, _ redirect: String? = nil) -> ProjectNameSDK {
     return withSecrets { extend in
-      let xopts = vm(("active", .bool(true)), ("refresh", .string("REFRESH01")))
+      let xopts = vm(("active", .bool(true)))
       if let redirect = redirect {
         xopts.entries["redirect"] = .string(redirect)
       }
@@ -1382,8 +1408,8 @@ final class SecretsFeatureTest: XCTestCase {
       fopts.entries["exchange"] = .map(xopts)
       let opts = VMap()
       opts.entries["base"] = .string(o.base)
-      opts.entries["allow"] = .map(vm(
-        ("op", .string("create,update,load,list,remove,command,direct,graphql"))))
+      opts.entries["allow"] = everyOp
+      opts.entries["refresh"] = .string("REFRESH01")
       opts.entries["feature"] = .map(vm(("secrets", .map(fopts))))
       if extend {
         opts.entries["extend"] = .list([.nat(SecretsFeature())])
@@ -1637,7 +1663,7 @@ final class SecretsFeatureTest: XCTestCase {
     let cleaned = rootctx.utility!.clean(rootctx,
       .string("id " + clientid + ", secret " + clientsecret + ", basic " + basic))
     let surfaces = [
-      stringify(.map(client.optionsMap())),
+      stringify(.map(client.options())),
       stringify(.map(failed)),
       messageOf(errOf(failed)),
       messageOf(errOf(broken)),
@@ -1661,17 +1687,17 @@ final class SecretsFeatureTest: XCTestCase {
 
     let scenarios: [(String, [(String, Value)], Int)] = [
       ("a key the chain resolves", [("feature", chainOpts(working("OFFKEY01")))], 200),
-      ("an explicit apikey", [("apikey", .string("OFFKEY02")),
-        ("feature", .map(vm(("secrets", .map(vm(("active", .bool(true))))))))], 200),
+      ("an explicit credential", [("feature", .map(vm(("secrets", .map(vm(("active", .bool(true))))))))], 200),
       ("a refusal", [("feature", chainOpts(working("OFFREFRESH01"), [exchangeOn()]))], 401),
     ]
 
-    let off: [(String, Value)] = declared ? [("auth", .null)] : []
+    let off: [(String, Value)] = declared ? [("auth", authOff)] : []
 
     for (what, opts, status) in scenarios {
       let w = SecretsWire()
       w.apistatus = [status]
-      let client = secretsClient(w, opts + off)
+      let explicit = what.hasPrefix("an explicit") ? cred(.string("OFFKEY02")) : VMap()
+      let client = secretsClient(w, opts + off, creds: explicit)
 
       _ = client.direct(vm(("path", .string("/thing"))))
 

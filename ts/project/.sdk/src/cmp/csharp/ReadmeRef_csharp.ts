@@ -131,7 +131,7 @@ entity's match, such as a parent path parameter.
     })
 
 
-    Content(`#### \`OptionsMap() -> Dictionary\`
+    Content(`#### \`Options() -> Dictionary\`
 
 Return a deep copy of the current SDK options.
 

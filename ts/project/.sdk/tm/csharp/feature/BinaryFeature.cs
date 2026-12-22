@@ -904,9 +904,10 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
         if (digest == null && requireDigest && !resuming)
         {
             throw ctx.MakeError("binary_digest_required", encoded ? "The server answered a coded file, " +
-                "whose digest cannot be verified, and this SDK requires one (option requireDigest)." :
+                "whose digest cannot be verified, and this SDK requires one (option " +
+                Util.SdkOption.FeaturePath("binary", "requireDigest") + ")." :
                 "The server offered no SHA-256 or SHA-512 digest, and this SDK requires one " +
-                "(option requireDigest).");
+                "(option " + Util.SdkOption.FeaturePath("binary", "requireDigest") + ").");
         }
         if (encoded && named is { Invalid: false })
         {
@@ -933,7 +934,7 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
 
         return new BinaryExpect(length,
             memory ? max : length == null ? Util.SdkUtility.NumericOption(Opt(_options, "maxBytes"), MaxBytes) : null,
-            memory ? Util.SdkOption.Path("limit.buffer") : "maxBytes",
+            memory ? Util.SdkOption.Path("limit.buffer") : Util.SdkOption.FeaturePath("binary", "maxBytes"),
             _digest == null ? null : digest?.Algorithm,
             _digest == null ? null : digest?.Value,
             encoded);

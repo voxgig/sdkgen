@@ -63,20 +63,22 @@ class HmacFeature : BaseFeature("hmac", "0.0.1", true) {
     val format = this.format!!
     val testmode = true == Option.option(ctx, Option.DERIVED.testmode)
 
+    val scheme = Option.authScheme(ctx)
+    val secret = Option.slotOption(ctx, scheme, "secret") as? String ?: ""
+
     val held = held()
-    val id = if (filled(held)) held!! else (Option.option(ctx, Option.OPTION["apikey"]) as? String ?: "")
-    val secret = Option.option(ctx, Option.OPTION["password"]) as? String ?: ""
+    val id = if (filled(held)) held!! else (Option.slotOption(ctx, scheme, "id") as? String ?: "")
     if ("" == id || "" == secret) {
       if (testmode) {
         return fetchdef
       }
-      throw refuse(ctx, "hmac_credential", "the hmac scheme signs with the " + Option.path("apikey") +
-        " and " + Option.path("password") + " options, and " +
-        Option.path(if ("" != id) "password" else "apikey") + " is not set")
+      throw refuse(ctx, "hmac_credential", "the hmac scheme signs with the " + slotPath(scheme, "id") +
+        " and " + slotPath(scheme, "secret") + " options, and " +
+        slotPath(scheme, if ("" != id) "secret" else "id") + " is not set")
     }
 
     val key = keyBytes(secret, format["decode"].toString())
-      ?: throw refuse(ctx, "hmac_secret", "the " + Option.path("password") + " option is not " +
+      ?: throw refuse(ctx, "hmac_secret", "the " + slotPath(scheme, "secret") + " option is not " +
         format["decode"])
 
     val signParts = format["sign"] as List<Any?>
@@ -143,10 +145,13 @@ class HmacFeature : BaseFeature("hmac", "0.0.1", true) {
     // The chosen scheme's format; none where the client authenticates some other way.
     @Suppress("UNCHECKED_CAST")
     fun signingFormat(ctx: Context): Map<String, Any?>? {
-      val scheme = Option.option(ctx, Option.DERIVED.scheme) as? Map<String, Any?>
-      return if (null == Option.option(ctx, Option.OPTION["auth"]) || "hmac" != scheme?.get("kind")) null
-        else scheme["hmac"] as? Map<String, Any?>
+      val scheme = Option.authScheme(ctx)
+      return if ("hmac" != scheme?.get("kind")) null else scheme["hmac"] as? Map<String, Any?>
     }
+
+    // Where a caller sets the option a slot of the scheme reads.
+    fun slotPath(scheme: Map<String, Any?>?, slot: String): String =
+      Option.path(Option.slotId(scheme, slot) ?: slot)
 
     fun filled(value: Any?): Boolean = value is String && "" != value
 

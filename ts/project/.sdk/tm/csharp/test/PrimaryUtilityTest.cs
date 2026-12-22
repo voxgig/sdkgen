@@ -66,8 +66,53 @@ public class PrimaryUtilityTest
                 RUN = OmniResolver.MakeRunner(StructRunner.TestJsonPath(), CLIENT)("primary");
                 Assert.True(0 < RUN.Spec.Count,
                     "primary section not found in test.json");
+                TranslatedCorpus(RUN.Spec);
             }
             return RUN;
+        }
+    }
+
+    // The options a case gives, by id or by an earlier path, where this SDK sets
+    // them, with what makeOptions returns; an error naming an option by an
+    // earlier name names it by today's.
+    private static void TranslatedCorpus(Dictionary<string, object?> spec)
+    {
+        foreach (var (name, section) in spec.Select(kv => (kv.Key, kv.Value as Dictionary<string, object?>)))
+        {
+            if (null == section) continue;
+            if ((section.GetValueOrDefault("DEF") as Dictionary<string, object?>)?.GetValueOrDefault("setup")
+                is Dictionary<string, object?> setup)
+            {
+                foreach (var key in setup.Keys.ToList())
+                {
+                    setup[key] = TestRunner.Translated(setup[key] as Dictionary<string, object?>);
+                }
+            }
+            foreach (var group in section.Values.OfType<Dictionary<string, object?>>())
+            {
+                if (group.GetValueOrDefault("set") is not List<object?> set) continue;
+                foreach (var kase in set.OfType<Dictionary<string, object?>>())
+                {
+                    foreach (var keys in new[] { new[] { "ctx" }, new[] { "in" }, new[] { "in", "config" } })
+                    {
+                        var holder = keys.Aggregate((object?)kase, (node, key) =>
+                            (node as Dictionary<string, object?>)?.GetValueOrDefault(key)) as Dictionary<string, object?>;
+                        if (holder?.GetValueOrDefault("options") is Dictionary<string, object?> options)
+                        {
+                            holder["options"] = TestRunner.Translated(options);
+                        }
+                    }
+                    if ("makeOptions" == name && kase.GetValueOrDefault("match") is Dictionary<string, object?> match
+                        && match.GetValueOrDefault("out") is Dictionary<string, object?> outm)
+                    {
+                        match["out"] = TestRunner.Translated(outm);
+                    }
+                    if (kase.GetValueOrDefault("err") is string err)
+                    {
+                        kase["err"] = TestRunner.RenamedText(err);
+                    }
+                }
+            }
         }
     }
 
@@ -367,7 +412,7 @@ public class PrimaryUtilityTest
         // sidesteps the requirement.
         var liveClient = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
         {
-            ["auth"] = null,
+            ["auth"] = new Dictionary<string, object?> { ["active"] = false },
             ["base"] = "http://localhost:8080",
             ["system"] = new Dictionary<string, object?>
             {
@@ -412,7 +457,7 @@ public class PrimaryUtilityTest
         // installs the test feature). Concrete base: see FetcherLive.
         var blockedClient = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
         {
-            ["auth"] = null,
+            ["auth"] = new Dictionary<string, object?> { ["active"] = false },
             ["base"] = "http://localhost:8080",
             ["system"] = new Dictionary<string, object?>
             {
@@ -476,7 +521,7 @@ public class PrimaryUtilityTest
         var bse = "http://127.0.0.1:" + ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
         try
         {
-            var liveClient = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?> { ["base"] = bse, ["auth"] = null }));
+            var liveClient = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?> { ["base"] = bse, ["auth"] = new Dictionary<string, object?> { ["active"] = false } }));
             var liveUtility = liveClient.GetUtility();
             var ctx = liveUtility.MakeContext(new Dictionary<string, object?>
             {
@@ -606,7 +651,8 @@ public class PrimaryUtilityTest
     }
 
     // The API's origin redirects; the other origin, another port, keeps what
-    // reaches it. The secret is registered as a caller's is: as the apikey.
+    // reaches it. The secret is registered as a caller's is: as the credential,
+    // and as a value to clean where this SDK binds none.
     private static (Dictionary<string, object?> Res, List<Arrival> Arrived) RedirectFetch(
         string method, string path, string? body = null, string? type = null,
         Dictionary<string, object?>? options = null)
@@ -624,13 +670,17 @@ public class PrimaryUtilityTest
             _ => null,
         });
 
-        var liveClient = new ProjectNameSDK(TestRunner.AtPath(
-            new Dictionary<string, object?>(options ?? new Dictionary<string, object?>())
-            {
-                ["base"] = api.Base,
-                ["apikey"] = RedirectSecret,
-                ["auth"] = null,
-            }));
+        var liveopts = TestRunner.Credential(RedirectSecret, RedirectSecret);
+        foreach (var kv in options ?? new Dictionary<string, object?>())
+        {
+            liveopts[kv.Key] = kv.Value;
+        }
+        var clean = liveopts.GetValueOrDefault("clean") as Dictionary<string, object?> ?? new();
+        clean["values"] = new List<object?> { RedirectSecret };
+        liveopts["clean"] = clean;
+        liveopts["base"] = api.Base;
+        liveopts["auth"] = new Dictionary<string, object?> { ["active"] = false };
+        var liveClient = new ProjectNameSDK(TestRunner.AtPath(liveopts));
         var liveUtility = liveClient.GetUtility();
         var ctx = liveUtility.MakeContext(
             new Dictionary<string, object?> { ["opname"] = "load" }, liveClient.GetRootCtx());
@@ -748,7 +798,7 @@ public class PrimaryUtilityTest
         var liveClient = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
         {
             ["base"] = "http://127.0.0.1:9",
-            ["auth"] = null,
+            ["auth"] = new Dictionary<string, object?> { ["active"] = false },
         }));
         var liveUtility = liveClient.GetUtility();
         var ctx = liveUtility.MakeContext(new Dictionary<string, object?>
@@ -894,11 +944,6 @@ public class PrimaryUtilityTest
         }
     }
 
-    private static object? Placed(object? options)
-    {
-        return options is Dictionary<string, object?> map ? TestRunner.AtPath(map) : options;
-    }
-
     [Fact]
     public void MakeFetchDefNumberDigits()
     {
@@ -928,22 +973,13 @@ public class PrimaryUtilityTest
             var ctxmap = new Dictionary<string, object?>();
             if (inMap != null)
             {
-                ctxmap["options"] = Placed(inMap.GetValueOrDefault("options"));
-                var config = inMap.GetValueOrDefault("config");
-                if (config is Dictionary<string, object?> configMap
-                    && configMap.GetValueOrDefault("options") is Dictionary<string, object?> configOptions)
-                {
-                    config = new Dictionary<string, object?>(configMap)
-                    {
-                        ["options"] = TestRunner.AtPath(configOptions),
-                    };
-                }
-                ctxmap["config"] = config;
+                ctxmap["options"] = inMap.GetValueOrDefault("options");
+                ctxmap["config"] = inMap.GetValueOrDefault("config");
             }
             var ctx = GetUtil().MakeContext(ctxmap, null);
             ctx.Client = GetClient();
             ctx.Utility = GetUtil();
-            return TestRunner.AtHome(GetUtil().MakeOptions(ctx));
+            return GetUtil().MakeOptions(ctx);
         });
     }
 
@@ -953,7 +989,7 @@ public class PrimaryUtilityTest
         runsection("makeRequest", args =>
         {
             var ctx = OmniResolver.OmniCtx(args[0], GetClient(), GetUtil());
-            ctx.Options = GetClient().OptionsMap();
+            ctx.Options = GetClient().Options();
 
             GetUtil().MakeRequest(ctx);
 
@@ -1048,7 +1084,7 @@ public class PrimaryUtilityTest
         runsection("makeSpec", args =>
         {
             var ctx = OmniResolver.OmniCtx(args[0], specClient, specUtility);
-            ctx.Options = specClient.OptionsMap();
+            ctx.Options = specClient.Options();
 
             specUtility.MakeSpec(ctx);
 
@@ -1185,10 +1221,13 @@ public class PrimaryUtilityTest
             return;
         }
 
-        var setupOpts = TestRunner.Keyed(TestRunner.GetSpec(Run().Spec, "prepareAuth", "DEF", "setup", "a"));
+        // The case sends its key as given: a scheme that encodes or signs it cannot.
+        var setup = TestRunner.GetSpec(Run().Spec, "prepareAuth", "DEF", "setup", "a");
+        var setupOpts = TestRunner.Keyed(setup, TestRunner.Raw);
         if (setupOpts == null)
         {
-            Console.WriteLine("SKIP PrepareAuthBasic: " + TestRunner.Unkeyed);
+            Console.WriteLine("SKIP PrepareAuthBasic: " +
+                (null == TestRunner.Keyed(setup) ? TestRunner.Unkeyed : TestRunner.Unraw));
             return;
         }
         var authClient = ProjectNameSDK.TestSDK(null, TestRunner.AtPath(setupOpts));
@@ -1199,6 +1238,8 @@ public class PrimaryUtilityTest
         runsection("prepareAuth", args =>
         {
             var ctx = OmniResolver.OmniCtx(args[0], authClient, authUtility);
+            // The client's own option table, scheme and all.
+            ctx.Optable = authClient.GetRootCtx().Optable;
 
             authUtility.PrepareAuth(ctx);
 

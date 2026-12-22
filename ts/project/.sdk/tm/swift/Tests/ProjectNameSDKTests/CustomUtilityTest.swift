@@ -25,8 +25,7 @@ final class CustomUtilityTest: XCTestCase {
       utilityOpt.entries[name] = .nat(fn)
     }
 
-    let opts = VMap()
-    opts.entries["apikey"] = .string("APIKEY01")
+    let opts = SdkRunner.credential(.string("APIKEY01"))
     opts.entries["utility"] = .map(utilityOpt)
 
     let client = try ProjectNameSDK.testSDK(nil, SdkRunner.atPath(opts))

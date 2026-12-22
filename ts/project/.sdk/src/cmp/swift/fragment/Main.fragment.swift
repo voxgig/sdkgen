@@ -18,7 +18,7 @@ import Foundation
 
 public final class ProjectNameSDK {
   public var mode = "live"
-  private var options: ProjectNameSdk.VMap = ProjectNameSdk.VMap()
+  private var _options: ProjectNameSdk.VMap = ProjectNameSdk.VMap()
   private let utility: ProjectNameSdk.Utility
   public var features: [BaseFeature] = []
   private var rootctx: ProjectNameSdk.Context!
@@ -45,7 +45,7 @@ public final class ProjectNameSDK {
 
     rootctx = utility.makeContext(ctxmap, nil)
 
-    options = try utility.makeOptions(rootctx)
+    _options = try utility.makeOptions(rootctx)
 
     if featureOption(rootctx, "test", "active") == .bool(true) {
       mode = "test"
@@ -53,7 +53,7 @@ public final class ProjectNameSDK {
 
     // A copy: the client reads its own map, through the table made from it,
     // so a write into the context's changes no request.
-    rootctx.options = clone(.map(options)).asMap ?? ProjectNameSdk.VMap()
+    rootctx.options = clone(.map(_options)).asMap ?? ProjectNameSdk.VMap()
 
     // Add features in the resolved order (makeOptions puts an explicit list
     // order first, else defaults to test-first). Ordering matters: the `test`
@@ -104,8 +104,8 @@ public final class ProjectNameSDK {
     utility.featureHook(rootctx, "PostConstruct")
   }
 
-  public func optionsMap() -> ProjectNameSdk.VMap {
-    return clone(.map(options)).asMap ?? ProjectNameSdk.VMap()
+  public func options() -> ProjectNameSdk.VMap {
+    return clone(.map(_options)).asMap ?? ProjectNameSdk.VMap()
   }
 
   public func getUtility() -> ProjectNameSdk.Utility {
@@ -133,7 +133,7 @@ public final class ProjectNameSDK {
     if !allows(option(ctx, DERIVED.allowmethod), method) {
       throw ctx.makeError("spec_method_allow",
         "Method \"\(method)\" not allowed by SDK option " + optionPath("allow.method") + " value: \""
-          + (option(ctx, OPTION["allow.method"]).asString ?? "") + "\"")
+          + listText(option(ctx, OPTION["allow.method"])) + "\"")
     }
 
     let pathParams = directParams(ctx, path, gp(fetchargs, "params").asMap)
@@ -194,7 +194,7 @@ public final class ProjectNameSDK {
   }
 
   private func opDenied(_ op: String) -> ProjectNameSdk.VMap {
-    let allow = option(rootctx, OPTION["allow.op"]).asString ?? ""
+    let allow = listText(option(rootctx, OPTION["allow.op"]))
     let r = ProjectNameSdk.VMap()
     r.entries["ok"] = .bool(false)
     r.entries["err"] = .nat(ProjectNameError(

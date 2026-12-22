@@ -62,7 +62,7 @@ final class PipelineTest: XCTestCase {
         ("points", .list([.map(plain), .map(audio)]))))
       // Options of its own, read as given: a context with no table.
       ctx.optable = nil
-      ctx.options = SdkRunner.atPath(vm(("allow", .map(vm(("op", .string(allow)))))))
+      ctx.options = SdkRunner.atPath(vm(("allow", .map(vm(("op", .list([.string(allow)])))))))
       ctx.reqmatch = reqmatch
       ctx.match = VMap()
       do {
@@ -495,12 +495,23 @@ final class PipelineTest: XCTestCase {
   // under "cookie"; it is empty for a header or query credential.
   private typealias AuthCred = (query: Bool, name: String, value: Value, pair: String)
 
-  // The options auth block every case passes. `basic: false` is explicit: an
-  // HTTP Basic API's config carries `auth.basic: true`, whose branch needs a
-  // secret as well and writes nothing without one, which the probe would
-  // read as a public API.
-  private func authOpts(_ prefix: String) -> Value {
-    .map(vm(("prefix", .string(prefix)), ("basic", .bool(false))))
+  // The credential the first scheme binds, with auth options of the test's own.
+  private func authOpts(_ key: String, _ auth: VMap, _ pass: String? = nil) -> VMap {
+    let opts = SdkRunner.credential(.string(key), pass.map { Value.string($0) } ?? .noval)
+    opts.entries["auth"] = .map(auth)
+    return opts
+  }
+
+  private func prefixed(_ prefix: String) -> VMap { vm(("prefix", .string(prefix))) }
+
+  // A client that would sign is pinned to the scheme keyed names.
+  private func pinned(_ sdkopts: VMap) -> VMap { SdkRunner.keyed(sdkopts) ?? sdkopts }
+
+  // The scheme decides what goes out: a key or a token as it is, HTTP Basic
+  // the user and password joined and base64-encoded (RFC 7617).
+  private func sent(_ sdkopts: VMap, _ key: String, _ pass: String = "") -> String {
+    let kind = SdkRunner.schemeOf(SdkRunner.atPath(pinned(sdkopts))).flatMap { gp($0, "kind").asString }
+    return "basic" == kind ? Data((key + ":" + pass).utf8).base64EncodedString() : key
   }
 
   private func authBags() -> Spec {
@@ -516,7 +527,7 @@ final class PipelineTest: XCTestCase {
   }
 
   private func authRun(_ sdkopts: VMap, _ spec: Spec) {
-    let (client, utility) = plClient(SdkRunner.keyed(sdkopts) ?? sdkopts)
+    let (client, utility) = plClient(pinned(sdkopts))
     let ctx = plCtx(client, utility, nil)
     ctx.spec = spec
     _ = try? utility.prepareAuth(ctx)
@@ -544,7 +555,7 @@ final class PipelineTest: XCTestCase {
   }
 
   private func authCredential() -> AuthCred? {
-    authProbe(vm(("apikey", .string("K")), ("auth", authOpts("Bearer"))))
+    authProbe(authOpts("K", prefixed("Bearer")))
   }
 
   // Runs prepareAuth over fresh bags, seeding the credential's slot first
@@ -558,57 +569,88 @@ final class PipelineTest: XCTestCase {
   }
 
   func testPrepareAuthGuardsMissingSpec() {
-    let (client, utility) = plClient(vm(("apikey", .string("K"))))
+    let (client, utility) = plClient(SdkRunner.credential(.string("K")))
     let ctx = plCtx(client, utility, nil)
     ctx.spec = nil
     XCTAssertEqual(errCode { _ = try utility.prepareAuth(ctx) }, "auth_no_spec")
   }
 
-  // Without this every case below could pass on the public-API path.
+  // Without this every case below could pass on the public-API path. The
+  // second probe sets every slot the scheme binds, so something lands unless
+  // the API is public, and always where the scheme takes a credential it
+  // does not sign with.
   func testPrepareAuthProbeFindsTheCredentialThisSdkPlaces() throws {
     try authKeyed()
-    let any = authProbe(vm(("apikey", .string("K")), ("secret", .string("S")),
-      ("auth", .map(vm(("prefix", .string("Bearer")), ("basic", .bool(true)))))))
+    let any = authProbe(authOpts("K", prefixed("Bearer"), "S"))
     XCTAssertEqual(authCredential() == nil, any == nil, "the probe missed a credential this SDK places")
+    if let chosen = SdkRunner.schemeOf(SdkRunner.atPath(pinned(authOpts("K", prefixed("Bearer"))))),
+       "hmac" != gp(chosen, "kind").asString, false == gp(chosen, "needs").asList?.items.isEmpty {
+      XCTAssertNotNil(authCredential(), "the probe found no credential, where this SDK's scheme takes one")
+    }
   }
 
-  func testPrepareAuthApikeyPlacedWhereThisApiPutsIt() throws {
+  func testPrepareAuthCredentialPlacedWhereThisApiPutsIt() throws {
     try authKeyed()
+    let sdkopts = authOpts("K", prefixed("Bearer"))
     guard let cred = authCredential() else {
-      return XCTAssertNil(authPlaced(vm(("apikey", .string("K")), ("auth", authOpts("Bearer"))), nil))
+      return XCTAssertNil(authPlaced(sdkopts, nil))
     }
     if "" != cred.pair {
       return XCTAssertTrue(cookiePair(cred.value), "expected a cookie pair, got \(cred.value)")
     }
     // A header credential is prefix-joined; a query credential is the raw key.
-    XCTAssertEqual(cred.value, .string(cred.query ? "K" : "Bearer K"))
+    let key = sent(sdkopts, "K")
+    XCTAssertEqual(cred.value, .string(cred.query ? key : "Bearer " + key))
   }
 
-  func testPrepareAuthRawApikeyEmptyPrefixAsIs() throws {
+  func testPrepareAuthRawCredentialEmptyPrefixAsIs() throws {
     try authKeyed()
-    let placed = authPlaced(vm(("apikey", .string("K")), ("auth", authOpts(""))), nil)
+    let sdkopts = authOpts("K", prefixed(""))
+    let placed = authPlaced(sdkopts, nil)
     guard let cred = authCredential() else { return XCTAssertNil(placed) }
-    XCTAssertEqual(placed, .string(cred.pair + "K"))
+    if "" != cred.pair { return XCTAssertEqual(placed, cred.value) }
+    XCTAssertEqual(placed, .string(sent(sdkopts, "K")))
   }
 
-  func testPrepareAuthEmptyApikeyDropsCredential() throws {
+  func testPrepareAuthEmptyCredentialDropsCredential() throws {
     try authKeyed()
-    XCTAssertNil(authPlaced(vm(("apikey", .string("")), ("auth", authOpts("Bearer"))), "stale"))
+    XCTAssertNil(authPlaced(authOpts("", prefixed("Bearer")), "stale"))
   }
 
-  func testPrepareAuthMissingApikeyDropsCredential() throws {
+  func testPrepareAuthMissingCredentialDropsCredential() throws {
     try authKeyed()
-    let sdkopts = vm(("auth", authOpts("Bearer")))
-    let (client, _) = plClient(sdkopts)
-    if let apikey = SdkRunner.atHome(client.optionsMap()).entries["apikey"]?.asString, apikey != "" { return }
+    let sdkopts = vm(("auth", .map(prefixed("Bearer"))))
+    let (client, _) = plClient(pinned(sdkopts))
+    // Options this SDK's own model sets carry a credential: not reproducible here.
+    let held = SdkRunner.slotIds(SdkRunner.schemeOf(SdkRunner.atPath(pinned(sdkopts)))).contains {
+      guard let entry = OPTION[$0] else { return false }
+      return "" != (optionWalk(.map(client.options()), entry.path).asString ?? "")
+    }
+    if held { return }
     XCTAssertNil(authPlaced(sdkopts, "stale"))
   }
 
-  func testPrepareAuthPublicApiNoAuthBlockDropsCredential() throws {
+  func testPrepareAuthAuthOffDropsCredential() throws {
     try authKeyed()
-    let sdkopts = vm(("apikey", .string("K")))
-    let (client, _) = plClient(sdkopts)
-    if let auth = SdkRunner.atHome(client.optionsMap()).entries["auth"], !isNil(auth) { return }
-    XCTAssertNil(authPlaced(sdkopts, "stale"))
+    XCTAssertNil(authPlaced(authOpts("K", vm(("active", .bool(false)))), "stale"))
+  }
+
+  // HTTP Basic joins the user with a password, which may be empty (RFC 7617):
+  // Lob documents its key as the user with a blank password.
+  func testPrepareAuthBasicSendsTheUserWithABlankPassword() throws {
+    let probe = authOpts("K", prefixed("Basic"))
+    guard "basic" == SdkRunner.schemeOf(SdkRunner.atPath(probe)).flatMap({ gp($0, "kind").asString }) else {
+      throw XCTSkip("this SDK's first scheme is not HTTP Basic")
+    }
+    guard let cred = authCredential(), !cred.query, "" == cred.pair else {
+      return XCTFail("the probe found no HTTP Basic credential in a header, where this SDK's first scheme is HTTP Basic")
+    }
+    let placed = { (key: String, pass: String?, seed: String?) -> Value? in
+      self.authPlaced(self.authOpts(key, self.prefixed("Basic"), pass), seed)
+    }
+    XCTAssertEqual(placed("K", "S", nil), .string("Basic " + sent(probe, "K", "S")))
+    XCTAssertEqual(placed("K", nil, nil), .string("Basic " + sent(probe, "K")))
+    XCTAssertEqual(placed("K", "", nil), .string("Basic " + sent(probe, "K")))
+    XCTAssertNil(placed("", "S", "stale"))
   }
 }

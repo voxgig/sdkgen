@@ -19,13 +19,6 @@
     ],
     "reason": "pending: the port of cpp to the option table of sdkgen 5"
   },
-  "csharp": {
-    "components": [
-      "ReadmeHowto_csharp",
-      "utility_csharp"
-    ],
-    "reason": "pending: the port of csharp to the option table of sdkgen 5"
-  },
   "go": {
     "components": [
       "utility_go"
@@ -50,13 +43,6 @@
       "utility_java"
     ],
     "reason": "pending: the port of java to the option table of sdkgen 5"
-  },
-  "kotlin": {
-    "components": [
-      "ReadmeHowto_kotlin",
-      "utility_kotlin"
-    ],
-    "reason": "pending: the port of kotlin to the option table of sdkgen 5"
   },
   "lua": {
     "components": [
@@ -99,19 +85,5 @@
       "utility_rust"
     ],
     "reason": "pending: the port of rust to the option table of sdkgen 5"
-  },
-  "scala": {
-    "components": [
-      "ReadmeHowto_scala",
-      "utility_scala"
-    ],
-    "reason": "pending: the port of scala to the option table of sdkgen 5"
-  },
-  "swift": {
-    "components": [
-      "ReadmeHowto_swift",
-      "utility_swift"
-    ],
-    "reason": "pending: the port of swift to the option table of sdkgen 5"
   }
 }

@@ -112,6 +112,11 @@ struct OmniSpec {
   /// This node in the SDK's own Value model (for DEF/setup reads).
   var value: Value { OmniResolver.tovalue(json) }
 
+  /// This node as `change` rewrites it in the SDK's own Value model.
+  func mapping(_ change: (Value) -> Value) -> OmniSpec {
+    OmniSpec(OmniResolver.tojson(change(value)))
+  }
+
   /// The corpus states the credential as `headers.authorization`, a
   /// placeholder for wherever this SDK puts it. Only that entry moves, under
   /// `name` and into the query or the headers, and a cookie credential's value

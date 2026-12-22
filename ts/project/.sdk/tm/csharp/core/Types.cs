@@ -34,8 +34,9 @@ public class OptionSlot
     public Func<object?, object?>? Derive { get; init; }
 }
 
-// One option of the table: the path a caller sets it at, the earlier paths a
-// caller is refused at, and its flags.
+// One option of the table: the path a caller sets it at, the earlier paths
+// and form a caller is refused at, its flags, and why no scheme of the SDK
+// reads it, where none does.
 public sealed class OptionEntry : OptionSlot
 {
     public string Path { get; init; } = "";
@@ -45,7 +46,18 @@ public sealed class OptionEntry : OptionSlot
     public bool Required { get; init; }
     public bool Secret { get; init; }
     public string? Retired { get; init; }
+    public OptionEarlier? Earlier { get; init; }
     public object? Default { get; init; }
     public string? Feature { get; init; }
     public string? Key { get; init; }
+    public string? Unused { get; init; }
+}
+
+// A former form of an option, refused before validation: where, what kind, and the words.
+public sealed class OptionEarlier
+{
+    public string At { get; init; } = "";
+    public string From { get; init; } = "";
+    public string Code { get; init; } = "";
+    public string Text { get; init; } = "";
 }
