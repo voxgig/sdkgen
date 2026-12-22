@@ -365,7 +365,7 @@ def report(path, name, code, message=None):
 
 
 for i, c in enumerate(cases):
-    opts = {'base': '%s/c%d' % (base, i), 'apikey': 'SECRET_TOKEN'}
+    opts = {'base': '%s/c%d' % (base, i), 'clean': {'values': ['SECRET_TOKEN']}}
     if c.get('agent'):
         opts['headers'] = {'user-agent': c['agent']}
     if seam:
@@ -384,7 +384,7 @@ for i, c in enumerate(cases):
         report('direct', c['name'], getattr(err, 'code', 'none'), err)
     text = res.get('text')
     report('text', c['name'], 'none' if text is None else 'same' if text == c['body'] else 'differs')
-    copts = {'base': '%s/c%d' % (base, i), 'apikey': 'SECRET_TOKEN',
+    copts = {'base': '%s/c%d' % (base, i), 'clean': {'values': ['SECRET_TOKEN']},
              'feature': {'cache': {'active': True}}}
     if c.get('agent'):
         copts['headers'] = {'user-agent': c['agent']}
@@ -417,7 +417,7 @@ def code_of(err)
 end
 
 cases.each_with_index do |c, i|
-  opts = { 'base' => "#{base}/c#{i}", 'apikey' => 'SECRET_TOKEN' }
+  opts = { 'base' => "#{base}/c#{i}", 'clean' => { 'values' => ['SECRET_TOKEN'] } }
   opts['headers'] = { 'user-agent' => c['agent'] } if c['agent']
   client = DemoSDK.new(opts)
   begin
@@ -435,7 +435,7 @@ cases.each_with_index do |c, i|
   end
   text = res['text']
   report('text', c['name'], text.nil? ? 'none' : (text == c['body'] ? 'same' : 'differs'))
-  copts = { 'base' => "#{base}/c#{i}", 'apikey' => 'SECRET_TOKEN',
+  copts = { 'base' => "#{base}/c#{i}", 'clean' => { 'values' => ['SECRET_TOKEN'] },
             'feature' => { 'cache' => { 'active' => true } } }
   copts['headers'] = { 'user-agent' => c['agent'] } if c['agent']
   cached = DemoSDK.new(copts)
@@ -471,7 +471,7 @@ function nonjson_message($err): string {
 }
 
 foreach ($cases as $i => $c) {
-    $opts = ['base' => $base . '/c' . $i, 'apikey' => 'SECRET_TOKEN'];
+    $opts = ['base' => $base . '/c' . $i, 'clean' => ['values' => ['SECRET_TOKEN']]];
     if (!empty($c['agent'])) {
         $opts['headers'] = ['user-agent' => $c['agent']];
     }
@@ -491,7 +491,7 @@ foreach ($cases as $i => $c) {
     }
     $text = $res['text'] ?? null;
     nonjson_report('text', $c['name'], null === $text ? 'none' : ($text === $c['body'] ? 'same' : 'differs'));
-    $copts = ['base' => $base . '/c' . $i, 'apikey' => 'SECRET_TOKEN',
+    $copts = ['base' => $base . '/c' . $i, 'clean' => ['values' => ['SECRET_TOKEN']],
         'feature' => ['cache' => ['active' => true]]];
     if (!empty($c['agent'])) {
         $copts['headers'] = ['user-agent' => $c['agent']];

@@ -686,7 +686,7 @@ class FeatureCorpusTest < Minitest::Test
     end
     ran = 0
     cases.each do |raw|
-      kase = resolve(raw, { "#SLOT1" => ref["slot"], "#MEDIA" => ref["media"] })
+      kase = resolve(translated(raw), { "#SLOT1" => ref["slot"], "#MEDIA" => ref["media"] })
       label = kase["name"].to_s
       ran += 1
       begin

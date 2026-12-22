@@ -9267,7 +9267,9 @@ const CREDNAME_LANES: CredNameLane[] = [
         name: 'the corpus prepareAuth section',
         corpus: true,
         cmd: () => pytest(['test/test_primary_utility.py', '-k', 'prepare_auth', '-q', '-rs']),
-        ran: /1 passed/,
+        // A primary that encodes or signs the key a case sends as given skips, naming why, as ts's runner does.
+        ran: new RegExp('1 passed|^(?=[\\s\\S]*\\b1 skipped\\b)' +
+          '(?=[\\s\\S]*^SKIPPED \\[1\\] [^\\n]*: ' + UNRAW_REASON + '$)', 'm'),
         public: /^SKIPPED \[1\] [^\n]*: this SDK's config declares no auth, so it places no credential$/m,
       },
       {
@@ -9291,7 +9293,11 @@ const CREDNAME_LANES: CredNameLane[] = [
         name: 'the corpus prepareAuth section',
         corpus: true,
         cmd: () => minitest(['test/primary_utility_test.rb', '-v', '-n', 'test_prepare_auth_basic']),
-        ran: /1 runs, \d+ assertions, 0 failures, 0 errors/,
+        // A primary that encodes or signs the key a case sends as given skips, naming why, as ts's runner does.
+        ran: new RegExp('1 runs, \\d+ assertions, 0 failures, 0 errors, 0 skips|' +
+          '^(?=[\\s\\S]*1 runs, \\d+ assertions, 0 failures, 0 errors, 1 skips)' +
+          '(?=[\\s\\S]*Skipped:\\s*\\nPrimaryUtilityTest#test_prepare_auth_basic [^\\n]*\\n' +
+          UNRAW_REASON + '$)', 'm'),
         public: /Skipped:\s*\nPrimaryUtilityTest#test_prepare_auth_basic [^\n]*\nthis SDK's config declares no auth, so it places no credential$/m,
       },
       {
@@ -9315,11 +9321,12 @@ const CREDNAME_LANES: CredNameLane[] = [
         name: 'the corpus prepareAuth section',
         corpus: true,
         cmd: () => phpunit(['--filter', 'test_prepare_auth_basic', 'test/PrimaryUtilityTest.php']),
-        ran: /OK \(1 test/,
         // phpunit names a skip's reason only under a flag its versions spell
-        // differently, so the summary is what is read.
-        public: /Tests: 1, Assertions: \d+, Skipped: 1\./,
-        unkeyed: /Tests: 1, Assertions: \d+, Skipped: 1\./,
+        // differently, so the test prints it. A primary that encodes or signs
+        // the key a case sends as given skips, naming why, as ts's runner does.
+        ran: new RegExp('OK \\(1 test|' + phpSkipped(UNRAW_REASON), 'm'),
+        public: new RegExp(phpSkipped("this SDK's config declares no auth, so it places no credential"), 'm'),
+        unkeyed: new RegExp(phpSkipped(UNKEYED_REASON), 'm'),
       },
       {
         name: 'the keyless construction test',
@@ -9872,6 +9879,14 @@ function phpunit(args: string[]) {
   }
   const bin = toolchain('phpunit')
   return null == bin ? null : { bin, args: ['--no-configuration', ...args] }
+}
+
+
+// The one php prepareAuth case skipped, and the reason the test prints for it,
+// as a multiline pattern's source.
+function phpSkipped(reason: string): string {
+  return '^(?=[\\s\\S]*Tests: 1, Assertions: \\d+, Skipped: 1\\.)(?=[\\s\\S]*^SKIP prepareAuth: ' +
+    reason + '$)'
 }
 
 
@@ -14709,7 +14724,7 @@ const README_LANES: {
     ran: /\d+ runs, \d+ assertions, 0 failures, 0 errors, 0 skips/,
     command: () => minitest(['test/readme_examples_test.rb']),
     example: '```ruby\nputs "naïve café — #{client.class}"\n```',
-    ctor: '```ruby\nclient = MultifonClientSDK.new({ "apikey" => ENV.fetch("MULTIFON_CLIENT_APIKEY", "none") })\n' +
+    ctor: '```ruby\nclient = MultifonClientSDK.new({ "base" => ENV.fetch("MULTIFON_CLIENT_BASE", "http://localhost:8000") })\n' +
       'puts client.class\n```',
     entry: /^[^/]+_sdk\.rb$/,
     unloaded: /SyntaxError/,
@@ -14755,7 +14770,7 @@ const README_LANES: {
     command: () => pytest(['test/test_readme_examples.py', '-q']),
     example: '```python\nprint("naïve café — " + client.__class__.__name__)\n```',
     ctor: '```python\nimport os\n' +
-      'client = MultifonClientSDK({"apikey": os.environ.get("MULTIFON_CLIENT_APIKEY", "none")})\n' +
+      'client = MultifonClientSDK({"base": os.environ.get("MULTIFON_CLIENT_BASE", "http://localhost:8000")})\n' +
       'print(client.__class__.__name__)\n```',
     entry: /^(?!test\/)[^/]+\/__init__\.py$/,
     unloaded: /SyntaxError/,
@@ -14782,7 +14797,7 @@ const README_LANES: {
     needs: 'php with phpunit, or composer to install it',
     ran: /OK \([1-9]\d* tests?, \d+ assertions?\)/,
     command: () => phpunitViaComposer(['test/ReadmeExamplesTest.php']),
-    ctor: '```php\n<?php\n$client = new MultifonClientSDK([\'apikey\' => (getenv(\'MULTIFON_CLIENT_APIKEY\') ?: \'none\')]);\n' +
+    ctor: '```php\n<?php\n$client = new MultifonClientSDK([\'base\' => (getenv(\'MULTIFON_CLIENT_BASE\') ?: \'http://localhost:8000\')]);\n' +
       'echo get_class($client), "\\n";\n```',
     entry: /^[^/]+_sdk\.php$/,
     unloaded: /Unmatched '\)'|syntax error|ParseError/,

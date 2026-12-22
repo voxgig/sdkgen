@@ -932,12 +932,19 @@ class PrimaryUtilityTest extends TestCase
 
     // === Test: prepareAuth-basic ===
 
+    // phpunit shows a skip's reason only under a flag its versions spell differently.
+    private function skipPrepareAuth(string $why): never
+    {
+        fwrite(STDERR, 'SKIP prepareAuth: ' . $why . "\n");
+        $this->markTestSkipped($why);
+    }
+
     public function test_prepare_auth_basic(): void
     {
         // Read from the config, never from a probe: a probe that finds no
         // credential is the regression this section exists to catch.
         if (!array_key_exists('auth', Runner::atHome(ProjectNameConfig::shared_config()['options'] ?? []))) {
-            $this->markTestSkipped("this SDK's config declares no auth, so it places no credential");
+            $this->skipPrepareAuth("this SDK's config declares no auth, so it places no credential");
         }
 
         $R = self::runpack();
@@ -946,7 +953,7 @@ class PrimaryUtilityTest extends TestCase
         $given = is_array($given) ? $given : [];
         $setup = ProjectNameTestRunner::keyed($given, ProjectNameTestRunner::RAW);
         if (null === $setup) {
-            $this->markTestSkipped(null === ProjectNameTestRunner::keyed($given)
+            $this->skipPrepareAuth(null === ProjectNameTestRunner::keyed($given)
                 ? ProjectNameTestRunner::UNKEYED : ProjectNameTestRunner::UNRAW);
         }
         $auth_client = ProjectNameSDK::test(null, $setup);
