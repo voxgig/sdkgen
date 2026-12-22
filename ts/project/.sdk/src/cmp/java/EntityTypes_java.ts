@@ -37,8 +37,15 @@ function javaIdent(name: string): boolean {
 }
 
 
+// javac refuses a record component named after a method of Object that takes
+// no parameter, as its accessor would.
+const OBJECT_METHODS = new Set<string>([
+  'clone', 'finalize', 'getClass', 'hashCode', 'notify', 'notifyAll', 'toString', 'wait',
+])
+
+
 function javaComponent(name: string): string {
-  return JAVA_KEYWORDS.has(name) ? name + '_' : name
+  return JAVA_KEYWORDS.has(name) || OBJECT_METHODS.has(name) ? name + '_' : name
 }
 
 

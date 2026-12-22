@@ -868,7 +868,7 @@ src/cmp/java/CodecIndex_java.ts 981d4b98d904
 src/cmp/java/Config_java.ts 4ccbd4cbc821
 src/cmp/java/EntityBase_java.ts ac3da23ea6f8
 src/cmp/java/EntityOperation_java.ts e66863d4a002
-src/cmp/java/EntityTypes_java.ts 3b48a2abec80
+src/cmp/java/EntityTypes_java.ts 2d2d007d59ff
 src/cmp/java/Entity_java.ts c3fbb2070c8d
 src/cmp/java/Gitignore_java.ts 549792550319
 src/cmp/java/Language_java.ts f4f204c7bca5
@@ -2176,7 +2176,7 @@ src/cmp/scala/CodecIndex_scala.ts f17a9b687ee8
 src/cmp/scala/Config_scala.ts 1b11b7efe479
 src/cmp/scala/EntityBase_scala.ts 95d5e61aa06f
 src/cmp/scala/EntityOperation_scala.ts 5de61f269ee2
-src/cmp/scala/EntityTypes_scala.ts dae2f79c4ac0
+src/cmp/scala/EntityTypes_scala.ts 1eb9f974a68b
 src/cmp/scala/Entity_scala.ts a4cf4f25b027
 src/cmp/scala/Gitignore_scala.ts 4c75b5801ca5
 src/cmp/scala/Language_scala.ts ee1318e85410

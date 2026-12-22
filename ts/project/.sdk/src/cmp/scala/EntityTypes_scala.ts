@@ -40,9 +40,23 @@ function scalaIdent(name: string): boolean {
 }
 
 
+// scalac refuses a field that would override one of these members of Any,
+// AnyRef or Product, backquoted or not.
+const INHERITED_MEMBERS = new Set<string>([
+  'clone', 'finalize', 'hashCode', 'notify', 'notifyAll', 'toString', 'wait',
+  'productArity', 'productElementNames', 'productIterator', 'productPrefix',
+])
+
+
+function scalaName(name: string): string {
+  return INHERITED_MEMBERS.has(name) ? name + '_' : name
+}
+
+
 // A name ending in `_` lexes with the colon after it as one identifier.
 function scalaParam(name: string): string {
-  return SCALA_KEYWORDS.has(name) || name.endsWith('_') ? '`' + name + '`' : name
+  const field = scalaName(name)
+  return SCALA_KEYWORDS.has(field) || field.endsWith('_') ? '`' + field + '`' : field
 }
 
 
@@ -63,10 +77,10 @@ function usableItems(typeName: string, items: any[], log?: any): any[] {
       }
       return false
     }
-    if (seen.has(it.name)) {
+    if (seen.has(scalaName(it.name))) {
       return false
     }
-    seen.add(it.name)
+    seen.add(scalaName(it.name))
     return true
   })
 }

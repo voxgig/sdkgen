@@ -33,7 +33,7 @@ const TSC = Path.resolve(Path.dirname(require.resolve('typescript')), '..', 'bin
 import {
   makeModel, makeRoot, layeredFs, makeLog, toolchain, rubyEnv, pythonEnv, ROUTING_MODEL, entityTestData, ownIdRoutes,
   searchOnly, listOnly, retypedList, seedableList, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, routeShapes, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
-  ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, NEW_PREFIX_ENTITY, CRUD_MODEL, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
+  ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, NEW_PREFIX_ENTITY, CRUD_MODEL, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, nestedEntity, quotedRoute,
   AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, largeModel, wideModel, WIDE_WIDTHS,
 } from './generateharness'
@@ -3966,6 +3966,39 @@ echo get_class($client->ContactsField(null)), ' ',
       '-iquote', '.', '-I', 'core', '-I', 'utility/struct', '-I', 'feature', 'typed.c'], sdkroot)
     if (built.unlaunchable || built.timedOut) return t.skip('c: ' + tail(built.out, 3))
     ok(built.ok, 'c: entity/types.h does not compile:\n' + tail(built.out))
+  })
+
+
+  // javac refuses a record component named after a method of Object that takes
+  // no parameter, and each of these is a field and a load parameter.
+  test('java: fields named after the methods of Object compile', async (t) => {
+    const sdkroot = Path.join(tmp, 'java-inherited', 'java')
+    const files = await generateTo('java', sdkroot, namedFieldEntity(INHERITED_FIELDS))
+    const types = Object.keys(files).find((f) => f.endsWith('.java') && files[f].includes('record CrateLoadMatch('))
+    ok(null != types && /\bString wait_\b/.test(files[types]), 'java: the wait component kept its name')
+    const javac = toolchain('javac')
+    if (null == javac) return t.skip('no java toolchain here (javac)')
+    const built = run(javac, ['-d', Path.join(sdkroot, 'inherited-out'), types!], sdkroot)
+    if (built.unlaunchable || built.timedOut) return t.skip('java: ' + tail(built.out, 3))
+    ok(built.ok, 'java: the typed models do not compile:\n' + tail(built.out))
+  })
+
+
+  // scalac refuses a case-class field that overrides a member of Any, AnyRef
+  // or Product.
+  test('scala: fields named after inherited members compile', async (t) => {
+    const sdkroot = Path.join(tmp, 'scala-inherited', 'scala')
+    const files = await generateTo('scala', sdkroot, namedFieldEntity(INHERITED_FIELDS))
+    const types = Object.keys(files).find((f) => f.endsWith('.scala') && files[f].includes('case class CrateLoadMatch('))
+    ok(null != types && /`wait_`: /.test(files[types]), 'scala: the wait field kept its name')
+    const scalacli = toolchain('scala-cli')
+    if (null == scalacli) return t.skip('no scala toolchain here (scala-cli)')
+    const dir = Path.join(sdkroot, 'inherited')
+    Fs.mkdirSync(dir, { recursive: true })
+    Fs.writeFileSync(Path.join(dir, Path.basename(types!)), files[types!])
+    const built = run(scalacli, ['compile', '.'], dir, undefined, 10 * 60 * 1000)
+    if (built.unlaunchable || built.timedOut) return t.skip('scala: ' + tail(built.out, 3))
+    ok(built.ok, 'scala: the typed models do not compile:\n' + tail(built.out))
   })
 
 

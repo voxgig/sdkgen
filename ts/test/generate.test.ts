@@ -19,7 +19,7 @@ import { SdkGen, stringLiteral, mcpTools, alongsideNote, applyFacts, installComm
 import {
   KIT, STAGE, SCAFFOLD, makeLog, layeredFs, makeModel, makeRoot, ROUTING_MODEL, searchOnly, listOnly, selectorList, selectorLoad, embeddedLoad, shadowedLoad, actionList, parentedCreate, routeShapes, idlessUpdate, parentKeyedUpdate, namedFieldEntity, seedableList, graphqlOnly, entityOnly,
   FOLD_ENTITY, UNGENERATED_OP, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY, CREATELESS_ENTITY, STEPLESS_ENTITY,
-  ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, DOC_MODELS, namedEntity, toolchain,
+  ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, DOC_MODELS, namedEntity, toolchain,
   REQUEST_SHAPED_ENTITY, ownIdRoutes, matchSlotModel, exampleParams, wireNameParams, slashRoutes, getOnlyFlows, getOnlyBuildctx, multiRouteLoad, keylessLoad,
   directDiscovery, liveFallbacks, slugKeyed, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, offFeature,
   stageAlias, CREATE_ONLY_ENTITY, quotedRoute, QUOTED_SEGMENT, QUOTED_LIST_PATH, QUOTED_QUERY, QUOTED_EXAMPLE,
@@ -816,6 +816,36 @@ describe('generate', () => {
       ok(declared.includes(type), 'rust: no type ' + type + ': ' + declared.join(', '))
     }
     ok(!declared.includes('Value'), 'rust: an entity type is the Value the module imports')
+  })
+
+
+  // javac refuses a record component named after a method of Object that takes
+  // no parameter, and scalac a case-class field that overrides a member.
+  test('java, scala: a field or parameter named after an inherited member takes a suffix', async () => {
+    // The declaration, the name in one of its parameters, and the names it escapes.
+    const want: Record<string, [string, RegExp, string[]]> = {
+      java: ['record', /(\w+)$/,
+        ['clone', 'finalize', 'getClass', 'hashCode', 'notify', 'notifyAll', 'toString', 'wait']],
+      scala: ['case class', /^`?(\w+)/,
+        ['clone', 'finalize', 'hashCode', 'notify', 'notifyAll', 'toString', 'wait',
+          'productArity', 'productElementNames', 'productIterator', 'productPrefix']],
+    }
+    const got: Record<string, string[][]> = {}
+    const expected: Record<string, string[][]> = {}
+    for (const [lang, [decl, name, escaped]] of Object.entries(want)) {
+      const files = filesFor(await generate([lang], undefined, namedFieldEntity(INHERITED_FIELDS)), lang)
+      const types = files.find(([p, text]) => p.endsWith('.' + lang) && text.includes(decl + ' CrateLoadMatch('))
+      ok(null != types, lang + ': no CrateLoadMatch among ' + files.map(([p]) => p).join(', '))
+      const fields = (type: string): string[] => {
+        const params = new RegExp(decl + ' ' + type + '\\(([^)]*)\\)').exec(types![1])
+        ok(null != params, lang + ': no ' + type)
+        return params![1].split(',').map((c) => name.exec(c.trim())![1]).filter((c) => 'id' !== c).sort()
+      }
+      got[lang] = [fields('Crate'), fields('CrateLoadMatch')]
+      const names = INHERITED_FIELDS.map((f) => escaped.includes(f) ? f + '_' : f).sort()
+      expected[lang] = [names, names]
+    }
+    deepStrictEqual(got, expected, 'the fields of Crate and CrateLoadMatch')
   })
 
 
