@@ -945,6 +945,13 @@ func TestPipelinePrepareAuth(t *testing.T) {
 	// is, HTTP Basic the user and password joined and base64-encoded (RFC 7617).
 	chosen := schemeOf(keyed(plKeyed([]any{"K"}, map[string]any{"auth": plAuth("Bearer")})))
 	basic := nil != chosen && "basic" == chosen["kind"]
+
+	// A primary scheme that is static and signs nothing places its credential.
+	primary, _ := sdk.MakeConfig()["schemes"].([]any)
+	static := false
+	for _, kind := range placing {
+		static = static || (0 < len(primary) && kind == core.ToMapAny(primary[0])["kind"])
+	}
 	b64 := func(text string) string { return base64.StdEncoding.EncodeToString([]byte(text)) }
 	sent := func(key string) string {
 		if basic {
@@ -984,6 +991,9 @@ func TestPipelinePrepareAuth(t *testing.T) {
 		if (cred == nil) != (plAuthAnyCredential(t) == nil) {
 			t.Error("the probe missed a credential this SDK places, so every " +
 				"case below takes the public-API path")
+		}
+		if static && cred == nil {
+			t.Error("the probe found no credential, though the primary scheme places one")
 		}
 	})
 
@@ -1048,7 +1058,7 @@ func TestPipelinePrepareAuth(t *testing.T) {
 	t.Run("missing-credential-option-drops-the-credential", func(t *testing.T) {
 		sdkopts := map[string]any{"auth": plAuth("Bearer")}
 		client, _ := plClient(t, keyed(sdkopts))
-		options := atHome(client.OptionsMap())
+		options := atHome(client.Options())
 		for _, id := range slotIds(schemeOf(nil)) {
 			if value, _ := walk(options, id).(string); "" != value {
 				t.Skip("SDK options carry a configured credential; case not reproducible here")
@@ -1062,7 +1072,10 @@ func TestPipelinePrepareAuth(t *testing.T) {
 	// HTTP Basic joins the user with a password, which may be empty (RFC 7617):
 	// Lob documents its key as the user with a blank password.
 	t.Run("http-basic-sends-the-user-with-a-blank-password", func(t *testing.T) {
-		if !basic || nil == cred || "headers" != cred.where || "" != cred.pair {
+		if basic && nil == cred {
+			t.Fatal("the probe found no credential where the scheme is HTTP Basic")
+		}
+		if !basic || "headers" != cred.where || "" != cred.pair {
 			return
 		}
 		auth := map[string]any{"auth": plAuth("Basic")}

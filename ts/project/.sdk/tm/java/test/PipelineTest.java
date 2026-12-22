@@ -815,6 +815,14 @@ public class PipelineTest {
     return null != chosen && "basic".equals(chosen.get("kind"));
   }
 
+  // A primary scheme that is static and signs nothing places its credential.
+  static boolean authStatic() {
+    Object first = Config.sharedConfig().get("schemes");
+    return first instanceof List && !((List<Object>) first).isEmpty()
+        && RunnerSupport.PLACING.contains(
+            Helpers.toMapAny(((List<Object>) first).get(0)).get("kind"));
+  }
+
   static String b64(String text) {
     return java.util.Base64.getEncoder().encodeToString(text.getBytes(StandardCharsets.UTF_8));
   }
@@ -858,9 +866,12 @@ public class PipelineTest {
   // probe misses: every one of them takes the public-API path instead.
   @Test
   public void prepareAuth_probeFindsTheCredentialThisSdkPlaces() {
-    assertEquals(null == authCredential(), null == authAnyCredential(),
+    AuthCred cred = authCredential();
+    assertEquals(null == cred, null == authAnyCredential(),
         "the probe missed a credential this SDK places, so every case "
         + "takes the public-API path");
+    assertFalse(authStatic() && null == cred,
+        "the probe found no credential, though the primary scheme places one");
   }
 
   @Test
@@ -912,7 +923,7 @@ public class PipelineTest {
   @Test
   public void prepareAuth_missingCredentialOptionDropsTheCredential() {
     Map<String, Object> sdkopts = fhMap("auth", authBlock("Bearer"));
-    Map<String, Object> options = RunnerSupport.atHome(plClient(authKeyed(sdkopts)).optionsMap());
+    Map<String, Object> options = RunnerSupport.atHome(plClient(authKeyed(sdkopts)).options());
     for (String id : RunnerSupport.slotIds(RunnerSupport.schemeOf(null))) {
       Object value = RunnerSupport.walk(options, id);
       Assumptions.assumeFalse(value instanceof String && !"".equals(value),
@@ -927,8 +938,10 @@ public class PipelineTest {
   @Test
   public void prepareAuth_httpBasicSendsTheUserWithABlankPassword() {
     AuthCred cred = authCredential();
-    Assumptions.assumeTrue(authBasic() && null != cred && "headers".equals(cred.where())
-        && "".equals(cred.pair()), "the first scheme is not HTTP Basic in a header");
+    assertFalse(authBasic() && null == cred,
+        "the probe found no credential where the scheme is HTTP Basic");
+    Assumptions.assumeTrue(authBasic() && "headers".equals(cred.where())
+        && "".equals(cred.pair()), "the scheme these cases run on is not HTTP Basic in a header");
     Map<String, Object> auth = fhMap("auth", authBlock("Basic"));
     List<Object[]> cases = new ArrayList<>();
     cases.add(new Object[] {List.of("K", "S"), "Basic " + b64("K:S")});

@@ -414,7 +414,7 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 		featureorder = append(featureorder, ordered...)
 	}
 
-	// Beside the options, not in them: OptionsMap hands them to callers.
+	// Beside the options, not in them: Options() hands them to callers.
 	ctx.CleanCfg = cleancfg
 
 	// Again over the merged result: the config's own defaults can carry one.

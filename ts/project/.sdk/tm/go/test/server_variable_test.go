@@ -51,19 +51,19 @@ func TestServerVariableRefusalIsCleaned(t *testing.T) {
 func TestServerVariableFillsTheBase(t *testing.T) {
 	client := newClient(atPath(map[string]any{"base": serverVarBase,
 		"server": map[string]any{"variable": map[string]any{"zzvar": "T1"}}, "auth": map[string]any{"active": false}}))
-	if base := atHome(client.OptionsMap())["base"]; "https://api.example.test/botT1" != base {
+	if base := atHome(client.Options())["base"]; "https://api.example.test/botT1" != base {
 		t.Fatalf("a server value should fill the base: %v", base)
 	}
 }
 
 func TestServerVariableTestModeFillsTheBase(t *testing.T) {
 	client := newClient(atPath(map[string]any{"base": serverVarBase, "test": map[string]any{"active": true}}))
-	if base := atHome(client.OptionsMap())["base"]; "https://api.example.test/bottest-zzvar" != base {
+	if base := atHome(client.Options())["base"]; "https://api.example.test/bottest-zzvar" != base {
 		t.Fatalf("the test option should fill test-<name>: %v", base)
 	}
 
 	mock := sdk.TestSDK(nil, atPath(map[string]any{"base": serverVarBase}))
-	if base := atHome(mock.OptionsMap())["base"]; "https://api.example.test/bottest-zzvar" != base {
+	if base := atHome(mock.Options())["base"]; "https://api.example.test/bottest-zzvar" != base {
 		t.Fatalf("the test feature should fill test-<name>: %v", base)
 	}
 }

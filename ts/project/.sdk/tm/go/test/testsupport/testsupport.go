@@ -581,7 +581,7 @@ func SchemeOf(opts map[string]any) map[string]any {
 			Place(scope, PathOf(id), val)
 		}
 	}
-	name, named := Walk(sdk.TestSDK(nil, scope).OptionsMap(), PathOf("auth.scheme")).(string)
+	name, named := Walk(sdk.TestSDK(nil, scope).Options(), PathOf("auth.scheme")).(string)
 	for _, scheme := range schemes() {
 		if named && name == scheme["name"] {
 			return scheme

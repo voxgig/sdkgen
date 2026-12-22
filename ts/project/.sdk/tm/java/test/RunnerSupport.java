@@ -343,7 +343,7 @@ public final class RunnerSupport {
       ctx.utility = utility;
     }
     if (ctx.options == null && client != null) {
-      ctx.options = client.optionsMap();
+      ctx.options = client.options();
     }
 
     // Handle spec from JSON map (Context expects Spec, but JSON gives map).
@@ -385,7 +385,7 @@ public final class RunnerSupport {
 
   public static void fixctx(Context ctx, ProjectNameSDK client) {
     if (ctx != null && ctx.client != null && ctx.options == null) {
-      ctx.options = ctx.client.optionsMap();
+      ctx.options = ctx.client.options();
     }
   }
 
@@ -1099,7 +1099,7 @@ public final class RunnerSupport {
         place(scope, pathOf(id), Option.walk(opts, pathOf(id)));
       }
     }
-    Object name = Option.walk(ProjectNameSDK.testSDK(null, scope).optionsMap(), pathOf("auth.scheme"));
+    Object name = Option.walk(ProjectNameSDK.testSDK(null, scope).options(), pathOf("auth.scheme"));
     for (Map<String, Object> scheme : schemes()) {
       if (name instanceof String && name.equals(scheme.get("name"))) {
         return scheme;

@@ -523,7 +523,7 @@ func TestConstructionACredentialIsSentThroughItsBinding(t *testing.T) {
 		if nil != err {
 			t.Fatalf("%v: prepare failed: %v", s["name"], err)
 		}
-		auth := core.ToMapAny(walk(client.OptionsMap(), pathOf("auth")))
+		auth := core.ToMapAny(walk(client.Options(), pathOf("auth")))
 		name, _ := auth["name"].(string)
 		// The config omits the name where it is the default.
 		if "" == name && "header" == where(s) {
@@ -573,7 +573,7 @@ func TestConstructionACredentialIsSentThroughItsBinding(t *testing.T) {
 // A base of its own, so the client takes the first scheme, not a server's.
 const keylessBase = "https://keyless.example.test"
 
-// The client reads its options once, from a map of its own that OptionsMap
+// The client reads its options once, from a map of its own that Options()
 // copies: a write into the root context's options, at any depth, or a new map
 // assigned there, changes no request.
 func TestConstructionAWriteIntoTheOptionsChangesNoRequest(t *testing.T) {
@@ -629,16 +629,16 @@ func TestConstructionAWriteIntoTheOptionsChangesNoRequest(t *testing.T) {
 		}
 	}
 	held := []string{}
-	for name := range core.ToMapAny(core.OptionWalk(client.OptionsMap(), pathOf("headers"))) {
+	for name := range core.ToMapAny(core.OptionWalk(client.Options(), pathOf("headers"))) {
 		if strings.HasPrefix(name, "x-probe-") {
 			held = append(held, name)
 		}
 	}
 	if "[x-probe-a]" != fmt.Sprint(held) {
-		t.Fatalf("OptionsMap holds %v", held)
+		t.Fatalf("Options holds %v", held)
 	}
-	if base := core.OptionWalk(client.OptionsMap(), pathOf("base")); keylessBase != base {
-		t.Fatalf("OptionsMap holds base %v", base)
+	if base := core.OptionWalk(client.Options(), pathOf("base")); keylessBase != base {
+		t.Fatalf("Options holds base %v", base)
 	}
 }
 

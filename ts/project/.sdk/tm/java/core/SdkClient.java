@@ -78,7 +78,7 @@ public abstract class SdkClient {
     }
 
     // A copy, as the context is the caller's to reach: the client reads its
-    // table, and optionsMap copies the map the table was read from.
+    // table, and options() copies the map the table was read from.
     this.rootctx.options = (Map<String, Object>) Struct.clone(this.options);
 
     // Add features in the resolved order (makeOptions puts an explicit list
@@ -160,7 +160,7 @@ public abstract class SdkClient {
     return Struct.getpath(config, List.of("feature", f.getName(), "transport"));
   }
 
-  public Map<String, Object> optionsMap() {
+  public Map<String, Object> options() {
     Object out = Struct.clone(this.options);
     if (out instanceof Map) {
       return (Map<String, Object>) out;

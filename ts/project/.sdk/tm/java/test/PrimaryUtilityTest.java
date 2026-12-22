@@ -874,7 +874,7 @@ public class PrimaryUtilityTest {
   public void makeRequestBasic() {
     runsection("makeRequest", (args) -> {
       Context ctx = OmniResolver.omniCtx(args[0], client(), utility());
-      ctx.options = client().optionsMap();
+      ctx.options = client().options();
 
       utility().makeRequest.apply(ctx);
 
@@ -969,7 +969,7 @@ public class PrimaryUtilityTest {
 
     runsection("makeSpec", (args) -> {
       Context ctx = OmniResolver.omniCtx(args[0], specClient, specUtility);
-      ctx.options = specClient.optionsMap();
+      ctx.options = specClient.options();
 
       specUtility.makeSpec.apply(ctx);
 

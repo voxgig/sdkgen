@@ -1434,15 +1434,15 @@ public class CleanTest {
 
     // The clean registry holds every credential in plain form, and is no option.
     Map<String, Object> held = RunnerSupport.atHome(
-        construct(RunnerSupport.credential(CANARY_CREDENTIAL)).optionsMap());
+        construct(RunnerSupport.credential(CANARY_CREDENTIAL)).options());
     String heldjson = Struct.jsonify(plain(held, 0, new IdentityHashMap<>()));
     if (!KEYS.isEmpty()) {
       assertEquals(CANARY_CREDENTIAL, RunnerSupport.walk(held, KEYS.get(0)),
-          "optionsMap does not hold the credential the caller set: " + heldjson);
+          "options does not hold the credential the caller set: " + heldjson);
     }
     assertEquals(List.of(), leaks(heldjson.replaceFirst(
         java.util.regex.Pattern.quote("\\"" + CANARY_CREDENTIAL + "\\""), "")),
-        "optionsMap carries a credential beyond the option the caller set: " + heldjson);
+        "options carries a credential beyond the option the caller set: " + heldjson);
 
     List<String> leaked = new ArrayList<>();
     for (Sink s : sinks) {

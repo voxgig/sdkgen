@@ -2562,8 +2562,8 @@ func TestAuthNullProbe(t *testing.T) {
 	// And the switch survives validation rather than being replaced by the
 	// default.
 	client := newClient(map[string]any{"apikey": "OPTKEY01", "auth": off()})
-	if auth, _ := client.OptionsMap()["auth"].(map[string]any); false != auth["active"] {
-		t.Errorf("FAIL: options.auth is %#v - validate replaced the switch", client.OptionsMap()["auth"])
+	if auth, _ := client.Options()["auth"].(map[string]any); false != auth["active"] {
+		t.Errorf("FAIL: options.auth is %#v - validate replaced the switch", client.Options()["auth"])
 	}
 
 	_, err := sdk.NewDemoSDK(map[string]any{"apikey": "OPTKEY01", "auth": nil})

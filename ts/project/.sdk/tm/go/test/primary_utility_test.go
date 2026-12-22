@@ -752,7 +752,7 @@ func TestPrimaryUtility(t *testing.T) {
 	t.Run("makeRequest-basic", func(t *testing.T) {
 		runsection(t, "makeRequest", func(args ...any) (any, error) {
 			ctx := omniCtx(args[0], client, utility)
-			ctx.Options = client.OptionsMap()
+			ctx.Options = client.Options()
 
 			_, err := utility.MakeRequest(ctx)
 			if err != nil {
@@ -846,7 +846,7 @@ func TestPrimaryUtility(t *testing.T) {
 
 		runsection(t, "makeSpec", func(args ...any) (any, error) {
 			ctx := omniCtx(args[0], specClient, specUtility)
-			ctx.Options = specClient.OptionsMap()
+			ctx.Options = specClient.Options()
 
 			_, err := utility.MakeSpec(ctx)
 			if err != nil {

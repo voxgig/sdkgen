@@ -258,6 +258,7 @@ var (
 	keyed          = testsupport.Keyed
 	signed         = testsupport.Signed
 	raw            = testsupport.Raw
+	placing        = testsupport.Placing
 
 	schemeCredential = testsupport.SchemeCredential
 )

@@ -62,7 +62,7 @@ func NewProjectNameSDK(options map[string]any) (*ProjectNameSDK, error) {
 	}
 
 	// A copy, as the context is the caller's to reach: the client reads its
-	// table, and OptionsMap copies the map the table was read from.
+	// table, and Options() copies the map the table was read from.
 	sdk.rootctx.Options = vs.Clone(sdk.options).(map[string]any)
 
 	// Add features in the resolved order (MakeOptions puts an explicit array
@@ -162,7 +162,7 @@ func (sdk ProjectNameSDK) MarshalJSON() ([]byte, error) {
 	return json.Marshal(map[string]any{"name": "ProjectName"})
 }
 
-func (sdk *ProjectNameSDK) OptionsMap() map[string]any {
+func (sdk *ProjectNameSDK) Options() map[string]any {
 	out := vs.Clone(sdk.options)
 	if om, ok := out.(map[string]any); ok {
 		return om

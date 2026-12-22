@@ -105,7 +105,7 @@ public final class Option {
       return root.optable[slot];
     }
     Object options = null != ctx && null != ctx.options ? ctx.options
-        : null == client ? null : client.optionsMap();
+        : null == client ? null : client.options();
     return null != derive ? derive.apply(options) : null == entry ? null
         : !entry.active() ? Struct.clone(entry.dflt()) : given(options, entry);
   }

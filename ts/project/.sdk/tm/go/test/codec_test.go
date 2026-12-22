@@ -413,7 +413,7 @@ func codecCases(client *sdk.ProjectNameSDK) []codecCase {
 						name: label + " refuses a bare stream past limit.buffer, read no further",
 						run: func(t *testing.T, client *sdk.ProjectNameSDK, net *codecNet) {
 							small, err := sdk.NewProjectNameSDK(atPath(map[string]any{
-								"base": atHome(client.OptionsMap())["base"], "auth": map[string]any{"active": false}, "limit": map[string]any{"buffer": 1024}}))
+								"base": atHome(client.Options())["base"], "auth": map[string]any{"active": false}, "limit": map[string]any{"buffer": 1024}}))
 							if err != nil {
 								t.Fatal(err)
 							}

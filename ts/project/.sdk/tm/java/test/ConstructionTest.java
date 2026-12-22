@@ -523,7 +523,7 @@ public class ConstructionTest {
       ProjectNameSDK client = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(opts));
       Map<String, Object> fetchdef = client.prepare(fhMap("path", "/"));
       Map<String, Object> auth = Helpers.toMapAny(
-          RunnerSupport.walk(client.optionsMap(), RunnerSupport.pathOf("auth")));
+          RunnerSupport.walk(client.options(), RunnerSupport.pathOf("auth")));
       String name = null != auth && auth.get("name") instanceof String n ? n : "";
       // The config omits the name where it is the default.
       if (name.isEmpty() && "header".equals(where(s))) {
@@ -694,7 +694,7 @@ public class ConstructionTest {
     return names;
   }
 
-  // The client reads its options once, from a map of its own that optionsMap
+  // The client reads its options once, from a map of its own that options()
   // copies: a write into its options, at any depth, or a new map assigned
   // there, changes no request.
   @Test
@@ -739,7 +739,7 @@ public class ConstructionTest {
     root.options = RunnerSupport.atPath(fhMap("base", written, "headers", fhMap("x-probe-c", "3")));
     call.run();
     assertEquals(java.util.Collections.nCopies(4, "true [x-probe-a]"), sent);
-    Object held = Option.walk(client.optionsMap(), RunnerSupport.pathOf("headers"));
+    Object held = Option.walk(client.options(), RunnerSupport.pathOf("headers"));
     List<String> heldProbes = new ArrayList<>();
     for (Object name : ((Map<String, Object>) held).keySet()) {
       if (String.valueOf(name).startsWith("x-probe-")) {
@@ -747,7 +747,7 @@ public class ConstructionTest {
       }
     }
     assertEquals(List.of("x-probe-a"), heldProbes);
-    assertEquals(KEYLESS_BASE, Option.walk(client.optionsMap(), RunnerSupport.pathOf("base")));
+    assertEquals(KEYLESS_BASE, Option.walk(client.options(), RunnerSupport.pathOf("base")));
   }
 
   // The keyless client's request answered 401, through the steps an operation

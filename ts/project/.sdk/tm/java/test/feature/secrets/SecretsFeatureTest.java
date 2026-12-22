@@ -98,7 +98,7 @@ public class SecretsFeatureTest {
   }
 
   static Object credOption(ProjectNameSDK client) {
-    return RunnerSupport.walk(client.optionsMap(), RunnerSupport.pathOf(CREDID));
+    return RunnerSupport.walk(client.options(), RunnerSupport.pathOf(CREDID));
   }
 
   // Options holding each map's keys, a later map's winning.
@@ -129,7 +129,7 @@ public class SecretsFeatureTest {
   static final String CREDNAME = credname();
 
   static String credname() {
-    Object auth = RunnerSupport.atHome(keyedTest(null).optionsMap()).get("auth");
+    Object auth = RunnerSupport.atHome(keyedTest(null).options()).get("auth");
     Object name = auth instanceof Map ? ((Map<String, Object>) auth).get("name") : null;
     return !(name instanceof String) || "".equals(name) ? "authorization"
         : "header".equals(CREDIN) ? ((String) name).toLowerCase(java.util.Locale.ROOT)
@@ -180,7 +180,7 @@ public class SecretsFeatureTest {
 
   static Map<String, Object> credform() {
     Object auth = "header".equals(CREDIN)
-        ? RunnerSupport.atHome(keyedTest(null).optionsMap()).get("auth") : null;
+        ? RunnerSupport.atHome(keyedTest(null).options()).get("auth") : null;
     Map<String, Object> am = auth instanceof Map ? (Map<String, Object>) auth : Map.of();
     Object prefix = am.get("prefix");
     return Map.of("prefix", prefix instanceof String ? prefix : "",
@@ -1024,7 +1024,7 @@ public class SecretsFeatureTest {
 
     // The switch survives option validation.
     assertEquals(Boolean.FALSE,
-        RunnerSupport.walk(client.optionsMap(), RunnerSupport.pathOf("auth.active")),
+        RunnerSupport.walk(client.options(), RunnerSupport.pathOf("auth.active")),
         "auth.active must stay false");
   }
 
@@ -1684,7 +1684,7 @@ public class SecretsFeatureTest {
         out);
     seen[3]++;
 
-    // The client credentials stay in the feature: optionsMap() and an error
+    // The client credentials stay in the feature: options() and an error
     // hold none of them. Bought, refused, and the second purchase fails:
     // the refusal is the answer. Then the first purchase fails.
     wire = new Wire();
@@ -1702,7 +1702,7 @@ public class SecretsFeatureTest {
     assertTrue(errMessage(broken).contains("token exchange failed: 500"), errMessage(broken));
 
     List<String> surfaces = List.of(
-        String.valueOf(client.optionsMap()),
+        String.valueOf(client.options()),
         String.valueOf(failed),
         String.valueOf(broken),
         errMessage(broken),

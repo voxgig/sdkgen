@@ -85,7 +85,7 @@ func cred(values ...any) map[string]any {
 }
 
 func credOption(client *sdk.ProjectNameSDK) any {
-	return walk(client.OptionsMap(), pathOf(credid))
+	return walk(client.Options(), pathOf(credid))
 }
 
 // with is options holding each map's keys, a later map's winning.
@@ -112,7 +112,7 @@ var credin = func() string {
 }()
 
 var credname = func() string {
-	auth, _ := atHome(keyedTest(nil).OptionsMap())["auth"].(map[string]any)
+	auth, _ := atHome(keyedTest(nil).Options())["auth"].(map[string]any)
 	name, _ := auth["name"].(string)
 	if "" == name {
 		return "authorization"
@@ -184,7 +184,7 @@ var credform = func() authform {
 	if "header" != credin {
 		return authform{}
 	}
-	auth, _ := atHome(keyedTest(nil).OptionsMap())["auth"].(map[string]any)
+	auth, _ := atHome(keyedTest(nil).Options())["auth"].(map[string]any)
 	prefix, _ := auth["prefix"].(string)
 	return authform{prefix: prefix, basic: "basic" == scheme["kind"]}
 }()
@@ -735,7 +735,7 @@ func TestSecretsChain(t *testing.T) {
 		}
 
 		// The switch survives option validation.
-		if active := walk(client.OptionsMap(), pathOf("auth.active")); false != active {
+		if active := walk(client.Options(), pathOf("auth.active")); false != active {
 			t.Fatalf("auth.active must stay false, got %v", active)
 		}
 	})
@@ -1983,7 +1983,7 @@ func TestSecretsClientCredentials(t *testing.T) {
 			t.Fatalf("expected the failed purchase as the error, got %v", brokenres)
 		}
 
-		optsjson, _ := json.Marshal(client.OptionsMap())
+		optsjson, _ := json.Marshal(client.Options())
 		failedjson, _ := json.Marshal(failed)
 		brokenjson, _ := json.Marshal(brokenres)
 		rootctx := client.GetRootCtx()

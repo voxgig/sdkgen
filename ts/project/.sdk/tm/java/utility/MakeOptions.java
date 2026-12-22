@@ -475,7 +475,7 @@ final class MakeOptions {
       featureorder.addAll(rest);
     }
 
-    // Beside the options, not in them: optionsMap hands them to callers.
+    // Beside the options, not in them: options() hands them to callers.
     ctx.cleancfg = cleancfg;
 
     // Again over the merged result: the config's own defaults can carry one.

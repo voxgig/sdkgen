@@ -31,7 +31,7 @@ const JS_FORMS: [string, RegExp][] = [
 const JAVA_FORMS: [string, RegExp][] = [
   ['a derived value in the options map', /__derived__/],
   ['the options map on a context', /\b(ctx|rootctx)\.options\b(?!\s*=[^=])/],
-  ['the copy optionsMap() hands a caller', /\bclient\.optionsMap\(\)/],
+  ['the copy options() hands a caller', /\bclient\.options\(\)/],
   ['an option by a literal key in a map', /\bget(prop|path)\(\s*(ctx\.)?options\b/],
   ['a config default by its id', /\bconfig\.get\("options"\)/],
   ['a credential key constant', /\bOPTION_(APIKEY|SECRET)\b/],
@@ -151,7 +151,7 @@ const ZIG_FORMS: [string, RegExp][] = [
 const GO_FORMS: [string, RegExp][] = [
   ['a derived value in the options map', /__derived__/],
   ['the options map on a context', /\b(ctx|rootctx)\.Options\b(?!\s*(=[^=]|[!=]=\s*nil\b))/],
-  ['the copy OptionsMap() hands a caller', /\.OptionsMap\(\)/],
+  ['the copy Options() hands a caller', /\b[cC]lient\.Options\(\)/],
   ['an option by a literal key in a map', /\bGet(Prop|Path)\(\s*(ctx\.)?options\b/],
   ['a config default by its id',
     /\b[cC]onfig\s*\[\s*"options"\s*\]|\bGet(Prop|Path)\(\s*(ctx\.)?[cC]onfig\s*,\s*(\[\]any\{\s*)?"options\b/],
@@ -570,7 +570,7 @@ describe('options are read through the table', () => {
     const javaold = [
       'Struct.getpath(this.options, List.of("__derived__", "featureorder"));',
       'Object base = ctx.options == null ? null : ctx.options.get("base");',
-      'Map<String, Object> options = ctx.client.optionsMap();',
+      'Map<String, Object> options = ctx.client.options();',
       'Object secret = Struct.getprop(options, OPTION_SECRET, NOT_FOUND);',
       'Object configopts = ctx.config == null ? null : ctx.config.get("options");',
       'Object dflt = Schema.optspec().get("maxBuffer");',
@@ -585,7 +585,7 @@ describe('options are read through the table', () => {
     const goOld = [
       'testmode := true == vs.GetPath(options, []any{"__derived__", "testmode"})',
       'base, _ := ctx.Options["base"].(string)',
-      'options := ctx.Client.OptionsMap()',
+      'options := ctx.Client.Options()',
       'if name, ok := vs.GetPath(options, []any{"auth", "name"}).(string); ok && name != "" {',
       'configopts, _ := ctx.Config["options"].(map[string]any)',
       'apikey := vs.GetProp(options, optionApikey, notFound)',

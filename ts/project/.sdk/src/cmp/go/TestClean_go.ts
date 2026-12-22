@@ -461,7 +461,7 @@ var cleanValues = func() []any {
 // written on the transport's own copy, which no diagnostic reads.
 var cleanSigns = func() bool {
 	client := cleanNew(credential(cleanCanary["credential"], cleanCanary["secret"]))
-	name, _ := core.ToMapAny(atHome(client.OptionsMap())["auth"])["scheme"].(string)
+	name, _ := core.ToMapAny(atHome(client.Options())["auth"])["scheme"].(string)
 	schemes, _ := client.GetRootCtx().Config["schemes"].([]any)
 	for _, s := range schemes {
 		if scheme := core.ToMapAny(s); "" != name && name == scheme["name"] {
@@ -1026,13 +1026,13 @@ func TestCleanSweep(t *testing.T) {
 	}
 
 	// The clean registry holds every credential in plain form, and is no option.
-	held := atHome(cleanNew(credential(cleanCanary["credential"])).OptionsMap())
+	held := atHome(cleanNew(credential(cleanCanary["credential"])).Options())
 	helddump := cleanDump(reflect.ValueOf(held), 0)
 	if 0 < len(cleanKeys) && walk(held, cleanKeys[0]) != cleanCanary["credential"] {
-		t.Errorf("OptionsMap() does not hold the credential the caller set: %s", helddump)
+		t.Errorf("Options() does not hold the credential the caller set: %s", helddump)
 	}
 	if 0 < len(cleanLeaks(strings.Replace(helddump, cleanCanary["credential"], "", 1))) {
-		t.Errorf("OptionsMap() carries a credential beyond the option the caller set: %s", helddump)
+		t.Errorf("Options() carries a credential beyond the option the caller set: %s", helddump)
 	}
 
 	leaked := []string{}
