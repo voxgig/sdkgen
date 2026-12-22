@@ -1040,12 +1040,11 @@ static void deepest_key(void) {
     printf("options: deepest skipped, entity and test.entity are not both retired here\n");
     return;
   }
-  const char* reason = "";
-  for (size_t i = 0; i < OPTION_COUNT; i++) {
-    if (0 == strcmp(OPTION_ENTRIES[i].path, "test.entity") && NULL != OPTION_ENTRIES[i].retired) {
-      reason = OPTION_ENTRIES[i].retired;
-    }
+  const char* reason = NULL;
+  for (size_t i = 0; NULL == reason && i < OPTION_COUNT; i++) {
+    if (0 == strcmp(OPTION_ENTRIES[i].path, "test.entity")) reason = OPTION_ENTRIES[i].retired;
   }
+  if (NULL == reason) reason = "";
   char want[512];
   snprintf(want, sizeof(want), "Probe: the test.entity option is retired: %s", reason);
   PNError* err = NULL;

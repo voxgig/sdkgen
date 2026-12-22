@@ -421,7 +421,7 @@ bool refused_option(voxgig_value* opts, OptionRefusal* out) {
   return NULL != out->at;
 }
 
-// The slot carrying a kind's credential: Basic's `pass`, a signing key's `secret`.
+// The slot carrying a kind's credential: Basic's `user`, a signing key's `id`.
 static const char* credential_slot(const char* kind) {
   if (NULL == kind) return NULL;
   if (0 == strcmp("apikey", kind)) return "key";

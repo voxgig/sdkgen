@@ -384,7 +384,7 @@ pub fn kind_of(val: &Value) -> &'static str {
     }
 }
 
-// The slot carrying a kind's credential: Basic's `pass`, a signing key's `secret`.
+// The slot carrying a kind's credential: Basic's `user`, a signing key's `id`.
 fn credential_slot(kind: &str) -> Option<&'static str> {
     match kind {
         "apikey" => Some("key"),

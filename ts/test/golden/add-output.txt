@@ -68,7 +68,7 @@ tm/c/src/feature/README.md c29c0aa3eaa0
 tm/c/src/feature/base/.gitkeep e3b0c44298fc
 tm/c/src/feature/test/.gitkeep e3b0c44298fc
 tm/c/tests/codec_test.c a2628fe2cc41
-tm/c/tests/construction_test.c 201d884c04e9
+tm/c/tests/construction_test.c 1ac3eea0b14b
 tm/c/tests/ctest.h 004af9b3fc6f
 tm/c/tests/feature_harness.h 9798df5837d3
 tm/c/tests/filecontent.h 9054e222270b
@@ -112,7 +112,7 @@ tm/c/utility/make_spec.c 21484dab8a8b
 tm/c/utility/make_url.c 906f73c80fc5
 tm/c/utility/media.c 2369731e2cd7
 tm/c/utility/op_key.c 281039ba86c7
-tm/c/utility/option.c bd4b1fed651d
+tm/c/utility/option.c d2a50f04f89b
 tm/c/utility/param.c 1333a5a2adec
 tm/c/utility/prepare_body.c c20d912039a4
 tm/c/utility/prepare_headers.c ee789e39fbc4
@@ -2144,7 +2144,7 @@ tm/rust/utility/make_url.rs 82ebab34345b
 tm/rust/utility/media.rs 9630fd6c16b9
 tm/rust/utility/mod.rs 6b5eeb53c54e
 tm/rust/utility/op_key.rs 044aed1a7805
-tm/rust/utility/option.rs 2a7c7a3f5d4e
+tm/rust/utility/option.rs 05fe14c24955
 tm/rust/utility/param.rs 1f4db349c703
 tm/rust/utility/prepare_body.rs c8b6e8f82937
 tm/rust/utility/prepare_headers.rs e2cc13ff4cf5
