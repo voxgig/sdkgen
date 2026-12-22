@@ -393,14 +393,14 @@ func hardeningCases(reads []slot, writes []slot, multiparts []slot, stallBase st
 					s := scripted(func(string, map[string]any, int) (map[string]any, error) {
 						return answer(200, typed(nil), file), nil
 					})
-					_, h := handleOf(t, via(t, s, map[string]any{"maxBytes": bad}, nil), read)
+					_, h := handleOf(t, via(t, s, map[string]any{"size": map[string]any{"max": bad}}, nil), read)
 					reader, err := h.Stream(bg(), nil, nil)
 					if nil != err {
 						t.Fatal(err)
 					}
 					got, err := io.ReadAll(reader)
 					if nil != err || len(file) != len(got) {
-						t.Fatalf("maxBytes %v: %d %v", bad, len(got), err)
+						t.Fatalf("size.max %v: %d %v", bad, len(got), err)
 					}
 				}
 			}
@@ -662,7 +662,7 @@ func hardeningCases(reads []slot, writes []slot, multiparts []slot, stallBase st
 			required := scripted(func(string, map[string]any, int) (map[string]any, error) {
 				return answer(200, typed(coded), file), nil
 			})
-			_, h = handleOf(t, via(t, required, map[string]any{"identity": false, "requireDigest": true}, nil), read)
+			_, h = handleOf(t, via(t, required, map[string]any{"identity": false, "digest": map[string]any{"required": true}}, nil), read)
 			_, err = h.Bytes(bg(), nil, nil)
 			refused(t, err, "binary_digest_required")
 			for _, listed := range []string{"identity, identity", " IDENTITY ,identity"} {

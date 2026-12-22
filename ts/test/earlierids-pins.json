@@ -12,31 +12,6 @@
     ],
     "reason": "pending: the port of cpp to the option table of sdkgen 5"
   },
-  "go": {
-    "components": [
-      "utility_go"
-    ],
-    "reason": "pending: the port of go to the option table of sdkgen 5"
-  },
-  "go-cli": {
-    "components": [
-      "Main_go-cli"
-    ],
-    "reason": "pending: the port of go-cli to the option table of sdkgen 5"
-  },
-  "go-mcp": {
-    "components": [
-      "Main_go-mcp"
-    ],
-    "reason": "pending: the port of go-mcp to the option table of sdkgen 5"
-  },
-  "java": {
-    "components": [
-      "ReadmeHowto_java",
-      "utility_java"
-    ],
-    "reason": "pending: the port of java to the option table of sdkgen 5"
-  },
   "rust": {
     "components": [
       "ReadmeHowto_rust",

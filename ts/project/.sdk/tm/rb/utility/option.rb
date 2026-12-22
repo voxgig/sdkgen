@@ -43,7 +43,7 @@ module ProjectNameUtilities
                    "derive" => ->(options) { allow_set(given(options, OPTION["allow.op"])) } },
   }.freeze
 
-  # The slot carrying a kind's credential: Basic's `pass`, a signing key's `secret`.
+  # The slot carrying a kind's credential: Basic's `user`, a signing key's `id`.
   CREDENTIAL_SLOT = { "apikey" => "key", "bearer" => "token", "basic" => "user", "hmac" => "id" }.freeze
 
   # Each feature's options by the key its source reads.

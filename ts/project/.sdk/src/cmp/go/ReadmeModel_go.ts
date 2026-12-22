@@ -115,7 +115,7 @@ Creates a test-mode client with mock transport. Both arguments may be \`nil\`.
 
 | Method | Signature | Description |
 | --- | --- | --- |
-| \`OptionsMap\` | \`() map[string]any\` | Deep copy of current SDK options. |
+| \`Options\` | \`() map[string]any\` | Deep copy of current SDK options. |
 | \`GetUtility\` | \`() *Utility\` | Copy of the SDK utility object. |
 | \`Prepare\` | \`(fetchargs map[string]any) (map[string]any, error)\` | Build an HTTP request definition without sending. |
 | \`Direct\` | \`(fetchargs map[string]any) (map[string]any, error)\` | Build and send an HTTP request. |

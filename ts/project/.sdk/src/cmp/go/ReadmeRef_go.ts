@@ -136,7 +136,7 @@ entity's match, such as a parent path parameter.
     })
 
 
-    Content(`#### \`OptionsMap() map[string]any\`
+    Content(`#### \`Options() map[string]any\`
 
 Return a deep copy of the current SDK options.
 

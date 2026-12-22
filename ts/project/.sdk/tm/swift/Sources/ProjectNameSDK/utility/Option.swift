@@ -30,7 +30,7 @@ public struct OptionDerived {
 
 public let DERIVED = OptionDerived()
 
-// The slot carrying a kind's credential: Basic's `pass`, a signing key's `secret`.
+// The slot carrying a kind's credential: Basic's `user`, a signing key's `id`.
 private let CREDENTIAL_SLOT: [String: String] = [
   "apikey": "key", "bearer": "token", "basic": "user", "hmac": "id",
 ]

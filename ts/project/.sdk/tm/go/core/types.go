@@ -63,19 +63,29 @@ type ProjectNameEntity = ProjectNameEntityBase
 
 // OptionEntry is one option as the generated table (schema.go's OPTION) holds it.
 type OptionEntry struct {
-	Slot     int      `json:"slot"`
-	Path     string   `json:"path"`
-	Home     string   `json:"home,omitempty"`
-	Was      []string `json:"was"`
-	Active   bool     `json:"active"`
-	Required bool     `json:"required"`
-	Secret   bool     `json:"secret"`
-	Retired  *string  `json:"retired,omitempty"`
-	Default  any      `json:"default,omitempty"`
-	Feature  string   `json:"feature,omitempty"`
-	Key      string   `json:"key,omitempty"`
+	Slot     int            `json:"slot"`
+	Path     string         `json:"path"`
+	Home     string         `json:"home,omitempty"`
+	Was      []string       `json:"was"`
+	Active   bool           `json:"active"`
+	Required bool           `json:"required"`
+	Secret   bool           `json:"secret"`
+	Retired  *string        `json:"retired,omitempty"`
+	Unused   *string        `json:"unused,omitempty"`
+	Default  any            `json:"default,omitempty"`
+	Earlier  *OptionEarlier `json:"earlier,omitempty"`
+	Feature  string         `json:"feature,omitempty"`
+	Key      string         `json:"key,omitempty"`
 
 	derive func(options map[string]any) any
+}
+
+// OptionEarlier is a former form of an option, refused with Code and Text.
+type OptionEarlier struct {
+	At   string `json:"at"`
+	From string `json:"from"`
+	Code string `json:"code"`
+	Text string `json:"text"`
 }
 
 // ParamDef is one entry of a point's args.params, as the model declares it.

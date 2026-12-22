@@ -68,11 +68,11 @@ var cleanAuth = struct {
 }{${auth.suppressed}, ${JSON.stringify(auth.where)}, ${JSON.stringify(auth.name)}, ${auth.basic}}
 
 var cleanCanary = map[string]string{
-	"apikey": "CANARY-APIKEY-k9x2m7q4p1",
-	"secret": "CANARY-SECRET-w3e8r5t2y6",
-	"header": "CANARY-HEADER-z1x4c7v0b3",
-	"value":  "CANARY-VALUE-n5m8b2v9c4",
-	"config": "CANARY-CONFIG-h6j3k8l2m5",
+	"credential": "CANARY-APIKEY-k9x2m7q4p1",
+	"secret":     "CANARY-SECRET-w3e8r5t2y6",
+	"header":     "CANARY-HEADER-z1x4c7v0b3",
+	"value":      "CANARY-VALUE-n5m8b2v9c4",
+	"config":     "CANARY-CONFIG-h6j3k8l2m5",
 }
 
 const cleanMask = "[redacted]"
@@ -80,12 +80,12 @@ const cleanMask = "[redacted]"
 // Every form a canary can travel in.
 var cleanForms = func() []string {
 	out := []string{}
-	for _, k := range []string{"apikey", "secret", "header", "value", "config"} {
+	for _, k := range []string{"credential", "secret", "header", "value", "config"} {
 		v := cleanCanary[k]
 		out = append(out, v, base64.StdEncoding.EncodeToString([]byte(v)), url.QueryEscape(v))
 	}
 	return append(out, base64.StdEncoding.EncodeToString(
-		[]byte(cleanCanary["apikey"]+":"+cleanCanary["secret"])))
+		[]byte(cleanCanary["credential"]+":"+cleanCanary["secret"])))
 }()
 
 // The marker a body of bytes carries.
@@ -385,7 +385,7 @@ var cleanScenarios = []cleanScenario{
 	}},
 	// The SDK's own error, its code quoting a registered value.
 	{"coded", func(string, map[string]any) (any, error) {
-		return nil, core.New${Name}Error("denied_"+cleanCanary["apikey"], "coded failure", nil)
+		return nil, core.New${Name}Error("denied_"+cleanCanary["credential"], "coded failure", nil)
 	}},
 	{"notjson", func(string, map[string]any) (any, error) {
 		return map[string]any{
@@ -398,9 +398,22 @@ var cleanScenarios = []cleanScenario{
 	}},
 }
 
-// Offline, as every generated suite is: the test OPTION resolves a required
-// server variable to test-<name>, and installs no transport.
+// Offline, as every generated suite is: test mode resolves a required server
+// variable to test-<name>, and with the test feature off the scenario's own
+// transport answers.
 func cleanOffline(opts map[string]any) map[string]any {
+	if fhHasFeature("test") {
+		feature := map[string]any{}
+		for k, v := range core.ToMapAny(opts["feature"]) {
+			feature[k] = v
+		}
+		test := map[string]any{"active": false}
+		for k, v := range core.ToMapAny(feature["test"]) {
+			test[k] = v
+		}
+		feature["test"] = test
+		opts["feature"] = feature
+	}
 	opts["test"] = map[string]any{"active": true}
 	return opts
 }
@@ -432,13 +445,23 @@ func cleanHarness(t *testing.T) {
 	}
 }
 
+// The options the client's scheme binds, its credential's first.
+var cleanKeys = slotIds(schemeOf(nil))
+
+// The values a sweep's client registers. Where the client takes no
+// credential, nothing else registers the credential canary the scenarios quote.
+var cleanValues = func() []any {
+	if 0 < len(cleanKeys) {
+		return []any{cleanCanary["value"]}
+	}
+	return []any{cleanCanary["value"], cleanCanary["credential"]}
+}()
+
 // A signing scheme places no credential in the request: its signature is
 // written on the transport's own copy, which no diagnostic reads.
 var cleanSigns = func() bool {
-	client := cleanNew(map[string]any{
-		"apikey": cleanCanary["apikey"], "secret": cleanCanary["secret"],
-	})
-	name, _ := core.ToMapAny(atHome(client.OptionsMap())["auth"])["scheme"].(string)
+	client := cleanNew(credential(cleanCanary["credential"], cleanCanary["secret"]))
+	name, _ := core.ToMapAny(atHome(client.Options())["auth"])["scheme"].(string)
 	schemes, _ := client.GetRootCtx().Config["schemes"].([]any)
 	for _, s := range schemes {
 		if scheme := core.ToMapAny(s); "" != name && name == scheme["name"] {
@@ -469,7 +492,7 @@ func cleanOptions(scenario cleanScenario, sinks *[]cleanSink, cleanopts map[stri
 		}
 	}
 	if fhHasFeature("debug") {
-		feature["debug"] = map[string]any{"active": true, "trace": true, "onEntry": capture("debug")}
+		feature["debug"] = map[string]any{"active": true, "trace": true, "sink": capture("debug")}
 	}
 	if fhHasFeature("audit") {
 		feature["audit"] = map[string]any{"active": true, "sink": capture("audit")}
@@ -487,24 +510,22 @@ func cleanOptions(scenario cleanScenario, sinks *[]cleanSink, cleanopts map[stri
 		feature["clienttrack"] = map[string]any{"active": true}
 	}
 
-	clean := map[string]any{"values": cleanCanary["value"]}
+	clean := map[string]any{"values": cleanValues}
 	for k, v := range cleanopts {
 		clean[k] = v
 	}
 
-	return map[string]any{
-		"apikey":  cleanCanary["apikey"],
-		"secret":  cleanCanary["secret"],
-		"headers": map[string]any{"X-Custom-Token": cleanCanary["header"]},
-		"clean":   clean,
-		"feature": feature,
-		"extend":  append([]any{newCleanCapture(sinks)}, extra...),
-		"utility": map[string]any{
-			"fetcher": sdk.FetcherFunc(func(_ *sdk.Context, url string, fetchdef map[string]any) (any, error) {
-				return scenario.respond(url, fetchdef)
-			}),
-		},
+	opts := credential(cleanCanary["credential"], cleanCanary["secret"])
+	opts["headers"] = map[string]any{"X-Custom-Token": cleanCanary["header"]}
+	opts["clean"] = clean
+	opts["feature"] = feature
+	opts["extend"] = append([]any{newCleanCapture(sinks)}, extra...)
+	opts["utility"] = map[string]any{
+		"fetcher": sdk.FetcherFunc(func(_ *sdk.Context, url string, fetchdef map[string]any) (any, error) {
+			return scenario.respond(url, fetchdef)
+		}),
 	}
+	return opts
 }
 
 // One operation this SDK can perform: the client method returning the
@@ -584,14 +605,13 @@ func cleanAccessors(probe *sdk.${Name}SDK) []string {
 // arguments, else with every path parameter its points declare filled in.
 func cleanUsableOp() (cleanOp, bool) {
 	plain := func() *sdk.${Name}SDK {
-		return cleanNew(map[string]any{
-			"apikey": cleanCanary["apikey"],
-			"utility": map[string]any{
-				"fetcher": sdk.FetcherFunc(func(*sdk.Context, string, map[string]any) (any, error) {
-					return cleanResponse(200, map[string]any{"id": "i1"}, nil), nil
-				}),
-			},
-		})
+		opts := credential(cleanCanary["credential"])
+		opts["utility"] = map[string]any{
+			"fetcher": sdk.FetcherFunc(func(*sdk.Context, string, map[string]any) (any, error) {
+				return cleanResponse(200, map[string]any{"id": "i1"}, nil), nil
+			}),
+		}
+		return cleanNew(opts)
 	}
 
 	probe := plain()
@@ -619,7 +639,7 @@ func cleanUsableOp() (cleanOp, bool) {
 // binary, with that point's path parameters filled in and its action named;
 // and the media type the point declares.
 func cleanBinaryOp() (cleanOp, string, bool) {
-	probe := cleanNew(map[string]any{"apikey": cleanCanary["apikey"]})
+	probe := cleanNew(credential(cleanCanary["credential"]))
 	entities := core.ToMapAny(probe.GetRootCtx().Config["entity"])
 
 	for _, accessor := range cleanAccessors(probe) {
@@ -759,7 +779,7 @@ type cleanStreamPanic struct {
 
 func (f *cleanStreamPanic) PreDone(ctx *sdk.Context) {
 	ctx.Result.Stream = func() <-chan any {
-		panic("stream saw " + cleanCanary["apikey"])
+		panic("stream saw " + cleanCanary["credential"])
 	}
 }
 
@@ -826,20 +846,23 @@ func TestCleanSweep(t *testing.T) {
 	renamed["auth"] = map[string]any{"name": "zzcred"}
 	cleanDrive(cleanNew(renamed), op, map[string]any{}, &sinks)
 
-	// A credential mistyped as a map. The go validator substitutes the
-	// default rather than rejecting it, so there is no rejection to sweep:
-	// sweep what the constructor produced, and what clean makes of the value
-	// should anything later quote it.
-	cleanCatch("mistyped", &sinks, func() error {
-		client := newClient(atPath(cleanOffline(map[string]any{
-			"apikey": map[string]any{"value": cleanCanary["apikey"]},
-			"clean":  map[string]any{"values": cleanCanary["value"]},
-		})))
-		sinks = append(sinks, cleanSurfaces("mistyped", client)...)
-		sinks = append(sinks, cleanSurfaces("mistyped:quoted",
-			client.GetUtility().Clean(client.GetRootCtx(), "found map: "+cleanCanary["apikey"]))...)
-		return nil
-	})
+	// A credential mistyped as a map is rejected by validation, whose message
+	// quotes the value it rejected; with and without a clean block.
+	if 0 < len(cleanKeys) {
+		for _, cleanblock := range []map[string]any{
+			{"clean": map[string]any{"values": []any{cleanCanary["value"]}}}, {},
+		} {
+			opts := credential(map[string]any{"value": cleanCanary["credential"]})
+			for k, v := range cleanblock {
+				opts[k] = v
+			}
+			_, rejected := sdk.New${Name}SDK(atPath(cleanOffline(opts)))
+			if nil == rejected {
+				t.Errorf("a credential mistyped as a map should be rejected")
+			}
+			sinks = append(sinks, cleanSurfaces("rejected", rejected)...)
+		}
+	}
 
 	// MakeError is the one place PreUnexpected fires, so the variant that
 	// panics there alone is driven through a 404 as well.
@@ -919,12 +942,12 @@ func TestCleanSweep(t *testing.T) {
 
 	// The generated config's own clean block is read beside the caller's,
 	// and is not changed by it.
-	cfgclean := map[string]any{"keys": "zzsens", "values": cleanCanary["config"]}
+	cfgclean := map[string]any{"keys": []any{"zzsens"}, "values": []any{cleanCanary["config"]}}
 	util := probe.GetUtility()
 	cfgctx := &core.Context{
 		Utility: util,
 		Config:  map[string]any{"options": atPath(map[string]any{"clean": cfgclean})},
-		Options: atPath(map[string]any{"clean": map[string]any{"values": cleanCanary["value"]}}),
+		Options: atPath(map[string]any{"clean": map[string]any{"values": []any{cleanCanary["value"]}}}),
 	}
 	cfgopts, err := util.MakeOptions(cfgctx)
 	if err != nil {
@@ -940,7 +963,7 @@ func TestCleanSweep(t *testing.T) {
 	if want := map[string]any{"my_zzsens": cleanMask, "other": "y"}; !reflect.DeepEqual(bykey, want) {
 		t.Errorf("config clean keys: expected %v, got %v", want, bykey)
 	}
-	if cfgclean["keys"] != "zzsens" || cfgclean["values"] != cleanCanary["config"] {
+	if !reflect.DeepEqual(cfgclean, map[string]any{"keys": []any{"zzsens"}, "values": []any{cleanCanary["config"]}}) {
 		t.Errorf("the config's own clean block was changed: %v", cfgclean)
 	}
 
@@ -948,7 +971,7 @@ func TestCleanSweep(t *testing.T) {
 	setctx := &core.Context{
 		Utility: util,
 		Config:  map[string]any{"options": map[string]any{}},
-		Options: atPath(map[string]any{"clean": map[string]any{"keys": "key,pass"}}),
+		Options: atPath(map[string]any{"clean": map[string]any{"keys": []any{"key", "pass"}}}),
 	}
 	setopts, err := util.MakeOptions(setctx)
 	if err != nil {
@@ -963,36 +986,31 @@ func TestCleanSweep(t *testing.T) {
 	}
 
 	// With no clean option at all, the schema defaults still apply.
-	bare := cleanNew(map[string]any{
-		"apikey":  cleanCanary["apikey"],
-		"secret":  cleanCanary["secret"],
-		"headers": map[string]any{"X-Custom-Token": cleanCanary["header"]},
-		"utility": map[string]any{
-			"fetcher": sdk.FetcherFunc(func(_ *sdk.Context, url string, fetchdef map[string]any) (any, error) {
-				return cleanScenarios[1].respond(url, fetchdef)
-			}),
-		},
-	})
+	bareopts := credential(cleanCanary["credential"], cleanCanary["secret"])
+	bareopts["headers"] = map[string]any{"X-Custom-Token": cleanCanary["header"]}
+	bareopts["utility"] = map[string]any{
+		"fetcher": sdk.FetcherFunc(func(_ *sdk.Context, url string, fetchdef map[string]any) (any, error) {
+			return cleanScenarios[1].respond(url, fetchdef)
+		}),
+	}
+	bare := cleanNew(bareopts)
 	if nil == cleanDrive(bare, op, map[string]any{"explain": map[string]any{}}, &sinks) {
 		t.Errorf("the 404 scenario should fail without a clean option too")
 	}
 
 	// A feature's name is not a field name: only the sensitive names inside
-	// its settings register. An entity block, of per-entity settings or seeded
-	// records keyed by entity name and id, is not read at all, and nor are
-	// rbac's rules, keyed by entity and operation names.
-	featured := cleanNew(map[string]any{
-		"apikey": cleanCanary["apikey"],
-		"feature": map[string]any{
-			"zzsecrets": map[string]any{"active": false, "kind": "PLAINSETTING-q8w2e4r6"},
-			"zzfeat":    map[string]any{"active": false, "apitoken": "FEATTOKEN-z9y8x7w6"},
-			"rbac":      map[string]any{"active": false, "rules": map[string]any{"zztoken.load": "PLAINRULE-k7j5h3g1"}},
-			"test": map[string]any{"active": false, "entity": map[string]any{
-				"zztoken": map[string]any{"ZZTOKEN01": map[string]any{"note": "PLAINRECORD-t5r3e1w9"}},
-			}},
-		},
-		"entity": map[string]any{"zztoken": map[string]any{"alias": map[string]any{"zzkey": "PLAINALIAS-m2n4b6v8"}}},
-	})
+	// its settings register. Seeded records keyed by entity name and id are
+	// not read at all, and nor are rbac's rules, keyed by entity and operation names.
+	featuredopts := credential(cleanCanary["credential"])
+	featuredopts["feature"] = map[string]any{
+		"zzsecrets": map[string]any{"active": false, "kind": "PLAINSETTING-q8w2e4r6"},
+		"zzfeat":    map[string]any{"active": false, "apitoken": "FEATTOKEN-z9y8x7w6"},
+		"rbac":      map[string]any{"active": false, "rules": map[string]any{"zztoken.load": "PLAINRULE-k7j5h3g1"}},
+		"test": map[string]any{"active": false, "entity": map[string]any{
+			"zztoken": map[string]any{"ZZTOKEN01": map[string]any{"note": "PLAINRECORD-t5r3e1w9"}},
+		}},
+	}
+	featured := cleanNew(featuredopts)
 	fclean := featured.GetUtility().Clean
 	if got, _ := fclean(featured.GetRootCtx(), "kind PLAINSETTING-q8w2e4r6").(string); got != "kind PLAINSETTING-q8w2e4r6" {
 		t.Errorf("a setting of a feature named like a secret was registered: %q", got)
@@ -1000,21 +1018,21 @@ func TestCleanSweep(t *testing.T) {
 	if got, _ := fclean(featured.GetRootCtx(), "token FEATTOKEN-z9y8x7w6").(string); got != "token "+cleanMask {
 		t.Errorf("a sensitive setting inside a feature was not registered: %q", got)
 	}
-	for _, plain := range []string{"record PLAINRECORD-t5r3e1w9", "alias PLAINALIAS-m2n4b6v8"} {
-		if got, _ := fclean(featured.GetRootCtx(), plain).(string); got != plain {
-			t.Errorf("an entity block was registered: %q", got)
-		}
+	if got, _ := fclean(featured.GetRootCtx(), "record PLAINRECORD-t5r3e1w9").(string); got != "record PLAINRECORD-t5r3e1w9" {
+		t.Errorf("a seeded record was registered: %q", got)
 	}
 	if got, _ := fclean(featured.GetRootCtx(), "rule PLAINRULE-k7j5h3g1").(string); got != "rule PLAINRULE-k7j5h3g1" {
 		t.Errorf("an rbac rule keyed by entity and operation was registered: %q", got)
 	}
 
 	// The clean registry holds every credential in plain form, and is no option.
-	held := atHome(cleanNew(map[string]any{"apikey": cleanCanary["apikey"]}).OptionsMap())
+	held := atHome(cleanNew(credential(cleanCanary["credential"])).Options())
 	helddump := cleanDump(reflect.ValueOf(held), 0)
-	if held["apikey"] != cleanCanary["apikey"] ||
-		0 < len(cleanLeaks(strings.Replace(helddump, cleanCanary["apikey"], "", 1))) {
-		t.Errorf("OptionsMap() carries a credential beyond the option the caller set: %s", helddump)
+	if 0 < len(cleanKeys) && walk(held, cleanKeys[0]) != cleanCanary["credential"] {
+		t.Errorf("Options() does not hold the credential the caller set: %s", helddump)
+	}
+	if 0 < len(cleanLeaks(strings.Replace(helddump, cleanCanary["credential"], "", 1))) {
+		t.Errorf("Options() carries a credential beyond the option the caller set: %s", helddump)
 	}
 
 	leaked := []string{}
@@ -1122,8 +1140,8 @@ func TestCleanSensitivity(t *testing.T) {
 		raw, _ := json.Marshal(sdkerr.Spec)
 		text := string(raw)
 		composite := base64.StdEncoding.EncodeToString(
-			[]byte(cleanCanary["apikey"] + ":" + cleanCanary["secret"]))
-		if !strings.Contains(text, cleanCanary["apikey"]) && !strings.Contains(text, composite) {
+			[]byte(cleanCanary["credential"] + ":" + cleanCanary["secret"]))
+		if !strings.Contains(text, cleanCanary["credential"]) && !strings.Contains(text, composite) {
 			t.Errorf("the raw spec should carry the credential when clean is off, got %s", text)
 		}
 	}
@@ -1170,7 +1188,7 @@ func TestCleanContentSweep(t *testing.T) {
 
 	// Beside the operation: a sensitive name still masks, a caller's own
 	// record is not left to encoding/json, and a reader stays unread.
-	probe := cleanNew(map[string]any{"apikey": cleanCanary["apikey"]})
+	probe := cleanNew(credential(cleanCanary["credential"]))
 	sending := func(body map[string]any) *core.Context {
 		return &core.Context{
 			Options: probe.GetRootCtx().Options,
@@ -1409,7 +1427,7 @@ type cleanSlot struct {
 }
 
 func cleanSlots() []cleanSlot {
-	probe := cleanNew(map[string]any{"apikey": cleanCanary["apikey"]})
+	probe := cleanNew(credential(cleanCanary["credential"]))
 	entities := core.ToMapAny(probe.GetRootCtx().Config["entity"])
 	out := []cleanSlot{}
 	for _, accessor := range cleanAccessors(probe) {

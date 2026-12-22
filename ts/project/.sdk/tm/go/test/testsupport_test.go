@@ -169,8 +169,9 @@ func isControlSkipped(kind, name, mode string) (bool, string) {
 }
 
 var liveReserved = map[string]bool{
-	"base": true, "prefix": true, "suffix": true,
-	"server": true, "apikey": true, "secret": true,
+	"base": true, "path": true, "server": true, "apikey": true, "token": true,
+	"username": true, "password": true, "key": true, "prefix": true,
+	"suffix": true, "secret": true,
 }
 
 func liveClientOptions() map[string]any {
@@ -245,13 +246,27 @@ var (
 	atHome         = testsupport.AtHome
 	pathOf         = testsupport.PathOf
 	homeOf         = testsupport.HomeOf
+	credential     = testsupport.Credential
+	place          = testsupport.Place
+	walk           = testsupport.Walk
+	translated     = testsupport.Translated
+	renamedText    = testsupport.RenamedText
 	extendedClient = testsupport.ExtendedClient
+	schemeOf       = testsupport.SchemeOf
 	signs          = testsupport.Signs
+	slotIds        = testsupport.SlotIds
 	keyed          = testsupport.Keyed
 	signed         = testsupport.Signed
+	raw            = testsupport.Raw
+	placing        = testsupport.Placing
+
+	schemeCredential = testsupport.SchemeCredential
 )
 
-const unkeyed = testsupport.Unkeyed
+const (
+	unkeyed = testsupport.Unkeyed
+	unraw   = testsupport.Unraw
+)
 
 func getSpec(spec map[string]any, keys ...string) map[string]any {
 	var cur any = spec

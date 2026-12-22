@@ -4,6 +4,7 @@ import * as Path from 'node:path'
 
 import {
   camelify,
+  credentialIds,
   exampleValue,
   requiredItems,
   fact,
@@ -147,10 +148,12 @@ function javaOptionMap(pairs: OptionPairs): string {
 // no default for.
 function quickOptions(model: any, showKey: boolean, showSecret: boolean): OptionPairs {
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const [credId, secretId] = credentialIds(model)
   return optionPairs(model, [
-    ...(showKey ? [['apikey', `System.getenv("${envName(model)}_APIKEY")`] as [string, any]] : []),
-    ...(showSecret ?
-      [['password', `System.getenv("${envName(model)}_SECRET")`] as [string, any]] : []),
+    ...(showKey && null != credId ?
+      [[credId, `System.getenv("${envName(model)}_APIKEY")`] as [string, any]] : []),
+    ...(showSecret && null != secretId ?
+      [[secretId, `System.getenv("${envName(model)}_SECRET")`] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, `"<${v.name}>"`])] as [string, any]]),
   ])

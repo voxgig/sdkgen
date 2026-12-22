@@ -58,7 +58,7 @@
    "allowop" {:slot (+ OPTION-SIZE 4)
               :derive (fn [options] (allow-set (given options (OPTION "allow.op"))))}})
 
-;; The slot carrying a kind's credential: Basic's `pass`, a signing key's `secret`.
+;; The slot carrying a kind's credential: Basic's `user`, a signing key's `id`.
 (def ^:private CREDENTIAL-SLOT {"apikey" "key" "bearer" "token" "basic" "user" "hmac" "id"})
 
 ;; Each feature's options by the key its source reads, and in slot order.

@@ -40,29 +40,71 @@ func skipWithoutAuth(t *testing.T) {
 }
 
 var (
-	atPath         = testsupport.AtPath
-	atHome         = testsupport.AtHome
-	extendedClient = testsupport.ExtendedClient
-	keyed          = testsupport.Keyed
+	atPath           = testsupport.AtPath
+	atHome           = testsupport.AtHome
+	extendedClient   = testsupport.ExtendedClient
+	keyed            = testsupport.Keyed
+	pathOf           = testsupport.PathOf
+	schemeCredential = testsupport.SchemeCredential
+	schemeOf         = testsupport.SchemeOf
+	slotIds          = testsupport.SlotIds
+	walk             = testsupport.Walk
 )
 
 const unkeyed = testsupport.Unkeyed
 
 func keyedNew(opts map[string]any) (*sdk.ProjectNameSDK, error) {
-	return extendedClient(keyed(opts))
+	return extendedClient(keyed(atPath(opts)))
 }
 
 func keyedTest(opts map[string]any) *sdk.ProjectNameSDK {
-	return sdk.TestSDK(nil, atPath(keyed(opts)))
+	return sdk.TestSDK(nil, keyed(atPath(opts)))
 }
 
-// credin is where the credential travels, as the config says prepare_auth
-// places it, and credname its name: the DEFAULT client's auth.name, a
-// header's lower-cased. Read from a default client because a test's
-// `auth: nil` leaves no name to read.
+// The scheme these clients use, the option it reads its credential from, and
+// the variable an env provider finds it in.
+var scheme = func() map[string]any {
+	if pinned := keyed(map[string]any{}); nil != pinned {
+		return schemeOf(pinned)
+	}
+	return nil
+}()
+
+var credid = func() string {
+	if ids := slotIds(scheme); 0 < len(ids) {
+		return ids[0]
+	}
+	return "apikey"
+}()
+
+var credenv = envprefix + strings.ToUpper(strings.ReplaceAll(credid, ".", "_"))
+
+// cred is the credential at its option, for the scheme these clients use.
+func cred(values ...any) map[string]any {
+	return schemeCredential(scheme, values...)
+}
+
+func credOption(client *sdk.ProjectNameSDK) any {
+	return walk(client.Options(), pathOf(credid))
+}
+
+// with is options holding each map's keys, a later map's winning.
+func with(maps ...map[string]any) map[string]any {
+	out := map[string]any{}
+	for _, m := range maps {
+		for k, v := range m {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// credin is where the credential travels, as the scheme places it, and
+// credname its name: the DEFAULT client's auth.name, a header's lower-cased.
+// Read from a default client because a test's auth switched off leaves no
+// name to read.
 var credin = func() string {
-	options, _ := sdk.MakeConfig()["options"].(map[string]any)
-	auth, _ := atHome(options)["auth"].(map[string]any)
+	auth, _ := scheme["auth"].(map[string]any)
 	if in, _ := auth["in"].(string); "" != in {
 		return in
 	}
@@ -70,7 +112,7 @@ var credin = func() string {
 }()
 
 var credname = func() string {
-	auth, _ := atHome(keyedTest(nil).OptionsMap())["auth"].(map[string]any)
+	auth, _ := atHome(keyedTest(nil).Options())["auth"].(map[string]any)
 	name, _ := auth["name"].(string)
 	if "" == name {
 		return "authorization"
@@ -142,10 +184,9 @@ var credform = func() authform {
 	if "header" != credin {
 		return authform{}
 	}
-	auth, _ := atHome(keyedTest(nil).OptionsMap())["auth"].(map[string]any)
+	auth, _ := atHome(keyedTest(nil).Options())["auth"].(map[string]any)
 	prefix, _ := auth["prefix"].(string)
-	basic, _ := auth["basic"].(bool)
-	return authform{prefix: prefix, basic: basic}
+	return authform{prefix: prefix, basic: "basic" == scheme["kind"]}
 }()
 
 type authform struct {
@@ -359,7 +400,7 @@ func secretsFeatureOf(client *sdk.ProjectNameSDK) *feat.SecretsFeature {
 func driveEntityOpUntil(t *testing.T, client *sdk.ProjectNameSDK, what string, stop func() bool) {
 	t.Helper()
 
-	entities, _ := atHome(client.OptionsMap())["entity"].(map[string]any)
+	entities, _ := client.GetRootCtx().Config["entity"].(map[string]any)
 	clientval := reflect.ValueOf(client)
 
 	for name := range entities {
@@ -417,7 +458,7 @@ func routableOp(t *testing.T) (string, string) {
 		}},
 	})
 
-	entities, _ := atHome(client.OptionsMap())["entity"].(map[string]any)
+	entities, _ := client.GetRootCtx().Config["entity"].(map[string]any)
 	clientval := reflect.ValueOf(client)
 
 	for name := range entities {
@@ -486,8 +527,8 @@ func driveEntityOp(t *testing.T, client *sdk.ProjectNameSDK, w *wire) {
 func TestSecretsInactive(t *testing.T) {
 	skipWithoutAuth(t)
 
-	t.Run("apikey option behaves exactly as before", func(t *testing.T) {
-		client := keyedTest(map[string]any{"apikey": "OPTKEY01"})
+	t.Run("the credential option behaves exactly as before", func(t *testing.T) {
+		client := keyedTest(cred("OPTKEY01"))
 		fetchdef, err := client.Prepare(map[string]any{"path": "/"})
 		if err != nil {
 			t.Fatalf("prepare failed: %v", err)
@@ -500,7 +541,7 @@ func TestSecretsInactive(t *testing.T) {
 		}
 	})
 
-	t.Run("no apikey means no credential header", func(t *testing.T) {
+	t.Run("no credential option means no credential header", func(t *testing.T) {
 		client := keyedTest(nil)
 		fetchdef, err := client.Prepare(map[string]any{"path": "/"})
 		if err != nil {
@@ -518,15 +559,14 @@ func TestSecretsInactive(t *testing.T) {
 func TestSecretsChain(t *testing.T) {
 	skipWithoutAuth(t)
 
-	t.Run("apikey option still wins over the chain", func(t *testing.T) {
-		os.Setenv(envprefix+"APIKEY", "ENVKEY01")
-		defer os.Unsetenv(envprefix + "APIKEY")
+	t.Run("the credential option still wins over the chain", func(t *testing.T) {
+		os.Setenv(credenv, "ENVKEY01")
+		defer os.Unsetenv(credenv)
 
 		w := makewire()
-		client := secretsClient(w, map[string]any{
-			"apikey":  "OPTKEY01",
+		client := secretsClient(w, with(cred("OPTKEY01"), map[string]any{
 			"feature": secretsOpts(nil),
-		})
+		}))
 
 		driveEntityOp(t, client, w)
 		call := w.api()[0]
@@ -538,21 +578,21 @@ func TestSecretsChain(t *testing.T) {
 		if nil == sf {
 			t.Fatal("the extend seam did not install the feature")
 		}
-		found, err := sf.Sekreto().GetFrom("options", "apikey")
+		found, err := sf.Sekreto().GetFrom("options", credid)
 		if err != nil || "OPTKEY01" != found {
 			t.Fatalf("directed read of the options store: %q, %v", found, err)
 		}
 	})
 
 	t.Run("an omitted apikey defers to the chain at the transport seam", func(t *testing.T) {
-		os.Setenv(envprefix+"APIKEY", "ENVKEY02")
-		defer os.Unsetenv(envprefix + "APIKEY")
+		os.Setenv(credenv, "ENVKEY02")
+		defer os.Unsetenv(credenv)
 
 		w := makewire()
 		client := secretsClient(w, map[string]any{"feature": secretsOpts(nil)})
 
 		// Before any op, nothing has been resolved.
-		if v, _ := atHome(client.OptionsMap())["apikey"].(string); "" != v {
+		if v, _ := credOption(client).(string); "" != v {
 			t.Fatalf("apikey resolved before any operation: %q", v)
 		}
 
@@ -562,20 +602,19 @@ func TestSecretsChain(t *testing.T) {
 		if v := secretsFeatureOf(client).Credential(); "ENVKEY02" != v {
 			t.Fatalf("the entity op did not resolve the secret through PreSpec: %q", v)
 		}
-		if v, _ := atHome(client.OptionsMap())["apikey"].(string); "" != v {
+		if v, _ := credOption(client).(string); "" != v {
 			t.Fatalf("the options map must stay unwritten (frozen after construction), got apikey=%q", v)
 		}
 	})
 
 	t.Run("a resolved key is placed as prepare_auth places it, the secret kept", func(t *testing.T) {
-		os.Setenv(envprefix+"APIKEY", "ENVKEY04")
-		defer os.Unsetenv(envprefix + "APIKEY")
+		os.Setenv(credenv, "ENVKEY04")
+		defer os.Unsetenv(credenv)
 
 		w := makewire()
-		client := secretsClient(w, map[string]any{
-			"secret":  "PASS01",
+		client := secretsClient(w, with(cred(nil, "PASS01"), map[string]any{
 			"feature": secretsOpts(nil),
-		})
+		}))
 
 		driveEntityOp(t, client, w)
 		pairedIs(t, w.api()[0].auth, "ENVKEY04", "PASS01")
@@ -600,13 +639,13 @@ func TestSecretsChain(t *testing.T) {
 
 		driveEntityOp(t, client, w)
 		credentialIs(t, w.api()[0].auth, "CUSTOM01")
-		if 1 > len(asked) || "apikey" != asked[0] {
+		if 1 > len(asked) || credid != asked[0] {
 			t.Fatalf("the custom provider was asked %v, want [apikey ...]", asked)
 		}
 	})
 
 	t.Run("a miss everywhere leaves the header off", func(t *testing.T) {
-		os.Unsetenv(envprefix + "APIKEY")
+		os.Unsetenv(credenv)
 
 		w := makewire()
 		client := secretsClient(w, map[string]any{"feature": secretsOpts(nil)})
@@ -677,34 +716,27 @@ func TestSecretsChain(t *testing.T) {
 		credentialIs(t, w.api()[0].auth, "RECOVERED01")
 	})
 
-	t.Run("auth nil suppresses the credential, chain or no chain", func(t *testing.T) {
-		os.Setenv(envprefix+"APIKEY", "ENVKEY03")
-		defer os.Unsetenv(envprefix + "APIKEY")
+	t.Run("auth switched off suppresses the credential, chain or no chain", func(t *testing.T) {
+		os.Setenv(credenv, "ENVKEY03")
+		defer os.Unsetenv(credenv)
 
 		w := makewire()
-		client := secretsClient(w, map[string]any{
-			"auth":    nil,
-			"apikey":  "OPTKEY01",
+		client := secretsClient(w, with(cred("OPTKEY01"), map[string]any{
+			"auth":    map[string]any{"active": false},
 			"feature": secretsOpts(nil),
-		})
+		}))
 
 		driveEntityOp(t, client, w)
 
-		// Nothing on the wire, even though the chain would have resolved:
-		// go's vendored struct treats a stored null as "no value"
-		// (fail-OPEN class), and makeOptions captures suppliedness before
-		// validate and restores the null after - the guard this pins.
+		// Nothing on the wire, even though the chain would have resolved.
 		call := w.api()[0]
 		if call.has {
-			t.Fatalf("auth nil must suppress the credential, got header %q", call.auth)
+			t.Fatalf("auth switched off must suppress the credential, got header %q", call.auth)
 		}
 
-		// The suppression survives option validation rather than being
-		// replaced by the optspec's default auth map.
-		opts := atHome(client.OptionsMap())
-		authval, authgiven := opts["auth"]
-		if !authgiven || nil != authval {
-			t.Fatalf("options.auth must stay a present null, got (%v, present=%v)", authval, authgiven)
+		// The switch survives option validation.
+		if active := walk(client.Options(), pathOf("auth.active")); false != active {
+			t.Fatalf("auth.active must stay false, got %v", active)
 		}
 	})
 }
@@ -845,13 +877,12 @@ func TestSecretsExchange(t *testing.T) {
 		w := makewire()
 		w.apistatus = []int{401, 200}
 
-		client := secretsClient(w, map[string]any{
-			"secret": "PASS01",
+		client := secretsClient(w, with(cred(nil, "PASS01"), map[string]any{
 			"feature": secretsOpts(map[string]any{
 				"name":     "refresh_token",
 				"exchange": map[string]any{"active": true},
 			}),
-		})
+		}))
 
 		driveEntityOp(t, client, w)
 
@@ -863,29 +894,50 @@ func TestSecretsExchange(t *testing.T) {
 		pairedIs(t, api[1].auth, "ACCESS02", "PASS01")
 	})
 
-	// Whichever scheme the client chose, and whatever it says of Basic, the
-	// re-placed token is what prepare_auth places with it as the credential.
+	// Whichever scheme the client chose, the re-placed token is what
+	// prepare_auth places with it as the credential.
 	t.Run("a token bought on a refusal is re-placed as prepare_auth places it for the same options", func(t *testing.T) {
 		os.Setenv(envprefix+"REFRESH_TOKEN", "REFRESH01")
 		defer os.Unsetenv(envprefix + "REFRESH_TOKEN")
 
-		auths := []map[string]any{{}, {"basic": true}}
+		schemes, _ := sdk.MakeConfig()["schemes"].([]any)
+		where := func(s map[string]any) string {
+			auth, _ := s["auth"].(map[string]any)
+			if in, _ := auth["in"].(string); "" != in {
+				return in
+			}
+			return "header"
+		}
+		auths := []map[string]any{{}}
+		for _, one := range schemes {
+			s, _ := one.(map[string]any)
+			kind, _ := s["kind"].(string)
+			if "" != s["name"] && "" != fmt.Sprint(s["name"]) && !reflect.DeepEqual(s, scheme) &&
+				strings.Contains(" apikey bearer basic ", " "+kind+" ") &&
+				where(s) == where(schemes[0].(map[string]any)) {
+				auths = append(auths, map[string]any{"scheme": s["name"]})
+			}
+		}
 		for _, auth := range auths {
+			chosen := scheme
+			for _, one := range schemes {
+				if s, _ := one.(map[string]any); nil != auth["scheme"] && auth["scheme"] == s["name"] {
+					chosen = s
+				}
+			}
 			w := makewire()
 			w.apistatus = []int{401, 200}
-			client := secretsClient(w, map[string]any{
-				"secret": "PASS01",
-				"auth":   auth,
+			client := secretsClient(w, with(schemeCredential(chosen, nil, "PASS01"), map[string]any{
+				"auth": auth,
 				"feature": secretsOpts(map[string]any{
 					"name":     "refresh_token",
 					"exchange": map[string]any{"active": true},
 				}),
-			})
+			}))
 			driveEntityOp(t, client, w)
 
-			fetchdef, err := keyedTest(map[string]any{
-				"secret": "PASS01", "auth": auth, "apikey": "ACCESS02",
-			}).Prepare(map[string]any{"path": "/"})
+			fetchdef, err := keyedTest(with(schemeCredential(chosen, "ACCESS02", "PASS01"),
+				map[string]any{"auth": auth})).Prepare(map[string]any{"path": "/"})
 			if err != nil {
 				t.Fatalf("prepare failed: %v", err)
 			}
@@ -998,7 +1050,7 @@ func TestSecretsExchange(t *testing.T) {
 			len(w.token()), refused)
 	})
 
-	t.Run("auth nil buys no token at all", func(t *testing.T) {
+	t.Run("auth switched off buys no token at all", func(t *testing.T) {
 		os.Setenv(envprefix+"REFRESH_TOKEN", "REFRESH01")
 		defer os.Unsetenv(envprefix + "REFRESH_TOKEN")
 
@@ -1006,7 +1058,7 @@ func TestSecretsExchange(t *testing.T) {
 		w.apistatus = []int{401}
 
 		client := secretsClient(w, map[string]any{
-			"auth": nil,
+			"auth": map[string]any{"active": false},
 			"feature": secretsOpts(map[string]any{
 				"name":     "refresh_token",
 				"exchange": map[string]any{"active": true},
@@ -1016,7 +1068,7 @@ func TestSecretsExchange(t *testing.T) {
 		driveEntityOp(t, client, w)
 
 		if 0 != len(w.token()) {
-			t.Fatalf("auth nil suppressed the credential but the refresh "+
+			t.Fatalf("auth off suppressed the credential but the refresh "+
 				"token was still POSTed to the exchange endpoint (%d calls)",
 				len(w.token()))
 		}
@@ -1096,10 +1148,11 @@ func TestSecretsExchangeRawFetch(t *testing.T) {
 	client := withSecrets(func(extend bool) *sdk.ProjectNameSDK {
 		opts := map[string]any{
 			"base": srv.URL + "/api",
+			"refresh": tricky,
 			"feature": map[string]any{"secrets": map[string]any{
 				"active":   true,
 				"name":     "refresh_token",
-				"exchange": map[string]any{"active": true, "refresh": tricky},
+				"exchange": map[string]any{"active": true},
 			}},
 		}
 		if extend {
@@ -1189,13 +1242,14 @@ func (o *redirectOrigins) answer(status int, location string) {
 }
 
 func redirectClient(o *redirectOrigins, extra map[string]any) *sdk.ProjectNameSDK {
-	exchange := map[string]any{"active": true, "refresh": "REFRESH01"}
+	exchange := map[string]any{"active": true}
 	for k, v := range extra {
 		exchange[k] = v
 	}
 	return withSecrets(func(extend bool) *sdk.ProjectNameSDK {
 		opts := map[string]any{
-			"base": o.base,
+			"base":    o.base,
+			"refresh": "REFRESH01",
 			"feature": map[string]any{"secrets": map[string]any{
 				"active":   true,
 				"name":     "refresh_token",
@@ -1397,12 +1451,12 @@ func TestSecretsUncachedMissRetracts(t *testing.T) {
 // fail-closed refusal) without any entity pipeline involved.
 func TestSecretsDirectPath(t *testing.T) {
 	skipWithoutAuth(t)
-	os.Setenv(envprefix+"APIKEY", "DIRECTKEY01")
-	defer os.Unsetenv(envprefix + "APIKEY")
+	os.Setenv(credenv, "DIRECTKEY01")
+	defer os.Unsetenv(credenv)
 
 	w := makewire()
 	client := secretsClient(w, map[string]any{
-		"allow":   map[string]any{"op": "direct"},
+		"allow":   map[string]any{"op": []any{"direct"}},
 		"feature": secretsOpts(nil),
 	})
 
@@ -1421,7 +1475,7 @@ func TestSecretsDirectPath(t *testing.T) {
 	// And fail-closed holds for raw access too: a broken chain refuses
 	// the Direct call before anything reaches the wire.
 	broken := secretsClient(makewire(), map[string]any{
-		"allow": map[string]any{"op": "direct"},
+		"allow": map[string]any{"op": []any{"direct"}},
 		"feature": map[string]any{"secrets": map[string]any{
 			"active": true,
 			"providers": []any{
@@ -1487,7 +1541,7 @@ func TestSecretsExchangeLetsGo(t *testing.T) {
 			return res, err
 		}
 		client := secretsClient(makewire(), map[string]any{
-			"allow":  map[string]any{"op": "direct"},
+			"allow":  map[string]any{"op": []any{"direct"}},
 			"system": map[string]any{"fetch": counting},
 			"feature": secretsOpts(map[string]any{
 				"name":     "refresh_token",
@@ -1556,7 +1610,7 @@ func TestSecretsMalformedProviderEntry(t *testing.T) {
 			"providers": []any{
 				&customProvider{
 					lookup: func(name string) (string, bool, error) {
-						if "apikey" == name {
+						if credid == name {
 							return value, true, nil
 						}
 						return "", false, nil
@@ -1608,7 +1662,7 @@ func TestSecretsMalformedProviderEntry(t *testing.T) {
 		// CONTROL FIRST.
 		control := makewire()
 		res, err := secretsClient(control, map[string]any{
-			"allow":   map[string]any{"op": "direct"},
+			"allow":   map[string]any{"op": []any{"direct"}},
 			"feature": workingchain("INITKEY01"),
 		}).Direct(map[string]any{"path": "/thing"})
 		if nil != err {
@@ -1628,7 +1682,7 @@ func TestSecretsMalformedProviderEntry(t *testing.T) {
 		// that can refuse it is the transport gate.
 		w := makewire()
 		out, err := secretsClient(w, map[string]any{
-			"allow":   map[string]any{"op": "direct"},
+			"allow":   map[string]any{"op": []any{"direct"}},
 			"feature": malformedchain,
 		}).Direct(map[string]any{"path": "/thing"})
 		if nil != err {
@@ -1720,14 +1774,14 @@ func TestSecretsGateRecovery(t *testing.T) {
 	}
 }
 
-// authoff is off by the config where it declares no auth, else by `auth:
-// nil`: either way the feature places no credential, buys no token and
-// retries nothing.
+// authoff is off by the config where it declares no auth, else by the
+// auth.active option: either way the feature places no credential, buys no
+// token and retries nothing.
 func authoff() (string, map[string]any) {
 	if options, _ := sdk.MakeConfig()["options"].(map[string]any); nil == atHome(options)["auth"] {
 		return "config", map[string]any{}
 	}
-	return "option", map[string]any{"auth": nil}
+	return "option", map[string]any{"auth": map[string]any{"active": false}}
 }
 
 // The client-credentials grant: a form body, the client's own Basic
@@ -1749,12 +1803,12 @@ func TestSecretsClientCredentials(t *testing.T) {
 
 	bought, refusal, expiry, getonly, leaks := 0, 0, 0, 0, 0
 
-	grantClient := func(w *wire, base string, extra map[string]any) *sdk.ProjectNameSDK {
+	grantClient := func(w *wire, base string, extra map[string]any, sdkopts ...map[string]any) *sdk.ProjectNameSDK {
 		exchange := map[string]any{"active": true, "grant": "client_credentials"}
 		for k, v := range extra {
 			exchange[k] = v
 		}
-		opts := map[string]any{"feature": secretsOpts(map[string]any{"exchange": exchange})}
+		opts := with(append(sdkopts, map[string]any{"feature": secretsOpts(map[string]any{"exchange": exchange})})...)
 		if nil == w {
 			opts["base"] = base
 			return withSecrets(func(extend bool) *sdk.ProjectNameSDK {
@@ -1798,7 +1852,7 @@ func TestSecretsClientCredentials(t *testing.T) {
 
 	t.Run("the grant posts a form body with Basic client authentication, and the request carries the token", func(t *testing.T) {
 		w := makewire()
-		direct(grantClient(w, "", map[string]any{"scope": "payments:read accounts"}), "/thing")
+		direct(grantClient(w, "", nil, map[string]any{"client": map[string]any{"scope": "payments:read accounts"}}), "/thing")
 
 		if 1 != len(w.token()) {
 			t.Fatalf("expected one purchase, got %d", len(w.token()))
@@ -1824,10 +1878,10 @@ func TestSecretsClientCredentials(t *testing.T) {
 		credentialIs(t, w.api()[1].auth, "ACCESS01")
 	})
 
-	t.Run("an explicit clientid and clientsecret win over the chain", func(t *testing.T) {
+	t.Run("an explicit client id and secret win over the chain", func(t *testing.T) {
 		w := makewire()
-		client := grantClient(w, "", map[string]any{
-			"clientid": "EXPLICITID01", "clientsecret": "EXPLICITSECRET01"})
+		client := grantClient(w, "", nil, map[string]any{"client": map[string]any{
+			"id": "EXPLICITID01", "secret": "EXPLICITSECRET01"}})
 		direct(client, "/thing")
 
 		granted(t, w, grant, base64.StdEncoding.EncodeToString([]byte("EXPLICITID01:EXPLICITSECRET01")))
@@ -1929,7 +1983,7 @@ func TestSecretsClientCredentials(t *testing.T) {
 			t.Fatalf("expected the failed purchase as the error, got %v", brokenres)
 		}
 
-		optsjson, _ := json.Marshal(client.OptionsMap())
+		optsjson, _ := json.Marshal(client.Options())
 		failedjson, _ := json.Marshal(failed)
 		brokenjson, _ := json.Marshal(brokenres)
 		rootctx := client.GetRootCtx()
@@ -1994,8 +2048,8 @@ func TestAuthOff(t *testing.T) {
 	}
 
 	t.Run("a key the chain resolves is not placed", func(t *testing.T) {
-		os.Setenv(envprefix+"APIKEY", "OFFKEY01")
-		defer os.Unsetenv(envprefix + "APIKEY")
+		os.Setenv(credenv, "OFFKEY01")
+		defer os.Unsetenv(credenv)
 
 		w := makewire()
 		client := offclient(w, nil, nil)
@@ -2010,9 +2064,9 @@ func TestAuthOff(t *testing.T) {
 		}
 	})
 
-	t.Run("an explicit apikey is not placed", func(t *testing.T) {
+	t.Run("an explicit credential is not placed", func(t *testing.T) {
 		w := makewire()
-		client := offclient(w, map[string]any{"apikey": "OFFKEY02"}, nil)
+		client := offclient(w, testsupport.Credential("OFFKEY02"), nil)
 		driveEntityOp(t, client, w)
 		record(w)
 
@@ -2077,8 +2131,8 @@ func TestSecretsRefusalReadsBare(t *testing.T) {
 	resolved, purchased, none := 0, 0, 0
 
 	t.Run("a credential the chain resolved", func(t *testing.T) {
-		os.Setenv(envprefix+"APIKEY", "BAREKEY01")
-		defer os.Unsetenv(envprefix + "APIKEY")
+		os.Setenv(credenv, "BAREKEY01")
+		defer os.Unsetenv(credenv)
 		w := makewire()
 		w.apistatus = []int{401}
 		refused(t, w, nil)
@@ -2100,7 +2154,7 @@ func TestSecretsRefusalReadsBare(t *testing.T) {
 	})
 
 	t.Run("a chain that resolves nothing", func(t *testing.T) {
-		os.Unsetenv(envprefix + "APIKEY")
+		os.Unsetenv(credenv)
 		w := makewire()
 		w.apistatus = []int{401}
 		refused(t, w, nil)

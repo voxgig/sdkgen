@@ -2,9 +2,11 @@ package sdktest
 
 // makeOptions over a config that declares a credential, its servers and its
 // features: a client without the credential is refused unless exempt, a server
-// is chosen by name, and only a generated feature can be switched on.
+// is chosen by name, only a generated feature can be switched on, and an
+// option set as sdkgen 4 set it is refused, naming how to set it now.
 
 import (
+	"encoding/base64"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -16,26 +18,73 @@ import (
 	"GOMODULE/core"
 )
 
+// The first scheme of this SDK where it places a credential, requiring each
+// option it binds, as a project that requires its credential declares it.
+var probeScheme = func() map[string]any {
+	schemes, _ := sdk.MakeConfig()["schemes"].([]any)
+	if 0 == len(schemes) {
+		return nil
+	}
+	first := core.ToMapAny(schemes[0])
+	ids := slotIds(first)
+	if !placingKind(first["kind"]) || 0 == len(ids) {
+		return nil
+	}
+	required := map[string]any{}
+	for k, v := range first {
+		required[k] = v
+	}
+	paths := []any{}
+	for _, id := range ids {
+		paths = append(paths, pathOf(id))
+	}
+	required["credential"] = paths
+	return required
+}()
+
+func placingKind(kind any) bool {
+	for _, one := range []string{"apikey", "bearer", "basic"} {
+		if one == kind {
+			return true
+		}
+	}
+	return false
+}
+
 func constructOptions(options map[string]any) (map[string]any, error) {
+	return constructWith(options, nil)
+}
+
+// constructWith builds the options over the probe's config, each key of
+// `over` replacing the config's own.
+func constructWith(options map[string]any, over map[string]any) (map[string]any, error) {
+	return constructAt(atPath(options), over)
+}
+
+// constructAt builds options already at this SDK's paths.
+func constructAt(options map[string]any, over map[string]any) (map[string]any, error) {
 	client := sdk.TestSDK(nil, nil)
 	utility := client.GetUtility()
-	ctx := utility.MakeContext(map[string]any{
-		"options": atPath(options),
-		"config": map[string]any{
-			"main": map[string]any{"name": "Probe"},
-			"feature": map[string]any{"secrets": map[string]any{}, "test": map[string]any{}},
-			"options": atPath(map[string]any{
-				"base":   "https://{region}.api.example.test",
-				"server": map[string]any{"region": "eu"},
-			}),
-			"servers": []any{
-				map[string]any{"name": "production", "url": "https://{region}.api.example.test",
-					"variables": map[string]any{"region": "eu"}},
-				map[string]any{"name": "sandbox", "url": "https://sandbox.example.test"},
-			},
-			"credential": []any{pathOf("apikey"), pathOf("secret")},
+	config := map[string]any{
+		"main":    map[string]any{"name": "Probe"},
+		"feature": map[string]any{"secrets": map[string]any{}, "test": map[string]any{}},
+		"options": atPath(map[string]any{
+			"base":   "https://{region}.api.example.test",
+			"server": map[string]any{"variable": map[string]any{"region": "eu"}},
+		}),
+		"servers": []any{
+			map[string]any{"name": "production", "url": "https://{region}.api.example.test",
+				"variables": map[string]any{"region": "eu"}},
+			map[string]any{"name": "sandbox", "url": "https://sandbox.example.test"},
 		},
-	}, nil)
+	}
+	if nil != probeScheme {
+		config["schemes"] = []any{probeScheme}
+	}
+	for k, v := range over {
+		config[k] = v
+	}
+	ctx := utility.MakeContext(map[string]any{"options": options, "config": config}, nil)
 	ctx.Client = client
 	ctx.Utility = utility
 	return utility.MakeOptions(ctx)
@@ -43,7 +92,25 @@ func constructOptions(options map[string]any) (map[string]any, error) {
 
 func constructRefused(t *testing.T, options map[string]any, code string, words ...string) {
 	t.Helper()
-	_, err := constructOptions(options)
+	constructRefusedWith(t, options, nil, code, words...)
+}
+
+func constructRefusedWith(t *testing.T, options map[string]any, over map[string]any, code string,
+	words ...string) {
+	t.Helper()
+	_, err := constructWith(options, over)
+	refusedAs(t, options, err, code, words...)
+}
+
+// constructRefusedAt refuses options already at this SDK's paths.
+func constructRefusedAt(t *testing.T, options map[string]any, code string, words ...string) {
+	t.Helper()
+	_, err := constructAt(options, nil)
+	refusedAs(t, options, err, code, words...)
+}
+
+func refusedAs(t *testing.T, options map[string]any, err error, code string, words ...string) {
+	t.Helper()
 	perr, ok := err.(*sdk.ProjectNameError)
 	if !ok || code != perr.Code {
 		t.Fatalf("%v: expected a %s error, got %#v", options, code, err)
@@ -55,27 +122,91 @@ func constructRefused(t *testing.T, options map[string]any, code string, words .
 	}
 }
 
+func constructed(t *testing.T, options map[string]any) map[string]any {
+	t.Helper()
+	opts, err := constructOptions(options)
+	if nil != err {
+		t.Fatalf("%v: expected a client, got %v", options, err)
+	}
+	return atHome(opts)
+}
+
+// Options holding each map's keys, a later map's winning.
+func merged(maps ...map[string]any) map[string]any {
+	out := map[string]any{}
+	for _, m := range maps {
+		for k, v := range m {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// The probe's config with the features this SDK generates.
+func sdkFeatures() map[string]any {
+	return map[string]any{"feature": sdk.MakeConfig()["feature"]}
+}
+
+func authOff() map[string]any {
+	return map[string]any{"auth": map[string]any{"active": false}}
+}
+
+// Whether this SDK has an option, active.
+func hasOption(id string) bool {
+	entry, has := core.OPTION[id]
+	return has && entry.Active
+}
+
+func probeIds(t *testing.T) []string {
+	t.Helper()
+	if nil == probeScheme {
+		t.Skip("no credential to require: this SDK's first scheme places none")
+	}
+	return slotIds(probeScheme)
+}
+
 func TestConstructionRefusesAClientWithNoCredential(t *testing.T) {
-	constructRefused(t, map[string]any{}, "auth_required",
-		pathOf("apikey")+" and "+pathOf("secret")+" options", `"`+pathOf("auth")+`": nil`)
-	constructRefused(t, map[string]any{"apikey": "k1"}, "auth_required", "the "+pathOf("secret")+" option")
-	constructRefused(t, map[string]any{"apikey": "k1", "secret": ""}, "auth_required",
-		"the "+pathOf("secret")+" option")
-	constructRefused(t, map[string]any{"feature": map[string]any{"secrets": map[string]any{"active": false}}},
-		"auth_required")
+	ids := probeIds(t)
+	paths := []string{}
+	for _, id := range ids {
+		paths = append(paths, pathOf(id))
+	}
+	plural := " option"
+	if 1 < len(paths) {
+		plural = " options"
+	}
+	constructRefused(t, map[string]any{}, "auth_required", "set the "+strings.Join(paths, " and ")+plural,
+		"only endpoints needing no credential, set "+pathOf("auth.active")+" to false")
+	if 1 < len(ids) {
+		for _, second := range []any{nil, ""} {
+			constructRefused(t, credential("k1", second), "auth_required", "set the "+paths[1]+" option,")
+		}
+		constructRefused(t, credential(nil, "p1"), "auth_required", "set the "+paths[0]+" option,")
+	}
+	if hasOption("feature.secrets.active") {
+		constructRefused(t, map[string]any{"feature": map[string]any{"secrets": map[string]any{"active": false}}},
+			"auth_required")
+	}
+	constructRefused(t, map[string]any{"clean": map[string]any{"values": []any{"credential"}}},
+		"auth_required", "requires a [redacted]")
 }
 
 func TestConstructionExemptions(t *testing.T) {
-	for _, options := range []map[string]any{
-		{"apikey": "k1", "secret": "s1"},
-		{"auth": nil},
-		{"test": map[string]any{"active": true}},
-		{"feature": map[string]any{"test": map[string]any{"active": true}}},
-		{"feature": map[string]any{"secrets": map[string]any{"active": true}}},
-	} {
-		if _, err := constructOptions(options); nil != err {
-			t.Errorf("%v: expected a client, got %v", options, err)
-		}
+	cases := []map[string]any{authOff(), {"test": map[string]any{"active": true}}}
+	if hasOption("feature.test.active") {
+		cases = append(cases, map[string]any{"feature": map[string]any{"test": map[string]any{"active": true}}})
+	}
+	if hasOption("feature.secrets.active") {
+		cases = append(cases, map[string]any{"feature": map[string]any{"secrets": map[string]any{"active": true}}})
+	}
+	if nil != probeScheme {
+		cases = append(cases, credential("k1", "s1"))
+	}
+	for _, options := range cases {
+		constructed(t, options)
+	}
+	if active := walk(constructed(t, authOff()), "auth.active"); false != active {
+		t.Fatalf("auth.active must stay false, got %v", active)
 	}
 }
 
@@ -84,57 +215,433 @@ func TestConstructionNamesAServer(t *testing.T) {
 		options map[string]any
 		base    string
 	}{
-		{map[string]any{"server": "sandbox"}, "https://sandbox.example.test"},
-		{map[string]any{"server": "production"}, "https://eu.api.example.test"},
-		{map[string]any{"server": "sandbox", "base": "http://localhost:9000"}, "http://localhost:9000"},
+		{map[string]any{"server": map[string]any{"name": "sandbox"}}, "https://sandbox.example.test"},
+		{map[string]any{"server": map[string]any{"name": "production"}}, "https://eu.api.example.test"},
+		{map[string]any{"server": map[string]any{"name": "sandbox"}, "base": "http://localhost:9000"},
+			"http://localhost:9000"},
 		{map[string]any{}, "https://eu.api.example.test"},
-		{map[string]any{"server": map[string]any{"region": "us"}}, "https://us.api.example.test"},
+		{map[string]any{"server": map[string]any{"variable": map[string]any{"region": "us"}}},
+			"https://us.api.example.test"},
 	} {
-		c.options["auth"] = nil
-		opts, err := constructOptions(c.options)
-		if base := atHome(opts)["base"]; nil != err || c.base != base {
-			t.Errorf("%v: expected base %s, got %v %v", c.options, c.base, base, err)
+		opts := constructed(t, merged(c.options, authOff()))
+		if base := opts["base"]; c.base != base {
+			t.Errorf("%v: expected base %s, got %v", c.options, c.base, base)
 		}
 	}
-	constructRefused(t, map[string]any{"auth": nil, "server": "prod"}, "server_unknown",
-		"'prod'", "production, sandbox")
-	constructRefused(t, map[string]any{"auth": nil, "server": "prod", "test": map[string]any{"active": true}},
-		"server_unknown")
+	if name := walk(constructed(t, merged(map[string]any{"server": map[string]any{"name": "sandbox"}},
+		authOff())), "server.name"); "sandbox" != name {
+		t.Errorf("the option keeps the server's name, got %v", name)
+	}
+	for _, extra := range []map[string]any{{}, {"test": map[string]any{"active": true}}} {
+		constructRefused(t, merged(map[string]any{"server": map[string]any{"name": "prod"}}, extra, authOff()),
+			"server_unknown", "'prod'", "production, sandbox")
+	}
+	constructRefused(t, merged(map[string]any{"server": map[string]any{"name": 5}}, authOff()),
+		"options_invalid", pathOf("server.name"))
+}
+
+// A variable no one fills is refused, naming where to set it, and test mode
+// fills it.
+func TestConstructionServerVariableRequired(t *testing.T) {
+	over := map[string]any{"servers": []any{map[string]any{"name": "edge", "url": "https://{zone}.edge.example.test",
+		"variables": map[string]any{"zone": ""}}}}
+	options := merged(map[string]any{"server": map[string]any{"name": "edge"}}, authOff())
+	constructRefusedWith(t, options, over, "server_var_required",
+		"Probe: the server variable 'zone' is required: the API base URL is 'https://{zone}.edge.example.test'",
+		"pass { "+strings.ReplaceAll(pathOf("server.variable"), ".", ": { ")+": { zone: '...' } }")
+	opts, err := constructWith(merged(options, map[string]any{"test": map[string]any{"active": true}}), over)
+	if base := atHome(opts)["base"]; nil != err || "https://test-zone.edge.example.test" != base {
+		t.Fatalf("test mode should fill test-zone: %v %v", base, err)
+	}
 }
 
 func TestConstructionRefusesAFeatureTheSdkDoesNotGenerate(t *testing.T) {
 	on := func() map[string]any { return map[string]any{"active": true} }
-	constructRefused(t, map[string]any{"auth": nil, "feature": map[string]any{"nosuch": on()}},
+	constructRefused(t, merged(map[string]any{"feature": map[string]any{"nosuch": on()}}, authOff()),
 		"feature_unknown", "no feature is named 'nosuch'", "the SDK generates secrets, test")
-	constructRefused(t, map[string]any{"auth": nil,
-		"feature": []any{map[string]any{"name": "nosuch", "active": true}}}, "feature_unknown", "'nosuch'")
+	constructRefused(t, merged(map[string]any{
+		"feature": []any{map[string]any{"name": "nosuch", "active": true}}}, authOff()), "feature_unknown", "'nosuch'")
 	constructRefused(t, map[string]any{"feature": map[string]any{"nosuch": on(), "secrets": on()}},
 		"feature_unknown", "'nosuch'")
-	constructRefused(t, map[string]any{"auth": nil, "clean": map[string]any{"values": "nosuch"},
-		"feature": map[string]any{"nosuch": on()}}, "feature_unknown", "no feature is named '[redacted]'")
+	constructRefused(t, merged(map[string]any{"clean": map[string]any{"values": []any{"nosuch"}},
+		"feature": map[string]any{"nosuch": on()}}, authOff()), "feature_unknown", "no feature is named '[redacted]'")
 
 	carrier := sdk.NewBaseFeature()
 	carrier.Name = "nosuch"
 	cases := []map[string]any{
-		{"auth": nil, "feature": map[string]any{"nosuch": map[string]any{"active": false}}},
-		{"auth": nil, "feature": map[string]any{"nosuch": map[string]any{}}},
+		merged(map[string]any{"feature": map[string]any{"nosuch": map[string]any{"active": false}}}, authOff()),
+		merged(map[string]any{"feature": map[string]any{"nosuch": map[string]any{}}}, authOff()),
 	}
 	// Where this SDK retires extend, no instance can carry the name.
 	if nil == core.OPTION["extend"].Retired {
 		cases = append(cases,
-			map[string]any{"auth": nil, "feature": map[string]any{"nosuch": on()}, "extend": []any{carrier}})
+			merged(map[string]any{"feature": map[string]any{"nosuch": on()}, "extend": []any{carrier}}, authOff()))
 	}
 	for _, options := range cases {
-		if _, err := constructOptions(options); nil != err {
-			t.Errorf("%v: expected a client, got %v", options, err)
+		constructed(t, options)
+	}
+}
+
+// Every option a caller set as sdkgen 4 set it is refused before validation,
+// naming how to set it now.
+func TestConstructionRefusesAnOptionInItsEarlierForm(t *testing.T) {
+	says := func(t *testing.T, options map[string]any, code string, text string) {
+		t.Helper()
+		constructRefused(t, options, code, "Probe: the "+text)
+	}
+	feature := func(name string, opts map[string]any) map[string]any {
+		return map[string]any{"feature": map[string]any{name: opts}}
+	}
+
+	t.Run("a moved option names its path now", func(t *testing.T) {
+		says(t, map[string]any{"prefix": "/v1"}, "option_moved",
+			"prefix option has moved: set "+pathOf("path.prefix")+" instead")
+		says(t, map[string]any{"suffix": ".json"}, "option_moved",
+			"suffix option has moved: set "+pathOf("path.suffix")+" instead")
+		says(t, map[string]any{"maxBuffer": 10}, "option_moved",
+			"maxBuffer option has moved: set "+pathOf("limit.buffer")+" instead")
+		says(t, map[string]any{"server": "sandbox"}, "option_moved",
+			"server option has moved: set "+pathOf("server.name")+" instead")
+		says(t, map[string]any{"server": map[string]any{"region": "us"}}, "option_moved",
+			"server option has moved: set "+pathOf("server.variable")+" instead")
+	})
+
+	t.Run("a feature option at its source key names its path now, in either form of feature", func(t *testing.T) {
+		moved := 0
+		if hasOption("feature.retry.count") {
+			for _, given := range []any{map[string]any{"retry": map[string]any{"active": true, "retries": 3}},
+				[]any{map[string]any{"name": "retry", "active": true, "retries": 3}}} {
+				says(t, map[string]any{"feature": given}, "option_moved",
+					"feature.retry.retries option has moved: set "+pathOf("feature.retry.count")+" instead")
+			}
+			says(t, feature("retry", map[string]any{"maxDelay": 9}), "option_moved",
+				"feature.retry.maxDelay option has moved: set "+pathOf("feature.retry.delay.max")+" instead")
+			moved++
 		}
+		if hasOption("feature.proxy.bypass") {
+			says(t, feature("proxy", map[string]any{"noProxy": []any{"x"}}), "option_moved",
+				"feature.proxy.noProxy option has moved: set "+pathOf("feature.proxy.bypass")+" instead")
+			moved++
+		}
+		if hasOption("feature.binary.size.max") {
+			says(t, feature("binary", map[string]any{"maxBytes": 9}), "option_moved",
+				"feature.binary.maxBytes option has moved: set "+pathOf("feature.binary.size.max")+" instead")
+			moved++
+		}
+		if hasOption("feature.test.net.fail.times") {
+			says(t, feature("test", map[string]any{"net": map[string]any{"failTimes": 1}}), "option_moved",
+				"feature.test.net.failTimes option has moved: set "+pathOf("feature.test.net.fail.times")+" instead")
+			moved++
+		}
+		if 0 == moved {
+			t.Skip("this SDK generates none of the features whose options moved")
+		}
+	})
+
+	t.Run("a secrets credential moved to the client options names it", func(t *testing.T) {
+		if !hasOption("refresh") {
+			t.Skip("this SDK does not generate the secrets feature")
+		}
+		exchange := func(key string, value any) map[string]any {
+			return feature("secrets", map[string]any{"exchange": map[string]any{key: value}})
+		}
+		says(t, exchange("refresh", "r1"), "option_moved",
+			"feature.secrets.exchange.refresh option has moved: set "+pathOf("refresh")+" instead")
+		says(t, exchange("clientid", "c1"), "option_moved",
+			"feature.secrets.exchange.clientid option has moved: set "+pathOf("client.id")+" instead")
+		says(t, exchange("clientsecret", "c1"), "option_moved",
+			"feature.secrets.exchange.clientsecret option has moved: set "+pathOf("client.secret")+" instead")
+		says(t, exchange("scope", "s"), "option_moved",
+			"feature.secrets.exchange.scope option has moved: set "+pathOf("client.scope")+" instead")
+	})
+
+	// A former path that several options list names each of them.
+	t.Run("a former path two options list names each", func(t *testing.T) {
+		listed := map[string][]string{}
+		for id, entry := range core.OPTION {
+			if !entry.Active || strings.HasPrefix(entry.Path, "feature.") || strings.HasPrefix(entry.Path, "utility.") {
+				continue
+			}
+			for _, was := range entry.Was {
+				listed[was] = append(listed[was], id)
+			}
+		}
+		formers := []string{}
+		for was, ids := range listed {
+			if 1 < len(ids) {
+				formers = append(formers, was)
+			}
+		}
+		if 0 == len(formers) {
+			t.Skip("no former path of this SDK names two options")
+		}
+		sort.Strings(formers)
+		was := formers[0]
+		_, err := constructOptions(map[string]any{was: "k1"})
+		perr, ok := err.(*sdk.ProjectNameError)
+		if !ok || "option_moved" != perr.Code || !strings.Contains(perr.Msg, "the "+was+" option has moved: set ") {
+			t.Fatalf("%s: expected an option_moved error, got %#v", was, err)
+		}
+		for _, id := range listed[was] {
+			if !strings.Contains(perr.Msg, pathOf(id)) || !strings.Contains(perr.Msg, " or ") {
+				t.Errorf("%s: the error should name %s: %s", was, pathOf(id), perr.Msg)
+			}
+		}
+		fmt.Println("moved: " + perr.Msg)
+	})
+
+	// The reason is the table's: an option at its own path, or at a former path
+	// no active option lists, with the reason of the first in slot order.
+	t.Run("a credential option no scheme reads is refused as unused", func(t *testing.T) {
+		ordered := []*core.OptionEntry{}
+		listed := map[string]bool{}
+		for _, entry := range core.OPTION {
+			ordered = append(ordered, entry)
+			for _, was := range entry.Was {
+				listed[was] = listed[was] || entry.Active
+			}
+		}
+		sort.Slice(ordered, func(i, j int) bool { return ordered[i].Slot < ordered[j].Slot })
+		unused := map[string]string{}
+		for _, entry := range ordered {
+			if nil == entry.Unused {
+				continue
+			}
+			for _, at := range append([]string{entry.Path}, entry.Was...) {
+				if _, have := unused[at]; !have && !listed[at] {
+					unused[at] = *entry.Unused
+				}
+			}
+		}
+		if 0 == len(unused) {
+			t.Skip("this SDK's option table marks no option unused")
+		}
+		paths := []string{}
+		for at := range unused {
+			paths = append(paths, at)
+		}
+		sort.Strings(paths)
+		for _, at := range paths {
+			options := map[string]any{}
+			place(options, at, "K")
+			constructRefusedAt(t, options, "option_unused", "Probe: the "+at+" option is not used: "+unused[at])
+		}
+		fmt.Printf("unused: %d path(s) refused\n", len(unused))
+	})
+
+	// At its own path, which stays where it was when the option above it moved.
+	t.Run("a retired option is refused with its reason", func(t *testing.T) {
+		ids := []string{}
+		for id, entry := range core.OPTION {
+			if nil != entry.Retired {
+				ids = append(ids, id)
+			}
+		}
+		if 0 == len(ids) {
+			t.Skip("this SDK's option table retires no option")
+		}
+		sort.Strings(ids)
+		for _, id := range ids {
+			entry := core.OPTION[id]
+			options := map[string]any{}
+			place(options, entry.Path, "K")
+			constructRefusedAt(t, options, "option_retired",
+				"Probe: the "+entry.Path+" option is retired: "+*entry.Retired)
+		}
+		fmt.Printf("retired: %d option(s) refused\n", len(ids))
+	})
+
+	t.Run("an option of its former type is refused, showing the type now", func(t *testing.T) {
+		says(t, map[string]any{"auth": nil}, "option_retyped",
+			pathOf("auth")+" option is a map now: pass { active: false } in place of null")
+		says(t, map[string]any{"allow": map[string]any{"method": "GET,POST"}}, "option_retyped",
+			pathOf("allow.method")+" option is a list now: pass ['GET', 'POST'] in place of 'GET,POST'")
+		says(t, map[string]any{"allow": map[string]any{"op": "load,list"}}, "option_retyped",
+			pathOf("allow.op")+" option is a list now: pass ['load', 'list'] in place of 'load,list'")
+		says(t, map[string]any{"clean": map[string]any{"keys": "key,secret"}}, "option_retyped",
+			pathOf("clean.keys")+" option is a list now: pass ['key', 'secret'] in place of 'key,secret'")
+		says(t, map[string]any{"clean": map[string]any{"values": "one,two"}}, "option_retyped",
+			pathOf("clean.values")+" option is a list now: pass ['one', 'two'] in place of 'one,two'")
+		says(t, map[string]any{"clean": map[string]any{"hint": "2"}}, "option_retyped",
+			pathOf("clean.hint")+" option is an integer now: pass 2 in place of '2'")
+		says(t, map[string]any{"clean": map[string]any{"min": "4"}}, "option_retyped",
+			pathOf("clean.min")+" option is an integer now: pass 4 in place of '4'")
+		if hasOption("feature.netsim.latency") {
+			says(t, feature("netsim", map[string]any{"latency": 20}), "option_retyped",
+				pathOf("feature.netsim.latency")+" option is a map now: pass { min: 20, max: 20 } in place of 20")
+		}
+		if hasOption("feature.test.net.latency") {
+			says(t, feature("test", map[string]any{"net": map[string]any{"latency": 20}}), "option_retyped",
+				pathOf("feature.test.net.latency")+" option is a map now: pass { min: 20, max: 20 } in place of 20")
+		}
+		if hasOption("feature.proxy.bypass") {
+			says(t, feature("proxy", map[string]any{"bypass": "localhost"}), "option_retyped",
+				pathOf("feature.proxy.bypass")+" option is a list now: pass ['localhost', '.internal'] in place of "+
+					"'localhost,.internal'")
+		}
+	})
+
+	t.Run("the form now constructs", func(t *testing.T) {
+		features := map[string]any{}
+		if hasOption("feature.retry.count") {
+			features["retry"] = map[string]any{"active": true, "count": 3, "delay": map[string]any{"max": 9}}
+		}
+		if hasOption("feature.netsim.latency") {
+			features["netsim"] = map[string]any{"latency": map[string]any{"min": 1, "max": 2}}
+		}
+		if hasOption("feature.proxy.bypass") {
+			features["proxy"] = map[string]any{"bypass": []any{"localhost"}}
+		}
+		given := merged(authOff(), map[string]any{
+			"path": map[string]any{"prefix": "/v1"}, "limit": map[string]any{"buffer": 10},
+			"allow":   map[string]any{"method": []any{"get"}},
+			"clean":   map[string]any{"keys": []any{"key"}, "hint": 2, "min": 4},
+			"feature": features})
+		made, err := constructWith(given, sdkFeatures())
+		if nil != err {
+			t.Fatalf("%v: expected a client, got %v", given, err)
+		}
+		opts := atHome(made)
+		if "/v1" != walk(opts, "path.prefix") || "[get]" != fmt.Sprint(walk(opts, "allow.method")) {
+			t.Fatalf("the form now was not kept: %v", opts)
+		}
+		if hasOption("feature.netsim.latency") {
+			if latency := fmt.Sprint(walk(opts, "feature.netsim.latency")); "map[max:2 min:1]" != latency {
+				t.Fatalf("the latency was not kept: %s", latency)
+			}
+		}
+	})
+
+	t.Run("a value the spec does not admit is invalid", func(t *testing.T) {
+		if hasOption("extend") {
+			constructRefused(t, map[string]any{"extend": "x"}, "options_invalid", pathOf("extend"))
+		}
+		constructRefused(t, map[string]any{"nosuch": "x"}, "options_invalid",
+			"Unexpected keys at field <root>: nosuch")
+	})
+
+	t.Run("test.active switches the test feature on", func(t *testing.T) {
+		if !hasOption("feature.test.active") {
+			t.Skip("this SDK does not generate the test feature")
+		}
+		if on := walk(constructed(t, map[string]any{"test": map[string]any{"active": true}}),
+			"feature.test.active"); true != on {
+			t.Fatalf("test.active should switch the test feature on, got %v", on)
+		}
+	})
+}
+
+// A list option replaces the default whole: a merge by index would keep the
+// default's tail.
+func TestConstructionAListReplacesItsDefault(t *testing.T) {
+	list := func(opts map[string]any, path string) string { return fmt.Sprint(walk(opts, path)) }
+	if got := list(constructed(t, merged(authOff(),
+		map[string]any{"allow": map[string]any{"method": []any{"get"}}})), "allow.method"); "[get]" != got {
+		t.Errorf("allow.method: %s", got)
+	}
+	if got := list(constructed(t, merged(authOff(),
+		map[string]any{"clean": map[string]any{"keys": []any{"k"}}})), "clean.keys"); "[k]" != got {
+		t.Errorf("clean.keys: %s", got)
+	}
+	if got := list(constructed(t, authOff()), "allow.method"); "[GET PUT POST PATCH DELETE OPTIONS]" != got {
+		t.Errorf("the default allow.method: %s", got)
+	}
+	if hasOption("feature.retry.statuses") {
+		opts, err := constructWith(merged(authOff(), map[string]any{"feature": map[string]any{
+			"retry": map[string]any{"active": true, "statuses": []any{503}}}}), sdkFeatures())
+		if got := list(atHome(opts), "feature.retry.statuses"); nil != err || "[503]" != got {
+			t.Errorf("feature.retry.statuses: %s %v", got, err)
+		}
+	}
+	over := map[string]any{"options": atPath(map[string]any{
+		"allow": map[string]any{"method": []any{"GET", "POST", "PUT"}}})}
+	for _, c := range []struct {
+		given map[string]any
+		want  string
+	}{{map[string]any{"allow": map[string]any{"method": []any{"DELETE"}}}, "[DELETE]"}, {map[string]any{}, "[GET POST PUT]"}} {
+		opts, err := constructWith(merged(authOff(), c.given), over)
+		if got := list(atHome(opts), "allow.method"); nil != err || c.want != got {
+			t.Errorf("%v over the config's own list: %s %v", c.given, got, err)
+		}
+	}
+}
+
+// Each scheme that places a credential where the primary does sends it from
+// the options its slots bind, as the scheme's kind writes it.
+func TestConstructionACredentialIsSentThroughItsBinding(t *testing.T) {
+	schemes, _ := sdk.MakeConfig()["schemes"].([]any)
+	where := func(s map[string]any) string {
+		if in, _ := core.ToMapAny(s["auth"])["in"].(string); "" != in {
+			return in
+		}
+		return "header"
+	}
+	kinds := []string{}
+	for i, one := range schemes {
+		s := core.ToMapAny(one)
+		if !placingKind(s["kind"]) || where(s) != where(core.ToMapAny(schemes[0])) {
+			continue
+		}
+		opts := schemeCredential(s, "k1", "s1")
+		if name, _ := s["name"].(string); 0 < i && "" != name {
+			opts["auth"] = map[string]any{"scheme": name}
+		}
+		client := sdk.TestSDK(nil, atPath(opts))
+		fetchdef, err := client.Prepare(map[string]any{"path": "/"})
+		if nil != err {
+			t.Fatalf("%v: prepare failed: %v", s["name"], err)
+		}
+		auth := core.ToMapAny(walk(client.Options(), pathOf("auth")))
+		name, _ := auth["name"].(string)
+		// The config omits the name where it is the default.
+		if "" == name && "header" == where(s) {
+			name = "authorization"
+		}
+		prefix, _ := auth["prefix"].(string)
+		value := "k1"
+		if "basic" == s["kind"] {
+			value = base64.StdEncoding.EncodeToString([]byte("k1:s1"))
+		}
+		if "" != prefix && "header" == where(s) {
+			value = prefix + " " + value
+		}
+		got := ""
+		switch where(s) {
+		case "query":
+			if parsed, err := url.Parse(fmt.Sprint(fetchdef["url"])); nil == err {
+				got = parsed.Query().Get(name)
+			}
+		case "cookie":
+			cookie := fmt.Sprint(core.ToMapAny(fetchdef["headers"])["cookie"])
+			for _, piece := range strings.Split(cookie, ";") {
+				if key, val, _ := strings.Cut(strings.TrimSpace(piece), "="); name == key {
+					got = val
+				}
+			}
+		default:
+			for header, val := range core.ToMapAny(fetchdef["headers"]) {
+				if strings.EqualFold(header, name) {
+					got = fmt.Sprint(val)
+				}
+			}
+		}
+		if value != got {
+			t.Errorf("%v (%v): expected %q at %s %s, got %q", s["name"], s["kind"], value, where(s), name, got)
+		}
+		kinds = append(kinds, fmt.Sprint(s["kind"]))
+	}
+	if 0 == len(kinds) {
+		t.Skip("no scheme of this SDK places a credential")
+	}
+	if !t.Failed() {
+		fmt.Println("binding: a credential sent through " + strings.Join(kinds, ", "))
 	}
 }
 
 // A base of its own, so the client takes the first scheme, not a server's.
 const keylessBase = "https://keyless.example.test"
 
-// The client reads its options once, from a map of its own that OptionsMap
+// The client reads its options once, from a map of its own that Options()
 // copies: a write into the root context's options, at any depth, or a new map
 // assigned there, changes no request.
 func TestConstructionAWriteIntoTheOptionsChangesNoRequest(t *testing.T) {
@@ -153,7 +660,7 @@ func TestConstructionAWriteIntoTheOptionsChangesNoRequest(t *testing.T) {
 		return map[string]any{"status": 200, "ok": true,
 			"json": func() (any, error) { return map[string]any{}, nil }}, nil
 	})
-	client, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": keylessBase, "auth": nil,
+	client, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": keylessBase, "auth": map[string]any{"active": false},
 		"headers": map[string]any{"x-probe-a": "1"}, "utility": map[string]any{"fetcher": fetcher}}))
 	if nil != err {
 		t.Fatal(err)
@@ -190,17 +697,27 @@ func TestConstructionAWriteIntoTheOptionsChangesNoRequest(t *testing.T) {
 		}
 	}
 	held := []string{}
-	for name := range core.ToMapAny(core.OptionWalk(client.OptionsMap(), pathOf("headers"))) {
+	for name := range core.ToMapAny(core.OptionWalk(client.Options(), pathOf("headers"))) {
 		if strings.HasPrefix(name, "x-probe-") {
 			held = append(held, name)
 		}
 	}
 	if "[x-probe-a]" != fmt.Sprint(held) {
-		t.Fatalf("OptionsMap holds %v", held)
+		t.Fatalf("Options holds %v", held)
 	}
-	if base := core.OptionWalk(client.OptionsMap(), pathOf("base")); keylessBase != base {
-		t.Fatalf("OptionsMap holds base %v", base)
+	if base := core.OptionWalk(client.Options(), pathOf("base")); keylessBase != base {
+		t.Fatalf("Options holds base %v", base)
 	}
+}
+
+// Whether the config itself sets a credential the first scheme reads.
+func keylessConfigured(options map[string]any, scheme map[string]any) bool {
+	for _, id := range slotIds(scheme) {
+		if value, _ := walk(options, homeOf(pathOf(id))).(string); "" != value {
+			return true
+		}
+	}
+	return false
 }
 
 type keylessRequest struct {
@@ -218,9 +735,9 @@ func TestConstructionKeyless(t *testing.T) {
 	if schemes, _ := config["schemes"].([]any); 0 < len(schemes) {
 		scheme, _ = schemes[0].(map[string]any)
 	}
-	credential, has := scheme["credential"].([]any)
+	required, has := scheme["credential"].([]any)
 	if !has {
-		credential, _ = config["credential"].([]any)
+		required, _ = config["credential"].([]any)
 	}
 	auth, has := scheme["auth"].(map[string]any)
 	if !has {
@@ -229,10 +746,8 @@ func TestConstructionKeyless(t *testing.T) {
 	if "hmac" == scheme["kind"] {
 		t.Skip("keyless: skipped, the first scheme signs, which the hmac feature does")
 	}
-	for _, name := range []string{"apikey", "secret"} {
-		if value, _ := options[name].(string); "" != value {
-			t.Skip("keyless: skipped, this SDK's config sets a credential")
-		}
+	if keylessConfigured(options, scheme) {
+		t.Skip("keyless: skipped, this SDK's config sets a credential")
 	}
 
 	var sent []keylessRequest
@@ -249,9 +764,9 @@ func TestConstructionKeyless(t *testing.T) {
 	})
 	opts := map[string]any{"base": keylessBase, "utility": map[string]any{"fetcher": fetcher}}
 
-	if 0 < len(credential) {
+	if 0 < len(required) {
 		names := []string{}
-		for _, one := range credential {
+		for _, one := range required {
 			names = append(names, fmt.Sprint(one))
 		}
 		_, err := sdk.NewProjectNameSDK(atPath(opts))
@@ -259,7 +774,7 @@ func TestConstructionKeyless(t *testing.T) {
 		if !ok || "auth_required" != perr.Code {
 			t.Fatalf("expected an auth_required error, got %#v", err)
 		}
-		for _, name := range append(names, `"`+pathOf("auth")+`": nil`) {
+		for _, name := range append(names, "set "+pathOf("auth.active")+" to false") {
 			if !strings.Contains(perr.Msg, name) {
 				t.Errorf("the error should name %s: %s", name, perr.Msg)
 			}
@@ -324,9 +839,9 @@ func TestConstructionKeyless401(t *testing.T) {
 	if schemes, _ := config["schemes"].([]any); 0 < len(schemes) {
 		scheme, _ = schemes[0].(map[string]any)
 	}
-	credential, has := scheme["credential"].([]any)
+	required, has := scheme["credential"].([]any)
 	if !has {
-		credential, _ = config["credential"].([]any)
+		required, _ = config["credential"].([]any)
 	}
 	needs, has := scheme["needs"].([]any)
 	if !has {
@@ -335,10 +850,8 @@ func TestConstructionKeyless401(t *testing.T) {
 	if "hmac" == scheme["kind"] {
 		t.Skip("keyless: skipped, the first scheme signs, which the hmac feature does")
 	}
-	for _, name := range []string{"apikey", "secret"} {
-		if value, _ := options[name].(string); "" != value {
-			t.Skip("keyless: skipped, this SDK's config sets a credential")
-		}
+	if keylessConfigured(options, scheme) {
+		t.Skip("keyless: skipped, this SDK's config sets a credential")
 	}
 
 	// What the transport was given last, by lower-cased name.
@@ -400,7 +913,7 @@ func TestConstructionKeyless401(t *testing.T) {
 		}
 		return ": the " + names[0] + " option is not set"
 	}
-	if 0 == len(credential) {
+	if 0 == len(required) {
 		want, said := bare, "no option"
 		if 0 < len(needs) {
 			want = bare + unset(names)
@@ -413,7 +926,7 @@ func TestConstructionKeyless401(t *testing.T) {
 		if 1 < len(names) {
 			only := map[string]any{}
 			for _, name := range names[1:] {
-				only[homeOf(name)] = "k1"
+				place(only, homeOf(name), "k1")
 			}
 			if want, got := bare+unset(names[:1]), answer(only); want != got {
 				t.Fatalf("expected %q, got %q", want, got)
@@ -423,25 +936,24 @@ func TestConstructionKeyless401(t *testing.T) {
 	}
 	if 0 < len(needs) {
 		want := bare + ": auth is switched off for this client"
-		if got := answer(map[string]any{"auth": nil}); want != got {
+		if got := answer(map[string]any{"auth": map[string]any{"active": false}}); want != got {
 			t.Fatalf("expected %q, got %q", want, got)
 		}
 		fmt.Println("keyless: 401 with auth off says so")
 	}
-	keys := names
-	if 0 == len(keys) {
-		keys = []string{"apikey"}
-	}
-	set := map[string]any{}
-	for _, name := range keys {
-		set[homeOf(name)] = "k1"
+	set := credential("k1")
+	if 0 < len(names) {
+		set = map[string]any{}
+		for _, name := range names {
+			place(set, homeOf(name), "k1")
+		}
 	}
 	keyed := answer(set)
 	if bare != keyed {
 		t.Fatalf("expected %q, got %q", bare, keyed)
 	}
 	fmt.Println("keyless: 401 with a credential reads " + keyed)
-	if 0 < len(credential) {
+	if 0 < len(required) {
 		return
 	}
 
@@ -467,7 +979,7 @@ func TestConstructionKeyless401(t *testing.T) {
 	for _, off := range []bool{false, true} {
 		set := map[string]any{"headers": map[string]any{own: "OWN01"}}
 		if off {
-			set["auth"] = nil
+			set["auth"] = map[string]any{"active": false}
 		}
 		said := answer(set)
 		if "OWN01" == given[lower] {
