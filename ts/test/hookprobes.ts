@@ -369,7 +369,7 @@ defmodule Demo.HookProbeTest do
     for kind <- ["load", "hook", "refuse", "late", "latethrow"] do
       Process.put(:hook_probe, 0)
       Process.put(:hook_probe_done, 0)
-      sdk = Demo.test(nil, S.jm(["apikey", "CANARY_SECRET"]))
+      sdk = Demo.test(nil, S.jm(["clean", S.jm(["values", S.jt(["CANARY_SECRET"])])]))
       late = String.starts_with?(kind, "late")
 
       probe =
@@ -445,7 +445,7 @@ open Sdk_helpers
 
 let () =
   List.iter (fun kind ->
-    let client = Sdk_client.test_with Noval (jo [("apikey", Str "CANARY_SECRET")]) in
+    let client = Sdk_client.test_with Noval (jo [("clean", jo [("values", ja [Str "CANARY_SECRET"])])]) in
     let late = String.length kind >= 4 && String.sub kind 0 4 = "late" in
     let fired = ref 0 in
     let done_ = ref 0 in

@@ -1017,7 +1017,9 @@ defmodule Demo.NonjsonProbeTest do
     |> Enum.with_index()
     |> Enum.each(fn {line, i} ->
       [name, _status, _type, agent, body | _] = String.split(line, "\t")
-      opts = S.jm(["base", base <> "/c" <> Integer.to_string(i), "apikey", "SECRET_TOKEN"])
+      opts =
+        S.jm(["base", base <> "/c" <> Integer.to_string(i),
+          "clean", S.jm(["values", S.jt(["SECRET_TOKEN"])])])
       if agent != "", do: S.setprop(opts, "headers", S.jm(["user-agent", agent]))
       client = Demo.new(opts)
 
@@ -1047,7 +1049,8 @@ defmodule Demo.NonjsonProbeTest do
         end, nil)
 
       copts =
-        S.jm(["base", base <> "/c" <> Integer.to_string(i), "apikey", "SECRET_TOKEN",
+        S.jm(["base", base <> "/c" <> Integer.to_string(i),
+          "clean", S.jm(["values", S.jt(["SECRET_TOKEN"])]),
           "feature", S.jm(["cache", S.jm(["active", true])])])
 
       if agent != "", do: S.setprop(copts, "headers", S.jm(["user-agent", agent]))
@@ -1370,7 +1373,7 @@ test "nonjson probe" {
         const base = std.fmt.allocPrint(h.A(), "http://nonjson.test/c{d}", .{i}) catch unreachable;
         const opts = h.jo(&.{
             .{ "base", h.vstr(base) },
-            .{ "apikey", h.vstr("SECRET_TOKEN") },
+            .{ "clean", h.jo(&.{.{ "values", h.ja(&.{h.vstr("SECRET_TOKEN")}) }}) },
             .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(cp), stub) }}) },
         });
         const agent = h.getp(c, "agent");
@@ -1392,7 +1395,7 @@ test "nonjson probe" {
         report("text", name, outcome, null);
         const copts = h.jo(&.{
             .{ "base", h.vstr(base) },
-            .{ "apikey", h.vstr("SECRET_TOKEN") },
+            .{ "clean", h.jo(&.{.{ "values", h.ja(&.{h.vstr("SECRET_TOKEN")}) }}) },
             .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(cp), stub) }}) },
             .{ "feature", h.jo(&.{.{ "cache", h.jo(&.{.{ "active", h.vbool(true) }}) }}) },
         });
@@ -1439,7 +1442,7 @@ let () =
   List.iteri (fun i c ->
       let name = match getp c "name" with Str s -> s | _ -> "?" in
       let opts = jo [("base", Str ("http://nonjson.test/c" ^ string_of_int i));
-                     ("apikey", Str "SECRET_TOKEN");
+                     ("clean", jo [("values", ja [Str "SECRET_TOKEN"])]);
                      ("system", jo [("fetch", stub c)])] in
       (match getp c "agent" with Str _ as a -> setp opts "headers" (jo [("user-agent", a)]) | _ -> ());
       let client = Sdk_client.make opts in
@@ -1459,7 +1462,7 @@ let () =
           | Str _, _ -> "differs"
           | _ -> "none") None;
       let copts = jo [("base", Str ("http://nonjson.test/c" ^ string_of_int i));
-                      ("apikey", Str "SECRET_TOKEN");
+                      ("clean", jo [("values", ja [Str "SECRET_TOKEN"])]);
                       ("system", jo [("fetch", stub c)]);
                       ("feature", jo [("cache", jo [("active", Bool true)])])] in
       (match getp c "agent" with Str _ as a -> setp copts "headers" (jo [("user-agent", a)]) | _ -> ());
