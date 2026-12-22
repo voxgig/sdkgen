@@ -66,7 +66,7 @@ const KOTLIN_CLIENT_MAP =
 const PY_FORMS: [string, RegExp][] = [
   ['a derived value in the options map', /__derived__/],
   ['the options map on a context', /\b_?(ctx|rootctx)\.options\b(?!\s*=[^=])/],
-  ['the copy options_map() hands a caller', /\b_?client\.options_map\(\)/],
+  ['the copy options hands a caller', /\b_?client\.options\b(?!\s*=[^=])/],
   ['the client\'s own options map', /\b_client\._options\b/],
   ['an option by a literal key in a map', /\bget(prop|path)\(\s*(ctx\.)?options\b/],
   ['a config default by its id', /\bconfig(\.get\(\s*["']options["']|\[\s*["']options["']\s*\])/],
@@ -77,7 +77,7 @@ const PY_FORMS: [string, RegExp][] = [
 const RB_FORMS: [string, RegExp][] = [
   ['a derived value in the options map', /__derived__/],
   ['the options map on a context', /\b_?(ctx|rootctx)&?\.options\b(?!\s*=[^=])/],
-  ['the copy options_map hands a caller', /\bclient&?\.options_map\b/],
+  ['the copy options hands a caller', /\bclient&?\.options\b(?!\s*=[^=])/],
   ['an option by a literal key in a map', /\bget(prop|path)\(\s*(ctx&?\.)?options\b/],
   ['a config default by its id', /\bconfig\[\s*["']options["']\s*\]/],
   ['a credential key constant', /\bOPTION_(APIKEY|SECRET)\b/],
@@ -87,7 +87,7 @@ const RB_FORMS: [string, RegExp][] = [
 const PHP_FORMS: [string, RegExp][] = [
   ['a derived value in the options map', /__derived__/],
   ['the options map on a context', /(\$|->)_?(ctx|rootctx)->options\b(?!\s*=[^=])/],
-  ['the copy options_map() hands a caller', /->options_map\(\)/],
+  ['the copy options hands a caller', /\bclient->options\b(?!\s*=[^=])/],
   ['an option by a literal key in a map', /\bget(prop|path)\(\s*\$(ctx->)?options\b/i],
   ['a config default by its id',
     /\bconfig(\(\))?\s*\[\s*['"]options['"]\s*\]|\bget(prop|path)\(\s*\$(ctx->)?config\s*,\s*['"]options\b/i],
@@ -664,7 +664,7 @@ describe('options are read through the table', () => {
     const old = [
       'testmode = vs.getpath(options, "__derived__.testmode") is True',
       'limit = numeric_option((ctx.options or {}).get("maxBuffer"), 16777216)',
-      'options = ctx.client.options_map()',
+      'options = ctx.client.options',
       'b = vs.getprop(options, "base")',
       'co = config.get("options")',
       'secret = vs.getprop(options, OPTION_SECRET, NOT_FOUND)',
@@ -684,7 +684,7 @@ describe('options are read through the table', () => {
     const old = [
       'featureorder = ProjectNameStruct.getpath(@options, "__derived__.featureorder")',
       'max = Float(ctx.options.is_a?(Hash) ? ctx.options["maxBuffer"].to_s : "", exception: false)',
-      'options = ctx.client.options_map',
+      'options = ctx.client.options',
       'base = ProjectNameStruct.getprop(options, "base") || ""',
       'cfgopts = config["options"].is_a?(Hash) ? config["options"] : {}',
       'secret = ${spec.Name}Struct.getprop(options, OPTION_SECRET, NOT_FOUND)',
@@ -819,7 +819,7 @@ describe('options are read through the table', () => {
     const old = [
       "$testmode = true === Struct::getpath($options, ['__derived__', 'testmode']);",
       "$max = ProjectNameTransfer::numericOption($ctx->options['maxBuffer'] ?? null, self::MAX_BUFFER);",
-      '$options = $ctx->client->options_map();',
+      '$options = $ctx->client->options;',
       "$base = Struct::getprop($options, 'base');",
       "$configopts = $ctx->config['options'] ?? [];",
       "$co = \\Voxgig\\Struct\\Struct::getprop($config, 'options');",

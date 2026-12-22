@@ -16,6 +16,9 @@ class ProjectNameOption
         'allowop' => ['derive' => 'allow.op'],
     ];
 
+    // The slot carrying a kind's credential: Basic's `pass`, a signing key's `secret`.
+    private const CREDENTIAL_SLOT = ['apikey' => 'key', 'bearer' => 'token', 'basic' => 'user', 'hmac' => 'id'];
+
     private static ?array $entries = null;
     private static array $derived = [];
     private static array $feature = [];
@@ -83,16 +86,29 @@ class ProjectNameOption
                 return $table[$entry['slot']] ?? null;
             }
         }
-        if (null === $options && is_object($client) && method_exists($client, 'options_map')) {
-            $options = $client->options_map();
+        if (null === $options && is_object($client) && property_exists($client, 'options')) {
+            $options = $client->options;
         }
         if (isset($entry['derive'])) {
-            return self::allowSet(self::walk($options, self::path($entry['derive'])));
+            return self::allowSet(self::given($options, self::entry($entry['derive'])));
         }
         if (false === ($entry['active'] ?? null)) {
             return $entry['default'] ?? null;
         }
-        return isset($entry['path']) ? self::walk($options, $entry['path']) : null;
+        return self::given($options, $entry);
+    }
+
+    // The value at an option's path, else the default make_options fills there.
+    private static function given(mixed $options, ?array $entry): mixed
+    {
+        if (null === $entry || !isset($entry['path'])) {
+            return null;
+        }
+        if (!self::present($options, $entry['path']) && true === $entry['active']
+            && array_key_exists('default', $entry)) {
+            return $entry['default'];
+        }
+        return self::walk($options, $entry['path']);
     }
 
     public static function configOption(mixed $ctx, ?array $entry): mixed
@@ -130,30 +146,56 @@ class ProjectNameOption
         return true === self::featureOption($ctx, 'secrets', 'active');
     }
 
-    // A feature's options in the shape its own model declares, wherever a project sets them.
+    // A feature's options by the keys its source reads, a dotted key as a member.
     public static function featureOptions(mixed $ctx, string $name): array
     {
-        $given = self::prop(self::option($ctx, self::entry('feature')), $name);
-        $out = is_array($given) ? $given
-            : (is_object($given) && !($given instanceof \Closure) ? get_object_vars($given) : []);
+        $fopts = self::prop(self::option($ctx, self::entry('feature')), $name);
+        $out = is_array($fopts) ? $fopts
+            : (is_object($fopts) && !($fopts instanceof \Closure) ? get_object_vars($fopts) : []);
         self::entries();
         $own = self::$feature[$name] ?? null;
         if (null !== $own) {
             $prefix = self::path('feature') . '.' . $name . '.';
-            // Every moved key goes before any is restored, since options may swap paths.
+            // Every path a key replaces goes before any key is placed: a key may be another's path.
             foreach ($own as $key => $entry) {
                 $path = $entry['path'];
                 if (str_starts_with($path, $prefix) && $path !== $prefix . $key) {
-                    unset($out[explode('.', substr($path, strlen($prefix)))[0]]);
+                    $out = self::without($out, explode('.', substr($path, strlen($prefix))));
                 }
             }
             foreach ($own as $key => $entry) {
                 $val = self::option($ctx, $entry);
                 if (null !== $val) {
-                    $out[$key] = $val;
+                    $out = self::within($out, explode('.', (string)$key), $val);
                 }
             }
         }
+        return $out;
+    }
+
+    // A copy of a map without the value at a path, and without a map that held only it.
+    private static function without(mixed $node, array $keys): mixed
+    {
+        $node = $node instanceof \stdClass ? get_object_vars($node) : $node;
+        if (!is_array($node) || !array_key_exists($keys[0], $node)) {
+            return $node;
+        }
+        $inner = 1 === count($keys) ? null : self::without($node[$keys[0]], array_slice($keys, 1));
+        if (null === $inner || [] === $inner) {
+            unset($node[$keys[0]]);
+        } else {
+            $node[$keys[0]] = $inner;
+        }
+        return $node;
+    }
+
+    // A copy of a map with a value at a path, making the maps on the way.
+    private static function within(mixed $node, array $keys, mixed $val): array
+    {
+        $node = $node instanceof \stdClass ? get_object_vars($node) : $node;
+        $out = is_array($node) ? $node : [];
+        $out[$keys[0]] = 1 === count($keys) ? $val
+            : self::within($out[$keys[0]] ?? null, array_slice($keys, 1), $val);
         return $out;
     }
 
@@ -171,33 +213,145 @@ class ProjectNameOption
         return $table;
     }
 
-    // Where a caller set a moved or retired option: the first, by id.
+    // The refusal for the deepest path a caller set in a former form or path,
+    // at all where retired, or as a credential no scheme reads, the first by id
+    // of paths as deep. A path an active option took over is refused as moved.
     public static function refusedOption(mixed $opts): ?array
     {
+        $refused = null;
+        $deeper = function (string $at) use (&$refused): bool {
+            return null === $refused || self::depth($refused['at']) < self::depth($at);
+        };
         foreach (self::entries() as $entry) {
-            foreach ($entry['was'] as $at) {
-                if (self::present($opts, $at)) {
-                    return ['entry' => $entry, 'at' => $at, 'moved' => true];
+            $earlier = $entry['earlier'] ?? null;
+            if (is_array($earlier) && $deeper($earlier['at'])
+                && self::former($opts, $earlier['at'], $earlier['from'])) {
+                $refused = ['code' => $earlier['code'], 'at' => $earlier['at'], 'text' => $earlier['text']];
+            }
+            foreach (true === $entry['active'] ? $entry['was'] ?? [] : [] as $at) {
+                if ($deeper($at) && self::present($opts, $at)) {
+                    $refused = ['code' => 'option_moved', 'at' => $at,
+                        'text' => 'has moved: set ' . self::movedTo($at) . ' instead'];
                 }
             }
-            if (array_key_exists('retired', $entry) && self::present($opts, $entry['path'])) {
-                return ['entry' => $entry, 'at' => $entry['path'], 'moved' => false];
+            if (is_string($entry['retired'] ?? null) && $deeper($entry['path'])
+                && self::present($opts, $entry['path'])) {
+                $refused = ['code' => 'option_retired', 'at' => $entry['path'],
+                    'text' => 'is retired: ' . $entry['retired']];
+            }
+            $unused = $entry['unused'] ?? null;
+            foreach (is_string($unused) ? [$entry['path'], ...($entry['was'] ?? [])] : [] as $at) {
+                if ($deeper($at) && self::present($opts, $at) && '' === self::movedTo($at)) {
+                    $refused = ['code' => 'option_unused', 'at' => $at, 'text' => 'is not used: ' . $unused];
+                }
             }
         }
-        return null;
+        return $refused;
     }
 
-    // The names a comma-separated allow option lists, upper-cased, as keys.
+    private static function depth(string $path): int
+    {
+        return count(explode('.', $path));
+    }
+
+    // A value of the kind an option's former form took. A map where the options
+    // now sit beneath the same path is the former form only with a key of its own.
+    private static function former(mixed $opts, string $at, string $kind): bool
+    {
+        if (!self::present($opts, $at)) {
+            return false;
+        }
+        $val = self::walk($opts, $at);
+        if (self::kindOf($val) !== $kind) {
+            return false;
+        }
+        if ('map' !== $kind) {
+            return true;
+        }
+        $keys = [];
+        foreach (self::entries() as $entry) {
+            if (true === $entry['active'] && str_starts_with($entry['path'], $at . '.')) {
+                $keys[] = explode('.', substr($entry['path'], strlen($at) + 1))[0];
+            }
+        }
+        $own = array_keys($val instanceof \stdClass ? get_object_vars($val) : $val);
+        return [] === $keys || [] !== array_diff(array_map('strval', $own), $keys);
+    }
+
+    // Where an option set at a former path is set now: each option that names it.
+    private static function movedTo(string $at): string
+    {
+        $paths = [];
+        foreach (self::entries() as $entry) {
+            if (true === $entry['active'] && in_array($at, $entry['was'] ?? [], true)) {
+                $paths[] = $entry['path'];
+            }
+        }
+        sort($paths, SORT_STRING);
+        return implode(' or ', $paths);
+    }
+
+    // A value's kind as the table's former forms name it.
+    public static function kindOf(mixed $val): string
+    {
+        return match (true) {
+            null === $val => 'null',
+            is_array($val) => [] === $val || array_is_list($val) ? 'list' : 'map',
+            $val instanceof \stdClass => 'map',
+            is_string($val) => 'string',
+            is_bool($val) => 'boolean',
+            is_int($val) || is_float($val) => 'number',
+            default => 'other',
+        };
+    }
+
+    // The scheme the client authenticates with: none where auth is off, the primary by hand.
+    public static function authSchemeOf(mixed $ctx): ?array
+    {
+        if (false === self::option($ctx, self::entry('auth.active'))) {
+            return null;
+        }
+        $scheme = self::option($ctx, self::derived('scheme'));
+        if (is_array($scheme)) {
+            return $scheme;
+        }
+        $schemes = self::prop(is_object($ctx) ? ($ctx->config ?? null) : null, 'schemes');
+        return is_array($schemes) && is_array($schemes[0] ?? null) ? $schemes[0] : null;
+    }
+
+    // The id of the option a slot of a scheme reads; the credential's slot by default.
+    public static function slotId(?array $scheme, ?string $slot = null): ?string
+    {
+        $slots = $scheme['slot'] ?? null;
+        $name = $slot ?? (self::CREDENTIAL_SLOT[(string)($scheme['kind'] ?? '')] ?? null);
+        $id = is_array($slots) && null !== $name ? ($slots[$name] ?? null) : null;
+        return is_string($id) ? $id : null;
+    }
+
+    public static function slotOption(mixed $ctx, ?array $scheme, ?string $slot = null): mixed
+    {
+        $id = self::slotId($scheme, $slot);
+        return null === $id ? null : self::option($ctx, self::entry($id));
+    }
+
+    // The names an allow option lists, upper-cased, as keys.
     public static function allowSet(mixed $list): array
     {
         $set = [];
-        foreach (is_string($list) ? explode(',', $list) : [] as $name) {
-            $name = strtoupper(trim($name));
+        foreach (is_array($list) ? $list : [] as $name) {
+            $name = is_string($name) ? strtoupper(trim($name)) : '';
             if ('' !== $name) {
                 $set[$name] = true;
             }
         }
         return $set;
+    }
+
+    // An allow option as a message quotes it: its names joined by commas.
+    public static function listed(mixed $value): string
+    {
+        return is_array($value) ? implode(',', array_map([self::class, 'listed'], $value))
+            : (is_scalar($value) ? (string)$value : '');
     }
 
     public static function allows(?array $set, mixed $item): bool

@@ -1,7 +1,7 @@
 # Behavioural tests for the secrets feature (vendored voxgig_sekreto) - the
 # ruby port of tm/ts/test/feature/secrets/Secrets.test.ts.
 #
-# The contract under test: the `apikey` OPTION keeps its exact old meaning
+# The contract under test: the credential OPTION keeps its exact old meaning
 # and always wins, because the feature places it FIRST in the provider chain
 # (a `memory` store named 'options') - explicit-beats-lookup falls out of
 # sekreto's first-hit rule rather than from special-case logic. With the
@@ -36,19 +36,27 @@ class SecretsFeatureTest < Minitest::Test
   # changes.
   ENVPREFIX = "PROJECTENV_TEST_SECRETS_"
 
-  # Where the credential travels, as the config says prepare_auth places it.
+  # The scheme these clients use, the option it reads its credential from, and
+  # the name an env provider finds it under.
+  SCHEME = begin
+    pinned = ProjectNameTestRunner.keyed({})
+    pinned.nil? ? nil : ProjectNameTestRunner.scheme_of(pinned)
+  end
+  CREDID = ProjectNameTestRunner.slot_ids(SCHEME)[0] || "apikey"
+  CREDKEY = CREDID.tr(".", "_").upcase
+
+  # Where the credential travels, as the scheme places it.
   CREDIN = begin
-    auth = ProjectNameTestRunner.at_home(ProjectNameConfig.shared_config["options"] || {})["auth"]
-    where = auth.is_a?(Hash) ? auth["in"] : nil
+    where = ((SCHEME || {})["auth"] || {})["in"]
     where.is_a?(String) && !where.empty? ? where : "header"
   end
 
   # The name the credential travels under: the DEFAULT client's auth.name, a
   # header's lower-cased as prepare_auth sends it. Read from a default client
-  # because a test's `auth: nil` leaves no name to read.
+  # because a test's auth switched off leaves no name to read.
   CREDNAME = begin
     auth = ProjectNameTestRunner.at_home(ProjectNameSDK.test(nil,
-      ProjectNameTestRunner.at_path(ProjectNameTestRunner.keyed({}) || {})).options_map)["auth"]
+      ProjectNameTestRunner.keyed({}) || {}).options)["auth"]
     name = auth.is_a?(Hash) ? auth["name"] : nil
     if name.is_a?(String) && !name.empty?
       "header" == CREDIN ? name.downcase : name
@@ -58,15 +66,22 @@ class SecretsFeatureTest < Minitest::Test
   end
 
   # The form prepare_auth writes, from the DEFAULT client's auth: under Basic
-  # the token is the key half of the encoded pair, and a prefix is
+  # the token is the user half of the encoded pair, and a prefix is
   # space-joined. The query and the cookie take the key as it is.
   CREDFORM = begin
     auth = "header" == CREDIN ? ProjectNameTestRunner.at_home(ProjectNameSDK.test(nil,
-      ProjectNameTestRunner.at_path(ProjectNameTestRunner.keyed({}) || {})).options_map)["auth"] : {}
+      ProjectNameTestRunner.keyed({}) || {}).options)["auth"] : {}
     auth = {} unless auth.is_a?(Hash)
     prefix = auth["prefix"].is_a?(String) ? auth["prefix"] : ""
-    { "prefix" => prefix, "basic" => auth["basic"] == true }
+    { "prefix" => prefix, "basic" => "basic" == (SCHEME || {})["kind"] }
   end
+
+  # The credential at its option, for the scheme these clients use.
+  def self.cred(value, second = nil)
+    ProjectNameTestRunner.credential(value, second, SCHEME)
+  end
+
+  OFF = { "active" => false }.freeze
 
   # The credential a request carries where the scheme places it, nil where
   # it carries none. A second copy reads as both, joined, so a request still
@@ -429,15 +444,21 @@ class SecretsFeatureTest < Minitest::Test
   end
 
   # Where the API's scheme signs, each client is pinned to one placing a key.
+  # The options are where the generator sets them, as the clients take them.
   def keyed(opts)
-    ProjectNameTestRunner.keyed(opts) || opts
+    found = ProjectNameTestRunner.keyed(ProjectNameTestRunner.at_path(opts))
+    found.nil? ? opts : ProjectNameTestRunner.at_home(found)
+  end
+
+  def cred(value, second = nil)
+    SecretsFeatureTest.cred(value, second)
   end
 
   # -------------------------------------------------------------------
   # The feature-inactive baseline: bit-identical behaviour.
 
   def test_inactive_apikey_option_behaves_exactly_as_before
-    client = ProjectNameSDK.test(nil, ProjectNameTestRunner.at_path(keyed({ "apikey" => "OPTKEY01" })))
+    client = ProjectNameSDK.test(nil, ProjectNameTestRunner.at_path(keyed(cred("OPTKEY01"))))
     fetchdef = client.prepare({ "path" => "/" })
     assert_credential(credential_of(fetchdef), "OPTKEY01")
 
@@ -456,12 +477,9 @@ class SecretsFeatureTest < Minitest::Test
   # Active: the provider chain, driven through real entity operations.
 
   def test_apikey_option_still_wins_over_the_chain
-    setenv("APIKEY", "ENVKEY01")
+    setenv(CREDKEY, "ENVKEY01")
     wire = Wire.new
-    client = secrets_client(wire, {
-      "apikey" => "OPTKEY01",
-      "feature" => secrets_opts,
-    })
+    client = secrets_client(wire, cred("OPTKEY01").merge("feature" => secrets_opts))
 
     drive_op(client, wire)
     assert_credential(wire.api[0]["auth"], "OPTKEY01")
@@ -470,18 +488,18 @@ class SecretsFeatureTest < Minitest::Test
     # read names it like any other.
     feature = secrets_feature_of(client)
     refute_nil feature, "the extend seam did not install the feature"
-    assert_equal "OPTKEY01", feature.sekreto.getfrom("options", "apikey")
+    assert_equal "OPTKEY01", feature.sekreto.getfrom("options", CREDID)
   ensure
-    clearenv("APIKEY")
+    clearenv(CREDKEY)
   end
 
   def test_an_omitted_apikey_defers_to_the_chain_at_the_transport_seam
-    setenv("APIKEY", "ENVKEY02")
+    setenv(CREDKEY, "ENVKEY02")
     wire = Wire.new
     client = secrets_client(wire, { "feature" => secrets_opts })
 
     # Before any op, nothing has been resolved.
-    assert_equal "", ProjectNameTestRunner.at_home(client.options_map)["apikey"]
+    assert_includes [nil, ""], ProjectNameTestRunner.walk(client.options, ProjectNameTestRunner.path_of(CREDID))
 
     drive_op(client, wire)
 
@@ -490,18 +508,18 @@ class SecretsFeatureTest < Minitest::Test
     assert_credential(wire.api[0]["auth"], "ENVKEY02")
     assert_equal "ENVKEY02", secrets_feature_of(client).credential
   ensure
-    clearenv("APIKEY")
+    clearenv(CREDKEY)
   end
 
   def test_a_resolved_key_is_placed_as_prepare_auth_places_it_the_secret_kept
-    setenv("APIKEY", "ENVKEY04")
+    setenv(CREDKEY, "ENVKEY04")
     wire = Wire.new
-    client = secrets_client(wire, { "secret" => "PASS01", "feature" => secrets_opts })
+    client = secrets_client(wire, cred(nil, "PASS01").merge("feature" => secrets_opts))
 
     drive_op(client, wire)
     assert_credential(wire.api[0]["auth"], "ENVKEY04", "PASS01")
   ensure
-    clearenv("APIKEY")
+    clearenv(CREDKEY)
   end
 
   def test_custom_provider_objects_are_accepted_verbatim
@@ -519,11 +537,11 @@ class SecretsFeatureTest < Minitest::Test
 
     drive_op(client, wire)
     assert_credential(wire.api[0]["auth"], "CUSTOM01")
-    assert_equal "apikey", asked[0]
+    assert_equal CREDID, asked[0]
   end
 
   def test_a_miss_everywhere_leaves_the_header_off
-    clearenv("APIKEY")
+    clearenv(CREDKEY)
     wire = Wire.new
     client = secrets_client(wire, { "feature" => secrets_opts })
 
@@ -581,7 +599,7 @@ class SecretsFeatureTest < Minitest::Test
   # asserted as a PAIR on the same two-provider chain: a store that does
   # not hold the secret falls through to the next one...
   def test_a_miss_falls_through_to_the_next_provider
-    setenv("APIKEY", "ENVKEY04")
+    setenv(CREDKEY, "ENVKEY04")
     asked = false
     wire = Wire.new
     client = secrets_client(wire, {
@@ -598,7 +616,7 @@ class SecretsFeatureTest < Minitest::Test
     assert asked, "the first provider was never consulted"
     assert_credential(wire.api[0]["auth"], "ENVKEY04")
   ensure
-    clearenv("APIKEY")
+    clearenv(CREDKEY)
   end
 
   # ...while a store that COULD NOT ANSWER fails the operation, even though
@@ -606,10 +624,10 @@ class SecretsFeatureTest < Minitest::Test
   # never degrades into an unauthenticated - or a differently-authenticated
   # - request.
   def test_an_error_fails_the_op_even_though_a_later_provider_has_the_secret
-    setenv("APIKEY", "ENVKEY05")
+    setenv(CREDKEY, "ENVKEY05")
     wire = Wire.new
     client = secrets_client(wire, {
-      "allow" => { "op" => "direct" },
+      "allow" => { "op" => ["direct"] },
       "feature" => { "secrets" => {
         "active" => true,
         "providers" => [
@@ -626,7 +644,7 @@ class SecretsFeatureTest < Minitest::Test
     assert_equal "secrets_provider", res["err"].code
     assert_equal 0, wire.calls.length
   ensure
-    clearenv("APIKEY")
+    clearenv(CREDKEY)
   end
 
   def test_a_provider_recovers_after_a_transient_failure
@@ -742,27 +760,23 @@ class SecretsFeatureTest < Minitest::Test
       "a hit must be cached under the default cache: true"
   end
 
-  def test_auth_nil_suppresses_the_credential_chain_or_no_chain
-    setenv("APIKEY", "ENVKEY03")
+  def test_auth_switched_off_suppresses_the_credential_chain_or_no_chain
+    setenv(CREDKEY, "ENVKEY03")
     wire = Wire.new
-    client = secrets_client(wire, {
-      "auth" => nil,
-      "apikey" => "OPTKEY01",
+    client = secrets_client(wire, cred("OPTKEY01").merge(
+      "auth" => OFF,
       "feature" => secrets_opts,
-    })
+    ))
 
     drive_op(client, wire)
 
     refute wire.api[0]["has"],
-      "auth nil must suppress the credential, got #{wire.api[0]['auth'].inspect}"
+      "auth switched off must suppress the credential, got #{wire.api[0]['auth'].inspect}"
 
-    # The suppression survives option validation rather than being replaced
-    # by the optspec's default auth map.
-    opts = ProjectNameTestRunner.at_home(client.options_map)
-    assert opts.key?("auth"), "options.auth must stay a present nil"
-    assert_nil opts["auth"]
+    # The switch survives option validation.
+    assert_equal false, ProjectNameTestRunner.walk(client.options, ProjectNameTestRunner.path_of("auth.active"))
   ensure
-    clearenv("APIKEY")
+    clearenv(CREDKEY)
   end
 
   # -------------------------------------------------------------------
@@ -770,10 +784,10 @@ class SecretsFeatureTest < Minitest::Test
   # them the transport seam is the ONLY place resolution can happen.
 
   def test_direct_carries_the_chain_credential_and_fails_closed
-    setenv("APIKEY", "DIRECTKEY01")
+    setenv(CREDKEY, "DIRECTKEY01")
     wire = Wire.new
     client = secrets_client(wire, {
-      "allow" => { "op" => "direct" },
+      "allow" => { "op" => ["direct"] },
       "feature" => secrets_opts,
     })
 
@@ -786,7 +800,7 @@ class SecretsFeatureTest < Minitest::Test
     # direct call before anything reaches the wire.
     brokenwire = Wire.new
     broken = secrets_client(brokenwire, {
-      "allow" => { "op" => "direct" },
+      "allow" => { "op" => ["direct"] },
       "feature" => { "secrets" => {
         "active" => true,
         "providers" => [CustomProvider.new { |_name|
@@ -801,14 +815,14 @@ class SecretsFeatureTest < Minitest::Test
     assert_equal 0, brokenwire.calls.length,
       "a broken vault must never yield a request on the raw path"
   ensure
-    clearenv("APIKEY")
+    clearenv(CREDKEY)
   end
 
   def test_graphql_carries_the_chain_credential_and_fails_closed
-    setenv("APIKEY", "GQLKEY01")
+    setenv(CREDKEY, "GQLKEY01")
     wire = Wire.new
     client = secrets_client(wire, {
-      "allow" => { "op" => "graphql" },
+      "allow" => { "op" => ["graphql"] },
       "feature" => secrets_opts,
     })
 
@@ -818,7 +832,7 @@ class SecretsFeatureTest < Minitest::Test
 
     brokenwire = Wire.new
     broken = secrets_client(brokenwire, {
-      "allow" => { "op" => "graphql" },
+      "allow" => { "op" => ["graphql"] },
       "feature" => { "secrets" => {
         "active" => true,
         "providers" => [CustomProvider.new { |_name|
@@ -831,7 +845,7 @@ class SecretsFeatureTest < Minitest::Test
     refute res["ok"], "a broken chain must refuse graphql fail-closed"
     assert_equal 0, brokenwire.calls.length
   ensure
-    clearenv("APIKEY")
+    clearenv(CREDKEY)
   end
 
   # -------------------------------------------------------------------
@@ -872,13 +886,12 @@ class SecretsFeatureTest < Minitest::Test
     wire = Wire.new
     wire.apistatus = [401, 200]
 
-    client = secrets_client(wire, {
-      "secret" => "PASS01",
+    client = secrets_client(wire, cred(nil, "PASS01").merge({
       "feature" => secrets_opts({
         "name" => "refresh_token",
         "exchange" => { "active" => true },
       }),
-    })
+    }))
 
     drive_op(client, wire)
 
@@ -894,9 +907,15 @@ class SecretsFeatureTest < Minitest::Test
   # re-placed token is what prepare_auth places with it as the credential.
   def test_a_token_bought_on_a_refusal_is_re_placed_as_prepare_auth_places_it_for_the_same_options
     setenv("REFRESH_TOKEN", "REFRESH01")
-    auths = [{}, { "basic" => true }]
+    where = ->(scheme) { ((scheme || {})["auth"] || {})["in"] || "header" }
+    schemes = ProjectNameConfig.shared_config["schemes"] || []
+    auths = [{}] + schemes.select do |s|
+      s["name"] != "" && SCHEME != s && %w[apikey bearer basic].include?(s["kind"]) &&
+        where.call(s) == where.call(schemes[0])
+    end.map { |s| { "scheme" => s["name"] } }
     auths.each do |auth|
-      sdkopts = { "secret" => "PASS01", "auth" => auth }
+      chosen = schemes.find { |s| auth["scheme"] == s["name"] } || SCHEME
+      sdkopts = ProjectNameTestRunner.credential(nil, "PASS01", chosen).merge("auth" => auth)
       wire = Wire.new
       wire.apistatus = [401, 200]
       secrets_client(wire, sdkopts.merge("feature" => secrets_opts({
@@ -904,7 +923,8 @@ class SecretsFeatureTest < Minitest::Test
         "exchange" => { "active" => true },
       }))).direct({ "path" => "/thing" })
 
-      fetchdef = ProjectNameSDK.test(nil, ProjectNameTestRunner.at_path(keyed(sdkopts.merge("apikey" => "ACCESS02"))))
+      keyopts = sdkopts.merge(ProjectNameTestRunner.credential("ACCESS02", "PASS01", chosen))
+      fetchdef = ProjectNameSDK.test(nil, ProjectNameTestRunner.at_path(keyed(keyopts)))
         .prepare({ "path" => "/" })
 
       assert_equal 2, wire.api.length, "expected the request to be retried"
@@ -1001,7 +1021,7 @@ class SecretsFeatureTest < Minitest::Test
     clearenv("REFRESH_TOKEN")
   end
 
-  # options_map returns what the caller set, and clean still masks every
+  # options returns what the caller set, and clean still masks every
   # token the exchange bought.
   def test_a_bought_token_is_held_by_the_feature_not_the_options
     setenv("REFRESH_TOKEN", "REFRESH01")
@@ -1021,10 +1041,10 @@ class SecretsFeatureTest < Minitest::Test
     assert_credential(wire.api[1]["auth"], "ACCESS02")
     assert_equal "ACCESS02", secrets_feature_of(client).credential
 
-    held = client.options_map
+    held = client.options
     heldjson = JSON.generate(held) rescue held.inspect
     ["REFRESH01", "ACCESS01", "ACCESS02"].each do |secret|
-      refute_includes heldjson, secret, "options_map carries #{secret}"
+      refute_includes heldjson, secret, "options carries #{secret}"
     end
 
     said = client.get_utility.clean.call(client.get_root_ctx, "bought ACCESS01, then ACCESS02")
@@ -1033,19 +1053,19 @@ class SecretsFeatureTest < Minitest::Test
     clearenv("REFRESH_TOKEN")
   end
 
-  # `auth: nil` SUPPRESSES THE PURCHASE, not just the retry.
+  # Auth switched off SUPPRESSES THE PURCHASE, not just the retry.
   #
   # resolve runs before _with_refresh's suppression check, so the refresh
   # token used to go to the token endpoint in a request body even here.
   # Stopping the retry does not unsend it - this asserts on the token
   # endpoint, which is the half the API-header assertions cannot see.
-  def test_auth_nil_buys_no_token_at_all
+  def test_auth_switched_off_buys_no_token_at_all
     setenv("REFRESH_TOKEN", "REFRESH01")
     wire = Wire.new
     wire.apistatus = [401]
 
     client = secrets_client(wire, {
-      "auth" => nil,
+      "auth" => OFF,
       "feature" => secrets_opts({
         "name" => "refresh_token",
         "exchange" => { "active" => true },
@@ -1055,7 +1075,7 @@ class SecretsFeatureTest < Minitest::Test
     drive_op(client, wire)
 
     assert_equal 0, wire.token.length,
-      "auth nil suppressed the credential but the refresh token was still " \
+      "auth off suppressed the credential but the refresh token was still " \
       "POSTed to the exchange endpoint"
     refute wire.api[0]["has"],
       "no credential may be sent when auth is suppressed"
@@ -1122,14 +1142,13 @@ class SecretsFeatureTest < Minitest::Test
     wire = Wire.new
     wire.apistatus = [401]
 
-    client = secrets_client(wire, {
-      "allow" => { "op" => "direct" },
-      "apikey" => "STALE01",
+    client = secrets_client(wire, cred("STALE01").merge({
+      "allow" => { "op" => ["direct"] },
       "feature" => secrets_opts({
         "name" => "refresh_token",
         "exchange" => { "active" => true },
       }),
-    })
+    }))
 
     res = client.direct({ "path" => "/probe" })
 
@@ -1154,11 +1173,12 @@ class SecretsFeatureTest < Minitest::Test
       client = with_secrets do |extend_it|
         opts = {
           "base" => "http://127.0.0.1:#{port}/api",
-          "allow" => { "op" => "direct" },
+          "allow" => { "op" => ["direct"] },
+          "refresh" => tricky,
           "feature" => { "secrets" => {
             "active" => true,
             "name" => "refresh_token",
-            "exchange" => { "active" => true, "refresh" => tricky },
+            "exchange" => { "active" => true },
           } },
         }
         opts["extend"] = [ProjectNameSecretsFeature.new] if extend_it
@@ -1252,11 +1272,12 @@ class SecretsFeatureTest < Minitest::Test
     with_secrets do |extend_it|
       opts = {
         "base" => o["base"],
-        "allow" => { "op" => "direct" },
+        "allow" => { "op" => ["direct"] },
+        "refresh" => "REFRESH01",
         "feature" => { "secrets" => {
           "active" => true,
           "name" => "refresh_token",
-          "exchange" => { "active" => true, "refresh" => "REFRESH01" }.merge(exchange),
+          "exchange" => { "active" => true }.merge(exchange),
         } },
       }
       opts["extend"] = [ProjectNameSecretsFeature.new] if extend_it
@@ -1405,14 +1426,14 @@ class SecretsFeatureTest < Minitest::Test
     setenv("CLIENT_SECRET", clientsecret)
     seen = { "bought" => 0, "refusal" => 0, "expiry" => 0, "getonly" => 0, "leaks" => 0 }
 
-    grant_client = lambda do |wire, exchange = {}, base = "http://grant.test/api"|
-      opts = {
+    grant_client = lambda do |wire, exchange = {}, base = "http://grant.test/api", sdkopts = {}|
+      opts = sdkopts.merge(
         "base" => base,
-        "allow" => { "op" => "direct" },
+        "allow" => { "op" => ["direct"] },
         "feature" => secrets_opts({
           "exchange" => { "active" => true, "grant" => "client_credentials" }.merge(exchange),
         }),
-      }
+      )
       opts["system"] = { "fetch" => wire.fetch } unless wire.nil?
       with_secrets do |extend_it|
         o = opts.dup
@@ -1435,7 +1456,8 @@ class SecretsFeatureTest < Minitest::Test
     # The grant posts a form body with Basic client authentication, and the
     # request carries the token.
     wire = Wire.new
-    grant_client.call(wire, { "scope" => "payments:read accounts" }).direct({ "path" => "/thing" })
+    grant_client.call(wire, {}, "http://grant.test/api", { "client" => { "scope" => "payments:read accounts" } })
+      .direct({ "path" => "/thing" })
     assert_equal 1, wire.token.length
     granted.call(wire, grant + "&scope=payments%3Aread+accounts")
     assert_equal 1, wire.api.length
@@ -1454,8 +1476,8 @@ class SecretsFeatureTest < Minitest::Test
 
     # An explicit clientid and clientsecret win over the chain.
     wire = Wire.new
-    client = grant_client.call(wire, { "clientid" => "EXPLICITID01",
-                                       "clientsecret" => "EXPLICITSECRET01" })
+    client = grant_client.call(wire, {}, "http://grant.test/api",
+      { "client" => { "id" => "EXPLICITID01", "secret" => "EXPLICITSECRET01" } })
     client.direct({ "path" => "/thing" })
     granted.call(wire, grant, ["EXPLICITID01:EXPLICITSECRET01"].pack("m0"))
     assert_equal "EXPLICITID01", secrets_feature_of(client).sekreto.getfrom("options", "client.id")
@@ -1510,7 +1532,7 @@ class SecretsFeatureTest < Minitest::Test
     assert_includes res["err"].to_s, "blocked POST /api/auth/token"
     seen["getonly"] += 1
 
-    # The client credentials stay in the feature: options_map and an error
+    # The client credentials stay in the feature: options and an error
     # hold none of them. Bought, refused, and the second purchase fails:
     # the refusal is the answer. Then the first purchase fails.
     wire = Wire.new
@@ -1528,7 +1550,7 @@ class SecretsFeatureTest < Minitest::Test
     assert_includes broken["err"].to_s, "token exchange failed: 500"
 
     surfaces = [
-      (JSON.generate(client.options_map) rescue client.options_map.inspect),
+      (JSON.generate(client.options) rescue client.options.inspect),
       failed.inspect,
       broken.inspect,
       broken["err"].to_s,
@@ -1548,21 +1570,21 @@ class SecretsFeatureTest < Minitest::Test
   end
 
   # -------------------------------------------------------------------
-  # Off by the config where it declares no auth, else by `auth: nil`: either
+  # Off by the config where it declares no auth, else by auth.active: either
   # way the feature places no credential, buys no token and retries nothing.
 
   def test_auth_off_places_no_credential_and_buys_no_token
     declared = ProjectNameTestRunner.at_home(ProjectNameConfig.shared_config["options"] || {}).key?("auth")
     by = declared ? "option" : "config"
-    off = declared ? { "auth" => nil } : {}
+    off = declared ? { "auth" => OFF } : {}
     secrets = ["OFFKEY01", "OFFKEY02", "OFFREFRESH01", "ACCESS01"]
     carries = ->(call) { call["has"] || secrets.any? { |s| "#{call["url"]}\n#{call["values"]}".include?(s) } }
     sent = []
     bought = 0
 
     scenarios = [
-      ["a key the chain resolves", { "APIKEY" => "OFFKEY01" }, {}, {}, [200]],
-      ["an explicit apikey", {}, { "apikey" => "OFFKEY02" }, {}, [200]],
+      ["a key the chain resolves", { CREDKEY => "OFFKEY01" }, {}, {}, [200]],
+      ["an explicit credential", {}, ProjectNameTestRunner.credential("OFFKEY02"), {}, [200]],
       ["a refusal", { "REFRESH_TOKEN" => "OFFREFRESH01" }, {},
        { "name" => "refresh_token", "exchange" => { "active" => true } }, [401]],
     ]
@@ -1604,13 +1626,13 @@ class SecretsFeatureTest < Minitest::Test
       assert_match(/request: 401: [^:]*\z/, err.message)
     end
 
-    setenv("APIKEY", "BAREKEY01")
+    setenv(CREDKEY, "BAREKEY01")
     wire = Wire.new
     wire.apistatus = [401]
     refused.call(wire, {})
     assert_credential wire.api[0]["auth"], "BAREKEY01"
     seen["resolved"] += 1
-    clearenv("APIKEY")
+    clearenv(CREDKEY)
 
     setenv("REFRESH_TOKEN", "BAREREFRESH01")
     wire = Wire.new
@@ -1630,7 +1652,7 @@ class SecretsFeatureTest < Minitest::Test
     puts "secrets: 401 bare with a resolved credential: #{seen["resolved"]}, " \
       "after a purchase: #{seen["purchased"]}, with none: #{seen["none"]}"
   ensure
-    clearenv("APIKEY")
+    clearenv(CREDKEY)
     clearenv("REFRESH_TOKEN")
   end
 end

@@ -18,6 +18,7 @@ require "json"
 require "uri"
 require_relative "../ProjectName_sdk"
 require_relative "omni"
+require_relative "runner"
 
 class FeatureCorpusTest < Minitest::Test
 
@@ -92,95 +93,46 @@ class FeatureCorpusTest < Minitest::Test
     end
   end
 
-  # Each option by its id and by each path it was set at, and each feature's
-  # options by the key its source reads.
-  BYNAME = {}
-  BYKEY = {}
-  ProjectNameUtilities::OPTION.each do |id, entry|
-    BYNAME[id] = entry
-    (entry["was"] || []).each { |was| BYNAME[was] = entry }
-    BYKEY["#{entry['feature']}.#{entry['key']}"] = entry unless entry["feature"].nil?
-  end
-  NAMES = BYNAME.keys.freeze
-
-  # Where this SDK sets an option, by its id; a name no option has, beneath
-  # one that has, follows it.
   def path_of(name)
-    head = NAMES.select { |n| name == n || name.start_with?(n + ".") }.max_by(&:length)
-    head.nil? ? name : BYNAME[head]["path"] + name[head.length..]
+    ProjectNameTestRunner.path_of(name)
   end
 
-  # A value at a dotted path, merged with a map already there unless it replaces it.
   def place(node, path, value, replace = false)
-    keys = path.split(".")
-    keys[0...-1].each do |key|
-      node[key] = {} unless node[key].is_a?(Hash)
-      node = node[key]
-    end
-    here = node[keys[-1]]
-    node[keys[-1]] = !replace && here.is_a?(Hash) && value.is_a?(Hash) ? here.merge(value) : value
+    ProjectNameTestRunner.place(node, path, value, replace)
   end
 
-  # A case names an option by its id, or a path it was set at: each is placed
-  # where this SDK sets it, before tokens are read, so a token stays as the
-  # case wrote it. A feature's own key is renamed within its entry while the
-  # option stays in the feature's block.
+  # A case names an option by its id, or a path it was set at, and may give
+  # it in a former form: each is placed where this SDK sets it, before tokens
+  # are read, so a token stays as the case wrote it.
   def translated(kase)
-    options = {}
-    visit = lambda do |node, prefix|
-      node.each do |key, value|
-        name = prefix.empty? ? key : "#{prefix}.#{key}"
-        if value.is_a?(Hash) && !value.empty? && NAMES.any? { |n| n.start_with?(name + ".") }
-          visit.call(value, name)
-        else
-          place(options, path_of(name), value)
-        end
-      end
-    end
-    visit.call(kase["options"] || {}, "")
-
-    block = path_of("feature") + "."
-    entry = lambda do |item|
-      next item unless item.is_a?(Hash) && item["name"].is_a?(String)
-      own = "#{block}#{item['name']}."
-      out = {}
-      item.each do |key, val|
-        opt = key == "name" ? nil : (BYNAME["feature.#{item['name']}.#{key}"] || BYKEY["#{item['name']}.#{key}"])
-        if opt.nil?
-          out[key] = val
-        elsif opt["path"].start_with?(own)
-          place(out, opt["path"][own.length..], val)
-        else
-          place(options, opt["path"], val)
-        end
-      end
-      out
-    end
-    feature = kase["feature"]
-    feature = feature.map { |item| entry.call(item) } if feature.is_a?(Array)
+    options = ProjectNameTestRunner.translated((kase["options"] || {}).merge("feature" => kase["feature"]))
+    keys = path_of("feature").split(".")
+    holder = keys[0...-1].reduce(options) { |node, key| node.is_a?(Hash) ? node[key] : nil }
+    feature = holder.is_a?(Hash) ? holder.delete(keys[-1]) : nil
     kase.merge("options" => options, "feature" => feature)
+  end
+
+  # A case's features, with the mock transport off where the case names no
+  # test feature itself, so test mode answers from the case's script.
+  def scripted(feature)
+    carried = ProjectNameConfig.shared_config["feature"]
+    return feature unless carried.is_a?(Hash) && carried.key?("test")
+    return feature unless feature.nil? || feature.is_a?(Array)
+    return feature if (feature || []).any? { |item| item.is_a?(Hash) && item["name"] == "test" }
+    (feature || []) + [{ "name" => "test", "active" => false }]
   end
 
   # Build a client the way a caller would.
   #
-  # ProjectNameSDK.new, not ProjectNameSDK.test: the `test` feature is
-  # transport: 'base' and REPLACES the transport, so a client in test mode
-  # would shadow the script.
+  # A case's `options` are client options beside its features: a credential,
+  # a seam, even `test` itself. A key a token became is a dotted path.
   def build_client(kase, sent = [], times = [], got = [])
-    # "test" here is the OPTION, not the `test` FEATURE. It says "this
-    # client is not live", which is what makes a REQUIRED OpenAPI server
-    # variable resolve to a deterministic test-<name> rather than raise at
-    # construction (see make_options). It installs no transport, so the
-    # scripted fetcher still stands.
-    # A case's `options` are client options beside its features: a
-    # credential, a seam, even `test` itself. A key a token became is a
-    # dotted path.
     opts = {}
     place(opts, path_of("test.active"), true)
     given = {}
     (kase["options"] || {}).each { |key, val| place(given, key, val) }
     opts.merge!(given)
-    place(opts, path_of("feature"), kase["feature"], true) unless kase["feature"].nil?
+    place(opts, path_of("feature"), scripted(kase["feature"]), true)
     place(opts, path_of("utility"), { "fetcher" => scripted_fetcher(kase["res"], sent, times, got) }, true)
     ProjectNameSDK.new(opts)
   end
@@ -483,19 +435,28 @@ class FeatureCorpusTest < Minitest::Test
     end
   end
 
-  # #WAS and #NOW: an option's earlier path and the path it is set at now;
-  # #RETIRED: an option that is retired; #REQUIRED: one that is required.
+  # #WAS and #NOW: a former path of one option alone, and the path that
+  # option is set at now; #RETIRED: an option that is retired; #REQUIRED: one
+  # that is required. Each is one a case's options can hold: none is in the
+  # feature or utility map, which its client is given whole.
   def option_tokens
+    whole = [path_of("feature"), path_of("utility")]
+    held = ->(path) { whole.none? { |at| path == at || path.start_with?(at + ".") } }
     entries = ProjectNameUtilities::OPTION.keys.sort.map { |id| ProjectNameUtilities::OPTION[id] }
+    sole = lambda do |path|
+      held.call(path) && entries.count { |e| e["active"] == true && (e["was"] || []).include?(path) } == 1
+    end
     tokens = {}
-    moved = entries.find { |e| e["active"] == true && !(e["was"] || []).empty? }
+    moved = entries.find do |e|
+      e["active"] == true && held.call(e["path"]) && (e["was"] || []).any? { |was| sole.call(was) }
+    end
     unless moved.nil?
-      tokens["#WAS"] = moved["was"][0]
+      tokens["#WAS"] = moved["was"].find { |was| sole.call(was) }
       tokens["#NOW"] = moved["path"]
     end
-    retired = entries.find { |e| !e["retired"].nil? }
+    retired = entries.find { |e| !e["retired"].nil? && held.call(e["path"]) }
     tokens["#RETIRED"] = retired["path"] unless retired.nil?
-    required = entries.find { |e| e["active"] == true && e["required"] == true }
+    required = entries.find { |e| e["active"] == true && e["required"] == true && held.call(e["path"]) }
     tokens["#REQUIRED"] = required["path"] unless required.nil?
     tokens
   end
@@ -667,10 +628,12 @@ class FeatureCorpusTest < Minitest::Test
   def run_binary_case(kase, ref)
     label = kase["name"].to_s
     sent = []
-    opts = (kase["options"] || {}).merge(
-      "test" => { "active" => true },
-      "utility" => { "fetcher" => bytes_fetcher(kase["res"] || [{ "status" => 200, "body" => "" }], sent) })
-    opts["feature"] = kase["feature"] unless kase["feature"].nil?
+    opts = {}
+    (kase["options"] || {}).each { |key, val| place(opts, key, val) }
+    place(opts, path_of("test.active"), true)
+    place(opts, path_of("feature"), scripted(kase["feature"]), true)
+    place(opts, path_of("utility"),
+      { "fetcher" => bytes_fetcher(kase["res"] || [{ "status" => 200, "body" => "" }], sent) }, true)
     client = ProjectNameSDK.new(opts)
     ent = client.public_send(ref["accessor"])
     ent.data_set(ref["params"])

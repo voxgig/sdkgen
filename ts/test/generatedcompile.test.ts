@@ -4536,131 +4536,6 @@ const AUTHNULL_LANES: {
     | null,
 }[] = [
   {
-    target: 'py',
-    needs: 'python3',
-    probe: 'authnull_probe.py',
-    source: `# \`auth: None\` must suppress an explicit apikey.
-#
-# Only that pairing DISCRIMINATES: with no apikey nothing goes on the wire
-# either way, so the obvious "auth None alone" check passes with the defect
-# live. The baseline below fails loudly if an ordinary apikey stops being
-# sent, so this cannot pass vacuously.
-import sys
-
-sys.path.insert(0, ".")
-from demo_sdk import DemoSDK
-
-def wire(opts):
-    # \`called\` matters as much as \`had\`. If the suppressed path fails before
-    # the transport runs, \`had\` stays False - indistinguishable from a
-    # successful suppression - and the lane would pass on a broken SDK. The
-    # baseline cannot catch that, since it exercises different options.
-    seen = {"called": False, "had": False, "val": None}
-
-    def fetcher(ctx, fullurl, fetchdef):
-        seen["called"] = True
-        h = fetchdef.get("headers") or {}
-        seen["had"] = "authorization" in h
-        seen["val"] = h.get("authorization")
-        return {"status": 200, "ok": True, "json": lambda: {}}
-
-    full = dict(opts)
-    full["utility"] = {"fetcher": fetcher}
-    sdk = DemoSDK(full)
-    try:
-        sdk.Planet().create({"name": "p1"})
-    except Exception:
-        pass
-    return seen
-
-fail = []
-
-base = wire({"apikey": "OPTKEY01"})
-if not base["had"] or "OPTKEY01" != base["val"]:
-    fail.append("baseline broken: an ordinary apikey was not sent: %r" % (base,))
-
-supp = wire({"apikey": "OPTKEY01", "auth": None})
-if not supp["called"]:
-    fail.append("the request never reached the transport, so nothing was proved "
-                "about suppression - the suppressed path failed earlier")
-if supp["had"]:
-    fail.append("auth None did not suppress the credential - sent %r" % (supp["val"],))
-
-sdk = DemoSDK({"apikey": "OPTKEY01", "auth": None})
-if sdk.options.get("auth", "MISSING") is not None:
-    fail.append("options.auth is %r, not None - validate replaced the suppression"
-                % (sdk.options.get("auth", "MISSING"),))
-
-for f in fail:
-    print("FAIL:", f)
-print("auth-null probe:", "FAILED" if fail else "ok")
-sys.exit(1 if fail else 0)
-`,
-    exec: (sdkroot) => {
-      const py = toolchain('python3')
-      if (null == py) return null
-      return run(py, ['authnull_probe.py'], sdkroot)
-    },
-  },
-  {
-    target: 'rb',
-    needs: 'ruby',
-    probe: 'authnull_probe.rb',
-    source: `# \`auth: nil\` must suppress an explicit apikey. See authnull.py for why that
-# pairing is the only discriminating case; the baseline guards vacuity.
-require_relative "Demo_sdk"
-
-def wire(opts)
-  # \`called\` matters as much as \`had\` - see authnull.py.
-  seen = { called: false, had: false, val: nil }
-  fetcher = lambda do |_ctx, _fullurl, fetchdef|
-    seen[:called] = true
-    h = fetchdef["headers"] || {}
-    seen[:had] = h.key?("authorization")
-    seen[:val] = h["authorization"]
-    { "status" => 200, "ok" => true, "json" => lambda { {} } }
-  end
-  sdk = DemoSDK.new(opts.merge("utility" => { "fetcher" => fetcher }))
-  begin
-    sdk.Planet.create({ "name" => "p1" })
-  rescue StandardError
-    nil
-  end
-  seen
-end
-
-fail_msgs = []
-
-base = wire({ "apikey" => "OPTKEY01" })
-unless base[:had] && "OPTKEY01" == base[:val]
-  fail_msgs << "baseline broken: an ordinary apikey was not sent: #{base.inspect}"
-end
-
-supp = wire({ "apikey" => "OPTKEY01", "auth" => nil })
-unless supp[:called]
-  fail_msgs << "the request never reached the transport, so nothing was proved about suppression"
-end
-if supp[:had]
-  fail_msgs << "auth nil did not suppress the credential - sent #{supp[:val].inspect}"
-end
-
-sdk = DemoSDK.new({ "apikey" => "OPTKEY01", "auth" => nil })
-om = sdk.options_map
-unless om.key?("auth") && om["auth"].nil?
-  fail_msgs << "options.auth is #{om['auth'].inspect}, not nil - validate replaced the suppression"
-end
-
-fail_msgs.each { |m| puts "FAIL: #{m}" }
-puts "auth-null probe: #{fail_msgs.empty? ? 'ok' : 'FAILED'}"
-exit(fail_msgs.empty? ? 0 : 1)
-`,
-    exec: (sdkroot) => {
-      const rb = toolchain('ruby')
-      if (null == rb) return null
-      return run(rb, ['authnull_probe.rb'], sdkroot)
-    },
-  },
-  {
     target: 'perl',
     needs: 'perl',
     probe: 'authnull_probe.pl',
@@ -4714,65 +4589,6 @@ exit(@fail ? 1 : 0);
       const pl = toolchain('perl')
       if (null == pl) return null
       return run(pl, ['authnull_probe.pl'], sdkroot)
-    },
-  },
-  {
-    target: 'php',
-    needs: 'php',
-    probe: 'authnull_probe.php',
-    source: `<?php
-// \`auth: null\` must suppress an explicit apikey. See authnull.py for why that
-// pairing is the only discriminating case; the baseline guards vacuity.
-//
-// On this target the pre-fix failure was not a leak but a CONSTRUCTION ERROR:
-// its struct rejects a stored null in validate.
-require_once __DIR__ . '/demo_sdk.php';
-
-function wire(array $opts): array {
-  // \`called\` matters as much as \`had\` - see authnull.py.
-  $seen = ['called' => false, 'had' => false, 'val' => null];
-  $opts['utility'] = ['fetcher' => function ($ctx, $fullurl, $fetchdef) use (&$seen) {
-    $seen['called'] = true;
-    $h = $fetchdef['headers'] ?? [];
-    $seen['had'] = array_key_exists('authorization', $h);
-    $seen['val'] = $h['authorization'] ?? null;
-    return ['status' => 200, 'ok' => true, 'json' => function () { return []; }];
-  }];
-  $sdk = new DemoSDK($opts);
-  try { $sdk->Planet()->create(['name' => 'p1']); } catch (\\Throwable $e) { }
-  return $seen;
-}
-
-$fail = [];
-
-$base = wire(['apikey' => 'OPTKEY01']);
-if (!$base['had'] || 'OPTKEY01' !== $base['val']) {
-  $fail[] = 'baseline broken: an ordinary apikey was not sent';
-}
-
-$supp = wire(['apikey' => 'OPTKEY01', 'auth' => null]);
-if (!$supp['called']) {
-  $fail[] = 'the request never reached the transport, so nothing was proved about suppression';
-}
-if ($supp['had']) {
-  $fail[] = 'auth null did not suppress the credential - sent ' . var_export($supp['val'], true);
-}
-
-$sdk = new DemoSDK(['apikey' => 'OPTKEY01', 'auth' => null]);
-$om = $sdk->options_map();
-if (!array_key_exists('auth', $om) || null !== $om['auth']) {
-  $fail[] = 'options.auth is ' . var_export($om['auth'] ?? 'MISSING', true)
-    . ', not null - validate replaced the suppression';
-}
-
-foreach ($fail as $f) { echo "FAIL: $f\\n"; }
-echo 'auth-null probe: ' . (empty($fail) ? 'ok' : 'FAILED') . "\\n";
-exit(empty($fail) ? 0 : 1);
-`,
-    exec: (sdkroot) => {
-      const ph = toolchain('php')
-      if (null == ph) return null
-      return run(ph, ['authnull_probe.php'], sdkroot)
     },
   },
   {
@@ -5922,7 +5738,7 @@ const AUTHNULL_NOT_APPLICABLE = ['go-cli', 'go-mcp', 'py-data']
 
 // Targets that refuse `auth: null` and switch auth off with `auth.active`,
 // which their own lanes pin.
-const AUTHNULL_REFUSED = ['ts', 'js', 'csharp', 'elixir', 'kotlin', 'ocaml', 'scala', 'swift', 'zig']
+const AUTHNULL_REFUSED = ['ts', 'js', 'py', 'rb', 'php', 'csharp', 'elixir', 'kotlin', 'ocaml', 'scala', 'swift', 'zig']
 
 
 // The lists above are only worth having if something holds them to the
@@ -7301,7 +7117,7 @@ const MIGRATION_TESTS: Record<string, string> = {
 
 // The targets whose clients refuse a credential option no scheme reads. A port
 // adds its target here, and its probe to MIGRATION_PROBES where ts's is not it.
-const UNUSED_TARGETS = ['ts', 'js', 'csharp', 'kotlin', 'scala', 'swift', 'zig', 'ocaml', 'elixir']
+const UNUSED_TARGETS = ['ts', 'js', 'py', 'rb', 'php', 'csharp', 'kotlin', 'scala', 'swift', 'zig', 'ocaml', 'elixir']
 const UNUSED_TITLE = 'a client refuses a credential option no scheme reads, naming why'
 
 
@@ -7513,6 +7329,81 @@ final class MigrationProbe: XCTestCase {
 `
 
 
+// A probe in a target's own language, run where its SDK was generated: it
+// reads migration-cases.json, builds one client per case, '#FN' being a
+// function, and prints what MIGRATION_PROBE prints.
+const PY_MIGRATION_PROBE = `import json
+import sys
+
+sys.path.insert(0, ".")
+from demo_sdk import DemoSDK
+
+
+def live(v):
+    if "#FN" == v:
+        return lambda *args, **kwargs: None
+    if isinstance(v, list):
+        return [live(x) for x in v]
+    if isinstance(v, dict):
+        return {k: live(x) for k, x in v.items()}
+    return v
+
+
+with open("migration-cases.json", encoding="utf-8") as f:
+    cases = json.load(f)
+
+for c in cases:
+    try:
+        DemoSDK(live(c["opts"]))
+        out = {"name": c["name"], "made": True}
+    except Exception as err:
+        out = {"name": c["name"], "code": getattr(err, "code", None), "message": str(err)}
+    print("migration " + json.dumps(out))
+`
+
+const RB_MIGRATION_PROBE = `require "json"
+require_relative "Demo_sdk"
+
+def live(v)
+  return ->(*_args) { nil } if "#FN" == v
+  return v.map { |x| live(x) } if v.is_a?(Array)
+  return v.transform_values { |x| live(x) } if v.is_a?(Hash)
+  v
+end
+
+JSON.parse(File.read("migration-cases.json")).each do |c|
+  out = begin
+    DemoSDK.new(live(c["opts"]))
+    { "name" => c["name"], "made" => true }
+  rescue StandardError => e
+    { "name" => c["name"], "code" => (e.respond_to?(:code) ? e.code : nil), "message" => e.message }
+  end
+  puts "migration " + JSON.generate(out)
+end
+`
+
+const PHP_MIGRATION_PROBE = `<?php
+require_once __DIR__ . '/demo_sdk.php';
+
+function live($v) {
+  if ('#FN' === $v) {
+    return function (...$args) { return null; };
+  }
+  return is_array($v) ? array_map('live', $v) : $v;
+}
+
+foreach (json_decode(file_get_contents('migration-cases.json'), true) as $c) {
+  try {
+    new DemoSDK(live($c['opts']));
+    $out = ['name' => $c['name'], 'made' => true];
+  } catch (\\Throwable $e) {
+    $out = ['name' => $c['name'], 'code' => property_exists($e, 'sdk_code') ? $e->sdk_code : null,
+      'message' => $e->getMessage()];
+  }
+  echo 'migration ' . json_encode($out, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\\n";
+}
+`
+
 // Each case's options build one client, and the line the probe prints is the
 // refusal, or that the client was made: the zig, ocaml and elixir probes.
 const ZIG_MIGRATION_PROBE = `const std = @import("std");
@@ -7646,6 +7537,24 @@ function portProbe(sdkroot: string, cmds: ProbeCmd[]): ProbeCmd[] {
 // Each target's probe, written into its SDK, and the commands that build and
 // run it, the last printing a line per case; null without the toolchain.
 const MIGRATION_PROBES: Record<string, (sdkroot: string) => ProbeCmd[] | null> = {
+  py: (sdkroot) => {
+    const bin = toolchain('python3')
+    if (null == bin) return null
+    Fs.writeFileSync(Path.join(sdkroot, 'migration_probe.py'), PY_MIGRATION_PROBE)
+    return [{ bin, args: ['migration_probe.py'] }]
+  },
+  rb: (sdkroot) => {
+    const bin = toolchain('ruby')
+    if (null == bin) return null
+    Fs.writeFileSync(Path.join(sdkroot, 'migration_probe.rb'), RB_MIGRATION_PROBE)
+    return [{ bin, args: ['migration_probe.rb'] }]
+  },
+  php: (sdkroot) => {
+    const bin = toolchain('php')
+    if (null == bin) return null
+    Fs.writeFileSync(Path.join(sdkroot, 'migration_probe.php'), PHP_MIGRATION_PROBE)
+    return [{ bin, args: ['migration_probe.php'] }]
+  },
   zig: (sdkroot) => {
     const cmd = zigTest('migration probe')
     if (null == cmd) return null
@@ -10184,7 +10093,7 @@ describe('SDKs generated from real definitions, built without their credential',
 // SDK's exemptions builds it in either project, so the SDK carries the
 // features they need.
 const DATA_EXEMPT = [
-  /keyless: auth=None, sent 1 request, no credential/,
+  /keyless: auth off, sent 1 request, no credential/,
   /keyless: test mode, built the client/,
   /keyless: secrets, sent 1 request with the credential it held/,
 ]
@@ -15204,16 +15113,16 @@ const AS_WRITTEN_LANES: {
       'feature = client.Feature().load({"feature": "example_feature", "sport": "example_sport"})\n' +
       'print(feature.data_get())\n```',
     quoted: 'client = HqLiveSportsSDK()',
-    envRead: () => '```python\nimport os\n\napikey = os.environ.get("HQ_LIVE_SPORTS_README_KEY")\n' +
-      'if not apikey:\n    raise RuntimeError("set HQ_LIVE_SPORTS_README_KEY")\n' +
-      'client = HqLiveSportsSDK({"apikey": apikey})\n' +
+    envRead: () => '```python\nimport os\n\ntoken = os.environ.get("HQ_LIVE_SPORTS_README_KEY")\n' +
+      'if not token:\n    raise RuntimeError("set HQ_LIVE_SPORTS_README_KEY")\n' +
+      'client = HqLiveSportsSDK({"token": token})\n' +
       'feature = client.Feature().load({"feature": "example_feature", "sport": "example_sport"})\n' +
       'print(feature.data_get())\n```',
     envOption: () => '```python\nimport os\n\n' +
-      'client = HqLiveSportsSDK({"apikey": os.environ.get("HQ_LIVE_SPORTS_README_KEY")})\n' +
+      'client = HqLiveSportsSDK({"token": os.environ.get("HQ_LIVE_SPORTS_README_KEY")})\n' +
       'feature = client.Feature().load({"feature": "example_feature", "sport": "example_sport"})\n' +
       'print(feature.data_get())\n```',
-    authNull: () => '```python\nclient = HqLiveSportsSDK({"auth": None})\n' +
+    authNull: () => '```python\nclient = HqLiveSportsSDK({"auth": {"active": False}})\n' +
       'feature = client.Feature().load({"feature": "example_feature", "sport": "example_sport"})\n' +
       'print(feature.data_get())\n```',
     assigned: () => '```python\noptions = {"base": "http://localhost:8080"}\nclient = HqLiveSportsSDK(options)\n' +
@@ -15230,15 +15139,15 @@ const AS_WRITTEN_LANES: {
       'feature = client.Feature.load({ "feature" => "example_feature", "sport" => "example_sport" })\n' +
       'puts feature.data_get\n```',
     quoted: 'client = HqLiveSportsSDK.new',
-    envRead: () => '```ruby\napikey = ENV["HQ_LIVE_SPORTS_README_KEY"]\n' +
-      'raise "set HQ_LIVE_SPORTS_README_KEY" if apikey.to_s.empty?\n' +
-      'client = HqLiveSportsSDK.new({ "apikey" => apikey })\n' +
+    envRead: () => '```ruby\ntoken = ENV["HQ_LIVE_SPORTS_README_KEY"]\n' +
+      'raise "set HQ_LIVE_SPORTS_README_KEY" if token.to_s.empty?\n' +
+      'client = HqLiveSportsSDK.new({ "token" => token })\n' +
       'feature = client.Feature.load({ "feature" => "example_feature", "sport" => "example_sport" })\n' +
       'puts feature.data_get\n```',
-    envOption: () => '```ruby\nclient = HqLiveSportsSDK.new({ "apikey" => ENV["HQ_LIVE_SPORTS_README_KEY"] })\n' +
+    envOption: () => '```ruby\nclient = HqLiveSportsSDK.new({ "token" => ENV["HQ_LIVE_SPORTS_README_KEY"] })\n' +
       'feature = client.Feature.load({ "feature" => "example_feature", "sport" => "example_sport" })\n' +
       'puts feature.data_get\n```',
-    authNull: () => '```ruby\nclient = HqLiveSportsSDK.new({ "auth" => nil })\n' +
+    authNull: () => '```ruby\nclient = HqLiveSportsSDK.new({ "auth" => { "active" => false } })\n' +
       'feature = client.Feature.load({ "feature" => "example_feature", "sport" => "example_sport" })\n' +
       'puts feature.data_get\n```',
     assigned: () => '```ruby\noptions = { "base" => "http://localhost:8080" }\n' +
@@ -15256,15 +15165,15 @@ const AS_WRITTEN_LANES: {
       '$feature = $client->Feature()->load(["feature" => "example_feature", "sport" => "example_sport"]);\n' +
       'print_r($feature->data_get());\n```',
     quoted: '$client = new HqLiveSportsSDK();',
-    envRead: () => '```php\n<?php\n$apikey = getenv("HQ_LIVE_SPORTS_README_KEY");\n' +
-      'if ($apikey === false || $apikey === "") {\n    throw new \\RuntimeException("set HQ_LIVE_SPORTS_README_KEY");\n}\n' +
-      '$client = new HqLiveSportsSDK(["apikey" => $apikey]);\n' +
+    envRead: () => '```php\n<?php\n$token = getenv("HQ_LIVE_SPORTS_README_KEY");\n' +
+      'if ($token === false || $token === "") {\n    throw new \\RuntimeException("set HQ_LIVE_SPORTS_README_KEY");\n}\n' +
+      '$client = new HqLiveSportsSDK(["token" => $token]);\n' +
       '$feature = $client->Feature()->load(["feature" => "example_feature", "sport" => "example_sport"]);\n' +
       'print_r($feature->data_get());\n```',
-    envOption: () => '```php\n<?php\n$client = new HqLiveSportsSDK(["apikey" => getenv("HQ_LIVE_SPORTS_README_KEY")]);\n' +
+    envOption: () => '```php\n<?php\n$client = new HqLiveSportsSDK(["token" => getenv("HQ_LIVE_SPORTS_README_KEY")]);\n' +
       '$feature = $client->Feature()->load(["feature" => "example_feature", "sport" => "example_sport"]);\n' +
       'print_r($feature->data_get());\n```',
-    authNull: () => '```php\n<?php\n$client = new HqLiveSportsSDK(["auth" => null]);\n' +
+    authNull: () => '```php\n<?php\n$client = new HqLiveSportsSDK(["auth" => ["active" => false]]);\n' +
       '$feature = $client->Feature()->load(["feature" => "example_feature", "sport" => "example_sport"]);\n' +
       'print_r($feature->data_get());\n```',
     assigned: () => '```php\n<?php\n$options = ["base" => "http://localhost:8080"];\n' +

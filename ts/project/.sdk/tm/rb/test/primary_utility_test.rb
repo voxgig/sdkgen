@@ -42,7 +42,7 @@ class PrimaryUtilityTest < Minitest::Test
     @runner = ProjectNameOmni.make_runner(TEST_JSON_FILE, ProjectNameSDK.test(nil, nil))
     @run = @runner.call("primary")
 
-    @spec = @run[:spec]
+    @spec = translated_corpus(@run[:spec])
     @runset = @run[:runset]
     @runsetflags = @run[:runsetflags]
 
@@ -70,6 +70,39 @@ class PrimaryUtilityTest < Minitest::Test
             "add cases, or mark the fixture PENDING in .sdk/test/primary/"
     end
     @runset.call(basic, subject)
+  end
+
+  TRANSLATED = {}
+
+  # The options a case gives, by id or by a former path, where this SDK sets
+  # them, with what make_options returns; an error naming an option by a
+  # former name names it by today's. The corpus is frozen and shared, so this
+  # is a copy of it, made once.
+  def translated_corpus(corpus)
+    TRANSLATED[corpus.object_id] ||= begin
+      out = JSON.parse(JSON.generate(corpus))
+      at = ->(node, keys) { keys.reduce(node) { |n, key| n.is_a?(Hash) ? n[key] : nil } }
+      (out.is_a?(Hash) ? out : {}).each do |name, section|
+        next unless section.is_a?(Hash)
+        setup = at.call(section, %w[DEF setup])
+        setup.each_key { |key| setup[key] = ProjectNameTestRunner.translated(setup[key]) } if setup.is_a?(Hash)
+        section.each_value do |group|
+          cases = group.is_a?(Hash) ? group["set"] : nil
+          (cases.is_a?(Array) ? cases : []).each do |kase|
+            [["ctx"], ["in"], %w[in config]].each do |keys|
+              holder = at.call(kase, keys)
+              if holder.is_a?(Hash) && holder["options"].is_a?(Hash)
+                holder["options"] = ProjectNameTestRunner.translated(holder["options"])
+              end
+            end
+            matched = at.call(kase, %w[match out])
+            kase["match"]["out"] = ProjectNameTestRunner.translated(matched) if name == "makeOptions" && !matched.nil?
+            kase["err"] = ProjectNameTestRunner.renamed_text(kase["err"]) if kase["err"].is_a?(String)
+          end
+        end
+      end
+      out
+    end
   end
 
   # `return value, err` tuple convention -> value-or-raise, omni's shape.
@@ -233,7 +266,7 @@ class PrimaryUtilityTest < Minitest::Test
   def test_fetcher_live
     calls = []
     live_client = ProjectNameSDK.new(ProjectNameTestRunner.at_path({
-      "auth" => nil,
+      "auth" => { "active" => false },
       # Concrete base: a live construction must satisfy any server
       # variables a templated base URL declares; a literal base sidesteps
       # the requirement.
@@ -261,7 +294,7 @@ class PrimaryUtilityTest < Minitest::Test
 
   def test_fetcher_blocked_test_mode
     blocked_client = ProjectNameSDK.new(ProjectNameTestRunner.at_path({
-      "auth" => nil,
+      "auth" => { "active" => false },
       "base" => "http://localhost:8080",
       "system" => {
         "fetch" => lambda { |_url, _fetchdef| [{}, nil] },
@@ -304,7 +337,7 @@ class PrimaryUtilityTest < Minitest::Test
       end
     end
     base = "http://127.0.0.1:#{server.addr[1]}"
-    live_client = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => base, "auth" => nil }))
+    live_client = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => base, "auth" => { "active" => false } }))
     live_utility = live_client.get_utility
     ctx = live_utility.make_context.call({
       "opname" => "load",
@@ -368,7 +401,8 @@ class PrimaryUtilityTest < Minitest::Test
   end
 
   # The API's origin redirects; the other origin, another port, records what
-  # reaches it. The secret is registered as a caller's is: as the apikey.
+  # reaches it. The secret is registered as a caller's is: as the client's
+  # credential, or, where the client takes none, as a value to clean.
   def with_redirect_origins(options = {})
     arrived = Queue.new
     other, otherthread = redirect_listener(arrived, "other", {})
@@ -379,8 +413,10 @@ class PrimaryUtilityTest < Minitest::Test
       "/in" => [302, "/landed"],
     })
     apibase = "http://127.0.0.1:#{api.addr[1]}"
+    keys = ProjectNameTestRunner.credential(REDIRECT_SECRET)
+    clean = (options["clean"] || {}).merge(keys.empty? ? { "values" => [REDIRECT_SECRET] } : {})
     client = ProjectNameSDK.new(ProjectNameTestRunner.at_path(
-      { "base" => apibase, "apikey" => REDIRECT_SECRET, "auth" => nil }.merge(options)))
+      { "base" => apibase, "auth" => { "active" => false } }.merge(keys).merge(options).merge("clean" => clean)))
     utility = client.get_utility
     ctx = utility.make_context.call({ "opname" => "load" }, client.get_root_ctx)
     fetch = lambda do |path, fetchdef|
@@ -444,7 +480,7 @@ class PrimaryUtilityTest < Minitest::Test
 
   # Nothing listens on port 9: a request the guard let through fails there.
   def test_fetcher_getonly_guard
-    live_client = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => "http://127.0.0.1:9", "auth" => nil }))
+    live_client = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => "http://127.0.0.1:9", "auth" => { "active" => false } }))
     live_utility = live_client.get_utility
     ctx = live_utility.make_context.call({
       "opname" => "create",
@@ -587,17 +623,13 @@ class PrimaryUtilityTest < Minitest::Test
   def test_make_options_basic
     subject = lambda do |vin|
       vin = {} unless vin.is_a?(Hash)
-      config = vin["config"]
-      if config.is_a?(Hash) && !config["options"].nil?
-        config = config.merge("options" => ProjectNameTestRunner.at_path(config["options"]))
-      end
       ctx = @utility.make_context.call({
-        "options" => ProjectNameTestRunner.at_path(vin["options"]),
-        "config" => config,
+        "options" => vin["options"],
+        "config" => vin["config"],
       }, nil)
       ctx.client = @client
       ctx.utility = @utility
-      ProjectNameTestRunner.at_home(@utility.make_options.call(ctx))
+      @utility.make_options.call(ctx)
     end
 
     runsection("makeOptions", subject)
@@ -674,11 +706,11 @@ class PrimaryUtilityTest < Minitest::Test
 
   def test_make_spec_basic
     setup_opts = @spec.dig("makeSpec", "DEF", "setup", "a")
-    spec_client = ProjectNameSDK.test(nil, ProjectNameTestRunner.at_path(setup_opts))
+    spec_client = ProjectNameSDK.test(nil, setup_opts || {})
 
     subject = lambda do |ctx|
       ctx.client = spec_client
-      ctx.options = spec_client.options_map
+      ctx.options = spec_client.options
       unwrap(@utility.make_spec.call(ctx))
     end
 
@@ -694,7 +726,6 @@ class PrimaryUtilityTest < Minitest::Test
     # RESULT here - answered as its attribute map, because the vendored
     # runner's own errify keeps only {name,message} (see test/omni.rb).
     subject = lambda do |ctx|
-      ctx.options = ProjectNameTestRunner.at_path(ctx.options)
       point, err = @utility.make_point.call(ctx)
       err.nil? ? point : ProjectNameOmni.errify(err)
     end
@@ -770,13 +801,21 @@ class PrimaryUtilityTest < Minitest::Test
       skip("this SDK's config declares no auth, so it places no credential")
     end
 
-    setup_opts = ProjectNameTestRunner.keyed(@spec.dig("prepareAuth", "DEF", "setup", "a"))
-    skip(ProjectNameTestRunner::UNKEYED) if setup_opts.nil?
-    auth_client = ProjectNameSDK.test(nil, ProjectNameTestRunner.at_path(setup_opts))
+    # The case sends its key as given: a scheme that encodes or signs it cannot.
+    setup = @spec.dig("prepareAuth", "DEF", "setup", "a") || {}
+    setup_opts = ProjectNameTestRunner.keyed(setup, ProjectNameTestRunner::RAW)
+    if setup_opts.nil?
+      skip(ProjectNameTestRunner.keyed(setup).nil? ? ProjectNameTestRunner::UNKEYED : ProjectNameTestRunner::UNRAW)
+    end
+    auth_client = ProjectNameSDK.test(nil, setup_opts)
 
+    # The client's own option table, scheme and all: the case's context
+    # copied the suite client's table when it was made, so it drops that and
+    # reads its client's.
     subject = lambda do |ctx|
       ctx.client = auth_client
-      ctx.options = auth_client.options_map
+      ctx.options = nil
+      ctx.optable = nil
       unwrap(@utility.prepare_auth.call(ctx))
     end
 
@@ -932,7 +971,6 @@ class PrimaryUtilityTest < Minitest::Test
 
   def test_result_body_raw
     subject = lambda do |ctx|
-      ctx.options = ProjectNameTestRunner.at_path(ctx.options)
       ctx.response.body = sourced(ctx.response.body)
       @utility.result_body.call(ctx)
       raise ctx.result.err if ctx.result.err.is_a?(Exception)

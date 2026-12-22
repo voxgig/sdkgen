@@ -57,7 +57,7 @@ from ${pkg}.core.error import ${Name}Error
 from ${pkg}.feature.base_feature import ${Name}BaseFeature
 from ${pkg}.utility import fetcher as _fetcher
 from test.feature_harness import has_feature
-from test.runner import at_home, at_path, extended_client
+from test.runner import at_home, at_path, credential, extended_client, scheme_of, slot_ids, walk
 
 
 # Generated: the credential's wire placement is fixed when the SDK is built.
@@ -65,7 +65,7 @@ AUTH = ${JSON.stringify(auth)
     .replace(/true/g, 'True').replace(/false/g, 'False')}
 
 CANARY = {
-    "apikey": "CANARY-APIKEY-k9x2m7q4p1",
+    "credential": "CANARY-APIKEY-k9x2m7q4p1",
     "secret": "CANARY-SECRET-w3e8r5t2y6",
     "header": "CANARY-HEADER-z1x4c7v0b3",
     "value": "CANARY-VALUE-n5m8b2v9c4",
@@ -94,7 +94,7 @@ def _b64(s):
 FORMS = []
 for _v in CANARY.values():
     FORMS.extend([_v, _b64(_v), quote(_v, safe="")])
-FORMS.append(_b64(CANARY["apikey"] + ":" + CANARY["secret"]))
+FORMS.append(_b64(CANARY["credential"] + ":" + CANARY["secret"]))
 
 # The marker a body of bytes carries.
 CONTENT = "CANARY-CONTENT-b7n3v9x1c5"
@@ -299,7 +299,7 @@ SCENARIOS = [
     ("server", lambda url, fetchdef: (_response(500, {"error": "boom"}), None)),
     ("transport", lambda url, fetchdef: (None, RuntimeError('socket hang up (URL was: "' + url + '")'))),
     # The SDK's own error, its code quoting a registered value.
-    ("coded", lambda url, fetchdef: (None, ${Name}Error("denied_" + CANARY["apikey"], "coded failure"))),
+    ("coded", lambda url, fetchdef: (None, ${Name}Error("denied_" + CANARY["credential"], "coded failure"))),
     ("notjson", lambda url, fetchdef: (_notjson(), None)),
 ]
 
@@ -310,9 +310,14 @@ VARIANTS = [
 ]
 
 
-# Offline, as every generated suite is: the test OPTION resolves a required
-# server variable to test-<name>, and installs no transport.
+# Offline, as every generated suite is: test mode resolves a required server
+# variable to test-<name>, and with the test feature off the scenario's own
+# transport answers.
 def _offline(opts):
+    if has_feature("test"):
+        feature = dict(opts.get("feature") or {})
+        feature["test"] = dict({"active": False}, **(feature.get("test") or {}))
+        opts = dict(opts, feature=feature)
     return dict(opts, test={"active": True})
 
 
@@ -329,11 +334,18 @@ def _construct(opts):
 # A signing scheme places no credential in the request: its signature is
 # written on the transport's own copy, which no diagnostic reads.
 def _signs():
-    sdk = _construct({"apikey": CANARY["apikey"], "secret": CANARY["secret"]})
-    name = (at_home(sdk.options_map()).get("auth") or {}).get("scheme")
+    sdk = _construct(credential(CANARY["credential"], CANARY["secret"]))
+    name = (at_home(sdk.options).get("auth") or {}).get("scheme")
     schemes = (sdk.get_root_ctx().config or {}).get("schemes") or []
     return "hmac" == next((s.get("kind") for s in schemes if name == s.get("name")), None)
 
+
+# The options the client's scheme binds, its credential's first.
+KEYS = slot_ids(scheme_of())
+
+# The values a sweep's client registers. Where the client takes no
+# credential, nothing else registers the credential canary the scenarios quote.
+VALUES = [CANARY["value"]] + ([] if KEYS else [CANARY["credential"]])
 
 SIGNS = _signs()
 
@@ -350,7 +362,7 @@ def _diagnostics(sinks):
             logger[level] = capture("log." + level)
         feature["log"] = {"active": True, "logger": logger}
     if has_feature("debug"):
-        feature["debug"] = {"active": True, "trace": True, "onEntry": capture("debug")}
+        feature["debug"] = {"active": True, "trace": True, "sink": capture("debug")}
     if has_feature("audit"):
         feature["audit"] = {"active": True, "sink": capture("audit")}
     if has_feature("telemetry"):
@@ -367,12 +379,11 @@ def _diagnostics(sinks):
 def _make_sdk(respond, sinks, cleanopts=None, extra=None, auth=None):
     feature = _diagnostics(sinks)
 
-    clean = {"values": CANARY["value"]}
+    clean = {"values": VALUES}
     clean.update(cleanopts or {})
 
     opts = {
-        "apikey": CANARY["apikey"],
-        "secret": CANARY["secret"],
+        **credential(CANARY["credential"], CANARY["secret"]),
         "headers": {"X-Custom-Token": CANARY["header"]},
         "clean": clean,
         "feature": feature,
@@ -411,7 +422,7 @@ def _accessors(client):
 def _usable_op():
     def plain():
         return _construct({
-            "apikey": CANARY["apikey"],
+            **credential(CANARY["credential"]),
             "utility": {"fetcher": lambda ctx, url, fetchdef: (_response(200, {"id": "i1"}), None)},
         })
 
@@ -445,7 +456,7 @@ def _usable_op():
 # binary, with that point's path parameters filled in and its action named;
 # and the media type the point declares.
 def _binary_op():
-    client = _construct({"apikey": CANARY["apikey"]})
+    client = _construct(credential(CANARY["credential"]))
     entities = (client.get_root_ctx().config or {}).get("entity") or {}
     found = _accessors(client)
     for name in sorted(found):
@@ -495,7 +506,7 @@ def _capability_leaks(text):
 # as the generator defines it. An unnamed upload beside no unnamed load is no
 # slot: it is a session's append, or a plain operation's body.
 def _binary_slots():
-    client = _construct({"apikey": CANARY["apikey"]})
+    client = _construct(credential(CANARY["credential"]))
     entities = (client.get_root_ctx().config or {}).get("entity") or {}
     found = _accessors(client)
     out = []
@@ -649,12 +660,11 @@ def _capability_sdk(sinks, listed, cleanopts=None):
     # Live, a signing scheme is refused without its feature.
     if SIGNS:
         feature["hmac"] = {"active": True}
-    clean = {"values": CANARY["value"]}
+    clean = {"values": VALUES}
     clean.update(cleanopts or {})
     return extended_client({
         "base": "https://api.example.test",
-        "apikey": CANARY["apikey"],
-        "secret": CANARY["secret"],
+        **credential(CANARY["credential"], CANARY["secret"]),
         "feature": feature,
         "extend": [_CaptureFeature(sinks)],
         "clean": clean,
@@ -725,7 +735,7 @@ class _StreamThrowFeature(${Name}BaseFeature):
 
     def PreDone(self, ctx):
         def fail():
-            raise RuntimeError("stream saw " + CANARY["apikey"])
+            raise RuntimeError("stream saw " + CANARY["credential"])
             yield
         ctx.result.stream = fail
 
@@ -800,14 +810,15 @@ class TestClean:
 
         # A credential mistyped as a map is rejected by validation, whose
         # message quotes the value it rejected.
-        rejected = None
-        try:
-            ${Name}SDK(at_path(_offline(
-                {"apikey": {"value": CANARY["apikey"]}, "clean": {"values": CANARY["value"]}})))
-        except Exception as e:
-            rejected = e
-        assert rejected is not None, "a credential mistyped as a map should be rejected"
-        sinks.extend(_forms("rejected", rejected))
+        for cleanblock in [{"clean": {"values": [CANARY["value"]]}}, {}] if KEYS else []:
+            rejected = None
+            try:
+                ${Name}SDK(at_path(_offline(
+                    dict(credential({"value": CANARY["credential"]}), **cleanblock))))
+            except Exception as e:
+                rejected = e
+            assert rejected is not None, "a credential mistyped as a map should be rejected"
+            sinks.extend(_forms("rejected", rejected))
 
         # An error a feature hook raises, quoting the request, skips make_error,
         # as does the explain record it interrupts. The variant raising only in
@@ -854,11 +865,11 @@ class TestClean:
 
         # The generated config's own clean block is read beside the caller's,
         # and is not changed by it.
-        cfgclean = {"keys": "zzsens", "values": CANARY["config"]}
+        cfgclean = {"keys": ["zzsens"], "values": [CANARY["config"]]}
         cfgctx = util.make_context({
             "utility": util,
             "config": {"options": at_path({"clean": cfgclean})},
-            "options": at_path({"clean": {"values": CANARY["value"]}}),
+            "options": at_path({"clean": {"values": [CANARY["value"]]}}),
         }, None)
         cfgctx.options = util.make_options(cfgctx)
         seeded = util.clean(cfgctx, "config " + CANARY["config"] + " caller " + CANARY["value"])
@@ -866,23 +877,22 @@ class TestClean:
         assert seeded == "config " + MASK + " caller " + MASK, seeded
         bykey = util.clean(cfgctx, {"my_zzsens": "x", "other": "y"})
         assert bykey == {"my_zzsens": MASK, "other": "y"}, bykey
-        assert cfgclean == {"keys": "zzsens", "values": CANARY["config"]}, cfgclean
+        assert cfgclean == {"keys": ["zzsens"], "values": [CANARY["config"]]}, cfgclean
 
         # With no clean option at all, the schema defaults still apply.
         bare = _construct({
-            "apikey": CANARY["apikey"],
-            "secret": CANARY["secret"],
+            **credential(CANARY["credential"], CANARY["secret"]),
             "headers": {"X-Custom-Token": CANARY["header"]},
             "utility": {"fetcher": lambda ctx, url, fetchdef: SCENARIOS[1][1](url, fetchdef)},
         })
         assert _drive(bare, target, {"explain": {}}, sinks) is not None, "the 404 should fail"
 
         # A feature's name is not a field name: only the sensitive names
-        # inside its settings register. An entity block, of per-entity
-        # settings or seeded records keyed by entity name and id, is not read,
-        # and nor are rbac's rules, keyed by entity and operation names.
+        # inside its settings register. Seeded records keyed by entity name and
+        # id are not read, and nor are rbac's rules, keyed by entity and
+        # operation names.
         featured = _construct({
-            "apikey": CANARY["apikey"],
+            **credential(CANARY["credential"]),
             "feature": {
                 "zzsecrets": {"active": False, "kind": "PLAINSETTING-q8w2e4r6"},
                 "zzfeat": {"active": False, "apitoken": "FEATTOKEN-z9y8x7w6"},
@@ -890,22 +900,21 @@ class TestClean:
                 "test": {"active": False, "entity": {
                     "zztoken": {"ZZTOKEN01": {"note": "PLAINRECORD-t5r3e1w9"}}}},
             },
-            "entity": {"zztoken": {"alias": {"zzkey": "PLAINALIAS-m2n4b6v8"}}},
         })
         fclean = featured.get_utility().clean
         froot = featured.get_root_ctx()
         fplain = fclean(froot, "kind PLAINSETTING-q8w2e4r6")
         ftoken = fclean(froot, "token FEATTOKEN-z9y8x7w6")
         frecord = fclean(froot, "record PLAINRECORD-t5r3e1w9")
-        falias = fclean(froot, "alias PLAINALIAS-m2n4b6v8")
         frule = fclean(froot, "rule PLAINRULE-k7j5h3g1")
 
         # The clean registry holds every credential in plain form, and is no option.
-        held = at_home(_construct({"apikey": CANARY["apikey"]}).options_map())
+        held = at_home(_construct(credential(CANARY["credential"])).options)
         optsjson = json.dumps(held, default=str)
-        assert held.get("apikey") == CANARY["apikey"], optsjson
-        assert _leaks(optsjson.replace(json.dumps(CANARY["apikey"]), "", 1)) == [], \\
-            "options_map() carries a credential beyond the option the caller set: " + optsjson
+        if KEYS:
+            assert walk(held, KEYS[0]) == CANARY["credential"], optsjson
+        assert _leaks(optsjson.replace(json.dumps(CANARY["credential"]), "", 1)) == [], \\
+            "client.options carries a credential beyond the option the caller set: " + optsjson
 
         leaked = [(name, _leaks(text)) for name, text in sinks]
         leaked = [(name, found) for name, found in leaked if 0 < len(found)]
@@ -938,7 +947,6 @@ class TestClean:
         assert fplain == "kind PLAINSETTING-q8w2e4r6", fplain
         assert ftoken == "token " + MASK, ftoken
         assert frecord == "record PLAINRECORD-t5r3e1w9", frecord
-        assert falias == "alias PLAINALIAS-m2n4b6v8", falias
         assert frule == "rule PLAINRULE-k7j5h3g1", frule
 
         explained = explains.get("ok/explain") or {}
@@ -964,8 +972,8 @@ class TestClean:
 
         if not AUTH["suppressed"] and not SIGNS:
             text = json.dumps(_plain(err.spec), default=str)
-            assert CANARY["apikey"] in text or \\
-                _b64(CANARY["apikey"] + ":" + CANARY["secret"]) in text, \\
+            assert CANARY["credential"] in text or \\
+                _b64(CANARY["credential"] + ":" + CANARY["secret"]) in text, \\
                 "the raw spec should carry the credential when clean is off"
 
     def test_no_body_of_bytes_leaves_the_sdk_in_any_form(self):
@@ -1003,7 +1011,7 @@ class TestClean:
 
         # Beside the operation: a sensitive name still masks, bytes a caller's
         # own object holds are described, and a file object stays unread.
-        probe = _construct({"apikey": CANARY["apikey"]})
+        probe = _construct(credential(CANARY["credential"]))
         util = probe.get_utility()
 
         def sending(body):

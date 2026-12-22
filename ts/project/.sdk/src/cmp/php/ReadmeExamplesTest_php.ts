@@ -9,7 +9,7 @@ import {
 } from '@voxgig/apidef'
 
 import { fileSeed } from './fileexample_php'
-import { formatPhpArray, phpOptionArray, phpPair } from './utility_php'
+import { formatPhpArray, phpOptionArray } from './utility_php'
 
 import { phpEntityAccessor } from './Language_php'
 
@@ -60,10 +60,10 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
   const switched = featureDocs(model, target).some((f: any) => 'binary' === f.name) ?
     optionPairs(model, [['feature.binary.active', 'true']]) : []
   const sdkopts = 0 === switched.length ? 'null' : phpOptionArray(switched)
-  const auth = optionPath(model, 'auth')
-  const credhint = JSON.stringify(null == auth ? 'Pass the credential it names.' :
-    'Pass the credential it names, or ' + phpPair(auth, 'null') +
-    ' for a client that calls only operations needing none.')
+  const authActive = optionPath(model, 'auth.active')
+  const credhint = JSON.stringify(null == authActive ? 'Pass the credential it names.' :
+    'Pass the credential it names, or set ' + authActive +
+    ' to false for a client that calls only operations needing none.')
   const kit = model.main[KIT]
   const credentials = [...new Set([fact(kit, 'auth'), ...fact(kit, 'schemes')]
     .flatMap((s: any) => s.needs))].sort()
@@ -159,7 +159,7 @@ ${idFieldLines}
     // Documented SDK method names — used only to recognise the NARROW
     // signature/method-table "illustration" class.
     private const METHODS = [
-        'options_map', 'get_utility', 'prepare', 'direct',
+        'get_utility', 'prepare', 'direct',
         'data_get', 'data_set', 'match_get', 'match_set', 'make', 'get_name',
     ];
 

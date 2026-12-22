@@ -1,6 +1,6 @@
 # Behavioural tests for the secrets feature (vendored voxgig_sekreto).
 #
-# The contract under test: the `apikey` OPTION keeps its exact old meaning
+# The contract under test: the credential OPTION keeps its exact old meaning
 # and always wins, because the secrets feature places it FIRST in the
 # provider chain (a `memory` store named 'options') - explicit-beats-lookup
 # falls out of sekreto's first-hit rule rather than from special-case
@@ -40,7 +40,9 @@ from projectname_sdk.config import shared_config
 from projectname_sdk.features import _has_feature
 from projectname_sdk.feature.secrets_feature import ProjectNameSecretsFeature
 
-from test.runner import at_home, at_path, extended_client, keyed, UNKEYED
+from test.runner import (
+    at_home, at_path, credential as bound, extended_client, keyed, path_of, scheme_of, slot_ids,
+    walk, UNKEYED)
 
 
 ENVPREFIX = "PROJECTENV_TEST_SECRETS_"
@@ -55,17 +57,33 @@ placing = pytest.mark.skipif(
 # Where the API's scheme signs, each client is pinned to one placing a key.
 keying = pytest.mark.skipif(keyed() is None, reason=UNKEYED)
 
-# Where the credential travels, as the config says prepare_auth places it.
-CREDIN = (at_home(shared_config().get("options") or {}).get("auth") or {}).get("in") or "header"
+# The scheme these clients use, the option it reads its credential from, and
+# the variable an env provider finds it in.
+SCHEME = None if keyed() is None else scheme_of(keyed({}))
+CREDID = (slot_ids(SCHEME) or ["apikey"])[0]
+CREDENV = ENVPREFIX + CREDID.replace(".", "_").upper()
+
+
+def cred(value, second=None):
+    """The credential at its option, for the scheme these clients use."""
+    return bound(value, second, SCHEME)
+
+
+def cred_option(sdk):
+    return walk(sdk.options, path_of(CREDID))
+
+
+# Where the credential travels, as the scheme places it.
+CREDIN = ((SCHEME or {}).get("auth") or {}).get("in") or "header"
 
 
 def cred_name():
     """The name the credential travels under: the DEFAULT client's
     auth.name, a header's lower-cased as prepare_auth sends it. Read from a
-    default client because a test's `auth: None` leaves no name to read."""
+    default client because a test's auth switched off leaves no name to read."""
     default = {"base": "http://localhost:8080", "test": {"active": True}}
-    sdk = ProjectNameSDK(at_path(keyed(default) or default))
-    name = (at_home(sdk.options_map()).get("auth") or {}).get("name")
+    sdk = ProjectNameSDK(keyed(at_path(default)) or at_path(default))
+    name = (at_home(sdk.options).get("auth") or {}).get("name")
     if isinstance(name, str) and "" != name:
         return name.lower() if "header" == CREDIN else name
     return "authorization"
@@ -103,10 +121,10 @@ def cred_form():
     if "header" != CREDIN:
         return ("", False)
     default = {"base": "http://localhost:8080", "test": {"active": True}}
-    sdk = ProjectNameSDK(at_path(keyed(default) or default))
-    auth = at_home(sdk.options_map()).get("auth") or {}
+    sdk = ProjectNameSDK(keyed(at_path(default)) or at_path(default))
+    auth = at_home(sdk.options).get("auth") or {}
     prefix = auth.get("prefix")
-    return (prefix if isinstance(prefix, str) else "", auth.get("basic") is True)
+    return (prefix if isinstance(prefix, str) else "", "basic" == (SCHEME or {}).get("kind"))
 
 
 CREDFORM = cred_form()
@@ -128,7 +146,7 @@ def secrets_sdk(sdkopts):
     the constructor's documented adopt path - init and the PreSpec hook
     then run exactly as generated code would run them.
     """
-    sdkopts = keyed(sdkopts) or sdkopts
+    sdkopts = keyed(at_path(sdkopts)) or at_path(sdkopts)
     if not _has_feature("secrets"):
         sdkopts = dict(sdkopts)
         sdkopts["extend"] = [ProjectNameSecretsFeature()]
@@ -194,11 +212,11 @@ def _origins():
 def _redirect_sdk(o, exchange=None):
     return secrets_sdk({
         "base": o["base"],
+        "refresh": "REFRESH01",
         "feature": {"secrets": {
             "active": True,
             "name": "refresh_token",
-            "exchange": dict({"active": True, "refresh": "REFRESH01"},
-                             **(exchange or {})),
+            "exchange": dict({"active": True}, **(exchange or {})),
         }},
     })
 
@@ -275,7 +293,7 @@ class StubFetch:
 class TestSecrets(unittest.TestCase):
 
     def setUp(self):
-        os.environ.pop(ENVPREFIX + "APIKEY", None)
+        os.environ.pop(CREDENV, None)
 
     tearDown = setUp
 
@@ -324,8 +342,8 @@ class TestSecrets(unittest.TestCase):
     # --- the chain ---
 
     def test_option_wins_over_chain(self):
-        os.environ[ENVPREFIX + "APIKEY"] = "ENVKEY01"
-        opts = {"apikey": "OPTKEY01"}
+        os.environ[CREDENV] = "ENVKEY01"
+        opts = cred("OPTKEY01")
         opts.update(envchain())
         sdk, transport = self._sdk(opts)
 
@@ -335,18 +353,18 @@ class TestSecrets(unittest.TestCase):
         # The explicit option is a real store, not a special case: a
         # directed read names it like any other.
         self.assertEqual(
-            "OPTKEY01", sdk._secrets.sekreto().getfrom("options", "apikey"))
+            "OPTKEY01", sdk._secrets.sekreto().getfrom("options", CREDID))
 
     def test_env_provider_supplies_the_credential(self):
-        os.environ[ENVPREFIX + "APIKEY"] = "ENVKEY01"
+        os.environ[CREDENV] = "ENVKEY01"
         sdk, transport = self._sdk(envchain())
 
         call = self._send(sdk, transport)
         self.assert_credential(call, "ENVKEY01")
 
     def test_a_resolved_key_is_placed_as_prepare_auth_places_it(self):
-        os.environ[ENVPREFIX + "APIKEY"] = "ENVKEY03"
-        opts = {"secret": "PASS01"}
+        os.environ[CREDENV] = "ENVKEY03"
+        opts = cred(None, "PASS01")
         opts.update(envchain())
         sdk, transport = self._sdk(opts)
 
@@ -361,7 +379,7 @@ class TestSecrets(unittest.TestCase):
 
         def lookup(name):
             asked.append(name)
-            return "CUSTKEY01" if "apikey" == name else None
+            return "CUSTKEY01" if CREDID == name else None
 
         sdk, transport = self._sdk({
             "feature": {"secrets": {
@@ -375,7 +393,7 @@ class TestSecrets(unittest.TestCase):
 
         call = self._send(sdk, transport)
         self.assert_credential(call, "CUSTKEY01")
-        self.assertEqual(["apikey"], asked)
+        self.assertEqual([CREDID], asked)
 
     # --- miss vs error ---
 
@@ -474,24 +492,24 @@ class TestSecrets(unittest.TestCase):
         self.assertEqual(1, state["calls"],
                          "a hit must be cached under the default cache: True")
 
-    # --- auth: None suppression ---
+    # --- auth switched off ---
 
-    def test_auth_none_still_suppresses_the_credential(self):
-        # `auth: None` is the documented way to send NO credential, and it
-        # must beat BOTH the explicit option and the chain: the feature may
-        # hold a resolved value, but prepare_auth honours the suppression
-        # before it ever reads a credential. The struct resync
-        # (validate now answers the optspec default for a stored None)
-        # makes make_options' capture-and-restore the only thing holding
-        # this - so it is pinned at the transport, where a leak would
-        # actually happen.
-        os.environ[ENVPREFIX + "APIKEY"] = "ENVKEY01"
-        opts = {"apikey": "LEAKKEY01", "auth": None}
+    def test_auth_switched_off_still_suppresses_the_credential(self):
+        # `auth.active: False` is the documented way to send NO credential,
+        # and it must beat BOTH the explicit option and the chain: the
+        # feature may hold a resolved value, but prepare_auth honours the
+        # switch before it ever reads a credential. Pinned at the
+        # transport, where a leak would actually happen.
+        os.environ[CREDENV] = "ENVKEY01"
+        opts = {**cred("LEAKKEY01"), "auth": {"active": False}}
         opts.update(envchain())
         sdk, transport = self._sdk(opts)
 
         call = self._send(sdk, transport)
         self.assertIsNone(call["auth"])
+
+        # The switch survives option validation.
+        self.assertIs(False, at_home(sdk.options)["auth"]["active"])
 
 
 if __name__ == "__main__":
@@ -547,10 +565,11 @@ class TestSecretsReviewPins(unittest.TestCase):
             # leaves; the one HTTP request is the purchase.
             sdk = secrets_sdk({
                 "base": "http://127.0.0.1:%d/api" % srv.server_port,
+                "refresh": tricky,
                 "feature": {"secrets": {
                     "active": True,
                     "name": "refresh_token",
-                    "exchange": {"active": True, "refresh": tricky},
+                    "exchange": {"active": True},
                 }},
             })
 
@@ -564,8 +583,8 @@ class TestSecretsReviewPins(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
-    def test_auth_none_buys_no_token_at_all(self):
-        # `auth: None` SUPPRESSES THE PURCHASE, not just the retry.
+    def test_auth_switched_off_buys_no_token_at_all(self):
+        # Auth switched off SUPPRESSES THE PURCHASE, not just the retry.
         #
         # resolve() runs before _with_refresh's suppression check, so the
         # refresh token used to go to the token endpoint in a request body
@@ -581,11 +600,12 @@ class TestSecretsReviewPins(unittest.TestCase):
         try:
             sdk = secrets_sdk({
                 "base": "http://127.0.0.1:%d/api" % srv.server_port,
-                "auth": None,
+                "auth": {"active": False},
+                "refresh": tricky,
                 "feature": {"secrets": {
                     "active": True,
                     "name": "refresh_token",
-                    "exchange": {"active": True, "refresh": tricky},
+                    "exchange": {"active": True},
                 }},
             })
 
@@ -594,7 +614,7 @@ class TestSecretsReviewPins(unittest.TestCase):
             utility.feature_hook(ctx, "PreSpec")
 
             self.assertIsNone(_TokenEndpoint.refresh_seen,
-                              "auth: None suppressed the credential but the "
+                              "auth off suppressed the credential but the "
                               "refresh token was still POSTed to the "
                               "exchange endpoint")
         finally:
@@ -697,7 +717,7 @@ class TestSecretsReviewPins(unittest.TestCase):
             stub = StubFetch([401, 200])
             sdk = secrets_sdk({
                 "base": "http://exchange.test/api",
-                "secret": "PASS01",
+                **cred(None, "PASS01"),
                 "system": {"fetch": stub},
                 "feature": {"secrets": {
                     "active": True,
@@ -716,14 +736,23 @@ class TestSecretsReviewPins(unittest.TestCase):
         finally:
             os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
 
-    # Whichever scheme the client chose, and whatever it says of Basic, the
-    # re-placed token is what prepare_auth places with it as the credential.
+    # Whichever scheme the client chose, the re-placed token is what
+    # prepare_auth places with it as the credential.
     def test_a_token_bought_on_a_refusal_is_re_placed_as_prepare_auth_places_it_for_the_same_options(self):
         os.environ[ENVPREFIX + "REFRESH_TOKEN"] = "REFRESH01"
         try:
-            auths = [{}, {"basic": True}]
+            def where(scheme):
+                return ((scheme or {}).get("auth") or {}).get("in") or "header"
+
+            schemes = shared_config().get("schemes") or []
+            auths = [{}] + [{"scheme": s.get("name")} for s in schemes
+                            if "" != s.get("name") and SCHEME != s
+                            and s.get("kind") in ("apikey", "bearer", "basic")
+                            and where(s) == where(schemes[0])]
             for auth in auths:
-                sdkopts = {"secret": "PASS01", "auth": auth}
+                chosen = next((s for s in schemes if auth.get("scheme") == s.get("name")), None) \
+                    or SCHEME
+                sdkopts = {**bound(None, "PASS01", chosen), "auth": auth}
                 stub = StubFetch([401, 200])
                 secrets_sdk({
                     **sdkopts,
@@ -737,8 +766,8 @@ class TestSecretsReviewPins(unittest.TestCase):
                     }},
                 }).direct({"path": "/thing"})
 
-                keyopts = {**sdkopts, "apikey": "ACCESS02"}
-                fetchdef = ProjectNameSDK.test(None, at_path(keyed(keyopts) or keyopts)) \
+                keyopts = {**sdkopts, **bound("ACCESS02", "PASS01", chosen)}
+                fetchdef = ProjectNameSDK.test(None, keyed(at_path(keyopts)) or at_path(keyopts)) \
                     .prepare({"path": "/"})
 
                 api = stub.api()
@@ -835,7 +864,7 @@ class TestSecretsReviewPins(unittest.TestCase):
             os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
 
     def test_a_bought_token_is_held_by_the_feature_not_the_options(self):
-        # options_map() returns what the caller set, and the clean
+        # client.options returns what the caller set, and the clean
         # registry, not the options, masks every token bought.
         os.environ[ENVPREFIX + "REFRESH_TOKEN"] = "REFRESH01"
         try:
@@ -859,9 +888,9 @@ class TestSecretsReviewPins(unittest.TestCase):
             self.assertEqual(credential("ACCESS02"), api[1]["auth"])
             self.assertEqual("ACCESS02", sdk._secrets.credential())
 
-            held = json.dumps(sdk.options_map(), default=str)
+            held = json.dumps(sdk.options, default=str)
             for secret in ("REFRESH01", "ACCESS01", "ACCESS02"):
-                self.assertNotIn(secret, held, "options_map() carries " + secret)
+                self.assertNotIn(secret, held, "client.options carries " + secret)
 
             said = sdk._utility.clean(sdk.get_root_ctx(), "bought ACCESS01, then ACCESS02")
             self.assertNotRegex(said, "ACCESS0[12]", "the clean registry lost a bought token")
@@ -879,11 +908,12 @@ class TestSecretsReviewPins(unittest.TestCase):
 
         sdk = secrets_sdk({
             "base": "http://exchange.test/api",
+            "refresh": "REFRESH01",
             "system": {"fetch": fetch},
             "feature": {"secrets": {
                 "active": True,
                 "name": "refresh_token",
-                "exchange": {"active": True, "refresh": "REFRESH01"},
+                "exchange": {"active": True},
             }},
         })
 
@@ -948,9 +978,10 @@ class TestSecretsReviewPins(unittest.TestCase):
                          "expected the %s %s to carry %s" % (CREDIN, CREDNAME, token))
 
 
-# Off by the config where it declares no auth, else by `auth: None`: either
-# way the feature places no credential, buys no token and retries nothing.
-AUTHOFF = ("config", {}) if NOAUTH else ("option", {"auth": None})
+# Off by the config where it declares no auth, else by the auth.active
+# option: either way the feature places no credential, buys no token and
+# retries nothing.
+AUTHOFF = ("config", {}) if NOAUTH else ("option", {"auth": {"active": False}})
 
 
 _CLIENTID = "CLIENT01"
@@ -982,8 +1013,9 @@ class TestSecretsClientCredentials(unittest.TestCase):
               "and %d on expiry, refused %d under GET-only, %d leak(s)"
               % (seen["bought"], seen["refusal"], seen["expiry"], seen["getonly"], seen["leaks"]))
 
-    def _sdk(self, stub, exchange=None, base="http://grant.test/api"):
+    def _sdk(self, stub, exchange=None, base="http://grant.test/api", sdkopts=None):
         opts = {
+            **(sdkopts or {}),
             "base": base,
             "feature": {"secrets": {
                 "active": True,
@@ -1009,7 +1041,8 @@ class TestSecretsClientCredentials(unittest.TestCase):
 
     def test_the_grant_posts_a_form_body_with_basic_client_authentication(self):
         stub = StubFetch()
-        self._sdk(stub, {"scope": "payments:read accounts"}).direct({"path": "/thing"})
+        self._sdk(stub, sdkopts={"client": {"scope": "payments:read accounts"}}) \
+            .direct({"path": "/thing"})
 
         self.assertEqual(1, len(stub.token()))
         self._granted(stub, _GRANT + "&scope=payments%3Aread+accounts")
@@ -1026,9 +1059,9 @@ class TestSecretsClientCredentials(unittest.TestCase):
         self._granted(stub, _GRANT)
         self.assertEqual(credential("ACCESS01"), stub.api()[1]["auth"])
 
-    def test_an_explicit_clientid_and_clientsecret_win_over_the_chain(self):
+    def test_an_explicit_client_id_and_secret_win_over_the_chain(self):
         stub = StubFetch()
-        sdk = self._sdk(stub, {"clientid": "EXPLICITID01", "clientsecret": "EXPLICITSECRET01"})
+        sdk = self._sdk(stub, sdkopts={"client": {"id": "EXPLICITID01", "secret": "EXPLICITSECRET01"}})
         sdk.direct({"path": "/thing"})
 
         self._granted(stub, _GRANT,
@@ -1107,7 +1140,7 @@ class TestSecretsClientCredentials(unittest.TestCase):
         self.assertIn("token exchange failed: 500", str(broken.get("err")))
 
         surfaces = [
-            json.dumps(sdk.options_map(), default=str),
+            json.dumps(sdk.options, default=str),
             json.dumps(failed, default=str),
             json.dumps(broken, default=str),
             str(broken.get("err")),
@@ -1128,7 +1161,7 @@ class TestSecretsAuthOff(unittest.TestCase):
     bought = 0
 
     def setUp(self):
-        os.environ.pop(ENVPREFIX + "APIKEY", None)
+        os.environ.pop(CREDENV, None)
         os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
 
     tearDown = setUp
@@ -1160,7 +1193,7 @@ class TestSecretsAuthOff(unittest.TestCase):
         return sdk
 
     def test_a_key_the_chain_resolves_is_not_placed(self):
-        os.environ[ENVPREFIX + "APIKEY"] = "OFFKEY01"
+        os.environ[CREDENV] = "OFFKEY01"
         stub = StubFetch()
         sdk = self._offsdk(stub, {}, {})
 
@@ -1169,9 +1202,9 @@ class TestSecretsAuthOff(unittest.TestCase):
         self.assertIsNone(sdk._secrets.credential(),
                           "the resolved key was placed where prepare_auth reads it")
 
-    def test_an_explicit_apikey_is_not_placed(self):
+    def test_an_explicit_credential_is_not_placed(self):
         stub = StubFetch()
-        self._offsdk(stub, {"apikey": "OFFKEY02"}, {})
+        self._offsdk(stub, bound("OFFKEY02"), {})
 
         self.assertEqual(1, len(stub.api()))
         self.assertFalse(self.carries(stub.api()[0]), "a credential was sent with auth off")
@@ -1197,11 +1230,11 @@ class TestSecretsRefusalReadsBare(unittest.TestCase):
     BARE = r"request: 401: [^:]*$"
 
     def setUp(self):
-        os.environ.pop(ENVPREFIX + "APIKEY", None)
+        os.environ.pop(CREDENV, None)
         os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
 
     def tearDown(self):
-        os.environ.pop(ENVPREFIX + "APIKEY", None)
+        os.environ.pop(CREDENV, None)
         os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
 
     @classmethod
@@ -1234,7 +1267,7 @@ class TestSecretsRefusalReadsBare(unittest.TestCase):
         self.fail("no entity operation reached the API and failed")
 
     def test_a_credential_the_chain_resolved(self):
-        os.environ[ENVPREFIX + "APIKEY"] = "BAREKEY01"
+        os.environ[CREDENV] = "BAREKEY01"
         stub = StubFetch([401])
         self._refused(stub, {})
         self.assertEqual(credential("BAREKEY01"), stub.api()[0]["auth"])

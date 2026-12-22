@@ -17,10 +17,10 @@ from urllib.parse import unquote_to_bytes
 import pytest
 
 from projectname_sdk import ProjectNameSDK
-from test.runner import at_home, at_path, signed
+from test.runner import at_home, at_path, credential, signed
 
 
-PROBE = ProjectNameSDK(at_path({"base": "http://127.0.0.1:1", "auth": None}))
+PROBE = ProjectNameSDK(at_path({"base": "http://127.0.0.1:1", "auth": {"active": False}}))
 CONFIG = PROBE.get_root_ctx().config
 
 RAN = {"ran": 0, "failed": 0}
@@ -252,8 +252,9 @@ def _cases():
 
                 if "raw" == rb.get("kind") and writes:
                     def run(client, net, accessor=accessor, opname=opname, point=point):
-                        bounded = ProjectNameSDK(at_path({"base": at_home(client.options_map()).get("base"),
-                                                          "auth": None, "maxBuffer": 1024}))
+                        bounded = ProjectNameSDK(at_path({"base": at_home(client.options).get("base"),
+                                                          "auth": {"active": False},
+                                                          "limit": {"buffer": 1024}}))
                         net.answer("application/json", b'{"id":"p1"}')
                         ent = getattr(bounded, accessor)()
                         ent.data_set(_params(point))
@@ -266,7 +267,7 @@ def _cases():
                         assert 0 == len(net.arrivals)
                         _op(ent, opname, {**_params(point), **_select(point), "$body": _Counting(2)})
                         assert 1024 == len(net.arrived()["body"])
-                    out.append((label + " refuses a bare stream past maxBuffer, read no further", run))
+                    out.append((label + " refuses a bare stream past limit.buffer, read no further", run))
 
                 if "raw" == rs.get("kind") and "load" == opname:
                     def run(client, net, accessor=accessor, point=point, rs=rs, label=label):
@@ -595,7 +596,7 @@ def test_codec(base, name, run):
     NET.arrivals.clear()
     NET.reply = {}
     try:
-        run(ProjectNameSDK(at_path({"base": base, "auth": None})), NET)
+        run(ProjectNameSDK(at_path({"base": base, "auth": {"active": False}})), NET)
     except BaseException:
         RAN["failed"] += 1
         raise
@@ -676,7 +677,7 @@ def _serve(handler):
 
 # A live client, and a context to call its fetcher with directly.
 def _live(base, binary=None):
-    options = {"base": base, "auth": None, "clean": {"values": ORIGIN_SECRET}}
+    options = {"base": base, "auth": {"active": False}, "clean": {"values": [ORIGIN_SECRET]}}
     if binary is not None:
         options["feature"] = {"binary": binary}
     client = ProjectNameSDK(at_path(options))
@@ -874,7 +875,7 @@ def _fetcher_origins(origins, api, counts):
 
 
 def _origin_slots():
-    probe = ProjectNameSDK(at_path({"base": "http://127.0.0.1:1", "auth": None}))
+    probe = ProjectNameSDK(at_path({"base": "http://127.0.0.1:1", "auth": {"active": False}}))
     acc = _accessors(probe)
     slots = []
     for ename in sorted(CONFIG.get("entity") or {}):
@@ -895,9 +896,9 @@ def _handle_origins(origins, api, counts, slots):
     for accessor, slot, point, way in slots:
         origins.arrivals.clear()
         want = (point.get("response") or {}).get("media") if "read" == way else "application/json"
-        client = ProjectNameSDK(at_path(signed({"base": api, "apikey": ORIGIN_SECRET,
-                                                "secret": ORIGIN_SECRET,
-                                                "clean": {"values": ORIGIN_SECRET},
+        client = ProjectNameSDK(at_path(signed({"base": api,
+                                                **credential(ORIGIN_SECRET, ORIGIN_SECRET),
+                                                "clean": {"values": [ORIGIN_SECRET]},
                                                 "headers": {"authorization": "Bearer " + ORIGIN_SECRET,
                                                             "x-want": want}})))
         ent = getattr(client, accessor)()
@@ -1038,7 +1039,7 @@ def test_core_read():
         def fetch(_url, fetchdef):
             sent.append(fetchdef.get("headers") or {})
             return {"status": status, "statusText": "OK", "headers": headers, "stream": body}, None
-        client = ProjectNameSDK(at_path({"base": "http://api.test", "auth": None,
+        client = ProjectNameSDK(at_path({"base": "http://api.test", "auth": {"active": False},
                                          "system": {"fetch": fetch}}))
         ent = getattr(client, accessor)()
         ent.data_set(_params(point))

@@ -107,11 +107,6 @@ class ProjectNameSDK
   # construction, from a map of its own, so build another client for other
   # options.
   def options
-    options_map
-  end
-
-  # What the client reads, in a copy of the caller's own.
-  def options_map
     out = ProjectNameHelpers.options_copy(@_options)
     out.is_a?(Hash) ? out : {}
   end
@@ -133,7 +128,7 @@ class ProjectNameSDK
   end
 
   # The options and the root context both hold the credential, so the
-  # client's printed form is its name alone; `options_map` is the
+  # client's printed form is its name alone; `options` is the
   # documented way to read them back.
   def to_s
     "ProjectName " + ProjectNameStruct.jsonify({ "name" => "ProjectName" })
@@ -163,7 +158,7 @@ class ProjectNameSDK
       allow_method = ProjectNameUtilities::OPTION["allow.method"]
       raise ctx.make_error("spec_method_allow",
         "Method \"#{method_val}\" not allowed by SDK option #{allow_method["path"]} value: " \
-        "\"#{ProjectNameUtilities.option(ctx, allow_method)}\"")
+        "\"#{ProjectNameUtilities.listed(ProjectNameUtilities.option(ctx, allow_method))}\"")
     end
     params = ProjectNameUtilities.direct_params(ctx, path,
       ProjectNameHelpers.to_map(ProjectNameStruct.getprop(fetchargs, "params")))
@@ -231,7 +226,8 @@ class ProjectNameSDK
       "ok" => false,
       "err" => ProjectNameError.new(
         "ProjectNameSDK: #{op}: operation not allowed by" \
-        " SDK option #{allow_op["path"]} value: \"#{ProjectNameUtilities.option(@_rootctx, allow_op)}\"",
+        " SDK option #{allow_op["path"]} value: " \
+        "\"#{ProjectNameUtilities.listed(ProjectNameUtilities.option(@_rootctx, allow_op))}\"",
         code: "#{op}_allow"),
     }
   end

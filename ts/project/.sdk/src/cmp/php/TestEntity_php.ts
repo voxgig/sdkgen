@@ -154,7 +154,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
     ? `\n        ${lit(ENVVAR.apikey)} => "",${authSecret ? `\n        ${lit(ENVVAR.secret)} => "",` : ''}`
     : ''
   const apikeyLiveField = authActive
-    ? `\n                "apikey" => $env[${lit(ENVVAR.apikey)}],${authSecret ? `\n                "secret" => $env[${lit(ENVVAR.secret)}],` : ''}`
+    ? `\n                ...Runner::credential($env[${lit(ENVVAR.apikey)}]${authSecret ? `, $env[${lit(ENVVAR.secret)}]` : ''}),`
     : ''
 
   // A templated server URL (OpenAPI server variables) makes a LIVE client
@@ -165,10 +165,10 @@ const TestEntity = cmp(function TestEntity(props: any) {
   const serverEnvEntry = svars
     .map((v: any) => `\n        ${lit(ENVVAR.server[v.name])} => ${formatPhpValue(v.dflt)},`).join('')
   const serverLiveField = 0 === svars.length ? '' : `
-                "server" => [${svars
+                "server" => ["variable" => [${svars
       .map((v: any) => `
                     ${lit(v.name)} => $env[${lit(ENVVAR.server[v.name])}],`).join('')}
-                ],`
+                ]],`
 
   const idnames = [...new Set([...(dobasic ? buildIdNames(entity, basicflow as any) : []),
     ...(dofile ? buildIdNames(entity, fileflow) : [])])]
@@ -1099,9 +1099,10 @@ function failureTests(model: Model, entity: ModelEntity, accessor: string): stri
         if (!isset($cfg["feature"]["cost"])) {
             $this->markTestSkipped('feature not present in this SDK: cost');
         }
+        // Test mode with the mock transport off, so the caller's fetcher answers.
         $client = new ${Name}SDK(Runner::atPath([
             "test" => ["active" => true],
-            "feature" => ["cost" => ["active" => true, "unit" => 1]],
+            "feature" => ["test" => ["active" => false], "cost" => ["active" => true, "unit" => 1]],
             "utility" => ["fetcher" => function ($ctx, $url, $fetchdef) {
                 throw new \\RuntimeException('${entity.name} transport failed');
             }],

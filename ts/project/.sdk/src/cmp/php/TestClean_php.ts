@@ -70,7 +70,7 @@ class CleanTest extends TestCase
     ];
 
     private const CANARY = [
-        'apikey' => 'CANARY-APIKEY-k9x2m7q4p1',
+        'credential' => 'CANARY-APIKEY-k9x2m7q4p1',
         'secret' => 'CANARY-SECRET-w3e8r5t2y6',
         'header' => 'CANARY-HEADER-z1x4c7v0b3',
         'value' => 'CANARY-VALUE-n5m8b2v9c4',
@@ -102,8 +102,26 @@ class CleanTest extends TestCase
             $out[] = base64_encode($v);
             $out[] = rawurlencode($v);
         }
-        $out[] = base64_encode(self::CANARY['apikey'] . ':' . self::CANARY['secret']);
+        $out[] = base64_encode(self::CANARY['credential'] . ':' . self::CANARY['secret']);
         return $out;
+    }
+
+    // The options the client's scheme binds, its credential's first.
+    private static function keys(): array
+    {
+        return ${Name}TestRunner::slotIds(${Name}TestRunner::schemeOf());
+    }
+
+    // The values a sweep's client registers. Where the client takes no
+    // credential, nothing else registers the credential canary the scenarios quote.
+    private static function values(): array
+    {
+        return array_merge([self::CANARY['value']], [] === self::keys() ? [self::CANARY['credential']] : []);
+    }
+
+    private static function credential(mixed $value, mixed $second = null): array
+    {
+        return ${Name}TestRunner::credential($value, $second);
     }
 
     // Header maps keep the caller's spelling; the assertion should not care.
@@ -256,7 +274,7 @@ class CleanTest extends TestCase
             },
             // The SDK's own error, its code quoting a registered value.
             'coded' => function (string $_url, array $_fetchdef): array {
-                return [null, new ${Name}Error('denied_' . self::CANARY['apikey'], 'coded failure')];
+                return [null, new ${Name}Error('denied_' . self::CANARY['credential'], 'coded failure')];
             },
             // A body that is not JSON: the fetcher answers no parsed body.
             'notjson' => function (string $_url, array $_fetchdef): array {
@@ -476,10 +494,17 @@ class CleanTest extends TestCase
         };
     }
 
-    // Offline, as every generated suite is: the test OPTION resolves a
-    // required server variable to test-<name>, and installs no transport.
+    // Offline, as every generated suite is: test mode resolves a required
+    // server variable to test-<name>, and with the test feature off the
+    // scenario's own transport answers.
     private static function offline(array $opts): array
     {
+        if (self::has_feature('test')) {
+            $feature = is_array($opts['feature'] ?? null) ? $opts['feature'] : [];
+            $feature['test'] = array_merge(['active' => false],
+                is_array($feature['test'] ?? null) ? $feature['test'] : []);
+            $opts['feature'] = $feature;
+        }
         return array_merge($opts, ['test' => ['active' => true]]);
     }
 
@@ -487,15 +512,7 @@ class CleanTest extends TestCase
     // written on the transport's own copy, which no diagnostic reads.
     private static function signs(): bool
     {
-        $sdk = self::construct(['apikey' => self::CANARY['apikey'], 'secret' => self::CANARY['secret']]);
-        $auth = ${Name}TestRunner::atHome($sdk->options_map())['auth'] ?? null;
-        $name = is_array($auth) ? ($auth['scheme'] ?? null) : null;
-        foreach ($sdk->get_root_ctx()->config['schemes'] ?? [] as $scheme) {
-            if ($name === ($scheme['name'] ?? null)) {
-                return 'hmac' === ($scheme['kind'] ?? null);
-            }
-        }
-        return false;
+        return ${Name}TestRunner::signs();
     }
 
     // A client the sweep cannot build leaves nothing swept: a harness error,
@@ -519,11 +536,9 @@ class CleanTest extends TestCase
 
         $watcher = self::capture_feature($sinks);
 
-        $opts = [
-            'apikey' => self::CANARY['apikey'],
-            'secret' => self::CANARY['secret'],
+        $opts = self::credential(self::CANARY['credential'], self::CANARY['secret']) + [
             'headers' => ['X-Custom-Token' => self::CANARY['header']],
-            'clean' => array_merge(['values' => self::CANARY['value']], $cleanopts ?? []),
+            'clean' => array_merge(['values' => self::values()], $cleanopts ?? []),
             'extend' => array_merge([$watcher], $extra),
             'utility' => [
                 'fetcher' => function (${Name}Context $_ctx, string $url, array $fetchdef) use ($respond): array {
@@ -557,7 +572,7 @@ class CleanTest extends TestCase
             $feature['log'] = ['active' => true, 'logger' => $capture('log')];
         }
         if (self::has_feature('debug')) {
-            $feature['debug'] = ['active' => true, 'trace' => true, 'onEntry' => $capture('debug')];
+            $feature['debug'] = ['active' => true, 'trace' => true, 'sink' => $capture('debug')];
         }
         if (self::has_feature('audit')) {
             $feature['audit'] = ['active' => true, 'sink' => $capture('audit')];
@@ -605,8 +620,7 @@ class CleanTest extends TestCase
     // in.
     private static function usable_op(): ?array
     {
-        $plain = self::construct([
-            'apikey' => self::CANARY['apikey'],
+        $plain = self::construct(self::credential(self::CANARY['credential']) + [
             'utility' => [
                 'fetcher' => function (${Name}Context $_ctx, string $_url, array $_fetchdef): array {
                     return [self::response(200, ['id' => 'i1']), null];
@@ -653,7 +667,7 @@ class CleanTest extends TestCase
     // binary, with every path parameter of that point filled in.
     private static function binary_op(): ?array
     {
-        $plain = self::construct(['apikey' => self::CANARY['apikey']]);
+        $plain = self::construct(self::credential(self::CANARY['credential']));
         $entities = ${Name}Config::shared_config()['entity'] ?? [];
         foreach (self::accessors($plain) as $entname => $accessor) {
             $ops = (array)($entities[$entname]['op'] ?? []);
@@ -717,7 +731,7 @@ class CleanTest extends TestCase
     // names them, with what its point needs filled in.
     private static function binary_slots(): array
     {
-        $plain = self::construct(['apikey' => self::CANARY['apikey']]);
+        $plain = self::construct(self::credential(self::CANARY['credential']));
         $entities = ${Name}Config::shared_config()['entity'] ?? [];
         $out = [];
         foreach (self::accessors($plain) as $entname => $accessor) {
@@ -803,13 +817,12 @@ class CleanTest extends TestCase
         }
         $watcher = self::capture_feature($sinks);
         try {
-            $sdk = ${Name}TestRunner::extendedClient([
+            $sdk = ${Name}TestRunner::extendedClient(self::credential(self::CANARY['credential'],
+                self::CANARY['secret']) + [
                 'base' => 'https://api.example.test',
-                'apikey' => self::CANARY['apikey'],
-                'secret' => self::CANARY['secret'],
                 'feature' => $feature,
                 'extend' => [$watcher],
-                'clean' => array_merge(['values' => self::CANARY['value']], $cleanopts ?? []),
+                'clean' => array_merge(['values' => self::values()], $cleanopts ?? []),
                 'system' => ['fetch' => $fetch],
             ]);
         } catch (\\Throwable $e) {
@@ -979,18 +992,19 @@ class CleanTest extends TestCase
 
         // A credential mistyped as a map is rejected by validation, whose
         // message quotes the value it rejected.
-        $rejected = null;
-        try {
-            new ${Name}SDK(${Name}TestRunner::atPath(self::offline([
-                'apikey' => ['value' => self::CANARY['apikey']],
-                'clean' => ['values' => self::CANARY['value']],
-            ])));
-        } catch (\\Throwable $e) {
-            $rejected = $e;
-        }
-        $this->assertNotNull($rejected, 'a credential mistyped as a map should be rejected');
-        foreach (self::surfaces('rejected', $rejected) as $s) {
-            $sinks[] = $s;
+        foreach ([] === self::keys() ? [] : [['clean' => ['values' => [self::CANARY['value']]]], []]
+            as $cleanblock) {
+            $rejected = null;
+            try {
+                new ${Name}SDK(${Name}TestRunner::atPath(self::offline(
+                    self::credential(['value' => self::CANARY['credential']]) + $cleanblock)));
+            } catch (\\Throwable $e) {
+                $rejected = $e;
+            }
+            $this->assertNotNull($rejected, 'a credential mistyped as a map should be rejected');
+            foreach (self::surfaces('rejected', $rejected) as $s) {
+                $sinks[] = $s;
+            }
         }
 
         // An error a feature hook throws, quoting the request, skips make_error.
@@ -1006,7 +1020,7 @@ class CleanTest extends TestCase
         // Iterating a stream runs inside the same catch path as the operation,
         // and the explain record is cleaned however it ends. The caller's copy
         // is its own, so the record is read back as the watcher saw it.
-        foreach ([['stream', [self::stream_throw_feature(self::CANARY['apikey'])]],
+        foreach ([['stream', [self::stream_throw_feature(self::CANARY['credential'])]],
             ['stream-ok', [self::stream_ok_feature()]], ['stream-plain', []]] as [$name, $extra]) {
             [$streamed, $swatcher] = self::make_sdk(self::scenarios()['ok'], $sinks, null, $extra);
             $streamerr = null;
@@ -1042,19 +1056,19 @@ class CleanTest extends TestCase
 
         // A foreign exception a hook throws, its string code quoting the key.
         [$codedhook, $cwatcher] = self::make_sdk(self::scenarios()['ok'], $sinks, null,
-            [self::coded_throw_feature('denied_' . self::CANARY['apikey'])]);
+            [self::coded_throw_feature('denied_' . self::CANARY['credential'])]);
         [$codederr, $_cexplain] = self::drive($codedhook, $cwatcher, $target, [], $sinks);
         $this->assertNotNull($codederr, 'the coded hook should fail the operation');
 
         // The generated config's own clean block is read beside the caller's,
         // and is not changed by it.
-        $cfgclean = ['keys' => 'zzsens', 'values' => self::CANARY['config']];
+        $cfgclean = ['keys' => ['zzsens'], 'values' => [self::CANARY['config']]];
         $config = ['options' => ${Name}TestRunner::atPath(['clean' => $cfgclean])];
         $util = $hooked->get_utility();
         $cfgctx = new ${Name}Context([
             'utility' => $util,
             'config' => $config,
-            'options' => ${Name}TestRunner::atPath(['clean' => ['values' => self::CANARY['value']]]),
+            'options' => ${Name}TestRunner::atPath(['clean' => ['values' => [self::CANARY['value']]]]),
         ], null);
         $cfgctx->options = ($util->make_options)($cfgctx);
         $seeded = ($util->clean)($cfgctx, 'config ' . self::CANARY['config'] . ' caller ' . self::CANARY['value']);
@@ -1067,9 +1081,7 @@ class CleanTest extends TestCase
         // With no clean option at all, the schema defaults still apply.
         $respond404 = self::scenarios()['notfound'];
         $bwatcher = self::capture_feature($sinks);
-        $bare = self::construct([
-            'apikey' => self::CANARY['apikey'],
-            'secret' => self::CANARY['secret'],
+        $bare = self::construct(self::credential(self::CANARY['credential'], self::CANARY['secret']) + [
             'headers' => ['X-Custom-Token' => self::CANARY['header']],
             'extend' => [$bwatcher],
             'utility' => [
@@ -1082,11 +1094,10 @@ class CleanTest extends TestCase
         $this->assertNotNull($bareerr, 'the 404 should fail');
 
         // A feature's name is not a field name: only the sensitive names
-        // inside its settings register. An entity block, of per-entity
-        // settings or seeded records keyed by entity name and id, is not read,
-        // and nor are rbac's rules, keyed by entity and operation names.
-        $featured = self::construct([
-            'apikey' => self::CANARY['apikey'],
+        // inside its settings register. Seeded records keyed by entity name
+        // and id are not read, and nor are rbac's rules, keyed by entity and
+        // operation names.
+        $featured = self::construct(self::credential(self::CANARY['credential']) + [
             'feature' => [
                 'zzsecrets' => ['active' => false, 'kind' => 'PLAINSETTING-q8w2e4r6'],
                 'zzfeat' => ['active' => false, 'apitoken' => 'FEATTOKEN-z9y8x7w6'],
@@ -1094,21 +1105,21 @@ class CleanTest extends TestCase
                 'test' => ['active' => false, 'entity' => [
                     'zztoken' => ['ZZTOKEN01' => ['note' => 'PLAINRECORD-t5r3e1w9']]]],
             ],
-            'entity' => ['zztoken' => ['alias' => ['zzkey' => 'PLAINALIAS-m2n4b6v8']]],
         ]);
         $fclean = $featured->get_utility()->clean;
         $fplain = $fclean($featured->get_root_ctx(), 'kind PLAINSETTING-q8w2e4r6');
         $ftoken = $fclean($featured->get_root_ctx(), 'token FEATTOKEN-z9y8x7w6');
         $frecord = $fclean($featured->get_root_ctx(), 'record PLAINRECORD-t5r3e1w9');
-        $falias = $fclean($featured->get_root_ctx(), 'alias PLAINALIAS-m2n4b6v8');
         $frule = $fclean($featured->get_root_ctx(), 'rule PLAINRULE-k7j5h3g1');
 
         // The clean registry holds every credential in plain form, and is no option.
-        $held = ${Name}TestRunner::atHome(self::construct(['apikey' => self::CANARY['apikey']])->options_map());
+        $held = ${Name}TestRunner::atHome(self::construct(self::credential(self::CANARY['credential']))->options);
         $heldjson = (string)json_encode($held, JSON_PARTIAL_OUTPUT_ON_ERROR);
-        $this->assertSame(self::CANARY['apikey'], $held['apikey'] ?? null);
-        $this->assertSame([], self::leaks(preg_replace('/' . preg_quote(json_encode(self::CANARY['apikey']), '/') . '/',
-            '', $heldjson, 1)), 'options_map carries a credential beyond the option the caller set: ' . $heldjson);
+        if ([] !== self::keys()) {
+            $this->assertSame(self::CANARY['credential'], ${Name}TestRunner::walk($held, self::keys()[0]));
+        }
+        $this->assertSame([], self::leaks(preg_replace('/' . preg_quote(json_encode(self::CANARY['credential']), '/') . '/',
+            '', $heldjson, 1)), 'options carries a credential beyond the option the caller set: ' . $heldjson);
 
         $leaked = [];
         $excerpt = '';
@@ -1159,7 +1170,6 @@ class CleanTest extends TestCase
         $this->assertSame('kind PLAINSETTING-q8w2e4r6', $fplain);
         $this->assertSame('token ' . self::MASK, $ftoken);
         $this->assertSame('record PLAINRECORD-t5r3e1w9', $frecord);
-        $this->assertSame('alias PLAINALIAS-m2n4b6v8', $falias);
         $this->assertSame('rule PLAINRULE-k7j5h3g1', $frule);
 
         $explained = $explains['ok/explain'] ?? [];
@@ -1218,8 +1228,8 @@ class CleanTest extends TestCase
         if (!self::AUTH['suppressed'] && !self::signs()) {
             $text = (string)json_encode($err instanceof ${Name}Error ? $err->spec : null);
             $this->assertTrue(
-                str_contains($text, self::CANARY['apikey'])
-                || str_contains($text, base64_encode(self::CANARY['apikey'] . ':' . self::CANARY['secret'])),
+                str_contains($text, self::CANARY['credential'])
+                || str_contains($text, base64_encode(self::CANARY['credential'] . ':' . self::CANARY['secret'])),
                 'the raw spec should carry the credential when clean is off');
         }
     }
@@ -1230,7 +1240,7 @@ class CleanTest extends TestCase
         $ctx = new ${Name}Context([
             'utility' => $util,
             'config' => ['options' => []],
-            'options' => ${Name}TestRunner::atPath(['clean' => ['keys' => 'key,pass']]),
+            'options' => ${Name}TestRunner::atPath(['clean' => ['keys' => ['key', 'pass']]]),
         ], null);
         $ctx->options = ($util->make_options)($ctx);
 

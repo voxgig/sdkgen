@@ -51,10 +51,10 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
   // The examples of an SDK with the binary feature turn it on.
   const sdkopts = featureDocs(model, target).some((f: any) => 'binary' === f.name) ?
     ', ' + rbObject(optionPairs(model, [['feature.binary.active', 'true']])) : ''
-  const auth = optionPath(model, 'auth')
-  const credhint = null == auth ? '"Pass the credential it names."' :
-    '"Pass the credential it names, or \\"' + auth +
-    '\\" => nil for a client that calls only operations needing none."'
+  const authActive = optionPath(model, 'auth.active')
+  const credhint = null == authActive ? '"Pass the credential it names."' :
+    '"Pass the credential it names, or set ' + authActive +
+    ' to false for a client that calls only operations needing none."'
   const kit = model.main[KIT]
   const credentials = [...new Set([fact(kit, 'auth'), ...fact(kit, 'schemes')]
     .flatMap((s: any) => s.needs))].sort()
@@ -154,7 +154,7 @@ ${idFieldLines}
 
   # Documented SDK method names — used only to recognise the NARROW
   # signature/method-table "illustration" class.
-  METHODS = %w[options_map get_utility prepare direct data_get data_set match_get match_set make get_name]
+  METHODS = %w[options get_utility prepare direct data_get data_set match_get match_set make get_name]
 
   # The client VARIABLE, not the word: a gem or package name carries the word
   # between hyphens (voxgig-sdk-multifon-client-sdk).

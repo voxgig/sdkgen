@@ -82,7 +82,7 @@ module ProjectNameUtilities
       action = ProjectNameUtilities.op_action(ctx)
       return nil, ctx.make_error("point_op_allow",
         "Operation \"#{op.name}#{action.nil? ? '' : ':' + action}\" not allowed by SDK option " \
-        "#{OPTION["allow.op"]["path"]} value: \"#{ProjectNameUtilities.option(ctx, OPTION["allow.op"])}\"")
+        "#{OPTION["allow.op"]["path"]} value: \"#{ProjectNameUtilities.listed(ProjectNameUtilities.option(ctx, OPTION["allow.op"]))}\"")
     end
 
     if op.points.empty?

@@ -6,12 +6,13 @@ require_relative '../schema'
 module ProjectNameUtilities
   OPTION = ProjectNameSchema::OPTION
 
-  # The names a comma-separated allow option lists, upper-cased.
+  # The names an allow option lists, upper-cased.
   # @param names [Object]
   # @return [Set<String>]
   def self.allow_set(names)
-    return Set.new unless names.is_a?(String)
-    Set.new(names.split(",").map { |name| name.strip.upcase }.reject(&:empty?))
+    return Set.new unless names.is_a?(Array)
+    Set.new(names.select { |name| name.is_a?(String) }.map { |name| name.strip.upcase }
+      .reject(&:empty?))
   end
 
   # @param names [Set<String>, nil]
@@ -19,6 +20,13 @@ module ProjectNameUtilities
   # @return [Boolean]
   def self.allows(names, item)
     item.is_a?(String) && !names.nil? && names.include?(item.upcase)
+  end
+
+  # An allow option as a message quotes it: its names joined by commas.
+  # @param value [Object]
+  # @return [String]
+  def self.listed(value)
+    value.is_a?(Array) ? value.map { |name| listed(name) }.join(",") : value.to_s
   end
 
   # Each option in slot order, then what make_options derives, in the slots after.
@@ -30,10 +38,13 @@ module ProjectNameUtilities
     "testmode" => { "slot" => OPTION_SIZE + 1 },
     "scheme" => { "slot" => OPTION_SIZE + 2 },
     "allowmethod" => { "slot" => OPTION_SIZE + 3,
-                       "derive" => ->(options) { allow_set(ProjectNameStruct.getpath(options, OPTION["allow.method"]["path"])) } },
+                       "derive" => ->(options) { allow_set(given(options, OPTION["allow.method"])) } },
     "allowop" => { "slot" => OPTION_SIZE + 4,
-                   "derive" => ->(options) { allow_set(ProjectNameStruct.getpath(options, OPTION["allow.op"]["path"])) } },
+                   "derive" => ->(options) { allow_set(given(options, OPTION["allow.op"])) } },
   }.freeze
+
+  # The slot carrying a kind's credential: Basic's `pass`, a signing key's `secret`.
+  CREDENTIAL_SLOT = { "apikey" => "key", "bearer" => "token", "basic" => "user", "hmac" => "id" }.freeze
 
   # Each feature's options by the key its source reads.
   OPTION_FEATURE = OPTION_ENTRIES.each_with_object({}) do |entry, out|
@@ -63,10 +74,22 @@ module ProjectNameUtilities
     root = client.respond_to?(:get_root_ctx) ? client.get_root_ctx : nil
     table = root.respond_to?(:optable) ? root.optable : nil
     return table[entry["slot"]] if options.nil? && !table.nil?
-    options = client.options_map if options.nil? && client.respond_to?(:options_map)
+    options = client.options if options.nil? && client.respond_to?(:options)
     return entry["derive"].call(options) unless entry["derive"].nil?
     return entry["default"] if entry["active"] == false
-    entry["path"].nil? ? nil : ProjectNameStruct.getpath(options, entry["path"])
+    given(options, entry)
+  end
+
+  # The value at an option's path, else the default make_options fills there.
+  # @param options [Hash, nil]
+  # @param entry [Hash, nil]
+  # @return [Object]
+  def self.given(options, entry)
+    return nil if entry.nil? || entry["path"].nil?
+    if !present?(options, entry["path"]) && entry["active"] == true
+      return ProjectNameStruct.clone(entry["default"])
+    end
+    ProjectNameStruct.getpath(options, entry["path"])
   end
 
   # @param ctx [ProjectNameContext]
@@ -117,26 +140,46 @@ module ProjectNameUtilities
   # A context holding an options map and nothing else.
   OptionsOnly = Struct.new(:options)
 
-  # A feature's options in the shape its own model declares, wherever a project sets them.
+  # A feature's options by the keys its source reads, a dotted key as a member.
   # @param ctx [ProjectNameContext]
   # @param name [String]
   # @return [Hash]
   def self.feature_options(ctx, name)
-    given = ProjectNameStruct.getprop(option(ctx, OPTION["feature"]), name)
-    out = given.is_a?(Hash) ? given.dup : {}
+    fopts = ProjectNameStruct.getprop(option(ctx, OPTION["feature"]), name)
+    out = fopts.is_a?(Hash) ? fopts.dup : {}
     own = OPTION_FEATURE[name]
     unless own.nil?
       prefix = "#{OPTION["feature"]["path"]}.#{name}."
-      # Every moved key goes before any is restored, since options may swap paths.
+      # Every path a key replaces goes before any key is placed: a key may be another's path.
       own.each do |key, entry|
         path = entry["path"]
-        out.delete(path[prefix.length..].split(".")[0]) if path.start_with?(prefix) && path != prefix + key
+        out = without(out, path[prefix.length..].split(".")) if path.start_with?(prefix) && path != prefix + key
       end
       own.each do |key, entry|
         val = option(ctx, entry)
-        out[key] = val unless val.nil?
+        out = within(out, key.split("."), val) unless val.nil?
       end
     end
+    out
+  end
+
+  # A copy of a map without the value at a path, and without a map that held only it.
+  def self.without(node, keys)
+    return node unless node.is_a?(Hash) && node.key?(keys[0])
+    out = node.dup
+    inner = keys.length == 1 ? nil : without(node[keys[0]], keys[1..])
+    if inner.nil? || (inner.is_a?(Hash) && inner.empty?)
+      out.delete(keys[0])
+    else
+      out[keys[0]] = inner
+    end
+    out
+  end
+
+  # A copy of a map with a value at a path, making the maps on the way.
+  def self.within(node, keys, val)
+    out = node.is_a?(Hash) ? node.dup : {}
+    out[keys[0]] = keys.length == 1 ? val : within(out[keys[0]], keys[1..], val)
     out
   end
 
@@ -152,17 +195,105 @@ module ProjectNameUtilities
     table.concat(derived.values_at("featureorder", "testmode", "scheme", "allowmethod", "allowop"))
   end
 
-  # Where a caller set a moved or retired option: the first, by id.
+  # The refusal for the deepest path a caller set in a former form or path,
+  # at all where retired, or as a credential no scheme reads, the first by id
+  # of paths as deep. A path an active option took over is refused as moved.
   # @param opts [Hash]
-  # @return [Array(Hash, String, Boolean), nil]
+  # @return [Hash, nil]
   def self.refused_option(opts)
+    refused = nil
+    deeper = ->(at) { refused.nil? || depth(refused["at"]) < depth(at) }
     OPTION_ENTRIES.each do |entry|
-      entry["was"].each do |at|
-        return [entry, at, true] if present?(opts, at)
+      earlier = entry["earlier"]
+      if earlier.is_a?(Hash) && deeper.(earlier["at"]) && former?(opts, earlier["at"], earlier["from"])
+        refused = { "code" => earlier["code"], "at" => earlier["at"], "text" => earlier["text"] }
       end
-      return [entry, entry["path"], false] if !entry["retired"].nil? && present?(opts, entry["path"])
+      (entry["active"] == true ? entry["was"] || [] : []).each do |at|
+        if deeper.(at) && present?(opts, at)
+          refused = { "code" => "option_moved", "at" => at, "text" => "has moved: set #{moved_to(at)} instead" }
+        end
+      end
+      if !entry["retired"].nil? && deeper.(entry["path"]) && present?(opts, entry["path"])
+        refused = { "code" => "option_retired", "at" => entry["path"],
+                    "text" => "is retired: #{entry["retired"]}" }
+      end
+      unused = entry["unused"]
+      (unused.nil? ? [] : [entry["path"], *(entry["was"] || [])]).each do |at|
+        if deeper.(at) && present?(opts, at) && moved_to(at).empty?
+          refused = { "code" => "option_unused", "at" => at, "text" => "is not used: #{unused}" }
+        end
+      end
     end
-    nil
+    refused
+  end
+
+  def self.depth(path)
+    path.split(".").length
+  end
+
+  # A value of the kind an option's former form took. A map where the options
+  # now sit beneath the same path is the former form only with a key of its own.
+  def self.former?(opts, at, kind)
+    return false unless present?(opts, at)
+    val = ProjectNameStruct.getpath(opts, at)
+    return false unless kind_of(val) == kind
+    return true unless kind == "map"
+    keys = OPTION_ENTRIES.select { |entry| entry["active"] == true && entry["path"].start_with?("#{at}.") }
+      .map { |entry| entry["path"][(at.length + 1)..].split(".")[0] }
+    keys.empty? || val.keys.any? { |key| !keys.include?(key) }
+  end
+
+  # Where an option set at a former path is set now: each option that names it.
+  def self.moved_to(at)
+    OPTION_ENTRIES.select { |entry| entry["active"] == true && (entry["was"] || []).include?(at) }
+      .map { |entry| entry["path"] }.sort.join(" or ")
+  end
+
+  # A value's kind as the table's former forms name it.
+  # @param val [Object]
+  # @return [String]
+  def self.kind_of(val)
+    case val
+    when nil then "null"
+    when Array then "list"
+    when Hash then "map"
+    when String then "string"
+    when true, false then "boolean"
+    when Numeric then "number"
+    else "other"
+    end
+  end
+
+  # The scheme the client authenticates with: none where auth is off, the primary by hand.
+  # @param ctx [ProjectNameContext]
+  # @return [Hash, nil]
+  def self.auth_scheme_of(ctx)
+    return nil if option(ctx, OPTION["auth.active"]) == false
+    scheme = option(ctx, DERIVED["scheme"])
+    return scheme unless scheme.nil?
+    config = ctx.respond_to?(:config) ? ctx.config : nil
+    schemes = ProjectNameStruct.getprop(config, "schemes")
+    schemes.is_a?(Array) && !schemes.empty? ? schemes[0] : nil
+  end
+
+  # The id of the option a slot of a scheme reads; the credential's slot by default.
+  # @param scheme [Hash, nil]
+  # @param slot [String, nil]
+  # @return [String, nil]
+  def self.slot_id(scheme, slot = nil)
+    slots = ProjectNameStruct.getprop(scheme, "slot")
+    name = slot.nil? ? CREDENTIAL_SLOT[ProjectNameStruct.getprop(scheme, "kind").to_s] : slot
+    id = slots.is_a?(Hash) && !name.nil? ? slots[name] : nil
+    id.is_a?(String) ? id : nil
+  end
+
+  # @param ctx [ProjectNameContext]
+  # @param scheme [Hash, nil]
+  # @param slot [String, nil]
+  # @return [Object]
+  def self.slot_option(ctx, scheme, slot = nil)
+    id = slot_id(scheme, slot)
+    id.nil? ? nil : option(ctx, OPTION[id])
   end
 
   # Set at a path, even to nil.
