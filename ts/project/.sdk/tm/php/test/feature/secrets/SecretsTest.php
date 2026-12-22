@@ -72,7 +72,7 @@ class ProjectNameSecretsWire
     {
         if (null === self::$credname) {
             $client = ProjectNameSDK::test(null, ProjectNameTestRunner::keyed([]) ?? []);
-            $name = ProjectNameTestRunner::atHome($client->options_map())['auth']['name'] ?? null;
+            $name = ProjectNameTestRunner::atHome($client->options)['auth']['name'] ?? null;
             self::$credname = !is_string($name) || '' === $name ? 'authorization'
                 : ('header' === self::credin() ? strtolower($name) : $name);
         }
@@ -249,7 +249,7 @@ class ProjectNameSecretsTest extends TestCase
 
     private static function unset_credential(ProjectNameSDK $client): bool
     {
-        return in_array(ProjectNameTestRunner::walk($client->options_map(),
+        return in_array(ProjectNameTestRunner::walk($client->options,
             ProjectNameTestRunner::pathOf(self::credid())), [null, ''], true);
     }
 
@@ -283,7 +283,7 @@ class ProjectNameSecretsTest extends TestCase
     private function credential(string $token, string $secret = ''): string
     {
         $auth = 'header' === ProjectNameSecretsWire::credin() ? (ProjectNameTestRunner::atHome(
-            ProjectNameSDK::test(null, ProjectNameTestRunner::atPath(self::keyed([])))->options_map())['auth'] ?? []) : [];
+            ProjectNameSDK::test(null, ProjectNameTestRunner::atPath(self::keyed([])))->options)['auth'] ?? []) : [];
         $prefix = is_string($auth['prefix'] ?? null) ? $auth['prefix'] : '';
         $value = 'basic' === (ProjectNameSecretsWire::scheme()['kind'] ?? null)
             ? base64_encode($token . ':' . $secret) : $token;
@@ -504,7 +504,7 @@ class ProjectNameSecretsTest extends TestCase
         $this->assertSame('ENVKEY02', $this->secretsFeatureOf($client)->credential());
 
         // FEATURE STATE is the credential's only home. The options map -
-        // which `options_map()` hands to any caller, which every concurrent
+        // which `$client->options` hands to any caller, which every concurrent
         // operation reads, and which a debug or audit feature may print -
         // must be exactly as the caller left it: a vault secret has no
         // business there. (go's `cred` field, secrets_feature.go, for the
@@ -534,7 +534,7 @@ class ProjectNameSecretsTest extends TestCase
     // The same pin where it matters most: auth switched off is the caller saying
     // NO credential may be sent. Nothing goes on the wire - and nothing is
     // parked in the options map either, where it would outlive the request
-    // and reach every reader of options_map().
+    // and reach every reader of $client->options.
     public function testTheChainCredentialIsNeverParkedInTheOptionsMap(): void
     {
         $this->setenv(self::credkey(), 'SHOULD_NOT_SEND');
@@ -855,7 +855,7 @@ class ProjectNameSecretsTest extends TestCase
             var_export($wire->api()[0]['auth'], true));
 
         // The switch survives option validation.
-        $this->assertFalse(ProjectNameTestRunner::walk($client->options_map(),
+        $this->assertFalse(ProjectNameTestRunner::walk($client->options,
             ProjectNameTestRunner::pathOf('auth.active')));
     }
 
@@ -1359,7 +1359,7 @@ class ProjectNameSecretsTest extends TestCase
             $seen['getonly']++;
         }
 
-        // The client credentials stay in the feature: options_map and an
+        // The client credentials stay in the feature: the options and an
         // error hold none of them. Bought, refused, and the second purchase
         // fails: the refusal is the answer. Then the first purchase fails.
         $wire = new ProjectNameSecretsWire();
@@ -1381,7 +1381,7 @@ class ProjectNameSecretsTest extends TestCase
             JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR);
         $rootctx = $client->get_root_ctx();
         $surfaces = [
-            $json($client->options_map()),
+            $json($client->options),
             $json($failed),
             $json($broken),
             $broken['err']->getMessage(),

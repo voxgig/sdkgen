@@ -101,7 +101,7 @@ module ProjectNameFeatureHarness
       @options = options
     end
 
-    def options_map
+    def options
       out = ProjectNameStruct.clone(@options)
       out.is_a?(Hash) ? out : {}
     end

@@ -131,15 +131,8 @@ class ProjectNameSDK implements \JsonSerializable
         ($utility->feature_hook)($this->_rootctx, "PostConstruct");
     }
 
-    // What the client reads, in a copy of the caller's own.
-    public function options_map(): array
-    {
-        $out = Struct::clone($this->_options);
-        return is_array($out) ? $out : [];
-    }
-
     // The options hold the credential, so the default print and json form
-    // name the client and nothing more; options_map() is the way to read
+    // name the client and nothing more; $client->options is the way to read
     // them back.
     public function jsonSerialize(): array
     {

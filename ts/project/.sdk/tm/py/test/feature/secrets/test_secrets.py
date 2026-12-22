@@ -70,7 +70,7 @@ def cred(value, second=None):
 
 
 def cred_option(sdk):
-    return walk(sdk.options_map(), path_of(CREDID))
+    return walk(sdk.options, path_of(CREDID))
 
 
 # Where the credential travels, as the scheme places it.
@@ -83,7 +83,7 @@ def cred_name():
     default client because a test's auth switched off leaves no name to read."""
     default = {"base": "http://localhost:8080", "test": {"active": True}}
     sdk = ProjectNameSDK(keyed(at_path(default)) or at_path(default))
-    name = (at_home(sdk.options_map()).get("auth") or {}).get("name")
+    name = (at_home(sdk.options).get("auth") or {}).get("name")
     if isinstance(name, str) and "" != name:
         return name.lower() if "header" == CREDIN else name
     return "authorization"
@@ -122,7 +122,7 @@ def cred_form():
         return ("", False)
     default = {"base": "http://localhost:8080", "test": {"active": True}}
     sdk = ProjectNameSDK(keyed(at_path(default)) or at_path(default))
-    auth = at_home(sdk.options_map()).get("auth") or {}
+    auth = at_home(sdk.options).get("auth") or {}
     prefix = auth.get("prefix")
     return (prefix if isinstance(prefix, str) else "", "basic" == (SCHEME or {}).get("kind"))
 
@@ -509,7 +509,7 @@ class TestSecrets(unittest.TestCase):
         self.assertIsNone(call["auth"])
 
         # The switch survives option validation.
-        self.assertIs(False, at_home(sdk.options_map())["auth"]["active"])
+        self.assertIs(False, at_home(sdk.options)["auth"]["active"])
 
 
 if __name__ == "__main__":
@@ -864,7 +864,7 @@ class TestSecretsReviewPins(unittest.TestCase):
             os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
 
     def test_a_bought_token_is_held_by_the_feature_not_the_options(self):
-        # options_map() returns what the caller set, and the clean
+        # client.options returns what the caller set, and the clean
         # registry, not the options, masks every token bought.
         os.environ[ENVPREFIX + "REFRESH_TOKEN"] = "REFRESH01"
         try:
@@ -888,9 +888,9 @@ class TestSecretsReviewPins(unittest.TestCase):
             self.assertEqual(credential("ACCESS02"), api[1]["auth"])
             self.assertEqual("ACCESS02", sdk._secrets.credential())
 
-            held = json.dumps(sdk.options_map(), default=str)
+            held = json.dumps(sdk.options, default=str)
             for secret in ("REFRESH01", "ACCESS01", "ACCESS02"):
-                self.assertNotIn(secret, held, "options_map() carries " + secret)
+                self.assertNotIn(secret, held, "client.options carries " + secret)
 
             said = sdk._utility.clean(sdk.get_root_ctx(), "bought ACCESS01, then ACCESS02")
             self.assertNotRegex(said, "ACCESS0[12]", "the clean registry lost a bought token")
@@ -1140,7 +1140,7 @@ class TestSecretsClientCredentials(unittest.TestCase):
         self.assertIn("token exchange failed: 500", str(broken.get("err")))
 
         surfaces = [
-            json.dumps(sdk.options_map(), default=str),
+            json.dumps(sdk.options, default=str),
             json.dumps(failed, default=str),
             json.dumps(broken, default=str),
             str(broken.get("err")),

@@ -641,7 +641,7 @@ def scheme_of(opts=None):
         path = path_of(id)
         if _present(opts, path):
             place(scope, path, walk(opts, path))
-    name = walk(ProjectNameSDK.test(None, scope).options_map(), path_of("auth.scheme"))
+    name = walk(ProjectNameSDK.test(None, scope).options, path_of("auth.scheme"))
     return next((s for s in _config().get("schemes") or [] if name == s.get("name")), None)
 
 

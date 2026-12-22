@@ -504,7 +504,7 @@ module ProjectNameTestRunner
       path = path_of(id)
       place(scope, path, walk(opts, path)) if present?(opts, path)
     end
-    name = walk(ProjectNameSDK.test(nil, scope).options_map, path_of("auth.scheme"))
+    name = walk(ProjectNameSDK.test(nil, scope).options, path_of("auth.scheme"))
     (ProjectNameConfig.shared_config["schemes"] || []).find { |s| name == s["name"] }
   end
 

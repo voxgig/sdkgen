@@ -90,7 +90,7 @@ def _provider_entry(p):
 # credential is held in time for prepare_auth, which reads it through
 # credential().
 #
-# The credential is never written into the options, so options_map()
+# The credential is never written into the options, so client.options
 # returns what the caller set. Every value this feature resolves or buys is
 # still registered with clean, which masks it in whatever the SDK emits.
 class ProjectNameSecretsFeature(ProjectNameBaseFeature):

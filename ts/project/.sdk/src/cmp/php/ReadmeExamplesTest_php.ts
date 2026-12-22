@@ -159,7 +159,7 @@ ${idFieldLines}
     // Documented SDK method names — used only to recognise the NARROW
     // signature/method-table "illustration" class.
     private const METHODS = [
-        'options_map', 'get_utility', 'prepare', 'direct',
+        'get_utility', 'prepare', 'direct',
         'data_get', 'data_set', 'match_get', 'match_set', 'make', 'get_name',
     ];
 

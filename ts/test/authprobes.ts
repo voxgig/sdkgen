@@ -342,7 +342,7 @@ for c in cases:
                               reqdata=s.get('reqdata'), cleancfg=make_clean_config({}),
                               utility=SimpleNamespace(clean_add=clean_add_util,
                                                       clean_secret=clean_secret_util),
-                              client=SimpleNamespace(options_map=lambda opts=opts: opts))
+                              client=SimpleNamespace(options=opts))
         secret = s.get('secret')
         assert not secret or not clean_secret_util(ctx, *secret), c['name']
         result, err = prepare_auth_util(ctx)
@@ -351,7 +351,7 @@ for c in cases:
         assert spec.query == s['query'], (c['name'], spec.query, s['query'])
         if not secret:
             continue
-        ctx.client = SimpleNamespace(mode='live', options_map=lambda: {})
+        ctx.client = SimpleNamespace(mode='live', options={})
         del seen[:]
         res, err = fetcher_util(ctx, 'http://127.0.0.1:%d/home' % home.server_port,
                                 {'method': 'GET', 'headers': dict(spec.headers)})
@@ -370,7 +370,7 @@ require 'json'
 require_relative 'utility/prepare_auth'
 require_relative 'utility/clean'
 ProbeSpec = Struct.new(:headers, :query)
-ProbeClient = Struct.new(:options_map)
+ProbeClient = Struct.new(:options)
 ProbeUtility = Struct.new(:clean_add, :clean_secret)
 ProbeCtx = Struct.new(:spec, :client, :point, :reqmatch, :reqdata, :utility, :cleancfg)
 cases = JSON.parse(File.read('auth-cases.json', encoding: 'UTF-8'))
@@ -398,8 +398,7 @@ foreach ($cases as $c) {
     $spec = new DemoSpec(['headers' => $c['headers'], 'query' => $c['query']]);
     foreach ($c['steps'] as $s) {
         $client = new class($s['options']) {
-            public function __construct(private array $opts) {}
-            public function options_map(): array { return $this->opts; }
+            public function __construct(public array $options) {}
         };
         $ctx = new DemoContext(['spec' => $spec, 'client' => $client, 'point' => $c['point'] ?? null,
             'reqmatch' => $s['reqmatch'] ?? null, 'reqdata' => $s['reqdata'] ?? null,

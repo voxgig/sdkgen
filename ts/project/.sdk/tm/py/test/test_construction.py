@@ -304,10 +304,9 @@ def test_construction_keyless_401():
           (sent, read, ", removed %d" % removed if removed else ""))
 
 
-# The client reads its options once, from a map of its own that options_map
-# and client.options copy on each read: a write into its options or its root
-# context's, at any depth, or a replaced entry, changes no request, and
-# neither takes another map.
+# The client reads its options once, from a map of its own that client.options
+# copies on each read: a write into its options or its root context's, at any
+# depth, or a replaced entry, changes no request, and neither takes another map.
 def test_construction_a_write_into_the_options_changes_no_request():
     sent = []
 
@@ -346,7 +345,7 @@ def test_construction_a_write_into_the_options_changes_no_request():
         root.options = at_path({"headers": {"x-probe-f": "6"}})
     call()
     assert [["x-probe-a"]] * 5 == sent
-    held = vs.getpath(client.options_map(), path_of("headers")) or {}
+    held = vs.getpath(client.options, path_of("headers")) or {}
     assert ["x-probe-a"] == [k for k in held if str(k).startswith("x-probe-")]
 
 
@@ -488,7 +487,7 @@ def test_construction_test_active_puts_the_client_in_test_mode():
     assert vs.getpath(out, OPTION["test.active"]["path"]) is True
     assert vs.getpath(out, "feature.test.active") is True, out.get("feature")
     client = ProjectNameSDK(at_path({"test": {"active": True}}))
-    assert vs.getpath(client.options_map(), "feature.test.active") is True
+    assert vs.getpath(client.options, "feature.test.active") is True
 
 
 def test_construction_a_list_replaces_its_default_whole():

@@ -795,7 +795,7 @@ class ProjectNameTestRunner
                 self::place($scope, $path, self::walk($opts, $path));
             }
         }
-        $name = self::walk(ProjectNameSDK::test(null, $scope)->options_map(), self::pathOf('auth.scheme'));
+        $name = self::walk(ProjectNameSDK::test(null, $scope)->options, self::pathOf('auth.scheme'));
         foreach (ProjectNameConfig::shared_config()['schemes'] ?? [] as $scheme) {
             if (null !== $name && $name === ($scheme['name'] ?? null)) {
                 return $scheme;

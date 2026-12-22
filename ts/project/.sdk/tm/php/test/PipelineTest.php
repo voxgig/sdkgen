@@ -36,11 +36,6 @@ class PlClient
     {
         $this->options = Runner::atPath($options);
     }
-
-    public function options_map(): array
-    {
-        return $this->options;
-    }
 }
 
 // Fake entity for the make_result list wrap: make() yields an item that
@@ -916,7 +911,7 @@ class PipelineTest extends TestCase
         try {
             $client = new ProjectNameSDK(Runner::atPath(['base' => 'http://localhost:8080', 'auth' => ['active' => false]]));
             $this->assertArrayNotHasKey('fetch', Runner::atHome($client->options)['system'] ?? []);
-            $this->assertNull(ProjectNameFetcher::systemFetch($client->options_map()));
+            $this->assertNull(ProjectNameFetcher::systemFetch($client->options));
             $this->assertTrue(ProjectNameFetcher::usesDefault(self::ctx(['client' => $client])));
         } finally {
             unset($sentinel->pipelinetest);

@@ -995,7 +995,7 @@ class TestPrimaryUtility:
 
         def subject(ctx):
             ctx.client = spec_client
-            ctx.options = spec_client.options_map()
+            ctx.options = spec_client.options
             return _unwrap(utility.make_spec(ctx))
 
         runsection('makeSpec', subject)

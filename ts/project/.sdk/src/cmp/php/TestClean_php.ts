@@ -1113,13 +1113,13 @@ class CleanTest extends TestCase
         $frule = $fclean($featured->get_root_ctx(), 'rule PLAINRULE-k7j5h3g1');
 
         // The clean registry holds every credential in plain form, and is no option.
-        $held = ${Name}TestRunner::atHome(self::construct(self::credential(self::CANARY['credential']))->options_map());
+        $held = ${Name}TestRunner::atHome(self::construct(self::credential(self::CANARY['credential']))->options);
         $heldjson = (string)json_encode($held, JSON_PARTIAL_OUTPUT_ON_ERROR);
         if ([] !== self::keys()) {
             $this->assertSame(self::CANARY['credential'], ${Name}TestRunner::walk($held, self::keys()[0]));
         }
         $this->assertSame([], self::leaks(preg_replace('/' . preg_quote(json_encode(self::CANARY['credential']), '/') . '/',
-            '', $heldjson, 1)), 'options_map carries a credential beyond the option the caller set: ' . $heldjson);
+            '', $heldjson, 1)), 'options carries a credential beyond the option the caller set: ' . $heldjson);
 
         $leaked = [];
         $excerpt = '';

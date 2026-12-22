@@ -107,11 +107,6 @@ class ProjectNameSDK
   # construction, from a map of its own, so build another client for other
   # options.
   def options
-    options_map
-  end
-
-  # What the client reads, in a copy of the caller's own.
-  def options_map
     out = ProjectNameHelpers.options_copy(@_options)
     out.is_a?(Hash) ? out : {}
   end
@@ -133,7 +128,7 @@ class ProjectNameSDK
   end
 
   # The options and the root context both hold the credential, so the
-  # client's printed form is its name alone; `options_map` is the
+  # client's printed form is its name alone; `options` is the
   # documented way to read them back.
   def to_s
     "ProjectName " + ProjectNameStruct.jsonify({ "name" => "ProjectName" })

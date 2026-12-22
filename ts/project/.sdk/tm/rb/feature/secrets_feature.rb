@@ -150,7 +150,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     # The RESOLVED credential, held in FEATURE STATE and injected into each
     # request at the transport seam. prepare_auth reads it through
     # `credential`, so `sdk.prepare(...)` agrees with what goes on the wire,
-    # and it is never written into the options: `options_map` returns what
+    # and it is never written into the options: `options` returns what
     # the caller set.
     @cred = ""
     @resolved = false

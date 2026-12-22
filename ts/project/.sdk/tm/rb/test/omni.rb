@@ -17,7 +17,7 @@
 #    the runner's provider (omni overwrites it on any ctx/args entry). A
 #    five-hook provider object HIDES the live SDK from the generated
 #    utilities that reach through it - prepare_auth via
-#    client.options_map, fetcher via client.mode, feature_add via
+#    client.options, fetcher via client.mode, feature_add via
 #    client.features. So the provider here is a READ-THROUGH view of the
 #    live SDK instance: a Hash subclass holding the omni hooks whose
 #    method calls fall through to the SDK - the ruby spelling of ts's
@@ -258,7 +258,7 @@ module ProjectNameOmni
   #
   # omni reads a provider as a mapping (`provider[:subject]`), while
   # corpus code reaches through the runpack's client as an SDK
-  # (`client.options_map`, `client.features`). The Hash half holds the
+  # (`client.options`, `client.features`). The Hash half holds the
   # hooks; every other method resolves against the live SDK instance,
   # and attribute assignment lands on it too.
   class SdkProvider < ::Hash
@@ -357,7 +357,7 @@ module ProjectNameOmni
       ctx.utility = utility
       # A context starts with no step output; a case may set some, such as the auth step's mark.
       ctx.out.merge!(ctxmap['out']) if ctxmap['out'].is_a?(::Hash)
-      ctx.options = sdk.options_map if ctx.options.nil?
+      ctx.options = sdk.options if ctx.options.nil?
       ObjView.new(ctx)
     end
 

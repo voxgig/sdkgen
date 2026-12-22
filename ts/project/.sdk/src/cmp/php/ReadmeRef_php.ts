@@ -142,9 +142,9 @@ entity's match, such as a parent path parameter.
     })
 
 
-    Content(`#### \`options_map(): array\`
+    Content(`#### \`options: array\`
 
-Return a deep copy of the current SDK options.
+A readonly property: a copy of the SDK options as construction validated them.
 
 #### \`get_utility(): ${model.const.Name}Utility\`
 

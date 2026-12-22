@@ -143,7 +143,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
     // `prepare(...)` then hands back a request with no credential AND no
     // error, the silent authenticate-as-nobody shape this feature exists to
     // prevent. What it does deliver is the cost: the vault secret parked in
-    // a map every consumer can read and `options_map()` hands out, even
+    // a map every consumer can read and `$client->options` hands out, even
     // when `auth: null` says no credential may be sent at all.
     //
     // So `prepare(...)` reflects the OPTIONS, as it always has: an explicit

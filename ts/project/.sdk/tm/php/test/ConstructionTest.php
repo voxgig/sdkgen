@@ -390,7 +390,7 @@ class ConstructionTest extends TestCase
     }
 
     // The client reads its options once, at construction, from a map of its
-    // own that options_map() copies. Its options take no write and no new
+    // own that $client->options copies. Its options take no write and no new
     // map, and a write into that copy or into the root context's options, at
     // any depth, or a new map assigned there, changes no request, whether
     // sent directly or by an operation's steps.
@@ -447,7 +447,7 @@ class ConstructionTest extends TestCase
         }
         $held = Runner::atHome($client->options);
         $this->assertSame([self::KEYLESS_BASE, null], [$held['base'] ?? null, $held['headers']['x-probe-b'] ?? null]);
-        $copy = $client->options_map();
+        $copy = $client->options;
         self::place($copy, Runner::pathOf('headers') . '.x-probe-b', '2');
         self::place($copy, Runner::pathOf('base'), $written);
         $call();
@@ -458,7 +458,7 @@ class ConstructionTest extends TestCase
         $root->options = Runner::atPath(['base' => $written, 'headers' => ['x-probe-c' => '3']]);
         $call();
         $this->assertSame(array_fill(0, 8, ['keyless.example.test', ['x-probe-a']]), $sent);
-        $read = Runner::atHome($client->options_map());
+        $read = Runner::atHome($client->options);
         $this->assertSame([self::KEYLESS_BASE, ['x-probe-a']], [$read['base'] ?? null, array_values(array_filter(
             array_keys($read['headers'] ?? []), fn($k) => str_starts_with((string)$k, 'x-probe-')))]);
     }
@@ -662,7 +662,7 @@ class ConstructionTest extends TestCase
         $this->assertTrue(Runner::walk($out, ProjectNameSchema::option()['test.active']['path']));
         $this->assertTrue(Runner::walk($out, 'feature.test.active'), json_encode(Runner::walk($out, 'feature')));
         $client = new ProjectNameSDK(Runner::atPath(['test' => ['active' => true]]));
-        $this->assertTrue(Runner::walk($client->options_map(), 'feature.test.active'));
+        $this->assertTrue(Runner::walk($client->options, 'feature.test.active'));
     }
 
     public function test_construction_test_keeps_a_feature_given_in_extend(): void

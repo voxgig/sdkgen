@@ -138,9 +138,9 @@ entity's match, such as a parent path parameter.
     })
 
 
-    Content(`#### \`options_map() -> dict\`
+    Content(`#### \`options -> dict\`
 
-Return a deep copy of the current SDK options.
+A property: a deep copy of the current SDK options, made on each read.
 
 #### \`get_utility() -> Utility\`
 

@@ -252,7 +252,7 @@ def _cases():
 
                 if "raw" == rb.get("kind") and writes:
                     def run(client, net, accessor=accessor, opname=opname, point=point):
-                        bounded = ProjectNameSDK(at_path({"base": at_home(client.options_map()).get("base"),
+                        bounded = ProjectNameSDK(at_path({"base": at_home(client.options).get("base"),
                                                           "auth": {"active": False},
                                                           "limit": {"buffer": 1024}}))
                         net.answer("application/json", b'{"id":"p1"}')

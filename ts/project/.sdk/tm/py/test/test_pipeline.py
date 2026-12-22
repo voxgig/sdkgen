@@ -710,10 +710,7 @@ class TestPrepareAuth:
 
     class _AuthClient:
         def __init__(self, options):
-            self._options = options
-
-        def options_map(self):
-            return self._options
+            self.options = options
 
     # Fake client so the exact options shape is controlled. A context with no
     # table and no options of its own reads its client's.

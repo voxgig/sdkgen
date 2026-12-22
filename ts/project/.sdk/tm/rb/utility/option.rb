@@ -74,7 +74,7 @@ module ProjectNameUtilities
     root = client.respond_to?(:get_root_ctx) ? client.get_root_ctx : nil
     table = root.respond_to?(:optable) ? root.optable : nil
     return table[entry["slot"]] if options.nil? && !table.nil?
-    options = client.options_map if options.nil? && client.respond_to?(:options_map)
+    options = client.options if options.nil? && client.respond_to?(:options)
     return entry["derive"].call(options) unless entry["derive"].nil?
     return entry["default"] if entry["active"] == false
     given(options, entry)

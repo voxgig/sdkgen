@@ -72,9 +72,9 @@ def _untabled(ctx: Any, entry: dict[str, Any]) -> Any:
     table = getattr(getattr(client, "_rootctx", None), "optable", None)
     if options is None and table is not None:
         return table[entry["slot"]]
-    options_map = getattr(client, "options_map", None)
-    if options is None and callable(options_map):
-        options = options_map()
+    held = getattr(client, "options", None) if options is None else None
+    if isinstance(held, dict):
+        options = held
     derive = entry.get("derive")
     if derive is not None:
         return derive(options)

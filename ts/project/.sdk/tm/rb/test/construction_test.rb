@@ -318,14 +318,14 @@ class ConstructionTest < Minitest::Test
     call.call
   end
 
-  # The client reads its options once, from a map of its own that options_map
+  # The client reads its options once, from a map of its own that options
   # copies: a write into the copy, at any depth or into a string, changes no
   # request.
   def test_construction_a_write_into_the_options_changes_no_request
     sent = []
     client, call = probe_client(sent)
     call.call
-    copy = client.options_map
+    copy = client.options
     ProjectNameStruct.getpath(copy, RUNNER.path_of("headers"))["x-probe-b"] = "2"
     ProjectNameStruct.getpath(copy, RUNNER.path_of("base")) << "/written"
     call.call
@@ -333,9 +333,9 @@ class ConstructionTest < Minitest::Test
     (up.empty? ? copy : ProjectNameStruct.getpath(copy, up.join(".")))[key] = "https://written.example.test"
     call.call
     assert_equal 3, sent.length
-    held = ProjectNameStruct.getpath(client.options_map, RUNNER.path_of("headers")) || {}
+    held = ProjectNameStruct.getpath(client.options, RUNNER.path_of("headers")) || {}
     assert_equal ["x-probe-a"], held.keys.select { |k| k.to_s.start_with?("x-probe-") }
-    assert_equal "https://keyless.example.test", ProjectNameStruct.getpath(client.options_map, RUNNER.path_of("base"))
+    assert_equal "https://keyless.example.test", ProjectNameStruct.getpath(client.options, RUNNER.path_of("base"))
   end
 
 
@@ -471,7 +471,7 @@ class ConstructionTest < Minitest::Test
     assert_equal true, RUNNER.walk(out, ProjectNameUtilities::OPTION["test.active"]["path"])
     assert_equal true, RUNNER.walk(out, "feature.test.active"), out["feature"].inspect
     client = ProjectNameSDK.new(RUNNER.at_path({ "test" => { "active" => true } }))
-    assert_equal true, RUNNER.walk(client.options_map, "feature.test.active")
+    assert_equal true, RUNNER.walk(client.options, "feature.test.active")
   end
 
   def test_construction_a_list_replaces_its_default_whole

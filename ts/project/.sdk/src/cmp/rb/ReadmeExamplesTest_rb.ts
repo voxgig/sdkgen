@@ -154,7 +154,7 @@ ${idFieldLines}
 
   # Documented SDK method names — used only to recognise the NARROW
   # signature/method-table "illustration" class.
-  METHODS = %w[options_map get_utility prepare direct data_get data_set match_get match_set make get_name]
+  METHODS = %w[options get_utility prepare direct data_get data_set match_get match_set make get_name]
 
   # The client VARIABLE, not the word: a gem or package name carries the word
   # between hyphens (voxgig-sdk-multifon-client-sdk).

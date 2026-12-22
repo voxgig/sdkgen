@@ -26,7 +26,7 @@ class PipelineTest < Minitest::Test
       @options = options
     end
 
-    def options_map
+    def options
       out = ProjectNameStruct.clone(@options)
       out.is_a?(Hash) ? out : {}
     end
@@ -39,7 +39,7 @@ class PipelineTest < Minitest::Test
       "client" => client || @client,
       "utility" => utility,
     }, nil)
-    ctx.options = ctx.client.options_map if ctx.options.nil? && ctx.client.respond_to?(:options_map)
+    ctx.options = ctx.client.options if ctx.options.nil? && ctx.client.respond_to?(:options)
     ctx
   end
 

@@ -56,7 +56,7 @@ class SecretsFeatureTest < Minitest::Test
   # because a test's auth switched off leaves no name to read.
   CREDNAME = begin
     auth = ProjectNameTestRunner.at_home(ProjectNameSDK.test(nil,
-      ProjectNameTestRunner.keyed({}) || {}).options_map)["auth"]
+      ProjectNameTestRunner.keyed({}) || {}).options)["auth"]
     name = auth.is_a?(Hash) ? auth["name"] : nil
     if name.is_a?(String) && !name.empty?
       "header" == CREDIN ? name.downcase : name
@@ -70,7 +70,7 @@ class SecretsFeatureTest < Minitest::Test
   # space-joined. The query and the cookie take the key as it is.
   CREDFORM = begin
     auth = "header" == CREDIN ? ProjectNameTestRunner.at_home(ProjectNameSDK.test(nil,
-      ProjectNameTestRunner.keyed({}) || {}).options_map)["auth"] : {}
+      ProjectNameTestRunner.keyed({}) || {}).options)["auth"] : {}
     auth = {} unless auth.is_a?(Hash)
     prefix = auth["prefix"].is_a?(String) ? auth["prefix"] : ""
     { "prefix" => prefix, "basic" => "basic" == (SCHEME || {})["kind"] }
@@ -499,7 +499,7 @@ class SecretsFeatureTest < Minitest::Test
     client = secrets_client(wire, { "feature" => secrets_opts })
 
     # Before any op, nothing has been resolved.
-    assert_includes [nil, ""], ProjectNameTestRunner.walk(client.options_map, ProjectNameTestRunner.path_of(CREDID))
+    assert_includes [nil, ""], ProjectNameTestRunner.walk(client.options, ProjectNameTestRunner.path_of(CREDID))
 
     drive_op(client, wire)
 
@@ -774,7 +774,7 @@ class SecretsFeatureTest < Minitest::Test
       "auth switched off must suppress the credential, got #{wire.api[0]['auth'].inspect}"
 
     # The switch survives option validation.
-    assert_equal false, ProjectNameTestRunner.walk(client.options_map, ProjectNameTestRunner.path_of("auth.active"))
+    assert_equal false, ProjectNameTestRunner.walk(client.options, ProjectNameTestRunner.path_of("auth.active"))
   ensure
     clearenv(CREDKEY)
   end
@@ -1021,7 +1021,7 @@ class SecretsFeatureTest < Minitest::Test
     clearenv("REFRESH_TOKEN")
   end
 
-  # options_map returns what the caller set, and clean still masks every
+  # options returns what the caller set, and clean still masks every
   # token the exchange bought.
   def test_a_bought_token_is_held_by_the_feature_not_the_options
     setenv("REFRESH_TOKEN", "REFRESH01")
@@ -1041,10 +1041,10 @@ class SecretsFeatureTest < Minitest::Test
     assert_credential(wire.api[1]["auth"], "ACCESS02")
     assert_equal "ACCESS02", secrets_feature_of(client).credential
 
-    held = client.options_map
+    held = client.options
     heldjson = JSON.generate(held) rescue held.inspect
     ["REFRESH01", "ACCESS01", "ACCESS02"].each do |secret|
-      refute_includes heldjson, secret, "options_map carries #{secret}"
+      refute_includes heldjson, secret, "options carries #{secret}"
     end
 
     said = client.get_utility.clean.call(client.get_root_ctx, "bought ACCESS01, then ACCESS02")
@@ -1532,7 +1532,7 @@ class SecretsFeatureTest < Minitest::Test
     assert_includes res["err"].to_s, "blocked POST /api/auth/token"
     seen["getonly"] += 1
 
-    # The client credentials stay in the feature: options_map and an error
+    # The client credentials stay in the feature: options and an error
     # hold none of them. Bought, refused, and the second purchase fails:
     # the refusal is the answer. Then the first purchase fails.
     wire = Wire.new
@@ -1550,7 +1550,7 @@ class SecretsFeatureTest < Minitest::Test
     assert_includes broken["err"].to_s, "token exchange failed: 500"
 
     surfaces = [
-      (JSON.generate(client.options_map) rescue client.options_map.inspect),
+      (JSON.generate(client.options) rescue client.options.inspect),
       failed.inspect,
       broken.inspect,
       broken["err"].to_s,

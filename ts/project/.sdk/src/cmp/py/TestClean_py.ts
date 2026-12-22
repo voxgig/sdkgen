@@ -335,7 +335,7 @@ def _construct(opts):
 # written on the transport's own copy, which no diagnostic reads.
 def _signs():
     sdk = _construct(credential(CANARY["credential"], CANARY["secret"]))
-    name = (at_home(sdk.options_map()).get("auth") or {}).get("scheme")
+    name = (at_home(sdk.options).get("auth") or {}).get("scheme")
     schemes = (sdk.get_root_ctx().config or {}).get("schemes") or []
     return "hmac" == next((s.get("kind") for s in schemes if name == s.get("name")), None)
 
@@ -909,12 +909,12 @@ class TestClean:
         frule = fclean(froot, "rule PLAINRULE-k7j5h3g1")
 
         # The clean registry holds every credential in plain form, and is no option.
-        held = at_home(_construct(credential(CANARY["credential"])).options_map())
+        held = at_home(_construct(credential(CANARY["credential"])).options)
         optsjson = json.dumps(held, default=str)
         if KEYS:
             assert walk(held, KEYS[0]) == CANARY["credential"], optsjson
         assert _leaks(optsjson.replace(json.dumps(CANARY["credential"]), "", 1)) == [], \\
-            "options_map() carries a credential beyond the option the caller set: " + optsjson
+            "client.options carries a credential beyond the option the caller set: " + optsjson
 
         leaked = [(name, _leaks(text)) for name, text in sinks]
         leaked = [(name, found) for name, found in leaked if 0 < len(found)]

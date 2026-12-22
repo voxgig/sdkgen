@@ -86,8 +86,8 @@ class ProjectNameOption
                 return $table[$entry['slot']] ?? null;
             }
         }
-        if (null === $options && is_object($client) && method_exists($client, 'options_map')) {
-            $options = $client->options_map();
+        if (null === $options && is_object($client) && property_exists($client, 'options')) {
+            $options = $client->options;
         }
         if (isset($entry['derive'])) {
             return self::allowSet(self::given($options, self::entry($entry['derive'])));

@@ -94,11 +94,6 @@ class FtClient
         $this->options = $options;
     }
 
-    public function options_map(): array
-    {
-        return $this->options;
-    }
-
     public function get_utility(): ProjectNameUtility
     {
         return $this->utility;

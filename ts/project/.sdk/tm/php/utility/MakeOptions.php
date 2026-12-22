@@ -580,7 +580,7 @@ class ProjectNameMakeOptions
         }
         $featureorder = array_merge($featureorder, $names);
 
-        // Beside the options, not in them: options_map hands them to callers.
+        // Beside the options, not in them: $client->options hands them to callers.
         $ctx->cleancfg = $cleancfg;
 
         // Again over the merged result: the config's own defaults can carry one.

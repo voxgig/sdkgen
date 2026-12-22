@@ -636,11 +636,11 @@ class ${Name}CleanTest < Minitest::Test
     frule = fclean.call(featured.get_root_ctx, "rule PLAINRULE-k7j5h3g1")
 
     # The clean registry holds every credential in plain form, and is no option.
-    held = ${Name}TestRunner.at_home(construct(credential(CANARY["credential"])).options_map)
+    held = ${Name}TestRunner.at_home(construct(credential(CANARY["credential"])).options)
     heldjson = JSON.generate(held) rescue held.inspect
     assert_equal CANARY["credential"], ${Name}TestRunner.walk(held, KEYS[0]) unless KEYS.empty?
     assert_equal [], Sweep.leaks(heldjson.sub(CANARY["credential"].to_json, "")),
-      "options_map carries a credential beyond the option the caller set: #{heldjson}"
+      "options carries a credential beyond the option the caller set: #{heldjson}"
 
     leaked = sinks
       .map { |s| [s["name"], Sweep.leaks(s["text"])] }

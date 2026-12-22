@@ -697,7 +697,7 @@ class PrimaryUtilityTest extends TestCase
 
         $this->runsection('makeRequest', function (array $ctxmap) use ($client, $utility) {
             $ctx = ProjectNameOmni::ctx_from_map($ctxmap, $client, $utility);
-            $ctx->options = $client->options_map();
+            $ctx->options = $client->options;
 
             [$_, $err] = ($utility->make_request)($ctx);
 
@@ -811,7 +811,7 @@ class PrimaryUtilityTest extends TestCase
 
         $this->runsection('makeSpec', function (array $ctxmap) use ($spec_client, $spec_utility, $utility) {
             $ctx = ProjectNameOmni::ctx_from_map($ctxmap, $spec_client, $spec_utility);
-            $ctx->options = $spec_client->options_map();
+            $ctx->options = $spec_client->options;
 
             [$_, $err] = ($utility->make_spec)($ctx);
 

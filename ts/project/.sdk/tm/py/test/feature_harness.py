@@ -142,9 +142,6 @@ class _Client:
         self.features = []
         self.options = options
 
-    def options_map(self):
-        return self.options
-
 
 # Which request argument an operation reads, as the generated operation
 # declares it.

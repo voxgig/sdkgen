@@ -710,7 +710,7 @@ class PrimaryUtilityTest < Minitest::Test
 
     subject = lambda do |ctx|
       ctx.client = spec_client
-      ctx.options = spec_client.options_map
+      ctx.options = spec_client.options
       unwrap(@utility.make_spec.call(ctx))
     end
 

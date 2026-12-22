@@ -17,7 +17,7 @@
 #    the runner's provider (omni overwrites it on any ctx/args map entry).
 #    A five-hook provider object HIDES the live SDK from the generated
 #    utilities that reach through it - prepare_auth via
-#    client.options_map(), fetcher via client.mode, feature_add appending
+#    client.options, fetcher via client.mode, feature_add appending
 #    to client.features. So the provider here is a READ-THROUGH view of
 #    the live SDK instance: a dict subclass holding the omni hooks whose
 #    attribute access falls through to the SDK, the python spelling of
@@ -193,7 +193,7 @@ class SdkProvider(dict):
 
     omni reads a provider as a mapping (`provider.get('subject')`), while
     corpus code reaches through the runpack's client as an SDK
-    (`client._utility`, `client.options_map()`). The dict half holds the
+    (`client._utility`, `client.options`). The dict half holds the
     hooks; everything else resolves against the live SDK instance, and
     attribute assignment lands on it too.
     """
@@ -307,7 +307,7 @@ def _sdkhooks(sdk):
         if isinstance(ctxmap.get('out'), dict):
             ctx.out.update(ctxmap['out'])
         if ctx.options is None:
-            ctx.options = sdk.options_map()
+            ctx.options = sdk.options
         return CtxView(ctx)
 
     def inject(options, store):

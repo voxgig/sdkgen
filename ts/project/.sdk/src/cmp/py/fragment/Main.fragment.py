@@ -123,17 +123,13 @@ class ProjectNameSDK:
         read; the property takes no assignment. The client reads each one
         once, at construction, from a map of its own, so build another client
         for other options."""
-        return self.options_map()
-
-    def __repr__(self):
-        return "ProjectNameSDK(mode=" + repr(self.mode) + ")"
-
-    # What the client reads, in a copy of the caller's own.
-    def options_map(self):
         out = vs.clone(self._options)
         if isinstance(out, dict):
             return out
         return {}
+
+    def __repr__(self):
+        return "ProjectNameSDK(mode=" + repr(self.mode) + ")"
 
     def get_utility(self):
         return ProjectNameUtility.copy(self._utility)
