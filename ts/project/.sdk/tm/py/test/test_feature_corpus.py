@@ -27,6 +27,7 @@ import pytest
 from projectname_sdk import ProjectNameSDK
 from projectname_sdk.config import shared_config
 from projectname_sdk.schema import OPTION
+from test.runner import path_of, place, translated as translate_options
 
 _TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -125,106 +126,44 @@ def _scripted_fetcher(res, sent=None, at=None, got=None):
     return fetcher
 
 
-# Each option by its id and by each path it was set at, and each feature's
-# options by the key its source reads.
-BYNAME = {}
-BYKEY = {}
-for _id, _entry in OPTION.items():
-    BYNAME[_id] = _entry
-    for _was in _entry.get("was") or []:
-        BYNAME[_was] = _entry
-    if _entry.get("feature") is not None:
-        BYKEY[_entry["feature"] + "." + str(_entry.get("key"))] = _entry
-NAMES = list(BYNAME.keys())
-
-
-def _path_of(name):
-    """Where this SDK sets an option, by its id; a name no option has, beneath
-    one that has, follows it."""
-    heads = sorted([n for n in NAMES if name == n or name.startswith(n + ".")], key=lambda n: -len(n))
-    return name if not heads else BYNAME[heads[0]]["path"] + name[len(heads[0]):]
-
-
-def _place(node, path, value, replace=False):
-    """A value at a dotted path, merged with a map already there unless it replaces it."""
-    keys = path.split(".")
-    for key in keys[:-1]:
-        if not isinstance(node.get(key), dict):
-            node[key] = {}
-        node = node[key]
-    here = node.get(keys[-1])
-    node[keys[-1]] = {**here, **value} \
-        if not replace and isinstance(here, dict) and isinstance(value, dict) else value
-
-
 def _translated(kase):
-    """A case names an option by its id, or a path it was set at (D36): each
-    is placed where this SDK sets it, before tokens are read, so a token stays
-    as the case wrote it. A feature's own key is renamed within its entry
-    while the option stays in the feature's block."""
-    options = {}
-
-    def visit(node, prefix):
-        for key, value in node.items():
-            name = key if "" == prefix else prefix + "." + key
-            if isinstance(value, dict) and 0 < len(value) and \
-                    any(n.startswith(name + ".") for n in NAMES):
-                visit(value, name)
-            else:
-                _place(options, _path_of(name), value)
-
-    visit(kase.get("options") or {}, "")
-
-    block = _path_of("feature") + "."
-
-    def entry(item):
-        if not isinstance(item, dict) or not isinstance(item.get("name"), str):
-            return item
-        own = block + item["name"] + "."
-        out = {}
-        for key, val in item.items():
-            opt = None if "name" == key else (
-                BYNAME.get("feature." + item["name"] + "." + key) or BYKEY.get(item["name"] + "." + key))
-            if opt is None:
-                out[key] = val
-            elif opt["path"].startswith(own):
-                _place(out, opt["path"][len(own):], val)
-            else:
-                _place(options, opt["path"], val)
-        return out
-
-    feature = kase.get("feature")
-    if isinstance(feature, list):
-        feature = [entry(item) for item in feature]
+    """A case names an option by its id, or a path it was set at, and may give
+    it in a former form: each is placed where this SDK sets it, before tokens
+    are read, so a token stays as the case wrote it."""
+    options = translate_options(dict(kase.get("options") or {}, feature=kase.get("feature")))
+    keys = path_of("feature").split(".")
+    holder = options
+    for key in keys[:-1]:
+        holder = holder.get(key) if isinstance(holder, dict) else None
+    feature = holder.pop(keys[-1], None) if isinstance(holder, dict) else None
     return dict(kase, options=options, feature=feature)
+
+
+def _scripted(feature):
+    """A case's features, with the mock transport off where the case names no
+    test feature itself, so test mode answers from the case's script."""
+    if "test" not in (shared_config().get("feature") or {}) or \
+            (feature is not None and not isinstance(feature, list)) or \
+            any(isinstance(item, dict) and "test" == item.get("name") for item in feature or []):
+        return feature
+    return list(feature or []) + [{"name": "test", "active": False}]
 
 
 def _client(kase, sent=None, at=None, got=None):
     """Build a client the way a caller would.
 
-    ProjectNameSDK(...), not ProjectNameSDK.test(...): the `test` feature is
-    transport: 'base' and REPLACES the transport, so a client in test mode
-    would shadow the script.
+    A case's `options` are client options beside its features: a credential,
+    a seam, even `test` itself. A key a token became is a dotted path.
     """
-    # "test" here is the OPTION, not the `test` FEATURE. It says "this
-    # client is not live", which is what makes a REQUIRED OpenAPI server
-    # variable resolve to a deterministic test-<name> rather than raise at
-    # construction (see make_options). It installs no transport, so the
-    # scripted fetcher still stands - the FEATURE is transport: 'base' and
-    # would shadow it, which is why this cannot just turn the feature on.
-    # A case's `options` are client options beside its features: a
-    # credential, a seam, even `test` itself. A key a token became is a
-    # dotted path.
     opts = {}
-    _place(opts, _path_of("test.active"), True)
+    place(opts, path_of("test.active"), True)
     given = {}
     for key, val in (kase.get("options") or {}).items():
-        _place(given, key, val)
+        place(given, key, val)
     opts.update(given)
-    if kase.get("feature") is not None:
-        _place(opts, _path_of("feature"), kase["feature"], True)
-    _place(opts, _path_of("utility"),
-           {"fetcher": _scripted_fetcher(kase.get("res"), sent, at, got)}, True)
+    place(opts, path_of("feature"), _scripted(kase.get("feature")), True)
+    place(opts, path_of("utility"),
+          {"fetcher": _scripted_fetcher(kase.get("res"), sent, at, got)}, True)
     return ProjectNameSDK(opts)
 
 
@@ -739,11 +678,11 @@ def _run_binary_case(kase, ref):
     sent = []
     opts = {}
     for key, val in (kase.get("options") or {}).items():
-        _place(opts, key, val)
-    _place(opts, _path_of("test.active"), True)
-    _place(opts, _path_of("feature"), kase.get("feature"), True)
-    _place(opts, _path_of("utility"),
-           {"fetcher": _bytes_fetcher(kase.get("res") or [{"status": 200, "body": ""}], sent)}, True)
+        place(opts, key, val)
+    place(opts, path_of("test.active"), True)
+    place(opts, path_of("feature"), _scripted(kase.get("feature")), True)
+    place(opts, path_of("utility"),
+          {"fetcher": _bytes_fetcher(kase.get("res") or [{"status": 200, "body": ""}], sent)}, True)
     client = ProjectNameSDK(opts)
 
     ent = getattr(client, ref["accessor"])()
@@ -868,18 +807,32 @@ def _run_case(kase, by_key, feature=None):
 
 
 def _option_tokens():
-    """#WAS and #NOW: an option's earlier path and the path it is set at now;
-    #RETIRED: an option that is retired; #REQUIRED: one that is required."""
+    """#WAS and #NOW: a former path of one option alone, and the path that
+    option is set at now; #RETIRED: an option that is retired; #REQUIRED: one
+    that is required. Each is one a case's options can hold: none is in the
+    feature or utility map, which its client is given whole."""
+    whole = [path_of("feature"), path_of("utility")]
+
+    def held(path):
+        return not any(path == at or path.startswith(at + ".") for at in whole)
+
     entries = [OPTION[id] for id in sorted(OPTION)]
+
+    def sole(path):
+        return held(path) and 1 == len([e for e in entries
+                                        if e["active"] is True and path in (e.get("was") or [])])
+
     tokens = {}
-    moved = next((e for e in entries if e["active"] is True and 0 < len(e.get("was") or [])), None)
+    moved = next((e for e in entries if e["active"] is True and held(e["path"])
+                  and any(sole(was) for was in e.get("was") or [])), None)
     if moved is not None:
-        tokens["#WAS"] = moved["was"][0]
+        tokens["#WAS"] = next(was for was in moved["was"] if sole(was))
         tokens["#NOW"] = moved["path"]
-    retired = next((e for e in entries if e.get("retired") is not None), None)
+    retired = next((e for e in entries if e.get("retired") is not None and held(e["path"])), None)
     if retired is not None:
         tokens["#RETIRED"] = retired["path"]
-    required = next((e for e in entries if e["active"] is True and e["required"] is True), None)
+    required = next((e for e in entries if e["active"] is True and e["required"] is True
+                     and held(e["path"])), None)
     if required is not None:
         tokens["#REQUIRED"] = required["path"]
     return tokens

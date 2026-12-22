@@ -37,7 +37,7 @@ FEATURE_RUNS = {
     "proxy": {"options": {"url": "http://proxy.concurrency.test:3128"}, "count": "routed"},
     "ratelimit": {"options": {"rate": 1000000}},
     "rbac": {"options": {"rules": {"*": "read"}, "permissions": ["read"]}, "count": "allowed"},
-    "retry": {"options": {"retries": 1, "minDelay": 0, "maxDelay": 0}, "answer": "fail",
+    "retry": {"options": {"count": 1, "delay": {"min": 0, "max": 0}}, "answer": "fail",
               "count": "attempts"},
     "streaming": {"count": "opened"},
     "telemetry": {"count": "spans"},
@@ -77,9 +77,9 @@ def _live_client():
         }, None
 
     return ProjectNameSDK(at_path({
-        "auth": None,
+        "auth": {"active": False},
         "base": "http://concurrency.test/api",
-        "allow": {"op": "direct"},
+        "allow": {"op": ["direct"]},
         "system": {"fetch": fetch},
     }))
 
@@ -132,7 +132,7 @@ def _feature_fetch(answer):
 # A live client with the named feature active, or with none where name is None.
 def _feature_client(name, run):
     options = {
-        "auth": None,
+        "auth": {"active": False},
         "base": "http://concurrency.test/api",
         "system": {"fetch": _feature_fetch(run.get("answer"))},
     }

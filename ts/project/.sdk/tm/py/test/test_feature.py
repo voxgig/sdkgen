@@ -1005,7 +1005,7 @@ class TestActionKeys:
     def test_rbac_an_action_under_a_sensitive_key_is_masked_in_the_record(self):
         h = make_client([{"name": "rbac", "options": {
             "rules": {"episode.load:audio": "held"}, "permissions": []}}],
-            cleancfg=clean_config(keys="action"))
+            cleancfg=clean_config(keys=["action"]))
         res = h.op(entity="episode", op="load", reqmatch=self.AUDIO)
         assert res["error"].code == "rbac_denied"
         assert h.client._rbac["last"]["action"] == "[redacted]"
@@ -1013,7 +1013,7 @@ class TestActionKeys:
     @pytest.mark.skipif(not has_feature("metrics"), reason="metrics not in this SDK")
     def test_metrics_an_action_under_a_sensitive_key_is_masked_in_the_bucket_name(self):
         h = make_client([{"name": "metrics", "options": {}}],
-                        cleancfg=clean_config(keys="action"))
+                        cleancfg=clean_config(keys=["action"]))
         h.op(entity="episode", op="load", reqmatch=self.AUDIO)
         assert list(h.client._metrics["ops"].keys()) == ["episode.load:[redacted]"]
 
@@ -1021,7 +1021,7 @@ class TestActionKeys:
     def test_cost_an_action_under_a_sensitive_key_is_masked_in_the_bucket_name(self):
         h = make_client([{"name": "cost", "options": {
             "rates": {"episode.load:audio": 5, "*": 1}}}],
-            cleancfg=clean_config(keys="action"))
+            cleancfg=clean_config(keys=["action"]))
         h.op(entity="episode", op="load", reqmatch=self.AUDIO)
         assert h.client._cost["ops"] == {
             "episode.load:[redacted]": {"calls": 1, "amount": 5}}
@@ -1542,7 +1542,7 @@ def test_l7_a_transfer_is_timed_by_its_limits_not_the_deadline():
     base = "http://127.0.0.1:" + str(server.server_address[1])
     # An idle limit well above the trickle's pace, so a loaded machine cannot
     # read a slow tick as a stall.
-    client = ProjectNameSDK(at_path({"base": base, "auth": None, "feature": {
+    client = ProjectNameSDK(at_path({"base": base, "auth": {"active": False}, "feature": {
         "timeout": {"active": True, "ms": 50}, "binary": {"idle": 400}}}))
 
     def fetch(path, transfer):

@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.spec import ProjectNameSpec
 from projectname_sdk.utility.graphql import GRAPHQL_CONTENT_TYPE
-from projectname_sdk.utility.option import DERIVED, OPTION, allows, option
+from projectname_sdk.utility.option import DERIVED, OPTION, allows, listed, option
 from projectname_sdk.utility.media import chosen_media, declared_media
 
 if TYPE_CHECKING:
@@ -59,7 +59,7 @@ def make_spec_util(ctx: ProjectNameContext) -> tuple[ProjectNameSpec | None, Any
         return None, ctx.make_error("spec_method_allow",
             'Method "' + str(ctx.spec.method) + '" not allowed by SDK option ' +
             OPTION["allow.method"]["path"] + ' value: "' +
-            str(option(ctx, OPTION["allow.method"])) + '"')
+            listed(option(ctx, OPTION["allow.method"])) + '"')
 
     ctx.spec.params = utility.prepare_params(ctx)
     ctx.spec.query = utility.prepare_query(ctx)

@@ -17,19 +17,19 @@ class TestNetsim:
         res = sdk.direct({"path": "/ping"})
         assert res["ok"] is False, "offline network must fail the call"
 
-    def test_fail_status_simulation_surfaces_the_error_status(self):
-        sdk = ProjectNameSDK.test({"net": {"failTimes": 1, "failStatus": 503}})
+    def test_a_simulated_failure_surfaces_its_status(self):
+        sdk = ProjectNameSDK.test({"net": {"fail": {"times": 1, "status": 503}}})
         res = sdk.direct({"path": "/ping"})
         assert res["ok"] is False
         assert res["status"] == 503, "simulated failure status is surfaced"
 
     def test_the_mock_offers_no_text(self):
-        for opts in (None, {"net": {"failTimes": 1, "failStatus": 503}}):
+        for opts in (None, {"net": {"fail": {"times": 1, "status": 503}}}):
             res = ProjectNameSDK.test(opts).direct({"path": "/ping"})
             assert "text" not in res, "a test-mode result has no text"
 
     def test_error_times_simulation_yields_a_connection_error(self):
-        sdk = ProjectNameSDK.test({"net": {"errorTimes": 1}})
+        sdk = ProjectNameSDK.test({"net": {"error": {"times": 1}}})
         res = sdk.direct({"path": "/ping"})
         assert res["ok"] is False
         assert res.get("err") is not None
@@ -37,7 +37,7 @@ class TestNetsim:
 
     def test_latency_simulation_delays_the_request(self):
         delay = 60
-        sdk = ProjectNameSDK.test({"net": {"latency": delay}})
+        sdk = ProjectNameSDK.test({"net": {"latency": {"min": delay, "max": delay}}})
         start = time.time()
         sdk.direct({"path": "/ping"})
         elapsed = (time.time() - start) * 1000
@@ -47,7 +47,7 @@ class TestNetsim:
 
     def test_injectable_sleep_keeps_latency_deterministic(self):
         slept = []
-        sdk = ProjectNameSDK.test({"net": {"latency": 250,
+        sdk = ProjectNameSDK.test({"net": {"latency": {"min": 250, "max": 250},
                                            "sleep": slept.append}})
         sdk.direct({"path": "/ping"})
         assert slept == [250]

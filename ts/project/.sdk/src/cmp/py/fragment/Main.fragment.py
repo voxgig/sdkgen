@@ -5,7 +5,7 @@ from projectname_sdk.core.utility_type import ProjectNameUtility
 from projectname_sdk.core.spec import ProjectNameSpec
 from projectname_sdk.core import helpers
 from projectname_sdk.utility.option import (
-    DERIVED, OPTION, allows, feature_option, feature_path, option)
+    DERIVED, OPTION, allows, feature_option, feature_path, listed, option)
 from projectname_sdk.utility.param import direct_params
 from projectname_sdk.utility.result_body import unreadable_body
 from projectname_sdk.utility.media import header_value, is_binary_response
@@ -172,7 +172,7 @@ class ProjectNameSDK:
             raise ctx.make_error("spec_method_allow",
                 'Method "' + method + '" not allowed by SDK option ' +
                 OPTION["allow.method"]["path"] + ' value: "' +
-                str(option(ctx, OPTION["allow.method"])) + '"')
+                listed(option(ctx, OPTION["allow.method"])) + '"')
 
         params = direct_params(ctx, path, helpers.to_map(vs.getprop(fetchargs, "params")))
         query = helpers.to_map(vs.getprop(fetchargs, "query"))
@@ -246,7 +246,7 @@ class ProjectNameSDK:
             "err": Exception(
                 "ProjectNameSDK: " + op + ": operation not allowed by"
                 " SDK option " + OPTION["allow.op"]["path"] +
-                ' value: "' + str(allow_op) + '"'),
+                ' value: "' + listed(allow_op) + '"'),
         }
 
     # Ungated request path shared by direct and graphql, each of which checks

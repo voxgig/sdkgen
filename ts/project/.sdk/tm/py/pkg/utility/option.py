@@ -19,6 +19,13 @@ def allows(names: set[str] | None, item: Any) -> bool:
     return isinstance(item, str) and names is not None and item.upper() in names
 
 
+def listed(value: Any) -> str:
+    """An allow option as a message quotes it: its names joined by commas."""
+    if isinstance(value, list):
+        return ",".join("" if name is None else listed(name) for name in value)
+    return str(value)
+
+
 # Each option in slot order, then what make_options derives, in the slots after.
 _ENTRIES: list[dict[str, Any]] = sorted(OPTION.values(), key=lambda entry: int(entry["slot"]))
 _SIZE = len(_ENTRIES)
