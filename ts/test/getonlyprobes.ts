@@ -103,14 +103,18 @@ const PY_PROBE = String.raw`
 import os
 from demo_sdk import DemoSDK
 
-feature = {'secrets': {'active': True, 'exchange': {'active': True, 'refresh': 'REFRESH01'}}}
+opts = {'base': os.environ['GETONLY_BASE']}
+feature = {'secrets': {'active': True, 'exchange': {'active': True}}}
 if os.environ.get('GETONLY_VAULT'):
     feature['secrets'] = {'active': True, 'providers': [{
         'kind': 'hashicorp', 'addr': os.environ['GETONLY_BASE'],
         'auth': {'method': 'approle', 'roleid': 'ROLE01', 'secretid': 'SECRET01'}}]}
+else:
+    opts['refresh'] = 'REFRESH01'
 if os.environ.get('GETONLY_TEST'):
     feature['test'] = {'active': True}
-client = DemoSDK({'base': os.environ['GETONLY_BASE'], 'feature': feature})
+opts['feature'] = feature
+client = DemoSDK(opts)
 try:
     client.Cat(None).load({'id': 'c1'}, None)
     print('getonly-probe: ok')
@@ -122,15 +126,18 @@ except Exception as e:
 const RB_PROBE = String.raw`
 require_relative 'Demo_sdk'
 
-feature = { 'secrets' => { 'active' => true,
-  'exchange' => { 'active' => true, 'refresh' => 'REFRESH01' } } }
+opts = { 'base' => ENV['GETONLY_BASE'] }
+feature = { 'secrets' => { 'active' => true, 'exchange' => { 'active' => true } } }
 if ENV['GETONLY_VAULT']
   feature['secrets'] = { 'active' => true, 'providers' => [{
     'kind' => 'hashicorp', 'addr' => ENV['GETONLY_BASE'],
     'auth' => { 'method' => 'approle', 'roleid' => 'ROLE01', 'secretid' => 'SECRET01' } }] }
+else
+  opts['refresh'] = 'REFRESH01'
 end
 feature['test'] = { 'active' => true } if ENV['GETONLY_TEST']
-client = DemoSDK.new({ 'base' => ENV['GETONLY_BASE'], 'feature' => feature })
+opts['feature'] = feature
+client = DemoSDK.new(opts)
 begin
   client.Cat(nil).load({ 'id' => 'c1' }, nil)
   puts 'getonly-probe: ok'
@@ -143,17 +150,20 @@ end
 const PHP_PROBE = String.raw`<?php
 require_once __DIR__ . '/demo_sdk.php';
 
-$feature = ['secrets' => ['active' => true,
-    'exchange' => ['active' => true, 'refresh' => 'REFRESH01']]];
+$opts = ['base' => getenv('GETONLY_BASE')];
+$feature = ['secrets' => ['active' => true, 'exchange' => ['active' => true]]];
 if (getenv('GETONLY_VAULT')) {
     $feature['secrets'] = ['active' => true, 'providers' => [[
         'kind' => 'hashicorp', 'addr' => getenv('GETONLY_BASE'),
         'auth' => ['method' => 'approle', 'roleid' => 'ROLE01', 'secretid' => 'SECRET01']]]];
+} else {
+    $opts['refresh'] = 'REFRESH01';
 }
 if (getenv('GETONLY_TEST')) {
     $feature['test'] = ['active' => true];
 }
-$client = new DemoSDK(['base' => getenv('GETONLY_BASE'), 'feature' => $feature]);
+$opts['feature'] = $feature;
+$client = new DemoSDK($opts);
 try {
     $client->Cat(null)->load(['id' => 'c1'], null);
     echo "getonly-probe: ok\n";

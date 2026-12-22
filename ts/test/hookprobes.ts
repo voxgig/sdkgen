@@ -164,7 +164,7 @@ class HookProbe:
 
 
 for kind in ['load', 'hook', 'refuse', 'late', 'latethrow']:
-    client = DemoSDK.test(None, {'apikey': 'CANARY_SECRET'})
+    client = DemoSDK.test(None, {'clean': {'values': ['CANARY_SECRET']}})
     probe = HookProbe(kind)
     client.features.append(probe)
     seen = 'none'
@@ -209,7 +209,7 @@ class HookProbe
 end
 
 %w[load hook refuse late latethrow].each do |kind|
-  client = DemoSDK.test(nil, { 'apikey' => 'CANARY_SECRET' })
+  client = DemoSDK.test(nil, { 'clean' => { 'values' => ['CANARY_SECRET'] } })
   probe = HookProbe.new(kind)
   client.features << probe
   seen = 'none'
@@ -265,7 +265,7 @@ class HookProbe
 }
 
 foreach (['load', 'hook', 'refuse', 'late', 'latethrow'] as $kind) {
-    $client = DemoSDK::test(null, ['apikey' => 'CANARY_SECRET']);
+    $client = DemoSDK::test(null, ['clean' => ['values' => ['CANARY_SECRET']]]);
     $probe = new HookProbe($kind);
     $client->features[] = $probe;
     $seen = 'none';

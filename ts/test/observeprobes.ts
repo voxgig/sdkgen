@@ -325,7 +325,7 @@ failing = DemoSDK.test({"entity": json.loads(SEED)}, {"feature": {
     "metrics": {"active": True, "sink": boom},
     "audit": {"active": True, "sink": boom},
     "cost": {"active": True, "sink": boom},
-    "debug": {"active": True, "onEntry": boom},
+    "debug": {"active": True, "sink": boom},
     "telemetry": {"active": True, "exporter": boom},
 }})
 outcomes = [outcome(lambda: failing.Kitten(None).update({"id": "k1", "cat_id": "c1", "title": "b"}, None))
@@ -378,7 +378,7 @@ failing = DemoSDK.test({ 'entity' => JSON.parse(SEED) }, { 'feature' => {
   'metrics' => { 'active' => true, 'sink' => boom },
   'audit' => { 'active' => true, 'sink' => boom },
   'cost' => { 'active' => true, 'sink' => boom },
-  'debug' => { 'active' => true, 'onEntry' => boom },
+  'debug' => { 'active' => true, 'sink' => boom },
   'telemetry' => { 'active' => true, 'exporter' => boom },
 } })
 outcomes = 2.times.map do
@@ -439,7 +439,7 @@ $failing = DemoSDK::test(['entity' => $seed()], ['feature' => [
     'metrics' => ['active' => true, 'sink' => $boom],
     'audit' => ['active' => true, 'sink' => $boom],
     'cost' => ['active' => true, 'sink' => $boom],
-    'debug' => ['active' => true, 'onEntry' => $boom],
+    'debug' => ['active' => true, 'sink' => $boom],
     'telemetry' => ['active' => true, 'exporter' => $boom],
 ]]);
 $outcomes = [];
