@@ -1053,7 +1053,7 @@ test "construction: an option set where it was is refused" {
                 .err => |refusal| refusal,
             };
             try testing.expectEqualStrings("option_moved", e.code);
-            // A path beneath another moved option is refused at the outer one.
+            // The deepest path set is named: this one, not a moved map above it.
             var cited: ?[]const u8 = null;
             for (sdk.option.OPTION) |*other| {
                 for (other.was) |at| {
@@ -1065,8 +1065,7 @@ test "construction: an option set where it was is refused" {
                 std.debug.print("{s}: {s}\n", .{ was, e.msg });
                 return error.MovedOptionUnnamed;
             };
-            try testing.expect(std.mem.eql(u8, was, at) or
-                (std.mem.startsWith(u8, was, at) and was.len > at.len and was[at.len] == '.'));
+            try testing.expectEqualStrings(was, at);
             moved += 1;
         }
         if (entry.retired) |reason| {
@@ -1088,6 +1087,66 @@ test "construction: an option set where it was is refused" {
         required += 1;
     }
     std.debug.print("options: refused {d} moved, {d} retired, {d} required\n", .{ moved, retired, required });
+}
+
+// A key a caller may not set, and the words its refusal carries.
+const RefusedKey = struct { at: []const u8, code: []const u8, said: []const u8 };
+
+// Each key the table moved or retired, in slot order.
+fn refusedKeys() ![]RefusedKey {
+    var keys: std.ArrayList(RefusedKey) = .empty;
+    for (sdk.option.OPTION) |*entry| {
+        for (entry.was) |was| try keys.append(h.A(), .{
+            .at = was,
+            .code = "option_moved",
+            .said = try std.fmt.allocPrint(h.A(), "the {s} option has moved: set {s} instead", .{ was, movedTo(was) }),
+        });
+        if (entry.retired) |reason| try keys.append(h.A(), .{
+            .at = entry.path,
+            .code = "option_retired",
+            .said = try std.fmt.allocPrint(h.A(), "the {s} option is retired{s}{s}", .{
+                entry.path, if (0 == reason.len) "" else ": ", reason,
+            }),
+        });
+    }
+    return keys.items;
+}
+
+fn pathDepth(path: []const u8) usize {
+    return std.mem.count(u8, path, ".") + 1;
+}
+
+// Two keys a caller may not set, set together: the deeper key is set, and the
+// shallower beside it unless the deeper sits beneath it.
+fn refusedPair(shallow: RefusedKey, deep: RefusedKey) Value {
+    const given = fh.at_path(h.jo(&.{.{ "auth", fh.auth_off() }}));
+    sdk.option.place(given, deep.at, h.vstr("x"));
+    const beneath = std.mem.startsWith(u8, deep.at, shallow.at) and deep.at.len > shallow.at.len and
+        deep.at[shallow.at.len] == '.';
+    if (!beneath) sdk.option.place(given, shallow.at, h.vstr("x"));
+    return given;
+}
+
+// Of several keys a caller may not set, construction names the deepest, and
+// of keys as deep, the first in slot order.
+test "construction: of several refused keys the deepest is named" {
+    const keys = try refusedKeys();
+    var deeper: usize = 0;
+    var level: usize = 0;
+    for (keys, 0..) |first, i| {
+        for (keys[i + 1 ..]) |later| {
+            if (std.mem.eql(u8, first.at, later.at)) continue;
+            if (0 == deeper and pathDepth(first.at) < pathDepth(later.at)) {
+                try constructionRefused(refusedPair(first, later), later.code, later.said);
+                deeper += 1;
+            }
+            if (0 == level and pathDepth(first.at) == pathDepth(later.at)) {
+                try constructionRefused(refusedPair(later, first), first.code, first.said);
+                level += 1;
+            }
+        }
+    }
+    std.debug.print("options: of keys set together, refused the deeper of {d} pair(s) and the first of {d} as deep\n", .{ deeper, level });
 }
 
 // The value a caller passed in an option's earlier form: a comma string for

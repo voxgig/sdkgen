@@ -260,32 +260,44 @@ pub const Refusal = struct {
     text: []const u8,
 };
 
-/// The first option, in slot order, set in a former form, at an earlier path,
-/// or where it is retired.
+/// The refusal for the deepest path set in a former form, at an earlier path,
+/// or at all where retired, the first in slot order of paths as deep.
 pub fn refused_option(opts: Value) ?Refusal {
+    var refused: ?Refusal = null;
     for (&schema.OPTION) |*e| {
         if (e.earlier) |earlier| {
-            if (lookup(opts, earlier.at)) |val| {
-                if (former(val, earlier)) return .{ .code = earlier.code, .at = earlier.at, .text = earlier.text };
+            if (deeper(refused, earlier.at)) {
+                if (lookup(opts, earlier.at)) |val| {
+                    if (former(val, earlier)) refused = .{ .code = earlier.code, .at = earlier.at, .text = earlier.text };
+                }
             }
         }
         for (e.was) |at| {
-            if (lookup(opts, at) == null) continue;
-            return .{ .code = "option_moved", .at = at, .text = std.fmt.allocPrint(
+            if (!deeper(refused, at) or lookup(opts, at) == null) continue;
+            refused = .{ .code = "option_moved", .at = at, .text = std.fmt.allocPrint(
                 h.A(),
                 "has moved: set {s} instead",
                 .{moved_to(at)},
             ) catch at };
         }
         if (e.retired) |reason| {
-            if (lookup(opts, e.path) != null) return .{
+            if (deeper(refused, e.path) and lookup(opts, e.path) != null) refused = .{
                 .code = "option_retired",
                 .at = e.path,
                 .text = std.fmt.allocPrint(h.A(), "is retired{s}{s}", .{ if (reason.len == 0) "" else ": ", reason }) catch reason,
             };
         }
     }
-    return null;
+    return refused;
+}
+
+fn deeper(refused: ?Refusal, at: []const u8) bool {
+    const named = refused orelse return true;
+    return depth(named.at) < depth(at);
+}
+
+fn depth(path: []const u8) usize {
+    return std.mem.count(u8, path, ".") + 1;
 }
 
 // Whether a value has the JSON kind an option took before.
