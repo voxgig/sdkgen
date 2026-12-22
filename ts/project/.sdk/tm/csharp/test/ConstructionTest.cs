@@ -342,7 +342,7 @@ public class ConstructionTest
     {
         var name = SdkName();
         var retired = SdkOption.ENTRIES.Where(entry => null != entry.Retired).ToList();
-        var paths = SdkOption.ENTRIES.SelectMany(entry => entry.Was).Distinct().ToList();
+        var paths = SdkOption.ENTRIES.Where(entry => entry.Active).SelectMany(entry => entry.Was).Distinct().ToList();
         foreach (var was in paths)
         {
             var err = Assert.Throws<ProjectNameError>(() => new ProjectNameSDK(Placed(was, "x")));
@@ -427,10 +427,44 @@ public class ConstructionTest
     private static List<Refusal> Refusals() => SdkOption.ENTRIES.SelectMany(entry =>
         (null == entry.Earlier ? new List<Refusal>() :
             new List<Refusal> { new(entry.Earlier.At, Former(entry.Earlier.From), entry.Earlier.Code, entry.Earlier.Text) })
-        .Concat(entry.Was.Select(was => new Refusal(was, "x", "option_moved", "has moved: set " + MovedTo(was) + " instead")))
+        .Concat((entry.Active ? entry.Was : Array.Empty<string>())
+            .Select(was => new Refusal(was, "x", "option_moved", "has moved: set " + MovedTo(was) + " instead")))
         .Concat(null == entry.Retired ? new List<Refusal>() :
-            new List<Refusal> { new(entry.Path, "x", "option_retired", "is retired: " + entry.Retired) }))
+            new List<Refusal> { new(entry.Path, "x", "option_retired", "is retired: " + entry.Retired) })
+        .Concat(null == entry.Unused ? new List<Refusal>() : entry.Was.Prepend(entry.Path).Where(Unmoved)
+            .Select(at => new Refusal(at, "x", "option_unused", "is not used: " + entry.Unused))))
         .ToList();
+
+    private static bool Unmoved(string at) => !SdkOption.ENTRIES.Any(entry => entry.Active && entry.Was.Contains(at));
+
+    // A credential option no scheme of the SDK reads is refused, naming why: at
+    // its own path, and at a former path no active option lists, with the reason
+    // of the first option by id that lists it.
+    [Fact]
+    public void RefusesAnOptionNoSchemeReads()
+    {
+        var cases = new List<(string At, string Why)>();
+        foreach (var entry in SdkOption.ENTRIES.Where(entry => null != entry.Unused))
+        {
+            foreach (var at in entry.Was.Prepend(entry.Path).Where(Unmoved))
+            {
+                if (!cases.Any(c => c.At == at)) cases.Add((at, entry.Unused!));
+            }
+        }
+        if (0 == cases.Count)
+        {
+            Console.WriteLine("SKIP RefusesAnOptionNoSchemeReads: a scheme of this SDK reads each credential option");
+            return;
+        }
+        var name = SdkName();
+        foreach (var (at, why) in cases)
+        {
+            var err = Assert.Throws<ProjectNameError>(() => new ProjectNameSDK(Placed(at, "x")));
+            Assert.True("option_unused" == err.Code, err.Message);
+            Assert.Equal(name + ": the " + at + " option is not used: " + why, err.Message);
+        }
+        Console.WriteLine("construction: refused " + cases.Count + " option(s) no scheme reads");
+    }
 
     // Where an option set at a former path is set now: each option that names it.
     private static string MovedTo(string was) => string.Join(" or ", SdkOption.ENTRIES

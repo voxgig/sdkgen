@@ -38,6 +38,7 @@ function csOptionEntry(entry: any): string {
     ...(undefined === entry.default ? [] : ['Default = ' + formatCsValue(entry.default, 3)]),
     ...(null == entry.feature ? [] : ['Feature = ' + formatCsString(entry.feature)]),
     ...(null == entry.key ? [] : ['Key = ' + formatCsString(entry.key)]),
+    ...(null == entry.unused ? [] : ['Unused = ' + formatCsString(entry.unused)]),
   ]
   return 'new OptionEntry { ' + parts.join(', ') + ' }'
 }

@@ -250,7 +250,8 @@ public static class SdkOption
     internal sealed record Refused(string Code, string At, string Text);
 
     // The refusal for the deepest path a caller set in a former form or path, or
-    // at all where retired, the first by id of paths as deep.
+    // at all where retired or unused, the first by id of paths as deep. A path
+    // an active option lists as its former one stays moved.
     internal static Refused? RefusedOption(Dictionary<string, object?> opts)
     {
         Refused? refused = null;
@@ -265,7 +266,7 @@ public static class SdkOption
             }
             foreach (var at in entry.Was)
             {
-                if (Deeper(at) && Has(opts, at))
+                if (entry.Active && Deeper(at) && Has(opts, at))
                 {
                     refused = new Refused("option_moved", at, "has moved: set " + MovedTo(at) + " instead");
                 }
@@ -273,6 +274,17 @@ public static class SdkOption
             if (null != entry.Retired && Deeper(entry.Path) && Has(opts, entry.Path))
             {
                 refused = new Refused("option_retired", entry.Path, "is retired: " + entry.Retired);
+            }
+            if (null == entry.Unused)
+            {
+                continue;
+            }
+            foreach (var at in entry.Was.Prepend(entry.Path))
+            {
+                if (Deeper(at) && Has(opts, at) && !ENTRIES.Any(e => e.Active && e.Was.Contains(at)))
+                {
+                    refused = new Refused("option_unused", at, "is not used: " + entry.Unused);
+                }
             }
         }
         return refused;

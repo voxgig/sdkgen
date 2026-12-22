@@ -217,7 +217,7 @@ public static partial class SdkUtility
         CleanAddSecrets(cleanctx, opts);
 
         // Refused before validation: an option in a former form, at a former path,
-        // or retired, naming what to set now.
+        // retired, or one no scheme of the SDK reads, naming what to set now.
         var refused = SdkOption.RefusedOption(opts);
         if (refused != null)
         {
