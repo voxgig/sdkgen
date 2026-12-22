@@ -50,7 +50,7 @@ final class ClientLifetimeTest: XCTestCase {
 
   func liveOptions(_ wire: Wire, _ features: Value) -> VMap {
     return SdkRunner.atPath(vm(
-      ("auth", .null), ("base", .string("http://127.0.0.1:1")),
+      ("auth", .map(vm(("active", .bool(false))))), ("base", .string("http://127.0.0.1:1")),
       ("system", .map(vm(("fetch", .nat(wire.fetch))))), ("feature", features)))
   }
 
@@ -86,7 +86,7 @@ final class ClientLifetimeTest: XCTestCase {
     let wire = Wire(held: false)
     let retry = ClientLifetimeTest.hasFeature("retry")
     let features: Value = retry ? .map(vm(("retry", .map(vm(
-      ("active", .bool(true)), ("retries", .int(1)), ("minDelay", .int(0)), ("maxDelay", .int(0))))))) : .map(VMap())
+      ("active", .bool(true)), ("count", .int(1)), ("delay", .map(vm(("min", .int(0)), ("max", .int(0)))))))))) : .map(VMap())
     let fetchdef = vm(("method", .string("GET")), ("headers", .map(VMap())))
 
     weak var gone: ProjectNameSDK?

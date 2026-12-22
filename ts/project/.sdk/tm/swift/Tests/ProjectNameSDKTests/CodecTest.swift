@@ -315,7 +315,7 @@ final class CodecTest: XCTestCase {
   }
 
   static func client(_ net: Listener) throws -> ProjectNameSDK {
-    return try ProjectNameSDK(SdkRunner.atPath(vm(("base", .string(net.base)), ("auth", .null))))
+    return try ProjectNameSDK(SdkRunner.atPath(vm(("base", .string(net.base)), ("auth", .map(vm(("active", .bool(false))))))))
   }
 
   // The data a form or multipart point is sent, and the parts it must arrive as.
@@ -501,9 +501,9 @@ final class CodecTest: XCTestCase {
           }
 
           if rbkind == "raw" && writes {
-            out.append(Case(name: label + " refuses a bare stream past maxBuffer, read no further") { net in
+            out.append(Case(name: label + " refuses a bare stream past limit.buffer, read no further") { net in
               let small = try ProjectNameSDK(SdkRunner.atPath(vm(
-                ("base", .string(net.base)), ("auth", .null), ("maxBuffer", .int(1024)))))
+                ("base", .string(net.base)), ("auth", .map(vm(("active", .bool(false))))), ("limit", .map(vm(("buffer", .int(1024))))))))
               var pulled = 0
               let reader: () throws -> Data? = {
                 if 64 <= pulled {
@@ -995,7 +995,7 @@ final class CodecTest: XCTestCase {
   }
 
   // The generated marker of an upload session entity.
-  static let probe = try! ProjectNameSDK(SdkRunner.atPath(vm(("base", .string("http://127.0.0.1:1")), ("auth", .null))))
+  static let probe = try! ProjectNameSDK(SdkRunner.atPath(vm(("base", .string("http://127.0.0.1:1")), ("auth", .map(vm(("active", .bool(false))))))))
 
   static func session(_ make: (ProjectNameSDK) -> ProjectNameEntityBase) -> Bool {
     return make(probe).binarySession != nil
@@ -1070,13 +1070,11 @@ final class CodecTest: XCTestCase {
     func entity(_ make: (ProjectNameSDK) -> ProjectNameEntityBase, _ point: VMap, _ want: String,
       _ hosts: [String]? = nil) -> ProjectNameEntityBase
     {
-      let options = vm(
-        ("base", .string(api.base)),
-        ("apikey", .string(CodecTest.originSecret)),
-        ("secret", .string(CodecTest.originSecret)),
-        ("clean", .map(vm(("values", .string(CodecTest.originSecret))))),
-        ("headers", .map(vm(("authorization", .string("Bearer " + CodecTest.originSecret)),
-          ("x-want", .string(want))))))
+      let options = SdkRunner.credential(.string(CodecTest.originSecret), .string(CodecTest.originSecret))
+      options.entries["base"] = .string(api.base)
+      options.entries["clean"] = .map(vm(("values", .list([.string(CodecTest.originSecret)]))))
+      options.entries["headers"] = .map(vm(("authorization", .string("Bearer " + CodecTest.originSecret)),
+        ("x-want", .string(want))))
       if let hosts = hosts {
         options.entries["feature"] = .map(vm(("binary", .map(vm(("hosts", .list(hosts.map { Value.string($0) })))))))
       }
@@ -1212,7 +1210,7 @@ final class CodecTest: XCTestCase {
     defer { wire.stop() }
 
     func handle(_ limits: VMap) -> CodecEntities.AnyHandle? {
-      let ent = read.make(try! ProjectNameSDK(SdkRunner.atPath(vm(("base", .string(wire.base)), ("auth", .null),
+      let ent = read.make(try! ProjectNameSDK(SdkRunner.atPath(vm(("base", .string(wire.base)), ("auth", .map(vm(("active", .bool(false))))),
         ("feature", .map(vm(("binary", .map(limits)))))))))
       _ = ent.data(.map(CodecTest.needs(read.point)))
       _ = ent.matchv(.map(CodecTest.needs(read.point)))
@@ -1278,7 +1276,7 @@ final class CodecTest: XCTestCase {
         sent.defs.append(def)
         return answer()
       }
-      let ent = read.make(try! ProjectNameSDK(SdkRunner.atPath(vm(("base", .string("http://api.test")), ("auth", .null),
+      let ent = read.make(try! ProjectNameSDK(SdkRunner.atPath(vm(("base", .string("http://api.test")), ("auth", .map(vm(("active", .bool(false))))),
         ("system", .map(vm(("fetch", .nat(fetch)))))))))
       _ = ent.data(.map(CodecTest.needs(read.point)))
       _ = ent.matchv(.map(CodecTest.needs(read.point)))

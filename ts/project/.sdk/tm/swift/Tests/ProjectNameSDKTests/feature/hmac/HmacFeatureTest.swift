@@ -40,6 +40,16 @@ private func hmacScheme() -> VMap? {
     .compactMap { $0.asMap }.first { "hmac" == gp($0, "kind").asString }
 }
 
+// Options for a client signing with the hmac scheme: its credential where the
+// scheme binds it, and paths with no prefix or suffix.
+private func signingOptions(_ id: String, _ secret: String, _ more: [(String, Value)]) -> VMap {
+  let opts = SdkRunner.credential(.string(id), .string(secret), hmacScheme().map { Value.map($0) })
+  opts.entries["path"] = .map(vm(("prefix", .string("")), ("suffix", .string(""))))
+  opts.entries["auth"] = .map(vm(("scheme", .string(gp(hmacScheme(), "name").asString ?? ""))))
+  for (key, val) in more { opts.entries[key] = val }
+  return opts
+}
+
 private func noScheme() -> String? {
   nil == hmacScheme() ? "this SDK's API declares no hmac scheme" : nil
 }
@@ -127,17 +137,11 @@ final class HmacFeatureTest: XCTestCase {
     let system = VMap()
     for (k, v) in o.seam { system.entries[k] = v }
     system.entries["fetch"] = .nat(w.fetch)
-    return vm(
+    return signingOptions(o.apikey, o.secret, [
       ("test", .map(vm(("active", .bool(!o.live))))),
-      ("apikey", .string(o.apikey)),
-      ("secret", .string(o.secret)),
       ("base", .string(BASE)),
-      ("prefix", .string("")),
-      ("suffix", .string("")),
-      ("allow", .map(vm(("op", .string("direct,graphql"))))),
-      ("auth", .map(vm(("scheme", .string(gp(hmacScheme(), "name").asString ?? ""))))),
       ("system", .map(system)),
-      ("feature", o.feature))
+      ("feature", o.feature)])
   }
 
   private func client(_ o: HmacOver, _ w: HmacWire) throws -> ProjectNameSDK {
@@ -163,7 +167,7 @@ final class HmacFeatureTest: XCTestCase {
   }
 
   private func retry() -> VMap {
-    vm(("active", .bool(true)), ("minDelay", .int(1)), ("maxDelay", .int(1)),
+    vm(("active", .bool(true)), ("delay", .map(vm(("min", .int(1)), ("max", .int(1))))),
        ("jitter", .bool(false)))
   }
 
@@ -325,16 +329,10 @@ final class HmacFeatureTest: XCTestCase {
       }
     }
 
-    let sdk = try ProjectNameSDK(SdkRunner.atPath(vm(
+    let sdk = try ProjectNameSDK(SdkRunner.atPath(signingOptions(APIKEY, SECRET, [
       ("test", .map(vm(("active", .bool(false))))),
-      ("apikey", .string(APIKEY)),
-      ("secret", .string(SECRET)),
       ("base", .string(base)),
-      ("prefix", .string("")),
-      ("suffix", .string("")),
-      ("allow", .map(vm(("op", .string("direct,graphql"))))),
-      ("auth", .map(vm(("scheme", .string(gp(hmacScheme(), "name").asString ?? ""))))),
-      ("feature", .map(vm(("hmac", .map(vm(("active", .bool(true)))))))))))
+      ("feature", .map(vm(("hmac", .map(vm(("active", .bool(true))))))))])))
     signingAs(sdk, vendorFormat())
     let res = sdk.direct(vm(("method", .string("GET")), ("path", .string("/first"))))
     XCTAssertTrue(ok(res), "redirect: the request completes: " + message(res))
@@ -414,16 +412,10 @@ final class HmacFeatureTest: XCTestCase {
       }
     }
 
-    let sdk = try ProjectNameSDK(SdkRunner.atPath(vm(
+    let sdk = try ProjectNameSDK(SdkRunner.atPath(signingOptions(APIKEY, SECRET, [
       ("test", .map(vm(("active", .bool(false))))),
-      ("apikey", .string(APIKEY)),
-      ("secret", .string(SECRET)),
       ("base", .string(home)),
-      ("prefix", .string("")),
-      ("suffix", .string("")),
-      ("allow", .map(vm(("op", .string("direct,graphql"))))),
-      ("auth", .map(vm(("scheme", .string(gp(hmacScheme(), "name").asString ?? ""))))),
-      ("feature", .map(vm(("hmac", .map(vm(("active", .bool(true)))))))))))
+      ("feature", .map(vm(("hmac", .map(vm(("active", .bool(true))))))))])))
     signingAs(sdk, vendorFormat())
     let res = sdk.direct(vm(("method", .string("GET")), ("path", .string("/first"))))
     XCTAssertTrue(ok(res), "chain: the request completes: " + message(res))
