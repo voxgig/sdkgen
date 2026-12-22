@@ -579,7 +579,7 @@ class HookProbe {
       val client = DemoSDK(linkedMapOf<String, Any?>(
         "feature" to linkedMapOf<String, Any?>("test" to linkedMapOf<String, Any?>("active" to true)),
         "extend" to mutableListOf<Any?>(probe),
-        "apikey" to "CANARY_SECRET",
+        "clean" to linkedMapOf<String, Any?>("values" to listOf("CANARY_SECRET")),
       ))
       val ctrl = if ("late" == kind) linkedMapOf<String, Any?>("throw" to false) else null
       var seen = "none"
@@ -632,7 +632,11 @@ object HookProbeMain {
       val opts = new LinkedHashMap[String, Object]()
       opts.put("feature", feature)
       opts.put("extend", extend)
-      opts.put("apikey", "CANARY_SECRET")
+      val values = new ArrayList[Object]()
+      values.add("CANARY_SECRET")
+      val clean = new LinkedHashMap[String, Object]()
+      clean.put("values", values)
+      opts.put("clean", clean)
       val matcher = new LinkedHashMap[String, Object]()
       matcher.put("id", "nope")
       val ctrl: LinkedHashMap[String, Object] =
@@ -700,7 +704,7 @@ public static class HookProbe
                     ["test"] = new Dictionary<string, object?> { ["active"] = true },
                 },
                 ["extend"] = new List<object?> { probe },
-                ["apikey"] = "CANARY_SECRET",
+                ["clean"] = new Dictionary<string, object?> { ["values"] = new List<object?> { "CANARY_SECRET" } },
             });
             var ctrl = "late" == kind ? new Dictionary<string, object?> { ["throw"] = false } : null;
             var seen = "none";

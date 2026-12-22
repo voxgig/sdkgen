@@ -744,7 +744,8 @@ class NonjsonProbe {
     val lines = Files.readAllLines(Paths.get(System.getenv("NONJSON_TSV")))
     for ((i, line) in lines.withIndex()) {
       val f = line.split("	")
-      val opts = linkedMapOf<String, Any?>("base" to base + "/c" + i, "apikey" to "SECRET_TOKEN")
+      val opts = linkedMapOf<String, Any?>("base" to base + "/c" + i,
+        "clean" to linkedMapOf<String, Any?>("values" to listOf("SECRET_TOKEN")))
       if (f[3].isNotEmpty()) opts["headers"] = linkedMapOf<String, Any?>("user-agent" to f[3])
       val client = DemoSDK(opts)
       try {
@@ -758,7 +759,8 @@ class NonjsonProbe {
       else report("direct", f[0], codeOf(res["err"]), messageOf(res["err"]))
       val text = res["text"]
       report("text", f[0], if (text == null) "none" else if (text == f[4]) "same" else "differs", null)
-      val copts = linkedMapOf<String, Any?>("base" to base + "/c" + i, "apikey" to "SECRET_TOKEN",
+      val copts = linkedMapOf<String, Any?>("base" to base + "/c" + i,
+        "clean" to linkedMapOf<String, Any?>("values" to listOf("SECRET_TOKEN")),
         "feature" to linkedMapOf<String, Any?>("cache" to linkedMapOf<String, Any?>("active" to true)))
       if (f[3].isNotEmpty()) copts["headers"] = linkedMapOf<String, Any?>("user-agent" to f[3])
       val cached = DemoSDK(copts)
@@ -778,7 +780,7 @@ class NonjsonProbe {
 
 const SCALA_PROBE = String.raw`
 import java.nio.file.{Files, Paths}
-import java.util.{LinkedHashMap, Map => JMap}
+import java.util.{ArrayList, LinkedHashMap, Map => JMap}
 import voxgig.demosdk.core.{DemoSDK, SdkError}
 
 object NonjsonProbeMain {
@@ -802,12 +804,18 @@ object NonjsonProbeMain {
     m
   }
 
+  private def secret(): JMap[String, Object] = {
+    val values = new ArrayList[Object]()
+    values.add("SECRET_TOKEN")
+    map("values" -> values)
+  }
+
   def main(args: Array[String]): Unit = {
     val base = System.getenv("NONJSON_BASE")
     val lines = Files.readAllLines(Paths.get(System.getenv("NONJSON_TSV")))
     for (i <- 0 until lines.size) {
       val f = lines.get(i).split("\t", -1)
-      val opts = map("base" -> (base + "/c" + i), "apikey" -> "SECRET_TOKEN")
+      val opts = map("base" -> (base + "/c" + i), "clean" -> secret())
       if (f(3).nonEmpty) opts.put("headers", map("user-agent" -> f(3)))
       val client = new DemoSDK(opts)
       try {
@@ -822,7 +830,7 @@ object NonjsonProbeMain {
       else report("direct", f(0), codeOf(res.get("err")), messageOf(res.get("err")))
       val text = res.get("text")
       report("text", f(0), if (text == null) "none" else if (text == f(4)) "same" else "differs", null)
-      val copts = map("base" -> (base + "/c" + i), "apikey" -> "SECRET_TOKEN",
+      val copts = map("base" -> (base + "/c" + i), "clean" -> secret(),
         "feature" -> map("cache" -> map("active" -> java.lang.Boolean.TRUE)))
       if (f(3).nonEmpty) copts.put("headers", map("user-agent" -> f(3)))
       val cached = new DemoSDK(copts)
@@ -864,7 +872,8 @@ public static class NonjsonProbe
         for (var i = 0; i < lines.Length; i++)
         {
             var f = lines[i].Split('\t');
-            var opts = new Dictionary<string, object?> { ["base"] = nbase + "/c" + i, ["apikey"] = "SECRET_TOKEN" };
+            var opts = new Dictionary<string, object?> { ["base"] = nbase + "/c" + i,
+                ["clean"] = new Dictionary<string, object?> { ["values"] = new List<object?> { "SECRET_TOKEN" } } };
             if (f[3] != "") opts["headers"] = new Dictionary<string, object?> { ["user-agent"] = f[3] };
             var client = new DemoSDK(opts);
             try
@@ -883,7 +892,8 @@ public static class NonjsonProbe
             Report("text", f[0], text == null ? "none" : Equals(text, f[4]) ? "same" : "differs", null);
             var copts = new Dictionary<string, object?>
             {
-                ["base"] = nbase + "/c" + i, ["apikey"] = "SECRET_TOKEN",
+                ["base"] = nbase + "/c" + i,
+                ["clean"] = new Dictionary<string, object?> { ["values"] = new List<object?> { "SECRET_TOKEN" } },
                 ["feature"] = new Dictionary<string, object?>
                 {
                     ["cache"] = new Dictionary<string, object?> { ["active"] = true },
@@ -1492,7 +1502,7 @@ final class NonjsonProbeTest: XCTestCase {
       let name = gp(c, "name").asString ?? "?"
       let opts = VMap()
       opts.entries["base"] = .string(base + "/c\(i)")
-      opts.entries["apikey"] = .string("SECRET_TOKEN")
+      opts.entries["clean"] = .map(vm(("values", .list([.string("SECRET_TOKEN")]))))
       if let agent = gp(c, "agent").asString {
         let headers = VMap()
         headers.entries["user-agent"] = .string(agent)
@@ -1518,7 +1528,7 @@ final class NonjsonProbeTest: XCTestCase {
       report("text", name, dtext == nil ? "none" : dtext == gp(c, "body").asString ? "same" : "differs", nil)
       let copts = VMap()
       copts.entries["base"] = .string(base + "/c\(i)")
-      copts.entries["apikey"] = .string("SECRET_TOKEN")
+      copts.entries["clean"] = .map(vm(("values", .list([.string("SECRET_TOKEN")]))))
       if let agent = gp(c, "agent").asString {
         let headers = VMap()
         headers.entries["user-agent"] = .string(agent)

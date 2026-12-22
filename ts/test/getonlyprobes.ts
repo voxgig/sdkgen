@@ -247,9 +247,10 @@ class GetonlyProbe {
       "base" to System.getenv("GETONLY_BASE"),
       "feature" to linkedMapOf<String, Any?>("secrets" to linkedMapOf<String, Any?>(
         "active" to true,
-        "exchange" to linkedMapOf<String, Any?>("active" to true, "refresh" to "REFRESH01"),
+        "exchange" to linkedMapOf<String, Any?>("active" to true),
       )),
     )
+    if (System.getenv("GETONLY_VAULT") == null) opts["refresh"] = "REFRESH01"
     if (System.getenv("GETONLY_VAULT") != null) {
       @Suppress("UNCHECKED_CAST")
       (opts["feature"] as MutableMap<String, Any?>)["secrets"] = linkedMapOf<String, Any?>(
@@ -285,7 +286,6 @@ object GetonlyProbeMain {
   def main(args: Array[String]): Unit = {
     val exchange = new LinkedHashMap[String, Object]()
     exchange.put("active", java.lang.Boolean.TRUE)
-    exchange.put("refresh", "REFRESH01")
     val secrets = new LinkedHashMap[String, Object]()
     secrets.put("active", java.lang.Boolean.TRUE)
     secrets.put("exchange", exchange)
@@ -314,6 +314,7 @@ object GetonlyProbeMain {
     }
     val opts = new LinkedHashMap[String, Object]()
     opts.put("base", System.getenv("GETONLY_BASE"))
+    if (System.getenv("GETONLY_VAULT") == null) opts.put("refresh", "REFRESH01")
     opts.put("feature", feature)
     val matcher = new LinkedHashMap[String, Object]()
     matcher.put("id", "c1")
@@ -345,10 +346,11 @@ public static class GetonlyProbe
                 ["secrets"] = new Dictionary<string, object?>
                 {
                     ["active"] = true,
-                    ["exchange"] = new Dictionary<string, object?> { ["active"] = true, ["refresh"] = "REFRESH01" },
+                    ["exchange"] = new Dictionary<string, object?> { ["active"] = true },
                 },
             },
         };
+        if (Environment.GetEnvironmentVariable("GETONLY_VAULT") == null) opts["refresh"] = "REFRESH01";
         if (Environment.GetEnvironmentVariable("GETONLY_VAULT") != null)
         {
             ((Dictionary<string, object?>)opts["feature"]!)["secrets"] = new Dictionary<string, object?>
@@ -396,7 +398,7 @@ import XCTest
 
 final class GetonlyProbeTest: XCTestCase {
   func testGetonlyProbe() throws {
-    let exchange = vm(("active", .bool(true)), ("refresh", .string("REFRESH01")))
+    let exchange = vm(("active", .bool(true)))
     let secrets = vm(("active", .bool(true)), ("exchange", .map(exchange)))
     let feature = vm(("secrets", .map(secrets)))
     if ProcessInfo.processInfo.environment["GETONLY_VAULT"] != nil {
@@ -413,6 +415,9 @@ final class GetonlyProbeTest: XCTestCase {
     let opts = vm(
       ("base", .string(ProcessInfo.processInfo.environment["GETONLY_BASE"] ?? "")),
       ("feature", .map(feature)))
+    if ProcessInfo.processInfo.environment["GETONLY_VAULT"] == nil {
+      opts.entries["refresh"] = .string("REFRESH01")
+    }
     do {
       _ = try DemoSDK(opts).Cat(nil).load(vm(("id", .string("c1"))), nil)
       print("getonly-probe: ok")

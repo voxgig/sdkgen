@@ -669,7 +669,7 @@ ${OBSERVE_CASES.map(([name, ent, op, data]) => `    println("observe-probe: matc
       "metrics", m("active", true, "sink", boom),
       "audit", m("active", true, "sink", boom),
       "cost", m("active", true, "sink", boomAny),
-      "debug", m("active", true, "onEntry", boom),
+      "debug", m("active", true, "sink", boom),
       "telemetry", m("active", true, "exporter", boom))))
     val o1 = outcome { failing.kitten(null).update(m("id", "k1", "cat_id", "c1", "title", "b"), null) }
     val o2 = outcome { failing.kitten(null).update(m("id", "k1", "cat_id", "c1", "title", "b"), null) }
@@ -735,7 +735,7 @@ ${OBSERVE_CASES.map(([name, ent, op, data]) => `    println("observe-probe: matc
       "metrics", m("active", java.lang.Boolean.TRUE, "sink", boom),
       "audit", m("active", java.lang.Boolean.TRUE, "sink", boom),
       "cost", m("active", java.lang.Boolean.TRUE, "sink", boomAny),
-      "debug", m("active", java.lang.Boolean.TRUE, "onEntry", boom),
+      "debug", m("active", java.lang.Boolean.TRUE, "sink", boom),
       "telemetry", m("active", java.lang.Boolean.TRUE, "exporter", boom))))
     val o1 = outcome(failing.kitten(null).update(m("id", "k1", "cat_id", "c1", "title", "b"), null))
     val o2 = outcome(failing.kitten(null).update(m("id", "k1", "cat_id", "c1", "title", "b"), null))
@@ -824,7 +824,7 @@ ${OBSERVE_CASES.map(([name, ent, op, data]) => `        Console.WriteLine("obser
             "metrics", M("active", true, "sink", boom),
             "audit", M("active", true, "sink", boom),
             "cost", M("active", true, "sink", boomCost),
-            "debug", M("active", true, "onEntry", boom),
+            "debug", M("active", true, "sink", boom),
             "telemetry", M("active", true, "exporter", boom))));
         var o1 = Outcome(() => failing.Kitten().Update(M("id", "k1", "cat_id", "c1", "title", "b"), null));
         var o2 = Outcome(() => failing.Kitten().Update(M("id", "k1", "cat_id", "c1", "title", "b"), null));
@@ -897,7 +897,7 @@ ${OBSERVE_CASES.map(([name, ent, op, data]) => `    print("observe-probe: match 
       ("metrics", .map(vm(("active", .bool(true)), ("sink", .nat(boom))))),
       ("audit", .map(vm(("active", .bool(true)), ("sink", .nat(boom))))),
       ("cost", .map(vm(("active", .bool(true)), ("sink", .nat(countCost))))),
-      ("debug", .map(vm(("active", .bool(true)), ("onEntry", .nat(count))))),
+      ("debug", .map(vm(("active", .bool(true)), ("sink", .nat(count))))),
       ("telemetry", .map(vm(("active", .bool(true)), ("exporter", .nat(count))))))))))
     let o1 = outcome(failing.Kitten()) { try $0.update(vm(("id", .string("k1")), ("cat_id", .string("c1")), ("title", .string("b"))), nil) }
     let o2 = outcome(failing.Kitten()) { try $0.update(vm(("id", .string("k1")), ("cat_id", .string("c1")), ("title", .string("b"))), nil) }

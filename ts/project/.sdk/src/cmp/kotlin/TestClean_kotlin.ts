@@ -952,11 +952,11 @@ class CleanTest {
     })
     assertNotNull(drive(bare, target, null, sinks), "the 404 should fail")
 
-    // A credential mistyped as a map. The kotlin validator collects its
-    // errors and substitutes the default rather than rejecting, so there is
-    // no rejection to sweep: sweep the client, and what clean makes of the
-    // value should anything quote it.
-    try {
+    // A credential mistyped as a map, where a scheme binds one. The kotlin
+    // validator collects its errors and substitutes the default rather than
+    // rejecting, so there is no rejection to sweep: sweep the client, and
+    // what clean makes of the value should anything quote it.
+    if (keys.isNotEmpty()) try {
       val mistyped = ${SDK}(RunnerSupport.atPath(offline(RunnerSupport.credential(
         linkedMapOf<String, Any?>("value" to canaryCredential)).apply {
         put("clean", linkedMapOf<String, Any?>("values" to listOf(canaryValue)))

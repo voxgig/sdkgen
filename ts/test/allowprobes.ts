@@ -487,9 +487,9 @@ class AllowProbe {
   fun allowProbe() {
     val base = System.getenv("ALLOW_BASE")
     val a = DemoSDK(linkedMapOf<String, Any?>("base" to base,
-      "allow" to linkedMapOf<String, Any?>("method" to "PUT,\n get", "op" to "direct,load")))
+      "allow" to linkedMapOf<String, Any?>("method" to listOf("PUT", "\n get"), "op" to listOf("direct", "load"))))
     val b = DemoSDK(linkedMapOf<String, Any?>("base" to base,
-      "allow" to linkedMapOf<String, Any?>("op" to "indirect,reload")))
+      "allow" to linkedMapOf<String, Any?>("op" to listOf("indirect", "reload"))))
     for (method in listOf("get", "POST", "PU")) {
       try {
         val fetchdef = a.prepare(linkedMapOf<String, Any?>("path" to "a", "method" to method))
@@ -507,7 +507,7 @@ class AllowProbe {
 
 
 const SCALA_PROBE = String.raw`
-import java.util.{LinkedHashMap, Map => JMap}
+import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
 import voxgig.demosdk.core.DemoSDK
 
 object AllowProbeMain {
@@ -542,10 +542,16 @@ object AllowProbeMain {
     m
   }
 
+  private def list(xs: String*): JList[Object] = {
+    val l = new ArrayList[Object]()
+    xs.foreach(l.add)
+    l
+  }
+
   def main(args: Array[String]): Unit = {
     val base = System.getenv("ALLOW_BASE")
-    val a = new DemoSDK(map("base" -> base, "allow" -> map("method" -> "PUT,\n get", "op" -> "direct,load")))
-    val b = new DemoSDK(map("base" -> base, "allow" -> map("op" -> "indirect,reload")))
+    val a = new DemoSDK(map("base" -> base, "allow" -> map("method" -> list("PUT", "\n get"), "op" -> list("direct", "load"))))
+    val b = new DemoSDK(map("base" -> base, "allow" -> map("op" -> list("indirect", "reload"))))
     for (method <- Seq("get", "POST", "PU")) {
       try {
         val fetchdef = a.prepare(map("path" -> "a", "method" -> method))
@@ -598,18 +604,18 @@ public static class AllowProbe
         }
     }
 
-    static Dictionary<string, object?> Allow(string? method, string op)
+    static Dictionary<string, object?> Allow(string[]? method, params string[] op)
     {
-        var allow = new Dictionary<string, object?> { ["op"] = op };
-        if (method != null) allow["method"] = method;
+        var allow = new Dictionary<string, object?> { ["op"] = op.Cast<object?>().ToList() };
+        if (method != null) allow["method"] = method.Cast<object?>().ToList();
         return allow;
     }
 
     public static void Main()
     {
         var abase = Environment.GetEnvironmentVariable("ALLOW_BASE");
-        var a = new DemoSDK(new Dictionary<string, object?> { ["base"] = abase, ["allow"] = Allow("PUT,\n get", "direct,load") });
-        var b = new DemoSDK(new Dictionary<string, object?> { ["base"] = abase, ["allow"] = Allow(null, "indirect,reload") });
+        var a = new DemoSDK(new Dictionary<string, object?> { ["base"] = abase, ["allow"] = Allow(new[] { "PUT", "\n get" }, "direct", "load") });
+        var b = new DemoSDK(new Dictionary<string, object?> { ["base"] = abase, ["allow"] = Allow(null, "indirect", "reload") });
         foreach (var method in new[] { "get", "POST", "PU" })
         {
             try
@@ -655,10 +661,10 @@ final class AllowProbeTest: XCTestCase {
 
   func testAllowProbe() throws {
     let la = VMap()
-    la.entries["method"] = .string("PUT,\n get")
-    la.entries["op"] = .string("direct,load")
+    la.entries["method"] = .list([.string("PUT"), .string("\n get")])
+    la.entries["op"] = .list([.string("direct"), .string("load")])
     let lb = VMap()
-    lb.entries["op"] = .string("indirect,reload")
+    lb.entries["op"] = .list([.string("indirect"), .string("reload")])
     let a = try client(la)
     let b = try client(lb)
 

@@ -6466,6 +6466,8 @@ const SIGNING_ONLY = PAYCONEX_SECURITY.replace(/\n *alternatives: .*\n/, '\n') +
 // and no declared scheme places a key where the primary does.
 const UNKEYED_REASON = 'a client of these options signs, and this SDK declares no scheme ' +
   'placing a credential where its primary does'
+// And where each scheme placing one there encodes or signs the key a raw case sends as given.
+const UNRAW_REASON = 'this SDK declares no scheme sending a key as given where its primary places one'
 
 // The suite where the API declares the scheme, and again where the project
 // also switches the signer on, which a test that wants a client without the
@@ -9461,7 +9463,10 @@ const CREDNAME_LANES: CredNameLane[] = [
         corpus: true,
         cmd: () => gradleTest('*PrimaryUtilityTest.prepareAuthBasic'),
         report: (sdkroot) => junitReport(sdkroot, 'PrimaryUtilityTest'),
-        ran: /<testsuite name="[^"]*\.PrimaryUtilityTest" tests="1" skipped="0" failures="0" errors="0"/,
+        // A primary that encodes or signs the key a case sends as given skips, naming why, as ts's runner does.
+        ran: new RegExp('<testsuite name="[^"]*\\.PrimaryUtilityTest" tests="1" skipped="0" failures="0" errors="0"|' +
+          '^(?=[\\s\\S]*<testsuite name="[^"]*\\.PrimaryUtilityTest" tests="1" skipped="1" failures="0" errors="0")' +
+          '(?=[\\s\\S]*' + UNRAW_REASON + ')'),
         public: /^(?=[\s\S]*<testsuite name="[^"]*\.PrimaryUtilityTest" tests="1" skipped="1" failures="0" errors="0")(?=[\s\S]*config declares no auth, so it places no credential)/,
       },
       {
@@ -9494,7 +9499,9 @@ const CREDNAME_LANES: CredNameLane[] = [
         name: 'the corpus prepareAuth section',
         corpus: true,
         cmd: () => swiftTest('PrimaryUtilityTest/testPrepareAuthBasic'),
-        ran: /Executed 1 test, with 0 failures/,
+        // A primary that encodes or signs the key a case sends as given skips, naming why, as ts's runner does.
+        ran: new RegExp('Executed 1 test, with 0 failures|^(?=[\\s\\S]*Executed 1 test, with 1 test skipped ' +
+          'and 0 failures)(?=[\\s\\S]*' + UNRAW_REASON + ')'),
         public: /^(?=[\s\S]*Executed 1 test, with 1 test skipped and 0 failures)(?=[\s\S]*this SDK's config declares no auth, so it places no credential)/,
       },
       {
@@ -10782,7 +10789,7 @@ const SERVER_LANES: ServerLane[] = [
       return null == gradle ? null
         : { bin: gradle, args: ['--console=plain', 'test', '--tests', '*ServerVariableTest*'] }
     },
-    ran: [/<testsuite name="[^"]*ServerVariableTest" tests="3" skipped="0" failures="0" errors="0"/],
+    ran: [/<testsuite name="[^"]*ServerVariableTest" tests="4" skipped="0" failures="0" errors="0"/],
     report: (sdkroot) => {
       const dir = Path.join(sdkroot, 'build', 'test-results', 'test')
       return Fs.existsSync(dir)
@@ -10816,7 +10823,7 @@ const SERVER_LANES: ServerLane[] = [
       return null == swift ? null
         : { bin: swift, args: ['test', '-j', '2', '--skip-build', '--filter', 'ServerVariableTest'] }
     },
-    ran: [/Executed 3 tests, with 0 failures/],
+    ran: [/Executed 4 tests, with 0 failures/],
   },
   {
     target: 'perl',
