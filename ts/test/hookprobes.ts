@@ -109,7 +109,7 @@ func (f *hookProbe) PreDone(ctx *sdk.Context) {
 
 func TestHookProbe(t *testing.T) {
 	for _, kind := range []string{"load", "hook", "refuse", "late", "latethrow"} {
-		client := sdk.TestSDK(nil, map[string]any{"apikey": "CANARY_SECRET"})
+		client := sdk.TestSDK(nil, map[string]any{"clean": map[string]any{"values": []any{"CANARY_SECRET"}}})
 		probe := &hookProbe{BaseFeature: *sdk.NewBaseFeature(), kind: kind}
 		client.Features = append(client.Features, probe)
 		var ctrl map[string]any
@@ -520,7 +520,7 @@ public class HookProbe {
       Map<String, Object> opts = new LinkedHashMap<>();
       opts.put("feature", feature);
       opts.put("extend", new ArrayList<Object>(List.of(probe)));
-      opts.put("apikey", "CANARY_SECRET");
+      opts.put("clean", new LinkedHashMap<>(Map.of("values", List.of("CANARY_SECRET"))));
       Map<String, Object> match = new LinkedHashMap<>();
       match.put("id", "nope");
       Map<String, Object> ctrl = null;

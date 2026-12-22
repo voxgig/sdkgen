@@ -263,7 +263,7 @@ func TestObserveProbe(t *testing.T) {
 		"metrics":   map[string]any{"active": true, "sink": boom},
 		"audit":     map[string]any{"active": true, "sink": boom},
 		"cost":      map[string]any{"active": true, "sink": boom},
-		"debug":     map[string]any{"active": true, "onEntry": boom},
+		"debug":     map[string]any{"active": true, "sink": boom},
 		"telemetry": map[string]any{"active": true, "exporter": boom},
 	}})
 	o1 := observeOutcome(failing.Kitten(nil).Update(map[string]any{"id": "k1", "cat_id": "c1", "title": "b"}, nil))
@@ -590,7 +590,7 @@ ${OBSERVE_CASES.map(([name, ent, op, data]) => `    System.out.println("observe-
       "metrics", m("active", true, "sink", boom),
       "audit", m("active", true, "sink", boom),
       "cost", m("active", true, "sink", boom),
-      "debug", m("active", true, "onEntry", boom),
+      "debug", m("active", true, "sink", boom),
       "telemetry", m("active", true, "exporter", boom))));
     String o1 = outcome(() -> failing.kitten(null).update(m("id", "k1", "cat_id", "c1", "title", "b"), null));
     String o2 = outcome(() -> failing.kitten(null).update(m("id", "k1", "cat_id", "c1", "title", "b"), null));
