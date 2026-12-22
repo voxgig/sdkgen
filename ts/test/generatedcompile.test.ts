@@ -15062,16 +15062,16 @@ const AS_WRITTEN_LANES: {
       'feature = client.Feature().load({"feature": "example_feature", "sport": "example_sport"})\n' +
       'print(feature.data_get())\n```',
     quoted: 'client = HqLiveSportsSDK()',
-    envRead: () => '```python\nimport os\n\napikey = os.environ.get("HQ_LIVE_SPORTS_README_KEY")\n' +
-      'if not apikey:\n    raise RuntimeError("set HQ_LIVE_SPORTS_README_KEY")\n' +
-      'client = HqLiveSportsSDK({"apikey": apikey})\n' +
+    envRead: () => '```python\nimport os\n\ntoken = os.environ.get("HQ_LIVE_SPORTS_README_KEY")\n' +
+      'if not token:\n    raise RuntimeError("set HQ_LIVE_SPORTS_README_KEY")\n' +
+      'client = HqLiveSportsSDK({"token": token})\n' +
       'feature = client.Feature().load({"feature": "example_feature", "sport": "example_sport"})\n' +
       'print(feature.data_get())\n```',
     envOption: () => '```python\nimport os\n\n' +
-      'client = HqLiveSportsSDK({"apikey": os.environ.get("HQ_LIVE_SPORTS_README_KEY")})\n' +
+      'client = HqLiveSportsSDK({"token": os.environ.get("HQ_LIVE_SPORTS_README_KEY")})\n' +
       'feature = client.Feature().load({"feature": "example_feature", "sport": "example_sport"})\n' +
       'print(feature.data_get())\n```',
-    authNull: () => '```python\nclient = HqLiveSportsSDK({"auth": None})\n' +
+    authNull: () => '```python\nclient = HqLiveSportsSDK({"auth": {"active": False}})\n' +
       'feature = client.Feature().load({"feature": "example_feature", "sport": "example_sport"})\n' +
       'print(feature.data_get())\n```',
     assigned: () => '```python\noptions = {"base": "http://localhost:8080"}\nclient = HqLiveSportsSDK(options)\n' +
@@ -15088,15 +15088,15 @@ const AS_WRITTEN_LANES: {
       'feature = client.Feature.load({ "feature" => "example_feature", "sport" => "example_sport" })\n' +
       'puts feature.data_get\n```',
     quoted: 'client = HqLiveSportsSDK.new',
-    envRead: () => '```ruby\napikey = ENV["HQ_LIVE_SPORTS_README_KEY"]\n' +
-      'raise "set HQ_LIVE_SPORTS_README_KEY" if apikey.to_s.empty?\n' +
-      'client = HqLiveSportsSDK.new({ "apikey" => apikey })\n' +
+    envRead: () => '```ruby\ntoken = ENV["HQ_LIVE_SPORTS_README_KEY"]\n' +
+      'raise "set HQ_LIVE_SPORTS_README_KEY" if token.to_s.empty?\n' +
+      'client = HqLiveSportsSDK.new({ "token" => token })\n' +
       'feature = client.Feature.load({ "feature" => "example_feature", "sport" => "example_sport" })\n' +
       'puts feature.data_get\n```',
-    envOption: () => '```ruby\nclient = HqLiveSportsSDK.new({ "apikey" => ENV["HQ_LIVE_SPORTS_README_KEY"] })\n' +
+    envOption: () => '```ruby\nclient = HqLiveSportsSDK.new({ "token" => ENV["HQ_LIVE_SPORTS_README_KEY"] })\n' +
       'feature = client.Feature.load({ "feature" => "example_feature", "sport" => "example_sport" })\n' +
       'puts feature.data_get\n```',
-    authNull: () => '```ruby\nclient = HqLiveSportsSDK.new({ "auth" => nil })\n' +
+    authNull: () => '```ruby\nclient = HqLiveSportsSDK.new({ "auth" => { "active" => false } })\n' +
       'feature = client.Feature.load({ "feature" => "example_feature", "sport" => "example_sport" })\n' +
       'puts feature.data_get\n```',
     assigned: () => '```ruby\noptions = { "base" => "http://localhost:8080" }\n' +
@@ -15114,15 +15114,15 @@ const AS_WRITTEN_LANES: {
       '$feature = $client->Feature()->load(["feature" => "example_feature", "sport" => "example_sport"]);\n' +
       'print_r($feature->data_get());\n```',
     quoted: '$client = new HqLiveSportsSDK();',
-    envRead: () => '```php\n<?php\n$apikey = getenv("HQ_LIVE_SPORTS_README_KEY");\n' +
-      'if ($apikey === false || $apikey === "") {\n    throw new \\RuntimeException("set HQ_LIVE_SPORTS_README_KEY");\n}\n' +
-      '$client = new HqLiveSportsSDK(["apikey" => $apikey]);\n' +
+    envRead: () => '```php\n<?php\n$token = getenv("HQ_LIVE_SPORTS_README_KEY");\n' +
+      'if ($token === false || $token === "") {\n    throw new \\RuntimeException("set HQ_LIVE_SPORTS_README_KEY");\n}\n' +
+      '$client = new HqLiveSportsSDK(["token" => $token]);\n' +
       '$feature = $client->Feature()->load(["feature" => "example_feature", "sport" => "example_sport"]);\n' +
       'print_r($feature->data_get());\n```',
-    envOption: () => '```php\n<?php\n$client = new HqLiveSportsSDK(["apikey" => getenv("HQ_LIVE_SPORTS_README_KEY")]);\n' +
+    envOption: () => '```php\n<?php\n$client = new HqLiveSportsSDK(["token" => getenv("HQ_LIVE_SPORTS_README_KEY")]);\n' +
       '$feature = $client->Feature()->load(["feature" => "example_feature", "sport" => "example_sport"]);\n' +
       'print_r($feature->data_get());\n```',
-    authNull: () => '```php\n<?php\n$client = new HqLiveSportsSDK(["auth" => null]);\n' +
+    authNull: () => '```php\n<?php\n$client = new HqLiveSportsSDK(["auth" => ["active" => false]]);\n' +
       '$feature = $client->Feature()->load(["feature" => "example_feature", "sport" => "example_sport"]);\n' +
       'print_r($feature->data_get());\n```',
     assigned: () => '```php\n<?php\n$options = ["base" => "http://localhost:8080"];\n' +
