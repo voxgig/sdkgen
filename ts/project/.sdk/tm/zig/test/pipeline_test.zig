@@ -1138,12 +1138,24 @@ test "construction: an option set where it was is refused" {
 // A key a caller may not set, and the words its refusal carries.
 const RefusedKey = struct { at: []const u8, code: []const u8, said: []const u8 };
 
-// Each key the table moved, retired or finds unused, in slot order, each path
+// Each key the table moves, retires or finds unused, in slot order, each path
 // once: an unused credential's own path and each former path no active option
 // lists, with the reason of the first entry to list it.
 fn refusedKeys() ![]RefusedKey {
     var keys: std.ArrayList(RefusedKey) = .empty;
     for (sdk.option.OPTION) |*entry| {
+        if (entry.active) for (entry.was) |was| try keys.append(h.A(), .{
+            .at = was,
+            .code = "option_moved",
+            .said = try std.fmt.allocPrint(h.A(), "the {s} option has moved: set {s} instead", .{ was, movedTo(was) }),
+        });
+        if (entry.retired) |reason| try keys.append(h.A(), .{
+            .at = entry.path,
+            .code = "option_retired",
+            .said = try std.fmt.allocPrint(h.A(), "the {s} option is retired{s}{s}", .{
+                entry.path, if (0 == reason.len) "" else ": ", reason,
+            }),
+        });
         if (entry.unused) |reason| {
             var paths: std.ArrayList([]const u8) = .empty;
             try paths.append(h.A(), entry.path);
@@ -1157,18 +1169,6 @@ fn refusedKeys() ![]RefusedKey {
                 });
             }
         }
-        if (entry.active) for (entry.was) |was| try keys.append(h.A(), .{
-            .at = was,
-            .code = "option_moved",
-            .said = try std.fmt.allocPrint(h.A(), "the {s} option has moved: set {s} instead", .{ was, movedTo(was) }),
-        });
-        if (entry.retired) |reason| try keys.append(h.A(), .{
-            .at = entry.path,
-            .code = "option_retired",
-            .said = try std.fmt.allocPrint(h.A(), "the {s} option is retired{s}{s}", .{
-                entry.path, if (0 == reason.len) "" else ": ", reason,
-            }),
-        });
     }
     return keys.items;
 }

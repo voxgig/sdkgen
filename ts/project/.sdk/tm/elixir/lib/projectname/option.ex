@@ -195,25 +195,25 @@ defmodule ProjectName.Option do
             else: refused
         end)
 
-      # A former path an active option lists has moved instead.
       refused =
-        case entry["unused"] do
-          nil ->
-            refused
-
-          reason ->
-            Enum.reduce([entry["path"] | entry["was"]], refused, fn at, refused ->
-              if deeper?(refused, at) and present?(opts, at) and moved_to(at) == "",
-                do: {"option_unused", at, "is not used: " <> to_string(reason)},
-                else: refused
-            end)
+        if entry["retired"] != nil and deeper?(refused, entry["path"]) and present?(opts, entry["path"]) do
+          retired = to_string(entry["retired"])
+          {"option_retired", entry["path"], "is retired" <> if(retired == "", do: "", else: ": " <> retired)}
+        else
+          refused
         end
 
-      if entry["retired"] != nil and deeper?(refused, entry["path"]) and present?(opts, entry["path"]) do
-        retired = to_string(entry["retired"])
-        {"option_retired", entry["path"], "is retired" <> if(retired == "", do: "", else: ": " <> retired)}
-      else
-        refused
+      # A former path an active option lists has moved instead.
+      case entry["unused"] do
+        nil ->
+          refused
+
+        reason ->
+          Enum.reduce([entry["path"] | entry["was"]], refused, fn at, refused ->
+            if deeper?(refused, at) and present?(opts, at) and moved_to(at) == "",
+              do: {"option_unused", at, "is not used: " <> to_string(reason)},
+              else: refused
+          end)
       end
     end)
   end

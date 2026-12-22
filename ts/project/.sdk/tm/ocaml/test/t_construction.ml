@@ -51,10 +51,11 @@ let refused_keys () : (string * string * string) list =
               else acc @ [(at, "option_unused", "the " ^ at ^ " option is not used: " ^ reason)])
             [] (e.oe_path :: e.oe_was)
         | None -> [] in
-      keys @ moved @ unused
+      keys @ moved
       @ (match e.oe_retired with
           | Some reason -> [(e.oe_path, "option_retired", retired_words e reason)]
-          | None -> []))
+          | None -> [])
+      @ unused)
     [] (Array.to_list Sdk_option.entries)
 
 let query_has (url : string) (name : string) : bool =

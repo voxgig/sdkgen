@@ -283,6 +283,13 @@ pub fn refused_option(opts: Value) ?Refusal {
                 .{moved_to(at)},
             ) catch at };
         };
+        if (e.retired) |reason| {
+            if (deeper(refused, e.path) and lookup(opts, e.path) != null) refused = .{
+                .code = "option_retired",
+                .at = e.path,
+                .text = std.fmt.allocPrint(h.A(), "is retired{s}{s}", .{ if (reason.len == 0) "" else ": ", reason }) catch reason,
+            };
+        }
         if (e.unused) |reason| {
             // A former path an active option lists has moved instead.
             const text = std.fmt.allocPrint(h.A(), "is not used: {s}", .{reason}) catch reason;
@@ -290,13 +297,6 @@ pub fn refused_option(opts: Value) ?Refusal {
             for (e.was) |at| {
                 if (unused_at(refused, opts, at)) refused = .{ .code = "option_unused", .at = at, .text = text };
             }
-        }
-        if (e.retired) |reason| {
-            if (deeper(refused, e.path) and lookup(opts, e.path) != null) refused = .{
-                .code = "option_retired",
-                .at = e.path,
-                .text = std.fmt.allocPrint(h.A(), "is retired{s}{s}", .{ if (reason.len == 0) "" else ": ", reason }) catch reason,
-            };
         }
     }
     return refused;

@@ -577,21 +577,23 @@ defmodule ProjectName.ConstructionTest do
         for was <- (entry["active"] == true && entry["was"]) || [],
             do: {was, "option_moved", "the #{was} option has moved: set #{moved_to(was)} instead"}
 
-      formed =
-        case entry["unused"] do
-          nil ->
-            moved
-
-          reason ->
-            moved ++
-              for at <- [entry["path"] | entry["was"] || []], moved_to(at) == "",
-                  do: {at, "option_unused", "the #{at} option is not used: #{reason}"}
+      retired =
+        case entry["retired"] do
+          nil -> []
+          reason -> [{entry["path"], "option_retired", "the #{entry["path"]} option is retired: #{reason}"}]
         end
 
-      case entry["retired"] do
-        nil -> formed
-        reason -> formed ++ [{entry["path"], "option_retired", "the #{entry["path"]} option is retired: #{reason}"}]
-      end
+      unused =
+        case entry["unused"] do
+          nil ->
+            []
+
+          reason ->
+            for at <- [entry["path"] | entry["was"] || []], moved_to(at) == "",
+                do: {at, "option_unused", "the #{at} option is not used: #{reason}"}
+        end
+
+      moved ++ retired ++ unused
     end)
     |> Enum.uniq_by(&elem(&1, 0))
   end

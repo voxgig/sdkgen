@@ -266,6 +266,11 @@ let refused_option (opts : value) : refusal option =
               refused := Some { rf_code = "option_moved"; rf_at = at;
                                 rf_text = "has moved: set " ^ moved_to at ^ " instead" })
           e.oe_was;
+      (match e.oe_retired with
+       | Some reason when deeper e.oe_path && is_set opts e.oe_keys ->
+         refused := Some { rf_code = "option_retired"; rf_at = e.oe_path;
+                           rf_text = "is retired" ^ (if reason = "" then "" else ": " ^ reason) }
+       | _ -> ());
       (match e.oe_unused with
        | Some reason ->
          (* A former path an active option lists has moved instead. *)
@@ -274,11 +279,6 @@ let refused_option (opts : value) : refusal option =
                refused := Some { rf_code = "option_unused"; rf_at = at;
                                  rf_text = "is not used: " ^ reason })
            (e.oe_path :: e.oe_was)
-       | None -> ());
-      (match e.oe_retired with
-       | Some reason when deeper e.oe_path && is_set opts e.oe_keys ->
-         refused := Some { rf_code = "option_retired"; rf_at = e.oe_path;
-                           rf_text = "is retired" ^ (if reason = "" then "" else ": " ^ reason) }
-       | _ -> ()))
+       | None -> ()))
     entries;
   !refused
