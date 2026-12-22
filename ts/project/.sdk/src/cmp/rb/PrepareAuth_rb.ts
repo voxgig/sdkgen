@@ -127,12 +127,14 @@ end
       return spec, nil
     end
 `) + `
-    # Public APIs that need no auth omit the options.auth block entirely.
-    if ${spec.Name}Utilities.option(ctx, OPTION["auth"]).nil?
+    # A client with auth switched off sends no credential.
+    if ${spec.Name}Utilities.option(ctx, OPTION["auth.active"]) == false
       ${clear(CRED)}
       ${spec.Name}Utilities.credential_mark(ctx, false)
       return spec, nil
     end
+
+    scheme = ${spec.Name}Utilities.auth_scheme_of(ctx)
 ${signedBlock(spec, clear(CRED))}
     # The client's auth.name option, when set, replaces the name the API declares.
     auth_name = ${spec.Name}Utilities.option(ctx, OPTION["auth.name"])
@@ -144,23 +146,21 @@ ${signedBlock(spec, clear(CRED))}
 ${credential(spec.Name, spec.secrets)}`
 
   const basicBlock = !basicHere ? '' : `
-    # True HTTP Basic Auth joins the two credentials, base64-encoded - a single
-    # token in the header (the branch below) can never authenticate against
-    # an API that actually checks \`Authorization: Basic base64(user:pass)\`.
-    # The password may be empty (RFC 7617): Lob, for one, documents the key as
-    # the user with a blank password (\`curl -u key:\`).
-    if ${spec.Name}Utilities.option(ctx, OPTION["auth.basic"]) == true
-      secret = ${spec.Name}Utilities.option(ctx, OPTION["password"])
-      no_apikey = apikey.nil? || !apikey.is_a?(String) || apikey == ""
+    # HTTP Basic joins the user and the password, base64-encoded. The password
+    # may be empty (RFC 7617): Lob, for one, documents the key as the user with
+    # a blank password (\`curl -u key:\`).
+    if ${spec.Name}Struct.getprop(scheme, "kind") == "basic"
+      secret = ${spec.Name}Utilities.slot_option(ctx, scheme, "pass")
+      no_cred = cred.nil? || !cred.is_a?(String) || cred == ""
       no_secret = secret.nil? || !secret.is_a?(String) || secret == ""
 
-      if no_apikey
+      if no_cred
         headers.delete(name)
       else
         auth_prefix = ${spec.Name}Utilities.option(ctx, OPTION["auth.prefix"]) || ""
         # \`pack("m0")\` rather than \`Base64.strict_encode64\`: base64 left
         # Ruby's default gems in 3.4, and pack is core.
-        b64 = ["#{apikey}:#{no_secret ? "" : secret}"].pack("m0")
+        b64 = ["#{cred}:#{no_secret ? "" : secret}"].pack("m0")
         # The joined, encoded pair is a wire form neither credential's own
         # registration covers.
         ctx.utility.clean_add.call(ctx, b64)
@@ -168,7 +168,7 @@ ${credential(spec.Name, spec.secrets)}`
           auth_prefix.empty? ? b64 : "#{auth_prefix} #{b64}"
       end
 
-      ${spec.Name}Utilities.credential_mark(ctx, !no_apikey)
+      ${spec.Name}Utilities.credential_mark(ctx, !no_cred)
       return spec, nil
     end
 `
@@ -210,11 +210,11 @@ function mark(Name: string, header: boolean): string {
       ctx.out["credential"] = { "sent" => true }
       return
     end
-    needs = ${Name}Struct.getprop(option(ctx, DERIVED["scheme"]), "needs")
+    needs = ${Name}Struct.getprop(auth_scheme_of(ctx), "needs")
     needs = ${Name}Struct.getprop(ctx.config, "needs") unless needs.is_a?(Array)
     needs = needs.is_a?(Array) ? needs.dup : []
     unset = needs.reject { |need| option_at(ctx, need).is_a?(String) && !option_at(ctx, need).empty? }
-    ctx.out["credential"] = { "sent" => false, "off" => option(ctx, OPTION["auth"]).nil?,
+    ctx.out["credential"] = { "sent" => false, "off" => option(ctx, OPTION["auth.active"]) == false,
                               "needs" => needs, "unset" => unset }
   end
 
@@ -225,7 +225,7 @@ function mark(Name: string, header: boolean): string {
 // The hmac feature writes a signing scheme's credential on each attempt.
 function signedBlock(spec: { Name: string, signed: boolean }, clear: string): string {
   return !spec.signed ? '' : `
-    if ${spec.Name}Struct.getprop(${spec.Name}Utilities.option(ctx, DERIVED["scheme"]), "kind") == "hmac"
+    if ${spec.Name}Struct.getprop(scheme, "kind") == "hmac"
       ${clear}
       return spec, nil
     end
@@ -237,8 +237,8 @@ function credential(Name: string, secrets: boolean): string {
     features = ctx.client.respond_to?(:features) ? Array(ctx.client.features) : []
     secrets = features.find { |f| f.respond_to?(:credential) && f.get_name == "secrets" }
     held = secrets&.credential
-    apikey = held.is_a?(String) && !held.empty? ? held : ${Name}Utilities.option(ctx, OPTION["apikey"])
-` : `    apikey = ${Name}Utilities.option(ctx, OPTION["apikey"])
+    cred = held.is_a?(String) && !held.empty? ? held : ${Name}Utilities.slot_option(ctx, scheme)
+` : `    cred = ${Name}Utilities.slot_option(ctx, scheme)
 `
 }
 
@@ -248,12 +248,12 @@ function credential(Name: string, secrets: boolean): string {
 function place(where: string, clear: string, Name: string): string {
   if ('query' === where) {
     return `
-    sent = !(apikey.nil? || apikey == "")
+    sent = !(cred.nil? || cred == "")
     if sent
-      apikey_val = apikey.is_a?(String) ? apikey : ""
+      cred_val = cred.is_a?(String) ? cred : ""
       # NO PREFIX IN A QUERY STRING: \`?token=Bearer%20abc\` is not a thing
       # any API reads, so options.auth.prefix is dropped rather than joined.
-      query[name] = apikey_val
+      query[name] = cred_val
     else
       ${clear}
     end
@@ -262,13 +262,13 @@ function place(where: string, clear: string, Name: string): string {
 
   if ('cookie' === where) {
     return `
-    sent = !(apikey.nil? || apikey == "")
+    sent = !(cred.nil? || cred == "")
     if sent
-      apikey_val = apikey.is_a?(String) ? apikey : ""
+      cred_val = cred.is_a?(String) ? cred : ""
       # Spliced in, replacing an earlier pair of the same name, so a retry
       # cannot accumulate it. No prefix: \`token=Bearer abc\` is not a cookie
       # value any API reads.
-      set_cookie.call(headers, name, apikey_val)
+      set_cookie.call(headers, name, cred_val)
     else
       ${clear}
     end
@@ -276,13 +276,13 @@ function place(where: string, clear: string, Name: string): string {
   }
 
   return `
-    sent = !(apikey.nil? || apikey == "")
+    sent = !(cred.nil? || cred == "")
     if sent
       auth_prefix = ${Name}Utilities.option(ctx, OPTION["auth.prefix"]) || ""
-      apikey_val = apikey.is_a?(String) ? apikey : ""
+      cred_val = cred.is_a?(String) ? cred : ""
       # Empty prefix (raw apiKey credential) must not add a leading space.
       headers[name] =
-        auth_prefix.empty? ? apikey_val : "#{auth_prefix} #{apikey_val}"
+        auth_prefix.empty? ? cred_val : "#{auth_prefix} #{cred_val}"
     else
       ${clear}
     end

@@ -4532,64 +4532,6 @@ const AUTHNULL_LANES: {
     | null,
 }[] = [
   {
-    target: 'rb',
-    needs: 'ruby',
-    probe: 'authnull_probe.rb',
-    source: `# \`auth: nil\` must suppress an explicit apikey. See authnull.py for why that
-# pairing is the only discriminating case; the baseline guards vacuity.
-require_relative "Demo_sdk"
-
-def wire(opts)
-  # \`called\` matters as much as \`had\` - see authnull.py.
-  seen = { called: false, had: false, val: nil }
-  fetcher = lambda do |_ctx, _fullurl, fetchdef|
-    seen[:called] = true
-    h = fetchdef["headers"] || {}
-    seen[:had] = h.key?("authorization")
-    seen[:val] = h["authorization"]
-    { "status" => 200, "ok" => true, "json" => lambda { {} } }
-  end
-  sdk = DemoSDK.new(opts.merge("utility" => { "fetcher" => fetcher }))
-  begin
-    sdk.Planet.create({ "name" => "p1" })
-  rescue StandardError
-    nil
-  end
-  seen
-end
-
-fail_msgs = []
-
-base = wire({ "apikey" => "OPTKEY01" })
-unless base[:had] && "OPTKEY01" == base[:val]
-  fail_msgs << "baseline broken: an ordinary apikey was not sent: #{base.inspect}"
-end
-
-supp = wire({ "apikey" => "OPTKEY01", "auth" => nil })
-unless supp[:called]
-  fail_msgs << "the request never reached the transport, so nothing was proved about suppression"
-end
-if supp[:had]
-  fail_msgs << "auth nil did not suppress the credential - sent #{supp[:val].inspect}"
-end
-
-sdk = DemoSDK.new({ "apikey" => "OPTKEY01", "auth" => nil })
-om = sdk.options_map
-unless om.key?("auth") && om["auth"].nil?
-  fail_msgs << "options.auth is #{om['auth'].inspect}, not nil - validate replaced the suppression"
-end
-
-fail_msgs.each { |m| puts "FAIL: #{m}" }
-puts "auth-null probe: #{fail_msgs.empty? ? 'ok' : 'FAILED'}"
-exit(fail_msgs.empty? ? 0 : 1)
-`,
-    exec: (sdkroot) => {
-      const rb = toolchain('ruby')
-      if (null == rb) return null
-      return run(rb, ['authnull_probe.rb'], sdkroot)
-    },
-  },
-  {
     target: 'perl',
     needs: 'perl',
     probe: 'authnull_probe.pl',
@@ -6186,7 +6128,7 @@ const AUTHNULL_NOT_APPLICABLE = ['go-cli', 'go-mcp', 'py-data']
 
 // Targets that refuse `auth: null` and switch auth off with `auth.active`,
 // which their own lanes pin.
-const AUTHNULL_REFUSED = ['ts', 'js', 'py']
+const AUTHNULL_REFUSED = ['ts', 'js', 'py', 'rb']
 
 
 // The lists above are only worth having if something holds them to the
@@ -7549,6 +7491,31 @@ for c in cases:
     except Exception as err:
         out = {"name": c["name"], "code": getattr(err, "code", None), "message": str(err)}
     print("migration " + json.dumps(out))
+`,
+  },
+  rb: {
+    needs: 'ruby',
+    file: 'migration_probe.rb',
+    bin: () => toolchain('ruby'),
+    source: `require "json"
+require_relative "Demo_sdk"
+
+def live(v)
+  return ->(*_args) { nil } if "#FN" == v
+  return v.map { |x| live(x) } if v.is_a?(Array)
+  return v.transform_values { |x| live(x) } if v.is_a?(Hash)
+  v
+end
+
+JSON.parse(File.read("migration-cases.json")).each do |c|
+  out = begin
+    DemoSDK.new(live(c["opts"]))
+    { "name" => c["name"], "made" => true }
+  rescue StandardError => e
+    { "name" => c["name"], "code" => (e.respond_to?(:code) ? e.code : nil), "message" => e.message }
+  end
+  puts "migration " + JSON.generate(out)
+end
 `,
   },
 }

@@ -163,7 +163,7 @@ class ProjectNameSDK
       allow_method = ProjectNameUtilities::OPTION["allow.method"]
       raise ctx.make_error("spec_method_allow",
         "Method \"#{method_val}\" not allowed by SDK option #{allow_method["path"]} value: " \
-        "\"#{ProjectNameUtilities.option(ctx, allow_method)}\"")
+        "\"#{ProjectNameUtilities.listed(ProjectNameUtilities.option(ctx, allow_method))}\"")
     end
     params = ProjectNameUtilities.direct_params(ctx, path,
       ProjectNameHelpers.to_map(ProjectNameStruct.getprop(fetchargs, "params")))
@@ -231,7 +231,8 @@ class ProjectNameSDK
       "ok" => false,
       "err" => ProjectNameError.new(
         "ProjectNameSDK: #{op}: operation not allowed by" \
-        " SDK option #{allow_op["path"]} value: \"#{ProjectNameUtilities.option(@_rootctx, allow_op)}\"",
+        " SDK option #{allow_op["path"]} value: " \
+        "\"#{ProjectNameUtilities.listed(ProjectNameUtilities.option(@_rootctx, allow_op))}\"",
         code: "#{op}_allow"),
     }
   end

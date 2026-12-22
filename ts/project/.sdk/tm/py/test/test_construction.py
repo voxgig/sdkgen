@@ -461,7 +461,22 @@ def test_construction_refuses_the_deepest_key_first():
     code, message = refusal({"prefix": "x", "auth": {"basic": True}})
     assert "option_retired" == code and message.endswith(": the auth.basic option " +
                                                          retired["auth.basic"][3]), message
-    slot = {was: entry["slot"] for entry in OPTION.values() for was in entry.get("was") or []}
+    slot = {}
+    for entry in OPTION.values():
+        if isinstance(entry.get("retired"), str):
+            slot[entry["path"]] = entry["slot"]
+        if entry["active"] is True:
+            for was in entry.get("was") or []:
+                slot[was] = entry["slot"]
+    # A shallow key early in the table and a deeper one after it: the first in
+    # the table alone would name the shallow one.
+    cases = sorted(_moved_cases() + _retired_cases(), key=lambda c: slot[c[2]])
+    shallow = next(c for c in cases if "." not in c[2])
+    deep = next((c for c in cases if "." in c[2] and slot[c[2]] > slot[shallow[2]]
+                 and c[2].split(".")[0] != shallow[2]), None)
+    assert deep is not None, [c[2] for c in cases]
+    code, message = refusal(dict(shallow[0], **deep[0]))
+    assert deep[1] == code and message.endswith(": the " + deep[2] + " option " + deep[3]), message
     first = min(["prefix", "suffix"], key=lambda was: slot[was])
     code, message = refusal({"auth": OFF, "suffix": "y", "prefix": "x"})
     assert "option_moved" == code and message.endswith(": the " + first + " option " +

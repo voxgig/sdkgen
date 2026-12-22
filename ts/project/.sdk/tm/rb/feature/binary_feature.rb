@@ -660,9 +660,10 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
     resuming = status == 206 && !transfer["resumeFrom"].nil?
     if digest.nil? && @options["requireDigest"] == true && !resuming
       raise ctx.make_error("binary_digest_required", encoded ? "The server answered a coded file, " \
-        "whose digest cannot be verified, and this SDK requires one (option requireDigest)." :
+        "whose digest cannot be verified, and this SDK requires one (option " \
+        "#{ProjectNameUtilities.feature_path("binary", "requireDigest")})." :
         "The server offered no SHA-256 or SHA-512 digest, and this SDK requires one " \
-        "(option requireDigest).")
+        "(option #{ProjectNameUtilities.feature_path("binary", "requireDigest")}).")
     end
     if encoded && !named.nil? && named["invalid"] != true
       info["digest"] = { "algorithm" => named["algorithm"], "verified" => false, "reason" => "coded" }
@@ -678,7 +679,7 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
     {
       "length" => length,
       "cap" => memory ? max : length.nil? ? ProjectNameUtilities.numeric_option(@options["maxBytes"], MAX_BYTES) : nil,
-      "capName" => memory ? buffer["path"] : "maxBytes",
+      "capName" => memory ? buffer["path"] : ProjectNameUtilities.feature_path("binary", "maxBytes"),
       "digest" => @plugins["digest"].nil? ? nil : digest,
       "coded" => encoded,
     }

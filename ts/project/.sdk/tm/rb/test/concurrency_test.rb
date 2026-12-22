@@ -37,7 +37,7 @@ class ConcurrencyTest < Minitest::Test
     "proxy" => { "options" => { "url" => "http://proxy.concurrency.test:3128" }, "count" => "routed" },
     "ratelimit" => { "options" => { "rate" => 1_000_000 } },
     "rbac" => { "options" => { "rules" => { "*" => "read" }, "permissions" => ["read"] }, "count" => "allowed" },
-    "retry" => { "options" => { "retries" => 1, "minDelay" => 0, "maxDelay" => 0 }, "answer" => "fail",
+    "retry" => { "options" => { "count" => 1, "delay" => { "min" => 0, "max" => 0 } }, "answer" => "fail",
                  "count" => "attempts" },
     "streaming" => { "count" => "opened" },
     "telemetry" => { "count" => "spans" },
@@ -98,9 +98,9 @@ class ConcurrencyTest < Minitest::Test
   # A live client whose transport answers at once.
   def live_client
     ProjectNameSDK.new(ProjectNameTestRunner.at_path({
-      "auth" => nil,
+      "auth" => { "active" => false },
       "base" => "http://concurrency.test/api",
-      "allow" => { "op" => "direct" },
+      "allow" => { "op" => ["direct"] },
       "system" => {
         "fetch" => lambda { |_url, _fetchdef|
           [{ "status" => 200, "statusText" => "OK", "headers" => {},
@@ -222,7 +222,7 @@ class ConcurrencyTest < Minitest::Test
   # A live client with the named feature active, or with none where name is nil.
   def feature_client(name, run)
     options = {
-      "auth" => nil,
+      "auth" => { "active" => false },
       "base" => "http://concurrency.test/api",
       "system" => { "fetch" => feature_fetch(run["answer"]) },
     }

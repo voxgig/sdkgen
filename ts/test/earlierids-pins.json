@@ -93,20 +93,6 @@
     ],
     "reason": "pending: the port of php to the option table of sdkgen 5"
   },
-  "py": {
-    "components": [
-      "ReadmeHowto_py",
-      "utility_py"
-    ],
-    "reason": "pending: the port of py to the option table of sdkgen 5"
-  },
-  "rb": {
-    "components": [
-      "ReadmeHowto_rb",
-      "utility_rb"
-    ],
-    "reason": "pending: the port of rb to the option table of sdkgen 5"
-  },
   "rust": {
     "components": [
       "ReadmeHowto_rust",
