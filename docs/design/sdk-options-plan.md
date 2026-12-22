@@ -2708,13 +2708,23 @@ To be confirmed and filed, and fixed in P4 unless noted.
 
 ## 14. Open points
 
-- **Lists and integers in every port.** The two numbers of `clean` are
-  strings today so that each target reads the same schema, as
-  `docs/explanation/secret-redaction.md` says. P6 starts by finding which
-  port needs that, before `allow` and `clean` are retyped.
-- **Three retirements wait on a check.** `entity`, `test.entity` and
-  `auth.in` are retired once P6 confirms that no packaged target reads
-  them.
+*Amended 2026-12-22.* Both points below are settled for the bundled
+targets; the second waits on the language pack's port for the packs.
+
+- **Lists and integers in every port.** *Settled in P6.* Every bundled
+  target reads `allow.method`, `allow.op`, `clean.keys` and
+  `clean.values` as lists and `clean.hint` and `clean.min` as integers,
+  and refuses the earlier string forms with `option_retyped`, naming the
+  form to pass. No port needed the strings: zig and ocaml, which split a
+  comma string, now trim each listed name as ts does.
+  `docs/explanation/secret-redaction.md` says so.
+- **Three retirements wait on a check.** *Settled in P6 for the bundled
+  targets and the infrastructure pack.* No bundled target and neither
+  target of the infrastructure pack reads `entity`, `test.entity` or
+  `auth.in` from a client's options, and a client that sets one is
+  refused with `option_retired`. The language pack's port to 5.0.0 (P8)
+  is checked for the same before it releases, since its 0.12.0 still
+  read `auth.in`.
 
 *Amended 2026-12-09.* Four points left this list. P1 settled the keys of
 a feature's option block (D4), as its *As built* note says. The binding of
