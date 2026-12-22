@@ -413,20 +413,38 @@ static SpecPtr authSpec(const Value& headers) {
       {"step", Value("s")}}));
 }
 
-// The first scheme decides what goes out: a key or a token as it is, HTTP
-// Basic the user and password joined and base64-encoded (RFC 7617).
-static bool plBasic() { return "basic" == as_str(getp(sdktest::primary(), "kind")); }
+// The scheme the cases run on: the client's own, or where it signs, the one
+// keyed pins in its place; undef where none.
+static Value plScheme() {
+  Value given = sdktest::keyed(vmap(), sdktest::PLACING);
+  return given.is_undef() ? Value::undef() : sdktest::schemeOf(given);
+}
+
+// The name of the scheme keyed pins where a client of the primary signs.
+static Value plPinned() {
+  Value given = sdktest::keyed(vmap(), sdktest::PLACING);
+  return given.is_undef() ? Value::undef() : util::optionWalk(given, sdktest::pathOf("auth.scheme"));
+}
+
+// The probe's credential, on the scheme the cases run on.
+static AuthCredential plCredential() { return authCredential(plPinned()); }
+
+// The scheme the cases run on decides what goes out: a key or a token as it
+// is, HTTP Basic the user and password joined and base64-encoded (RFC 7617).
+static bool plBasic() { return "basic" == as_str(getp(plScheme(), "kind")); }
 
 // What a credential of key and pass is sent as.
 static std::string plSent(const std::string& key, const std::string& pass) {
   return plBasic() ? util::cleanBase64(key + ":" + pass) : key;
 }
 
-// Options giving the first scheme's slots key and pass, beside these auth options.
+// Options giving the first scheme's slots key and pass, beside these auth
+// options, moved to the scheme keyed pins where a client of the first signs.
 static Value plOpts(const char* key, const char* pass, const Value& auth) {
   Value opts = sdktest::credential(key, pass);
   if (auth.is_map()) map_put(opts, "auth", auth);
-  return opts;
+  Value pinned = sdktest::keyed(opts, sdktest::PLACING);
+  return pinned.is_undef() ? opts : pinned;
 }
 
 static Value plAuth(const std::string& prefix) { return fhMap({{"prefix", Value(prefix)}}); }
@@ -451,19 +469,19 @@ static void prepareAuth_guardsMissingSpec() {
 }
 
 static void prepareAuth_credentialWithPrefixSpaceJoined() {
-  auto cred = authCredential();
+  auto cred = plCredential();
   ASSERT_EQ_VAL(plPlaced(plOpts("K", nullptr, plAuth("Bearer")), cred, false),
                 authExpected(cred, "Bearer", plSent("K", "")), "credential with prefix");
 }
 
 static void prepareAuth_rawCredentialEmptyPrefixAsIs() {
-  auto cred = authCredential();
+  auto cred = plCredential();
   ASSERT_EQ_VAL(plPlaced(plOpts("K", nullptr, plAuth("")), cred, false),
                 authExpected(cred, "", plSent("K", "")), "raw credential");
 }
 
 static void prepareAuth_emptyCredentialDropsIt() {
-  auto cred = authCredential();
+  auto cred = plCredential();
   auto client = plClient(plOpts("", nullptr, plAuth("Bearer")));
   UtilityPtr utility = client->getUtility();
   CtxPtr ctx = plCtx(client, utility, Value::undef());
@@ -473,7 +491,7 @@ static void prepareAuth_emptyCredentialDropsIt() {
 }
 
 static void prepareAuth_switchedOffDropsTheCredential() {
-  auto cred = authCredential();
+  auto cred = plCredential();
   auto client = plClient(plOpts("K", nullptr, fhMap({{"active", Value(false)}})));
   UtilityPtr utility = client->getUtility();
   CtxPtr ctx = plCtx(client, utility, Value::undef());
@@ -483,11 +501,11 @@ static void prepareAuth_switchedOffDropsTheCredential() {
 }
 
 static void prepareAuth_missingCredentialDropsIt() {
-  auto cred = authCredential();
+  auto cred = plCredential();
   Value sdkopts = plOpts(nullptr, nullptr, plAuth("Bearer"));
   auto client = plClient(sdkopts);
   Value options = client->options();
-  for (const std::string& id : sdktest::slotIds(sdktest::primary())) {
+  for (const std::string& id : sdktest::slotIds(plScheme())) {
     Value held = util::optionWalk(options, sdktest::pathOf(id));
     if (held.is_string() && !held.as_string().empty()) {
       std::cout << "  skip: this SDK's config sets a credential\n";
@@ -503,13 +521,13 @@ static void prepareAuth_missingCredentialDropsIt() {
 
 // HTTP Basic joins the user with a password, which may be empty (RFC 7617).
 static void prepareAuth_basicSendsTheUserWithABlankPassword() {
-  auto cred = authCredential();
+  auto cred = plCredential();
   if (plBasic() && cred.name.empty()) {
-    ASSERT_TRUE(false, "HTTP Basic: this SDK's first scheme is HTTP Basic, and the probe found no credential");
+    ASSERT_TRUE(false, "HTTP Basic: the scheme the cases run on is HTTP Basic, and the probe found no credential");
     return;
   }
   if (!plBasic() || "query" == cred.bag || !cred.pair.empty()) {
-    std::cout << "  SKIP HTTP Basic: this SDK's first scheme is not HTTP Basic in a header\n";
+    std::cout << "  SKIP HTTP Basic: the scheme the cases run on is not HTTP Basic in a header\n";
     return;
   }
   const char* pairs[][3] = {{"K", "S", "K:S"}, {"K", nullptr, "K:"}, {"K", "", "K:"}};
@@ -655,11 +673,17 @@ int main() {
   T_RUN(featureOrder_arrayIsExplicit);
   T_RUN(featureOrder_mapNoTestSorted);
   T_RUN(prepareAuth_guardsMissingSpec);
-  T_RUN(prepareAuth_credentialWithPrefixSpaceJoined);
-  T_RUN(prepareAuth_rawCredentialEmptyPrefixAsIs);
-  T_RUN(prepareAuth_emptyCredentialDropsIt);
-  T_RUN(prepareAuth_switchedOffDropsTheCredential);
-  T_RUN(prepareAuth_missingCredentialDropsIt);
-  T_RUN(prepareAuth_basicSendsTheUserWithABlankPassword);
+  // A client that signs leaves the credential to the hmac feature, so the
+  // cases below run on the scheme keyed pins.
+  if (sdktest::keyed(vmap(), sdktest::PLACING).is_undef()) {
+    std::cout << "  SKIP [prepareAuth]: " << sdktest::UNKEYED << "\n";
+  } else {
+    T_RUN(prepareAuth_credentialWithPrefixSpaceJoined);
+    T_RUN(prepareAuth_rawCredentialEmptyPrefixAsIs);
+    T_RUN(prepareAuth_emptyCredentialDropsIt);
+    T_RUN(prepareAuth_switchedOffDropsTheCredential);
+    T_RUN(prepareAuth_missingCredentialDropsIt);
+    T_RUN(prepareAuth_basicSendsTheUserWithABlankPassword);
+  }
   return sdktest::summary("pipeline_test");
 }

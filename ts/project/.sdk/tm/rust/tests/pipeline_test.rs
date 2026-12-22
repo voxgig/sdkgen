@@ -650,10 +650,16 @@ fn auth_spec(headers: Value) -> Rc<RefCell<Spec>> {
     ]))))
 }
 
-// The first scheme decides what goes out: a key or a token as it is, HTTP
-// Basic the user and password joined and base64-encoded (RFC 7617).
+// The scheme the cases run on: the client's own, or where it signs, the one
+// keyed pins in its place.
+fn pl_scheme() -> Value {
+    keyed(&Value::empty_map(), &PLACING).map_or(Value::Noval, |opts| scheme_of(&opts))
+}
+
+// The scheme the cases run on decides what goes out: a key or a token as it
+// is, HTTP Basic the user and password joined and base64-encoded (RFC 7617).
 fn pl_basic() -> bool {
-    schemes().first().and_then(|scheme| get_str(scheme, "kind")).as_deref() == Some("basic")
+    get_str(&pl_scheme(), "kind").as_deref() == Some("basic")
 }
 
 fn pl_sent(key: &str, pass: &str) -> String {
@@ -743,21 +749,31 @@ fn pl_auth_probe(sdkopts: Value) -> Option<PlCred> {
     None
 }
 
+// A client that signs leaves the credential to the hmac feature, so these
+// cases run on the scheme keyed pins, and skip where the API declares none.
+fn pl_auth_keyed() -> bool {
+    let found = keyed(&Value::empty_map(), &PLACING).is_some();
+    if !found {
+        println!("SKIP prepare_auth: {}", UNKEYED);
+    }
+    found
+}
+
 fn pl_auth_credential() -> Option<PlCred> {
-    pl_auth_probe(pl_opts(Some("K"), None, pl_auth("Bearer")))
+    pl_auth_probe(keyed(&pl_opts(Some("K"), None, pl_auth("Bearer")), &PLACING)?)
 }
 
 // Every credential this SDK could place: each slot its scheme binds set, so
 // something lands unless the API is public.
 fn pl_auth_any_credential() -> Option<PlCred> {
-    pl_auth_probe(pl_opts(Some("K"), Some("S"), pl_auth("Bearer")))
+    pl_auth_probe(keyed(&pl_opts(Some("K"), Some("S"), pl_auth("Bearer")), &PLACING)?)
 }
 
 // Runs prepare_auth over a fresh spec, seeding the credential's slot first
 // when there is a seed, and returns what is left there.
 fn pl_auth_placed(sdkopts: Value, seed: Option<&str>) -> Option<Value> {
     let cred = pl_auth_credential()?;
-    let (client, utility) = pl_client(sdkopts);
+    let (client, utility) = pl_client(keyed(&sdkopts, &PLACING)?);
     let ctx = pl_ctx(&client, &utility, None);
     let spec = auth_spec(Value::Noval);
     if let Some(seed) = seed {
@@ -778,24 +794,27 @@ fn pl_auth_placed(sdkopts: Value, seed: Option<&str>) -> Option<Value> {
 // probe misses: every one of them takes the public-API path instead.
 #[test]
 fn pipeline_prepare_auth_probe_finds_the_credential_this_sdk_places() {
+    if !pl_auth_keyed() {
+        return;
+    }
     assert_eq!(
         pl_auth_credential().is_none(),
         pl_auth_any_credential().is_none(),
         "the probe missed a credential this SDK places"
     );
     // A static scheme that does not sign places a credential, so the probe finds one.
-    let placing = schemes()
-        .first()
-        .and_then(|scheme| get_str(scheme, "kind"))
-        .is_some_and(|kind| PLACING.contains(&kind.as_str()));
+    let placing = get_str(&pl_scheme(), "kind").is_some_and(|kind| PLACING.contains(&kind.as_str()));
     assert!(
         !placing || pl_auth_credential().is_some(),
-        "the probe found no credential, where the primary scheme places one"
+        "the probe found no credential, where the scheme the cases run on places one"
     );
 }
 
 #[test]
 fn pipeline_prepare_auth_credential_placed_where_this_api_puts_it() {
+    if !pl_auth_keyed() {
+        return;
+    }
     let Some(cred) = pl_auth_credential() else {
         // A public API places nothing, and that is the whole assertion.
         let placed = pl_auth_placed(pl_opts(Some("K"), None, pl_auth("Bearer")), None);
@@ -818,6 +837,9 @@ fn pipeline_prepare_auth_credential_placed_where_this_api_puts_it() {
 
 #[test]
 fn pipeline_prepare_auth_raw_credential_empty_prefix_as_is() {
+    if !pl_auth_keyed() {
+        return;
+    }
     let placed = pl_auth_placed(pl_opts(Some("K"), None, pl_auth("")), None);
     match pl_auth_credential() {
         Some(cred) => assert_eq!(placed, Some(Value::str(format!("{}{}", cred.pair, pl_sent("K", ""))))),
@@ -827,12 +849,18 @@ fn pipeline_prepare_auth_raw_credential_empty_prefix_as_is() {
 
 #[test]
 fn pipeline_prepare_auth_empty_credential_drops_it() {
+    if !pl_auth_keyed() {
+        return;
+    }
     let placed = pl_auth_placed(pl_opts(Some(""), None, pl_auth("Bearer")), Some("stale"));
     assert!(placed.is_none(), "expected the credential dropped, got {:?}", placed);
 }
 
 #[test]
 fn pipeline_prepare_auth_switched_off_drops_the_credential() {
+    if !pl_auth_keyed() {
+        return;
+    }
     let off = jo(vec![("active", Value::Bool(false))]);
     let placed = pl_auth_placed(pl_opts(Some("K"), None, off), Some("stale"));
     assert!(placed.is_none(), "expected the credential dropped, got {:?}", placed);
@@ -840,10 +868,13 @@ fn pipeline_prepare_auth_switched_off_drops_the_credential() {
 
 #[test]
 fn pipeline_prepare_auth_missing_credential_drops_it() {
+    if !pl_auth_keyed() {
+        return;
+    }
     let sdkopts = pl_opts(None, None, pl_auth("Bearer"));
-    let (client, _) = pl_client(sdkopts.clone());
+    let (client, _) = pl_client(keyed(&sdkopts, &PLACING).unwrap_or(Value::Noval));
     let options = client.options();
-    let held = slot_ids(&schemes().first().cloned().unwrap_or(Value::Noval)).into_iter()
+    let held = slot_ids(&pl_scheme()).into_iter()
         .any(|id| matches!(walk(&options, &path_of(&id)), Value::Str(v) if !v.is_empty()));
     if held {
         eprintln!("skip: this SDK's config sets a credential");
@@ -856,15 +887,18 @@ fn pipeline_prepare_auth_missing_credential_drops_it() {
 // HTTP Basic joins the user with a password, which may be empty (RFC 7617).
 #[test]
 fn pipeline_prepare_auth_basic_sends_the_user_with_a_blank_password() {
+    if !pl_auth_keyed() {
+        return;
+    }
     let found = pl_auth_credential();
     assert!(
         !pl_basic() || found.is_some(),
-        "this SDK's first scheme is HTTP Basic, and the probe found no credential"
+        "the scheme the cases run on is HTTP Basic, and the probe found no credential"
     );
     let cred = match found {
         Some(cred) if pl_basic() && !cred.query && cred.pair.is_empty() => cred,
         _ => {
-            println!("SKIP HTTP Basic: this SDK's first scheme is not HTTP Basic in a header");
+            println!("SKIP HTTP Basic: the scheme the cases run on is not HTTP Basic in a header");
             return;
         }
     };

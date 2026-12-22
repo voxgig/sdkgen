@@ -456,10 +456,18 @@ static bool pl_cookie_pair(const char* text) {
   return NULL != eq && eq != text && NULL == strchr(text, ';') && 0 == strcmp(eq + 1, "K");
 }
 
-// The first scheme decides what goes out: a key or a token as it is, HTTP
-// Basic the user and password joined and base64-encoded (RFC 7617).
+// The scheme the cases run on: the client's own, or where it signs, the one
+// keyed pins in its place. Borrowed; NULL where none.
+static voxgig_value* pl_scheme(void) {
+  voxgig_value* given = keyed(NULL, PLACING);
+  return NULL == given ? NULL : scheme_of(given);
+}
+
+// The scheme the cases run on decides what goes out: a key or a token as it
+// is, HTTP Basic the user and password joined and base64-encoded (RFC 7617).
 static bool pl_basic(void) {
-  return v_str_eq(getp(ct_primary(), "kind"), "basic");
+  voxgig_value* scheme = pl_scheme();
+  return NULL != scheme && v_str_eq(getp(scheme, "kind"), "basic");
 }
 
 // What a credential of key and pass is sent as. Malloc'd.
@@ -514,13 +522,13 @@ static PlCred pl_auth_probe(voxgig_value* sdkopts) {
 }
 
 static PlCred pl_auth_credential(void) {
-  return pl_auth_probe(pl_opts("K", NULL, pl_auth("Bearer")));
+  return pl_auth_probe(keyed(pl_opts("K", NULL, pl_auth("Bearer")), PLACING));
 }
 
 // Every credential this SDK could place: each slot its scheme binds set, so
 // something lands unless the API is public.
 static PlCred pl_auth_any_credential(void) {
-  return pl_auth_probe(pl_opts("K", "S", pl_auth("Bearer")));
+  return pl_auth_probe(keyed(pl_opts("K", "S", pl_auth("Bearer")), PLACING));
 }
 
 // Runs prepare_auth over a fresh spec, seeding the credential's slot first
@@ -528,7 +536,7 @@ static PlCred pl_auth_any_credential(void) {
 static const char* pl_auth_placed(voxgig_value* sdkopts, const char* seed) {
   PlCred cred = pl_auth_credential();
   if (!cred.found) return NULL;
-  pl_client(sdkopts);
+  pl_client(keyed(sdkopts, PLACING));
   Context* ctx = pl_ctx(NULL);
   ctx->spec = auth_spec(v_undef());
   if (seed) {
@@ -550,9 +558,9 @@ static void test_prepare_auth_probe_finds_the_credential_this_sdk_places(void) {
   CHECK(pl_auth_credential().found == pl_auth_any_credential().found,
         "prepare_auth: the probe missed a credential this SDK places");
   // A static scheme that does not sign places a credential, so the probe finds one.
-  voxgig_value* primary = ct_primary();
-  CHECK(NULL == primary || !ct_kinded(primary, PLACING) || pl_auth_credential().found,
-        "prepare_auth: the probe found no credential, where the primary scheme places one");
+  voxgig_value* scheme = pl_scheme();
+  CHECK(NULL == scheme || !ct_kinded(scheme, PLACING) || pl_auth_credential().found,
+        "prepare_auth: the probe found no credential, where the scheme the cases run on places one");
 }
 
 static void test_prepare_auth_credential_placed_where_this_api_puts_it(void) {
@@ -601,10 +609,10 @@ static void test_prepare_auth_switched_off_drops_the_credential(void) {
 
 static void test_prepare_auth_missing_credential_drops_it(void) {
   voxgig_value* sdkopts = pl_opts(NULL, NULL, pl_auth("Bearer"));
-  pl_client(sdkopts);
+  pl_client(keyed(sdkopts, PLACING));
   voxgig_value* options = sdk_options(PL_CLIENT);
   const char* ids[7];
-  slot_ids(ct_primary(), ids);
+  slot_ids(pl_scheme(), ids);
   for (size_t i = 0; NULL != ids[i]; i++) {
     char* path = path_of(ids[i]);
     voxgig_value* held = NULL;
@@ -623,11 +631,11 @@ static void test_prepare_auth_missing_credential_drops_it(void) {
 static void test_prepare_auth_basic_sends_the_user_with_a_blank_password(void) {
   PlCred cred = pl_auth_credential();
   if (pl_basic() && !cred.found) {
-    CHECK(false, "prepare_auth: this SDK's first scheme is HTTP Basic, and the probe found no credential");
+    CHECK(false, "prepare_auth: the scheme the cases run on is HTTP Basic, and the probe found no credential");
     return;
   }
   if (!pl_basic() || cred.query || '\0' != cred.pair[0]) {
-    printf("SKIP HTTP Basic: this SDK's first scheme is not HTTP Basic in a header\n");
+    printf("SKIP HTTP Basic: the scheme the cases run on is not HTTP Basic in a header\n");
     return;
   }
   const char* pairs[][3] = { {"K", "S", "K:S"}, {"K", NULL, "K:"}, {"K", "", "K:"} };
@@ -794,13 +802,19 @@ int main(void) {
   RUN(test_feature_order_array_is_explicit);
   RUN(test_feature_order_map_no_test_is_sorted);
   RUN(test_prepare_auth_guards_missing_spec);
-  RUN(test_prepare_auth_probe_finds_the_credential_this_sdk_places);
-  RUN(test_prepare_auth_credential_placed_where_this_api_puts_it);
-  RUN(test_prepare_auth_raw_credential_empty_prefix_as_is);
-  RUN(test_prepare_auth_empty_credential_drops_it);
-  RUN(test_prepare_auth_switched_off_drops_the_credential);
-  RUN(test_prepare_auth_missing_credential_drops_it);
-  RUN(test_prepare_auth_basic_sends_the_user_with_a_blank_password);
+  // A client that signs leaves the credential to the hmac feature, so the
+  // cases below run on the scheme keyed pins.
+  if (NULL == keyed(NULL, PLACING)) {
+    printf("SKIP [prepare_auth]: %s\n", UNKEYED);
+  } else {
+    RUN(test_prepare_auth_probe_finds_the_credential_this_sdk_places);
+    RUN(test_prepare_auth_credential_placed_where_this_api_puts_it);
+    RUN(test_prepare_auth_raw_credential_empty_prefix_as_is);
+    RUN(test_prepare_auth_empty_credential_drops_it);
+    RUN(test_prepare_auth_switched_off_drops_the_credential);
+    RUN(test_prepare_auth_missing_credential_drops_it);
+    RUN(test_prepare_auth_basic_sends_the_user_with_a_blank_password);
+  }
   RUN(test_make_point_allow_entry_may_name_an_action);
 
   printf("pipeline: %d unit tests run\n", TESTS);
