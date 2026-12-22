@@ -242,8 +242,6 @@
 ;; leaves out follow it test-first, then sorted, so the outcome is
 ;; deterministic and `test` is the base transport of a map. A feature this
 ;; SDK generates is placed too where its switch sits outside the map.
-;; A `station` feature keeps its sorted place, where ts puts it just after
-;; test: only a caller's extend atom carries that name here.
 (defn- feature-order [opts explicit generated]
   (let [fmap (vs/getprop opts "feature")
         listed (if (vs/ismap fmap) (map str (or (vs/keysof fmap) [])) [])
@@ -253,7 +251,12 @@
                    (remove (set explicit))
                    sort
                    vec)
-        names (if (some #{"test"} names) (into ["test"] (remove #{"test"} names)) names)]
+        names (if (some #{"test"} names) (into ["test"] (remove #{"test"} names)) names)
+        names (if (some #{"station"} names)
+                (let [rest (vec (remove #{"station"} names))
+                      at (inc (.indexOf ^java.util.List rest "test"))]
+                  (vec (concat (subvec rest 0 at) ["station"] (subvec rest at))))
+                names)]
     (into (vec explicit) names)))
 
 (defn u-make-options

@@ -81,14 +81,25 @@
     ;; feature installs the base mock transport and the features whose model
     ;; declares `transport: 'wrap'` wrap whatever is current, so
     ;; `test` must be added before them to sit at the base of the chain.
-    (doseq [fname (or (core/option rootctx (core/DERIVED "featureorder")) [])]
-      (when (= true (core/feature-option rootctx fname "active"))
-        ((core/uget rootctx :feature-add) rootctx (features/make-feature fname))))
-    ;; Extension features (feature atoms supplied via options.extend).
-    (let [extend-val (core/option rootctx (core/OPTION "extend"))]
-      (when (vs/islist extend-val)
-        (doseq [f (vec extend-val)]
-          (when (instance? clojure.lang.Atom f)
+    (let [extend-val (core/option rootctx (core/OPTION "extend"))
+          extend (if (vs/islist extend-val) (filterv #(instance? clojure.lang.Atom %) (vec extend-val)) [])
+          cfgf (vs/getprop cfg "feature")
+          placed (atom #{})]
+      (doseq [fname (or (core/option rootctx (core/DERIVED "featureorder")) [])]
+        (when (= true (core/feature-option rootctx fname "active"))
+          ;; An active name this SDK does not generate is an extend atom's,
+          ;; which takes the place the order gives its name.
+          (let [carried (when-not (and (vs/ismap cfgf) (some? (vs/getprop cfgf fname)))
+                          (first (filter #(= fname (:name @%)) extend)))]
+            (if (some? carried)
+              (do (swap! placed conj carried)
+                  ((core/uget rootctx :feature-add) rootctx carried))
+              ((core/uget rootctx :feature-add) rootctx (features/make-feature fname))))))
+      ;; An extend atom is active by its option, else by its own flag.
+      (doseq [f extend]
+        (let [fa (core/feature-option rootctx (:name @f) "active")]
+          (when (and (not (contains? @placed f))
+                     (or (true? fa) (and (nil? fa) (true? (:active @f)))))
             ((core/uget rootctx :feature-add) rootctx f)))))
     ;; Initialise features (init only fires for active ones). A signer wraps
     ;; the base transport wherever it sits in the order: it inits after the
