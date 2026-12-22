@@ -66,20 +66,24 @@ import (
 )
 
 func TestGetonlyProbe(t *testing.T) {
+	opts := map[string]any{"base": os.Getenv("GETONLY_BASE")}
 	feature := map[string]any{"secrets": map[string]any{
 		"active":   true,
-		"exchange": map[string]any{"active": true, "refresh": "REFRESH01"},
+		"exchange": map[string]any{"active": true},
 	}}
 	if "" != os.Getenv("GETONLY_VAULT") {
 		feature["secrets"] = map[string]any{"active": true, "providers": []any{map[string]any{
 			"kind": "hashicorp", "addr": os.Getenv("GETONLY_BASE"),
 			"auth": map[string]any{"method": "approle", "roleid": "ROLE01", "secretid": "SECRET01"},
 		}}}
+	} else {
+		opts["refresh"] = "REFRESH01"
 	}
 	if "" != os.Getenv("GETONLY_TEST") {
 		feature["test"] = map[string]any{"active": true}
 	}
-	client, err := sdk.NewDemoSDK(map[string]any{"base": os.Getenv("GETONLY_BASE"), "feature": feature})
+	opts["feature"] = feature
+	client, err := sdk.NewDemoSDK(opts)
 	if nil == err {
 		_, err = client.Cat(nil).Load(map[string]any{"id": "c1"}, nil)
 	}
@@ -191,12 +195,14 @@ public class GetonlyProbe {
   public static void main(String[] args) {
     Map<String, Object> exchange = new LinkedHashMap<>();
     exchange.put("active", true);
-    exchange.put("refresh", "REFRESH01");
     Map<String, Object> secrets = new LinkedHashMap<>();
     secrets.put("active", true);
     secrets.put("exchange", exchange);
     Map<String, Object> opts = new LinkedHashMap<>();
     opts.put("base", System.getenv("GETONLY_BASE"));
+    if (System.getenv("GETONLY_VAULT") == null) {
+      opts.put("refresh", "REFRESH01");
+    }
     Map<String, Object> feature = new LinkedHashMap<>(Map.of("secrets", secrets));
     if (System.getenv("GETONLY_VAULT") != null) {
       Map<String, Object> auth = new LinkedHashMap<>();
