@@ -2383,7 +2383,7 @@ src/cmp/swift/PrepareAuth_swift.ts ee49cd9be268
 src/cmp/swift/ReadmeEntity_swift.ts effc219be01f
 src/cmp/swift/ReadmeExamplesTest_swift.ts cc471fcab010
 src/cmp/swift/ReadmeExplanation_swift.ts a82c92acc625
-src/cmp/swift/ReadmeHowto_swift.ts 887f702d7f07
+src/cmp/swift/ReadmeHowto_swift.ts 69e1e750d992
 src/cmp/swift/ReadmeInstall_swift.ts 223bf968b092
 src/cmp/swift/ReadmeIntro_swift.ts 628ba2c46e9b
 src/cmp/swift/ReadmeModel_swift.ts 9a6a7f9dd6fc
