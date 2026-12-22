@@ -784,7 +784,7 @@ SdkEntityPtr originEntity(const std::string& ename, const Value& point, const st
     { "system", vmap({ { "fetch", originFetch(self) } }) },
     { "clean", vmap({ { "values", vlist({ Value(ORIGIN_SECRET) }) } }) },
     { "headers", vmap({ { "authorization", Value("Bearer " + ORIGIN_SECRET) },
-                        { "x-want", Value(want) } }) } }), ORIGIN_SECRET.c_str(), ORIGIN_SECRET.c_str()))))));
+                        { "x-want", Value(want) } }) } }), ORIGIN_SECRET.c_str(), ORIGIN_SECRET.c_str())))));
   SdkEntityPtr e = ORIGIN_CLIENTS.back()->entityByName(ename);
   e->data(params(point));
   e->match(params(point));

@@ -842,7 +842,10 @@ static void deepest_key() {
   }
   std::string reason;
   for (const OptionEntry* e : util::optionEntries()) {
-    if ("test.entity" == e->path && !is_nullish(e->retired)) reason = as_str(e->retired);
+    if ("test.entity" == e->path && !is_nullish(e->retired)) {
+      reason = as_str(e->retired);
+      break;
+    }
   }
   SdkErrorPtr err = refusal(vmap({{"entity", vmap()}, {"test", vmap({{"entity", vmap()}})}}), true);
   std::string want = "Probe: the test.entity option is retired: " + reason;
