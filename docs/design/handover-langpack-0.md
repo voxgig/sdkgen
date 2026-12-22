@@ -75,6 +75,14 @@ which the branch that carries this update adds; and docgen's, which can
 follow only once 4.81.0 is published. Next step 5's questions are put to
 the maintainer. The rows and steps that changed say so.
 
+Updated again at about 17:50 UTC on 2026-12-22: at the maintainer's word
+for next step 4's chain, the infrastructure pack's pull request merged at
+15:54 UTC and sdkgen's at 17:37 UTC, once every lane had passed, two of
+them on a rerun after Maven Central's rate limit. docgen's waits for
+4.81.0, which is the maintainer's to release. P2, the first half of next
+step 6, is built on the branch that carries this update. The rows and
+steps that changed say so.
+
 ## Read first
 
 - `sketch/OPENAPI-GENERATOR-COVERAGE-PLAN.0.md` (on main): what is assigned
@@ -134,11 +142,12 @@ does not. The maintainer has ruled:
 | The release after 4.78.0 | 4.79.0, tag `v4.79.0` at `29258ff0` | Published to npm at 01:21 UTC on 2026-12-17, without next step 1, which now goes in 4.80.0. |
 | The release after 4.79.0 | 4.80.0, tag `v4.80.0` at `41af4064` | Published to npm at 20:19 UTC on 2026-12-17, with next step 1. voxgig/sdkgen#872, which carried the version bump, folded the notes written for 4.79.1 into "Upgrade to 4.80.0". See next step 2. |
 | The language pack's targets: `dart`, `haskell`, `lean` | voxgig/sdkgen-langpack#118, merge commit `93a8e00` | Merged at 19:29 UTC, after the pack's main at `4dfb9f0` and then at `45c3045`, which carries 0.11.0, merged in without conflicts. Its floor, 4.76.0, is published. Released in 0.12.0, tag `v0.12.0` at `916abb0`, published at 01:59 UTC on 2026-12-17. See next step 3. |
-| How a statement keeps an example call's result | sdkgen, `Language.example.bind`, branch `claude/pensive-ride-09ve7m` | Built for 4.81.0 on `d5656a32`; `ts`, `js`, `py`, `rb`, `php`, `lua` and `go` answer it as docgen's table did. Waits on the maintainer's word for its pull request. See next step 4. |
-| docgen's example table | voxgig/docgen, `ts/src/examples.ts`, branch `claude/pensive-ride-09ve7m`, commit `a483105` | Built on docgen's main at `1d1917b`: the table is gone, and docgen reads `example.bind` from the target's module. Its peer range names 4.81.0, so its lockfile, and then its pull request, wait for that release. See next step 4. |
-| The infrastructure pack's calls by name | voxgig/sdkgen-infrapack, branch `claude/pensive-ride-09ve7m`, commit `f5e27d5` | Built on the pack's main at `1a58f60`: `postman` and `seneca-provider` each carry their language in a module of their own. Waits on the maintainer's word for its pull request. See next step 4. |
+| How a statement keeps an example call's result | sdkgen, `Language.example.bind`, voxgig/sdkgen#878, merge commit `23a9184d` | Merged at 17:37 UTC on 2026-12-22, once every target's lanes passed; `ts`, `js`, `py`, `rb`, `php`, `lua` and `go` answer it as docgen's table did. Ships in 4.81.0, which the maintainer releases. See next step 4. |
+| docgen's example table | voxgig/docgen, `ts/src/examples.ts`, branch `claude/pensive-ride-09ve7m`, commit `a483105` | Built on docgen's main at `1d1917b`: the table is gone, and docgen reads `example.bind` from the target's module. Its peer range names 4.81.0, so its lockfile, and then its pull request, wait for that release; sdkgen's part of it merged at 17:37 UTC on 2026-12-22. See next step 4. |
+| The infrastructure pack's calls by name | voxgig/sdkgen-infrapack#41, merge commit `4bda41a` | Merged at 15:54 UTC on 2026-12-22: `postman` and `seneca-provider` each carry their language in a module of their own. Ships in the pack's next release. See next step 4. |
+| A target names the features it carries (P2) | sdkgen, `feature.carries`, branch `claude/pensive-ride-09ve7m` | Built on main at `23a9184d`. Waits on the maintainer's word for its pull request. See next step 6. |
 | The frozen tables | sdkgen, `ts/src/legacy/` | Kept for a target that supplies no module and a caller that passes a name. Deleting them is a major release, on the maintainer's ruling. |
-| A question to the maintainer | the session that built next step 1 | Its chain was approved, with next step 3's: open each pull request, run every target's lanes, answer the automated review, and merge once all of it passes. Asked since, and answered on 2026-12-17: merge voxgig/sdkgen#851 with its CodeQL alert open, and file an issue on struct for the expression, which is voxgig/struct#227. Both are done. Asked on 2026-12-22: the chain for next step 4's three pull requests, and next step 5's ten rulings. |
+| A question to the maintainer | the session that built next step 1 | Its chain was approved, with next step 3's: open each pull request, run every target's lanes, answer the automated review, and merge once all of it passes. Asked since, and answered on 2026-12-17: merge voxgig/sdkgen#851 with its CodeQL alert open, and file an issue on struct for the expression, which is voxgig/struct#227. Both are done. Asked on 2026-12-22: the chain for next step 4's three pull requests, approved the same day, and next step 5's ten rulings, not yet answered. |
 
 ## Next steps, in order
 
@@ -400,6 +409,18 @@ does not. The maintainer has ruled:
    4.81.0 release, then docgen's lockfile and pull request. The pack's
    pull request depends on none of them.
 
+   **Merged on 2026-12-22**, at the maintainer's word for the chain:
+   voxgig/sdkgen-infrapack#41 at 15:54 UTC, merge commit `4bda41a`, once
+   its four checks passed, and voxgig/sdkgen#878 at 17:37 UTC, merge commit
+   `23a9184d`, once every check and all 88 lane jobs passed. Two of those
+   jobs, `java 2/4` and `kotlin 4/5`, first failed fetching build plugins
+   from Maven Central, which answered 429, and passed on their one rerun.
+   The rerun's request met 502 answers and left 25 queued records of the
+   two jobs that never ran; the commit's check runs filtered to `latest`
+   show one of them, so read the attempt's jobs, where the job that ran is
+   the completed one. docgen's lockfile and pull request wait for the
+   4.81.0 release.
+
    Left for later, and outside P8: docgen names targets in other places.
    `surface()` in `content.ts` keys a table by `go-cli`, `go-mcp` and
    `py-data`, where `target.fact.surface` says the same; the tutorial
@@ -414,6 +435,22 @@ does not. The maintainer has ruled:
 6. **P2, then F#**, by the plan's waves 0 and 1: a target declares the
    features it carries, and F# is the first new language, ported from
    `csharp`.
+
+   **P2 built on 2026-12-22**, on the branch that carries this update, on
+   main at `23a9184d`: a target names the features it carries under
+   `feature.carries` in its own model. A feature set to `true` makes the
+   map the whole list, one set to `false` is never carried, and a target
+   that names none carries every feature, so no bundled target changes.
+   `featureApplies` asks `carries` first, so generation leaves an
+   uncarried active feature out of the target's source, configuration and
+   documents, and warns `feature-not-applicable`. `feature add` still
+   copies the source it finds, so doctor compares what it compared before,
+   and says at info level, as `feature-not-carried`, why a target that
+   does not carry the feature got none. `package check` warns about a name
+   no feature has. ts generated with `secrets` active but not carried
+   matches, byte for byte, ts generated with `secrets` switched off. P2
+   waits on the maintainer's word for its pull request; F# waits on the
+   rulings.
 
 ## How #834 was verified, and how to verify the next change
 
