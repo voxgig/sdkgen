@@ -756,8 +756,10 @@ class PipelineTest {
   // Lob documents its key as the user with a blank password.
   @Test
   fun prepareAuth_basicSendsTheUserWithABlankPassword() {
+    if (!basic(null)) return
     val cred = AuthCredential.discover(null)
-    if (!basic(null) || null == cred || "headers" != cred.bag || "" != cred.pair) return
+    assertTrue(null != cred && "headers" == cred.bag && "" == cred.pair,
+      "the probe found no HTTP Basic credential in a header, where this SDK's first scheme is HTTP Basic: $cred")
     val placed = { key: String, pass: String?, seed: Boolean ->
       val client = plClient(authOpts(key, fhMap("prefix", "Basic"), pass))
       val utility = client.getUtility()

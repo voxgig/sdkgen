@@ -577,11 +577,16 @@ final class PipelineTest: XCTestCase {
 
   // Without this every case below could pass on the public-API path. The
   // second probe sets every slot the scheme binds, so something lands unless
-  // the API is public.
+  // the API is public, and always where the scheme takes a credential it
+  // does not sign with.
   func testPrepareAuthProbeFindsTheCredentialThisSdkPlaces() throws {
     try authKeyed()
     let any = authProbe(authOpts("K", prefixed("Bearer"), "S"))
     XCTAssertEqual(authCredential() == nil, any == nil, "the probe missed a credential this SDK places")
+    if let chosen = SdkRunner.schemeOf(SdkRunner.atPath(pinned(authOpts("K", prefixed("Bearer"))))),
+       "hmac" != gp(chosen, "kind").asString, false == gp(chosen, "needs").asList?.items.isEmpty {
+      XCTAssertNotNil(authCredential(), "the probe found no credential, where this SDK's scheme takes one")
+    }
   }
 
   func testPrepareAuthCredentialPlacedWhereThisApiPutsIt() throws {
@@ -634,9 +639,11 @@ final class PipelineTest: XCTestCase {
   // Lob documents its key as the user with a blank password.
   func testPrepareAuthBasicSendsTheUserWithABlankPassword() throws {
     let probe = authOpts("K", prefixed("Basic"))
-    guard let cred = authCredential(), "basic" == SdkRunner.schemeOf(SdkRunner.atPath(probe))
-      .flatMap({ gp($0, "kind").asString }), !cred.query, "" == cred.pair else {
-      throw XCTSkip("this SDK's first scheme is not HTTP Basic in a header")
+    guard "basic" == SdkRunner.schemeOf(SdkRunner.atPath(probe)).flatMap({ gp($0, "kind").asString }) else {
+      throw XCTSkip("this SDK's first scheme is not HTTP Basic")
+    }
+    guard let cred = authCredential(), !cred.query, "" == cred.pair else {
+      return XCTFail("the probe found no HTTP Basic credential in a header, where this SDK's first scheme is HTTP Basic")
     }
     let placed = { (key: String, pass: String?, seed: String?) -> Value? in
       self.authPlaced(self.authOpts(key, self.prefixed("Basic"), pass), seed)

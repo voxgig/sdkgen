@@ -912,8 +912,10 @@ public class PipelineTest
     [Fact]
     public void PrepareAuthBasicSendsTheUserWithABlankPassword()
     {
+        if (!Basic(null)) return;
         var cred = AuthCredential.Discover(null);
-        if (!Basic(null) || null == cred || "headers" != cred.Bag || "" != cred.Pair) return;
+        Assert.True(null != cred && "headers" == cred.Bag && "" == cred.Pair,
+            "the probe found no HTTP Basic credential in a header, where this SDK's first scheme is HTTP Basic: " + cred);
         string? Placed(string key, string? pass, bool seed)
         {
             var (client, utility) = PlClient(AuthOpts(key, new Dictionary<string, object?> { ["prefix"] = "Basic" }, pass));

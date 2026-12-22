@@ -44,11 +44,16 @@ internal record AuthCredential(string Bag, string Name, string Pair)
     }
 
     // The second probe sets every slot the scheme binds, so something lands
-    // unless the API is public.
+    // unless the API is public, and always where the scheme takes a
+    // credential it does not sign with.
     internal static AuthCredential? Discover(object? scheme = null)
     {
         var cred = Probe(false, scheme);
         Assert.True((cred == null) == (Probe(true, scheme) == null), "credential probe missed Basic auth");
+        var chosen = TestRunner.SchemeNamed(scheme) ?? TestRunner.SchemeOf();
+        var takes = !"hmac".Equals(Voxgig.Struct.StructUtils.GetProp(chosen, "kind"))
+            && Voxgig.Struct.StructUtils.GetProp(chosen, "needs") is System.Collections.IList { Count: > 0 };
+        Assert.True(cred != null || !takes, "the probe found no credential, where this SDK's scheme takes one");
         return cred;
     }
 

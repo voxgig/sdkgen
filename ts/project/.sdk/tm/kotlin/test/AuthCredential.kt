@@ -44,10 +44,14 @@ data class AuthCredential(val bag: String, val name: String, val pair: String) {
     }
 
     // The second probe sets every slot the scheme binds, so something lands
-    // unless the API is public.
+    // unless the API is public, and always where the scheme takes a
+    // credential it does not sign with.
     fun discover(scheme: Any? = null): AuthCredential? {
       val cred = probe(false, scheme)
       assertEquals(null == cred, null == probe(true, scheme), "credential probe missed Basic auth")
+      val chosen = RunnerSupport.schemeNamed(scheme) ?: RunnerSupport.schemeOf()
+      val takes = "hmac" != chosen?.get("kind") && !(chosen?.get("needs") as? List<*>).isNullOrEmpty()
+      assertTrue(null != cred || !takes, "the probe found no credential, where this SDK's scheme takes one: $chosen")
       return cred
     }
 
