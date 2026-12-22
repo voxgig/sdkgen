@@ -432,9 +432,10 @@ use demo_sdk::{DemoEntity, DemoSDK, Value};
 
 #[test]
 fn getonly_probe() {
-    let exchange = jo(vec![("active", Value::Bool(true)), ("refresh", Value::str("REFRESH01"))]);
+    let vault = std::env::var("GETONLY_VAULT").is_ok();
+    let exchange = jo(vec![("active", Value::Bool(true))]);
     let secrets = jo(vec![("active", Value::Bool(true)), ("exchange", exchange)]);
-    let secrets = if std::env::var("GETONLY_VAULT").is_ok() {
+    let secrets = if vault {
         let auth = jo(vec![
             ("method", Value::str("approle")),
             ("roleid", Value::str("ROLE01")),
@@ -453,11 +454,14 @@ fn getonly_probe() {
     if std::env::var("GETONLY_TEST").is_ok() {
         feature.push(("test", jo(vec![("active", Value::Bool(true))])));
     }
-    let opts = jo(vec![
+    let mut opts = vec![
         ("base", Value::str(std::env::var("GETONLY_BASE").unwrap())),
         ("feature", jo(feature)),
-    ]);
-    let client = DemoSDK::new(opts).unwrap();
+    ];
+    if !vault {
+        opts.push(("refresh", Value::str("REFRESH01")));
+    }
+    let client = DemoSDK::new(jo(opts)).unwrap();
     match client.cat(Value::Noval).load(jo(vec![("id", Value::str("c1"))]), Value::Noval) {
         Ok(_) => println!("getonly-probe: ok"),
         Err(e) => println!("getonly-probe: {} {}", e.code, e.msg),
@@ -473,12 +477,13 @@ const C_PROBE = String.raw`
 #include <stdlib.h>
 
 int main(void) {
-  voxgig_value* exchange = cmap(2, "active", v_bool(true), "refresh", v_str("REFRESH01"));
+  voxgig_value* exchange = cmap(1, "active", v_bool(true));
   voxgig_value* opts = cmap(2, "base", v_str(getenv("GETONLY_BASE")),
     "feature", cmap(1, "secrets", cmap(2, "active", v_bool(true), "exchange", exchange)));
   if (getenv("GETONLY_VAULT")) setp(getp(opts, "feature"), "secrets", cmap(2, "active", v_bool(true),
     "providers", clist(1, cmap(3, "kind", v_str("hashicorp"), "addr", v_str(getenv("GETONLY_BASE")),
       "auth", cmap(3, "method", v_str("approle"), "roleid", v_str("ROLE01"), "secretid", v_str("SECRET01"))))));
+  else setp(opts, "refresh", v_str("REFRESH01"));
   if (getenv("GETONLY_TEST")) setp(getp(opts, "feature"), "test", cmap(1, "active", v_bool(true)));
   Entity* e = demo_cat(demo_sdk_new(opts, NULL), NULL);
   PNError* err = NULL;
@@ -505,7 +510,7 @@ int main() {
     {"base", Value(std::string(base ? base : ""))},
     {"feature", vmap({{"secrets", vmap({
       {"active", Value(true)},
-      {"exchange", vmap({{"active", Value(true)}, {"refresh", Value(std::string("REFRESH01"))}})},
+      {"exchange", vmap({{"active", Value(true)}})},
     })}})},
   });
   if (std::getenv("GETONLY_VAULT")) {
@@ -518,6 +523,8 @@ int main() {
           {"secretid", Value(std::string("SECRET01"))}})},
       })})},
     }));
+  } else {
+    map_put(opts, "refresh", Value(std::string("REFRESH01")));
   }
   if (std::getenv("GETONLY_TEST")) map_put(getp(opts, "feature"), "test", vmap({{"active", Value(true)}}));
   auto client = std::make_shared<DemoSDK>(opts);

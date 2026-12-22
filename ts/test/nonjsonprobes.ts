@@ -910,7 +910,7 @@ public static class NonjsonProbe
 
 
 const RUST_PROBE = String.raw`
-use demo_sdk::core::helpers::{getp, jo};
+use demo_sdk::core::helpers::{getp, ja, jo};
 use demo_sdk::{DemoEntity, DemoSDK, Value};
 
 fn report(path: &str, name: &str, code: &str, message: Option<String>) {
@@ -929,7 +929,7 @@ fn nonjson_probe() {
         let f: Vec<&str> = line.split('\t').collect();
         let mut opts = vec![
             ("base", Value::str(format!("{}/c{}", base, i))),
-            ("apikey", Value::str("SECRET_TOKEN")),
+            ("clean", jo(vec![("values", ja(vec![Value::str("SECRET_TOKEN")]))])),
         ];
         if !f[3].is_empty() {
             opts.push(("headers", jo(vec![("user-agent", Value::str(f[3]))])));
@@ -959,7 +959,7 @@ fn nonjson_probe() {
         report("text", f[0], text, None);
         let mut copts = vec![
             ("base", Value::str(format!("{}/c{}", base, i))),
-            ("apikey", Value::str("SECRET_TOKEN")),
+            ("clean", jo(vec![("values", ja(vec![Value::str("SECRET_TOKEN")]))])),
             ("feature", jo(vec![("cache", jo(vec![("active", Value::Bool(true))]))])),
         ];
         if !f[3].is_empty() {
@@ -1166,7 +1166,7 @@ int main(void) {
     const char* name = get_str(c, "name");
     char url[256];
     snprintf(url, sizeof(url), "%s/c%zu", base, i);
-    voxgig_value* opts = cmap(2, "base", v_str(url), "apikey", v_str("SECRET_TOKEN"));
+    voxgig_value* opts = cmap(2, "base", v_str(url), "clean", cmap(1, "values", clist(1, v_str("SECRET_TOKEN"))));
     if (getenv("NONJSON_SEAM")) setp(opts, "system", cmap(1, "fetch", vfn(stub, c)));
     const char* agent = get_str(c, "agent");
     if (agent) setp(opts, "headers", cmap(1, "user-agent", v_str(agent)));
@@ -1185,7 +1185,7 @@ int main(void) {
     const char* text = get_str(res, "text");
     report("text", name, NULL == text ? "none" :
       0 == strcmp(text, get_str(c, "body")) ? "same" : "differs", NULL);
-    voxgig_value* copts = cmap(3, "base", v_str(url), "apikey", v_str("SECRET_TOKEN"),
+    voxgig_value* copts = cmap(3, "base", v_str(url), "clean", cmap(1, "values", clist(1, v_str("SECRET_TOKEN"))),
       "feature", cmap(1, "cache", cmap(1, "active", v_bool(true))));
     if (getenv("NONJSON_SEAM")) setp(copts, "system", cmap(1, "fetch", vfn(stub, c)));
     if (agent) setp(copts, "headers", cmap(1, "user-agent", v_str(agent)));
@@ -1250,7 +1250,7 @@ int main() {
     };
     Value opts = vmap({
       {"base", Value(base + "/c" + std::to_string(i))},
-      {"apikey", Value("SECRET_TOKEN")},
+      {"clean", vmap({{"values", vlist({Value("SECRET_TOKEN")})}})},
       {"system", vmap({{"fetch", Value(fetch)}})},
     });
     Value agent = getp(c, "agent");
@@ -1281,7 +1281,7 @@ int main() {
       text.as_string() == as_str(getp(c, "body")) ? "same" : "differs", nullptr);
     Value copts = vmap({
       {"base", Value(base + "/c" + std::to_string(i))},
-      {"apikey", Value("SECRET_TOKEN")},
+      {"clean", vmap({{"values", vlist({Value("SECRET_TOKEN")})}})},
       {"system", vmap({{"fetch", Value(fetch)}})},
       {"feature", vmap({{"cache", vmap({{"active", Value(true)}})}})},
     });

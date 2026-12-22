@@ -805,7 +805,7 @@ const CLOJURE_PROBE = String.raw`
 
 
 const RUST_PROBE = String.raw`
-use demo_sdk::core::helpers::{getp, jo};
+use demo_sdk::core::helpers::{getp, ja, jo};
 use demo_sdk::{DemoEntity, DemoSDK, Value};
 
 fn outcome(msg: String) -> String {
@@ -827,11 +827,14 @@ fn allow_probe() {
     let base = std::env::var("ALLOW_BASE").unwrap();
     let a = DemoSDK::new(jo(vec![
         ("base", Value::str(base.clone())),
-        ("allow", jo(vec![("method", Value::str("PUT,\n get")), ("op", Value::str("direct,load"))])),
+        ("allow", jo(vec![
+            ("method", ja(vec![Value::str("PUT"), Value::str("\n get")])),
+            ("op", ja(vec![Value::str("direct"), Value::str("load")])),
+        ])),
     ])).unwrap();
     let b = DemoSDK::new(jo(vec![
         ("base", Value::str(base)),
-        ("allow", jo(vec![("op", Value::str("indirect,reload"))])),
+        ("allow", jo(vec![("op", ja(vec![Value::str("indirect"), Value::str("reload")]))])),
     ])).unwrap();
 
     for method in ["get", "POST", "PU"] {
@@ -915,8 +918,9 @@ static void load(const char* name, DemoSDK* sdk) {
 }
 
 int main(void) {
-  DemoSDK* a = client(cmap(2, "method", v_str("PUT,\n get"), "op", v_str("direct,load")));
-  DemoSDK* b = client(cmap(1, "op", v_str("indirect,reload")));
+  DemoSDK* a = client(cmap(2, "method", clist(2, v_str("PUT"), v_str("\n get")),
+                           "op", clist(2, v_str("direct"), v_str("load"))));
+  DemoSDK* b = client(cmap(1, "op", clist(2, v_str("indirect"), v_str("reload"))));
   const char* methods[] = {"get", "POST", "PU"};
   char name[64];
   for (int i = 0; i < 3; i++) {
@@ -987,8 +991,9 @@ int main() {
       {"system", vmap({{"fetch", Value(fetch)}})},
     }));
   };
-  auto a = client(vmap({{"method", Value("PUT,\n get")}, {"op", Value("direct,load")}}));
-  auto b = client(vmap({{"op", Value("indirect,reload")}}));
+  auto a = client(vmap({{"method", vlist({Value("PUT"), Value("\n get")})},
+                        {"op", vlist({Value("direct"), Value("load")})}}));
+  auto b = client(vmap({{"op", vlist({Value("indirect"), Value("reload")})}}));
 
   for (const std::string method : {"get", "POST", "PU"}) {
     try {

@@ -2100,7 +2100,7 @@ tm/rust/src/feature/README.md f623e5e15340
 tm/rust/src/feature/base/.gitkeep e3b0c44298fc
 tm/rust/src/feature/test/.gitkeep e3b0c44298fc
 tm/rust/tests/client_lifetime_test.rs 108ba6f2cf2e
-tm/rust/tests/codec_test.rs b37aad44e161
+tm/rust/tests/codec_test.rs b770fd43c4a9
 tm/rust/tests/common/mod.rs 27c1e801a27d
 tm/rust/tests/construction_test.rs bb1ccd5f8cc3
 tm/rust/tests/custom_utility_test.rs 4d8b6ad6db25

@@ -1069,7 +1069,7 @@ fn binary_origins_at_the_transport() {
     let opts = |hosts: Vec<&str>| jo(vec![
         ("base", Value::str(o.api.clone())),
         ("auth", jo(vec![("active", Value::Bool(false))])),
-        ("clean", jo(vec![("values", Value::str(SECRET))])),
+        ("clean", jo(vec![("values", Value::list(vec![Value::str(SECRET)]))])),
         ("feature", jo(vec![("binary", jo(vec![("hosts", Value::list(hosts.into_iter().map(Value::str).collect()))]))])),
     ]);
     let client = new_client(opts(vec![]));
