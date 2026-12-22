@@ -297,6 +297,7 @@ import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
+from demo_sdk.config import shared_config
 from demo_sdk.utility.clean import clean_add_util, clean_secret_util, make_clean_config
 from demo_sdk.utility.fetcher import fetcher_util
 from demo_sdk.utility.prepare_auth import prepare_auth_util
@@ -340,6 +341,7 @@ for c in cases:
         opts = s['options']
         ctx = SimpleNamespace(spec=spec, point=c.get('point'), reqmatch=s.get('reqmatch'),
                               reqdata=s.get('reqdata'), cleancfg=make_clean_config({}),
+                              config=shared_config(),
                               utility=SimpleNamespace(clean_add=clean_add_util,
                                                       clean_secret=clean_secret_util),
                               client=SimpleNamespace(options=opts))
@@ -367,19 +369,20 @@ print('auth-probe: ran %d cases' % len(cases))
 `,
   rb: String.raw`
 require 'json'
+require_relative 'config'
 require_relative 'utility/prepare_auth'
 require_relative 'utility/clean'
 ProbeSpec = Struct.new(:headers, :query)
 ProbeClient = Struct.new(:options)
 ProbeUtility = Struct.new(:clean_add, :clean_secret)
-ProbeCtx = Struct.new(:spec, :client, :point, :reqmatch, :reqdata, :utility, :cleancfg)
+ProbeCtx = Struct.new(:spec, :client, :point, :reqmatch, :reqdata, :utility, :cleancfg, :config)
 cases = JSON.parse(File.read('auth-cases.json', encoding: 'UTF-8'))
 cases.each do |c|
   spec = ProbeSpec.new(c['headers'], c['query'])
   c['steps'].each do |s|
     ctx = ProbeCtx.new(spec, ProbeClient.new(s['options']), c['point'], s['reqmatch'], s['reqdata'],
       ProbeUtility.new(DemoUtilities::CleanAdd, DemoUtilities::CleanSecret),
-      DemoUtilities::CleanSupport.make_config({}))
+      DemoUtilities::CleanSupport.make_config({}), DemoConfig.shared_config)
     secret = s['secret']
     raise "#{c['name']}: a secret before the call" if secret && DemoUtilities::CleanSecret.call(ctx, *secret)
     result, err = DemoUtilities::PrepareAuth.call(ctx)
@@ -402,7 +405,8 @@ foreach ($cases as $c) {
         };
         $ctx = new DemoContext(['spec' => $spec, 'client' => $client, 'point' => $c['point'] ?? null,
             'reqmatch' => $s['reqmatch'] ?? null, 'reqdata' => $s['reqdata'] ?? null,
-            'utility' => new DemoUtility(), 'cleancfg' => DemoClean::config([])]);
+            'utility' => new DemoUtility(), 'cleancfg' => DemoClean::config([]),
+            'config' => DemoConfig::shared_config()]);
         $secret = $s['secret'] ?? null;
         if (null !== $secret && DemoClean::secret($ctx, ...$secret)) {
             throw new Exception($c['name'] . ': a secret before the call');
