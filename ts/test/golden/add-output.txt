@@ -272,7 +272,7 @@ tm/clojure/src/voxgig/struct.clj abf1bcea6da0
 tm/clojure/test/sdk/filecontent.clj 9a7b5ad461de
 tm/clojure/test/sdk/test/codec_test.clj 6a0fb22a522e
 tm/clojure/test/sdk/test/concurrency.clj 046466863dcf
-tm/clojure/test/sdk/test/construction.clj aea06cf5c054
+tm/clojure/test/sdk/test/construction.clj 2a5762b0576e
 tm/clojure/test/sdk/test/feature.clj 75179b49f226
 tm/clojure/test/sdk/test/feature/binary/binary_test.clj b9b2f4cada8d
 tm/clojure/test/sdk/test/feature/hmac.clj 1d91ee9e5d23
@@ -284,7 +284,7 @@ tm/clojure/test/sdk/test/pipeline.clj 09a6eecb273d
 tm/clojure/test/sdk/test/primary.clj 6b9c8633a6b1
 tm/clojure/test/sdk/test/struct_corpus.clj 5ab1267b1745
 tm/clojure/test/sdk/test_runner.clj aba4d2639419
-tm/clojure/test/sdk/testutil.clj 5ca7075cbbd6
+tm/clojure/test/sdk/testutil.clj e2e72c300eb3
 tm/clojure/test/vendor/omni/voxgig/omni/json.clj 52792031db28
 tm/clojure/test/vendor/omni/voxgig/omni/runner.clj 39782be92e1d
 tm/clojure/test/vendor/omni/voxgig/omni/util.clj ade9e502331e
@@ -520,7 +520,7 @@ tm/csharp/src/feature/test/.gitkeep e3b0c44298fc
 tm/csharp/test/AuthCredential.cs efaf311893d5
 tm/csharp/test/CodecTest.cs e16a7673d54b
 tm/csharp/test/ConcurrencyTest.cs 4a426088c4c6
-tm/csharp/test/ConstructionTest.cs 3f855e89d68d
+tm/csharp/test/ConstructionTest.cs 82f4e015ac47
 tm/csharp/test/CustomUtilityTest.cs 6c17382ca3f3
 tm/csharp/test/ExistsTest.cs 3d458c790b7c
 tm/csharp/test/FeatureHarness.cs e00b15563271

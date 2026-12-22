@@ -458,9 +458,10 @@
                                     (str "binding: the " (vs/getprop s "name") " scheme sends none with auth off: "
                                          offtext)))
                       kind))]
-        (println (str "construction: binding: "
-                      (if (seq kinds) (str "sent through " (str/join ", " kinds))
-                          "skipped, no scheme of this SDK places a credential where its primary does"))))))
+        (if (seq kinds)
+          (println (str "construction: binding: sent through " (str/join ", " kinds)))
+          (do (println "construction: binding: skipped, no scheme of this SDK places a credential where its primary does")
+              :skipped)))))
 
   ;; The client reads its options once, from a map of its own that options
   ;; copies. Its options and its root context's take no write, at any depth,
