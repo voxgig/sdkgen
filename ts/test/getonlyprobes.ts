@@ -629,8 +629,7 @@ defmodule Demo.GetonlyProbeTest do
     opts =
       S.jm([
         "base", System.get_env("GETONLY_BASE"),
-        "feature", S.jm(["secrets", S.jm(["active", true,
-          "exchange", S.jm(["active", true, "refresh", "REFRESH01"])])])
+        "feature", S.jm(["secrets", S.jm(["active", true, "exchange", S.jm(["active", true])])])
       ])
 
     if System.get_env("GETONLY_VAULT"),
@@ -638,7 +637,8 @@ defmodule Demo.GetonlyProbeTest do
         S.setprop(S.getprop(opts, "feature"), "secrets",
           S.jm(["active", true, "providers", S.jt([S.jm([
             "kind", "hashicorp", "addr", System.get_env("GETONLY_BASE"),
-            "auth", S.jm(["method", "approle", "roleid", "ROLE01", "secretid", "SECRET01"])])])]))
+            "auth", S.jm(["method", "approle", "roleid", "ROLE01", "secretid", "SECRET01"])])])])),
+      else: S.setprop(opts, "refresh", "REFRESH01")
 
     if System.get_env("GETONLY_TEST"),
       do: S.setprop(S.getprop(opts, "feature"), "test", S.jm(["active", true]))
@@ -667,7 +667,7 @@ test "getonly probe" {
         .{ "base", h.vstr(base) },
         .{ "feature", h.jo(&.{.{ "secrets", h.jo(&.{
             .{ "active", h.vbool(true) },
-            .{ "exchange", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "refresh", h.vstr("REFRESH01") } }) },
+            .{ "exchange", h.jo(&.{.{ "active", h.vbool(true) }}) },
         }) }}) },
     });
     if (environ.getAlloc(h.A(), "GETONLY_VAULT")) |_| {
@@ -679,7 +679,9 @@ test "getonly probe" {
                 .{ "auth", h.jo(&.{ .{ "method", h.vstr("approle") }, .{ "roleid", h.vstr("ROLE01") }, .{ "secretid", h.vstr("SECRET01") } }) },
             })}) },
         }));
-    } else |_| {}
+    } else |_| {
+        h.setp(opts, "refresh", h.vstr("REFRESH01"));
+    }
     if (environ.getAlloc(h.A(), "GETONLY_TEST")) |_| {
         h.setp(h.getp(opts, "feature"), "test", h.jo(&.{.{ "active", h.vbool(true) }}));
     } else |_| {}
@@ -704,7 +706,7 @@ let () =
     ("base", Str (Sys.getenv "GETONLY_BASE"));
     ("feature", jo [("secrets", jo [
       ("active", Bool true);
-      ("exchange", jo [("active", Bool true); ("refresh", Str "REFRESH01")])])])] in
+      ("exchange", jo [("active", Bool true)])])])] in
   (match Sys.getenv_opt "GETONLY_VAULT" with
    | Some _ ->
      setp (getp opts "feature") "secrets" (jo [
@@ -712,7 +714,7 @@ let () =
        ("providers", ja [jo [
          ("kind", Str "hashicorp"); ("addr", Str (Sys.getenv "GETONLY_BASE"));
          ("auth", jo [("method", Str "approle"); ("roleid", Str "ROLE01"); ("secretid", Str "SECRET01")])]])])
-   | None -> ());
+   | None -> setp opts "refresh" (Str "REFRESH01"));
   (match Sys.getenv_opt "GETONLY_TEST" with
    | Some _ -> setp (getp opts "feature") "test" (jo [("active", Bool true)])
    | None -> ());

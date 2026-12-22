@@ -111,12 +111,13 @@ fn filled(url: []const u8, vars: sdk.Value) []const u8 {
 
 // A server the caller names gives the base and its own variables' defaults,
 // beneath the caller's own, and the resolved options hold exactly that map:
-// another server's defaults never reach it.
+// another server's defaults never reach it. A name the API does not declare
+// is refused.
 test "server variable: a server named by the caller" {
     const servers = h.getp(sdk.make_config(), "servers");
-    if (servers != .array or 0 == servers.array.data.items.len) return error.SkipZigTest;
+    const declared: []const sdk.Value = if (servers == .array) servers.array.data.items else &.{};
     var named: usize = 0;
-    for (servers.array.data.items) |sv| {
+    for (declared) |sv| {
         const name = h.get_str(sv, "name") orelse continue;
         const own = h.getp(sv, "variables");
         const client = sdk.SDK.new(fh.at_path(h.jo(&.{

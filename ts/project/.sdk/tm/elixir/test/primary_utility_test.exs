@@ -238,7 +238,7 @@ defmodule ProjectName.PrimaryUtilityTest do
   # probed once over empty headers and query. `pair` is the `<scheme>=`
   # lead-in of a cookie credential, which rides the header bag under "cookie".
   defp auth_credential(authopts) do
-    probe = ProjectName.test(nil, O.bound(authopts, key: "PROBE"))
+    probe = ProjectName.test(nil, O.at_path(O.bound(authopts, key: "PROBE")))
     specmap = S.jm(["headers", S.jm([]), "query", S.jm([]), "step", "s"])
     ctx = livectx(S.jm(["spec", specmap]), sdk: probe, client: true)
     U.prepare_auth(ctx)
@@ -460,7 +460,8 @@ defmodule ProjectName.PrimaryUtilityTest do
     O.reset_cases()
 
     # The case sends its key as given: a scheme that encodes or signs it cannot.
-    setup = setup_opts(run.spec, "prepareAuth")
+    # Omni keys options where the generator sets them, so the setup goes there and back.
+    setup = O.at_home(setup_opts(run.spec, "prepareAuth"))
     authopts = O.keyed(setup, O.raw())
 
     if authopts == nil do
@@ -470,7 +471,7 @@ defmodule ProjectName.PrimaryUtilityTest do
       cred = auth_credential(authopts)
       assert cred != nil, "prepare_auth placed no credential in headers or query"
 
-      authsdk = ProjectName.test(nil, authopts)
+      authsdk = ProjectName.test(nil, O.at_path(authopts))
       node = auth_retarget(section(run.spec, "prepareAuth"), cred)
 
       run.runsetflags.(node, %{name: "primary.prepareAuth"}, fn args ->

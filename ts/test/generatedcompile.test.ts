@@ -1013,6 +1013,10 @@ const SECRETS_MODEL = 'main: kit: feature: secrets: { active: true plugin: vault
 // is fixed upstream and arrives with the next checkpoint.
 const ZIG_FMT_UPSTREAM: string[] = []
 
+// The escapes zig's build runner puts between the words of its summary where
+// it colours its output, as on a runner.
+const ZIG_ESC = '(?:\\x1b\\[[0-9;]*m)*'
+
 
 // The definition whose every operation needs its credential, so a project
 // may require it.
@@ -7336,7 +7340,9 @@ int main() {
 `
 
 // Each case's options build one client, and the line the probe prints is the
-// refusal, or that the client was made: the zig, ocaml and elixir probes.
+// refusal, or that the client was made: the zig, ocaml and elixir probes. The
+// zig probe writes its lines for portProbe to print, as the build runner wraps
+// a test's stderr in escapes where it colours its output.
 const ZIG_MIGRATION_PROBE = `const std = @import("std");
 const sdk = @import("sdk");
 const h = sdk.h;
@@ -7368,6 +7374,7 @@ test "migration probe" {
     const text = try std.Io.Dir.cwd().readFileAlloc(io, "migration-cases.json", h.A(), .unlimited);
     const parsed = try std.json.parseFromSlice(std.json.Value, h.A(), text, .{});
     const cases = try sdk.vs.fromStdJson(h.A(), parsed.value);
+    var lines: std.ArrayList(u8) = .empty;
     for (cases.array.data.items) |c| {
         const out = h.omap();
         h.setp(out, "name", h.getp(c, "name"));
@@ -7378,8 +7385,9 @@ test "migration probe" {
                 h.setp(out, "message", h.vstr(e.msg));
             },
         }
-        std.debug.print("migration {s}\\n", .{h.jsonify_compact(out)});
+        try lines.appendSlice(h.A(), try std.fmt.allocPrint(h.A(), "migration {s}\\n", .{h.jsonify_compact(out)}));
     }
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = "migration-cases.out", .data = lines.items });
 }
 `
 
@@ -7575,7 +7583,7 @@ const MIGRATION_PROBES: Record<string, (sdkroot: string) => ProbeCmd[] | null> =
       Fs.writeFileSync(root, text.replace(/comptime \{\n/,
         'comptime {\n    _ = @import("migration_probe_test.zig");\n'))
     }
-    return [cmd]
+    return portProbe(sdkroot, [cmd])
   },
   ocaml: (sdkroot) => {
     const make = toolchain('make')
@@ -9627,12 +9635,18 @@ const CREDNAME_LANES: CredNameLane[] = [
         cmd: () => zigTest('pipeline prepare_auth'),
         pinned: true,
         ran: /\b([1-9]\d*)\/\1 tests passed/,
+        // The binding case skips, naming why, where no scheme binds a slot.
+        public: new RegExp('^(?=[\\s\\S]*\\b[1-9]\\d*\\/\\d+ tests passed' + ZIG_ESC + ' \\(1 skipped\\))' +
+          '(?=[\\s\\S]*^ {2}SKIP pipeline prepare_auth binding: this SDK declares no scheme$)', 'm'),
       },
       {
         name: 'the corpus prepareAuth section',
         corpus: true,
         cmd: () => zigTest('primary corpus: prepareAuth'),
-        ran: /primary prepareAuth: [1-9]\d* case/,
+        // A primary that encodes or signs the key a case sends as given skips, naming why, as ts's runner does.
+        ran: new RegExp('primary prepareAuth: [1-9]\\d* case|' +
+          '^(?=[\\s\\S]*\\b0\\/1 tests passed' + ZIG_ESC + ' \\(1 skipped\\))' +
+          '(?=[\\s\\S]*^ {2}SKIP primary prepareAuth: ' + UNRAW_REASON + '$)', 'm'),
         public: /SKIP primary prepareAuth: this SDK's config declares no auth, so it places no credential/,
       },
       {
@@ -9656,7 +9670,9 @@ const CREDNAME_LANES: CredNameLane[] = [
         name: 'the corpus prepareAuth section',
         corpus: true,
         cmd: () => mixTest([Path.join('test', 'primary_utility_test.exs'), '--only', 'prepare_auth']),
-        ran: /^PRIMARY prepareAuth: CASES [1-9]\d* /m,
+        // A primary that encodes or signs the key a case sends as given skips, naming why, as ts's runner does.
+        ran: new RegExp('^PRIMARY prepareAuth: CASES [1-9]\\d* |' +
+          "^SKIP the prepareAuth corpus section, on this SDK's own credential: " + UNRAW_REASON + '$', 'm'),
         public: /^SKIP the prepareAuth corpus section, on this SDK's own credential: this SDK's config declares no auth, so it places no credential$/m,
       },
       {
@@ -9680,7 +9696,10 @@ const CREDNAME_LANES: CredNameLane[] = [
         name: 'the corpus prepareAuth section',
         corpus: true,
         cmd: () => ocamlMake('test-primary'),
-        ran: /^PRIMARY CORPUS: PASS 1 {2}FAIL 0$/m,
+        // A primary that encodes or signs the key a case sends as given skips, naming why, as ts's runner does.
+        ran: new RegExp('^PRIMARY CORPUS: PASS 1 {2}FAIL 0$|' +
+          '^(?=[\\s\\S]*^PRIMARY CORPUS: PASS 0 {2}FAIL 0$)' +
+          '(?=[\\s\\S]*^SKIP prepareAuth \\(' + UNRAW_REASON + '\\)$)', 'm'),
         public: /^SKIP prepareAuth \(this SDK's config declares no auth, so it places no credential\)$/m,
       },
       {
@@ -10891,7 +10910,10 @@ const SERVER_LANES: ServerLane[] = [
     runner: 'test/server_variable_test.zig',
     needs: 'zig 0.16',
     command: () => zigTest('server variable:'),
-    ran: [/\b3\/3 tests passed/],
+    ran: [
+      /\b([1-9]\d*)\/\1 tests passed/,
+      /^server variable: \d+ named server\(s\) gave the base and only their own variables$/m,
+    ],
   },
   {
     target: 'kotlin',
@@ -21663,7 +21685,8 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
     target: 'zig',
     needs: 'make and zig 0.16',
     command: () => null == zigTest('') ? null : makeTest(),
-    ran: /^Build Summary: \d+\/\d+ steps succeeded; [1-9]\d*\/\d+ tests passed/m,
+    ran: new RegExp('^' + ZIG_ESC + 'Build Summary: ' + ZIG_ESC + '\\d+\\/\\d+ steps succeeded' + ZIG_ESC +
+      '; [1-9]\\d*\\/\\d+ tests passed', 'm'),
   },
   {
     target: 'clojure',

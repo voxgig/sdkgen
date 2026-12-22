@@ -832,8 +832,7 @@ ${transfers.map(transferFn).join('')}
 // handle with the slot's path parameters set on the entity.
 const TRANSFERS = [_]TransferDef{${transfers.map((t, i) => '\n    .{ .name = ' + zigstr(t.name) +
     ', .read = ' + zigbool('read' === t.way) + ', .media = ' + zigstr(t.media || 'application/octet-stream') +
-    ', .run = transfer_' + i + ' },').join('')}
-};
+    ', .run = transfer_' + i + ' },').join('')}${0 < transfers.length ? '\n' : ''}};
 
 const NO_SLOT = "SKIP: no slot of this SDK moves bytes; nothing to sweep\\n";
 

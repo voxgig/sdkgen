@@ -685,8 +685,8 @@ tm/elixir/test/feature_test.exs 000e9d6d7e62
 tm/elixir/test/filecontent_test.exs a7c1577a4711
 tm/elixir/test/netsim_test.exs 18520b639d1e
 tm/elixir/test/omni_smoke_test.exs d79d4e7faab8
-tm/elixir/test/pipeline_test.exs a3816f69b8d3
-tm/elixir/test/primary_utility_test.exs 445665203e9b
+tm/elixir/test/pipeline_test.exs b92998de4170
+tm/elixir/test/primary_utility_test.exs b917f2c48c7c
 tm/elixir/test/shared_config_test.exs ad16355f3374
 tm/elixir/test/stream_test.exs 5e556956edbe
 tm/elixir/test/struct_corpus_test.exs 5ea52e33f7f4
@@ -2631,7 +2631,7 @@ model/feature/test.aontu 7238415edf70
 model/sdk.aontu deb90c7d4659
 model/target/target-index.aontu 98b75581970f
 model/target/zig.aontu 5fb5bb251748
-src/cmp/zig/CodecIndex_zig.ts b05d152445c9
+src/cmp/zig/CodecIndex_zig.ts f44b53404769
 src/cmp/zig/Config_zig.ts 3e48546605cd
 src/cmp/zig/EntityOperation_zig.ts ed20642af553
 src/cmp/zig/Entity_zig.ts 2eb0d4e25517
@@ -2653,8 +2653,8 @@ src/cmp/zig/ReadmeRef_zig.ts bc0a963801d7
 src/cmp/zig/ReadmeTopHowto_zig.ts 82b80f7a5795
 src/cmp/zig/ReadmeTopQuick_zig.ts 78f8e02f4816
 src/cmp/zig/ReadmeTopTest_zig.ts 8027aa473ed6
-src/cmp/zig/Schema_zig.ts f9f1e6b21a5b
-src/cmp/zig/TestClean_zig.ts ed04cd451dcb
+src/cmp/zig/Schema_zig.ts 8a3ad72a2926
+src/cmp/zig/TestClean_zig.ts 1afdff5190bb
 src/cmp/zig/TestCodec_zig.ts ec000ee4ff59
 src/cmp/zig/TestDirect_zig.ts 17033f9704bc
 src/cmp/zig/TestEntity_zig.ts 077826b6ae3b
@@ -2788,7 +2788,7 @@ tm/zig/test/omniresolver.zig d7def53f0590
 tm/zig/test/omnismoke_test.zig b70b834e00fd
 tm/zig/test/pipeline_test.zig 4403f6cd483d
 tm/zig/test/primary_utility_test.zig 146c8a183ebf
-tm/zig/test/server_variable_test.zig ef085c00d974
+tm/zig/test/server_variable_test.zig a8f1e7b89ee1
 tm/zig/test/struct_corpus.zig de599fb44c6f
 tm/zig/test/vendor/omni/omni.zig 1af522e74283
 tm/zig/test/vendor/omni/regex.zig 428fac128d4b

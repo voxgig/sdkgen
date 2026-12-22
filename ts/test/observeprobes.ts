@@ -1410,7 +1410,7 @@ defmodule Demo.ObserveProbeTest do
       "metrics", S.jm(["active", true, "sink", boom]),
       "audit", S.jm(["active", true, "sink", boom]),
       "cost", S.jm(["active", true, "sink", boom]),
-      "debug", S.jm(["active", true, "onEntry", boom]),
+      "debug", S.jm(["active", true, "sink", boom]),
       "telemetry", S.jm(["active", true, "exporter", boom])
     ])]))
     run = fn -> outcome(fn -> Demo.Entity.Kitten.update(Demo.kitten(failing), S.jm(["id", "k1", "cat_id", "c1", "title", "b"])) end) end
@@ -1478,7 +1478,7 @@ let () =
       ("metrics", jo [("active", Bool true); ("sink", boom)]);
       ("audit", jo [("active", Bool true); ("sink", boom)]);
       ("cost", jo [("active", Bool true); ("sink", boom)]);
-      ("debug", jo [("active", Bool true); ("onEntry", boom)]);
+      ("debug", jo [("active", Bool true); ("sink", boom)]);
       ("telemetry", jo [("active", Bool true); ("exporter", boom)])])]) in
   let run () = outcome (fun () -> (Sdk_client.kitten failing Noval).e_update
                            (jo [("id", Str "k1"); ("cat_id", Str "c1"); ("title", Str "b")]) (empty_map ())) in
@@ -1560,7 +1560,7 @@ ${OBSERVE_CASES.map(([name, ent, op, data]) => `    std.debug.print("observe-pro
         .{ "metrics", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "sink", boomv } }) },
         .{ "audit", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "sink", boomv } }) },
         .{ "cost", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "sink", boomv } }) },
-        .{ "debug", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "onEntry", boomv } }) },
+        .{ "debug", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "sink", boomv } }) },
         .{ "telemetry", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "exporter", boomv } }) },
     }) }}));
     const o1 = outcome(failing.kitten(vnull()).update(h.jo(&.{ .{ "id", h.vstr("k1") }, .{ "cat_id", h.vstr("c1") }, .{ "title", h.vstr("b") } }), h.omap()));
