@@ -465,6 +465,11 @@ static void binding(void) {
     voxgig_value* scheme = all->items[s];
     const char* kind = get_str(scheme, "kind");
     if (!ct_kinded(scheme, PLACING) || 0 != strcmp(ct_placed(scheme), where)) continue;
+    // A scheme names its own header or parameter, else takes the primary's.
+    const char* own = get_str(getp(scheme, "auth"), "name");
+    char under[128];
+    snprintf(under, sizeof(under), "%s", NULL == own || '\0' == own[0] ? name : own);
+    for (char* c = under; '\0' != *c; c++) *c = (char)tolower((unsigned char)*c);
     voxgig_value* opts = credential("K1", "S1", scheme);
     place(opts, "auth.scheme", v_clone(getp(scheme, "name")), false);
     place(opts, "base", v_str(KEYLESS_BASE), false);
@@ -478,7 +483,7 @@ static void binding(void) {
     free(BOUND_URL);
     BOUND_URL = NULL;
     sdk_direct(client, cmap(2, "path", v_str("/bound"), "method", v_str("GET")), &err);
-    char* value = credential_sent(where, name);
+    char* value = credential_sent(where, under);
     char* expected = 0 == strcmp(kind, "basic") ? clean_base64("K1:S1") : strdup("K1");
     char spaced[256];
     snprintf(spaced, sizeof(spaced), " %s", expected);
@@ -495,7 +500,7 @@ static void binding(void) {
     free(BOUND_URL);
     BOUND_URL = NULL;
     sdk_direct(client, cmap(2, "path", v_str("/off"), "method", v_str("GET")), &err);
-    value = credential_sent(where, name);
+    value = credential_sent(where, under);
     snprintf(msg, sizeof(msg), "binding: %s: a credential went out with auth off", kind);
     CHECK(NULL == value, msg);
     free(value);
