@@ -1806,7 +1806,6 @@ To be confirmed and filed, and fixed in P4 unless noted.
   *Kept in 5.0.0, 2026-12-22:* the refusal stays opt-in, as R28 settled. Its
   message, `auth_required`, ends `set auth.active to false` in every target,
   where 4.x ended with each language's spelling of `auth: null`.
-  <!-- TODO(merge): rust, c and cpp end it so on their branch; confirm once it merges. -->
 - **`hmac_inactive` refuses by default.** Not a P4 item. Since #596 every
   bundled target refuses a client whose chosen scheme signs while the
   `hmac` feature is off, outside test mode, whether or not the project
@@ -1909,7 +1908,6 @@ To be confirmed and filed, and fixed in P4 unless noted.
   error, `options_invalid` and `server_var_required`, cleaned, the second in
   ts's words, naming `server.variable`, with the map in their own syntax in
   zig, ocaml and elixir.
-  <!-- TODO(merge): rust, c and cpp write the second in ts's words on their branch; confirm once it merges. -->
 - py's `client.options` still takes an assignment, which reaches no
   request since D20 closed F16 in py. The canonical release makes it
   read-only, so the assignment fails where it now does nothing. *Filed
@@ -2070,7 +2068,6 @@ To be confirmed and filed, and fixed in P4 unless noted.
   *Done in 5.0.0, 2026-12-22:* ts raises `options_invalid` too,
   `auth_required` ends `set auth.active to false`, and `server_var_required`
   is in ts's words. The four that stay, stay.
-  <!-- TODO(merge): rust's half is on its branch; confirm once it merges. -->
 - rust's transfer, deciding whether a write is keyed, reads an empty
   `feature.idempotency.header` as a header named `''`, where ts, and rust's
   own idempotency feature, read it as the default `Idempotency-Key`, as
@@ -2102,7 +2099,6 @@ To be confirmed and filed, and fixed in P4 unless noted.
   *Done in 5.0.0, 2026-12-22:* the field is the crate's own, so a caller can
   no longer write it; a context built by hand takes its options in
   `CtxSpec`, and `options()` returns a copy on a context as on the client.
-  <!-- TODO(merge): on rust's branch; confirm once it merges. -->
 - c's make-options differs from ts's in four places beyond the
   `server_var_required` code filed above, none of them made by its port.
   *Filed 2026-12-11 from P4.* Two change what an SDK that moves nothing
@@ -2128,7 +2124,6 @@ To be confirmed and filed, and fixed in P4 unless noted.
   the `invalid options: ` it began with; `server_var_required` is in ts's
   words. So is `auth_required`, which was among the two that stayed;
   `hmac_digest` and the three slots stay.
-  <!-- TODO(merge): on c's branch; confirm once it merges. -->
 - c's `client->options` is a field of the client's struct and still takes
   an assignment (F16). Since D20 closed F16 in c it holds a copy made at
   construction, so neither an assignment there nor a write inside it
@@ -2142,7 +2137,6 @@ To be confirmed and filed, and fixed in P4 unless noted.
   *Done in 5.0.0, 2026-12-22:* the field is gone, so an assignment fails to
   compile, and `sdk_options(client)` copies `_options` where
   `sdk_options_map` did.
-  <!-- TODO(merge): on c's branch; confirm once it merges. -->
 - cpp's make-options differs from ts's in three places, none of them made
   by its port, and each is what an SDK that moves nothing does, so each
   waits for the canonical release (R15). *Filed 2026-12-11 from P4.* An
@@ -2163,9 +2157,9 @@ To be confirmed and filed, and fixed in P4 unless noted.
   target's `sign: digest` declares.
   *Done in 5.0.0, 2026-12-22:* ts raises `options_invalid` too, without the
   `<Name>SDK: invalid options: ` cpp's message began with, and
-  `auth_required` and `server_var_required` are in ts's words. The four that
-  stay, stay.
-  <!-- TODO(merge): on cpp's branch; confirm once it merges. -->
+  `auth_required` and `server_var_required` are in ts's words. `clean.keys`
+  replaces the configured list whole, and a fractional `limit.buffer` still
+  reads as the default, as in ts. The four that stay, stay.
 - cpp's `client->options` is a public member and still takes an assignment
   (F16). Since D20 closed F16 in cpp it holds a copy made at construction,
   so neither an assignment there nor a write inside it reaches a request.
@@ -2184,7 +2178,6 @@ To be confirmed and filed, and fixed in P4 unless noted.
   returns a copy, and `optionsMap()` is gone, so an assignment fails to
   compile. A context's member is private as well, read through its own
   `options()`, a copy.
-  <!-- TODO(merge): on cpp's branch; confirm once it merges. -->
 - clojure's make-options differs from ts's in five places, none of them
   made by its port, and each is what an SDK that moves nothing does, so
   each waits for the canonical release (R15). *Filed 2026-12-16 from P4.*

@@ -4325,8 +4325,6 @@ describes. The parts after it say what a caller, a test and a project's
 model each change. Each part states the change for every SDK target, then
 the words and forms particular to a target, starting with `ts` and `js`.
 
-<!-- TODO(merge): every statement here about rust, c and cpp waits on their branch merging; confirm each then. -->
-
 ### Resync every target before you generate
 
 A target declares the option table it reads in its model file, as
@@ -4433,8 +4431,6 @@ the `Authorization` header, and an API key otherwise.
 Every SDK target refuses a credential option that none of its schemes reads
 with `option_unused`, before it validates anything, in the same words. The
 reason says why:
-
-<!-- TODO(R43): rust, c and cpp: confirm once their branch merges. -->
 
 ```text
 <Name>: the apikey option is not used: this API declares no credential
@@ -4586,7 +4582,7 @@ target:
   `ts` and `js` (a plain `Error`), `py` (`ValueError`), `rb`
   (`ArgumentError`), `php` (`InvalidArgumentException`), `java` and
   `clojure` (`IllegalArgumentException`) and `lua` (a string), while
-  `swift` ended the process.
+  `swift` ended the process. Only `php` cleaned its message.
 
 ### Construct a `swift` client with `try`
 
@@ -4612,8 +4608,6 @@ The accessor that returns the options a client reads is named `options` in
 every SDK target, in the language's own form, and the name it replaces is
 gone, with no alias. It returns what that accessor returned: a copy of the
 validated options, keyed by path, so a write into it changes no request.
-
-<!-- TODO(R44): rust, c and cpp: confirm once their branch merges. -->
 
 | Target | Before 5.0.0 | In 5.0.0 |
 | --- | --- | --- |
@@ -4700,8 +4694,6 @@ A message that names an option names it at its 5.0.0 key:
   `maxBytes`, in every target but `clojure`, whose errors name them as 4.x
   did.
 
-<!-- TODO(merge): rust, c and cpp change these words on their branch; confirm once it merges. -->
-
 The shared corpus names options by id. The corpus runners of `ts`, `js`,
 `go`, `py`, `rb`, `php`, `perl` and `java` translate a case's options to
 the SDK's keys before they build a client, and translate a key or form
@@ -4770,10 +4762,8 @@ What a port changes, beside the keys the preceding parts list:
   `slot` map, not from a position in that list.
 - `optionPath(model, 'apikey')`, `optionPath(model, 'password')` and
   `optionPairs` name an option only where the model has an active record
-  by that id. The 4.x ids no longer read as the primary scheme's slots, so
-  a component reads the scheme's own ids. The mapping that read them so
-  while the bundled targets moved to the table is gone from 5.0.0.
-  <!-- TODO(merge): the mapping goes when the rust, c and cpp branch merges; confirm then. -->
+  by that id. The 4.x ids do not read as the primary scheme's slots, so a
+  component reads the scheme's own ids.
 - `configOptions(model)` holds `server.variable` where it held `server`,
   `auth` with `prefix` and `name` alone, and no `entity`. The generated
   config, the `def` that `configDefinition(model)` returns, lists under
@@ -4864,10 +4854,10 @@ table as a port does.
 | `rust` | `core/sdk.rs` and `core/context.rs` | `options_map()` becomes `options()`, and a context's `options` field is the SDK's own, read through `options()`. |
 | `rust` | `utility/clean.rs`, `utility/prepare_auth.rs`, `utility/transfer.rs`, the generated config, the `secrets`, `hmac` and `binary` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `tests/` | The same as in `ts`; `utility/transfer.rs` reads an empty idempotency header as `Idempotency-Key`. |
 | `c` | `utility/option.c` and `utility/make_options.c` | The same as in `go`; an invalid option's message no longer starts `invalid options: `. |
-| `c` | `core/client.c`, `core/sdk.h` and `core/utility.c` | `sdk_options_map` becomes `sdk_options`, `client->options` is gone, and the root context holds a copy of the options. |
+| `c` | `core/client.c`, `core/sdk.h` and `core/utility.c` | `sdk_options_map` becomes `sdk_options`, `client->options` is gone, the root context holds a copy of the options, and `OptionEntry` gains `earlier`, of the new type `OptionEarlier`, and `unused`. |
 | `c` | `utility/clean.c`, `utility/prepare_auth.c`, the generated config, the `secrets`, `hmac` and `binary` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `tests/` | The same as in `ts`. |
 | `cpp` | `utility/option.hpp`, `utility/option.cpp` and `utility/make_options.cpp` | The same as in `go`; an invalid option's message no longer starts `<Name>SDK: invalid options: `. |
-| `cpp` | `core/types.hpp` | The client's member `options` and a context's become the method `options()`, which returns a copy, and `optionsMap()` is gone. |
+| `cpp` | `core/types.hpp` | The client's member `options` and a context's become the method `options()`, which returns a copy, `optionsMap()` is gone, and `OptionEntry` gains `earlier`, of the new type `OptionEarlier`, and `unused`. |
 | `cpp` | `utility/clean.cpp`, `utility/prepare_auth.cpp`, the generated config, the `secrets`, `hmac` and `binary` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `test/` | The same as in `ts`. |
 | `zig` | `utility/option.zig` and `utility/make_options.zig` | The same as in `go`. Each name an allow list holds is trimmed before it is compared, as in `ts`, where 4.x trimmed each name of the comma string it split. |
 | `zig` | `core/sdk.zig` | `options_map()` becomes `options()`, the field `options` is gone, and `new` and `new_with` take `options_in`. |
