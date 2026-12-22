@@ -1047,28 +1047,37 @@ static void deepest_key(void) {
   if (NULL == reason) reason = "";
   char want[512];
   snprintf(want, sizeof(want), "Probe: the test.entity option is retired: %s", reason);
-  PNError* err = NULL;
-  voxgig_value* made = construct_raw_in(construct_config(),
-    cmap(2, "entity", v_map(), "test", cmap(1, "entity", v_map())), &err);
-  CHECK(NULL == made, "a client was made with entity and test.entity set");
-  CHECK(NULL != err && 0 == strcmp(err->code, "option_retired"), NULL == err ? want : err->msg);
-  CHECK_STR_EQ(NULL == err ? NULL : err->msg, want, "the deepest key is refused");
+  // Each pair is given in both orders: the table decides, not the caller.
+  for (int reverse = 0; reverse < 2; reverse++) {
+    PNError* err = NULL;
+    voxgig_value* given = reverse
+      ? cmap(2, "test", cmap(1, "entity", v_map()), "entity", v_map())
+      : cmap(2, "entity", v_map(), "test", cmap(1, "entity", v_map()));
+    voxgig_value* made = construct_raw_in(construct_config(), given, &err);
+    CHECK(NULL == made, "a client was made with entity and test.entity set");
+    CHECK(NULL != err && 0 == strcmp(err->code, "option_retired"), NULL == err ? want : err->msg);
+    CHECK_STR_EQ(NULL == err ? NULL : err->msg, want, "the deepest key is refused");
+  }
 
   const char* first = NULL;
   for (size_t i = 0; NULL == first && i < OPTION_COUNT; i++) {
     const OptionEntry* e = &OPTION_ENTRIES[i];
     if (NULL != e->retired && 0 == strcmp(e->path, "entity")) first = e->path;
-    for (size_t w = 0; NULL == first && NULL != e->was && NULL != e->was[w]; w++) {
+    for (size_t w = 0; NULL == first && e->active && NULL != e->was && NULL != e->was[w]; w++) {
       if (0 == strcmp(e->was[w], "prefix") || 0 == strcmp(e->was[w], "maxBuffer")) first = e->was[w];
     }
   }
-  err = NULL;
-  made = construct_raw_in(construct_config(),
-    cmap(3, "entity", v_map(), "prefix", v_str("/v1"), "maxBuffer", v_num(1)), &err);
   char said[256];
   snprintf(said, sizeof(said), ": the %s option ", NULL == first ? "" : first);
-  CHECK(NULL == made && NULL != first && NULL != err && NULL != strstr(err->msg, said),
-    NULL == err ? "expected a refusal" : err->msg);
+  for (int reverse = 0; reverse < 2; reverse++) {
+    PNError* err = NULL;
+    voxgig_value* given = reverse
+      ? cmap(3, "maxBuffer", v_num(1), "prefix", v_str("/v1"), "entity", v_map())
+      : cmap(3, "entity", v_map(), "prefix", v_str("/v1"), "maxBuffer", v_num(1));
+    voxgig_value* made = construct_raw_in(construct_config(), given, &err);
+    CHECK(NULL == made && NULL != first && NULL != err && NULL != strstr(err->msg, said),
+      NULL == err ? "expected a refusal" : err->msg);
+  }
   if (fails == CT_FAILS) printf("options: the deepest key refused, then the first in the table\n");
 }
 

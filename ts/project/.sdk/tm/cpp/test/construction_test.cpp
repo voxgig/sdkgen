@@ -847,12 +847,16 @@ static void deepest_key() {
       break;
     }
   }
-  SdkErrorPtr err = refusal(vmap({{"entity", vmap()}, {"test", vmap({{"entity", vmap()}})}}), true);
+  // Each pair is given in both orders: the table decides, not the caller.
   std::string want = "Probe: the test.entity option is retired: " + reason;
-  ASSERT_TRUE((bool)err, "a client was made with entity and test.entity set");
-  if (err) {
-    ASSERT_EQ(err->code, std::string("option_retired"), err->msg);
-    ASSERT_EQ(err->msg, want, "the deepest key is refused");
+  for (bool reverse : {false, true}) {
+    SdkErrorPtr err = refusal(reverse ? vmap({{"test", vmap({{"entity", vmap()}})}, {"entity", vmap()}})
+                                      : vmap({{"entity", vmap()}, {"test", vmap({{"entity", vmap()}})}}), true);
+    ASSERT_TRUE((bool)err, "a client was made with entity and test.entity set");
+    if (err) {
+      ASSERT_EQ(err->code, std::string("option_retired"), err->msg);
+      ASSERT_EQ(err->msg, want, "the deepest key is refused");
+    }
   }
 
   std::string first;
@@ -860,12 +864,16 @@ static void deepest_key() {
     if (!first.empty()) break;
     if (!is_nullish(e->retired) && "entity" == e->path) first = e->path;
     for (const std::string& was : e->was) {
-      if (first.empty() && ("prefix" == was || "maxBuffer" == was)) first = was;
+      if (first.empty() && e->active && ("prefix" == was || "maxBuffer" == was)) first = was;
     }
   }
-  err = refusal(vmap({{"entity", vmap()}, {"prefix", Value("/v1")}, {"maxBuffer", Value(int64_t(1))}}), true);
-  ASSERT_TRUE(err && !first.empty() && std::string::npos != err->msg.find(": the " + first + " option "),
-              err ? err->msg : std::string("expected a refusal"));
+  for (bool reverse : {false, true}) {
+    SdkErrorPtr err = refusal(reverse
+      ? vmap({{"maxBuffer", Value(int64_t(1))}, {"prefix", Value("/v1")}, {"entity", vmap()}})
+      : vmap({{"entity", vmap()}, {"prefix", Value("/v1")}, {"maxBuffer", Value(int64_t(1))}}), true);
+    ASSERT_TRUE(err && !first.empty() && std::string::npos != err->msg.find(": the " + first + " option "),
+                err ? err->msg : std::string("expected a refusal"));
+  }
   if (fails == sdktest::fails()) std::cout << "options: the deepest key refused, then the first in the table\n";
 }
 

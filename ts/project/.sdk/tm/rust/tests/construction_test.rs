@@ -849,26 +849,38 @@ fn construction_refuses_the_deepest_key_given() {
     }
     let reason = |at: &str| OPTION.iter().find(|entry| at == entry.path).and_then(|entry| entry.retired)
         .unwrap_or_default();
-    let given = jo(vec![("entity", empty()), ("test", jo(vec![("entity", empty())]))]);
+    // Each pair is given in both orders: the table decides, not the caller.
+    let ordered = |mut pairs: Vec<(&'static str, Value)>, reverse: bool| {
+        if reverse {
+            pairs.reverse();
+        }
+        jo(pairs)
+    };
     let said = format!("Probe: the test.entity option is retired: {}", reason("test.entity"));
-    match construct_raw(given) {
-        Ok(_) => panic!("a client was made with entity and test.entity set"),
-        Err(err) => {
-            assert_eq!(err.code, "option_retired", "{}", err.msg);
-            assert_eq!(err.msg, said);
+    for reverse in [false, true] {
+        match construct_raw(ordered(vec![("entity", empty()), ("test", jo(vec![("entity", empty())]))], reverse)) {
+            Ok(_) => panic!("a client was made with entity and test.entity set"),
+            Err(err) => {
+                assert_eq!(err.code, "option_retired", "{}", err.msg);
+                assert_eq!(err.msg, said);
+            }
         }
     }
-    let given = jo(vec![("entity", empty()), ("prefix", Value::str("/v1")), ("maxBuffer", Value::Num(1.0))]);
     let first = OPTION.iter().find_map(|entry| {
         let at = if entry.retired.is_some() { Some(entry.path) } else { None };
-        at.filter(|at| ["entity"].contains(at))
-            .or_else(|| entry.was.iter().copied().find(|at| ["prefix", "maxBuffer"].contains(at)))
+        at.filter(|at| ["entity"].contains(at)).or_else(|| {
+            entry.was.iter().copied().filter(|_| entry.active).find(|at| ["prefix", "maxBuffer"].contains(at))
+        })
     });
-    match (construct_raw(given), first) {
-        (Err(err), Some(first)) => {
-            assert!(err.msg.contains(&format!(": the {} option ", first)), "{}: {}", first, err.msg);
+    for reverse in [false, true] {
+        let given = ordered(
+            vec![("entity", empty()), ("prefix", Value::str("/v1")), ("maxBuffer", Value::Num(1.0))], reverse);
+        match (construct_raw(given), first) {
+            (Err(err), Some(first)) => {
+                assert!(err.msg.contains(&format!(": the {} option ", first)), "{}: {}", first, err.msg);
+            }
+            (made, _) => panic!("expected a refusal: {:?}", made.err().map(|err| err.msg)),
         }
-        (made, _) => panic!("expected a refusal: {:?}", made.err().map(|err| err.msg)),
     }
     println!("options: the deepest key refused, then the first in the table");
 }
