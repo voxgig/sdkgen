@@ -4646,13 +4646,13 @@ the field or key. In `java`, `kotlin` and `scala` the client's own map, a
 any caller does.
 
 A context's options follow. Only the SDK assigns them in `kotlin`,
-`csharp` and `swift`, and in `ocaml` the field is immutable. In `rust` the
-field is the SDK's own, and a hook reads a copy with `ctx.options()`. The root
-context holds a copy of the options in `go`, `py`, `rb`, `perl`, `lua`,
-`clojure` and `c`, where 4.x gave it the map the client reads, so a write
-into the root context's options no longer reaches a request. In `py`,
-`rb`, `perl`, `lua` and `clojure` the root context refuses a new map as
-well.
+`csharp` and `swift`, and in `ocaml` the field is immutable. In `rust` and
+`cpp` they are the SDK's own, and a hook reads a copy with `ctx.options()`
+in `rust` and `ctx->options()` in `cpp`. The root context holds a copy of
+the options in `go`, `py`, `rb`, `perl`, `lua`, `clojure` and `c`, where
+4.x gave it the map the client reads, so a write into the root context's
+options no longer reaches a request. In `py`, `rb`, `perl`, `lua` and
+`clojure` the root context refuses a new map as well.
 
 ### Expect two values to read as the default
 
@@ -4838,7 +4838,7 @@ table as a port does.
 | `c` | `core/client.c`, `core/sdk.h` and `core/utility.c` | `sdk_options_map` becomes `sdk_options`, `client->options` is gone, and the root context holds a copy of the options. |
 | `c` | `utility/clean.c`, `utility/prepare_auth.c`, the generated config, the `secrets`, `hmac` and `binary` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `tests/` | The same as in `ts`. |
 | `cpp` | `utility/option.hpp`, `utility/option.cpp` and `utility/make_options.cpp` | The same as in `go`; an invalid option's message no longer starts `<Name>SDK: invalid options: `. |
-| `cpp` | `core/types.hpp` | The member `options` becomes the method `options()`, and `optionsMap()` is gone. |
+| `cpp` | `core/types.hpp` | The client's member `options` and a context's become the method `options()`, which returns a copy, and `optionsMap()` is gone. |
 | `cpp` | `utility/clean.cpp`, `utility/prepare_auth.cpp`, the generated config, the `secrets`, `hmac` and `binary` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `test/` | The same as in `ts`. |
 | `zig` | `utility/option.zig` and `utility/make_options.zig` | The same as in `go`. |
 | `zig` | `core/sdk.zig` | `options_map()` becomes `options()`, the field `options` is gone, and `new` and `new_with` take `options_in`. |

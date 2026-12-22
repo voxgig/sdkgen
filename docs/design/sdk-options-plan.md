@@ -2182,7 +2182,8 @@ To be confirmed and filed, and fixed in P4 unless noted.
   compile where it now does nothing. *Filed 2026-12-11 from P4.*
   *Done in 5.0.0, 2026-12-22:* the member is the method `options()`, which
   returns a copy, and `optionsMap()` is gone, so an assignment fails to
-  compile.
+  compile. A context's member is private as well, read through its own
+  `options()`, a copy.
   <!-- TODO(merge): on cpp's branch; confirm once it merges. -->
 - clojure's make-options differs from ts's in five places, none of them
   made by its port, and each is what an SDK that moves nothing does, so
