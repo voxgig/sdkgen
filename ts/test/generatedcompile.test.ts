@@ -6161,10 +6161,6 @@ const AUTHNULL_UNCOVERED: Record<string, string> = {
     '("testAuthNullSuppressesTheCredentialChainOrNoChain"), which the swift ' +
     'secrets lane in this file runs through `swift test`',
 
-  clojure: 'pinned by the shipped tm/clojure/test/sdk/test/feature/' +
-    'secrets.clj ("secrets-auth-nil-suppresses-the-credential"), which the ' +
-    'clojure secrets lane in this file runs through the generated runner',
-
   zig: 'pinned by the shipped tm/zig/test/feature/secrets/secrets_test.zig ' +
     '("secrets active: auth null suppresses the credential, chain or no ' +
     'chain"), which the zig secrets lane in this file runs through ' +
@@ -6193,7 +6189,7 @@ const AUTHNULL_NOT_APPLICABLE = ['go-cli', 'go-mcp', 'py-data']
 
 // Targets that refuse `auth: null` and switch auth off with `auth.active`,
 // which their own lanes pin.
-const AUTHNULL_REFUSED = ['ts', 'js', 'perl', 'lua']
+const AUTHNULL_REFUSED = ['ts', 'js', 'perl', 'lua', 'clojure']
 
 
 // The lists above are only worth having if something holds them to the
@@ -7589,6 +7585,32 @@ for _, c in ipairs(cases) do
 end
 `
 
+// MIGRATION_PROBE in clojure: '#FN' is a function, and the run exits, since
+// a feature's pool would keep the JVM alive.
+const CLOJURE_MIGRATION_PROBE = `
+(require '[sdk.client :as client] '[sdk.core :as core] '[voxgig.struct :as vs])
+
+(defn live [v]
+  (cond
+    (= "#FN" v) (fn [& _] nil)
+    (instance? java.util.Map v) (let [m (java.util.LinkedHashMap.)]
+                                  (doseq [[k x] v] (.put m k (live x)))
+                                  m)
+    (instance? java.util.List v) (java.util.ArrayList. ^java.util.Collection (mapv live v))
+    :else v))
+
+(doseq [c (core/json-parse (slurp "migration-cases.json"))]
+  (let [out (try (client/make-sdk (live (.get ^java.util.Map c "opts")))
+                 (vs/jm "name" (.get ^java.util.Map c "name") "made" true)
+                 (catch Throwable e
+                   (let [err (core/ex->sdk e)]
+                     (vs/jm "name" (.get ^java.util.Map c "name") "code" (:code err)
+                            "message" (str (or (:msg err) (.getMessage e)))))))]
+    (println (str "migration " (vs/jsonify out (vs/jm "indent" 0))))))
+(flush)
+(System/exit 0)
+`
+
 // Each target's probe: the file it writes in the generated SDK, and the
 // command that runs it there, or null where the toolchain is missing.
 type MigrationLane = {
@@ -7622,6 +7644,15 @@ const MIGRATION_LANES: Record<string, MigrationLane> = {
     command: () => {
       const lua = mediaLua()
       return null == lua ? null : { bin: lua, args: ['migration-probe.lua'] }
+    },
+  },
+  clojure: {
+    file: 'migration-probe.clj',
+    text: CLOJURE_MIGRATION_PROBE,
+    needs: 'the clojure CLI',
+    command: () => {
+      const clj = toolchain('clojure')
+      return null == clj ? null : { bin: clj, args: ['-M', 'migration-probe.clj'] }
     },
   },
 }

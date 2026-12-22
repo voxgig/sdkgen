@@ -2305,9 +2305,14 @@
 
 ;; The chosen scheme's format; none where the client authenticates some other way.
 (defn hmac-signing-format [ctx]
-  (let [scheme (core/option ctx (core/DERIVED "scheme"))]
-    (when (and (some? (core/option ctx (core/OPTION "auth"))) (vs/ismap scheme) (= "hmac" (mget scheme "kind")))
+  (let [scheme (core/auth-scheme ctx)]
+    (when (and (vs/ismap scheme) (= "hmac" (mget scheme "kind")))
       (let [f (mget scheme "hmac")] (when (vs/ismap f) f)))))
+
+;; Where a caller sets the option a slot of the scheme reads.
+(defn- hmac-slot-path [scheme slot]
+  (let [id (or (core/slot-id scheme slot) slot)]
+    (or (:path (core/OPTION id)) id)))
 
 (defn- hmac-header-value [headers name]
   (or (some (fn [[k v]] (when (= name (str/lower-case (str k))) (if (nil? v) "" (str v))))
@@ -2402,9 +2407,10 @@
         (fn [ctx url fetchdef inner]
           (let [fmt (:format @fa)
                 testmode (true? (core/option ctx (core/DERIVED "testmode")))
+                scheme (core/auth-scheme ctx)
                 h (held)
-                id (if (and (string? h) (seq h)) h (let [k (core/option ctx (core/OPTION "apikey"))] (if (string? k) k "")))
-                secret (let [s (core/option ctx (core/OPTION "password"))] (if (string? s) s ""))
+                id (if (and (string? h) (seq h)) h (let [k (core/slot-option ctx scheme "id")] (if (string? k) k "")))
+                secret (let [s (core/slot-option ctx scheme "secret")] (if (string? s) s ""))
                 sign-parts (vec (mget fmt "sign"))
                 value-parts (vec (mget fmt "value"))
                 hashed (some #(= "bodyhash" %) (concat sign-parts value-parts))]
@@ -2412,13 +2418,13 @@
               (if testmode
                 (inner ctx url fetchdef)
                 (refuse ctx "hmac_credential"
-                        (str "the hmac scheme signs with the " (:path (core/OPTION "apikey")) " and "
-                             (:path (core/OPTION "password")) " options, and "
-                             (:path (core/OPTION (if (not= "" id) "password" "apikey"))) " is not set")))
+                        (str "the hmac scheme signs with the " (hmac-slot-path scheme "id") " and "
+                             (hmac-slot-path scheme "secret") " options, and "
+                             (hmac-slot-path scheme (if (not= "" id) "secret" "id")) " is not set")))
               (let [key (hmac-key-bytes secret (mget fmt "decode"))
                     body (if hashed (hmac-body-bytes ctx fetchdef) (byte-array 0))]
                 (cond
-                  (nil? key) (refuse ctx "hmac_secret" (str "the " (:path (core/OPTION "password"))
+                  (nil? key) (refuse ctx "hmac_secret" (str "the " (hmac-slot-path scheme "secret")
                                                             " option is not " (mget fmt "decode")))
                   (string? body) (refuse ctx "hmac_body"
                                          (str "the hmac scheme hashes the body it signs, and a " body

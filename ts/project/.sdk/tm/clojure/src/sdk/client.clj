@@ -141,7 +141,7 @@
               (core/sdk-throw (core/ctx-error ctx "spec_method_allow"
                                               (str "Method \"" method "\" not allowed by SDK option "
                                                    (:path (core/OPTION "allow.method")) " value: \""
-                                                   (if (string? allow-method) allow-method "") "\"")))))
+                                                   (core/listed allow-method) "\"")))))
         params (core/direct-params ctx path (core/to-map (vs/getprop fetchargs "params")))
         query (let [q (core/to-map (vs/getprop fetchargs "query"))] (if q q (vs/jm)))
         headers ((core/uget ctx :prepare-headers) ctx)
@@ -175,7 +175,7 @@
   (let [allow (core/option (core/client-root-ctx client) (core/OPTION "allow.op"))]
     (vs/jm "ok" false
            "err" (str "ProjectNameSDK: " op ": operation not allowed by"
-                      " SDK option " (:path (core/OPTION "allow.op")) " value: \"" (or allow "") "\""))))
+                      " SDK option " (:path (core/OPTION "allow.op")) " value: \"" (core/listed allow) "\""))))
 
 ;; Ungated request path shared by direct and graphql, each of which checks its
 ;; own allow.op token first. Private, rather than a flag on fetchargs: a

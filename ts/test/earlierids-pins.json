@@ -6,13 +6,6 @@
     ],
     "reason": "pending: the port of c to the option table of sdkgen 5"
   },
-  "clojure": {
-    "components": [
-      "ReadmeHowto_clojure",
-      "utility_clojure"
-    ],
-    "reason": "pending: the port of clojure to the option table of sdkgen 5"
-  },
   "cpp": {
     "components": [
       "utility_cpp"

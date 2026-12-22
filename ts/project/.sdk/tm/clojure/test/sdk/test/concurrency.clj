@@ -53,9 +53,9 @@
 (defn- live-sdk []
   (client/make-sdk
    (t/at-path
-    (vs/jm "auth" nil
+    (vs/jm "auth" (vs/jm "active" false)
            "base" "http://concurrency.test/api"
-           "allow" (vs/jm "op" "direct")
+           "allow" (vs/jm "op" (vs/jt "direct"))
            "system" (vs/jm "fetch" (fn [_url _fetchdef]
                                      [(vs/jm "status" 200 "statusText" "OK" "headers" (vs/jm)
                                              "json" (fn [] (vs/jm "ok" true)))
@@ -141,7 +141,7 @@
    "ratelimit" {:options ["rate" 1000000]}
    "rbac" {:options ["rules" (vs/jm "*" "read") "permissions" (vs/jt "read")]
            :count ["_rbac" "allowed"]}
-   "retry" {:options ["retries" 1 "minDelay" 0 "maxDelay" 0] :answer :fail
+   "retry" {:options ["count" 1 "delay" (vs/jm "min" 0 "max" 0)] :answer :fail
             :count ["_retry" "attempts"]}
    "streaming" {:count ["_streaming" "opened"]}
    "telemetry" {:count ["_telemetry" "spans"]}
@@ -161,7 +161,7 @@
 (defn- feature-client [name options answer]
   (client/make-sdk
    (t/at-path
-    (vs/jm "auth" nil
+    (vs/jm "auth" (vs/jm "active" false)
            "base" "http://concurrency.test/api"
            "system" (vs/jm "fetch" (feature-fetch answer))
            "feature" (if (nil? name) (vs/jm) (vs/jm name options))))))

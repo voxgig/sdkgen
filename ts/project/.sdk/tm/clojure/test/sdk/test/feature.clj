@@ -813,7 +813,8 @@
                              (let [ctx (core/make-context (vs/jm "utility" (core/make-utility)) nil)
                                    cleanopts (vs/jm "active" active)]
                                (when keys (.put ^java.util.Map cleanopts "keys" keys))
-                               (core/oset! ctx :options (t/at-path (vs/jm "apikey" secret "clean" cleanopts)))
+                               (.put cleanopts "values" (vs/jt secret))
+                               (core/oset! ctx :options (t/at-path (vs/jm "clean" cleanopts)))
                                (core/oset! ctx :config (vs/jm "options" (vs/jm)))
                                {:options (core/u-make-options ctx) :cleancfg (core/oget ctx :cleancfg)}))
             secret-harness (fn [specs active]

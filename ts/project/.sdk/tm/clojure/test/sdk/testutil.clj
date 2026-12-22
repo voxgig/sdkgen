@@ -150,19 +150,70 @@
             ((core/uget rootctx :feature-add) rootctx f)))
         sdk))))
 
+;; The value at a dotted path, nil where a map on the way is missing.
+(defn walk [node path]
+  (reduce (fn [n k] (if (instance? java.util.Map n) (.get ^java.util.Map n k) (reduced nil)))
+          node (str/split path #"\.")))
+
+;; A value at a dotted path, merged with a map already there.
+(defn place [^java.util.Map node path value]
+  (put! node (str/split path #"\.") value)
+  node)
+
+;; Options holding a value at each of these paths.
+(defn holding [paths value]
+  (let [out (vs/jm)] (doseq [p paths] (place out p value)) out))
+
+(defn- schemes []
+  (let [s (vs/getprop (config/shared-config) "schemes")] (if (vs/islist s) (filterv vs/ismap (vec s)) [])))
+
+(def ^:private SLOTS ["key" "token" "user" "id" "pass" "secret"])
+
+;; A scheme's options by slot, the credential's slot first.
+(defn slot-ids [scheme]
+  (let [slot (when (vs/ismap scheme) (vs/getprop scheme "slot"))
+        rank (fn [k] (let [i (.indexOf ^java.util.List SLOTS k)] (if (neg? i) (count SLOTS) i)))]
+    (if (vs/ismap slot)
+      (mapv #(vs/getprop slot %) (sort-by rank (map str (vs/keysof slot))))
+      [])))
+
+;; The options the first scheme binds, at their ids, a key or user first.
+(defn bound-ids [] (slot-ids (first (schemes))))
+
+;; Where this SDK sets the options the first scheme binds.
+(defn bound [] (mapv path-of (bound-ids)))
+
+;; The options that give a scheme, the first by default, a credential, at
+;; their ids: its first slot takes `value`, its second `second`.
+(defn credential
+  ([value] (credential value nil nil))
+  ([value second] (credential value second nil))
+  ([value second scheme]
+   (let [ids (if (some? scheme) (slot-ids scheme) (bound-ids))
+         out (vs/jm)]
+     (doseq [[i id] (map-indexed vector ids)]
+       (let [v (case i 0 value 1 second nil)]
+         (when (some? v) (place out id v))))
+     out)))
+
+;; The scheme a client of these options, at the generator's paths, uses.
+(defn scheme-of
+  ([] (scheme-of nil))
+  ([opts]
+   (let [scope (vs/jm)
+         _ (doseq [id ["auth.active" "auth.scheme" "server.name" "base"]]
+             (let [v (walk opts id)]
+               (when (some? v) (place scope id v))))
+         held (at-home (core/client-options-map (client/test-sdk nil (at-path scope))))
+         name (walk held "auth.scheme")]
+     (first (filter #(and (some? name) (= name (vs/getprop % "name"))) (schemes))))))
+
 ;; Whether a client of these options would sign: its scheme is one the hmac
 ;; feature signs with.
 (defn signs?
   ([] (signs? nil))
   ([opts]
-   (let [scope (vs/jm)
-         _ (doseq [k ["auth" "server" "base"]]
-             (when (and (vs/ismap opts) (.containsKey ^java.util.Map opts k))
-               (.put ^java.util.Map scope k (.get ^java.util.Map opts k))))
-         schemes (let [s (vs/getprop (config/shared-config) "schemes")] (if (vs/islist s) (filterv vs/ismap (vec s)) []))
-         held (at-home (core/client-options-map (client/test-sdk nil (at-path scope))))
-         name (vs/getpath held "auth.scheme")
-         chosen (first (filter #(and (some? name) (= name (vs/getprop % "name"))) schemes))]
+   (let [chosen (scheme-of opts)]
      (boolean (and (some? chosen) (= "hmac" (vs/getprop chosen "kind")))))))
 
 ;; A test of where the credential goes needs a scheme that places one. Where a
@@ -171,26 +222,35 @@
 (def UNKEYED (str "a client of these options signs, and this SDK declares no scheme "
                   "placing a credential where its primary does"))
 
-(defn- placement [auth]
-  (let [in (when (vs/ismap auth) (vs/getprop auth "in"))]
+;; The kinds of scheme that place a credential.
+(def PLACING ["apikey" "bearer" "basic"])
+
+(defn- placement [scheme]
+  (let [in (vs/getpath scheme "auth.in")]
     (if (and (string? in) (seq in)) in "header")))
 
+;; Options whose client would use a scheme of no kind given are pinned to the
+;; first declared scheme of those kinds placing a credential where the primary
+;; does, each credential moved to the option of the same slot there; nil where
+;; there is none. Options at the generator's paths.
 (defn keyed
   ([] (keyed nil))
-  ([opts]
-   (let [given (java.util.LinkedHashMap. ^java.util.Map (if (vs/ismap opts) opts (vs/jm)))]
-     (if-not (signs? given)
+  ([opts] (keyed opts PLACING))
+  ([opts kinds]
+   (let [given (copy (if (vs/ismap opts) opts (vs/jm)))
+         chosen (scheme-of given)
+         kind? (fn [s] (contains? (set kinds) (vs/getprop s "kind")))]
+     (if (or (nil? chosen) (kind? chosen))
        given
-       (let [config (config/shared-config)
-             schemes (let [s (vs/getprop config "schemes")] (if (vs/islist s) (filterv vs/ismap (vec s)) []))
-             primary (placement (vs/getprop (at-home (or (vs/getprop config "options") (vs/jm))) "auth"))
-             placing (first (filter #(and (not= "hmac" (vs/getprop % "kind")) (= primary (placement (vs/getprop % "auth"))))
-                                    schemes))]
-         (when (some? placing)
-           (let [auth (java.util.LinkedHashMap. ^java.util.Map (let [a (.get given "auth")]
-                                                                 (if (vs/ismap a) a (vs/jm))))]
-             (.put auth "scheme" (vs/getprop placing "name"))
-             (.put given "auth" auth)
+       (let [all (schemes)
+             target (first (filter #(and (kind? %) (= (placement (first all)) (placement %))) all))]
+         (when (some? target)
+           (let [to (slot-ids target)
+                 values (mapv #(take! given (str/split % #"\.")) (slot-ids chosen))]
+             (place given "auth.scheme" (vs/getprop target "name"))
+             (doseq [[i [found v]] (map-indexed vector values)]
+               (when (and found (< i (count to)))
+                 (place given (nth to i) v)))
              given)))))))
 
 ;; A client that would sign is refused while the signer is off, so where this

@@ -145,7 +145,7 @@ describe('secret redaction coverage is honest', () => {
 })
 
 
-const DEBUG_CAPTURE = /onEntry.*debug|\bsink\b\W+\w+(?:\.\w+)*\([^)]*debug/
+const DEBUG_CAPTURE = /onEntry.*debug|\bsink\b\W+\w+(?:\.\w+)*\([^)]*debug|\bsink\b\W+\(\w+[^)]*debug/
 
 
 // A debug trace copies the spec and the fetch definition into its entry, so
