@@ -459,7 +459,8 @@
                                          offtext)))
                       kind))]
         (println (str "construction: binding: "
-                      (if (seq kinds) (str "sent through " (str/join ", " kinds)) "no scheme places a credential"))))))
+                      (if (seq kinds) (str "sent through " (str/join ", " kinds))
+                          "skipped, no scheme of this SDK places a credential where its primary does"))))))
 
   ;; The client reads its options once, from a map of its own that options
   ;; copies. Its options and its root context's take no write, at any depth,

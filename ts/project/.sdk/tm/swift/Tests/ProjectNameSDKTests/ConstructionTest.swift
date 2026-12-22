@@ -513,6 +513,9 @@ final class ConstructionTest: XCTestCase {
       }
       kinds.append(kind)
     }
+    if kinds.isEmpty {
+      throw XCTSkip("no scheme of this SDK places a credential where its primary does")
+    }
     print("construction: a credential bound by " + kinds.joined(separator: ", ")
       + " goes where its scheme places it, and none with auth off")
   }

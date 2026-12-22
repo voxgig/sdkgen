@@ -583,7 +583,11 @@ object SdkConstructionTestMain {
         }
       }
     }
-    if (fails == rep.failures.size()) {
+    if (kinds.isEmpty) {
+      println("construction: the credential a scheme binds: skipped, no scheme of this SDK places one " +
+        "where its primary does")
+    }
+    else if (fails == rep.failures.size()) {
       println("construction: a credential bound by " + String.join(", ", kinds) +
         " goes where its scheme places it, and none with auth off")
     }

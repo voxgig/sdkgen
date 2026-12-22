@@ -688,6 +688,12 @@ public class ConstructionTest
             }
             kinds.Add(kind);
         }
+        if (0 == kinds.Count)
+        {
+            Console.WriteLine("construction: the credential a scheme binds: skipped, no scheme of this SDK places one "
+                + "where its primary does");
+            return;
+        }
         Console.WriteLine("construction: a credential bound by " + string.Join(", ", kinds) +
             " goes where its scheme places it, and none with auth off");
     }
