@@ -693,11 +693,11 @@ static std::string movedTo(const std::string& at) {
   return out;
 }
 
-// Why a caller who sets a path no scheme reads is refused: the first entry in
-// the table that is not read there.
+// Why a caller who sets a path no scheme reads is refused: the first option in
+// the table that no scheme reads and that sits there.
 static std::string unusedAt(const std::string& at) {
   for (const OptionEntry* e : util::optionEntries()) {
-    if (e->path == at || wasOf(e, at)) return as_str(e->unused);
+    if (!is_nullish(e->unused) && (e->path == at || wasOf(e, at))) return as_str(e->unused);
   }
   return "";
 }

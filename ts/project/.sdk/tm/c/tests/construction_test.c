@@ -855,17 +855,17 @@ static int path_cmp(const void* a, const void* b) {
   return strcmp(*(const char* const*)a, *(const char* const*)b);
 }
 
-// Where an option set at a former path is set now: each option that names it. Malloc'd.
-// Why a caller who sets a path no scheme reads is refused: the first entry in
-// the table that is not read there.
+// Why a caller who sets a path no scheme reads is refused: the first option in
+// the table that no scheme reads and that sits there.
 static const char* unused_at(const char* at) {
   for (size_t i = 0; i < OPTION_COUNT; i++) {
     const OptionEntry* e = &OPTION_ENTRIES[i];
-    if (0 == strcmp(e->path, at) || was_of(e, at)) return NULL == e->unused ? "" : e->unused;
+    if (NULL != e->unused && (0 == strcmp(e->path, at) || was_of(e, at))) return e->unused;
   }
   return "";
 }
 
+// Where an option set at a former path is set now: each option that names it. Malloc'd.
 static char* moved_to(const char* at) {
   const char** paths = (const char**)malloc((OPTION_COUNT + 1) * sizeof(const char*));
   size_t n = 0;

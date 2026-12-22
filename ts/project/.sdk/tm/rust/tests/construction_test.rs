@@ -777,10 +777,11 @@ fn moved_to(at: &str) -> String {
     paths.join(" or ")
 }
 
-// Why a caller who sets a path no scheme reads is refused: the first entry in
-// the table that is not read there.
+// Why a caller who sets a path no scheme reads is refused: the first option in
+// the table that no scheme reads and that sits there.
 fn unused_at(at: &str) -> Option<&'static str> {
-    OPTION.iter().find(|entry| entry.path == at || entry.was.contains(&at)).and_then(|entry| entry.unused)
+    OPTION.iter().filter(|entry| entry.unused.is_some())
+        .find(|entry| entry.path == at || entry.was.contains(&at)).and_then(|entry| entry.unused)
 }
 
 // Whether this SDK's table refuses a key as given: set at a former path, in a
