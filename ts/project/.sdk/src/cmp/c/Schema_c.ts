@@ -54,6 +54,7 @@ const Schema = cmp(async function Schema(props: any) {
       ...(entry.required ? ['.required = true'] : []),
       ...(entry.secret ? ['.secret = true'] : []),
       ...(null == entry.retired ? [] : [`.retired = ${text(entry.retired)}`]),
+      ...(null == entry.unused ? [] : [`.unused = ${text(entry.unused)}`]),
       ...(null == entry.earlier ? [] : [`.earlier = &EARLIER_${entry.slot}`]),
       ...(undefined === entry.default ? [] : [`.dflt = ${text(JSON.stringify(entry.default))}`]),
       ...(null == entry.feature ? [] : [`.feature = ${text(entry.feature)}`, `.key = ${text(entry.key)}`]),

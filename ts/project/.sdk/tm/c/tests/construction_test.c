@@ -858,6 +858,16 @@ static int path_cmp(const void* a, const void* b) {
 }
 
 // Where an option set at a former path is set now: each option that names it. Malloc'd.
+// Why a caller who sets a path no scheme reads is refused: the first entry in
+// the table that is not read there.
+static const char* unused_at(const char* at) {
+  for (size_t i = 0; i < OPTION_COUNT; i++) {
+    const OptionEntry* e = &OPTION_ENTRIES[i];
+    if (0 == strcmp(e->path, at) || was_of(e, at)) return NULL == e->unused ? "" : e->unused;
+  }
+  return "";
+}
+
 static char* moved_to(const char* at) {
   const char** paths = (const char**)malloc((OPTION_COUNT + 1) * sizeof(const char*));
   size_t n = 0;
@@ -891,12 +901,12 @@ static voxgig_value* off_with(const char* path, voxgig_value* value) {
 // naming where it is set now or what to pass.
 static void option_refusals(void) {
   int fails = CT_FAILS;
-  int moved = 0, earlier = 0, retired = 0, required = 0;
+  int moved = 0, earlier = 0, retired = 0, unused = 0, required = 0;
   char want[1024];
   char msg[1024];
   for (size_t i = 0; i < OPTION_COUNT; i++) {
     const OptionEntry* e = &OPTION_ENTRIES[i];
-    for (size_t w = 0; NULL != e->was && NULL != e->was[w]; w++) {
+    for (size_t w = 0; e->active && NULL != e->was && NULL != e->was[w]; w++) {
       PNError* err = NULL;
       voxgig_value* made = construct_raw_in(construct_config(), off_with(e->was[w], v_str("x")), &err);
       // The deepest key set is the one refused, though a map beneath another
@@ -924,6 +934,16 @@ static void option_refusals(void) {
       refused_raw(off_with(e->path, v_str("x")), "option_retired", want, want);
       retired++;
     }
+    for (size_t w = 0; NULL != e->unused && (0 == w || (NULL != e->was && NULL != e->was[w - 1])); w++) {
+      const char* at = 0 == w ? e->path : e->was[w - 1];
+      char* to = moved_to(at);
+      if ('\0' == to[0]) {
+        snprintf(want, sizeof(want), ": the %s option is not used: %s", at, unused_at(at));
+        refused_raw(off_with(at, v_str("x")), "option_unused", want, want);
+        unused++;
+      }
+      free(to);
+    }
   }
   for (size_t i = 0; i < OPTION_COUNT; i++) {
     const OptionEntry* e = &OPTION_ENTRIES[i];
@@ -935,8 +955,8 @@ static void option_refusals(void) {
     required++;
   }
   if (fails == CT_FAILS) {
-    printf("options: refused %d moved, %d in an earlier form, %d retired, %d required\n",
-           moved, earlier, retired, required);
+    printf("options: refused %d moved, %d in an earlier form, %d retired, %d unused, %d required\n",
+           moved, earlier, retired, unused, required);
   }
 }
 
@@ -948,7 +968,7 @@ static bool refuses(const char* at_, voxgig_value* value, const char* code) {
     const OptionEarlier* form = e->earlier;
     bool formed = NULL != form && 0 == strcmp(form->at, at_) && 0 == strcmp(form->code, code);
     if (0 == strcmp(code, "option_moved")) {
-      if (was_of(e, at_) || formed) return true;
+      if ((e->active && was_of(e, at_)) || formed) return true;
     } else if (0 == strcmp(code, "option_retired")) {
       if (NULL != e->retired && 0 == strcmp(e->path, at_)) return true;
     } else if (formed && (0 == strcmp(form->from, "null")) == voxgig_is_null(value)) {

@@ -55,6 +55,7 @@ struct Registry {
         entry.required = is_true(mapget(e, "required"));
         entry.secret = is_true(mapget(e, "secret"));
         if (map_contains(e, "retired")) entry.retired = mapget(e, "retired");
+        if (map_contains(e, "unused")) entry.unused = mapget(e, "unused");
         Value earlier = mapget(e, "earlier");
         if (earlier.is_map()) {
           entry.earlier = OptionEarlier{text(mapget(earlier, "at")), text(mapget(earlier, "from")),
@@ -348,13 +349,22 @@ OptionRefusal refusedOption(const Value& opts) {
         former(opts, entry->earlier->at, entry->earlier->from)) {
       refused = {entry->earlier->code, entry->earlier->at, entry->earlier->text};
     }
-    for (const std::string& at : entry->was) {
+    for (const std::string& at : entry->active ? entry->was : std::vector<std::string>{}) {
       if (deeper(at) && lookup(opts, at, nullptr)) {
         refused = {"option_moved", at, "has moved: set " + movedTo(at) + " instead"};
       }
     }
     if (!is_nullish(entry->retired) && deeper(entry->path) && lookup(opts, entry->path, nullptr)) {
       refused = {"option_retired", entry->path, "is retired: " + as_str(entry->retired)};
+    }
+    if (!is_nullish(entry->unused)) {
+      std::vector<std::string> paths{entry->path};
+      paths.insert(paths.end(), entry->was.begin(), entry->was.end());
+      for (const std::string& at : paths) {
+        if (deeper(at) && lookup(opts, at, nullptr) && movedTo(at).empty()) {
+          refused = {"option_unused", at, "is not used: " + as_str(entry->unused)};
+        }
+      }
     }
   }
   return refused;

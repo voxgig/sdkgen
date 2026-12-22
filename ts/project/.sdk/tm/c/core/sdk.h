@@ -1025,6 +1025,7 @@ typedef struct OptionEntry {
   bool required;
   bool secret;
   const char* retired;     // Why a caller may not set it, else NULL
+  const char* unused;      // Why no scheme of the SDK reads it, else NULL
   const OptionEarlier* earlier; // A former form a caller is refused, else NULL
   const char* dflt;        // An off option's default, or the list or integer an
                            // active one holds where the caller gives none, as JSON
@@ -1072,8 +1073,8 @@ bool secrets_active(Context* ctx);
 voxgig_value* feature_options(Context* ctx, const char* name);
 voxgig_value* make_option_table(voxgig_value* opts, OptionDerived derived);
 
-// A refusal of an option set in a former form or path, or retired: its code,
-// the path a caller set, and the words that follow it, malloc'd.
+// A refusal of an option set in a former form or path, retired or unused: its
+// code, the path a caller set, and the words that follow it, malloc'd.
 typedef struct OptionRefusal {
   const char* code;
   const char* at;
@@ -1081,7 +1082,7 @@ typedef struct OptionRefusal {
 } OptionRefusal;
 
 // The refusal for the deepest path a caller set in a former form or path, or
-// at all where retired, the first by slot of paths as deep.
+// at all where retired or unused, the first by slot of paths as deep.
 bool refused_option(voxgig_value* opts, OptionRefusal* out);
 // A value's kind as the table's former forms name it.
 const char* option_kind(voxgig_value* val);

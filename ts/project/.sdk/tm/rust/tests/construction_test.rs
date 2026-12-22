@@ -709,9 +709,9 @@ fn earlier_value(from: &str) -> Value {
 #[test]
 fn construction_refuses_an_option_where_it_was() {
     let off = || at_path(&jo(vec![("auth", off())]));
-    let (mut moved, mut earlier, mut retired, mut required) = (0, 0, 0, 0);
+    let (mut moved, mut earlier, mut retired, mut unused, mut required) = (0, 0, 0, 0, 0);
     for entry in OPTION.iter() {
-        for was in entry.was {
+        for was in entry.was.iter().filter(|_| entry.active) {
             let given = off();
             vs::set_path(&given, &Value::str(*was), Value::str("x"), None);
             let err = match construct_raw(given) {
@@ -746,14 +746,26 @@ fn construction_refuses_an_option_where_it_was() {
             refused_raw(given, "option_retired", &[said.as_str()]);
             retired += 1;
         }
+        if entry.unused.is_some() {
+            for at in std::iter::once(&entry.path).chain(entry.was.iter()) {
+                if !moved_to(at).is_empty() {
+                    continue;
+                }
+                let given = off();
+                vs::set_path(&given, &Value::str(*at), Value::str("x"), None);
+                let said = format!(": the {} option is not used: {}", at, unused_at(at).unwrap_or_default());
+                refused_raw(given, "option_unused", &[said.as_str()]);
+                unused += 1;
+            }
+        }
     }
     if let Some(first) = OPTION.iter().find(|entry| entry.required) {
         let said = format!("the {} option is required", first.path);
         refused_raw(off(), "option_required", &[said.as_str()]);
         required += OPTION.iter().filter(|entry| entry.required).count();
     }
-    println!("options: refused {} moved, {} in an earlier form, {} retired, {} required",
-        moved, earlier, retired, required);
+    println!("options: refused {} moved, {} in an earlier form, {} retired, {} unused, {} required",
+        moved, earlier, retired, unused, required);
 }
 
 // Where an option set at a former path is set now: each option that names it.
@@ -764,11 +776,17 @@ fn moved_to(at: &str) -> String {
     paths.join(" or ")
 }
 
+// Why a caller who sets a path no scheme reads is refused: the first entry in
+// the table that is not read there.
+fn unused_at(at: &str) -> Option<&'static str> {
+    OPTION.iter().find(|entry| entry.path == at || entry.was.contains(&at)).and_then(|entry| entry.unused)
+}
+
 // Whether this SDK's table refuses a key as given: set at a former path, in a
 // former form, or retired.
 fn refuses(at: &str, value: &Value, code: &str) -> bool {
     OPTION.iter().any(|entry| match code {
-        "option_moved" => entry.was.contains(&at)
+        "option_moved" => entry.active && entry.was.contains(&at)
             || entry.earlier.as_ref().is_some_and(|e| e.at == at && e.code == code),
         "option_retired" => entry.retired.is_some() && entry.path == at,
         _ => entry.earlier.as_ref().is_some_and(|e| e.at == at && e.code == code

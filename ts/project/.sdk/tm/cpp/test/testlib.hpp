@@ -244,8 +244,9 @@ inline sdk::Value primary() {
 
 using OptionNames = std::vector<std::pair<std::string, const sdk::OptionEntry*>>;
 
-// Each option by its id and by each path it was set at. A former path several
-// options list names the one the first scheme binds, else the first.
+// Each option by its id, and each active one by each path it was set at. A
+// former path several options list names the one the first scheme binds, else
+// the first.
 inline const OptionNames& optionNames() {
   static const OptionNames names = [] {
     OptionNames out;
@@ -255,7 +256,7 @@ inline const OptionNames& optionNames() {
     for (int claimed = 1; 0 <= claimed; claimed--) {
       for (const sdk::OptionEntry* e : entries) {
         bool binds = bound.end() != std::find(bound.begin(), bound.end(), e->id);
-        if (binds != (1 == claimed)) continue;
+        if (binds != (1 == claimed) || !e->active) continue;
         for (const std::string& was : e->was) {
           auto held = std::find_if(out.begin(), out.end(), [&](const auto& n) { return n.first == was; });
           if (out.end() == held) {

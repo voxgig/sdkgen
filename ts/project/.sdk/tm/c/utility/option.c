@@ -400,7 +400,7 @@ bool refused_option(voxgig_value* opts, OptionRefusal* out) {
       refusal(out, earlier->code, earlier->at, strdup(earlier->text));
     }
     for (size_t w = 0; NULL != entry->was && NULL != entry->was[w]; w++) {
-      if (DEEPER(entry->was[w]) && option_lookup(opts, entry->was[w], NULL)) {
+      if (entry->active && DEEPER(entry->was[w]) && option_lookup(opts, entry->was[w], NULL)) {
         char* to = moved_to(entry->was[w]);
         refusal(out, "option_moved", entry->was[w], joined("has moved: set ", to, " instead"));
         free(to);
@@ -408,6 +408,13 @@ bool refused_option(voxgig_value* opts, OptionRefusal* out) {
     }
     if (NULL != entry->retired && DEEPER(entry->path) && option_lookup(opts, entry->path, NULL)) {
       refusal(out, "option_retired", entry->path, joined("is retired: ", entry->retired, ""));
+    }
+    for (size_t w = 0; NULL != entry->unused && (0 == w || (NULL != entry->was && NULL != entry->was[w - 1])); w++) {
+      const char* at = 0 == w ? entry->path : entry->was[w - 1];
+      if (!DEEPER(at) || !option_lookup(opts, at, NULL)) continue;
+      char* to = moved_to(at);
+      if ('\0' == to[0]) refusal(out, "option_unused", at, joined("is not used: ", entry->unused, ""));
+      free(to);
     }
   }
 #undef DEEPER

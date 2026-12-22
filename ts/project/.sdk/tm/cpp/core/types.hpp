@@ -86,6 +86,8 @@ struct OptionEntry {
   bool required = false;
   bool secret = false;
   Value retired = Value::undef();
+  // Why no scheme of the SDK reads a value set here.
+  Value unused = Value::undef();
   std::optional<OptionEarlier> earlier;
   Value dflt = Value::undef();
   std::string feature;

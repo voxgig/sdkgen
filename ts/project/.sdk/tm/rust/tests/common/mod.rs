@@ -539,15 +539,16 @@ pub fn slot_ids(scheme: &Value) -> Vec<String> {
 }
 
 thread_local! {
-    // Each option by its id and by each path it was set at. A former path
-    // several options list names the one the first scheme binds, else the first.
+    // Each option by its id, and each active one by each path it was set at. A
+    // former path several options list names the one the first scheme binds,
+    // else the first.
     static BYNAME: Vec<(String, &'static OptionEntry)> = {
         let bound = slot_ids(&schemes().first().cloned().unwrap_or(Value::Noval));
         let mut byname: Vec<(String, &'static OptionEntry)> =
             OPTION.iter().map(|entry| (entry.id.to_string(), entry)).collect();
         let mut ranked: Vec<&'static OptionEntry> = OPTION.iter().collect();
         ranked.sort_by_key(|entry| (!bound.iter().any(|id| id == entry.id), entry.slot));
-        for entry in ranked {
+        for entry in ranked.into_iter().filter(|entry| entry.active) {
             for was in entry.was {
                 match byname.iter_mut().find(|(name, _)| name == was) {
                     Some((_, held)) if held.active => {}

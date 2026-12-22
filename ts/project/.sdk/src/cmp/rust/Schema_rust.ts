@@ -103,6 +103,7 @@ function optionEntry(entry: any): string {
     if (true === entry[flag]) fields.push(flag + ': true')
   }
   if (null != entry.retired) fields.push('retired: ' + some(entry.retired))
+  if (null != entry.unused) fields.push('unused: ' + some(entry.unused))
   if (null != entry.earlier) {
     const earlier = entry.earlier
     fields.push('earlier: Some(OptionEarlier { at: ' + text(earlier.at) + ', from: ' +

@@ -31,7 +31,7 @@ src/cmp/c/ReadmeRef_c.ts 23520601d270
 src/cmp/c/ReadmeTopHowto_c.ts 29dab568ebe0
 src/cmp/c/ReadmeTopQuick_c.ts c32abcda641a
 src/cmp/c/ReadmeTopTest_c.ts 987cc913782a
-src/cmp/c/Schema_c.ts c3942c4543e4
+src/cmp/c/Schema_c.ts 110c63a69249
 src/cmp/c/TestClean_c.ts 46674ff6b1a1
 src/cmp/c/TestDirect_c.ts 568691362005
 src/cmp/c/TestEntity_c.ts 90f014eeb67c
@@ -58,7 +58,7 @@ tm/c/core/point.c 4506270208a4
 tm/c/core/response.c 13e05c0aa59c
 tm/c/core/result.c f5dab9470adb
 tm/c/core/resume_token.c d9e47a4be7c8
-tm/c/core/sdk.h 2e6c764b0fc8
+tm/c/core/sdk.h e7346016f48e
 tm/c/core/spec.c a01dad0c15f5
 tm/c/core/utility.c 66b33f26ecb3
 tm/c/feature/base.c bb9766d14bfc
@@ -68,8 +68,8 @@ tm/c/src/feature/README.md c29c0aa3eaa0
 tm/c/src/feature/base/.gitkeep e3b0c44298fc
 tm/c/src/feature/test/.gitkeep e3b0c44298fc
 tm/c/tests/codec_test.c a2628fe2cc41
-tm/c/tests/construction_test.c f547bb14d185
-tm/c/tests/ctest.h d73617125e06
+tm/c/tests/construction_test.c 9190d244396e
+tm/c/tests/ctest.h 004af9b3fc6f
 tm/c/tests/feature_harness.h 9798df5837d3
 tm/c/tests/filecontent.h 9054e222270b
 tm/c/tests/filecontent_test.c a85140319d8e
@@ -112,7 +112,7 @@ tm/c/utility/make_spec.c 564d5cb421bf
 tm/c/utility/make_url.c 906f73c80fc5
 tm/c/utility/media.c 2369731e2cd7
 tm/c/utility/op_key.c 281039ba86c7
-tm/c/utility/option.c 2aa0660e34dd
+tm/c/utility/option.c 12828599163d
 tm/c/utility/param.c 1333a5a2adec
 tm/c/utility/prepare_body.c c20d912039a4
 tm/c/utility/prepare_headers.c ee789e39fbc4
@@ -339,7 +339,7 @@ src/cmp/cpp/utility_cpp.ts 354203a0d9b2
 tm/cpp/Makefile 23031b8939b1
 tm/cpp/core/sdk.hpp 29180a8846ed
 tm/cpp/core/struct.hpp 762e8182dab3
-tm/cpp/core/types.hpp d2d1494b5b2f
+tm/cpp/core/types.hpp 99228fb32372
 tm/cpp/feature/base.hpp 09bbe326cadb
 tm/cpp/feature/options.hpp e9ccac22fcf5
 tm/cpp/feature/test.hpp 4774018e26ba
@@ -349,7 +349,7 @@ tm/cpp/src/feature/test/.gitkeep e3b0c44298fc
 tm/cpp/test/auth_credential.hpp 641c1fc7de45
 tm/cpp/test/codec_test.cpp f7d79132206e
 tm/cpp/test/concurrency_test.cpp 65b5fbcd9973
-tm/cpp/test/construction_test.cpp 0affe5340ef7
+tm/cpp/test/construction_test.cpp bd5fa02631fc
 tm/cpp/test/custom_utility_test.cpp c3b95f676da0
 tm/cpp/test/exists_test.cpp 9e03ef43cc67
 tm/cpp/test/filecontent.hpp ae20441a10ee
@@ -365,7 +365,7 @@ tm/cpp/test/sdk-test-control.json acadc87764f6
 tm/cpp/test/server_variable_test.cpp 46b76d3ba135
 tm/cpp/test/shared_config_test.cpp cb50a762478b
 tm/cpp/test/struct_corpus_test.cpp 598d4eac49a4
-tm/cpp/test/testlib.hpp 5de7b6afac37
+tm/cpp/test/testlib.hpp e328bd546d18
 tm/cpp/test/vendor/omni/json.hpp 73c93dec563e
 tm/cpp/test/vendor/omni/omni.hpp 032be93e3cc3
 tm/cpp/test/vendor/omni/util.hpp e92c4f4c4f16
@@ -413,8 +413,8 @@ tm/cpp/utility/media.cpp 01ebc55c29e0
 tm/cpp/utility/media.hpp 9e846edf898e
 tm/cpp/utility/op_key.cpp cabb35e261a4
 tm/cpp/utility/op_key.hpp 116c074df83e
-tm/cpp/utility/option.cpp 1505962d3b98
-tm/cpp/utility/option.hpp d05c41803dbb
+tm/cpp/utility/option.cpp 1c13efe3fd65
+tm/cpp/utility/option.hpp 220e2e4735f6
 tm/cpp/utility/param.cpp bbce00aec500
 tm/cpp/utility/param.hpp 5d5ab568679c
 tm/cpp/utility/pipeline.hpp 541eb2bf09e9
@@ -2060,7 +2060,7 @@ src/cmp/rust/ReadmeRef_rust.ts c9a1bca41dce
 src/cmp/rust/ReadmeTopHowto_rust.ts 40be6d4377fa
 src/cmp/rust/ReadmeTopQuick_rust.ts 57f849748088
 src/cmp/rust/ReadmeTopTest_rust.ts caefcf02393d
-src/cmp/rust/Schema_rust.ts cb576cbef362
+src/cmp/rust/Schema_rust.ts 0880b261b83e
 src/cmp/rust/SdkError_rust.ts 44f812a8460e
 src/cmp/rust/TestClean_rust.ts abf9d67f0e15
 src/cmp/rust/TestCodec_rust.ts 627f43679a71
@@ -2101,8 +2101,8 @@ tm/rust/src/feature/base/.gitkeep e3b0c44298fc
 tm/rust/src/feature/test/.gitkeep e3b0c44298fc
 tm/rust/tests/client_lifetime_test.rs 108ba6f2cf2e
 tm/rust/tests/codec_test.rs b37aad44e161
-tm/rust/tests/common/mod.rs f5de4a82b75d
-tm/rust/tests/construction_test.rs f444463e3973
+tm/rust/tests/common/mod.rs 27c1e801a27d
+tm/rust/tests/construction_test.rs d81bade46f7a
 tm/rust/tests/custom_utility_test.rs 4d8b6ad6db25
 tm/rust/tests/filecontent_test.rs d752c753e45d
 tm/rust/tests/netsim_test.rs ca68833c1e8e
@@ -2144,7 +2144,7 @@ tm/rust/utility/make_url.rs 82ebab34345b
 tm/rust/utility/media.rs 9630fd6c16b9
 tm/rust/utility/mod.rs 6b5eeb53c54e
 tm/rust/utility/op_key.rs 044aed1a7805
-tm/rust/utility/option.rs 1068acec1742
+tm/rust/utility/option.rs 2a7c7a3f5d4e
 tm/rust/utility/param.rs 1f4db349c703
 tm/rust/utility/prepare_body.rs c8b6e8f82937
 tm/rust/utility/prepare_headers.rs e2cc13ff4cf5

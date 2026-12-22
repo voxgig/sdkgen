@@ -21,8 +21,8 @@ struct OptionDerived {
   Value allowop = Value::undef();
 };
 
-// The refusal of an option set in a former form or path, or retired: its
-// code, the path, and the words that follow it. No code where none is set.
+// The refusal of an option set in a former form or path, retired or unused:
+// its code, the path, and the words that follow it. No code where none is set.
 struct OptionRefusal {
   std::string code;
   std::string at;

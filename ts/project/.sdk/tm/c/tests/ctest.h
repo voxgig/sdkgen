@@ -321,8 +321,9 @@ static inline CtName* ct_name(const char* name) {
   return NULL;
 }
 
-// Each option by its id and by each path it was set at. A former path several
-// options list names the one the first scheme binds, else the first.
+// Each option by its id, and each active one by each path it was set at. A
+// former path several options list names the one the first scheme binds, else
+// the first.
 static inline void ct_names(void) {
   if (NULL != CT_BYNAME) return;
   size_t cap = OPTION_COUNT;
@@ -340,7 +341,7 @@ static inline void ct_names(void) {
       const OptionEntry* e = &OPTION_ENTRIES[i];
       bool binds = false;
       for (size_t b = 0; NULL != bound[b]; b++) binds = binds || 0 == strcmp(bound[b], e->id);
-      if (binds != (1 == claimed)) continue;
+      if (binds != (1 == claimed) || !e->active) continue;
       for (size_t w = 0; NULL != e->was && NULL != e->was[w]; w++) {
         CtName* held = ct_name(e->was[w]);
         if (NULL == held) CT_BYNAME[CT_NAMES++] = (CtName){ e->was[w], e };

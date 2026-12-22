@@ -693,6 +693,15 @@ static std::string movedTo(const std::string& at) {
   return out;
 }
 
+// Why a caller who sets a path no scheme reads is refused: the first entry in
+// the table that is not read there.
+static std::string unusedAt(const std::string& at) {
+  for (const OptionEntry* e : util::optionEntries()) {
+    if (e->path == at || wasOf(e, at)) return as_str(e->unused);
+  }
+  return "";
+}
+
 // Options with auth off, at the paths this SDK sets them, and value set at a raw path.
 static Value offWith(const std::string& path, const Value& value) {
   Value given = sdktest::atPath(vmap({{"auth", off()}}));
@@ -710,9 +719,9 @@ static void refusedRaw(const Value& options, const std::string& code, const std:
 // naming where it is set now or what to pass.
 static void option_refusals() {
   int fails = sdktest::fails();
-  int moved = 0, earlier = 0, retired = 0, required = 0;
+  int moved = 0, earlier = 0, retired = 0, unused = 0, required = 0;
   for (const OptionEntry* e : util::optionEntries()) {
-    for (const std::string& was : e->was) {
+    for (const std::string& was : e->active ? e->was : std::vector<std::string>{}) {
       // The deepest key set is the one refused, though a map beneath another
       // moved option sets that option too.
       refusedRaw(offWith(was, Value("x")), "option_moved",
@@ -729,6 +738,15 @@ static void option_refusals() {
       refusedRaw(offWith(e->path, Value("x")), "option_retired",
                  "the " + e->path + " option is retired" + (reason.empty() ? "" : ": " + reason));
       retired++;
+    }
+    if (!is_nullish(e->unused)) {
+      std::vector<std::string> paths{e->path};
+      paths.insert(paths.end(), e->was.begin(), e->was.end());
+      for (const std::string& at : paths) {
+        if (!movedTo(at).empty()) continue;
+        refusedRaw(offWith(at, Value("x")), "option_unused", ": the " + at + " option is not used: " + unusedAt(at));
+        unused++;
+      }
     }
   }
   for (const OptionEntry* e : util::optionEntries()) {
@@ -748,7 +766,7 @@ static void option_refusals() {
   }
   if (fails == sdktest::fails()) {
     std::cout << "options: refused " << moved << " moved, " << earlier << " in an earlier form, " << retired
-              << " retired, " << required << " required\n";
+              << " retired, " << unused << " unused, " << required << " required\n";
   }
 }
 
@@ -758,7 +776,7 @@ static bool refuses(const std::string& at, const Value& value, const std::string
   for (const OptionEntry* e : util::optionEntries()) {
     bool formed = e->earlier && e->earlier->at == at && e->earlier->code == code;
     if ("option_moved" == code) {
-      if (wasOf(e, at) || formed) return true;
+      if ((e->active && wasOf(e, at)) || formed) return true;
     } else if ("option_retired" == code) {
       if (!is_nullish(e->retired) && e->path == at) return true;
     } else if (formed && ("null" == e->earlier->from) == value.is_null()) {

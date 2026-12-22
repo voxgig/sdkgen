@@ -29,6 +29,8 @@ pub struct OptionEntry {
     pub required: bool,
     pub secret: bool,
     pub retired: Option<&'static str>,
+    /// Why no scheme of the SDK reads a value set here.
+    pub unused: Option<&'static str>,
     pub earlier: Option<OptionEarlier>,
     /// The value of an option that is off, or a list or integer an active
     /// option holds where the caller gives none, as JSON.
@@ -49,6 +51,7 @@ impl OptionEntry {
         required: false,
         secret: false,
         retired: None,
+        unused: None,
         earlier: None,
         default: None,
         feature: None,
@@ -271,7 +274,7 @@ pub fn make_option_table(opts: &Value, derived: OptionDerived) -> Vec<Value> {
     table
 }
 
-/// A refusal of an option set in a former form or path, or retired: its code,
+/// A refusal of an option set in a former form or path, retired or unused: its code,
 /// the path a caller set, and the words that follow it.
 pub struct Refusal {
     pub code: &'static str,
@@ -280,7 +283,7 @@ pub struct Refusal {
 }
 
 /// The refusal for the deepest path a caller set in a former form or path, or at
-/// all where retired, the first by slot of paths as deep.
+/// all where retired or unused, the first by slot of paths as deep.
 pub fn refused_option(opts: &Value) -> Option<Refusal> {
     let mut refused: Option<Refusal> = None;
     let deeper = |refused: &Option<Refusal>, at: &str| match refused {
@@ -299,7 +302,7 @@ pub fn refused_option(opts: &Value) -> Option<Refusal> {
                 });
             }
         }
-        for at in entry.was {
+        for at in entry.was.iter().filter(|_| entry.active) {
             if deeper(&refused, at) && lookup(opts, at).is_some() {
                 refused = Some(Refusal {
                     code: "option_moved",
@@ -315,6 +318,17 @@ pub fn refused_option(opts: &Value) -> Option<Refusal> {
                     at: entry.path.to_string(),
                     text: format!("is retired: {}", reason),
                 });
+            }
+        }
+        if let Some(reason) = entry.unused {
+            for at in std::iter::once(&entry.path).chain(entry.was.iter()) {
+                if deeper(&refused, at) && lookup(opts, at).is_some() && moved_to(at).is_empty() {
+                    refused = Some(Refusal {
+                        code: "option_unused",
+                        at: at.to_string(),
+                        text: format!("is not used: {}", reason),
+                    });
+                }
             }
         }
     }
