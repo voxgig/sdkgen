@@ -1044,6 +1044,14 @@ class PipelineTest extends TestCase
         return 'basic' === ((ProjectNameConfig::shared_config()['schemes'] ?? [])[0]['kind'] ?? null);
     }
 
+    // A key, a token or a Basic pair: a static scheme that does not sign, so
+    // prepare_auth places it.
+    private static function staticScheme(): bool
+    {
+        return in_array((ProjectNameConfig::shared_config()['schemes'] ?? [])[0]['kind'] ?? null,
+            ['apikey', 'bearer', 'basic'], true);
+    }
+
     private static function auth_sent(string $key, string $password = ''): string
     {
         return self::basic() ? base64_encode($key . ':' . $password) : $key;
@@ -1157,8 +1165,10 @@ class PipelineTest extends TestCase
      */
     public function test_prepare_auth_probe_finds_the_credential_this_sdk_places(): void
     {
-        $this->assertSame(
-            null === self::auth_credential(), null === self::auth_any_credential());
+        $cred = self::auth_credential();
+        $this->assertSame(null === $cred, null === self::auth_any_credential());
+        $this->assertTrue(null !== $cred || !self::staticScheme(),
+            'the probe found nothing where the primary scheme places a credential');
     }
 
     public function test_prepare_auth_places_the_credential_where_this_api_puts_it(): void
@@ -1221,11 +1231,13 @@ class PipelineTest extends TestCase
      */
     public function test_prepare_auth_http_basic_sends_the_user_with_a_blank_password(): void
     {
-        $cred = self::auth_credential();
-        if (!self::basic() || null === $cred || 'headers' !== $cred['where'] || '' !== $cred['pair']) {
+        if (!self::basic()) {
             $this->assertTrue(true);
             return;
         }
+        $cred = self::auth_credential();
+        $this->assertTrue(null !== $cred && 'headers' === $cred['where'] && '' === $cred['pair'],
+            'the probe did not find the Basic credential in the headers: ' . json_encode($cred));
         $basic = ['auth' => ['prefix' => 'Basic']];
         $this->assertSame('Basic ' . base64_encode('K:S'), self::auth_placed(self::cred('K', 'S') + $basic)[0]);
         $this->assertSame('Basic ' . base64_encode('K:'), self::auth_placed(self::cred('K') + $basic)[0]);

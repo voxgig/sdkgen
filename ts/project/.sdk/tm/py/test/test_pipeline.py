@@ -701,6 +701,11 @@ class TestPrepareAuth:
     # Basic the user and password joined and base64-encoded (RFC 7617).
     BASIC = "basic" == ((shared_config().get("schemes") or [{}])[0] or {}).get("kind")
 
+    # A key, a token or a Basic pair: a static scheme that does not sign, so
+    # prepare_auth places it.
+    STATIC = ((shared_config().get("schemes") or [{}])[0] or {}).get("kind") in (
+        "apikey", "bearer", "basic")
+
     @staticmethod
     def _b64(text):
         return base64.b64encode(text.encode("utf-8")).decode("ascii")
@@ -785,8 +790,10 @@ class TestPrepareAuth:
     # probe misses: every one of them takes the public-API path instead.
     def test_the_probe_finds_the_credential_this_sdk_places(self):
         client = _client()
-        assert (self._credential(client) is None) == (
-            self._any_credential(client) is None)
+        cred = self._credential(client)
+        assert (cred is None) == (self._any_credential(client) is None)
+        assert cred is not None or not self.STATIC, \
+            "the probe found nothing where the primary scheme places a credential"
 
     def test_the_credential_is_placed_where_this_api_puts_it(self):
         client = _client()
@@ -829,10 +836,12 @@ class TestPrepareAuth:
     # HTTP Basic joins the user with a password, which may be empty (RFC
     # 7617): Lob documents its key as the user with a blank password.
     def test_http_basic_sends_the_user_with_a_blank_password(self):
+        if not self.BASIC:
+            return
         client = _client()
         cred = self._credential(client)
-        if not self.BASIC or cred is None or "headers" != cred["where"] or "" != cred["pair"]:
-            return
+        assert cred is not None and "headers" == cred["where"] and "" == cred["pair"], \
+            "the probe did not find the Basic credential in the headers: " + repr(cred)
         basic = {"prefix": "Basic"}
         assert self._placed(client, {**credential("K", "S"), "auth": basic}) == \
             "Basic " + self._b64("K:S")

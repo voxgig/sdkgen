@@ -718,6 +718,11 @@ class PipelineTest < Minitest::Test
   # Basic the user and password joined and base64-encoded (RFC 7617).
   BASIC = "basic" == (((ProjectNameConfig.shared_config["schemes"] || [])[0]) || {})["kind"]
 
+  # A key, a token or a Basic pair: a static scheme that does not sign, so
+  # prepare_auth places it.
+  STATIC = %w[apikey bearer basic].include?(
+    (((ProjectNameConfig.shared_config["schemes"] || [])[0]) || {})["kind"])
+
   def b64(text)
     [text].pack("m0")
   end
@@ -805,7 +810,9 @@ class PipelineTest < Minitest::Test
   # Without this the cases below cannot fail for an SDK whose credential the
   # probe misses: every one of them takes the public-API path instead.
   def test_prepare_auth_probe_finds_the_credential_this_sdk_places
-    assert_equal auth_credential.nil?, auth_any_credential.nil?
+    found = auth_credential
+    assert_equal found.nil?, auth_any_credential.nil?
+    assert(!found.nil? || !STATIC, "the probe found nothing where the primary scheme places a credential")
   end
 
   def test_prepare_auth_places_the_credential_where_this_api_puts_it
@@ -849,8 +856,10 @@ class PipelineTest < Minitest::Test
   # HTTP Basic joins the user with a password, which may be empty (RFC 7617):
   # Lob documents its key as the user with a blank password.
   def test_prepare_auth_http_basic_sends_the_user_with_a_blank_password
+    return unless BASIC
     found = auth_credential
-    return if !BASIC || found.nil? || "headers" != found["where"] || "" != found["pair"]
+    assert(!found.nil? && "headers" == found["where"] && "" == found["pair"],
+      "the probe did not find the Basic credential in the headers: #{found.inspect}")
     basic = { "auth" => { "prefix" => "Basic" } }
     assert_equal "Basic #{b64("K:S")}", auth_placed(cred("K", "S").merge(basic))
     assert_equal "Basic #{b64("K:")}", auth_placed(cred("K").merge(basic))
