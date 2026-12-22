@@ -399,6 +399,22 @@ class ConstructionTest < Minitest::Test
     end
   end
 
+  # A credential no scheme reads, at its path or at a former path that only
+  # such options list, the first of them in the table giving the reason.
+  def unused_cases
+    listed = ProjectNameUtilities::OPTION.each_value.select { |entry| entry["active"] == true }
+      .flat_map { |entry| entry["was"] || [] }
+    cases = {}
+    ProjectNameUtilities::OPTION.each_value.sort_by { |entry| entry["slot"].to_i }.each do |entry|
+      next unless entry["unused"].is_a?(String)
+      [entry["path"], *(entry["was"] || [])].each do |at|
+        next if listed.include?(at) || cases.key?(at)
+        cases[at] = [placed(at, "sample"), "option_unused", at, "is not used: #{entry["unused"]}"]
+      end
+    end
+    cases.values
+  end
+
   def check(cases)
     failed = cases.filter_map do |options, code, at, text|
       got, message = refusal(options.key?("auth") ? options : options.merge("auth" => OFF))
@@ -432,6 +448,20 @@ class ConstructionTest < Minitest::Test
     refute_empty cases, "this SDK's table retires no option"
     check(cases)
     puts "retired: refused #{cases.length} option(s)"
+  end
+
+  def test_construction_refuses_a_credential_no_scheme_reads
+    cases = unused_cases
+    skip "this SDK reads every credential its table holds" if cases.empty?
+    check(cases)
+    # A path an active option lists is refused as moved, though an unused
+    # option sits at it.
+    moved = moved_cases.to_h { |c| [c[2], c] }
+    taken = ProjectNameUtilities::OPTION.each_value
+      .select { |entry| entry["unused"].is_a?(String) && moved.key?(entry["path"]) }
+      .map { |entry| moved[entry["path"]] }
+    check(taken)
+    puts "unused: refused #{cases.length} key(s), #{taken.length} an active option took over"
   end
 
   # Given several keys it refuses, the constructor names the deepest, and of

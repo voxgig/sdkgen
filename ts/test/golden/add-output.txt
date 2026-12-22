@@ -1696,7 +1696,7 @@ tm/php/src/feature/README.md 74fc01b8a34f
 tm/php/src/feature/base/.gitkeep e3b0c44298fc
 tm/php/src/feature/test/.gitkeep e3b0c44298fc
 tm/php/test/CodecTest.php 6f08268c8c68
-tm/php/test/ConstructionTest.php 39a6688f9c40
+tm/php/test/ConstructionTest.php 3bfeea7c4d19
 tm/php/test/FeatureCorpusTest.php b517a756fd8a
 tm/php/test/FeatureTest.php 39be7a5887a2
 tm/php/test/FileContentTest.php dc06f07d556f
@@ -1722,7 +1722,7 @@ tm/php/utility/Graphql.php d5b9f6cc8b3b
 tm/php/utility/MakeContext.php f1de1402ecad
 tm/php/utility/MakeError.php 2bb4e7ce83ff
 tm/php/utility/MakeFetchDef.php 465f9e48a5d5
-tm/php/utility/MakeOptions.php e94cb378a325
+tm/php/utility/MakeOptions.php 68f3ac0b078a
 tm/php/utility/MakePoint.php d6f822dfc4dc
 tm/php/utility/MakeRequest.php a333a36010d4
 tm/php/utility/MakeResponse.php df7020149617
@@ -1731,7 +1731,7 @@ tm/php/utility/MakeSpec.php 24306747b9d3
 tm/php/utility/MakeUrl.php ad5b709c148b
 tm/php/utility/Media.php 759876b5c44c
 tm/php/utility/OpKey.php d635980d9ee9
-tm/php/utility/Option.php b9484141770f
+tm/php/utility/Option.php 9711c9880d88
 tm/php/utility/Param.php a14c25a56228
 tm/php/utility/PrepareBody.php bb288ee528e4
 tm/php/utility/PrepareHeaders.php 2aa2ce4c608c
@@ -1832,7 +1832,7 @@ tm/py/pkg/utility/graphql.py db6ad0f162f0
 tm/py/pkg/utility/make_context.py 05aa638d104a
 tm/py/pkg/utility/make_error.py 4b1382bc6a50
 tm/py/pkg/utility/make_fetch_def.py 2fe6304a1d2d
-tm/py/pkg/utility/make_options.py a751b9da73a5
+tm/py/pkg/utility/make_options.py c02bd45aaa43
 tm/py/pkg/utility/make_point.py 2ce5700ded6c
 tm/py/pkg/utility/make_request.py 8d81f448f806
 tm/py/pkg/utility/make_response.py 6fc497b9fa5c
@@ -1841,7 +1841,7 @@ tm/py/pkg/utility/make_spec.py 3757be092d12
 tm/py/pkg/utility/make_url.py f7882d6416b3
 tm/py/pkg/utility/media.py 14758c943303
 tm/py/pkg/utility/op_key.py eeecd3d2136d
-tm/py/pkg/utility/option.py 8c1995acc347
+tm/py/pkg/utility/option.py 4225b0a36d17
 tm/py/pkg/utility/param.py 01e995a236ed
 tm/py/pkg/utility/prepare_body.py edd0197fcd48
 tm/py/pkg/utility/prepare_headers.py b1c7013e9f55
@@ -1870,7 +1870,7 @@ tm/py/test/runner.py 34b98d3c14ad
 tm/py/test/sdk-test-control.json ea9bf9046c8a
 tm/py/test/test_codec.py ea5c637b452c
 tm/py/test/test_concurrency.py 226b4866aba1
-tm/py/test/test_construction.py b11fc96bb931
+tm/py/test/test_construction.py 727773f3d691
 tm/py/test/test_feature.py a1f5ba13340b
 tm/py/test/test_feature_corpus.py 1a355580a298
 tm/py/test/test_filecontent.py 73d331536504
@@ -1973,7 +1973,7 @@ tm/rb/src/feature/base/.gitkeep e3b0c44298fc
 tm/rb/src/feature/test/.gitkeep e3b0c44298fc
 tm/rb/test/codec_test.rb 3150efa8815b
 tm/rb/test/concurrency_test.rb 853fc7802074
-tm/rb/test/construction_test.rb 944eff60f10f
+tm/rb/test/construction_test.rb 82641b6fb8e0
 tm/rb/test/feature_corpus_test.rb a8d9785caecb
 tm/rb/test/feature_test.rb 214a757b9daf
 tm/rb/test/filecontent_test.rb 4e1044d07246
@@ -2004,7 +2004,7 @@ tm/rb/utility/graphql.rb 8a405ca79083
 tm/rb/utility/make_context.rb 9efb6a492727
 tm/rb/utility/make_error.rb c6355085dd54
 tm/rb/utility/make_fetch_def.rb 9caa59df6080
-tm/rb/utility/make_options.rb bc74c78da96b
+tm/rb/utility/make_options.rb 71891bab0548
 tm/rb/utility/make_point.rb bd3def3d5be3
 tm/rb/utility/make_request.rb 36e6a0488bc5
 tm/rb/utility/make_response.rb 76b03558312e
@@ -2013,7 +2013,7 @@ tm/rb/utility/make_spec.rb 9e0c31b5eaf0
 tm/rb/utility/make_url.rb e5ca2ffaefe6
 tm/rb/utility/media.rb 25011c16de6d
 tm/rb/utility/op_key.rb 7e33c0851930
-tm/rb/utility/option.rb e4cac8c07ef9
+tm/rb/utility/option.rb 58ddfa9a1fe7
 tm/rb/utility/param.rb db0d0cc273b0
 tm/rb/utility/prepare_body.rb 502fdb00d24b
 tm/rb/utility/prepare_headers.rb e29719021a7c

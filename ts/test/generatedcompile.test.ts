@@ -7392,7 +7392,7 @@ const MIGRATION_TESTS: Record<string, string> = {
 
 // The targets whose clients refuse a credential option no scheme reads. A port
 // adds its target here, and its probe to MIGRATION_PROBES where ts's is not it.
-const UNUSED_TARGETS = ['ts', 'js']
+const UNUSED_TARGETS = ['ts', 'js', 'py', 'rb', 'php']
 const UNUSED_TITLE = 'a client refuses a credential option no scheme reads, naming why'
 
 

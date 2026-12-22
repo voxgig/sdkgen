@@ -347,7 +347,7 @@ class ProjectNameMakeOptions
         self::add_secrets($cleanctx, $opts);
 
         // Refused before validation: an option in a former form, at a former
-        // path, or retired, naming what to set now.
+        // path, retired, or a credential no scheme reads, saying why.
         $refused = ProjectNameOption::refusedOption($opts);
         if (null !== $refused) {
             throw ProjectNameClean::call($cleanctx, $ctx->make_error($refused['code'],

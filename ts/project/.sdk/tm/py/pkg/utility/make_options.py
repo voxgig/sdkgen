@@ -133,7 +133,7 @@ def make_options_util(ctx: ProjectNameContext) -> dict[str, Any]:
     _add_secrets(cleanctx, opts)
 
     # Refused before validation: an option in a former form, at a former path,
-    # or retired, naming what to set now.
+    # retired, or a credential no scheme reads, saying why.
     refused = refused_option(opts)
     if refused is not None:
         err = ctx.make_error(

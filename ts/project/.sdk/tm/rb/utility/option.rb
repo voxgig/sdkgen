@@ -196,8 +196,8 @@ module ProjectNameUtilities
   end
 
   # The refusal for the deepest path a caller set in a former form or path,
-  # or at all where retired or unused, the first by id of paths as deep: its
-  # code, the path, and the words that follow it.
+  # at all where retired, or as a credential no scheme reads, the first by id
+  # of paths as deep. A path an active option took over is refused as moved.
   # @param opts [Hash]
   # @return [Hash, nil]
   def self.refused_option(opts)
@@ -205,26 +205,23 @@ module ProjectNameUtilities
     deeper = ->(at) { refused.nil? || depth(refused["at"]) < depth(at) }
     OPTION_ENTRIES.each do |entry|
       earlier = entry["earlier"]
-      unused = entry["unused"]
       if earlier.is_a?(Hash) && deeper.(earlier["at"]) && former?(opts, earlier["at"], earlier["from"])
         refused = { "code" => earlier["code"], "at" => earlier["at"], "text" => earlier["text"] }
       end
-      (entry["was"] || []).each do |at|
-        next unless deeper.(at) && present?(opts, at)
-        if entry["active"] == true
+      (entry["active"] == true ? entry["was"] || [] : []).each do |at|
+        if deeper.(at) && present?(opts, at)
           refused = { "code" => "option_moved", "at" => at, "text" => "has moved: set #{moved_to(at)} instead" }
-        elsif !unused.nil? && moved_to(at).empty?
-          refused = { "code" => "option_unused", "at" => at, "text" => "is not used: #{unused}" }
         end
       end
       if !entry["retired"].nil? && deeper.(entry["path"]) && present?(opts, entry["path"])
         refused = { "code" => "option_retired", "at" => entry["path"],
                     "text" => "is retired: #{entry["retired"]}" }
       end
-      # A former path an active option lists is refused as moved, not here.
-      if !unused.nil? && deeper.(entry["path"]) && moved_to(entry["path"]).empty? &&
-         present?(opts, entry["path"])
-        refused = { "code" => "option_unused", "at" => entry["path"], "text" => "is not used: #{unused}" }
+      unused = entry["unused"]
+      (unused.nil? ? [] : [entry["path"], *(entry["was"] || [])]).each do |at|
+        if deeper.(at) && present?(opts, at) && moved_to(at).empty?
+          refused = { "code" => "option_unused", "at" => at, "text" => "is not used: #{unused}" }
+        end
       end
     end
     refused

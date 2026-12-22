@@ -555,6 +555,35 @@ class ConstructionTest extends TestCase
         return $cases;
     }
 
+    // A credential no scheme reads, at its path or at a former path that only
+    // such options list, the first of them in the table giving the reason.
+    private static function unused_cases(): array
+    {
+        $listed = [];
+        $entries = array_values(ProjectNameSchema::option());
+        foreach ($entries as $entry) {
+            if (true === ($entry['active'] ?? null)) {
+                foreach ($entry['was'] ?? [] as $was) {
+                    $listed[$was] = true;
+                }
+            }
+        }
+        usort($entries, fn (array $a, array $b): int => (int) $a['slot'] <=> (int) $b['slot']);
+        $cases = [];
+        foreach ($entries as $entry) {
+            if (!is_string($entry['unused'] ?? null)) {
+                continue;
+            }
+            foreach ([$entry['path'], ...($entry['was'] ?? [])] as $at) {
+                if (!isset($listed[$at]) && !isset($cases[$at])) {
+                    $cases[$at] = [self::placed((string) $at, 'sample'), 'option_unused', (string) $at,
+                        'is not used: ' . $entry['unused']];
+                }
+            }
+        }
+        return array_values($cases);
+    }
+
     private function check(array $cases): void
     {
         $failed = [];
@@ -599,6 +628,30 @@ class ConstructionTest extends TestCase
         $this->assertNotEmpty($cases, "this SDK's table retires no option");
         $this->check($cases);
         fwrite(STDERR, 'retired: refused ' . count($cases) . " option(s)\n");
+    }
+
+    public function test_construction_refuses_a_credential_no_scheme_reads(): void
+    {
+        $cases = self::unused_cases();
+        if ([] === $cases) {
+            $this->markTestSkipped('this SDK reads every credential its table holds');
+        }
+        $this->check($cases);
+        // A path an active option lists is refused as moved, though an unused
+        // option sits at it.
+        $moved = [];
+        foreach (self::moved_cases() as $c) {
+            $moved[$c[2]] = $c;
+        }
+        $taken = [];
+        foreach (ProjectNameSchema::option() as $entry) {
+            if (is_string($entry['unused'] ?? null) && isset($moved[$entry['path']])) {
+                $taken[] = $moved[$entry['path']];
+            }
+        }
+        $this->check($taken);
+        fwrite(STDERR, 'unused: refused ' . count($cases) . ' key(s), ' . count($taken)
+            . " an active option took over\n");
     }
 
     // Given several keys it refuses, the constructor names the deepest, and of

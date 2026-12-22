@@ -246,7 +246,7 @@ module ProjectNameUtilities
     add_secrets(cleanctx, opts)
 
     # Refused before validation: an option in a former form, at a former path,
-    # or retired, naming what to set now.
+    # retired, or a credential no scheme reads, saying why.
     refused = refused_option(opts)
     unless refused.nil?
       raise CleanSupport.clean(cleanctx, ctx.make_error(refused["code"],

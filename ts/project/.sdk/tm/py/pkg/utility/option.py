@@ -171,8 +171,8 @@ def make_option_table(opts: dict[str, Any], derived: dict[str, Any]) -> list[Any
 
 def refused_option(opts: Any) -> dict[str, str] | None:
     """The refusal for the deepest path a caller set in a former form or path,
-    or at all where retired or unused, the first by id of paths as deep: its
-    code, the path, and the words that follow it."""
+    at all where retired, or as a credential no scheme reads, the first by id
+    of paths as deep. A path an active option took over is refused as moved."""
     refused: dict[str, str] | None = None
 
     def deeper(at: str) -> bool:
@@ -180,27 +180,21 @@ def refused_option(opts: Any) -> dict[str, str] | None:
 
     for entry in _ENTRIES:
         earlier = entry.get("earlier")
-        unused = entry.get("unused")
         if isinstance(earlier, dict) and deeper(earlier["at"]) and \
                 _former(opts, earlier["at"], earlier["from"]):
             refused = {"code": earlier["code"], "at": earlier["at"], "text": earlier["text"]}
-        for at in entry.get("was") or []:
-            if not deeper(at) or not present(opts, at):
-                continue
-            if entry["active"] is True:
+        for at in (entry.get("was") or []) if entry["active"] is True else []:
+            if deeper(at) and present(opts, at):
                 refused = {"code": "option_moved", "at": at,
                            "text": "has moved: set " + _moved_to(at) + " instead"}
-            elif unused is not None and "" == _moved_to(at):
-                refused = {"code": "option_unused", "at": at, "text": "is not used: " + str(unused)}
         if entry.get("retired") is not None and deeper(entry["path"]) and \
                 present(opts, entry["path"]):
             refused = {"code": "option_retired", "at": entry["path"],
                        "text": "is retired: " + str(entry["retired"])}
-        # A former path an active option lists is refused as moved, not here.
-        if unused is not None and deeper(entry["path"]) and "" == _moved_to(entry["path"]) and \
-                present(opts, entry["path"]):
-            refused = {"code": "option_unused", "at": entry["path"],
-                       "text": "is not used: " + str(unused)}
+        unused = entry.get("unused")
+        for at in [] if unused is None else [entry["path"]] + (entry.get("was") or []):
+            if deeper(at) and present(opts, at) and "" == _moved_to(at):
+                refused = {"code": "option_unused", "at": at, "text": "is not used: " + str(unused)}
     return refused
 
 

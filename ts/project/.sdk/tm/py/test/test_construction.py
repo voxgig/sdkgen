@@ -416,6 +416,21 @@ def _retired_cases():
             for entry in OPTION.values() if isinstance(entry.get("retired"), str)]
 
 
+# A credential no scheme reads, at its path or at a former path that only
+# such options list, the first of them in the table giving the reason.
+def _unused_cases():
+    listed = {was for entry in OPTION.values() if entry["active"] is True
+              for was in entry.get("was") or []}
+    cases = {}
+    for entry in sorted(OPTION.values(), key=lambda e: int(e["slot"])):
+        if isinstance(entry.get("unused"), str):
+            for at in [entry["path"]] + (entry.get("was") or []):
+                if at not in listed and at not in cases:
+                    cases[at] = (placed(at, "sample"), "option_unused", at,
+                                 "is not used: " + entry["unused"])
+    return list(cases.values())
+
+
 def _check(cases):
     failed = []
     for options, code, at, text in cases:
@@ -448,6 +463,20 @@ def test_construction_refuses_a_retired_option():
     assert cases, "this SDK's table retires no option"
     _check(cases)
     print("retired: refused %d option(s)" % len(cases))
+
+
+def test_construction_refuses_a_credential_no_scheme_reads():
+    cases = _unused_cases()
+    if not cases:
+        pytest.skip("this SDK reads every credential its table holds")
+    _check(cases)
+    # A path an active option lists is refused as moved, though an unused
+    # option sits at it.
+    moved = {c[2]: c for c in _moved_cases()}
+    taken = [moved[entry["path"]] for entry in OPTION.values()
+             if isinstance(entry.get("unused"), str) and entry["path"] in moved]
+    _check(taken)
+    print("unused: refused %d key(s), %d an active option took over" % (len(cases), len(taken)))
 
 
 # Given several keys it refuses, the constructor names the deepest, and of
