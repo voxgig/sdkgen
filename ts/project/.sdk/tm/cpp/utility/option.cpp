@@ -214,7 +214,7 @@ std::string movedTo(const std::string& at) {
   return out;
 }
 
-// The slot carrying a kind's credential: Basic's user, a signing key's id.
+// The slot carrying a kind's credential: Basic's `user`, a signing key's `id`.
 std::string credentialSlot(const std::string& kind) {
   if ("apikey" == kind) return "key";
   if ("bearer" == kind) return "token";
