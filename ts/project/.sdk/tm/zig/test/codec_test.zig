@@ -72,7 +72,7 @@ var fetch_anchor: u8 = 0;
 
 fn client() *sdk.SDK {
     const opts = h.jo(&.{
-        .{ "auth", h.vnull() },
+        .{ "auth", fh.auth_off() },
         .{ "base", h.vstr("http://codec.local") },
         .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(&fetch_anchor), fetchCall) }}) },
     });
@@ -714,7 +714,7 @@ test "codec: core read" {
     const media = h.get_str(h.getp(read.point, "response"), "media") orelse "";
     const file = "CORE-" ++ "c" ** 95;
     const opts = h.jo(&.{
-        .{ "auth", h.vnull() },
+        .{ "auth", fh.auth_off() },
         .{ "base", h.vstr("http://codec.local") },
         .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(&fetch_anchor), coreFetch) }}) },
     });
@@ -835,14 +835,12 @@ const OriginFetch = struct {
 fn originEntity(ename: []const u8, point: Value, want: []const u8, self_follows: bool) !ents.CodecEntity {
     const f = A().create(OriginFetch) catch unreachable;
     f.* = .{ .self_follows = self_follows };
-    const opts = h.jo(&.{
+    const opts = fh.bound(h.jo(&.{
         .{ "base", h.vstr(API) },
-        .{ "apikey", h.vstr(ORIGIN_SECRET) },
-        .{ "secret", h.vstr(ORIGIN_SECRET) },
         .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(f), OriginFetch.call) }}) },
-        .{ "clean", h.jo(&.{.{ "values", h.vstr(ORIGIN_SECRET) }}) },
+        .{ "clean", h.jo(&.{.{ "values", h.ja(&.{h.vstr(ORIGIN_SECRET)}) }}) },
         .{ "headers", h.jo(&.{ .{ "authorization", h.vstr("Bearer " ++ ORIGIN_SECRET) }, .{ "x-want", h.vstr(want) } }) },
-    });
+    }), ORIGIN_SECRET, ORIGIN_SECRET);
     const cl = switch (sdk.SDK.new(fh.at_path(fh.signed(opts)))) {
         .ok => |c| c,
         .err => |e| std.debug.panic("{s}", .{e.msg}),

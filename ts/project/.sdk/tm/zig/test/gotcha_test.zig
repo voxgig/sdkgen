@@ -189,7 +189,7 @@ test "gotcha6: netsim conn error code" {
     const opts = h.jo(&.{
         .{ "feature", h.jo(&.{.{ "netsim", h.jo(&.{
             .{ "active", h.vbool(true) },
-            .{ "errorTimes", h.vnum(1) },
+            .{ "error", h.jo(&.{.{ "times", h.vnum(1) }}) },
             .{ "seed", h.vnum(1) },
         }) }}) },
         .{ "system", h.jo(&.{.{ "fetch", makeAlwaysOk() }}) },
