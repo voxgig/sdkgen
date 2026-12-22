@@ -80,24 +80,26 @@ local CONFIG = {
   credential = BOUNDPATHS,
 }
 
-local function construct(options, cfg)
+-- Set where the test writes them, as the generator places them, unless given as they stand.
+local function construct(options, cfg, given)
   local client = sdk.test(nil, nil)
   local utility = client:get_utility()
-  local ctx = utility.make_context({ options = runner.at_path(options), config = cfg or CONFIG }, nil)
+  local placed = given and options or runner.at_path(options)
+  local ctx = utility.make_context({ options = placed, config = cfg or CONFIG }, nil)
   ctx.client = client
   ctx.utility = utility
   return runner.at_home(utility.make_options(ctx)), ctx
 end
 
 -- The error construction fails with, and its message.
-local function refusal(options, cfg)
-  local ok, err = pcall(construct, options, cfg)
+local function refusal(options, cfg, given)
+  local ok, err = pcall(construct, options, cfg, given)
   if ok then return nil, "" end
   return err, message(err)
 end
 
-local function refused(options, code, label, words, cfg)
-  local err, msg = refusal(options, cfg)
+local function refused(options, code, label, words, cfg, given)
+  local err, msg = refusal(options, cfg, given)
   assert.is_not_nil(err, label .. ": construction succeeded")
   assert.are.equal(code, type(err) == "table" and err.code or nil, label .. ": " .. msg)
   for _, word in ipairs(words or {}) do
@@ -183,8 +185,9 @@ describe("construction", function()
       entries[#entries + 1] = own
     end
     table.sort(entries, function(a, b) return a.id < b.id end)
+    -- The paths are this SDK's own, so the options go as given.
     local function says(options, code, at, text, label)
-      refused(options, code, label, { "Probe: the " .. at .. " option " .. text })
+      refused(options, code, label, { "Probe: the " .. at .. " option " .. text }, nil, true)
     end
 
     -- Where an option was set: each option now set from there, by path.

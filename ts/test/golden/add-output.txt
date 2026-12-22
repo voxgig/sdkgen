@@ -1340,7 +1340,7 @@ tm/lua/src/feature/README.md 74fc01b8a34f
 tm/lua/src/feature/base/.gitkeep e3b0c44298fc
 tm/lua/src/feature/test/.gitkeep e3b0c44298fc
 tm/lua/test/codec_test.lua 26a04ce85e5b
-tm/lua/test/construction_test.lua 523a6bffe734
+tm/lua/test/construction_test.lua 10dc75a9fe94
 tm/lua/test/extend_test.lua 1fd5f44e39c9
 tm/lua/test/filecontent_test.lua 83c86f2157d5
 tm/lua/test/netsim_test.lua 9261de9bd775
@@ -1574,7 +1574,7 @@ tm/perl/src/feature/README.md 74fc01b8a34f
 tm/perl/src/feature/base/.gitkeep e3b0c44298fc
 tm/perl/src/feature/test/.gitkeep e3b0c44298fc
 tm/perl/t/codec_test.t 2dffeb9dafdc
-tm/perl/t/construction.t 959001f4eb18
+tm/perl/t/construction.t 620b2d7fdd98
 tm/perl/t/feature.t cfd898982563
 tm/perl/t/feature_corpus.t 75cbff9b1c4e
 tm/perl/t/filecontent.t 17e89ad97d9b

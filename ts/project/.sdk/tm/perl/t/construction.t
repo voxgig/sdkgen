@@ -59,12 +59,16 @@ sub holding {
   return $opts;
 }
 
+# Set where the test writes them, as the generator places them, unless given as they stand.
+our $AS_GIVEN = 0;
+
 sub construct {
   my ($options, $config) = @_;
   my $client = ProjectNameSDK->test(undef, undef);
   my $utility = $client->get_utility;
+  my $placed = $AS_GIVEN ? $options : ProjectNameTestRunner::at_path($options);
   my $ctx = $utility->{make_context}->(
-    { 'options' => ProjectNameTestRunner::at_path($options), 'config' => $config // $CONFIG }, undef);
+    { 'options' => $placed, 'config' => $config // $CONFIG }, undef);
   $ctx->{client} = $client;
   $ctx->{utility} = $utility;
   my $opts = ProjectNameTestRunner::at_home($utility->{make_options}->($ctx));
@@ -188,19 +192,21 @@ for my $case (
   else {
     my $opts = eval { construct($carried) };
     ok(defined $opts, 'a name an extend instance carries constructs') or diag("$@");
+    refused({ %$OFF, 'extend' => 'x' }, 'options_invalid', 'an extend that is no list',
+      ProjectNameTestRunner::path_of('extend'));
   }
-  refused({ %$OFF, 'extend' => 'x' }, 'options_invalid', 'an extend that is no list',
-    ProjectNameTestRunner::path_of('extend'));
 }
 
 
 # An option set where, or as, an earlier release set it is refused before
-# validation, naming what to set now: each the option table records.
+# validation, naming what to set now: each the option table records. The
+# paths are this SDK's own, so the options go as given.
 {
   my $table = ProjectNameSchema::option();
   my @entries = map { +{ %{ $table->{$_} }, 'id' => $_ } } sort keys %$table;
   my $says = sub {
     my ($options, $code, $at, $text, $label) = @_;
+    local $AS_GIVEN = 1;
     refused($options, $code, $label, "Probe: the $at option $text");
   };
 
