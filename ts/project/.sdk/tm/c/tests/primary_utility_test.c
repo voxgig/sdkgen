@@ -107,7 +107,7 @@ static void test_primary_utility_exists(void) {
   CHECK(voxgig_is_map(prepare_headers_util(ctx)), "prepare_headers is map");
   CHECK(voxgig_is_map(prepare_query_util(ctx)), "prepare_query is map");
   CHECK(voxgig_is_map(prepare_params_util(ctx)), "prepare_params is map");
-  ctx->options = at_path(cmap(1, "auth", v_null()));
+  ctx->options = at_path(cmap(1, "auth", cmap(1, "active", v_bool(false))));
   CHECK(voxgig_is_map(make_options_util(ctx, NULL)), "make_options is map");
   clean_util(ctx, v_str("x"));
 }
@@ -188,7 +188,7 @@ static void test_primary_prepare_body_basic(void) {
 static void test_primary_make_options_basic(void) {
   base_client();
   Context* ctx = test_ctx();
-  ctx->options = at_path(cmap(1, "auth", v_null()));
+  ctx->options = at_path(cmap(1, "auth", cmap(1, "active", v_bool(false))));
   voxgig_value* opts = make_options_util(ctx, NULL);
   CHECK(voxgig_is_map(opts), "make_options map");
   CHECK(!v_is_noval(getp(at_home(opts), "base")), "make_options has base");
@@ -204,7 +204,7 @@ static void test_primary_make_context_basic(void) {
 static void test_primary_make_spec_basic(void) {
   base_client();
   Context* ctx = full_ctx();
-  ctx->options = sdk_options_map(C);
+  ctx->options = sdk_options(C);
   PNError* err = NULL;
   Spec* spec = make_spec_util(ctx, &err);
   CHECK(err == NULL, "make_spec: no error");
@@ -569,7 +569,7 @@ static void test_primary_feature_init_inactive(void) {
 static void test_primary_fetcher_live(void) {
   voxgig_value* calls = v_list();
   ProjectNameSDK* live = projectname_sdk_new(at_path(cmap(3, "base", v_str(PU_LIVE_BASE),
-      "auth", v_null(), "system", cmap(1, "fetch", vfn(pu_sysfetch, calls)))), NULL);
+      "auth", cmap(1, "active", v_bool(false)), "system", cmap(1, "fetch", vfn(pu_sysfetch, calls)))), NULL);
   Utility* util = sdk_get_utility(live);
   CtxSpec cs;
   memset(&cs, 0, sizeof(cs));
@@ -589,7 +589,7 @@ static void test_primary_fetcher_live(void) {
 
 static void test_primary_fetcher_blocked_test_mode(void) {
   ProjectNameSDK* blocked = projectname_sdk_new(at_path(cmap(3, "base", v_str(PU_LIVE_BASE),
-      "auth", v_null(), "system", cmap(1, "fetch", vfn(pu_sysfetch, v_list())))), NULL);
+      "auth", cmap(1, "active", v_bool(false)), "system", cmap(1, "fetch", vfn(pu_sysfetch, v_list())))), NULL);
   free(blocked->mode);
   blocked->mode = strdup("test");
   Utility* util = sdk_get_utility(blocked);
@@ -611,7 +611,7 @@ static void test_primary_fetcher_blocked_test_mode(void) {
 // Nothing listens on port 9: a request the guard let through fails there.
 static void test_primary_fetcher_getonly_guard(void) {
   ProjectNameSDK* live = projectname_sdk_new(at_path(cmap(2, "base", v_str("http://127.0.0.1:9"),
-    "auth", v_null())), NULL);
+    "auth", cmap(1, "active", v_bool(false)))), NULL);
   Utility* util = sdk_get_utility(live);
   CtxSpec cs;
   memset(&cs, 0, sizeof(cs));
@@ -647,7 +647,7 @@ static void test_primary_fetcher_getonly_guard(void) {
 
 static void test_primary_new_sdk_smoke(void) {
   ProjectNameSDK* client = projectname_sdk_new(at_path(cmap(2, "base", v_str(PU_LIVE_BASE),
-    "auth", v_null())), NULL);
+    "auth", cmap(1, "active", v_bool(false)))), NULL);
   CHECK_STR_EQ(client->mode, "live", "new sdk mode live");
 }
 

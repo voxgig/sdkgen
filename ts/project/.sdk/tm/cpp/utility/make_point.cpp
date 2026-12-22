@@ -146,7 +146,7 @@ Value selectPoint(CtxPtr ctx) {
     throw ctx->makeError("point_op_allow",
         "Operation \"" + op->name + (action.empty() ? "" : ":" + action) +
         "\" not allowed by SDK option " + optionPath("allow.op") + " value: \"" +
-        as_str(option(ctx, OPTION("allow.op"))) + "\"");
+        allowText(option(ctx, OPTION("allow.op"))) + "\"");
   }
 
   if (op->points.empty()) {

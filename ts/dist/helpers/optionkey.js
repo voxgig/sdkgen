@@ -5,34 +5,12 @@ exports.optionPairs = optionPairs;
 exports.optionMap = optionMap;
 exports.optionPath = optionPath;
 exports.serverVariableOption = serverVariableOption;
-exports.watchEarlierIds = watchEarlierIds;
 const apidef_1 = require("@voxgig/apidef");
 const facts_1 = require("./facts");
 const option_1 = require("./option");
 function activeRecord(model, id) {
     const rec = (0, facts_1.fact)(model.main[apidef_1.KIT], 'option')[id];
     return null != rec && true === rec.active ? rec : undefined;
-}
-// Scaffolding for components not yet ported to the option table of sdkgen 5,
-// which name the primary scheme's credentials `apikey` and `password`: where
-// that id names no active record, it reads as the record the scheme binds to
-// the slot it stood for, until test/earlierids.test.ts has no pin left.
-const EARLIER_SLOT = { apikey: 0, password: 1 };
-let earlierWatch;
-function credentialId(model, id) {
-    const at = EARLIER_SLOT[id];
-    if (null == at || null != activeRecord(model, id)) {
-        return id;
-    }
-    const bound = Object.values((0, facts_1.fact)(model.main[apidef_1.KIT], 'auth').slot ?? {})[at];
-    if ('string' !== typeof bound) {
-        return id;
-    }
-    earlierWatch?.(id);
-    return bound;
-}
-function watchEarlierIds(watch) {
-    earlierWatch = watch;
 }
 // The options the primary scheme binds, by slot: its credential first.
 function credentialIds(model) {
@@ -41,7 +19,7 @@ function credentialIds(model) {
 }
 // Null where the record is retired or the model has none.
 function optionPath(model, id) {
-    return activeRecord(model, credentialId(model, id))?.path ?? null;
+    return activeRecord(model, id)?.path ?? null;
 }
 function serverVariableOption(model) {
     return null == activeRecord(model, 'server.variable') ? 'server.name' : 'server.variable';
@@ -50,7 +28,7 @@ function serverVariableOption(model) {
 function optionPairs(model, values) {
     const out = [];
     for (const [id, value, note] of values) {
-        const rec = activeRecord(model, credentialId(model, id));
+        const rec = activeRecord(model, id);
         if (null == rec) {
             continue;
         }

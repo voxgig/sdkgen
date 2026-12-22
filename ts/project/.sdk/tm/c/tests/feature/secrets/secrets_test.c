@@ -2,7 +2,7 @@
 // the c port of tm/ts/test/feature/secrets/Secrets.test.ts, in the shape
 // of tm/js/test/feature/secrets/Secrets.test.js and kotlin's SecretsTest.
 //
-// The contract under test: the `apikey` OPTION keeps its exact old meaning
+// The contract under test: the credential's OPTION keeps its exact old meaning
 // and always wins, because the feature places it FIRST in the provider
 // chain (a `memory` store named `options`) - explicit-beats-lookup falls
 // out of sekreto's first-hit rule rather than from special-case logic. With
@@ -67,9 +67,52 @@
 static int CASES = 0;
 
 // Where the API's scheme signs, each client is pinned to one placing a key.
+// opts are at this SDK's model paths.
 static voxgig_value* keyed_or(voxgig_value* opts) {
-  voxgig_value* pinned = fh_keyed(opts);
+  voxgig_value* pinned = keyed(opts, PLACING);
   return NULL == pinned ? opts : pinned;
+}
+
+// The scheme these clients use, the option it reads its credential from, and
+// the name a memory provider holds it under.
+static voxgig_value* sc_scheme(void) {
+  static bool done = false;
+  static voxgig_value* scheme = NULL;
+  if (!done) {
+    voxgig_value* opts = keyed(v_map(), PLACING);
+    scheme = NULL == opts ? NULL : scheme_of(opts);
+    done = true;
+  }
+  return scheme;
+}
+
+static const char* cred_id(void) {
+  const char* ids[7];
+  slot_ids(sc_scheme(), ids);
+  return NULL == ids[0] ? "apikey" : ids[0];
+}
+
+static const char* cred_env(void) {
+  static char env[64];
+  const char* id = cred_id();
+  size_t i = 0;
+  for (; '\0' != id[i] && i < sizeof(env) - 1; i++) {
+    env[i] = '.' == id[i] ? '_' : (char)toupper((unsigned char)id[i]);
+  }
+  env[i] = '\0';
+  return env;
+}
+
+// The credential at its options, for the scheme these clients use.
+static voxgig_value* cred(const char* value, const char* second) {
+  return credential(value, second, sc_scheme());
+}
+
+// Client options: the credential at the options its scheme binds, and the rest.
+static voxgig_value* with_cred(voxgig_value* given, voxgig_value* rest) {
+  voxgig_map* m = voxgig_is_map(rest) ? voxgig_as_map(rest) : NULL;
+  for (size_t i = 0; NULL != m && i < m->len; i++) place(given, m->entries[i].key, m->entries[i].value, false);
+  return given;
 }
 #define RUN(fn)                                                                 \
   do {                                                                         \
@@ -77,18 +120,19 @@ static voxgig_value* keyed_or(voxgig_value* opts) {
     fn();                                                                      \
   } while (0)
 
-// Where the credential travels, as the config says prepare_auth places it,
+// Where the credential travels, as the scheme says prepare_auth places it,
 // and under the DEFAULT client's auth.name, a header's lower-cased. Read from
-// a default client because a test's `auth: null` leaves no name to read.
+// a default client because a test's auth switched off leaves no name to read.
 // Computed once, held for the run.
 static const char* cred_in(void) {
-  return fh_placement(getp(at_home(getp(shared_config(), "options")), "auth"));
+  const char* at = get_str(getp(sc_scheme(), "auth"), "in");
+  return NULL != at && (0 == strcmp(at, "query") || 0 == strcmp(at, "cookie")) ? at : "header";
 }
 
 static const char* cred_name(void) {
   static char* name = NULL;
   if (NULL != name) return name;
-  voxgig_value* v = getpath2(at_home(sdk_options_map(test_sdk(NULL, at_path(keyed_or(NULL))))),
+  voxgig_value* v = getpath2(at_home(sdk_options(test_sdk(NULL, keyed_or(at_path(v_map()))))),
     "auth", "name");
   const char* given = voxgig_is_string(v) ? voxgig_as_string(v) : "";
   name = strdup('\0' == given[0] ? "authorization" : given);
@@ -268,10 +312,9 @@ static const char* call_auth(Rec* r, int i, bool* present) {
 static bool paired_is(const char* header, const char* token, const char* secret) {
   if (NULL == header) return false;
   voxgig_value* auth = 0 != strcmp(cred_in(), "header") ? v_map() :
-    getp(at_home(sdk_options_map(test_sdk(NULL, at_path(keyed_or(NULL))))), "auth");
+    getp(at_home(sdk_options(test_sdk(NULL, keyed_or(at_path(v_map()))))), "auth");
   const char* prefix = get_str(auth, "prefix");
-  bool basic = false;
-  get_bool(auth, "basic", &basic);
+  bool basic = 0 == strcmp(cred_in(), "header") && v_str_eq(getp(sc_scheme(), "kind"), "basic");
 
   char* value = NULL;
   if (basic) {
@@ -303,8 +346,8 @@ static bool credential_is(const char* header, const char* token) {
 
 // A live-mode client whose system.fetch is the recorder. `secretsopts` is
 // the feature's option map (active is forced true unless the map says
-// otherwise); `extra` entries are merged into the top-level options
-// (apikey, auth, ...).
+// otherwise); `extra` is client options at their ids beside the feature's
+// own (the credential's options, auth, ...).
 static ProjectNameSDK* live_or(Rec* r, voxgig_value* secretsopts, voxgig_value* extra,
                                PNError** err) {
   voxgig_value* fopts = voxgig_is_map(secretsopts) ? secretsopts : v_map();
@@ -313,11 +356,8 @@ static ProjectNameSDK* live_or(Rec* r, voxgig_value* secretsopts, voxgig_value* 
     "base", v_str("http://api.test"),
     "system", cmap(1, "fetch", vfn(live_fetch, r)),
     "feature", cmap(1, "secrets", fopts));
-  if (voxgig_is_map(extra)) {
-    voxgig_map* m = voxgig_as_map(extra);
-    for (size_t i = 0; i < m->len; i++) setp(opts, m->entries[i].key, m->entries[i].value);
-  }
-  return projectname_sdk_new(at_path(keyed_or(opts)), err);
+  if (voxgig_is_map(extra)) with_cred(opts, extra);
+  return projectname_sdk_new(keyed_or(at_path(opts)), err);
 }
 
 static ProjectNameSDK* live(Rec* r, voxgig_value* secretsopts, voxgig_value* extra) {
@@ -389,95 +429,97 @@ static voxgig_value* providers1(voxgig_value* a) { return cmap(1, "providers", c
 
 // ---- inactive ---------------------------------------------------------------
 
-static void t_inactive_apikey_as_before(void) {
+static void t_inactive_credential_as_before(void) {
   Rec* r = rec_new();
-  ProjectNameSDK* sdk = live(r, cmap(1, "active", v_bool(false)),
-                             cmap(2, "apikey", v_str("OPTKEY01"), "secret", v_str("PASS01")));
+  ProjectNameSDK* sdk = live(r, cmap(1, "active", v_bool(false)), cred("OPTKEY01", "PASS01"));
   CHECK(NULL == sdk_feature_secrets(sdk), "inactive: no secrets feature is installed");
   voxgig_value* res = direct(sdk);
   CHECK(res_ok(res), "inactive: the request succeeds");
   CHECK_INT_EQ(r->api, 1, "inactive: the recorder IS the wire (control)");
   CHECK(paired_is(call_auth(r, 0, NULL), "OPTKEY01", "PASS01"),
-        "inactive: apikey option is sent as before");
+        "inactive: the credential option is sent as before");
 }
 
-static void t_inactive_no_apikey_no_header(void) {
+static void t_inactive_no_credential_no_header(void) {
   Rec* r = rec_new();
-  ProjectNameSDK* sdk = live(r, cmap(1, "active", v_bool(false)), cmap(1, "auth", v_null()));
+  ProjectNameSDK* sdk = live(r, cmap(1, "active", v_bool(false)), cmap(1, "auth", cmap(1, "active", v_bool(false))));
   direct(sdk);
   bool present = true;
   call_auth(r, 0, &present);
   CHECK_INT_EQ(r->api, 1, "inactive: one call");
-  CHECK(!present, "inactive: no apikey means no credential header");
+  CHECK(!present, "inactive: no credential option means no credential header");
 }
 
 // ---- active: the chain ------------------------------------------------------
 
-static void t_apikey_wins_over_chain(void) {
+static void t_credential_wins_over_chain(void) {
   Rec* r = rec_new();
-  ProjectNameSDK* sdk = live(r, providers1(memory("store", "APIKEY", "CHAIN01")),
-                             cmap(1, "apikey", v_str("OPTKEY01")));
+  ProjectNameSDK* sdk = live(r, providers1(memory("store", cred_env(), "CHAIN01")), cred("OPTKEY01", NULL));
   Feature* f = sdk_feature_secrets(sdk);
   CHECK(NULL != f, "active: the feature is installed");
   CHECK(NULL == feature_secrets_initerr(f), "active: the chain built");
   direct(sdk);
   CHECK_INT_EQ(r->api, 1, "active: one call");
-  CHECK(credential_is(call_auth(r, 0, NULL), "OPTKEY01"), "active: the apikey option wins over the chain");
+  CHECK(credential_is(call_auth(r, 0, NULL), "OPTKEY01"), "active: the credential option wins over the chain");
 
   // The seat is a REAL store, not a special case: a directed read finds it.
   sek_sekreto* sek = feature_secrets_sekreto(f);
   char* got = NULL;
-  sek_err e = sek_getfrom(sek, "options", "apikey", &got);
+  sek_err e = sek_getfrom(sek, "options", cred_id(), &got);
   CHECK(NULL == e, "active: the `options` store can be read directly");
   CHECK_STR_EQ(got, "OPTKEY01", "active: the `options` store holds the option");
 }
 
-static void t_omitted_apikey_defers(void) {
+static void t_omitted_credential_defers(void) {
   Rec* r = rec_new();
-  ProjectNameSDK* sdk = live(r, providers1(memory(NULL, "APIKEY", "CHAIN01")), v_map());
+  ProjectNameSDK* sdk = live(r, providers1(memory(NULL, cred_env(), "CHAIN01")), v_map());
   direct(sdk);
-  CHECK(credential_is(call_auth(r, 0, NULL), "CHAIN01"), "active: an OMITTED apikey defers to the chain");
+  CHECK(credential_is(call_auth(r, 0, NULL), "CHAIN01"), "active: an OMITTED credential defers to the chain");
   // The options map is FROZEN: the feature never writes the credential
   // into it, so the raw paths and the entity path agree by construction.
-  voxgig_value* opts = at_home(sdk_options_map(sdk));
-  const char* held = get_str(opts, "apikey");
-  CHECK(NULL == held || '\0' == held[0], "active: options.apikey is never written by the feature");
+  voxgig_value* held = NULL;
+  char* hpath = path_of(cred_id());
+  bool written = option_lookup(sdk_options(sdk), hpath, &held) && voxgig_is_string(held) &&
+    '\0' != voxgig_as_string(held)[0];
+  free(hpath);
+  CHECK(!written, "active: the credential option is never written by the feature");
   CHECK_STR_EQ(feature_secrets_credential(sdk_feature_secrets(sdk)), "CHAIN01",
                "active: the resolved credential is held by the feature");
 }
 
-static void t_empty_apikey_defers(void) {
+static void t_empty_credential_defers(void) {
   Rec* r = rec_new();
-  ProjectNameSDK* sdk = live(r, providers1(memory(NULL, "APIKEY", "CHAIN01")),
-                             cmap(1, "apikey", v_str("")));
+  ProjectNameSDK* sdk = live(r, providers1(memory(NULL, cred_env(), "CHAIN01")), cred("", NULL));
   direct(sdk);
-  CHECK(credential_is(call_auth(r, 0, NULL), "CHAIN01"), "active: an explicitly EMPTY apikey also defers");
+  CHECK(credential_is(call_auth(r, 0, NULL), "CHAIN01"), "active: an explicitly EMPTY credential also defers");
 }
 
 static void t_resolved_key_paired(void) {
   Rec* r = rec_new();
-  ProjectNameSDK* sdk = live(r, providers1(memory(NULL, "APIKEY", "CHAIN05")),
-                             cmap(1, "secret", v_str("PASS01")));
+  ProjectNameSDK* sdk = live(r, providers1(memory(NULL, cred_env(), "CHAIN05")), cred(NULL, "PASS01"));
   direct(sdk);
   CHECK(paired_is(call_auth(r, 0, NULL), "CHAIN05", "PASS01"),
         "active: a resolved key is placed as prepare_auth places it, the secret kept");
 }
 
-static void t_auth_null_suppresses(void) {
-  // Chain AND explicit apikey both set: suppression beats both.
+static void t_auth_off_suppresses(void) {
+  // Chain AND explicit credential both set: suppression beats both.
   Rec* r = rec_new();
-  ProjectNameSDK* sdk = live(r, providers1(memory(NULL, "APIKEY", "CHAIN01")),
-                             cmap(2, "apikey", v_str("OPTKEY01"), "auth", voxgig_new_null()));
+  ProjectNameSDK* sdk = live(r, providers1(memory(NULL, cred_env(), "CHAIN01")),
+                             with_cred(cred("OPTKEY01", NULL), cmap(1, "auth", cmap(1, "active", v_bool(false)))));
   voxgig_value* res = direct(sdk);
-  CHECK(res_ok(res), "auth null: the request still goes out");
-  CHECK_INT_EQ(r->api, 1, "auth null: one call");
+  CHECK(res_ok(res), "auth off: the request still goes out");
+  CHECK_INT_EQ(r->api, 1, "auth off: one call");
   bool present = true;
   call_auth(r, 0, &present);
-  CHECK(!present, "auth null: suppresses the credential, chain or no chain");
-  // ...and the suppression survives make_options as a present null.
-  voxgig_value* opts = at_home(sdk_options_map(sdk));
-  voxgig_value* auth = voxgig_map_get(voxgig_as_map(opts), "auth");
-  CHECK(NULL != auth && voxgig_is_null(auth), "auth null: options.auth survives as a present null");
+  CHECK(!present, "auth off: suppresses the credential, chain or no chain");
+  // ...and the switch survives option validation.
+  char* apath = path_of("auth.active");
+  voxgig_value* active = NULL;
+  bool off = option_lookup(sdk_options(sdk), apath, &active) && voxgig_is_bool(active) &&
+    !voxgig_as_bool(active);
+  free(apath);
+  CHECK(off, "auth off: auth.active survives as false");
 }
 
 static void t_custom_provider_verbatim(void) {
@@ -493,10 +535,10 @@ static void t_custom_provider_verbatim(void) {
   CHECK(NULL == feature_secrets_initerr(f), "custom: both entries joined the chain");
   direct(sdk);
   CHECK(credential_is(call_auth(r, 0, NULL), "CUSTOM01"), "custom: the provider's value reaches the wire");
-  CHECK_STR_EQ(named->lastname, "apikey", "custom: asked for the configured secret name");
+  CHECK_STR_EQ(named->lastname, cred_id(), "custom: asked for the credential option's id");
   CHECK_INT_EQ(bare->asked, 1, "custom: the bare FUNC was asked first (a miss, so the chain went on)");
   char* got = NULL;
-  sek_err e = sek_getfrom(feature_secrets_sekreto(f), "mine", "apikey", &got);
+  sek_err e = sek_getfrom(feature_secrets_sekreto(f), "mine", cred_id(), &got);
   CHECK(NULL == e && NULL != got && 0 == strcmp(got, "CUSTOM01"), "custom: addressable by its store name");
 }
 
@@ -567,7 +609,7 @@ static void t_provider_error_fails_entity_op(void) {
   Custom* broken = custom_new("NEVER", 99);
   broken->message = "vault unreachable";
   FhFeat feats[1] = {{feature_secrets_new(), providers1(custom_spec(broken, NULL))}};
-  FhHarness h = fh_make_opts(keyed_or(NULL), server, feats, 1);
+  FhHarness h = fh_make_opts(keyed_or(v_map()), server, feats, 1);
   FhOpSpec o;
   memset(&o, 0, sizeof(o));
   FhOpResult res = fh_op(&h, o);
@@ -579,7 +621,7 @@ static void t_provider_error_fails_entity_op(void) {
   voxgig_value* calls2 = NULL;
   Fetcher* server2 = fh_recorder(NULL, NULL, &calls2);
   FhFeat feats2[1] = {{feature_secrets_new(), providers1(custom_spec(custom_new("CUSTOM01", 0), NULL))}};
-  FhHarness h2 = fh_make_opts(keyed_or(NULL), server2, feats2, 1);
+  FhHarness h2 = fh_make_opts(keyed_or(v_map()), server2, feats2, 1);
   FhOpResult res2 = fh_op(&h2, o);
   CHECK(res2.ok, "control: the entity op with a working chain succeeds");
   CHECK_INT_EQ(rec_count(calls2), 1, "control: the entity op reached the transport once");
@@ -650,7 +692,7 @@ static void t_sekreto_is_live(void) {
   Rec* r = rec_new();
   ProjectNameSDK* sdk = live(r,
     providers1(cmap(2, "kind", v_str("memory"),
-      "values", cmap(2, "APIKEY", v_str("CHAIN01"), "OTHER_SECRET", v_str("sesame-open")))),
+      "values", cmap(2, cred_env(), v_str("CHAIN01"), "OTHER_SECRET", v_str("sesame-open")))),
     v_map());
   sek_sekreto* sek = feature_secrets_sekreto(sdk_feature_secrets(sdk));
   CHECK(NULL != sek, "live: the sekreto instance is exposed");
@@ -675,7 +717,7 @@ static void t_unknown_kind_refused(void) {
   CHECK(res_ok(graphql(sdk)) == false && r->api == 0, "init: graphql is refused too");
 
   Rec* r2 = rec_new();
-  ProjectNameSDK* ok = live(r2, providers1(memory(NULL, "APIKEY", "CHAIN01")), v_map());
+  ProjectNameSDK* ok = live(r2, providers1(memory(NULL, cred_env(), "CHAIN01")), v_map());
   CHECK(res_ok(direct(ok)) && 1 == r2->api, "control: a known kind reaches the wire once");
 }
 
@@ -684,7 +726,7 @@ static void t_malformed_entry_never_dropped(void) {
   // chain must not be quietly shortened to the working store.
   Rec* r = rec_new();
   ProjectNameSDK* sdk = live(r,
-    cmap(1, "providers", clist(2, memory(NULL, "APIKEY", "CHAIN01"), v_str("hashicorp"))),
+    cmap(1, "providers", clist(2, memory(NULL, cred_env(), "CHAIN01"), v_str("hashicorp"))),
     v_map());
   const char* ie = feature_secrets_initerr(sdk_feature_secrets(sdk));
   CHECK(NULL != ie && NULL != strstr(ie, "not a provider or a provider spec"),
@@ -703,7 +745,7 @@ static void t_malformed_entry_never_dropped(void) {
   CHECK(!res_ok(direct(nolookup)) && 0 == r3->api, "malformed: a custom entry without a lookup is refused");
 
   Rec* r4 = rec_new();
-  ProjectNameSDK* ok = live(r4, providers1(memory(NULL, "APIKEY", "CHAIN01")), v_map());
+  ProjectNameSDK* ok = live(r4, providers1(memory(NULL, cred_env(), "CHAIN01")), v_map());
   CHECK(res_ok(direct(ok)) && 1 == r4->api, "control: the well-formed store alone reaches the wire once");
 }
 
@@ -717,7 +759,7 @@ static void t_selected_kinds_in_vocabulary(void) {
   size_t n = 0;
   void** defs = feature_plugins("secrets", &n);
   Rec* r = rec_new();
-  ProjectNameSDK* sdk = live(r, providers1(memory(NULL, "APIKEY", "CHAIN01")), v_map());
+  ProjectNameSDK* sdk = live(r, providers1(memory(NULL, cred_env(), "CHAIN01")), v_map());
   Catalog* cat = sek_catalog(feature_secrets_sekreto(sdk_feature_secrets(sdk)));
   CHECK(catalog_has(cat, "memory") && catalog_has(cat, "env"), "vocabulary: the built-ins are always there");
   for (size_t i = 0; i < n; i++) {
@@ -731,7 +773,7 @@ static void t_selected_kinds_in_vocabulary(void) {
 
 static void t_raw_paths_get_chain_credential(void) {
   Rec* r = rec_new();
-  ProjectNameSDK* sdk = live(r, providers1(memory(NULL, "APIKEY", "CHAIN01")), v_map());
+  ProjectNameSDK* sdk = live(r, providers1(memory(NULL, cred_env(), "CHAIN01")), v_map());
   CHECK(res_ok(direct(sdk)), "raw: direct succeeds");
   CHECK(res_ok(graphql(sdk)), "raw: graphql succeeds");
   CHECK_INT_EQ(r->api, 2, "raw: both raw paths reached the wire");
@@ -750,7 +792,7 @@ static voxgig_value* exchange_opts(voxgig_value* providers, voxgig_value* xextra
   return cmap(2, "providers", providers, "exchange", x);
 }
 
-static voxgig_value* refresh_store(void) { return clist(1, memory(NULL, "APIKEY", "REFRESH01")); }
+static voxgig_value* refresh_store(void) { return clist(1, memory(NULL, cred_env(), "REFRESH01")); }
 
 static const char* call_body(Rec* r, int i) {
   const char* b = get_str(call_fetchdef(r, i), "body");
@@ -771,9 +813,9 @@ static void t_exchange_buys_and_carries(void) {
 
 static void t_exchange_explicit_refresh_wins(void) {
   Rec* r = rec_new();
-  ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), cmap(1, "refresh", v_str("REFRESH-OPT"))), v_map());
+  ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()), cmap(1, "refresh", v_str("REFRESH-OPT")));
   direct(sdk);
-  CHECK(NULL != strstr(call_body(r, 0), "REFRESH-OPT"), "exchange: exchange.refresh seats first and wins over the chain");
+  CHECK(NULL != strstr(call_body(r, 0), "REFRESH-OPT"), "exchange: the refresh option seats first and wins over the chain");
 }
 
 static void t_exchange_one_purchase_many_requests(void) {
@@ -797,27 +839,42 @@ static void t_exchange_401_rebuys_and_retries(void) {
   CHECK(credential_is(call_auth(r, 3, NULL), "ACCESS02"), "401: the retry carried the fresh token, rebuilt from auth.prefix");
 }
 
-// Whichever scheme the client chose, and whatever it says of Basic, the
-// re-placed token is what prepare_auth places with it as the credential.
+// Whichever scheme the client chose, the re-placed token is what
+// prepare_auth places with it as the credential.
 static void t_exchange_retry_as_prepare_auth(void) {
   int fails = CT_FAILS;
-  int auths = 2;
-  for (int basic = 0; basic < auths; basic++) {
-    const char* what = basic ? "auth {basic: true}" : "auth {}";
+  voxgig_list* all = ct_schemes();
+  const char* primary = NULL == all || 0 == all->len ? "header" : ct_placed(all->items[0]);
+  const char* ours = get_str(sc_scheme(), "name");
+  voxgig_value* auths = clist(1, v_map());
+  for (size_t i = 0; NULL != all && i < all->len; i++) {
+    const char* name = get_str(all->items[i], "name");
+    if (NULL != name && '\0' != name[0] && (NULL == ours || 0 != strcmp(name, ours)) &&
+        ct_kinded(all->items[i], PLACING) && 0 == strcmp(ct_placed(all->items[i]), primary)) {
+      voxgig_list_push(voxgig_as_list(auths), cmap(1, "scheme", v_str(name)));
+    }
+  }
+  int count = (int)voxgig_list_len(voxgig_as_list(auths));
+  for (int a = 0; a < count; a++) {
+    voxgig_value* auth = voxgig_getelem(auths, v_int(a), voxgig_new_undef());
+    const char* named = get_str(auth, "scheme");
+    voxgig_value* chosen = sc_scheme();
+    for (size_t i = 0; NULL != named && NULL != all && i < all->len; i++) {
+      if (v_str_eq(getp(all->items[i], "name"), named)) chosen = all->items[i];
+    }
     Rec* r = rec_new();
     r->script[0] = 401;
     ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()),
-                               cmap(2, "secret", v_str("PASS01"),
-                                    "auth", basic ? cmap(1, "basic", v_bool(true)) : v_map()));
+      with_cred(credential(NULL, "PASS01", chosen), cmap(1, "auth", v_clone(auth))));
     direct(sdk);
     PNError* pe = NULL;
     voxgig_value* fetchdef = sdk_prepare(
-      test_sdk(NULL, at_path(keyed_or(cmap(3, "secret", v_str("PASS01"),
-        "apikey", v_str("ACCESS02"),
-        "auth", basic ? cmap(1, "basic", v_bool(true)) : v_map())))),
+      test_sdk(NULL, keyed_or(at_path(with_cred(credential("ACCESS02", "PASS01", chosen),
+        cmap(1, "auth", v_clone(auth)))))),
       cmap(1, "path", v_str("/")), &pe);
-    char why[128];
-    snprintf(why, sizeof(why), "%s: the re-placed token differs from prepare_auth's", what);
+    char why[160];
+    snprintf(why, sizeof(why), "auth {%s%s}: the re-placed token differs from prepare_auth's",
+             NULL == named ? "" : "scheme: ", NULL == named ? "" : named);
     CHECK_INT_EQ(r->api, 2, "re-placed: the request was tried again once");
     CHECK_STR_EQ(call_auth(r, 3, NULL),
                  NULL == pe ? placed_str(get_str(fetchdef, "url"), getp(fetchdef, "headers"))
@@ -826,15 +883,14 @@ static void t_exchange_retry_as_prepare_auth(void) {
   }
   if (fails == CT_FAILS) {
     printf("secrets: re-placed %d bought token(s) in the %s as prepareAuth places one\n",
-           auths, cred_in());
+           count, cred_in());
   }
 }
 
 static void t_exchange_retry_paired(void) {
   Rec* r = rec_new();
   r->script[0] = 401;
-  ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()),
-                             cmap(1, "secret", v_str("PASS01")));
+  ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()), cred(NULL, "PASS01"));
   direct(sdk);
   CHECK_INT_EQ(r->api, 2, "paired 401: the request was tried again once");
   // calls: 0 token, 1 api(401), 2 token, 3 api(200)
@@ -959,18 +1015,18 @@ static void t_exchange_fields_configurable(void) {
   CHECK(credential_is(call_auth(r, 1, NULL), "ACCESS01"), "fields: the response field name is configurable");
 }
 
-static void t_exchange_explicit_apikey_spent_first(void) {
+static void t_exchange_explicit_credential_spent_first(void) {
   Rec* r = rec_new();
-  ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()), cmap(1, "apikey", v_str("HELD01")));
+  ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()), cred("HELD01", NULL));
   CHECK(res_ok(direct(sdk)), "held: the request succeeds");
-  CHECK_INT_EQ(r->token, 0, "held: an explicit apikey is spent before anything is bought");
+  CHECK_INT_EQ(r->token, 0, "held: an explicit credential is spent before anything is bought");
   CHECK(credential_is(call_auth(r, 0, NULL), "HELD01"), "held: the held access token went out");
 }
 
-static void t_exchange_expired_apikey_falls_through(void) {
+static void t_exchange_expired_credential_falls_through(void) {
   Rec* r = rec_new();
   r->script[0] = 401;
-  ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()), cmap(1, "apikey", v_str("STALE01")));
+  ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()), cred("STALE01", NULL));
   CHECK(res_ok(direct(sdk)), "expired: the retry succeeds");
   CHECK_INT_EQ(r->token, 1, "expired: a stale held token falls through to ONE purchase");
   CHECK(credential_is(call_auth(r, 0, NULL), "STALE01"), "expired: the stale token was spent first");
@@ -994,7 +1050,7 @@ static void t_exchange_no_refresh_is_error(void) {
 
 static void t_exchange_failing_endpoint_surfaces_refusal(void) {
   Rec* r = rec_new();
-  ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()), cmap(1, "apikey", v_str("STALE01")));
+  ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()), cred("STALE01", NULL));
   r->script[0] = 401;
   r->tokenstatus = 500;
   voxgig_value* res = direct(sdk);
@@ -1004,23 +1060,23 @@ static void t_exchange_failing_endpoint_surfaces_refusal(void) {
   CHECK_INT_EQ(r->api, 1, "endpoint down: no retry without a token");
 }
 
-static void t_exchange_auth_null_suppresses(void) {
+static void t_exchange_auth_off_suppresses(void) {
   Rec* r = rec_new();
   r->script[0] = 401;
-  ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()), cmap(1, "auth", voxgig_new_null()));
+  ProjectNameSDK* sdk = live(r, exchange_opts(refresh_store(), v_undef()), cmap(1, "auth", cmap(1, "active", v_bool(false))));
   voxgig_value* res = direct(sdk);
-  CHECK(!res_ok(res), "auth null + exchange: the refusal stands");
-  CHECK_INT_EQ(r->api, 1, "auth null + exchange: a refusal of a deliberately unauthenticated request is not retried");
-  CHECK_INT_EQ(r->token, 0, "auth null + exchange: no token is bought");
+  CHECK(!res_ok(res), "auth off + exchange: the refusal stands");
+  CHECK_INT_EQ(r->api, 1, "auth off + exchange: a refusal of a deliberately unauthenticated request is not retried");
+  CHECK_INT_EQ(r->token, 0, "auth off + exchange: no token is bought");
   bool present = true;
   call_auth(r, r->token, &present); // the first API call follows any purchase
-  CHECK(!present, "auth null + exchange: no credential on the wire, refusal or not");
+  CHECK(!present, "auth off + exchange: no credential on the wire, refusal or not");
 }
 
 static void t_exchange_off_leaves_feature_as_before(void) {
   Rec* r = rec_new();
   ProjectNameSDK* sdk = live(r,
-    cmap(2, "providers", clist(1, memory(NULL, "APIKEY", "CHAIN01")), "exchange", cmap(1, "active", v_bool(false))),
+    cmap(2, "providers", clist(1, memory(NULL, cred_env(), "CHAIN01")), "exchange", cmap(1, "active", v_bool(false))),
     v_map());
   CHECK(res_ok(direct(sdk)), "exchange off: succeeds");
   CHECK_INT_EQ(r->token, 0, "exchange off: nothing bought");
@@ -1035,7 +1091,7 @@ static void t_exchange_test_mode_buys_nothing(void) {
   voxgig_value* calls = NULL;
   Fetcher* server = fh_recorder(NULL, NULL, &calls);
   FhFeat feats[1] = {{feature_secrets_new(), exchange_opts(refresh_store(), v_undef())}};
-  FhHarness h = fh_make_opts(keyed_or(NULL), server, feats, 1);
+  FhHarness h = fh_make_opts(keyed_or(v_map()), server, feats, 1);
   FhOpSpec o;
   memset(&o, 0, sizeof(o));
   FhOpResult res = fh_op(&h, o);
@@ -1072,10 +1128,10 @@ static voxgig_value* query_fetch(void* ud, voxgig_value* args) {
 
 static void t_exchange_redirect_query_supplied(void) {
   QueryFetch q = { v_list(), "http://api.test/auth/token", "http://api.test/auth/token?step=2" };
-  voxgig_value* exchange = cmap(3, "active", v_bool(true), "refresh", v_str("REFRESH01"),
-                                "redirect", v_str("same-origin"));
-  ProjectNameSDK* sdk = projectname_sdk_new(at_path(keyed_or(cmap(3,
+  voxgig_value* exchange = cmap(2, "active", v_bool(true), "redirect", v_str("same-origin"));
+  ProjectNameSDK* sdk = projectname_sdk_new(keyed_or(at_path(cmap(4,
     "base", v_str("http://api.test"),
+    "refresh", v_str("REFRESH01"),
     "system", cmap(1, "fetch", vfn(query_fetch, &q)),
     "feature", cmap(1, "secrets", cmap(3,
       "active", v_bool(true),
@@ -1235,10 +1291,11 @@ static void redirect_run(int status, int where, const char* redirect, RedirectRu
   close(count[1]);
 
   snprintf(r->base, sizeof(r->base), "http://127.0.0.1:%d/api", port);
-  voxgig_value* exchange = cmap(2, "active", v_bool(true), "refresh", v_str("REFRESH01"));
+  voxgig_value* exchange = cmap(1, "active", v_bool(true));
   if (NULL != redirect) setp(exchange, "redirect", v_str(redirect));
-  ProjectNameSDK* sdk = projectname_sdk_new(at_path(keyed_or(cmap(2,
+  ProjectNameSDK* sdk = projectname_sdk_new(keyed_or(at_path(cmap(3,
     "base", v_str(r->base),
+    "refresh", v_str("REFRESH01"),
     "feature", cmap(1, "secrets", cmap(3,
       "active", v_bool(true),
       "name", v_str("refresh_token"),
@@ -1422,7 +1479,8 @@ static void t_exchange_client_credentials(void) {
   // The grant posts a form body with Basic client authentication, and the
   // request carries the token.
   Rec* r = rec_new();
-  ProjectNameSDK* sdk = live(r, grant_opts(cmap(1, "scope", v_str("payments:read accounts"))), v_map());
+  ProjectNameSDK* sdk = live(r, grant_opts(v_undef()),
+                             cmap(1, "client", cmap(1, "scope", v_str("payments:read accounts"))));
   CHECK(res_ok(direct(sdk)), "grant: the request succeeds");
   CHECK_INT_EQ(r->token, 1, "grant: one purchase");
   bought += granted(r, GRANT "&scope=payments%3Aread+accounts", pair, "grant: with a scope");
@@ -1440,10 +1498,10 @@ static void t_exchange_client_credentials(void) {
   bought += granted(r, GRANT, pair, "grant: without a scope");
   CHECK(credential_is(call_auth(r, 2, NULL), "ACCESS01"), "grant: the token serves the next request");
 
-  // An explicit clientid and clientsecret win over the chain.
+  // An explicit client.id and client.secret win over the chain.
   r = rec_new();
-  sdk = live(r, grant_opts(cmap(2, "clientid", v_str("EXPLICITID01"),
-                                "clientsecret", v_str("EXPLICITSECRET01"))), v_map());
+  sdk = live(r, grant_opts(v_undef()), cmap(1, "client", cmap(2, "id", v_str("EXPLICITID01"),
+                                                              "secret", v_str("EXPLICITSECRET01"))));
   direct(sdk);
   bought += granted(r, GRANT, "EXPLICITID01:EXPLICITSECRET01", "grant: explicit client credentials");
   char* seated = NULL;
@@ -1501,7 +1559,7 @@ static void t_exchange_client_credentials(void) {
 #endif
   voxgig_value* guardopts = grant_opts(v_undef());
   setp(guardopts, "active", v_bool(true));
-  ProjectNameSDK* guarded = projectname_sdk_new(at_path(keyed_or(cmap(2,
+  ProjectNameSDK* guarded = projectname_sdk_new(keyed_or(at_path(cmap(2,
     "base", v_str("http://127.0.0.1:9/api"),
     "feature", cmap(1, "secrets", guardopts)))), NULL);
   res = direct(guarded);
@@ -1534,7 +1592,7 @@ static void t_exchange_client_credentials(void) {
   CHECK(NULL != strstr(res_err(broken), "token exchange failed: 500"), "grant: with the exchange's message");
 
   char* shown[4] = {
-    voxgig_stringify(sdk_options_map(sdk), 0),
+    voxgig_stringify(sdk_options(sdk), 0),
     voxgig_stringify(failed, 0),
     voxgig_stringify(broken, 0),
     clean_str(sdk->rootctx, "id " CLIENTID ", secret " CLIENTSECRET
@@ -1589,14 +1647,14 @@ static void t_auth_off(void) {
     voxgig_value* fopts = v_map();
     voxgig_value* extra = v_map();
     if (0 == scenario) {
-      fopts = providers1(memory(NULL, "APIKEY", "OFFKEY01"));
+      fopts = providers1(memory(NULL, cred_env(), "OFFKEY01"));
     } else if (1 == scenario) {
-      setp(extra, "apikey", v_str("OFFKEY02"));
+      with_cred(extra, cred("OFFKEY02", NULL));
     } else {
       r->script[0] = 401;
-      fopts = exchange_opts(clist(1, memory(NULL, "APIKEY", "OFFREFRESH01")), v_undef());
+      fopts = exchange_opts(clist(1, memory(NULL, cred_env(), "OFFREFRESH01")), v_undef());
     }
-    if (declared) setp(extra, "auth", voxgig_new_null());
+    if (declared) setp(extra, "auth", cmap(1, "active", v_bool(false)));
 
     ProjectNameSDK* sdk = live(r, fopts, extra);
     direct(sdk);
@@ -1653,7 +1711,7 @@ static void t_refusal_reads_bare(void) {
 
   Rec* r = rec_new();
   r->script[0] = 401;
-  const char* msg = refusal(live(r, providers1(memory(NULL, "APIKEY", "BAREKEY01")), v_map()));
+  const char* msg = refusal(live(r, providers1(memory(NULL, cred_env(), "BAREKEY01")), v_map()));
   if (!bare(msg)) printf("expected a bare message, got: %s\n", msg);
   CHECK(bare(msg), "bare: resolved: the refusal reads as the server sent it");
   CHECK(credential_is(call_auth(r, 0, NULL), "BAREKEY01"), "bare: resolved: the chain's key was sent");
@@ -1662,7 +1720,7 @@ static void t_refusal_reads_bare(void) {
   r = rec_new();
   r->script[0] = 401;
   r->script[1] = 401;
-  msg = refusal(live(r, exchange_opts(clist(1, memory(NULL, "APIKEY", "BAREREFRESH01")), v_undef()), v_map()));
+  msg = refusal(live(r, exchange_opts(clist(1, memory(NULL, cred_env(), "BAREREFRESH01")), v_undef()), v_map()));
   if (!bare(msg)) printf("expected a bare message, got: %s\n", msg);
   CHECK(bare(msg), "bare: purchased: the refusal reads as the server sent it");
   CHECK_INT_EQ(r->token, 2, "bare: purchased: the first purchase and one on the refusal");
@@ -1695,17 +1753,17 @@ int main(void) {
   }
 
   // Where the API's scheme signs, each client is pinned to one placing a key.
-  if (NULL == fh_keyed(NULL)) {
-    printf("SKIP [secrets]: %s\n", FH_UNKEYED);
+  if (NULL == keyed(v_map(), PLACING)) {
+    printf("SKIP [secrets]: %s\n", UNKEYED);
   }
   else {
-    RUN(t_inactive_apikey_as_before);
-    RUN(t_inactive_no_apikey_no_header);
-    RUN(t_apikey_wins_over_chain);
-    RUN(t_omitted_apikey_defers);
-    RUN(t_empty_apikey_defers);
+    RUN(t_inactive_credential_as_before);
+    RUN(t_inactive_no_credential_no_header);
+    RUN(t_credential_wins_over_chain);
+    RUN(t_omitted_credential_defers);
+    RUN(t_empty_credential_defers);
     RUN(t_resolved_key_paired);
-    RUN(t_auth_null_suppresses);
+    RUN(t_auth_off_suppresses);
     RUN(t_custom_provider_verbatim);
     RUN(t_miss_everywhere_no_header);
     RUN(t_provider_error_fails_direct);
@@ -1733,11 +1791,11 @@ int main(void) {
     RUN(t_exchange_other_status_not_expiry);
     RUN(t_exchange_statuses_configurable);
     RUN(t_exchange_fields_configurable);
-    RUN(t_exchange_explicit_apikey_spent_first);
-    RUN(t_exchange_expired_apikey_falls_through);
+    RUN(t_exchange_explicit_credential_spent_first);
+    RUN(t_exchange_expired_credential_falls_through);
     RUN(t_exchange_no_refresh_is_error);
     RUN(t_exchange_failing_endpoint_surfaces_refusal);
-    RUN(t_exchange_auth_null_suppresses);
+    RUN(t_exchange_auth_off_suppresses);
     RUN(t_exchange_off_leaves_feature_as_before);
     RUN(t_exchange_test_mode_buys_nothing);
     RUN(t_exchange_redirect_refused);

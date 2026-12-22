@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, optionPath, requiredItems, serverVariableOption } from '@voxgig/sdkgen'
 import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
 
 import {
@@ -85,7 +85,7 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
     const required = fact(model.main[KIT], 'server').filter((v: any) => v.required)
       .map((v: any) => '`' + v.name + '`')
     const refusal = 0 === required.length ? '' : `
-Construction refuses \`options\` without a \`server\` value for ${required.join(' or ')}:
+Construction refuses \`options\` without a \`${optionPath(model, serverVariableOption(model))}\` value for ${required.join(' or ')}:
 \`new\` returns an \`Err\` holding a \`${model.const.Name}Error\` whose \`code\` is
 \`server_var_required\` and whose message names the variable.
 `
@@ -147,7 +147,7 @@ entity's match, such as a parent path parameter.
     })
 
 
-    Content(`#### \`options_map() -> Value\`
+    Content(`#### \`options() -> Value\`
 
 Return a deep copy of the current SDK options.
 

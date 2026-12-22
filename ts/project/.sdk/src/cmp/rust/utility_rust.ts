@@ -4,7 +4,7 @@ import {
   walk,
 } from '@voxgig/struct'
 
-import { sdkName, canonScalarKey, requiredItems, envName, fact, optionPairs, serverVariableOption } from '@voxgig/sdkgen'
+import { sdkName, canonScalarKey, requiredItems, envName, fact, optionPairs, serverVariableOption, credentialIds } from '@voxgig/sdkgen'
 import type { OptionPairs } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
@@ -175,9 +175,10 @@ function rustOptions(pairs: OptionPairs, indent?: string): string {
 function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
   const env = (name: string) => `Value::str(std::env::var("${envName(model)}_${name}").unwrap_or_default())`
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const [credId, secretId] = credentialIds(model)
   const pairs = optionPairs(model, [
-    ...(showKey ? [['apikey', env('APIKEY')] as [string, any]] : []),
-    ...(showSecret ? [['password', env('SECRET')] as [string, any]] : []),
+    ...(showKey && null != credId ? [[credId, env('APIKEY')] as [string, any]] : []),
+    ...(showSecret && null != secretId ? [[secretId, env('SECRET')] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, `Value::str(${JSON.stringify('<' + v.name + '>')})`])] as [string, any]]),
   ])

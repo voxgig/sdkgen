@@ -112,7 +112,7 @@ const PERL_FORMS: [string, RegExp][] = [
 const RUST_FORMS: [string, RegExp][] = [
   ['a derived value in the options map', /__derived__/],
   ['the options map on a context', /\b(ctx|rootctx)\.options(\.borrow)?\(\)/],
-  ['the copy options_map() hands a caller', /\.options_map\(\)/],
+  ['the copy options() hands a caller', /\bclient\.options\(\)/],
   ['an option by a literal key in a map', /\bvs::get_prop\(\s*&?options\b|\bgetpath\(&\[[^\]]*\],\s*&?options\b/],
   ['a config default by its id',
     /\bgetpath\(&\["options"|\bgetp\(\s*&?(ctx\.)?config(\.borrow\(\))?\s*,\s*"options"\s*\)/],
@@ -124,7 +124,7 @@ const RUST_FORMS: [string, RegExp][] = [
 const C_FORMS: [string, RegExp][] = [
   ['a derived value in the options map', /__derived__/],
   ['the options map on a context', /\b(ctx|rootctx)->options\b(?!\s*=[^=])/],
-  ['the copy sdk_options_map() hands a caller', /\bsdk_options_map\((?!ProjectNameSDK\*)/],
+  ['the copy sdk_options() hands a caller', /\bsdk_options\((?!ProjectNameSDK\*)/],
   ['the client\'s options map', /(?<!voxgig_clone\()\b(sdk|client(\([^)]*\))?)->_?options\b(?!\s*=[^=])/],
   ['a config default by its id', /\bget\w*\(\s*(ctx->)?config\s*,\s*"options"/],
   ['a credential key constant', /\bOPTION_(APIKEY|SECRET)\b/],
@@ -172,7 +172,7 @@ const GO_CONSUMER_FORMS: [string, RegExp][] = [
 const CPP_FORMS: [string, RegExp][] = [
   ['a derived value in the options map', /__derived__/],
   ['the options map on a context', /\b(ctx|rootctx)->options\b(?!\s*=[^=])/],
-  ['the copy the client hands a caller', /\bclient->options\b(?!\s*=[^=])|(->|\.)optionsMap\(\)/],
+  ['the copy the client hands a caller', /\bclient->options\b(?!\s*=[^=])/],
   ['an option by a literal key in a map',
     /\b(getp|mapget|Struct::getpath|Struct::getprop)\(\s*(ctx->|rootctx->)?(options|opts)\s*,\s*(\{\s*)?"(apikey|secret|base|prefix|suffix|server|headers|params|auth|allow|system|tls|maxBuffer|feature|clean|test|utility|extend)"/],
   ['a config default by its id',
@@ -741,7 +741,7 @@ describe('options are read through the table', () => {
       '        let needs = match getpath(&["__derived__", "scheme", "needs"], options) {',
       '    let base = getp(&ctx.options.borrow(), "base");',
       '    let base = getp(&ctx.options(), "base");',
-      '    let options = client.options_map();',
+      '    let options = client.options();',
       '    let apikey = vs::get_prop(&options, &Value::str(OPTION_APIKEY), Value::str(NOT_FOUND));',
       '        let declared = getpath(&["options", "auth"], &config);',
       '        &getp(&crate::core::schema::optspec(), "maxBuffer"),',
@@ -764,7 +764,7 @@ describe('options are read through the table', () => {
   test('c: each form finds the read it names', () => {
     const old = [
       '  voxgig_value* kind = getpath3(options, "__derived__", "scheme", "kind");',
-      '  voxgig_value* options = ctx->client ? sdk_options_map(ctx->client) : ctx->options;',
+      '  voxgig_value* options = ctx->client ? sdk_options(ctx->client) : ctx->options;',
       '  return allow_list_has(getpath2(sdk->options, "allow", "op"), op);',
       '  const char* base = get_str(e->vt->client(e)->options, "base");',
       '  const char* base = ctx->spec ? ctx->spec->base : get_str(ctx->options, "base");',
@@ -780,7 +780,7 @@ describe('options are read through the table', () => {
       '  sdk->_options = opts;',
       '  rootctx->options = v_share(opts);',
       '  ctx->options = cs.options ? cs.options : (basectx ? basectx->options : voxgig_new_undef());',
-      'voxgig_value* sdk_options_map(ProjectNameSDK* sdk) { return voxgig_clone(sdk->_options); }',
+      'voxgig_value* sdk_options(ProjectNameSDK* sdk) { return voxgig_clone(sdk->_options); }',
       '  voxgig_value* sink = getp(af->options, "sink");',
       '    option_walk(shared_optspec(), option_path("limit.buffer")), MAX_BUFFER_DEFAULT, 0);',
     ]) {
@@ -843,7 +843,7 @@ describe('options are read through the table', () => {
       'Value featureOrder = Struct::getpath(options, {"__derived__", "featureorder"});',
       'Value options = ctx->options.is_map() ? ctx->options',
       'std::string base = ctx->spec ? ctx->spec->base : as_str(getp(ctx->options, "base"));',
-      'Value options = ctx->client->optionsMap();',
+      'Value options = ctx->client->options();',
       'liveopts_ = (nullptr != client && client->options.is_map()) ? client->options : ctx->options;',
       'Value apikey = getp(options, "apikey", Value(NOT_FOUND));',
       'std::string declared = as_str(Struct::getpath(options, {"auth", "name"}));',

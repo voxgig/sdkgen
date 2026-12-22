@@ -89,30 +89,34 @@ private:
 
   // The chosen scheme's format; none where the client authenticates some other way.
   static Value signingFormat(const CtxPtr& ctx) {
-    Value scheme = util::option(ctx, util::DERIVED().scheme);
-    if (is_nullish(util::option(ctx, util::OPTION("auth"))) ||
-        "hmac" != as_str(getp(scheme, "kind"))) {
-      return Value::undef();
-    }
+    Value scheme = util::authScheme(ctx);
+    if ("hmac" != as_str(getp(scheme, "kind"))) return Value::undef();
     return getp(scheme, "hmac");
+  }
+
+  // The path of the option a slot of the scheme reads.
+  static std::string slotPath(const Value& scheme, const std::string& slot) {
+    std::string id = util::slotId(scheme, slot);
+    return util::optionPath(id.empty() ? slot : id);
   }
 
   Value sign(CtxPtr ctx, const std::string& url, const Value& fetchdef) {
     const Value& format = format_;
     bool testmode = is_true(util::option(ctx, util::DERIVED().testmode));
 
+    Value scheme = util::authScheme(ctx);
+    std::string idpath = slotPath(scheme, "id");
+    std::string secretpath = slotPath(scheme, "secret");
     std::string id = held();
-    if (id.empty()) id = as_str(util::option(ctx, util::OPTION("apikey")));
-    std::string secret = as_str(util::option(ctx, util::OPTION("password")));
+    if (id.empty()) id = as_str(util::slotOption(ctx, scheme, "id"));
+    std::string secret = as_str(util::slotOption(ctx, scheme, "secret"));
     if (id.empty() || secret.empty()) {
       if (testmode) return fetchdef;
       refuse(ctx, "hmac_credential",
-             "the hmac scheme signs with the " + util::optionPath("apikey") + " and " +
-                 util::optionPath("password") + " options, and " +
-                 util::optionPath(id.empty() ? "apikey" : "password") + " is not set");
+             "the hmac scheme signs with the " + idpath + " and " + secretpath +
+                 " options, and " + (id.empty() ? idpath : secretpath) + " is not set");
     }
 
-    Value scheme = util::option(ctx, util::DERIVED().scheme);
     std::string digest = util::uncarriedDigest(scheme);
     if (!digest.empty()) {
       std::string sdkname = as_str(Struct::getpath(ctx->config, {"main", "name"}), "SDK");
@@ -122,8 +126,7 @@ private:
     std::string decode = text(format, "decode");
     std::string key;
     if (!keyBytes(secret, decode, key)) {
-      refuse(ctx, "hmac_secret", "the " + util::optionPath("password") + " option is not " +
-                                     decode);
+      refuse(ctx, "hmac_secret", "the " + secretpath + " option is not " + decode);
     }
 
     std::vector<std::string> signParts = parts(format, "sign");

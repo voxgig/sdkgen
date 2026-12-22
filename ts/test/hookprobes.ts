@@ -898,7 +898,7 @@ int main() {
   for (const std::string kind : { "load", "hook", "refuse", "late", "latethrow" }) {
     auto client = std::make_shared<DemoSDK>(vmap({
       {"feature", vmap({{"test", vmap({{"active", Value(true)}})}})},
-      {"apikey", Value(std::string("CANARY_SECRET"))}}));
+      {"clean", vmap({{"values", vlist({Value(std::string("CANARY_SECRET"))})}})}}));
     auto probe = std::make_shared<Probe>(kind);
     client->getRootCtx()->utility->featureAdd(client->getRootCtx(), probe);
     std::string seen = "none";

@@ -403,12 +403,37 @@ static bool hasFeature(const std::string& name) {
 }
 
 
-// Offline, as every generated suite is: the test OPTION resolves a required
-// server variable to test-<name>, and installs no transport.
+// The options the scheme of a default client binds, its credential's first.
+static std::vector<std::string> keys() { return sdktest::slotIds(sdktest::schemeOf(vmap())); }
+
+// The values a sweep's client registers. Where the client takes no
+// credential, nothing else registers the credential canary the scenarios quote.
+static Value values() {
+  Value out = vlist({Value(CANARY_VALUE)});
+  if (keys().empty()) out.as_list()->push_back(Value(CANARY_APIKEY));
+  return out;
+}
+
+// The credential canaries at the options the first scheme binds, the second
+// only where asked, and the rest.
+static Value canaried(bool second, const Value& rest = Value::undef()) {
+  Value opts = sdktest::credential(CANARY_APIKEY.c_str(), second ? CANARY_SECRET.c_str() : nullptr);
+  if (rest.is_map()) {
+    for (const auto& kv : *rest.as_map()) sdktest::placeAt(opts, kv.first, kv.second);
+  }
+  return opts;
+}
+
+// Offline, as every generated suite is: test mode resolves a required server
+// variable to test-<name>, and with the test feature off the scenario's own
+// transport answers.
 static Value offline(const Value& opts) {
   Value out = vmap();
   if (opts.is_map()) {
     for (const auto& kv : *opts.as_map()) map_put(out, kv.first, kv.second);
+  }
+  if (hasFeature("test") && !sdktest::lookupAt(out, "feature.test.active", nullptr)) {
+    sdktest::placeAt(out, "feature.test.active", Value(false));
   }
   map_put(out, "test", vmap({{"active", Value(true)}}));
   return out;
@@ -429,9 +454,9 @@ static std::shared_ptr<${ProjectName}SDK> construct(const Value& opts) {
 
 // A signing scheme places no credential in the request: its signature is
 // written on the transport's own copy, which no diagnostic reads.
-static bool signs() {
-  auto sdk = construct(vmap({{"apikey", Value(CANARY_APIKEY)}, {"secret", Value(CANARY_SECRET)}}));
-  Value name = Struct::getpath(sdktest::atHome(sdk->optionsMap()), {"auth", "scheme"});
+static bool signing() {
+  auto sdk = construct(canaried(true));
+  Value name = Struct::getpath(sdktest::atHome(sdk->options()), {"auth", "scheme"});
   Value schemes = getp(sdk->getRootCtx()->config, "schemes");
   if (!schemes.is_list()) return false;
   for (const auto& s : *schemes.as_list()) {
@@ -448,7 +473,7 @@ static Value diagnostics(std::vector<Sink>* sinks) {
     map_put(feature, "log", vmap({{"active", Value(true)}, {"logger", capture(sinks, "log", 1)}}));
   }
   if (hasFeature("debug")) {
-    map_put(feature, "debug", vmap({{"active", Value(true)}, {"trace", Value(true)}, {"onEntry", capture(sinks, "debug", 0)}}));
+    map_put(feature, "debug", vmap({{"active", Value(true)}, {"trace", Value(true)}, {"sink", capture(sinks, "debug", 0)}}));
   }
   if (hasFeature("audit")) {
     map_put(feature, "audit", vmap({{"active", Value(true)}, {"sink", capture(sinks, "audit", 0)}}));
@@ -478,19 +503,17 @@ static std::shared_ptr<${ProjectName}SDK> makeSdk(const Scenario& scenario, std:
     return sc.respond(url.is_string() ? url.as_string() : "", fetchdef);
   };
 
-  Value clean = vmap({{"values", Value(CANARY_VALUE)}});
+  Value clean = vmap({{"values", values()}});
   if (cleanopts.is_map()) {
     for (const auto& kv : *cleanopts.as_map()) map_put(clean, kv.first, kv.second);
   }
 
-  Value opts = vmap({
-    {"apikey", Value(CANARY_APIKEY)},
-    {"secret", Value(CANARY_SECRET)},
+  Value opts = canaried(true, vmap({
     {"headers", vmap({{"X-Custom-Token", Value(CANARY_HEADER)}})},
     {"clean", clean},
     {"feature", feature},
     {"system", vmap({{"fetch", Value(fetch)}})},
-  });
+  }));
   if (auth.is_map()) map_put(opts, "auth", auth);
   auto sdk = construct(opts);
   sdk->getRootCtx()->utility->featureAdd(sdk->getRootCtx(), std::make_shared<CaptureFeature>(sinks));
@@ -529,11 +552,7 @@ static Target usableOp(const std::vector<Candidate>& cands) {
   vs::Injector fetch = [](vs::Injection&, const Value&, const std::string&, const Value&) -> Value {
     return response(200, vmap({{"id", Value("i1")}}), Value::undef());
   };
-  Value opts = vmap({
-    {"apikey", Value(CANARY_APIKEY)},
-    {"system", vmap({{"fetch", Value(fetch)}})},
-  });
-  auto plain = construct(opts);
+  auto plain = construct(canaried(false, vmap({{"system", vmap({{"fetch", Value(fetch)}})}})));
   for (size_t i = 0; i < cands.size(); i++) {
     Value filled = vmap();
     for (const auto& p : cands[i].params) map_put(filled, p, Value("p1"));
@@ -589,7 +608,7 @@ static Value callMatch(const Value& point) {
 // binary, with every path parameter of that point filled in, and the media
 // type the point declares.
 static BinaryTarget binaryOp(const std::vector<Candidate>& cands) {
-  auto plain = construct(vmap({{"apikey", Value(CANARY_APIKEY)}}));
+  auto plain = construct(canaried(false));
   Value entities = getp(plain->getRootCtx()->config, "entity");
   for (size_t i = 0; i < cands.size(); i++) {
     size_t dot = cands[i].name.find('.');
@@ -691,18 +710,20 @@ static void no_credential_leaves_the_sdk() {
         cand, target, vmap(), sinks);
 
   // A credential mistyped as a map is rejected by validation, whose message
-  // quotes the value it rejected.
-  SdkErrorPtr rejected;
-  try {
-    std::make_shared<${ProjectName}SDK>(sdktest::atPath(offline(vmap({
-      {"apikey", vmap({{"value", Value(CANARY_APIKEY)}})},
-      {"clean", vmap({{"values", Value(CANARY_VALUE)}})},
-    }))));
-  } catch (const SdkErrorPtr& e) {
-    rejected = e;
+  // quotes the value it rejected; with and without a clean block.
+  for (int c = 0; !keys().empty() && c < 2; c++) {
+    SdkErrorPtr rejected;
+    Value mistyped = vmap();
+    sdktest::placeAt(mistyped, keys()[0], vmap({{"value", Value(CANARY_APIKEY)}}));
+    if (0 == c) sdktest::placeAt(mistyped, "clean", vmap({{"values", vlist({Value(CANARY_VALUE)})}}));
+    try {
+      std::make_shared<${ProjectName}SDK>(sdktest::atPath(offline(mistyped)));
+    } catch (const SdkErrorPtr& e) {
+      rejected = e;
+    }
+    ASSERT_TRUE((bool)rejected, "a credential mistyped as a map should be rejected");
+    if (rejected) addError(sinks, "rejected", rejected);
   }
-  ASSERT_TRUE((bool)rejected, "a credential mistyped as a map should be rejected");
-  if (rejected) addError(sinks, "rejected", rejected);
 
   // An exception a feature hook throws, quoting the request, skips makeError;
   // the variant throws again from PreUnexpected. Both run with explain on.
@@ -757,12 +778,10 @@ static void no_credential_leaves_the_sdk() {
     Value url = vs::getelem(args, Value(int64_t(0)));
     return notfoundsc.respond(url.is_string() ? url.as_string() : "", vs::getelem(args, Value(int64_t(1))));
   };
-  auto bare = construct(vmap({
-    {"apikey", Value(CANARY_APIKEY)},
-    {"secret", Value(CANARY_SECRET)},
+  auto bare = construct(canaried(true, vmap({
     {"headers", vmap({{"X-Custom-Token", Value(CANARY_HEADER)}})},
     {"system", vmap({{"fetch", Value(barefetch)}})},
-  }));
+  })));
   SdkErrorPtr barerr = drive(*bare, cand, target, vmap(), sinks);
   ASSERT_TRUE((bool)barerr, "the 404 scenario must throw without a clean block");
 
@@ -773,15 +792,17 @@ static void no_credential_leaves_the_sdk() {
 
   // The clean registry holds every credential in plain form, and is no option.
   {
-    Value held = sdktest::atHome(construct(vmap({{"apikey", Value(CANARY_APIKEY)}}))->optionsMap());
+    Value held = sdktest::atHome(construct(canaried(false))->options());
     std::string heldjson = vs::jsonify(held, 0);
-    ASSERT_TRUE(getp(held, "apikey").is_string() && CANARY_APIKEY == getp(held, "apikey").as_string(),
-                "optionsMap keeps the caller's apikey");
+    Value kept;
+    ASSERT_TRUE(keys().empty() || (sdktest::lookupAt(held, keys()[0], &kept) && kept.is_string() &&
+                                   CANARY_APIKEY == kept.as_string()),
+                "options() keeps the caller's credential");
     std::string heldrest = heldjson;
     size_t at = heldrest.find(CANARY_APIKEY);
     if (std::string::npos != at) heldrest.erase(at, CANARY_APIKEY.size());
     ASSERT_TRUE(leaks(heldrest).empty(),
-                "optionsMap carries a credential beyond the option the caller set: " + heldjson);
+                "options() carries a credential beyond the option the caller set: " + heldjson);
   }
 
   std::string leaked;
@@ -809,7 +830,7 @@ static void no_credential_leaves_the_sdk() {
     SdkErrorPtr notfound = nf->second;
     ASSERT_EQ(notfound->status, 404, "the 404 scenario reports its status");
     Value spec = notfound->spec;
-    if (!AUTH_SUPPRESSED && !signs()) {
+    if (!AUTH_SUPPRESSED && !signing()) {
       if ("query" == AUTH_WHERE) {
         ASSERT_EQ_VAL(header(getp(spec, "query"), AUTH_NAME), Value(MASK), "query credential masked");
       } else if ("cookie" == AUTH_WHERE) {
@@ -859,7 +880,7 @@ static void the_sweep_can_see_a_leak() {
   }
   ASSERT_TRUE(0 < leaked, "with clean off, nothing showed the canary: the sweep is blind");
 
-  if (!AUTH_SUPPRESSED && !signs()) {
+  if (!AUTH_SUPPRESSED && !signing()) {
     std::string text = vs::jsonify(err->spec, 0);
     ASSERT_TRUE(std::string::npos != text.find(CANARY_APIKEY) ||
                 std::string::npos != text.find(util::cleanBase64(CANARY_APIKEY + ":" + CANARY_SECRET)),
@@ -880,7 +901,7 @@ static void the_sweep_can_see_a_leak() {
 // alike are all kept.
 static void a_registered_value_used_as_a_name_is_masked() {
   auto sdk = construct(vmap({
-    {"clean", vmap({{"values", Value("ZZVAL-abc123,ZZVAL-xyz789")}})},
+    {"clean", vmap({{"values", vlist({Value("ZZVAL-abc123"), Value("ZZVAL-xyz789")})}})},
   }));
   Value out = util::clean(sdk->getRootCtx(), vmap({
     {"ZZVAL-abc123", Value(1)}, {"ZZVAL-xyz789", Value(2)}, {"plain", Value(3)},
@@ -897,11 +918,11 @@ static void the_generated_configs_own_clean_block_is_honoured() {
   auto client = construct(vmap());
   UtilityPtr utility = client->getUtility();
   Value config = vmap({{"options", sdktest::atPath(vmap({{"clean", vmap({
-    {"keys", Value("zzsens")}, {"values", Value("CONFIG-SEEDED-1")},
+    {"keys", vlist({Value("zzsens")})}, {"values", vlist({Value("CONFIG-SEEDED-1")})},
   })}}))}});
   CtxSpec cs;
   cs.utility = utility;
-  cs.options = sdktest::atPath(vmap({{"clean", vmap({{"values", Value("CALLER-SEEDED-2")}})}}));
+  cs.options = sdktest::atPath(vmap({{"clean", vmap({{"values", vlist({Value("CALLER-SEEDED-2")})}})}}));
   cs.config = config;
   CtxPtr ctx = utility->makeContext(cs, nullptr);
   utility->makeOptions(ctx);
@@ -911,9 +932,9 @@ static void the_generated_configs_own_clean_block_is_honoured() {
   ASSERT_EQ_VAL(getp(out, "my_zzsens"), Value(MASK), "the config's key name is sensitive");
   ASSERT_EQ_VAL(getp(out, "other"), Value("y"), "an ordinary name is kept");
   Value cfgopts = sdktest::atHome(getp(config, "options"));
-  ASSERT_EQ_VAL(Struct::getpath(cfgopts, {"clean", "keys"}), Value("zzsens"),
+  ASSERT_EQ_VAL(Struct::getpath(cfgopts, {"clean", "keys"}), vlist({Value("zzsens")}),
                 "the config's keys are left alone");
-  ASSERT_EQ_VAL(Struct::getpath(cfgopts, {"clean", "values"}), Value("CONFIG-SEEDED-1"),
+  ASSERT_EQ_VAL(Struct::getpath(cfgopts, {"clean", "values"}), vlist({Value("CONFIG-SEEDED-1")}),
                 "the config's values are left alone");
 }
 
@@ -924,11 +945,11 @@ static void a_clean_setting_registers_nothing_where_the_model_places_it() {
   UtilityPtr utility = client->getUtility();
   CtxSpec cs;
   cs.utility = utility;
-  cs.options = sdktest::atPath(vmap({{"clean", vmap({{"keys", Value("key,pass")}})}}));
+  cs.options = sdktest::atPath(vmap({{"clean", vmap({{"keys", vlist({Value("key"), Value("pass")})}})}}));
   cs.config = vmap({{"options", vmap()}});
   CtxPtr ctx = utility->makeContext(cs, nullptr);
   utility->makeOptions(ctx);
-  ASSERT_EQ_VAL(util::clean(ctx, Value("a key,pass b")), Value("a key,pass b"),
+  ASSERT_EQ_VAL(util::clean(ctx, Value("a key pass b")), Value("a key pass b"),
                 "the key list is not masked");
   ASSERT_EQ_VAL(getp(util::clean(ctx, vmap({{"pass", Value("v")}})), "pass"), Value(MASK),
                 "a listed name is sensitive");
@@ -936,13 +957,11 @@ static void a_clean_setting_registers_nothing_where_the_model_places_it() {
 
 
 // A feature's name is not a field name: a feature called secrets does not
-// make its settings secret, though a sensitive field inside it still is. An
-// entity block, of per-entity settings or seeded records keyed by entity name
-// and id, is not read at all, and nor are rbac's rules, keyed by entity and
-// operation names.
+// make its settings secret, though a sensitive field inside it still is. The
+// test feature's records, keyed by entity name and id, are not read at all,
+// and nor are rbac's rules, keyed by entity and operation names.
 static void a_feature_name_is_read_as_a_name() {
-  auto client = construct(vmap({
-    {"apikey", Value(CANARY_APIKEY)},
+  auto client = construct(canaried(false, vmap({
     {"feature", vmap({
       {"secrets", vmap({
         {"active", Value(false)}, {"name", Value("ZZNAME-feat123")},
@@ -956,15 +975,12 @@ static void a_feature_name_is_read_as_a_name() {
         {"entity", vmap({{"zztoken", vmap({{"ZZTOKEN01", vmap({{"note", Value("PLAINRECORD-t5r3e1w9")}})}})}})},
       })},
     })},
-    {"entity", vmap({{"zztoken", vmap({{"alias", vmap({{"zzkey", Value("PLAINALIAS-m2n4b6v8")}})}})}})},
-  }));
+  })));
   CtxPtr ctx = client->getRootCtx();
   ASSERT_EQ_VAL(util::clean(ctx, Value("ZZNAME-feat123 ZZTOKEN-feat456")),
                 Value("ZZNAME-feat123 " + MASK), "only the sensitive field is registered");
   ASSERT_EQ_VAL(util::clean(ctx, Value("record PLAINRECORD-t5r3e1w9")),
                 Value("record PLAINRECORD-t5r3e1w9"), "a record seeded under an entity block is not registered");
-  ASSERT_EQ_VAL(util::clean(ctx, Value("alias PLAINALIAS-m2n4b6v8")),
-                Value("alias PLAINALIAS-m2n4b6v8"), "an entity's own settings are not registered");
   ASSERT_EQ_VAL(util::clean(ctx, Value("rule PLAINRULE-k7j5h3g1")),
                 Value("rule PLAINRULE-k7j5h3g1"), "an rbac rule keyed by entity and operation is not registered");
 }
@@ -1175,7 +1191,7 @@ struct Slot {
 static std::vector<Slot> binarySlots() {
   std::vector<Slot> out;
 #if CODEC_HAS_HANDLE
-  auto plain = construct(vmap({{"apikey", Value(CANARY_APIKEY)}}));
+  auto plain = construct(canaried(false));
   Value entities = getp(plain->getRootCtx()->config, "entity");
   if (!entities.is_map()) return out;
   for (const auto& ent : *entities.as_map()) {
@@ -1275,21 +1291,19 @@ static std::shared_ptr<${ProjectName}SDK> capabilitySdk(std::vector<Sink>* sinks
   map_put(feature, "binary", vmap({{"active", Value(false)},
     {"hosts", listed ? vlist({Value(CAP_HOST)}) : vlist()}}));
   // Live, a signing scheme is refused without its feature.
-  if (signs()) map_put(feature, "hmac", vmap({{"active", Value(true)}}));
-  Value clean = vmap({{"values", Value(CANARY_VALUE)}});
+  if (signing()) map_put(feature, "hmac", vmap({{"active", Value(true)}}));
+  Value clean = vmap({{"values", values()}});
   if (cleanopts.is_map()) {
     for (const auto& kv : *cleanopts.as_map()) map_put(clean, kv.first, kv.second);
   }
   std::shared_ptr<${ProjectName}SDK> sdk;
   try {
-    sdk = std::make_shared<${ProjectName}SDK>(sdktest::atPath(vmap({
+    sdk = std::make_shared<${ProjectName}SDK>(sdktest::atPath(canaried(true, vmap({
       {"base", Value("https://api.example.test")},
-      {"apikey", Value(CANARY_APIKEY)},
-      {"secret", Value(CANARY_SECRET)},
       {"feature", feature},
       {"clean", clean},
       {"system", vmap({{"fetch", fetch}})},
-    })));
+    }))));
   } catch (const SdkErrorPtr& e) {
     throw std::runtime_error("clean harness: the live client could not be constructed: " + e->msg);
   }

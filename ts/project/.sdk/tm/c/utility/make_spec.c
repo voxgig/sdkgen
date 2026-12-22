@@ -3,6 +3,7 @@
 #include "sdk.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 
@@ -38,12 +39,12 @@ Spec* make_spec_util(Context* ctx, PNError** err) {
   spec_set_method(spec, method);
 
   if (!allows(option_value(ctx, DERIVED.allowmethod), method)) {
-    voxgig_value* allow_method_v = option_value(ctx, option_entry("allow.method"));
-    const char* allow_method = voxgig_is_string(allow_method_v) ? voxgig_as_string(allow_method_v) : "";
+    char* allow_method = allow_text(option_value(ctx, option_entry("allow.method")));
     char buf[512];
     snprintf(buf, sizeof(buf),
              "Method \"%s\" not allowed by SDK option %s value: \"%s\"",
              method, option_path("allow.method"), allow_method);
+    free(allow_method);
     *err = context_make_error(ctx, "spec_method_allow", buf);
     return NULL;
   }

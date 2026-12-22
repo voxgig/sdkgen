@@ -997,7 +997,7 @@ fn observe_probe() {
         ("metrics", jo(vec![("active", Value::Bool(true)), ("sink", boom.clone())])),
         ("audit", jo(vec![("active", Value::Bool(true)), ("sink", boom.clone())])),
         ("cost", jo(vec![("active", Value::Bool(true)), ("sink", boom.clone())])),
-        ("debug", jo(vec![("active", Value::Bool(true)), ("onEntry", boom.clone())])),
+        ("debug", jo(vec![("active", Value::Bool(true)), ("sink", boom.clone())])),
         ("telemetry", jo(vec![("active", Value::Bool(true)), ("exporter", boom)])),
     ]))]));
     let kitten = || jo(vec![("id", Value::str("k1")), ("cat_id", Value::str("c1")), ("title", Value::str("b"))]);
@@ -1105,7 +1105,7 @@ int main(void) {
     "metrics", cmap(2, "active", v_bool(true), "sink", vfn(boom, &thrown)),
     "audit", cmap(2, "active", v_bool(true), "sink", vfn(boom, &thrown)),
     "cost", cmap(2, "active", v_bool(true), "sink", vfn(boom, &thrown)),
-    "debug", cmap(2, "active", v_bool(true), "onEntry", vfn(boom, &thrown)),
+    "debug", cmap(2, "active", v_bool(true), "sink", vfn(boom, &thrown)),
     "telemetry", cmap(2, "active", v_bool(true), "exporter", vfn(boom, &thrown)))));
   char o1[64];
   char o2[64];
@@ -1217,7 +1217,7 @@ int main() {
     {"metrics", vmap({{"active", Value(true)}, {"sink", boom}})},
     {"audit", vmap({{"active", Value(true)}, {"sink", boom}})},
     {"cost", vmap({{"active", Value(true)}, {"sink", boom}})},
-    {"debug", vmap({{"active", Value(true)}, {"onEntry", boom}})},
+    {"debug", vmap({{"active", Value(true)}, {"sink", boom}})},
     {"telemetry", vmap({{"active", Value(true)}, {"exporter", boom}})},
   })}}));
   auto kitten = []() { return vmap({{"id", Value("k1")}, {"cat_id", Value("c1")}, {"title", Value("b")}}); };

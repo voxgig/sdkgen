@@ -128,12 +128,12 @@ voxgig_value* sdk_prepare(ProjectNameSDK* sdk, voxgig_value* fetchargs, PNError*
   const char* method = voxgig_as_string(method_v);
 
   if (!allows(option_value(ctx, DERIVED.allowmethod), method)) {
-    voxgig_value* allow_method_v = option_value(ctx, option_entry("allow.method"));
+    char* allow_method = allow_text(option_value(ctx, option_entry("allow.method")));
     char buf[512];
     snprintf(buf, sizeof(buf),
       "Method \"%s\" not allowed by SDK option %s value: \"%s\"", method,
-      option_path("allow.method"),
-      voxgig_is_string(allow_method_v) ? voxgig_as_string(allow_method_v) : "");
+      option_path("allow.method"), allow_method);
+    free(allow_method);
     *err = context_make_error(ctx, "spec_method_allow", buf);
     return NULL;
   }
@@ -198,12 +198,12 @@ static bool sdk_op_allowed(ProjectNameSDK* sdk, const char* op) {
 }
 
 static voxgig_value* sdk_op_denied(ProjectNameSDK* sdk, const char* op) {
-  voxgig_value* allow_op = option_value(sdk->rootctx, option_entry("allow.op"));
-  const char* allow = voxgig_is_string(allow_op) ? voxgig_as_string(allow_op) : "";
+  char* allow = allow_text(option_value(sdk->rootctx, option_entry("allow.op")));
   char msg[512];
   snprintf(msg, sizeof(msg),
     "ProjectNameSDK: %s: operation not allowed by"
     " SDK option %s value: \"%s\"", op, option_path("allow.op"), allow);
+  free(allow);
   return err_map(msg);
 }
 

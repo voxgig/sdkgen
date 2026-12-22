@@ -509,8 +509,8 @@ static voxgig_value* transfer_on(ProjectNameSDK* sdk, const char* direction, con
 }
 
 static voxgig_value* binary_opts(const char* base, voxgig_value* binary) {
-  return cmap(4, "base", v_str(base), "apikey", v_str(REDIRECT_SECRET),
-    "secret", v_str(REDIRECT_SECRET), "feature", cmap(1, "binary", binary));
+  return with_credential(cmap(2, "base", v_str(base), "feature", cmap(1, "binary", binary)),
+    REDIRECT_SECRET, REDIRECT_SECRET, NULL);
 }
 
 static ProjectNameSDK* binary_client(const char* base, voxgig_value* binary) {
@@ -518,15 +518,15 @@ static ProjectNameSDK* binary_client(const char* base, voxgig_value* binary) {
 }
 
 // A signer that hashes the body cannot read a stream, so a stream goes out on
-// the scheme fh_keyed pins; NULL where the API declares none.
+// the scheme keyed pins; NULL where the API declares none.
 static ProjectNameSDK* stream_client(const char* base, voxgig_value* binary) {
-  voxgig_value* opts = fh_keyed(binary_opts(base, binary));
+  voxgig_value* opts = keyed(binary_opts(base, binary), PLACING);
   return NULL == opts ? NULL : projectname_sdk_new(at_path(opts), NULL);
 }
 
 // A transfer's limits beside the timeout feature's deadline of 50 ms.
 static ProjectNameSDK* timed_client(const char* base, double idle) {
-  return projectname_sdk_new(at_path(cmap(3, "base", v_str(base), "auth", v_null(),
+  return projectname_sdk_new(at_path(cmap(3, "base", v_str(base), "auth", cmap(1, "active", v_bool(false)),
     "feature", cmap(2, "binary", cmap(1, "idle", v_num(idle)),
     "timeout", cmap(2, "active", v_bool(true), "ms", v_num(50))))), NULL);
 }
@@ -538,7 +538,7 @@ static voxgig_value* frozen_now(void* ud, voxgig_value* arg) {
 
 // The timeout feature's deadline of 50 ms, on a clock that never moves.
 static ProjectNameSDK* frozen_client(const char* base) {
-  return projectname_sdk_new(at_path(cmap(3, "base", v_str(base), "auth", v_null(),
+  return projectname_sdk_new(at_path(cmap(3, "base", v_str(base), "auth", cmap(1, "active", v_bool(false)),
     "feature", cmap(1, "timeout", cmap(3, "active", v_bool(true), "ms", v_num(50),
     "now", vfn(frozen_now, NULL))))), NULL);
 }
@@ -640,8 +640,8 @@ int main(void) {
   char base[64];
   char url[256];
   snprintf(base, sizeof(base), "http://127.0.0.1:%d", port);
-  ProjectNameSDK* sdk = projectname_sdk_new(at_path(cmap(3, "base", v_str(base), "auth", v_null(),
-    "allow", cmap(1, "op", v_str("direct")))), NULL);
+  ProjectNameSDK* sdk = projectname_sdk_new(at_path(cmap(3, "base", v_str(base), "auth", cmap(1, "active", v_bool(false)),
+    "allow", cmap(1, "op", clist(1, v_str("direct"))))), NULL);
   PNError* err = NULL;
 
   // A GET with a query, and what the transport put on the wire.
@@ -853,13 +853,13 @@ int main(void) {
   CHECK(NULL == err && 301 == to_int(getp(res, "status")), "a manual fetch is answered by the 301");
 
   // The API's origin redirects, and the other origin keeps what reaches it.
-  // The secret is registered as a caller's is: as the apikey.
+  // The secret is registered as a caller's is: as the credential.
   char msg[128];
   for (int cleanon = 1; 0 <= cleanon; cleanon--) {
     const char* with = cleanon ? "" : ", with clean switched off";
-    ProjectNameSDK* keyed = projectname_sdk_new(at_path(cmap(4, "base", v_str(base),
-      "auth", v_null(), "apikey", v_str(REDIRECT_SECRET),
-      "clean", cmap(1, "active", v_bool(1 == cleanon)))), NULL);
+    ProjectNameSDK* keyed = projectname_sdk_new(at_path(with_credential(cmap(3, "base", v_str(base),
+      "auth", cmap(1, "active", v_bool(false)),
+      "clean", cmap(1, "active", v_bool(1 == cleanon))), REDIRECT_SECRET, NULL, NULL)), NULL);
     snprintf(url, sizeof(url), "%s/out", base);
     res = fetch_on(keyed, url, cmap(2, "method", v_str("GET"), "headers", credential_headers()),
       &err);
@@ -881,8 +881,8 @@ int main(void) {
     CHECK(NULL == strstr(voxgig_jsonify(away, NULL), REDIRECT_SECRET), msg);
   }
 
-  ProjectNameSDK* keyed = projectname_sdk_new(at_path(cmap(3, "base", v_str(base),
-    "auth", v_null(), "apikey", v_str(REDIRECT_SECRET))), NULL);
+  ProjectNameSDK* keyed = projectname_sdk_new(at_path(with_credential(cmap(2, "base", v_str(base),
+    "auth", cmap(1, "active", v_bool(false))), REDIRECT_SECRET, NULL, NULL)), NULL);
   snprintf(url, sizeof(url), "%s/in", base);
   res = fetch_on(keyed, url, cmap(2, "method", v_str("GET"), "headers", credential_headers()), &err);
   CHECK(NULL == err && 200 == to_int(getp(res, "status")), "a hop on the same origin is followed");
@@ -958,7 +958,7 @@ int main(void) {
   for (int i = 0; i < 3; i++) {
     ProjectNameSDK* via = 1 == i ? streamer : plain;
     if (NULL == via) {
-      printf("transport: O3 (%s) skipped: %s\n", upwhat[i], FH_UNKEYED);
+      printf("transport: O3 (%s) skipped: %s\n", upwhat[i], UNKEYED);
       continue;
     }
     at = 0;
@@ -982,7 +982,7 @@ int main(void) {
 
   snprintf(url, sizeof(url), "%s/up-in", base);
   if (NULL == streamer) {
-    printf("transport: O5 and O6 (a stream sent again) skipped: %s\n", FH_UNKEYED);
+    printf("transport: O5 and O6 (a stream sent again) skipped: %s\n", UNKEYED);
   } else {
     at = 0;
     res = transfer_on(streamer, "write", url, cmap(3, "method", v_str("PUT"),
@@ -1080,7 +1080,7 @@ int main(void) {
   snprintf(url, sizeof(url), "%s/stall-upload", lbase);
   ProjectNameSDK* stalled = stream_client(lbase, cmap(1, "idle", v_num(100)));
   if (NULL == stalled) {
-    printf("transport: L4 (an upload the server never reads) skipped: %s\n", FH_UNKEYED);
+    printf("transport: L4 (an upload the server never reads) skipped: %s\n", UNKEYED);
   } else {
     res = transfer_on(stalled, "write", url,
       cmap(3, "method", v_str("PUT"), "headers", v_map(), "body", vfn(endless, NULL)), &err);

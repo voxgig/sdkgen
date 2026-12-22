@@ -176,11 +176,12 @@ mod common;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use common::{at_home, at_path};
+use common::{at_home, at_path, credential, fh_has_feature, place, scheme_of, slot_ids};
 use ${rustcrate}::core::helpers::{getp, getpath, jo, json_thunk, setp, vfn};
 use ${rustcrate}::core::response::Response;
 use ${rustcrate}::core::types::OutVal;
 use ${rustcrate}::utility::clean;
+use ${rustcrate}::utility::option::walk;
 use ${rustcrate}::utility::voxgigstruct as vs;
 use ${rustcrate}::{
     bytes_value, Context, CtxSpec, Entity, Feature, FeatureRef, ${Name}EntityBase, ${Name}Error,
@@ -200,6 +201,31 @@ const CANARY_APIKEY: &str = "CANARY-APIKEY-k9x2m7q4p1";
 const CANARY_SECRET: &str = "CANARY-SECRET-w3e8r5t2y6";
 const CANARY_HEADER: &str = "CANARY-HEADER-z1x4c7v0b3";
 const CANARY_VALUE: &str = "CANARY-VALUE-n5m8b2v9c4";
+
+// The options the client's scheme binds, its credential's first.
+fn keys() -> Vec<String> {
+    slot_ids(&scheme_of(&Value::empty_map()))
+}
+
+// The values a sweep's client registers. Where the client takes no
+// credential, nothing else registers the credential canary the scenarios quote.
+fn values() -> Value {
+    let mut values = vec![Value::str(CANARY_VALUE)];
+    if keys().is_empty() {
+        values.push(Value::str(CANARY_APIKEY));
+    }
+    Value::list(values)
+}
+
+// The credential canaries at the options the first scheme binds, and the rest.
+fn with_credential(second: bool, rest: Vec<(&str, Value)>) -> Value {
+    let pass = if second { Value::str(CANARY_SECRET) } else { Value::Noval };
+    let opts = credential(Value::str(CANARY_APIKEY), pass, None);
+    for (key, val) in rest {
+        place(&opts, key, val, false);
+    }
+    opts
+}
 
 const MASK: &str = "[redacted]";
 
@@ -503,9 +529,13 @@ fn transport_seen(scenario: Scenario, seen: Rc<RefCell<Value>>) -> Value {
     })
 }
 
-// Offline, as every generated suite is: the test OPTION resolves a required
-// server variable to test-<name>, and installs no transport.
+// Offline, as every generated suite is: test mode resolves a required server
+// variable to test-<name>, and with the test feature off the scenario's own
+// transport answers.
 fn offline(opts: Value) -> Value {
+    if fh_has_feature("test") && walk(&opts, "feature.test.active").is_noval() {
+        place(&opts, "feature.test.active", Value::Bool(false), false);
+    }
     setp(&opts, "test", jo(vec![("active", Value::Bool(true))]));
     opts
 }
@@ -513,11 +543,8 @@ fn offline(opts: Value) -> Value {
 // A signing scheme places no credential in the request: its signature is
 // written on the transport's own copy, which no diagnostic reads.
 fn signs() -> bool {
-    let sdk = construct(jo(vec![
-        ("apikey", Value::str(CANARY_APIKEY)),
-        ("secret", Value::str(CANARY_SECRET)),
-    ]));
-    let name = getpath(&["auth", "scheme"], &at_home(&sdk.options_map()));
+    let sdk = construct(with_credential(true, vec![]));
+    let name = getpath(&["auth", "scheme"], &at_home(&sdk.options()));
     let schemes = getp(&sdk.get_root_ctx().config.borrow(), "schemes");
     let signs = match schemes {
         Value::List(l) => l.borrow().iter().any(|s| {
@@ -592,7 +619,7 @@ fn sweep_options(fetch: Value, sinks: &Sinks, cleanopts: Option<Value>, auth: Op
         match *name {
             "log" => setp(&fopts, "logger", capture(sinks, "log")),
             "debug" => {
-                setp(&fopts, "onEntry", capture(sinks, "debug"));
+                setp(&fopts, "sink", capture(sinks, "debug"));
                 setp(&fopts, "trace", Value::Bool(true));
             }
             "audit" => setp(&fopts, "sink", capture(sinks, "audit")),
@@ -603,16 +630,14 @@ fn sweep_options(fetch: Value, sinks: &Sinks, cleanopts: Option<Value>, auth: Op
         setp(&feature, name, fopts);
     }
 
-    let clean = jo(vec![("values", Value::str(CANARY_VALUE))]);
+    let clean = jo(vec![("values", values())]);
     if let Some(Value::Map(m)) = cleanopts {
         for (k, v) in m.borrow().iter() {
             setp(&clean, k, v.clone());
         }
     }
 
-    let opts = jo(vec![
-        ("apikey", Value::str(CANARY_APIKEY)),
-        ("secret", Value::str(CANARY_SECRET)),
+    let opts = with_credential(true, vec![
         ("headers", jo(vec![("X-Custom-Token", Value::str(CANARY_HEADER))])),
         ("clean", clean),
         ("feature", feature),
@@ -653,8 +678,7 @@ struct Target {
 // The first operation that completes against a plain 200: with no
 // arguments, else with every path parameter its points declare filled in.
 fn usable_op() -> Option<Target> {
-    let plain = construct(jo(vec![
-        ("apikey", Value::str(CANARY_APIKEY)),
+    let plain = construct(with_credential(false, vec![
         ("system", jo(vec![("fetch", transport(Scenario::Ok))])),
     ]));
     for (_name, drive, stream, params) in CANDIDATES {
@@ -681,7 +705,7 @@ const NO_BINARY_BODY: &str =
 // binary, with every path parameter of that point filled in, and the media
 // type the point declares.
 fn binary_op() -> Option<(Target, Value)> {
-    let plain = construct(jo(vec![("apikey", Value::str(CANARY_APIKEY))]));
+    let plain = construct(with_credential(false, vec![]));
     let entities = getp(&plain.get_root_ctx().config.borrow(), "entity");
     for (name, drive, stream, _params) in CANDIDATES {
         let Some((entity, op)) = name.split_once('.') else {
@@ -864,15 +888,23 @@ fn clean_no_credential_leaves_the_sdk_in_any_form() {
     drive(&renamed, &target, Value::Noval, &sinks);
 
     // A credential mistyped as a map is rejected by validation, whose message
-    // quotes the value it rejected.
-    match ${Name}SDK::new(at_path(&offline(jo(vec![
-        ("apikey", jo(vec![("value", Value::str(CANARY_APIKEY))])),
-        ("clean", jo(vec![("values", Value::str(CANARY_VALUE))])),
-    ])))) {
-        Ok(_) => panic!("a credential mistyped as a map should be rejected"),
-        Err(err) => {
-            push(&sinks, "rejected:msg", err.msg.clone());
-            push(&sinks, "rejected:display", format!("{}", err));
+    // quotes the value it rejected; with and without a clean block.
+    let cleanblocks = if keys().is_empty() {
+        Vec::new()
+    } else {
+        vec![Some(jo(vec![("values", Value::list(vec![Value::str(CANARY_VALUE)]))])), None]
+    };
+    for cleanblock in cleanblocks {
+        let opts = credential(jo(vec![("value", Value::str(CANARY_APIKEY))]), Value::Noval, None);
+        if let Some(cleanblock) = cleanblock {
+            place(&opts, "clean", cleanblock, false);
+        }
+        match ${Name}SDK::new(at_path(&offline(opts))) {
+            Ok(_) => panic!("a credential mistyped as a map should be rejected"),
+            Err(err) => {
+                push(&sinks, "rejected:msg", err.msg.clone());
+                push(&sinks, "rejected:display", format!("{}", err));
+            }
         }
     }
 
@@ -923,9 +955,7 @@ fn clean_no_credential_leaves_the_sdk_in_any_form() {
     push_error(&sinks, "stepped", &stepped);
 
     // A client given no clean block at all masks by the schema defaults.
-    let bare = construct(jo(vec![
-        ("apikey", Value::str(CANARY_APIKEY)),
-        ("secret", Value::str(CANARY_SECRET)),
+    let bare = construct(with_credential(true, vec![
         ("headers", jo(vec![("X-Custom-Token", Value::str(CANARY_HEADER))])),
         ("system", jo(vec![("fetch", transport(Scenario::NotFound))])),
     ]));
@@ -940,12 +970,14 @@ fn clean_no_credential_leaves_the_sdk_in_any_form() {
     push_value(&sinks, "direct", &raw);
 
     // The clean registry holds every credential in plain form, and is no option.
-    let held = at_home(&construct(jo(vec![("apikey", Value::str(CANARY_APIKEY))])).options_map());
+    let held = at_home(&construct(with_credential(false, vec![])).options());
     let heldjson = vs::jsonify(&held, None);
-    assert_eq!(getp(&held, "apikey"), Value::str(CANARY_APIKEY));
+    if let Some(key) = keys().first() {
+        assert_eq!(walk(&held, key), Value::str(CANARY_APIKEY));
+    }
     assert!(
         leaks(&heldjson.replacen(CANARY_APIKEY, "", 1)).is_empty(),
-        "options_map carries a credential beyond the option the caller set: {}",
+        "options() carries a credential beyond the option the caller set: {}",
         heldjson
     );
 
@@ -1057,7 +1089,7 @@ fn clean_the_sweep_can_see_a_leak() {
 fn clean_masks_a_registered_value_used_as_a_name() {
     let sdk = construct(jo(vec![(
         "clean",
-        jo(vec![("values", Value::str("ZZVAL-abc123,ZZVAL-xyz789"))]),
+        jo(vec![("values", Value::list(vec![Value::str("ZZVAL-abc123"), Value::str("ZZVAL-xyz789")]))]),
     )]));
     let out = clean::clean_util(
         &sdk.get_root_ctx(),
@@ -1085,8 +1117,7 @@ fn clean_reads_a_feature_name_as_a_name() {
         "zztoken",
         jo(vec![("ZZTOKEN01", jo(vec![("note", Value::str("PLAINRECORD-t5r3e1w9"))]))]),
     )]);
-    let sdk = construct(jo(vec![
-        ("apikey", Value::str(CANARY_APIKEY)),
+    let sdk = construct(with_credential(false, vec![
         (
             "feature",
             jo(vec![
@@ -1111,13 +1142,6 @@ fn clean_reads_a_feature_name_as_a_name() {
                 ("test", jo(vec![("active", Value::Bool(false)), ("entity", seeded)])),
             ]),
         ),
-        (
-            "entity",
-            jo(vec![(
-                "zztoken",
-                jo(vec![("alias", jo(vec![("zzkey", Value::str("PLAINALIAS-m2n4b6v8"))]))]),
-            )]),
-        ),
     ]));
     let ctx = sdk.get_root_ctx();
     assert_eq!(
@@ -1125,7 +1149,6 @@ fn clean_reads_a_feature_name_as_a_name() {
         format!("ZZNAME-feat123 {}", MASK)
     );
     assert_eq!(clean::clean_str(&ctx, "record PLAINRECORD-t5r3e1w9"), "record PLAINRECORD-t5r3e1w9");
-    assert_eq!(clean::clean_str(&ctx, "alias PLAINALIAS-m2n4b6v8"), "alias PLAINALIAS-m2n4b6v8");
     assert_eq!(clean::clean_str(&ctx, "rule PLAINRULE-k7j5h3g1"), "rule PLAINRULE-k7j5h3g1");
 }
 
@@ -1136,14 +1159,17 @@ fn clean_honours_the_generated_config_clean_block() {
         "options",
         at_path(&jo(vec![(
             "clean",
-            jo(vec![("keys", Value::str("zzsens")), ("values", Value::str("CONFIG-SEEDED-1"))]),
+            jo(vec![
+                ("keys", Value::list(vec![Value::str("zzsens")])),
+                ("values", Value::list(vec![Value::str("CONFIG-SEEDED-1")])),
+            ]),
         )])),
     )]);
     let ctx = utility.make_context(
         CtxSpec {
             options: Some(at_path(&jo(vec![(
                 "clean",
-                jo(vec![("values", Value::str("CALLER-SEEDED-2"))]),
+                jo(vec![("values", Value::list(vec![Value::str("CALLER-SEEDED-2")]))]),
             )]))),
             config: Some(config.clone()),
             ..Default::default()
@@ -1162,13 +1188,16 @@ fn clean_honours_the_generated_config_clean_block() {
     assert_eq!(getp(&out, "my_zzsens"), Value::str(MASK));
     assert_eq!(getp(&out, "other"), Value::str("y"));
     let cfgopts = at_home(&getp(&config, "options"));
-    assert_eq!(getpath(&["clean", "keys"], &cfgopts), Value::str("zzsens"));
-    assert_eq!(getpath(&["clean", "values"], &cfgopts), Value::str("CONFIG-SEEDED-1"));
+    assert_eq!(getpath(&["clean", "keys"], &cfgopts), Value::list(vec![Value::str("zzsens")]));
+    assert_eq!(getpath(&["clean", "values"], &cfgopts), Value::list(vec![Value::str("CONFIG-SEEDED-1")]));
 
     // A clean setting registers nothing, wherever the model places it.
     let keysctx = utility.make_context(
         CtxSpec {
-            options: Some(at_path(&jo(vec![("clean", jo(vec![("keys", Value::str("key,pass"))]))]))),
+            options: Some(at_path(&jo(vec![(
+                "clean",
+                jo(vec![("keys", Value::list(vec![Value::str("key"), Value::str("pass")]))]),
+            )]))),
             config: Some(jo(vec![("options", Value::empty_map())])),
             ..Default::default()
         },
@@ -1176,8 +1205,8 @@ fn clean_honours_the_generated_config_clean_block() {
     );
     utility.make_options(&keysctx).unwrap();
     assert_eq!(
-        clean::clean_str(&keysctx, "a key,pass b"),
-        "a key,pass b",
+        clean::clean_str(&keysctx, "a key pass b"),
+        "a key pass b",
         "a clean keys list is not registered as a secret"
     );
     let applied = clean::clean_util(&keysctx, &jo(vec![("pass", Value::str("v"))]));
@@ -1433,7 +1462,7 @@ ${slotTable}
 
 // The path parameters of the slot's point, and the media type it moves.
 fn slot_point(entity: &str, op: &str, slot: &str, way: &str) -> (Value, Value) {
-    let plain = construct(jo(vec![("apikey", Value::str(CANARY_APIKEY))]));
+    let plain = construct(with_credential(false, vec![]));
     let entities = getp(&plain.get_root_ctx().config.borrow(), "entity");
     let opdef = getp(&getp(&getp(&entities, entity), "op"), op);
     let side = if "read" == way { "response" } else { "body" };

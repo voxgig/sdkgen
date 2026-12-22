@@ -11,7 +11,8 @@ use RUSTCRATE::{ProjectNameSDK, Value};
 
 #[path = "../../common/mod.rs"]
 mod common;
-use common::{at_home, at_path, keyed, UNKEYED};
+use common::{at_home, at_path, credential as bound, keyed, path_of, place, scheme_of, schemes, slot_ids, PLACING, UNKEYED};
+use RUSTCRATE::utility::option::walk;
 
 const BASE: &str = "http://secrets.test/api";
 
@@ -20,7 +21,7 @@ const BASE: &str = "http://secrets.test/api";
 // The test harness has no skip of its own at run time, so the skip is a
 // printed reason.
 fn skipped_without_auth() -> bool {
-    if declares_auth() && keyed(Value::Noval).is_none() {
+    if declares_auth() && keyed(&Value::empty_map(), &PLACING).is_none() {
         println!("SKIP secrets: {}", UNKEYED);
         return true;
     }
@@ -38,7 +39,44 @@ fn declares_auth() -> bool {
 // Where the API's scheme signs, each client is pinned to one placing a key,
 // and the options go where this SDK's model sets them.
 fn keyed_or(opts: Value) -> Value {
-    at_path(&keyed(opts.clone()).unwrap_or(opts))
+    let opts = at_path(&opts);
+    keyed(&opts, &PLACING).unwrap_or(opts)
+}
+
+// The scheme these clients use, the option it reads its credential from, and
+// the name a memory provider holds it under.
+fn scheme() -> Value {
+    thread_local! {
+        static SCHEME: Value = keyed(&Value::empty_map(), &PLACING).map_or(Value::Noval, |opts| scheme_of(&opts));
+    }
+    SCHEME.with(|scheme| scheme.clone())
+}
+
+fn cred_id() -> String {
+    slot_ids(&scheme()).into_iter().next().unwrap_or_else(|| "apikey".to_string())
+}
+
+fn cred_env() -> String {
+    cred_id().split('.').collect::<Vec<&str>>().join("_").to_uppercase()
+}
+
+// The credential at its option, for the scheme these clients use.
+fn cred(value: Value, second: Value) -> Value {
+    bound(value, second, Some(&scheme()))
+}
+
+// Client options: the credential at the options its scheme binds, and the rest.
+fn with_cred(cred: Value, rest: Value) -> Value {
+    if let Value::Map(m) = &rest {
+        for (k, v) in m.borrow().iter() {
+            place(&cred, k, v.clone(), false);
+        }
+    }
+    cred
+}
+
+fn ops(names: &[&str]) -> Value {
+    Value::list(names.iter().map(|name| Value::str(*name)).collect())
 }
 
 // ---- the counted transport ---------------------------------------------
@@ -229,12 +267,12 @@ fn response(status: i64, body: Value) -> Value {
 
 // Where the credential travels, as the config says prepare_auth places it,
 // and under the DEFAULT client's auth.name, a header's lower-cased. Read from
-// a default client because a test's `auth: null` leaves no name to read.
+// a default client because a test's auth switched off leaves no name to read.
 fn cred_in() -> &'static str {
     static IN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     IN.get_or_init(|| {
-        match getp(&getp(&at_home(&getp(&RUSTCRATE::make_config(), "options")), "auth"), "in") {
-            Value::Str(s) if "query" == s || "cookie" == s => s,
+        match get_str(&getp(&scheme(), "auth"), "in") {
+            Some(s) if "query" == s || "cookie" == s => s,
             _ => "header".to_string(),
         }
     })
@@ -244,7 +282,7 @@ fn cred_name() -> &'static str {
     static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     NAME.get_or_init(|| {
         let client = RUSTCRATE::test_sdk(Value::Noval, keyed_or(Value::Noval));
-        match getpath(&["auth", "name"], &at_home(&client.options_map())) {
+        match getpath(&["auth", "name"], &at_home(&client.options())) {
             Value::Str(s) if !s.is_empty() && "header" == cred_in() => s.to_ascii_lowercase(),
             Value::Str(s) if !s.is_empty() => s,
             _ => "authorization".to_string(),
@@ -317,12 +355,12 @@ fn cred_form() -> &'static (String, bool) {
         if "header" != cred_in() {
             return (String::new(), false);
         }
-        let auth = getp(&at_home(&RUSTCRATE::test_sdk(Value::Noval, keyed_or(Value::Noval)).options_map()), "auth");
+        let auth = getp(&at_home(&RUSTCRATE::test_sdk(Value::Noval, keyed_or(Value::Noval)).options()), "auth");
         let prefix = match getp(&auth, "prefix") {
             Value::Str(s) => s,
             _ => String::new(),
         };
-        (prefix, matches!(getp(&auth, "basic"), Value::Bool(true)))
+        (prefix, Some("basic") == get_str(&scheme(), "kind").as_deref())
     })
 }
 
@@ -376,6 +414,19 @@ fn try_sdk_with(
     secrets: Vec<(&str, Value)>,
     extra: Vec<(&str, Value)>,
 ) -> Result<Rc<ProjectNameSDK>, RUSTCRATE::ProjectNameError> {
+    try_sdk_opts(wire, secrets, jo(extra))
+}
+
+// `given` is client options at their ids, the credential's among them.
+fn sdk_opts(wire: &Wire, secrets: Vec<(&str, Value)>, given: Value) -> Rc<ProjectNameSDK> {
+    try_sdk_opts(wire, secrets, given).unwrap()
+}
+
+fn try_sdk_opts(
+    wire: &Wire,
+    secrets: Vec<(&str, Value)>,
+    given: Value,
+) -> Result<Rc<ProjectNameSDK>, RUSTCRATE::ProjectNameError> {
     let fopts = jo(vec![("active", Value::Bool(true))]);
     for (k, v) in secrets {
         RUSTCRATE::core::helpers::setp(&fopts, k, v);
@@ -383,15 +434,11 @@ fn try_sdk_with(
 
     let opts = jo(vec![
         ("base", Value::str(BASE)),
-        ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
+        ("allow", jo(vec![("op", ops(&["direct", "graphql"]))])),
         ("system", jo(vec![("fetch", wire.fetch())])),
         ("feature", jo(vec![("secrets", fopts)])),
     ]);
-    for (k, v) in extra {
-        RUSTCRATE::core::helpers::setp(&opts, k, v);
-    }
-
-    ProjectNameSDK::new(keyed_or(opts))
+    ProjectNameSDK::new(keyed_or(with_cred(given, opts)))
 }
 
 fn providers(list: Vec<Value>) -> (&'static str, Value) {
@@ -421,7 +468,7 @@ where
 
 fn working() -> Value {
     callable(|name| {
-        if "apikey" == name {
+        if cred_id() == name {
             Value::str("RAWKEY01")
         } else {
             Value::Noval
@@ -488,11 +535,9 @@ fn inactive_leaves_the_apikey_option_exactly_as_it_was() {
     let wire = Wire::new();
 
     // Not `sdk()`: the point is a client with the feature OFF.
-    let client = ProjectNameSDK::new(keyed_or(jo(vec![
+    let client = ProjectNameSDK::new(keyed_or(with_cred(cred(Value::str("OPTKEY01"), Value::str("PASS01")), jo(vec![
         ("base", Value::str(BASE)),
-        ("apikey", Value::str("OPTKEY01")),
-        ("secret", Value::str("PASS01")),
-        ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
+        ("allow", jo(vec![("op", ops(&["direct", "graphql"]))])),
         ("system", jo(vec![("fetch", wire.fetch())])),
         (
             "feature",
@@ -500,11 +545,11 @@ fn inactive_leaves_the_apikey_option_exactly_as_it_was() {
                 "secrets",
                 jo(vec![
                     ("active", Value::Bool(false)),
-                    providers(vec![memory("APIKEY", "CHAINKEY01")]),
+                    providers(vec![memory(&cred_env(), "CHAINKEY01")]),
                 ]),
             )]),
         ),
-    ]))).unwrap();
+    ])))).unwrap();
 
     client
         .direct(jo(vec![("path", Value::str("/thing"))]))
@@ -531,10 +576,9 @@ fn apikey_option_still_wins_over_the_chain() {
     // The explicit credential is a CLIENT option, not a feature option -
     // that is the whole point: `apikey` keeps its old meaning and the
     // feature seats it first in the chain.
-    let client = ProjectNameSDK::new(keyed_or(jo(vec![
+    let client = ProjectNameSDK::new(keyed_or(with_cred(cred(Value::str("OPTKEY01"), Value::Noval), jo(vec![
         ("base", Value::str(BASE)),
-        ("apikey", Value::str("OPTKEY01")),
-        ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
+        ("allow", jo(vec![("op", ops(&["direct", "graphql"]))])),
         ("system", jo(vec![("fetch", wire.fetch())])),
         (
             "feature",
@@ -542,11 +586,11 @@ fn apikey_option_still_wins_over_the_chain() {
                 "secrets",
                 jo(vec![
                     ("active", Value::Bool(true)),
-                    providers(vec![memory("APIKEY", "CHAINKEY01")]),
+                    providers(vec![memory(&cred_env(), "CHAINKEY01")]),
                 ]),
             )]),
         ),
-    ]))).unwrap();
+    ])))).unwrap();
 
     client
         .direct(jo(vec![("path", Value::str("/thing"))]))
@@ -561,13 +605,13 @@ fn apikey_option_still_wins_over_the_chain() {
         vec![
             Value::str("getfrom"),
             Value::str("options"),
-            Value::str("apikey"),
+            Value::str(cred_id()),
         ],
     );
     assert_eq!(
         got,
         Value::str("OPTKEY01"),
-        "the explicit apikey is not seated as the `options` memory store"
+        "the explicit credential is not seated as the `options` memory store"
     );
 }
 
@@ -577,7 +621,7 @@ fn an_omitted_apikey_defers_to_the_chain() {
         return;
     }
     let wire = Wire::new();
-    let client = sdk(&wire, vec![providers(vec![memory("APIKEY", "CHAINKEY01")])]);
+    let client = sdk(&wire, vec![providers(vec![memory(&cred_env(), "CHAINKEY01")])]);
 
     client
         .direct(jo(vec![("path", Value::str("/thing"))]))
@@ -587,10 +631,11 @@ fn an_omitted_apikey_defers_to_the_chain() {
 
     // The options map is FROZEN: the credential lives in feature state, and
     // a feature that wrote the shared options would be visible everywhere.
-    assert_eq!(
-        getp(&at_home(&client.options_map()), "apikey"),
-        Value::str(""),
-        "the feature must not write the shared options map"
+    let held = walk(&client.options(), &path_of(&cred_id()));
+    assert!(
+        matches!(&held, Value::Noval | Value::Null) || Value::str("") == held,
+        "the feature must not write the shared options map: {:?}",
+        held
     );
     assert_eq!(
         secrets_call(&client, vec![Value::str("credential")]),
@@ -604,10 +649,10 @@ fn a_resolved_key_is_placed_as_prepare_auth_places_it_the_secret_kept() {
         return;
     }
     let wire = Wire::new();
-    let client = sdk_with(
+    let client = sdk_opts(
         &wire,
-        vec![providers(vec![memory("APIKEY", "CHAINKEY05")])],
-        vec![("secret", Value::str("PASS01"))],
+        vec![providers(vec![memory(&cred_env(), "CHAINKEY05")])],
+        cred(Value::Noval, Value::str("PASS01")),
     );
 
     client
@@ -623,10 +668,9 @@ fn an_explicitly_empty_apikey_also_defers_to_the_chain() {
         return;
     }
     let wire = Wire::new();
-    let client = ProjectNameSDK::new(keyed_or(jo(vec![
+    let client = ProjectNameSDK::new(keyed_or(with_cred(cred(Value::str(""), Value::Noval), jo(vec![
         ("base", Value::str(BASE)),
-        ("apikey", Value::str("")),
-        ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
+        ("allow", jo(vec![("op", ops(&["direct", "graphql"]))])),
         ("system", jo(vec![("fetch", wire.fetch())])),
         (
             "feature",
@@ -634,11 +678,11 @@ fn an_explicitly_empty_apikey_also_defers_to_the_chain() {
                 "secrets",
                 jo(vec![
                     ("active", Value::Bool(true)),
-                    providers(vec![memory("APIKEY", "CHAINKEY01")]),
+                    providers(vec![memory(&cred_env(), "CHAINKEY01")]),
                 ]),
             )]),
         ),
-    ]))).unwrap();
+    ])))).unwrap();
 
     client
         .direct(jo(vec![("path", Value::str("/thing"))]))
@@ -647,19 +691,18 @@ fn an_explicitly_empty_apikey_also_defers_to_the_chain() {
     credential_is(call_auth(&wire.api(), 0), "CHAINKEY01");
 }
 
-// `auth: null` - the documented way to disable auth outright, which
-// prepare_auth honours before it ever reads the apikey, and which the
-// transport injection must honour too.
+// Auth switched off, which prepare_auth honours before it ever reads the
+// credential, and which the transport injection must honour too.
 #[test]
-fn auth_null_suppresses_the_credential_chain_or_no_chain() {
+fn auth_switched_off_suppresses_the_credential_chain_or_no_chain() {
     if skipped_without_auth() {
         return;
     }
     let wire = Wire::new();
     let client = ProjectNameSDK::new(keyed_or(jo(vec![
         ("base", Value::str(BASE)),
-        ("auth", Value::Null),
-        ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
+        ("auth", jo(vec![("active", Value::Bool(false))])),
+        ("allow", jo(vec![("op", ops(&["direct", "graphql"]))])),
         ("system", jo(vec![("fetch", wire.fetch())])),
         (
             "feature",
@@ -667,7 +710,7 @@ fn auth_null_suppresses_the_credential_chain_or_no_chain() {
                 "secrets",
                 jo(vec![
                     ("active", Value::Bool(true)),
-                    providers(vec![memory("APIKEY", "CHAINKEY01")]),
+                    providers(vec![memory(&cred_env(), "CHAINKEY01")]),
                 ]),
             )]),
         ),
@@ -685,25 +728,20 @@ fn auth_null_suppresses_the_credential_chain_or_no_chain() {
         wire.trace()
     );
 
-    let opts = at_home(&client.options_map());
-    let suppressed = match &opts {
-        Value::Map(m) => matches!(m.borrow().get("auth"), Some(Value::Null)),
-        _ => false,
-    };
-    assert!(suppressed, "auth: null did not survive make_options");
+    // The switch survives option validation.
+    assert_eq!(walk(&client.options(), &path_of("auth.active")), Value::Bool(false));
 }
 
 #[test]
-fn auth_null_suppresses_an_explicit_apikey_too() {
+fn auth_switched_off_suppresses_an_explicit_credential_too() {
     if skipped_without_auth() {
         return;
     }
     let wire = Wire::new();
-    let client = ProjectNameSDK::new(keyed_or(jo(vec![
+    let client = ProjectNameSDK::new(keyed_or(with_cred(cred(Value::str("OPTKEY01"), Value::Noval), jo(vec![
         ("base", Value::str(BASE)),
-        ("apikey", Value::str("OPTKEY01")),
-        ("auth", Value::Null),
-        ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
+        ("auth", jo(vec![("active", Value::Bool(false))])),
+        ("allow", jo(vec![("op", ops(&["direct", "graphql"]))])),
         ("system", jo(vec![("fetch", wire.fetch())])),
         (
             "feature",
@@ -711,11 +749,11 @@ fn auth_null_suppresses_an_explicit_apikey_too() {
                 "secrets",
                 jo(vec![
                     ("active", Value::Bool(true)),
-                    providers(vec![memory("APIKEY", "CHAINKEY01")]),
+                    providers(vec![memory(&cred_env(), "CHAINKEY01")]),
                 ]),
             )]),
         ),
-    ]))).unwrap();
+    ])))).unwrap();
 
     client
         .direct(jo(vec![("path", Value::str("/thing"))]))
@@ -763,7 +801,7 @@ fn a_miss_falls_through_to_the_next_provider() {
                 *n.borrow_mut() += 1;
                 Value::Noval
             }),
-            memory("APIKEY", "SECOND01"),
+            memory(&cred_env(), "SECOND01"),
         ])],
     );
 
@@ -798,7 +836,7 @@ fn a_callable_provider_is_accepted_verbatim() {
         .expect("direct");
 
     credential_is(call_auth(&wire.api(), 0), "CUSTOM01");
-    assert_eq!(asked.borrow().clone(), vec!["apikey".to_string()]);
+    assert_eq!(asked.borrow().clone(), vec![cred_id()]);
 }
 
 // ---- FAIL-CLOSED: a provider ERROR is not a miss -------------------------
@@ -1082,7 +1120,7 @@ fn a_selected_plugin_kind_is_in_the_sdk_vocabulary() {
     let client = sdk(
         &wire,
         vec![providers(vec![
-            memory("APIKEY", "VOCAB01"),
+            memory(&cred_env(), "VOCAB01"),
             jo(vec![
                 ("kind", Value::str("hashicorp")),
                 ("addr", Value::str("https://vault.test")),
@@ -1365,12 +1403,17 @@ fn exchange(extra: Vec<(&str, Value)>) -> (&'static str, Value) {
 }
 
 fn exchange_sdk(wire: &Wire, extra: Vec<(&str, Value)>) -> Rc<ProjectNameSDK> {
+    exchange_sdk_with(wire, extra, Value::empty_map())
+}
+
+// `sdkopts` is client options beside the feature's own.
+fn exchange_sdk_with(wire: &Wire, extra: Vec<(&str, Value)>, sdkopts: Value) -> Rc<ProjectNameSDK> {
     let mut opts: Vec<(&str, Value)> = vec![
         ("name", Value::str("refresh_token")),
         providers(vec![memory("REFRESH_TOKEN", REFRESH)]),
     ];
     opts.extend(extra);
-    sdk(wire, opts)
+    sdk_opts(wire, opts, sdkopts)
 }
 
 fn bodyof(call: &Call) -> Value {
@@ -1406,14 +1449,15 @@ fn the_refresh_token_buys_an_access_token_and_the_request_carries_it() {
 }
 
 #[test]
-fn an_explicit_exchange_refresh_wins_over_the_chain() {
+fn an_explicit_refresh_option_wins_over_the_chain() {
     if skipped_without_auth() {
         return;
     }
     let wire = Wire::new();
-    let client = exchange_sdk(
+    let client = exchange_sdk_with(
         &wire,
-        vec![exchange(vec![("refresh", Value::str("EXPLICIT01"))])],
+        vec![exchange(vec![])],
+        jo(vec![("refresh", Value::str("EXPLICIT01"))]),
     );
 
     client
@@ -1477,14 +1521,14 @@ fn a_token_bought_on_a_refusal_is_placed_as_prepare_auth_places_it() {
         return;
     }
     let wire = Wire::new().apistatus(&[401, 200]);
-    let client = sdk_with(
+    let client = sdk_opts(
         &wire,
         vec![
             ("name", Value::str("refresh_token")),
             providers(vec![memory("REFRESH_TOKEN", REFRESH)]),
             exchange(vec![]),
         ],
-        vec![("secret", Value::str("PASS01"))],
+        cred(Value::Noval, Value::str("PASS01")),
     );
 
     client
@@ -1509,7 +1553,7 @@ fn a_token_bought_on_a_refusal_is_placed_as_prepare_auth_places_it() {
         .get_utility()
         .clean(&rootctx, &Value::str(format!("credential {}", held)));
     let surfaces = [
-        RUSTCRATE::utility::voxgigstruct::stringify(&client.options_map(), None, false),
+        RUSTCRATE::utility::voxgigstruct::stringify(&client.options(), None, false),
         RUSTCRATE::utility::voxgigstruct::stringify(&cleaned, None, false),
     ];
     let leaks = surfaces
@@ -1524,36 +1568,52 @@ fn a_token_bought_on_a_refusal_is_placed_as_prepare_auth_places_it() {
     assert_eq!(leaks, 0, "the placed credential was carried out: {:?}", surfaces);
 }
 
-// Whichever scheme the client chose, and whatever it says of Basic, the
-// re-placed token is what prepare_auth places with it as the credential.
+// Whichever scheme the client chose, the re-placed token is what
+// prepare_auth places with it as the credential.
 #[test]
 fn a_token_bought_on_a_refusal_is_re_placed_as_prepare_auth_places_it_for_the_same_options() {
     if skipped_without_auth() {
         return;
     }
-    let auths = [jo(vec![]), jo(vec![("basic", Value::Bool(true))])];
+    let all = schemes();
+    let place_of = |s: &Value| {
+        get_str(&getp(s, "auth"), "in").filter(|at| !at.is_empty()).unwrap_or_else(|| "header".to_string())
+    };
+    let primary = all.first().map_or_else(|| "header".to_string(), place_of);
+    let ours = get_str(&scheme(), "name");
+    let mut auths = vec![Value::empty_map()];
+    for s in &all {
+        let name = get_str(s, "name").unwrap_or_default();
+        let placing = get_str(s, "kind").is_some_and(|kind| PLACING.contains(&kind.as_str()));
+        if !name.is_empty() && Some(&name) != ours.as_ref() && placing && place_of(s) == primary {
+            auths.push(jo(vec![("scheme", Value::str(name))]));
+        }
+    }
     let count = auths.len();
     for auth in auths {
         let shown = RUSTCRATE::utility::voxgigstruct::stringify(&auth, None, false);
+        let chosen = get_str(&auth, "scheme")
+            .and_then(|name| all.iter().find(|s| get_str(s, "name").as_deref() == Some(name.as_str())).cloned())
+            .unwrap_or_else(scheme);
+        let sdkopts = || with_cred(
+            bound(Value::Noval, Value::str("PASS01"), Some(&chosen)),
+            jo(vec![("auth", RUSTCRATE::utility::voxgigstruct::clone(&auth))]),
+        );
         let wire = Wire::new().apistatus(&[401, 200]);
-        let client = sdk_with(
+        let client = sdk_opts(
             &wire,
             vec![
                 ("name", Value::str("refresh_token")),
                 providers(vec![memory("REFRESH_TOKEN", REFRESH)]),
                 exchange(vec![]),
             ],
-            vec![("secret", Value::str("PASS01")), ("auth", RUSTCRATE::utility::voxgigstruct::clone(&auth))],
+            sdkopts(),
         );
         client.direct(jo(vec![("path", Value::str("/thing"))])).expect("direct");
 
         let fetchdef = RUSTCRATE::test_sdk(
             Value::Noval,
-            keyed_or(jo(vec![
-                ("secret", Value::str("PASS01")),
-                ("auth", auth),
-                ("apikey", Value::str("ACCESS02")),
-            ])),
+            keyed_or(with_cred(bound(Value::str("ACCESS02"), Value::str("PASS01"), Some(&chosen)), sdkopts())),
         )
         .prepare(jo(vec![("path", Value::str("/"))]))
         .expect("prepare");
@@ -1766,10 +1826,9 @@ fn an_explicit_apikey_is_spent_before_anything_is_bought() {
         return;
     }
     let wire = Wire::new();
-    let client = ProjectNameSDK::new(keyed_or(jo(vec![
+    let client = ProjectNameSDK::new(keyed_or(with_cred(cred(Value::str("HELDTOKEN01"), Value::Noval), jo(vec![
         ("base", Value::str(BASE)),
-        ("apikey", Value::str("HELDTOKEN01")),
-        ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
+        ("allow", jo(vec![("op", ops(&["direct", "graphql"]))])),
         ("system", jo(vec![("fetch", wire.fetch())])),
         (
             "feature",
@@ -1783,7 +1842,7 @@ fn an_explicit_apikey_is_spent_before_anything_is_bought() {
                 ]),
             )]),
         ),
-    ]))).unwrap();
+    ])))).unwrap();
 
     client
         .direct(jo(vec![("path", Value::str("/thing"))]))
@@ -1799,10 +1858,9 @@ fn a_held_apikey_that_has_expired_falls_through_to_the_exchange() {
         return;
     }
     let wire = Wire::new().apistatus(&[401, 200]);
-    let client = ProjectNameSDK::new(keyed_or(jo(vec![
+    let client = ProjectNameSDK::new(keyed_or(with_cred(cred(Value::str("STALETOKEN01"), Value::Noval), jo(vec![
         ("base", Value::str(BASE)),
-        ("apikey", Value::str("STALETOKEN01")),
-        ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
+        ("allow", jo(vec![("op", ops(&["direct", "graphql"]))])),
         ("system", jo(vec![("fetch", wire.fetch())])),
         (
             "feature",
@@ -1816,7 +1874,7 @@ fn a_held_apikey_that_has_expired_falls_through_to_the_exchange() {
                 ]),
             )]),
         ),
-    ]))).unwrap();
+    ])))).unwrap();
 
     client
         .direct(jo(vec![("path", Value::str("/thing"))]))
@@ -1878,15 +1936,15 @@ fn a_failing_token_endpoint_surfaces_the_api_refusal_not_a_spin() {
 }
 
 #[test]
-fn exchange_auth_null_suppresses_and_is_never_retried() {
+fn exchange_auth_switched_off_suppresses_and_is_never_retried() {
     if skipped_without_auth() {
         return;
     }
     let wire = Wire::new().apistatus(&[401]);
     let client = ProjectNameSDK::new(keyed_or(jo(vec![
         ("base", Value::str(BASE)),
-        ("auth", Value::Null),
-        ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
+        ("auth", jo(vec![("active", Value::Bool(false))])),
+        ("allow", jo(vec![("op", ops(&["direct", "graphql"]))])),
         ("system", jo(vec![("fetch", wire.fetch())])),
         (
             "feature",
@@ -1940,7 +1998,7 @@ fn the_exchange_goes_through_the_sdk_transport_when_no_system_fetch_is_given() {
     // immediately rather than hanging on a timeout.
     let client = ProjectNameSDK::new(keyed_or(jo(vec![
         ("base", Value::str("http://127.0.0.1:1/api")),
-        ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
+        ("allow", jo(vec![("op", ops(&["direct", "graphql"]))])),
         (
             "feature",
             jo(vec![(
@@ -2092,11 +2150,11 @@ impl Origins {
     }
 
     fn client(&self, extra: Vec<(&str, Value)>) -> Rc<ProjectNameSDK> {
-        let mut xopts = vec![("refresh", Value::str(REFRESH))];
-        xopts.extend(extra);
+        let xopts = extra;
         ProjectNameSDK::new(keyed_or(jo(vec![
             ("base", Value::str(self.base.clone())),
-            ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
+            ("refresh", Value::str(REFRESH)),
+            ("allow", jo(vec![("op", ops(&["direct", "graphql"]))])),
             (
                 "feature",
                 jo(vec![(
@@ -2271,7 +2329,7 @@ fn test_mode_buys_nothing_and_needs_no_token_endpoint() {
         Value::Noval,
         keyed_or(jo(vec![
             ("base", Value::str(BASE)),
-            ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
+            ("allow", jo(vec![("op", ops(&["direct", "graphql"]))])),
             ("system", jo(vec![("fetch", wire.fetch())])),
             (
                 "feature",
@@ -2307,7 +2365,7 @@ fn exchange_off_leaves_the_feature_exactly_as_it_was() {
         return;
     }
     let wire = Wire::new();
-    let client = sdk(&wire, vec![providers(vec![memory("APIKEY", "PLAINKEY01")])]);
+    let client = sdk(&wire, vec![providers(vec![memory(&cred_env(), "PLAINKEY01")])]);
 
     client
         .direct(jo(vec![("path", Value::str("/thing"))]))
@@ -2386,7 +2444,7 @@ fn the_client_credentials_grant() {
     // The grant posts a form body with Basic client authentication, and the
     // request carries the token.
     let wire = Wire::new();
-    sdk(&wire, grant(vec![("scope", Value::str("payments:read accounts"))]))
+    sdk_opts(&wire, grant(vec![]), jo(vec![("client", jo(vec![("scope", Value::str("payments:read accounts"))]))]))
         .direct(thing())
         .expect("direct");
     assert_eq!(wire.token().len(), 1);
@@ -2404,14 +2462,15 @@ fn the_client_credentials_grant() {
     bought += granted(&wire, GRANT, &pair);
     credential_is(call_auth(&wire.api(), 1), "ACCESS01");
 
-    // An explicit clientid and clientsecret win over the chain.
+    // An explicit client.id and client.secret win over the chain.
     let wire = Wire::new();
-    let client = sdk(
+    let client = sdk_opts(
         &wire,
-        grant(vec![
-            ("clientid", Value::str("EXPLICITID01")),
-            ("clientsecret", Value::str("EXPLICITSECRET01")),
-        ]),
+        grant(vec![]),
+        jo(vec![("client", jo(vec![
+            ("id", Value::str("EXPLICITID01")),
+            ("secret", Value::str("EXPLICITSECRET01")),
+        ]))]),
     );
     client.direct(thing()).expect("direct");
     bought += granted(&wire, GRANT, &basic("EXPLICITID01:EXPLICITSECRET01"));
@@ -2474,7 +2533,7 @@ fn the_client_credentials_grant() {
         }
         let client = ProjectNameSDK::new(keyed_or(jo(vec![
             ("base", Value::str("http://127.0.0.1:9/api")),
-            ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
+            ("allow", jo(vec![("op", ops(&["direct", "graphql"]))])),
             ("feature", jo(vec![("secrets", fopts)])),
         ])))
         .unwrap();
@@ -2496,7 +2555,7 @@ fn the_client_credentials_grant() {
         getonly += 1;
     }
 
-    // The client credentials stay in the feature: options_map and an error
+    // The client credentials stay in the feature: options() and an error
     // hold none of them. Bought, refused, and the second purchase fails: the
     // refusal is the answer. Then the first purchase fails.
     let wire = Wire::new().apistatus(&[401]).tokenstatus(&[200, 500]);
@@ -2517,7 +2576,7 @@ fn the_client_credentials_grant() {
         &Value::str(format!("id {}, secret {}, basic {}", CLIENTID, CLIENTSECRET, pair)),
     );
     let surfaces = vec![
-        RUSTCRATE::utility::voxgigstruct::stringify(&client.options_map(), None, false),
+        RUSTCRATE::utility::voxgigstruct::stringify(&client.options(), None, false),
         RUSTCRATE::utility::voxgigstruct::stringify(&failed, None, false),
         RUSTCRATE::utility::voxgigstruct::stringify(&broken, None, false),
         brokenerr,
@@ -2537,7 +2596,7 @@ fn the_client_credentials_grant() {
     );
 }
 
-// Off by the config where it declares no auth, else by `auth: null`: either
+// Off by the config where it declares no auth, else by switching auth off: either
 // way the feature places no credential, buys no token and retries nothing.
 #[test]
 fn auth_off_places_no_credential_and_buys_no_token() {
@@ -2550,9 +2609,9 @@ fn auth_off_places_no_credential_and_buys_no_token() {
     let mut sent: Vec<Call> = Vec::new();
     let mut bought = 0;
 
-    let scenarios: Vec<(&str, Vec<(&str, Value)>, Vec<(&str, Value)>, i64)> = vec![
-        ("a key the chain resolves", vec![providers(vec![memory("APIKEY", "OFFKEY01")])], vec![], 200),
-        ("an explicit apikey", vec![], vec![("apikey", Value::str("OFFKEY02"))], 200),
+    let scenarios: Vec<(&str, Vec<(&str, Value)>, Value, i64)> = vec![
+        ("a key the chain resolves", vec![providers(vec![memory(&cred_env(), "OFFKEY01")])], Value::empty_map(), 200),
+        ("an explicit credential", vec![], cred(Value::str("OFFKEY02"), Value::Noval), 200),
         (
             "a refusal",
             vec![
@@ -2560,17 +2619,17 @@ fn auth_off_places_no_credential_and_buys_no_token() {
                 providers(vec![memory("REFRESH_TOKEN", "OFFREFRESH01")]),
                 exchange(vec![]),
             ],
-            vec![],
+            Value::empty_map(),
             401,
         ),
     ];
 
-    for (what, fopts, mut extra, status) in scenarios {
+    for (what, fopts, extra, status) in scenarios {
         if declared {
-            extra.push(("auth", Value::Null));
+            place(&extra, "auth.active", Value::Bool(false), false);
         }
         let wire = Wire::new().apistatus(&[status]);
-        let client = sdk_with(&wire, fopts, extra);
+        let client = sdk_opts(&wire, fopts, extra);
 
         let _ = client.direct(jo(vec![("path", Value::str("/thing"))]));
 
@@ -2637,11 +2696,11 @@ fn a_refusal_reads_bare_with_the_feature_active() {
     if skipped_without_auth() {
         return;
     }
-    let allow = || vec![("allow", jo(vec![("op", Value::str("direct,graphql,list"))]))];
+    let allow = || vec![("allow", jo(vec![("op", ops(&["direct", "graphql", "list"]))]))];
     let mut seen = [0, 0, 0];
 
     let wire = Wire::new().apistatus(&[401]);
-    let msg = refusal(&sdk_with(&wire, vec![providers(vec![memory("APIKEY", "BAREKEY01")])], allow()));
+    let msg = refusal(&sdk_with(&wire, vec![providers(vec![memory(&cred_env(), "BAREKEY01")])], allow()));
     assert!(bare(&msg), "expected a bare message, got: {}", msg);
     credential_is(call_auth(&wire.api(), 0), "BAREKEY01");
     seen[0] += 1;

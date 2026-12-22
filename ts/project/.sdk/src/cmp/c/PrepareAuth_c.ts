@@ -126,36 +126,31 @@ ${joins ? JOIN_HELPER : ''}${cookie ? COOKIE_HELPER : ''}${header ? OWN_HELPER :
   const head = `
 // Places or clears the credential under name, the one in effect.
 static Spec* prepare_auth_as(Context* ctx, Spec* spec, voxgig_value* ${bag}, const char* name,
-                             PNError** err) {
+                             voxgig_value* scheme, PNError** err) {
   // A credential left under the declared name would travel beside the renamed one.
   if (0 != strcmp(name, CRED_NAME)) {
 ${clear(spec.where, 'CRED_NAME', 4)}
   }
 
-  voxgig_value* apikey = option_value(ctx, option_entry("apikey"));
-  bool skip = v_is_noval(apikey) || v_is_null(apikey) ||
-    (voxgig_is_string(apikey) && '\\0' == voxgig_as_string(apikey)[0]);
+  voxgig_value* cred = option_slot_value(ctx, scheme, NULL);
+  bool skip = v_is_noval(cred) || v_is_null(cred) ||
+    (voxgig_is_string(cred) && '\\0' == voxgig_as_string(cred)[0]);
 `
 
   const basicBlock = !withBasic ? '' : `
-  // True HTTP Basic Auth joins the two credentials, base64-encoded - a single
-  // token in the header (the branch below) can never authenticate against
-  // an API that actually checks \`Authorization: Basic base64(user:pass)\`.
-  // The password may be empty (RFC 7617): Lob, for one, documents the key as
-  // the user with a blank password (\`curl -u key:\`).
-  voxgig_value* want_basic = option_value(ctx, option_entry("auth.basic"));
-  if (voxgig_is_bool(want_basic) && voxgig_as_bool(want_basic)) {
-    voxgig_value* secret = option_value(ctx, option_entry("password"));
-    bool no_secret = v_is_noval(secret) || v_is_null(secret) ||
-      (voxgig_is_string(secret) && '\\0' == voxgig_as_string(secret)[0]);
+  // HTTP Basic joins the user and the password, base64-encoded. The password
+  // may be empty (RFC 7617): Lob, for one, documents the key as the user with
+  // a blank password (\`curl -u key:\`).
+  if (v_str_eq(getp(scheme, "kind"), "basic")) {
+    voxgig_value* secret = option_slot_value(ctx, scheme, "pass");
 
     if (skip) {
 ${clear(spec.where, 'name', 6)}
     } else {
       voxgig_value* prefix_v = option_value(ctx, option_entry("auth.prefix"));
       const char* auth_prefix = voxgig_is_string(prefix_v) ? voxgig_as_string(prefix_v) : "";
-      const char* user = voxgig_is_string(apikey) ? voxgig_as_string(apikey) : "";
-      const char* pass = !no_secret && voxgig_is_string(secret) ? voxgig_as_string(secret) : "";
+      const char* user = voxgig_is_string(cred) ? voxgig_as_string(cred) : "";
+      const char* pass = voxgig_is_string(secret) ? voxgig_as_string(secret) : "";
       char* pair = auth_join(user, ":", pass);
       if (NULL == pair) {
         *err = context_make_error(ctx, "auth_alloc", "Could not allocate the credential.");
@@ -199,12 +194,15 @@ ${header ? `  if (own_header(ctx)) {
     return spec;
   }
 ` : ''}
-  voxgig_value* auth = option_value(ctx, option_entry("auth"));
-  if (v_is_noval(auth) || v_is_null(auth)) {
+  // A client with auth switched off sends no credential.
+  voxgig_value* active = option_value(ctx, option_entry("auth.active"));
+  if (voxgig_is_bool(active) && !voxgig_as_bool(active)) {
 ${clear(spec.where, 'CRED_NAME', 4)}
     credential_mark(ctx, false);
     return spec;
   }
+
+  voxgig_value* scheme = option_auth_scheme(ctx);
 ${signedBlock(spec)}${header ? `
   char* owned = NULL;
   const char* name = auth_name(ctx, &owned);
@@ -213,10 +211,10 @@ ${signedBlock(spec)}${header ? `
     return NULL;
   }
 
-  Spec* out = prepare_auth_as(ctx, spec, ${bag}, name, err);
+  Spec* out = prepare_auth_as(ctx, spec, ${bag}, name, scheme, err);
   free(owned);
   return out;` : `
-  return prepare_auth_as(ctx, spec, ${bag}, auth_name(ctx), err);`}
+  return prepare_auth_as(ctx, spec, ${bag}, auth_name(ctx), scheme, err);`}
 }
 `
 
@@ -229,8 +227,7 @@ ${signedBlock(spec)}${header ? `
 // A signing scheme places no credential: the hmac feature signs each attempt.
 function signedBlock(spec: AuthSpec): string {
   return !spec.signed ? '' : `
-  voxgig_value* kind = getp(option_value(ctx, DERIVED.scheme), "kind");
-  if (voxgig_is_string(kind) && 0 == strcmp("hmac", voxgig_as_string(kind))) {
+  if (v_str_eq(getp(scheme, "kind"), "hmac")) {
 ${clear(spec.where, 'CRED_NAME', 4)}
     return spec;
   }
@@ -250,9 +247,9 @@ static void credential_mark(Context* ctx, bool sent) {
     ctx_out_extra_set(ctx, "credential", cmap(1, "sent", v_bool(true)));
     return;
   }
-  voxgig_value* needs = getp(option_value(ctx, DERIVED.scheme), "needs");
+  voxgig_value* needs = getp(option_auth_scheme(ctx), "needs");
   if (!v_is_list(needs)) needs = getp(ctx->config, "needs");
-  voxgig_value* auth = option_value(ctx, option_entry("auth"));
+  voxgig_value* active = option_value(ctx, option_entry("auth.active"));
   voxgig_value* unset = v_list();
   for (size_t i = 0; v_is_list(needs) && i < voxgig_as_list(needs)->len; i++) {
     voxgig_value* need = voxgig_as_list(needs)->items[i];
@@ -264,7 +261,7 @@ static void credential_mark(Context* ctx, bool sent) {
   }
   ctx_out_extra_set(ctx, "credential", cmap(4,
     "sent", v_bool(false),
-    "off", v_bool(v_is_noval(auth) || v_is_null(auth)),
+    "off", v_bool(voxgig_is_bool(active) && !voxgig_as_bool(active)),
     "needs", v_is_list(needs) ? v_clone(needs) : v_list(),
     "unset", unset));
 }
@@ -447,19 +444,19 @@ ${pad}}`
 
 function place(where: string): string {
   if ('query' === where) {
-    return `    const char* apikey_val = voxgig_is_string(apikey) ? voxgig_as_string(apikey) : "";
-    setp(query, name, v_str(apikey_val));`
+    return `    const char* cred_val = voxgig_is_string(cred) ? voxgig_as_string(cred) : "";
+    setp(query, name, v_str(cred_val));`
   }
 
   if ('cookie' === where) {
-    return `    const char* apikey_val = voxgig_is_string(apikey) ? voxgig_as_string(apikey) : "";
-${cookieCall('name', 'apikey_val', '    ')}`
+    return `    const char* cred_val = voxgig_is_string(cred) ? voxgig_as_string(cred) : "";
+${cookieCall('name', 'cred_val', '    ')}`
   }
 
   return `    voxgig_value* prefix_v = option_value(ctx, option_entry("auth.prefix"));
     const char* auth_prefix = voxgig_is_string(prefix_v) ? voxgig_as_string(prefix_v) : "";
-    const char* apikey_val = voxgig_is_string(apikey) ? voxgig_as_string(apikey) : "";
-${setHeader('apikey_val', 4)}`
+    const char* cred_val = voxgig_is_string(cred) ? voxgig_as_string(cred) : "";
+${setHeader('cred_val', 4)}`
 }
 
 

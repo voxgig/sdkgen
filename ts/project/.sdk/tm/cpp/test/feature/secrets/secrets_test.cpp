@@ -3,7 +3,7 @@
 // Secrets.test.ts, in the shape of tm/js/test/feature/secrets/Secrets.test.js
 // and c's tests/feature/secrets/secrets_test.c.
 //
-// The contract under test: the `apikey` OPTION keeps its exact old meaning
+// The contract under test: the credential's OPTION keeps its exact old meaning
 // and always wins, because the feature places it FIRST in the provider chain
 // (a `memory` store named `options`) - explicit-beats-lookup falls out of
 // sekreto's first-hit rule rather than from special-case logic. With the
@@ -79,24 +79,67 @@ static int CASES = 0;
   } while (0)
 
 // Where the API's scheme signs, each client is pinned to one placing a key.
+// opts are at this SDK's model paths.
 static Value keyedOr(const Value& opts) {
-  Value pinned = fhKeyed(opts);
+  Value pinned = sdktest::keyed(opts, sdktest::PLACING);
   return pinned.is_undef() ? opts : pinned;
 }
 
-// Where the credential travels, as the config says prepareAuth places it,
+// The scheme these clients use, the option it reads its credential from, and
+// the name a memory provider holds it under.
+static const Value& scScheme() {
+  static const Value scheme = [] {
+    Value opts = sdktest::keyed(vmap(), sdktest::PLACING);
+    return opts.is_undef() ? Value::undef() : sdktest::schemeOf(opts);
+  }();
+  return scheme;
+}
+
+static const std::string& credId() {
+  static const std::string id = [] {
+    std::vector<std::string> ids = sdktest::slotIds(scScheme());
+    return ids.empty() ? std::string("apikey") : ids[0];
+  }();
+  return id;
+}
+
+static const std::string& credEnv() {
+  static const std::string env = [] {
+    std::string out;
+    for (char c : credId()) out += '.' == c ? '_' : static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    return out;
+  }();
+  return env;
+}
+
+// The credential at its options, for the scheme these clients use.
+static Value cred(const char* value, const char* second = nullptr) {
+  return sdktest::credential(value, second, scScheme());
+}
+
+// Client options: the credential at the options its scheme binds, and the rest.
+static Value withCred(Value given, const Value& rest) {
+  if (rest.is_map()) {
+    for (const auto& kv : *rest.as_map()) sdktest::placeAt(given, kv.first, kv.second);
+  }
+  return given;
+}
+
+// Where the credential travels, as the scheme says prepareAuth places it,
 // and under the DEFAULT client's auth.name, a header's lower-cased. Read from
-// a default client because a test's `auth: null` leaves no name to read.
+// a default client because a test's auth switched off leaves no name to read.
 static const std::string& credIn() {
-  static const std::string in =
-    fhPlacement(getp(sdktest::atHome(getp(sharedConfig(), Value("options"))), Value("auth")));
+  static const std::string in = [] {
+    std::string at = as_str(getp(getp(scScheme(), "auth"), "in"));
+    return "query" == at || "cookie" == at ? at : std::string("header");
+  }();
   return in;
 }
 
 static const std::string& credName() {
   static const std::string name = [] {
     std::string n = as_str(Struct::getpath(sdktest::atHome(ProjectNameSDK::testSDK(
-        Value::undef(), sdktest::atPath(keyedOr(Value::undef())))->options()), {"auth", "name"}));
+        Value::undef(), keyedOr(sdktest::atPath(vmap())))->options()), {"auth", "name"}));
     if (n.empty()) return std::string("authorization");
     if ("header" == credIn()) {
       for (auto& c : n) c = ('A' <= c && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
@@ -230,18 +273,16 @@ static Value recFetch(std::shared_ptr<Rec> rec) {
 
 // A LIVE client: the recorder is system.fetch, the secrets feature comes
 // from the generated makeFeature("secrets") through the options - the only
-// route that proves the model wiring. `extra` lands at the top level of the
-// options (apikey, auth).
+// route that proves the model wiring. `extra` is client options at their ids
+// beside the feature's own (the credential's options, auth, ...).
 static std::shared_ptr<ProjectNameSDK> liveClient(std::shared_ptr<Rec> rec, const Value& fopts,
                                                   const Value& extra = Value::undef()) {
   Value opts = vmap({
     {"base", Value(std::string("http://api.test"))},
     {"system", vmap({{"fetch", recFetch(rec)}})}});
   if (fopts.is_map()) map_put(opts, "feature", vmap({{"secrets", fopts}}));
-  if (extra.is_map()) {
-    for (const auto& kv : *extra.as_map()) map_put(opts, kv.first, kv.second);
-  }
-  return std::make_shared<ProjectNameSDK>(sdktest::atPath(keyedOr(opts)));
+  withCred(opts, extra);
+  return std::make_shared<ProjectNameSDK>(keyedOr(sdktest::atPath(opts)));
 }
 
 static Value memoryProvider(const std::string& key, const std::string& value) {
@@ -266,17 +307,22 @@ static Value secretsOpts(const Value& providers, const Value& more = Value::unde
   return o;
 }
 
-// The value prepareAuth would place for this client and token: the model
-// decides the prefix and Basic, so both are read off the live options rather
-// than assumed. Under Basic the token is the key half of the encoded pair.
-// The query and the cookie take the key as it is.
+// The value prepareAuth would place for this client and token: the options
+// decide the prefix and the client's scheme whether it is HTTP Basic, so both
+// are read off the live client rather than assumed. Under Basic the token is
+// the user half of the encoded pair. The query and the cookie take the key as
+// it is.
 static std::string expectAuth(SdkClient* client, const std::string& token,
                               const std::string& secret = "") {
   if ("header" != credIn()) return token;
-  Value options = sdktest::atHome(client->options());
-  std::string prefix = as_str(Struct::getpath(options, {"auth", "prefix"}));
-  std::string value = is_true(Struct::getpath(options, {"auth", "basic"}))
-    ? util::cleanBase64(token + ":" + secret) : token;
+  Value options = client->options();
+  std::string prefix = as_str(util::optionWalk(options, sdktest::pathOf("auth.prefix")));
+  std::string name = as_str(util::optionWalk(options, sdktest::pathOf("auth.scheme")));
+  Value scheme = scScheme();
+  for (const Value& s : sdktest::schemes()) {
+    if (!name.empty() && name == as_str(getp(s, "name"))) scheme = s;
+  }
+  std::string value = "basic" == as_str(getp(scheme, "kind")) ? util::cleanBase64(token + ":" + secret) : token;
   return prefix.empty() ? value : prefix + " " + value;
 }
 
@@ -311,79 +357,77 @@ static Value scripted(std::shared_ptr<Script> s) {
 
 // ---- inactive: nothing changes -----------------------------------------------
 
-static void t_inactive_apikey_as_before() {
+static void t_inactive_credential_as_before() {
   auto rec = std::make_shared<Rec>();
-  auto client = liveClient(rec, vmap({{"active", Value(false)}}),
-                           vmap({{"apikey", Value(std::string("K1"))},
-                                 {"secret", Value(std::string("S1"))}}));
+  auto client = liveClient(rec, vmap({{"active", Value(false)}}), cred("K1", "S1"));
   Value res = direct(client);
   ASSERT_TRUE(okOf(res), "inactive: direct failed: " + errOf(res));
   ASSERT_EQ(rec->api, 1, "inactive: one API call");
-  ASSERT_EQ(rec->auth(0), expectAuth(client.get(), "K1", "S1"), "inactive: apikey header as before");
+  ASSERT_EQ(rec->auth(0), expectAuth(client.get(), "K1", "S1"), "inactive: the credential option as before");
   ASSERT_TRUE(nullptr == SecretsFeature::of(client.get()) ||
               !SecretsFeature::of(client.get())->getActive(),
               "inactive: feature must not be active");
 }
 
-static void t_inactive_no_apikey_no_header() {
+static void t_inactive_no_credential_no_header() {
   auto rec = std::make_shared<Rec>();
-  auto client = liveClient(rec, vmap({{"active", Value(false)}}), vmap({{"auth", Value(nullptr)}}));
+  auto client = liveClient(rec, vmap({{"active", Value(false)}}),
+                           vmap({{"auth", vmap({{"active", Value(false)}})}}));
   Value res = direct(client);
   ASSERT_TRUE(okOf(res), "inactive: direct failed: " + errOf(res));
   ASSERT_EQ(rec->api, 1, "inactive: one API call");
-  ASSERT_FALSE(rec->hasAuth(0), "inactive: no apikey means no header");
+  ASSERT_FALSE(rec->hasAuth(0), "inactive: no credential option means no header");
 }
 
-// ---- the apikey option keeps its meaning ------------------------------------
+// ---- the credential's option keeps its meaning ------------------------------
 
-static void t_apikey_wins_over_chain() {
+static void t_credential_wins_over_chain() {
   auto rec = std::make_shared<Rec>();
-  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "CHAINKEY")})),
-                           vmap({{"apikey", Value(std::string("K1"))}}));
+  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "CHAINKEY")})), cred("K1"));
   Value res = direct(client);
-  ASSERT_TRUE(okOf(res), "apikey wins: direct failed: " + errOf(res));
-  ASSERT_EQ(rec->api, 1, "apikey wins: one API call");
-  ASSERT_EQ(rec->auth(0), expectAuth(client.get(), "K1"), "apikey wins: the OPTION is on the wire");
+  ASSERT_TRUE(okOf(res), "credential wins: direct failed: " + errOf(res));
+  ASSERT_EQ(rec->api, 1, "credential wins: one API call");
+  ASSERT_EQ(rec->auth(0), expectAuth(client.get(), "K1"), "credential wins: the OPTION is on the wire");
   auto f = SecretsFeature::of(client.get());
-  ASSERT_NOTNULL(f, "apikey wins: feature installed");
-  if (f) ASSERT_EQ(f->credential(), std::string("K1"), "apikey wins: resolved credential");
+  ASSERT_NOTNULL(f, "credential wins: feature installed");
+  if (f) ASSERT_EQ(f->credential(), std::string("K1"), "credential wins: resolved credential");
 }
 
-static void t_omitted_apikey_defers() {
+static void t_omitted_credential_defers() {
   auto rec = std::make_shared<Rec>();
-  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "CHAINKEY")})));
+  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "CHAINKEY")})));
   Value res = direct(client);
   ASSERT_TRUE(okOf(res), "defers: direct failed: " + errOf(res));
   ASSERT_EQ(rec->api, 1, "defers: one API call");
   ASSERT_EQ(rec->auth(0), expectAuth(client.get(), "CHAINKEY"), "defers: the CHAIN is on the wire");
 }
 
-static void t_empty_apikey_defers() {
+static void t_empty_credential_defers() {
   auto rec = std::make_shared<Rec>();
-  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "CHAINKEY")})),
-                           vmap({{"apikey", Value(std::string(""))}}));
+  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "CHAINKEY")})), cred(""));
   Value res = direct(client);
-  ASSERT_TRUE(okOf(res), "empty apikey: direct failed: " + errOf(res));
+  ASSERT_TRUE(okOf(res), "empty credential: direct failed: " + errOf(res));
   ASSERT_EQ(rec->auth(0), expectAuth(client.get(), "CHAINKEY"),
-            "empty apikey: an explicitly empty option defers to the chain");
+            "empty credential: an explicitly empty option defers to the chain");
 }
 
-static void t_auth_null_suppresses() {
+static void t_auth_off_suppresses() {
   auto rec = std::make_shared<Rec>();
-  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "CHAINKEY")})),
-                           vmap({{"auth", Value(nullptr)}}));
+  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "CHAINKEY")})),
+                           withCred(cred("K1"), vmap({{"auth", vmap({{"active", Value(false)}})}})));
   Value res = direct(client);
-  ASSERT_TRUE(okOf(res), "auth null: direct failed: " + errOf(res));
-  ASSERT_EQ(rec->api, 1, "auth null: the op still proceeds");
-  ASSERT_FALSE(rec->hasAuth(0), "auth null: NO header even though the chain resolved");
+  ASSERT_TRUE(okOf(res), "auth off: direct failed: " + errOf(res));
+  ASSERT_EQ(rec->api, 1, "auth off: the op still proceeds");
+  ASSERT_FALSE(rec->hasAuth(0), "auth off: NO header, chain or explicit credential");
   auto f = SecretsFeature::of(client.get());
-  if (f) ASSERT_EQ(f->credential(), std::string(""), "auth null: nothing is resolved");
+  if (f) ASSERT_EQ(f->credential(), std::string(""), "auth off: nothing is resolved");
+  Value active = util::optionWalk(client->options(), sdktest::pathOf("auth.active"));
+  ASSERT_TRUE(active.is_bool() && !active.as_bool(), "auth off: auth.active survives as false");
 }
 
 static void t_resolved_key_paired() {
   auto rec = std::make_shared<Rec>();
-  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "CHAINKEY5")})),
-                           vmap({{"secret", Value(std::string("PASS01"))}}));
+  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "CHAINKEY5")})), cred(nullptr, "PASS01"));
   Value res = direct(client);
   ASSERT_TRUE(okOf(res), "paired: direct failed: " + errOf(res));
   ASSERT_EQ(rec->auth(0), expectAuth(client.get(), "CHAINKEY5", "PASS01"),
@@ -406,7 +450,7 @@ static void t_custom_provider_verbatim() {
   auto client2 = liveClient(rec2, secretsOpts(vlist({
     vmap({{"kind", Value(std::string("custom"))}, {"lookup", scripted(s2)},
           {"name", Value(std::string("mine"))}}),
-    memoryProvider("APIKEY", "BEHIND")})));
+    memoryProvider(credEnv(), "BEHIND")})));
   Value res2 = direct(client2);
   ASSERT_TRUE(okOf(res2), "custom miss: direct failed: " + errOf(res2));
   ASSERT_EQ(rec2->auth(0), expectAuth(client2.get(), "BEHIND"),
@@ -437,7 +481,7 @@ static void t_provider_error_fails_direct() {
   // CONTROL: the same construction with a working store reaches the same
   // recorder exactly once, carrying the credential.
   auto crec = std::make_shared<Rec>();
-  auto cclient = liveClient(crec, secretsOpts(vlist({memoryProvider("APIKEY", "CHAINKEY")})));
+  auto cclient = liveClient(crec, secretsOpts(vlist({memoryProvider(credEnv(), "CHAINKEY")})));
   Value cres = direct(cclient);
   ASSERT_TRUE(okOf(cres), "error control: direct failed: " + errOf(cres));
   ASSERT_EQ(crec->api, 1, "error control: exactly one call reached the transport");
@@ -454,7 +498,7 @@ static void t_provider_error_fails_graphql() {
   ASSERT_EQ(rec->api, 0, "error: graphql sent nothing");
 
   auto crec = std::make_shared<Rec>();
-  auto cclient = liveClient(crec, secretsOpts(vlist({memoryProvider("APIKEY", "CHAINKEY")})));
+  auto cclient = liveClient(crec, secretsOpts(vlist({memoryProvider(credEnv(), "CHAINKEY")})));
   Value cres = cclient->graphql("query { thing { id } }");
   ASSERT_TRUE(okOf(cres), "error control: graphql failed: " + errOf(cres));
   ASSERT_EQ(crec->api, 1, "error control: graphql reached the transport once");
@@ -469,7 +513,7 @@ static void t_provider_error_fails_entity_op() {
   auto server = [rec](CtxPtr ctx, const std::string& url, const Value& fd) {
     return rec->fetch(ctx, url, fd);
   };
-  auto h = fhMakeOpts(keyedOr(Value::undef()), server, {fhF(std::make_shared<SecretsFeature>(),
+  auto h = fhMakeOpts(keyedOr(vmap()), server, {fhF(std::make_shared<SecretsFeature>(),
                               fhMap({{"providers", vlist({brokenProvider()})}}))});
   FhOpResult r = h->op(fhOp("load"));
   ASSERT_FALSE(r.ok, "entity: the op must FAIL");
@@ -482,8 +526,8 @@ static void t_provider_error_fails_entity_op() {
   auto cserver = [crec](CtxPtr ctx, const std::string& url, const Value& fd) {
     return crec->fetch(ctx, url, fd);
   };
-  auto ch = fhMakeOpts(keyedOr(Value::undef()), cserver, {fhF(std::make_shared<SecretsFeature>(),
-                                fhMap({{"providers", vlist({memoryProvider("APIKEY", "CHAINKEY")})}}))});
+  auto ch = fhMakeOpts(keyedOr(vmap()), cserver, {fhF(std::make_shared<SecretsFeature>(),
+                                fhMap({{"providers", vlist({memoryProvider(credEnv(), "CHAINKEY")})}}))});
   FhOpResult cr = ch->op(fhOp("load"));
   ASSERT_TRUE(cr.ok, "entity control: op failed: " + (cr.err ? cr.err->msg : std::string("")));
   ASSERT_EQ(crec->calls.size(), (size_t)1, "entity control: exactly one call");
@@ -550,7 +594,7 @@ static void t_secret_name_configurable() {
 
 static void t_chain_is_live() {
   auto rec = std::make_shared<Rec>();
-  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "CHAINKEY"),
+  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "CHAINKEY"),
                                                    memoryProvider("OTHER_SECRET", "SECRET02")})));
   auto f = SecretsFeature::of(client.get());
   ASSERT_NOTNULL(f, "live: feature installed");
@@ -614,7 +658,7 @@ static void t_unknown_kind_refused() {
 
 static void t_malformed_entry_never_dropped() {
   auto rec = std::make_shared<Rec>();
-  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "CHAINKEY"), Value(42)})));
+  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "CHAINKEY"), Value(42)})));
   Value res = direct(client);
   ASSERT_FALSE(okOf(res), "malformed: a bad entry fails the chain, never shortens it");
   ASSERT_TRUE(contains(errOf(res), "sekreto: not a provider or a provider spec: 42"),
@@ -633,7 +677,7 @@ static void t_malformed_entry_never_dropped() {
 
   // CONTROL: the same chain without the bad entry sends once with the key.
   auto crec = std::make_shared<Rec>();
-  auto cclient = liveClient(crec, secretsOpts(vlist({memoryProvider("APIKEY", "CHAINKEY")})));
+  auto cclient = liveClient(crec, secretsOpts(vlist({memoryProvider(credEnv(), "CHAINKEY")})));
   Value cres = direct(cclient);
   ASSERT_TRUE(okOf(cres), "malformed control: direct failed: " + errOf(cres));
   ASSERT_EQ(crec->api, 1, "malformed control: exactly one call");
@@ -675,7 +719,7 @@ static void t_selected_kinds_in_vocabulary() {
 
 static void t_raw_paths_get_chain_credential() {
   auto rec = std::make_shared<Rec>();
-  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "CHAINKEY")})));
+  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "CHAINKEY")})));
   Value d = direct(client);
   ASSERT_TRUE(okOf(d), "raw: direct failed: " + errOf(d));
   Value g = client->graphql("query { thing { id } }");
@@ -695,7 +739,7 @@ static Value exchangeOn(const Value& more = Value::undef()) {
 
 static void t_exchange_buys_and_carries() {
   auto rec = std::make_shared<Rec>();
-  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "REFRESH1")}),
+  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "REFRESH1")}),
                                             vmap({{"exchange", exchangeOn()}})));
   Value res = direct(client);
   ASSERT_TRUE(okOf(res), "exchange: direct failed: " + errOf(res));
@@ -711,16 +755,16 @@ static void t_exchange_buys_and_carries() {
 
 static void t_exchange_explicit_refresh_wins() {
   auto rec = std::make_shared<Rec>();
-  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "CHAINREFRESH")}),
-    vmap({{"exchange", exchangeOn(vmap({{"refresh", Value(std::string("R2"))}}))}})));
+  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "CHAINREFRESH")}),
+    vmap({{"exchange", exchangeOn()}})), vmap({{"refresh", Value(std::string("R2"))}}));
   direct(client);
   ASSERT_EQ(rec->token, 1, "explicit refresh: one purchase");
-  ASSERT_TRUE(contains(rec->body(0), "\"R2\""), "explicit refresh: exchange.refresh seats first: " + rec->body(0));
+  ASSERT_TRUE(contains(rec->body(0), "\"R2\""), "explicit refresh: the refresh option seats first: " + rec->body(0));
 }
 
 static void t_exchange_one_purchase_many_requests() {
   auto rec = std::make_shared<Rec>();
-  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "REFRESH1")}),
+  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "REFRESH1")}),
                                             vmap({{"exchange", exchangeOn()}})));
   direct(client); direct(client); direct(client);
   ASSERT_EQ(rec->token, 1, "many: one purchase serves many requests");
@@ -730,7 +774,7 @@ static void t_exchange_one_purchase_many_requests() {
 static void t_exchange_401_rebuys_and_retries() {
   auto rec = std::make_shared<Rec>();
   rec->script = {401, 200};
-  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "REFRESH1")}),
+  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "REFRESH1")}),
                                             vmap({{"exchange", exchangeOn()}})));
   Value res = direct(client);
   ASSERT_TRUE(okOf(res), "401: the retried request succeeded: " + errOf(res));
@@ -744,9 +788,8 @@ static void t_exchange_401_rebuys_and_retries() {
 static void t_exchange_retry_paired() {
   auto rec = std::make_shared<Rec>();
   rec->script = {401, 200};
-  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "REFRESH1")}),
-                                            vmap({{"exchange", exchangeOn()}})),
-                           vmap({{"secret", Value(std::string("PASS01"))}}));
+  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "REFRESH1")}),
+                                            vmap({{"exchange", exchangeOn()}})), cred(nullptr, "PASS01"));
   direct(client);
   ASSERT_EQ(rec->api, 2, "paired 401: retried once");
   // calls: token, api(401), token, api(200)
@@ -756,22 +799,36 @@ static void t_exchange_retry_paired() {
             "paired 401: a token bought on a refusal is placed as prepareAuth places it");
 }
 
-// Whichever scheme the client chose, and whatever it says of Basic, the
-// re-placed token is what prepareAuth places with it as the credential.
+// Whichever scheme the client chose, the re-placed token is what prepareAuth
+// places with it as the credential.
 static void t_exchange_retry_as_prepare_auth() {
   int fails = sdktest::fails();
   int checked = 0;
-  for (bool basic : {false, true}) {
-    std::string what = basic ? "auth {basic: true}" : "auth {}";
-    auto auth = [basic] { return basic ? vmap({{"basic", Value(true)}}) : vmap(); };
+  std::vector<Value> all = sdktest::schemes();
+  std::string primary = all.empty() ? std::string("header") : sdktest::placed(all[0]);
+  std::string ours = as_str(getp(scScheme(), "name"));
+  std::vector<std::string> named = {""};
+  for (const Value& s : all) {
+    std::string name = as_str(getp(s, "name"));
+    if (!name.empty() && name != ours && sdktest::kinded(s, sdktest::PLACING) && sdktest::placed(s) == primary) {
+      named.push_back(name);
+    }
+  }
+  for (const std::string& name : named) {
+    std::string what = name.empty() ? "auth {}" : "auth {scheme: " + name + "}";
+    Value chosen = scScheme();
+    for (const Value& s : all) {
+      if (!name.empty() && name == as_str(getp(s, "name"))) chosen = s;
+    }
+    auto auth = [&name] { return name.empty() ? vmap() : vmap({{"scheme", Value(name)}}); };
     auto rec = std::make_shared<Rec>();
     rec->script = {401, 200};
-    direct(liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "REFRESH1")}),
+    direct(liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "REFRESH1")}),
                                        vmap({{"exchange", exchangeOn()}})),
-                      vmap({{"secret", Value(std::string("PASS01"))}, {"auth", auth()}})));
-    Value fetchdef = ProjectNameSDK::testSDK(Value::undef(), sdktest::atPath(keyedOr(vmap({
-      {"secret", Value(std::string("PASS01"))}, {"auth", auth()},
-      {"apikey", Value(std::string("ACCESS02"))}}))))->prepare(vmap({{"path", Value(std::string("/"))}}));
+                      withCred(sdktest::credential(nullptr, "PASS01", chosen), vmap({{"auth", auth()}}))));
+    Value fetchdef = ProjectNameSDK::testSDK(Value::undef(), keyedOr(sdktest::atPath(withCred(
+      sdktest::credential("ACCESS02", "PASS01", chosen), vmap({{"auth", auth()}})))))
+      ->prepare(vmap({{"path", Value(std::string("/"))}}));
     ASSERT_EQ(rec->api, 2, what + ": retried once");
     // calls: token, api(401), token, api(200)
     ASSERT_EQ(rec->auth(3), as_str(placed(as_str(getp(fetchdef, "url")), getp(fetchdef, "headers"))),
@@ -789,7 +846,7 @@ static void t_exchange_retry_as_prepare_auth() {
 static void t_exchange_renews_on_expiry() {
   auto rec = std::make_shared<Rec>();
   rec->expires = 3600;
-  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "REFRESH1")}),
+  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "REFRESH1")}),
                                             vmap({{"exchange", exchangeOn()}})));
   direct(client);
   direct(client);
@@ -797,7 +854,7 @@ static void t_exchange_renews_on_expiry() {
 
   rec = std::make_shared<Rec>();
   rec->expires = 1;
-  client = liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "REFRESH1")}),
+  client = liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "REFRESH1")}),
                                        vmap({{"exchange", exchangeOn()}})));
   direct(client);
   int before = rec->token;
@@ -822,7 +879,7 @@ static void t_exchange_renews_on_expiry() {
 static void t_exchange_url() {
   const std::string url = "https://auth.example.com/auth/token";
   auto rec = std::make_shared<Rec>();
-  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "REFRESH1")}),
+  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "REFRESH1")}),
     vmap({{"exchange", exchangeOn(vmap({{"url", Value(url)},
                                         {"path", Value(std::string("not/here"))}}))}})));
   direct(client);
@@ -839,7 +896,7 @@ static void t_exchange_url() {
          "ftp://auth.example.com/token", "https://", "auth.example.com/token", "http://?x"}) {
     std::string message;
     try {
-      liveClient(std::make_shared<Rec>(), secretsOpts(vlist({memoryProvider("APIKEY", "REFRESH1")}),
+      liveClient(std::make_shared<Rec>(), secretsOpts(vlist({memoryProvider(credEnv(), "REFRESH1")}),
         vmap({{"exchange", exchangeOn(vmap({{"url", Value(bad)}}))}})));
     } catch (const SdkErrorPtr& err) {
       message = err->msg;
@@ -855,7 +912,7 @@ static void t_exchange_url() {
 static void t_exchange_retry_once_not_loop() {
   auto rec = std::make_shared<Rec>();
   rec->script = {401, 401, 401};
-  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "REFRESH1")}),
+  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "REFRESH1")}),
                                             vmap({{"exchange", exchangeOn()}})));
   Value res = direct(client);
   ASSERT_FALSE(okOf(res), "loop: a second 401 is returned, not spun on");
@@ -866,7 +923,7 @@ static void t_exchange_retry_once_not_loop() {
 static void t_exchange_other_status_not_expiry() {
   auto rec = std::make_shared<Rec>();
   rec->script = {403};
-  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "REFRESH1")}),
+  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "REFRESH1")}),
                                             vmap({{"exchange", exchangeOn()}})));
   direct(client);
   ASSERT_EQ(rec->api, 1, "403: not an expiry, no retry");
@@ -876,7 +933,7 @@ static void t_exchange_other_status_not_expiry() {
 static void t_exchange_statuses_configurable() {
   auto rec = std::make_shared<Rec>();
   rec->script = {403, 200};
-  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "REFRESH1")}),
+  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "REFRESH1")}),
     vmap({{"exchange", exchangeOn(vmap({{"statuses", vlist({Value(403)})}}))}})));
   Value res = direct(client);
   ASSERT_TRUE(okOf(res), "statuses: retried on the configured status: " + errOf(res));
@@ -888,7 +945,7 @@ static void t_exchange_fields_configurable() {
   auto rec = std::make_shared<Rec>();
   rec->tokenfield = "at";
   rec->tokenpath = "/oauth/token";
-  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "REFRESH1")}),
+  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "REFRESH1")}),
     vmap({{"exchange", exchangeOn(vmap({
       {"path", Value(std::string("oauth/token"))},
       {"request", Value(std::string("rt"))},
@@ -900,23 +957,21 @@ static void t_exchange_fields_configurable() {
   ASSERT_EQ(rec->auth(1), expectAuth(client.get(), "ACCESS01"), "fields: configured response field read");
 }
 
-static void t_exchange_explicit_apikey_spent_first() {
+static void t_exchange_explicit_credential_spent_first() {
   auto rec = std::make_shared<Rec>();
-  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "REFRESH1")}),
-                                            vmap({{"exchange", exchangeOn()}})),
-                           vmap({{"apikey", Value(std::string("OLDACCESS"))}}));
+  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "REFRESH1")}),
+                                            vmap({{"exchange", exchangeOn()}})), cred("OLDACCESS"));
   Value res = direct(client);
   ASSERT_TRUE(okOf(res), "spent first: direct failed: " + errOf(res));
   ASSERT_EQ(rec->token, 0, "spent first: a held access token is spent before any purchase");
   ASSERT_EQ(rec->auth(0), expectAuth(client.get(), "OLDACCESS"), "spent first: the option is the starting token");
 }
 
-static void t_exchange_expired_apikey_falls_through() {
+static void t_exchange_expired_credential_falls_through() {
   auto rec = std::make_shared<Rec>();
   rec->script = {401, 200};
-  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "REFRESH1")}),
-                                            vmap({{"exchange", exchangeOn()}})),
-                           vmap({{"apikey", Value(std::string("OLDACCESS"))}}));
+  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "REFRESH1")}),
+                                            vmap({{"exchange", exchangeOn()}})), cred("OLDACCESS"));
   Value res = direct(client);
   ASSERT_TRUE(okOf(res), "expired: the retry succeeded: " + errOf(res));
   ASSERT_EQ(rec->token, 1, "expired: one purchase after the refusal");
@@ -938,9 +993,8 @@ static void t_exchange_no_refresh_is_error() {
 static void t_exchange_failing_endpoint_surfaces_refusal() {
   auto rec = std::make_shared<Rec>();
   rec->script = {401};
-  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "REFRESH1")}),
-                                            vmap({{"exchange", exchangeOn()}})),
-                           vmap({{"apikey", Value(std::string("OLDACCESS"))}}));
+  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "REFRESH1")}),
+                                            vmap({{"exchange", exchangeOn()}})), cred("OLDACCESS"));
   rec->tokenstatus = 500;
   Value res = direct(client);
   ASSERT_FALSE(okOf(res), "failing endpoint: the API's refusal is answered");
@@ -948,17 +1002,17 @@ static void t_exchange_failing_endpoint_surfaces_refusal() {
   ASSERT_EQ(rec->token, 1, "failing endpoint: one attempted purchase");
 }
 
-static void t_exchange_auth_null_suppresses() {
+static void t_exchange_auth_off_suppresses() {
   auto rec = std::make_shared<Rec>();
   rec->script = {401};
-  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "REFRESH1")}),
+  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "REFRESH1")}),
                                             vmap({{"exchange", exchangeOn()}})),
-                           vmap({{"auth", Value(nullptr)}}));
+                           vmap({{"auth", vmap({{"active", Value(false)}})}}));
   Value res = direct(client);
-  ASSERT_FALSE(okOf(res), "auth null exchange: the 401 comes back");
-  ASSERT_EQ(rec->api, 1, "auth null exchange: no retry for a deliberately unauthenticated request");
-  ASSERT_EQ(rec->token, 0, "auth null exchange: no token is bought");
-  ASSERT_FALSE(rec->hasAuth(rec->calls.size() - 1), "auth null exchange: no header");
+  ASSERT_FALSE(okOf(res), "auth off exchange: the 401 comes back");
+  ASSERT_EQ(rec->api, 1, "auth off exchange: no retry for a deliberately unauthenticated request");
+  ASSERT_EQ(rec->token, 0, "auth off exchange: no token is bought");
+  ASSERT_FALSE(rec->hasAuth(rec->calls.size() - 1), "auth off exchange: no header");
 }
 
 // Test mode buys nothing: through the harness, whose client is testSDK().
@@ -967,8 +1021,8 @@ static void t_exchange_test_mode_buys_nothing() {
   auto server = [rec](CtxPtr ctx, const std::string& url, const Value& fd) {
     return rec->fetch(ctx, url, fd);
   };
-  auto h = fhMakeOpts(keyedOr(Value::undef()), server, {fhF(std::make_shared<SecretsFeature>(),
-                              fhMap({{"providers", vlist({memoryProvider("APIKEY", "REFRESH1")})},
+  auto h = fhMakeOpts(keyedOr(vmap()), server, {fhF(std::make_shared<SecretsFeature>(),
+                              fhMap({{"providers", vlist({memoryProvider(credEnv(), "REFRESH1")})},
                                      {"exchange", exchangeOn()}}))});
   FhOpResult r = h->op(fhOp("load"));
   ASSERT_TRUE(r.ok, "test mode: op failed: " + (r.err ? r.err->msg : std::string("")));
@@ -985,8 +1039,8 @@ static void t_entity_op_gets_chain_credential() {
   auto server = [rec](CtxPtr ctx, const std::string& url, const Value& fd) {
     return rec->fetch(ctx, url, fd);
   };
-  auto h = fhMakeOpts(keyedOr(Value::undef()), server, {fhF(std::make_shared<SecretsFeature>(),
-                              fhMap({{"providers", vlist({memoryProvider("APIKEY", "CHAINKEY")})}}))});
+  auto h = fhMakeOpts(keyedOr(vmap()), server, {fhF(std::make_shared<SecretsFeature>(),
+                              fhMap({{"providers", vlist({memoryProvider(credEnv(), "CHAINKEY")})}}))});
   FhOpResult r = h->op(fhOp("list"));
   ASSERT_TRUE(r.ok, "entity: op failed: " + (r.err ? r.err->msg : std::string("")));
   ASSERT_EQ(rec->calls.size(), (size_t)1, "entity: one call");
@@ -1004,16 +1058,17 @@ static const std::vector<Moved> MOVED = {{307, true}, {308, true}, {302, true}, 
 
 static Value redirectClient(const std::string& base, const Value& fetch,
                             const std::string& redirect = "") {
-  Value x = exchangeOn(vmap({{"refresh", Value(std::string("REFRESH01"))}}));
+  Value x = exchangeOn();
   if (!redirect.empty()) map_put(x, "redirect", Value(redirect));
   Value opts = vmap({
     {"base", Value(base)},
+    {"refresh", Value(std::string("REFRESH01"))},
     {"feature", vmap({{"secrets", vmap({
       {"active", Value(true)},
       {"name", Value(std::string("refresh_token"))},
       {"exchange", x}})}})}});
   if (fetch.is_injector()) map_put(opts, "system", vmap({{"fetch", fetch}}));
-  return direct(std::make_shared<ProjectNameSDK>(sdktest::atPath(keyedOr(opts))));
+  return direct(std::make_shared<ProjectNameSDK>(keyedOr(sdktest::atPath(opts))));
 }
 
 static std::string redirectWant(int status, const std::string& base) {
@@ -1326,7 +1381,8 @@ static void t_exchange_client_credentials() {
   // The grant posts a form body with Basic client authentication, and the
   // request carries the token.
   auto rec = std::make_shared<Rec>();
-  auto client = liveClient(rec, grantOpts(vmap({{"scope", Value(std::string("payments:read accounts"))}})));
+  auto client = liveClient(rec, grantOpts(),
+                           vmap({{"client", vmap({{"scope", Value(std::string("payments:read accounts"))}})}}));
   Value res = direct(client);
   ASSERT_TRUE(okOf(res), "grant: the request succeeds: " + errOf(res));
   ASSERT_EQ(rec->token, 1, "grant: one purchase");
@@ -1345,10 +1401,10 @@ static void t_exchange_client_credentials() {
   bought += granted(*rec, GRANT, pair, "grant: without a scope");
   ASSERT_EQ(rec->auth(2), expectAuth(client.get(), "ACCESS01"), "grant: the token serves the next request");
 
-  // An explicit clientid and clientsecret win over the chain.
+  // An explicit client.id and client.secret win over the chain.
   rec = std::make_shared<Rec>();
-  client = liveClient(rec, grantOpts(vmap({{"clientid", Value(std::string("EXPLICITID01"))},
-                                           {"clientsecret", Value(std::string("EXPLICITSECRET01"))}})));
+  client = liveClient(rec, grantOpts(), vmap({{"client", vmap({{"id", Value(std::string("EXPLICITID01"))},
+                                                            {"secret", Value(std::string("EXPLICITSECRET01"))}})}}));
   direct(client);
   bought += granted(*rec, GRANT, "EXPLICITID01:EXPLICITSECRET01", "grant: explicit client credentials");
   auto f = SecretsFeature::of(client.get());
@@ -1406,7 +1462,7 @@ static void t_exchange_client_credentials() {
 #else
   setenv("VOXGIG_GETONLY_GUARD", "TRUE", 1);
 #endif
-  auto guarded = std::make_shared<ProjectNameSDK>(sdktest::atPath(keyedOr(vmap({
+  auto guarded = std::make_shared<ProjectNameSDK>(keyedOr(sdktest::atPath(vmap({
     {"base", Value(std::string("http://127.0.0.1:9/api"))},
     {"feature", vmap({{"secrets", grantOpts()}})}}))));
   res = direct(guarded);
@@ -1491,15 +1547,15 @@ static void t_auth_off() {
     Value fopts = secretsOpts(Value::undef());
     Value extra = vmap();
     if (0 == scenario) {
-      fopts = secretsOpts(vlist({memoryProvider("APIKEY", "OFFKEY01")}));
+      fopts = secretsOpts(vlist({memoryProvider(credEnv(), "OFFKEY01")}));
     } else if (1 == scenario) {
-      map_put(extra, "apikey", Value(std::string("OFFKEY02")));
+      withCred(extra, cred("OFFKEY02"));
     } else {
       rec->script = {401};
-      fopts = secretsOpts(vlist({memoryProvider("APIKEY", "OFFREFRESH01")}),
+      fopts = secretsOpts(vlist({memoryProvider(credEnv(), "OFFREFRESH01")}),
                           vmap({{"exchange", exchangeOn()}}));
     }
-    if (declared) map_put(extra, "auth", Value(nullptr));
+    if (declared) map_put(extra, "auth", vmap({{"active", Value(false)}}));
 
     auto client = liveClient(rec, fopts, extra);
     direct(client);
@@ -1551,7 +1607,7 @@ static void t_refusal_reads_bare() {
 
   auto rec = std::make_shared<Rec>();
   rec->script = {401};
-  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "BAREKEY01")})));
+  auto client = liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "BAREKEY01")})));
   std::string msg = refusal(client);
   ASSERT_TRUE(bare(msg), "bare: resolved: expected a bare message, got: " + msg);
   ASSERT_EQ(rec->auth(0), expectAuth(client.get(), "BAREKEY01"), "bare: resolved: the chain's key was sent");
@@ -1559,7 +1615,7 @@ static void t_refusal_reads_bare() {
 
   rec = std::make_shared<Rec>();
   rec->script = {401, 401};
-  client = liveClient(rec, secretsOpts(vlist({memoryProvider("APIKEY", "BAREREFRESH01")}),
+  client = liveClient(rec, secretsOpts(vlist({memoryProvider(credEnv(), "BAREREFRESH01")}),
                                        vmap({{"exchange", exchangeOn()}})));
   msg = refusal(client);
   ASSERT_TRUE(bare(msg), "bare: purchased: expected a bare message, got: " + msg);
@@ -1591,16 +1647,16 @@ int main() {
   }
 
   // Where the API's scheme signs, each client is pinned to one placing a key.
-  if (fhKeyed(Value::undef()).is_undef()) {
-    std::cout << "  SKIP [secrets]: " << fhUnkeyed << "\n";
+  if (sdktest::keyed(vmap(), sdktest::PLACING).is_undef()) {
+    std::cout << "  SKIP [secrets]: " << sdktest::UNKEYED << "\n";
   }
   else {
-    RUN(t_inactive_apikey_as_before);
-    RUN(t_inactive_no_apikey_no_header);
-    RUN(t_apikey_wins_over_chain);
-    RUN(t_omitted_apikey_defers);
-    RUN(t_empty_apikey_defers);
-    RUN(t_auth_null_suppresses);
+    RUN(t_inactive_credential_as_before);
+    RUN(t_inactive_no_credential_no_header);
+    RUN(t_credential_wins_over_chain);
+    RUN(t_omitted_credential_defers);
+    RUN(t_empty_credential_defers);
+    RUN(t_auth_off_suppresses);
     RUN(t_resolved_key_paired);
     RUN(t_custom_provider_verbatim);
     RUN(t_miss_everywhere_no_header);
@@ -1630,11 +1686,11 @@ int main() {
     RUN(t_exchange_other_status_not_expiry);
     RUN(t_exchange_statuses_configurable);
     RUN(t_exchange_fields_configurable);
-    RUN(t_exchange_explicit_apikey_spent_first);
-    RUN(t_exchange_expired_apikey_falls_through);
+    RUN(t_exchange_explicit_credential_spent_first);
+    RUN(t_exchange_expired_credential_falls_through);
     RUN(t_exchange_no_refresh_is_error);
     RUN(t_exchange_failing_endpoint_surfaces_refusal);
-    RUN(t_exchange_auth_null_suppresses);
+    RUN(t_exchange_auth_off_suppresses);
     RUN(t_exchange_test_mode_buys_nothing);
     RUN(t_exchange_redirect_refused);
     RUN(t_exchange_redirect_same_origin);

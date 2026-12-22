@@ -148,16 +148,18 @@ ${'header' !== spec.where ? '' : `
     return spec;
   }
 `}
-  // Public APIs that need no auth omit the options.auth block entirely, and
-  // \`auth: null\` is the documented way to suppress a credential outright.
-  if (is_nullish(option(ctx, OPTION("auth")))) {
+  // A client with auth switched off sends no credential.
+  Value active = option(ctx, OPTION("auth.active"));
+  if (active.is_bool() && !active.as_bool()) {
 ${clear(spec.where, 'CRED_NAME', 4)}
     credentialMark(ctx, false);
     return spec;
   }
+
+  Value scheme = authScheme(ctx);
 ${!spec.signed ? '' : `
   // A signing scheme places no credential: the hmac feature signs each attempt.
-  if ("hmac" == as_str(getp(option(ctx, DERIVED().scheme), "kind"))) {
+  if ("hmac" == as_str(getp(scheme, "kind"))) {
 ${clear(spec.where, 'CRED_NAME', 4)}
     return spec;
   }
@@ -177,27 +179,24 @@ ${clear(spec.where, 'CRED_NAME', 4)}
 ${clear(spec.where, 'CRED_NAME', 4)}
   }
 
-  Value apikey = option(ctx, OPTION("apikey"));
-  bool skip = is_nullish(apikey) || (apikey.is_string() && apikey.as_string().empty());
+  Value cred = slotOption(ctx, scheme);
+  bool skip = is_nullish(cred) || (cred.is_string() && cred.as_string().empty());
 `
 
   const basicBlock = !withBasic ? '' : `
-  // True HTTP Basic Auth joins the two credentials, base64-encoded - a single
-  // token in the header (the branch below) can never authenticate against
-  // an API that actually checks \`Authorization: Basic base64(user:pass)\`.
-  // The password may be empty (RFC 7617): Lob, for one, documents the key as
-  // the user with a blank password (\`curl -u key:\`).
-  if (is_true(option(ctx, OPTION("auth.basic")))) {
-    Value secret = option(ctx, OPTION("password"));
-    bool noSecret = is_nullish(secret) || (secret.is_string() && secret.as_string().empty());
+  // HTTP Basic joins the user and the password, base64-encoded. The password
+  // may be empty (RFC 7617): Lob, for one, documents the key as the user with
+  // a blank password (\`curl -u key:\`).
+  if ("basic" == as_str(getp(scheme, "kind"))) {
+    Value secret = slotOption(ctx, scheme, "pass");
 
     if (skip) {
 ${clear(spec.where, 'name', 6)}
     } else {
       std::string authPrefix = as_str(option(ctx, OPTION("auth.prefix")));
       std::string b64 = cleanBase64(
-        (apikey.is_string() ? apikey.as_string() : "") + ":" +
-        (!noSecret && secret.is_string() ? secret.as_string() : ""));
+        (cred.is_string() ? cred.as_string() : "") + ":" +
+        (secret.is_string() ? secret.as_string() : ""));
       // The joined, encoded pair is a wire form neither credential's own
       // registration covers.
       ctx->utility->cleanAdd(ctx, Value(b64));
@@ -262,7 +261,7 @@ void credentialMark(CtxPtr ctx, bool sent) {
     ctx->out.extra["credential"] = vmap({{"sent", Value(true)}});
     return;
   }
-  Value needs = getp(option(ctx, DERIVED().scheme), "needs");
+  Value needs = getp(authScheme(ctx), "needs");
   if (!needs.is_list()) needs = getp(ctx->config, "needs");
   Value listed = needs.is_list() ? Value(std::make_shared<List>(*needs.as_list())) : vlist();
   auto unset = std::make_shared<List>();
@@ -270,9 +269,10 @@ void credentialMark(CtxPtr ctx, bool sent) {
     Value value = optionAt(ctx, as_str(need));
     if (!value.is_string() || value.as_string().empty()) unset->push_back(need);
   }
+  Value active = option(ctx, OPTION("auth.active"));
   ctx->out.extra["credential"] = vmap({
     {"sent", Value(false)},
-    {"off", Value(is_nullish(option(ctx, OPTION("auth"))))},
+    {"off", Value(active.is_bool() && !active.as_bool())},
     {"needs", listed},
     {"unset", Value(unset)},
   });
@@ -353,21 +353,21 @@ function clear(where: string, name: string, indent: number): string {
 
 function place(where: string): string {
   if ('query' === where) {
-    return `    map_put(query, name, Value(apikey.is_string() ? apikey.as_string() : ""));`
+    return `    map_put(query, name, Value(cred.is_string() ? cred.as_string() : ""));`
   }
 
   if ('cookie' === where) {
-    return `    cookieSet(headers, name, Value(apikey.is_string() ? apikey.as_string() : ""));`
+    return `    cookieSet(headers, name, Value(cred.is_string() ? cred.as_string() : ""));`
   }
 
   return `    std::string authPrefix = as_str(option(ctx, OPTION("auth.prefix")));
-    std::string apikeyVal = apikey.is_string() ? apikey.as_string() : "";
+    std::string credVal = cred.is_string() ? cred.as_string() : "";
     // A raw credential (empty prefix, e.g. an apiKey scheme) must go in
     // as-is; only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
     if (authPrefix.empty()) {
-      map_put(headers, name, Value(apikeyVal));
+      map_put(headers, name, Value(credVal));
     } else {
-      map_put(headers, name, Value(authPrefix + " " + apikeyVal));
+      map_put(headers, name, Value(authPrefix + " " + credVal));
     }`
 }
 

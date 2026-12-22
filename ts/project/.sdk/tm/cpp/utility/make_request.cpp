@@ -59,7 +59,7 @@ ResponsePtr makeRequest(CtxPtr ctx) {
     return response;
   }
 
-  // A caller's bare stream can be read once; read it now, within maxBuffer,
+  // A caller's bare stream can be read once; read it now, within limit.buffer,
   // so that a retry sends the same bytes. A source's stream is never buffered.
   Value bare = getp(fetchdef, "body");
   if (!spec->plan && bare.is_injector()) {

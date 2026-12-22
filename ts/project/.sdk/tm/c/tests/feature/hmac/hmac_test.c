@@ -163,7 +163,7 @@ typedef struct {
   int nstatuses;
   voxgig_value* seam;
   bool live;
-  const char* apikey;
+  const char* id;
   const char* secret;
 } Over;
 
@@ -174,9 +174,39 @@ static Over over(void) {
   o.statuses[0] = 200;
   o.nstatuses = 1;
   o.seam = cmap(2, "now", v_num(NOW), "nonce", v_str(NONCE));
-  o.apikey = APIKEY;
+  o.id = APIKEY;
   o.secret = SECRET;
   return o;
+}
+
+// The options of a client signing with the hmac scheme's id and secret.
+static voxgig_value* signer(bool test, const char* id, const char* secret, const char* base) {
+  voxgig_value* opts = credential(id, secret, scheme());
+  voxgig_value* name = getp(scheme(), "name");
+  place(opts, "test", cmap(1, "active", v_bool(test)), false);
+  place(opts, "base", v_str(base), false);
+  place(opts, "path", cmap(2, "prefix", v_str(""), "suffix", v_str("")), false);
+  place(opts, "allow", cmap(1, "op", clist(2, v_str("direct"), v_str("graphql"))), false);
+  place(opts, "auth", cmap(1, "scheme", voxgig_is_string(name) ? v_share(name) : v_str("")), false);
+  return opts;
+}
+
+// Test mode answers from the mock unless the test feature is switched off,
+// as these clients' own transport must answer.
+static voxgig_value* unmocked(voxgig_value* feature) {
+  if (!v_is_map(getpath2(shared_config(), "feature", "test"))) return feature;
+  voxgig_value* off = cmap(1, "active", v_bool(false));
+  if (v_is_list(feature)) {
+    voxgig_value* items = v_clone(feature);
+    setp(off, "name", v_str("test"));
+    voxgig_list_push(voxgig_as_list(items), off);
+    return items;
+  }
+  if (!v_is_map(feature)) return feature;
+  voxgig_value* out = cmap(1, "test", off);
+  voxgig_map* m = voxgig_as_map(feature);
+  for (size_t i = 0; i < m->len; i++) setp(out, m->entries[i].key, m->entries[i].value);
+  return out;
 }
 
 // A client of the hmac scheme whose transport records what it is sent and
@@ -188,18 +218,10 @@ static ProjectNameSDK* client(Over o, Wire* w, PNError** err) {
   w->nstatuses = o.nstatuses;
   voxgig_value* system = v_is_map(o.seam) ? o.seam : v_map();
   setp(system, "fetch", vfn(wire_fetch, w));
-  voxgig_value* name = getp(scheme(), "name");
-  return projectname_sdk_new(at_path(cmap(10,
-    "test", cmap(1, "active", v_bool(!o.live)),
-    "apikey", v_str(o.apikey),
-    "secret", v_str(o.secret),
-    "base", v_str(BASE),
-    "prefix", v_str(""),
-    "suffix", v_str(""),
-    "allow", cmap(1, "op", v_str("direct,graphql")),
-    "auth", cmap(1, "scheme", voxgig_is_string(name) ? v_share(name) : v_str("")),
-    "system", system,
-    "feature", o.feature)), err);
+  voxgig_value* opts = signer(!o.live, o.id, o.secret, BASE);
+  place(opts, "system", system, false);
+  place(opts, "feature", unmocked(o.feature), false);
+  return projectname_sdk_new(at_path(opts), err);
 }
 
 static voxgig_value* direct(ProjectNameSDK* sdk, const char* method, const char* body,
@@ -244,7 +266,7 @@ static bool same(const char* a, const char* b) {
 }
 
 static voxgig_value* retry(void) {
-  return cmap(4, "active", v_bool(true), "minDelay", v_int(1), "maxDelay", v_int(1),
+  return cmap(3, "active", v_bool(true), "delay", cmap(2, "min", v_int(1), "max", v_int(1)),
     "jitter", v_bool(false));
 }
 
@@ -493,17 +515,9 @@ static void t_redirect_signed_afresh(void) {
 
   char base[64];
   snprintf(base, sizeof(base), "http://127.0.0.1:%d", ntohs(addr.sin_port));
-  voxgig_value* name = getp(scheme(), "name");
-  ProjectNameSDK* sdk = projectname_sdk_new(at_path(cmap(9,
-    "test", cmap(1, "active", v_bool(false)),
-    "apikey", v_str(APIKEY),
-    "secret", v_str(SECRET),
-    "base", v_str(base),
-    "prefix", v_str(""),
-    "suffix", v_str(""),
-    "allow", cmap(1, "op", v_str("direct,graphql")),
-    "auth", cmap(1, "scheme", voxgig_is_string(name) ? v_share(name) : v_str("")),
-    "feature", cmap(1, "hmac", cmap(1, "active", v_bool(true))))), NULL);
+  voxgig_value* opts = signer(false, APIKEY, SECRET, base);
+  place(opts, "feature", cmap(1, "hmac", cmap(1, "active", v_bool(true))), false);
+  ProjectNameSDK* sdk = projectname_sdk_new(at_path(opts), NULL);
   CHECK(NULL != sdk, "redirect: a live client");
   if (NULL == sdk) {
     kill(server, SIGKILL);
@@ -637,17 +651,9 @@ static void t_redirect_left_never_signed_again(void) {
 
   char base[64];
   snprintf(base, sizeof(base), "http://127.0.0.1:%d", port[0]);
-  voxgig_value* name = getp(scheme(), "name");
-  ProjectNameSDK* sdk = projectname_sdk_new(at_path(cmap(9,
-    "test", cmap(1, "active", v_bool(false)),
-    "apikey", v_str(APIKEY),
-    "secret", v_str(SECRET),
-    "base", v_str(base),
-    "prefix", v_str(""),
-    "suffix", v_str(""),
-    "allow", cmap(1, "op", v_str("direct,graphql")),
-    "auth", cmap(1, "scheme", voxgig_is_string(name) ? v_share(name) : v_str("")),
-    "feature", cmap(1, "hmac", cmap(1, "active", v_bool(true))))), NULL);
+  voxgig_value* opts = signer(false, APIKEY, SECRET, base);
+  place(opts, "feature", cmap(1, "hmac", cmap(1, "active", v_bool(true))), false);
+  ProjectNameSDK* sdk = projectname_sdk_new(at_path(opts), NULL);
   CHECK(NULL != sdk, "chain: a live client");
   if (NULL == sdk) {
     kill(server, SIGKILL);
@@ -832,7 +838,7 @@ static void t_seam_in_test_mode_only(void) {
 static void t_test_client_unsigned(void) {
   if (skipped(no_scheme())) return;
   Over o = over();
-  o.apikey = "";
+  o.id = "";
   o.secret = "";
   Wire w;
   ProjectNameSDK* sdk = client(o, &w, NULL);
@@ -862,7 +868,7 @@ static void t_nothing_reaches_a_diagnostic(void) {
   if (skipped(no_scheme())) return;
   const char* canary[2] = { "CANARY-ID-r4t7y1u3i9", "CANARY-SECRET-o2p5a8s1d4" };
   Over o = over();
-  o.apikey = canary[0];
+  o.id = canary[0];
   o.secret = canary[1];
   int64_t statuses[4] = { 200, 401, 200, 401 };
   memcpy(o.statuses, statuses, sizeof(statuses));

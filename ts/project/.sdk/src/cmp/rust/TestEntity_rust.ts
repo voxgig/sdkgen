@@ -147,17 +147,16 @@ const TestEntity = cmp(function TestEntity(props: any) {
     ? `\n        ("${ENVVAR.apikey}", Value::str("")),${authSecret ? `\n        ("${ENVVAR.secret}", Value::str("")),` : ''}`
     : ''
   const apikeyLiveField = authActive
-    ? `("apikey", getp(&env, "${ENVVAR.apikey}"))${authSecret ? `, ("secret", getp(&env, "${ENVVAR.secret}"))` : ''}`
+    ? `credential(getp(&env, "${ENVVAR.apikey}"), ${authSecret ? `getp(&env, "${ENVVAR.secret}")` : 'Value::Noval'}, None)`
     : ''
 
   const svars = fact(model.main[KIT], 'server')
   const serverEnvEntry = svars
     .map((v: any) => `\n        ("${ENVVAR.server[v.name]}", Value::str(${JSON.stringify(v.dflt)})),`).join('')
   const serverLiveEntry = 0 === svars.length ? '' :
-    `("server", jo(vec![${svars
-      .map((v: any) => `("${v.name}", getp(&env, "${ENVVAR.server[v.name]}"))`).join(', ')}]))`
-  const serverLiveField = '' === serverLiveEntry ? '' :
-    ('' === apikeyLiveField ? serverLiveEntry : ', ' + serverLiveEntry)
+    `jo(vec![("server", jo(vec![("variable", jo(vec![${svars
+      .map((v: any) => `("${v.name}", getp(&env, "${ENVVAR.server[v.name]}"))`).join(', ')}]))]))])`
+  const serverLiveField = '' === serverLiveEntry ? '' : ',\n                ' + serverLiveEntry
 
   const idnames = [...new Set([...buildIdNames(entity, basicflow),
     ...(dofile ? buildIdNames(entity, fileflow) : [])])]
@@ -440,7 +439,7 @@ ${fixtureIdentity(entity)}
             // client, it does not redirect it.
             &ja(vec![
                 live_client_options(),
-                jo(vec![${apikeyLiveField}${serverLiveField}]),
+                ${'' === apikeyLiveField ? 'Value::empty_map()' : apikeyLiveField}${serverLiveField},
                 // A NON-NODE later entry REPLACES the accumulated map in
                 // vs::merge, and the normal call passes Value::Noval - so a
                 // a bare extra discarded live_client_options() and the
@@ -1114,7 +1113,7 @@ const GENERATE_OP: Record<string, OpGen> = {
 // A failed operation fails a stream as it fails the operation: a transport
 // failure, and a hook that rejects the call. The caller's ctrl stays its own.
 // An invalid request fails with validate's own error, before it is sent, and
-// an onInvalid that panics leaves that error as it is. A rust hook cannot
+// a sink that panics leaves that error as it is. A rust hook cannot
 // throw, so there is no throwing-hook case.
 function failureTests(rustcrate: string, entity: ModelEntity, evar: string, method: string): string {
   const feature = (name: string) =>
@@ -1188,13 +1187,13 @@ fn ${evar}_entity_validate() {
     }
     let called = Rc::new(std::cell::Cell::new(0));
     let seen = called.clone();
-    let on_invalid = ${rustcrate}::core::helpers::vfn(move |_: &Value| -> Value {
+    let sink = ${rustcrate}::core::helpers::vfn(move |_: &Value| -> Value {
         seen.set(seen.get() + 1);
-        panic!("onInvalid failure")
+        panic!("sink failure")
     });
     let client = test_sdk(Value::Noval, at_path(&jo(vec![(
         "feature",
-        jo(vec![("validate", jo(vec![("active", Value::Bool(true)), ("onInvalid", on_invalid)]))]),
+        jo(vec![("validate", jo(vec![("active", Value::Bool(true)), ("sink", sink)]))]),
     )])));
     let err = client
         .${method}(Value::Noval)
@@ -1202,7 +1201,7 @@ fn ${evar}_entity_validate() {
         .err()
         .expect("an invalid request should fail");
     assert_eq!(err.code, "validate_failed");
-    assert_eq!(called.get(), 1, "onInvalid was not called once");
+    assert_eq!(called.get(), 1, "the sink was not called once");
 }
 `
   }

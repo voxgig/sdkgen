@@ -67,6 +67,15 @@ using OpMapPtr = std::shared_ptr<OpMap>;
 // slot, the path a caller sets it at, the generator's path where the model
 // moved it, the earlier paths a caller is refused at, its flags, and for an
 // option that is off, its default and whether it is retired.
+// The form an earlier release took an option in: where, of what kind, and
+// the code and words a caller who sets it so is refused with.
+struct OptionEarlier {
+  std::string at;
+  std::string from;
+  std::string code;
+  std::string text;
+};
+
 struct OptionEntry {
   std::string id;
   size_t slot = 0;
@@ -77,6 +86,9 @@ struct OptionEntry {
   bool required = false;
   bool secret = false;
   Value retired = Value::undef();
+  // Why no scheme of the SDK reads a value set here.
+  Value unused = Value::undef();
+  std::optional<OptionEarlier> earlier;
   Value dflt = Value::undef();
   std::string feature;
   std::string key;
@@ -111,6 +123,7 @@ std::string optionPath(const std::string& id);
 bool allows(const Value& set, const std::string& item);
 [[deprecated("use allows(allowSet(names), item)")]]
 bool allowed(const Value& names, const std::string& item);
+std::string allowText(const Value& list);
 std::string headerValue(const Value& headers, const std::string& name);
 bool isBinaryResponse(const Value& point, const std::string& declared);
 SdkErrorPtr unreadableBody(CtxPtr ctx, int status, const Value& headers, const Value& text,
@@ -1251,10 +1264,8 @@ public:
   explicit SdkClient(const Value& options_);
   virtual ~SdkClient() = default;
 
-  // A copy of the validated options, as ts's options() returns; optionsMap()
-  // is the same copy.
+  // A copy of the validated options, as ts's options() returns.
   Value options();
-  Value optionsMap();
   UtilityPtr getUtility();
   CtxPtr getRootCtx() { return rootctx; }
 
@@ -1706,12 +1717,10 @@ inline SdkClient::SdkClient(const Value& options_) {
   utility->featureHook(rootctx, "PostConstruct");
 }
 
-inline Value SdkClient::optionsMap() {
+inline Value SdkClient::options() {
   Value out = Struct::clone(_options);
   return out.is_map() ? out : vmap();
 }
-
-inline Value SdkClient::options() { return optionsMap(); }
 
 inline UtilityPtr SdkClient::getUtility() { return utility->copy(); }
 
@@ -1749,7 +1758,7 @@ inline Value SdkClient::prepare(const Value& fetchargs_) {
     throw ctx->makeError("spec_method_allow",
         "Method \"" + method + "\" not allowed by SDK option " +
         util::optionPath("allow.method") + " value: \"" +
-        as_str(util::option(ctx, util::OPTION("allow.method"))) + "\"");
+        util::allowText(util::option(ctx, util::OPTION("allow.method"))) + "\"");
   }
 
   Value params = u->directParams(ctx, path, Helpers::toMapAny(getp(fetchargs, "params")));
@@ -1807,7 +1816,7 @@ inline bool SdkClient::opAllowed(const std::string& op) {
 }
 
 inline Value SdkClient::opDenied(const std::string& op) {
-  std::string a = as_str(util::option(rootctx, util::OPTION("allow.op")));
+  std::string a = util::allowText(util::option(rootctx, util::OPTION("allow.op")));
   Value out = vmap();
   map_put(out, "ok", Value(false));
   map_put(out, "err", vmap({{"message", Value(

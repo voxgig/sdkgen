@@ -4544,316 +4544,7 @@ const AUTHNULL_LANES: {
     { ok: boolean, out: string, phase?: string, timedOut?: boolean }
     | { skip: string }
     | null,
-}[] = [
-  {
-    target: 'c',
-    needs: 'make and a C compiler',
-    probe: 'tests/authnull_probe.c',
-    source: `/* \`auth: null\` must suppress an explicit apikey IN THE HEADER prepareAuth
- * writes - not merely in the options map.
- *
- * An options-level assertion is not enough: lean's prepareAuth never reads
- * options.auth at all, so a port of that shape passes an options check while
- * still transmitting the credential. This drives the real makeOptions (through
- * the client constructor) and then the real prepare_auth, and asserts on what
- * lands in spec->headers - which is what makeRequest sends.
- *
- * The baseline fails loudly if an ordinary apikey stops being sent, because
- * the suppression alone cannot fail visibly: with no apikey nothing goes on
- * the wire either way. */
-#include "sdk.h"
-
-#include <stdbool.h>
-#include <stdio.h>
-#include <string.h>
-
-static int fails = 0;
-
-static void fail(const char* msg, const char* got) {
-  printf("FAIL: %s%s%s\\n", msg, got ? " - sent " : "", got ? got : "");
-  fails++;
-}
-
-/* Build a client from opts, run the real prepare_auth, and report whether the
- * authorization header is present plus what it holds.
- *
- * *ok is set false when prepare_auth ERRORED. That matters as much as the
- * header: a suppressed path that fails before writing anything leaves no
- * header, which is indistinguishable from a successful suppression, and this
- * would pass on a broken SDK. The baseline cannot catch it, since it
- * exercises different options. */
-static const char* authheader(voxgig_value* sdkopts, bool* ok, bool* present) {
-  DemoSDK* client = test_sdk(v_undef(), sdkopts);
-  Utility* utility = sdk_get_utility(client);
-
-  CtxSpec cs;
-  memset(&cs, 0, sizeof(cs));
-  cs.opname = "load";
-  cs.client = client;
-  cs.utility = utility;
-  Context* ctx = make_context_util(cs, sdk_get_root_ctx(client));
-
-  ctx->spec = spec_new(cmap(2, "headers", v_map(), "step", v_str("s")));
-
-  PNError* err = NULL;
-  prepare_auth_util(ctx, &err);
-  if (ok) *ok = (NULL == err);
-
-  /* Presence separately from value: a present-but-EMPTY header is not
-   * suppression, and get_str alone cannot tell the two apart. */
-  if (present) {
-    *present = voxgig_is_map(ctx->spec->headers)
-      && NULL != voxgig_map_get(voxgig_as_map(ctx->spec->headers), "authorization");
-  }
-
-  return get_str(ctx->spec->headers, "authorization");
-}
-
-int main(void) {
-  voxgig_value* plain = cmap(1, "apikey", v_str("OPTKEY01"));
-  bool baseok = false;
-  bool basepresent = false;
-  const char* base = authheader(plain, &baseok, &basepresent);
-  if (!baseok) {
-    fail("baseline broken: prepare_auth errored", NULL);
-  }
-  if (!basepresent || NULL == base || 0 != strcmp(base, "OPTKEY01")) {
-    fail("baseline broken: an ordinary apikey was not sent", base);
-  }
-
-  voxgig_value* supp = cmap(2, "apikey", v_str("OPTKEY01"), "auth", voxgig_new_null());
-  bool suppok = false;
-  bool supppresent = false;
-  const char* got = authheader(supp, &suppok, &supppresent);
-  if (!suppok) {
-    fail("prepare_auth errored on the suppressed path, so nothing was proved", NULL);
-  }
-  if (supppresent) {
-    fail("auth null did not suppress the credential - header still present", got);
-  }
-
-  printf("auth-null probe: %s\\n", 0 == fails ? "ok" : "FAILED");
-  return 0 == fails ? 0 : 1;
-}
-`,
-    exec: (sdkroot) => {
-      const make = toolchain('make')
-
-      const configured = process.env.CC
-      const cc = null == configured || '' === configured
-        ? (toolchain('cc') || toolchain('gcc'))
-        : toolchain(configured)
-      if (null == make || null == cc) return null
-
-      const built = run(make, ['CC=' + cc, 'tests/authnull_probe.out'], sdkroot)
-      if (!built.ok) return { ...built, phase: 'build' }
-      return run(Path.join(sdkroot, 'tests', 'authnull_probe.out'), [], sdkroot)
-    },
-  },
-  {
-    target: 'cpp',
-    needs: 'make and a C++ compiler',
-    probe: 'test/authnull_probe.cpp',
-    source: `// \`auth: null\` must suppress an explicit apikey IN THE HEADER prepareAuth
-// writes - not merely in the options map.
-//
-// An options-level assertion is not enough: lean's prepareAuth never reads
-// options.auth at all, so a port of that shape passes an options check while
-// still transmitting the credential. This drives the real makeOptions (through
-// the client constructor) and then the real prepareAuth, and asserts on what
-// lands in spec->headers - which is what makeRequest sends.
-//
-// The baseline fails loudly if an ordinary apikey stops being sent, because
-// the suppression alone cannot fail visibly: with no apikey nothing goes on
-// the wire either way.
-#include "runner_support.hpp"
-
-#include <cstdio>
-#include <string>
-
-using namespace sdk;
-
-static int fails = 0;
-
-static void fail(const char* msg, const std::string& got) {
-  std::printf("FAIL: %s%s%s\\n", msg, got.empty() ? "" : " - sent ", got.c_str());
-  fails++;
-}
-
-// Build a client from opts, run the real prepareAuth, and report BOTH whether
-// the authorization header is present and what it holds. Presence is returned
-// separately because a present-but-EMPTY header is not suppression - returning
-// only the string would make "" mean both "absent" and "sent empty", and the
-// second would read as a pass.
-struct AuthResult {
-  bool present = false;
-  std::string value;
-  // Set false when prepareAuth returned nothing, i.e. it failed. That matters
-  // as much as the header: a suppressed path that fails before writing leaves
-  // no header, which is indistinguishable from a successful suppression, and
-  // this would pass on a broken SDK. The baseline cannot catch it, since it
-  // exercises different options.
-  bool ok = false;
-};
-
-static AuthResult authheader(const Value& sdkopts) {
-  auto client = std::make_shared<DemoSDK>(sdkopts);
-  auto utility = client->getUtility();
-
-  Value ctxmap = vmap();
-  map_put(ctxmap, "opname", Value(std::string("load")));
-  map_put(ctxmap, "spec", vmap());
-
-  CtxPtr ctx = rs::make_ctx_from_map(ctxmap, client, utility);
-  Value specmap = vmap();
-  map_put(specmap, "headers", vmap());
-  map_put(specmap, "step", Value(std::string("s")));
-  ctx->spec = std::make_shared<Spec>(specmap);
-
-  SpecPtr got = utility->prepareAuth(ctx);
-
-  Value h = ctx->spec->headers;
-  AuthResult out;
-  out.ok = (nullptr != got);
-  out.present = map_contains(h, "authorization");
-  if (out.present) {
-    Value a = mapget(h, "authorization");
-    out.value = a.is_string() ? a.as_string() : std::string();
-  }
-  return out;
-}
-
-int main() {
-  Value plain = vmap();
-  map_put(plain, "apikey", Value(std::string("OPTKEY01")));
-  AuthResult base = authheader(plain);
-  if (!base.ok) {
-    fail("baseline broken: prepareAuth failed", "");
-  }
-  if (!base.present || "OPTKEY01" != base.value) {
-    fail("baseline broken: an ordinary apikey was not sent", base.value);
-  }
-
-  Value supp = vmap();
-  map_put(supp, "apikey", Value(std::string("OPTKEY01")));
-  map_put(supp, "auth", Value(nullptr));
-  AuthResult got = authheader(supp);
-  if (!got.ok) {
-    fail("prepareAuth failed on the suppressed path, so nothing was proved", "");
-  }
-  if (got.present) {
-    fail("auth null did not suppress the credential - header still present", got.value);
-  }
-
-  std::printf("auth-null probe: %s\\n", 0 == fails ? "ok" : "FAILED");
-  return 0 == fails ? 0 : 1;
-}
-`,
-    exec: (sdkroot) => {
-      const make = toolchain('make')
-
-      // Same reasoning as the c lane: a configured CXX that does not resolve
-      // is a SKIP rather than a silent substitution, and the resolved path is
-      // passed to make so it cannot pick a different compiler than was probed.
-      const configured = process.env.CXX
-      const cxx = null == configured || '' === configured
-        ? (toolchain('g++') || toolchain('c++') || toolchain('clang++'))
-        : toolchain(configured)
-      if (null == make || null == cxx) return null
-
-      const built = run(make, ['-j2', 'CXX=' + cxx, 'test/authnull_probe.out'], sdkroot)
-      if (!built.ok) return { ...built, phase: 'build' }
-      return run(Path.join(sdkroot, 'test', 'authnull_probe.out'), [], sdkroot)
-    },
-  },
-  {
-    target: 'rust',
-    needs: 'cargo',
-    probe: 'tests/authnull_probe.rs',
-    source: `#![allow(unused_imports)]
-use std::cell::RefCell;
-use std::rc::Rc;
-
-use demo_sdk::core::helpers::{getp, ja, jo, json_thunk, to_map};
-use demo_sdk::utility::voxgigstruct as vs;
-use demo_sdk::{DemoEntity, DemoSDK, Value};
-
-// Returns (header present, header value, transport was reached).
-//
-// The third matters as much as the first: if the suppressed path fails before
-// the transport runs, "no header" is indistinguishable from a successful
-// suppression, and this would pass on a broken SDK. The baseline cannot catch
-// that, since it exercises different options.
-fn wire(opts: Vec<(&str, Value)>) -> (bool, Value, bool) {
-    let seen: Rc<RefCell<Value>> = Rc::new(RefCell::new(Value::Noval));
-    let called: Rc<RefCell<bool>> = Rc::new(RefCell::new(false));
-    let s = seen.clone();
-    let c = called.clone();
-    let mock = Value::func(move |_inj, args, _r, _st| {
-        *c.borrow_mut() = true;
-        let init = vs::get_elem(args, &Value::Num(1.0), Value::Noval);
-        *s.borrow_mut() = getp(&init, "headers");
-        jo(vec![
-            ("status", Value::Num(200.0)),
-            ("statusText", Value::str("OK")),
-            ("headers", Value::empty_map()),
-            ("json", json_thunk(jo(vec![("id", Value::str("p1"))]))),
-        ])
-    });
-
-    let mut all = opts;
-    all.push(("base", Value::str("http://localhost:8080")));
-    all.push(("system", jo(vec![("fetch", mock)])));
-    let client = DemoSDK::new(jo(all)).unwrap();
-    let _ = client.planet(Value::Noval).create(jo(vec![("name", Value::str("p1"))]), Value::Noval);
-
-    let h = seen.borrow().clone();
-    let auth = match &h {
-        Value::Map(m) => m.borrow().get("authorization").cloned(),
-        _ => None,
-    };
-    let was_called = *called.borrow();
-    (auth.is_some(), auth.unwrap_or(Value::Noval), was_called)
-}
-
-#[test]
-fn authnull_probe() {
-    // Baseline: an ordinary apikey must be sent, else this proves nothing.
-    let (had, val, called) = wire(vec![("apikey", Value::str("OPTKEY01"))]);
-    assert!(called, "baseline broken: the request never reached the transport");
-    assert!(had, "baseline broken: an ordinary apikey was not sent");
-    assert_eq!(val, Value::str("OPTKEY01"));
-
-    // The suppression, against an explicit credential.
-    let (had2, val2, called2) = wire(vec![
-        ("apikey", Value::str("OPTKEY01")),
-        ("auth", Value::Null),
-    ]);
-    assert!(called2,
-        "the request never reached the transport, so nothing was proved about \\
-         suppression - the suppressed path failed earlier");
-    assert!(!had2, "auth null did not suppress the credential - sent {:?}", val2);
-
-    // And it survives validation rather than becoming the optspec default.
-    let client = DemoSDK::new(jo(vec![
-        ("apikey", Value::str("OPTKEY01")),
-        ("auth", Value::Null),
-    ])).unwrap();
-    let om = client.options_map();
-    let a = match &om {
-        Value::Map(m) => m.borrow().get("auth").cloned(),
-        _ => None,
-    };
-    assert_eq!(a, Some(Value::Null), "options.auth is {:?}, not Null", a);
-}
-`,
-    exec: (sdkroot) => {
-      const cargo = toolchain('cargo')
-      if (null == cargo) return null
-      return run(cargo, ['test', '--test', 'authnull_probe'], sdkroot)
-    },
-  },
-]
+}[] = []
 
 
 describe('the elixir secrets feature runs from a generated SDK', () => {
@@ -5577,7 +5268,7 @@ const AUTHNULL_NOT_APPLICABLE = ['go-cli', 'go-mcp', 'py-data']
 
 // Targets that refuse `auth: null` and switch auth off with `auth.active`,
 // which their own lanes pin.
-const AUTHNULL_REFUSED = ['ts', 'js', 'go', 'java', 'py', 'rb', 'php', 'perl', 'lua', 'clojure', 'csharp', 'elixir', 'kotlin', 'ocaml', 'scala', 'swift', 'zig']
+const AUTHNULL_REFUSED = ['ts', 'js', 'go', 'java', 'py', 'rb', 'php', 'perl', 'lua', 'c', 'clojure', 'cpp', 'csharp', 'elixir', 'kotlin', 'ocaml', 'rust', 'scala', 'swift', 'zig']
 
 
 // The lists above are only worth having if something holds them to the
@@ -6814,7 +6505,7 @@ const CLOSED_OPTIONS_LANES: ClosedOptionsLane[] = [
       return [{
         file: Path.join('_probe', 'options_probe.c'),
         text: '#include "core/api.h"\n\nvoid probe(void) {\n  ' + sdk + '* client = test_sdk(NULL, NULL);\n' +
-          '  voxgig_value* held = sdk_options_map(client);\n' +
+          '  voxgig_value* held = sdk_options(client);\n' +
           '  client->options = held;\n}\n',
         said: /no member named .options./,
       }]
@@ -6956,7 +6647,7 @@ const MIGRATION_TESTS: Record<string, string> = {
 
 // The targets whose clients refuse a credential option no scheme reads. A port
 // adds its target here, and its probe to MIGRATION_PROBES where ts's is not it.
-const UNUSED_TARGETS = ['ts', 'js', 'go', 'java', 'py', 'rb', 'php', 'perl', 'lua', 'clojure', 'csharp', 'kotlin', 'scala', 'swift', 'zig', 'ocaml', 'elixir']
+const UNUSED_TARGETS = ['ts', 'js', 'go', 'java', 'py', 'rb', 'php', 'perl', 'lua', 'clojure', 'csharp', 'kotlin', 'scala', 'swift', 'zig', 'ocaml', 'elixir', 'rust', 'c', 'cpp']
 const UNUSED_TITLE = 'a client refuses a credential option no scheme reads, naming why'
 
 
@@ -7484,6 +7175,166 @@ const CLOJURE_MIGRATION_PROBE = `
 (System/exit 0)
 `
 
+
+const RUST_MIGRATION_PROBE = `use std::fs;
+
+use SDK_CRATE::core::helpers::{getp, jo, vfn};
+use SDK_CRATE::utility::voxgigstruct::{jsonify, JsonFlags};
+use SDK_CRATE::{json_parse, SDK_TYPE, Value};
+
+fn live(node: Value) -> Value {
+    match &node {
+        Value::Str(s) if "#FN" == s => vfn(|_| Value::Noval),
+        Value::Map(m) => {
+            let keys: Vec<String> = m.borrow().keys().cloned().collect();
+            for key in keys {
+                let val = m.borrow().get(&key).cloned().unwrap_or(Value::Noval);
+                m.borrow_mut().insert(key, live(val));
+            }
+            node
+        }
+        Value::List(l) => {
+            let items: Vec<Value> = l.borrow().iter().cloned().map(live).collect();
+            *l.borrow_mut() = items;
+            node
+        }
+        _ => node,
+    }
+}
+
+#[test]
+fn migration_probe() {
+    let text = fs::read_to_string("migration-cases.json").expect("migration-cases.json");
+    let Value::List(cases) = json_parse(&text).expect("the cases parse") else {
+        panic!("migration-cases.json holds no list of cases");
+    };
+    let flags = JsonFlags { indent: 0, offset: 0 };
+    for c in cases.borrow().iter() {
+        let name = getp(c, "name");
+        let out = match SDK_TYPE::new(live(getp(c, "opts"))) {
+            Ok(_) => jo(vec![("name", name), ("made", Value::Bool(true))]),
+            Err(err) => jo(vec![
+                ("name", name),
+                ("code", Value::str(err.code.clone())),
+                ("message", Value::str(err.msg.clone())),
+            ]),
+        };
+        println!("migration {}", jsonify(&out, Some(&flags)));
+    }
+}
+`
+
+const C_MIGRATION_PROBE = `#include "ctest.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+
+static voxgig_value* noop(void* ud, voxgig_value* args) {
+  (void)ud;
+  (void)args;
+  return voxgig_new_undef();
+}
+
+static voxgig_value* live(voxgig_value* node) {
+  if (voxgig_is_string(node) && 0 == strcmp(voxgig_as_string(node), "#FN")) return vfn(noop, NULL);
+  if (voxgig_is_map(node)) {
+    voxgig_map* m = voxgig_as_map(node);
+    for (size_t i = 0; i < m->len; i++) m->entries[i].value = live(m->entries[i].value);
+  } else if (voxgig_is_list(node)) {
+    voxgig_list* l = voxgig_as_list(node);
+    for (size_t i = 0; i < l->len; i++) l->items[i] = live(l->items[i]);
+  }
+  return node;
+}
+
+int main(void) {
+  FILE* f = fopen("migration-cases.json", "rb");
+  if (NULL == f) {
+    fprintf(stderr, "migration-cases.json is missing\\n");
+    return 1;
+  }
+  fseek(f, 0, SEEK_END);
+  long size = ftell(f);
+  fseek(f, 0, SEEK_SET);
+  char* text = (char*)calloc((size_t)size + 1, 1);
+  size_t got = fread(text, 1, (size_t)size, f);
+  fclose(f);
+  text[got] = '\\0';
+  voxgig_value* cases = json_parse(text);
+  if (!voxgig_is_list(cases)) {
+    fprintf(stderr, "migration-cases.json holds no list of cases\\n");
+    return 1;
+  }
+  voxgig_list* cl = voxgig_as_list(cases);
+  for (size_t i = 0; i < cl->len; i++) {
+    voxgig_value* name = getp(cl->items[i], "name");
+    PNError* err = NULL;
+    SDK_TYPE* made = SDK_NEW(live(getp(cl->items[i], "opts")), &err);
+    voxgig_value* out = NULL != made ? cmap(2, "name", name, "made", v_bool(true))
+      : cmap(3, "name", name, "code", v_str(NULL == err ? "" : err->code),
+        "message", v_str(NULL == err ? "" : err->msg));
+    printf("migration %s\\n", voxgig_jsonify(out, cmap(1, "indent", v_int(0))));
+  }
+  return 0;
+}
+`
+
+const CPP_MIGRATION_PROBE = `#include "harness.hpp"
+
+#include <fstream>
+#include <iostream>
+#include <sstream>
+
+using namespace sdk;
+
+static Value live(const Value& node) {
+  if (node.is_string() && "#FN" == node.as_string()) {
+    vs::Injector fn = [](vs::Injection&, const Value&, const std::string&, const Value&) -> Value {
+      return Value::undef();
+    };
+    return Value(fn);
+  }
+  if (node.is_map()) {
+    std::vector<std::string> keys;
+    for (const auto& kv : *node.as_map()) keys.push_back(kv.first);
+    for (const auto& key : keys) map_put(node, key, live(mapget(node, key)));
+  } else if (node.is_list()) {
+    for (auto& item : *node.as_list()) item = live(item);
+  }
+  return node;
+}
+
+int main() {
+  std::ifstream in("migration-cases.json", std::ios::binary);
+  if (!in) {
+    std::cerr << "migration-cases.json is missing\\n";
+    return 1;
+  }
+  std::stringstream text;
+  text << in.rdbuf();
+  Value cases = vs::parse_json(text.str());
+  if (!cases.is_list()) {
+    std::cerr << "migration-cases.json holds no list of cases\\n";
+    return 1;
+  }
+  for (const auto& c : *cases.as_list()) {
+    Value out = vmap({{"name", getp(c, "name")}});
+    try {
+      SDK_TYPE made(live(getp(c, "opts")));
+      map_put(out, "made", Value(true));
+    } catch (const SdkErrorPtr& err) {
+      map_put(out, "code", Value(err->code));
+      map_put(out, "message", Value(err->msg));
+    } catch (const std::exception& err) {
+      map_put(out, "code", Value(std::string("")));
+      map_put(out, "message", Value(std::string(err.what())));
+    }
+    std::cout << "migration " << vs::jsonify(out, 0) << "\\n";
+  }
+  return 0;
+}
+`
+
 // Each case's options build one client, and the line the probe prints is the
 // refusal, or that the client was made: the zig, ocaml and elixir probes.
 const ZIG_MIGRATION_PROBE = `const std = @import("std");
@@ -7672,6 +7523,46 @@ const MIGRATION_PROBES: Record<string, (sdkroot: string) => ProbeCmd[] | null> =
     const sources = listFiles(sdkroot, '.java').filter((f) => !f.split(Path.sep).includes('test'))
     return [{ bin: javac, args: ['-d', classes, ...sources] },
       { bin: java, args: ['-cp', classes, 'MigrationProbe'], env: nestedTestEnv() }]
+  },
+  rust: (sdkroot) => {
+    const cmd = cargoTest(['--test', 'migration_probe', '--', '--nocapture'])
+    if (null == cmd) return null
+    const crate = /\[lib\]\s*name = "(\w+)"/.exec(
+      Fs.readFileSync(Path.join(sdkroot, 'Cargo.toml'), 'utf8'))?.[1]
+    const sdk = /^pub struct (\w+SDK) \{/m.exec(
+      Fs.readFileSync(Path.join(sdkroot, 'core', 'sdk.rs'), 'utf8'))?.[1]
+    ok(null != crate && null != sdk, 'rust: the SDK names no crate or client type')
+    Fs.writeFileSync(Path.join(sdkroot, 'tests', 'migration_probe.rs'),
+      RUST_MIGRATION_PROBE.replace(/SDK_CRATE/g, crate!).replace(/SDK_TYPE/g, sdk!))
+    return [cmd]
+  },
+  c: (sdkroot) => {
+    const make = toolchain('make')
+    const cc = cCompiler()
+    if (null == make || null == cc) return null
+    const made = /^(\w+SDK)\* (\w+_sdk_new)\(voxgig_value\* options, PNError\*\* err\);$/m.exec(
+      Fs.readFileSync(Path.join(sdkroot, 'core', 'sdk.h'), 'utf8'))
+    ok(null != made, 'c: the SDK declares no constructor')
+    Fs.writeFileSync(Path.join(sdkroot, 'tests', 'migration_probe.c'),
+      C_MIGRATION_PROBE.replace(/SDK_TYPE/g, made![1]).replace(/SDK_NEW/g, made![2]))
+    return [
+      { bin: make, args: ['CC=' + cc, 'tests/migration_probe.out'] },
+      { bin: Path.join(sdkroot, 'tests', 'migration_probe.out'), args: [] },
+    ]
+  },
+  cpp: (sdkroot) => {
+    const make = toolchain('make')
+    const cxx = cxxCompiler()
+    if (null == make || null == cxx) return null
+    const made = /^class (\w+SDK) : public SdkClient \{$/m.exec(
+      Fs.readFileSync(Path.join(sdkroot, 'core', 'client.hpp'), 'utf8'))
+    ok(null != made, 'cpp: the SDK declares no client class')
+    Fs.writeFileSync(Path.join(sdkroot, 'test', 'migration_probe.cpp'),
+      CPP_MIGRATION_PROBE.replace(/SDK_TYPE/g, made![1]))
+    return [
+      { bin: make, args: ['-j2', 'CXX=' + cxx, 'test/migration_probe.out'] },
+      { bin: Path.join(sdkroot, 'test', 'migration_probe.out'), args: [] },
+    ]
   },
   zig: (sdkroot) => {
     const cmd = zigTest('migration probe')
@@ -9562,7 +9453,10 @@ const CREDNAME_LANES: CredNameLane[] = [
         cmd: (sdkroot) => ({
           bin: Path.join(sdkroot, 'tests', 'primary_corpus_test.out'), args: ['prepareAuth'],
         }),
-        ran: /^PRIMARY CORPUS: 1 cases in 1 sections, 0 section\(s\) FAILED$/m,
+        // A primary that encodes or signs the key a case sends as given skips, naming why, as ts's runner does.
+        ran: new RegExp('^PRIMARY CORPUS: 1 cases in 1 sections, 0 section\\(s\\) FAILED$|' +
+          '^(?=[\\s\\S]*^PRIMARY CORPUS: 0 cases in 0 sections, 0 section\\(s\\) FAILED$)' +
+          '(?=[\\s\\S]*^PRIMARY-SKIP prepareAuth - ' + UNRAW_REASON + '$)', 'm'),
         public: /^PRIMARY-SKIP prepareAuth - this SDK's config declares no auth, so it places no credential$/m,
       },
       {
@@ -9603,7 +9497,10 @@ const CREDNAME_LANES: CredNameLane[] = [
         cmd: (sdkroot) => ({
           bin: Path.join(sdkroot, 'test', 'primary_utility_test.out'), args: ['--prepare-auth'],
         }),
-        ran: /^primary_utility_test: 1 tests, [1-9]\d* checks, 0 failures$/m,
+        // A primary that encodes or signs the key a case sends as given skips, naming why, as ts's runner does.
+        ran: new RegExp('^primary_utility_test: 1 tests, [1-9]\\d* checks, 0 failures$|' +
+          '^(?=[\\s\\S]*^primary_utility_test: 1 tests, 0 checks, 0 failures$)' +
+          '(?=[\\s\\S]*^ {2}SKIP \\[prepareAuth\\]: ' + UNRAW_REASON + '$)', 'm'),
         public: /^ {2}SKIP \[prepareAuth\]: this SDK's config declares no auth, so it places no credential$/m,
       },
       {

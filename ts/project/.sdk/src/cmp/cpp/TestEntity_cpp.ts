@@ -68,10 +68,10 @@ const TestEntity = cmp(function TestEntity(props: any) {
     (authSecret ? `,\n    {"${ENVVAR.secret}", Value("")}` : '')
   const serverEnvEntry = svars
     .map((v: any) => `,\n    {"${ENVVAR.server[v.name]}", Value(${JSON.stringify(v.dflt)})}`).join('')
-  const liveFields = (authActive ? `    map_put(liveopts, "apikey", getp(env, "${ENVVAR.apikey}"));\n` : '') +
-    (authSecret ? `    map_put(liveopts, "secret", getp(env, "${ENVVAR.secret}"));\n` : '') +
-    (0 === svars.length ? '' : `    map_put(liveopts, "server", vmap({${svars
-      .map((v: any) => `{${JSON.stringify(v.name)}, getp(env, "${ENVVAR.server[v.name]}")}`).join(', ')}}));\n`)
+  const liveFields = (authActive ? `    liveopts = sdktest::withCredential(liveopts, as_str(getp(env, "${ENVVAR.apikey}")).c_str()` +
+      (authSecret ? `,\n        as_str(getp(env, "${ENVVAR.secret}")).c_str()` : '') + `);\n` : '') +
+    (0 === svars.length ? '' : `    map_put(liveopts, "server", vmap({{"variable", vmap({${svars
+      .map((v: any) => `{${JSON.stringify(v.name)}, getp(env, "${ENVVAR.server[v.name]}")}`).join(', ')}})}}));\n`)
 
   const basicflow = basicFlow(model, entity)
   if (null == basicflow) {

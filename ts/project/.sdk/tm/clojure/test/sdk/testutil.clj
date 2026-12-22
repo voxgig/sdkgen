@@ -33,8 +33,10 @@
               true))))
 
 ;; Run a single named check; record pass/fail via rec (fn [name ok? msg]).
+;; A check that returns :skipped has printed why it checked nothing, and is
+;; recorded neither way.
 (defn run-check [rec name thunk]
-  (try (thunk) (rec name true nil)
+  (try (when-not (= :skipped (thunk)) (rec name true nil))
        (catch Throwable e (rec name false (or (.getMessage e) (str e))))))
 
 

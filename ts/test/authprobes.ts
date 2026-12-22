@@ -545,7 +545,7 @@ public class AuthProbe {
 `,
   rust: String.raw`
 use std::{cell::RefCell, rc::Rc};
-use demo_sdk::{Context, CtxSpec, Spec, json_parse};
+use demo_sdk::{Context, CtxSpec, Spec, json_parse, make_config};
 use demo_sdk::core::helpers::{getp, jo};
 use demo_sdk::utility::clean::{clean_secret, make_clean_config};
 use demo_sdk::utility::{prepare_auth::prepare_auth_util, voxgigstruct::Value};
@@ -562,7 +562,7 @@ fn auth_probe() {
         for s in steps.borrow().iter() {
             let given = |v: Value| if v.is_noval() { None } else { Some(v) };
             let ctx = Context::new(CtxSpec {
-                spec: Some(spec.clone()), options: Some(getp(s, "options")),
+                spec: Some(spec.clone()), options: Some(getp(s, "options")), config: Some(make_config()),
                 point: given(getp(c, "point")), reqmatch: given(getp(s, "reqmatch")),
                 reqdata: given(getp(s, "reqdata")),
                 cleancfg: Some(make_clean_config(&Value::Noval)),
@@ -605,6 +605,7 @@ int main(void) {
       voxgig_value* s = voxgig_list_get(steps, j);
       CtxSpec cs = {0};
       cs.options = getp(s, "options");
+      cs.config = shared_config();
       if (!v_is_noval(getp(c, "point"))) cs.point = getp(c, "point");
       if (!v_is_noval(getp(s, "reqmatch"))) cs.reqmatch = getp(s, "reqmatch");
       if (!v_is_noval(getp(s, "reqdata"))) cs.reqdata = getp(s, "reqdata");

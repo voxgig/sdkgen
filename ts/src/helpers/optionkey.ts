@@ -15,32 +15,6 @@ function activeRecord(model: any, id: string): OptionRecord | undefined {
 }
 
 
-// Scaffolding for components not yet ported to the option table of sdkgen 5,
-// which name the primary scheme's credentials `apikey` and `password`: where
-// that id names no active record, it reads as the record the scheme binds to
-// the slot it stood for, until test/earlierids.test.ts has no pin left.
-const EARLIER_SLOT: Record<string, number> = { apikey: 0, password: 1 }
-
-let earlierWatch: ((id: string) => void) | undefined
-
-function credentialId(model: any, id: string): string {
-  const at = EARLIER_SLOT[id]
-  if (null == at || null != activeRecord(model, id)) {
-    return id
-  }
-  const bound = Object.values(fact(model.main[KIT], 'auth').slot ?? {})[at]
-  if ('string' !== typeof bound) {
-    return id
-  }
-  earlierWatch?.(id)
-  return bound
-}
-
-function watchEarlierIds(watch?: (id: string) => void): void {
-  earlierWatch = watch
-}
-
-
 // The options the primary scheme binds, by slot: its credential first.
 function credentialIds(model: any): string[] {
   return Object.values(fact(model.main[KIT], 'auth').slot ?? {})
@@ -50,7 +24,7 @@ function credentialIds(model: any): string[] {
 
 // Null where the record is retired or the model has none.
 function optionPath(model: any, id: string): string | null {
-  return activeRecord(model, credentialId(model, id))?.path ?? null
+  return activeRecord(model, id)?.path ?? null
 }
 
 
@@ -63,7 +37,7 @@ function serverVariableOption(model: any): string {
 function optionPairs(model: any, values: [string, any, string?][]): OptionPairs {
   const out: OptionPairs = []
   for (const [id, value, note] of values) {
-    const rec = activeRecord(model, credentialId(model, id))
+    const rec = activeRecord(model, id)
     if (null == rec) {
       continue
     }
@@ -119,5 +93,4 @@ export {
   optionMap,
   optionPath,
   serverVariableOption,
-  watchEarlierIds,
 }

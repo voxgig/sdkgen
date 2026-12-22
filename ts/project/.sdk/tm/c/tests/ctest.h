@@ -8,6 +8,8 @@
 
 #include "api.h"
 
+#include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -270,15 +272,458 @@ static inline char* ct_renamed(const char* path, const CtMove* moves) {
   return out;
 }
 
-// Where this SDK's model sets what the generator sets at a path, and back.
-static inline char* path_of(const char* path) {
-  ct_option_table();
-  return ct_renamed(path, CT_TO_PATH);
-}
-
+// Where this SDK's model sets what the generator sets at a path.
 static inline char* home_of(const char* path) {
   ct_option_table();
   return ct_renamed(path, CT_TO_HOME);
 }
+
+// ---- options by name -------------------------------------------------------
+
+// The option ids a scheme binds, a key or user slot before a secret.
+static const char* const CT_SLOTS[] = { "key", "token", "user", "id", "pass", "secret", NULL };
+
+// The schemes this SDK declares, the primary first.
+static inline voxgig_list* ct_schemes(void) {
+  voxgig_value* schemes = getp(shared_config(), "schemes");
+  return v_is_list(schemes) ? voxgig_as_list(schemes) : NULL;
+}
+
+static inline voxgig_value* ct_primary(void) {
+  voxgig_list* l = ct_schemes();
+  return NULL != l && 0 < l->len ? l->items[0] : NULL;
+}
+
+// A scheme's options by slot, the credential's slot first; NULL-terminated.
+static inline size_t slot_ids(voxgig_value* scheme, const char* ids[7]) {
+  size_t n = 0;
+  voxgig_value* slots = NULL == scheme ? NULL : getp(scheme, "slot");
+  for (size_t i = 0; v_is_map(slots) && NULL != CT_SLOTS[i]; i++) {
+    const char* id = get_str(slots, CT_SLOTS[i]);
+    if (NULL != id) ids[n++] = id;
+  }
+  ids[n] = NULL;
+  return n;
+}
+
+typedef struct {
+  const char* name;
+  const OptionEntry* entry;
+} CtName;
+
+static CtName* CT_BYNAME = NULL;
+static size_t CT_NAMES = 0;
+
+static inline CtName* ct_name(const char* name) {
+  for (size_t i = 0; i < CT_NAMES; i++) {
+    if (0 == strcmp(CT_BYNAME[i].name, name)) return &CT_BYNAME[i];
+  }
+  return NULL;
+}
+
+// Each option by its id, and each active one by each path it was set at. A
+// former path several options list names the one the first scheme binds, else
+// the first.
+static inline void ct_names(void) {
+  if (NULL != CT_BYNAME) return;
+  size_t cap = OPTION_COUNT;
+  for (size_t i = 0; i < OPTION_COUNT; i++) {
+    for (size_t w = 0; NULL != OPTION_ENTRIES[i].was && NULL != OPTION_ENTRIES[i].was[w]; w++) cap++;
+  }
+  CT_BYNAME = (CtName*)calloc(cap + 1, sizeof(CtName));
+  for (size_t i = 0; i < OPTION_COUNT; i++) {
+    CT_BYNAME[CT_NAMES++] = (CtName){ OPTION_ENTRIES[i].id, &OPTION_ENTRIES[i] };
+  }
+  const char* bound[7];
+  slot_ids(ct_primary(), bound);
+  for (int claimed = 1; 0 <= claimed; claimed--) {
+    for (size_t i = 0; i < OPTION_COUNT; i++) {
+      const OptionEntry* e = &OPTION_ENTRIES[i];
+      bool binds = false;
+      for (size_t b = 0; NULL != bound[b]; b++) binds = binds || 0 == strcmp(bound[b], e->id);
+      if (binds != (1 == claimed) || !e->active) continue;
+      for (size_t w = 0; NULL != e->was && NULL != e->was[w]; w++) {
+        CtName* held = ct_name(e->was[w]);
+        if (NULL == held) CT_BYNAME[CT_NAMES++] = (CtName){ e->was[w], e };
+        else if (!held->entry->active) held->entry = e;
+      }
+    }
+  }
+}
+
+static inline char* ct_join(const char* a, const char* b) {
+  size_t len = strlen(a) + strlen(b) + 2;
+  char* out = (char*)malloc(len);
+  snprintf(out, len, "%s%s%s", a, '\0' == a[0] || '\0' == b[0] ? "" : ".", b);
+  return out;
+}
+
+static inline bool ct_heads(const char* name, const char* path) {
+  size_t n = strlen(name);
+  return 0 == strncmp(path, name, n) && ('\0' == path[n] || '.' == path[n]);
+}
+
+// Whether an option is named at the path or beneath it; beneath only, with strict.
+static inline bool ct_named_at(const char* path, bool strict) {
+  ct_names();
+  size_t n = strlen(path);
+  for (size_t i = 0; i < CT_NAMES; i++) {
+    const char* name = CT_BYNAME[i].name;
+    if (0 == strncmp(name, path, n) && (('\0' == name[n] && !strict) || '.' == name[n])) return true;
+  }
+  return false;
+}
+
+// A value at a dotted path, merged with a map already there unless it replaces it.
+static inline void place(voxgig_value* node, const char* path, voxgig_value* value, bool replace) {
+  voxgig_value* here = NULL;
+  if (!replace && voxgig_is_map(value) && option_lookup(node, path, &here) && voxgig_is_map(here)) {
+    voxgig_map* vm = voxgig_as_map(value);
+    for (size_t i = 0; i < vm->len; i++) setp(here, vm->entries[i].key, vm->entries[i].value);
+    return;
+  }
+  option_place(node, path, value);
+}
+
+// The options giving a scheme (the first where NULL) value and second by slot,
+// placed into opts, which is returned.
+static inline voxgig_value* with_credential(voxgig_value* opts, const char* value, const char* second,
+                                            voxgig_value* scheme) {
+  const char* ids[7];
+  slot_ids(NULL == scheme ? ct_primary() : scheme, ids);
+  if (NULL != value && NULL != ids[0]) place(opts, ids[0], v_str(value), false);
+  if (NULL != second && NULL != ids[0] && NULL != ids[1]) place(opts, ids[1], v_str(second), false);
+  return opts;
+}
+
+static inline voxgig_value* credential(const char* value, const char* second, voxgig_value* scheme) {
+  return with_credential(v_map(), value, second, scheme);
+}
+
+// Where this SDK sets an option a test names by its id or by a path it was
+// set at. A name no option has, beneath one that has, follows it.
+static inline char* path_of(const char* name) {
+  ct_names();
+  const CtName* head = NULL;
+  for (size_t i = 0; i < CT_NAMES; i++) {
+    if (ct_heads(CT_BYNAME[i].name, name) && (NULL == head || strlen(head->name) < strlen(CT_BYNAME[i].name))) {
+      head = &CT_BYNAME[i];
+    }
+  }
+  if (NULL == head) {
+    ct_option_table();
+    return ct_renamed(name, CT_TO_PATH);
+  }
+  return ct_join(head->entry->path, name + strlen(head->name) + ('.' == name[strlen(head->name)]));
+}
+
+// A feature's option by the key its source reads, where no id or former path names it.
+static inline const char* ct_by_key(const char* name) {
+  for (size_t i = OPTION_COUNT; 0 < i; i--) {
+    const OptionEntry* e = &OPTION_ENTRIES[i - 1];
+    if (!e->active || NULL == e->feature || NULL == e->key) continue;
+    size_t len = strlen(e->feature) + strlen(e->key) + 10;
+    char* key = (char*)malloc(len);
+    snprintf(key, len, "feature.%s.%s", e->feature, e->key);
+    bool found = 0 == strcmp(key, name) && NULL == ct_name(key);
+    free(key);
+    if (found) return e->id;
+  }
+  return NULL;
+}
+
+static inline char* ct_option_at(const char* name) {
+  const char* id = ct_by_key(name);
+  return path_of(NULL == id ? name : id);
+}
+
+typedef void (*CtInto)(void* ud, const char* name, voxgig_value* value);
+
+// A corpus value in a former form, given to into in today's; true where it was one.
+// A map holding keys no option has replaced a scalar: a number sets each leaf; a string
+// sets a list of its comma-separated parts, or a number; null switches it off.
+static inline bool ct_former(const char* name, voxgig_value* value, CtInto into, void* ud) {
+  const char* kind = option_kind(value);
+  bool map = 0 != strcmp("map", kind);
+  for (size_t i = 0; !map && i < voxgig_as_map(value)->len; i++) {
+    char* full = ct_join(name, voxgig_as_map(value)->entries[i].key);
+    map = !ct_named_at(full, false);
+    free(full);
+  }
+  char* at = path_of(name);
+  const OptionEntry* found = NULL;
+  for (size_t i = 0; map && NULL == found && i < OPTION_COUNT; i++) {
+    const OptionEarlier* earlier = OPTION_ENTRIES[i].earlier;
+    if (NULL != earlier && (0 == strcmp(name, earlier->at) || 0 == strcmp(at, earlier->at)) &&
+        0 == strcmp(kind, earlier->from)) {
+      found = &OPTION_ENTRIES[i];
+    }
+  }
+  free(at);
+  if (NULL == found) return false;
+  if (0 == strcmp("option_moved", found->earlier->code)) {
+    into(ud, found->id, value);
+  } else if (0 == strcmp("null", kind)) {
+    char* off = ct_join(name, "active");
+    into(ud, off, v_bool(false));
+    free(off);
+  } else if (0 != strcmp(found->id, name)) {
+    for (size_t i = 0; i < OPTION_COUNT; i++) {
+      const OptionEntry* e = &OPTION_ENTRIES[i];
+      if (e->active && ct_heads(name, e->id) && 0 != strcmp(name, e->id)) into(ud, e->id, value);
+    }
+  } else {
+    voxgig_value* dflt = NULL == found->dflt ? NULL : json_parse(found->dflt);
+    const char* text = voxgig_is_string(value) ? voxgig_as_string(value) : "";
+    if (v_is_list(dflt)) {
+      voxgig_value* parts = v_list();
+      for (const char* p = text; '\0' != *p;) {
+        size_t len = strcspn(p, ",");
+        const char* s = p;
+        const char* e = p + len;
+        while (s < e && isspace((unsigned char)*s)) s++;
+        while (e > s && isspace((unsigned char)e[-1])) e--;
+        if (e > s) {
+          char* part = strndup(s, (size_t)(e - s));
+          voxgig_list_push(voxgig_as_list(parts), v_str(part));
+          free(part);
+        }
+        p += len + (',' == p[len]);
+      }
+      into(ud, found->id, parts);
+    } else {
+      char* end = NULL;
+      double num = voxgig_is_int(value) ? (double)voxgig_as_int(value)
+        : voxgig_is_double(value) ? voxgig_as_double(value) : strtod(text, &end);
+      if (!voxgig_is_number(value) && NULL != end && '\0' != *end) num = NAN;
+      into(ud, found->id, v_num(num));
+    }
+  }
+  return true;
+}
+
+static inline void ct_visit(voxgig_value* node, const char* prefix, CtInto into, void* ud) {
+  if (!voxgig_is_map(node)) return;
+  voxgig_map* m = voxgig_as_map(node);
+  for (size_t i = 0; i < m->len; i++) {
+    voxgig_value* value = m->entries[i].value;
+    char* name = ct_join(prefix, m->entries[i].key);
+    if (v_is_noval(value) || ct_former(name, value, into, ud)) {
+      free(name);
+      continue;
+    }
+    if (voxgig_is_map(value) && 0 < voxgig_as_map(value)->len && ct_named_at(name, true)) {
+      ct_visit(value, name, into, ud);
+    } else {
+      CtName* held = ct_name(name);
+      if (NULL == held || held->entry->active) into(ud, name, value);
+    }
+    free(name);
+  }
+}
+
+static inline void ct_into_out(void* ud, const char* name, voxgig_value* value) {
+  char* path = ct_option_at(name);
+  place((voxgig_value*)ud, path, value, false);
+  free(path);
+}
+
+typedef struct {
+  voxgig_value* out;
+  voxgig_value* entry;
+  const char* own;
+} CtFeatureInto;
+
+static inline void ct_into_feature(void* ud, const char* name, voxgig_value* value) {
+  CtFeatureInto* to = (CtFeatureInto*)ud;
+  char* path = ct_option_at(name);
+  size_t n = strlen(to->own);
+  if (0 == strncmp(path, to->own, n)) place(to->entry, path + n, value, false);
+  else place(to->out, path, value, false);
+  free(path);
+}
+
+// The options a corpus case writes, where this SDK sets them: by id or former path,
+// in today's form, less any it does not take, a retired one among them. A feature's
+// options in the array form of `feature` stay in its entry.
+static inline voxgig_value* translated(voxgig_value* opts) {
+  voxgig_value* out = v_map();
+  if (!voxgig_is_map(opts)) return out;
+  voxgig_value* feature = getp(opts, "feature");
+  bool listed = v_is_list(feature);
+  voxgig_value* top = v_map();
+  voxgig_map* om = voxgig_as_map(opts);
+  for (size_t i = 0; i < om->len; i++) {
+    if (!listed || 0 != strcmp("feature", om->entries[i].key)) {
+      setp(top, om->entries[i].key, om->entries[i].value);
+    }
+  }
+  ct_visit(top, "", ct_into_out, out);
+  if (listed) {
+    char* fpath = path_of("feature");
+    voxgig_value* items = v_list();
+    voxgig_list* fl = voxgig_as_list(feature);
+    for (size_t i = 0; i < fl->len; i++) {
+      voxgig_value* item = fl->items[i];
+      if (!ct_named(item)) {
+        voxgig_list_push(voxgig_as_list(items), voxgig_retain(item));
+        continue;
+      }
+      const char* fname = get_str(item, "name");
+      voxgig_value* entry = cmap(1, "name", v_str(fname));
+      size_t len = strlen(fpath) + strlen(fname) + 3;
+      char* own = (char*)malloc(len);
+      snprintf(own, len, "%s.%s.", fpath, fname);
+      voxgig_value* rest = v_map();
+      voxgig_map* im = voxgig_as_map(item);
+      for (size_t k = 0; k < im->len; k++) {
+        if (0 != strcmp("name", im->entries[k].key)) setp(rest, im->entries[k].key, im->entries[k].value);
+      }
+      char* prefix = ct_join("feature", fname);
+      CtFeatureInto to = { out, entry, own };
+      ct_visit(rest, prefix, ct_into_feature, &to);
+      free(prefix);
+      free(own);
+      voxgig_list_push(voxgig_as_list(items), entry);
+    }
+    place(out, fpath, items, true);
+    free(fpath);
+  }
+  return out;
+}
+
+static inline bool ct_word(char c) {
+  return isalnum((unsigned char)c) || '_' == c || '$' == c;
+}
+
+// Each match of name standing as a whole name replaced: no word character or
+// dot before it, no word character after. Malloc'd.
+static inline char* ct_replace_name(const char* text, const char* name, const char* with) {
+  size_t n = strlen(name), w = strlen(with), cap = strlen(text) + 1;
+  for (const char* p = strstr(text, name); NULL != p; p = strstr(p + 1, name)) cap += w;
+  char* out = (char*)malloc(cap);
+  size_t at = 0;
+  for (const char* p = text; '\0' != *p;) {
+    bool whole = 0 == strncmp(p, name, n) && (p == text || !(ct_word(p[-1]) || '.' == p[-1])) &&
+      !ct_word(p[n]);
+    if (whole) {
+      memcpy(out + at, with, w);
+      at += w;
+      p += n;
+    } else {
+      out[at++] = *p++;
+    }
+  }
+  out[at] = '\0';
+  return out;
+}
+
+// A message naming an option by a former name, renamed as this SDK sets it. Malloc'd.
+static inline char* renamed_text(const char* text) {
+  ct_names();
+  char* out = strdup(NULL == text ? "" : text);
+  bool* done = (bool*)calloc(CT_NAMES + 1, sizeof(bool));
+  for (;;) {
+    // The earlier names a message can quote, camel-cased or dotted, longest first.
+    const CtName* next = NULL;
+    for (size_t i = 0; i < CT_NAMES; i++) {
+      const CtName* c = &CT_BYNAME[i];
+      bool quoted = 0 != strcmp(c->name, c->entry->id) &&
+        (NULL != strchr(c->name, '.') || NULL != strpbrk(c->name, "ABCDEFGHIJKLMNOPQRSTUVWXYZ"));
+      if (!done[i] && quoted && (NULL == next || strlen(next->name) < strlen(c->name))) next = c;
+    }
+    if (NULL == next) break;
+    done[next - CT_BYNAME] = true;
+    char* renamed = ct_replace_name(out, next->name, next->entry->path);
+    free(out);
+    out = renamed;
+  }
+  free(done);
+  return out;
+}
+
+// The scheme a client of these options uses: borrowed, NULL where none.
+static inline voxgig_value* scheme_of(voxgig_value* opts) {
+  voxgig_value* scope = v_map();
+  const char* ids[] = { "auth.active", "auth.scheme", "server.name", "base", NULL };
+  for (size_t i = 0; NULL != ids[i]; i++) {
+    char* path = path_of(ids[i]);
+    voxgig_value* val = NULL;
+    if (option_lookup(opts, path, &val)) place(scope, path, val, false);
+    free(path);
+  }
+  voxgig_value* held = sdk_options(test_sdk(NULL, scope));
+  char* spath = path_of("auth.scheme");
+  voxgig_value* name = NULL;
+  bool named = option_lookup(held, spath, &name) && voxgig_is_string(name);
+  free(spath);
+  voxgig_list* all = ct_schemes();
+  for (size_t i = 0; named && NULL != all && i < all->len; i++) {
+    if (v_str_eq(getp(all->items[i], "name"), voxgig_as_string(name))) return all->items[i];
+  }
+  return NULL;
+}
+
+// Whether a client of these options would sign.
+static inline bool signs(voxgig_value* opts) {
+  return v_str_eq(getp(scheme_of(opts), "kind"), "hmac");
+}
+
+// The kinds of scheme that place a credential, and those that send it as given.
+static const char* const PLACING[] = { "apikey", "bearer", "basic", NULL };
+static const char* const RAW[] = { "apikey", "bearer", NULL };
+
+static inline bool ct_kinded(voxgig_value* scheme, const char* const* kinds) {
+  const char* kind = get_str(scheme, "kind");
+  for (size_t i = 0; NULL != kind && NULL != kinds[i]; i++) {
+    if (0 == strcmp(kind, kinds[i])) return true;
+  }
+  return false;
+}
+
+static inline const char* ct_placed(voxgig_value* scheme) {
+  const char* at = get_str(getp(scheme, "auth"), "in");
+  return NULL == at || '\0' == at[0] ? "header" : at;
+}
+
+// A test of where the credential goes needs a scheme of one of kinds: options whose
+// client would use another are pinned to the first such scheme placing it where the
+// primary does, each credential at the option of its slot; NULL where none.
+static inline voxgig_value* keyed(voxgig_value* opts, const char* const* kinds) {
+  voxgig_value* given = voxgig_is_map(opts) ? v_clone(opts) : v_map();
+  voxgig_value* chosen = scheme_of(given);
+  if (NULL == chosen || ct_kinded(chosen, kinds)) return given;
+  voxgig_list* all = ct_schemes();
+  const char* primary = NULL == all || 0 == all->len ? "header" : ct_placed(all->items[0]);
+  voxgig_value* scheme = NULL;
+  for (size_t i = 0; NULL == scheme && NULL != all && i < all->len; i++) {
+    if (ct_kinded(all->items[i], kinds) && 0 == strcmp(ct_placed(all->items[i]), primary)) {
+      scheme = all->items[i];
+    }
+  }
+  if (NULL == scheme) return NULL;
+  const char* from[7];
+  const char* to[7];
+  slot_ids(chosen, from);
+  slot_ids(scheme, to);
+  voxgig_value* values[7] = { NULL };
+  for (size_t i = 0; NULL != from[i]; i++) {
+    const char* path = option_path(from[i]);
+    if (!ct_take(given, path, &values[i])) values[i] = NULL;
+  }
+  char* spath = path_of("auth.scheme");
+  place(given, spath, getp(scheme, "name"), false);
+  free(spath);
+  for (size_t i = 0; NULL != from[i] && NULL != to[i]; i++) {
+    if (NULL != values[i]) place(given, option_path(to[i]), values[i], false);
+  }
+  return given;
+}
+
+// Why a test of where the credential goes skips: no scheme places one where
+// the client signs, or each that does encodes the key a raw case sends as given.
+#define UNKEYED "a client of these options signs, and this SDK declares no scheme placing a " \
+  "credential where its primary does"
+#define UNRAW "this SDK declares no scheme sending a key as given where its primary places one"
 
 #endif // PROJECTNAME_CTEST_H

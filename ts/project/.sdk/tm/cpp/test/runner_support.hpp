@@ -160,7 +160,8 @@ inline std::pair<bool, std::string> is_control_skipped(const std::string& kind,
 // the whole suite, credential included.
 inline Value live_client_options() {
   static const std::vector<std::string> reserved = {
-      "base", "prefix", "suffix", "server", "apikey", "secret"};
+      "base", "path", "server", "apikey", "token", "username", "password", "key",
+      "prefix", "suffix", "secret"};
   Value out = vmap();
   Value test = Helpers::toMapAny(getp(load_test_control(), "test"));
   Value client = test.is_map() ? Helpers::toMapAny(getp(test, "client")) : Value::undef();
@@ -262,11 +263,12 @@ inline CtxPtr make_ctx_from_map(const Value& ctxmap_, std::shared_ptr<ProjectNam
   // BAKED-IN config and the group asserts against the wrong endpoints.
   Value configMap = Helpers::toMapAny(getp(ctxmap, "config"));
   if (configMap.is_map()) cs.config = configMap;
-  Value optionsMap = Helpers::toMapAny(getp(ctxmap, "options"));
+  Value given = Helpers::toMapAny(getp(ctxmap, "options"));
   if (options.is_map()) {
     cs.options = options;
-  } else if (optionsMap.is_map()) {
-    cs.options = sdktest::atPath(optionsMap);
+  } else if (given.is_map()) {
+    // The corpus's options are already where this SDK sets them.
+    cs.options = given;
   }
   Value entityMap = Helpers::toMapAny(getp(ctxmap, "entity"));
   if (entityMap.is_map()) {
@@ -286,7 +288,7 @@ inline CtxPtr make_ctx_from_map(const Value& ctxmap_, std::shared_ptr<ProjectNam
   CtxPtr ctx = utility->makeContext(cs, client ? client->getRootCtx() : nullptr);
 
   // A context built by hand reads its own options, not its client's table.
-  if (optionsMap.is_map()) ctx->optable = Value::undef();
+  if (given.is_map()) ctx->optable = Value::undef();
 
   Value specMap = Helpers::toMapAny(getp(ctxmap, "spec"));
   if (specMap.is_map()) ctx->spec = std::make_shared<Spec>(specMap);
