@@ -665,6 +665,22 @@ class ConstructionTest extends TestCase
         $this->assertTrue(Runner::walk($client->options_map(), 'feature.test.active'));
     }
 
+    public function test_construction_test_keeps_a_feature_given_in_extend(): void
+    {
+        if (null !== (ProjectNameSchema::option()['extend']['retired'] ?? null)) {
+            $this->markTestSkipped('this SDK retires the extend option');
+        }
+        $watch = new class extends ProjectNameBaseFeature {
+            public function __construct()
+            {
+                parent::__construct();
+                $this->name = 'watch';
+            }
+        };
+        $client = ProjectNameSDK::test(null, Runner::atPath(['extend' => [$watch]]));
+        $this->assertContains($watch, $client->features, 'test() dropped the feature given in extend');
+    }
+
     public function test_construction_a_list_replaces_its_default_whole(): void
     {
         $entry = ProjectNameSchema::option()['clean.keys'];
