@@ -214,8 +214,8 @@ class ProjectNameOption
     }
 
     // The refusal for the deepest path a caller set in a former form or path,
-    // or at all where retired, the first by id of paths as deep: its code, the
-    // path, and the words that follow it.
+    // or at all where retired or unused, the first by id of paths as deep: its
+    // code, the path, and the words that follow it.
     public static function refusedOption(mixed $opts): ?array
     {
         $refused = null;
@@ -224,20 +224,32 @@ class ProjectNameOption
         };
         foreach (self::entries() as $entry) {
             $earlier = $entry['earlier'] ?? null;
+            $unused = $entry['unused'] ?? null;
             if (is_array($earlier) && $deeper($earlier['at'])
                 && self::former($opts, $earlier['at'], $earlier['from'])) {
                 $refused = ['code' => $earlier['code'], 'at' => $earlier['at'], 'text' => $earlier['text']];
             }
             foreach ($entry['was'] ?? [] as $at) {
-                if ($deeper($at) && self::present($opts, $at)) {
+                if (!$deeper($at) || !self::present($opts, $at)) {
+                    continue;
+                }
+                if (true === $entry['active']) {
                     $refused = ['code' => 'option_moved', 'at' => $at,
                         'text' => 'has moved: set ' . self::movedTo($at) . ' instead'];
+                } elseif (is_string($unused) && '' === self::movedTo($at)) {
+                    $refused = ['code' => 'option_unused', 'at' => $at, 'text' => 'is not used: ' . $unused];
                 }
             }
             if (is_string($entry['retired'] ?? null) && $deeper($entry['path'])
                 && self::present($opts, $entry['path'])) {
                 $refused = ['code' => 'option_retired', 'at' => $entry['path'],
                     'text' => 'is retired: ' . $entry['retired']];
+            }
+            // A former path an active option lists is refused as moved, not here.
+            if (is_string($unused) && $deeper($entry['path']) && '' === self::movedTo($entry['path'])
+                && self::present($opts, $entry['path'])) {
+                $refused = ['code' => 'option_unused', 'at' => $entry['path'],
+                    'text' => 'is not used: ' . $unused];
             }
         }
         return $refused;

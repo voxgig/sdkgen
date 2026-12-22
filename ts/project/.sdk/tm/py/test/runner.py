@@ -347,9 +347,9 @@ def slot_ids(scheme):
 
 
 class _Names:
-    """Each option by its id and by each path it was set at: a former path
-    several options list names the one the first scheme binds, else the first.
-    Built on first use, as the config is."""
+    """Each option by its id, and each active one by each path it was set at:
+    a former path several options list names the one the first scheme binds,
+    else the first. Built on first use, as the config is."""
 
     def __init__(self):
         bound = slot_ids((_config().get("schemes") or [None])[0])
@@ -357,7 +357,7 @@ class _Names:
         self.byname = {entry["id"]: entry for entry in self.entries}
         claimed = sorted(self.entries, key=lambda e: (0 if e["id"] in bound else 1, e["slot"]))
         for entry in claimed:
-            for was in entry.get("was") or []:
+            for was in (entry.get("was") or []) if entry["active"] is True else []:
                 if (self.byname.get(was) or {}).get("active") is not True:
                     self.byname[was] = entry
         self.names = list(self.byname.keys())

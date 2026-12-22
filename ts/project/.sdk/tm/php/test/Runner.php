@@ -374,9 +374,9 @@ class ProjectNameTestRunner
     private static ?array $names = null;
 
     /**
-     * Each option by its id and by each path it was set at: a former path
-     * several options list names the one the first scheme binds, else the
-     * first. Built on first use, as the config is.
+     * Each option by its id, and each active one by each path it was set at:
+     * a former path several options list names the one the first scheme
+     * binds, else the first. Built on first use, as the config is.
      */
     private static function names(): array
     {
@@ -395,7 +395,7 @@ class ProjectNameTestRunner
         $order = fn (array $e): array => [in_array($e['id'], $bound, true) ? 0 : 1, (int) $e['slot']];
         usort($claimed, fn (array $a, array $b): int => $order($a) <=> $order($b));
         foreach ($claimed as $entry) {
-            foreach ($entry['was'] ?? [] as $was) {
+            foreach (true === $entry['active'] ? $entry['was'] ?? [] : [] as $was) {
                 if (true !== ($byname[$was]['active'] ?? null)) {
                     $byname[$was] = $entry;
                 }

@@ -246,9 +246,9 @@ module ProjectNameTestRunner
     slots.sort_by { |slot, _| SLOTS.index(slot) || -1 }.map { |_, id| id }
   end
 
-  # Each option by its id and by each path it was set at: a former path
-  # several options list names the one the first scheme binds, else the first.
-  # Built on first use, as the config is.
+  # Each option by its id, and each active one by each path it was set at: a
+  # former path several options list names the one the first scheme binds,
+  # else the first. Built on first use, as the config is.
   class Names
     attr_reader :entries, :byname, :names, :quoted, :bykey
 
@@ -258,6 +258,7 @@ module ProjectNameTestRunner
       @byname = @entries.to_h { |entry| [entry["id"], entry] }
       claimed = @entries.sort_by { |entry| [bound.include?(entry["id"]) ? 0 : 1, entry["slot"].to_i] }
       claimed.each do |entry|
+        next unless entry["active"] == true
         (entry["was"] || []).each do |was|
           @byname[was] = entry unless (@byname[was] || {})["active"] == true
         end
