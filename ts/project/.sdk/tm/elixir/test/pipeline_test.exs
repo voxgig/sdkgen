@@ -832,13 +832,19 @@ defmodule ProjectName.PipelineTest do
   # decides the container and the name, so the cases read them from a probe
   # run instead of assuming the authorization header. `pair` is the
   # `<scheme>=` lead-in of a cookie credential, which rides the header bag
-  # under "cookie".
+  # under "cookie". The config is the client's, whose schemes bind the credential.
   defp auth_ctx(c, options, spec) do
     fakeclient = S.jm(["_options", Omni.at_path(H.deep(options))])
 
     ctx =
       Context.new(
-        S.jm(["opname", "load", "client", fakeclient, "utility", ProjectName.get_utility(c), "ctrl", S.jm([])]),
+        S.jm([
+          "opname", "load",
+          "client", fakeclient,
+          "utility", ProjectName.get_utility(c),
+          "config", ProjectName.Config.shared_config(),
+          "ctrl", S.jm([])
+        ]),
         nil
       )
 
