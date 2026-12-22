@@ -602,7 +602,7 @@ static void test_prepare_auth_switched_off_drops_the_credential(void) {
 static void test_prepare_auth_missing_credential_drops_it(void) {
   voxgig_value* sdkopts = pl_opts(NULL, NULL, pl_auth("Bearer"));
   pl_client(sdkopts);
-  voxgig_value* options = sdk_options_map(PL_CLIENT);
+  voxgig_value* options = sdk_options(PL_CLIENT);
   const char* ids[7];
   slot_ids(ct_primary(), ids);
   for (size_t i = 0; NULL != ids[i]; i++) {

@@ -952,7 +952,7 @@ void ctx_out_extra_set(Context* ctx, const char* key, voxgig_value* v);
 struct ProjectNameSDK {
   char* mode;             // "live" | "test"
   // The validated options, the client's own: the option table shares their
-  // maps, and sdk_options_map copies them. C cannot stop a write here.
+  // maps, and sdk_options copies them. C cannot stop a write here.
   voxgig_value* _options;
   Utility* utility;
   // feature list (dynamic array of Feature*).
@@ -972,7 +972,7 @@ void sdk_features_push(ProjectNameSDK* sdk, Feature* f);
 void sdk_features_insert(ProjectNameSDK* sdk, size_t i, Feature* f);
 void sdk_features_replace(ProjectNameSDK* sdk, size_t i, Feature* f);
 
-voxgig_value* sdk_options_map(ProjectNameSDK* sdk); // a copy of what the client reads
+voxgig_value* sdk_options(ProjectNameSDK* sdk); // a copy of what the client reads
 Utility* sdk_get_utility(ProjectNameSDK* sdk);      // utility_copy
 Context* sdk_get_root_ctx(ProjectNameSDK* sdk);
 

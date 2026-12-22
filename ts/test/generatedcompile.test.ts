@@ -7171,7 +7171,7 @@ const CLOSED_OPTIONS_LANES: ClosedOptionsLane[] = [
       return [{
         file: Path.join('_probe', 'options_probe.c'),
         text: '#include "core/api.h"\n\nvoid probe(void) {\n  ' + sdk + '* client = test_sdk(NULL, NULL);\n' +
-          '  voxgig_value* held = sdk_options_map(client);\n' +
+          '  voxgig_value* held = sdk_options(client);\n' +
           '  client->options = held;\n}\n',
         said: /no member named .options./,
       }]

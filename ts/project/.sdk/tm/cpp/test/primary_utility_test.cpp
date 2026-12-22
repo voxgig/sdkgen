@@ -657,7 +657,7 @@ static void makeRequestBasic() {
   auto c = client();
   UtilityPtr utility = c->getUtility();
   runsection("makeRequest", [&](std::vector<Value>& args) -> Value {
-    CtxPtr ctx = res::omni_ctx(arg0(args), c, utility, c->optionsMap());
+    CtxPtr ctx = res::omni_ctx(arg0(args), c, utility, c->options());
 
     utility->makeRequest(ctx);
 
@@ -752,7 +752,7 @@ static void makeSpecBasic() {
   UtilityPtr specUtility = specClient->getUtility();
 
   runsection("makeSpec", [&](std::vector<Value>& args) -> Value {
-    CtxPtr ctx = res::omni_ctx(arg0(args), specClient, specUtility, specClient->optionsMap());
+    CtxPtr ctx = res::omni_ctx(arg0(args), specClient, specUtility, specClient->options());
 
     specUtility->makeSpec(ctx);
 

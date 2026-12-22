@@ -132,7 +132,7 @@ static const char* cred_in(void) {
 static const char* cred_name(void) {
   static char* name = NULL;
   if (NULL != name) return name;
-  voxgig_value* v = getpath2(at_home(sdk_options_map(test_sdk(NULL, keyed_or(at_path(v_map()))))),
+  voxgig_value* v = getpath2(at_home(sdk_options(test_sdk(NULL, keyed_or(at_path(v_map()))))),
     "auth", "name");
   const char* given = voxgig_is_string(v) ? voxgig_as_string(v) : "";
   name = strdup('\0' == given[0] ? "authorization" : given);
@@ -312,7 +312,7 @@ static const char* call_auth(Rec* r, int i, bool* present) {
 static bool paired_is(const char* header, const char* token, const char* secret) {
   if (NULL == header) return false;
   voxgig_value* auth = 0 != strcmp(cred_in(), "header") ? v_map() :
-    getp(at_home(sdk_options_map(test_sdk(NULL, keyed_or(at_path(v_map()))))), "auth");
+    getp(at_home(sdk_options(test_sdk(NULL, keyed_or(at_path(v_map()))))), "auth");
   const char* prefix = get_str(auth, "prefix");
   bool basic = 0 == strcmp(cred_in(), "header") && v_str_eq(getp(sc_scheme(), "kind"), "basic");
 
@@ -479,7 +479,7 @@ static void t_omitted_credential_defers(void) {
   // into it, so the raw paths and the entity path agree by construction.
   voxgig_value* held = NULL;
   char* hpath = path_of(cred_id());
-  bool written = option_lookup(sdk_options_map(sdk), hpath, &held) && voxgig_is_string(held) &&
+  bool written = option_lookup(sdk_options(sdk), hpath, &held) && voxgig_is_string(held) &&
     '\0' != voxgig_as_string(held)[0];
   free(hpath);
   CHECK(!written, "active: the credential option is never written by the feature");
@@ -516,7 +516,7 @@ static void t_auth_off_suppresses(void) {
   // ...and the switch survives option validation.
   char* apath = path_of("auth.active");
   voxgig_value* active = NULL;
-  bool off = option_lookup(sdk_options_map(sdk), apath, &active) && voxgig_is_bool(active) &&
+  bool off = option_lookup(sdk_options(sdk), apath, &active) && voxgig_is_bool(active) &&
     !voxgig_as_bool(active);
   free(apath);
   CHECK(off, "auth off: auth.active survives as false");
@@ -1592,7 +1592,7 @@ static void t_exchange_client_credentials(void) {
   CHECK(NULL != strstr(res_err(broken), "token exchange failed: 500"), "grant: with the exchange's message");
 
   char* shown[4] = {
-    voxgig_stringify(sdk_options_map(sdk), 0),
+    voxgig_stringify(sdk_options(sdk), 0),
     voxgig_stringify(failed, 0),
     voxgig_stringify(broken, 0),
     clean_str(sdk->rootctx, "id " CLIENTID ", secret " CLIENTSECRET

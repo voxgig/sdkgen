@@ -72,7 +72,7 @@ Creates a test-mode client with mock transport. Both arguments may be
 
 | Method | Signature | Description |
 | --- | --- | --- |
-| \`options_map\` | \`() -> Value\` | Deep copy of the current SDK options. |
+| \`options\` | \`() -> Value\` | Deep copy of the current SDK options. |
 | \`get_utility\` | \`() -> Rc<Utility>\` | Copy of the SDK utility object. |
 | \`prepare\` | \`(fetchargs: Value) -> Result<Value, ${model.const.Name}Error>\` | Build an HTTP request definition without sending. |
 | \`direct\` | \`(fetchargs: Value) -> Result<Value, ${model.const.Name}Error>\` | Build and send an HTTP request. \`Ok\` is a result map (branch on \`ok\`). |

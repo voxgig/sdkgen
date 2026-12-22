@@ -842,7 +842,7 @@ fn pipeline_prepare_auth_switched_off_drops_the_credential() {
 fn pipeline_prepare_auth_missing_credential_drops_it() {
     let sdkopts = pl_opts(None, None, pl_auth("Bearer"));
     let (client, _) = pl_client(sdkopts.clone());
-    let options = client.options_map();
+    let options = client.options();
     let held = slot_ids(&schemes().first().cloned().unwrap_or(Value::Noval)).into_iter()
         .any(|id| matches!(walk(&options, &path_of(&id)), Value::Str(v) if !v.is_empty()));
     if held {

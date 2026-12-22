@@ -11,7 +11,7 @@ use RUSTCRATE::{test_sdk, ProjectNameSDK, Value};
 const BASE: &str = "https://api.example.test/bot{zzvar}";
 
 fn base_of(sdk: &ProjectNameSDK) -> String {
-    get_str(&at_home(&sdk.options_map()), "base").unwrap_or_default()
+    get_str(&at_home(&sdk.options()), "base").unwrap_or_default()
 }
 
 #[test]

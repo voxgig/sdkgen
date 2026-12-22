@@ -9,7 +9,7 @@
 #define BASE "https://api.example.test/bot{zzvar}"
 
 static const char* base_of(ProjectNameSDK* sdk) {
-  return get_str(at_home(sdk_options_map(sdk)), "base");
+  return get_str(at_home(sdk_options(sdk)), "base");
 }
 
 int main(void) {

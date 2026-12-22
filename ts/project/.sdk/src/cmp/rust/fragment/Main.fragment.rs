@@ -117,7 +117,7 @@ impl ProjectNameSDK {
         Ok(sdk)
     }
 
-    pub fn options_map(&self) -> Value {
+    pub fn options(&self) -> Value {
         vs::clone(&self.options.borrow())
     }
 

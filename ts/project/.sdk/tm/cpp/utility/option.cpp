@@ -121,7 +121,7 @@ Value untabled(const CtxPtr& ctx, const OptionEntry* entry) {
     return slotValue(client->getRootCtx()->optable, entry->slot);
   }
   Value options = !is_nullish(own) ? own :
-      nullptr != client ? client->optionsMap() : Value::undef();
+      nullptr != client ? client->options() : Value::undef();
   return optionRead(options, entry);
 }
 

@@ -651,7 +651,7 @@ static inline voxgig_value* scheme_of(voxgig_value* opts) {
     if (option_lookup(opts, path, &val)) place(scope, path, val, false);
     free(path);
   }
-  voxgig_value* held = sdk_options_map(test_sdk(NULL, scope));
+  voxgig_value* held = sdk_options(test_sdk(NULL, scope));
   char* spath = path_of("auth.scheme");
   voxgig_value* name = NULL;
   bool named = option_lookup(held, spath, &name) && voxgig_is_string(name);

@@ -565,7 +565,7 @@ inline sdk::Value schemeOf(const sdk::Value& opts) {
     sdk::Value val;
     if (lookupAt(opts, path, &val)) placeAt(scope, path, val);
   }
-  sdk::Value held = sdk::ProjectNameSDK::testSDK(sdk::Value::undef(), scope)->optionsMap();
+  sdk::Value held = sdk::ProjectNameSDK::testSDK(sdk::Value::undef(), scope)->options();
   sdk::Value name;
   if (!lookupAt(held, pathOf("auth.scheme"), &name) || !name.is_string()) return sdk::Value::undef();
   for (const sdk::Value& scheme : schemes()) {

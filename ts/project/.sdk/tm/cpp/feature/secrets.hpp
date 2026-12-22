@@ -33,7 +33,7 @@
 // every port, this feature never writes the credential option. prepareAuth places
 // the credential from the client's options on every request, and this
 // feature re-places it at the seam from a value it holds itself - same
-// construction, same suppression rules - so `optionsMap()` stays exactly
+// construction, same suppression rules - so `options()` stays exactly
 // what the caller passed, and the raw paths and the entity path cannot
 // disagree about it. go's structural rule, and in cpp it is load-bearing:
 // the timeout feature runs the inner transport on a DETACHED thread

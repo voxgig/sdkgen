@@ -411,7 +411,7 @@ pub fn make_ctx_with(
             reqmatch: Some(getp(&ctxmap, "reqmatch")),
             options: options.or_else(|| match getp(&ctxmap, "options") {
                 Value::Map(m) => Some(at_path(&Value::Map(m))),
-                _ => Some(client.options_map()),
+                _ => Some(client.options()),
             }),
             config: match getp(&ctxmap, "config") {
                 Value::Map(m) => Some(Value::Map(m)),
@@ -949,7 +949,7 @@ pub fn scheme_of(opts: &Value) -> Value {
             place(&scope, &path, val, false);
         }
     }
-    let name = match walk(&test_sdk(Value::Noval, scope).options_map(), &path_of("auth.scheme")) {
+    let name = match walk(&test_sdk(Value::Noval, scope).options(), &path_of("auth.scheme")) {
         Value::Str(name) => name,
         _ => return Value::Noval,
     };

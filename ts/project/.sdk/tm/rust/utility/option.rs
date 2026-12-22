@@ -142,7 +142,7 @@ fn untabled(ctx: &Context, entry: &OptionEntry) -> Value {
             if let Some(table) = client.optable() {
                 return slot(&table, entry.slot);
             }
-            options = client.options_map();
+            options = client.options();
         }
     }
     if let Some(derive) = entry.derive {

@@ -10,7 +10,7 @@ using namespace sdk;
 static const std::string BASE = "https://api.example.test/bot{zzvar}";
 
 static Value baseOf(const std::shared_ptr<ProjectNameSDK>& client) {
-  return getp(sdktest::atHome(client->optionsMap()), "base");
+  return getp(sdktest::atHome(client->options()), "base");
 }
 
 static void a_missing_or_empty_value_fails_construction() {

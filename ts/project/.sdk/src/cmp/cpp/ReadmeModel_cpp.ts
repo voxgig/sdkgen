@@ -65,7 +65,7 @@ also provided.
 
 | Method | Signature | Description |
 | --- | --- | --- |
-| \`optionsMap\` | \`() -> Value\` | Deep copy of current SDK options. |
+| \`options\` | \`() -> Value\` | Deep copy of current SDK options. |
 | \`getUtility\` | \`() -> UtilityPtr\` | Copy of the SDK utility object. |
 | \`prepare\` | \`(fetchargs) -> Value\` | Build an HTTP request definition without sending. Throws on error. |
 | \`direct\` | \`(fetchargs) -> Value\` | Build and send an HTTP request. Returns a result Value (branch on \`ok\`). |

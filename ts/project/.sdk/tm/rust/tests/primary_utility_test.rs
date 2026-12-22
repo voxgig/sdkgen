@@ -1010,7 +1010,7 @@ fn primary_make_request_basic() {
     let mut run = primary_run();
     runsection(&mut run, "makeRequest", move |args| {
         let ctxmap = args[0].clone();
-        let ctx = make_ctx_with(&ctxmap, &client, &utility, Some(client.options_map()));
+        let ctx = make_ctx_with(&ctxmap, &client, &utility, Some(client.options()));
 
         utility.make_request(&ctx)?;
 
@@ -1129,7 +1129,7 @@ fn primary_make_spec_basic() {
 
     runsection(&mut run, "makeSpec", move |args| {
         let ctxmap = args[0].clone();
-        let ctx = make_ctx_with(&ctxmap, &spec_client, &spec_utility, Some(spec_client.options_map()));
+        let ctx = make_ctx_with(&ctxmap, &spec_client, &spec_utility, Some(spec_client.options()));
 
         spec_utility.make_spec(&ctx)?;
 

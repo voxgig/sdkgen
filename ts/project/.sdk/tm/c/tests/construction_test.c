@@ -1080,8 +1080,8 @@ static voxgig_value* written_fetch(void* ud, voxgig_value* args) {
 }
 
 // A write a caller can make into the options, the root context's at any
-// depth or a new map in their place, or the copy sdk_options_map returns,
-// reaches neither a request nor a later sdk_options_map.
+// depth or a new map in their place, or the copy sdk_options returns,
+// reaches neither a request nor a later sdk_options.
 static void written(void) {
   int fails = CT_FAILS;
   const char* before = "http://before.example.test";
@@ -1091,7 +1091,7 @@ static void written(void) {
   snprintf(hpath, sizeof(hpath), "%s.x-written", headers);
   char* bpath = path_of("base");
   const char* labels[] = { "a header added inside the root context's options",
-    "base replaced in the copy sdk_options_map returns",
+    "base replaced in the copy sdk_options returns",
     "a new map assigned to the root context's options" };
   char msg[512];
   for (int c = 0; c < 3; c++) {
@@ -1107,7 +1107,7 @@ static void written(void) {
     Context* root = sdk_get_root_ctx(client);
     const char* path = 0 == c ? hpath : bpath;
     const char* value = 0 == c ? "written" : after;
-    voxgig_value* into = 1 == c ? sdk_options_map(client) : root->options;
+    voxgig_value* into = 1 == c ? sdk_options(client) : root->options;
     if (2 == c) {
       into = at_path(cmap(2, "base", v_str(after),
         "headers", cmap(1, "x-written", v_str("written"))));
@@ -1134,10 +1134,10 @@ static void written(void) {
     snprintf(msg, sizeof(msg), "options written: %s, no header written in is sent", labels[c]);
     CHECK(v_is_noval(getp(sent, "x-written")), msg);
 
-    voxgig_value* read = at_home(sdk_options_map(client));
-    snprintf(msg, sizeof(msg), "options written: %s, sdk_options_map reads the base built with", labels[c]);
+    voxgig_value* read = at_home(sdk_options(client));
+    snprintf(msg, sizeof(msg), "options written: %s, sdk_options reads the base built with", labels[c]);
     CHECK(v_str_eq(getp(read, "base"), before), msg);
-    snprintf(msg, sizeof(msg), "options written: %s, sdk_options_map reads no header written in", labels[c]);
+    snprintf(msg, sizeof(msg), "options written: %s, sdk_options reads no header written in", labels[c]);
     CHECK(v_is_noval(getpath2(read, "headers", "x-written")), msg);
   }
   free(headers);

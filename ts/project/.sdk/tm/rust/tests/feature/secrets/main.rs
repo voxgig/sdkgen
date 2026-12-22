@@ -282,7 +282,7 @@ fn cred_name() -> &'static str {
     static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     NAME.get_or_init(|| {
         let client = RUSTCRATE::test_sdk(Value::Noval, keyed_or(Value::Noval));
-        match getpath(&["auth", "name"], &at_home(&client.options_map())) {
+        match getpath(&["auth", "name"], &at_home(&client.options())) {
             Value::Str(s) if !s.is_empty() && "header" == cred_in() => s.to_ascii_lowercase(),
             Value::Str(s) if !s.is_empty() => s,
             _ => "authorization".to_string(),
@@ -355,7 +355,7 @@ fn cred_form() -> &'static (String, bool) {
         if "header" != cred_in() {
             return (String::new(), false);
         }
-        let auth = getp(&at_home(&RUSTCRATE::test_sdk(Value::Noval, keyed_or(Value::Noval)).options_map()), "auth");
+        let auth = getp(&at_home(&RUSTCRATE::test_sdk(Value::Noval, keyed_or(Value::Noval)).options()), "auth");
         let prefix = match getp(&auth, "prefix") {
             Value::Str(s) => s,
             _ => String::new(),
@@ -631,7 +631,7 @@ fn an_omitted_apikey_defers_to_the_chain() {
 
     // The options map is FROZEN: the credential lives in feature state, and
     // a feature that wrote the shared options would be visible everywhere.
-    let held = walk(&client.options_map(), &path_of(&cred_id()));
+    let held = walk(&client.options(), &path_of(&cred_id()));
     assert!(
         matches!(&held, Value::Noval | Value::Null) || Value::str("") == held,
         "the feature must not write the shared options map: {:?}",
@@ -729,7 +729,7 @@ fn auth_switched_off_suppresses_the_credential_chain_or_no_chain() {
     );
 
     // The switch survives option validation.
-    assert_eq!(walk(&client.options_map(), &path_of("auth.active")), Value::Bool(false));
+    assert_eq!(walk(&client.options(), &path_of("auth.active")), Value::Bool(false));
 }
 
 #[test]
@@ -1553,7 +1553,7 @@ fn a_token_bought_on_a_refusal_is_placed_as_prepare_auth_places_it() {
         .get_utility()
         .clean(&rootctx, &Value::str(format!("credential {}", held)));
     let surfaces = [
-        RUSTCRATE::utility::voxgigstruct::stringify(&client.options_map(), None, false),
+        RUSTCRATE::utility::voxgigstruct::stringify(&client.options(), None, false),
         RUSTCRATE::utility::voxgigstruct::stringify(&cleaned, None, false),
     ];
     let leaks = surfaces
@@ -2555,7 +2555,7 @@ fn the_client_credentials_grant() {
         getonly += 1;
     }
 
-    // The client credentials stay in the feature: options_map and an error
+    // The client credentials stay in the feature: options() and an error
     // hold none of them. Bought, refused, and the second purchase fails: the
     // refusal is the answer. Then the first purchase fails.
     let wire = Wire::new().apistatus(&[401]).tokenstatus(&[200, 500]);
@@ -2576,7 +2576,7 @@ fn the_client_credentials_grant() {
         &Value::str(format!("id {}, secret {}, basic {}", CLIENTID, CLIENTSECRET, pair)),
     );
     let surfaces = vec![
-        RUSTCRATE::utility::voxgigstruct::stringify(&client.options_map(), None, false),
+        RUSTCRATE::utility::voxgigstruct::stringify(&client.options(), None, false),
         RUSTCRATE::utility::voxgigstruct::stringify(&failed, None, false),
         RUSTCRATE::utility::voxgigstruct::stringify(&broken, None, false),
         brokenerr,

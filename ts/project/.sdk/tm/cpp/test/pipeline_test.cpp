@@ -486,7 +486,7 @@ static void prepareAuth_missingCredentialDropsIt() {
   auto cred = authCredential();
   Value sdkopts = plOpts(nullptr, nullptr, plAuth("Bearer"));
   auto client = plClient(sdkopts);
-  Value options = client->optionsMap();
+  Value options = client->options();
   for (const std::string& id : sdktest::slotIds(sdktest::primary())) {
     Value held = util::optionWalk(options, sdktest::pathOf(id));
     if (held.is_string() && !held.as_string().empty()) {

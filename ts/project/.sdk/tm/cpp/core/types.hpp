@@ -1262,10 +1262,8 @@ public:
   explicit SdkClient(const Value& options_);
   virtual ~SdkClient() = default;
 
-  // A copy of the validated options, as ts's options() returns; optionsMap()
-  // is the same copy.
+  // A copy of the validated options, as ts's options() returns.
   Value options();
-  Value optionsMap();
   UtilityPtr getUtility();
   CtxPtr getRootCtx() { return rootctx; }
 
@@ -1717,12 +1715,10 @@ inline SdkClient::SdkClient(const Value& options_) {
   utility->featureHook(rootctx, "PostConstruct");
 }
 
-inline Value SdkClient::optionsMap() {
+inline Value SdkClient::options() {
   Value out = Struct::clone(_options);
   return out.is_map() ? out : vmap();
 }
-
-inline Value SdkClient::options() { return optionsMap(); }
 
 inline UtilityPtr SdkClient::getUtility() { return utility->copy(); }
 

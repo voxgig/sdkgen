@@ -204,7 +204,7 @@ static void test_primary_make_context_basic(void) {
 static void test_primary_make_spec_basic(void) {
   base_client();
   Context* ctx = full_ctx();
-  ctx->options = sdk_options_map(C);
+  ctx->options = sdk_options(C);
   PNError* err = NULL;
   Spec* spec = make_spec_util(ctx, &err);
   CHECK(err == NULL, "make_spec: no error");

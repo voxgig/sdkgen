@@ -544,7 +544,7 @@ fn offline(opts: Value) -> Value {
 // written on the transport's own copy, which no diagnostic reads.
 fn signs() -> bool {
     let sdk = construct(with_credential(true, vec![]));
-    let name = getpath(&["auth", "scheme"], &at_home(&sdk.options_map()));
+    let name = getpath(&["auth", "scheme"], &at_home(&sdk.options()));
     let schemes = getp(&sdk.get_root_ctx().config.borrow(), "schemes");
     let signs = match schemes {
         Value::List(l) => l.borrow().iter().any(|s| {
@@ -970,14 +970,14 @@ fn clean_no_credential_leaves_the_sdk_in_any_form() {
     push_value(&sinks, "direct", &raw);
 
     // The clean registry holds every credential in plain form, and is no option.
-    let held = at_home(&construct(with_credential(false, vec![])).options_map());
+    let held = at_home(&construct(with_credential(false, vec![])).options());
     let heldjson = vs::jsonify(&held, None);
     if let Some(key) = keys().first() {
         assert_eq!(walk(&held, key), Value::str(CANARY_APIKEY));
     }
     assert!(
         leaks(&heldjson.replacen(CANARY_APIKEY, "", 1)).is_empty(),
-        "options_map carries a credential beyond the option the caller set: {}",
+        "options() carries a credential beyond the option the caller set: {}",
         heldjson
     );
 

@@ -507,7 +507,7 @@ static voxgig_value* offline(voxgig_value* opts) {
 // written on the transport's own copy, which no diagnostic reads.
 static bool signing(void) {
   ${Name}SDK* sdk = ${ident}_sdk_new(offline(canaried(true, NULL)), NULL);
-  voxgig_value* opts = at_home(sdk_options_map(sdk));
+  voxgig_value* opts = at_home(sdk_options(sdk));
   voxgig_value* name = getpath2(opts, "auth", "scheme");
   voxgig_value* schemes = getp(shared_config(), "schemes");
   voxgig_list* sl = v_is_list(schemes) ? voxgig_as_list(schemes) : NULL;
@@ -1002,17 +1002,17 @@ ${capability}int main(void) {
 
   // The clean registry holds every credential in plain form, and is no option.
   {
-    voxgig_value* held = at_home(sdk_options_map(${ident}_sdk_new(offline(canaried(false, NULL)), NULL)));
+    voxgig_value* held = at_home(sdk_options(${ident}_sdk_new(offline(canaried(false, NULL)), NULL)));
     char* heldjson = voxgig_jsonify(held, NULL);
     voxgig_value* kept = NULL;
     CHECK(0 == keys(ids) || (option_lookup(held, ids[0], &kept) && v_str_eq(kept, CANARY_APIKEY)),
-          "options_map keeps the caller's credential");
+          "sdk_options keeps the caller's credential");
     char* at = strstr(heldjson, CANARY_APIKEY);
     if (at) memmove(at, at + strlen(CANARY_APIKEY), strlen(at + strlen(CANARY_APIKEY)) + 1);
     char heldfound[4096];
     CHECK(0 == leaks(heldjson, heldfound, sizeof(heldfound)),
-          "options_map carries a credential beyond the option the caller set");
-    if (heldfound[0]) fprintf(stderr, "options_map: [%s]\\n", heldfound);
+          "sdk_options carries a credential beyond the option the caller set");
+    if (heldfound[0]) fprintf(stderr, "sdk_options: [%s]\\n", heldfound);
   }
 
   size_t nleaks = 0;

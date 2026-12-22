@@ -940,7 +940,7 @@ voxgig_value* make_options_util(Context* ctx, PNError** err) {
 
   mo_feature_order(opts, config, feature_order);
 
-  // Beside the options, not in them: options_map hands them to callers.
+  // Beside the options, not in them: sdk_options hands them to callers.
   ctx->cleancfg = v_share(cleancfg);
 
   // Again over the merged result: the config's own defaults can carry one.

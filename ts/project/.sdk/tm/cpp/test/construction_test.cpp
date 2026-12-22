@@ -857,8 +857,8 @@ struct AssignableOptions<T, std::void_t<decltype(&T::options)>>
 static_assert(!AssignableOptions<ProjectNameSDK>::value && !AssignableOptions<Context>::value,
               "the options of a client and of its contexts take no assignment");
 
-// The client reads its options once, from a map of its own: options(),
-// optionsMap() and a context's options() each hand out a copy, so a write
+// The client reads its options once, from a map of its own: its options()
+// and a context's options() each hand out a copy, so a write
 // into one, at any depth, changes no request.
 static void a_write_into_the_options_changes_no_request() {
   auto sent = std::make_shared<std::vector<std::string>>();
@@ -901,17 +901,17 @@ static void a_write_into_the_options_changes_no_request() {
   ASSERT_EQ_VAL(util::optionWalk(root, sdktest::pathOf("base")), Value(written),
                 "the copy the root context's options() returns takes a write");
   call();
-  map_put(util::optionWalk(client->optionsMap(), sdktest::pathOf("headers")), "x-probe-c", Value("3"));
+  map_put(util::optionWalk(client->options(), sdktest::pathOf("headers")), "x-probe-c", Value("3"));
   call();
 
   ASSERT_EQ((int)sent->size(), 4, "one request a call");
   for (const auto& line : *sent) ASSERT_EQ(line, std::string("base x-probe-a"), "a write reached a request");
   ASSERT_FALSE(map_contains(util::optionWalk(client->getRootCtx()->options(), sdktest::pathOf("headers")),
                             "x-probe-b"), "the root context's options hold the caller's headers");
-  Value held = util::optionWalk(client->optionsMap(), sdktest::pathOf("headers"));
+  Value held = util::optionWalk(client->options(), sdktest::pathOf("headers"));
   ASSERT_TRUE(held.is_map() && map_contains(held, "x-probe-a") && !map_contains(held, "x-probe-b") &&
               !map_contains(held, "x-probe-c"), "the options hold the caller's headers: " + sdktest::vstr(held));
-  ASSERT_EQ_VAL(util::optionWalk(client->optionsMap(), sdktest::pathOf("base")), Value(KEYLESS_BASE),
+  ASSERT_EQ_VAL(util::optionWalk(client->options(), sdktest::pathOf("base")), Value(KEYLESS_BASE),
                 "the options hold the caller's base");
 }
 

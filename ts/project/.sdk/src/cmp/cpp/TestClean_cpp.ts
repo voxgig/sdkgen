@@ -456,7 +456,7 @@ static std::shared_ptr<${ProjectName}SDK> construct(const Value& opts) {
 // written on the transport's own copy, which no diagnostic reads.
 static bool signing() {
   auto sdk = construct(canaried(true));
-  Value name = Struct::getpath(sdktest::atHome(sdk->optionsMap()), {"auth", "scheme"});
+  Value name = Struct::getpath(sdktest::atHome(sdk->options()), {"auth", "scheme"});
   Value schemes = getp(sdk->getRootCtx()->config, "schemes");
   if (!schemes.is_list()) return false;
   for (const auto& s : *schemes.as_list()) {
@@ -792,17 +792,17 @@ static void no_credential_leaves_the_sdk() {
 
   // The clean registry holds every credential in plain form, and is no option.
   {
-    Value held = sdktest::atHome(construct(canaried(false))->optionsMap());
+    Value held = sdktest::atHome(construct(canaried(false))->options());
     std::string heldjson = vs::jsonify(held, 0);
     Value kept;
     ASSERT_TRUE(keys().empty() || (sdktest::lookupAt(held, keys()[0], &kept) && kept.is_string() &&
                                    CANARY_APIKEY == kept.as_string()),
-                "optionsMap keeps the caller's credential");
+                "options() keeps the caller's credential");
     std::string heldrest = heldjson;
     size_t at = heldrest.find(CANARY_APIKEY);
     if (std::string::npos != at) heldrest.erase(at, CANARY_APIKEY.size());
     ASSERT_TRUE(leaks(heldrest).empty(),
-                "optionsMap carries a credential beyond the option the caller set: " + heldjson);
+                "options() carries a credential beyond the option the caller set: " + heldjson);
   }
 
   std::string leaked;
