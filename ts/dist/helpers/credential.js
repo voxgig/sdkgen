@@ -216,8 +216,9 @@ function primaryBinding(binding) {
         };
 }
 // The records the binding adds, and every credential nothing reads switched
-// off, so an SDK carries only those its schemes and features use.
-function applyBinding(records, listed, binding, features) {
+// off, so an SDK carries only those its schemes and features use. A scheme's
+// record nothing reads carries what a caller who sets it is told.
+function applyBinding(records, listed, binding, features, suppressed = false) {
     const byId = new Map(records.map((rec) => [rec.name, rec]));
     const added = [];
     binding.slot.forEach((slots, i) => {
@@ -240,15 +241,39 @@ function applyBinding(records, listed, binding, features) {
     const bound = new Set([...binding.slot.flatMap((slots) => Object.values(slots)),
         ...Object.values(primaryBinding(binding).slot)]);
     const secrets = true === features?.secrets?.active;
+    const unused = [];
     for (const rec of records) {
         const used = ROLE_IDS.includes(rec.name) ? bound.has(rec.name) :
             EXCHANGE_IDS.includes(rec.name) ? secrets || bound.has(rec.name) : true;
         if (!used && rec.active) {
             rec.active = false;
-            rec.unused = true;
+            rec.unused = '';
+            unused.push(rec);
         }
     }
+    const reason = unusedReason([...records, ...added], bound, 0 < listed.length, suppressed);
+    for (const rec of unused.filter((r) => ROLE_IDS.includes(r.name))) {
+        rec.unused = reason;
+    }
     return added;
+}
+// That the API declares no credential, that the SDK sends none, or the
+// options it is set with.
+function unusedReason(records, bound, declared, suppressed) {
+    const paths = records.filter((rec) => rec.active && bound.has(rec.name))
+        .map((rec) => rec.path).sort();
+    if (!declared && 0 === paths.length) {
+        return 'this API declares no credential';
+    }
+    if (suppressed || 0 === paths.length) {
+        return 'this SDK sends no credential';
+    }
+    return 'this API\'s credential is set with the ' + wordList(paths) + ' option' +
+        (1 < paths.length ? 's' : '');
+}
+function wordList(words) {
+    return 1 === words.length ? words[0] :
+        words.slice(0, -1).join(', ') + ' and ' + words[words.length - 1];
 }
 // A record a scheme reads is required through main.kit.config.auth.required, not by its own flag.
 function refuseRequiredCredentials(records, binding, listed) {
