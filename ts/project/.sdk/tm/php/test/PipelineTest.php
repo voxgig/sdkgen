@@ -787,8 +787,8 @@ class PipelineTest extends TestCase
             $keys = Runner::credential(self::REDIRECT_SECRET);
             $clean = array_merge(is_array($options['clean'] ?? null) ? $options['clean'] : [],
                 [] === $keys ? ['values' => [self::REDIRECT_SECRET]] : []);
-            $client = new ProjectNameSDK(Runner::atPath(
-                ['clean' => $clean] + $options + $keys + ['base' => $base, 'auth' => ['active' => false]]));
+            $client = new ProjectNameSDK(Runner::atPath(([] === $clean ? [] : ['clean' => $clean])
+                + $options + $keys + ['base' => $base, 'auth' => ['active' => false]]));
             $utility = $client->get_utility();
             $ctx = ($utility->make_context)(['opname' => 'load'], $client->get_root_ctx());
             $run(function (string $path, array $fetchdef) use ($utility, $ctx, $base, $pipes): array {

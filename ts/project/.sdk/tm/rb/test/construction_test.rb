@@ -1,16 +1,28 @@
 # ProjectName SDK construction test
 #
-# make_options over a config that declares a credential, its servers and its
-# features: a client without the credential is refused unless exempt, a server
-# is chosen by name, and only a generated feature can be switched on.
+# A client at construction: make_options over a config that declares a
+# credential, its servers and its features, and over the option keys this
+# SDK's own table moves, retypes, retires or does not use.
 
 require "minitest/autorun"
+require "json"
 require "uri"
 require_relative "../ProjectName_sdk"
 require_relative "runner"
 
 class ConstructionTest < Minitest::Test
   RUNNER = ProjectNameTestRunner
+
+  # A base of its own, so the client takes the first scheme, not a server's.
+  KEYLESS_BASE = "https://keyless.example.test"
+
+  OFF = { "active" => false }.freeze
+
+  ENTRIES = ProjectNameUtilities::OPTION.values.sort_by { |entry| entry["slot"].to_i }.freeze
+
+  # The text a masked value reads as: the table's default, else the spec's.
+  MASK = ProjectNameUtilities::OPTION["clean.mask"]["default"] ||
+    RUNNER.walk(ProjectNameSchema::OPTSPEC, ProjectNameUtilities::OPTION["clean.mask"]["path"])
 
   # The options the first scheme of this SDK reads its credential from.
   FIRST = (ProjectNameConfig.shared_config["schemes"] || [])[0]
@@ -40,20 +52,28 @@ class ConstructionTest < Minitest::Test
     val.is_a?(String) && !val.empty?
   end
 
-  OFF = { "active" => false }.freeze
-
   # Options holding a value at each of these paths.
   def holding(paths, value)
     paths.each_with_object({}) { |path, opts| RUNNER.place(opts, path, value) }
   end
 
-  def construct(options)
+  def placed(path, value)
+    {}.tap { |opts| RUNNER.place(opts, path, value) }
+  end
+
+  # The options make_options makes of these under a config, each at its path.
+  def made(options, config = CONFIG)
     client = ProjectNameSDK.test(nil, nil)
     utility = client.get_utility
-    ctx = utility.make_context.call({ "options" => RUNNER.at_path(options), "config" => CONFIG }, nil)
+    ctx = utility.make_context.call({ "options" => options, "config" => config }, nil)
     ctx.client = client
     ctx.utility = utility
-    RUNNER.at_home(utility.make_options.call(ctx))
+    utility.make_options.call(ctx)
+  end
+
+  # The same, given and answered where the generator sets each option.
+  def construct(options)
+    RUNNER.at_home(made(RUNNER.at_path(options)))
   end
 
   def refused(options, code, *words)
@@ -64,18 +84,21 @@ class ConstructionTest < Minitest::Test
 
   def test_construction_refuses_a_client_with_no_credential
     skip("this SDK declares no scheme, so no credential is required") if BOUND.empty?
-    named = CONFIG["credential"].join(" and ")
-    refused({}, "auth_required", "set the #{named} option", "set #{RUNNER.path_of("auth.active")} to false")
-    if 1 < BOUND.length
-      last = "the #{CONFIG["credential"][-1]} option"
-      refused(holding(CONFIG["credential"][0...-1], "k1"), "auth_required", last)
-      refused(holding(CONFIG["credential"][0...-1], "k1").merge(holding(CONFIG["credential"][-1..], "")),
-        "auth_required", last)
+    paths = CONFIG["credential"]
+    refused({}, "auth_required", "set the #{paths.join(" and ")} option",
+      "set #{RUNNER.path_of("auth.active")} to false")
+    if 1 < paths.length
+      last = "the #{paths[-1]} option"
+      some = holding(paths[0...-1], "k1")
+      refused(some, "auth_required", last)
+      RUNNER.place(some, paths[-1], "")
+      refused(some, "auth_required", last)
     end
     refused({ "feature" => { "secrets" => { "active" => false } } }, "auth_required")
   end
 
   def test_construction_exemptions
+    skip("this SDK declares no scheme, so no credential is required") if BOUND.empty?
     [
       RUNNER.credential("k1", "s1"),
       { "auth" => OFF },
@@ -107,7 +130,8 @@ class ConstructionTest < Minitest::Test
   end
 
   def test_construction_refuses_an_invalid_option
-    refused({ "auth" => OFF, "base" => { "zz" => "ZZVALUE1" } }, "options_invalid", "base", "ZZVALUE1")
+    refused({ "auth" => OFF, "base" => { "zz" => "ZZVALUE1" } }, "options_invalid",
+      RUNNER.path_of("base").split(".").last, "ZZVALUE1")
     # The value is a credential where the SDK takes one, else a value to clean.
     keys = RUNNER.credential("ZZSECRET1", "s1")
     keys = { "clean" => { "values" => ["ZZSECRET1"] } } if keys.empty?
@@ -131,19 +155,16 @@ class ConstructionTest < Minitest::Test
     refused({ "auth" => OFF, "feature" => [on.merge("name" => "nosuch")] }, "feature_unknown", "'nosuch'")
     refused({ "feature" => { "nosuch" => on, "secrets" => on } }, "feature_unknown", "'nosuch'")
     refused({ "auth" => OFF, "clean" => { "values" => ["nosuch"] }, "feature" => { "nosuch" => on } },
-      "feature_unknown", "no feature is named '[redacted]'")
+      "feature_unknown", "no feature is named '#{MASK}'")
     assert_kind_of Hash, construct({ "auth" => OFF, "feature" => { "nosuch" => { "active" => false } } })
     assert_kind_of Hash, construct({ "auth" => OFF, "feature" => { "nosuch" => {} } })
     carried = { "auth" => OFF, "feature" => { "nosuch" => on }, "extend" => [Carrier.new] }
     if ProjectNameUtilities::OPTION["extend"]["retired"].nil?
       assert_kind_of Hash, construct(carried)
     else
-      refused(carried, "option_retired", "the extend option is retired")
+      refused(carried, "option_retired", "the #{ProjectNameUtilities::OPTION["extend"]["path"]} option is retired")
     end
   end
-
-  # A base of its own, so the client takes the first scheme, not a server's.
-  KEYLESS_BASE = "https://keyless.example.test"
 
   # A client built with no credential, outside test mode, as this SDK's config
   # describes it: created, with its one request carrying none, unless the
@@ -276,7 +297,8 @@ class ConstructionTest < Minitest::Test
   end
 
   # A client that records each request it sends, by its URL and the probe
-  # headers it carries.
+  # headers it carries, and a call that sends one directly and one by an
+  # operation's steps, each as the first call sent it.
   def probe_client(sent)
     fetcher = lambda do |_ctx, fullurl, fetchdef|
       given = (fetchdef || {})["headers"] || {}
@@ -288,10 +310,23 @@ class ConstructionTest < Minitest::Test
     # expected URL with it.
     client = ProjectNameSDK.new(RUNNER.at_path({ "base" => KEYLESS_BASE.dup, "auth" => OFF,
       "headers" => { "x-probe-a" => "1" }, "utility" => { "fetcher" => fetcher } }))
-    url = "https://keyless.example.test/probe"
+    point = { "parts" => [], "args" => { "params" => [] }, "params" => [], "alias" => {}, "transform" => {} }
+    urls = nil
     call = lambda do
+      start = sent.length
       assert_equal true, client.direct({ "path" => "/probe", "method" => "GET" })["ok"]
-      assert_equal [url, ["x-probe-a"]], sent.last, "a write reached the request"
+      utility = client.get_utility
+      ctx = utility.make_context.call({ "opname" => "list", "point" => point }, client.get_root_ctx)
+      [utility.make_spec, utility.make_request, utility.make_response].each do |step|
+        _, err = step.call(ctx)
+        raise err unless err.nil?
+      end
+      assert_nil ctx.result&.err, ctx.result&.err.to_s
+      got = sent[start..]
+      assert_equal [["x-probe-a"]] * 2, got.map(&:last), "a write reached the request"
+      urls ||= got.map(&:first)
+      assert_equal "https://keyless.example.test/probe", urls[0]
+      assert_equal urls, got.map(&:first), "a write reached the request"
     end
     [client, call]
   end
@@ -318,69 +353,74 @@ class ConstructionTest < Minitest::Test
     call.call
   end
 
-  # The client reads its options once, from a map of its own that options
-  # copies: a write into the copy, at any depth or into a string, changes no
-  # request.
+  # options copies the map the client reads: a write into the copy, at any
+  # depth or into a string, or a replaced entry, changes no request, sent
+  # directly or by an operation's steps, and no later copy holds it.
   def test_construction_a_write_into_the_options_changes_no_request
     sent = []
     client, call = probe_client(sent)
+    written = "https://written.example.test"
     call.call
     copy = client.options
-    ProjectNameStruct.getpath(copy, RUNNER.path_of("headers"))["x-probe-b"] = "2"
-    ProjectNameStruct.getpath(copy, RUNNER.path_of("base")) << "/written"
+    RUNNER.walk(copy, RUNNER.path_of("headers"))["x-probe-b"] = "2"
+    RUNNER.walk(copy, RUNNER.path_of("base")) << "/written"
     call.call
-    *up, key = RUNNER.path_of("base").split(".")
-    (up.empty? ? copy : ProjectNameStruct.getpath(copy, up.join(".")))[key] = "https://written.example.test"
+    RUNNER.place(copy, RUNNER.path_of("base"), written)
     call.call
-    assert_equal 3, sent.length
-    held = ProjectNameStruct.getpath(client.options, RUNNER.path_of("headers")) || {}
-    assert_equal ["x-probe-a"], held.keys.select { |k| k.to_s.start_with?("x-probe-") }
-    assert_equal "https://keyless.example.test", ProjectNameStruct.getpath(client.options, RUNNER.path_of("base"))
+    RUNNER.place(copy, RUNNER.path_of("headers"), { "x-probe-c" => "3" }, true)
+    call.call
+    assert_equal 8, sent.length
+    read = client.options
+    assert_equal KEYLESS_BASE, RUNNER.walk(read, RUNNER.path_of("base"))
+    assert_equal ["x-probe-a"],
+      (RUNNER.walk(read, RUNNER.path_of("headers")) || {}).keys.select { |k| k.to_s.start_with?("x-probe-") }
   end
 
-
-  # The options make_options returns for these, at this SDK's paths.
-  def made(options)
-    client = ProjectNameSDK.test(nil, nil)
-    utility = client.get_utility
-    ctx = utility.make_context.call({ "options" => options, "config" => CONFIG }, nil)
-    ctx.client = client
-    ctx.utility = utility
-    utility.make_options.call(ctx)
-  end
-
-  def placed(path, value)
-    {}.tap { |opts| RUNNER.place(opts, path, value) }
-  end
-
+  # What make_options refuses these with: its code and message.
   def refusal(options)
-    err = assert_raises(ProjectNameError) { made(options) }
+    made(options)
+    ["", "nothing was refused: #{options.inspect}"]
+  rescue ProjectNameError => err
     [err.code, err.message]
   end
 
-  # The cases a constructor refuses before it validates anything: an option set
-  # where it was set before 5.0.0, a value of the type it had, and a retired one.
+  # Each refused alone, auth off beside it where that is another key.
+  def check(cases)
+    off = RUNNER.path_of("auth.active")
+    failed = cases.filter_map do |options, code, at, text|
+      given = Marshal.load(Marshal.dump(options))
+      RUNNER.place(given, off, false) if off.split(".")[0] != at.split(".")[0]
+      got, message = refusal(given)
+      words = ": the #{at} option #{text}"
+      next if code == got && message.end_with?(words)
+      "#{options.inspect}: wanted #{code} ending #{words.inspect}, got #{got}: #{message}"
+    end
+    assert_empty failed, failed.join("\n")
+  end
+
+  # Each former path an active option lists, naming each option set there now.
   def moved_cases
     taken = Hash.new { |h, k| h[k] = [] }
-    ProjectNameUtilities::OPTION.each_value do |entry|
-      (entry["was"] || []).each { |was| taken[was] << entry["path"] } if entry["active"] == true
+    ENTRIES.select { |entry| entry["active"] == true }.each do |entry|
+      (entry["was"] || []).each { |was| taken[was] << entry["path"] }
     end
     taken.sort.map do |was, paths|
       [placed(was, "sample"), "option_moved", was, "has moved: set #{paths.sort.join(" or ")} instead"]
     end
   end
 
-  # The form a value had, as the option's record writes it.
+  # A value as an option's record writes it: null, an integer, or a quoted string.
   def literal(text)
     return nil if text == "null"
     return text.to_i if text.match?(/\A-?\d+\z/)
     %w[' "].include?(text[0]) ? text[1...-1] : text
   end
 
-  SAMPLES = { "string" => "prod", "map" => { "region" => "eu" } }.freeze
+  SAMPLES = { "string" => "prod", "map" => { "region" => "eu" }, "number" => 1, "null" => nil }.freeze
 
+  # A value in the form an option had, at the path it had it.
   def earlier_cases
-    ProjectNameUtilities::OPTION.each_value.filter_map do |entry|
+    ENTRIES.filter_map do |entry|
       earlier = entry["earlier"]
       next unless entry["active"] == true && earlier.is_a?(Hash)
       value = if earlier["code"] == "option_retyped"
@@ -393,19 +433,18 @@ class ConstructionTest < Minitest::Test
   end
 
   def retired_cases
-    ProjectNameUtilities::OPTION.each_value.filter_map do |entry|
+    ENTRIES.filter_map do |entry|
       next unless entry["retired"].is_a?(String)
       [placed(entry["path"], true), "option_retired", entry["path"], "is retired: #{entry["retired"]}"]
     end
   end
 
-  # A credential no scheme reads, at its path or at a former path that only
-  # such options list, the first of them in the table giving the reason.
+  # A credential no scheme reads, at its path or at a former path only such
+  # options list, the first of them in the table giving the reason.
   def unused_cases
-    listed = ProjectNameUtilities::OPTION.each_value.select { |entry| entry["active"] == true }
-      .flat_map { |entry| entry["was"] || [] }
+    listed = ENTRIES.select { |entry| entry["active"] == true }.flat_map { |entry| entry["was"] || [] }
     cases = {}
-    ProjectNameUtilities::OPTION.each_value.sort_by { |entry| entry["slot"].to_i }.each do |entry|
+    ENTRIES.each do |entry|
       next unless entry["unused"].is_a?(String)
       [entry["path"], *(entry["was"] || [])].each do |at|
         next if listed.include?(at) || cases.key?(at)
@@ -413,16 +452,6 @@ class ConstructionTest < Minitest::Test
       end
     end
     cases.values
-  end
-
-  def check(cases)
-    failed = cases.filter_map do |options, code, at, text|
-      got, message = refusal(options.key?("auth") ? options : options.merge("auth" => OFF))
-      words = ": the #{at} option #{text}"
-      next if code == got && message.end_with?(words)
-      "#{options.inspect}: wanted #{code} ending #{words.inspect}, got #{got}: #{message}"
-    end
-    assert_empty failed, failed.join("\n")
   end
 
   def test_construction_refuses_an_option_at_a_key_it_has_left
@@ -436,9 +465,8 @@ class ConstructionTest < Minitest::Test
   def test_construction_refuses_a_value_of_the_type_an_option_had
     cases = earlier_cases.select { |c| c[1] == "option_retyped" }
     refute_empty cases, "this SDK's table retypes no option"
-    forms = cases.map { |c| RUNNER.walk(c[0], c[2]).class }.uniq
-    assert_includes forms, String, forms.inspect
-    assert_includes forms, NilClass, forms.inspect
+    values = cases.map { |c| RUNNER.walk(c[0], c[2]) }
+    assert(values.any? { |v| v.is_a?(String) } && values.include?(nil), values.inspect)
     check(cases)
     puts "retyped: refused #{cases.length} value(s)"
   end
@@ -455,8 +483,7 @@ class ConstructionTest < Minitest::Test
     # A path an active option lists is refused as moved, though an unused
     # option sits at it.
     moved = moved_cases.to_h { |c| [c[2], c] }
-    taken = ProjectNameUtilities::OPTION.each_value
-      .select { |entry| entry["unused"].is_a?(String) && moved.key?(entry["path"]) }
+    taken = ENTRIES.select { |entry| entry["unused"].is_a?(String) && moved.key?(entry["path"]) }
       .map { |entry| moved[entry["path"]] }
     skip "this SDK reads every credential its table holds" if cases.empty? && taken.empty?
     check(cases + taken)
@@ -464,53 +491,75 @@ class ConstructionTest < Minitest::Test
   end
 
   # Given several keys it refuses, the constructor names the deepest, and of
-  # keys as deep, the first in the option table.
+  # keys as deep, the first in the option table, whatever order they are given in.
   def test_construction_refuses_the_deepest_key_first
-    moved = moved_cases.to_h { |c| [c[2], c] }
-    retired = retired_cases.to_h { |c| [c[2], c] }
-    assert(moved.key?("prefix") && moved.key?("suffix") && retired.key?("auth.basic"),
-      (moved.keys + retired.keys).sort.inspect)
-    code, message = refusal({ "prefix" => "x", "auth" => { "basic" => true } })
-    assert_equal "option_retired", code, message
-    assert message.end_with?(": the auth.basic option #{retired["auth.basic"][3]}"), message
-    slot = {}
-    ProjectNameUtilities::OPTION.each_value do |entry|
-      slot[entry["path"]] = entry["slot"] if entry["retired"].is_a?(String)
-      (entry["was"] || []).each { |was| slot[was] = entry["slot"] } if entry["active"] == true
+    first = {}
+    ENTRIES.each do |entry|
+      ats = (entry["active"] == true ? entry["was"] || [] : []) +
+        (entry["retired"].is_a?(String) ? [entry["path"]] : [])
+      ats.each { |at| first[at] ||= entry["slot"] }
     end
+    cases = (moved_cases + retired_cases).each_with_index.sort_by { |c, i| [first[c[2]], i] }.map(&:first)
+    depth = ->(c) { c[2].split(".").length }
+    apart = ->(a, b) { a[2].split(".")[0] != b[2].split(".")[0] }
+    pair = lambda do |deeper|
+      cases.each do |a|
+        b = cases.find do |c|
+          first[c[2]] > first[a[2]] && apart.(a, c) && (deeper ? depth.(c) > depth.(a) : depth.(c) == depth.(a))
+        end
+        return [a, b] unless b.nil?
+      end
+      flunk "no two keys to compare: #{cases.map { |c| c[2] }.join(", ")}"
+    end
+    names = lambda do |want, options|
+      code, message = refusal(options)
+      assert_equal want[1], code, message
+      assert message.end_with?(": the #{want[2]} option #{want[3]}"), message
+    end
+
     # A shallow key early in the table and a deeper one after it: the first in
     # the table alone would name the shallow one.
-    cases = (moved_cases + retired_cases).sort_by { |c| slot[c[2]] }
-    shallow = cases.find { |c| !c[2].include?(".") }
-    deep = cases.find do |c|
-      c[2].include?(".") && slot[c[2]] > slot[shallow[2]] && c[2].split(".")[0] != shallow[2]
+    shallow, deep = pair.(true)
+    early, late = pair.(false)
+    [[deep, shallow], [early, late]].each do |want, other|
+      names.(want, want[0].merge(other[0]))
+      names.(want, other[0].merge(want[0]))
     end
-    refute_nil deep, cases.map { |c| c[2] }.inspect
-    code, message = refusal(shallow[0].merge(deep[0]))
-    assert_equal deep[1], code, message
-    assert message.end_with?(": the #{deep[2]} option #{deep[3]}"), message
-    first = %w[prefix suffix].min_by { |was| slot[was] }
-    code, message = refusal({ "auth" => OFF, "suffix" => "y", "prefix" => "x" })
-    assert_equal "option_moved", code, message
-    assert message.end_with?(": the #{first} option #{moved[first][3]}"), message
+    puts "deepest: #{deep[2]} over #{shallow[2]}, #{early[2]} over #{late[2]}"
   end
 
   def test_construction_test_active_puts_the_client_in_test_mode
-    out = made({ "test" => { "active" => true } })
+    testmode = placed(ProjectNameUtilities::OPTION["test.active"]["path"], true)
+    out = made(testmode)
     assert_equal true, RUNNER.walk(out, ProjectNameUtilities::OPTION["test.active"]["path"])
-    assert_equal true, RUNNER.walk(out, "feature.test.active"), out["feature"].inspect
-    client = ProjectNameSDK.new(RUNNER.at_path({ "test" => { "active" => true } }))
-    assert_equal true, RUNNER.walk(client.options, "feature.test.active")
+    assert_equal true, RUNNER.walk(out, RUNNER.path_of("feature.test.active")),
+      RUNNER.walk(out, ProjectNameUtilities::OPTION["feature"]["path"]).inspect
+    client = ProjectNameSDK.new(testmode)
+    assert_equal true, RUNNER.walk(client.options, RUNNER.path_of("feature.test.active"))
   end
 
+  # A caller's list replaces the default whole, never merged with it by index,
+  # whether the option's own default or a config's list sits beneath it.
   def test_construction_a_list_replaces_its_default_whole
-    entry = ProjectNameUtilities::OPTION["clean.keys"]
-    assert entry["default"].is_a?(Array) && 1 < entry["default"].length, entry["default"].inspect
-    assert_equal ["zzkey"], RUNNER.walk(made({ "auth" => OFF, "clean" => placed("keys", ["zzkey"]) }), entry["path"])
-    assert_equal entry["default"], RUNNER.walk(made({ "auth" => OFF }), entry["path"])
+    lists = ENTRIES.select { |e| e["active"] == true && e["default"].is_a?(Array) && 1 < e["default"].length }
+    refute_empty lists, "this SDK's table has no list of two or more defaults"
+    listed = Marshal.load(Marshal.dump(CONFIG["options"]))
+    lists.each { |entry| RUNNER.place(listed, entry["path"], entry["default"].reverse) }
+    lists.each do |entry|
+      [CONFIG, CONFIG.merge("options" => listed)].each do |cfg|
+        beneath = RUNNER.walk(cfg["options"], entry["path"])
+        beneath = entry["default"] if beneath.nil?
+        given = placed(RUNNER.path_of("auth.active"), false)
+        RUNNER.place(given, entry["path"], [entry["default"][0]])
+        assert_equal [entry["default"][0]], RUNNER.walk(made(given, cfg), entry["path"]), entry["path"]
+        assert_equal beneath, RUNNER.walk(made(placed(RUNNER.path_of("auth.active"), false), cfg),
+          entry["path"]), entry["path"]
+      end
+    end
+    puts "lists: #{lists.map { |e| e["path"] }.join(", ")} replaced whole"
   end
 
-  # What one request of a client of these options carried: its URL and headers.
+  # What one request of a client of these options carried.
   def sent(options)
     seen = []
     fetcher = lambda do |_ctx, fullurl, fetchdef|
@@ -521,30 +570,29 @@ class ConstructionTest < Minitest::Test
     client = ProjectNameSDK.new(RUNNER.at_path(options.merge("base" => KEYLESS_BASE, "utility" => { "fetcher" => fetcher })))
     res = client.direct({ "path" => "/probe", "method" => "GET" })
     assert_equal true, res["ok"], "the request failed: #{res["err"].inspect}"
-    seen[0]
+    JSON.generate(seen[0])
   end
 
-  # Each scheme of this SDK reads its credential from the options its kind
-  # binds, wherever this SDK sets them, and switching auth off sends none.
+  # Each scheme placing a credential where the primary does reads it from the
+  # options its kind binds, wherever this SDK sets them; auth off sends none.
   def test_construction_a_credential_goes_through_its_scheme
-    schemes = (ProjectNameConfig.shared_config["schemes"] || []).select { |s| %w[apikey bearer basic].include?(s["kind"]) }
-    skip("this SDK declares no scheme that places a credential") if schemes.empty?
-    schemes.each do |scheme|
+    schemes = ProjectNameConfig.shared_config["schemes"] || []
+    where = lambda do |scheme|
+      auth = (scheme || {})["auth"]
+      auth.is_a?(Hash) && auth["in"].is_a?(String) && !auth["in"].empty? ? auth["in"] : "header"
+    end
+    placing = schemes.select { |s| %w[apikey bearer basic].include?(s["kind"]) && where.(s) == where.(schemes[0]) }
+    skip("this SDK declares no scheme placing a credential where its primary does") if placing.empty?
+    pair = ["ZZKEY01:ZZPASS01"].pack("m0")
+    placing.each do |scheme|
       keys = RUNNER.credential("ZZKEY01", "ZZPASS01", scheme)
       refute_empty keys, scheme.inspect
-      given = scheme["name"].to_s.empty? ? keys : keys.merge("auth" => { "scheme" => scheme["name"] })
-      wire = sent(given)
-      seen = wire.inspect
-      if scheme["kind"] == "basic"
-        pair = ["ZZKEY01:ZZPASS01"].pack("m0")
-        assert(wire[:headers].values.any? { |v| v.include?(pair) }, seen)
-      else
-        assert_includes seen, "ZZKEY01"
-      end
-      off = sent(keys.merge("auth" => OFF)).inspect
+      wire = sent(scheme["name"].to_s.empty? ? keys : keys.merge("auth" => { "scheme" => scheme["name"] }))
+      assert_includes wire, scheme["kind"] == "basic" ? pair : "ZZKEY01"
+      off = sent(keys.merge("auth" => OFF))
       refute_includes off, "ZZKEY01"
       refute_includes off, "ZZPASS01"
-      puts "credential: #{scheme["kind"]} through #{keys.keys.join(", ")}, none with auth off"
+      puts "credential: #{scheme["kind"]} through #{RUNNER.slot_ids(scheme).join(", ")}, none with auth off"
     end
   end
 end

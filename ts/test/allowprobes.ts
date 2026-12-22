@@ -105,8 +105,8 @@ def client(allow):
     return DemoSDK(opts)
 
 
-a = client({'method': 'PUT,\n get', 'op': 'direct,load'})
-b = client({'op': 'indirect,reload'})
+a = client({'method': ['PUT', '\n get'], 'op': ['direct', 'load']})
+b = client({'op': ['indirect', 'reload']})
 
 for method in ['get', 'POST', 'PU']:
     try:
@@ -157,9 +157,9 @@ func allowProbeCall(name string, res map[string]any, err error) {
 func TestAllowProbe(t *testing.T) {
 	base := os.Getenv("ALLOW_BASE")
 	a := newClient(map[string]any{"base": base,
-		"allow": map[string]any{"method": "PUT,\n get", "op": "direct,load"}})
+		"allow": map[string]any{"method": []any{"PUT", "\n get"}, "op": []any{"direct", "load"}}})
 	b := newClient(map[string]any{"base": base,
-		"allow": map[string]any{"op": "indirect,reload"}})
+		"allow": map[string]any{"op": []any{"indirect", "reload"}}})
 
 	for _, method := range []string{"get", "POST", "PU"} {
 		fetchdef, err := a.Prepare(map[string]any{"path": "a", "method": method})
@@ -207,8 +207,8 @@ rescue StandardError => e
   report(name, outcome(e))
 end
 
-a = DemoSDK.new({ 'base' => BASE, 'allow' => { 'method' => "PUT,\n get", 'op' => 'direct,load' } })
-b = DemoSDK.new({ 'base' => BASE, 'allow' => { 'op' => 'indirect,reload' } })
+a = DemoSDK.new({ 'base' => BASE, 'allow' => { 'method' => ['PUT', "\n get"], 'op' => ['direct', 'load'] } })
+b = DemoSDK.new({ 'base' => BASE, 'allow' => { 'op' => ['indirect', 'reload'] } })
 
 %w[get POST PU].each do |method|
   begin
@@ -256,8 +256,8 @@ function allow_call(string $name, callable $fn): void {
 }
 
 $base = getenv('ALLOW_BASE');
-$a = new DemoSDK(['base' => $base, 'allow' => ['method' => "PUT,\n get", 'op' => 'direct,load']]);
-$b = new DemoSDK(['base' => $base, 'allow' => ['op' => 'indirect,reload']]);
+$a = new DemoSDK(['base' => $base, 'allow' => ['method' => ['PUT', "\n get"], 'op' => ['direct', 'load']]]);
+$b = new DemoSDK(['base' => $base, 'allow' => ['op' => ['indirect', 'reload']]]);
 
 foreach (['get', 'POST', 'PU'] as $method) {
     try {
@@ -309,8 +309,8 @@ sub call {
 }
 
 my $base = $ENV{ALLOW_BASE};
-my $ca = DemoSDK->new({ base => $base, allow => { method => "PUT,\n get", op => 'direct,load' } });
-my $cb = DemoSDK->new({ base => $base, allow => { op => 'indirect,reload' } });
+my $ca = DemoSDK->new({ base => $base, allow => { method => ['PUT', "\n get"], op => ['direct', 'load'] } });
+my $cb = DemoSDK->new({ base => $base, allow => { op => ['indirect', 'reload'] } });
 
 for my $method (qw(get POST PU)) {
   my $fetchdef = eval { $ca->prepare({ path => 'a', method => $method }) };
@@ -370,8 +370,8 @@ local function client(allow)
   return sdk.new(opts)
 end
 
-local a = client({ method = "PUT,\n get", op = "direct,load" })
-local b = client({ op = "indirect,reload" })
+local a = client({ method = { "PUT", "\n get" }, op = { "direct", "load" } })
+local b = client({ op = { "indirect", "reload" } })
 
 for _, method in ipairs({ "get", "POST", "PU" }) do
   local ok, fetchdef, err = pcall(function() return a:prepare({ path = "a", method = method }) end)
@@ -433,8 +433,8 @@ public class AllowProbe {
 
   public static void main(String[] args) {
     String base = System.getenv("ALLOW_BASE");
-    DemoSDK a = new DemoSDK(map("base", base, "allow", map("method", "PUT,\n get", "op", "direct,load")));
-    DemoSDK b = new DemoSDK(map("base", base, "allow", map("op", "indirect,reload")));
+    DemoSDK a = new DemoSDK(map("base", base, "allow", map("method", List.of("PUT", "\n get"), "op", List.of("direct", "load"))));
+    DemoSDK b = new DemoSDK(map("base", base, "allow", map("op", List.of("indirect", "reload"))));
     for (String method : List.of("get", "POST", "PU")) {
       try {
         Map<String, Object> fetchdef = a.prepare(map("path", "a", "method", method));
@@ -748,8 +748,8 @@ defmodule Demo.AllowProbeTest do
 
   test "allow probe" do
     base = System.get_env("ALLOW_BASE")
-    a = Demo.new(S.jm(["base", base, "allow", S.jm(["method", "PUT,\n get", "op", "direct,load"])]))
-    b = Demo.new(S.jm(["base", base, "allow", S.jm(["op", "indirect,reload"])]))
+    a = Demo.new(S.jm(["base", base, "allow", S.jm(["method", S.jt(["PUT", "\n get"]), "op", S.jt(["direct", "load"])])]))
+    b = Demo.new(S.jm(["base", base, "allow", S.jm(["op", S.jt(["indirect", "reload"])])]))
 
     Enum.each(["get", "POST", "PU"], fn method ->
       try do
@@ -795,8 +795,8 @@ const CLOJURE_PROBE = String.raw`
         (report name "sent")))
     (catch Throwable e (report name (outcome e)))))
 
-(def a (api/make-sdk (vs/jm "base" base "allow" (vs/jm "method" "PUT,\n get" "op" "direct,load"))))
-(def b (api/make-sdk (vs/jm "base" base "allow" (vs/jm "op" "indirect,reload"))))
+(def a (api/make-sdk (vs/jm "base" base "allow" (vs/jm "method" (vs/jt "PUT" "\n get") "op" (vs/jt "direct" "load")))))
+(def b (api/make-sdk (vs/jm "base" base "allow" (vs/jm "op" (vs/jt "indirect" "reload")))))
 
 (doseq [method ["get" "POST" "PU"]]
   (try
@@ -1074,8 +1074,8 @@ fn opts(allow: Value) Value {
 }
 
 test "allow probe" {
-    const a = sdk.SDK.new(opts(h.jo(&.{ .{ "method", h.vstr("PUT,\n get") }, .{ "op", h.vstr("direct,load") } }))).ok;
-    const b = sdk.SDK.new(opts(h.jo(&.{.{ "op", h.vstr("indirect,reload") }}))).ok;
+    const a = sdk.SDK.new(opts(h.jo(&.{ .{ "method", h.ja(&.{ h.vstr("PUT"), h.vstr("\n get") }) }, .{ "op", h.ja(&.{ h.vstr("direct"), h.vstr("load") }) } }))).ok;
+    const b = sdk.SDK.new(opts(h.jo(&.{.{ "op", h.ja(&.{ h.vstr("indirect"), h.vstr("reload") }) }}))).ok;
 
     for ([_][]const u8{ "get", "POST", "PU" }) |method| {
         const name = std.fmt.allocPrint(h.A(), "prepare {s}", .{method}) catch unreachable;
@@ -1138,8 +1138,8 @@ let client allow =
                        ("system", jo [("fetch", fetch)])])
 
 let () =
-  let a = client (jo [("method", Str "PUT,\n get"); ("op", Str "direct,load")]) in
-  let b = client (jo [("op", Str "indirect,reload")]) in
+  let a = client (jo [("method", lst [Str "PUT"; Str "\n get"]); ("op", lst [Str "direct"; Str "load"])]) in
+  let b = client (jo [("op", lst [Str "indirect"; Str "reload"])]) in
   List.iter (fun m ->
       let name = "prepare " ^ m in
       match Sdk_client.prepare a (jo [("path", Str "a"); ("method", Str m)]) with
