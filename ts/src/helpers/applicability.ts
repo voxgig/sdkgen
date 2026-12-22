@@ -22,8 +22,30 @@ function tags(val: any): string[] {
 }
 
 
+// A feature named true makes the map the whole list; one named false is out.
+function carries(target: any, feature: any): boolean {
+  const map = target?.feature?.carries
+  if (null == map || 'object' !== typeof map) {
+    return true
+  }
+
+  const names = [feature?.name, feature?.origname]
+    .filter((n: any) => 'string' === typeof n && '' !== n)
+
+  if (names.some((n: string) => false === map[n])) {
+    return false
+  }
+
+  return 0 === tags(map).length || names.some((n: string) => true === map[n])
+}
+
+
 // Does this feature apply to this target?
 function featureApplies(feature: any, target: any): boolean {
+  if (!carries(target, feature)) {
+    return false
+  }
+
   const needs = tags(feature && feature.needs)
 
   if (0 === needs.length) {
@@ -113,6 +135,7 @@ function unknownTags(val: any): string[] {
 
 
 export {
+  carries,
   featureApplies,
   providedBy,
   shippedProvides,

@@ -541,6 +541,7 @@ files in `ts/project/.sdk/model/target/`:
 | `phase.<name>.active` | boolean | `true` | Switch a standard generation phase off (see below). |
 | `feature.trim` | boolean | `true` | Whether `target add` trims feature source to the model's selection. `false` keeps the complete set (see below). |
 | `feature.fullset` | string[] | `[]` | Templates that only compile with the COMPLETE feature set (the cross-feature test suite), as paths under the target template root. Dropped whenever the set is trimmed. |
+| `feature.carries` | map | `{}` | The features the target carries, for a target that lacks some. Empty, it carries every feature. A feature set to `true` makes the map the whole list, and one set to `false` is never carried. Generation leaves an active feature the target does not carry out of the target's source, configuration and documents, and warns `feature-not-applicable` (see [a target that carries some features](../how-to/add-a-feature.md#a-target-that-carries-some-features)). |
 | `make.unix` | string[] | `[]` | The target Makefile's phony recipes that need a Unix shell. The README names them under "On Windows". A guard test derives the same list from each bundled Makefile and fails when the two differ. |
 | `output.path` | string | `''` | Generate this target into ANOTHER repo (see below). `''` is the ordinary `<sdk-repo>/<target>/`. |
 | `output.root` | boolean | `false` | Generate this target at the project root instead of `<project>/<target>/` (see [below](#generating-at-the-project-root-outputroot)). |

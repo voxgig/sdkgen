@@ -690,3 +690,24 @@ describe('package check — feature source', () => {
   })
 
 })
+
+
+describe('package check — the features a target carries', () => {
+
+  const carrying = (map: string) => (dir: string) => editModel(dir, 'target', 'iotgo',
+    (src: string) => src + '\nmain: kit: target: iotgo: feature: carries: ' + map + '\n')
+
+  test('a name no feature has is a warning', () => {
+    const report = check(carrying('{ retyr: true, log: true }'))
+    deepStrictEqual(points(report).filter((p: string) => 'target-carries-unknown' === p),
+      ['target-carries-unknown'])
+    ok(/defines: retyr \(/.test(noted(report, 'target-carries-unknown')),
+      noted(report, 'target-carries-unknown'))
+    strictEqual(report.findings.find((f: any) => 'target-carries-unknown' === f.point).level, 'warn')
+  })
+
+  test('the package\'s own features and sdkgen\'s pass', () => {
+    const report = check(carrying('{ retry: true, log: true, secrets: false }'))
+    ok(!points(report).includes('target-carries-unknown'), noted(report, 'target-carries-unknown'))
+  })
+})

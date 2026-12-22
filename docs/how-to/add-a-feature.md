@@ -269,6 +269,37 @@ cross-feature tests share the single test entry point) and `zig`
 feature test explicitly). In the language pack, `haskell` and `lean` say
 the same, because each keeps every feature in one module.
 
+## A target that carries some features
+
+A target that does not yet implement every feature names the ones it does,
+in its own model:
+
+```jsonic
+main: kit: target: acme: feature: carries: {
+  test: true
+  log: true
+  retry: true
+}
+```
+
+A feature set to `true` makes the map the whole list, so a feature added
+later, by sdkgen or by a package, stays out of that target until its model
+names it. A feature set to `false` stays out whatever the rest of the map
+says, which lets a project switch one feature off for one target in its own
+model. A target that names no feature carries every one.
+
+An active feature the target does not carry generates nothing for it: no
+source, no entry in its configuration, and no mention in its README or
+REFERENCE. Generation warns `feature-not-applicable`, naming the target and
+the feature. `feature add` still copies the source it finds for the target,
+so a project that names the feature later needs no second add. Where it
+finds none for a target that does not carry the feature, it says so at info
+level instead of warning that the source is missing.
+
+`voxgig-sdkgen package check` warns about a name in the map that neither
+the package nor sdkgen defines, since a name with a typo leaves that
+feature out.
+
 ## See also
 
 - [The feature catalogue](../reference/features.md) — what each shipped
