@@ -770,27 +770,24 @@
              (client/direct sdk (vs/jm "path" "/thing"))
              (credential-is (:auth (call-at stub 0)) "MEMKEY01" "struct-map spec"))))
 
-    ;; A KEYWORD-keyed spec does not survive option validation - it arrives
-    ;; as {":kind" nil}, keys renamed and values dropped. That is refused at
-    ;; the chain build and the transport gate REFUSES THE REQUEST: a
-    ;; misconfigured chain must never degrade into an unauthenticated send,
-    ;; and the message has to name the mistake rather than surface as
-    ;; "unknown provider kind: " with an empty kind.
+    ;; A KEYWORD-keyed spec does not pass option validation: the client is
+    ;; refused as it is built, naming the option, so a misconfigured chain
+    ;; never degrades into an unauthenticated send.
     (chk "secrets-a-keyword-keyed-spec-fails-closed-with-a-clear-message"
          (fn []
            (let [stub (counting-fetch)
-                 sdk (live-sdk stub :secrets
-                               (sekopts "providers"
-                                        (vs/jt {:kind "memory" :name "local"
-                                                :values {CREDKEY "KWKEY01"}})))
-                 res (client/direct sdk (vs/jm "path" "/thing"))]
-             (t/is-eq (vs/getprop res "ok") false (str "expected a failure, got " (brief res)))
+                 thrown (try (live-sdk stub :secrets
+                                       (sekopts "providers"
+                                                (vs/jt {:kind "memory" :name "local"
+                                                        :values {CREDKEY "KWKEY01"}})))
+                             nil
+                             (catch Throwable e e))
+                 e (when (some? thrown) (core/ex->sdk thrown))]
+             (t/is-eq (:code e) "options_invalid" (str "expected options_invalid, got " (pr-str thrown)))
+             (t/is-true (str/includes? (str (:msg e)) "feature.secrets")
+                        (str "the message names the option: " (pr-str (:msg e))))
              (t/is-eq (sent stub) 0
-                      (str "nothing may reach the wire on a broken chain: " (wire stub)))
-             (t/is-true (str/includes? (core/err-msg (vs/getprop res "err"))
-                                       "unusable provider chain entry")
-                        (str "expected the chain-entry message, got "
-                             (pr-str (core/err-msg (vs/getprop res "err"))))))))
+                      (str "nothing may reach the wire on a broken chain: " (wire stub))))))
 
     ;; ---- THE CACHE OPTION MEANS WHAT IT SAYS ----
 

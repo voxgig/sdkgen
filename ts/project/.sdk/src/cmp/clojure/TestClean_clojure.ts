@@ -725,9 +725,9 @@ ${candidates(entity)}
   (t/run-check rec "clean-a-clean-setting-registers-nothing-where-the-model-places-it"
     (fn []
       (let [ctx (atom {:config (vs/jm "options" (vs/jm))
-                       :options (t/at-path (vs/jm "clean" (vs/jm "keys" "key,pass")))})]
+                       :options (t/at-path (vs/jm "clean" (vs/jm "keys" (vs/jt "key" "pass"))))})]
         (core/oset! ctx :options (core/u-make-options ctx))
-        (t/is-eq (core/u-clean ctx "a key,pass b") "a key,pass b" "the list of key names")
+        (t/is-eq (core/u-clean ctx "a key pass b") "a key pass b" "the list of key names")
         (t/is-deep (core/u-clean ctx (vs/jm "pass" "v")) (vs/jm "pass" MASK) "a key the list names"))))
 
   (t/run-check rec "clean-no-body-of-bytes-leaves-the-sdk"

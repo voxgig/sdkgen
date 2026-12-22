@@ -846,7 +846,7 @@
                           (t/is-true (holds-secret? (mget (h-track off "_metrics") "ops")) "clean off")))))
         (check "action-keys: an action under a sensitive key name is masked in the record and bucket names" "rbac"
                (fn [] (when (and (present? "metrics") (present? "cost"))
-                        (let [so (secret-options true "apikey,action")
+                        (let [so (secret-options true (vs/jt "action"))
                               mask (mget (:cleancfg so) "mask")
                               h (make-harness [(fspec "rbac" "rules" (vs/jm "episode.load:audio" "audio")
                                                       "permissions" (vs/jt "audio"))

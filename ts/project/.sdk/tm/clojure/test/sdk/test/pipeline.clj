@@ -541,7 +541,7 @@
       ;; read them from a probe run. A nil probe means a public API. The first
       ;; scheme decides what goes out: a key or a token as it is, HTTP Basic
       ;; the user and password joined and base64-encoded (RFC 7617).
-      (let [auth-config (config/make-config)
+      (let [auth-config (config/shared-config)
             basic? (let [s (vs/getprop auth-config "schemes")
                          first-scheme (when (vs/islist s) (first s))]
                      (and (vs/ismap first-scheme) (= "basic" (vs/getprop first-scheme "kind"))))
