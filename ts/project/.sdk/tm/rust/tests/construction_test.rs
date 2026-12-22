@@ -1,7 +1,7 @@
 // make_options over a config that declares a credential, its servers and its
 // features: a client without the credential is refused unless exempt, a server
-// is chosen by name, an option set where or as an earlier release took it is
-// refused, and only a generated feature can be switched on.
+// is chosen by name, an option at a former key or in a former form is refused,
+// and only a generated feature can be switched on.
 
 mod common;
 
@@ -776,7 +776,7 @@ fn refuses(at: &str, value: &Value, code: &str) -> bool {
     })
 }
 
-// The refusals a caller of an earlier release meets first, word for word.
+// Each former form of an option is refused word for word.
 #[test]
 fn construction_refuses_the_earlier_forms_by_name() {
     let cases: Vec<(&str, Value, &str, String)> = vec![
