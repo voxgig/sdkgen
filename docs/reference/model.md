@@ -1029,6 +1029,16 @@ reads the records of its kind, and the fact pass switches off each
 credential record that no scheme, binding or feature of the SDK reads, so
 an SDK carries only those it uses.
 
+A constructor refuses a caller who sets a scheme's credential record that
+no scheme reads, or a key that only such a record lists in its `was`, with
+`option_unused`. The error ends with the reason the fact pass gives every
+such record of the SDK: `this API declares no credential` where the API
+declares no scheme and the project configures none, `this SDK sends no
+credential` where the project switches auth off, and otherwise `this API's
+credential is set with the apikey option`, naming each option the schemes
+read. A key that an option the SDK carries lists in its `was` is refused as
+moved instead.
+
 A scheme's kind comes from its type. `apiKey` is a key, and `hmac` signs.
 An `http` scheme is HTTP Basic where it declares Basic and is sent in a
 header; Basic sent anywhere else carries one credential, as a key. Any
@@ -1082,18 +1092,20 @@ holds the option's slot in the table, its `path`, the earlier paths a caller
 is refused at, and whether it is `active`, `required` and `secret`. An entry
 whose option is off also holds the value generated code reads in its place,
 as `default`, and `retired`, the record's `reason`, where the generator
-retires the option or has it on. An entry whose record had another type, or
-whose option sits under a path a value of another kind was set at, holds
-`earlier`: that path, the kind of value refused there, and the code and
-words of the refusal.
+retires the option or has it on, or `unused`, the reason a credential no
+scheme reads is refused, with its earlier paths. An entry whose record had
+another type, or whose option sits under a path a value of another kind was
+set at, holds `earlier`: that path, the kind of value refused there, and the
+code and words of the refusal.
 
 Construction reads the options in this order:
 
 1. A caller who sets an option where an earlier release took it is refused
    before anything else: with a value of its former type, or of the kind
    its `earlier` names (`option_retyped`, or the code it gives); at an
-   earlier path, naming the path it is set at now (`option_moved`); and a
-   retired option (`option_retired`).
+   earlier path, naming the path it is set at now (`option_moved`); a
+   retired option (`option_retired`); and a credential no scheme reads
+   (`option_unused`).
 2. The options are validated against the spec, as in every target.
 3. Outside test mode, a client with no value for a required option is
    refused, naming its path (`option_required`).
