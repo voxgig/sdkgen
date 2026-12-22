@@ -177,7 +177,7 @@ fn construction_names_a_server() {
     assert_eq!(base(vec![("server", variable("us"))]), "https://us.api.example.test");
     let named = construct(jo(vec![("auth", off()), ("server", server("production"))])).expect("a client");
     assert_eq!(
-        walk(&named, &path_of("server.variable")),
+        walk(&named, "server.variable"),
         jo(vec![("region", Value::str("eu"))]),
         "the named server's variables are the client's"
     );
@@ -294,10 +294,10 @@ fn construction_refuses_a_feature_the_sdk_does_not_generate() {
 #[test]
 fn construction_takes_test_active_as_test_mode() {
     let made = construct(jo(vec![("test", active(true))])).expect("a client");
-    assert_eq!(walk(&made, &path_of("feature.test.active")), Value::Bool(true), "the mock is on");
+    assert_eq!(walk(&made, "feature.test.active"), Value::Bool(true), "the mock is on");
     let quiet = construct(jo(vec![("test", active(true)), ("feature", jo(vec![("test", active(false))]))]))
         .expect("a client");
-    assert_eq!(walk(&quiet, &path_of("feature.test.active")), Value::Bool(false),
+    assert_eq!(walk(&quiet, "feature.test.active"), Value::Bool(false),
         "the caller's own switch for the mock is kept");
 
     let asked = Rc::new(RefCell::new(0));
@@ -324,21 +324,21 @@ fn construction_replaces_a_list_whole() {
     let methods = |list: &[&str]| ja(list.iter().map(|m| Value::str(*m)).collect());
     let made = construct(jo(vec![("auth", off()), ("allow", jo(vec![("method", methods(&["GET"]))]))]))
         .expect("a client");
-    assert_eq!(walk(&made, &path_of("allow.method")), methods(&["GET"]));
+    assert_eq!(walk(&made, "allow.method"), methods(&["GET"]));
 
     let cfg = config();
     place(&getp(&cfg, "options"), &path_of("allow.method"), methods(&["GET", "PUT", "POST"]), false);
     let made = construct_in(cfg, jo(vec![("auth", off()), ("allow", jo(vec![("method", methods(&["DELETE"]))]))]))
         .expect("a client");
-    assert_eq!(walk(&made, &path_of("allow.method")), methods(&["DELETE"]));
+    assert_eq!(walk(&made, "allow.method"), methods(&["DELETE"]));
 
     let made = construct(jo(vec![("auth", off()), ("clean", jo(vec![("keys", methods(&["zz"]))]))]))
         .expect("a client");
-    assert_eq!(walk(&made, &path_of("clean.keys")), methods(&["zz"]));
+    assert_eq!(walk(&made, "clean.keys"), methods(&["zz"]));
 
     let made = construct(jo(vec![("auth", off())])).expect("a client");
     let dflt = OPTION.iter().find(|entry| "allow.method" == entry.id).map(|entry| entry.default_value());
-    assert_eq!(Some(walk(&made, &path_of("allow.method"))), dflt, "the default where none is given");
+    assert_eq!(Some(walk(&made, "allow.method")), dflt, "the default where none is given");
 }
 
 // A base of its own, so the client takes the first scheme, not a server's.
