@@ -171,9 +171,9 @@ let () =
               ("json", json_thunk Noval)]) in
       (calls, fetch) in
     let client ?(also = []) fetch =
-      Sdk_client.make (at_path (jo [("base", Str "http://retry.test"); ("auth", Null); ("system", jo [("fetch", fetch)]);
-                                    ("feature", jo ([("retry", jo [("active", Bool true); ("retries", Num 3.);
-                                                                   ("minDelay", Num 0.); ("jitter", Bool false)])] @ also))])) in
+      Sdk_client.make (at_path (jo [("base", Str "http://retry.test"); ("auth", auth_off ()); ("system", jo [("fetch", fetch)]);
+                                    ("feature", jo ([("retry", jo [("active", Bool true); ("count", Num 3.);
+                                                                   ("delay", jo [("min", Num 0.)]); ("jitter", Bool false)])] @ also))])) in
     let stream () = let q = ref ["ab"; "c"] in Func (fun _ _ _ _ -> match !q with [] -> Noval | c :: t -> q := t; Str c) in
     let send cl meth ?(headers = []) ?reopen body =
       let ctx = cl.cl_utility.u_make_context (Sdk_runtime.default_ctxspec ()) cl.cl_rootctx in

@@ -2737,7 +2737,7 @@ let prepare (client : sdk_client) (fetchargs : value) : value =
   if not (Sdk_option.allows (Sdk_option.option ctx Sdk_option.derived_allowmethod) method_) then
     raise (Sdk_error_exc (ctx_make_error ctx "spec_method_allow"
       ("Method \"" ^ method_ ^ "\" not allowed by SDK option " ^ Sdk_option.path "allow.method"
-       ^ " value: \"" ^ text "allow.method" ^ "\"")));
+       ^ " value: \"" ^ Sdk_option.listed (Sdk_option.option ctx (Sdk_option.entry "allow.method")) ^ "\"")));
   let params = direct_params ctx path (to_map (getp fetchargs "params")) in
   let query = match to_map (getp fetchargs "query") with Map _ as m -> m | _ -> empty_map () in
   let headers = u.u_prepare_headers ctx in
@@ -2769,7 +2769,7 @@ let op_allowed (client : sdk_client) (op : string) : bool =
 
 let op_denied (client : sdk_client) (op : string) : value =
   let allow = match client.cl_rootctx with
-    | Some root -> (match Sdk_option.option root (Sdk_option.entry "allow.op") with Str s -> s | _ -> "")
+    | Some root -> Sdk_option.listed (Sdk_option.option root (Sdk_option.entry "allow.op"))
     | None -> "" in
   jo [("ok", Bool false);
       ("err", Str ("ProjectNameSDK: " ^ op ^ ": operation not allowed by" ^
