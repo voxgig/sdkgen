@@ -296,8 +296,8 @@ fn deeper(refused: ?Refusal, at: []const u8) bool {
     return depth(named.at) < depth(at);
 }
 
-fn depth(path: []const u8) usize {
-    return std.mem.count(u8, path, ".") + 1;
+fn depth(dotted: []const u8) usize {
+    return std.mem.count(u8, dotted, ".") + 1;
 }
 
 // Whether a value has the JSON kind an option took before.

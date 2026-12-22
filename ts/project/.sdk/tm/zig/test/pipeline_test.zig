@@ -1112,8 +1112,8 @@ fn refusedKeys() ![]RefusedKey {
     return keys.items;
 }
 
-fn pathDepth(path: []const u8) usize {
-    return std.mem.count(u8, path, ".") + 1;
+fn pathDepth(dotted: []const u8) usize {
+    return std.mem.count(u8, dotted, ".") + 1;
 }
 
 // Two keys a caller may not set, set together: the deeper key is set, and the

@@ -2787,7 +2787,7 @@ tm/zig/test/fh.zig 86565d33f037
 tm/zig/test/gotcha_test.zig 54ccbdcfdad4
 tm/zig/test/omniresolver.zig d7def53f0590
 tm/zig/test/omnismoke_test.zig b70b834e00fd
-tm/zig/test/pipeline_test.zig 1f7a9e67dcf1
+tm/zig/test/pipeline_test.zig 810fb44b8f14
 tm/zig/test/primary_utility_test.zig fe9f5b2951b0
 tm/zig/test/server_variable_test.zig 7c28131cb488
 tm/zig/test/struct_corpus.zig de599fb44c6f
@@ -2799,7 +2799,7 @@ tm/zig/utility/codec/multipart.zig cdf51af09502
 tm/zig/utility/codec/raw.zig f56952f6517e
 tm/zig/utility/jsonparse.zig 3bf825b60025
 tm/zig/utility/make_options.zig 9e0d1a67dc55
-tm/zig/utility/option.zig a541eed72283
+tm/zig/utility/option.zig f57eceabfb65
 tm/zig/utility/session.zig 0fefd217890e
 tm/zig/utility/voxgigstruct/regex.zig 5faf4af6ec90
 tm/zig/utility/voxgigstruct/struct.zig 2c026c02bebe
