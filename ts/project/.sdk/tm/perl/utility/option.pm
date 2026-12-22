@@ -187,9 +187,10 @@ sub make_option_table {
   return \@table;
 }
 
-# The refusal for the deepest path a caller set in a former form or path, or
-# at all where retired or unused, the first by id of paths as deep: its code,
-# the path, and the words that follow it.
+# The refusal for the deepest path a caller set in a former form or path, at
+# all where retired, or as a credential no scheme reads, the first by id of
+# paths as deep: its code, the path, and the words that follow it. A path an
+# active option took over is refused as moved.
 # (HashRef $opts) -> (Str $code, Str $at, Str $text) | ()
 sub refused_option {
   my ($opts) = @_;
@@ -206,7 +207,6 @@ sub refused_option {
     }
     @refused = ('option_retired', $entry->{path}, "is retired: $entry->{retired}")
       if defined $entry->{retired} && $deeper->($entry->{path}) && present($opts, $entry->{path});
-    # A former path an active option lists stays moved.
     for my $at (defined $entry->{unused} ? ($entry->{path}, @{ $entry->{was} || [] }) : ()) {
       @refused = ('option_unused', $at, "is not used: $entry->{unused}")
         if $deeper->($at) && present($opts, $at) && '' eq moved_to($at);

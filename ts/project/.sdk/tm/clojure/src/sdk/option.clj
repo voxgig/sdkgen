@@ -226,9 +226,11 @@
                                OPTION-ENTRIES))))
 
 (defn refused-option
-  "The refusal for the deepest path a caller set in a former form or path, or
-  at all where retired or unused, the first by id of paths as deep. opts: the
-  options. Returns {:code :at :text}, the words that follow the path, or nil."
+  "The refusal for the deepest path a caller set in a former form or path, at
+  all where retired, or as a credential no scheme reads, the first by id of
+  paths as deep. A path an active option took over is refused as moved. opts:
+  the options. Returns {:code :at :text}, the words that follow the path, or
+  nil."
   [opts]
   (let [refused (volatile! nil)
         deeper? (fn [at] (or (nil? @refused) (< (depth (:at @refused)) (depth at))))]
@@ -243,7 +245,6 @@
       (when (and (some? (:retired e)) (deeper? (:path e)) (present? opts (:path e)))
         (vreset! refused {:code "option_retired" :at (:path e)
                           :text (str "is retired: " (:retired e))}))
-      ;; A former path an active option lists stays moved.
       (when-let [why (:unused e)]
         (doseq [at (cons (:path e) (:was e))]
           (when (and (deeper? at) (present? opts at) (= "" (moved-to at)))

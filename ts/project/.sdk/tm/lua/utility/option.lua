@@ -381,9 +381,10 @@ local function depth(path)
 end
 
 
--- The refusal for the deepest path a caller set in a former form or path, or
--- at all where retired or unused, the first by id of paths as deep: its code,
--- the path, and the words that follow it.
+-- The refusal for the deepest path a caller set in a former form or path, at
+-- all where retired, or as a credential no scheme reads, the first by id of
+-- paths as deep: its code, the path, and the words that follow it. A path an
+-- active option took over is refused as moved.
 local function refused_option(opts)
   local refused = nil
   local function deeper(at)
@@ -404,7 +405,6 @@ local function refused_option(opts)
       refused = { code = "option_retired", at = entry.path, text = "is retired: " .. tostring(entry.retired) }
     end
     if entry.unused ~= nil then
-      -- A former path an active option lists stays moved.
       local paths = { entry.path }
       for _, at in ipairs(entry.was or {}) do paths[#paths + 1] = at end
       for _, at in ipairs(paths) do
