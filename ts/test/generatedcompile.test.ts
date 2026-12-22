@@ -7692,7 +7692,8 @@ const MIGRATION_PROBES: Record<string, (sdkroot: string) => ProbeCmd[] | null> =
     return portProbe(sdkroot, [{ bin: gradle.bin, args: ['--console=plain', 'cleanTest', 'test', '--tests',
       '*MigrationProbe*'] }])
   },
-  // A console project referencing the SDK, as the probe needs no test framework.
+  // A console project referencing the SDK, as the probe needs no test framework,
+  // beside the SDK, whose project compiles every source file beneath it.
   csharp: (sdkroot) => {
     const dotnet = toolchain('dotnet')
     if (null == dotnet) return null
@@ -7701,7 +7702,7 @@ const MIGRATION_PROBES: Record<string, (sdkroot: string) => ProbeCmd[] | null> =
     const sdkproj = Fs.readdirSync(sdkroot).find((n: string) => n.endsWith('.csproj'))!
     const tfm = /<TargetFramework>([^<]+)<\/TargetFramework>/
       .exec(Fs.readFileSync(Path.join(sdkroot, sdkproj), 'utf8'))![1]
-    const dir = Path.join(sdkroot, 'zz-migration')
+    const dir = sdkroot + '-migration'
     Fs.mkdirSync(dir, { recursive: true })
     Fs.writeFileSync(Path.join(dir, 'MigrationProbe.cs'),
       MIGRATION_PROBE_CSHARP(ns, cls, cls.replace(/SDK$/, 'Error')))
@@ -7715,7 +7716,7 @@ const MIGRATION_PROBES: Record<string, (sdkroot: string) => ProbeCmd[] | null> =
       '    <AssemblyName>MigrationProbe</AssemblyName>\n' +
       '  </PropertyGroup>\n' +
       '  <ItemGroup>\n' +
-      '    <ProjectReference Include="../' + sdkproj + '" />\n' +
+      '    <ProjectReference Include="' + Path.relative(dir, Path.join(sdkroot, sdkproj)) + '" />\n' +
       '  </ItemGroup>\n' +
       '</Project>\n')
     const proj = Path.join(dir, 'MigrationProbe.csproj')
