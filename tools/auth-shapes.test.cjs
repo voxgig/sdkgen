@@ -153,6 +153,7 @@ test('the seed rules refuse what they say', () => {
   assert.deepEqual(refused('all-required'), [true, false, false, false, false, false])
   assert.deepEqual(refused('opt-in'), [false, false, false, false, false, false])
   assert.deepEqual(refused('py-data'), [true, true, true, true, true, false])
+  assert.deepEqual(refused('unused'), [false, false, false, false, false, true])
   for (const rule of Object.values(shapes.RULES)) assert.ok(0 < rule.says.length)
 })
 

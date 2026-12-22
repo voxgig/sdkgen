@@ -520,11 +520,75 @@ for (const lang of ['ts', 'js'] as const) {
     test('a value the spec does not admit is invalid, in the validator\'s words', () => {
       refused(() => make({ extend: 'x' }), 'options_invalid',
         'Expected field extend to be at least 1 of list, nil, but found string: x.')
-      refused(() => make({ token: 't1' }), 'options_invalid', 'Unexpected keys at field <root>: token')
+      refused(() => make({ tokens: 't1' }), 'options_invalid', 'Unexpected keys at field <root>: tokens')
     })
 
     test('test.active switches the test feature on', () => {
       strictEqual(make({ test: { active: true } }).feature.test.active, true)
+    })
+  })
+
+
+  // A credential option no scheme of the SDK reads is refused before
+  // validation, saying why; a key a scheme's option took over is still moved.
+  describe(lang + ' makeOptions: a credential no scheme reads is refused, saying why', () => {
+    const maker = (extra: string, api: string) => {
+      const { makeOptions, config } = shipped(lang, extra, api, ['test'])
+      return (options: any) => construct(makeOptions, options, config)
+    }
+    const says = (make: (options: any) => any, options: any, at: string, reason: string) =>
+      refused(() => make(options), 'option_unused', 'Demo: the ' + at + ' option is not used: ' + reason)
+
+    test('where the API declares no scheme, every credential key, 4.x or 5.0.0', () => {
+      const make = maker('', API_MODEL)
+      const none = 'this API declares no credential'
+      says(make, { apikey: 'k1' }, 'apikey', none)
+      says(make, { secret: 's1' }, 'secret', none)
+      says(make, { token: 't1' }, 'token', none)
+      says(make, { username: 'u1', password: 'p1' }, 'password', none)
+      says(make, { key: { id: 'i1' } }, 'key.id', none)
+      says(make, { apikey: 'k1', key: { secret: 's1' } }, 'key.secret', none)
+      says(make, { apikey: null }, 'apikey', none)
+      ok(make({}))
+      ok(maker('', UNSTATED)({}))
+      says(maker('', UNSTATED), { apikey: 'k1' }, 'apikey', none)
+    })
+
+    test('where the scheme reads other options, naming them', () => {
+      const basic = maker(BASIC, SECURED)
+      const pair = "this API's credential is set with the password and username options"
+      says(basic, { token: 't1' }, 'token', pair)
+      says(basic, { key: { id: 'i1', secret: 's1' } }, 'key.id', pair)
+      ok(basic({ username: 'u1', password: 'p1' }))
+
+      const key = maker(HEADER_KEY, SECURED)
+      const one = "this API's credential is set with the apikey option"
+      says(key, { secret: 's1' }, 'secret', one)
+      says(key, { token: 't1' }, 'token', one)
+      says(key, { apikey: 'k1', username: 'u1' }, 'username', one)
+      ok(key({ apikey: 'k1' }))
+    })
+
+    test('a key a scheme\'s option took over is refused as moved', () => {
+      const basic = maker(BASIC, SECURED)
+      refused(() => basic({ apikey: 'k1' }), 'option_moved',
+        'Demo: the apikey option has moved: set username instead')
+      refused(() => basic({ secret: 's1' }), 'option_moved',
+        'Demo: the secret option has moved: set password instead')
+      refused(() => maker(BEARER, SECURED)({ apikey: 'k1' }), 'option_moved',
+        'Demo: the apikey option has moved: set token instead')
+      says(maker(BEARER, SECURED), { secret: 's1' }, 'secret',
+        "this API's credential is set with the token option")
+    })
+
+    test('where the project switches auth off, the SDK sends none', () => {
+      says(maker(BASIC + 'main: kit: config: auth: active: false\n', SECURED), { token: 't1' }, 'token',
+        'this SDK sends no credential')
+    })
+
+    test('the refusal names the key and never its value', () => {
+      throws(() => maker('', API_MODEL)({ apikey: 'k1-canary-value' }), (err: any) =>
+        'option_unused' === err.code && !JSON.stringify([err.message, err.stack]).includes('k1-canary'))
     })
   })
 
