@@ -311,9 +311,9 @@ defmodule ProjectName.ConstructionTest do
             S.setpath(given, was, "x")
             err = refusal(given) || flunk("the #{was} option was taken where it was")
             assert "option_moved" == err.code, err.msg
-            # A path beneath another moved option is refused at the outer one.
+            # The deepest path set is named: this one, not a moved map above it.
             at = Enum.find(moves, &String.contains?(err.msg, "the #{&1} option has moved: set "))
-            assert at != nil and (was == at or String.starts_with?(was, at <> ".")), err.msg
+            assert was == at, err.msg
             moved + 1
           end)
 
@@ -338,6 +338,49 @@ defmodule ProjectName.ConstructionTest do
 
     IO.puts("options: refused #{moved} moved, #{retired} retired, #{length(required)} required")
     assert moved > 0 and retired > 0
+  end
+
+  # Of several keys a caller may not set, construction names the deepest, and
+  # of keys as deep, the first in slot order.
+  test "of several refused keys the deepest is named" do
+    keys =
+      Enum.flat_map(O.entries(), fn entry ->
+        moved =
+          for was <- entry["was"] || [],
+              do: {was, "option_moved", "the #{was} option has moved: set #{moved_to(was)} instead"}
+
+        case entry["retired"] do
+          nil -> moved
+          reason -> moved ++ [{entry["path"], "option_retired", "the #{entry["path"]} option is retired: #{reason}"}]
+        end
+      end)
+
+    depth = &length(String.split(&1, "."))
+
+    # The deeper key is set, and the shallower beside it unless the deeper
+    # sits beneath it.
+    set_together = fn {shallow, _, _}, {deep, code, said} ->
+      given = Omni.at_path(S.jm(["auth", Omni.auth_off()]))
+      S.setpath(given, deep, "x")
+      unless String.starts_with?(deep, shallow <> "."), do: S.setpath(given, shallow, "x")
+      refused_with(given, code, said)
+    end
+
+    indexed = Enum.with_index(keys)
+
+    pairs =
+      for {{first, _, _} = one, i} <- indexed, {{later, _, _} = other, j} <- indexed, j > i, first != later,
+          do: {one, other, depth.(first), depth.(later)}
+
+    deeper = Enum.find(pairs, fn {_, _, d, dl} -> d < dl end)
+    level = Enum.find(pairs, fn {_, _, d, dl} -> d == dl end)
+    if deeper, do: set_together.(elem(deeper, 0), elem(deeper, 1))
+    if level, do: set_together.(elem(level, 1), elem(level, 0))
+
+    IO.puts(
+      "options: of keys set together, refused the deeper of #{if deeper, do: 1, else: 0} pair(s) " <>
+        "and the first of #{if level, do: 1, else: 0} as deep"
+    )
   end
 
   # Each option passed in its earlier form is refused before validation, with
@@ -467,6 +510,15 @@ defmodule ProjectName.ConstructionTest do
     nil
   rescue
     err in ProjectName.Error -> err
+  end
+
+  # Where an option set at a former path is set now: each option that names it.
+  defp moved_to(at) do
+    O.entries()
+    |> Enum.filter(&(&1["active"] == true and at in (&1["was"] || [])))
+    |> Enum.map(& &1["path"])
+    |> Enum.sort()
+    |> Enum.join(" or ")
   end
 
   defp refused_with(given, code, said) do

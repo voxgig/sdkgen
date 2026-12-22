@@ -176,29 +176,38 @@ defmodule ProjectName.Option do
     )
   end
 
-  # The first option, in slot order, a caller set in a former form, at a
-  # former path, or at all where it is retired: the refusal's code, the path,
-  # and the words that follow it.
+  # The refusal for the deepest path a caller set in a former form, at a former
+  # path, or at all where it is retired, the first in slot order of paths as
+  # deep: its code, the path, and the words that follow it.
   def refused_option(opts) do
-    Enum.find_value(@entries, fn entry ->
+    Enum.reduce(@entries, nil, fn entry, refused ->
       earlier = entry["earlier"]
 
-      if is_map(earlier) and former?(opts, earlier) do
-        {earlier["code"], earlier["at"], earlier["text"]}
-      else
-        case Enum.find(entry["was"], &present?(opts, &1)) do
-          nil ->
-            if entry["retired"] != nil and present?(opts, entry["path"]) do
-              retired = to_string(entry["retired"])
-              {"option_retired", entry["path"], "is retired" <> if(retired == "", do: "", else: ": " <> retired)}
-            end
+      refused =
+        if is_map(earlier) and deeper?(refused, earlier["at"]) and former?(opts, earlier),
+          do: {earlier["code"], earlier["at"], earlier["text"]},
+          else: refused
 
-          at ->
-            {"option_moved", at, "has moved: set " <> moved_to(at) <> " instead"}
-        end
+      refused =
+        Enum.reduce(entry["was"], refused, fn at, refused ->
+          if deeper?(refused, at) and present?(opts, at),
+            do: {"option_moved", at, "has moved: set " <> moved_to(at) <> " instead"},
+            else: refused
+        end)
+
+      if entry["retired"] != nil and deeper?(refused, entry["path"]) and present?(opts, entry["path"]) do
+        retired = to_string(entry["retired"])
+        {"option_retired", entry["path"], "is retired" <> if(retired == "", do: "", else: ": " <> retired)}
+      else
+        refused
       end
     end)
   end
+
+  defp deeper?(nil, _at), do: true
+  defp deeper?({_code, named, _text}, at), do: depth(named) < depth(at)
+
+  defp depth(path), do: length(String.split(path, "."))
 
   # A value of the kind an option's former form took. A map where the options
   # now sit beneath the same path is the former form only with a key of its own.
