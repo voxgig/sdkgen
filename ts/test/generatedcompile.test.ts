@@ -4588,65 +4588,6 @@ exit(@fail ? 1 : 0);
     },
   },
   {
-    target: 'php',
-    needs: 'php',
-    probe: 'authnull_probe.php',
-    source: `<?php
-// \`auth: null\` must suppress an explicit apikey. See authnull.py for why that
-// pairing is the only discriminating case; the baseline guards vacuity.
-//
-// On this target the pre-fix failure was not a leak but a CONSTRUCTION ERROR:
-// its struct rejects a stored null in validate.
-require_once __DIR__ . '/demo_sdk.php';
-
-function wire(array $opts): array {
-  // \`called\` matters as much as \`had\` - see authnull.py.
-  $seen = ['called' => false, 'had' => false, 'val' => null];
-  $opts['utility'] = ['fetcher' => function ($ctx, $fullurl, $fetchdef) use (&$seen) {
-    $seen['called'] = true;
-    $h = $fetchdef['headers'] ?? [];
-    $seen['had'] = array_key_exists('authorization', $h);
-    $seen['val'] = $h['authorization'] ?? null;
-    return ['status' => 200, 'ok' => true, 'json' => function () { return []; }];
-  }];
-  $sdk = new DemoSDK($opts);
-  try { $sdk->Planet()->create(['name' => 'p1']); } catch (\\Throwable $e) { }
-  return $seen;
-}
-
-$fail = [];
-
-$base = wire(['apikey' => 'OPTKEY01']);
-if (!$base['had'] || 'OPTKEY01' !== $base['val']) {
-  $fail[] = 'baseline broken: an ordinary apikey was not sent';
-}
-
-$supp = wire(['apikey' => 'OPTKEY01', 'auth' => null]);
-if (!$supp['called']) {
-  $fail[] = 'the request never reached the transport, so nothing was proved about suppression';
-}
-if ($supp['had']) {
-  $fail[] = 'auth null did not suppress the credential - sent ' . var_export($supp['val'], true);
-}
-
-$sdk = new DemoSDK(['apikey' => 'OPTKEY01', 'auth' => null]);
-$om = $sdk->options_map();
-if (!array_key_exists('auth', $om) || null !== $om['auth']) {
-  $fail[] = 'options.auth is ' . var_export($om['auth'] ?? 'MISSING', true)
-    . ', not null - validate replaced the suppression';
-}
-
-foreach ($fail as $f) { echo "FAIL: $f\\n"; }
-echo 'auth-null probe: ' . (empty($fail) ? 'ok' : 'FAILED') . "\\n";
-exit(empty($fail) ? 0 : 1);
-`,
-    exec: (sdkroot) => {
-      const ph = toolchain('php')
-      if (null == ph) return null
-      return run(ph, ['authnull_probe.php'], sdkroot)
-    },
-  },
-  {
     target: 'java',
     needs: 'javac and java',
     probe: 'AuthNullProbe.java',
@@ -6128,7 +6069,7 @@ const AUTHNULL_NOT_APPLICABLE = ['go-cli', 'go-mcp', 'py-data']
 
 // Targets that refuse `auth: null` and switch auth off with `auth.active`,
 // which their own lanes pin.
-const AUTHNULL_REFUSED = ['ts', 'js', 'py', 'rb']
+const AUTHNULL_REFUSED = ['ts', 'js', 'py', 'rb', 'php']
 
 
 // The lists above are only worth having if something holds them to the
@@ -7516,6 +7457,32 @@ JSON.parse(File.read("migration-cases.json")).each do |c|
   end
   puts "migration " + JSON.generate(out)
 end
+`,
+  },
+  php: {
+    needs: 'php',
+    file: 'migration_probe.php',
+    bin: () => toolchain('php'),
+    source: `<?php
+require_once __DIR__ . '/demo_sdk.php';
+
+function live($v) {
+  if ('#FN' === $v) {
+    return function (...$args) { return null; };
+  }
+  return is_array($v) ? array_map('live', $v) : $v;
+}
+
+foreach (json_decode(file_get_contents('migration-cases.json'), true) as $c) {
+  try {
+    new DemoSDK(live($c['opts']));
+    $out = ['name' => $c['name'], 'made' => true];
+  } catch (\\Throwable $e) {
+    $out = ['name' => $c['name'], 'code' => property_exists($e, 'sdk_code') ? $e->sdk_code : null,
+      'message' => $e->getMessage()];
+  }
+  echo 'migration ' . json_encode($out, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\\n";
+}
 `,
   },
 }

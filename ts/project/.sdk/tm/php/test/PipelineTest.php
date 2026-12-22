@@ -204,7 +204,7 @@ class PipelineTest extends TestCase
 
     public function test_make_point_rejects_a_disallowed_operation(): void
     {
-        $ctx = self::ctx(['options' => ['allow' => ['op' => 'load']]]);
+        $ctx = self::ctx(['options' => ['allow' => ['op' => ['load']]]]);
         $ctx->op = new ProjectNameOperation(['name' => 'nope', 'entity' => 'x']);
         [$point, $err] = ProjectNameMakePoint::call($ctx);
         $this->assertNull($point);
@@ -213,7 +213,7 @@ class PipelineTest extends TestCase
 
     public function test_make_point_rejects_an_operation_with_no_endpoints(): void
     {
-        $ctx = self::ctx(['options' => ['allow' => ['op' => 'load,list,create,update,remove']]]);
+        $ctx = self::ctx(['options' => ['allow' => ['op' => ['load', 'list', 'create', 'update', 'remove']]]]);
         $ctx->op = new ProjectNameOperation(['name' => 'load', 'entity' => 'x', 'points' => []]);
         [$point, $err] = ProjectNameMakePoint::call($ctx);
         $this->assertNull($point);
@@ -223,7 +223,7 @@ class PipelineTest extends TestCase
     public function test_make_point_returns_the_single_point(): void
     {
         $point = ['method' => 'GET', 'parts' => ['a']];
-        $ctx = self::ctx(['options' => ['allow' => ['op' => 'load,list,create,update,remove']]]);
+        $ctx = self::ctx(['options' => ['allow' => ['op' => ['load', 'list', 'create', 'update', 'remove']]]]);
         $ctx->op = new ProjectNameOperation(['name' => 'load', 'entity' => 'x', 'points' => [$point]]);
         [$got, $err] = ProjectNameMakePoint::call($ctx);
         $this->assertNull($err);
@@ -260,7 +260,7 @@ class PipelineTest extends TestCase
         $audio = ['method' => 'GET', 'parts' => ['episode', '{id}', 'audio'],
             'select' => ['exist' => ['id'], '$action' => 'audio']];
         $point = function (string $allow, array $reqmatch) use ($plain, $audio) {
-            $ctx = self::ctx(['options' => ['allow' => ['op' => $allow]], 'reqmatch' => $reqmatch, 'match' => []]);
+            $ctx = self::ctx(['options' => ['allow' => ['op' => [$allow]]], 'reqmatch' => $reqmatch, 'match' => []]);
             $ctx->op = new ProjectNameOperation([
                 'name' => 'load', 'entity' => 'episode', 'input' => 'match', 'points' => [$plain, $audio]]);
             [$got, $err] = ProjectNameMakePoint::call($ctx);
@@ -280,7 +280,7 @@ class PipelineTest extends TestCase
 
     public function test_make_point_an_action_refusal_names_the_action(): void
     {
-        $ctx = self::ctx(['options' => ['allow' => ['op' => 'list']], 'reqmatch' => ['$action' => 'audio']]);
+        $ctx = self::ctx(['options' => ['allow' => ['op' => ['list']]], 'reqmatch' => ['$action' => 'audio']]);
         $ctx->op = new ProjectNameOperation([
             'name' => 'load', 'entity' => 'episode', 'input' => 'match', 'points' => [['parts' => ['a']]]]);
         [, $err] = ProjectNameMakePoint::call($ctx);
@@ -699,7 +699,7 @@ class PipelineTest extends TestCase
         $proc = proc_open([PHP_BINARY, '-r', $server], [1 => ['pipe', 'w']], $pipes);
         try {
             $base = 'http://127.0.0.1:' . trim((string)fgets($pipes[1]));
-            $client = new ProjectNameSDK(Runner::atPath(['base' => $base, 'auth' => null]));
+            $client = new ProjectNameSDK(Runner::atPath(['base' => $base, 'auth' => ['active' => false]]));
             $utility = $client->get_utility();
             $ctx = ($utility->make_context)(['opname' => 'load', 'client' => $client,
                 'utility' => $utility], null);
@@ -741,7 +741,8 @@ class PipelineTest extends TestCase
     // The API's origin redirects; the other origin, another port, records what
     // reaches it. Both listen in one child process, which prints each request
     // before it answers. The secret is registered as a caller's is: as the
-    // apikey. $run is handed a fetch answering [res, err, what arrived].
+    // client's credential, or, where the client takes none, as a value to
+    // clean. $run is handed a fetch answering [res, err, what arrived].
     private function with_redirect_origins(array $options, callable $run): void
     {
         if (!function_exists('proc_open')) {
@@ -788,8 +789,11 @@ class PipelineTest extends TestCase
         try {
             $base = 'http://127.0.0.1:' . trim((string)fgets($pipes[1]));
             stream_set_blocking($pipes[1], false);
+            $keys = Runner::credential(self::REDIRECT_SECRET);
+            $clean = array_merge(is_array($options['clean'] ?? null) ? $options['clean'] : [],
+                [] === $keys ? ['values' => [self::REDIRECT_SECRET]] : []);
             $client = new ProjectNameSDK(Runner::atPath(
-                ['base' => $base, 'apikey' => self::REDIRECT_SECRET, 'auth' => null] + $options));
+                ['clean' => $clean] + $options + $keys + ['base' => $base, 'auth' => ['active' => false]]));
             $utility = $client->get_utility();
             $ctx = ($utility->make_context)(['opname' => 'load'], $client->get_root_ctx());
             $run(function (string $path, array $fetchdef) use ($utility, $ctx, $base, $pipes): array {
@@ -878,7 +882,7 @@ class PipelineTest extends TestCase
         $sdk = realpath(__DIR__ . '/../projectname_sdk.php');
         $code = 'require ' . var_export($sdk, true) . ';'
             . ' $client = new ProjectNameSDK('
-            . var_export(Runner::atPath(['base' => 'http://127.0.0.1:9', 'auth' => null]), true) . ');'
+            . var_export(Runner::atPath(['base' => 'http://127.0.0.1:9', 'auth' => ['active' => false]]), true) . ');'
             . ' $utility = $client->get_utility();'
             . ' $ctx = ($utility->make_context)(["opname" => "create", "client" => $client,'
             . ' "utility" => $utility], null);'
@@ -910,7 +914,7 @@ class PipelineTest extends TestCase
         $sentinel = \Voxgig\Struct\Struct::undef();
         $sentinel->pipelinetest = true;
         try {
-            $client = new ProjectNameSDK(Runner::atPath(['base' => 'http://localhost:8080', 'auth' => null]));
+            $client = new ProjectNameSDK(Runner::atPath(['base' => 'http://localhost:8080', 'auth' => ['active' => false]]));
             $this->assertArrayNotHasKey('fetch', Runner::atHome($client->options)['system'] ?? []);
             $this->assertNull(ProjectNameFetcher::systemFetch($client->options_map()));
             $this->assertTrue(ProjectNameFetcher::usesDefault(self::ctx(['client' => $client])));
@@ -1040,11 +1044,24 @@ class PipelineTest extends TestCase
      */
     private const COOKIE_PAIR = '/^[^=;]+=K$/';
 
+    private static function basic(): bool
+    {
+        return 'basic' === ((ProjectNameConfig::shared_config()['schemes'] ?? [])[0]['kind'] ?? null);
+    }
+
+    private static function auth_sent(string $key, string $password = ''): string
+    {
+        return self::basic() ? base64_encode($key . ':' . $password) : $key;
+    }
+
+    // A client of these exact options: the context reads its client's, and the
+    // primary scheme from the config, as a client's root context does.
     private static function auth_ctx(array $options, ?ProjectNameSpec $spec): ProjectNameContext
     {
         $client = new PlClient($options);
         return self::ctx([
             'client' => $client,
+            'config' => ProjectNameConfig::shared_config(),
             'spec' => $spec,
         ]);
     }
@@ -1054,15 +1071,9 @@ class PipelineTest extends TestCase
         return new ProjectNameSpec(['headers' => [], 'query' => []]);
     }
 
-    /**
-     * `basic: false` is explicit: an HTTP Basic API's generated config carries
-     * `auth.basic: true`, and a client that merges it in takes a branch that
-     * needs a secret as well. With none supplied that branch deliberately
-     * writes nothing, which the probe would read as a public API.
-     */
-    private static function auth_block(string $prefix): array
+    private static function cred(string $value, ?string $second = null): array
     {
-        return ['prefix' => $prefix, 'basic' => false];
+        return Runner::credential($value, $second);
     }
 
     /**
@@ -1098,23 +1109,18 @@ class PipelineTest extends TestCase
     /** @return array{where:string,name:string,value:mixed,pair:string}|null */
     private static function auth_credential(): ?array
     {
-        return self::auth_probe(
-            ['apikey' => 'K', 'auth' => self::auth_block('Bearer')]);
+        return self::auth_probe(self::cred('K') + ['auth' => ['prefix' => 'Bearer']]);
     }
 
     /**
-     * Every credential this SDK could possibly place: both credentials and
-     * Basic switched on, so whichever branch the API has, something lands
-     * unless the API is public.
+     * Every credential this SDK could place: each slot its scheme binds set,
+     * so something lands unless the API is public.
      *
      * @return array{where:string,name:string,value:mixed,pair:string}|null
      */
     private static function auth_any_credential(): ?array
     {
-        return self::auth_probe([
-            'apikey' => 'K', 'secret' => 'S',
-            'auth' => ['prefix' => 'Bearer', 'basic' => true],
-        ]);
+        return self::auth_probe(self::cred('K', 'S') + ['auth' => ['prefix' => 'Bearer']]);
     }
 
     /** @return array{0:mixed,1:bool} the value left in the credential slot, and whether it is there */
@@ -1145,7 +1151,7 @@ class PipelineTest extends TestCase
 
     public function test_prepare_auth_guards_a_missing_spec(): void
     {
-        $ctx = self::auth_ctx(['auth' => self::auth_block(''), 'apikey' => 'K'], null);
+        $ctx = self::auth_ctx(['auth' => ['prefix' => '']] + self::cred('K'), null);
         [, $err] = ProjectNamePrepareAuth::call($ctx);
         $this->assertSame('auth_no_spec', self::code($err));
     }
@@ -1160,12 +1166,12 @@ class PipelineTest extends TestCase
             null === self::auth_credential(), null === self::auth_any_credential());
     }
 
-    public function test_prepare_auth_places_the_apikey_where_this_api_puts_it(): void
+    public function test_prepare_auth_places_the_credential_where_this_api_puts_it(): void
     {
         $cred = self::auth_credential();
         if (null === $cred) {
             // A public API places nothing, and that is the whole assertion.
-            [, $has] = self::auth_placed(['apikey' => 'K', 'auth' => self::auth_block('Bearer')]);
+            [, $has] = self::auth_placed(self::cred('K') + ['auth' => ['prefix' => 'Bearer']]);
             $this->assertFalse($has);
             return;
         }
@@ -1181,37 +1187,55 @@ class PipelineTest extends TestCase
         }
         // A header credential is prefix-joined; a query credential is the raw
         // key, because a query parameter has nowhere to put a scheme name.
-        $this->assertSame('query' === $cred['where'] ? 'K' : 'Bearer K', $cred['value']);
+        $this->assertSame('query' === $cred['where'] ? 'K' : 'Bearer ' . self::auth_sent('K'),
+            $cred['value']);
     }
 
-    public function test_prepare_auth_a_raw_apikey_goes_in_as_is(): void
+    public function test_prepare_auth_a_raw_credential_goes_in_as_is(): void
     {
-        [$value, $has] = self::auth_placed(['apikey' => 'K', 'auth' => self::auth_block('')]);
+        [$value, $has] = self::auth_placed(self::cred('K') + ['auth' => ['prefix' => '']]);
         $cred = self::auth_credential();
         if (null === $cred) {
             $this->assertFalse($has);
             return;
         }
-        $this->assertSame($cred['pair'] . 'K', $value);
+        $this->assertSame($cred['pair'] . self::auth_sent('K'), $value);
     }
 
-    public function test_prepare_auth_an_empty_apikey_drops_the_credential(): void
+    public function test_prepare_auth_an_empty_credential_drops_it(): void
     {
-        [, $has] = self::auth_placed(
-            ['apikey' => '', 'auth' => self::auth_block('Bearer')], 'stale');
+        [, $has] = self::auth_placed(self::cred('') + ['auth' => ['prefix' => 'Bearer']], 'stale');
         $this->assertFalse($has);
     }
 
-    public function test_prepare_auth_a_public_api_drops_the_credential(): void
+    public function test_prepare_auth_auth_switched_off_drops_the_credential(): void
     {
-        [, $has] = self::auth_placed(['apikey' => 'K'], 'stale');
+        [, $has] = self::auth_placed(self::cred('K') + ['auth' => ['active' => false]], 'stale');
         $this->assertFalse($has);
     }
 
-    public function test_prepare_auth_a_missing_apikey_option_drops_the_credential(): void
+    public function test_prepare_auth_a_missing_credential_option_drops_the_credential(): void
     {
-        [, $has] = self::auth_placed(['auth' => self::auth_block('Bearer')], 'stale');
+        [, $has] = self::auth_placed(['auth' => ['prefix' => 'Bearer']], 'stale');
         $this->assertFalse($has);
+    }
+
+    /**
+     * HTTP Basic joins the user with a password, which may be empty (RFC
+     * 7617): Lob documents its key as the user with a blank password.
+     */
+    public function test_prepare_auth_http_basic_sends_the_user_with_a_blank_password(): void
+    {
+        $cred = self::auth_credential();
+        if (!self::basic() || null === $cred || 'headers' !== $cred['where'] || '' !== $cred['pair']) {
+            $this->assertTrue(true);
+            return;
+        }
+        $basic = ['auth' => ['prefix' => 'Basic']];
+        $this->assertSame('Basic ' . base64_encode('K:S'), self::auth_placed(self::cred('K', 'S') + $basic)[0]);
+        $this->assertSame('Basic ' . base64_encode('K:'), self::auth_placed(self::cred('K') + $basic)[0]);
+        $this->assertSame('Basic ' . base64_encode('K:'), self::auth_placed(self::cred('K', '') + $basic)[0]);
+        $this->assertFalse(self::auth_placed(self::cred('', 'S') + $basic, 'stale')[1]);
     }
 
 

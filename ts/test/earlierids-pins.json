@@ -86,13 +86,6 @@
     ],
     "reason": "pending: the port of perl to the option table of sdkgen 5"
   },
-  "php": {
-    "components": [
-      "ReadmeHowto_php",
-      "utility_php"
-    ],
-    "reason": "pending: the port of php to the option table of sdkgen 5"
-  },
   "rust": {
     "components": [
       "ReadmeHowto_rust",

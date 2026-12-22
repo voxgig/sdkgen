@@ -189,7 +189,7 @@ class ProjectNameSDK implements \JsonSerializable
             return ($utility->make_error)($ctx, $ctx->make_error("spec_method_allow",
                 "Method \"" . $method_val . "\" not allowed by SDK option " .
                 ProjectNameOption::path("allow.method") . " value: \"" .
-                (is_string($allow_method) ? $allow_method : "") . "\""));
+                ProjectNameOption::listed($allow_method) . "\""));
         }
         $params = ProjectNameParam::directParams($ctx, $path,
             ProjectNameHelpers::to_map(Struct::getprop($fetchargs, "params")));
@@ -272,7 +272,7 @@ class ProjectNameSDK implements \JsonSerializable
             "err" => new ProjectNameError($op . "_allow",
                 "ProjectNameSDK: " . $op . ": operation not allowed by" .
                 " SDK option " . ProjectNameOption::path("allow.op") . " value: \"" .
-                (is_string($allow_op) ? $allow_op : "") . "\""),
+                ProjectNameOption::listed($allow_op) . "\""),
         ];
     }
 

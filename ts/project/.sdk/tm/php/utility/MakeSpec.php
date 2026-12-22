@@ -58,7 +58,7 @@ class ProjectNameMakeSpec
             ProjectNameOption::option($ctx, ProjectNameOption::derived('allowmethod')), $method)) {
             $shown = is_string($method) ? $method : '';
             $allow_method = ProjectNameOption::option($ctx, ProjectNameOption::entry('allow.method'));
-            $list = is_string($allow_method) ? $allow_method : '';
+            $list = ProjectNameOption::listed($allow_method);
             return [null, $ctx->make_error('spec_method_allow',
                 "Method \"{$shown}\" not allowed by SDK option " .
                 ProjectNameOption::path('allow.method') . " value: \"{$list}\"")];

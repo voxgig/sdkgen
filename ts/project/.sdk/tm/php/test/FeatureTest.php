@@ -231,8 +231,7 @@ class FtHarness
     {
         if (!$this->rootctx->cleancfg instanceof \stdClass) {
             $this->rootctx->cleancfg =
-                ProjectNameClean::config(\Voxgig\Struct\Struct::getprop(
-                    Runner::atHome(ProjectNameSchema::optspec()), 'clean'));
+                ProjectNameClean::config(ProjectNameClean::defaults());
         }
         return $this->rootctx->cleancfg;
     }

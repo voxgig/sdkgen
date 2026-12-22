@@ -330,7 +330,7 @@ class CodecTest extends TestCase
     public static function cases(): array
     {
         $config = ProjectNameConfig::shared_config();
-        $probe = new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => 'http://127.0.0.1:1', 'auth' => null]));
+        $probe = new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => 'http://127.0.0.1:1', 'auth' => ['active' => false]]));
         $acc = self::accessors($probe, $config);
         $out = [];
         $entities = array_keys($config['entity'] ?? []);
@@ -361,7 +361,7 @@ class CodecTest extends TestCase
                             $out["{$label} sends a raw " . ($binary ? 'binary' : 'text') . ' body'] =
                                 [$slot ? 'raw' : 'plain', $accessor, $opname, $point];
                         }
-                        $out["{$label} refuses a bare stream past maxBuffer, read no further"] =
+                        $out["{$label} refuses a bare stream past limit.buffer, read no further"] =
                             ['bare', $accessor, $opname, $point];
                     }
                     if ('raw' === ($rs['kind'] ?? null) && 'load' === $opname) {
@@ -448,7 +448,7 @@ class CodecTest extends TestCase
     private function run_store(string $kind, string $accessor, string $ename, array $c): void
     {
         if ('refuse' === $kind) {
-            $client = new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => self::$base, 'auth' => null]));
+            $client = new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => self::$base, 'auth' => ['active' => false]]));
             $ent = $client->$accessor();
             $ent->data_set(['title' => 'kept']);
             $refused = null;
@@ -535,7 +535,7 @@ class CodecTest extends TestCase
     public static function originSlots(): array
     {
         $config = ProjectNameConfig::shared_config();
-        $probe = new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => 'http://127.0.0.1:1', 'auth' => null]));
+        $probe = new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => 'http://127.0.0.1:1', 'auth' => ['active' => false]]));
         $acc = self::accessors($probe, $config);
         $out = [];
         $entities = array_keys($config['entity'] ?? []);
@@ -618,9 +618,9 @@ class CodecTest extends TestCase
         $this->originArrivals();
         $want = 'read' === $way ? $point['response']['media'] : 'application/json';
         $client = new ProjectNameSDK(ProjectNameTestRunner::atPath(ProjectNameTestRunner::signed(['base' => self::$obase,
-            'apikey' => self::ORIGIN_SECRET, 'secret' => self::ORIGIN_SECRET,
-            'clean' => ['values' => self::ORIGIN_SECRET],
-            'headers' => ['authorization' => 'Bearer ' . self::ORIGIN_SECRET, 'x-want' => $want]])));
+            'clean' => ['values' => [self::ORIGIN_SECRET]],
+            'headers' => ['authorization' => 'Bearer ' . self::ORIGIN_SECRET, 'x-want' => $want]]
+            + ProjectNameTestRunner::credential(self::ORIGIN_SECRET, self::ORIGIN_SECRET))));
         $ent = $client->$accessor();
         $ent->data_set(self::params($point));
         $ent->match_set(self::params($point));
@@ -669,7 +669,7 @@ class CodecTest extends TestCase
         self::$seq++;
         try {
             $this->run_case($kind, $accessor, $opname, $point,
-                new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => self::$base, 'auth' => null])));
+                new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => self::$base, 'auth' => ['active' => false]])));
         } catch (\Throwable $err) {
             self::$failed++;
             throw $err;
@@ -715,7 +715,7 @@ class CodecTest extends TestCase
         $ent->match_set(self::params($point));
 
         if ('bare' === $kind) {
-            $small = new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => self::$base, 'auth' => null, 'maxBuffer' => 1024]));
+            $small = new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => self::$base, 'auth' => ['active' => false], 'limit' => ['buffer' => 1024]]));
             $pulled = 0;
             $stream = (function () use (&$pulled) {
                 for ($i = 0; $i < 64; $i++) {
@@ -783,7 +783,7 @@ class CodecTest extends TestCase
             $this->assertSame('binary_sink_required', $refused?->sdk_code);
         } else {
             $watcher = self::watcher();
-            $ent = ProjectNameTestRunner::extendedClient(['base' => self::$base, 'auth' => null, 'extend' => [$watcher]])->$accessor();
+            $ent = ProjectNameTestRunner::extendedClient(['base' => self::$base, 'auth' => ['active' => false], 'extend' => [$watcher]])->$accessor();
             $ent->data_set(self::params($point));
             $ent->match_set(self::params($point));
             self::answer(['type' => $rs['media'], 'body' => "café {$label}"]);
@@ -816,7 +816,7 @@ class CodecTest extends TestCase
             $res[is_string($body) ? 'body' : 'stream'] = $body;
             return [$res, null];
         };
-        $client = new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => 'http://api.test', 'auth' => null,
+        $client = new ProjectNameSDK(ProjectNameTestRunner::atPath(['base' => 'http://api.test', 'auth' => ['active' => false],
             'system' => ['fetch' => $fetch]]));
         $ent = $client->$accessor();
         $ent->data_set(self::params($point));

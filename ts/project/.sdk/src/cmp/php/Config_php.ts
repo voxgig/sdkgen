@@ -97,16 +97,16 @@ const Config = cmp(async function Config(props: any) {
   const baseUrl = configDef.options.base
 
   const phps = (s: string) => JSON.stringify(s).replace(/\$/g, '\\$')
+  const phpArray = (obj: any, pad: string): string => '[\n' +
+    Object.entries(obj).map(([key, val]: [string, any]) => `${pad}    ${phps(key)} => ${
+      null != val && 'object' === typeof val ? phpArray(val, pad + '    ') : phps(val)},\n`).join('') +
+    pad + ']'
   const serverBlock = null == server ? '' :
-    '                "server" => [\n' +
-    Object.entries(server).map(([name, dflt]: [string, any]) => `                    ${phps(name)} => ${phps(dflt)},\n`).join('') +
-    '                ],\n'
+    `                "server" => ${phpArray(server, '                ')},\n`
 
   const authBlock = null != auth
     ? `                "auth" => [
-                    "prefix" => "${auth.prefix}",${auth.basic ? `
-                    "basic" => true,` : ''}${null == auth.in ? '' : `
-                    "in" => ${phps(auth.in)},`}${null == auth.name ? '' : `
+                    "prefix" => "${auth.prefix}",${null == auth.name ? '' : `
                     "name" => ${phps(auth.name)},`}
                 ],\n`
     : ''
@@ -209,12 +209,9 @@ class ${model.const.Name}Config
         /** @var array<string,mixed> $out */
         $out = self::config_decode(json_decode(self::CONFIG_DATA));
 
-        // The two map-shape exceptions the literal branch makes by hand.
+        // The map-shape exception the literal branch makes by hand.
         if (count($out["entity"]) === 0) {
             $out["entity"] = (object)[];
-        }
-        if (count($out["options"]["entity"]) === 0) {
-            $out["options"]["entity"] = (object)[];
         }
         return $out;
     }
@@ -257,7 +254,6 @@ class ${model.const.Name}Config
             "options" => [
                 "base" => "${baseUrl}",
 ${serverBlock}${authBlock}                "headers" => ${formatPhpArray(headers, 4)},
-                "entity" => (object)[],
             ],
             "entity" => (object)[],
 ${constructEntries(configDef)}        ];
@@ -267,15 +263,6 @@ ${constructEntries(configDef)}        ];
             "options" => [
                 "base" => "${baseUrl}",
 ${serverBlock}${authBlock}                "headers" => ${formatPhpArray(headers, 4)},
-                "entity" => [
-`)
-
-    each(entity, (entity: any) => {
-      Content(`                    "${entity.name}" => (object)[],
-`)
-    })
-
-    Content(`                ],
             ],
             "entity" => ${formatPhpArray(
 configDef.entity, 3).replace(/\${2,}/g, (run: string) => `' . "${templateSafe(LANG, run)}" . '`)},
