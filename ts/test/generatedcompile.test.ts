@@ -4532,73 +4532,6 @@ const AUTHNULL_LANES: {
     | null,
 }[] = [
   {
-    target: 'py',
-    needs: 'python3',
-    probe: 'authnull_probe.py',
-    source: `# \`auth: None\` must suppress an explicit apikey.
-#
-# Only that pairing DISCRIMINATES: with no apikey nothing goes on the wire
-# either way, so the obvious "auth None alone" check passes with the defect
-# live. The baseline below fails loudly if an ordinary apikey stops being
-# sent, so this cannot pass vacuously.
-import sys
-
-sys.path.insert(0, ".")
-from demo_sdk import DemoSDK
-
-def wire(opts):
-    # \`called\` matters as much as \`had\`. If the suppressed path fails before
-    # the transport runs, \`had\` stays False - indistinguishable from a
-    # successful suppression - and the lane would pass on a broken SDK. The
-    # baseline cannot catch that, since it exercises different options.
-    seen = {"called": False, "had": False, "val": None}
-
-    def fetcher(ctx, fullurl, fetchdef):
-        seen["called"] = True
-        h = fetchdef.get("headers") or {}
-        seen["had"] = "authorization" in h
-        seen["val"] = h.get("authorization")
-        return {"status": 200, "ok": True, "json": lambda: {}}
-
-    full = dict(opts)
-    full["utility"] = {"fetcher": fetcher}
-    sdk = DemoSDK(full)
-    try:
-        sdk.Planet().create({"name": "p1"})
-    except Exception:
-        pass
-    return seen
-
-fail = []
-
-base = wire({"apikey": "OPTKEY01"})
-if not base["had"] or "OPTKEY01" != base["val"]:
-    fail.append("baseline broken: an ordinary apikey was not sent: %r" % (base,))
-
-supp = wire({"apikey": "OPTKEY01", "auth": None})
-if not supp["called"]:
-    fail.append("the request never reached the transport, so nothing was proved "
-                "about suppression - the suppressed path failed earlier")
-if supp["had"]:
-    fail.append("auth None did not suppress the credential - sent %r" % (supp["val"],))
-
-sdk = DemoSDK({"apikey": "OPTKEY01", "auth": None})
-if sdk.options.get("auth", "MISSING") is not None:
-    fail.append("options.auth is %r, not None - validate replaced the suppression"
-                % (sdk.options.get("auth", "MISSING"),))
-
-for f in fail:
-    print("FAIL:", f)
-print("auth-null probe:", "FAILED" if fail else "ok")
-sys.exit(1 if fail else 0)
-`,
-    exec: (sdkroot) => {
-      const py = toolchain('python3')
-      if (null == py) return null
-      return run(py, ['authnull_probe.py'], sdkroot)
-    },
-  },
-  {
     target: 'rb',
     needs: 'ruby',
     probe: 'authnull_probe.rb',
@@ -6253,7 +6186,7 @@ const AUTHNULL_NOT_APPLICABLE = ['go-cli', 'go-mcp', 'py-data']
 
 // Targets that refuse `auth: null` and switch auth off with `auth.active`,
 // which their own lanes pin.
-const AUTHNULL_REFUSED = ['ts', 'js']
+const AUTHNULL_REFUSED = ['ts', 'js', 'py']
 
 
 // The lists above are only worth having if something holds them to the
@@ -7580,8 +7513,49 @@ const MIGRATION_TESTS: Record<string, string> = {
 }
 
 
-// The ts and js constructors refuse every key the migration page lists. A
-// target joins with a probe of its own language.
+// A probe in a target's own language, run where its SDK was generated: it
+// reads migration-cases.json, builds one client per case, '#FN' being a
+// function, and prints what MIGRATION_PROBE prints.
+const MIGRATION_PROBES: Record<string, { needs: string, file: string, bin: () => string | null,
+  source: string }> = {
+  py: {
+    needs: 'python3',
+    file: 'migration_probe.py',
+    bin: () => toolchain('python3'),
+    source: `import json
+import sys
+
+sys.path.insert(0, ".")
+from demo_sdk import DemoSDK
+
+
+def live(v):
+    if "#FN" == v:
+        return lambda *args, **kwargs: None
+    if isinstance(v, list):
+        return [live(x) for x in v]
+    if isinstance(v, dict):
+        return {k: live(x) for k, x in v.items()}
+    return v
+
+
+with open("migration-cases.json", encoding="utf-8") as f:
+    cases = json.load(f)
+
+for c in cases:
+    try:
+        DemoSDK(live(c["opts"]))
+        out = {"name": c["name"], "made": True}
+    except Exception as err:
+        out = {"name": c["name"], "code": getattr(err, "code", None), "message": str(err)}
+    print("migration " + json.dumps(out))
+`,
+  },
+}
+
+
+// The ts and js constructors refuse every key the migration page lists, and
+// so does each target with a probe of its own language.
 describe('a client refuses each option key 5.0.0 moves, retypes or retires', () => {
 
   let tmp = ''
@@ -7610,10 +7584,13 @@ describe('a client refuses each option key 5.0.0 moves, retypes or retires', () 
     if ('' !== tmp) removeTree(tmp)
   })
 
-  for (const target of ['ts', 'js']) {
+  for (const target of ['ts', 'js', ...Object.keys(MIGRATION_PROBES)]) {
     for (const [group, title] of Object.entries(MIGRATION_TESTS)) {
       test(target + ': ' + title, async (t) => {
         if ('ts' === target && !Fs.existsSync(TSC)) return t.skip('typescript is not installed here')
+        const probe = MIGRATION_PROBES[target]
+        const bin = null == probe ? process.execPath : probe.bin()
+        if (null == bin) return t.skip('no usable ' + target + ' toolchain here (' + probe.needs + ')')
 
         const m = migration(target)
         const cases = migrationCases(m, group)
@@ -7623,9 +7600,10 @@ describe('a client refuses each option key 5.0.0 moves, retypes or retires', () 
 
         const sdkroot = await sdkFor(target)
         Fs.writeFileSync(Path.join(sdkroot, 'migration-cases.json'), JSON.stringify(cases))
-        Fs.writeFileSync(Path.join(sdkroot, 'migration-probe.cjs'),
-          MIGRATION_PROBE.replace('SDK_MODULE', '.'))
-        const ran = run(process.execPath, ['migration-probe.cjs'], sdkroot, nestedTestEnv())
+        const file = null == probe ? 'migration-probe.cjs' : probe.file
+        Fs.writeFileSync(Path.join(sdkroot, file),
+          null == probe ? MIGRATION_PROBE.replace('SDK_MODULE', '.') : probe.source)
+        const ran = run(bin, [file], sdkroot, null == probe ? nestedTestEnv() : undefined)
 
         ok(ran.ok, target + ': the migration probe failed:\n' + tail(ran.out, 60))
         deepStrictEqual(migrationFailures(cases, ran.out), [],
@@ -9952,7 +9930,7 @@ describe('SDKs generated from real definitions, built without their credential',
 // SDK's exemptions builds it in either project, so the SDK carries the
 // features they need.
 const DATA_EXEMPT = [
-  /keyless: auth=None, sent 1 request, no credential/,
+  /keyless: auth off, sent 1 request, no credential/,
   /keyless: test mode, built the client/,
   /keyless: secrets, sent 1 request with the credential it held/,
 ]

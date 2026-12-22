@@ -1072,9 +1072,13 @@ class TestPrimaryUtility:
             pytest.skip(UNKEYED if keyed(setup) is None else UNRAW)
         auth_client = ProjectNameSDK.test(None, sdkopts)
 
-        # The client's own option table, scheme and all.
+        # The client's own option table, scheme and all. The case's context
+        # copied the suite client's table when it was made, so it drops that
+        # and reads its client's.
         def subject(ctx):
             ctx.client = auth_client
+            ctx.options = None
+            ctx.optable = None
             return _unwrap(utility.prepare_auth(ctx))
 
         # The corpus writes the credential as `headers.authorization`: a

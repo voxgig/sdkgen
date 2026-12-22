@@ -111,7 +111,7 @@ const TestDirect = cmp(function TestDirect(props: any) {
     ? `\n        ${lit(ENVVAR.apikey)}: "",${authSecret ? `\n        ${lit(ENVVAR.secret)}: "",` : ''}`
     : ''
   const apikeyLiveField = authActive
-    ? `\n            "apikey": env.get(${lit(ENVVAR.apikey)}),${authSecret ? `\n            "secret": env.get(${lit(ENVVAR.secret)}),` : ''}`
+    ? `\n            **runner.credential(env.get(${lit(ENVVAR.apikey)})${authSecret ? `, env.get(${lit(ENVVAR.secret)})` : ''}),`
     : ''
 
   // A templated server URL (OpenAPI server variables) makes a LIVE client
@@ -122,10 +122,10 @@ const TestDirect = cmp(function TestDirect(props: any) {
   const serverEnvEntry = svars
     .map((v: any) => `\n        ${lit(ENVVAR.server[v.name])}: ${JSON.stringify(v.dflt)},`).join('')
   const serverLiveField = 0 === svars.length ? '' :
-    `\n            "server": {` +
+    `\n            "server": {"variable": {` +
     svars.map((v: any) =>
       `\n                ${lit(v.name)}: env.get(${lit(ENVVAR.server[v.name])}),`).join('') +
-    `\n            },`
+    `\n            }},`
 
 
   const opnames = Object.keys(entity.op || {})
@@ -410,7 +410,7 @@ ${0 === exampleIds.length ? '' : `        # A path parameter's example stands in
         }, None
 
     client = ${model.const.Name}SDK(runner.at_path({
-        "auth": None,
+        "auth": {"active": False},
         "base": "http://localhost:8080",
         "system": {
             "fetch": mock_fetch,

@@ -75,7 +75,6 @@ const Config = cmp(async function Config(props: any) {
 
   const model: Model = ctx$.model
 
-  const entity = getModelPath(model, `main.${KIT}.entity`)
   const feature = targetFeatures(model, target)
 
   const headers = getModelPath(model, `main.${KIT}.config.headers`) || {}
@@ -196,15 +195,6 @@ def make_config():
         "options": {
             "base": "${baseUrl}",
 ${serverBlock}${authBlock}            "headers": ${formatPyDict(headers, 3)},
-            "entity": {
-`)
-
-    each(entity, (entity: any) => {
-      Content(`                "${entity.name}": {},
-`)
-    })
-
-    Content(`            },
         },
         "entity": ${templateSafe(LANG, formatPyDict(
 configDef.entity, 2))},

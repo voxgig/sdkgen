@@ -117,7 +117,7 @@ class ProjectNameTestRunner:
         to the project and to nothing in the toolchain.
 
         Merged UNDER the generated fields, so the suite's own
-        base/apikey/server values win: this ADDS to the live client, it does
+        base/credential/server values win: this ADDS to the live client, it does
         not redirect it.
 
         Reserved fields are stripped HERE rather than at each merge site:
@@ -130,7 +130,8 @@ class ProjectNameTestRunner:
         opts = ctrl.get("test", {}).get("client", {}).get("options")
         if not isinstance(opts, dict):
             return {}
-        reserved = ("base", "prefix", "suffix", "server", "apikey", "secret")
+        reserved = ("base", "path", "server", "apikey", "token", "username", "password", "key",
+                    "prefix", "suffix", "secret")
         return {k: v for k, v in opts.items() if k not in reserved}
 
     @staticmethod
