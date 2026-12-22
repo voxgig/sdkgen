@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonScalarKey, entityIdField, pickExampleEntity, matchExampleItems, requestExampleItems, cdTarget, directRoute, entityListVar, fact, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
+import { cmp, Content, canonScalarKey, entityIdField, pickExampleEntity, matchExampleItems, requestExampleItems, cdTarget, directRoute, entityListVar, fact, stringLiteral, credentialIds, optionPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -33,8 +33,9 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const ENVVAR = fact(model.main[KIT], 'env')
   // The options a required credential needs, read as the quick start reads them.
   const required: string[] = fact(model.main[KIT], 'auth').credential
-  const credential: [string, any][] = [['apikey', ENVVAR.apikey], ['password', ENVVAR.secret]]
-    .filter(([id]) => required.includes(optionPath(model, id) as string))
+  const [credId, secretId] = credentialIds(model)
+  const credential: [string, any][] = [[credId, ENVVAR.apikey], [secretId, ENVVAR.secret]]
+    .filter(([id]) => null != id && required.includes(optionPath(model, id) as string))
     .map(([id, env]) => [id, `Str (Sys.getenv "${env}")`])
   const fetchClient = 'Sdk_client.make (' + ocamlOptions(optionPairs(model, [...credential,
     ['base', 'Str "http://localhost:8080"'], ['system.fetch', 'mock_fetch']]), '') + ')'

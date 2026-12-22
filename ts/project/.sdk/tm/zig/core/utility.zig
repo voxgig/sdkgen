@@ -22,7 +22,6 @@ const jsonparse = @import("../utility/jsonparse.zig");
 const sdk = @import("sdk.zig");
 // The GENERATED option spec make_options validates against. A leaf module
 // (it imports only helpers and jsonparse), so this closes no cycle.
-const schema = @import("schema.zig");
 const binary = @import("binary.zig");
 const transfer_mod = @import("transfer.zig");
 const codec = @import("../utility/codec/index.zig");
@@ -200,9 +199,6 @@ const CLEAN_MAXDEPTH: usize = 32;
 const CLEAN_CIRCULAR = "[circular]";
 // The key of what stands in for a body of bytes; its value is the kind.
 const CLEAN_BINARY_KEY = "binary$";
-// The schema's own default, for a context that reaches clean before any
-// options exist.
-const CLEAN_DEFAULT_KEYS = "key,secret,token,refresh,password,passwd,authorization,cookie,credential,signature";
 
 const CleanCfg = struct {
     active: bool,
@@ -233,25 +229,21 @@ fn clean_normkey(key: []const u8) []const u8 {
 fn clean_count(v: Value, dflt: i64) i64 {
     return switch (v) {
         .integer => |i| if (i >= 0) i else dflt,
-        .float => |f| if (f >= 0) @as(i64, @intFromFloat(@floor(f))) else dflt,
-        .string => |s| blk: {
-            const n = std.fmt.parseFloat(f64, std.mem.trim(u8, s, " \t")) catch break :blk dflt;
-            break :blk if (n >= 0) @as(i64, @intFromFloat(@floor(n))) else dflt;
-        },
+        .float => |f| if (f >= 0 and f == @floor(f)) @as(i64, @intFromFloat(f)) else dflt,
         else => dflt,
     };
 }
 
 pub fn make_clean_config(cleanopts: Value) Value {
-    const keys_src: []const u8 = switch (h.getp(cleanopts, "keys")) {
-        .string => |s| s,
-        else => CLEAN_DEFAULT_KEYS,
-    };
+    const given = h.getp(cleanopts, "keys");
+    const names = if (given == .array) given else option.initial("clean.keys");
     const keys = h.olist();
-    var it = std.mem.splitScalar(u8, keys_src, ',');
-    while (it.next()) |p| {
-        const k = clean_normkey(std.mem.trim(u8, p, " \t"));
-        if (k.len != 0) keys.array.append(h.vstr(k)) catch {};
+    if (names == .array) {
+        for (names.array.data.items) |k| {
+            if (k != .string) continue;
+            const nk = clean_normkey(k.string);
+            if (nk.len != 0) keys.array.append(h.vstr(nk)) catch {};
+        }
     }
     const active = switch (h.getp(cleanopts, "active")) {
         .bool => |b| b,
@@ -271,23 +263,13 @@ pub fn make_clean_config(cleanopts: Value) Value {
     });
 }
 
-// The comma-separated `clean.values` option, or a list of strings.
+// The strings the `clean.values` option lists.
 pub fn clean_splitvalues(values: Value) [][]const u8 {
     var out: std.ArrayList([]const u8) = .empty;
-    switch (values) {
-        .array => |l| {
-            for (l.data.items) |v| {
-                if (v == .string) out.append(h.A(), v.string) catch {};
-            }
-        },
-        .string => |s| {
-            var it = std.mem.splitScalar(u8, s, ',');
-            while (it.next()) |p| {
-                const t = std.mem.trim(u8, p, " \t");
-                if (t.len != 0) out.append(h.A(), t) catch {};
-            }
-        },
-        else => {},
+    if (values == .array) {
+        for (values.array.data.items) |v| {
+            if (v == .string) out.append(h.A(), v.string) catch {};
+        }
     }
     return out.toOwnedSlice(h.A()) catch &.{};
 }
@@ -299,7 +281,7 @@ fn clean_config(ctx: *Context) Value {
     if (cfg == .object and h.getp(cfg, "values") == .array) return cfg;
     const block = h.omap();
     inline for (.{ "active", "keys", "mask", "hint", "min" }) |key| {
-        h.setp(block, key, option.walk(schema.shared_optspec(), option.path("clean." ++ key)));
+        h.setp(block, key, option.initial("clean." ++ key));
     }
     return make_clean_config(block);
 }
@@ -901,10 +883,7 @@ fn select_point(ctx: *Context) E!Value {
     } else false;
     if (!admitted) {
         const opname = if (h.op_action(ctx)) |action| fmt("{s}:{s}", .{ op.name, action }) else op.name;
-        const allow_op: []const u8 = switch (option.held(ctx, option.entry("allow.op"))) {
-            .string => |s| s,
-            else => "",
-        };
+        const allow_op = option.listed(option.held(ctx, option.entry("allow.op")));
         return ctx.fail("point_op_allow", fmt("Operation \"{s}\" not allowed by SDK option {s} value: \"{s}\"", .{ opname, option.path("allow.op"), allow_op }));
     }
 
@@ -1059,10 +1038,7 @@ pub fn make_spec_util(ctx: *Context) E!*Spec {
     spec.method = method;
 
     if (!option.allows(option.held(ctx, &option.DERIVED.allowmethod), method)) {
-        const allow_method: []const u8 = switch (option.held(ctx, option.entry("allow.method"))) {
-            .string => |s| s,
-            else => "",
-        };
+        const allow_method = option.listed(option.held(ctx, option.entry("allow.method")));
         return ctx.fail("spec_method_allow", fmt("Method \"{s}\" not allowed by SDK option {s} value: \"{s}\"", .{ method, option.path("allow.method"), allow_method }));
     }
 

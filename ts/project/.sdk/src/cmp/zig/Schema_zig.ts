@@ -109,6 +109,11 @@ function optionEntry(entry: any): string {
     if (true === entry[flag]) fields.push('.' + flag + ' = true')
   }
   if (null != entry.retired) fields.push('.retired = ' + text(entry.retired))
+  if (null != entry.earlier) {
+    const earlier = entry.earlier
+    fields.push('.earlier = .{ ' + ['at', 'from', 'code', 'text']
+      .map((k) => '.' + k + ' = ' + text(earlier[k])).join(', ') + ' }')
+  }
   if (undefined !== entry.default) fields.push('.default = ' + text(JSON.stringify(entry.default)))
   if (null != entry.feature) fields.push('.feature = ' + text(entry.feature))
   if (null != entry.key) fields.push('.key = ' + text(entry.key))

@@ -76,9 +76,9 @@ defmodule ProjectName.ConcurrencyTest do
     ProjectName.new(
       ProjectName.Omni.at_path(
         S.jm([
-          "auth", nil,
+          "auth", ProjectName.Omni.auth_off(),
           "base", "http://concurrency.test/api",
-          "allow", S.jm(["op", "direct"]),
+          "allow", S.jm(["op", S.jt(["direct"])]),
           "system", S.jm(["fetch", fetch])
         ])
       )
@@ -196,7 +196,7 @@ defmodule ProjectName.ConcurrencyTest do
       "proxy" -> %{options: ["url", "http://proxy.concurrency.test:3128"], count: ["_proxy", "routed"]}
       "ratelimit" -> %{options: ["rate", 1_000_000]}
       "rbac" -> %{options: ["rules", S.jm(["*", "read"]), "permissions", S.jt(["read"])], count: ["_rbac", "allowed"]}
-      "retry" -> %{options: ["retries", 1, "minDelay", 0, "maxDelay", 0], answer: :fail, count: ["_retry", "attempts"]}
+      "retry" -> %{options: ["count", 1, "delay", S.jm(["min", 0, "max", 0])], answer: :fail, count: ["_retry", "attempts"]}
       "streaming" -> %{count: ["_streaming", "opened"]}
       "telemetry" -> %{count: ["_telemetry", "spans"]}
       "timeout" -> %{options: ["ms", 1], answer: :slow, count: ["_timeout", "count"]}
@@ -224,7 +224,7 @@ defmodule ProjectName.ConcurrencyTest do
     ProjectName.new(
       ProjectName.Omni.at_path(
         S.jm([
-          "auth", nil,
+          "auth", ProjectName.Omni.auth_off(),
           "base", "http://concurrency.test/api",
           "system", S.jm(["fetch", feature_fetch(answer)]),
           "feature", if(nil == name, do: S.jm([]), else: S.jm([name, options]))
@@ -395,21 +395,24 @@ defmodule ProjectName.ConcurrencyTest do
   # A live client that signs each request with the access token its secrets
   # feature buys.
   defp signing_client(scheme, fetch) do
-    exchange = S.jm(["active", true, "refresh", "CONCURRENCY-REFRESH"])
+    exchange = S.jm(["active", true])
 
     ProjectName.new(
       ProjectName.Omni.at_path(
-        S.jm([
-          "secret", "concurrency-signing-key",
-          "auth", S.jm(["scheme", scheme]),
-          "base", "http://concurrency.test/api",
-          "system", S.jm(["fetch", fetch]),
-          "feature",
+        ProjectName.Omni.bound(
           S.jm([
-            "hmac", S.jm(["active", true]),
-            "secrets", S.jm(["active", true, "exchange", exchange])
-          ])
-        ])
+            "refresh", "CONCURRENCY-REFRESH",
+            "auth", S.jm(["scheme", scheme]),
+            "base", "http://concurrency.test/api",
+            "system", S.jm(["fetch", fetch]),
+            "feature",
+            S.jm([
+              "hmac", S.jm(["active", true]),
+              "secrets", S.jm(["active", true, "exchange", exchange])
+            ])
+          ]),
+          pass: "concurrency-signing-key"
+        )
       )
     )
   end

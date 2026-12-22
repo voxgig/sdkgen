@@ -22,7 +22,7 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const name = authFact.name
   const prefix = authFact.prefix
   const schemes = fact(model.main[KIT], 'schemes')
-  const basic = authFact.basic || schemes.some((s: any) => 'basic' === s.kind)
+  const basic = 'basic' === authFact.kind || schemes.some((s: any) => 'basic' === s.kind)
   const signed = schemes.some((s: any) => 'hmac' === s.kind)
 
   File({ name: 'prepare_auth.' + target.ext }, () => {
@@ -137,13 +137,14 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
         return spec;
     }
 
-    // Public APIs that need no auth omit the options.auth block entirely.
-    const auth = option.held(ctx, option.entry("auth"));
-    if (h.is_noval(auth)) {
+    if (auth_off(ctx)) {
         h.del_prop(headers, h.vstr(CRED_NAME));
         credential_mark(ctx, false);
         return spec;
     }
+
+    const scheme = option.scheme(ctx);
+    const kind = h.get_str(scheme, "kind") orelse "";
 ` + signedBlock(spec.signed, 'h.del_prop(headers, h.vstr(CRED_NAME));') + `
     const name = auth_name(ctx);
 
@@ -151,15 +152,10 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
     if (!std.mem.eql(u8, name, CRED_NAME)) {
         h.del_prop(headers, h.vstr(CRED_NAME));
     }
-
-    const apikey = option.held(ctx, option.entry("apikey"));
-
-    const skip = switch (apikey) {
-        .null => true,
-        .string => |s| s.len == 0,
-        else => false,
-    };
 ` + (withBasic ? basicBlock() : '') + `
+    const value = credential(ctx, scheme, token_slot(kind));
+    const skip = value.len == 0;
+
     if (skip) {
         h.del_prop(headers, h.vstr(name));
     } else {
@@ -167,16 +163,12 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
             .string => |s| s,
             else => "",
         };
-        const apikey_val: []const u8 = switch (apikey) {
-            .string => |s| s,
-            else => "",
-        };
         // A raw credential (empty prefix, e.g. an apiKey scheme) must go in
         // as-is; only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
         if (auth_prefix.len == 0) {
-            h.setp(headers, name, h.vstr(apikey_val));
+            h.setp(headers, name, h.vstr(value));
         } else {
-            h.setp(headers, name, h.vstr(fmt("{s} {s}", .{ auth_prefix, apikey_val })));
+            h.setp(headers, name, h.vstr(fmt("{s} {s}", .{ auth_prefix, value })));
         }
     }
 
@@ -197,13 +189,14 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
 
     const query = spec.query;
 
-    // Public APIs that need no auth omit the options.auth block entirely.
-    const auth = option.held(ctx, option.entry("auth"));
-    if (h.is_noval(auth)) {
+    if (auth_off(ctx)) {
         h.del_prop(query, h.vstr(CRED_NAME));
         credential_mark(ctx, false);
         return spec;
     }
+
+    const scheme = option.scheme(ctx);
+    const kind = h.get_str(scheme, "kind") orelse "";
 ` + signedBlock(spec.signed, 'h.del_prop(query, h.vstr(CRED_NAME));') + `
     const name = auth_name(ctx);
 
@@ -212,27 +205,18 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
         h.del_prop(query, h.vstr(CRED_NAME));
     }
 
-    const apikey = option.held(ctx, option.entry("apikey"));
-
-    const skip = switch (apikey) {
-        .null => true,
-        .string => |s| s.len == 0,
-        else => false,
-    };
+    const value = credential(ctx, scheme, token_slot(kind));
+    const skip = value.len == 0;
 
     if (skip) {
         h.del_prop(query, h.vstr(name));
     } else {
-        const apikey_val: []const u8 = switch (apikey) {
-            .string => |s| s,
-            else => "",
-        };
         // NO PREFIX IN A QUERY STRING. \`?${spec.name}=Bearer%20abc\` is not a
         // thing any API reads: the prefix is a header convention, so it is
         // dropped here deliberately rather than silently concatenated. Nor is
         // there an HTTP Basic branch - \`Authorization: Basic base64(u:p)\`
         // cannot be a query parameter.
-        h.setp(query, name, h.vstr(apikey_val));
+        h.setp(query, name, h.vstr(value));
     }
 
     credential_mark(ctx, !skip);
@@ -287,13 +271,14 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
 
     const headers = spec.headers;
 
-    // Public APIs that need no auth omit the options.auth block entirely.
-    const auth = option.held(ctx, option.entry("auth"));
-    if (h.is_noval(auth)) {
+    if (auth_off(ctx)) {
         apply_cookie(headers, CRED_NAME, null);
         credential_mark(ctx, false);
         return spec;
     }
+
+    const scheme = option.scheme(ctx);
+    const kind = h.get_str(scheme, "kind") orelse "";
 ` + signedBlock(spec.signed, 'apply_cookie(headers, CRED_NAME, null);') + `
     const name = auth_name(ctx);
 
@@ -302,22 +287,13 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
         apply_cookie(headers, CRED_NAME, null);
     }
 
-    const apikey = option.held(ctx, option.entry("apikey"));
-
-    const skip = switch (apikey) {
-        .null => true,
-        .string => |s| s.len == 0,
-        else => false,
-    };
+    const value = credential(ctx, scheme, token_slot(kind));
+    const skip = value.len == 0;
 
     if (skip) {
         apply_cookie(headers, name, null);
     } else {
-        const apikey_val: []const u8 = switch (apikey) {
-            .string => |s| s,
-            else => "",
-        };
-        apply_cookie(headers, name, apikey_val);
+        apply_cookie(headers, name, value);
     }
 
     credential_mark(ctx, !skip);
@@ -331,8 +307,7 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
 // each attempt, so nothing is placed here.
 function signedBlock(signed: boolean, clear: string): string {
   return !signed ? '' : `
-    const kind = h.getp(option.held(ctx, &option.DERIVED.scheme), "kind");
-    if (kind == .string and std.mem.eql(u8, kind.string, "hmac")) {
+    if (std.mem.eql(u8, kind, "hmac")) {
         ${clear}
         return spec;
     }
@@ -380,7 +355,7 @@ fn credential_mark(ctx: *Context, sent: bool) void {
     }
     ctx.out_set("credential", .{ .val = h.jo(&.{
         .{ "sent", h.vbool(false) },
-        .{ "off", h.vbool(h.is_noval(option.held(ctx, option.entry("auth")))) },
+        .{ "off", h.vbool(auth_off(ctx)) },
         .{ "needs", if (needs == .array) h.clone(needs) else h.olist() },
         .{ "unset", unset },
     }) });
@@ -389,10 +364,29 @@ fn credential_mark(ctx: *Context, sent: bool) void {
 }
 
 
-// The client's `auth.name` option, when set, replaces the declared name; a
-// header name travels lower-cased.
+// The `auth.name` option replaces the declared name, lower-cased for a header;
+// beside it, the credential is read through the slots of the scheme it sends.
 function authName(header: boolean): string {
   return `
+fn auth_off(ctx: *Context) bool {
+    const active = option.held(ctx, option.entry("auth.active"));
+    return active == .bool and !active.bool;
+}
+
+// The option a scheme's slot binds, where it is a string; empty otherwise.
+fn credential(ctx: *Context, scheme: Value, slot: []const u8) []const u8 {
+    const id = option.slot_id(scheme, slot) orelse return "";
+    return switch (option.held(ctx, option.entry(id))) {
+        .string => |s| s,
+        else => "",
+    };
+}
+
+// The slot of a scheme that sends one token.
+fn token_slot(kind: []const u8) []const u8 {
+    return if (std.mem.eql(u8, kind, "bearer")) "token" else "key";
+}
+
 // The client's auth.name option, when set, replaces the name the API declares.
 fn auth_name(ctx: *Context) []const u8 {
     return switch (option.held(ctx, option.entry("auth.name"))) {
@@ -426,15 +420,6 @@ fn fmt(comptime f: []const u8, args: anytype) []const u8 {
 
 function basicHelpers(): string {
   return `
-// Boolean-or-absent: an option that is unset, null or a non-boolean is false
-// (core/utility.zig's is_true, which this file can no longer see).
-fn is_true(v: Value) bool {
-    return switch (v) {
-        .bool => |b| b,
-        else => false,
-    };
-}
-
 // Standard base64, arena-allocated - the encoding peer of sekreto's unbase64.
 fn base64_std(text: []const u8) []const u8 {
     const enc = std.base64.standard.Encoder;
@@ -456,14 +441,9 @@ function basicBlock(): string {
     // an API that actually checks \`Authorization: Basic base64(user:pass)\`.
     // The password may be empty (RFC 7617): Lob, for one, documents the key as
     // the user with a blank password (\`curl -u key:\`).
-    if (is_true(option.held(ctx, option.entry("auth.basic")))) {
-        const secret = option.held(ctx, option.entry("password"));
-
-        const no_secret = switch (secret) {
-            .null => true,
-            .string => |s| s.len == 0,
-            else => false,
-        };
+    if (std.mem.eql(u8, kind, "basic")) {
+        const user = credential(ctx, scheme, "user");
+        const skip = user.len == 0;
 
         if (skip) {
             h.del_prop(headers, h.vstr(name));
@@ -472,15 +452,7 @@ function basicBlock(): string {
                 .string => |s| s,
                 else => "",
             };
-            const apikey_val: []const u8 = switch (apikey) {
-                .string => |s| s,
-                else => "",
-            };
-            const secret_val: []const u8 = if (no_secret) "" else switch (secret) {
-                .string => |s| s,
-                else => "",
-            };
-            const b64 = base64_std(fmt("{s}:{s}", .{ apikey_val, secret_val }));
+            const b64 = base64_std(fmt("{s}:{s}", .{ user, credential(ctx, scheme, "pass") }));
             // The joined, encoded pair is a wire form neither credential's own
             // registration covers.
             ctx.util().clean_add(ctx, b64);

@@ -132,11 +132,13 @@ ${header ? `
       # declares or among its own headers, sends that value.
       own = own_header?(ctx)
 ` : ''}
-      # Public APIs that need no auth omit the options.auth block entirely,
-      # and a signing scheme's credential is the signature the hmac feature
-      # writes on each attempt.
-      if ${header ? 'own or ' : ''}O.option(ctx, O.entry("auth")) == nil${spec.signed
-        ? ' or\n           "hmac" == S.getprop(O.option(ctx, O.derived("scheme")), "kind")' : ''} do
+      scheme = O.scheme(ctx)
+
+      # A client with auth switched off sends no credential, and a signing
+      # scheme's credential is the signature the hmac feature writes on each
+      # attempt.
+      if ${header ? 'own or ' : ''}O.option(ctx, O.entry("auth.active")) == false${spec.signed
+        ? ' or\n           "hmac" == S.getprop(scheme, "kind")' : ''} do
         ${header ? 'unless own, do: ' : ''}${clear('@cred_name')}
         ${exitMark(header, spec.signed)}
         {spec, nil}
@@ -148,28 +150,25 @@ ${header ? `
           ${clear('@cred_name')}
         end
 
-        apikey = O.option(ctx, O.entry("apikey"))
+        cred = O.slot_option(ctx, scheme)
 
 `
 
   const body = basicHere
-    ? `        # True HTTP Basic Auth joins the two credentials, base64-encoded - a
-        # single token in the header (the branch below) can never
-        # authenticate against an API that actually checks
-        # \`Authorization: Basic base64(user:pass)\`. The password may be
-        # empty (RFC 7617): Lob, for one, documents the key as the user with
-        # a blank password (\`curl -u key:\`).
-        if O.option(ctx, O.entry("auth.basic")) == true do
-          secret = O.option(ctx, O.entry("password"))
-          no_apikey = not is_binary(apikey) or apikey == ""
-          no_secret = not is_binary(secret) or secret == ""
+    ? `        # HTTP Basic joins the user and the password, base64-encoded. The
+        # password may be empty (RFC 7617): Lob, for one, documents the key as
+        # the user with a blank password (\`curl -u key:\`).
+        if "basic" == S.getprop(scheme, "kind") do
+          pass = O.slot_option(ctx, scheme, "pass")
+          none = not is_binary(cred) or cred == ""
+          no_pass = not is_binary(pass) or pass == ""
 
-          if no_apikey do
+          if none do
             S.delprop(headers, name)
           else
             ap = O.option(ctx, O.entry("auth.prefix"))
             auth_prefix = if is_binary(ap), do: ap, else: ""
-            b64 = Base.encode64(apikey <> ":" <> if(no_secret, do: "", else: secret))
+            b64 = Base.encode64(cred <> ":" <> if(no_pass, do: "", else: pass))
             # The joined, encoded pair is a wire form neither credential's
             # own registration covers.
             ${spec.Name}.Utility.clean_add(ctx, b64)
@@ -177,7 +176,7 @@ ${header ? `
             S.setprop(headers, name, hv)
           end
 
-          credential_mark(ctx, not no_apikey)
+          credential_mark(ctx, not none)
         else
 ${indent(place(spec, clear('name')), 1)}
         end
@@ -196,7 +195,7 @@ ${indent(place(spec, clear('name')), 1)}
 
 
 function place(spec: AuthSpec, clear: string): string {
-  const guard = `        sent = not (apikey == nil or apikey == "")
+  const guard = `        sent = not (cred == nil or cred == "")
 
         if sent do
 `
@@ -208,28 +207,28 @@ function place(spec: AuthSpec, clear: string): string {
 `
 
   if ('query' === spec.where) {
-    return guard + `          apikey_val = if is_binary(apikey), do: apikey, else: ""
+    return guard + `          cred_val = if is_binary(cred), do: cred, else: ""
           # NO PREFIX IN A QUERY STRING. \`?${spec.name}=Bearer%20abc\` is not a
           # thing any API reads: the prefix is a header convention, so
           # options.auth.prefix is dropped here deliberately rather than
           # silently concatenated.
-          S.setprop(query, name, apikey_val)
+          S.setprop(query, name, cred_val)
 ` + unguard
   }
 
   if ('cookie' === spec.where) {
-    return guard + `          apikey_val = if is_binary(apikey), do: apikey, else: ""
+    return guard + `          cred_val = if is_binary(cred), do: cred, else: ""
           # NO PREFIX IN A COOKIE either - a cookie carries a bare
           # \`name=value\` pair, not a header's scheme-prefixed credential.
-          apply_cookie(headers, name, apikey_val)
+          apply_cookie(headers, name, cred_val)
 ` + unguard
   }
 
   return guard + `          ap = O.option(ctx, O.entry("auth.prefix"))
           auth_prefix = if is_binary(ap), do: ap, else: ""
-          apikey_val = if is_binary(apikey), do: apikey, else: ""
+          cred_val = if is_binary(cred), do: cred, else: ""
           # Empty prefix (raw apiKey credential) must not add a leading space.
-          hv = if auth_prefix != "", do: auth_prefix <> " " <> apikey_val, else: apikey_val
+          hv = if auth_prefix != "", do: auth_prefix <> " " <> cred_val, else: cred_val
           S.setprop(headers, name, hv)
 ` + unguard
 }
@@ -239,7 +238,7 @@ function place(spec: AuthSpec, clear: string): string {
 // switched off, and a signing scheme, which is marked by none of them.
 function exitMark(header: boolean, signed: boolean): string {
   const mark = 'credential_mark(ctx, ' + (header ? 'own' : 'false') + ')'
-  return signed ? 'if ' + (header ? 'own or ' : '') + 'O.option(ctx, O.entry("auth")) == nil, do: ' + mark : mark
+  return signed ? 'if ' + (header ? 'own or ' : '') + 'O.option(ctx, O.entry("auth.active")) == false, do: ' + mark : mark
 }
 
 
@@ -276,7 +275,7 @@ function helpers(spec: AuthSpec): string {
   end
 
   defp put_mark(ctx, false) do
-    needs = S.getprop(O.option(ctx, O.derived("scheme")), "needs")
+    needs = S.getprop(O.scheme(ctx), "needs")
     needs = if S.islist(needs), do: needs, else: S.getprop(S.getprop(ctx, "config"), "needs")
     count = if S.islist(needs), do: S.size(needs), else: 0
     names = if count > 0, do: Enum.map(0..(count - 1), &S.getelem(needs, &1)), else: []
@@ -290,7 +289,7 @@ function helpers(spec: AuthSpec): string {
     mark =
       S.jm([
         "sent", false,
-        "off", O.option(ctx, O.entry("auth")) == nil,
+        "off", O.option(ctx, O.entry("auth.active")) == false,
         "needs", if(S.islist(needs), do: S.clone(needs), else: S.jt([])),
         "unset", S.jt(unset)
       ])

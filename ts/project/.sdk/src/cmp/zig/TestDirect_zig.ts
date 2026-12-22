@@ -48,7 +48,7 @@ test "${method}_direct_text" {
     const ud = h.A().create(Value) catch unreachable;
     ud.* = vnull();
     const client = sdk.SDK.new(fh.at_path(h.jo(&.{
-        .{ "auth", vnull() },
+        .{ "auth", fh.auth_off() },
         .{ "base", h.vstr("http://localhost:8080") },
         .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(ud), ${method}_direct_fetch) }}) },
     }))).ok;

@@ -20,7 +20,7 @@ declare function primaryBinding(binding: Binding): {
     kind: string;
     slot: Record<string, string>;
 };
-declare function applyBinding(records: OptionRecord[], listed: any[], binding: Binding, features: Record<string, any>): OptionRecord[];
+declare function applyBinding(records: OptionRecord[], listed: any[], binding: Binding, features: Record<string, any>, suppressed?: boolean): OptionRecord[];
 declare function refuseRequiredCredentials(records: OptionRecord[], binding: Binding, listed: any[]): void;
 declare function slotPaths(records: OptionRecord[], kind: string, slots: Record<string, string>, takes: number, sent?: boolean): string[];
 export type { Binding, };

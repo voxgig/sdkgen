@@ -235,10 +235,7 @@ pub const ProjectNameSDK = struct {
 
         // The root context holds the failure, where direct() reads it.
         if (!option.allows(option.held(ctx, &option.DERIVED.allowmethod), method)) {
-            const shown: []const u8 = switch (option.held(ctx, option.entry("allow.method"))) {
-                .string => |text| text,
-                else => "",
-            };
+            const shown = option.listed(option.held(ctx, option.entry("allow.method")));
             return self.get_root_ctx().fail("spec_method_allow", std.fmt.allocPrint(h.A(), "Method \"{s}\" not allowed by SDK option {s} value: \"{s}\"", .{ method, option.path("allow.method"), shown }) catch "");
         }
 
@@ -308,10 +305,7 @@ pub const ProjectNameSDK = struct {
     }
 
     fn op_denied(self: *ProjectNameSDK, op: []const u8) Value {
-        const allow: []const u8 = switch (option.held(self.get_root_ctx(), option.entry("allow.op"))) {
-            .string => |s| s,
-            else => "",
-        };
+        const allow = option.listed(option.held(self.get_root_ctx(), option.entry("allow.op")));
         const msg = std.fmt.allocPrint(h.A(), "ProjectNameSDK: {s}: operation not allowed by" ++
             " SDK option {s} value: \"{s}\"", .{ op, option.path("allow.op"), allow }) catch "";
         return h.jo(&.{

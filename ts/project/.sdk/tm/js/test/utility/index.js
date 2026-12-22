@@ -18,14 +18,15 @@ const plain = (val) => null != val && 'object' === typeof val &&
 const SLOTS = ['key', 'token', 'user', 'id', 'pass', 'secret']
 const BOUND = slotIds((config.schemes || [])[0])
 
-// Each option by its id and by each path it was set at. A former path several
-// options list names the one the first scheme binds, else the first.
+// Each option by its id, and each active one by each path it was set at. A
+// former path several options list names the one the first scheme binds, else
+// the first.
 const ENTRIES = Object.keys(OPTION).map((id) => ({ id, ...OPTION[id] }))
 const BYNAME = {}
 for (const entry of ENTRIES) { BYNAME[entry.id] = entry }
 const claims = (e) => BOUND.includes(e.id) ? 0 : 1
 for (const entry of [...ENTRIES].sort((a, b) => claims(a) - claims(b) || a.slot - b.slot)) {
-  for (const was of entry.was || []) {
+  for (const was of entry.active ? entry.was || [] : []) {
     if (!BYNAME[was]?.active) { BYNAME[was] = entry }
   }
 }

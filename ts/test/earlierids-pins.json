@@ -13,13 +13,6 @@
     ],
     "reason": "pending: the port of csharp to the option table of sdkgen 5"
   },
-  "elixir": {
-    "components": [
-      "ReadmeHowto_elixir",
-      "utility_elixir"
-    ],
-    "reason": "pending: the port of elixir to the option table of sdkgen 5"
-  },
   "go": {
     "components": [
       "utility_go"
@@ -58,13 +51,6 @@
       "utility_lua"
     ],
     "reason": "pending: the port of lua to the option table of sdkgen 5"
-  },
-  "ocaml": {
-    "components": [
-      "ReadmeHowto_ocaml",
-      "utility_ocaml"
-    ],
-    "reason": "pending: the port of ocaml to the option table of sdkgen 5"
   },
   "perl": {
     "components": [
@@ -107,12 +93,5 @@
       "utility_swift"
     ],
     "reason": "pending: the port of swift to the option table of sdkgen 5"
-  },
-  "zig": {
-    "components": [
-      "ReadmeHowto_zig",
-      "utility_zig"
-    ],
-    "reason": "pending: the port of zig to the option table of sdkgen 5"
   }
 }
