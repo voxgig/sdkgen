@@ -19,7 +19,7 @@ import { SdkGen, stringLiteral, mcpTools, alongsideNote, applyFacts, installComm
 import {
   KIT, STAGE, SCAFFOLD, makeLog, layeredFs, makeModel, makeRoot, ROUTING_MODEL, searchOnly, listOnly, selectorList, selectorLoad, embeddedLoad, shadowedLoad, actionList, parentedCreate, routeShapes, idlessUpdate, parentKeyedUpdate, namedFieldEntity, seedableList, graphqlOnly, entityOnly,
   FOLD_ENTITY, UNGENERATED_OP, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY, CREATELESS_ENTITY, STEPLESS_ENTITY,
-  ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, DOC_MODELS, namedEntity, toolchain,
+  ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, DOC_MODELS, namedEntity, toolchain,
   REQUEST_SHAPED_ENTITY, ownIdRoutes, matchSlotModel, exampleParams, wireNameParams, slashRoutes, getOnlyFlows, getOnlyBuildctx, multiRouteLoad, keylessLoad,
   directDiscovery, liveFallbacks, slugKeyed, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, offFeature,
   stageAlias, CREATE_ONLY_ENTITY, quotedRoute, QUOTED_SEGMENT, QUOTED_LIST_PATH, QUOTED_QUERY, QUOTED_EXAMPLE,
@@ -783,6 +783,39 @@ describe('generate', () => {
         ok(declared.includes(type), lang + ': no type ' + type + ': ' + declared.join(', '))
       }
     }
+  })
+
+
+  // entity/types.h includes sdk.h, so an entity type there meets every type
+  // the SDK declares; the op types keep the entity's own name.
+  test('c: an entity type named like one the SDK declares takes a suffix', async () => {
+    const files = filesFor(await generate(['c'], undefined, C_SDK_TYPE_ENTITY), 'c')
+    const types = files.find(([p]) => p.endsWith('entity/types.h'))
+    ok(null != types, 'c: no entity/types.h among ' + files.map(([p]) => p).join(', '))
+    const declared = [...types![1].matchAll(/^\} (\w+);$/gm)].map((m) => m[1])
+    deepStrictEqual(declared.filter((t, i) => declared.indexOf(t) !== i), [], 'c: a type is declared twice')
+    for (const type of ['ContextType2', 'ContextType', 'EntityType', 'FeatureType', 'SpecType', 'UtilityType',
+      'ContextListMatch', 'SpecListMatch', 'UtilityListMatch']) {
+      ok(declared.includes(type), 'c: no type ' + type + ': ' + declared.join(', '))
+    }
+    for (const type of ['Context', 'Entity', 'Feature', 'Spec', 'Utility']) {
+      ok(!declared.includes(type), 'c: an entity type is the SDK\'s ' + type)
+    }
+  })
+
+
+  // entity/types.rs imports the struct library's Value; the op types keep the
+  // entity's own name.
+  test('rust: an entity type named like one the types module imports takes a suffix', async () => {
+    const files = filesFor(await generate(['rust'], undefined, RUST_SDK_TYPE_ENTITY), 'rust')
+    const types = files.find(([p]) => p.endsWith('entity/types.rs'))
+    ok(null != types, 'rust: no entity/types.rs among ' + files.map(([p]) => p).join(', '))
+    const declared = [...types![1].matchAll(/^pub struct (\w+)/gm)].map((m) => m[1])
+    deepStrictEqual(declared.filter((t, i) => declared.indexOf(t) !== i), [], 'rust: a type is declared twice')
+    for (const type of ['ValueType2', 'ValueType', 'ValueListMatch', 'ValueTypeListMatch']) {
+      ok(declared.includes(type), 'rust: no type ' + type + ': ' + declared.join(', '))
+    }
+    ok(!declared.includes('Value'), 'rust: an entity type is the Value the module imports')
   })
 
 

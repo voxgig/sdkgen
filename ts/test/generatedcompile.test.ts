@@ -33,7 +33,7 @@ const TSC = Path.resolve(Path.dirname(require.resolve('typescript')), '..', 'bin
 import {
   makeModel, makeRoot, layeredFs, makeLog, toolchain, rubyEnv, pythonEnv, ROUTING_MODEL, entityTestData, ownIdRoutes,
   searchOnly, listOnly, retypedList, seedableList, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, routeShapes, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
-  ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, NEW_PREFIX_ENTITY, CRUD_MODEL, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
+  ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, NEW_PREFIX_ENTITY, CRUD_MODEL, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, nestedEntity, quotedRoute,
   AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, largeModel, wideModel, WIDE_WIDTHS,
 } from './generateharness'
@@ -3946,6 +3946,46 @@ echo get_class($client->ContactsField(null)), ' ',
       .map((c) => run(c.bin, c.args, sdkroot, c.env, c.timeoutMs))
       .filter((res) => !res.ok)
     deepStrictEqual(failed.map((res) => tail(res.out, 40)), [], 'zig: the documented examples do not compile')
+  })
+
+
+  // entity/types.h includes sdk.h, which declares a type named like each of
+  // these entities.
+  test('c: entities named like the SDK\'s own types compile', async (t) => {
+    const sdkroot = Path.join(tmp, 'c-types', 'c')
+    const files = await generateTo('c', sdkroot, C_SDK_TYPE_ENTITY)
+    ok(/^\} ContextType2;$/m.test(files['entity/types.h']), 'c: the context type kept a name the SDK holds')
+    const cc = cCompiler()
+    if (null == cc) return t.skip('no C compiler here (cc)')
+    const unprefixed = /#ifndef (\w+_SDK_UNPREFIXED)/.exec(files['core/sdk.h'])
+    ok(null != unprefixed, 'c: core/sdk.h has no switch for its prefix header')
+    Fs.writeFileSync(Path.join(sdkroot, 'typed.c'), '#include "entity/types.h"\n' +
+      'ContextType2 context_of(void) { ContextType2 c = { 0 }; return c; }\n' +
+      'UtilityType utility_of(void) { UtilityType u = { 0 }; return u; }\n')
+    const built = run(cc, ['-std=c11', '-fsyntax-only', '-D' + unprefixed![1], '-D_GNU_SOURCE',
+      '-iquote', '.', '-I', 'core', '-I', 'utility/struct', '-I', 'feature', 'typed.c'], sdkroot)
+    if (built.unlaunchable || built.timedOut) return t.skip('c: ' + tail(built.out, 3))
+    ok(built.ok, 'c: entity/types.h does not compile:\n' + tail(built.out))
+  })
+
+
+  // entity/types.rs imports the struct library's Value.
+  test('rust: an entity named like the Value its types module imports compiles', async (t) => {
+    const sdkroot = Path.join(tmp, 'rust-types', 'rust')
+    const files = await generateTo('rust', sdkroot, RUST_SDK_TYPE_ENTITY)
+    ok(/^pub struct ValueType2 \{/m.test(files['entity/types.rs']), 'rust: the value type kept the name the module imports')
+    const rustc = toolchain('rustc')
+    if (null == rustc) return t.skip('no rust toolchain here (rustc)')
+    const dir = Path.join(sdkroot, 'typed')
+    Fs.mkdirSync(dir, { recursive: true })
+    Fs.writeFileSync(Path.join(dir, 'types.rs'), files['entity/types.rs'])
+    Fs.writeFileSync(Path.join(dir, 'lib.rs'),
+      'mod utility { pub mod voxgigstruct { #[derive(Debug, Clone, PartialEq)] pub enum Value { Null } } }\n' +
+      'pub mod types;\n')
+    const built = run(rustc, ['--edition', '2021', '--crate-type', 'lib', '--emit', 'metadata',
+      '-o', Path.join(dir, 'out.rmeta'), 'lib.rs'], dir)
+    if (built.unlaunchable || built.timedOut) return t.skip('rust: ' + tail(built.out, 3))
+    ok(built.ok, 'rust: entity/types.rs does not compile:\n' + tail(built.out))
   })
 
 
@@ -22742,14 +22782,13 @@ func TestRouteCall(t *testing.T) {
       return run(swiftc, ['-typecheck', '-module-name', Path.basename(module), ...sources], root, undefined,
         10 * 60 * 1000)
     }],
-    ['c', /typedef struct \{[^}]*\} PetListMatch;/, (root: string, files: Record<string, string>) => {
+    ['c', /typedef struct \{[^}]*\} PetListMatch;/, (root: string) => {
       const cc = cCompiler()
       if (null == cc) return null
-      // The fixture's inactive utility entity meets the SDK's own Utility in
-      // the whole header, so the declaration is taken alone.
-      const decl = (files['entity/types.h'] || '').match(/typedef struct \{[^}]*\} PetListMatch;/)
-      Fs.writeFileSync(Path.join(root, 'routecall.c'), '#include "sdk.h"\n' + (decl ? decl[0] : '') +
-        '\nPetListMatch by_tag(void) { PetListMatch m = { .tag = "t1" }; return m; }\n')
+      // The whole header, with the fixture's inactive utility entity beside
+      // the SDK's own Utility.
+      Fs.writeFileSync(Path.join(root, 'routecall.c'), '#include "entity/types.h"\n' +
+        'PetListMatch by_tag(void) { PetListMatch m = { .tag = "t1" }; return m; }\n')
       const make = toolchain('make')
       if (null == make) return null
       const prefix = run(make, ['CC=' + cc, 'core/prefix_api.h'], root, undefined, 10 * 60 * 1000)

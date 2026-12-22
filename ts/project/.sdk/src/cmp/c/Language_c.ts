@@ -1,5 +1,6 @@
 
 import type { Grammar, Language, LanguageCall } from '@voxgig/sdkgen'
+import { typeNames } from '@voxgig/sdkgen'
 
 
 // Octal for a control character, since a hex escape runs on through every
@@ -18,6 +19,38 @@ const RESERVED = new Set([
   'static', 'struct', 'switch', 'typedef', 'union', 'unsigned', 'void',
   'volatile', 'while', 'bool', 'true', 'false',
 ])
+
+
+// Every type name the SDK's public headers declare: core/sdk.h with what it
+// includes, and the feature headers. entity/types.h includes them, so an
+// entity type spelled as one declares it twice.
+const C_SDK_TYPES = new Set<string>([
+  'BinaryApi', 'BinaryCall', 'BinaryExpect', 'BinaryField', 'BinaryHandle',
+  'BinaryHasher', 'BinaryHeader', 'BinaryHeaders', 'BinaryInfo', 'BinaryKept',
+  'BinaryPlugin', 'BinaryReadFn', 'BinaryReadStream', 'BinaryReader',
+  'BinaryResumeEnv', 'BinaryResumeToken', 'BinarySessionDef', 'BinarySessionHost',
+  'BinarySessionState', 'BinarySessionToken', 'BinarySink', 'BinarySinkFn',
+  'BinarySlotDef', 'BinarySource', 'BinaryTransfer', 'BodyItem', 'BodyPlan',
+  'BodyPlanPart', 'BoundaryFn', 'CodecEncodeFn', 'CodecReadFn', 'CodecTable',
+  'Context', 'Control', 'CtxSpec', 'Entity', 'EntityVT', 'Feature', 'FeatureVT',
+  'FetchFn', 'Fetcher', 'OpKeys', 'Operation', 'OptionDerived',
+  'OptionDerivedEntries', 'OptionEntry', 'OptionRefusal', 'PNError', 'ParamDef',
+  'Point', 'Response', 'SdkResult', 'Sha2', 'Spec', 'StreamFn', 'TransferFaults',
+  'TransferInt', 'TransferRange', 'TransferSend', 'TransferView', 'Utility',
+  'ValidateReportFn',
+])
+
+
+function isCSdkType(Name: string): boolean {
+  return C_SDK_TYPES.has(Name)
+}
+
+
+// The data type entity/types.h declares for an entity.
+function cTypeName(ent: any, entityColl: any): string {
+  return typeNames(entityColl, 'c', isCSdkType)[ent?.Name] ??
+    (isCSdkType(ent?.Name) ? ent.Name + 'Type' : ent?.Name)
+}
 
 
 function snake(name: string): string {
@@ -91,4 +124,6 @@ const LANG: Language = {
 
 export {
   LANG,
+  cTypeName,
+  isCSdkType,
 }

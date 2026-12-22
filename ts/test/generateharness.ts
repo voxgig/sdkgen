@@ -3004,6 +3004,16 @@ const ESCAPED_TYPE_ENTITY = ['map', 'map_type', 'array', 'array_type',
 const KEYWORD_ACCESSOR_ENTITY = namedEntity('end') + namedEntity('end_entity')
 
 
+// c: types sdk.h declares, beside the entity holding the name an escape takes.
+const C_SDK_TYPE_ENTITY = ['context', 'context_type', 'entity', 'feature', 'spec']
+  .map(namedEntity).join('')
+
+
+// rust: the Value entity/types.rs imports, beside the entity holding the name
+// an escape takes.
+const RUST_SDK_TYPE_ENTITY = ['value', 'value_type'].map(namedEntity).join('')
+
+
 // zig: names the client declares or binds (an import, a field, a method, a
 // parameter, locals), the parameter of an accessor, and a primitive.
 const ZIG_MEMBER_ENTITY = ['config', 'mode', 'new', 'query', 'role', 'self', 'status', 'type']
@@ -3313,6 +3323,8 @@ export {
   ESCAPED_TYPE_ENTITY,
   KEYWORD_ACCESSOR_ENTITY,
   ZIG_MEMBER_ENTITY,
+  C_SDK_TYPE_ENTITY,
+  RUST_SDK_TYPE_ENTITY,
   NEW_PREFIX_ENTITY,
   CRUD_MODEL,
   DOC_MODELS,
