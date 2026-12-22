@@ -267,6 +267,41 @@ fn construction_fills_a_server_variable_or_refuses() {
     println!("server: {} refusal(s) quoting a base URL with a credential, each cleaned", said.len());
 }
 
+// An option the spec does not admit is refused with the struct port's own
+// message, which quotes the value, cleaned of each value to clean.
+#[test]
+fn construction_refuses_an_invalid_option() {
+    let says = format!("Expected field {} to be map, but found string", path_of("headers"));
+    match construct(jo(vec![("auth", off()), ("headers", Value::str("none"))])) {
+        Ok(_) => panic!("a client was made with an invalid option"),
+        Err(err) => {
+            assert_eq!(err.code, "options_invalid", "{}", err.msg);
+            assert!(err.msg.starts_with(&says), "{}: {}", says, err.msg);
+        }
+    }
+    let canary = "Inval1dSecretCanary";
+    let mut said = 0;
+    for mark in [
+        jo(vec![("clean", jo(vec![("values", ja(vec![Value::str(canary)]))]))]),
+        holding(&probe_ids(), &[canary], vec![]),
+    ] {
+        if !matches!(&mark, Value::Map(m) if !m.borrow().is_empty()) {
+            continue;
+        }
+        place(&mark, "headers", Value::str(canary), false);
+        match construct(mark) {
+            Ok(_) => panic!("a client was made with an invalid option"),
+            Err(err) => {
+                assert_eq!(err.code, "options_invalid", "{}", err.msg);
+                assert!(!err.msg.contains(canary), "the refusal quotes the value: {}", err.msg);
+                assert!(err.msg.contains("[redacted]"), "{}", err.msg);
+                said += 1;
+            }
+        }
+    }
+    println!("options: {} invalid option(s) quoting a value to clean, each cleaned", said);
+}
+
 #[test]
 fn construction_refuses_a_feature_the_sdk_does_not_generate() {
     let nosuch = || jo(vec![("nosuch", active(true))]);

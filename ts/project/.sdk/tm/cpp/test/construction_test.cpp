@@ -164,14 +164,32 @@ static void exemptions() {
   constructs(vmap({{"feature", vmap({{"secrets", active(true)}})}}), "the secrets feature constructs");
 }
 
-// An invalid option is refused with the struct port's own validation message.
+// An invalid option is refused with the struct port's own validation message,
+// which quotes the value, cleaned of each value to clean.
 static void refuses_an_invalid_option() {
+  int fails = sdktest::fails();
   SdkErrorPtr err = refusal(vmap({{"auth", off()}, {"headers", Value("none")}}));
   ASSERT_TRUE((bool)err, "an invalid option is refused");
   if (err) {
     std::string says = "Expected field " + sdktest::pathOf("headers") + " to be map, but found string";
     ASSERT_EQ(err->code, std::string("options_invalid"), err->msg);
     ASSERT_TRUE(0 == err->msg.rfind(says, 0), "the struct port's message: " + err->msg);
+  }
+  const std::string canary = "Inval1dSecretCanary";
+  int said = 0;
+  for (Value mark : {vmap({{"clean", vmap({{"values", strlist({canary})}})}}), holding(probeIds(), {canary})}) {
+    if (mark.as_map()->empty()) continue;
+    sdktest::placeAt(mark, "headers", Value(canary));
+    SdkErrorPtr cleaned = refusal(mark);
+    ASSERT_TRUE((bool)cleaned, "a client was made with an invalid option");
+    if (!cleaned) continue;
+    ASSERT_EQ(cleaned->code, std::string("options_invalid"), cleaned->msg);
+    ASSERT_TRUE(std::string::npos == cleaned->msg.find(canary), cleaned->msg);
+    ASSERT_TRUE(std::string::npos != cleaned->msg.find("[redacted]"), cleaned->msg);
+    said++;
+  }
+  if (fails == sdktest::fails()) {
+    std::cout << "options: " << said << " invalid option(s) quoting a value to clean, each cleaned\n";
   }
 }
 

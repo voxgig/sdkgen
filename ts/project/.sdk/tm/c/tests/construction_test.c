@@ -304,6 +304,31 @@ static void server_variables(void) {
   }
 }
 
+// The refusal quotes the value the spec does not admit, cleaned of each value
+// to clean.
+static void invalid_cleaned(void) {
+  int fails = CT_FAILS;
+  const char* canary = "Inval1dSecretCanary";
+  const char* ids[3];
+  probe_ids(ids);
+  const char* values[] = { canary, NULL };
+  voxgig_value* marks[2] = { cmap(1, "clean", cmap(1, "values", clist(1, v_str(canary)))),
+    holding(ids, values, NULL) };
+  int said = 0;
+  for (int i = 0; i < 2; i++) {
+    if (0 == voxgig_as_map(marks[i])->len) continue;
+    place(marks[i], "headers", v_str(canary), false);
+    PNError* err = NULL;
+    voxgig_value* made = construct(marks[i], &err);
+    CHECK(NULL == made, "a client was made with an invalid option");
+    CHECK(NULL != err && 0 == strcmp(err->code, "options_invalid"), NULL == err ? "no error" : err->msg);
+    CHECK(NULL != err && NULL == strstr(err->msg, canary), NULL == err ? "no error" : err->msg);
+    CHECK(NULL != err && NULL != strstr(err->msg, "[redacted]"), NULL == err ? "no error" : err->msg);
+    said++;
+  }
+  if (fails == CT_FAILS) printf("options: %d invalid option(s) quoting a value to clean, each cleaned\n", said);
+}
+
 static void feature_refusals(void) {
   voxgig_value* nosuch = cmap(1, "nosuch", active(true));
   refused(cmap(2, "auth", off(), "feature", nosuch), "feature_unknown", "no feature is named 'nosuch'",
@@ -1262,6 +1287,7 @@ int main(void) {
   CHECK(NULL != invalid && 0 == strncmp(invalid->msg, struct_says, strlen(struct_says)),
     "an invalid option's refusal is struct's validation message");
   free(hdrs);
+  invalid_cleaned();
 
   keyless();
   keyless_401();
