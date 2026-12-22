@@ -6,7 +6,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { swiftVarName, swiftString, swiftEnv, swiftOptionsAfterBlocks } from './utility_swift'
+import { swiftVarName, swiftString, swiftOptionsAfterBlocks } from './utility_swift'
 
 import { LANG } from './Language_swift'
 
@@ -37,7 +37,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const fetchOptions = swiftOptionsAfterBlocks(optionPairs(model, [
     ...credentialIds(model).slice(0, 2).map((id, at) => [id, [ENVVAR.apikey, ENVVAR.secret][at]])
       .filter(([id]) => required.includes(optionPath(model, id) as string))
-      .map(([id, env]) => [id, swiftEnv(env)] as [string, any]),
+      .map(([id, env]) => [id, '.string(ProcessInfo.processInfo.environment["' + env + '"] ?? "")'] as [string, any]),
     ['base', '.string("http://localhost:8080")'],
     ['system.fetch', '.nat(fetch)'],
   ]), 'options', ['options', 'client', 'fetch'])
