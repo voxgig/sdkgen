@@ -5,7 +5,7 @@ import {
 } from '@voxgig/struct'
 
 import {
-  canonScalarKey, envName, fact, optionPairs, optionPath, requiredItems, serverVariableOption,
+  canonScalarKey, envName, fact, optionPairs, requiredItems, serverVariableOption, credentialIds,
 } from '@voxgig/sdkgen'
 
 import type { OptionPairs } from '@voxgig/sdkgen'
@@ -141,11 +141,12 @@ function cppOptionValue(value: any): string {
 function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
   const SDK = model.const.Name + 'SDK'
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const key = showKey && null != optionPath(model, 'apikey')
-  const secret = showSecret && null != optionPath(model, 'password')
+  const [credId, secretId] = credentialIds(model)
+  const key = showKey && null != credId
+  const secret = showSecret && null != secretId
   const pairs: OptionPairs = optionPairs(model, [
-    ...(key ? [['apikey', 'Value(key ? key : "")'] as [string, any]] : []),
-    ...(secret ? [['password', 'Value(secret ? secret : "")'] as [string, any]] : []),
+    ...(key ? [[credId, 'Value(key ? key : "")'] as [string, any]] : []),
+    ...(secret ? [[secretId, 'Value(secret ? secret : "")'] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, 'Value("<' + v.name + '>")'])] as [string, any]]),
   ])

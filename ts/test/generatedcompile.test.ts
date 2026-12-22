@@ -4880,122 +4880,6 @@ public class AuthNullProbe {
     },
   },
   {
-    target: 'cpp',
-    needs: 'make and a C++ compiler',
-    probe: 'test/authnull_probe.cpp',
-    source: `// \`auth: null\` must suppress an explicit apikey IN THE HEADER prepareAuth
-// writes - not merely in the options map.
-//
-// An options-level assertion is not enough: lean's prepareAuth never reads
-// options.auth at all, so a port of that shape passes an options check while
-// still transmitting the credential. This drives the real makeOptions (through
-// the client constructor) and then the real prepareAuth, and asserts on what
-// lands in spec->headers - which is what makeRequest sends.
-//
-// The baseline fails loudly if an ordinary apikey stops being sent, because
-// the suppression alone cannot fail visibly: with no apikey nothing goes on
-// the wire either way.
-#include "runner_support.hpp"
-
-#include <cstdio>
-#include <string>
-
-using namespace sdk;
-
-static int fails = 0;
-
-static void fail(const char* msg, const std::string& got) {
-  std::printf("FAIL: %s%s%s\\n", msg, got.empty() ? "" : " - sent ", got.c_str());
-  fails++;
-}
-
-// Build a client from opts, run the real prepareAuth, and report BOTH whether
-// the authorization header is present and what it holds. Presence is returned
-// separately because a present-but-EMPTY header is not suppression - returning
-// only the string would make "" mean both "absent" and "sent empty", and the
-// second would read as a pass.
-struct AuthResult {
-  bool present = false;
-  std::string value;
-  // Set false when prepareAuth returned nothing, i.e. it failed. That matters
-  // as much as the header: a suppressed path that fails before writing leaves
-  // no header, which is indistinguishable from a successful suppression, and
-  // this would pass on a broken SDK. The baseline cannot catch it, since it
-  // exercises different options.
-  bool ok = false;
-};
-
-static AuthResult authheader(const Value& sdkopts) {
-  auto client = std::make_shared<DemoSDK>(sdkopts);
-  auto utility = client->getUtility();
-
-  Value ctxmap = vmap();
-  map_put(ctxmap, "opname", Value(std::string("load")));
-  map_put(ctxmap, "spec", vmap());
-
-  CtxPtr ctx = rs::make_ctx_from_map(ctxmap, client, utility);
-  Value specmap = vmap();
-  map_put(specmap, "headers", vmap());
-  map_put(specmap, "step", Value(std::string("s")));
-  ctx->spec = std::make_shared<Spec>(specmap);
-
-  SpecPtr got = utility->prepareAuth(ctx);
-
-  Value h = ctx->spec->headers;
-  AuthResult out;
-  out.ok = (nullptr != got);
-  out.present = map_contains(h, "authorization");
-  if (out.present) {
-    Value a = mapget(h, "authorization");
-    out.value = a.is_string() ? a.as_string() : std::string();
-  }
-  return out;
-}
-
-int main() {
-  Value plain = vmap();
-  map_put(plain, "apikey", Value(std::string("OPTKEY01")));
-  AuthResult base = authheader(plain);
-  if (!base.ok) {
-    fail("baseline broken: prepareAuth failed", "");
-  }
-  if (!base.present || "OPTKEY01" != base.value) {
-    fail("baseline broken: an ordinary apikey was not sent", base.value);
-  }
-
-  Value supp = vmap();
-  map_put(supp, "apikey", Value(std::string("OPTKEY01")));
-  map_put(supp, "auth", Value(nullptr));
-  AuthResult got = authheader(supp);
-  if (!got.ok) {
-    fail("prepareAuth failed on the suppressed path, so nothing was proved", "");
-  }
-  if (got.present) {
-    fail("auth null did not suppress the credential - header still present", got.value);
-  }
-
-  std::printf("auth-null probe: %s\\n", 0 == fails ? "ok" : "FAILED");
-  return 0 == fails ? 0 : 1;
-}
-`,
-    exec: (sdkroot) => {
-      const make = toolchain('make')
-
-      // Same reasoning as the c lane: a configured CXX that does not resolve
-      // is a SKIP rather than a silent substitution, and the resolved path is
-      // passed to make so it cannot pick a different compiler than was probed.
-      const configured = process.env.CXX
-      const cxx = null == configured || '' === configured
-        ? (toolchain('g++') || toolchain('c++') || toolchain('clang++'))
-        : toolchain(configured)
-      if (null == make || null == cxx) return null
-
-      const built = run(make, ['-j2', 'CXX=' + cxx, 'test/authnull_probe.out'], sdkroot)
-      if (!built.ok) return { ...built, phase: 'build' }
-      return run(Path.join(sdkroot, 'test', 'authnull_probe.out'), [], sdkroot)
-    },
-  },
-  {
     target: 'kotlin',
     needs: 'gradle (which resolves the Kotlin plugin from the network)',
     probe: 'test/AuthNullProbe.kt',
@@ -6061,7 +5945,7 @@ const AUTHNULL_NOT_APPLICABLE = ['go-cli', 'go-mcp', 'py-data']
 
 // Targets that refuse `auth: null` and switch auth off with `auth.active`,
 // which their own lanes pin.
-const AUTHNULL_REFUSED = ['ts', 'js', 'rust', 'c']
+const AUTHNULL_REFUSED = ['ts', 'js', 'rust', 'c', 'cpp']
 
 
 // The lists above are only worth having if something holds them to the
@@ -7491,6 +7375,62 @@ int main(void) {
 }
 `
 
+const CPP_MIGRATION_PROBE = `#include "harness.hpp"
+
+#include <fstream>
+#include <iostream>
+#include <sstream>
+
+using namespace sdk;
+
+static Value live(const Value& node) {
+  if (node.is_string() && "#FN" == node.as_string()) {
+    vs::Injector fn = [](vs::Injection&, const Value&, const std::string&, const Value&) -> Value {
+      return Value::undef();
+    };
+    return Value(fn);
+  }
+  if (node.is_map()) {
+    std::vector<std::string> keys;
+    for (const auto& kv : *node.as_map()) keys.push_back(kv.first);
+    for (const auto& key : keys) map_put(node, key, live(mapget(node, key)));
+  } else if (node.is_list()) {
+    for (auto& item : *node.as_list()) item = live(item);
+  }
+  return node;
+}
+
+int main() {
+  std::ifstream in("migration-cases.json", std::ios::binary);
+  if (!in) {
+    std::cerr << "migration-cases.json is missing\\n";
+    return 1;
+  }
+  std::stringstream text;
+  text << in.rdbuf();
+  Value cases = vs::parse_json(text.str());
+  if (!cases.is_list()) {
+    std::cerr << "migration-cases.json holds no list of cases\\n";
+    return 1;
+  }
+  for (const auto& c : *cases.as_list()) {
+    Value out = vmap({{"name", getp(c, "name")}});
+    try {
+      SDK_TYPE made(live(getp(c, "opts")));
+      map_put(out, "made", Value(true));
+    } catch (const SdkErrorPtr& err) {
+      map_put(out, "code", Value(err->code));
+      map_put(out, "message", Value(err->msg));
+    } catch (const std::exception& err) {
+      map_put(out, "code", Value(std::string("")));
+      map_put(out, "message", Value(std::string(err.what())));
+    }
+    std::cout << "migration " << vs::jsonify(out, 0) << "\\n";
+  }
+  return 0;
+}
+`
+
 const MIGRATION_TIMEOUT_MS = 30 * 60 * 1000
 
 // Each target's probe, written into its SDK, and the commands that build and
@@ -7520,6 +7460,20 @@ const MIGRATION_PROBES: Record<string, (sdkroot: string) => ProbeCmd[] | null> =
     return [
       { bin: make, args: ['CC=' + cc, 'tests/migration_probe.out'] },
       { bin: Path.join(sdkroot, 'tests', 'migration_probe.out'), args: [] },
+    ]
+  },
+  cpp: (sdkroot) => {
+    const make = toolchain('make')
+    const cxx = cxxCompiler()
+    if (null == make || null == cxx) return null
+    const made = /^class (\w+SDK) : public SdkClient \{$/m.exec(
+      Fs.readFileSync(Path.join(sdkroot, 'core', 'client.hpp'), 'utf8'))
+    ok(null != made, 'cpp: the SDK declares no client class')
+    Fs.writeFileSync(Path.join(sdkroot, 'test', 'migration_probe.cpp'),
+      CPP_MIGRATION_PROBE.replace(/SDK_TYPE/g, made![1]))
+    return [
+      { bin: make, args: ['-j2', 'CXX=' + cxx, 'test/migration_probe.out'] },
+      { bin: Path.join(sdkroot, 'test', 'migration_probe.out'), args: [] },
     ]
   },
 }

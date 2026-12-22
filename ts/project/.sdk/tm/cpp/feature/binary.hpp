@@ -577,11 +577,12 @@ private:
     // A resume's partial answer: the plugin asks for a digest of the whole file.
     bool resuming = 206 == response->status && t.resumeFrom;
     if (!digest && require && !resuming) {
+      std::string option = util::featurePath("binary", "requireDigest");
       throw ctx->makeError("binary_digest_required", encoded
         ? "The server answered a coded file, whose digest cannot be verified, and this SDK "
-          "requires one (option requireDigest)."
-        : "The server offered no SHA-256 or SHA-512 digest, and this SDK requires one (option "
-          "requireDigest).");
+          "requires one (option " + option + ")."
+        : "The server offered no SHA-256 or SHA-512 digest, and this SDK requires one (option " +
+          option + ").");
     }
     if (encoded && offered && !offered->invalid) {
       info.digest = offered->algorithm;
@@ -601,7 +602,7 @@ private:
     out.length = length;
     out.cap = memory ? max : length < 0
       ? util::numericOption(getp(options, "maxBytes"), 1073741824LL) : -1;
-    out.capName = memory ? util::optionPath("limit.buffer") : "maxBytes";
+    out.capName = memory ? util::optionPath("limit.buffer") : util::featurePath("binary", "maxBytes");
     if (digest && digestPlugin) out.digest = digest;
     out.coded = encoded;
     return out;

@@ -1099,10 +1099,10 @@ static void actionKeys_costPricedApart() {
   ASSERT_EQ_VAL(getp(f->last, "action"), Value("audio"), "expected last.action audio");
 }
 
-// An action that holds a registered secret (the client's apikey) is cleaned
+// An action that holds a registered secret (a value the client cleans) is cleaned
 // wherever a consumer reads it, and still matched raw by a rule or a rate.
 static const std::string AK_SECRET = "ak-secret-action-canary-5d1e";
-static Value akSecretOpts() { return fhMap({{"apikey", Value(AK_SECRET)}}); }
+static Value akSecretOpts() { return fhMap({{"clean", fhMap({{"values", vlist({Value(AK_SECRET)})}})}}); }
 static Value akSecret() { return fhMap({{"$action", Value(AK_SECRET)}, {"id", Value("e1")}}); }
 
 template <typename M>
@@ -1153,7 +1153,7 @@ static void actionKeys_costBucketCleansTheAction() {
 // consumer reads it, and the raw rule still decides.
 static void actionKeys_sensitiveKeyMasksTheAction() {
   if (!have({"rbac", "metrics", "cost"})) return;
-  Value opts = fhMap({{"clean", fhMap({{"keys", Value("action")}})}});
+  Value opts = fhMap({{"clean", fhMap({{"keys", vlist({Value("action")})}})}});
   const std::string masked = "episode.load:[redacted]";
 
   auto rf = std::make_shared<RbacFeature>();

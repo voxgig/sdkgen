@@ -160,7 +160,8 @@ inline std::pair<bool, std::string> is_control_skipped(const std::string& kind,
 // the whole suite, credential included.
 inline Value live_client_options() {
   static const std::vector<std::string> reserved = {
-      "base", "prefix", "suffix", "server", "apikey", "secret"};
+      "base", "path", "server", "apikey", "token", "username", "password", "key",
+      "prefix", "suffix", "secret"};
   Value out = vmap();
   Value test = Helpers::toMapAny(getp(load_test_control(), "test"));
   Value client = test.is_map() ? Helpers::toMapAny(getp(test, "client")) : Value::undef();
@@ -266,7 +267,8 @@ inline CtxPtr make_ctx_from_map(const Value& ctxmap_, std::shared_ptr<ProjectNam
   if (options.is_map()) {
     cs.options = options;
   } else if (optionsMap.is_map()) {
-    cs.options = sdktest::atPath(optionsMap);
+    // The corpus's options are already where this SDK sets them.
+    cs.options = optionsMap;
   }
   Value entityMap = Helpers::toMapAny(getp(ctxmap, "entity"));
   if (entityMap.is_map()) {

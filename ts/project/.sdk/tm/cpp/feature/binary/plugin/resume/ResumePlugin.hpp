@@ -359,7 +359,8 @@ inline void receive(const BinaryResumeEnv& env, const CtxPtr& ctx, const Respons
       // Only a digest of the whole file can stand for it.
       if (!r.digest && require) {
         r.leave(ctx->makeError("binary_digest_required", "The server offered no digest of the whole "
-          "file with the rest of it, and this SDK requires one (option requireDigest)."));
+          "file with the rest of it, and this SDK requires one (option " +
+          util::featurePath("binary", "requireDigest") + ")."));
       }
       r.partOf(response);
       t.restarted = false;
