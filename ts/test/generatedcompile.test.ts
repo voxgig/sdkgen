@@ -14709,7 +14709,7 @@ const README_LANES: {
     ran: /\d+ runs, \d+ assertions, 0 failures, 0 errors, 0 skips/,
     command: () => minitest(['test/readme_examples_test.rb']),
     example: '```ruby\nputs "naïve café — #{client.class}"\n```',
-    ctor: '```ruby\nclient = MultifonClientSDK.new({ "apikey" => ENV.fetch("MULTIFON_CLIENT_APIKEY", "none") })\n' +
+    ctor: '```ruby\nclient = MultifonClientSDK.new({ "base" => ENV.fetch("MULTIFON_CLIENT_BASE", "http://localhost:8000") })\n' +
       'puts client.class\n```',
     entry: /^[^/]+_sdk\.rb$/,
     unloaded: /SyntaxError/,
@@ -14755,7 +14755,7 @@ const README_LANES: {
     command: () => pytest(['test/test_readme_examples.py', '-q']),
     example: '```python\nprint("naïve café — " + client.__class__.__name__)\n```',
     ctor: '```python\nimport os\n' +
-      'client = MultifonClientSDK({"apikey": os.environ.get("MULTIFON_CLIENT_APIKEY", "none")})\n' +
+      'client = MultifonClientSDK({"base": os.environ.get("MULTIFON_CLIENT_BASE", "http://localhost:8000")})\n' +
       'print(client.__class__.__name__)\n```',
     entry: /^(?!test\/)[^/]+\/__init__\.py$/,
     unloaded: /SyntaxError/,
@@ -14782,7 +14782,7 @@ const README_LANES: {
     needs: 'php with phpunit, or composer to install it',
     ran: /OK \([1-9]\d* tests?, \d+ assertions?\)/,
     command: () => phpunitViaComposer(['test/ReadmeExamplesTest.php']),
-    ctor: '```php\n<?php\n$client = new MultifonClientSDK([\'apikey\' => (getenv(\'MULTIFON_CLIENT_APIKEY\') ?: \'none\')]);\n' +
+    ctor: '```php\n<?php\n$client = new MultifonClientSDK([\'base\' => (getenv(\'MULTIFON_CLIENT_BASE\') ?: \'http://localhost:8000\')]);\n' +
       'echo get_class($client), "\\n";\n```',
     entry: /^[^/]+_sdk\.php$/,
     unloaded: /Unmatched '\)'|syntax error|ParseError/,
