@@ -25,7 +25,7 @@ interface ParamDef {
 // path a caller sets it at, the generator's path where the model moved it, the
 // paths a caller is refused at, a form refused where its path holds another
 // option or its type changed, its flags, its default where a caller's value is
-// checked against a type, and whether it is retired.
+// checked against a type, and why a caller who sets it is refused.
 interface OptionEntry {
   slot: number
   path: string
@@ -35,6 +35,7 @@ interface OptionEntry {
   required: boolean
   secret: boolean
   retired?: string
+  unused?: string
   earlier?: OptionEarlier
   default?: any
   feature?: string

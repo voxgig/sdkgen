@@ -26,7 +26,7 @@ const { Spec } = require('./Spec')
  * path a caller sets it at, the generator's path where the model moved it, the
  * paths a caller is refused at, a form refused where its path holds another
  * option or its type changed, its flags, its default where a caller's value is
- * checked against a type, and whether it is retired.
+ * checked against a type, and why a caller who sets it is refused.
  * @typedef {object} OptionEntry
  * @property {number} slot
  * @property {string} path
@@ -36,6 +36,7 @@ const { Spec } = require('./Spec')
  * @property {boolean} required
  * @property {boolean} secret
  * @property {string} [retired]
+ * @property {string} [unused]
  * @property {OptionEarlier} [earlier]
  * @property {any} [default]
  * @property {string} [feature]

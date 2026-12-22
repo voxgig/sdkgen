@@ -184,7 +184,7 @@ function refusedOption(opts: Record<string, any>):
       former(walk(opts, earlier.at), earlier.at, earlier.from)) {
       refused = { code: earlier.code, at: earlier.at, text: earlier.text }
     }
-    for (const at of entry.was) {
+    for (const at of entry.active ? entry.was : []) {
       if (deeper(at) && undefined !== walk(opts, at)) {
         refused = { code: 'option_moved', at, text: 'has moved: set ' + movedTo(at) + ' instead' }
       }

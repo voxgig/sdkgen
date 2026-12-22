@@ -79,7 +79,7 @@ function applyFacts(model) {
     // name the options the primary scheme reads.
     const options = (0, option_1.optionRecords)(model);
     const binding = (0, credential_1.bindCredentials)(kit, schemes, options);
-    options.push(...(0, credential_1.applyBinding)(options, schemes, binding, mapOr(kit.feature)));
+    options.push(...(0, credential_1.applyBinding)(options, schemes, binding, mapOr(kit.feature), !(0, utility_1.isAuthActive)(model)));
     (0, credential_1.refuseRequiredCredentials)(options, binding, schemes);
     schemes.forEach((s, i) => { s.kind = binding.kind[i]; });
     input.derive = { ...mapOr(kit.derive), auth: { ...mapOr(kit.derive?.auth), basic: (0, credential_1.primaryBasic)(kit) } };
