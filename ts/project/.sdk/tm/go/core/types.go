@@ -71,6 +71,7 @@ type OptionEntry struct {
 	Required bool           `json:"required"`
 	Secret   bool           `json:"secret"`
 	Retired  *string        `json:"retired,omitempty"`
+	Unused   *string        `json:"unused,omitempty"`
 	Default  any            `json:"default,omitempty"`
 	Earlier  *OptionEarlier `json:"earlier,omitempty"`
 	Feature  string         `json:"feature,omitempty"`

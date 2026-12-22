@@ -241,7 +241,8 @@ public final class Option {
   record Refusal(String code, String at, String text) {}
 
   // The refusal for the deepest path a caller set in a former form or path, or
-  // at all where retired, the first in slot order of paths as deep.
+  // at all where retired or unused, the first in slot order of paths as deep.
+  // A former path an active option lists has moved, whoever else lists it.
   static Refusal refusedOption(Map<String, Object> opts) {
     Refusal refused = null;
     for (OptionEntry entry : ENTRIES) {
@@ -250,13 +251,22 @@ public final class Option {
           && former(walk(opts, earlier.at()), earlier.at(), earlier.from())) {
         refused = new Refusal(earlier.code(), earlier.at(), earlier.text());
       }
-      for (String at : entry.was()) {
+      for (String at : entry.active() ? entry.was() : List.<String>of()) {
         if (deeper(refused, at) && has(opts, at)) {
           refused = new Refusal("option_moved", at, "has moved: set " + movedTo(at) + " instead");
         }
       }
       if (null != entry.retired() && deeper(refused, entry.path()) && has(opts, entry.path())) {
         refused = new Refusal("option_retired", entry.path(), "is retired: " + entry.retired());
+      }
+      if (null != entry.unused()) {
+        List<String> paths = new ArrayList<>(List.of(entry.path()));
+        paths.addAll(entry.was());
+        for (String at : paths) {
+          if (deeper(refused, at) && has(opts, at) && "".equals(movedTo(at))) {
+            refused = new Refusal("option_unused", at, "is not used: " + entry.unused());
+          }
+        }
       }
     }
     return refused;

@@ -221,7 +221,8 @@ type OptionRefusal struct {
 }
 
 // RefusedOption finds the deepest path a caller set in a former form or path,
-// or at all where retired, the first in slot order of paths as deep.
+// or at all where retired or unused, the first in slot order of paths as deep.
+// A former path an active option lists has moved, whoever else lists it.
 func RefusedOption(opts map[string]any) *OptionRefusal {
 	var refused *OptionRefusal
 	deeper := func(at string) bool {
@@ -235,7 +236,7 @@ func RefusedOption(opts map[string]any) *OptionRefusal {
 			}
 		}
 		for _, at := range entry.Was {
-			if _, set := OptionLookup(opts, at); set && deeper(at) {
+			if _, set := OptionLookup(opts, at); set && entry.Active && deeper(at) {
 				refused = &OptionRefusal{Code: "option_moved", At: at,
 					Text: "has moved: set " + movedTo(at) + " instead"}
 			}
@@ -244,6 +245,14 @@ func RefusedOption(opts map[string]any) *OptionRefusal {
 			if _, set := OptionLookup(opts, entry.Path); set {
 				refused = &OptionRefusal{Code: "option_retired", At: entry.Path,
 					Text: "is retired: " + *entry.Retired}
+			}
+		}
+		if nil != entry.Unused {
+			for _, at := range append([]string{entry.Path}, entry.Was...) {
+				if _, set := OptionLookup(opts, at); set && deeper(at) && "" == movedTo(at) {
+					refused = &OptionRefusal{Code: "option_unused", At: at,
+						Text: "is not used: " + *entry.Unused}
+				}
 			}
 		}
 	}

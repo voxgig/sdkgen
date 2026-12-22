@@ -753,13 +753,13 @@ tm/go/core/control.go 09a6d5dc3872
 tm/go/core/error.go c24846011bf8
 tm/go/core/helpers.go 826d484ca9c8
 tm/go/core/operation.go aef48c3c0f8c
-tm/go/core/option.go dcf10d7b2a01
+tm/go/core/option.go 9a935942070b
 tm/go/core/response.go 46c544f24065
 tm/go/core/result.go 52ba12dbf9a9
 tm/go/core/spec.go fcd32dc862ab
 tm/go/core/target.go bad745ed3ff7
 tm/go/core/transfer_check.go ce8ecf05063e
-tm/go/core/types.go 06afac73e988
+tm/go/core/types.go 4052e97cb699
 tm/go/core/utility_type.go 09786abcdd3a
 tm/go/feature/base_feature.go e32000612074
 tm/go/feature/feature_options.go fc05f13bb467
@@ -769,7 +769,7 @@ tm/go/src/feature/base/.gitkeep e3b0c44298fc
 tm/go/src/feature/test/.gitkeep e3b0c44298fc
 tm/go/test/codec_test.go 814579fe25a2
 tm/go/test/concurrency_test.go a6900ed719d2
-tm/go/test/construction_test.go 04e30b194b34
+tm/go/test/construction_test.go 1989fb8a212c
 tm/go/test/custom_utility_test.go 8ca01756e354
 tm/go/test/feature_corpus_test.go 2923016b2a8c
 tm/go/test/feature_harness_test.go f63ab1ba2787
@@ -785,7 +785,7 @@ tm/go/test/sdk-test-control.json acadc87764f6
 tm/go/test/server_variable_test.go c02f95a88427
 tm/go/test/shared_config_test.go 0a80f3bc9a16
 tm/go/test/struct_utility_test.go 01dcefa59681
-tm/go/test/testsupport/testsupport.go 739be3dbd21a
+tm/go/test/testsupport/testsupport.go 4593d05560a1
 tm/go/test/testsupport_test.go 5b00db97a3e9
 tm/go/utility/binary.go faa248f602e4
 tm/go/utility/clean.go 0221fe1281d4
@@ -920,7 +920,7 @@ tm/java/core/Feature.java 41a6d3c2ba09
 tm/java/core/FeaturePlacement.java 08f4997fc9bc
 tm/java/core/Helpers.java f6c974ac27bb
 tm/java/core/Operation.java 92ea00341c90
-tm/java/core/OptionEntry.java 609d8f5b1f0d
+tm/java/core/OptionEntry.java a233b40090db
 tm/java/core/ParamDef.java 53cdd37b9a5a
 tm/java/core/Point.java 120539991374
 tm/java/core/Response.java 0e79aa2d1a30
@@ -937,7 +937,7 @@ tm/java/src/feature/base/.gitkeep e3b0c44298fc
 tm/java/src/feature/test/.gitkeep e3b0c44298fc
 tm/java/test/CodecTest.java a167ca4c9f3f
 tm/java/test/ConcurrencyTest.java 499c3a0f45aa
-tm/java/test/ConstructionTest.java 69e9138eabef
+tm/java/test/ConstructionTest.java 6071da9b091d
 tm/java/test/CustomUtilityTest.java c07497d257a9
 tm/java/test/ExistsTest.java 6b1f749bac90
 tm/java/test/FeatureCorpusTest.java 72b262fbba6e
@@ -948,7 +948,7 @@ tm/java/test/OmniResolver.java 660be3130881
 tm/java/test/OmniSmokeTest.java 722cc2d6bfe7
 tm/java/test/PipelineTest.java 6bd47c3e6b3a
 tm/java/test/PrimaryUtilityTest.java d7f89ab3d95b
-tm/java/test/RunnerSupport.java d85f19090960
+tm/java/test/RunnerSupport.java af7ce1dc4c0c
 tm/java/test/SharedConfigTest.java 5413f07a9079
 tm/java/test/StructCorpusTest.java e96cbd2ca854
 tm/java/test/TransferTest.java 25131385f9c2
@@ -979,7 +979,7 @@ tm/java/utility/MakeSpec.java d7f1001d2f54
 tm/java/utility/MakeUrl.java 1e3267083438
 tm/java/utility/Media.java dd79494f69f1
 tm/java/utility/OpKey.java cd57df2c68eb
-tm/java/utility/Option.java 9adc58bf4364
+tm/java/utility/Option.java 1c5627f422d4
 tm/java/utility/Param.java b76cc78591e7
 tm/java/utility/PrepareBody.java f078c9acff60
 tm/java/utility/PrepareHeaders.java f432180f50d7

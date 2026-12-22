@@ -392,6 +392,40 @@ public class ConstructionTest {
     System.out.println("moved: " + err.getMessage());
   }
 
+  // The reason is the table's: an option at its own path, or at a former path
+  // no active option lists, with the reason of the first in slot order.
+  @Test
+  public void aCredentialOptionNoSchemeReadsIsRefusedAsUnused() {
+    List<OptionEntry> ordered = new ArrayList<>(Option.OPTION.values());
+    ordered.sort((a, b) -> Integer.compare(a.slot(), b.slot()));
+    Map<String, Boolean> listed = new LinkedHashMap<>();
+    for (OptionEntry entry : ordered) {
+      for (String was : entry.was()) {
+        listed.merge(was, entry.active(), Boolean::logicalOr);
+      }
+    }
+    Map<String, String> unused = new TreeMap<>();
+    for (OptionEntry entry : ordered) {
+      if (null == entry.unused()) {
+        continue;
+      }
+      List<String> paths = new ArrayList<>(List.of(entry.path()));
+      paths.addAll(entry.was());
+      for (String at : paths) {
+        if (!unused.containsKey(at) && !listed.getOrDefault(at, false)) {
+          unused.put(at, entry.unused());
+        }
+      }
+    }
+    Assumptions.assumeFalse(unused.isEmpty(), "this SDK's option table marks no option unused");
+    for (Map.Entry<String, String> e : unused.entrySet()) {
+      Map<String, Object> options = new LinkedHashMap<>();
+      RunnerSupport.place(options, e.getKey(), "K");
+      says(options, "option_unused", e.getKey() + " option is not used: " + e.getValue());
+    }
+    System.out.println("unused: " + unused.size() + " path(s) refused");
+  }
+
   @Test
   public void aRetiredOptionIsRefusedWithItsReason() {
     says(fhMap("entity", fhMap()), "option_retired", "entity option is retired: no client reads it");

@@ -64,8 +64,9 @@ type option struct {
 // Each option in slot order.
 var entries = optionEntries()
 
-// Each option by its id and by each path it was set at. A former path several
-// options list names the one the first scheme binds, else the first.
+// Each option by its id, and each active one by each path it was set at. A
+// former path several options list names the one the first scheme binds, else
+// the first.
 var byName = optionNames()
 
 var names = sortedKeys(byName)
@@ -102,7 +103,7 @@ func optionNames() map[string]option {
 	sort.SliceStable(claimed, func(i, j int) bool { return claims(claimed[i]) < claims(claimed[j]) })
 	for _, opt := range claimed {
 		for _, was := range opt.entry.Was {
-			if have, has := out[was]; !has || !have.entry.Active {
+			if have, has := out[was]; opt.entry.Active && (!has || !have.entry.Active) {
 				out[was] = opt
 			}
 		}

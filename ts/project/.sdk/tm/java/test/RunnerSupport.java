@@ -601,8 +601,9 @@ public final class RunnerSupport {
   // Each option in slot order.
   private static final List<Opt> ENTRIES = optionEntries();
 
-  // Each option by its id and by each path it was set at. A former path several
-  // options list names the one the first scheme binds, else the first.
+  // Each option by its id, and each active one by each path it was set at. A
+  // former path several options list names the one the first scheme binds, else
+  // the first.
   private static final Map<String, Opt> BY_NAME = optionNames();
 
   private static final List<String> NAMES = new ArrayList<>(new TreeMap<>(BY_NAME).keySet());
@@ -630,7 +631,7 @@ public final class RunnerSupport {
     List<Opt> claimed = new ArrayList<>(ENTRIES);
     claimed.sort(Comparator.comparingInt((Opt o) -> BOUND.contains(o.id()) ? 0 : 1));
     for (Opt opt : claimed) {
-      for (String was : opt.entry().was()) {
+      for (String was : opt.entry().active() ? opt.entry().was() : List.<String>of()) {
         Opt have = out.get(was);
         if (null == have || !have.entry().active()) {
           out.put(was, opt);

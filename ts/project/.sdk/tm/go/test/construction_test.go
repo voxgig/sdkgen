@@ -373,6 +373,45 @@ func TestConstructionRefusesAnOptionInItsEarlierForm(t *testing.T) {
 		fmt.Println("moved: " + perr.Msg)
 	})
 
+	// The reason is the table's: an option at its own path, or at a former path
+	// no active option lists, with the reason of the first in slot order.
+	t.Run("a credential option no scheme reads is refused as unused", func(t *testing.T) {
+		ordered := []*core.OptionEntry{}
+		listed := map[string]bool{}
+		for _, entry := range core.OPTION {
+			ordered = append(ordered, entry)
+			for _, was := range entry.Was {
+				listed[was] = listed[was] || entry.Active
+			}
+		}
+		sort.Slice(ordered, func(i, j int) bool { return ordered[i].Slot < ordered[j].Slot })
+		unused := map[string]string{}
+		for _, entry := range ordered {
+			if nil == entry.Unused {
+				continue
+			}
+			for _, at := range append([]string{entry.Path}, entry.Was...) {
+				if _, have := unused[at]; !have && !listed[at] {
+					unused[at] = *entry.Unused
+				}
+			}
+		}
+		if 0 == len(unused) {
+			t.Skip("this SDK's option table marks no option unused")
+		}
+		paths := []string{}
+		for at := range unused {
+			paths = append(paths, at)
+		}
+		sort.Strings(paths)
+		for _, at := range paths {
+			options := map[string]any{}
+			place(options, at, "K")
+			says(options, "option_unused", at+" option is not used: "+unused[at])
+		}
+		fmt.Printf("unused: %d path(s) refused\n", len(unused))
+	})
+
 	t.Run("a retired option is refused with its reason", func(t *testing.T) {
 		says(map[string]any{"entity": map[string]any{}}, "option_retired", "entity option is retired: no client reads it")
 		says(map[string]any{"test": map[string]any{"entity": map[string]any{}}}, "option_retired",
@@ -426,8 +465,8 @@ func TestConstructionRefusesAnOptionInItsEarlierForm(t *testing.T) {
 		}
 		given := merged(authOff(), map[string]any{
 			"path": map[string]any{"prefix": "/v1"}, "limit": map[string]any{"buffer": 10},
-			"allow": map[string]any{"method": []any{"get"}},
-			"clean": map[string]any{"keys": []any{"key"}, "hint": 2, "min": 4},
+			"allow":   map[string]any{"method": []any{"get"}},
+			"clean":   map[string]any{"keys": []any{"key"}, "hint": 2, "min": 4},
 			"feature": features})
 		made, err := constructWith(given, sdkFeatures())
 		if nil != err {
