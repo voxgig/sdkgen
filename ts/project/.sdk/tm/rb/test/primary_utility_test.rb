@@ -416,7 +416,8 @@ class PrimaryUtilityTest < Minitest::Test
     keys = ProjectNameTestRunner.credential(REDIRECT_SECRET)
     clean = (options["clean"] || {}).merge(keys.empty? ? { "values" => [REDIRECT_SECRET] } : {})
     client = ProjectNameSDK.new(ProjectNameTestRunner.at_path(
-      { "base" => apibase, "auth" => { "active" => false } }.merge(keys).merge(options).merge("clean" => clean)))
+      { "base" => apibase, "auth" => { "active" => false } }.merge(keys).merge(options)
+        .merge(clean.empty? ? {} : { "clean" => clean })))
     utility = client.get_utility
     ctx = utility.make_context.call({ "opname" => "load" }, client.get_root_ctx)
     fetch = lambda do |path, fetchdef|
