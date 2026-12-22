@@ -452,15 +452,14 @@ class ConstructionTest < Minitest::Test
 
   def test_construction_refuses_a_credential_no_scheme_reads
     cases = unused_cases
-    skip "this SDK reads every credential its table holds" if cases.empty?
-    check(cases)
     # A path an active option lists is refused as moved, though an unused
     # option sits at it.
     moved = moved_cases.to_h { |c| [c[2], c] }
     taken = ProjectNameUtilities::OPTION.each_value
       .select { |entry| entry["unused"].is_a?(String) && moved.key?(entry["path"]) }
       .map { |entry| moved[entry["path"]] }
-    check(taken)
+    skip "this SDK reads every credential its table holds" if cases.empty? && taken.empty?
+    check(cases + taken)
     puts "unused: refused #{cases.length} key(s), #{taken.length} an active option took over"
   end
 

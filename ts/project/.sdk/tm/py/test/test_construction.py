@@ -467,15 +467,14 @@ def test_construction_refuses_a_retired_option():
 
 def test_construction_refuses_a_credential_no_scheme_reads():
     cases = _unused_cases()
-    if not cases:
-        pytest.skip("this SDK reads every credential its table holds")
-    _check(cases)
     # A path an active option lists is refused as moved, though an unused
     # option sits at it.
     moved = {c[2]: c for c in _moved_cases()}
     taken = [moved[entry["path"]] for entry in OPTION.values()
              if isinstance(entry.get("unused"), str) and entry["path"] in moved]
-    _check(taken)
+    if not cases and not taken:
+        pytest.skip("this SDK reads every credential its table holds")
+    _check(cases + taken)
     print("unused: refused %d key(s), %d an active option took over" % (len(cases), len(taken)))
 
 

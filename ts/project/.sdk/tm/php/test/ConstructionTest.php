@@ -633,10 +633,6 @@ class ConstructionTest extends TestCase
     public function test_construction_refuses_a_credential_no_scheme_reads(): void
     {
         $cases = self::unused_cases();
-        if ([] === $cases) {
-            $this->markTestSkipped('this SDK reads every credential its table holds');
-        }
-        $this->check($cases);
         // A path an active option lists is refused as moved, though an unused
         // option sits at it.
         $moved = [];
@@ -649,7 +645,10 @@ class ConstructionTest extends TestCase
                 $taken[] = $moved[$entry['path']];
             }
         }
-        $this->check($taken);
+        if ([] === $cases && [] === $taken) {
+            $this->markTestSkipped('this SDK reads every credential its table holds');
+        }
+        $this->check(array_merge($cases, $taken));
         fwrite(STDERR, 'unused: refused ' . count($cases) . ' key(s), ' . count($taken)
             . " an active option took over\n");
     }

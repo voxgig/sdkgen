@@ -1696,7 +1696,7 @@ tm/php/src/feature/README.md 74fc01b8a34f
 tm/php/src/feature/base/.gitkeep e3b0c44298fc
 tm/php/src/feature/test/.gitkeep e3b0c44298fc
 tm/php/test/CodecTest.php 6f08268c8c68
-tm/php/test/ConstructionTest.php 3bfeea7c4d19
+tm/php/test/ConstructionTest.php bcca11a3cfd8
 tm/php/test/FeatureCorpusTest.php b517a756fd8a
 tm/php/test/FeatureTest.php 39be7a5887a2
 tm/php/test/FileContentTest.php dc06f07d556f
@@ -1870,7 +1870,7 @@ tm/py/test/runner.py 34b98d3c14ad
 tm/py/test/sdk-test-control.json ea9bf9046c8a
 tm/py/test/test_codec.py ea5c637b452c
 tm/py/test/test_concurrency.py 226b4866aba1
-tm/py/test/test_construction.py 727773f3d691
+tm/py/test/test_construction.py 3f87f80e31a2
 tm/py/test/test_feature.py a1f5ba13340b
 tm/py/test/test_feature_corpus.py 1a355580a298
 tm/py/test/test_filecontent.py 73d331536504
@@ -1973,7 +1973,7 @@ tm/rb/src/feature/base/.gitkeep e3b0c44298fc
 tm/rb/src/feature/test/.gitkeep e3b0c44298fc
 tm/rb/test/codec_test.rb 3150efa8815b
 tm/rb/test/concurrency_test.rb 853fc7802074
-tm/rb/test/construction_test.rb 82641b6fb8e0
+tm/rb/test/construction_test.rb de4c8f6aeae6
 tm/rb/test/feature_corpus_test.rb a8d9785caecb
 tm/rb/test/feature_test.rb 214a757b9daf
 tm/rb/test/filecontent_test.rb 4e1044d07246
