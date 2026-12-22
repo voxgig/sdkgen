@@ -56,7 +56,8 @@ public struct ParamDef {
 public typealias FetcherFunc = (Context, String, VMap) throws -> Value
 
 // One option of the table make-options builds: its slot, the path a caller
-// sets it at, the earlier paths a caller is refused at, and its flags.
+// sets it at, the earlier paths a caller is refused at, its flags, and why no
+// scheme of the SDK reads it, where none does.
 public struct OptionEntry {
   public let id: String
   public let slot: Int
@@ -72,6 +73,7 @@ public struct OptionEntry {
   public let dflt: Value
   public let feature: String?
   public let key: String?
+  public let unused: String?
 
   // An entry as the generated schema carries it.
   init(_ id: String, _ entry: Value) {
@@ -88,6 +90,7 @@ public struct OptionEntry {
     dflt = entry.asMap?.entries["default"] ?? .noval
     feature = gp(entry, "feature").asString
     key = gp(entry, "key").asString
+    unused = gp(entry, "unused").asString
   }
 }
 

@@ -243,7 +243,7 @@ final class ConstructionTest: XCTestCase {
   func testRefusesAMovedOrRetiredOption() throws {
     let name = sdkName()
     var paths: [String] = []
-    for was in OPTION_ENTRIES.flatMap({ $0.was }) where !paths.contains(was) {
+    for was in OPTION_ENTRIES.filter({ $0.active }).flatMap({ $0.was }) where !paths.contains(was) {
       paths.append(was)
     }
     let retired = OPTION_ENTRIES.filter { nil != $0.retired }
@@ -324,7 +324,7 @@ final class ConstructionTest: XCTestCase {
       if let earlier = entry.earlier {
         out.append(Refusal(at: earlier.at, value: former(earlier.from), code: earlier.code, text: earlier.text))
       }
-      for was in entry.was {
+      for was in entry.was where entry.active {
         out.append(Refusal(at: was, value: .string("x"), code: "option_moved",
                            text: "has moved: set " + movedTo(was) + " instead"))
       }
@@ -332,8 +332,36 @@ final class ConstructionTest: XCTestCase {
         out.append(Refusal(at: entry.path, value: .string("x"), code: "option_retired",
                            text: "is retired: " + retired))
       }
+      if let unused = entry.unused {
+        for at in [entry.path] + entry.was where unmoved(at) {
+          out.append(Refusal(at: at, value: .string("x"), code: "option_unused", text: "is not used: " + unused))
+        }
+      }
       return out
     }
+  }
+
+  private func unmoved(_ at: String) -> Bool {
+    !OPTION_ENTRIES.contains { $0.active && $0.was.contains(at) }
+  }
+
+  // A credential option no scheme of the SDK reads is refused, naming why: at
+  // its own path, and at a former path no active option lists, with the reason
+  // of the first option by id that lists it.
+  func testRefusesAnOptionNoSchemeReads() throws {
+    var cases: [(at: String, why: String)] = []
+    for entry in OPTION_ENTRIES {
+      guard let unused = entry.unused else { continue }
+      for at in [entry.path] + entry.was where unmoved(at) && !cases.contains(where: { $0.at == at }) {
+        cases.append((at, unused))
+      }
+    }
+    if cases.isEmpty { throw XCTSkip("a scheme of this SDK reads each credential option") }
+    let name = sdkName()
+    for (at, why) in cases {
+      refused(placed(at, .string("x")), "option_unused", name + ": the " + at + " option is not used: " + why)
+    }
+    print("construction: refused \(cases.count) option(s) no scheme reads")
   }
 
   // Where an option set at a former path is set now: each option that names it.

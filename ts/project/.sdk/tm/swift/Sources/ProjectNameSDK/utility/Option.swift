@@ -199,8 +199,9 @@ func makeOptionTable(_ opts: VMap, _ featureorder: [Value], _ testmode: Bool, _ 
 }
 
 // The refusal for the deepest path a caller set in a former form or path, or at
-// all where retired, the first by id of paths as deep: its code, the path, and
-// the words that follow it.
+// all where retired or unused, the first by id of paths as deep: its code, the
+// path, and the words that follow it. A path an active option lists as its
+// former one stays moved.
 func refusedOption(_ opts: VMap) -> (code: String, at: String, text: String)? {
   let given = Value.map(opts)
   var refused: (code: String, at: String, text: String)? = nil
@@ -213,11 +214,16 @@ func refusedOption(_ opts: VMap) -> (code: String, at: String, text: String)? {
        optionFormer(optionWalk(given, earlier.at), earlier.at, earlier.from) {
       refused = (earlier.code, earlier.at, earlier.text)
     }
-    for at in entry.was where deeper(at) && !optionWalk(given, at).isNoval {
+    for at in entry.was where entry.active && deeper(at) && !optionWalk(given, at).isNoval {
       refused = ("option_moved", at, "has moved: set " + optionMovedTo(at) + " instead")
     }
     if let retired = entry.retired, deeper(entry.path), !optionWalk(given, entry.path).isNoval {
       refused = ("option_retired", entry.path, "is retired: " + retired)
+    }
+    guard let unused = entry.unused else { continue }
+    for at in [entry.path] + entry.was where deeper(at) && !optionWalk(given, at).isNoval &&
+      !OPTION_ENTRIES.contains(where: { $0.active && $0.was.contains(at) }) {
+      refused = ("option_unused", at, "is not used: " + unused)
     }
   }
   return refused

@@ -64,7 +64,7 @@ func makeOptionsUtil(_ ctx: Context) throws -> VMap {
   addSecrets(cleanctx, opts)
 
   // Refused before validation: an option in a former form, at a former path,
-  // or retired, naming what to set now.
+  // retired, or one no scheme of the SDK reads, naming what to set now.
   if let refused = refusedOption(opts) {
     throw refusal(cleanctx, ctx, refused.code,
       sdkname + ": the " + refused.at + " option " + refused.text)
