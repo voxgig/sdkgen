@@ -548,7 +548,7 @@ describe('generated live tests continue after failures', () => {
     test(target + ': a secret sent as the user agent reaches no live line and no message', async () => {
       const canary = 'CANARY-LIVE-KEY-7f3a9c2e'
       const result = await withControl(target,
-        { headers: { 'user-agent': 'Mozilla/5.0 ' + canary }, clean: { values: canary } },
+        { headers: { 'user-agent': 'Mozilla/5.0 ' + canary }, clean: { values: [canary] } },
         () => runTests(target, 'html', ['history/HistoryEntity', 'history/HistoryDirect']))
       assert.notEqual(result.code, 0, result.output)
       assert(agents.some(agent => agent.includes(canary)), agents.join('\n'))
