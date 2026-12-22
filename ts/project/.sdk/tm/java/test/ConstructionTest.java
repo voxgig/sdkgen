@@ -29,6 +29,7 @@ import java.util.regex.Pattern;
 
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 import JAVAPACKAGE.core.Config;
 import JAVAPACKAGE.core.Context;
@@ -93,10 +94,14 @@ public class ConstructionTest {
   }
 
   static Map<String, Object> constructWith(Map<String, Object> options, Map<String, Object> over) {
+    return constructAt(RunnerSupport.atPath(options), over);
+  }
+
+  // Options already at this SDK's paths.
+  static Map<String, Object> constructAt(Map<String, Object> options, Map<String, Object> over) {
     ProjectNameSDK client = ProjectNameSDK.testSDK(null, null);
     Utility utility = client.getUtility();
-    Context ctx = utility.makeContext.apply(
-        fhMap("options", RunnerSupport.atPath(options), "config", config(over)), null);
+    Context ctx = utility.makeContext.apply(fhMap("options", options, "config", config(over)), null);
     ctx.client = client;
     ctx.utility = utility;
     return utility.makeOptions.apply(ctx);
@@ -112,7 +117,16 @@ public class ConstructionTest {
 
   static void refusedWith(Map<String, Object> options, Map<String, Object> over, String code,
       String... words) {
-    SdkError err = assertThrows(SdkError.class, () -> constructWith(options, over), String.valueOf(options));
+    refusedAs(() -> constructWith(options, over), options, code, words);
+  }
+
+  // As refused, for options already at this SDK's paths.
+  static void refusedAt(Map<String, Object> options, String code, String... words) {
+    refusedAs(() -> constructAt(options, null), options, code, words);
+  }
+
+  static void refusedAs(Executable build, Map<String, Object> options, String code, String[] words) {
+    SdkError err = assertThrows(SdkError.class, build, String.valueOf(options));
     assertEquals(code, err.code, err.getMessage());
     for (String word : words) {
       assertTrue(err.getMessage().contains(word), word + ": " + err.getMessage());
@@ -217,7 +231,8 @@ public class ConstructionTest {
       refused(merged(fhMap("server", fhMap("name", "prod")), extra, authOff()),
           "server_unknown", "'prod'", "production, sandbox");
     }
-    refused(merged(fhMap("server", fhMap("name", 5)), authOff()), "options_invalid", "server.name");
+    refused(merged(fhMap("server", fhMap("name", 5)), authOff()), "options_invalid",
+        RunnerSupport.pathOf("server.name"));
   }
 
   // A variable no one fills is refused, naming where to set it, and test mode fills it.
@@ -421,50 +436,60 @@ public class ConstructionTest {
     for (Map.Entry<String, String> e : unused.entrySet()) {
       Map<String, Object> options = new LinkedHashMap<>();
       RunnerSupport.place(options, e.getKey(), "K");
-      says(options, "option_unused", e.getKey() + " option is not used: " + e.getValue());
+      refusedAt(options, "option_unused", "Probe: the " + e.getKey() + " option is not used: " + e.getValue());
     }
     System.out.println("unused: " + unused.size() + " path(s) refused");
   }
 
+  // At its own path, which stays where it was when the option above it moved.
   @Test
   public void aRetiredOptionIsRefusedWithItsReason() {
-    says(fhMap("entity", fhMap()), "option_retired", "entity option is retired: no client reads it");
-    says(fhMap("test", fhMap("entity", fhMap())), "option_retired",
-        "test.entity option is retired: no client reads it, and the test feature reads its own entity option");
-    says(fhMap("auth", fhMap("basic", true)), "option_retired",
-        "auth.basic option is retired: the API definition decides whether a scheme is HTTP Basic");
-    says(fhMap("auth", fhMap("in", "query")), "option_retired",
-        "auth.in option is retired: the API definition decides where the credential is sent");
+    Map<String, OptionEntry> retired = new TreeMap<>();
+    for (Map.Entry<String, OptionEntry> e : Option.OPTION.entrySet()) {
+      if (null != e.getValue().retired()) {
+        retired.put(e.getKey(), e.getValue());
+      }
+    }
+    Assumptions.assumeFalse(retired.isEmpty(), "this SDK's option table retires no option");
+    for (OptionEntry entry : retired.values()) {
+      Map<String, Object> options = new LinkedHashMap<>();
+      RunnerSupport.place(options, entry.path(), "K");
+      refusedAt(options, "option_retired",
+          "Probe: the " + entry.path() + " option is retired: " + entry.retired());
+    }
+    System.out.println("retired: " + retired.size() + " option(s) refused");
   }
 
   @Test
   public void anOptionOfItsFormerTypeIsRefusedShowingTheTypeNow() {
     says(fhMap("auth", null), "option_retyped",
-        "auth option is a map now: pass { active: false } in place of null");
+        RunnerSupport.pathOf("auth") + " option is a map now: pass { active: false } in place of null");
     says(fhMap("allow", fhMap("method", "GET,POST")), "option_retyped",
-        "allow.method option is a list now: pass ['GET', 'POST'] in place of 'GET,POST'");
+        RunnerSupport.pathOf("allow.method") + " option is a list now: pass ['GET', 'POST'] in place of 'GET,POST'");
     says(fhMap("allow", fhMap("op", "load,list")), "option_retyped",
-        "allow.op option is a list now: pass ['load', 'list'] in place of 'load,list'");
+        RunnerSupport.pathOf("allow.op") + " option is a list now: pass ['load', 'list'] in place of 'load,list'");
     says(fhMap("clean", fhMap("keys", "key,secret")), "option_retyped",
-        "clean.keys option is a list now: pass ['key', 'secret'] in place of 'key,secret'");
+        RunnerSupport.pathOf("clean.keys") + " option is a list now: pass ['key', 'secret'] in place of 'key,secret'");
     says(fhMap("clean", fhMap("values", "one,two")), "option_retyped",
-        "clean.values option is a list now: pass ['one', 'two'] in place of 'one,two'");
+        RunnerSupport.pathOf("clean.values") + " option is a list now: pass ['one', 'two'] in place of 'one,two'");
     says(fhMap("clean", fhMap("hint", "2")), "option_retyped",
-        "clean.hint option is an integer now: pass 2 in place of '2'");
+        RunnerSupport.pathOf("clean.hint") + " option is an integer now: pass 2 in place of '2'");
     says(fhMap("clean", fhMap("min", "4")), "option_retyped",
-        "clean.min option is an integer now: pass 4 in place of '4'");
+        RunnerSupport.pathOf("clean.min") + " option is an integer now: pass 4 in place of '4'");
     if (hasOption("feature.netsim.latency")) {
       says(feature("netsim", fhMap("latency", 20)), "option_retyped",
-          "feature.netsim.latency option is a map now: pass { min: 20, max: 20 } in place of 20");
+          RunnerSupport.pathOf("feature.netsim.latency")
+              + " option is a map now: pass { min: 20, max: 20 } in place of 20");
     }
     if (hasOption("feature.test.net.latency")) {
       says(feature("test", fhMap("net", fhMap("latency", 20))), "option_retyped",
-          "feature.test.net.latency option is a map now: pass { min: 20, max: 20 } in place of 20");
+          RunnerSupport.pathOf("feature.test.net.latency")
+              + " option is a map now: pass { min: 20, max: 20 } in place of 20");
     }
     if (hasOption("feature.proxy.bypass")) {
       says(feature("proxy", fhMap("bypass", "localhost")), "option_retyped",
-          "feature.proxy.bypass option is a list now: pass ['localhost', '.internal'] in place of "
-              + "'localhost,.internal'");
+          RunnerSupport.pathOf("feature.proxy.bypass")
+              + " option is a list now: pass ['localhost', '.internal'] in place of 'localhost,.internal'");
     }
   }
 
@@ -495,7 +520,9 @@ public class ConstructionTest {
 
   @Test
   public void aValueTheSpecDoesNotAdmitIsInvalid() {
-    refused(fhMap("extend", "x"), "options_invalid", "extend");
+    if (hasOption("extend")) {
+      refused(fhMap("extend", "x"), "options_invalid", RunnerSupport.pathOf("extend"));
+    }
     refused(fhMap("nosuch", "x"), "options_invalid", "Unexpected keys at field <root>: nosuch");
   }
 
