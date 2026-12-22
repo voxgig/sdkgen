@@ -415,6 +415,22 @@ pub fn slot_option(ctx: &Context, scheme: &Value, slot: Option<&str>) -> Value {
     }
 }
 
+/// An allow option as a refusal quotes it: its names joined by commas.
+pub fn allow_text(list: &Value) -> String {
+    match list {
+        Value::List(names) => names
+            .borrow()
+            .iter()
+            .map(|name| match name {
+                Value::Str(s) => s.clone(),
+                _ => String::new(),
+            })
+            .collect::<Vec<_>>()
+            .join(","),
+        _ => String::new(),
+    }
+}
+
 /// The names an allow option lists, upper-cased.
 pub fn allow_set(list: &Value) -> Value {
     let set = Value::empty_map();
