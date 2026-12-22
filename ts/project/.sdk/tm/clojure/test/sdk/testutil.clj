@@ -341,14 +341,16 @@
    (let [chosen (scheme-of opts)]
      (boolean (and (some? chosen) (= "hmac" (vs/getprop chosen "kind")))))))
 
-;; A test of where the credential goes needs a scheme that places one. Where a
-;; client of these options would sign, they are pinned to the first declared
-;; scheme placing a key where the primary does; nil where there is none.
+;; Why a test of where the credential goes skips: no scheme places one where
+;; the client signs, or each that does encodes the key a raw case sends as given.
 (def UNKEYED (str "a client of these options signs, and this SDK declares no scheme "
                   "placing a credential where its primary does"))
+(def UNRAW (str "this SDK declares no scheme sending a key as given where its primary "
+                "places one"))
 
-;; The kinds of scheme that place a credential.
+;; The kinds of scheme that place a credential, and those that send it as given.
 (def PLACING ["apikey" "bearer" "basic"])
+(def RAW ["apikey" "bearer"])
 
 (defn- placement [scheme]
   (let [in (vs/getpath scheme "auth.in")]

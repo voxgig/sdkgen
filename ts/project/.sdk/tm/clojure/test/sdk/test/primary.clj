@@ -200,6 +200,39 @@
         (.put ^Map kase "err" (t/renamed-text (.get ^Map kase "err"))))))
   spec)
 
+;; Where a client's credential goes, as prepare-auth places it on a blank spec.
+;; A context with no options of its own reads the client's option table.
+(defn- credential [sdk]
+  (let [utility (core/get-utility sdk)
+        spec (core/make-spec (vs/jm "headers" (vs/jm) "query" (vs/jm) "step" "s"))
+        ctx (doto (core/make-context (vs/jm "client" sdk "utility" utility "opname" "load") nil)
+              (core/oset! :spec spec))
+        placed (try (nil? (second ((get (deref utility) :prepare-auth) ctx)))
+                    (catch Throwable _ false))]
+    (when placed
+      (some (fn [[where kw]]
+              (when-let [name (first (vs/keysof (core/oget spec kw)))]
+                {:where where :name name}))
+            [["headers" :headers] ["query" :query]]))))
+
+;; Rename the corpus's `headers` bag to the real container, and the
+;; `authorization` key inside it to the real credential name. Applied only to
+;; the prepareAuth section, so real header assertions elsewhere are untouched.
+(defn- retarget [node cred]
+  (cond
+    (map? node) (reduce (fn [out k]
+                          (if (= "headers" k)
+                            (let [bag (get node k)]
+                              (assoc out (:where cred)
+                                     (reduce (fn [b bk]
+                                               (assoc b (if (= "authorization" bk) (:name cred) bk)
+                                                      (retarget (get bag bk) cred)))
+                                             (array-map) (if (map? bag) (keys bag) []))))
+                            (assoc out k (retarget (get node k) cred))))
+                        (array-map) (keys node))
+    (sequential? node) (mapv #(retarget % cred) node)
+    :else node))
+
 (defn run-corpus
   "Drive every primary section of the shared corpus through this SDK.
 
@@ -226,16 +259,16 @@
         ;; reference does via client.options(), so a section's DEF.setup cannot
         ;; reach them through ctx options.
         spec-sdk (client-for "makeSpec")
-        ;; Where the API's scheme signs, the section's client is pinned to one
-        ;; placing a key; nil where the SDK declares none.
-        auth-sdk (when-let [opts (t/keyed (t/at-home (setup-of "prepareAuth")))]
+        ;; The case sends its key as given: a scheme that encodes or signs it cannot.
+        auth-setup (t/at-home (setup-of "prepareAuth"))
+        auth-sdk (when-let [opts (t/keyed auth-setup t/RAW)]
                    (client/test-sdk nil (t/at-path opts)))
         ran (atom 0)
         npass (atom 0)
         fails (atom [])
         ;; One section, driven with a ctx built from the corpus entry.
-        runset (fn [nm cl f]
-                 (let [node (get-in primary [nm "basic"])]
+        runset (fn [nm cl f & [basic]]
+                 (let [node (or basic (get-in primary [nm "basic"]))]
                    (when (nil? node)
                      (throw (ex-info (str "corpus section missing: " nm) {})))
                    (swap! ran inc)
@@ -309,8 +342,19 @@
         ;; credential is the regression this section exists to catch.
         (if (vs/ismap (vs/getprop (t/at-home (vs/getprop (config/shared-config) "options")) "auth"))
           (if (some? auth-sdk)
-            (runset "prepareAuth" auth-sdk  (fn [c _ _2] (first ((u :prepare-auth) c))))
-            (println (str "PRIMARY-SKIP prepareAuth - " t/UNKEYED)))
+            ;; The corpus writes the credential as `headers.authorization`, a
+            ;; placeholder pointed at the container and name this API uses.
+            (if-let [cred (credential auth-sdk)]
+              ;; The client's own option table, scheme and all, not the options
+              ;; corpus-ctx copied from it.
+              (runset "prepareAuth" auth-sdk (fn [c _ _2]
+                                                (core/oset! c :options nil)
+                                                (first ((u :prepare-auth) c)))
+                      (when-not (and (= "headers" (:where cred)) (= "authorization" (:name cred)))
+                        (retarget (get-in primary ["prepareAuth" "basic"]) cred)))
+              (swap! fails conj ["prepareAuth" "prepare-auth placed no credential in headers or query"]))
+            (println (str "PRIMARY-SKIP prepareAuth - "
+                          (if (some? (t/keyed auth-setup)) t/UNRAW t/UNKEYED))))
           (println "PRIMARY-SKIP prepareAuth - this SDK's config declares no auth, so it places no credential"))
         (runset "prepareBody" sdk       (fn [c _ _2] ((u :prepare-body) c)))
         (runset "prepareHeaders" sdk    (fn [c _ _2] ((u :prepare-headers) c)))
