@@ -334,7 +334,10 @@ for my $case (
     unlike($offtext, qr/BIND01|\Q$value\E/, "binding: the $scheme->{name} scheme sends none with auth off");
     push @kinds, $kind;
   }
-  note('binding: ' . (@kinds ? 'sent through ' . join(', ', @kinds) : 'no scheme places a credential'));
+  SKIP: {
+    skip 'binding: no scheme of this SDK places a credential where its primary does', 1 unless @kinds;
+    note('binding: sent through ' . join(', ', @kinds));
+  }
 }
 
 

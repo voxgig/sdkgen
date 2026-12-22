@@ -586,22 +586,43 @@ public class ConstructionTest
         }
     }
 
+    private static List<Dictionary<string, object?>> Schemes() =>
+        (SdkConfig.MakeConfig().GetValueOrDefault("schemes") as IList)?.Cast<object?>()
+            .OfType<Dictionary<string, object?>>().ToList() ?? new List<Dictionary<string, object?>>();
+
+    private static string Where(Dictionary<string, object?> scheme) =>
+        StructUtils.GetProp(scheme.GetValueOrDefault("auth"), "in") as string ?? "header";
+
+    // Whether the binding test sends through a scheme: it places a credential
+    // where the primary scheme does.
+    private static bool Places(List<Dictionary<string, object?>> schemes, Dictionary<string, object?> scheme) =>
+        "hmac" != (scheme.GetValueOrDefault("kind") as string ?? "") && Where(schemes[0]) == Where(scheme);
+
+    // xunit 2 skips a test only by the attribute it reads when it finds the
+    // test, so the binding test's reason to skip is decided there.
+    private sealed class BindingFactAttribute : FactAttribute
+    {
+        public BindingFactAttribute()
+        {
+            var schemes = Schemes();
+            if (0 == schemes.Count)
+            {
+                Skip = "this SDK declares no scheme";
+            }
+            else if (!schemes.Any(scheme => Places(schemes, scheme)))
+            {
+                Skip = "no scheme of this SDK places a credential where its primary does";
+            }
+        }
+    }
+
     // The credential a caller sets at the options a scheme binds goes out as the
     // scheme places it, for each scheme that places one where the primary does;
     // with auth switched off, none goes out.
-    [Fact]
+    [BindingFact]
     public void TheCredentialGoesWhereTheSchemeBindsIt()
     {
-        var config = SdkConfig.MakeConfig();
-        var schemes = (config.GetValueOrDefault("schemes") as IList)?.Cast<object?>()
-            .OfType<Dictionary<string, object?>>().ToList() ?? new List<Dictionary<string, object?>>();
-        if (0 == schemes.Count)
-        {
-            Console.WriteLine("construction: this SDK declares no scheme");
-            return;
-        }
-        static string Where(Dictionary<string, object?> scheme) =>
-            StructUtils.GetProp(scheme.GetValueOrDefault("auth"), "in") as string ?? "header";
+        var schemes = Schemes();
         var primary = Where(schemes[0]);
         var urls = new List<string>();
         var sent = new List<Dictionary<string, string>>();
@@ -624,7 +645,7 @@ public class ConstructionTest
         {
             var scheme = schemes[i];
             var kind = scheme.GetValueOrDefault("kind") as string ?? "";
-            if ("hmac" == kind || primary != Where(scheme))
+            if (!Places(schemes, scheme))
             {
                 continue;
             }

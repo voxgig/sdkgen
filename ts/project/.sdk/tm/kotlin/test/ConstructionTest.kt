@@ -517,6 +517,7 @@ class ConstructionTest {
       }
       kinds.add(kind)
     }
+    assumeTrue(kinds.isNotEmpty(), "no scheme of this SDK places a credential where its primary does")
     println("construction: a credential bound by " + kinds.joinToString(", ") +
       " goes where its scheme places it, and none with auth off")
   }

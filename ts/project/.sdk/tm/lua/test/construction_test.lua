@@ -347,8 +347,11 @@ describe("construction", function()
         kinds[#kinds + 1] = scheme.kind
       end
     end
-    print("binding: " .. (#kinds > 0 and "sent through " .. table.concat(kinds, ", ")
-      or "no scheme places a credential"))
+    if #kinds == 0 then
+      pending("binding: skipped, no scheme of this SDK places a credential where its primary does")
+      return
+    end
+    print("binding: sent through " .. table.concat(kinds, ", "))
   end)
 
 
