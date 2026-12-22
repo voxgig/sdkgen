@@ -1,5 +1,5 @@
 
-import { cmp, Content, envName, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, targetFeatures, requestExampleItems, cdTarget, directRoute, entityListVar, fact, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
+import { cmp, Content, envName, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, targetFeatures, requestExampleItems, cdTarget, directRoute, entityListVar, fact, stringLiteral, optionPairs, optionPath, credentialIds } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -89,8 +89,9 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // The options a required credential needs, read as the quick start reads them.
   const ENVVAR = fact(model.main[KIT], 'env')
   const required: string[] = fact(model.main[KIT], 'auth').credential
-  const credential: [string, any][] = [['apikey', ENVVAR.apikey], ['password', ENVVAR.secret]]
-    .filter(([id]) => required.includes(optionPath(model, id) as string))
+  const [credId, secretId] = credentialIds(model)
+  const credential: [string, any][] = [[credId, ENVVAR.apikey], [secretId, ENVVAR.secret]]
+    .filter(([id]) => null != id && required.includes(optionPath(model, id) as string))
     .map(([id, env]) => [id, `v_str(getenv("${env}"))`])
   const fetchClient = cOptions(optionPairs(model, [...credential,
     ['base', 'v_str("http://localhost:8080")'], ['system.fetch', 'vfn(mock_fetch, NULL)']]))

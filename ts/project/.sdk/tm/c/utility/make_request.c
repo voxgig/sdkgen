@@ -64,7 +64,7 @@ Response* make_request_util(Context* ctx, PNError** err) {
     return response;  // note: not an *err — pipeline continues
   }
 
-  // A caller's bare stream can be read once; read it now, within maxBuffer,
+  // A caller's bare stream can be read once; read it now, within limit.buffer,
   // so that a retry sends the same bytes. A source's stream is never buffered.
   voxgig_value* bare = getp(fetchdef, "body");
   if (NULL == spec->plan && voxgig_is_func(bare)) {

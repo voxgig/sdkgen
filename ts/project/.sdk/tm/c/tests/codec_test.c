@@ -639,14 +639,14 @@ static ProjectNameSDK* built(voxgig_value* opts) {
   return sdk;
 }
 
-// A raw point's bare stream past maxBuffer is refused before any request,
+// A raw point's bare stream past limit.buffer is refused before any request,
 // read no further; one within it is sent whole.
 static void bare_stream_case(const char* ename, const char* op, voxgig_value* point,
                              const char* label) {
   char base[64];
   snprintf(base, sizeof(base), "http://127.0.0.1:%d", PORT);
-  ProjectNameSDK* small = built(cmap(3, "base", v_str(base), "auth", v_null(),
-    "maxBuffer", v_num(1024)));
+  ProjectNameSDK* small = built(cmap(3, "base", v_str(base), "auth", cmap(1, "active", v_bool(false)),
+    "limit", cmap(1, "buffer", v_num(1024))));
   Entity* e = sdk_entity(small, ename, NULL);
   e->vt->data(e, params(point));
   e->vt->matchv(e, params(point));
@@ -667,7 +667,7 @@ static void bare_stream_case(const char* ename, const char* op, voxgig_value* po
   Arrived a = arrived();
   ok = ok && NULL == sent && 1024 == a.blen;
   char name[200];
-  snprintf(name, sizeof(name), "%s refuses a bare stream past maxBuffer, read no further", label);
+  snprintf(name, sizeof(name), "%s refuses a bare stream past limit.buffer, read no further", label);
   report(ok, name, NULL == err ? sent : (ok ? NULL : err));
   arrived_free(&a);
 }
@@ -907,7 +907,7 @@ static voxgig_value* core_fetch(void* ud, voxgig_value* args) {
 static void core_case(const char* ename, voxgig_value* point, const char* label,
                       const char* code, const char* says) {
 #if CODEC_HAS_HANDLE
-  ProjectNameSDK* sdk = built(cmap(3, "base", v_str("http://api.test"), "auth", v_null(),
+  ProjectNameSDK* sdk = built(cmap(3, "base", v_str("http://api.test"), "auth", cmap(1, "active", v_bool(false)),
     "system", cmap(1, "fetch", vfn(core_fetch, NULL))));
   Entity* e = sdk_entity(sdk, ename, NULL);
   e->vt->data(e, params(point));
@@ -1093,10 +1093,10 @@ static void origins_case(int apifd, const char* ename, voxgig_value* point, bool
   getsockname(apifd, (struct sockaddr*)&addr, &alen);
   snprintf(base, sizeof(base), "http://127.0.0.1:%d", ntohs(addr.sin_port));
   const char* want = download ? str_of(getp(point, "response"), "media") : "application/json";
-  ProjectNameSDK* client = built(fh_signed(cmap(5, "base", v_str(base),
-    "apikey", v_str(ORIGIN_SECRET), "secret", v_str(ORIGIN_SECRET),
-    "clean", cmap(1, "values", v_str(ORIGIN_SECRET)),
-    "headers", cmap(2, "authorization", v_str("Bearer " ORIGIN_SECRET), "x-want", v_str(want)))));
+  ProjectNameSDK* client = built(fh_signed(with_credential(cmap(3, "base", v_str(base),
+    "clean", cmap(1, "values", clist(1, v_str(ORIGIN_SECRET))),
+    "headers", cmap(2, "authorization", v_str("Bearer " ORIGIN_SECRET), "x-want", v_str(want))),
+    ORIGIN_SECRET, ORIGIN_SECRET, NULL)));
   Entity* e = sdk_entity(client, ename, NULL);
   e->vt->data(e, params(point));
   e->vt->matchv(e, params(point));
@@ -1174,7 +1174,7 @@ int main(void) {
   char base[64];
   snprintf(base, sizeof(base), "http://127.0.0.1:%d", PORT);
   PNError* cerr = NULL;
-  CLIENT = projectname_sdk_new(at_path(cmap(2, "base", v_str(base), "auth", v_null())), &cerr);
+  CLIENT = projectname_sdk_new(at_path(cmap(2, "base", v_str(base), "auth", cmap(1, "active", v_bool(false)))), &cerr);
   CHECK(NULL != CLIENT, "a live client");
 
   voxgig_value* entities = getp(shared_config(), "entity");
@@ -1207,7 +1207,7 @@ int main(void) {
         bool slot = is_slot(probe, op, point);
         // On a session entity a raw write that is no slot is the session's
         // append, its driver's, but a bare stream sent through its operation
-        // is refused past maxBuffer as any raw body is.
+        // is refused past limit.buffer as any raw body is.
         if (writes && 0 == strcmp(rbk, "raw")) {
           if (!session || slot) raw_send_case(ename, op, point, label);
           bare_stream_case(ename, op, point, label);

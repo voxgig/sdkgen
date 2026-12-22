@@ -78,11 +78,8 @@ static const char* header_value(voxgig_value* headers, const char* name) {
 
 // The chosen scheme's format; none where the client authenticates some other way.
 static voxgig_value* signing_format(Context* ctx) {
-  voxgig_value* scheme = option_value(ctx, DERIVED.scheme);
-  if (!v_is_map(option_value(ctx, option_entry("auth"))) ||
-      !v_str_eq(getp(scheme, "kind"), "hmac")) {
-    return NULL;
-  }
+  voxgig_value* scheme = option_auth_scheme(ctx);
+  if (!v_str_eq(getp(scheme, "kind"), "hmac")) return NULL;
   return getp(scheme, "hmac");
 }
 
@@ -349,29 +346,35 @@ static voxgig_value* with_header(voxgig_value* fetchdef, const char* name, const
   return out;
 }
 
+// The path of the option a slot of the scheme reads.
+static const char* slot_path(voxgig_value* scheme, const char* slot) {
+  const char* id = option_slot_id(scheme, slot);
+  return option_path(NULL == id ? slot : id);
+}
+
 static voxgig_value* sign(HmacState* st, Context* ctx, const char* url, voxgig_value* fetchdef,
                           PNError** err) {
   voxgig_value* format = st->format;
   voxgig_value* mode = option_value(ctx, DERIVED.testmode);
   bool testmode = voxgig_is_bool(mode) && voxgig_as_bool(mode);
-  const char* apikey = option_path("apikey");
-  const char* password = option_path("password");
+  voxgig_value* scheme = option_auth_scheme(ctx);
+  const char* idpath = slot_path(scheme, "id");
+  const char* secretpath = slot_path(scheme, "secret");
 
   const char* held = get_str(getp(ctx->shared, "secrets"), "credential");
-  voxgig_value* given = option_value(ctx, option_entry("apikey"));
-  voxgig_value* secretv = option_value(ctx, option_entry("password"));
+  voxgig_value* given = option_slot_value(ctx, scheme, "id");
+  voxgig_value* secretv = option_slot_value(ctx, scheme, "secret");
   const char* id = filled(held) ? held : voxgig_is_string(given) ? voxgig_as_string(given) : NULL;
   const char* secret = voxgig_is_string(secretv) ? voxgig_as_string(secretv) : NULL;
   if (!filled(id) || !filled(secret)) {
     if (testmode) return v_share(fetchdef);
     char why[512];
     snprintf(why, sizeof(why), "the hmac scheme signs with the %s and %s options, and %s is not set",
-      apikey, password, filled(id) ? password : apikey);
+      idpath, secretpath, filled(id) ? secretpath : idpath);
     *err = refuse(st->track, ctx, "hmac_credential", why);
     return NULL;
   }
 
-  voxgig_value* scheme = option_value(ctx, DERIVED.scheme);
   const char* digest = make_options_uncarried_digest(scheme);
   if (NULL != digest) {
     const char* sdkname = get_str(getp(ctx->config, "main"), "name");
@@ -386,7 +389,7 @@ static voxgig_value* sign(HmacState* st, Context* ctx, const char* url, voxgig_v
   const char* decode = text(format, "decode");
   if (!key_bytes(secret, decode, &key)) {
     char why[320];
-    snprintf(why, sizeof(why), "the %s option is not %s", password, decode);
+    snprintf(why, sizeof(why), "the %s option is not %s", secretpath, decode);
     *err = refuse(st->track, ctx, "hmac_secret", why);
     return NULL;
   }

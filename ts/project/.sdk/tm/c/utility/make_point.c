@@ -183,13 +183,13 @@ static voxgig_value* select_point(Context* ctx, PNError** err) {
   }
   op_keys_free(&keys);
   if (!admitted) {
-    voxgig_value* allow_op_v = option_value(ctx, option_entry("allow.op"));
-    const char* allow_op = voxgig_is_string(allow_op_v) ? voxgig_as_string(allow_op_v) : "";
+    char* allow_op = allow_text(option_value(ctx, option_entry("allow.op")));
     const char* action = op_action(ctx);
     char buf[512];
     snprintf(buf, sizeof(buf),
              "Operation \"%s%s%s\" not allowed by SDK option %s value: \"%s\"",
              op->name, action ? ":" : "", action ? action : "", option_path("allow.op"), allow_op);
+    free(allow_op);
     *err = context_make_error(ctx, "point_op_allow", buf);
     return NULL;
   }

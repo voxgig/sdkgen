@@ -345,7 +345,7 @@ static bool slotted(const BinarySlotDef* defs, size_t n, const char* op, const c
 static ProjectNameSDK* probe_client(void) {
   PNError* err = NULL;
   ProjectNameSDK* sdk = projectname_sdk_new(at_path(cmap(2, "base", v_str("http://127.0.0.1:1"),
-    "auth", v_null())), &err);
+    "auth", cmap(1, "active", v_bool(false)))), &err);
   if (NULL == sdk) {
     fprintf(stderr, "binary: no probe client: %s\n", NULL == err ? "" : err->msg);
     abort();
@@ -747,7 +747,7 @@ static ProjectNameSDK* client(voxgig_value* opts, voxgig_value* sdkopts) {
     voxgig_map* m = voxgig_as_map(opts);
     for (size_t i = 0; i < m->len; i++) setp(binary, m->entries[i].key, m->entries[i].value);
   }
-  voxgig_value* all = cmap(3, "base", v_str(BASE), "auth", v_null(), "feature", cmap(1, "binary", binary));
+  voxgig_value* all = cmap(3, "base", v_str(BASE), "auth", cmap(1, "active", v_bool(false)), "feature", cmap(1, "binary", binary));
   if (voxgig_is_map(sdkopts)) {
     voxgig_map* m = voxgig_as_map(sdkopts);
     for (size_t i = 0; i < m->len; i++) setp(all, m->entries[i].key, m->entries[i].value);
@@ -1025,7 +1025,7 @@ static bool r_short(const Slot* s) {
 
 // R10
 static bool r_maxbuffer(const Slot* s) {
-  return bytes_refused(s, NULL, cmap(1, "maxBuffer", v_int(100)), NULL, "binary_too_large");
+  return bytes_refused(s, NULL, cmap(1, "limit", cmap(1, "buffer", v_int(100))), NULL, "binary_too_large");
 }
 
 // R11
@@ -1057,7 +1057,7 @@ static bool r_sha512(const Slot* s) {
 
 // R13
 static bool r_require(const Slot* s) {
-  return bytes_refused(s, cmap(1, "requireDigest", v_bool(true)), NULL, NULL,
+  return bytes_refused(s, cmap(1, "digest", cmap(1, "required", v_bool(true))), NULL, NULL,
     "binary_digest_required");
 }
 
@@ -1321,7 +1321,7 @@ static bool r_save_short(const Slot* s) {
 }
 
 static bool r_save_maxbytes(const Slot* s) {
-  return save_fails(s, cmap(1, "maxBytes", v_int(100)), NULL, NULL, "binary_too_large");
+  return save_fails(s, cmap(1, "size", cmap(1, "max", v_int(100))), NULL, NULL, "binary_too_large");
 }
 
 static volatile int CANCEL = 0;
@@ -2254,7 +2254,7 @@ static bool g_source_breaks(const Slot* s) {
 
 // G5
 static bool g_past_buffer(const Slot* s) {
-  ProjectNameSDK* sdk = client(NULL, cmap(1, "maxBuffer", v_int(1024)));
+  ProjectNameSDK* sdk = client(NULL, cmap(1, "limit", cmap(1, "buffer", v_int(1024))));
   BinaryHandle h = handle(sdk, s, NULL);
   Breaking b = { 0, SIZE_MAX, 64 * 512 };
   PNError* err = NULL;
@@ -2265,7 +2265,7 @@ static bool g_past_buffer(const Slot* s) {
   size_t got = 0 < NARRIVED ? ARRIVED[0].body.len : 0;
   start(NULL, NULL);
   EXPECT(NULL == err, NULL == err ? "" : err->msg);
-  EXPECT(64 * 512 == got, "the stream did not move past maxBuffer");
+  EXPECT(64 * 512 == got, "the stream did not move past limit.buffer");
   return true;
 }
 
@@ -2372,7 +2372,7 @@ static ProjectNameSDK* scripted(voxgig_value* (*fn)(int, const char*, voxgig_val
     voxgig_map* m = voxgig_as_map(binary);
     for (size_t i = 0; i < m->len; i++) setp(opts, m->entries[i].key, m->entries[i].value);
   }
-  voxgig_value* all = cmap(4, "base", v_str("http://api.test"), "auth", v_null(),
+  voxgig_value* all = cmap(4, "base", v_str("http://api.test"), "auth", cmap(1, "active", v_bool(false)),
     "system", cmap(1, "fetch", vfn(script_fetch, NULL)), "feature", cmap(1, "binary", opts));
   if (voxgig_is_map(sdkopts)) {
     voxgig_map* m = voxgig_as_map(sdkopts);
@@ -2599,12 +2599,12 @@ static bool h4_short(void) {
 static bool h5_numeric(void) {
   double values[] = { -1, 1.5, NAN, INFINITY };
   for (size_t i = 0; i < 4; i++) {
-    ProjectNameSDK* sdk = scripted(plain_file, cmap(1, "maxBytes", v_num(values[i])), NULL);
+    ProjectNameSDK* sdk = scripted(plain_file, cmap(1, "size", cmap(1, "max", v_num(values[i]))), NULL);
     BinaryHandle h = read_handle(sdk);
     PNError* err = NULL;
     size_t n = 0;
     free(binary_handle_bytes(&h, NULL, NULL, &n, &err));
-    EXPECT(NULL == err && sizeof(CONTENT) == n, "a maxBytes out of range was taken");
+    EXPECT(NULL == err && sizeof(CONTENT) == n, "a size.max out of range was taken");
   }
   ProjectNameSDK* sdk = scripted(plain_file, NULL, NULL);
   EXPECT_FAIL(sdk, cmap(1, "range", cmap(2, "start", v_num(9007199254740991.0), "length",
@@ -2996,8 +2996,8 @@ static bool h29_coded(void) {
   EXPECT(NULL == err && binary_handle_info(&h, &info, NULL), NULL == err ? "no info" : err->msg);
   EXPECT(0 == strcmp(info.digest, "sha-256") && !info.verified &&
     0 == strcmp(info.digest_reason, "coded"), "a coded answer's digest");
-  EXPECT_FAIL(scripted(coded_file, cmap(2, "identity", v_bool(false), "requireDigest",
-    v_bool(true)), NULL), NULL, "binary_digest_required", "coded file");
+  EXPECT_FAIL(scripted(coded_file, cmap(2, "identity", v_bool(false), "digest",
+    cmap(1, "required", v_bool(true))), NULL), NULL, "binary_digest_required", "coded file");
   const char* identities[] = { "identity, identity", " IDENTITY ,identity" };
   for (size_t i = 0; i < 2; i++) {
     CODING = identities[i];
@@ -4382,7 +4382,7 @@ static bool h41_digest(void) {
     Bytes before = read_all(k.part);
     REST_OVER = over1(cases[i].name, cases[i].value);
     BinaryInfo info;
-    PNError* err = resume_with(s_rest, cases[i].require ? cmap(1, "requireDigest", v_bool(true)) :
+    PNError* err = resume_with(s_rest, cases[i].require ? cmap(1, "digest", cmap(1, "required", v_bool(true))) :
       NULL, k.file, k.token, NULL, &info);
     bool written = exists(k.file);
     bool whole = file_is(k.file, FULL, RSIZE);
@@ -4390,7 +4390,7 @@ static bool h41_digest(void) {
     kept_free(&k);
     if (NULL != cases[i].code) {
       if (!code_is(err, cases[i].code) || written) why = WHYBUF;
-      if (1 == i && !unchanged) why = "the partial changed under requireDigest";
+      if (1 == i && !unchanged) why = "the partial changed under digest.required";
     } else if (NULL != err) {
       snprintf(WHYBUF, sizeof(WHYBUF), "case %zu: %s", i, err->msg);
       why = WHYBUF;
@@ -5346,7 +5346,7 @@ static ProjectNameSDK* sclient(const char* base, voxgig_value* binopts, voxgig_v
     voxgig_map* m = voxgig_as_map(binopts);
     for (size_t i = 0; i < m->len; i++) setp(binary, m->entries[i].key, m->entries[i].value);
   }
-  voxgig_value* all = cmap(3, "base", v_str(base), "auth", v_null(), "feature", cmap(1, "binary", binary));
+  voxgig_value* all = cmap(3, "base", v_str(base), "auth", cmap(1, "active", v_bool(false)), "feature", cmap(1, "binary", binary));
   if (voxgig_is_map(sdkopts)) {
     voxgig_map* m = voxgig_as_map(sdkopts);
     for (size_t i = 0; i < m->len; i++) setp(all, m->entries[i].key, m->entries[i].value);
@@ -6724,11 +6724,11 @@ int main(void) {
     run_case(label, "an undeclared media type is refused", r_type, s, "wrongtype", NULL);
     run_case(label, "a compressed answer is refused", r_type, s, "gzip", NULL);
     run_case(label, "fewer bytes than declared is a failed transfer", r_short, s, NULL, NULL);
-    run_case(label, "past maxBuffer is refused in memory", r_maxbuffer, s, NULL, NULL);
-    run_case(label, "past maxBuffer with no declared length is refused as it arrives", r_maxbuffer, s, "chunked", NULL);
+    run_case(label, "past limit.buffer is refused in memory", r_maxbuffer, s, NULL, NULL);
+    run_case(label, "past limit.buffer with no declared length is refused as it arrives", r_maxbuffer, s, "chunked", NULL);
     run_case(label, "a digest that does not match fails closed", r_corrupt, s, "corrupt", NULL);
     run_case(label, "a SHA-512 Content-Digest is verified", r_sha512, s, "sha512", NULL);
-    run_case(label, "requireDigest refuses a file with no digest", r_require, s, "nodigest", NULL);
+    run_case(label, "digest.required refuses a file with no digest", r_require, s, "nodigest", NULL);
     run_case(label, "read: false refuses before any request", r_denied, s, NULL, NULL);
     run_case(label, "progress reports the count, and once at the end", r_progress, s, NULL, NULL);
     run_case(label, "a progress callback that fails changes nothing", r_progress_fails, s, NULL, NULL);
@@ -6747,7 +6747,7 @@ int main(void) {
       run_case(label, "H10: a 255-byte name of multi-byte characters saves", r_save_long_wide, s,
         NULL, NULL);
       run_case(label, "a failed save leaves no partial file", r_save_short, s, NULL, NULL);
-      run_case(label, "an undeclared length past maxBytes fails, and leaves no partial file", r_save_maxbytes, s, "chunked", NULL);
+      run_case(label, "an undeclared length past size.max fails, and leaves no partial file", r_save_maxbytes, s, "chunked", NULL);
       run_case(label, "a cancelled save leaves no partial file", r_save_cancel, s, "stall", NULL);
       for (SAFE_AT = 0; NULL != SAFE_GIVEN[SAFE_AT]; SAFE_AT++) {
         char name[160];
@@ -6787,7 +6787,7 @@ int main(void) {
         NULL, NULL);
       run_case(label, "a source that breaks mid-send fails with its own error", g_source_breaks, s,
         NULL, NULL);
-      run_case(label, "a binary.stream source moves past maxBuffer", g_past_buffer, s, NULL, NULL);
+      run_case(label, "a binary.stream source moves past limit.buffer", g_past_buffer, s, NULL, NULL);
     }
     if (has("fs")) {
       run_case(label, "a file's transfer carries reopen, which reads the file", g_path_reopen, s,

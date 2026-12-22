@@ -469,9 +469,12 @@ static PNError* receive(const BinaryResumeEnv* env, Context* ctx, Response* resp
       }
       // Only a digest of the whole file can stand for it.
       if ('\0' == r->algorithm[0] && require) {
-        return leave(r, context_make_error(ctx, "binary_digest_required", "The server offered no "
-          "digest of the whole file with the rest of it, and this SDK requires one (option "
-          "requireDigest)."));
+        char* option = feature_path("binary", "requireDigest");
+        char msg[320];
+        snprintf(msg, sizeof(msg), "The server offered no digest of the whole file with the rest "
+          "of it, and this SDK requires one (option %s).", option);
+        free(option);
+        return leave(r, context_make_error(ctx, "binary_digest_required", msg));
       }
       err = part_of(r, response);
       if (NULL != err) return err;

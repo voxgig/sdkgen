@@ -68,64 +68,13 @@ FH bool fh_present(const char* csv) {
   return true;
 }
 
-// ---- a scheme that places a key ---------------------------------------------
-
-// Whether a client of these options would sign: its scheme is one the hmac
-// feature signs with.
-FH bool fh_signs(voxgig_value* opts) {
-  voxgig_value* scope = v_map();
-  const char* keys[] = {"auth", "server", "base"};
-  for (size_t i = 0; voxgig_is_map(opts) && i < 3; i++) {
-    voxgig_value* v = voxgig_map_get(voxgig_as_map(opts), keys[i]);
-    if (NULL != v) setp(scope, keys[i], v);
-  }
-  voxgig_value* schemes = getp(make_config(), "schemes");
-  voxgig_list* sl = v_is_list(schemes) ? voxgig_as_list(schemes) : NULL;
-  voxgig_value* held = at_home(sdk_options_map(test_sdk(NULL, at_path(scope))));
-  const char* name = get_str(getp(held, "auth"), "scheme");
-  for (size_t i = 0; NULL != sl && NULL != name && i < sl->len; i++) {
-    if (v_str_eq(getp(sl->items[i], "name"), name)) return v_str_eq(getp(sl->items[i], "kind"), "hmac");
-  }
-  return false;
-}
-
-// A test of where the credential goes needs a scheme that places one. Where a
-// client of these options would sign, they are pinned to the first declared
-// scheme placing a key where the primary does; NULL where there is none.
-#define FH_UNKEYED "a client of these options signs, and this SDK declares no scheme " \
-  "placing a credential where its primary does"
-
-FH const char* fh_placement(voxgig_value* auth) {
-  const char* in = get_str(auth, "in");
-  return NULL == in || '\0' == in[0] ? "header" : in;
-}
-
-FH voxgig_value* fh_keyed(voxgig_value* opts) {
-  voxgig_value* given = voxgig_is_map(opts) ? voxgig_clone(opts) : v_map();
-  if (!fh_signs(given)) return given;
-  voxgig_value* config = make_config();
-  voxgig_list* sl = voxgig_as_list(getp(config, "schemes"));
-  const char* primary = fh_placement(getp(at_home(getp(config, "options")), "auth"));
-  for (size_t i = 0; i < sl->len; i++) {
-    voxgig_value* s = sl->items[i];
-    if (!v_str_eq(getp(s, "kind"), "hmac") && 0 == strcmp(primary, fh_placement(getp(s, "auth")))) {
-      voxgig_value* auth = getp(given, "auth");
-      if (!voxgig_is_map(auth)) {
-        auth = v_map();
-        setp(given, "auth", auth);
-      }
-      setp(auth, "scheme", getp(s, "name"));
-      return given;
-    }
-  }
-  return NULL;
-}
+// ---- a client that signs -----------------------------------------------------
 
 // A client that would sign is refused while the signer is off, so where this
 // SDK carries the signer these options switch it on, as a caller would.
 FH voxgig_value* fh_signed(voxgig_value* opts) {
   voxgig_value* given = voxgig_is_map(opts) ? voxgig_clone(opts) : v_map();
-  if (!fh_has_feature("hmac") || !fh_signs(given)) return given;
+  if (!fh_has_feature("hmac") || !signs(given)) return given;
   voxgig_value* feature = getp(given, "feature");
   if (!voxgig_is_map(feature)) {
     feature = v_map();

@@ -1,11 +1,4 @@
 {
-  "c": {
-    "components": [
-      "ReadmeHowto_c",
-      "utility_c"
-    ],
-    "reason": "pending: the port of c to the option table of sdkgen 5"
-  },
   "clojure": {
     "components": [
       "ReadmeHowto_clojure",

@@ -723,11 +723,15 @@ static PNError* expect_of(Call* c, Context* ctx, Response* response, Expect* out
   bool resuming = 206 == response->status && NULL != t->resume_from;
   if (!digest && require && !resuming) {
     free(value);
-    return err_of(ctx, "binary_digest_required", encoded
+    char* option = feature_path("binary", "requireDigest");
+    char msg[320];
+    snprintf(msg, sizeof(msg), encoded
       ? "The server answered a coded file, whose digest cannot be verified, and this SDK "
-        "requires one (option requireDigest)."
+        "requires one (option %s)."
       : "The server offered no SHA-256 or SHA-512 digest, and this SDK requires one (option "
-        "requireDigest).");
+        "%s).", option);
+    free(option);
+    return err_of(ctx, "binary_digest_required", msg);
   }
   if (encoded && offered && !invalid) {
     snprintf(t->info.digest, sizeof(t->info.digest), "%s", algorithm);
@@ -746,7 +750,10 @@ static PNError* expect_of(Call* c, Context* ctx, Response* response, Expect* out
   out->length = length;
   out->cap = memory ? max : length < 0
     ? transfer_numeric_option(getp(f->options, "maxBytes"), 1073741824, 0) : -1;
-  out->cap_name = memory ? option_path("limit.buffer") : "maxBytes";
+  // Where a caller sets the cap, kept for the process like the option table.
+  static char* max_bytes = NULL;
+  if (NULL == max_bytes) max_bytes = feature_path("binary", "maxBytes");
+  out->cap_name = memory ? option_path("limit.buffer") : max_bytes;
   if (digest && NULL != f->digest) {
     snprintf(out->algorithm, sizeof(out->algorithm), "%s", algorithm);
     out->value = value;

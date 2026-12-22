@@ -4880,111 +4880,6 @@ public class AuthNullProbe {
     },
   },
   {
-    target: 'c',
-    needs: 'make and a C compiler',
-    probe: 'tests/authnull_probe.c',
-    source: `/* \`auth: null\` must suppress an explicit apikey IN THE HEADER prepareAuth
- * writes - not merely in the options map.
- *
- * An options-level assertion is not enough: lean's prepareAuth never reads
- * options.auth at all, so a port of that shape passes an options check while
- * still transmitting the credential. This drives the real makeOptions (through
- * the client constructor) and then the real prepare_auth, and asserts on what
- * lands in spec->headers - which is what makeRequest sends.
- *
- * The baseline fails loudly if an ordinary apikey stops being sent, because
- * the suppression alone cannot fail visibly: with no apikey nothing goes on
- * the wire either way. */
-#include "sdk.h"
-
-#include <stdbool.h>
-#include <stdio.h>
-#include <string.h>
-
-static int fails = 0;
-
-static void fail(const char* msg, const char* got) {
-  printf("FAIL: %s%s%s\\n", msg, got ? " - sent " : "", got ? got : "");
-  fails++;
-}
-
-/* Build a client from opts, run the real prepare_auth, and report whether the
- * authorization header is present plus what it holds.
- *
- * *ok is set false when prepare_auth ERRORED. That matters as much as the
- * header: a suppressed path that fails before writing anything leaves no
- * header, which is indistinguishable from a successful suppression, and this
- * would pass on a broken SDK. The baseline cannot catch it, since it
- * exercises different options. */
-static const char* authheader(voxgig_value* sdkopts, bool* ok, bool* present) {
-  DemoSDK* client = test_sdk(v_undef(), sdkopts);
-  Utility* utility = sdk_get_utility(client);
-
-  CtxSpec cs;
-  memset(&cs, 0, sizeof(cs));
-  cs.opname = "load";
-  cs.client = client;
-  cs.utility = utility;
-  Context* ctx = make_context_util(cs, sdk_get_root_ctx(client));
-
-  ctx->spec = spec_new(cmap(2, "headers", v_map(), "step", v_str("s")));
-
-  PNError* err = NULL;
-  prepare_auth_util(ctx, &err);
-  if (ok) *ok = (NULL == err);
-
-  /* Presence separately from value: a present-but-EMPTY header is not
-   * suppression, and get_str alone cannot tell the two apart. */
-  if (present) {
-    *present = voxgig_is_map(ctx->spec->headers)
-      && NULL != voxgig_map_get(voxgig_as_map(ctx->spec->headers), "authorization");
-  }
-
-  return get_str(ctx->spec->headers, "authorization");
-}
-
-int main(void) {
-  voxgig_value* plain = cmap(1, "apikey", v_str("OPTKEY01"));
-  bool baseok = false;
-  bool basepresent = false;
-  const char* base = authheader(plain, &baseok, &basepresent);
-  if (!baseok) {
-    fail("baseline broken: prepare_auth errored", NULL);
-  }
-  if (!basepresent || NULL == base || 0 != strcmp(base, "OPTKEY01")) {
-    fail("baseline broken: an ordinary apikey was not sent", base);
-  }
-
-  voxgig_value* supp = cmap(2, "apikey", v_str("OPTKEY01"), "auth", voxgig_new_null());
-  bool suppok = false;
-  bool supppresent = false;
-  const char* got = authheader(supp, &suppok, &supppresent);
-  if (!suppok) {
-    fail("prepare_auth errored on the suppressed path, so nothing was proved", NULL);
-  }
-  if (supppresent) {
-    fail("auth null did not suppress the credential - header still present", got);
-  }
-
-  printf("auth-null probe: %s\\n", 0 == fails ? "ok" : "FAILED");
-  return 0 == fails ? 0 : 1;
-}
-`,
-    exec: (sdkroot) => {
-      const make = toolchain('make')
-
-      const configured = process.env.CC
-      const cc = null == configured || '' === configured
-        ? (toolchain('cc') || toolchain('gcc'))
-        : toolchain(configured)
-      if (null == make || null == cc) return null
-
-      const built = run(make, ['CC=' + cc, 'tests/authnull_probe.out'], sdkroot)
-      if (!built.ok) return { ...built, phase: 'build' }
-      return run(Path.join(sdkroot, 'tests', 'authnull_probe.out'), [], sdkroot)
-    },
-  },
-  {
     target: 'cpp',
     needs: 'make and a C++ compiler',
     probe: 'test/authnull_probe.cpp',
@@ -6166,7 +6061,7 @@ const AUTHNULL_NOT_APPLICABLE = ['go-cli', 'go-mcp', 'py-data']
 
 // Targets that refuse `auth: null` and switch auth off with `auth.active`,
 // which their own lanes pin.
-const AUTHNULL_REFUSED = ['ts', 'js', 'rust']
+const AUTHNULL_REFUSED = ['ts', 'js', 'rust', 'c']
 
 
 // The lists above are only worth having if something holds them to the
@@ -7541,6 +7436,61 @@ fn migration_probe() {
 }
 `
 
+const C_MIGRATION_PROBE = `#include "ctest.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+
+static voxgig_value* noop(void* ud, voxgig_value* args) {
+  (void)ud;
+  (void)args;
+  return voxgig_new_undef();
+}
+
+static voxgig_value* live(voxgig_value* node) {
+  if (voxgig_is_string(node) && 0 == strcmp(voxgig_as_string(node), "#FN")) return vfn(noop, NULL);
+  if (voxgig_is_map(node)) {
+    voxgig_map* m = voxgig_as_map(node);
+    for (size_t i = 0; i < m->len; i++) m->entries[i].value = live(m->entries[i].value);
+  } else if (voxgig_is_list(node)) {
+    voxgig_list* l = voxgig_as_list(node);
+    for (size_t i = 0; i < l->len; i++) l->items[i] = live(l->items[i]);
+  }
+  return node;
+}
+
+int main(void) {
+  FILE* f = fopen("migration-cases.json", "rb");
+  if (NULL == f) {
+    fprintf(stderr, "migration-cases.json is missing\\n");
+    return 1;
+  }
+  fseek(f, 0, SEEK_END);
+  long size = ftell(f);
+  fseek(f, 0, SEEK_SET);
+  char* text = (char*)calloc((size_t)size + 1, 1);
+  size_t got = fread(text, 1, (size_t)size, f);
+  fclose(f);
+  text[got] = '\\0';
+  voxgig_value* cases = json_parse(text);
+  if (!voxgig_is_list(cases)) {
+    fprintf(stderr, "migration-cases.json holds no list of cases\\n");
+    return 1;
+  }
+  voxgig_list* cl = voxgig_as_list(cases);
+  for (size_t i = 0; i < cl->len; i++) {
+    voxgig_value* name = getp(cl->items[i], "name");
+    PNError* err = NULL;
+    SDK_TYPE* made = SDK_NEW(live(getp(cl->items[i], "opts")), &err);
+    voxgig_value* out = NULL != made ? cmap(2, "name", name, "made", v_bool(true))
+      : cmap(3, "name", name, "code", v_str(NULL == err ? "" : err->code),
+        "message", v_str(NULL == err ? "" : err->msg));
+    printf("migration %s\\n", voxgig_jsonify(out, cmap(1, "indent", v_int(0))));
+  }
+  return 0;
+}
+`
+
 const MIGRATION_TIMEOUT_MS = 30 * 60 * 1000
 
 // Each target's probe, written into its SDK, and the commands that build and
@@ -7557,6 +7507,20 @@ const MIGRATION_PROBES: Record<string, (sdkroot: string) => ProbeCmd[] | null> =
     Fs.writeFileSync(Path.join(sdkroot, 'tests', 'migration_probe.rs'),
       RUST_MIGRATION_PROBE.replace(/SDK_CRATE/g, crate!).replace(/SDK_TYPE/g, sdk!))
     return [cmd]
+  },
+  c: (sdkroot) => {
+    const make = toolchain('make')
+    const cc = cCompiler()
+    if (null == make || null == cc) return null
+    const made = /^(\w+SDK)\* (\w+_sdk_new)\(voxgig_value\* options, PNError\*\* err\);$/m.exec(
+      Fs.readFileSync(Path.join(sdkroot, 'core', 'sdk.h'), 'utf8'))
+    ok(null != made, 'c: the SDK declares no constructor')
+    Fs.writeFileSync(Path.join(sdkroot, 'tests', 'migration_probe.c'),
+      C_MIGRATION_PROBE.replace(/SDK_TYPE/g, made![1]).replace(/SDK_NEW/g, made![2]))
+    return [
+      { bin: make, args: ['CC=' + cc, 'tests/migration_probe.out'] },
+      { bin: Path.join(sdkroot, 'tests', 'migration_probe.out'), args: [] },
+    ]
   },
 }
 

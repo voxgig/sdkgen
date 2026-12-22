@@ -1488,11 +1488,13 @@ static void test_action_keys_cost_priced_apart(void) {
   CHECK_STR_EQ(get_str(getp(t, "last"), "action"), "audio", "action-keys cost: last.action");
 }
 
-// An action that holds a registered secret (the client's apikey) is cleaned
+// An action that holds a registered secret (a value the client cleans) is cleaned
 // wherever a consumer reads it, and still matched raw by a rule or a rate.
 #define AK_SECRET "ak-secret-action-canary-5d1e"
 
-static voxgig_value* ak_secret_opts(void) { return cmap(1, "apikey", v_str(AK_SECRET)); }
+static voxgig_value* ak_secret_opts(void) {
+  return cmap(1, "clean", cmap(1, "values", clist(1, v_str(AK_SECRET))));
+}
 static voxgig_value* ak_secret(void) { return cmap(2, "$action", v_str(AK_SECRET), "id", v_str("e1")); }
 
 static bool ak_keys_hold_secret(voxgig_value* ops) {
@@ -1554,7 +1556,7 @@ static void test_action_keys_cost_bucket_cleans_the_action(void) {
 // consumer reads it, and the raw rule still decides.
 static void test_action_keys_sensitive_key_masks_the_action(void) {
   if (!fh_present("rbac,metrics,cost")) return;
-  voxgig_value* opts = cmap(1, "clean", cmap(1, "keys", v_str("action")));
+  voxgig_value* opts = cmap(1, "clean", cmap(1, "keys", clist(1, v_str("action"))));
   const char* masked = "episode.load:[redacted]";
 
   Feature* rf = feature_rbac_new();
