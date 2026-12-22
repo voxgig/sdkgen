@@ -427,7 +427,7 @@ use JSON::PP;
 require './utility/prepare_auth.pm';
 require './utility/clean.pm';
 require './config.pm';
-{ package AuthProbeClient; sub options_map { $_[0]->{opts} } }
+{ package AuthProbeClient; sub options { $_[0]->{opts} } }
 open my $fh, '<', 'auth-cases.json' or die $!;
 my $cases = decode_json(do { local $/; <$fh> });
 my $json = JSON::PP->new->canonical;

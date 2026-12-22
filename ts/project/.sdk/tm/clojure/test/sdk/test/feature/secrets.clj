@@ -62,7 +62,7 @@
     (if (and (string? place) (not= "" place)) place "header")))
 
 (def ^:private CREDNAME
-  (let [name (vs/getpath (t/at-home (core/client-options-map (client/test-sdk nil (t/at-path (keyed-or nil))))) "auth.name")]
+  (let [name (vs/getpath (t/at-home (core/client-options (client/test-sdk nil (t/at-path (keyed-or nil))))) "auth.name")]
     (cond
       (not (and (string? name) (not= "" name))) core/HEADER-AUTH
       (= "header" CREDIN) (.toLowerCase ^String name java.util.Locale/ROOT)
@@ -245,7 +245,7 @@
 ;; as it is.
 (defn- credential [token secret]
   (let [auth (when (= "header" CREDIN)
-               (vs/getprop (t/at-home (core/client-options-map (client/test-sdk nil (t/at-path (keyed-or nil))))) "auth"))
+               (vs/getprop (t/at-home (core/client-options (client/test-sdk nil (t/at-path (keyed-or nil))))) "auth"))
         prefix (let [p (vs/getprop auth "prefix")] (if (string? p) p ""))
         value (if (and (vs/ismap SCHEME) (= "basic" (vs/getprop SCHEME "kind")))
                 (.encodeToString (java.util.Base64/getEncoder)
@@ -309,7 +309,7 @@
         ctx (core/make-context
              (vs/jm "opname" opname "entity" {:get-name (fn [] "widget")})
              rootctx)
-        opts (t/at-home (core/client-options-map sdk))
+        opts (t/at-home (core/client-options sdk))
         gstr (fn [k] (let [v (vs/getprop opts k)] (if (string? v) v "")))
         spec (core/make-spec (vs/jm "base" (gstr "base") "prefix" (gstr "prefix")
                                     "suffix" (gstr "suffix") "path" "/widget"
@@ -505,7 +505,7 @@
                      basic (.encodeToString (java.util.Base64/getEncoder) (.getBytes ^String CLIENTPAIR "UTF-8"))
                      cleaned (core/ucall (core/client-root-ctx sdk) :clean
                                          (str "id " CLIENTID ", secret " CLIENTSECRET ", basic " basic))
-                     surfaces [(flat (core/client-options-map sdk))
+                     surfaces [(flat (core/client-options sdk))
                                (brief failed)
                                (brief broken)
                                (str cleaned)]
@@ -632,7 +632,7 @@
              (credential-is (:auth (call-at stub 0)) "CHAINKEY01" "chain")
              (t/is-eq (secrets/credential f) "CHAINKEY01" "held in feature state")
              ;; THE SHARED OPTIONS MAP IS NEVER WRITTEN.
-             (t/is-true (contains? #{nil ""} (t/walk (t/at-home (client/options-map sdk)) CREDID))
+             (t/is-true (contains? #{nil ""} (t/walk (t/at-home (client/options sdk)) CREDID))
                         "the options map is untouched"))))
 
     (chk "secrets-custom-provider-is-asked-for-the-right-name"
@@ -860,7 +860,7 @@
              (t/is-nil (:auth (call-at stub 0))
                        "nothing on the wire, even though the chain resolved")
              ;; The switch SURVIVES option validation.
-             (t/is-eq (t/walk (t/at-home (client/options-map sdk)) "auth.active") false
+             (t/is-eq (t/walk (t/at-home (client/options sdk)) "auth.active") false
                       "auth off survives validate"))))
 
     ;; ---- THE ACCESS-TOKEN EXCHANGE ----

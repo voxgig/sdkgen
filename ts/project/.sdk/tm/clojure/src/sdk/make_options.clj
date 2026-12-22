@@ -439,7 +439,7 @@
                              (str "is not active: set " (feature-path "hmac" "active") ", or")
                              "is not in this SDK:")
                            " choose another scheme with " (:path (OPTION "auth.scheme"))))))]
-    ;; Beside the options, not in them: options-map hands them to callers.
+    ;; Beside the options, not in them: options hands them to callers.
     (oset! ctx :cleancfg cleancfg)
     ;; Again over the merged result: the config's own defaults can carry one.
     (clean-add-options cleanctx (settings opts))

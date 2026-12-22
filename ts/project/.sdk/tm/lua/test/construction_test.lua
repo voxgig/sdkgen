@@ -545,7 +545,7 @@ describe("construction", function()
     assert.is_nil(string.find(tostring(err) .. err.msg .. err:to_json(), "ZZPASS7", 1, true))
     local client = sdk.test(nil, runner.at_path({ base = templated }))
     assert.are.equal("https://test-zzregion.api.example.test",
-      vs.getpath(client:options_map(), runner.path_of("base")))
+      vs.getpath(client:options(), runner.path_of("base")))
   end)
 
   it("refuses an invalid option", function()
@@ -563,10 +563,9 @@ describe("construction", function()
     assert.is_nil(string.find(tostring(err) .. err.msg .. err:to_json(), "ZZSECRET1", 1, true))
   end)
 
-  -- The client reads its options once, from a map of its own that
-  -- options_map and client.options copy on each read. Its options and its
-  -- root context's take no new map, and a write into either, at any depth,
-  -- changes no request.
+  -- The client reads its options once, from a map of its own that options()
+  -- copies on each call. Its options and its root context's take no new map,
+  -- and a write into either, at any depth, changes no request.
   it("a write into the options changes no request", function()
     local sent = {}
     local fetcher = function(_ctx, fullurl, fetchdef)
@@ -592,12 +591,12 @@ describe("construction", function()
     end
 
     call()
-    vs.getpath(client.options, runner.path_of("headers"))["x-probe-b"] = "2"
+    vs.getpath(client:options(), runner.path_of("headers"))["x-probe-b"] = "2"
     call()
-    assert.is_nil((vs.getpath(client.options, runner.path_of("headers")) or {})["x-probe-b"],
+    assert.is_nil((vs.getpath(client:options(), runner.path_of("headers")) or {})["x-probe-b"],
       "a write stayed in the client options")
     local written = "https://written.example.test"
-    vs.setpath(client.options, runner.path_of("base"), written)
+    vs.setpath(client:options(), runner.path_of("base"), written)
     call()
     local root = client:get_root_ctx()
     vs.getpath(root.options, runner.path_of("headers"))["x-probe-d"] = "4"
@@ -612,7 +611,7 @@ describe("construction", function()
     call()
     assert.are.same({ "base x-probe-a", "base x-probe-a", "base x-probe-a", "base x-probe-a",
       "base x-probe-a" }, sent)
-    local held = vs.getpath(client:options_map(), runner.path_of("headers")) or {}
+    local held = vs.getpath(client:options(), runner.path_of("headers")) or {}
     local probes = {}
     for k in pairs(held) do
       if tostring(k):sub(1, 8) == "x-probe-" then
@@ -620,6 +619,6 @@ describe("construction", function()
       end
     end
     assert.are.same({ "x-probe-a" }, probes)
-    assert.are.equal(KEYLESS_BASE, vs.getpath(client:options_map(), runner.path_of("base")))
+    assert.are.equal(KEYLESS_BASE, vs.getpath(client:options(), runner.path_of("base")))
   end)
 end)

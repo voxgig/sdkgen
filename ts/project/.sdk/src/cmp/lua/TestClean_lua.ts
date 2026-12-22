@@ -531,7 +531,7 @@ end
 -- written on the transport's own copy, which no diagnostic reads.
 local function signs()
   local client = construct(runner.credential(CANARY.credential, CANARY.secret))
-  local name = vs.getpath(runner.at_home(client:options_map()), "auth.scheme")
+  local name = vs.getpath(runner.at_home(client:options()), "auth.scheme")
   local schemes = vs.getpath(client:get_root_ctx().config, "schemes")
   for _, s in ipairs(type(schemes) == "table" and schemes or {}) do
     if s.name == name and s.kind == "hmac" then
@@ -1145,7 +1145,7 @@ describe("clean", function()
     append(sinks, surfaces("named", named))
 
     -- The clean registry holds every credential in plain form, and is no option.
-    local held = runner.at_home(construct(runner.credential(CANARY.credential)):options_map())
+    local held = runner.at_home(construct(runner.credential(CANARY.credential)):options())
     local heldjson = tojson(held)
     if #KEYS > 0 then
       assert.are.equal(CANARY.credential, runner.walk(held, KEYS[1]))
@@ -1153,7 +1153,7 @@ describe("clean", function()
     local at, upto = string.find(heldjson, CANARY.credential, 1, true)
     local heldrest = at and (heldjson:sub(1, at - 1) .. heldjson:sub(upto + 1)) or heldjson
     assert.are.same({}, leaks(heldrest),
-      "options_map carries a credential beyond the option the caller set: " .. heldjson)
+      "options() carries a credential beyond the option the caller set: " .. heldjson)
 
     local leaked = {}
     for _, s in ipairs(sinks) do

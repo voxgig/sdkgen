@@ -77,7 +77,7 @@
         ctx (core/make-context
               (vs/jm "opname" (or opname "") "client" sdk "utility" utility) nil)]
     (when (nil? (core/oget ctx :options))
-      (core/oset! ctx :options (core/client-options-map sdk)))
+      (core/oset! ctx :options (core/client-options sdk)))
     (when-let [sp (vs/getprop ctxmap "spec")]
       (when (vs/ismap sp) (core/oset! ctx :spec (core/make-spec sp))))
     (when-let [rs (vs/getprop ctxmap "result")]
@@ -131,7 +131,7 @@
 
     (t/run-check rec "primary-make-fetch-def"
       (fn [] (let [ctx (core/make-context (vs/jm "opname" "load" "client" sdk "utility" utility) nil)]
-               (core/oset! ctx :options (core/client-options-map sdk))
+               (core/oset! ctx :options (core/client-options sdk))
                (core/oset! ctx :spec (core/make-spec (vs/jm "base" "http://localhost:8080" "prefix" "/api"
                                                            "path" "items/{id}" "suffix" ""
                                                            "params" (vs/jm "id" "item01") "query" (vs/jm)
@@ -153,7 +153,7 @@
                            (let [[fetchdef err] ((core/uget ctx :make-fetch-def) ctx)]
                              (t/is-nil err "no err")
                              (vs/getprop fetchdef "body")))]
-               (core/oset! ctx :options (core/client-options-map sdk))
+               (core/oset! ctx :options (core/client-options sdk))
                (core/oset! ctx :result (core/make-result (vs/jm)))
                (t/is-eq (fetch (vs/jm "thing" (vs/jm "items" (vs/jt 1 true (vs/jm "box" "a  b")))))
                         "{\"thing\":{\"items\":[1,true,{\"box\":\"a  b\"}]}}" "no indentation")
@@ -163,7 +163,7 @@
 
     (t/run-check rec "primary-make-fetch-def-number-digits"
       (fn [] (let [ctx (core/make-context (vs/jm "opname" "create" "client" sdk "utility" utility) nil)]
-               (core/oset! ctx :options (core/client-options-map sdk))
+               (core/oset! ctx :options (core/client-options sdk))
                (core/oset! ctx :spec (core/make-spec (vs/jm "base" "http://localhost:8080" "prefix" ""
                                                            "path" "items" "suffix" "" "params" (vs/jm)
                                                            "query" (vs/jm) "headers" (vs/jm)

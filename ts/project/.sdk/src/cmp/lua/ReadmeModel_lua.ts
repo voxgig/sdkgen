@@ -78,7 +78,7 @@ Creates a test-mode client with mock transport. Both arguments may be \`nil\`.
 
 | Method | Signature | Description |
 | --- | --- | --- |
-| \`options_map\` | \`() -> table\` | Deep copy of current SDK options. |
+| \`options\` | \`() -> table\` | Deep copy of current SDK options. |
 | \`get_utility\` | \`() -> Utility\` | Copy of the SDK utility object. |
 | \`prepare\` | \`(fetchargs) -> table, err\` | Build an HTTP request definition without sending. |
 | \`direct\` | \`(fetchargs) -> table, err\` | Build and send an HTTP request. |

@@ -59,7 +59,7 @@ local function cred(value, second)
 end
 
 local function cred_option(client)
-  return runner.walk(client:options_map(), runner.path_of(CREDID))
+  return runner.walk(client:options(), runner.path_of(CREDID))
 end
 
 -- A shallow merge of option tables, the later winning.
@@ -81,7 +81,7 @@ local CREDIN = (function()
 end)()
 
 local CREDNAME = (function()
-  local auth = runner.at_home(sdk.test(nil, keyed()):options_map()).auth
+  local auth = runner.at_home(sdk.test(nil, keyed()):options()).auth
   local name = type(auth) == "table" and auth.name or nil
   if type(name) ~= "string" or name == "" then
     return "authorization"
@@ -128,7 +128,7 @@ end
 -- space-joined. The query and the cookie take the key as it is.
 local CREDFORM = (function()
   local auth = CREDIN == "header"
-    and runner.at_home(sdk.test(nil, keyed()):options_map()).auth or nil
+    and runner.at_home(sdk.test(nil, keyed()):options()).auth or nil
   auth = type(auth) == "table" and auth or {}
   local prefix = type(auth.prefix) == "string" and auth.prefix or ""
   return { prefix = prefix, basic = type(SCHEME) == "table" and SCHEME.kind == "basic" }
@@ -822,7 +822,7 @@ describe("secrets", function()
 
     it("the switch survives option validation", function()
       local client = sdk.test(nil, keyed({ auth = { active = false } }))
-      assert.are.equal(false, runner.at_home(client:options_map()).auth.active)
+      assert.are.equal(false, runner.at_home(client:options()).auth.active)
     end)
   end)
 
@@ -1398,7 +1398,7 @@ describe("secrets", function()
       local rootctx = secrets_feature_of(client)._rootctx
       local cleaned = rootctx.utility.clean(rootctx,
         "id " .. CLIENTID .. ", secret " .. CLIENTSECRET .. ", basic " .. basic)
-      local options = require("dkjson").encode(client:options_map(), {
+      local options = require("dkjson").encode(client:options(), {
         exception = function() return "null" end,
       })
       local surfaces = { options, tostring(failed.err), tostring(broken.err), tostring(cleaned) }

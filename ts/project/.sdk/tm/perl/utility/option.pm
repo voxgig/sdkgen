@@ -71,8 +71,8 @@ sub untabled {
   if (!defined $options && hashed($rootctx) && Voxgig::Struct::islist($rootctx->{optable})) {
     return $rootctx->{optable}[ $entry->{slot} ];
   }
-  $options = $client->options_map
-    if !defined $options && Scalar::Util::blessed($client) && $client->can('options_map');
+  $options = $client->options
+    if !defined $options && Scalar::Util::blessed($client) && $client->can('options');
   return $entry->{derive}->($options) if ref $entry->{derive} eq 'CODE';
   if (exists $entry->{active} && !$entry->{active}) {
     return Voxgig::Struct::is_jnull($entry->{default}) ? undef : $entry->{default};

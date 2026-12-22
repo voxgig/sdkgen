@@ -32,7 +32,7 @@
 ;;
 ;; THE CREDENTIAL LIVES IN FEATURE STATE, never in the options. Every
 ;; operation reads the table the client built at construction, and
-;; `client-options-map` hands out copies; a feature that wrote into either
+;; `client-options` hands out copies; a feature that wrote into either
 ;; would race concurrent operations and reach nothing the pipeline reads.
 ;; The credential the wire sees is identical because the wrapper places it
 ;; where and as `u-prepare-auth` does, from the same `auth.prefix`, under the

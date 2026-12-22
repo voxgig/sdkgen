@@ -508,7 +508,7 @@ my @VALUES = ($CANARY{value}, @KEYS ? () : $CANARY{credential});
 # written on the transport's own copy, which no diagnostic reads.
 my $SIGNS = do {
   my $sdk = construct(${Name}TestRunner::credential($CANARY{credential}, $CANARY{secret}));
-  my $name = ${Name}Helpers::gpath(${Name}TestRunner::at_home($sdk->options_map()), 'auth.scheme');
+  my $name = ${Name}Helpers::gpath(${Name}TestRunner::at_home($sdk->options()), 'auth.scheme');
   my ($scheme) = grep { Voxgig::Struct::ismap($_) && defined $name && ($_->{name} // '') eq $name }
     @{ $sdk->get_root_ctx()->{config}{schemes} // [] };
   'hmac' eq ((defined $scheme ? $scheme->{kind} : undef) // '');
@@ -997,13 +997,13 @@ SKIP: {
 
   # The clean registry holds every credential in plain form, and is no option.
   my $held = ${Name}TestRunner::at_home(
-    construct(${Name}TestRunner::credential($CANARY{credential}))->options_map());
+    construct(${Name}TestRunner::credential($CANARY{credential}))->options());
   my $heldjson = $JSON->encode($held);
   my $heldquoted = $JSON->encode([$CANARY{credential}]) =~ s/^\\[|\\]$//gr;
   is(@KEYS ? ${Name}TestRunner::walk($held, $KEYS[0]) : undef, @KEYS ? $CANARY{credential} : undef,
-    'options_map keeps the credential the caller set');
+    'options keeps the credential the caller set');
   is_deeply([ leaks($heldjson =~ s/\\Q$heldquoted\\E//r) ], [],
-    'options_map carries no credential beyond the option the caller set')
+    'options carries no credential beyond the option the caller set')
     or diag($heldjson);
 
   my @leaked = grep { @{ $_->{found} } }

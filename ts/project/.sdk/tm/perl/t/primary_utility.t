@@ -806,7 +806,7 @@ runsection('makeOptions', sub {
 runsection('makeRequest', sub {
   my ($view) = @_;
   my $ctx = ProjectNameOmni::livectx($view);
-  $ctx->{options} = $client->options_map;
+  $ctx->{options} = $client->options;
   return _unwrap($utility->{make_request}->($ctx));
 });
 
@@ -875,7 +875,7 @@ runsection('makeResponse', sub {
     my ($view) = @_;
     my $ctx = ProjectNameOmni::livectx($view);
     $ctx->{client} = $spec_client;
-    $ctx->{options} = $spec_client->options_map;
+    $ctx->{options} = $spec_client->options;
     return _unwrap($utility->{make_spec}->($ctx));
   });
 }

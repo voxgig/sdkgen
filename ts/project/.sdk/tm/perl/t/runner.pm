@@ -601,7 +601,7 @@ sub scheme_of {
     my $val = walk($opts, path_of($id));
     place($scope, path_of($id), $val) if defined $val;
   }
-  my $name = walk(ProjectNameSDK->test(undef, $scope)->options_map(), path_of('auth.scheme'));
+  my $name = walk(ProjectNameSDK->test(undef, $scope)->options(), path_of('auth.scheme'));
   return undef unless defined $name;
   my ($scheme) = grep { 'HASH' eq ref $_ && ($_->{name} // '') eq $name }
     @{ ProjectNameConfig::make_config()->{schemes} // [] };

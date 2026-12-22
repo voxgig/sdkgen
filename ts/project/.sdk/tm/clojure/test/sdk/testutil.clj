@@ -327,7 +327,7 @@
          _ (doseq [id ["auth.active" "auth.scheme" "server.name" "base"]]
              (let [v (walk opts id)]
                (when (some? v) (place scope id v))))
-         held (at-home (core/client-options-map (client/test-sdk nil (at-path scope))))
+         held (at-home (core/client-options (client/test-sdk nil (at-path scope))))
          name (walk held "auth.scheme")]
      (first (filter #(and (some? name) (= name (vs/getprop % "name"))) (schemes))))))
 

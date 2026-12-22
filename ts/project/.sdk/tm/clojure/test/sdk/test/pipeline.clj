@@ -15,7 +15,7 @@
 (defn- make-ctx [sdk opname]
   (let [utility (core/get-utility sdk)
         ctx (core/make-context (vs/jm "opname" opname "client" sdk "utility" utility) nil)]
-    (when (nil? (core/oget ctx :options)) (core/oset! ctx :options (core/client-options-map sdk)))
+    (when (nil? (core/oget ctx :options)) (core/oset! ctx :options (core/client-options sdk)))
     (core/oset! ctx :cleancfg (core/oget (core/client-root-ctx sdk) :cleancfg))
     ctx))
 
@@ -387,7 +387,7 @@
            (fn [] (let [boom (core/make-error-obj "boom" "boom")
                         u (core/get-utility sdk) _ (core/oset! u :fetcher (fn [_c _u _f] [nil boom]))
                         ctx (core/make-context (vs/jm "opname" "load" "client" sdk "utility" u) nil)]
-                    (core/oset! ctx :options (core/client-options-map sdk))
+                    (core/oset! ctx :options (core/client-options sdk))
                     (core/oset! ctx :spec (spec-of "base" "http://h" "path" "a"))
                     (let [[response err] ((core/uget ctx :make-request) ctx)]
                       (t/is-nil err "no err tuple")
@@ -395,7 +395,7 @@
       (chk "request-nil-transport-becomes-response-error"
            (fn [] (let [u (core/get-utility sdk) _ (core/oset! u :fetcher (fn [_c _u _f] [nil nil]))
                         ctx (core/make-context (vs/jm "opname" "load" "client" sdk "utility" u) nil)]
-                    (core/oset! ctx :options (core/client-options-map sdk))
+                    (core/oset! ctx :options (core/client-options sdk))
                     (core/oset! ctx :spec (spec-of "base" "http://h" "path" "a"))
                     (let [[response err] ((core/uget ctx :make-request) ctx)]
                       (t/is-nil err "no err tuple")
@@ -404,7 +404,7 @@
            (fn [] (let [u (core/get-utility sdk)
                         _ (core/oset! u :fetcher (fn [_c _u _f] [(vs/jm "status" 200 "statusText" "OK" "headers" (vs/jm) "json" (fn [] (vs/jm "a" 1)) "body" "b") nil]))
                         ctx (core/make-context (vs/jm "opname" "load" "client" sdk "utility" u) nil)]
-                    (core/oset! ctx :options (core/client-options-map sdk))
+                    (core/oset! ctx :options (core/client-options sdk))
                     (core/oset! ctx :spec (spec-of "base" "http://h" "path" "a"))
                     (let [[response err] ((core/uget ctx :make-request) ctx)]
                       (t/is-nil err "no err")
@@ -413,7 +413,7 @@
            (fn [] (let [u (core/get-utility sdk)
                         _ (core/oset! u :make-fetch-def (fn [_ctx] [nil (core/make-error-obj "fetchdef_boom" "boom")]))
                         ctx (core/make-context (vs/jm "opname" "load" "client" sdk "utility" u) nil)]
-                    (core/oset! ctx :options (core/client-options-map sdk))
+                    (core/oset! ctx :options (core/client-options sdk))
                     (core/oset! ctx :spec (spec-of "base" "http://h" "path" "a"))
                     (let [[response err] ((core/uget ctx :make-request) ctx)]
                       (t/is-nil err "no err tuple")
@@ -428,7 +428,7 @@
                         ctx (core/make-context (vs/jm "opname" "load" "client" sdk "utility" u) nil)
                         spec (spec-of "method" "POST" "base" "http://h" "path" "a" "body" (vs/jm "password" field "title" "t"))
                         explain (vs/jm)]
-                    (core/oset! ctx :options (core/client-options-map sdk))
+                    (core/oset! ctx :options (core/client-options sdk))
                     (core/oset! ctx :cleancfg (core/oget (core/client-root-ctx sdk) :cleancfg))
                     (core/oset! (core/oget ctx :ctrl) :explain explain)
                     (core/oset! ctx :spec spec)

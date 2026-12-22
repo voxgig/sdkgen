@@ -197,7 +197,7 @@
 (defn client-set-mode! [client m] (reset! (:mode client) m))
 (defn client-features [client] (:features client)) ;; atom of vector
 ;; A copy of what the caller set: the client's own map, made at construction.
-(defn client-options-map [client]
+(defn client-options [client]
   (let [held (or (:_options client) (:options client))
         o (vs/clone (when (instance? clojure.lang.IDeref held) @held))]
     (if (vs/ismap o) o (vs/jm))))

@@ -325,7 +325,7 @@ for my $case (
 
 
 # A write into the options a client exposes, or into its root context's, at
-# any depth, reaches neither a request nor options_map, and neither takes a
+# any depth, reaches neither a request nor options, and neither takes a
 # new map.
 {
   my @sent;
@@ -379,9 +379,9 @@ for my $case (
     is($req->{url}, "$before/written", "options written: $label, the request goes to the base built with");
     is($req->{headers}{'x-kept'}, 'kept', "options written: $label, the header built with is sent");
     ok(!exists $req->{headers}{'x-written'}, "options written: $label, no header written in is sent");
-    my $read = ProjectNameTestRunner::at_home($client->options_map());
-    is($read->{base}, $before, "options written: $label, options_map reads the base built with");
-    ok(!exists $read->{headers}{'x-written'}, "options written: $label, options_map reads no header written in");
+    my $read = ProjectNameTestRunner::at_home($client->options());
+    is($read->{base}, $before, "options written: $label, options reads the base built with");
+    ok(!exists $read->{headers}{'x-written'}, "options written: $label, options reads no header written in");
   }
 }
 

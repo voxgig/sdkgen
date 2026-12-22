@@ -101,7 +101,7 @@ sub recording_server {
     return bless { features => [], mode => 'test', options => $options }, $class;
   }
 
-  sub options_map {
+  sub options {
     my ($self) = @_;
     my $out = Voxgig::Struct::clone($self->{options});
     return Voxgig::Struct::ismap($out) ? $out : {};

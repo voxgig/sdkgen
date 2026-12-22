@@ -214,7 +214,7 @@
             shared (config/shared-config)]
         (doseq [[k c] made]
           (t/is-true (identical? shared (config-of c)) (str "client " k " reads the shared config"))
-          (let [held (t/at-home (client/options-map c))]
+          (let [held (t/at-home (client/options c))]
             (t/is-eq (vs/getprop held "base") (get given k) (str "client " k " keeps its base"))
             (t/is-eq (vs/getpath held "headers.x-client") k (str "client " k " keeps its headers"))))
         ;; A test-mode load reads its point's parameters from the config.
@@ -322,7 +322,7 @@
                  "server_var_required" "a variable refusal, cleaned"
                  ["the server variable '[redacted]' is required"] cfg false))
       (let [templated "https://{region}.api.example.test"]
-        (t/is-eq (vs/getpath (client/options-map (client/test-sdk nil (t/at-path (vs/jm "base" templated))))
+        (t/is-eq (vs/getpath (client/options (client/test-sdk nil (t/at-path (vs/jm "base" templated))))
                              (t/path-of "base"))
                  "https://test-region.api.example.test" "the base in test mode"))))
 
@@ -449,7 +449,7 @@
         (println (str "construction: binding: "
                       (if (seq kinds) (str "sent through " (str/join ", " kinds)) "no scheme places a credential"))))))
 
-  ;; The client reads its options once, from a map of its own that options-map
+  ;; The client reads its options once, from a map of its own that options
   ;; copies. Its options and its root context's take no write, at any depth,
   ;; and no other value, and a write into the copy changes no request.
   (t/run-check rec "construction-a-write-into-the-options-changes-no-request"
@@ -492,12 +492,12 @@
         (refused "the root context options slot"
                  #(core/oset! root :options (t/at-path (vs/jm "base" written "headers" (vs/jm "x-probe-c" "3")))))
         (call)
-        (let [copy (client/options-map c)]
+        (let [copy (client/options c)]
           (.put ^java.util.Map (vs/getpath copy (t/path-of "headers")) "x-probe-b" "2")
           (vs/setpath copy (t/path-of "base") written))
         (call)
         (t/is-eq @sent (vec (repeat 3 [true ["x-probe-a"]])) "a request after a write")
-        (let [held (client/options-map c)]
+        (let [held (client/options c)]
           (t/is-eq (vec (filter #(str/starts-with? (str %) "x-probe-")
                                 (vs/keysof (vs/getpath held (t/path-of "headers")))))
                    ["x-probe-a"] "the headers the client holds")

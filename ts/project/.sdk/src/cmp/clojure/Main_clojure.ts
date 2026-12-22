@@ -104,7 +104,7 @@ const Main = cmp(async function Main(props: any) {
 (def direct client/direct)
 (def graphql client/graphql)
 (def prepare client/prepare)
-(def options-map client/options-map)
+(def options client/options)
 `)
 
         each(entity, (e: any) => {

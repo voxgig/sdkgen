@@ -626,12 +626,12 @@ ${candidates(entity)}
                               :record (core/u-clean root "record PLAINRECORD-t5r3e1w9")
                               :rule (core/u-clean root "rule PLAINRULE-k7j5h3g1")}))
           ;; The clean registry holds every credential in plain form, and is no option.
-          (let [held (t/at-home (core/client-options-map (construct (t/credential (:credential CANARY)))))
+          (let [held (t/at-home (core/client-options (construct (t/credential (:credential CANARY)))))
                 text (pr-str held)]
             (t/is-eq (when (seq @KEYS) (t/walk held (first @KEYS))) (when (seq @KEYS) (:credential CANARY))
-                     "options-map keeps the credential the caller set")
+                     "options keeps the credential the caller set")
             (t/is-eq (leaks (str/replace-first text (:credential CANARY) "")) []
-                     (str "options-map carries a credential beyond the option the caller set: " text)))
+                     (str "options carries a credential beyond the option the caller set: " text)))
           (let [leaked (filterv (fn [s] (seq (leaks (:text s)))) @sinks)]
             (println (str "clean: swept " (count @sinks) " surface(s), " (count leaked) " leak(s)"))
             (t/is-eq (count leaked) 0

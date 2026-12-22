@@ -92,7 +92,7 @@
         table (when (instance? clojure.lang.IDeref root) (oget root :optable))]
     (if (and (nil? options) (some? table))
       (nth table (:slot entry))
-      (let [options (or options (when client (client-options-map client)))]
+      (let [options (or options (when client (client-options client)))]
         (cond
           (:derive entry) ((:derive entry) options)
           (false? (:active entry)) (:default entry)

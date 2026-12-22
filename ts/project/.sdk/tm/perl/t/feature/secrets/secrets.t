@@ -179,7 +179,7 @@ sub cred {
 
 sub cred_option {
   my ($sdk) = @_;
-  return ProjectNameTestRunner::walk($sdk->options_map, ProjectNameTestRunner::path_of($CREDID));
+  return ProjectNameTestRunner::walk($sdk->options, ProjectNameTestRunner::path_of($CREDID));
 }
 
 
@@ -195,7 +195,7 @@ my $CREDIN = do {
 # test's auth switched off leaves no name to read.
 my $CREDNAME = do {
   my $auth = ProjectNameTestRunner::at_home(
-    ProjectNameSDK->test(undef, keyed({}))->options_map)->{auth};
+    ProjectNameSDK->test(undef, keyed({}))->options)->{auth};
   my $name = 'HASH' eq ref $auth ? $auth->{name} : undef;
   !defined $name || ref $name || '' eq $name ? 'authorization'
     : 'header' eq $CREDIN ? lc $name : "$name";
@@ -244,7 +244,7 @@ sub placed {
 # space-joined. The query and the cookie take the key as it is.
 my $CREDFORM = do {
   my $auth = 'header' eq $CREDIN ? ProjectNameTestRunner::at_home(
-    ProjectNameSDK->test(undef, keyed({}))->options_map)->{auth} : {};
+    ProjectNameSDK->test(undef, keyed({}))->options)->{auth} : {};
   $auth = {} unless 'HASH' eq ref $auth;
   my $prefix = $auth->{prefix};
   { 'prefix' => (defined $prefix && !ref $prefix ? "$prefix" : ''),
@@ -696,7 +696,7 @@ SKIP: {
     'auth switched off suppresses the credential, chain or no chain');
 
   # The switch survives option validation.
-  ok(ProjectNameHelpers::is_false(ProjectNameTestRunner::at_home($sdk->options_map)->{auth}{active}),
+  ok(ProjectNameHelpers::is_false(ProjectNameTestRunner::at_home($sdk->options)->{auth}{active}),
     'auth off survives validate');
 }
 
@@ -1622,7 +1622,7 @@ SKIP: {
   };
   my $rootctx = $sdk->get_root_ctx;
   my @surfaces = (
-    $plain->($sdk->options_map),
+    $plain->($sdk->options),
     $plain->($failed),
     $plain->($broken),
     $brokenmsg,

@@ -52,7 +52,7 @@
                  {:features (atom []) :mode (atom "live") :store (atom {})
                   :options (atom (vs/jm) :meta {:type ::options})
                   ;; The map the client reads, made once at construction:
-                  ;; options-map copies it, and :options holds a fixed copy
+                  ;; options copies it, and :options holds a fixed copy
                   ;; that takes no write and no other value.
                   :_options (atom nil :meta {:type ::options})
                   :root-ctx (atom nil) :utility utility
@@ -114,7 +114,7 @@
     ((core/uget rootctx :feature-hook) rootctx "PostConstruct")
     client))
 
-(defn options-map [client] (core/client-options-map client))
+(defn options [client] (core/client-options client))
 
 ;; A client's source constructors beyond bytes belong to a plugin of the
 ;; binary feature, reached through the client while it is active.

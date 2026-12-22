@@ -16,7 +16,7 @@ require(Cwd::abs_path("$FindBin::Bin/runner.pm"));
 
 # A client of options written where the generator sets them, and the base it holds.
 sub client { return ProjectNameSDK->new(ProjectNameTestRunner::at_path($_[0])) }
-sub base_of { return ProjectNameTestRunner::at_home($_[0]->options_map())->{base} }
+sub base_of { return ProjectNameTestRunner::at_home($_[0]->options())->{base} }
 
 # Auth switched off, so a secured API's own credential check stays out of it.
 my $OFF = { 'auth' => { 'active' => 0 } };

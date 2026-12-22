@@ -146,8 +146,8 @@ local function untabled(ctx, entry)
     if type(root) == "table" and type(root.optable) == "table" then
       return root.optable[entry.slot]
     end
-    if type(client.options_map) == "function" then
-      options = client:options_map()
+    if type(client.options) == "function" then
+      options = client:options()
     end
   end
   if entry.derive ~= nil then

@@ -34,7 +34,7 @@ my $utility = $client->get_utility;
     return bless { options => $options }, $class;
   }
 
-  sub options_map {
+  sub options {
     my ($self) = @_;
     my $out = Voxgig::Struct::clone($self->{options});
     return Voxgig::Struct::ismap($out) ? $out : {};
@@ -63,8 +63,8 @@ sub make_ctx {
     'client' => $c,
     'utility' => $u,
   }, undef);
-  if (!defined $ctx->{options} && $c->can('options_map')) {
-    $ctx->{options} = $c->options_map;
+  if (!defined $ctx->{options} && $c->can('options')) {
+    $ctx->{options} = $c->options;
   }
   return $ctx;
 }

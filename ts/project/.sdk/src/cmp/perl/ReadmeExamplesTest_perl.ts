@@ -164,7 +164,7 @@ my $UNJUDGED = '@@VOXUNJUDGED';
 
 # Documented SDK method names - used only to recognise the NARROW
 # signature/method-table "illustration" class.
-my @METHODS = qw(options_map get_utility prepare direct data_get data_set match_get match_set make get_name);
+my @METHODS = qw(options get_utility prepare direct data_get data_set match_get match_set make get_name);
 
 # Perl-level errors that indicate a real bug in a documented example (as
 # opposed to an expected not-found / domain error, which is tolerated).

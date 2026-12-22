@@ -753,7 +753,7 @@ describe("pipeline", function()
       -- No options of its own: the accessor reads the client's.
       ctx.options = nil
       ctx.client = {
-        options_map = function(_self)
+        options = function(_self)
           return runner.at_path(options)
         end,
       }

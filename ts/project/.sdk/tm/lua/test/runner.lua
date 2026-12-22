@@ -860,7 +860,7 @@ function runner.scheme_of(opts)
     if val ~= nil then runner.place(scope, runner.path_of(id), val) end
   end
   local client = require("project-name-_sdk").test(nil, scope)
-  local name = runner.walk(client:options_map(), runner.path_of("auth.scheme"))
+  local name = runner.walk(client:options(), runner.path_of("auth.scheme"))
   for _, s in ipairs(schemes()) do
     if s.name == name then return s end
   end

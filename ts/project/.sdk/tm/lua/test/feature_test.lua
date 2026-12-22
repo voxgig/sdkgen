@@ -147,7 +147,7 @@ local function make_client(spec)
     features = {},
     _options = runner.at_path({ base = base, headers = spec.headers or {}, feature = {} }),
   }
-  function client:options_map()
+  function client:options()
     local out = vs.clone(self._options)
     if type(out) == "table" then
       return out

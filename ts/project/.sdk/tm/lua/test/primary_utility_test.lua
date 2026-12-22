@@ -245,7 +245,7 @@ local function make_ctx_from_map(ctxmap, ctxclient, ctxutility)
     ctx.utility = ctxutility
   end
   if ctx.options == nil and ctxclient ~= nil then
-    ctx.options = ctxclient:options_map()
+    ctx.options = ctxclient:options()
   end
 
   -- A context starts with no step output; a case may set some, such as the auth step's mark.
@@ -296,7 +296,7 @@ end
 -- Fix context options
 local function fixctx(ctx, ctxclient)
   if ctx ~= nil and ctx.client ~= nil and ctx.options == nil then
-    ctx.options = ctx.client:options_map()
+    ctx.options = ctx.client:options()
   end
 end
 
@@ -963,7 +963,7 @@ describe("PrimaryUtility", function()
         cin = {}
       end
       local ctx = make_ctx_from_map(cin, client, utility)
-      ctx.options = client:options_map()
+      ctx.options = client:options()
 
       unwrap(utility.make_request(ctx))
 
@@ -1070,7 +1070,7 @@ describe("PrimaryUtility", function()
         cin = {}
       end
       local ctx = make_ctx_from_map(cin, spec_client, spec_utility)
-      ctx.options = spec_client:options_map()
+      ctx.options = spec_client:options()
 
       unwrap(utility.make_spec(ctx))
 
