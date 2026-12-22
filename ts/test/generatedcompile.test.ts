@@ -7301,7 +7301,7 @@ const MIGRATION_TESTS: Record<string, string> = {
 
 // The targets whose clients refuse a credential option no scheme reads. A port
 // adds its target here, and its probe to MIGRATION_PROBES where ts's is not it.
-const UNUSED_TARGETS = ['ts', 'js']
+const UNUSED_TARGETS = ['ts', 'js', 'csharp', 'kotlin', 'scala', 'swift']
 const UNUSED_TITLE = 'a client refuses a credential option no scheme reads, naming why'
 
 
@@ -7314,8 +7314,8 @@ function migrationClient(sdkroot: string, ext: string): { cls: string, src: stri
 }
 
 
-// A port's form of MIGRATION_PROBE: it reads each group's cases from
-// migration-<group>.json and writes a line per case to migration-<group>.out.
+// A port's form of MIGRATION_PROBE: it reads the cases from migration-cases.json
+// and writes a line per case to migration-cases.out, which MIGRATION_OUT prints.
 const MIGRATION_PROBE_KOTLIN = (pkg: string, cls: string) => `package ${pkg}.sdktest
 
 import java.io.File
@@ -7350,26 +7350,24 @@ class MigrationProbe {
 
   @Test
   fun eachCase() {
-    for (group in listOf(${Object.keys(MIGRATION_TESTS).map((g) => '"' + g + '"').join(', ')})) {
-      val out = StringBuilder()
-      for (c in Json.parse(File("migration-" + group + ".json").readText()) as List<*>) {
-        val case = c as Map<*, *>
-        val name = quote(case["name"].toString())
-        val line = try {
-          @Suppress("UNCHECKED_CAST")
-          ${cls}(live(case["opts"]) as MutableMap<String, Any?>)
-          "{\\"name\\":" + name + ",\\"made\\":true}"
-        }
-        catch (err: SdkError) {
-          "{\\"name\\":" + name + ",\\"code\\":" + quote(err.code) + ",\\"message\\":" + quote(err.message) + "}"
-        }
-        catch (err: Throwable) {
-          "{\\"name\\":" + name + ",\\"code\\":null,\\"message\\":" + quote(err.toString()) + "}"
-        }
-        out.append("migration ").append(line).append('\\n')
+    val out = StringBuilder()
+    for (c in Json.parse(File("migration-cases.json").readText()) as List<*>) {
+      val case = c as Map<*, *>
+      val name = quote(case["name"].toString())
+      val line = try {
+        @Suppress("UNCHECKED_CAST")
+        ${cls}(live(case["opts"]) as MutableMap<String, Any?>)
+        "{\\"name\\":" + name + ",\\"made\\":true}"
       }
-      File("migration-" + group + ".out").writeText(out.toString())
+      catch (err: SdkError) {
+        "{\\"name\\":" + name + ",\\"code\\":" + quote(err.code) + ",\\"message\\":" + quote(err.message) + "}"
+      }
+      catch (err: Throwable) {
+        "{\\"name\\":" + name + ",\\"code\\":null,\\"message\\":" + quote(err.toString()) + "}"
+      }
+      out.append("migration ").append(line).append('\\n')
     }
+    File("migration-cases.out").writeText(out.toString())
   }
 }
 `
@@ -7393,31 +7391,28 @@ public static class MigrationProbe
 
     public static int Main()
     {
-        foreach (var group in new[] { ${Object.keys(MIGRATION_TESTS).map((g) => '"' + g + '"').join(', ')} })
+        var lines = new List<string>();
+        using var cases = JsonDocument.Parse(File.ReadAllText("migration-cases.json"));
+        foreach (var c in cases.RootElement.EnumerateArray())
         {
-            var lines = new List<string>();
-            using var cases = JsonDocument.Parse(File.ReadAllText("migration-" + group + ".json"));
-            foreach (var c in cases.RootElement.EnumerateArray())
+            var name = c.GetProperty("name").GetString();
+            Dictionary<string, object?> line;
+            try
             {
-                var name = c.GetProperty("name").GetString();
-                Dictionary<string, object?> line;
-                try
-                {
-                    new ${cls}((Dictionary<string, object?>?)Live(c.GetProperty("opts")));
-                    line = new() { ["name"] = name, ["made"] = true };
-                }
-                catch (${error} err)
-                {
-                    line = new() { ["name"] = name, ["code"] = err.Code, ["message"] = err.Message };
-                }
-                catch (Exception err)
-                {
-                    line = new() { ["name"] = name, ["code"] = null, ["message"] = err.ToString() };
-                }
-                lines.Add("migration " + JsonSerializer.Serialize(line));
+                new ${cls}((Dictionary<string, object?>?)Live(c.GetProperty("opts")));
+                line = new() { ["name"] = name, ["made"] = true };
             }
-            File.WriteAllLines("migration-" + group + ".out", lines);
+            catch (${error} err)
+            {
+                line = new() { ["name"] = name, ["code"] = err.Code, ["message"] = err.Message };
+            }
+            catch (Exception err)
+            {
+                line = new() { ["name"] = name, ["code"] = null, ["message"] = err.ToString() };
+            }
+            lines.Add("migration " + JsonSerializer.Serialize(line));
         }
+        File.WriteAllLines("migration-cases.out", lines);
         return 0;
     }
 }
@@ -7453,26 +7448,24 @@ object MigrationProbe {
     }.mkString("\\"", "", "\\"")
 
   def main(args: Array[String]): Unit = {
-    for (group <- Seq(${Object.keys(MIGRATION_TESTS).map((g) => '"' + g + '"').join(', ')})) {
-      val out = new StringBuilder
-      Json.parse(Files.readString(Path.of("migration-" + group + ".json"))).asInstanceOf[JList[Object]].forEach { c =>
-        val one = c.asInstanceOf[JMap[String, Object]]
-        val name = quote(String.valueOf(one.get("name")))
-        val line =
-          try {
-            new ${cls}(live(one.get("opts")).asInstanceOf[JMap[String, Object]])
-            "{\\"name\\":" + name + ",\\"made\\":true}"
-          }
-          catch {
-            case err: SdkError =>
-              "{\\"name\\":" + name + ",\\"code\\":" + quote(err.code) + ",\\"message\\":" + quote(err.getMessage) + "}"
-            case err: Throwable =>
-              "{\\"name\\":" + name + ",\\"code\\":null,\\"message\\":" + quote(err.toString) + "}"
-          }
-        out.append("migration ").append(line).append('\\n')
-      }
-      Files.writeString(Path.of("migration-" + group + ".out"), out.toString)
+    val out = new StringBuilder
+    Json.parse(Files.readString(Path.of("migration-cases.json"))).asInstanceOf[JList[Object]].forEach { c =>
+      val one = c.asInstanceOf[JMap[String, Object]]
+      val name = quote(String.valueOf(one.get("name")))
+      val line =
+        try {
+          new ${cls}(live(one.get("opts")).asInstanceOf[JMap[String, Object]])
+          "{\\"name\\":" + name + ",\\"made\\":true}"
+        }
+        catch {
+          case err: SdkError =>
+            "{\\"name\\":" + name + ",\\"code\\":" + quote(err.code) + ",\\"message\\":" + quote(err.getMessage) + "}"
+          case err: Throwable =>
+            "{\\"name\\":" + name + ",\\"code\\":null,\\"message\\":" + quote(err.toString) + "}"
+        }
+      out.append("migration ").append(line).append('\\n')
     }
+    Files.writeString(Path.of("migration-cases.out"), out.toString)
   }
 }
 `
@@ -7496,109 +7489,28 @@ final class MigrationProbe: XCTestCase {
   func testEachCase() throws {
     let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
       .deletingLastPathComponent().deletingLastPathComponent()
-    for group in [${Object.keys(MIGRATION_TESTS).map((g) => '"' + g + '"').join(', ')}] {
-      let text = try String(contentsOf: root.appendingPathComponent("migration-" + group + ".json"), encoding: .utf8)
-      guard case .list(let cases) = try JSON.parse(text) else { return XCTFail("no cases") }
-      var out = ""
-      for c in cases.items {
-        guard case .map(let one) = c else { continue }
-        let name = one.entries["name"] ?? .null
-        var line: [(String, Value)]
-        do {
-          guard case .map(let opts) = live(one.entries["opts"] ?? .map([(String, Value)]())) else { continue }
-          _ = try ${cls}(opts)
-          line = [("name", name), ("made", .bool(true))]
-        } catch let err as ${error} {
-          line = [("name", name), ("code", .string(err.code)), ("message", .string(err.message))]
-        } catch {
-          line = [("name", name), ("code", .null), ("message", .string(String(describing: error)))]
-        }
-        out += "migration " + JSON.stringify(.map(line)) + "\\n"
+    let text = try String(contentsOf: root.appendingPathComponent("migration-cases.json"), encoding: .utf8)
+    guard case .list(let cases) = try JSON.parse(text) else { return XCTFail("no cases") }
+    var out = ""
+    for c in cases.items {
+      guard case .map(let one) = c else { continue }
+      let name = one.entries["name"] ?? .null
+      var line: [(String, Value)]
+      do {
+        guard case .map(let opts) = live(one.entries["opts"] ?? .map([(String, Value)]())) else { continue }
+        _ = try ${cls}(opts)
+        line = [("name", name), ("made", .bool(true))]
+      } catch let err as ${error} {
+        line = [("name", name), ("code", .string(err.code)), ("message", .string(err.message))]
+      } catch {
+        line = [("name", name), ("code", .null), ("message", .string(String(describing: error)))]
       }
-      try out.write(to: root.appendingPathComponent("migration-" + group + ".out"), atomically: true, encoding: .utf8)
+      out += "migration " + JSON.stringify(.map(line)) + "\\n"
     }
+    try out.write(to: root.appendingPathComponent("migration-cases.out"), atomically: true, encoding: .utf8)
   }
 }
 `
-
-
-// A port's lane: its probe written into the SDK, then built and run by the
-// target's own toolchain; null where that toolchain is missing.
-const MIGRATION_LANES: { target: string, needs: string, run: (sdkroot: string) => Run | null }[] = [
-  {
-    target: 'kotlin',
-    needs: 'gradle (which resolves the Kotlin plugin from the network)',
-    run: (sdkroot) => {
-      const cmd = gradleTest('*MigrationProbe*')
-      if (null == cmd) return null
-      const { cls, src } = migrationClient(sdkroot, 'kt')
-      const pkg = /^package\s+([\w.]+)\.core/m.exec(src)![1]
-      Fs.writeFileSync(Path.join(sdkroot, 'test', 'MigrationProbe.kt'), MIGRATION_PROBE_KOTLIN(pkg, cls))
-      return run(cmd.bin, cmd.args, sdkroot, undefined, 30 * 60 * 1000)
-    },
-  },
-  {
-    target: 'csharp',
-    needs: 'dotnet',
-    // A console project referencing the SDK, as the probe needs no test framework.
-    run: (sdkroot) => {
-      const dotnet = toolchain('dotnet')
-      if (null == dotnet) return null
-      const { cls, src } = migrationClient(sdkroot, 'cs')
-      const ns = /^namespace\s+([\w.]+)/m.exec(src)![1]
-      const sdkproj = Fs.readdirSync(sdkroot).find((n: string) => n.endsWith('.csproj'))!
-      const tfm = /<TargetFramework>([^<]+)<\/TargetFramework>/
-        .exec(Fs.readFileSync(Path.join(sdkroot, sdkproj), 'utf8'))![1]
-      const dir = Path.join(sdkroot, 'zz-migration')
-      Fs.mkdirSync(dir, { recursive: true })
-      Fs.writeFileSync(Path.join(dir, 'MigrationProbe.cs'),
-        MIGRATION_PROBE_CSHARP(ns, cls, cls.replace(/SDK$/, 'Error')))
-      Fs.writeFileSync(Path.join(dir, 'MigrationProbe.csproj'),
-        '<Project Sdk="Microsoft.NET.Sdk">\n' +
-        '  <PropertyGroup>\n' +
-        '    <OutputType>Exe</OutputType>\n' +
-        '    <TargetFramework>' + tfm + '</TargetFramework>\n' +
-        '    <Nullable>enable</Nullable>\n' +
-        '    <ImplicitUsings>enable</ImplicitUsings>\n' +
-        '    <AssemblyName>MigrationProbe</AssemblyName>\n' +
-        '  </PropertyGroup>\n' +
-        '  <ItemGroup>\n' +
-        '    <ProjectReference Include="../' + sdkproj + '" />\n' +
-        '  </ItemGroup>\n' +
-        '</Project>\n')
-      const proj = Path.join(dir, 'MigrationProbe.csproj')
-      const built = run(dotnet, ['build', '--nologo', '-v', 'quiet', proj], sdkroot, undefined, 30 * 60 * 1000)
-      return built.ok ? run(dotnet, ['run', '--no-build', '--project', proj], sdkroot) : built
-    },
-  },
-  {
-    target: 'scala',
-    needs: 'scala-cli (which resolves the Scala compiler from the network)',
-    run: (sdkroot) => {
-      const scalacli = toolchain('scala-cli')
-      if (null == scalacli) return null
-      const { cls, src } = migrationClient(sdkroot, 'scala')
-      const pkg = /^package\s+([\w.]+)\.core/m.exec(src)![1]
-      Fs.writeFileSync(Path.join(sdkroot, 'sdktest', 'MigrationProbe.scala'), MIGRATION_PROBE_SCALA(pkg, cls))
-      return run(scalacli, ['run', '.', '--main-class', 'MigrationProbe'], sdkroot, undefined,
-        30 * 60 * 1000)
-    },
-  },
-  {
-    target: 'swift',
-    needs: 'swift',
-    run: (sdkroot) => {
-      const swift = toolchain('swift')
-      if (null == swift) return null
-      const tests = Fs.readdirSync(Path.join(sdkroot, 'Tests')).find((n: string) => n.endsWith('SdkTests'))!
-      const module = tests.slice(0, -'Tests'.length)
-      Fs.writeFileSync(Path.join(sdkroot, 'Tests', tests, 'MigrationProbe.swift'), MIGRATION_PROBE_SWIFT(
-        module, module.replace(/Sdk$/, 'SDK'), module.replace(/Sdk$/, 'Error')))
-      return run(swift, ['test', '-j', '2', '--filter', 'MigrationProbe'], sdkroot, undefined,
-        30 * 60 * 1000)
-    },
-  },
-]
 
 
 // Each case's options build one client, and the line the probe prints is the
@@ -7723,6 +7635,14 @@ end
 
 const MIGRATION_TIMEOUT_MS = 30 * 60 * 1000
 
+// The lines a port's probe wrote, printed, after the probe's own commands.
+const MIGRATION_OUT = "process.stdout.write(require('node:fs').readFileSync('migration-cases.out', 'utf8'))"
+
+function portProbe(sdkroot: string, cmds: ProbeCmd[]): ProbeCmd[] {
+  Fs.rmSync(Path.join(sdkroot, 'migration-cases.out'), { force: true })
+  return [...cmds, { bin: process.execPath, args: ['-e', MIGRATION_OUT] }]
+}
+
 // Each target's probe, written into its SDK, and the commands that build and
 // run it, the last printing a line per case; null without the toolchain.
 const MIGRATION_PROBES: Record<string, (sdkroot: string) => ProbeCmd[] | null> = {
@@ -7761,13 +7681,72 @@ const MIGRATION_PROBES: Record<string, (sdkroot: string) => ProbeCmd[] | null> =
       ELIXIR_MIGRATION_PROBE.replace(/SDK_MODULE/g, mod!))
     return [cmd]
   },
+  // A port's probe writes its lines to a file for portProbe to print, as gradle indents a test's output.
+  kotlin: (sdkroot) => {
+    const gradle = gradleTest('*MigrationProbe*')
+    if (null == gradle) return null
+    const { cls, src } = migrationClient(sdkroot, 'kt')
+    const pkg = /^package\s+([\w.]+)\.core/m.exec(src)![1]
+    Fs.writeFileSync(Path.join(sdkroot, 'test', 'MigrationProbe.kt'), MIGRATION_PROBE_KOTLIN(pkg, cls))
+    // cleanTest, as gradle takes the test task as up to date when only the cases changed.
+    return portProbe(sdkroot, [{ bin: gradle.bin, args: ['--console=plain', 'cleanTest', 'test', '--tests',
+      '*MigrationProbe*'] }])
+  },
+  // A console project referencing the SDK, as the probe needs no test framework.
+  csharp: (sdkroot) => {
+    const dotnet = toolchain('dotnet')
+    if (null == dotnet) return null
+    const { cls, src } = migrationClient(sdkroot, 'cs')
+    const ns = /^namespace\s+([\w.]+)/m.exec(src)![1]
+    const sdkproj = Fs.readdirSync(sdkroot).find((n: string) => n.endsWith('.csproj'))!
+    const tfm = /<TargetFramework>([^<]+)<\/TargetFramework>/
+      .exec(Fs.readFileSync(Path.join(sdkroot, sdkproj), 'utf8'))![1]
+    const dir = Path.join(sdkroot, 'zz-migration')
+    Fs.mkdirSync(dir, { recursive: true })
+    Fs.writeFileSync(Path.join(dir, 'MigrationProbe.cs'),
+      MIGRATION_PROBE_CSHARP(ns, cls, cls.replace(/SDK$/, 'Error')))
+    Fs.writeFileSync(Path.join(dir, 'MigrationProbe.csproj'),
+      '<Project Sdk="Microsoft.NET.Sdk">\n' +
+      '  <PropertyGroup>\n' +
+      '    <OutputType>Exe</OutputType>\n' +
+      '    <TargetFramework>' + tfm + '</TargetFramework>\n' +
+      '    <Nullable>enable</Nullable>\n' +
+      '    <ImplicitUsings>enable</ImplicitUsings>\n' +
+      '    <AssemblyName>MigrationProbe</AssemblyName>\n' +
+      '  </PropertyGroup>\n' +
+      '  <ItemGroup>\n' +
+      '    <ProjectReference Include="../' + sdkproj + '" />\n' +
+      '  </ItemGroup>\n' +
+      '</Project>\n')
+    const proj = Path.join(dir, 'MigrationProbe.csproj')
+    return portProbe(sdkroot, [
+      { bin: dotnet, args: ['build', '--nologo', '-v', 'quiet', proj] },
+      { bin: dotnet, args: ['run', '--no-build', '--project', proj] },
+    ])
+  },
+  scala: (sdkroot) => {
+    const scalacli = toolchain('scala-cli')
+    if (null == scalacli) return null
+    const { cls, src } = migrationClient(sdkroot, 'scala')
+    const pkg = /^package\s+([\w.]+)\.core/m.exec(src)![1]
+    Fs.writeFileSync(Path.join(sdkroot, 'sdktest', 'MigrationProbe.scala'), MIGRATION_PROBE_SCALA(pkg, cls))
+    return portProbe(sdkroot, [{ bin: scalacli, args: ['run', '.', '--main-class', 'MigrationProbe'] }])
+  },
+  swift: (sdkroot) => {
+    const swift = toolchain('swift')
+    if (null == swift) return null
+    const tests = Fs.readdirSync(Path.join(sdkroot, 'Tests')).find((n: string) => n.endsWith('SdkTests'))!
+    const module = tests.slice(0, -'Tests'.length)
+    Fs.writeFileSync(Path.join(sdkroot, 'Tests', tests, 'MigrationProbe.swift'), MIGRATION_PROBE_SWIFT(
+      module, module.replace(/Sdk$/, 'SDK'), module.replace(/Sdk$/, 'Error')))
+    return portProbe(sdkroot, [{ bin: swift, args: ['test', '-j', '2', '--filter', 'MigrationProbe'] }])
+  },
 }
 
 
 // The ts and js constructors refuse every key the migration page lists, and
-// so does each port with a probe of its own language: those of
-// MIGRATION_LANES, and the zig, ocaml and elixir clients; and a client of
-// UNUSED_TARGETS refuses a credential no scheme reads.
+// so does each port through a probe of its own language, in MIGRATION_PROBES;
+// and a client of UNUSED_TARGETS refuses a credential no scheme reads.
 describe('a client refuses each option key 5.0.0 moves, retypes, retires or does not use', () => {
 
   let tmp = ''
@@ -7838,40 +7817,6 @@ describe('a client refuses each option key 5.0.0 moves, retypes, retires or does
         ok(ran.ok, target + ': the migration probe failed:\n' + tail(ran.out, 60))
         deepStrictEqual(migrationFailures(cases, ran.out), [],
           target + ': ' + cases.length + ' case(s), probe output:\n' + tail(ran.out))
-      })
-    }
-  }
-
-  // A port builds and runs its probe once, over the cases of every group.
-  const laneRuns = new Map<string, Promise<{ sdkroot: string, ran: Run | null }>>()
-  const probeFor = (lane: typeof MIGRATION_LANES[number]) => {
-    if (!laneRuns.has(lane.target)) {
-      laneRuns.set(lane.target, sdkFor(lane.target).then((sdkroot) => {
-        const m = migration(lane.target)
-        for (const group of Object.keys(MIGRATION_TESTS)) {
-          Fs.writeFileSync(Path.join(sdkroot, 'migration-' + group + '.json'),
-            JSON.stringify(migrationCases(m, group)))
-        }
-        return { sdkroot, ran: lane.run(sdkroot) }
-      }))
-    }
-    return laneRuns.get(lane.target)!
-  }
-
-  for (const lane of MIGRATION_LANES) {
-    for (const [group, title] of Object.entries(MIGRATION_TESTS)) {
-      test(lane.target + ': ' + title, async (t) => {
-        const cases = migrationCases(migration(lane.target), group)
-        ok(cases.some((c) => null != c.code), lane.target + ': no ' + group + ' option to refuse')
-
-        const { sdkroot, ran } = await probeFor(lane)
-        if (null == ran) return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
-        ok(ran.ok, lane.target + ': the migration probe failed:\n' + tail(ran.out, 60))
-
-        const file = Path.join(sdkroot, 'migration-' + group + '.out')
-        const out = Fs.existsSync(file) ? Fs.readFileSync(file, 'utf8') : ''
-        deepStrictEqual(migrationFailures(cases, out), [],
-          lane.target + ': ' + cases.length + ' case(s), probe output:\n' + tail(out))
       })
     }
   }
