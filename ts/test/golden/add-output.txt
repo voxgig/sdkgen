@@ -714,7 +714,7 @@ src/cmp/go/Language_go.ts 927bf5344646
 src/cmp/go/MainEntity_go.ts b9f011d284f8
 src/cmp/go/Main_go.ts 4a3fc51f4376
 src/cmp/go/Package_go.ts 5f7f9ae8cc7c
-src/cmp/go/PrepareAuth_go.ts df5daeff67b1
+src/cmp/go/PrepareAuth_go.ts eab214b6cb30
 src/cmp/go/ReadmeEntity_go.ts 264f342c2d2a
 src/cmp/go/ReadmeExamplesTest_go.ts 109453210b2b
 src/cmp/go/ReadmeExplanation_go.ts a41dc992f4af

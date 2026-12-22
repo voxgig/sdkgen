@@ -180,7 +180,7 @@ ${'header' !== spec.where ? '' : `
 	}
 
 	scheme := core.AuthScheme(ctx)
-${signedBlock(spec.signed, spec.where)}${'header' === spec.where ? `	prefix, _ := core.Option(ctx, core.OPTION["auth.prefix"]).(string)
+${signedBlock(spec.signed, spec.where)}${headerPlaced(spec.where) ? `	prefix, _ := core.Option(ctx, core.OPTION["auth.prefix"]).(string)
 ` : ''}	name := authName(ctx)
 
 	// A credential left under the declared name would travel beside the renamed one.
@@ -327,6 +327,12 @@ function cookieHelper(where: string): string {
 }
 
 `
+}
+
+
+// Every placement but the query and a cookie goes in a header, with the prefix.
+function headerPlaced(where: string): boolean {
+  return 'query' !== where && 'cookie' !== where
 }
 
 
