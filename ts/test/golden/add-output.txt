@@ -108,7 +108,7 @@ tm/c/utility/make_point.c 954611a64580
 tm/c/utility/make_request.c 30553848dfb9
 tm/c/utility/make_response.c 5cb2535aec54
 tm/c/utility/make_result.c 1b5dc5d90c09
-tm/c/utility/make_spec.c 564d5cb421bf
+tm/c/utility/make_spec.c 21484dab8a8b
 tm/c/utility/make_url.c 906f73c80fc5
 tm/c/utility/media.c 2369731e2cd7
 tm/c/utility/op_key.c 281039ba86c7
