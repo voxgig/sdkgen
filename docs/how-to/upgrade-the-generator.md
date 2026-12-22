@@ -4869,10 +4869,10 @@ table as a port does.
 | `cpp` | `utility/option.hpp`, `utility/option.cpp` and `utility/make_options.cpp` | The same as in `go`; an invalid option's message no longer starts `<Name>SDK: invalid options: `. |
 | `cpp` | `core/types.hpp` | The client's member `options` and a context's become the method `options()`, which returns a copy, and `optionsMap()` is gone. |
 | `cpp` | `utility/clean.cpp`, `utility/prepare_auth.cpp`, the generated config, the `secrets`, `hmac` and `binary` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `test/` | The same as in `ts`. |
-| `zig` | `utility/option.zig` and `utility/make_options.zig` | The same as in `go`. |
+| `zig` | `utility/option.zig` and `utility/make_options.zig` | The same as in `go`. Each name an allow list holds is trimmed before it is compared, as in `ts`, where 4.x trimmed each name of the comma string it split. |
 | `zig` | `core/sdk.zig` | `options_map()` becomes `options()`, the field `options` is gone, and `new` and `new_with` take `options_in`. |
 | `zig` | `core/prepare_auth.zig`, `core/helpers.zig`, `core/transfer.zig`, the generated config, the `secrets`, `hmac` and `binary` features, the other files under `core/` and `feature/` that read an option, `README.md`, `REFERENCE.md` and the tests under `test/` | The same as in `ts`; `core/transfer.zig` reads an empty idempotency header as `Idempotency-Key`. |
-| `ocaml` | `sdk_option.ml`, `sdk_make_options.ml` and `sdk_types.ml` | The same as in `go`; the client drops `cl_options`, and a context's `c_options` is immutable. |
+| `ocaml` | `sdk_option.ml`, `sdk_make_options.ml` and `sdk_types.ml` | The same as in `go`; the client drops `cl_options`, and a context's `c_options` is immutable. Each name an allow list holds is trimmed before it is compared, as in `ts`, where 4.x trimmed each name of the comma string it split. |
 | `ocaml` | `sdk_helpers.ml` | `client_options_map` becomes `client_options`. |
 | `ocaml` | `sdk_clean.ml`, `sdk_prepare_auth.ml`, `sdk_features.ml`, the generated config, the `secrets`, `hmac` and `binary` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `test/` | The same as in `ts`; `sdk_features.ml` reads an empty idempotency header as `Idempotency-Key`. |
 | `elixir` | `lib/<name>/option.ex` and `lib/<name>/make_options.ex` | The same as in `go`. |
