@@ -9178,7 +9178,8 @@ const CREDNAME_LANES: CredNameLane[] = [
               'TestPrimaryUtility/prepareAuth-basic', '-v'],
           }
         },
-        ran: /--- PASS: TestPrimaryUtility\/prepareAuth-basic/,
+        // As ts, a raw-key case skips where the only scheme placing a key encodes it.
+        ran: /--- PASS: TestPrimaryUtility\/prepareAuth-basic|^(?=[\s\S]*--- SKIP: TestPrimaryUtility\/prepareAuth-basic)(?=[\s\S]*: this SDK declares no scheme sending a key as given where its primary places one$)/m,
         public: /^(?=[\s\S]*--- SKIP: TestPrimaryUtility\/prepareAuth-basic)(?=[\s\S]*: this SDK's config declares no auth, so it places no credential$)/m,
       },
       {
@@ -9628,7 +9629,8 @@ const CREDNAME_LANES: CredNameLane[] = [
         corpus: true,
         cmd: () => maven(['-Dtest=PrimaryUtilityTest#prepareAuthBasic']),
         report: (sdkroot) => surefireReport(sdkroot, 'PrimaryUtilityTest'),
-        ran: /Tests run: 1, Failures: 0, Errors: 0, Skipped: 0/,
+        // As ts, a raw-key case skips where the only scheme placing a key encodes it.
+        ran: /Tests run: 1, Failures: 0, Errors: 0, Skipped: 0|^(?=[\s\S]*Tests run: 1, Failures: 0, Errors: 0, Skipped: 1)(?=[\s\S]*this SDK declares no scheme sending a key as given where its primary places one)/,
         public: /^(?=[\s\S]*Tests run: 1, Failures: 0, Errors: 0, Skipped: 1)(?=[\s\S]*config declares no auth, so it places no credential)/,
       },
       {
@@ -15188,9 +15190,9 @@ const AS_WRITTEN_LANES: {
     quoted: 'client, err := sdk.NewHqLiveSportsSDK(nil)',
     envRead: (readme) => GO_PROGRAM(readme, '\tapikey := os.Getenv("HQ_LIVE_SPORTS_README_KEY")\n' +
       '\tif apikey == "" {\n\t\tpanic("set HQ_LIVE_SPORTS_README_KEY")\n\t}\n' +
-      '\tclient, err := sdk.NewHqLiveSportsSDK(map[string]any{"apikey": apikey})\n', true),
+      '\tclient, err := sdk.NewHqLiveSportsSDK(map[string]any{"token": apikey})\n', true),
     envOption: (readme) => GO_PROGRAM(readme,
-      '\tclient, err := sdk.NewHqLiveSportsSDK(map[string]any{"apikey": os.Getenv("HQ_LIVE_SPORTS_README_KEY")})\n', true),
+      '\tclient, err := sdk.NewHqLiveSportsSDK(map[string]any{"token": os.Getenv("HQ_LIVE_SPORTS_README_KEY")})\n', true),
     authNull: (readme) => GO_PROGRAM(readme,
       '\tclient, err := sdk.NewHqLiveSportsSDK(map[string]any{"auth": map[string]any{"active": false}})\n'),
     assigned: (readme) => GO_PROGRAM(readme, '\toptions := map[string]any{"base": "http://localhost:8080"}\n' +
@@ -20402,7 +20404,9 @@ print(df.to_json(orient="records"))
       }
 
       const root = Path.join(tmp, target + '-moved')
-      await generateFiles(['go', target], root, FILES_MODEL + BASIC_TEMPLATED + MOVED_OPTIONS)
+      // The retry feature is declared, as the moved records include its options.
+      await generateFiles(['go', target], root, FILES_MODEL + BASIC_TEMPLATED + MOVED_OPTIONS,
+        ['test', 'log', 'binary', 'retry'])
       const dir = Path.join(root, target)
       const bin = Path.join(dir, target.replace('go-', 'demo-') + ('win32' === process.platform ? '.exe' : ''))
       goWork(dir)
