@@ -48,6 +48,7 @@ const LANG: Language = {
     nul: 'None',
     truth: 'True',
     match: ['{', '}'],
+    bind: (call) => (call.isVoid ? '' : `${call.resultVar} = `) + call.expr,
   },
 
   fence: 'python',
