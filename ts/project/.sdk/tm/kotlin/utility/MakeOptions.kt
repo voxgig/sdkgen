@@ -88,7 +88,7 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
   addSecrets(cleancfg, opts)
 
   // Refused before validation: an option in a former form, at a former path,
-  // or retired, naming what to set now.
+  // retired, or one no scheme of the SDK reads, naming what to set now.
   val refused = Option.refusedOption(opts)
   if (refused != null) {
     throw cleanWith(cleancfg, SdkError(refused.code,

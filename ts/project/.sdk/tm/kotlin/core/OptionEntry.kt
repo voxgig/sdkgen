@@ -2,7 +2,8 @@ package KOTLINPACKAGE.core
 
 /**
  * One option of the table make-options builds: its slot, the path a caller
- * sets it at, the earlier paths and form a caller is refused at, and its flags.
+ * sets it at, the earlier paths and form a caller is refused at, its flags,
+ * and why no scheme of the SDK reads it, where none does.
  */
 data class OptionEntry(
   val slot: Int,
@@ -17,6 +18,7 @@ data class OptionEntry(
   val default: Any?,
   val feature: String?,
   val key: String?,
+  val unused: String? = null,
 ) {
   companion object {
     /** An entry as the generated schema carries it. */
@@ -35,6 +37,7 @@ data class OptionEntry(
         default = m["default"],
         feature = m["feature"] as? String,
         key = m["key"] as? String,
+        unused = m["unused"] as? String,
       )
     }
   }

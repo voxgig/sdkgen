@@ -290,7 +290,7 @@ class ConstructionTest {
   // path moved to.
   @Test
   fun refusesAMovedOrRetiredOption() {
-    val moved = Option.OPTION.values.sortedBy { it.slot }.filter { it.was.isNotEmpty() }
+    val moved = Option.OPTION.values.sortedBy { it.slot }.filter { it.active && it.was.isNotEmpty() }
     val retired = Option.OPTION.values.sortedBy { it.slot }.filter { null != it.retired }
     assumeTrue(moved.isNotEmpty() || retired.isNotEmpty(), "this SDK moves and retires no option")
     val name = sdkName()
@@ -307,6 +307,29 @@ class ConstructionTest {
       assertEquals("$name: the ${entry.path} option is retired: ${entry.retired}", err.msg)
     }
     println("construction: refused ${paths.size} moved and ${retired.size} retired option(s)")
+  }
+
+  // A credential option no scheme of the SDK reads is refused, naming why: at
+  // its own path, and at a former path no active option lists, with the reason
+  // of the first option by id that lists it.
+  @Test
+  fun refusesAnOptionNoSchemeReads() {
+    val entries = Option.OPTION.values.sortedBy { it.slot }
+    val cases = linkedMapOf<String, String>()
+    for (entry in entries) {
+      val why = entry.unused ?: continue
+      for (at in listOf(entry.path) + entry.was) {
+        if (entries.none { it.active && at in it.was }) cases.putIfAbsent(at, why)
+      }
+    }
+    assumeTrue(cases.isNotEmpty(), "a scheme of this SDK reads each credential option")
+    val name = sdkName()
+    for ((at, why) in cases) {
+      val err = assertThrows(SdkError::class.java) { ProjectNameSDK(placed(at, "x")) }
+      assertEquals("option_unused", err.code, err.msg)
+      assertEquals("$name: the $at option is not used: $why", err.msg)
+    }
+    println("construction: refused ${cases.size} option(s) no scheme reads")
   }
 
   // An option set in a form it no longer takes is refused, naming the form now:
@@ -359,11 +382,15 @@ class ConstructionTest {
   // Each key the option table refuses alone, in the order a client looks for them.
   private fun refusals(): List<Refusal> = Option.OPTION.values.sortedBy { it.slot }.flatMap { entry ->
     listOfNotNull(entry.earlier?.let { Refusal(it.at, former(it.from), it.code, it.text) }) +
-      entry.was.map { was ->
+      (if (entry.active) entry.was else listOf()).map { was ->
         Refusal(was, "x", "option_moved", "has moved: set " + Option.OPTION.values
           .filter { it.active && was in it.was }.map { it.path }.sorted().joinToString(" or ") + " instead")
       } +
-      listOfNotNull(entry.retired?.let { Refusal(entry.path, "x", "option_retired", "is retired: $it") })
+      listOfNotNull(entry.retired?.let { Refusal(entry.path, "x", "option_retired", "is retired: $it") }) +
+      (entry.unused?.let { why ->
+        (listOf(entry.path) + entry.was).filter { at -> Option.OPTION.values.none { it.active && at in it.was } }
+          .map { Refusal(it, "x", "option_unused", "is not used: $why") }
+      } ?: listOf())
   }
 
   private fun depth(path: String): Int = path.split(".").size

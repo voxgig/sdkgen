@@ -197,7 +197,8 @@ object Option {
   internal class Refused(val code: String, val at: String, val text: String)
 
   // The refusal for the deepest path a caller set in a former form or path, or
-  // at all where retired, the first by id of paths as deep.
+  // at all where retired or unused, the first by id of paths as deep. A path an
+  // active option lists as its former one stays moved.
   internal fun refusedOption(opts: Map<String, Any?>): Refused? {
     var refused: Refused? = null
     fun deeper(at: String): Boolean = refused?.let { depth(it.at) < depth(at) } ?: true
@@ -208,12 +209,18 @@ object Option {
         refused = Refused(earlier.code, earlier.at, earlier.text)
       }
       for (at in entry.was) {
-        if (deeper(at) && has(opts, at)) {
+        if (entry.active && deeper(at) && has(opts, at)) {
           refused = Refused("option_moved", at, "has moved: set " + movedTo(at) + " instead")
         }
       }
       if (entry.retired != null && deeper(entry.path) && has(opts, entry.path)) {
         refused = Refused("option_retired", entry.path, "is retired: " + entry.retired)
+      }
+      val unused = entry.unused ?: continue
+      for (at in listOf(entry.path) + entry.was) {
+        if (deeper(at) && has(opts, at) && ENTRIES.none { it.active && it.was.contains(at) }) {
+          refused = Refused("option_unused", at, "is not used: " + unused)
+        }
       }
     }
     return refused
