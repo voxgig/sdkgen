@@ -650,10 +650,13 @@ fn auth_spec(headers: Value) -> Rc<RefCell<Spec>> {
     ]))))
 }
 
-// The scheme the cases run on: the client's own, or where it signs, the one
-// keyed pins in its place.
+// The scheme the cases run on: the client's own, the first where its options
+// name none, or where it signs, the one keyed pins in its place.
 fn pl_scheme() -> Value {
-    keyed(&Value::empty_map(), &PLACING).map_or(Value::Noval, |opts| scheme_of(&opts))
+    keyed(&Value::empty_map(), &PLACING).map_or(Value::Noval, |opts| match scheme_of(&opts) {
+        Value::Noval => schemes().first().cloned().unwrap_or(Value::Noval),
+        scheme => scheme,
+    })
 }
 
 // The scheme the cases run on decides what goes out: a key or a token as it

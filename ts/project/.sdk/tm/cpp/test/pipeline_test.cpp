@@ -413,11 +413,14 @@ static SpecPtr authSpec(const Value& headers) {
       {"step", Value("s")}}));
 }
 
-// The scheme the cases run on: the client's own, or where it signs, the one
-// keyed pins in its place; undef where none.
+// The scheme the cases run on: the client's own, the first where its options
+// name none, or where it signs, the one keyed pins in its place; undef where
+// none.
 static Value plScheme() {
   Value given = sdktest::keyed(vmap(), sdktest::PLACING);
-  return given.is_undef() ? Value::undef() : sdktest::schemeOf(given);
+  if (given.is_undef()) return Value::undef();
+  Value scheme = sdktest::schemeOf(given);
+  return scheme.is_map() ? scheme : sdktest::primary();
 }
 
 // The name of the scheme keyed pins where a client of the primary signs.

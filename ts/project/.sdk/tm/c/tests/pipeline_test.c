@@ -456,11 +456,13 @@ static bool pl_cookie_pair(const char* text) {
   return NULL != eq && eq != text && NULL == strchr(text, ';') && 0 == strcmp(eq + 1, "K");
 }
 
-// The scheme the cases run on: the client's own, or where it signs, the one
-// keyed pins in its place. Borrowed; NULL where none.
+// The scheme the cases run on: the client's own, the first where its options
+// name none, or where it signs, the one keyed pins in its place. Borrowed;
+// NULL where none.
 static voxgig_value* pl_scheme(void) {
   voxgig_value* given = keyed(NULL, PLACING);
-  return NULL == given ? NULL : scheme_of(given);
+  voxgig_value* scheme = NULL == given ? NULL : scheme_of(given);
+  return NULL == scheme && NULL != given ? ct_primary() : scheme;
 }
 
 // The scheme the cases run on decides what goes out: a key or a token as it
