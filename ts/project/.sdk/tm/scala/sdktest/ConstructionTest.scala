@@ -302,8 +302,9 @@ object SdkConstructionTestMain {
       rep.check(label, err != null && code == err.code && said == err.msg, "expected " + code + ": " + said +
         ", got " + (if (err == null) "a client" else err.code + ": " + err.msg))
     }
-    val paths = ENTRIES.flatMap(_.was).distinct
+    val paths = ENTRIES.filter(_.active).flatMap(_.was).distinct
     val retired = ENTRIES.filter(_.retired != null)
+    val unused = unusedAt()
     var required = 0
     rep.scope("refusals") {
       for (was <- paths) {
@@ -313,6 +314,12 @@ object SdkConstructionTestMain {
       for (entry <- retired) {
         refused("refusals.retired", placed(entry.path, "x"), "option_retired",
           name + ": the " + entry.path + " option is retired: " + entry.retired)
+      }
+      // A credential option no scheme reads, at its own path and at a former
+      // path no active option lists, with the reason of the first that lists it.
+      for ((at, why) <- unused) {
+        refused("refusals.unused", placed(at, "x"), "option_unused",
+          name + ": the " + at + " option is not used: " + why)
       }
       ENTRIES.find(_.required).foreach { first =>
         val err = refusal(SdkTestSupport.atPath(om("auth" -> authOff())))
@@ -325,8 +332,21 @@ object SdkConstructionTestMain {
     if (fails == rep.failures.size()) {
       println("construction: refused " + paths.size + " moved and " + retired.size + " retired option(s)" +
         (if (0 < required) ", and " + required + " required" else ""))
+      if (unused.nonEmpty) println("construction: refused " + unused.size + " option(s) no scheme reads")
     }
   }
+
+  // Each path of an option no scheme reads, or a former path only such options
+  // list, with the reason of the first by id.
+  private def unusedAt(): List[(String, String)] = {
+    val out = scala.collection.mutable.LinkedHashMap[String, String]()
+    for (entry <- ENTRIES if entry.unused != null; at <- entry.path :: entry.was if unmoved(at)) {
+      if (!out.contains(at)) out(at) = entry.unused
+    }
+    out.toList
+  }
+
+  private def unmoved(at: String): Boolean = !ENTRIES.exists(e => e.active && e.was.contains(at))
 
   // An option set in a form it no longer takes is refused, naming the form now:
   // null for a map, a string for a list, an integer or a map, a number for a map.
@@ -388,8 +408,11 @@ object SdkConstructionTestMain {
   // Each key the option table refuses alone, in the order a client looks for them.
   private def refusable(): List[Refusable] = ENTRIES.toList.flatMap { entry =>
     Option(entry.earlier).map(e => Refusable(e.at, former(e.from), e.code, e.text)).toList ++
-      entry.was.map(was => Refusable(was, "x", "option_moved", "has moved: set " + movedTo(was) + " instead")) ++
-      Option(entry.retired).map(reason => Refusable(entry.path, "x", "option_retired", "is retired: " + reason)).toList
+      (if (entry.active) entry.was else Nil)
+        .map(was => Refusable(was, "x", "option_moved", "has moved: set " + movedTo(was) + " instead")) ++
+      Option(entry.retired).map(reason => Refusable(entry.path, "x", "option_retired", "is retired: " + reason)).toList ++
+      Option(entry.unused).toList.flatMap(why => (entry.path :: entry.was).filter(unmoved)
+        .map(at => Refusable(at, "x", "option_unused", "is not used: " + why)))
   }
 
   // Where an option set at a former path is set now: each option that names it.

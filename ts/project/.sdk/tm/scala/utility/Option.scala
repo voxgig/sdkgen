@@ -194,7 +194,8 @@ object OptionUtility {
   private[utility] final case class Refused(code: String, at: String, text: String)
 
   // The refusal for the deepest path a caller set in a former form or path, or
-  // at all where retired, the first by id of paths as deep.
+  // at all where retired or unused, the first by id of paths as deep. A path an
+  // active option lists as its former one stays moved.
   private[utility] def refusedOption(opts: JMap[String, Object]): Refused = {
     var refused: Refused = null
     def deeper(at: String): Boolean = refused == null || depth(refused.at) < depth(at)
@@ -205,12 +206,19 @@ object OptionUtility {
         refused = Refused(earlier.code, earlier.at, earlier.text)
       }
       for (at <- entry.was) {
-        if (deeper(at) && has(opts, at)) {
+        if (entry.active && deeper(at) && has(opts, at)) {
           refused = Refused("option_moved", at, "has moved: set " + movedTo(at) + " instead")
         }
       }
       if (entry.retired != null && deeper(entry.path) && has(opts, entry.path)) {
         refused = Refused("option_retired", entry.path, "is retired: " + entry.retired)
+      }
+      if (entry.unused != null) {
+        for (at <- entry.path :: entry.was) {
+          if (deeper(at) && has(opts, at) && !ENTRIES.exists(e => e.active && e.was.contains(at))) {
+            refused = Refused("option_unused", at, "is not used: " + entry.unused)
+          }
+        }
       }
     }
     refused
