@@ -126,7 +126,7 @@ public class FeatureTest {
             "body", new ByteArrayInputStream("abcdefghij".getBytes()));
     JAVAPACKAGE.core.ProjectNameSDK client =
         new JAVAPACKAGE.core.ProjectNameSDK(RunnerSupport.atPath(fhMap(
-        "base", "http://api.test", "auth", null, "system", fhMap("fetch", fetch),
+        "base", "http://api.test", "auth", fhMap("active", false), "system", fhMap("fetch", fetch),
         "feature", fhMap("netsim", fhMap("active", true,
             "body", fhMap("cut", fhMap("after", 4)))))));
     Context ctx = client.getUtility().makeContext.apply(fhMap("opname", "load"),
@@ -872,6 +872,11 @@ public class FeatureTest {
     return fhMap("$action", AK_SECRET, "id", "e1");
   }
 
+  // The secret is registered as a caller's is: a clean value, which every SDK takes.
+  static Map<String, Object> akSecretOpts() {
+    return fhMap("clean", fhMap("values", List.of(AK_SECRET)));
+  }
+
   static void akNoSecret(String what, Iterable<String> keys) {
     for (String key : keys) {
       assertFalse(key.contains(AK_SECRET), what + " names the secret: " + key);
@@ -882,7 +887,7 @@ public class FeatureTest {
   public void actionKeys_rbacCleansTheRecordedAction() {
     assumeFeatures("rbac");
     RbacFeature f = new RbacFeature();
-    FhHarness h = fhMakeWith(fhMap("apikey", AK_SECRET), null, fhF(f, fhMap(
+    FhHarness h = fhMakeWith(akSecretOpts(), null, fhF(f, fhMap(
         "rules", fhMap("episode.load:" + AK_SECRET, "audio"),
         "permissions", akList())));
     assertEquals("rbac_denied",
@@ -896,7 +901,7 @@ public class FeatureTest {
   public void actionKeys_metricsCleansTheBucketName() {
     assumeFeatures("metrics");
     MetricsFeature f = new MetricsFeature();
-    FhHarness h = fhMakeWith(fhMap("apikey", AK_SECRET), null, fhF(f, null));
+    FhHarness h = fhMakeWith(akSecretOpts(), null, fhF(f, null));
     h.op(fhOp("load").entity("episode").reqmatch(akSecret()));
     h.op(fhOp("load").entity("episode").reqmatch(akAudio()));
     akNoSecret("metrics.ops", f.ops.keySet());
@@ -908,7 +913,7 @@ public class FeatureTest {
   public void actionKeys_costCleansTheBucketName() {
     assumeFeatures("cost");
     CostFeature f = new CostFeature();
-    FhHarness h = fhMakeWith(fhMap("apikey", AK_SECRET), null, fhF(f, fhMap(
+    FhHarness h = fhMakeWith(akSecretOpts(), null, fhF(f, fhMap(
         "rates", fhMap("episode.load:" + AK_SECRET, 7, "episode.load", 1))));
     h.op(fhOp("load").entity("episode").reqmatch(akSecret()));
     h.op(fhOp("load").entity("episode").reqmatch(akAudio()));
@@ -923,7 +928,7 @@ public class FeatureTest {
     RbacFeature rbac = new RbacFeature();
     MetricsFeature metrics = new MetricsFeature();
     CostFeature cost = new CostFeature();
-    FhHarness h = fhMakeWith(fhMap("clean", fhMap("keys", "action")), null,
+    FhHarness h = fhMakeWith(fhMap("clean", fhMap("keys", List.of("action"))), null,
         fhF(rbac, fhMap("rules", fhMap("episode.load:audio", "audio"),
             "permissions", akList("audio"))),
         fhF(metrics, null),
@@ -940,7 +945,7 @@ public class FeatureTest {
   public void actionKeys_auditSequenceUnderSensitiveKeyIsMasked() {
     assumeFeatures("audit");
     AuditFeature f = new AuditFeature();
-    FhHarness h = fhMakeWith(fhMap("clean", fhMap("keys", "seq")), null, fhF(f, null));
+    FhHarness h = fhMakeWith(fhMap("clean", fhMap("keys", List.of("seq"))), null, fhF(f, null));
     h.op(fhOp("load").entity("episode").reqmatch(akAudio()));
     assertEquals(1, f.records.size(), "expected one record");
     assertEquals("[redacted]", f.records.get(0).get("seq"));
@@ -950,7 +955,7 @@ public class FeatureTest {
   public void actionKeys_costSequenceUnderSensitiveKeyIsMasked() {
     assumeFeatures("cost");
     CostFeature f = new CostFeature();
-    FhHarness h = fhMakeWith(fhMap("clean", fhMap("keys", "seq")), null,
+    FhHarness h = fhMakeWith(fhMap("clean", fhMap("keys", List.of("seq"))), null,
         fhF(f, fhMap("rates", fhMap("*", 1))));
     h.op(fhOp("load").entity("episode").reqmatch(akAudio()));
     assertEquals("[redacted]", f.last.get("seq"));

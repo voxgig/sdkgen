@@ -209,7 +209,7 @@ public class TransferTest {
   }
 
   private static ProjectNameSDK client(Map<String, Object> binary) {
-    Map<String, Object> opts = map("base", apibase, "auth", null, "clean", map("values", SECRET));
+    Map<String, Object> opts = map("base", apibase, "auth", map("active", false), "clean", map("values", List.of(SECRET)));
     if (binary != null) {
       opts.put("feature", map("binary", binary));
     }
@@ -602,7 +602,7 @@ public class TransferTest {
   @Test
   public void aKeyedWriteIsKnownByTheDefaultHeaderWhereTheOptionIsEmpty() {
     ProjectNameSDK client = new ProjectNameSDK(RunnerSupport.atPath(map("base", apibase,
-        "auth", null, "feature", map("idempotency", map("header", "")))));
+        "auth", map("active", false), "feature", map("idempotency", map("header", "")))));
     assertTrue(Transfer.idempotent(client.getRootCtx(),
         map("method", "POST", "headers", map("Idempotency-Key", "k1"))));
     assertFalse(Transfer.idempotent(client.getRootCtx(), map("method", "POST", "headers", map())));
@@ -713,7 +713,7 @@ public class TransferTest {
     org.junit.jupiter.api.Assumptions.assumeTrue(generated instanceof Map
         && ((Map<String, Object>) generated).containsKey("timeout"),
         "the timeout feature is not in this SDK");
-    Map<String, Object> opts = map("base", apibase, "auth", null, "feature", map(
+    Map<String, Object> opts = map("base", apibase, "auth", map("active", false), "feature", map(
         "timeout", map("active", true, "ms", 50), "binary", map("idle", 1500)));
     ProjectNameSDK client = new ProjectNameSDK(RunnerSupport.atPath(opts));
     Map<String, Object> res = fetch(ctx(client, true, null), limitbase + "/trickle",

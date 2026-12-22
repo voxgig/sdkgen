@@ -411,7 +411,7 @@ final class BinaryUpload {
     Map<String, Object> binary = new LinkedHashMap<>(opts);
     binary.put("active", true);
     Map<String, Object> options = new LinkedHashMap<>();
-    options.put("auth", null);
+    options.put("auth", new LinkedHashMap<>(Map.of("active", false)));
     options.putAll(sdkopts);
     options.put("base", url);
     options.put("feature", new LinkedHashMap<>(Map.of("binary", binary)));

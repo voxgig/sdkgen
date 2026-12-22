@@ -62,9 +62,9 @@ public class ConcurrencyTest {
             "headers", new LinkedHashMap<String, Object>(),
             "json", (Supplier<Object>) () -> map("ok", true));
     return new ProjectNameSDK(RunnerSupport.atPath(map(
-        "auth", null,
+        "auth", map("active", false),
         "base", "http://concurrency.test/api",
-        "allow", map("op", "direct"),
+        "allow", map("op", List.of("direct")),
         "system", map("fetch", fetch))));
   }
 
@@ -253,7 +253,7 @@ public class ConcurrencyTest {
       Map.entry("rbac", new ConcurrentFeature(
           map("rules", map("*", "read"), "permissions", list("read")), "", "allowed")),
       Map.entry("retry", new ConcurrentFeature(
-          map("retries", 1, "minDelay", 0, "maxDelay", 0), "fail", "attempts")),
+          map("count", 1, "delay", map("min", 0, "max", 0)), "fail", "attempts")),
       Map.entry("streaming", new ConcurrentFeature(null, "", "opened")),
       Map.entry("telemetry", new ConcurrentFeature(null, "", "spans")),
       Map.entry("timeout", new ConcurrentFeature(map("ms", 1), "slow", "count")));
@@ -345,7 +345,7 @@ public class ConcurrencyTest {
   // null.
   static ProjectNameSDK concurrentFeatureClient(String name, ConcurrentFeature run) {
     Map<String, Object> opts = map(
-        "auth", null,
+        "auth", map("active", false),
         "base", "http://concurrency.test/api",
         "system", map("fetch", concurrentFetch(run.answer())));
     if (null != name) {
