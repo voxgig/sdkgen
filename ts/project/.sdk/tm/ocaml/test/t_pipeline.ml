@@ -487,7 +487,10 @@ let () =
    * something lands unless the API is public. *)
   test "prepare_auth.probe_finds_the_credential" (fun () ->
       let any = auth_probe (bound ~key:"K" ~pass:"S" (jo [("auth", auth_opts "Bearer")])) in
-      check "probe" (Option.is_none cred = Option.is_none any));
+      check "probe" (Option.is_none cred = Option.is_none any);
+      (* A primary scheme that places a credential leaves no public-API path. *)
+      if List.mem (getp first_scheme "kind") [Str "apikey"; Str "bearer"; Str "basic"] then
+        check "the probe finds the primary scheme's credential" (Option.is_some cred));
 
   test "prepare_auth.credential_placed_where_this_api_puts_it" (fun () ->
       match cred with
@@ -524,7 +527,7 @@ let () =
         check_vstr "user alone" (placed "K" None) ("Basic " ^ base64_encode "K:");
         check_vstr "blank password" (placed ~pass:"" "K" None) ("Basic " ^ base64_encode "K:");
         check "no user" (is_noval (placed ~pass:"S" "" (Some "stale")))
-      | _ -> ());
+      | _ -> check "a Basic SDK's probe finds its credential in the header" (not basic));
 
   (* Each scheme a client can choose reads its credential from the options its
    * slots bind: a key or a token as it is, a Basic user and password encoded

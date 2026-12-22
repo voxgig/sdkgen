@@ -494,6 +494,28 @@ fn plAuthAnyCredential() ?PlCred {
     return plAuthProbe(fh.bound(opts, "K", "S"));
 }
 
+// The kind of the API's primary scheme, "" where it declares none.
+fn plPrimaryKind() []const u8 {
+    const schemes = h.getp(sdk.make_config(), "schemes");
+    if (schemes != .array or 0 == schemes.array.data.items.len) return "";
+    return fh.kind_of(schemes.array.data.items[0]);
+}
+
+fn plPlaces(kind: []const u8) bool {
+    for (fh.PLACING) |k| if (std.mem.eql(u8, k, kind)) return true;
+    return false;
+}
+
+// Whether a Basic client of this user and password sends `Basic <pair>`.
+fn plBasicSends(user: []const u8, pass: ?[]const u8, pair: []const u8) bool {
+    const opts = fh.keyed(h.jo(&.{.{ "auth", plAuth("Basic") }})) orelse return false;
+    const placed = plAuthPlaced(fh.bound(opts, user, pass), null) orelse return false;
+    const enc = std.base64.standard.Encoder;
+    const buf = h.A().alloc(u8, enc.calcSize(pair.len)) catch unreachable;
+    const want = std.mem.concat(h.A(), u8, &.{ "Basic ", enc.encode(buf, pair) }) catch unreachable;
+    return h.veq(placed, h.vstr(want));
+}
+
 // Runs prepare_auth over fresh bags, seeding the credential's slot first
 // when there is a seed, and returns what is left there: null when nothing.
 fn plAuthPlaced(sdkopts: Value, seed: ?[]const u8) ?Value {
@@ -527,6 +549,8 @@ test "pipeline prepare_auth: guards missing spec" {
 test "pipeline prepare_auth: the probe finds the credential this SDK places" {
     try plAuthKeyed();
     try testing.expectEqual(plAuthAnyCredential() == null, plAuthCredential() == null);
+    // A primary scheme that places a credential leaves no public-API path.
+    if (plPlaces(plPrimaryKind())) try testing.expect(plAuthCredential() != null);
 }
 
 test "pipeline prepare_auth: apikey placed where this api puts it" {
@@ -580,6 +604,19 @@ test "pipeline prepare_auth: auth switched off drops the credential" {
     try plAuthKeyed();
     const opts = plKeyed("K", h.jo(&.{.{ "auth", h.jo(&.{ .{ "prefix", h.vstr("Bearer") }, .{ "active", h.vbool(false) } }) }})) orelse return;
     try testing.expect(null == plAuthPlaced(opts, "stale"));
+}
+
+// HTTP Basic joins the user with a password, which may be empty (RFC 7617).
+// Where the primary scheme is Basic, a probe that finds nothing fails here.
+test "pipeline prepare_auth: HTTP Basic sends the user with a blank password" {
+    if (!std.mem.eql(u8, plPrimaryKind(), "basic")) return;
+    const cred = plAuthCredential();
+    try testing.expect(cred != null and !cred.?.query and 0 == cred.?.pair.len);
+    try testing.expect(plBasicSends("K", "S", "K:S"));
+    try testing.expect(plBasicSends("K", null, "K:"));
+    try testing.expect(plBasicSends("K", "", "K:"));
+    const opts = fh.keyed(h.jo(&.{.{ "auth", plAuth("Basic") }})) orelse return error.TestUnexpectedResult;
+    try testing.expect(null == plAuthPlaced(fh.bound(opts, "", "S"), "stale"));
 }
 
 // Each scheme a client can choose reads its credential from the options its
