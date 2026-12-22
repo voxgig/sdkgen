@@ -338,7 +338,7 @@ func TestConstructionRefusesAnOptionInItsEarlierForm(t *testing.T) {
 			"feature.secrets.exchange.scope option has moved: set "+pathOf("client.scope")+" instead")
 	})
 
-	// A former path two options list names both.
+	// A former path that several options list names each of them.
 	t.Run("a former path two options list names each", func(t *testing.T) {
 		listed := map[string][]string{}
 		for id, entry := range core.OPTION {
@@ -643,9 +643,9 @@ func TestConstructionAWriteIntoTheOptionsChangesNoRequest(t *testing.T) {
 }
 
 // Whether the config itself sets a credential the first scheme reads.
-func keylessConfigured(options map[string]any) bool {
-	for id := range credential("") {
-		if value, _ := walk(options, id).(string); "" != value {
+func keylessConfigured(options map[string]any, scheme map[string]any) bool {
+	for _, id := range slotIds(scheme) {
+		if value, _ := walk(options, homeOf(pathOf(id))).(string); "" != value {
 			return true
 		}
 	}
@@ -678,7 +678,7 @@ func TestConstructionKeyless(t *testing.T) {
 	if "hmac" == scheme["kind"] {
 		t.Skip("keyless: skipped, the first scheme signs, which the hmac feature does")
 	}
-	if keylessConfigured(options) {
+	if keylessConfigured(options, scheme) {
 		t.Skip("keyless: skipped, this SDK's config sets a credential")
 	}
 
@@ -782,7 +782,7 @@ func TestConstructionKeyless401(t *testing.T) {
 	if "hmac" == scheme["kind"] {
 		t.Skip("keyless: skipped, the first scheme signs, which the hmac feature does")
 	}
-	if keylessConfigured(options) {
+	if keylessConfigured(options, scheme) {
 		t.Skip("keyless: skipped, this SDK's config sets a credential")
 	}
 

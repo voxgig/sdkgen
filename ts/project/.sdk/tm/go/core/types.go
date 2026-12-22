@@ -79,8 +79,7 @@ type OptionEntry struct {
 	derive func(options map[string]any) any
 }
 
-// OptionEarlier is a form an option took before: a value of kind From at At is
-// refused with Code, and Text says what to pass now.
+// OptionEarlier is a former form of an option, refused with Code and Text.
 type OptionEarlier struct {
 	At   string `json:"at"`
 	From string `json:"from"`
