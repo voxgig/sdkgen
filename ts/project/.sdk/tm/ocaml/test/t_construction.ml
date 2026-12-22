@@ -247,14 +247,13 @@ let () =
                | None -> failwith ("options: the " ^ was ^ " option was taken where it was")
                | Some err ->
                  check_str ("options: " ^ was ^ ": " ^ err.err_msg) err.err_code "option_moved";
-                 (* A path beneath another moved option is refused at the outer one. *)
+                 (* The deepest path set is named: this one, not a moved map above it. *)
                  let named = List.find_opt (fun (at, now) ->
                      substr_contains err.err_msg ("the " ^ at ^ " option has moved: set " ^ now ^ " instead"))
                      (List.concat_map (fun (o : option_entry) ->
                           List.map (fun at -> (at, moved_to at)) o.oe_was) entries) in
                  (match named with
-                  | Some (at, _) ->
-                    check ("options: " ^ was ^ ": " ^ err.err_msg) (was = at || starts_with was (at ^ "."))
+                  | Some (at, _) -> check_str ("options: " ^ was ^ ": " ^ err.err_msg) at was
                   | None -> failwith ("options: " ^ was ^ ": " ^ err.err_msg)));
               incr moved) e.oe_was;
           match e.oe_retired with
@@ -271,6 +270,42 @@ let () =
        | [] -> ());
       Printf.printf "options: refused %d moved, %d retired, %d required\n"
         !moved !retired (List.length required))
+
+(* Of several keys a caller may not set, construction names the deepest, and
+ * of keys as deep, the first in slot order. *)
+let () =
+  test "construction.of several refused keys the deepest is named" (fun () ->
+      let keys = List.concat_map (fun (e : option_entry) ->
+          List.map (fun was ->
+              (was, "option_moved", "the " ^ was ^ " option has moved: set " ^ moved_to was ^ " instead"))
+            e.oe_was
+          @ (match e.oe_retired with
+              | Some reason ->
+                [(e.oe_path, "option_retired",
+                  "the " ^ e.oe_path ^ " option is retired" ^ (if reason = "" then "" else ": " ^ reason))]
+              | None -> []))
+          (Array.to_list Sdk_option.entries) in
+      let depth path = List.length (String.split_on_char '.' path) in
+      (* The deeper key is set, and the shallower beside it unless the deeper
+       * sits beneath it. *)
+      let refused (shallow, _, _) (deep, code, said) =
+        let given = at_path (jo [("auth", auth_off ())]) in
+        ignore (setpath given (Str deep) (Str "x"));
+        if not (starts_with deep (shallow ^ ".")) then ignore (setpath given (Str shallow) (Str "x"));
+        match Sdk_client.make given with
+        | _ -> failwith ("options: no " ^ code ^ " error: " ^ said)
+        | exception Sdk_error_exc e ->
+          check_str ("options: the refusal " ^ e.err_msg) e.err_code code;
+          check ("options: the refusal names " ^ said ^ ": " ^ e.err_msg) (substr_contains e.err_msg said) in
+      let deeper = ref 0 and level = ref 0 in
+      List.iteri (fun i ((first, _, _) as one) ->
+          List.iteri (fun j ((later, _, _) as other) ->
+              if j > i && first <> later then begin
+                if !deeper = 0 && depth first < depth later then (refused one other; incr deeper);
+                if !level = 0 && depth first = depth later then (refused other one; incr level)
+              end) keys) keys;
+      Printf.printf "options: of keys set together, refused the deeper of %d pair(s) and the first of %d as deep\n"
+        !deeper !level)
 
 (* What a caller can write into: the copy client_options_map hands out and the
  * root context's options, at any depth. None of it reaches a request or

@@ -242,30 +242,32 @@ let moved_to (at : string) : string =
       (Array.to_list entries) in
   String.concat " or " (List.sort compare paths)
 
-(* The first option, in slot order, set in a former form, at an earlier path,
- * or where it is retired. *)
+(* The refusal for the deepest path set in a former form, at an earlier path,
+ * or at all where retired, the first in slot order of paths as deep. *)
 let refused_option (opts : value) : refusal option =
-  let rec find i =
-    if i >= size then None
-    else
-      let e = entries.(i) in
-      let earlier = match e.oe_earlier with
-        | Some er ->
-          (match walk opts (String.split_on_char '.' er.oee_at) with
-           | Noval -> None
-           | v when former v er -> Some { rf_code = er.oee_code; rf_at = er.oee_at; rf_text = er.oee_text }
-           | _ -> None)
-        | None -> None in
-      match earlier with
-      | Some r -> Some r
-      | None ->
-        match List.find_opt (fun at -> is_set opts (String.split_on_char '.' at)) e.oe_was with
-        | Some at -> Some { rf_code = "option_moved"; rf_at = at;
-                            rf_text = "has moved: set " ^ moved_to at ^ " instead" }
-        | None when e.oe_retired <> None && is_set opts e.oe_keys ->
-          Some { rf_code = "option_retired"; rf_at = e.oe_path;
-                 rf_text = "is retired" ^ (match e.oe_retired with
-                     | Some "" | None -> ""
-                     | Some reason -> ": " ^ reason) }
-        | None -> find (i + 1) in
-  find 0
+  let depth path = List.length (String.split_on_char '.' path) in
+  let refused = ref None in
+  let deeper at = match !refused with
+    | None -> true
+    | Some r -> depth r.rf_at < depth at in
+  Array.iter (fun e ->
+      (match e.oe_earlier with
+       | Some er when deeper er.oee_at ->
+         (match walk opts (String.split_on_char '.' er.oee_at) with
+          | Noval -> ()
+          | v when former v er ->
+            refused := Some { rf_code = er.oee_code; rf_at = er.oee_at; rf_text = er.oee_text }
+          | _ -> ())
+       | _ -> ());
+      List.iter (fun at ->
+          if deeper at && is_set opts (String.split_on_char '.' at) then
+            refused := Some { rf_code = "option_moved"; rf_at = at;
+                              rf_text = "has moved: set " ^ moved_to at ^ " instead" })
+        e.oe_was;
+      (match e.oe_retired with
+       | Some reason when deeper e.oe_path && is_set opts e.oe_keys ->
+         refused := Some { rf_code = "option_retired"; rf_at = e.oe_path;
+                           rf_text = "is retired" ^ (if reason = "" then "" else ": " ^ reason) }
+       | _ -> ()))
+    entries;
+  !refused
