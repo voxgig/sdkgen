@@ -410,8 +410,8 @@ static voxgig_value* bound_fetch(void* ud, voxgig_value* args) {
     "json", json_thunk(v_map()));
 }
 
-// What went out last under the scheme's name: a header's value, or a query
-// parameter's. Malloc'd; NULL where none.
+// What went out last under the scheme's name: a header's value, its name in
+// any case, or a query parameter's, its name exactly. Malloc'd; NULL where none.
 static char* credential_sent(const char* where, const char* name) {
   if (0 == strcmp(where, "query")) {
     const char* q = NULL == BOUND_URL ? NULL : strchr(BOUND_URL, '?');
@@ -452,7 +452,6 @@ static void binding(void) {
   const char* given = get_str(auth, "name");
   char name[128];
   snprintf(name, sizeof(name), "%s", NULL == given || '\0' == given[0] ? "authorization" : given);
-  for (char* c = name; '\0' != *c; c++) *c = (char)tolower((unsigned char)*c);
   if (0 == strcmp(where, "cookie")) {
     printf("binding: skipped, this SDK places its credential in a cookie\n");
     return;
@@ -469,7 +468,6 @@ static void binding(void) {
     const char* own = get_str(getp(scheme, "auth"), "name");
     char under[128];
     snprintf(under, sizeof(under), "%s", NULL == own || '\0' == own[0] ? name : own);
-    for (char* c = under; '\0' != *c; c++) *c = (char)tolower((unsigned char)*c);
     voxgig_value* opts = credential("K1", "S1", scheme);
     place(opts, "auth.scheme", v_clone(getp(scheme, "name")), false);
     place(opts, "base", v_str(KEYLESS_BASE), false);

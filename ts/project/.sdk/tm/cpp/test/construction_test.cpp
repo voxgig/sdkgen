@@ -594,7 +594,7 @@ static void binding() {
                                             : getp(sdktest::atHome(getp(makeConfig(), "options")), "auth");
   std::string where = textOf(getp(auth, "in"));
   if (where.empty()) where = "header";
-  std::string name = lower(textOf(getp(auth, "name")));
+  std::string name = textOf(getp(auth, "name"));
   if (name.empty()) name = "authorization";
   if ("cookie" == where) {
     std::cout << "binding: skipped, this SDK places its credential in a cookie\n";
@@ -606,8 +606,8 @@ static void binding() {
     last->second = Struct::clone(getp(vs::getelem(args, Value(int64_t(1))), "headers"));
     return fh::fhResponse(200, vmap(), vmap({{"content-type", Value("application/json")}}));
   };
-  // What went out last under a name: a header's value, or a query
-  // parameter's; empty where none.
+  // What went out last under a name: a header's value, its name in any case,
+  // or a query parameter's, its name exactly; empty where none.
   auto sent = [&](const std::string& under) -> std::string {
     if ("query" == where) {
       const std::string& url = last->first;
@@ -622,7 +622,7 @@ static void binding() {
     }
     if (last->second.is_map()) {
       for (const auto& kv : *last->second.as_map()) {
-        if (lower(kv.first) == under) return textOf(kv.second);
+        if (lower(kv.first) == lower(under)) return textOf(kv.second);
       }
     }
     return "";
@@ -633,7 +633,7 @@ static void binding() {
     std::string kind = textOf(getp(scheme, "kind"));
     if (!sdktest::kinded(scheme, sdktest::PLACING) || sdktest::placed(scheme) != where) continue;
     // A scheme names its own header or parameter, else takes the primary's.
-    std::string under = lower(textOf(getp(getp(scheme, "auth"), "name")));
+    std::string under = textOf(getp(getp(scheme, "auth"), "name"));
     if (under.empty()) under = name;
     Value opts = sdktest::credential("K1", "S1", scheme);
     sdktest::placeAt(opts, "auth.scheme", getp(scheme, "name"));

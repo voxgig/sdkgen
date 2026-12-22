@@ -386,11 +386,12 @@ fn placement() -> (String, String) {
         _ => getp(&at_home(&getp(&config, "options")), "auth"),
     };
     let place = get_str(&auth, "in").filter(|w| !w.is_empty()).unwrap_or_else(|| "header".to_string());
-    let name = get_str(&auth, "name").unwrap_or_else(|| "authorization".to_string()).to_lowercase();
+    let name = get_str(&auth, "name").unwrap_or_else(|| "authorization".to_string());
     (place, name)
 }
 
-// What went out under the scheme's name: a header's value, or a query parameter's.
+// What went out under the scheme's name: a header's value, its name in any
+// case, or a query parameter's, its name exactly.
 fn credential_sent(sent: &Sent, place: &str, name: &str) -> Option<String> {
     let sent = sent.borrow();
     let (url, headers) = sent.last()?;
@@ -400,7 +401,7 @@ fn credential_sent(sent: &Sent, place: &str, name: &str) -> Option<String> {
             pair.split_once('=').filter(|(key, _)| *key == name).map(|(_, value)| value.to_string())
         });
     }
-    headers.iter().find(|(header, _)| header == name).map(|(_, value)| value.clone())
+    headers.iter().find(|(header, _)| header.eq_ignore_ascii_case(name)).map(|(_, value)| value.clone())
 }
 
 // Each scheme that places a credential where the primary does reads it from
