@@ -4,7 +4,7 @@ mod common;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use common::at_path;
+use common::{at_path, credential, place};
 use RUSTCRATE::core::helpers::{get_str, getp, ja, jo, json_thunk, setp, vfn};
 use RUSTCRATE::core::types::FetcherFn;
 use RUSTCRATE::feature::hmac::{crypto, hmac, signing_format};
@@ -115,7 +115,7 @@ struct Over {
     statuses: Vec<i64>,
     seam: Value,
     test: bool,
-    apikey: String,
+    id: String,
     secret: String,
 }
 
@@ -126,7 +126,7 @@ impl Default for Over {
             statuses: vec![200],
             seam: jo(vec![("now", Value::Num(NOW)), ("nonce", Value::str(NONCE))]),
             test: true,
-            apikey: APIKEY.to_string(),
+            id: APIKEY.to_string(),
             secret: SECRET.to_string(),
         }
     }
@@ -156,19 +156,51 @@ fn client(over: Over) -> (Result<Rc<ProjectNameSDK>, String>, Rc<RefCell<Vec<Sen
     let system = over.seam.clone();
     let system = if let Value::Map(_) = system { system } else { Value::empty_map() };
     setp(&system, "fetch", fetch);
-    let opts = jo(vec![
-        ("test", jo(vec![("active", Value::Bool(over.test))])),
-        ("apikey", Value::str(over.apikey)),
-        ("secret", Value::str(over.secret)),
-        ("base", Value::str(BASE)),
-        ("prefix", Value::str("")),
-        ("suffix", Value::str("")),
-        ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
-        ("auth", jo(vec![("scheme", getp(&scheme(), "name"))])),
-        ("system", system),
-        ("feature", over.feature),
-    ]);
+    let opts = signer(over.test, &over.id, &over.secret, BASE);
+    place(&opts, "system", system, false);
+    place(&opts, "feature", unmocked(over.feature), false);
     (ProjectNameSDK::new(at_path(&opts)).map_err(|e| e.msg.clone()), sent)
+}
+
+// Test mode answers from the mock unless the test feature is switched off,
+// as these clients' own transport must answer.
+fn unmocked(feature: Value) -> Value {
+    if getp(&getp(&config(), "feature"), "test").is_noval() {
+        return feature;
+    }
+    let off = || jo(vec![("active", Value::Bool(false))]);
+    match &feature {
+        Value::List(items) => {
+            let mut items = items.borrow().clone();
+            let test = off();
+            setp(&test, "name", Value::str("test"));
+            items.push(test);
+            Value::list(items)
+        }
+        Value::Map(given) => {
+            let out = jo(vec![("test", off())]);
+            for (key, val) in given.borrow().iter() {
+                setp(&out, key, val.clone());
+            }
+            out
+        }
+        _ => feature,
+    }
+}
+
+// The options of a client of the hmac scheme: its key id and secret at the
+// options the scheme binds, and no path around the request's own.
+fn signer(test: bool, id: &str, secret: &str, base: &str) -> Value {
+    let opts = credential(Value::str(id), Value::str(secret), Some(&scheme()));
+    for (path, val) in [
+        ("test", jo(vec![("active", Value::Bool(test))])),
+        ("base", Value::str(base)),
+        ("path", jo(vec![("prefix", Value::str("")), ("suffix", Value::str(""))])),
+        ("auth", jo(vec![("scheme", getp(&scheme(), "name"))])),
+    ] {
+        place(&opts, path, val, false);
+    }
+    opts
 }
 
 // The client signing with the format given in place of its API's.
@@ -226,8 +258,7 @@ fn record(sdk: &Rc<ProjectNameSDK>) -> (i64, i64) {
 fn retry() -> Value {
     jo(vec![
         ("active", Value::Bool(true)),
-        ("minDelay", Value::Num(1.0)),
-        ("maxDelay", Value::Num(1.0)),
+        ("delay", jo(vec![("min", Value::Num(1.0)), ("max", Value::Num(1.0))])),
         ("jitter", Value::Bool(false)),
     ])
 }
@@ -390,17 +421,9 @@ fn a_redirect_on_the_same_origin_is_signed_afresh_for_its_own_path() {
         }
     });
 
-    let sdk = ProjectNameSDK::new(at_path(&jo(vec![
-        ("test", jo(vec![("active", Value::Bool(false))])),
-        ("apikey", Value::str(APIKEY)),
-        ("secret", Value::str(SECRET)),
-        ("base", Value::str(format!("http://127.0.0.1:{}", port))),
-        ("prefix", Value::str("")),
-        ("suffix", Value::str("")),
-        ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
-        ("auth", jo(vec![("scheme", getp(&scheme(), "name"))])),
-        ("feature", jo(vec![("hmac", active())])),
-    ]))).map_err(|e| e.msg.clone()).unwrap();
+    let opts = signer(false, APIKEY, SECRET, &format!("http://127.0.0.1:{}", port));
+    place(&opts, "feature", jo(vec![("hmac", active())]), false);
+    let sdk = ProjectNameSDK::new(at_path(&opts)).map_err(|e| e.msg.clone()).unwrap();
     signing_as(&sdk, &vendor_format());
     let res = sdk.direct(jo(vec![("method", Value::str("GET")), ("path", Value::str("/first"))]))
         .expect("direct");
@@ -459,17 +482,9 @@ fn a_redirect_chain_that_has_left_its_first_origin_is_never_signed_again() {
         });
     }
 
-    let sdk = ProjectNameSDK::new(at_path(&jo(vec![
-        ("test", jo(vec![("active", Value::Bool(false))])),
-        ("apikey", Value::str(APIKEY)),
-        ("secret", Value::str(SECRET)),
-        ("base", Value::str(format!("http://127.0.0.1:{}", home_port))),
-        ("prefix", Value::str("")),
-        ("suffix", Value::str("")),
-        ("allow", jo(vec![("op", Value::str("direct,graphql"))])),
-        ("auth", jo(vec![("scheme", getp(&scheme(), "name"))])),
-        ("feature", jo(vec![("hmac", active())])),
-    ]))).map_err(|e| e.msg.clone()).unwrap();
+    let opts = signer(false, APIKEY, SECRET, &format!("http://127.0.0.1:{}", home_port));
+    place(&opts, "feature", jo(vec![("hmac", active())]), false);
+    let sdk = ProjectNameSDK::new(at_path(&opts)).map_err(|e| e.msg.clone()).unwrap();
     signing_as(&sdk, &vendor_format());
     let res = sdk.direct(jo(vec![("method", Value::str("GET")), ("path", Value::str("/first"))]))
         .expect("direct");
@@ -623,7 +638,7 @@ fn a_test_client_without_its_credentials_is_sent_unsigned() {
     if skipped(no_scheme()) {
         return;
     }
-    let (sdk, sent) = client(Over { apikey: String::new(), secret: String::new(), ..Over::default() });
+    let (sdk, sent) = client(Over { id: String::new(), secret: String::new(), ..Over::default() });
     let sdk = sdk.unwrap();
     assert!(ok(&direct(&sdk, "GET", None, Value::Noval)));
     assert_eq!(sent.borrow()[0].header(&header()), None);
@@ -649,7 +664,7 @@ fn neither_a_credential_nor_a_signature_reaches_a_diagnostic() {
     }
     let canary = ["CANARY-ID-r4t7y1u3i9", "CANARY-SECRET-o2p5a8s1d4"];
     let (sdk, sent) = client(Over {
-        apikey: canary[0].to_string(),
+        id: canary[0].to_string(),
         secret: canary[1].to_string(),
         statuses: vec![200, 401, 200, 401],
         ..Over::default()

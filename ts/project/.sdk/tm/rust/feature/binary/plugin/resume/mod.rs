@@ -14,6 +14,7 @@ use crate::core::helpers::{get_str, getp, setp};
 use crate::core::response::{header_value, Response};
 use crate::feature::binary::{ChunkSink, Expect, Hasher, Owner, ResumeEnv, ResumePlugin};
 use crate::utility::binary::{aborted, sdk_error};
+use crate::utility::option::feature_path;
 use crate::utility::transfer::{answered_file, body_failure, content_coding, content_range, numeric_option, stopped};
 use crate::utility::voxgigstruct::Value;
 
@@ -88,7 +89,7 @@ struct Run<'a> {
     total: Option<u64>,
     offset: u64,
     cap: Option<u64>,
-    cap_name: &'static str,
+    cap_name: String,
     hash: Option<Box<dyn Hasher>>,
     part: Option<Part>,
 }
@@ -160,7 +161,7 @@ impl<'a> Run<'a> {
         self.offset = 0;
         self.total = ex.length;
         self.cap = ex.cap;
-        self.cap_name = ex.cap_name;
+        self.cap_name = ex.cap_name.clone();
         self.etag = header_value(headers, "etag").trim().to_string();
         Ok(ex.digest.clone())
     }
@@ -361,7 +362,7 @@ impl ResumePlugin for Plugin {
             total: expect.length,
             offset: 0,
             cap: expect.cap,
-            cap_name: expect.cap_name,
+            cap_name: expect.cap_name.clone(),
             hash: None,
             part: None,
         };
@@ -385,7 +386,8 @@ impl ResumePlugin for Plugin {
                     run.out.keep();
                     return Err(err(
                         "binary_digest_required",
-                        "The server offered no digest of the whole file with the rest of it, and this SDK requires one (option requireDigest).",
+                        &format!("The server offered no digest of the whole file with the rest of it, and this \
+                            SDK requires one (option {}).", feature_path("binary", "requireDigest")),
                     ));
                 }
                 run.part_of(&headers)?;

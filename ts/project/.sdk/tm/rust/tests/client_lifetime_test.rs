@@ -60,15 +60,14 @@ fn client_freed_context_sends_nothing() {
     });
     let opts = jo(vec![
         ("base", Value::str("http://127.0.0.1:1")),
-        ("auth", Value::Null),
+        ("auth", jo(vec![("active", Value::Bool(false))])),
         ("system", jo(vec![("fetch", fetch)])),
     ]);
     if present("retry") {
         setp(&opts, "feature", jo(vec![("retry", jo(vec![
             ("active", Value::Bool(true)),
-            ("retries", Value::Num(1.0)),
-            ("minDelay", Value::Num(0.0)),
-            ("maxDelay", Value::Num(0.0)),
+            ("count", Value::Num(1.0)),
+            ("delay", jo(vec![("min", Value::Num(0.0)), ("max", Value::Num(0.0))])),
         ]))]));
     }
     let client = ProjectNameSDK::new(at_path(&opts)).unwrap_or_else(|err| panic!("no client: {}", err.msg));

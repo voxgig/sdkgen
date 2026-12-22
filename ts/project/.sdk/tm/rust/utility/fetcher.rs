@@ -548,7 +548,7 @@ fn default_http_fetch(
     ]))
 }
 
-// A raw body as its bytes, read no further than one byte past maxBuffer, and
+// A raw body as its bytes, read no further than one byte past limit.buffer, and
 // not at all when its declared length is already past it: the raw reader
 // refuses either. Text stays a string; other bytes are a list of byte values.
 fn raw_response(
@@ -692,7 +692,7 @@ pub fn fetcher_util(
         // Caller-supplied transport: called with [url, fetchdef]; returns a
         // transport-shaped response map (an "__err__" entry signals failure).
         // It is a function of values, which hold no reader: a body that
-        // streams reaches it read whole, within maxBuffer, as a Phase 1 body.
+        // streams reaches it read whole, within limit.buffer, as a Phase 1 body.
         let plan = ctx.plan.borrow().clone();
         if let Some(plan) = plan {
             use std::io::Read;

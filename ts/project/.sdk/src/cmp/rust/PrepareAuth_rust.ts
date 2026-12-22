@@ -105,7 +105,7 @@ ${withBasic ? `use crate::utility::clean::{base64_encode, clean_add};
 ` : 'header' === spec.where ? `use crate::utility::clean::clean_add;
 ` : ''}${'cookie' === spec.where ? `use crate::utility::prepare_headers::cookie_keep;
 ` : ''}${'header' === spec.where ? `use crate::utility::param::call_args;
-` : ''}use crate::utility::option::{entry, option, option_at, secrets_active, DERIVED};
+` : ''}use crate::utility::option::{auth_scheme, entry, option, option_at, secrets_active, slot_option};
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
@@ -153,7 +153,7 @@ ${'header' !== spec.where ? '' : `    if !sent {
 `}    let mark = if sent {
         jo(vec![("sent", Value::Bool(true))])
     } else {
-        let needs = match getp(&option(ctx, &DERIVED.scheme), "needs") {
+        let needs = match getp(&auth_scheme(ctx), "needs") {
             Value::List(items) => Value::List(items),
             _ => getp(&ctx.config.borrow(), "needs"),
         };
@@ -169,10 +169,9 @@ ${'header' !== spec.where ? '' : `    if !sent {
             })
             .cloned()
             .collect();
-        let auth = option(ctx, entry("auth"));
         jo(vec![
             ("sent", Value::Bool(false)),
-            ("off", Value::Bool(auth.is_noval() || auth.is_null())),
+            ("off", Value::Bool(Value::Bool(false) == option(ctx, entry("auth.active")))),
             ("needs", ja(needs)),
             ("unset", ja(unset)),
         ])
@@ -212,13 +211,14 @@ ${'header' !== spec.where ? '' : `
         return Ok(spec);
     }
 `}
-    // Public APIs that need no auth omit the options.auth block entirely.
-    let auth = option(ctx, entry("auth"));
-    if auth.is_noval() || auth.is_null() {
+    // A client with auth switched off sends no credential.
+    if Value::Bool(false) == option(ctx, entry("auth.active")) {
         ${clear(spec.where, 'CRED_NAME')};
         credential_mark(ctx, false);
         return Ok(spec);
     }
+
+    let scheme = auth_scheme(ctx);
 ${signedBlock(spec.signed, spec.where)}
     let name = auth_name(ctx);
 
@@ -227,9 +227,9 @@ ${signedBlock(spec.signed, spec.where)}
         ${clear(spec.where, 'CRED_NAME')};
     }
 
-    let apikey = option(ctx, entry("apikey"));
+    let cred = slot_option(ctx, &scheme, None);
 
-    let skip = match &apikey {
+    let skip = match &cred {
         Value::Noval | Value::Null => true,
         Value::Str(s) => s.is_empty(),
         _ => false,
@@ -237,32 +237,23 @@ ${signedBlock(spec.signed, spec.where)}
 `
 
   const basicBlock = !withBasic ? '' : `
-    // True HTTP Basic Auth joins the two credentials, base64-encoded - a single
-    // token in the header (the branch below) can never authenticate against
-    // an API that actually checks \`Authorization: Basic base64(user:pass)\`.
-    // The password may be empty (RFC 7617): Lob, for one, documents the key as
-    // the user with a blank password (\`curl -u key:\`).
-    if let Value::Bool(true) = option(ctx, entry("auth.basic")) {
-        let secret = option(ctx, entry("password"));
-
-        let no_secret = match &secret {
-            Value::Noval | Value::Null => true,
-            Value::Str(s) => s.is_empty(),
-            _ => false,
+    // HTTP Basic joins the user and the password, base64-encoded. The password
+    // may be empty (RFC 7617): Lob, for one, documents the key as the user with
+    // a blank password (\`curl -u key:\`).
+    if Value::str("basic") == getp(&scheme, "kind") {
+        let pass = match slot_option(ctx, &scheme, Some("pass")) {
+            Value::Str(s) => s,
+            _ => String::new(),
         };
 
         if skip {
             ${clear(spec.where, '&name')};
         } else {
-            let apikey_val = match &apikey {
+            let cred_val = match &cred {
                 Value::Str(s) => s.clone(),
                 _ => String::new(),
             };
-            let secret_val = match &secret {
-                Value::Str(s) if !no_secret => s.clone(),
-                _ => String::new(),
-            };
-            let b64 = base64_encode(format!("{}:{}", apikey_val, secret_val).as_bytes());
+            let b64 = base64_encode(format!("{}:{}", cred_val, pass).as_bytes());
             // The joined, encoded pair is a wire form neither credential's own
             // registration covers.
             clean_add(ctx, &b64);
@@ -307,11 +298,9 @@ ${place(spec.where)}
 // A signing scheme places no credential: the hmac feature signs each attempt.
 function signedBlock(signed: boolean, where: string): string {
   return !signed ? '' : `
-    if let Value::Str(kind) = getp(&option(ctx, &DERIVED.scheme), "kind") {
-        if "hmac" == kind {
-            ${clear(where, 'CRED_NAME')};
-            return Ok(spec);
-        }
+    if Value::str("hmac") == getp(&scheme, "kind") {
+        ${clear(where, 'CRED_NAME')};
+        return Ok(spec);
     }
 `
 }
@@ -371,40 +360,40 @@ fn set_cookie(headers: &Value, name: &str, value: Option<&str>) {
 
 function place(where: string): string {
   if ('query' === where) {
-    return `        let apikey_val = match &apikey {
+    return `        let cred_val = match &cred {
             Value::Str(s) => s.clone(),
             _ => String::new(),
         };
         // No prefix: a query parameter carries the raw credential.
-        setp(&query, &name, Value::str(apikey_val));`
+        setp(&query, &name, Value::str(cred_val));`
   }
 
   if ('cookie' === where) {
-    return `        let apikey_val = match &apikey {
+    return `        let cred_val = match &cred {
             Value::Str(s) => s.clone(),
             _ => String::new(),
         };
         // Spliced in, replacing an earlier pair of the same name, beside any
         // cookie the caller set.
-        set_cookie(&headers, &name, Some(apikey_val.as_str()));`
+        set_cookie(&headers, &name, Some(cred_val.as_str()));`
   }
 
   return `        let auth_prefix = match option(ctx, entry("auth.prefix")) {
             Value::Str(s) => s,
             _ => String::new(),
         };
-        let apikey_val = match &apikey {
+        let cred_val = match &cred {
             Value::Str(s) => s.clone(),
             _ => String::new(),
         };
         // Empty prefix (raw apiKey credential) must not add a leading space.
         if auth_prefix.is_empty() {
-            setp(&headers, &name, Value::str(apikey_val));
+            setp(&headers, &name, Value::str(cred_val));
         } else {
             setp(
                 &headers,
                 &name,
-                Value::str(format!("{} {}", auth_prefix, apikey_val)),
+                Value::str(format!("{} {}", auth_prefix, cred_val)),
             );
         }`
 }

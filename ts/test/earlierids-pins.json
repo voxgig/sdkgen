@@ -107,13 +107,6 @@
     ],
     "reason": "pending: the port of rb to the option table of sdkgen 5"
   },
-  "rust": {
-    "components": [
-      "ReadmeHowto_rust",
-      "utility_rust"
-    ],
-    "reason": "pending: the port of rust to the option table of sdkgen 5"
-  },
   "scala": {
     "components": [
       "ReadmeHowto_scala",

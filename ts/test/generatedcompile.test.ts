@@ -5101,93 +5101,6 @@ int main() {
     },
   },
   {
-    target: 'rust',
-    needs: 'cargo',
-    probe: 'tests/authnull_probe.rs',
-    source: `#![allow(unused_imports)]
-use std::cell::RefCell;
-use std::rc::Rc;
-
-use demo_sdk::core::helpers::{getp, ja, jo, json_thunk, to_map};
-use demo_sdk::utility::voxgigstruct as vs;
-use demo_sdk::{DemoEntity, DemoSDK, Value};
-
-// Returns (header present, header value, transport was reached).
-//
-// The third matters as much as the first: if the suppressed path fails before
-// the transport runs, "no header" is indistinguishable from a successful
-// suppression, and this would pass on a broken SDK. The baseline cannot catch
-// that, since it exercises different options.
-fn wire(opts: Vec<(&str, Value)>) -> (bool, Value, bool) {
-    let seen: Rc<RefCell<Value>> = Rc::new(RefCell::new(Value::Noval));
-    let called: Rc<RefCell<bool>> = Rc::new(RefCell::new(false));
-    let s = seen.clone();
-    let c = called.clone();
-    let mock = Value::func(move |_inj, args, _r, _st| {
-        *c.borrow_mut() = true;
-        let init = vs::get_elem(args, &Value::Num(1.0), Value::Noval);
-        *s.borrow_mut() = getp(&init, "headers");
-        jo(vec![
-            ("status", Value::Num(200.0)),
-            ("statusText", Value::str("OK")),
-            ("headers", Value::empty_map()),
-            ("json", json_thunk(jo(vec![("id", Value::str("p1"))]))),
-        ])
-    });
-
-    let mut all = opts;
-    all.push(("base", Value::str("http://localhost:8080")));
-    all.push(("system", jo(vec![("fetch", mock)])));
-    let client = DemoSDK::new(jo(all)).unwrap();
-    let _ = client.planet(Value::Noval).create(jo(vec![("name", Value::str("p1"))]), Value::Noval);
-
-    let h = seen.borrow().clone();
-    let auth = match &h {
-        Value::Map(m) => m.borrow().get("authorization").cloned(),
-        _ => None,
-    };
-    let was_called = *called.borrow();
-    (auth.is_some(), auth.unwrap_or(Value::Noval), was_called)
-}
-
-#[test]
-fn authnull_probe() {
-    // Baseline: an ordinary apikey must be sent, else this proves nothing.
-    let (had, val, called) = wire(vec![("apikey", Value::str("OPTKEY01"))]);
-    assert!(called, "baseline broken: the request never reached the transport");
-    assert!(had, "baseline broken: an ordinary apikey was not sent");
-    assert_eq!(val, Value::str("OPTKEY01"));
-
-    // The suppression, against an explicit credential.
-    let (had2, val2, called2) = wire(vec![
-        ("apikey", Value::str("OPTKEY01")),
-        ("auth", Value::Null),
-    ]);
-    assert!(called2,
-        "the request never reached the transport, so nothing was proved about \\
-         suppression - the suppressed path failed earlier");
-    assert!(!had2, "auth null did not suppress the credential - sent {:?}", val2);
-
-    // And it survives validation rather than becoming the optspec default.
-    let client = DemoSDK::new(jo(vec![
-        ("apikey", Value::str("OPTKEY01")),
-        ("auth", Value::Null),
-    ])).unwrap();
-    let om = client.options_map();
-    let a = match &om {
-        Value::Map(m) => m.borrow().get("auth").cloned(),
-        _ => None,
-    };
-    assert_eq!(a, Some(Value::Null), "options.auth is {:?}, not Null", a);
-}
-`,
-    exec: (sdkroot) => {
-      const cargo = toolchain('cargo')
-      if (null == cargo) return null
-      return run(cargo, ['test', '--test', 'authnull_probe'], sdkroot)
-    },
-  },
-  {
     target: 'kotlin',
     needs: 'gradle (which resolves the Kotlin plugin from the network)',
     probe: 'test/AuthNullProbe.kt',
@@ -6253,7 +6166,7 @@ const AUTHNULL_NOT_APPLICABLE = ['go-cli', 'go-mcp', 'py-data']
 
 // Targets that refuse `auth: null` and switch auth off with `auth.active`,
 // which their own lanes pin.
-const AUTHNULL_REFUSED = ['ts', 'js']
+const AUTHNULL_REFUSED = ['ts', 'js', 'rust']
 
 
 // The lists above are only worth having if something holds them to the
@@ -7580,8 +7493,76 @@ const MIGRATION_TESTS: Record<string, string> = {
 }
 
 
-// The ts and js constructors refuse every key the migration page lists. A
-// target joins with a probe of its own language.
+const RUST_MIGRATION_PROBE = `use std::fs;
+
+use SDK_CRATE::core::helpers::{getp, jo, vfn};
+use SDK_CRATE::utility::voxgigstruct::{jsonify, JsonFlags};
+use SDK_CRATE::{json_parse, SDK_TYPE, Value};
+
+fn live(node: Value) -> Value {
+    match &node {
+        Value::Str(s) if "#FN" == s => vfn(|_| Value::Noval),
+        Value::Map(m) => {
+            let keys: Vec<String> = m.borrow().keys().cloned().collect();
+            for key in keys {
+                let val = m.borrow().get(&key).cloned().unwrap_or(Value::Noval);
+                m.borrow_mut().insert(key, live(val));
+            }
+            node
+        }
+        Value::List(l) => {
+            let items: Vec<Value> = l.borrow().iter().cloned().map(live).collect();
+            *l.borrow_mut() = items;
+            node
+        }
+        _ => node,
+    }
+}
+
+#[test]
+fn migration_probe() {
+    let text = fs::read_to_string("migration-cases.json").expect("migration-cases.json");
+    let Value::List(cases) = json_parse(&text).expect("the cases parse") else {
+        panic!("migration-cases.json holds no list of cases");
+    };
+    let flags = JsonFlags { indent: 0, offset: 0 };
+    for c in cases.borrow().iter() {
+        let name = getp(c, "name");
+        let out = match SDK_TYPE::new(live(getp(c, "opts"))) {
+            Ok(_) => jo(vec![("name", name), ("made", Value::Bool(true))]),
+            Err(err) => jo(vec![
+                ("name", name),
+                ("code", Value::str(err.code.clone())),
+                ("message", Value::str(err.msg.clone())),
+            ]),
+        };
+        println!("migration {}", jsonify(&out, Some(&flags)));
+    }
+}
+`
+
+const MIGRATION_TIMEOUT_MS = 30 * 60 * 1000
+
+// Each target's probe, written into its SDK, and the commands that build and
+// run it, the last printing a line per case; null without the toolchain.
+const MIGRATION_PROBES: Record<string, (sdkroot: string) => ProbeCmd[] | null> = {
+  rust: (sdkroot) => {
+    const cmd = cargoTest(['--test', 'migration_probe', '--', '--nocapture'])
+    if (null == cmd) return null
+    const crate = /\[lib\]\s*name = "(\w+)"/.exec(
+      Fs.readFileSync(Path.join(sdkroot, 'Cargo.toml'), 'utf8'))?.[1]
+    const sdk = /^pub struct (\w+SDK) \{/m.exec(
+      Fs.readFileSync(Path.join(sdkroot, 'core', 'sdk.rs'), 'utf8'))?.[1]
+    ok(null != crate && null != sdk, 'rust: the SDK names no crate or client type')
+    Fs.writeFileSync(Path.join(sdkroot, 'tests', 'migration_probe.rs'),
+      RUST_MIGRATION_PROBE.replace(/SDK_CRATE/g, crate!).replace(/SDK_TYPE/g, sdk!))
+    return [cmd]
+  },
+}
+
+
+// The ts and js constructors refuse every key the migration page lists, and
+// so does each client of MIGRATION_PROBES, through a probe of its own.
 describe('a client refuses each option key 5.0.0 moves, retypes or retires', () => {
 
   let tmp = ''
@@ -7630,6 +7611,31 @@ describe('a client refuses each option key 5.0.0 moves, retypes or retires', () 
         ok(ran.ok, target + ': the migration probe failed:\n' + tail(ran.out, 60))
         deepStrictEqual(migrationFailures(cases, ran.out), [],
           target + ': ' + cases.length + ' case(s), probe output:\n' + tail(ran.out))
+      })
+    }
+  }
+
+  for (const target of Object.keys(MIGRATION_PROBES)) {
+    for (const [group, title] of Object.entries(MIGRATION_TESTS)) {
+      test(target + ': ' + title, async (t) => {
+        const cases = migrationCases(migration(target), group)
+        ok(cases.some((c) => null != c.code), target + ': no ' + group + ' option to refuse')
+        strictEqual(new Set(cases.map((c) => c.name)).size, cases.length,
+          target + ': two cases share a name')
+
+        const sdkroot = await sdkFor(target)
+        const cmds = MIGRATION_PROBES[target](sdkroot)
+        if (null == cmds) return t.skip('no usable ' + target + ' toolchain here')
+        Fs.writeFileSync(Path.join(sdkroot, 'migration-cases.json'), JSON.stringify(cases))
+
+        let out = ''
+        for (const cmd of cmds) {
+          const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env, MIGRATION_TIMEOUT_MS)
+          ok(ran.ok, target + ': the migration probe failed:\n' + tail(ran.out, 60))
+          out = ran.out
+        }
+        deepStrictEqual(migrationFailures(cases, out), [],
+          target + ': ' + cases.length + ' case(s), probe output:\n' + tail(out))
       })
     }
   }

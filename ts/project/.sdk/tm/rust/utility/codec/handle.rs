@@ -42,7 +42,7 @@ impl<E: ProjectNameEntityBase + 'static> BinaryHandle<E> {
         &self.slot
     }
 
-    // The whole body, or one range of it, within maxBuffer.
+    // The whole body, or one range of it, within limit.buffer.
     pub fn bytes(&self, opts: Value, ctrl: impl Into<BinaryCtrl>) -> Result<Vec<u8>, ProjectNameError> {
         let ctrl = ctrl.into();
         let ext = self.entity.binary_ext();

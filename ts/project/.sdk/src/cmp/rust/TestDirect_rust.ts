@@ -125,17 +125,16 @@ const TestDirect = cmp(function TestDirect(props: any) {
     ? `\n        (${lit(ENVVAR.apikey)}, Value::str("")),${authSecret ? `\n        (${lit(ENVVAR.secret)}, Value::str("")),` : ''}`
     : ''
   const apikeyLiveField = authActive
-    ? `("apikey", getp(&env, ${lit(ENVVAR.apikey)}))${authSecret ? `, ("secret", getp(&env, ${lit(ENVVAR.secret)}))` : ''}`
+    ? `credential(getp(&env, ${lit(ENVVAR.apikey)}), ${authSecret ? `getp(&env, ${lit(ENVVAR.secret)})` : 'Value::Noval'}, None)`
     : ''
 
   const svars = fact(model.main[KIT], 'server')
   const serverEnvEntry = svars
     .map((v: any) => `\n        (${lit(ENVVAR.server[v.name])}, Value::str(${lit(v.dflt)})),`).join('')
   const serverLiveEntry = 0 === svars.length ? '' :
-    `("server", jo(vec![${svars
-      .map((v: any) => `(${lit(v.name)}, getp(&env, ${lit(ENVVAR.server[v.name])}))`).join(', ')}]))`
-  const serverLiveField = '' === serverLiveEntry ? '' :
-    ('' === apikeyLiveField ? serverLiveEntry : ', ' + serverLiveEntry)
+    `jo(vec![("server", jo(vec![("variable", jo(vec![${svars
+      .map((v: any) => `(${lit(v.name)}, getp(&env, ${lit(ENVVAR.server[v.name])}))`).join(', ')}]))]))])`
+  const serverLiveField = '' === serverLiveEntry ? '' : ',\n                ' + serverLiveEntry
 
   const opnames = Object.keys(entity.op || {})
   const hasLoad = opnames.includes('load')
@@ -236,7 +235,7 @@ fn ${evar}_direct_setup(mockres: Value) -> ${entity.Name}DirectSetup {
         let client = ${model.const.Name}SDK::new(at_path(&to_map(&vs::merge(
             &ja(vec![
                 live_client_options(),
-                jo(vec![${apikeyLiveField}${serverLiveField}]),
+                ${'' === apikeyLiveField ? 'Value::empty_map()' : apikeyLiveField}${serverLiveField},
             ]),
             None,
         ))))
@@ -281,7 +280,7 @@ ${exampleIds.map(([key, ex]) => `        if getp(&idmap, ${lit(key)}).is_noval()
     });
 
     let client = ${model.const.Name}SDK::new(at_path(&jo(vec![
-        ("auth", Value::Null),
+        ("auth", jo(vec![("active", Value::Bool(false))])),
         ("base", Value::str("http://localhost:8080")),
         ("system", jo(vec![("fetch", mock_fetch)])),
     ])))
