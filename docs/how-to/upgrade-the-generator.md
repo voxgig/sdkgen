@@ -4751,21 +4751,40 @@ because another option holds the name.
 A target in a package, or one a project defines, reads its options through
 the table its `Schema` carries, and declares `provides: { option: 5 }`. A
 package that ships one raises `engines.sdkgen` in its manifest to
-`>=5.0.0`; `package check` reports a target that declares another table
-as the error `target-option-contract`.
+`>=5.0.0`, and its `peerDependencies` and `devDependencies` ranges on
+`@voxgig/sdkgen` with it: `package update` raises a project's
+`@voxgig/sdkgen` only as far as the package's peer range asks, and the
+package's own tests run on the release its development range installs.
+`package check` reports a target that declares another table as the error
+`target-option-contract`.
 
 What a port changes, beside the keys the preceding parts list:
 
 - `clientOptions(model)` gives the rows of `optionDocs(model)`. A
   component that printed a row's `kind` reads its `type`.
-- `credentialIds(model)` names the options the primary scheme reads, its
-  credential first. A component that printed `apikey` or `password` reads
-  the ids there, and their keys through `optionPath` or `optionPairs`.
+- `credentialIds(model)` lists the active options the primary scheme
+  binds, in slot order, and leaves out any the model retires. A component
+  that printed `apikey` or `password` reads the ids there, and their keys
+  through `optionPath` or `optionPairs`. A component that needs one slot,
+  such as Basic's user or a signing key's id, reads it from the scheme's
+  `slot` map, not from a position in that list.
+- `optionPath(model, 'apikey')`, `optionPath(model, 'password')` and
+  `optionPairs` name an option only where the model has an active record
+  by that id. The 4.x ids no longer read as the primary scheme's slots, so
+  a component reads the scheme's own ids. The mapping that read them so
+  while the bundled targets moved to the table is gone from 5.0.0.
+  <!-- TODO(merge): the mapping goes when the rust, c and cpp branch merges; confirm then. -->
 - `configOptions(model)` holds `server.variable` where it held `server`,
-  `auth` with `prefix` and `name` alone, and no `entity`. The config's
-  `schemes` lists every declared scheme, or the implicit one, with its
-  `kind` (`apikey`, `bearer`, `basic` or `hmac`, where 4.x wrote `key` for
-  the first two) and the option each slot reads, under `slot`.
+  `auth` with `prefix` and `name` alone, and no `entity`. The generated
+  config, the `def` that `configDefinition(model)` returns, lists under
+  `schemes` every declared scheme, or the implicit one, with its `kind`
+  (`apikey`, `bearer`, `basic` or `hmac`, where 4.x wrote `key` for the
+  first two) and the option each slot reads, under `slot`. The primary
+  scheme's map is also the `slot` of the `auth` fact.
+- The `secrets` feature's exchange takes `client.id`, `client.secret`,
+  `client.scope` and `refresh` as client options. The feature's source
+  reads each at its own key, such as `exchange.clientid`: the table's
+  entry carries the feature and that key, under `feature` and `key`.
 - Each entry of the table may carry `earlier`: a form at a path that the
   constructor refuses with that entry's `code` and `text`, before the
   entry's `was` paths and its retirement.
@@ -4773,6 +4792,16 @@ What a port changes, beside the keys the preceding parts list:
   reads is refused with `option_unused`, at its path and at its `was`
   paths. A path an active entry lists in its own `was` is refused as moved
   instead, so the moved refusal reads `was` from active entries alone.
+
+A signing scheme's slots are `key.id` and `key.secret`, and the `hmac`
+feature computes the signature on each request. A consumer target that
+hands credentials to the SDK passes those two options. One that writes
+requests of its own, such as a Postman collection, cannot sign them
+without a script of its own.
+
+A package's tests that set `apikey` on a model that declares no scheme,
+and configures none, fail at construction with `option_unused`. Such a
+test sets no credential, or declares the scheme it means to test.
 
 The `ts` target is the archetype: its `OptionUtility` and
 `MakeOptionsUtility` templates and its `PrepareAuth_ts` component read the
