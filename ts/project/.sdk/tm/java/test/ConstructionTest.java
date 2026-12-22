@@ -496,9 +496,7 @@ public class ConstructionTest {
   @Test
   public void aValueTheSpecDoesNotAdmitIsInvalid() {
     refused(fhMap("extend", "x"), "options_invalid", "extend");
-    if (!hasOption("token")) {
-      refused(fhMap("token", "t1"), "options_invalid", "Unexpected keys at field <root>: token");
-    }
+    refused(fhMap("nosuch", "x"), "options_invalid", "Unexpected keys at field <root>: nosuch");
   }
 
   @Test

@@ -485,10 +485,8 @@ func TestConstructionRefusesAnOptionInItsEarlierForm(t *testing.T) {
 
 	t.Run("a value the spec does not admit is invalid", func(t *testing.T) {
 		constructRefused(t, map[string]any{"extend": "x"}, "options_invalid", "extend")
-		if !hasOption("token") {
-			constructRefused(t, map[string]any{"token": "t1"}, "options_invalid",
-				"Unexpected keys at field <root>: token")
-		}
+		constructRefused(t, map[string]any{"nosuch": "x"}, "options_invalid",
+			"Unexpected keys at field <root>: nosuch")
 	})
 
 	t.Run("test.active switches the test feature on", func(t *testing.T) {
