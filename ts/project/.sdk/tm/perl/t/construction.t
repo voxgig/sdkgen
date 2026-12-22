@@ -229,6 +229,20 @@ for my $case (
       "is retired: $entry->{retired}", "retired: $entry->{path}");
   }
 
+  # A credential no scheme reads, at its path or a former path no active
+  # option lists, with the reason of the first such option by id.
+  my %unused;
+  for my $entry (grep { defined $_->{unused} } @entries) {
+    for my $at ($entry->{path}, @{ $entry->{was} || [] }) {
+      $unused{$at} //= $entry->{unused} unless $moved{$at};
+    }
+  }
+  for my $at (sort keys %unused) {
+    $says->(holding([$at], 'x1'), 'option_unused', $at, "is not used: $unused{$at}",
+      "unused: $at");
+  }
+  note('unused: ' . (%unused ? join(', ', sort keys %unused) : 'no option goes unread'));
+
   # A value of the kind each option took before.
   my %former = (
     'null' => undef, 'string' => 'one,2', 'number' => 20, 'boolean' => Voxgig::Struct::JTRUE(),

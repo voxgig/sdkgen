@@ -59,15 +59,17 @@
 
 (declare bound-ids)
 
-;; Each option by its id and by each path it was set at. A former path several
-;; options list names the one the first scheme binds, else the first.
+;; Each option by its id, and each active one by each path it was set at. A
+;; former path several options list names the one the first scheme binds, else
+;; the first.
 (def ^:private INDEX
   (delay
     (let [entries (vec (sort-by :slot (map (fn [[id e]] (assoc e :id id)) core/OPTION)))
           bound (set (bound-ids))
           claims (fn [e] (if (contains? bound (:id e)) 0 1))
           byname (reduce (fn [m e]
-                           (reduce (fn [m was] (if (:active (get m was)) m (assoc m was e))) m (:was e)))
+                           (reduce (fn [m was] (if (:active (get m was)) m (assoc m was e)))
+                                   m (when (:active e) (:was e))))
                          (into {} (map (juxt :id identity) entries))
                          (sort-by (juxt claims :slot) entries))
           names (vec (sort (keys byname)))]

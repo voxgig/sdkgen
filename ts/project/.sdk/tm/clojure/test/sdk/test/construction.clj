@@ -367,6 +367,17 @@
         (doseq [[_ e] entries :when (some? (:retired e))]
           (says (t/holding [(:path e)] "x1") "option_retired" (:path e)
                 (str "is retired: " (:retired e)) (str "retired: " (:path e))))
+        ;; A credential no scheme reads, at its path or a former path no active
+        ;; option lists, with the reason of the first such option by id.
+        (let [unused (reduce (fn [m [_ e]]
+                               (reduce (fn [m at] (if (or (contains? moved at) (contains? m at)) m
+                                                      (assoc m at (:unused e))))
+                                       m (cons (:path e) (:was e))))
+                             (sorted-map) (filter #(some? (:unused (val %))) entries))]
+          (doseq [[at why] unused]
+            (says (t/holding [at] "x1") "option_unused" at (str "is not used: " why) (str "unused: " at)))
+          (println (str "construction: unused: "
+                        (if (seq unused) (str/join ", " (keys unused)) "no option goes unread"))))
         (doseq [[_ e] entries :let [earlier (:earlier e)] :when earlier]
           (says (t/place (vs/jm) (:at earlier) (former-of (:from earlier))) (:code earlier) (:at earlier)
                 (:text earlier) (str "earlier: " (:at earlier) " as a " (:from earlier)))))))

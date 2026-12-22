@@ -381,17 +381,6 @@ local function depth(path)
 end
 
 
--- A path an active option lists as its former one has moved, though an
--- option no scheme reads names it too.
-local function moved_or_unused(entry, at)
-  local to = moved_to(at)
-  if to == "" and entry.unused ~= nil then
-    return { code = "option_unused", at = at, text = "is not used: " .. tostring(entry.unused) }
-  end
-  return { code = "option_moved", at = at, text = "has moved: set " .. to .. " instead" }
-end
-
-
 -- The refusal for the deepest path a caller set in a former form or path, or
 -- at all where retired or unused, the first by id of paths as deep: its code,
 -- the path, and the words that follow it.
@@ -406,16 +395,23 @@ local function refused_option(opts)
       and former(walk(opts, earlier.at), earlier.at, earlier.from) then
       refused = { code = earlier.code, at = earlier.at, text = earlier.text }
     end
-    for _, at in ipairs(entry.was or {}) do
+    for _, at in ipairs(entry.active == true and entry.was or {}) do
       if deeper(at) and walk(opts, at) ~= nil then
-        refused = moved_or_unused(entry, at)
+        refused = { code = "option_moved", at = at, text = "has moved: set " .. moved_to(at) .. " instead" }
       end
-    end
-    if entry.unused ~= nil and deeper(entry.path) and walk(opts, entry.path) ~= nil then
-      refused = moved_or_unused(entry, entry.path)
     end
     if entry.retired ~= nil and deeper(entry.path) and walk(opts, entry.path) ~= nil then
       refused = { code = "option_retired", at = entry.path, text = "is retired: " .. tostring(entry.retired) }
+    end
+    if entry.unused ~= nil then
+      -- A former path an active option lists stays moved.
+      local paths = { entry.path }
+      for _, at in ipairs(entry.was or {}) do paths[#paths + 1] = at end
+      for _, at in ipairs(paths) do
+        if deeper(at) and walk(opts, at) ~= nil and moved_to(at) == "" then
+          refused = { code = "option_unused", at = at, text = "is not used: " .. tostring(entry.unused) }
+        end
+      end
     end
   end
   if refused == nil then

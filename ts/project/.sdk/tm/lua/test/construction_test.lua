@@ -221,6 +221,27 @@ describe("construction", function()
       end
     end
 
+    -- A credential no scheme reads, at its path or a former path no active
+    -- option lists, with the reason of the first such option by id.
+    local unused, unread = {}, {}
+    for _, entry in ipairs(entries) do
+      if entry.unused ~= nil then
+        local paths = { entry.path }
+        for _, was in ipairs(type(entry.was) == "table" and entry.was or {}) do paths[#paths + 1] = was end
+        for _, at in ipairs(paths) do
+          if moved[at] == nil and unused[at] == nil then
+            unused[at] = tostring(entry.unused)
+            unread[#unread + 1] = at
+          end
+        end
+      end
+    end
+    table.sort(unread)
+    for _, at in ipairs(unread) do
+      says(holding({ at }, "x1"), "option_unused", at, "is not used: " .. unused[at], "unused: " .. at)
+    end
+    print("unused: " .. (#unread > 0 and table.concat(unread, ", ") or "no option goes unread"))
+
     -- A value of the kind each option took before: a lua table holds no nil,
     -- so the null a caller writes is false.
     local former = {

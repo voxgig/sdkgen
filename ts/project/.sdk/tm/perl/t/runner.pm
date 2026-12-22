@@ -300,8 +300,9 @@ sub at_home { option_table(); return moved($_[0], \@TO_HOME) }
 my @SLOTS = qw(key token user id pass secret);
 my (@BOUND, @ENTRIES, %BYNAME, @NAMES, @QUOTED, %BYKEY);
 
-# Each option by its id and by each path it was set at (D36). An earlier path
-# several options list names the one the first scheme binds, else the first.
+# Each option by its id, and each active one by each path it was set at (D36).
+# An earlier path several options list names the one the first scheme binds,
+# else the first.
 sub option_index {
   return if @ENTRIES;
   my $option = option_table();
@@ -313,7 +314,7 @@ sub option_index {
   my %bound = map { ($_ => 1) } @BOUND;
   my $claims = sub { $bound{ $_[0]{id} } ? 0 : 1 };
   for my $entry (sort { $claims->($a) <=> $claims->($b) || $a->{slot} <=> $b->{slot} } @ENTRIES) {
-    for my $was (@{ $entry->{was} || [] }) {
+    for my $was (@{ $entry->{active} ? $entry->{was} || [] : [] }) {
       $BYNAME{$was} = $entry unless defined $BYNAME{$was} && $BYNAME{$was}{active};
     }
   }

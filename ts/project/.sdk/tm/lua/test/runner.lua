@@ -549,9 +549,9 @@ function runner.slot_ids(scheme)
   return ids
 end
 
--- Each option by its id and by each path it was set at (D36). An earlier
--- path several options list names the one the first scheme binds, else the
--- first. Read on first use.
+-- Each option by its id, and each active one by each path it was set at
+-- (D36). An earlier path several options list names the one the first scheme
+-- binds, else the first. Read on first use.
 local BOUND, ENTRIES, BYNAME, NAMES, QUOTED, BYKEY
 
 local function index()
@@ -577,7 +577,7 @@ local function index()
     return a.slot < b.slot
   end)
   for _, entry in ipairs(claimed) do
-    for _, was in ipairs(type(entry.was) == "table" and entry.was or {}) do
+    for _, was in ipairs(entry.active == true and type(entry.was) == "table" and entry.was or {}) do
       if BYNAME[was] == nil or not BYNAME[was].active then BYNAME[was] = entry end
     end
   end

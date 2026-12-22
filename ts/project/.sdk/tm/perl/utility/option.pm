@@ -200,13 +200,17 @@ sub refused_option {
     @refused = ($earlier->{code}, $earlier->{at}, $earlier->{text})
       if Voxgig::Struct::ismap($earlier) && $deeper->($earlier->{at})
         && former($opts, $earlier->{at}, $earlier->{from});
-    for my $at (@{ $entry->{was} || [] }) {
-      @refused = moved_or_unused($entry, $at) if $deeper->($at) && present($opts, $at);
+    for my $at (@{ $entry->{active} ? $entry->{was} || [] : [] }) {
+      @refused = ('option_moved', $at, 'has moved: set ' . moved_to($at) . ' instead')
+        if $deeper->($at) && present($opts, $at);
     }
-    @refused = moved_or_unused($entry, $entry->{path})
-      if defined $entry->{unused} && $deeper->($entry->{path}) && present($opts, $entry->{path});
     @refused = ('option_retired', $entry->{path}, "is retired: $entry->{retired}")
       if defined $entry->{retired} && $deeper->($entry->{path}) && present($opts, $entry->{path});
+    # A former path an active option lists stays moved.
+    for my $at (defined $entry->{unused} ? ($entry->{path}, @{ $entry->{was} || [] }) : ()) {
+      @refused = ('option_unused', $at, "is not used: $entry->{unused}")
+        if $deeper->($at) && present($opts, $at) && '' eq moved_to($at);
+    }
   }
   return @refused;
 }
@@ -227,15 +231,6 @@ sub former {
   my %keys = map { ((split /\./, substr($_->{path}, length($at) + 1))[0] => 1) }
     grep { $_->{active} && 0 == index($_->{path}, "$at.") } @ENTRIES;
   return (!%keys || grep { !$keys{$_} } keys %$val) ? 1 : 0;
-}
-
-# A path an active option lists as its former one has moved, though an
-# option no scheme reads names it too.
-sub moved_or_unused {
-  my ($entry, $at) = @_;
-  my $to = moved_to($at);
-  return ('' eq $to && defined $entry->{unused}) ? ('option_unused', $at, "is not used: $entry->{unused}")
-    : ('option_moved', $at, "has moved: set $to instead");
 }
 
 # Where an option set at a former path is set now: each option that names it.

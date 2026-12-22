@@ -225,14 +225,6 @@
   (str/join " or " (sort (keep #(when (and (:active %) (some #{at} (:was %))) (:path %))
                                OPTION-ENTRIES))))
 
-;; A path an active option lists as its former one has moved, though an
-;; option no scheme reads names it too.
-(defn- moved-or-unused [e at]
-  (let [to (moved-to at)]
-    (if (and (= "" to) (some? (:unused e)))
-      {:code "option_unused" :at at :text (str "is not used: " (:unused e))}
-      {:code "option_moved" :at at :text (str "has moved: set " to " instead")})))
-
 (defn refused-option
   "The refusal for the deepest path a caller set in a former form or path, or
   at all where retired or unused, the first by id of paths as deep. opts: the
@@ -244,14 +236,18 @@
       (let [earlier (:earlier e)]
         (when (and earlier (deeper? (:at earlier)) (former? opts (:at earlier) (:from earlier)))
           (vreset! refused (select-keys earlier [:code :at :text]))))
-      (doseq [at (:was e)]
+      (doseq [at (when (:active e) (:was e))]
         (when (and (deeper? at) (present? opts at))
-          (vreset! refused (moved-or-unused e at))))
-      (when (and (some? (:unused e)) (deeper? (:path e)) (present? opts (:path e)))
-        (vreset! refused (moved-or-unused e (:path e))))
+          (vreset! refused {:code "option_moved" :at at
+                            :text (str "has moved: set " (moved-to at) " instead")})))
       (when (and (some? (:retired e)) (deeper? (:path e)) (present? opts (:path e)))
         (vreset! refused {:code "option_retired" :at (:path e)
-                          :text (str "is retired: " (:retired e))})))
+                          :text (str "is retired: " (:retired e))}))
+      ;; A former path an active option lists stays moved.
+      (when-let [why (:unused e)]
+        (doseq [at (cons (:path e) (:was e))]
+          (when (and (deeper? at) (present? opts at) (= "" (moved-to at)))
+            (vreset! refused {:code "option_unused" :at at :text (str "is not used: " why)})))))
     @refused))
 
 ;; The scheme the client authenticates with: none where auth is off, the primary by hand.
