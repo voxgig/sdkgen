@@ -680,7 +680,7 @@ tm/elixir/src/feature/base/.gitkeep e3b0c44298fc
 tm/elixir/src/feature/test/.gitkeep e3b0c44298fc
 tm/elixir/test/codec_test.exs 6403072486f8
 tm/elixir/test/concurrency_test.exs c1ee8f84dabe
-tm/elixir/test/construction_test.exs bc9a6e88a372
+tm/elixir/test/construction_test.exs 0f0f78acce6b
 tm/elixir/test/feature_test.exs 000e9d6d7e62
 tm/elixir/test/filecontent_test.exs a7c1577a4711
 tm/elixir/test/netsim_test.exs 18520b639d1e
@@ -1502,7 +1502,7 @@ tm/ocaml/test/omni_resolver.ml 7c2c69fdba75
 tm/ocaml/test/omni_smoke_test.ml 108355ab7c65
 tm/ocaml/test/primary_utility_test.ml e25cf42dddf9
 tm/ocaml/test/struct_corpus.ml c2da78edc42b
-tm/ocaml/test/t_construction.ml bb221a2ab991
+tm/ocaml/test/t_construction.ml 8e769c03df44
 tm/ocaml/test/t_feature.ml b90c0c1b352e
 tm/ocaml/test/t_main.ml 97b2ea6d5fda
 tm/ocaml/test/t_pipeline.ml 0c0a1d19aee6

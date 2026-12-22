@@ -425,6 +425,54 @@ let () =
         check ("server variable: the base URL is masked: " ^ e.err_msg)
           (substr_contains e.err_msg "https://user:[redacted]@api.example.test/bot{zzvar}"))
 
+(* A server the caller names gives the base its URL, filled from its own
+ * variables beneath the caller's, and only those; a name the API does not
+ * declare is refused. *)
+let () =
+  test "construction.a server named by the caller" (fun () ->
+      let servers = match getp (Sdk_config.make_config ()) "servers" with List r -> !r | _ -> [] in
+      let filled url vars =
+        let b = Buffer.create (String.length url) in
+        let i = ref 0 in
+        while !i < String.length url do
+          (match url.[!i], String.index_from_opt url !i '}' with
+           | '{', Some j ->
+             let name = String.sub url (!i + 1) (j - !i - 1) in
+             Buffer.add_string b (match getp vars name with
+                 | Str v when v <> "" -> v
+                 | _ -> "test-" ^ name);
+             i := j + 1
+           | c, _ -> Buffer.add_char b c; incr i)
+        done;
+        Buffer.contents b in
+      let named = ref 0 in
+      List.iter (fun sv ->
+          match getp sv "name" with
+          | Str name ->
+            let label = "server " ^ name ^ ": " in
+            let own = getp sv "variables" in
+            let client = Sdk_client.make (at_path (jo [
+                ("test", jo [("active", Bool true)]);
+                ("server", jo [("name", Str name); ("variable", jo [("zzown", Str "Z1")])])])) in
+            let resolved = at_home (client_options client) in
+            let vars = getpath_s resolved "server.variable" in
+            check_vstr (label ^ "the caller's variable") (getp vars "zzown") "Z1";
+            let keys = match vars with Map m -> List.map fst m.entries | _ -> [] in
+            List.iter (fun k ->
+                if k <> "zzown" then check_vstr (label ^ "its own " ^ k) (getp vars k) (text (getp own k)))
+              keys;
+            let count = match own with Map m -> List.length m.entries | _ -> 0 in
+            check (label ^ "only its own variables") (count + 1 = List.length keys);
+            check_vstr (label ^ "the base") (getp resolved "base") (filled (text (getp sv "url")) vars);
+            incr named
+          | _ -> ()) servers;
+      (match Sdk_client.make (at_path (jo [
+           ("test", jo [("active", Bool true)]);
+           ("server", jo [("name", Str "zznone")])])) with
+       | _ -> failwith "server: a name the API does not declare built a client"
+       | exception Sdk_error_exc e -> check_str ("server: " ^ e.err_msg) e.err_code "server_unknown");
+      Printf.printf "server variable: %d named server(s) gave the base and only their own variables\n" !named)
+
 (* test.active puts a client in test mode as Sdk_client.test does: the test
  * feature on, so the mock answers. *)
 let () =

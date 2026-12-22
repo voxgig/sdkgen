@@ -439,6 +439,52 @@ defmodule ProjectName.ConstructionTest do
     assert String.contains?(err.msg, "https://user:[redacted]@api.example.test/bot{zzvar}"), err.msg
   end
 
+  # A server the caller names gives the base its URL, filled from its own
+  # variables beneath the caller's, and only those; a name the API does not
+  # declare is refused.
+  test "a server named by the caller" do
+    found = S.getprop(ProjectName.Config.shared_config(), "servers")
+    servers = if S.islist(found), do: for(i <- 0..(S.size(found) - 1)//1, do: S.getelem(found, i)), else: []
+
+    named =
+      Enum.count(servers, fn sv ->
+        name = S.getprop(sv, "name")
+
+        if is_binary(name) do
+          own = S.getprop(sv, "variables")
+
+          client =
+            ProjectName.new(
+              Omni.at_path(
+                S.jm([
+                  "test", S.jm(["active", true]),
+                  "server", S.jm(["name", name, "variable", S.jm(["zzown", "Z1"])])
+                ])
+              )
+            )
+
+          resolved = Omni.at_home(ProjectName.options(client))
+          vars = S.getpath(resolved, "server.variable")
+          assert "Z1" == S.getprop(vars, "zzown"), "server #{name}: the caller's variable"
+
+          for key <- S.keysof(vars), key != "zzown" do
+            assert S.getprop(own, key) == S.getprop(vars, key), "server #{name}: its own #{key}"
+          end
+
+          count = if S.ismap(own), do: S.size(own), else: 0
+          assert count + 1 == S.size(vars), "server #{name}: only its own variables"
+          assert filled(S.getprop(sv, "url"), vars) == S.getprop(resolved, "base"), "server #{name}: the base"
+          true
+        else
+          false
+        end
+      end)
+
+    err = refusal(Omni.at_path(S.jm(["test", S.jm(["active", true]), "server", S.jm(["name", "zznone"])])))
+    assert err != nil and "server_unknown" == err.code, inspect(err)
+    IO.puts("server variable: #{named} named server(s) gave the base and only their own variables")
+  end
+
   # test.active puts a client in test mode as ProjectName.test/2 does: the test
   # feature on, so the mock answers, unless the caller switched it off itself.
   test "test.active switches test mode on" do
@@ -503,6 +549,16 @@ defmodule ProjectName.ConstructionTest do
     for req <- requests, secret <- ["OFFKEY-z9x8", "OFFPASS-z9x8"] do
       refute String.contains?(inspect(req), secret), secret <> " was sent: " <> inspect(req)
     end
+  end
+
+  # A server's URL with each {name} filled from these variables, test-<name> where unset.
+  defp filled(url, vars) do
+    Regex.replace(~r/\{([A-Za-z0-9_]+)\}/, url, fn _, name ->
+      case S.getprop(vars, name) do
+        v when is_binary(v) and v != "" -> v
+        _ -> "test-" <> name
+      end
+    end)
   end
 
   defp refusal(given) do
