@@ -275,7 +275,7 @@ let make_options_util (ctx : ctx) : value =
     | _ -> [] in
   add_secrets cleanctx opts;
   (* Refused before validation: an option in its former form, set where it
-     was, or retired. *)
+     was, retired, or a credential no scheme reads. *)
   (match Sdk_option.refused_option opts with
    | Some r ->
      ignore (refuse r.Sdk_option.rf_code (sdkname ^ ": the " ^ r.Sdk_option.rf_at ^ " option "

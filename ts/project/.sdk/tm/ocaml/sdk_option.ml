@@ -243,7 +243,8 @@ let moved_to (at : string) : string =
   String.concat " or " (List.sort compare paths)
 
 (* The refusal for the deepest path set in a former form, at an earlier path,
- * or at all where retired, the first in slot order of paths as deep. *)
+ * at all where retired, or where no scheme reads it, the first in slot order
+ * of paths as deep. *)
 let refused_option (opts : value) : refusal option =
   let depth path = List.length (String.split_on_char '.' path) in
   let refused = ref None in
@@ -259,11 +260,21 @@ let refused_option (opts : value) : refusal option =
             refused := Some { rf_code = er.oee_code; rf_at = er.oee_at; rf_text = er.oee_text }
           | _ -> ())
        | _ -> ());
-      List.iter (fun at ->
-          if deeper at && is_set opts (String.split_on_char '.' at) then
-            refused := Some { rf_code = "option_moved"; rf_at = at;
-                              rf_text = "has moved: set " ^ moved_to at ^ " instead" })
-        e.oe_was;
+      if e.oe_active then
+        List.iter (fun at ->
+            if deeper at && is_set opts (String.split_on_char '.' at) then
+              refused := Some { rf_code = "option_moved"; rf_at = at;
+                                rf_text = "has moved: set " ^ moved_to at ^ " instead" })
+          e.oe_was;
+      (match e.oe_unused with
+       | Some reason ->
+         (* A former path an active option lists has moved instead. *)
+         List.iter (fun at ->
+             if deeper at && is_set opts (String.split_on_char '.' at) && moved_to at = "" then
+               refused := Some { rf_code = "option_unused"; rf_at = at;
+                                 rf_text = "is not used: " ^ reason })
+           (e.oe_path :: e.oe_was)
+       | None -> ());
       (match e.oe_retired with
        | Some reason when deeper e.oe_path && is_set opts e.oe_keys ->
          refused := Some { rf_code = "option_retired"; rf_at = e.oe_path;

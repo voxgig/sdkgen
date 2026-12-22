@@ -1072,14 +1072,16 @@ fn keylessWent(headers: Value, name: []const u8) bool {
     return false;
 }
 
-// Each option the model moved, retired or requires: set where it was, set at
-// all, or left unset, construction is refused, naming where it is set now.
+// Each option the model moved, retired, finds unused or requires: set where
+// it was, set at all, or left unset, construction is refused, naming where it
+// is set now or why it is not used.
 test "construction: an option set where it was is refused" {
     var moved: usize = 0;
     var retired: usize = 0;
+    var unused: usize = 0;
     var required: usize = 0;
     for (sdk.option.OPTION) |*entry| {
-        for (entry.was) |was| {
+        if (entry.active) for (entry.was) |was| {
             const given = fh.at_path(h.jo(&.{.{ "auth", fh.auth_off() }}));
             sdk.option.place(given, was, h.vstr("x"));
             const e = switch (sdk.SDK.new(given)) {
@@ -1093,10 +1095,10 @@ test "construction: an option set where it was is refused" {
             // The deepest path set is named: this one, not a moved map above it.
             var cited: ?[]const u8 = null;
             for (sdk.option.OPTION) |*other| {
-                for (other.was) |at| {
+                if (other.active) for (other.was) |at| {
                     const said = try std.fmt.allocPrint(h.A(), "the {s} option has moved: set {s} instead", .{ at, movedTo(at) });
                     if (std.mem.indexOf(u8, e.msg, said) != null) cited = at;
-                }
+                };
             }
             const at = cited orelse {
                 std.debug.print("{s}: {s}\n", .{ was, e.msg });
@@ -1104,7 +1106,7 @@ test "construction: an option set where it was is refused" {
             };
             try testing.expectEqualStrings(was, at);
             moved += 1;
-        }
+        };
         if (entry.retired) |reason| {
             const given = fh.at_path(h.jo(&.{.{ "auth", fh.auth_off() }}));
             sdk.option.place(given, entry.path, h.vstr("x"));
@@ -1115,6 +1117,13 @@ test "construction: an option set where it was is refused" {
             retired += 1;
         }
     }
+    for (try refusedKeys()) |key| {
+        if (!std.mem.eql(u8, key.code, "option_unused")) continue;
+        const given = fh.at_path(h.jo(&.{.{ "auth", fh.auth_off() }}));
+        sdk.option.place(given, key.at, h.vstr("x"));
+        try constructionRefused(given, key.code, key.said);
+        unused += 1;
+    }
     for (sdk.option.OPTION) |*entry| {
         if (!entry.required) continue;
         if (0 == required) {
@@ -1123,17 +1132,32 @@ test "construction: an option set where it was is refused" {
         }
         required += 1;
     }
-    std.debug.print("options: refused {d} moved, {d} retired, {d} required\n", .{ moved, retired, required });
+    std.debug.print("options: refused {d} moved, {d} retired, {d} unused, {d} required\n", .{ moved, retired, unused, required });
 }
 
 // A key a caller may not set, and the words its refusal carries.
 const RefusedKey = struct { at: []const u8, code: []const u8, said: []const u8 };
 
-// Each key the table moved or retired, in slot order.
+// Each key the table moved, retired or finds unused, in slot order, each path
+// once: an unused credential's own path and each former path no active option
+// lists, with the reason of the first entry to list it.
 fn refusedKeys() ![]RefusedKey {
     var keys: std.ArrayList(RefusedKey) = .empty;
     for (sdk.option.OPTION) |*entry| {
-        for (entry.was) |was| try keys.append(h.A(), .{
+        if (entry.unused) |reason| {
+            var paths: std.ArrayList([]const u8) = .empty;
+            try paths.append(h.A(), entry.path);
+            try paths.appendSlice(h.A(), entry.was);
+            for (paths.items) |at| {
+                if (0 < movedTo(at).len or listedKey(keys.items, at)) continue;
+                try keys.append(h.A(), .{
+                    .at = at,
+                    .code = "option_unused",
+                    .said = try std.fmt.allocPrint(h.A(), "the {s} option is not used: {s}", .{ at, reason }),
+                });
+            }
+        }
+        if (entry.active) for (entry.was) |was| try keys.append(h.A(), .{
             .at = was,
             .code = "option_moved",
             .said = try std.fmt.allocPrint(h.A(), "the {s} option has moved: set {s} instead", .{ was, movedTo(was) }),
@@ -1147,6 +1171,11 @@ fn refusedKeys() ![]RefusedKey {
         });
     }
     return keys.items;
+}
+
+fn listedKey(keys: []const RefusedKey, at: []const u8) bool {
+    for (keys) |key| if (std.mem.eql(u8, key.at, at)) return true;
+    return false;
 }
 
 fn pathDepth(dotted: []const u8) usize {

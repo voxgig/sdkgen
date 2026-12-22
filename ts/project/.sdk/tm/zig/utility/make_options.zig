@@ -95,7 +95,7 @@ pub fn make_options_util(ctx: *Context) E!Value {
     add_secrets(cleancfg, opts);
 
     // Refused before validation: an option in its former form, set where it
-    // was, or retired.
+    // was, retired, or a credential no scheme reads.
     if (option.refused_option(opts)) |refused| {
         return ctx.fail(refused.code, clean_text(cleancfg, fmt(
             "{s}: the {s} option {s}",

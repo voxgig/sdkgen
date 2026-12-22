@@ -650,7 +650,7 @@ tm/elixir/lib/projectname/json.ex d69502568def
 tm/elixir/lib/projectname/make_context.ex bccc11ec52a6
 tm/elixir/lib/projectname/make_error.ex b63bf956e320
 tm/elixir/lib/projectname/make_fetch_def.ex 4da883d9ca42
-tm/elixir/lib/projectname/make_options.ex 8f6c1da06dae
+tm/elixir/lib/projectname/make_options.ex f3e40f0f0ede
 tm/elixir/lib/projectname/make_point.ex 9afcc3e9bd4a
 tm/elixir/lib/projectname/make_request.ex 0454cb1bb421
 tm/elixir/lib/projectname/make_response.ex cece2f009f62
@@ -659,7 +659,7 @@ tm/elixir/lib/projectname/make_spec.ex e43f446793f7
 tm/elixir/lib/projectname/make_url.ex dbde14127830
 tm/elixir/lib/projectname/media.ex 758685533c0c
 tm/elixir/lib/projectname/op_key.ex 5a989f43fd0a
-tm/elixir/lib/projectname/option.ex c133dd3b6c0a
+tm/elixir/lib/projectname/option.ex 009849456d31
 tm/elixir/lib/projectname/param.ex bc55a84219ba
 tm/elixir/lib/projectname/prepare_body.ex ad5c80b09e41
 tm/elixir/lib/projectname/prepare_headers.ex 670258f3e173
@@ -680,7 +680,7 @@ tm/elixir/src/feature/base/.gitkeep e3b0c44298fc
 tm/elixir/src/feature/test/.gitkeep e3b0c44298fc
 tm/elixir/test/codec_test.exs 6403072486f8
 tm/elixir/test/concurrency_test.exs c1ee8f84dabe
-tm/elixir/test/construction_test.exs 0f0f78acce6b
+tm/elixir/test/construction_test.exs c968a943de75
 tm/elixir/test/feature_test.exs 000e9d6d7e62
 tm/elixir/test/filecontent_test.exs a7c1577a4711
 tm/elixir/test/netsim_test.exs 18520b639d1e
@@ -1433,7 +1433,7 @@ src/cmp/ocaml/ReadmeRef_ocaml.ts 709e543ee1c2
 src/cmp/ocaml/ReadmeTopHowto_ocaml.ts 3cfbbf32a4f2
 src/cmp/ocaml/ReadmeTopQuick_ocaml.ts cf28f73d629c
 src/cmp/ocaml/ReadmeTopTest_ocaml.ts c497e73f87fb
-src/cmp/ocaml/Schema_ocaml.ts b82cdf9cae3a
+src/cmp/ocaml/Schema_ocaml.ts 44a7f9cc7bf7
 src/cmp/ocaml/SdkError_ocaml.ts b810d6ced5f3
 src/cmp/ocaml/TestClean_ocaml.ts e7b3d2420f90
 src/cmp/ocaml/TestDirect_ocaml.ts d03232835473
@@ -1463,7 +1463,7 @@ tm/ocaml/sdk_json.ml 7514a4177ebb
 tm/ocaml/sdk_make_context.ml 14db3c7479fe
 tm/ocaml/sdk_make_error.ml 2eaecbad25ca
 tm/ocaml/sdk_make_fetch_def.ml cab6debe410e
-tm/ocaml/sdk_make_options.ml 977398feaf8b
+tm/ocaml/sdk_make_options.ml cf1d3a996aaa
 tm/ocaml/sdk_make_point.ml 1c9e8503b619
 tm/ocaml/sdk_make_request.ml 0bed85964488
 tm/ocaml/sdk_make_response.ml a0b54a5f3c54
@@ -1472,7 +1472,7 @@ tm/ocaml/sdk_make_spec.ml eadd8ba074a2
 tm/ocaml/sdk_make_url.ml dc2001595b97
 tm/ocaml/sdk_media.ml 15bb762f2ff1
 tm/ocaml/sdk_op_key.ml 28f3bb8b58c6
-tm/ocaml/sdk_option.ml 1f8a7f8792b2
+tm/ocaml/sdk_option.ml 33b1daf11924
 tm/ocaml/sdk_param.ml c3dce7d3025b
 tm/ocaml/sdk_prepare_body.ml 17ab50347f21
 tm/ocaml/sdk_prepare_headers.ml a35e21c74887
@@ -1488,7 +1488,7 @@ tm/ocaml/sdk_sha2.ml 3a850eb84a98
 tm/ocaml/sdk_transfer.ml 27b208201839
 tm/ocaml/sdk_transform_request.ml 950ea76cb431
 tm/ocaml/sdk_transform_response.ml 9dce7539054a
-tm/ocaml/sdk_types.ml f26d0d59c661
+tm/ocaml/sdk_types.ml 2d139c26b7ea
 tm/ocaml/src/feature/README.md 40b41cba5c47
 tm/ocaml/src/feature/base/.gitkeep e3b0c44298fc
 tm/ocaml/src/feature/test/.gitkeep e3b0c44298fc
@@ -1502,7 +1502,7 @@ tm/ocaml/test/omni_resolver.ml 7c2c69fdba75
 tm/ocaml/test/omni_smoke_test.ml 108355ab7c65
 tm/ocaml/test/primary_utility_test.ml e25cf42dddf9
 tm/ocaml/test/struct_corpus.ml c2da78edc42b
-tm/ocaml/test/t_construction.ml 8e769c03df44
+tm/ocaml/test/t_construction.ml 1460434d6837
 tm/ocaml/test/t_feature.ml b90c0c1b352e
 tm/ocaml/test/t_main.ml 97b2ea6d5fda
 tm/ocaml/test/t_pipeline.ml 0c0a1d19aee6
@@ -2654,7 +2654,7 @@ src/cmp/zig/ReadmeRef_zig.ts bc0a963801d7
 src/cmp/zig/ReadmeTopHowto_zig.ts 82b80f7a5795
 src/cmp/zig/ReadmeTopQuick_zig.ts 78f8e02f4816
 src/cmp/zig/ReadmeTopTest_zig.ts 8027aa473ed6
-src/cmp/zig/Schema_zig.ts 2433d69438f8
+src/cmp/zig/Schema_zig.ts f9f1e6b21a5b
 src/cmp/zig/TestClean_zig.ts ed04cd451dcb
 src/cmp/zig/TestCodec_zig.ts ec000ee4ff59
 src/cmp/zig/TestDirect_zig.ts 17033f9704bc
@@ -2787,7 +2787,7 @@ tm/zig/test/fh.zig 86565d33f037
 tm/zig/test/gotcha_test.zig 178e15e61c5b
 tm/zig/test/omniresolver.zig d7def53f0590
 tm/zig/test/omnismoke_test.zig b70b834e00fd
-tm/zig/test/pipeline_test.zig 1df679c0ee03
+tm/zig/test/pipeline_test.zig d2ef963fbdf1
 tm/zig/test/primary_utility_test.zig 146c8a183ebf
 tm/zig/test/server_variable_test.zig ef085c00d974
 tm/zig/test/struct_corpus.zig de599fb44c6f
@@ -2798,8 +2798,8 @@ tm/zig/utility/codec/handle.zig 0b4d801d2350
 tm/zig/utility/codec/multipart.zig cdf51af09502
 tm/zig/utility/codec/raw.zig f56952f6517e
 tm/zig/utility/jsonparse.zig 3bf825b60025
-tm/zig/utility/make_options.zig 95505df9c849
-tm/zig/utility/option.zig 160574300246
+tm/zig/utility/make_options.zig 34cecdb5635c
+tm/zig/utility/option.zig ae5a943b6f99
 tm/zig/utility/session.zig 0fefd217890e
 tm/zig/utility/voxgigstruct/regex.zig 5faf4af6ec90
 tm/zig/utility/voxgigstruct/struct.zig 2c026c02bebe

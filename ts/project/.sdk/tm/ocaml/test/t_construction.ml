@@ -31,6 +31,32 @@ let moved_to (at : string) : string =
   |> List.sort compare
   |> String.concat " or "
 
+(* Each key the table moves, retires or finds unused, in slot order, each path
+ * once: an unused credential's own path and each former path no active option
+ * lists, with the reason of the first entry to list it. Each is the path, the
+ * code its refusal carries, and its words. *)
+let refused_keys () : (string * string * string) list =
+  let retired_words (e : option_entry) reason =
+    "the " ^ e.oe_path ^ " option is retired" ^ (if reason = "" then "" else ": " ^ reason) in
+  List.fold_left (fun keys (e : option_entry) ->
+      let listed at = List.exists (fun (k, _, _) -> k = at) keys in
+      let moved = if not e.oe_active then [] else
+          List.map (fun was ->
+              (was, "option_moved", "the " ^ was ^ " option has moved: set " ^ moved_to was ^ " instead"))
+            e.oe_was in
+      let unused = match e.oe_unused with
+        | Some reason ->
+          List.fold_left (fun acc at ->
+              if moved_to at <> "" || listed at || List.exists (fun (k, _, _) -> k = at) acc then acc
+              else acc @ [(at, "option_unused", "the " ^ at ^ " option is not used: " ^ reason)])
+            [] (e.oe_path :: e.oe_was)
+        | None -> [] in
+      keys @ moved @ unused
+      @ (match e.oe_retired with
+          | Some reason -> [(e.oe_path, "option_retired", retired_words e reason)]
+          | None -> []))
+    [] (Array.to_list Sdk_option.entries)
+
 let query_has (url : string) (name : string) : bool =
   match String.index_opt url '?' with
   | None -> false
@@ -220,8 +246,9 @@ let () =
       check_vstr "shared config: the second client's base" (base_of two) "https://two.example.test";
       check "shared config: making clients changes nothing in it" (veq shared (Sdk_config.make_config ())))
 
-(* Each option the model moved, retired or requires: set where it was, set at
- * all, or left unset, construction is refused, naming where it is set now. *)
+(* Each option the model moved, retired, finds unused or requires: set where it
+ * was, set at all, or left unset, construction is refused, naming where it is
+ * set now or why it is not used. *)
 let () =
   test "construction.refuses an option where it was" (fun () ->
       let off () = at_path (jo [("auth", auth_off ())]) in
@@ -240,7 +267,7 @@ let () =
       let entries = Array.to_list Sdk_option.entries in
       let moved = ref 0 and retired = ref 0 in
       List.iter (fun (e : option_entry) ->
-          List.iter (fun was ->
+          if e.oe_active then List.iter (fun was ->
               let given = off () in
               ignore (setpath given (Str was) (Str "x"));
               (match refusal given with
@@ -251,7 +278,8 @@ let () =
                  let named = List.find_opt (fun (at, now) ->
                      substr_contains err.err_msg ("the " ^ at ^ " option has moved: set " ^ now ^ " instead"))
                      (List.concat_map (fun (o : option_entry) ->
-                          List.map (fun at -> (at, moved_to at)) o.oe_was) entries) in
+                          if o.oe_active then List.map (fun at -> (at, moved_to at)) o.oe_was else [])
+                         entries) in
                  (match named with
                   | Some (at, _) -> check_str ("options: " ^ was ^ ": " ^ err.err_msg) at was
                   | None -> failwith ("options: " ^ was ^ ": " ^ err.err_msg)));
@@ -264,27 +292,23 @@ let () =
               ["the " ^ e.oe_path ^ " option is retired" ^ (if reason = "" then "" else ": " ^ reason)];
             incr retired
           | None -> ()) entries;
+      let unused = List.filter (fun (_, code, _) -> code = "option_unused") (refused_keys ()) in
+      List.iter (fun (at, code, said) ->
+          let given = off () in
+          ignore (setpath given (Str at) (Str "x"));
+          refused given code [said]) unused;
       let required = List.filter (fun (e : option_entry) -> e.oe_required) entries in
       (match required with
        | first :: _ -> refused (off ()) "option_required" ["the " ^ first.oe_path ^ " option is required"]
        | [] -> ());
-      Printf.printf "options: refused %d moved, %d retired, %d required\n"
-        !moved !retired (List.length required))
+      Printf.printf "options: refused %d moved, %d retired, %d unused, %d required\n"
+        !moved !retired (List.length unused) (List.length required))
 
 (* Of several keys a caller may not set, construction names the deepest, and
  * of keys as deep, the first in slot order. *)
 let () =
   test "construction.of several refused keys the deepest is named" (fun () ->
-      let keys = List.concat_map (fun (e : option_entry) ->
-          List.map (fun was ->
-              (was, "option_moved", "the " ^ was ^ " option has moved: set " ^ moved_to was ^ " instead"))
-            e.oe_was
-          @ (match e.oe_retired with
-              | Some reason ->
-                [(e.oe_path, "option_retired",
-                  "the " ^ e.oe_path ^ " option is retired" ^ (if reason = "" then "" else ": " ^ reason))]
-              | None -> []))
-          (Array.to_list Sdk_option.entries) in
+      let keys = refused_keys () in
       let depth path = List.length (String.split_on_char '.' path) in
       (* The deeper key is set, and the shallower beside it unless the deeper
        * sits beneath it. *)

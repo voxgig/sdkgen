@@ -93,6 +93,7 @@ function optionEntry(entry: any): string {
     if (true === entry[flag]) fields.push('oe_' + flag + ' = true')
   }
   if (null != entry.retired) fields.push('oe_retired = ' + some(entry.retired))
+  if (null != entry.unused) fields.push('oe_unused = ' + some(entry.unused))
   if (undefined !== entry.default) {
     fields.push('oe_default = Sdk_json.json_read ' + text(JSON.stringify(entry.default)))
   }

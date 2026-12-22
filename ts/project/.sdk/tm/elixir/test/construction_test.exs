@@ -297,16 +297,17 @@ defmodule ProjectName.ConstructionTest do
     refute String.contains?(ProjectName.Utility.clean(ProjectName.get_root_ctx(client), "CALLTOKEN01"), "CALLTOKEN01")
   end
 
-  # Each option the model moved, retired or requires: set where it was, set at
-  # all, or left unset, construction is refused, naming where it is set now.
+  # Each option the model moved, retired, finds unused or requires: set where it
+  # was, set at all, or left unset, construction is refused, naming where it is
+  # set now or why it is not used.
   test "an option where it was is refused" do
     off = fn -> Omni.at_path(S.jm(["auth", Omni.auth_off()])) end
-    moves = for entry <- O.entries(), at <- entry["was"] || [], do: at
+    moves = for entry <- O.entries(), entry["active"] == true, at <- entry["was"] || [], do: at
 
     {moved, retired} =
       Enum.reduce(O.entries(), {0, 0}, fn entry, {moved, retired} ->
         moved =
-          Enum.reduce(entry["was"] || [], moved, fn was, moved ->
+          Enum.reduce(if(entry["active"] == true, do: entry["was"] || [], else: []), moved, fn was, moved ->
             given = off.()
             S.setpath(given, was, "x")
             err = refusal(given) || flunk("the #{was} option was taken where it was")
@@ -329,6 +330,14 @@ defmodule ProjectName.ConstructionTest do
         end
       end)
 
+    unused = for {at, "option_unused", said} <- refused_keys(), do: {at, said}
+
+    for {at, said} <- unused do
+      given = off.()
+      S.setpath(given, at, "x")
+      refused_with(given, "option_unused", said)
+    end
+
     required = Enum.filter(O.entries(), &(&1["required"] == true))
 
     case required do
@@ -336,24 +345,14 @@ defmodule ProjectName.ConstructionTest do
       [] -> nil
     end
 
-    IO.puts("options: refused #{moved} moved, #{retired} retired, #{length(required)} required")
+    IO.puts("options: refused #{moved} moved, #{retired} retired, #{length(unused)} unused, #{length(required)} required")
     assert moved > 0 and retired > 0
   end
 
   # Of several keys a caller may not set, construction names the deepest, and
   # of keys as deep, the first in slot order.
   test "of several refused keys the deepest is named" do
-    keys =
-      Enum.flat_map(O.entries(), fn entry ->
-        moved =
-          for was <- entry["was"] || [],
-              do: {was, "option_moved", "the #{was} option has moved: set #{moved_to(was)} instead"}
-
-        case entry["retired"] do
-          nil -> moved
-          reason -> moved ++ [{entry["path"], "option_retired", "the #{entry["path"]} option is retired: #{reason}"}]
-        end
-      end)
+    keys = refused_keys()
 
     depth = &length(String.split(&1, "."))
 
@@ -566,6 +565,35 @@ defmodule ProjectName.ConstructionTest do
     nil
   rescue
     err in ProjectName.Error -> err
+  end
+
+  # Each key the table moves, retires or finds unused, in slot order, each path
+  # once: an unused credential's own path and each former path no active option
+  # lists, with the reason of the first entry to list it.
+  defp refused_keys do
+    O.entries()
+    |> Enum.flat_map(fn entry ->
+      moved =
+        for was <- (entry["active"] == true && entry["was"]) || [],
+            do: {was, "option_moved", "the #{was} option has moved: set #{moved_to(was)} instead"}
+
+      formed =
+        case entry["unused"] do
+          nil ->
+            moved
+
+          reason ->
+            moved ++
+              for at <- [entry["path"] | entry["was"] || []], moved_to(at) == "",
+                  do: {at, "option_unused", "the #{at} option is not used: #{reason}"}
+        end
+
+      case entry["retired"] do
+        nil -> formed
+        reason -> formed ++ [{entry["path"], "option_retired", "the #{entry["path"]} option is retired: #{reason}"}]
+      end
+    end)
+    |> Enum.uniq_by(&elem(&1, 0))
   end
 
   # Where an option set at a former path is set now: each option that names it.

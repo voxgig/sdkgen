@@ -44,6 +44,7 @@ type option_entry = {
   oe_required : bool;
   oe_secret : bool;
   oe_retired : string option;
+  oe_unused : string option;
   oe_default : value;
   oe_earlier : option_earlier option;
   oe_feature : string option;
@@ -52,7 +53,7 @@ type option_entry = {
 
 let blank_option = {
   oe_id = ""; oe_slot = -1; oe_path = ""; oe_keys = []; oe_home = None; oe_was = [];
-  oe_active = false; oe_required = false; oe_secret = false; oe_retired = None;
+  oe_active = false; oe_required = false; oe_secret = false; oe_retired = None; oe_unused = None;
   oe_default = Noval; oe_earlier = None; oe_feature = None; oe_key = None;
 }
 
