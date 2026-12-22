@@ -280,7 +280,8 @@ func TestNonjsonProbe(t *testing.T) {
 	}
 	base := os.Getenv("NONJSON_BASE")
 	for i, c := range cases {
-		opts := map[string]any{"base": fmt.Sprintf("%s/c%d", base, i), "apikey": "SECRET_TOKEN"}
+		opts := map[string]any{"base": fmt.Sprintf("%s/c%d", base, i),
+			"clean": map[string]any{"values": []any{"SECRET_TOKEN"}}}
 		if c.Agent != "" {
 			opts["headers"] = map[string]any{"user-agent": c.Agent}
 		}
@@ -296,7 +297,8 @@ func TestNonjsonProbe(t *testing.T) {
 			fmt.Printf("nonjson-direct: %s: none | %v\n", c.Name, res["err"])
 		}
 		nonjsonText(c.Name, c.Body, res["text"])
-		copts := map[string]any{"base": fmt.Sprintf("%s/c%d", base, i), "apikey": "SECRET_TOKEN",
+		copts := map[string]any{"base": fmt.Sprintf("%s/c%d", base, i),
+			"clean":   map[string]any{"values": []any{"SECRET_TOKEN"}},
 			"feature": map[string]any{"cache": map[string]any{"active": true}}}
 		if c.Agent != "" {
 			copts["headers"] = map[string]any{"user-agent": c.Agent}
@@ -682,7 +684,7 @@ public class NonjsonProbe {
     List<String> lines = Files.readAllLines(Paths.get(System.getenv("NONJSON_TSV")));
     for (int i = 0; i < lines.size(); i++) {
       String[] f = lines.get(i).split("\t", -1);
-      Map<String, Object> opts = map("base", base + "/c" + i, "apikey", "SECRET_TOKEN");
+      Map<String, Object> opts = map("base", base + "/c" + i, "clean", map("values", List.of("SECRET_TOKEN")));
       if (!f[3].isEmpty()) opts.put("headers", map("user-agent", f[3]));
       DemoSDK client = new DemoSDK(opts);
       try {
@@ -697,7 +699,7 @@ public class NonjsonProbe {
       else report("direct", f[0], codeOf(res.get("err")), messageOf(res.get("err")));
       Object text = res.get("text");
       report("text", f[0], text == null ? "none" : text.equals(f[4]) ? "same" : "differs", null);
-      Map<String, Object> copts = map("base", base + "/c" + i, "apikey", "SECRET_TOKEN",
+      Map<String, Object> copts = map("base", base + "/c" + i, "clean", map("values", List.of("SECRET_TOKEN")),
           "feature", map("cache", map("active", true)));
       if (!f[3].isEmpty()) copts.put("headers", map("user-agent", f[3]));
       DemoSDK cached = new DemoSDK(copts);
