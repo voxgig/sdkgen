@@ -79,7 +79,8 @@ public class HmacFeature extends BaseFeature {
   private Map<String, Object> sign(Context ctx, String url, Map<String, Object> fetchdef) {
     Map<String, Object> fmt = this.format;
     boolean testmode = Boolean.TRUE.equals(Option.option(ctx, Option.DERIVED.testmode));
-    Object secret = Option.option(ctx, Option.OPTION.get("password"));
+    Map<String, Object> scheme = Option.authScheme(ctx);
+    Object secret = Option.slotOption(ctx, scheme, "secret");
 
     // Read by name: the secrets feature is trimmed from an SDK without it.
     Object held = null;
@@ -93,21 +94,21 @@ public class HmacFeature extends BaseFeature {
         }
       }
     }
-    Object ident = filled(held) ? held : Option.option(ctx, Option.OPTION.get("apikey"));
+    Object ident = filled(held) ? held : Option.slotOption(ctx, scheme, "id");
     if (!filled(ident) || !filled(secret)) {
       if (testmode) {
         return fetchdef;
       }
       throw refuse(ctx, "hmac_credential",
-          "the hmac scheme signs with the " + Option.path("apikey") + " and "
-          + Option.path("password") + " options, and "
-          + Option.path(filled(ident) ? "password" : "apikey") + " is not set");
+          "the hmac scheme signs with the " + slotPath(scheme, "id") + " and "
+          + slotPath(scheme, "secret") + " options, and "
+          + slotPath(scheme, filled(ident) ? "secret" : "id") + " is not set");
     }
 
     String decode = (String) fmt.get("decode");
     byte[] key = keyBytes((String) secret, decode);
     if (key == null) {
-      throw refuse(ctx, "hmac_secret", "the " + Option.path("password") + " option is not " + decode);
+      throw refuse(ctx, "hmac_secret", "the " + slotPath(scheme, "secret") + " option is not " + decode);
     }
 
     List<Object> signParts = (List<Object>) fmt.get("sign");
@@ -175,13 +176,18 @@ public class HmacFeature extends BaseFeature {
 
   // The chosen scheme's format; null where the client authenticates some other way.
   private static Map<String, Object> signingFormat(Context ctx) {
-    Object scheme = Option.option(ctx, Option.DERIVED.scheme);
-    if (null == Option.option(ctx, Option.OPTION.get("auth")) || !(scheme instanceof Map)
-        || !"hmac".equals(((Map<String, Object>) scheme).get("kind"))) {
+    Map<String, Object> scheme = Option.authScheme(ctx);
+    if (null == scheme || !"hmac".equals(scheme.get("kind"))) {
       return null;
     }
-    Object hmac = ((Map<String, Object>) scheme).get("hmac");
+    Object hmac = scheme.get("hmac");
     return hmac instanceof Map ? (Map<String, Object>) hmac : null;
+  }
+
+  // Where a caller sets the option a slot of the scheme reads.
+  private static String slotPath(Map<String, Object> scheme, String slot) {
+    String id = Option.slotId(scheme, slot);
+    return Option.path(null == id ? slot : id);
   }
 
   private static boolean filled(Object value) {

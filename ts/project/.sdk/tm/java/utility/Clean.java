@@ -76,18 +76,26 @@ final class Clean {
 
   private Clean() {}
 
+  static final List<String> SETTINGS = List.of("active", "keys", "values", "mask", "hint", "min");
+
+  // Each clean setting's default: the table's where the spec holds a type, else the spec's.
+  static Map<String, Object> cleanDefaults() {
+    Map<String, Object> out = new LinkedHashMap<>();
+    for (String key : SETTINGS) {
+      JAVAPACKAGE.core.OptionEntry entry = Option.OPTION.get("clean." + key);
+      out.put(key, null != entry && null != entry.dflt() ? Struct.clone(entry.dflt())
+          : Option.walk(Schema.optspec(), Option.path("clean." + key)));
+    }
+    return out;
+  }
+
   // A context without a registry (makeError is reached with a bare one)
-  // falls back to the schema defaults, read where the option records put
-  // them, so nothing leaves raw for want of a constructor.
+  // still masks by the defaults.
   static Map<String, Object> cleanConfig(Context ctx) {
     if (ctx != null && ctx.cleancfg != null) {
       return ctx.cleancfg;
     }
-    Map<String, Object> dflts = new LinkedHashMap<>();
-    for (String key : List.of("active", "keys", "mask", "hint", "min")) {
-      dflts.put(key, Option.walk(Schema.optspec(), Option.path("clean." + key)));
-    }
-    return makeCleanConfig(dflts);
+    return makeCleanConfig(cleanDefaults());
   }
 
   static Map<String, Object> makeCleanConfig(Map<String, Object> cleanopts) {
@@ -96,7 +104,7 @@ final class Clean {
     // the options: each read sees the list the last registration put.
     Map<String, Object> cfg = new ConcurrentHashMap<>();
     cfg.put("active", !Boolean.FALSE.equals(opts.get("active")));
-    cfg.put("keys", splitkeys(opts.get("keys")));
+    cfg.put("keys", cleanKeys(opts.get("keys")));
     cfg.put("values", new ArrayList<String>());
     cfg.put("mask", opts.get("mask") instanceof String ? opts.get("mask") : DEFAULT_MASK);
     cfg.put("hint", count(opts.get("hint"), 0));
@@ -108,9 +116,9 @@ final class Clean {
     return String.valueOf(key).toLowerCase(Locale.ROOT).replace("-", "").replace("_", "");
   }
 
-  private static List<String> splitkeys(Object keys) {
+  private static List<String> cleanKeys(Object keys) {
     List<String> out = new ArrayList<>();
-    for (String k : String.valueOf(keys == null ? "" : keys).split("\\s*,\\s*")) {
+    for (String k : cleanValues(keys)) {
       String nk = normkey(k);
       if (!"".equals(nk)) {
         out.add(nk);
@@ -119,9 +127,8 @@ final class Clean {
     return out;
   }
 
-  // The comma-separated literal values a caller registers; a list is taken
-  // as-is for a caller that has one.
-  static List<String> splitvalues(Object values) {
+  // The strings a list setting holds; anything else holds none.
+  static List<String> cleanValues(Object values) {
     List<String> out = new ArrayList<>();
     if (values instanceof List) {
       for (Object v : (List<Object>) values) {
@@ -129,41 +136,20 @@ final class Clean {
           out.add((String) v);
         }
       }
-      return out;
-    }
-    for (String v : String.valueOf(values == null ? "" : values).split("\\s*,\\s*")) {
-      if (!"".equals(v)) {
-        out.add(v);
-      }
     }
     return out;
   }
 
-  // The spec carries numbers as strings, so every target reads it alike.
+  // A count is a whole number, not below zero; anything else is the default.
   private static int count(Object val, int dflt) {
-    if (val == null) {
+    if (!(val instanceof Number n)) {
       return dflt;
     }
-    double d;
-    if (val instanceof Number) {
-      d = ((Number) val).doubleValue();
-    }
-    else {
-      String s = String.valueOf(val).trim();
-      if ("".equals(s)) {
-        return 0;
-      }
-      try {
-        d = Double.parseDouble(s);
-      }
-      catch (NumberFormatException e) {
-        return dflt;
-      }
-    }
-    if (Double.isNaN(d) || Double.isInfinite(d) || d < 0) {
+    double d = n.doubleValue();
+    if (Double.isNaN(d) || Double.isInfinite(d) || d != Math.rint(d) || d < 0 || d > Integer.MAX_VALUE) {
       return dflt;
     }
-    return (int) Math.floor(d);
+    return (int) d;
   }
 
   private static boolean active(Map<String, Object> cfg) {

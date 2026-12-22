@@ -203,10 +203,10 @@ public abstract class SdkClient {
     method = method.toUpperCase(java.util.Locale.ROOT);
 
     if (!Option.allows(option(ctx, DERIVED.allowmethod), method)) {
-      Object allowMethod = option(ctx, OPTION.get("allow.method"));
+      String allowMethod = Option.allowText(option(ctx, OPTION.get("allow.method")));
       throw ctx.makeError("spec_method_allow",
           "Method \"" + method + "\" not allowed by SDK option " + Option.path("allow.method")
-              + " value: \"" + (allowMethod instanceof String ? allowMethod : "") + "\"");
+              + " value: \"" + allowMethod + "\"");
     }
 
     Map<String, Object> params =
@@ -272,13 +272,13 @@ public abstract class SdkClient {
   }
 
   private Map<String, Object> opDenied(String op) {
-    Object allow = option(this.rootctx, OPTION.get("allow.op"));
+    String allow = Option.allowText(option(this.rootctx, OPTION.get("allow.op")));
     Map<String, Object> out = new LinkedHashMap<>();
     out.put("ok", false);
     out.put("err", new SdkError(op + "_allow",
         "ProjectNameSDK: " + op + ": operation not allowed by"
         + " SDK option " + Option.path("allow.op") + " value: \""
-        + (allow instanceof String ? allow : "") + "\"", null));
+        + allow + "\"", null));
     return out;
   }
 

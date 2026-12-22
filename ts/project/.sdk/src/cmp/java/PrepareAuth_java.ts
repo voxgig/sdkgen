@@ -100,39 +100,31 @@ final class PrepareAuth {
   ].join('\n')
 
   const basicBlock = basicBranch ? `
-    // True HTTP Basic Auth joins the two credentials, base64-encoded - a single
-    // token in the header (the branch below) can never authenticate against
-    // an API that actually checks \`Authorization: Basic base64(user:pass)\`.
-    // The password may be empty (RFC 7617): Lob, for one, documents the key as
-    // the user with a blank password (\`curl -u key:\`).
-    if (Boolean.TRUE.equals(Option.option(ctx, Option.OPTION.get("auth.basic")))) {
-      Object secret = Option.option(ctx, Option.OPTION.get("password"));
-      boolean noApikey = !(apikey instanceof String) || "".equals(apikey);
-      boolean noSecret = !(secret instanceof String) || "".equals(secret);
+    // HTTP Basic joins the user and the password, base64-encoded. The password
+    // may be empty (RFC 7617): Lob, for one, documents the key as the user with
+    // a blank password (\`curl -u key:\`).
+    if (null != scheme && "basic".equals(scheme.get("kind"))) {
+      Object pass = Option.slotOption(ctx, scheme, "pass");
 
-      if (noApikey) {
+      if (!sent) {
         headers.remove(name);
       }
       else {
-        String basicPrefix = "";
-        Object bp = Option.option(ctx, Option.OPTION.get("auth.prefix"));
-        if (bp instanceof String) {
-          basicPrefix = (String) bp;
-        }
         String b64 = Base64.getEncoder().encodeToString(
-            ((String) apikey + ":" + (noSecret ? "" : (String) secret)).getBytes(StandardCharsets.UTF_8));
+            (cred + ":" + (pass instanceof String ? (String) pass : "")).getBytes(StandardCharsets.UTF_8));
         // The joined, encoded pair is a wire form neither credential's own
         // registration covers.
         ctx.utility.cleanAdd.apply(ctx, b64);
-        if ("".equals(basicPrefix)) {
+        // Empty prefix (raw apiKey credential) must not add a leading space.
+        if ("".equals(prefix)) {
           headers.put(name, b64);
         }
         else {
-          headers.put(name, basicPrefix + " " + b64);
+          headers.put(name, prefix + " " + b64);
         }
       }
 
-      credentialMark(ctx, !noApikey);
+      credentialMark(ctx, sent);
       return spec;
     }
 ` : ''
@@ -186,8 +178,8 @@ ${!header ? '' : `    if (!sent && null != ctx.spec && ownSpelled(ctx, ctx.spec.
 `}    Map<String, Object> mark = new LinkedHashMap<>();
     mark.put("sent", sent);
     if (!sent) {
-      Object scheme = Option.option(ctx, Option.DERIVED.scheme);
-      Object needs = scheme instanceof Map ? ((Map<?, ?>) scheme).get("needs") : null;
+      Map<String, Object> scheme = Option.authScheme(ctx);
+      Object needs = null != scheme ? scheme.get("needs") : null;
       if (!(needs instanceof List)) {
         needs = null == ctx.config ? null : ctx.config.get("needs");
       }
@@ -199,7 +191,7 @@ ${!header ? '' : `    if (!sent && null != ctx.spec && ownSpelled(ctx, ctx.spec.
           unset.add(need);
         }
       }
-      mark.put("off", null == Option.option(ctx, Option.OPTION.get("auth")));
+      mark.put("off", Boolean.FALSE.equals(Option.option(ctx, Option.OPTION.get("auth.active"))));
       mark.put("needs", listed);
       mark.put("unset", unset);
     }
@@ -244,19 +236,23 @@ ${!header ? '' : `
       return spec;
     }
 `}
-    // Public APIs that need no auth omit the options.auth block entirely.
-    if (null == Option.option(ctx, Option.OPTION.get("auth"))) {
+    // A client with auth switched off sends no credential.
+    if (Boolean.FALSE.equals(Option.option(ctx, Option.OPTION.get("auth.active")))) {
       ${clear(spec.where, 'CRED_NAME')}
       credentialMark(ctx, false);
       return spec;
     }
+
+    Map<String, Object> scheme = Option.authScheme(ctx);
 ${spec.signed ? `
     // The hmac feature writes a signing scheme's credential on each attempt.
-    Object scheme = Option.option(ctx, Option.DERIVED.scheme);
-    if (scheme instanceof Map && "hmac".equals(((Map<?, ?>) scheme).get("kind"))) {
+    if (null != scheme && "hmac".equals(scheme.get("kind"))) {
       ${clear(spec.where, 'CRED_NAME')}
       return spec;
     }
+` : ''}${header ? `
+    Object ap = Option.option(ctx, Option.OPTION.get("auth.prefix"));
+    String prefix = ap instanceof String ? (String) ap : "";
 ` : ''}
     String name = authName(ctx);
 
@@ -265,18 +261,18 @@ ${spec.signed ? `
       ${clear(spec.where, 'CRED_NAME')}
     }
 
-    Object apikey = Option.option(ctx, Option.OPTION.get("apikey"));
+    Object given = Option.slotOption(ctx, scheme, null);
+    String cred = given instanceof String ? (String) given : "";
+    boolean sent = !cred.isEmpty();
 ${basicBlock}
-    boolean skip = apikey == null || "".equals(apikey);
-
-    if (skip) {
-      ${clear(spec.where, 'name')}
-    }
-    else {
+    if (sent) {
 ${place(spec.where, 'name')}
     }
+    else {
+      ${clear(spec.where, 'name')}
+    }
 
-    credentialMark(ctx, !skip);
+    credentialMark(ctx, sent);
     return spec;
   }
 }
@@ -323,32 +319,25 @@ const COOKIE_HELPER = `
 
 function place(where: string, name: string): string {
   if ('query' === where) {
-    return `      String apikeyVal = apikey instanceof String ? (String) apikey : "";
-      // NO PREFIX IN A QUERY STRING: ?name=Bearer%20abc is not a thing any
+    return `      // NO PREFIX IN A QUERY STRING: ?name=Bearer%20abc is not a thing any
       // API reads, so the auth.prefix option is dropped here deliberately.
-      query.put(${name}, apikeyVal);`
+      query.put(${name}, cred);`
   }
 
   if ('cookie' === where) {
-    return `      String apikeyVal = apikey instanceof String ? (String) apikey : "";
-      // Spliced in, replacing an earlier pair of the same name, beside any
+    return `      // Spliced in, replacing an earlier pair of the same name, beside any
       // cookie the caller set. No prefix, for the same reason a query
       // parameter carries none.
-      applyCookie(headers, ${name}, apikeyVal);`
+      applyCookie(headers, ${name}, cred);`
   }
 
-  return `      String authPrefix = "";
-      Object ap = Option.option(ctx, Option.OPTION.get("auth.prefix"));
-      if (ap instanceof String) {
-        authPrefix = (String) ap;
-      }
-      String apikeyVal = apikey instanceof String ? (String) apikey : "";
-      // Empty prefix (raw apiKey credential) must not add a leading space.
-      if ("".equals(authPrefix)) {
-        headers.put(${name}, apikeyVal);
+  return `      // A raw credential (empty prefix, e.g. an apiKey scheme) must go in
+      // as-is; only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
+      if ("".equals(prefix)) {
+        headers.put(${name}, cred);
       }
       else {
-        headers.put(${name}, authPrefix + " " + apikeyVal);
+        headers.put(${name}, prefix + " " + cred);
       }`
 }
 

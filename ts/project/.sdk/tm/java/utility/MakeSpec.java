@@ -52,8 +52,7 @@ final class MakeSpec {
     // null-safe: an op outside the convention resolves NO method (see
     // PrepareMethod), which the allow list can never contain.
     if (!Option.allows(Option.option(ctx, Option.DERIVED.allowmethod), ctx.spec.method)) {
-      Object allowMethodRaw = Option.option(ctx, Option.OPTION.get("allow.method"));
-      String allowMethod = allowMethodRaw instanceof String ? (String) allowMethodRaw : "";
+      String allowMethod = Option.allowText(Option.option(ctx, Option.OPTION.get("allow.method")));
       throw ctx.makeError("spec_method_allow",
           "Method \"" + ctx.spec.method + "\" not allowed by SDK option "
               + Option.path("allow.method") + " value: \"" + allowMethod + "\"");
