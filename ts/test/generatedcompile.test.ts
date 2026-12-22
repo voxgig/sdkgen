@@ -1015,6 +1015,8 @@ const ZIG_FMT_UPSTREAM: string[] = []
 // The definition whose every operation needs its credential, so a project
 // may require it.
 const HQ_SHAPE = AUTH_SHAPES.find((shape) => 'hq-live-sports' === shape.slug)!
+const HQ_REFUSAL = new RegExp('auth_required: HqLiveSports: the API requires a credential: set the ' +
+  HQ_SHAPE.needs.join(' and ') + (1 < HQ_SHAPE.needs.length ? ' options' : ' option'))
 
 // An SDK of that definition with the test feature alone, every other feature
 // declared off, in a project that requires its credential or does not.
@@ -1040,12 +1042,12 @@ const AS_WRITTEN_TS = {
   keyless: 'const client = new HqLiveSportsSDK()\n' +
     'const feature = await client.Feature().load({ feature: \'example_feature\', sport: \'example_sport\' })\n' +
     'console.log(feature.data())',
-  envRead: 'const apikey = process.env.HQ_LIVE_SPORTS_README_KEY\n' +
-    'if (null == apikey || \'\' === apikey) throw new Error(\'set HQ_LIVE_SPORTS_README_KEY\')\n' +
-    'const client = new HqLiveSportsSDK({ apikey })\n' +
+  envRead: 'const token = process.env.HQ_LIVE_SPORTS_README_KEY\n' +
+    'if (null == token || \'\' === token) throw new Error(\'set HQ_LIVE_SPORTS_README_KEY\')\n' +
+    'const client = new HqLiveSportsSDK({ token })\n' +
     'const feature = await client.Feature().load({ feature: \'example_feature\', sport: \'example_sport\' })\n' +
     'console.log(feature.data())',
-  envOption: 'const client = new HqLiveSportsSDK({ apikey: process.env.HQ_LIVE_SPORTS_README_KEY })\n' +
+  envOption: 'const client = new HqLiveSportsSDK({ token: process.env.HQ_LIVE_SPORTS_README_KEY })\n' +
     'const feature = await client.Feature().load({ feature: \'example_feature\', sport: \'example_sport\' })\n' +
     'console.log(feature.data())',
   authOff: 'const client = new HqLiveSportsSDK({ auth: { active: false } })\n' +
@@ -1772,7 +1774,7 @@ pub fn main() void {
     async () => {
       const suite = await asWrittenSuite('ts-readme-keyless-required', true, [AS_WRITTEN_TS.keyless])
       ok(!suite.ok, 'the README example tests passed a client the SDK refuses:\n' + tail(suite.out, 60))
-      ok(/auth_required: HqLiveSports: the API requires a credential: set the apikey option/.test(suite.out) &&
+      ok(HQ_REFUSAL.test(suite.out) &&
         /Pass the credential it names, or set auth.active to false/.test(suite.out) &&
         suite.out.includes('const client = new HqLiveSportsSDK()'),
       'the failure does not quote the refusal and the block:\n' + tail(suite.out, 60))
@@ -1810,7 +1812,7 @@ pub fn main() void {
     'it where those hold no credential the project requires', async () => {
     const suite = await asWrittenSuite('ts-readme-assigned-required', true, [AS_WRITTEN_TS.assigned])
     ok(!suite.ok, 'the README example tests passed a client the SDK refuses:\n' + tail(suite.out, 60))
-    ok(/auth_required: HqLiveSports: the API requires a credential: set the apikey option/.test(suite.out) &&
+    ok(HQ_REFUSAL.test(suite.out) &&
       suite.out.includes('const client = new HqLiveSportsSDK(options)'),
     'the failure does not quote the refusal and the block:\n' + tail(suite.out, 60))
     ok(0 < readmeSummary(suite.out).built, 'the README example tests built no client as written:\n' +
@@ -15339,7 +15341,7 @@ describe('the README examples build each client as written', () => {
       const ran = await asWrittenLane(t, lane, lane.target + '-keyless-required', true, [lane.keyless])
       if (null == ran) return
       ok(!ran.ok, lane.target + ': the README examples passed a client the SDK refuses:\n' + tail(ran.out, 60))
-      ok(/auth_required: HqLiveSports: the API requires a credential: set the apikey option/.test(ran.out) &&
+      ok(HQ_REFUSAL.test(ran.out) &&
         ran.out.includes('Pass the credential it names') && ran.out.includes(lane.quoted),
       lane.target + ': the failure does not quote the refusal and the block:\n' + tail(ran.out, 80))
     })
@@ -15383,7 +15385,7 @@ describe('the README examples build each client as written', () => {
       const ran = await asWrittenLane(t, lane, lane.target + '-assigned-required', true, [lane.assigned])
       if (null == ran) return
       ok(!ran.ok, lane.target + ': the README examples passed a client the SDK refuses:\n' + tail(ran.out, 60))
-      ok(/auth_required: HqLiveSports: the API requires a credential: set the apikey option/.test(ran.out) &&
+      ok(HQ_REFUSAL.test(ran.out) &&
         ran.out.includes(lane.assignedQuoted),
       lane.target + ': the failure does not quote the refusal and the block:\n' + tail(ran.out, 80))
       ok(0 < readmeSummary(ran.out).built, lane.target + ': the README suite built no client as written:\n' +
