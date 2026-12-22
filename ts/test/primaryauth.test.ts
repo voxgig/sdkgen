@@ -51,7 +51,7 @@ const RUNNERS: Record<string, { file: string, reads: RegExp, runs: RegExp }> = {
   },
   php: {
     file: 'php/test/PrimaryUtilityTest.php',
-    reads: /if \(!array_key_exists\('auth', Runner::atHome\(ProjectNameConfig::shared_config\(\)\['options'\] \?\? \[\]\)\)\) \{\s*\$this->markTestSkipped\(/,
+    reads: /if \(!array_key_exists\('auth', Runner::atHome\(ProjectNameConfig::shared_config\(\)\['options'\] \?\? \[\]\)\)\) \{\s*\$this->skipPrepareAuth\(/,
     runs: /runsection\('prepareAuth'/,
   },
   perl: {
