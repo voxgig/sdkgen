@@ -75,6 +75,17 @@ let without (name : string) : string option =
 
 let either a b = match a with Some _ -> a | None -> b
 
+(* Test mode answers from the mock unless the test feature is switched off,
+   as these clients' own transport must answer. *)
+let unmocked (feature : value) : value =
+  match getpath_s config "feature.test", feature with
+  | Map _, List r -> List (ref (List.map clone !r @ [jo [("name", Str "test"); ("active", Bool false)]]))
+  | Map _, Map _ when getp feature "test" = Noval ->
+    let out = clone feature in
+    setp out "test" (jo [("active", Bool false)]);
+    out
+  | _ -> feature
+
 (* ---- the recording transport ---- *)
 
 type wire = { sent : value list ref; mutable statuses : int list }
@@ -118,17 +129,14 @@ let over () = {
    answers with the statuses given. *)
 let client (o : over) : sdk_client * wire =
   let w = { sent = ref []; statuses = o.statuses } in
-  let c = Sdk_client.make (at_path (jo [
+  let c = Sdk_client.make (at_path (bound ~key:o.key ~pass:o.secret_ (jo [
       ("test", jo [("active", Bool (not o.live))]);
-      ("apikey", Str o.key);
-      ("secret", Str o.secret_);
       ("base", Str base);
-      ("prefix", Str "");
-      ("suffix", Str "");
-      ("allow", jo [("op", Str "direct,graphql")]);
+      ("path", jo [("prefix", Str ""); ("suffix", Str "")]);
+      ("allow", jo [("op", lst [Str "direct"; Str "graphql"])]);
       ("auth", jo [("scheme", getp scheme "name")]);
       ("system", jo (o.seam @ [("fetch", wire_fetch w)]));
-      ("feature", o.feature)])) in
+      ("feature", unmocked o.feature)]))) in
   (c, w)
 
 let direct ?body ?headers (c : sdk_client) (meth : string) : value =
@@ -148,7 +156,7 @@ let res_err (res : value) : string =
 let record (c : sdk_client) (key : string) : int =
   match getpath_s c.cl_track ("hmac." ^ key) with Num n -> int_of_float n | _ -> -1
 
-let retry () = jo [("active", Bool true); ("minDelay", Num 1.); ("maxDelay", Num 1.);
+let retry () = jo [("active", Bool true); ("delay", jo [("min", Num 1.); ("max", Num 1.)]);
                    ("jitter", Bool false)]
 
 let named name opts = setp opts "name" (Str name); opts
@@ -288,17 +296,14 @@ let () =
                    ("headers", jo [("content-type", Str "application/json")]);
                    ("body", Str "{\"id\":\"i1\"}");
                    ("json", json_thunk (jo [("id", Str "i1")]))]) in
-      let c = Sdk_client.make (at_path (jo [
+      let c = Sdk_client.make (at_path (bound ~key:apikey ~pass:secret (jo [
           ("test", jo [("active", Bool false)]);
-          ("apikey", Str apikey);
-          ("secret", Str secret);
           ("base", Str home);
-          ("prefix", Str "");
-          ("suffix", Str "");
-          ("allow", jo [("op", Str "direct,graphql")]);
+          ("path", jo [("prefix", Str ""); ("suffix", Str "")]);
+          ("allow", jo [("op", lst [Str "direct"; Str "graphql"])]);
           ("auth", jo [("scheme", getp scheme "name")]);
           ("system", jo [("fetch", fetch)]);
-          ("feature", jo [("hmac", jo [("active", Bool true)])])])) in
+          ("feature", jo [("hmac", jo [("active", Bool true)])])]))) in
       signing_as c (Sdk_json.json_read vendor_format);
       let res = Sdk_client.direct c (jo [("method", Str "GET"); ("path", Str "/first");
                                          ("ctrl", jo [("transfer", jo [("direction", Str "read")])])]) in

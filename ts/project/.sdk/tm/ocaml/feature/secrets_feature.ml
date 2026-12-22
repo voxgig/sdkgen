@@ -10,7 +10,7 @@
  * selected `secrets`, and what the generated feature/secrets/feature.mk
  * compiles, in dependency order, when it did.
  *
- * The SDK's `apikey` option keeps exactly its old meaning: an explicit
+ * The credential option the scheme binds keeps its old meaning: an explicit
  * credential given in code. This feature makes it ONE SOURCE among several
  * rather than the only one: when active, the credential is resolved through
  * a sekreto chain in which the explicit option (when set) is the FIRST
@@ -23,7 +23,7 @@
  * raw_request, which run NO feature hooks at all. So, as in go, this feature
  * wraps that field and resolves there - the one seam every request must
  * pass - rather than in the PreSpec hook ts uses. The credential was already
- * placed by prepare_auth from options.apikey; the wrapper places it again
+ * placed by prepare_auth from that option; the wrapper places it again
  * from the chain-resolved value, with the same construction and the same
  * suppression rule, on the live fetchdef (whose `headers` map IS the spec's)
  * or in the query of the URL it sends.
@@ -268,7 +268,7 @@ let make ?(plugins : Defs.definition list = [])
             f_init = (fun _ _ -> ()); f_hook = (fun _ _ -> ()) } in
 
   let client : sdk_client option ref = ref None in
-  let secretname = ref "apikey" in
+  let secretname = ref "" in
   let cache = ref true in
   let exchange : xchg option ref = ref None in
   let sek : Sekreto.t option ref = ref None in
@@ -286,11 +286,14 @@ let make ?(plugins : Defs.definition list = [])
   let clientsecret = ref "" in
   let renewat = ref 0. in
   (* What prepare_auth was generated from: the config declares auth only
-   * where it places a credential, composes Basic where the primary or a
-   * scheme the caller may choose is Basic, and says where and under what
-   * name the credential goes. *)
+   * where it places a credential, the scheme the client sends decides
+   * whether a credential is composed as Basic, and where it goes, and the
+   * config says under what name. *)
   let declared = ref false in
   let basic = ref false in
+  (* The options the scheme's slots bind: the credential, and Basic's password. *)
+  let credid = ref "" in
+  let passid = ref "" in
   let where = ref "header" in
   let credname = ref "Authorization" in
   (* The transport's refusal of the last purchase, which the gate answers in
@@ -326,14 +329,12 @@ let make ?(plugins : Defs.definition list = [])
     | Some { cl_rootctx = Some rctx; _ } -> Sdk_option.option rctx (Sdk_option.entry id)
     | _ -> Noval in
 
-  (* prepare_auth's decision: auth the config declares, not suppressed by
-   * `auth: null`. *)
-  let authon () : bool =
-    !declared && (match live "auth" with Map _ -> true | _ -> false) in
+  (* prepare_auth's decision: auth the config declares, not switched off. *)
+  let authon () : bool = !declared && live "auth.active" <> Bool false in
 
-  (* Under Basic the token is the key half, as apikey is: prepare_auth's pair. *)
+  (* Under Basic the token is the user half: prepare_auth's pair. *)
   let pair (token : string) : string =
-    let secret = match live "password" with Str s -> s | _ -> "" in
+    let secret = match live !passid with Str s -> s | _ -> "" in
     let joined = base64_encode (token ^ ":" ^ secret) in
     register joined;
     joined in
@@ -373,7 +374,7 @@ let make ?(plugins : Defs.definition list = [])
            | Str s when s <> "" -> String.lowercase_ascii s
            | _ -> "authorization" in
          if authon () then begin
-           let value = if !basic && live "auth.basic" = Bool true then pair token else token in
+           let value = if !basic then pair token else token in
            let prefix = match live "auth.prefix" with Str s -> s | _ -> "" in
            setp headers name (Str (if prefix <> "" then prefix ^ " " ^ value else value))
          end
@@ -399,16 +400,16 @@ let make ?(plugins : Defs.definition list = [])
   let buyonce (x : xchg) : (string, string) Stdlib.result =
     let missing =
       if x.xclient then
-        List.find_map (fun (held, name, option) ->
+        List.find_map (fun (held, name, key) ->
             if "" = held then
               Some ("secrets: no client credentials: the provider chain has no '" ^ name
-                    ^ "', and " ^ Sdk_option.feature_path "secrets" "exchange" ^ "." ^ option
-                    ^ " is unset")
+                    ^ "', and " ^ Sdk_option.feature_path "secrets" key ^ " is unset")
             else None)
-          [ (!clientid, client_id, "clientid"); (!clientsecret, client_secret, "clientsecret") ]
+          [ (!clientid, client_id, "exchange.clientid");
+            (!clientsecret, client_secret, "exchange.clientsecret") ]
       else if "" = !refresh then
         Some ("secrets: no refresh token: the provider chain has no '" ^ !secretname
-              ^ "', and " ^ Sdk_option.feature_path "secrets" "exchange" ^ ".refresh is unset")
+              ^ "', and " ^ Sdk_option.feature_path "secrets" "exchange.refresh" ^ " is unset")
       else None in
     match missing with
     | Some m -> Error m
@@ -542,7 +543,7 @@ let make ?(plugins : Defs.definition list = [])
     if "" <> !cred then Ok ()
     else
       let (held, seen) = locked lock (fun () ->
-          if "" = !cred then cred := (match live "apikey" with Str s -> s | _ -> "");
+          if "" = !cred then cred := (match live !credid with Str s -> s | _ -> "");
           (!cred, !bought)) in
       if "" <> held then Ok ()
       else (match buy x seen with Ok _ -> Ok () | Error m -> Error m) in
@@ -575,14 +576,14 @@ let make ?(plugins : Defs.definition list = [])
             (* An UNCACHED miss after an earlier hit is a revocation: the
              * chain now says no provider has the secret, so the resolved
              * value must not keep going out on the wire. (An explicit
-             * apikey OPTION is never lost here - it seats FIRST in the
+             * credential OPTION is never lost here - it seats FIRST in the
              * chain as a memory provider, so the chain HITS while one is
              * set and the miss branch is unreachable.) *)
             locked lock (fun () -> cred := (match found with Some v -> v | None -> ""));
             Ok ()
           | Some x ->
             (* Exchanging: what the chain resolved is the REFRESH token. A
-             * miss is not fatal here - an explicit `apikey` may already hold
+             * miss is not fatal here - an explicit credential may already hold
              * a usable access token, and the API gets to say whether it
              * does: if it is stale the API answers with an expiry status
              * and the wrapper buys another, the same path expiry takes. *)
@@ -671,17 +672,17 @@ let make ?(plugins : Defs.definition list = [])
         setp ctx.c_shared "secrets" (vfunc0 (fun () -> Str !cred));
         let declared_auth = Sdk_option.config_option ctx (Sdk_option.entry "auth") in
         declared := (match declared_auth with Map _ -> true | _ -> false);
-        basic := Sdk_option.config_option ctx (Sdk_option.entry "auth.basic") = Bool true
-                 || (match getp ctx.c_config "schemes" with
-                     | List r -> List.exists (fun s -> getp s "kind" = Str "basic") !r
-                     | _ -> false);
-        where := (match Sdk_option.config_option ctx (Sdk_option.entry "auth.in") with
+        let scheme = Sdk_option.scheme ctx in
+        basic := getp scheme "kind" = Str "basic";
+        credid := Option.value (Sdk_option.slot_id scheme) ~default:"";
+        if !basic then passid := Option.value (Sdk_option.slot_id ~name:"pass" scheme) ~default:"";
+        where := (match getp (getp scheme "auth") "in" with
             | Str ("query" | "cookie" as w) -> w
             | _ -> "header");
         credname := (match Sdk_option.config_option ctx (Sdk_option.entry "auth.name") with
             | Str s when s <> "" -> s
             | _ -> "Authorization");
-        secretname := (let n = opt_str opts "name" ~default:"apikey" in if "" = n then "apikey" else n);
+        secretname := (let n = opt_str opts "name" ~default:"" in if "" = n then !credid else n);
         cache := (getp opts "cache" <> Bool false);
 
         (* Exchange config, normalised once. None when off, so every later
@@ -721,13 +722,14 @@ let make ?(plugins : Defs.definition list = [])
         (* The explicit credential, when set, is the first store in the
          * chain. WHICH option that is depends on the exchange: without one
          * the secret being resolved IS the credential the transport sends,
-         * so `apikey` is it; with one, the secret is a REFRESH token and
-         * `apikey` means the opposite thing - an access token the caller
-         * already holds - so the explicit seat belongs to `exchange.refresh`
-         * and apikey is left alone to serve as the starting access token. *)
+         * so the option the scheme binds is it; with one, the secret is a
+         * REFRESH token and that option means the opposite thing - an access
+         * token the caller already holds - so the explicit seat belongs to
+         * the refresh option, and that one is left alone to serve as the
+         * starting access token. *)
         let text v = match v with Str s -> s | _ -> "" in
         let seated = match !exchange with
-          | None -> [ (!secretname, text (Sdk_option.option ctx (Sdk_option.entry "apikey"))) ]
+          | None -> [ (!secretname, text (Sdk_option.option ctx (Sdk_option.entry !credid))) ]
           | Some x when x.xclient ->
             [ (client_id, text (getp xopts "clientid"));
               (client_secret, text (getp xopts "clientsecret")) ]

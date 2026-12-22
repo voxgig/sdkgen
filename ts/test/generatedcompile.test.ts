@@ -1015,6 +1015,8 @@ const ZIG_FMT_UPSTREAM: string[] = []
 // The definition whose every operation needs its credential, so a project
 // may require it.
 const HQ_SHAPE = AUTH_SHAPES.find((shape) => 'hq-live-sports' === shape.slug)!
+const HQ_REFUSAL = new RegExp('auth_required: HqLiveSports: the API requires a credential: set the ' +
+  HQ_SHAPE.needs.join(' and ') + (1 < HQ_SHAPE.needs.length ? ' options' : ' option'))
 
 // An SDK of that definition with the test feature alone, every other feature
 // declared off, in a project that requires its credential or does not.
@@ -1040,12 +1042,12 @@ const AS_WRITTEN_TS = {
   keyless: 'const client = new HqLiveSportsSDK()\n' +
     'const feature = await client.Feature().load({ feature: \'example_feature\', sport: \'example_sport\' })\n' +
     'console.log(feature.data())',
-  envRead: 'const apikey = process.env.HQ_LIVE_SPORTS_README_KEY\n' +
-    'if (null == apikey || \'\' === apikey) throw new Error(\'set HQ_LIVE_SPORTS_README_KEY\')\n' +
-    'const client = new HqLiveSportsSDK({ apikey })\n' +
+  envRead: 'const token = process.env.HQ_LIVE_SPORTS_README_KEY\n' +
+    'if (null == token || \'\' === token) throw new Error(\'set HQ_LIVE_SPORTS_README_KEY\')\n' +
+    'const client = new HqLiveSportsSDK({ token })\n' +
     'const feature = await client.Feature().load({ feature: \'example_feature\', sport: \'example_sport\' })\n' +
     'console.log(feature.data())',
-  envOption: 'const client = new HqLiveSportsSDK({ apikey: process.env.HQ_LIVE_SPORTS_README_KEY })\n' +
+  envOption: 'const client = new HqLiveSportsSDK({ token: process.env.HQ_LIVE_SPORTS_README_KEY })\n' +
     'const feature = await client.Feature().load({ feature: \'example_feature\', sport: \'example_sport\' })\n' +
     'console.log(feature.data())',
   authOff: 'const client = new HqLiveSportsSDK({ auth: { active: false } })\n' +
@@ -1772,7 +1774,7 @@ pub fn main() void {
     async () => {
       const suite = await asWrittenSuite('ts-readme-keyless-required', true, [AS_WRITTEN_TS.keyless])
       ok(!suite.ok, 'the README example tests passed a client the SDK refuses:\n' + tail(suite.out, 60))
-      ok(/auth_required: HqLiveSports: the API requires a credential: set the apikey option/.test(suite.out) &&
+      ok(HQ_REFUSAL.test(suite.out) &&
         /Pass the credential it names, or set auth.active to false/.test(suite.out) &&
         suite.out.includes('const client = new HqLiveSportsSDK()'),
       'the failure does not quote the refusal and the block:\n' + tail(suite.out, 60))
@@ -1810,7 +1812,7 @@ pub fn main() void {
     'it where those hold no credential the project requires', async () => {
     const suite = await asWrittenSuite('ts-readme-assigned-required', true, [AS_WRITTEN_TS.assigned])
     ok(!suite.ok, 'the README example tests passed a client the SDK refuses:\n' + tail(suite.out, 60))
-    ok(/auth_required: HqLiveSports: the API requires a credential: set the apikey option/.test(suite.out) &&
+    ok(HQ_REFUSAL.test(suite.out) &&
       suite.out.includes('const client = new HqLiveSportsSDK(options)'),
     'the failure does not quote the refusal and the block:\n' + tail(suite.out, 60))
     ok(0 < readmeSummary(suite.out).built, 'the README example tests built no client as written:\n' +
@@ -5410,12 +5412,12 @@ describe('the elixir secrets feature runs from a generated SDK', () => {
       'elixir: secrets tests were SKIPPED with auth on:\n' + tail(out))
 
     for (const name of [
-      'auth nil suppresses the credential, chain or no chain',
-      'auth nil suppresses an EXPLICIT apikey too',
+      'auth switched off suppresses the credential, chain or no chain',
+      'auth switched off suppresses an EXPLICIT credential too',
     ]) {
       ok(out.includes('test secrets active: ' + name),
         'elixir: the shipped suite no longer runs "' + name + '" - the ' +
-        'auth-null classification below rests on it:\n' + tail(out))
+        'AUTHNULL_REFUSED classification below rests on it:\n' + tail(out))
     }
   })
 })
@@ -6024,7 +6026,7 @@ describe('a secrets suite re-places a bought token where the scheme carries the 
 })
 
 
-const AUTHNULL_STANDALONE = ['go', 'elixir']
+const AUTHNULL_STANDALONE = ['go']
 
 
 const AUTHNULL_UNCOVERED: Record<string, string> = {
@@ -6040,15 +6042,6 @@ const AUTHNULL_UNCOVERED: Record<string, string> = {
   clojure: 'pinned by the shipped tm/clojure/test/sdk/test/feature/' +
     'secrets.clj ("secrets-auth-nil-suppresses-the-credential"), which the ' +
     'clojure secrets lane in this file runs through the generated runner',
-
-  zig: 'pinned by the shipped tm/zig/test/feature/secrets/secrets_test.zig ' +
-    '("secrets active: auth null suppresses the credential, chain or no ' +
-    'chain"), which the zig secrets lane in this file runs through ' +
-    '`zig build test-secrets`',
-
-  ocaml: 'pinned by the shipped tm/ocaml/test/feature/secrets/t_secrets.ml ' +
-    '("auth.null_suppresses_the_credential_chain_or_no_chain"), which the ' +
-    'ocaml secrets lane in this file runs through the generated Makefile',
 
   scala: 'compiled and executed by hand on scala-cli 1.15.0 / Scala 3.8.4 ' +
     '(the generated SDK\'s own `make test`, plus a direct auth:null probe ' +
@@ -6069,7 +6062,7 @@ const AUTHNULL_NOT_APPLICABLE = ['go-cli', 'go-mcp', 'py-data']
 
 // Targets that refuse `auth: null` and switch auth off with `auth.active`,
 // which their own lanes pin.
-const AUTHNULL_REFUSED = ['ts', 'js', 'py', 'rb', 'php']
+const AUTHNULL_REFUSED = ['ts', 'js', 'py', 'rb', 'php', 'elixir', 'ocaml', 'zig']
 
 
 // The lists above are only worth having if something holds them to the
@@ -7399,13 +7392,7 @@ const MIGRATION_TESTS: Record<string, string> = {
 // A probe in a target's own language, run where its SDK was generated: it
 // reads migration-cases.json, builds one client per case, '#FN' being a
 // function, and prints what MIGRATION_PROBE prints.
-const MIGRATION_PROBES: Record<string, { needs: string, file: string, bin: () => string | null,
-  source: string }> = {
-  py: {
-    needs: 'python3',
-    file: 'migration_probe.py',
-    bin: () => toolchain('python3'),
-    source: `import json
+const PY_MIGRATION_PROBE = `import json
 import sys
 
 sys.path.insert(0, ".")
@@ -7432,13 +7419,9 @@ for c in cases:
     except Exception as err:
         out = {"name": c["name"], "code": getattr(err, "code", None), "message": str(err)}
     print("migration " + json.dumps(out))
-`,
-  },
-  rb: {
-    needs: 'ruby',
-    file: 'migration_probe.rb',
-    bin: () => toolchain('ruby'),
-    source: `require "json"
+`
+
+const RB_MIGRATION_PROBE = `require "json"
 require_relative "Demo_sdk"
 
 def live(v)
@@ -7457,13 +7440,9 @@ JSON.parse(File.read("migration-cases.json")).each do |c|
   end
   puts "migration " + JSON.generate(out)
 end
-`,
-  },
-  php: {
-    needs: 'php',
-    file: 'migration_probe.php',
-    bin: () => toolchain('php'),
-    source: `<?php
+`
+
+const PHP_MIGRATION_PROBE = `<?php
 require_once __DIR__ . '/demo_sdk.php';
 
 function live($v) {
@@ -7483,7 +7462,185 @@ foreach (json_decode(file_get_contents('migration-cases.json'), true) as $c) {
   }
   echo 'migration ' . json_encode($out, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\\n";
 }
-`,
+`
+
+// Each case's options build one client, and the line the probe prints is the
+// refusal, or that the client was made: the zig, ocaml and elixir probes.
+const ZIG_MIGRATION_PROBE = `const std = @import("std");
+const sdk = @import("sdk");
+const h = sdk.h;
+const Value = sdk.Value;
+
+fn noop(_: std.mem.Allocator) anyerror!Value {
+    return Value{ .null = {} };
+}
+
+fn live(v: Value) Value {
+    switch (v) {
+        .string => |s| {
+            if (std.mem.eql(u8, s, "#FN")) return Value{ .function = noop };
+        },
+        .array => |a| {
+            for (a.data.items) |*item| item.* = live(item.*);
+        },
+        .object => |o| {
+            var it = o.iterator();
+            while (it.next()) |kv| kv.value_ptr.* = live(kv.value_ptr.*);
+        },
+        else => {},
+    }
+    return v;
+}
+
+test "migration probe" {
+    const io = std.Io.Threaded.global_single_threaded.io();
+    const text = try std.Io.Dir.cwd().readFileAlloc(io, "migration-cases.json", h.A(), .unlimited);
+    const parsed = try std.json.parseFromSlice(std.json.Value, h.A(), text, .{});
+    const cases = try sdk.vs.fromStdJson(h.A(), parsed.value);
+    for (cases.array.data.items) |c| {
+        const out = h.omap();
+        h.setp(out, "name", h.getp(c, "name"));
+        switch (sdk.SDK.new(live(h.getp(c, "opts")))) {
+            .ok => h.setp(out, "made", Value{ .bool = true }),
+            .err => |e| {
+                h.setp(out, "code", h.vstr(e.code));
+                h.setp(out, "message", h.vstr(e.msg));
+            },
+        }
+        std.debug.print("migration {s}\\n", .{h.jsonify_compact(out)});
+    }
+}
+`
+
+const OCAML_MIGRATION_PROBE = `open Voxgig_struct
+open Sdk_types
+open Sdk_helpers
+
+let rec live v = match v with
+  | Str "#FN" -> Func (fun _ _ _ _ -> Noval)
+  | List r -> r := List.map live !r; v
+  | Map _ -> List.iter (fun k -> setp v k (live (getprop_raw v k))) (keysof v); v
+  | _ -> v
+
+let () =
+  let ic = open_in_bin "migration-cases.json" in
+  let text = really_input_string ic (in_channel_length ic) in
+  close_in ic;
+  match Sdk_json.json_read text with
+  | List r ->
+    List.iter (fun c ->
+        let name = getp c "name" in
+        let out = match Sdk_client.make (live (getp c "opts")) with
+          | _ -> jo [("name", name); ("made", Bool true)]
+          | exception Sdk_error_exc e ->
+            jo [("name", name); ("code", Str e.err_code); ("message", Str e.err_msg)] in
+        print_endline ("migration " ^ jsonify ~flags:(jo [("indent", Num 0.)]) out)) !r
+  | _ -> failwith "migration-cases.json holds no list of cases"
+`
+
+// The probe links after the SDK, as each test executable of its Makefile does.
+const OCAML_MIGRATION_MK = `include Makefile
+
+$(call cmo_after,$(SDK) migration_probe.ml)
+
+run_migration_probe: $(SDK:.ml=.cmo) migration_probe.cmo $(FEATURE_OBJ)
+\t$(OCAMLC) $(INC) $(FEATURE_LIB) $(SDK:.ml=.cmo) migration_probe.cmo $(FEATURE_OBJ) $(FEATURE_LINK) -o run_migration_probe
+`
+
+const ELIXIR_MIGRATION_PROBE = `defmodule SDK_MODULE.MigrationProbeTest do
+  use ExUnit.Case
+  alias Voxgig.Struct, as: S
+
+  defp live("#FN"), do: fn _ -> nil end
+
+  defp live(node) do
+    cond do
+      S.ismap(node) -> Enum.each(S.keysof(node), &S.setprop(node, &1, live(S.getprop(node, &1))))
+      S.islist(node) -> Enum.each(0..(S.size(node) - 1)//1, &S.setprop(node, &1, live(S.getelem(node, &1))))
+      true -> nil
+    end
+
+    node
+  end
+
+  test "migration probe" do
+    cases = SDK_MODULE.Json.parse(File.read!("migration-cases.json"))
+
+    for i <- 0..(S.size(cases) - 1)//1 do
+      c = S.getelem(cases, i)
+      name = S.getprop(c, "name")
+
+      out =
+        try do
+          SDK_MODULE.new(live(S.getprop(c, "opts")))
+          S.jm(["name", name, "made", true])
+        rescue
+          err in SDK_MODULE.Error -> S.jm(["name", name, "code", err.code, "message", err.msg])
+        end
+
+      IO.puts("migration " <> S.jsonify(out, S.jm(["indent", 0])))
+    end
+  end
+end
+`
+
+const MIGRATION_TIMEOUT_MS = 30 * 60 * 1000
+
+// Each target's probe, written into its SDK, and the commands that build and
+// run it, the last printing a line per case; null without the toolchain.
+const MIGRATION_PROBES: Record<string, (sdkroot: string) => ProbeCmd[] | null> = {
+  py: (sdkroot) => {
+    const bin = toolchain('python3')
+    if (null == bin) return null
+    Fs.writeFileSync(Path.join(sdkroot, 'migration_probe.py'), PY_MIGRATION_PROBE)
+    return [{ bin, args: ['migration_probe.py'] }]
+  },
+  rb: (sdkroot) => {
+    const bin = toolchain('ruby')
+    if (null == bin) return null
+    Fs.writeFileSync(Path.join(sdkroot, 'migration_probe.rb'), RB_MIGRATION_PROBE)
+    return [{ bin, args: ['migration_probe.rb'] }]
+  },
+  php: (sdkroot) => {
+    const bin = toolchain('php')
+    if (null == bin) return null
+    Fs.writeFileSync(Path.join(sdkroot, 'migration_probe.php'), PHP_MIGRATION_PROBE)
+    return [{ bin, args: ['migration_probe.php'] }]
+  },
+  zig: (sdkroot) => {
+    const cmd = zigTest('migration probe')
+    if (null == cmd) return null
+    Fs.writeFileSync(Path.join(sdkroot, 'test', 'migration_probe_test.zig'), ZIG_MIGRATION_PROBE)
+    const root = Path.join(sdkroot, 'test', 'sdk_test.zig')
+    const text = Fs.readFileSync(root, 'utf8')
+    if (!text.includes('migration_probe_test.zig')) {
+      ok(/comptime \{\n/.test(text), 'zig: the test root has no comptime block to import the probe in')
+      Fs.writeFileSync(root, text.replace(/comptime \{\n/,
+        'comptime {\n    _ = @import("migration_probe_test.zig");\n'))
+    }
+    return [cmd]
+  },
+  ocaml: (sdkroot) => {
+    const make = toolchain('make')
+    const ocamlc = toolchain('ocamlc')
+    const cc = cCompiler()
+    if (null == make || null == ocamlc || null == cc) return null
+    Fs.writeFileSync(Path.join(sdkroot, 'migration_probe.ml'), OCAML_MIGRATION_PROBE)
+    Fs.writeFileSync(Path.join(sdkroot, 'migration.mk'), OCAML_MIGRATION_MK)
+    return [
+      { bin: make, args: ['-f', 'migration.mk', 'CC=' + cc, 'OCAMLC=' + ocamlc, 'run_migration_probe'] },
+      { bin: Path.join(sdkroot, 'run_migration_probe'), args: [] },
+    ]
+  },
+  elixir: (sdkroot) => {
+    const cmd = mixTest(['test/migration_probe_test.exs'])
+    if (null == cmd) return null
+    const mod = /defmodule (\w+)\.MixProject/.exec(
+      Fs.readFileSync(Path.join(sdkroot, 'mix.exs'), 'utf8'))?.[1]
+    ok(null != mod, 'elixir: mix.exs names no project module')
+    Fs.writeFileSync(Path.join(sdkroot, 'test', 'migration_probe_test.exs'),
+      ELIXIR_MIGRATION_PROBE.replace(/SDK_MODULE/g, mod!))
+    return [cmd]
   },
 }
 
@@ -7518,13 +7675,10 @@ describe('a client refuses each option key 5.0.0 moves, retypes or retires', () 
     if ('' !== tmp) removeTree(tmp)
   })
 
-  for (const target of ['ts', 'js', ...Object.keys(MIGRATION_PROBES)]) {
+  for (const target of ['ts', 'js']) {
     for (const [group, title] of Object.entries(MIGRATION_TESTS)) {
       test(target + ': ' + title, async (t) => {
         if ('ts' === target && !Fs.existsSync(TSC)) return t.skip('typescript is not installed here')
-        const probe = MIGRATION_PROBES[target]
-        const bin = null == probe ? process.execPath : probe.bin()
-        if (null == bin) return t.skip('no usable ' + target + ' toolchain here (' + probe.needs + ')')
 
         const m = migration(target)
         const cases = migrationCases(m, group)
@@ -7534,14 +7688,38 @@ describe('a client refuses each option key 5.0.0 moves, retypes or retires', () 
 
         const sdkroot = await sdkFor(target)
         Fs.writeFileSync(Path.join(sdkroot, 'migration-cases.json'), JSON.stringify(cases))
-        const file = null == probe ? 'migration-probe.cjs' : probe.file
-        Fs.writeFileSync(Path.join(sdkroot, file),
-          null == probe ? MIGRATION_PROBE.replace('SDK_MODULE', '.') : probe.source)
-        const ran = run(bin, [file], sdkroot, null == probe ? nestedTestEnv() : undefined)
+        Fs.writeFileSync(Path.join(sdkroot, 'migration-probe.cjs'),
+          MIGRATION_PROBE.replace('SDK_MODULE', '.'))
+        const ran = run(process.execPath, ['migration-probe.cjs'], sdkroot, nestedTestEnv())
 
         ok(ran.ok, target + ': the migration probe failed:\n' + tail(ran.out, 60))
         deepStrictEqual(migrationFailures(cases, ran.out), [],
           target + ': ' + cases.length + ' case(s), probe output:\n' + tail(ran.out))
+      })
+    }
+  }
+
+  for (const target of Object.keys(MIGRATION_PROBES)) {
+    for (const [group, title] of Object.entries(MIGRATION_TESTS)) {
+      test(target + ': ' + title, async (t) => {
+        const cases = migrationCases(migration(target), group)
+        ok(cases.some((c) => null != c.code), target + ': no ' + group + ' option to refuse')
+        strictEqual(new Set(cases.map((c) => c.name)).size, cases.length,
+          target + ': two cases share a name')
+
+        const sdkroot = await sdkFor(target)
+        const cmds = MIGRATION_PROBES[target](sdkroot)
+        if (null == cmds) return t.skip('no usable ' + target + ' toolchain here')
+        Fs.writeFileSync(Path.join(sdkroot, 'migration-cases.json'), JSON.stringify(cases))
+
+        let out = ''
+        for (const cmd of cmds) {
+          const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env, MIGRATION_TIMEOUT_MS)
+          ok(ran.ok, target + ': the migration probe failed:\n' + tail(ran.out, 60))
+          out = ran.out
+        }
+        deepStrictEqual(migrationFailures(cases, out), [],
+          target + ': ' + cases.length + ' case(s), probe output:\n' + tail(out))
       })
     }
   }
@@ -15072,7 +15250,7 @@ describe('the README examples build each client as written', () => {
       const ran = await asWrittenLane(t, lane, lane.target + '-keyless-required', true, [lane.keyless])
       if (null == ran) return
       ok(!ran.ok, lane.target + ': the README examples passed a client the SDK refuses:\n' + tail(ran.out, 60))
-      ok(/auth_required: HqLiveSports: the API requires a credential: set the apikey option/.test(ran.out) &&
+      ok(HQ_REFUSAL.test(ran.out) &&
         ran.out.includes('Pass the credential it names') && ran.out.includes(lane.quoted),
       lane.target + ': the failure does not quote the refusal and the block:\n' + tail(ran.out, 80))
     })
@@ -15116,7 +15294,7 @@ describe('the README examples build each client as written', () => {
       const ran = await asWrittenLane(t, lane, lane.target + '-assigned-required', true, [lane.assigned])
       if (null == ran) return
       ok(!ran.ok, lane.target + ': the README examples passed a client the SDK refuses:\n' + tail(ran.out, 60))
-      ok(/auth_required: HqLiveSports: the API requires a credential: set the apikey option/.test(ran.out) &&
+      ok(HQ_REFUSAL.test(ran.out) &&
         ran.out.includes(lane.assignedQuoted),
       lane.target + ': the failure does not quote the refusal and the block:\n' + tail(ran.out, 80))
       ok(0 < readmeSummary(ran.out).built, lane.target + ': the README suite built no client as written:\n' +
