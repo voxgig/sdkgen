@@ -46,7 +46,7 @@ public final class Option {
 
   public static final Derived DERIVED = new Derived();
 
-  // The slot carrying a kind's credential: Basic's `pass`, a signing key's `secret`.
+  // The slot carrying a kind's credential: Basic's `user`, a signing key's `id`.
   private static final Map<String, String> CREDENTIAL_SLOT =
       Map.of("apikey", "key", "bearer", "token", "basic", "user", "hmac", "id");
 

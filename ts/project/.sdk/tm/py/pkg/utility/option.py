@@ -43,7 +43,7 @@ DERIVED: dict[str, dict[str, Any]] = {
     "allowop": {"slot": _SIZE + 4, "derive": _derive("allow.op")},
 }
 
-# The slot carrying a kind's credential: Basic's `pass`, a signing key's `secret`.
+# The slot carrying a kind's credential: Basic's `user`, a signing key's `id`.
 _CREDENTIAL_SLOT = {"apikey": "key", "bearer": "token", "basic": "user", "hmac": "id"}
 
 # Each feature's options by the key its source reads.

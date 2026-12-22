@@ -26,7 +26,7 @@ const DERIVED = {
     derive: (/** @type {any} */ options) => allowSet(given(options, OPTION['allow.op'])) },
 }
 
-// The slot carrying a kind's credential: Basic's `pass`, a signing key's `secret`.
+// The slot carrying a kind's credential: Basic's `user`, a signing key's `id`.
 /** @type {Record<string, string>} */
 const CREDENTIAL_SLOT = {
   apikey: 'key', bearer: 'token', basic: 'user', hmac: 'id',

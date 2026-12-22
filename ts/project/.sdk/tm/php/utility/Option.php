@@ -16,7 +16,7 @@ class ProjectNameOption
         'allowop' => ['derive' => 'allow.op'],
     ];
 
-    // The slot carrying a kind's credential: Basic's `pass`, a signing key's `secret`.
+    // The slot carrying a kind's credential: Basic's `user`, a signing key's `id`.
     private const CREDENTIAL_SLOT = ['apikey' => 'key', 'bearer' => 'token', 'basic' => 'user', 'hmac' => 'id'];
 
     private static ?array $entries = null;
