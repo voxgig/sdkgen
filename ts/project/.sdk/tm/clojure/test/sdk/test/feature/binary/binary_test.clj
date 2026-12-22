@@ -209,11 +209,11 @@
            (fn [_ base]
              (let [[_ h] (handle-of (sdk base [] [["system" (jmap [["fetch" (short-fetch)]])]]) slot)]
                (t/is-eq (:code (refused #(handle-bytes h))) "binary_truncated" "code"))))
-      (add "past maxBuffer is refused in memory"
+      (add "past limit.buffer is refused in memory"
            (fn [_ base]
              (let [[_ h] (handle-of (sdk base [] [["limit" (jmap [["buffer" 100]])]]) slot)]
                (t/is-eq (:code (refused #(handle-bytes h))) "binary_too_large" "code"))))
-      (add "past maxBuffer with no declared length is refused as it arrives"
+      (add "past limit.buffer with no declared length is refused as it arrives"
            (fn [net base]
              (fault! net "chunked")
              (let [[_ h] (handle-of (sdk base [] [["limit" (jmap [["buffer" 100]])]]) slot)]
@@ -231,11 +231,14 @@
              (let [[_ h] (handle-of (sdk base) slot)]
                (handle-bytes h)
                (t/is-eq (get (handle-info h) "digest") {"algorithm" "sha-512" "verified" (has "digest")} "digest"))))
-      (add "requireDigest refuses a file with no digest"
+      (add "digest.required refuses a file with no digest"
            (fn [net base]
              (fault! net "nodigest")
-             (let [[_ h] (handle-of (sdk base [["digest" (jmap [["required" true]])]]) slot)]
-               (t/is-eq (:code (refused #(handle-bytes h))) "binary_digest_required" "code"))))
+             (let [[_ h] (handle-of (sdk base [["digest" (jmap [["required" true]])]]) slot)
+                   e (refused #(handle-bytes h))]
+               (t/is-eq (:code e) "binary_digest_required" "code")
+               (t/is-true (str/includes? (str (:msg e)) (str "(option " (t/path-of "feature.binary.digest.required") ")"))
+                          (:msg e)))))
       (add "read false refuses before any request"
            (fn [net base]
              (let [[_ h] (handle-of (sdk base [["read" false]]) slot)]
@@ -343,11 +346,14 @@
                 (let [dir (tmpdir) [_ h] (handle-of (sdk base [] [["system" (jmap [["fetch" (short-fetch)]])]]) slot)]
                   (t/is-eq (:code (refused #(handle-save h (str dir "/x.bin")))) "binary_truncated" "code")
                   (t/is-eq (ls dir) [] "empty"))))
-         (add "an undeclared length past maxBytes fails, and leaves no partial file"
+         (add "an undeclared length past size.max fails, and leaves no partial file"
               (fn [net base]
                 (fault! net "chunked")
-                (let [dir (tmpdir) [_ h] (handle-of (sdk base [["size" (jmap [["max" 100]])]]) slot)]
-                  (t/is-eq (:code (refused #(handle-save h (str dir "/x.bin")))) "binary_too_large" "code")
+                (let [dir (tmpdir) [_ h] (handle-of (sdk base [["size" (jmap [["max" 100]])]]) slot)
+                      e (refused #(handle-save h (str dir "/x.bin")))]
+                  (t/is-eq (:code e) "binary_too_large" "code")
+                  (t/is-true (str/includes? (str (:msg e)) (str (t/path-of "feature.binary.size.max") " (100 bytes)"))
+                             (:msg e))
                   (t/is-eq (ls dir) [] "empty"))))
          (add "a cancelled save leaves no partial file"
               (fn [net base]
@@ -479,7 +485,7 @@
                  (t/is-eq (:code e) "binary_source_refused" (:msg e))
                  (t/is-true (str/includes? (str (:msg e)) "(RuntimeException)") (:msg e))
                  (t/is-false (str/includes? (str (:msg e)) "the source broke mid-send") (:msg e)))))
-        (add "a stream moves past maxBuffer"
+        (add "a stream source past limit.buffer still moves, unbuffered"
              (fn [net base]
                (let [c (sdk base [] [["limit" (jmap [["buffer" 1024]])]])
                      [_ h] (handle-of c slot)]
@@ -1259,6 +1265,8 @@
                 (t/is-false (exists? (:file (:k x))) "destination"))
               (let [x (resumed {"content-digest" (part "sha-256")} [["digest" (jmap [["required" true]])]])]
                 (t/is-eq (:code (:err x)) "binary_digest_required" "a digest of the part stood for the file")
+                (t/is-true (str/includes? (str (:msg (:err x))) (str "(option " (t/path-of "feature.binary.digest.required") ")"))
+                           (:msg (:err x)))
                 (t/is-false (exists? (:file (:k x))) "destination")
                 (t/is-true (same? ((:bytes (:k x))) (:before x)) "the partial"))
               (let [x (resumed {"content-digest" (part "sha-256")})]
@@ -1420,8 +1428,11 @@
                   hh (h (via f [["identity" false]]))]
               (t/is-true (same? (handle-bytes hh) HFILE) "bytes")
               (t/is-eq (get (handle-info hh) "digest") {"algorithm" "sha-256" "verified" false "reason" "coded"} "info")
-              (let [[g _] (scripted (fn [_ _ _] (answer 200 (apply typed ["content-encoding" "gzip"] digests) HFILE)))]
-                (t/is-eq (:code (refused #(handle-bytes (h (via g [["identity" false] ["digest" (jmap [["required" true]])]]))))) "binary_digest_required" "required")))
+              (let [[g _] (scripted (fn [_ _ _] (answer 200 (apply typed ["content-encoding" "gzip"] digests) HFILE)))
+                    e (refused #(handle-bytes (h (via g [["identity" false] ["digest" (jmap [["required" true]])]]))))]
+                (t/is-eq (:code e) "binary_digest_required" "required")
+                (t/is-true (str/includes? (str (:msg e)) (str "(option " (t/path-of "feature.binary.digest.required") ")"))
+                           (:msg e))))
             (doseq [listed ["identity, identity" " IDENTITY ,identity"]]
               (let [[f _] (scripted (fn [_ _ _] (answer 200 (typed ["content-encoding" listed] ["repr-digest" (sha "sha-256" HFILE)]) HFILE)))
                     hh (h (via f))]
