@@ -2493,7 +2493,7 @@ func TestResformProbe(t *testing.T) {
   })
 
 
-  test('go: auth null suppresses the credential', async () => {
+  test('go: auth.active false suppresses the credential', async () => {
     const go = toolchain('go')
     if (null == go) {
       return
@@ -2507,16 +2507,19 @@ func TestResformProbe(t *testing.T) {
       `package sdktest
 
 import (
+	"strings"
 	"testing"
 
 	sdk "github.com/voxgig-sdk/demo-sdk/go"
 )
 
-// \`auth: nil\` is the documented way to disable auth outright. It must beat an
-// explicit apikey, because that is the only case that DISCRIMINATES: with no
-// apikey nothing goes on the wire anyway, so "auth nil alone" passes whether
-// the suppression works or not.
+// \`auth: {"active": false}\` switches auth off. It must beat an explicit
+// apikey, because that is the only case that DISCRIMINATES: with no apikey
+// nothing goes on the wire anyway. \`auth: nil\`, the switch it replaces, is
+// refused, naming the form to pass.
 func TestAuthNullProbe(t *testing.T) {
+	off := func() map[string]any { return map[string]any{"active": false} }
+
 	// Captures what the transport would actually send.
 	wire := func(opts map[string]any) (string, bool) {
 		var seen any
@@ -2554,21 +2557,28 @@ func TestAuthNullProbe(t *testing.T) {
 	}
 
 	// The suppression, against an explicit credential.
-	if got, had := wire(map[string]any{"apikey": "OPTKEY01", "auth": nil}); had {
-		t.Errorf("FAIL: auth nil did not suppress the credential - sent authorization %q", got)
+	if got, had := wire(map[string]any{"apikey": "OPTKEY01", "auth": off()}); had {
+		t.Errorf("FAIL: auth.active false did not suppress the credential - sent authorization %q", got)
 	}
 
-	// And the option survives validation rather than being replaced by the
-	// optspec's default auth map.
-	client := newClient(map[string]any{"apikey": "OPTKEY01", "auth": nil})
-	if av, ok := client.OptionsMap()["auth"]; !ok || av != nil {
-		t.Errorf("FAIL: options.auth is %#v, not nil - validate replaced the suppression", av)
+	// And the switch survives validation rather than being replaced by the
+	// default.
+	client := newClient(map[string]any{"apikey": "OPTKEY01", "auth": off()})
+	if auth, _ := client.Options()["auth"].(map[string]any); false != auth["active"] {
+		t.Errorf("FAIL: options.auth is %#v - validate replaced the switch", client.Options()["auth"])
+	}
+
+	_, err := sdk.NewDemoSDK(map[string]any{"apikey": "OPTKEY01", "auth": nil})
+	perr, ok := err.(*sdk.DemoError)
+	if !ok || "option_retyped" != perr.Code ||
+		!strings.Contains(perr.Msg, "the auth option is a map now: pass { active: false } in place of null") {
+		t.Errorf("FAIL: auth nil was not refused, naming the form to pass: %#v", err)
 	}
 }
 `)
 
     const probe = run(go, ['test', './test/', '-run', 'TestAuthNullProbe', '-v'], sdkroot)
-    ok(probe.ok, 'auth null did not suppress the credential:\n' + tail(probe.out))
+    ok(probe.ok, 'auth.active false did not suppress the credential:\n' + tail(probe.out))
   })
 
 
@@ -4536,114 +4546,6 @@ const AUTHNULL_LANES: {
     | null,
 }[] = [
   {
-    target: 'java',
-    needs: 'javac and java',
-    probe: 'AuthNullProbe.java',
-    source: `// \`auth: null\` must suppress an explicit apikey ON THE WIRE.
-//
-// This asserts on the authorization header a mocked transport receives, not on
-// the options map. An options-level assertion is not enough: lean's prepareAuth
-// never reads options.auth at all, so a port of that shape passes an options
-// check while still transmitting the credential.
-//
-// The baseline fails loudly if an ordinary apikey stops being sent, because the
-// suppression alone cannot fail visibly - with no apikey nothing goes on the
-// wire either way.
-import java.util.*;
-
-import voxgig.demosdk.core.DemoSDK;
-import voxgig.demosdk.core.Utility;
-
-public class AuthNullProbe {
-
-  static String seen;
-  static boolean had;
-  // \`called\` matters as much as \`had\`. If the suppressed path fails before the
-  // transport runs, \`had\` stays false - indistinguishable from a successful
-  // suppression - and this would pass on a broken SDK. The baseline cannot
-  // catch that, since it exercises different options.
-  static boolean called;
-
-  @SuppressWarnings("unchecked")
-  static void wire(Map<String, Object> opts) {
-    seen = null;
-    had = false;
-    called = false;
-
-    Map<String, Object> full = new LinkedHashMap<>(opts);
-    Utility.FetcherFn mock = (ctx, fullurl, fetchdef) -> {
-      called = true;
-      Object h = fetchdef.get("headers");
-      if (h instanceof Map) {
-        had = ((Map<String, Object>) h).containsKey("authorization");
-        Object v = ((Map<String, Object>) h).get("authorization");
-        seen = null == v ? null : String.valueOf(v);
-      }
-      Map<String, Object> res = new LinkedHashMap<>();
-      res.put("status", 200);
-      res.put("ok", true);
-      res.put("json", (java.util.function.Supplier<Object>) LinkedHashMap::new);
-      return res;
-    };
-    Map<String, Object> util = new LinkedHashMap<>();
-    util.put("fetcher", mock);
-    full.put("utility", util);
-
-    DemoSDK sdk = new DemoSDK(full);
-    try {
-      sdk.planet(null).create(new LinkedHashMap<>(Map.of("name", "p1")), null);
-    }
-    catch (Throwable ignored) { }
-  }
-
-  public static void main(String[] args) {
-    List<String> fail = new ArrayList<>();
-
-    wire(new LinkedHashMap<>(Map.of("apikey", "OPTKEY01")));
-    if (!had || !"OPTKEY01".equals(seen)) {
-      fail.add("baseline broken: an ordinary apikey was not sent (had=" + had
-        + " value=" + seen + ")");
-    }
-
-    Map<String, Object> supp = new LinkedHashMap<>();
-    supp.put("apikey", "OPTKEY01");
-    supp.put("auth", null);
-    wire(supp);
-    if (!called) {
-      fail.add("the request never reached the transport, so nothing was proved "
-        + "about suppression - the suppressed path failed earlier");
-    }
-    if (had) {
-      fail.add("auth null did not suppress the credential - sent " + seen);
-    }
-
-    for (String f : fail) { System.out.println("FAIL: " + f); }
-    System.out.println("auth-null probe: " + (fail.isEmpty() ? "ok" : "FAILED"));
-    System.exit(fail.isEmpty() ? 0 : 1);
-  }
-}
-`,
-    exec: (sdkroot) => {
-      const javac = toolchain('javac')
-      const java = toolchain('java')
-      if (null == javac || null == java) return null
-
-      // Compiled straight with javac rather than through mvn: the probe needs
-      // no test framework, and a maven run would hit the network on a cold
-      // runner.
-      const classes = Path.join(sdkroot, 'zz-classes')
-      Fs.mkdirSync(classes, { recursive: true })
-
-      const sources = listFiles(sdkroot, '.java')
-        .filter((f) => !f.split(Path.sep).includes('test'))
-      const built = run(javac, ['-d', classes, ...sources], sdkroot)
-      if (built.timedOut) return built
-      if (!built.ok) return { ...built, phase: 'build' }
-
-      return run(java, ['-cp', classes, 'AuthNullProbe'], sdkroot)
-    },
-  },
-  {
     target: 'c',
     needs: 'make and a C compiler',
     probe: 'tests/authnull_probe.c',
@@ -5655,7 +5557,7 @@ describe('a secrets suite re-places a bought token where the scheme carries the 
 })
 
 
-const AUTHNULL_STANDALONE = ['go']
+const AUTHNULL_STANDALONE: string[] = []
 
 
 const AUTHNULL_UNCOVERED: Record<string, string> = {
@@ -5675,7 +5577,7 @@ const AUTHNULL_NOT_APPLICABLE = ['go-cli', 'go-mcp', 'py-data']
 
 // Targets that refuse `auth: null` and switch auth off with `auth.active`,
 // which their own lanes pin.
-const AUTHNULL_REFUSED = ['ts', 'js', 'py', 'rb', 'php', 'perl', 'lua', 'clojure', 'csharp', 'elixir', 'kotlin', 'ocaml', 'scala', 'swift', 'zig']
+const AUTHNULL_REFUSED = ['ts', 'js', 'go', 'java', 'py', 'rb', 'php', 'perl', 'lua', 'clojure', 'csharp', 'elixir', 'kotlin', 'ocaml', 'scala', 'swift', 'zig']
 
 
 // The lists above are only worth having if something holds them to the
@@ -7054,7 +6956,7 @@ const MIGRATION_TESTS: Record<string, string> = {
 
 // The targets whose clients refuse a credential option no scheme reads. A port
 // adds its target here, and its probe to MIGRATION_PROBES where ts's is not it.
-const UNUSED_TARGETS = ['ts', 'js', 'py', 'rb', 'php', 'perl', 'lua', 'clojure', 'csharp', 'kotlin', 'scala', 'swift', 'zig', 'ocaml', 'elixir']
+const UNUSED_TARGETS = ['ts', 'js', 'go', 'java', 'py', 'rb', 'php', 'perl', 'lua', 'clojure', 'csharp', 'kotlin', 'scala', 'swift', 'zig', 'ocaml', 'elixir']
 const UNUSED_TITLE = 'a client refuses a credential option no scheme reads, naming why'
 
 
@@ -7261,6 +7163,151 @@ final class MigrationProbe: XCTestCase {
       out += "migration " + JSON.stringify(.map(line)) + "\\n"
     }
     try out.write(to: root.appendingPathComponent("migration-cases.out"), atomically: true, encoding: .utf8)
+  }
+}
+`
+
+
+// Each case's options build one client, and the line it prints is what the
+// constructor raised, or that it made the client.
+const MIGRATION_PROBE_GO = String.raw`package sdktest
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"testing"
+
+	sdk "GOMODULE"
+)
+
+func migrationLive(v any) any {
+	switch x := v.(type) {
+	case string:
+		if "#FN" == x {
+			return func() any { return nil }
+		}
+	case []any:
+		out := make([]any, len(x))
+		for i, e := range x {
+			out[i] = migrationLive(e)
+		}
+		return out
+	case map[string]any:
+		out := map[string]any{}
+		for k, e := range x {
+			out[k] = migrationLive(e)
+		}
+		return out
+	}
+	return v
+}
+
+func TestMigrationProbe(t *testing.T) {
+	src, err := os.ReadFile("../migration-cases.json")
+	if nil != err {
+		t.Fatal(err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(src))
+	dec.UseNumber()
+	var cases []map[string]any
+	if err := dec.Decode(&cases); nil != err {
+		t.Fatal(err)
+	}
+	for _, c := range cases {
+		opts, _ := migrationLive(c["opts"]).(map[string]any)
+		out := map[string]any{"name": c["name"]}
+		if _, err := sdk.NewDemoSDK(opts); nil == err {
+			out["made"] = true
+		} else if perr, ok := err.(*sdk.DemoError); ok {
+			out["code"] = perr.Code
+			out["message"] = perr.Msg
+		} else {
+			out["code"] = nil
+			out["message"] = err.Error()
+		}
+		line, _ := json.Marshal(out)
+		fmt.Println("migration " + string(line))
+	}
+}
+`
+
+const MIGRATION_PROBE_JAVA = String.raw`import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Supplier;
+
+import voxgig.demosdk.core.DemoSDK;
+import voxgig.demosdk.core.SdkError;
+import voxgig.demosdk.utility.Json;
+
+public class MigrationProbe {
+
+  @SuppressWarnings("unchecked")
+  static Object live(Object v) {
+    if ("#FN".equals(v)) {
+      return (Supplier<Object>) () -> null;
+    }
+    if (v instanceof List) {
+      List<Object> out = new ArrayList<>();
+      for (Object e : (List<Object>) v) {
+        out.add(live(e));
+      }
+      return out;
+    }
+    if (v instanceof Map) {
+      Map<String, Object> out = new LinkedHashMap<>();
+      for (Map.Entry<String, Object> e : ((Map<String, Object>) v).entrySet()) {
+        out.put(e.getKey(), live(e.getValue()));
+      }
+      return out;
+    }
+    return v;
+  }
+
+  static String quote(Object v) {
+    if (null == v) {
+      return "null";
+    }
+    StringBuilder out = new StringBuilder("\"");
+    for (char c : String.valueOf(v).toCharArray()) {
+      if ('"' == c || '\\' == c) {
+        out.append('\\').append(c);
+      }
+      else if (c < 0x20) {
+        out.append(String.format("\\u%04x", (int) c));
+      }
+      else {
+        out.append(c);
+      }
+    }
+    return out.append('"').toString();
+  }
+
+  @SuppressWarnings("unchecked")
+  public static void main(String[] args) throws Exception {
+    String src = new String(Files.readAllBytes(Path.of("migration-cases.json")), StandardCharsets.UTF_8);
+    for (Object one : (List<Object>) Json.parse(src)) {
+      Map<String, Object> c = (Map<String, Object>) one;
+      String name = "{\"name\":" + quote(c.get("name"));
+      String line;
+      try {
+        new DemoSDK((Map<String, Object>) live(c.get("opts")));
+        line = name + ",\"made\":true}";
+      }
+      catch (SdkError e) {
+        line = name + ",\"code\":" + quote(e.code) + ",\"message\":" + quote(e.getMessage()) + "}";
+      }
+      catch (RuntimeException e) {
+        line = name + ",\"code\":null,\"message\":" + quote(String.valueOf(e)) + "}";
+      }
+      System.out.println("migration " + line);
+    }
   }
 }
 `
@@ -7605,6 +7652,26 @@ const MIGRATION_PROBES: Record<string, (sdkroot: string) => ProbeCmd[] | null> =
     if (null == clj) return null
     Fs.writeFileSync(Path.join(sdkroot, 'migration-probe.clj'), CLOJURE_MIGRATION_PROBE)
     return [{ bin: clj, args: ['-M', 'migration-probe.clj'] }]
+  },
+  go: (sdkroot) => {
+    const go = toolchain('go')
+    if (null == go) return null
+    const mod = Fs.readFileSync(Path.join(sdkroot, 'go.mod'), 'utf8').match(/^module (.+)$/m)![1]
+    Fs.writeFileSync(Path.join(sdkroot, 'test', 'migration_probe_test.go'),
+      MIGRATION_PROBE_GO.replace('GOMODULE', mod))
+    return [{ bin: go, args: ['test', '-v', '-count=1', './test', '-run', '^TestMigrationProbe$'],
+      env: nestedTestEnv() }]
+  },
+  java: (sdkroot) => {
+    const javac = toolchain('javac')
+    const java = toolchain('java')
+    if (null == javac || null == java) return null
+    Fs.writeFileSync(Path.join(sdkroot, 'MigrationProbe.java'), MIGRATION_PROBE_JAVA)
+    const classes = Path.join(sdkroot, 'zz-classes')
+    Fs.mkdirSync(classes, { recursive: true })
+    const sources = listFiles(sdkroot, '.java').filter((f) => !f.split(Path.sep).includes('test'))
+    return [{ bin: javac, args: ['-d', classes, ...sources] },
+      { bin: java, args: ['-cp', classes, 'MigrationProbe'], env: nestedTestEnv() }]
   },
   zig: (sdkroot) => {
     const cmd = zigTest('migration probe')
@@ -9281,7 +9348,8 @@ const CREDNAME_LANES: CredNameLane[] = [
               'TestPrimaryUtility/prepareAuth-basic', '-v'],
           }
         },
-        ran: /--- PASS: TestPrimaryUtility\/prepareAuth-basic/,
+        // As ts, a raw-key case skips where the only scheme placing a key encodes it.
+        ran: /--- PASS: TestPrimaryUtility\/prepareAuth-basic|^(?=[\s\S]*--- SKIP: TestPrimaryUtility\/prepareAuth-basic)(?=[\s\S]*: this SDK declares no scheme sending a key as given where its primary places one$)/m,
         public: /^(?=[\s\S]*--- SKIP: TestPrimaryUtility\/prepareAuth-basic)(?=[\s\S]*: this SDK's config declares no auth, so it places no credential$)/m,
       },
       {
@@ -9736,7 +9804,8 @@ const CREDNAME_LANES: CredNameLane[] = [
         corpus: true,
         cmd: () => maven(['-Dtest=PrimaryUtilityTest#prepareAuthBasic']),
         report: (sdkroot) => surefireReport(sdkroot, 'PrimaryUtilityTest'),
-        ran: /Tests run: 1, Failures: 0, Errors: 0, Skipped: 0/,
+        // As ts, a raw-key case skips where the only scheme placing a key encodes it.
+        ran: /Tests run: 1, Failures: 0, Errors: 0, Skipped: 0|^(?=[\s\S]*Tests run: 1, Failures: 0, Errors: 0, Skipped: 1)(?=[\s\S]*this SDK declares no scheme sending a key as given where its primary places one)/,
         public: /^(?=[\s\S]*Tests run: 1, Failures: 0, Errors: 0, Skipped: 1)(?=[\s\S]*config declares no auth, so it places no credential)/,
       },
       {
@@ -15295,11 +15364,11 @@ const AS_WRITTEN_LANES: {
     quoted: 'client, err := sdk.NewHqLiveSportsSDK(nil)',
     envRead: (readme) => GO_PROGRAM(readme, '\tapikey := os.Getenv("HQ_LIVE_SPORTS_README_KEY")\n' +
       '\tif apikey == "" {\n\t\tpanic("set HQ_LIVE_SPORTS_README_KEY")\n\t}\n' +
-      '\tclient, err := sdk.NewHqLiveSportsSDK(map[string]any{"apikey": apikey})\n', true),
+      '\tclient, err := sdk.NewHqLiveSportsSDK(map[string]any{"token": apikey})\n', true),
     envOption: (readme) => GO_PROGRAM(readme,
-      '\tclient, err := sdk.NewHqLiveSportsSDK(map[string]any{"apikey": os.Getenv("HQ_LIVE_SPORTS_README_KEY")})\n', true),
+      '\tclient, err := sdk.NewHqLiveSportsSDK(map[string]any{"token": os.Getenv("HQ_LIVE_SPORTS_README_KEY")})\n', true),
     authNull: (readme) => GO_PROGRAM(readme,
-      '\tclient, err := sdk.NewHqLiveSportsSDK(map[string]any{"auth": nil})\n'),
+      '\tclient, err := sdk.NewHqLiveSportsSDK(map[string]any{"auth": map[string]any{"active": false}})\n'),
     assigned: (readme) => GO_PROGRAM(readme, '\toptions := map[string]any{"base": "http://localhost:8080"}\n' +
       '\tclient, err := sdk.NewHqLiveSportsSDK(options)\n'),
     assignedQuoted: 'client, err := sdk.NewHqLiveSportsSDK(options)',
@@ -20509,7 +20578,9 @@ print(df.to_json(orient="records"))
       }
 
       const root = Path.join(tmp, target + '-moved')
-      await generateFiles(['go', target], root, FILES_MODEL + BASIC_TEMPLATED + MOVED_OPTIONS)
+      // The retry feature is declared, as the moved records include its options.
+      await generateFiles(['go', target], root, FILES_MODEL + BASIC_TEMPLATED + MOVED_OPTIONS,
+        ['test', 'log', 'binary', 'retry'])
       const dir = Path.join(root, target)
       const bin = Path.join(dir, target.replace('go-', 'demo-') + ('win32' === process.platform ? '.exe' : ''))
       goWork(dir)
@@ -23020,7 +23091,7 @@ func TestRouteCall(t *testing.T) {
 				"json": (func() any)(func() any { return []any{} }), "body": "[]"}, nil
 		}
 		client := newClient(map[string]any{
-			"auth": nil, "base": "http://api.example.com",
+			"auth": map[string]any{"active": false}, "base": "http://api.example.com",
 			"system":  map[string]any{"fetch": (func(string, map[string]any) (map[string]any, error))(fetch)},
 			"feature": map[string]any{"validate": map[string]any{"active": validate}},
 		})

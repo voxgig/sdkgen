@@ -1,6 +1,9 @@
 package core
 
 import (
+	"encoding/json"
+	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 
@@ -32,14 +35,19 @@ var DERIVED = struct {
 	TestMode:     &OptionEntry{Slot: optionSize + 1},
 	Scheme:       &OptionEntry{Slot: optionSize + 2},
 	AllowMethod: &OptionEntry{Slot: optionSize + 3, derive: func(options map[string]any) any {
-		return AllowSet(OptionWalk(options, OptionPath("allow.method")))
+		return AllowSet(given(options, OPTION["allow.method"]))
 	}},
 	AllowOp: &OptionEntry{Slot: optionSize + 4, derive: func(options map[string]any) any {
-		return AllowSet(OptionWalk(options, OptionPath("allow.op")))
+		return AllowSet(given(options, OPTION["allow.op"]))
 	}},
 }
 
-// Each feature's options by the key its source reads.
+// The slot carrying a kind's credential: Basic's `pass`, a signing key's `secret`.
+var credentialSlot = map[string]string{
+	"apikey": "key", "bearer": "token", "basic": "user", "hmac": "id",
+}
+
+// Each feature's options by the key its source reads, in slot order.
 var optionFeature = featureEntries(optionEntries)
 
 // The active options by the path a caller sets them at.
@@ -77,7 +85,19 @@ func untabled(ctx *Context, entry *OptionEntry) any {
 	if !entry.Active {
 		return entry.Default
 	}
-	return OptionWalk(options, entry.Path)
+	return given(options, entry)
+}
+
+// The value at an option's path, else the default make-options fills there.
+func given(options map[string]any, entry *OptionEntry) any {
+	if nil == entry || "" == entry.Path {
+		return nil
+	}
+	val, set := OptionLookup(options, entry.Path)
+	if !set && entry.Active {
+		return vs.Clone(entry.Default)
+	}
+	return val
 }
 
 func ConfigOption(ctx *Context, entry *OptionEntry) any {
@@ -95,14 +115,14 @@ func OptionAt(ctx *Context, path string) any {
 // FeatureOption reads a feature's option by the key its source reads. A feature
 // supplied by `extend` has only its place in the feature map.
 func FeatureOption(ctx *Context, name string, key string) any {
-	if entry := optionFeature[name][key]; nil != entry {
+	if entry := featureEntry(name, key); nil != entry {
 		return Option(ctx, entry)
 	}
 	return ToMapAny(ToMapAny(Option(ctx, OPTION["feature"]))[name])[key]
 }
 
 func FeaturePath(name string, key string) string {
-	if entry := optionFeature[name][key]; nil != entry {
+	if entry := featureEntry(name, key); nil != entry {
 		return entry.Path
 	}
 	return OptionPath("feature") + "." + name + "." + key
@@ -114,8 +134,8 @@ func SecretsActive(ctx *Context) bool {
 	return true == FeatureOption(ctx, "secrets", "active")
 }
 
-// FeatureOptions gives a feature's options in the shape its own model
-// declares, wherever a project sets them.
+// FeatureOptions gives a feature's options by the keys its source reads, a
+// dotted key as a member.
 func FeatureOptions(ctx *Context, name string) map[string]any {
 	out := map[string]any{}
 	for key, val := range ToMapAny(ToMapAny(Option(ctx, OPTION["feature"]))[name]) {
@@ -123,16 +143,57 @@ func FeatureOptions(ctx *Context, name string) map[string]any {
 	}
 	own := optionFeature[name]
 	prefix := OptionPath("feature") + "." + name + "."
-	// Every moved key goes before any is restored, since options may swap paths.
-	for key, entry := range own {
-		if strings.HasPrefix(entry.Path, prefix) && entry.Path != prefix+key {
-			delete(out, strings.Split(entry.Path[len(prefix):], ".")[0])
+	// Every path a key replaces goes before any key is placed: a key may be another's path.
+	for _, entry := range own {
+		if strings.HasPrefix(entry.Path, prefix) && entry.Path != prefix+entry.Key {
+			out = optionWithout(out, strings.Split(entry.Path[len(prefix):], "."))
 		}
 	}
-	for key, entry := range own {
+	for _, entry := range own {
 		if val := Option(ctx, entry); nil != val {
-			out[key] = val
+			out = optionWithin(out, strings.Split(entry.Key, "."), val)
 		}
+	}
+	return out
+}
+
+// A copy of a map without the value at a path, and without a map that held only it.
+func optionWithout(m map[string]any, keys []string) map[string]any {
+	inner, has := m[keys[0]]
+	if !has {
+		return m
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	if 1 == len(keys) {
+		delete(out, keys[0])
+		return out
+	}
+	sub, ok := inner.(map[string]any)
+	if !ok {
+		return m
+	}
+	if rest := optionWithout(sub, keys[1:]); 0 == len(rest) {
+		delete(out, keys[0])
+	} else {
+		out[keys[0]] = rest
+	}
+	return out
+}
+
+// A copy of a map with a value at a path, making the maps on the way.
+func optionWithin(m map[string]any, keys []string, val any) map[string]any {
+	out := make(map[string]any, len(m)+1)
+	for k, v := range m {
+		out[k] = v
+	}
+	if 1 == len(keys) {
+		out[keys[0]] = val
+	} else {
+		sub, _ := out[keys[0]].(map[string]any)
+		out[keys[0]] = optionWithin(sub, keys[1:], val)
 	}
 	return out
 }
@@ -152,34 +213,164 @@ func MakeOptionTable(opts map[string]any, derived OptionDerived) []any {
 		derived.AllowMethod, derived.AllowOp)
 }
 
+// OptionRefusal is the refusal's code, the path, and the words that follow it.
 type OptionRefusal struct {
-	Entry *OptionEntry
-	At    string
-	Moved bool
+	Code string
+	At   string
+	Text string
 }
 
-// RefusedOption finds where a caller set a moved or retired option: the first, by id.
+// RefusedOption finds the deepest path a caller set in a former form or path,
+// or at all where retired or unused, the first in slot order of paths as deep.
+// A former path an active option lists has moved, whoever else lists it.
 func RefusedOption(opts map[string]any) *OptionRefusal {
+	var refused *OptionRefusal
+	deeper := func(at string) bool {
+		return nil == refused || strings.Count(refused.At, ".") < strings.Count(at, ".")
+	}
 	for _, entry := range optionEntries {
+		if earlier := entry.Earlier; nil != earlier && deeper(earlier.At) {
+			if val, set := OptionLookup(opts, earlier.At); set &&
+				optionFormer(val, earlier.At, earlier.From) {
+				refused = &OptionRefusal{Code: earlier.Code, At: earlier.At, Text: earlier.Text}
+			}
+		}
 		for _, at := range entry.Was {
-			if _, set := OptionLookup(opts, at); set {
-				return &OptionRefusal{Entry: entry, At: at, Moved: true}
+			if _, set := OptionLookup(opts, at); set && entry.Active && deeper(at) {
+				refused = &OptionRefusal{Code: "option_moved", At: at,
+					Text: "has moved: set " + movedTo(at) + " instead"}
 			}
 		}
-		if nil != entry.Retired {
+		if nil != entry.Retired && deeper(entry.Path) {
 			if _, set := OptionLookup(opts, entry.Path); set {
-				return &OptionRefusal{Entry: entry, At: entry.Path, Moved: false}
+				refused = &OptionRefusal{Code: "option_retired", At: entry.Path,
+					Text: "is retired: " + *entry.Retired}
 			}
 		}
+		if nil != entry.Unused {
+			for _, at := range append([]string{entry.Path}, entry.Was...) {
+				if _, set := OptionLookup(opts, at); set && deeper(at) && "" == movedTo(at) {
+					refused = &OptionRefusal{Code: "option_unused", At: at,
+						Text: "is not used: " + *entry.Unused}
+				}
+			}
+		}
+	}
+	return refused
+}
+
+// A value of the kind an option's former form took. A map where the options
+// now sit beneath the same path is the former form only with a key of its own.
+func optionFormer(val any, at string, from string) bool {
+	if KindOf(val) != from {
+		return false
+	}
+	if "map" != from {
+		return true
+	}
+	keys := map[string]bool{}
+	for _, entry := range optionEntries {
+		if entry.Active && strings.HasPrefix(entry.Path, at+".") {
+			keys[strings.Split(entry.Path[len(at)+1:], ".")[0]] = true
+		}
+	}
+	if 0 == len(keys) {
+		return true
+	}
+	for key := range val.(map[string]any) {
+		if !keys[key] {
+			return true
+		}
+	}
+	return false
+}
+
+// Where an option set at a former path is set now: each option that names it.
+func movedTo(at string) string {
+	paths := []string{}
+	for _, entry := range optionEntries {
+		if entry.Active {
+			for _, was := range entry.Was {
+				if was == at {
+					paths = append(paths, entry.Path)
+					break
+				}
+			}
+		}
+	}
+	sort.Strings(paths)
+	return strings.Join(paths, " or ")
+}
+
+// KindOf gives a value's kind as the table's former forms name it.
+func KindOf(val any) string {
+	if nil == val {
+		return "null"
+	}
+	if _, ok := val.(json.Number); ok {
+		return "number"
+	}
+	if _, ok := val.(map[string]any); ok {
+		return "map"
+	}
+	if vs.IsList(val) {
+		return "list"
+	}
+	switch reflect.ValueOf(val).Kind() {
+	case reflect.String:
+		return "string"
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+		reflect.Float32, reflect.Float64:
+		return "number"
+	case reflect.Bool:
+		return "boolean"
+	}
+	return "other"
+}
+
+// AuthScheme is the scheme the client authenticates with: none where auth is
+// off, the primary for a context built by hand.
+func AuthScheme(ctx *Context) map[string]any {
+	if false == Option(ctx, OPTION["auth.active"]) {
+		return nil
+	}
+	if scheme := ToMapAny(Option(ctx, DERIVED.Scheme)); nil != scheme {
+		return scheme
+	}
+	if nil == ctx {
+		return nil
+	}
+	if schemes, _ := ctx.Config["schemes"].([]any); 0 < len(schemes) {
+		return ToMapAny(schemes[0])
 	}
 	return nil
 }
 
-// AllowSet gives the names a comma-separated allow option lists, upper-cased.
+// SlotId gives the id of the option a slot of a scheme reads; the credential's
+// slot where the slot is "".
+func SlotId(scheme map[string]any, slot string) string {
+	if "" == slot {
+		kind, _ := scheme["kind"].(string)
+		slot = credentialSlot[kind]
+	}
+	id, _ := ToMapAny(scheme["slot"])[slot].(string)
+	return id
+}
+
+func SlotOption(ctx *Context, scheme map[string]any, slot string) any {
+	id := SlotId(scheme, slot)
+	if "" == id {
+		return nil
+	}
+	return Option(ctx, OPTION[id])
+}
+
+// AllowSet gives the names an allow option lists, upper-cased.
 func AllowSet(list any) map[string]bool {
 	set := map[string]bool{}
-	if names, ok := list.(string); ok {
-		for _, name := range strings.Split(names, ",") {
+	for _, item := range optionList(list) {
+		if name, ok := item.(string); ok {
 			if name = strings.ToUpper(strings.TrimSpace(name)); "" != name {
 				set[name] = true
 			}
@@ -192,6 +383,37 @@ func Allows(set any, item any) bool {
 	names, _ := set.(map[string]bool)
 	name, ok := item.(string)
 	return ok && names[strings.ToUpper(name)]
+}
+
+// AllowText gives an allow option as a message quotes it: the names, comma-joined.
+func AllowText(list any) string {
+	if !vs.IsList(list) {
+		return fmt.Sprint(list)
+	}
+	names := []string{}
+	for _, item := range optionList(list) {
+		names = append(names, fmt.Sprint(item))
+	}
+	return strings.Join(names, ",")
+}
+
+// The items of a list option, whatever slice type the caller passed it as.
+func optionList(list any) []any {
+	if items, ok := list.([]any); ok {
+		return items
+	}
+	if nil == list || !vs.IsList(list) {
+		return nil
+	}
+	rv := reflect.ValueOf(list)
+	if rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array {
+		return nil
+	}
+	items := make([]any, rv.Len())
+	for i := range items {
+		items[i] = rv.Index(i).Interface()
+	}
+	return items
 }
 
 // OptionPath gives the path a caller sets an option at, by its id.
@@ -239,17 +461,23 @@ func slotOrder(option map[string]*OptionEntry) []*OptionEntry {
 	return entries
 }
 
-func featureEntries(entries []*OptionEntry) map[string]map[string]*OptionEntry {
-	out := map[string]map[string]*OptionEntry{}
+func featureEntries(entries []*OptionEntry) map[string][]*OptionEntry {
+	out := map[string][]*OptionEntry{}
 	for _, entry := range entries {
 		if "" != entry.Feature && "" != entry.Key {
-			if nil == out[entry.Feature] {
-				out[entry.Feature] = map[string]*OptionEntry{}
-			}
-			out[entry.Feature][entry.Key] = entry
+			out[entry.Feature] = append(out[entry.Feature], entry)
 		}
 	}
 	return out
+}
+
+func featureEntry(name string, key string) *OptionEntry {
+	for _, entry := range optionFeature[name] {
+		if key == entry.Key {
+			return entry
+		}
+	}
+	return nil
 }
 
 func pathEntries(entries []*OptionEntry) map[string]*OptionEntry {

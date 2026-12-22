@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, each, deriveEntityNames, entityOps, consumedTarget, fact, targetFeatures, entitySlots,
   entityIdField, matchArg, listMatchArg, dataArg, idLiteral,
-  File, Content, Fragment, Slot, packageVersion, optionPath, serverVariableOption, JSON_LANG,
+  File, Content, Fragment, Slot, packageVersion, credentialIds, optionPath, serverVariableOption, JSON_LANG,
 } from '@voxgig/sdkgen'
 
 import type {
@@ -115,8 +115,9 @@ function credentialNames(model: any): string[] {
     return []
   }
   const byPath: Record<string, string> = {}
-  for (const [id, name] of [['apikey', env.apikey], ['password', env.secret]]) {
-    const path = optionPath(model, id)
+  const ids = credentialIds(model)
+  for (const [id, name] of [[ids[0], env.apikey], [ids[1], env.secret]]) {
+    const path = null == id ? null : optionPath(model, id)
     if (null != path) {
       byPath[path] = name
     }
@@ -168,9 +169,10 @@ function readPaths(model: any): { [read in 'apikey' | 'secret' | 'server' | 'bas
   const kit = model.main[KIT]
   const auth = fact(kit, 'auth')
   const servers = (fact(kit, 'server') as any[]).filter((v: any) => v.required)
+  const [credId, secretId] = credentialIds(model)
   return {
-    apikey: auth.apikey ? optionPath(model, 'apikey') : null,
-    secret: auth.secret ? optionPath(model, 'password') : null,
+    apikey: auth.apikey && null != credId ? optionPath(model, credId) : null,
+    secret: auth.secret && null != secretId ? optionPath(model, secretId) : null,
     server: 0 < servers.length ? optionPath(model, serverVariableOption(model)) : null,
     base: optionPath(model, 'base'),
   }

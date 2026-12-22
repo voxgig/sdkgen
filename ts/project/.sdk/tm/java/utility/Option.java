@@ -37,14 +37,18 @@ public final class Option {
     public final Slot testmode = new Slot(SIZE + 1, null);
     public final Slot scheme = new Slot(SIZE + 2, null);
     public final Slot allowmethod = new Slot(SIZE + 3,
-        (options) -> allowSet(walk(options, path("allow.method"))));
+        (options) -> allowSet(given(options, OPTION.get("allow.method"))));
     public final Slot allowop = new Slot(SIZE + 4,
-        (options) -> allowSet(walk(options, path("allow.op"))));
+        (options) -> allowSet(given(options, OPTION.get("allow.op"))));
 
     private Derived() {}
   }
 
   public static final Derived DERIVED = new Derived();
+
+  // The slot carrying a kind's credential: Basic's `pass`, a signing key's `secret`.
+  private static final Map<String, String> CREDENTIAL_SLOT =
+      Map.of("apikey", "key", "bearer", "token", "basic", "user", "hmac", "id");
 
   // Each feature's options by the key its source reads.
   private static final Map<String, Map<String, OptionEntry>> FEATURE = new LinkedHashMap<>();
@@ -101,9 +105,18 @@ public final class Option {
       return root.optable[slot];
     }
     Object options = null != ctx && null != ctx.options ? ctx.options
-        : null == client ? null : client.optionsMap();
+        : null == client ? null : client.options();
     return null != derive ? derive.apply(options) : null == entry ? null
-        : !entry.active() ? Struct.clone(entry.dflt()) : walk(options, entry.path());
+        : !entry.active() ? Struct.clone(entry.dflt()) : given(options, entry);
+  }
+
+  // The value at an option's path, else the default make-options fills there.
+  private static Object given(Object options, OptionEntry entry) {
+    if (null == entry || null == entry.path()) {
+      return null;
+    }
+    return !has(options, entry.path()) && entry.active() ? Struct.clone(entry.dflt())
+        : walk(options, entry.path());
   }
 
   public static Object configOption(Context ctx, OptionEntry entry) {
@@ -143,28 +156,67 @@ public final class Option {
     return Boolean.TRUE.equals(featureOption(ctx, "secrets", "active"));
   }
 
-  /** A feature's options in the shape its own model declares, wherever a project sets them. */
+  /** A feature's options by the keys its source reads, a dotted key as a member. */
   public static Map<String, Object> featureOptions(Context ctx, String name) {
     Object fmap = option(ctx, OPTION.get("feature"));
-    Object given = fmap instanceof Map ? ((Map<String, Object>) fmap).get(name) : null;
-    Map<String, Object> out = given instanceof Map
-        ? new LinkedHashMap<>((Map<String, Object>) given) : new LinkedHashMap<>();
+    Object set = fmap instanceof Map ? ((Map<String, Object>) fmap).get(name) : null;
+    Map<String, Object> out = set instanceof Map
+        ? new LinkedHashMap<>((Map<String, Object>) set) : new LinkedHashMap<>();
     Map<String, OptionEntry> own = FEATURE.get(name);
     if (null != own) {
       String prefix = path("feature") + "." + name + ".";
-      // Every moved key goes before any is restored, since options may swap paths.
+      // Every path a key replaces goes before any key is placed: a key may be another's path.
       for (Map.Entry<String, OptionEntry> e : own.entrySet()) {
         String at = e.getValue().path();
         if (at.startsWith(prefix) && !at.equals(prefix + e.getKey())) {
-          out.remove(at.substring(prefix.length()).split("\\.")[0]);
+          out = without(out, List.of(at.substring(prefix.length()).split("\\.", -1)));
         }
       }
       for (Map.Entry<String, OptionEntry> e : own.entrySet()) {
         Object val = option(ctx, e.getValue());
         if (null != val) {
-          out.put(e.getKey(), val);
+          out = within(out, List.of(e.getKey().split("\\.", -1)), val);
         }
       }
+    }
+    return out;
+  }
+
+  // A copy of a map without the value at a path, and without a map that held only it.
+  private static Map<String, Object> without(Map<String, Object> map, List<String> keys) {
+    String key = keys.get(0);
+    if (!map.containsKey(key)) {
+      return map;
+    }
+    Map<String, Object> out = new LinkedHashMap<>(map);
+    if (1 == keys.size()) {
+      out.remove(key);
+      return out;
+    }
+    if (!(map.get(key) instanceof Map)) {
+      return map;
+    }
+    Map<String, Object> rest = without((Map<String, Object>) map.get(key), keys.subList(1, keys.size()));
+    if (rest.isEmpty()) {
+      out.remove(key);
+    }
+    else {
+      out.put(key, rest);
+    }
+    return out;
+  }
+
+  // A copy of a map with a value at a path, making the maps on the way.
+  private static Map<String, Object> within(Map<String, Object> map, List<String> keys, Object val) {
+    Map<String, Object> out = new LinkedHashMap<>(map);
+    String key = keys.get(0);
+    if (1 == keys.size()) {
+      out.put(key, val);
+    }
+    else {
+      Object inner = out.get(key);
+      out.put(key, within(inner instanceof Map ? (Map<String, Object>) inner : new LinkedHashMap<>(),
+          keys.subList(1, keys.size()), val));
     }
     return out;
   }
@@ -185,21 +237,122 @@ public final class Option {
     return table;
   }
 
-  record Refused(OptionEntry entry, String at, boolean moved) {}
+  /** A refusal's code, the path, and the words that follow it. */
+  record Refusal(String code, String at, String text) {}
 
-  // Where a caller set a moved or retired option: the first, by id.
-  static Refused refusedOption(Map<String, Object> opts) {
+  // The refusal for the deepest path a caller set in a former form or path, or
+  // at all where retired or unused, the first in slot order of paths as deep.
+  // A former path an active option lists has moved, whoever else lists it.
+  static Refusal refusedOption(Map<String, Object> opts) {
+    Refusal refused = null;
     for (OptionEntry entry : ENTRIES) {
-      for (String at : entry.was()) {
-        if (has(opts, at)) {
-          return new Refused(entry, at, true);
+      OptionEntry.Earlier earlier = entry.earlier();
+      if (null != earlier && deeper(refused, earlier.at()) && has(opts, earlier.at())
+          && former(walk(opts, earlier.at()), earlier.at(), earlier.from())) {
+        refused = new Refusal(earlier.code(), earlier.at(), earlier.text());
+      }
+      for (String at : entry.active() ? entry.was() : List.<String>of()) {
+        if (deeper(refused, at) && has(opts, at)) {
+          refused = new Refusal("option_moved", at, "has moved: set " + movedTo(at) + " instead");
         }
       }
-      if (null != entry.retired() && has(opts, entry.path())) {
-        return new Refused(entry, entry.path(), false);
+      if (null != entry.retired() && deeper(refused, entry.path()) && has(opts, entry.path())) {
+        refused = new Refusal("option_retired", entry.path(), "is retired: " + entry.retired());
+      }
+      if (null != entry.unused()) {
+        List<String> paths = new ArrayList<>(List.of(entry.path()));
+        paths.addAll(entry.was());
+        for (String at : paths) {
+          if (deeper(refused, at) && has(opts, at) && "".equals(movedTo(at))) {
+            refused = new Refusal("option_unused", at, "is not used: " + entry.unused());
+          }
+        }
       }
     }
-    return null;
+    return refused;
+  }
+
+  private static boolean deeper(Refusal refused, String at) {
+    return null == refused || depth(refused.at()) < depth(at);
+  }
+
+  private static int depth(String path) {
+    return path.split("\\.", -1).length;
+  }
+
+  // A value of the kind an option's former form took. A map where the options
+  // now sit beneath the same path is the former form only with a key of its own.
+  private static boolean former(Object val, String at, String from) {
+    if (!kindOf(val).equals(from)) {
+      return false;
+    }
+    if (!"map".equals(from)) {
+      return true;
+    }
+    Set<String> keys = new LinkedHashSet<>();
+    for (OptionEntry entry : ENTRIES) {
+      if (entry.active() && entry.path().startsWith(at + ".")) {
+        keys.add(entry.path().substring(at.length() + 1).split("\\.", -1)[0]);
+      }
+    }
+    if (keys.isEmpty()) {
+      return true;
+    }
+    for (Object key : ((Map<?, ?>) val).keySet()) {
+      if (!keys.contains(String.valueOf(key))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Where an option set at a former path is set now: each option that names it.
+  private static String movedTo(String at) {
+    List<String> paths = new ArrayList<>();
+    for (OptionEntry entry : ENTRIES) {
+      if (entry.active() && entry.was().contains(at)) {
+        paths.add(entry.path());
+      }
+    }
+    paths.sort(null);
+    return String.join(" or ", paths);
+  }
+
+  /** A value's kind as the table's former forms name it. */
+  public static String kindOf(Object val) {
+    return null == val ? "null" : val instanceof List ? "list" : val instanceof Map ? "map"
+        : val instanceof String ? "string" : val instanceof Number ? "number"
+        : val instanceof Boolean ? "boolean" : "other";
+  }
+
+  /** The scheme the client authenticates with: none where auth is off, the primary by hand. */
+  public static Map<String, Object> authScheme(Context ctx) {
+    if (Boolean.FALSE.equals(option(ctx, OPTION.get("auth.active")))) {
+      return null;
+    }
+    Object scheme = option(ctx, DERIVED.scheme);
+    if (scheme instanceof Map) {
+      return (Map<String, Object>) scheme;
+    }
+    Object schemes = null == ctx || null == ctx.config ? null : ctx.config.get("schemes");
+    return schemes instanceof List<?> list && !list.isEmpty() && list.get(0) instanceof Map
+        ? (Map<String, Object>) list.get(0) : null;
+  }
+
+  /** The id of the option a slot of a scheme reads; the credential's slot where slot is null. */
+  public static String slotId(Map<String, Object> scheme, String slot) {
+    if (null == scheme) {
+      return null;
+    }
+    String key = null != slot ? slot : CREDENTIAL_SLOT.get(String.valueOf(scheme.get("kind")));
+    Object slots = scheme.get("slot");
+    Object id = null == key || !(slots instanceof Map) ? null : ((Map<String, Object>) slots).get(key);
+    return id instanceof String s ? s : null;
+  }
+
+  public static Object slotOption(Context ctx, Map<String, Object> scheme, String slot) {
+    String id = slotId(scheme, slot);
+    return null == id ? null : option(ctx, OPTION.get(id));
   }
 
   // Whether a path is set, to null as well, which a read alone cannot tell from absent.
@@ -209,18 +362,30 @@ public final class Option {
     return parent instanceof Map && ((Map<String, Object>) parent).containsKey(path.substring(dot + 1));
   }
 
-  /** The names a comma-separated allow option lists, upper-cased. */
+  /** The names an allow option lists, upper-cased. */
   public static Set<String> allowSet(Object list) {
     Set<String> out = new LinkedHashSet<>();
-    if (list instanceof String names) {
-      for (String name : names.split(",", -1)) {
-        String upper = name.trim().toUpperCase(Locale.ROOT);
+    if (list instanceof List<?> names) {
+      for (Object name : names) {
+        String upper = name instanceof String s ? s.trim().toUpperCase(Locale.ROOT) : "";
         if (!upper.isEmpty()) {
           out.add(upper);
         }
       }
     }
     return out;
+  }
+
+  /** An allow option as a message quotes it: the names, comma-joined. */
+  public static String allowText(Object list) {
+    if (!(list instanceof List<?> names)) {
+      return String.valueOf(list);
+    }
+    List<String> out = new ArrayList<>();
+    for (Object name : names) {
+      out.add(String.valueOf(name));
+    }
+    return String.join(",", out);
   }
 
   public static boolean allows(Object set, Object item) {

@@ -232,7 +232,7 @@ final class BinaryResume {
     binary.put("active", true);
     Map<String, Object> options = new LinkedHashMap<>();
     options.put("base", listen());
-    options.put("auth", null);
+    options.put("auth", new LinkedHashMap<>(Map.of("active", false)));
     options.put("feature", new LinkedHashMap<>(Map.of("binary", binary)));
     return new ProjectNameSDK(RunnerSupport.atPath(options));
   }
@@ -942,7 +942,7 @@ final class BinaryResume {
         assertFalse(Files.exists(((Kept) r[0]).file()));
 
         r = resumed.apply(new Object[] {"content-digest", sha("sha-256", partBytes)},
-            Map.of("requireDigest", true));
+            Map.of("digest", Map.of("required", true)));
         assertEquals("binary_digest_required", code(r[2]), "a digest of the part stood for the "
             + "file");
         assertFalse(Files.exists(((Kept) r[0]).file()));
@@ -955,7 +955,7 @@ final class BinaryResume {
 
         for (String alg : List.of("sha-256", "sha-512")) {
           r = resumed.apply(new Object[] {"repr-digest", sha(alg, FULL)},
-              Map.of("requireDigest", true));
+              Map.of("digest", Map.of("required", true)));
           assertNull(r[2], alg);
           assertArrayEquals(FULL, Files.readAllBytes(((Kept) r[0]).file()), alg);
           assertEquals(Map.of("algorithm", alg, "verified", true),

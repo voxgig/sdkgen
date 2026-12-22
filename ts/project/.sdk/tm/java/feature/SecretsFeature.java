@@ -30,9 +30,9 @@ import JAVAPACKAGE.feature.secrets.sekreto.Sekreto;
 // java's request path has go's two properties: a synchronous hook
 // pipeline, and a shared options map read raw on every caller thread.
 //
-// The SDK's `apikey` option keeps exactly its old meaning: an explicit
+// The scheme's credential option keeps exactly its old meaning: an explicit
 // credential given in code. This feature makes it ONE SOURCE among several
-// rather than the only one: when active, the apikey is resolved through a
+// rather than the only one: when active, the credential is resolved through a
 // sekreto chain in which the explicit option (when set) is the FIRST
 // provider - a `memory` store named `options` - so an explicit value always
 // wins, by sekreto's own first-hit rule rather than by special-case logic.
@@ -84,7 +84,7 @@ public class SecretsFeature extends BaseFeature {
   private String where = "header";
   private String credname = "Authorization";
 
-  private String secretname = "apikey";
+  private String secretname = "";
   private boolean cache = true;
   private Sekreto sek;
 
@@ -170,24 +170,24 @@ public class SecretsFeature extends BaseFeature {
     this.rootctx = ctx;
     this.active = true;
 
+    // What PrepareAuth places: the config declares auth only where it places
+    // a credential, and the client's scheme gives its kind and placement.
+    Map<String, Object> scheme = Option.authScheme(ctx);
     this.declared = Option.configOption(ctx, Option.OPTION.get("auth")) instanceof Map;
-    this.basic = this.declared
-        && Boolean.TRUE.equals(Option.configOption(ctx, Option.OPTION.get("auth.basic")));
-    Object schemes = ctx.config == null ? null : ctx.config.get("schemes");
-    if (schemes instanceof List) {
-      for (Object scheme : (List<?>) schemes) {
-        if (scheme instanceof Map && "basic".equals(((Map<?, ?>) scheme).get("kind"))) {
-          this.basic = true;
-        }
-      }
-    }
-    Object where = Option.configOption(ctx, Option.OPTION.get("auth.in"));
+    this.basic = null != scheme && "basic".equals(scheme.get("kind"));
+    Object sauth = null == scheme ? null : scheme.get("auth");
+    Object where = sauth instanceof Map ? ((Map<?, ?>) sauth).get("in") : null;
     this.where = "query".equals(where) || "cookie".equals(where) ? (String) where : "header";
     Object credname = Option.configOption(ctx, Option.OPTION.get("auth.name"));
     this.credname = credname instanceof String && !"".equals(credname)
         ? (String) credname : "Authorization";
 
-    this.secretname = FeatureOptions.foptStr(options, "name", "apikey");
+    // The provider chain is asked for the credential by its option's id.
+    this.secretname = FeatureOptions.foptStr(options, "name", "");
+    if ("".equals(this.secretname)) {
+      String id = Option.slotId(scheme, null);
+      this.secretname = null == id ? "" : id;
+    }
     this.cache = FeatureOptions.foptBool(options, "cache", true);
 
     Map<String, Object> xopts = FeatureOptions.foptMap(options, "exchange");
@@ -222,15 +222,15 @@ public class SecretsFeature extends BaseFeature {
     // The explicit credential, when set, is the first store in the chain.
     //
     // WHICH option that is depends on the exchange. Without one, the
-    // secret being resolved IS the credential the transport sends, so
-    // `apikey` is it. With one, the secret is a REFRESH token and `apikey`
-    // means the opposite thing - an access token the caller already holds
-    // - so the explicit seat belongs to `exchange.refresh`, and apikey is
-    // left alone to serve as the starting access token (see resolveonce).
-    // The client grant seats its client id and secret there instead.
+    // secret being resolved IS the credential the transport sends, so the
+    // scheme's credential option is it. With one, the secret is a REFRESH
+    // token and that option means the opposite thing - an access token the
+    // caller already holds - so the explicit seat belongs to `refresh`, and
+    // the credential is left alone to serve as the starting access token (see
+    // resolveonce). The client grant seats its client id and secret there instead.
     Map<String, String> seated = new LinkedHashMap<>();
     if (this.exchange == null) {
-      Object raw = Option.option(ctx, Option.OPTION.get("apikey"));
+      Object raw = Option.slotOption(ctx, scheme, null);
       seated.put(this.secretname, raw instanceof String ? (String) raw : "");
     }
     else if (GRANT_CLIENT.equals(this.exchange.grant)) {
@@ -364,7 +364,7 @@ public class SecretsFeature extends BaseFeature {
     renew();
 
     // Inject the resolved credential into THIS request, where prepareAuth
-    // placed the options apikey; the chain-resolved value lives in feature
+    // placed the caller's credential; the chain-resolved value lives in feature
     // state instead, so the wrapper writes it here - same construction, same
     // suppression rules - and the shared options map stays untouched.
     String token = credential();
@@ -437,10 +437,10 @@ public class SecretsFeature extends BaseFeature {
     }
   }
 
-  // prepareAuth's decision: auth the config declares, not suppressed by
-  // `auth: null`.
+  // prepareAuth's decision: auth the config declares, not switched off by the caller.
   private boolean authon() {
-    return this.declared && Option.option(this.rootctx, Option.OPTION.get("auth")) != null;
+    return this.declared
+        && !Boolean.FALSE.equals(Option.option(this.rootctx, Option.OPTION.get("auth.active")));
   }
 
   // resolveonce resolves once, reporting whether a credential came out of
@@ -472,7 +472,7 @@ public class SecretsFeature extends BaseFeature {
       synchronized (this.lock) {
         // An UNCACHED miss after an earlier hit is a revocation: the chain
         // now says no provider has the secret, so the resolved value must
-        // not keep going out on the wire. (An explicit apikey OPTION is
+        // not keep going out on the wire. (A credential OPTION is
         // never lost here - it seats FIRST in the chain as a memory
         // provider, so the chain HITS while one is set and this branch is
         // unreachable.)
@@ -482,8 +482,8 @@ public class SecretsFeature extends BaseFeature {
     }
 
     // Exchanging: what the chain resolved is the REFRESH token, kept for
-    // every later purchase. A miss is not fatal here - an explicit
-    // `apikey` may already hold a usable access token, and the API is what
+    // every later purchase. A miss is not fatal here - the credential the
+    // caller set may already be a usable access token, and the API is what
     // gets to say whether it does.
     this.refresh = found == null ? "" : found;
 
@@ -491,17 +491,17 @@ public class SecretsFeature extends BaseFeature {
   }
 
   private boolean hold() {
-    String apikey = credential();
-    if ("".equals(apikey)) {
+    String given = credential();
+    if ("".equals(given)) {
       // A starting access token supplied as the OPTION.
-      Object raw = Option.option(this.rootctx, Option.OPTION.get("apikey"));
-      apikey = raw instanceof String ? (String) raw : "";
+      Object raw = Option.slotOption(this.rootctx, Option.authScheme(this.rootctx), null);
+      given = raw instanceof String ? (String) raw : "";
       synchronized (this.lock) {
-        this.cred = apikey;
+        this.cred = given;
       }
     }
 
-    if (!"".equals(apikey)) {
+    if (!"".equals(given)) {
       // A starting access token was supplied. Spend it: if it is stale the
       // API answers with an expiry status and the transport wrapper buys
       // another, which is the same path expiry takes anyway.
@@ -644,9 +644,7 @@ public class SecretsFeature extends BaseFeature {
     String header = given instanceof String && !"".equals(given)
         ? ((String) given).toLowerCase(java.util.Locale.ROOT) : "authorization";
 
-    String value = this.basic
-        && Boolean.TRUE.equals(Option.option(this.rootctx, Option.OPTION.get("auth.basic")))
-        ? pair(token) : token;
+    String value = this.basic ? pair(token) : token;
 
     Object prefixRaw = Option.option(this.rootctx, Option.OPTION.get("auth.prefix"));
     String prefix = prefixRaw instanceof String ? (String) prefixRaw : "";
@@ -706,11 +704,11 @@ public class SecretsFeature extends BaseFeature {
     }
   }
 
-  // Under Basic the token is the key half, as apikey is: prepareAuth's pair.
+  // Under Basic the token is the user half: prepareAuth's pair.
   private String pair(String token) {
-    Object secret = Option.option(this.rootctx, Option.OPTION.get("password"));
+    Object pass = Option.slotOption(this.rootctx, Option.authScheme(this.rootctx), "pass");
     String pair = Base64.getEncoder().encodeToString(
-        (token + ":" + (secret instanceof String ? (String) secret : ""))
+        (token + ":" + (pass instanceof String ? (String) pass : ""))
             .getBytes(StandardCharsets.UTF_8));
     register(pair);
     return pair;
@@ -800,23 +798,22 @@ public class SecretsFeature extends BaseFeature {
 
     if (client) {
       String[][] held = {
-        {this.clientid, CLIENT_ID, "clientid"},
-        {this.clientsecret, CLIENT_SECRET, "clientsecret"},
+        {this.clientid, CLIENT_ID, "exchange.clientid"},
+        {this.clientsecret, CLIENT_SECRET, "exchange.clientsecret"},
       };
       for (String[] h : held) {
         if ("".equals(h[0])) {
           throw new Sekreto.SekretoError(
               "secrets: no client credentials: the provider chain has no '"
-              + h[1] + "', and " + Option.featurePath("secrets", "exchange") + "." + h[2]
-              + " is unset");
+              + h[1] + "', and " + Option.featurePath("secrets", h[2]) + " is unset");
         }
       }
     }
     else if ("".equals(this.refresh)) {
       throw new Sekreto.SekretoError(
           "secrets: no refresh token: the provider chain has no '"
-          + this.secretname + "', and " + Option.featurePath("secrets", "exchange")
-          + ".refresh is unset");
+          + this.secretname + "', and " + Option.featurePath("secrets", "exchange.refresh")
+          + " is unset");
     }
 
     // Without exchange.url the token endpoint is RELATIVE to the base, which

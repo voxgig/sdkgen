@@ -121,7 +121,7 @@ const RUNNERS: Record<string, { file: string, reads: RegExp, runs: RegExp }> = {
   },
   clojure: {
     file: 'clojure/test/sdk/test/primary.clj',
-    reads: /\(if \(vs\/ismap \(vs\/getprop \(t\/at-home \(vs\/getprop \(config\/shared-config\) "options"\)\) "auth"\)\)\s*\(if \(some\? auth-sdk\)\s*\(runset "prepareAuth"[^\n]*\n\s*\(println \(str "PRIMARY-SKIP prepareAuth - " t\/UNKEYED\)\)\)\s*\(println "PRIMARY-SKIP prepareAuth - /,
+    reads: /\(if \(vs\/ismap \(vs\/getprop \(t\/at-home \(vs\/getprop \(config\/shared-config\) "options"\)\) "auth"\)\)\s*\(if \(some\? auth-sdk\)[\s\S]{0,1500}?\(runset "prepareAuth" auth-sdk[\s\S]{0,1000}?\(println \(str "PRIMARY-SKIP prepareAuth - "\s*\(if \(some\? \(t\/keyed auth-setup\)\) t\/UNRAW t\/UNKEYED\)\)\)\)\s*\(println "PRIMARY-SKIP prepareAuth - /,
     runs: /\(runset "prepareAuth" auth-sdk/,
   },
 }
