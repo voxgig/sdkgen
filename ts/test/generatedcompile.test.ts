@@ -6479,6 +6479,8 @@ const SIGNING_ONLY = PAYCONEX_SECURITY.replace(/\n *alternatives: .*\n/, '\n') +
 // and no declared scheme places a key where the primary does.
 const UNKEYED_REASON = 'a client of these options signs, and this SDK declares no scheme ' +
   'placing a credential where its primary does'
+// And where each scheme placing one there encodes or signs the key a raw case sends as given.
+const UNRAW_REASON = 'this SDK declares no scheme sending a key as given where its primary places one'
 
 // The suite where the API declares the scheme, and again where the project
 // also switches the signer on, which a test that wants a client without the
@@ -9423,7 +9425,10 @@ const CREDNAME_LANES: CredNameLane[] = [
         cmd: (sdkroot) => ({
           bin: Path.join(sdkroot, 'tests', 'primary_corpus_test.out'), args: ['prepareAuth'],
         }),
-        ran: /^PRIMARY CORPUS: 1 cases in 1 sections, 0 section\(s\) FAILED$/m,
+        // A primary that encodes or signs the key a case sends as given skips, naming why, as ts's runner does.
+        ran: new RegExp('^PRIMARY CORPUS: 1 cases in 1 sections, 0 section\\(s\\) FAILED$|' +
+          '^(?=[\\s\\S]*^PRIMARY CORPUS: 0 cases in 0 sections, 0 section\\(s\\) FAILED$)' +
+          '(?=[\\s\\S]*^PRIMARY-SKIP prepareAuth - ' + UNRAW_REASON + '$)', 'm'),
         public: /^PRIMARY-SKIP prepareAuth - this SDK's config declares no auth, so it places no credential$/m,
       },
       {
@@ -9464,7 +9469,10 @@ const CREDNAME_LANES: CredNameLane[] = [
         cmd: (sdkroot) => ({
           bin: Path.join(sdkroot, 'test', 'primary_utility_test.out'), args: ['--prepare-auth'],
         }),
-        ran: /^primary_utility_test: 1 tests, [1-9]\d* checks, 0 failures$/m,
+        // A primary that encodes or signs the key a case sends as given skips, naming why, as ts's runner does.
+        ran: new RegExp('^primary_utility_test: 1 tests, [1-9]\\d* checks, 0 failures$|' +
+          '^(?=[\\s\\S]*^primary_utility_test: 1 tests, 0 checks, 0 failures$)' +
+          '(?=[\\s\\S]*^ {2}SKIP \\[prepareAuth\\]: ' + UNRAW_REASON + '$)', 'm'),
         public: /^ {2}SKIP \[prepareAuth\]: this SDK's config declares no auth, so it places no credential$/m,
       },
       {
