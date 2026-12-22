@@ -57,8 +57,40 @@
                   first)]
     (if (nil? move) path (str (second move) (subs path (count (first move)))))))
 
-;; Where this SDK's model sets what the generator sets at a path, and back.
-(defn path-of [home] (renamed home TO-PATH))
+(declare bound-ids)
+
+;; Each option by its id and by each path it was set at. A former path several
+;; options list names the one the first scheme binds, else the first.
+(def ^:private INDEX
+  (delay
+    (let [entries (vec (sort-by :slot (map (fn [[id e]] (assoc e :id id)) core/OPTION)))
+          bound (set (bound-ids))
+          claims (fn [e] (if (contains? bound (:id e)) 0 1))
+          byname (reduce (fn [m e]
+                           (reduce (fn [m was] (if (:active (get m was)) m (assoc m was e))) m (:was e)))
+                         (into {} (map (juxt :id identity) entries))
+                         (sort-by (juxt claims :slot) entries))
+          names (vec (sort (keys byname)))]
+      {:entries entries :byname byname :names names
+       ;; The earlier names a message can quote: camel-cased or dotted, never a word.
+       :quoted (vec (sort-by (comp - count)
+                             (filter #(and (not= % (:id (byname %))) (re-find #"[A-Z.]" %)) names)))
+       ;; A feature's option by the key its source reads, where no id or former path names it.
+       :bykey (reduce (fn [m e]
+                        (let [k (str "feature." (:feature e) "." (:key e))]
+                          (if (contains? byname k) m (assoc m k (:id e)))))
+                      {} (filter #(and (:active %) (some? (:feature %))) entries))})))
+
+;; Where this SDK sets an option a test names by its id or by a path it was
+;; set at, and back. A name no option has, beneath one that has, follows it.
+(defn path-of [name]
+  (let [{:keys [names byname]} @INDEX
+        head (->> names
+                  (filter #(or (= name %) (str/starts-with? name (str % "."))))
+                  (sort-by (comp - count))
+                  first)]
+    (if (nil? head) (renamed name TO-PATH) (str (:path (byname head)) (subs name (count head))))))
+
 (defn home-of [path] (renamed path TO-HOME))
 
 (defn- copy [v]
@@ -163,6 +195,97 @@
 ;; Options holding a value at each of these paths.
 (defn holding [paths value]
   (let [out (vs/jm)] (doseq [p paths] (place out p value)) out))
+
+;; A value's kind as the option table's former forms name it.
+(defn- kind-of [v]
+  (cond (nil? v) "null"
+        (vs/islist v) "list"
+        (vs/ismap v) "map"
+        (string? v) "string"
+        (number? v) "number"
+        (boolean? v) "boolean"
+        :else "object"))
+
+(defn- numeric [v]
+  (try (let [d (Double/parseDouble (str/trim (str v)))]
+         (if (and (not (Double/isInfinite d)) (== d (Math/floor d))) (long d) d))
+       (catch NumberFormatException _ Double/NaN)))
+
+;; A corpus value in a former form, given to `into` in today's; true where it was one.
+;; A map holding keys no option has replaced a scalar: a number sets each leaf; a string
+;; sets a list of its comma-separated parts, or a number; nil switches it off.
+(defn- former [name value into]
+  (let [{:keys [entries names]} @INDEX
+        kind (kind-of value)
+        known? (fn [sub] (some #(or (= % sub) (str/starts-with? % (str sub "."))) names))
+        replaced (or (not= "map" kind)
+                     (some #(not (known? (str name "." %))) (map str (keys value))))
+        at (hash-set name (path-of name))
+        entry (first (filter #(let [r (:earlier %)]
+                                (and (contains? at (:at r)) (= kind (:from r)) replaced))
+                             entries))]
+    (if (nil? entry)
+      false
+      (do (cond
+            (= "option_moved" (:code (:earlier entry))) (into (:id entry) value)
+            (= "null" kind) (into (str name ".active") false)
+            (not= name (:id entry))
+            (doseq [e entries :when (and (:active e) (str/starts-with? (:id e) (str name ".")))]
+              (into (:id e) value))
+            (vs/islist (:default entry))
+            (into (:id entry) (java.util.ArrayList. ^java.util.Collection
+                                                    (remove empty? (map str/trim (str/split (str value) #",")))))
+            :else (into (:id entry) (numeric value)))
+          true))))
+
+;; The options a corpus case writes, where this SDK sets them: by id or former path,
+;; in today's form, less any it does not take, a retired one among them. A feature's
+;; options in the array form of `feature` stay in its entry.
+(defn translated [opts]
+  (let [{:keys [names byname bykey]} @INDEX
+        out (java.util.LinkedHashMap.)
+        beneath? (fn [name] (some #(str/starts-with? % (str name ".")) names))
+        visit (fn visit [^java.util.Map node prefix into]
+                (doseq [[k value] (vec (seq node))]
+                  (let [name (if (= "" prefix) (str k) (str prefix "." k))]
+                    (when-not (former name value into)
+                      (cond
+                        (and (vs/ismap value) (pos? (count value)) (beneath? name)) (visit value name into)
+                        (not (false? (:active (byname name)))) (into name value))))))
+        at (fn [name] (path-of (or (bykey name) name)))
+        opts (if (instance? java.util.Map opts) opts (java.util.LinkedHashMap.))
+        feature (let [f (.get ^java.util.Map opts "feature")] (when (vs/islist f) f))]
+    (visit (if (nil? feature) opts (doto (java.util.LinkedHashMap. ^java.util.Map opts) (.remove "feature")))
+           "" (fn [name value] (place out (at name) value)))
+    (when (some? feature)
+      (let [block (str (path-of "feature") ".")]
+        (place out (path-of "feature")
+               (java.util.ArrayList.
+                ^java.util.Collection
+                (mapv (fn [item]
+                        (if-not (and (instance? java.util.Map item) (string? (.get ^java.util.Map item "name")))
+                          item
+                          (let [fname (.get ^java.util.Map item "name")
+                                entry (doto (java.util.LinkedHashMap.) (.put "name" fname))
+                                own (str block fname ".")]
+                            (visit (doto (java.util.LinkedHashMap. ^java.util.Map item) (.remove "name"))
+                                   (str "feature." fname)
+                                   (fn [key value]
+                                     (let [path (at key)]
+                                       (if (str/starts-with? path own)
+                                         (place entry (subs path (count own)) value)
+                                         (place out path value)))))
+                            entry)))
+                      feature)))))
+    out))
+
+;; A message naming an option by a former name, renamed as this SDK sets it.
+(defn renamed-text [text]
+  (let [{:keys [quoted byname]} @INDEX]
+    (reduce (fn [out name]
+              (str/replace out (re-pattern (str "(?<![\\w.$])" (java.util.regex.Pattern/quote name) "(?![\\w$])"))
+                           (java.util.regex.Matcher/quoteReplacement (str (:path (byname name))))))
+            text quoted)))
 
 (defn- schemes []
   (let [s (vs/getprop (config/shared-config) "schemes")] (if (vs/islist s) (filterv vs/ismap (vec s)) [])))

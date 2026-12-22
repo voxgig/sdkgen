@@ -177,6 +177,29 @@
                           "{\"n\":[1234567.89,0.1234567890123456,9007199254740993]}" "every digit")))))
     nil))
 
+;; The options a case gives, by id or by a former path, where this SDK sets
+;; them, with what make-options returns; an error naming an option by a former
+;; name names it by today's.
+(defn- translated-corpus [^Map spec]
+  (doseq [[name section] (vec (seq spec)) :when (instance? Map section)]
+    (let [setup (t/walk section "DEF.setup")]
+      (when (instance? Map setup)
+        (doseq [k (vec (keys setup))]
+          (.put ^Map setup k (t/translated (.get ^Map setup k))))))
+    (doseq [group (vec (vals section))
+            :let [entries (when (instance? Map group) (.get ^Map group "set"))]
+            :when (instance? java.util.List entries)
+            kase (vec entries) :when (instance? Map kase)]
+      (doseq [holder [(.get ^Map kase "ctx") (.get ^Map kase "in") (t/walk kase "in.config")]
+              :when (and (instance? Map holder) (instance? Map (.get ^Map holder "options")))]
+        (.put ^Map holder "options" (t/translated (.get ^Map holder "options"))))
+      (let [match (.get ^Map kase "match")]
+        (when (and (= "makeOptions" name) (instance? Map match) (some? (.get ^Map match "out")))
+          (.put ^Map match "out" (t/translated (.get ^Map match "out")))))
+      (when (string? (.get ^Map kase "err"))
+        (.put ^Map kase "err" (t/renamed-text (.get ^Map kase "err"))))))
+  spec)
+
 (defn run-corpus
   "Drive every primary section of the shared corpus through this SDK.
 
@@ -188,7 +211,9 @@
    sdk.test.omni's execution counter, and failed when it disagrees with the
    set handed over, so the number cannot survive a stopped engine."
   [rec]
-  (let [alltests (omni/load-spec CORPUS)
+  (let [alltests (omni/->omni (let [spec (core/json-parse (slurp CORPUS))]
+                                (translated-corpus (.get ^Map spec "primary"))
+                                spec))
         primary (get alltests "primary")
         sdk (client/test-sdk nil nil)
         mkrunner (omni/make-runner alltests sdk)
@@ -196,14 +221,15 @@
         u (fn [k] (get (deref utility) k))
         setup-of (fn [nm] (omni/->struct (get-in primary [nm "DEF" "setup" "a"])))
         client-for (fn [nm] (let [su (setup-of nm)]
-                              (if (vs/ismap su) (client/test-sdk nil (t/at-path su)) sdk)))
+                              (if (vs/ismap su) (client/test-sdk nil su) sdk)))
         ;; make-spec and prepare-auth read defaults off the CLIENT, as the ts
         ;; reference does via client.options(), so a section's DEF.setup cannot
         ;; reach them through ctx options.
         spec-sdk (client-for "makeSpec")
         ;; Where the API's scheme signs, the section's client is pinned to one
         ;; placing a key; nil where the SDK declares none.
-        auth-sdk (when-let [opts (t/keyed (setup-of "prepareAuth"))] (client/test-sdk nil (t/at-path opts)))
+        auth-sdk (when-let [opts (t/keyed (t/at-home (setup-of "prepareAuth")))]
+                   (client/test-sdk nil (t/at-path opts)))
         ran (atom 0)
         npass (atom 0)
         fails (atom [])
@@ -266,7 +292,7 @@
         (runset "makePoint" sdk
                 (fn [c m _2]
                   (doseq [[k kw] [["match" :match] ["options" :options] ["config" :config]]]
-                    (when-let [v (vs/getprop m k)] (core/oset! c kw (if (= :options kw) (t/at-path v) v))))
+                    (when-let [v (vs/getprop m k)] (core/oset! c kw v)))
                   (let [entname (or (vs/getprop (vs/getprop m "entity") "name") "")
                         opname (or (vs/getprop m "opname") "")
                         input (if (#{"update" "create" "patch"} opname) "data" "match")
@@ -298,15 +324,9 @@
         (runset "transformRequest" sdk  (fn [c _ _2] ((u :transform-request) c)))
         (runset "transformResponse" sdk (fn [c _ _2] ((u :transform-response) c)))
         (runset "makeOptions" sdk       (fn [c m _2]
-                                         (let [cfg (argof m "config")
-                                               copts (when (vs/ismap cfg) (vs/getprop cfg "options"))]
-                                           (core/oset! c :config
-                                                       (if (some? copts)
-                                                         (doto (java.util.LinkedHashMap. ^java.util.Map cfg)
-                                                           (.put "options" (t/at-path copts)))
-                                                         cfg))
-                                           (core/oset! c :options (t/at-path (argof m "options")))
-                                           (t/at-home ((u :make-options) c)))))
+                                         (core/oset! c :config (argof m "config"))
+                                         (core/oset! c :options (argof m "options"))
+                                         ((u :make-options) c)))
         (runset "makeContext" sdk       (fn [c _ _2]
                                          (let [op (core/oget c :op)]
                                            (vs/jm "op" (neutral op)))))
