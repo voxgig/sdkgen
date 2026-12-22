@@ -267,7 +267,7 @@ tm/clojure/src/sdk/codec/raw.clj 40bcf3b02e1d
 tm/clojure/src/sdk/core.clj 9564f2fc9a02
 tm/clojure/src/sdk/features.clj 405f6f647f02
 tm/clojure/src/sdk/make_options.clj 5710b814af96
-tm/clojure/src/sdk/option.clj afb0670c2199
+tm/clojure/src/sdk/option.clj 25f19d16410c
 tm/clojure/src/voxgig/struct.clj abf1bcea6da0
 tm/clojure/test/sdk/filecontent.clj 9a7b5ad461de
 tm/clojure/test/sdk/test/codec_test.clj 6a0fb22a522e
@@ -1382,7 +1382,7 @@ tm/lua/utility/make_spec.lua 8b0ec1726304
 tm/lua/utility/make_url.lua 3bb4f5ea1010
 tm/lua/utility/media.lua c7935d0e650e
 tm/lua/utility/op_key.lua 04ceb0af3295
-tm/lua/utility/option.lua e6acc1ac2506
+tm/lua/utility/option.lua 167f2e5ad700
 tm/lua/utility/param.lua 419dfec17de9
 tm/lua/utility/prepare_body.lua 3fa6cf99c339
 tm/lua/utility/prepare_headers.lua 3649e6523b77
@@ -1616,7 +1616,7 @@ tm/perl/utility/make_spec.pm c51d55d57357
 tm/perl/utility/make_url.pm ae3bc40eb7b9
 tm/perl/utility/media.pm 102dbc6a1b64
 tm/perl/utility/op_key.pm 3f511ddd2ebe
-tm/perl/utility/option.pm 08c08f45123b
+tm/perl/utility/option.pm 9212782420ca
 tm/perl/utility/param.pm 3933a0f3c82a
 tm/perl/utility/prepare_body.pm 90c6124595d0
 tm/perl/utility/prepare_headers.pm 4431cdfebdee
