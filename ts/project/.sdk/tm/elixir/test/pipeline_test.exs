@@ -506,9 +506,13 @@ defmodule ProjectName.PipelineTest do
     S.jm(["method", method, "headers", headers] ++ extra)
   end
 
+  # The secret is registered as a caller's is: the client's credential, or a
+  # clean value where the client takes none.
   defp redirect_ctx(base, clean) do
+    values = if nil == Omni.credential_id(), do: ["values", S.jt([@redirect_secret])], else: []
+
     options =
-      Omni.bound(S.jm(["base", base, "auth", Omni.auth_off(), "clean", S.jm(["active", clean])]),
+      Omni.bound(S.jm(["base", base, "auth", Omni.auth_off(), "clean", S.jm(["active", clean] ++ values)]),
         key: @redirect_secret
       )
     make_ctx(ProjectName.new(Omni.at_path(options)), "load")
