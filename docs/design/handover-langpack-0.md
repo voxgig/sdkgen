@@ -61,6 +61,12 @@ follows. Main at `412e3643`, with voxgig/sdkgen#867, merges cleanly and
 changes none of this branch's files, so it stays out. The rows and steps
 that changed say so.
 
+Updated again at about 20:55 UTC: voxgig/sdkgen#851 merged at 17:52 UTC on
+the maintainer's ruling, with CodeQL's alert left open and
+voxgig/struct#227 filed for the fix, and 4.80.0 shipped at 20:19 UTC with
+it. Next steps 1 and 2 are done, and the language pack's 0.12.0 carries
+next step 3. The rows and steps that changed say so.
+
 ## Read first
 
 - `sketch/OPENAPI-GENERATOR-COVERAGE-PLAN.0.md` (on main): what is assigned
@@ -113,16 +119,17 @@ does not. The maintainer has ruled:
 | --- | --- | --- |
 | The plan | `sketch/OPENAPI-GENERATOR-COVERAGE-PLAN.0.md`, voxgig/sdkgen#796 | Merged. R1 to R10 await rulings. |
 | Each target's language, in sdkgen | voxgig/sdkgen#834, merge commit `d3ab055b` | Merged at 13:32 UTC. Released in 4.76.0. |
-| Two places in sdkgen that named a target | `ts/src/helpers/option.ts`, `ts/src/helpers/surface.ts` | Fixed on branch `claude/pensive-ride-09ve7m`, commit `8ef19bda`. Main merged in at `2adb29ac`, after 4.76.0, and moved to 4.77.0 by `bf8e83a0`; main merged in again at `418c0f28` (`119d7724`), `9c8ce459` (`6912c232`), `012f930d` (`707e36b8`) and `8cfa981f` (`7924d146`), and moved to 4.78.0 by `42899dfc`, once 4.77.0 shipped without it; main at `c708a097` merged in after that as `33ba25f3`, main at `efb0e398` as `8f44f1d5`, and main at `239a5892`, with the 2026-12-16 checkpoint, as `5543c410`. 4.78.0 shipped from `239a5892` without it; main at `e1470828` merged in as `8c0921ac`, `e331096b` moves it to 4.79.0, main at `a9bc8287` merged in as `f145baac`, and main at `9cc3d8c2` as `f7414f35`. 4.79.0 shipped from `29258ff0` without it; main at `29258ff0` merged in as `d302711c`, and `1a1ebd20` moves it to 4.80.0; main at `86320d00` merged in as `278e0fb2`. Pull request voxgig/sdkgen#851, opened at 18:27 UTC. CodeQL fails it with one alert, which waits on the maintainer. No `pending:` pin remains. See next step 1. |
+| Two places in sdkgen that named a target | `ts/src/helpers/option.ts`, `ts/src/helpers/surface.ts` | Fixed on branch `claude/pensive-ride-09ve7m`, commit `8ef19bda`. Main merged in at `2adb29ac`, after 4.76.0, and moved to 4.77.0 by `bf8e83a0`; main merged in again at `418c0f28` (`119d7724`), `9c8ce459` (`6912c232`), `012f930d` (`707e36b8`) and `8cfa981f` (`7924d146`), and moved to 4.78.0 by `42899dfc`, once 4.77.0 shipped without it; main at `c708a097` merged in after that as `33ba25f3`, main at `efb0e398` as `8f44f1d5`, and main at `239a5892`, with the 2026-12-16 checkpoint, as `5543c410`. 4.78.0 shipped from `239a5892` without it; main at `e1470828` merged in as `8c0921ac`, `e331096b` moves it to 4.79.0, main at `a9bc8287` merged in as `f145baac`, and main at `9cc3d8c2` as `f7414f35`. 4.79.0 shipped from `29258ff0` without it; main at `29258ff0` merged in as `d302711c`, and `1a1ebd20` moves it to 4.80.0; main at `86320d00` merged in as `278e0fb2`. Pull request voxgig/sdkgen#851, opened at 18:27 UTC, merged at 17:52 UTC on 2026-12-17 as `e7fd0158`, from `fa29d903`, with CodeQL's one alert left open on the maintainer's ruling; voxgig/struct#227 asks for the fix in struct. Released in 4.80.0. No `pending:` pin remains. See next step 1. |
 | The release that carries #834 | 4.76.0, tag `v4.76.0` at `ead640bc` | Published to npm at 16:44 UTC, without next step 1. |
 | The release after it | 4.77.0, tag `v4.77.0` at `8cfa981f` | Published to npm at 19:30 UTC, without next step 1. |
 | The release after that | 4.78.0, tag `v4.78.0` at `239a5892` | Published to npm at 22:03 UTC, without next step 1. |
 | The release after 4.78.0 | 4.79.0, tag `v4.79.0` at `29258ff0` | Published to npm at 01:21 UTC on 2026-12-17, without next step 1, which now goes in 4.80.0. |
-| The language pack's targets: `dart`, `haskell`, `lean` | voxgig/sdkgen-langpack#118, merge commit `93a8e00` | Merged at 19:29 UTC, after the pack's main at `4dfb9f0` and then at `45c3045`, which carries 0.11.0, merged in without conflicts. Its floor, 4.76.0, is published. The pack's next release carries it. See next step 3. |
+| The release after 4.79.0 | 4.80.0, tag `v4.80.0` at `41af4064` | Published to npm at 20:19 UTC on 2026-12-17, with next step 1. voxgig/sdkgen#872, which carried the version bump, folded the notes written for 4.79.1 into "Upgrade to 4.80.0". See next step 2. |
+| The language pack's targets: `dart`, `haskell`, `lean` | voxgig/sdkgen-langpack#118, merge commit `93a8e00` | Merged at 19:29 UTC, after the pack's main at `4dfb9f0` and then at `45c3045`, which carries 0.11.0, merged in without conflicts. Its floor, 4.76.0, is published. Released in 0.12.0, tag `v0.12.0` at `916abb0`, published at 01:59 UTC on 2026-12-17. See next step 3. |
 | docgen's example table | voxgig/docgen, `ts/src/examples.ts` | Untouched: P8 in the plan. |
 | The infrastructure pack's calls by name | voxgig/sdkgen-infrapack, `Catalogue_postman.ts` and `Standalone_seneca-provider.ts` | Untouched. |
 | The frozen tables | sdkgen, `ts/src/legacy/` | Kept for a target that supplies no module and a caller that passes a name. Deleting them is a major release, on the maintainer's ruling. |
-| A question to the maintainer | the session that built next step 1 | Its chain was approved, with next step 3's: open each pull request, run every target's lanes, answer the automated review, and merge once all of it passes. Asked since, not yet answered: whether to merge voxgig/sdkgen#851 with its CodeQL alert open, or hold it for a fix. |
+| A question to the maintainer | the session that built next step 1 | Its chain was approved, with next step 3's: open each pull request, run every target's lanes, answer the automated review, and merge once all of it passes. Asked since, and answered on 2026-12-17: merge voxgig/sdkgen#851 with its CodeQL alert open, and file an issue on struct for the expression, which is voxgig/struct#227. Both are done. No question is open. |
 
 ## Next steps, in order
 
@@ -300,16 +307,27 @@ does not. The maintainer has ruled:
      cleanly and changes none of this branch's files, so it stays out; this
      pull request's own build runs on the merge with main. Every lane runs
      again on the head that follows.
+   - **The lanes on `fa29d903`**, run 49970962507, passed all 88 jobs, and
+     every other check passed but CodeQL's alert.
+
+   **Merged** as voxgig/sdkgen#851 at 17:52 UTC on 2026-12-17, merge commit
+   `e7fd0158`, from `fa29d903`, on the maintainer's ruling to merge with
+   CodeQL's alert open. voxgig/struct#227 asks struct for the fix, which
+   reaches the generator's copy with the first vendor checkpoint whose
+   struct carries it. Main's checks on `e7fd0158` passed but one lane job:
+   `java 4/4`, in run 50119142860, failed when Maven Central answered `429
+   Too Many Requests`. Main's next lanes run, 50125937036 on `87135bc4`,
+   passed every job, the four java jobs included. 4.80.0 carries it: see
+   next step 2.
 2. **The release.** 4.76.0 shipped at 16:44 UTC with voxgig/sdkgen#834,
    and 4.77.0 at 19:30 UTC, 4.78.0 at 22:03 UTC and 4.79.0 at 01:21 UTC
-   the next day without step 1. Step 1's `term` part has an "Upgrade to
-   4.80.0" of its own, and its floor is 4.80.0. Main's upgrade guide names
-   the next release 4.79.1, for the fixes of voxgig/sdkgen#866 and
-   voxgig/sdkgen#867. A release that carries both takes one of the two
-   numbers: at 4.80.0, main's 4.79.1 part moves into it; at 4.79.1,
-   `TERM_SINCE`, `package check`'s note and the `term` part move to 4.79.1.
-   A release without step 1 moves them past it. The maintainer starts it,
-   or asks for it.
+   the next day without step 1.
+
+   **Shipped** as 4.80.0 at 20:19 UTC on 2026-12-17, from main at
+   `41af4064`, tag `v4.80.0`, with step 1. voxgig/sdkgen#872, which carried
+   the version bump, folded the notes written for 4.79.1, a number that
+   never shipped, into "Upgrade to 4.80.0", beside the `term` part. Main's
+   lanes on `41af4064`, run 50130882245, passed.
 3. **The language pack's pull request.** The branch adds `Language_<t>.ts`
    and `Wording_<t>.ts` for `dart`, `haskell` and `lean`, and raises the
    floor to sdkgen 4.76.0 in `package.json` and `sdkgen-package.json`. Its
@@ -331,7 +349,7 @@ does not. The maintainer has ruled:
    component changes pass no language by name, the suite passes (148 of
    150, 2 skipped), and the 67 trees, 6,944 files, match main's but for
    the timestamps. Every check passed on `52f13bb` before the merge. The
-   pack's next release, which the maintainer starts, carries it.
+   pack's 0.12.0, published at 01:59 UTC on 2026-12-17, carries it.
 4. **docgen and the infrastructure pack**, where the rule is not yet met:
    - docgen's `examples.ts` phrases an example call from a table keyed by
      seven languages. It should read the phrasing from the target's
