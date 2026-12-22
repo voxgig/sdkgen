@@ -10,7 +10,7 @@ import { TestDirect } from './TestDirect_zig'
 import { TestClean } from './TestClean_zig'
 import { TestCodec } from './TestCodec_zig'
 import { ReadmeExamplesTest } from './ReadmeExamplesTest_zig'
-import { zigVarName } from './utility_zig'
+import { zigAccessor } from './Language_zig'
 
 
 const Test = cmp(function Test(props: any) {
@@ -67,7 +67,7 @@ test "sdk_constructs_in_test_mode" {
 // mock selects, then compares.
 function SharedConfigTest({ entity }: { entity: any[] }) {
   const found = entity.find((e: any) => 0 < routeParams(e.op?.load).length)
-  const load = null == found ? '' : '    _ = testsdk.' + zigVarName(found.name) + '(vnull()).load(h.jo(&.{' +
+  const load = null == found ? '' : '    _ = testsdk.' + zigAccessor(found.name) + '(vnull()).load(h.jo(&.{' +
     routeParams(found.op.load).map((p) => '.{ ' + JSON.stringify(p.name) + ', ' +
       ('number' === typeof p.value ? 'h.vnum(' + p.value + ')' : 'h.vstr(' + JSON.stringify(p.value) + ')') +
       ' }').join(', ') + '}), vnull());\n'

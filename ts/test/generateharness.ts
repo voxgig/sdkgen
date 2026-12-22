@@ -3004,6 +3004,12 @@ const ESCAPED_TYPE_ENTITY = ['map', 'map_type', 'array', 'array_type',
 const KEYWORD_ACCESSOR_ENTITY = namedEntity('end') + namedEntity('end_entity')
 
 
+// zig: names the client declares or binds (an import, a field, a method, a
+// parameter, locals), the parameter of an accessor, and a primitive.
+const ZIG_MEMBER_ENTITY = ['config', 'mode', 'new', 'query', 'role', 'self', 'status', 'type']
+  .map(namedEntity).join('')
+
+
 // go: `new_licence`'s class is the constructor name `licence` would take.
 const NEW_PREFIX_ENTITY = namedEntity('licence') + namedEntity('new_licence')
 
@@ -3306,6 +3312,7 @@ export {
   SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY,
   KEYWORD_ACCESSOR_ENTITY,
+  ZIG_MEMBER_ENTITY,
   NEW_PREFIX_ENTITY,
   CRUD_MODEL,
   DOC_MODELS,

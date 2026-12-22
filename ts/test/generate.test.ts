@@ -19,7 +19,7 @@ import { SdkGen, stringLiteral, mcpTools, alongsideNote, applyFacts, installComm
 import {
   KIT, STAGE, SCAFFOLD, makeLog, layeredFs, makeModel, makeRoot, ROUTING_MODEL, searchOnly, listOnly, selectorList, selectorLoad, embeddedLoad, shadowedLoad, actionList, parentedCreate, routeShapes, idlessUpdate, parentKeyedUpdate, namedFieldEntity, seedableList, graphqlOnly, entityOnly,
   FOLD_ENTITY, UNGENERATED_OP, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY, CREATELESS_ENTITY, STEPLESS_ENTITY,
-  ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, DOC_MODELS, namedEntity, toolchain,
+  ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, DOC_MODELS, namedEntity, toolchain,
   REQUEST_SHAPED_ENTITY, ownIdRoutes, matchSlotModel, exampleParams, wireNameParams, slashRoutes, getOnlyFlows, getOnlyBuildctx, multiRouteLoad, keylessLoad,
   directDiscovery, liveFallbacks, slugKeyed, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, offFeature,
   stageAlias, CREATE_ONLY_ENTITY, quotedRoute, QUOTED_SEGMENT, QUOTED_LIST_PATH, QUOTED_QUERY, QUOTED_EXAMPLE,
@@ -1986,52 +1986,34 @@ main: kit: feature: station: {
   })
 
 
+  // Each accessor is a member of the client struct, where zig refuses a second
+  // member of its name, a local or parameter that shadows it, and a primitive.
   test('zig: no entity accessor collides with an SDK member', async () => {
-    const out = await generate(['zig'])
-    const sdkFile = filesFor(out, 'zig').find(([n]) => /core\/sdk\.zig$/.test(n))
+    const files = filesFor(await generate(['zig'], undefined, ZIG_MEMBER_ENTITY), 'zig')
+    const sdkFile = files.find(([n]) => /core\/sdk\.zig$/.test(n))
     ok(sdkFile, 'no zig core/sdk.zig generated')
-    const src = String(sdkFile![1])
+    const src = String(sdkFile![1]).replace(/\/\/.*$/gm, '')
 
     const accessors = Array.from(src.matchAll(/pub fn (\w+)\(self: \*@This\(\), entopts: Value\)/g))
       .map((m) => m[1])
-    ok(0 < accessors.length, 'no entity accessors found — the scan would be vacuous')
-    ok(accessors.includes('utility'),
-      'the fixture entity named `utility` is what makes this test bite')
+    deepStrictEqual(['config', 'mode', 'new', 'query', 'role', 'self', 'status', 'type', 'utility']
+      .map((name) => accessors.find((a) => a === name || a === name + '_')),
+    ['config_', 'mode_', 'new_', 'query_', 'role_', 'self_', 'status_', 'type_', 'utility'])
 
-    const clashes: string[] = []
-    for (const name of accessors) {
-      if (new RegExp('^\\s+(const|var) ' + name + '\\s*[=:]', 'm').test(src)) {
-        clashes.push(name + ': local binding shadows the accessor')
-      }
-      // A struct FIELD of the same name, which wins over the method on `.`
-      // and makes the accessor unreachable.
-      if (new RegExp('^\\s+' + name + ': \\*?\\w', 'm').test(src)) {
-        clashes.push(name + ': struct field hides the accessor')
-      }
-    }
-    deepStrictEqual(clashes, [],
-      'zig entity accessors collide with SDK members — the generated SDK will ' +
-      'not compile, or the accessor cannot be called')
+    const binds = (name: string) => [
+      new RegExp('(?<![\\]*]\\s*)\\b(?:const|var|fn)\\s+' + name + '\\b', 'g'),
+      new RegExp('\\|\\s*\\*?' + name + '\\s*\\|', 'g'),
+      new RegExp('[(,]\\s*' + name + '\\s*:', 'g'),
+      new RegExp('^\\s*' + name + '\\s*:\\s', 'gm'),
+    ].reduce((n, re) => n + (src.match(re) || []).length, 0)
+    deepStrictEqual(accessors.filter((a) => 1 !== binds(a)), [],
+      'an accessor shares its name with another declaration in core/sdk.zig')
 
-    const KNOWN_LOWERCASE_FIELDS = ['mode', 'options', 'features', 'rootctx']
-
-    const sdkStruct = src.slice(src.indexOf('SDK = struct {'))
-    const fields = Array.from(
-      sdkStruct.slice(0, sdkStruct.indexOf('\n    pub fn '))
-        .matchAll(/^    (\w+): /gm)).map((m) => m[1])
-    ok(0 < fields.length, 'no SDK struct fields found — the check would be vacuous')
-
-    const reachable = fields
-      .filter((f) => f === f.toLowerCase())
-      .filter((f) => !KNOWN_LOWERCASE_FIELDS.includes(f))
-    deepStrictEqual(reachable, [],
-      'these zig SDK fields are spelled in a way zigVarName CAN produce, so an ' +
-      'entity of that name collides with them — give the field an uppercase ' +
-      'letter, or add it to KNOWN_LOWERCASE_FIELDS with a reason')
-
-    ok(fields.some((f) => f !== f.toLowerCase()),
-      'the utility field lost its uppercase spelling, so an entity name can ' +
-      'reach it again')
+    const called = new Set(files.flatMap(([, text]) => Array.from(String(text)
+      .matchAll(/(?:\bclient|\btestsdk|\bplainsdk|\))\.(\w+)\((?:h\.)?vnull\(\)\)/g)).map((m) => m[1])))
+    ok(called.has('status_'), 'nothing calls the status accessor, so the check below is vacuous')
+    deepStrictEqual([...called].filter((name) => !accessors.includes(name)).sort(), [],
+      'the docs or the tests call an accessor the client does not declare')
   })
 
 

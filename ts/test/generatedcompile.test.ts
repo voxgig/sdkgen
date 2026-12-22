@@ -33,7 +33,7 @@ const TSC = Path.resolve(Path.dirname(require.resolve('typescript')), '..', 'bin
 import {
   makeModel, makeRoot, layeredFs, makeLog, toolchain, rubyEnv, pythonEnv, ROUTING_MODEL, entityTestData, ownIdRoutes,
   searchOnly, listOnly, retypedList, seedableList, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, routeShapes, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
-  ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, NEW_PREFIX_ENTITY, CRUD_MODEL, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
+  ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, NEW_PREFIX_ENTITY, CRUD_MODEL, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, nestedEntity, quotedRoute,
   AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, largeModel, wideModel, WIDE_WIDTHS,
 } from './generateharness'
@@ -3903,6 +3903,49 @@ echo get_class($client->ContactsField(null)), ' ',
     const folded = beams.filter((b: string, i: number) =>
       beams.findIndex((o: string) => o.toLowerCase() === b.toLowerCase()) !== i)
     deepStrictEqual(folded, [], 'elixir: modules that are one file on macOS')
+  })
+
+
+  // zig refuses a struct member that shares its name with another, and a
+  // local or parameter that shadows one, so each of these entities is named
+  // like something the client already holds.
+  test('zig: entities named like the client\'s own names compile', async (t) => {
+    const sdkroot = Path.join(tmp, 'zig-members', 'zig')
+    const files = await generateTo('zig', sdkroot, ZIG_MEMBER_ENTITY, undefined, { top: true })
+
+    // Each entity's own tests are named after its accessor.
+    const accessors = ['config', 'mode', 'new', 'query', 'role', 'self', 'status', 'type'].map((n) => n + '_')
+    const tests = (files['test/generated_test.zig'].match(/^test "\w+"/gm) ?? [])
+      .filter((name: string) => accessors.some((a) => name.startsWith('test "' + a + '_')))
+    ok(2 * accessors.length <= tests.length, 'zig: the entities have no tests of their own')
+
+    const zig = toolchain('zig')
+    if (null == zig) return t.skip('no zig toolchain here (zig)')
+    const version = run(zig, ['version'], sdkroot)
+    const found = version.out.trim().split(/\r?\n/)[0] || ''
+    if (!version.ok || !/^0\.16\./.test(found)) {
+      return t.skip('zig 0.16 is required by the generated build.zig; found: ' +
+        (found || tail(version.out, 3)))
+    }
+
+    const built = run(zig, ['build', 'test', ...accessors.map((a) => '-Dtest-filter=' + a + '_'),
+      '--summary', 'all'], sdkroot)
+    if (built.unlaunchable) {
+      return t.skip('zig: the toolchain could not be started here: ' + tail(built.out, 3))
+    }
+    if (built.timedOut) return t.skip('zig: ' + built.out)
+    ok(built.ok, 'zig: the SDK does not build:\n' + tail(built.out))
+    const tally = /\b(\d+)\/(\d+) tests passed/.exec(built.out.replace(/\x1b\[[0-9;]*m/g, ''))
+    ok(zigAllPassed(built.out) && String(tests.length) === tally?.[2],
+      'zig: ' + tests.length + ' tests of the entities, and the build ran:\n' + tail(built.out))
+
+    const lane = DOC_LANES.find((l) => 'zig' === l.target)!
+    const blocks = docBlocks(sdkroot, lane.fence).filter((b) => !lane.manifest?.(b))
+    ok(blocks.some((b) => b.code.includes('.status_(')), 'zig: no documented example calls the status accessor')
+    const failed = (lane.compile(sdkroot, blocks) ?? [])
+      .map((c) => run(c.bin, c.args, sdkroot, c.env, c.timeoutMs))
+      .filter((res) => !res.ok)
+    deepStrictEqual(failed.map((res) => tail(res.out, 40)), [], 'zig: the documented examples do not compile')
   })
 
 

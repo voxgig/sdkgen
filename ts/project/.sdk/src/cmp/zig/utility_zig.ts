@@ -10,24 +10,7 @@ import type { OptionPairs } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
 
-
-// Zig keywords that are illegal as a plain identifier.
-const ZIG_RESERVED = new Set<string>([
-  'addrspace', 'align', 'allowzero', 'and', 'anyframe', 'anytype', 'asm',
-  'async', 'await', 'break', 'callconv', 'catch', 'comptime', 'const',
-  'continue', 'defer', 'else', 'enum', 'errdefer', 'error', 'export',
-  'extern', 'fn', 'for', 'if', 'inline', 'noalias', 'nosuspend', 'noinline',
-  'opaque', 'or', 'orelse', 'packed', 'pub', 'resume', 'return',
-  'linksection', 'struct', 'suspend', 'switch', 'test', 'threadlocal', 'try',
-  'union', 'unreachable', 'usingnamespace', 'var', 'volatile', 'while',
-])
-
-
-// A collision-free snake_case zig identifier for a model name.
-function zigVarName(name: string): string {
-  const snake = name.replace(/[^a-zA-Z0-9_]/g, '_').toLowerCase()
-  return ZIG_RESERVED.has(snake) ? snake + '_' : snake
-}
+import { zigVarName } from './Language_zig'
 
 
 // CRC-32 (IEEE 802.3, reflected, poly 0xEDB88320) — the one zig's
