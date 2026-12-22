@@ -106,7 +106,7 @@ public static class SdkOption
         {
             return root.Optable[entry.Slot];
         }
-        object? options = ctx?.Options ?? client?.OptionsMap();
+        object? options = ctx?.Options ?? client?.Options();
         return null != entry.Derive ? entry.Derive(options)
             : entry is not OptionEntry option ? null
             : !option.Active ? StructUtils.Clone(option.Default)

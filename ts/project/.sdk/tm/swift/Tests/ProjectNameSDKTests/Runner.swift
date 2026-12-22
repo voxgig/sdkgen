@@ -389,7 +389,7 @@ enum SdkRunner {
     }
     // Options no client takes use no scheme; building the client says why.
     guard let probe = try? ProjectNameSDK.testSDK(VMap(), scope) else { return nil }
-    return schemeNamed(optionWalk(.map(probe.optionsMap()), pathOf("auth.scheme")))
+    return schemeNamed(optionWalk(.map(probe.options()), pathOf("auth.scheme")))
   }
 
   // The scheme this SDK declares by that name.
@@ -545,7 +545,7 @@ enum SdkRunner {
     if let given = ctxmap.entries["options"]?.asMap {
       ctx.options = atPath(given)
     } else if let client = client {
-      ctx.options = client.optionsMap()
+      ctx.options = client.options()
     }
 
     if let specMap = ctxmap.entries["spec"]?.asMap {
@@ -585,7 +585,7 @@ enum SdkRunner {
 
   static func fixCtx(_ ctx: Context, _ client: ProjectNameSDK) {
     if ctx.client != nil && ctx.options == nil {
-      ctx.options = ctx.client!.optionsMap()
+      ctx.options = ctx.client!.options()
     }
   }
 

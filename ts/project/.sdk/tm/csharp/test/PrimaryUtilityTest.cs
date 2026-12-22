@@ -989,7 +989,7 @@ public class PrimaryUtilityTest
         runsection("makeRequest", args =>
         {
             var ctx = OmniResolver.OmniCtx(args[0], GetClient(), GetUtil());
-            ctx.Options = GetClient().OptionsMap();
+            ctx.Options = GetClient().Options();
 
             GetUtil().MakeRequest(ctx);
 
@@ -1084,7 +1084,7 @@ public class PrimaryUtilityTest
         runsection("makeSpec", args =>
         {
             var ctx = OmniResolver.OmniCtx(args[0], specClient, specUtility);
-            ctx.Options = specClient.OptionsMap();
+            ctx.Options = specClient.Options();
 
             specUtility.MakeSpec(ctx);
 

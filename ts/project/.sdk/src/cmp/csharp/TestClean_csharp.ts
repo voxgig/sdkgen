@@ -490,7 +490,7 @@ public class CleanTest
     private static readonly Lazy<bool> Signs = new(() =>
     {
         var sdk = Construct(TestRunner.Credential(CanaryCredential, CanarySecret));
-        var name = StructUtils.GetPath(TestRunner.AtHome(sdk.OptionsMap()), StructUtils.Jt("auth", "scheme"));
+        var name = StructUtils.GetPath(TestRunner.AtHome(sdk.Options()), StructUtils.Jt("auth", "scheme"));
         var schemes = StructUtils.GetProp(sdk.GetRootCtx().Config, "schemes") as System.Collections.IList;
         return "hmac".Equals(schemes?.Cast<object?>()
             .FirstOrDefault(s => null != name && name.Equals(StructUtils.GetProp(s, "name"))) is { } scheme
@@ -917,13 +917,13 @@ ${candidateLines}
         sinks.AddRange(FormsOf("coded", coded));
 
         // The clean registry holds every credential in plain form, and is no option.
-        var held = TestRunner.AtHome(Construct(TestRunner.Credential(CanaryCredential)).OptionsMap());
+        var held = TestRunner.AtHome(Construct(TestRunner.Credential(CanaryCredential)).Options());
         var heldtext = Render(held);
         Assert.Equal(0 < Keys.Count ? CanaryCredential : null, 0 < Keys.Count ? SdkOption.Walk(held, Keys[0]) : null);
         var heldat = heldtext.IndexOf(CanaryCredential, StringComparison.Ordinal);
         var heldrest = heldat < 0 ? heldtext : heldtext.Remove(heldat, CanaryCredential.Length);
         Assert.True(0 == Leaks(heldrest).Count,
-            "OptionsMap carries a credential beyond the option the caller set: " + heldtext);
+            "Options() carries a credential beyond the option the caller set: " + heldtext);
 
         var leaked = sinks
             .Select(s => (s.Name, Found: Leaks(s.Text)))

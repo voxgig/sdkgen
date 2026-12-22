@@ -75,7 +75,7 @@ object OptionUtility {
     val options: Object =
       if (ctx != null && ctx.options != null) ctx.options
       else if (client == null) null
-      else client.optionsMap()
+      else client.options()
     if (derive != null) derive(options)
     else if (entry == null) null
     else if (!entry.active) Struct.clone(entry.default)

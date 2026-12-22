@@ -381,7 +381,7 @@ final class PrimaryUtilityTest: XCTestCase {
         + client.features.map { $0.getName() }.joined(separator: ","))
     XCTAssertTrue(initCalled,
       "the extended feature was installed but never initialised")
-    XCTAssertFalse(isNil(gp(SdkRunner.atHome(client.optionsMap()), "extend")),
+    XCTAssertFalse(isNil(gp(SdkRunner.atHome(client.options()), "extend")),
       "options.extend was validated away by makeOptions")
   }
 
@@ -879,7 +879,7 @@ final class PrimaryUtilityTest: XCTestCase {
   func testMakeRequestBasic() {
     runsection("makeRequest") { args in
       let ctx = OmniResolver.omniCtx(args[0], self.client, self.utility)
-      ctx.options = self.client.optionsMap()
+      ctx.options = self.client.options()
 
       _ = try self.utility.makeRequest(ctx)
 
@@ -952,7 +952,7 @@ final class PrimaryUtilityTest: XCTestCase {
 
     runsection("makeSpec") { args in
       let ctx = OmniResolver.omniCtx(args[0], specClient, specUtility)
-      ctx.options = specClient.optionsMap()
+      ctx.options = specClient.options()
 
       _ = try specUtility.makeSpec(ctx)
 
@@ -1054,7 +1054,7 @@ final class PrimaryUtilityTest: XCTestCase {
     let authUtility = authClient.getUtility()
 
     // The probe asks prepareAuth under the scheme this client chose.
-    let scheme = optionWalk(.map(authClient.optionsMap()), SdkRunner.pathOf("auth.scheme"))
+    let scheme = optionWalk(.map(authClient.options()), SdkRunner.pathOf("auth.scheme"))
     runsection("prepareAuth", scheme: scheme.isNoval ? nil : scheme) { args in
       let ctx = OmniResolver.omniCtx(args[0], authClient, authUtility)
       // The client's own option table, scheme and all.

@@ -463,7 +463,7 @@ object SdkTestSupport {
       val v = OptionUtility.walk(opts, pathOf(id))
       if (v != null) place(scope, pathOf(id), v)
     }
-    val name = OptionUtility.walk(ProjectNameSDK.testSDK(null, scope).optionsMap(), pathOf("auth.scheme"))
+    val name = OptionUtility.walk(ProjectNameSDK.testSDK(null, scope).options(), pathOf("auth.scheme"))
     if (name == null) null else schemes().find(s => name == s.get("name")).orNull
   }
 

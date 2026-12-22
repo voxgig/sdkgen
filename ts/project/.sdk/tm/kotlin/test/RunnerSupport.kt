@@ -267,7 +267,7 @@ object RunnerSupport {
       ctx.utility = utility
     }
     if (ctx.options == null && client != null) {
-      ctx.options = client.optionsMap()
+      ctx.options = client.options()
     }
 
     val specMap = Helpers.toMapAny(ctxmap["spec"])
@@ -306,7 +306,7 @@ object RunnerSupport {
 
   fun fixctx(ctx: Context?, client: ProjectNameSDK?) {
     if (ctx != null && ctx.client != null && ctx.options == null) {
-      ctx.options = ctx.client!!.optionsMap()
+      ctx.options = ctx.client!!.options()
     }
   }
 
@@ -481,7 +481,7 @@ object RunnerSupport {
       val v = Option.walk(opts, pathOf(id))
       if (null != v) place(scope, pathOf(id), v)
     }
-    return schemeNamed(Option.walk(ProjectNameSDK.testSDK(null, scope).optionsMap(), pathOf("auth.scheme")))
+    return schemeNamed(Option.walk(ProjectNameSDK.testSDK(null, scope).options(), pathOf("auth.scheme")))
   }
 
   // Whether a client of these options would sign.

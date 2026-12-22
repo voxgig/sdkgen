@@ -196,7 +196,7 @@ class SecretsTest {
 
     val CREDNAME: String by lazy {
       val auth = RunnerSupport.atHome(
-        ProjectNameSDK.testSDK(null, RunnerSupport.atPath(keyed(null))).optionsMap())["auth"]
+        ProjectNameSDK.testSDK(null, RunnerSupport.atPath(keyed(null))).options())["auth"]
       val name = if (auth is Map<*, *>) auth["name"] else null
       if (name !is String || "" == name) "authorization"
       else if ("header" == CREDIN) name.lowercase() else name
@@ -240,7 +240,7 @@ class SecretsTest {
     val CREDFORM: Pair<String, Boolean> by lazy {
       val auth = if ("header" == CREDIN)
         RunnerSupport.atHome(
-          ProjectNameSDK.testSDK(null, RunnerSupport.atPath(keyed(null))).optionsMap())["auth"] as? Map<*, *>
+          ProjectNameSDK.testSDK(null, RunnerSupport.atPath(keyed(null))).options())["auth"] as? Map<*, *>
       else null
       Pair(auth?.get("prefix") as? String ?: "", "basic" == SCHEME?.get("kind"))
     }
@@ -532,7 +532,7 @@ class SecretsTest {
     // And the shared options map stays FROZEN: prepareAuth clones it on
     // every request, so a feature writing to it would race every concurrent
     // operation.
-    assertEquals("", Option.walk(RunnerSupport.atHome(client.optionsMap()), KEY),
+    assertEquals("", Option.walk(RunnerSupport.atHome(client.options()), KEY),
       "the options map must stay unwritten after construction")
   }
 
@@ -700,7 +700,7 @@ class SecretsTest {
 
     // The switch survives option validation rather than being replaced by
     // the spec's default.
-    assertEquals(false, Option.walk(RunnerSupport.atHome(client.optionsMap()), "auth.active"),
+    assertEquals(false, Option.walk(RunnerSupport.atHome(client.options()), "auth.active"),
       "options auth.active must stay false")
   }
 
@@ -1580,7 +1580,7 @@ class SecretsTest {
     val cleaned = rootctx.utility!!.clean.invoke(rootctx,
       "id $CLIENTID, secret $CLIENTSECRET, basic $basic")
     val surfaces = listOf(
-      client.optionsMap().toString(),
+      client.options().toString(),
       messageOf(failed["err"] as? Throwable),
       messageOf(broken["err"] as? Throwable),
       cleaned.toString(),

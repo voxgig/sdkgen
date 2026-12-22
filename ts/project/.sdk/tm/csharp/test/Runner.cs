@@ -430,7 +430,7 @@ public static class TestRunner
         }
         if (ctx.Options == null && client != null)
         {
-            ctx.Options = client.OptionsMap();
+            ctx.Options = client.Options();
         }
 
         // Handle spec from JSON map (Context expects a Spec, JSON gives map).
@@ -483,7 +483,7 @@ public static class TestRunner
     {
         if (ctx.Client != null && ctx.Options == null)
         {
-            ctx.Options = ctx.Client.OptionsMap();
+            ctx.Options = ctx.Client.Options();
         }
     }
 
@@ -1171,7 +1171,7 @@ public static class TestRunner
             var val = SdkOption.Walk(opts, PathOf(id));
             if (null != val) Place(scope, PathOf(id), val);
         }
-        var name = SdkOption.Walk(ProjectNameSDK.TestSDK(null, scope).OptionsMap(), PathOf("auth.scheme"));
+        var name = SdkOption.Walk(ProjectNameSDK.TestSDK(null, scope).Options(), PathOf("auth.scheme"));
         return SchemeNamed(name);
     }
 

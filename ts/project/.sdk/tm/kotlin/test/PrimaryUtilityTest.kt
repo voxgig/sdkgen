@@ -858,7 +858,7 @@ class PrimaryUtilityTest {
   fun makeRequestBasic() {
     runsection("makeRequest") { args ->
       val ctx = OmniResolver.omniCtx(args[0], client(), utility())
-      ctx.options = client().optionsMap()
+      ctx.options = client().options()
 
       utility().makeRequest(ctx)
 
@@ -954,7 +954,7 @@ class PrimaryUtilityTest {
 
     runsection("makeSpec") { args ->
       val ctx = OmniResolver.omniCtx(args[0], specClient, specUtility)
-      ctx.options = specClient.optionsMap()
+      ctx.options = specClient.options()
 
       specUtility.makeSpec(ctx)
 

@@ -18,7 +18,7 @@ import Foundation
 
 public final class ProjectNameSDK {
   public var mode = "live"
-  private var options: ProjectNameSdk.VMap = ProjectNameSdk.VMap()
+  private var _options: ProjectNameSdk.VMap = ProjectNameSdk.VMap()
   private let utility: ProjectNameSdk.Utility
   public var features: [BaseFeature] = []
   private var rootctx: ProjectNameSdk.Context!
@@ -45,7 +45,7 @@ public final class ProjectNameSDK {
 
     rootctx = utility.makeContext(ctxmap, nil)
 
-    options = try utility.makeOptions(rootctx)
+    _options = try utility.makeOptions(rootctx)
 
     if featureOption(rootctx, "test", "active") == .bool(true) {
       mode = "test"
@@ -53,7 +53,7 @@ public final class ProjectNameSDK {
 
     // A copy: the client reads its own map, through the table made from it,
     // so a write into the context's changes no request.
-    rootctx.options = clone(.map(options)).asMap ?? ProjectNameSdk.VMap()
+    rootctx.options = clone(.map(_options)).asMap ?? ProjectNameSdk.VMap()
 
     // Add features in the resolved order (makeOptions puts an explicit list
     // order first, else defaults to test-first). Ordering matters: the `test`
@@ -104,8 +104,8 @@ public final class ProjectNameSDK {
     utility.featureHook(rootctx, "PostConstruct")
   }
 
-  public func optionsMap() -> ProjectNameSdk.VMap {
-    return clone(.map(options)).asMap ?? ProjectNameSdk.VMap()
+  public func options() -> ProjectNameSdk.VMap {
+    return clone(.map(_options)).asMap ?? ProjectNameSdk.VMap()
   }
 
   public func getUtility() -> ProjectNameSdk.Utility {

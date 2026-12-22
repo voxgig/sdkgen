@@ -50,17 +50,17 @@ final class ServerVariableTest: XCTestCase {
 
   func testAServerValueFillsTheBase() throws {
     let client = try build(variable(vm(("zzvar", .string("T1")))))
-    XCTAssertEqual(SdkRunner.atHome(client.optionsMap()).entries["base"],
+    XCTAssertEqual(SdkRunner.atHome(client.options()).entries["base"],
       Value.string("https://api.example.test/botT1"))
   }
 
   func testTestModeFillsTheBase() throws {
     let client = try build(vm(("test", .map(vm(("active", .bool(true)))))))
-    XCTAssertEqual(SdkRunner.atHome(client.optionsMap()).entries["base"],
+    XCTAssertEqual(SdkRunner.atHome(client.options()).entries["base"],
       Value.string("https://api.example.test/bottest-zzvar"))
 
     let mock = try ProjectNameSDK.testSDK(nil, SdkRunner.atPath(vm(("base", .string(base)))))
-    XCTAssertEqual(SdkRunner.atHome(mock.optionsMap()).entries["base"],
+    XCTAssertEqual(SdkRunner.atHome(mock.options()).entries["base"],
       Value.string("https://api.example.test/bottest-zzvar"))
   }
 }

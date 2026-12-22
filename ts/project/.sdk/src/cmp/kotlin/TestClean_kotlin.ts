@@ -1020,11 +1020,11 @@ class CleanTest {
     sinks.addAll(surfaces("named", named))
 
     // The clean registry holds every credential in plain form, and is no option.
-    val held = RunnerSupport.atHome(construct(RunnerSupport.credential(canaryCredential)).optionsMap())
+    val held = RunnerSupport.atHome(construct(RunnerSupport.credential(canaryCredential)).options())
     val helddump = dump(held)
     assertEquals(if (keys.isEmpty()) null else canaryCredential, keys.firstOrNull()?.let { Option.walk(held, it) })
     assertEquals(listOf<String>(), leaks(helddump.replaceFirst(canaryCredential, "")),
-      "optionsMap carries a credential beyond the option the caller set: " + helddump)
+      "options() carries a credential beyond the option the caller set: " + helddump)
 
     val leaked = sinks
       .map { Pair(it.name, leaks(it.text)) }

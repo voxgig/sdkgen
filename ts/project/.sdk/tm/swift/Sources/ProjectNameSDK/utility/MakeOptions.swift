@@ -232,7 +232,7 @@ func makeOptionsUtil(_ ctx: Context) throws -> VMap {
 
   featureorder.append(contentsOf: restOrder(opts, generated, featureorder))
 
-  // Beside the options, not in them: optionsMap hands them to callers.
+  // Beside the options, not in them: options() hands them to callers.
   ctx.cleancfg = cleancfg
 
   // Again over the merged result: the config's own defaults can carry one.

@@ -356,7 +356,7 @@ object SdkCleanTestMain {
   // written on the transport's own copy, which no diagnostic reads.
   private lazy val signs: Boolean = {
     val sdk = construct(SdkTestSupport.credential(CANARY_CREDENTIAL, CANARY_SECRET))
-    val name = Struct.getpath(SdkTestSupport.atHome(sdk.optionsMap()), java.util.List.of("auth", "scheme"))
+    val name = Struct.getpath(SdkTestSupport.atHome(sdk.options()), java.util.List.of("auth", "scheme"))
     val schemes = sdk.getRootCtx().config.get("schemes") match {
       case l: JList[_] => l.toArray.toList
       case _ => Nil
@@ -674,13 +674,13 @@ object SdkCleanTestMain {
     collect(sinks, "coded", coded)
 
     // The clean registry holds every credential in plain form, and is no option.
-    val held = SdkTestSupport.atHome(construct(SdkTestSupport.credential(CANARY_CREDENTIAL)).optionsMap())
+    val held = SdkTestSupport.atHome(construct(SdkTestSupport.credential(CANARY_CREDENTIAL)).options())
     val helddump = dump(held)
     if (KEYS.nonEmpty) rep.check("clean.options-credential",
-      CANARY_CREDENTIAL == OptionUtility.walk(held, KEYS.head), "optionsMap lost the caller's credential")
+      CANARY_CREDENTIAL == OptionUtility.walk(held, KEYS.head), "options() lost the caller's credential")
     rep.check("clean.options-registry",
       leaks(helddump.replaceFirst(java.util.regex.Pattern.quote(CANARY_CREDENTIAL), "")).isEmpty,
-      "optionsMap carries a credential beyond the option the caller set: " + helddump)
+      "options() carries a credential beyond the option the caller set: " + helddump)
 
     val all = sinks.toArray(new Array[Sink](0)).toList
     val leaked = all.map(s => (s.name, leaks(s.text))).filter(l => l._2.nonEmpty)

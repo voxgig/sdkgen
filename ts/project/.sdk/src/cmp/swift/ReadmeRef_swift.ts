@@ -145,7 +145,7 @@ entity's match, such as a parent path parameter.
     })
 
 
-    Content(`#### \`optionsMap() -> VMap\`
+    Content(`#### \`options() -> VMap\`
 
 Return a deep copy of the current SDK options.
 

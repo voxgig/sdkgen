@@ -64,7 +64,7 @@ object SecretsTestMain {
     pairs(SdkTestSupport.credential(value, second, SCHEME))
 
   private def credOption(client: ProjectNameSDK): String =
-    OptionUtility.walk(client.optionsMap(), SdkTestSupport.pathOf(KEY)) match {
+    OptionUtility.walk(client.options(), SdkTestSupport.pathOf(KEY)) match {
       case s: String => s
       case _ => ""
     }
@@ -82,7 +82,7 @@ object SecretsTestMain {
     }
 
   private lazy val CREDNAME: String =
-    SdkTestSupport.atHome(ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(keyed(null))).optionsMap())
+    SdkTestSupport.atHome(ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(keyed(null))).options())
       .get("auth") match {
       case auth: JMap[_, _] => auth.asInstanceOf[JMap[String, Object]].get("name") match {
         case s: String if s.nonEmpty => if ("header" == CREDIN) s.toLowerCase(java.util.Locale.ROOT) else s
@@ -142,7 +142,7 @@ object SecretsTestMain {
   // space-joined. The query and the cookie take the key as it is.
   private lazy val CREDFORM: (String, Boolean) =
     if ("header" != CREDIN) ("", false)
-    else SdkTestSupport.atHome(ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(keyed(null))).optionsMap())
+    else SdkTestSupport.atHome(ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(keyed(null))).options())
       .get("auth") match {
       case auth: JMap[_, _] =>
         (auth.get("prefix") match { case s: String => s; case _ => "" },
@@ -551,7 +551,7 @@ object SecretsTestMain {
 
     // The switch survives option validation rather than being replaced by
     // the spec's default.
-    val active = OptionUtility.walk(SdkTestSupport.atHome(client.optionsMap()), "auth.active")
+    val active = OptionUtility.walk(SdkTestSupport.atHome(client.options()), "auth.active")
     check("chain.authoff.survives", java.lang.Boolean.FALSE == active,
       "options auth.active must stay false, got " + active)
   }
@@ -1622,7 +1622,7 @@ object SecretsTestMain {
     val basic = Base64.getEncoder.encodeToString(CLIENTPAIR.getBytes(StandardCharsets.UTF_8))
     val rootctx = client.getRootCtx()
     val cleaned = rootctx.utility.clean(rootctx, "id " + CLIENTID + ", secret " + CLIENTSECRET + ", basic " + basic)
-    val surfaces = List(String.valueOf(client.optionsMap()), errof(failed), errof(broken), String.valueOf(cleaned))
+    val surfaces = List(String.valueOf(client.options()), errof(failed), errof(broken), String.valueOf(cleaned))
     val leaks = surfaces.count(text => List(CLIENTID, CLIENTSECRET, basic).exists(text.contains))
     eqi("grant.leaks", 0, leaks)
 

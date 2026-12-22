@@ -619,7 +619,7 @@ final class PipelineTest: XCTestCase {
     // Options this SDK's own model sets carry a credential: not reproducible here.
     let held = SdkRunner.slotIds(SdkRunner.schemeOf(SdkRunner.atPath(pinned(sdkopts)))).contains {
       guard let entry = OPTION[$0] else { return false }
-      return "" != (optionWalk(.map(client.optionsMap()), entry.path).asString ?? "")
+      return "" != (optionWalk(.map(client.options()), entry.path).asString ?? "")
     }
     if held { return }
     XCTAssertNil(authPlaced(sdkopts, "stale"))

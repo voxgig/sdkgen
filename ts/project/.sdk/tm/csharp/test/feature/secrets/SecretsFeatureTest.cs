@@ -229,7 +229,7 @@ public class SecretsFeatureTest
     private static string DefaultCredName()
     {
         var auth = StructUtils.GetProp(TestRunner.AtHome(
-            ProjectNameSDK.TestSDK(null, TestRunner.AtPath(Keyed(null))).OptionsMap()), "auth");
+            ProjectNameSDK.TestSDK(null, TestRunner.AtPath(Keyed(null))).Options()), "auth");
         return StructUtils.GetProp(auth, "name") is not string name || "" == name ? "authorization"
             : "header" == CredIn ? name.ToLowerInvariant() : name;
     }
@@ -309,7 +309,7 @@ public class SecretsFeatureTest
     {
         var auth = "header" == CredIn
             ? StructUtils.GetProp(TestRunner.AtHome(
-                ProjectNameSDK.TestSDK(null, TestRunner.AtPath(Keyed(null))).OptionsMap()), "auth")
+                ProjectNameSDK.TestSDK(null, TestRunner.AtPath(Keyed(null))).Options()), "auth")
             : null;
         var prefix = StructUtils.GetProp(auth, "prefix") as string ?? "";
         var value = "basic" == Scheme?.GetValueOrDefault("kind") as string
@@ -610,7 +610,7 @@ public class SecretsFeatureTest
             // csharp holds the credential in FEATURE STATE and injects it at
             // the transport; the shared options map is never written, which
             // is what keeps every concurrent operation's raw read safe.
-            Assert.Equal("", SdkOption.Walk(TestRunner.AtHome(client.OptionsMap()), Key) as string ?? "");
+            Assert.Equal("", SdkOption.Walk(TestRunner.AtHome(client.Options()), Key) as string ?? "");
         }
         finally
         {
@@ -781,7 +781,7 @@ public class SecretsFeatureTest
 
             // The switch survives option validation rather than being
             // replaced by the spec's default.
-            Assert.Equal(false, SdkOption.Walk(TestRunner.AtHome(client.OptionsMap()), "auth.active"));
+            Assert.Equal(false, SdkOption.Walk(TestRunner.AtHome(client.Options()), "auth.active"));
         }
         finally
         {
@@ -2660,7 +2660,7 @@ public class SecretsFeatureTest
             "id " + ClientId + ", secret " + ClientSecret + ", basic " + basic);
         var surfaces = new[]
         {
-            Flat(client.OptionsMap()),
+            Flat(client.Options()),
             ErrMessage(failed),
             ErrMessage(broken),
             cleaned as string ?? "",

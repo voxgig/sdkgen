@@ -84,7 +84,7 @@ private func untabled(_ ctx: Context?, _ slot: Int, _ entry: OptionEntry?,
   if let given = ctx?.options {
     options = .map(given)
   } else if let client = client {
-    options = .map(client.optionsMap())
+    options = .map(client.options())
   }
   if let derive = derive {
     return derive(options)

@@ -879,7 +879,7 @@ public class PipelineTest
         if (null == sdkopts) return;
         var cred = AuthCredential.Discover(AuthScheme(sdkopts));
         var (client, utility) = PlClient(sdkopts);
-        var options = client.OptionsMap();
+        var options = client.Options();
         if (TestRunner.SlotIds(TestRunner.SchemeOf(TestRunner.AtPath(sdkopts)))
             .Any(id => SdkOption.Walk(options, SdkOption.Path(id)) is string v && "" != v))
         {

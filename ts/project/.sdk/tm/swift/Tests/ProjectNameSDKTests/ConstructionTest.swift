@@ -368,7 +368,7 @@ final class ConstructionTest: XCTestCase {
     let root = client.getRootCtx()
     XCTAssertEqual(Value.bool(true), option(root, DERIVED.testmode))
     XCTAssertEqual(Value.bool(true), featureOption(root, "test", "active"))
-    XCTAssertEqual(Value.bool(true), optionWalk(.map(client.optionsMap()), featurePath("test", "active")))
+    XCTAssertEqual(Value.bool(true), optionWalk(.map(client.options()), featurePath("test", "active")))
   }
 
   // A list replaces the default whole, where a merge by index would keep the
@@ -385,7 +385,7 @@ final class ConstructionTest: XCTestCase {
       return SdkRunner.atPath(out)
     }
     let made = { (opts: VMap, at: String) throws -> Value in
-      optionWalk(.map(try ProjectNameSDK(quiet(opts)).optionsMap()), at)
+      optionWalk(.map(try ProjectNameSDK(quiet(opts)).options()), at)
     }
     let delete = Value.list(VList([.string("DELETE")]))
     XCTAssertEqual(delete, try made(placed(path, delete), path))
@@ -512,7 +512,7 @@ final class ConstructionTest: XCTestCase {
   }
 
   // The client reads its options once, from a map of its own that it keeps
-  // private and optionsMap() copies, so a caller can write only into the root
+  // private and options() copies, so a caller can write only into the root
   // context's: a write there at any depth, a replaced entry, or a new map
   // assigned changes no request.
   func testAWriteIntoTheOptionsChangesNoRequest() throws {
@@ -547,7 +547,7 @@ final class ConstructionTest: XCTestCase {
     call()
 
     XCTAssertEqual(Array(repeating: "base x-probe-a", count: 4), sent, "a write reached a request")
-    let held = SdkRunner.atHome(client.optionsMap())
+    let held = SdkRunner.atHome(client.options())
     let kept = (gp(held, "headers").asMap?.entries.keys.map { $0 } ?? []).filter { $0.hasPrefix("x-probe-") }
     XCTAssertEqual(["x-probe-a"], kept, "the options hold the caller's headers")
     XCTAssertEqual(Value.string(base), gp(held, "base"), "the options hold the caller's base")

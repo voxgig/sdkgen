@@ -124,7 +124,7 @@ private var everyOp: Value {
 private var authOff: Value { .map(vm(("active", .bool(false)))) }
 
 private func defaultOptions() -> VMap {
-  SdkRunner.atHome(try! ProjectNameSDK.testSDK(nil, SdkRunner.atPath(keyed())).optionsMap())
+  SdkRunner.atHome(try! ProjectNameSDK.testSDK(nil, SdkRunner.atPath(keyed())).options())
 }
 
 // -------------------------------------------------------------------
@@ -504,7 +504,7 @@ final class SecretsFeatureTest: XCTestCase {
     // And the shared options map stays FROZEN: prepareAuth clones it on
     // every request, so a feature writing to it would race every concurrent
     // operation.
-    XCTAssertEqual("", optionWalk(.map(client.optionsMap()), SdkRunner.pathOf(secretsKey)).asString ?? "",
+    XCTAssertEqual("", optionWalk(.map(client.options()), SdkRunner.pathOf(secretsKey)).asString ?? "",
       "the options map must stay unwritten after construction")
   }
 
@@ -605,7 +605,7 @@ final class SecretsFeatureTest: XCTestCase {
       "auth switched off must suppress the credential, got \"\(w.api()[0].auth)\"")
 
     // The switch survives option validation.
-    XCTAssertEqual(Value.bool(false), optionWalk(.map(client.optionsMap()), SdkRunner.pathOf("auth.active")),
+    XCTAssertEqual(Value.bool(false), optionWalk(.map(client.options()), SdkRunner.pathOf("auth.active")),
       "auth.active must stay false")
   }
 
@@ -1663,7 +1663,7 @@ final class SecretsFeatureTest: XCTestCase {
     let cleaned = rootctx.utility!.clean(rootctx,
       .string("id " + clientid + ", secret " + clientsecret + ", basic " + basic))
     let surfaces = [
-      stringify(.map(client.optionsMap())),
+      stringify(.map(client.options())),
       stringify(.map(failed)),
       messageOf(errOf(failed)),
       messageOf(errOf(broken)),

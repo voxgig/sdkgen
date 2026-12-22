@@ -7211,7 +7211,9 @@ const CLOSED_OPTIONS_LANES: ClosedOptionsLane[] = [
       return [{
         file: Path.join('_probe', 'Sources', 'OptionsProbe', 'OptionsProbe.swift'),
         text: 'import ' + module + '\n\npublic func probe() throws {\n' +
-          '  let root = try ' + module.replace(/Sdk$/, 'SDK') + '.testSDK(nil, nil).getRootCtx()\n' +
+          '  let client = try ' + module.replace(/Sdk$/, 'SDK') + '.testSDK(nil, nil)\n' +
+          '  _ = client.options()\n' +
+          '  let root = client.getRootCtx()\n' +
           '  _ = root.options\n' +
           '  root.options = VMap()\n}\n',
         said: SWIFT_SETTER,

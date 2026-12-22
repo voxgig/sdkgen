@@ -121,7 +121,7 @@ public class ProjectNameSDK
         _utility.FeatureHook(_rootctx, "PostConstruct");
     }
 
-    public Dictionary<string, object?> OptionsMap()
+    public Dictionary<string, object?> Options()
     {
         return global::Voxgig.Struct.StructUtils.Clone(_options) as Dictionary<string, object?>
             ?? new Dictionary<string, object?>();

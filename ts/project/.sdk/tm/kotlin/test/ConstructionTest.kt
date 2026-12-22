@@ -235,7 +235,7 @@ class ConstructionTest {
       (if (0 < removed) ", removed $removed" else ""))
   }
 
-  // The client reads its options once, from a map of its own that optionsMap
+  // The client reads its options once, from a map of its own that options()
   // copies: a write into its options, at any depth, or a new map assigned
   // there, changes no request.
   @Test
@@ -269,12 +269,12 @@ class ConstructionTest {
       "headers" to linkedMapOf<String, Any?>("x-probe-c" to "3")))
     call()
     assertEquals(List(4) { true to listOf("x-probe-a") }, sent)
-    val held = Option.walk(client.optionsMap(), RunnerSupport.pathOf("headers")) as? Map<*, *>
+    val held = Option.walk(client.options(), RunnerSupport.pathOf("headers")) as? Map<*, *>
     assertEquals(listOf("x-probe-a"), held?.keys?.map { it.toString() }?.filter { it.startsWith("x-probe-") })
-    assertEquals(base, Option.walk(client.optionsMap(), RunnerSupport.pathOf("base")))
+    assertEquals(base, Option.walk(client.options(), RunnerSupport.pathOf("base")))
   }
 
-  // The client's options are a private field that optionsMap copies, and
+  // The client's options are a private field that options() copies, and
   // outside this SDK the root context's take no assignment: Kotlin names an
   // internal setter for its module.
   @Test
@@ -388,7 +388,7 @@ class ConstructionTest {
     val root = client.getRootCtx()
     assertEquals(true, Option.option(root, Option.DERIVED.testmode))
     assertEquals(true, Option.featureOption(root, "test", "active"))
-    assertEquals(true, Option.walk(client.optionsMap(), Option.featurePath("test", "active")))
+    assertEquals(true, Option.walk(client.options(), Option.featurePath("test", "active")))
   }
 
   // A list replaces the default whole, where a merge by index would keep the
@@ -399,7 +399,7 @@ class ConstructionTest {
     assumeTrue(entry?.default is List<*>, "this SDK has no allow.method list")
     val path = entry!!.path
     val made = { opts: Map<String, Any?>, at: String ->
-      Option.walk(ProjectNameSDK(RunnerSupport.atPath(quiet(opts))).optionsMap(), at)
+      Option.walk(ProjectNameSDK(RunnerSupport.atPath(quiet(opts))).options(), at)
     }
     assertEquals(listOf("DELETE"), made(placed(path, listOf("DELETE")), path))
     assertEquals(entry.default, made(mapOf(), path))

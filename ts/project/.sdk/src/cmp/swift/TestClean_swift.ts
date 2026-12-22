@@ -940,14 +940,14 @@ ${candidateLines}
 
     // The clean registry holds every credential in plain form, and is no option.
     let heldopts = SdkRunner.credential(.string(canaryCredential))
-    let held = try SdkRunner.atHome(${Name}SDK(SdkRunner.atPath(${Name}CleanTest.offline(heldopts))).optionsMap())
+    let held = try SdkRunner.atHome(${Name}SDK(SdkRunner.atPath(${Name}CleanTest.offline(heldopts))).options())
     var helddump = ""
     dump(held, to: &helddump, maxDepth: 16)
     if let key = KEYS.first {
       XCTAssertEqual(optionWalk(.map(held), key), .string(canaryCredential))
     }
     let heldrest = helddump.range(of: canaryCredential).map { helddump.replacingCharacters(in: $0, with: "") } ?? helddump
-    XCTAssertEqual(leaks(heldrest), [], "optionsMap carries a credential beyond the option the caller set: " + helddump)
+    XCTAssertEqual(leaks(heldrest), [], "options() carries a credential beyond the option the caller set: " + helddump)
 
     let leaked = box.sinks
       .map { (name: $0.name, found: leaks($0.text)) }

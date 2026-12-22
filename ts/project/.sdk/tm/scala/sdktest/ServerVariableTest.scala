@@ -60,16 +60,16 @@ object SdkServerTestMain {
 
     rep.scope("server.filled") {
       val client = build(variable(om("zzvar" -> "T1")))
-      rep.eq("server.filled", "https://api.example.test/botT1", SdkTestSupport.atHome(client.optionsMap()).get("base"))
+      rep.eq("server.filled", "https://api.example.test/botT1", SdkTestSupport.atHome(client.options()).get("base"))
     }
 
     rep.scope("server.testmode") {
       val client = build("test" -> om("active" -> SdkTestSupport.B(true)))
       rep.eq("server.testmode.option", "https://api.example.test/bottest-zzvar",
-        SdkTestSupport.atHome(client.optionsMap()).get("base"))
+        SdkTestSupport.atHome(client.options()).get("base"))
       val mock = ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(om("base" -> BASE)))
       rep.eq("server.testmode.feature", "https://api.example.test/bottest-zzvar",
-        SdkTestSupport.atHome(mock.optionsMap()).get("base"))
+        SdkTestSupport.atHome(mock.options()).get("base"))
     }
 
     rep.finish("SERVER")

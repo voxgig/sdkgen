@@ -422,7 +422,7 @@ object SdkConstructionTestMain {
       rep.eq("testswitch.mode", java.lang.Boolean.TRUE, OptionUtility.option(root, OptionUtility.DERIVED.testmode))
       rep.eq("testswitch.feature", java.lang.Boolean.TRUE, OptionUtility.featureOption(root, "test", "active"))
       rep.eq("testswitch.options", java.lang.Boolean.TRUE,
-        OptionUtility.walk(sdk.optionsMap(), OptionUtility.featurePath("test", "active")))
+        OptionUtility.walk(sdk.options(), OptionUtility.featurePath("test", "active")))
     }
     if (fails == rep.failures.size()) println("construction: the test option switches the test feature on")
   }
@@ -444,7 +444,7 @@ object SdkConstructionTestMain {
       out
     }
     def made(opts: JMap[String, Object], at: String): Object =
-      OptionUtility.walk(client(quiet(opts)).optionsMap(), at)
+      OptionUtility.walk(client(quiet(opts)).options(), at)
     rep.scope("lists") {
       rep.eq("lists.client", SdkTestSupport.jl("DELETE"), made(placed(path, SdkTestSupport.jl("DELETE")), path))
       rep.eq("lists.default", entry.default, made(om(), path))
@@ -578,7 +578,7 @@ object SdkConstructionTestMain {
   }
 
   // What a caller can write into: the root context's options, at any depth, or
-  // a new map in their place. None of it reaches a request or optionsMap(). A
+  // a new map in their place. None of it reaches a request or options(). A
   // subclass still reaches the client's own map, whose maps the table holds.
   private def written(rep: SdkTestReport): Unit = {
     val fails = rep.failures.size()
@@ -611,19 +611,19 @@ object SdkConstructionTestMain {
           rep.check("written.kept", "kept" == headers.get("x-kept"), label + ": the header built with is not sent: " + headers)
           rep.check("written.header", !headers.containsKey("x-written"), label + ": a header written in is sent: " + headers)
         }
-        val read = SdkTestSupport.atHome(sdk.optionsMap())
+        val read = SdkTestSupport.atHome(sdk.options())
         rep.check("written.read", before == read.get("base") && OptionUtility.walk(read, "headers.x-written") == null,
-          label + ": optionsMap() reads a write: " + read)
+          label + ": options() reads a write: " + read)
       }
     }
     if (fails == rep.failures.size()) println("options written: " + cases.size + " writes, no request changed")
   }
 
-  // The client's options are a private field that optionsMap copies: a
+  // The client's options are a private field that options() copies: a
   // subclass can neither read nor assign them.
   private def closed(rep: SdkTestReport): Unit = {
     val open = classOf[SCALAPACKAGE.core.SdkClient].getDeclaredMethods.filter(m =>
-      ("options" == m.getName || "options_$eq" == m.getName) &&
+      ("_options" == m.getName || "_options_$eq" == m.getName) &&
         !java.lang.reflect.Modifier.isPrivate(m.getModifiers))
     rep.check("closed.options", open.isEmpty, "the client's options are reached through " + open.mkString(", "))
   }

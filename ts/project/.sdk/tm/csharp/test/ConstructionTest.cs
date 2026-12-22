@@ -499,7 +499,7 @@ public class ConstructionTest
         var root = client.GetRootCtx();
         Assert.True(Equals(true, SdkOption.Option(root, SdkOption.DERIVED.TestMode)), "not in test mode");
         Assert.True(Equals(true, SdkOption.FeatureOption(root, "test", "active")), "the test feature is off");
-        Assert.True(Equals(true, SdkOption.Walk(client.OptionsMap(), SdkOption.FeaturePath("test", "active"))),
+        Assert.True(Equals(true, SdkOption.Walk(client.Options(), SdkOption.FeaturePath("test", "active"))),
             "the resolved options leave the test feature off");
     }
 
@@ -518,7 +518,7 @@ public class ConstructionTest
         static List<string>? Listed(object? value) =>
             (value as IList)?.Cast<object?>().Select(item => Convert.ToString(item) ?? "").ToList();
         object? Made(Dictionary<string, object?> opts, string at) =>
-            SdkOption.Walk(new ProjectNameSDK(TestRunner.AtPath(Quiet(opts))).OptionsMap(), at);
+            SdkOption.Walk(new ProjectNameSDK(TestRunner.AtPath(Quiet(opts))).Options(), at);
         Assert.Equal(new List<string> { "DELETE" }, Listed(Made(Placed(path, new List<object?> { "DELETE" }), path)));
         Assert.Equal(Listed(dflt), Listed(Made(new Dictionary<string, object?>(), path)));
 
@@ -716,7 +716,7 @@ public class ConstructionTest
         Call();
 
         Assert.Equal(Enumerable.Repeat("base x-probe-a", 8).ToList(), sent);
-        var held = TestRunner.AtHome(client.OptionsMap());
+        var held = TestRunner.AtHome(client.Options());
         var heldHeaders = Assert.IsType<Dictionary<string, object?>>(held.GetValueOrDefault("headers"));
         Assert.Equal(new List<string> { "x-probe-a" },
             heldHeaders.Keys.Where(name => name.StartsWith("x-probe-", StringComparison.Ordinal)).ToList());

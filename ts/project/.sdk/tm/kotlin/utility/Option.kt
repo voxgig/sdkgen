@@ -74,7 +74,7 @@ object Option {
     if (ctx?.options == null && roottable != null) {
       return roottable[slot]
     }
-    val options: Any? = ctx?.options ?: client?.optionsMap()
+    val options: Any? = ctx?.options ?: client?.options()
     return when {
       derive != null -> derive(options)
       entry == null -> null

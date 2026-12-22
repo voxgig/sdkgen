@@ -54,7 +54,7 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
     }
 
     // A copy, as the context is the caller's to reach: the client reads its
-    // table, and optionsMap copies the map the table was read from.
+    // table, and options() copies the map the table was read from.
     this.rootctx.options = Struct.clone(this.options) as MutableMap<String, Any?>
 
     // Add features in the resolved order (makeOptions puts an explicit list
@@ -114,7 +114,7 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
     return this.javaClass.simpleName + "(mode=" + this.mode + ")"
   }
 
-  fun optionsMap(): MutableMap<String, Any?> {
+  fun options(): MutableMap<String, Any?> {
     val out = Struct.clone(this.options)
     if (out is MutableMap<*, *>) {
       return out as MutableMap<String, Any?>

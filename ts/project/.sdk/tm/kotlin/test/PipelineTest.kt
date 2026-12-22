@@ -729,7 +729,7 @@ class PipelineTest {
     val cred = AuthCredential.discover(authScheme(sdkopts))
     val client = plClient(sdkopts)
     if (RunnerSupport.slotIds(RunnerSupport.schemeOf(RunnerSupport.atPath(sdkopts)))
-        .any { Option.walk(client.optionsMap(), Option.OPTION.getValue(it).path).let { v -> v is String && "" != v } }) {
+        .any { Option.walk(client.options(), Option.OPTION.getValue(it).path).let { v -> v is String && "" != v } }) {
       // SDK options carry a configured credential; case not reproducible here.
       return
     }

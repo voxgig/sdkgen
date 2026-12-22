@@ -58,15 +58,15 @@ class ServerVariableTest {
   @Test
   fun aServerValueFillsTheBase() {
     val client = build(variable(linkedMapOf<String, Any?>("zzvar" to "T1")))
-    assertEquals("https://api.example.test/botT1", RunnerSupport.atHome(client.optionsMap())["base"])
+    assertEquals("https://api.example.test/botT1", RunnerSupport.atHome(client.options())["base"])
   }
 
   @Test
   fun testModeFillsTheBase() {
     val client = build("test" to linkedMapOf<String, Any?>("active" to true))
-    assertEquals("https://api.example.test/bottest-zzvar", RunnerSupport.atHome(client.optionsMap())["base"])
+    assertEquals("https://api.example.test/bottest-zzvar", RunnerSupport.atHome(client.options())["base"])
 
     val mock = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(linkedMapOf<String, Any?>("base" to base)))
-    assertEquals("https://api.example.test/bottest-zzvar", RunnerSupport.atHome(mock.optionsMap())["base"])
+    assertEquals("https://api.example.test/bottest-zzvar", RunnerSupport.atHome(mock.options())["base"])
   }
 }
