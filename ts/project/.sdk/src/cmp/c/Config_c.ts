@@ -204,7 +204,6 @@ const Config = cmp(async function Config(props: any) {
 
   const model: Model = ctx$.model
 
-  const entity = getModelPath(model, `main.${KIT}.entity`)
   // Gated by the applicability tags, so this target never imports or
   // registers a feature it has no source for. One rule, one place:
   // helpers/applicability.
@@ -225,15 +224,9 @@ const Config = cmp(async function Config(props: any) {
     featureConfig[f.name] = configDef.feature[f.name] || {}
   })
 
-  const entityOptions: any = {}
-  each(entity, (ent: any) => {
-    entityOptions[ent.name] = {}
-  })
-
   const options: any = {
     base: configDef.options.base,
     headers,
-    entity: entityOptions,
   }
   // The declared defaults make_options fills a templated base URL from, as
   // the data rep carries them.

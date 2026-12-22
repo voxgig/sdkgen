@@ -8,7 +8,7 @@ model/sdk.aontu deb90c7d4659
 model/target/c.aontu 146e3ed6a05e
 model/target/target-index.aontu 221a8f331196
 src/cmp/c/CodecIndex_c.ts 7f2438f09c28
-src/cmp/c/Config_c.ts fd68ead8bf0d
+src/cmp/c/Config_c.ts 33ff529f60ce
 src/cmp/c/EntityBase_c.ts 2fe1e722c515
 src/cmp/c/EntityOperation_c.ts 2f10c1394cb9
 src/cmp/c/EntityTypes_c.ts 6b125addbaf3
