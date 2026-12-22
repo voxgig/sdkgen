@@ -437,9 +437,10 @@ voxgig_value* option_auth_scheme(Context* ctx) {
   voxgig_release(active);
   if (off) return NULL;
   voxgig_value* scheme = option_value(ctx, DERIVED.scheme);
-  // The table holds the scheme for the client's life.
+  bool held = v_is_map(scheme);
+  // Only the table yields a map, and it holds the scheme for the client's life.
   voxgig_release(scheme);
-  if (v_is_map(scheme)) return scheme;
+  if (held) return scheme;
   voxgig_value* schemes = NULL == ctx ? NULL : getp(ctx->config, "schemes");
   return v_is_list(schemes) && 0 < voxgig_as_list(schemes)->len
     ? voxgig_as_list(schemes)->items[0] : NULL;
