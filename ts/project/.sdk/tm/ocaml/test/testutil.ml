@@ -346,7 +346,7 @@ let signs (opts : value) : bool =
       | Noval -> ()
       | v -> Sdk_helpers.setp scope key v) ["auth"; "server"; "base"];
   let schemes = match Sdk_helpers.getp (Sdk_config.make_config ()) "schemes" with List r -> !r | _ -> [] in
-  let held = at_home (Sdk_helpers.client_options_map (Sdk_client.test_with Noval (at_path scope))) in
+  let held = at_home (Sdk_helpers.client_options (Sdk_client.test_with Noval (at_path scope))) in
   let name = Sdk_helpers.getpath_s held "auth.scheme" in
   match List.find_opt (fun s -> veq (Sdk_helpers.getp s "name") name) schemes with
   | Some s -> Sdk_helpers.getp s "kind" = Str "hmac"

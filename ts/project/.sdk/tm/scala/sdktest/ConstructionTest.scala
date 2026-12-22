@@ -1,9 +1,10 @@
 // Construction: a client without its credential, an option set at a path the
-// model moved or retired, and what a write into the options can reach.
+// model moved or retired or in a form it no longer takes, and what a write
+// into the options can reach.
 
 import java.net.{URI, URLDecoder}
 import java.nio.charset.StandardCharsets
-import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
+import java.util.{ArrayList, Base64, LinkedHashMap, List => JList, Map => JMap}
 import java.util.function.Supplier
 
 import SCALAPACKAGE.core.{Config, Context, Helpers, OptionEntry, ProjectNameSDK, SdkError}
@@ -19,12 +20,22 @@ object SdkConstructionTestMain {
 
   private def map(value: Object): JMap[String, Object] = Helpers.toMapAny(value)
 
+  private def authOff(): JMap[String, Object] = om("active" -> java.lang.Boolean.FALSE)
+
+  private lazy val ENTRIES: List[OptionEntry] =
+    OptionUtility.OPTION.values().toArray(new Array[OptionEntry](0)).toList.sortBy(_.slot)
+
   // Each test reports into the one report; main finishes it.
   def main(args: Array[String]): Unit = {
     val rep = new SdkTestReport()
     keyless(rep)
     keyless401(rep)
     refusals(rep)
+    earlierForms(rep)
+    deepest(rep)
+    testSwitch(rep)
+    listsReplace(rep)
+    bound(rep)
     written(rep)
     closed(rep)
     callHeaders(rep)
@@ -35,20 +46,38 @@ object SdkConstructionTestMain {
   private def configured(config: JMap[String, Object]): JMap[String, Object] =
     Option(SdkTestSupport.atHome(map(config.get("options")))).getOrElse(om())
 
-  // How a refusal spells passing null at an option's path.
-  private def nullAt(path: String): String = {
-    val keys = path.split("\\.", -1)
-    var inner = "null"
-    for (i <- keys.length - 1 until 0 by -1) {
-      inner = (if ("null" == inner) "java.util.Collections.singletonMap(\"" else "java.util.Map.of(\"") +
-        keys(i) + "\", " + inner + ")"
-    }
-    "options.put(\"" + keys(0) + "\", " + inner + ")"
+  // Whether the config itself sets a credential the first scheme reads.
+  private def keyed(options: JMap[String, Object]): Boolean =
+    SdkTestSupport.credential("").keySet().toArray.exists(id =>
+      OptionUtility.walk(options, String.valueOf(id)) match {
+        case value: String => value.nonEmpty
+        case _ => false
+      })
+
+  // Options holding a value at each of these paths.
+  private def holding(paths: List[String], value: Object): JMap[String, Object] = {
+    val opts = om()
+    paths.foreach(path => SdkTestSupport.place(opts, path, value))
+    opts
   }
+
+  // Options holding one value, at a dotted path.
+  private def placed(path: String, value: Object): JMap[String, Object] = holding(List(path), value)
 
   // A client of these options, set where the generator sets them.
   private def client(opts: JMap[String, Object]): ProjectNameSDK =
     new ProjectNameSDK(SdkTestSupport.atPath(opts))
+
+  // The error construction gives these options, or null for a client.
+  private def refusal(opts: JMap[String, Object]): SdkError =
+    try { new ProjectNameSDK(opts); null }
+    catch { case e: SdkError => e }
+
+  // The SDK's name, as its errors begin.
+  private def sdkName(): String = Struct.getpath(Config.makeConfig(), java.util.List.of("main", "name")) match {
+    case s: String if s.nonEmpty => s
+    case _ => "SDK"
+  }
 
   // A client built with no credential, outside test mode, as this SDK's config
   // describes it: created, with its one request carrying none, unless the
@@ -73,10 +102,7 @@ object SdkConstructionTestMain {
       println("keyless: skipped, the first scheme signs, which the hmac feature does")
       return
     }
-    if (List("apikey", "secret").exists(name => options.get(name) match {
-      case value: String => value.nonEmpty
-      case _ => false
-    })) {
+    if (keyed(options)) {
       println("keyless: skipped, this SDK's config sets a credential")
       return
     }
@@ -103,7 +129,8 @@ object SdkConstructionTestMain {
         if (err != null) {
           rep.eq("keyless.refused.code", "auth_required", err.code)
           credential.forEach(name => rep.check("keyless.refused.names", err.msg.contains(name), name + ": " + err.msg))
-          rep.check("keyless.refused.escape", err.msg.contains(nullAt(SdkTestSupport.pathOf("auth"))), err.msg)
+          rep.check("keyless.refused.escape",
+            err.msg.contains("set " + SdkTestSupport.pathOf("auth.active") + " to false"), err.msg)
         }
         rep.eqI("keyless.refused.sent", 0, sent.size())
       }
@@ -161,10 +188,7 @@ object SdkConstructionTestMain {
       println("keyless: skipped, the first scheme signs, which the hmac feature does")
       return
     }
-    if (List("apikey", "secret").exists(name => options.get(name) match {
-      case value: String => value.nonEmpty
-      case _ => false
-    })) {
+    if (keyed(options)) {
       println("keyless: skipped, this SDK's config sets a credential")
       return
     }
@@ -216,17 +240,15 @@ object SdkConstructionTestMain {
           "keyless: 401 names " + (if (needs.isEmpty) "no option" else named))
         if (1 < needs.size) {
           val set = needs.drop(1)
-          said("keyless.401.unset", bare + unset(needs.take(1)),
-            answer(om(set.map(name => SdkTestSupport.homeOf(name) -> "k1")*)),
+          said("keyless.401.unset", bare + unset(needs.take(1)), answer(holding(set, "k1")),
             "keyless: 401 with " + set.mkString(" and ") + " set names " + needs.head)
         }
       }
       if (needs.nonEmpty) {
         said("keyless.401.off", bare + ": auth is switched off for this client",
-          answer(om("auth" -> null)), "keyless: 401 with auth off says so")
+          answer(om("auth" -> authOff())), "keyless: 401 with auth off says so")
       }
-      val keyed = answer(om((if (needs.isEmpty) List("apikey") else needs)
-        .map(name => SdkTestSupport.homeOf(name) -> "k1")*))
+      val keyed = answer(if (needs.isEmpty) SdkTestSupport.credential("k1") else holding(needs, "k1"))
       said("keyless.401.keyed", bare, keyed, "keyless: 401 with a credential reads " + keyed)
     }
     if (credential.nonEmpty) return
@@ -251,9 +273,9 @@ object SdkConstructionTestMain {
       var sent = 0
       var read = 0
       var removed = 0
-      for (off <- List(false, true)) {
+      for (quiet <- List(false, true)) {
         val set = om("headers" -> om(own -> "OWN01"))
-        if (off) set.put("auth", null)
+        if (quiet) set.put("auth", authOff())
         val got = answer(set)
         if ("OWN01" == wire.get(lower)) {
           sent += 1
@@ -269,52 +291,301 @@ object SdkConstructionTestMain {
     }
   }
 
-  // Each option the model moved, retired or requires: set where it was, set at
-  // all, or left unset, construction is refused, naming where it is set now.
+  // Where the model moves or retires an option, a caller setting it at its
+  // earlier path is refused, naming where to set it now: every option that
+  // path moved to. One the model requires is refused unset.
   private def refusals(rep: SdkTestReport): Unit = {
     val fails = rep.failures.size()
-    val entries = OptionUtility.OPTION.values().toArray(new Array[OptionEntry](0)).toList.sortBy(_.slot)
-    def off(): JMap[String, Object] = SdkTestSupport.atPath(om("auth" -> null))
-    def refusal(opts: JMap[String, Object]): SdkError =
-      try { new ProjectNameSDK(opts); null }
-      catch { case e: SdkError => e }
-    def refused(name: String, opts: JMap[String, Object], code: String, said: String): Unit = {
+    val name = sdkName()
+    def refused(label: String, opts: JMap[String, Object], code: String, said: String): Unit = {
       val err = refusal(opts)
-      rep.check(name, err != null && code == err.code && err.msg.contains(said), "expected " + code +
-        " saying '" + said + "', got " + (if (err == null) "a client" else err.code + ": " + err.msg))
+      rep.check(label, err != null && code == err.code && said == err.msg, "expected " + code + ": " + said +
+        ", got " + (if (err == null) "a client" else err.code + ": " + err.msg))
     }
-    var moved = 0
-    var retired = 0
+    val paths = ENTRIES.filter(_.active).flatMap(_.was).distinct
+    val retired = ENTRIES.filter(_.retired != null)
+    val unused = unusedAt()
     var required = 0
     rep.scope("refusals") {
-      for (entry <- entries) {
-        for (was <- entry.was) {
-          val opts = off()
-          Struct.setpath(opts, was, "x")
-          val err = refusal(opts)
-          // A path beneath another moved option is refused at the outer one.
-          val named = entries.flatMap(other => other.was.map(at => (at, other.path))).find((at, now) =>
-            err != null && err.msg.contains("the " + at + " option has moved: set " + now + " instead"))
-          rep.check("refusals.moved", err != null && "option_moved" == err.code &&
-            named.exists((at, _) => was == at || was.startsWith(at + ".")),
-            was + ": " + (if (err == null) "taken where it was" else err.code + ": " + err.msg))
-          moved += 1
-        }
-        if (entry.retired != null) {
-          val opts = off()
-          Struct.setpath(opts, entry.path, "x")
-          refused("refusals.retired", opts, "option_retired", "the " + entry.path + " option is retired" +
-            (if (entry.retired.isEmpty) "" else ": " + entry.retired))
-          retired += 1
-        }
+      for (was <- paths) {
+        refused("refusals.moved", placed(was, "x"), "option_moved",
+          name + ": the " + was + " option has moved: set " + movedTo(was) + " instead")
       }
-      entries.find(_.required).foreach { first =>
-        refused("refusals.required", off(), "option_required", "the " + first.path + " option is required")
-        required = entries.count(_.required)
+      for (entry <- retired) {
+        refused("refusals.retired", placed(entry.path, "x"), "option_retired",
+          name + ": the " + entry.path + " option is retired: " + entry.retired)
+      }
+      // A credential option no scheme reads, at its own path and at a former
+      // path no active option lists, with the reason of the first that lists it.
+      for ((at, why) <- unused) {
+        refused("refusals.unused", placed(at, "x"), "option_unused",
+          name + ": the " + at + " option is not used: " + why)
+      }
+      ENTRIES.find(_.required).foreach { first =>
+        val err = refusal(SdkTestSupport.atPath(om("auth" -> authOff())))
+        rep.check("refusals.required", err != null && "option_required" == err.code &&
+          err.msg.contains("the " + first.path + " option is required"),
+          "expected option_required, got " + (if (err == null) "a client" else err.code + ": " + err.msg))
+        required = ENTRIES.count(_.required)
       }
     }
     if (fails == rep.failures.size()) {
-      println("options: refused " + moved + " moved, " + retired + " retired, " + required + " required")
+      println("construction: refused " + paths.size + " moved and " + retired.size + " retired option(s)" +
+        (if (0 < required) ", and " + required + " required" else ""))
+      if (unused.nonEmpty) println("construction: refused " + unused.size + " option(s) no scheme reads")
+    }
+  }
+
+  // Each path of an option no scheme reads, or a former path only such options
+  // list, with the reason of the first by id.
+  private def unusedAt(): List[(String, String)] = {
+    val out = scala.collection.mutable.LinkedHashMap[String, String]()
+    for (entry <- ENTRIES if entry.unused != null; at <- entry.path :: entry.was if unmoved(at)) {
+      if (!out.contains(at)) out(at) = entry.unused
+    }
+    out.toList
+  }
+
+  private def unmoved(at: String): Boolean = !ENTRIES.exists(e => e.active && e.was.contains(at))
+
+  // An option set in a form it no longer takes is refused, naming the form now:
+  // null for a map, a string for a list, an integer or a map, a number for a map.
+  private def earlierForms(rep: SdkTestReport): Unit = {
+    val fails = rep.failures.size()
+    val name = sdkName()
+    val seen = scala.collection.mutable.LinkedHashSet[String]()
+    rep.scope("earlier") {
+      for (entry <- ENTRIES if entry.earlier != null) {
+        val earlier = entry.earlier
+        if (seen.add(earlier.at + " " + earlier.from)) {
+          val err = refusal(placed(earlier.at, former(earlier.from)))
+          val said = name + ": the " + earlier.at + " option " + earlier.text
+          rep.check("earlier.form", err != null && earlier.code == err.code && said == err.msg,
+            "expected " + earlier.code + ": " + said + ", got " +
+              (if (err == null) "a client" else err.code + ": " + err.msg))
+        }
+      }
+      val auth = SdkTestSupport.pathOf("auth")
+      val err = refusal(placed(auth, null))
+      val said = name + ": the " + auth + " option is a map now: pass { active: false } in place of null"
+      rep.check("earlier.auth", err != null && "option_retyped" == err.code && said == err.msg,
+        "expected option_retyped: " + said + ", got " + (if (err == null) "a client" else err.code + ": " + err.msg))
+    }
+    if (fails == rep.failures.size()) println("construction: refused " + seen.size + " option(s) in an earlier form")
+  }
+
+  // Given several keys it refuses, a client names the deepest, and of keys as
+  // deep, the first in its option table.
+  private def deepest(rep: SdkTestReport): Unit = {
+    val all = refusable()
+    if (all.isEmpty) {
+      println("construction: the deepest refusal: skipped, this SDK refuses no option")
+      return
+    }
+    val first = all.head
+    def apart(other: Refusable): Boolean = other.at != first.at &&
+      !other.at.startsWith(first.at + ".") && !first.at.startsWith(other.at + ".")
+    val deeper = all.find(other => apart(other) && depth(other.at) > depth(first.at))
+    val level = all.find(other => apart(other) && depth(other.at) == depth(first.at))
+    val name = sdkName()
+    rep.scope("deepest") {
+      for ((refused, other) <- List(deeper -> deeper, Some(first) -> level);
+           r <- refused; o <- other) {
+        // The later key first, so the order a caller writes them in decides nothing.
+        val opts = new java.util.LinkedHashMap[String, Object]()
+        SdkTestSupport.place(opts, o.at, o.value)
+        SdkTestSupport.place(opts, first.at, first.value)
+        val err = refusal(opts)
+        val said = name + ": the " + r.at + " option " + r.text
+        rep.check("deepest." + r.at, err != null && r.code == err.code && said == err.msg,
+          "expected " + r.code + ": " + said + ", got " + (if (err == null) "a client" else err.code + ": " + err.msg))
+      }
+    }
+  }
+
+  private final case class Refusable(at: String, value: Object, code: String, text: String)
+
+  // Each key the option table refuses alone, in the order a client looks for them.
+  private def refusable(): List[Refusable] = ENTRIES.toList.flatMap { entry =>
+    Option(entry.earlier).map(e => Refusable(e.at, former(e.from), e.code, e.text)).toList ++
+      (if (entry.active) entry.was else Nil)
+        .map(was => Refusable(was, "x", "option_moved", "has moved: set " + movedTo(was) + " instead")) ++
+      Option(entry.retired).map(reason => Refusable(entry.path, "x", "option_retired", "is retired: " + reason)).toList ++
+      Option(entry.unused).toList.flatMap(why => (entry.path :: entry.was).filter(unmoved)
+        .map(at => Refusable(at, "x", "option_unused", "is not used: " + why)))
+  }
+
+  // Where an option set at a former path is set now: each option that names it.
+  private def movedTo(was: String): String =
+    ENTRIES.filter(e => e.active && e.was.contains(was)).map(_.path).sorted.mkString(" or ")
+
+  private def depth(path: String): Int = path.split("\\.", -1).length
+
+  // A value of the kind an earlier form took.
+  private def former(from: String): Object = from match {
+    case "null" => null
+    case "string" => "x"
+    case "number" => Integer.valueOf(20)
+    case "map" => om("former" -> "x")
+    case "list" => SdkTestSupport.jl("x")
+    case "boolean" => java.lang.Boolean.TRUE
+    case _ => new Object()
+  }
+
+  // The test option alone puts the client in test mode, its feature on.
+  private def testSwitch(rep: SdkTestReport): Unit = {
+    if (Option(map(Config.makeConfig().get("feature"))).forall(_.get("test") == null)) {
+      println("construction: the test option: skipped, this SDK does not generate the test feature")
+      return
+    }
+    val fails = rep.failures.size()
+    rep.scope("testswitch") {
+      val sdk = new ProjectNameSDK(placed(SdkTestSupport.pathOf("test.active"), java.lang.Boolean.TRUE))
+      val root = sdk.getRootCtx()
+      rep.eq("testswitch.mode", java.lang.Boolean.TRUE, OptionUtility.option(root, OptionUtility.DERIVED.testmode))
+      rep.eq("testswitch.feature", java.lang.Boolean.TRUE, OptionUtility.featureOption(root, "test", "active"))
+      rep.eq("testswitch.options", java.lang.Boolean.TRUE,
+        OptionUtility.walk(sdk.options(), OptionUtility.featurePath("test", "active")))
+    }
+    if (fails == rep.failures.size()) println("construction: the test option switches the test feature on")
+  }
+
+  // A list replaces the default whole, where a merge by index would keep the
+  // default's tail: the client's own, the project config's and a feature's.
+  private def listsReplace(rep: SdkTestReport): Unit = {
+    val entry = OptionUtility.OPTION.get("allow.method")
+    if (entry == null || !entry.default.isInstanceOf[JList[?]]) {
+      println("construction: a list replaces its default: skipped, this SDK has no allow.method list")
+      return
+    }
+    val fails = rep.failures.size()
+    val path = entry.path
+    def quiet(opts: JMap[String, Object]): JMap[String, Object] = {
+      val out = new LinkedHashMap[String, Object](opts)
+      out.put("base", BASE)
+      out.put("auth", authOff())
+      out
+    }
+    def made(opts: JMap[String, Object], at: String): Object =
+      OptionUtility.walk(client(quiet(opts)).options(), at)
+    rep.scope("lists") {
+      rep.eq("lists.client", SdkTestSupport.jl("DELETE"), made(placed(path, SdkTestSupport.jl("DELETE")), path))
+      rep.eq("lists.default", entry.default, made(om(), path))
+
+      val sdk = client(quiet(om()))
+      val utility = sdk.getUtility()
+      val config = new LinkedHashMap[String, Object](Config.sharedConfig())
+      val cfgopts = Struct.clone(Option(map(config.get("options"))).getOrElse(om()))
+        .asInstanceOf[JMap[String, Object]]
+      SdkTestSupport.place(cfgopts, path, SdkTestSupport.jl("GET", "POST", "PUT"))
+      config.put("options", cfgopts)
+      def configured(opts: JMap[String, Object]): Object = {
+        val ctxmap = om("client" -> sdk, "utility" -> utility,
+          "options" -> SdkTestSupport.atPath(quiet(opts)), "config" -> config)
+        OptionUtility.walk(utility.makeOptions(utility.makeContext(ctxmap, sdk.getRootCtx())), path)
+      }
+      rep.eq("lists.config.client", SdkTestSupport.jl("DELETE"), configured(placed(path, SdkTestSupport.jl("DELETE"))))
+      rep.eq("lists.config", SdkTestSupport.jl("GET", "POST", "PUT"), configured(om()))
+
+      if (Option(map(config.get("feature"))).exists(_.get("retry") != null)) {
+        val statuses = OptionUtility.featurePath("retry", "statuses")
+        val opts = placed(OptionUtility.featurePath("retry", "active"), java.lang.Boolean.TRUE)
+        SdkTestSupport.place(opts, statuses, SdkTestSupport.jl(Integer.valueOf(503)))
+        val got = made(opts, statuses)
+        rep.check("lists.feature", got match {
+          case l: JList[_] => 1 == l.size() && SdkTestSupport.jeq(Integer.valueOf(503), l.get(0).asInstanceOf[Object])
+          case _ => false
+        }, "expected [503], got " + got)
+      }
+    }
+    if (fails == rep.failures.size()) println("construction: a list replaces its default")
+  }
+
+  // The credential a caller sets at the options a scheme binds goes out as the
+  // scheme places it, for each scheme that places one where the primary does;
+  // with auth switched off, none goes out.
+  private def bound(rep: SdkTestReport): Unit = {
+    val schemes = Config.makeConfig().get("schemes") match {
+      case list: JList[_] => list.toArray.toList.map(one => map(one.asInstanceOf[Object])).filter(_ != null)
+      case _ => Nil
+    }
+    if (schemes.isEmpty) {
+      println("construction: the credential a scheme binds: skipped, this SDK declares no scheme")
+      return
+    }
+    def where(scheme: JMap[String, Object]): String = Option(map(scheme.get("auth"))).map(_.get("in")) match {
+      case Some(s: String) if s.nonEmpty => s
+      case _ => "header"
+    }
+    val primary = where(schemes.head)
+    val urls = new ArrayList[String]()
+    val sent = new ArrayList[JMap[String, String]]()
+    val fetcher: (Context, String, JMap[String, Object]) => Object = (_, fullurl, fetchdef) => {
+      val headers = new LinkedHashMap[String, String]()
+      Option(map(fetchdef.get("headers"))).foreach(_.forEach((name, value) =>
+        headers.put(name.toLowerCase(java.util.Locale.ROOT), String.valueOf(value))))
+      urls.add(fullurl)
+      sent.add(headers)
+      om("status" -> Integer.valueOf(200), "ok" -> java.lang.Boolean.TRUE,
+        "json" -> ((() => new LinkedHashMap[String, Object]()): Supplier[Object]))
+    }
+    val fails = rep.failures.size()
+    val kinds = new ArrayList[String]()
+    rep.scope("bound") {
+      for ((scheme, i) <- schemes.zipWithIndex) {
+        val kind = scheme.get("kind") match { case s: String => s; case _ => "" }
+        if ("hmac" != kind && primary == where(scheme)) {
+          val opts = om("base" -> BASE, "utility" -> om("fetcher" -> fetcher))
+          SdkTestSupport.slotIds(scheme).zipWithIndex.foreach { case (id, at) =>
+            SdkTestSupport.place(opts, id, if (0 == at) "k1" else "p1")
+          }
+          if (0 < i) SdkTestSupport.place(opts, "auth.scheme", scheme.get("name"))
+          val auth = Option(map(scheme.get("auth"))).getOrElse(om())
+          val name = auth.get("name") match { case s: String => s; case _ => "" }
+          val header = (if (name.isEmpty) "authorization" else name).toLowerCase(java.util.Locale.ROOT)
+          val prefix = auth.get("prefix") match { case s: String => s; case _ => "" }
+          val value = if ("basic" == kind)
+            Base64.getEncoder.encodeToString("k1:p1".getBytes(StandardCharsets.UTF_8)) else "k1"
+          for (on <- List(true, false)) {
+            val set = new LinkedHashMap[String, Object](opts)
+            if (!on) {
+              val off = new LinkedHashMap[String, Object](Option(map(set.get("auth"))).getOrElse(om()))
+              off.put("active", java.lang.Boolean.FALSE)
+              set.put("auth", off)
+            }
+            sent.clear()
+            urls.clear()
+            val res = client(set).direct(om("path" -> "/bound", "method" -> "GET"))
+            rep.check("bound.ok", java.lang.Boolean.TRUE == res.get("ok"), kind + ": the request failed: " + res.get("err"))
+            if (1 == sent.size()) {
+              val headers = sent.get(0)
+              val url = urls.get(0)
+              val seen = url + " " + headers
+              val query = Option(URI.create(url).getRawQuery).getOrElse("").split("&").filter(_.nonEmpty)
+                .map(_.split("=", 2)).map(kv => URLDecoder.decode(kv(0), StandardCharsets.UTF_8) ->
+                  URLDecoder.decode(if (1 < kv.length) kv(1) else "", StandardCharsets.UTF_8)).toMap
+              val got: String = primary match {
+                case "query" => query.getOrElse(name, null)
+                case "cookie" => Option(headers.get("cookie")).getOrElse("").split(";").map(_.trim)
+                  .find(_.startsWith(name + "=")).map(_.substring(name.length + 1)).orNull
+                case _ => headers.get(header)
+              }
+              if (on) {
+                rep.eq("bound.sent." + kind,
+                  if ("header" == primary && prefix.nonEmpty) prefix + " " + value else value, got)
+              } else {
+                rep.check("bound.off." + kind, got == null, "auth is off, yet the credential went out: " + seen)
+              }
+            }
+            else rep.eqI("bound.requests", 1, sent.size())
+          }
+          kinds.add(kind)
+        }
+      }
+    }
+    if (fails == rep.failures.size()) {
+      println("construction: a credential bound by " + String.join(", ", kinds) +
+        " goes where its scheme places it, and none with auth off")
     }
   }
 
@@ -330,7 +601,7 @@ object SdkConstructionTestMain {
   }
 
   // What a caller can write into: the root context's options, at any depth, or
-  // a new map in their place. None of it reaches a request or optionsMap(). A
+  // a new map in their place. None of it reaches a request or options(). A
   // subclass still reaches the client's own map, whose maps the table holds.
   private def written(rep: SdkTestReport): Unit = {
     val fails = rep.failures.size()
@@ -344,7 +615,7 @@ object SdkConstructionTestMain {
       ("a new map assigned", base, after))
     rep.scope("written") {
       for (((label, at, value), i) <- cases.zipWithIndex) {
-        val sdk = client(om("auth" -> null, "base" -> before, "headers" -> om("x-kept" -> "kept"),
+        val sdk = client(om("auth" -> authOff(), "base" -> before, "headers" -> om("x-kept" -> "kept"),
           "utility" -> om("fetcher" -> recording(sent))))
         val root = sdk.getRootCtx()
         if (2 == i) {
@@ -363,19 +634,19 @@ object SdkConstructionTestMain {
           rep.check("written.kept", "kept" == headers.get("x-kept"), label + ": the header built with is not sent: " + headers)
           rep.check("written.header", !headers.containsKey("x-written"), label + ": a header written in is sent: " + headers)
         }
-        val read = SdkTestSupport.atHome(sdk.optionsMap())
+        val read = SdkTestSupport.atHome(sdk.options())
         rep.check("written.read", before == read.get("base") && OptionUtility.walk(read, "headers.x-written") == null,
-          label + ": optionsMap() reads a write: " + read)
+          label + ": options() reads a write: " + read)
       }
     }
     if (fails == rep.failures.size()) println("options written: " + cases.size + " writes, no request changed")
   }
 
-  // The client's options are a private field that optionsMap copies: a
+  // The client's options are a private field that options() copies: a
   // subclass can neither read nor assign them.
   private def closed(rep: SdkTestReport): Unit = {
     val open = classOf[SCALAPACKAGE.core.SdkClient].getDeclaredMethods.filter(m =>
-      ("options" == m.getName || "options_$eq" == m.getName) &&
+      ("_options" == m.getName || "_options_$eq" == m.getName) &&
         !java.lang.reflect.Modifier.isPrivate(m.getModifiers))
     rep.check("closed.options", open.isEmpty, "the client's options are reached through " + open.mkString(", "))
   }
@@ -391,7 +662,7 @@ object SdkConstructionTestMain {
     var names = List[String]()
     val fetcher = recording(sent)
     rep.scope("callheaders") {
-      val sdk = client(om("auth" -> null, "base" -> "http://call.example.test",
+      val sdk = client(om("auth" -> authOff(), "base" -> "http://call.example.test",
         "headers" -> om("x-kept" -> "kept", "x-over" -> "client"),
         "utility" -> om("fetcher" -> ((ctx: Context, url: String, fetchdef: JMap[String, Object]) => {
           names = Option(map(fetchdef.get("headers"))).map(_.keySet().toArray.toList.map(String.valueOf))

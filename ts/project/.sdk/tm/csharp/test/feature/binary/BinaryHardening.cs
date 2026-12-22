@@ -140,7 +140,7 @@ public partial class BinaryTest
         return new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
         {
             ["base"] = "http://api.test",
-            ["auth"] = null,
+            ["auth"] = new Dictionary<string, object?> { ["active"] = false },
             ["feature"] = feature,
             ["system"] = Map(("fetch", (Func<string, Dictionary<string, object?>, Dictionary<string, object?>>)s.Fetch)),
         }));
@@ -577,10 +577,10 @@ public partial class BinaryTest
                     foreach (var bad in new object[] { -1, -1.0, 1.5, double.NaN, double.PositiveInfinity })
                     {
                         var s = new Script((_, _, _) => Answer(200, T(), file));
-                        var (_, h) = HandleOf(Via(s, Map(("maxBytes", bad))), read);
+                        var (_, h) = HandleOf(Via(s, Map(("size", Map(("max", bad))))), read);
                         using var all = new MemoryStream();
                         h.Stream().CopyTo(all);
-                        Check(file.Length == all.Length, "maxBytes " + bad);
+                        Check(file.Length == all.Length, "size.max " + bad);
                     }
                 }
                 foreach (var bad in new object[] { -1, 1.5, long.MaxValue })
@@ -757,7 +757,7 @@ public partial class BinaryTest
                 Check(digest != null && 3 == digest.Count && "sha-256".Equals(digest["algorithm"]) &&
                     Equals(false, digest["verified"]) && "coded".Equals(digest["reason"]), Text(digest));
                 var required = new Script((_, _, _) => Answer(200, coded, file));
-                var (_, hr) = HandleOf(Via(required, Map(("identity", false), ("requireDigest", true))), read);
+                var (_, hr) = HandleOf(Via(required, Map(("identity", false), ("digest", Map(("required", true))))), read);
                 RefusedAs("binary_digest_required", () => hr.Bytes());
                 foreach (var listed in new[] { "identity, identity", " IDENTITY ,identity" })
                 {
@@ -1291,7 +1291,7 @@ public partial class BinaryTest
                         Check("binary_digest_mismatch" == r.Err?.Code, "a wrong digest of the part passed: " + r.Err?.Code);
                         Check(!File.Exists(r.File), "the destination was written");
 
-                        r = ResumedWith(("content-digest", Part("sha-256")), Map(("requireDigest", true)));
+                        r = ResumedWith(("content-digest", Part("sha-256")), Map(("digest", Map(("required", true)))));
                         Check("binary_digest_required" == r.Err?.Code, "a digest of the part stood for the file: " + r.Err?.Code);
                         Check(!File.Exists(r.File), "the destination was written");
                         Check(r.Bytes().SequenceEqual(r.Before), "the partial changed");
@@ -1302,7 +1302,7 @@ public partial class BinaryTest
 
                         foreach (var alg in new[] { "sha-256", "sha-512" })
                         {
-                            r = ResumedWith(("repr-digest", Sha(alg, full)), Map(("requireDigest", true)));
+                            r = ResumedWith(("repr-digest", Sha(alg, full)), Map(("digest", Map(("required", true)))));
                             Check(r.Err == null, alg + ": " + r.Err?.Code + " " + r.Err?.Message);
                             Check(File.ReadAllBytes(r.File).SequenceEqual(full), alg + ": the file differs");
                             var d = DigestOf(r.H);
@@ -1877,7 +1877,7 @@ public partial class BinaryTest
         {
             binary[kv.Key] = kv.Value;
         }
-        return new ProjectNameSDK(TestRunner.AtPath(Map(("base", base_), ("auth", null), ("feature", Map(("binary", binary))))));
+        return new ProjectNameSDK(TestRunner.AtPath(Map(("base", base_), ("auth", Map(("active", false))), ("feature", Map(("binary", binary))))));
     }
 
     private static List<Case> TransportCases(List<Slot> reads, List<Slot> writes, List<Slot> multiparts)

@@ -893,10 +893,12 @@ defmodule ProjectName.PipelineTest do
 
   # The first scheme decides what goes out: a key or a token as it is, HTTP
   # Basic the user and password joined and base64-encoded (RFC 7617).
-  defp basic? do
+  defp primary_kind do
     found = S.getprop(ProjectName.Config.shared_config(), "schemes")
-    S.islist(found) and S.size(found) > 0 and "basic" == S.getprop(S.getelem(found, 0), "kind")
+    if S.islist(found) and S.size(found) > 0, do: S.getprop(S.getelem(found, 0), "kind")
   end
+
+  defp basic?, do: primary_kind() == "basic"
 
   defp sent(key), do: if(basic?(), do: Base.encode64(key <> ":"), else: key)
 
@@ -927,6 +929,9 @@ defmodule ProjectName.PipelineTest do
   test "prepare_auth the probe finds the credential this sdk places" do
     any = auth_probe(credential(auth_opts("Bearer"), "K", "S"))
     assert (auth_cred() == nil) == (any == nil), "the probe missed a credential this SDK places"
+    # A primary scheme that places a credential leaves no public-API path.
+    if primary_kind() in ["apikey", "bearer", "basic"],
+      do: assert(auth_cred() != nil, "the probe found no credential of the primary scheme")
   end
 
   test "prepare_auth places the credential where this api puts it" do
@@ -978,7 +983,7 @@ defmodule ProjectName.PipelineTest do
         end
 
       _ ->
-        nil
+        refute basic?(), "a Basic SDK's probe found no credential in the header"
     end
   end
 

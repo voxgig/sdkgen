@@ -22,9 +22,9 @@ import voxgig.plugin.{Definition, VBool, VList, VMap, VNull, VNum, VStr, Value}
 // structurally the GO port (tm/go/feature/secrets_feature.go), for the two
 // reasons below.
 //
-// The SDK's `apikey` option keeps exactly its old meaning: an explicit
+// The credential option the client's scheme binds keeps its meaning: an explicit
 // credential given in code. This feature makes it ONE SOURCE among several
-// rather than the only one: when active, the apikey is resolved through a
+// rather than the only one: when active, the credential is resolved through a
 // sekreto chain in which the explicit option (when set) is the FIRST
 // provider - a `memory` store named `options` - so an explicit value always
 // wins, by sekreto's own first-hit rule rather than by special-case logic.
@@ -82,7 +82,7 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
   private var where: String = "header"
   private var credname: String = "Authorization"
 
-  private var secretname: String = "apikey"
+  private var secretname: String = ""
   private var docache: Boolean = true
   private var sek: Sekreto = null
 
@@ -149,33 +149,27 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     this.rootctx = ctx
     this.active = FeatureOptions.foptBool(options, "active", false)
 
-    OptionUtility.configOption(ctx, OPTION.get("auth")) match {
-      case _: JMap[_, _] =>
-        this.declared = true
-        this.basic = java.lang.Boolean.TRUE == OptionUtility.configOption(ctx, OPTION.get("auth.basic"))
-        OptionUtility.configOption(ctx, OPTION.get("auth.in")) match {
-          case s: String if "query" == s || "cookie" == s => this.where = s
-          case _ =>
-        }
-        OptionUtility.configOption(ctx, OPTION.get("auth.name")) match {
-          case s: String if s.nonEmpty => this.credname = s
-          case _ =>
-        }
+    // What prepareAuth places: the config declares auth only where it places
+    // a credential, and the client's scheme gives its kind and placement.
+    val scheme = OptionUtility.authScheme(ctx)
+    this.declared = OptionUtility.configOption(ctx, OPTION.get("auth")).isInstanceOf[JMap[_, _]]
+    this.basic = scheme != null && "basic" == scheme.get("kind")
+    Struct.getprop(if (scheme == null) null else scheme.get("auth"), "in", null) match {
+      case s: String if "query" == s || "cookie" == s => this.where = s
       case _ =>
     }
-    (if (ctx.config == null) null else ctx.config.get("schemes")) match {
-      case l: JList[_] =>
-        val it = l.iterator()
-        while (it.hasNext) it.next() match {
-          case m: JMap[_, _] if "basic" == m.get("kind") => this.basic = true
-          case _ =>
-        }
+    OptionUtility.configOption(ctx, OPTION.get("auth.name")) match {
+      case s: String if s.nonEmpty => this.credname = s
       case _ =>
     }
 
     if (!this.active) return
 
-    this.secretname = FeatureOptions.foptStr(options, "name", "apikey")
+    // The provider chain is asked for the credential by its option's id.
+    this.secretname = FeatureOptions.foptStr(options, "name", "") match {
+      case "" => Option(OptionUtility.slotId(scheme)).getOrElse("")
+      case named => named
+    }
     this.docache = FeatureOptions.foptBool(options, "cache", true)
 
     val xopts = FeatureOptions.foptMap(options, "exchange")
@@ -208,14 +202,14 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     // The explicit credential, when set, is the first store in the chain.
     //
     // WHICH option that is depends on the exchange. Without one, the secret
-    // being resolved IS the credential the transport sends, so `apikey` is
-    // it. With one, the secret is a REFRESH token, or the client's own id and
-    // secret, and `apikey` means the opposite thing - an access token the
-    // caller already holds - so the explicit seats belong to the exchange's
-    // options, and apikey is left alone to serve as the starting access
-    // token (see hold).
+    // being resolved IS the credential the transport sends, so the scheme's
+    // credential option is it. With one, the secret is a REFRESH token, or
+    // the client's own id and secret, and the credential option means the
+    // opposite thing - an access token the caller already holds - so the
+    // explicit seats belong to the exchange's options, and the credential is
+    // left alone to serve as the starting access token (see hold).
     val seats =
-      if (!this.xactive) List(this.secretname -> optstr("apikey"))
+      if (!this.xactive) List(this.secretname -> slotstr(scheme))
       else if (this.xclient) List(
         SecretsFeature.CLIENT_ID -> FeatureOptions.foptStr(xopts, "clientid", ""),
         SecretsFeature.CLIENT_SECRET -> FeatureOptions.foptStr(xopts, "clientsecret", ""),
@@ -318,7 +312,7 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     renew()
 
     // Inject the resolved credential into THIS request, where prepareAuth
-    // placed the options apikey; the chain-resolved value lives in feature
+    // placed the credential option; the chain-resolved value lives in feature
     // state instead, so the wrapper writes it here - same construction, same
     // suppression rules - and the shared options map stays untouched.
     val token = credential()
@@ -356,10 +350,9 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     }
   }
 
-  // prepareAuth's decision: auth the config declares, not suppressed by
-  // `auth: null`.
+  // prepareAuth's decision: auth the config declares, not switched off by the caller.
   private def authon(): Boolean =
-    this.declared && OptionUtility.option(this.rootctx, OPTION.get("auth")) != null
+    this.declared && java.lang.Boolean.FALSE != OptionUtility.option(this.rootctx, OPTION.get("auth.active"))
 
   // Resolve once, reporting whether a credential came out of it. That
   // boolean is the whole of what resolve() needs to tell a cacheable HIT
@@ -381,7 +374,7 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     if (!this.xactive) {
       // An UNCACHED miss after an earlier hit is a revocation: the chain now
       // says no provider has the secret, so the resolved value must not keep
-      // going out on the wire. (An explicit apikey OPTION is never lost
+      // going out on the wire. (An explicit credential OPTION is never lost
       // here - it seats FIRST in the chain as a memory provider, so the
       // chain HITS while one is set and this branch is unreachable.)
       this.cred = found.getOrElse("")
@@ -389,7 +382,7 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     }
 
     // Exchanging: what the chain resolved is the REFRESH token, kept for
-    // every later purchase. A miss is not fatal here - an explicit `apikey`
+    // every later purchase. A miss is not fatal here - an explicit credential
     // may already hold a usable access token, and the API is what gets to
     // say whether it does.
     this.refresh = found.getOrElse("")
@@ -404,7 +397,7 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
   }
 
   private def hold(): Boolean = {
-    if ("" == this.cred) this.cred = optstr("apikey")
+    if ("" == this.cred) this.cred = slotstr(OptionUtility.authScheme(this.rootctx))
 
     // A starting access token was supplied. Spend it: if it is stale the API
     // answers with an expiry status and the wrapper buys another, which is
@@ -486,11 +479,11 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
   // touches this request's own fetchdef and reads options fixed at
   // construction, neither of which is shared mutable state.
   private def reauth(url: String, fetchdef: JMap[String, Object], token: String): String = {
-    // Suppressed auth means NO credential, the same answer prepareAuth gives.
-    // Reached defensively on the exchange path - withrefresh does not retry
-    // at all when auth is null - but this is the function that writes the
-    // credential, so it is where the rule has to hold.
-    val on = authon() && OptionUtility.option(this.rootctx, OPTION.get("auth")).isInstanceOf[JMap[_, _]]
+    // Auth switched off means NO credential, the same answer prepareAuth
+    // gives. Reached defensively on the exchange path - withrefresh does not
+    // retry at all when auth is off - but this is the function that writes
+    // the credential, so it is where the rule has to hold.
+    val on = authon()
     val placed = if (on) token else null
     val named = optstr("auth.name")
     val name = if (named.nonEmpty) named else this.credname
@@ -513,10 +506,7 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     else {
       // The header prepareAuth wrote: auth.name, lower-cased.
       val header = if (named.nonEmpty) named.toLowerCase(java.util.Locale.ROOT) else "authorization"
-      val value =
-        if (this.basic && java.lang.Boolean.TRUE == OptionUtility.option(this.rootctx, OPTION.get("auth.basic")))
-          pair(token)
-        else token
+      val value = if (this.basic) pair(token) else token
       val prefix = optstr("auth.prefix")
       if ("" == prefix) headers.put(header, value)
       else headers.put(header, prefix + " " + value)
@@ -524,10 +514,10 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     url
   }
 
-  // Under Basic the token is the key half, as apikey is: prepareAuth's pair.
+  // Under Basic the token is the user half: prepareAuth's pair.
   private def pair(token: String): String = {
-    val secret = optstr("password")
-    val pair = Base64.getEncoder.encodeToString((token + ":" + secret).getBytes(StandardCharsets.UTF_8))
+    val pass = slotstr(OptionUtility.authScheme(this.rootctx), "pass")
+    val pair = Base64.getEncoder.encodeToString((token + ":" + pass).getBytes(StandardCharsets.UTF_8))
     register(pair)
     pair
   }
@@ -553,18 +543,18 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
 
     if (this.xclient) {
       for ((held, name, option) <- List(
-        (this.clientid, SecretsFeature.CLIENT_ID, "clientid"),
-        (this.clientsecret, SecretsFeature.CLIENT_SECRET, "clientsecret"),
+        (this.clientid, SecretsFeature.CLIENT_ID, "exchange.clientid"),
+        (this.clientsecret, SecretsFeature.CLIENT_SECRET, "exchange.clientsecret"),
       ) if "" == held) {
         throw new SekretoError(
           "secrets: no client credentials: the provider chain has no '" + name +
-            "', and " + OptionUtility.featurePath("secrets", "exchange") + "." + option + " is unset")
+            "', and " + OptionUtility.featurePath("secrets", option) + " is unset")
       }
     }
     else if ("" == this.refresh) {
       throw new SekretoError(
         "secrets: no refresh token: the provider chain has no '" +
-          this.secretname + "', and " + OptionUtility.featurePath("secrets", "exchange") + ".refresh is unset")
+          this.secretname + "', and " + OptionUtility.featurePath("secrets", "exchange.refresh") + " is unset")
     }
 
     // Without exchange.url the token endpoint is RELATIVE to the base, which
@@ -701,6 +691,13 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
   // An option of the client's, by id, as text.
   private def optstr(id: String): String =
     OptionUtility.option(this.rootctx, OPTION.get(id)) match {
+      case s: String => s
+      case _ => ""
+    }
+
+  // The option a slot of the scheme reads, as text.
+  private def slotstr(scheme: JMap[String, Object], slot: String = null): String =
+    OptionUtility.slotOption(this.rootctx, scheme, slot) match {
       case s: String => s
       case _ => ""
     }

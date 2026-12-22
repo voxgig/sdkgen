@@ -1,28 +1,360 @@
 -- ProjectName SDK construction test
 --
--- A client built with no credential, outside test mode, as this SDK's config
--- describes it: created, with its one request carrying none, unless the
--- project requires the credential, when construction is refused.
+-- make_options over a config that declares a credential and its servers: a
+-- client without the credential is refused unless exempt, a server is chosen
+-- by name, and an option set as an earlier release set it is refused, naming
+-- what to set now. Then a client built with no credential, outside test
+-- mode, as this SDK's config describes it: created, with its one request
+-- carrying none, unless the project requires the credential, when
+-- construction is refused.
 
 local sdk = require("project-name-_sdk")
 local vs = require("utility.struct.struct")
 local runner = require("test.runner")
+local schema = require("schema")
+local optionmod = require("utility.option")
+local sha = require("utility.sha")
 local config = require("config_shared")()
+
+local SCHEMES = type(config.schemes) == "table" and config.schemes or {}
+
+-- The options the first scheme binds, a key or user first, and where this
+-- SDK sets them: what a project requiring its credential lists.
+local BOUND = runner.slot_ids(SCHEMES[1])
+local BOUNDPATHS = {}
+for i, id in ipairs(BOUND) do BOUNDPATHS[i] = runner.path_of(id) end
 
 -- The config's options where the generator sets them.
 local CONFIGURED = runner.at_home(type(config.options) == "table" and config.options or {})
 
+-- Whether the config itself sets a credential the first scheme reads.
+local KEYED = false
+for _, id in ipairs(BOUND) do
+  local val = runner.walk(CONFIGURED, id)
+  if type(val) == "string" and val ~= "" then KEYED = true end
+end
+
+local AUTHOFF = "set " .. runner.path_of("auth.active") .. " to false"
 
 -- A base of its own, so the client takes the first scheme, not a server's.
 local KEYLESS_BASE = "https://keyless.example.test"
 
 
+-- The options of each map, a later one's winning.
+local function with(...)
+  local out = {}
+  for _, opts in ipairs({ ... }) do
+    for k, v in pairs(opts) do out[k] = v end
+  end
+  return out
+end
+
+-- Auth switched off, as a caller switches it.
+local function off()
+  return { auth = { active = false } }
+end
+
+-- Options holding a value at each of these paths.
+local function holding(paths, value)
+  local opts = {}
+  for _, path in ipairs(paths) do runner.place(opts, path, value) end
+  return opts
+end
+
+local function message(err)
+  return type(err) == "table" and tostring(err.msg) or tostring(err)
+end
+
+
+local CONFIG = {
+  main = { name = "Probe" },
+  feature = { secrets = {}, test = {} },
+  options = runner.at_path({
+    base = "https://{region}.api.example.test",
+    server = { variable = { region = "eu" } },
+  }),
+  servers = {
+    { name = "production", url = "https://{region}.api.example.test", variables = { region = "eu" } },
+    { name = "sandbox", url = "https://sandbox.example.test" },
+  },
+  credential = BOUNDPATHS,
+}
+
+-- Set where the test writes them, as the generator places them, unless given as they stand.
+local function construct(options, cfg, given)
+  local client = sdk.test(nil, nil)
+  local utility = client:get_utility()
+  local placed = given and options or runner.at_path(options)
+  local ctx = utility.make_context({ options = placed, config = cfg or CONFIG }, nil)
+  ctx.client = client
+  ctx.utility = utility
+  return runner.at_home(utility.make_options(ctx)), ctx
+end
+
+-- The error construction fails with, and its message.
+local function refusal(options, cfg, given)
+  local ok, err = pcall(construct, options, cfg, given)
+  if ok then return nil, "" end
+  return err, message(err)
+end
+
+local function refused(options, code, label, words, cfg, given)
+  local err, msg = refusal(options, cfg, given)
+  assert.is_not_nil(err, label .. ": construction succeeded")
+  assert.are.equal(code, type(err) == "table" and err.code or nil, label .. ": " .. msg)
+  for _, word in ipairs(words or {}) do
+    assert.is_truthy(string.find(msg, word, 1, true), label .. ": " .. word .. " is not in: " .. msg)
+  end
+end
+
+
 describe("construction", function()
+
+  it("auth required", function()
+    if #BOUND == 0 then
+      pending("auth required: skipped, this SDK binds no credential")
+      return
+    end
+    local named = table.concat(BOUNDPATHS, " and ") .. (#BOUND > 1 and " options" or " option")
+    refused({}, "auth_required", "no credential", { "set the " .. named, AUTHOFF })
+    if #BOUND > 1 then
+      refused(holding({ BOUND[1] }, "k1"), "auth_required", "the first alone",
+        { "set the " .. BOUNDPATHS[2] .. " option," })
+      local empty = holding({ BOUND[1] }, "k1")
+      runner.place(empty, BOUND[2], "")
+      refused(empty, "auth_required", "an empty second", { "set the " .. BOUNDPATHS[2] .. " option," })
+    end
+    refused({ feature = { secrets = { active = false } } }, "auth_required", "secrets off")
+
+    for _, case in ipairs({
+      { holding(BOUND, "k1"), "the credential" },
+      { off(), "auth switched off" },
+      { { test = { active = true } }, "the test option" },
+      { { feature = { test = { active = true } } }, "the test feature" },
+      { { feature = { secrets = { active = true } } }, "the secrets feature" },
+    }) do
+      local ok, err = pcall(construct, case[1])
+      assert.is_true(ok, "exempt: " .. case[2] .. ": " .. (ok and "" or message(err)))
+    end
+    refused({ clean = { values = { "credential" } } }, "auth_required", "a refusal, cleaned",
+      { "requires a [redacted]" })
+  end)
+
+
+  it("server", function()
+    for _, case in ipairs({
+      { { server = { name = "sandbox" } }, "https://sandbox.example.test", "a name" },
+      { { server = { name = "production" } }, "https://eu.api.example.test", "a templated name" },
+      { { server = { name = "sandbox" }, base = "http://localhost:9000" }, "http://localhost:9000",
+        "base wins" },
+      { {}, "https://eu.api.example.test", "no server" },
+      { { server = { variable = { region = "us" } } }, "https://us.api.example.test", "its variables" },
+    }) do
+      assert.are.equal(case[2], construct(with(case[1], off())).base, "server: " .. case[3])
+    end
+
+    refused(with(off(), { server = { name = "prod" } }), "server_unknown", "an unknown server",
+      { "'prod'", "production, sandbox" })
+    refused(with(off(), { server = { name = "prod" }, test = { active = true } }), "server_unknown",
+      "an unknown server in test mode")
+    refused(with(off(), { server = { name = 5 } }), "options_invalid", "a server name of another type",
+      { runner.path_of("server.name") })
+
+    -- A variable no one fills is refused, naming where to set it; test mode fills it.
+    local edge = with(CONFIG, { servers = {
+      { name = "edge", url = "https://{zone}.edge.example.test", variables = { zone = "" } },
+    } })
+    assert.are.equal("https://test-zone.edge.example.test",
+      construct(with(off(), { server = { name = "edge" }, test = { active = true } }), edge).base)
+    refused(with(off(), { server = { name = "edge" } }), "server_var_required",
+      "a variable no one fills", {
+        "Probe: the server variable 'zone' is required: the API base URL is " ..
+          "'https://{zone}.edge.example.test' \u{2014} pass ",
+        "{ zone: '...' } } } in the SDK options",
+      }, edge)
+  end)
+
+
+  -- An option set where, or as, an earlier release set it is refused before
+  -- validation, naming what to set now: each the option table records.
+  it("an earlier option is refused", function()
+    local entries = {}
+    for id, entry in pairs(schema.OPTION) do
+      local own = { id = id }
+      for k, v in pairs(entry) do own[k] = v end
+      entries[#entries + 1] = own
+    end
+    table.sort(entries, function(a, b) return a.id < b.id end)
+    -- The paths are this SDK's own, so the options go as given.
+    local function says(options, code, at, text, label)
+      refused(options, code, label, { "Probe: the " .. at .. " option " .. text }, nil, true)
+    end
+
+    -- Where an option was set: each option now set from there, by path.
+    local moved, wases = {}, {}
+    for _, entry in ipairs(entries) do
+      if entry.active == true then
+        for _, was in ipairs(type(entry.was) == "table" and entry.was or {}) do
+          if moved[was] == nil then
+            moved[was] = {}
+            wases[#wases + 1] = was
+          end
+          table.insert(moved[was], entry.path)
+        end
+      end
+    end
+    table.sort(wases)
+    local shared = nil
+    for _, was in ipairs(wases) do
+      table.sort(moved[was])
+      says(holding({ was }, "x1"), "option_moved", was,
+        "has moved: set " .. table.concat(moved[was], " or ") .. " instead", "moved: " .. was)
+      if shared == nil and #moved[was] > 1 then shared = was end
+    end
+    print("moved: " .. (shared ~= nil and shared .. " names " .. table.concat(moved[shared], " and ")
+      or "no earlier path names two options"))
+
+    for _, entry in ipairs(entries) do
+      if entry.retired ~= nil then
+        says(holding({ entry.path }, "x1"), "option_retired", entry.path,
+          "is retired: " .. tostring(entry.retired), "retired: " .. entry.path)
+      end
+    end
+
+    -- A credential no scheme reads, at its path or a former path no active
+    -- option lists, with the reason of the first such option by id.
+    local unused, unread = {}, {}
+    for _, entry in ipairs(entries) do
+      if entry.unused ~= nil then
+        local paths = { entry.path }
+        for _, was in ipairs(type(entry.was) == "table" and entry.was or {}) do paths[#paths + 1] = was end
+        for _, at in ipairs(paths) do
+          if moved[at] == nil and unused[at] == nil then
+            unused[at] = tostring(entry.unused)
+            unread[#unread + 1] = at
+          end
+        end
+      end
+    end
+    table.sort(unread)
+    for _, at in ipairs(unread) do
+      says(holding({ at }, "x1"), "option_unused", at, "is not used: " .. unused[at], "unused: " .. at)
+    end
+    print("unused: " .. (#unread > 0 and table.concat(unread, ", ") or "no option goes unread"))
+
+    -- A value of the kind each option took before: a lua table holds no nil,
+    -- so the null a caller writes is false.
+    local former = {
+      null = false, string = "one,2", number = 20, boolean = true,
+      list = setmetatable({ "one" }, { __jsontype = "array" }), map = { zz = "x1" },
+    }
+    for _, entry in ipairs(entries) do
+      local earlier = entry.earlier
+      if type(earlier) == "table" then
+        says(holding({ earlier.at }, former[earlier.from]), earlier.code, earlier.at, earlier.text,
+          "earlier: " .. earlier.at .. " as a " .. earlier.from)
+      end
+    end
+  end)
+
+
+  -- Either switch puts the client in test mode, the mock transport included
+  -- unless the caller switched it off.
+  it("test.active", function()
+    local opts, ctx = construct(with(off(), { test = { active = true } }))
+    assert.is_true(optionmod.option(ctx, optionmod.DERIVED.testmode) == true, "test mode")
+    assert.is_true(runner.walk(opts, "feature.test.active") == true, "the test feature is not on")
+    opts = construct(with(off(), { test = { active = true }, feature = { test = { active = false } } }))
+    assert.is_true(runner.walk(opts, "feature.test.active") == false,
+      "the test feature the caller switched off is on")
+
+    if type(config.feature) ~= "table" or config.feature.test == nil then
+      return
+    end
+    local client = sdk.new(runner.at_path(with(off(), { test = { active = true } })))
+    local carried = false
+    for _, f in ipairs(client.features or {}) do
+      if f:get_name() == "test" then carried = true end
+    end
+    assert.is_true(carried, "the client carries no test feature")
+  end)
+
+
+  -- A list replaces its default whole: a merge by index would keep the
+  -- default's tail.
+  it("a list replaces its default", function()
+    assert.are.same({ "get" }, construct(with(off(), { allow = { method = { "get" } } })).allow.method)
+    assert.are.same({ "k" }, construct(with(off(), { clean = { keys = { "k" } } })).clean.keys)
+    local cfg = with(CONFIG, { options = with(CONFIG.options,
+      runner.at_path({ allow = { method = { "GET", "POST", "PUT" } } })) })
+    assert.are.same({ "DELETE" },
+      construct(with(off(), { allow = { method = { "DELETE" } } }), cfg).allow.method)
+    assert.are.same({ "GET", "POST", "PUT" }, construct(off(), cfg).allow.method)
+  end)
+
+
+  -- Each scheme the client can choose sends its credential through the
+  -- options its slots bind, and none with auth switched off.
+  it("binding", function()
+    local function where(s)
+      return (type(s.auth) == "table" and s.auth["in"]) or "header"
+    end
+    local primary = #SCHEMES > 0 and where(SCHEMES[1]) or "header"
+    local function seen(options)
+      local req = nil
+      local opts = with({
+        base = "https://binding.example.test",
+        utility = {
+          fetcher = function(_ctx, fullurl, fetchdef)
+            local headers = {}
+            for k, v in pairs((fetchdef or {}).headers or {}) do
+              headers[string.lower(tostring(k))] = tostring(v)
+            end
+            req = { url = tostring(fullurl), headers = headers }
+            return { status = 200, statusText = "OK", headers = {},
+              json = function() return {} end, body = "{}" }, nil
+          end,
+        },
+      }, options)
+      local res = sdk.new(runner.at_path(opts)):direct({ path = "/binding", method = "GET" })
+      if type(res) ~= "table" or res.ok ~= true or req == nil then
+        return "no request"
+      end
+      local parts = { req.url }
+      local names = {}
+      for name in pairs(req.headers) do names[#names + 1] = name end
+      table.sort(names)
+      for _, name in ipairs(names) do parts[#parts + 1] = name .. "=" .. req.headers[name] end
+      return table.concat(parts, " ")
+    end
+
+    local kinds = {}
+    for _, scheme in ipairs(SCHEMES) do
+      local slot = type(scheme.slot) == "table" and scheme.slot or {}
+      local user = slot.key or slot.token or slot.user
+      if scheme.kind ~= "hmac" and where(scheme) == primary and user ~= nil then
+        local options = { auth = { scheme = scheme.name } }
+        runner.place(options, user, "BIND01")
+        if slot.pass ~= nil then runner.place(options, slot.pass, "PASS01") end
+        local value = scheme.kind == "basic" and sha.base64("BIND01:PASS01") or "BIND01"
+        local text = seen(options)
+        assert.is_truthy(string.find(text, value, 1, true),
+          "the " .. scheme.name .. " scheme sends no credential: " .. text)
+        local offopts = with(options, { auth = { scheme = scheme.name, active = false } })
+        local offtext = seen(offopts)
+        assert.is_falsy(string.find(offtext, "BIND01", 1, true) or string.find(offtext, value, 1, true),
+          "the " .. scheme.name .. " scheme sends a credential with auth off: " .. offtext)
+        kinds[#kinds + 1] = scheme.kind
+      end
+    end
+    print("binding: " .. (#kinds > 0 and "sent through " .. table.concat(kinds, ", ")
+      or "no scheme places a credential"))
+  end)
+
 
   it("keyless", function()
     local options = CONFIGURED
-    local schemes = type(config.schemes) == "table" and config.schemes or {}
-    local scheme = type(schemes[1]) == "table" and schemes[1] or {}
+    local scheme = type(SCHEMES[1]) == "table" and SCHEMES[1] or {}
     local credential = type(scheme.credential) == "table" and scheme.credential
       or (type(config.credential) == "table" and config.credential or {})
     local auth = type(scheme.auth) == "table" and scheme.auth
@@ -31,11 +363,9 @@ describe("construction", function()
       pending("keyless: skipped, the first scheme signs, which the hmac feature does")
       return
     end
-    for _, name in ipairs({ "apikey", "secret" }) do
-      if type(options[name]) == "string" and options[name] ~= "" then
-        pending("keyless: skipped, this SDK's config sets a credential")
-        return
-      end
+    if KEYED then
+      pending("keyless: skipped, this SDK's config sets a credential")
+      return
     end
 
     local sent = {}
@@ -57,12 +387,12 @@ describe("construction", function()
     if #credential > 0 then
       local made, err = pcall(sdk.new, runner.at_path(opts))
       assert.is_false(made, "a client built without its credential was created")
-      local msg = type(err) == "table" and tostring(err.msg) or tostring(err)
+      local msg = message(err)
       assert.are.equal("auth_required", type(err) == "table" and err.code or nil, msg)
       for _, name in ipairs(credential) do
         assert.is_truthy(string.find(msg, name, 1, true), name .. ": " .. msg)
       end
-      assert.is_truthy(string.find(msg, runner.path_of("auth") .. " = false", 1, true), msg)
+      assert.is_truthy(string.find(msg, AUTHOFF, 1, true), msg)
       assert.are.equal(0, #sent, "a refused client sent a request")
       print("keyless: refused without " .. table.concat(credential, ", "))
       return
@@ -109,8 +439,7 @@ describe("construction", function()
   -- switched off it says that, and with a credential it reads as it always has.
   it("keyless 401", function()
     local options = CONFIGURED
-    local schemes = type(config.schemes) == "table" and config.schemes or {}
-    local scheme = type(schemes[1]) == "table" and schemes[1] or {}
+    local scheme = type(SCHEMES[1]) == "table" and SCHEMES[1] or {}
     local credential = type(scheme.credential) == "table" and scheme.credential
       or (type(config.credential) == "table" and config.credential or {})
     local needs = type(scheme.needs) == "table" and scheme.needs
@@ -119,11 +448,9 @@ describe("construction", function()
       pending("keyless: skipped, the first scheme signs, which the hmac feature does")
       return
     end
-    for _, name in ipairs({ "apikey", "secret" }) do
-      if type(options[name]) == "string" and options[name] ~= "" then
-        pending("keyless: skipped, this SDK's config sets a credential")
-        return
-      end
+    if KEYED then
+      pending("keyless: skipped, this SDK's config sets a credential")
+      return
     end
 
     -- What the transport was given last, by lower-cased name.
@@ -139,11 +466,7 @@ describe("construction", function()
     local point = { parts = {}, args = { params = {} }, params = {}, alias = {}, transform = {} }
 
     local function answer(set)
-      local opts = { base = KEYLESS_BASE, utility = { fetcher = fetcher } }
-      for key, val in pairs(set) do
-        opts[key] = val
-      end
-      local client = sdk.new(runner.at_path(opts))
+      local client = sdk.new(runner.at_path(with({ base = KEYLESS_BASE, utility = { fetcher = fetcher } }, set)))
       local utility = client:get_utility()
       local ctx = utility.make_context({ opname = "list", point = point }, client:get_root_ctx())
       for _, step in ipairs({ utility.make_spec, utility.make_request, utility.make_response }) do
@@ -153,7 +476,7 @@ describe("construction", function()
         end
       end
       local err = ctx.result ~= nil and ctx.result.err or nil
-      local msg = type(err) == "table" and tostring(err.msg) or tostring(err)
+      local msg = message(err)
       assert.are.equal("request_status", type(err) == "table" and err.code or nil, msg)
       assert.are.equal(401, ctx.result.status)
       return msg
@@ -168,25 +491,17 @@ describe("construction", function()
       assert.are.equal(#needs == 0 and bare or bare .. unset(needs), answer({}))
       print("keyless: 401 names " .. (#needs == 0 and "no option" or named))
       if 1 < #needs then
-        local set, only = {}, {}
-        for i = 2, #needs do
-          set[#set + 1] = needs[i]
-          only[runner.home_of(needs[i])] = "k1"
-        end
-        assert.are.equal(bare .. unset({ needs[1] }), answer(only))
+        local set = {}
+        for i = 2, #needs do set[#set + 1] = needs[i] end
+        assert.are.equal(bare .. unset({ needs[1] }), answer(holding(set, "k1")))
         print("keyless: 401 with " .. table.concat(set, " and ") .. " set names " .. needs[1])
       end
     end
     if #needs > 0 then
-      assert.are.equal(bare .. ": auth is switched off for this client",
-        answer({ auth = false }))
+      assert.are.equal(bare .. ": auth is switched off for this client", answer(off()))
       print("keyless: 401 with auth off says so")
     end
-    local keys = {}
-    for _, name in ipairs(#needs > 0 and needs or { runner.path_of("apikey") }) do
-      keys[runner.home_of(name)] = "k1"
-    end
-    local keyed = answer(keys)
+    local keyed = answer(#needs > 0 and holding(needs, "k1") or runner.credential("k1"))
     assert.are.equal(bare, keyed)
     print("keyless: 401 with a credential reads " .. keyed)
     if #credential > 0 then
@@ -206,12 +521,8 @@ describe("construction", function()
     end
     local own = string.upper(lower:sub(1, 1)) .. lower:sub(2)
     local sent, read, removed = 0, 0, 0
-    for _, off in ipairs({ false, true }) do
-      local set = { headers = { [own] = "OWN01" } }
-      if off then
-        set.auth = false
-      end
-      local said = answer(set)
+    for _, switch in ipairs({ {}, off() }) do
+      local said = answer(with({ headers = { [own] = "OWN01" } }, switch))
       if given[lower] == "OWN01" then
         sent = sent + 1
         assert.are.equal(bare, said, own .. " went out, yet the refusal reads: " .. said)
@@ -229,44 +540,53 @@ describe("construction", function()
   -- A required option is unset when it is nil or empty, as in ts: false is
   -- a value.
   it("a required option given false is set", function()
-    local entry = require("utility.option").OPTION["clean.active"]
+    local entry = optionmod.OPTION["clean.active"]
     local was = entry.required
     entry.required = true
-    local ok, err = pcall(sdk.new, runner.at_path({ base = KEYLESS_BASE, auth = false,
-      clean = { active = false } }))
+    local ok, err = pcall(sdk.new, runner.at_path(with(off(), { base = KEYLESS_BASE,
+      clean = { active = false } })))
     entry.required = was
     assert.is_true(ok, "construction refused: " ..
       tostring(type(err) == "table" and (err.code or err.message) or err))
   end)
 
+  -- A variable no server of any model declares, so none fills it.
   it("refuses an unfillable server variable", function()
-    local templated = "https://{region}.api.example.test"
-    local ok, err = pcall(sdk.new, runner.at_path({ base = templated, auth = false }))
+    local templated = "https://{zzregion}.api.example.test"
+    local ok, err = pcall(sdk.new, runner.at_path(with(off(), { base = templated })))
     assert.is_false(ok)
     assert.are.equal("server_var_required", type(err) == "table" and err.code or tostring(err))
-    assert.is_truthy(string.find(err.msg, "the server variable 'region' is required", 1, true))
+    assert.is_truthy(string.find(err.msg, "the server variable 'zzregion' is required", 1, true))
     assert.is_truthy(string.find(err.msg, templated, 1, true))
+    -- The URL it quotes can carry userinfo, so the refusal is cleaned.
+    ok, err = pcall(sdk.new, runner.at_path(with(off(), {
+      base = "https://probe:ZZPASS7@{zzregion}.api.example.test", clean = { values = { "ZZPASS7" } } })))
+    assert.is_false(ok)
+    assert.are.equal("server_var_required", type(err) == "table" and err.code or tostring(err))
+    assert.is_nil(string.find(tostring(err) .. err.msg .. err:to_json(), "ZZPASS7", 1, true))
     local client = sdk.test(nil, runner.at_path({ base = templated }))
-    assert.are.equal("https://test-region.api.example.test",
-      vs.getpath(client:options_map(), runner.path_of("base")))
+    assert.are.equal("https://test-zzregion.api.example.test",
+      vs.getpath(client:options(), runner.path_of("base")))
   end)
 
   it("refuses an invalid option", function()
-    local ok, err = pcall(sdk.new, runner.at_path({ auth = false, base = { zz = "ZZVALUE1" } }))
+    local ok, err = pcall(sdk.new, runner.at_path(with(off(), { base = { zz = "ZZVALUE1" } })))
     assert.is_false(ok)
     assert.are.equal("options_invalid", type(err) == "table" and err.code or tostring(err))
     assert.is_truthy(string.find(err.msg, runner.path_of("base"), 1, true))
     assert.is_truthy(string.find(err.msg, "ZZVALUE1", 1, true))
-    ok, err = pcall(sdk.new, runner.at_path({ apikey = "ZZSECRET1", base = { zz = "ZZSECRET1" } }))
+    -- The credential where this SDK binds one, else a value registered as secret.
+    local given = #BOUND > 0 and holding({ BOUND[1] }, "ZZSECRET1")
+      or { clean = { values = { "ZZSECRET1" } } }
+    ok, err = pcall(sdk.new, runner.at_path(with(off(), given, { base = { zz = "ZZSECRET1" } })))
     assert.is_false(ok)
     assert.are.equal("options_invalid", type(err) == "table" and err.code or tostring(err))
     assert.is_nil(string.find(tostring(err) .. err.msg .. err:to_json(), "ZZSECRET1", 1, true))
   end)
 
-  -- The client reads its options once, from a map of its own that
-  -- options_map and client.options copy on each read. Its options and its
-  -- root context's take no new map, and a write into either, at any depth,
-  -- changes no request.
+  -- The client reads its options once, from a map of its own that options()
+  -- copies on each call. Its options and its root context's take no new map,
+  -- and a write into either, at any depth, changes no request.
   it("a write into the options changes no request", function()
     local sent = {}
     local fetcher = function(_ctx, fullurl, fetchdef)
@@ -284,20 +604,20 @@ describe("construction", function()
       return { status = 200, statusText = "OK", headers = {},
         json = function() return {} end, body = "{}" }, nil
     end
-    local client = sdk.new(runner.at_path({ base = KEYLESS_BASE, auth = false,
-      headers = { ["x-probe-a"] = "1" }, utility = { fetcher = fetcher } }))
+    local client = sdk.new(runner.at_path(with(off(), { base = KEYLESS_BASE,
+      headers = { ["x-probe-a"] = "1" }, utility = { fetcher = fetcher } })))
     local function call()
       local res = client:direct({ path = "/probe", method = "GET" })
       assert.is_true(res.ok == true, "the request failed: " .. tostring(res.err))
     end
 
     call()
-    vs.getpath(client.options, runner.path_of("headers"))["x-probe-b"] = "2"
+    vs.getpath(client:options(), runner.path_of("headers"))["x-probe-b"] = "2"
     call()
-    assert.is_nil((vs.getpath(client.options, runner.path_of("headers")) or {})["x-probe-b"],
+    assert.is_nil((vs.getpath(client:options(), runner.path_of("headers")) or {})["x-probe-b"],
       "a write stayed in the client options")
     local written = "https://written.example.test"
-    vs.setpath(client.options, runner.path_of("base"), written)
+    vs.setpath(client:options(), runner.path_of("base"), written)
     call()
     local root = client:get_root_ctx()
     vs.getpath(root.options, runner.path_of("headers"))["x-probe-d"] = "4"
@@ -312,7 +632,7 @@ describe("construction", function()
     call()
     assert.are.same({ "base x-probe-a", "base x-probe-a", "base x-probe-a", "base x-probe-a",
       "base x-probe-a" }, sent)
-    local held = vs.getpath(client:options_map(), runner.path_of("headers")) or {}
+    local held = vs.getpath(client:options(), runner.path_of("headers")) or {}
     local probes = {}
     for k in pairs(held) do
       if tostring(k):sub(1, 8) == "x-probe-" then
@@ -320,6 +640,6 @@ describe("construction", function()
       end
     end
     assert.are.same({ "x-probe-a" }, probes)
-    assert.are.equal(KEYLESS_BASE, vs.getpath(client:options_map(), runner.path_of("base")))
+    assert.are.equal(KEYLESS_BASE, vs.getpath(client:options(), runner.path_of("base")))
   end)
 end)

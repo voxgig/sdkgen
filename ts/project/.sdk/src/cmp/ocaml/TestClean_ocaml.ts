@@ -258,7 +258,7 @@ let construct (opts : value) : sdk_client =
  * written on the transport's own copy, which no diagnostic reads. *)
 let signs () : bool =
   let c = construct (credential ~secret:true (empty_map ())) in
-  let name = getpath_s (at_home (client_options_map c)) "auth.scheme" in
+  let name = getpath_s (at_home (client_options c)) "auth.scheme" in
   match getp (Sdk_config.make_config ()) "schemes" with
   | List r -> List.exists (fun s -> getp s "kind" = Str "hmac" && veq (getp s "name") name) !r
   | _ -> false
@@ -525,12 +525,12 @@ let () =
       value_forms sinks "direct" direct;
       (* The clean registry holds every credential in plain form, and is no option. *)
       let key = canary_of "credential" in
-      let given = client_options_map (construct (credential (empty_map ()))) in
+      let given = client_options (construct (credential (empty_map ()))) in
       let held = at_home given in
       let heldjson = jsonify given in
       (match credential_id () with
        | Some id ->
-         check_vstr "options_map keeps the caller's credential"
+         check_vstr "client_options keeps the caller's credential"
            (Sdk_option.walk held (String.split_on_char '.' (id_home id))) key
        | None -> ());
       let heldrest =
@@ -540,7 +540,7 @@ let () =
         | Some i -> String.sub heldjson 0 i ^ String.sub heldjson (i + n) (m - i - n)
         | None -> heldjson in
       if leaks heldrest <> [] then
-        failwith ("options_map carries a credential beyond the option the caller set: " ^ heldjson);
+        failwith ("client_options carries a credential beyond the option the caller set: " ^ heldjson);
       let leaked = List.filter (fun (_, text) -> leaks text <> []) !sinks in
       Printf.printf "clean: swept %d surface(s), %d leak(s)\\n%!" (List.length !sinks) (List.length leaked);
       if leaked <> [] then

@@ -813,7 +813,8 @@
                              (let [ctx (core/make-context (vs/jm "utility" (core/make-utility)) nil)
                                    cleanopts (vs/jm "active" active)]
                                (when keys (.put ^java.util.Map cleanopts "keys" keys))
-                               (core/oset! ctx :options (t/at-path (vs/jm "apikey" secret "clean" cleanopts)))
+                               (.put cleanopts "values" (vs/jt secret))
+                               (core/oset! ctx :options (t/at-path (vs/jm "clean" cleanopts)))
                                (core/oset! ctx :config (vs/jm "options" (vs/jm)))
                                {:options (core/u-make-options ctx) :cleancfg (core/oget ctx :cleancfg)}))
             secret-harness (fn [specs active]
@@ -845,7 +846,7 @@
                           (t/is-true (holds-secret? (mget (h-track off "_metrics") "ops")) "clean off")))))
         (check "action-keys: an action under a sensitive key name is masked in the record and bucket names" "rbac"
                (fn [] (when (and (present? "metrics") (present? "cost"))
-                        (let [so (secret-options true "apikey,action")
+                        (let [so (secret-options true (vs/jt "action"))
                               mask (mget (:cleancfg so) "mask")
                               h (make-harness [(fspec "rbac" "rules" (vs/jm "episode.load:audio" "audio")
                                                       "permissions" (vs/jt "audio"))

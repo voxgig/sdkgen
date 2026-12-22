@@ -33,9 +33,9 @@ public class ConcurrencyTest
     {
         return new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
         {
-            ["auth"] = null,
+            ["auth"] = new Dictionary<string, object?> { ["active"] = false },
             ["base"] = "http://concurrency.test/api",
-            ["allow"] = new Dictionary<string, object?> { ["op"] = "direct" },
+            ["allow"] = new Dictionary<string, object?> { ["op"] = new List<object?> { "direct" } },
             ["system"] = new Dictionary<string, object?>
             {
                 ["fetch"] = (Func<string, Dictionary<string, object?>,
@@ -256,7 +256,11 @@ public class ConcurrencyTest
             ["rules"] = new Dictionary<string, object?> { ["*"] = "read" },
             ["permissions"] = new List<object?> { "read" },
         }, "", "Allowed"),
-        "retry" => (new() { ["retries"] = 1, ["minDelay"] = 0, ["maxDelay"] = 0 }, "fail", "Attempts"),
+        "retry" => (new()
+        {
+            ["count"] = 1,
+            ["delay"] = new Dictionary<string, object?> { ["min"] = 0, ["max"] = 0 },
+        }, "fail", "Attempts"),
         "streaming" => (new(), "", "Opened"),
         "telemetry" => (new(), "", "Spans"),
         "timeout" => (new() { ["ms"] = 1 }, "slow", "Count"),
@@ -293,7 +297,7 @@ public class ConcurrencyTest
     {
         var opts = new Dictionary<string, object?>
         {
-            ["auth"] = null,
+            ["auth"] = new Dictionary<string, object?> { ["active"] = false },
             ["base"] = "http://concurrency.test/api",
             ["system"] = new Dictionary<string, object?> { ["fetch"] = ListAnswer(answer) },
         };

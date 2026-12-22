@@ -108,7 +108,7 @@ entity's match, such as a parent path parameter.
     })
 
 
-    Content(`#### \`options_map(client) :: map()\`
+    Content(`#### \`options(client) :: map()\`
 
 Return a deep copy of the current SDK options.
 

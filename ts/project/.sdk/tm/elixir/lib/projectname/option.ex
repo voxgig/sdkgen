@@ -177,8 +177,8 @@ defmodule ProjectName.Option do
   end
 
   # The refusal for the deepest path a caller set in a former form, at a former
-  # path, or at all where it is retired, the first in slot order of paths as
-  # deep: its code, the path, and the words that follow it.
+  # path, at all where it is retired, or where no scheme reads it, the first in
+  # slot order of paths as deep: its code, the path, and the words that follow.
   def refused_option(opts) do
     Enum.reduce(@entries, nil, fn entry, refused ->
       earlier = entry["earlier"]
@@ -189,17 +189,31 @@ defmodule ProjectName.Option do
           else: refused
 
       refused =
-        Enum.reduce(entry["was"], refused, fn at, refused ->
+        Enum.reduce(if(entry["active"] == true, do: entry["was"], else: []), refused, fn at, refused ->
           if deeper?(refused, at) and present?(opts, at),
             do: {"option_moved", at, "has moved: set " <> moved_to(at) <> " instead"},
             else: refused
         end)
 
-      if entry["retired"] != nil and deeper?(refused, entry["path"]) and present?(opts, entry["path"]) do
-        retired = to_string(entry["retired"])
-        {"option_retired", entry["path"], "is retired" <> if(retired == "", do: "", else: ": " <> retired)}
-      else
-        refused
+      refused =
+        if entry["retired"] != nil and deeper?(refused, entry["path"]) and present?(opts, entry["path"]) do
+          retired = to_string(entry["retired"])
+          {"option_retired", entry["path"], "is retired" <> if(retired == "", do: "", else: ": " <> retired)}
+        else
+          refused
+        end
+
+      # A former path an active option lists has moved instead.
+      case entry["unused"] do
+        nil ->
+          refused
+
+        reason ->
+          Enum.reduce([entry["path"] | entry["was"]], refused, fn at, refused ->
+            if deeper?(refused, at) and present?(opts, at) and moved_to(at) == "",
+              do: {"option_unused", at, "is not used: " <> to_string(reason)},
+              else: refused
+          end)
       end
     end)
   end

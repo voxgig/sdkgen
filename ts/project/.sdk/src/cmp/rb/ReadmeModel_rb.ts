@@ -60,7 +60,7 @@ Creates a test-mode client with mock transport. Both arguments may be \`nil\`.
 
 | Method | Signature | Description |
 | --- | --- | --- |
-| \`options_map\` | \`() -> Hash\` | Deep copy of current SDK options. |
+| \`options\` | \`() -> Hash\` | Deep copy of current SDK options, made on each call. |
 | \`get_utility\` | \`() -> Utility\` | Copy of the SDK utility object. |
 | \`prepare\` | \`(fetchargs) -> Hash\` | Build an HTTP request definition without sending. Raises on error. |
 | \`direct\` | \`(fetchargs) -> Hash\` | Build and send an HTTP request. Returns a result hash (\`result["ok"]\`); does not raise. |

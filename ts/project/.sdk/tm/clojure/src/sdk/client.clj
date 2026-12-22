@@ -52,7 +52,7 @@
                  {:features (atom []) :mode (atom "live") :store (atom {})
                   :options (atom (vs/jm) :meta {:type ::options})
                   ;; The map the client reads, made once at construction:
-                  ;; options-map copies it, and :options holds a fixed copy
+                  ;; options copies it, and :options holds a fixed copy
                   ;; that takes no write and no other value.
                   :_options (atom nil :meta {:type ::options})
                   :root-ctx (atom nil) :utility utility
@@ -81,14 +81,25 @@
     ;; feature installs the base mock transport and the features whose model
     ;; declares `transport: 'wrap'` wrap whatever is current, so
     ;; `test` must be added before them to sit at the base of the chain.
-    (doseq [fname (or (core/option rootctx (core/DERIVED "featureorder")) [])]
-      (when (= true (core/feature-option rootctx fname "active"))
-        ((core/uget rootctx :feature-add) rootctx (features/make-feature fname))))
-    ;; Extension features (feature atoms supplied via options.extend).
-    (let [extend-val (core/option rootctx (core/OPTION "extend"))]
-      (when (vs/islist extend-val)
-        (doseq [f (vec extend-val)]
-          (when (instance? clojure.lang.Atom f)
+    (let [extend-val (core/option rootctx (core/OPTION "extend"))
+          extend (if (vs/islist extend-val) (filterv #(instance? clojure.lang.Atom %) (vec extend-val)) [])
+          cfgf (vs/getprop cfg "feature")
+          placed (atom #{})]
+      (doseq [fname (or (core/option rootctx (core/DERIVED "featureorder")) [])]
+        (when (= true (core/feature-option rootctx fname "active"))
+          ;; An active name this SDK does not generate is an extend atom's,
+          ;; which takes the place the order gives its name.
+          (let [carried (when-not (and (vs/ismap cfgf) (some? (vs/getprop cfgf fname)))
+                          (first (filter #(= fname (:name @%)) extend)))]
+            (if (some? carried)
+              (do (swap! placed conj carried)
+                  ((core/uget rootctx :feature-add) rootctx carried))
+              ((core/uget rootctx :feature-add) rootctx (features/make-feature fname))))))
+      ;; An extend atom is active by its option, else by its own flag.
+      (doseq [f extend]
+        (let [fa (core/feature-option rootctx (:name @f) "active")]
+          (when (and (not (contains? @placed f))
+                     (or (true? fa) (and (nil? fa) (true? (:active @f)))))
             ((core/uget rootctx :feature-add) rootctx f)))))
     ;; Initialise features (init only fires for active ones). A signer wraps
     ;; the base transport wherever it sits in the order: it inits after the
@@ -103,7 +114,7 @@
     ((core/uget rootctx :feature-hook) rootctx "PostConstruct")
     client))
 
-(defn options-map [client] (core/client-options-map client))
+(defn options [client] (core/client-options client))
 
 ;; A client's source constructors beyond bytes belong to a plugin of the
 ;; binary feature, reached through the client while it is active.
@@ -141,7 +152,7 @@
               (core/sdk-throw (core/ctx-error ctx "spec_method_allow"
                                               (str "Method \"" method "\" not allowed by SDK option "
                                                    (:path (core/OPTION "allow.method")) " value: \""
-                                                   (if (string? allow-method) allow-method "") "\"")))))
+                                                   (core/listed allow-method) "\"")))))
         params (core/direct-params ctx path (core/to-map (vs/getprop fetchargs "params")))
         query (let [q (core/to-map (vs/getprop fetchargs "query"))] (if q q (vs/jm)))
         headers ((core/uget ctx :prepare-headers) ctx)
@@ -175,7 +186,7 @@
   (let [allow (core/option (core/client-root-ctx client) (core/OPTION "allow.op"))]
     (vs/jm "ok" false
            "err" (str "ProjectNameSDK: " op ": operation not allowed by"
-                      " SDK option " (:path (core/OPTION "allow.op")) " value: \"" (or allow "") "\""))))
+                      " SDK option " (:path (core/OPTION "allow.op")) " value: \"" (core/listed allow) "\""))))
 
 ;; Ungated request path shared by direct and graphql, each of which checks its
 ;; own allow.op token first. Private, rather than a flag on fetchargs: a

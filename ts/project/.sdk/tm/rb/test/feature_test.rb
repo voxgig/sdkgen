@@ -101,7 +101,7 @@ module ProjectNameFeatureHarness
       @options = options
     end
 
-    def options_map
+    def options
       out = ProjectNameStruct.clone(@options)
       out.is_a?(Hash) ? out : {}
     end
@@ -167,7 +167,7 @@ module ProjectNameFeatureHarness
     # The SDK's own clean configuration, installed as make_options does.
     def clean_config
       @rootctx.cleancfg ||=
-        ProjectNameUtilities::CleanSupport.make_config(ProjectNameTestRunner.at_home(ProjectNameSchema::OPTSPEC)["clean"])
+        ProjectNameUtilities::CleanSupport.make_config(ProjectNameUtilities::CleanSupport.defaults)
     end
 
     def feature(name)

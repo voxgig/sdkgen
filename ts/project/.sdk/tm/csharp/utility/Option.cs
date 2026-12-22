@@ -38,17 +38,24 @@ public static class SdkOption
         public readonly OptionSlot Scheme = new() { Slot = SIZE + 2 };
         public readonly OptionSlot AllowMethod = new()
         {
-            Slot = SIZE + 3, Derive = options => AllowSet(Walk(options, Path("allow.method"))),
+            Slot = SIZE + 3, Derive = options => AllowSet(Given(options, OPTION["allow.method"])),
         };
         public readonly OptionSlot AllowOp = new()
         {
-            Slot = SIZE + 4, Derive = options => AllowSet(Walk(options, Path("allow.op"))),
+            Slot = SIZE + 4, Derive = options => AllowSet(Given(options, OPTION["allow.op"])),
         };
 
         internal Derived() { }
     }
 
     public static readonly Derived DERIVED = new();
+
+    // The slot of a scheme's kind that carries its credential. Basic's password
+    // is its `pass` slot, and a signing key's secret its `secret` slot.
+    private static readonly Dictionary<string, string> CREDENTIAL_SLOT = new()
+    {
+        ["apikey"] = "key", ["bearer"] = "token", ["basic"] = "user", ["hmac"] = "id",
+    };
 
     // Each feature's options by the key its source reads.
     private static readonly Dictionary<string, Dictionary<string, OptionEntry>> FEATURE = ByFeature();
@@ -99,11 +106,22 @@ public static class SdkOption
         {
             return root.Optable[entry.Slot];
         }
-        object? options = ctx?.Options ?? client?.OptionsMap();
+        object? options = ctx?.Options ?? client?.Options();
         return null != entry.Derive ? entry.Derive(options)
             : entry is not OptionEntry option ? null
             : !option.Active ? StructUtils.Clone(option.Default)
-            : Walk(options, option.Path);
+            : Given(options, option);
+    }
+
+    // The value at an option's path, else the default make-options fills there.
+    private static object? Given(object? options, OptionEntry? entry)
+    {
+        if (null == entry)
+        {
+            return null;
+        }
+        var val = Walk(options, entry.Path);
+        return null == val && entry.Active ? StructUtils.Clone(entry.Default) : val;
     }
 
     public static object? ConfigOption(Context? ctx, OptionEntry? entry)
@@ -140,7 +158,8 @@ public static class SdkOption
         return FeatureOption(ctx, "secrets", "active") is true;
     }
 
-    // A feature's options in the shape its own model declares, wherever a project sets them.
+    // A feature's options by the keys its source reads, a dotted key as a map
+    // member, wherever the records place them.
     public static Dictionary<string, object?> FeatureOptions(Context? ctx, string name)
     {
         var out_ = Prop(Option(ctx, OPTION["feature"]), name) is IDictionary given
@@ -148,13 +167,13 @@ public static class SdkOption
         if (FEATURE.TryGetValue(name, out var own))
         {
             var prefix = Path("feature") + "." + name + ".";
-            // Every moved key goes before any is restored, since options may swap paths.
+            // Every path a key replaces goes before any key is placed: a key may be another's path.
             foreach (var kv in own)
             {
                 var at = kv.Value.Path;
                 if (at.StartsWith(prefix, StringComparison.Ordinal) && at != prefix + kv.Key)
                 {
-                    out_.Remove(at.Substring(prefix.Length).Split('.')[0]);
+                    out_ = Without(out_, at.Substring(prefix.Length).Split('.'), 0);
                 }
             }
             foreach (var kv in own)
@@ -162,10 +181,51 @@ public static class SdkOption
                 var val = Option(ctx, kv.Value);
                 if (null != val)
                 {
-                    out_[kv.Key] = val;
+                    out_ = Within(out_, kv.Key.Split('.'), 0, val);
                 }
             }
         }
+        return out_;
+    }
+
+    // A copy of a map without the value at a path, and without a map that held only it.
+    private static Dictionary<string, object?> Without(Dictionary<string, object?> map, string[] keys, int at)
+    {
+        var key = keys[at];
+        if (!map.TryGetValue(key, out var inner))
+        {
+            return map;
+        }
+        var out_ = new Dictionary<string, object?>(map);
+        if (at == keys.Length - 1)
+        {
+            out_.Remove(key);
+        }
+        else if (inner is IDictionary dict)
+        {
+            var rest = Without(Plain(dict), keys, at + 1);
+            if (0 == rest.Count)
+            {
+                out_.Remove(key);
+            }
+            else
+            {
+                out_[key] = rest;
+            }
+        }
+        else
+        {
+            return map;
+        }
+        return out_;
+    }
+
+    // A copy of a map with a value at a path, making the maps on the way.
+    private static Dictionary<string, object?> Within(object? map, string[] keys, int at, object? value)
+    {
+        var out_ = map is IDictionary dict ? Plain(dict) : new Dictionary<string, object?>();
+        var key = keys[at];
+        out_[key] = at == keys.Length - 1 ? value : Within(out_.GetValueOrDefault(key), keys, at + 1, value);
         return out_;
     }
 
@@ -186,38 +246,123 @@ public static class SdkOption
         return table;
     }
 
-    internal sealed record Refused(OptionEntry Entry, string At, bool Moved);
+    // A refusal before validation: its code, the path, and the words that follow it.
+    internal sealed record Refused(string Code, string At, string Text);
 
-    // Where a caller set a moved or retired option: the first, by id.
+    // The refusal for the deepest path a caller set in a former form or path, or
+    // at all where retired or unused, the first by id of paths as deep. A path
+    // an active option lists as its former one stays moved.
     internal static Refused? RefusedOption(Dictionary<string, object?> opts)
     {
+        Refused? refused = null;
+        bool Deeper(string at) => null == refused || Depth(refused.At) < Depth(at);
         foreach (var entry in ENTRIES)
         {
+            var earlier = entry.Earlier;
+            if (null != earlier && Deeper(earlier.At) && Has(opts, earlier.At) &&
+                Former(Walk(opts, earlier.At), earlier.At, earlier.From))
+            {
+                refused = new Refused(earlier.Code, earlier.At, earlier.Text);
+            }
             foreach (var at in entry.Was)
             {
-                if (Has(opts, at))
+                if (entry.Active && Deeper(at) && Has(opts, at))
                 {
-                    return new Refused(entry, at, true);
+                    refused = new Refused("option_moved", at, "has moved: set " + MovedTo(at) + " instead");
                 }
             }
-            if (null != entry.Retired && Has(opts, entry.Path))
+            if (null != entry.Retired && Deeper(entry.Path) && Has(opts, entry.Path))
             {
-                return new Refused(entry, entry.Path, false);
+                refused = new Refused("option_retired", entry.Path, "is retired: " + entry.Retired);
+            }
+            if (null == entry.Unused)
+            {
+                continue;
+            }
+            foreach (var at in entry.Was.Prepend(entry.Path))
+            {
+                if (Deeper(at) && Has(opts, at) && !ENTRIES.Any(e => e.Active && e.Was.Contains(at)))
+                {
+                    refused = new Refused("option_unused", at, "is not used: " + entry.Unused);
+                }
             }
         }
-        return null;
+        return refused;
     }
 
-    // The names a comma-separated allow option lists, matched in any case.
+    private static int Depth(string path) => path.Split('.').Length;
+
+    // A value of the kind an option's former form took. A map where the options
+    // now sit beneath the same path is the former form only with a key of its own.
+    private static bool Former(object? value, string at, string from)
+    {
+        if (KindOf(value) != from)
+        {
+            return false;
+        }
+        if ("map" != from)
+        {
+            return true;
+        }
+        var keys = ENTRIES.Where(entry => entry.Active && entry.Path.StartsWith(at + ".", StringComparison.Ordinal))
+            .Select(entry => entry.Path.Substring(at.Length + 1).Split('.')[0]).ToHashSet();
+        return 0 == keys.Count || ((IDictionary)value!).Keys.Cast<object?>()
+            .Any(key => !keys.Contains(Convert.ToString(key) ?? ""));
+    }
+
+    // Where an option set at a former path is set now: each option that names it.
+    private static string MovedTo(string at) =>
+        string.Join(" or ", ENTRIES.Where(entry => entry.Active && entry.Was.Contains(at))
+            .Select(entry => entry.Path).OrderBy(path => path, StringComparer.Ordinal));
+
+    // A value's kind as the table's former forms name it.
+    public static string KindOf(object? value) => value switch
+    {
+        null => "null",
+        string => "string",
+        bool => "boolean",
+        IDictionary => "map",
+        IList => "list",
+        sbyte or byte or short or ushort or int or uint or long or ulong or float or double or decimal => "number",
+        _ => "other",
+    };
+
+    // The scheme the client authenticates with: none where auth is off, and the
+    // primary for a context built by hand.
+    public static Dictionary<string, object?>? AuthScheme(Context? ctx)
+    {
+        if (Option(ctx, OPTION["auth.active"]) is false)
+        {
+            return null;
+        }
+        return Option(ctx, DERIVED.Scheme) as Dictionary<string, object?>
+            ?? Helpers.ToMapAny((Prop(ctx?.Config, "schemes") as IList)?.Cast<object?>().FirstOrDefault());
+    }
+
+    // The id of the option a slot of a scheme reads; the credential's slot by default.
+    public static string? SlotId(Dictionary<string, object?>? scheme, string? slot = null)
+    {
+        var name = slot ?? (Prop(scheme, "kind") is string kind && CREDENTIAL_SLOT.TryGetValue(kind, out var s)
+            ? s : null);
+        return null == name ? null : Prop(Prop(scheme, "slot"), name) as string;
+    }
+
+    public static object? SlotOption(Context? ctx, Dictionary<string, object?>? scheme, string? slot = null)
+    {
+        var id = SlotId(scheme, slot);
+        return null == id ? null : Option(ctx, OPTION[id]);
+    }
+
+    // The names an allow option lists, matched in any case.
     public static HashSet<string> AllowSet(object? list)
     {
         var out_ = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (list is string names)
+        if (list is IList names)
         {
-            foreach (var name in names.Split(','))
+            foreach (var name in names)
             {
-                var trimmed = name.Trim();
-                if ("" != trimmed)
+                var trimmed = (name as string)?.Trim();
+                if (!string.IsNullOrEmpty(trimmed))
                 {
                     out_.Add(trimmed);
                 }
@@ -225,6 +370,11 @@ public static class SdkOption
         }
         return out_;
     }
+
+    // An allow list as a refusal names it: its entries joined by commas.
+    public static string ListText(object? value) =>
+        value is IList list ? string.Join(",", list.Cast<object?>().Select(item => Convert.ToString(item) ?? ""))
+            : Convert.ToString(value) ?? "";
 
     public static bool Allows(object? set, object? item)
     {

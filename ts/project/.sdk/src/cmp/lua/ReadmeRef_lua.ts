@@ -136,7 +136,7 @@ entity's match, such as a parent path parameter.
     })
 
 
-    Content(`#### \`options_map() -> table\`
+    Content(`#### \`options() -> table\`
 
 Return a deep copy of the current SDK options.
 

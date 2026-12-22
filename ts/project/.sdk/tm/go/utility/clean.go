@@ -62,7 +62,8 @@ func cleanNormKey(key string) string {
 	return strings.NewReplacer("-", "", "_", "").Replace(strings.ToLower(key))
 }
 
-func cleanSplit(raw any) []string {
+// The strings a list setting holds; anything else holds none.
+func cleanValues(raw any) []string {
 	out := []string{}
 	switch v := raw.(type) {
 	case []string:
@@ -73,20 +74,13 @@ func cleanSplit(raw any) []string {
 				out = append(out, s)
 			}
 		}
-		return out
-	case string:
-		for _, part := range strings.Split(v, ",") {
-			if part = strings.TrimSpace(part); part != "" {
-				out = append(out, part)
-			}
-		}
 	}
 	return out
 }
 
-func cleanSplitKeys(raw any) []string {
+func cleanKeys(raw any) []string {
 	out := []string{}
-	for _, k := range cleanSplit(raw) {
+	for _, k := range cleanValues(raw) {
 		if nk := cleanNormKey(k); nk != "" {
 			out = append(out, nk)
 		}
@@ -94,16 +88,10 @@ func cleanSplitKeys(raw any) []string {
 	return out
 }
 
-// The spec carries numbers as strings, so every target reads it alike.
+// A count is a whole number, not below zero; anything else is the default.
 func cleanCount(val any, dflt int) int {
 	var n float64
 	switch v := val.(type) {
-	case string:
-		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
-		if err != nil {
-			return dflt
-		}
-		n = f
 	case json.Number:
 		f, err := v.Float64()
 		if err != nil {
@@ -123,17 +111,31 @@ func cleanCount(val any, dflt int) int {
 			return dflt
 		}
 	}
-	n = math.Floor(n)
-	if math.IsNaN(n) || math.IsInf(n, 0) || n < 0 {
+	if math.IsNaN(n) || math.IsInf(n, 0) || n != math.Trunc(n) || n < 0 {
 		return dflt
 	}
 	return int(n)
 }
 
+var cleanSettings = []string{"active", "keys", "values", "mask", "hint", "min"}
+
+// Each clean setting's default: the table's where the spec holds a type, else the spec's.
+func cleanDefaults() map[string]any {
+	out := map[string]any{}
+	for _, key := range cleanSettings {
+		if entry := core.OPTION["clean."+key]; nil != entry && nil != entry.Default {
+			out[key] = vs.Clone(entry.Default)
+		} else {
+			out[key] = core.OptionWalk(core.OPTSPEC, core.OptionPath("clean."+key))
+		}
+	}
+	return out
+}
+
 func makeCleanConfig(cleanopts map[string]any) *cleanConfig {
 	cfg := &cleanConfig{
 		active: true,
-		keys:   cleanSplitKeys(cleanopts["keys"]),
+		keys:   cleanKeys(cleanopts["keys"]),
 		values: []string{},
 		mask:   "[redacted]",
 		hint:   cleanCount(cleanopts["hint"], 0),
@@ -152,19 +154,14 @@ func makeCleanConfig(cleanopts map[string]any) *cleanConfig {
 }
 
 // The registry makeOptions builds; a context without one (makeError is
-// reached with a bare one) falls back to the schema defaults, read where the
-// option records put them, so nothing leaves raw for want of a constructor.
+// reached with a bare one) still masks by the defaults.
 func cleanConfigOf(ctx *core.Context) *cleanConfig {
 	if ctx != nil {
 		if cfg, ok := ctx.CleanCfg.(*cleanConfig); ok {
 			return cfg
 		}
 	}
-	spec := map[string]any{}
-	for _, key := range []string{"active", "keys", "mask", "hint", "min"} {
-		spec[key] = core.OptionWalk(core.OPTSPEC, core.OptionPath("clean."+key))
-	}
-	return makeCleanConfig(spec)
+	return makeCleanConfig(cleanDefaults())
 }
 
 // encodeURIComponent, byte for byte: the query form of a credential.

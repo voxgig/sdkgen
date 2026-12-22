@@ -4293,6 +4293,21 @@ its tests read as inputs: the files under `.sdk/test`, `.env.local`,
 task when none of them changed. [The safe path](#the-safe-path) is the whole
 upgrade.
 
+## Upgrade to 4.81.0
+
+4.81.0 lets a target's language module say how a statement keeps the result
+of an example call, as `example.bind`, which
+[the project layout reference](../reference/project-layout.md#the-language-module)
+describes. It is the part docgen needs to write the examples on an entity's
+page from the target's own module rather than a table of its own. The
+bundled `ts`, `js`, `py`, `rb`, `php`, `lua` and `go` targets answer it as
+that table does, and nothing a generated SDK contains changes.
+[The safe path](#the-safe-path) is the whole upgrade, and it brings the
+project's copies of those modules up to the ones that answer it.
+
+A target that a package supplies answers `bind` in its own module. Until it
+does, its entity pages show no example, as before.
+
 ## Upgrade to 5.0.0
 
 5.0.0 is a major release, and it changes what a caller passes to a
@@ -4568,8 +4583,9 @@ refusal starts `sdkgen options:` and says what to write:
 
 A record that moves a credential is keyed by its 5.0.0 id. Under a bearer
 scheme, a 4.x record `apikey: { path: 'login.key' }` becomes
-`token: { path: 'login.key' }`; a record for an option the scheme does not
-read is switched off, and its path is not read.
+`token: { path: 'login.key' }`. A record for an option the scheme does not
+read is switched off: a client given the option at its path is refused
+with `option_unused`, and generation warns with `credential-unused`.
 
 A project chooses which options a scheme reads with
 `main: kit: config: auth: bind`, which names an option for each slot of a
@@ -4635,7 +4651,6 @@ table as a port does.
 | `ts` | `README.md` and `REFERENCE.md` | Examples and tables name each option at its 5.0.0 key. |
 | `ts` | The tests under `test/` | Set each option at its 5.0.0 key, test the refusals, and translate a corpus case's options to the SDK's keys. |
 | `js` | The files of the same names under `src/` and `test/`, as `.js` | The same as in `ts`. |
-
 
 ## Constructors in Go, Rust, Zig and C return an error
 

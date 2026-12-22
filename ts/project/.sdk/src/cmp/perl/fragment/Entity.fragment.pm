@@ -161,7 +161,7 @@ sub match_get {
 # the next item (undef when exhausted), so incremental output is reachable (a
 # normal op call materialises the whole result). When the streaming feature
 # is active the result carries a `stream` coderef and this yields from it
-# (honouring chunkSize / chunkDelay); else it falls back to yielding the
+# (honouring chunk.size and chunk.delay); else it falls back to yielding the
 # materialised items so stream() always yields. An entity is yielded as its
 # record, the hashref its data_get returns.
 #

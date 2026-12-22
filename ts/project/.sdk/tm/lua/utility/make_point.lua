@@ -138,7 +138,7 @@ local function select_point(ctx)
     return nil, ctx:make_error("point_op_allow",
       'Operation "' .. op.name .. (action == nil and "" or ":" .. action) ..
       '" not allowed by SDK option ' .. optionmod.OPTION["allow.op"].path .. ' value: "' ..
-      tostring(optionmod.option(ctx, optionmod.OPTION["allow.op"]) or "") .. '"')
+      optionmod.listed(optionmod.option(ctx, optionmod.OPTION["allow.op"])) .. '"')
   end
 
   if #op.points == 0 then

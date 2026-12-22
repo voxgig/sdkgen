@@ -90,7 +90,7 @@
   ([base] (sdk base [] []))
   ([base opts] (sdk base opts []))
   ([base opts sdkopts]
-   (client/make-sdk (t/at-path (jmap (concat [["base" base] ["auth" nil]] sdkopts
+   (client/make-sdk (t/at-path (jmap (concat [["base" base] ["auth" (jmap [["active" false]])]] sdkopts
                                              [["feature" (jmap [["binary" (jmap (cons ["active" true] opts))]])]]))))))
 
 (defn- handle-of [c slot]
@@ -211,12 +211,12 @@
                (t/is-eq (:code (refused #(handle-bytes h))) "binary_truncated" "code"))))
       (add "past maxBuffer is refused in memory"
            (fn [_ base]
-             (let [[_ h] (handle-of (sdk base [] [["maxBuffer" 100]]) slot)]
+             (let [[_ h] (handle-of (sdk base [] [["limit" (jmap [["buffer" 100]])]]) slot)]
                (t/is-eq (:code (refused #(handle-bytes h))) "binary_too_large" "code"))))
       (add "past maxBuffer with no declared length is refused as it arrives"
            (fn [net base]
              (fault! net "chunked")
-             (let [[_ h] (handle-of (sdk base [] [["maxBuffer" 100]]) slot)]
+             (let [[_ h] (handle-of (sdk base [] [["limit" (jmap [["buffer" 100]])]]) slot)]
                (t/is-eq (:code (refused #(handle-bytes h))) "binary_too_large" "code"))))
       (add "a digest that does not match fails closed"
            (fn [net base]
@@ -234,7 +234,7 @@
       (add "requireDigest refuses a file with no digest"
            (fn [net base]
              (fault! net "nodigest")
-             (let [[_ h] (handle-of (sdk base [["requireDigest" true]]) slot)]
+             (let [[_ h] (handle-of (sdk base [["digest" (jmap [["required" true]])]]) slot)]
                (t/is-eq (:code (refused #(handle-bytes h))) "binary_digest_required" "code"))))
       (add "read false refuses before any request"
            (fn [net base]
@@ -346,7 +346,7 @@
          (add "an undeclared length past maxBytes fails, and leaves no partial file"
               (fn [net base]
                 (fault! net "chunked")
-                (let [dir (tmpdir) [_ h] (handle-of (sdk base [["maxBytes" 100]]) slot)]
+                (let [dir (tmpdir) [_ h] (handle-of (sdk base [["size" (jmap [["max" 100]])]]) slot)]
                   (t/is-eq (:code (refused #(handle-save h (str dir "/x.bin")))) "binary_too_large" "code")
                   (t/is-eq (ls dir) [] "empty"))))
          (add "a cancelled save leaves no partial file"
@@ -481,7 +481,7 @@
                  (t/is-false (str/includes? (str (:msg e)) "the source broke mid-send") (:msg e)))))
         (add "a stream moves past maxBuffer"
              (fn [net base]
-               (let [c (sdk base [] [["maxBuffer" 1024]])
+               (let [c (sdk base [] [["limit" (jmap [["buffer" 1024]])]])
                      [_ h] (handle-of c slot)]
                  (handle-put h (client/binary-stream c (repeatedly 64 #(byte-array 512 (byte 7)))))
                  (t/is-eq (alength ^bytes (body net 0)) 32768 "every byte arrives"))))
@@ -617,7 +617,7 @@
       (run-cases rec found))))
 
 (defn- run-cases [rec found]
-  (let [probe (client/make-sdk (t/at-path (jmap [["base" "http://127.0.0.1:1"] ["auth" nil]
+  (let [probe (client/make-sdk (t/at-path (jmap [["base" "http://127.0.0.1:1"] ["auth" (jmap [["active" false]])]
                                                 ["feature" (jmap [["binary" (jmap [["active" true]])]])]])))
         plugins (set (keys (:plugins @(core/client-track probe :_binary))))
         has (fn [p] (contains? plugins p))
@@ -1257,7 +1257,7 @@
               (let [x (resumed {"content-digest" wrong})]
                 (t/is-eq (:code (:err x)) "binary_digest_mismatch" "a wrong digest of the part passed")
                 (t/is-false (exists? (:file (:k x))) "destination"))
-              (let [x (resumed {"content-digest" (part "sha-256")} [["requireDigest" true]])]
+              (let [x (resumed {"content-digest" (part "sha-256")} [["digest" (jmap [["required" true]])]])]
                 (t/is-eq (:code (:err x)) "binary_digest_required" "a digest of the part stood for the file")
                 (t/is-false (exists? (:file (:k x))) "destination")
                 (t/is-true (same? ((:bytes (:k x))) (:before x)) "the partial"))
@@ -1265,7 +1265,7 @@
                 (t/is-nil (:err x) "error")
                 (t/is-false (true? (get-in (handle-info (:h x)) ["digest" "verified"])) "a digest of the part verified the file"))
               (doseq [alg ["sha-256" "sha-512"]]
-                (let [x (resumed {"repr-digest" (sha alg RFULL)} [["requireDigest" true]])]
+                (let [x (resumed {"repr-digest" (sha alg RFULL)} [["digest" (jmap [["required" true]])]])]
                   (t/is-nil (:err x) alg)
                   (t/is-true (same? (read-bytes (:file (:k x))) RFULL) alg)
                   (t/is-eq (get (handle-info (:h x)) "digest") {"algorithm" alg "verified" true} alg)))
@@ -1343,11 +1343,18 @@
               (t/is-false (str/includes? (pr-str e) "/local/x") (pr-str e))))]
          ["H5: a numeric option out of range takes its default; a range past 2^53 is invalid"
           (fn []
+            ;; The options' own validation may refuse a value before any call.
             (doseq [bad [-1 1.5 9007199254740992]]
-              (let [[f _] (scripted (fn [_ _ _] (answer 200 (typed) HFILE)))]
-                (t/is-true (same? (handle-bytes (h (via f [["maxBytes" bad] ["idle" bad] ["connect" bad]]))) HFILE) (str bad)))
-              (let [[f _] (scripted (fn [_ _ _] (answer 200 (typed) HFILE)))]
-                (t/is-true (same? (handle-bytes (h (via f [] [["maxBuffer" bad]]))) HFILE) (str "maxBuffer " bad))))
+              (let [[f _] (scripted (fn [_ _ _] (answer 200 (typed) HFILE)))
+                    built (fn [label opts sdkopts]
+                            (try (via f opts sdkopts)
+                                 (catch Throwable _
+                                   (println (str "binary: H5: " label " " bad " is refused by the options validation"))
+                                   nil)))]
+                (when-let [c (built "size.max" [["size" (jmap [["max" bad]])] ["idle" bad] ["connect" bad]] [])]
+                  (t/is-true (same? (handle-bytes (h c)) HFILE) (str bad)))
+                (when-let [c (built "limit.buffer" [] [["limit" (jmap [["buffer" bad]])]])]
+                  (t/is-true (same? (handle-bytes (h c)) HFILE) (str "limit.buffer " bad)))))
             (let [[f calls] (scripted (fn [_ _ _] (answer 200 (typed) HFILE)))]
               (t/is-eq (:code (refused #(handle-bytes (h (via f)) {:range {:start 9007199254740991 :length 2}}))) "binary_range_invalid" "range")
               (t/is-eq (count @calls) 0 "no request")))]
@@ -1414,7 +1421,7 @@
               (t/is-true (same? (handle-bytes hh) HFILE) "bytes")
               (t/is-eq (get (handle-info hh) "digest") {"algorithm" "sha-256" "verified" false "reason" "coded"} "info")
               (let [[g _] (scripted (fn [_ _ _] (answer 200 (apply typed ["content-encoding" "gzip"] digests) HFILE)))]
-                (t/is-eq (:code (refused #(handle-bytes (h (via g [["identity" false] ["requireDigest" true]]))))) "binary_digest_required" "required")))
+                (t/is-eq (:code (refused #(handle-bytes (h (via g [["identity" false] ["digest" (jmap [["required" true]])]]))))) "binary_digest_required" "required")))
             (doseq [listed ["identity, identity" " IDENTITY ,identity"]]
               (let [[f _] (scripted (fn [_ _ _] (answer 200 (typed ["content-encoding" listed] ["repr-digest" (sha "sha-256" HFILE)]) HFILE)))
                     hh (h (via f))]
@@ -1464,7 +1471,7 @@
             (when (let [fcfg (vs/getprop (config/shared-config) "feature")]
                     (and (some? (vs/getprop fcfg "metrics")) (some? (vs/getprop fcfg "audit"))))
               (let [[f _] (scripted (fn [_ _ _] (answer 200 (typed ["content-length" (str (alength HFILE))]) HFILE)))
-                    c (client/make-sdk (t/at-path (jmap [["base" "http://api.test"] ["auth" nil] ["system" (jmap [["fetch" f]])]
+                    c (client/make-sdk (t/at-path (jmap [["base" "http://api.test"] ["auth" (jmap [["active" false]])] ["system" (jmap [["fetch" f]])]
                                                          ["feature" (jmap [["binary" (jmap [["active" true]])] ["metrics" (jmap [["active" true]])]
                                                                            ["audit" (jmap [["active" true]])]])]])))
                     hh (h c)
@@ -1816,7 +1823,7 @@
             (fn []
               (let [[f _] (scripted (fn [url _ _] (if (str/ends-with? url "/ping") (json-answer 200 "{\"x\":\"whole\"}")
                                                       (answer 200 (typed ["content-length" (str (alength HFILE))]) HFILE))))
-                    c (client/make-sdk (t/at-path (jmap [["base" "http://api.test"] ["auth" nil] ["system" (jmap [["fetch" f]])]
+                    c (client/make-sdk (t/at-path (jmap [["base" "http://api.test"] ["auth" (jmap [["active" false]])] ["system" (jmap [["fetch" f]])]
                                                          ["feature" (jmap [["binary" (jmap [["active" true]])]
                                                                            ["netsim" (jmap [["active" true]
                                                                                             ["body" (jmap [["cut" (jmap [["after" 10]])]

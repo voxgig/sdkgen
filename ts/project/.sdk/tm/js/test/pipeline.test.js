@@ -602,6 +602,11 @@ describe('pipeline:prepareAuth', () => {
   // probe misses: every one of them takes the public-API path instead.
   test('the probe finds the credential this SDK places', () => {
     strictEqual(null != CRED, null != ANY)
+    // A primary scheme that takes options and does not sign places a credential.
+    const first = (config.schemes || [])[0]
+    if (null != first && 'hmac' !== first.kind && 0 < (first.needs || []).length) {
+      ok(null != CRED, 'the probe found no credential the ' + first.kind + ' scheme places')
+    }
   })
 
   test('the credential is placed where this API puts it', () => {
@@ -642,7 +647,9 @@ describe('pipeline:prepareAuth', () => {
   // HTTP Basic joins the user with a password, which may be empty (RFC 7617):
   // Lob documents its key as the user with a blank password.
   test('HTTP Basic sends the user with a blank password', () => {
-    if (!BASIC || null == CRED || 'headers' !== CRED.where || '' !== CRED.pair) return
+    if (!BASIC) return
+    ok(null != CRED, 'the probe found no credential this SDK\'s HTTP Basic scheme places')
+    if ('headers' !== CRED.where || '' !== CRED.pair) return
     const basic = { prefix: 'Basic' }
     strictEqual(placed({ ...credential('K', 'S'), auth: basic }), 'Basic ' + b64('K:S'))
     strictEqual(placed({ ...credential('K'), auth: basic }), 'Basic ' + b64('K:'))

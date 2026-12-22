@@ -43,7 +43,7 @@ fun makeSpec(ctx: Context): Spec {
   val method = utility.prepareMethod(ctx)
 
   if (method == null || !Option.allows(Option.option(ctx, Option.DERIVED.allowmethod), method)) {
-    val allowMethod = Option.option(ctx, Option.OPTION["allow.method"]) as? String ?: ""
+    val allowMethod = Option.listText(Option.option(ctx, Option.OPTION["allow.method"]))
     throw ctx.makeError(
       "spec_method_allow",
       "Method \"" + (method ?: "") +

@@ -73,23 +73,25 @@ public class HmacFeature : BaseFeature
         var format = Format!;
         var testmode = SdkOption.Option(ctx, SdkOption.DERIVED.TestMode) is true;
 
+        var scheme = SdkOption.AuthScheme(ctx);
+        var secret = SdkOption.SlotOption(ctx, scheme, "secret") as string ?? "";
+
         var held = Held();
-        var id = Filled(held) ? held! : SdkOption.Option(ctx, SdkOption.OPTION["apikey"]) as string ?? "";
-        var secret = SdkOption.Option(ctx, SdkOption.OPTION["password"]) as string ?? "";
+        var id = Filled(held) ? held! : SdkOption.SlotOption(ctx, scheme, "id") as string ?? "";
         if ("" == id || "" == secret)
         {
             if (testmode)
             {
                 return fetchdef;
             }
-            throw Refuse(ctx, "hmac_credential", "the hmac scheme signs with the " + SdkOption.Path("apikey") +
-                " and " + SdkOption.Path("password") + " options, and " +
-                SdkOption.Path("" != id ? "password" : "apikey") + " is not set");
+            throw Refuse(ctx, "hmac_credential", "the hmac scheme signs with the " + SlotPath(scheme, "id") +
+                " and " + SlotPath(scheme, "secret") + " options, and " +
+                SlotPath(scheme, "" != id ? "secret" : "id") + " is not set");
         }
 
         var key = KeyBytes(secret, Str(format, "decode")) ??
             throw Refuse(ctx, "hmac_secret",
-                "the " + SdkOption.Path("password") + " option is not " + Str(format, "decode"));
+                "the " + SlotPath(scheme, "secret") + " option is not " + Str(format, "decode"));
 
         var signParts = Parts(format, "sign");
         var valueParts = Parts(format, "value");
@@ -163,10 +165,14 @@ public class HmacFeature : BaseFeature
     // The chosen scheme's format; none where the client authenticates some other way.
     public static Dictionary<string, object?>? SigningFormat(Context ctx)
     {
-        var scheme = SdkOption.Option(ctx, SdkOption.DERIVED.Scheme);
-        return null == SdkOption.Option(ctx, SdkOption.OPTION["auth"]) || !"hmac".Equals(StructUtils.GetProp(scheme, "kind"))
+        var scheme = SdkOption.AuthScheme(ctx);
+        return !"hmac".Equals(StructUtils.GetProp(scheme, "kind"))
             ? null : StructUtils.GetProp(scheme, "hmac") as Dictionary<string, object?>;
     }
+
+    // Where a caller sets the option a slot of the scheme reads.
+    private static string SlotPath(Dictionary<string, object?>? scheme, string slot) =>
+        SdkOption.Path(SdkOption.SlotId(scheme, slot) ?? slot);
 
     private static bool Filled(object? value) => value is string s && "" != s;
 

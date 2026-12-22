@@ -297,6 +297,7 @@ import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
+from demo_sdk.config import shared_config
 from demo_sdk.utility.clean import clean_add_util, clean_secret_util, make_clean_config
 from demo_sdk.utility.fetcher import fetcher_util
 from demo_sdk.utility.prepare_auth import prepare_auth_util
@@ -340,9 +341,10 @@ for c in cases:
         opts = s['options']
         ctx = SimpleNamespace(spec=spec, point=c.get('point'), reqmatch=s.get('reqmatch'),
                               reqdata=s.get('reqdata'), cleancfg=make_clean_config({}),
+                              config=shared_config(),
                               utility=SimpleNamespace(clean_add=clean_add_util,
                                                       clean_secret=clean_secret_util),
-                              client=SimpleNamespace(options_map=lambda opts=opts: opts))
+                              client=SimpleNamespace(options=opts))
         secret = s.get('secret')
         assert not secret or not clean_secret_util(ctx, *secret), c['name']
         result, err = prepare_auth_util(ctx)
@@ -351,7 +353,7 @@ for c in cases:
         assert spec.query == s['query'], (c['name'], spec.query, s['query'])
         if not secret:
             continue
-        ctx.client = SimpleNamespace(mode='live', options_map=lambda: {})
+        ctx.client = SimpleNamespace(mode='live', options={})
         del seen[:]
         res, err = fetcher_util(ctx, 'http://127.0.0.1:%d/home' % home.server_port,
                                 {'method': 'GET', 'headers': dict(spec.headers)})
@@ -367,19 +369,20 @@ print('auth-probe: ran %d cases' % len(cases))
 `,
   rb: String.raw`
 require 'json'
+require_relative 'config'
 require_relative 'utility/prepare_auth'
 require_relative 'utility/clean'
 ProbeSpec = Struct.new(:headers, :query)
-ProbeClient = Struct.new(:options_map)
+ProbeClient = Struct.new(:options)
 ProbeUtility = Struct.new(:clean_add, :clean_secret)
-ProbeCtx = Struct.new(:spec, :client, :point, :reqmatch, :reqdata, :utility, :cleancfg)
+ProbeCtx = Struct.new(:spec, :client, :point, :reqmatch, :reqdata, :utility, :cleancfg, :config)
 cases = JSON.parse(File.read('auth-cases.json', encoding: 'UTF-8'))
 cases.each do |c|
   spec = ProbeSpec.new(c['headers'], c['query'])
   c['steps'].each do |s|
     ctx = ProbeCtx.new(spec, ProbeClient.new(s['options']), c['point'], s['reqmatch'], s['reqdata'],
       ProbeUtility.new(DemoUtilities::CleanAdd, DemoUtilities::CleanSecret),
-      DemoUtilities::CleanSupport.make_config({}))
+      DemoUtilities::CleanSupport.make_config({}), DemoConfig.shared_config)
     secret = s['secret']
     raise "#{c['name']}: a secret before the call" if secret && DemoUtilities::CleanSecret.call(ctx, *secret)
     result, err = DemoUtilities::PrepareAuth.call(ctx)
@@ -398,12 +401,12 @@ foreach ($cases as $c) {
     $spec = new DemoSpec(['headers' => $c['headers'], 'query' => $c['query']]);
     foreach ($c['steps'] as $s) {
         $client = new class($s['options']) {
-            public function __construct(private array $opts) {}
-            public function options_map(): array { return $this->opts; }
+            public function __construct(public array $options) {}
         };
         $ctx = new DemoContext(['spec' => $spec, 'client' => $client, 'point' => $c['point'] ?? null,
             'reqmatch' => $s['reqmatch'] ?? null, 'reqdata' => $s['reqdata'] ?? null,
-            'utility' => new DemoUtility(), 'cleancfg' => DemoClean::config([])]);
+            'utility' => new DemoUtility(), 'cleancfg' => DemoClean::config([]),
+            'config' => DemoConfig::shared_config()]);
         $secret = $s['secret'] ?? null;
         if (null !== $secret && DemoClean::secret($ctx, ...$secret)) {
             throw new Exception($c['name'] . ': a secret before the call');
@@ -426,15 +429,18 @@ use warnings;
 use JSON::PP;
 require './utility/prepare_auth.pm';
 require './utility/clean.pm';
-{ package AuthProbeClient; sub options_map { $_[0]->{opts} } }
-open my $fh, '<', 'auth-cases.json' or die $!;
-my $cases = decode_json(do { local $/; <$fh> });
+require './config.pm';
+{ package AuthProbeClient; sub options { $_[0]->{opts} } }
+# Read as the SDK's own runners read the corpus, booleans as a client holds them.
+open my $fh, '<:encoding(UTF-8)', 'auth-cases.json' or die $!;
+my $cases = Voxgig::Struct::parse_json(do { local $/; <$fh> });
 my $json = JSON::PP->new->canonical;
+my $config = DemoConfig::make_config();
 for my $c (@$cases) {
   my $spec = { headers => $c->{headers}, query => $c->{query} };
   for my $s (@{$c->{steps}}) {
     my $client = bless { opts => $s->{options} }, 'AuthProbeClient';
-    my $ctx = { spec => $spec, client => $client, point => $c->{point},
+    my $ctx = { spec => $spec, client => $client, point => $c->{point}, config => $config,
       reqmatch => $s->{reqmatch}, reqdata => $s->{reqdata},
       utility => \%DemoUtilities::REGISTRY, cleancfg => DemoCleanSupport::make_config({}) };
     my $secret = $s->{secret};

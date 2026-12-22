@@ -820,9 +820,10 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     let resuming = 206 == status && transfer.entries["resumeFrom"]?.asMap != nil
     if digest == nil && requireDigest && !resuming {
       throw ctx.makeError("binary_digest_required", encoded ? "The server answered a coded file, " +
-        "whose digest cannot be verified, and this SDK requires one (option requireDigest)." :
+        "whose digest cannot be verified, and this SDK requires one (option " +
+        featurePath("binary", "requireDigest") + ")." :
         "The server offered no SHA-256 or SHA-512 digest, and this SDK requires one " +
-        "(option requireDigest).")
+        "(option " + featurePath("binary", "requireDigest") + ").")
     }
     if encoded, let named = named, !named.invalid {
       info.entries["digest"] = .map(vm(("algorithm", .string(named.algorithm)), ("verified", .bool(false)),
@@ -841,7 +842,7 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     return Expected(
       length: length,
       cap: memory ? max : (length == nil ? maxBytes : nil),
-      capName: memory ? optionPath("limit.buffer") : "maxBytes",
+      capName: memory ? optionPath("limit.buffer") : featurePath("binary", "maxBytes"),
       algorithm: hashing ? digest?.algorithm : nil,
       value: hashing ? digest?.value : nil,
       coded: encoded)

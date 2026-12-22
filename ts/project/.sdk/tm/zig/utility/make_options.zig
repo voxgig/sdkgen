@@ -95,7 +95,7 @@ pub fn make_options_util(ctx: *Context) E!Value {
     add_secrets(cleancfg, opts);
 
     // Refused before validation: an option in its former form, set where it
-    // was, or retired.
+    // was, retired, or a credential no scheme reads.
     if (option.refused_option(opts)) |refused| {
         return ctx.fail(refused.code, clean_text(cleancfg, fmt(
             "{s}: the {s} option {s}",
@@ -373,7 +373,7 @@ pub fn make_options_util(ctx: *Context) E!Value {
         for (rest.items) |nm| feature_order.array.append(h.vstr(nm)) catch {};
     }
 
-    // Beside the options, not in them: options_map hands them to callers.
+    // Beside the options, not in them: options() hands them to callers.
     ctx.cleancfg = cleancfg;
 
     // Again over the merged result: the config's own defaults can carry one.

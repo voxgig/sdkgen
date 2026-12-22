@@ -58,7 +58,7 @@ function phpTypeName(ent: any, entityColl: any): string {
 
 const PHP_SDK_METHODS = new Set([
   'binary', 'construct', '__construct', 'direct', 'get_root_ctx',
-  'get_utility', 'graphql', 'op_allowed', 'op_denied', 'options_map',
+  'get_utility', 'graphql', 'op_allowed', 'op_denied',
   'prepare', 'raw_request', 'test',
 ])
 
@@ -107,6 +107,7 @@ const LANG: Language = {
     // The accessor is mangled where it would collide with an SDK class member.
     factory: (Name) => `$client->${phpEntityAccessor(Name)}()`,
     sep: '->',
+    bind: (call) => (call.isVoid ? '' : '$' + call.resultVar + ' = ') + call.expr + ';',
   },
 
   fence: 'php',

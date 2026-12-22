@@ -140,9 +140,9 @@ entity's match, such as a parent path parameter.
     })
 
 
-    Content(`#### \`options_map -> Hash\`
+    Content(`#### \`options -> Hash\`
 
-Return a deep copy of the current SDK options.
+Return a deep copy of the current SDK options, made on each call.
 
 #### \`get_utility -> Utility\`
 

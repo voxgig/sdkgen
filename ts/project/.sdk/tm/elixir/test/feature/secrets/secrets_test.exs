@@ -82,7 +82,7 @@ defmodule ProjectName.SecretsTest do
   defp default_auth do
     case :persistent_term.get({__MODULE__, :default_auth}, nil) do
       nil ->
-        auth = S.getprop(ProjectName.Omni.at_home(ProjectName.options_map(ProjectName.test(nil, keyed(nil)))), "auth")
+        auth = S.getprop(ProjectName.Omni.at_home(ProjectName.options(ProjectName.test(nil, keyed(nil)))), "auth")
         name = S.getprop(auth, "name")
         prefix = S.getprop(auth, "prefix")
 
@@ -262,7 +262,7 @@ defmodule ProjectName.SecretsTest do
   end
 
   defp held(client, id),
-    do: S.getpath(ProjectName.Omni.at_home(ProjectName.options_map(client)), ProjectName.Omni.id_home(id))
+    do: S.getpath(ProjectName.Omni.at_home(ProjectName.options(client)), ProjectName.Omni.id_home(id))
 
   defp secrets(fopts) do
     node = S.jm(["active", true])
@@ -1620,7 +1620,7 @@ defmodule ProjectName.SecretsTest do
       cleaned = ProjectName.Feature.clean(rootctx, "id #{@clientid}, secret #{@clientsecret}, basic #{basic}")
 
       surfaces = [
-        S.jsonify(ProjectName.options_map(client)),
+        S.jsonify(ProjectName.options(client)),
         err_message(failed),
         err_message(broken),
         to_string(cleaned)

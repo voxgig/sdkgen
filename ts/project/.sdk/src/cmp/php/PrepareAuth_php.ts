@@ -99,11 +99,13 @@ ${constants(spec)}${authName(spec)}${cookieHelper(spec)}${credentialMark(spec)}
 
         $${bag} = &$spec->${bag};
 ${ownHeader(spec)}
-        // Public APIs that need no auth omit the options.auth block entirely.
-        if (null === ${Name}Option::option($ctx, ${Name}Option::entry('auth'))) {
+        // A client with auth switched off sends no credential.
+        if (false === ${Name}Option::option($ctx, ${Name}Option::entry('auth.active'))) {
 ${clear(spec.where, 'self::' + credConst(spec.where))}            self::credentialMark($ctx, false);
             return [$spec, null];
         }
+
+        $scheme = ${Name}Option::authSchemeOf($ctx);
 ${signedBlock(spec)}
         $name = self::authName($ctx);
 
@@ -111,7 +113,7 @@ ${signedBlock(spec)}
         if ($name !== self::${credConst(spec.where)}) {
 ${clear(spec.where, 'self::' + credConst(spec.where))}        }
 
-        $apikey = ${Name}Option::option($ctx, ${Name}Option::entry('apikey'));
+        $cred = ${Name}Option::slotOption($ctx, $scheme);
 ${basicBlock(spec)}${placeBlock(spec)}
         self::credentialMark($ctx, $sent);
         return [$spec, null];
@@ -157,7 +159,7 @@ function ownHeader(spec: AuthSpec): string {
 // The hmac feature writes a signing scheme's credential on each attempt.
 function signedBlock(spec: AuthSpec): string {
   return !spec.signed ? '' : `
-        if ('hmac' === (${spec.Name}Option::option($ctx, ${spec.Name}Option::derived('scheme'))['kind'] ?? null)) {
+        if ('hmac' === ($scheme['kind'] ?? null)) {
 ${clear(spec.where, 'self::' + credConst(spec.where))}            return [$spec, null];
         }
 `
@@ -241,7 +243,7 @@ function credentialMark(spec: AuthSpec): string {
             $ctx->out['credential'] = ['sent' => true];
             return;
         }
-        $needs = ${spec.Name}Option::option($ctx, ${spec.Name}Option::derived('scheme'))['needs'] ?? null;
+        $needs = ${spec.Name}Option::authSchemeOf($ctx)['needs'] ?? null;
         if (!\\Voxgig\\Struct\\Struct::islist($needs)) {
             $needs = \\Voxgig\\Struct\\Struct::getprop($ctx->config, 'needs');
         }
@@ -252,7 +254,7 @@ function credentialMark(spec: AuthSpec): string {
         }));
         $ctx->out['credential'] = [
             'sent' => false,
-            'off' => null === ${spec.Name}Option::option($ctx, ${spec.Name}Option::entry('auth')),
+            'off' => false === ${spec.Name}Option::option($ctx, ${spec.Name}Option::entry('auth.active')),
             'needs' => $needs,
             'unset' => $unset,
         ];
@@ -302,22 +304,19 @@ function basicBlock(spec: AuthSpec): string {
   }
 
   return `
-        // True HTTP Basic Auth joins the two credentials, base64-encoded - a
-        // single token in the header (the branch below) can never
-        // authenticate against an API that actually checks
-        // \`Authorization: Basic base64(user:pass)\`. The password may be
-        // empty (RFC 7617): Lob, for one, documents the key as the user with
-        // a blank password (\`curl -u key:\`).
-        if (true === ${spec.Name}Option::option($ctx, ${spec.Name}Option::entry('auth.basic'))) {
-            $secret = ${spec.Name}Option::option($ctx, ${spec.Name}Option::entry('password'));
-            $apikey_val = is_string($apikey) ? $apikey : '';
+        // HTTP Basic joins the user and the password, base64-encoded. The
+        // password may be empty (RFC 7617): Lob, for one, documents the key as
+        // the user with a blank password (\`curl -u key:\`).
+        if ('basic' === ($scheme['kind'] ?? null)) {
+            $secret = ${spec.Name}Option::slotOption($ctx, $scheme, 'pass');
+            $cred_val = is_string($cred) ? $cred : '';
             $secret_val = is_string($secret) ? $secret : '';
 
-            if ($apikey_val === '') {
+            if ($cred_val === '') {
                 unset($headers[$name]);
             } else {
                 $auth_prefix = ${spec.Name}Option::option($ctx, ${spec.Name}Option::entry('auth.prefix')) ?? '';
-                $b64 = base64_encode("{$apikey_val}:{$secret_val}");
+                $b64 = base64_encode("{$cred_val}:{$secret_val}");
                 // The joined, encoded pair is a wire form neither credential's
                 // own registration covers.
                 ($ctx->utility->clean_add)($ctx, $b64);
@@ -325,7 +324,7 @@ function basicBlock(spec: AuthSpec): string {
                     ? $b64 : "{$auth_prefix} {$b64}";
             }
 
-            self::credentialMark($ctx, $apikey_val !== '');
+            self::credentialMark($ctx, $cred_val !== '');
             return [$spec, null];
         }
 `
@@ -333,7 +332,7 @@ function basicBlock(spec: AuthSpec): string {
 
 
 function placeBlock(spec: AuthSpec): string {
-  const missing = `null === $apikey || '' === $apikey`
+  const missing = `null === $cred || '' === $cred`
 
   if ('cookie' === spec.where) {
     return `
@@ -341,7 +340,7 @@ function placeBlock(spec: AuthSpec): string {
 
         if ($sent) {
             // One \`Cookie:\` header holds every cookie, separated by '; '.
-            self::applyCookie($headers, $name, is_string($apikey) ? $apikey : '');
+            self::applyCookie($headers, $name, is_string($cred) ? $cred : '');
         } else {
             self::applyCookie($headers, $name, null);
         }
@@ -356,7 +355,7 @@ function placeBlock(spec: AuthSpec): string {
             // NO PREFIX IN A QUERY STRING. \`?token=Bearer%20abc\` is not a
             // thing any API reads; the prefix is a header convention and is
             // dropped here deliberately rather than silently concatenated.
-            $query[$name] = is_string($apikey) ? $apikey : '';
+            $query[$name] = is_string($cred) ? $cred : '';
         } else {
             unset($query[$name]);
         }
@@ -368,10 +367,10 @@ function placeBlock(spec: AuthSpec): string {
 
         if ($sent) {
             $auth_prefix = ${spec.Name}Option::option($ctx, ${spec.Name}Option::entry('auth.prefix')) ?? '';
-            $apikey_val = is_string($apikey) ? $apikey : '';
+            $cred_val = is_string($cred) ? $cred : '';
             // Empty prefix (raw apiKey credential) must not add a leading space.
             $headers[$name] = $auth_prefix === ''
-                ? $apikey_val : "{$auth_prefix} {$apikey_val}";
+                ? $cred_val : "{$auth_prefix} {$cred_val}";
         } else {
             unset($headers[$name]);
         }

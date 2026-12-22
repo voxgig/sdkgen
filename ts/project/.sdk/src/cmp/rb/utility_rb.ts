@@ -9,6 +9,7 @@ import {
 import {
   envName,
   fact,
+  credentialIds,
   listMatchArg,
   optionPairs,
   serverVariableOption,
@@ -147,9 +148,12 @@ function rbObject(pairs: OptionPairs, indent?: string, step: string = '  '): str
 // for, every option at its path.
 function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const [credId, secretId] = credentialIds(model)
   const pairs = optionPairs(model, [
-    ...(showKey ? [['apikey', `ENV["${envName(model)}_APIKEY"]`] as [string, any]] : []),
-    ...(showSecret ? [['password', `ENV["${envName(model)}_SECRET"]`] as [string, any]] : []),
+    ...(showKey && null != credId ?
+      [[credId, `ENV["${envName(model)}_APIKEY"]`] as [string, any]] : []),
+    ...(showSecret && null != secretId ?
+      [[secretId, `ENV["${envName(model)}_SECRET"]`] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, `"<${v.name}>"`])] as [string, any]]),
   ])

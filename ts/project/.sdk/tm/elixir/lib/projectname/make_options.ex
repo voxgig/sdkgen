@@ -110,7 +110,7 @@ defmodule ProjectName.MakeOptions do
     add_secrets(cleanctx, opts)
 
     # Refused before validation: an option in a former form, at a former path,
-    # or retired, naming what to set now.
+    # retired, or a credential no scheme reads, naming why.
     case O.refused_option(opts) do
       nil -> nil
       {code, at, text} -> refuse(cleanctx, code, "#{sdkname}: the #{at} option #{text}")
@@ -333,7 +333,7 @@ defmodule ProjectName.MakeOptions do
 
     feature_order = given_order ++ rest
 
-    # Beside the options, not in them: options_map hands them to callers.
+    # Beside the options, not in them: options/1 hands them to callers.
     S.setprop(ctx, "cleancfg", cleancfg)
 
     # Again over the merged result: the config's own defaults can carry one.

@@ -20,6 +20,7 @@ import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.Entity
 import KOTLINPACKAGE.core.Feature
 import KOTLINPACKAGE.core.Helpers
+import KOTLINPACKAGE.core.OptionEntry
 import KOTLINPACKAGE.core.ProjectNameSDK
 import KOTLINPACKAGE.core.Response
 import KOTLINPACKAGE.core.Result
@@ -171,8 +172,10 @@ object RunnerSupport {
   // The extra options every live client is built with, from
   // sdk-test-control.json `test.client.options`. A reserved name is dropped:
   // merged under fields the model does not ask for, a `base` would redirect
-  // the whole suite, credential included.
-  private val LIVE_RESERVED = listOf("base", "prefix", "suffix", "server", "apikey", "secret")
+  // the whole suite, credential included. An earlier name among them stays
+  // out as it did before the option moved.
+  private val LIVE_RESERVED = listOf("base", "path", "server", "apikey", "token", "username", "password",
+    "key", "prefix", "suffix", "secret")
 
   fun liveClientOptions(): MutableMap<String, Any?> {
     val out = linkedMapOf<String, Any?>()
@@ -264,7 +267,7 @@ object RunnerSupport {
       ctx.utility = utility
     }
     if (ctx.options == null && client != null) {
-      ctx.options = client.optionsMap()
+      ctx.options = client.options()
     }
 
     val specMap = Helpers.toMapAny(ctxmap["spec"])
@@ -303,7 +306,7 @@ object RunnerSupport {
 
   fun fixctx(ctx: Context?, client: ProjectNameSDK?) {
     if (ctx != null && ctx.client != null && ctx.options == null) {
-      ctx.options = ctx.client!!.optionsMap()
+      ctx.options = ctx.client!!.options()
     }
   }
 
@@ -466,40 +469,55 @@ object RunnerSupport {
     return out
   }
 
-  // Whether a client of these options would sign: its scheme is one the hmac
-  // feature signs with.
-  fun signs(opts: Map<String, Any?>?): Boolean {
+  private fun schemes(): List<Map<*, *>> =
+    (Config.sharedConfig()["schemes"] as? List<*> ?: listOf<Any?>()).mapNotNull { it as? Map<*, *> }
+
+  fun schemeNamed(name: Any?): Map<*, *>? = if (null == name) null else schemes().firstOrNull { name == it["name"] }
+
+  // The scheme a client of these options (at their paths) uses.
+  fun schemeOf(opts: Map<String, Any?>? = null): Map<*, *>? {
     val scope = linkedMapOf<String, Any?>()
-    for (key in listOf("auth", "server", "base")) {
-      if (opts?.containsKey(key) == true) scope[key] = opts[key]
+    for (id in listOf("auth.active", "auth.scheme", "server.name", "base")) {
+      val v = Option.walk(opts, pathOf(id))
+      if (null != v) place(scope, pathOf(id), v)
     }
-    val schemes = (Config.sharedConfig()["schemes"] as? List<*> ?: listOf<Any?>()).mapNotNull { it as? Map<*, *> }
-    val name = Option.walk(atHome(ProjectNameSDK.testSDK(null, atPath(scope)).optionsMap()), "auth.scheme")
-    return "hmac" == schemes.firstOrNull { name == it["name"] }?.get("kind")
+    return schemeNamed(Option.walk(ProjectNameSDK.testSDK(null, scope).options(), pathOf("auth.scheme")))
   }
 
+  // Whether a client of these options would sign.
+  fun signs(opts: Map<String, Any?>?): Boolean = "hmac" == schemeOf(opts)?.get("kind")
+
+  // The kinds of scheme that place a credential, and those that send it as given.
+  val PLACING = listOf("apikey", "bearer", "basic")
+  val RAW = listOf("apikey", "bearer")
+
+  // Why a test of where the credential goes skips: no scheme places one where
+  // the client signs, or each that does encodes the key a raw case sends as given.
   const val UNKEYED = "a client of these options signs, and this SDK declares" +
     " no scheme placing a credential where its primary does"
+  const val UNRAW = "this SDK declares no scheme sending a key as given where its primary" +
+    " places one"
 
-  // A test of where the credential goes needs a scheme that places one. Where
-  // a client of these options would sign, they are pinned to the first
-  // declared scheme placing a key where the primary does; null where there is
-  // none.
-  fun keyed(opts: Map<String, Any?>?): MutableMap<String, Any?>? {
-    val given = LinkedHashMap<String, Any?>(opts ?: mapOf())
-    if (!signs(given)) return given
-    val config = Config.sharedConfig()
-    val schemes = (config["schemes"] as? List<*> ?: listOf<Any?>()).mapNotNull { it as? Map<*, *> }
-    val primary = placement(Option.walk(atHome(Helpers.toMapAny(config["options"]) ?: linkedMapOf()), "auth"))
-    val scheme = schemes.firstOrNull { "hmac" != it["kind"] && primary == placement(it["auth"]) }
+  // A test of where the credential goes needs a scheme of one of `kinds`.
+  // Options whose client would use another are pinned to the first declared
+  // scheme of those kinds placing it where the primary does, each credential
+  // moved to the option of the same slot there; null where there is none.
+  fun keyed(opts: Map<String, Any?>?, kinds: List<String> = PLACING): MutableMap<String, Any?>? {
+    val given = copy(opts ?: mapOf<String, Any?>()) as MutableMap<String, Any?>
+    val chosen = schemeOf(given)
+    if (null == chosen || (chosen["kind"] as? String ?: "") in kinds) return given
+    val schemes = schemes()
+    val where = { s: Map<*, *>? -> (s?.get("auth") as? Map<*, *>)?.get("in") ?: "header" }
+    val scheme = schemes.firstOrNull { (it["kind"] as? String ?: "") in kinds && where(it) == where(schemes.firstOrNull()) }
       ?: return null
-    val auth = LinkedHashMap<String, Any?>(Helpers.toMapAny(given["auth"]) ?: mapOf())
-    auth["scheme"] = scheme["name"]
-    given["auth"] = auth
+    val to = slotIds(scheme)
+    val values = slotIds(chosen).map { take(given, Option.OPTION.getValue(it).path.split(".")) }
+    place(given, pathOf("auth.scheme"), scheme["name"])
+    values.forEachIndexed { i, v ->
+      if (ABSENT !== v && i < to.size) place(given, Option.OPTION.getValue(to[i]).path, v)
+    }
     return given
   }
-
-  private fun placement(auth: Any?): Any = (auth as? Map<*, *>)?.get("in") ?: "header"
 
   // A client that would sign is refused while the signer is off, so where
   // this SDK carries the signer these options switch it on, as a caller would.
@@ -529,8 +547,53 @@ object RunnerSupport {
   // Options this SDK hands back, where the generator sets them.
   fun atHome(opts: Map<String, Any?>): MutableMap<String, Any?> = moved(opts, TO_HOME)
 
-  // Where this SDK's model sets what the generator sets at a path, and back.
-  fun pathOf(home: String): String = renamed(home, TO_PATH)
+  // The option ids the first scheme binds, a key or user slot before a secret.
+  private val SLOTS = listOf("key", "token", "user", "id", "pass", "secret")
+  private val BOUND: List<String> = slotIds((Config.sharedConfig()["schemes"] as? List<*>)?.firstOrNull() as? Map<*, *>)
+
+  // A scheme's options by slot, the credential's slot first.
+  fun slotIds(scheme: Map<*, *>?): List<String> =
+    (scheme?.get("slot") as? Map<*, *>)?.entries
+      ?.sortedBy { SLOTS.indexOf(it.key.toString()) }?.map { it.value.toString() } ?: listOf()
+
+  // Each option by its id and by each path it was set at. An earlier path
+  // several options list names the one the first scheme binds, else the first.
+  private val BYNAME: Map<String, OptionEntry> = run {
+    val out = LinkedHashMap(Option.OPTION)
+    val claims = { id: String -> if (id in BOUND) 0 else 1 }
+    for ((id, entry) in Option.OPTION.entries.sortedWith(compareBy({ claims(it.key) }, { it.value.slot }))) {
+      for (was in entry.was) {
+        if (true != out[was]?.active) out[was] = entry
+      }
+    }
+    out
+  }
+
+  private val IDS: java.util.IdentityHashMap<OptionEntry, String> =
+    java.util.IdentityHashMap<OptionEntry, String>().apply { Option.OPTION.forEach { (id, e) -> put(e, id) } }
+
+  // The earlier names a message can quote: camel-cased or dotted, never a word.
+  private val QUOTED: List<String> = BYNAME.keys
+    .filter { it != IDS[BYNAME.getValue(it)] && Regex("[A-Z.]").containsMatchIn(it) }
+    .sortedByDescending { it.length }
+
+  // A feature's option by the key its source reads, where no id or earlier
+  // path names it.
+  private val BYKEY: Map<String, String> = linkedMapOf<String, String>().apply {
+    for ((id, entry) in Option.OPTION) {
+      if (!entry.active || null == entry.feature) continue
+      val key = "feature." + entry.feature + "." + entry.key
+      if (!BYNAME.containsKey(key)) put(key, id)
+    }
+  }
+
+  // Where this SDK sets an option a test names by its id or by a path it was
+  // set at, and back. A name no option has, beneath one that has, follows it.
+  fun pathOf(name: String): String {
+    val head = BYNAME.keys.filter { name == it || name.startsWith("$it.") }.maxByOrNull { it.length }
+      ?: return renamed(name, TO_PATH)
+    return BYNAME.getValue(head).path + name.substring(head.length)
+  }
 
   fun homeOf(path: String): String = renamed(path, TO_HOME)
 
@@ -538,6 +601,111 @@ object RunnerSupport {
     val move = moves.filter { path == it.first || path.startsWith(it.first + ".") }
       .maxByOrNull { it.first.length } ?: return path
     return move.second + path.substring(move.first.length)
+  }
+
+  // The options that give a scheme, the first by default, a credential, at
+  // their ids: its first slot takes value, its second second.
+  fun credential(value: Any?, second: Any? = null, scheme: Map<*, *>? = null): MutableMap<String, Any?> {
+    val opts = linkedMapOf<String, Any?>()
+    (if (null == scheme) BOUND else slotIds(scheme)).forEachIndexed { i, id ->
+      val v = if (0 == i) value else if (1 == i) second else null
+      if (null != v) place(opts, id, v)
+    }
+    return opts
+  }
+
+  // A value at a dotted path, merged with a map already there unless it replaces it.
+  fun place(node: MutableMap<String, Any?>, path: String, value: Any?, replace: Boolean = false) {
+    val keys = path.split(".")
+    var at = node
+    for (key in keys.dropLast(1)) {
+      if (at[key] !is MutableMap<*, *>) at[key] = linkedMapOf<String, Any?>()
+      at = at[key] as MutableMap<String, Any?>
+    }
+    val here = at[keys.last()]
+    at[keys.last()] = if (!replace && here is Map<*, *> && value is Map<*, *>)
+      LinkedHashMap(here as Map<String, Any?>).apply { putAll(value as Map<String, Any?>) } else value
+  }
+
+  private fun kindOf(value: Any?): String = when (value) {
+    null -> "null"
+    is List<*> -> "list"
+    is Map<*, *> -> "map"
+    is String -> "string"
+    is Number -> "number"
+    is Boolean -> "boolean"
+    else -> "object"
+  }
+
+  // A value a corpus case gives in an earlier form, given to `into` in today's:
+  // true where it was one. A map replaced a scalar where it holds keys no option
+  // has; a number sets each leaf of the map that replaced it; a string sets a
+  // list of its comma-separated parts, or a number; null switches it off.
+  private fun former(name: String, value: Any?, into: (String, Any?) -> Unit): Boolean {
+    val kind = kindOf(value)
+    val map = "map" != kind || (value as Map<*, *>).keys.any { key ->
+      BYNAME.keys.none { it == "$name.$key" || it.startsWith("$name.$key.") }
+    }
+    val found = Option.OPTION.entries.firstOrNull {
+      (name == it.value.earlier?.at || pathOf(name) == it.value.earlier?.at) &&
+        kind == it.value.earlier?.from && map
+    } ?: return false
+    val id = found.key
+    when {
+      "option_moved" == found.value.earlier?.code -> into(id, value)
+      "null" == kind -> into("$name.active", false)
+      id != name -> Option.OPTION.entries.filter { it.value.active && it.key.startsWith("$name.") }
+        .forEach { into(it.key, value) }
+      found.value.default is List<*> ->
+        into(id, value.toString().split(",").map { it.trim() }.filter { "" != it }.toMutableList<Any?>())
+      else -> into(id, value.toString().trim().let { it.toLongOrNull() ?: it.toDoubleOrNull() ?: Double.NaN })
+    }
+    return true
+  }
+
+  // The options a corpus case writes, where this SDK sets them: each named by
+  // its id or a path it was set at, in today's form; one this SDK does not
+  // take, a retired one among them, is left out. A feature's options in the
+  // array form of `feature` stay in its entry.
+  fun translated(opts: Map<String, Any?>?): MutableMap<String, Any?> {
+    val out = linkedMapOf<String, Any?>()
+    fun visit(node: Map<*, *>, prefix: String, into: (String, Any?) -> Unit) {
+      for ((key, value) in node) {
+        val name = if ("" == prefix) key.toString() else "$prefix.$key"
+        if (former(name, value, into)) continue
+        if (value is Map<*, *> && value.isNotEmpty() && BYNAME.keys.any { it.startsWith("$name.") }) {
+          visit(value, name, into)
+        } else if (false != BYNAME[name]?.active) {
+          into(name, value)
+        }
+      }
+    }
+    val at = { name: String -> pathOf(BYKEY[name] ?: name) }
+    val feature = opts?.get("feature") as? List<*>
+    val top = LinkedHashMap(opts ?: mapOf())
+    if (null != feature) top.remove("feature")
+    visit(top, "") { name, value -> place(out, at(name), value) }
+    if (null != feature) {
+      val block = pathOf("feature") + "."
+      place(out, pathOf("feature"), feature.mapTo(mutableListOf<Any?>()) { item ->
+        val itemName = (item as? Map<*, *>)?.get("name") as? String ?: return@mapTo item
+        val entry = linkedMapOf<String, Any?>("name" to itemName)
+        val own = "$block$itemName."
+        val rest = LinkedHashMap(item as Map<*, *>).apply { remove("name") }
+        visit(rest, "feature.$itemName") { key, value ->
+          val path = at(key)
+          if (path.startsWith(own)) place(entry, path.substring(own.length), value) else place(out, path, value)
+        }
+        entry
+      }, true)
+    }
+    return out
+  }
+
+  // A message naming an option by an earlier name, naming it as this SDK sets it.
+  fun renamedText(text: String): String = QUOTED.fold(text) { out, name ->
+    out.replace(Regex("(?<![\\w.$])" + Regex.escape(name) + "(?![\\w$])"),
+      Regex.escapeReplacement(BYNAME.getValue(name).path))
   }
 
   private val ABSENT = Any()

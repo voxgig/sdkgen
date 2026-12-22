@@ -109,8 +109,8 @@ module leaves it out.
 | `sdk` | what the generated client offers | each part reads as below |
 | `commands` | the commands a guide for agents gives for the target's directory | `make build` and `make test` |
 
-The parts of `example`, which `litFor`, `matchArg`, `dataArg` and
-`primaryOpCall` read:
+The parts of `example`. `litFor`, `matchArg`, `dataArg` and `primaryOpCall`
+read them, and docgen reads `bind` for the examples on an entity's page:
 
 | Part | Holds | When left out |
 | --- | --- | --- |
@@ -127,6 +127,7 @@ The parts of `example`, which `litFor`, `matchArg`, `dataArg` and
 | `sep` | the text between an entity and its method | `.` |
 | `noArg` | the argument of an operation that takes none | no argument |
 | `args` | a function from the argument to the whole argument list | the argument alone |
+| `bind` | a function from a call, as `primaryOpCall` returns it, to the statement that makes the call and keeps its result in the call's `resultVar` | docgen shows no example in the language |
 
 The parts of `package`, which `packageName`, `installCommand` and the
 release files read. A function among them takes the name and a

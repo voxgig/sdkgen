@@ -80,7 +80,7 @@ public class CodecTest {
   private static Map<String, Object> offline(String base) {
     Map<String, Object> opts = new LinkedHashMap<>();
     opts.put("base", base);
-    opts.put("auth", null);
+    opts.put("auth", new LinkedHashMap<>(Map.of("active", false)));
     return opts;
   }
 
@@ -390,12 +390,12 @@ public class CodecTest {
           }
 
           if ("raw".equals(rbkind) && WRITES.contains(opname)) {
-            out.add(new Case(label + " refuses a bare stream past maxBuffer, read no further",
+            out.add(new Case(label + " refuses a bare stream past limit.buffer, read no further",
                 (client) -> {
                   Map<String, Object> opts = new LinkedHashMap<>();
                   opts.put("base", base);
-                  opts.put("auth", null);
-                  opts.put("maxBuffer", 1024);
+                  opts.put("auth", new LinkedHashMap<>(Map.of("active", false)));
+                  opts.put("limit", new LinkedHashMap<>(Map.of("buffer", 1024)));
                   ProjectNameSDK small = new ProjectNameSDK(RunnerSupport.atPath(opts));
                   int[] pulled = {0};
                   InputStream stream = new InputStream() {
@@ -426,7 +426,7 @@ public class CodecTest {
                   catch (SdkError err) {
                     refused = err;
                   }
-                  assertNotNull(refused, "a bare stream past maxBuffer was sent");
+                  assertNotNull(refused, "a bare stream past limit.buffer was sent");
                   assertEquals("binary_too_large", refused.code);
                   assertTrue(refused.getMessage().contains("client.binary.stream("),
                       refused.getMessage());
@@ -907,11 +907,9 @@ public class CodecTest {
                 Map<String, Object> headers = new LinkedHashMap<>();
                 headers.put("authorization", "Bearer " + SECRET);
                 headers.put("x-want", read ? rs.get("media") : "application/json");
-                Map<String, Object> opts = new LinkedHashMap<>();
+                Map<String, Object> opts = new LinkedHashMap<>(RunnerSupport.credential(SECRET, SECRET));
                 opts.put("base", apibase);
-                opts.put("apikey", SECRET);
-                opts.put("secret", SECRET);
-                opts.put("clean", Map.of("values", SECRET));
+                opts.put("clean", Map.of("values", List.of(SECRET)));
                 opts.put("headers", headers);
                 ProjectNameSDK client =
                     new ProjectNameSDK(RunnerSupport.atPath(RunnerSupport.signed(opts)));
@@ -962,17 +960,17 @@ public class CodecTest {
     return out.stream();
   }
 
-  // A maxBuffer that is not a whole number of bytes is no limit: a raw body
+  // A limit.buffer that is not a whole number of bytes is no limit: a raw body
   // is read within the default.
   @Test
-  public void aFractionalMaxBufferReadsARawBodyWithinTheDefault() {
+  public void aFractionalBufferLimitReadsARawBodyWithinTheDefault() {
     ProjectNameSDK client = new ProjectNameSDK(RunnerSupport.atPath(
-        nest("base", "http://127.0.0.1:1", "auth", null)));
+        nest("base", "http://127.0.0.1:1", "auth", nest("active", false))));
     Utility utility = client.getRootCtx().utility;
     Assumptions.assumeTrue(utility.codec.get("raw") != null,
         "this SDK was generated without a raw codec");
     Context ctx = OmniResolver.omniCtx(nest(
-        "options", RunnerSupport.atPath(nest("maxBuffer", 2.5)),
+        "options", RunnerSupport.atPath(nest("limit", nest("buffer", 2.5))),
         "point", nest("response", nest("kind", "raw", "media", "text/plain")),
         "response", nest("status", 200, "body", "01234567",
             "headers", nest("content-length", "8", "content-type", "text/plain")),
@@ -1171,7 +1169,7 @@ public class CodecTest {
     };
     Map<String, Object> opts = new LinkedHashMap<>();
     opts.put("base", "http://api.test");
-    opts.put("auth", null);
+    opts.put("auth", new LinkedHashMap<>(Map.of("active", false)));
     opts.put("system", new LinkedHashMap<>(Map.of("fetch", fetch)));
     ProjectNameSDK client = new ProjectNameSDK(RunnerSupport.atPath(opts));
     SdkEntity ent = (SdkEntity) accessors().get(accessor).invoke(client, new Object[] {null});

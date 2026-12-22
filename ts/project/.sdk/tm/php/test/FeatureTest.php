@@ -94,11 +94,6 @@ class FtClient
         $this->options = $options;
     }
 
-    public function options_map(): array
-    {
-        return $this->options;
-    }
-
     public function get_utility(): ProjectNameUtility
     {
         return $this->utility;
@@ -231,8 +226,7 @@ class FtHarness
     {
         if (!$this->rootctx->cleancfg instanceof \stdClass) {
             $this->rootctx->cleancfg =
-                ProjectNameClean::config(\Voxgig\Struct\Struct::getprop(
-                    Runner::atHome(ProjectNameSchema::optspec()), 'clean'));
+                ProjectNameClean::config(ProjectNameClean::defaults());
         }
         return $this->rootctx->cleancfg;
     }

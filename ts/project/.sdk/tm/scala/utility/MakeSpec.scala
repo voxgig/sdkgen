@@ -35,10 +35,7 @@ object MakeSpec {
     ctx.spec.method = utility.prepareMethod(ctx)
 
     if (!OptionUtility.allows(OptionUtility.option(ctx, OptionUtility.DERIVED.allowmethod), ctx.spec.method)) {
-      val allowMethod = OptionUtility.option(ctx, OptionUtility.OPTION.get("allow.method")) match {
-        case s: String => s
-        case _ => ""
-      }
+      val allowMethod = OptionUtility.listText(OptionUtility.option(ctx, OptionUtility.OPTION.get("allow.method")))
       throw ctx.makeError("spec_method_allow",
         "Method \"" + ctx.spec.method + "\" not allowed by SDK option " + OptionUtility.path("allow.method") +
           " value: \"" + allowMethod + "\"")

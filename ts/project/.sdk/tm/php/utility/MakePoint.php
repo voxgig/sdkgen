@@ -108,7 +108,7 @@ class ProjectNameMakePoint
         }
         if (!$admitted) {
             $allow_op = ProjectNameOption::option($ctx, ProjectNameOption::entry('allow.op'));
-            $shown = is_string($allow_op) ? $allow_op : '';
+            $shown = ProjectNameOption::listed($allow_op);
             $action = ProjectNameOpKey::action($ctx);
             $named = null === $action ? $op->name : $op->name . ':' . $action;
             return [null, $ctx->make_error('point_op_allow',

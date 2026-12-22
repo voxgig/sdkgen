@@ -141,7 +141,7 @@ entity's match, such as a parent path parameter.
     })
 
 
-    Content(`#### \`optionsMap() -> MutableMap\`
+    Content(`#### \`options() -> MutableMap\`
 
 Return a deep copy of the current SDK options.
 

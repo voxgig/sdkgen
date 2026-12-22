@@ -10,7 +10,8 @@ from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.feature.secrets.voxgig_sekreto import Sekreto, envkey
 from projectname_sdk.utility.fetcher import _getonly_refusal, fetcher_util
-from projectname_sdk.utility.option import OPTION, config_option, feature_path, option
+from projectname_sdk.utility.option import (
+    OPTION, auth_scheme, config_option, feature_path, option, slot_id, slot_option)
 from projectname_sdk.utility.prepare_headers import cookie_keep
 from projectname_sdk.core.error import ProjectNameError
 # The plugin DEFINITIONS the model selected for this feature, emitted by
@@ -89,7 +90,7 @@ def _provider_entry(p):
 # credential is held in time for prepare_auth, which reads it through
 # credential().
 #
-# The credential is never written into the options, so options_map()
+# The credential is never written into the options, so client.options
 # returns what the caller set. Every value this feature resolves or buys is
 # still registered with clean, which masks it in whatever the SDK emits.
 class ProjectNameSecretsFeature(ProjectNameBaseFeature):
@@ -105,7 +106,7 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         self._where = "header"
         self._credname = "Authorization"
         self._sekreto = None
-        self._secretname = "apikey"
+        self._secretname = ""
         self._resolved = False
         self._cache = True
 
@@ -130,23 +131,21 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
 
         self._client = client
 
-        # What prepare_auth was generated from: the config declares auth only
-        # where it places a credential, and composes Basic where the primary
-        # or a scheme the caller may choose is Basic.
+        # What prepare_auth places: the config declares auth only where it
+        # places a credential, and the client's scheme gives its kind and placement.
+        scheme = auth_scheme(ctx)
         self._declared = isinstance(config_option(ctx, OPTION["auth"]), dict)
-        schemes = vs.getprop(ctx.config, "schemes")
-        self._basic = (self._declared and config_option(ctx, OPTION["auth.basic"]) is True) or any(
-            isinstance(s, dict) and "basic" == s.get("kind")
-            for s in (schemes if isinstance(schemes, list) else []))
-        where = config_option(ctx, OPTION["auth.in"])
+        self._basic = "basic" == vs.getprop(scheme, "kind")
+        where = vs.getpath(scheme, "auth.in")
         self._where = where if where in ("query", "cookie") else "header"
         credname = config_option(ctx, OPTION["auth.name"])
         self._credname = credname if isinstance(credname, str) and "" != credname \
             else "Authorization"
 
+        # The provider chain is asked for the credential by its option's id.
         name = fopts.get("name")
         self._secretname = name if isinstance(name, str) and "" != name \
-            else "apikey"
+            else slot_id(scheme) or ""
 
         # Exchange config, normalised once. None when off, so every later
         # decision is a None check rather than a repeated active test.
@@ -185,10 +184,10 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         #
         # WHICH option that is depends on the exchange. Without one, the
         # secret being resolved IS the credential the transport sends, so
-        # `apikey` is it. With one, the secret is a REFRESH token and
-        # `apikey` means the opposite thing - an access token the caller
-        # already holds - so the explicit seat belongs to
-        # `exchange.refresh`, and apikey is left alone to serve as the
+        # the scheme's credential option is it. With one, the secret is a
+        # REFRESH token and that option means the opposite thing - an access
+        # token the caller already holds - so the explicit seat belongs to
+        # `refresh`, and the credential option is left alone to serve as the
         # starting access token (see _resolve_once below). The client grant
         # seats its client id and secret there instead.
         given = {}
@@ -199,7 +198,7 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
                 given[envkey(name)] = value
 
         if self._exchange is None:
-            give(self._secretname, option(ctx, OPTION["apikey"]))
+            give(self._secretname, slot_option(ctx, scheme))
         elif _GRANT_CLIENT == self._exchange["grant"]:
             give(_CLIENT_ID, xopts.get("clientid"))
             give(_CLIENT_SECRET, xopts.get("clientsecret"))
@@ -256,10 +255,10 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
     def credential(self):
         return self._cred
 
-    # prepare_auth's decision: auth the config declares, not suppressed by
-    # `auth: None`.
+    # prepare_auth's decision: auth the config declares, not switched off by the caller.
     def _authon(self):
-        return self._declared and option(self._client._rootctx, OPTION["auth"]) is not None
+        return self._declared and \
+            option(self._client._rootctx, OPTION["auth.active"]) is not False
 
     # Every value this feature resolves or buys is a secret the SDK handles,
     # and none arrives under an option key the intake registration saw.
@@ -332,8 +331,8 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
             return found is not None
 
         # Exchanging: what the chain resolved is the REFRESH token, kept
-        # for every later purchase. A miss is not fatal here - an explicit
-        # `apikey` may already hold a usable access token, and the API is
+        # for every later purchase. A miss is not fatal here - the credential
+        # the caller set may already be a usable access token, and the API is
         # what gets to say whether it does.
         self._refresh = None if found is None else str(found)
 
@@ -352,8 +351,9 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         # the API answers 401 and the transport wrapper buys another, which
         # is the same path expiry takes anyway. It is read from the options,
         # and held here, so a token bought later never lands in them.
-        apikey = option(self._client._rootctx, OPTION["apikey"])
-        self._cred = apikey if isinstance(apikey, str) and "" != apikey \
+        rootctx = self._client._rootctx
+        given = slot_option(rootctx, auth_scheme(rootctx))
+        self._cred = given if isinstance(given, str) and "" != given \
             else self._buy()
 
         return True
@@ -383,18 +383,17 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
 
         if client:
             for value, name, key in (
-                    (self._clientid, _CLIENT_ID, "clientid"),
-                    (self._clientsecret, _CLIENT_SECRET, "clientsecret")):
+                    (self._clientid, _CLIENT_ID, "exchange.clientid"),
+                    (self._clientsecret, _CLIENT_SECRET, "exchange.clientsecret")):
                 if value is None or "" == value:
                     raise Exception(
                         "secrets: no client credentials: the provider chain has no '"
-                        + name + "', and " + feature_path("secrets", "exchange") + "." + key
-                        + " is unset")
+                        + name + "', and " + feature_path("secrets", key) + " is unset")
         elif self._refresh is None or "" == self._refresh:
             raise Exception(
                 "secrets: no refresh token: the provider chain has no '"
                 + self._secretname
-                + "', and " + feature_path("secrets", "exchange") + ".refresh is unset")
+                + "', and " + feature_path("secrets", "exchange.refresh") + " is unset")
 
         rootctx = getattr(self._client, "_rootctx", None)
 
@@ -586,18 +585,17 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         name = name.lower() if isinstance(name, str) and "" != name \
             else "authorization"
 
-        value = token
-        if self._basic and option(rootctx, OPTION["auth.basic"]) is True:
-            value = self._pair(token)
+        value = self._pair(token) if self._basic else token
 
         prefix = option(rootctx, OPTION["auth.prefix"])
         headers[name] = \
             prefix + " " + value if prefix else value
         return url
 
-    # Under Basic the token is the key half, as apikey is: prepare_auth's pair.
+    # Under Basic the token is the user half: prepare_auth's pair.
     def _pair(self, token):
-        secret = option(self._client._rootctx, OPTION["password"])
+        rootctx = self._client._rootctx
+        secret = slot_option(rootctx, auth_scheme(rootctx), "pass")
         pair = base64.b64encode(
             (str(token) + ":" + ("" if secret is None else str(secret))).encode("utf-8")
         ).decode("ascii")

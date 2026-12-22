@@ -7,6 +7,7 @@ import {
 } from '@voxgig/struct'
 
 import {
+  credentialIds,
   envName,
   fact,
   optionPairs,
@@ -153,9 +154,12 @@ function luaObject(pairs: OptionPairs, indent?: string, step: string = '  '): st
 // for, every option at its path.
 function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const [credId, secretId] = credentialIds(model)
   const pairs = optionPairs(model, [
-    ...(showKey ? [['apikey', `os.getenv("${envName(model)}_APIKEY")`] as [string, any]] : []),
-    ...(showSecret ? [['password', `os.getenv("${envName(model)}_SECRET")`] as [string, any]] : []),
+    ...(showKey && null != credId ?
+      [[credId, `os.getenv("${envName(model)}_APIKEY")`] as [string, any]] : []),
+    ...(showSecret && null != secretId ?
+      [[secretId, `os.getenv("${envName(model)}_SECRET")`] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => ['[' + luaString(v.name) + ']', `"<${v.name}>"`])] as [string, any]]),
   ])

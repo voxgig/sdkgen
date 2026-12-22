@@ -4,6 +4,7 @@ import * as Path from 'node:path'
 import {
   envName,
   fact,
+  credentialIds,
   optionPairs,
   serverVariableOption,
 } from '@voxgig/sdkgen'
@@ -148,9 +149,12 @@ function phpPair(path: string, value: string): string {
 // for, every option at its path.
 function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const [credId, secretId] = credentialIds(model)
   const pairs = optionPairs(model, [
-    ...(showKey ? [['apikey', `getenv("${envName(model)}_APIKEY")`] as [string, any]] : []),
-    ...(showSecret ? [['password', `getenv("${envName(model)}_SECRET")`] as [string, any]] : []),
+    ...(showKey && null != credId ?
+      [[credId, `getenv("${envName(model)}_APIKEY")`] as [string, any]] : []),
+    ...(showSecret && null != secretId ?
+      [[secretId, `getenv("${envName(model)}_SECRET")`] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, `"<${v.name}>"`])] as [string, any]]),
   ])

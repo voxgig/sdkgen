@@ -11,7 +11,7 @@ const testing = std.testing;
 const BASE = "https://api.example.test/bot{zzvar}";
 
 fn baseOf(client: *sdk.SDK) []const u8 {
-    return h.get_str(fh.at_home(client.options_map()), "base") orelse "";
+    return h.get_str(fh.at_home(client.options()), "base") orelse "";
 }
 
 test "server variable: a missing or empty value refuses construction" {
@@ -126,7 +126,7 @@ test "server variable: a server named by the caller" {
                 .{ "variable", h.jo(&.{.{ "zzown", h.vstr("Z1") }}) },
             }) },
         }))).ok;
-        const resolved = fh.at_home(client.options_map());
+        const resolved = fh.at_home(client.options());
         const vars = h.getpath(&.{ "server", "variable" }, resolved);
         try testing.expectEqualStrings("Z1", h.get_str(vars, "zzown") orelse "");
         try testing.expect(vars == .object);

@@ -20,6 +20,8 @@ pub const OptionEntry = struct {
     required: bool = false,
     secret: bool = false,
     retired: ?[]const u8 = null,
+    /// Why no scheme of the SDK reads this credential, where none does.
+    unused: ?[]const u8 = null,
     earlier: ?OptionEarlier = null,
     /// The value of an option that is off, or of one the spec cannot type, as JSON.
     default: ?[]const u8 = null,
@@ -135,7 +137,7 @@ fn untabled(ctx: *Context, e: *const OptionEntry) Value {
             if (client.rootctx) |root| {
                 if (root.optable) |table| return slot(table, e.slot);
             }
-            options = client.options_map();
+            options = client.options();
         }
     }
     if (e.derive) |derive| return derive(options);
@@ -261,7 +263,8 @@ pub const Refusal = struct {
 };
 
 /// The refusal for the deepest path set in a former form, at an earlier path,
-/// or at all where retired, the first in slot order of paths as deep.
+/// at all where retired, or where no scheme reads it, the first in slot order
+/// of paths as deep.
 pub fn refused_option(opts: Value) ?Refusal {
     var refused: ?Refusal = null;
     for (&schema.OPTION) |*e| {
@@ -272,14 +275,14 @@ pub fn refused_option(opts: Value) ?Refusal {
                 }
             }
         }
-        for (e.was) |at| {
+        if (e.active) for (e.was) |at| {
             if (!deeper(refused, at) or lookup(opts, at) == null) continue;
             refused = .{ .code = "option_moved", .at = at, .text = std.fmt.allocPrint(
                 h.A(),
                 "has moved: set {s} instead",
                 .{moved_to(at)},
             ) catch at };
-        }
+        };
         if (e.retired) |reason| {
             if (deeper(refused, e.path) and lookup(opts, e.path) != null) refused = .{
                 .code = "option_retired",
@@ -287,8 +290,20 @@ pub fn refused_option(opts: Value) ?Refusal {
                 .text = std.fmt.allocPrint(h.A(), "is retired{s}{s}", .{ if (reason.len == 0) "" else ": ", reason }) catch reason,
             };
         }
+        if (e.unused) |reason| {
+            // A former path an active option lists has moved instead.
+            const text = std.fmt.allocPrint(h.A(), "is not used: {s}", .{reason}) catch reason;
+            if (unused_at(refused, opts, e.path)) refused = .{ .code = "option_unused", .at = e.path, .text = text };
+            for (e.was) |at| {
+                if (unused_at(refused, opts, at)) refused = .{ .code = "option_unused", .at = at, .text = text };
+            }
+        }
     }
     return refused;
+}
+
+fn unused_at(refused: ?Refusal, opts: Value, at: []const u8) bool {
+    return deeper(refused, at) and lookup(opts, at) != null and 0 == moved_to(at).len;
 }
 
 fn deeper(refused: ?Refusal, at: []const u8) bool {

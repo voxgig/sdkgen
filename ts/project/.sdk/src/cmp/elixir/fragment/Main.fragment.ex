@@ -3,7 +3,7 @@
 # The client is a reference-stable struct map node (mode/features/options
 # plus the root ctx and utility). Functional API: build one with new/1 or
 # test/2, then call entity factories or direct/2. The options a request reads
-# are fixed at construction: the root context's and options_map/1's are copies.
+# are fixed at construction: the root context's and options/1's are copies.
 
 defmodule ProjectName do
   alias Voxgig.Struct, as: S
@@ -38,7 +38,7 @@ defmodule ProjectName do
     S.setprop(client, "_rootctx", rootctx)
 
     # The validated options, the client's own, whose maps the option table
-    # shares: options_map/1 copies them. A struct map node takes any write,
+    # shares: options/1 copies them. A struct map node takes any write,
     # so nothing stops one here or in the root context's copy.
     opts = Utility.make_options(rootctx)
     S.setprop(client, "_options", opts)
@@ -114,7 +114,7 @@ defmodule ProjectName do
     client
   end
 
-  def options_map(client) do
+  def options(client) do
     out = S.clone(S.getprop(client, "_options"))
     if S.ismap(out), do: out, else: S.jm([])
   end

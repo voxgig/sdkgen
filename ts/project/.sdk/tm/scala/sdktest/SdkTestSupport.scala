@@ -7,6 +7,9 @@
 
 import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
 
+import scala.collection.mutable.{LinkedHashMap => MLinkedHashMap}
+import scala.jdk.CollectionConverters.*
+
 import SCALAPACKAGE.core.{Config, Entity, Feature, Helpers, OptionEntry, ProjectNameSDK}
 import SCALAPACKAGE.utility.{Json, OptionUtility}
 
@@ -134,10 +137,173 @@ object SdkTestSupport {
   // Options this SDK hands back, where the generator sets them.
   def atHome(opts: JMap[String, Object]): JMap[String, Object] = moved(opts, TO_HOME)
 
-  // Where this SDK's model sets what the generator sets at a path, and back.
-  def pathOf(home: String): String = renamed(home, TO_PATH)
+  // The option ids the first scheme binds, a key or user slot before a secret.
+  private val SLOTS = List("key", "token", "user", "id", "pass", "secret")
+  private lazy val BOUND: List[String] = slotIds(schemes().headOption.orNull)
+
+  private lazy val ENTRIES: List[(String, OptionEntry)] = OptionUtility.OPTION.asScala.toList
+
+  // Each option by its id and by each path it was set at. An earlier path
+  // several options list names the one the first scheme binds, else the first.
+  private lazy val BYNAME: MLinkedHashMap[String, (String, OptionEntry)] = {
+    val out = MLinkedHashMap.empty[String, (String, OptionEntry)]
+    ENTRIES.foreach { case (id, entry) => out.put(id, (id, entry)) }
+    val claims = (id: String) => if (BOUND.contains(id)) 0 else 1
+    ENTRIES.sortBy { case (id, entry) => (claims(id), entry.slot) }.foreach { case (id, entry) =>
+      entry.was.foreach(was => if (!out.get(was).exists(_._2.active)) out.put(was, (id, entry)))
+    }
+    out
+  }
+
+  private lazy val NAMES: List[String] = BYNAME.keys.toList
+
+  // The earlier names a message can quote: camel-cased or dotted, never a word.
+  private lazy val QUOTED: List[String] = NAMES
+    .filter(name => name != BYNAME(name)._1 && "[A-Z.]".r.findFirstIn(name).isDefined)
+    .sortBy(-_.length)
+
+  // A feature's option by the key its source reads, where no id or earlier
+  // path names it.
+  private lazy val BYKEY: Map[String, String] = ENTRIES.collect {
+    case (id, entry) if entry.active && entry.feature != null &&
+        !BYNAME.contains("feature." + entry.feature + "." + entry.key) =>
+      ("feature." + entry.feature + "." + entry.key) -> id
+  }.toMap
+
+  // Where this SDK sets an option a test names by its id or by a path it was
+  // set at, and back. A name no option has, beneath one that has, follows it.
+  def pathOf(name: String): String =
+    NAMES.filter(n => name == n || name.startsWith(n + ".")).sortBy(-_.length).headOption match {
+      case Some(head) => BYNAME(head)._2.path + name.substring(head.length)
+      case None => renamed(name, TO_PATH)
+    }
 
   def homeOf(path: String): String = renamed(path, TO_HOME)
+
+  // The options that give a scheme, the first by default, a credential, at
+  // their ids: its first slot takes value, its second second.
+  def credential(value: Object, second: Object = null, scheme: JMap[String, Object] = null): JMap[String, Object] = {
+    val opts = new LinkedHashMap[String, Object]()
+    (if (scheme == null) BOUND else slotIds(scheme)).zipWithIndex.foreach { case (id, i) =>
+      val v = if (0 == i) value else if (1 == i) second else null
+      if (v != null) place(opts, id, v)
+    }
+    opts
+  }
+
+  // A value at a dotted path, merged with a map already there unless it replaces it.
+  def place(node: JMap[String, Object], path: String, value: Object, replace: Boolean = false): Unit = {
+    val keys = path.split("\\.", -1)
+    var at = node
+    for (key <- keys.init) {
+      if (!at.get(key).isInstanceOf[JMap[?, ?]]) at.put(key, new LinkedHashMap[String, Object]())
+      at = at.get(key).asInstanceOf[JMap[String, Object]]
+    }
+    (at.get(keys.last), value) match {
+      case (here: JMap[_, _], over: JMap[_, _]) if !replace =>
+        val merged = new LinkedHashMap[String, Object](here.asInstanceOf[JMap[String, Object]])
+        merged.putAll(over.asInstanceOf[JMap[String, Object]])
+        at.put(keys.last, merged)
+      case _ => at.put(keys.last, value)
+    }
+  }
+
+  private def kindOf(value: Object): String = value match {
+    case null => "null"
+    case _: JList[_] => "list"
+    case _: JMap[_, _] => "map"
+    case _: String => "string"
+    case _: java.lang.Number => "number"
+    case _: java.lang.Boolean => "boolean"
+    case _ => "object"
+  }
+
+  private def number(text: String): Object =
+    text.toLongOption.map(n => java.lang.Long.valueOf(n): Object)
+      .orElse(text.toDoubleOption.map(n => java.lang.Double.valueOf(n): Object))
+      .getOrElse(java.lang.Double.valueOf(Double.NaN))
+
+  // A value a corpus case gives in an earlier form, given to `into` in today's:
+  // true where it was one. A map replaced a scalar where it holds keys no option
+  // has; a number sets each leaf of the map that replaced it; a string sets a
+  // list of its comma-separated parts, or a number; null switches it off.
+  private def former(name: String, value: Object, into: (String, Object) => Unit): Boolean = {
+    val kind = kindOf(value)
+    val map = "map" != kind || value.asInstanceOf[JMap[String, Object]].keySet().asScala.exists(key =>
+      !NAMES.exists(n => n == name + "." + key || n.startsWith(name + "." + key + ".")))
+    ENTRIES.find { case (_, entry) => entry.earlier != null &&
+        (name == entry.earlier.at || pathOf(name) == entry.earlier.at) && kind == entry.earlier.from && map } match {
+      case None => false
+      case Some((id, entry)) =>
+        if ("option_moved" == entry.earlier.code) into(id, value)
+        else if ("null" == kind) into(name + ".active", java.lang.Boolean.FALSE)
+        else if (id != name) {
+          ENTRIES.filter { case (other, e) => e.active && other.startsWith(name + ".") }
+            .foreach { case (other, _) => into(other, value) }
+        }
+        else if (entry.default.isInstanceOf[JList[?]]) {
+          val parts = new ArrayList[Object]()
+          String.valueOf(value).split(",").map(_.trim).filter(_.nonEmpty).foreach(parts.add)
+          into(id, parts)
+        }
+        else into(id, number(String.valueOf(value).trim))
+        true
+    }
+  }
+
+  // The options a corpus case writes, where this SDK sets them: each named by
+  // its id or a path it was set at, in today's form; one this SDK does not
+  // take, a retired one among them, is left out. A feature's options in the
+  // array form of `feature` stay in its entry.
+  def translated(opts: JMap[String, Object]): JMap[String, Object] = {
+    val out = new LinkedHashMap[String, Object]()
+    def visit(node: JMap[String, Object], prefix: String, into: (String, Object) => Unit): Unit =
+      node.forEach { (key, value) =>
+        val name = if (prefix.isEmpty) key else prefix + "." + key
+        if (!former(name, value, into)) value match {
+          case m: JMap[_, _] if !m.isEmpty && NAMES.exists(_.startsWith(name + ".")) =>
+            visit(m.asInstanceOf[JMap[String, Object]], name, into)
+          case _ =>
+            if (!BYNAME.get(name).exists(!_._2.active)) into(name, value)
+        }
+      }
+    val at = (name: String) => pathOf(BYKEY.getOrElse(name, name))
+    val top = new LinkedHashMap[String, Object]()
+    if (opts != null) top.putAll(opts)
+    val feature = top.get("feature") match {
+      case list: JList[_] => list.asInstanceOf[JList[Object]]
+      case _ => null
+    }
+    if (feature != null) top.remove("feature")
+    visit(top, "", (name, value) => place(out, at(name), value))
+    if (feature != null) {
+      val own = (name: String) => pathOf("feature") + "." + name + "."
+      val items = new ArrayList[Object]()
+      feature.forEach {
+        case item: JMap[_, _] if item.get("name").isInstanceOf[String] =>
+          val name = item.get("name").asInstanceOf[String]
+          val entry = new LinkedHashMap[String, Object]()
+          entry.put("name", name)
+          val rest = new LinkedHashMap[String, Object](item.asInstanceOf[JMap[String, Object]])
+          rest.remove("name")
+          visit(rest, "feature." + name, (key, value) => {
+            val path = at(key)
+            if (path.startsWith(own(name))) place(entry, path.substring(own(name).length), value)
+            else place(out, path, value)
+          })
+          items.add(entry)
+        case other => items.add(other)
+      }
+      place(out, pathOf("feature"), items, true)
+    }
+    out
+  }
+
+  // A message naming an option by an earlier name, naming it as this SDK sets it.
+  def renamedText(text: String): String = QUOTED.foldLeft(text) { (out, name) =>
+    out.replaceAll("(?<![\\w.$])" + java.util.regex.Pattern.quote(name) + "(?![\\w$])",
+      java.util.regex.Matcher.quoteReplacement(BYNAME(name)._2.path))
+  }
 
   private def renamed(path: String, moves: List[(String, String)]): String =
     moves.filter(m => path == m._1 || path.startsWith(m._1 + ".")).maxByOption(_._1.length) match {
@@ -278,55 +444,71 @@ object SdkTestSupport {
     client
   }
 
-  // Whether a client of these options would sign: its scheme is one the hmac
-  // feature signs with.
-  def signs(opts: JMap[String, Object]): Boolean = {
-    val scope = new LinkedHashMap[String, Object]()
-    for (key <- List("auth", "server", "base")) if (opts != null && opts.containsKey(key)) scope.put(key, opts.get(key))
-    val schemes: List[JMap[String, Object]] = Config.sharedConfig().get("schemes") match {
-      case l: JList[_] => l.toArray.toList.collect { case m: JMap[_, _] => m.asInstanceOf[JMap[String, Object]] }
-      case _ => Nil
-    }
-    val name = OptionUtility.walk(atHome(ProjectNameSDK.testSDK(null, atPath(scope)).optionsMap()), "auth.scheme")
-    schemes.exists(s => name != null && name == s.get("name") && "hmac" == s.get("kind"))
+  private def schemes(): List[JMap[String, Object]] = Config.sharedConfig().get("schemes") match {
+    case l: JList[_] => l.toArray.toList.collect { case m: JMap[_, _] => m.asInstanceOf[JMap[String, Object]] }
+    case _ => Nil
   }
 
+  // A scheme's options by slot, the credential's slot first.
+  def slotIds(scheme: JMap[String, Object]): List[String] =
+    (if (scheme == null) null else Helpers.toMapAny(scheme.get("slot"))) match {
+      case null => Nil
+      case slots => slots.asScala.toList.sortBy(slot => SLOTS.indexOf(slot._1)).map(slot => String.valueOf(slot._2))
+    }
+
+  // The scheme a client of these options (at their paths) uses.
+  def schemeOf(opts: JMap[String, Object] = null): JMap[String, Object] = {
+    val scope = new LinkedHashMap[String, Object]()
+    for (id <- List("auth.active", "auth.scheme", "server.name", "base")) {
+      val v = OptionUtility.walk(opts, pathOf(id))
+      if (v != null) place(scope, pathOf(id), v)
+    }
+    val name = OptionUtility.walk(ProjectNameSDK.testSDK(null, scope).options(), pathOf("auth.scheme"))
+    if (name == null) null else schemes().find(s => name == s.get("name")).orNull
+  }
+
+  // Whether a client of these options would sign.
+  def signs(opts: JMap[String, Object]): Boolean = {
+    val scheme = schemeOf(opts)
+    scheme != null && "hmac" == scheme.get("kind")
+  }
+
+  // The kinds of scheme that place a credential, and those that send it as given.
+  val PLACING: List[String] = List("apikey", "bearer", "basic")
+  val RAW: List[String] = List("apikey", "bearer")
+
+  // Why a test of where the credential goes skips: no scheme places one where
+  // the client signs, or each that does encodes the key a raw case sends as given.
   val UNKEYED: String = "a client of these options signs, and this SDK declares" +
     " no scheme placing a credential where its primary does"
+  val UNRAW: String = "this SDK declares no scheme sending a key as given where its primary" +
+    " places one"
 
-  // A test of where the credential goes needs a scheme that places one. Where
-  // a client of these options would sign, they are pinned to the first
-  // declared scheme placing a key where the primary does; null where there is
-  // none.
-  def keyed(opts: JMap[String, Object]): JMap[String, Object] = {
-    val out = new LinkedHashMap[String, Object]()
-    if (opts != null) out.putAll(opts)
-    if (!signs(out)) out
-    else {
-      val config = Config.sharedConfig()
-      val schemes: List[JMap[String, Object]] = config.get("schemes") match {
-        case l: JList[_] => l.toArray.toList.collect { case m: JMap[_, _] => m.asInstanceOf[JMap[String, Object]] }
-        case _ => Nil
+  // A test of where the credential goes needs a scheme of one of `kinds`.
+  // Options whose client would use another are pinned to the first declared
+  // scheme of those kinds placing it where the primary does, each credential
+  // moved to the option of the same slot there; null where there is none.
+  def keyed(opts: JMap[String, Object], kinds: List[String] = PLACING): JMap[String, Object] = {
+    val out = copy(if (opts == null) new LinkedHashMap[String, Object]() else opts).asInstanceOf[JMap[String, Object]]
+    val chosen = schemeOf(out)
+    if (chosen == null || kinds.contains(chosen.get("kind"))) return out
+    val all = schemes()
+    def where(scheme: JMap[String, Object]): Object =
+      (if (scheme == null) null else Helpers.toMapAny(scheme.get("auth"))) match {
+        case null => "header"
+        case auth => Option(auth.get("in")).getOrElse("header")
       }
-      val primary = placement(OptionUtility.walk(atHome(Helpers.toMapAny(config.get("options"))), "auth"))
-      schemes.find(s => "hmac" != s.get("kind") && primary == placement(s.get("auth"))) match {
-        case Some(scheme) =>
-          val auth = new LinkedHashMap[String, Object]()
-          out.get("auth") match {
-            case m: JMap[_, _] => auth.putAll(m.asInstanceOf[JMap[String, Object]])
-            case _ =>
-          }
-          auth.put("scheme", scheme.get("name"))
-          out.put("auth", auth)
-          out
-        case None => null
-      }
+    all.find(s => kinds.contains(s.get("kind")) && where(s) == where(all.headOption.orNull)) match {
+      case None => null
+      case Some(scheme) =>
+        val to = slotIds(scheme)
+        val values = slotIds(chosen).map(id => take(out, OptionUtility.OPTION.get(id).path.split("\\.", -1)))
+        place(out, pathOf("auth.scheme"), scheme.get("name"))
+        values.zipWithIndex.foreach { case (v, i) =>
+          if ((v ne ABSENT) && i < to.size) place(out, OptionUtility.OPTION.get(to(i)).path, v)
+        }
+        out
     }
-  }
-
-  private def placement(auth: Object): Object = auth match {
-    case m: JMap[_, _] if m.get("in") != null => m.get("in").asInstanceOf[Object]
-    case _ => "header"
   }
 
   // A client that would sign is refused while the signer is off, so where

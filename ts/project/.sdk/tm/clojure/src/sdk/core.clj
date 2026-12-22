@@ -188,12 +188,6 @@
 ;; ctx.make_error(code, msg)
 (defn ctx-error [ctx code msg] (make-error-obj code msg ctx))
 
-;; Whether a comma-separated allow option names the item: whole names, any case.
-(defn allowed? [names item]
-  (and (string? names) (string? item) (not= "" item)
-       (boolean (some #(.equalsIgnoreCase ^String (str/trim %) ^String item)
-                      (str/split names #"," -1)))))
-
 ;; ---------------------------------------------------------------------------
 ;; Client accessors. A client is a plain map holding atoms (so it is shared by
 ;; reference; the atoms carry the mutable slots).
@@ -203,7 +197,7 @@
 (defn client-set-mode! [client m] (reset! (:mode client) m))
 (defn client-features [client] (:features client)) ;; atom of vector
 ;; A copy of what the caller set: the client's own map, made at construction.
-(defn client-options-map [client]
+(defn client-options [client]
   (let [held (or (:_options client) (:options client))
         o (vs/clone (when (instance? clojure.lang.IDeref held) @held))]
     (if (vs/ismap o) o (vs/jm))))
@@ -558,17 +552,25 @@
 
 (defn- normkey [k] (str/replace (str/lower-case (keyname k)) #"[-_]" ""))
 
-(defn- splitkeys [keys]
-  (->> (str/split (str (or keys "")) #"\s*,\s*") (map normkey) (remove empty?) vec))
+(defn clean-values [values]
+  (if (instance? java.util.List values) (filterv string? values) []))
 
-(defn splitvalues [values]
-  (if (or (vs/islist values) (sequential? values))
-    (filterv string? (vec values))
-    (->> (str/split (str (or values "")) #"\s*,\s*") (remove empty?) vec)))
+(defn- clean-keys [keys]
+  (->> (clean-values keys) (map normkey) (remove empty?) vec))
 
-(defn- count-opt [v dflt]
-  (let [n (try (long (Math/floor (Double/parseDouble (str v)))) (catch Exception _ nil))]
-    (if (and n (<= 0 n)) n dflt)))
+(defn- clean-count [v dflt]
+  (if (and (number? v) (not (and (float? v) (Double/isInfinite (double v))))
+           (== v (Math/floor (double v))) (<= 0 v))
+    (long v)
+    dflt))
+
+;; Each clean setting's default: the table's where the spec holds a type, else the spec's.
+(defn clean-defaults []
+  (into {} (for [k ["active" "keys" "values" "mask" "hint" "min"]]
+             (let [entry (OPTION (str "clean." k))]
+               [k (if (contains? entry :default)
+                    (:default entry)
+                    (vs/getpath @optspec-parsed (or (:path entry) (str "clean." k))))]))))
 
 ;; The clean registry: a java.util.Map, held on the context as :cleancfg,
 ;; whose `values` list can be replaced after make-options - features
@@ -577,24 +579,22 @@
 (defn make-clean-config [cleanopts]
   (let [o (fn [k] (mget cleanopts k))
         keys (vs/jt)]
-    (doseq [k (splitkeys (o "keys"))] (.add ^java.util.List keys k))
+    (doseq [k (clean-keys (o "keys"))] (.add ^java.util.List keys k))
     (doto (java.util.concurrent.ConcurrentHashMap.)
       (.put "active" (not= false (o "active")))
       (.put "keys" keys)
       (.put "values" (vs/jt))
       (.put "mask" (let [m (o "mask")] (if (string? m) m "[redacted]")))
-      (.put "hint" (count-opt (o "hint") 0))
-      (.put "min" (max 1 (count-opt (o "min") 4))))))
+      (.put "hint" (clean-count (o "hint") 0))
+      (.put "min" (max 1 (clean-count (o "min") 4))))))
 
 ;; A context without a registry (make-error accepts a bare one) still masks
-;; by the schema defaults, read where the option records put them.
+;; by the defaults.
 (defn- clean-config [ctx]
   (let [cfg (when (instance? clojure.lang.IDeref ctx) (oget ctx :cleancfg))]
     (if (vs/ismap cfg)
       cfg
-      (make-clean-config
-        (into {} (for [k ["active" "keys" "mask" "hint" "min"]]
-                   [k (vs/getpath @optspec-parsed (or (:path (OPTION (str "clean." k))) (str "clean." k)))]))))))
+      (make-clean-config (clean-defaults)))))
 
 ;; The encoded forms a value travels in.
 (defn- clean-forms [^String value]
@@ -1757,7 +1757,7 @@
             [nil (ctx-error ctx "point_op_allow"
                             (str "Operation \"" (op-name op) (when action (str ":" action))
                                  "\" not allowed by SDK option " (:path (OPTION "allow.op")) " value: \""
-                                 (if (string? given) given "") "\""))])
+                                 (listed given) "\""))])
           (zero? (vs/size (op-points op)))
           [nil (ctx-error ctx "point_no_points"
                           (str "Operation \"" (op-name op) "\" has no endpoint definitions."))]
@@ -1909,7 +1909,7 @@
           [nil (ctx-error ctx "spec_method_allow"
                           (str "Method \"" (oget spec :method) "\" not allowed by SDK option "
                                (:path (OPTION "allow.method")) " value: \""
-                               (if (string? allow-method) allow-method "") "\""))]
+                               (listed allow-method) "\""))]
           (do
             (oset! spec :params (ucall ctx :prepare-params))
             (oset! spec :query (ucall ctx :prepare-query))

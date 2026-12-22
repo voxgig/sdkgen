@@ -121,7 +121,7 @@ public class ProjectNameSDK
         _utility.FeatureHook(_rootctx, "PostConstruct");
     }
 
-    public Dictionary<string, object?> OptionsMap()
+    public Dictionary<string, object?> Options()
     {
         return global::Voxgig.Struct.StructUtils.Clone(_options) as Dictionary<string, object?>
             ?? new Dictionary<string, object?>();
@@ -163,12 +163,12 @@ public class ProjectNameSDK
         if (!global::ProjectNameSdk.Util.SdkOption.Allows(global::ProjectNameSdk.Util.SdkOption.Option(ctx,
             global::ProjectNameSdk.Util.SdkOption.DERIVED.AllowMethod), method))
         {
-            var allowMethod = global::ProjectNameSdk.Util.SdkOption.Option(ctx,
-                global::ProjectNameSdk.Util.SdkOption.OPTION["allow.method"]);
+            var allowMethod = global::ProjectNameSdk.Util.SdkOption.ListText(global::ProjectNameSdk.Util.SdkOption.Option(ctx,
+                global::ProjectNameSdk.Util.SdkOption.OPTION["allow.method"]));
             throw ctx.MakeError("spec_method_allow",
                 "Method \"" + method + "\" not allowed by SDK option " +
                 global::ProjectNameSdk.Util.SdkOption.Path("allow.method") + " value: \"" +
-                (allowMethod as string ?? "") + "\"");
+                allowMethod + "\"");
         }
 
         var pathParams = global::ProjectNameSdk.Util.SdkUtility.DirectParams(ctx, path,
@@ -252,8 +252,8 @@ public class ProjectNameSDK
 
     private Dictionary<string, object?> OpDenied(string op)
     {
-        var allow = global::ProjectNameSdk.Util.SdkOption.Option(_rootctx,
-            global::ProjectNameSdk.Util.SdkOption.OPTION["allow.op"]) as string ?? "";
+        var allow = global::ProjectNameSdk.Util.SdkOption.ListText(global::ProjectNameSdk.Util.SdkOption.Option(_rootctx,
+            global::ProjectNameSdk.Util.SdkOption.OPTION["allow.op"]));
         return new Dictionary<string, object?>
         {
             ["ok"] = false,

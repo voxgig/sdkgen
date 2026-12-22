@@ -31,6 +31,33 @@ let moved_to (at : string) : string =
   |> List.sort compare
   |> String.concat " or "
 
+(* Each key the table moves, retires or finds unused, in slot order, each path
+ * once: an unused credential's own path and each former path no active option
+ * lists, with the reason of the first entry to list it. Each is the path, the
+ * code its refusal carries, and its words. *)
+let refused_keys () : (string * string * string) list =
+  let retired_words (e : option_entry) reason =
+    "the " ^ e.oe_path ^ " option is retired" ^ (if reason = "" then "" else ": " ^ reason) in
+  List.fold_left (fun keys (e : option_entry) ->
+      let listed at = List.exists (fun (k, _, _) -> k = at) keys in
+      let moved = if not e.oe_active then [] else
+          List.map (fun was ->
+              (was, "option_moved", "the " ^ was ^ " option has moved: set " ^ moved_to was ^ " instead"))
+            e.oe_was in
+      let unused = match e.oe_unused with
+        | Some reason ->
+          List.fold_left (fun acc at ->
+              if moved_to at <> "" || listed at || List.exists (fun (k, _, _) -> k = at) acc then acc
+              else acc @ [(at, "option_unused", "the " ^ at ^ " option is not used: " ^ reason)])
+            [] (e.oe_path :: e.oe_was)
+        | None -> [] in
+      keys @ moved
+      @ (match e.oe_retired with
+          | Some reason -> [(e.oe_path, "option_retired", retired_words e reason)]
+          | None -> [])
+      @ unused)
+    [] (Array.to_list Sdk_option.entries)
+
 let query_has (url : string) (name : string) : bool =
   match String.index_opt url '?' with
   | None -> false
@@ -215,13 +242,14 @@ let () =
       let two = made "https://two.example.test" in
       check "shared config: clients of other options hold it too"
         (config_of one == shared && config_of two == shared);
-      let base_of client = getp (at_home (client_options_map client)) "base" in
+      let base_of client = getp (at_home (client_options client)) "base" in
       check_vstr "shared config: the first client's base" (base_of one) "https://one.example.test";
       check_vstr "shared config: the second client's base" (base_of two) "https://two.example.test";
       check "shared config: making clients changes nothing in it" (veq shared (Sdk_config.make_config ())))
 
-(* Each option the model moved, retired or requires: set where it was, set at
- * all, or left unset, construction is refused, naming where it is set now. *)
+(* Each option the model moved, retired, finds unused or requires: set where it
+ * was, set at all, or left unset, construction is refused, naming where it is
+ * set now or why it is not used. *)
 let () =
   test "construction.refuses an option where it was" (fun () ->
       let off () = at_path (jo [("auth", auth_off ())]) in
@@ -240,7 +268,7 @@ let () =
       let entries = Array.to_list Sdk_option.entries in
       let moved = ref 0 and retired = ref 0 in
       List.iter (fun (e : option_entry) ->
-          List.iter (fun was ->
+          if e.oe_active then List.iter (fun was ->
               let given = off () in
               ignore (setpath given (Str was) (Str "x"));
               (match refusal given with
@@ -251,7 +279,8 @@ let () =
                  let named = List.find_opt (fun (at, now) ->
                      substr_contains err.err_msg ("the " ^ at ^ " option has moved: set " ^ now ^ " instead"))
                      (List.concat_map (fun (o : option_entry) ->
-                          List.map (fun at -> (at, moved_to at)) o.oe_was) entries) in
+                          if o.oe_active then List.map (fun at -> (at, moved_to at)) o.oe_was else [])
+                         entries) in
                  (match named with
                   | Some (at, _) -> check_str ("options: " ^ was ^ ": " ^ err.err_msg) at was
                   | None -> failwith ("options: " ^ was ^ ": " ^ err.err_msg)));
@@ -264,27 +293,23 @@ let () =
               ["the " ^ e.oe_path ^ " option is retired" ^ (if reason = "" then "" else ": " ^ reason)];
             incr retired
           | None -> ()) entries;
+      let unused = List.filter (fun (_, code, _) -> code = "option_unused") (refused_keys ()) in
+      List.iter (fun (at, code, said) ->
+          let given = off () in
+          ignore (setpath given (Str at) (Str "x"));
+          refused given code [said]) unused;
       let required = List.filter (fun (e : option_entry) -> e.oe_required) entries in
       (match required with
        | first :: _ -> refused (off ()) "option_required" ["the " ^ first.oe_path ^ " option is required"]
        | [] -> ());
-      Printf.printf "options: refused %d moved, %d retired, %d required\n"
-        !moved !retired (List.length required))
+      Printf.printf "options: refused %d moved, %d retired, %d unused, %d required\n"
+        !moved !retired (List.length unused) (List.length required))
 
 (* Of several keys a caller may not set, construction names the deepest, and
  * of keys as deep, the first in slot order. *)
 let () =
   test "construction.of several refused keys the deepest is named" (fun () ->
-      let keys = List.concat_map (fun (e : option_entry) ->
-          List.map (fun was ->
-              (was, "option_moved", "the " ^ was ^ " option has moved: set " ^ moved_to was ^ " instead"))
-            e.oe_was
-          @ (match e.oe_retired with
-              | Some reason ->
-                [(e.oe_path, "option_retired",
-                  "the " ^ e.oe_path ^ " option is retired" ^ (if reason = "" then "" else ": " ^ reason))]
-              | None -> []))
-          (Array.to_list Sdk_option.entries) in
+      let keys = refused_keys () in
       let depth path = List.length (String.split_on_char '.' path) in
       (* The deeper key is set, and the shallower beside it unless the deeper
        * sits beneath it. *)
@@ -307,9 +332,9 @@ let () =
       Printf.printf "options: of keys set together, refused the deeper of %d pair(s) and the first of %d as deep\n"
         !deeper !level)
 
-(* What a caller can write into: the copy client_options_map hands out and the
+(* What a caller can write into: the copy client_options hands out and the
  * root context's options, at any depth. None of it reaches a request or
- * client_options_map, and neither field takes an assignment. *)
+ * client_options, and neither field takes an assignment. *)
 let () =
   test "construction.a write into the options changes no request" (fun () ->
       let sent = ref [] in
@@ -324,7 +349,7 @@ let () =
       let root (client : sdk_client) = match client.cl_rootctx with
         | Some ctx -> ctx | None -> failwith "options: a client has no root context" in
       let holders = [
-        ("the copy client_options_map hands out", (fun (c : sdk_client) -> client_options_map c));
+        ("the copy client_options hands out", (fun (c : sdk_client) -> client_options c));
         ("the root context's options", (fun c -> (root c).c_options)) ] in
       let writes = [
         ("a header added inside the headers map", path_of "headers" ^ ".x-written", "written");
@@ -347,13 +372,13 @@ let () =
               check_str (label ^ ": the request goes to the base built with") url (before ^ "/written");
               check (label ^ ": the header built with is sent") (List.assoc_opt "x-kept" headers = Some "kept");
               check (label ^ ": a header written in is sent") (not (List.mem_assoc "x-written" headers));
-              let read = at_home (client_options_map client) in
-              check_vstr (label ^ ": client_options_map reads the base built with") (getp read "base") before;
-              check (label ^ ": client_options_map reads a header written in")
+              let read = at_home (client_options client) in
+              check_vstr (label ^ ": client_options reads the base built with") (getp read "base") before;
+              check (label ^ ": client_options reads a header written in")
                 (getp (getp read "headers") "x-written" = Noval))
             writes)
         holders;
-      print_endline "options: 2 writes into the copy client_options_map hands out and 2 into the root context's, no request changed")
+      print_endline "options: 2 writes into the copy client_options hands out and 2 into the root context's, no request changed")
 
 (* An invalid option is refused with the struct port's own validation message. *)
 let () =
@@ -424,6 +449,54 @@ let () =
           (not (substr_contains e.err_msg canary));
         check ("server variable: the base URL is masked: " ^ e.err_msg)
           (substr_contains e.err_msg "https://user:[redacted]@api.example.test/bot{zzvar}"))
+
+(* A server the caller names gives the base its URL, filled from its own
+ * variables beneath the caller's, and only those; a name the API does not
+ * declare is refused. *)
+let () =
+  test "construction.a server named by the caller" (fun () ->
+      let servers = match getp (Sdk_config.make_config ()) "servers" with List r -> !r | _ -> [] in
+      let filled url vars =
+        let b = Buffer.create (String.length url) in
+        let i = ref 0 in
+        while !i < String.length url do
+          (match url.[!i], String.index_from_opt url !i '}' with
+           | '{', Some j ->
+             let name = String.sub url (!i + 1) (j - !i - 1) in
+             Buffer.add_string b (match getp vars name with
+                 | Str v when v <> "" -> v
+                 | _ -> "test-" ^ name);
+             i := j + 1
+           | c, _ -> Buffer.add_char b c; incr i)
+        done;
+        Buffer.contents b in
+      let named = ref 0 in
+      List.iter (fun sv ->
+          match getp sv "name" with
+          | Str name ->
+            let label = "server " ^ name ^ ": " in
+            let own = getp sv "variables" in
+            let client = Sdk_client.make (at_path (jo [
+                ("test", jo [("active", Bool true)]);
+                ("server", jo [("name", Str name); ("variable", jo [("zzown", Str "Z1")])])])) in
+            let resolved = at_home (client_options client) in
+            let vars = getpath_s resolved "server.variable" in
+            check_vstr (label ^ "the caller's variable") (getp vars "zzown") "Z1";
+            let keys = match vars with Map m -> List.map fst m.entries | _ -> [] in
+            List.iter (fun k ->
+                if k <> "zzown" then check_vstr (label ^ "its own " ^ k) (getp vars k) (text (getp own k)))
+              keys;
+            let count = match own with Map m -> List.length m.entries | _ -> 0 in
+            check (label ^ "only its own variables") (count + 1 = List.length keys);
+            check_vstr (label ^ "the base") (getp resolved "base") (filled (text (getp sv "url")) vars);
+            incr named
+          | _ -> ()) servers;
+      (match Sdk_client.make (at_path (jo [
+           ("test", jo [("active", Bool true)]);
+           ("server", jo [("name", Str "zznone")])])) with
+       | _ -> failwith "server: a name the API does not declare built a client"
+       | exception Sdk_error_exc e -> check_str ("server: " ^ e.err_msg) e.err_code "server_unknown");
+      Printf.printf "server variable: %d named server(s) gave the base and only their own variables\n" !named)
 
 (* test.active puts a client in test mode as Sdk_client.test does: the test
  * feature on, so the mock answers. *)

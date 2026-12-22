@@ -87,7 +87,8 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
 function renderHeader(spec: AuthSpec, head: string): string {
   return head + (spec.basic ? `import base64
 ` : '') + `from ${spec.pkg}.utility.voxgig_struct import voxgig_struct as vs
-from ${spec.pkg}.utility.option import DERIVED, OPTION, option, option_at, secrets_active
+from ${spec.pkg}.utility.option import (
+    OPTION, auth_scheme, option, option_at, secrets_active, slot_option)
 from ${spec.pkg}.utility.param import call_args
 ` + typed(spec) + `
 
@@ -118,11 +119,13 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
         _credential_mark(ctx, True)
         return spec, None
 
-    # Public APIs that need no auth omit the options.auth block entirely.
-    if option(ctx, OPTION["auth"]) is None:
+    # A client with auth switched off sends no credential.
+    if option(ctx, OPTION["auth.active"]) is False:
         headers.pop(HEADER_AUTH, None)
         _credential_mark(ctx, False)
         return spec, None
+
+    scheme = auth_scheme(ctx)
 ` + signedBlock(spec, 'headers.pop(HEADER_AUTH, None)') + `
     name = _auth_name(ctx)
 
@@ -130,20 +133,20 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
     if name != HEADER_AUTH:
         headers.pop(HEADER_AUTH, None)
 
-    apikey = ${credentialRead(spec)}
+    cred = ${credentialRead(spec)}
 ` + basicBlock(spec) + `
-    sent = not (apikey is None or apikey == "")
+    sent = not (cred is None or cred == "")
     if sent:
         auth_prefix = ""
         ap = option(ctx, OPTION["auth.prefix"])
         if isinstance(ap, str):
             auth_prefix = ap
-        apikey_val = ""
-        if isinstance(apikey, str):
-            apikey_val = apikey
+        cred_val = ""
+        if isinstance(cred, str):
+            cred_val = cred
         # Empty prefix (raw apiKey credential) must not add a leading space.
         headers[name] = (
-            auth_prefix + " " + apikey_val if auth_prefix else apikey_val
+            auth_prefix + " " + cred_val if auth_prefix else cred_val
         )
     else:
         headers.pop(name, None)
@@ -163,17 +166,15 @@ function basicBlock(spec: AuthSpec): string {
   if (!spec.basic) return ''
 
   return `
-    # True HTTP Basic Auth joins the two credentials, base64-encoded - a single
-    # token in the header (the branch below) can never authenticate against
-    # an API that actually checks \`Authorization: Basic base64(user:pass)\`.
-    # The password may be empty (RFC 7617): Lob, for one, documents the key as
-    # the user with a blank password (\`curl -u key:\`).
-    if option(ctx, OPTION["auth.basic"]) is True:
-        secret = option(ctx, OPTION["password"])
-        no_apikey = apikey is None or apikey == ""
+    # HTTP Basic joins the user and the password, base64-encoded. The password
+    # may be empty (RFC 7617): Lob, for one, documents the key as the user with
+    # a blank password (\`curl -u key:\`).
+    if "basic" == vs.getprop(scheme, "kind"):
+        secret = slot_option(ctx, scheme, "pass")
+        no_cred = cred is None or cred == ""
         no_secret = secret is None or secret == ""
 
-        if no_apikey:
+        if no_cred:
             headers.pop(name, None)
         else:
             auth_prefix = ""
@@ -181,7 +182,7 @@ function basicBlock(spec: AuthSpec): string {
             if isinstance(ap, str):
                 auth_prefix = ap
             b64 = base64.b64encode(
-                (str(apikey) + ":" + ("" if no_secret else str(secret))).encode("utf-8")
+                (str(cred) + ":" + ("" if no_secret else str(secret))).encode("utf-8")
             ).decode("ascii")
             # The joined, encoded pair is a wire form neither credential's
             # own registration covers.
@@ -190,7 +191,7 @@ function basicBlock(spec: AuthSpec): string {
                 auth_prefix + " " + b64 if auth_prefix else b64
             )
 
-        _credential_mark(ctx, not no_apikey)
+        _credential_mark(ctx, not no_cred)
         return spec, None
 `
 }
@@ -199,7 +200,7 @@ function basicBlock(spec: AuthSpec): string {
 // The hmac feature writes a signing scheme's credential on each attempt.
 function signedBlock(spec: AuthSpec, clear: string): string {
   return !spec.signed ? '' : `
-    if "hmac" == vs.getprop(option(ctx, DERIVED["scheme"]), "kind"):
+    if "hmac" == vs.getprop(scheme, "kind"):
         ${clear}
         return spec, None
 `
@@ -208,7 +209,8 @@ function signedBlock(spec: AuthSpec, clear: string): string {
 
 function renderQuery(spec: AuthSpec, head: string): string {
   return head + `from ${spec.pkg}.utility.voxgig_struct import voxgig_struct as vs
-from ${spec.pkg}.utility.option import DERIVED, OPTION, option, option_at, secrets_active
+from ${spec.pkg}.utility.option import (
+    OPTION, auth_scheme, option, option_at, secrets_active, slot_option)
 ` + typed(spec) + `
 QUERY_AUTH = ${pystr(spec.name)}
 
@@ -221,11 +223,13 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
 
     query = spec.query
 
-    # Public APIs that need no auth omit the options.auth block entirely.
-    if option(ctx, OPTION["auth"]) is None:
+    # A client with auth switched off sends no credential.
+    if option(ctx, OPTION["auth.active"]) is False:
         query.pop(QUERY_AUTH, None)
         _credential_mark(ctx, False)
         return spec, None
+
+    scheme = auth_scheme(ctx)
 ` + signedBlock(spec, 'query.pop(QUERY_AUTH, None)') + `
     name = _auth_name(ctx)
 
@@ -233,17 +237,17 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
     if name != QUERY_AUTH:
         query.pop(QUERY_AUTH, None)
 
-    apikey = ${credentialRead(spec)}
+    cred = ${credentialRead(spec)}
 
-    sent = not (apikey is None or apikey == "")
+    sent = not (cred is None or cred == "")
     if sent:
-        apikey_val = ""
-        if isinstance(apikey, str):
-            apikey_val = apikey
+        cred_val = ""
+        if isinstance(cred, str):
+            cred_val = cred
         # NO PREFIX IN A QUERY STRING. \`?${spec.name}=Bearer%20abc\` is not a
         # thing any API reads: the prefix is a header convention, so it is
         # dropped here deliberately rather than silently concatenated.
-        query[name] = apikey_val
+        query[name] = cred_val
     else:
         query.pop(name, None)
 
@@ -255,7 +259,8 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
 
 function renderCookie(spec: AuthSpec, head: string): string {
   return head + `from ${spec.pkg}.utility.voxgig_struct import voxgig_struct as vs
-from ${spec.pkg}.utility.option import DERIVED, OPTION, option, option_at, secrets_active
+from ${spec.pkg}.utility.option import (
+    OPTION, auth_scheme, option, option_at, secrets_active, slot_option)
 from ${spec.pkg}.utility.prepare_headers import cookie_keep
 ` + typed(spec) + `
 
@@ -299,11 +304,13 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
 
     headers = spec.headers
 
-    # Public APIs that need no auth omit the options.auth block entirely.
-    if option(ctx, OPTION["auth"]) is None:
+    # A client with auth switched off sends no credential.
+    if option(ctx, OPTION["auth.active"]) is False:
         _apply_cookie(headers, COOKIE_AUTH, None)
         _credential_mark(ctx, False)
         return spec, None
+
+    scheme = auth_scheme(ctx)
 ` + signedBlock(spec, '_apply_cookie(headers, COOKIE_AUTH, None)') + `
     name = _auth_name(ctx)
 
@@ -311,16 +318,16 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
     if name != COOKIE_AUTH:
         _apply_cookie(headers, COOKIE_AUTH, None)
 
-    apikey = ${credentialRead(spec)}
+    cred = ${credentialRead(spec)}
 
-    sent = not (apikey is None or apikey == "")
+    sent = not (cred is None or cred == "")
     if sent:
-        apikey_val = ""
-        if isinstance(apikey, str):
-            apikey_val = apikey
+        cred_val = ""
+        if isinstance(cred, str):
+            cred_val = cred
         # NO PREFIX IN A COOKIE either - a cookie carries a bare
         # \`name=value\` pair, not a header's scheme-prefixed credential.
-        _apply_cookie(headers, name, apikey_val)
+        _apply_cookie(headers, name, cred_val)
     else:
         _apply_cookie(headers, name, None)
 
@@ -354,19 +361,19 @@ def _auth_name(ctx: ${spec.Name}Context) -> str:
 
 
 function credentialRead(spec: AuthSpec): string {
-  return spec.secrets ? '_credential(ctx)' : 'option(ctx, OPTION["apikey"])'
+  return spec.secrets ? '_credential(ctx, scheme)' : 'slot_option(ctx, scheme)'
 }
 
 
 function credentialFn(spec: AuthSpec): string {
   return !spec.secrets ? '' : `
-def _credential(ctx: ${spec.Name}Context) -> Any:
+def _credential(ctx: ${spec.Name}Context, scheme: Any) -> Any:
     """What the secrets feature resolved or bought, else what the caller set."""
     secrets = getattr(ctx.client, "_secrets", None)
     held = None if secrets is None else secrets.credential()
     if isinstance(held, str) and "" != held:
         return held
-    return option(ctx, OPTION["apikey"])
+    return slot_option(ctx, scheme)
 
 `
 }
@@ -393,13 +400,13 @@ def _credential_mark(ctx: ${spec.Name}Context, sent: bool) -> None:
 `) + `    if sent:
         ctx.out["credential"] = {"sent": True}
         return
-    needs = vs.getprop(option(ctx, DERIVED["scheme"]), "needs")
+    needs = vs.getprop(auth_scheme(ctx), "needs")
     if not isinstance(needs, list):
         needs = vs.getprop(ctx.config, "needs")
     needs = list(needs) if isinstance(needs, list) else []
     unset = [need for need in needs
              if not isinstance(option_at(ctx, need), str) or "" == option_at(ctx, need)]
-    ctx.out["credential"] = {"sent": False, "off": option(ctx, OPTION["auth"]) is None,
+    ctx.out["credential"] = {"sent": False, "off": option(ctx, OPTION["auth.active"]) is False,
                              "needs": needs, "unset": unset}
 
 `

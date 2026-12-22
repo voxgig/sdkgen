@@ -185,10 +185,10 @@ defmodule ProjectName.ConstructionTest do
     end
   end
 
-  # The client reads its options once, from a map of its own that options_map
+  # The client reads its options once, from a map of its own that options/1
   # copies, and holds no options key beside it. Its maps are mutable nodes, so
   # each write below has an elixir form: a header added inside the headers of
-  # the copy options_map hands out and of the root context's, a replaced base,
+  # the copy options/1 hands out and of the root context's, a replaced base,
   # and a new map assigned to the root context's options. None changes a request.
   test "a write into the options changes no request" do
     {:ok, sent} = Agent.start_link(fn -> [] end)
@@ -224,7 +224,7 @@ defmodule ProjectName.ConstructionTest do
     end
 
     call.()
-    S.setprop(S.getpath(ProjectName.options_map(client), Omni.path_of("headers")), "x-probe-b", "2")
+    S.setprop(S.getpath(ProjectName.options(client), Omni.path_of("headers")), "x-probe-b", "2")
     call.()
     S.setprop(S.getpath(S.getprop(root, "options"), Omni.path_of("headers")), "x-probe-c", "3")
     call.()
@@ -237,7 +237,7 @@ defmodule ProjectName.ConstructionTest do
     call.()
 
     assert List.duplicate({URI.parse(@keyless_base).host, ["x-probe-a"]}, 5) == Agent.get(sent, & &1)
-    held = S.getpath(ProjectName.options_map(client), Omni.path_of("headers"))
+    held = S.getpath(ProjectName.options(client), Omni.path_of("headers"))
     assert ["x-probe-a"] == Enum.filter(S.keysof(held), &String.starts_with?(&1, "x-probe-"))
   end
 
@@ -297,16 +297,17 @@ defmodule ProjectName.ConstructionTest do
     refute String.contains?(ProjectName.Utility.clean(ProjectName.get_root_ctx(client), "CALLTOKEN01"), "CALLTOKEN01")
   end
 
-  # Each option the model moved, retired or requires: set where it was, set at
-  # all, or left unset, construction is refused, naming where it is set now.
+  # Each option the model moved, retired, finds unused or requires: set where it
+  # was, set at all, or left unset, construction is refused, naming where it is
+  # set now or why it is not used.
   test "an option where it was is refused" do
     off = fn -> Omni.at_path(S.jm(["auth", Omni.auth_off()])) end
-    moves = for entry <- O.entries(), at <- entry["was"] || [], do: at
+    moves = for entry <- O.entries(), entry["active"] == true, at <- entry["was"] || [], do: at
 
     {moved, retired} =
       Enum.reduce(O.entries(), {0, 0}, fn entry, {moved, retired} ->
         moved =
-          Enum.reduce(entry["was"] || [], moved, fn was, moved ->
+          Enum.reduce(if(entry["active"] == true, do: entry["was"] || [], else: []), moved, fn was, moved ->
             given = off.()
             S.setpath(given, was, "x")
             err = refusal(given) || flunk("the #{was} option was taken where it was")
@@ -329,6 +330,14 @@ defmodule ProjectName.ConstructionTest do
         end
       end)
 
+    unused = for {at, "option_unused", said} <- refused_keys(), do: {at, said}
+
+    for {at, said} <- unused do
+      given = off.()
+      S.setpath(given, at, "x")
+      refused_with(given, "option_unused", said)
+    end
+
     required = Enum.filter(O.entries(), &(&1["required"] == true))
 
     case required do
@@ -336,24 +345,14 @@ defmodule ProjectName.ConstructionTest do
       [] -> nil
     end
 
-    IO.puts("options: refused #{moved} moved, #{retired} retired, #{length(required)} required")
+    IO.puts("options: refused #{moved} moved, #{retired} retired, #{length(unused)} unused, #{length(required)} required")
     assert moved > 0 and retired > 0
   end
 
   # Of several keys a caller may not set, construction names the deepest, and
   # of keys as deep, the first in slot order.
   test "of several refused keys the deepest is named" do
-    keys =
-      Enum.flat_map(O.entries(), fn entry ->
-        moved =
-          for was <- entry["was"] || [],
-              do: {was, "option_moved", "the #{was} option has moved: set #{moved_to(was)} instead"}
-
-        case entry["retired"] do
-          nil -> moved
-          reason -> moved ++ [{entry["path"], "option_retired", "the #{entry["path"]} option is retired: #{reason}"}]
-        end
-      end)
+    keys = refused_keys()
 
     depth = &length(String.split(&1, "."))
 
@@ -439,6 +438,52 @@ defmodule ProjectName.ConstructionTest do
     assert String.contains?(err.msg, "https://user:[redacted]@api.example.test/bot{zzvar}"), err.msg
   end
 
+  # A server the caller names gives the base its URL, filled from its own
+  # variables beneath the caller's, and only those; a name the API does not
+  # declare is refused.
+  test "a server named by the caller" do
+    found = S.getprop(ProjectName.Config.shared_config(), "servers")
+    servers = if S.islist(found), do: for(i <- 0..(S.size(found) - 1)//1, do: S.getelem(found, i)), else: []
+
+    named =
+      Enum.count(servers, fn sv ->
+        name = S.getprop(sv, "name")
+
+        if is_binary(name) do
+          own = S.getprop(sv, "variables")
+
+          client =
+            ProjectName.new(
+              Omni.at_path(
+                S.jm([
+                  "test", S.jm(["active", true]),
+                  "server", S.jm(["name", name, "variable", S.jm(["zzown", "Z1"])])
+                ])
+              )
+            )
+
+          resolved = Omni.at_home(ProjectName.options(client))
+          vars = S.getpath(resolved, "server.variable")
+          assert "Z1" == S.getprop(vars, "zzown"), "server #{name}: the caller's variable"
+
+          for key <- S.keysof(vars), key != "zzown" do
+            assert S.getprop(own, key) == S.getprop(vars, key), "server #{name}: its own #{key}"
+          end
+
+          count = if S.ismap(own), do: S.size(own), else: 0
+          assert count + 1 == S.size(vars), "server #{name}: only its own variables"
+          assert filled(S.getprop(sv, "url"), vars) == S.getprop(resolved, "base"), "server #{name}: the base"
+          true
+        else
+          false
+        end
+      end)
+
+    err = refusal(Omni.at_path(S.jm(["test", S.jm(["active", true]), "server", S.jm(["name", "zznone"])])))
+    assert err != nil and "server_unknown" == err.code, inspect(err)
+    IO.puts("server variable: #{named} named server(s) gave the base and only their own variables")
+  end
+
   # test.active puts a client in test mode as ProjectName.test/2 does: the test
   # feature on, so the mock answers, unless the caller switched it off itself.
   test "test.active switches test mode on" do
@@ -505,11 +550,52 @@ defmodule ProjectName.ConstructionTest do
     end
   end
 
+  # A server's URL with each {name} filled from these variables, test-<name> where unset.
+  defp filled(url, vars) do
+    Regex.replace(~r/\{([A-Za-z0-9_]+)\}/, url, fn _, name ->
+      case S.getprop(vars, name) do
+        v when is_binary(v) and v != "" -> v
+        _ -> "test-" <> name
+      end
+    end)
+  end
+
   defp refusal(given) do
     ProjectName.new(given)
     nil
   rescue
     err in ProjectName.Error -> err
+  end
+
+  # Each key the table moves, retires or finds unused, in slot order, each path
+  # once: an unused credential's own path and each former path no active option
+  # lists, with the reason of the first entry to list it.
+  defp refused_keys do
+    O.entries()
+    |> Enum.flat_map(fn entry ->
+      moved =
+        for was <- (entry["active"] == true && entry["was"]) || [],
+            do: {was, "option_moved", "the #{was} option has moved: set #{moved_to(was)} instead"}
+
+      retired =
+        case entry["retired"] do
+          nil -> []
+          reason -> [{entry["path"], "option_retired", "the #{entry["path"]} option is retired: #{reason}"}]
+        end
+
+      unused =
+        case entry["unused"] do
+          nil ->
+            []
+
+          reason ->
+            for at <- [entry["path"] | entry["was"] || []], moved_to(at) == "",
+                do: {at, "option_unused", "the #{at} option is not used: #{reason}"}
+        end
+
+      moved ++ retired ++ unused
+    end)
+    |> Enum.uniq_by(&elem(&1, 0))
   end
 
   # Where an option set at a former path is set now: each option that names it.

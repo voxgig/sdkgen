@@ -63,7 +63,7 @@ Creates a test-mode client with mock transport. Both arguments may be \`null\`.
 
 | Method | Signature | Description |
 | --- | --- | --- |
-| \`options_map\` | \`(): array\` | Deep copy of current SDK options. |
+| \`options\` | readonly property, \`array\` | Copy of the SDK options as construction validated them. |
 | \`get_utility\` | \`(): Utility\` | Copy of the SDK utility object. |
 | \`prepare\` | \`(array $fetchargs): array\` | Build an HTTP request definition without sending. |
 | \`direct\` | \`(array $fetchargs): array\` | Build and send an HTTP request. |

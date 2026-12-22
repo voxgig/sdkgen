@@ -773,10 +773,11 @@ function BinaryFeature:_expect(ctx, response, transfer, mode)
   -- A resume's partial answer: the plugin asks for a digest of the whole file.
   local resuming = status == 206 and transfer.resumeFrom ~= nil
   if digest == nil and require_digest and not resuming then
+    local requirepath = optionmod.feature_path("binary", "requireDigest")
     raise(ctx:make_error("binary_digest_required", encoded and "The server answered a coded " ..
-      "file, whose digest cannot be verified, and this SDK requires one (option requireDigest)."
-      or "The server offered no SHA-256 or SHA-512 digest, and this SDK requires one " ..
-      "(option requireDigest)."))
+      "file, whose digest cannot be verified, and this SDK requires one (option " ..
+      requirepath .. ")." or "The server offered no SHA-256 or SHA-512 digest, and this SDK " ..
+      "requires one (option " .. requirepath .. ")."))
   end
   if encoded and named ~= nil and not named.invalid then
     info.digest = { algorithm = named.algorithm, verified = false, reason = "coded" }
@@ -793,7 +794,7 @@ function BinaryFeature:_expect(ctx, response, transfer, mode)
   return {
     length = length,
     cap = memory and max or (length == nil and maxbytes or nil),
-    capname = memory and buffer.path or "maxBytes",
+    capname = memory and buffer.path or optionmod.feature_path("binary", "maxBytes"),
     digest = self.plugins.digest ~= nil and digest or nil,
     coded = encoded,
   }

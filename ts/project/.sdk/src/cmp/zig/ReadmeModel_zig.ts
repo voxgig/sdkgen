@@ -76,7 +76,7 @@ Creates a test-mode client with mock transport. Both arguments may be
 
 | Method | Signature | Description |
 | --- | --- | --- |
-| \`options_map\` | \`() Value\` | Deep copy of the current SDK options. |
+| \`options\` | \`() Value\` | Deep copy of the current SDK options. |
 | \`get_utility\` | \`() *Utility\` | Copy of the SDK utility object. |
 | \`prepare\` | \`(fetchargs: Value) E!Value\` | Build an HTTP request definition without sending. |
 | \`direct\` | \`(fetchargs: Value) Value\` | Build and send an HTTP request. Returns a result map (branch on \`ok\`). |

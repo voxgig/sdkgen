@@ -60,7 +60,7 @@ Creates a test-mode client with mock transport. Both arguments may be \`nil\`.
 
 | Function | Signature | Description |
 | --- | --- | --- |
-| \`options_map\` | \`(client) :: map()\` | Deep copy of current SDK options. |
+| \`options\` | \`(client) :: map()\` | Deep copy of current SDK options. |
 | \`get_utility\` | \`(client) :: map()\` | The SDK utility node. |
 | \`prepare\` | \`(client, fetchargs) :: map()\` | Build an HTTP request definition without sending. Raises on error. |
 | \`direct\` | \`(client, fetchargs) :: map()\` | Build and send an HTTP request. Returns a result node (branch on \`ok\`). |

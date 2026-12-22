@@ -31,7 +31,7 @@ pub const NewResult = union(enum) {
 pub const ProjectNameSDK = struct {
     mode: []const u8 = "live",
     // The options as make_options resolved them, whose maps the option table
-    // shares, and which options_map() copies. zig has no private field, so
+    // shares, and which options() copies. zig has no private field, so
     // nothing stops a write here: the uppercase letter keeps it out of every
     // entity accessor's reach, as with sdkUtility.
     sdkOptions: Value = .{ .null = {} },
@@ -58,8 +58,8 @@ pub const ProjectNameSDK = struct {
     // follows itself.
     hopSigner: ?types.Fetcher = null,
 
-    pub fn new(options: Value) NewResult {
-        return new_with(options, &.{});
+    pub fn new(options_in: Value) NewResult {
+        return new_with(options_in, &.{});
     }
 
     // The `extend` seam, in zig's spelling. go/ts/py read live Feature
@@ -74,7 +74,7 @@ pub const ProjectNameSDK = struct {
     // purchases) by probing the config first; here the seam itself keeps the
     // set to one feature per name, so a suite can always hand in the feature
     // it needs and hold in any generated tree.
-    pub fn new_with(options: Value, extend: []const Feature) NewResult {
+    pub fn new_with(options_in: Value, extend: []const Feature) NewResult {
         const sdk = h.A().create(ProjectNameSDK) catch unreachable;
         sdk.* = .{
             .mode = "live",
@@ -91,7 +91,7 @@ pub const ProjectNameSDK = struct {
             .client = sdk,
             .utility = sdk.sdkUtility,
             .config = cfg,
-            .options = options,
+            .options = options_in,
             .shared = h.omap(),
         }, null);
 
@@ -191,7 +191,7 @@ pub const ProjectNameSDK = struct {
         return if (active == .bool) active.bool else f.active();
     }
 
-    pub fn options_map(self: *ProjectNameSDK) Value {
+    pub fn options(self: *ProjectNameSDK) Value {
         return h.clone(self.sdkOptions);
     }
 

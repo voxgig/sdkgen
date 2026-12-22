@@ -1,12 +1,13 @@
 // Behavioural tests for the secrets feature (vendored @voxgig/sekreto) - the
 // scala port of tm/go/test/feature/secrets/secrets_feature_test.go.
 //
-// The contract under test: the `apikey` OPTION keeps its exact old meaning
-// and always wins, because SecretsFeature places it FIRST in the provider
-// chain (a `memory` store named `options`) - explicit-beats-lookup falls out
-// of sekreto's first-hit rule rather than from special-case logic. With the
-// feature inactive nothing changes at all. With it active and the option
-// unset, the chain supplies the credential instead.
+// The contract under test: the credential OPTION the client's scheme binds
+// keeps its exact meaning and always wins, because SecretsFeature places it
+// FIRST in the provider chain (a `memory` store named `options`) -
+// explicit-beats-lookup falls out of sekreto's first-hit rule rather than
+// from special-case logic. With the feature inactive nothing changes at all.
+// With it active and the option unset, the chain supplies the credential
+// instead.
 //
 // EVERY ASSERTION IS ON THE WIRE. Each case builds a LIVE client whose
 // `system.fetch` is the recorder below, so the thing being counted IS the
@@ -46,25 +47,42 @@ object SecretsTestMain {
   private var npass = 0
   private val failures = new ArrayList[String]()
 
-  // Where the credential travels, as the config says prepareAuth places it,
-  // and under the DEFAULT client's auth.name, a header's lower-cased. Read
-  // from a default client because a test's `auth: null` leaves no name to
-  // read.
+  // The scheme these clients use, the option it reads its credential from,
+  // and the name a memory or env store holds that secret under.
+  private lazy val SCHEME: JMap[String, Object] = SdkTestSupport.schemeOf(keyed(null))
+  private lazy val KEY: String = SdkTestSupport.slotIds(SCHEME).headOption.getOrElse("apikey")
+  private lazy val ENVKEY: String = com.voxgig.sekreto.envkey(KEY, None)
+
+  private def pairs(map: JMap[String, Object]): List[(String, Object)] = {
+    val out = ListBuffer.empty[(String, Object)]
+    map.forEach((k, v) => out += (k -> v))
+    out.toList
+  }
+
+  // The credential at its option, for the scheme these clients use.
+  private def cred(value: Object, second: Object = null): List[(String, Object)] =
+    pairs(SdkTestSupport.credential(value, second, SCHEME))
+
+  private def credOption(client: ProjectNameSDK): String =
+    OptionUtility.walk(client.options(), SdkTestSupport.pathOf(KEY)) match {
+      case s: String => s
+      case _ => ""
+    }
+
+  // Where the credential travels, as the scheme places it, and under the
+  // DEFAULT client's auth.name, a header's lower-cased. Read from a default
+  // client because a test switching auth off leaves no name to read.
   private lazy val CREDIN: String =
-    SCALAPACKAGE.core.Config.sharedConfig().get("options") match {
-      case options: JMap[_, _] =>
-        SdkTestSupport.atHome(options.asInstanceOf[JMap[String, Object]]).get("auth") match {
-          case auth: JMap[_, _] => auth.get("in") match {
-            case s: String if s.nonEmpty => s
-            case _ => "header"
-          }
-          case _ => "header"
-        }
+    (if (SCHEME == null) null else SCHEME.get("auth")) match {
+      case auth: JMap[_, _] => auth.get("in") match {
+        case s: String if s.nonEmpty => s
+        case _ => "header"
+      }
       case _ => "header"
     }
 
   private lazy val CREDNAME: String =
-    SdkTestSupport.atHome(ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(keyed(null))).optionsMap())
+    SdkTestSupport.atHome(ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(keyed(null))).options())
       .get("auth") match {
       case auth: JMap[_, _] => auth.asInstanceOf[JMap[String, Object]].get("name") match {
         case s: String if s.nonEmpty => if ("header" == CREDIN) s.toLowerCase(java.util.Locale.ROOT) else s
@@ -120,15 +138,15 @@ object SecretsTestMain {
     check(name, exp == act, "expected " + exp + ", got " + act)
 
   // The form prepareAuth writes, from the DEFAULT client's auth: under Basic
-  // the token is the key half of the encoded pair, and a prefix is
+  // the token is the user half of the encoded pair, and a prefix is
   // space-joined. The query and the cookie take the key as it is.
   private lazy val CREDFORM: (String, Boolean) =
     if ("header" != CREDIN) ("", false)
-    else SdkTestSupport.atHome(ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(keyed(null))).optionsMap())
+    else SdkTestSupport.atHome(ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(keyed(null))).options())
       .get("auth") match {
       case auth: JMap[_, _] =>
         (auth.get("prefix") match { case s: String => s; case _ => "" },
-          java.lang.Boolean.TRUE == auth.get("basic"))
+          SCHEME != null && "basic" == SCHEME.get("kind"))
       case _ => ("", false)
     }
 
@@ -399,22 +417,22 @@ object SecretsTestMain {
     new CodeProvider(_ => throw new com.voxgig.sekreto.SekretoError("vault unreachable"), "broken")
 
   private def working(token: String): CodeProvider =
-    new CodeProvider(name => if ("apikey" == name) Some(token) else None, "working")
+    new CodeProvider(name => if (KEY == name) Some(token) else None, "working")
 
   // =========================================================================
   // The feature-inactive baseline: bit-identical behaviour.
 
   private def testInactive(): Unit = {
-    val client = ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(keyed(jmap("apikey" -> "OPTKEY01"))))
+    val client = ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(keyed(jmap(cred("OPTKEY01")*))))
     val fetchdef = client.prepare(jmap("path" -> "/"))
-    credentialIs("inactive.apikey", credentialOf(fetchdef).orNull, "OPTKEY01")
+    credentialIs("inactive.credential", credentialOf(fetchdef).orNull, "OPTKEY01")
 
     check("inactive.nofeature", null == secretsFeatureOf(client),
       "no model activation and no extend: the feature must not be installed")
 
     val bare = ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(keyed(null)))
     val found = credentialOf(bare.prepare(jmap("path" -> "/")))
-    check("inactive.noapikey", found.isEmpty,
+    check("inactive.nocredential", found.isEmpty,
       "unexpected " + CREDIN + " " + CREDNAME + ": " + found.getOrElse(""))
   }
 
@@ -424,8 +442,7 @@ object SecretsTestMain {
   private def testOptionWins(): Unit = {
     val w = new Wire()
     val client = secretsClient(w,
-      "apikey" -> "OPTKEY01",
-      "feature" -> secretsOpts(memchain("APIKEY" -> "CHAINKEY01")))
+      (cred("OPTKEY01") :+ ("feature" -> secretsOpts(memchain(ENVKEY -> "CHAINKEY01"))))*)
 
     check("chain.optionwins.drive", driveOneCall(client, w), "no entity op reached the transport")
     if (w.api().nonEmpty) {
@@ -438,14 +455,14 @@ object SecretsTestMain {
     check("chain.optionwins.feature", null != sf, "the extend seam did not install the feature")
     if (null != sf && null != sf.sekreto()) {
       eqs("chain.optionwins.store", "OPTKEY01",
-        sf.sekreto().tryfrom("options", "apikey").getOrElse(""))
+        sf.sekreto().tryfrom("options", KEY).getOrElse(""))
     }
   }
 
   private def testOmittedDefers(): Unit = {
     val w = new Wire()
     val client = secretsClient(w,
-      "feature" -> secretsOpts(memchain("APIKEY" -> "CHAINKEY02")))
+      "feature" -> secretsOpts(memchain(ENVKEY -> "CHAINKEY02")))
 
     // Before any op, nothing has been resolved.
     eqs("chain.omitted.unresolved", "", secretsFeatureOf(client).credential())
@@ -458,15 +475,13 @@ object SecretsTestMain {
     // held in FEATURE STATE; the options map is never mutated, so it stays
     // safe to read from every concurrent operation.
     eqs("chain.omitted.state", "CHAINKEY02", secretsFeatureOf(client).credential())
-    eqs("chain.omitted.optionsfrozen", "",
-      SdkTestSupport.atHome(client.optionsMap()).get("apikey") match { case s: String => s; case _ => "" })
+    eqs("chain.omitted.optionsfrozen", "", credOption(client))
   }
 
   private def testResolvedKeyPaired(): Unit = {
     val w = new Wire()
     val client = secretsClient(w,
-      "secret" -> "PASS01",
-      "feature" -> secretsOpts(memchain("APIKEY" -> "CHAINKEY05")))
+      (cred(null, "PASS01") :+ ("feature" -> secretsOpts(memchain(ENVKEY -> "CHAINKEY05"))))*)
 
     check("chain.paired.drive", driveOneCall(client, w), "no entity op reached the transport")
     if (w.api().nonEmpty) credentialIs("chain.paired", w.authof(w.api().head), "CHAINKEY05", "PASS01")
@@ -479,7 +494,7 @@ object SecretsTestMain {
 
     check("chain.custom.drive", driveOneCall(client, w), "no entity op reached the transport")
     if (w.api().nonEmpty) credentialIs("chain.custom", w.authof(w.api().head), "CUSTOM01")
-    check("chain.custom.asked", !prov.asked.isEmpty && "apikey" == prov.asked.get(0),
+    check("chain.custom.asked", !prov.asked.isEmpty && KEY == prov.asked.get(0),
       "the custom provider was asked " + prov.asked)
   }
 
@@ -494,7 +509,7 @@ object SecretsTestMain {
         "kind" -> "memory",
         "name" -> "config",
         "prefix" -> "CFG_",
-        "values" -> jmap("CFG_APIKEY" -> "MAPPED01"),
+        "values" -> jmap(("CFG_" + ENVKEY) -> "MAPPED01"),
       ))))
 
     check("chain.specmap.drive", driveOneCall(client, w), "no entity op reached the transport")
@@ -505,7 +520,7 @@ object SecretsTestMain {
     val sf = secretsFeatureOf(client)
     if (null != sf && null != sf.sekreto()) {
       eqs("chain.specmap.store", "MAPPED01",
-        sf.sekreto().tryfrom("config", "apikey").getOrElse(""))
+        sf.sekreto().tryfrom("config", KEY).getOrElse(""))
     }
   }
 
@@ -521,24 +536,24 @@ object SecretsTestMain {
     }
   }
 
-  private def testAuthNullSuppresses(): Unit = {
+  private def testAuthOffSuppresses(): Unit = {
     val w = new Wire()
     val client = secretsClient(w,
-      "auth" -> null,
-      "apikey" -> "OPTKEY01",
-      "feature" -> secretsOpts(memchain("APIKEY" -> "CHAINKEY03")))
+      (cred("OPTKEY01") ++ List(
+        "auth" -> jmap("active" -> java.lang.Boolean.FALSE),
+        "feature" -> secretsOpts(memchain(ENVKEY -> "CHAINKEY03"))))*)
 
-    check("chain.authnull.drive", driveOneCall(client, w), "no entity op reached the transport")
+    check("chain.authoff.drive", driveOneCall(client, w), "no entity op reached the transport")
     if (w.api().nonEmpty) {
-      check("chain.authnull", !w.hasauth(w.api().head),
-        "auth null must suppress the credential, got header \"" + w.authof(w.api().head) + "\"")
+      check("chain.authoff", !w.hasauth(w.api().head),
+        "auth switched off must suppress the credential, got header \"" + w.authof(w.api().head) + "\"")
     }
 
-    // The suppression survives option validation rather than being replaced
-    // by the optspec's default auth map.
-    val opts = SdkTestSupport.atHome(client.optionsMap())
-    check("chain.authnull.survives", opts.containsKey("auth") && null == opts.get("auth"),
-      "options.auth must stay a present null, got " + opts.get("auth"))
+    // The switch survives option validation rather than being replaced by
+    // the spec's default.
+    val active = OptionUtility.walk(SdkTestSupport.atHome(client.options()), "auth.active")
+    check("chain.authoff.survives", java.lang.Boolean.FALSE == active,
+      "options auth.active must stay false, got " + active)
   }
 
   // =========================================================================
@@ -577,7 +592,7 @@ object SecretsTestMain {
   // a PreSpec hook these would send an unauthenticated request and never
   // notice; they are covered because resolution is at the TRANSPORT.
   private def testFailClosedRaw(): Unit = {
-    val allow = jmap("op" -> "direct,graphql")
+    val allow = jmap("op" -> jlist("direct", "graphql"))
 
     // ---- direct()
     val w = new Wire()
@@ -643,7 +658,7 @@ object SecretsTestMain {
   private def testFailClosedUnbuildableChain(): Unit = {
     val w = new Wire()
     val client = secretsClient(w,
-      "allow" -> jmap("op" -> "direct"),
+      "allow" -> jmap("op" -> jlist("direct")),
       "feature" -> secretsOpts(jlist(jmap("kind" -> "nosuchkind"))))
 
     val res = client.direct(jmap("path" -> "/thing"))
@@ -783,7 +798,7 @@ object SecretsTestMain {
   private def testSekretoIsLive(): Unit = {
     val w = new Wire()
     val client = secretsClient(w,
-      "feature" -> secretsOpts(memchain("APIKEY" -> "KEY01", "DB_PASSWORD" -> "dbpass01")))
+      "feature" -> secretsOpts(memchain(ENVKEY -> "KEY01", "DB_PASSWORD" -> "dbpass01")))
 
     val sek = secretsFeatureOf(client).sekreto()
     check("sekreto.live", null != sek, "no live Sekreto instance")
@@ -873,7 +888,7 @@ object SecretsTestMain {
         "`plugin` group in model/feature/secrets.aontu")
 
     val w = new Wire()
-    val client = secretsClient(w, "feature" -> secretsOpts(memchain("APIKEY" -> "VOCAB01")))
+    val client = secretsClient(w, "feature" -> secretsOpts(memchain(ENVKEY -> "VOCAB01")))
     val sek = secretsFeatureOf(client).sekreto()
     check("vocabulary.live", null != sek, "no live Sekreto instance")
     if (null == sek) return
@@ -965,7 +980,7 @@ object SecretsTestMain {
     // First API call is refused, the retry succeeds.
     w.apistatus = List(401, 200)
 
-    val client = secretsClient(w, "allow" -> jmap("op" -> "direct"), "feature" -> exchangeOpts())
+    val client = secretsClient(w, "allow" -> jmap("op" -> jlist("direct")), "feature" -> exchangeOpts())
     val res = client.direct(jmap("path" -> "/thing"))
 
     eqi("exchange.purchases", 2, w.token().length)
@@ -987,8 +1002,8 @@ object SecretsTestMain {
     val w = new Wire()
     w.apistatus = List(401, 200)
 
-    val client = secretsClient(w, "secret" -> "PASS01",
-      "allow" -> jmap("op" -> "direct"), "feature" -> exchangeOpts())
+    val client = secretsClient(w, (cred(null, "PASS01") ++ List(
+      "allow" -> jmap("op" -> jlist("direct")), "feature" -> exchangeOpts()))*)
     client.direct(jmap("path" -> "/thing"))
 
     eqi("exchange.paired.retried", 2, w.api().length)
@@ -998,26 +1013,40 @@ object SecretsTestMain {
     }
   }
 
-  // Whichever scheme the client chose, and whatever it says of Basic, the
-  // re-placed token is what prepareAuth places with it as the credential.
+  // Whichever scheme placing a key where the primary does the client chose,
+  // the re-placed token is what prepareAuth places with it as the credential.
   private def testExchangeRePlacedAsPrepareAuth(): Unit = {
     var replaced = 0
-    for (basic <- List(false, true)) {
+    val schemes = SCALAPACKAGE.core.Config.sharedConfig().get("schemes") match {
+      case l: JList[_] => l.toArray.toList.collect { case m: JMap[_, _] => m.asInstanceOf[JMap[String, Object]] }
+      case _ => Nil
+    }
+    def where(scheme: JMap[String, Object]): String = scheme.get("auth") match {
+      case auth: JMap[_, _] => auth.get("in") match {
+        case s: String if s.nonEmpty => s
+        case _ => "header"
+      }
+      case _ => "header"
+    }
+    for (scheme <- schemes.filter(s => "hmac" != s.get("kind") && CREDIN == where(s))) {
       val failed = failures.size()
-      def auth(): JMap[String, Object] = if (basic) jmap("basic" -> java.lang.Boolean.TRUE) else jmap()
+      def chosen(opts: JMap[String, Object]): JMap[String, Object] = {
+        if (scheme ne schemes.head) opts.put("auth", jmap("scheme" -> scheme.get("name")))
+        opts
+      }
       val w = new Wire()
       w.apistatus = List(401, 200)
-      secretsClient(w, "secret" -> "PASS01", "auth" -> auth(),
-        "allow" -> jmap("op" -> "direct"), "feature" -> exchangeOpts()).direct(jmap("path" -> "/thing"))
+      secretsClient(w, (pairs(chosen(SdkTestSupport.credential(null, "PASS01", scheme))) ++ List(
+        "allow" -> jmap("op" -> jlist("direct")), "feature" -> exchangeOpts()))*).direct(jmap("path" -> "/thing"))
 
       val fetchdef = ProjectNameSDK.testSDK(null,
-        SdkTestSupport.atPath(keyed(jmap("secret" -> "PASS01", "auth" -> auth(), "apikey" -> "ACCESS02"))))
+        SdkTestSupport.atPath(keyed(chosen(SdkTestSupport.credential("ACCESS02", "PASS01", scheme)))))
         .prepare(jmap("path" -> "/"))
 
       eqi("exchange.replaced.retried", 2, w.api().length)
       if (2 <= w.api().length) {
         eqs("exchange.replaced", String.valueOf(credentialOf(fetchdef).orNull), w.authof(w.api()(1)),
-          "auth " + auth() + ": the re-placed token differs from prepareAuth's")
+          "scheme " + scheme.get("name") + ": the re-placed token differs from prepareAuth's")
       }
       if (failed == failures.size()) replaced += 1
     }
@@ -1030,14 +1059,14 @@ object SecretsTestMain {
   private def testExchangeRenewsOnExpiry(): Unit = {
     var w = new Wire()
     w.expires = Some(3600)
-    var client = secretsClient(w, "allow" -> jmap("op" -> "direct"), "feature" -> exchangeOpts())
+    var client = secretsClient(w, "allow" -> jmap("op" -> jlist("direct")), "feature" -> exchangeOpts())
     client.direct(jmap("path" -> "/one"))
     client.direct(jmap("path" -> "/two"))
     eqi("exchange.expiry.kept", 1, w.token().length)
 
     w = new Wire()
     w.expires = Some(1)
-    client = secretsClient(w, "allow" -> jmap("op" -> "direct"), "feature" -> exchangeOpts())
+    client = secretsClient(w, "allow" -> jmap("op" -> jlist("direct")), "feature" -> exchangeOpts())
     client.direct(jmap("path" -> "/one"))
     val before = w.token().length
     Thread.sleep(1100)
@@ -1061,7 +1090,7 @@ object SecretsTestMain {
   private def testExchangeUrl(): Unit = {
     val url = "https://auth.example.com/auth/token"
     val w = new Wire()
-    val client = secretsClient(w, "allow" -> jmap("op" -> "direct"),
+    val client = secretsClient(w, "allow" -> jmap("op" -> jlist("direct")),
       "feature" -> exchangeOpts("url" -> url, "path" -> "not/here"))
     client.direct(jmap("path" -> "/thing"))
 
@@ -1092,7 +1121,7 @@ object SecretsTestMain {
       "auth.example.com/token", "http://?x")) {
       val message =
         try {
-          secretsClient(new Wire(), "allow" -> jmap("op" -> "direct"),
+          secretsClient(new Wire(), "allow" -> jmap("op" -> jlist("direct")),
             "feature" -> exchangeOpts("url" -> bad))
           ""
         }
@@ -1107,7 +1136,7 @@ object SecretsTestMain {
 
   private def testExchangeOnePurchaseManyRequests(): Unit = {
     val w = new Wire()
-    val client = secretsClient(w, "allow" -> jmap("op" -> "direct"), "feature" -> exchangeOpts())
+    val client = secretsClient(w, "allow" -> jmap("op" -> jlist("direct")), "feature" -> exchangeOpts())
 
     client.direct(jmap("path" -> "/one"))
     client.direct(jmap("path" -> "/two"))
@@ -1123,8 +1152,9 @@ object SecretsTestMain {
     val tricky = "re\"fresh\\to\nken"
     val w = new Wire()
     val client = secretsClient(w,
-      "allow" -> jmap("op" -> "direct"),
-      "feature" -> exchangeOpts("refresh" -> tricky))
+      "refresh" -> tricky,
+      "allow" -> jmap("op" -> jlist("direct")),
+      "feature" -> exchangeOpts())
 
     client.direct(jmap("path" -> "/thing"))
 
@@ -1144,20 +1174,21 @@ object SecretsTestMain {
     }
   }
 
-  // An explicit exchange.refresh takes the first seat in the chain, so it
-  // wins by sekreto's own first-hit rule.
+  // An explicit refresh option takes the first seat in the chain, so it wins
+  // by sekreto's own first-hit rule.
   private def testExchangeExplicitRefreshWins(): Unit = {
     val w = new Wire()
     val client = secretsClient(w,
-      "allow" -> jmap("op" -> "direct"),
-      "feature" -> exchangeOpts("refresh" -> "EXPLICIT01"))
+      "refresh" -> "EXPLICIT01",
+      "allow" -> jmap("op" -> jlist("direct")),
+      "feature" -> exchangeOpts())
 
     client.direct(jmap("path" -> "/thing"))
 
     if (w.token().nonEmpty) {
       val body = w.token().head.get("body") match { case s: String => s; case _ => "" }
       check("exchange.explicitrefresh", body.contains("EXPLICIT01"),
-        "an explicit exchange.refresh must win over the chain, body was: " + body)
+        "an explicit refresh option must win over the chain, body was: " + body)
     } else {
       fail("exchange.explicitrefresh", "no token purchase was made")
     }
@@ -1166,20 +1197,20 @@ object SecretsTestMain {
   // A refusal of a deliberately unauthenticated request is not an expired
   // token: buying one and retrying would transmit exactly the credential the
   // caller suppressed.
-  private def testExchangeAuthNullNotRetried(): Unit = {
+  private def testExchangeAuthOffNotRetried(): Unit = {
     val w = new Wire()
     w.apistatus = List(401)
 
     val client = secretsClient(w,
-      "auth" -> null,
-      "allow" -> jmap("op" -> "direct"),
+      "auth" -> jmap("active" -> java.lang.Boolean.FALSE),
+      "allow" -> jmap("op" -> jlist("direct")),
       "feature" -> exchangeOpts())
 
     client.direct(jmap("path" -> "/thing"))
 
-    eqi("exchange.authnull.noretry", 1, w.api().length)
+    eqi("exchange.authoff.noretry", 1, w.api().length)
     if (w.api().nonEmpty) {
-      check("exchange.authnull.nocred", !w.hasauth(w.api().head),
+      check("exchange.authoff.nocred", !w.hasauth(w.api().head),
         "no credential may be sent when auth is suppressed, got \"" +
           w.authof(w.api().head) + "\"")
     }
@@ -1188,14 +1219,14 @@ object SecretsTestMain {
     // check, so the refresh token used to go to the token endpoint in a
     // request body even here. Stopping the retry does not unsend it, and
     // only the token endpoint can see this.
-    eqi("exchange.authnull.nobuy", 0, w.token().length)
+    eqi("exchange.authoff.nobuy", 0, w.token().length)
   }
 
   // No refresh token anywhere is an ERROR, not an unauthenticated call.
   private def testExchangeNoRefresh(): Unit = {
     val w = new Wire()
     val client = secretsClient(w,
-      "allow" -> jmap("op" -> "direct"),
+      "allow" -> jmap("op" -> jlist("direct")),
       "feature" -> secretsOpts(
         memchain("SOMETHINGELSE" -> "x"),
         "name" -> "refresh_token",
@@ -1272,11 +1303,12 @@ object SecretsTestMain {
 
   private def redirectClient(o: Origins, exchange: (String, Object)*): ProjectNameSDK =
     withSecrets { extend =>
-      val x = jmap("active" -> java.lang.Boolean.TRUE, "refresh" -> "REFRESH01")
+      val x = jmap("active" -> java.lang.Boolean.TRUE)
       for ((k, v) <- exchange) x.put(k, v)
       val opts = jmap(
         "base" -> o.base,
-        "allow" -> jmap("op" -> "direct"),
+        "refresh" -> "REFRESH01",
+        "allow" -> jmap("op" -> jlist("direct")),
         "feature" -> jmap("secrets" -> jmap(
           "active" -> java.lang.Boolean.TRUE,
           "name" -> "refresh_token",
@@ -1389,8 +1421,9 @@ object SecretsTestMain {
     eqs("exchange.testmode.token", "test-access_token", secretsFeatureOf(client).credential())
   }
 
-  // Off by the config where it declares no auth, else by `auth: null`: either
-  // way the feature places no credential, buys no token and retries nothing.
+  // Off by the config where it declares no auth, else by `auth.active: false`:
+  // either way the feature places no credential, buys no token and retries
+  // nothing.
   private def testAuthOff(declared: Boolean): Unit = {
     val secrets = List("OFFKEY01", "OFFKEY02", "OFFREFRESH01", "ACCESS01")
     def carries(call: JMap[String, Object]): Boolean = {
@@ -1403,9 +1436,9 @@ object SecretsTestMain {
 
     val scenarios: List[(String, List[(String, Object)], List[Int])] = List(
       ("a key the chain resolves",
-        List("feature" -> secretsOpts(memchain("APIKEY" -> "OFFKEY01"))), List(200)),
-      ("an explicit apikey",
-        List("apikey" -> "OFFKEY02", "feature" -> secretsOpts(jlist())), List(200)),
+        List("feature" -> secretsOpts(memchain(ENVKEY -> "OFFKEY01"))), List(200)),
+      ("an explicit credential",
+        cred("OFFKEY02") :+ ("feature" -> secretsOpts(jlist())), List(200)),
       ("a refusal", List("feature" -> secretsOpts(memchain("REFRESH_TOKEN" -> "OFFREFRESH01"),
         "name" -> "refresh_token", "exchange" -> jmap("active" -> java.lang.Boolean.TRUE))), List(401)),
     )
@@ -1413,8 +1446,9 @@ object SecretsTestMain {
     for ((what, opts, statuses) <- scenarios) {
       val w = new Wire()
       w.apistatus = statuses
-      val off: List[(String, Object)] = if (declared) List("auth" -> null) else Nil
-      val client = secretsClient(w, (("allow" -> jmap("op" -> "direct")) :: opts ++ off)*)
+      val off: List[(String, Object)] =
+        if (declared) List("auth" -> jmap("active" -> java.lang.Boolean.FALSE)) else Nil
+      val client = secretsClient(w, (("allow" -> jmap("op" -> jlist("direct"))) :: opts ++ off)*)
 
       client.direct(jmap("path" -> "/thing"))
 
@@ -1464,7 +1498,7 @@ object SecretsTestMain {
     directOutcome(withSecrets { extend =>
       val opts = jmap(
         "base" -> "http://127.0.0.1:9/api",
-        "allow" -> jmap("op" -> "direct"),
+        "allow" -> jmap("op" -> jlist("direct")),
         "feature" -> grantOpts(clientStore()))
       if (extend) opts.put("extend", jlist(new SecretsFeature()))
       SdkTestSupport.extendedClient(keyed(opts))
@@ -1474,8 +1508,9 @@ object SecretsTestMain {
     val probe = jmap("path" -> "/thing")
     var bought = 0
 
-    def grant(w: Wire, store: Object, extra: (String, Object)*): ProjectNameSDK =
-      secretsClient(w, "allow" -> jmap("op" -> "direct"), "feature" -> grantOpts(store, extra*))
+    def grant(w: Wire, store: Object, client: (String, Object)*): ProjectNameSDK =
+      secretsClient(w, (List("allow" -> jmap("op" -> jlist("direct")), "feature" -> grantOpts(store)) ++
+        (if (client.isEmpty) Nil else List("client" -> jmap(client*))))*)
 
     def errof(res: JMap[String, Object]): String = res.get("err") match {
       case err: Throwable => errtext(err)
@@ -1513,7 +1548,7 @@ object SecretsTestMain {
     if (2 <= w.api().length) credentialIs("grant.next", w.authof(w.api()(1)), "ACCESS01")
 
     w = new Wire()
-    client = grant(w, clientStore(), "clientid" -> "EXPLICITID01", "clientsecret" -> "EXPLICITSECRET01")
+    client = grant(w, clientStore(), "id" -> "EXPLICITID01", "secret" -> "EXPLICITSECRET01")
     client.direct(probe)
     granted(w, GRANTFORM, "EXPLICITID01:EXPLICITSECRET01", "explicit options")
     eqs("grant.explicit", "EXPLICITID01",
@@ -1545,7 +1580,7 @@ object SecretsTestMain {
     res = grant(w, new CodeProvider(_ => None, "empty")).direct(probe)
     check("grant.none.refused", java.lang.Boolean.FALSE == res.get("ok"), errof(res))
     check("grant.none.message", errof(res).contains("no client credentials: the provider chain has no " +
-      "'client.id', and feature.secrets.exchange.clientid is unset"), errof(res))
+      "'client.id', and " + OptionUtility.path("client.id") + " is unset"), errof(res))
     eqi("grant.none.silent", 0, w.calls.size())
 
     // No system.fetch: a supplied one is the caller's, and is not guarded.
@@ -1587,7 +1622,7 @@ object SecretsTestMain {
     val basic = Base64.getEncoder.encodeToString(CLIENTPAIR.getBytes(StandardCharsets.UTF_8))
     val rootctx = client.getRootCtx()
     val cleaned = rootctx.utility.clean(rootctx, "id " + CLIENTID + ", secret " + CLIENTSECRET + ", basic " + basic)
-    val surfaces = List(String.valueOf(client.optionsMap()), errof(failed), errof(broken), String.valueOf(cleaned))
+    val surfaces = List(String.valueOf(client.options()), errof(failed), errof(broken), String.valueOf(cleaned))
     val leaks = surfaces.count(text => List(CLIENTID, CLIENTSECRET, basic).exists(text.contains))
     eqi("grant.leaks", 0, leaks)
 
@@ -1620,7 +1655,7 @@ object SecretsTestMain {
 
     var w = new Wire()
     w.apistatus = List(401)
-    refused("bare.resolved", w, secretsOpts(memchain("APIKEY" -> "BAREKEY01")))
+    refused("bare.resolved", w, secretsOpts(memchain(ENVKEY -> "BAREKEY01")))
     if (w.api().nonEmpty) credentialIs("bare.resolved.sent", w.authof(w.api().head), "BAREKEY01")
     count(0)
 
@@ -1660,7 +1695,7 @@ object SecretsTestMain {
       "customProvider" -> testCustomProvider,
       "specFromMap" -> testSpecFromMap,
       "missLeavesHeaderOff" -> testMissLeavesHeaderOff,
-      "authNullSuppresses" -> testAuthNullSuppresses,
+      "authOffSuppresses" -> testAuthOffSuppresses,
       "failClosedEntity" -> testFailClosedEntity,
       "failClosedRaw" -> testFailClosedRaw,
       "failClosedUnbuildableChain" -> testFailClosedUnbuildableChain,
@@ -1678,7 +1713,7 @@ object SecretsTestMain {
       "exchangeUrl" -> testExchangeUrl,
       "exchangeBodyIsJson" -> testExchangeBodyIsJson,
       "exchangeExplicitRefreshWins" -> testExchangeExplicitRefreshWins,
-      "exchangeAuthNullNotRetried" -> testExchangeAuthNullNotRetried,
+      "exchangeAuthOffNotRetried" -> testExchangeAuthOffNotRetried,
       "exchangeNoRefresh" -> testExchangeNoRefresh,
       "exchangeRedirectRefused" -> testExchangeRedirectRefused,
       "exchangeRedirectSameOrigin" -> testExchangeRedirectSameOrigin,

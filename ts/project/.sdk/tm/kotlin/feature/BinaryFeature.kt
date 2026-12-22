@@ -695,8 +695,9 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
     if (digest == null && require && !resuming) {
       throw ctx.makeError("binary_digest_required", if (encoded) "The server answered a coded " +
         "file, whose digest cannot be verified, and this SDK requires one (option " +
-        "requireDigest)." else "The server offered no SHA-256 or SHA-512 digest, and this SDK " +
-        "requires one (option requireDigest).")
+        Option.featurePath("binary", "requireDigest") + ")." else "The server offered no SHA-256 " +
+        "or SHA-512 digest, and this SDK requires one (option " +
+        Option.featurePath("binary", "requireDigest") + ").")
     }
     if (encoded && named?.second != null) {
       info["digest"] = linkedMapOf<String, Any?>("algorithm" to named.first, "verified" to false,
@@ -712,7 +713,8 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
 
     val cap = if (memory) max else if (length == null)
       Transfer.numericOption(this.options["maxBytes"], 1073741824L) else null
-    return Expect(length, cap, if (memory) Option.path("limit.buffer") else "maxBytes",
+    return Expect(length, cap,
+      if (memory) Option.path("limit.buffer") else Option.featurePath("binary", "maxBytes"),
       if (this.plugins["digest"] == null) null else digest?.let { it.first to it.second!! }, encoded)
   }
 

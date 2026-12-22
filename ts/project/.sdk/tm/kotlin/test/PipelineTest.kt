@@ -6,6 +6,7 @@ package KOTLINPACKAGE.sdktest
 
 import java.lang.management.ManagementFactory
 import java.lang.reflect.Modifier
+import java.util.Base64
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -662,9 +663,24 @@ class PipelineTest {
 
   private fun authScheme(sdkopts: Map<String, Any?>): Any? = Helpers.toMapAny(sdkopts["auth"])?.get("scheme")
 
+  // The scheme decides what goes out: a key or a token as it is, HTTP Basic
+  // the user and password joined and base64-encoded (RFC 7617).
+  private fun basic(sdkopts: Map<String, Any?>?): Boolean =
+    "basic" == RunnerSupport.schemeOf(RunnerSupport.atPath(sdkopts ?: mapOf()))?.get("kind")
+
+  private fun sent(sdkopts: Map<String, Any?>?, key: String, pass: String? = null): String =
+    if (basic(sdkopts)) Base64.getEncoder().encodeToString("$key:${pass ?: ""}".toByteArray(Charsets.UTF_8)) else key
+
+  // The credential the first scheme binds, with auth options of the test's own.
+  private fun authOpts(key: Any?, auth: MutableMap<String, Any?>, pass: Any? = null): MutableMap<String, Any?> {
+    val opts = RunnerSupport.credential(key, pass)
+    opts["auth"] = auth
+    return opts
+  }
+
   @Test
   fun prepareAuth_guardsMissingSpec() {
-    val client = plClient(fhMap("apikey", "K"))
+    val client = plClient(RunnerSupport.credential("K"))
     val utility = client.getUtility()
     val ctx = plCtx(client, utility, null)
     ctx.spec = null
@@ -672,32 +688,32 @@ class PipelineTest {
   }
 
   @Test
-  fun prepareAuth_apikeyWithPrefixSpaceJoined() {
-    val sdkopts = authKeyed(fhMap("apikey", "K", "auth", fhMap("prefix", "Bearer", "basic", false)))
+  fun prepareAuth_credentialWithPrefixSpaceJoined() {
+    val sdkopts = authKeyed(authOpts("K", fhMap("prefix", "Bearer")))
     val cred = AuthCredential.discover(authScheme(sdkopts))
     val client = plClient(sdkopts)
     val utility = client.getUtility()
     val ctx = plCtx(client, utility, null)
     ctx.spec = authSpec(null)
     utility.prepareAuth(ctx)
-    assertEquals(AuthCredential.expected(cred, "Bearer", "K"), AuthCredential.actual(ctx.spec!!, cred))
+    assertEquals(AuthCredential.expected(cred, "Bearer", sent(sdkopts, "K")), AuthCredential.actual(ctx.spec!!, cred))
   }
 
   @Test
-  fun prepareAuth_rawApikeyEmptyPrefixAsIs() {
-    val sdkopts = authKeyed(fhMap("apikey", "K", "auth", fhMap("prefix", "", "basic", false)))
+  fun prepareAuth_rawCredentialEmptyPrefixAsIs() {
+    val sdkopts = authKeyed(authOpts("K", fhMap("prefix", "")))
     val cred = AuthCredential.discover(authScheme(sdkopts))
     val client = plClient(sdkopts)
     val utility = client.getUtility()
     val ctx = plCtx(client, utility, null)
     ctx.spec = authSpec(null)
     utility.prepareAuth(ctx)
-    assertEquals(AuthCredential.expected(cred, "", "K"), AuthCredential.actual(ctx.spec!!, cred))
+    assertEquals(AuthCredential.expected(cred, "", sent(sdkopts, "K")), AuthCredential.actual(ctx.spec!!, cred))
   }
 
   @Test
-  fun prepareAuth_emptyApikeyDropsHeader() {
-    val sdkopts = authKeyed(fhMap("apikey", "", "auth", fhMap("prefix", "Bearer", "basic", false)))
+  fun prepareAuth_emptyCredentialDropsHeader() {
+    val sdkopts = authKeyed(authOpts("", fhMap("prefix", "Bearer")))
     val cred = AuthCredential.discover(authScheme(sdkopts))
     val client = plClient(sdkopts)
     val utility = client.getUtility()
@@ -708,14 +724,13 @@ class PipelineTest {
   }
 
   @Test
-  fun prepareAuth_missingApikeyDropsHeader() {
-    val sdkopts = authKeyed(fhMap("auth", fhMap("prefix", "Bearer", "basic", false)))
+  fun prepareAuth_missingCredentialDropsHeader() {
+    val sdkopts = authKeyed(fhMap("auth", fhMap("prefix", "Bearer")))
     val cred = AuthCredential.discover(authScheme(sdkopts))
     val client = plClient(sdkopts)
-    val options = RunnerSupport.atHome(client.optionsMap())
-    val apikey = options["apikey"]
-    if (apikey is String && "" != apikey) {
-      // SDK options carry a configured apikey; case not reproducible here.
+    if (RunnerSupport.slotIds(RunnerSupport.schemeOf(RunnerSupport.atPath(sdkopts)))
+        .any { Option.walk(client.options(), Option.OPTION.getValue(it).path).let { v -> v is String && "" != v } }) {
+      // SDK options carry a configured credential; case not reproducible here.
       return
     }
     val utility = client.getUtility()
@@ -726,20 +741,37 @@ class PipelineTest {
   }
 
   @Test
-  fun prepareAuth_publicApiNoAuthBlockDropsHeader() {
-    val sdkopts = authKeyed(fhMap("apikey", "K"))
+  fun prepareAuth_authOffDropsHeader() {
+    val sdkopts = authKeyed(authOpts("K", fhMap("active", false)))
     val cred = AuthCredential.discover(authScheme(sdkopts))
     val client = plClient(sdkopts)
-    val options = RunnerSupport.atHome(client.optionsMap())
-    if (options["auth"] != null) {
-      // Option validation supplies an auth shape for this SDK.
-      return
-    }
     val utility = client.getUtility()
     val ctx = plCtx(client, utility, null)
     ctx.spec = AuthCredential.seed(cred)
     utility.prepareAuth(ctx)
     assertFalse(AuthCredential.contains(ctx.spec!!, cred), "expected credential dropped")
+  }
+
+  // HTTP Basic joins the user with a password, which may be empty (RFC 7617):
+  // Lob documents its key as the user with a blank password.
+  @Test
+  fun prepareAuth_basicSendsTheUserWithABlankPassword() {
+    if (!basic(null)) return
+    val cred = AuthCredential.discover(null)
+    assertTrue(null != cred && "headers" == cred.bag && "" == cred.pair,
+      "the probe found no HTTP Basic credential in a header, where this SDK's first scheme is HTTP Basic: $cred")
+    val placed = { key: String, pass: String?, seed: Boolean ->
+      val client = plClient(authOpts(key, fhMap("prefix", "Basic"), pass))
+      val utility = client.getUtility()
+      val ctx = plCtx(client, utility, null)
+      ctx.spec = if (seed) AuthCredential.seed(cred) else authSpec(null)
+      utility.prepareAuth(ctx)
+      AuthCredential.actual(ctx.spec!!, cred)
+    }
+    assertEquals("Basic " + sent(null, "K", "S"), placed("K", "S", false))
+    assertEquals("Basic " + sent(null, "K"), placed("K", null, false))
+    assertEquals("Basic " + sent(null, "K"), placed("K", "", false))
+    assertEquals(null, placed("", "S", true))
   }
 
   // --- makePoint: allow.op ---------------------------------------------------
@@ -751,7 +783,7 @@ class PipelineTest {
     ctx.op = Operation(fhMap("name", "load", "entity", "episode", "input", "match", "points", points))
     // Options of its own, read as given: a context with no table.
     ctx.optable = null
-    ctx.options = RunnerSupport.atPath(fhMap("allow", fhMap("op", allow)))
+    ctx.options = RunnerSupport.atPath(fhMap("allow", fhMap("op", mutableListOf<Any?>(allow))))
     ctx.reqmatch = reqmatch
     ctx.match = linkedMapOf()
     return try {

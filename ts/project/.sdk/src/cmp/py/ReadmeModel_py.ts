@@ -59,7 +59,7 @@ Creates a test-mode client with mock transport. Both arguments may be \`None\`.
 
 | Method | Signature | Description |
 | --- | --- | --- |
-| \`options_map\` | \`() -> dict\` | Deep copy of current SDK options. |
+| \`options\` | property, \`dict\` | Deep copy of current SDK options, made on each read. |
 | \`get_utility\` | \`() -> Utility\` | Copy of the SDK utility object. |
 | \`prepare\` | \`(fetchargs) -> dict\` | Build an HTTP request definition without sending. Raises on error. |
 | \`direct\` | \`(fetchargs) -> dict\` | Build and send an HTTP request. Returns a result dict (branch on \`ok\`). |
