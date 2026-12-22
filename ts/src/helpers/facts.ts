@@ -15,7 +15,9 @@ import { titleFacts } from './title'
 import { termFacts } from './term'
 import { definitionKind } from './graphqlPoint'
 import { chooseOptionDescs, optionDocFacts, optionDocRows, optionDocTexts } from './optiondoc'
-import { assembleOptionSpec, legacyRoot, optionRecords, placeClientOptspec } from './option'
+import {
+  assembleOptionSpec, legacyRoot, optionRecords, placeClientOptspec, shippedPath,
+} from './option'
 import type { OptionRecord } from './option'
 import {
   EXCHANGE_IDS, applyBinding, bindCredentials, primaryBasic, primaryBinding,
@@ -470,6 +472,25 @@ function warnCredentialNames(model: any, log: any): void {
 }
 
 
+// A credential no scheme reads, at a path the project gave it: a client given
+// it there is refused, so the path only misleads.
+function warnUnusedCredentials(model: any, log: any): void {
+  const moved = Object.values(mapOr(model?.main?.[KIT]?.fact?.option)).filter((rec: any) =>
+    'string' === typeof rec?.unused && '' !== rec.unused && rec.path !== shippedPath(rec.name))
+  if (0 === moved.length) {
+    return
+  }
+  log.warn({
+    point: 'credential-unused',
+    unused: moved.map((rec: any) => ({ option: rec.name, path: rec.path, reason: rec.unused })),
+    note: moved.map((rec: any) => 'option `' + rec.name + '` is set at `' + rec.path +
+      '`, which no security scheme reads: ' + rec.unused).join('; ') +
+      '. A client given it there is refused: remove its path from main.kit.option, or bind ' +
+      'a scheme to it under main.kit.config.auth.bind.',
+  })
+}
+
+
 // Rows that depend on every scheme, which aontu cannot iterate, keyed by option
 // id. A scheme is worth naming only where there is another to choose. A
 // credential is listed where a scheme sends it, and the primary's first always.
@@ -741,6 +762,7 @@ export {
   refuseRootPlan,
   unsignedDigests,
   warnCredentialNames,
+  warnUnusedCredentials,
   warnServerSets,
   warnUnsignedDigests,
 }

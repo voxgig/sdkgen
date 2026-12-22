@@ -514,6 +514,7 @@ function SdkGen(opts) {
         (0, facts_1.warnUnsignedDigests)(model, log);
         (0, facts_1.warnServerSets)(model, log);
         (0, facts_1.warnCredentialNames)(model, log);
+        (0, facts_1.warnUnusedCredentials)(model, log);
         const jopts = {
             fs: () => fs,
             folder,

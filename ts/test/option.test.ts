@@ -10,7 +10,7 @@ import { getModelPath } from '@voxgig/apidef'
 import { optionSpec, optionTable, featureOptionSpec } from '../dist/helpers/optspec'
 import { optionPairs, optionPath } from '../dist/helpers/optionkey'
 import { configDefinition, configPlaced } from '../dist/utility'
-import { applyFacts, fact, warnCredentialNames } from '../dist/helpers/facts'
+import { applyFacts, fact, warnCredentialNames, warnUnusedCredentials } from '../dist/helpers/facts'
 import { sentinel } from '../dist/helpers/canonSpec'
 import { refuseBrokenTargets } from '../dist/helpers/targetguard'
 
@@ -353,6 +353,29 @@ describe('option records: the credentials a scheme binds', () => {
     warnCredentialNames(model, { warn: (w: any) => warned.push(w) })
     deepStrictEqual(warned.map((w: any) => [w.point, w.renamed]),
       [['credential-name', [{ scheme: 'base', from: 'base', to: 'base2' }]]])
+  })
+
+  test('a path a project gives a credential no scheme reads is warned of', () => {
+    const moved = "main: kit: option: { password: path: 'login.pass', username: path: 'login.user' }\n"
+    const warnings = (model: any) => {
+      const warned: any[] = []
+      warnUnusedCredentials(model, { warn: (w: any) => warned.push(w) })
+      return warned.map((w: any) => [w.point, w.unused])
+    }
+    const key = "this API's credential is set with the apikey option"
+    deepStrictEqual(warnings(secured("{ scheme: 'key', type: 'apiKey', in: 'header', name: 'X-Key' }",
+      moved)), [['credential-unused', [
+      { option: 'password', path: 'login.pass', reason: key },
+      { option: 'username', path: 'login.user', reason: key },
+    ]]])
+    deepStrictEqual(warnings(secured("{ scheme: 'basic', type: 'http', in: 'header', " +
+      "name: 'Authorization', prefix: 'Basic' }", moved)), [])
+    deepStrictEqual(warnings(secured("{ scheme: 'key', type: 'apiKey', in: 'header', name: 'X-Key' }")),
+      [])
+    deepStrictEqual(warnings(makeModel(['ts'], undefined, moved)), [['credential-unused', [
+      { option: 'password', path: 'login.pass', reason: 'this API declares no credential' },
+      { option: 'username', path: 'login.user', reason: 'this API declares no credential' },
+    ]]])
   })
 
   test('a project binds a scheme\'s slot to an option of its choice', () => {

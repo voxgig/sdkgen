@@ -4568,8 +4568,9 @@ refusal starts `sdkgen options:` and says what to write:
 
 A record that moves a credential is keyed by its 5.0.0 id. Under a bearer
 scheme, a 4.x record `apikey: { path: 'login.key' }` becomes
-`token: { path: 'login.key' }`; a record for an option the scheme does not
-read is switched off, and its path is not read.
+`token: { path: 'login.key' }`. A record for an option the scheme does not
+read is switched off: a client given the option at its path is refused
+with `option_unused`, and generation warns with `credential-unused`.
 
 A project chooses which options a scheme reads with
 `main: kit: config: auth: bind`, which names an option for each slot of a
