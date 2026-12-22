@@ -228,7 +228,7 @@ static int refusedOf(std::shared_ptr<ProjectNameSDK> sdk) {
 }
 
 static Value retry() {
-  return vmap({{"active", Value(true)}, {"minDelay", Value(1)}, {"maxDelay", Value(1)},
+  return vmap({{"active", Value(true)}, {"delay", vmap({{"min", Value(1)}, {"max", Value(1)}})},
                {"jitter", Value(false)}});
 }
 

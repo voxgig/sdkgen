@@ -266,7 +266,7 @@ static bool same(const char* a, const char* b) {
 }
 
 static voxgig_value* retry(void) {
-  return cmap(4, "active", v_bool(true), "minDelay", v_int(1), "maxDelay", v_int(1),
+  return cmap(3, "active", v_bool(true), "delay", cmap(2, "min", v_int(1), "max", v_int(1)),
     "jitter", v_bool(false));
 }
 
