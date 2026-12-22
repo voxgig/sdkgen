@@ -13,6 +13,7 @@ const transfer = @import("../../../../core/transfer.zig");
 const types = @import("../../../../core/types.zig");
 const response_mod = @import("../../../../core/response.zig");
 const feature = @import("../../../binary.zig");
+const option = @import("../../../../utility/option.zig");
 
 const Value = h.Value;
 const Context = types.Context;
@@ -353,8 +354,8 @@ fn receive(env: *const feature.ResumeEnv, ctx: *Context, response: *Response, t:
             if (env.digest == null) run.digest = null;
             // Only a digest of the whole file can stand for it.
             if (run.digest == null and require) {
-                return run.leave(mk("binary_digest_required", "The server offered no digest of the whole file with the " ++
-                    "rest of it, and this SDK requires one (option requireDigest)."));
+                return run.leave(mk("binary_digest_required", fmt("The server offered no digest of the whole file with the " ++
+                    "rest of it, and this SDK requires one (option {s}).", .{option.feature_path("binary", "requireDigest")})));
             }
             if (run.partOf(response)) |e| return e;
             t.restarted = false;

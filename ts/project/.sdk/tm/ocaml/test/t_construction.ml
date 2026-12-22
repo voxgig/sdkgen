@@ -22,13 +22,14 @@ let prefixed (value : string) : bool =
           || (match value.[n] with 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_' -> false | _ -> true)))
     ["basic"; "bearer"]
 
-(* Null at the path the model sets auth at, as the refusal words it. *)
-let auth_off () : string =
-  match List.rev (String.split_on_char '.' (path_of "auth")) with
-  | last :: up ->
-    List.fold_left (fun inner key -> "(\"" ^ key ^ "\", jo [" ^ inner ^ "])")
-      ("(\"" ^ last ^ "\", Null)") up
-  | [] -> "Null"
+(* Every active option an earlier path became, sorted and joined as the
+ * refusal names them. *)
+let moved_to (at : string) : string =
+  Array.to_list Sdk_option.entries
+  |> List.filter (fun (e : option_entry) -> e.oe_active && List.mem at e.oe_was)
+  |> List.map (fun (e : option_entry) -> e.oe_path)
+  |> List.sort compare
+  |> String.concat " or "
 
 let query_has (url : string) (name : string) : bool =
   match String.index_opt url '?' with
@@ -48,7 +49,7 @@ let () =
       let auth = match getp scheme "auth" with Map _ as m -> m | _ -> getp options "auth" in
       if text (getp scheme "kind") = "hmac" then
         print_endline "keyless: skipped, the first scheme signs, which the hmac feature does"
-      else if text (getp options "apikey") <> "" || text (getp options "secret") <> "" then
+      else if credentialed options then
         print_endline "keyless: skipped, this SDK's config sets a credential"
       else begin
         let sent = ref [] in
@@ -68,7 +69,7 @@ let () =
              check_str "keyless: the refusal" e.err_code "auth_required";
              List.iter (fun name ->
                  check ("keyless: the refusal names " ^ name) (substr_contains e.err_msg name))
-               (names @ [auth_off ()]));
+               (names @ ["set " ^ path_of "auth.active" ^ " to false"]));
           check_int "keyless: a refused client sends nothing" (List.length !sent) 0;
           print_endline ("keyless: refused without " ^ String.concat ", " names)
         end
@@ -109,7 +110,7 @@ let () =
       let needs = listed "needs" in
       if text (getp scheme "kind") = "hmac" then
         print_endline "keyless: skipped, the first scheme signs, which the hmac feature does"
-      else if text (getp options "apikey") <> "" || text (getp options "secret") <> "" then
+      else if credentialed options then
         print_endline "keyless: skipped, this SDK's config sets a credential"
       else begin
         (* What the transport was given last, by lower-cased name. *)
@@ -124,8 +125,9 @@ let () =
                         ("alias", jo []); ("transform", jo [])] in
         let step (_, err) = match err with Some e -> failwith e.err_msg | None -> () in
         let answer extra =
-          let client = Sdk_client.make
-              (at_path (jo ([("base", Str keyless_base); ("system", jo [("fetch", fetch)])] @ extra))) in
+          let given = jo [("base", Str keyless_base); ("system", jo [("fetch", fetch)])] in
+          List.iter (fun (at, v) -> Sdk_option.place given (String.split_on_char '.' at) v) extra;
+          let client = Sdk_client.make (at_path given) in
           let u = client.cl_utility in
           let cs = { (Sdk_make_context.default_ctxspec ()) with
                      cs_opname = Some "list"; cs_point = Some point } in
@@ -155,12 +157,14 @@ let () =
            | _ -> ())
         end;
         if needs <> [] then begin
-          check_str "keyless: the error with auth off" (answer [("auth", Null)])
+          check_str "keyless: the error with auth off" (answer [("auth", auth_off ())])
             (bare ^ ": auth is switched off for this client");
           print_endline "keyless: 401 with auth off says so"
         end;
-        let keyed = answer (List.map (fun name -> (home_of name, Str "k1"))
-                              (if needs = [] then ["apikey"] else needs)) in
+        let keyed = answer (if needs <> [] then List.map (fun name -> (home_of name, Str "k1")) needs
+                            else match Sdk_option.slot_id scheme with
+                              | Some id -> [(id_home id, Str "k1")]
+                              | None -> []) in
         check_str "keyless: the error with a credential" keyed bare;
         print_endline ("keyless: 401 with a credential reads " ^ keyed);
         (* The caller's own header under the scheme's name, its first letter
@@ -188,7 +192,7 @@ let () =
                 check said (needs = [] || (String.length said >= String.length prefix
                                            && String.sub said 0 (String.length prefix) = prefix))
               end)
-            [[]; [("auth", Null)]];
+            [[]; [("auth", auth_off ())]];
           print_endline (Printf.sprintf "keyless: 401 with the caller's own header: sent %d, bare %d%s"
                            !sent !read (if !removed > 0 then Printf.sprintf ", removed %d" !removed else ""))
         end
@@ -220,7 +224,7 @@ let () =
  * all, or left unset, construction is refused, naming where it is set now. *)
 let () =
   test "construction.refuses an option where it was" (fun () ->
-      let off () = at_path (jo [("auth", Null)]) in
+      let off () = at_path (jo [("auth", auth_off ())]) in
       let refusal given =
         match Sdk_client.make given with
         | _ -> None
@@ -243,14 +247,13 @@ let () =
                | None -> failwith ("options: the " ^ was ^ " option was taken where it was")
                | Some err ->
                  check_str ("options: " ^ was ^ ": " ^ err.err_msg) err.err_code "option_moved";
-                 (* A path beneath another moved option is refused at the outer one. *)
+                 (* The deepest path set is named: this one, not a moved map above it. *)
                  let named = List.find_opt (fun (at, now) ->
                      substr_contains err.err_msg ("the " ^ at ^ " option has moved: set " ^ now ^ " instead"))
                      (List.concat_map (fun (o : option_entry) ->
-                          List.map (fun at -> (at, o.oe_path)) o.oe_was) entries) in
+                          List.map (fun at -> (at, moved_to at)) o.oe_was) entries) in
                  (match named with
-                  | Some (at, _) ->
-                    check ("options: " ^ was ^ ": " ^ err.err_msg) (was = at || starts_with was (at ^ "."))
+                  | Some (at, _) -> check_str ("options: " ^ was ^ ": " ^ err.err_msg) at was
                   | None -> failwith ("options: " ^ was ^ ": " ^ err.err_msg)));
               incr moved) e.oe_was;
           match e.oe_retired with
@@ -267,6 +270,42 @@ let () =
        | [] -> ());
       Printf.printf "options: refused %d moved, %d retired, %d required\n"
         !moved !retired (List.length required))
+
+(* Of several keys a caller may not set, construction names the deepest, and
+ * of keys as deep, the first in slot order. *)
+let () =
+  test "construction.of several refused keys the deepest is named" (fun () ->
+      let keys = List.concat_map (fun (e : option_entry) ->
+          List.map (fun was ->
+              (was, "option_moved", "the " ^ was ^ " option has moved: set " ^ moved_to was ^ " instead"))
+            e.oe_was
+          @ (match e.oe_retired with
+              | Some reason ->
+                [(e.oe_path, "option_retired",
+                  "the " ^ e.oe_path ^ " option is retired" ^ (if reason = "" then "" else ": " ^ reason))]
+              | None -> []))
+          (Array.to_list Sdk_option.entries) in
+      let depth path = List.length (String.split_on_char '.' path) in
+      (* The deeper key is set, and the shallower beside it unless the deeper
+       * sits beneath it. *)
+      let refused (shallow, _, _) (deep, code, said) =
+        let given = at_path (jo [("auth", auth_off ())]) in
+        ignore (setpath given (Str deep) (Str "x"));
+        if not (starts_with deep (shallow ^ ".")) then ignore (setpath given (Str shallow) (Str "x"));
+        match Sdk_client.make given with
+        | _ -> failwith ("options: no " ^ code ^ " error: " ^ said)
+        | exception Sdk_error_exc e ->
+          check_str ("options: the refusal " ^ e.err_msg) e.err_code code;
+          check ("options: the refusal names " ^ said ^ ": " ^ e.err_msg) (substr_contains e.err_msg said) in
+      let deeper = ref 0 and level = ref 0 in
+      List.iteri (fun i ((first, _, _) as one) ->
+          List.iteri (fun j ((later, _, _) as other) ->
+              if j > i && first <> later then begin
+                if !deeper = 0 && depth first < depth later then (refused one other; incr deeper);
+                if !level = 0 && depth first = depth later then (refused other one; incr level)
+              end) keys) keys;
+      Printf.printf "options: of keys set together, refused the deeper of %d pair(s) and the first of %d as deep\n"
+        !deeper !level)
 
 (* What a caller can write into: the copy client_options_map hands out and the
  * root context's options, at any depth. None of it reaches a request or
@@ -294,7 +333,7 @@ let () =
           List.iter (fun (write, path, value) ->
               let label = "options: " ^ holder ^ ", " ^ write in
               let client = Sdk_client.make (at_path (jo [
-                  ("auth", Null); ("base", Str before);
+                  ("auth", auth_off ()); ("base", Str before);
                   ("headers", jo [("x-kept", Str "kept")]);
                   ("system", jo [("fetch", fetch)])])) in
               let held = get client in
@@ -319,9 +358,134 @@ let () =
 (* An invalid option is refused with the struct port's own validation message. *)
 let () =
   test "construction.refuses an invalid option" (fun () ->
-      match Sdk_client.make (at_path (jo [("auth", Null); ("headers", Str "none")])) with
+      match Sdk_client.make (at_path (jo [("auth", auth_off ()); ("headers", Str "none")])) with
       | _ -> failwith "options: an invalid option constructs"
       | exception Sdk_error_exc e ->
         check_str ("options: the refusal " ^ e.err_msg) e.err_code "options_invalid";
         let says = "Expected field " ^ path_of "headers" ^ " to be map, but found string" in
         check ("options: the struct port's message: " ^ e.err_msg) (starts_with e.err_msg says))
+
+let refused_with (given : value) (code : string) (said : string) : unit =
+  match Sdk_client.make given with
+  | _ -> failwith ("options: no " ^ code ^ " error: " ^ said)
+  | exception Sdk_error_exc e ->
+    check_str ("options: the refusal " ^ e.err_msg) e.err_code code;
+    check ("options: the refusal says " ^ said ^ ": " ^ e.err_msg) (substr_contains e.err_msg said)
+
+(* The value a caller passed in an option's earlier form: a comma string for
+ * a list, a numeric string for an integer, else a value of the kind it was. *)
+let former_value (e : option_entry) (from : string) : value =
+  match from with
+  | "null" -> Null
+  | "number" -> Num 20.
+  | "boolean" -> Bool true
+  | "list" -> lst [Str "x"]
+  | "map" -> jo [("tenant", Str "x")]
+  | _ -> Str (match Sdk_option.initial e.oe_id with List _ -> "a,b" | Num _ -> "4" | _ -> "x")
+
+(* Each option passed in its earlier form is refused before validation, with
+ * the code and the words its table entry carries: the first entry, in slot
+ * order, whose earlier form the value is. *)
+let () =
+  test "construction.refuses an option in its earlier form" (fun () ->
+      let entries = Array.to_list Sdk_option.entries in
+      let refused = ref 0 in
+      List.iter (fun (e : option_entry) ->
+          match e.oe_earlier with
+          | None -> ()
+          | Some earlier ->
+            let given = if earlier.oee_at = path_of "auth" then at_path (empty_map ())
+              else at_path (jo [("auth", auth_off ())]) in
+            Sdk_option.place given (String.split_on_char '.' earlier.oee_at) (former_value e earlier.oee_from);
+            let first = List.find_map (fun (o : option_entry) -> match o.oe_earlier with
+                | Some w when w.oee_at = earlier.oee_at && w.oee_from = earlier.oee_from -> Some w
+                | _ -> None) entries in
+            let first = Option.value first ~default:earlier in
+            refused_with given first.oee_code ("the " ^ first.oee_at ^ " option " ^ first.oee_text);
+            incr refused) entries;
+      Printf.printf "options: refused %d earlier form(s)\n" !refused;
+      (* The base model's lists and integers each had an earlier form. *)
+      check "options: an earlier form is refused" (!refused > 0))
+
+(* The server_var_required refusal is cleaned: a credential the base URL
+ * carries is masked. *)
+let () =
+  test "construction.a server variable refusal masks a credential the base URL carries" (fun () ->
+      let canary = "zzsecret-q7w8e9" in
+      match Sdk_client.make (at_path (jo [
+          ("base", Str ("https://user:" ^ canary ^ "@api.example.test/bot{zzvar}"));
+          ("clean", jo [("values", lst [Str canary])])])) with
+      | _ -> failwith "server variable: the client was built without its variable"
+      | exception Sdk_error_exc e ->
+        check_str ("server variable: " ^ e.err_msg) e.err_code "server_var_required";
+        check ("server variable: names the variable: " ^ e.err_msg)
+          (substr_contains e.err_msg "the server variable 'zzvar' is required");
+        check ("server variable: the credential is sent out: " ^ e.err_msg)
+          (not (substr_contains e.err_msg canary));
+        check ("server variable: the base URL is masked: " ^ e.err_msg)
+          (substr_contains e.err_msg "https://user:[redacted]@api.example.test/bot{zzvar}"))
+
+(* test.active puts a client in test mode as Sdk_client.test does: the test
+ * feature on, so the mock answers. *)
+let () =
+  test "construction.test.active switches test mode on" (fun () ->
+      let client = Sdk_client.make (at_path (jo [("test", jo [("active", Bool true)])])) in
+      check_str "test.active: the client's mode" client.cl_mode "test";
+      let root = match client.cl_rootctx with
+        | Some r -> r | None -> failwith "test.active: a client has no root context" in
+      check "test.active: test mode is on" (Sdk_option.option root Sdk_option.derived_testmode = Bool true);
+      if not (is_nullish (getp (getp (Sdk_config.make_config ()) "feature") "test")) then begin
+        check "test.active: the test feature is on" (Sdk_option.feature_option root "test" "active" = Bool true);
+        (* The caller's own switch keeps the mock off, and the client in test mode. *)
+        let off = Sdk_client.make (at_path (jo [
+            ("test", jo [("active", Bool true)]);
+            ("feature", jo [("test", jo [("active", Bool false)])])])) in
+        match off.cl_rootctx with
+        | Some r ->
+          check "test.active: test mode is on beside the caller's switch"
+            (Sdk_option.option r Sdk_option.derived_testmode = Bool true);
+          check "test.active: the caller's switch stands"
+            (Sdk_option.feature_option r "test" "active" = Bool false)
+        | None -> failwith "test.active: a client has no root context"
+      end)
+
+(* A list a caller passes replaces the option's default whole, and one left
+ * unset holds the default. *)
+let () =
+  test "construction.a list option replaces its default" (fun () ->
+      let client = Sdk_client.make (at_path (jo [
+          ("auth", auth_off ());
+          ("allow", jo [("method", lst [Str "GET"])]);
+          ("clean", jo [("values", lst [Str "zzvalue-q1w2e3"])])])) in
+      let root = match client.cl_rootctx with
+        | Some r -> r | None -> failwith "lists: a client has no root context" in
+      let held id = Sdk_option.option root (Sdk_option.entry id) in
+      let length v = match v with List r -> List.length !r | _ -> -1 in
+      check_int "lists: allow.method holds the method given" (length (held "allow.method")) 1;
+      let set = Sdk_option.option root Sdk_option.derived_allowmethod in
+      check "lists: GET is allowed" (Sdk_option.allows set "get");
+      check "lists: POST is not" (not (Sdk_option.allows set "POST"));
+      check_int "lists: clean.values holds the value given" (length (held "clean.values")) 1;
+      check "lists: clean.keys holds its default" (veq (held "clean.keys") (Sdk_option.initial "clean.keys"));
+      let masked = match client.cl_utility.u_clean root (Str "zzvalue-q1w2e3") with Str s -> s | v -> stringify v in
+      check_str "lists: the value given is masked" masked (text (getp root.c_cleancfg "mask")))
+
+(* With auth switched off a client is built without a credential even where
+ * the project requires one, and its requests carry none. *)
+let () =
+  test "construction.auth.active false builds a client that sends no credential" (fun () ->
+      let sent = ref [] in
+      let fetch = Func (fun _ args _ _ ->
+          sent := !sent @ [jsonify args];
+          jo [("status", Num 200.); ("statusText", Str "OK");
+              ("headers", jo [("content-type", Str "application/json")]);
+              ("json", json_thunk (empty_map ()))]) in
+      let client = Sdk_client.make (at_path (bound ~key:"OFFKEY-z9x8" ~pass:"OFFPASS-z9x8"
+          (jo [("base", Str keyless_base); ("auth", auth_off ()); ("system", jo [("fetch", fetch)])]))) in
+      let res = Sdk_client.direct client (jo [("path", Str "/off"); ("method", Str "GET")]) in
+      check ("auth off: the request failed: " ^ stringify res) (getp res "ok" = Bool true);
+      check_int "auth off: one request" (List.length !sent) 1;
+      List.iter (fun seen ->
+          check ("auth off: the key was sent: " ^ seen) (not (substr_contains seen "OFFKEY-z9x8"));
+          check ("auth off: the password was sent: " ^ seen) (not (substr_contains seen "OFFPASS-z9x8")))
+        !sent)

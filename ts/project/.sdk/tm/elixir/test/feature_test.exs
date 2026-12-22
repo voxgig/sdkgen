@@ -1127,9 +1127,9 @@ defmodule ProjectName.FeatureTest do
   defp secret_options(clean \\ true, keys \\ nil) do
     ctx = ProjectName.Context.new(S.jm(["opname", "load", "ctrl", S.jm([])]),
       ProjectName.get_root_ctx(ProjectName.test()))
-    cleanopts = S.jm(["active", clean])
-    if keys != nil, do: S.setprop(cleanopts, "keys", keys)
-    S.setprop(ctx, "options", ProjectName.Omni.at_path(S.jm(["apikey", @action_secret, "clean", cleanopts])))
+    cleanopts = S.jm(["active", clean, "values", H.deep([@action_secret])])
+    if keys != nil, do: S.setprop(cleanopts, "keys", H.deep(keys))
+    S.setprop(ctx, "options", ProjectName.Omni.at_path(S.jm(["clean", cleanopts])))
     S.setprop(ctx, "config", S.jm(["options", S.jm([])]))
     opts = ProjectName.Utility.make_options(ctx)
     %{options: opts, cleancfg: S.getprop(ctx, "cleancfg")}
@@ -1178,7 +1178,7 @@ defmodule ProjectName.FeatureTest do
 
   test "action-keys: an action under a sensitive key name is masked in the record and bucket names" do
     if has?("rbac") and has?("metrics") and has?("cost") do
-      opts = secret_options(true, "apikey,action")
+      opts = secret_options(true, ["action"])
       mask = S.getprop(opts.cleancfg, "mask")
 
       h =
