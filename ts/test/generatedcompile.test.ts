@@ -7626,7 +7626,7 @@ open Sdk_helpers
 let rec live v = match v with
   | Str "#FN" -> Func (fun _ _ _ _ -> Noval)
   | List r -> r := List.map live !r; v
-  | Map _ -> List.iter (fun k -> setp v k (live (getp v k))) (keysof v); v
+  | Map _ -> List.iter (fun k -> setp v k (live (getprop_raw v k))) (keysof v); v
   | _ -> v
 
 let () =
