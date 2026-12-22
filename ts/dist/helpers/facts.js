@@ -5,6 +5,7 @@ exports.fact = fact;
 exports.refuseRootPlan = refuseRootPlan;
 exports.unsignedDigests = unsignedDigests;
 exports.warnCredentialNames = warnCredentialNames;
+exports.warnUnusedCredentials = warnUnusedCredentials;
 exports.warnServerSets = warnServerSets;
 exports.warnUnsignedDigests = warnUnsignedDigests;
 const node_fs_1 = require("node:fs");
@@ -371,6 +372,22 @@ function warnCredentialNames(model, log) {
         note: renamed.map((r) => 'security scheme `' + r.scheme + '` reads option `' + r.to +
             '`' + ('' === r.from ? '' : ', as `' + r.from + '` is taken')).join('; ') +
             '. To choose the options, bind them under main.kit.config.auth.bind.',
+    });
+}
+// A credential no scheme reads, at a path the project gave it: a client given
+// it there is refused, so the path only misleads.
+function warnUnusedCredentials(model, log) {
+    const moved = Object.values(mapOr(model?.main?.[apidef_1.KIT]?.fact?.option)).filter((rec) => 'string' === typeof rec?.unused && '' !== rec.unused && rec.path !== (0, option_1.shippedPath)(rec.name));
+    if (0 === moved.length) {
+        return;
+    }
+    log.warn({
+        point: 'credential-unused',
+        unused: moved.map((rec) => ({ option: rec.name, path: rec.path, reason: rec.unused })),
+        note: moved.map((rec) => 'option `' + rec.name + '` is set at `' + rec.path +
+            '`, which no security scheme reads: ' + rec.unused).join('; ') +
+            '. A client given it there is refused: remove its path from main.kit.option, or bind ' +
+            'a scheme to it under main.kit.config.auth.bind.',
     });
 }
 // Rows that depend on every scheme, which aontu cannot iterate, keyed by option

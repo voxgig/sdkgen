@@ -83,6 +83,7 @@ import {
   applyFacts, fact, refuseRootPlan, unsignedDigests, warnCredentialNames,
   warnServerSets,
   warnUnsignedDigests,
+  warnUnusedCredentials,
 } from './helpers/facts'
 import { docFindings, inputFindings } from './helpers/doccheck'
 import { generateByTarget } from './helpers/targetrun'
@@ -377,6 +378,7 @@ function SdkGen(opts: SdkGenOptions) {
     warnUnsignedDigests(model, log)
     warnServerSets(model, log)
     warnCredentialNames(model, log)
+    warnUnusedCredentials(model, log)
 
     const jopts = {
       fs: () => fs,

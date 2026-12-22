@@ -18,6 +18,7 @@ exports.placeDefaults = placeDefaults;
 exports.recordSpec = recordSpec;
 exports.resolveOptions = resolveOptions;
 exports.schemeBound = schemeBound;
+exports.shippedPath = shippedPath;
 exports.tableEntries = tableEntries;
 const node_fs_1 = __importDefault(require("node:fs"));
 const aontu_1 = require("aontu");
@@ -817,6 +818,10 @@ function generatorRecords() {
             }]));
     }
     return shipped;
+}
+// Where the base model puts an option; its id for one the base does not define.
+function shippedPath(id) {
+    return generatorRecords().get(id)?.path ?? id;
 }
 // The defaults a generated config holds, each at its option's path. A default
 // whose option is off leaves the config and is returned by id, as the value

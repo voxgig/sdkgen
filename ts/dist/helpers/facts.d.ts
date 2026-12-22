@@ -1,5 +1,6 @@
 declare function applyFacts(model: any): any;
 declare function warnCredentialNames(model: any, log: any): void;
+declare function warnUnusedCredentials(model: any, log: any): void;
 declare function fact(node: any, name: string): any;
 declare function refuseRootPlan(model: any, external?: string[]): void;
 type UnsignedDigest = {
@@ -10,4 +11,4 @@ type UnsignedDigest = {
 declare function unsignedDigests(model: any): UnsignedDigest[];
 declare function warnUnsignedDigests(model: any, log: any): UnsignedDigest[];
 declare function warnServerSets(model: any, log: any): string[];
-export { applyFacts, fact, refuseRootPlan, unsignedDigests, warnCredentialNames, warnServerSets, warnUnsignedDigests, };
+export { applyFacts, fact, refuseRootPlan, unsignedDigests, warnCredentialNames, warnUnusedCredentials, warnServerSets, warnUnsignedDigests, };

@@ -1019,6 +1019,12 @@ function generatorRecords(): Map<string, { path: string, active: boolean, reason
 }
 
 
+// Where the base model puts an option; its id for one the base does not define.
+function shippedPath(id: string): string {
+  return generatorRecords().get(id)?.path ?? id
+}
+
+
 // The defaults a generated config holds, each at its option's path. A default
 // whose option is off leaves the config and is returned by id, as the value
 // the target reads in its place. A feature's defaults sit at the keys its
@@ -1140,5 +1146,6 @@ export {
   recordSpec,
   resolveOptions,
   schemeBound,
+  shippedPath,
   tableEntries,
 }

@@ -1037,7 +1037,9 @@ declares no scheme and the project configures none, `this SDK sends no
 credential` where the project switches auth off, and otherwise `this API's
 credential is set with the apikey option`, naming each option the schemes
 read. A key that an option the SDK carries lists in its `was` is refused as
-moved instead.
+moved instead. Where the project gives such a record a `path` of its own,
+generation warns (`credential-unused`), naming the record, the path and
+the reason.
 
 A scheme's kind comes from its type. `apiKey` is a key, and `hmac` signs.
 An `http` scheme is HTTP Basic where it declares Basic and is sent in a
