@@ -47,6 +47,22 @@ main: kit: feature: secrets: { active: true plugin: vault: active: true }
 main: kit: config: auth: active: true
 `
 
+// The SDKs a credential no scheme reads is refused in, each given each key:
+// one whose API declares no scheme, and one whose HTTP Basic options take
+// `apikey` and `secret` over, so it refuses those as moved.
+const UNUSED_SDKS: Record<string, string> = {
+  'no scheme': '',
+  'an HTTP Basic scheme': `
+main: kit: info: security: {
+  scheme: 'basicAuth', type: 'http', in: 'header', name: 'Authorization', prefix: 'Basic'
+}
+main: kit: config: auth: active: true
+`,
+}
+
+// The keys of 4.x, and one of 5.0.0 that neither SDK reads.
+const UNUSED_KEYS = ['apikey', 'secret', 'token']
+
 const KIND_WHERE: Record<string, string> = {
   bearer: 'a bearer scheme',
   basic: 'an HTTP Basic scheme',
@@ -186,12 +202,29 @@ function migrationPage(m: Migration): string {
     '| `option_moved` | an option set at a key it has left | `the <key> option has moved: set <new key> instead` |',
     '| `option_retyped` | a value of the type an option had | `the <key> option is <kind> now: pass <new form> in place of <old form>` |',
     '| `option_retired` | a retired option | `the <key> option is retired: <reason>` |',
+    '| `option_unused` | a credential option no scheme of the SDK reads | `the <key> option is not used: <reason>` |',
     '',
     'Where several options take over one key, the message names each of them,',
     'joined by `or`. An SDK refuses a key only where none of its own options',
     'uses it, so an SDK whose API declares an API key scheme keeps `apikey` as',
     'its credential. Given several such keys, a constructor refuses the deepest,',
     'and of keys as deep, the first in its option table.',
+    '',
+    '## Credential options an SDK does not use',
+    '',
+    'An SDK takes the credential options its API\'s schemes read. Any other',
+    'credential key, of 4.x or of 5.0.0, is refused with `option_unused`,',
+    'whose reason says why:',
+    '',
+    '| The SDK | Reason |',
+    '| --- | --- |',
+    '| Its API declares no scheme, and its project configures none | `this API declares no credential` |',
+    '| Its project switches auth off | `this SDK sends no credential` |',
+    '| Its API\'s schemes read other options | `this API\'s credential is set with the apikey option`, naming each option they read |',
+    '',
+    'A key that one of the SDK\'s own options took over is refused as moved',
+    'instead: under an HTTP Basic scheme, `apikey` is refused with',
+    '`option_moved`, naming `username`.',
     '',
     '## Client options',
     '',
@@ -306,6 +339,25 @@ function migrationCases(m: Migration, group: string): MigrationCase[] {
     text: 'is retired: ' + row.reason, opts: placed(row.key, true) }))
 }
 
+// Each key alone, as the SDK's own table refuses it: as moved where one of its
+// options took the key over, as not used where a credential no scheme reads
+// lists it, else not at all; and a client given no credential.
+function unusedCases(target: string, sdk: string): MigrationCase[] {
+  const table = optionTable(makeModel([target], undefined, UNUSED_SDKS[sdk]), target)
+  return [{ name: 'set no credential', opts: {} }, ...UNUSED_KEYS.map((key): MigrationCase => {
+    const name = 'set ' + key
+    const opts = placed(key, 'k1')
+    const to = table.filter((e) => e.active && e.was.includes(key)).map((e) => e.path).sort()
+    if (0 < to.length) {
+      return { name, code: 'option_moved', at: key, text: 'has moved: set ' + to.join(' or ') +
+        ' instead', opts }
+    }
+    const unused = table.find((e) => null != e.unused && (key === e.path || e.was.includes(key)))
+    return null == unused ? { name, opts } :
+      { name, code: 'option_unused', at: key, text: 'is not used: ' + unused.unused, opts }
+  })]
+}
+
 // What the probe printed against what each case asks: '' where they agree.
 function migrationFailures(cases: MigrationCase[], out: string): string[] {
   const got = new Map(out.split('\n').filter((line) => line.startsWith('migration '))
@@ -332,12 +384,15 @@ export {
   MIGRATION_MODEL,
   MIGRATION_PROBE,
   PAGE,
+  UNUSED_KEYS,
+  UNUSED_SDKS,
   migration,
   migrationCases,
   migrationFailures,
   migrationModel,
   migrationPage,
   movedTo,
+  unusedCases,
 }
 
 export type {

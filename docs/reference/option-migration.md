@@ -22,12 +22,29 @@ rewrites it.
 | `option_moved` | an option set at a key it has left | `the <key> option has moved: set <new key> instead` |
 | `option_retyped` | a value of the type an option had | `the <key> option is <kind> now: pass <new form> in place of <old form>` |
 | `option_retired` | a retired option | `the <key> option is retired: <reason>` |
+| `option_unused` | a credential option no scheme of the SDK reads | `the <key> option is not used: <reason>` |
 
 Where several options take over one key, the message names each of them,
 joined by `or`. An SDK refuses a key only where none of its own options
 uses it, so an SDK whose API declares an API key scheme keeps `apikey` as
 its credential. Given several such keys, a constructor refuses the deepest,
 and of keys as deep, the first in its option table.
+
+## Credential options an SDK does not use
+
+An SDK takes the credential options its API's schemes read. Any other
+credential key, of 4.x or of 5.0.0, is refused with `option_unused`,
+whose reason says why:
+
+| The SDK | Reason |
+| --- | --- |
+| Its API declares no scheme, and its project configures none | `this API declares no credential` |
+| Its project switches auth off | `this SDK sends no credential` |
+| Its API's schemes read other options | `this API's credential is set with the apikey option`, naming each option they read |
+
+A key that one of the SDK's own options took over is refused as moved
+instead: under an HTTP Basic scheme, `apikey` is refused with
+`option_moved`, naming `username`.
 
 ## Client options
 
