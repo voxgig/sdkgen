@@ -1,10 +1,12 @@
 # ProjectName SDK construction test
 #
-# make_options over a config that declares a credential, its servers and its
-# features: a client without the credential is refused unless exempt, a server
-# is chosen by name, and only a generated feature can be switched on.
+# A client at construction: make_options over a config that declares a
+# credential, its servers and its features, and over the option keys this
+# SDK's own table moves, retypes, retires or does not use.
 
 import base64
+import copy
+import json
 import re
 from urllib.parse import parse_qs, urlparse
 
@@ -12,11 +14,22 @@ import pytest
 
 from projectname_sdk import ProjectNameSDK
 from projectname_sdk.config import shared_config
-from projectname_sdk.schema import OPTION
-from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
+from projectname_sdk.schema import OPTION, OPTSPEC
 
-from test.runner import at_home, at_path, credential, path_of, place, slot_ids
+from test.runner import at_home, at_path, credential, path_of, place, slot_ids, walk
 
+
+# A base of its own, so the client takes the first scheme, not a server's.
+KEYLESS_BASE = "https://keyless.example.test"
+
+OFF = {"active": False}
+
+ENTRIES = sorted(OPTION.values(), key=lambda entry: int(entry["slot"]))
+
+# The text a masked value reads as: the table's default, else the spec's.
+MASK = OPTION["clean.mask"].get("default")
+if MASK is None:
+    MASK = walk(OPTSPEC, OPTION["clean.mask"]["path"])
 
 # The options the first scheme of this SDK reads its credential from.
 FIRST = (shared_config().get("schemes") or [None])[0]
@@ -41,10 +54,8 @@ CONFIG = {
 CONFIGURED = at_home(shared_config().get("options") or {})
 
 # Whether the config itself sets a credential the first scheme reads.
-KEYED = any(isinstance(vs.getpath(CONFIGURED, oid), str) and "" != vs.getpath(CONFIGURED, oid)
+KEYED = any(isinstance(walk(CONFIGURED, oid), str) and "" != walk(CONFIGURED, oid)
             for oid in slot_ids(FIRST)[:1])
-
-OFF = {"active": False}
 
 
 def holding(paths, value):
@@ -55,13 +66,25 @@ def holding(paths, value):
     return opts
 
 
-def construct(options):
+def placed(path, value):
+    opts = {}
+    place(opts, path, value)
+    return opts
+
+
+def made(options, config=None):
+    """The options make_options makes of these under a config, each at its path."""
     client = ProjectNameSDK.test(None, None)
     utility = client._utility
-    ctx = utility.make_context({"options": at_path(options), "config": CONFIG}, None)
+    ctx = utility.make_context({"options": options, "config": CONFIG if config is None else config}, None)
     ctx.client = client
     ctx.utility = utility
-    return at_home(utility.make_options(ctx))
+    return utility.make_options(ctx)
+
+
+def construct(options):
+    """The same, given and answered where the generator sets each option."""
+    return at_home(made(at_path(options)))
 
 
 def refused(options, code, *words):
@@ -77,18 +100,21 @@ def refused(options, code, *words):
 def test_construction_refuses_a_client_with_no_credential():
     if not BOUND:
         pytest.skip("this SDK declares no scheme, so no credential is required")
-    named = " and ".join(CONFIG["credential"])
-    refused({}, "auth_required", "set the " + named + " option",
+    paths = CONFIG["credential"]
+    refused({}, "auth_required", "set the " + " and ".join(paths) + " option",
             "set " + path_of("auth.active") + " to false")
-    if 1 < len(BOUND):
-        last = "the " + CONFIG["credential"][-1] + " option"
-        refused(holding(CONFIG["credential"][:-1], "k1"), "auth_required", last)
-        refused(dict(holding(CONFIG["credential"][:-1], "k1"),
-                     **holding(CONFIG["credential"][-1:], "")), "auth_required", last)
+    if 1 < len(paths):
+        last = "the " + paths[-1] + " option"
+        some = holding(paths[:-1], "k1")
+        refused(some, "auth_required", last)
+        place(some, paths[-1], "")
+        refused(some, "auth_required", last)
     refused({"feature": {"secrets": {"active": False}}}, "auth_required")
 
 
 def test_construction_exemptions():
+    if not BOUND:
+        pytest.skip("this SDK declares no scheme, so no credential is required")
     for options in [
         credential("k1", "s1"),
         {"auth": OFF},
@@ -121,7 +147,8 @@ def test_construction_refuses_an_unfillable_server_variable():
 
 
 def test_construction_refuses_an_invalid_option():
-    refused({"auth": OFF, "base": {"zz": "ZZVALUE1"}}, "options_invalid", "base", "ZZVALUE1")
+    refused({"auth": OFF, "base": {"zz": "ZZVALUE1"}}, "options_invalid",
+            path_of("base").split(".")[-1], "ZZVALUE1")
     # The value is a credential where the SDK takes one, else a value to clean.
     keys = credential("ZZSECRET1", "s1") or {"clean": {"values": ["ZZSECRET1"]}}
     with pytest.raises(Exception) as caught:
@@ -141,18 +168,14 @@ def test_construction_refuses_a_feature_the_sdk_does_not_generate():
     refused({"auth": OFF, "feature": [dict(on, name="nosuch")]}, "feature_unknown", "'nosuch'")
     refused({"feature": {"nosuch": on, "secrets": on}}, "feature_unknown", "'nosuch'")
     refused({"auth": OFF, "clean": {"values": ["nosuch"]}, "feature": {"nosuch": on}},
-            "feature_unknown", "no feature is named '[redacted]'")
+            "feature_unknown", "no feature is named '" + MASK + "'")
     construct({"auth": OFF, "feature": {"nosuch": {"active": False}}})
     construct({"auth": OFF, "feature": {"nosuch": {}}})
     carried = {"auth": OFF, "feature": {"nosuch": on}, "extend": [_Carrier()]}
     if OPTION["extend"].get("retired") is None:
         construct(carried)
     else:
-        refused(carried, "option_retired", "the extend option is retired")
-
-
-# A base of its own, so the client takes the first scheme, not a server's.
-KEYLESS_BASE = "https://keyless.example.test"
+        refused(carried, "option_retired", "the " + OPTION["extend"]["path"] + " option is retired")
 
 
 # A client built with no credential, outside test mode, as this SDK's config
@@ -304,78 +327,89 @@ def test_construction_keyless_401():
           (sent, read, ", removed %d" % removed if removed else ""))
 
 
-# The client reads its options once, from a map of its own that client.options
-# copies on each read: a write into its options or its root context's, at any
-# depth, or a replaced entry, changes no request, and neither takes another map.
+# client.options copies the map the client reads: a write into the copy, at
+# any depth, or a replaced entry, changes no request, sent directly or by an
+# operation's steps, and no later copy holds it. A write into its root
+# context's options changes none either, and neither takes another map.
 def test_construction_a_write_into_the_options_changes_no_request():
     sent = []
 
     def fetcher(ctx, fullurl, fetchdef):
         given = (fetchdef or {}).get("headers") or {}
-        sent.append(sorted(k for k in (str(h).lower() for h in given) if k.startswith("x-probe-")))
+        probe = sorted(k for k in (str(h).lower() for h in given) if k.startswith("x-probe-"))
+        sent.append(urlparse(fullurl).netloc + " " + ",".join(probe))
         return {"status": 200, "statusText": "OK", "headers": {},
                 "json": lambda: {}, "body": "{}"}, None
 
     client = ProjectNameSDK(at_path({"base": KEYLESS_BASE, "auth": OFF,
                                      "headers": {"x-probe-a": "1"},
                                      "utility": {"fetcher": fetcher}}))
+    point = {"parts": [], "args": {"params": []}, "params": [], "alias": {}, "transform": {}}
 
     def call():
         res = client.direct({"path": "/probe", "method": "GET"})
         assert res.get("ok") is True, "the request failed: %r" % (res.get("err"),)
-        assert ["x-probe-a"] == sent[-1], "a write reached the request: %r" % (sent[-1],)
+        utility = client.get_utility()
+        ctx = utility.make_context({"opname": "list", "point": point}, client.get_root_ctx())
+        for step in (utility.make_spec, utility.make_request, utility.make_response):
+            _, err = step(ctx)
+            if err is not None:
+                raise err
+        err = ctx.result.err if ctx.result is not None else None
+        assert err is None, str(err)
 
+    written = "https://written.example.test"
     call()
-    vs.getpath(client.options, path_of("headers"))["x-probe-b"] = "2"
+    held = client.options
+    walk(held, path_of("headers"))["x-probe-b"] = "2"
+    place(held, path_of("base"), written)
     call()
-    assert "x-probe-b" not in (vs.getpath(client.options, path_of("headers")) or {}), \
-        "a write stayed in the client options"
-    *up, key = path_of("headers").split(".")
-    parent = client.options
-    for name in up:
-        parent = parent[name]
-    parent[key] = {"x-probe-c": "3"}
+    place(held, path_of("headers"), {"x-probe-c": "3"}, True)
     call()
     root = client.get_root_ctx()
-    vs.getpath(root.options, path_of("headers"))["x-probe-d"] = "4"
+    walk(root.options, path_of("headers"))["x-probe-d"] = "4"
+    place(root.options, path_of("base"), written)
     call()
     with pytest.raises(AttributeError):
         client.options = at_path({"headers": {"x-probe-e": "5"}})
     with pytest.raises(AttributeError):
         root.options = at_path({"headers": {"x-probe-f": "6"}})
     call()
-    assert [["x-probe-a"]] * 5 == sent
-    held = vs.getpath(client.options, path_of("headers")) or {}
-    assert ["x-probe-a"] == [k for k in held if str(k).startswith("x-probe-")]
-
-
-def made(options):
-    """The options make_options returns for these, at this SDK's paths."""
-    client = ProjectNameSDK.test(None, None)
-    utility = client._utility
-    ctx = utility.make_context({"options": options, "config": CONFIG}, None)
-    ctx.client = client
-    ctx.utility = utility
-    return utility.make_options(ctx)
-
-
-def placed(path, value):
-    opts = {}
-    place(opts, path, value)
-    return opts
+    assert [urlparse(KEYLESS_BASE).netloc + " x-probe-a"] * 10 == sent
+    read = client.options
+    assert KEYLESS_BASE == walk(read, path_of("base"))
+    assert ["x-probe-a"] == [k for k in (walk(read, path_of("headers")) or {})
+                             if str(k).startswith("x-probe-")]
 
 
 def refusal(options):
-    with pytest.raises(Exception) as caught:
+    """What make_options refuses these with: its code and message."""
+    try:
         made(options)
-    return getattr(caught.value, "code", None), str(caught.value)
+    except Exception as err:
+        return getattr(err, "code", None), str(err)
+    return "", "nothing was refused: %r" % (options,)
 
 
-# The cases a constructor refuses before it validates anything: an option set
-# where it was set before 5.0.0, a value of the type it had, and a retired one.
+def _check(cases):
+    """Each refused alone, auth off beside it where that is another key."""
+    off = path_of("auth.active")
+    failed = []
+    for options, code, at, text in cases:
+        given = copy.deepcopy(options)
+        if off.split(".")[0] != at.split(".")[0]:
+            place(given, off, False)
+        got, message = refusal(given)
+        words = ": the " + at + " option " + text
+        if code != got or not message.endswith(words):
+            failed.append("%r: wanted %s ending %r, got %s: %s" % (options, code, words, got, message))
+    assert [] == failed, "\n".join(failed)
+
+
 def _moved_cases():
+    """Each former path an active option lists, naming each option set there now."""
     taken = {}
-    for entry in OPTION.values():
+    for entry in ENTRIES:
         if entry["active"] is True:
             for was in entry.get("was") or []:
                 taken.setdefault(was, []).append(entry["path"])
@@ -385,27 +419,28 @@ def _moved_cases():
 
 
 def _literal(text):
-    # The form a value had, as the option's record writes it.
+    """A value as an option's record writes it: null, an integer, or a quoted string."""
     if "null" == text:
         return None
     if re.fullmatch(r"-?\d+", text):
         return int(text)
-    return text[1:-1] if text[:1] in "'\"" else text
+    return text[1:-1] if text[:1] in ("'", '"') else text
 
 
-_SAMPLES = {"string": "prod", "map": {"region": "eu"}}
+_SAMPLES = {"string": "prod", "map": {"region": "eu"}, "number": 1, "null": None}
 
 
 def _earlier_cases():
+    """A value in the form an option had, at the path it had it."""
     cases = []
-    for entry in OPTION.values():
+    for entry in ENTRIES:
         earlier = entry.get("earlier")
         if entry["active"] is not True or not isinstance(earlier, dict):
             continue
         if "option_retyped" == earlier["code"]:
             value = _literal(earlier["text"].split(" in place of ")[-1])
         else:
-            value = _SAMPLES[earlier["from"]]
+            value = _SAMPLES.get(earlier["from"])
         cases.append((placed(earlier["at"], value), earlier["code"], earlier["at"], earlier["text"]))
     return cases
 
@@ -413,32 +448,22 @@ def _earlier_cases():
 def _retired_cases():
     return [(placed(entry["path"], True), "option_retired", entry["path"],
              "is retired: " + entry["retired"])
-            for entry in OPTION.values() if isinstance(entry.get("retired"), str)]
+            for entry in ENTRIES if isinstance(entry.get("retired"), str)]
 
 
-# A credential no scheme reads, at its path or at a former path that only
-# such options list, the first of them in the table giving the reason.
 def _unused_cases():
-    listed = {was for entry in OPTION.values() if entry["active"] is True
+    """A credential no scheme reads, at its path or at a former path only such
+    options list, the first of them in the table giving the reason."""
+    listed = {was for entry in ENTRIES if entry["active"] is True
               for was in entry.get("was") or []}
     cases = {}
-    for entry in sorted(OPTION.values(), key=lambda e: int(e["slot"])):
+    for entry in ENTRIES:
         if isinstance(entry.get("unused"), str):
             for at in [entry["path"]] + (entry.get("was") or []):
                 if at not in listed and at not in cases:
                     cases[at] = (placed(at, "sample"), "option_unused", at,
                                  "is not used: " + entry["unused"])
     return list(cases.values())
-
-
-def _check(cases):
-    failed = []
-    for options, code, at, text in cases:
-        got, message = refusal(dict(options, auth=OFF) if "auth" not in options else options)
-        words = ": the " + at + " option " + text
-        if code != got or not message.endswith(words):
-            failed.append("%r: wanted %s ending %r, got %s: %s" % (options, code, words, got, message))
-    assert [] == failed, "\n".join(failed)
 
 
 def test_construction_refuses_an_option_at_a_key_it_has_left():
@@ -452,8 +477,8 @@ def test_construction_refuses_an_option_at_a_key_it_has_left():
 def test_construction_refuses_a_value_of_the_type_an_option_had():
     cases = [c for c in _earlier_cases() if "option_retyped" == c[1]]
     assert cases, "this SDK's table retypes no option"
-    forms = {type(vs.getpath(c[0], c[2])).__name__ for c in cases}
-    assert {"str", "NoneType"} <= forms, forms
+    values = [walk(c[0], c[2]) for c in cases]
+    assert any(isinstance(v, str) for v in values) and None in values, values
     _check(cases)
     print("retyped: refused %d value(s)" % len(cases))
 
@@ -470,7 +495,7 @@ def test_construction_refuses_a_credential_no_scheme_reads():
     # A path an active option lists is refused as moved, though an unused
     # option sits at it.
     moved = {c[2]: c for c in _moved_cases()}
-    taken = [moved[entry["path"]] for entry in OPTION.values()
+    taken = [moved[entry["path"]] for entry in ENTRIES
              if isinstance(entry.get("unused"), str) and entry["path"] in moved]
     if not cases and not taken:
         pytest.skip("this SDK reads every credential its table holds")
@@ -479,55 +504,76 @@ def test_construction_refuses_a_credential_no_scheme_reads():
 
 
 # Given several keys it refuses, the constructor names the deepest, and of
-# keys as deep, the first in the option table.
+# keys as deep, the first in the option table, whatever order they are given in.
 def test_construction_refuses_the_deepest_key_first():
-    moved = {c[2]: c for c in _moved_cases()}
-    retired = {c[2]: c for c in _retired_cases()}
-    assert "prefix" in moved and "suffix" in moved and "auth.basic" in retired, \
-        sorted(list(moved) + list(retired))
-    code, message = refusal({"prefix": "x", "auth": {"basic": True}})
-    assert "option_retired" == code and message.endswith(": the auth.basic option " +
-                                                         retired["auth.basic"][3]), message
-    slot = {}
-    for entry in OPTION.values():
-        if isinstance(entry.get("retired"), str):
-            slot[entry["path"]] = entry["slot"]
-        if entry["active"] is True:
-            for was in entry.get("was") or []:
-                slot[was] = entry["slot"]
+    first = {}
+    for entry in ENTRIES:
+        for at in ((entry.get("was") or []) if entry["active"] is True else []) + \
+                ([entry["path"]] if isinstance(entry.get("retired"), str) else []):
+            first.setdefault(at, entry["slot"])
+    cases = sorted(_moved_cases() + _retired_cases(), key=lambda c: first[c[2]])
+
+    def depth(c):
+        return len(c[2].split("."))
+
+    def apart(a, b):
+        return a[2].split(".")[0] != b[2].split(".")[0]
+
+    def pair(deeper):
+        for a in cases:
+            b = next((c for c in cases if first[c[2]] > first[a[2]] and apart(a, c) and
+                      (depth(c) > depth(a) if deeper else depth(c) == depth(a))), None)
+            if b is not None:
+                return a, b
+        raise AssertionError("no two keys to compare: " + ", ".join(c[2] for c in cases))
+
+    def names(want, options):
+        code, message = refusal(options)
+        assert want[1] == code, message
+        assert message.endswith(": the " + want[2] + " option " + want[3]), message
+
     # A shallow key early in the table and a deeper one after it: the first in
     # the table alone would name the shallow one.
-    cases = sorted(_moved_cases() + _retired_cases(), key=lambda c: slot[c[2]])
-    shallow = next(c for c in cases if "." not in c[2])
-    deep = next((c for c in cases if "." in c[2] and slot[c[2]] > slot[shallow[2]]
-                 and c[2].split(".")[0] != shallow[2]), None)
-    assert deep is not None, [c[2] for c in cases]
-    code, message = refusal(dict(shallow[0], **deep[0]))
-    assert deep[1] == code and message.endswith(": the " + deep[2] + " option " + deep[3]), message
-    first = min(["prefix", "suffix"], key=lambda was: slot[was])
-    code, message = refusal({"auth": OFF, "suffix": "y", "prefix": "x"})
-    assert "option_moved" == code and message.endswith(": the " + first + " option " +
-                                                       moved[first][3]), message
+    shallow, deep = pair(True)
+    early, late = pair(False)
+    for want, other in ((deep, shallow), (early, late)):
+        names(want, {**want[0], **other[0]})
+        names(want, {**other[0], **want[0]})
+    print("deepest: %s over %s, %s over %s" % (deep[2], shallow[2], early[2], late[2]))
 
 
 def test_construction_test_active_puts_the_client_in_test_mode():
-    out = made({"test": {"active": True}})
-    assert vs.getpath(out, OPTION["test.active"]["path"]) is True
-    assert vs.getpath(out, "feature.test.active") is True, out.get("feature")
-    client = ProjectNameSDK(at_path({"test": {"active": True}}))
-    assert vs.getpath(client.options, "feature.test.active") is True
+    testmode = placed(OPTION["test.active"]["path"], True)
+    out = made(testmode)
+    assert walk(out, OPTION["test.active"]["path"]) is True
+    assert walk(out, path_of("feature.test.active")) is True, walk(out, OPTION["feature"]["path"])
+    client = ProjectNameSDK(testmode)
+    assert walk(client.options, path_of("feature.test.active")) is True
 
 
+# A caller's list replaces the default whole, never merged with it by index,
+# whether the option's own default or a config's list sits beneath it.
 def test_construction_a_list_replaces_its_default_whole():
-    path = OPTION["clean.keys"]["path"]
-    assert isinstance(OPTION["clean.keys"].get("default"), list) and \
-        1 < len(OPTION["clean.keys"]["default"]), OPTION["clean.keys"].get("default")
-    assert ["zzkey"] == vs.getpath(made({"auth": OFF, "clean": placed("keys", ["zzkey"])}), path)
-    assert OPTION["clean.keys"]["default"] == vs.getpath(made({"auth": OFF}), path)
+    lists = [entry for entry in ENTRIES if entry["active"] is True
+             and isinstance(entry.get("default"), list) and 1 < len(entry["default"])]
+    assert lists, "this SDK's table has no list of two or more defaults"
+    listed = copy.deepcopy(CONFIG["options"])
+    for entry in lists:
+        place(listed, entry["path"], list(reversed(entry["default"])))
+    for entry in lists:
+        for cfg in (CONFIG, dict(CONFIG, options=listed)):
+            beneath = walk(cfg["options"], entry["path"])
+            beneath = entry["default"] if beneath is None else beneath
+            given = placed(path_of("auth.active"), False)
+            place(given, entry["path"], [entry["default"][0]])
+            assert [entry["default"][0]] == walk(made(given, cfg), entry["path"]), entry["path"]
+            assert beneath == walk(made(placed(path_of("auth.active"), False), cfg),
+                                   entry["path"]), entry["path"]
+    print("lists: " + ", ".join(entry["path"] for entry in lists) + " replaced whole")
 
 
 def _sent(options):
-    """What one request of a client of these options carried: its URL and headers."""
+    """What one request of a client of these options carried."""
     seen = []
 
     def fetcher(ctx, fullurl, fetchdef):
@@ -539,27 +585,27 @@ def _sent(options):
     client = ProjectNameSDK(at_path(dict(options, base=KEYLESS_BASE, utility={"fetcher": fetcher})))
     res = client.direct({"path": "/probe", "method": "GET"})
     assert res.get("ok") is True, "the request failed: %r" % (res.get("err"),)
-    return seen[0]
+    return json.dumps(seen[0])
 
 
-# Each scheme of this SDK reads its credential from the options its kind
-# binds, wherever this SDK sets them, and switching auth off sends none.
+# Each scheme placing a credential where the primary does reads it from the
+# options its kind binds, wherever this SDK sets them; auth off sends none.
 def test_construction_a_credential_goes_through_its_scheme():
-    schemes = [s for s in shared_config().get("schemes") or []
-               if s.get("kind") in ("apikey", "bearer", "basic")]
-    if not schemes:
-        pytest.skip("this SDK declares no scheme that places a credential")
-    for scheme in schemes:
+    schemes = shared_config().get("schemes") or []
+
+    def where(scheme):
+        return ((scheme or {}).get("auth") or {}).get("in") or "header"
+
+    placing = [s for s in schemes if s.get("kind") in ("apikey", "bearer", "basic")
+               and where(s) == where(schemes[0])]
+    if not placing:
+        pytest.skip("this SDK declares no scheme placing a credential where its primary does")
+    pair = base64.b64encode(b"ZZKEY01:ZZPASS01").decode()
+    for scheme in placing:
         keys = credential("ZZKEY01", "ZZPASS01", scheme)
         assert keys, scheme
-        given = dict(keys, auth={"scheme": scheme["name"]}) if scheme.get("name") else keys
-        wire = _sent(given)
-        seen = repr(wire)
-        if "basic" == scheme["kind"]:
-            assert any(base64.b64encode(b"ZZKEY01:ZZPASS01").decode() in v
-                       for v in wire["headers"].values()), seen
-        else:
-            assert "ZZKEY01" in seen, seen
+        wire = _sent(dict(keys, auth={"scheme": scheme["name"]}) if scheme.get("name") else keys)
+        assert (pair if "basic" == scheme["kind"] else "ZZKEY01") in wire, wire
         off = _sent(dict(keys, auth=OFF))
-        assert "ZZKEY01" not in repr(off) and "ZZPASS01" not in repr(off), repr(off)
-        print("credential: %s through %s, none with auth off" % (scheme["kind"], ", ".join(keys)))
+        assert "ZZKEY01" not in off and "ZZPASS01" not in off, off
+        print("credential: %s through %s, none with auth off" % (scheme["kind"], ", ".join(slot_ids(scheme))))

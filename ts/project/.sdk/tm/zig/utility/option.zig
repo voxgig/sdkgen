@@ -359,13 +359,15 @@ fn path_less(_: void, a: []const u8, b: []const u8) bool {
     return std.mem.order(u8, a, b) == .lt;
 }
 
-/// The names an allow option lists, upper-cased.
+/// The names an allow option lists, trimmed and upper-cased.
 pub fn allow_set(list: Value) Value {
     const set = h.omap();
     if (list != .array) return set;
     for (list.array.data.items) |item| {
-        if (item != .string or 0 == item.string.len) continue;
-        h.setp(set, std.ascii.allocUpperString(h.A(), item.string) catch item.string, h.vbool(true));
+        if (item != .string) continue;
+        const name = std.mem.trim(u8, item.string, &std.ascii.whitespace);
+        if (0 == name.len) continue;
+        h.setp(set, std.ascii.allocUpperString(h.A(), name) catch name, h.vbool(true));
     }
     return set;
 }
