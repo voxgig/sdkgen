@@ -497,7 +497,7 @@ my $failing = DemoSDK->test({ entity => $seed->() }, { feature => {
   metrics => { active => 1, sink => $boom },
   audit => { active => 1, sink => $boom },
   cost => { active => 1, sink => $boom },
-  debug => { active => 1, onEntry => $boom },
+  debug => { active => 1, sink => $boom },
   telemetry => { active => 1, exporter => $boom },
 } });
 my @outcomes = map {
@@ -1279,7 +1279,7 @@ const CLOJURE_PROBE = String.raw`
                     "metrics" (vs/jm "active" true "sink" boom)
                     "audit" (vs/jm "active" true "sink" boom)
                     "cost" (vs/jm "active" true "sink" boom)
-                    "debug" (vs/jm "active" true "onEntry" boom)
+                    "debug" (vs/jm "active" true "sink" boom)
                     "telemetry" (vs/jm "active" true "exporter" boom))))
       run #(outcome (fn [] (e-kitten/update (api/kitten sdk nil) (vs/jm "id" "k1" "cat_id" "c1" "title" "b") nil)))
       o1 (run)
@@ -1334,7 +1334,7 @@ local failing = client({ feature = {
   metrics = { active = true, sink = boom },
   audit = { active = true, sink = boom },
   cost = { active = true, sink = boom },
-  debug = { active = true, onEntry = boom },
+  debug = { active = true, sink = boom },
   telemetry = { active = true, exporter = boom },
 } })
 local o1 = outcome(failing:Kitten({}):update({ id = "k1", cat_id = "c1", title = "b" }, nil))

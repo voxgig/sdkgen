@@ -169,14 +169,15 @@ use warnings;
 use lib 'lib';
 use DemoSDK;
 
-my $feature = { secrets => { active => 1,
-  exchange => { active => 1, refresh => 'REFRESH01' } } };
+my $feature = { secrets => { active => 1, exchange => { active => 1 } } };
 $feature->{secrets} = { active => 1, providers => [{
   kind => 'hashicorp', addr => $ENV{GETONLY_BASE},
   auth => { method => 'approle', roleid => 'ROLE01', secretid => 'SECRET01' } }] }
   if $ENV{GETONLY_VAULT};
 $feature->{test} = { active => 1 } if $ENV{GETONLY_TEST};
-my $client = DemoSDK->new({ base => $ENV{GETONLY_BASE}, feature => $feature });
+my $opts = { base => $ENV{GETONLY_BASE}, feature => $feature };
+$opts->{refresh} = 'REFRESH01' unless $ENV{GETONLY_VAULT};
+my $client = DemoSDK->new($opts);
 if (eval { $client->Cat(undef)->load({ id => 'c1' }, undef); 1 }) {
   print "getonly-probe: ok\n";
 }
@@ -561,14 +562,14 @@ const CLOJURE_PROBE = String.raw`
          '[sdk.entity.cat :as e-cat])
 
 (let [opts (vs/jm "base" (System/getenv "GETONLY_BASE")
-                  "feature" (vs/jm "secrets" (vs/jm "active" true
-                                                    "exchange" (vs/jm "active" true "refresh" "REFRESH01"))))]
-  (when (System/getenv "GETONLY_VAULT")
+                  "feature" (vs/jm "secrets" (vs/jm "active" true "exchange" (vs/jm "active" true))))]
+  (if (System/getenv "GETONLY_VAULT")
     (.put ^java.util.Map (vs/getprop opts "feature") "secrets"
           (vs/jm "active" true
                  "providers" (vs/jt (vs/jm "kind" "hashicorp" "addr" (System/getenv "GETONLY_BASE")
                                            "auth" (vs/jm "method" "approle" "roleid" "ROLE01"
-                                                         "secretid" "SECRET01"))))))
+                                                         "secretid" "SECRET01")))))
+    (.put ^java.util.Map opts "refresh" "REFRESH01"))
   (when (System/getenv "GETONLY_TEST")
     (.put ^java.util.Map (vs/getprop opts "feature") "test" (vs/jm "active" true)))
   (try
@@ -584,17 +585,19 @@ const CLOJURE_PROBE = String.raw`
 const LUA_PROBE = String.raw`
 local sdk = require("demo_sdk")
 
-local feature = { secrets = { active = true,
-  exchange = { active = true, refresh = "REFRESH01" } } }
+local feature = { secrets = { active = true, exchange = { active = true } } }
+local opts = { base = os.getenv("GETONLY_BASE"), feature = feature }
 if os.getenv("GETONLY_VAULT") then
   feature.secrets = { active = true, providers = { {
     kind = "hashicorp", addr = os.getenv("GETONLY_BASE"),
     auth = { method = "approle", roleid = "ROLE01", secretid = "SECRET01" } } } }
+else
+  opts.refresh = "REFRESH01"
 end
 if os.getenv("GETONLY_TEST") then
   feature.test = { active = true }
 end
-local client = sdk.new({ base = os.getenv("GETONLY_BASE"), feature = feature })
+local client = sdk.new(opts)
 local ok, res, err = pcall(function()
   local ent = client:Cat(nil)
   return ent:load({ id = "c1" }, nil)
