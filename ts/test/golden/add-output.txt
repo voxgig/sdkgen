@@ -710,7 +710,7 @@ src/cmp/go/EntityOperation_go.ts 76a52d6224f2
 src/cmp/go/EntityTypes_go.ts 09bfb5310a7d
 src/cmp/go/Entity_go.ts e1c820e9d654
 src/cmp/go/Gitignore_go.ts 93490d4fab7a
-src/cmp/go/Language_go.ts a45ee45f8dbd
+src/cmp/go/Language_go.ts 927bf5344646
 src/cmp/go/MainEntity_go.ts b9f011d284f8
 src/cmp/go/Main_go.ts 4a3fc51f4376
 src/cmp/go/Package_go.ts 5f7f9ae8cc7c
@@ -1013,7 +1013,7 @@ src/cmp/js/EntityOperation_js.ts 3ebacb552b98
 src/cmp/js/EntityTypes_js.ts fe014a9f45d0
 src/cmp/js/Entity_js.ts ff4e6a986877
 src/cmp/js/Gitignore_js.ts 7e1f5ab06113
-src/cmp/js/Language_js.ts 52c3aa37369a
+src/cmp/js/Language_js.ts 0d7673e15570
 src/cmp/js/MainEntity_js.ts f00696d7bf80
 src/cmp/js/Main_js.ts c612326be525
 src/cmp/js/Package_js.ts e921fa4995c7
@@ -1290,7 +1290,7 @@ src/cmp/lua/EntityOperation_lua.ts daa4641b002e
 src/cmp/lua/EntityTypes_lua.ts 5c53eb6ca09f
 src/cmp/lua/Entity_lua.ts f2fdd167340f
 src/cmp/lua/Gitignore_lua.ts ddf4d3003936
-src/cmp/lua/Language_lua.ts c24983ecba97
+src/cmp/lua/Language_lua.ts e1c7cf81110c
 src/cmp/lua/MainEntity_lua.ts 5dcd807504e4
 src/cmp/lua/Main_lua.ts 0f7240e4c959
 src/cmp/lua/Package_lua.ts b6674e17af29
@@ -1645,7 +1645,7 @@ src/cmp/php/EntityOperation_php.ts e2a5e18ff077
 src/cmp/php/EntityTypes_php.ts 5c6dc549c2cf
 src/cmp/php/Entity_php.ts ee2b359cdb50
 src/cmp/php/Gitignore_php.ts e6379c0edbe7
-src/cmp/php/Language_php.ts 93e0b1c1d770
+src/cmp/php/Language_php.ts 2a0d9ee3a348
 src/cmp/php/MainEntity_php.ts f27183c0b6ce
 src/cmp/php/Main_php.ts 47a8de7f58af
 src/cmp/php/Package_php.ts 8eb0037c3e3e
@@ -1764,7 +1764,7 @@ src/cmp/py/EntityOperation_py.ts 24cfd19cf95a
 src/cmp/py/EntityTypes_py.ts 4ffa0270df98
 src/cmp/py/Entity_py.ts f45b7591e02f
 src/cmp/py/Gitignore_py.ts 07f7135b0381
-src/cmp/py/Language_py.ts e82d245bea75
+src/cmp/py/Language_py.ts b9c8c37fe7d7
 src/cmp/py/MainEntity_py.ts 853d7533f8fb
 src/cmp/py/Main_py.ts 602b45e1494d
 src/cmp/py/Package_py.ts 9e33965159f7
@@ -1920,7 +1920,7 @@ src/cmp/rb/EntityOperation_rb.ts cacd781c7e6e
 src/cmp/rb/EntityTypes_rb.ts fc084f9b2542
 src/cmp/rb/Entity_rb.ts 06def6e8ab9d
 src/cmp/rb/Gitignore_rb.ts d6ab9def4134
-src/cmp/rb/Language_rb.ts 8e2c27b51c81
+src/cmp/rb/Language_rb.ts ba9b208c18ba
 src/cmp/rb/MainEntity_rb.ts 42355612ed0e
 src/cmp/rb/Main_rb.ts b3debc78ff56
 src/cmp/rb/Package_rb.ts 3450cd25f1fc
@@ -2495,7 +2495,7 @@ src/cmp/ts/EntityOperation_ts.ts 8e35c5f506d0
 src/cmp/ts/EntityTypes_ts.ts ea8db013600f
 src/cmp/ts/Entity_ts.ts 5eb79ea846d0
 src/cmp/ts/Gitignore_ts.ts e445d077a3ac
-src/cmp/ts/Language_ts.ts bad091182168
+src/cmp/ts/Language_ts.ts 062f3059b6f5
 src/cmp/ts/MainEntity_ts.ts 98bad12cdf9e
 src/cmp/ts/Main_ts.ts 69bb60e6542f
 src/cmp/ts/Package_ts.ts a73d048b75ae

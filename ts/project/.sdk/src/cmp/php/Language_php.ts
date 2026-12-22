@@ -107,6 +107,7 @@ const LANG: Language = {
     // The accessor is mangled where it would collide with an SDK class member.
     factory: (Name) => `$client->${phpEntityAccessor(Name)}()`,
     sep: '->',
+    bind: (call) => (call.isVoid ? '' : '$' + call.resultVar + ' = ') + call.expr + ';',
   },
 
   fence: 'php',
