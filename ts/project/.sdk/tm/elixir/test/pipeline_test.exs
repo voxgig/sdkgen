@@ -834,7 +834,7 @@ defmodule ProjectName.PipelineTest do
   # `<scheme>=` lead-in of a cookie credential, which rides the header bag
   # under "cookie".
   defp auth_ctx(c, options, spec) do
-    fakeclient = S.jm(["options", Omni.at_path(H.deep(options))])
+    fakeclient = S.jm(["_options", Omni.at_path(H.deep(options))])
 
     ctx =
       Context.new(
