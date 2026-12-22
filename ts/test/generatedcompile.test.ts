@@ -9663,7 +9663,9 @@ const CREDNAME_LANES: CredNameLane[] = [
         name: 'the corpus prepareAuth section',
         corpus: true,
         cmd: () => mixTest([Path.join('test', 'primary_utility_test.exs'), '--only', 'prepare_auth']),
-        ran: /^PRIMARY prepareAuth: CASES [1-9]\d* /m,
+        // A primary that encodes or signs the key a case sends as given skips, naming why, as ts's runner does.
+        ran: new RegExp('^PRIMARY prepareAuth: CASES [1-9]\\d* |' +
+          "^SKIP the prepareAuth corpus section, on this SDK's own credential: " + UNRAW_REASON + '$', 'm'),
         public: /^SKIP the prepareAuth corpus section, on this SDK's own credential: this SDK's config declares no auth, so it places no credential$/m,
       },
       {
@@ -9687,7 +9689,10 @@ const CREDNAME_LANES: CredNameLane[] = [
         name: 'the corpus prepareAuth section',
         corpus: true,
         cmd: () => ocamlMake('test-primary'),
-        ran: /^PRIMARY CORPUS: PASS 1 {2}FAIL 0$/m,
+        // A primary that encodes or signs the key a case sends as given skips, naming why, as ts's runner does.
+        ran: new RegExp('^PRIMARY CORPUS: PASS 1 {2}FAIL 0$|' +
+          '^(?=[\\s\\S]*^PRIMARY CORPUS: PASS 0 {2}FAIL 0$)' +
+          '(?=[\\s\\S]*^SKIP prepareAuth \\(' + UNRAW_REASON + '\\)$)', 'm'),
         public: /^SKIP prepareAuth \(this SDK's config declares no auth, so it places no credential\)$/m,
       },
       {
