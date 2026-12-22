@@ -916,6 +916,18 @@ layout writes `path`.
   construction no longer accepts, so its callers cannot set the option,
   and where the config holds a default there, none of its clients can be
   built; the warning says so. The canonical release refuses, as above.
+  *Amended 2026-12-22 from P6.* The release declares the table by the
+  number of the release that generates it, `provides: { option: 5 }`, in
+  place of `option: true`, so a target and a release each name the table
+  they mean. 5.0.0 generates the table of sdkgen 5 alone, and refuses an
+  active target that declares another (`optionContractProblem` in
+  `helpers/optioncontract.ts`, through `refuseBrokenTargets`). It refuses
+  4.x's `option: true` by name, as reading the option table of sdkgen 4,
+  and a target that declares none as not reading its options through the
+  table. `package check` reports either as the error
+  `target-option-contract`, which names the fix: port the target, declare
+  `provides: { option: 5 }` and raise `engines.sdkgen` to `>=5.0.0`. All
+  twenty-three bundled targets declare `option: 5`.
 
 ### 6.10 Test mode
 
@@ -1790,6 +1802,10 @@ To be confirmed and filed, and fixed in P4 unless noted.
   - An upgrade note goes under the version the change ships in. The
     refusal was filed under 4.58.0 in the upgrade guide and shipped in
     4.61.0.
+
+  *Kept in 5.0.0, 2026-12-22:* the refusal stays opt-in, as R28 settled. Its
+  message, `auth_required`, ends `set auth.active to false` in every target,
+  where 4.x ended with each language's spelling of `auth: null`.
 - **`hmac_inactive` refuses by default.** Not a P4 item. Since #596 every
   bundled target refuses a client whose chosen scheme signs while the
   `hmac` feature is off, outside test mode, whether or not the project
@@ -1800,6 +1816,8 @@ To be confirmed and filed, and fixed in P4 unless noted.
   there until then. Only a project's guide
   declares an `hmac` scheme (H2), and PayConex's, the one known, sets the
   requirement, so the move changes no SDK known.
+  *Deferred 2026-12-22:* to P7, as R38 has it. 5.0.0 refuses as before,
+  outside test mode, whether or not the project requires a credential.
 - java rethrows an invalid option as `IllegalArgumentException`
   (`tm/java/utility/MakeOptions.java`), where the other targets raise the
   SDK's own error. Its comment gives the reason, so this may be a ruling.
@@ -1807,6 +1825,8 @@ To be confirmed and filed, and fixed in P4 unless noted.
   catch that type, so changing it is a break no minor may make (R15), and
   it waits for the canonical release. The refusals the design adds are the
   SDK's own error there, as `auth_required` is.
+  *Done in 5.0.0, 2026-12-22:* java raises `options_invalid`, the SDK's own
+  error, carrying the struct port's message cleaned, as every target does.
 - swift ends the process with `fatalError` on an invalid option or a
   missing server variable, since its initialiser cannot throw
   (`makeOptionsUtil` in `tm/swift/Sources/ProjectNameSDK/utility/MakeOptions.swift`).
@@ -1818,6 +1838,9 @@ To be confirmed and filed, and fixed in P4 unless noted.
   construction test checks each of them by its code through
   `makeOptionsThrowing`, as the keyless test checks `auth_required`
   through `requireCredential`.
+  *Done in 5.0.0, 2026-12-22:* the initializer and `testSDK` throw, so each
+  refusal is the SDK's error, `<Name>Error`, and the trap is gone. A
+  replaced `utility.makeOptions` has the type `((Context) throws -> VMap)!`.
 - swift's schema falls back to an empty spec when its JSON fails to parse
   (`src/cmp/swift/Schema_swift.ts`), so validation would pass anything.
   *Fixed 2026-12-16 from P4:* the schema traps on first use, naming the
@@ -1825,20 +1848,35 @@ To be confirmed and filed, and fixed in P4 unless noted.
   parses. Its config fell back to an empty map the same way
   (`src/cmp/swift/Config_swift.ts`), which builds every client without the
   model's defaults, and traps the same way now.
+  *Kept in 5.0.0, 2026-12-22:* the schema and the config trap on first use,
+  as fixed.
 - lua has no `auth: null`: a nil in a table is an absent key. #579 spells
   it `auth = false` there, and D29's `auth.active` gives every target one
   spelling.
+  *Done in 5.0.0, 2026-12-22:* `auth.active` is the one switch in every
+  target, and lua refuses `auth = false`, its spelling of 4.x's `null`, as
+  `option_retyped`, as ts refuses `null`.
 - py and rb: F16's divergence. D20 closes it.
+  *Done in 5.0.0, 2026-12-22:* in both, `client.options` returns a copy made
+  at each read and takes no assignment.
 - clojure copies the options on every operation in `op-allowed?`.
   *Amended 2026-12-16 from P4.* Fixed: `op-allowed?` reads the `allowop`
   set the table derives, as ts does, and copies nothing.
+  *Kept in 5.0.0, 2026-12-22:* as amended.
 - ocaml parses a dotted path on every `getpath_s` call.
   *Amended 2026-12-16 from P4.* No option read does now: `Sdk_option`
   reads each option through its entry, which the generated table holds
   with its path already split (`oe_keys`). The calls left read the config,
   a point, a body or a scheme, which this design does not cover, so they
   stay as they are.
+  *Kept in 5.0.0, 2026-12-22:* as amended.
 - F4's three options, in every target, retired in P6.
+  *Done in 5.0.0, 2026-12-22:* all three are retired: a client refuses each
+  as `option_retired`, with its reason. P6's check of the packaged targets
+  finds the language pack's `dart`, `haskell` and `lean` reading `auth.in`
+  to place the credential, in the release of the pack that declares
+  `option: true`, which 5.0.0 refuses (D39). Their port to the table of
+  sdkgen 5 has to place it as the bundled targets do (P8).
 - go's make-options differs from ts's in four places, each of which
   changes what an SDK that moves nothing does, so each waits for the
   canonical release (R15). *Filed 2026-12-11 from P4.* A caller's
@@ -1849,24 +1887,39 @@ To be confirmed and filed, and fixed in P4 unless noted.
   `auth_required` ends `pass "<auth path>": nil` where ts ends
   `pass auth: null`, while `server_var_required` prints the server map in
   Go's syntax and does not clean it.
+  *Done in 5.0.0, 2026-12-22:* go and ts agree on all four. ts replaces a
+  caller's list whole, as go did; go reads a fractional `limit.buffer` as
+  unset, as ts did; ts raises `options_invalid`, as go did; and go ends
+  `auth_required` with `set auth.active to false` and writes
+  `server_var_required` in ts's words, cleaned.
 - py-data named the `py` SDK it wraps with no version floor, and now
   imports `schema.OPTION` and `utility.option`, which an older SDK lacks.
   *Filed 2026-12-11 from P4, and fixed in P4:* its `pyproject.toml`
   requires the SDK at the version the model declares for `py`, or later.
+  *Kept in 5.0.0, 2026-12-22:* the floor stands, at the version the model
+  declares for `py`.
 - ts, js and java refuse an invalid option with the struct port's own
   error (`IllegalArgumentException` in java), and a server variable they
   cannot fill with a plain error, where go, c, cpp, csharp, kotlin, perl
   and rust code the second as `server_var_required`. Coding both in every
   target changes a type a caller may catch, so it waits for the canonical
   release (R15). *Filed 2026-12-11 from P4.*
+  *Done in 5.0.0, 2026-12-22:* every target raises both as the SDK's own
+  error, `options_invalid` and `server_var_required`, cleaned, the second in
+  ts's words, naming `server.variable`, with the map in their own syntax in
+  zig, ocaml and elixir.
 - py's `client.options` still takes an assignment, which reaches no
   request since D20 closed F16 in py. The canonical release makes it
   read-only, so the assignment fails where it now does nothing. *Filed
   2026-12-11 from P4.*
+  *Done in 5.0.0, 2026-12-22:* the property has no setter, so an assignment
+  raises `AttributeError`.
 - rb's `client.options` still takes an assignment (`attr_accessor`),
   which reaches no request since D20 closed F16 in rb, as the comment on
   the accessor says. The canonical release makes it read-only, so the
   assignment fails where it now does nothing. *Filed 2026-12-11 from P4.*
+  *Done in 5.0.0, 2026-12-22:* `options` is a method with no writer, so an
+  assignment raises `NoMethodError`.
 - py's `client.options` was the map its table reads from, so a write inside
   one of the maps it holds, such as a header added to its `headers`, still
   reached a request, against D20 and the property's docstring; a new map
@@ -1878,6 +1931,9 @@ To be confirmed and filed, and fixed in P4 unless noted.
   replaced entry and an assigned map. The 4.70.0 upgrade notes say so,
   since 4.69.0's said such a change reached no request. *Filed 2026-12-11
   from P4; fixed 2026-12-11.*
+  *Done in 5.0.0, 2026-12-22:* the property copies the map the client reads
+  at each read, `options_map` is gone (R44), and the root context refuses a
+  new map.
 - rb's make-options follows ts's order and codes, and refuses an invalid
   option with the struct port's own error, cleaned, as ts does. Two
   messages are spelled in Ruby: `auth_required` ends
@@ -1889,6 +1945,10 @@ To be confirmed and filed, and fixed in P4 unless noted.
   the canonical release (R15). rb puts no default transport in the options
   where ts puts the runtime's `fetch`, since its fetcher falls back to
   `Net::HTTP` itself. *Filed 2026-12-11 from P4.*
+  *Done in 5.0.0, 2026-12-22:* both messages are ts's: `auth_required` ends
+  `set auth.active to false`, and a server variable it cannot fill is
+  `server_var_required`, cleaned, in ts's words. rb still places no default
+  transport, as filed.
 - php's make-options differs from ts's in six places, none of them made
   by its port. *Filed 2026-12-11 from P4.* Two change what an SDK that
   moves nothing does, so they wait for the canonical release (R15). A
@@ -1909,17 +1969,25 @@ To be confirmed and filed, and fixed in P4 unless noted.
   given, and the handles back into the options. And php has no global
   `fetch`, so no `system.fetch` default is placed: the transport chooses
   its own where the option is unset.
+  *Done in 5.0.0, 2026-12-22:* the two that waited, and the two messages,
+  are ts's: a server variable it cannot fill is `server_var_required`, in
+  ts's words, ts replaces a caller's list whole too, and `auth_required`
+  ends `set auth.active to false`. The other three stay, as filed.
 - php's `test()` copies the SDK options with struct's `clone`, which makes
   a map of an object that is not callable, so a feature instance given to
   `test()` in `extend` is never added, and a client with one is built with
   the constructor. *Filed 2026-12-11 from P4.* A fix changes what such a
   client does, so the port leaves it (R15).
+  *Done in 5.0.0, 2026-12-22:* `test()` copies the options without struct's
+  `clone`, so a feature given in `extend` is added.
 - php's binary transfer, deciding whether a write is keyed, reads an empty
   `feature.idempotency.header` as a header named `''`, where ts, and php's
   own idempotency feature, read it as the default `Idempotency-Key`; java
   reads it as php does. *Filed 2026-12-11 from P4.* Reading it as the
   default changes what an SDK that moves nothing does, so it waits for the
   canonical release (R15).
+  *Done in 5.0.0, 2026-12-22:* php's transfer, and java's, read an empty
+  header as `Idempotency-Key`.
 - php's `$client->options` is a public property and still takes an
   assignment, which reaches no request since the port reads the table
   (D20). Before it, the reads that copied `options_map()` on every call
@@ -1927,6 +1995,8 @@ To be confirmed and filed, and fixed in P4 unless noted.
   saw an assignment and the others did not (F16). *Filed 2026-12-11 from
   P4.* The canonical release makes it read-only, so the assignment fails
   where it now does nothing.
+  *Done in 5.0.0, 2026-12-22:* the property is `readonly`, so an assignment
+  raises `Error`, and `options_map()` is gone (R44).
 - php's scaffold classes are prefixed with the SDK's name
   (`<Name>Context`, `<Name>Spec`, and since P4 `<Name>Option`), and an
   entity's data class is its bare name, so an entity named after the SDK
@@ -1936,6 +2006,8 @@ To be confirmed and filed, and fixed in P4 unless noted.
   `<sdk>_option`. A guard re-derives the prefixed names from `tm/php` and
   suffixes a colliding type with `Type`, a shared-code change. *Filed
   2026-12-11 from P4.*
+  *Deferred 2026-12-22:* stays filed, by ruling: the guard is a change to
+  shared code.
 - perl's make-options differs from ts's in two words beyond the
   `server_var_required` code filed above, and each is what an SDK that
   moves nothing prints, so each waits for the canonical release (R15).
@@ -1948,6 +2020,10 @@ To be confirmed and filed, and fixed in P4 unless noted.
   shares none of the other three: it merges `clean.keys` by index, falls
   back to the default on a fractional `limit.buffer`, and raises struct's
   own error on an invalid option, as ts does.
+  *Done in 5.0.0, 2026-12-22:* both are ts's words: `auth_required` ends
+  `set auth.active to false`, and `server_var_required` writes `— pass` and
+  the map in ts's form, cleaned. A caller's list replaces the config's
+  whole, as ts does now.
 - perl's `$client->{options}` still takes an assignment (F16). Since D20
   closed F16 in perl it holds a copy made at construction, so neither an
   assignment there nor a write inside it reaches a request, as both did in
@@ -1955,6 +2031,9 @@ To be confirmed and filed, and fixed in P4 unless noted.
   construction test pins all three writes. The canonical release can make
   the slot read-only, as filed for py above, so the assignment fails where
   it now does nothing. *Filed 2026-12-11 from P4.*
+  *Done in 5.0.0, 2026-12-22:* the slot is read-only, so an assignment there
+  dies, and `options` returns a copy where `options_map` did; the root
+  context refuses a new map as well.
 - perl reads an empty `feature.idempotency.header` as a header named `''`
   in its idempotency feature and in its binary transfer alike, as php's
   transfer and java do, where ts reads it as the default `Idempotency-Key`.
@@ -1963,6 +2042,8 @@ To be confirmed and filed, and fixed in P4 unless noted.
   put the transfer back. Reading it as the default in both changes what an
   SDK that moves nothing does, so it waits for the canonical release with
   php's item above (R15). *Filed 2026-12-11 from P4.*
+  *Done in 5.0.0, 2026-12-22:* the feature and the transfer both read an
+  empty header as `Idempotency-Key`.
 - rust's make-options differs from ts's in three places beyond the
   `server_var_required` code filed above, none made by its port, and each
   is what an SDK that moves nothing does, so each waits for the canonical
@@ -1984,12 +2065,17 @@ To be confirmed and filed, and fixed in P4 unless noted.
   `extend`. And a scheme that signs with a digest other than SHA-256 is
   refused as `hmac_digest`, as in c and cpp, since the vendored crypto
   carries SHA-256 alone.
+  *Done in 5.0.0, 2026-12-22:* ts raises `options_invalid` too,
+  `auth_required` ends `set auth.active to false`, and `server_var_required`
+  is in ts's words. The four that stay, stay.
 - rust's transfer, deciding whether a write is keyed, reads an empty
   `feature.idempotency.header` as a header named `''`, where ts, and rust's
   own idempotency feature, read it as the default `Idempotency-Key`, as
   php's transfer does. *Filed 2026-12-11 from P4.* Reading it as the
   default changes what an SDK that moves nothing does, so it waits for the
   canonical release with php's item above (R15).
+  *Done in 5.0.0, 2026-12-22:* the transfer reads an empty header as
+  `Idempotency-Key`.
 - rust's `option()` returns a copy of the value the table holds, where
   ts's makes no copy (D14): generated code writes into maps it reads, as
   `prepare_headers` writes a call's headers into the map of the client's.
@@ -1998,6 +2084,7 @@ To be confirmed and filed, and fixed in P4 unless noted.
   each reader that writes, is cheaper, and a reader that forgets the copy
   changes every later request, so the port keeps the copy in the
   accessor.
+  *Kept in 5.0.0, 2026-12-22:* by decision, the accessor keeps its copy.
 - rust's root context still takes a write into its `options`, a public
   `RefCell` that a context built by hand needs. Since D20 closed F16 in
   rust it holds a copy made at construction, so no write into it reaches
@@ -2009,6 +2096,9 @@ To be confirmed and filed, and fixed in P4 unless noted.
   writes and fails on the first two against 4.75.0's templates; the
   field's doc comment says a write reaches no request. *Filed 2026-12-11
   from P4.*
+  *Done in 5.0.0, 2026-12-22:* the field is the crate's own, so a caller can
+  no longer write it; a context built by hand takes its options in
+  `CtxSpec`, and `options()` returns a copy on a context as on the client.
 - c's make-options differs from ts's in four places beyond the
   `server_var_required` code filed above, none of them made by its port.
   *Filed 2026-12-11 from P4.* Two change what an SDK that moves nothing
@@ -2029,6 +2119,11 @@ To be confirmed and filed, and fixed in P4 unless noted.
   there is no `extend`, since a feature instance is not a value; and no
   `system.fetch` default is placed, since c has no runtime fetch, and the
   transport is its own where the option is unset.
+  *Done in 5.0.0, 2026-12-22:* the two that waited are ts's: ts raises
+  `options_invalid` too, and c's message is struct's errors alone, without
+  the `invalid options: ` it began with; `server_var_required` is in ts's
+  words. So is `auth_required`, which was among the two that stayed;
+  `hmac_digest` and the three slots stay.
 - c's `client->options` is a field of the client's struct and still takes
   an assignment (F16). Since D20 closed F16 in c it holds a copy made at
   construction, so neither an assignment there nor a write inside it
@@ -2039,6 +2134,9 @@ To be confirmed and filed, and fixed in P4 unless noted.
   header's comment alone. The canonical release can drop the public
   field, so the assignment fails to compile where it now does nothing.
   *Filed 2026-12-11 from P4.*
+  *Done in 5.0.0, 2026-12-22:* the field is gone, so an assignment fails to
+  compile, and `sdk_options(client)` copies `_options` where
+  `sdk_options_map` did.
 - cpp's make-options differs from ts's in three places, none of them made
   by its port, and each is what an SDK that moves nothing does, so each
   waits for the canonical release (R15). *Filed 2026-12-11 from P4.* An
@@ -2057,6 +2155,11 @@ To be confirmed and filed, and fixed in P4 unless noted.
   only the features the SDK generates. And a scheme that signs with a
   digest the vendored crypto lacks is refused as `hmac_digest`, as the
   target's `sign: digest` declares.
+  *Done in 5.0.0, 2026-12-22:* ts raises `options_invalid` too, without the
+  `<Name>SDK: invalid options: ` cpp's message began with, and
+  `auth_required` and `server_var_required` are in ts's words. `clean.keys`
+  replaces the configured list whole, and a fractional `limit.buffer` still
+  reads as the default, as in ts. The four that stay, stay.
 - cpp's `client->options` is a public member and still takes an assignment
   (F16). Since D20 closed F16 in cpp it holds a copy made at construction,
   so neither an assignment there nor a write inside it reaches a request.
@@ -2071,6 +2174,10 @@ To be confirmed and filed, and fixed in P4 unless noted.
   construction test pins all three writes. The canonical release can make
   the member a method, as ts's `options()` is, so the assignment fails to
   compile where it now does nothing. *Filed 2026-12-11 from P4.*
+  *Done in 5.0.0, 2026-12-22:* the member is the method `options()`, which
+  returns a copy, and `optionsMap()` is gone, so an assignment fails to
+  compile. A context's member is private as well, read through its own
+  `options()`, a copy.
 - clojure's make-options differs from ts's in five places, none of them
   made by its port, and each is what an SDK that moves nothing does, so
   each waits for the canonical release (R15). *Filed 2026-12-16 from P4.*
@@ -2094,12 +2201,19 @@ To be confirmed and filed, and fixed in P4 unless noted.
   kept in `:custom`, since clojure's utility is a map of keyword members.
   And the JVM has no global `fetch`, so no `system.fetch` default is
   placed: the transport chooses its own where the option is unset.
+  *Done in 5.0.0, 2026-12-22:* all five are ts's: ts replaces a caller's
+  list whole too, `auth_required` ends `set auth.active to false`,
+  `server_var_required` is coded, cleaned and in ts's words, `station` goes
+  just after `test`, and an `extend` atom is added only where active, in its
+  name's place. The two that stay, stay.
 - clojure's idempotency feature reads an empty `feature.idempotency.header`
   as a header named `''`, as perl's does, where ts, and clojure's own
   binary transfer, read it as the default `Idempotency-Key`. *Filed
   2026-12-16 from P4.* Reading it as the default changes what an SDK that
   moves nothing does, so it waits for the canonical release with php's
   item above (R15).
+  *Done in 5.0.0, 2026-12-22:* the feature reads an empty header as
+  `Idempotency-Key`.
 - clojure's `(:options client)` is an atom, and still takes a `reset!` or
   a write into the map it holds (F16). Since D20 closed F16 in clojure it
   holds a copy made at construction, so neither reaches a request, and
@@ -2111,6 +2225,9 @@ To be confirmed and filed, and fixed in P4 unless noted.
   test pins all three writes, and fails on all three against 4.77.0's
   templates. The canonical release can drop the atom, so the assignment
   fails where it now does nothing. *Filed 2026-12-16 from P4.*
+  *Done in 5.0.0, 2026-12-22:* the atom stays and refuses a change: `reset!`
+  and `swap!` raise `IllegalStateException`, on it and on the root context's
+  options. `options` replaces `options-map` (R44).
 - swift's make-options differs from ts's in three places beyond the trap
   and the `server_var_required` code filed above, none of them made by its
   port, and each is what an SDK that moves nothing does, so each waits for
@@ -2132,6 +2249,13 @@ To be confirmed and filed, and fixed in P4 unless noted.
   scheme that signs with a digest other than SHA-256 is refused as
   `hmac_digest`, as in c, cpp and rust, since the vendored crypto carries
   SHA-256 alone.
+  *Done in 5.0.0, 2026-12-22:* the two that waited are ts's: ts raises
+  `options_invalid` too, and `server_var_required` is in ts's words. So are
+  the two messages that stayed: `auth_required` ends
+  `set auth.active to false`, and the server-variable refusal names
+  `server.variable` in ts's form. No `system.fetch` default, and
+  `hmac_digest`, stay. *Deferred 2026-12-22:* a `utility` key still replaces
+  a member only for `fetcher` and `multipartBoundary`.
 - swift's root context still takes a write into its `options`, a public
   property that a context built by hand needs, and `getRootCtx()` hands it
   to any caller, where ts keeps its root context to the client. Since D20
@@ -2145,6 +2269,9 @@ To be confirmed and filed, and fixed in P4 unless noted.
   construction test pins all three writes. The port was written without a
   swift toolchain, so neither that test nor the reading of the earlier
   templates has been run. *Filed 2026-12-16 from P4.*
+  *Done in 5.0.0, 2026-12-22:* only the SDK assigns a context's `options`
+  (`public internal(set)`). `getRootCtx()` still hands the root context out,
+  holding a copy.
 - lua's make-options differs from ts's in six places, none of them made
   by its port, and each stays for a reason of the language. *Filed
   2026-12-16 from P4.* A `utility` key replaces the member its camelCase
@@ -2169,12 +2296,21 @@ To be confirmed and filed, and fixed in P4 unless noted.
   `server_var_required` above. It merges `clean.keys` by index, falls back
   to the default on a fractional `limit.buffer`, and raises struct's own
   error, cleaned, on an invalid option, as ts does.
+  *Done in 5.0.0, 2026-12-22:* the two messages are ts's words:
+  `auth_required` ends `set auth.active to false`, and a server variable it
+  cannot fill is `server_var_required`, coded and cleaned, naming
+  `{ server: { variable: { <name>: '...' } } }` as ts does. A caller's list
+  replaces the config's whole, as ts does now, and an invalid option is
+  `options_invalid` in both. The other five stay, and `options()`, where
+  `options_map()` was, still leaves `extend` out.
 - lua reads an empty `feature.idempotency.header` as a header named `''`
   in its idempotency feature and in its binary transfer alike, as perl
   does, where ts reads it as the default `Idempotency-Key`. Reading it as
   the default changes what an SDK that moves nothing does, so it waits for
   the canonical release with php's item above (R15). *Filed 2026-12-16
   from P4.*
+  *Done in 5.0.0, 2026-12-22:* the feature and the transfer both read an
+  empty header as `Idempotency-Key`.
 - lua's `client.options` is a field of the client's table and still takes
   an assignment (F16). Since D20 closed F16 in lua it holds a copy made at
   construction, so neither an assignment there nor a write inside it
@@ -2191,10 +2327,15 @@ To be confirmed and filed, and fixed in P4 unless noted.
   secrets suite's two tests of it say so in their names. The canonical
   release can make the field read-only, as filed for py above, so the
   assignment fails where it now does nothing. *Filed 2026-12-16 from P4.*
+  *Done in 5.0.0, 2026-12-22:* `client.options` is the method
+  `client:options()`, which returns a copy, and an assignment raises an
+  error, as a new map on the root context does, saying that the client's
+  options are fixed at construction.
 - lua removes a header from one call with `false`, since a table holds no
   nil, where ts removes one given as `null` (D21): `{ headers = {
   ["x-request-id"] = false } }`. It is how a lua caller writes the pair, as
   `auth = false` is, so it stays. *Filed 2026-12-16 from P4.*
+  *Kept in 5.0.0, 2026-12-22:* as filed.
 - csharp's make-options differs from ts's in three places beyond the
   `server_var_required` code filed above, none of them made by its port,
   and each is what an SDK that moves nothing does, so each waits for the
@@ -2218,6 +2359,9 @@ To be confirmed and filed, and fixed in P4 unless noted.
   And no `system.fetch` default is placed, since .NET has no runtime fetch
   function: the fetcher sends with an `HttpClient` of its own where the
   option is unset.
+  *Done in 5.0.0, 2026-12-22:* every invalid option is `options_invalid`,
+  its message cleaned, `auth_required` ends `set auth.active to false`, and
+  `server_var_required` is in ts's words. The two that stay, stay.
 - csharp's root context still takes a write into its `Options`, a public
   field that a context built by hand needs, and `GetRootCtx()` hands that
   context to any caller (F16). Since D20 closed F16 in csharp it holds a
@@ -2232,6 +2376,10 @@ To be confirmed and filed, and fixed in P4 unless noted.
   request there. The canonical release can close the field to callers, so
   the assignment fails to compile where it now does nothing. *Filed
   2026-12-16 from P4.*
+  *Done in 5.0.0, 2026-12-22:* the setter of `Options` is `internal`, so
+  only the SDK assigns it, and the generated project lets its tests,
+  `<Name>SDKTest`, reach internal members (`InternalsVisibleTo`), which is
+  accepted. `GetRootCtx()` still hands the context out, holding a copy.
 - ocaml's make-options differs from ts's in five places, none of them made
   by its port. *Filed 2026-12-16 from P4.* Two change what an SDK that
   moves nothing does, so they wait for the canonical release (R15). A
@@ -2259,6 +2407,12 @@ To be confirmed and filed, and fixed in P4 unless noted.
   scheme's name at `auth.scheme`, where 4.77.0 placed it only where the
   auth option held a map; a generated config holds that map wherever it
   declares a scheme, so no generated SDK sees the difference.
+  *Done in 5.0.0, 2026-12-22:* the two that waited are closed: ts replaces
+  a caller's list whole too, and `server_var_required` writes `— pass` and
+  names a value `Sdk_client.make` takes,
+  `jo [("server", jo [("variable", jo [("<name>", Str "...")])])]`.
+  `auth_required`, among the three that stayed, ends
+  `set auth.active to false`; the other two stay.
 - ocaml's `client.cl_options` and the root context's `c_options` are
   mutable fields of their records, and both still take an assignment
   (F16). Since D20 closed F16 in ocaml each holds a copy made at
@@ -2275,6 +2429,10 @@ To be confirmed and filed, and fixed in P4 unless noted.
   against 4.77.0's templates. The canonical release can make the fields
   immutable, or the record abstract, so the assignment fails to compile
   where it now does nothing. *Filed 2026-12-16 from P4.*
+  *Done in 5.0.0, 2026-12-22:* `cl_options` is gone and `c_options` is
+  immutable, so an assignment fails to compile, and
+  `Sdk_helpers.client_options` copies `cl_held` where `client_options_map`
+  did.
 - ocaml reads an empty `feature.idempotency.header` as a header named
   `''` in its idempotency feature and in the retry feature's test of
   whether a streamed write may be sent again alike, as perl does, where
@@ -2282,6 +2440,8 @@ To be confirmed and filed, and fixed in P4 unless noted.
   its transfer utility. Reading it as the default changes what an SDK
   that moves nothing does, so it waits for the canonical release with
   php's item above (R15). *Filed 2026-12-16 from P4.*
+  *Done in 5.0.0, 2026-12-22:* the feature and the retry feature's test both
+  read an empty header as `Idempotency-Key`.
 - kotlin's make-options and readers differ from ts's in six places beyond
   the `server_var_required` code filed above, none of them made by its
   port. *Filed 2026-12-16 from P4.* Three change what an SDK that moves
@@ -2302,6 +2462,13 @@ To be confirmed and filed, and fixed in P4 unless noted.
   is placed, since kotlin has no runtime `fetch`: the transport chooses
   its own where the option is unset. It merges the `clean` settings as ts
   does.
+  *Done in 5.0.0, 2026-12-22:* the three that waited are ts's: ts raises
+  `options_invalid` too, `server_var_required` is in ts's words, and the raw
+  codec reads a fractional `limit.buffer` as unset. Of the three that
+  stayed, the first is ts's now: `auth_required` ends
+  `set auth.active to false`, and the server-variable refusal names
+  `server.variable` as ts does. The `utility` reflection and no
+  `system.fetch` default stay.
 - kotlin's transfer, deciding whether a write is keyed, reads an empty
   `feature.idempotency.header` as a header named `''`, where ts, and
   kotlin's own idempotency feature, read it as the default
@@ -2309,6 +2476,8 @@ To be confirmed and filed, and fixed in P4 unless noted.
   from P4.* Reading it as the default changes what an SDK that moves
   nothing does, so it waits for the canonical release with php's item
   above (R15).
+  *Done in 5.0.0, 2026-12-22:* the transfer reads an empty header as
+  `Idempotency-Key`.
 - kotlin's root context still takes a write into its `options`, a public
   `var` that a context built by hand needs, and `getRootCtx()` hands that
   context to any caller, where ts's `_rootctx` is private by convention.
@@ -2328,6 +2497,9 @@ To be confirmed and filed, and fixed in P4 unless noted.
   the port. *Filed 2026-12-16 from P4.* The canonical release can make the
   field read-only outside the SDK, so an assignment fails to compile where
   it now does nothing.
+  *Done in 5.0.0, 2026-12-22:* the setter is `internal`, so only the SDK
+  assigns a context's `options`, and the client's own map is private where
+  it was `protected`.
 - elixir's make-options differs from ts's in three places, none of them
   made by its port, and each is what an SDK that moves nothing does, so
   each waits for the canonical release (R15). *Filed 2026-12-16 from P4.*
@@ -2349,6 +2521,11 @@ To be confirmed and filed, and fixed in P4 unless noted.
   utility members are snake case. And no `system.fetch` default is
   placed, since elixir has no runtime `fetch`: the transport, on
   `:httpc`, is its own where the option is unset.
+  *Done in 5.0.0, 2026-12-22:* ts replaces a caller's list whole too,
+  `auth_required` ends `set auth.active to false`, and `server_var_required`
+  writes `— pass` and names ts's map in elixir's syntax,
+  `%{"server" => %{"variable" => %{"<name>" => "..."}}}`. An invalid option
+  is `options_invalid` in both. The two that stay, stay.
 - elixir's client is one of struct's map nodes, which take a write in
   place, so its `"options"` key still takes one (F16): a new map set
   there, or a write inside the map it holds. Since D20 closed F16 in
@@ -2363,6 +2540,12 @@ To be confirmed and filed, and fixed in P4 unless noted.
   writes and fails against 4.77.0's templates. The canonical release can
   drop the key, so a read of it fails where a write now does nothing.
   *Filed 2026-12-16 from P4.*
+  *Done in 5.0.0, 2026-12-22:* the client holds no `"options"` key, and
+  `options/1` copies `"_options"` where `options_map/1` did;
+  `Helpers.opts_map/1` is gone. *Kept in 5.0.0, 2026-12-22:* by decision, a
+  write into `"_options"`, or into the root context's copy, is a documented
+  limit: a struct map node takes any write, as the generated client says
+  where it stores them.
 - scala's make-options differs from ts's in four places, none of them made
   by its port, and each is what an SDK that moves nothing does, so each
   waits for the canonical release (R15). *Filed 2026-12-16 from P4.* An
@@ -2390,6 +2573,10 @@ To be confirmed and filed, and fixed in P4 unless noted.
   is a class with declared members, as php's is. And no `system.fetch`
   default is placed, since the JVM has no global `fetch`: the transport is
   its own where the option is unset.
+  *Done in 5.0.0, 2026-12-22:* all four are ts's: ts raises
+  `options_invalid` too, `auth_required` ends `set auth.active to false`,
+  `server_var_required` is in ts's words, and `utility/Media.scala` reads a
+  fractional `limit.buffer` as unset. The two that stay, stay.
 - scala's root context still takes a write into its `options`, a public
   `var` of the `Context` that `getRootCtx()` hands any caller. Since D20
   closed F16 in scala it holds a copy made at construction, so no write
@@ -2406,6 +2593,10 @@ To be confirmed and filed, and fixed in P4 unless noted.
   assigns it a new map changes what `optionsMap()` copies and no request.
   The canonical release can make the member private, so the assignment
   fails to compile where it now does nothing. *Filed 2026-12-16 from P4.*
+  *Kept in 5.0.0, 2026-12-22:* by decision, `Context.options` stays public,
+  as java's does, and the root context holds a copy. *Done in 5.0.0,
+  2026-12-22:* the client's own map is private, `_options`, where it was the
+  `protected var` `options`, and `options()` replaces `optionsMap()` (R44).
 - zig's make-options differs from ts's in two places, none of them made by
   its port, and each is what an SDK that moves nothing does, so each waits
   for the canonical release (R15). *Filed 2026-12-16 from P4.* An invalid
@@ -2427,6 +2618,11 @@ To be confirmed and filed, and fixed in P4 unless noted.
   in `extend`. And `feature_options` leaves out a key whose value is null,
   where ts keeps it, since an absent key reads as null in the same union,
   so no feature tells the two apart.
+  *Done in 5.0.0, 2026-12-22:* both are closed: ts raises
+  `options_invalid` too, and `server_var_required` writes `— pass`, naming
+  `.server = .{ .variable = .{ .<name> = "..." } }`. `auth_required`, among
+  the five that stayed, ends `set auth.active to false`; the other four
+  stay.
 - zig's `option()` returns a copy of the value the table holds, as rust's
   does, where ts's makes no copy (D14): generated code writes into maps it
   reads, as the headers step writes a call's headers into the map of the
@@ -2435,6 +2631,8 @@ To be confirmed and filed, and fixed in P4 unless noted.
   `allow` checks, the feature order and the `hmac` and `secrets` features.
   A reader that writes into what `held()` gives changes every later
   request, so a new reader takes `option()` unless it only inspects.
+  *Kept in 5.0.0, 2026-12-22:* by decision, the accessor keeps its copy, as
+  rust's does.
 - zig's `client.options` is a field of the client's struct and still takes
   an assignment (F16). Since D20 closed F16 in zig it holds a copy made at
   construction, as the root context's `options` does, so neither an
@@ -2451,6 +2649,9 @@ To be confirmed and filed, and fixed in P4 unless noted.
   letter no entity accessor is spelled with. The canonical release can
   drop the public field, so the assignment fails to compile where it now
   does nothing. *Filed 2026-12-16 from P4.*
+  *Done in 5.0.0, 2026-12-22:* the field is gone, so an assignment fails to
+  compile, and `options()` copies `sdkOptions` where `options_map()` did;
+  `new` and `new_with` take `options_in`.
 
 ## 13. Risks
 
