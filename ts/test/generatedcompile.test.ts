@@ -15310,12 +15310,12 @@ const AS_WRITTEN_LANES: {
       'local feature, err = client:Feature():load({ feature = "example_feature", sport = "example_sport" })\n' +
       'if err then error(err) end\nprint(feature:data_get())\n```',
     quoted: 'local client = sdk.new()',
-    envRead: () => '```lua\nlocal apikey = os.getenv("HQ_LIVE_SPORTS_README_KEY")\n' +
-      'if apikey == nil or apikey == "" then error("set HQ_LIVE_SPORTS_README_KEY") end\n' +
-      'local client = sdk.new({ apikey = apikey })\n' +
+    envRead: () => '```lua\nlocal token = os.getenv("HQ_LIVE_SPORTS_README_KEY")\n' +
+      'if token == nil or token == "" then error("set HQ_LIVE_SPORTS_README_KEY") end\n' +
+      'local client = sdk.new({ token = token })\n' +
       'local feature, err = client:Feature():load({ feature = "example_feature", sport = "example_sport" })\n' +
       'if err then error(err) end\nprint(feature:data_get())\n```',
-    envOption: () => '```lua\nlocal client = sdk.new({ apikey = os.getenv("HQ_LIVE_SPORTS_README_KEY") })\n' +
+    envOption: () => '```lua\nlocal client = sdk.new({ token = os.getenv("HQ_LIVE_SPORTS_README_KEY") })\n' +
       'local feature, err = client:Feature():load({ feature = "example_feature", sport = "example_sport" })\n' +
       'if err then error(err) end\nprint(feature:data_get())\n```',
     authNull: () => '```lua\nlocal client = sdk.new({ auth = { active = false } })\n' +
@@ -15335,12 +15335,12 @@ const AS_WRITTEN_LANES: {
       'my $feature = $client->Feature->load({ \'feature\' => \'example_feature\', \'sport\' => \'example_sport\' });\n' +
       'print ref($feature), "\\n";\n```',
     quoted: 'my $client = HqLiveSportsSDK->new();',
-    envRead: () => '```perl\nmy $apikey = $ENV{\'HQ_LIVE_SPORTS_README_KEY\'};\n' +
-      'die "set HQ_LIVE_SPORTS_README_KEY\\n" unless defined $apikey && length $apikey;\n' +
-      'my $client = HqLiveSportsSDK->new({ \'apikey\' => $apikey });\n' +
+    envRead: () => '```perl\nmy $token = $ENV{\'HQ_LIVE_SPORTS_README_KEY\'};\n' +
+      'die "set HQ_LIVE_SPORTS_README_KEY\\n" unless defined $token && length $token;\n' +
+      'my $client = HqLiveSportsSDK->new({ \'token\' => $token });\n' +
       'my $feature = $client->Feature->load({ \'feature\' => \'example_feature\', \'sport\' => \'example_sport\' });\n' +
       'print ref($feature), "\\n";\n```',
-    envOption: () => '```perl\nmy $client = HqLiveSportsSDK->new({ \'apikey\' => $ENV{\'HQ_LIVE_SPORTS_README_KEY\'} });\n' +
+    envOption: () => '```perl\nmy $client = HqLiveSportsSDK->new({ \'token\' => $ENV{\'HQ_LIVE_SPORTS_README_KEY\'} });\n' +
       'my $feature = $client->Feature->load({ \'feature\' => \'example_feature\', \'sport\' => \'example_sport\' });\n' +
       'print ref($feature), "\\n";\n```',
     authNull: () => '```perl\nmy $client = HqLiveSportsSDK->new({ \'auth\' => { \'active\' => 0 } });\n' +
