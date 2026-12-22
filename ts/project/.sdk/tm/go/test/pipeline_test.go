@@ -941,10 +941,10 @@ func TestPipelinePrepareAuth(t *testing.T) {
 		t.Skip(unkeyed)
 	}
 
-	// The first scheme decides what goes out: a key or a token as it is, HTTP
-	// Basic the user and password joined and base64-encoded (RFC 7617).
-	first, _ := sdk.MakeConfig()["schemes"].([]any)
-	basic := 0 < len(first) && "basic" == core.ToMapAny(first[0])["kind"]
+	// The scheme the cases run on decides what goes out: a key or a token as it
+	// is, HTTP Basic the user and password joined and base64-encoded (RFC 7617).
+	chosen := schemeOf(keyed(plKeyed([]any{"K"}, map[string]any{"auth": plAuth("Bearer")})))
+	basic := nil != chosen && "basic" == chosen["kind"]
 	b64 := func(text string) string { return base64.StdEncoding.EncodeToString([]byte(text)) }
 	sent := func(key string) string {
 		if basic {

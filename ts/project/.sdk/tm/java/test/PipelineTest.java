@@ -807,12 +807,12 @@ public class PipelineTest {
     return authProbe(authKeyed(authWith(List.of("K", "S"), fhMap("auth", authBlock("Bearer")))));
   }
 
-  // The first scheme decides what goes out: a key or a token as it is, HTTP
-  // Basic the user and password joined and base64-encoded (RFC 7617).
+  // The scheme the cases run on decides what goes out: a key or a token as it
+  // is, HTTP Basic the user and password joined and base64-encoded (RFC 7617).
   static boolean authBasic() {
-    Object first = Config.sharedConfig().get("schemes");
-    return first instanceof List && !((List<Object>) first).isEmpty()
-        && "basic".equals(Helpers.toMapAny(((List<Object>) first).get(0)).get("kind"));
+    Map<String, Object> chosen = RunnerSupport.schemeOf(
+        authKeyed(authWith(List.of("K"), fhMap("auth", authBlock("Bearer")))));
+    return null != chosen && "basic".equals(chosen.get("kind"));
   }
 
   static String b64(String text) {

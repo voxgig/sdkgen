@@ -907,11 +907,9 @@ public class CodecTest {
                 Map<String, Object> headers = new LinkedHashMap<>();
                 headers.put("authorization", "Bearer " + SECRET);
                 headers.put("x-want", read ? rs.get("media") : "application/json");
-                Map<String, Object> opts = new LinkedHashMap<>();
+                Map<String, Object> opts = new LinkedHashMap<>(RunnerSupport.credential(SECRET, SECRET));
                 opts.put("base", apibase);
-                opts.put("apikey", SECRET);
-                opts.put("secret", SECRET);
-                opts.put("clean", Map.of("values", SECRET));
+                opts.put("clean", Map.of("values", List.of(SECRET)));
                 opts.put("headers", headers);
                 ProjectNameSDK client =
                     new ProjectNameSDK(RunnerSupport.atPath(RunnerSupport.signed(opts)));
