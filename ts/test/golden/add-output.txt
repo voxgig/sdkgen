@@ -2631,7 +2631,7 @@ model/feature/test.aontu 7238415edf70
 model/sdk.aontu deb90c7d4659
 model/target/target-index.aontu 98b75581970f
 model/target/zig.aontu 5fb5bb251748
-src/cmp/zig/CodecIndex_zig.ts b05d152445c9
+src/cmp/zig/CodecIndex_zig.ts f44b53404769
 src/cmp/zig/Config_zig.ts 3e48546605cd
 src/cmp/zig/EntityOperation_zig.ts ed20642af553
 src/cmp/zig/Entity_zig.ts 2eb0d4e25517
@@ -2653,8 +2653,8 @@ src/cmp/zig/ReadmeRef_zig.ts bc0a963801d7
 src/cmp/zig/ReadmeTopHowto_zig.ts 82b80f7a5795
 src/cmp/zig/ReadmeTopQuick_zig.ts 78f8e02f4816
 src/cmp/zig/ReadmeTopTest_zig.ts 8027aa473ed6
-src/cmp/zig/Schema_zig.ts f9f1e6b21a5b
-src/cmp/zig/TestClean_zig.ts ed04cd451dcb
+src/cmp/zig/Schema_zig.ts 8a3ad72a2926
+src/cmp/zig/TestClean_zig.ts 1afdff5190bb
 src/cmp/zig/TestCodec_zig.ts ec000ee4ff59
 src/cmp/zig/TestDirect_zig.ts 17033f9704bc
 src/cmp/zig/TestEntity_zig.ts 077826b6ae3b
