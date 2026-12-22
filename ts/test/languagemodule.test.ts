@@ -100,6 +100,28 @@ describe('a target states its own language', () => {
     }
     ok(0 < shared, 'no consumer shares a helper with the target it wraps')
   })
+
+  // docgen writes an entity page's examples in each language that answers `bind`.
+  test('a target that binds an example call keeps the result as its language does', () => {
+    const kept = { expr: 'CALL', resultVar: 'planet', isVoid: false }
+    const none = { expr: 'CALL', resultVar: 'removed', isVoid: true }
+    const want: Record<string, string[]> = {
+      go: ['planet, err := CALL\nif err != nil {\n    panic(err)\n}\nfmt.Println(planet)',
+        'removed, err := CALL\nif err != nil {\n    panic(err)\n}\nfmt.Println(removed)'],
+      js: ['const planet = await CALL', 'await CALL'],
+      lua: ['local planet, err = CALL', 'local removed, err = CALL'],
+      php: ['$planet = CALL;', 'CALL;'],
+      py: ['planet = CALL', 'CALL'],
+      rb: ['planet = CALL', 'CALL'],
+      ts: ['const planet = await CALL', 'await CALL'],
+    }
+    const binding = targets.filter((name: string) => null != bundledLanguage(name).example?.bind)
+    deepStrictEqual(binding, Object.keys(want))
+    for (const target of binding) {
+      const bind = bundledLanguage(target).example.bind
+      deepStrictEqual([bind(kept), bind(none)], want[target], target)
+    }
+  })
 })
 
 

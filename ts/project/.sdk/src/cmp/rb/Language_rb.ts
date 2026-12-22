@@ -101,6 +101,7 @@ const LANG: Language = {
     nul: 'nil',
     pair: (name, value) => `${literal(name)} => ${value}`,
     factory: (Name) => `client.${Name}`,
+    bind: (call) => (call.isVoid ? '' : `${call.resultVar} = `) + call.expr,
   },
 
   fence: 'ruby',

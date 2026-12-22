@@ -4293,6 +4293,21 @@ its tests read as inputs: the files under `.sdk/test`, `.env.local`,
 task when none of them changed. [The safe path](#the-safe-path) is the whole
 upgrade.
 
+## Upgrade to 4.81.0
+
+4.81.0 lets a target's language module say how a statement keeps the result
+of an example call, as `example.bind`, which
+[the project layout reference](../reference/project-layout.md#the-language-module)
+describes. It is the part docgen needs to write the examples on an entity's
+page from the target's own module rather than a table of its own. The
+bundled `ts`, `js`, `py`, `rb`, `php`, `lua` and `go` targets answer it as
+that table does, and nothing a generated SDK contains changes.
+[The safe path](#the-safe-path) is the whole upgrade, and it brings the
+project's copies of those modules up to the ones that answer it.
+
+A target that a package supplies answers `bind` in its own module. Until it
+does, its entity pages show no example, as before.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

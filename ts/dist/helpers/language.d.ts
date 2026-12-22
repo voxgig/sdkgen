@@ -1,4 +1,5 @@
 import type { ExampleInput, Grammar } from './exampleCall';
+import type { PrimaryCall } from './opExample';
 type Language = {
     name: string;
     type?: LanguageTypes;
@@ -39,6 +40,7 @@ type LanguageExample = {
     sep?: string;
     noArg?: string;
     args?: (arg: string) => string;
+    bind?: (call: PrimaryCall) => string;
 };
 type LanguageCall = {
     varName: (name: string) => string;
