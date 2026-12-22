@@ -134,7 +134,7 @@ const SUITES: Record<string, Suite> = {
   },
   rust: {
     file: 'rust/tests/feature/secrets/main.rs',
-    gate: /fn skipped_without_auth\(\) -> bool \{\s*if declares_auth\(\) && keyed\(Value::Noval\)\.is_none\(\) \{\s*println!\("SKIP secrets: \{\}", UNKEYED\);\s*return true;\s*\}\s*if declares_auth\(\) \{\s*return false;\s*\}\s*println!\("SKIP secrets: [^"]+"\);\s*true\s*\}\s*fn declares_auth\(\) -> bool \{\s*matches!\(getp\(&at_home\(&getp\(&RUSTCRATE::make_config\(\), "options"\)\), "auth"\), Value::Map\(_\)\)\s*\}/,
+    gate: /fn skipped_without_auth\(\) -> bool \{\s*if declares_auth\(\) && keyed\(&Value::empty_map\(\), &PLACING\)\.is_none\(\) \{\s*println!\("SKIP secrets: \{\}", UNKEYED\);\s*return true;\s*\}\s*if declares_auth\(\) \{\s*return false;\s*\}\s*println!\("SKIP secrets: [^"]+"\);\s*true\s*\}\s*fn declares_auth\(\) -> bool \{\s*matches!\(getp\(&at_home\(&getp\(&RUSTCRATE::make_config\(\), "options"\)\), "auth"\), Value::Map\(_\)\)\s*\}/,
     each: {
       test: /^#\[test\]\nfn (?!auth_off_)/gm,
       guarded: /^#\[test\]\nfn \w+\(\) \{\n {4}if skipped_without_auth\(\) \{\n {8}return;\n {4}\}\n/gm,
