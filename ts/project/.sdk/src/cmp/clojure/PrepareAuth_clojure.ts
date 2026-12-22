@@ -103,14 +103,16 @@ ${authName('HEADER-AUTH', true)}
         (let [headers (oget spec :headers)]
           (cond
             (own-header? ctx) (do (credential-mark! ctx true) [spec nil])
-            ;; Public APIs that need no auth omit the options.auth block entirely.
-            ${unauthed(spec.signed)} (do (vs/delprop headers HEADER-AUTH) ${offMark(spec.signed)} [spec nil])
-            :else
-            (let [cred (prepare-auth-name ctx)
-                  apikey (option ctx (OPTION "apikey"))
-                  sent (not (or (nil? apikey) (= "" apikey)))]
+            ;; A client with auth switched off sends no credential.
+            (false? (option ctx (OPTION "auth.active")))
+            (do (vs/delprop headers HEADER-AUTH) (credential-mark! ctx false) [spec nil])
+${signedBranch(spec.signed, '(vs/delprop headers HEADER-AUTH)')}            :else
+            (let [scheme (auth-scheme ctx)
+                  cred-name (prepare-auth-name ctx)
+                  cred (slot-option ctx scheme)
+                  sent (not (or (nil? cred) (= "" cred)))]
               ;; A credential left under the declared name would travel beside the renamed one.
-              (when (not= cred HEADER-AUTH) (vs/delprop headers HEADER-AUTH))
+              (when (not= cred-name HEADER-AUTH) (vs/delprop headers HEADER-AUTH))
 ${spec.basic ? basicBlock() : headerPlace(14)}
               (credential-mark! ctx sent)
               [spec nil]))))))
@@ -119,50 +121,40 @@ ${spec.basic ? basicBlock() : headerPlace(14)}
 
 
 // A signing scheme's credential is the signature the hmac feature writes on
-// each attempt, so it places none, as no auth does.
-function unauthed(signed: boolean): string {
-  return !signed ? '(nil? (option ctx (OPTION "auth")))'
-    : '(or (nil? (option ctx (OPTION "auth"))) (= "hmac" (vs/getprop (option ctx (DERIVED "scheme")) "kind")))'
-}
-
-
-// The no-auth exit marks the call; the signing exit it shares leaves no mark.
-function offMark(signed: boolean): string {
-  return !signed ? '(credential-mark! ctx false)'
-    : '(when (nil? (option ctx (OPTION "auth"))) (credential-mark! ctx false))'
+// each attempt, so nothing is placed here, and the call carries no mark.
+function signedBranch(signed: boolean, clear: string): string {
+  return !signed ? '' : `            (= "hmac" (vs/getprop (auth-scheme ctx) "kind"))
+            (do ${clear} [spec nil])
+`
 }
 
 
 function headerPlace(col: number): string {
   const p = ' '.repeat(col)
   return `${p}(if (not sent)
-${p}  (vs/delprop headers cred)
+${p}  (vs/delprop headers cred-name)
 ${p}  (let [auth-prefix (or (option ctx (OPTION "auth.prefix")) "")
-${p}        apikey-val (if (string? apikey) apikey "")]
-${p}    (.put ^java.util.Map headers cred
-${p}          (if (= auth-prefix "") apikey-val (str auth-prefix " " apikey-val)))))`
+${p}        cred-val (if (string? cred) cred "")]
+${p}    (.put ^java.util.Map headers cred-name
+${p}          (if (= auth-prefix "") cred-val (str auth-prefix " " cred-val)))))`
 }
 
 
 function basicBlock(): string {
-  return `              ;; True HTTP Basic Auth joins the two credentials, base64-encoded -
-              ;; a single token in the header (the branch below) can never
-              ;; authenticate against an API that actually checks
-              ;; \`Authorization: Basic base64(user:pass)\`. The password may
-              ;; be empty (RFC 7617): Lob, for one, documents the key as the
-              ;; user with a blank password (\`curl -u key:\`).
-              (if (= true (option ctx (OPTION "auth.basic")))
-                (let [secret (option ctx (OPTION "password"))
-                      missing? (fn [v] (or (nil? v) (= "" v)))]
-                  (if (missing? apikey)
-                    (vs/delprop headers cred)
+  return `              ;; HTTP Basic joins the user and the password, base64-encoded. The
+              ;; password may be empty (RFC 7617): Lob, for one, documents the
+              ;; key as the user with a blank password (\`curl -u key:\`).
+              (if (= "basic" (vs/getprop scheme "kind"))
+                (let [pass (slot-option ctx scheme "pass")]
+                  (if (not sent)
+                    (vs/delprop headers cred-name)
                     (let [auth-prefix (or (option ctx (OPTION "auth.prefix")) "")
                           b64 (.encodeToString (java.util.Base64/getEncoder)
-                                               (.getBytes ^String (str apikey ":" (if (missing? secret) "" secret)) "UTF-8"))]
+                                               (.getBytes ^String (str cred ":" (if (nil? pass) "" pass)) "UTF-8"))]
                       ;; The joined, encoded pair is a wire form neither
                       ;; credential's own registration covers.
                       (ucall ctx :clean-add b64)
-                      (.put ^java.util.Map headers cred
+                      (.put ^java.util.Map headers cred-name
                             (if (= auth-prefix "") b64 (str auth-prefix " " b64))))))
 ${headerPlace(16)})`
 }
@@ -178,21 +170,24 @@ ${authName('QUERY-AUTH', false)}
   (let [spec (oget ctx :spec)]
     (if (nil? spec) [nil (ctx-error ctx "auth_no_spec" "Expected context spec property to be defined.")]
         (let [query (oget spec :query)]
-          (if ${unauthed(spec.signed)}
-            ;; Public APIs that need no auth omit the options.auth block entirely.
-            (do (vs/delprop query QUERY-AUTH) ${offMark(spec.signed)} [spec nil])
-            (let [cred (prepare-auth-name ctx)
-                  apikey (option ctx (OPTION "apikey"))
-                  sent (not (or (nil? apikey) (= "" apikey)))]
+          (cond
+            ;; A client with auth switched off sends no credential.
+            (false? (option ctx (OPTION "auth.active")))
+            (do (vs/delprop query QUERY-AUTH) (credential-mark! ctx false) [spec nil])
+${signedBranch(spec.signed, '(vs/delprop query QUERY-AUTH)')}            :else
+            (let [scheme (auth-scheme ctx)
+                  cred-name (prepare-auth-name ctx)
+                  cred (slot-option ctx scheme)
+                  sent (not (or (nil? cred) (= "" cred)))]
               ;; A credential left under the declared name would travel beside the renamed one.
-              (when (not= cred QUERY-AUTH) (vs/delprop query QUERY-AUTH))
+              (when (not= cred-name QUERY-AUTH) (vs/delprop query QUERY-AUTH))
               (if (not sent)
-                (vs/delprop query cred)
-                (let [apikey-val (if (string? apikey) apikey "")]
+                (vs/delprop query cred-name)
+                (let [cred-val (if (string? cred) cred "")]
                   ;; NO PREFIX IN A QUERY STRING. \`?${spec.name}=Bearer%20abc\` is not a
                   ;; thing any API reads: the prefix is a header convention, so it is
                   ;; dropped here deliberately rather than silently concatenated.
-                  (.put ^java.util.Map query cred apikey-val)))
+                  (.put ^java.util.Map query cred-name cred-val)))
               (credential-mark! ctx sent)
               [spec nil]))))))
 `
@@ -228,19 +223,22 @@ ${authName('COOKIE-AUTH', false)}
   (let [spec (oget ctx :spec)]
     (if (nil? spec) [nil (ctx-error ctx "auth_no_spec" "Expected context spec property to be defined.")]
         (let [headers (oget spec :headers)]
-          (if ${unauthed(spec.signed)}
-            ;; Public APIs that need no auth omit the options.auth block entirely.
-            (do (apply-cookie! headers COOKIE-AUTH nil) ${offMark(spec.signed)} [spec nil])
-            (let [cred (prepare-auth-name ctx)
-                  apikey (option ctx (OPTION "apikey"))
-                  sent (not (or (nil? apikey) (= "" apikey)))]
+          (cond
+            ;; A client with auth switched off sends no credential.
+            (false? (option ctx (OPTION "auth.active")))
+            (do (apply-cookie! headers COOKIE-AUTH nil) (credential-mark! ctx false) [spec nil])
+${signedBranch(spec.signed, '(apply-cookie! headers COOKIE-AUTH nil)')}            :else
+            (let [scheme (auth-scheme ctx)
+                  cred-name (prepare-auth-name ctx)
+                  cred (slot-option ctx scheme)
+                  sent (not (or (nil? cred) (= "" cred)))]
               ;; A credential left under the declared name would travel beside the renamed one.
-              (when (not= cred COOKIE-AUTH) (apply-cookie! headers COOKIE-AUTH nil))
+              (when (not= cred-name COOKIE-AUTH) (apply-cookie! headers COOKIE-AUTH nil))
               (if (not sent)
-                (apply-cookie! headers cred nil)
+                (apply-cookie! headers cred-name nil)
                 ;; NO PREFIX IN A COOKIE either - a cookie carries a bare
                 ;; \`name=value\` pair, not a header's scheme-prefixed credential.
-                (apply-cookie! headers cred (if (string? apikey) apikey "")))
+                (apply-cookie! headers cred-name (if (string? cred) cred "")))
               (credential-mark! ctx sent)
               [spec nil]))))))
 `
@@ -295,11 +293,11 @@ ${!header ? '' : `;; The scheme's header name, and the client's auth.name option
     (out-set! ctx "credential"
               (if sent
                 (vs/jm "sent" true)
-                (let [needs (vs/getprop (option ctx (DERIVED "scheme")) "needs")
+                (let [needs (vs/getprop (auth-scheme ctx) "needs")
                       needs (if (vs/islist needs) needs (vs/getprop (oget ctx :config) "needs"))
                       needs (if (vs/islist needs) (vec needs) [])
                       unset (filterv #(let [v (option-at ctx (str %))] (not (and (string? v) (not= "" v)))) needs)]
-                  (vs/jm "sent" false "off" (nil? (option ctx (OPTION "auth")))
+                  (vs/jm "sent" false "off" (false? (option ctx (OPTION "auth.active")))
                          "needs" (java.util.ArrayList. ^java.util.Collection needs)
                          "unset" (java.util.ArrayList. ^java.util.Collection unset)))))))
 `

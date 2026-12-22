@@ -5,12 +5,13 @@
 ;; of tm/ts/src/feature/secrets/SecretsFeature.ts and tm/go's
 ;; secrets_feature.go - same contract, clojure idiom.
 ;;
-;; The SDK's `apikey` option keeps exactly its old meaning: an explicit
-;; credential given in code. This feature makes it ONE SOURCE among several
-;; rather than the only one: when active, the apikey is resolved through a
-;; sekreto chain in which the explicit option (when set) is the FIRST
-;; provider - a `memory` store named `options` - so an explicit value always
-;; wins, by sekreto's own first-hit rule rather than by special-case logic.
+;; The credential option of the client's scheme keeps exactly its meaning:
+;; an explicit credential given in code. This feature makes it ONE SOURCE
+;; among several rather than the only one: when active, the credential is
+;; resolved through a sekreto chain in which the explicit option (when set)
+;; is the FIRST provider - a `memory` store named `options` - so an explicit
+;; value always wins, by sekreto's own first-hit rule rather than by
+;; special-case logic.
 ;;
 ;; WHERE THIS NAMESPACE LIVES. `feature/secrets/sdk/feature/secrets.clj`,
 ;; not `src/feature/...`: Clojure resolves a namespace to a file searched
@@ -31,11 +32,11 @@
 ;;
 ;; THE CREDENTIAL LIVES IN FEATURE STATE, never in the options. Every
 ;; operation reads the table the client built at construction, and
-;; `client-options-map` hands out copies; a feature that wrote into either
+;; `client-options` hands out copies; a feature that wrote into either
 ;; would race concurrent operations and reach nothing the pipeline reads.
 ;; The credential the wire sees is identical because the wrapper places it
-;; where and as `u-prepare-auth` does, from the same `auth.prefix`, with the
-;; same `auth: nil` suppression.
+;; where and as `u-prepare-auth` does, from the same `auth.prefix`, under the
+;; same `auth.active` switch.
 ;;
 ;; MISS vs ERROR (sekreto's invariant): a provider MISS falls through - the
 ;; op proceeds, unauthenticated if nothing else supplies a credential. A
@@ -179,22 +180,16 @@
 (defn- opt [fa id] (core/option (st fa :rootctx) (core/OPTION id)))
 
 
-;; `auth`, exactly as u-prepare-auth reads it: nil means SUPPRESSED (or
-;; never set), and either way no credential goes out.
-(defn- auth-of [fa] (opt fa "auth"))
-
-
-;; u-prepare-auth's decision: auth the config declares, not suppressed by
-;; `auth: nil`.
+;; u-prepare-auth's decision: auth the config declares, not switched off by the caller.
 (defn- authon? [fa]
-  (and (st fa :declared) (some? (auth-of fa))))
+  (and (st fa :declared) (not (false? (opt fa "auth.active")))))
 
 
-;; Under Basic the token is the key half, as apikey is: u-prepare-auth's pair.
+;; Under Basic the token is the user half: u-prepare-auth's pair.
 (defn- pair! [fa token]
-  (let [secret (opt fa "password")
+  (let [pass (core/slot-option (st fa :rootctx) (core/auth-scheme (st fa :rootctx)) "pass")
         joined (.encodeToString (java.util.Base64/getEncoder)
-                                (.getBytes (str token ":" (if (string? secret) secret ""))
+                                (.getBytes (str token ":" (if (string? pass) pass ""))
                                            "UTF-8"))]
     (register! fa joined)
     joined))
@@ -284,18 +279,18 @@
         refresh (st fa :refresh)]
 
     (if (:client x)
-      (doseq [[held secret-name option] [[(st fa :clientid) CLIENT-ID "clientid"]
-                                         [(st fa :clientsecret) CLIENT-SECRET "clientsecret"]]]
+      (doseq [[held secret-name option] [[(st fa :clientid) CLIENT-ID "exchange.clientid"]
+                                         [(st fa :clientsecret) CLIENT-SECRET "exchange.clientsecret"]]]
         (when (or (nil? held) (= "" held))
           (throw (sekreto/sekretoerror
                   (str "secrets: no client credentials: the provider chain has no '"
-                       secret-name "', and " (core/feature-path "secrets" "exchange") "." option
+                       secret-name "', and " (core/feature-path "secrets" option)
                        " is unset")))))
       (when (or (nil? refresh) (= "" refresh))
         (throw (sekreto/sekretoerror
                 (str "secrets: no refresh token: the provider chain has no '"
                      (st fa :secretname)
-                     "', and " (core/feature-path "secrets" "exchange") ".refresh is unset")))))
+                     "', and " (core/feature-path "secrets" "exchange.refresh") " is unset")))))
 
     (let [;; Without exchange.url the token endpoint is RELATIVE to the
           ;; base, which already carries whatever account or tenant
@@ -396,13 +391,14 @@
 
 (defn- hold! [fa]
   (let [held (credential fa)
-        apikey (if (seq held)
-                 held
-                 (let [k (opt fa "apikey")]
-                   (if (string? k) k "")))]
-    (swap! fa assoc :cred apikey)
+        ;; A starting access token supplied as the scheme's credential option.
+        cred (if (seq held)
+               held
+               (let [k (core/slot-option (st fa :rootctx) (core/auth-scheme (st fa :rootctx)))]
+                 (if (string? k) k "")))]
+    (swap! fa assoc :cred cred)
     (cond
-      (seq apikey) true
+      (seq cred) true
 
       :else
       ;; No starting access token: buy one now. A failure here is a
@@ -424,7 +420,7 @@
         (if (nil? (st fa :exchange))
           ;; An UNCACHED miss after an earlier hit is a revocation: the chain
           ;; now says no provider has the secret, so the value must not keep
-          ;; going out on the wire. (An explicit apikey OPTION is never lost
+          ;; going out on the wire. (An explicit credential OPTION is never lost
           ;; here - it seats FIRST in the chain as a memory store, so the
           ;; chain HITS while one is set and this branch is unreachable.)
           (do
@@ -432,9 +428,9 @@
             (string? found))
 
           ;; Exchanging: what the chain resolved is the REFRESH token, kept
-          ;; for every later purchase. A miss is not fatal - an explicit
-          ;; `apikey` may already hold a usable access token, and the API is
-          ;; what gets to say whether it does.
+          ;; for every later purchase. A miss is not fatal - the credential
+          ;; the caller set may already be a usable access token, and the API
+          ;; is what gets to say whether it does.
           (do
             (swap! fa assoc :refresh (if (string? found) found ""))
             (hold! fa)))))
@@ -526,10 +522,7 @@
           ;; Suppressed auth means NO header, the same answer u-prepare-auth
           ;; gives.
           (vs/delprop headers name)
-          (let [value (if (and (st fa :basic)
-                               (= true (opt fa "auth.basic")))
-                        (pair! fa token)
-                        token)
+          (let [value (if (st fa :basic) (pair! fa token) token)
                 prefix (let [p (opt fa "auth.prefix")]
                          (if (string? p) p ""))]
             (.put ^java.util.Map headers name
@@ -642,23 +635,22 @@
            :options options
            :active (= true (vs/getprop options "active")))
 
-    ;; What u-prepare-auth was generated from: the config declares auth only
-    ;; where it places a credential, and composes Basic where the primary or
-    ;; a scheme the caller may choose is Basic.
-    (let [declared (core/config-option ctx (core/OPTION "auth"))
-          schemes (vs/getpath (core/oget ctx :config) "schemes")
-          authin (core/config-option ctx (core/OPTION "auth.in"))
+    ;; What u-prepare-auth places: the config declares auth only where it
+    ;; places a credential, and the client's scheme gives its kind and placement.
+    (let [scheme (core/auth-scheme ctx)
+          declared (core/config-option ctx (core/OPTION "auth"))
+          authin (vs/getpath scheme "auth.in")
           authname (core/config-option ctx (core/OPTION "auth.name"))]
       (swap! fa assoc
              :declared (vs/ismap declared)
-             :basic (or (= true (core/config-option ctx (core/OPTION "auth.basic")))
-                        (and (vs/islist schemes)
-                             (boolean (some #(= "basic" (vs/getprop % "kind")) (vec schemes)))))
+             :basic (= "basic" (vs/getprop scheme "kind"))
              :credin (if (contains? #{"query" "cookie"} authin) authin "header")
              :credname (if (and (string? authname) (not= "" authname)) authname "Authorization")))
 
     (when (st fa :active)
-      (let [secretname (sopt options "name" "apikey")
+      (let [scheme (core/auth-scheme ctx)
+            ;; The provider chain is asked for the credential by its option's id.
+            secretname (sopt options "name" (or (core/slot-id scheme) ""))
             cache (not= false (vs/getprop options "cache"))
             exchange (read-exchange options)
             xopts (core/to-map (vs/getprop options "exchange"))
@@ -668,16 +660,16 @@
             ;;
             ;; WHICH option that is depends on the exchange. Without one,
             ;; the secret being resolved IS the credential the transport
-            ;; sends, so `apikey` is it. With one, the secret is a REFRESH
-            ;; token, or the client's own id and secret, and `apikey` means
-            ;; the opposite thing - an access token the caller already
-            ;; holds - so the explicit seats belong to the exchange's
-            ;; options, and apikey is left alone to serve as the starting
-            ;; access token (see hold!).
+            ;; sends, so the scheme's credential option is it. With one, the
+            ;; secret is a REFRESH token, or the client's own id and secret,
+            ;; and that option means the opposite thing - an access token the
+            ;; caller already holds - so the explicit seats belong to the
+            ;; exchange's options, and the credential is left alone to serve
+            ;; as the starting access token (see hold!).
             seated (filterv (fn [[_ v]] (seq v))
                             (cond
                               (nil? exchange)
-                              [[secretname (let [k (core/option ctx (core/OPTION "apikey"))]
+                              [[secretname (let [k (core/slot-option ctx scheme)]
                                              (if (string? k) k ""))]]
 
                               (:client exchange)
@@ -732,7 +724,7 @@
                    :client nil :rootctx nil :options (vs/jm) :declared false :basic false
                    :credin "header" :credname "Authorization"
                    :plugins (vec (or plugins []))
-                   :secretname "apikey" :cache true :sek nil
+                   :secretname "" :cache true :sek nil
                    :exchange nil :refresh "" :clientid "" :clientsecret "" :renewat nil
                    :cred "" :initerr nil :resolved false
                    :lock (Object.) :buylock (Object.)})]

@@ -22,13 +22,21 @@ our %REGISTRY;
 
 my $OPTION = \%ProjectNameOption::OPTION;
 
-my @CLEAN = qw(active keys values mask hint min);
-
 # The auth options a scheme sets, by the key after `auth.` in each option's id.
-my @SCHEME_AUTH = qw(prefix basic in name);
+my @SCHEME_AUTH = qw(prefix name);
 
 # A credential is one by its record, wherever the model moves it.
 my @SECRETS = grep { $_->{active} && $_->{secret} } ProjectNameOption::entries();
+
+# The options whose type the spec cannot default: lists and integers.
+my @TYPED = grep {
+  $_->{active} && defined $_->{default} && !Voxgig::Struct::is_jnull($_->{default})
+} ProjectNameOption::entries();
+
+my $CLEAN_DEFAULTS = ProjectNameCleanSupport::clean_defaults();
+
+# The clean settings, wherever the model places them.
+my @CLEAN_PATHS = ('clean', map { option_path("clean.$_") } sort keys %$CLEAN_DEFAULTS);
 
 # The secrets feature supplies the credential at the transport, after the
 # construction check and the auth step.
@@ -90,10 +98,11 @@ sub option_without {
   return \%out;
 }
 
-# A value as a caller passes it at a path: `{ 'a' => { 'b' => value } }`.
+# A value as a caller passes it at a path, in the words every target prints:
+# `{ a: { b: value } }`.
 sub option_passed {
   my ($path, $value) = @_;
-  $value = "{ '$_' => $value }" for reverse split /\./, $path;
+  $value = "{ $_: $value }" for reverse split /\./, $path;
   return $value;
 }
 
@@ -104,25 +113,34 @@ sub add_secrets {
   return;
 }
 
-# The clean settings a map holds, by key, each read at its option's path.
-sub clean_layer {
-  my ($map) = @_;
-  my %out;
-  for my $key (@CLEAN) {
-    my $val = option_read($map, "clean.$key");
-    $out{$key} = $val if defined $val;
-  }
-  return \%out;
+# A perl caller writes a boolean as a plain scalar, as the validation below
+# coerces it.
+sub same_kind {
+  my ($val, $dflt) = @_;
+  my $kind = ProjectNameOption::kind_of($dflt);
+  return 1 if 'boolean' eq $kind && !ref $val;
+  return $kind eq ProjectNameOption::kind_of($val) ? 1 : 0;
 }
 
 # Registration skips the clean settings wherever the model places them, and the
 # extend instances, which are live objects rather than option data; the
-# feature, entity and test blocks are clean's own to shape.
+# feature blocks are clean's own to shape.
 sub option_settings {
   my ($opts) = @_;
-  my $out = option_without($opts, 'clean');
-  $out = option_without($out, option_path("clean.$_")) for @CLEAN;
+  my $out = $opts;
+  $out = option_without($out, $_) for @CLEAN_PATHS;
   return option_without($out, option_path('extend'));
+}
+
+# The over values on base, which it changes: maps merge at every depth, and
+# anything else, a list among them, replaces what is beneath it. Perl's undef
+# is no value.
+sub overlay {
+  my ($base, $over) = @_;
+  return defined $over ? $over : $base
+    unless ProjectNameOption::is_map($base) && ProjectNameOption::is_map($over);
+  $base->{$_} = overlay($base->{$_}, $over->{$_}) for keys %$over;
+  return $base;
 }
 
 # A copy of the config's options with the primary's auth options replaced by
@@ -130,9 +148,8 @@ sub option_settings {
 sub scheme_auth {
   my ($cfgopts, $auth) = @_;
   my $out = Voxgig::Struct::clone($cfgopts);
-  option_place($out, option_path('auth'), {});
   for my $key (@SCHEME_AUTH) {
-    if (exists $auth->{$key}) {
+    if (defined $auth->{$key}) {
       option_place($out, option_path("auth.$key"), $auth->{$key});
     }
     else {
@@ -142,32 +159,31 @@ sub scheme_auth {
   return $out;
 }
 
-# The model's options for a feature sit beneath the caller's, key by key: a
-# key the caller sets replaces the default whole, so a list is never merged.
+# The model's options for a feature sit beneath the caller's.
 sub feature_defaults {
   my ($cfgfeature, $feature) = @_;
-  return undef if defined $feature && !Voxgig::Struct::ismap($feature);
+  return $feature if defined $feature && !ProjectNameOption::is_map($feature);
   my %out = %{ $feature || {} };
   my $cfg = Voxgig::Struct::ismap($cfgfeature) ? $cfgfeature : {};
   for my $name (keys %$cfg) {
     my $dflt = Voxgig::Struct::ismap($cfg->{$name}) ? $cfg->{$name}{options} : undef;
     my $given = $out{$name};
-    next unless Voxgig::Struct::ismap($dflt);
+    next unless ProjectNameOption::is_map($dflt);
     next if !defined $given && !ProjectNameHelpers::is_true($dflt->{active});
-    next if defined $given && !Voxgig::Struct::ismap($given);
-    $out{$name} = { %{ Voxgig::Struct::clone($dflt) }, %{ $given || {} } };
+    next if defined $given && !ProjectNameOption::is_map($given);
+    $out{$name} = overlay(Voxgig::Struct::clone($dflt), $given);
   }
-  return \%out;
+  return !defined $feature && !%out ? $feature : \%out;
 }
 
 # The caller's scheme, else the named server's, else the default server's
 # where the caller gave no base, else the primary.
 sub auth_scheme {
-  my ($ctx, $cleanctx, $config, $given, $authsuppressed, $sdkname) = @_;
+  my ($ctx, $cleanctx, $config, $given, $sdkname) = @_;
   my $str = sub { defined $_[0] && !ref $_[0] && '' ne $_[0] };
   my @schemes = grep { Voxgig::Struct::ismap($_) }
     @{ Voxgig::Struct::islist($config->{schemes}) ? $config->{schemes} : [] };
-  return undef if $authsuppressed || !@schemes;
+  return undef if ProjectNameHelpers::is_false(option_read($given, 'auth.active')) || !@schemes;
 
   my @servers = grep { Voxgig::Struct::ismap($_) }
     @{ Voxgig::Struct::islist($config->{servers}) ? $config->{servers} : [] };
@@ -201,16 +217,15 @@ sub auth_scheme {
 
   # prepare_auth places a credential where the primary scheme does, and nowhere else.
   my $where = sub {
-    my ($auth) = @_;
-    my $in = Voxgig::Struct::ismap($auth) ? $auth->{in} : undef;
+    my ($scheme) = @_;
+    my $in = Voxgig::Struct::ismap($scheme->{auth}) ? $scheme->{auth}{in} : undef;
     $str->($in) ? $in : 'header';
   };
-  my $primary = option_read($config->{options}, 'auth.in');
-  $primary = 'header' unless $str->($primary);
-  if ('hmac' ne ($found->{kind} // '') && $where->($found->{auth}) ne $primary) {
+  my $primary = $where->($schemes[0]);
+  if ('hmac' ne ($found->{kind} // '') && $where->($found) ne $primary) {
     die ProjectNameCleanSupport::clean($cleanctx, ProjectNameError->new('scheme_placement',
       "$sdkname: the auth scheme '$name' sends its credential in the "
-      . $where->($found->{auth}) . ", and this client places one in the $primary", $ctx));
+      . $where->($found) . ", and this client places one in the $primary", $ctx));
   }
 
   return $found;
@@ -269,53 +284,44 @@ $REGISTRY{make_options} = sub {
   my $sdkname = ProjectNameHelpers::gpath($config, 'main.name');
   $sdkname = 'SDK' unless defined $sdkname && !ref $sdkname && '' ne $sdkname;
 
-  my $authpath = option_path('auth');
   my $fpath = option_path('feature');
 
   # Feature INSTANCES supplied at construction (the station adopt path) are
-  # consumed by the constructor, so they are blessed objects, not data: kept
-  # out of the clone and validation, and put back after. A retired extend
-  # stays, to be refused below.
+  # consumed by the constructor, so they are blessed objects, not data: a
+  # list of them is kept out of the clone and validation, and put back after.
   my $xentry = $OPTION->{extend};
   my $extend_raw;
-  if (defined $xentry && $xentry->{active} && ProjectNameOption::present($options, $xentry->{path})) {
+  if (defined $xentry && $xentry->{active}
+    && Voxgig::Struct::islist(ProjectNameOption::walk($options, $xentry->{path}))) {
     $extend_raw = ProjectNameOption::walk($options, $xentry->{path});
     $options = option_without($options, $xentry->{path});
   }
 
-  # `auth => undef` is the documented way to disable auth outright, and
-  # prepare_auth honours it before it ever reads the apikey. It cannot survive
-  # validate, which either replaces a stored null with the default or rejects
-  # it, so it is withheld for validate and put back. Suppliedness cannot be
-  # recovered after validate, and only a present undef suppresses.
-  my $authsuppressed = ProjectNameOption::present($options, $authpath)
-    && !defined ProjectNameOption::walk($options, $authpath) ? 1 : 0;
-
   my $opts = Voxgig::Struct::clone($options);
   $opts = {} unless Voxgig::Struct::ismap($opts);
 
-  # The secret registry exists BEFORE validation, fed from the raw input, so
-  # the constructor's own rejection of a mistyped credential is clean too. An
-  # absent setting is left out, or merge would erase the defaults.
-  my $cleancfg = ProjectNameCleanSupport::make_config(Voxgig::Struct::merge([
-    {}, clean_layer(ProjectNameSchema::optspec()),
-    Voxgig::Struct::clone(clean_layer($cfgopts)), clean_layer($opts),
-  ]));
-  my $cleanctx = { 'cleancfg' => $cleancfg };
-  ProjectNameCleanSupport::add_options($cleanctx, option_settings($opts));
-  for my $block ($cfgopts, $opts) {
-    for my $raw (@{ ProjectNameCleanSupport::splitvalues(option_read($block, 'clean.values')) }) {
-      ProjectNameCleanSupport::add($cleanctx, $raw);
+  # The registry exists BEFORE validation, so rejecting a mistyped credential
+  # is clean too. A setting of another type than its default's is refused
+  # below, and masks nothing meanwhile.
+  my %cleanopts = %$CLEAN_DEFAULTS;
+  for my $layer ($cfgopts, $opts) {
+    for my $key (keys %$CLEAN_DEFAULTS) {
+      my $val = option_read($layer, "clean.$key");
+      $cleanopts{$key} = $val if defined $val && same_kind($val, $CLEAN_DEFAULTS->{$key});
     }
   }
-
-  option_drop($opts, $authpath) if $authsuppressed;
+  my $cleancfg = ProjectNameCleanSupport::make_config(\%cleanopts);
+  my $cleanctx = { 'cleancfg' => $cleancfg };
+  ProjectNameCleanSupport::add_options($cleanctx, option_settings($opts));
+  for my $raw (@{ ProjectNameCleanSupport::clean_values(option_read($cfgopts, 'clean.values')) },
+    @{ ProjectNameCleanSupport::clean_values(option_read($opts, 'clean.values')) }) {
+    ProjectNameCleanSupport::add($cleanctx, $raw);
+  }
 
   # Feature add-order. The feature option may be given as an ordered ARRAY of
   # { name, active, ...opts } entries (the array position IS the order in
   # which features are added), or as a { name => {opts} } map. An array is
-  # normalized to a map, and its order remembered; a map defaults to
-  # test-first so the `test` mock transport is the base of the wrapper chain.
+  # normalized to a map, and its order remembered.
   my @featureorder;
   my $flist = ProjectNameOption::walk($opts, $fpath);
   if (Voxgig::Struct::islist($flist)) {
@@ -333,22 +339,28 @@ $REGISTRY{make_options} = sub {
   }
   add_secrets($cleanctx, $opts);
 
-  # Refused before validation: a moved or retired option, naming where it is set now.
-  my ($refused, $at, $moved) = ProjectNameOption::refused_option($opts);
-  if (defined $refused) {
-    my $retired = $refused->{retired};
-    die ProjectNameCleanSupport::clean($cleanctx, $moved
-      ? ProjectNameError->new('option_moved',
-        "$sdkname: the $at option has moved: set $refused->{path} instead", $ctx)
-      : ProjectNameError->new('option_retired', "$sdkname: the $at option is retired"
-        . (!defined $retired || '' eq $retired ? '' : ": $retired"), $ctx));
+  # Refused before validation: an option in a former form, at a former path,
+  # or retired, naming what to set now.
+  my ($code, $at, $text) = ProjectNameOption::refused_option($opts);
+  if (defined $code) {
+    die ProjectNameCleanSupport::clean($cleanctx,
+      ProjectNameError->new($code, "$sdkname: the $at option $text", $ctx));
+  }
+
+  # Either switch puts the client in test mode; the mock transport is on
+  # unless the caller switched the feature off itself.
+  my $testpath = ProjectNameOption::feature_path('test', 'active');
+  if (ProjectNameHelpers::is_true(option_read($opts, 'test.active'))
+    && Voxgig::Struct::ismap($config->{feature}) && defined $config->{feature}{test}
+    && !defined ProjectNameOption::walk($opts, $testpath)) {
+    option_place($opts, $testpath, Voxgig::Struct::JTRUE());
   }
 
   my $fdefaults = feature_defaults($config->{feature}, ProjectNameOption::walk($opts, $fpath));
   option_place($opts, $fpath, $fdefaults) if defined $fdefaults;
 
   # The chosen scheme's auth options sit beneath the caller's, as the primary's do.
-  my $scheme = auth_scheme($ctx, $cleanctx, $config, $given, $authsuppressed, $sdkname);
+  my $scheme = auth_scheme($ctx, $cleanctx, $config, $given, $sdkname);
   $cfgopts = scheme_auth($cfgopts, $scheme->{auth})
     if defined $scheme && Voxgig::Struct::ismap($scheme->{auth});
 
@@ -387,16 +399,21 @@ $REGISTRY{make_options} = sub {
 
   my $sys_fetch = option_read($opts, 'system.fetch');
 
-  # CLONE the config side: `config` is a process-wide singleton
-  # (ProjectNameConfig::shared_config) and merge uses its nested hashes as merge
-  # TARGETS, so without this one client's options (headers, server, ...) are
-  # written into the shared config and inherited by every client after it.
-  my $merged = Voxgig::Struct::merge([{}, Voxgig::Struct::clone($cfgopts), $opts]);
-  add_secrets($cleanctx, $merged);
+  # The config's options are cloned: the overlay keeps a map it does not
+  # replace, and `config` is a process-wide singleton
+  # (ProjectNameConfig::shared_config) that must not carry one client's
+  # options into the next.
+  $opts = overlay(Voxgig::Struct::clone($cfgopts), $opts);
+  for my $entry (@TYPED) {
+    option_place($opts, $entry->{path}, Voxgig::Struct::clone($entry->{default}))
+      unless defined ProjectNameOption::walk($opts, $entry->{path});
+  }
+  add_secrets($cleanctx, $opts);
+
   # Collected, so the message is struct's own, without the place a die adds.
   my @verrs;
   my $validated = eval {
-    Voxgig::Struct::validate($merged, given_optspec($optspec, $merged), { 'errs' => \@verrs })
+    Voxgig::Struct::validate($opts, given_optspec($optspec, $opts), { 'errs' => \@verrs })
   };
   if (my $verr = $@) {
     die ProjectNameCleanSupport::clean($cleanctx, $verr);
@@ -410,11 +427,10 @@ $REGISTRY{make_options} = sub {
 
   option_place($opts, option_path('system.fetch'), $sys_fetch) if defined $sys_fetch;
 
-  # Restore the suppression the optspec default would otherwise erase.
-  option_place($opts, $authpath, undef) if $authsuppressed;
-
   option_place($opts, $xentry->{path}, $extend_raw)
     if defined $xentry && Voxgig::Struct::islist($extend_raw);
+
+  my $authoff = ProjectNameHelpers::is_false(option_read($opts, 'auth.active')) ? 1 : 0;
 
   my $testmode = ProjectNameHelpers::is_true(option_read($opts, 'test.active'))
     || ProjectNameHelpers::is_true(option_read($opts, 'feature.test.active')) ? 1 : 0;
@@ -432,10 +448,10 @@ $REGISTRY{make_options} = sub {
   }
 
   # A server named by the caller gives the base URL, unless the caller gave
-  # one, and its own variables' defaults.
+  # one, and its variables' defaults, beneath the caller's.
   my $basepath = option_path('base');
   my $named = option_read($given, 'server.name');
-  my $server = option_read($opts, 'server.name');
+  my $variables = option_read($opts, 'server.variable');
   if (defined $named && !ref $named) {
     my @declared = grep { Voxgig::Struct::ismap($_) }
       @{ Voxgig::Struct::islist($config->{servers}) ? $config->{servers} : [] };
@@ -449,24 +465,28 @@ $REGISTRY{make_options} = sub {
     my $givenbase = option_read($given, 'base');
     option_place($opts, $basepath, $found->{url})
       unless defined $givenbase && !ref $givenbase && '' ne $givenbase;
-    $server = $found->{variables};
+    $variables = overlay(Voxgig::Struct::clone($found->{variables} || {}),
+      option_read($given, 'server.variable'));
+    option_place($opts, option_path('server.variable'), $variables);
   }
 
-  # A templated base URL takes each {name} from the server option. An empty
-  # value cannot make a working URL, so it fails construction, except in test
-  # mode, where it becomes test-<name>.
+  # A templated base URL takes each {name} from the server variables. An
+  # empty value cannot make a working URL, so it fails construction, except
+  # in test mode, where it becomes test-<name>.
   my $base = option_read($opts, 'base');
   if (defined $base && !ref $base && 0 <= index($base, '{')) {
-    $server = ProjectNameHelpers::to_map($server) || {};
+    my $vars = Voxgig::Struct::ismap($variables) ? $variables : {};
     my $fill = sub {
       my ($name) = @_;
-      my $val = $server->{$name};
+      my $val = $vars->{$name};
       return $val if defined $val && !ref $val && '' ne $val;
       return 'test-' . $name if $testmode;
-      die ProjectNameError->new('server_var_required',
+      # The em dash, as UTF-8 bytes: the message is a byte string, as every
+      # other this SDK writes.
+      die ProjectNameCleanSupport::clean($cleanctx, ProjectNameError->new('server_var_required',
         "$sdkname: the server variable '$name' is required: the API base URL is '$base'"
-        . ' - pass ' . option_passed(option_path('server.name'), "{ '$name' => '...' }")
-        . ' in the SDK options', $ctx);
+        . " \xe2\x80\x94 pass " . option_passed(option_path('server.variable'), "{ $name: '...' }")
+        . ' in the SDK options', $ctx));
     };
     (my $resolved = $base) =~ s/\{([A-Za-z0-9_]+)\}/$fill->($1)/ge;
     option_place($opts, $basepath, $resolved);
@@ -497,14 +517,14 @@ $REGISTRY{make_options} = sub {
     my $val = ProjectNameOption::walk($opts, $_);
     !(defined $val && !ref $val && '' ne $val)
   } @{ Voxgig::Struct::islist($credential) ? $credential : [] };
-  if (@missing && !$authsuppressed && !$testmode && !secrets_active($opts)) {
+  if (@missing && !$authoff && !$testmode && !secrets_active($opts)) {
     die ProjectNameCleanSupport::clean($cleanctx, ProjectNameError->new('auth_required',
       "$sdkname: the API requires a credential: set the " . join(' and ', @missing)
       . ' option' . (1 < @missing ? 's' : '') . ', or, for a client that calls only endpoints'
-      . " needing no credential, pass $authpath => undef", $ctx));
+      . ' needing no credential, set ' . option_path('auth.active') . ' to false', $ctx));
   }
 
-  if (defined $scheme && !$authsuppressed) {
+  if (defined $scheme && !$authoff) {
     option_place($opts, option_path('auth.scheme'), $scheme->{name});
     if ('hmac' eq ($scheme->{kind} // '') && !$testmode
       && !ProjectNameHelpers::is_true(option_read($opts, 'feature.hmac.active'))) {
@@ -518,10 +538,10 @@ $REGISTRY{make_options} = sub {
     }
   }
 
-  # Resolve the feature add-order: an explicit array order (above) wins, and
-  # the names it leaves out follow it test-first, then sorted, so the outcome
-  # is deterministic and `test` is the base transport of a map. A feature
-  # this SDK generates is placed too where its switch sits outside the map.
+  # Names an explicit array order leaves out follow it test-first, then
+  # sorted, so the outcome is deterministic and `test` is the base transport
+  # of a map. A feature this SDK generates is placed too where its switch
+  # sits outside the map.
   {
     my %listed = map { $_ => 1 } keys %$fmap;
     my %given = map { $_ => 1 } @featureorder;
@@ -548,7 +568,7 @@ $REGISTRY{make_options} = sub {
     push @featureorder, @rest;
   }
 
-  # Beside the options, not in them: options_map hands them to callers.
+  # Beside the options, not in them: options hands them to callers.
   $ctx->{cleancfg} = $cleancfg;
 
   # Again over the merged result: the config's own defaults can carry one.
@@ -557,7 +577,7 @@ $REGISTRY{make_options} = sub {
   # Last, once the options are final: each is read here, once, by its path.
   $ctx->{optable} = ProjectNameOption::make_option_table($opts, {
     'featureorder' => \@featureorder, 'testmode' => $testmode,
-    'scheme' => defined $scheme && !$authsuppressed ? Voxgig::Struct::clone($scheme) : undef,
+    'scheme' => defined $scheme && !$authoff ? Voxgig::Struct::clone($scheme) : undef,
     'allowmethod' => ProjectNameOption::allow_set(option_read($opts, 'allow.method')),
     'allowop' => ProjectNameOption::allow_set(option_read($opts, 'allow.op')),
   });

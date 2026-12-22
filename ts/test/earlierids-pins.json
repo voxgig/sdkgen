@@ -6,13 +6,6 @@
     ],
     "reason": "pending: the port of c to the option table of sdkgen 5"
   },
-  "clojure": {
-    "components": [
-      "ReadmeHowto_clojure",
-      "utility_clojure"
-    ],
-    "reason": "pending: the port of clojure to the option table of sdkgen 5"
-  },
   "cpp": {
     "components": [
       "utility_cpp"
@@ -43,20 +36,6 @@
       "utility_java"
     ],
     "reason": "pending: the port of java to the option table of sdkgen 5"
-  },
-  "lua": {
-    "components": [
-      "ReadmeHowto_lua",
-      "utility_lua"
-    ],
-    "reason": "pending: the port of lua to the option table of sdkgen 5"
-  },
-  "perl": {
-    "components": [
-      "ReadmeHowto_perl",
-      "utility_perl"
-    ],
-    "reason": "pending: the port of perl to the option table of sdkgen 5"
   },
   "rust": {
     "components": [

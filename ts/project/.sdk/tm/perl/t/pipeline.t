@@ -15,6 +15,7 @@ use FindBin;
 use lib "$FindBin::Bin/../lib";
 use Scalar::Util ();
 use Data::Dumper ();
+use MIME::Base64 ();
 use Cwd ();
 
 use ProjectNameSDK;
@@ -33,7 +34,7 @@ my $utility = $client->get_utility;
     return bless { options => $options }, $class;
   }
 
-  sub options_map {
+  sub options {
     my ($self) = @_;
     my $out = Voxgig::Struct::clone($self->{options});
     return Voxgig::Struct::ismap($out) ? $out : {};
@@ -62,8 +63,8 @@ sub make_ctx {
     'client' => $c,
     'utility' => $u,
   }, undef);
-  if (!defined $ctx->{options} && $c->can('options_map')) {
-    $ctx->{options} = $c->options_map;
+  if (!defined $ctx->{options} && $c->can('options')) {
+    $ctx->{options} = $c->options;
   }
   return $ctx;
 }
@@ -121,7 +122,7 @@ sub is_sdk_error {
     my $ctx = make_ctx();
     $ctx->{op} = ProjectNameOperation->new({
       'name' => 'load', 'entity' => 'episode', 'input' => 'match', 'points' => [$plain, $audio] });
-    $ctx->{options} = ProjectNameTestRunner::at_path({ 'allow' => { 'op' => $allow } });
+    $ctx->{options} = ProjectNameTestRunner::at_path({ 'allow' => { 'op' => [$allow] } });
     $ctx->{reqmatch} = $reqmatch;
     $ctx->{match} = {};
     my ($out, $err) = $utility->{make_point}->($ctx);
@@ -141,7 +142,7 @@ sub is_sdk_error {
   my $ctx = make_ctx();
   $ctx->{op} = ProjectNameOperation->new({
     'name' => 'load', 'entity' => 'episode', 'input' => 'match', 'points' => [{ 'parts' => ['a'] }] });
-  $ctx->{options} = ProjectNameTestRunner::at_path({ 'allow' => { 'op' => 'list' } });
+  $ctx->{options} = ProjectNameTestRunner::at_path({ 'allow' => { 'op' => ['list'] } });
   $ctx->{reqmatch} = { '$action' => 'audio' };
   my (undef, $err) = $utility->{make_point}->($ctx);
   like($err->{msg}, qr/Operation "load:audio"/, 'an allow-list refusal names the action');
@@ -680,6 +681,30 @@ sub named_feature {
 
 # === prepare_auth ===
 
+# The first scheme decides what goes out: a key or a token as it is, HTTP
+# Basic the user and password joined and base64-encoded (RFC 7617).
+my $AUTH_CONFIG = ProjectNameConfig::make_config();
+my $BASIC = do {
+  my $schemes = $AUTH_CONFIG->{schemes};
+  my $first = Voxgig::Struct::islist($schemes) ? $schemes->[0] : undef;
+  Voxgig::Struct::ismap($first) && 'basic' eq ($first->{kind} // '') ? 1 : 0;
+};
+# A first scheme that takes a credential option and does not sign places it.
+my $STATIC = do {
+  my $schemes = $AUTH_CONFIG->{schemes};
+  my $first = Voxgig::Struct::islist($schemes) ? $schemes->[0] : undef;
+  Voxgig::Struct::ismap($first) && 'hmac' ne ($first->{kind} // 'hmac')
+    && Voxgig::Struct::islist($first->{needs}) && @{ $first->{needs} } ? 1 : 0;
+};
+sub b64 { return MIME::Base64::encode_base64($_[0], '') }
+sub sent { my ($key, $pass) = @_; return $BASIC ? b64($key . ':' . ($pass // '')) : $key }
+
+# The options that give the first scheme a credential, beside others.
+sub with_credential {
+  my ($value, $second, %rest) = @_;
+  return { %{ ProjectNameTestRunner::credential($value, $second) }, %rest };
+}
+
 # A cookie credential as prepare_auth writes it: `<scheme>=K` for the probe
 # key, with no scheme prefix and nothing else in the bag.
 sub _is_cookie_pair {
@@ -693,6 +718,7 @@ sub auth_ctx {
     'client' => PipelineOptClient->new(ProjectNameTestRunner::at_path($options)),
     'utility' => $utility,
     'opname' => 'load',
+    'config' => $AUTH_CONFIG,
   }, undef);
   $ctx->{spec} = $spec;
   return $ctx;
@@ -706,15 +732,6 @@ sub auth_bags {
 sub auth_bag {
   my ($spec, $where) = @_;
   return 'query' eq $where ? $spec->{query} : $spec->{headers};
-}
-
-# `basic: false` is explicit: an HTTP Basic API's generated config carries
-# `auth.basic: true`, and a client that merges it in takes a branch that needs
-# a secret as well. With none supplied that branch deliberately writes
-# nothing, which the probe would read as a public API.
-sub auth_block {
-  my ($prefix) = @_;
-  return { 'prefix' => $prefix, 'basic' => 0 };
 }
 
 # Run prepare_auth with both containers present and see which one the
@@ -743,15 +760,13 @@ sub auth_probe {
 }
 
 sub auth_credential {
-  return auth_probe({ 'apikey' => 'K', 'auth' => auth_block('Bearer') });
+  return auth_probe(with_credential('K', undef, 'auth' => { 'prefix' => 'Bearer' }));
 }
 
-# Every credential this SDK could possibly place: both credentials and Basic
-# switched on, so whichever branch the API has, something lands unless the API
-# is public.
+# Every credential this SDK could place: each slot its scheme binds set, so
+# something lands unless the API is public.
 sub auth_any_credential {
-  return auth_probe({ 'apikey' => 'K', 'secret' => 'S',
-    'auth' => { 'prefix' => 'Bearer', 'basic' => 1 } });
+  return auth_probe(with_credential('K', 'S', 'auth' => { 'prefix' => 'Bearer' }));
 }
 
 # Returns the value left in the credential slot, and whether it is there.
@@ -772,7 +787,7 @@ sub auth_placed {
 }
 
 {
-  my $ctx = auth_ctx({ 'auth' => auth_block(''), 'apikey' => 'K' }, undef);
+  my $ctx = auth_ctx(with_credential('K', undef, 'auth' => { 'prefix' => '' }), undef);
   my (undef, $err) = $utility->{prepare_auth}->($ctx);
   is($err->{code}, 'auth_no_spec', 'prepare_auth guards a missing spec');
 }
@@ -782,57 +797,72 @@ sub auth_placed {
 {
   is(defined auth_credential() ? 1 : 0, defined auth_any_credential() ? 1 : 0,
     'prepare_auth probe finds the credential this SDK places');
+  ok(!$STATIC || defined auth_credential(),
+    'prepare_auth probe finds a credential where the first scheme is static and does not sign');
 }
 
 {
   my $cred = auth_credential();
   if (!defined $cred) {
     # A public API places nothing, and that is the whole assertion.
-    my (undef, $has) =
-      auth_placed({ 'apikey' => 'K', 'auth' => auth_block('Bearer') });
+    my (undef, $has) = auth_placed(with_credential('K', undef, 'auth' => { 'prefix' => 'Bearer' }));
     ok(!$has, 'prepare_auth places no credential for a public API');
   }
   elsif ('' ne $cred->{pair}) {
     # A cookie credential is a `<scheme>=<key>` pair, and the scheme name
     # leaves no room for the option's prefix.
     ok(_is_cookie_pair($cred->{value}),
-      'prepare_auth places the apikey as a cookie pair');
+      'prepare_auth places the credential as a cookie pair');
   }
   else {
     ok('headers' eq $cred->{where} || 'query' eq $cred->{where},
       'prepare_auth places the credential in headers or query');
     # A header credential is prefix-joined; a query credential is the raw
     # key, because a query parameter has nowhere to put a scheme name.
-    is($cred->{value}, 'query' eq $cred->{where} ? 'K' : 'Bearer K',
-      'prepare_auth places the apikey where this API puts it');
+    is($cred->{value}, 'query' eq $cred->{where} ? 'K' : 'Bearer ' . sent('K'),
+      'prepare_auth places the credential where this API puts it');
   }
 }
 
 {
-  my ($value, $has) = auth_placed({ 'apikey' => 'K', 'auth' => auth_block('') });
+  my ($value, $has) = auth_placed(with_credential('K', undef, 'auth' => { 'prefix' => '' }));
   my $cred = auth_credential();
   if (defined $cred) {
-    is($value, $cred->{pair} . 'K', 'prepare_auth a raw apikey goes in as-is');
+    is($value, $cred->{pair} . sent('K'), 'prepare_auth a raw credential goes in as-is');
   }
   else {
-    ok(!$has, 'prepare_auth a raw apikey places nothing for a public API');
+    ok(!$has, 'prepare_auth a raw credential places nothing for a public API');
   }
 }
 
 {
-  my (undef, $has) =
-    auth_placed({ 'apikey' => '', 'auth' => auth_block('Bearer') }, 'stale');
-  ok(!$has, 'prepare_auth an empty apikey drops the credential');
+  my (undef, $has) = auth_placed(with_credential('', undef, 'auth' => { 'prefix' => 'Bearer' }), 'stale');
+  ok(!$has, 'prepare_auth an empty credential drops it');
 }
 
 {
-  my (undef, $has) = auth_placed({ 'apikey' => 'K' }, 'stale');
-  ok(!$has, 'prepare_auth a public api drops the credential');
+  my (undef, $has) = auth_placed(with_credential('K', undef, 'auth' => { 'active' => 0 }), 'stale');
+  ok(!$has, 'prepare_auth with auth switched off drops the credential');
 }
 
 {
-  my (undef, $has) = auth_placed({ 'auth' => auth_block('Bearer') }, 'stale');
-  ok(!$has, 'prepare_auth a missing apikey option drops the credential');
+  my (undef, $has) = auth_placed({ 'auth' => { 'prefix' => 'Bearer' } }, 'stale');
+  ok(!$has, 'prepare_auth a missing credential option drops the credential');
+}
+
+# HTTP Basic joins the user with a password, which may be empty (RFC 7617):
+# Lob documents its key as the user with a blank password.
+SKIP: {
+  skip 'prepare_auth: the first scheme is not HTTP Basic', 4 unless $BASIC;
+  my $basic = { 'prefix' => 'Basic' };
+  is((auth_placed(with_credential('K', 'S', 'auth' => $basic)))[0], 'Basic ' . b64('K:S'),
+    'prepare_auth HTTP Basic joins the user and the password');
+  is((auth_placed(with_credential('K', undef, 'auth' => $basic)))[0], 'Basic ' . b64('K:'),
+    'prepare_auth HTTP Basic sends the user with no password');
+  is((auth_placed(with_credential('K', '', 'auth' => $basic)))[0], 'Basic ' . b64('K:'),
+    'prepare_auth HTTP Basic sends the user with an empty password');
+  my (undef, $has) = auth_placed(with_credential('', 'S', 'auth' => $basic), 'stale');
+  ok(!$has, 'prepare_auth HTTP Basic with no user drops the credential');
 }
 
 

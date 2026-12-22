@@ -57,7 +57,7 @@ sub new {
   $self->{_options} = $utility->{make_options}->($self->{_rootctx});
 
   # The caller's copy, which takes no new map. The client reads _options, so
-  # a write inside it changes no request and nothing options_map returns. It
+  # a write inside it changes no request and nothing options returns. It
   # is not locked, since a locked hash dies on a read of an absent key.
   $self->{options} = Voxgig::Struct::clone($self->{_options});
   Internals::SvREADONLY($self->{options}, 1);
@@ -135,7 +135,7 @@ sub new {
   return $self;
 }
 
-sub options_map {
+sub options {
   my ($self) = @_;
   my $out = Voxgig::Struct::clone($self->{_options});
   return Voxgig::Struct::ismap($out) ? $out : {};
@@ -161,7 +161,7 @@ sub binary {
 }
 
 # The options and the root context both hold the credential, so the
-# client's printed form is its name alone; `options_map` is the documented
+# client's printed form is its name alone; `options` is the documented
 # way to read them back.
 sub TO_JSON {
   return { 'name' => 'ProjectName' };

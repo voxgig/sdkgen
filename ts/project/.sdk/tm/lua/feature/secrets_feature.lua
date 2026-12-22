@@ -7,12 +7,13 @@
 -- shares: a top-level feature/ container, synchronous hooks that cannot
 -- fail an operation, and a transport that both raw paths cross.
 --
--- The SDK's `apikey` option keeps exactly its old meaning: an explicit
--- credential given in code. This feature makes it ONE SOURCE among several
--- rather than the only one: when active, the apikey is resolved through a
--- sekreto chain in which the explicit option (when set) is the FIRST
--- provider - a `memory` store named `options` - so an explicit value always
--- wins, by sekreto's own first-hit rule rather than by special-case logic.
+-- The credential option the client's scheme binds keeps its meaning: an
+-- explicit credential given in code. This feature makes it ONE SOURCE among
+-- several rather than the only one: when active, the credential is resolved
+-- through a sekreto chain in which the explicit option (when set) is the
+-- FIRST provider - a `memory` store named `options` - so an explicit value
+-- always wins, by sekreto's own first-hit rule rather than by special-case
+-- logic.
 --
 -- WHY THE TRANSPORT, NOT A HOOK. Every entity op runs feature_hook("PreSpec")
 -- before make_spec builds the auth header, so a hook COULD resolve in time -
@@ -22,7 +23,7 @@
 -- is the one seam every wire path crosses: entity ops (make_request), the
 -- raw paths (_raw_request) and the exchange retries all come through it. It
 -- resolves there, rewrites the credential header prepare_auth built from
--- the options apikey, and - this is the point - REFUSES TO SEND while the
+-- the credential option, and - this is the point - REFUSES TO SEND while the
 -- chain is broken.
 --
 -- MISS vs ERROR (sekreto's invariant): a provider MISS falls through - the
@@ -240,7 +241,7 @@ function SecretsFeature.new()
   self._where = "header"
   self._credname = "Authorization"
 
-  self._secretname = "apikey"
+  self._secretname = ""
   self._cache = true
   self._sek = nil
 
@@ -285,24 +286,23 @@ function SecretsFeature:init(ctx, options)
   self._rootctx = ctx
   self.active = (self.options["active"] == true)
 
-  self._declared = type(optionmod.config_option(ctx, OPTION.auth)) == "table"
-  self._basic = self._declared and optionmod.config_option(ctx, OPTION["auth.basic"]) == true
-  local schemes = vs.getpath(ctx.config, "schemes")
-  for _, scheme in ipairs(type(schemes) == "table" and schemes or {}) do
-    if type(scheme) == "table" and scheme["kind"] == "basic" then
-      self._basic = true
-    end
-  end
-  local where = self._declared and optionmod.config_option(ctx, OPTION["auth.in"]) or nil
+  -- What prepare_auth places: the config declares auth only where it places
+  -- a credential, and the client's scheme gives its kind and placement.
+  local scheme = optionmod.auth_scheme(ctx)
+  local auth = type(scheme) == "table" and scheme.auth or nil
+  self._declared = optionmod.config_option(ctx, OPTION.auth) ~= nil
+  self._basic = type(scheme) == "table" and scheme.kind == "basic"
+  local where = type(auth) == "table" and auth["in"] or nil
   self._where = (where == "query" or where == "cookie") and where or "header"
-  local credname = self._declared and optionmod.config_option(ctx, OPTION["auth.name"]) or nil
+  local credname = optionmod.config_option(ctx, OPTION["auth.name"])
   self._credname = (type(credname) == "string" and credname ~= "") and credname or "Authorization"
 
   if not self.active then
     return
   end
 
-  self._secretname = optstr(self.options, "name", "apikey")
+  -- The provider chain is asked for the credential by its option's id.
+  self._secretname = optstr(self.options, "name", optionmod.slot_id(scheme) or "")
   self._cache = (self.options["cache"] ~= false)
 
   -- Exchange config, normalised once. Nil when off, so every later
@@ -349,15 +349,15 @@ function SecretsFeature:init(ctx, options)
   -- The explicit credential, when set, is the first store in the chain.
   --
   -- WHICH option that is depends on the exchange. Without one, the secret
-  -- being resolved IS the credential the transport sends, so `apikey` is
-  -- it. With one, the secret is a REFRESH token, or the client's own id and
-  -- secret, and `apikey` means the opposite thing - an access token the
-  -- caller already holds - so the explicit seats belong to the exchange's
-  -- options, and apikey is left alone to serve as the starting access
-  -- token (see _hold).
+  -- being resolved IS the credential the transport sends, so the scheme's
+  -- credential option is it. With one, the secret is a REFRESH token, or
+  -- the client's own id and secret, and the credential option means the
+  -- opposite thing - an access token the caller already holds - so the
+  -- explicit seats belong to `refresh` and `client`, and the credential
+  -- option is left alone to serve as the starting access token (see _hold).
   local seats = {}
   if self._exchange == nil then
-    seats = { { self._secretname, option(ctx, OPTION.apikey) } }
+    seats = { { self._secretname, optionmod.slot_option(ctx, scheme) } }
   elseif self._exchange.grant == GRANT_CLIENT then
     seats = { { CLIENT_ID, xopts["clientid"] }, { CLIENT_SECRET, xopts["clientsecret"] } }
   else
@@ -495,9 +495,9 @@ function SecretsFeature:_resolve()
 end
 
 
--- prepare_auth's decision: auth the config declares, not suppressed by `auth = false`.
+-- prepare_auth's decision: auth the config declares, not switched off by the caller.
 function SecretsFeature:_authon()
-  return self._declared and option(self._rootctx, OPTION.auth) ~= nil
+  return self._declared and option(self._rootctx, OPTION["auth.active"]) ~= false
 end
 
 
@@ -530,7 +530,7 @@ function SecretsFeature:_resolve_once()
     -- A hit is the credential. An UNCACHED miss after an earlier hit is a
     -- revocation: the chain now says no provider has the secret, so the
     -- resolved value must not keep going out on the wire - nil RETRACTS
-    -- it. (An explicit apikey OPTION is never lost here: it seats FIRST
+    -- it. (An explicit credential option is never lost here: it seats FIRST
     -- in the chain as a memory provider, so the chain HITS while one is
     -- set and the miss branch is unreachable.)
     self._cred = found
@@ -538,8 +538,8 @@ function SecretsFeature:_resolve_once()
   end
 
   -- Exchanging: what the chain resolved is the REFRESH token, kept for
-  -- every later purchase. A miss is not fatal here - an explicit `apikey`
-  -- may already hold a usable access token, and the API is what gets to
+  -- every later purchase. A miss is not fatal here - an explicit credential
+  -- option may already hold a usable access token, and the API is what gets to
   -- say whether it does.
   self._refresh = found
 
@@ -548,15 +548,16 @@ end
 
 
 function SecretsFeature:_hold()
-  local apikey = self._cred
-  if type(apikey) ~= "string" or apikey == "" then
-    -- A starting access token supplied as the OPTION.
-    apikey = option(self._rootctx, OPTION.apikey)
-    if type(apikey) == "string" and apikey ~= "" then
-      self._cred = apikey
+  local given = self._cred
+  if type(given) ~= "string" or given == "" then
+    -- A starting access token supplied as the credential option.
+    local rootctx = self._rootctx
+    given = optionmod.slot_option(rootctx, optionmod.auth_scheme(rootctx))
+    if type(given) == "string" and given ~= "" then
+      self._cred = given
     end
   end
-  if type(apikey) == "string" and apikey ~= "" then
+  if type(given) == "string" and given ~= "" then
     -- A starting access token was supplied. Spend it: if it is stale the
     -- API answers with an expiry status and the transport wrapper buys
     -- another, which is the same path expiry takes anyway.
@@ -586,7 +587,7 @@ function SecretsFeature:_transport(ctx, fullurl, fetchdef, inner)
   self:_renew()
 
   -- Inject the resolved credential into THIS request, where prepare_auth
-  -- placed the options apikey; the chain-resolved value lives in feature
+  -- placed the credential option; the chain-resolved value lives in feature
   -- state instead (see _cred), so the wrapper writes it here - same
   -- construction, same suppression rule - and the shared options map stays
   -- untouched.
@@ -722,7 +723,7 @@ function SecretsFeature:_reauth(url, fetchdef, token)
   name = string.lower(name)
 
   local value = token
-  if self._basic and option(rootctx, OPTION["auth.basic"]) == true then
+  if self._basic then
     value = self:_pair(token)
   end
 
@@ -740,13 +741,14 @@ function SecretsFeature:_reauth(url, fetchdef, token)
 end
 
 
--- Under Basic the token is the key half, as apikey is: prepare_auth's pair.
+-- Under Basic the token is the user half: prepare_auth's pair.
 function SecretsFeature:_pair(token)
-  local secret = option(self._rootctx, OPTION.password)
-  if type(secret) ~= "string" then
-    secret = ""
+  local rootctx = self._rootctx
+  local pass = optionmod.slot_option(rootctx, optionmod.auth_scheme(rootctx), "pass")
+  if pass == nil then
+    pass = ""
   end
-  local pair = base64(token .. ":" .. secret)
+  local pair = base64(token .. ":" .. tostring(pass))
   self:_register(pair)
   return pair
 end
@@ -788,15 +790,15 @@ function SecretsFeature:_buy_once()
       if type(held[1]) ~= "string" or held[1] == "" then
         return nil, sekreto.SekretoError(
           "secrets: no client credentials: the provider chain has no '" ..
-          held[2] .. "', and " .. optionmod.feature_path("secrets", "exchange") .. "." ..
-          held[3] .. " is unset")
+          held[2] .. "', and " .. optionmod.feature_path("secrets", "exchange." .. held[3]) ..
+          " is unset")
       end
     end
   elseif type(self._refresh) ~= "string" or self._refresh == "" then
     return nil, sekreto.SekretoError(
       "secrets: no refresh token: the provider chain has no '" ..
-      self._secretname .. "', and " .. optionmod.feature_path("secrets", "exchange") ..
-      ".refresh is unset")
+      self._secretname .. "', and " .. optionmod.feature_path("secrets", "exchange.refresh") ..
+      " is unset")
   end
 
   -- Without exchange.url the token endpoint is RELATIVE to the base, which

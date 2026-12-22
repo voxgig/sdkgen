@@ -3,7 +3,7 @@
 -- Behavioural tests for the secrets feature (vendored @voxgig/sekreto) -
 -- the lua port of tm/go/test/feature/secrets/secrets_feature_test.go.
 --
--- The contract under test: the `apikey` OPTION keeps its exact old meaning
+-- The contract under test: the credential OPTION keeps its exact old meaning
 -- and always wins, because the feature places it FIRST in the provider
 -- chain (a `memory` store named `options`) - explicit-beats-lookup falls
 -- out of sekreto's first-hit rule rather than from special-case logic.
@@ -27,12 +27,9 @@
 --     working provider must reach the same transport EXACTLY ONCE, so a
 --     zero on the refused side means REFUSED rather than UNWIRED.
 --
--- Two things Lua cannot do that the other ports' suites do. It cannot set
--- an environment variable, so the chain's stores are `memory`, `file` and
--- custom providers rather than `env`; and it cannot spell `auth = nil` in
--- an options table (a table stores no nil, and validate then fills the
--- default), so the suppression is `auth = false`, the form make_options
--- reads as the other ports read a null.
+-- Lua cannot set an environment variable, so the chain's stores are
+-- `memory`, `file` and custom providers rather than `env`. Auth is switched
+-- off as in every port, with `auth = { active = false }`.
 
 local sdk = require("project-name-_sdk")
 local SecretsFeature = require("feature.secrets_feature")
@@ -41,23 +38,50 @@ local base64 = require("utility.clean").base64
 local runner = require("test.runner")
 
 
--- Where the API's scheme signs, each client is pinned to one placing a key.
+-- Options at this SDK's paths. Where the API's scheme signs, each client is
+-- pinned to one placing a key.
 local function keyed(opts)
-  return runner.keyed(opts) or opts
+  local placed = runner.at_path(opts or {})
+  return runner.keyed(placed) or placed
+end
+
+local KEYLESS = runner.keyed({}) == nil
+
+
+-- The scheme these clients use, and the option it reads its credential from.
+local SCHEME = (not KEYLESS) and runner.scheme_of(keyed({})) or nil
+local CREDID = runner.slot_ids(SCHEME)[1] or "apikey"
+local CREDKEY = string.upper((string.gsub(CREDID, "%.", "_")))
+
+-- The credential at its option, for the scheme these clients use.
+local function cred(value, second)
+  return runner.credential(value, second, SCHEME)
+end
+
+local function cred_option(client)
+  return runner.walk(client:options(), runner.path_of(CREDID))
+end
+
+-- A shallow merge of option tables, the later winning.
+local function spread(...)
+  local out = {}
+  for _, t in ipairs({ ... }) do
+    for k, v in pairs(t or {}) do out[k] = v end
+  end
+  return out
 end
 
 
--- Where the credential travels, as the config says prepare_auth places it,
--- and under the DEFAULT client's auth.name, a header's lower-cased. Read from
--- a default client because a test that clears `auth` leaves no name to read.
+-- Where the credential travels, as the scheme places it, and under the
+-- DEFAULT client's auth.name, a header's lower-cased. Read from a default
+-- client because a test's auth switched off leaves no name to read.
 local CREDIN = (function()
-  local auth = runner.at_home(require("config_shared")().options or {}).auth
-  local where = type(auth) == "table" and auth["in"] or nil
+  local where = type(SCHEME) == "table" and type(SCHEME.auth) == "table" and SCHEME.auth["in"] or nil
   return type(where) == "string" and where ~= "" and where or "header"
 end)()
 
 local CREDNAME = (function()
-  local auth = runner.at_home(sdk.test(nil, runner.at_path(keyed())):options_map()).auth
+  local auth = runner.at_home(sdk.test(nil, keyed()):options()).auth
   local name = type(auth) == "table" and auth.name or nil
   if type(name) ~= "string" or name == "" then
     return "authorization"
@@ -104,10 +128,10 @@ end
 -- space-joined. The query and the cookie take the key as it is.
 local CREDFORM = (function()
   local auth = CREDIN == "header"
-    and runner.at_home(sdk.test(nil, runner.at_path(keyed())):options_map()).auth or nil
+    and runner.at_home(sdk.test(nil, keyed()):options()).auth or nil
   auth = type(auth) == "table" and auth or {}
   local prefix = type(auth.prefix) == "string" and auth.prefix or ""
-  return { prefix = prefix, basic = auth.basic == true }
+  return { prefix = prefix, basic = type(SCHEME) == "table" and SCHEME.kind == "basic" }
 end)()
 
 
@@ -276,7 +300,7 @@ local function chain(providers, extra)
 end
 
 local function memory(value, name)
-  return { kind = "memory", name = name, values = { APIKEY = value } }
+  return { kind = "memory", name = name, values = { [CREDKEY] = value } }
 end
 
 
@@ -287,7 +311,7 @@ end
 local function entity_accessors(client)
   local class = getmetatable(client)
   local out = {}
-  for name, _ in pairs(client:options_map().entity or {}) do
+  for name, _ in pairs(require("config_shared")().entity or {}) do
     local flat = name:gsub("_", ""):lower()
     for k, v in pairs(class) do
       if type(v) == "function" and k:match("^%u") and k:lower() == flat then
@@ -351,8 +375,8 @@ describe("secrets", function()
   -- The feature-inactive baseline: bit-identical behaviour.
   describe("inactive", function()
 
-    it("apikey option behaves exactly as before", function()
-      local client = sdk.test(nil, runner.at_path(keyed({ apikey = "OPTKEY01" })))
+    it("the credential option behaves exactly as before", function()
+      local client = sdk.test(nil, keyed(cred("OPTKEY01")))
       local fetchdef, err = client:prepare({ path = "/" })
       assert.is_nil(err)
       assert_credential(credential_of(fetchdef), "OPTKEY01")
@@ -360,8 +384,8 @@ describe("secrets", function()
         "no model activation, no extend: the feature must not be installed")
     end)
 
-    it("no apikey means no credential header", function()
-      local client = sdk.test(nil, runner.at_path(keyed()))
+    it("no credential option means no credential header", function()
+      local client = sdk.test(nil, keyed())
       local fetchdef, err = client:prepare({ path = "/" })
       assert.is_nil(err)
       assert.is_nil(credential_of(fetchdef))
@@ -370,7 +394,7 @@ describe("secrets", function()
     it("an inactive feature wraps nothing and resolves nothing", function()
       local w = make_wire()
       local client = runner.extended_client({
-        auth = false,
+        auth = { active = false },
         base = "http://secrets.test/api",
         system = { fetch = w.fetch },
         feature = { secrets = { active = false, providers = { memory("CHAIN00") } } },
@@ -386,12 +410,11 @@ describe("secrets", function()
   -- Active: the provider chain, driven through real entity operations.
   describe("chain", function()
 
-    it("apikey option still wins over the chain", function()
+    it("the credential option still wins over the chain", function()
       local w = make_wire()
-      local client = secrets_client(w, {
-        apikey = "OPTKEY01",
+      local client = secrets_client(w, spread(cred("OPTKEY01"), {
         feature = chain({ memory("CHAIN01") }),
-      })
+      }))
 
       drive_entity_op(client, w)
       assert_credential(w.api()[1].auth, "OPTKEY01")
@@ -400,10 +423,10 @@ describe("secrets", function()
       -- directed read names it like any other.
       local sf = secrets_feature_of(client)
       assert.is_not_nil(sf, "the extend seam did not install the feature")
-      assert.are.equal("OPTKEY01", sf:sekreto():getfrom("options", "apikey"))
+      assert.are.equal("OPTKEY01", sf:sekreto():getfrom("options", CREDID))
     end)
 
-    it("an omitted apikey defers to the chain at the transport seam", function()
+    it("an omitted credential defers to the chain at the transport seam", function()
       local w = make_wire()
       local client = secrets_client(w, { feature = chain({ memory("CHAIN02") }) })
 
@@ -417,16 +440,16 @@ describe("secrets", function()
       -- resolved. The feature holds it; the options map is never written.
       assert_credential(w.api()[1].auth, "CHAIN02")
       assert.are.equal("CHAIN02", secrets_feature_of(client):credential())
-      assert.are.equal("", runner.at_home(client:options_map()).apikey,
-        "the options map must stay unwritten")
+      local given = cred_option(client)
+      assert.is_true(given == nil or given == "",
+        "the options map must stay unwritten: " .. tostring(given))
     end)
 
     it("a resolved key is placed as prepare_auth places it, the secret kept", function()
       local w = make_wire()
-      local client = secrets_client(w, {
-        secret = "PASS01",
+      local client = secrets_client(w, spread(cred(nil, "PASS01"), {
         feature = chain({ memory("CHAIN05") }),
-      })
+      }))
 
       drive_entity_op(client, w)
       assert_credential(w.api()[1].auth, "CHAIN05", "PASS01")
@@ -446,7 +469,7 @@ describe("secrets", function()
 
       drive_entity_op(client, w)
       assert_credential(w.api()[1].auth, "CUSTOM01")
-      assert.are.equal("apikey", asked[1])
+      assert.are.equal(CREDID, asked[1])
     end)
 
     it("a miss everywhere leaves the header off", function()
@@ -552,7 +575,7 @@ describe("secrets", function()
       os.remove(dir)
       local made = os.execute("mkdir -p '" .. dir .. "'")
       assert.is_true(made == true or made == 0, "could not make " .. dir)
-      local fh = assert(io.open(dir .. "/APIKEY", "wb"))
+      local fh = assert(io.open(dir .. "/" .. CREDKEY, "wb"))
       fh:write("FILEKEY01\n")
       fh:close()
 
@@ -561,7 +584,7 @@ describe("secrets", function()
       drive_entity_op(client, w)
       assert_credential(w.api()[1].auth, "FILEKEY01")
 
-      os.remove(dir .. "/APIKEY")
+      os.remove(dir .. "/" .. CREDKEY)
       os.remove(dir)
     end)
   end)
@@ -689,10 +712,9 @@ describe("secrets", function()
 
     it("an invalid secret name is refused, not skipped", function()
       local w = make_wire()
-      local client = secrets_client(w, {
-        apikey = "OPTKEY01",
+      local client = secrets_client(w, spread(cred("OPTKEY01"), {
         feature = chain({ memory("X") }, { name = "not a name" }),
-      })
+      }))
       local res = client:direct({ path = "/probe" })
       assert.is_false(res.ok)
       assert.is_truthy(tostring(res.err):find("sekreto: invalid name", 1, true),
@@ -767,34 +789,40 @@ describe("secrets", function()
   end)
 
 
-  -- Lua spells the null that switches auth off `auth = false`.
-  describe("auth suppression", function()
+  describe("auth switched off", function()
 
-    it("auth = false suppresses the chain credential on the entity path", function()
+    it("suppresses the chain credential on the entity path", function()
       local w = make_wire()
-      local client = secrets_client(w, { auth = false, feature = chain({ memory("LEAK01") }) })
+      local client = secrets_client(w, { auth = { active = false }, feature = chain({ memory("LEAK01") }) })
 
       drive_entity_op(client, w)
       assert.is_false(w.api()[1].has,
         "suppressed auth must send no credential, got " .. tostring(w.api()[1].auth))
     end)
 
-    it("auth = false suppresses the chain credential on direct()", function()
+    it("suppresses the chain credential on direct()", function()
       local w = make_wire()
-      local client = secrets_client(w, { auth = false, feature = chain({ memory("LEAK02") }) })
+      local client = secrets_client(w, { auth = { active = false }, feature = chain({ memory("LEAK02") }) })
 
       local res = client:direct({ path = "/probe" })
       assert.is_true(res.ok)
       assert.is_false(w.api()[1].has, "got " .. tostring(w.api()[1].auth))
     end)
 
-    it("an options-level auth = nil is NOT expressible: validate fills the default", function()
-      -- Pinned so the limitation is a recorded fact rather than a surprise:
-      -- `{ auth = nil }` is the same table as `{}`, and make_options then
-      -- supplies the optspec default. `auth = false` above is the
-      -- suppression this target has.
-      local client = sdk.test(nil, runner.at_path({ apikey = "OPTKEY01", auth = nil }))
-      assert.is_table(runner.at_home(client:options_map()).auth)
+    it("suppresses an explicit credential too", function()
+      local w = make_wire()
+      local client = secrets_client(w, spread(cred("OPTKEY01"), {
+        auth = { active = false }, feature = chain({ memory("LEAK03") }),
+      }))
+
+      local res = client:direct({ path = "/probe" })
+      assert.is_true(res.ok)
+      assert.is_false(w.api()[1].has, "got " .. tostring(w.api()[1].auth))
+    end)
+
+    it("the switch survives option validation", function()
+      local client = sdk.test(nil, keyed({ auth = { active = false } }))
+      assert.are.equal(false, runner.at_home(client:options()).auth.active)
     end)
   end)
 
@@ -858,7 +886,7 @@ describe("secrets", function()
       local client = secrets_client(w, { feature = chain({ memory("LIVEKEY0001") }) })
       local sf = secrets_feature_of(client)
       assert.are.equal(sf:sekreto(), sf:sekreto())
-      assert.are.equal("LIVEKEY0001", sf:sekreto():get("apikey"))
+      assert.are.equal("LIVEKEY0001", sf:sekreto():get(CREDID))
       local redacted = sf:sekreto():redact("token LIVEKEY0001 here")
       assert.is_truthy(redacted:find("[redacted]", 1, true),
         "redact did not cover a resolved value: " .. redacted)
@@ -910,9 +938,9 @@ describe("secrets", function()
       assert.are.equal(2, #w.token())
     end)
 
-    it("a token bought on a refusal is placed as prepare_auth places it", function()
+    it("a token bought on a refusal is placed as prepare_auth places it, the secret kept", function()
       local w = make_wire({ apistatus = { 401, 200 } })
-      local client = exchange_client(w, nil, { secret = "PASS01" })
+      local client = exchange_client(w, nil, cred(nil, "PASS01"))
       local res = client:direct({ path = "/probe" })
       assert.is_true(res.ok, tostring(res.err))
 
@@ -921,26 +949,45 @@ describe("secrets", function()
       assert_credential(w.api()[2].auth, "ACCESS02", "PASS01")
     end)
 
-    -- Whichever scheme the client chose, and whatever it says of Basic, the
-    -- re-placed token is what prepare_auth places with it as the credential.
+    -- Whichever scheme the client chose, the re-placed token is what
+    -- prepare_auth places with it as the credential.
     it("a token bought on a refusal is re-placed as prepare_auth places it for the same options",
       function()
-      local basics = { false, true }
-      for _, basic in ipairs(basics) do
-        local function auth() return basic and { basic = true } or {} end
+      local function where(s)
+        return type(s) == "table" and type(s.auth) == "table" and s.auth["in"] or "header"
+      end
+      local function placing(kind)
+        for _, k in ipairs(runner.PLACING) do
+          if k == kind then return true end
+        end
+        return false
+      end
+      local schemes = require("config_shared")().schemes or {}
+      local auths = { {} }
+      for _, s in ipairs(schemes) do
+        if type(s.name) == "string" and s.name ~= "" and s ~= SCHEME and placing(s.kind)
+          and where(s) == where(schemes[1]) then
+          auths[#auths + 1] = { scheme = s.name }
+        end
+      end
+      for _, auth in ipairs(auths) do
+        local chosen = SCHEME
+        for _, s in ipairs(schemes) do
+          if auth.scheme ~= nil and auth.scheme == s.name then chosen = s end
+        end
+        local sdkopts = spread(runner.credential(nil, "PASS01", chosen), { auth = auth })
         local w = make_wire({ apistatus = { 401, 200 } })
-        local res = exchange_client(w, nil, { secret = "PASS01", auth = auth() }):direct({ path = "/probe" })
+        local res = exchange_client(w, nil, sdkopts):direct({ path = "/probe" })
         assert.is_true(res.ok, tostring(res.err))
 
-        local probe = sdk.test(nil,
-          runner.at_path(keyed({ secret = "PASS01", auth = auth(), apikey = "ACCESS02" })))
+        local probe = sdk.test(nil, keyed(spread(sdkopts, runner.credential("ACCESS02", "PASS01", chosen))))
         local fetchdef, err = probe:prepare({ path = "/" })
         assert.is_nil(err)
         assert.are.equal(2, #w.api(), "expected the refused request and one retry")
         assert.are.equal(credential_of(fetchdef), w.api()[2].auth,
-          "auth basic=" .. tostring(basic) .. ": the re-placed token differs from prepare_auth's")
+          "auth scheme=" .. tostring(auth.scheme) .. ": the re-placed token differs from prepare_auth's")
       end
-      print("\nsecrets: re-placed " .. #basics .. " bought token(s) in the " .. CREDIN ..
+      print("\nsecrets: re-placed " .. #auths .. " bought token(s) in the " .. CREDIN ..
         " as prepareAuth places one")
     end)
 
@@ -1020,17 +1067,17 @@ describe("secrets", function()
       assert.are.equal(1, #w.token(), "the initial purchase only")
     end)
 
-    it("exchange.refresh seats first, as the explicit credential", function()
+    it("an explicit refresh option wins over the chain", function()
       local w = make_wire()
-      local client = exchange_client(w, { exchange = { active = true, refresh = "EXPLICIT01" } })
+      local client = exchange_client(w, nil, { refresh = "EXPLICIT01" })
       client:direct({ path = "/probe" })
       assert.is_truthy(w.token()[1].body:find('"refresh_token":"EXPLICIT01"', 1, true),
         tostring(w.token()[1].body))
     end)
 
-    it("a held apikey is spent before anything is bought", function()
+    it("an explicit credential is spent before anything is bought", function()
       local w = make_wire()
-      local client = exchange_client(w, nil, { apikey = "HELD01" })
+      local client = exchange_client(w, nil, cred("HELD01"))
       client:direct({ path = "/probe" })
       assert.are.equal(0, #w.token(), "a held access token must be spent first")
       assert_credential(w.api()[1].auth, "HELD01")
@@ -1107,10 +1154,11 @@ describe("secrets", function()
       local port, served = string.match(assert(child:read("*l")), "^(%d+)\t(.*)$")
       local base = "http://127.0.0.1:" .. port .. "/api"
 
-      local exchange = { active = true, refresh = "REFRESH01" }
+      local exchange = { active = true }
       for k, v in pairs(xextra or {}) do exchange[k] = v end
       local client = secrets_client(nil, {
         base = base,
+        refresh = "REFRESH01",
         feature = { secrets = { active = true, name = "refresh_token", exchange = exchange } },
       })
       local res = client:direct({ path = "/thing" })
@@ -1257,7 +1305,8 @@ describe("secrets", function()
       end
 
       local w = make_wire()
-      local res = grant_client(w, { scope = "payments:read accounts" }):direct({ path = "/probe" })
+      local res = grant_client(w, nil, nil, { client = { scope = "payments:read accounts" } })
+        :direct({ path = "/probe" })
       assert.is_true(res.ok, tostring(res.err))
       assert.are.equal(1, #w.token())
       granted(w, GRANT .. "&scope=payments%3Aread+accounts", PAIR, "with a scope")
@@ -1272,7 +1321,7 @@ describe("secrets", function()
       assert_credential(w.api()[2].auth, "ACCESS01")
 
       w = make_wire()
-      client = grant_client(w, { clientid = "EXPLICITID01", clientsecret = "EXPLICITSECRET01" })
+      client = grant_client(w, nil, nil, { client = { id = "EXPLICITID01", secret = "EXPLICITSECRET01" } })
       client:direct({ path = "/probe" })
       granted(w, GRANT, "EXPLICITID01:EXPLICITSECRET01", "explicit options")
       assert.are.equal("EXPLICITID01",
@@ -1308,7 +1357,8 @@ describe("secrets", function()
       res = grant_client(w, nil, { { kind = "memory", values = {} } }):direct({ path = "/probe" })
       assert.is_false(res.ok)
       assert.is_truthy(tostring(res.err):find("no client credentials: the provider chain has no " ..
-        "'client.id', and feature.secrets.exchange.clientid is unset", 1, true), tostring(res.err))
+        "'client.id', and " .. require("utility.option").feature_path("secrets", "exchange.clientid") ..
+        " is unset", 1, true), tostring(res.err))
       assert.are.equal(0, #w.calls)
 
       -- No system.fetch: a supplied one is the caller's, and is not guarded.
@@ -1348,7 +1398,7 @@ describe("secrets", function()
       local rootctx = secrets_feature_of(client)._rootctx
       local cleaned = rootctx.utility.clean(rootctx,
         "id " .. CLIENTID .. ", secret " .. CLIENTSECRET .. ", basic " .. basic)
-      local options = require("dkjson").encode(client:options_map(), {
+      local options = require("dkjson").encode(client:options(), {
         exception = function() return "null" end,
       })
       local surfaces = { options, tostring(failed.err), tostring(broken.err), tostring(cleaned) }
@@ -1428,9 +1478,9 @@ describe("secrets", function()
 end)
 
 
--- Off by the config where it declares no auth, else by `auth = false`, the
--- null Lua can spell: either way the feature places no credential, buys no
--- token and retries nothing.
+-- Off by the config where it declares no auth, else by `auth.active`:
+-- either way the feature places no credential, buys no token and retries
+-- nothing.
 describe("secrets with auth off", function()
 
   it("places no credential and buys no token", function()
@@ -1449,7 +1499,7 @@ describe("secrets with auth off", function()
     local refresh = { kind = "memory", values = { REFRESH_TOKEN = "OFFREFRESH01" } }
     local scenarios = {
       { "a key the chain resolves", {}, chain({ memory("OFFKEY01") }), { 200 } },
-      { "an explicit apikey", { apikey = "OFFKEY02" }, { secrets = { active = true } }, { 200 } },
+      { "an explicit credential", runner.credential("OFFKEY02"), { secrets = { active = true } }, { 200 } },
       { "a refusal", {},
         chain({ refresh }, { name = "refresh_token", exchange = { active = true } }), { 401 } },
     }
@@ -1460,7 +1510,7 @@ describe("secrets with auth off", function()
       local opts = { feature = feature }
       for k, v in pairs(sdkopts) do opts[k] = v end
       if declared then
-        opts.auth = false
+        opts.auth = { active = false }
       end
       local client = secrets_client(w, opts)
 

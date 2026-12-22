@@ -23,7 +23,7 @@ my $SIZE = scalar @ENTRIES;
 
 sub derive_allow {
   my ($id) = @_;
-  return sub { allow_set(defined $OPTION{$id} ? walk($_[0], $OPTION{$id}{path}) : undef) };
+  return sub { allow_set(given_value($_[0], $OPTION{$id})) };
 }
 
 our %DERIVED = (
@@ -33,6 +33,10 @@ our %DERIVED = (
   'allowmethod' => { 'slot' => $SIZE + 3, 'derive' => derive_allow('allow.method') },
   'allowop' => { 'slot' => $SIZE + 4, 'derive' => derive_allow('allow.op') },
 );
+
+# The slot of a scheme's kind that carries its credential. Basic's password
+# is its `pass` slot, and a signing key's secret its `secret` slot.
+my %CREDENTIAL_SLOT = ('apikey' => 'key', 'bearer' => 'token', 'basic' => 'user', 'hmac' => 'id');
 
 # Each feature's options by the key its source reads.
 my %FEATURE;
@@ -67,13 +71,23 @@ sub untabled {
   if (!defined $options && hashed($rootctx) && Voxgig::Struct::islist($rootctx->{optable})) {
     return $rootctx->{optable}[ $entry->{slot} ];
   }
-  $options = $client->options_map
-    if !defined $options && Scalar::Util::blessed($client) && $client->can('options_map');
+  $options = $client->options
+    if !defined $options && Scalar::Util::blessed($client) && $client->can('options');
   return $entry->{derive}->($options) if ref $entry->{derive} eq 'CODE';
   if (exists $entry->{active} && !$entry->{active}) {
     return Voxgig::Struct::is_jnull($entry->{default}) ? undef : $entry->{default};
   }
-  return defined $entry->{path} ? walk($options, $entry->{path}) : undef;
+  return given_value($options, $entry);
+}
+
+# The value at an option's path, else the default make_options fills there.
+# Not `given`, a perl keyword under the switch feature.
+sub given_value {
+  my ($options, $entry) = @_;
+  return undef unless defined $entry && defined $entry->{path};
+  my $val = walk($options, $entry->{path});
+  return $val if defined $val || !$entry->{active} || !defined $entry->{default};
+  return Voxgig::Struct::clone($entry->{default});
 }
 
 sub config_option {
@@ -111,28 +125,53 @@ sub secrets_active {
   return ProjectNameHelpers::is_true(feature_option($ctx, 'secrets', 'active'));
 }
 
-# A feature's options in the shape its own model declares, wherever a project sets them.
+# A feature's options by the keys its source reads, a dotted key as a map
+# member, wherever the records place them.
 # (ProjectNameContext $ctx, Str $name) -> HashRef
 sub feature_options {
   my ($ctx, $name) = @_;
   my $fmap = option($ctx, $OPTION{feature});
-  my $given = Voxgig::Struct::ismap($fmap) ? $fmap->{$name} : undef;
-  my %out = Voxgig::Struct::ismap($given) ? %$given : ();
+  my $set = Voxgig::Struct::ismap($fmap) ? $fmap->{$name} : undef;
+  my $out = Voxgig::Struct::ismap($set) ? { %$set } : {};
   my $own = $FEATURE{$name};
   if (defined $own) {
     my $prefix = $OPTION{feature}{path} . ".$name.";
-    # Every moved key goes before any is restored, since options may swap paths.
-    for my $key (keys %$own) {
+    # Every path a key replaces goes before any key is placed: a key may be another's path.
+    for my $key (sort keys %$own) {
       my $path = $own->{$key}{path};
-      if (0 == index($path, $prefix) && $path ne $prefix . $key) {
-        delete $out{ (split /\./, substr($path, length $prefix))[0] };
-      }
+      $out = without($out, [split /\./, substr($path, length $prefix)])
+        if 0 == index($path, $prefix) && $path ne $prefix . $key;
     }
-    for my $key (keys %$own) {
+    for my $key (sort keys %$own) {
       my $val = option($ctx, $own->{$key});
-      $out{$key} = $val if defined $val;
+      $out = within($out, [split /\./, $key], $val) if defined $val;
     }
   }
+  return $out;
+}
+
+# A copy of a map without the value at a path, and without a map that held only it.
+sub without {
+  my ($map, $keys) = @_;
+  my ($key, @rest) = @$keys;
+  return $map unless Voxgig::Struct::ismap($map) && exists $map->{$key};
+  my %out = %$map;
+  my $inner = @rest ? without($map->{$key}, \@rest) : undef;
+  if (!defined $inner || (Voxgig::Struct::ismap($inner) && !%$inner)) {
+    delete $out{$key};
+  }
+  else {
+    $out{$key} = $inner;
+  }
+  return \%out;
+}
+
+# A copy of a map with a value at a path, making the maps on the way.
+sub within {
+  my ($map, $keys, $val) = @_;
+  my ($key, @rest) = @$keys;
+  my %out = Voxgig::Struct::ismap($map) ? %$map : ();
+  $out{$key} = @rest ? within($out{$key}, \@rest, $val) : $val;
   return \%out;
 }
 
@@ -148,27 +187,113 @@ sub make_option_table {
   return \@table;
 }
 
-# Where a caller set a moved or retired option: the first, by id.
-# (HashRef $opts) -> (HashRef $entry, Str $at, Bool $moved) | ()
+# The refusal for the deepest path a caller set in a former form or path, at
+# all where retired, or as a credential no scheme reads, the first by id of
+# paths as deep: its code, the path, and the words that follow it. A path an
+# active option took over is refused as moved.
+# (HashRef $opts) -> (Str $code, Str $at, Str $text) | ()
 sub refused_option {
   my ($opts) = @_;
+  my @refused;
+  my $deeper = sub { !@refused || depth($refused[1]) < depth($_[0]) };
   for my $entry (@ENTRIES) {
-    for my $at (@{ $entry->{was} || [] }) {
-      return ($entry, $at, 1) if present($opts, $at);
+    my $earlier = $entry->{earlier};
+    @refused = ($earlier->{code}, $earlier->{at}, $earlier->{text})
+      if Voxgig::Struct::ismap($earlier) && $deeper->($earlier->{at})
+        && former($opts, $earlier->{at}, $earlier->{from});
+    for my $at (@{ $entry->{active} ? $entry->{was} || [] : [] }) {
+      @refused = ('option_moved', $at, 'has moved: set ' . moved_to($at) . ' instead')
+        if $deeper->($at) && present($opts, $at);
     }
-    return ($entry, $entry->{path}, 0)
-      if defined $entry->{retired} && present($opts, $entry->{path});
+    @refused = ('option_retired', $entry->{path}, "is retired: $entry->{retired}")
+      if defined $entry->{retired} && $deeper->($entry->{path}) && present($opts, $entry->{path});
+    for my $at (defined $entry->{unused} ? ($entry->{path}, @{ $entry->{was} || [] }) : ()) {
+      @refused = ('option_unused', $at, "is not used: $entry->{unused}")
+        if $deeper->($at) && present($opts, $at) && '' eq moved_to($at);
+    }
   }
-  return ();
+  return @refused;
 }
 
-# The names a comma-separated allow option lists, upper-cased.
+sub depth {
+  my @parts = split /\./, $_[0], -1;
+  return scalar @parts;
+}
+
+# A value of the kind an option's former form took. A map where the options
+# now sit beneath the same path is the former form only with a key of its own.
+sub former {
+  my ($opts, $at, $from) = @_;
+  return 0 unless present($opts, $at);
+  my $val = walk($opts, $at);
+  return 0 unless kind_of($val) eq $from;
+  return 1 unless 'map' eq $from;
+  my %keys = map { ((split /\./, substr($_->{path}, length($at) + 1))[0] => 1) }
+    grep { $_->{active} && 0 == index($_->{path}, "$at.") } @ENTRIES;
+  return (!%keys || grep { !$keys{$_} } keys %$val) ? 1 : 0;
+}
+
+# Where an option set at a former path is set now: each option that names it.
+sub moved_to {
+  my ($at) = @_;
+  return join ' or ', sort map { $_->{path} }
+    grep { my $entry = $_; $entry->{active} && grep { $at eq $_ } @{ $entry->{was} || [] } } @ENTRIES;
+}
+
+# A value's kind as the table's former forms name it: perl's undef is null.
+sub kind_of {
+  my ($val) = @_;
+  return 'null' if !defined $val || Voxgig::Struct::is_jnull($val);
+  my $type = Voxgig::Struct::typify($val);
+  return 'list' if $type & Voxgig::Struct::T_list();
+  return 'map' if $type & Voxgig::Struct::T_map();
+  return 'boolean' if $type & Voxgig::Struct::T_boolean();
+  return 'number' if $type & Voxgig::Struct::T_number();
+  return 'string' if $type & Voxgig::Struct::T_string();
+  return 'other';
+}
+
+sub is_map {
+  my ($val) = @_;
+  return ref $val eq 'HASH' ? 1 : 0;
+}
+
+# The scheme the client authenticates with: none where auth is off, and the
+# primary for a context built by hand.
+# (ProjectNameContext $ctx) -> HashRef|undef
+sub auth_scheme {
+  my ($ctx) = @_;
+  return undef if ProjectNameHelpers::is_false(option($ctx, $OPTION{'auth.active'}));
+  my $scheme = option($ctx, $DERIVED{scheme});
+  return $scheme if Voxgig::Struct::ismap($scheme);
+  my $config = hashed($ctx) ? $ctx->{config} : undef;
+  my $schemes = Voxgig::Struct::ismap($config) ? $config->{schemes} : undef;
+  return Voxgig::Struct::islist($schemes) && Voxgig::Struct::ismap($schemes->[0])
+    ? $schemes->[0] : undef;
+}
+
+# The id of the option a slot of a scheme reads; the credential's slot by default.
+sub slot_id {
+  my ($scheme, $slot) = @_;
+  return undef unless Voxgig::Struct::ismap($scheme) && Voxgig::Struct::ismap($scheme->{slot});
+  $slot //= $CREDENTIAL_SLOT{ $scheme->{kind} // '' };
+  my $id = defined $slot ? $scheme->{slot}{$slot} : undef;
+  return defined $id && !ref $id ? $id : undef;
+}
+
+sub slot_option {
+  my ($ctx, $scheme, $slot) = @_;
+  my $id = slot_id($scheme, $slot);
+  return defined $id ? option($ctx, $OPTION{$id}) : undef;
+}
+
+# The names an allow option lists, upper-cased.
 # (Any $list) -> HashRef
 sub allow_set {
   my ($list) = @_;
-  return {} unless defined $list && !ref $list;
   my %set;
-  for my $name (split /,/, $list) {
+  for my $name (Voxgig::Struct::islist($list) ? @$list : ()) {
+    next unless defined $name && !ref $name;
     (my $trimmed = $name) =~ s/^\s+|\s+$//g;
     $set{ uc $trimmed } = 1 if '' ne $trimmed;
   }

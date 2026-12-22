@@ -105,12 +105,13 @@
                    nil]))
         sdk (client/make-sdk
              (t/at-path
-              (vs/jm "test" (vs/jm "active" test)
-                     "apikey" apikey "secret" secret
-                     "base" BASE "prefix" "" "suffix" ""
-                     "auth" (vs/jm "scheme" (when SCHEME (vs/getprop SCHEME "name")))
-                     "system" (apply vs/jm "fetch" fetch seam)
-                     "feature" (or feature (hmac-on)))))]
+              (doto (t/credential apikey secret SCHEME)
+                (.putAll ^java.util.Map
+                         (vs/jm "test" (vs/jm "active" test)
+                                "base" BASE "path" (vs/jm "prefix" "" "suffix" "")
+                                "auth" (vs/jm "scheme" (when SCHEME (vs/getprop SCHEME "name")))
+                                "system" (apply vs/jm "fetch" fetch seam)
+                                "feature" (or feature (hmac-on)))))))]
     [sdk sent]))
 
 (defn- hmac-of [sdk]
@@ -157,11 +158,12 @@
 (defn- live-client [base]
   (signing-as (client/make-sdk
                (t/at-path
-                (vs/jm "test" (vs/jm "active" false)
-                       "apikey" APIKEY "secret" SECRET
-                       "base" base "prefix" "" "suffix" ""
-                       "auth" (vs/jm "scheme" (vs/getprop SCHEME "name"))
-                       "feature" (hmac-on))))
+                (doto (t/credential APIKEY SECRET SCHEME)
+                  (.putAll ^java.util.Map
+                           (vs/jm "test" (vs/jm "active" false)
+                                  "base" base "path" (vs/jm "prefix" "" "suffix" "")
+                                  "auth" (vs/jm "scheme" (vs/getprop SCHEME "name"))
+                                  "feature" (hmac-on))))))
               VENDOR-FORMAT))
 
 ;; A local server recording each request, and a live client of it signing in
@@ -325,7 +327,7 @@
     (fn []
       (scheme!)
       (need! "retry")
-      (let [retry (named "retry" "minDelay" 1 "jitter" false)
+      (let [retry (named "retry" "delay" (vs/jm "min" 1) "jitter" false)
             hmac (named "hmac")]
         (doseq [feature [(vs/jt hmac retry) (vs/jt retry hmac)]]
           (let [[sdk sent] (make-client :feature feature :statuses [503 200] :seam ["now" NOW])]
@@ -344,7 +346,7 @@
         (when-not write (skip! "no write of this SDK completes against a plain 200"))
         (let [[sdk sent] (make-client :statuses [503 200] :seam ["now" NOW]
                                       :feature (vs/jt (named "idempotency")
-                                                      (named "retry" "minDelay" 1 "jitter" false)
+                                                      (named "retry" "delay" (vs/jm "min" 1) "jitter" false)
                                                       (named "hmac")))]
           (call sdk write)
           (t/is-eq (count @sent) 2 "two attempts")
@@ -420,7 +422,7 @@
             on (fn [name & kvs] (when (feature/feature-present? name)
                                   (.put ^java.util.Map feature name (apply vs/jm "active" true kvs))))]
         (on "log" "logger" sink)
-        (on "debug" "trace" true "onEntry" sink)
+        (on "debug" "trace" true "sink" sink)
         (on "audit" "sink" sink)
         (on "telemetry" "exporter" sink)
         ;; Each call is answered once with success and once with a failure.

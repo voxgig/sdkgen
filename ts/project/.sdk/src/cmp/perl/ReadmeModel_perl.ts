@@ -58,7 +58,7 @@ Creates a test-mode client with mock transport. Both arguments may be \`undef\`.
 
 | Method | Signature | Description |
 | --- | --- | --- |
-| \`options_map\` | \`() -> hashref\` | Deep copy of current SDK options. |
+| \`options\` | \`() -> hashref\` | Deep copy of current SDK options. |
 | \`get_utility\` | \`() -> utility\` | Copy of the SDK utility object. |
 | \`prepare\` | \`($fetchargs) -> hashref\` | Build an HTTP request definition without sending. Dies on error. |
 | \`direct\` | \`($fetchargs) -> hashref\` | Build and send an HTTP request. Returns a result hashref (branch on \`ok\`). |

@@ -429,15 +429,18 @@ use warnings;
 use JSON::PP;
 require './utility/prepare_auth.pm';
 require './utility/clean.pm';
-{ package AuthProbeClient; sub options_map { $_[0]->{opts} } }
-open my $fh, '<', 'auth-cases.json' or die $!;
-my $cases = decode_json(do { local $/; <$fh> });
+require './config.pm';
+{ package AuthProbeClient; sub options { $_[0]->{opts} } }
+# Read as the SDK's own runners read the corpus, booleans as a client holds them.
+open my $fh, '<:encoding(UTF-8)', 'auth-cases.json' or die $!;
+my $cases = Voxgig::Struct::parse_json(do { local $/; <$fh> });
 my $json = JSON::PP->new->canonical;
+my $config = DemoConfig::make_config();
 for my $c (@$cases) {
   my $spec = { headers => $c->{headers}, query => $c->{query} };
   for my $s (@{$c->{steps}}) {
     my $client = bless { opts => $s->{options} }, 'AuthProbeClient';
-    my $ctx = { spec => $spec, client => $client, point => $c->{point},
+    my $ctx = { spec => $spec, client => $client, point => $c->{point}, config => $config,
       reqmatch => $s->{reqmatch}, reqdata => $s->{reqdata},
       utility => \%DemoUtilities::REGISTRY, cleancfg => DemoCleanSupport::make_config({}) };
     my $secret = $s->{secret};

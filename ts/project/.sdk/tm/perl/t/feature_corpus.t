@@ -24,6 +24,7 @@ use Time::HiRes ();
 use JSON::PP ();
 
 use ProjectNameSDK;
+require(Cwd::abs_path("$FindBin::Bin/runner.pm"));
 
 my $OPTION = ProjectNameSchema::option();
 
@@ -127,103 +128,46 @@ sub scripted_fetcher {
 }
 
 
-# Each option by every name a case may give it: its id and each path it was
-# set at; and each feature option by its feature and the key its source reads.
-my (%BYNAME, %BYKEY);
-for my $id (sort keys %$OPTION) {
-  my $entry = $OPTION->{$id};
-  $BYNAME{$id} = $entry;
-  $BYNAME{$_} = $entry for @{ $entry->{was} || [] };
-  $BYKEY{"$entry->{feature}.$entry->{key}"} = $entry if defined $entry->{feature};
-}
-my @NAMES = sort keys %BYNAME;
+# Where this SDK sets an option a case names, and a value at a path: the
+# runner's, which construction and the other suites share.
+sub path_of { return ProjectNameTestRunner::path_of(@_) }
+
+sub place { return ProjectNameTestRunner::place(@_) }
 
 
-# Where this SDK sets an option, by its id; a name no option has, beneath one
-# that has, follows it.
-sub path_of {
-  my ($name) = @_;
-  my ($head) = sort { length($b) <=> length($a) }
-    grep { $name eq $_ || 0 == index($name, "$_.") } @NAMES;
-  return defined $head ? $BYNAME{$head}{path} . substr($name, length $head) : $name;
-}
-
-
-# A value at a dotted path, merged with a map already there unless it replaces it.
-sub place {
-  my ($node, $path, $value, $replace) = @_;
-  my @keys = split /\./, $path;
-  my $last = pop @keys;
-  for my $key (@keys) {
-    $node->{$key} = {} unless Voxgig::Struct::ismap($node->{$key});
-    $node = $node->{$key};
-  }
-  my $here = $node->{$last};
-  $node->{$last} = !$replace && Voxgig::Struct::ismap($here) && Voxgig::Struct::ismap($value)
-    ? { %$here, %$value } : $value;
-  return;
-}
-
-
-sub place_options {
-  my ($node, $prefix, $options) = @_;
-  for my $key (sort keys %$node) {
-    my $value = $node->{$key};
-    my $name = '' eq $prefix ? $key : "$prefix.$key";
-    if (Voxgig::Struct::ismap($value) && %$value && grep { 0 == index($_, "$name.") } @NAMES) {
-      place_options($value, $name, $options);
-    }
-    else {
-      place($options, path_of($name), $value);
-    }
-  }
-  return;
-}
-
-
-# A case names an option by its id, or a path it was set at: each is placed
-# where this SDK sets it, before tokens are read, so a token stays as the case
-# wrote it. A feature's own key is renamed within its entry while the option
-# stays in the feature's block.
+# A case names an option by its id, or a path it was set at, and may give it
+# in an earlier form (D36): each is placed where this SDK sets it, before
+# tokens are read, so a token stays as the case wrote it.
 sub translated {
   my ($kase) = @_;
-  my %options;
-  place_options($kase->{options} || {}, '', \%options);
-
-  my $block = path_of('feature') . '.';
-  my $entry = sub {
-    my ($item) = @_;
-    return $item unless Voxgig::Struct::ismap($item) && defined $item->{name} && !ref $item->{name};
-    my $own = $block . $item->{name} . '.';
-    my %out;
-    for my $key (sort keys %$item) {
-      my $opt = 'name' eq $key ? undef
-        : $BYNAME{"feature.$item->{name}.$key"} // $BYKEY{"$item->{name}.$key"};
-      if (!defined $opt) {
-        $out{$key} = $item->{$key};
-      }
-      elsif (0 == index($opt->{path}, $own)) {
-        place(\%out, substr($opt->{path}, length $own), $item->{$key});
-      }
-      else {
-        place(\%options, $opt->{path}, $item->{$key});
-      }
-    }
-    return \%out;
-  };
-
-  my $feature = $kase->{feature};
-  $feature = [ map { $entry->($_) } @$feature ] if Voxgig::Struct::islist($feature);
-  return { %$kase, 'options' => \%options, 'feature' => $feature };
+  my %given = %{ $kase->{options} || {} };
+  delete $given{feature};
+  $given{feature} = $kase->{feature} if defined $kase->{feature};
+  my $options = ProjectNameTestRunner::translated(\%given);
+  my @keys = split /\./, path_of('feature');
+  my $last = pop @keys;
+  my $holder = $options;
+  $holder = Voxgig::Struct::ismap($holder) ? $holder->{$_} : undef for @keys;
+  my $feature = Voxgig::Struct::ismap($holder) ? delete $holder->{$last} : undef;
+  return { %$kase, 'options' => $options, 'feature' => $feature };
 }
 
 
-# Build a client the way a caller would.
-#
-# The plain constructor, not the test-mode one: the `test` feature is
-# transport: 'base' and REPLACES the transport, so a client in test mode
-# would shadow the script. The `test` OPTION installs no transport: it says
-# the client is not live, so a required server variable becomes test-<name>.
+# A case's features, with the mock transport off where the case names no
+# test feature itself, so test mode answers from the case's script.
+sub scripted {
+  my ($feature) = @_;
+  my $features = ProjectNameConfig::make_config()->{feature};
+  return $feature
+    if !(Voxgig::Struct::ismap($features) && defined $features->{test})
+    || (defined $feature && !Voxgig::Struct::islist($feature))
+    || grep { Voxgig::Struct::ismap($_) && 'test' eq ($_->{name} // '') } @{ $feature || [] };
+  return [ @{ $feature || [] }, { 'name' => 'test', 'active' => Voxgig::Struct::JFALSE() } ];
+}
+
+
+# Build a client the way a caller would, in test mode, so a required server
+# variable becomes test-<name>.
 sub build_client {
   my ($kase, $sent, $at, $got) = @_;
   # A case's `options` are client options beside its features: a credential,
@@ -233,7 +177,8 @@ sub build_client {
   my $given = {};
   place($given, $_, $kase->{options}{$_}) for sort keys %{ $kase->{options} || {} };
   $opts = { %$opts, %$given };
-  place($opts, path_of('feature'), $kase->{feature}, 1) if defined $kase->{feature};
+  my $features = scripted($kase->{feature});
+  place($opts, path_of('feature'), $features, 1) if defined $features;
   place($opts, path_of('utility'),
     { 'fetcher' => scripted_fetcher($kase->{res}, $sent, $at, $got) }, 1);
   return ProjectNameSDK->new($opts);
@@ -651,16 +596,24 @@ sub subset {
 }
 
 
-# #WAS and #NOW: an option's earlier path and the path it is set at now;
-# #RETIRED: an option that is retired; #REQUIRED: one that is required.
+# #WAS and #NOW: a former path of one option alone, and the path that option
+# is set at now; #RETIRED: an option that is retired; #REQUIRED: one that is
+# required. Each is one a case's options can hold: none is in the feature or
+# utility map, which its client is given whole.
 sub option_tokens {
+  my @whole = (path_of('feature'), path_of('utility'));
+  my $held = sub { my ($path) = @_; !grep { $path eq $_ || 0 == index($path, "$_.") } @whole };
   my @entries = map { $OPTION->{$_} } sort keys %$OPTION;
+  my $sole = sub {
+    my ($path) = @_;
+    $held->($path) && 1 == grep { my $e = $_; $e->{active} && grep { $_ eq $path } @{ $e->{was} || [] } } @entries;
+  };
   my %tokens;
-  my ($moved) = grep { $_->{active} && @{ $_->{was} || [] } } @entries;
-  @tokens{ '#WAS', '#NOW' } = ($moved->{was}[0], $moved->{path}) if $moved;
-  my ($retired) = grep { defined $_->{retired} } @entries;
+  my ($moved) = grep { $_->{active} && $held->($_->{path}) && grep { $sole->($_) } @{ $_->{was} || [] } } @entries;
+  @tokens{ '#WAS', '#NOW' } = ((grep { $sole->($_) } @{ $moved->{was} })[0], $moved->{path}) if $moved;
+  my ($retired) = grep { defined $_->{retired} && $held->($_->{path}) } @entries;
   $tokens{'#RETIRED'} = $retired->{path} if $retired;
-  my ($required) = grep { $_->{active} && $_->{required} } @entries;
+  my ($required) = grep { $_->{active} && $_->{required} && $held->($_->{path}) } @entries;
   $tokens{'#REQUIRED'} = $required->{path} if $required;
   return \%tokens;
 }
@@ -870,7 +823,8 @@ sub run_binary_case {
   my $opts = {};
   place($opts, $_, $kase->{options}{$_}) for sort keys %{ $kase->{options} || {} };
   place($opts, path_of('test.active'), Voxgig::Struct::JTRUE());
-  place($opts, path_of('feature'), $kase->{feature}, 1) if defined $kase->{feature};
+  my $features = scripted($kase->{feature});
+  place($opts, path_of('feature'), $features, 1) if defined $features;
   place($opts, path_of('utility'), { 'fetcher' => bytes_fetcher($kase->{res}
     || [ { status => 200, body => '' } ], \@sent) }, 1);
   my $client = ProjectNameSDK->new($opts);

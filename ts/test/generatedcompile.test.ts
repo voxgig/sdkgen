@@ -4536,62 +4536,6 @@ const AUTHNULL_LANES: {
     | null,
 }[] = [
   {
-    target: 'perl',
-    needs: 'perl',
-    probe: 'authnull_probe.pl',
-    source: `# \`auth => undef\` must suppress an explicit apikey. See authnull.py for why
-# that pairing is the only discriminating case; the baseline guards vacuity.
-use strict;
-use warnings;
-use lib "lib";
-use DemoSDK;
-
-sub wire {
-  my ($opts) = @_;
-  # \`called\` matters as much as \`had\` - see authnull.py.
-  my %seen = (called => 0, had => 0, val => undef);
-  my %full = (%$opts, utility => { fetcher => sub {
-    my (undef, undef, $fetchdef) = @_;
-    $seen{called} = 1;
-    my $h = $fetchdef->{headers} || {};
-    $seen{had} = exists $h->{authorization} ? 1 : 0;
-    $seen{val} = $h->{authorization};
-    return { status => 200, ok => 1, json => sub { {} } };
-  } });
-  my $sdk = DemoSDK->new(\\%full);
-  eval { $sdk->Planet->create({ name => 'p1' }); 1 };
-  return \\%seen;
-}
-
-my @fail;
-
-my $base = wire({ apikey => 'OPTKEY01' });
-push @fail, "baseline broken: an ordinary apikey was not sent"
-  unless $base->{had} && defined $base->{val} && 'OPTKEY01' eq $base->{val};
-
-my $supp = wire({ apikey => 'OPTKEY01', auth => undef });
-push @fail, "the request never reached the transport, so nothing was proved about suppression"
-  unless $supp->{called};
-push @fail, "auth undef did not suppress the credential - sent "
-  . (defined $supp->{val} ? $supp->{val} : 'undef')
-  if $supp->{had};
-
-my $sdk = DemoSDK->new({ apikey => 'OPTKEY01', auth => undef });
-my $om = $sdk->options_map;
-push @fail, "options.auth is defined - validate replaced the suppression"
-  unless exists $om->{auth} && !defined $om->{auth};
-
-print "FAIL: $_\\n" for @fail;
-print "auth-null probe: " . (@fail ? "FAILED" : "ok") . "\\n";
-exit(@fail ? 1 : 0);
-`,
-    exec: (sdkroot) => {
-      const pl = toolchain('perl')
-      if (null == pl) return null
-      return run(pl, ['authnull_probe.pl'], sdkroot)
-    },
-  },
-  {
     target: 'java',
     needs: 'javac and java',
     probe: 'AuthNullProbe.java',
@@ -5715,13 +5659,6 @@ const AUTHNULL_STANDALONE = ['go']
 
 
 const AUTHNULL_UNCOVERED: Record<string, string> = {
-  lua: 'a table stores no nil, so the suppression is spelt `auth = false`, which ' +
-    'make_options holds out of validate and then drops, leaving prepare_auth no ' +
-    'auth block; no lane pins it yet',
-
-  clojure: 'pinned by the shipped tm/clojure/test/sdk/test/feature/' +
-    'secrets.clj ("secrets-auth-nil-suppresses-the-credential"), which the ' +
-    'clojure secrets lane in this file runs through the generated runner',
 }
 
 
@@ -5738,7 +5675,7 @@ const AUTHNULL_NOT_APPLICABLE = ['go-cli', 'go-mcp', 'py-data']
 
 // Targets that refuse `auth: null` and switch auth off with `auth.active`,
 // which their own lanes pin.
-const AUTHNULL_REFUSED = ['ts', 'js', 'py', 'rb', 'php', 'csharp', 'elixir', 'kotlin', 'ocaml', 'scala', 'swift', 'zig']
+const AUTHNULL_REFUSED = ['ts', 'js', 'py', 'rb', 'php', 'perl', 'lua', 'clojure', 'csharp', 'elixir', 'kotlin', 'ocaml', 'scala', 'swift', 'zig']
 
 
 // The lists above are only worth having if something holds them to the
@@ -7117,7 +7054,7 @@ const MIGRATION_TESTS: Record<string, string> = {
 
 // The targets whose clients refuse a credential option no scheme reads. A port
 // adds its target here, and its probe to MIGRATION_PROBES where ts's is not it.
-const UNUSED_TARGETS = ['ts', 'js', 'py', 'rb', 'php', 'csharp', 'kotlin', 'scala', 'swift', 'zig', 'ocaml', 'elixir']
+const UNUSED_TARGETS = ['ts', 'js', 'py', 'rb', 'php', 'perl', 'lua', 'clojure', 'csharp', 'kotlin', 'scala', 'swift', 'zig', 'ocaml', 'elixir']
 const UNUSED_TITLE = 'a client refuses a credential option no scheme reads, naming why'
 
 
@@ -7404,6 +7341,102 @@ foreach (json_decode(file_get_contents('migration-cases.json'), true) as $c) {
 }
 `
 
+
+// MIGRATION_PROBE in perl: '#FN' is a function, and a JSON boolean the
+// struct's own.
+const PERL_MIGRATION_PROBE = `
+use strict;
+use warnings;
+use lib 'lib';
+use JSON::PP;
+use Scalar::Util;
+my ($pm) = glob('lib/*SDK.pm');
+require "./$pm";
+(my $cls = $pm) =~ s{.*/|\\.pm$}{}g;
+
+sub live {
+  my ($v) = @_;
+  return sub { undef } if defined $v && !ref $v && '#FN' eq $v;
+  return $v ? Voxgig::Struct::JTRUE() : Voxgig::Struct::JFALSE() if JSON::PP::is_bool($v);
+  return [ map { live($_) } @$v ] if 'ARRAY' eq ref $v;
+  return { map { ($_ => live($v->{$_})) } keys %$v } if 'HASH' eq ref $v;
+  return $v;
+}
+
+open(my $fh, '<', 'migration-cases.json') or die "migration-cases.json: $!";
+my $cases = JSON::PP->new->decode(do { local $/; <$fh> });
+my $json = JSON::PP->new->canonical;
+for my $c (@$cases) {
+  my $out = { name => $c->{name}, made => JSON::PP::true() };
+  unless (eval { $cls->new(live($c->{opts})); 1 }) {
+    my $err = $@;
+    my $obj = ref $err && 'HASH' eq Scalar::Util::reftype($err);
+    $out = { name => $c->{name}, code => $obj ? $err->{code} : undef,
+      message => $obj ? "$err->{msg}" : "$err" };
+  }
+  print 'migration ' . $json->encode($out) . "\\n";
+}
+`
+
+// MIGRATION_PROBE in lua: '#FN' is a function, and a null is false, since a
+// lua table cannot hold nil.
+const LUA_MIGRATION_PROBE = `
+local json = require('dkjson')
+local ls = io.popen('ls *_sdk.lua')
+local mod = ls:read('*l'):gsub('%.lua$', '')
+ls:close()
+local sdk = require(mod)
+
+local function live(v)
+  if v == json.null then return false end
+  if v == '#FN' then return function() return nil end end
+  if type(v) ~= 'table' then return v end
+  local out = {}
+  for k, x in pairs(v) do out[k] = live(x) end
+  return setmetatable(out, getmetatable(v))
+end
+
+local fh = assert(io.open('migration-cases.json'))
+local cases = json.decode(fh:read('a'), 1, json.null)
+fh:close()
+for _, c in ipairs(cases) do
+  local made, err = pcall(sdk.new, live(c.opts))
+  local out = { name = c.name, made = true }
+  if not made then
+    local obj = type(err) == 'table'
+    out = { name = c.name, code = obj and err.code or json.null,
+      message = obj and tostring(err.msg) or tostring(err) }
+  end
+  print('migration ' .. json.encode(out))
+end
+`
+
+// MIGRATION_PROBE in clojure: '#FN' is a function, and the run exits, since
+// a feature's pool would keep the JVM alive.
+const CLOJURE_MIGRATION_PROBE = `
+(require '[sdk.client :as client] '[sdk.core :as core] '[voxgig.struct :as vs])
+
+(defn live [v]
+  (cond
+    (= "#FN" v) (fn [& _] nil)
+    (instance? java.util.Map v) (let [m (java.util.LinkedHashMap.)]
+                                  (doseq [[k x] v] (.put m k (live x)))
+                                  m)
+    (instance? java.util.List v) (java.util.ArrayList. ^java.util.Collection (mapv live v))
+    :else v))
+
+(doseq [c (core/json-parse (slurp "migration-cases.json"))]
+  (let [out (try (client/make-sdk (live (.get ^java.util.Map c "opts")))
+                 (vs/jm "name" (.get ^java.util.Map c "name") "made" true)
+                 (catch Throwable e
+                   (let [err (core/ex->sdk e)]
+                     (vs/jm "name" (.get ^java.util.Map c "name") "code" (:code err)
+                            "message" (str (or (:msg err) (.getMessage e)))))))]
+    (println (str "migration " (vs/jsonify out (vs/jm "indent" 0))))))
+(flush)
+(System/exit 0)
+`
+
 // Each case's options build one client, and the line the probe prints is the
 // refusal, or that the client was made: the zig, ocaml and elixir probes.
 const ZIG_MIGRATION_PROBE = `const std = @import("std");
@@ -7554,6 +7587,24 @@ const MIGRATION_PROBES: Record<string, (sdkroot: string) => ProbeCmd[] | null> =
     if (null == bin) return null
     Fs.writeFileSync(Path.join(sdkroot, 'migration_probe.php'), PHP_MIGRATION_PROBE)
     return [{ bin, args: ['migration_probe.php'] }]
+  },
+  perl: (sdkroot) => {
+    const perl = toolchain('perl')
+    if (null == perl) return null
+    Fs.writeFileSync(Path.join(sdkroot, 'migration-probe.pl'), PERL_MIGRATION_PROBE)
+    return [{ bin: perl, args: ['migration-probe.pl'] }]
+  },
+  lua: (sdkroot) => {
+    const lua = mediaLua()
+    if (null == lua) return null
+    Fs.writeFileSync(Path.join(sdkroot, 'migration-probe.lua'), LUA_MIGRATION_PROBE)
+    return [{ bin: lua, args: ['migration-probe.lua'] }]
+  },
+  clojure: (sdkroot) => {
+    const clj = toolchain('clojure')
+    if (null == clj) return null
+    Fs.writeFileSync(Path.join(sdkroot, 'migration-probe.clj'), CLOJURE_MIGRATION_PROBE)
+    return [{ bin: clj, args: ['-M', 'migration-probe.clj'] }]
   },
   zig: (sdkroot) => {
     const cmd = zigTest('migration probe')
@@ -15191,16 +15242,15 @@ const AS_WRITTEN_LANES: {
       'local feature, err = client:Feature():load({ feature = "example_feature", sport = "example_sport" })\n' +
       'if err then error(err) end\nprint(feature:data_get())\n```',
     quoted: 'local client = sdk.new()',
-    envRead: () => '```lua\nlocal apikey = os.getenv("HQ_LIVE_SPORTS_README_KEY")\n' +
-      'if apikey == nil or apikey == "" then error("set HQ_LIVE_SPORTS_README_KEY") end\n' +
-      'local client = sdk.new({ apikey = apikey })\n' +
+    envRead: () => '```lua\nlocal token = os.getenv("HQ_LIVE_SPORTS_README_KEY")\n' +
+      'if token == nil or token == "" then error("set HQ_LIVE_SPORTS_README_KEY") end\n' +
+      'local client = sdk.new({ token = token })\n' +
       'local feature, err = client:Feature():load({ feature = "example_feature", sport = "example_sport" })\n' +
       'if err then error(err) end\nprint(feature:data_get())\n```',
-    envOption: () => '```lua\nlocal client = sdk.new({ apikey = os.getenv("HQ_LIVE_SPORTS_README_KEY") })\n' +
+    envOption: () => '```lua\nlocal client = sdk.new({ token = os.getenv("HQ_LIVE_SPORTS_README_KEY") })\n' +
       'local feature, err = client:Feature():load({ feature = "example_feature", sport = "example_sport" })\n' +
       'if err then error(err) end\nprint(feature:data_get())\n```',
-    // A lua table holds no nil: false asks for no credential.
-    authNull: () => '```lua\nlocal client = sdk.new({ auth = false })\n' +
+    authNull: () => '```lua\nlocal client = sdk.new({ auth = { active = false } })\n' +
       'local feature, err = client:Feature():load({ feature = "example_feature", sport = "example_sport" })\n' +
       'if err then error(err) end\nprint(feature:data_get())\n```',
     assigned: () => '```lua\nlocal options = { base = "http://localhost:8080" }\nlocal client = sdk.new(options)\n' +
@@ -15217,15 +15267,15 @@ const AS_WRITTEN_LANES: {
       'my $feature = $client->Feature->load({ \'feature\' => \'example_feature\', \'sport\' => \'example_sport\' });\n' +
       'print ref($feature), "\\n";\n```',
     quoted: 'my $client = HqLiveSportsSDK->new();',
-    envRead: () => '```perl\nmy $apikey = $ENV{\'HQ_LIVE_SPORTS_README_KEY\'};\n' +
-      'die "set HQ_LIVE_SPORTS_README_KEY\\n" unless defined $apikey && length $apikey;\n' +
-      'my $client = HqLiveSportsSDK->new({ \'apikey\' => $apikey });\n' +
+    envRead: () => '```perl\nmy $token = $ENV{\'HQ_LIVE_SPORTS_README_KEY\'};\n' +
+      'die "set HQ_LIVE_SPORTS_README_KEY\\n" unless defined $token && length $token;\n' +
+      'my $client = HqLiveSportsSDK->new({ \'token\' => $token });\n' +
       'my $feature = $client->Feature->load({ \'feature\' => \'example_feature\', \'sport\' => \'example_sport\' });\n' +
       'print ref($feature), "\\n";\n```',
-    envOption: () => '```perl\nmy $client = HqLiveSportsSDK->new({ \'apikey\' => $ENV{\'HQ_LIVE_SPORTS_README_KEY\'} });\n' +
+    envOption: () => '```perl\nmy $client = HqLiveSportsSDK->new({ \'token\' => $ENV{\'HQ_LIVE_SPORTS_README_KEY\'} });\n' +
       'my $feature = $client->Feature->load({ \'feature\' => \'example_feature\', \'sport\' => \'example_sport\' });\n' +
       'print ref($feature), "\\n";\n```',
-    authNull: () => '```perl\nmy $client = HqLiveSportsSDK->new({ \'auth\' => undef });\n' +
+    authNull: () => '```perl\nmy $client = HqLiveSportsSDK->new({ \'auth\' => { \'active\' => 0 } });\n' +
       'my $feature = $client->Feature->load({ \'feature\' => \'example_feature\', \'sport\' => \'example_sport\' });\n' +
       'print ref($feature), "\\n";\n```',
     assigned: () => '```perl\nmy $options = { \'base\' => \'http://localhost:8080\' };\n' +
