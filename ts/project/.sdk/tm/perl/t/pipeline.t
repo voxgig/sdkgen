@@ -689,6 +689,13 @@ my $BASIC = do {
   my $first = Voxgig::Struct::islist($schemes) ? $schemes->[0] : undef;
   Voxgig::Struct::ismap($first) && 'basic' eq ($first->{kind} // '') ? 1 : 0;
 };
+# A first scheme that takes a credential option and does not sign places it.
+my $STATIC = do {
+  my $schemes = $AUTH_CONFIG->{schemes};
+  my $first = Voxgig::Struct::islist($schemes) ? $schemes->[0] : undef;
+  Voxgig::Struct::ismap($first) && 'hmac' ne ($first->{kind} // 'hmac')
+    && Voxgig::Struct::islist($first->{needs}) && @{ $first->{needs} } ? 1 : 0;
+};
 sub b64 { return MIME::Base64::encode_base64($_[0], '') }
 sub sent { my ($key, $pass) = @_; return $BASIC ? b64($key . ':' . ($pass // '')) : $key }
 
@@ -790,6 +797,8 @@ sub auth_placed {
 {
   is(defined auth_credential() ? 1 : 0, defined auth_any_credential() ? 1 : 0,
     'prepare_auth probe finds the credential this SDK places');
+  ok(!$STATIC || defined auth_credential(),
+    'prepare_auth probe finds a credential where the first scheme is static and does not sign');
 }
 
 {
@@ -844,9 +853,7 @@ sub auth_placed {
 # HTTP Basic joins the user with a password, which may be empty (RFC 7617):
 # Lob documents its key as the user with a blank password.
 SKIP: {
-  my $cred = auth_credential();
-  skip 'prepare_auth: the first scheme is not HTTP Basic in a header', 4
-    unless $BASIC && defined $cred && 'headers' eq $cred->{where} && '' eq $cred->{pair};
+  skip 'prepare_auth: the first scheme is not HTTP Basic', 4 unless $BASIC;
   my $basic = { 'prefix' => 'Basic' };
   is((auth_placed(with_credential('K', 'S', 'auth' => $basic)))[0], 'Basic ' . b64('K:S'),
     'prepare_auth HTTP Basic joins the user and the password');

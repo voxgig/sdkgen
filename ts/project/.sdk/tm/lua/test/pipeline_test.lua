@@ -784,6 +784,9 @@ describe("pipeline", function()
     -- Basic the user and password joined and base64-encoded (RFC 7617).
     local first = (type(CONFIG.schemes) == "table" and CONFIG.schemes[1]) or {}
     local BASIC = "basic" == first.kind
+    -- A first scheme that takes a credential option and does not sign places it.
+    local STATIC = first.kind ~= nil and "hmac" ~= first.kind
+      and type(first.needs) == "table" and #first.needs > 0
     local function sent(key, pass)
       if BASIC then return base64(key .. ":" .. (pass or "")) end
       return key
@@ -844,6 +847,8 @@ describe("pipeline", function()
     -- probe misses: every one of them takes the public-API path instead.
     it("the probe finds the credential this SDK places", function()
       assert.are.equal(nil == auth_credential(), nil == auth_any_credential())
+      assert.is_true(not STATIC or nil ~= auth_credential(),
+        "the first scheme is static and does not sign, and the probe finds no credential")
     end)
 
     it("the credential is placed where this API puts it", function()
@@ -889,8 +894,7 @@ describe("pipeline", function()
     -- HTTP Basic joins the user with a password, which may be empty (RFC 7617):
     -- Lob documents its key as the user with a blank password.
     it("HTTP Basic sends the user with a blank password", function()
-      local placed = auth_credential()
-      if not BASIC or nil == placed or "headers" ~= placed.where or "" ~= placed.pair then return end
+      if not BASIC then return end
       local basic = { prefix = "Basic" }
       assert.are.equal("Basic " .. base64("K:S"), auth_placed(credential_opts("K", "S", { auth = basic })))
       assert.are.equal("Basic " .. base64("K:"), auth_placed(credential_opts("K", nil, { auth = basic })))

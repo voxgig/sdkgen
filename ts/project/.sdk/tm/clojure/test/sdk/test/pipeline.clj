@@ -542,9 +542,12 @@
       ;; scheme decides what goes out: a key or a token as it is, HTTP Basic
       ;; the user and password joined and base64-encoded (RFC 7617).
       (let [auth-config (config/shared-config)
-            basic? (let [s (vs/getprop auth-config "schemes")
-                         first-scheme (when (vs/islist s) (first s))]
-                     (and (vs/ismap first-scheme) (= "basic" (vs/getprop first-scheme "kind"))))
+            first-scheme (let [s (vs/getprop auth-config "schemes")] (when (vs/islist s) (first s)))
+            basic? (and (vs/ismap first-scheme) (= "basic" (vs/getprop first-scheme "kind")))
+            ;; A first scheme that takes a credential option and does not sign places it.
+            static? (and (vs/ismap first-scheme) (some? (vs/getprop first-scheme "kind"))
+                         (not= "hmac" (vs/getprop first-scheme "kind"))
+                         (let [n (vs/getprop first-scheme "needs")] (and (vs/islist n) (pos? (count n)))))
             b64 (fn [^String v] (.encodeToString (java.util.Base64/getEncoder) (.getBytes v "UTF-8")))
             sent (fn [k] (if basic? (b64 (str k ":")) k))
             with-credential (fn [value second & kvs]
@@ -585,7 +588,9 @@
         (chk "auth-probe-finds-the-credential"
              (fn [] (t/is-eq (some? cred)
                              (some? (probe (with-credential "K" "S" "auth" (auth "Bearer"))))
-                             "probe")))
+                             "probe")
+               (t/is-true (or (not static?) (some? cred))
+                          "the first scheme is static and does not sign, and the probe finds no credential")))
         (chk "auth-apikey-placed-where-this-api-puts-it"
              (fn [] (cond
                       (nil? cred) (t/is-nil (placed (with-credential "K" nil "auth" (auth "Bearer")) nil) "public API")
@@ -603,8 +608,8 @@
              (fn [] (t/is-nil (placed (vs/jm "auth" (auth "Bearer")) "stale") "dropped")))
         ;; HTTP Basic joins the user with a password, which may be empty (RFC 7617).
         (chk "auth-basic-joins-user-and-password"
-             (fn [] (if-not (and basic? cred (= "headers" (:where cred)) (= "" (:pair cred)))
-                      (println "pipeline: auth-basic skipped, the first scheme is not HTTP Basic in a header")
+             (fn [] (if-not basic?
+                      (println "pipeline: auth-basic skipped, the first scheme is not HTTP Basic")
                       (let [basic (auth "Basic")]
                         (t/is-eq (placed (with-credential "K" "S" "auth" basic) nil) (str "Basic " (b64 "K:S")) "both")
                         (t/is-eq (placed (with-credential "K" nil "auth" basic) nil) (str "Basic " (b64 "K:")) "no password")
