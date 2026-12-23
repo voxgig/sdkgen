@@ -2015,7 +2015,12 @@
       (nil? spec) ["" (ctx-error ctx "url_no_spec" "Expected context spec property to be defined.")]
       (nil? result) ["" (ctx-error ctx "url_no_result" "Expected context result property to be defined.")]
       :else
-      (let [url (atom (vs/join (vs/jt (oget spec :base) (oget spec :prefix) (oget spec :path) (oget spec :suffix)) "/" true))
+      (let [;; join merges the // a followed link may hold; with no origin before it,
+            ;; a leading // names a host.
+            url (atom (if (oget spec :followed)
+                        (str (oget spec :base) "/"
+                             (str/replace-first (oget spec :path) (if (= "" (oget spec :base)) #"^/+" #"^/") ""))
+                        (vs/join (vs/jt (oget spec :base) (oget spec :prefix) (oget spec :path) (oget spec :suffix)) "/" true)))
             resmatch (vs/jm)
             ;; Sent with the request, never recorded as the entity's match.
             authquery (set (oget spec :authquery []))

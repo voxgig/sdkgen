@@ -25,6 +25,14 @@ func makeUrlUtil(ctx *core.Context) (string, error) {
 	}
 
 	url := vs.Join([]any{spec.Base, spec.Prefix, spec.Path, spec.Suffix}, "/", true)
+	// join merges the // a followed link may hold; with no origin before it, a leading // names a host.
+	if spec.Followed {
+		path := strings.TrimPrefix(spec.Path, "/")
+		if spec.Base == "" {
+			path = strings.TrimLeft(path, "/")
+		}
+		url = spec.Base + "/" + path
+	}
 	resmatch := map[string]any{}
 
 	// A route ending in a slash keeps it, as defined or as passed to direct(), for

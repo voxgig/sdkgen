@@ -517,6 +517,24 @@ sub request_spec {
 }
 
 
+# === make_url ===
+
+# With no origin in the base, a path that starts with // names a host.
+for my $case (
+  ['http://h', '/v1//a', 'http://h/v1//a'],
+  ['http://h', '//other.test/a', 'http://h//other.test/a'],
+  ['', '//other.test/a', '/other.test/a'],
+) {
+  my ($base, $path, $url) = @$case;
+  my $ctx = make_ctx();
+  $ctx->{result} = ProjectNameResult->new({});
+  $ctx->{spec} = spec_of('base' => $base, 'path' => $path, 'followed' => 1);
+  my ($got, $err) = $utility->{make_url}->($ctx);
+  ok(!defined $err, "make_url: no error for the followed link $path");
+  is($got, $url, "make_url: the followed link $path is sent as written, and names no host");
+}
+
+
 # === make_error + done ===
 
 {

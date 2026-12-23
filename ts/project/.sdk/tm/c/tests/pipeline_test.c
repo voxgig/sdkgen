@@ -305,6 +305,27 @@ static void test_make_request_records_fetchdef_to_ctrl_explain(void) {
   CHECK(!v_is_noval(getp(ctx->ctrl->explain, "fetchdef")), "make_request: explain.fetchdef recorded");
 }
 
+// With no origin in the base, a path that starts with // names a host.
+static void test_make_url_followed_link_is_sent_as_written_and_names_no_host(void) {
+  static const char* CASES[][3] = {
+    {"http://h", "/v1//a", "http://h/v1//a"},
+    {"http://h", "//other.test/a", "http://h//other.test/a"},
+    {"", "//other.test/a", "/other.test/a"},
+  };
+  pl_client(v_undef());
+  for (size_t i = 0; i < sizeof(CASES) / sizeof(CASES[0]); i++) {
+    Context* ctx = pl_ctx(v_undef());
+    ctx->spec = spec_new(cmap(2, "base", v_str(CASES[i][0]), "path", v_str(CASES[i][1])));
+    ctx->spec->followed = true;
+    ctx->result = result_new(v_map());
+    PNError* err = NULL;
+    char* url = make_url_util(ctx, &err);
+    CHECK(err == NULL, "make_url: no error for a followed link");
+    CHECK_STR_EQ(url, CASES[i][2], "make_url: a followed link is sent as written, and names no host");
+    free(url);
+  }
+}
+
 static voxgig_value* FX_SENT = NULL;
 static voxgig_value* fx_record(Fetcher* s, Context* c, const char* u, voxgig_value* fd, PNError** e) {
   (void)s; (void)c; (void)u; *e = NULL;
@@ -793,6 +814,7 @@ int main(void) {
   RUN(test_make_request_nil_transport_result_becomes_response_error);
   RUN(test_make_request_normal_transport_response_wrapped);
   RUN(test_make_request_records_fetchdef_to_ctrl_explain);
+  RUN(test_make_url_followed_link_is_sent_as_written_and_names_no_host);
   RUN(test_done_cleaned_explain_keeps_the_body_size_never_a_sensitive_field);
   RUN(test_done_returns_resdata_on_success);
   RUN(test_done_errors_when_not_ok);

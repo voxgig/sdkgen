@@ -51,16 +51,22 @@ pub fn make_url_util(ctx: &Rc<Context>) -> Result<String, ProjectNameError> {
 
     let suffixless = suffix.is_empty();
     let path_slash = path.ends_with('/');
-    let mut url = vs::join(
-        &Value::list(vec![
-            Value::str(base.clone()),
-            Value::str(prefix),
-            Value::str(path),
-            Value::str(suffix),
-        ]),
-        Some("/"),
-        true,
-    );
+    // join merges the // a followed link may hold; with no origin before it, a leading // names a host.
+    let mut url = if followed {
+        let path = path.strip_prefix('/').unwrap_or(&path);
+        format!("{}/{}", base, if base.is_empty() { path.trim_start_matches('/') } else { path })
+    } else {
+        vs::join(
+            &Value::list(vec![
+                Value::str(base.clone()),
+                Value::str(prefix),
+                Value::str(path),
+                Value::str(suffix),
+            ]),
+            Some("/"),
+            true,
+        )
+    };
 
     // A route ending in a slash keeps it, as defined or as passed to direct(), for
     // Django, and a host with no path takes /, or luasocket reads a query as the host.

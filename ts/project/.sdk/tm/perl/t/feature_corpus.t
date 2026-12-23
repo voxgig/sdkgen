@@ -438,7 +438,7 @@ sub check_sent {
     or diag(join(' | ', @$sent));
   for my $i (0 .. $#$expect) {
     my $want = $expect->[$i];
-    my ($path, $rawquery) = split /\?/, ($sent->[$i] // '') =~ s{\A[a-z][a-z0-9+.-]*://[^/?#]*}{}ir, 2;
+    my ($path, $rawquery) = split /\?/, ($sent->[$i] // '') =~ s{\A(?:[a-z][a-z0-9+.-]*:)?//[^/?#]*}{}ir, 2;
     if (defined $want->{path}) {
       is($path =~ s{\A/+}{}r, $want->{path} =~ s{\A/+}{}r, "$label: request $i path");
     }

@@ -8834,6 +8834,41 @@ const CORPUS_FIXTURE: { feature: Record<string, any>, option: Record<string, any
             out: { last: { hasMore: false } },
           },
           {
+            name: 'a followed link keeps a double slash in its path',
+            feature: [{ name: 'paging', active: true }],
+            options: { base: 'http://corpus.test' },
+            ctrl: { paging: {} },
+            res: [
+              { status: 200, headers: { Link: '</corpus//items?page=2>; rel="next"' }, body: [] },
+              { status: 200, headers: { Link: '<more?page=3>; rel="next"' }, body: [] },
+              { status: 200, body: [] },
+            ],
+            op: [{ op: '#OP1' }, { op: '#OP1' }, { op: '#OP1' }],
+            sent: [
+              { query: { page: '1' } },
+              { path: '/corpus//items', query: { page: '2' } },
+              { path: '/corpus//more', query: { page: '3' } },
+            ],
+            out: { last: { hasMore: false } },
+          },
+          // With no origin in the base, a path that starts with // names a host.
+          {
+            name: 'a followed link names no host where the base has none',
+            feature: [{ name: 'paging', active: true }],
+            options: { base: '/corpus' },
+            ctrl: { paging: {} },
+            res: [
+              { status: 200, headers: { Link: '</.//elsewhere.test/page?page=2>; rel="next"' }, body: [] },
+              { status: 200, body: [] },
+            ],
+            op: [{ op: '#OP1' }, { op: '#OP1' }],
+            sent: [
+              { query: { page: '1' } },
+              { path: '/elsewhere.test/page', query: { page: '2' } },
+            ],
+            out: { last: { hasMore: false } },
+          },
+          {
             name: 'a Link to another origin ends the walk',
             feature: [{ name: 'paging', active: true }],
             ctrl: { paging: {} },

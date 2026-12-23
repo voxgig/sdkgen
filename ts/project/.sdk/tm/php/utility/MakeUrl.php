@@ -22,6 +22,10 @@ class ProjectNameMakeUrl
         }
 
         $url = \Voxgig\Struct\Struct::join([$spec->base, $spec->prefix, $spec->path, $spec->suffix], '/', true);
+        // join merges the // a followed link may hold; with no origin before it, a leading // names a host.
+        if ($spec->followed ?? false) {
+            $url = $spec->base . '/' . preg_replace('' === $spec->base ? '~^/+~' : '~^/~', '', $spec->path);
+        }
         $resmatch = [];
 
         // Sent with the request, never recorded as the entity's match.

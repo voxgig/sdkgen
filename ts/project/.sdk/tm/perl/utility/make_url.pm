@@ -28,6 +28,11 @@ $REGISTRY{make_url} = sub {
 
   my $url = Voxgig::Struct::join(
     [$spec->{base}, $spec->{prefix}, $spec->{path}, $spec->{suffix}], '/', 1);
+  # join merges the // a followed link may hold; with no origin before it, a leading // names a host.
+  if ($spec->{followed}) {
+    my $lead = '' eq $spec->{base} ? qr{\A/+} : qr{\A/};
+    $url = $spec->{base} . '/' . ($spec->{path} =~ s{$lead}{}r);
+  }
   my $resmatch = {};
 
   # Sent with the request, never recorded as the entity's match.

@@ -1260,6 +1260,11 @@ A link to another origin than the SDK's `base` is never followed: the
 record holds it as `foreign`, with `hasMore` false, so the walk ends there
 and the caller can see where the server pointed.
 
+The request keeps the link's path as the server wrote it, with any double
+slash in it. Where `base` names no host, as `/api` does in a web page, the URL
+starts with one slash however many the path starts with, because a browser
+reads `//other.example/items` as a URL on another host.
+
 After every list operation the record is written back into the call's
 control argument as `ctrl.paging`, so the object the caller passed in
 carries it once the call returns. Passing the same control object to the

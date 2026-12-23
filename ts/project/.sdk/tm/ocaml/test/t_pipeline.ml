@@ -365,6 +365,22 @@ let () =
          | _ -> failwith "body not string")
       | _ -> failwith "unexpected");
 
+  (* With no origin in the base, a path that starts with // names a host. *)
+  test "make_url.followed_link_is_sent_as_written_and_names_no_host" (fun () ->
+      let cl = client () in
+      List.iter (fun (base, path, url) ->
+          let ctx = mk_ctx cl "load" in
+          let sp = new_spec (jo [("base", Str base); ("path", Str path)]) in
+          sp.sp_followed <- true;
+          ctx.c_spec <- Some sp;
+          ctx.c_result <- Some (new_result (empty_map ()));
+          match cl.cl_utility.u_make_url ctx with
+          | (got, None) -> check_str path got url
+          | _ -> failwith "unexpected")
+        [("http://h", "/v1//a", "http://h/v1//a");
+         ("http://h", "//other.test/a", "http://h//other.test/a");
+         ("", "//other.test/a", "/other.test/a")]);
+
   test "json_read.surrogates" (fun () ->
       match Sdk_json.json_read {|"\ud83d\ude00 \ud83d \ude00 \ud83d\u0041 \u00e9\u2603"|} with
       | Str s -> check_str "a pair is one character, a lone half U+FFFD" s

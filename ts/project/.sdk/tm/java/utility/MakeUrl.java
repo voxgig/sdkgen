@@ -36,6 +36,10 @@ final class MakeUrl {
     joinParts.add(spec.path);
     joinParts.add(spec.suffix);
     String url = Struct.join(joinParts, "/", true);
+    // join merges the // a followed link may hold; with no origin before it, a leading // names a host.
+    if (spec.followed) {
+      url = spec.base + "/" + spec.path.replaceFirst(spec.base.isEmpty() ? "^/+" : "^/", "");
+    }
 
     // A route ending in a slash keeps it, as defined or as passed to direct(), for
     // Django, and a host with no path takes /, or luasocket reads a query as the host.
