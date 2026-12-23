@@ -263,7 +263,8 @@ function makeOptions(ctx) {
 
 
 // The over values on base, which it changes: maps merge at every depth, and
-// anything else, a list among them, replaces what is beneath it.
+// anything else, a list among them, replaces what is beneath it. A key is
+// read and defined as base's own, so `__proto__` stays a key.
 /**
  * @param {any} base
  * @param {any} over
@@ -274,7 +275,10 @@ function overlay(base, over) {
     return undefined === over ? base : over
   }
   for (const key of Object.keys(over)) {
-    base[key] = overlay(base[key], over[key])
+    const beneath = Object.prototype.hasOwnProperty.call(base, key) ? base[key] : undefined
+    Object.defineProperty(base, key, {
+      value: overlay(beneath, over[key]), writable: true, enumerable: true, configurable: true,
+    })
   }
   return base
 }

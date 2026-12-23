@@ -562,6 +562,27 @@ test('construction: a list replaces its default whole', () => {
 })
 
 
+// A caller's `__proto__` key is a key of its map, whether a default lies
+// beneath it or not, and writes onto no prototype.
+test('construction: a __proto__ key writes onto no prototype', () => {
+  const owned = () => JSON.parse('{"__proto__":{"polluted":"yes"}}')
+  const config = { ...CONFIG, options: JSON.parse(JSON.stringify(CONFIG.options)) }
+  place(config.options, pathOf('headers'), { 'x-probe': 'on' })
+  const given: any = owned()
+  place(given, pathOf('headers'), owned())
+  place(given, pathOf('auth.active'), false)
+  let code: any
+  try {
+    made(given, config)
+  } catch (err: any) {
+    code = err.code
+  }
+  const polluted = Object.prototype.hasOwnProperty.call(Object.prototype, 'polluted')
+  delete (Object.prototype as any).polluted
+  strictEqual(polluted, false, 'a __proto__ key wrote onto Object.prototype')
+  ok(null == code || 'options_invalid' === code, 'refused as ' + code)
+})
+
 // What one request of a client of these options carried.
 async function sentWith(options: any): Promise<string> {
   const seen: any[] = []
