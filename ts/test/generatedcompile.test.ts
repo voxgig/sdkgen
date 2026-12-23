@@ -10157,13 +10157,16 @@ describe('SDKs generated from real definitions, built without their credential',
 // py-data's data() builds its client the way the SDK's keyless construction
 // test does, through the same stub: created and sending no credential, or,
 // where the project requires the credential, refused by the SDK. Each of the
-// SDK's exemptions builds it in either project, so the SDK carries the
-// features they need.
-const DATA_EXEMPT = [
-  /keyless: auth off, sent 1 request, no credential/,
-  /keyless: test mode, built the client/,
-  /keyless: secrets, sent 1 request with the credential it held/,
-]
+// SDK's exemptions builds it in any project, so the SDK carries what they need;
+// secrets skips where no scheme reads a credential option for it to fill.
+function dataExempt(model: { public?: boolean }): RegExp[] {
+  return [
+    /keyless: auth off, sent 1 request, no credential/,
+    /keyless: test mode, built the client/,
+    model.public ? /keyless: skipped secrets, no scheme of this SDK reads a credential option/
+      : /keyless: secrets, sent 1 request with the credential it held/,
+  ]
+}
 
 describe('data() without a credential, as the SDK it wraps', () => {
 
@@ -10172,13 +10175,13 @@ describe('data() without a credential, as the SDK it wraps', () => {
   before(() => { tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-pydata-keyless-')) })
   after(() => { if ('' !== tmp) removeTree(tmp) })
 
-  for (const model of CREDNAME_MODELS.filter((m) => KEYLESS_MODELS.includes(m.name))) {
+  for (const model of CREDNAME_MODELS.filter((m) => KEYLESS_MODELS.includes(m.name) || m.public)) {
     test('py-data: data() without a credential, ' + model.name, async (t) => {
-      const cmd = pytest(['test/test_keyless.py', '-q', '-s'])
+      const cmd = pytest(['test/test_keyless.py', '-q', '-s', '-rs'])
       if (null == cmd) return t.skip('no python with pytest here')
       if (!probeOk(cmd.bin, ['-c', 'import pandas'])) return t.skip('no pandas for this python here')
 
-      const root = Path.join(tmp, model.required ? 'required' : 'open')
+      const root = Path.join(tmp, model.required ? 'required' : model.public ? 'public' : 'open')
       removeTree(root)
       await generateBeside(['py', 'py-data'], root, model.extra, ['test', 'log', 'secrets'])
       const ran = run(cmd.bin, cmd.args, Path.join(root, 'py-data'), cmd.env)
@@ -10190,7 +10193,7 @@ describe('data() without a credential, as the SDK it wraps', () => {
       ok(line.test(ran.out), 'py-data: data() did not report ' +
         (model.required ? 'refusing' : 'sending no credential for') +
         ' a client built without one (' + line.source + '):\n' + tail(ran.out))
-      for (const exempt of DATA_EXEMPT) {
+      for (const exempt of dataExempt(model)) {
         ok(exempt.test(ran.out), 'py-data: data() did not report ' + exempt.source + ':\n' + tail(ran.out))
       }
     })
@@ -11210,6 +11213,8 @@ type ConcurrencyLane = {
   target: string,
   runner: string,
   needs: string,
+  // The tree's name, where a target runs a second lane.
+  dir?: string,
   // What the suite races, when it is not both the cache and the registry.
   shares?: string,
   // Model source generated beside the fixture's.
@@ -11226,7 +11231,7 @@ type ConcurrencyLane = {
   report?: (sdkroot: string) => string,
   // A failure that names a missing toolchain capability rather than the SDK.
   unsupported?: RegExp,
-  // The first line of a race report, where a failure's message starts.
+  // The first line of a race report or a failed check, where a failure's message starts.
   race?: RegExp,
 }
 
@@ -11363,12 +11368,19 @@ function cppConcurrency(sdkroot: string, make: Command): SuiteRun {
       'cpp: the generated test does not build under ThreadSanitizer:\n' + tail(tsan.out))
   }
 
+  return cppConcurrencyPlain(sdkroot, make, why)
+}
+
+function cppConcurrencyPlain(sdkroot: string, make: Command, why?: string): SuiteRun {
+  const bin = Path.join('test', 'concurrency_test.out')
   // The SDK's Makefile rebuilds when the flags change; a make that kept no
   // record of them would take the sanitized binary as current.
   Fs.rmSync(Path.join(sdkroot, bin), { force: true })
-  const plain = run(make.bin, [...make.args, target], sdkroot, make.env, CPP_CONCURRENCY_TIMEOUT_MS)
+  const plain = run(make.bin, [...make.args, 'test/concurrency_test.out'], sdkroot, make.env,
+    CPP_CONCURRENCY_TIMEOUT_MS)
   ok(plain.ok, 'cpp: the generated test does not build:\n' + tail(plain.out))
-  return { build: 'plain', why, ran: run(bin, [], sdkroot, env, CPP_CONCURRENCY_TIMEOUT_MS) }
+  return { build: 'plain', why, ran: run(bin, [], sdkroot, { ...process.env, LIBC_FATAL_STDERR_: '1' },
+    CPP_CONCURRENCY_TIMEOUT_MS) }
 }
 
 const GO_CONCURRENCY_ARGS = ['-count=1', '-run', '^TestConcurrent', '-v', './test/']
@@ -11395,6 +11407,56 @@ function goConcurrency(sdkroot: string, go: Command): SuiteRun {
 const BASIC_AUTH_MODEL = `
 main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'header', name: 'Authorization' }
 `
+
+const CPP_CONCURRENCY_LANE: ConcurrencyLane = {
+  target: 'cpp',
+  runner: 'test/concurrency_test.cpp',
+  needs: 'make and a C++ compiler',
+  extra: BASIC_AUTH_MODEL,
+  command: () => {
+    const make = toolchain('make')
+    const cxx = cleanCxx()
+    return null == make || null == cxx ? null : { bin: make, args: ['-j2', 'CXX=' + cxx] }
+  },
+  exec: (sdkroot, make) => {
+    ok(Fs.readFileSync(Path.join(sdkroot, 'test', 'concurrency_test.cpp'), 'utf8')
+      .includes('"' + CPP_ROUNDS_ENV + '"'), 'cpp: the generated test reads no ' + CPP_ROUNDS_ENV)
+    return cppConcurrency(sdkroot, make)
+  },
+  every: true,
+  ran: [
+    /concurrency_test: 7 tests, 7 checks, 0 failures/,
+    /concurrency_test: ([1-9]\d*) of \1 requests carried the Basic pair/,
+    /concurrency_test: test mode: ([1-9]\d*) of \1 loads of \w+ succeeded/,
+    /concurrency_test: features: ran ([1-9]\d*) of \1$/m,
+  ],
+  race: CPP_TSAN_REPORT,
+}
+
+const OCAML_CONCURRENCY_LANE: ConcurrencyLane = {
+  target: 'ocaml',
+  runner: 'test/concurrency_test.ml',
+  needs: 'ocamlc with its threads library, make and a C compiler',
+  command: () => {
+    const ocamlc = toolchain('ocamlc')
+    const make = toolchain('make')
+    const cc = toolchain('cc') || toolchain('gcc')
+    return null == ocamlc || null == make || null == cc ? null
+      : { bin: make, args: ['CC=' + cc, 'OCAMLC=' + ocamlc, 'test-concurrency'] }
+  },
+  every: true,
+  // An hmac scheme, so the signing case has one to sign with.
+  extra: SIGNING_OFF,
+  ran: [
+    /^features: ran ([1-9]\d*) of \1$/m,
+    /^test mode: kept ([1-9]\d*) of \1 records$/m,
+    /^cache: max 0 answered 2 of 2 requests$/m,
+    /^signing: signed ([1-9]\d*) and resolved \1 of \1 requests, bought ([1-9]\d*) token\(s\) for \2 clients$/m,
+    /^purchase: ([1-9]\d*) of \1 first requests shared 1 failed purchase\(s\)$/m,
+    /concurrency_test: 8 passed, 0 failed/,
+  ],
+  unsupported: /Cannot find file .*threads\.cma/,
+}
 
 const CONCURRENCY_LANES: ConcurrencyLane[] = [
   {
@@ -11507,29 +11569,22 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     // report.
     ran: [/CONCURRENCY PASS 7 {2}FAIL 0/, /^features: ran ([1-9]\d*) of \1$/m],
   },
+  CPP_CONCURRENCY_LANE,
+  // Where no scheme takes the user and the pass, neither is registered. Not a
+  // race, so the plain build serves.
   {
-    target: 'cpp',
-    runner: 'test/concurrency_test.cpp',
-    needs: 'make and a C++ compiler',
-    extra: BASIC_AUTH_MODEL,
-    command: () => {
-      const make = toolchain('make')
-      const cxx = cleanCxx()
-      return null == make || null == cxx ? null : { bin: make, args: ['-j2', 'CXX=' + cxx] }
-    },
-    exec: (sdkroot, make) => {
-      ok(Fs.readFileSync(Path.join(sdkroot, 'test', 'concurrency_test.cpp'), 'utf8')
-        .includes('"' + CPP_ROUNDS_ENV + '"'), 'cpp: the generated test reads no ' + CPP_ROUNDS_ENV)
-      return cppConcurrency(sdkroot, make)
-    },
-    every: true,
+    ...CPP_CONCURRENCY_LANE,
+    dir: 'cpp-keyless',
+    shares: 'its operation cache and secret registry where the API declares no scheme',
+    extra: undefined,
+    exec: cppConcurrencyPlain,
     ran: [
       /concurrency_test: 7 tests, 7 checks, 0 failures/,
-      /concurrency_test: ([1-9]\d*) of \1 requests carried the Basic pair/,
+      /concurrency_test: 0 of [1-9]\d* requests carried the Basic pair/,
       /concurrency_test: test mode: ([1-9]\d*) of \1 loads of \w+ succeeded/,
       /concurrency_test: features: ran ([1-9]\d*) of \1$/m,
     ],
-    race: CPP_TSAN_REPORT,
+    race: /^ {2}FAIL \[/,
   },
   {
     target: 'py',
@@ -11636,29 +11691,23 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /Executed 5 tests, with 0 failures/,
     ],
   },
+  OCAML_CONCURRENCY_LANE,
+  // Keyless, with the test and log features alone: each case racing another
+  // feature's state skips, saying which.
   {
-    target: 'ocaml',
-    runner: 'test/concurrency_test.ml',
-    needs: 'ocamlc with its threads library, make and a C compiler',
-    command: () => {
-      const ocamlc = toolchain('ocamlc')
-      const make = toolchain('make')
-      const cc = toolchain('cc') || toolchain('gcc')
-      return null == ocamlc || null == make || null == cc ? null
-        : { bin: make, args: ['CC=' + cc, 'OCAMLC=' + ocamlc, 'test-concurrency'] }
-    },
-    every: true,
-    // An hmac scheme, so the signing case has one to sign with.
-    extra: SIGNING_OFF,
+    ...OCAML_CONCURRENCY_LANE,
+    dir: 'ocaml-minimal',
+    shares: 'its state in a keyless SDK of the test and log features',
+    every: false,
+    extra: undefined,
     ran: [
       /^features: ran ([1-9]\d*) of \1$/m,
       /^test mode: kept ([1-9]\d*) of \1 records$/m,
-      /^cache: max 0 answered 2 of 2 requests$/m,
-      /^signing: signed ([1-9]\d*) and resolved \1 of \1 requests, bought ([1-9]\d*) token\(s\) for \2 clients$/m,
-      /^purchase: ([1-9]\d*) of \1 first requests shared 1 failed purchase\(s\)$/m,
+      /^cache: skipped, this SDK lacks the cache feature$/m,
+      /^signing: skipped, this SDK lacks the hmac or the secrets feature$/m,
+      /^purchase: skipped, this SDK lacks the hmac or the secrets feature$/m,
       /concurrency_test: 8 passed, 0 failed/,
     ],
-    unsupported: /Cannot find file .*threads\.cma/,
   },
 ]
 
@@ -11679,7 +11728,7 @@ describe('concurrent requests on one client share its state', () => {
     test(lane.target + ': concurrent requests on one client share ' +
       (lane.shares ?? 'its operation cache and secret registry'),
       async (t) => {
-        const sdkroot = Path.join(tmp, lane.target)
+        const sdkroot = Path.join(tmp, lane.dir ?? lane.target)
         const files = await generateTo(lane.target, sdkroot, lane.extra,
           true === lane.every ? FULLSET_FEATURES : undefined)
 
@@ -20060,11 +20109,15 @@ describe('the binary feature runs from a generated SDK', () => {
 const C_TRANSPORT_LINE = /transport: (\d+) checks, (\d+) failed/
 
 const C_TRANSPORT_MODELS = [
-  { name: 'beside HTTP Basic, which its uploads pin', dir: 'basic', extra: SIGNING_ON, unkeyed: false },
-  { name: 'alone, where its uploads skip', dir: 'alone', extra: SIGNING_ONLY, unkeyed: true },
+  { name: 'where a signing primary stands beside HTTP Basic, which its uploads pin', dir: 'basic',
+    extra: SIGNING_ON, unkeyed: false },
+  { name: 'where a signing primary stands alone, where its uploads skip', dir: 'alone',
+    extra: SIGNING_ONLY, unkeyed: true },
+  // Where no option takes the secret, the suite registers it as a clean value.
+  { name: 'where the API declares no scheme', dir: 'keyless', extra: '', unkeyed: false },
 ]
 
-describe('the c transport suite runs where the primary signs', () => {
+describe('the c transport suite runs whatever the primary scheme', () => {
 
   let tmp = ''
 
@@ -20077,7 +20130,7 @@ describe('the c transport suite runs where the primary signs', () => {
   })
 
   for (const model of C_TRANSPORT_MODELS) {
-    test('c: the transport suite passes where a signing primary stands ' + model.name, async (t) => {
+    test('c: the transport suite passes ' + model.name, async (t) => {
       const make = toolchain('make')
       const cc = cCompiler()
       const sh = toolchain('sh')
@@ -20091,8 +20144,7 @@ describe('the c transport suite runs where the primary signs', () => {
       ok(built.ok, 'c: the transport suite does not build:\n' + tail(built.out))
 
       const ran = run(sh, ['-c', './tests/transport_test.out'], sdkroot)
-      ok(ran.ok, 'c: the transport suite FAILED where a signing primary stands ' + model.name +
-        ':\n' + failedTail(ran.out))
+      ok(ran.ok, 'c: the transport suite FAILED ' + model.name + ':\n' + failedTail(ran.out))
       const line = ran.out.match(C_TRANSPORT_LINE)
       ok(null != line && 0 < Number(line[1]) && 0 === Number(line[2]),
         'c: the transport suite did not report a clean run:\n' + tail(ran.out))

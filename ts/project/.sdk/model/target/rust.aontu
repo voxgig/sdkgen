@@ -18,6 +18,8 @@ main: kit: target: rust: {
 
   superseded: [
     'tests/struct_runner/mod.rs'
+    'tests/{entity}_entity_test.rs'
+    'tests/{entity}_direct_test.rs'
   ]
 
   deps: &: {

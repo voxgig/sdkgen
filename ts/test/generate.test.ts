@@ -25,6 +25,7 @@ import {
   stageAlias, CREATE_ONLY_ENTITY, quotedRoute, QUOTED_SEGMENT, QUOTED_LIST_PATH, QUOTED_QUERY, QUOTED_EXAMPLE,
   bundledLanguage, wideModel, WIDE_WIDTHS,
 } from './generateharness'
+import { supersededPaths } from '../dist/action/doctor.js'
 import { CODEC_MODEL, FILE_ALONE_MODEL } from './codeccases'
 import { optionUtility } from './featureharness'
 import { test } from './testpart'
@@ -880,6 +881,21 @@ describe('generate', () => {
 
     for (const target of targets) {
       ok(0 < filesFor(out, target).length, target + ': generated no files')
+    }
+  })
+
+
+  // `doctor prune` deletes what a target's model names as superseded.
+  test('no target names a file it generates as superseded', async () => {
+    const targets = [...sdkTargets(), ...NON_SDK_TARGETS]
+    const model = makeModel(targets)
+    const out = await generate(targets)
+
+    for (const target of targets) {
+      const written = new Set(filesFor(out, target).map(([p]) => p.slice(target.length + 1)))
+      const retired = supersededPaths(model, model.main[KIT].target[target])
+      deepStrictEqual(retired.filter((p: string) => written.has(p)), [],
+        target + ': doctor prune would delete what generation writes')
     }
   })
 
@@ -7845,6 +7861,20 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       ok(/^use crate::common::\*;$/m.test(src) && !/^mod common;$/m.test(src),
         'rust: ' + path + ' does not reach the shared helpers through the crate root')
     }
+  })
+
+
+  // Cargo builds each file directly under tests/ as a crate of its own, so
+  // doctor reports an entity test left there.
+  test('rust: an entity test left directly under tests/ is superseded', async () => {
+    const model = makeModel(['rust'])
+    const retired = supersededPaths(model, model.main[KIT].target.rust)
+    const moved = filesFor(await generate(['rust']), 'rust').map(([p]) => p.slice('rust/'.length))
+      .filter((p) => /^tests\/entity\/[^/]+\.rs$/.test(p) && !p.endsWith('/main.rs'))
+      .map((p) => p.replace(/^tests\/entity\//, 'tests/'))
+    ok(0 < moved.length, 'rust: no entity or direct test under tests/entity/')
+    deepStrictEqual(moved.filter((p) => !retired.includes(p)), [],
+      'rust: doctor does not report these entity tests left directly under tests/')
   })
 
 

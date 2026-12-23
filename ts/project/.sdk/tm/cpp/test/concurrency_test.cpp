@@ -330,9 +330,11 @@ static void concurrent_basic_requests_survive_registration() {
                   std::to_string(rsent) + " requests carried the Basic pair");
       return;
     }
-    // The pass is an option only where the scheme binds a second slot.
-    std::vector<std::string> known{BASIC_USER};
-    if (1 < sdktest::slotIds(sdktest::primary()).size()) known.push_back(BASIC_PASS);
+    // The user and the pass are options only where the scheme binds their slots.
+    std::vector<std::string> bound = sdktest::slotIds(sdktest::primary());
+    std::vector<std::string> known;
+    if (0 < bound.size()) known.push_back(BASIC_USER);
+    if (1 < bound.size()) known.push_back(BASIC_PASS);
     if (0 < rpaired) known.push_back(pair);
     std::string raw = unmaskedSecret(utility, root, r, 1, known);
     if (!raw.empty()) {

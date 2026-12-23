@@ -70,6 +70,7 @@
       "the test, telemetry and metrics features do what their reference says": 12,
       "the transport suite passes where a signing primary stands alone, where its uploads skip": 19,
       "the transport suite passes where a signing primary stands beside HTTP Basic, which its uploads pin": 19,
+      "the transport suite passes where the API declares no scheme": 19,
       "two generated SDKs link into one program": 21
     }
   },
@@ -149,6 +150,7 @@
       "codec lane under bearer auth: the credential reaches the API alone": 69,
       "codec lane: every body point round-trips through a listener": 70,
       "concurrent requests on one client share its operation cache and secret registry": 112,
+      "concurrent requests on one client share its operation cache and secret registry where the API declares no scheme": 112,
       "every test of the hmac suite runs and passes": 127,
       "file flow lane: every file step runs": 68,
       "make test passes": 347,
