@@ -8,7 +8,8 @@ the points P1 settled as it was built, and 2026-12-10 by R39 and R40, on
 apidef's next major as it was built, and by the point P2 settled as it was
 built, and 2026-12-17 by R41 and R42, on the canonical release, and
 2026-12-22 by R43 and R44, on two points left open as it was built, and
-2026-12-23 by R45 to R47, on station). The
+2026-12-23 by R45 to R47, on station, and by R48 and R49, on the
+release). The
 packages are built in the
 order of section 11, starting with P1. Checked
 against sdkgen `main` at 3b14ad14 (4.60.0) and apidef `main` at 3edaf0d
@@ -1249,6 +1250,8 @@ answer recommended.
 | R45 | When is station reworked for the SDKs that read their options once, which lost its credential delivery from 4.67.0? | Now, beside 5.0.0, which does not wait for it. |
 | R46 | Which design does station's rework follow? | The assessment's recommended answer to each of its thirteen questions. |
 | R47 | Where do the two changes station needs from the generator go: the wording of the README's station section, and an active `station` feature's exemption from the opt-in credential refusal and the credential mark's ending? | A minor after 5.0.0, beside station's typescript port. |
+| R48 | Does main's unreleased work since 4.80.1 go out as 4.81.0 before 5.0.0, or in 5.0.0? | As 4.81.0, first, so docgen can take it on sdkgen 4; 5.0.0 merges it. 4.81.0 was published while the question was open. |
+| R49 | Once the last fixes are in, does 5.0.0 wait for another word? | No: it is released once the pull request's checks pass and the nightly shows nothing new. |
 
 What the rulings changed, against the draft:
 
@@ -1377,6 +1380,15 @@ R45 to R47 were given on 2026-12-23, on an assessment of station against
   the key stays out of `prepare()` and names a second credential, and the
   opt-in credential refusal and the credential mark's ending treat an
   active `station` feature as they treat `secrets`.
+
+R48 and R49 were given on 2026-12-23, on the release:
+
+- **R48** sends main's work since 4.80.1, a target's `feature.carries` and
+  its language's `example.bind`, out as 4.81.0 before 5.0.0, so docgen can
+  take it on sdkgen 4. It was published from main while the question was
+  open, and 5.0.0 merges it.
+- **R49** releases 5.0.0 once its last fixes pass the pull request's checks
+  and the nightly shows nothing new, without a further word.
 
 Three things said with the questions need correcting. The question on
 reach said that some 35 of the feature options are camel case: the count
