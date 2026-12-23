@@ -2394,7 +2394,7 @@ src/cmp/swift/ReadmeTopTest_swift.ts 630b01f09f35
 src/cmp/swift/Schema_swift.ts c3296ddea0a9
 src/cmp/swift/SdkError_swift.ts eb21c3a56459
 src/cmp/swift/TestClean_swift.ts cd9bfd84842b
-src/cmp/swift/TestDirect_swift.ts 3d1cf50ec523
+src/cmp/swift/TestDirect_swift.ts bf04792863cf
 src/cmp/swift/TestEntity_swift.ts 57073d98b9a7
 src/cmp/swift/Test_swift.ts 4d8e9b8155ce
 src/cmp/swift/Wording_swift.ts 01b87c096fe2
