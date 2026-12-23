@@ -86,6 +86,13 @@ with `main: kit: feature: <name>: config: options: active: true`, which the
 bundled default `*false | boolean` gives way to. An added but inactive
 feature is not even instantiated: it costs nothing.
 
+The project's own model changes any other default the same way, and a list
+it sets replaces the bundled list whole:
+
+```aontu
+main: kit: feature: retry: config: options: { retries: 5, statuses: [503] }
+```
+
 Every key is checked against the feature's declared options when the
 client is constructed. A key the feature does not declare, such as a
 misspelled `retires`, refuses construction with an error that names it. A

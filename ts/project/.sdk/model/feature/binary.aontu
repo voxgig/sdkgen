@@ -13,29 +13,29 @@ main: kit: feature: binary: {
 
   config: {
     options: {
-      active: false
+      active: *false | boolean
       # refuse every download of bytes when false, before any request
-      read: true
+      read: *true | boolean
       # refuse every upload of bytes when false, before any request
-      write: true
+      write: *true | boolean
       # cap on a download whose length the server does not declare
-      maxBytes: 1073741824
+      maxBytes: *1073741824 | number
       # refuse a download that offers no SHA-256 or SHA-512 digest
-      requireDigest: false
+      requireDigest: *false | boolean
       # ask for the bytes as stored, and refuse a compressed answer
-      identity: true
+      identity: *true | boolean
       hosts: []
-      connect: 10000
-      idle: 30000
-      attempts: 5
-      restart: true
+      connect: *10000 | number
+      idle: *30000 | number
+      attempts: *5 | number
+      restart: *true | boolean
       # an upload session's appends: the driver is the feature's own, and
       # each wire dialect is a plugin chosen by the session entity's model fact
       session: {
         # bytes per append; a server's declared maximum lowers it
-        chunk: 8388608
+        chunk: *8388608 | number
         # appends that fail in a row before send() gives up
-        attempts: 5
+        attempts: *5 | number
       }
     }
   }

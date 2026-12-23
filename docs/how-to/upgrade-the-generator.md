@@ -5116,6 +5116,20 @@ Five feature options are lists that name what the feature acts on: `methods` of
 default, so `methods: []` still cached each `GET`. It now names none, as in
 every other target. Leave the option out where you want its default.
 
+### Change a feature's defaults in your own model
+
+A project can now set any default of a bundled feature under
+`main: kit: feature: <name>: config: options:` in its own model, and a list
+it sets replaces the bundled list whole. Before, generation stopped with
+`Cannot unify values` on nearly every number, string and boolean set there,
+the `active` of `binary` included.
+
+A list was worse, because nothing said that it had no effect: one that
+matched the start of the bundled list was read as the bundled list. A model
+that sets `statuses: [408, 425]` for `retry`, for example, now retries those
+two alone. If your model sets a list for `cache`, `debug`, `idempotency`,
+`retry` or `secrets`, check that it names everything you want.
+
 ### Pass a `logger` to the `log` feature in `zig`
 
 The `zig` target ignored the `log` feature's `logger` option and wrote its line

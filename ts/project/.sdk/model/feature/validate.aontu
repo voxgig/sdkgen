@@ -15,17 +15,17 @@ main: kit: feature: validate: {
     options: {
       active: *false | boolean
 
-      request: true
+      request: *true | boolean
 
-      response: false
+      response: *false | boolean
 
       # Reject keys the model does not declare. The generated specs are
       # `$OPEN`, because apidef records the properties a spec declared and
       # that is not a promise the payload carries nothing else; `strict`
       # drops the `$OPEN` marker at init and closes them.
-      strict: false
+      strict: *false | boolean
 
-      mode: 'throw'
+      mode: *'throw' | string
     }
 
     optspec: {
