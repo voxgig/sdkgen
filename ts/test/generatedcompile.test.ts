@@ -4094,6 +4094,35 @@ echo get_class($client->ContactsField(null)), ' ',
   })
 
 
+  // These stream tests are templates, so they pick their entity as they run.
+  // Alarm sorts first and lists only through actions, as enumeration does,
+  // alone in its SDK.
+  const STREAM_PICKS: [string, string, boolean][] = [
+    ['alarm', ROUTING_MODEL.replace(/signal/g, 'alarm').replace(/Signal/g, 'Alarm'), true],
+    ['enumeration', actionList(), false],
+  ]
+
+  for (const target of ['perl', 'elixir']) {
+    test(target + ': the stream test runs on a list a bare call reaches, or says there is none', async (t) => {
+      const perl = toolchain('perl')
+      const cmd = 'elixir' === target ? mixTest([Path.join('test', 'stream_test.exs')]) :
+        null == perl || !probeOk(perl, ['-MTest::More', '-e', '1']) ? null :
+          { bin: perl, args: ['-Ilib', 't/stream.t'], env: process.env }
+      if (null == cmd) return t.skip('no usable ' + target + ' toolchain here')
+
+      for (const [first, model, reached] of STREAM_PICKS) {
+        const root = Path.join(tmp, target + '-stream-' + first)
+        await generateTo(target, root, model, ['test', 'log', 'streaming'])
+        const ran = run(cmd.bin, cmd.args, root, cmd.env)
+        if (ran.unlaunchable || ran.timedOut) return t.skip(target + ': ' + tail(ran.out, 3))
+        ok(ran.ok, target + ': the stream test failed where ' + first + ' sorts first:\n' + tail(ran.out))
+        strictEqual(/no entity in this SDK has a list a bare call reaches/.test(ran.out), !reached,
+          target + ': ' + first + ':\n' + tail(ran.out))
+      }
+    })
+  }
+
+
   // The timeout feature runs each fetch in a future, whose pool keeps the JVM
   // alive for a minute after its last task unless the run exits.
   test('clojure: a passing run exits as soon as it reports', async (t) => {
@@ -4470,7 +4499,20 @@ function failedTail(out: string, lines = 60): string {
       i += 15
     }
   }
+  named.push(...goSaid(all))
   return (0 === named.length ? '' : named.join('\n') + '\n[...]\n') + tail(out, lines)
+}
+
+
+// go -v prints what a case said under its RUN line, far above its verdict.
+function goSaid(all: string[]): string[] {
+  const failed = new Set(all.map((line) => /^\s*--- FAIL: (\S+)/.exec(line)?.[1]))
+  let name: string | undefined
+  return all.filter((line) => {
+    const mark = /^\s*(?:=== \w+\s+(\S+)|---)/.exec(line)
+    if (null != mark) name = mark[1]
+    return null == mark && null != name && failed.has(name) && '' !== line.trim()
+  }).slice(0, 80)
 }
 
 
@@ -19541,12 +19583,30 @@ describe('the binary feature runs from a generated SDK', () => {
     if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
   })
 
+  test('a failed go case is shown with what it said, which the tail misses', () => {
+    const said = '    binary_test.go:918: the transfer record is still retained'
+    const passed = (n: number) => ['=== RUN   TestBinary/scan.update:_case_' + n,
+      '    binary_test.go:300: case ' + n + ' said this']
+    const out = ['=== RUN   TestBinary', '=== RUN   TestBinary/scan.update:_Info()', said,
+      ...Array.from({ length: 80 }, (_, n) => passed(n)).flat(),
+      'binary: ran 81 case(s), 1 failed',
+      '--- FAIL: TestBinary (3.12s)',
+      '    --- FAIL: TestBinary/scan.update:_Info() (1.02s)',
+      ...Array.from({ length: 80 }, (_, n) => '    --- PASS: TestBinary/scan.update:_case_' + n + ' (0.00s)'),
+      'FAIL'].join('\n')
+    ok(!tail(out, 60).includes(said))
+    const shown = failedTail(out)
+    ok(shown.includes(said), shown)
+    ok(!shown.includes('case 3 said this'), shown)
+  })
+
+
   for (const lane of BINARY_LANES) {
     test(lane.target + ': binary lane: every slot moves through the feature', async (t) => {
       const sdkroot = Path.join(tmp, lane.target)
       const files = await generateTo(lane.target, sdkroot,
         binaryModel(lanePlugins(lane.target), SESSION_TARGETS.includes(lane.target)) +
-          mixed(lane.target), ['test', 'log', 'binary'])
+          mixed(lane.target), ['test', 'log', 'binary', 'netsim'])
 
       ok(null != files[lane.runner], 'the binary suite was not generated into the SDK: expected ' +
         lane.runner + ' among ' + Object.keys(files).length + ' files')

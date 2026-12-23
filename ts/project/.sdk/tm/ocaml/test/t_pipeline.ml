@@ -369,6 +369,12 @@ let () =
          | _ -> failwith "body not string")
       | _ -> failwith "unexpected");
 
+  test "json_read.surrogates" (fun () ->
+      match Sdk_json.json_read {|"\ud83d\ude00 \ud83d \ude00 \ud83d\u0041 \u00e9\u2603"|} with
+      | Str s -> check_str "a pair is one character, a lone half U+FFFD" s
+                   "\u{1F600} \u{FFFD} \u{FFFD} \u{FFFD}A \u{E9}\u{2603}"
+      | _ -> failwith "not a string");
+
   test "done.returns_resdata_on_success" (fun () ->
       let cl = client () in
       let ctx = mk_ctx cl "load" in
