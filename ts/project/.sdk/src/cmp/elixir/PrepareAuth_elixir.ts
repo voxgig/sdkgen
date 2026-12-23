@@ -139,17 +139,17 @@ ${header ? `
       # attempt.
       if ${header ? 'own or ' : ''}O.option(ctx, O.entry("auth.active")) == false${spec.signed
         ? ' or\n           "hmac" == S.getprop(scheme, "kind")' : ''} do
-        ${header ? 'unless own, do: ' : ''}${clear('@cred_name')}
-        ${exitMark(header, spec.signed)}
+${header ? '' : `        ${clear('@cred_name')}
+`}        ${exitMark(header, spec.signed)}
         {spec, nil}
       else
         name = auth_name(ctx)
-
+${header ? '' : `
         # A credential left under the declared name would travel beside the renamed one.
         if name != @cred_name do
           ${clear('@cred_name')}
         end
-
+`}
         cred = O.slot_option(ctx, scheme)
 
 `
@@ -163,9 +163,7 @@ ${header ? `
           none = not is_binary(cred) or cred == ""
           no_pass = not is_binary(pass) or pass == ""
 
-          if none do
-            S.delprop(headers, name)
-          else
+          if not none do
             ap = O.option(ctx, O.entry("auth.prefix"))
             auth_prefix = if is_binary(ap), do: ap, else: ""
             b64 = Base.encode64(cred <> ":" <> if(no_pass, do: "", else: pass))
@@ -173,6 +171,7 @@ ${header ? `
             # own registration covers.
             ${spec.Name}.Utility.clean_add(ctx, b64)
             hv = if auth_prefix != "", do: auth_prefix <> " " <> b64, else: b64
+            unspell(headers, name, ctx)
             S.setprop(headers, name, hv)
           end
 
@@ -199,9 +198,10 @@ function place(spec: AuthSpec, clear: string): string {
 
         if sent do
 `
-  const unguard = `        else
+  // A header under the scheme's name is the caller's, and goes out.
+  const unguard = ('query' === spec.where || 'cookie' === spec.where ? `        else
           ${clear}
-        end
+` : '') + `        end
 
         credential_mark(ctx, sent)
 `
@@ -229,6 +229,7 @@ function place(spec: AuthSpec, clear: string): string {
           cred_val = if is_binary(cred), do: cred, else: ""
           # Empty prefix (raw apiKey credential) must not add a leading space.
           hv = if auth_prefix != "", do: auth_prefix <> " " <> cred_val, else: cred_val
+          unspell(headers, name, ctx)
           S.setprop(headers, name, hv)
 ` + unguard
 }
@@ -254,8 +255,8 @@ function helpers(spec: AuthSpec): string {
 `
 
   const header = 'header' === spec.where
-  const mark = (!header ? '' : `  # A header the caller set under the scheme's name in another case is not
-  # cleared, and goes out.
+  const mark = (!header ? '' : `  # A header the caller set under the scheme's name, in any case, goes out
+  # where no credential is placed, and is replaced where one is.
   defp own_spelled?(headers, ctx) do
     named = [@cred_name, auth_name(ctx)]
     S.ismap(headers) and Enum.any?(S.keysof(headers), &(String.downcase(&1) in named))
@@ -328,6 +329,16 @@ function helpers(spec: AuthSpec): string {
     own = args ++ given
     Enum.each(own, fn val -> ${spec.Name}.Utility.clean_add(ctx, S.stringify(val)) end)
     own != []
+  end
+
+  # The credential placed replaces the caller's header under either name,
+  # whatever its case, so the request carries one spelling.
+  defp unspell(headers, name, ctx) do
+    named = [@cred_name, auth_name(ctx)]
+
+    for key <- S.keysof(headers), key != name and String.downcase(key) in named do
+      S.delprop(headers, key)
+    end
   end
 
 `

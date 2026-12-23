@@ -61,16 +61,16 @@ defmodule ProjectName.ConstructionTest do
     needs = listed(S.getprop(scheme, "needs")) || listed(S.getprop(config, "needs")) || []
     configured = Omni.credentialed?(options)
 
-    # What the transport was given last, by lower-cased name.
-    {:ok, given} = Agent.start_link(fn -> %{} end)
+    # What the transport was given last, each header by its lower-cased name.
+    {:ok, given} = Agent.start_link(fn -> [] end)
 
     fetcher = fn _ctx, _url, fetchdef ->
       headers = S.getprop(fetchdef, "headers")
 
       Agent.update(given, fn _ ->
         if S.ismap(headers),
-          do: Map.new(S.keysof(headers), &{String.downcase(&1), S.getprop(headers, &1)}),
-          else: %{}
+          do: Enum.map(S.keysof(headers), &{String.downcase(&1), S.getprop(headers, &1)}),
+          else: []
       end)
 
       {S.jm(["status", 401, "statusText", "Unauthorized",
@@ -132,18 +132,19 @@ defmodule ProjectName.ConstructionTest do
           IO.puts("keyless: 401 with auth off says so")
         end
 
-        keyed =
-          answer.(
-            if [] != needs,
-              do: Enum.flat_map(needs, &[Omni.home_of(&1), "k1"]),
-              else: Enum.flat_map(List.wrap(O.slot_id(scheme)), &[Omni.id_home(&1), "k1"])
-          )
+        keys =
+          if [] != needs,
+            do: Enum.flat_map(needs, &[Omni.home_of(&1), "k1"]),
+            else: Enum.flat_map(List.wrap(O.slot_id(scheme)), &[Omni.id_home(&1), "k1"])
 
+        keyed = answer.(keys)
         assert bare == keyed
         IO.puts("keyless: 401 with a credential reads " <> keyed)
 
-        # The caller's own header under the scheme's name, its first letter upper
-        # case: where it went out, the refusal names no option.
+        # The caller's own header under the scheme's name, in lower case and with
+        # its first letter upper case: it goes out where the client places no
+        # credential and gives way to the one it places, the transport is given
+        # one spelling, and the refusal names no option.
         auth = map_or(S.getprop(scheme, "auth"), map_or(S.getprop(options, "auth"), S.jm([])))
         # The config omits the name where it is the default.
         lower =
@@ -164,23 +165,29 @@ defmodule ProjectName.ConstructionTest do
 
           true ->
             {first, rest} = String.split_at(lower, 1)
-            own = String.upcase(first) <> rest
 
             tally =
-              Enum.reduce([[], ["auth", Omni.auth_off()]], %{sent: 0, read: 0, removed: 0}, fn off, tally ->
-                said = answer.(["headers", S.jm([own, "OWN01"])] ++ off)
+              for own <- [lower, String.upcase(first) <> rest],
+                  {shape, extra} <- [{0, []}, {1, ["auth", Omni.auth_off()]}, {2, keys}],
+                  reduce: %{sent: 0, replaced: 0, read: 0} do
+                tally ->
+                  said = answer.(["headers", S.jm([own, "OWN01"])] ++ extra)
+                  values = for {^lower, value} <- Agent.get(given, & &1), do: value
+                  at = "#{own}, shape #{shape}"
+                  assert 1 == length(values), at <> ": the transport was given " <> inspect(values)
+                  assert bare == said, at <> ": the refusal reads " <> said
 
-                if "OWN01" == Agent.get(given, &Map.get(&1, lower)) do
-                  assert bare == said, own <> " went out, yet the refusal reads: " <> said
-                  %{tally | sent: tally.sent + 1, read: tally.read + 1}
-                else
-                  assert [] == needs or String.starts_with?(said, bare <> ": "), said
-                  %{tally | removed: tally.removed + 1}
-                end
-              end)
+                  if 2 == shape do
+                    assert ["OWN01"] != values, own <> " was not replaced by the credential"
+                    %{tally | replaced: tally.replaced + 1, read: tally.read + 1}
+                  else
+                    assert ["OWN01"] == values, at <> ": the caller's own header did not go out"
+                    %{tally | sent: tally.sent + 1, read: tally.read + 1}
+                  end
+              end
 
-            IO.puts("keyless: 401 with the caller's own header: sent #{tally.sent}, bare #{tally.read}" <>
-                      if(tally.removed > 0, do: ", removed #{tally.removed}", else: ""))
+            IO.puts("keyless: 401 with the caller's own header: sent #{tally.sent}, " <>
+                      "replaced #{tally.replaced}, bare #{tally.read}")
         end
     end
   end

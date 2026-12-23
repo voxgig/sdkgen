@@ -184,7 +184,12 @@ defmodule ProjectName.SecretsTest do
            [%{url: url, auth: auth, values: values, body: S.getprop(fetchdef, "body"),
               redirect: S.getprop(fetchdef, "redirect"),
               ctype: if(S.ismap(headers), do: S.getprop(headers, "content-type")),
-              authz: if(S.ismap(headers), do: S.getprop(headers, "authorization"))}]})
+              authz: if(S.ismap(headers), do: S.getprop(headers, "authorization")),
+              headers:
+                if(S.ismap(headers),
+                  do: Enum.map(S.keysof(headers), &{&1, to_string(S.getprop(headers, &1))}),
+                  else: []
+                )}]})
 
       if String.ends_with?(url, "/" <> path) do
         [{:issued, i}] = :ets.lookup(t, :issued)
@@ -1637,6 +1642,106 @@ defmodule ProjectName.SecretsTest do
         "\nsecrets: client credentials grant bought #{bought} token(s), renewed #{refusal} on a " <>
           "refusal and #{expiry} on expiry, refused #{getonly} under GET-only, #{leaks} leak(s)"
       )
+    end
+  end
+
+  # A call passing its own credential header sends that value, as
+  # prepare_auth leaves it, in either case of the name: the feature neither
+  # replaces nor removes it, whatever the chain resolves, and its refusal
+  # buys no token.
+  describe "secrets own header" do
+    if @noauth, do: @describetag(skip: @noauth)
+    if @keyless, do: @describetag(skip: @keyless)
+
+    test "the call's own credential header goes out as set" do
+      if @credin != "header" do
+        IO.puts("SKIP the call's own header: the credential travels in the " <> @credin)
+      else
+        name = credname()
+        {first, rest} = String.split_at(name, 1)
+
+        # Each chain: what the environment holds, the feature's options and
+        # what the API answers.
+        chains = [
+          {"off", [], S.jm(["secrets", S.jm(["active", false])]), [200]},
+          {"empty", [], envchain(), [200]},
+          {"resolved", [{@credkey, "CHAINKEY01"}], envchain(), [200]},
+          {"refused", [{"REFRESH_TOKEN", "REFRESH01"}],
+           envchain([{"name", "refresh_token"}, {"exchange", S.jm(["active", true])}]), [401, 200]}
+        ]
+
+        sent =
+          for spelled <- [name, String.upcase(first) <> rest], {chain, env, fopts, statuses} <- chains do
+            Enum.each(env, fn {k, v} -> System.put_env(@envprefix <> k, v) end)
+            r = recorder(%{api: statuses})
+
+            ProjectName.direct(sdk(r, [{"feature", fopts}]),
+              S.jm(["path", "/thing", "ctrl", S.jm(["headers", S.jm([spelled, "OWN01"])])]))
+
+            Enum.each(env, fn {k, _v} -> System.delete_env(@envprefix <> k) end)
+            at = "chain " <> chain <> ", header " <> spelled
+
+            if chain == "refused",
+              do:
+                assert({length(api(r)), length(token(r))} == {1, 1},
+                  at <> ": a refusal of the call's own credential is not retried")
+
+            for call <- api(r) do
+              own = for {k, v} <- call.headers, String.downcase(k) == name, do: v
+              assert own == ["OWN01"], at <> ": the call's own credential did not go out alone"
+              own
+            end
+          end
+          |> Enum.concat()
+
+        assert sent != [], "no request reached the wire"
+        IO.puts("\nsecrets: the call's own header kept on #{length(sent)} of #{length(sent)} request(s)")
+      end
+    end
+  end
+
+  # Under a scheme that signs, the signature is the credential: the feature
+  # places no header of its own beside it, so the key goes out only in the
+  # signature's own header.
+  describe "secrets under a signing scheme" do
+    test "the key goes out in the signature alone" do
+      if not ProjectName.Omni.signs?() do
+        IO.puts("SKIP a signing scheme: a client of these options does not sign")
+      else
+        r = recorder()
+
+        opts =
+          S.jm([
+            "base", @base,
+            "allow", S.jm(["op", allowed()]),
+            "system", S.jm(["fetch", r.fetch]),
+            "feature", secrets([])
+          ])
+
+        opts = ProjectName.Omni.bound(opts, key: "SIGNKEY01", pass: "SIGNSECRET01")
+        client = ProjectName.new(ProjectName.Omni.at_path(ProjectName.Omni.signed(opts)))
+        header = String.downcase(to_string(S.getpath(ProjectName.Omni.scheme_of(), "hmac.header")))
+
+        ProjectName.direct(client, S.jm(["path", "/thing"]))
+
+        beside =
+          for call <- api(r), {k, v} <- call.headers, String.downcase(k) != header,
+              String.downcase(k) == "authorization" or String.contains?(v, "SIGNKEY01"),
+              do: k
+
+        for call <- api(r) do
+          assert Enum.any?(call.headers, fn {k, _v} -> String.downcase(k) == header end),
+                 "the request carries no signature in " <> header
+        end
+
+        assert api(r) != [], "no request reached the wire"
+        assert beside == [], "a header beside the signature carried the key: " <> inspect(beside)
+
+        IO.puts(
+          "\nsecrets: signed #{length(api(r))} request(s) in #{header}, " <>
+            "#{length(beside)} credential header(s) beside it"
+        )
+      end
     end
   end
 

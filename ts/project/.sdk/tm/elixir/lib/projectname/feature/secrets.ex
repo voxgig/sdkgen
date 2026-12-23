@@ -621,11 +621,14 @@ defmodule ProjectName.Feature.Secrets do
           # prepare_auth placed the option's; the chain-resolved value
           # lives in feature state instead, so the wrapper places it here -
           # same construction, same suppression rules - and the shared
-          # options node stays untouched.
+          # options node stays untouched. A call that passes its own
+          # credential header sends that, as prepare_auth leaves it, and buys
+          # nothing on its refusal.
           token = getcred(f)
-          url = if token != "", do: reauth(f, url, fetchdef, token), else: url
+          own = own?(f, ctx)
+          url = if token != "" and not own, do: reauth(f, url, fetchdef, token), else: url
 
-          if x == nil do
+          if x == nil or own do
             inner.(ctx, url, fetchdef)
           else
             exchange_loop(f, ctx, url, fetchdef, inner, x, 0)
@@ -638,6 +641,31 @@ defmodule ProjectName.Feature.Secrets do
   # and where the caller switched auth off.
   defp suppressed?(f),
     do: S.getprop(f, "_declared") != true or opt(f, "auth.active") == false
+
+  # prepare_auth's first exit: the call passes the credential header itself,
+  # under the declared or the run-time name, in any case.
+  defp own?(f, ctx) do
+    call = S.getpath(ctx, "ctrl.headers")
+
+    S.getprop(f, "_where") == "header" and
+      (Enum.any?(ProjectName.Utility.call_args(ctx, "header"), fn {_name, wire, val} ->
+         val != nil and cred_header?(f, wire)
+       end) or
+         (S.ismap(call) and
+            Enum.any?(H.entries(call), fn {key, val} -> val != nil and cred_header?(f, key) end)))
+  end
+
+  # prepare_auth's other exit: a signing scheme's credential is the signature
+  # the hmac feature writes on each attempt.
+  defp signs?(f), do: "hmac" == S.getprop(O.scheme(S.getprop(f, "_rootctx")), "kind")
+
+  # The header prepare_auth writes: auth.name, or the declared name, lower-cased.
+  defp header_name(f),
+    do: String.downcase(H.str_or(opt(f, "auth.name"), S.getprop(f, "_credname")))
+
+  # Whether a header name is the declared one or the run-time one, in any case.
+  defp cred_header?(f, key),
+    do: String.downcase(to_string(key)) in [String.downcase(S.getprop(f, "_credname")), header_name(f)]
 
   # Buy a token and try the request again when the API says the current one
   # is spent.
@@ -689,14 +717,18 @@ defmodule ProjectName.Feature.Secrets do
   end
 
   # The credential, written where prepare_auth places it and the way it
-  # writes it: a header, the query of the URL it returns, or the cookie.
-  defp reauth(f, url, fetchdef, token) do
+  # writes it: a header, the query of the URL it returns, or the cookie. A
+  # signing scheme's is its signature, so nothing is written under one.
+  defp reauth(f, url, fetchdef, token),
+    do: if(signs?(f), do: url, else: place(f, url, fetchdef, token))
+
+  defp place(f, url, fetchdef, token) do
     headers = if S.ismap(fetchdef), do: S.getprop(fetchdef, "headers"), else: nil
     where = S.getprop(f, "_where")
 
     if where == "query" or where == "cookie" do
       name = H.str_or(opt(f, "auth.name"), S.getprop(f, "_credname"))
-      # Taken out wherever the header path deletes the header.
+      # As prepare_auth: removed with auth off.
       token = if suppressed?(f), do: "", else: token
 
       cond do
@@ -711,24 +743,21 @@ defmodule ProjectName.Feature.Secrets do
           url
       end
     else
-      if S.ismap(headers) do
-        # Suppressed auth means NO header, the same answer prepare_auth gives.
-        # Reached defensively - the transport does not resolve at all when
-        # auth is suppressed - but this is the function that writes the
-        # credential, so it is where the rule has to hold.
-        # The header prepare_auth writes: auth.name, lower-cased.
-        name = opt(f, "auth.name")
-        name = if is_binary(name) and name != "", do: String.downcase(name), else: "authorization"
+      # As prepare_auth: with auth off the headers go as they are.
+      if S.ismap(headers) and not suppressed?(f) and token != "" do
+        name = header_name(f)
 
-        if suppressed?(f) or token == "" do
-          S.delprop(headers, name)
-        else
-          value = if S.getprop(f, "_basic") == true, do: pair(f, token), else: token
-
-          prefix = opt(f, "auth.prefix")
-          prefix = if is_binary(prefix), do: prefix, else: ""
-          S.setprop(headers, name, if(prefix != "", do: prefix <> " " <> value, else: value))
+        # The credential replaces a header of either name, whatever its case,
+        # as prepare_auth's does.
+        for key <- S.keysof(headers), key != name and cred_header?(f, key) do
+          S.delprop(headers, key)
         end
+
+        value = if S.getprop(f, "_basic") == true, do: pair(f, token), else: token
+
+        prefix = opt(f, "auth.prefix")
+        prefix = if is_binary(prefix), do: prefix, else: ""
+        S.setprop(headers, name, if(prefix != "", do: prefix <> " " <> value, else: value))
       end
 
       url
