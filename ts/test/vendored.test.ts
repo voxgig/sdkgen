@@ -372,6 +372,35 @@ describe('vendored', () => {
   })
 
 
+  test('no vendored ts or js file loads a voxgig package by its name', () => {
+    const found: string[] = []
+    for (const entry of Object.values<any>(MANIFEST.library)) {
+      for (const rel of Object.keys(entry.file).filter((rel) => /^tm\/(ts|js)\//.test(rel))) {
+        readFileSync(located(entry, rel), 'utf8').split('\n').forEach((line, i) => {
+          if (!/^\s*(\/\/|\*)/.test(line) &&
+            /(from|require\(|import\(?)\s*['"]@voxgig\//.test(line)) {
+            found.push(rel + ':' + (i + 1) + ': ' + line.trim())
+          }
+        })
+      }
+    }
+
+    deepStrictEqual(found, [],
+      'a generated SDK declares none of these packages, so the file cannot ' +
+      'load: add an `adapt` rule to vendor/routes.json and resync')
+  })
+
+
+  test('every vendored js secrets plugin loads', () => {
+    const dir = Path.join(SDK, 'tm/js/src/feature/secrets/sekreto/plugins')
+    const names = readdirSync(dir).filter((name) => name.endsWith('.js'))
+    ok(names.includes('minivault.js'), 'no minivault.js in ' + dir)
+    for (const name of names) {
+      ok(0 < Object.keys(require(Path.join(dir, name))).length, name + ' exports nothing')
+    }
+  })
+
+
   test('the full-set barrel is not vendored into SDKs', () => {
     const BARRELS = [
       'tm/ts/src/feature/secrets/sekreto/Providers.ts',

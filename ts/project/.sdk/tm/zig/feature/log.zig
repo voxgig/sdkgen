@@ -1,7 +1,7 @@
 // Structured hook logging (mirrors go feature/log_feature.go / rust
 // feature/log.rs, using stderr lines instead of slog). Logs every pipeline
 // hook with the operation and spec summary when active; `level` filters
-// (debug < info < warn < error).
+// (trace < debug < info < warn < error < fatal < silent).
 
 const std = @import("std");
 const h = @import("../core/helpers.zig");
@@ -13,10 +13,13 @@ const Context = types.Context;
 const Feature = types.Feature;
 
 fn level_num(level: []const u8) i64 {
-    if (std.mem.eql(u8, level, "debug")) return 10;
-    if (std.mem.eql(u8, level, "warn")) return 30;
-    if (std.mem.eql(u8, level, "error")) return 40;
-    return 20;
+    if (std.mem.eql(u8, level, "trace")) return 10;
+    if (std.mem.eql(u8, level, "debug")) return 20;
+    if (std.mem.eql(u8, level, "warn")) return 40;
+    if (std.mem.eql(u8, level, "error")) return 50;
+    if (std.mem.eql(u8, level, "fatal")) return 60;
+    if (std.mem.eql(u8, level, "silent")) return 70;
+    return 30; // info, as is any other name
 }
 
 pub const LogFeature = struct {
@@ -24,7 +27,7 @@ pub const LogFeature = struct {
     active: bool = false,
     add_opts: Value = .{ .null = {} },
     options: Value = .{ .null = {} },
-    level: i64 = 20,
+    level: i64 = 30,
 
     pub fn make() Feature {
         const self = h.A().create(LogFeature) catch unreachable;

@@ -338,6 +338,20 @@ function matchBodyFields(opname: string, pt: any): string[] | undefined {
 }
 
 
+// The data fields that fill the path, less those the body declares or transforms.
+function pathFields(opname: string, pt: any, kept: string[], alias?: Record<string, string>): { name: string }[] {
+  if (MATCH_OPS.includes(opname) || 'graphql' === pt.k) {
+    return []
+  }
+  const reqform = JSON.stringify(pt.t?.req) ?? ''
+  const names = each(pt.g?.params).filter((arg: any) => false !== arg.a)
+    .flatMap((arg: any) => [arg.n, alias?.[arg.n]])
+  return [...new Set(names)]
+    .filter((name) => null != name && !kept.includes(name) && !reqform.includes('`reqdata.' + name + '`'))
+    .map((name) => ({ name }))
+}
+
+
 // A query argument's style and explode, where not OpenAPI's form and exploded.
 function querySerialization(arg: any): { style?: string, explode?: boolean } {
   const style = 'string' === typeof arg.style && '' !== arg.style ? arg.style : 'form'
@@ -366,13 +380,17 @@ function withPointParts(
         entityName, opname).map((pt: any) => {
         if (null == pt) return pt
         const kept = bodyFieldNames(pt, fields)
-        const args = Object.fromEntries(Object.entries(pt.g || {}).map(([kind, values]) =>
+        const args: any = Object.fromEntries(Object.entries(pt.g || {}).map(([kind, values]) =>
           [kind, each(values as any).filter((arg: any) => false !== arg.a).map((arg: any) => ({
             name: arg.n, orig: arg.or, type: arg.t, kind: arg.k,
             reqd: arg.r, example: arg.ex,
             ...(ROUTED_KINDS.includes(kind) && kept.includes(arg.n) ? { field: true } : {}),
             ...('query' === kind ? querySerialization(arg) : {}),
           }))]))
+        const path = pathFields(opname, pt, kept, alias)
+        if (0 < path.length) {
+          args.path = path
+        }
         // Runtime hooks expose descriptive names independently of the model schema.
         return {
           active: pt.a, kind: pt.k, method: pt.m, orig: pt.o,

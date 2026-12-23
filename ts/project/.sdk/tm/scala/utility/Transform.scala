@@ -29,10 +29,11 @@ object TransformRequest {
   private def stripAction(reqdata: Object): Object = omit(reqdata, Seq("$action"))
 
   // A header, cookie or query argument travels where PrepareHeaders or
-  // PrepareQuery sends it, so the body is built from the request data without
-  // it, unless the point marks it as a field the body keeps.
+  // PrepareQuery sends it, and a `path` one in the URL, so the body is built
+  // from the request data without it, unless the point marks it as a field the
+  // body keeps.
   private def routedArgNames(ctx: Context): Seq[String] =
-    (Param.callArgs(ctx, "header") ++ Param.callArgs(ctx, "cookie") ++ Param.callArgs(ctx, "query")).map(_._1)
+    Seq("header", "cookie", "query", "path").flatMap(kind => Param.callArgs(ctx, kind)).map(_._1)
       .filterNot(name => fieldArg(ctx, name))
 
   private def fieldArg(ctx: Context, name: String): Boolean =

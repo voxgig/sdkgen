@@ -73,7 +73,10 @@ keeps that name too. `configDefinition` marks such an argument
 `field: true`, and the SDK then sends the call's one value in both places.
 The body keeps a name that `bf` lists, every active field's name on a point
 with no `bf`, and none on a point whose `bf` is `false`. It never keeps the
-name of a field marked `ro`. Pinned by `ts/test/actionstrip.test.ts`, and
+name of a field marked `ro`. A path parameter is left out by the same rule,
+under its own name and under the entity's id alias. `configDefinition` lists
+the names to leave out as the point's `args.path`, less any that the point's
+request transform reads. Pinned by `ts/test/actionstrip.test.ts`, and
 through every target's own SDK by the media probe in
 `ts/test/generatedcompile.test.ts`.
 

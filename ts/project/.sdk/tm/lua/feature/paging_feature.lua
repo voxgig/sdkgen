@@ -153,6 +153,7 @@ local function follow(spec, nxt)
   spec.prefix = ""
   spec.path = path or ""
   spec.suffix = ""
+  spec.followed = true
   spec.query = query
 end
 

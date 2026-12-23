@@ -661,6 +661,8 @@ public:
   // The query parameters prepareAuth placed: the credential, which the
   // request sends and the entity's match leaves out.
   std::vector<std::string> authquery;
+  // Whether the path is a followed link's, not the route's.
+  bool followed = false;
   // A body that streams from its sources, in place of `body`.
   BodyPlanPtr plan;
 

@@ -1,7 +1,7 @@
 # ProjectName SDK log feature
 #
-# Logs each pipeline hook via an injectable logger (options.logger with
-# info/debug/warn/error functions), defaulting to stderr.
+# Logs each pipeline hook via an injectable logger (options.logger, a fn of the
+# record or a map with an "info" fn), defaulting to stderr at `level`.
 
 defmodule ProjectName.Feature.Log do
   alias Voxgig.Struct, as: S
@@ -9,6 +9,8 @@ defmodule ProjectName.Feature.Log do
 
   @hooks ~w(PostConstruct PostConstructEntity SetData GetData SetMatch GetMatch
             PrePoint PreSpec PreRequest PreResponse PreResult)
+
+  @levels ~w(trace debug info warn error fatal silent)
 
   def new do
     f = F.base("log")
@@ -31,13 +33,7 @@ defmodule ProjectName.Feature.Log do
         if S.ismap(logger) or S.isfunc(logger) do
           logger
         else
-          mk = fn level ->
-            fn record ->
-              IO.write(:stderr, "[" <> level <> "] " <> S.jsonify(record, S.jm(["indent", 0])) <> "\n")
-            end
-          end
-
-          S.jm(["info", mk.("INFO"), "debug", mk.("DEBUG"), "warn", mk.("WARN"), "error", mk.("ERROR")])
+          stderr_logger(S.getprop(F.opts(f), "level"))
         end
 
       S.setprop(f, "logger", logger)
@@ -46,14 +42,30 @@ defmodule ProjectName.Feature.Log do
     nil
   end
 
+  # A fn for each level the built-in logger writes, and none for one below the
+  # level configured. An unknown name is read as info.
+  defp stderr_logger(level) do
+    floor = if level in @levels, do: level, else: "info"
+
+    @levels
+    |> Enum.drop_while(&(&1 != floor))
+    |> List.delete("silent")
+    |> Enum.flat_map(fn name ->
+      tag = "[" <> String.upcase(name) <> "] "
+      [name, fn record -> IO.write(:stderr, tag <> S.jsonify(record, S.jm(["indent", 0])) <> "\n") end]
+    end)
+    |> S.jm()
+  end
+
   # A log line leaves the pipeline, so it carries the cleaned record: the
   # spec after auth holds the credential, and a logger serialises whatever it
-  # is handed. `logger` is a fn of the record, or a map with an "info" fn.
+  # is handed.
   defp loghook(f, hook, ctx) do
     if F.active?(f) do
       logger = S.getprop(f, "logger")
+      log_fn = if S.isfunc(logger), do: logger, else: S.getprop(logger, "info")
 
-      if logger != nil do
+      if S.isfunc(log_fn) do
         op = S.getprop(ctx, "op")
         opname = if op != nil, do: S.getprop(op, "name"), else: ""
 
@@ -65,8 +77,7 @@ defmodule ProjectName.Feature.Log do
             "ctx", ProjectName.Context.to_data(ctx)
           ]))
 
-        log_fn = if S.isfunc(logger), do: logger, else: S.getprop(logger, "info")
-        if S.isfunc(log_fn), do: log_fn.(record)
+        log_fn.(record)
       end
     end
 

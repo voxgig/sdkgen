@@ -29,7 +29,9 @@ class ProjectNameMakeUrl
 
         // A route ending in a slash keeps it, as defined or as passed to direct(), for
         // Django, and a host with no path takes /, or luasocket reads a query as the host.
-        $orig = $ctx->point ? \Voxgig\Struct\Struct::getprop($ctx->point, 'orig') : null;
+        // A followed link keeps its own ending, whatever the route's.
+        $orig = $ctx->point && !($spec->followed ?? false)
+            ? \Voxgig\Struct\Struct::getprop($ctx->point, 'orig') : null;
         $slashed = (is_string($orig) && str_ends_with($orig, '/'))
             || (is_string($spec->path) && str_ends_with($spec->path, '/'));
         if ($slashed && '' === $spec->suffix && !str_ends_with($url, '/')) {

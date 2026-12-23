@@ -169,6 +169,8 @@ impl ServerCertVerifier for PinnedVerifier {
 
 fn tls_config(trust: &TlsTrust) -> Result<Arc<rustls::ClientConfig>, ProjectNameError> {
     let fail = |e: String| ProjectNameError::new("fetch_tls", &format!("tls: {}", e));
+    // ring is the provider ureq uses; the one rustls prefers to it needs a C compiler.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut anchors = Vec::new();
     let authority = if trust.ca.is_empty() {

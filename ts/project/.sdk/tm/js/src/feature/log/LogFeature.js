@@ -3,7 +3,10 @@
 const { BaseFeature } = require('../base/BaseFeature')
 
 
-const LEVELS = { trace: 10, debug: 20, info: 30, warn: 40, error: 50, fatal: 60 }
+// A Map, since the name looked up is the caller's.
+const LEVELS = new Map([
+  ['trace', 10], ['debug', 20], ['info', 30], ['warn', 40], ['error', 50], ['fatal', 60],
+])
 
 
 
@@ -48,6 +51,10 @@ class LogFeature extends BaseFeature {
 
   GetData(ctx) {
     this._loghook('GetData', ctx)
+  }
+
+  SetMatch(ctx) {
+    this._loghook('SetMatch', ctx)
   }
 
   GetMatch(ctx) {
@@ -95,12 +102,12 @@ class LogFeature extends BaseFeature {
 
 // One JSON line per record on stdout, with the conventional level numbers.
 function consoleLogger(level) {
-  if (null == LEVELS[level] && 'silent' !== level) {
+  if (!LEVELS.has(level) && 'silent' !== level) {
     throw new Error('log: unknown level: ' + level)
   }
 
   const logger = { level, isLevelEnabled: (name) => writes(level, name) }
-  for (const [name, num] of Object.entries(LEVELS)) {
+  for (const [name, num] of LEVELS) {
     logger[name] = !writes(level, name) ? () => { } :
       (rec) => console.log(jsonLine({ level: num, time: Date.now(), name: 'log', ...rec }))
   }
@@ -111,8 +118,8 @@ function consoleLogger(level) {
 // The built-in logger picks its methods by this comparison, and answers
 // isLevelEnabled by it.
 function writes(threshold, level) {
-  const floor = LEVELS[threshold]
-  return null != floor && !(LEVELS[level] < floor)
+  const floor = LEVELS.get(threshold)
+  return null != floor && floor <= (LEVELS.get(level) ?? floor)
 }
 
 
@@ -124,7 +131,7 @@ function levelEnabled(logger, level) {
       return false !== logger.isLevelEnabled(level)
     }
     const threshold = logger.level
-    return !('silent' === threshold || 'number' === typeof LEVELS[threshold]) ||
+    return !('silent' === threshold || LEVELS.has(threshold)) ||
       writes(threshold, level)
   }
   catch (_e) {

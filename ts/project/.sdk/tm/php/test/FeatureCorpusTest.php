@@ -365,10 +365,13 @@ class FeatureCorpusTest extends TestCase
      * all callable with no arguments, and a case failing for that reason would
      * read as a feature defect.
      */
-    private static function usableOps(int $want): array
+    private static function usableOps(int $want, ?array $acts = null): array
     {
         $picked = [];
         foreach (self::candidates(self::buildClient([])) as $cand) {
+            if (null !== $acts && !in_array($cand['op'], $acts, true)) {
+                continue;
+            }
             try {
                 self::invoke(self::buildClient([]), $cand, []);
             } catch (\Throwable $e) {
@@ -750,6 +753,13 @@ class FeatureCorpusTest extends TestCase
     {
         $feature = ProjectNameConfig::shared_config()['feature'] ?? null;
         return is_array($feature) && isset($feature[$name]);
+    }
+
+    /** The operations a feature acts on, where its `ops` option names them. */
+    private static function actsOn(string $name): ?array
+    {
+        $acts = ProjectNameConfig::shared_config()['feature'][$name]['options']['ops'] ?? null;
+        return is_array($acts) ? $acts : null;
     }
 
     private static function record($client, string $name)
@@ -1194,6 +1204,20 @@ class FeatureCorpusTest extends TestCase
             foreach ([$action, $alt] as $found) {
                 if (null !== $found) {
                     $byKey[$found[0]['key']] = $found[0];
+                }
+            }
+
+            $acts = self::actsOn($name);
+            if (null !== $acts) {
+                $ops = self::usableOps(2, $acts);
+                foreach ($ops as $o) {
+                    $byKey[$o['key']] = $o;
+                }
+                if ([] === $ops) {
+                    fwrite(STDERR, sprintf(
+                        "feature.%s: inert (this SDK has no usable operation the feature acts on: %s)\n",
+                        $name, implode(', ', $acts)));
+                    continue;
                 }
             }
 

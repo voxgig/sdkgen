@@ -2,7 +2,8 @@
 
 class ProjectNameSpec
   attr_accessor :parts, :headers, :alias_map, :base, :prefix, :suffix,
-                :params, :query, :step, :method, :body, :url, :path, :authquery
+                :params, :query, :step, :method, :body, :url, :path, :authquery,
+                :followed
 
   def initialize(specmap = {})
     specmap ||= {}
@@ -22,5 +23,7 @@ class ProjectNameSpec
     # The query parameters prepare_auth placed: the credential, which the
     # request sends and the entity's match leaves out.
     @authquery = specmap["authquery"] || specmap[:authquery] || []
+    # Whether the path is a followed link's, not the route's.
+    @followed = specmap["followed"] || specmap[:followed] || false
   end
 end

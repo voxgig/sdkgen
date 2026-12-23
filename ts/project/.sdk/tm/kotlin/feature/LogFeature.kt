@@ -12,6 +12,7 @@ class LogFeature : BaseFeature("log", "0.0.1", true) {
   private var client: SdkClient? = null
   private var options: MutableMap<String, Any?>? = null
   private var logger: Logger? = null
+  private var floor = Level.ALL
 
   override fun init(ctx: Context, options: MutableMap<String, Any?>) {
     this.client = ctx.client
@@ -27,18 +28,10 @@ class LogFeature : BaseFeature("log", "0.0.1", true) {
       if (lg is Logger) {
         this.logger = lg
       } else {
-        var level = Level.INFO
-        val lvl = options["level"]
-        if ("debug" == lvl) {
-          level = Level.FINE
-        } else if ("warn" == lvl) {
-          level = Level.WARNING
-        } else if ("error" == lvl) {
-          level = Level.SEVERE
-        }
-
+        // Every client shares this logger, so each keeps its level itself.
+        this.floor = levelOf(options["level"])
         this.logger = Logger.getLogger("ProjectNameSDK.log")
-        this.logger!!.level = level
+        this.logger!!.level = Level.ALL
       }
     }
   }
@@ -65,13 +58,10 @@ class LogFeature : BaseFeature("log", "0.0.1", true) {
 
   override fun preResult(ctx: Context) = loghook("PreResult", ctx, "")
 
-  private fun loghook(hook: String, ctx: Context, levelIn: String) {
+  private fun loghook(hook: String, ctx: Context, level: String) {
     val logger = this.logger ?: return
-
-    var level = levelIn
-    if ("" == level) {
-      level = "info"
-    }
+    val at = levelOf(level)
+    if (at.intValue() < this.floor.intValue()) return
 
     val msg = StringBuilder("hook=$hook")
 
@@ -86,11 +76,22 @@ class LogFeature : BaseFeature("log", "0.0.1", true) {
     val u = ctx.utility
     val line = if (u == null) msg.toString() else u.clean(ctx, msg.toString()).toString()
 
-    when (level) {
-      "debug" -> logger.fine(line)
-      "warn" -> logger.warning(line)
-      "error" -> logger.severe(line)
-      else -> logger.info(line)
+    logger.log(at, line)
+  }
+
+  companion object {
+    // java.util.logging has no level above SEVERE for a fatal line.
+    private val FATAL: Level = object : Level("FATAL", 1100) {}
+
+    // An unknown name is read as info.
+    private fun levelOf(name: Any?): Level = when (name) {
+      "trace" -> Level.FINER
+      "debug" -> Level.FINE
+      "warn" -> Level.WARNING
+      "error" -> Level.SEVERE
+      "fatal" -> FATAL
+      "silent" -> Level.OFF
+      else -> Level.INFO
     }
   }
 }

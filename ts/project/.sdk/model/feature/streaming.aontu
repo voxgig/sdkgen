@@ -16,6 +16,8 @@ main: kit: feature: streaming: {
       chunkDelay: 0
       # group items into batches of this size (0 = one item per step)
       chunkSize: 0
+      # which operations stream
+      ops: *['list'] | [&: string]
     }
   }
 
@@ -26,7 +28,6 @@ main: kit: feature: streaming: {
 
 
 main: kit: feature: streaming: config: optspec: {
-  # which operations stream
   ops: '`$LIST`'
   # injected delay for paced delivery
   sleep: '`$FUNCTION`'

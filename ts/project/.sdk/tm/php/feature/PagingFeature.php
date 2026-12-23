@@ -375,6 +375,7 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
         $spec->prefix = '';
         $spec->path = $parts[0];
         $spec->suffix = '';
+        $spec->followed = true;
         $spec->query = $query;
     }
 

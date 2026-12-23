@@ -43,6 +43,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 import java.util.zip.GZIPOutputStream;
 
@@ -54,6 +55,7 @@ import org.opentest4j.TestAbortedException;
 import JAVAPACKAGE.core.ProjectNameSDK;
 import JAVAPACKAGE.core.SdkEntity;
 import JAVAPACKAGE.core.SdkError;
+import JAVAPACKAGE.utility.Json;
 import JAVAPACKAGE.utility.struct.Struct;
 
 @SuppressWarnings({"unchecked"})
@@ -1259,9 +1261,15 @@ final class BinaryHardening {
 
       if (featured("netsim")) {
         add.apply("H38: a simulated body fault touches a transfer and nothing else", () -> {
-          Scripted s = new Scripted((u, d, n) -> u.endsWith("/json")
-              ? answer(200, map("content-type", "application/json"), "{\"name\":\"whole\"}")
-              : answer(200, typed(read), FILE));
+          Scripted s = new Scripted((u, d, n) -> {
+            if (!u.endsWith("/json")) {
+              return answer(200, typed(read), FILE);
+            }
+            String body = "{\"name\":\"whole\"}";
+            Map<String, Object> json = answer(200, map("content-type", "application/json"), body);
+            json.put("json", (Supplier<Object>) () -> Json.parse(body));
+            return json;
+          });
           ProjectNameSDK sdk = at("http://api.test", Map.of(), map("system", map("fetch", s.fetch),
               "feature", map("netsim", map("active", true, "body", map(
                   "cut", map("after", 10), "corrupt", map("at", 2))))));

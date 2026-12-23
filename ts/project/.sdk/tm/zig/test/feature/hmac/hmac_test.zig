@@ -408,24 +408,26 @@ fn call(c: Client, t: Target) ?*sdk.ProjectNameError {
     return sdk.ProjectNameError.make("no_op", "no such op");
 }
 
+fn is_named(only: ?[]const []const u8, op: []const u8) bool {
+    for (only orelse return true) |n| {
+        if (std.mem.eql(u8, n, op)) return true;
+    }
+    return false;
+}
+
 // The first operation, of those named, that completes against a plain 200:
-// with no arguments, else with every path parameter its points declare.
+// with no arguments, else with every path parameter its points declare. Where
+// none does, nothing tried of what the config declares fails the search.
 fn usable_op(only: ?[]const []const u8) !?Target {
     const entities = h.getp(sdk.make_config(), "entity");
+    var tried = false;
     for (accessors()) |accessor| {
         const probe = try client(.{ .feature = h.omap() });
         const opdefs = h.getp(h.getp(entities, entity_name(probe, accessor)), "op");
         if (opdefs != .object) continue;
         for (OPS) |op| {
-            if (only) |names| {
-                var named = false;
-                for (names) |n| {
-                    if (std.mem.eql(u8, n, op)) named = true;
-                }
-                if (!named) continue;
-            }
             const opdef = h.getp(opdefs, op);
-            if (opdef != .object) continue;
+            if (!is_named(only, op) or opdef != .object) continue;
             const filled = h.omap();
             const points = h.getp(opdef, "points");
             if (points == .array) {
@@ -439,7 +441,19 @@ fn usable_op(only: ?[]const []const u8) !?Target {
             }
             for ([_]Value{ h.omap(), filled }) |match| {
                 const target = Target{ .accessor = accessor, .op = op, .match = match };
-                if (null == call(try client(.{ .feature = h.omap() }), target)) return target;
+                const err = call(try client(.{ .feature = h.omap() }), target) orelse return target;
+                tried = tried or !std.mem.eql(u8, "no_op", err.code);
+            }
+        }
+    }
+    if (!tried and entities == .object) {
+        var it = entities.object.iterator();
+        while (it.next()) |kv| {
+            for (OPS) |op| {
+                if (is_named(only, op) and h.getp(h.getp(kv.value_ptr.*, "op"), op) == .object) {
+                    std.debug.print("\nthe search tried none of the operations this SDK declares\n", .{});
+                    return error.NothingTried;
+                }
             }
         }
     }
@@ -762,6 +776,7 @@ test "neither a credential nor a signature reaches a diagnostic" {
         const res = direct(c, if (null == body) "GET" else "POST", body, null);
         swept.appendSlice(h.A(), h.jsonify_compact(res)) catch {};
     }
+    std.debug.print("\nhmac: swept {d} operation call(s), 2 direct call(s)\n", .{@as(usize, if (null == op) 0 else 2)});
 
     const sent = c.wire.sent.items;
     try testing.expect(0 < sent.len);

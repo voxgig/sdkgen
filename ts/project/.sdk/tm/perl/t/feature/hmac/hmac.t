@@ -206,10 +206,14 @@ sub live_client {
   }));
 }
 
+my @OPS = qw(create list load patch remove update);
+
 # The first operation, of those named, that completes against a plain 200:
-# with no arguments, else with every path parameter its points declare.
+# with no arguments, else with every path parameter its points declare. Where
+# none does, an error not the SDK's own, or nothing tried, fails the search.
 sub usable_op {
-  my ($only) = @_;
+  my ($only) = (@_, \@OPS);
+  my @failures;
   my ($probe) = client(feature => {});
   my $entities = $CONFIG->{entity} || {};
   my $pkg = ref $probe;
@@ -220,8 +224,7 @@ sub usable_op {
     my $inst = eval { $probe->$attr() };
     next unless Scalar::Util::blessed($inst) && $inst->can('get_name');
     my $opdefs = ($entities->{ $inst->get_name } || {})->{op} || {};
-    for my $op (sort keys %$opdefs) {
-      next if $only && !grep { $_ eq $op } @$only;
+    for my $op (grep { $opdefs->{$_} } @$only) {
       my %filled;
       for my $point (@{ $opdefs->{$op}{points} || [] }) {
         for my $p (@{ ((($point || {})->{args} || {})->{params}) || [] }) {
@@ -230,11 +233,18 @@ sub usable_op {
       }
       for my $match ({}, \%filled) {
         my ($fresh) = client(feature => {});
-        next unless eval { $fresh->$attr()->$op({ %$match }, {}); 1 };
+        if (!eval { $fresh->$attr()->$op({ %$match }, {}); 1 }) {
+          push @failures, $@;
+          next;
+        }
         return sub { $_[0]->$attr()->$op({ %$match }, {}) };
       }
     }
   }
+  my ($broken) = grep { !(Scalar::Util::blessed($_) && $_->isa('ProjectNameError')) } @failures;
+  die $broken if defined $broken;
+  my @declared = map { my $ops = $_->{op} || {}; grep { $ops->{$_} } @$only } values %$entities;
+  die "the search tried none of the operations this SDK declares\n" if @declared && !@failures;
   return undef;
 }
 
@@ -473,6 +483,7 @@ subtest 'neither a credential nor a signature reaches a diagnostic' => sub {
       body => $body });
     push @results, $res, $res->{err};
   }
+  print STDERR 'hmac: swept ', ($op ? 2 : 0), " operation call(s), 2 direct call(s)\n";
 
   my $header = $SCHEME->{hmac}{header};
   ok(@$sent && !grep({ !defined $_->{headers}{$header} } @$sent), 'every request signed');

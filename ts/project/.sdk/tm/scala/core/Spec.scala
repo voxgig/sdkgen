@@ -21,6 +21,8 @@ class Spec(specmap: JMap[String, Object]) {
   // The query parameters prepareAuth placed: the credential, which the
   // request sends and the entity's match leaves out.
   var authquery: JList[String] = new java.util.ArrayList[String]()
+  // Whether the path is a followed link's, not the route's.
+  var followed: Boolean = false
 
   def this() = this(null)
 

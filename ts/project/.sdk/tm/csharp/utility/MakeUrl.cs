@@ -27,7 +27,9 @@ public static partial class SdkUtility
 
         // A route ending in a slash keeps it, as defined or as passed to direct(), for
         // Django, and a host with no path takes /, or luasocket reads a query as the host.
-        var slashed = (ctx.Point != null && StructUtils.GetProp(ctx.Point, "orig") is string orig &&
+        // A followed link keeps its own ending, whatever the route's.
+        var slashed = (!spec.Followed && ctx.Point != null &&
+            StructUtils.GetProp(ctx.Point, "orig") is string orig &&
             orig.EndsWith("/")) || (spec.Path?.EndsWith("/") ?? false);
         if (slashed && string.IsNullOrEmpty(spec.Suffix) && !url.EndsWith("/"))
         {

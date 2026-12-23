@@ -165,11 +165,12 @@ public final class TransformRequest {
   }
 
   // A header, cookie or query argument travels where PrepareHeaders or
-  // PrepareQuery sends it, so the body is built from the request data without
-  // it, unless the point marks it as a field the body keeps.
+  // PrepareQuery sends it, and a `path` one in the URL, so the body is built
+  // from the request data without it, unless the point marks it as a field the
+  // body keeps.
   private static List<String> routedArgNames(Context ctx) {
     List<String> names = new ArrayList<>();
-    for (String kind : List.of("header", "cookie", "query")) {
+    for (String kind : List.of("header", "cookie", "query", "path")) {
       for (Param.CallArg arg : Param.callArgs(ctx, kind)) {
         if (!fieldArg(ctx, arg.name())) {
           names.add(arg.name());

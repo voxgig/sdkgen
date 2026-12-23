@@ -20,6 +20,8 @@ class Spec(specmap: Map<String, Any?>? = null) {
   // The query parameters prepareAuth placed: the credential, which the
   // request sends and the entity's match leaves out.
   var authquery: MutableList<String> = mutableListOf()
+  // Whether the path is a followed link's, not the route's.
+  var followed: Boolean = false
 
   init {
     if (specmap != null) {

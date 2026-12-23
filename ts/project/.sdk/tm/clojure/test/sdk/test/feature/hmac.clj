@@ -197,16 +197,21 @@
     nonce))
 
 ;; The first operation, of those named, that completes against a plain 200:
-;; with no arguments, else with every path parameter its points declare.
+;; with no arguments, else with every path parameter its points declare. Where
+;; none does, an error not the SDK's own fails the search.
 (defn- usable-op [& [only]]
-  (some (fn [c]
-          (when (or (nil? only) (some #(str/ends-with? (:name c) (str "." %)) only))
-            (some (fn [match]
-                    (try ((:op c) ((:accessor c) (first (make-client :feature (vs/jm)))) match (vs/jm))
-                         (assoc c :match match)
-                         (catch Throwable _ nil)))
-                  [{} (into {} (map (fn [p] [p "p1"]) (:params c)))])))
-        clean/CANDIDATES))
+  (let [failures (atom [])
+        found (some (fn [c]
+                      (when (or (nil? only) (some #(str/ends-with? (:name c) (str "." %)) only))
+                        (some (fn [match]
+                                (try ((:op c) ((:accessor c) (first (make-client :feature (vs/jm)))) match (vs/jm))
+                                     (assoc c :match match)
+                                     (catch Throwable e (swap! failures conj e) nil)))
+                              [{} (into {} (map (fn [p] [p "p1"]) (:params c)))])))
+                    clean/CANDIDATES)]
+    (when-let [broken (when-not found (first (remove core/ex->sdk @failures)))]
+      (throw broken))
+    found))
 
 (defn- call [sdk target] ((:op target) ((:accessor target) sdk) (:match target) (vs/jm)))
 
@@ -433,6 +438,7 @@
           (doseq [body [nil POSTED-BODY]]
             (let [res (direct sdk (if body "POST" "GET") body)]
               (swap! results conj res (vs/getprop res "err"))))
+          (println (str "hmac: swept " (if op 2 0) " operation call(s), 2 direct call(s)"))
           (t/is-true (and (seq @sent) (every? #(string? (sig %)) @sent)) "every request is signed")
           (when (and op (< 1 (count feature)))
             (t/is-true (seq @records) "the diagnostics recorded the calls they are swept for"))

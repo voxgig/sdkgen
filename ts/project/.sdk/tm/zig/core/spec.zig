@@ -21,6 +21,8 @@ pub const Spec = struct {
     // The query parameters prepare_auth placed: the credential, which the
     // request sends and the entity's match leaves out.
     authquery: []const []const u8 = &.{},
+    // Whether the path is a followed link's, not the route's.
+    followed: bool = false,
 
     pub fn make(specmap: Value) *Spec {
         const s = h.A().create(Spec) catch unreachable;
