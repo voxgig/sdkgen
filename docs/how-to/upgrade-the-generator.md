@@ -4343,6 +4343,9 @@ does, its entity pages show no example, as before.
 
 4.82.0 makes the `log` feature's `level` mean the same in every target, as
 [Expect every target to honour the log level](#expect-every-target-to-honour-the-log-level)
+describes. In `ts` and `js` the feature also logs an entity's match being
+set, as
+[Expect a line for an entity's match in `ts` and `js`](#expect-a-line-for-an-entitys-match-in-ts-and-js)
 describes. [The safe path](#the-safe-path) is the whole upgrade.
 
 ### Expect every target to honour the log level
@@ -4372,6 +4375,17 @@ logger, `<Name>SDK.log`, and the client made last set the level of them all.
 Each client now keeps its own, and opens the shared logger to `Level.ALL`. An
 application that sets that logger's level itself does so after it makes its
 clients, as before.
+
+### Expect a line for an entity's match in `ts` and `js`
+
+In `ts` and `js` the `log` feature now writes a line when your code sets an
+entity's match, as `client.Planet().match({ id: 'p1' })` does. Every other
+target already wrote it. A test of the project's own that counts the log lines
+of such code counts one more.
+
+The feature also refuses a `level` that is the name of something every
+JavaScript object has, such as `constructor` or `toString`, as it refuses any
+other name it does not know. It took one for a level and wrote every line.
 
 ## Constructors in Go, Rust, Zig and C return an error
 
