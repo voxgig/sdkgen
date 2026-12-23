@@ -1457,10 +1457,12 @@ next section first.
 
 ### Move apidef to 9 with this release, not before
 
-The generator accepts `@voxgig/apidef` from 8.25.0 up to 10.0.0, which it
-excludes. Each release from 4.66.0 to 4.67.0 accepts 8.x alone, so a project
-that installs one of them beside apidef 9 fails at `npm install` with a peer
-conflict. Move the generator first, or both in one change. A release from
+The generator accepts `@voxgig/apidef` from 8.25.0 up to 11.0.0, which it
+excludes, so apidef 11.0.0, published on npm, is outside the range. 4.68.0
+and 4.69.0 accept versions below 10.0.0 alone. Each release from 4.66.0 to
+4.67.0 accepts 8.x alone, so a project that installs one of them beside
+apidef 9 fails at `npm install` with a peer conflict. Move the generator
+first, or both in one change. A release from
 4.63.0 to 4.65.0 declares no upper bound, so it installs beside apidef 9
 and then cannot read the model: generation stops at a server that names a
 scheme, and without one the SDK is generated with no credential.
@@ -5102,7 +5104,12 @@ config is written as data where `main.kit.config.repr` is `'data'`, where
 it passes 256 KB of JSON and `repr` is not `'literal'`, and wherever the
 option records move or switch off a default it holds. The SDK's
 shared-config test then runs, where it skipped with `this SDK has no
-entity`. [The safe path](#the-safe-path) is the whole upgrade.
+entity`.
+
+The [4.68.0 section](#move-apidef-to-9-with-this-release-not-before) now
+gives the `@voxgig/apidef` range the generator declares, from 8.25.0 up to
+11.0.0, which it excludes. apidef 11.0.0 is on npm and outside that range.
+[The safe path](#the-safe-path) is the whole upgrade.
 
 ## Constructors in Go, Rust, Zig and C return an error
 
