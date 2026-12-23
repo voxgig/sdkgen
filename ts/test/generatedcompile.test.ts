@@ -7042,7 +7042,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
     command: () => {
       const py = toolchain('python3') || toolchain('python')
       if (null == py || !probeOk(py, ['-m', 'pytest', '--version'])) return null
-      return { bin: py, args: ['-m', 'pytest', 'test/feature/hmac/test_hmac.py', '-q'],
+      return { bin: py, args: ['-m', 'pytest', 'test/feature/hmac/test_hmac.py', '-q', '-s'],
         env: pythonEnv() }
     },
     tally: (out) => {
@@ -7126,6 +7126,16 @@ function ranCases(out: string, clean = /^hmac: \d+ checks, 0 failed$/m): number 
   return null == ran || printedSkip(out) || !clean.test(out) ? null : Number(ran[1])
 }
 
+// These sweep a context they sign themselves; every other suite sweeps calls of
+// an operation it finds, and prints how many.
+const HMAC_OWN_CONTEXT = ['rust', 'c', 'cpp', 'ocaml', 'lua', 'swift']
+
+function sweptCalls(target: string, out: string): void {
+  if (HMAC_OWN_CONTEXT.includes(target)) return
+  ok(/hmac: swept 2 operation call\(s\), 2 direct call\(s\)/.test(out),
+    target + ': the diagnostics sweep called no operation:\n' + tail(out))
+}
+
 describe('the shipped hmac suite runs against a generated SDK', () => {
   let tmp = ''
 
@@ -7156,6 +7166,7 @@ describe('the shipped hmac suite runs against a generated SDK', () => {
         ok(null != counted && tests === counted.passed && 0 === counted.skipped,
           lane.target + ': the hmac suite did not run all ' + tests + ' tests:\n' +
           tail(ran.out))
+        sweptCalls(lane.target, ran.out)
       })
     }
   }
@@ -7384,6 +7395,7 @@ describe('the shipped hmac suite runs in each port', () => {
         const tests = lane.tests ?? HMAC_SUITE_TESTS
         strictEqual(lane.passed(seen), tests,
           lane.target + ': the hmac suite did not run all ' + tests + ' tests:\n' + tail(seen))
+        sweptCalls(lane.target, seen)
         const skipped = platformSkips(seen)
         t.diagnostic(lane.target + ': hmac suite passed ' + (tests - skipped) + ' of ' + tests +
           (0 === skipped ? '' : ', ' + skipped + ' skipped by this platform'))

@@ -341,9 +341,17 @@ type entityOp struct {
 	match            map[string]any
 }
 
+var opNames = []string{"create", "list", "load", "patch", "remove", "update"}
+
 // The first operation, of those named, that completes against a plain 200:
-// with no arguments, else with every path parameter its points declare.
-func usableOp(only ...string) *entityOp {
+// with no arguments, else with every path parameter its points declare. Where
+// none does, an error not the SDK's own, or nothing tried, fails the search.
+func usableOp(t *testing.T, only ...string) *entityOp {
+	t.Helper()
+	if 0 == len(only) {
+		only = opNames
+	}
+	failures := []error{}
 	probe, _, _ := client(over{feature: map[string]any{}})
 	entities := core.ToMapAny(sdk.MakeConfig()["entity"])
 	cv := reflect.ValueOf(probe)
@@ -364,14 +372,10 @@ func usableOp(only ...string) *entityOp {
 		}
 		entname := gn.Call(nil)[0].String()
 		opdefs := core.ToMapAny(core.ToMapAny(entities[entname])["op"])
-		ops := []string{}
-		for op := range opdefs {
-			if 0 == len(only) || contains(only, op) {
-				ops = append(ops, op)
+		for _, op := range only {
+			if nil == opdefs[op] {
+				continue
 			}
-		}
-		sort.Strings(ops)
-		for _, op := range ops {
 			filled := map[string]any{}
 			points, _ := core.ToMapAny(opdefs[op])["points"].([]any)
 			for _, point := range points {
@@ -386,22 +390,29 @@ func usableOp(only ...string) *entityOp {
 			for _, match := range []map[string]any{{}, filled} {
 				eo := &entityOp{accessor: accessor, method: method, match: match}
 				fresh, _, _ := client(over{feature: map[string]any{}})
-				if nil == eo.call(fresh) {
+				err := eo.call(fresh)
+				if nil == err {
 					return eo
+				}
+				failures = append(failures, err)
+			}
+		}
+	}
+	for _, err := range failures {
+		if _, ok := err.(*sdk.ProjectNameError); !ok {
+			t.Fatalf("the search for an operation is broken: %v", err)
+		}
+	}
+	if 0 == len(failures) {
+		for _, ent := range entities {
+			for _, op := range only {
+				if nil != core.ToMapAny(core.ToMapAny(ent)["op"])[op] {
+					t.Fatal("the search tried none of the operations this SDK declares")
 				}
 			}
 		}
 	}
 	return nil
-}
-
-func contains(list []string, s string) bool {
-	for _, v := range list {
-		if v == s {
-			return true
-		}
-	}
-	return false
 }
 
 func (eo *entityOp) call(client *sdk.ProjectNameSDK) (err error) {
@@ -640,7 +651,7 @@ func TestHmacRetrySignedAfresh(t *testing.T) {
 func TestHmacRetriedWriteKeepsIdempotencyKey(t *testing.T) {
 	noScheme(t)
 	without(t, "retry", "idempotency")
-	write := usableOp("create", "update", "remove")
+	write := usableOp(t, "create", "update", "remove")
 	if nil == write {
 		t.Skip("no write of this SDK completes against a plain 200")
 	}
@@ -777,7 +788,7 @@ func TestHmacNothingReachesDiagnostics(t *testing.T) {
 	}
 
 	// Each call is answered once with success and once with a failure.
-	op := usableOp()
+	op := usableOp(t)
 	client, w := must(t, over{apikey: str(canary["apikey"]), secret: str(canary["secret"]),
 		feature: feature, statuses: []int{200, 401, 200, 401}})
 	results := []any{}
@@ -786,6 +797,7 @@ func TestHmacNothingReachesDiagnostics(t *testing.T) {
 			results = append(results, op.call(client))
 		}
 	}
+	fmt.Printf("hmac: swept %d operation call(s), 2 direct call(s)\n", len(results))
 	for _, body := range []any{nil, posted.body} {
 		method := "GET"
 		if nil != body {
