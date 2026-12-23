@@ -6056,14 +6056,14 @@ describe('the feature corpus runs from an SDK whose every operation needs an arg
         }
 
         if (!OPTION_RUNNERS.includes(lane.target)) return
-        const counted = out.match(optionRanLine('rename'))
-        t.diagnostic(lane.target + ': ' + (counted?.[0] ?? 'option.rename: not run'))
-        strictEqual(counted?.[1] + ' of ' + counted?.[2], '1 of 3',
-          lane.target + ': the runner did not run the option case that builds no client:\n' + tail(out))
-        for (const name of ['was', 'required']) {
-          ok(optionInertLine(name, OPTION_LANE[name] as string[]).test(out),
-            lane.target + ': the runner did not say that option.' + name + ' is inert:\n' + tail(out))
+        for (const [name, count] of [['rename', '1 of 3'], ['was', '2 of 2']]) {
+          const counted: RegExpMatchArray | null = out.match(optionRanLine(name))
+          t.diagnostic(lane.target + ': ' + (counted?.[0] ?? 'option.' + name + ': not run'))
+          strictEqual(counted?.[1] + ' of ' + counted?.[2], count, lane.target +
+            ': the runner did not run the option.' + name + ' cases that build no client:\n' + tail(out))
         }
+        ok(optionInertLine('required', OPTION_LANE.required as string[]).test(out),
+          lane.target + ': the runner did not say that option.required is inert:\n' + tail(out))
       })
   }
 })
