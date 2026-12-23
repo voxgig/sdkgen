@@ -427,6 +427,14 @@ class TestCacheFeature:
         h.op(op="create", path="/w")
         assert len(calls) == 2
 
+    def test_an_empty_methods_list_caches_nothing(self):
+        server, calls = recording_server()
+        h = make_client([{"name": "cache", "options": {"methods": []}}],
+                        server=server)
+        h.op(op="load", path="/w")
+        h.op(op="load", path="/w")
+        assert len(calls) == 2
+
     def test_does_not_cache_a_non_2xx(self):
         server, calls = recording_server(lambda _n, _fd: make_response(500))
         h = make_client([{"name": "cache"}], server=server)
@@ -565,6 +573,15 @@ class TestIdempotencyFeature:
         h = make_client([{"name": "idempotency"}], server=server)
         h.op(op="load", path="/w/1")
         assert calls[0]["fetchdef"]["headers"].get("Idempotency-Key") is None
+
+    def test_an_empty_methods_or_ops_list_names_none(self):
+        for options, keyed in [({"methods": [], "ops": []}, False),
+                               ({"methods": []}, True), ({"ops": []}, True)]:
+            server, calls = recording_server()
+            h = make_client([{"name": "idempotency", "options": options}],
+                            server=server)
+            h.op(op="create", path="/w")
+            assert keyed is ("Idempotency-Key" in calls[0]["fetchdef"]["headers"])
 
     def test_preserves_a_caller_key_and_honours_a_custom_header(self):
         server, calls = recording_server()
@@ -1194,6 +1211,13 @@ class TestPagingFeature:
         h.op(op="load", path="/w/1")
         assert not re.search(r"[?&]page=", calls[0]["url"])
 
+    def test_an_empty_ops_list_pages_nothing(self):
+        server, calls = recording_server()
+        h = make_client([{"name": "paging", "options": {"ops": []}}],
+                        server=server)
+        h.op(op="list", path="/w")
+        assert not re.search(r"[?&]page=", calls[0]["url"])
+
     def test_inactive_paging_stamps_nothing(self):
         server, calls = recording_server()
         h = make_client([{"name": "paging", "options": {"active": False}}],
@@ -1232,6 +1256,14 @@ class TestStreamingFeature:
     def test_non_list_op_is_not_streamed(self):
         h = make_client([{"name": "streaming"}])
         res = h.op(op="load")
+        assert getattr(res["result"], "streaming", None) is None
+
+    def test_an_empty_ops_list_streams_nothing(self):
+        server, _calls = recording_server(
+            lambda _n, _fd: make_response(200, ["a"]))
+        h = make_client([{"name": "streaming", "options": {"ops": []}}],
+                        server=server)
+        res = h.op(op="list", path="/w")
         assert getattr(res["result"], "streaming", None) is None
 
     def test_inactive_streaming_attaches_nothing(self):

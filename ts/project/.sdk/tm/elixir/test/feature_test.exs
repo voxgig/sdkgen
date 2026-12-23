@@ -548,6 +548,16 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
+  test "cache an empty methods list caches nothing" do
+    if has?("cache") do
+      {server, calls} = FH.recording_server()
+      h = harness([fspec("cache", %{"methods" => []})], %{server: server})
+      FH.op(h, %{path: "/w"})
+      FH.op(h, %{path: "/w"})
+      assert S.size(calls) == 2
+    end
+  end
+
   test "cache does not cache a non-2xx" do
     if has?("cache") do
       {server, calls} = FH.recording_server(fn _n, _fd -> {FH.make_response(500), nil} end)
@@ -700,6 +710,21 @@ defmodule ProjectName.FeatureTest do
       h = harness([fspec("idempotency")], %{server: server})
       FH.op(h, %{path: "/w/1"})
       assert fd_header(calls, 0, "Idempotency-Key") == nil
+    end
+  end
+
+  test "idempotency an empty methods or ops list names none" do
+    if has?("idempotency") do
+      for {options, keyed} <- [
+            {%{"methods" => [], "ops" => []}, false},
+            {%{"methods" => []}, true},
+            {%{"ops" => []}, true}
+          ] do
+        {server, calls} = FH.recording_server()
+        h = harness([fspec("idempotency", options)], %{server: server})
+        FH.op(h, %{op: "create", path: "/w"})
+        assert {options, fd_header(calls, 0, "Idempotency-Key") != nil} == {options, keyed}
+      end
     end
   end
 
@@ -1434,6 +1459,15 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
+  test "paging an empty ops list pages nothing" do
+    if has?("paging") do
+      {server, calls} = FH.recording_server()
+      h = harness([fspec("paging", %{"ops" => []})], %{server: server})
+      FH.op(h, %{op: "list", path: "/w"})
+      assert not String.match?(call_url(calls, 0), ~r/[?&]page=/)
+    end
+  end
+
   test "paging non-list op is not paged" do
     if has?("paging") do
       {server, calls} = FH.recording_server()
@@ -1487,6 +1521,14 @@ defmodule ProjectName.FeatureTest do
       h = harness([fspec("streaming")], %{server: server})
       res = FH.op(h, %{op: "list", path: "/w"})
       assert S.getprop(res.result, "stream").() == []
+    end
+  end
+
+  test "streaming an empty ops list streams nothing" do
+    if has?("streaming") do
+      h = harness([fspec("streaming", %{"ops" => []})])
+      res = FH.op(h, %{op: "list", path: "/w"})
+      assert S.getprop(res.result, "streaming") == nil
     end
   end
 

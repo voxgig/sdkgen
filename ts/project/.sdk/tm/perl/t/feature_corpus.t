@@ -453,8 +453,9 @@ sub check_sent {
     }
     for my $hname (sort keys %{ $want->{headers} || {} }) {
       my ($key) = grep { lc($_) eq lc($hname) } keys %{ $got->[$i]{headers} };
-      is(defined $key ? $got->[$i]{headers}{$key} : undef, $want->{headers}{$hname},
-        "$label: request $i header $hname");
+      my $value = $want->{headers}{$hname};
+      is(defined $key ? $got->[$i]{headers}{$key} : undef,
+        Voxgig::Struct::is_jnull($value) ? undef : $value, "$label: request $i header $hname");
     }
     is($got->[$i]{body}, $want->{body}, "$label: request $i body") if defined $want->{body};
   }

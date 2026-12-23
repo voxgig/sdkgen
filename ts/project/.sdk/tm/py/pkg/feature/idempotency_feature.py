@@ -65,14 +65,18 @@ class ProjectNameIdempotencyFeature(ProjectNameBaseFeature):
             track["last"] = key
 
     def _mutating(self, ctx):
-        methods = self.options.get("methods") or ["POST", "PUT", "PATCH", "DELETE"]
+        methods = self.options.get("methods")
+        if methods is None:
+            methods = ["POST", "PUT", "PATCH", "DELETE"]
         method = ""
         if ctx.spec is not None and ctx.spec.method is not None:
             method = str(ctx.spec.method).upper()
         if method != "" and method in methods:
             return True
         opname = ctx.op.name if ctx.op is not None else None
-        ops = self.options.get("ops") or ["create", "update", "remove"]
+        ops = self.options.get("ops")
+        if ops is None:
+            ops = ["create", "update", "remove"]
         return opname in ops
 
     def _existing(self, headers, header):

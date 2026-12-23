@@ -5108,6 +5108,14 @@ as it is. In `ts`, `js`, `py`, `rb`, `perl`, `elixir`, `ocaml` and `clojure` it
 put an empty proxy on the request and called your `agent` function with an
 empty address.
 
+### Expect an empty `methods` or `ops` list to name none
+
+Five feature options are lists that name what the feature acts on: `methods` of
+`cache`, `methods` and `ops` of `idempotency`, and `ops` of `paging` and
+`streaming`. In `go`, `py` and `elixir` an empty one was read as the option's
+default, so `methods: []` still cached each `GET`. It now names none, as in
+every other target. Leave the option out where you want its default.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

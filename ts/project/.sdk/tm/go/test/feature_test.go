@@ -672,6 +672,17 @@ func TestFeatureCache(t *testing.T) {
 		}
 	})
 
+	t.Run("an-empty-methods-list-caches-nothing", func(t *testing.T) {
+		rec := &fhRecorder{}
+		h := fhMake(rec.fetch, fhF(feat.NewCacheFeature(),
+			map[string]any{"methods": []any{}}))
+		h.op(fhOpSpec{op: "load", path: "/w"})
+		h.op(fhOpSpec{op: "load", path: "/w"})
+		if len(rec.calls) != 2 {
+			t.Errorf("expected 2 calls, got %d", len(rec.calls))
+		}
+	})
+
 	t.Run("does-not-cache-non-2xx", func(t *testing.T) {
 		rec := &fhRecorder{reply: func(_ int, _ map[string]any) (any, error) {
 			return fhResponse(500, nil, nil), nil
@@ -846,6 +857,24 @@ func TestFeatureIdempotency(t *testing.T) {
 		h.op(fhOpSpec{op: "load", path: "/w/1"})
 		if rec.headers(0)["Idempotency-Key"] != nil {
 			t.Error("expected no Idempotency-Key header on load")
+		}
+	})
+
+	t.Run("an-empty-methods-or-ops-list-names-none", func(t *testing.T) {
+		for _, c := range []struct {
+			options map[string]any
+			keyed   bool
+		}{
+			{map[string]any{"methods": []any{}, "ops": []any{}}, false},
+			{map[string]any{"methods": []any{}}, true},
+			{map[string]any{"ops": []any{}}, true},
+		} {
+			rec := &fhRecorder{}
+			h := fhMake(rec.fetch, fhF(feat.NewIdempotencyFeature(), c.options))
+			h.op(fhOpSpec{op: "create", path: "/w"})
+			if keyed := rec.headers(0)["Idempotency-Key"] != nil; keyed != c.keyed {
+				t.Errorf("%v: expected keyed %v, got %v", c.options, c.keyed, keyed)
+			}
 		}
 	})
 
@@ -1831,6 +1860,16 @@ func TestFeaturePaging(t *testing.T) {
 		}
 	})
 
+	t.Run("an-empty-ops-list-pages-nothing", func(t *testing.T) {
+		rec := &fhRecorder{}
+		h := fhMake(rec.fetch, fhF(feat.NewPagingFeature(),
+			map[string]any{"ops": []any{}}))
+		h.op(fhOpSpec{op: "list", path: "/w"})
+		if strings.Contains(rec.url(0), "page=") {
+			t.Errorf("expected no page, got %s", rec.url(0))
+		}
+	})
+
 	t.Run("non-list-not-paged", func(t *testing.T) {
 		rec := &fhRecorder{}
 		h := fhMake(rec.fetch, fhF(feat.NewPagingFeature(), nil))
@@ -1892,6 +1931,15 @@ func TestFeatureStreaming(t *testing.T) {
 		want := [][]any{{1, 2}, {3, 4}, {5}}
 		if !reflect.DeepEqual(batches, want) {
 			t.Errorf("expected %v, got %v", want, batches)
+		}
+	})
+
+	t.Run("an-empty-ops-list-streams-nothing", func(t *testing.T) {
+		h := fhMake(nil, fhF(feat.NewStreamingFeature(),
+			map[string]any{"ops": []any{}}))
+		res := h.op(fhOpSpec{op: "list", path: "/w"})
+		if res.result.Streaming || res.result.Stream != nil {
+			t.Error("expected no stream")
 		}
 	})
 

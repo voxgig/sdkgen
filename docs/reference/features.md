@@ -734,7 +734,7 @@ repeatedly.
 | `active` | `false` | Enable the feature. |
 | `ttl` | `5000` | Freshness window in ms; a response's `max-age` can shorten it. |
 | `max` | `256` | Maximum entries in this client's store before eviction. |
-| `methods` | `['GET']` | Methods eligible for caching. |
+| `methods` | `['GET']` | Methods eligible for caching. An empty list caches nothing. |
 | `now()` | `Date.now` | Injectable clock. |
 
 ```ts
@@ -1201,8 +1201,8 @@ operation name is in `ops`.
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
 | `header` | `'Idempotency-Key'` | Header name. |
-| `methods` | `['POST', 'PUT', 'PATCH', 'DELETE']` | Methods treated as mutating. |
-| `ops` | `['create', 'update', 'remove']` | Operation names treated as mutating. |
+| `methods` | `['POST', 'PUT', 'PATCH', 'DELETE']` | Methods treated as mutating. An empty list names none. |
+| `ops` | `['create', 'update', 'remove']` | Operation names treated as mutating. An empty list names none. |
 | `keygen()` | random 24-char | Injectable key generation. |
 
 ```ts
@@ -1274,7 +1274,7 @@ the record holds:
 | `start` | `1` | First page number. |
 | `next` | `'auto'` | How a body `next` is read: `'auto'`, `'cursor'` or `'url'`. |
 | `limit` | unset | Page size to send. Omitted entirely when unset. |
-| `ops` | `['list']` | Operation names treated as list operations. |
+| `ops` | `['list']` | Operation names treated as list operations. An empty list names none, so nothing is paged. |
 | `variable.after` | `'after'` | GraphQL variable carrying the cursor. |
 | `variable.first` | `'first'` | GraphQL variable carrying the page size. |
 
@@ -1345,7 +1345,7 @@ streaming is enabled.
 | `active` | `false` | Enable the feature. |
 | `chunk.size` | `0` | Yield batches of this size. `0` yields single items. |
 | `chunk.delay` | `0` | Ms between chunks, for simulating paced delivery in tests. |
-| `ops` | `['list']` | Operation names that get a stream. |
+| `ops` | `['list']` | Operation names that get a stream. An empty list names none. |
 | `sleep(ms)` | `setTimeout` | Injectable wait. |
 
 ```ts

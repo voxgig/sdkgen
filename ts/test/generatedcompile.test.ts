@@ -4321,7 +4321,7 @@ echo get_class($client->ContactsField(null)), ' ',
 
 const CORPUS_FEATURES = [
   'test', 'log', 'cost', 'netsim', 'retry', 'cache', 'timeout', 'ratelimit', 'paging',
-  'streaming', 'metrics', 'rbac', 'debug', 'telemetry', 'hmac',
+  'streaming', 'metrics', 'rbac', 'debug', 'telemetry', 'hmac', 'idempotency',
 ]
 
 
@@ -8512,6 +8512,13 @@ const CORPUS_FIXTURE: { feature: Record<string, any>, option: Record<string, any
             out: { hit: 1, miss: 1 },
           },
           {
+            name: 'an empty methods list caches nothing',
+            feature: [{ name: 'cache', active: true, ttl: 10000, methods: [] }],
+            op: [{ op: '#OP1' }, { op: '#OP1' }],
+            sent: [{}, {}],
+            out: {},
+          },
+          {
             name: 'a write drops the cached reads of its entity',
             feature: [{ name: 'cache', active: true, ttl: 10000 }],
             op: [{ op: '#READ' }, { op: '#WRITE' }, { op: '#READ' }],
@@ -8569,9 +8576,41 @@ const CORPUS_FIXTURE: { feature: Record<string, any>, option: Record<string, any
         ],
       },
     },
+    idempotency: {
+      basic: {
+        set: [
+          {
+            name: 'an empty methods list leaves the operations keyed',
+            feature: [{ name: 'idempotency', active: true, methods: [] }],
+            op: [{ op: '#WRITE' }, { op: '#READ' }],
+            out: { issued: 1 },
+          },
+          {
+            name: 'an empty ops list leaves the methods keyed',
+            feature: [{ name: 'idempotency', active: true, ops: [] }],
+            op: [{ op: '#WRITE' }, { op: '#READ' }],
+            out: { issued: 1 },
+          },
+          {
+            name: 'with both lists empty no request is keyed',
+            feature: [{ name: 'idempotency', active: true, methods: [], ops: [] }],
+            op: [{ op: '#WRITE' }],
+            sent: [{ headers: { 'Idempotency-Key': null } }],
+            out: {},
+          },
+        ],
+      },
+    },
     paging: {
       basic: {
         set: [
+          {
+            name: 'an empty ops list pages nothing',
+            feature: [{ name: 'paging', active: true, ops: [] }],
+            op: [{ op: '#OP1' }],
+            sent: [{ query: {} }],
+            out: {},
+          },
           {
             name: 'a snake_case body flag is read',
             feature: [{ name: 'paging', active: true }],

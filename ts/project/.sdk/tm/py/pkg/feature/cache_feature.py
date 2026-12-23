@@ -60,7 +60,9 @@ class ProjectNameCacheFeature(ProjectNameBaseFeature):
         method = "GET"
         if isinstance(fetchdef, dict) and fetchdef.get("method") is not None:
             method = str(fetchdef.get("method")).upper()
-        methods = self.options.get("methods") or ["GET"]
+        methods = self.options.get("methods")
+        if methods is None:
+            methods = ["GET"]
 
         if method not in methods:
             if method in SAFE_METHODS:

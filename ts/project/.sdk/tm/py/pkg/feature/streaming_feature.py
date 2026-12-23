@@ -74,7 +74,9 @@ class ProjectNameStreamingFeature(ProjectNameBaseFeature):
             yield item
 
     def _streamable(self, ctx):
-        ops = self.options.get("ops") or ["list"]
+        ops = self.options.get("ops")
+        if ops is None:
+            ops = ["list"]
         opname = ctx.op.name if ctx.op is not None else None
         return opname in ops
 
