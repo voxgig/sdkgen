@@ -27,6 +27,7 @@ const SAID = /need no credential|does not record which calls need it/g
 const COOKIE = "main: kit: config: auth: { active: true, prefix: '', in: 'cookie', name: 'sid' }\n"
 const OAUTH = "main: kit: config: auth: active: true\nmain: kit: info: security: { type: 'oauth2' }\n"
 const OWN_WORDS = "main: kit: quickdoc: optional: 'No call here needs {credential}.'\n"
+const secretsOn = (on: boolean) => 'main: kit: feature: secrets: config: options: active: ' + on + '\n'
 
 
 // Sets what each point's definition says of its credential, then the facts again.
@@ -47,6 +48,13 @@ function section(doc: string, heading: string): string {
   const rest = doc.slice(at + 1)
   const next = rest.indexOf('\n## ', heading.length)
   return -1 === next ? rest : rest.slice(0, next)
+}
+
+// One language's block among the root README's quick starts.
+function subsection(root: string, title: string): string {
+  const others = section(root, '## Quickstart in other languages')
+  const rest = others.slice(others.indexOf('\n### ' + title + '\n') + 1)
+  return rest.slice(0, rest.indexOf('\n### ', 4))
 }
 
 // The root README's quick starts and each target README's tutorial.
@@ -98,6 +106,9 @@ describe('a quick start shows the key its calls need: hand-built models', () => 
     model.basicRequired = make(BASIC_TEMPLATED + REQUIRED, () => 'optional')
     model.worded = make(BASIC_TEMPLATED + OWN_WORDS, () => 'optional')
     model.cookie = make(COOKIE, () => 'none')
+    model.cookieRequired = make(COOKIE + REQUIRED, () => 'none')
+    model.secretsRequired = saying(makeModel(TARGETS, undefined, BASIC_TEMPLATED + REQUIRED + secretsOn(true),
+      ['test', 'secrets']), () => 'optional')
     model.oauth = make(OAUTH, () => 'none')
     model.writes = make(CRUD_MODEL + KEY_HEADER, (_e, op) => READS.includes(op) ? 'none' : 'required')
     model.nested = make(NESTED + KEY_HEADER,
@@ -139,15 +150,51 @@ describe('a quick start shows the key its calls need: hand-built models', () => 
     strictEqual((files.worded['README.md'].match(SAID) ?? []).length, 0)
   })
 
-  test('Basic where the project requires the credential: the user name and the password, and no sentence', () => {
+  test('Basic where the project requires the credential: the user name and the password, and above ' +
+    'the steps the variables to set first', () => {
     const env = fact(model.basicRequired.main[KIT], 'env')
     const shown = quickStarts(files.basicRequired)
+    const first = 'Set the `' + env.apikey + '` and `' + env.secret + '` environment variables first: ' +
+      'making a client without its credential fails with the code `auth_required`.'
     for (const [t, text] of Object.entries(shown.readme)) {
       ok(text.includes(env.apikey) && text.includes(env.secret), t + ':\n' + text)
       strictEqual((text.match(SAID) ?? []).length, 0, t)
+      const at = text.indexOf(' ' + first + '\n')
+      ok(-1 < at && at < text.indexOf('```'), t + ':\n' + text)
     }
     ok(shown.top.includes(env.apikey) && shown.top.includes(env.secret))
-    strictEqual((files.basicRequired['README.md'].match(SAID) ?? []).length, 0)
+    const root = files.basicRequired['README.md']
+    strictEqual((root.match(SAID) ?? []).length, 0)
+    for (const heading of ['## Quickstart', '## Quickstart in other languages']) {
+      ok(section(root, heading).startsWith(heading + '\n\n' + first + '\n\n### '), section(root, heading))
+    }
+  })
+
+  // Sys.getenv raises Not_found, so no client is made for the constructor to refuse.
+  test('ocaml passes an unset variable on to the constructor', () => {
+    const root = subsection(files.basicRequired['README.md'], 'OCaml')
+    const own = files.basicRequired['ocaml/README.md']
+    for (const text of [root, quickStarts(files.basicRequired).readme.ocaml, section(own, '## How-to guides')]) {
+      strictEqual((text.match(/Sys\.getenv_opt "DEMO_/g) ?? []).length, 2, text)
+    }
+    ok(!/Sys\.getenv "/.test(root + own), root + own)
+  })
+
+  // The API sets a cookie itself, and the secrets feature finds the credential.
+  for (const [shape, why] of [['cookieRequired', 'the client does not take'],
+    ['secretsRequired', 'the secrets feature, on by default, supplies']]) {
+    test('a project that requires a credential ' + why + ': nothing to set first', () => {
+      const quick = fact(model[shape].main[KIT], 'quick')
+      deepStrictEqual([quick.top.before.text, quick.readme.before.text], ['', ''])
+      deepStrictEqual(Object.keys(files[shape])
+        .filter((path) => files[shape][path].includes('fails with the code `auth_required`')), [])
+    })
+  }
+
+  test('a project that requires its credential and has the secrets feature off: the variables to set first', () => {
+    const extra = BASIC_TEMPLATED + REQUIRED + secretsOn(false)
+    const quick = fact(makeModel(['ts'], undefined, extra, ['test', 'secrets']).main[KIT], 'quick')
+    ok(quick.top.before.text.startsWith('Set the `'), quick.top.before.text)
   })
 
   test('open reads and keyed writes: the root quick start reads without the key, and a ' +

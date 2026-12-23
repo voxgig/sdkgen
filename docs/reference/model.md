@@ -1347,17 +1347,19 @@ its `secret`.
 
 ## `main.kit.quickdoc`
 
-What a README's quick start says of the credential where the calls it makes
-do not need one, or where the definition does not say whether they do. Each
-entry is one sentence, and `{credential}` in it names the client's options,
-or the environment variables a consumer reads them from.
+What a README's quick start says of the credential: where the calls it makes
+do not need one, where the definition does not say whether they do, and,
+before its steps, where the project requires one. Each entry is one sentence,
+and `{credential}` in it names the client's options, or the environment
+variables they are read from.
 
 | Field | Type | Default | Said where |
 | --- | --- | --- | --- |
 | `optional` | string | `The calls shown here need no credential, though the API also accepts one, as {credential}.` | The quick start makes the client without the key, and at least one of its calls takes the credential as optional. |
 | `unspecified` | string | `The API takes a credential, but its definition does not record which calls need it, so the example sets {credential}; without it, the client sends none.` | The quick start sets the key, and none of its calls needs it, but nothing records whether at least one does: neither the definition nor the guide. The scheme may be the definition's or the guide's. |
+| `required` | string | ``Set {credential} first: making a client without its credential fails with the code `auth_required`.`` | Before the steps, where the project sets [`main.kit.config.auth.required`](#mainkitconfig-from-apidef) and the client takes the credential as options. It names the variables the example reads. |
 
-A project writes its own sentence for either in its own model.
+A project writes its own sentence for any of them in its own model.
 `ts/test/quickstart.test.ts` pins that.
 
 ### What a quick start shows of the credential
@@ -1387,6 +1389,7 @@ speaks of the calls shown.
 | `key` | boolean | Whether the quick start sets the key, and the secret where the scheme sends one. |
 | `note` | string | `optional`, `unspecified` or `''`: the `main.kit.quickdoc` sentence that follows the example. |
 | `text` | map | That sentence, naming the options in `text.option` and the consumer's variables in `text.env`, each in the escaped forms every document text has; empty forms where `note` is `''`. |
+| `before` | map | The `main.kit.quickdoc.required` sentence, which goes before the steps, in the escaped forms every document text has; empty where construction refuses no client for want of a credential, as where the `secrets` feature is on by default. The consumers word their own. |
 | `entity` | string | In `top` alone: the key, in `main.kit.entity`, of the entity the root README's examples call, or `''` where the model has no active entity. |
 
 `top.entity` is the first active entity with a `list`. Where none has one, it
@@ -1413,7 +1416,9 @@ without a sentence, as before. `ts/test/authshape.test.ts` pins each case
 over four public API definitions, in a default project, one that sets
 `required`, and one whose model records no `cr`, and
 `ts/test/quickstart.test.ts` pins a scheme with a secret and calls that
-differ between the scopes.
+differ between the scopes. Both check where the `before` sentence goes: after
+the root README's two quick start headings, and at the end of the paragraph
+that opens each tutorial.
 
 ## `main.kit.info` (from apidef)
 

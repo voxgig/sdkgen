@@ -157,7 +157,7 @@ function applyFacts(model: any): any {
 
 
 const QUICK_SCOPES: QuickScope[] = ['top', 'readme', 'surface', 'data']
-const QUICK_NOTES = ['optional', 'unspecified']
+const QUICK_NOTES = ['optional', 'unspecified', 'required']
 const QUICK_FORMS = ['option', 'env']
 
 // Each quick-start sentence in each form, escaped by the rules: the credential
@@ -174,7 +174,8 @@ function quickTexts(kit: any): string {
 
 
 // What each quick start shows of the credential, the calls it was judged on,
-// and its sentence in each form, blank where it says nothing.
+// its sentence in each form, and the one above its steps, which names the
+// variables, each blank where it says nothing.
 function quickFacts(quick: ReturnType<typeof quickCalls>, out: any): Record<string, any> {
   return Object.fromEntries(QUICK_SCOPES.map((scope) => {
     const decided = out.quick[scope].fact
@@ -183,6 +184,7 @@ function quickFacts(quick: ReturnType<typeof quickCalls>, out: any): Record<stri
     return [scope, {
       calls: quick[scope].map(({ entity, op, credential }) => ({ entity, op, credential })),
       credential: decided.credential, key: decided.key, note: decided.note, text,
+      before: (decided.before && out.escape.quick_required_env) || out.escape.quick_blank,
     }]
   }))
 }

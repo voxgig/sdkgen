@@ -5104,6 +5104,22 @@ changed one of them, or keep a target of your own, take the entity from the
 fact. The sentence below the example says whether the calls need the
 credential, and it speaks of that entity alone.
 
+### Expect a quick start to say which variables to set first
+
+This affects a project that sets `main.kit.config.auth.required`. Its clients
+refuse to be made without the credential, and the quick starts made one from
+an environment variable without saying so. A C++ reader who had not set it
+saw the program abort, without the reason. The root README's quick starts and
+each target README's tutorial now say it before the steps, with your SDK's own
+variables: ``Set the `ACME_APIKEY` environment variable first: making a client
+without its credential fails with the code `auth_required`.``
+
+The sentence is [`main.kit.quickdoc.required`](../reference/model.md#mainkitquickdoc),
+which you can replace in your own model. In every project, the `ocaml` README
+now passes an unset variable on as the empty string. Its examples used to stop
+at the variable, with `Not_found`, before the client could say what was
+missing.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

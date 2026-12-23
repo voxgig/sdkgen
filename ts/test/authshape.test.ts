@@ -128,6 +128,13 @@ const SAY: Record<string, (named: string) => string> = {
 }
 const SAID = /need no credential|does not record which calls need it/
 
+// What goes above the steps where construction refuses a client without its
+// credential: only where the project requires one the scheme takes.
+const REFUSED = 'making a client without its credential fails with the code `auth_required`'
+const sayBefore = (shape: { needs: string[] }, mode: string, env: string): string =>
+  'required' === mode && 0 < shape.needs.length ?
+    `Set the \`${env}\` environment variable first: ${REFUSED}.` : ''
+
 type Shows = { key: boolean, note: '' | 'optional' | 'unspecified' }
 
 // Worked out by hand from each definition. `sdk` is what the quick starts of
@@ -156,7 +163,7 @@ const QUICK: Record<string, { name: string, option: string, sdk: Shows, surface:
 
 // A model the project requires the credential in, or one built by an apidef
 // that recorded nothing per operation, shows the key wherever the scheme
-// takes one, and says nothing more.
+// takes one, and says nothing of what the calls need.
 function expected(shape: { slug: string, needs: string[] }, mode: string, scope: 'sdk' | 'surface'): Shows {
   return 'default' === mode ? QUICK[shape.slug][scope] : { key: 0 < shape.needs.length, note: '' }
 }
@@ -231,6 +238,8 @@ describe('a real definition, generated: the quick start shows the key its calls 
         for (const scope of ['top', 'readme', 'surface'] as const) {
           strictEqual(quick[scope].key, want[scope].key, scope + ' key')
           strictEqual(quick[scope].note, want[scope].note, scope + ' note')
+          strictEqual(quick[scope].before.text, sayBefore(shape, mode, fact(model[key].main[KIT], 'env').apikey),
+            scope + ' before')
           ok(0 < quick[scope].calls.length, scope + ': no call judged')
           if ('unrecorded' === mode) {
             deepStrictEqual(quick[scope].calls.map((c: any) => c.credential),
@@ -246,7 +255,8 @@ describe('a real definition, generated: the quick start shows the key its calls 
         const ctor = want.key ?
           `const client = new ${QUICK[shape.slug].name}({\n  ${QUICK[shape.slug].option}: process.env.${env},\n})\n` :
           `const client = new ${QUICK[shape.slug].name}()\n`
-        ok(lead.startsWith('## Quickstart\n\n### TypeScript\n'), lead)
+        const first = sayBefore(shape, mode, env)
+        ok(lead.startsWith('## Quickstart\n\n' + ('' === first ? '' : first + '\n\n') + '### TypeScript\n'), lead)
         ok(lead.includes(ctor), 'expected ' + JSON.stringify(ctor) + ' in:\n' + lead)
 
         const said = [want.key ? QUICK[shape.slug].placement : '',
@@ -264,8 +274,12 @@ describe('a real definition, generated: the quick start shows the key its calls 
         const root = docs[key]['README.md']
         const others = section(root, '## Quickstart in other languages')
         const said = SAY[want.note]('the `' + QUICK[shape.slug].option + '` option')
+        const first = sayBefore(shape, mode, env)
         const intro = 'This tutorial walks through creating a client and loading a specific record.' +
-          [want.key ? QUICK[shape.slug].placement : '', said].filter((p) => '' !== p).map((p) => ' ' + p).join('')
+          [want.key ? QUICK[shape.slug].placement : '', said, first]
+            .filter((p) => '' !== p).map((p) => ' ' + p).join('')
+        ok(others.startsWith('## Quickstart in other languages\n\n' + ('' === first ? '' : first + '\n\n') + '### '),
+          others)
 
         for (const t of QUICK_TARGETS) {
           const title = fact(kit.target[t], 'title')
@@ -278,12 +292,14 @@ describe('a real definition, generated: the quick start shows the key its calls 
           strictEqual(tutorial.split('\n')[2], intro, t)
           strictEqual(tutorial.includes(env), want.key, t + ' README quick start:\n' + tutorial)
           strictEqual((readme.match(new RegExp(SAID, 'g')) ?? []).length, '' === said ? 0 : 1, t)
+          strictEqual(readme.split(REFUSED).length, '' === first ? 1 : 2, t)
         }
 
         const option = QUICK[shape.slug].option
         strictEqual('' !== option && new RegExp('\\b' + option + '\\b')
           .test(section(root, '## Entities, not endpoints')), want.key)
         strictEqual((root.match(new RegExp(SAID, 'g')) ?? []).length, '' === said ? 0 : 1, 'root README')
+        strictEqual(root.split(REFUSED).length, '' === first ? 1 : 3, 'root README')
       })
 
       test(label + 'the consumers set the key before a first call exactly where expected', () => {

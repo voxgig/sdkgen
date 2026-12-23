@@ -6,7 +6,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { ocamlListMatch, ocamlOpField, ocamlOptions, ocamlVarName, ocamlString } from './utility_ocaml'
+import { ocamlEnv, ocamlListMatch, ocamlOpField, ocamlOptions, ocamlVarName, ocamlString } from './utility_ocaml'
 
 import { LANG } from './Language_ocaml'
 
@@ -36,7 +36,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const [credId, secretId] = credentialIds(model)
   const credential: [string, any][] = [[credId, ENVVAR.apikey], [secretId, ENVVAR.secret]]
     .filter(([id]) => null != id && required.includes(optionPath(model, id) as string))
-    .map(([id, env]) => [id, `Str (Sys.getenv "${env}")`])
+    .map(([id, env]) => [id, ocamlEnv(env)])
   const fetchClient = 'Sdk_client.make (' + ocamlOptions(optionPairs(model, [...credential,
     ['base', 'Str "http://localhost:8080"'], ['system.fetch', 'mock_fetch']]), '') + ')'
 

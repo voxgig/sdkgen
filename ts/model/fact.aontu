@@ -196,6 +196,8 @@ quick: &: {
         match(maybe($.main.kit.fact.auth.required), true, "",
           match(maybe(.credential), "optional", "optional",
             "unspecified", match(maybe(..unspecified), 0, "", "unspecified"), ""))))
+    before: match(maybe($.main.kit.fact.auth.required), true, match(maybe($.main.kit.derive.auth.takes), true,
+      match((*false | boolean) & maybe($.main.kit.feature.secrets.fact.on), true, false, true), false), false)
   }
 }
 
