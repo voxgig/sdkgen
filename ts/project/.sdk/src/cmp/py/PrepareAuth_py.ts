@@ -121,18 +121,12 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
 
     # A client with auth switched off sends no credential.
     if option(ctx, OPTION["auth.active"]) is False:
-        headers.pop(HEADER_AUTH, None)
         _credential_mark(ctx, False)
         return spec, None
 
     scheme = auth_scheme(ctx)
-` + signedBlock(spec, 'headers.pop(HEADER_AUTH, None)') + `
+` + signedBlock(spec, '') + `
     name = _auth_name(ctx)
-
-    # A credential left under the declared name would travel beside the renamed one.
-    if name != HEADER_AUTH:
-        headers.pop(HEADER_AUTH, None)
-
     cred = ${credentialRead(spec)}
 ` + basicBlock(spec) + `
     sent = not (cred is None or cred == "")
@@ -144,12 +138,10 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
         cred_val = ""
         if isinstance(cred, str):
             cred_val = cred
-        # Empty prefix (raw apiKey credential) must not add a leading space.
+${unspell(8)}        # Empty prefix (raw apiKey credential) must not add a leading space.
         headers[name] = (
             auth_prefix + " " + cred_val if auth_prefix else cred_val
         )
-    else:
-        headers.pop(name, None)
 
     _credential_mark(ctx, sent)
     return spec, None
@@ -174,9 +166,7 @@ function basicBlock(spec: AuthSpec): string {
         no_cred = cred is None or cred == ""
         no_secret = secret is None or secret == ""
 
-        if no_cred:
-            headers.pop(name, None)
-        else:
+        if not no_cred:
             auth_prefix = ""
             ap = option(ctx, OPTION["auth.prefix"])
             if isinstance(ap, str):
@@ -187,7 +177,7 @@ function basicBlock(spec: AuthSpec): string {
             # The joined, encoded pair is a wire form neither credential's
             # own registration covers.
             ctx.utility.clean_add(ctx, b64)
-            headers[name] = (
+${unspell(12)}            headers[name] = (
                 auth_prefix + " " + b64 if auth_prefix else b64
             )
 
@@ -201,8 +191,16 @@ function basicBlock(spec: AuthSpec): string {
 function signedBlock(spec: AuthSpec, clear: string): string {
   return !spec.signed ? '' : `
     if "hmac" == vs.getprop(scheme, "kind"):
-        ${clear}
-        return spec, None
+${'' === clear ? '' : `        ${clear}\n`}        return spec, None
+`
+}
+
+
+// The credential replaces the caller's header under either name, in any case.
+function unspell(indent: number): string {
+  const i = ' '.repeat(indent)
+  return `${i}for key in [key for key in headers if key != name and str(key).lower() in named]:
+${i}    del headers[key]
 `
 }
 
@@ -385,8 +383,8 @@ def _credential(ctx: ${spec.Name}Context, scheme: Any) -> Any:
 function markFn(spec: AuthSpec): string {
   const header = 'header' === spec.where
   return (!header ? '' : `
-# A header the caller set under the scheme's name in another case is not
-# cleared, and goes out.
+# A header the caller set under the scheme's name, in any case, goes out
+# where no credential is placed, and is replaced where one is.
 def _own_spelled(ctx: ${spec.Name}Context, headers: Any) -> bool:
     named = (HEADER_AUTH, _auth_name(ctx))
     return isinstance(headers, dict) and any(str(key).lower() in named for key in headers)

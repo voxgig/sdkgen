@@ -17,7 +17,7 @@ const assert = require('node:assert')
 const Http = require('node:http')
 
 const {
-  SDK, atHome, atPath, credential, keyed, pathOf, schemeOf, slotIds, UNKEYED,
+  SDK, atHome, atPath, credential, keyed, pathOf, schemeOf, signed, slotIds, UNKEYED,
 } = require('../../utility/index')
 
 const { config } = require('../../..')
@@ -857,6 +857,87 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
     authIs(stub.api()[1], 'ACCESS02')
 
     assert.equal(res.ok, true, 'the caller sees the successful retry')
+  })
+
+
+  // The headers of each request that reached the API, as they left.
+  function headersSent(stub) {
+    const sent = []
+    const fetch = async (url, init) => {
+      if (!url.endsWith('/auth/token')) sent.push({ ...init.headers })
+      return stub.fetch(url, init)
+    }
+    return { fetch, sent }
+  }
+
+
+  test('a refusal of a call\'s own credential header buys nothing, and the header goes out as set',
+    async () => {
+      if ('header' !== CREDIN) {
+        // A query or cookie credential has no header for the call to set.
+        return
+      }
+      process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
+
+      const stub = stubfetch({ apiStatus: [401, 200] })
+      const { fetch, sent } = headersSent(stub)
+      const sdk = exchangeSdk({ ...stub, fetch })
+
+      const spelled = CREDNAME.charAt(0).toUpperCase() + CREDNAME.slice(1)
+      for (const name of [CREDNAME, spelled]) {
+        await sdk.direct({ path: '/thing', ctrl: { headers: { [name]: 'OWN01' } } })
+      }
+
+      let kept = 0
+      for (const headers of sent) {
+        const given = Object.keys(headers).filter((key) => CREDNAME === key.toLowerCase())
+          .map((key) => headers[key])
+        assert.deepEqual(given, ['OWN01'], 'the call\'s own credential did not go out alone')
+        kept++
+      }
+      assert.equal(sent.length, 2, 'a refusal of the call\'s own credential was retried')
+      console.log('secrets: the call\'s own header kept on ' + kept + ' of ' + sent.length + ' request(s)')
+    })
+
+
+  test('under a signing scheme a token bought on a refusal goes in the signature alone', async () => {
+    // The client is left on the first scheme, whose credential its signature carries.
+    const scheme = schemeOf({})
+    if ('hmac' !== scheme?.kind) {
+      return
+    }
+    process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
+
+    const stub = stubfetch({ apiStatus: [401, 200] })
+    const { fetch, sent } = headersSent(stub)
+    const sdk = new SDK(atPath(signed({
+      ...credential(undefined, 'SIGNSECRET01', scheme),
+      base: BASE,
+      system: { fetch },
+      feature: {
+        secrets: {
+          active: true,
+          name: 'refresh_token',
+          providers: [{ kind: 'env', prefix: ENVPREFIX }],
+          exchange: { active: true },
+        },
+      },
+    })))
+    const header = String(scheme.hmac?.header ?? '').toLowerCase()
+
+    await sdk.direct({ path: '/thing' })
+
+    let beside = 0
+    for (const headers of sent) {
+      assert.ok(Object.keys(headers).some((key) => header === key.toLowerCase()),
+        'the request carries no signature in ' + header)
+      beside += Object.keys(headers).filter((key) => header !== key.toLowerCase() &&
+        ('authorization' === key.toLowerCase() || String(headers[key]).includes('ACCESS'))).length
+    }
+    assert.equal(sent.length, 2, 'the refusal was not retried with a bought token')
+    assert.equal(beside, 0, 'a header beside the signature carried the bought token')
+    console.log('secrets: signed ' + sent.length + ' request(s) in ' + header + ', ' + beside +
+      ' credential header(s) beside it')
   })
 
 

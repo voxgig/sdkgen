@@ -12,6 +12,7 @@ from projectname_sdk.feature.secrets.voxgig_sekreto import Sekreto, envkey
 from projectname_sdk.utility.fetcher import _getonly_refusal, fetcher_util
 from projectname_sdk.utility.option import (
     OPTION, auth_scheme, config_option, feature_path, option, slot_id, slot_option)
+from projectname_sdk.utility.param import call_args
 from projectname_sdk.utility.prepare_headers import cookie_keep
 from projectname_sdk.core.error import ProjectNameError
 # The plugin DEFINITIONS the model selected for this feature, emitted by
@@ -260,6 +261,27 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         return self._declared and \
             option(self._client._rootctx, OPTION["auth.active"]) is not False
 
+    # A signing scheme's credential is the signature the hmac feature writes.
+    def _signs(self):
+        return "hmac" == vs.getprop(auth_scheme(self._client._rootctx), "kind")
+
+    def _credheader(self, key):
+        given = option(self._client._rootctx, OPTION["auth.name"])
+        runtime = given if isinstance(given, str) and "" != given else self._credname
+        return str(key).lower() in (self._credname.lower(), runtime.lower())
+
+    # A call passing the credential header itself, as an argument or in its
+    # own headers, sends that value, as prepare_auth leaves it.
+    def _owns(self, ctx):
+        if "header" != self._where:
+            return False
+        if any(val is not None and self._credheader(wire)
+               for _name, wire, val in call_args(ctx, "header")):
+            return True
+        call = getattr(getattr(ctx, "ctrl", None), "headers", None)
+        return isinstance(call, dict) and \
+            any(val is not None and self._credheader(key) for key, val in call.items())
+
     # Every value this feature resolves or buys is a secret the SDK handles,
     # and none arrives under an option key the intake registration saw.
     def _register(self, value):
@@ -502,7 +524,8 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
 
         # A refusal of an unauthenticated request is not an expired token,
         # and retrying would transmit the credential that auth off withholds.
-        if not self._authon():
+        # Nor is a refusal of the caller's own credential.
+        if not self._authon() or self._owns(ctx):
             return inner(ctx, url, fetchdef)
 
         attempt = 0
@@ -549,8 +572,12 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         return res.get("status") in self._exchange["statuses"]
 
     # Where prepare_auth placed the credential the API refused: a header, the
-    # query of the URL sent again, or the cookie. With auth off it is taken away.
+    # query of the URL sent again, or the cookie. With auth off a query or
+    # cookie credential is taken away, and a header left as the caller set it.
     def _reauth(self, url, fetchdef, token):
+        if self._signs():
+            return url
+
         headers = fetchdef.get("headers") if isinstance(fetchdef, dict) else None
 
         if "header" != self._where:
@@ -575,7 +602,6 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
             return url
 
         if not self._authon():
-            headers.pop("authorization", None)
             return url
 
         rootctx = self._client._rootctx
@@ -586,6 +612,10 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
             else "authorization"
 
         value = self._pair(token) if self._basic else token
+
+        # The credential replaces the caller's header under either name, in any case.
+        for key in [k for k in headers if k != name and self._credheader(k)]:
+            del headers[key]
 
         prefix = option(rootctx, OPTION["auth.prefix"])
         headers[name] = \

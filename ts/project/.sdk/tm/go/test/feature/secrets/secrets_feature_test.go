@@ -20,6 +20,7 @@ import (
 	"unicode"
 
 	sdk "GOMODULE"
+	"GOMODULE/core"
 	feat "GOMODULE/feature"
 	"GOMODULE/test/testsupport"
 )
@@ -208,6 +209,7 @@ type wirecall struct {
 	redirect string
 	ctype    string
 	authz    string
+	headers  map[string]any
 }
 
 type wire struct {
@@ -250,7 +252,7 @@ func (w *wire) fetch(url string, fetchdef map[string]any) (map[string]any, error
 	body, _ := fetchdef["body"].(string)
 	redirect, _ := fetchdef["redirect"].(string)
 	w.calls = append(w.calls, wirecall{url: url, auth: auth, has: has, values: values,
-		body: body, redirect: redirect, ctype: ctype, authz: authz})
+		body: body, redirect: redirect, ctype: ctype, authz: authz, headers: with(headers)})
 
 	if strings.HasSuffix(url, "/"+w.tokenpath) {
 		if 0 <= w.tokenok && w.tokenok <= w.issued {
@@ -2107,6 +2109,156 @@ func TestAuthOff(t *testing.T) {
 	}
 	fmt.Printf("secrets: auth off by %s: %d request(s), %d credential(s), %d token(s)\n",
 		by, len(sent), credentials, bought)
+}
+
+// driveEntityOpCtrl drives entity operations, as driveEntityOp does, each
+// with this call control.
+func driveEntityOpCtrl(t *testing.T, client *sdk.ProjectNameSDK, w *wire, ctrl map[string]any) {
+	t.Helper()
+	entities, _ := client.GetRootCtx().Config["entity"].(map[string]any)
+	clientval := reflect.ValueOf(client)
+	for name := range entities {
+		accessor := clientval.MethodByName(exported(name))
+		if !accessor.IsValid() || 1 != accessor.Type().NumIn() {
+			continue
+		}
+		ent := accessor.Call([]reflect.Value{reflect.Zero(accessor.Type().In(0))})[0]
+		for _, opname := range []string{"List", "Load"} {
+			op := ent.MethodByName(opname)
+			if !op.IsValid() || 0 == op.Type().NumIn() {
+				continue
+			}
+			in := make([]reflect.Value, op.Type().NumIn())
+			for i := range in {
+				in[i] = reflect.Zero(op.Type().In(i))
+			}
+			if last := len(in) - 1; reflect.TypeOf(ctrl).AssignableTo(op.Type().In(last)) {
+				in[last] = reflect.ValueOf(ctrl)
+			}
+			op.Call(in)
+			if 0 < len(w.api()) {
+				return
+			}
+		}
+	}
+	t.Fatal("no entity operation reached the transport - nothing to assert on")
+}
+
+// A call passing its own credential header sends that value, as the auth
+// step leaves it, in either case of the name: the feature neither replaces
+// nor removes it, whatever the chain resolves, and its refusal buys no token.
+func TestSecretsOwnHeaderKept(t *testing.T) {
+	skipWithoutAuth(t)
+	if "header" != credin {
+		t.Skip("the credential travels in the " + credin + ", not a header")
+	}
+	os.Setenv(envprefix+"REFRESH_TOKEN", "OWNREFRESH01")
+	defer os.Unsetenv(envprefix + "REFRESH_TOKEN")
+	defer os.Unsetenv(credenv)
+
+	kept, sent := 0, 0
+	for _, spelled := range []string{credname, strings.ToUpper(credname[:1]) + credname[1:]} {
+		for _, chain := range []string{"off", "empty", "resolved", "refused"} {
+			os.Unsetenv(credenv)
+			w := makewire()
+			feature := secretsOpts(nil)
+			switch chain {
+			case "off":
+				feature = map[string]any{"secrets": map[string]any{"active": false}}
+			case "resolved":
+				os.Setenv(credenv, "CHAINKEY01")
+			case "refused":
+				w.apistatus = []int{401, 200}
+				feature = secretsOpts(map[string]any{
+					"name": "refresh_token", "exchange": map[string]any{"active": true},
+				})
+			}
+			build := func() *sdk.ProjectNameSDK { return secretsClient(w, map[string]any{"feature": feature}) }
+			if "off" == chain {
+				build = func() *sdk.ProjectNameSDK {
+					client, err := keyedNew(map[string]any{"base": "http://secrets.test/api",
+						"system": map[string]any{"fetch": w.fetch}, "feature": feature})
+					if nil != err {
+						t.Fatalf("a client without the feature was refused: %v", err)
+					}
+					return client
+				}
+			}
+			driveEntityOpCtrl(t, build(), w, map[string]any{"headers": map[string]any{spelled: "OWN01"}})
+
+			if calls, bought := len(w.api()), len(w.token()); "refused" == chain && (1 != calls || 1 != bought) {
+				t.Errorf("header %s: a refusal of the call's own credential was retried: "+
+					"%d request(s), %d token(s)", spelled, calls, bought)
+			}
+			for _, call := range w.api() {
+				sent++
+				given := []any{}
+				for name, value := range call.headers {
+					if credname == strings.ToLower(name) {
+						given = append(given, value)
+					}
+				}
+				if 1 == len(given) && "OWN01" == given[0] {
+					kept++
+				} else {
+					t.Errorf("chain %s, header %s: the call's own credential was not sent alone: %v",
+						chain, spelled, given)
+				}
+			}
+		}
+	}
+	fmt.Printf("secrets: the call's own header kept on %d of %d request(s)\n", kept, sent)
+}
+
+// Under a scheme that signs, the signature is the credential: the feature
+// places no header of its own beside it, so the key goes out only in the
+// signature's own header.
+func TestSecretsSigningPlacesNoHeader(t *testing.T) {
+	skipWithoutAuth(t)
+	primary := schemeOf(nil)
+	if "hmac" != primary["kind"] {
+		t.Skip("a client of these options does not sign")
+	}
+	w := makewire()
+	opts := testsupport.Signed(atPath(with(schemeCredential(primary, "SIGNKEY01", "SIGNSECRET01"),
+		map[string]any{
+			"base":    "http://secrets.test/api",
+			"system":  map[string]any{"fetch": w.fetch},
+			"feature": secretsOpts(nil),
+		})))
+	client := withSecrets(func(extend bool) *sdk.ProjectNameSDK {
+		if extend {
+			opts["extend"] = []any{feat.NewSecretsFeature()}
+		}
+		built, err := extendedClient(opts)
+		if err != nil {
+			t.Fatalf("a signing client was refused: %v", err)
+		}
+		return built
+	})
+	header, _ := core.ToMapAny(primary["hmac"])["header"].(string)
+	header = strings.ToLower(header)
+
+	driveEntityOp(t, client, w)
+
+	beside := 0
+	for _, call := range w.api() {
+		signed := false
+		for name, value := range call.headers {
+			lower := strings.ToLower(name)
+			if lower == header {
+				signed = true
+			} else if "authorization" == lower || strings.Contains(fmt.Sprint(value), "SIGNKEY01") {
+				beside++
+				t.Errorf("the %s header carries the key beside the signature: %v", name, value)
+			}
+		}
+		if !signed {
+			t.Fatalf("the request carries no signature in %s: %v", header, call.headers)
+		}
+	}
+	fmt.Printf("secrets: signed %d request(s) in %s, %d credential header(s) beside it\n",
+		len(w.api()), header, beside)
 }
 
 // With the feature active the auth step leaves no mark, since the credential

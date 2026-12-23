@@ -3,6 +3,7 @@ package utility
 import (
 	"reflect"
 	"sort"
+	"strings"
 	"sync/atomic"
 
 	vs "github.com/voxgig/struct"
@@ -198,4 +199,32 @@ func callArgs(ctx *core.Context, kind string) []callArg {
 		}
 	}
 	return out
+}
+
+// OwnHeader tells whether a call passes a header under one of these
+// lower-cased names, as an argument its operation declares or in its own
+// headers: the caller's own credential, as prepareAuth finds it.
+func OwnHeader(ctx *core.Context, named ...string) bool {
+	given := func(key string, val any) bool {
+		lower := strings.ToLower(key)
+		for _, name := range named {
+			if val != nil && lower == name {
+				return true
+			}
+		}
+		return false
+	}
+	for _, arg := range callArgs(ctx, "header") {
+		if given(arg.wire, arg.val) {
+			return true
+		}
+	}
+	if ctx.Ctrl != nil {
+		for key, val := range ctx.Ctrl.Headers {
+			if given(key, val) {
+				return true
+			}
+		}
+	}
+	return false
 }

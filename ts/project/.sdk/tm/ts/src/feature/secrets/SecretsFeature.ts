@@ -6,6 +6,7 @@ import { cancelBody } from '../../utility/TransferUtility'
 import {
   OPTION, authScheme, configOption, featurePath, option, slotId, slotOption,
 } from '../../utility/OptionUtility'
+import { callArgs } from '../../utility/ParamUtility'
 import { cookieKeep } from '../../utility/PrepareHeadersUtility'
 import { escurl } from '../../utility/StructUtility'
 import { Sekreto, envkey } from './sekreto'
@@ -210,6 +211,32 @@ class SecretsFeature extends BaseFeature {
   // PrepareAuth's decision: auth the config declares, not switched off by the caller.
   _authon(): boolean {
     return this._declared && false !== option(this._client._rootctx, OPTION['auth.active'])
+  }
+
+
+  // A signing scheme's credential is the signature the hmac feature writes.
+  _signs(): boolean {
+    return 'hmac' === authScheme(this._client._rootctx)?.kind
+  }
+
+
+  _credheader(this: any, key: string): boolean {
+    const given = option(this._client._rootctx, OPTION['auth.name'])
+    const runtime = 'string' === typeof given && '' !== given ? given : this._credname
+    return [this._credname.toLowerCase(), runtime.toLowerCase()].includes(key.toLowerCase())
+  }
+
+
+  // A call passing the credential header itself, as an argument or in its own
+  // headers, sends that value, as prepareAuth leaves it.
+  _owns(this: any, ctx: any): boolean {
+    if ('header' !== this._where) {
+      return false
+    }
+    const args = null == ctx?.point ? [] : callArgs(ctx, 'header')
+    const call = ctx?.ctrl?.headers ?? {}
+    return args.some((arg) => null != arg.val && this._credheader(arg.wire)) ||
+      Object.keys(call).some((key) => null != call[key] && this._credheader(key))
   }
 
 
@@ -463,7 +490,8 @@ class SecretsFeature extends BaseFeature {
     const x = this._exchange
     const max = null == x ? 0 : x.retries
 
-    if (!this._authon()) {
+    // A refusal of the caller's own credential is not an expired token.
+    if (!this._authon() || this._owns(ctx)) {
       return inner(ctx, url, fetchdef)
     }
 
@@ -518,6 +546,10 @@ class SecretsFeature extends BaseFeature {
   // Where prepareAuth placed the credential the API refused: a header, the
   // query of the URL sent again, or the cookie.
   _reauth(this: any, url: string, fetchdef: any, token: string): string {
+    if (this._signs()) {
+      return url
+    }
+
     const rootctx = this._client._rootctx
     const given = option(rootctx, OPTION['auth.name'])
     const name = "string" === typeof given && "" !== given ? given : this._credname
@@ -541,7 +573,12 @@ class SecretsFeature extends BaseFeature {
 
     const value = this._basic ? this._pair(token) : token
     const prefix = option(rootctx, OPTION['auth.prefix'])
-    headers[name.toLowerCase()] = prefix ? prefix + " " + value : value
+    const header = name.toLowerCase()
+    // The credential replaces the caller's header under either name, in any case.
+    for (const key of Object.keys(headers)) {
+      if (header !== key && this._credheader(key)) delete headers[key]
+    }
+    headers[header] = prefix ? prefix + " " + value : value
     return url
   }
 

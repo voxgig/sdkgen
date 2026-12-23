@@ -41,8 +41,8 @@ from projectname_sdk.features import _has_feature
 from projectname_sdk.feature.secrets_feature import ProjectNameSecretsFeature
 
 from test.runner import (
-    at_home, at_path, credential as bound, extended_client, keyed, path_of, scheme_of, slot_ids,
-    walk, UNKEYED)
+    at_home, at_path, credential as bound, extended_client, keyed, path_of, scheme_of, signed,
+    slot_ids, walk, UNKEYED)
 
 
 ENVPREFIX = "PROJECTENV_TEST_SECRETS_"
@@ -860,6 +860,76 @@ class TestSecretsReviewPins(unittest.TestCase):
 
             print("secrets: exchange.url bought %d token(s) at its endpoint, and "
                   "construction refused %d url(s)" % (len(stub.token()), refused))
+        finally:
+            os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
+
+    def test_a_refusal_of_a_calls_own_header_buys_nothing_and_it_goes_out_as_set(self):
+        if "header" != CREDIN:
+            self.skipTest("the credential travels in the " + CREDIN)
+        os.environ[ENVPREFIX + "REFRESH_TOKEN"] = "REFRESH01"
+        try:
+            stub = StubFetch([401, 200])
+            sdk = secrets_sdk({
+                "base": "http://exchange.test/api",
+                "system": {"fetch": stub},
+                "feature": {"secrets": {
+                    "active": True,
+                    "name": "refresh_token",
+                    "providers": [{"kind": "env", "prefix": ENVPREFIX}],
+                    "exchange": {"active": True},
+                }},
+            })
+
+            for name in (CREDNAME, CREDNAME[:1].upper() + CREDNAME[1:]):
+                sdk.direct({"path": "/thing", "ctrl": {"headers": {name: "OWN01"}}})
+
+            kept = 0
+            for call in stub.api():
+                given = [v for k, v in call["headers"].items() if CREDNAME == k.lower()]
+                self.assertEqual(["OWN01"], given, "the call's own credential did not go out alone")
+                kept += 1
+            self.assertEqual(2, len(stub.api()), "a refusal of the call's own credential was retried")
+            print("secrets: the call's own header kept on %d of %d request(s)" % (kept, len(stub.api())))
+        finally:
+            os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
+
+    # The client is left on the first scheme, whose credential its signature carries.
+    def test_under_a_signing_scheme_a_bought_token_goes_in_the_signature_alone(self):
+        scheme = scheme_of({}) or {}
+        if "hmac" != scheme.get("kind"):
+            self.skipTest("a client of these options does not sign")
+        os.environ[ENVPREFIX + "REFRESH_TOKEN"] = "REFRESH01"
+        try:
+            stub = StubFetch([401, 200])
+            opts = at_path(signed({
+                **bound(None, "SIGNSECRET01", scheme),
+                "base": "http://exchange.test/api",
+                "system": {"fetch": stub},
+                "feature": {"secrets": {
+                    "active": True,
+                    "name": "refresh_token",
+                    "providers": [{"kind": "env", "prefix": ENVPREFIX}],
+                    "exchange": {"active": True},
+                }},
+            }))
+            if not _has_feature("secrets"):
+                opts["extend"] = [ProjectNameSecretsFeature()]
+            sdk = extended_client(opts)
+            header = str((scheme.get("hmac") or {}).get("header") or "").lower()
+
+            sdk.direct({"path": "/thing"})
+
+            beside = 0
+            for call in stub.api():
+                keys = [k.lower() for k in call["headers"]]
+                self.assertIn(header, keys, "the request carries no signature in " + header)
+                beside += len([k for k, v in call["headers"].items()
+                               if header != k.lower() and
+                               ("authorization" == k.lower() or "ACCESS" in str(v))])
+            self.assertEqual(2, len(stub.api()), "the refusal was not retried with a bought token")
+            self.assertEqual(0, beside, "a header beside the signature carried the bought token")
+            print("secrets: signed %d request(s) in %s, %d credential header(s) beside it"
+                  % (len(stub.api()), header, beside))
         finally:
             os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
 

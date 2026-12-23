@@ -111,24 +111,41 @@ const headerQuery = { session: 'unrelated-query' }
 const headerStep = (options: any, cred: Record<string, string>): AuthStep =>
   ({ options, headers: { ...headerKeep, ...cred }, query: { ...headerQuery } })
 
+const headerCase = (name: string, cred: Record<string, string>, steps: AuthStep[]): AuthCase =>
+  ({ name, headers: { ...headerKeep, ...cred }, query: { ...headerQuery }, steps })
+
 const HEADER_CASES: AuthCase[] = [
-  {
-    name: 'a run-time name replaces the declared header',
-    headers: { ...headerKeep, 'x-api-key': 'Bearer OLD' },
-    query: { ...headerQuery },
-    steps: [
+  headerCase('a run-time name replaces the declared header', { 'x-api-key': 'Bearer OLD' }, [
+    headerStep({ auth: renamed('Authorization'), apikey: 'K' }, { authorization: 'Bearer K' }),
+    headerStep({ auth: renamed('Authorization'), apikey: 'K' }, { authorization: 'Bearer K' }),
+    headerStep({ auth: renamed('Authorization'), apikey: 'K2' }, { authorization: 'Bearer K2' }),
+  ]),
+  headerCase('the declared name in another case gives way to the credential', { 'X-Api-Key': 'Bearer OWN' }, [
+    headerStep({ auth, apikey: 'K' }, { 'x-api-key': 'Bearer K' }),
+    headerStep({ auth, apikey: 'K' }, { 'x-api-key': 'Bearer K' }),
+  ]),
+  headerCase('a run-time name in any case names the same header', { 'x-api-key': 'Bearer OLD' }, [
+    headerStep({ auth: renamed('X-API-KEY'), apikey: 'K' }, { 'x-api-key': 'Bearer K' }),
+    headerStep({ auth: renamed(''), apikey: 'K' }, { 'x-api-key': 'Bearer K' }),
+    headerStep({ auth: { prefix: '', name: 'Authorization' }, apikey: 'K' }, { authorization: 'K' }),
+  ]),
+  headerCase('either name in any case gives way to a renamed credential',
+    { 'X-API-KEY': 'Bearer OLD', Authorization: 'Bearer OWN' }, [
       headerStep({ auth: renamed('Authorization'), apikey: 'K' }, { authorization: 'Bearer K' }),
-      headerStep({ auth: renamed('Authorization'), apikey: 'K' }, { authorization: 'Bearer K' }),
-      headerStep({ auth: renamed('Authorization'), apikey: '' }, {}),
-      headerStep({ auth, apikey: 'K' }, { 'x-api-key': 'Bearer K' }),
-      headerStep({ auth: renamed('X-API-KEY'), apikey: 'K' }, { 'x-api-key': 'Bearer K' }),
-      headerStep({ auth: renamed(''), apikey: 'K' }, { 'x-api-key': 'Bearer K' }),
-      headerStep({ auth: { prefix: '', name: 'Authorization' }, apikey: 'K' },
-        { authorization: 'K' }),
-      headerStep({ auth: renamed('Authorization'), apikey: null }, {}),
-      headerStep({ auth: off, apikey: 'K' }, {}),
-    ],
-  },
+    ]),
+  // Where no credential is placed, a header under the scheme's name is the
+  // caller's, and goes out as set.
+  ...['x-api-key', 'X-Api-Key'].flatMap((own) => [
+    { auth },
+    { auth, apikey: '' },
+    { auth, apikey: null },
+    { auth: off, apikey: 'K' },
+    { auth: renamed('Authorization') },
+    { auth: renamed('Authorization'), apikey: '' },
+  ].map((options, i) => headerCase('a caller header ' + own + ' goes out, shape ' + i, { [own]: 'Bearer OWN' }, [
+    headerStep(options, { [own]: 'Bearer OWN' }),
+    headerStep(options, { [own]: 'Bearer OWN' }),
+  ]))),
   {
     name: 'a declared credential argument is sent as the call passes it',
     headers: { ...headerKeep, 'x-api-key': 'Basic OWN' },
@@ -155,14 +172,6 @@ const HEADER_CASES: AuthCase[] = [
       { ...headerStep({ auth: renamed('Authorization'), apikey: 'K' }, { authorization: 'Basic OWN' }),
         reqmatch: { authorization: 'Basic OWN' } },
       headerStep({ auth: renamed('Authorization'), apikey: 'K' }, { authorization: 'Bearer K' }),
-    ],
-  },
-  {
-    name: 'a run-time name drops the declared header when no key is set',
-    headers: { ...headerKeep, 'x-api-key': 'Bearer OLD' },
-    query: { ...headerQuery },
-    steps: [
-      headerStep({ auth: renamed('Authorization') }, {}),
     ],
   },
 ]

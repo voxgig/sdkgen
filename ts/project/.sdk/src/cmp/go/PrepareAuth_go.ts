@@ -93,8 +93,8 @@ func authName(ctx *core.Context) string {
 	return credName
 }
 
-${'header' !== spec.where ? '' : `// A header the caller set under the scheme's name in another case is not
-// cleared, and goes out.
+${'header' !== spec.where ? '' : `// A header the caller set under the scheme's name, in any case, goes out
+// where no credential is placed, and is replaced where one is.
 func ownSpelled(ctx *core.Context, headers map[string]any) bool {
 	declared := authName(ctx)
 	for key := range headers {
@@ -174,20 +174,14 @@ ${'header' !== spec.where ? '' : `
 `}
 	// A client with auth switched off sends no credential.
 	if false == core.Option(ctx, core.OPTION["auth.active"]) {
-		${clear(spec.where, 'credName')}
-		credentialMark(ctx, false)
+${clear(spec.where, 'credName', 2)}		credentialMark(ctx, false)
 		return spec, nil
 	}
 
 	scheme := core.AuthScheme(ctx)
 ${signedBlock(spec.signed, spec.where)}${headerPlaced(spec.where) ? `	prefix, _ := core.Option(ctx, core.OPTION["auth.prefix"]).(string)
 ` : ''}	name := authName(ctx)
-
-	// A credential left under the declared name would travel beside the renamed one.
-	if name != credName {
-		${clear(spec.where, 'credName')}
-	}
-
+${renamed(spec.where)}
 	cred, _ := core.SlotOption(ctx, scheme, "").(string)
 	sent := "" != cred
 `
@@ -199,15 +193,13 @@ ${signedBlock(spec.signed, spec.where)}${headerPlaced(spec.where) ? `	prefix, _ 
 	if "basic" == scheme["kind"] {
 		pass, _ := core.SlotOption(ctx, scheme, "pass").(string)
 
-		if !sent {
-			${clear(spec.where, 'name')}
-		} else {
+		if sent {
 			b64 := base64.StdEncoding.EncodeToString([]byte(cred + ":" + pass))
 			// The joined, encoded pair is a wire form neither credential's own
 			// registration covers.
 			ctx.Utility.CleanAdd(ctx, b64)
 
-			// Empty prefix (raw apiKey credential) must not add a leading space.
+${unspell(3)}			// Empty prefix (raw apiKey credential) must not add a leading space.
 			if prefix == "" {
 				${bagName(spec.where)}[name] = b64
 			} else {
@@ -223,9 +215,8 @@ ${signedBlock(spec.signed, spec.where)}${headerPlaced(spec.where) ? `	prefix, _ 
   const body = head + basicBlock + `
 	if sent {
 ${place(spec.where, 'name')}
-	} else {
-		${clear(spec.where, 'name')}
-	}
+	}${'header' === spec.where ? '' : ` else {
+${clear(spec.where, 'name', 2)}	}`}
 
 	credentialMark(ctx, sent)
 	return spec, nil
@@ -253,9 +244,29 @@ const STD_IMPORTS = ['encoding/base64', 'strings']
 function signedBlock(signed: boolean, where: string): string {
   return !signed ? '' : `
 	if "hmac" == scheme["kind"] {
-		${clear(where, 'credName')}
-		return spec, nil
+${clear(where, 'credName', 2)}		return spec, nil
 	}
+`
+}
+
+
+function renamed(where: string): string {
+  return 'header' === where ? '' : `
+	// A credential left under the declared name would travel beside the renamed one.
+	if name != credName {
+${clear(where, 'credName', 2)}	}
+`
+}
+
+
+// The credential replaces the caller's header under either name, in any case.
+function unspell(tabs: number): string {
+  const t = '\t'.repeat(tabs)
+  return `${t}for key := range headers {
+${t}	if lower := strings.ToLower(key); key != name && (lower == credName || lower == declared) {
+${t}		delete(headers, key)
+${t}	}
+${t}}
 `
 }
 
@@ -293,12 +304,13 @@ function caseFold(where: string, expr: string): string {
 
 // A cookie has no header of its own: place() writes it into `cookie` as
 // `name=value`, so clear() frees that pair, not a header of that name.
-function clear(where: string, name: string): string {
+function clear(where: string, name: string, tabs: number): string {
+  const t = '\t'.repeat(tabs)
   if ('cookie' === where) {
-    return `cookieSet(headers, ${name}, nil)`
+    return `${t}cookieSet(headers, ${name}, nil)\n`
   }
 
-  return `delete(${bagName(where)}, ${name})`
+  return 'header' === where ? '' : `${t}delete(${bagName(where)}, ${name})\n`
 }
 
 
@@ -345,7 +357,7 @@ function place(where: string, name: string): string {
     return `		cookieSet(headers, ${name}, cred)`
   }
 
-  return `		// A raw credential (empty prefix, e.g. an apiKey scheme) must go in
+  return `${'header' === where ? unspell(2) : ''}		// A raw credential (empty prefix, e.g. an apiKey scheme) must go in
 		// as-is; only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
 		if prefix == "" {
 			headers[${name}] = cred

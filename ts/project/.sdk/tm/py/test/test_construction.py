@@ -255,12 +255,12 @@ def test_construction_keyless_401():
     if KEYED:
         pytest.skip("keyless: skipped, this SDK's config sets a credential")
 
-    # What the transport was given last, by lower-cased name.
+    # The headers the transport was given last, as spelled.
     given = {}
 
     def fetcher(ctx, fullurl, fetchdef):
         given.clear()
-        given.update({str(k).lower(): str(v) for k, v in ((fetchdef or {}).get("headers") or {}).items()})
+        given.update({str(k): str(v) for k, v in ((fetchdef or {}).get("headers") or {}).items()})
         return {"status": 401, "statusText": "Unauthorized",
                 "headers": {"content-type": "application/json"},
                 "json": lambda: {}, "body": "{}"}, None
@@ -295,14 +295,17 @@ def test_construction_keyless_401():
     if 0 < len(needs):
         assert answer({"auth": OFF}) == bare + ": auth is switched off for this client"
         print("keyless: 401 with auth off says so")
-    keyed = answer(holding(needs, "k1") if 0 < len(needs) else credential("k1"))
+    keys = holding(needs, "k1") if 0 < len(needs) else credential("k1")
+    keyed = answer(keys)
     assert keyed == bare
     print("keyless: 401 with a credential reads " + keyed)
     if required:
         return
 
-    # The caller's own header under the scheme's name, its first letter upper
-    # case: where it went out, the refusal names no option.
+    # The caller's own header under the scheme's name, in lower case and with
+    # its first letter upper case: it goes out where the client places no
+    # credential and gives way to the one it places, the transport is given one
+    # spelling, and the refusal names no option.
     auth = scheme.get("auth")
     if not isinstance(auth, dict):
         auth = options.get("auth") or {}
@@ -312,19 +315,22 @@ def test_construction_keyless_401():
     if "header" != (auth.get("in") or "header") or "" == lower:
         print("keyless: 401 with the caller's own header: none, the scheme places no header")
         return
-    own = lower[:1].upper() + lower[1:]
-    sent = read = removed = 0
-    for off in ({}, {"auth": OFF}):
-        said = answer(dict({"headers": {own: "OWN01"}}, **off))
-        if "OWN01" == given.get(lower):
-            sent += 1
-            assert said == bare, own + " went out, yet the refusal reads: " + said
+    sent = replaced = read = 0
+    for own in (lower, lower[:1].upper() + lower[1:]):
+        for opts in ({}, {"auth": OFF}, keys):
+            said = answer(dict({"headers": {own: "OWN01"}}, **opts))
+            values = [v for k, v in given.items() if lower == k.lower()]
+            assert 1 == len(values), "%s with %r gave %r" % (own, opts, given)
+            if opts is keys:
+                assert "OWN01" != values[0], own + " was not replaced by the credential"
+                replaced += 1
+            else:
+                assert "OWN01" == values[0], "%s with %r gave %r" % (own, opts, given)
+                sent += 1
+            assert said == bare, "%s with %r: %s" % (own, opts, said)
             read += 1
-        else:
-            removed += 1
-            assert 0 == len(needs) or said.startswith(bare + ": "), said
-    print("keyless: 401 with the caller's own header: sent %d, bare %d%s" %
-          (sent, read, ", removed %d" % removed if removed else ""))
+    print("keyless: 401 with the caller's own header: sent %d, replaced %d, bare %d" %
+          (sent, replaced, read))
 
 
 # client.options copies the map the client reads: a write into the copy, at

@@ -257,10 +257,10 @@ test('construction: keyless 401', async (t) => {
     return t.skip("keyless: skipped, this SDK's config sets a credential")
   }
 
-  // What the transport was given last, by lower-cased name.
-  let given = {}
+  // The headers the transport was given last, as spelled.
+  let given = []
   const fetch = async (_url, init) => {
-    given = lowered(init?.headers)
+    given = Object.entries(init?.headers ?? {}).map(([name, value]) => [name, String(value)])
     return answered(401, 'Unauthorized')
   }
   const point = { parts: [], args: { params: [] }, params: [], alias: {}, transform: {} }
@@ -295,15 +295,18 @@ test('construction: keyless 401', async (t) => {
     strictEqual(await answer({ auth: OFF }), bare + ': auth is switched off for this client')
     console.log('keyless: 401 with auth off says so')
   }
-  const keyed = await answer(0 < needs.length ? holding(needs, 'k1') : credential('k1'))
+  const keys = 0 < needs.length ? holding(needs, 'k1') : credential('k1')
+  const keyed = await answer(keys)
   strictEqual(keyed, bare)
   console.log('keyless: 401 with a credential reads ' + keyed)
   if (0 < required.length) {
     return
   }
 
-  // The caller's own header under the scheme's name, its first letter upper
-  // case: where it went out, the refusal names no option.
+  // The caller's own header under the scheme's name, in lower case and with
+  // its first letter upper case: it goes out where the client places no
+  // credential and gives way to the one it places, the transport is given one
+  // spelling, and the refusal names no option.
   const auth = scheme?.auth ?? CONFIGURED.auth ?? {}
   // The config omits the name where it is the default.
   const lower = String(auth.name ?? (0 < needs.length ? 'authorization' : '')).toLowerCase()
@@ -311,24 +314,28 @@ test('construction: keyless 401', async (t) => {
     console.log("keyless: 401 with the caller's own header: none, the scheme places no header")
     return
   }
-  const own = lower.charAt(0).toUpperCase() + lower.slice(1)
   let sent = 0
+  let replaced = 0
   let read = 0
-  let removed = 0
-  for (const off of [{}, { auth: OFF }]) {
-    const said = await answer({ headers: { [own]: 'OWN01' }, ...off })
-    if ('OWN01' === given[lower]) {
-      sent++
-      strictEqual(said, bare, own + ' went out, yet the refusal reads: ' + said)
+  for (const own of [lower, lower.charAt(0).toUpperCase() + lower.slice(1)]) {
+    for (const options of [{}, { auth: OFF }, keys]) {
+      const said = await answer({ headers: { [own]: 'OWN01' }, ...options })
+      const values = given.filter(([name]) => lower === name.toLowerCase()).map(([, value]) => value)
+      strictEqual(values.length, 1, own + ' with ' + JSON.stringify(options) + ' gave ' + JSON.stringify(given))
+      if (keys === options) {
+        ok('OWN01' !== values[0], own + ' was not replaced by the credential')
+        replaced++
+      }
+      else {
+        strictEqual(values[0], 'OWN01', own + ' with ' + JSON.stringify(options))
+        sent++
+      }
+      strictEqual(said, bare, own + ' with ' + JSON.stringify(options) + ': ' + said)
       read++
     }
-    else {
-      removed++
-      ok(0 === needs.length || said.startsWith(bare + ': '), said)
-    }
   }
-  console.log("keyless: 401 with the caller's own header: sent " + sent + ', bare ' + read +
-    (0 < removed ? ', removed ' + removed : ''))
+  console.log("keyless: 401 with the caller's own header: sent " + sent + ', replaced ' + replaced +
+    ', bare ' + read)
 })
 
 

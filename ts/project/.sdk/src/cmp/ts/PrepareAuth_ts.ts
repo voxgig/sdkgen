@@ -121,8 +121,7 @@ function prepareAuth(ctx: Context): Spec | Error {
 ${cookieHelper(spec.where)}${ownHeader(spec.where)}
   // A client with auth switched off sends no credential.
   if (false === option(ctx, OPTION['auth.active'])) {
-    ${clear(spec.where, 'CRED_name')}
-    credentialMark(ctx, false)
+${clear(spec.where, 'CRED_name')}    credentialMark(ctx, false)
     return spec
   }
 
@@ -130,12 +129,7 @@ ${cookieHelper(spec.where)}${ownHeader(spec.where)}
 ${signedBlock(spec.signed, spec.where)}
   const prefix = option(ctx, OPTION['auth.prefix'])
   const name = credName(option(ctx, OPTION['auth.name']))
-
-  // A credential left under the declared name would travel beside the renamed one.
-  if (CRED_name !== name) {
-    ${clear(spec.where, 'CRED_name')}
-  }
-${credential(spec.secrets)}`
+${renamed(spec.where)}${credential(spec.secrets)}`
 
   // HTTP Basic is header-only by definition: the scheme is
   // `Authorization: Basic base64(user:pass)`. It cannot be expressed as a
@@ -149,15 +143,12 @@ ${credential(spec.secrets)}`
     const pass = slotOption(ctx, scheme, 'pass')
     const none = null == cred || '' === cred
 
-    if (none) {
-      delprop(headers, name)
-    }
-    else {
+    if (!none) {
       const b64 = Buffer.from(cred + ':' + (null == pass ? '' : pass)).toString('base64')
       // The joined, encoded pair is a wire form neither credential's own
       // registration covers.
       utility.cleanAdd(ctx, b64)
-      setprop(headers, name, prefix ? prefix + ' ' + b64 : b64)
+${unspell('name')}      setprop(headers, name, prefix ? prefix + ' ' + b64 : b64)
     }
 
     credentialMark(ctx, !none)
@@ -170,10 +161,9 @@ ${credential(spec.secrets)}`
   if (sent) {
 ${place(spec.where, 'name')}
   }
-  else {
-    ${clear(spec.where, 'name')}
-  }
-
+${'header' === spec.where ? '' : `  else {
+${clear(spec.where, 'name')}  }
+`}
   credentialMark(ctx, sent)
   return spec
 }
@@ -191,9 +181,26 @@ export {
 function signedBlock(signed: boolean, where: string): string {
   return !signed ? '' : `
   if ('hmac' === scheme?.kind) {
-    ${clear(where, 'CRED_name')}
-    return spec
+${clear(where, 'CRED_name')}    return spec
   }
+`
+}
+
+
+function renamed(where: string): string {
+  return 'header' === where ? '' : `
+  // A credential left under the declared name would travel beside the renamed one.
+  if (CRED_name !== name) {
+${clear(where, 'CRED_name')}  }
+`
+}
+
+
+// The credential replaces the caller's header under either name, in any case.
+function unspell(name: string): string {
+  return `      for (const key of Object.keys(headers)) {
+        if (${name} !== key && named.includes(key.toLowerCase())) delprop(headers, key)
+      }
 `
 }
 
@@ -236,8 +243,8 @@ function ownHeader(where: string): string {
 
 function ownSpelled(where: string): string {
   return 'header' !== where ? '' : `
-// A header the caller set under the scheme's name in another case is not
-// cleared, and goes out.
+// A header the caller set under the scheme's name, in any case, goes out
+// where no credential is placed, and is replaced where one is.
 function ownSpelled(ctx: Context, headers: any): boolean {
   const named = [CRED_name, credName(option(ctx, OPTION['auth.name']))]
   return Object.keys(headers ?? {}).some((key) => named.includes(key.toLowerCase()))
@@ -261,14 +268,14 @@ function caseFold(where: string, expr: string): string {
 // `name=value`, so clear() frees that pair, not a header of that name.
 function clear(where: string, name: string): string {
   if ('query' === where) {
-    return `delprop(query, ${name})`
+    return `    delprop(query, ${name})\n`
   }
 
   if ('cookie' === where) {
-    return `cookieSet(headers, ${name}, null)`
+    return `    cookieSet(headers, ${name}, null)\n`
   }
 
-  return `delprop(headers, ${name})`
+  return 'header' === where ? '' : `    delprop(headers, ${name})\n`
 }
 
 
@@ -308,7 +315,7 @@ function place(where: string, name: string): string {
 
   return `    // A raw credential (empty prefix, e.g. an apiKey scheme) must go in
     // as-is; only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
-    setprop(headers, ${name}, prefix ? prefix + ' ' + cred : cred)`
+${'header' === where ? unspell(name).replace(/^  /gm, '') : ''}    setprop(headers, ${name}, prefix ? prefix + ' ' + cred : cred)`
 }
 
 

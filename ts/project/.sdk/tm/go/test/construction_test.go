@@ -854,13 +854,13 @@ func TestConstructionKeyless401(t *testing.T) {
 		t.Skip("keyless: skipped, this SDK's config sets a credential")
 	}
 
-	// What the transport was given last, by lower-cased name.
+	// The headers the transport was given last, as spelled.
 	given := map[string]string{}
 	fetcher := sdk.FetcherFunc(func(ctx *sdk.Context, fullurl string, fetchdef map[string]any) (any, error) {
 		given = map[string]string{}
 		if headers, ok := fetchdef["headers"].(map[string]any); ok {
 			for name, value := range headers {
-				given[strings.ToLower(name)] = fmt.Sprint(value)
+				given[name] = fmt.Sprint(value)
 			}
 		}
 		return map[string]any{"status": 401, "statusText": "Unauthorized",
@@ -957,8 +957,10 @@ func TestConstructionKeyless401(t *testing.T) {
 		return
 	}
 
-	// The caller's own header under the scheme's name, its first letter upper
-	// case: where it went out, the refusal names no option.
+	// The caller's own header under the scheme's name, in lower case and with
+	// its first letter upper case: it goes out where the client places no
+	// credential and gives way to the one it places, the transport is given one
+	// spelling, and the refusal names no option.
 	auth, has := scheme["auth"].(map[string]any)
 	if !has {
 		auth, _ = options["auth"].(map[string]any)
@@ -974,30 +976,45 @@ func TestConstructionKeyless401(t *testing.T) {
 		fmt.Println("keyless: 401 with the caller's own header: none, the scheme places no header")
 		return
 	}
-	own := strings.ToUpper(lower[:1]) + lower[1:]
-	sent, read, removed := 0, 0, 0
-	for _, off := range []bool{false, true} {
-		set := map[string]any{"headers": map[string]any{own: "OWN01"}}
-		if off {
-			set["auth"] = map[string]any{"active": false}
-		}
-		said := answer(set)
-		if "OWN01" == given[lower] {
-			sent++
+	sent, replaced, read := 0, 0, 0
+	for _, own := range []string{lower, strings.ToUpper(lower[:1]) + lower[1:]} {
+		for shape := 0; shape < 3; shape++ {
+			opts := map[string]any{"headers": map[string]any{own: "OWN01"}}
+			if 1 == shape {
+				opts["auth"] = map[string]any{"active": false}
+			}
+			if 2 == shape {
+				for key, value := range set {
+					opts[key] = value
+				}
+			}
+			said := answer(opts)
+			values := []string{}
+			for key, value := range given {
+				if lower == strings.ToLower(key) {
+					values = append(values, value)
+				}
+			}
+			if 1 != len(values) {
+				t.Fatalf("%s, shape %d: the transport was given %v", own, shape, given)
+			}
+			if 2 == shape {
+				if "OWN01" == values[0] {
+					t.Fatalf("%s was not replaced by the credential", own)
+				}
+				replaced++
+			} else {
+				if "OWN01" != values[0] {
+					t.Fatalf("%s, shape %d: the transport was given %v", own, shape, given)
+				}
+				sent++
+			}
 			if bare != said {
-				t.Fatalf("%s went out, yet the refusal reads %q", own, said)
+				t.Fatalf("%s, shape %d: the refusal reads %q", own, shape, said)
 			}
 			read++
-		} else {
-			removed++
-			if 0 < len(needs) && !strings.HasPrefix(said, bare+": ") {
-				t.Fatalf("%s did not go out, yet the refusal reads %q", own, said)
-			}
 		}
 	}
-	suffix := ""
-	if 0 < removed {
-		suffix = fmt.Sprintf(", removed %d", removed)
-	}
-	fmt.Printf("keyless: 401 with the caller's own header: sent %d, bare %d%s\n", sent, read, suffix)
+	fmt.Printf("keyless: 401 with the caller's own header: sent %d, replaced %d, bare %d\n",
+		sent, replaced, read)
 }

@@ -253,6 +253,28 @@ func (f *SecretsFeature) authon() bool {
 	return f.declared && false != core.Option(f.rootctx, core.OPTION["auth.active"])
 }
 
+// signs is PrepareAuth's other exit: a signing scheme's credential is the
+// signature the hmac feature writes on each attempt.
+func (f *SecretsFeature) signs() bool {
+	return "hmac" == core.AuthScheme(f.rootctx)["kind"]
+}
+
+// own is PrepareAuth's first exit: the call passes the credential header
+// itself, under the declared or the run-time name, in any case.
+func (f *SecretsFeature) own(ctx *core.Context) bool {
+	return "header" == f.where && nil != ctx &&
+		utility.OwnHeader(ctx, strings.ToLower(f.credname), f.headername())
+}
+
+// headername is the header prepareAuth writes: auth.name, lower-cased.
+func (f *SecretsFeature) headername() string {
+	name, _ := core.Option(f.rootctx, core.OPTION["auth.name"]).(string)
+	if "" == name {
+		name = "authorization"
+	}
+	return strings.ToLower(name)
+}
+
 // Every value this feature resolves or buys is a secret the SDK handles,
 // and none arrives under an option key the intake registration saw.
 func (f *SecretsFeature) register(value string) {
@@ -396,16 +418,16 @@ func (f *SecretsFeature) transport(ctx *core.Context, url string,
 	}
 	f.renew()
 
-	// Inject the resolved credential into THIS request, where prepareAuth
-	// placed the caller's credential; the chain-resolved value lives in feature
-	// state instead (see `cred`), so the wrapper writes it here - same
-	// construction, same suppression rules - and the shared options map
-	// stays untouched.
-	if token := f.getcred(); "" != token {
+	// The chain-resolved credential lives in feature state (see `cred`), so
+	// the wrapper writes it into THIS request as prepareAuth would, leaving
+	// the shared options untouched. A call passing its own credential header
+	// sends that, as prepareAuth leaves it, and buys nothing on its refusal.
+	own := f.own(ctx)
+	if token := f.getcred(); "" != token && !own {
 		url = f.reauth(url, fetchdef, token)
 	}
 
-	if nil == f.exchange {
+	if nil == f.exchange || own {
 		return inner(ctx, url, fetchdef)
 	}
 
@@ -488,8 +510,13 @@ func (f *SecretsFeature) Credential() string {
 
 // reauth places the token where prepareAuth placed the credential the API
 // refused: a header, the query of the URL it returns, or the cookie. With
-// auth off it takes the credential away instead.
+// auth off it takes a query or cookie credential away instead, and leaves
+// the headers as they are.
 func (f *SecretsFeature) reauth(url string, fetchdef map[string]any, token string) string {
+	if f.signs() {
+		return url
+	}
+
 	headers, _ := fetchdef["headers"].(map[string]any)
 
 	if "header" != f.where {
@@ -509,25 +536,23 @@ func (f *SecretsFeature) reauth(url string, fetchdef map[string]any, token strin
 		return url
 	}
 
-	if nil == headers {
+	if nil == headers || !f.authon() {
 		return url
 	}
 
-	if !f.authon() {
-		delete(headers, "authorization")
-		return url
-	}
-
-	// The header prepareAuth wrote: auth.name, lower-cased.
-	name, _ := core.Option(f.rootctx, core.OPTION["auth.name"]).(string)
-	if "" == name {
-		name = "authorization"
-	}
-	name = strings.ToLower(name)
+	name := f.headername()
 
 	value := token
 	if f.basic {
 		value = f.pair(token)
+	}
+
+	// The credential replaces the caller's header under either name, in any case.
+	declared := strings.ToLower(f.credname)
+	for key := range headers {
+		if lower := strings.ToLower(key); key != name && (lower == name || lower == declared) {
+			delete(headers, key)
+		}
 	}
 
 	prefix, _ := core.Option(f.rootctx, core.OPTION["auth.prefix"]).(string)

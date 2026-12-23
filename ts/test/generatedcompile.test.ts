@@ -4542,6 +4542,34 @@ function authOff(target: string, out: string, by: 'config' | 'option') {
 const BARE_LINE = new RegExp('secrets: 401 bare with a resolved credential: (\\d+), ' +
   'after a purchase: (\\d+), with none: (\\d+)')
 
+// What a secrets suite prints once a client of a signing scheme has sent its
+// requests: the header the signature went in, and how many other headers
+// carried the key.
+const SIGNED_LINE = /secrets: signed (\d+) request\(s\) in (\S+), (\d+) credential header\(s\) beside it/
+
+function signedAlone(target: string, out: string) {
+  const line = SIGNED_LINE.exec(out)
+  ok(null != line, target + ': the secrets suite did not say how a signing client sent its key:\n' +
+    tail(out))
+  ok(0 < Number(line![1]), target + ': no request of a signing client reached the wire')
+  strictEqual(line![2], 'x-signature', target + ': the signature did not go in its own header')
+  strictEqual(Number(line![3]), 0, target + ': a header beside the signature carried the key')
+}
+
+
+// What a secrets suite prints once calls passing their own credential header
+// have gone out: how many sent that header alone.
+const OWN_LINE = /secrets: the call's own header kept on (\d+) of (\d+) request\(s\)/
+
+function ownKept(target: string, out: string) {
+  const line = OWN_LINE.exec(out)
+  ok(null != line, target + ': the secrets suite did not say what became of a call\'s own header:\n' +
+    tail(out))
+  ok(0 < Number(line![2]), target + ': no call passing its own header reached the wire')
+  strictEqual(line![1], line![2], target + ': a call\'s own credential header was replaced or removed')
+}
+
+
 function refusalBare(target: string, out: string) {
   const line = BARE_LINE.exec(out)
   ok(null != line, target + ': the secrets suite did not say how its 401 messages read:\n' +
@@ -5347,10 +5375,10 @@ const SECRETS_SUITE_LANES: SecretsSuiteLane[] = [
 ]
 
 
-// PayConex as its project declares it, the secrets feature on beside the
-// signer. A client of the primary signs, so each suite pins the HTTP Basic
-// alternative, and a token bought on a refusal must be placed as prepareAuth
-// places it for the same options: a Basic pair, not the raw token.
+// PayConex with the secrets feature beside a signer that signs into a header
+// of its own. Each suite pins the HTTP Basic alternative, so a token bought on
+// a refusal is placed as prepareAuth places it: a Basic pair, not the raw
+// token. A client left on the primary sends its key in the signature alone.
 describe('a secrets suite places the key by the scheme it pins where the primary signs', () => {
 
   let tmp = ''
@@ -5367,7 +5395,7 @@ describe('a secrets suite places the key by the scheme it pins where the primary
     test(lane.target + ': the secrets suite runs where the primary signs and HTTP Basic is beside it',
       async (t) => {
         const sdkroot = Path.join(tmp, lane.target)
-        await generateTo(lane.target, sdkroot, SECRETS_MODEL + '\n' + SIGNING_ON,
+        await generateTo(lane.target, sdkroot, SECRETS_MODEL + '\n' + SIGNING_ASIDE,
           ['test', 'log', 'secrets', 'hmac'])
         ok(Fs.existsSync(Path.join(sdkroot, lane.suite)),
           lane.target + ': the gated secrets suite was not generated')
@@ -5382,6 +5410,8 @@ describe('a secrets suite places the key by the scheme it pins where the primary
         exchangeUrl(lane.target, out)
         refusalBare(lane.target, out)
         replaced(lane.target, out, 'header')
+        signedAlone(lane.target, out)
+        ownKept(lane.target, out)
         ok(null == lane.basic || lane.basic.test(out),
           lane.target + ': the run did not print ' + lane.basic + ':\n' + tail(out))
         removeTree(sdkroot)
@@ -6194,6 +6224,10 @@ const SIGNING_OFF = PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n'
 // beside it, and the signer on for every client.
 const SIGNING_ON = PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n' +
   'main: kit: feature: hmac: config: options: active: true\n'
+
+// PayConex with the signer on, signing into a header of its own, so that a
+// credential the client placed beside the signature would show.
+const SIGNING_ASIDE = SIGNING_ON.replace("header: 'authorization'", "header: 'x-signature'")
 
 // The signer as the API's only scheme: no client of it places a key.
 const SIGNING_ONLY = PAYCONEX_SECURITY.replace(/\n *alternatives: .*\n/, '\n') +
@@ -9479,10 +9513,10 @@ const KEYLESS_REFUSED = /keyless: refused without username, password/
 // What the same test prints once a 401 has answered it: the options the keyless
 // client's error names, and with all but the first set, that only the first is;
 // that auth switched off says so; the keyed client's error, unchanged; and how
-// often its own header under the scheme's name went out, read bare, or was
-// removed. A header scheme must count two.
+// often its own header under the scheme's name, in either case, went out, gave
+// way to the client's credential, and read bare. A header scheme must count six.
 function keyless401(model: { names: string, required?: boolean, header?: boolean }): RegExp[] {
-  const counted = 'sent 2, bare 2|sent 1, bare 1, removed 1|sent 0, bare 0, removed 2'
+  const counted = 'sent 4, replaced 2, bare 6'
   const [first, ...rest] = model.names.split(' and ')
   return [
     ...(model.required ? [] : [new RegExp('keyless: 401 names ' + model.names + '\\r?$', 'm')]),
