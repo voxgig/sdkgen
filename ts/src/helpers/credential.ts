@@ -18,6 +18,7 @@ const ROLE_IDS = Object.values(KIND_SLOTS).flatMap((slots) => slots.map(([, id])
 
 // The credentials the secrets feature's exchange reads.
 const EXCHANGE_IDS = ['client.id', 'client.secret', 'client.scope', 'refresh']
+const EXCHANGE_FEATURE = 'secrets'
 
 const SLOT_DESC: Record<string, string> = {
   key: 'The API key the `{scheme}` security scheme sends.',
@@ -285,12 +286,10 @@ function applyBinding(records: OptionRecord[], listed: any[], binding: Binding,
 
   const bound = new Set<string>([...binding.slot.flatMap((slots) => Object.values(slots)),
     ...Object.values(primaryBinding(binding).slot)])
-  const secrets = true === features?.secrets?.active
+  const secrets = true === features?.[EXCHANGE_FEATURE]?.active
   const unused: OptionRecord[] = []
   for (const rec of records) {
-    const used = ROLE_IDS.includes(rec.name) ? bound.has(rec.name) :
-      EXCHANGE_IDS.includes(rec.name) ? secrets || bound.has(rec.name) : true
-    if (!used && rec.active) {
+    if (!optionRead(rec.name, secrets, bound) && rec.active) {
       rec.active = false
       rec.unused = ''
       unused.push(rec)
@@ -365,17 +364,26 @@ function slotPaths(records: OptionRecord[], kind: string, slots: Record<string, 
 }
 
 
+// Whether anything reads an option: a scheme's where a binding names it, an
+// exchange's where the exchange runs or a binding names it, any other always.
+function optionRead(id: string, exchange: boolean, bound: Set<string>): boolean {
+  return ROLE_IDS.includes(id) ? bound.has(id) :
+    EXCHANGE_IDS.includes(id) ? exchange || bound.has(id) : true
+}
+
 export type {
   Binding,
 }
 
 export {
+  EXCHANGE_FEATURE,
   EXCHANGE_IDS,
   KIND_SLOTS,
   ROLE_IDS,
   applyBinding,
   bindCredentials,
   everyScheme,
+  optionRead,
   primaryBasic,
   primaryBinding,
   refuseRequiredCredentials,

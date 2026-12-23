@@ -94,7 +94,7 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 
 `)
 
-    const optionKeys = 0 === optionDocs(model).length ? '' :
+    const optionKeys = 0 === optionDocs(model, [], target).length ? '' :
       'The keys `options` takes are listed under [Client options](#client-options).\n'
 
     Content(`\`\`\`clojure

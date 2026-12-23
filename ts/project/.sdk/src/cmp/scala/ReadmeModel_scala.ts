@@ -34,7 +34,7 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
     .filter((o) => opUnion.has(o)).map((o) => opRowDefs[o] + '\n').join('')
   const listResult = opUnion.has('list') ? ', and `list` a list of entities, one per\nrecord, as `Object`' : ''
 
-  const optionRows = optionDocs(model)
+  const optionRows = optionDocs(model, [], target)
     .map((o: any) => '| `' + o.name + '` | ' + o.typeCell + ' | ' + o.desc + ' |\n').join('')
 
   Content(`### ${SDK}

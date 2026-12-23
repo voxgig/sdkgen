@@ -51,7 +51,7 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
   const loadArg = 0 < loadItems.length ? `{ ${loadItems.map((it: any) =>
     litPair(LANG, it.name, it.name === idF ? '"example_id"' : litFor(LANG, it.type))).join(', ')} }` : ''
 
-  const optionRows = optionDocs(model)
+  const optionRows = optionDocs(model, [], target)
     .map((o: any) => '| `' + o.name + '` | ' + o.typeCell + ' | ' + o.desc + ' |\n').join('')
 
   Content(`### ${model.const.Name}SDK

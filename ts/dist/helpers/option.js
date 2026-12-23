@@ -18,6 +18,7 @@ exports.placeDefaults = placeDefaults;
 exports.recordSpec = recordSpec;
 exports.resolveOptions = resolveOptions;
 exports.schemeBound = schemeBound;
+exports.schemeSlots = schemeSlots;
 exports.shippedPath = shippedPath;
 exports.tableEntries = tableEntries;
 const node_fs_1 = __importDefault(require("node:fs"));
@@ -801,6 +802,13 @@ function schemeBound(kit) {
     return new Set([kit?.fact?.auth?.needs, ...schemes.map((s) => s?.needs)]
         .flatMap((needs) => Array.isArray(needs) ? needs : [])
         .filter((path) => 'string' === typeof path));
+}
+// The ids every scheme's binding names, the primary's among them.
+function schemeSlots(kit) {
+    const schemes = Array.isArray(kit?.fact?.schemes) ? kit.fact.schemes : [];
+    return new Set([kit?.fact?.auth?.slot, ...schemes.map((s) => s?.slot)]
+        .flatMap((slot) => isMap(slot) ? Object.values(slot) : [])
+        .filter((id) => 'string' === typeof id));
 }
 let shipped = null;
 // Each option the base model defines: where it puts it, whether it is on, and

@@ -6,8 +6,8 @@ type ClientOption = OptionDoc
 
 
 // The rows of a client options table, as the REFERENCE lists them.
-function clientOptions(model: any): ClientOption[] {
-  return optionDocs(model)
+function clientOptions(model: any, target?: any): ClientOption[] {
+  return optionDocs(model, [], target)
 }
 
 

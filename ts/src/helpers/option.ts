@@ -999,6 +999,15 @@ function schemeBound(kit: any): Set<string> {
 }
 
 
+// The ids every scheme's binding names, the primary's among them.
+function schemeSlots(kit: any): Set<string> {
+  const schemes = Array.isArray(kit?.fact?.schemes) ? kit.fact.schemes : []
+  return new Set([kit?.fact?.auth?.slot, ...schemes.map((s: any) => s?.slot)]
+    .flatMap((slot: any) => isMap(slot) ? Object.values(slot) : [])
+    .filter((id: any) => 'string' === typeof id))
+}
+
+
 let shipped: Map<string, { path: string, active: boolean, reason: string }> | null = null
 
 // Each option the base model defines: where it puts it, whether it is on, and
@@ -1146,6 +1155,7 @@ export {
   recordSpec,
   resolveOptions,
   schemeBound,
+  schemeSlots,
   shippedPath,
   tableEntries,
 }

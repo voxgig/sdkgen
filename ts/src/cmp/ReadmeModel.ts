@@ -55,7 +55,7 @@ const GENERIC_OP_ROWS: Record<string, string> = {
 
 const ReadmeModelGeneric = cmp(function ReadmeModelGeneric(props: any) {
   const { target, model, entityList } = props
-  const optionRows = optionDocs(model)
+  const optionRows = optionDocs(model, [], target)
     .map((o: any) => '| `' + o.name + '` | ' + o.typeCell + ' | ' + o.desc + ' |\n').join('')
   const ctorSection = '' === optionRows ? '' : `#### Constructor
 

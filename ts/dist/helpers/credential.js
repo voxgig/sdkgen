@@ -1,9 +1,10 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.ROLE_IDS = exports.KIND_SLOTS = exports.EXCHANGE_IDS = void 0;
+exports.ROLE_IDS = exports.KIND_SLOTS = exports.EXCHANGE_IDS = exports.EXCHANGE_FEATURE = void 0;
 exports.applyBinding = applyBinding;
 exports.bindCredentials = bindCredentials;
 exports.everyScheme = everyScheme;
+exports.optionRead = optionRead;
 exports.primaryBasic = primaryBasic;
 exports.primaryBinding = primaryBinding;
 exports.refuseRequiredCredentials = refuseRequiredCredentials;
@@ -26,6 +27,8 @@ exports.ROLE_IDS = ROLE_IDS;
 // The credentials the secrets feature's exchange reads.
 const EXCHANGE_IDS = ['client.id', 'client.secret', 'client.scope', 'refresh'];
 exports.EXCHANGE_IDS = EXCHANGE_IDS;
+const EXCHANGE_FEATURE = 'secrets';
+exports.EXCHANGE_FEATURE = EXCHANGE_FEATURE;
 const SLOT_DESC = {
     key: 'The API key the `{scheme}` security scheme sends.',
     token: 'The bearer token the `{scheme}` security scheme sends.',
@@ -240,12 +243,10 @@ function applyBinding(records, listed, binding, features, suppressed = false) {
     });
     const bound = new Set([...binding.slot.flatMap((slots) => Object.values(slots)),
         ...Object.values(primaryBinding(binding).slot)]);
-    const secrets = true === features?.secrets?.active;
+    const secrets = true === features?.[EXCHANGE_FEATURE]?.active;
     const unused = [];
     for (const rec of records) {
-        const used = ROLE_IDS.includes(rec.name) ? bound.has(rec.name) :
-            EXCHANGE_IDS.includes(rec.name) ? secrets || bound.has(rec.name) : true;
-        if (!used && rec.active) {
+        if (!optionRead(rec.name, secrets, bound) && rec.active) {
             rec.active = false;
             rec.unused = '';
             unused.push(rec);
@@ -306,5 +307,11 @@ function slotPaths(records, kind, slots, takes, sent = false) {
         const rec = records.find((r) => id === r.name);
         return sent && false === rec?.active ? [] : [rec?.path ?? id];
     });
+}
+// Whether anything reads an option: a scheme's where a binding names it, an
+// exchange's where the exchange runs or a binding names it, any other always.
+function optionRead(id, exchange, bound) {
+    return ROLE_IDS.includes(id) ? bound.has(id) :
+        EXCHANGE_IDS.includes(id) ? exchange || bound.has(id) : true;
 }
 //# sourceMappingURL=credential.js.map

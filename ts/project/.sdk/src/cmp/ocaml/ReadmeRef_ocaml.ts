@@ -95,7 +95,7 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 
 `)
 
-    const listed = 0 === optionDocs(model, ['extend', 'utility']).length ? '' :
+    const listed = 0 === optionDocs(model, ['extend', 'utility'], target).length ? '' :
       ', listed under [Client options](#client-options)'
 
     Content(`\`\`\`ocaml

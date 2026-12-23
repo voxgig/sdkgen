@@ -1,1 +1,1 @@
-{"version":3,"file":"clientOptions.js","sourceRoot":"","sources":["../../src/helpers/clientOptions.ts"],"names":[],"mappings":";;QAkBE,aAAa;AAlBf,8DAAoD;AAOpD,mEAAmE;AACnE,SAAS,aAAa,CAAC,KAAU;IAC/B,OAAO,IAAA,6BAAU,EAAC,KAAK,CAAC,CAAA;AAC1B,CAAC"}
+{"version":3,"file":"clientOptions.js","sourceRoot":"","sources":["../../src/helpers/clientOptions.ts"],"names":[],"mappings":";;QAkBE,aAAa;AAlBf,8DAAoD;AAOpD,mEAAmE;AACnE,SAAS,aAAa,CAAC,KAAU,EAAE,MAAY;IAC7C,OAAO,IAAA,6BAAU,EAAC,KAAK,EAAE,EAAE,EAAE,MAAM,CAAC,CAAA;AACtC,CAAC"}

@@ -42,7 +42,7 @@ const GENERIC_OP_ROWS = {
 };
 const ReadmeModelGeneric = (0, component_1.cmp)(function ReadmeModelGeneric(props) {
     const { target, model, entityList } = props;
-    const optionRows = (0, ReadmeRefOptions_1.optionDocs)(model)
+    const optionRows = (0, ReadmeRefOptions_1.optionDocs)(model, [], target)
         .map((o) => '| `' + o.name + '` | ' + o.typeCell + ' | ' + o.desc + ' |\n').join('');
     const ctorSection = '' === optionRows ? '' : `#### Constructor
 

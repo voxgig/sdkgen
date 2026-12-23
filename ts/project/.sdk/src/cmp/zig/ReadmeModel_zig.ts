@@ -32,7 +32,7 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
   const listResult = opUnion.has('list') ? ', or for `list` a slice of entities, one per record\n(`EntListResult`)' : ''
 
   // A closed value union holds no feature instance or function: no `extend` or `utility`.
-  const optionRows = optionDocs(model, ['extend', 'utility'])
+  const optionRows = optionDocs(model, ['extend', 'utility'], target)
     .map((o: any) => '| `' + o.name + '` | ' + o.typeCell + ' | ' + o.desc + ' |\n').join('')
 
   const required = fact(model.main[KIT], 'server').filter((v: any) => v.required)

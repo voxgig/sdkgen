@@ -50,7 +50,7 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
   }
   const returnBullets = retBullets.join('\n')
 
-  const options = optionDocs(model)
+  const options = optionDocs(model, [], target)
   const listed = options.map((o: any) => o.id)
   const svars = fact(model.main[KIT], 'server')
 
