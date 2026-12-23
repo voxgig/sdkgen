@@ -250,9 +250,10 @@ class FeatureCorpusTest < Minitest::Test
   # against a plain 200 with no feature active. Declared operations are not
   # all callable with no arguments, and a case failing for that reason would
   # read as a feature defect.
-  def usable_ops(want)
+  def usable_ops(want, acts = nil)
     picked = []
     candidates(build_client({})).each do |cand|
+      next unless acts.nil? || acts.include?(cand["op"])
       begin
         invoke(build_client({}), cand, {})
       rescue StandardError
@@ -551,6 +552,12 @@ class FeatureCorpusTest < Minitest::Test
     f.is_a?(Hash) && !f[name].nil?
   end
 
+  # The operations a feature acts on, where its `ops` option names them.
+  def acts_on(name)
+    acts = ProjectNameConfig.shared_config["feature"][name].dig("options", "ops")
+    acts.is_a?(Array) ? acts : nil
+  end
+
   def record(client, name)
     # A corpus key is any manifest item name, so it may carry characters
     # (foo-bar, foo.2) that cannot form a Ruby instance-variable name. The
@@ -841,6 +848,17 @@ class FeatureCorpusTest < Minitest::Test
       action = usable_action
       alt = usable_alt
       [action, alt].compact.each { |found| by_key[found[0]["key"]] = found[0] }
+
+      acts = acts_on(name)
+      unless acts.nil?
+        ops = usable_ops(2, acts)
+        ops.each { |o| by_key[o["key"]] = o }
+        if ops.empty?
+          puts "feature.#{name}: inert (this SDK has no usable operation " \
+               "the feature acts on: #{acts.join(', ')})"
+          next
+        end
+      end
 
       probe = build_client({})
       ran = 0

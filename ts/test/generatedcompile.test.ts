@@ -35,7 +35,7 @@ import {
   searchOnly, listOnly, retypedList, seedableList, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, routeShapes, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, NEW_PREFIX_ENTITY, CRUD_MODEL, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, nestedEntity, quotedRoute,
-  AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, largeModel, wideModel, WIDE_WIDTHS,
+  AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, largeModel, wideModel, WIDE_WIDTHS, entityOnly,
 } from './generateharness'
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
 import { test, describe } from './lanepart'
@@ -6788,6 +6788,82 @@ describe('the binary corpus section runs from a generated SDK', () => {
       strictEqual(Number(counted![1]), BINARY_CASES.length, counted![0])
       strictEqual(Number(counted![2]), BINARY_CASES.length, counted![0])
     })
+  }
+})
+
+
+// An SDK whose every operation is a load: a feature that acts on a list alone
+// has nothing to act on there, while the other sections run in full.
+const LISTLESS_MODEL = ['gauge', 'meter'].map((name) => {
+  const flow = 'Basic' + name[0].toUpperCase() + name.slice(1) + 'Flow'
+  return `
+main: kit: entity: ${name}: {
+  alias: field: {}
+  name: "${name}"
+  id: { field: "id", name: "id" }
+  field: { id: { name: "id", kind: "field", type: "\`$STRING\`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" } }
+  op: load: { name: "load", points: [ {
+    g: {}, m: "GET", o: "/${name}", s: [{ lit: "${name}" }]
+    t: { req: "\`reqdata\`", res: "\`body\`" }
+    rs: { kind: "json", media: "application/json" }
+  } ] }
+}
+
+main: kit: flow: ${flow}: { entity: "${name}", kind: "basic", name: "${flow}", step: [] }
+`
+}).join('')
+
+const LISTLESS_INERT = ['paging', 'streaming']
+const LISTLESS_RUN = ['metrics', 'retry']
+
+function noOpLine(name: string, ops: string): RegExp {
+  return new RegExp('feature\\.' + name + ': inert \\(this SDK has no usable operation the feature ' +
+    'acts on: ' + ops + '\\)')
+}
+
+describe('the feature corpus runs from an SDK with no list operation', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-listless-'))
+    const testdir = Path.join(tmp, '.sdk', 'test')
+    Fs.mkdirSync(testdir, { recursive: true })
+    const feature = Object.fromEntries([...LISTLESS_INERT, ...LISTLESS_RUN]
+      .map((name) => [name, CORPUS_FIXTURE.feature[name]]))
+    Fs.writeFileSync(Path.join(testdir, 'test.json'), JSON.stringify({ feature }, null, 2))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  for (const lane of CORPUS_LANES) {
+    test(lane.target + ': with no list operation, a section whose feature acts on lists alone is inert',
+      async (t) => {
+        const sdkroot = Path.join(tmp, lane.target)
+        await generateTo(lane.target, sdkroot, entityOnly(LISTLESS_MODEL), CORPUS_FEATURES)
+        const cmd = lane.command()
+        if (null == cmd) return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+        const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+        ok(null == notready, lane.target + ': ' + notready)
+        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+        ok(ran.ok, lane.target + ': the feature corpus FAILED:\n' + failedTail(ran.out))
+
+        for (const name of LISTLESS_INERT) {
+          ok(noOpLine(name, 'list').test(ran.out) && !ranLine(name).test(ran.out),
+            lane.target + ': the runner did not say that feature.' + name + ' is inert:\n' + tail(ran.out))
+        }
+        for (const name of LISTLESS_RUN) {
+          const cases = CORPUS_FIXTURE.feature[name].basic.set
+            .filter((c: any) => SKIPPED_CASE !== c.name).length
+          const counted = ran.out.match(ranLine(name))
+          t.diagnostic(lane.target + ': ' + (counted?.[0] ?? 'feature.' + name + ': not run'))
+          strictEqual(Number(counted?.[1]), cases,
+            lane.target + ': the runner did not run every feature.' + name + ' case:\n' + tail(ran.out))
+        }
+      })
   }
 })
 

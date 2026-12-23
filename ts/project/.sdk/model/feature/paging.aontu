@@ -17,6 +17,9 @@ main: kit: feature: paging: {
       cursorParam: 'cursor'
       startPage: 1
 
+      # which operations paginate
+      ops: *['list'] | [&: string]
+
       # how a body `next` is read: 'auto', 'cursor' or 'url'
       next: 'auto'
 
@@ -39,7 +42,6 @@ main: kit: feature: paging: {
 main: kit: feature: paging: config: optspec: {
   # page size to request
   limit: '`$NUMBER`'
-  # which operations paginate
   ops: '`$LIST`'
 }
 

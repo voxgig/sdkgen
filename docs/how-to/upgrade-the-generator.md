@@ -4349,6 +4349,8 @@ set, as
 describes. A next link that the `paging` feature follows keeps the ending the
 server gave it, as
 [Expect a followed link to keep its own ending](#expect-a-followed-link-to-keep-its-own-ending)
+describes. The feature corpus also passes in an SDK that lists nothing, as
+[Read two corpus sections as inert in an SDK that lists nothing](#read-two-corpus-sections-as-inert-in-an-sdk-that-lists-nothing)
 describes. [The safe path](#the-safe-path) is the whole upgrade.
 
 ### Expect every target to honour the log level
@@ -4402,6 +4404,26 @@ slash at its end sent the right path before, and still does.
 Three templates of each target change together: the request spec, the function
 that builds a request's URL and the `paging` feature. A project that edited its
 own copy of one in `.sdk/tm/` takes the change to all three.
+
+### Read two corpus sections as inert in an SDK that lists nothing
+
+The `paging` and `streaming` features act on the operations that their `ops`
+option names, `list` by default. In an SDK with no list operation the feature
+corpus ran their cases over another operation, on which neither feature acts,
+so all nine `paging` cases failed, and two of the three `streaming` cases. The
+runner of `ts`, `js`, `go`, `py`, `rb`, `php`, `perl` and `java` now takes a
+section's operations from those the feature's generated config names in `ops`.
+Where the SDK has none, the section is inert, and a line says so:
+
+```
+feature.paging: inert (this SDK has no usable operation the feature acts on: list)
+```
+
+For the runner to read it, the default of `ops` is now part of both features'
+models. It joins the generated config, and the options tables of each README
+and REFERENCE show it. The features act as before. A feature of your own that
+acts on some operations alone can name them the same way, as
+[Add corpus cases](./add-a-feature.md#4-add-corpus-cases) shows.
 
 ## Constructors in Go, Rust, Zig and C return an error
 

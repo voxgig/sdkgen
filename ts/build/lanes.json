@@ -273,7 +273,8 @@
       "make test passes": 16,
       "no credential leaves the SDK (hmac auth, a server for each scheme, the signer on by default)": 15,
       "the binary suite passes for an API with a credential every call needs": 12,
-      "the module and its generated tests vet clean": 24
+      "the module and its generated tests vet clean": 24,
+      "with no list operation, a section whose feature acts on lists alone is inert": 13
     }
   },
   "go-cli": {
@@ -336,7 +337,8 @@
       "the hq-live-sports definition, in a project that requires its credential": 19,
       "the ip-intelligence definition": 19,
       "the random-fox definition": 19,
-      "the token exchange follows no redirect": 13
+      "the token exchange follows no redirect": 13,
+      "with no list operation, a section whose feature acts on lists alone is inert": 21
     }
   },
   "js": {
