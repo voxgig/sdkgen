@@ -1648,14 +1648,29 @@ always refreshed: it identifies this call, so a stale one would be wrong.
 Logs at every pipeline stage, with the operation, spec, and context
 attached, after [secret redaction](../explanation/secret-redaction.md): the
 credential in the spec's headers is masked before the record reaches the
-logger. The logger is the `logger` option if given, else a built-in logger
-that writes one JSON line per record to standard output, with the level
-numbers 10 (`trace`) to 60 (`fatal`). A supplied logger needs an `info`
-method, which the feature calls with each cleaned record; to log through
-pino, pass `logger: pino()`. The feature builds a record only for a line the
-logger writes. It asks a supplied logger's `isLevelEnabled` method, as pino's,
-or else reads the `level` the logger exposes, and calls a logger that has
-neither for every record. In Go it asks the `*slog.Logger`'s handler.
+logger. The logger is the `logger` option if given, else a built-in logger.
+Both are what the language offers:
+
+| Target | The built-in logger writes | `logger` takes |
+| --- | --- | --- |
+| `ts`, `js` | one JSON line per record on standard output, with the level numbers 10 (`trace`) to 60 (`fatal`) | an object whose `info` method is called with the record; to log through pino, pass `logger: pino()` |
+| `go` | a line of `slog` text on standard error | a `*slog.Logger` |
+| `java`, `kotlin`, `scala` | a line through the `java.util.logging` logger named after the SDK's class, as `AcmeSDK.log` | a `java.util.logging.Logger` |
+| `py`, `lua` | `[INFO] hook=PrePoint op=list` on standard error | a dict or table whose `info` function is called with the line |
+| `rb` | the same line | an object with `puts`, such as an `IO` |
+| `php` | the same line | an open stream, or a callable given the line |
+| `perl` | the same line | a file handle, or a code reference given the line |
+| `csharp`, `swift` | `level=INFO name=log msg=hook hook=PrePoint …` on standard error | a function given the level, the message and the record's fields |
+| `rust`, `c`, `zig` | `name=log hook=PrePoint op=list spec=…` on standard error | a function value given the record |
+| `cpp` | `AcmeSDK.log INFO: hook=PrePoint op=list …` on standard error | a function value given the level and the record |
+| `elixir` | `[INFO]` and the record as JSON on standard error | a function of the record, or a map whose `info` is one |
+| `clojure`, `ocaml` | `[INFO] hook=PrePoint op=list` and the record as JSON on standard error | a function of the record; in `clojure` also a map whose `info` is one |
+
+The feature builds a record only for a line the built-in logger writes. It
+asks a supplied logger too, where the logger can answer: in `ts` and `js`
+through its `isLevelEnabled` method, as pino's, or else the `level` it
+exposes, in `go` through its handler, and in `java`, `kotlin` and `scala`
+through `isLoggable`. Every other supplied logger is called for every record.
 
 **Seam:** every lifecycle, entity-state and pipeline hook.
 

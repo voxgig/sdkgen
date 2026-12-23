@@ -5116,6 +5116,19 @@ Five feature options are lists that name what the feature acts on: `methods` of
 default, so `methods: []` still cached each `GET`. It now names none, as in
 every other target. Leave the option out where you want its default.
 
+### Pass a `logger` to the `log` feature in `zig`
+
+The `zig` target ignored the `log` feature's `logger` option and wrote its line
+to standard error. A function you pass as `logger` now receives each record
+instead, cleaned of secrets as the line is, and at every `level`, as in the
+other targets.
+
+In `java`, `kotlin` and `scala` the feature asks a logger you supply whether it
+writes the record's level before it builds the record, so a logger that you
+have turned down costs a call nothing.
+[The `log` feature's reference](../reference/features.md#log) lists what
+`logger` takes in each target.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a
