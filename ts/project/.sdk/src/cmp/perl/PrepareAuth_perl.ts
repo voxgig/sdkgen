@@ -175,11 +175,11 @@ ${clear(spec, '$CRED_NAME', '    ')}    $credential_mark->($ctx, 0);
   my $scheme = ${spec.Name}Option::auth_scheme($ctx);
 ${signedBlock(spec)}
   my $name = $auth_name->($ctx);
-
+${'header' === spec.where ? '' : `
   # A credential left under the declared name would travel beside the renamed one.
   if ($name ne $CRED_NAME) {
 ${clear(spec, '$CRED_NAME', '    ')}  }
-
+`}
   my $cred = ${spec.Name}Option::slot_option($ctx, $scheme);
 ${basicBlock(spec, wantBasic)}${credBlock(spec)}
   return ($spec, undef);
@@ -201,9 +201,9 @@ function credBlock(spec: AuthSpec): string {
   my $sent = !(${missing('$cred')});
   if ($sent) {
 ${place(spec)}  }
-  else {
+${'header' === spec.where ? '' : `  else {
 ${clear(spec, '$name', '    ')}  }
-
+`}
   $credential_mark->($ctx, $sent);
 `
 }
@@ -215,8 +215,8 @@ ${clear(spec, '$name', '    ')}  }
 function credentialMark(spec: AuthSpec): string {
   const header = 'header' === spec.where
   return (!header ? '' : `
-# A header the caller set under the scheme's name in another case is not
-# cleared, and goes out.
+# A header the caller set under the scheme's name, in any case, goes out
+# where no credential is placed, and is replaced where one is.
 my $own_spelled = sub {
   my ($ctx, $headers) = @_;
   my %named = ($CRED_NAME => 1, $auth_name->($ctx) => 1);
@@ -309,6 +309,7 @@ function bag(spec: AuthSpec): string {
 }
 
 
+// A header under the scheme's name is the caller's, and goes out.
 function clear(spec: AuthSpec, name: string, ind: string): string {
   if ('query' === spec.where) {
     return `${ind}delete $query->{${name}};\n`
@@ -318,7 +319,14 @@ function clear(spec: AuthSpec, name: string, ind: string): string {
     return `${ind}$set_cookie->($headers, ${name}, undef);\n`
   }
 
-  return `${ind}delete $headers->{${name}};\n`
+  return 'header' === spec.where ? '' : `${ind}delete $headers->{${name}};\n`
+}
+
+
+// The credential placed replaces the caller's header under either name,
+// whatever its case, so the request carries one spelling.
+function unspell(ind: string): string {
+  return `${ind}delete $headers->{$_} for grep { $_ ne $name && $named{lc $_} } keys %$headers;\n`
 }
 
 
@@ -343,7 +351,7 @@ function place(spec: AuthSpec): string {
   return `    my $auth_prefix = ${spec.Name}Option::option($ctx, $OPTION->{'auth.prefix'});
     $auth_prefix = '' unless defined $auth_prefix && !ref $auth_prefix;
     my $cred_val = (!ref $cred) ? "$cred" : '';
-    # Empty prefix (raw apiKey credential) must not add a leading space.
+${'header' === spec.where ? unspell('    ') : ''}    # Empty prefix (raw apiKey credential) must not add a leading space.
     $headers->{$name} =
       ('' eq $auth_prefix) ? $cred_val : "$auth_prefix $cred_val";
 `
@@ -365,10 +373,7 @@ function basicBlock(spec: AuthSpec, wantBasic: boolean): string {
     my $no_apikey = ${missing('$cred')};
     my $no_secret = ${missing('$secret')};
 
-    if ($no_apikey) {
-      delete $headers->{$name};
-    }
-    else {
+    if (!$no_apikey) {
       my $auth_prefix = ${spec.Name}Option::option($ctx, $OPTION->{'auth.prefix'});
       $auth_prefix = '' unless defined $auth_prefix && !ref $auth_prefix;
       # '' as the eol: encode_base64 wraps at 76 columns by default, and a
@@ -378,7 +383,7 @@ function basicBlock(spec: AuthSpec, wantBasic: boolean): string {
       # The joined, encoded pair is a wire form neither credential's own
       # registration covers.
       $ctx->{utility}{clean_add}->($ctx, $b64);
-      $headers->{$name} =
+${unspell('      ')}      $headers->{$name} =
         ('' eq $auth_prefix) ? $b64 : "$auth_prefix $b64";
     }
 

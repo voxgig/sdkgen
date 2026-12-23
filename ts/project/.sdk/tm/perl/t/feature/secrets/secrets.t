@@ -89,6 +89,7 @@ sub counting_fetch {
       'values' => join("\n", map { defined $_ ? "$_" : '' } values %$headers),
       'redirect' => $fetchdef->{redirect},
       'ctype' => $headers->{'content-type'},
+      'headers' => { %$headers },
     };
 
     if ($stub->{istoken}->($url)) {
@@ -1643,6 +1644,74 @@ SKIP: {
 
   delete $ENV{$ENVPREFIX . 'CLIENT_ID'};
   delete $ENV{$ENVPREFIX . 'CLIENT_SECRET'};
+}
+
+# A call passing its own credential header sends that value, as prepare_auth
+# leaves it, in either case of the name: the feature neither replaces nor
+# removes it, whatever the chain resolves, and its refusal buys no token.
+SKIP: {
+  skip("the call's own header: the credential travels in the $CREDIN", 1) unless 'header' eq $CREDIN;
+  my ($kept, $sent) = (0, 0);
+  for my $spelled ($CREDNAME, ucfirst $CREDNAME) {
+    for my $chain ('off', 'empty', 'resolved', 'refused') {
+      clear_env();
+      $ENV{$CREDENV} = 'CHAINKEY01' if 'resolved' eq $chain;
+      $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01' if 'refused' eq $chain;
+      my $stub = counting_fetch('apistatus' => ['refused' eq $chain ? (401, 200) : 200]);
+      my $sdk = 'off' eq $chain ? live_sdk($stub)
+        : 'refused' eq $chain ? exchange_sdk($stub)
+        : secrets_sdk($stub, envchain());
+      $sdk->direct({ 'path' => '/thing', 'ctrl' => { 'headers' => { $spelled => 'OWN01' } } });
+      clear_env();
+      is(scalar(@{ api_calls($stub) }) . '/' . scalar(@{ token_calls($stub) }), '1/1',
+        "own header: $spelled: a refusal of the call's own credential is not retried")
+        if 'refused' eq $chain;
+      for my $call (@{ api_calls($stub) }) {
+        $sent++;
+        my @given = map { $call->{headers}{$_} } grep { $CREDNAME eq lc $_ } keys %{ $call->{headers} };
+        is_deeply(\@given, ['OWN01'],
+          "own header: chain $chain, header $spelled: the call's own credential is sent alone")
+          and $kept++;
+      }
+    }
+  }
+  ok($sent > 0, 'own header: a call reached the wire');
+  print STDERR "secrets: the call's own header kept on $kept of $sent request(s)\n";
+}
+
+# Under a scheme that signs, the signature is the credential: the feature
+# places no header of its own beside it, so the key goes out only in the
+# signature's own header.
+SKIP: {
+  my $signer = ProjectNameTestRunner::scheme_of({});
+  skip('a signing scheme: a client of these options does not sign', 1)
+    unless 'HASH' eq ref $signer && 'hmac' eq ($signer->{kind} // '');
+  clear_env();
+  my $stub = counting_fetch();
+  my $sdk = ProjectNameTestRunner::extended_client(ProjectNameTestRunner::signed(
+    ProjectNameTestRunner::at_path({
+      %{ ProjectNameTestRunner::credential('SIGNKEY01', 'SIGNSECRET01', $signer) },
+      'base' => $RAWBASE,
+      'allow' => { 'op' => [qw(direct graphql list load create update remove)] },
+      'system' => { 'fetch' => $stub->{fetch} },
+      'feature' => { 'secrets' => { 'active' => 1 } },
+    })));
+  my $header = lc($signer->{hmac}{header} // '');
+
+  $sdk->direct({ 'path' => '/thing' });
+
+  my $beside = 0;
+  for my $call (@{ api_calls($stub) }) {
+    my $headers = $call->{headers};
+    ok(scalar(grep { $header eq lc $_ } keys %$headers), "signing: the request carries a signature in $header");
+    $beside += grep {
+      $header ne lc $_ && ('authorization' eq lc $_ || 0 <= index($headers->{$_} // '', 'SIGNKEY01'))
+    } keys %$headers;
+  }
+  ok(0 < scalar @{ api_calls($stub) }, 'signing: a call reached the wire');
+  is($beside, 0, 'signing: no header beside the signature carries the key');
+  print STDERR 'secrets: signed ' . scalar(@{ api_calls($stub) }) . " request(s) in $header, "
+    . "$beside credential header(s) beside it\n";
 }
 
 # With the feature active the auth step leaves no mark, since the credential

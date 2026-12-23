@@ -382,10 +382,12 @@ sub transport {
   # Inject the resolved credential into THIS request, where prepare_auth
   # placed the credential option; the chain-resolved value lives in feature
   # state instead, so the wrapper writes it here - same construction, same
-  # suppression rules.
-  $url = $self->_reauth($url, $fetchdef, $self->{cred}) if '' ne $self->{cred};
+  # suppression rules. A call that passes its own credential header sends
+  # that, as prepare_auth leaves it, and buys nothing on its refusal.
+  my $own = $self->_own($ctx);
+  $url = $self->_reauth($url, $fetchdef, $self->{cred}) if '' ne $self->{cred} && !$own;
 
-  return $inner->($ctx, $url, $fetchdef) if !defined $self->{exchange};
+  return $inner->($ctx, $url, $fetchdef) if !defined $self->{exchange} || $own;
 
   return $self->_with_refresh($ctx, $url, $fetchdef, $inner);
 }
@@ -582,9 +584,12 @@ sub _spent {
 
 
 # Where prepare_auth placed the credential the API refused: a header, the
-# query of the URL it returns, or the cookie. With auth off it is taken away.
+# query of the URL it returns, or the cookie. With auth off a query or cookie
+# credential is taken away.
 sub _reauth {
   my ($self, $url, $fetchdef, $token) = @_;
+
+  return $url if $self->_signs();
 
   my $headers = Voxgig::Struct::ismap($fetchdef) ? $fetchdef->{headers} : undef;
 
@@ -609,27 +614,61 @@ sub _reauth {
     return $url;
   }
 
-  return $url unless Voxgig::Struct::ismap($headers);
+  # As prepare_auth: with auth off the headers go as they are.
+  return $url unless Voxgig::Struct::ismap($headers) && $self->_authon();
 
-  # Suppressed auth means NO header, the same answer prepare_auth gives.
-  if (!$self->_authon()) {
-    delete $headers->{'authorization'};
-    return $url;
-  }
-
-  # The header prepare_auth wrote: auth.name, lower-cased.
-  my $name = ProjectNameOption::option($self->{ctx}, $OPTION{'auth.name'});
-  $name = (defined $name && !ref $name && '' ne $name) ? lc($name) : 'authorization';
+  my $name = $self->_headername();
 
   my $value = $self->{basic} ? $self->_pair($token) : "$token";
 
   my $prefix = ProjectNameOption::option($self->{ctx}, $OPTION{'auth.prefix'});
   $prefix = '' unless defined $prefix && !ref $prefix;
 
+  # The credential replaces a header of either name, whatever its case, as
+  # prepare_auth's does.
+  my $declared = lc $self->{credname};
+  for my $key (keys %$headers) {
+    delete $headers->{$key} if $key ne $name && (lc($key) eq $name || lc($key) eq $declared);
+  }
+
   # Empty prefix (raw apiKey credential) must not add a leading space.
   $headers->{$name} = ('' eq $prefix) ? $value : "$prefix $value";
 
   return $url;
+}
+
+
+# The header prepare_auth writes: auth.name, or the declared name, lower-cased.
+sub _headername {
+  my ($self) = @_;
+  return lc _str(ProjectNameOption::option($self->{ctx}, $OPTION{'auth.name'}), $self->{credname});
+}
+
+
+# prepare_auth's first exit: the call passes the credential header itself,
+# under the declared or the run-time name, in any case.
+sub _own {
+  my ($self, $ctx) = @_;
+  return 0 unless 'header' eq $self->{where} && ref $ctx;
+  my %named = (lc($self->{credname}) => 1, $self->_headername() => 1);
+  for my $arg (ProjectNameUtilities::call_args($ctx, 'header')) {
+    return 1 if defined $arg->[2] && $named{lc $arg->[1]};
+  }
+  my $call = ref $ctx->{ctrl} ? $ctx->{ctrl}{headers} : undef;
+  return 0 unless Voxgig::Struct::ismap($call);
+  for my $key (keys %$call) {
+    return 1 if $named{lc $key} && defined $call->{$key} && !Voxgig::Struct::is_jnull($call->{$key});
+  }
+  return 0;
+}
+
+
+# prepare_auth's other exit: a signing scheme's credential is the signature
+# the hmac feature writes on each attempt.
+sub _signs {
+  my ($self) = @_;
+  my $scheme = ProjectNameOption::auth_scheme($self->{ctx});
+  return Voxgig::Struct::ismap($scheme) && 'hmac' eq ($scheme->{kind} // '');
 }
 
 

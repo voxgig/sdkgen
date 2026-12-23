@@ -488,12 +488,12 @@ SKIP: {
     if defined $scheme->{kind} && !ref $scheme->{kind} && 'hmac' eq $scheme->{kind};
   skip "keyless: skipped, this SDK's config sets a credential", 1 if $KEYED;
 
-  # What the transport was given last, by lower-cased name.
+  # The headers the transport was given last, as spelled.
   my %given;
   my $fetcher = sub {
     my (undef, undef, $fetchdef) = @_;
     my $headers = ref $fetchdef eq 'HASH' && ref $fetchdef->{headers} eq 'HASH' ? $fetchdef->{headers} : {};
-    %given = map { (lc $_ => "$headers->{$_}") } keys %$headers;
+    %given = map { ($_ => "$headers->{$_}") } keys %$headers;
     return ({ 'status' => 401, 'statusText' => 'Unauthorized',
       'headers' => { 'content-type' => 'application/json' }, 'json' => sub { {} }, 'body' => '{}' }, undef);
   };
@@ -537,13 +537,16 @@ SKIP: {
       'keyless 401: the error says auth is off')
       and note('keyless: 401 with auth off says so');
   }
-  my $keyed = $answer->(@$needs ? holding($needs, 'k1') : ProjectNameTestRunner::credential('k1'));
+  my $keys = @$needs ? holding($needs, 'k1') : ProjectNameTestRunner::credential('k1');
+  my $keyed = $answer->($keys);
   is($keyed, $bare, 'keyless 401: the error with a credential is the bare status')
     and note('keyless: 401 with a credential reads ' . $keyed);
   last SKIP if @$credential;
 
-  # The caller's own header under the scheme's name, its first letter upper
-  # case: where it went out, the refusal names no option.
+  # The caller's own header under the scheme's name, in lower case and with
+  # its first letter upper case: it goes out where the client places no
+  # credential and gives way to the one it places, the transport is given one
+  # spelling, and the refusal names no option.
   my $auth = Voxgig::Struct::ismap($scheme->{auth}) ? $scheme->{auth}
     : Voxgig::Struct::ismap($options->{auth}) ? $options->{auth} : {};
   # The config omits the name where it is the default.
@@ -553,22 +556,23 @@ SKIP: {
     note("keyless: 401 with the caller's own header: none, the scheme places no header");
     last SKIP;
   }
-  my $own = ucfirst $lower;
-  my ($sent, $read, $removed, $passed) = (0, 0, 0, 1);
-  for my $off ({}, $OFF) {
-    my $said = $answer->({ 'headers' => { $own => 'OWN01' }, %$off });
-    if (defined $given{$lower} && 'OWN01' eq $given{$lower}) {
-      $sent++;
-      is($said, $bare, "keyless 401: $own went out, so the refusal reads bare") ? $read++ : ($passed = 0);
-    }
-    else {
-      $removed++;
-      ok(!@$needs || 0 == index($said, $bare . ': '),
-        "keyless 401: $own did not go out, so the refusal has an ending") or $passed = 0;
+  my ($sent, $replaced, $read, $passed) = (0, 0, 0, 1);
+  for my $own ($lower, ucfirst $lower) {
+    my @shapes = ({}, $OFF, $keys);
+    for my $shape (0 .. $#shapes) {
+      my $said = $answer->({ 'headers' => { $own => 'OWN01' }, %{ $shapes[$shape] } });
+      my @values = map { $given{$_} } grep { $lower eq lc $_ } sort keys %given;
+      is(scalar @values, 1, "keyless 401: $own, shape $shape, is given in one spelling") or $passed = 0;
+      if (2 == $shape) {
+        isnt($values[0] // '', 'OWN01', "keyless 401: the credential replaces $own") ? $replaced++ : ($passed = 0);
+      }
+      else {
+        is($values[0] // '', 'OWN01', "keyless 401: $own, shape $shape, goes out") ? $sent++ : ($passed = 0);
+      }
+      is($said, $bare, "keyless 401: $own, shape $shape, reads bare") ? $read++ : ($passed = 0);
     }
   }
-  note("keyless: 401 with the caller's own header: sent $sent, bare $read"
-    . ($removed ? ", removed $removed" : '')) if $passed;
+  note("keyless: 401 with the caller's own header: sent $sent, replaced $replaced, bare $read") if $passed;
 }
 
 done_testing();
