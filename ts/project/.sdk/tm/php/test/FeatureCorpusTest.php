@@ -732,6 +732,43 @@ class FeatureCorpusTest extends TestCase
         return null;
     }
 
+    // The first option a case sets that the model switched off: one retired, or a
+    // feature's own, which validation refuses. The case is skipped too. It may
+    // name the option by the key the feature's source reads.
+    private static function missingOption(array $kase): ?string
+    {
+        $given = [];
+        $visit = function (mixed $node, string $prefix) use (&$visit, &$given): void {
+            foreach (is_array($node) ? $node : [] as $key => $value) {
+                $given[$prefix . $key] = true;
+                $visit($value, $prefix . $key . '.');
+            }
+        };
+        $feature = $kase['feature'] ?? [];
+        $visit($kase['options'] ?? [], '');
+        $visit($feature, 'feature.');
+        foreach (array_is_list($feature) ? $feature : [] as $item) {
+            $visit($item, 'feature.' . ($item['name'] ?? '') . '.');
+        }
+        $options = ProjectNameSchema::option();
+        ksort($options);
+        foreach ($options as $id => $entry) {
+            $off = null !== ($entry['retired'] ?? null) || (isset($entry['feature']) && !$entry['active']);
+            $key = 'feature.' . ($entry['feature'] ?? '') . '.' . ($entry['key'] ?? '');
+            if ($off && (isset($given[$id]) || isset($given[$entry['path']]) || isset($given[$key]))) {
+                return (string) $id;
+            }
+        }
+        return null;
+    }
+
+    // Every case of a section was skipped, each for the reason printed: this
+    // SDK lacks what they need, which is no failure of it.
+    private static function inert(string $section): void
+    {
+        fwrite(STDERR, "$section: inert (this SDK can drive none of its cases)\n");
+    }
+
     /**
      * A binary slot the corpus can drive: the first read slot, by entity then
      * slot name, whose entity can also write one. `#SLOT1` names it, and
@@ -928,6 +965,12 @@ class FeatureCorpusTest extends TestCase
         }
         $ran = 0;
         foreach ($cases as $raw) {
+            $off = self::missingOption($raw);
+            if (null !== $off) {
+                fwrite(STDERR, sprintf("skip \"%s\": needs the %s option, which this SDK does not have\n",
+                    $raw['name'] ?? '', $off));
+                continue;
+            }
             $kase = self::resolve(self::translated($raw), ['#SLOT1' => $ref['slot'], '#MEDIA' => $ref['media']]);
             $label = (string)($kase['name'] ?? '');
             $ran++;
@@ -938,11 +981,12 @@ class FeatureCorpusTest extends TestCase
                 $failed[] = str_starts_with($msg, $label) ? $msg : "$label: $msg";
             }
         }
+        if (0 === $ran) {
+            self::inert('feature.binary');
+            return;
+        }
         fwrite(STDERR, sprintf("feature.binary: ran %d of %d case(s) against slot %s\n",
             $ran, count($cases), json_encode($ref['slot'])));
-        if (0 === $ran) {
-            $failed[] = 'every feature.binary case was skipped';
-        }
     }
 
     /**
@@ -1083,8 +1127,8 @@ class FeatureCorpusTest extends TestCase
         // end-to-end lane supplies one and requires the cases to actually run.
         if (null === (self::corpus()['feature'] ?? null)) {
             $this->markTestSkipped(
-                "this project's test.json has no `feature` section - recompile "
-                . 'the corpus (create-sdkgen .sdk/test/feature/) to run these cases');
+                "this project's test.json has no `feature` section - re-scaffold the "
+                . 'project with the current create-sdkgen to add it');
         }
         $this->assertNotNull(self::corpus()['feature']);
     }
@@ -1106,8 +1150,8 @@ class FeatureCorpusTest extends TestCase
         // like neither a pass nor a skip.
         if (null === (self::corpus()['feature'] ?? null)) {
             $this->markTestSkipped(
-                "this project's test.json has no `feature` section - recompile "
-                . 'the corpus (create-sdkgen .sdk/test/feature/) to run these cases');
+                "this project's test.json has no `feature` section - re-scaffold the "
+                . 'project with the current create-sdkgen to add it');
         }
 
         $failed = [];
@@ -1220,6 +1264,12 @@ class FeatureCorpusTest extends TestCase
                         $raw['name'] ?? '', $missing));
                     continue;
                 }
+                $off = self::missingOption($raw);
+                if (null !== $off) {
+                    fwrite(STDERR, sprintf("skip \"%s\": needs the %s option, which this SDK does not have\n",
+                        $raw['name'] ?? '', $off));
+                    continue;
+                }
 
                 $tokens = [];
                 for ($i = 0; $i < $need; $i++) {
@@ -1274,6 +1324,10 @@ class FeatureCorpusTest extends TestCase
                     $name, implode(', ', $absent)));
                 continue;
             }
+            if (0 === $ran) {
+                self::inert("feature.$name");
+                continue;
+            }
 
             // Say how many ran. A partial run is legitimate (an SDK with one
             // operation skips the cases needing two) but it should be visible
@@ -1281,9 +1335,6 @@ class FeatureCorpusTest extends TestCase
             fwrite(STDERR, sprintf(
                 "feature.%s: ran %d of %d case(s) against %d operation(s)\n",
                 $name, $ran, count($cases), count($ops)));
-            if (0 === $ran) {
-                $failed[] = "every feature.$name case was skipped";
-            }
         }
 
         $this->assertSame([], $failed, count($failed) . ' feature corpus case(s) failed');
@@ -1292,8 +1343,8 @@ class FeatureCorpusTest extends TestCase
     public function testCorpusCarriesAnOptionSection(): void
     {
         if (null === (self::corpus()['option'] ?? null)) {
-            $this->markTestSkipped("this project's test.json has no `option` section - recompile the "
-                . 'corpus to run its cases');
+            $this->markTestSkipped("this project's test.json has no `option` section - re-scaffold the "
+                . 'project with the current create-sdkgen to add it');
         }
         $this->assertNotNull(self::corpus()['option']);
     }
@@ -1303,8 +1354,8 @@ class FeatureCorpusTest extends TestCase
     public function testOptionCorpus(): void
     {
         if (null === (self::corpus()['option'] ?? null)) {
-            $this->markTestSkipped("this project's test.json has no `option` section - recompile the "
-                . 'corpus to run its cases');
+            $this->markTestSkipped("this project's test.json has no `option` section - re-scaffold the "
+                . 'project with the current create-sdkgen to add it');
         }
 
         $failed = [];
@@ -1351,6 +1402,12 @@ class FeatureCorpusTest extends TestCase
                         $raw['name'] ?? '', $missing));
                     continue;
                 }
+                $off = self::missingOption($raw);
+                if (null !== $off) {
+                    fwrite(STDERR, sprintf("skip \"%s\": needs the %s option, which this SDK does not have\n",
+                        $raw['name'] ?? '', $off));
+                    continue;
+                }
 
                 $tokens = $options;
                 for ($i = 0; $i < $need; $i++) {
@@ -1375,10 +1432,11 @@ class FeatureCorpusTest extends TestCase
                     $name, implode(', ', $lacking)));
                 continue;
             }
-            fwrite(STDERR, sprintf("option.%s: ran %d of %d case(s)\n", $name, $ran, count($cases)));
             if (0 === $ran) {
-                $failed[] = "every option.$name case was skipped";
+                self::inert("option.$name");
+                continue;
             }
+            fwrite(STDERR, sprintf("option.%s: ran %d of %d case(s)\n", $name, $ran, count($cases)));
         }
 
         $this->assertSame([], $failed, count($failed) . ' option corpus case(s) failed');

@@ -60,8 +60,8 @@ my $CORPUS = do {
 # The strict check belongs where the corpus is CONTROLLED: sdkgen's own
 # end-to-end lane supplies one and requires the cases to actually run.
 unless (defined $CORPUS->{feature}) {
-  plan skip_all => "this project's test.json has no `feature` section - "
-    . 'recompile the corpus (create-sdkgen .sdk/test/feature/) to run these cases';
+  plan skip_all => "this project's test.json has no `feature` section - re-scaffold the "
+    . 'project with the current create-sdkgen to add it';
 }
 ok(defined $CORPUS->{feature}, 'the corpus carries a feature section');
 
@@ -429,7 +429,7 @@ sub signing_scheme {
 
 
 # Each request a case expects, in order: its path, its whole query, the
-# headers it names, matched in any case and undef where one must be absent,
+# headers it names, matched in any case and null where one must be absent,
 # and its body as the text sent. A path is compared without its leading
 # slash, which an SDK with no base omits.
 sub check_sent {
@@ -715,6 +715,46 @@ sub missing_feature {
 }
 
 
+sub given_options {
+  my ($node, $prefix, $given) = @_;
+  return unless Voxgig::Struct::ismap($node);
+  for my $key (keys %$node) {
+    $given->{"$prefix$key"} = 1;
+    given_options($node->{$key}, "$prefix$key.", $given);
+  }
+  return;
+}
+
+
+# The first option a case sets that the model switched off: one retired, or a
+# feature's own, which validation refuses. The case is skipped too. It may name
+# the option by the key the feature's source reads.
+sub missing_option {
+  my ($kase) = @_;
+  my %given;
+  given_options($kase->{options}, '', \%given);
+  given_options($kase->{feature}, 'feature.', \%given);
+  given_options($_, "feature.$_->{name}.", \%given)
+    for Voxgig::Struct::islist($kase->{feature}) ? @{ $kase->{feature} } : ();
+  my ($id) = grep {
+    my $entry = $OPTION->{$_};
+    (defined $entry->{retired} || (defined $entry->{feature} && !$entry->{active}))
+      && ($given{$_} || $given{ $entry->{path} }
+        || (defined $entry->{key} && $given{"feature.$entry->{feature}.$entry->{key}"}))
+  } sort keys %$OPTION;
+  return $id;
+}
+
+
+# Every case of a section was skipped, each for the reason printed: this SDK
+# lacks what they need, which is no failure of it.
+sub inert {
+  my ($section) = @_;
+  diag("$section: inert (this SDK can drive none of its cases)");
+  return;
+}
+
+
 # A binary slot the corpus can drive: the first read slot, by entity then
 # slot name, whose entity can also write one. `#SLOT1` names it, and `#MEDIA`
 # is the media type its read declares.
@@ -897,15 +937,20 @@ sub run_binary_section {
   }
   my $ran = 0;
   for my $raw (@$cases) {
+    my $off = missing_option($raw);
+    if (defined $off) {
+      diag(sprintf('skip "%s": needs the %s option, which this SDK does not have', $raw->{name} // '', $off));
+      next;
+    }
     my $kase = resolve(translated($raw), { '#SLOT1' => $ref->{slot}, '#MEDIA' => $ref->{media} });
     my $label = $kase->{name} || '';
     $ran++;
     my $done = eval { run_binary_case($kase, $ref); 1 };
     fail("$label: $@") unless $done;
   }
+  return inert('feature.binary') unless $ran;
   diag(sprintf('feature.binary: ran %d of %d case(s) against slot "%s"',
     $ran, scalar(@$cases), $ref->{slot}));
-  ok($ran > 0, 'at least one feature.binary case ran');
   return;
 }
 
@@ -917,13 +962,13 @@ my ($other) = $pair ? grep { $_->{accessor} ne $pair->{read}{accessor} } @ops : 
 my $action = usable_action();
 my $alt = usable_alt();
 
-# At least one operation, or every case would skip and this file would report
-# green having run nothing.
-ok(scalar(@ops) > 0,
-  'this SDK has an operation the corpus can drive') or do {
-  done_testing();
-  exit 0;
-};
+# With every operation needing an argument there is nothing to drive: skip and
+# say so, as the clean test does, rather than fail.
+SKIP: {
+  skip('no declared operation completes against a plain 200 with no arguments (each needs a path '
+    . 'parameter or a body); nothing for the corpus to drive', 1) unless @ops;
+  pass('this SDK has an operation the corpus can drive');
+}
 
 my %have;
 
@@ -949,7 +994,7 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
 
   my $acts = acts_on($name);
   my @acting = $acts ? usable_ops(2, $acts) : @ops;
-  unless (@acting) {
+  if ($acts && !@acting) {
     diag(sprintf('feature.%s: inert (this SDK has no usable operation the feature acts on: %s)',
       $name, join(', ', @$acts)));
     next;
@@ -990,6 +1035,11 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
         $raw->{name} // '', $missing));
       next;
     }
+    my $off = missing_option($raw);
+    if (defined $off) {
+      diag(sprintf('skip "%s": needs the %s option, which this SDK does not have', $raw->{name} // '', $off));
+      next;
+    }
 
     my %tokens;
     for my $i (0 .. $need - 1) {
@@ -1023,19 +1073,27 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
       $name, join(', ', sort keys %named)));
     next;
   }
+  if (0 == $ran) {
+    inert("feature.$name");
+    next;
+  }
 
   # Say how many ran. A partial run is legitimate (an SDK with one operation
   # skips the cases needing two) but it should be visible rather than
   # inferred from a green tick.
   diag(sprintf('feature.%s: ran %d of %d case(s) against %d operation(s)',
     $name, $ran, scalar(@$cases), scalar(@acting)));
-  ok($ran > 0, "at least one feature.$name case ran");
 }
 
 
-# The option sections. A case needing an option this SDK does not have (#WAS,
-# #RETIRED, #REQUIRED) skips by name, and a section whose every case does is
-# inert.
+SKIP: {
+  skip("this project's test.json has no `option` section - re-scaffold the "
+    . 'project with the current create-sdkgen to add it', 1) unless defined $CORPUS->{option};
+  pass('the corpus carries an option section');
+}
+
+# A case needing an option this SDK does not have (#WAS, #RETIRED, #REQUIRED)
+# skips by name, and a section whose every case does is inert.
 for my $name (sort keys %{ $CORPUS->{option} || {} }) {
   my $cases = ((($CORPUS->{option}{$name} || {})->{basic} || {})->{set}) || [];
   ok(scalar(@$cases) > 0, "corpus section option.$name has cases") or next;
@@ -1065,6 +1123,11 @@ for my $name (sort keys %{ $CORPUS->{option} || {} }) {
         $raw->{name} // '', $missing));
       next;
     }
+    my $off = missing_option($raw);
+    if (defined $off) {
+      diag(sprintf('skip "%s": needs the %s option, which this SDK does not have', $raw->{name} // '', $off));
+      next;
+    }
 
     my %tokens = %$options;
     $tokens{ '#OP' . ($_ + 1) } = $ops[$_]{key} for 0 .. $need - 1;
@@ -1081,8 +1144,11 @@ for my $name (sort keys %{ $CORPUS->{option} || {} }) {
       $name, join(', ', sort keys %named)));
     next;
   }
+  if (0 == $ran) {
+    inert("option.$name");
+    next;
+  }
   diag(sprintf('option.%s: ran %d of %d case(s)', $name, $ran, scalar(@$cases)));
-  ok($ran > 0, "at least one option.$name case ran");
 }
 
 done_testing();

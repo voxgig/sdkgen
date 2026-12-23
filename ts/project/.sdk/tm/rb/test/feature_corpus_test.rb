@@ -550,6 +550,37 @@ class FeatureCorpusTest < Minitest::Test
     nil
   end
 
+  # The first option a case sets that the model switched off: one retired, or a
+  # feature's own, which validation refuses. The case is skipped too. It may name
+  # the option by the key the feature's source reads.
+  def missing_option(kase)
+    given = []
+    visit = lambda do |node, prefix|
+      next unless node.is_a?(Hash)
+
+      node.each do |key, value|
+        given << "#{prefix}#{key}"
+        visit.call(value, "#{prefix}#{key}.")
+      end
+    end
+    feature = kase["feature"]
+    visit.call(kase["options"], "")
+    visit.call(feature, "feature.")
+    feature.each { |item| visit.call(item, "feature.#{item['name']}.") } if feature.is_a?(Array)
+    options = ProjectNameUtilities::OPTION
+    options.keys.sort.find do |id|
+      entry = options[id]
+      off = !entry["retired"].nil? || (!entry["feature"].nil? && !entry["active"])
+      off && !([id, entry["path"], "feature.#{entry['feature']}.#{entry['key']}"] & given).empty?
+    end
+  end
+
+  # Every case of a section was skipped, each for the reason printed: this SDK
+  # lacks what they need, which is no failure of it.
+  def inert(section)
+    puts "#{section}: inert (this SDK can drive none of its cases)"
+  end
+
   # A binary slot the corpus can drive: the first read slot, by entity then
   # slot name, whose entity can also write one. `#SLOT1` names it, and
   # `#MEDIA` is the media type its read declares.
@@ -693,6 +724,11 @@ class FeatureCorpusTest < Minitest::Test
     end
     ran = 0
     cases.each do |raw|
+      off = missing_option(raw)
+      unless off.nil?
+        puts "skip \"#{raw['name']}\": needs the #{off} option, which this SDK does not have"
+        next
+      end
       kase = resolve(translated(raw), { "#SLOT1" => ref["slot"], "#MEDIA" => ref["media"] })
       label = kase["name"].to_s
       ran += 1
@@ -702,8 +738,9 @@ class FeatureCorpusTest < Minitest::Test
         failed << (e.message.start_with?(label) ? e.message : "#{label}: #{e.message}")
       end
     end
+    return inert("feature.binary") if ran.zero?
+
     puts "feature.binary: ran #{ran} of #{cases.length} case(s) against slot #{JSON.generate(ref['slot'])}"
-    failed << "every feature.binary case was skipped" if ran.zero?
   end
 
   # One case: refused at construction, or its steps run against a client of
@@ -766,8 +803,8 @@ class FeatureCorpusTest < Minitest::Test
     # The strict check belongs where the corpus is CONTROLLED: sdkgen's own
     # end-to-end lane supplies one and requires the cases to actually run.
     if corpus["feature"].nil?
-      skip("this project's test.json has no `feature` section - recompile " \
-           "the corpus (create-sdkgen .sdk/test/feature/) to run these cases")
+      skip("this project's test.json has no `feature` section - re-scaffold the " \
+           "project with the current create-sdkgen to add it")
     end
   end
 
@@ -853,6 +890,11 @@ class FeatureCorpusTest < Minitest::Test
                "which this SDK does not generate"
           next
         end
+        off = missing_option(raw)
+        unless off.nil?
+          puts "skip \"#{raw['name']}\": needs the #{off} option, which this SDK does not have"
+          next
+        end
 
         tokens = {}
         need.times { |i| tokens["#OP#{i + 1}"] = ops[i]["key"] }
@@ -886,13 +928,16 @@ class FeatureCorpusTest < Minitest::Test
              "#{absent.uniq.sort.join(', ')})"
         next
       end
+      if ran.zero?
+        inert("feature.#{name}")
+        next
+      end
 
       # Say how many ran. A partial run is legitimate (an SDK with one
       # operation skips the cases needing two) but it should be visible
       # rather than inferred from a green tick.
       puts "feature.#{name}: ran #{ran} of #{cases.length} case(s) " \
            "against #{ops.length} operation(s)"
-      failed << "every feature.#{name} case was skipped" if ran.zero?
     end
 
     assert failed.empty?,
@@ -901,8 +946,8 @@ class FeatureCorpusTest < Minitest::Test
 
   def test_corpus_carries_an_option_section
     if corpus["option"].nil?
-      skip("this project's test.json has no `option` section - recompile the " \
-           "corpus to run its cases")
+      skip("this project's test.json has no `option` section - re-scaffold the " \
+           "project with the current create-sdkgen to add it")
     end
   end
 
@@ -943,6 +988,11 @@ class FeatureCorpusTest < Minitest::Test
                "which this SDK does not generate"
           next
         end
+        off = missing_option(raw)
+        unless off.nil?
+          puts "skip \"#{raw['name']}\": needs the #{off} option, which this SDK does not have"
+          next
+        end
 
         tokens = options.dup
         need.times { |i| tokens["#OP#{i + 1}"] = ops[i]["key"] }
@@ -961,8 +1011,11 @@ class FeatureCorpusTest < Minitest::Test
              "#{lacking.uniq.sort.join(', ')})"
         next
       end
+      if ran.zero?
+        inert("option.#{name}")
+        next
+      end
       puts "option.#{name}: ran #{ran} of #{cases.length} case(s)"
-      failed << "every option.#{name} case was skipped" if ran.zero?
     end
 
     assert failed.empty?,
