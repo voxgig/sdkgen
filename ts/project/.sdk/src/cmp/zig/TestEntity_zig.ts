@@ -1,13 +1,14 @@
 
 import { cmp, Content, entitySlots, invalidRequest, opReachable } from '@voxgig/sdkgen'
 
-import { zigElems, zigVarName } from './utility_zig'
+import { zigElems } from './utility_zig'
+import { zigAccessor } from './Language_zig'
 
 
 const TestEntity = cmp(function TestEntity(props: any) {
   const { target, entity } = props
 
-  const method = zigVarName(entity.name)
+  const method = zigAccessor(entity.name)
   const ops = entity.op || {}
 
   // Each smoke test calls with only what it shows, so a bare call must reach

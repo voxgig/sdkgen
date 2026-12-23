@@ -33,7 +33,7 @@ const TSC = Path.resolve(Path.dirname(require.resolve('typescript')), '..', 'bin
 import {
   makeModel, makeRoot, layeredFs, makeLog, toolchain, rubyEnv, pythonEnv, ROUTING_MODEL, entityTestData, ownIdRoutes,
   searchOnly, listOnly, retypedList, seedableList, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, routeShapes, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
-  ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, NEW_PREFIX_ENTITY, CRUD_MODEL, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
+  ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, NEW_PREFIX_ENTITY, CRUD_MODEL, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, nestedEntity, quotedRoute,
   AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, largeModel, wideModel, WIDE_WIDTHS,
 } from './generateharness'
@@ -3903,6 +3903,122 @@ echo get_class($client->ContactsField(null)), ' ',
     const folded = beams.filter((b: string, i: number) =>
       beams.findIndex((o: string) => o.toLowerCase() === b.toLowerCase()) !== i)
     deepStrictEqual(folded, [], 'elixir: modules that are one file on macOS')
+  })
+
+
+  // zig refuses a struct member that shares its name with another, and a
+  // local or parameter that shadows one, so each of these entities is named
+  // like something the client already holds.
+  test('zig: entities named like the client\'s own names compile', async (t) => {
+    const sdkroot = Path.join(tmp, 'zig-members', 'zig')
+    const files = await generateTo('zig', sdkroot, ZIG_MEMBER_ENTITY, undefined, { top: true })
+
+    // Each entity's own tests are named after its accessor.
+    const accessors = ['config', 'mode', 'new', 'query', 'role', 'self', 'status', 'type'].map((n) => n + '_')
+    const tests = (files['test/generated_test.zig'].match(/^test "\w+"/gm) ?? [])
+      .filter((name: string) => accessors.some((a) => name.startsWith('test "' + a + '_')))
+    ok(2 * accessors.length <= tests.length, 'zig: the entities have no tests of their own')
+
+    const zig = toolchain('zig')
+    if (null == zig) return t.skip('no zig toolchain here (zig)')
+    const version = run(zig, ['version'], sdkroot)
+    const found = version.out.trim().split(/\r?\n/)[0] || ''
+    if (!version.ok || !/^0\.16\./.test(found)) {
+      return t.skip('zig 0.16 is required by the generated build.zig; found: ' +
+        (found || tail(version.out, 3)))
+    }
+
+    const built = run(zig, ['build', 'test', ...accessors.map((a) => '-Dtest-filter=' + a + '_'),
+      '--summary', 'all'], sdkroot)
+    if (built.unlaunchable) {
+      return t.skip('zig: the toolchain could not be started here: ' + tail(built.out, 3))
+    }
+    if (built.timedOut) return t.skip('zig: ' + built.out)
+    ok(built.ok, 'zig: the SDK does not build:\n' + tail(built.out))
+    const tally = /\b(\d+)\/(\d+) tests passed/.exec(built.out.replace(/\x1b\[[0-9;]*m/g, ''))
+    ok(zigAllPassed(built.out) && String(tests.length) === tally?.[2],
+      'zig: ' + tests.length + ' tests of the entities, and the build ran:\n' + tail(built.out))
+
+    const lane = DOC_LANES.find((l) => 'zig' === l.target)!
+    const blocks = docBlocks(sdkroot, lane.fence).filter((b) => !lane.manifest?.(b))
+    ok(blocks.some((b) => b.code.includes('.status_(')), 'zig: no documented example calls the status accessor')
+    const failed = (lane.compile(sdkroot, blocks) ?? [])
+      .map((c) => run(c.bin, c.args, sdkroot, c.env, c.timeoutMs))
+      .filter((res) => !res.ok)
+    deepStrictEqual(failed.map((res) => tail(res.out, 40)), [], 'zig: the documented examples do not compile')
+  })
+
+
+  // entity/types.h includes sdk.h, which declares a type named like each of
+  // these entities.
+  test('c: entities named like the SDK\'s own types compile', async (t) => {
+    const sdkroot = Path.join(tmp, 'c-types', 'c')
+    const files = await generateTo('c', sdkroot, C_SDK_TYPE_ENTITY)
+    ok(/^\} ContextType2;$/m.test(files['entity/types.h']), 'c: the context type kept a name the SDK holds')
+    const cc = cCompiler()
+    if (null == cc) return t.skip('no C compiler here (cc)')
+    const unprefixed = /#ifndef (\w+_SDK_UNPREFIXED)/.exec(files['core/sdk.h'])
+    ok(null != unprefixed, 'c: core/sdk.h has no switch for its prefix header')
+    Fs.writeFileSync(Path.join(sdkroot, 'typed.c'), '#include "entity/types.h"\n' +
+      'ContextType2 context_of(void) { ContextType2 c = { 0 }; return c; }\n' +
+      'UtilityType utility_of(void) { UtilityType u = { 0 }; return u; }\n')
+    const built = run(cc, ['-std=c11', '-fsyntax-only', '-D' + unprefixed![1], '-D_GNU_SOURCE',
+      '-iquote', '.', '-I', 'core', '-I', 'utility/struct', '-I', 'feature', 'typed.c'], sdkroot)
+    if (built.unlaunchable || built.timedOut) return t.skip('c: ' + tail(built.out, 3))
+    ok(built.ok, 'c: entity/types.h does not compile:\n' + tail(built.out))
+  })
+
+
+  // javac refuses a record component named after a method of Object that takes
+  // no parameter, and each of these is a field and a load parameter.
+  test('java: fields named after the methods of Object compile', async (t) => {
+    const sdkroot = Path.join(tmp, 'java-inherited', 'java')
+    const files = await generateTo('java', sdkroot, namedFieldEntity(INHERITED_FIELDS))
+    const types = Object.keys(files).find((f) => f.endsWith('.java') && files[f].includes('record CrateLoadMatch('))
+    ok(null != types && /\bString wait_\b/.test(files[types]), 'java: the wait component kept its name')
+    const javac = toolchain('javac')
+    if (null == javac) return t.skip('no java toolchain here (javac)')
+    const built = run(javac, ['-d', Path.join(sdkroot, 'inherited-out'), types!], sdkroot)
+    if (built.unlaunchable || built.timedOut) return t.skip('java: ' + tail(built.out, 3))
+    ok(built.ok, 'java: the typed models do not compile:\n' + tail(built.out))
+  })
+
+
+  // scalac refuses a case-class field that overrides a member of Any, AnyRef
+  // or Product.
+  test('scala: fields named after inherited members compile', async (t) => {
+    const sdkroot = Path.join(tmp, 'scala-inherited', 'scala')
+    const files = await generateTo('scala', sdkroot, namedFieldEntity(INHERITED_FIELDS))
+    const types = Object.keys(files).find((f) => f.endsWith('.scala') && files[f].includes('case class CrateLoadMatch('))
+    ok(null != types && /`wait_`: /.test(files[types]), 'scala: the wait field kept its name')
+    const scalacli = toolchain('scala-cli')
+    if (null == scalacli) return t.skip('no scala toolchain here (scala-cli)')
+    const dir = Path.join(sdkroot, 'inherited')
+    Fs.mkdirSync(dir, { recursive: true })
+    Fs.writeFileSync(Path.join(dir, Path.basename(types!)), files[types!])
+    const built = run(scalacli, ['compile', '.'], dir, undefined, 10 * 60 * 1000)
+    if (built.unlaunchable || built.timedOut) return t.skip('scala: ' + tail(built.out, 3))
+    ok(built.ok, 'scala: the typed models do not compile:\n' + tail(built.out))
+  })
+
+
+  // entity/types.rs imports the struct library's Value.
+  test('rust: an entity named like the Value its types module imports compiles', async (t) => {
+    const sdkroot = Path.join(tmp, 'rust-types', 'rust')
+    const files = await generateTo('rust', sdkroot, RUST_SDK_TYPE_ENTITY)
+    ok(/^pub struct ValueType2 \{/m.test(files['entity/types.rs']), 'rust: the value type kept the name the module imports')
+    const rustc = toolchain('rustc')
+    if (null == rustc) return t.skip('no rust toolchain here (rustc)')
+    const dir = Path.join(sdkroot, 'typed')
+    Fs.mkdirSync(dir, { recursive: true })
+    Fs.writeFileSync(Path.join(dir, 'types.rs'), files['entity/types.rs'])
+    Fs.writeFileSync(Path.join(dir, 'lib.rs'),
+      'mod utility { pub mod voxgigstruct { #[derive(Debug, Clone, PartialEq)] pub enum Value { Null } } }\n' +
+      'pub mod types;\n')
+    const built = run(rustc, ['--edition', '2021', '--crate-type', 'lib', '--emit', 'metadata',
+      '-o', Path.join(dir, 'out.rmeta'), 'lib.rs'], dir)
+    if (built.unlaunchable || built.timedOut) return t.skip('rust: ' + tail(built.out, 3))
+    ok(built.ok, 'rust: entity/types.rs does not compile:\n' + tail(built.out))
   })
 
 
@@ -22699,14 +22815,13 @@ func TestRouteCall(t *testing.T) {
       return run(swiftc, ['-typecheck', '-module-name', Path.basename(module), ...sources], root, undefined,
         10 * 60 * 1000)
     }],
-    ['c', /typedef struct \{[^}]*\} PetListMatch;/, (root: string, files: Record<string, string>) => {
+    ['c', /typedef struct \{[^}]*\} PetListMatch;/, (root: string) => {
       const cc = cCompiler()
       if (null == cc) return null
-      // The fixture's inactive utility entity meets the SDK's own Utility in
-      // the whole header, so the declaration is taken alone.
-      const decl = (files['entity/types.h'] || '').match(/typedef struct \{[^}]*\} PetListMatch;/)
-      Fs.writeFileSync(Path.join(root, 'routecall.c'), '#include "sdk.h"\n' + (decl ? decl[0] : '') +
-        '\nPetListMatch by_tag(void) { PetListMatch m = { .tag = "t1" }; return m; }\n')
+      // The whole header, with the fixture's inactive utility entity beside
+      // the SDK's own Utility.
+      Fs.writeFileSync(Path.join(root, 'routecall.c'), '#include "entity/types.h"\n' +
+        'PetListMatch by_tag(void) { PetListMatch m = { .tag = "t1" }; return m; }\n')
       const make = toolchain('make')
       if (null == make) return null
       const prefix = run(make, ['CC=' + cc, 'core/prefix_api.h'], root, undefined, 10 * 60 * 1000)

@@ -15,7 +15,7 @@ import {
   KIT,
 } from '@voxgig/apidef'
 
-import { zigVarName } from './utility_zig'
+import { zigAccessor } from './Language_zig'
 
 
 // The canary sweep, the zig port of TestClean_ts.ts: see that component.
@@ -42,7 +42,7 @@ const TestClean = cmp(function TestClean(props: any) {
   each(entityColl)
     .filter((e: any) => false !== e.active)
     .forEach((e: any) => {
-      const method = zigVarName(e.name)
+      const method = zigAccessor(e.name)
       const cls = entityClassName(e, entityColl)
       Object.keys(e.op || {})
         .filter((op) => ['list', 'load', 'create', 'update', 'patch', 'remove'].includes(op))
@@ -65,7 +65,7 @@ const TestClean = cmp(function TestClean(props: any) {
           if (null == op) continue
           transfers.push({
             name: e.name + '.' + ('' === slot.name ? '$body' : slot.name) + '.' + way,
-            method: zigVarName(e.name), slot: slot.name, way,
+            method: zigAccessor(e.name), slot: slot.name, way,
             media: slotMedia(e, slot)[way],
             params: slotParams(configEntity[e.name]?.op?.[op], slot.action),
           })

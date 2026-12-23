@@ -6,7 +6,7 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { zigVarName } from './utility_zig'
+import { zigAccessor } from './Language_zig'
 
 
 const ReadmeModel = cmp(function ReadmeModel(props: any) {
@@ -84,7 +84,7 @@ Creates a test-mode client with mock transport. Both arguments may be
 
   each(entityList, (ent: any) => {
     const article = /^[aeiou]/i.test(ent.Name) ? 'an' : 'a'
-    Content(`| \`${zigVarName(ent.name)}\` | \`(entopts: Value) *${entityClassName(ent, entityCollection(model))}\` | Create ${article} ${ent.Name} entity instance. |
+    Content(`| \`${zigAccessor(ent.name)}\` | \`(entopts: Value) *${entityClassName(ent, entityCollection(model))}\` | Create ${article} ${ent.Name} entity instance. |
 `)
   })
 

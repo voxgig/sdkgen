@@ -1989,10 +1989,10 @@ main: kit: flow: BasicEnumerationFlow: {
 
 // An entity whose load requires the query parameter `key` and whose create and
 // update require the field `key`, beside the id, each of the given type.
-function namedFieldEntity(key: string, name: string = 'crate', type: string = '"`$STRING`"'): string {
+function namedFieldEntity(key: string | string[], name: string = 'crate', type: string = '"`$STRING`"'): string {
   const flow = 'Basic' + name[0].toUpperCase() + name.slice(1) + 'Flow'
   const id = '{ k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`" }'
-  const k = JSON.stringify(key)
+  const keys = [key].flat().map((k) => JSON.stringify(k))
   return entityOnly(`
 main: kit: entity: ${name}: {
   alias: field: {}
@@ -2000,11 +2000,11 @@ main: kit: entity: ${name}: {
   id: { field: "id", name: "id" }
   fields: {
     "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" }
-    ${k}: { h: 'Key', n: ${k}, r: true, t: ${type} }
-  }
+${keys.map((k) => `    ${k}: { h: 'Key', n: ${k}, r: true, t: ${type} }\n`).join('')}  }
   op: {
     load: { name: "load", points: [ {
-      g: { params: [ ${id} ], query: [ { k: "query", n: ${k}, or: ${k}, r: true, t: ${type} } ] }
+      g: { params: [ ${id} ], query: [ ${keys.map((k) => `{ k: "query", n: ${k}, or: ${k}, r: true, t: ${type} }`)
+        .join(', ')} ] }
       m: "GET", o: "/${name}/{id}", s: [{ lit: "${name}" }, { var: "id" }]
       t: { req: "\`reqdata\`", res: "\`body\`" } } ] }
     create: { name: "create", points: [ {
@@ -3004,6 +3004,29 @@ const ESCAPED_TYPE_ENTITY = ['map', 'map_type', 'array', 'array_type',
 const KEYWORD_ACCESSOR_ENTITY = namedEntity('end') + namedEntity('end_entity')
 
 
+// The methods of Object that take no parameter, and the members of Product a
+// scala case class holds, each a field and a load parameter of one entity
+// through namedFieldEntity.
+const INHERITED_FIELDS = ['clone', 'finalize', 'getClass', 'hashCode', 'notify', 'notifyAll', 'toString', 'wait',
+  'productArity', 'productElementNames', 'productIterator', 'productPrefix']
+
+
+// c: types sdk.h declares, beside the entity holding the name an escape takes.
+const C_SDK_TYPE_ENTITY = ['context', 'context_type', 'entity', 'feature', 'spec']
+  .map(namedEntity).join('')
+
+
+// rust: the Value entity/types.rs imports, beside the entity holding the name
+// an escape takes.
+const RUST_SDK_TYPE_ENTITY = ['value', 'value_type'].map(namedEntity).join('')
+
+
+// zig: names the client declares or binds (an import, a field, a method, a
+// parameter, locals), the parameter of an accessor, and a primitive.
+const ZIG_MEMBER_ENTITY = ['config', 'mode', 'new', 'query', 'role', 'self', 'status', 'type']
+  .map(namedEntity).join('')
+
+
 // go: `new_licence`'s class is the constructor name `licence` would take.
 const NEW_PREFIX_ENTITY = namedEntity('licence') + namedEntity('new_licence')
 
@@ -3306,6 +3329,10 @@ export {
   SAFE_TYPE_ENTITY,
   ESCAPED_TYPE_ENTITY,
   KEYWORD_ACCESSOR_ENTITY,
+  ZIG_MEMBER_ENTITY,
+  C_SDK_TYPE_ENTITY,
+  RUST_SDK_TYPE_ENTITY,
+  INHERITED_FIELDS,
   NEW_PREFIX_ENTITY,
   CRUD_MODEL,
   DOC_MODELS,
