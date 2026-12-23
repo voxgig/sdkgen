@@ -260,9 +260,10 @@ sub usable_item {
 # with no arguments, and a case failing for that reason would read as a
 # feature defect.
 sub usable_ops {
-  my ($want) = @_;
+  my ($want, $acts) = @_;
   my @picked;
   for my $cand (candidates(build_client({}))) {
+    next if $acts && !grep { $_ eq $cand->{op} } @$acts;
     my $ok = eval { invoke(build_client({}), $cand, {}); 1 };
     next unless $ok;
     push @picked, $cand;
@@ -684,6 +685,13 @@ sub generated {
   return (ref $f eq 'HASH' && defined $f->{$name}) ? 1 : 0;
 }
 
+# The operations a feature acts on, where its `ops` option names them.
+sub acts_on {
+  my ($name) = @_;
+  my $acts = (ProjectNameConfig::make_config()->{feature}{$name}{options} || {})->{ops};
+  return ref $acts eq 'ARRAY' ? $acts : undef;
+}
+
 sub record {
   my ($client, $name) = @_;
   return $client->{"_$name"};
@@ -938,16 +946,24 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
     next;
   }
 
-  my %by_key = map { $_->{key} => $_ } @ops, ($pair ? values %$pair : ()), ($item ? $item : ()),
+  my $acts = acts_on($name);
+  my @acting = $acts ? usable_ops(2, $acts) : @ops;
+  unless (@acting) {
+    diag(sprintf('feature.%s: inert (this SDK has no usable operation the feature acts on: %s)',
+      $name, join(', ', @$acts)));
+    next;
+  }
+
+  my %by_key = map { $_->{key} => $_ } @ops, @acting, ($pair ? values %$pair : ()), ($item ? $item : ()),
     map { $_ ? $_->[0] : () } $action, $alt;
 
   my $probe = build_client({});
   my $ran = 0;
   for my $raw (@$cases) {
     my $need = tokens_used($raw);
-    if ($need > scalar(@ops)) {
+    if ($need > scalar(@acting)) {
       diag(sprintf('skip "%s": needs %d operations, this SDK offers %d',
-        $raw->{name} // '', $need, scalar(@ops)));
+        $raw->{name} // '', $need, scalar(@acting)));
       next;
     }
 
@@ -976,7 +992,7 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
 
     my %tokens;
     for my $i (0 .. $need - 1) {
-      $tokens{ '#OP' . ($i + 1) } = $ops[$i]{key};
+      $tokens{ '#OP' . ($i + 1) } = $acting[$i]{key};
     }
     if ($paired) {
       $tokens{'#READ'} = $pair->{read}{key};
@@ -1011,7 +1027,7 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
   # skips the cases needing two) but it should be visible rather than
   # inferred from a green tick.
   diag(sprintf('feature.%s: ran %d of %d case(s) against %d operation(s)',
-    $name, $ran, scalar(@$cases), scalar(@ops)));
+    $name, $ran, scalar(@$cases), scalar(@acting)));
   ok($ran > 0, "at least one feature.$name case ran");
 }
 

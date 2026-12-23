@@ -532,7 +532,10 @@ Rules:
   each target's `test/feature/Corpus.test.*`. Feature cases use the ARRAY form
   of `options.feature` (position is add-order, and add-order is nesting order),
   and the tokens `#OP1`/`#OP2` for two operations the runner discovers from
-  the client — no case may name an entity. `#READ`/`#WRITE` are a read and a
+  the client — no case may name an entity. Where the feature's generated
+  config names the operations it acts on (`ops`, as `paging` and `streaming`
+  do), the two are found among those, and the section is inert, by name, on an
+  SDK with none. `#READ`/`#WRITE` are a read and a
   write of one entity, found the same way; a case using them skips, by name,
   on an SDK with no such pair. A step may carry `headers` (added to the
   client's default request headers for that call alone) and `wait`

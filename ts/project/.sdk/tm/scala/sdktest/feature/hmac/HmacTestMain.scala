@@ -308,16 +308,19 @@ object HmacTestMain {
     }
   }
 
+  private val OPS = List("create", "list", "load", "patch", "remove", "update")
+
   // The first operation, of those named, that completes against a plain 200:
-  // with no arguments, else with every path parameter its points declare.
-  private def usableOp(only: List[String] = null): Target = {
+  // with no arguments, else with every path parameter its points declare. Where
+  // none does, an error not the SDK's own, or nothing tried, fails the search.
+  private def usableOp(only: List[String] = OPS): Target = {
+    val failures = scala.collection.mutable.ListBuffer[Throwable]()
     val entities = Option(asMap(CONFIG.get("entity"))).getOrElse(new LinkedHashMap[String, Object]())
     for (m <- accessors()) {
       val inst = entityOf(client(feature = new LinkedHashMap[String, Object]())._1, m)
       val opdefs = if (inst == null) null else asMap(Struct.getprop(entities.get(inst.getName()), "op"))
       if (opdefs != null) {
-        for (op <- opdefs.keySet().toArray.toList.map(String.valueOf).filter(o => only == null ||
-            only.contains(o)).sorted) {
+        for (op <- only.filter(o => opdefs.get(o) != null)) {
           val filled = new LinkedHashMap[String, Object]()
           for (point <- asList(Struct.getprop(opdefs.get(op), "points"))) {
             for (p <- asList(Struct.getpath(point, java.util.List.of("args", "params")))) {
@@ -330,12 +333,16 @@ object HmacTestMain {
           for (matched <- List(new LinkedHashMap[String, Object](), filled)) {
             val target = Target(m, op, matched)
             val ok = try { call(client(feature = new LinkedHashMap[String, Object]())._1, target); true }
-              catch { case _: Throwable => false }
+              catch { case e: Throwable => failures += e; false }
             if (ok) return target
           }
         }
       }
     }
+    failures.find(e => !e.isInstanceOf[SdkError]).foreach(e => throw e)
+    val declared = entities.values().toArray.exists(ent =>
+      only.exists(op => Struct.getprop(Struct.getprop(ent, "op"), op) != null))
+    check(failures.nonEmpty || !declared, "the search tried none of the operations this SDK declares")
     null
   }
 
@@ -574,6 +581,7 @@ object HmacTestMain {
       results.add(res)
       results.add(res.get("err"))
     }
+    println("hmac: swept " + (if (op == null) 0 else 2) + " operation call(s), 2 direct call(s)")
 
     check(!sent.isEmpty && sent.toArray.forall { case s: Sent => sig(s).isInstanceOf[String] },
       "every request is signed")

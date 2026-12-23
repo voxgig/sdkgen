@@ -380,6 +380,7 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
       spec.prefix = ""
       spec.path = path
       spec.suffix = ""
+      spec.followed = true
       spec.query = query
     }
 

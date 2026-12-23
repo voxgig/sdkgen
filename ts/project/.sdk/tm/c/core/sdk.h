@@ -634,6 +634,8 @@ struct Spec {
   // List: the query parameters prepare_auth placed, the credential the
   // request sends and the entity's match leaves out.
   voxgig_value* authquery;
+  // Whether the path is a followed link's, not the route's.
+  bool followed;
   // A body that streams from its sources, in place of `body`.
   BodyPlan* plan;
 };

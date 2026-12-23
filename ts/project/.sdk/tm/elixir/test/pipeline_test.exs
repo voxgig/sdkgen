@@ -731,6 +731,11 @@ defmodule ProjectName.PipelineTest do
     assert S.getprop(fetchdef, "body") == ~s({"n":[1234567.89,0.1234567890123456,9007199254740993]})
   end
 
+  test "the JSON reader joins an escaped surrogate pair and reads a lone half as U+FFFD" do
+    text = ~S("\ud83d\ude00 \ud83d \ude00 \ud83d\u0041 \u00e9\u2603")
+    assert ProjectName.Json.parse(text) == "\u{1F600} \uFFFD \uFFFD \uFFFDA \u00E9\u2603"
+  end
+
   # === make_error + done ===
 
   test "done returns resdata on success" do

@@ -115,8 +115,14 @@ let base_feature () : feature =
 let log_hooks = ["PostConstruct"; "PostConstructEntity"; "SetData"; "GetData"; "SetMatch";
                  "GetMatch"; "PrePoint"; "PreSpec"; "PreRequest"; "PreResponse"; "PreResult"]
 
+(* An unknown name is read as info. *)
+let log_level = function
+  | "trace" -> 10 | "debug" -> 20 | "warn" -> 40 | "error" -> 50
+  | "fatal" -> 60 | "silent" -> 70 | _ -> 30
+
 let log_feature () : feature =
   let options = ref (empty_map ()) in
+  let floor = ref 0 in
   let f = { f_name = "log"; f_version = "0.0.1"; f_active = true; f_options = Noval;
             f_init = (fun _ _ -> ()); f_hook = (fun _ _ -> ()) } in
   (* A log line leaves the pipeline, so it carries the cleaned record: the
@@ -133,8 +139,12 @@ let log_feature () : feature =
                           ^ jsonify ~flags:(jo [("indent", Num 0.)]) record) in
   f.f_init <- (fun _ctx opts ->
       options := (match to_map opts with Map _ -> opts | _ -> empty_map ());
+      (* The level is the built-in logger's: a supplied one takes every record. *)
+      floor := (match getp !options "logger" with
+          | Func _ -> 0 | _ -> log_level (vstr_of (getp !options "level")));
       f.f_active <- opt_active opts);
-  f.f_hook <- (fun name ctx -> if f.f_active && List.mem name log_hooks then loghook name ctx);
+  f.f_hook <- (fun name ctx ->
+      if f.f_active && !floor <= log_level "info" && List.mem name log_hooks then loghook name ctx);
   f
 
 (* ------------------------------------------------------------------ *)
@@ -1657,6 +1667,7 @@ let paging_follow (spec : spec) (next : string) : unit =
   spec.sp_prefix <- "";
   spec.sp_path <- path;
   spec.sp_suffix <- "";
+  spec.sp_followed <- true;
   spec.sp_query <- query
 
 let paging_feature () : feature =

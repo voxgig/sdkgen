@@ -434,6 +434,7 @@ public class PagingFeature : BaseFeature
         spec.Prefix = "";
         spec.Path = path;
         spec.Suffix = "";
+        spec.Followed = true;
         spec.Query = query;
     }
 

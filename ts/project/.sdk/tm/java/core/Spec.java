@@ -25,6 +25,8 @@ public class Spec {
   // The query parameters prepareAuth placed: the credential, which the
   // request sends and the entity's match leaves out.
   public List<String> authquery = new ArrayList<>();
+  // Whether the path is a followed link's, not the route's.
+  public boolean followed = false;
 
   public Spec() {}
 

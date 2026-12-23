@@ -43,12 +43,13 @@ my $field_arg = sub {
 };
 
 # A header, cookie or query argument travels where prepare_headers or
-# prepare_query sends it, so the body is built from the request data without
-# it, unless the point marks it as a field the body keeps.
+# prepare_query sends it, and a `path` one in the URL, so the body is built
+# from the request data without it, unless the point marks it as a field the
+# body keeps.
 my $routed_arg_names = sub {
   my ($ctx) = @_;
-  return grep { !$field_arg->($ctx, $_) } map { $_->[0] } ProjectNameUtilities::call_args($ctx, 'header'),
-    ProjectNameUtilities::call_args($ctx, 'cookie'), ProjectNameUtilities::call_args($ctx, 'query');
+  return grep { !$field_arg->($ctx, $_) } map { $_->[0] }
+    map { ProjectNameUtilities::call_args($ctx, $_) } ('header', 'cookie', 'query', 'path');
 };
 
 # The [original, canonical] name pairs of a request transform that maps each

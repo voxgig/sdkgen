@@ -341,7 +341,9 @@ func makeUrlUtil(_ ctx: Context) throws -> String {
 
   // A route ending in a slash keeps it, as defined or as passed to direct(), for
   // Django, and a host with no path takes /, or luasocket reads a query as the host.
-  let slashed = (gp(ctx.point, "orig").asString?.hasSuffix("/") ?? false) || spec.path.hasSuffix("/")
+  // A followed link keeps its own ending, whatever the route's.
+  let slashed = (!spec.followed && (gp(ctx.point, "orig").asString?.hasSuffix("/") ?? false)) ||
+    spec.path.hasSuffix("/")
   if slashed, spec.suffix.isEmpty, !url.hasSuffix("/") {
     url += "/"
   }

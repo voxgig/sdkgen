@@ -42,6 +42,8 @@ class HmacTest {
   class Target(val accessor: Method, val op: String, val match: Map<String, Any?>)
 
   companion object {
+    val OPS = listOf("create", "list", "load", "patch", "remove", "update")
+
     // The vendor's published example request, and the same request as a POST.
     const val APIKEY = "api_0c169931aa624727a6d7202ab1e9d320"
     const val SECRET = "6bf6b48e1794489598bbef89aab69948"
@@ -283,13 +285,15 @@ class HmacTest {
   }
 
   // The first operation, of those named, that completes against a plain 200:
-  // with no arguments, else with every path parameter its points declare.
-  private fun usableOp(only: List<String>? = null): Target? {
+  // with no arguments, else with every path parameter its points declare. Where
+  // none does, an error not the SDK's own, or nothing tried, fails the search.
+  private fun usableOp(only: List<String> = OPS): Target? {
+    val failures = mutableListOf<Throwable>()
     val entities = Helpers.toMapAny(Config.sharedConfig()["entity"]) ?: linkedMapOf()
     for (m in accessors()) {
       val inst = entityOf(client(feature = linkedMapOf<String, Any?>()).first, m) ?: continue
       val opdefs = Helpers.toMapAny(Helpers.toMapAny(entities[inst.name])?.get("op")) ?: continue
-      for (op in opdefs.keys.filter { null == only || it in only }.sorted()) {
+      for (op in only.filter { null != opdefs[it] }) {
         val filled = linkedMapOf<String, Any?>()
         for (point in Struct.getprop(opdefs[op], "points", null) as? List<*> ?: listOf<Any?>()) {
           for (p in Struct.getpath(point, listOf("args", "params")) as? List<*> ?: listOf<Any?>()) {
@@ -305,11 +309,15 @@ class HmacTest {
             call(client(feature = linkedMapOf<String, Any?>()).first, target)
             return target
           } catch (e: Throwable) {
-            continue
+            failures.add(e)
           }
         }
       }
     }
+    failures.firstOrNull { it !is SdkError }?.let { throw it }
+    assertTrue(failures.isNotEmpty() || entities.values.none { ent ->
+      only.any { null != Struct.getprop(Struct.getprop(ent, "op", null), it, null) }
+    }, "the search tried none of the operations this SDK declares")
     return null
   }
 
@@ -584,6 +592,7 @@ class HmacTest {
       results.add(res)
       results.add(res["err"])
     }
+    println("hmac: swept " + (if (null == op) 0 else 2) + " operation call(s), 2 direct call(s)")
 
     assertTrue(sent.isNotEmpty() && sent.all { it.headers[SIGNHEADER] is String })
     if (null != op && 1 < feature.size) {

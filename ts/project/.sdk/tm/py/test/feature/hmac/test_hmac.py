@@ -219,11 +219,17 @@ def transports():
     return out
 
 
-def usable_op(only=None):
+OPS = ["create", "list", "load", "patch", "remove", "update"]
+
+
+def usable_op(only=OPS):
     """The first operation, of those named, that completes against a plain
-    200: with no arguments, else with every path parameter its points declare."""
+    200: with no arguments, else with every path parameter its points declare.
+    Where none does, an error not the SDK's own, or nothing tried, fails the
+    search."""
     probe, _ = client(feature={})
     entities = shared_config().get("entity") or {}
+    failures = []
     for attr in sorted(dir(probe)):
         if not attr[:1].isupper() or not callable(getattr(probe, attr, None)):
             continue
@@ -233,7 +239,7 @@ def usable_op(only=None):
             continue
         name = inst.get_name() if callable(getattr(inst, "get_name", None)) else None
         opdefs = ((entities.get(name) or {}).get("op")) or {}
-        for op in sorted(o for o in opdefs if only is None or o in only):
+        for op in (o for o in only if o in opdefs):
             filled = {}
             for point in opdefs[op].get("points") or []:
                 for p in ((point or {}).get("args") or {}).get("params") or []:
@@ -243,10 +249,16 @@ def usable_op(only=None):
                 try:
                     fresh, _ = client(feature={})
                     getattr(getattr(fresh, attr)(), op)(dict(match), {})
-                except Exception:
+                except Exception as err:
+                    failures.append(err)
                     continue
                 return lambda sdk, attr=attr, op=op, match=match: \
                     getattr(getattr(sdk, attr)(), op)(dict(match), {})
+    for err in failures:
+        if not getattr(err, "is_sdk_error", False):
+            raise err
+    assert failures or not any(op in (e.get("op") or {}) for e in entities.values() for op in only), \
+        "the search tried none of the operations this SDK declares"
     return None
 
 
@@ -465,6 +477,7 @@ def test_neither_a_credential_nor_a_signature_reaches_a_diagnostic():
         res = sdk.direct({"method": "GET" if body is None else "POST", "path": VENDOR["path"],
                           "body": body})
         results.extend([res, res.get("err")])
+    print("hmac: swept %d operation call(s), 2 direct call(s)" % (0 if op is None else 2))
 
     header = SCHEME["hmac"]["header"]
     assert 0 < len(sent) and all(isinstance(req["headers"].get(header), str) for req in sent)

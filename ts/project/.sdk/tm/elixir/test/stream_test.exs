@@ -5,8 +5,8 @@
 # result items. With the streaming feature active the result carries an
 # incremental iterator and stream yields from it (honouring chunkSize);
 # otherwise it falls back to the materialised items, so stream always yields.
-# API-agnostic: discovers a top-level list entity from the config (a list op
-# point with no required params) and seeds it via the test mock.
+# API-agnostic: discovers an entity a bare list call reaches from the config
+# and seeds it via the test mock.
 
 defmodule ProjectName.StreamTest do
   use ExUnit.Case
@@ -20,8 +20,8 @@ defmodule ProjectName.StreamTest do
     S.ismap(f) and S.getprop(f, name) != nil
   end
 
-  # Discover an entity whose `list` op has a point with no required params, so
-  # the seeded list needs no path parameters.
+  # Discover an entity whose `list` a bare call reaches: by a point with no
+  # action, no required params and no bytes for an answer.
   defp find_list_entity do
     config = ProjectName.Config.make_config()
     entities = H.or_(H.to_map(S.getprop(config, "entity")), S.jm([]))
@@ -32,7 +32,8 @@ defmodule ProjectName.StreamTest do
       clean =
         S.islist(points) and S.size(points) > 0 and
           Enum.any?(0..(S.size(points) - 1), fn i ->
-            params = S.getpath(S.getelem(points, i), "args.params")
+            point = S.getelem(points, i)
+            params = S.getpath(point, "args.params")
 
             reqd =
               if S.islist(params) and S.size(params) > 0 do
@@ -43,7 +44,8 @@ defmodule ProjectName.StreamTest do
                 0
               end
 
-            reqd == 0
+            reqd == 0 and S.getprop(H.to_map(S.getprop(point, "select")), "$action") == nil and
+              S.getpath(point, "response.binary") != true
           end)
 
       if clean, do: name, else: nil
@@ -74,8 +76,7 @@ defmodule ProjectName.StreamTest do
     name = find_list_entity()
 
     if name == nil do
-      # No top-level list entity in this SDK; nothing to exercise.
-      assert true
+      IO.puts("SKIP entity stream(): no entity in this SDK has a list a bare call reaches")
     else
       # Fallback (no streaming feature): materialised items.
       sdk = ProjectName.test(S.jm(["entity", seed(name)]), nil)

@@ -1172,7 +1172,7 @@ ${candidates(Name, entity, model)}
 
   test "the sweep can see a capability URL: clean switched off shows it" do
     case binary_slots() do
-      [] -> :ok
+      [] -> IO.puts("clean: capability skipped, this SDK declares no binary slot")
       [slot | _] -> sweep_capability_blind(slot)
     end
   end

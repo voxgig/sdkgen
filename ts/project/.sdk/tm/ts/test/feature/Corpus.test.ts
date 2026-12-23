@@ -163,9 +163,10 @@ function candidates(client: any): OpRef[] {
 // it completes against a plain 200 with no feature active. Declared ops are
 // not all callable with no arguments (a required path parameter, a body), and
 // a case that failed for that reason would look like a feature defect.
-async function usableOps(want: number): Promise<OpRef[]> {
+async function usableOps(want: number, acts?: string[]): Promise<OpRef[]> {
   const picked: OpRef[] = []
   for (const cand of candidates(makeClient({}))) {
+    if (null != acts && !acts.includes(cand.op)) { continue }
     const client = makeClient({})
     try {
       await client[cand.accessor]()[cand.op]({}, {})
@@ -177,6 +178,12 @@ async function usableOps(want: number): Promise<OpRef[]> {
   return picked
 }
 
+
+// The operations a feature acts on, where its `ops` option names them.
+function actsOn(client: any, feature: string): string[] | undefined {
+  const acts = client._rootctx.config.feature?.[feature]?.options?.ops
+  return Array.isArray(acts) ? acts : undefined
+}
 
 
 const READ_OPS = ['list', 'load']
@@ -775,10 +782,19 @@ describe('FeatureCorpus', () => {
         return
       }
 
+      const acts = actsOn(probe, name)
+      const acting = null == acts ? ops : await usableOps(2, acts)
+      if (null != acts && 0 === acting.length) {
+        t.diagnostic(`feature.${name}: inert (this SDK has no usable operation ` +
+          `the feature acts on: ${acts.join(', ')})`)
+        return t.skip(`this SDK has no usable operation the ${name} feature acts on`)
+      }
+      for (const o of acting) { byKey[o.key] = o }
+
       for (const raw of cases) {
         const need = tokensUsed(raw)
-        if (ops.length < need) {
-          t.diagnostic(`skip "${raw.name}": needs ${need} operations, this SDK offers ${ops.length}`)
+        if (acting.length < need) {
+          t.diagnostic(`skip "${raw.name}": needs ${need} operations, this SDK offers ${acting.length}`)
           continue
         }
 
@@ -808,7 +824,7 @@ describe('FeatureCorpus', () => {
         }
 
         const tokens: Record<string, string> = {}
-        for (let i = 0; i < need; i++) { tokens['#OP' + (i + 1)] = ops[i].key }
+        for (let i = 0; i < need; i++) { tokens['#OP' + (i + 1)] = acting[i].key }
         if (paired && null != pair) {
           tokens['#READ'] = pair.read.key
           tokens['#WRITE'] = pair.write.key
@@ -855,7 +871,7 @@ describe('FeatureCorpus', () => {
       // sdkgen's end-to-end lane reads, in the same wording, from every
       // language's runner.
       t.diagnostic(`feature.${name}: ran ${ran} of ${cases.length} ` +
-        `case(s) against ${ops.length} operation(s)`)
+        `case(s) against ${acting.length} operation(s)`)
       ok(0 < ran, `every feature.${name} case was skipped`)
       deepStrictEqual(failed, [], `feature.${name}: ${failed.length} case(s) failed`)
     })

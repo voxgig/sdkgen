@@ -292,7 +292,7 @@ describe('media: every other body is JSON, as before', () => {
 
     test(lang + ': no rb sends the data as JSON', () => {
       const def = call(lang, 'create', point('create', {}), { id: 'c1', name: 'Tom' })
-      deepStrictEqual(JSON.parse(def.body), { id: 'c1', name: 'Tom' })
+      deepStrictEqual(JSON.parse(def.body), { name: 'Tom' })
       deepStrictEqual(def.headers, { 'content-type': 'application/json' })
     })
 
@@ -300,7 +300,7 @@ describe('media: every other body is JSON, as before', () => {
       const def = call(lang, 'create', point('create', {
         rb: { kind: 'json', media: 'application/merge-patch+json' },
       }), { id: 'c1', name: 'Tom' })
-      deepStrictEqual(JSON.parse(def.body), { id: 'c1', name: 'Tom' })
+      deepStrictEqual(JSON.parse(def.body), { name: 'Tom' })
       deepStrictEqual(def.headers, { 'content-type': 'application/merge-patch+json' })
     })
 
@@ -310,7 +310,6 @@ describe('media: every other body is JSON, as before', () => {
       }), { id: 'c1', name: 'Tom' })
       strictEqual(def.headers['content-type'], 'multipart/form-data; boundary=B')
       strictEqual(Buffer.from(def.body).toString(),
-        '--B\r\nContent-Disposition: form-data; name="id"\r\n\r\nc1\r\n' +
         '--B\r\nContent-Disposition: form-data; name="name"\r\n\r\nTom\r\n--B--\r\n')
     })
 

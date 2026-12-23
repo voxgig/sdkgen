@@ -177,6 +177,7 @@ fn follow(sp: *Spec, next: []const u8) void {
     sp.prefix = "";
     sp.path = path;
     sp.suffix = "";
+    sp.followed = true;
     sp.query = query;
 }
 

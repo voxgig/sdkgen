@@ -7,8 +7,8 @@
 # streaming feature active the result carries an incremental iterator and
 # stream() yields from it (honouring chunk.size); otherwise it falls back to
 # yielding the materialised items, so stream() always yields. API-agnostic:
-# it discovers a top-level list entity from the config (a list op point with
-# no required params) and seeds it via the test mock.
+# it discovers an entity a bare list call reaches from the config and seeds it
+# via the test mock.
 
 use strict;
 use warnings;
@@ -28,8 +28,9 @@ sub has_feature {
   return (Voxgig::Struct::ismap($f) && defined $f->{$name}) ? 1 : 0;
 }
 
-# Discover an entity whose `list` op has a point with no required params, so
-# the seeded list needs no path parameters. Returns (name, AccessorMethod).
+# Discover an entity whose `list` a bare call reaches: by a point with no
+# action, no required params and no bytes for an answer. Returns (name,
+# AccessorMethod).
 sub find_list_entity {
   my $config = ProjectNameConfig::make_config();
   my $entities = ProjectNameHelpers::to_map(
@@ -38,6 +39,9 @@ sub find_list_entity {
     my $points = ProjectNameHelpers::gpath($config, "entity.$name.op.list.points");
     next unless Voxgig::Struct::islist($points);
     for my $p (@$points) {
+      my $select = ProjectNameHelpers::to_map(ProjectNameHelpers::gp($p, 'select'));
+      next if defined ProjectNameHelpers::gp($select, '$action')
+        || ProjectNameHelpers::is_true(ProjectNameHelpers::gpath($p, 'response.binary'));
       my $params = ProjectNameHelpers::gpath($p, 'args.params');
       my $reqd = Voxgig::Struct::islist($params)
         ? scalar(grep { ProjectNameHelpers::is_true($_->{reqd}) } @$params)
@@ -60,7 +64,7 @@ sub drain {
 my ($entname, $method) = find_list_entity();
 
 SKIP: {
-  skip('no top-level list entity in this SDK', 1) unless defined $entname;
+  skip('no entity in this SDK has a list a bare call reaches', 1) unless defined $entname;
 
   # Seed three items for the discovered entity via the test mock. The mock's
   # init walk sets each record id to its map key.
@@ -77,8 +81,11 @@ SKIP: {
     my $sdk = ProjectNameSDK->test({ 'entity' => $seed }, undef);
     skip("SDK has no $method accessor", 1) unless $sdk->can($method);
     my $ent = $sdk->$method(undef);
-    my $iter = $ent->stream('list', {}, undef);
-    is(ref $iter, 'CODE', 'stream returns an iterator coderef');
+    my $iter = eval { $ent->stream('list', {}, undef) };
+    unless (is(ref $iter, 'CODE', 'stream returns an iterator coderef')) {
+      diag($@);
+      last SKIP;
+    }
     my $seen = drain($iter);
     is(scalar @$seen, 3, 'stream fallback yields all materialised items');
     ok((grep { Voxgig::Struct::ismap($_) && ($_->{id} // '') eq 'S2' } @$seen),

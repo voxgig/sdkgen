@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -379,10 +380,13 @@ func fcInvokeArgs(client *sdk.ProjectNameSDK, op fcOp, args map[string]any, ctrl
 // completes against a plain 200 with no feature active. Declared operations
 // are not all callable with no arguments (a required path parameter, a body),
 // and a case failing for that reason would read as a feature defect.
-func fcUsableOps(want int) []fcOp {
+func fcUsableOps(want int, acts []string) []fcOp {
 	picked := []fcOp{}
 	probe := fcClient(map[string]any{})
 	for _, cand := range fcCandidates(probe) {
+		if acts != nil && !slices.Contains(acts, strings.ToLower(cand.method)) {
+			continue
+		}
 		client := fcClient(map[string]any{})
 		if err := fcInvoke(client, cand, map[string]any{}); err != nil {
 			continue
@@ -393,6 +397,23 @@ func fcUsableOps(want int) []fcOp {
 		}
 	}
 	return picked
+}
+
+// fcActsOn names the operations a feature acts on, where its ops option does.
+func fcActsOn(feature string) []string {
+	node := sdk.SharedConfig()
+	for _, key := range []string{"feature", feature, "options"} {
+		node, _ = node[key].(map[string]any)
+	}
+	named, ok := node["ops"].([]any)
+	if !ok {
+		return nil
+	}
+	acts := []string{}
+	for _, op := range named {
+		acts = append(acts, fmt.Sprint(op))
+	}
+	return acts
 }
 
 // fcUsablePair finds a read and a write of one entity (#READ, #WRITE), each
@@ -1488,7 +1509,7 @@ func fcFeatureSections(t *testing.T, spec map[string]any) {
 		t.Skip("this project's test.json has no `feature` section - recompile the corpus (create-sdkgen .sdk/test/feature/) to run these cases")
 	}
 
-	ops := fcUsableOps(2)
+	ops := fcUsableOps(2, nil)
 	have := map[string]bool{}
 	pairRead, pairWrite, paired := fcUsablePair()
 	var pairItem, pairOther fcOp
@@ -1545,6 +1566,16 @@ func fcFeatureSections(t *testing.T, spec map[string]any) {
 				return
 			}
 
+			acts, acting := fcActsOn(name), ops
+			if acts != nil {
+				acting = fcUsableOps(2, acts)
+			}
+			if len(acting) == 0 {
+				t.Logf("feature.%s: inert (this SDK has no usable operation the feature acts on: %s)",
+					name, strings.Join(acts, ", "))
+				t.Skipf("this SDK has no usable operation the %s feature acts on", name)
+			}
+
 			ran := 0
 			for _, raw := range cases {
 				kase, _ := raw.(map[string]any)
@@ -1553,9 +1584,9 @@ func fcFeatureSections(t *testing.T, spec map[string]any) {
 				}
 
 				need := fcTokensUsed(kase)
-				if need > len(ops) {
+				if need > len(acting) {
 					t.Logf("skip %q: needs %d operations, this SDK offers %d",
-						kase["name"], need, len(ops))
+						kase["name"], need, len(acting))
 					continue
 				}
 
@@ -1587,7 +1618,7 @@ func fcFeatureSections(t *testing.T, spec map[string]any) {
 
 				tokens := map[string]string{}
 				for i := 0; i < need; i++ {
-					tokens[fmt.Sprintf("#OP%d", i+1)] = ops[i].key
+					tokens[fmt.Sprintf("#OP%d", i+1)] = acting[i].key
 				}
 				if wantsPair {
 					tokens["#READ"] = pairRead.key
@@ -1613,7 +1644,7 @@ func fcFeatureSections(t *testing.T, spec map[string]any) {
 				resolved, _ := fcResolve(fcTranslated(kase), tokens).(map[string]any)
 
 				byKey := map[string]fcOp{}
-				for _, o := range ops {
+				for _, o := range append(append([]fcOp{}, ops...), acting...) {
 					byKey[o.key] = o
 				}
 				if paired {
@@ -1648,7 +1679,7 @@ func fcFeatureSections(t *testing.T, spec map[string]any) {
 			// operation skips the cases needing two) but it should be visible
 			// rather than inferred from a green tick.
 			t.Logf("feature.%s: ran %d of %d case(s) against %d operation(s)",
-				name, ran, len(cases), len(ops))
+				name, ran, len(cases), len(acting))
 		})
 	}
 }
@@ -1718,7 +1749,7 @@ func fcOptionSections(t *testing.T, spec map[string]any) {
 		t.Skip("this project's test.json has no `option` section - recompile the corpus to run its cases")
 	}
 
-	ops := fcUsableOps(2)
+	ops := fcUsableOps(2, nil)
 	byKey := map[string]fcOp{}
 	for _, o := range ops {
 		byKey[o.key] = o

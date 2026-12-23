@@ -550,7 +550,8 @@ object MakeUrl {
 
     // A route ending in a slash keeps it, as defined or as passed to direct(), for
     // Django, and a host with no path takes /, or luasocket reads a query as the host.
-    val orig = if (ctx.point == null) null else Struct.getprop(ctx.point, "orig", null)
+    // A followed link keeps its own ending, whatever the route's.
+    val orig = if (spec.followed || ctx.point == null) null else Struct.getprop(ctx.point, "orig", null)
     val slashed = (orig match {
       case o: String => o.endsWith("/")
       case _ => false

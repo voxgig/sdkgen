@@ -4339,6 +4339,128 @@ answer it.
 A target that a package supplies answers `bind` in its own module. Until it
 does, its entity pages show no example, as before.
 
+## Upgrade to 4.82.0
+
+4.82.0 makes the `log` feature's `level` mean the same in every target, as
+[Expect every target to honour the log level](#expect-every-target-to-honour-the-log-level)
+describes. In `ts` and `js` the feature also logs an entity's match being
+set, as
+[Expect a line for an entity's match in `ts` and `js`](#expect-a-line-for-an-entitys-match-in-ts-and-js)
+describes. A next link that the `paging` feature follows keeps the ending the
+server gave it, as
+[Expect a followed link to keep its own ending](#expect-a-followed-link-to-keep-its-own-ending)
+describes. The feature corpus also passes in an SDK that lists nothing, as
+[Read two corpus sections as inert in an SDK that lists nothing](#read-two-corpus-sections-as-inert-in-an-sdk-that-lists-nothing)
+describes. A path parameter no longer goes out in the body as well, as
+[Expect a path parameter in the URL alone](#expect-a-path-parameter-in-the-url-alone)
+describes, and a `go-mcp` tool asks for no `query` where its entity needs none,
+as
+[Leave `query` out where a `go-mcp` load needs none](#leave-query-out-where-a-go-mcp-load-needs-none)
+describes. [The safe path](#the-safe-path) is the whole upgrade.
+
+### Expect every target to honour the log level
+
+The `log` feature writes each of its lines at `info`, so its `level` option
+decides whether an SDK writes them at all: `trace`, `debug` and `info` write
+one line per hook, and `warn`, `error`, `fatal` and `silent` write none. Only
+`ts` and `js` read every one of those names. The other targets now do too, so
+an SDK with one of the levels in this table stops writing the lines it wrote
+before:
+
+| Target | `level` that still wrote every line |
+| --- | --- |
+| `py`, `rb`, `php`, `perl`, `lua`, `elixir`, `clojure`, `ocaml` | `warn`, `error`, `fatal` and `silent`. The option was not read. |
+| `go`, `java`, `kotlin`, `scala`, `csharp`, `swift`, `rust`, `c`, `cpp`, `zig` | `fatal` and `silent`. Each was read as `info`. |
+
+Set `level` to `info`, or leave it out, where you want the lines. A name
+outside the seven still reads as `info` in these targets, and `ts` and `js`
+still refuse it.
+
+The option is the built-in logger's. In `rust`, `c` and `cpp` it filtered the
+records handed to a `logger` you supply as well. That logger now receives each
+one, as in the other targets, so filter there.
+
+In `java`, `kotlin` and `scala` every client writes to one `java.util.logging`
+logger, `<Name>SDK.log`, and the client made last set the level of them all.
+Each client now keeps its own, and opens the shared logger to `Level.ALL`. An
+application that sets that logger's level itself does so after it makes its
+clients, as before.
+
+### Expect a line for an entity's match in `ts` and `js`
+
+In `ts` and `js` the `log` feature now writes a line when your code sets an
+entity's match, as `client.Planet().match({ id: 'p1' })` does. Every other
+target already wrote it. A test of the project's own that counts the log lines
+of such code counts one more.
+
+The feature also refuses a `level` that is the name of something every
+JavaScript object has, such as `constructor` or `toString`, as it refuses any
+other name it does not know. It took one for a level and wrote every line.
+
+### Expect a followed link to keep its own ending
+
+Where an operation's route ends in a slash, as the routes of a Django API do,
+an SDK in any target ends the path it sends in one too. The `paging` feature's
+request for a next URL took that slash as well: for a body `next` or a `Link`
+header that names `/v1/items?page=2`, it asked for `/v1/items/?page=2`. The
+request now keeps the path the server wrote. An operation whose route has no
+slash at its end sent the right path before, and still does.
+
+Three templates of each target change together: the request spec, the function
+that builds a request's URL and the `paging` feature. A project that edited its
+own copy of one in `.sdk/tm/` takes the change to all three.
+
+### Read two corpus sections as inert in an SDK that lists nothing
+
+The `paging` and `streaming` features act on the operations that their `ops`
+option names, `list` by default. In an SDK with no list operation the feature
+corpus ran their cases over another operation, on which neither feature acts,
+so all nine `paging` cases failed, and two of the three `streaming` cases. The
+runner of `ts`, `js`, `go`, `py`, `rb`, `php`, `perl` and `java` now takes a
+section's operations from those the feature's generated config names in `ops`.
+Where the SDK has none, the section is inert, and a line says so:
+
+```
+feature.paging: inert (this SDK has no usable operation the feature acts on: list)
+```
+
+For the runner to read it, the default of `ops` is now part of both features'
+models. It joins the generated config, and the options tables of each README
+and REFERENCE show it. The features act as before. A feature of your own that
+acts on some operations alone can name them the same way, as
+[Add corpus cases](./add-a-feature.md#4-add-corpus-cases) shows.
+
+### Leave `query` out where a `go-mcp` load needs none
+
+The `load` and `remove` tools of a `go-mcp` server required `query` for every
+entity, so an agent had to send an empty map for a record that nothing names,
+such as the API's status. Where a tool serves an entity like that, `query` is
+now optional, and the tool's help says which entities need none:
+
+```text
+match map naming the record, such as {"id":"example_id"}; status needs none
+```
+
+An empty map still works. A call that leaves out a parameter the entity does
+need fails with an error that names the parameter, as it did when the map was
+empty.
+
+### Expect a path parameter in the URL alone
+
+A create, update or patch fills its path from the call's data, and it sent
+that data whole as the body. So `update({ id: 'p1', title: 'Mars' })` put `id`
+in the URL and in the body, and a server that refuses a property its schema
+does not declare refused the call. The body now leaves each path parameter
+out, together with the record field that the entity keeps its identity in,
+unless the definition's JSON body declares the name. Where the model does not
+say what the body declares, a parameter that is also a field of the record is
+still sent, as before.
+
+A test that compares the whole body of such a call expects one property less.
+Where the server reads the parameter from the body although the definition does
+not say so, declare the property in the definition's request body and
+regenerate.
+
 ## Upgrade to 5.0.0
 
 5.0.0 is a major release, and it changes what a caller passes to a

@@ -365,9 +365,13 @@ public class HmacFeatureTest {
     }
   }
 
+  static final List<String> OPS = List.of("create", "list", "load", "patch", "remove", "update");
+
   // The first operation, of those named, that completes against a plain 200:
-  // with no arguments, else with every path parameter its points declare.
+  // with no arguments, else with every path parameter its points declare. Where
+  // none does, an error not the SDK's own, or nothing tried, fails the search.
   static Function<ProjectNameSDK, Object> usableOp(List<String> only) throws Exception {
+    List<Exception> failures = new ArrayList<>();
     Map<String, Object> entities = (Map<String, Object>) Config.sharedConfig().get("entity");
     Map<String, Method> accessors = new TreeMap<>();
     for (Method m : ProjectNameSDK.class.getMethods()) {
@@ -384,8 +388,8 @@ public class HmacFeatureTest {
       if (!(ops instanceof Map)) {
         continue;
       }
-      for (String op : new TreeMap<>((Map<String, Object>) ops).keySet()) {
-        if (null != only && !only.contains(op)) {
+      for (String op : only) {
+        if (null == ((Map<String, Object>) ops).get(op)) {
           continue;
         }
         Map<String, Object> filled = new LinkedHashMap<>();
@@ -405,6 +409,7 @@ public class HmacFeatureTest {
                 (Object) null), op, new LinkedHashMap<>(match));
           }
           catch (Exception e) {
+            failures.add(e);
             continue;
           }
           return sdk -> {
@@ -417,6 +422,19 @@ public class HmacFeatureTest {
             }
           };
         }
+      }
+    }
+    for (Exception e : failures) {
+      if (!(e instanceof SdkError)) {
+        throw e;
+      }
+    }
+    if (failures.isEmpty() && null != entities) {
+      for (Object def : entities.values()) {
+        Object ops = def instanceof Map ? ((Map<String, Object>) def).get("op") : null;
+        assertTrue(!(ops instanceof Map)
+            || Collections.disjoint(((Map<String, Object>) ops).keySet(), only),
+            "the search tried none of the operations this SDK declares");
       }
     }
     return null;
@@ -700,7 +718,7 @@ public class HmacFeatureTest {
     }
 
     // Each call is answered once with success and once with a failure.
-    Function<ProjectNameSDK, Object> op = usableOp(null);
+    Function<ProjectNameSDK, Object> op = usableOp(OPS);
     Client c = new Client(feature, List.of(200, 401, 200, 401), null, true, id, secret);
     List<Object> results = new ArrayList<>();
     for (int i = 0; null != op && i < 2; i++) {
@@ -718,6 +736,8 @@ public class HmacFeatureTest {
       results.add(res);
       results.add(res.get("err"));
     }
+    System.out.println("hmac: swept " + (null == op ? 0 : 2)
+        + " operation call(s), 2 direct call(s)");
 
     assertFalse(c.sent.isEmpty());
     for (int i = 0; i < c.sent.size(); i++) {

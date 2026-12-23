@@ -879,8 +879,19 @@ func writeCases(s slot) []kase {
 	content := []byte("RIFF\x00\xff" + label(s) + "\r\n--")
 
 	add("Info() outlives a collection, and a finished transfer's record is not retained", func(t *testing.T, net *listener) {
+		// Go keeps a stopped timer in its P's heap while live ones stand either
+		// side of it, so a limit that held the record would keep it.
+		defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+		live := func(due time.Duration) {
+			for i := 0; i < 64; i++ {
+				timer := time.AfterFunc(due, func() {})
+				t.Cleanup(func() { timer.Stop() })
+			}
+		}
+		live(30 * time.Second)
 		var collected func() bool
 		answer := func(_ string, def map[string]any) (map[string]any, error) {
+			live(time.Hour)
 			if transfer, ok := def["transfer"].(*core.Transfer); ok {
 				collected = watchCollected(transfer)
 			}
@@ -888,7 +899,8 @@ func writeCases(s slot) []kase {
 				"headers": map[string]any{"etag": `"v9"`, "content-type": "application/json"},
 				"json":    func() any { return map[string]any{"id": "p1"} }, "body": `{"id":"p1"}`}, nil
 		}
-		client := newClient(t, net.base, nil, map[string]any{"system": map[string]any{"fetch": answer}})
+		client := newClient(t, net.base, map[string]any{"connect": 60000, "idle": 60000},
+			map[string]any{"system": map[string]any{"fetch": answer}})
 		_, h := handleOf(t, client, s)
 		if _, err := h.Put(bg(), client.Binary.Bytes(content, nil), nil, nil); nil != err {
 			t.Fatal(err)

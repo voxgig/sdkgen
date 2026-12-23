@@ -126,10 +126,11 @@ private func stripAction(_ reqdata: Value) -> Value {
 }
 
 // A header, cookie or query argument travels where prepareHeadersUtil or
-// prepareQueryUtil sends it, so the body is built from the request data
-// without it, unless the point marks it as a field the body keeps.
+// prepareQueryUtil sends it, and a `path` one in the URL, so the body is built
+// from the request data without it, unless the point marks it as a field the
+// body keeps.
 private func routedArgNames(_ ctx: Context) -> [String] {
-  return (callArgs(ctx, "header") + callArgs(ctx, "cookie") + callArgs(ctx, "query")).map { $0.name }
+  return ["header", "cookie", "query", "path"].flatMap { callArgs(ctx, $0) }.map { $0.name }
     .filter { !fieldArg(ctx, $0) }
 }
 

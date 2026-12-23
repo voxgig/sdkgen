@@ -81,6 +81,7 @@ def _follow(spec, nxt):
     spec.prefix = ""
     spec.path = path
     spec.suffix = ""
+    spec.followed = True
     spec.query = query
 
 

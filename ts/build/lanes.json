@@ -9,6 +9,7 @@
       "a credential carried as a cookie": 12,
       "a credential carried in the query": 12,
       "a credential named by the API, not `authorization`": 13,
+      "a followed next URL keeps its own ending where the route ends in a slash": 17,
       "a header credential": 11,
       "a header named cookie, which is not a cookie credential": 12,
       "a misspelled feature option is refused, and a model default is on": 12,
@@ -36,6 +37,7 @@
       "codec lane under basic auth: the credential reaches the API alone": 12,
       "codec lane under bearer auth: the credential reaches the API alone": 12,
       "codec lane: every body point round-trips through a listener": 13,
+      "each log level writes the lines it names, and no client sets another's": 19,
       "every test of the hmac suite runs and passes": 11,
       "file flow lane: every file step runs": 12,
       "make test passes": 32,
@@ -77,6 +79,7 @@
     "shards": 5,
     "weights": {
       "a GET-only run refuses the token exchange and a vault login before they are sent": 57,
+      "a followed next URL keeps its own ending where the route ends in a slash": 11,
       "a passing run exits as soon as it reports": 14,
       "binary lane on a signing primary alone: the codec suite skips its stream cases, saying why": 66,
       "binary lane on a signing primary, the signer off: each client that would sign switches it on": 75,
@@ -93,6 +96,7 @@
       "codec lane under bearer auth: the credential reaches the API alone": 19,
       "codec lane: every body point round-trips through a listener": 20,
       "concurrent requests on one client share its operation cache and secret registry": 14,
+      "each log level writes the lines it names, and no client sets another's": 14,
       "every test of the hmac suite runs and passes": 14,
       "file flow lane: every file step runs": 19,
       "make test passes": 28,
@@ -123,6 +127,7 @@
       "a credential carried as a cookie": 64,
       "a credential carried in the query": 64,
       "a credential named by the API, not `authorization`": 65,
+      "a followed next URL keeps its own ending where the route ends in a slash": 114,
       "a header credential": 63,
       "a header named cookie, which is not a cookie credential": 65,
       "a misspelled feature option is refused, and a model default is on": 66,
@@ -149,6 +154,7 @@
       "codec lane under bearer auth: the credential reaches the API alone": 69,
       "codec lane: every body point round-trips through a listener": 70,
       "concurrent requests on one client share its operation cache and secret registry": 112,
+      "each log level writes the lines it names, and no client sets another's": 140,
       "every test of the hmac suite runs and passes": 127,
       "file flow lane: every file step runs": 68,
       "make test passes": 347,
@@ -192,6 +198,7 @@
     "shards": 3,
     "weights": {
       "a GET-only run refuses the token exchange and a vault login before they are sent": 41,
+      "a followed next URL keeps its own ending where the route ends in a slash": 14,
       "binary lane: every slot moves through the feature": 18,
       "binary trim: the digest plugin leaves nothing behind": 13,
       "binary trim: the feature leaves nothing behind when off": 13,
@@ -200,6 +207,7 @@
       "binary trim: the session-rufh plugin leaves nothing behind": 13,
       "binary trim: the session-tus plugin leaves nothing behind": 13,
       "binary trim: the stream plugin leaves nothing behind": 13,
+      "each log level writes the lines it names, and no client sets another's": 14,
       "make test passes": 16,
       "the binary suite passes for an API with a credential every call needs": 15,
       "the cancel tests pass": 12,
@@ -212,6 +220,7 @@
     "shards": 4,
     "weights": {
       "a GET-only run refuses the token exchange and a vault login before they are sent": 39,
+      "a followed next URL keeps its own ending where the route ends in a slash": 12,
       "a signing primary with no other scheme, the signer on": 11,
       "binary lane on a signing primary alone: the codec suite skips its stream cases, saying why": 21,
       "binary lane on a signing primary, the signer off: each client that would sign switches it on": 21,
@@ -228,6 +237,7 @@
       "codec lane under basic auth: the credential reaches the API alone": 11,
       "codec lane under bearer auth: the credential reaches the API alone": 11,
       "codec lane: every body point round-trips through a listener": 13,
+      "each log level writes the lines it names, and no client sets another's": 15,
       "make test passes": 71,
       "no credential leaves the SDK (basic auth, server variable with no declaration)": 41,
       "no credential leaves the SDK (header auth, no server variable)": 29,
@@ -263,7 +273,8 @@
       "make test passes": 16,
       "no credential leaves the SDK (hmac auth, a server for each scheme, the signer on by default)": 15,
       "the binary suite passes for an API with a credential every call needs": 12,
-      "the module and its generated tests vet clean": 24
+      "the module and its generated tests vet clean": 24,
+      "with no list operation, a section whose feature acts on lists alone is inert": 13
     }
   },
   "go-cli": {
@@ -326,7 +337,8 @@
       "the hq-live-sports definition, in a project that requires its credential": 19,
       "the ip-intelligence definition": 19,
       "the random-fox definition": 19,
-      "the token exchange follows no redirect": 13
+      "the token exchange follows no redirect": 13,
+      "with no list operation, a section whose feature acts on lists alone is inert": 21
     }
   },
   "js": {
@@ -344,6 +356,7 @@
       "a credential carried as a cookie": 14,
       "a credential carried in the query": 14,
       "a credential named by the API, not `authorization`": 15,
+      "a followed next URL keeps its own ending where the route ends in a slash": 130,
       "a header credential": 15,
       "a header named cookie, which is not a cookie credential": 15,
       "a misspelled feature option is refused, and a model default is on": 13,
@@ -372,6 +385,7 @@
       "codec lane under bearer auth: the credential reaches the API alone": 14,
       "codec lane: every body point round-trips through a listener": 15,
       "concurrent requests on one client share its operation cache and secret registry": 14,
+      "each log level writes the lines it names, and no client sets another's": 109,
       "every test of the hmac suite runs and passes": 21,
       "file flow lane: every file step runs": 12,
       "make test passes": 27,
@@ -544,6 +558,7 @@
       "a body that is not JSON names its status, type, agent and preview": 17,
       "a cookie credential": 16,
       "a credential named by the API, not `authorization`": 18,
+      "a followed next URL keeps its own ending where the route ends in a slash": 25,
       "a header credential": 16,
       "a misspelled feature option is refused, and a model default is on": 17,
       "a query credential": 16,
@@ -567,6 +582,7 @@
       "codec lane under basic auth: the credential reaches the API alone": 21,
       "codec lane under bearer auth: the credential reaches the API alone": 20,
       "codec lane: every body point round-trips through a listener": 21,
+      "each log level writes the lines it names, and no client sets another's": 32,
       "every documented example compiles, singleton first": 12,
       "every test of the hmac suite runs and passes": 17,
       "file flow lane: every file step runs": 17,
@@ -606,6 +622,7 @@
     "shards": 6,
     "weights": {
       "a GET-only run refuses the token exchange and a vault login before they are sent": 43,
+      "a followed next URL keeps its own ending where the route ends in a slash": 52,
       "binary lane on a signing primary, the signer off: each client that would sign switches it on": 105,
       "binary lane on a signing primary: the binary and codec suites run on the scheme they pin": 54,
       "binary lane: every slot moves through the feature": 52,
@@ -619,6 +636,7 @@
       "codec lane under basic auth: the credential reaches the API alone": 68,
       "codec lane under bearer auth: the credential reaches the API alone": 69,
       "codec lane: every body point round-trips through a listener": 69,
+      "each log level writes the lines it names, and no client sets another's": 31,
       "every test of the hmac suite runs and passes": 13,
       "file flow lane: every file step runs": 12,
       "make test passes": 90,
@@ -645,6 +663,7 @@
       "a credential carried in the query": 20,
       "a credential named by the API, not `authorization`": 19,
       "a documented example calling a method the SDK lacks fails to compile": 11,
+      "a followed next URL keeps its own ending where the route ends in a slash": 49,
       "a header named cookie, which is not a cookie credential": 22,
       "a misspelled feature option is refused, and a model default is on": 21,
       "a public API, which places no credential": 21,
@@ -663,6 +682,7 @@
       "codec lane under bearer auth: the credential reaches the API alone": 22,
       "codec lane: every body point round-trips through a listener": 22,
       "concurrent requests on one client share its secret registry": 24,
+      "each log level writes the lines it names, and no client sets another's": 54,
       "every documented example compiles, basic-query first": 13,
       "every documented example compiles, basic-templated first": 11,
       "every documented example compiles, crud first": 12,

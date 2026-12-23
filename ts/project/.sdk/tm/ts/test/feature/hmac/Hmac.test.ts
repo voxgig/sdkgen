@@ -123,17 +123,22 @@ function verify(req: any, secret: string = VENDOR.secret): { nonce: string } {
 }
 
 
+const OPS = ['create', 'list', 'load', 'patch', 'remove', 'update']
+
+
 // The first operation, of those named, that completes against a plain 200:
-// with no arguments, else with every path parameter its points declare.
-async function usableOp(only?: string[]): Promise<((sdk: any) => Promise<any>) | undefined> {
+// with no arguments, else with every path parameter its points declare. Where
+// none does, an error not the SDK's own, or nothing tried, fails the search.
+async function usableOp(only = OPS): Promise<((sdk: any) => Promise<any>) | undefined> {
   const probe = client({ feature: {} }).sdk
   const entities = probe._rootctx.config.entity || {}
+  const failures: any[] = []
   for (const m of Object.getOwnPropertyNames(Object.getPrototypeOf(probe)).sort()) {
     if (!/^[A-Z]/.test(m) || 'function' !== typeof probe[m]) { continue }
     let inst: any
     try { inst = probe[m]() } catch (_e) { continue }
     const opdefs = entities[inst?.name]?.op || {}
-    for (const op of Object.keys(opdefs).filter((op) => null == only || only.includes(op)).sort()) {
+    for (const op of only.filter((op) => null != opdefs[op])) {
       const filled: any = {}
       for (const point of opdefs[op].points || []) {
         for (const p of point?.args?.params || []) {
@@ -145,10 +150,15 @@ async function usableOp(only?: string[]): Promise<((sdk: any) => Promise<any>) |
           await client({ feature: {} }).sdk[m]()[op]({ ...match }, {})
           return (sdk: any) => sdk[m]()[op]({ ...match }, {})
         }
-        catch (_e) { continue }
+        catch (err) { failures.push(err) }
       }
     }
   }
+  const broken = failures.find((err) => !err?.isProjectNameError)
+  if (undefined !== broken) throw broken
+  assert.ok(0 < failures.length ||
+    !Object.values(entities).some((e: any) => only.some((op) => null != e?.op?.[op])),
+    'the search tried none of the operations this SDK declares')
   return undefined
 }
 
@@ -425,6 +435,7 @@ describe('feature:hmac', () => {
       const res = await sdk.direct({ method: null == body ? 'GET' : 'POST', path: VENDOR.path, body })
       results.push(res, res.err)
     }
+    console.log('hmac: swept ' + (null == op ? 0 : 2) + ' operation call(s), 2 direct call(s)')
 
     const header = SCHEME.hmac.header
     assert.ok(0 < sent.length && sent.every((req) => 'string' === typeof req.headers[header]))

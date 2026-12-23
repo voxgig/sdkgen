@@ -57,7 +57,8 @@ type ToolSpec = {
 }
 
 // What each tool takes and says. `field` is the argument the operation reads.
-// The list, load and remove help depends on the entities a tool serves; see specOf.
+// What the list, load and remove tools say of their query depends on the
+// entities they serve; see specOf.
 const TOOL_SPEC: Record<string, ToolSpec> = {
   list: {
     type: 'ListArgs', field: 'Query', key: 'query', optional: true,
@@ -100,7 +101,9 @@ const TOOL_SPEC: Record<string, ToolSpec> = {
 
 // A tool's spec for the entities it serves: a list says which of them need a
 // parent, and the first page only when the SDK pages; a load or remove shows
-// the match its entities share, if they share one.
+// the match its entities share, if they share one, and which need none. The
+// query is required only where every entity needs it: the SDK names the
+// parameter a call leaves out.
 function specOf(tool: McpTool, paging: boolean): ToolSpec {
   const spec = { ...TOOL_SPEC[tool.op] }
   const names = entityNames(tool)
@@ -117,15 +120,22 @@ function specOf(tool: McpTool, paging: boolean): ToolSpec {
     spec.returns = paging ? 'the first page of records under `items`' : 'the records under `items`'
   }
   else if ('load' === tool.op || 'remove' === tool.op) {
-    const matches = [...new Set(tool.entities.map((ent: any) => {
-      const idF = entityIdField(ent)
-      return JSON.stringify(JSON.parse(matchArg(JSON_LANG, ent, tool.op, idF, idLiteral(ent, tool.op, idF))))
-    }))]
-    spec.help = 1 !== matches.length ? spec.help + ' by its identifying fields' :
-      '{}' === matches[0] ? 'empty match map, as the record needs no naming' :
-        spec.help + ', such as ' + matches[0]
+    const matches = tool.entities.map((ent: any) => JSON.stringify(JSON.parse(matchOf(ent, tool.op))))
+    const naming = [...new Set(matches.filter((match) => '{}' !== match))]
+    const unnamed = names.filter((_name, i) => '{}' === matches[i])
+    spec.optional = 0 < unnamed.length
+    spec.help = 0 === naming.length ? 'optional match map; omit it, as the record needs no naming' :
+      spec.help + (1 === naming.length ? ', such as ' + naming[0] : ' by its identifying fields') +
+      (spec.optional ? '; ' + phrase(unnamed) + (1 < unnamed.length ? ' need none' : ' needs none') : '')
   }
   return spec
+}
+
+
+// The match a load or remove of the entity must send, as JSON.
+function matchOf(ent: any, op: string): string {
+  const idF = entityIdField(ent)
+  return matchArg(JSON_LANG, ent, op, idF, idLiteral(ent, op, idF))
 }
 
 
@@ -134,16 +144,15 @@ function entityNames(tool: McpTool): string[] {
 }
 
 
-// The arguments an agent sends to the tool, for its first entity. A list
-// sends a query only for a route parameter it must fill.
+// The arguments an agent sends to the tool, for its first entity: a query only
+// where the call must fill a parameter.
 function toolExample(tool: McpTool): string {
   const ent: any = tool.entities[0]
   const name = String(ent.name).toLowerCase()
   const spec = TOOL_SPEC[tool.op]
-  const idF = entityIdField(ent)
-  const arg = 'Data' === spec.field ? dataArg(JSON_LANG, ent, tool.op, idF) :
-    matchArg(JSON_LANG, ent, tool.op, idF, idLiteral(ent, tool.op, idF))
-  return 'list' === tool.op && '{}' === arg ? `{ "entity": "${name}" }` :
+  const arg = 'Data' === spec.field ? dataArg(JSON_LANG, ent, tool.op, entityIdField(ent)) :
+    matchOf(ent, tool.op)
+  return 'Query' === spec.field && '{}' === arg ? `{ "entity": "${name}" }` :
     `{ "entity": "${name}", "${spec.key}": ${arg} }`
 }
 

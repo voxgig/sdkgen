@@ -364,8 +364,15 @@ public class FeatureCorpusTest {
    * failing for that reason would read as a feature defect.
    */
   private static List<Op> usableOps(int want) {
+    return usableOps(want, null);
+  }
+
+  private static List<Op> usableOps(int want, List<Object> acts) {
     List<Op> picked = new ArrayList<>();
     for (Op cand : candidates(buildClient(Map.of()))) {
+      if (null != acts && !acts.contains(cand.key.substring(cand.key.indexOf('.') + 1))) {
+        continue;
+      }
       try {
         invoke(buildClient(Map.of()), cand, new LinkedHashMap<>());
       }
@@ -378,6 +385,15 @@ public class FeatureCorpusTest {
       }
     }
     return picked;
+  }
+
+  /** The operations a feature acts on, where its `ops` option names them. */
+  private static List<Object> actsOn(String feature) {
+    Object node = Config.sharedConfig();
+    for (String key : List.of("feature", feature, "options", "ops")) {
+      node = node instanceof Map ? ((Map<String, Object>) node).get(key) : null;
+    }
+    return node instanceof List ? (List<Object>) node : null;
   }
 
   private static final List<String> READ_OPS = List.of("list", "load");
@@ -1364,6 +1380,20 @@ public class FeatureCorpusTest {
       for (Object[] found : java.util.Arrays.asList(action, alt)) {
         if (null != found) {
           byKey.put(((Op) found[0]).key, (Op) found[0]);
+        }
+      }
+
+      List<Object> acts = actsOn(name);
+      if (null != acts) {
+        ops = usableOps(2, acts);
+        for (Op o : ops) {
+          byKey.put(o.key, o);
+        }
+        if (ops.isEmpty()) {
+          System.err.println(String.format(
+              "feature.%s: inert (this SDK has no usable operation the feature acts on: %s)",
+              name, acts.stream().map(String::valueOf).collect(java.util.stream.Collectors.joining(", "))));
+          continue;
         }
       }
 

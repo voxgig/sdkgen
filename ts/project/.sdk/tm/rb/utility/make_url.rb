@@ -18,7 +18,9 @@ module ProjectNameUtilities
 
     # A route ending in a slash keeps it, as defined or as passed to direct(), for
     # Django, and a host with no path takes /, or luasocket reads a query as the host.
-    orig = ctx.point ? ProjectNameStruct.getprop(ctx.point, "orig") : nil
+    # A followed link keeps its own ending, whatever the route's.
+    followed = spec.respond_to?(:followed) && spec.followed
+    orig = ctx.point && !followed ? ProjectNameStruct.getprop(ctx.point, "orig") : nil
     slashed = (orig.is_a?(String) && orig.end_with?("/")) ||
       (spec.path.is_a?(String) && spec.path.end_with?("/"))
     if slashed && spec.suffix.to_s.empty? && !url.end_with?("/")

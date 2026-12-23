@@ -298,38 +298,59 @@ defmodule ProjectName.HmacTest do
     apply(S.getprop(ent, "_module"), String.to_atom(op), [ent, S.jm(Enum.flat_map(match, fn {k, v} -> [k, v] end)), S.jm([])])
   end
 
+  @ops ["create", "list", "load", "patch", "remove", "update"]
+
   # The first operation, of those named, that completes against a plain 200:
-  # with no arguments, else with every path parameter its points declare.
-  defp usable_op(only \\ nil) do
+  # with no arguments, else with every path parameter its points declare. Where
+  # none does, a failure not the SDK's own error, or nothing tried, fails the
+  # search.
+  defp usable_op(only \\ @ops) do
     {probe, _} = client(feature: S.jm([]))
     entities = S.getprop(ProjectName.Config.shared_config(), "entity")
 
-    Enum.find_value(accessors(probe), fn {fun, ent} ->
-      opdefs = S.getprop(S.getprop(entities, S.getprop(ent, "_name")), "op")
-      ops = if S.ismap(opdefs), do: Enum.sort(S.keysof(opdefs)), else: []
+    targets =
+      for {fun, ent} <- accessors(probe),
+          op <- only,
+          opdef = opdef(entities, S.getprop(ent, "_name"), op),
+          match <- [%{}, Map.new(params(opdef), &{&1, "p1"})],
+          do: {fun, op, match}
 
-      Enum.find_value(Enum.filter(ops, &(only == nil or &1 in only)), fn op ->
-        params =
-          for point <- elems(S.getprop(S.getprop(opdefs, op), "points")),
-              p <- elems(S.getpath(point, "args.params")),
-              is_binary(S.getprop(p, "name")),
-              do: S.getprop(p, "name")
+    {found, failures} = first_complete(targets, [])
 
-        Enum.find_value([%{}, Map.new(params, &{&1, "p1"})], fn match ->
-          target = {fun, op, match}
+    if found == nil do
+      for {kind, reason, trace} <- failures, not match?(%ProjectName.Error{}, reason),
+          do: :erlang.raise(kind, reason, trace)
 
-          try do
-            {sdk, _} = client(feature: S.jm([]))
-            call(sdk, target)
-            target
-          rescue
-            _ -> nil
-          catch
-            _, _ -> nil
-          end
-        end)
-      end)
-    end)
+      names = if S.ismap(entities), do: S.keysof(entities), else: []
+      declared = for name <- names, op <- only, opdef(entities, name, op) != nil, do: {name, op}
+      assert targets != [] or declared == [], "the search tried none of the operations this SDK declares"
+    end
+
+    found
+  end
+
+  defp opdef(entities, name, op), do: S.getprop(S.getprop(S.getprop(entities, name), "op"), op)
+
+  defp params(opdef) do
+    for point <- elems(S.getprop(opdef, "points")),
+        p <- elems(S.getpath(point, "args.params")),
+        is_binary(S.getprop(p, "name")),
+        do: S.getprop(p, "name")
+  end
+
+  defp first_complete([], failures), do: {nil, Enum.reverse(failures)}
+
+  defp first_complete([target | rest], failures) do
+    failure =
+      try do
+        {sdk, _} = client(feature: S.jm([]))
+        call(sdk, target)
+        nil
+      catch
+        kind, reason -> {kind, reason, __STACKTRACE__}
+      end
+
+    if failure == nil, do: {target, failures}, else: first_complete(rest, [failure | failures])
   end
 
   describe "hmac" do
@@ -596,6 +617,7 @@ defmodule ProjectName.HmacTest do
             [res, S.getprop(res, "err")]
           end)
 
+      IO.puts("hmac: swept #{if(op, do: 2, else: 0)} operation call(s), 2 direct call(s)")
       assert sent.() != [] and Enum.all?(sent.(), &is_binary(sig(&1)))
       recs = Enum.map(:ets.lookup(records, :rec), &elem(&1, 1))
       if op != nil and S.size(feature) > 1, do: assert(recs != [])

@@ -35,7 +35,8 @@ $REGISTRY{make_url} = sub {
 
   # A route ending in a slash keeps it, as defined or as passed to direct(), for
   # Django, and a host with no path takes /, or luasocket reads a query as the host.
-  my $orig = $ctx->{point} ? ProjectNameHelpers::gp($ctx->{point}, 'orig') : undef;
+  # A followed link keeps its own ending, whatever the route's.
+  my $orig = $ctx->{point} && !$spec->{followed} ? ProjectNameHelpers::gp($ctx->{point}, 'orig') : undef;
   my $slashed = grep { defined $_ && !ref $_ && m{/\z} } $orig, $spec->{path};
   $url .= '/' if $slashed
     && !(defined $spec->{suffix} && '' ne $spec->{suffix}) && $url !~ m{/\z};

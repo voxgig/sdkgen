@@ -334,10 +334,15 @@ public class HmacFeatureTest
         };
     }
 
+    private static readonly List<string> Ops = new() { "create", "list", "load", "patch", "remove", "update" };
+
     // The first operation, of those named, that completes against a plain 200:
-    // with no arguments, else with every path parameter its points declare.
-    private static Target? UsableOp(List<string>? only = null)
+    // with no arguments, else with every path parameter its points declare. Where
+    // none does, an error not the SDK's own, or nothing tried, fails the search.
+    private static Target? UsableOp(List<string>? named = null)
     {
+        var only = named ?? Ops;
+        var failures = new List<Exception>();
         var entities = SdkConfig.SharedConfig().GetValueOrDefault("entity");
         foreach (var m in Accessors())
         {
@@ -347,8 +352,7 @@ public class HmacFeatureTest
             {
                 continue;
             }
-            foreach (var op in opdefs.Keys.Where(k => null == only || only.Contains(k)).OrderBy(k => k,
-                StringComparer.Ordinal))
+            foreach (var op in only.Where(k => null != opdefs.GetValueOrDefault(k)))
             {
                 var filled = new Dictionary<string, object?>();
                 foreach (var point in StructUtils.GetProp(opdefs[op], "points") as IList ?? new List<object?>())
@@ -370,12 +374,22 @@ public class HmacFeatureTest
                         Call(Client(new Dictionary<string, object?>()).Item1, target);
                         return target;
                     }
-                    catch (Exception)
+                    catch (Exception e)
                     {
+                        failures.Add(e);
                     }
                 }
             }
         }
+        var broken = failures.FirstOrDefault(e => e is not ProjectNameError);
+        if (null != broken)
+        {
+            throw new InvalidOperationException("the search for an operation is broken", broken);
+        }
+        var declared = (entities as IDictionary)?.Values.Cast<object?>()
+            .Any(ent => only.Any(op => null != StructUtils.GetProp(StructUtils.GetProp(ent, "op"), op)));
+        Assert.True(0 < failures.Count || true != declared,
+            "the search tried none of the operations this SDK declares");
         return null;
     }
 
@@ -716,6 +730,7 @@ public class HmacFeatureTest
             results.Add(res);
             results.Add(res.GetValueOrDefault("err"));
         }
+        Console.WriteLine("hmac: swept " + (null == op ? 0 : 2) + " operation call(s), 2 direct call(s)");
 
         Assert.True(sent.Count > 0 && sent.All(s => s.Headers.GetValueOrDefault(SignHeader) is string));
         if (null != op && 1 < feature.Count)
