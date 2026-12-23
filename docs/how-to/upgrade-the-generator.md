@@ -4351,6 +4351,11 @@ server gave it, as
 [Expect a followed link to keep its own ending](#expect-a-followed-link-to-keep-its-own-ending)
 describes. The feature corpus also passes in an SDK that lists nothing, as
 [Read two corpus sections as inert in an SDK that lists nothing](#read-two-corpus-sections-as-inert-in-an-sdk-that-lists-nothing)
+describes. A path parameter no longer goes out in the body as well, as
+[Expect a path parameter in the URL alone](#expect-a-path-parameter-in-the-url-alone)
+describes, and a `go-mcp` tool asks for no `query` where its entity needs none,
+as
+[Leave `query` out where a `go-mcp` load needs none](#leave-query-out-where-a-go-mcp-load-needs-none)
 describes. [The safe path](#the-safe-path) is the whole upgrade.
 
 ### Expect every target to honour the log level
