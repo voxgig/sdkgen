@@ -1288,6 +1288,26 @@ class TestProxyFeature:
         h.op(op="load")
         assert calls[0]["fetchdef"]["proxy"] == "http://env-proxy:8080"
 
+    @pytest.mark.parametrize("no_proxy, expected", [
+        ([], None), (["other.test"], "http://env-proxy:8080")])
+    def test_from_env_fills_an_empty_option(self, monkeypatch, no_proxy, expected):
+        monkeypatch.setenv("HTTPS_PROXY", "http://env-proxy:8080")
+        monkeypatch.setenv("NO_PROXY", "api.test")
+        server, calls = recording_server()
+        h = make_client([{"name": "proxy",
+                          "options": {"fromEnv": True, "url": "",
+                                      "noProxy": no_proxy}}],
+                        server=server, base="http://api.test")
+        h.op(op="load")
+        assert calls[0]["fetchdef"].get("proxy") == expected
+
+    def test_an_empty_url_is_no_url(self):
+        server, calls = recording_server()
+        h = make_client([{"name": "proxy", "options": {"url": "", "noProxy": []}}],
+                        server=server)
+        h.op(op="load")
+        assert "proxy" not in calls[0]["fetchdef"]
+
     def test_inactive_proxy_does_not_wrap(self):
         server, calls = recording_server()
         h = make_client([{"name": "proxy",

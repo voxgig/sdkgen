@@ -832,9 +832,9 @@ the transport to honour.
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
-| `url` | `''` | Proxy URL, e.g. `http://proxy.internal:8080`. |
+| `url` | `''` | Proxy URL, e.g. `http://proxy.internal:8080`. Where it is empty, the environment names the proxy with `env` on, and there is none with it off. |
 | `env` | `false` | Read `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` (either case). |
-| `bypass` | `[]` | Hosts reached without the proxy, as a list. |
+| `bypass` | `[]` | List of the hosts reached without the proxy. Where it is empty, `NO_PROXY` names them with `env` on. |
 | `agent(proxyUrl, url)` | none | Factory returning a transport-specific agent or dispatcher. |
 
 ```ts

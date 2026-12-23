@@ -2023,6 +2023,42 @@ static void test_proxy_fromenv_reads_https_proxy(void) {
                "proxy: env proxy");
 }
 
+static void test_proxy_fromenv_fills_an_empty_option(void) {
+  if (!fh_present("proxy")) return;
+  fh_setenv("HTTPS_PROXY", "http://env-proxy:8080");
+  fh_setenv("NO_PROXY", "api.test");
+  for (int listed = 0; listed < 2; listed++) {
+    voxgig_value* calls;
+    Fetcher* srv = fh_recorder(NULL, NULL, &calls);
+    Feature* f = feature_proxy_new();
+    voxgig_value* no_proxy = listed ? clist(1, v_str("other.test")) : clist(0);
+    FhFeat feats[] = {{f, cmap(3, "fromEnv", v_bool(true), "url", v_str(""),
+                              "noProxy", no_proxy)}};
+    FhHarness h = fh_make(srv, feats, 1);
+    fh_op(&h, op_load());
+    if (listed) {
+      CHECK_STR_EQ(get_str(rec_fetchdef(calls, 0), "proxy"), "http://env-proxy:8080",
+                   "proxy: an empty url reads HTTPS_PROXY");
+    } else {
+      CHECK(v_is_noval(getp(rec_fetchdef(calls, 0), "proxy")),
+            "proxy: an empty noProxy reads NO_PROXY");
+    }
+  }
+  fh_unsetenv("HTTPS_PROXY");
+  fh_unsetenv("NO_PROXY");
+}
+
+static void test_proxy_an_empty_url_is_no_url(void) {
+  if (!fh_present("proxy")) return;
+  voxgig_value* calls;
+  Fetcher* srv = fh_recorder(NULL, NULL, &calls);
+  Feature* f = feature_proxy_new();
+  FhFeat feats[] = {{f, cmap(2, "url", v_str(""), "noProxy", clist(0))}};
+  FhHarness h = fh_make(srv, feats, 1);
+  fh_op(&h, op_load());
+  CHECK(v_is_noval(getp(rec_fetchdef(calls, 0), "proxy")), "proxy: an empty url");
+}
+
 static void test_proxy_no_url_is_noop(void) {
   if (!fh_present("proxy")) return;
   voxgig_value* calls;
@@ -2473,6 +2509,8 @@ int main(void) {
   RUN(test_proxy_routes_through_proxy);
   RUN(test_proxy_bypasses_noproxy_hosts);
   RUN(test_proxy_fromenv_reads_https_proxy);
+  RUN(test_proxy_fromenv_fills_an_empty_option);
+  RUN(test_proxy_an_empty_url_is_no_url);
   RUN(test_proxy_no_url_is_noop);
   RUN(test_proxy_inactive_does_not_wrap);
   // composition

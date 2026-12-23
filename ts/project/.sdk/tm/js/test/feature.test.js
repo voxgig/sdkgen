@@ -996,6 +996,12 @@ describe('feature', () => {
       await h.op({ op: 'load' })
       strictEqual(rec.calls[0].fetchdef.proxy, undefined)
     })
+    test('an empty url is no url', async () => {
+      const rec = recordingServer()
+      const h = makeClient({ features: [{ name: 'proxy', options: { url: '', noProxy: [] } }], server: rec.server })
+      await h.op({ op: 'load' })
+      strictEqual('proxy' in rec.calls[0].fetchdef, false)
+    })
     test('fromEnv reads HTTPS_PROXY', async () => {
       const prev = process.env.HTTPS_PROXY
       process.env.HTTPS_PROXY = 'http://env-proxy:8080'
@@ -1007,6 +1013,25 @@ describe('feature', () => {
       }
       finally {
         if (prev == null) { delete process.env.HTTPS_PROXY } else { process.env.HTTPS_PROXY = prev }
+      }
+    })
+    test('fromEnv fills an empty option', async () => {
+      const prev = { HTTPS_PROXY: process.env.HTTPS_PROXY, NO_PROXY: process.env.NO_PROXY }
+      Object.assign(process.env, { HTTPS_PROXY: 'http://env-proxy:8080', NO_PROXY: 'api.test' })
+      try {
+        for (const [noProxy, expected] of [[[], undefined], [['other.test'], 'http://env-proxy:8080']]) {
+          const rec = recordingServer()
+          const h = makeClient({
+            features: [{ name: 'proxy', options: { fromEnv: true, url: '', noProxy } }], server: rec.server
+          })
+          await h.op({ op: 'load' })
+          strictEqual(rec.calls[0].fetchdef.proxy, expected)
+        }
+      }
+      finally {
+        for (const [k, v] of Object.entries(prev)) {
+          if (null == v) { delete process.env[k] } else { process.env[k] = v }
+        }
       }
     })
   })

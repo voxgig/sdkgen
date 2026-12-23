@@ -5084,6 +5084,30 @@ before it validates holds its code, the path and the words that follow:
 returns in `go` holds `Code`, `At` and `Text`, where it held `Entry`, `At`
 and `Moved`.
 
+## Upgrade to 5.1.0
+
+### Read the proxy from the environment in every target
+
+With `env` on, the `proxy` feature reads `HTTPS_PROXY` or `HTTP_PROXY` where
+its `url` is empty, and `NO_PROXY` where its `bypass` is. Only `go`, `py`,
+`lua` and `elixir` read all three. The other targets took the defaults of
+those two options for a value the caller had set:
+
+| Target | Did not read |
+| --- | --- |
+| `ts`, `js`, `php`, `java`, `kotlin`, `scala`, `csharp`, `swift`, `rust`, `c`, `cpp`, `zig` | `NO_PROXY` |
+| `ocaml` | `HTTPS_PROXY` and `HTTP_PROXY` |
+| `rb`, `perl`, `clojure` | any of the three |
+
+So a client with `env` on now reaches a host that `NO_PROXY` names without the
+proxy, and in `rb`, `perl`, `clojure` and `ocaml` it finds the proxy the
+environment names. An option you set still comes before the environment.
+
+A client whose `proxy` feature is on and names no proxy now leaves each request
+as it is. In `ts`, `js`, `py`, `rb`, `perl`, `elixir`, `ocaml` and `clojure` it
+put an empty proxy on the request and called your `agent` function with an
+empty address.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

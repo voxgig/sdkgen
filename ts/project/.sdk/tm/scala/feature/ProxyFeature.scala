@@ -44,7 +44,7 @@ class ProxyFeature extends BaseFeature("proxy", "0.0.1", true) {
       if ("".equals(this.url)) {
         this.url = firstEnv("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy")
       }
-      if (noProxyRaw == null) {
+      if (noProxyRaw == null || noProxyRaw.isEmpty) {
         val np = firstEnv("NO_PROXY", "no_proxy")
         if (!"".equals(np)) {
           noProxyRaw = new ArrayList[String](java.util.List.of(np.split(",")*))

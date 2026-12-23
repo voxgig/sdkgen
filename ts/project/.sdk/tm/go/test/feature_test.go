@@ -1964,6 +1964,33 @@ func TestFeatureProxy(t *testing.T) {
 		}
 	})
 
+	t.Run("fromenv-fills-an-empty-option", func(t *testing.T) {
+		t.Setenv("HTTPS_PROXY", "http://env-proxy:8080")
+		t.Setenv("NO_PROXY", "api.test")
+		for _, c := range []struct {
+			noProxy []any
+			want    any
+		}{{[]any{}, nil}, {[]any{"other.test"}, "http://env-proxy:8080"}} {
+			rec := &fhRecorder{}
+			h := fhMake(rec.fetch, fhF(feat.NewProxyFeature(), map[string]any{
+				"fromEnv": true, "url": "", "noProxy": c.noProxy,
+			}))
+			h.op(fhOpSpec{op: "load"})
+			if got := rec.fetchdef(0)["proxy"]; got != c.want {
+				t.Errorf("noProxy %v: expected proxy %v, got %v", c.noProxy, c.want, got)
+			}
+		}
+	})
+
+	t.Run("an-empty-url-is-no-url", func(t *testing.T) {
+		rec := &fhRecorder{}
+		h := fhMake(rec.fetch, fhF(feat.NewProxyFeature(), map[string]any{"url": "", "noProxy": []any{}}))
+		h.op(fhOpSpec{op: "load"})
+		if rec.fetchdef(0)["proxy"] != nil {
+			t.Errorf("expected no proxy annotation, got %v", rec.fetchdef(0)["proxy"])
+		}
+	})
+
 	t.Run("no-url-is-noop", func(t *testing.T) {
 		rec := &fhRecorder{}
 		h := fhMake(rec.fetch, fhF(feat.NewProxyFeature(), nil))

@@ -40,7 +40,7 @@ class ProxyFeature : BaseFeature("proxy", "0.0.1", true) {
       if ("" == this.url) {
         this.url = firstEnv("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy")
       }
-      if (noProxyRaw == null) {
+      if (noProxyRaw.isNullOrEmpty()) {
         val np = firstEnv("NO_PROXY", "no_proxy")
         if ("" != np) {
           noProxyRaw = np.split(",").toMutableList()

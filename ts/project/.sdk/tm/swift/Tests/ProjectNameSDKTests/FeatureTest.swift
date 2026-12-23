@@ -1615,6 +1615,35 @@ final class FeatureProxyTest: XCTestCase {
     XCTAssertEqual(rec.fetchdef(0).entries["proxy"], .string("http://env-proxy:8080"))
   }
 
+  func testFromenvFillsAnEmptyOption() {
+    if Fh.skipWithout("proxy") { return }
+    let prev = ProcessInfo.processInfo.environment
+    for (key, value) in [("HTTPS_PROXY", "http://env-proxy:8080"), ("NO_PROXY", "api.test")] {
+      setenv(key, value, 1)
+    }
+    defer {
+      for key in ["HTTPS_PROXY", "NO_PROXY"] {
+        if let value = prev[key] { setenv(key, value, 1) } else { unsetenv(key) }
+      }
+    }
+    let cases: [([Value], Value?)] = [([], nil), ([.string("other.test")], .string("http://env-proxy:8080"))]
+    for (noProxy, expected) in cases {
+      let rec = FhRecorder()
+      let h = Fh.make(rec.fetch, (ProxyFeature(), vm(
+        ("fromEnv", .bool(true)), ("url", .string("")), ("noProxy", .list(VList(noProxy))))))
+      _ = h.op(FhOpSpec(op: "load"))
+      XCTAssertEqual(rec.fetchdef(0).entries["proxy"], expected)
+    }
+  }
+
+  func testAnEmptyUrlIsNoUrl() {
+    if Fh.skipWithout("proxy") { return }
+    let rec = FhRecorder()
+    let h = Fh.make(rec.fetch, (ProxyFeature(), vm(("url", .string("")), ("noProxy", .list(VList())))))
+    _ = h.op(FhOpSpec(op: "load"))
+    XCTAssertNil(rec.fetchdef(0).entries["proxy"], "an empty url must not route")
+  }
+
   func testNoUrlIsNoop() {
     if Fh.skipWithout("proxy") { return }
     let rec = FhRecorder()

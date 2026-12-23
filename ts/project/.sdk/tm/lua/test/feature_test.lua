@@ -2055,6 +2055,30 @@ describe("feature", function()
       h.op({ op = "load" })
       assert.are.equal("http://env-proxy:8080", rec.calls[1].fetchdef.proxy)
     end)
+
+    it("fromEnv fills an empty option", function()
+      local env = { HTTPS_PROXY = "http://env-proxy:8080", NO_PROXY = "api.test" }
+      local cases = { { {}, nil }, { { "other.test" }, "http://env-proxy:8080" } }
+      for _, case in ipairs(cases) do
+        local rec = recording_server()
+        local h = make_client({ features = {
+          { name = "proxy", options = {
+            fromEnv = true, url = "", noProxy = case[1],
+            getenv = function(k) return env[k] end } },
+        }, server = rec.server, base = "http://api.test" })
+        h.op({ op = "load" })
+        assert.are.equal(case[2], rec.calls[1].fetchdef.proxy)
+      end
+    end)
+
+    it("an empty url is no url", function()
+      local rec = recording_server()
+      local h = make_client({ features = {
+        { name = "proxy", options = { url = "", noProxy = {} } },
+      }, server = rec.server })
+      h.op({ op = "load" })
+      assert.is_nil(rec.calls[1].fetchdef.proxy)
+    end)
   end) end
 
 

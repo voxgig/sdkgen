@@ -1949,7 +1949,7 @@ let proxy_feature () : feature =
       options := (match to_map opts with Map _ -> opts | _ -> empty_map ());
       f.f_active <- opt_active opts;
       if f.f_active then begin
-        purl := getp !options "url";
+        purl := (match getp !options "url" with Str "" -> Noval | v -> v);
         let np = getp !options "noProxy" in
         let np_list = ref (match np with
             | List r -> List.filter_map (function Str s -> Some s | _ -> None) !r

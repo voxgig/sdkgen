@@ -1543,6 +1543,26 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
+  test "proxy from env fills an empty option" do
+    if has?("proxy") do
+      vars = %{"HTTPS_PROXY" => "http://env-proxy:8080", "NO_PROXY" => "api.test"}
+      prev = Map.new(vars, fn {k, _} -> {k, System.get_env(k)} end)
+      System.put_env(vars)
+
+      try do
+        for {no_proxy, expected} <- [{[], nil}, {["other.test"], "http://env-proxy:8080"}] do
+          {server, calls} = FH.recording_server()
+          options = %{"fromEnv" => true, "url" => "", "noProxy" => no_proxy}
+          h = harness([fspec("proxy", options)], %{server: server, base: "http://api.test"})
+          FH.op(h, %{})
+          assert fd_prop(calls, 0, "proxy") == expected
+        end
+      after
+        System.put_env(prev)
+      end
+    end
+  end
+
   test "proxy inactive or without url is a no-op" do
     if has?("proxy") do
       {server, calls} = FH.recording_server()
@@ -1554,6 +1574,11 @@ defmodule ProjectName.FeatureTest do
       h2 = harness([fspec("proxy")], %{server: server2})
       FH.op(h2, %{})
       assert fd_prop(calls2, 0, "proxy") == nil
+
+      {server3, calls3} = FH.recording_server()
+      h3 = harness([fspec("proxy", %{"url" => "", "noProxy" => []})], %{server: server3})
+      FH.op(h3, %{})
+      assert fd_prop(calls3, 0, "proxy") == nil
     end
   end
 
