@@ -143,12 +143,12 @@ class ConstructionTest {
       "keyless: skipped, the first scheme signs, which the hmac feature does")
     assumeFalse(keyed(options), "keyless: skipped, this SDK's config sets a credential")
 
-    // What the transport was given last, by lower-cased name.
+    // The headers the transport was given last, as spelled.
     val given = linkedMapOf<String, String>()
     val fetcher: FetcherFn = { _, _, fetchdef ->
       given.clear()
       for ((name, value) in (fetchdef["headers"] as? Map<*, *>) ?: mapOf<Any?, Any?>()) {
-        given[name.toString().lowercase()] = value.toString()
+        given[name.toString()] = value.toString()
       }
       linkedMapOf<String, Any?>("status" to 401, "statusText" to "Unauthorized",
         "headers" to linkedMapOf<String, Any?>("content-type" to "application/json"),
@@ -195,15 +195,18 @@ class ConstructionTest {
         answer(mapOf("auth" to off)))
       println("keyless: 401 with auth off says so")
     }
-    val keyed = answer(if (needs.isEmpty()) RunnerSupport.credential("k1") else holding(needs, "k1"))
+    val keys = if (needs.isEmpty()) RunnerSupport.credential("k1") else holding(needs, "k1")
+    val keyed = answer(keys)
     assertEquals(bare, keyed)
     println("keyless: 401 with a credential reads " + keyed)
     if (credential.isNotEmpty()) {
       return
     }
 
-    // The caller's own header under the scheme's name, its first letter upper
-    // case: where it went out, the refusal names no option.
+    // The caller's own header under the scheme's name, in lower case and with
+    // its first letter upper case: it goes out where the client places no
+    // credential and gives way to the one it places, the transport is given
+    // one spelling, and the refusal names no option.
     val auth = Helpers.toMapAny(scheme?.get("auth")) ?: Helpers.toMapAny(options["auth"]) ?: linkedMapOf()
     // The config omits the name where it is the default.
     val lower = (auth["name"] as? String ?: if (needs.isEmpty()) "" else "authorization").lowercase()
@@ -212,27 +215,33 @@ class ConstructionTest {
       println("keyless: 401 with the caller's own header: none, the scheme places no header")
       return
     }
-    val own = lower.substring(0, 1).uppercase() + lower.substring(1)
     var sent = 0
+    var replaced = 0
     var read = 0
-    var removed = 0
-    for (off in listOf(false, true)) {
-      val set = linkedMapOf<String, Any?>("headers" to linkedMapOf<String, Any?>(own to "OWN01"))
-      if (off) {
-        set["auth"] = this.off
-      }
-      val said = answer(set)
-      if ("OWN01" == given[lower]) {
-        sent++
-        assertEquals(bare, said, "$own went out, yet the refusal reads: $said")
+    for (own in listOf(lower, lower.replaceFirstChar { it.uppercase() })) {
+      for (shape in 0..2) {
+        val set = linkedMapOf<String, Any?>("headers" to linkedMapOf<String, Any?>(own to "OWN01"))
+        if (1 == shape) {
+          set["auth"] = off
+        }
+        if (2 == shape) {
+          set.putAll(keys)
+        }
+        val said = answer(set)
+        val values = given.filterKeys { lower == it.lowercase() }.values.toList()
+        assertEquals(1, values.size, "$own, shape $shape: ${given.keys}")
+        if (2 == shape) {
+          assertTrue("OWN01" != values[0], "$own was not replaced by the credential")
+          replaced++
+        } else {
+          assertEquals("OWN01", values[0], "$own, shape $shape did not go out")
+          sent++
+        }
+        assertEquals(bare, said, "$own, shape $shape")
         read++
-      } else {
-        removed++
-        assertTrue(needs.isEmpty() || said.startsWith("$bare: "), said)
       }
     }
-    println("keyless: 401 with the caller's own header: sent $sent, bare $read" +
-      (if (0 < removed) ", removed $removed" else ""))
+    println("keyless: 401 with the caller's own header: sent $sent, replaced $replaced, bare $read")
   }
 
   // The client reads its options once, from a map of its own that options()

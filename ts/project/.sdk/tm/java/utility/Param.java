@@ -175,14 +175,14 @@ public final class Param {
 
   // One argument a point declares, with the name it travels under and the
   // value the call passes for it.
-  record CallArg(String name, String wire, Object val) {}
+  public record CallArg(String name, String wire, Object val) {}
 
   // The arguments a point declares in one location, query or header, each
   // with the name it travels under and the value this call passes in its
   // match or else its data. Unlike a path parameter, the entity's stored
   // match and data never supply one.
   @SuppressWarnings("unchecked")
-  static List<CallArg> callArgs(Context ctx, String kind) {
+  public static List<CallArg> callArgs(Context ctx, String kind) {
     List<CallArg> out = new ArrayList<>();
     Object defs = ctx.point == null ? null : Struct.getpath(ctx.point, List.of("args", kind));
     if (defs instanceof List) {

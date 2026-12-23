@@ -18,6 +18,7 @@ import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.utility.Fetcher;
 import JAVAPACKAGE.utility.Option;
+import JAVAPACKAGE.utility.Param;
 import JAVAPACKAGE.utility.struct.Struct;
 import JAVAPACKAGE.feature.secrets.plugin.Definition;
 import JAVAPACKAGE.feature.secrets.sekreto.Json;
@@ -367,16 +368,56 @@ public class SecretsFeature extends BaseFeature {
     // placed the caller's credential; the chain-resolved value lives in feature
     // state instead, so the wrapper writes it here - same construction, same
     // suppression rules - and the shared options map stays untouched.
+    // A call that passes its own credential header sends that, as
+    // prepareAuth leaves it, and buys nothing on its refusal.
+    boolean own = own(ctx);
     String token = credential();
-    if (!"".equals(token)) {
+    if (!"".equals(token) && !own) {
       url = reauth(url, fetchdef, token);
     }
 
-    if (this.exchange == null) {
+    if (this.exchange == null || own) {
       return inner.fetch(ctx, url, fetchdef);
     }
 
     return withrefresh(ctx, url, fetchdef, inner);
+  }
+
+  // The header prepareAuth writes: auth.name, or the declared name, lower-cased.
+  private String headername() {
+    Object given = Option.option(this.rootctx, Option.OPTION.get("auth.name"));
+    return (given instanceof String && !"".equals(given) ? (String) given : this.credname)
+        .toLowerCase(Locale.ROOT);
+  }
+
+  // prepareAuth's first exit: the call passes the credential header itself,
+  // under the declared or the run-time name, in any case.
+  private boolean own(Context ctx) {
+    if (!"header".equals(this.where) || ctx == null) {
+      return false;
+    }
+    List<String> named = List.of(this.credname.toLowerCase(Locale.ROOT), headername());
+    for (Param.CallArg arg : Param.callArgs(ctx, "header")) {
+      if (arg.val() != null && named.contains(arg.wire().toLowerCase(Locale.ROOT))) {
+        return true;
+      }
+    }
+    Map<String, Object> call = null == ctx.ctrl ? null : ctx.ctrl.headers;
+    if (null != call) {
+      for (Map.Entry<String, Object> e : call.entrySet()) {
+        if (e.getValue() != null && named.contains(String.valueOf(e.getKey()).toLowerCase(Locale.ROOT))) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  // prepareAuth's other exit: a signing scheme's credential is the signature
+  // the hmac feature writes on each attempt.
+  private boolean signs() {
+    Map<String, Object> scheme = Option.authScheme(this.rootctx);
+    return null != scheme && "hmac".equals(scheme.get("kind"));
   }
 
   // resolve runs one resolution, shared by every concurrent caller. A
@@ -609,6 +650,10 @@ public class SecretsFeature extends BaseFeature {
   // Where prepareAuth placed the credential the API refused: a header, the
   // query of the URL sent again, or the cookie.
   private String reauth(String url, Map<String, Object> fetchdef, String token) {
+    if (signs()) {
+      return url;
+    }
+
     // Suppressed auth means NO credential, the same answer prepareAuth gives.
     // Reached defensively - withrefresh does not retry at all when auth is
     // null - but this is the function that writes the credential, so it is
@@ -635,19 +680,23 @@ public class SecretsFeature extends BaseFeature {
       return url;
     }
 
+    // As prepareAuth: with auth off the headers go as they are.
     if (!on) {
-      headers.remove("authorization");
       return url;
     }
 
-    // The header prepareAuth wrote: auth.name, lower-cased.
-    String header = given instanceof String && !"".equals(given)
-        ? ((String) given).toLowerCase(java.util.Locale.ROOT) : "authorization";
+    String header = headername();
 
     String value = this.basic ? pair(token) : token;
 
     Object prefixRaw = Option.option(this.rootctx, Option.OPTION.get("auth.prefix"));
     String prefix = prefixRaw instanceof String ? (String) prefixRaw : "";
+
+    // The credential replaces a header of either name, whatever its case, as
+    // prepareAuth's does.
+    String declared = this.credname.toLowerCase(Locale.ROOT);
+    headers.keySet().removeIf(key -> !key.equals(header)
+        && (key.toLowerCase(Locale.ROOT).equals(header) || key.toLowerCase(Locale.ROOT).equals(declared)));
 
     if ("".equals(prefix)) {
       headers.put(header, value);

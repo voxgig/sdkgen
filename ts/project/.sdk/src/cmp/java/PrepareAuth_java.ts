@@ -106,16 +106,13 @@ final class PrepareAuth {
     if (null != scheme && "basic".equals(scheme.get("kind"))) {
       Object pass = Option.slotOption(ctx, scheme, "pass");
 
-      if (!sent) {
-        headers.remove(name);
-      }
-      else {
+      if (sent) {
         String b64 = Base64.getEncoder().encodeToString(
             (cred + ":" + (pass instanceof String ? (String) pass : "")).getBytes(StandardCharsets.UTF_8));
         // The joined, encoded pair is a wire form neither credential's own
         // registration covers.
         ctx.utility.cleanAdd.apply(ctx, b64);
-        // Empty prefix (raw apiKey credential) must not add a leading space.
+${unspell(8)}        // Empty prefix (raw apiKey credential) must not add a leading space.
         if ("".equals(prefix)) {
           headers.put(name, b64);
         }
@@ -150,8 +147,8 @@ ${consts}
         ? ${header ? '((String) name).toLowerCase(java.util.Locale.ROOT)' : '(String) name'} : CRED_NAME;
   }
 
-${!header ? '' : `  // A header the caller set under the scheme's name in another case is not
-  // cleared, and goes out.
+${!header ? '' : `  // A header the caller set under the scheme's name, in any case, goes out
+  // where no credential is placed, and is replaced where one is.
   static boolean ownSpelled(Context ctx, Map<String, Object> headers) {
     String declared = authName(ctx);
     if (null != headers) {
@@ -238,8 +235,7 @@ ${!header ? '' : `
 `}
     // A client with auth switched off sends no credential.
     if (Boolean.FALSE.equals(Option.option(ctx, Option.OPTION.get("auth.active")))) {
-      ${clear(spec.where, 'CRED_NAME')}
-      credentialMark(ctx, false);
+${clear(spec.where, 'CRED_NAME')}      credentialMark(ctx, false);
       return spec;
     }
 
@@ -247,20 +243,18 @@ ${!header ? '' : `
 ${spec.signed ? `
     // The hmac feature writes a signing scheme's credential on each attempt.
     if (null != scheme && "hmac".equals(scheme.get("kind"))) {
-      ${clear(spec.where, 'CRED_NAME')}
-      return spec;
+${clear(spec.where, 'CRED_NAME')}      return spec;
     }
 ` : ''}${header ? `
     Object ap = Option.option(ctx, Option.OPTION.get("auth.prefix"));
     String prefix = ap instanceof String ? (String) ap : "";
 ` : ''}
     String name = authName(ctx);
-
+${header ? '' : `
     // A credential left under the declared name would travel beside the renamed one.
     if (!name.equals(CRED_NAME)) {
-      ${clear(spec.where, 'CRED_NAME')}
-    }
-
+${clear(spec.where, 'CRED_NAME')}    }
+`}
     Object given = Option.slotOption(ctx, scheme, null);
     String cred = given instanceof String ? (String) given : "";
     boolean sent = !cred.isEmpty();
@@ -268,10 +262,9 @@ ${basicBlock}
     if (sent) {
 ${place(spec.where, 'name')}
     }
-    else {
-      ${clear(spec.where, 'name')}
-    }
-
+${header ? '' : `    else {
+${clear(spec.where, 'name')}    }
+`}
     credentialMark(ctx, sent);
     return spec;
   }
@@ -286,12 +279,26 @@ function credName(where: string, name: string): string {
 
 
 // A cookie has no header of its own: place() writes it into `cookie` as
-// `name=value`, so clear() frees that pair, not a header of that name.
+// `name=value`, so clear() frees that pair, not a header of that name. A
+// header under the scheme's name is the caller's, and goes out.
 function clear(where: string, name: string): string {
   if ('cookie' === where) {
-    return `applyCookie(headers, ${name}, null);`
+    return `      applyCookie(headers, ${name}, null);\n`
   }
-  return 'query' === where ? `query.remove(${name});` : `headers.remove(${name});`
+  if ('query' === where) {
+    return `      query.remove(${name});\n`
+  }
+  return 'header' === where ? '' : `      headers.remove(${name});\n`
+}
+
+
+// The credential replaces the caller's header under either name, in any case.
+function unspell(indent: number): string {
+  const pad = ' '.repeat(indent)
+  return `${pad}headers.keySet().removeIf((key) -> !key.equals(name)
+${pad}    && (key.toLowerCase(java.util.Locale.ROOT).equals(CRED_NAME)
+${pad}      || key.toLowerCase(java.util.Locale.ROOT).equals(declared)));
+`
 }
 
 
@@ -331,7 +338,7 @@ function place(where: string, name: string): string {
       applyCookie(headers, ${name}, cred);`
   }
 
-  return `      // A raw credential (empty prefix, e.g. an apiKey scheme) must go in
+  return `${'header' === where ? unspell(6) : ''}      // A raw credential (empty prefix, e.g. an apiKey scheme) must go in
       // as-is; only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
       if ("".equals(prefix)) {
         headers.put(${name}, cred);

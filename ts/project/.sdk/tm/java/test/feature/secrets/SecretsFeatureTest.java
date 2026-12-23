@@ -201,6 +201,7 @@ public class SecretsFeatureTest {
     final Object redirect;
     final Object ctype;
     final Object authz;
+    Map<String, Object> headers = new LinkedHashMap<>();
 
     Call(String url, String auth, boolean has, String values, String body, Object redirect,
         Object ctype, Object authz) {
@@ -244,9 +245,13 @@ public class SecretsFeatureTest {
       }
       String auth = placed(url, headers instanceof Map ? (Map<String, Object>) headers : null);
       Object bodyRaw = fetchdef == null ? null : fetchdef.get("body");
-      calls.add(new Call(url, null == auth ? "" : auth, null != auth, String.join("\n", values),
+      Call call = new Call(url, null == auth ? "" : auth, null != auth, String.join("\n", values),
           bodyRaw instanceof String ? (String) bodyRaw : "",
-          fetchdef == null ? null : fetchdef.get("redirect"), ctype, authz));
+          fetchdef == null ? null : fetchdef.get("redirect"), ctype, authz);
+      if (headers instanceof Map) {
+        call.headers = new LinkedHashMap<>((Map<String, Object>) headers);
+      }
+      calls.add(call);
 
       if (url.endsWith("/" + tokenpath)) {
         if (tokenok != null && tokenok <= issued) {
@@ -424,6 +429,11 @@ public class SecretsFeatureTest {
   // accessors are found by SHAPE rather than by name, because this file is
   // a TEMPLATE and no project's entity names are known here.
   static void driveEntityOpUntil(ProjectNameSDK client, String what, BooleanSupplier stop) {
+    driveEntityOpUntil(client, what, stop, null);
+  }
+
+  static void driveEntityOpUntil(ProjectNameSDK client, String what, BooleanSupplier stop,
+      Map<String, Object> ctrl) {
     for (Method m : client.getClass().getMethods()) {
       if (!SdkEntity.class.isAssignableFrom(m.getReturnType())) {
         continue;
@@ -446,10 +456,10 @@ public class SecretsFeatureTest {
       for (int op = 0; op < 2; op++) {
         try {
           if (0 == op) {
-            ent.list(null, null);
+            ent.list(null, ctrl);
           }
           else {
-            ent.load(map("id", "x"), null);
+            ent.load(map("id", "x"), ctrl);
           }
         }
         catch (RuntimeException err) {
@@ -1795,6 +1805,99 @@ public class SecretsFeatureTest {
     System.out.println("secrets: auth off by " + (declared ? "option" : "config") + ": "
         + sent.size() + " request(s), " + sent.stream().filter(carries).count()
         + " credential(s), " + bought + " token(s)");
+  }
+
+  // A call passing its own credential header sends that value, as
+  // prepareAuth leaves it, in either case of the name: the feature neither
+  // replaces nor removes it, whatever the chain resolves, and its refusal
+  // buys no token.
+  @Test
+  public void active_theCallsOwnHeaderIsKept() {
+    Assumptions.assumeTrue("header".equals(CREDIN), "the credential travels in the " + CREDIN);
+    int kept = 0;
+    int sent = 0;
+    for (String spelled : List.of(CREDNAME,
+        CREDNAME.substring(0, 1).toUpperCase(java.util.Locale.ROOT) + CREDNAME.substring(1))) {
+      for (String chain : List.of("off", "empty", "resolved", "refused")) {
+        boolean refused = "refused".equals(chain);
+        Wire wire = new Wire();
+        if (refused) {
+          wire.apistatus = new ArrayList<>(List.of(401, 200));
+        }
+        ProjectNameSDK client = "off".equals(chain)
+            ? new ProjectNameSDK(keyed(RunnerSupport.atPath(map(
+                "base", BASE,
+                "allow", map("op", List.of("direct", "graphql", "load", "list")),
+                "system", map("fetch", wire),
+                "feature", map("secrets", map("active", false))))))
+            : liveClient(wire, refused ? exchangeOpts() : secretsOpts(List.of(new TestProvider(
+                (name) -> "resolved".equals(chain) && CREDID.equals(name) ? "CHAINKEY01" : null))));
+        driveEntityOpUntil(client, "reached the transport", () -> 0 < wire.api().size(),
+            map("headers", map(spelled, "OWN01")));
+        if (refused) {
+          assertEquals("1 request(s), 1 token(s)",
+              wire.api().size() + " request(s), " + wire.token().size() + " token(s)",
+              "header " + spelled + ": a refusal of the call's own credential was retried: " + wire.leak());
+        }
+        for (Call call : wire.api()) {
+          sent++;
+          List<Object> given = new ArrayList<>();
+          for (Map.Entry<String, Object> e : call.headers.entrySet()) {
+            if (CREDNAME.equals(e.getKey().toLowerCase(java.util.Locale.ROOT))) {
+              given.add(e.getValue());
+            }
+          }
+          assertEquals(List.of("OWN01"), given, "chain " + chain + ", header " + spelled
+              + ": the call's own credential was not sent alone");
+          kept++;
+        }
+      }
+    }
+    System.out.println("secrets: the call's own header kept on " + kept + " of " + sent + " request(s)");
+  }
+
+  // Under a scheme that signs, the signature is the credential: the feature
+  // places no header of its own beside it, so the key goes out only in the
+  // signature's own header.
+  @Test
+  public void active_aSigningSchemeSendsTheKeyInTheSignatureAlone() {
+    Map<String, Object> scheme = RunnerSupport.schemeOf(null);
+    Assumptions.assumeTrue(null != scheme && "hmac".equals(scheme.get("kind")),
+        "a client of these options does not sign");
+    Wire wire = new Wire();
+    Map<String, Object> opts = new LinkedHashMap<>(RunnerSupport.signed(RunnerSupport.atPath(with(
+        RunnerSupport.schemeCredential(scheme, "SIGNKEY01", "SIGNSECRET01"),
+        map("base", BASE,
+            "allow", map("op", List.of("direct", "graphql", "load", "list")),
+            "system", map("fetch", wire)),
+        secretsOpts(List.of())))));
+    ProjectNameSDK client = new ProjectNameSDK(opts);
+    if (featureOf(client) == null) {
+      opts.put("extend", List.of(new SecretsFeature()));
+      client = RunnerSupport.extendedClient(opts);
+    }
+    Object named = JAVAPACKAGE.utility.struct.Struct.getpath(scheme, List.of("hmac", "header"));
+    String header = (named instanceof String ? (String) named : "").toLowerCase(java.util.Locale.ROOT);
+
+    driveEntityOp(client, wire);
+
+    int beside = 0;
+    for (Call call : wire.api()) {
+      boolean signed = false;
+      for (Map.Entry<String, Object> e : call.headers.entrySet()) {
+        String lower = e.getKey().toLowerCase(java.util.Locale.ROOT);
+        if (header.equals(lower)) {
+          signed = true;
+        }
+        else if ("authorization".equals(lower) || String.valueOf(e.getValue()).contains("SIGNKEY01")) {
+          beside++;
+        }
+      }
+      assertTrue(signed, "the request carries no signature in " + header);
+    }
+    assertEquals(0, beside, "a header beside the signature carried the key");
+    System.out.println("secrets: signed " + wire.api().size() + " request(s) in " + header + ", "
+        + beside + " credential header(s) beside it");
   }
 
   // With the feature active the auth step leaves no mark, since the

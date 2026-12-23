@@ -137,33 +137,25 @@ fun prepareAuth(ctx: Context): Spec {
 
   // A client with auth switched off sends no credential.
   if (false == Option.option(ctx, Option.OPTION["auth.active"])) {
-    headers.remove(HEADER_AUTH)
     credentialMark(ctx, false)
     return spec
   }
 
   val scheme = Option.authScheme(ctx)
-` + signedBlock(spec.signed, 'headers.remove(HEADER_AUTH)') + `
+` + signedBlock(spec.signed, '') + `
   val name = prepareAuthName(ctx)
-
-  // A credential left under the declared name would travel beside the renamed one.
-  if (name != HEADER_AUTH) {
-    headers.remove(HEADER_AUTH)
-  }
 
   val cred = Option.slotOption(ctx, scheme)
 ` + basicBlock(spec) + `
 ` + SKIP + `
-  if (skip) {
-    headers.remove(name)
-  } else {
+  if (!skip) {
     var authPrefix = ""
     val ap = Option.option(ctx, Option.OPTION["auth.prefix"])
     if (ap is String) {
       authPrefix = ap
     }
     val credVal = if (cred is String) cred else ""
-    // Empty prefix (raw apiKey credential) must not add a leading space.
+` + unspell(4) + `    // Empty prefix (raw apiKey credential) must not add a leading space.
     if ("" == authPrefix) {
       headers[name] = credVal
     } else {
@@ -189,9 +181,7 @@ function basicBlock(spec: AuthSpec): string {
     val pass = Option.slotOption(ctx, scheme, "pass")
     val none = cred == null || "" == cred
 
-    if (none) {
-      headers.remove(name)
-    } else {
+    if (!none) {
       var basicPrefix = ""
       val bp = Option.option(ctx, Option.OPTION["auth.prefix"])
       if (bp is String) {
@@ -202,7 +192,7 @@ function basicBlock(spec: AuthSpec): string {
       // The joined, encoded pair is a wire form neither credential's own
       // registration covers.
       ctx.utility!!.cleanAdd(ctx, b64)
-      if ("" == basicPrefix) {
+` + unspell(6) + `      if ("" == basicPrefix) {
         headers[name] = b64
       } else {
         headers[name] = "\$basicPrefix \$b64"
@@ -346,9 +336,17 @@ fun prepareAuth(ctx: Context): Spec {
 function signedBlock(signed: boolean, clear: string): string {
   return !signed ? '' : `
   if ("hmac" == scheme?.get("kind")) {
-    ${clear}
-    return spec
+${'' === clear ? '' : '    ' + clear + '\n'}    return spec
   }
+`
+}
+
+
+// The credential replaces the caller's header under either name, in any case.
+function unspell(indent: number): string {
+  const pad = ' '.repeat(indent)
+  return `${pad}headers.keys.removeIf { key -> key != name &&
+${pad}  key.lowercase().let { k -> k == HEADER_AUTH.lowercase() || k == declared } }
 `
 }
 
@@ -363,8 +361,8 @@ private fun prepareAuthName(ctx: Context): String {
   return if (name is String && "" != name) ${header ? 'name.lowercase()' : 'name'} else ${declared}
 }
 
-${!header ? '' : `// A header the caller set under the scheme's name in another case is not
-// cleared, and goes out.
+${!header ? '' : `// A header the caller set under the scheme's name, in any case, goes out
+// where no credential is placed, and is replaced where one is.
 private fun ownSpelled(ctx: Context, headers: Map<String, Any?>?): Boolean {
   val declared = prepareAuthName(ctx)
   return headers?.keys?.any { it.lowercase().let { k -> k == HEADER_AUTH.lowercase() || k == declared } } == true

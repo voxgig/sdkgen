@@ -711,8 +711,18 @@ class PipelineTest {
     assertEquals(AuthCredential.expected(cred, "", sent(sdkopts, "K")), AuthCredential.actual(ctx.spec!!, cred))
   }
 
+  // Where no credential is placed, a header under the scheme's name is the
+  // caller's and goes out; a query or cookie credential is dropped.
+  private fun assertLeft(spec: Spec, cred: AuthCredential?) {
+    if (null != cred && "headers" == cred.bag && "" == cred.pair) {
+      assertEquals("stale", AuthCredential.actual(spec, cred))
+      return
+    }
+    assertFalse(AuthCredential.contains(spec, cred), "expected credential dropped")
+  }
+
   @Test
-  fun prepareAuth_emptyCredentialDropsHeader() {
+  fun prepareAuth_emptyCredentialPlacesNone() {
     val sdkopts = authKeyed(authOpts("", fhMap("prefix", "Bearer")))
     val cred = AuthCredential.discover(authScheme(sdkopts))
     val client = plClient(sdkopts)
@@ -720,11 +730,11 @@ class PipelineTest {
     val ctx = plCtx(client, utility, null)
     ctx.spec = AuthCredential.seed(cred)
     utility.prepareAuth(ctx)
-    assertFalse(AuthCredential.contains(ctx.spec!!, cred), "expected credential dropped")
+    assertLeft(ctx.spec!!, cred)
   }
 
   @Test
-  fun prepareAuth_missingCredentialDropsHeader() {
+  fun prepareAuth_missingCredentialPlacesNone() {
     val sdkopts = authKeyed(fhMap("auth", fhMap("prefix", "Bearer")))
     val cred = AuthCredential.discover(authScheme(sdkopts))
     val client = plClient(sdkopts)
@@ -737,11 +747,11 @@ class PipelineTest {
     val ctx = plCtx(client, utility, null)
     ctx.spec = AuthCredential.seed(cred)
     utility.prepareAuth(ctx)
-    assertFalse(AuthCredential.contains(ctx.spec!!, cred), "expected credential dropped")
+    assertLeft(ctx.spec!!, cred)
   }
 
   @Test
-  fun prepareAuth_authOffDropsHeader() {
+  fun prepareAuth_authOffPlacesNoCredential() {
     val sdkopts = authKeyed(authOpts("K", fhMap("active", false)))
     val cred = AuthCredential.discover(authScheme(sdkopts))
     val client = plClient(sdkopts)
@@ -749,7 +759,7 @@ class PipelineTest {
     val ctx = plCtx(client, utility, null)
     ctx.spec = AuthCredential.seed(cred)
     utility.prepareAuth(ctx)
-    assertFalse(AuthCredential.contains(ctx.spec!!, cred), "expected credential dropped")
+    assertLeft(ctx.spec!!, cred)
   }
 
   // HTTP Basic joins the user with a password, which may be empty (RFC 7617):
@@ -771,7 +781,7 @@ class PipelineTest {
     assertEquals("Basic " + sent(null, "K", "S"), placed("K", "S", false))
     assertEquals("Basic " + sent(null, "K"), placed("K", null, false))
     assertEquals("Basic " + sent(null, "K"), placed("K", "", false))
-    assertEquals(null, placed("", "S", true))
+    assertEquals("stale", placed("", "S", true))
   }
 
   // --- makePoint: allow.op ---------------------------------------------------

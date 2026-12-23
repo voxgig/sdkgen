@@ -25,6 +25,7 @@ import KOTLINPACKAGE.feature.secrets.sekreto.Json as SekJson
 import KOTLINPACKAGE.utility.cookieKeep
 import KOTLINPACKAGE.utility.fetcher
 import KOTLINPACKAGE.utility.Option
+import KOTLINPACKAGE.utility.callArgs
 import KOTLINPACKAGE.utility.getOnlyRefusal
 import KOTLINPACKAGE.utility.resolveLocation
 import KOTLINPACKAGE.utility.struct.Struct
@@ -556,18 +557,42 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     // state instead (see `cred`), so the wrapper writes it here - same
     // construction, same suppression rules - and the shared options map
     // stays untouched.
+    // A call that passes its own credential header sends that, as
+    // prepareAuth leaves it, and buys nothing on its refusal.
     var sendurl = url
+    val own = own(ctx)
     val token = getcred()
-    if ("" != token) {
+    if ("" != token && !own) {
       sendurl = reauth(sendurl, fetchdef, token)
     }
 
-    if (null == this.exchange) {
+    if (null == this.exchange || own) {
       return inner(ctx, sendurl, fetchdef)
     }
 
     return withrefresh(ctx, sendurl, fetchdef, inner)
   }
+
+  // The header prepareAuth writes: auth.name, or the declared name, lower-cased.
+  private fun headername(): String {
+    val given = Option.option(this.rootctx, Option.OPTION["auth.name"])
+    return (if (given is String && "" != given) given else this.credname).lowercase()
+  }
+
+  // prepareAuth's first exit: the call passes the credential header itself,
+  // under the declared or the run-time name, in any case.
+  private fun own(ctx: Context): Boolean {
+    if ("header" != this.where) {
+      return false
+    }
+    val named = listOf(this.credname.lowercase(), headername())
+    return callArgs(ctx, "header").any { it.v != null && it.wire.lowercase() in named } ||
+      (ctx.ctrl.headers?.any { (key, value) -> value != null && key.lowercase() in named } ?: false)
+  }
+
+  // prepareAuth's other exit: a signing scheme's credential is the signature
+  // the hmac feature writes on each attempt.
+  private fun signs(): Boolean = "hmac" == Option.authScheme(this.rootctx)?.get("kind")
 
   // renew replaces a token past the life its purchase stated. A failed
   // purchase leaves the token held for the API to judge, as a failed purchase
@@ -659,6 +684,10 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
   // Where prepareAuth placed the credential the API refused: a header, the
   // query of the URL sent again, or the cookie.
   private fun reauth(url: String, fetchdef: MutableMap<String, Any?>, token: String): String {
+    if (signs()) {
+      return url
+    }
+
     // Auth switched off means NO credential, the same answer prepareAuth
     // gives. Reached defensively - withrefresh does not retry at all when
     // auth is off - but this is the function that writes the credential, so
@@ -678,16 +707,19 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
       return url
     }
 
+    // As prepareAuth: with auth off the headers go as they are.
     if (!on) {
-      headers.remove("authorization")
       return url
     }
 
-    // The header prepareAuth wrote: auth.name, lower-cased.
-    val header =
-      if (given is String && "" != given) given.lowercase() else "authorization"
+    val header = headername()
 
     val value = if (this.basic) pair(token) else token
+
+    // The credential replaces a header of either name, whatever its case, as
+    // prepareAuth's does.
+    val declared = this.credname.lowercase()
+    headers.keys.removeAll { it != header && (it.lowercase() == header || it.lowercase() == declared) }
 
     val prefix = Option.option(this.rootctx, Option.OPTION["auth.prefix"])
     headers[header] =

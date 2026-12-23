@@ -84,6 +84,7 @@ class SecretsTest {
     val values: String = "",
     val ctype: String = "",
     val authz: String = "",
+    val headers: Map<String, Any?> = mapOf(),
   )
 
   class Wire {
@@ -128,7 +129,8 @@ class SecretsTest {
         val auth = placed(url, named)
         recorded.add(Call(url, auth ?: "", null != auth, if (body is String) body else "", fetchdef["redirect"],
           values.joinToString("\n"), named?.get("content-type") as? String ?: "",
-          named?.get("authorization") as? String ?: ""))
+          named?.get("authorization") as? String ?: "",
+          named?.entries?.associate { (k, v) -> k.toString() to v } ?: mapOf()))
 
         if (url.endsWith("/$tokenpath")) {
           if (issued >= tokenok) {
@@ -411,6 +413,7 @@ class SecretsTest {
   private fun driveEntityOpUntil(
     client: ProjectNameSDK,
     what: String,
+    ctrl: MutableMap<String, Any?>? = null,
     stop: (Throwable?) -> Boolean,
   ): Throwable? {
     var last: Throwable? = null
@@ -419,8 +422,8 @@ class SecretsTest {
       val ent = m.invoke(client, null) as? SdkEntity ?: continue
 
       for (op in listOf<(SdkEntity) -> Any?>(
-        { it.list(null, null) },
-        { it.load(mutableMapOf<String, Any?>("id" to "x"), null) },
+        { it.list(null, ctrl) },
+        { it.load(mutableMapOf<String, Any?>("id" to "x"), ctrl) },
       )) {
         try {
           op(ent)
@@ -1855,6 +1858,87 @@ class SecretsTest {
     println("secrets: auth off by " + (if (declared) "option" else "config") + ": " +
       sent.size + " request(s), " + sent.count(carries) + " credential(s), " +
       bought + " token(s)")
+  }
+
+  // A call passing its own credential header sends that value, as
+  // prepareAuth leaves it, in either case of the name: the feature neither
+  // replaces nor removes it, whatever the chain resolves, and its refusal
+  // buys no token.
+  @Test
+  fun theCallsOwnHeaderIsKept() {
+    Assumptions.assumeTrue("header" == CREDIN, "the credential travels in the $CREDIN")
+    var kept = 0
+    var sent = 0
+    for (spelled in listOf(CREDNAME, CREDNAME.replaceFirstChar { it.uppercase() })) {
+      for (chain in listOf("off", "empty", "resolved", "refused")) {
+        val w = Wire()
+        val client = when (chain) {
+          "off" -> RunnerSupport.extendedClient(keyed(map(
+            "base" to BASE,
+            "system" to map("fetch" to w.fetch),
+            "feature" to map("secrets" to map("active" to false)),
+          )))
+          "refused" -> {
+            w.apistatus = listOf(401, 200)
+            secretsClient(w, map("feature" to chainOpts(
+              TestProvider({ name -> if ("refresh_token" == name) "OWNREFRESH01" else null }, "refresh:test"),
+              map("name" to "refresh_token", "exchange" to map("active" to true)))))
+          }
+          else -> secretsClient(w, map("feature" to chainOpts(TestProvider(
+            { name -> if ("resolved" == chain && KEY == name) "CHAINKEY01" else null }, "chain:test"))))
+        }
+        driveEntityOpUntil(client, "reached the transport",
+          map("headers" to map(spelled to "OWN01"))) { 0 < w.api().size }
+        if ("refused" == chain) {
+          assertEquals("1 request(s), 1 token(s)", "${w.api().size} request(s), ${w.token().size} token(s)",
+            "header $spelled: a refusal of the call's own credential was retried: " + w.wire())
+        }
+        for (call in w.api()) {
+          sent++
+          val given = call.headers.filterKeys { CREDNAME == it.lowercase() }.values.toList()
+          assertEquals(listOf<Any?>("OWN01"), given,
+            "chain $chain, header $spelled: the call's own credential was not sent alone")
+          kept++
+        }
+      }
+    }
+    println("secrets: the call's own header kept on $kept of $sent request(s)")
+  }
+
+  // Under a scheme that signs, the signature is the credential: the feature
+  // places no header of its own beside it, so the key goes out only in the
+  // signature's own header.
+  @Test
+  fun aSigningSchemeSendsTheKeyInTheSignatureAlone() {
+    val scheme = RunnerSupport.schemeOf(null)
+    Assumptions.assumeTrue("hmac" == scheme?.get("kind"), "a client of these options does not sign")
+    val w = Wire()
+    val opts = RunnerSupport.credential("SIGNKEY01", "SIGNSECRET01", scheme)
+    opts["base"] = BASE
+    opts["system"] = map("fetch" to w.fetch)
+    opts["feature"] = map("secrets" to map("active" to true))
+    val signed = RunnerSupport.signed(RunnerSupport.atPath(opts))
+    val client = withSecrets { extend ->
+      val use = LinkedHashMap(signed)
+      if (extend) {
+        use["extend"] = mutableListOf<Any?>(SecretsFeature())
+      }
+      RunnerSupport.extendedClient(use)
+    }
+    val header = ((scheme?.get("hmac") as? Map<*, *>)?.get("header") as? String ?: "").lowercase()
+
+    driveEntityOp(client, w)
+
+    var beside = 0
+    for (call in w.api()) {
+      assertTrue(call.headers.keys.any { header == it.lowercase() },
+        "the request carries no signature in $header")
+      beside += call.headers.count { (key, value) ->
+        header != key.lowercase() &&
+          ("authorization" == key.lowercase() || (value?.toString() ?: "").contains("SIGNKEY01")) }
+    }
+    assertEquals(0, beside, "a header beside the signature carried the key")
+    println("secrets: signed ${w.api().size} request(s) in $header, $beside credential header(s) beside it")
   }
 
   // With the feature active the auth step leaves no mark, since the

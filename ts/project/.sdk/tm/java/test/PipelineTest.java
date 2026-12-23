@@ -908,20 +908,29 @@ public class PipelineTest {
     assertEquals(cred.pair() + authSent("K"), got[0]);
   }
 
-  @Test
-  public void prepareAuth_emptyCredentialDropsIt() {
-    Object[] got = authPlaced(authWith(List.of(""), fhMap("auth", authBlock("Bearer"))), "stale");
+  // Where no credential is placed, a header under the scheme's name is the
+  // caller's and goes out; a query or cookie credential is dropped.
+  static void assertLeft(Object[] got) {
+    AuthCred cred = authCredential();
+    if (cred != null && "headers".equals(cred.where()) && "".equals(cred.pair())) {
+      assertEquals("stale", got[0], "expected the caller's header kept");
+      return;
+    }
     assertFalse((Boolean) got[1], "expected the credential dropped");
   }
 
   @Test
-  public void prepareAuth_authSwitchedOffDropsTheCredential() {
-    Object[] got = authPlaced(authWith(List.of("K"), fhMap("auth", fhMap("active", false))), "stale");
-    assertFalse((Boolean) got[1], "expected the credential dropped");
+  public void prepareAuth_emptyCredentialPlacesNone() {
+    assertLeft(authPlaced(authWith(List.of(""), fhMap("auth", authBlock("Bearer"))), "stale"));
   }
 
   @Test
-  public void prepareAuth_missingCredentialOptionDropsTheCredential() {
+  public void prepareAuth_authSwitchedOffPlacesNoCredential() {
+    assertLeft(authPlaced(authWith(List.of("K"), fhMap("auth", fhMap("active", false))), "stale"));
+  }
+
+  @Test
+  public void prepareAuth_missingCredentialOptionPlacesNoCredential() {
     Map<String, Object> sdkopts = fhMap("auth", authBlock("Bearer"));
     Map<String, Object> options = RunnerSupport.atHome(plClient(authKeyed(sdkopts)).options());
     for (String id : RunnerSupport.slotIds(RunnerSupport.schemeOf(null))) {
@@ -929,8 +938,7 @@ public class PipelineTest {
       Assumptions.assumeFalse(value instanceof String && !"".equals(value),
           "SDK options carry a configured credential; case not reproducible here");
     }
-    Object[] got = authPlaced(sdkopts, "stale");
-    assertFalse((Boolean) got[1], "expected the credential dropped");
+    assertLeft(authPlaced(sdkopts, "stale"));
   }
 
   // HTTP Basic joins the user with a password, which may be empty (RFC 7617):
@@ -951,8 +959,8 @@ public class PipelineTest {
       assertEquals(c[1], authPlaced(authWith((List<Object>) c[0], auth), null)[0],
           String.valueOf(c[0]));
     }
-    assertFalse((Boolean) authPlaced(authWith(List.of("", "S"), auth), "stale")[1],
-        "a blank user should drop the credential");
+    assertEquals("stale", authPlaced(authWith(List.of("", "S"), auth), "stale")[0],
+        "a blank user should place no credential");
   }
 
   // --- makePoint: allow.op ---------------------------------------------------

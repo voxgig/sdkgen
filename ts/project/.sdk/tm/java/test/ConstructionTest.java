@@ -7,6 +7,7 @@ package JAVAPACKAGE.sdktest;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -825,13 +826,13 @@ public class ConstructionTest {
     Assumptions.assumeFalse(keylessConfigured(options, scheme),
         "keyless: skipped, this SDK's config sets a credential");
 
-    // What the transport was given last, by lower-cased name.
+    // The headers the transport was given last, as spelled.
     Map<String, String> given = new LinkedHashMap<>();
     Utility.FetcherFn fetcher = (ctx, fullurl, fetchdef) -> {
       given.clear();
       if (fetchdef.get("headers") instanceof Map) {
         for (Map.Entry<String, Object> header : ((Map<String, Object>) fetchdef.get("headers")).entrySet()) {
-          given.put(header.getKey().toLowerCase(Locale.ROOT), String.valueOf(header.getValue()));
+          given.put(header.getKey(), String.valueOf(header.getValue()));
         }
       }
       Map<String, Object> res = new LinkedHashMap<>();
@@ -895,8 +896,10 @@ public class ConstructionTest {
       return;
     }
 
-    // The caller's own header under the scheme's name, its first letter upper
-    // case: where it went out, the refusal names no option.
+    // The caller's own header under the scheme's name, in lower case and with
+    // its first letter upper case: it goes out where the client places no
+    // credential and gives way to the one it places, the transport is given
+    // one spelling, and the refusal names no option.
     Map<String, Object> auth = scheme != null && Helpers.toMapAny(scheme.get("auth")) != null
         ? Helpers.toMapAny(scheme.get("auth")) : Helpers.toMapAny(options.get("auth"));
     if (auth == null) {
@@ -910,26 +913,38 @@ public class ConstructionTest {
       System.out.println("keyless: 401 with the caller's own header: none, the scheme places no header");
       return;
     }
-    String own = lower.substring(0, 1).toUpperCase(Locale.ROOT) + lower.substring(1);
     int sent = 0;
+    int replaced = 0;
     int read = 0;
-    int removed = 0;
-    for (boolean off : new boolean[] {false, true}) {
-      Map<String, Object> set = fhMap("headers", fhMap(own, "OWN01"));
-      if (off) {
-        set.put("auth", fhMap("active", false));
-      }
-      String said = answer.apply(set);
-      if ("OWN01".equals(given.get(lower))) {
-        sent++;
-        assertEquals(bare, said, own + " went out, yet the refusal reads: " + said);
+    for (String own : List.of(lower, lower.substring(0, 1).toUpperCase(Locale.ROOT) + lower.substring(1))) {
+      for (int shape = 0; shape < 3; shape++) {
+        Map<String, Object> set = fhMap("headers", fhMap(own, "OWN01"));
+        if (1 == shape) {
+          set.put("auth", fhMap("active", false));
+        }
+        if (2 == shape) {
+          set.putAll(keys);
+        }
+        String said = answer.apply(set);
+        List<String> values = new ArrayList<>();
+        for (Map.Entry<String, String> header : given.entrySet()) {
+          if (lower.equals(header.getKey().toLowerCase(Locale.ROOT))) {
+            values.add(header.getValue());
+          }
+        }
+        assertEquals(1, values.size(), own + ", shape " + shape + ": " + given.keySet());
+        if (2 == shape) {
+          assertNotEquals("OWN01", values.get(0), own + " was not replaced by the credential");
+          replaced++;
+        } else {
+          assertEquals("OWN01", values.get(0), own + ", shape " + shape + " did not go out");
+          sent++;
+        }
+        assertEquals(bare, said, own + ", shape " + shape + ": " + said);
         read++;
-      } else {
-        removed++;
-        assertTrue(needs.isEmpty() || said.startsWith(bare + ": "), said);
       }
     }
-    System.out.println("keyless: 401 with the caller's own header: sent " + sent + ", bare " + read
-        + (0 < removed ? ", removed " + removed : ""));
+    System.out.println("keyless: 401 with the caller's own header: sent " + sent + ", replaced " + replaced
+        + ", bare " + read);
   }
 }
