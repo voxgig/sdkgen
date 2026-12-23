@@ -12,16 +12,16 @@ main: kit: feature: netsim: {
   config: {
     options: {
       active: *false | boolean
-      latency: { min: 0, max: 0 }
-      failTimes: 0
-      failStatus: 503
-      failEvery: 0
-      errorTimes: 0
-      rateLimitTimes: 0
-      retryAfter: 0
-      failRate: 0
-      seed: 1
-      offline: false
+      latency: { min: *0 | number, max: *0 | number }
+      failTimes: *0 | number
+      failStatus: *503 | number
+      failEvery: *0 | number
+      errorTimes: *0 | number
+      rateLimitTimes: *0 | number
+      retryAfter: *0 | number
+      failRate: *0 | number
+      seed: *1 | number
+      offline: *false | boolean
     }
 
     # TYPES for the options whose kind the default cannot state.

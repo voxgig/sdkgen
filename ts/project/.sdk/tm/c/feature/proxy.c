@@ -202,14 +202,11 @@ static void proxy_init(Feature* f, Context* ctx, voxgig_value* options) {
 
   char* url = strdup(fopt_str(options, "url", ""));
 
-  // rust: fopt_str_list returns None when "noProxy" is not a list.
-  bool present = false;
   char** raw = NULL;
   size_t raw_len = 0;
   {
     voxgig_value* v = getp(options, "noProxy");
     if (voxgig_is_list(v)) {
-      present = true;
       voxgig_list* l = voxgig_as_list(v);
       raw = (char**)malloc(sizeof(char*) * (l->len > 0 ? l->len : 1));
       for (size_t i = 0; i < l->len; i++) {
@@ -226,17 +223,16 @@ static void proxy_init(Feature* f, Context* ctx, voxgig_value* options) {
       const char* names[] = {"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"};
       url = first_env(names, 4);
     }
-    if (!present) {
+    if (raw_len == 0) {
       const char* names[] = {"NO_PROXY", "no_proxy"};
       char* np = first_env(names, 2);
       if (np[0] != '\0') {
-        present = true;
+        free(raw);
         raw = split_commas(np, &raw_len);
       }
       free(np);
     }
   }
-  (void)present;
 
   // Final noProxy = trim each and drop empties.
   char** final_np = (char**)malloc(sizeof(char*) * (raw_len > 0 ? raw_len : 1));

@@ -1,5 +1,5 @@
 import { test, describe } from 'node:test'
-import { ok, strictEqual } from 'node:assert'
+import { deepStrictEqual, ok, strictEqual } from 'node:assert'
 
 import Path from 'node:path'
 
@@ -103,6 +103,41 @@ describe('feature defaults', () => {
     const readme = flat(section(out['ts/README.md'], '## Features'))
     ok(!readme.includes('on by default'), 'no feature named on')
     ok(flat(section(out['ts/REFERENCE.md'], '#### `log`')).includes('Inactive by default'), 'log off')
+  })
+
+  test('a list a project sets replaces the bundled default whole', async () => {
+    const features = ['test', 'cache', 'debug', 'idempotency', 'paging', 'retry', 'streaming']
+    const held = async (extra: string) => {
+      const config = (await generate(['js'], features, extra))['js/src/Config.js']
+      const list = (feature: string, option: string) => {
+        const block = config.slice(config.search(new RegExp('^ +' + feature + ': +\\{$', 'm')))
+        const at = block.indexOf('"' + option + '": [')
+        ok(0 <= at, feature + '.' + option + ': no list in the config')
+        return JSON.parse(block.slice(block.indexOf('[', at), block.indexOf(']', at) + 1))
+      }
+      return {
+        cache: list('cache', 'methods'), redact: list('debug', 'redact'),
+        methods: list('idempotency', 'methods'), ops: list('idempotency', 'ops'),
+        paging: list('paging', 'ops'), statuses: list('retry', 'statuses'),
+        streaming: list('streaming', 'ops'),
+      }
+    }
+    deepStrictEqual(await held(''), {
+      cache: ['GET'],
+      redact: ['authorization', 'cookie', 'set-cookie', 'api-key', 'apikey', 'x-api-key', 'idempotency-key'],
+      methods: ['POST', 'PUT', 'PATCH', 'DELETE'], ops: ['create', 'update', 'remove'],
+      paging: ['list'], statuses: [408, 425, 429, 500, 502, 503, 504], streaming: ['list'],
+    })
+    const set = (feature: string, options: string) =>
+      `main: kit: feature: ${feature}: config: options: { ${options} }\n`
+    deepStrictEqual(await held(
+      set('cache', "methods: ['HEAD']") + set('debug', "redact: ['cookie']") +
+      set('idempotency', "methods: ['POST'], ops: []") + set('paging', "ops: ['load']") +
+      set('retry', 'statuses: [503]') + set('streaming', 'ops: []')
+    ), {
+      cache: ['HEAD'], redact: ['cookie'], methods: ['POST'], ops: [],
+      paging: ['load'], statuses: [503], streaming: [],
+    })
   })
 
   test('with every feature off, the lead-in names none on, and no retries or cache', async () => {

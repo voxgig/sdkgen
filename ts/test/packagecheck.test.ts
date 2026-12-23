@@ -110,7 +110,10 @@ function editModel(
   dir: string, kind: string, name: string, edit: (src: string) => string,
 ) {
   const file = modelFile(dir, kind, name)
-  Fs.writeFileSync(file, edit(String(Fs.readFileSync(file, 'utf8'))))
+  const src = String(Fs.readFileSync(file, 'utf8'))
+  const edited = edit(src)
+  ok(src !== edited, 'the edit found nothing to change in ' + name + '.aontu')
+  Fs.writeFileSync(file, edited)
 }
 
 
@@ -493,7 +496,7 @@ describe('package check — a feature option with no default', () => {
 
   const withOption = (decl: string) => (dir: string) =>
     editModel(dir, 'feature', 'retry', (src: string) =>
-      src.replace('      retries: 2\n', '      retries: 2\n      ' + decl + '\n'))
+      src.replace('      retries: *2 | number\n', (line: string) => line + '      ' + decl + '\n'))
 
   test('is reported as required, not as a parse failure', () => {
     const report = check(withOption('product: string'))

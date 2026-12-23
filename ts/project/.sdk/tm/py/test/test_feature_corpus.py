@@ -564,6 +564,41 @@ def _missing_feature(kase, have):
     return None
 
 
+# The first option a case sets that the model switched off: one retired, or a
+# feature's own, which validation refuses. The case is skipped too. It may name
+# the option by the key the feature's source reads.
+def _missing_option(kase):
+    given = set()
+
+    def visit(node, prefix):
+        for key, value in node.items() if isinstance(node, dict) else []:
+            given.add(prefix + key)
+            visit(value, prefix + key + ".")
+
+    feature = kase.get("feature")
+    visit(kase.get("options"), "")
+    visit(feature, "feature.")
+    for item in feature if isinstance(feature, list) else []:
+        visit(item, "feature.{}.".format(item.get("name")))
+
+    def off(entry):
+        return entry.get("retired") is not None or (
+            entry.get("feature") is not None and not entry.get("active"))
+
+    def names(id, entry):
+        return {id, entry["path"], "feature.{}.{}".format(entry.get("feature"), entry.get("key"))}
+
+    return next((id for id in sorted(OPTION)
+                 if off(OPTION[id]) and given & names(id, OPTION[id])), None)
+
+
+# Every case of a section was skipped, each for the reason printed: this SDK
+# lacks what they need, which is no failure of it.
+def _inert(section):
+    print("{}: inert (this SDK can drive none of its cases)".format(section))
+    pytest.skip("this SDK can drive no {} case".format(section))
+
+
 # A binary slot the corpus can drive: the first read slot, by entity then
 # slot name, whose entity can also write one. `#SLOT1` names it, and `#MEDIA`
 # is the media type its read declares.
@@ -745,6 +780,11 @@ def _run_binary(cases):
     ran = 0
     failed = []
     for raw in cases:
+        off = _missing_option(raw)
+        if off is not None:
+            print('skip "{}": needs the {} option, which this SDK does not have'.format(
+                raw.get("name"), off))
+            continue
         kase = _resolve(_translated(raw), {"#SLOT1": ref["slot"], "#MEDIA": ref["media"]})
         label = kase.get("name")
         ran += 1
@@ -753,9 +793,10 @@ def _run_binary(cases):
         except Exception as err:
             msg = str(err)
             failed.append(msg if msg.startswith(str(label)) else "{}: {}".format(label, msg))
+    if 0 == ran:
+        _inert("feature.binary")
     print("feature.binary: ran {} of {} case(s) against slot {}".format(
         ran, len(cases), json.dumps(ref["slot"])))
-    assert ran > 0, "every feature.binary case was skipped"
     assert not failed, "feature.binary: {} case(s) failed:\n  {}".format(
         len(failed), "\n  ".join(failed))
 
@@ -857,9 +898,8 @@ class TestFeatureCorpus:
         # The strict check belongs where the corpus is CONTROLLED: sdkgen's own
         # end-to-end lane supplies one and requires the cases to actually run.
         if _load_corpus().get("feature") is None:
-            pytest.skip("this project's test.json has no `feature` section "
-                        "- recompile the corpus (create-sdkgen "
-                        ".sdk/test/feature/) to run these cases")
+            pytest.skip("this project's test.json has no `feature` section - re-scaffold the "
+                        "project with the current create-sdkgen to add it")
 
     def test_sdk_has_an_operation_the_corpus_can_drive(self):
         # With every operation needing an argument there is nothing to drive:
@@ -943,6 +983,11 @@ class TestFeatureCorpus:
                 print('skip "{}": needs the {} feature, which this SDK does not generate'.format(
                     raw.get("name"), missing))
                 continue
+            off = _missing_option(raw)
+            if off is not None:
+                print('skip "{}": needs the {} option, which this SDK does not have'.format(
+                    raw.get("name"), off))
+                continue
 
             tokens = {}
             for i in range(need):
@@ -978,21 +1023,22 @@ class TestFeatureCorpus:
             print("feature.{}: inert (every case needs a feature this SDK does not generate: {})".format(
                 name, ", ".join(sorted(set(absent)))))
             pytest.skip("every {} case needs a feature this SDK was generated without".format(name))
+        if 0 == ran:
+            _inert("feature." + name)
 
         # Say how many ran. A partial run is legitimate (an SDK with one
         # operation skips the cases needing two) but it should be visible
         # rather than inferred from a green tick.
         print("feature.{}: ran {} of {} case(s) against {} operation(s)".format(
             name, ran, len(cases), len(ops)))
-        assert ran > 0, "every feature.{} case was skipped".format(name)
         assert not failed, "feature.{}: {} case(s) failed:\n  {}".format(
             name, len(failed), "\n  ".join(failed))
 
 
     def test_corpus_carries_an_option_section(self):
         if _load_corpus().get("option") is None:
-            pytest.skip("this project's test.json has no `option` section - recompile the "
-                        "corpus to run its cases")
+            pytest.skip("this project's test.json has no `option` section - re-scaffold the "
+                        "project with the current create-sdkgen to add it")
 
     # A case needing an option this SDK does not have (#WAS, #RETIRED,
     # #REQUIRED) skips by name, and a section whose every case does is inert.
@@ -1027,6 +1073,11 @@ class TestFeatureCorpus:
                 print('skip "{}": needs the {} feature, which this SDK does not generate'.format(
                     raw.get("name"), missing))
                 continue
+            off = _missing_option(raw)
+            if off is not None:
+                print('skip "{}": needs the {} option, which this SDK does not have'.format(
+                    raw.get("name"), off))
+                continue
 
             tokens = dict(options)
             for i in range(need):
@@ -1044,7 +1095,8 @@ class TestFeatureCorpus:
             print("option.{}: inert (every case needs an option this SDK does not have: {})".format(
                 name, ", ".join(sorted(set(lacking)))))
             pytest.skip("every option.{} case needs an option this SDK does not have".format(name))
+        if 0 == ran:
+            _inert("option." + name)
         print("option.{}: ran {} of {} case(s)".format(name, ran, len(cases)))
-        assert ran > 0, "every option.{} case was skipped".format(name)
         assert not failed, "option.{}: {} case(s) failed:\n  {}".format(
             name, len(failed), "\n  ".join(failed))

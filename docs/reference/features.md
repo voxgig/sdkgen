@@ -86,6 +86,13 @@ with `main: kit: feature: <name>: config: options: active: true`, which the
 bundled default `*false | boolean` gives way to. An added but inactive
 feature is not even instantiated: it costs nothing.
 
+The project's own model changes any other default the same way, and a list
+it sets replaces the bundled list whole:
+
+```aontu
+main: kit: feature: retry: config: options: { retries: 5, statuses: [503] }
+```
+
 Every key is checked against the feature's declared options when the
 client is constructed. A key the feature does not declare, such as a
 misspelled `retires`, refuses construction with an error that names it. A
@@ -734,7 +741,7 @@ repeatedly.
 | `active` | `false` | Enable the feature. |
 | `ttl` | `5000` | Freshness window in ms; a response's `max-age` can shorten it. |
 | `max` | `256` | Maximum entries in this client's store before eviction. |
-| `methods` | `['GET']` | Methods eligible for caching. |
+| `methods` | `['GET']` | Methods eligible for caching. An empty list caches nothing. |
 | `now()` | `Date.now` | Injectable clock. |
 
 ```ts
@@ -832,9 +839,9 @@ the transport to honour.
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
-| `url` | `''` | Proxy URL, e.g. `http://proxy.internal:8080`. |
+| `url` | `''` | Proxy URL, e.g. `http://proxy.internal:8080`. Where it is empty, the environment names the proxy with `env` on, and there is none with it off. |
 | `env` | `false` | Read `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` (either case). |
-| `bypass` | `[]` | Hosts reached without the proxy, as a list. |
+| `bypass` | `[]` | List of the hosts reached without the proxy. Where it is empty, `NO_PROXY` names them with `env` on. |
 | `agent(proxyUrl, url)` | none | Factory returning a transport-specific agent or dispatcher. |
 
 ```ts
@@ -1203,8 +1210,8 @@ operation name is in `ops`.
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
 | `header` | `'Idempotency-Key'` | Header name. |
-| `methods` | `['POST', 'PUT', 'PATCH', 'DELETE']` | Methods treated as mutating. |
-| `ops` | `['create', 'update', 'remove']` | Operation names treated as mutating. |
+| `methods` | `['POST', 'PUT', 'PATCH', 'DELETE']` | Methods treated as mutating. An empty list names none. |
+| `ops` | `['create', 'update', 'remove']` | Operation names treated as mutating. An empty list names none. |
 | `keygen()` | random 24-char | Injectable key generation. |
 
 ```ts
@@ -1276,7 +1283,7 @@ the record holds:
 | `start` | `1` | First page number. |
 | `next` | `'auto'` | How a body `next` is read: `'auto'`, `'cursor'` or `'url'`. |
 | `limit` | unset | Page size to send. Omitted entirely when unset. |
-| `ops` | `['list']` | Operation names treated as list operations. |
+| `ops` | `['list']` | Operation names treated as list operations. An empty list names none, so nothing is paged. |
 | `variable.after` | `'after'` | GraphQL variable carrying the cursor. |
 | `variable.first` | `'first'` | GraphQL variable carrying the page size. |
 
@@ -1347,7 +1354,7 @@ streaming is enabled.
 | `active` | `false` | Enable the feature. |
 | `chunk.size` | `0` | Yield batches of this size. `0` yields single items. |
 | `chunk.delay` | `0` | Ms between chunks, for simulating paced delivery in tests. |
-| `ops` | `['list']` | Operation names that get a stream. |
+| `ops` | `['list']` | Operation names that get a stream. An empty list names none. |
 | `sleep(ms)` | `setTimeout` | Injectable wait. |
 
 ```ts
@@ -1650,14 +1657,29 @@ always refreshed: it identifies this call, so a stale one would be wrong.
 Logs at every pipeline stage, with the operation, spec, and context
 attached, after [secret redaction](../explanation/secret-redaction.md): the
 credential in the spec's headers is masked before the record reaches the
-logger. The logger is the `logger` option if given, else a built-in logger
-that writes one JSON line per record to standard output, with the level
-numbers 10 (`trace`) to 60 (`fatal`). A supplied logger needs an `info`
-method, which the feature calls with each cleaned record; to log through
-pino, pass `logger: pino()`. The feature builds a record only for a line the
-logger writes. It asks a supplied logger's `isLevelEnabled` method, as pino's,
-or else reads the `level` the logger exposes, and calls a logger that has
-neither for every record. In Go it asks the `*slog.Logger`'s handler.
+logger. The logger is the `logger` option if given, else a built-in logger.
+Both are what the language offers:
+
+| Target | The built-in logger writes | `logger` takes |
+| --- | --- | --- |
+| `ts`, `js` | one JSON line per record on standard output, with the level numbers 10 (`trace`) to 60 (`fatal`) | an object whose `info` method is called with the record; to log through pino, pass `logger: pino()` |
+| `go` | a line of `slog` text on standard error | a `*slog.Logger` |
+| `java`, `kotlin`, `scala` | a line through the `java.util.logging` logger named after the SDK's class, as `AcmeSDK.log` | a `java.util.logging.Logger` |
+| `py`, `lua` | `[INFO] hook=PrePoint op=list` on standard error | a dict or table whose `info` function is called with the line |
+| `rb` | the same line | an object with `puts`, such as an `IO` |
+| `php` | the same line | an open stream, or a callable given the line |
+| `perl` | the same line | a file handle, or a code reference given the line |
+| `csharp`, `swift` | `level=INFO name=log msg=hook hook=PrePoint …` on standard error | a function given the level, the message and the record's fields |
+| `rust`, `c`, `zig` | `name=log hook=PrePoint op=list spec=…` on standard error | a function value given the record |
+| `cpp` | `AcmeSDK.log INFO: hook=PrePoint op=list …` on standard error | a function value given the level and the record |
+| `elixir` | `[INFO]` and the record as JSON on standard error | a function of the record, or a map whose `info` is one |
+| `clojure`, `ocaml` | `[INFO] hook=PrePoint op=list` and the record as JSON on standard error | a function of the record; in `clojure` also a map whose `info` is one |
+
+The feature builds a record only for a line the built-in logger writes. It
+asks a supplied logger too, where the logger can answer: in `ts` and `js`
+through its `isLevelEnabled` method, as pino's, or else the `level` it
+exposes, in `go` through its handler, and in `java`, `kotlin` and `scala`
+through `isLoggable`. Every other supplied logger is called for every record.
 
 **Seam:** every lifecycle, entity-state and pipeline hook.
 

@@ -527,9 +527,16 @@ Rules:
   test-model` in a scaffolded project) and copy back only the changed
   sections — create-sdkgen's `test/corpus.test.ts` fails on drift between the
   two.
-- **The corpus has two families.** `primary/` pins the utility functions;
-  `feature/` pins FEATURE behaviour, driven through a real generated SDK by
-  each target's `test/feature/Corpus.test.*`. Feature cases use the ARRAY form
+- **The corpus has three families.** `primary/` pins the utility functions;
+  `feature/` pins FEATURE behaviour, and `option/` what a client does with its
+  own options (one named by its id, a required one, one moved or retired),
+  both driven through a real generated SDK by each target's
+  `test/feature/Corpus.test.*`. An option case names the option a project
+  moved, retired or requires by a token (`#WAS` and `#NOW`, `#RETIRED`,
+  `#REQUIRED`) the runner reads from the generated option table. A case that
+  needs what this SDK lacks (an operation, a feature, an option) skips, by
+  name, and a section left with none to run is inert, by name; neither fails.
+  Feature cases use the ARRAY form
   of `options.feature` (position is add-order, and add-order is nesting order),
   and the tokens `#OP1`/`#OP2` for two operations the runner discovers from
   the client — no case may name an entity. Where the feature's generated

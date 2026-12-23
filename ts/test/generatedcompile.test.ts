@@ -4347,7 +4347,7 @@ echo get_class($client->ContactsField(null)), ' ',
 
 const CORPUS_FEATURES = [
   'test', 'log', 'cost', 'netsim', 'retry', 'cache', 'timeout', 'ratelimit', 'paging',
-  'streaming', 'metrics', 'rbac', 'debug', 'telemetry', 'hmac',
+  'streaming', 'metrics', 'rbac', 'debug', 'telemetry', 'hmac', 'idempotency',
 ]
 
 
@@ -5896,10 +5896,12 @@ describe('the binary corpus section runs from a generated SDK', () => {
 })
 
 
-// An SDK whose every operation is a load: a feature that acts on a list alone
-// has nothing to act on there, while the other sections run in full.
-const LISTLESS_MODEL = ['gauge', 'meter'].map((name) => {
+// An SDK whose every operation is a load, of the whole route or of one record.
+const loadOnlyModel = (byId: boolean) => ['gauge', 'meter'].map((name) => {
   const flow = 'Basic' + name[0].toUpperCase() + name.slice(1) + 'Flow'
+  const args = !byId ? '{}' :
+    '{ params: [{ k: "param", n: "id", or: "id", r: true, t: "`$STRING`", ex: "s01" }] }'
+  const route = '{ lit: "' + name + '" }' + (byId ? ', { var: "id" }' : '')
   return `
 main: kit: entity: ${name}: {
   alias: field: {}
@@ -5908,7 +5910,7 @@ main: kit: entity: ${name}: {
   field: { id: { name: "id", kind: "field", type: "\`$STRING\`", required: true } }
   fields: { "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" } }
   op: load: { name: "load", points: [ {
-    g: {}, m: "GET", o: "/${name}", s: [{ lit: "${name}" }]
+    g: ${args}, m: "GET", o: "/${name}${byId ? '/{id}' : ''}", s: [${route}]
     t: { req: "\`reqdata\`", res: "\`body\`" }
     rs: { kind: "json", media: "application/json" }
   } ] }
@@ -5918,6 +5920,16 @@ main: kit: flow: ${flow}: { entity: "${name}", kind: "basic", name: "${flow}", s
 `
 }).join('')
 
+// A feature that acts on a list alone has nothing to act on there. The project
+// switched these options off, so each case that sets one is skipped, by name, under
+// the key the feature's source reads, which need not be the option's id.
+const LISTLESS_OFF: Record<string, string> = {
+  'feature.retry.delay.max': 'maxDelay', 'feature.retry.statuses': 'statuses',
+}
+const LISTLESS_MODEL = loadOnlyModel(false) + Object.keys(LISTLESS_OFF)
+  .map((id) => `main: kit: option: '${id}': active: false\n`).join('')
+const listlessOff = (kase: any) => Object.keys(LISTLESS_OFF)
+  .find((id) => kase.feature.some((f: any) => 'retry' === f.name && LISTLESS_OFF[id] in f))
 const LISTLESS_INERT = ['paging', 'streaming']
 const LISTLESS_RUN = ['metrics', 'retry']
 
@@ -5925,6 +5937,25 @@ function noOpLine(name: string, ops: string): RegExp {
   return new RegExp('feature\\.' + name + ': inert \\(this SDK has no usable operation the feature ' +
     'acts on: ' + ops + '\\)')
 }
+
+// The runner's output against an SDK generated from a model; undefined where
+// this machine cannot run it.
+async function corpusOutput(
+  t: any, lane: CorpusLane, sdkroot: string, model: string,
+): Promise<string | undefined> {
+  await generateTo(lane.target, sdkroot, entityOnly(model), CORPUS_FEATURES)
+  const cmd = lane.command()
+  if (null == cmd) {
+    t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+    return undefined
+  }
+  const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+  ok(null == notready, lane.target + ': ' + notready)
+  const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+  ok(ran.ok, lane.target + ': the feature corpus FAILED:\n' + failedTail(ran.out))
+  return ran.out
+}
+
 
 describe('the feature corpus runs from an SDK with no list operation', () => {
 
@@ -5946,26 +5977,86 @@ describe('the feature corpus runs from an SDK with no list operation', () => {
   for (const lane of CORPUS_LANES) {
     test(lane.target + ': with no list operation, a section whose feature acts on lists alone is inert',
       async (t) => {
-        const sdkroot = Path.join(tmp, lane.target)
-        await generateTo(lane.target, sdkroot, entityOnly(LISTLESS_MODEL), CORPUS_FEATURES)
-        const cmd = lane.command()
-        if (null == cmd) return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
-        const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
-        ok(null == notready, lane.target + ': ' + notready)
-        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
-        ok(ran.ok, lane.target + ': the feature corpus FAILED:\n' + failedTail(ran.out))
+        const out = await corpusOutput(t, lane, Path.join(tmp, lane.target), LISTLESS_MODEL)
+        if (null == out) return
 
         for (const name of LISTLESS_INERT) {
-          ok(noOpLine(name, 'list').test(ran.out) && !ranLine(name).test(ran.out),
-            lane.target + ': the runner did not say that feature.' + name + ' is inert:\n' + tail(ran.out))
+          ok(noOpLine(name, 'list').test(out) && !ranLine(name).test(out),
+            lane.target + ': the runner did not say that feature.' + name + ' is inert:\n' + tail(out))
         }
         for (const name of LISTLESS_RUN) {
           const cases = CORPUS_FIXTURE.feature[name].basic.set
-            .filter((c: any) => SKIPPED_CASE !== c.name).length
-          const counted = ran.out.match(ranLine(name))
+            .filter((c: any) => SKIPPED_CASE !== c.name)
+          const off = cases.filter((c: any) => null != listlessOff(c))
+          const counted: RegExpMatchArray | null = out.match(ranLine(name))
           t.diagnostic(lane.target + ': ' + (counted?.[0] ?? 'feature.' + name + ': not run'))
-          strictEqual(Number(counted?.[1]), cases,
-            lane.target + ': the runner did not run every feature.' + name + ' case:\n' + tail(ran.out))
+          strictEqual(Number(counted?.[1]), cases.length - off.length,
+            lane.target + ': the runner did not run every feature.' + name + ' case:\n' + tail(out))
+          for (const kase of off) {
+            ok(out.replaceAll('\\"', '"').includes('skip "' + kase.name + '": needs the ' +
+              listlessOff(kase) + ' option, which this SDK does not have'),
+              lane.target + ': the runner did not skip "' + kase.name + '", which sets an option ' +
+              'that is off:\n' + tail(out))
+          }
+        }
+      })
+  }
+})
+
+
+// Where every operation needs an argument, no case that calls one can run:
+// each section says so, and the suite passes. A case that builds no client
+// still runs.
+const ARGFUL_REFUSED = {
+  name: 'an option of the wrong type is refused where this SDK sets it',
+  options: { headers: 'corpus' },
+  refused: 'to be map, but found string: corpus',
+}
+
+describe('the feature corpus runs from an SDK whose every operation needs an argument', () => {
+
+  let tmp = ''
+  const undriven = ['metrics', 'retry']
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-argful-'))
+    const testdir = Path.join(tmp, '.sdk', 'test')
+    Fs.mkdirSync(testdir, { recursive: true })
+    const only = (name: string) => CORPUS_FIXTURE.feature[name].basic.set
+      .filter((c: any) => null == c.refused)
+    const feature = Object.fromEntries(['paging', ...undriven]
+      .map((name) => [name, { basic: { set: only(name) } }]))
+    const option = { ...OPTION_CASES,
+      rename: { basic: { set: [...OPTION_CASES.rename.basic.set, ARGFUL_REFUSED] } } }
+    Fs.writeFileSync(Path.join(testdir, 'test.json'), JSON.stringify({ feature, option }, null, 2))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  for (const lane of CORPUS_LANES) {
+    test(lane.target + ': with every operation needing an argument, a section no case can run is inert',
+      async (t) => {
+        const out = await corpusOutput(t, lane, Path.join(tmp, lane.target), loadOnlyModel(true))
+        if (null == out) return
+
+        ok(noOpLine('paging', 'list').test(out),
+          lane.target + ': the runner did not say that feature.paging is inert:\n' + tail(out))
+        for (const name of undriven) {
+          ok(out.includes('feature.' + name + ': inert (this SDK can drive none of its cases)') &&
+            !ranLine(name).test(out),
+            lane.target + ': the runner did not say that feature.' + name + ' is inert:\n' + tail(out))
+        }
+
+        if (!OPTION_RUNNERS.includes(lane.target)) return
+        const counted = out.match(optionRanLine('rename'))
+        t.diagnostic(lane.target + ': ' + (counted?.[0] ?? 'option.rename: not run'))
+        strictEqual(counted?.[1] + ' of ' + counted?.[2], '1 of 3',
+          lane.target + ': the runner did not run the option case that builds no client:\n' + tail(out))
+        for (const name of ['was', 'required']) {
+          ok(optionInertLine(name, OPTION_LANE[name] as string[]).test(out),
+            lane.target + ': the runner did not say that option.' + name + ' is inert:\n' + tail(out))
         }
       })
   }
@@ -8538,6 +8629,13 @@ const CORPUS_FIXTURE: { feature: Record<string, any>, option: Record<string, any
             out: { hit: 1, miss: 1 },
           },
           {
+            name: 'an empty methods list caches nothing',
+            feature: [{ name: 'cache', active: true, ttl: 10000, methods: [] }],
+            op: [{ op: '#OP1' }, { op: '#OP1' }],
+            sent: [{}, {}],
+            out: {},
+          },
+          {
             name: 'a write drops the cached reads of its entity',
             feature: [{ name: 'cache', active: true, ttl: 10000 }],
             op: [{ op: '#READ' }, { op: '#WRITE' }, { op: '#READ' }],
@@ -8595,9 +8693,41 @@ const CORPUS_FIXTURE: { feature: Record<string, any>, option: Record<string, any
         ],
       },
     },
+    idempotency: {
+      basic: {
+        set: [
+          {
+            name: 'an empty methods list leaves the operations keyed',
+            feature: [{ name: 'idempotency', active: true, methods: [] }],
+            op: [{ op: '#WRITE' }, { op: '#READ' }],
+            out: { issued: 1 },
+          },
+          {
+            name: 'an empty ops list leaves the methods keyed',
+            feature: [{ name: 'idempotency', active: true, ops: [] }],
+            op: [{ op: '#WRITE' }, { op: '#READ' }],
+            out: { issued: 1 },
+          },
+          {
+            name: 'with both lists empty no request is keyed',
+            feature: [{ name: 'idempotency', active: true, methods: [], ops: [] }],
+            op: [{ op: '#WRITE' }],
+            sent: [{ headers: { 'Idempotency-Key': null } }],
+            out: {},
+          },
+        ],
+      },
+    },
     paging: {
       basic: {
         set: [
+          {
+            name: 'an empty ops list pages nothing',
+            feature: [{ name: 'paging', active: true, ops: [] }],
+            op: [{ op: '#OP1' }],
+            sent: [{ query: {} }],
+            out: {},
+          },
           {
             name: 'a snake_case body flag is read',
             feature: [{ name: 'paging', active: true }],

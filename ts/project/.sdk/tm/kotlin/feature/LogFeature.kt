@@ -61,7 +61,7 @@ class LogFeature : BaseFeature("log", "0.0.1", true) {
   private fun loghook(hook: String, ctx: Context, level: String) {
     val logger = this.logger ?: return
     val at = levelOf(level)
-    if (at.intValue() < this.floor.intValue()) return
+    if (at.intValue() < this.floor.intValue() || !logger.isLoggable(at)) return
 
     val msg = StringBuilder("hook=$hook")
 

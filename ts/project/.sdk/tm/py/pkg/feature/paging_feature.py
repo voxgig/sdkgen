@@ -306,7 +306,9 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
         self.client._paging = {"last": paging}
 
     def _is_list(self, ctx):
-        ops = self.options.get("ops") or ["list"]
+        ops = self.options.get("ops")
+        if ops is None:
+            ops = ["list"]
         opname = ctx.op.name if ctx.op is not None else None
         return opname in ops
 

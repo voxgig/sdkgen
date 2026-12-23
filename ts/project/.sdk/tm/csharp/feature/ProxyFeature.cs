@@ -56,7 +56,7 @@ public class ProxyFeature : BaseFeature
             {
                 _target = FirstEnv("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy");
             }
-            if (noProxy == null)
+            if (noProxy == null || noProxy.Count == 0)
             {
                 var np = FirstEnv("NO_PROXY", "no_proxy");
                 if (np != "")

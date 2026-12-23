@@ -1080,6 +1080,24 @@ let () =
         let h = make_client ~server:srv ~base:"http://api.test" [("proxy", jo [("url", Str "http://proxy:8080"); ("noProxy", ja [Str "api.test"])])] in
         ignore (op h ~op:"load" ());
         check "no proxy" (is_nullish (getp (fd calls) "proxy")));
+    test "proxy.from_env_fills_an_empty_option" (fun () ->
+        let vars = [("HTTPS_PROXY", "http://env-proxy:8080"); ("NO_PROXY", "api.test")] in
+        let prev = List.map (fun (k, _) -> (k, Option.value (Sys.getenv_opt k) ~default:"")) vars in
+        List.iter (fun (k, v) -> Unix.putenv k v) vars;
+        Fun.protect ~finally:(fun () -> List.iter (fun (k, v) -> Unix.putenv k v) prev) (fun () ->
+            let route no_proxy =
+              let (srv, calls) = recording_server () in
+              let h = make_client ~server:srv ~base:"http://api.test"
+                  [("proxy", jo [("fromEnv", Bool true); ("url", Str ""); ("noProxy", ja no_proxy)])] in
+              ignore (op h ~op:"load" ());
+              getp (fd calls) "proxy" in
+            check "NO_PROXY" (is_nullish (route []));
+            check_vstr "HTTPS_PROXY" (route [Str "other.test"]) "http://env-proxy:8080"));
+    test "proxy.an_empty_url_is_no_url" (fun () ->
+        let (srv, calls) = recording_server () in
+        let h = make_client ~server:srv [("proxy", jo [("url", Str ""); ("noProxy", ja [])])] in
+        ignore (op h ~op:"load" ());
+        check "no proxy" (is_nullish (getp (fd calls) "proxy")));
     test "proxy.no_url_noop" (fun () ->
         let (srv, calls) = recording_server () in
         let h = make_client ~server:srv [("proxy", empty_map ())] in

@@ -13,10 +13,10 @@ main: kit: feature: proxy: {
     options: {
       active: *false | boolean
       # proxy URL, e.g. 'http://proxy.internal:8080' ('' = use env when fromEnv)
-      url: ''
+      url: *'' | string
       # read HTTPS_PROXY / HTTP_PROXY / NO_PROXY from the environment
-      fromEnv: false
-      # hosts that bypass the proxy
+      fromEnv: *false | boolean
+      # hosts that bypass the proxy ([] = use NO_PROXY when fromEnv)
       noProxy: []
     }
   }

@@ -946,9 +946,10 @@ Example (`ts/project/.sdk/model/feature/log.aontu`):
 
 ```jsonic
 main: kit: feature: log: {
-  title: "Structured request and response logging"
+  title: "Logging"
+  description: "Structured request and response logging"
   active: true
-  config: options: active: true
+  config: options: active: *false | boolean
   hook: {
     PreRequest:  active: true
     PreResponse: active: true
@@ -956,6 +957,9 @@ main: kit: feature: log: {
   }
 }
 ```
+
+The two `active` keys differ. The first puts the feature in the generated SDK,
+and `config: options: active` says whether a client starts with it on.
 
 ### The `station` feature's options
 
@@ -1155,6 +1159,13 @@ A project changes such a record by its id, as it would a client option's:
 
 ```aontu
 main: kit: option: 'feature.retry.jitter': active: false
+```
+
+Its `default` is the exception, because the client starts from the feature's
+`config.options`. Set the default there:
+
+```aontu
+main: kit: feature: retry: config: options: retries: 5
 ```
 
 A feature receives its options keyed as its source reads them, wherever a

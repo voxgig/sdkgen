@@ -1568,6 +1568,44 @@ static void proxy_bypassesNoProxyHosts() {
   ASSERT_TRUE(getp(rec->fetchdef(0), "proxy").is_undef(), "expected noProxy bypass");
 }
 
+// MinGW declares neither setenv nor unsetenv.
+static void proxyEnv(const char* key, const char* val) {
+#ifdef _WIN32
+  _putenv_s(key, val);
+#else
+  if (*val) setenv(key, val, 1); else unsetenv(key);
+#endif
+}
+
+static void proxy_fromEnvFillsAnEmptyOption() {
+  if (!have({"proxy"})) return;
+  proxyEnv("HTTPS_PROXY", "http://env-proxy:8080");
+  proxyEnv("NO_PROXY", "api.test");
+  auto route = [](const Value& noProxy) {
+    auto rec = std::make_shared<FhRecorder>();
+    FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
+    auto h = fhMake(server, {FF(std::make_shared<ProxyFeature>(),
+        fhMap({{"fromEnv", Value(true)}, {"url", Value("")}, {"noProxy", noProxy}}))});
+    h->op(fhOp("load"));
+    return getp(rec->fetchdef(0), "proxy");
+  };
+  Value empty = route(vlist());
+  Value listed = route(vlist({Value("other.test")}));
+  proxyEnv("HTTPS_PROXY", "");
+  proxyEnv("NO_PROXY", "");
+  ASSERT_TRUE(empty.is_undef(), "an empty noProxy reads NO_PROXY");
+  ASSERT_EQ_VAL(listed, Value("http://env-proxy:8080"), "an empty url reads HTTPS_PROXY");
+}
+
+static void proxy_anEmptyUrlIsNoUrl() {
+  if (!have({"proxy"})) return;
+  auto rec = std::make_shared<FhRecorder>();
+  FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
+  auto h = fhMake(server, {FF(std::make_shared<ProxyFeature>(), fhMap({{"url", Value("")}, {"noProxy", vlist()}}))});
+  h->op(fhOp("load"));
+  ASSERT_TRUE(getp(rec->fetchdef(0), "proxy").is_undef(), "an empty url must not route");
+}
+
 static void proxy_noUrlIsNoop() {
   if (!have({"proxy"})) return;
   auto rec = std::make_shared<FhRecorder>();
@@ -1975,6 +2013,8 @@ int main() {
 
   T_RUN(proxy_routesThroughProxy);
   T_RUN(proxy_bypassesNoProxyHosts);
+  T_RUN(proxy_fromEnvFillsAnEmptyOption);
+  T_RUN(proxy_anEmptyUrlIsNoUrl);
   T_RUN(proxy_noUrlIsNoop);
   T_RUN(proxy_inactiveDoesNotWrap);
 

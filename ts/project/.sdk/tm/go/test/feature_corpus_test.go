@@ -1297,14 +1297,18 @@ func fcRunBinary(t *testing.T, cases []any) {
 		if nil == given {
 			continue
 		}
+		if off := fcMissingOption(given); "" != off {
+			t.Logf("skip %q: needs the %s option, which this SDK does not have", given["name"], off)
+			continue
+		}
 		kase, _ := fcResolve(fcTranslated(given), tokens).(map[string]any)
 		ran++
 		failed = append(failed, fcRunBinaryCase(kase, ref)...)
 	}
-	t.Logf("feature.binary: ran %d of %d case(s) against slot %q", ran, len(cases), ref.slot)
 	if 0 == ran {
-		t.Fatalf("every feature.binary case was skipped")
+		fcInert(t, "feature.binary")
 	}
+	t.Logf("feature.binary: ran %d of %d case(s) against slot %q", ran, len(cases), ref.slot)
 	for _, msg := range failed {
 		t.Errorf("%s", msg)
 	}
@@ -1350,6 +1354,44 @@ func fcMissingFeature(kase map[string]any, have map[string]bool) string {
 		}
 	}
 	return ""
+}
+
+// fcMissingOption is the first option a case sets that the model switched off:
+// one retired, or a feature's own, which validation refuses. The case is
+// skipped too. It may name the option by the key the feature's source reads.
+func fcMissingOption(kase map[string]any) string {
+	given := map[string]bool{}
+	var visit func(node any, prefix string)
+	visit = func(node any, prefix string) {
+		m, _ := node.(map[string]any)
+		for key, val := range m {
+			given[prefix+key] = true
+			visit(val, prefix+key+".")
+		}
+	}
+	visit(kase["options"], "")
+	visit(kase["feature"], "feature.")
+	list, _ := kase["feature"].([]any)
+	for _, item := range list {
+		m, _ := item.(map[string]any)
+		visit(item, fmt.Sprintf("feature.%v.", m["name"]))
+	}
+	first := ""
+	for id, opt := range core.OPTION {
+		off := nil != opt.Retired || ("" != opt.Feature && !opt.Active)
+		set := given[id] || given[opt.Path] || given["feature."+opt.Feature+"."+opt.Key]
+		if off && set && ("" == first || id < first) {
+			first = id
+		}
+	}
+	return first
+}
+
+// fcInert says that every case of a section was skipped, each for the reason
+// logged: this SDK lacks what they need, which is no failure of it.
+func fcInert(t *testing.T, section string) {
+	t.Logf("%s: inert (this SDK can drive none of its cases)", section)
+	t.Skipf("this SDK can drive no %s case", section)
 }
 
 // fcAbsent names, sorted, the features the cases compose that this SDK does
@@ -1506,7 +1548,7 @@ func TestFeatureCorpus(t *testing.T) {
 func fcFeatureSections(t *testing.T, spec map[string]any) {
 	featureSection := getSpec(spec, "feature")
 	if featureSection == nil {
-		t.Skip("this project's test.json has no `feature` section - recompile the corpus (create-sdkgen .sdk/test/feature/) to run these cases")
+		t.Skip("this project's test.json has no `feature` section - re-scaffold the project with the current create-sdkgen to add it")
 	}
 
 	ops := fcUsableOps(2, nil)
@@ -1527,10 +1569,9 @@ func fcFeatureSections(t *testing.T, spec map[string]any) {
 	actionOp, actionName, hasAction := fcUsableAction()
 	altOp, altAccept, hasAlt := fcUsableAlt()
 
-	// With every operation needing an argument there is nothing to drive:
-	// skip and say so, as the clean test does, rather than fail.
+	// Not a skip: each section says for itself whether it can run.
 	if len(ops) == 0 {
-		t.Skip("no declared operation completes against a plain 200 with no arguments (each needs a path parameter or a body); nothing for the corpus to drive")
+		t.Log("no declared operation completes against a plain 200 with no arguments (each needs a path parameter or a body); nothing for the corpus to drive")
 	}
 
 	featureCorpusNames := make([]string, 0, len(featureSection))
@@ -1570,7 +1611,7 @@ func fcFeatureSections(t *testing.T, spec map[string]any) {
 			if acts != nil {
 				acting = fcUsableOps(2, acts)
 			}
-			if len(acting) == 0 {
+			if acts != nil && len(acting) == 0 {
 				t.Logf("feature.%s: inert (this SDK has no usable operation the feature acts on: %s)",
 					name, strings.Join(acts, ", "))
 				t.Skipf("this SDK has no usable operation the %s feature acts on", name)
@@ -1613,6 +1654,11 @@ func fcFeatureSections(t *testing.T, spec map[string]any) {
 				if missing := fcMissingFeature(kase, have); missing != "" {
 					t.Logf("skip %q: needs the %s feature, which this SDK does not generate",
 						kase["name"], missing)
+					continue
+				}
+				if off := fcMissingOption(kase); "" != off {
+					t.Logf("skip %q: needs the %s option, which this SDK does not have",
+						kase["name"], off)
 					continue
 				}
 
@@ -1673,7 +1719,7 @@ func fcFeatureSections(t *testing.T, spec map[string]any) {
 						name, strings.Join(absent, ", "))
 					t.Skipf("every %s case needs a feature this SDK was generated without", name)
 				}
-				t.Fatalf("every feature.%s case was skipped", name)
+				fcInert(t, "feature."+name)
 			}
 			// Say how many ran. A partial run is legitimate (an SDK with one
 			// operation skips the cases needing two) but it should be visible
@@ -1746,7 +1792,7 @@ func fcOptionTokens() map[string]string {
 func fcOptionSections(t *testing.T, spec map[string]any) {
 	optionSection := getSpec(spec, "option")
 	if optionSection == nil {
-		t.Skip("this project's test.json has no `option` section - recompile the corpus to run its cases")
+		t.Skip("this project's test.json has no `option` section - re-scaffold the project with the current create-sdkgen to add it")
 	}
 
 	ops := fcUsableOps(2, nil)
@@ -1799,6 +1845,11 @@ func fcOptionSections(t *testing.T, spec map[string]any) {
 						kase["name"], missing)
 					continue
 				}
+				if off := fcMissingOption(kase); "" != off {
+					t.Logf("skip %q: needs the %s option, which this SDK does not have",
+						kase["name"], off)
+					continue
+				}
 
 				tokens := map[string]string{}
 				for tok, val := range options {
@@ -1822,10 +1873,10 @@ func fcOptionSections(t *testing.T, spec map[string]any) {
 					name, strings.Join(toks, ", "))
 				t.Skipf("every option.%s case needs an option this SDK does not have", name)
 			}
-			t.Logf("option.%s: ran %d of %d case(s)", name, ran, len(cases))
 			if 0 == ran {
-				t.Fatalf("every option.%s case was skipped", name)
+				fcInert(t, "option."+name)
 			}
+			t.Logf("option.%s: ran %d of %d case(s)", name, ran, len(cases))
 		})
 	}
 }

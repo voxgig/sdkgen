@@ -306,8 +306,8 @@ A generated feature corpus runner that skipped every case of a section,
 because each composes a feature the SDK does not generate, failed the
 section. It now prints `feature.<name>: inert (every case needs a feature
 this SDK does not generate: <features>)` and skips it, so an SDK generated
-with `timeout` and without `netsim` passes its own suite. Running no case
-for any other reason still fails.
+with `timeout` and without `netsim` passes its own suite. Until 5.1.0,
+running no case for any other reason still failed.
 A section for a feature the SDK does not generate at all prints
 `feature.<name>: inert (this SDK does not generate the feature)` instead,
 and skips the same way.
@@ -5338,6 +5338,82 @@ six passed without reading the file. Each example now has a record under the
 values it passes, and in all seven a file example that ends in a `404` fails
 the test. If a component of your own writes a file example, let it pass the
 values that the generated example passes.
+
+### Read the proxy from the environment in every target
+
+With `env` on, the `proxy` feature reads `HTTPS_PROXY` or `HTTP_PROXY` where
+its `url` is empty, and `NO_PROXY` where its `bypass` is. Only `go`, `py`,
+`lua` and `elixir` read all three. The other targets took the defaults of
+those two options for a value the caller had set:
+
+| Target | Did not read |
+| --- | --- |
+| `ts`, `js`, `php`, `java`, `kotlin`, `scala`, `csharp`, `swift`, `rust`, `c`, `cpp`, `zig` | `NO_PROXY` |
+| `ocaml` | `HTTPS_PROXY` and `HTTP_PROXY` |
+| `rb`, `perl`, `clojure` | any of the three |
+
+So a client with `env` on now reaches a host that `NO_PROXY` names without the
+proxy, and in `rb`, `perl`, `clojure` and `ocaml` it finds the proxy the
+environment names. An option you set still comes before the environment.
+
+A client whose `proxy` feature is on and names no proxy now leaves each request
+as it is. In `ts`, `js`, `py`, `rb`, `perl`, `elixir`, `ocaml` and `clojure` it
+put an empty proxy on the request and called your `agent` function with an
+empty address.
+
+### Expect an empty `methods` or `ops` list to name none
+
+Five feature options are lists that name what the feature acts on: `methods` of
+`cache`, `methods` and `ops` of `idempotency`, and `ops` of `paging` and
+`streaming`. In `go`, `py` and `elixir` an empty one was read as the option's
+default, so `methods: []` still cached each `GET`. It now names none, as in
+every other target. Leave the option out where you want its default.
+
+### Change a feature's defaults in your own model
+
+A project can now set any default of a bundled feature under
+`main: kit: feature: <name>: config: options:` in its own model, and a list
+it sets replaces the bundled list whole. Before, generation stopped with
+`Cannot unify values` on nearly every number, string and boolean set there,
+the `active` of `binary` included.
+
+A list was worse, because nothing said that it had no effect: one that
+matched the start of the bundled list was read as the bundled list. A model
+that sets `statuses: [408, 425]` for `retry`, for example, now retries those
+two alone. If your model sets a list for `cache`, `debug`, `idempotency`,
+`retry` or `secrets`, check that it names everything you want.
+
+### Pass a `logger` to the `log` feature in `zig`
+
+The `zig` target ignored the `log` feature's `logger` option and wrote its line
+to standard error. A function you pass as `logger` now receives each record
+instead, cleaned of secrets as the line is, and at every `level`, as in the
+other targets.
+
+In `java`, `kotlin` and `scala` the feature asks a logger you supply whether it
+writes the record's level before it builds the record, so a logger that you
+have turned down costs a call nothing.
+[The `log` feature's reference](../reference/features.md#log) lists what
+`logger` takes in each target.
+
+### Read a corpus section as inert where no case of it can run
+
+The feature corpus of `ts`, `js`, `go`, `py`, `rb`, `php`, `perl` and `java`
+failed in two kinds of SDK that have nothing wrong with them. One is an SDK
+whose every operation needs an argument, such as a path parameter, so the
+runner has no call to make. The other is an SDK whose project switched an
+option off that a case sets, as `main: kit: option: 'feature.retry.jitter':
+active: false` does. Such a case is now skipped with a line that names what it
+needs, and a section left with no case to run says so:
+
+```text
+skip "a transient failure is retried until the transport answers": needs the feature.retry.jitter option, which this SDK does not have
+feature.retry: inert (this SDK can drive none of its cases)
+```
+
+Where a project's compiled corpus has no `feature` or `option` section, the
+runner's skip now says how to get one: re-scaffold the project with the current
+create-sdkgen.
 
 ## Constructors in Go, Rust, Zig and C return an error
 

@@ -20,9 +20,6 @@ const LEVEL_SILENT = ['warn', 'error', 'fatal', 'silent']
 // ts and js refuse a level no logger has; every other target reads it as info.
 const LEVEL_REFUSES = ['ts', 'js']
 
-// The zig log feature reads no `logger` option.
-const LEVEL_NO_LOGGER = ['zig']
-
 // Each fires once in a load, whatever else a target's entity fires.
 const LEVEL_STAGES = ['PrePoint', 'PreSpec', 'PreRequest', 'PreResponse', 'PreResult']
 
@@ -72,8 +69,7 @@ function levelFailures(target: string, out: string): string[] {
         (0 === want.length ? 'not none' : 'not one per stage') + ': ' + lines.join())
     }
   }
-  const supplied = LEVEL_NO_LOGGER.includes(target) ? null : LEVEL_STAGES.length
-  if (null == supplied ? null != found.supplied : !(supplied <= (found.supplied ?? 0))) {
+  if ((found.supplied ?? 0) < LEVEL_STAGES.length) {
     fails.push('a caller\'s logger took ' + found.supplied + ' record(s) from a silent client')
   }
   return fails
@@ -498,11 +494,11 @@ import XCTest
 @testable import DemoSdk
 
 final class LevelProbeTest: XCTestCase {
-  func client(_ level: String?, _ logger: ((String, String, VMap) -> Void)?) -> DemoSDK {
+  func client(_ level: String?, _ logger: ((String, String, VMap) -> Void)?) throws -> DemoSDK {
     let log = vm(("active", .bool(true)))
     if let level = level { log.entries["level"] = .string(level) }
     if let logger = logger { log.entries["logger"] = .nat(logger) }
-    return DemoSDK.testSDK(
+    return try DemoSDK.testSDK(
       vm(("entity", .map(vm(("cat", .map(vm(("c1", .map(vm(("title", .string("one")))))))))))),
       vm(("feature", .map(vm(("log", .map(log)))))))
   }
@@ -515,14 +511,14 @@ final class LevelProbeTest: XCTestCase {
     let cases: [(String, String?, String?)] = [${cases('nil', '(', ')')}]
     for (name, level, other) in cases {
       mark("begin " + name)
-      let sdk = client(level, nil)
-      if let other = other { _ = client(other, nil) }
+      let sdk = try client(level, nil)
+      if let other = other { _ = try client(other, nil) }
       _ = try sdk.Cat().load(vm(("id", .string("c1"))), nil)
       mark("end " + name)
     }
 
     var taken = 0
-    let sdk = client("silent", { _, _, _ in taken += 1 })
+    let sdk = try client("silent", { _, _, _ in taken += 1 })
     _ = try sdk.Cat().load(vm(("id", .string("c1"))), nil)
     mark("supplied \(taken)")
   }
@@ -732,9 +728,16 @@ const sdk = @import("sdk");
 const h = sdk.h;
 const Value = sdk.Value;
 
-fn client(level: ?[]const u8) *sdk.DemoSDK {
+fn take(count: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+    const taken: *usize = @ptrCast(@alignCast(count));
+    taken.* += 1;
+    return h.vnull();
+}
+
+fn client(level: ?[]const u8, logger: Value) *sdk.DemoSDK {
     const log = h.jo(&.{.{ "active", h.vbool(true) }});
     if (level) |name| h.setp(log, "level", h.vstr(name));
+    if (logger == .function) h.setp(log, "logger", logger);
     const seed = h.jo(&.{.{ "cat", h.jo(&.{.{ "c1", h.jo(&.{.{ "title", h.vstr("one") }}) }}) }});
     return sdk.test_sdk(h.jo(&.{.{ "entity", seed }}), h.jo(&.{.{ "feature", h.jo(&.{.{ "log", log }}) }}));
 }
@@ -743,14 +746,19 @@ test "level probe" {
     const cases = [_][3]?[]const u8{ ${cases('null', '.{ ', ' }')} };
     for (cases) |c| {
         std.debug.print("level-probe: begin {s}\n", .{c[0].?});
-        const db = client(c[1]);
-        if (c[2]) |other| _ = client(other);
+        const db = client(c[1], h.vnull());
+        if (c[2]) |other| _ = client(other, h.vnull());
         switch (db.cat(Value{ .null = {} }).load(h.jo(&.{.{ "id", h.vstr("c1") }}), h.omap())) {
             .ok => {},
             .err => return error.LoadFailed,
         }
         std.debug.print("level-probe: end {s}\n", .{c[0].?});
     }
+
+    var taken: usize = 0;
+    const silent = client("silent", h.callable(@ptrCast(&taken), take));
+    _ = silent.cat(Value{ .null = {} }).load(h.jo(&.{.{ "id", h.vstr("c1") }}), h.omap());
+    std.debug.print("level-probe: supplied {d}\n", .{taken});
 }
 `
 

@@ -100,11 +100,10 @@ defmodule ProjectName.Feature.Streaming do
     opname in ops
   end
 
-  # Struct list node -> plain Elixir list; nil/empty -> default.
+  # Struct list node -> plain Elixir list; anything else -> default.
   defp opt_list(v, default) do
     cond do
-      v == nil -> default
-      S.islist(v) and S.isempty(v) -> default
+      S.islist(v) and S.isempty(v) -> []
       S.islist(v) -> Enum.map(0..(S.size(v) - 1), fn i -> S.getelem(v, i) end)
       true -> default
     end

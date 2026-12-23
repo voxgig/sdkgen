@@ -1535,6 +1535,44 @@ public class FeatureTest {
     assertNull(rec.fetchdef(0).get("proxy"), "expected noProxy bypass");
   }
 
+  // A JVM cannot set its own environment, so the probe runs in a child JVM.
+  @Test
+  public void proxy_fromEnvFillsAnEmptyOption() throws Exception {
+    assumeFeatures("proxy");
+    ProcessBuilder pb = new ProcessBuilder(
+        ProcessHandle.current().info().command().orElse("java"),
+        "-Xmx" + Runtime.getRuntime().maxMemory() / 1048576 + "m", "-XX:+UseSerialGC",
+        "-XX:TieredStopAtLevel=1",
+        "-cp", System.getProperty("java.class.path"), FeatureTest.class.getName());
+    pb.environment().put("HTTPS_PROXY", "http://env-proxy:8080");
+    pb.environment().put("NO_PROXY", "api.test");
+    pb.redirectError(ProcessBuilder.Redirect.INHERIT);
+    Process proc = pb.start();
+    String out = new String(proc.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+    assertEquals(0, proc.waitFor(), out);
+    assertEquals("[] null\n[other.test] http://env-proxy:8080\n", out);
+  }
+
+  public static void main(String[] args) {
+    for (List<Object> noProxy : List.of(List.<Object>of(), List.<Object>of("other.test"))) {
+      FhRecorder rec = new FhRecorder();
+      FhHarness h = fhMake(rec::fetch, fhF(new ProxyFeature(), fhMap(
+          "fromEnv", true, "url", "", "noProxy", new ArrayList<>(noProxy))));
+      h.op(fhOp("load"));
+      System.out.print(noProxy + " " + rec.fetchdef(0).get("proxy") + "\n");
+    }
+  }
+
+  @Test
+  public void proxy_anEmptyUrlIsNoUrl() {
+    assumeFeatures("proxy");
+    FhRecorder rec = new FhRecorder();
+    FhHarness h = fhMake(rec::fetch, fhF(new ProxyFeature(), fhMap(
+        "url", "", "noProxy", new ArrayList<>())));
+    h.op(fhOp("load"));
+    assertNull(rec.fetchdef(0).get("proxy"), "an empty url must not route");
+  }
+
   @Test
   public void proxy_noUrlIsNoop() {
     assumeFeatures("proxy");

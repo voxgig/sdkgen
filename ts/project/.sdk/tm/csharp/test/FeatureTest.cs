@@ -2164,6 +2164,50 @@ public class FeatureProxyTest
     }
 
     [Fact]
+    public void FromenvFillsAnEmptyOption()
+    {
+        if (Fh.SkipWithout("proxy")) return;
+        var vars = new[] { ("HTTPS_PROXY", "http://env-proxy:8080"), ("NO_PROXY", "api.test") };
+        var prev = vars.Select(v => (v.Item1, Environment.GetEnvironmentVariable(v.Item1))).ToList();
+        foreach (var (key, value) in vars) Environment.SetEnvironmentVariable(key, value);
+        try
+        {
+            foreach (var (noProxy, expected) in new (List<object?>, string?)[]
+                { (new(), null), (new() { "other.test" }, "http://env-proxy:8080") })
+            {
+                var rec = new FhRecorder();
+                var h = Fh.Make(rec.Fetch, (new ProxyFeature(), new Dictionary<string, object?>
+                {
+                    ["fromEnv"] = true,
+                    ["url"] = "",
+                    ["noProxy"] = noProxy,
+                }));
+                h.Op(new FhOpSpec { Op = "load" });
+                rec.Fetchdef(0).TryGetValue("proxy", out var proxy);
+                Assert.Equal(expected, proxy);
+            }
+        }
+        finally
+        {
+            foreach (var (key, value) in prev) Environment.SetEnvironmentVariable(key, value);
+        }
+    }
+
+    [Fact]
+    public void AnEmptyUrlIsNoUrl()
+    {
+        if (Fh.SkipWithout("proxy")) return;
+        var rec = new FhRecorder();
+        var h = Fh.Make(rec.Fetch, (new ProxyFeature(), new Dictionary<string, object?>
+        {
+            ["url"] = "",
+            ["noProxy"] = new List<object?>(),
+        }));
+        h.Op(new FhOpSpec { Op = "load" });
+        Assert.False(rec.Fetchdef(0).ContainsKey("proxy"), "an empty url must not route");
+    }
+
+    [Fact]
     public void NoUrlIsNoop()
     {
         if (Fh.SkipWithout("proxy")) return;
