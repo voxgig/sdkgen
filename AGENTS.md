@@ -269,7 +269,7 @@ Four consequences you must hold when changing anything in `ts/src/action/`:
    `model/<kind>/<name>.aontu` or "what a valid name looks like", there is
    already a function for it.
 4. **A package may still ship `.aon`; a project may not.** aontu reads only
-   `.aontu` (the peer range is `>=0.75.0`), and packages rename on their own
+   `.aontu` (every release the peer range admits), and packages rename on their own
    schedule. So a SOURCE item resolves as `<name>.aontu`, else
    `<name>.aon` (`definitionPathAny`), and installs as `<name>.aontu` with
    its `.aon` includes renamed, including package includes
