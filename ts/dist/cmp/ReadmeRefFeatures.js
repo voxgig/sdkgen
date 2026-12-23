@@ -43,8 +43,8 @@ wraps whatever is already installed${ordered ?
             '. This SDK fixes that order in its own\ncatalog rather than taking it from the caller.'}
 
 ${(features.some((f) => 'cost' === f.name) && features.some((f) => 'cache' === f.name)) ?
-            `That decides behaviour, not just sequence. \\\`cost\\\` activated before \\\`cache\\\`
-sits inside it, so a response served from the cache never reaches \\\`cost\\\` and is
+            `That decides behaviour, not just sequence. \`cost\` activated before \`cache\`
+sits inside it, so a response served from the cache never reaches \`cost\` and is
 correctly charged nothing; reverse them and every cache hit is billed for money
 that was never spent.
 ` : `That decides behaviour, not just sequence: a feature that short-circuits the
@@ -65,8 +65,9 @@ ${f.title}.
         ReadmeRefFeatureOptions({ feature: f });
         (0, jostraca_1.Content)(`**Usage**
 
-Set \`feature.${f.name}.active\` to true in the client options${0 < f.options.length ?
-            ', and override any option above in the same entry' : ''}. Every option keeps
+${f.on ? `\`${f.name}\` is on by default. Set \`feature.${f.name}.active\` to false in the client options
+to switch it off${0 < f.options.length ? ', or override any option above in the same entry' : ''}.` :
+            `Set \`feature.${f.name}.active\` to true in the client options${0 < f.options.length ? ', and override any option above in the same entry' : ''}.`} Every option keeps
 its default unless you name it.
 
 **Considerations**

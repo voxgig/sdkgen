@@ -5129,6 +5129,15 @@ since 4.65.0, and no target README mentioned it:
 "Error handling" section of each target README now gives that ending, and
 says that a signed request gets none. The SDK itself does not change.
 
+### Read how to switch off a feature that is on by default
+
+This affects an SDK whose model switches a feature on by default, with
+`main: kit: feature: <name>: config: options: active: true`. The README told
+the reader to set `feature.<name>.active` to enable that feature, and the
+REFERENCE to set it to true. Both now say that the feature is on by default,
+and how to switch it off. The "Ordering" section of a REFERENCE that covers
+both `cost` and `cache` no longer prints a backslash before their names.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

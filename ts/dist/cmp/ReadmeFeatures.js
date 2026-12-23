@@ -34,7 +34,7 @@ configured behaves exactly as if ${one ? 'it did not exist' : 'none of them exis
 This SDK ships ${features.length} optional feature${one ? '' : 's'}.
 ${state}
 
-Activate a feature by name in the \`feature\` client option:
+${0 === off ? 'Configure' : 'Activate'} a feature by name in the \`feature\` client option:
 
 | Feature | What it does |
 |---|---|
@@ -75,7 +75,10 @@ ${f.title}.
         if (0 < f.options.length || 0 < f.extras.length) {
             ReadmeFeatureOptions({ feature: f });
         }
-        (0, jostraca_1.Content)(`Set \`feature.${f.name}.active\` to enable it${0 < f.options.length || 0 < f.extras.length ? ', then override any of the options above' : ''}.
+        const above = 0 < f.options.length || 0 < f.extras.length;
+        (0, jostraca_1.Content)(`${f.on ? `\`${f.name}\` is on by default. Set \`feature.${f.name}.active\` to \`false\` to
+switch it off${above ? ', or override any of the options above' : ''}.` :
+            `Set \`feature.${f.name}.active\` to enable it${above ? ', then override any of the options above' : ''}.`}
 
 `);
         if (f.wraps) {

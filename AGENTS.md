@@ -944,8 +944,8 @@ too. `test/lanes.test.ts` guards all of this and the workflows' wiring.
 The text guard regenerates the documentation, with a docs-only Root that
 follows the plan facts, under every single-switch variation of the model:
 each target, feature, entity and operation removed, the empty and lone state
-of each kind, each auth and server shape, each document phase off, a target
-at the root and one out of tree. The variations come from the compiled
+of each kind, the features on by default, each auth and server shape, each
+document phase off, a target at the root and one out of tree. The variations come from the compiled
 fixture; none is listed by hand, and the fixture's entity names are opaque
 tokens so a mention scan cannot mistake `console` or `record` for prose. It
 reports:
@@ -959,7 +959,8 @@ reports:
   and survives verbatim in a sibling's.
 - `marker`: a `$$path$$` that never fired, outside a code span.
 - `starts-off`: a sentence saying features start off ("inactive until",
-  "off by default", "opt-in") that covers a feature whose `fact.on` is true.
+  "off by default", "opt-in"), or telling the reader to switch one on ("to
+  enable"), that covers a feature whose `fact.on` is true.
   A sentence covers the features it names; with "other" or "rest", every
   feature but those its paragraph names as on; else those its heading names;
   else every feature the document's target carries.
