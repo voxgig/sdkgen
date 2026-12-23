@@ -117,6 +117,29 @@ describe('doctor', () => {
   })
 
 
+  test('a superseded path naming {entity} stands for one per entity of the model', async () => {
+    const project = await addedProject()
+    project.actx.model.main[KIT].entity = {
+      moon: { name: 'moon', active: false },
+      planet: { name: 'planet' },
+    }
+    project.actx.model.main[KIT].target.go.superseded = ['test/{entity}_old_test.go']
+    for (const name of ['moon', 'planet', 'star']) {
+      write(project, '../go/test/' + name + '_old_test.go', '// ' + name + '\n')
+    }
+
+    const report = await check(project)
+    strictEqual(report.ok, false, 'a superseded leftover must fail the check')
+    deepStrictEqual(report.superseded.map((p: string) => p.split(/[\\/]/).pop()),
+      ['moon_old_test.go', 'planet_old_test.go'])
+
+    await action_doctor(['doctor', 'prune'], project.actx)
+    deepStrictEqual(['moon', 'planet', 'star']
+      .filter((name) => project.fs.existsSync(Path.join(ROOT, '../go/test/' + name + '_old_test.go'))),
+    ['star'], 'prune must delete the file of each entity and no other')
+  })
+
+
   test('a model file nothing includes is a finding', async () => {
     const project = await addedProject()
 

@@ -322,10 +322,16 @@ let () = test "concurrent requests on one test-mode client keep every record" (f
       Printf.printf "test mode: kept %d of %d records\n%!" kept (width * made);
       check_int "records kept" kept (width * made))
 
+let generates (name : string) : bool =
+  match Sdk_helpers.getpath_s (Sdk_config.shared_config ()) ("feature." ^ name) with
+  | Map _ -> true
+  | _ -> false
+
 (* A cache that keeps nothing passes each request by, and its eviction ends
  * at an empty store, which it does holding the cache's lock. *)
 let () = test "requests pass a cache that keeps nothing" (fun () ->
     match first_lister () with
+    | _ when not (generates "cache") -> print_endline "cache: skipped, this SDK lacks the cache feature"
     | None -> print_endline "cache: skipped, no entity of this SDK lists"
     | Some entname ->
       let cl = feature_client (Some ("cache", Sdk_helpers.jo [("active", Bool true); ("max", Num 0.)])) "" in
@@ -395,11 +401,8 @@ let signing_client (scheme : string) (fetch : value) : sdk_client =
 (* Rounds of first requests at once, each on a new client: the requests of a
  * client buy one token between them, and each is resolved and signed once. *)
 let () = test "concurrent first requests buy one token and are each signed once" (fun () ->
-    let has name = match Sdk_helpers.getpath_s (Sdk_config.shared_config ()) ("feature." ^ name) with
-      | Map _ -> true
-      | _ -> false in
     match first_lister (), hmac_scheme () with
-    | _ when not (has "hmac" && has "secrets") ->
+    | _ when not (generates "hmac" && generates "secrets") ->
       print_endline "signing: skipped, this SDK lacks the hmac or the secrets feature"
     | _, None -> print_endline "signing: skipped, this SDK declares no hmac scheme"
     | None, _ -> print_endline "signing: skipped, no entity of this SDK lists"
@@ -433,11 +436,8 @@ let contains (text : string) (part : string) : bool =
  * make one purchase between them and each fails with its error, and the first
  * request after it buys again. *)
 let () = test "concurrent first requests share one failed purchase" (fun () ->
-    let has name = match Sdk_helpers.getpath_s (Sdk_config.shared_config ()) ("feature." ^ name) with
-      | Map _ -> true
-      | _ -> false in
     match first_lister (), hmac_scheme () with
-    | _ when not (has "hmac" && has "secrets") ->
+    | _ when not (generates "hmac" && generates "secrets") ->
       print_endline "purchase: skipped, this SDK lacks the hmac or the secrets feature"
     | _, None -> print_endline "purchase: skipped, this SDK declares no hmac scheme"
     | None, _ -> print_endline "purchase: skipped, no entity of this SDK lists"

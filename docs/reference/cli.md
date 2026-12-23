@@ -187,7 +187,7 @@ Sixteen categories:
 | **below the floor** | The copy record dates an item's copies from before 4.23.0, the oldest release whose copies the generator builds. Commit, then run `target add <t> --force`. |
 | **unreadable** | A copied model file that does not compile, so the model leaves its item out without an error. Model files copied before 1.3.18 use `//` comments, which the compiler does not read. Commit, then run `target add <t> --force`. |
 | **unresolved** | A declared target, feature or edition whose source is not installed, so its copies cannot be compared. Install the package it names. Until then its files are not reported as stale, and `target add` keeps an active feature's files rather than pruning them. |
-| **superseded** | Generated output that a target's model names as retired (`superseded`) and that is still on disk beside `.sdk/`. `doctor prune` deletes it. |
+| **superseded** | Generated output that a target's model names as retired (`superseded`) and that is still on disk beside `.sdk/`. A path naming `{entity}` stands for one path per entity of the model. `doctor prune` deletes it. |
 | **orphan model** | A file under `.sdk/model/` that no entry point includes, so nothing reads it. Either restore the include that went missing, or review it with `doctor prune --orphans`. |
 | **untested** | An active SDK target in a model with no active `test` feature, which its generated tests and test mode need. `generate` refuses the model; `target add <t>` installs the feature. |
 | **additive** | A project-owned component that the scaffold never shipped and no add copied. Reported, never a failure — this is the supported way to extend a target (see `registerComponent`). |

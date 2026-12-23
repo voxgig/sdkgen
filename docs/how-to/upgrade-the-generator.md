@@ -2006,8 +2006,11 @@ SDK's test targets needs no change. The entity and direct tests of a `rust`
 SDK now build as one test target, `entity`. Until now cargo built each of
 their files as a target of its own, with a link of its own. The files keep
 their names and move from `tests/` to `tests/entity/`, beside a generated
-`tests/entity/main.rs` that declares each one as a module, and regeneration
-removes the old files. A test's name now starts with its module, so `cargo
+`tests/entity/main.rs` that declares each one as a module. A regeneration
+can leave the old files in `tests/`, where cargo still builds them; from
+5.0.0 `doctor` reports them, as
+[Delete the `rust` entity tests left under `tests/`](#delete-the-rust-entity-tests-left-under-tests)
+describes. A test's name now starts with its module, so `cargo
 test` reports `planet_entity_test::planet_entity_basic` where 4.74.0 reported
 `planet_entity_basic`.
 
@@ -4985,6 +4988,16 @@ test sets no credential, or declares the scheme it means to test.
 The `ts` target is the archetype: its `OptionUtility` and
 `MakeOptionsUtility` templates and its `PrepareAuth_ts` component read the
 table as a port does.
+
+### Delete the `rust` entity tests left under `tests/`
+
+A `rust` SDK first generated before 4.75.0 can still hold an entity's
+`tests/<entity>_entity_test.rs` and `tests/<entity>_direct_test.rs` beside
+`tests/entity/`, where a regeneration left them. Cargo builds each as a test
+target of its own, so a test they hold that 5.0.0 no longer supports fails
+`cargo test`. `doctor` reports each as superseded, and `doctor prune`
+deletes them, as [Leftover output and model files](#leftover-output-and-model-files)
+describes.
 
 ### Know which generated files change in 5.0.0
 

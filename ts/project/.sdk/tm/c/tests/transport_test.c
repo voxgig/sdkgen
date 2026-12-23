@@ -508,9 +508,18 @@ static voxgig_value* transfer_on(ProjectNameSDK* sdk, const char* direction, con
     fetchdef, err);
 }
 
+// The secret registered as a caller's is: as the credential, or as a clean
+// value where the client takes none.
+static voxgig_value* with_secret(voxgig_value* opts, const char* second) {
+  const char* ids[7];
+  if (0 < slot_ids(ct_primary(), ids)) return with_credential(opts, REDIRECT_SECRET, second, NULL);
+  place(opts, "clean.values", clist(1, v_str(REDIRECT_SECRET)), false);
+  return opts;
+}
+
 static voxgig_value* binary_opts(const char* base, voxgig_value* binary) {
-  return with_credential(cmap(2, "base", v_str(base), "feature", cmap(1, "binary", binary)),
-    REDIRECT_SECRET, REDIRECT_SECRET, NULL);
+  return with_secret(cmap(2, "base", v_str(base), "feature", cmap(1, "binary", binary)),
+    REDIRECT_SECRET);
 }
 
 static ProjectNameSDK* binary_client(const char* base, voxgig_value* binary) {
@@ -853,13 +862,12 @@ int main(void) {
   CHECK(NULL == err && 301 == to_int(getp(res, "status")), "a manual fetch is answered by the 301");
 
   // The API's origin redirects, and the other origin keeps what reaches it.
-  // The secret is registered as a caller's is: as the credential.
   char msg[128];
   for (int cleanon = 1; 0 <= cleanon; cleanon--) {
     const char* with = cleanon ? "" : ", with clean switched off";
-    ProjectNameSDK* keyed = projectname_sdk_new(at_path(with_credential(cmap(3, "base", v_str(base),
+    ProjectNameSDK* keyed = projectname_sdk_new(at_path(with_secret(cmap(3, "base", v_str(base),
       "auth", cmap(1, "active", v_bool(false)),
-      "clean", cmap(1, "active", v_bool(1 == cleanon))), REDIRECT_SECRET, NULL, NULL)), NULL);
+      "clean", cmap(1, "active", v_bool(1 == cleanon))), NULL)), NULL);
     snprintf(url, sizeof(url), "%s/out", base);
     res = fetch_on(keyed, url, cmap(2, "method", v_str("GET"), "headers", credential_headers()),
       &err);
@@ -881,8 +889,8 @@ int main(void) {
     CHECK(NULL == strstr(voxgig_jsonify(away, NULL), REDIRECT_SECRET), msg);
   }
 
-  ProjectNameSDK* keyed = projectname_sdk_new(at_path(with_credential(cmap(2, "base", v_str(base),
-    "auth", cmap(1, "active", v_bool(false))), REDIRECT_SECRET, NULL, NULL)), NULL);
+  ProjectNameSDK* keyed = projectname_sdk_new(at_path(with_secret(cmap(2, "base", v_str(base),
+    "auth", cmap(1, "active", v_bool(false))), NULL)), NULL);
   snprintf(url, sizeof(url), "%s/in", base);
   res = fetch_on(keyed, url, cmap(2, "method", v_str("GET"), "headers", credential_headers()), &err);
   CHECK(NULL == err && 200 == to_int(getp(res, "status")), "a hop on the same origin is followed");

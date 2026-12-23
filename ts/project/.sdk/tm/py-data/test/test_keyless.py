@@ -166,10 +166,12 @@ def test_data_keyless_secrets(monkeypatch):
     config, _credential, _sdkauth = keyless_config()
     if not has_feature(config, "secrets"):
         pytest.skip("keyless: skipped secrets, this SDK has no secrets feature")
-    find_nothing(monkeypatch)
-    fetcher, sent = stub()
     # The feature asks for each credential by the id of the option it fills.
     ids = bound(((config.get("schemes") or [None])[0]))
+    if not ids:
+        pytest.skip("keyless: skipped secrets, no scheme of this SDK reads a credential option")
+    find_nothing(monkeypatch)
+    fetcher, sent = stub()
     held = [{
         "lookup": lambda name: HELD if name in ids else None,
         "describe": lambda: "keyless:held",
