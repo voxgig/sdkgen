@@ -7,7 +7,8 @@ and revised 2026-12-03 and 2026-12-04, approved 2026-12-04, amended
 the points P1 settled as it was built, and 2026-12-10 by R39 and R40, on
 apidef's next major as it was built, and by the point P2 settled as it was
 built, and 2026-12-17 by R41 and R42, on the canonical release, and
-2026-12-22 by R43 and R44, on two points left open as it was built). The
+2026-12-22 by R43 and R44, on two points left open as it was built, and
+2026-12-23 by R45 to R47, on station). The
 packages are built in the
 order of section 11, starting with P1. Checked
 against sdkgen `main` at 3b14ad14 (4.60.0) and apidef `main` at 3edaf0d
@@ -27,7 +28,7 @@ is named, and `tm/` and `src/cmp/` stand for `ts/project/.sdk/tm/` and
 
 The maintainer asked for a plan to put the options of a generated SDK on a
 designed footing. Section 2 restates the request as requirements. Section 9
-records the forty-four rulings given on it: one replaces another, R24
+records the forty-seven rulings given on it: one replaces another, R24
 approves the plan, R25 to R27 settle the binary feature's names, R28
 makes the refusal of a client without its credential opt-in per project,
 R29 to R38 answer the questions of the design note of D33, and R39 and
@@ -35,7 +36,8 @@ R40 settle the order of apidef's requirement sets and the release of its
 next major, R41 and R42 clear the canonical release and resolve the
 differences between targets it removes toward ts, and R43 and R44 settle
 a credential option an SDK does not read and the name of each target's
-options accessor. Sections
+options accessor, and R45 to R47 settle station's rework for the SDKs
+that read their options once. Sections
 6 to 11 are written to them, and where a ruling from R28 on changed one
 of them after approval the amendment is dated in place, as are the
 points a package settled as it was built. The draft the
@@ -1244,6 +1246,9 @@ answer recommended.
 | R42 | How does 5.0.0 resolve the differences between targets that P4 left for it? | Toward ts, in behaviour and in public API shape: read-only options, the same error codes and words, a thrown SDK error rather than an abort. Each change goes in the upgrade notes. |
 | R43 | How does 5.0.0 treat a credential option passed to an SDK whose API declares no credential scheme, which 4.x accepted and ignored? | Refuse it with a code and words of its own that say why, as the other earlier keys are refused by name. |
 | R44 | What does 5.0.0 do with each target's own name for the accessor that reads a copy of a client's options? | Rename it to `options`, in the language's own form, as ts names it: the earlier names go in 5.0.0, and callers and generated tests rename. |
+| R45 | When is station reworked for the SDKs that read their options once, which lost its credential delivery from 4.67.0? | Now, beside 5.0.0, which does not wait for it. |
+| R46 | Which design does station's rework follow? | The assessment's recommended answer to each of its thirteen questions. |
+| R47 | Where do the two changes station needs from the generator go: the wording of the README's station section, and an active `station` feature's exemption from the opt-in credential refusal and the credential mark's ending? | A minor after 5.0.0, beside station's typescript port. |
 
 What the rulings changed, against the draft:
 
@@ -1349,6 +1354,29 @@ to the 5.0.0 option table:
   `sdk_options_map` and `client_options_map` to `options` in each
   language's form, with no alias. A target whose accessor already has that
   name keeps it.
+
+R45 to R47 were given on 2026-12-23, on an assessment of station against
+5.0.0 that found it broken from 4.67.0 (section 12):
+
+- **R45** has station reworked now, beside 5.0.0, which does not wait for
+  it: the fix has to reach the SDKs generated from 4.67.0 to 4.80.1 as
+  well, and 5.0.0 needs nothing from station.
+- **R46** takes the assessment's recommended answer to each of its
+  thirteen questions. Station's feature writes no option once the client
+  is built: the credential goes in at station's own transport, with
+  placeholders at construction where the descriptor is known first, and a
+  resident credential is stripped before construction and hoisted.
+  Station enforces the profile's allowlist itself. Basic is supported
+  through a composite value, and HMAC is declared unmanaged. The first
+  credential's secret keeps its name, `<env>.apikey`, and a second is
+  `<env>.secret`. The descriptor gains the scheme's kind and credential at
+  version 1, fixtures cover three generations of the generator, and
+  `@voxgig/sdkgen-station` takes the range `>=3.6 <6`.
+- **R47** puts the two changes station needs from the generator in a
+  minor after 5.0.0: the README's station section stops promising that
+  the key stays out of `prepare()` and names a second credential, and the
+  opt-in credential refusal and the credential mark's ending treat an
+  active `station` feature as they treat `secrets`.
 
 Three things said with the questions need correcting. The question on
 reach said that some 35 of the feature options are camel case: the count
@@ -1683,7 +1711,9 @@ the binding are P6's since R35 (the D33 note's C7.4).
   language pack's options tables move from `clientOptions` to
   `optionDocs` before P6 (D34).
 - **station.** It constructs clients and names a secret per credential,
-  so it reads the generated table.
+  so it reads the generated table. *Amended 2026-12-23 by R45 to R47.* It
+  is reworked beside 5.0.0 (section 12), and the generator's part follows
+  in a minor.
 - **The two reference SDKs.** Regenerated at P6, and the customisation
   reference given a renamed option as its worked example.
 - **apidef.** D32, as its next major (R29): TypeScript, then the Go port,
@@ -2652,6 +2682,17 @@ To be confirmed and filed, and fixed in P4 unless noted.
   *Done in 5.0.0, 2026-12-22:* the field is gone, so an assignment fails to
   compile, and `options()` copies `sdkOptions` where `options_map()` did;
   `new` and `new_with` take `options_in`.
+- **Station lost its credential delivery from 4.67.0.** Its feature wrote
+  the credential placeholder, the profile's base and its allowlist into a
+  client's options from `init`, and from 4.67.0 every SDK reads its
+  options once, before its features start, so none of the three took
+  effect: no credential reached the wire while station reported it
+  bound, and a resident key went out raw while station reported it
+  hoisted. Station's fixtures pin a generator from before 4.67.0, so its
+  suites passed. 5.0.0 adds refusals at construction, and breaks php's
+  write into its read-only options and cpp's payload, which reads
+  `options` as a field. Not a P4 item: R45 to R47 settled it, and
+  station's rework carries it. *Found 2026-12-23 at P8.*
 
 ## 13. Risks
 
