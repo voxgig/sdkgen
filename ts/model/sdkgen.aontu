@@ -480,7 +480,7 @@ main: kit: option: {
   headers: {
     type: *{ '`$CHILD`': '`$STRING`' } | top
     group: *'request' | string
-    desc: *'Headers sent with every request, keyed by header name.' | string
+    desc: *'Headers sent with every request, keyed by header name. One named as the header the credential goes in, in any case, is sent while the client places no credential, and gives way to the credential it places.' | string
   }
   params: {
     type: *{ '`$CHILD`': ['`$NOF`', { min: 1 }, '`$STRING`', '`$NUMBER`'] } | top

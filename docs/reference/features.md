@@ -1853,6 +1853,16 @@ query, or a pair in the `cookie` header beside the request's other cookies.
 The request sent again after a refusal carries the new token there, and no
 longer the one refused.
 
+**A credential the call sets itself.** A call that passes the scheme's header
+itself, as a header argument its operation declares or in the `headers` of
+its control argument, under the scheme's header name in any case, sends that
+header as the call set it. The feature neither replaces it nor removes it,
+whatever the chain resolves, and buys no token when the API refuses it.
+
+**A signing scheme.** Where the client's scheme signs, the signature the
+[`hmac`](#hmac) feature writes is the credential, so the feature writes no
+credential header beside it.
+
 **Seam:** `PreSpec` (awaited), plus a transport wrapper installed only when
 `exchange.active`. Resolution is async and the auth header is built
 synchronously inside `makeSpec`, so `PreSpec` is the one place a lookup can

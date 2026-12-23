@@ -5439,6 +5439,58 @@ configuration as a type, which took 232 KB in an SDK of 38 entities. The
 compiler of every project that installs the package reads that file. Each part
 of the configuration is now declared as a record of `any`.
 
+## Upgrade to 5.2.0
+
+5.2.0 changes which credential header a request carries where the caller sets
+one too. Read
+[Expect a caller's credential header to go out in any case](#expect-a-callers-credential-header-to-go-out-in-any-case)
+if an application sets the header its API takes the credential in, and
+[Expect the `secrets` feature to leave a call's own credential header](#expect-the-secrets-feature-to-leave-a-calls-own-credential-header)
+if its client also has that feature active. A client that sets no such header
+and has that feature off sends what it sent before.
+
+### Expect a caller's credential header to go out in any case
+
+An application can set the header its API takes the credential in, such as
+`Authorization`, in the client's `headers` option. Every target now compares
+that name without case. Earlier releases looked for the name in lower case
+alone, so two spellings of one header went two ways:
+
+| The client | `authorization` in `headers` | `Authorization` in `headers` |
+| --- | --- | --- |
+| Places no credential: its credential option is not set, `auth.active` is `false`, or its scheme signs | Goes out as set. It was removed. | Goes out as set, as before. |
+| Places a credential | Gives way to the credential, as before. | Gives way to the credential. It went out beside it. |
+
+So a client with no credential option set now sends an `authorization` header
+you give it, and a `401` it receives no longer names the option that is not
+set. A client that places a credential never sends two spellings of one
+header. To send a header of your own in place of the credential, leave the
+credential option unset, or pass the header on the call.
+
+A credential that the API takes in the query or a cookie is placed as before.
+
+### Expect the `secrets` feature to leave a call's own credential header
+
+A call can pass the credential header itself, as a header argument its
+operation declares or in the `headers` of its control argument. The `secrets`
+feature replaced that header with the credential its provider chain resolved.
+It now sends the header as the call set it, in any case, and buys no token
+when the API refuses it. In `ts`, `js` and `py`, the feature replaced the
+header only on the request it sent again with a token bought on a refusal.
+
+Two more requests change where the feature is active:
+
+- Where the client's scheme signs each request, the feature wrote its
+  credential in a header beside the signature. It now writes none, since the
+  signature is the credential.
+- With auth off, the feature leaves the request's headers as they are, as the
+  auth step does. In `php`, `rb`, `c`, `cpp` and `elixir` it removed the
+  credential header, and in `php` and `rb` it also removed that header
+  whenever its chain resolved nothing.
+
+[The features reference](../reference/features.md#secrets) describes both
+rules.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

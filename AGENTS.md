@@ -722,7 +722,9 @@ credential the caller sets in the client's `headers` option under another
 header name, or as a cookie, still gets the ending; under the scheme's own
 header name in any spelling the message is bare, since the auth step leaves no
 mark where the request already carries that header (each target's mark
-helper; a query scheme has no header to look for).
+helper; a query scheme has no header to look for). That header goes out as
+set where the step places no credential, and gives way to the credential,
+every spelling of it, where the step places one.
 Each bundled target's keyless construction test pins the words, each
 secrets suite prints `secrets: 401 bare with a resolved credential: N, after
 a purchase: N, with none: N`, and the lanes read both; the shared corpus
