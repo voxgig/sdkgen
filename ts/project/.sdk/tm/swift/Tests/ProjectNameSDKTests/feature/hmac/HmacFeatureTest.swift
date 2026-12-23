@@ -83,6 +83,22 @@ private func header() -> String {
   gpath(hmacScheme(), "hmac", "header").asString ?? ""
 }
 
+// Test mode answers from the mock unless the test feature is switched off,
+// as these clients' own transport must answer.
+private func unmocked(_ feature: Value) -> Value {
+  if nil != without("test") {
+    return feature
+  }
+  let off = vm(("active", .bool(false)))
+  if let list = feature.asList {
+    off.entries["name"] = .string("test")
+    return .list(VList(list.items + [.map(off)]))
+  }
+  let out = vm(("test", .map(off)))
+  for (k, v) in feature.asMap?.entries ?? [:] { out.entries[k] = v }
+  return .map(out)
+}
+
 // The recording transport: what each attempt was sent, answered with the
 // statuses given, the last repeating.
 final class HmacWire {
@@ -141,7 +157,7 @@ final class HmacFeatureTest: XCTestCase {
       ("test", .map(vm(("active", .bool(!o.live))))),
       ("base", .string(BASE)),
       ("system", .map(system)),
-      ("feature", o.feature)])
+      ("feature", unmocked(o.feature))])
   }
 
   private func client(_ o: HmacOver, _ w: HmacWire) throws -> ProjectNameSDK {
