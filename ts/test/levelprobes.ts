@@ -498,11 +498,11 @@ import XCTest
 @testable import DemoSdk
 
 final class LevelProbeTest: XCTestCase {
-  func client(_ level: String?, _ logger: ((String, String, VMap) -> Void)?) -> DemoSDK {
+  func client(_ level: String?, _ logger: ((String, String, VMap) -> Void)?) throws -> DemoSDK {
     let log = vm(("active", .bool(true)))
     if let level = level { log.entries["level"] = .string(level) }
     if let logger = logger { log.entries["logger"] = .nat(logger) }
-    return DemoSDK.testSDK(
+    return try DemoSDK.testSDK(
       vm(("entity", .map(vm(("cat", .map(vm(("c1", .map(vm(("title", .string("one")))))))))))),
       vm(("feature", .map(vm(("log", .map(log)))))))
   }
@@ -515,14 +515,14 @@ final class LevelProbeTest: XCTestCase {
     let cases: [(String, String?, String?)] = [${cases('nil', '(', ')')}]
     for (name, level, other) in cases {
       mark("begin " + name)
-      let sdk = client(level, nil)
-      if let other = other { _ = client(other, nil) }
+      let sdk = try client(level, nil)
+      if let other = other { _ = try client(other, nil) }
       _ = try sdk.Cat().load(vm(("id", .string("c1"))), nil)
       mark("end " + name)
     }
 
     var taken = 0
-    let sdk = client("silent", { _, _, _ in taken += 1 })
+    let sdk = try client("silent", { _, _, _ in taken += 1 })
     _ = try sdk.Cat().load(vm(("id", .string("c1"))), nil)
     mark("supplied \(taken)")
   }
