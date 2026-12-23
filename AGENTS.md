@@ -319,7 +319,7 @@ Where a language's knowledge goes:
 | Type names, the string literal, reserved words, taken globals, the phrasing of an example call, the package's name and install line, the build and test commands, the placeholders its templates take, its rank in a list | `src/cmp/<t>/Language_<t>.ts`, which exports `LANG: Language` and the language-named helpers the target's own components call (`goModule`, `rbSafeTypeName`, `luaKey`, …) |
 | The words of a README section whose structure every target shares: errors, explanation, the station library, the root README's first example | `src/cmp/<t>/Wording_<t>.ts`, which exports `WORDING: Wording` |
 | Text only this target writes | a component of the target |
-| What the target IS: its title, registry, `provides`, `consumes`, module slots, and the `term` that words a `surface` other than `sdk`, `cli` and `mcp` | `model/target/<t>.aontu` |
+| What the target IS: its title, registry, `provides`, `consumes`, module slots, the features it carries where it lacks some (`feature.carries`), and the `term` that words a `surface` other than `sdk`, `cli` and `mcp` | `model/target/<t>.aontu` |
 
 How the generator reads it:
 

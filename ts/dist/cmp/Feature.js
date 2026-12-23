@@ -17,18 +17,21 @@ const Feature = (0, component_1.cmp)(function Feature(props) {
     // missing template folder and abort the whole run, taking every other
     // target with it. See helpers/applicability and docs/design/feature-tags.
     if (!(0, applicability_1.featureApplies)(feature, target)) {
+        const carried = (0, applicability_1.carries)(target, feature);
         const provided = (0, applicability_1.providedBy)(target);
         const unmet = (0, applicability_1.featureTags)(feature.needs).filter((n) => !provided.includes(n));
         const origin = (0, packageMeta_1.originName)(ctx$.model, target.name);
-        const stale = (0, resolve_1.resolvesBundled)(target, target.name) &&
+        const stale = carried && (0, resolve_1.resolvesBundled)(target, target.name) &&
             unmet.every((n) => (0, applicability_1.shippedProvides)(origin).includes(n));
         log.warn({
             point: 'feature-not-applicable', target: target.name, feature: feature.name,
             needs: feature.needs, provides: target.provides, unmet,
+            ...(carried ? {} : { carries: target.feature.carries }),
             note: feature.name + ' is active but not generated for ' + target.name +
-                ', which does not provide ' + unmet.join(', ') + (stale ? '; the installed ' +
-                origin + ' target does: `voxgig-sdkgen package update @voxgig/sdkgen --no-fetch`' +
-                ' or `voxgig-sdkgen target add ' + target.name + '` refreshes the copy' : ''),
+                (carried ? ', which does not provide ' + unmet.join(', ') : ', which does not carry it') +
+                (stale ? '; the installed ' +
+                    origin + ' target does: `voxgig-sdkgen package update @voxgig/sdkgen --no-fetch`' +
+                    ' or `voxgig-sdkgen target add ' + target.name + '` refreshes the copy' : ''),
         });
         return;
     }

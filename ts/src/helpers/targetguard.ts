@@ -1,5 +1,6 @@
 import { KIT } from '@voxgig/apidef'
 
+import { carries, featureApplies, featureTags, providedBy } from './applicability'
 import { fact } from './facts'
 import { surfaceOf } from './surface'
 import { SdkGenError } from '../utility'
@@ -37,17 +38,32 @@ function entityless(target: any): boolean {
 
 
 function untestedTargets(model: any): BrokenTarget[] {
-  if (true === model.main[KIT].feature?.[REQUIRED_FEATURE]?.active) {
-    return []
-  }
+  const feature = model.main[KIT].feature?.[REQUIRED_FEATURE]
+  const active = true === feature?.active
   return activeTargets(model)
     .filter(([, target]: [string, any]) => 'sdk' === surfaceOf(target))
-    .map(([name]: [string, any]) => ({
+    .filter(([, target]: [string, any]) => !active || !featureApplies(feature, target))
+    .map(([name, target]: [string, any]) => ({
       target: name, problem: 'untested',
-      note: 'Target "' + name + '" is an SDK, and the model has no active `' +
+      note: active ? unappliedNote(name, target, feature) :
+        'Target "' + name + '" is an SDK, and the model has no active `' +
         REQUIRED_FEATURE + '` feature, which its generated tests and test mode need. ' +
         'Run `voxgig-sdkgen target add ' + name + '`, which installs it.',
     }))
+}
+
+
+function unappliedNote(name: string, target: any, feature: any): string {
+  const need = ', which its generated tests and test mode need.'
+  if (!carries(target, feature)) {
+    return 'Target "' + name + '" is an SDK whose `feature.carries` leaves out the `' +
+      REQUIRED_FEATURE + '` feature' + need + ' Set `' + REQUIRED_FEATURE +
+      '` to `true` in that map.'
+  }
+  const provided = providedBy(target)
+  const unmet = featureTags(feature.needs).filter((n: string) => !provided.includes(n))
+  return 'Target "' + name + '" is an SDK that does not provide ' + unmet.join(', ') +
+    ', which the `' + REQUIRED_FEATURE + '` feature needs' + need
 }
 
 

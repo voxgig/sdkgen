@@ -6,6 +6,7 @@ import { applyFacts, fact } from '../helpers/facts'
 import { admitsBelow } from '../helpers/semver'
 import { SDKGEN_VERSION } from '../helpers/shipped'
 import { entityless, entitylessNote } from '../helpers/targetguard'
+import Fs from 'node:fs'
 import Path from 'node:path'
 
 import { KIT } from '../types'
@@ -187,6 +188,10 @@ function checkItems(fs: any, sdk: string, manifest?: Manifest): Finding[] {
   // The bundled scaffold ships inside this generator, so no other release reads it.
   const self = Path.resolve(sdk) === Path.resolve(scaffoldFolder())
   const range = manifest?.engines?.sdkgen ?? (self ? SDKGEN_VERSION : undefined)
+  const features = Array.from(new Set([
+    ...definitionNames(fs, sdk, 'feature'),
+    ...definitionNames(Fs, scaffoldFolder(), 'feature'),
+  ]))
 
   for (const kind of Object.keys(KINDS).sort()) {
     const claimed = claims(manifest?.provides, kind)
@@ -206,6 +211,7 @@ function checkItems(fs: any, sdk: string, manifest?: Manifest): Finding[] {
         tier: manifest?.parity?.[name],
         range,
         self,
+        features,
       }))
     }
   }
@@ -216,7 +222,9 @@ function checkItems(fs: any, sdk: string, manifest?: Manifest): Finding[] {
 
 // What the manifest says about an item, for the checks that compare the two.
 // `self` marks the bundled scaffold, which only this release reads.
-type Declared = { manifest: string, tier?: string, range?: string, self?: boolean }
+type Declared = {
+  manifest: string, tier?: string, range?: string, self?: boolean, features?: string[]
+}
 
 
 function checkDefinition(
@@ -354,6 +362,16 @@ function checkDefinition(
 
   if ('target' === kind) {
     found.push(...checkTargetModel(checked, name, file, at))
+
+    const carried = Object.keys((declared as any)?.feature?.carries ?? {})
+    const stray = null == pkg?.features ? [] :
+      carried.filter((f: string) => !pkg.features?.includes(f))
+    if (0 < stray.length) {
+      found.push(at('warn', 'target-carries-unknown',
+        'names feature(s) in `feature.carries` that neither this package nor sdkgen ' +
+        'defines: ' + stray.join(', ') + ' (a name with a typo leaves that feature out of ' +
+        'this target)'))
+    }
 
     if (0 === unified.errors.length && null != declared) {
       found.push(...checkTargetSurface(unified.model, name, pkg, at))

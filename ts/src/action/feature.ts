@@ -26,6 +26,7 @@ import type {
 import { SdkGenError } from '../utility'
 
 import { findFeatureSources } from '../helpers/featureSource'
+import { carries } from '../helpers/applicability'
 
 import { templateReplacements } from '../helpers/stdrep'
 
@@ -248,6 +249,14 @@ const FeatureRoot = cmp(function FeatureRoot(props: any) {
         }
 
         if (0 === sources.length) {
+          if (!carries(t, { name: fname, origname: source.origname })) {
+            log.info({
+              point: 'feature-not-carried', feature: fname, target: t.name,
+              note: fname + ': target ' + t.name + ' does not carry it'
+            })
+            return
+          }
+
           log.warn({
             point: 'feature-source-missing', feature: fname, target: t.name,
             folder: tmfolder,
