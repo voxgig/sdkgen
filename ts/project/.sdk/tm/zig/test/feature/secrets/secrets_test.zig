@@ -1733,7 +1733,7 @@ test "secrets active: the call's own credential header is kept" {
     for ([_][]const u8{ name, upper }) |spelled| {
         for ([_]Chain{ .off, .empty, .resolved, .refused }) |chain| {
             const w = Wire.new();
-            if (chain == .refused) w.apistatus = &.{ 401, 200 };
+            if (chain == .refused) w.apistatus = &.{401};
             const fopts = switch (chain) {
                 .off => h.jo(&.{.{ "active", h.vbool(false) }}),
                 .empty => secrets_opts(h.ja(&.{Scripted.new(null, null).fn_val()}), vnull()),
@@ -1745,7 +1745,19 @@ test "secrets active: the call's own credential header is kept" {
                 .{ "path", h.vstr("/probe") },
                 .{ "ctrl", h.jo(&.{.{ "headers", h.jo(&.{.{ spelled, h.vstr("OWN01") }}) }}) },
             }));
-            if (chain == .refused and !(1 == w.api().len and 1 == w.token_calls())) {
+            // And as an argument that the call's operation declares.
+            const utility = client.get_utility();
+            const argument = h.jo(&.{ .{ "name", h.vstr("own") }, .{ "orig", h.vstr(spelled) } });
+            const ctx = utility.make_context(sdk.CtxSpec{
+                .opname = "load",
+                .point = h.jo(&.{.{ "args", h.jo(&.{.{ "header", h.ja(&.{argument}) }}) }}),
+                .reqmatch = h.jo(&.{.{ "own", h.vstr("OWN01") }}),
+            }, client.get_root_ctx());
+            _ = try utility.fetcher.invoke(ctx, BASE ++ "/probe", h.jo(&.{
+                .{ "method", h.vstr("GET") },
+                .{ "headers", h.jo(&.{.{ spelled, h.vstr("OWN01") }}) },
+            }));
+            if (chain == .refused and !(2 == w.api().len and 1 == w.token_calls())) {
                 std.debug.print("header {s}: a refusal of the call's own credential was retried: {d} request(s), {d} token(s)\n", .{ spelled, w.api().len, w.token_calls() });
                 return error.TestUnexpectedResult;
             }

@@ -1724,7 +1724,7 @@ static void t_own_header_kept(void) {
     for (int c = 0; c < 4; c++) {
       bool refused = 0 == strcmp("refused", chains[c]);
       Rec* r = rec_new();
-      if (refused) r->script[0] = 401;
+      if (refused) r->script[0] = r->script[1] = 401;
       voxgig_value* fopts = 0 == strcmp("off", chains[c]) ? cmap(1, "active", v_bool(false))
         : refused ? exchange_opts(refresh_store(), v_undef())
         : providers1(custom_spec(custom_new(0 == strcmp("resolved", chains[c]) ? "CUSTOM01" : NULL, 0), NULL));
@@ -1732,9 +1732,21 @@ static void t_own_header_kept(void) {
       PNError* err = NULL;
       sdk_direct(sdk, cmap(3, "path", v_str("/thing"), "method", v_str("GET"),
                            "ctrl", cmap(1, "headers", cmap(1, spelled[s], v_str("OWN01")))), &err);
+      // And as an argument that the call's operation declares.
+      CtxSpec cs;
+      memset(&cs, 0, sizeof(cs));
+      cs.opname = "load";
+      cs.point = cmap(1, "args", cmap(1, "header",
+        clist(1, cmap(2, "name", v_str("own"), "orig", v_str(spelled[s])))));
+      cs.reqmatch = cmap(1, "own", v_str("OWN01"));
+      Context* ctx = make_context_util(cs, sdk_get_root_ctx(sdk));
+      Fetcher* fetcher = sdk_get_utility(sdk)->fetcher;
+      err = NULL;
+      fetcher->fn(fetcher, ctx, "http://api.test/thing",
+                  cmap(2, "method", v_str("GET"), "headers", cmap(1, spelled[s], v_str("OWN01"))), &err);
       if (refused) {
         snprintf(msg, sizeof(msg), "header %s: a refusal of the call's own credential was retried", spelled[s]);
-        CHECK(1 == r->api && 1 == r->token, msg);
+        CHECK(2 == r->api && 1 == r->token, msg);
       }
       voxgig_list* calls = voxgig_as_list(r->calls);
       for (size_t i = 0; i < calls->len; i++) {

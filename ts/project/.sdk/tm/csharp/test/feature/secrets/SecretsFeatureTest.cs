@@ -2764,7 +2764,7 @@ public class SecretsFeatureTest
                 var fopts = new Dictionary<string, object?>();
                 if ("refused" == chain)
                 {
-                    w.ApiStatus = new List<int> { 401, 200 };
+                    w.ApiStatus = new List<int> { 401 };
                     fopts["name"] = "refresh_token";
                     fopts["exchange"] = new Dictionary<string, object?> { ["active"] = true };
                 }
@@ -2792,6 +2792,26 @@ public class SecretsFeatureTest
                         {
                             ["headers"] = new Dictionary<string, object?> { [spelled] = "OWN01" },
                         });
+                    // And as an argument that the call's operation declares.
+                    var utility = client.GetUtility();
+                    var argument = new Dictionary<string, object?> { ["name"] = "own", ["orig"] = spelled };
+                    var ctx = utility.MakeContext(new Dictionary<string, object?>
+                    {
+                        ["opname"] = "load",
+                        ["point"] = new Dictionary<string, object?>
+                        {
+                            ["args"] = new Dictionary<string, object?>
+                            {
+                                ["header"] = new List<object?> { argument },
+                            },
+                        },
+                        ["reqmatch"] = new Dictionary<string, object?> { ["own"] = "OWN01" },
+                    }, client.GetRootCtx());
+                    utility.Fetcher(ctx, SecretsBase + "/thing", new Dictionary<string, object?>
+                    {
+                        ["method"] = "GET",
+                        ["headers"] = new Dictionary<string, object?> { [spelled] = "OWN01" },
+                    });
                 }
                 finally
                 {
@@ -2800,7 +2820,7 @@ public class SecretsFeatureTest
                 }
                 if ("refused" == chain)
                 {
-                    Assert.True(1 == w.Api().Count && 1 == w.Token().Count, "header " + spelled +
+                    Assert.True(2 == w.Api().Count && 1 == w.Token().Count, "header " + spelled +
                         ": a refusal of the call's own credential was retried: " + w.Report());
                 }
                 foreach (var call in w.Api())

@@ -2731,7 +2731,7 @@ fn the_calls_own_header_is_kept() {
     let (mut kept, mut sent) = (0, 0);
     for spelled in [name.to_string(), upper] {
         for chain in ["off", "empty", "resolved", "refused"] {
-            let wire = Wire::new().apistatus(if "refused" == chain { &[401, 200] } else { &[200] });
+            let wire = Wire::new().apistatus(if "refused" == chain { &[401] } else { &[200] });
             let client = match chain {
                 "off" => ProjectNameSDK::new(keyed_or(jo(vec![
                     ("base", Value::str(BASE)),
@@ -2744,8 +2744,25 @@ fn the_calls_own_header_is_kept() {
                 _ => sdk(&wire, vec![providers(vec![callable(|_name| Value::Noval)])]),
             };
             let _ = entity_request_with(&client, "/x", Some((spelled.as_str(), "OWN01")));
+            // And as an argument that the call's operation declares.
+            let utility = client.get_utility();
+            let argument = jo(vec![("name", Value::str("own")), ("orig", Value::str(&spelled))]);
+            let ctx = utility.make_context(
+                CtxSpec {
+                    opname: Some("load".to_string()),
+                    point: Some(jo(vec![("args", jo(vec![("header", ja(vec![argument]))]))])),
+                    reqmatch: Some(jo(vec![("own", Value::str("OWN01"))])),
+                    ..Default::default()
+                },
+                Some(&client.get_root_ctx()),
+            );
+            let fetcher = utility.fetcher.borrow().clone();
+            let _ = fetcher(&ctx, &format!("{}/thing", BASE), &jo(vec![
+                ("method", Value::str("GET")),
+                ("headers", jo(vec![(spelled.as_str(), Value::str("OWN01"))])),
+            ]));
             if "refused" == chain {
-                assert_eq!((wire.api().len(), wire.token().len()), (1, 1),
+                assert_eq!((wire.api().len(), wire.token().len()), (2, 1),
                     "header {}: a refusal of the call's own credential was retried: {}", spelled, wire.trace());
             }
             for call in wire.api() {

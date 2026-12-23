@@ -1657,13 +1657,22 @@ SKIP: {
       clear_env();
       $ENV{$CREDENV} = 'CHAINKEY01' if 'resolved' eq $chain;
       $ENV{$ENVPREFIX . 'REFRESH_TOKEN'} = 'REFRESH01' if 'refused' eq $chain;
-      my $stub = counting_fetch('apistatus' => ['refused' eq $chain ? (401, 200) : 200]);
+      my $stub = counting_fetch('apistatus' => ['refused' eq $chain ? 401 : 200]);
       my $sdk = 'off' eq $chain ? live_sdk($stub)
         : 'refused' eq $chain ? exchange_sdk($stub)
         : secrets_sdk($stub, envchain());
       $sdk->direct({ 'path' => '/thing', 'ctrl' => { 'headers' => { $spelled => 'OWN01' } } });
+      # And as an argument that the call's operation declares.
+      my $utility = $sdk->get_utility;
+      my $ctx = $utility->{make_context}->({
+        'opname' => 'load',
+        'point' => { 'args' => { 'header' => [{ 'name' => 'own', 'orig' => $spelled }] } },
+        'reqmatch' => { 'own' => 'OWN01' },
+      }, $sdk->get_root_ctx);
+      $utility->{fetcher}->($ctx, "$RAWBASE/thing",
+        { 'method' => 'GET', 'headers' => { $spelled => 'OWN01' } });
       clear_env();
-      is(scalar(@{ api_calls($stub) }) . '/' . scalar(@{ token_calls($stub) }), '1/1',
+      is(scalar(@{ api_calls($stub) }) . '/' . scalar(@{ token_calls($stub) }), '2/1',
         "own header: $spelled: a refusal of the call's own credential is not retried")
         if 'refused' eq $chain;
       for my $call (@{ api_calls($stub) }) {

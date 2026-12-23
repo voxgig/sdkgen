@@ -1659,15 +1659,23 @@ object SecretsTestMain {
         case "off" => SdkTestSupport.extendedClient(sdkopts(w,
           "feature" -> jmap("secrets" -> jmap("active" -> java.lang.Boolean.FALSE))))
         case "refused" =>
-          w.apistatus = List(401, 200)
+          w.apistatus = List(401)
           secretsClient(w, "feature" -> secretsOpts(memchain("REFRESH_TOKEN" -> "OWNREFRESH01"),
             "name" -> "refresh_token", "exchange" -> jmap("active" -> java.lang.Boolean.TRUE)))
         case _ => secretsClient(w, "feature" ->
           secretsOpts(memchain((if ("resolved" == chain) ENVKEY else "OTHER") -> "CHAINKEY01")))
       }
       client.direct(jmap("path" -> "/thing", "ctrl" -> jmap("headers" -> jmap(name -> "OWN01"))))
+      // And as an argument that the call's operation declares.
+      val utility = client.getUtility()
+      val ctx = utility.makeContext(jmap(
+        "opname" -> "load",
+        "point" -> jmap("args" -> jmap("header" -> jlist(jmap("name" -> "own", "orig" -> name)))),
+        "reqmatch" -> jmap("own" -> "OWN01")), client.getRootCtx())
+      utility.fetcher(ctx, BASE + "/thing",
+        jmap("method" -> "GET", "headers" -> jmap(name -> "OWN01")))
       if ("refused" == chain) {
-        eqs("ownheader.refused." + name, "1 request(s), 1 token(s)",
+        eqs("ownheader.refused." + name, "2 request(s), 1 token(s)",
           w.api().length + " request(s), " + w.token().length + " token(s)",
           "a refusal of the call's own credential was retried: " + w.report())
       }

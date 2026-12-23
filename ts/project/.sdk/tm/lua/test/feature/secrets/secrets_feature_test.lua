@@ -896,7 +896,7 @@ describe("secrets", function()
       local kept, sent = 0, 0
       for _, name in ipairs({ CREDNAME, CREDNAME:sub(1, 1):upper() .. CREDNAME:sub(2) }) do
         for _, chained in ipairs({ "off", "empty", "resolved", "refused" }) do
-          local w = make_wire(chained == "refused" and { apistatus = { 401, 200 } } or nil)
+          local w = make_wire(chained == "refused" and { apistatus = { 401 } } or nil)
           local client
           if chained == "off" then
             client = runner.extended_client(keyed({
@@ -914,9 +914,18 @@ describe("secrets", function()
           end
           drive_entity_op_until(client, "reached the transport",
             function() return #w.api() > 0 end, { headers = { [name] = "OWN01" } })
+          -- And as an argument that the call's operation declares.
+          local utility = client:get_utility()
+          local ctx = utility.make_context({
+            opname = "load",
+            point = { args = { header = { { name = "own", orig = name } } } },
+            reqmatch = { own = "OWN01" },
+          }, client:get_root_ctx())
+          utility.fetcher(ctx, "http://secrets.test/api/thing",
+            { method = "GET", headers = { [name] = "OWN01" } })
 
           if chained == "refused" then
-            assert.are.same({ 1, 1 }, { #w.api(), #w.token() },
+            assert.are.same({ 2, 1 }, { #w.api(), #w.token() },
               "header " .. name .. ": a refusal of the call's own credential was retried")
           end
           for _, call in ipairs(w.api()) do

@@ -2168,7 +2168,7 @@ func TestSecretsOwnHeaderKept(t *testing.T) {
 			case "resolved":
 				os.Setenv(credenv, "CHAINKEY01")
 			case "refused":
-				w.apistatus = []int{401, 200}
+				w.apistatus = []int{401}
 				feature = secretsOpts(map[string]any{
 					"name": "refresh_token", "exchange": map[string]any{"active": true},
 				})
@@ -2184,9 +2184,20 @@ func TestSecretsOwnHeaderKept(t *testing.T) {
 					return client
 				}
 			}
-			driveEntityOpCtrl(t, build(), w, map[string]any{"headers": map[string]any{spelled: "OWN01"}})
+			client := build()
+			driveEntityOpCtrl(t, client, w, map[string]any{"headers": map[string]any{spelled: "OWN01"}})
+			// And as an argument that the call's operation declares.
+			utility := client.GetUtility()
+			argument := map[string]any{"name": "own", "orig": spelled}
+			ctx := utility.MakeContext(map[string]any{
+				"opname":   "load",
+				"point":    map[string]any{"args": map[string]any{"header": []any{argument}}},
+				"reqmatch": map[string]any{"own": "OWN01"},
+			}, client.GetRootCtx())
+			utility.Fetcher(ctx, "http://secrets.test/api/thing",
+				map[string]any{"method": "GET", "headers": map[string]any{spelled: "OWN01"}})
 
-			if calls, bought := len(w.api()), len(w.token()); "refused" == chain && (1 != calls || 1 != bought) {
+			if calls, bought := len(w.api()), len(w.token()); "refused" == chain && (2 != calls || 1 != bought) {
 				t.Errorf("header %s: a refusal of the call's own credential was retried: "+
 					"%d request(s), %d token(s)", spelled, calls, bought)
 			}

@@ -1772,7 +1772,7 @@ ROUTER;
                 if ('resolved' === $chain) {
                     $this->setenv(self::credkey(), 'CHAINKEY01');
                 } elseif ('refused' === $chain) {
-                    $wire->apistatus = [401, 200];
+                    $wire->apistatus = [401];
                     $fopts = ['name' => 'refresh_token', 'exchange' => ['active' => true]];
                 }
                 $client = 'off' !== $chain
@@ -1784,10 +1784,19 @@ ROUTER;
                     ]));
                 $this->driveUntil($client, 'reached the transport',
                     fn() => 0 < count($wire->api()), null, ['headers' => [$spelled => 'OWN01']]);
+                // And as an argument that the call's operation declares.
+                $utility = $client->get_utility();
+                $ctx = ($utility->make_context)([
+                    'opname' => 'load',
+                    'point' => ['args' => ['header' => [['name' => 'own', 'orig' => $spelled]]]],
+                    'reqmatch' => ['own' => 'OWN01'],
+                ], $client->get_root_ctx());
+                ($utility->fetcher)($ctx, 'http://secrets.test/api/thing',
+                    ['method' => 'GET', 'headers' => [$spelled => 'OWN01']]);
                 $this->clearenv(self::credkey());
 
                 if ('refused' === $chain) {
-                    $this->assertSame([1, 1], [count($wire->api()), count($wire->token())],
+                    $this->assertSame([2, 1], [count($wire->api()), count($wire->token())],
                         'header ' . $spelled . ": a refusal of the call's own credential was retried");
                 }
                 foreach ($wire->api() as $call) {

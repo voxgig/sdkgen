@@ -1306,10 +1306,19 @@ let () =
                 ignore (Sdk_client.direct client
                           (jo [("path", Str "/thing"); ("method", Str "GET");
                                ("ctrl", jo [("headers", jo [(name, Str "OWN01")])])]));
+                (* And as an argument that the call's operation declares. *)
+                let argument = jo [("name", Str "own"); ("orig", Str name)] in
+                let u = client.cl_utility in
+                let ctx = u.u_make_context { (Sdk_make_context.default_ctxspec ()) with
+                    cs_opname = Some "load";
+                    cs_point = Some (jo [("args", jo [("header", ja [argument])])]);
+                    cs_reqmatch = Some (jo [("own", Str "OWN01")]) } client.cl_rootctx in
+                ignore (u.u_fetcher ctx "http://secrets.test/api/thing"
+                          (jo [("method", Str "GET"); ("headers", jo [(name, Str "OWN01")])]));
                 let at = Printf.sprintf "chain %s, header %s" chain name in
                 if "refused" = chain then begin
                   check_int (at ^ ": a refusal of the call's own credential is not retried")
-                    (List.length (api_calls r)) 1;
+                    (List.length (api_calls r)) 2;
                   check_int (at ^ ": the refusal bought a token") (List.length (token_calls r)) 1
                 end;
                 List.iter (fun c ->

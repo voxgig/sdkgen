@@ -1746,7 +1746,7 @@ final class SecretsFeatureTest: XCTestCase {
           opts.entries["feature"] = .map(vm(("secrets", .map(vm(("active", .bool(false)))))))
           client = try SdkRunner.extendedClient(keyed(opts))
         } else if "refused" == chain {
-          w.apistatus = [401, 200]
+          w.apistatus = [401]
           client = secretsClient(w, [("feature", chainOpts(.nat(SecretsProbeProvider("refresh:test") { name in
             "refresh_token" == name ? "OWNREFRESH01" : nil
           }), [("name", .string("refresh_token")), exchangeOn()]))])
@@ -1758,8 +1758,18 @@ final class SecretsFeatureTest: XCTestCase {
         let before = w.api().count
         _ = driveEntityOpUntil(client, "reached the transport",
           vm(("headers", .map(vm((spelled, .string("OWN01"))))))) { _ in before < w.api().count }
+        // And as an argument that the call's operation declares.
+        let utility = client.getUtility()
+        let argument = vm(("name", .string("own")), ("orig", .string(spelled)))
+        let ctx = utility.makeContext([
+          "opname": "load",
+          "point": vm(("args", .map(vm(("header", .list([.map(argument)])))))),
+          "reqmatch": vm(("own", .string("OWN01"))),
+        ], client.getRootCtx())
+        _ = try utility.fetcher(ctx, SecretsFeatureTest.BASE + "/thing",
+          vm(("method", .string("GET")), ("headers", .map(vm((spelled, .string("OWN01")))))))
         if "refused" == chain {
-          XCTAssertEqual("1 request(s), 1 token(s)", "\(w.api().count) request(s), \(w.token().count) token(s)",
+          XCTAssertEqual("2 request(s), 1 token(s)", "\(w.api().count) request(s), \(w.token().count) token(s)",
             "header \(spelled): a refusal of the call's own credential was retried: " + w.wire())
         }
         for call in w.api() {

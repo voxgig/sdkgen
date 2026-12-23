@@ -868,7 +868,7 @@ class TestSecretsReviewPins(unittest.TestCase):
             self.skipTest("the credential travels in the " + CREDIN)
         os.environ[ENVPREFIX + "REFRESH_TOKEN"] = "REFRESH01"
         try:
-            stub = StubFetch([401, 200])
+            stub = StubFetch([401])
             sdk = secrets_sdk({
                 "base": "http://exchange.test/api",
                 "system": {"fetch": stub},
@@ -880,15 +880,24 @@ class TestSecretsReviewPins(unittest.TestCase):
                 }},
             })
 
+            utility = sdk.get_utility()
             for name in (CREDNAME, CREDNAME[:1].upper() + CREDNAME[1:]):
                 sdk.direct({"path": "/thing", "ctrl": {"headers": {name: "OWN01"}}})
+                # And as an argument that the call's operation declares.
+                ctx = utility.make_context({
+                    "opname": "load",
+                    "point": {"args": {"header": [{"name": "own", "orig": name}]}},
+                    "reqmatch": {"own": "OWN01"},
+                }, sdk.get_root_ctx())
+                utility.fetcher(ctx, "http://exchange.test/api/thing",
+                                {"method": "GET", "headers": {name: "OWN01"}})
 
             kept = 0
             for call in stub.api():
                 given = [v for k, v in call["headers"].items() if CREDNAME == k.lower()]
                 self.assertEqual(["OWN01"], given, "the call's own credential did not go out alone")
                 kept += 1
-            self.assertEqual(2, len(stub.api()), "a refusal of the call's own credential was retried")
+            self.assertEqual(4, len(stub.api()), "a refusal of the call's own credential was retried")
             print("secrets: the call's own header kept on %d of %d request(s)" % (kept, len(stub.api())))
         finally:
             os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)

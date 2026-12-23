@@ -59,10 +59,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
 
 import JAVAPACKAGE.core.Config;
+import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Feature;
 import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.ProjectNameSDK;
 import JAVAPACKAGE.core.SdkEntity;
+import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.feature.SecretsFeature;
 import JAVAPACKAGE.feature.secrets.plugin.Definition;
 import JAVAPACKAGE.feature.secrets.sekreto.Provider;
@@ -1822,7 +1824,7 @@ public class SecretsFeatureTest {
         boolean refused = "refused".equals(chain);
         Wire wire = new Wire();
         if (refused) {
-          wire.apistatus = new ArrayList<>(List.of(401, 200));
+          wire.apistatus = new ArrayList<>(List.of(401));
         }
         ProjectNameSDK client = "off".equals(chain)
             ? new ProjectNameSDK(keyed(RunnerSupport.atPath(map(
@@ -1834,8 +1836,16 @@ public class SecretsFeatureTest {
                 (name) -> "resolved".equals(chain) && CREDID.equals(name) ? "CHAINKEY01" : null))));
         driveEntityOpUntil(client, "reached the transport", () -> 0 < wire.api().size(),
             map("headers", map(spelled, "OWN01")));
+        // And as an argument that the call's operation declares.
+        Utility utility = client.getUtility();
+        Context ctx = utility.makeContext.apply(map(
+            "opname", "load",
+            "point", map("args", map("header", List.of(map("name", "own", "orig", spelled)))),
+            "reqmatch", map("own", "OWN01")), client.getRootCtx());
+        utility.fetcher.fetch(ctx, BASE + "/thing",
+            map("method", "GET", "headers", map(spelled, "OWN01")));
         if (refused) {
-          assertEquals("1 request(s), 1 token(s)",
+          assertEquals("2 request(s), 1 token(s)",
               wire.api().size() + " request(s), " + wire.token().size() + " token(s)",
               "header " + spelled + ": a refusal of the call's own credential was retried: " + wire.leak());
         }

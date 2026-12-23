@@ -1879,7 +1879,7 @@ class SecretsTest {
             "feature" to map("secrets" to map("active" to false)),
           )))
           "refused" -> {
-            w.apistatus = listOf(401, 200)
+            w.apistatus = listOf(401)
             secretsClient(w, map("feature" to chainOpts(
               TestProvider({ name -> if ("refresh_token" == name) "OWNREFRESH01" else null }, "refresh:test"),
               map("name" to "refresh_token", "exchange" to map("active" to true)))))
@@ -1889,8 +1889,17 @@ class SecretsTest {
         }
         driveEntityOpUntil(client, "reached the transport",
           map("headers" to map(spelled to "OWN01"))) { 0 < w.api().size }
+        // And as an argument that the call's operation declares.
+        val utility = client.getUtility()
+        val ctx = utility.makeContext(map(
+          "opname" to "load",
+          "point" to map("args" to map("header" to
+            mutableListOf<Any?>(map("name" to "own", "orig" to spelled)))),
+          "reqmatch" to map("own" to "OWN01")), client.getRootCtx())
+        utility.fetcher(ctx, "$BASE/thing",
+          map("method" to "GET", "headers" to map(spelled to "OWN01")))
         if ("refused" == chain) {
-          assertEquals("1 request(s), 1 token(s)", "${w.api().size} request(s), ${w.token().size} token(s)",
+          assertEquals("2 request(s), 1 token(s)", "${w.api().size} request(s), ${w.token().size} token(s)",
             "header $spelled: a refusal of the call's own credential was retried: " + w.wire())
         }
         for (call in w.api()) {

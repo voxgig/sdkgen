@@ -656,6 +656,18 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
   }
 
 
+  // A call giving the header as an argument that its operation declares.
+  async function byArgument(sdk: any, name: string) {
+    const utility = sdk.utility()
+    const ctx = utility.makeContext({
+      opname: 'load',
+      point: { args: { header: [{ name: 'own', orig: name }] } },
+      reqmatch: { own: 'OWN01' },
+    }, sdk._rootctx)
+    await utility.fetcher(ctx, BASE + '/thing', { method: 'GET', headers: { [name]: 'OWN01' } })
+  }
+
+
   test('a refusal of a call\'s own credential header buys nothing, and the header goes out as set',
     async () => {
       if ('header' !== CREDIN) {
@@ -664,13 +676,14 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
       }
       process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
 
-      const stub = stubfetch({ apiStatus: [401, 200] })
+      const stub = stubfetch({ apiStatus: [401] })
       const { fetch, sent } = headersSent(stub)
       const sdk = exchangeSdk({ ...stub, fetch })
 
       const spelled = CREDNAME.charAt(0).toUpperCase() + CREDNAME.slice(1)
       for (const name of [CREDNAME, spelled]) {
         await sdk.direct({ path: '/thing', ctrl: { headers: { [name]: 'OWN01' } } })
+        await byArgument(sdk, name)
       }
 
       let kept = 0
@@ -680,7 +693,7 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
         assert.deepEqual(given, ['OWN01'], 'the call\'s own credential did not go out alone')
         kept++
       }
-      assert.equal(sent.length, 2, 'a refusal of the call\'s own credential was retried')
+      assert.equal(sent.length, 4, 'a refusal of the call\'s own credential was retried')
       console.log('secrets: the call\'s own header kept on ' + kept + ' of ' + sent.length + ' request(s)')
     })
 

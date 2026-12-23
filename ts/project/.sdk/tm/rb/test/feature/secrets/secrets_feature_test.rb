@@ -1628,7 +1628,7 @@ class SecretsFeatureTest < Minitest::Test
         if "resolved" == chain
           setenv(CREDKEY, "CHAINKEY01")
         elsif "refused" == chain
-          wire.apistatus = [401, 200]
+          wire.apistatus = [401]
           fopts = { "name" => "refresh_token", "exchange" => { "active" => true } }
         end
         client = if "off" == chain
@@ -1643,10 +1643,19 @@ class SecretsFeatureTest < Minitest::Test
         drive_until(client, "reached the transport", { "headers" => { spelled => "OWN01" } }) do
           0 < wire.api.length
         end
+        # And as an argument that the call's operation declares.
+        utility = client.get_utility
+        ctx = utility.make_context.call({
+          "opname" => "load",
+          "point" => { "args" => { "header" => [{ "name" => "own", "orig" => spelled }] } },
+          "reqmatch" => { "own" => "OWN01" },
+        }, client.get_root_ctx)
+        utility.fetcher.call(ctx, "http://secrets.test/api/thing",
+          { "method" => "GET", "headers" => { spelled => "OWN01" } })
         clearenv(CREDKEY)
 
         if "refused" == chain
-          assert_equal [1, 1], [wire.api.length, wire.token.length],
+          assert_equal [2, 1], [wire.api.length, wire.token.length],
             "header #{spelled}: a refusal of the call's own credential was retried"
         end
         wire.api.each do |call|

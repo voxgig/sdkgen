@@ -551,11 +551,19 @@
                            :refused (sekopts "name" "refresh_token"
                                              "providers" (vs/jt (fixed-provider "refresh_token" "REFRESH01"))
                                              "exchange" (vs/jm "active" true)))
-                 at (str "chain " chain ", header " name)]
-             (client/direct (live-sdk stub :secrets secrets)
-                            (vs/jm "path" "/thing" "ctrl" (vs/jm "headers" (vs/jm name "OWN01"))))
+                 at (str "chain " chain ", header " name)
+                 sdk (live-sdk stub :secrets secrets)
+                 ;; A call giving the header as an argument that its operation declares.
+                 argument (vs/jm "name" "own" "orig" name)
+                 ctx (core/make-context (vs/jm "opname" "load"
+                                               "point" (vs/jm "args" (vs/jm "header" (vs/jt argument)))
+                                               "reqmatch" (vs/jm "own" "OWN01"))
+                                        (core/client-root-ctx sdk))]
+             (client/direct sdk (vs/jm "path" "/thing" "ctrl" (vs/jm "headers" (vs/jm name "OWN01"))))
+             ((core/uget ctx :fetcher) ctx (str BASE "/thing")
+                                       (vs/jm "method" "GET" "headers" (vs/jm name "OWN01")))
              (when (= :refused chain)
-               (t/is-eq [(count (api-calls stub)) (count (token-calls stub))] [1 1]
+               (t/is-eq [(count (api-calls stub)) (count (token-calls stub))] [2 1]
                         (str at ": a refusal of the call's own credential is not retried")))
              (doseq [c (api-calls stub)]
                (swap! seen inc)

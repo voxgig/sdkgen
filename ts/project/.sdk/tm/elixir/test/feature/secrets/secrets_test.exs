@@ -1667,7 +1667,7 @@ defmodule ProjectName.SecretsTest do
           {"empty", [], envchain(), [200]},
           {"resolved", [{@credkey, "CHAINKEY01"}], envchain(), [200]},
           {"refused", [{"REFRESH_TOKEN", "REFRESH01"}],
-           envchain([{"name", "refresh_token"}, {"exchange", S.jm(["active", true])}]), [401, 200]}
+           envchain([{"name", "refresh_token"}, {"exchange", S.jm(["active", true])}]), [401]}
         ]
 
         sent =
@@ -1675,15 +1675,28 @@ defmodule ProjectName.SecretsTest do
             Enum.each(env, fn {k, v} -> System.put_env(@envprefix <> k, v) end)
             r = recorder(%{api: statuses})
 
-            ProjectName.direct(sdk(r, [{"feature", fopts}]),
+            client = sdk(r, [{"feature", fopts}])
+
+            ProjectName.direct(client,
               S.jm(["path", "/thing", "ctrl", S.jm(["headers", S.jm([spelled, "OWN01"])])]))
+
+            # And as an argument that the call's operation declares.
+            argument = S.jm(["name", "own", "orig", spelled])
+            point = S.jm(["args", S.jm(["header", S.jt([argument])])])
+            given = S.jm(["opname", "load", "point", point, "reqmatch", S.jm(["own", "OWN01"])])
+
+            ProjectName.Utility.fetcher(
+              ProjectName.Context.new(given, ProjectName.get_root_ctx(client)),
+              @base <> "/thing",
+              S.jm(["method", "GET", "headers", S.jm([spelled, "OWN01"])])
+            )
 
             Enum.each(env, fn {k, _v} -> System.delete_env(@envprefix <> k) end)
             at = "chain " <> chain <> ", header " <> spelled
 
             if chain == "refused",
               do:
-                assert({length(api(r)), length(token(r))} == {1, 1},
+                assert({length(api(r)), length(token(r))} == {2, 1},
                   at <> ": a refusal of the call's own credential is not retried")
 
             for call <- api(r) do

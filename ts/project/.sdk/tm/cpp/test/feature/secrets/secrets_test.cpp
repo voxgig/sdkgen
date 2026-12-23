@@ -1619,7 +1619,7 @@ static void t_own_header_kept() {
   for (const std::string& name : {credName(), upper}) {
     for (const std::string chain : {"off", "empty", "resolved", "refused"}) {
       auto rec = std::make_shared<Rec>();
-      if ("refused" == chain) rec->script = {401};
+      if ("refused" == chain) rec->script = {401, 401};
       auto s = std::make_shared<Script>();
       if ("resolved" == chain) s->values = {"CUSTOMKEY"};
       Value fopts = "off" == chain ? vmap({{"active", Value(false)}})
@@ -1630,8 +1630,18 @@ static void t_own_header_kept() {
       client->direct(vmap({{"path", Value(std::string("/thing"))},
                            {"method", Value(std::string("GET"))},
                            {"ctrl", vmap({{"headers", vmap({{name, Value(std::string("OWN01"))}})}})}}));
+      // And as an argument that the call's operation declares.
+      Value argument = vmap({{"name", Value(std::string("own"))}, {"orig", Value(name)}});
+      CtxSpec cs;
+      cs.setOpname("load");
+      cs.point = vmap({{"args", vmap({{"header", vlist({argument})}})}});
+      cs.reqmatch = vmap({{"own", Value(std::string("OWN01"))}});
+      UtilityPtr utility = client->getUtility();
+      utility->fetcher(utility->makeContext(cs, client->getRootCtx()), "http://api.test/thing",
+                       vmap({{"method", Value(std::string("GET"))},
+                             {"headers", vmap({{name, Value(std::string("OWN01"))}})}}));
       if ("refused" == chain) {
-        ASSERT_TRUE(1 == rec->api && 1 == rec->token,
+        ASSERT_TRUE(2 == rec->api && 1 == rec->token,
                     "header " + name + ": a refusal of the call's own credential was retried");
       }
       for (const Value& call : rec->calls) {
