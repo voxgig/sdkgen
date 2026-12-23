@@ -14,11 +14,12 @@ fn strip_action(reqdata: Value) -> Value {
 }
 
 // A header, cookie or query argument travels where prepare_headers_util or
-// prepare_query_util sends it, so the body is built from the request data
-// without it, unless the point marks it as a field the body keeps.
+// prepare_query_util sends it, and a `path` one in the URL, so the body is
+// built from the request data without it, unless the point marks it as a field
+// the body keeps.
 fn routed_arg_names(ctx: &Rc<Context>) -> Vec<String> {
     let mut names = Vec::new();
-    for kind in ["header", "cookie", "query"] {
+    for kind in ["header", "cookie", "query", "path"] {
         for (name, _, _) in call_args(ctx, kind) {
             if !field_arg(ctx, &name) {
                 names.push(name);
