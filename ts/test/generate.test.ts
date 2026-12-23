@@ -23,7 +23,7 @@ import {
   REQUEST_SHAPED_ENTITY, ownIdRoutes, matchSlotModel, exampleParams, wireNameParams, slashRoutes, getOnlyFlows, getOnlyBuildctx, multiRouteLoad, keylessLoad,
   directDiscovery, liveFallbacks, slugKeyed, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, offFeature,
   stageAlias, CREATE_ONLY_ENTITY, quotedRoute, QUOTED_SEGMENT, QUOTED_LIST_PATH, QUOTED_QUERY, QUOTED_EXAMPLE,
-  bundledLanguage, wideModel, WIDE_WIDTHS,
+  bundledLanguage, wideModel, WIDE_WIDTHS, TS_CONFIG_LITERAL,
 } from './generateharness'
 import { supersededPaths } from '../dist/action/doctor.js'
 import { CODEC_MODEL, FILE_ALONE_MODEL } from './codeccases'
@@ -1753,7 +1753,7 @@ describe('generate', () => {
 
     ok(/const CONFIG_DATA = "/.test(src), 'config was not emitted as data')
     ok(/JSON\.parse\(CONFIG_DATA\)/.test(src), 'data path does not parse the data')
-    ok(!/^\s*entity = \{/m.test(src), 'data path still emitted a class literal')
+    ok(!TS_CONFIG_LITERAL.test(src), 'data path still emitted a class literal')
 
     const parsed = parseTsConfigData(src)
     ok(null != parsed.entity, 'embedded config has no entity block')
@@ -1825,7 +1825,7 @@ describe('generate', () => {
   test('the same ts model pinned to literal emits a literal', async () => {
     const out = await generate(['ts'], undefined, "main: kit: config: repr: 'literal'")
     const src = tsConfigSrc(filesFor(out, 'ts'))
-    ok(/^\s*entity = \{/m.test(src), 'literal branch not emitted')
+    ok(TS_CONFIG_LITERAL.test(src), 'literal branch not emitted')
     ok(!/const CONFIG_DATA = /.test(src), 'literal path emitted data as well')
   })
 
@@ -2098,7 +2098,7 @@ main: kit: feature: station: {
 
   const L1_DATA: [string, RegExp, RegExp, RegExp][] = [
     ['go', /core\/config\.go$/, /const configJSON = "/, /return map\[string\]any\{/],
-    ['ts', /src\/Config\.ts$/, /const CONFIG_DATA = "/, /^\s*entity = \{/m],
+    ['ts', /src\/Config\.ts$/, /const CONFIG_DATA = "/, TS_CONFIG_LITERAL],
     ['js', /src\/Config\.js$/, /const CONFIG_DATA = "/, /^\s*entity = \{/m],
     // Anchored on the package root: the vendored secrets trees ship a
     // voxgig_plugin/config.py of their own (py has no generate-time
