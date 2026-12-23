@@ -1117,6 +1117,7 @@
     (core/oset! spec :prefix "")
     (core/oset! spec :path (or path ""))
     (core/oset! spec :suffix "")
+    (core/oset! spec :followed true)
     (core/oset! spec :query q)))
 
 ;; Relay pagination: the cursor is the `after` variable (or whatever the model

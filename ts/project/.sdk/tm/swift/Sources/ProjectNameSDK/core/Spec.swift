@@ -19,6 +19,8 @@ public final class Spec {
   // The query parameters prepareAuth placed: the credential, which the
   // request sends and the entity's match leaves out.
   public var authquery: [String] = []
+  // Whether the path is a followed link's, not the route's.
+  public var followed: Bool = false
 
   public init(_ specmap: VMap?) {
     guard let m = specmap else { return }

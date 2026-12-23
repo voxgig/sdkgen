@@ -49,9 +49,11 @@ let make_url_util (ctx : ctx) : (string * sdk_error option) =
   | Some spec, Some result ->
     let url = ref (join ~sep:(Str "/") ~url:true (ja [Str spec.sp_base; Str spec.sp_prefix; Str spec.sp_path; Str spec.sp_suffix])) in
     (* A route ending in a slash keeps it, as defined or as passed to direct(), for
-     * Django, and a host with no path takes /, or luasocket reads a query as the host. *)
+     * Django, and a host with no path takes /, or luasocket reads a query as the host.
+     * A followed link keeps its own ending, whatever the route's. *)
     let ends_slash s = String.length s > 0 && '/' = s.[String.length s - 1] in
-    let orig_slash = match getp ctx.c_point "orig" with Str o -> ends_slash o | _ -> false in
+    let orig_slash = not spec.sp_followed &&
+      (match getp ctx.c_point "orig" with Str o -> ends_slash o | _ -> false) in
     if (orig_slash || ends_slash spec.sp_path) && spec.sp_suffix = "" && not (ends_slash !url)
     then url := !url ^ "/";
     let ulen = String.length !url in

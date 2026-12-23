@@ -48,6 +48,7 @@ import {
   MEDIA_CASES, MEDIA_MODEL, MEDIA_PROBES, MEDIA_RAN, MEDIA_SERVER, UNSENT_CASES,
   mediaFailures, mediaPrinted, mediaRaised, mediaRaises, mediaRecord,
 } from './mediaprobes'
+import { FOLLOW_CASES, FOLLOW_FEATURES, FOLLOW_MODEL } from './followcases'
 import { ALLOW_OUTCOMES, ALLOW_PROBES, allowOutcomes } from './allowprobes'
 import { TLS_EOF_LUA_PROBE, TLS_EOF_SERVER, TLS_PROBE, TLS_SERVER } from './tlsprobes'
 import { TLS_CASES, TLS_PIN_PROBES, tlsOutcomes } from './tlspinprobes'
@@ -4283,6 +4284,25 @@ main: kit: entity: poster: {
 main: kit: flow: BasicPosterFlow: { entity: "poster", kind: "basic", name: "BasicPosterFlow", step: [] }
 `
 
+// A list whose route ends in a slash, as a Django API's do. Named to sort
+// first, it is #OP1, so the next-URL cases meet the rule that keeps the slash.
+const CORPUS_SLASHED = `
+main: kit: entity: atlas: {
+  alias: field: {}
+  name: "atlas"
+  id: { field: "id", name: "id" }
+  field: { id: { name: "id", kind: "field", type: "\`$STRING\`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" } }
+  op: list: { name: "list", points: [ {
+    g: {}, m: "GET", o: "/atlas/", s: [{ lit: "atlas" }]
+    t: { req: "\`reqdata\`", res: "\`body\`" }
+    rs: { kind: "json", media: "application/json" }
+  } ] }
+}
+
+main: kit: flow: BasicAtlasFlow: { entity: "atlas", kind: "basic", name: "BasicAtlasFlow", step: [] }
+`
+
 
 // The one line every runner prints, in every language, when a section runs:
 // "feature.cost: ran 15 of 15 case(s) against 2 operation(s)". Reading it is
@@ -6596,7 +6616,7 @@ function runCorpus(t: any, lane: CorpusLane, sdkroot: string, files: Record<stri
   }
 
   ok(ran.ok, 'the feature corpus FAILED against the generated ' +
-    lane.target + ' SDK:\n' + tail(ran.out))
+    lane.target + ' SDK:\n' + failedTail(ran.out))
 
   // Exit zero is not enough: every runner skips a feature the SDK was
   // not generated with, and a fully-skipped suite exits zero in every
@@ -6689,7 +6709,7 @@ describe('the feature corpus runs from a generated SDK', () => {
       async (t) => {
         const sdkroot = Path.join(tmp, lane.target)
         const files = await generateTo(
-          lane.target, sdkroot, corpusModel(lane.target), CORPUS_FEATURES)
+          lane.target, sdkroot, corpusModel(lane.target) + CORPUS_SLASHED, CORPUS_FEATURES)
 
         writeCorpus(tmp)
         return runCorpus(t, lane, sdkroot, files)
@@ -16497,6 +16517,29 @@ describe('probes driven through a generated SDK', () => {
     Fs.writeFileSync(path, source)
   }
 
+  // Runs the media probe over the cases, and reads back the requests it sent.
+  const mediaRan = async (lane: ProbeLane, sdkroot: string, cases: typeof MEDIA_CASES) => {
+    Fs.writeFileSync(Path.join(sdkroot, 'media-cases.json'), JSON.stringify(cases))
+    const seam = null != lane.seam && lane.seam()
+    const server = seam ? null : await mediaServer(sdkroot)
+    let ran: ReturnType<typeof run>
+    try {
+      ran = lane.exec(sdkroot, {
+        ...nestedTestEnv(),
+        MEDIA_BASE: null == server ? 'http://media.test' : 'http://127.0.0.1:' + server.port,
+        ...(seam ? { MEDIA_SEAM: '1' } : {}),
+      }, writer(sdkroot), { name: 'media', source: MEDIA_PROBES })
+    }
+    finally {
+      server?.stop()
+    }
+    const records = null == server ? mediaPrinted(ran.out) :
+      Fs.readFileSync(server.log, 'utf8').split('\n').filter((line) => '' !== line)
+        .map((line) => JSON.parse(line))
+        .map((r) => mediaRecord(r.method, r.url, r.headers, r.bodyHex))
+    return { ran, records }
+  }
+
   before(() => {
     tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-probe-'))
   })
@@ -16512,22 +16555,7 @@ describe('probes driven through a generated SDK', () => {
       const missing = lane.ready()
       if (null != missing) return t.skip(missing)
 
-      const sdkroot = await sdkFor(lane.target)
-      Fs.writeFileSync(Path.join(sdkroot, 'media-cases.json'), JSON.stringify(MEDIA_CASES))
-
-      const seam = null != lane.seam && lane.seam()
-      const server = seam ? null : await mediaServer(sdkroot)
-      let ran: ReturnType<typeof run>
-      try {
-        ran = lane.exec(sdkroot, {
-          ...nestedTestEnv(),
-          MEDIA_BASE: null == server ? 'http://media.test' : 'http://127.0.0.1:' + server.port,
-          ...(seam ? { MEDIA_SEAM: '1' } : {}),
-        }, writer(sdkroot), { name: 'media', source: MEDIA_PROBES })
-      }
-      finally {
-        server?.stop()
-      }
+      const { ran, records } = await mediaRan(lane, await sdkFor(lane.target), MEDIA_CASES)
 
       if (ran.unlaunchable) {
         return t.skip(name + ': the toolchain could not be started here: ' + tail(ran.out, 3))
@@ -16538,16 +16566,32 @@ describe('probes driven through a generated SDK', () => {
       strictEqual(Number(count?.[1]), MEDIA_CASES.length,
         name + ': the probe did not run every case:\n' + tail(ran.out))
 
-      const records = null == server ? mediaPrinted(ran.out) :
-        Fs.readFileSync(server.log, 'utf8').split('\n').filter((line) => '' !== line)
-          .map((line) => JSON.parse(line))
-          .map((r) => mediaRecord(r.method, r.url, r.headers, r.bodyHex))
-
       deepStrictEqual(mediaFailures(MEDIA_CASES, records), [],
         name + ' probe output:\n' + tail(ran.out))
       deepStrictEqual(mediaRaises(MEDIA_CASES, ran.out), [],
         name + ' probe output:\n' + tail(ran.out))
     })
+
+    // The corpus asks this of the targets it runs in.
+    if (null == lane.label && !CORPUS_LANES.some((l) => lane.target === l.target)) {
+      test(name + ': a followed next URL keeps its own ending where the route ends in a slash', async (t) => {
+        const missing = lane.ready()
+        if (null != missing) return t.skip(missing)
+
+        const sdkroot = Path.join(tmp, name + '-follow')
+        await generateTo(lane.target, sdkroot, FOLLOW_MODEL, FOLLOW_FEATURES)
+        const { ran, records } = await mediaRan(lane, sdkroot, FOLLOW_CASES)
+
+        if (ran.unlaunchable) {
+          return t.skip(name + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+        }
+
+        ok(ran.ok, name + ': the media probe failed:\n' + tail(ran.out, 60))
+        deepStrictEqual(mediaFailures(FOLLOW_CASES, records), [],
+          name + ' probe output:\n' + tail(ran.out))
+        t.diagnostic(name + ': followed ' + records.map((r) => r.path).join(' '))
+      })
+    }
 
     test(name + ': a caller fetcher error is the cause, the SDK transport error has none',
       async (t) => {

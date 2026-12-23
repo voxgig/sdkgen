@@ -288,7 +288,9 @@
            :path    (g "path" "")
            ;; The query parameters prepare-auth placed: the credential, which
            ;; the request sends and the entity's match leaves out.
-           :authquery (g "authquery" [])})))
+           :authquery (g "authquery" [])
+           ;; Whether the path is a followed link's, not the route's.
+           :followed (g "followed" false)})))
 
 ;; ---------------------------------------------------------------------------
 ;; Result (atom-map).
@@ -2016,9 +2018,10 @@
             ;; Sent with the request, never recorded as the entity's match.
             authquery (set (oget spec :authquery []))
             point (oget ctx :point)
-            orig (when point (vs/getprop point "orig"))]
+            orig (when (and point (not (oget spec :followed))) (vs/getprop point "orig"))]
         ;; A route ending in a slash keeps it, as defined or as passed to direct(), for
         ;; Django, and a host with no path takes /, or luasocket reads a query as the host.
+        ;; A followed link keeps its own ending, whatever the route's.
         (when (and (or (and (string? orig) (str/ends-with? orig "/"))
                        (str/ends-with? (str (oget spec :path)) "/"))
                    (empty? (str (oget spec :suffix)))

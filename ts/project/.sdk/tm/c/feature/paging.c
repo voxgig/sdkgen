@@ -395,6 +395,7 @@ static void paging_follow(Spec* spec, const char* next) {
   paging_set_str(&spec->prefix, "", 0);
   paging_set_str(&spec->path, rest, pathlen);
   paging_set_str(&spec->suffix, "", 0);
+  spec->followed = true;
   spec->query = query;
 }
 

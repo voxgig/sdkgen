@@ -92,6 +92,7 @@ func pagingFollow(spec *core.Spec, next string) {
 	spec.Prefix = ""
 	spec.Path = path
 	spec.Suffix = ""
+	spec.Followed = true
 	spec.Query = query
 }
 

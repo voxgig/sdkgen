@@ -1665,6 +1665,7 @@ let paging_follow (spec : spec) (next : string) : unit =
   spec.sp_prefix <- "";
   spec.sp_path <- path;
   spec.sp_suffix <- "";
+  spec.sp_followed <- true;
   spec.sp_query <- query
 
 let paging_feature () : feature =

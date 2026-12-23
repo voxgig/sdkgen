@@ -20,6 +20,8 @@ public class Spec
     // The query parameters PrepareAuth placed: the credential, which the
     // request sends and the entity's match leaves out.
     public List<string> AuthQuery = new();
+    // Whether the path is a followed link's, not the route's.
+    public bool Followed = false;
 
     public Spec(Dictionary<string, object?>? specmap)
     {

@@ -242,7 +242,7 @@ let new_spec (m : value) : spec =
     sp_step = gs "step" ""; sp_method = gs "method" "GET";
     sp_body = getp m "body";
     sp_url = gs "url" ""; sp_path = gs "path" "";
-    sp_authquery = []; sp_plan = None }
+    sp_authquery = []; sp_followed = false; sp_plan = None }
 
 let new_response (m : value) : response =
   { rs_status = (match getp m "status" with Num n -> int_of_float n | _ -> -1);

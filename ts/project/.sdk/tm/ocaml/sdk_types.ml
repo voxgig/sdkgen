@@ -214,6 +214,8 @@ and spec = {
   (* The query parameters prepare_auth placed: the credential, which the
    * request sends and the entity's match leaves out. *)
   mutable sp_authquery : string list;
+  (* Whether the path is a followed link's, not the route's. *)
+  mutable sp_followed : bool;
   (* A body streamed from its sources, in place of sp_body. *)
   mutable sp_plan : body_plan option;
 }

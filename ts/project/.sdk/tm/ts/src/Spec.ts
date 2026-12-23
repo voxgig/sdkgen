@@ -19,6 +19,8 @@ class Spec {
   // The query parameters prepareAuth placed: the credential, which the
   // request sends and the entity's match leaves out.
   authquery: string[]
+  // Whether the path is a followed link's, not the route's.
+  followed: boolean
 
   constructor(specmap: Record<string, any>) {
     this.parts = getprop(specmap, 'parts', [])
@@ -35,6 +37,7 @@ class Spec {
     this.url = getprop(specmap, 'url')
     this.path = getprop(specmap, 'path')
     this.authquery = getprop(specmap, 'authquery', [])
+    this.followed = getprop(specmap, 'followed', false)
   }
 }
 

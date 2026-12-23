@@ -4346,6 +4346,9 @@ does, its entity pages show no example, as before.
 describes. In `ts` and `js` the feature also logs an entity's match being
 set, as
 [Expect a line for an entity's match in `ts` and `js`](#expect-a-line-for-an-entitys-match-in-ts-and-js)
+describes. A next link that the `paging` feature follows keeps the ending the
+server gave it, as
+[Expect a followed link to keep its own ending](#expect-a-followed-link-to-keep-its-own-ending)
 describes. [The safe path](#the-safe-path) is the whole upgrade.
 
 ### Expect every target to honour the log level
@@ -4386,6 +4389,19 @@ of such code counts one more.
 The feature also refuses a `level` that is the name of something every
 JavaScript object has, such as `constructor` or `toString`, as it refuses any
 other name it does not know. It took one for a level and wrote every line.
+
+### Expect a followed link to keep its own ending
+
+Where an operation's route ends in a slash, as the routes of a Django API do,
+an SDK in any target ends the path it sends in one too. The `paging` feature's
+request for a next URL took that slash as well: for a body `next` or a `Link`
+header that names `/v1/items?page=2`, it asked for `/v1/items/?page=2`. The
+request now keeps the path the server wrote. An operation whose route has no
+slash at its end sent the right path before, and still does.
+
+Three templates of each target change together: the request spec, the function
+that builds a request's URL and the `paging` feature. A project that edited its
+own copy of one in `.sdk/tm/` takes the change to all three.
 
 ## Constructors in Go, Rust, Zig and C return an error
 
