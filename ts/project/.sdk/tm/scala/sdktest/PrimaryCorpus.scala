@@ -11,6 +11,7 @@
 // built from each corpus entry and published back for `match` to read.
 
 import voxgig.struct.{clone as sclone, *}
+import voxgig.omni.Json as OJson
 import SCALAPACKAGE.core.*
 
 import java.util.{ArrayList, LinkedHashMap, List as JList, Map as JMap}
@@ -220,9 +221,11 @@ object PrimaryCorpus {
   // rather than `run.set`: the group carries its parent, so a `basic` that
   // has gone missing out of a section this corpus carries FAILS instead of
   // being skipped past (OmniResolver decision 7).
-  private def runset(name: String, client: ProjectNameSDK)(f: (Context, Seq[Value]) => Value): Unit = {
+  private def runset(name: String, client: ProjectNameSDK, prep: OJson => OJson = identity)(
+      f: (Context, Seq[Value]) => Value): Unit = {
     val run = sectionRun(name)
-    run.runsetargs(name, run.group("basic")) { args =>
+    val grp = run.group("basic")
+    run.runsetargs(name, grp.copy(node = prep(grp.node))) { args =>
       val ctxmap = argAt(args, 0)
       val ctx = corpusCtx(client, ctxmap)
       val out = f(ctx, args)
@@ -242,6 +245,31 @@ object PrimaryCorpus {
       case m @ VMap(_) => ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(jmap(m)))
       case _           => shared
     }
+
+  // Where a client's credential goes, as prepareAuth places it on a blank spec.
+  private def placed(client: ProjectNameSDK): Option[(String, String)] = {
+    val u = client.getUtility()
+    val ctx = u.makeContext(new LinkedHashMap[String, Object](), client.getRootCtx())
+    ctx.spec = new Spec(new LinkedHashMap[String, Object]())
+    val ran = try { u.prepareAuth(ctx); true } catch { case _: RuntimeException => false }
+    if (!ran) None
+    else List("headers" -> ctx.spec.headers, "query" -> ctx.spec.query).collectFirst {
+      case (where, bag) if null != bag && !bag.isEmpty => (where, bag.keySet.iterator.next)
+    }
+  }
+
+  // Rename the corpus's `headers` bag to the real container, and the
+  // `authorization` key inside it to the real credential name.
+  private def retarget(node: OJson, where: String, name: String): OJson = node match {
+    case OJson.JList(items) => OJson.JList(items.map(retarget(_, where, name)))
+    case OJson.JMap(entries) => OJson.JMap(entries.map {
+      case ("headers", OJson.JMap(bag)) => where -> OJson.JMap(bag.map { case (key, value) =>
+        (if ("authorization" == key) name else key) -> retarget(value, where, name)
+      })
+      case (key, value) => key -> retarget(value, where, name)
+    })
+    case other => other
+  }
 
   // ---- body codec sections -----------------------------------------------
 
@@ -369,8 +397,7 @@ object PrimaryCorpus {
   // The options a case gives, by id or by an earlier path, where this SDK sets
   // them, with what makeOptions returns; an error naming an option by an
   // earlier name names it by today's.
-  private def translatedCorpus(all: voxgig.omni.Json): voxgig.omni.Json = {
-    import voxgig.omni.Json as OJson
+  private def translatedCorpus(all: OJson): OJson = {
     def opts(node: OJson): OJson = node match {
       case OJson.JMap(_) =>
         OmniResolver.toomni(toValue(SdkTestSupport.translated(jmap(OmniResolver.tostruct(node)))))
@@ -453,8 +480,15 @@ object PrimaryCorpus {
       val pinned = SdkTestSupport.keyed(setup, SdkTestSupport.RAW)
       if (null == pinned) REPORT.skip("prepareAuth",
         if (null == SdkTestSupport.keyed(setup)) SdkTestSupport.UNKEYED else SdkTestSupport.UNRAW)
-      else runset("prepareAuth", ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(pinned))) { (c, _) =>
-        u.prepareAuth(c); specValue(c.spec)
+      else {
+        val authClient = ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(pinned))
+        placed(authClient) match {
+          case Some((where, name)) =>
+            runset("prepareAuth", authClient, retarget(_, where, name)) { (c, _) =>
+              u.prepareAuth(c); specValue(c.spec)
+            }
+          case None => REPORT.fail("prepareAuth", "prepareAuth placed no credential in headers or query")
+        }
       }
     }
     else REPORT.skip("prepareAuth", "this SDK's config declares no auth, so it places no credential")

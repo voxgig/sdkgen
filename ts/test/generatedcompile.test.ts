@@ -10057,6 +10057,52 @@ describe('generated auth tests discover the credential name', () => {
 })
 
 
+// The scala runner fails every section the lane's one-section fixture lacks,
+// so its prepareAuth case runs in the whole corpus a project carries.
+describe('the primary corpus passes where the credential is named by the API', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-namedcorpus-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  test('scala: the primary corpus passes where the credential is named by the API', async (t) => {
+    const corpus = projectCorpus()
+    if (null == corpus) {
+      return t.skip('no compiled corpus: set SDKGEN_CORPUS to a create-sdkgen ' +
+        '.sdk/test/test.json, or check create-sdkgen out beside this repository')
+    }
+    const scalacli = toolchain('scala-cli')
+    if (null == scalacli) return t.skip('needs scala-cli (which resolves the Scala compiler from the network)')
+
+    const project = Path.join(tmp, 'scala')
+    const sdkroot = Path.join(project, 'scala')
+    const model = CREDNAME_MODELS[0].extra
+    try {
+      await generateTo('scala', sdkroot, model)
+      materialise(projectTestFiles(makeModel(['scala'], undefined, model), corpus), project)
+      const ran = run(scalacli, ['run', '.', '--main-class', 'PrimaryCorpusMain', '--',
+        Path.join('..', '.sdk', 'test', 'test.json')], sdkroot)
+      t.diagnostic('scala:\n' + tail(ran.out, 4))
+      const skip = suiteVerdict('scala', 'primary corpus', ran)
+      if (null != skip) return t.skip(skip)
+      ok(/^PRIMARY CORPUS: PASS [1-9]\d* {2}FAIL 0\r?$/m.test(ran.out),
+        'scala: the primary corpus passed no case:\n' + tail(ran.out))
+      ok(!/^SKIPPED \(nothing ran, and why\):.*\bprepareAuth \(/m.test(ran.out),
+        'scala: the prepareAuth section did not run:\n' + tail(ran.out))
+    }
+    finally {
+      removeTree(project)
+    }
+  })
+})
+
+
 // The keyless construction test again, on SDKs generated from the real
 // definitions in test/fixture/authshape/ as apidef models them, so each
 // target builds what an API's own operations make of it. The definition

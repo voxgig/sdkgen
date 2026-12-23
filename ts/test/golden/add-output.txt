@@ -2300,7 +2300,7 @@ tm/scala/sdktest/ConstructionTest.scala 092b30956aeb
 tm/scala/sdktest/FileContentTest.scala c0320bfeffa1
 tm/scala/sdktest/OmniResolver.scala 2bbd5639ca7c
 tm/scala/sdktest/OmniSmoke.scala 5c22c83fb51f
-tm/scala/sdktest/PrimaryCorpus.scala 7acc33145575
+tm/scala/sdktest/PrimaryCorpus.scala 5ca4fe3172c0
 tm/scala/sdktest/SdkTestMain.scala ed48a0ae2bd3
 tm/scala/sdktest/SdkTestSupport.scala b68a45010b08
 tm/scala/sdktest/ServerVariableTest.scala 304a85ccb838
