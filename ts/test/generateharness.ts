@@ -3264,8 +3264,13 @@ main: kit: flow: Basic${name.replace(/(^|_)(.)/g, (_m, _u, c) => c.toUpperCase()
     entity('export_job', 'STRING', [['box', 'box_id'], ['export', '']], 'download'))
 }
 
+// The ts config's entity field where it is written as a literal.
+const TS_CONFIG_LITERAL = /^\s*entity: Record<string, any> = \{/m
+
+
 export {
   KIT,
+  TS_CONFIG_LITERAL,
   largeModel,
   wideModel,
   WIDE_WIDTHS,
