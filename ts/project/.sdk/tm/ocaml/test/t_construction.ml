@@ -140,7 +140,7 @@ let () =
       else if credentialed options then
         print_endline "keyless: skipped, this SDK's config sets a credential"
       else begin
-        (* What the transport was given last, by lower-cased name. *)
+        (* What the transport was given last, each header by its lower-cased name. *)
         let given = ref [] in
         let fetch = Func (fun _ args _ _ ->
             let headers = getp (getelem args (Num 1.)) "headers" in
@@ -188,14 +188,17 @@ let () =
             (bare ^ ": auth is switched off for this client");
           print_endline "keyless: 401 with auth off says so"
         end;
-        let keyed = answer (if needs <> [] then List.map (fun name -> (home_of name, Str "k1")) needs
-                            else match Sdk_option.slot_id scheme with
-                              | Some id -> [(id_home id, Str "k1")]
-                              | None -> []) in
+        let keys = if needs <> [] then List.map (fun name -> (home_of name, Str "k1")) needs
+          else match Sdk_option.slot_id scheme with
+            | Some id -> [(id_home id, Str "k1")]
+            | None -> [] in
+        let keyed = answer keys in
         check_str "keyless: the error with a credential" keyed bare;
         print_endline ("keyless: 401 with a credential reads " ^ keyed);
-        (* The caller's own header under the scheme's name, its first letter
-         * upper case: where it went out, the refusal names no option. *)
+        (* The caller's own header under the scheme's name, in lower case and
+         * with its first letter upper case: it goes out where the client places
+         * no credential and gives way to the one it places, the transport is
+         * given one spelling, and the refusal names no option. *)
         let auth = match getp scheme "auth" with Map _ as m -> m | _ -> getp options "auth" in
         (* The config omits the name where it is the default. *)
         let lower = match String.lowercase_ascii (text (getp auth "name")) with
@@ -205,23 +208,26 @@ let () =
         else if where <> "header" || lower = "" then
           print_endline "keyless: 401 with the caller's own header: none, the scheme places no header"
         else begin
-          let own = String.capitalize_ascii lower in
-          let prefix = bare ^ ": " in
-          let sent = ref 0 and read = ref 0 and removed = ref 0 in
-          List.iter (fun off ->
-              let said = answer ([("headers", jo [(own, Str "OWN01")])] @ off) in
-              if List.assoc_opt lower !given = Some "OWN01" then begin
-                incr sent;
-                check_str (own ^ " went out, yet the refusal reads: " ^ said) said bare;
-                if said = bare then incr read
-              end else begin
-                incr removed;
-                check said (needs = [] || (String.length said >= String.length prefix
-                                           && String.sub said 0 (String.length prefix) = prefix))
-              end)
-            [[]; [("auth", auth_off ())]];
-          print_endline (Printf.sprintf "keyless: 401 with the caller's own header: sent %d, bare %d%s"
-                           !sent !read (if !removed > 0 then Printf.sprintf ", removed %d" !removed else ""))
+          let sent = ref 0 and replaced = ref 0 and read = ref 0 in
+          List.iter (fun own ->
+              List.iteri (fun shape extra ->
+                  let said = answer (("headers", jo [(own, Str "OWN01")]) :: extra) in
+                  let values = List.filter_map (fun (k, v) -> if k = lower then Some v else None) !given in
+                  let at = Printf.sprintf "%s, shape %d" own shape in
+                  check_int (at ^ ": the spellings the transport was given") (List.length values) 1;
+                  if 2 = shape then begin
+                    check (own ^ " was not replaced by the credential") (values <> ["OWN01"]);
+                    incr replaced
+                  end else begin
+                    check (at ^ ": the caller's own header did not go out") (values = ["OWN01"]);
+                    incr sent
+                  end;
+                  check_str (at ^ ": the refusal reads " ^ said) said bare;
+                  if said = bare then incr read)
+                [[]; [("auth", auth_off ())]; keys])
+            [lower; String.capitalize_ascii lower];
+          print_endline (Printf.sprintf "keyless: 401 with the caller's own header: sent %d, replaced %d, bare %d"
+                           !sent !replaced !read)
         end
       end)
 

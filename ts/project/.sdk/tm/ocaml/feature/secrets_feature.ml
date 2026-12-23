@@ -332,6 +332,35 @@ let make ?(plugins : Defs.definition list = [])
   (* prepare_auth's decision: auth the config declares, not switched off. *)
   let authon () : bool = !declared && live "auth.active" <> Bool false in
 
+  (* prepare_auth's other exit: a signing scheme's credential is the
+   * signature the hmac feature writes on each attempt. *)
+  let signs () : bool =
+    match !client with
+    | Some { cl_rootctx = Some rctx; _ } -> getp (Sdk_option.scheme rctx) "kind" = Str "hmac"
+    | _ -> false in
+
+  (* The header prepare_auth writes: auth.name, or the declared name, lower-cased. *)
+  let headername () : string =
+    String.lowercase_ascii (match live "auth.name" with
+        | Str s when s <> "" -> s
+        | _ -> !credname) in
+
+  (* Whether a header name is the declared one or the run-time one, in any case. *)
+  let credheader (key : string) : bool =
+    List.mem (String.lowercase_ascii key) [String.lowercase_ascii !credname; headername ()] in
+
+  (* prepare_auth's first exit: the call passes the credential header itself,
+   * under the declared or the run-time name, in any case. *)
+  let owns (fctx : ctx) : bool =
+    let given = function Noval | Null -> false | _ -> true in
+    "header" = !where
+    && (List.exists (fun (_, wire, v) -> given v && credheader wire)
+          (Sdk_param.call_args fctx "header")
+        || (match fctx.c_ctrl.ctrl_headers with
+            | Map _ as call ->
+              List.exists (fun k -> given (getprop_raw call k) && credheader k) (keysof call)
+            | _ -> false)) in
+
   (* Under Basic the token is the user half: prepare_auth's pair. *)
   let pair (token : string) : string =
     let secret = match live !passid with Str s -> s | _ -> "" in
@@ -348,12 +377,13 @@ let make ?(plugins : Defs.definition list = [])
   let count key = let b = bucket () in locked lock (fun () -> bump_num b key 1.) in
 
   (* Rewrite the credential on THIS request from the resolved credential,
-   * where prepare_auth places it and the way it builds it: `auth: null`
-   * (Noval or a stored Null - the documented way to send NO credential)
-   * means none, else auth.prefix + the token in a header, or the token as
-   * it is in the cookie or the query of the URL returned. *)
+   * where prepare_auth places it and the way it builds it: none with auth
+   * off or under a scheme that signs, else auth.prefix + the token in a
+   * header, or the token as it is in the cookie or the query of the URL
+   * returned. *)
   let reauth (url : string) (fetchdef : value) (token : string) : string =
-    if "header" <> !where then begin
+    if signs () then url
+    else if "header" <> !where then begin
       let name = match live "auth.name" with
         | Str s when s <> "" -> s
         | _ -> !credname in
@@ -368,17 +398,16 @@ let make ?(plugins : Defs.definition list = [])
     end
     else begin
       (match getp fetchdef "headers" with
-       | Map _ as headers ->
-         (* The header prepare_auth writes: auth.name, lower-cased. *)
-         let name = match live "auth.name" with
-           | Str s when s <> "" -> String.lowercase_ascii s
-           | _ -> "authorization" in
-         if authon () then begin
-           let value = if !basic then pair token else token in
-           let prefix = match live "auth.prefix" with Str s -> s | _ -> "" in
-           setp headers name (Str (if prefix <> "" then prefix ^ " " ^ value else value))
-         end
-         else ignore (delprop headers (Str name))
+       (* As prepare_auth: with auth off the headers go as they are. *)
+       | Map _ as headers when authon () ->
+         let name = headername () in
+         (* The credential replaces a header of either name, whatever its
+          * case, as prepare_auth's does. *)
+         List.iter (fun k -> if k <> name && credheader k then ignore (delprop headers (Str k)))
+           (keysof headers);
+         let value = if !basic then pair token else token in
+         let prefix = match live "auth.prefix" with Str s -> s | _ -> "" in
+         setp headers name (Str (if prefix <> "" then prefix ^ " " ^ value else value))
        | _ -> ());
       url
     end in
@@ -654,10 +683,13 @@ let make ?(plugins : Defs.definition list = [])
             | None -> ctx_make_error fctx "secrets_provider" msg))
        | Ok () ->
          renew ();
-         let url = if "" <> !cred then reauth url fetchdef !cred else url in
+         (* A call that passes its own credential header sends that, as
+          * prepare_auth leaves it, and buys nothing on its refusal. *)
+         let own = owns fctx in
+         let url = if "" <> !cred && not own then reauth url fetchdef !cred else url in
          (match !exchange with
-          | None -> inner fctx url fetchdef
-          | Some x -> withrefresh x fctx url fetchdef inner)) in
+          | Some x when not own -> withrefresh x fctx url fetchdef inner
+          | _ -> inner fctx url fetchdef)) in
 
   (* Init is sync by feature contract: build the chain, never look anything
    * up here. Construction contacts nothing - a provider opens nothing until

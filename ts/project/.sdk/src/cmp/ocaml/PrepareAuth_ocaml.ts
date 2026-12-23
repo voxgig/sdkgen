@@ -162,24 +162,20 @@ let prepare_auth_util (ctx : ctx) : (spec option * sdk_error option) =
     let headers = spec.sp_headers in
     (match auth_off ctx with
      | true ->
-       ignore (delprop headers (Str cred_name));
        credential_mark ctx false;
        (Some spec, None)
-${signedArm(spec, 'ignore (delprop headers (Str cred_name))')}     | false ->
+${signedArm(spec, '')}     | false ->
        let name = auth_name ctx in
-       (* A credential left under the declared name would travel beside the renamed one. *)
-       if name <> cred_name then ignore (delprop headers (Str cred_name));
        let scheme = Sdk_option.scheme ctx in
        let kind = text (getp scheme "kind") in
        let cred = credential ctx scheme (token_slot kind) in
        let no_cred = blank cred in
-${spec.basic ? BASIC : ''}       if no_cred then
-         ignore (delprop headers (Str name))
-       else begin
+${spec.basic ? BASIC : ''}       if not no_cred then begin
          let auth_prefix = text (opt ctx "auth.prefix") in
          let cred_val = text cred in
          (* Empty prefix (a raw apiKey credential) must not add a leading space. *)
          let authval = if auth_prefix <> "" then auth_prefix ^ " " ^ cred_val else cred_val in
+         unspell ctx headers name;
          setp headers name (Str authval)
        end;
        credential_mark ctx (not no_cred);
@@ -272,13 +268,24 @@ ${signedArm(spec, 'cookie_set headers cred_name None')}     | false ->
 
 function markHelper(header: boolean): string {
   return (!header ? '' : `
-(* A header the caller set under the scheme's name in another case is not
- * cleared, and goes out. *)
+(* A header the caller set under the scheme's name, in any case, goes out
+ * where no credential is placed, and is replaced where one is. *)
 let own_spelled (ctx : ctx) (headers : value) : bool =
   let named = [cred_name; auth_name ctx] in
   match headers with
   | Map _ -> List.exists (fun k -> List.mem (String.lowercase_ascii k) named) (keysof headers)
   | _ -> false
+
+(* The credential placed replaces the caller's header under either name,
+ * whatever its case, so the request carries one spelling. *)
+let unspell (ctx : ctx) (headers : value) (name : string) : unit =
+  let named = [cred_name; auth_name ctx] in
+  match headers with
+  | Map _ ->
+    List.iter (fun k ->
+        if k <> name && List.mem (String.lowercase_ascii k) named then
+          ignore (delprop headers (Str k))) (keysof headers)
+  | _ -> ()
 `) + `
 (* Whether a credential went onto this request under the scheme's name, kept on
  * the call's context for the error a 401 or 403 becomes. c_out holds only the
@@ -340,7 +347,7 @@ let auth_name (ctx : ctx) : string =
 // A signing scheme places no credential: the hmac feature signs each attempt.
 function signedArm(spec: AuthSpec, clear: string): string {
   return !spec.signed ? '' : `     | false when getp (Sdk_option.scheme ctx) "kind" = Str "hmac" ->
-       ${clear}; (Some spec, None)
+       ${'' === clear ? '' : clear + '; '}(Some spec, None)
 `
 }
 
@@ -355,14 +362,13 @@ const BASIC = `       if kind = "basic" then begin
          let cred = credential ctx scheme "user" in
          let no_cred = blank cred in
          let secret = credential ctx scheme "pass" in
-         if no_cred then
-           ignore (delprop headers (Str name))
-         else begin
+         if not no_cred then begin
            let auth_prefix = text (opt ctx "auth.prefix") in
            let joined = base64_encode (text cred ^ ":" ^ text secret) in
            (* The joined, encoded pair is a wire form neither credential's
             * own registration covers. base64_encode is Sdk_helpers'. *)
            (cu ctx).u_clean_add ctx joined;
+           unspell ctx headers name;
            setp headers name
              (Str (if auth_prefix <> "" then auth_prefix ^ " " ^ joined else joined))
          end

@@ -184,6 +184,7 @@ let recorder () : recorder * value =
             | _ -> ("", Noval))
         | _ -> ("", Noval) in
       r.calls := !(r.calls) @ [jo [("url", Str url); ("fetchdef", fd);
+                                   ("headers", clone (getp fd "headers"));
                                    ("auth", placed url (getp fd "headers"))]];
       match r.reply with
       | Some f -> f (List.length !(r.calls)) url fd
@@ -1273,6 +1274,88 @@ let () =
         !bought !refusal !expiry !getonly leaks);
 
   ()
+
+(* The headers a recorded call left with, as (name, value) pairs. *)
+let sent_headers (c : value) : (string * string) list =
+  match getp c "headers" with
+  | Map _ as h -> List.map (fun k -> (k, match getp h k with Str v -> v | _ -> "")) (keysof h)
+  | _ -> []
+
+(* A call passing its own credential header sends that value, as prepare_auth
+ * leaves it, in either case of the name: the feature neither replaces nor
+ * removes it, whatever the chain resolves, and its refusal buys no token. *)
+let () =
+  test "own_header.goes_out_as_the_call_set_it" (fun () ->
+      if "header" <> credin then
+        Printf.printf "SKIP the call's own header: the credential travels in the %s\n" credin
+      else begin
+        let kept = ref 0 and sent = ref 0 in
+        List.iter (fun name ->
+            List.iter (fun chain ->
+                let (r, fetch) = recorder () in
+                r.reply <- Some (fun _ url _ ->
+                    if is_token url then ok200 (jo [("access_token", Str "ACCESS01")])
+                    else status_res (if "refused" = chain then 401 else 200) (jo [("id", Str "r01")]));
+                let client = match chain with
+                  | "off" -> inactive fetch
+                  | "empty" -> live fetch [("providers", ja [fst (custom (fun _ -> Null))])]
+                  | "resolved" -> live fetch [("providers", ja [working "CHAINKEY01"])]
+                  | _ -> live fetch [
+                      ("providers", ja [memory ~name:"refresh" [("REFRESH_TOKEN", Str "REFRESH01")]]);
+                      ("name", Str "refresh_token"); ("exchange", jo [("active", Bool true)])] in
+                ignore (Sdk_client.direct client
+                          (jo [("path", Str "/thing"); ("method", Str "GET");
+                               ("ctrl", jo [("headers", jo [(name, Str "OWN01")])])]));
+                let at = Printf.sprintf "chain %s, header %s" chain name in
+                if "refused" = chain then begin
+                  check_int (at ^ ": a refusal of the call's own credential is not retried")
+                    (List.length (api_calls r)) 1;
+                  check_int (at ^ ": the refusal bought a token") (List.length (token_calls r)) 1
+                end;
+                List.iter (fun c ->
+                    incr sent;
+                    let given = List.filter_map (fun (k, v) ->
+                        if String.lowercase_ascii k = credname then Some v else None) (sent_headers c) in
+                    check (at ^ ": the call's own credential did not go out alone") (given = ["OWN01"]);
+                    incr kept)
+                  (api_calls r))
+              ["off"; "empty"; "resolved"; "refused"])
+          [credname; String.capitalize_ascii credname];
+        check "no request reached the wire" (!sent > 0);
+        Printf.printf "secrets: the call's own header kept on %d of %d request(s)\n" !kept !sent
+      end)
+
+(* Under a scheme that signs, the signature is the credential: the feature
+ * places no header of its own beside it, so the key goes out only in the
+ * signature's own header. *)
+let () =
+  Testutil.test "secrets.signing.the_key_goes_in_the_signature_alone" (fun () ->
+      if not (signs (empty_map ())) then
+        print_endline "SKIP a signing scheme: a client of these options does not sign"
+      else begin
+        let (r, fetch) = recorder () in
+        let client = Sdk_client.make (at_path (signed (bound ~key:"SIGNKEY01" ~pass:"SIGNSECRET01" (jo [
+            ("base", Str "http://secrets.test/api");
+            ("system", jo [("fetch", fetch)]);
+            ("feature", jo [("secrets", jo [("active", Bool true)])]);
+          ])))) in
+        let header = String.lowercase_ascii
+            (match getpath_s (scheme_of (empty_map ())) "hmac.header" with Str s -> s | _ -> "") in
+        ignore (direct client);
+        let calls = api_calls r in
+        let beside = ref 0 in
+        List.iter (fun c ->
+            let headers = List.map (fun (k, v) -> (String.lowercase_ascii k, v)) (sent_headers c) in
+            check ("the request carries no signature in " ^ header) (List.mem_assoc header headers);
+            List.iter (fun (k, v) ->
+                if k <> header && (k = "authorization" || contains v "SIGNKEY01") then incr beside)
+              headers)
+          calls;
+        check "no request reached the wire" (calls <> []);
+        check_int "a header beside the signature carried the key" !beside 0;
+        Printf.printf "secrets: signed %d request(s) in %s, %d credential header(s) beside it\n"
+          (List.length calls) header !beside
+      end)
 
 (* With the feature active the auth step leaves no mark, since the
  * credential is placed later, at the transport: a refusal reads as the server
