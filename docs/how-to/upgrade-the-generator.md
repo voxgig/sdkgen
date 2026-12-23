@@ -4691,8 +4691,7 @@ A message that names an option names it at its 5.0.0 key:
   `feature.secrets.exchange.clientsecret`.
 - The `binary` feature's errors name `feature.binary.digest.required` and
   `feature.binary.size.max`, where 4.x named `requireDigest` and
-  `maxBytes`, in every target but `clojure`, whose errors name them as 4.x
-  did.
+  `maxBytes`.
 
 The shared corpus names options by id. The corpus runners of `ts`, `js`,
 `go`, `py`, `rb`, `php`, `perl` and `java` translate a case's options to
