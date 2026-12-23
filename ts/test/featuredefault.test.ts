@@ -109,17 +109,13 @@ describe('feature defaults', () => {
     const features = ['test', 'cache', 'debug', 'idempotency', 'paging', 'retry', 'streaming']
     const held = async (extra: string) => {
       const config = (await generate(['js'], features, extra))['js/src/Config.js']
-      const list = (feature: string, option: string) => {
-        const block = config.slice(config.search(new RegExp('^ +' + feature + ': +\\{$', 'm')))
-        const at = block.indexOf('"' + option + '": [')
-        ok(0 <= at, feature + '.' + option + ': no list in the config')
-        return JSON.parse(block.slice(block.indexOf('[', at), block.indexOf(']', at) + 1))
-      }
+      const data = /^const CONFIG_DATA = (".*")/m.exec(config)
+      ok(null != data, 'the js config is not one JSON text')
+      const { cache, debug, idempotency, paging, retry, streaming } = JSON.parse(JSON.parse(data[1])).feature
       return {
-        cache: list('cache', 'methods'), redact: list('debug', 'redact'),
-        methods: list('idempotency', 'methods'), ops: list('idempotency', 'ops'),
-        paging: list('paging', 'ops'), statuses: list('retry', 'statuses'),
-        streaming: list('streaming', 'ops'),
+        cache: cache.options.methods, redact: debug.options.redact,
+        methods: idempotency.options.methods, ops: idempotency.options.ops,
+        paging: paging.options.ops, statuses: retry.options.statuses, streaming: streaming.options.ops,
       }
     }
     deepStrictEqual(await held(''), {
