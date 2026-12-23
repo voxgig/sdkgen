@@ -151,8 +151,7 @@ ${'header' !== spec.where ? '' : `
   // A client with auth switched off sends no credential.
   Value active = option(ctx, OPTION("auth.active"));
   if (active.is_bool() && !active.as_bool()) {
-${clear(spec.where, 'CRED_NAME', 4)}
-    credentialMark(ctx, false);
+${clear(spec.where, 'CRED_NAME', 4)}    credentialMark(ctx, false);
     return spec;
   }
 
@@ -160,8 +159,7 @@ ${clear(spec.where, 'CRED_NAME', 4)}
 ${!spec.signed ? '' : `
   // A signing scheme places no credential: the hmac feature signs each attempt.
   if ("hmac" == as_str(getp(scheme, "kind"))) {
-${clear(spec.where, 'CRED_NAME', 4)}
-    return spec;
+${clear(spec.where, 'CRED_NAME', 4)}    return spec;
   }
 `}
   // The client's auth.name option, when set, replaces the name the API declares.
@@ -172,12 +170,11 @@ ${clear(spec.where, 'CRED_NAME', 4)}
     // ASCII rules, as a field name is ASCII: std::tolower follows the C locale.
     std::transform(name.begin(), name.end(), name.begin(),
       [](char c) { return ('A' <= c && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; });
-  }` : ''}
+  }` : `
 
   // A credential left under the declared name would travel beside the renamed one.
   if (name != CRED_NAME) {
-${clear(spec.where, 'CRED_NAME', 4)}
-  }
+${clear(spec.where, 'CRED_NAME', 4)}  }`}
 
   Value cred = slotOption(ctx, scheme);
   bool skip = is_nullish(cred) || (cred.is_string() && cred.as_string().empty());
@@ -190,9 +187,7 @@ ${clear(spec.where, 'CRED_NAME', 4)}
   if ("basic" == as_str(getp(scheme, "kind"))) {
     Value secret = slotOption(ctx, scheme, "pass");
 
-    if (skip) {
-${clear(spec.where, 'name', 6)}
-    } else {
+    if (!skip) {
       std::string authPrefix = as_str(option(ctx, OPTION("auth.prefix")));
       std::string b64 = cleanBase64(
         (cred.is_string() ? cred.as_string() : "") + ":" +
@@ -200,6 +195,7 @@ ${clear(spec.where, 'name', 6)}
       // The joined, encoded pair is a wire form neither credential's own
       // registration covers.
       ctx->utility->cleanAdd(ctx, Value(b64));
+      unspell(headers, CRED_NAME, name);
       if (authPrefix.empty()) {
         map_put(headers, name, Value(b64));
       } else {
@@ -215,13 +211,16 @@ ${clear(spec.where, 'name', 6)}
   const privates = '' === helpers ? '' :
     '\nnamespace {\n\n' + helpers + '}  // namespace\n'
 
-  return head + privates + '\n' + preamble + basicBlock + `
-  if (skip) {
-${clear(spec.where, 'name', 4)}
-  } else {
+  return head + privates + '\n' + preamble + basicBlock + ('header' === spec.where ? `
+  if (!skip) {
 ${place(spec.where)}
   }
-
+` : `
+  if (skip) {
+${clear(spec.where, 'name', 4)}  } else {
+${place(spec.where)}
+  }
+`) + `
   credentialMark(ctx, !skip);
   return spec;
 }
@@ -231,8 +230,8 @@ ${place(spec.where)}
 
 // A query or cookie scheme names no header of its own, so passes no name.
 function markHelper(header: string | null): string {
-  return (null == header ? '' : `// A header the caller set under the scheme's name in another case is not
-// cleared, and goes out.
+  return (null == header ? '' : `// A header the caller set under the scheme's name, in any case, goes out
+// where no credential is placed, and is replaced where one is.
 bool ownSpelled(const CtxPtr& ctx, const Value& headers) {
   auto fold = [](std::string s) {
     for (auto& c : s) c = ('A' <= c && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
@@ -307,6 +306,19 @@ bool callCredential(CtxPtr ctx, const std::string& a, const std::string& b) {
   return !own.empty();
 }
 
+// The credential placed replaces the caller's header under either name,
+// whatever its case, so the request carries one spelling.
+void unspell(const Value& headers, const std::string& cred, const std::string& name) {
+  if (!headers.is_map()) return;
+  std::vector<std::string> spelled;
+  for (const auto& kv : *headers.as_map()) {
+    std::string key = kv.first;
+    for (auto& c : key) c = ('A' <= c && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+    if (kv.first != name && (key == cred || key == name)) spelled.push_back(kv.first);
+  }
+  for (const auto& key : spelled) map_remove(headers, key);
+}
+
 `
 }
 
@@ -340,14 +352,15 @@ function bagName(where: string): string {
 }
 
 
+// A header under the scheme's name is the caller's, and goes out.
 function clear(where: string, name: string, indent: number): string {
   const pad = ' '.repeat(indent)
 
   if ('cookie' === where) {
-    return `${pad}cookieSet(headers, ${name}, Value::undef());`
+    return `${pad}cookieSet(headers, ${name}, Value::undef());\n`
   }
 
-  return `${pad}map_remove(${bagName(where)}, ${name});`
+  return 'header' === where ? '' : `${pad}map_remove(${bagName(where)}, ${name});\n`
 }
 
 
@@ -362,7 +375,8 @@ function place(where: string): string {
 
   return `    std::string authPrefix = as_str(option(ctx, OPTION("auth.prefix")));
     std::string credVal = cred.is_string() ? cred.as_string() : "";
-    // A raw credential (empty prefix, e.g. an apiKey scheme) must go in
+${'header' === where ? `    unspell(headers, CRED_NAME, name);
+` : ''}    // A raw credential (empty prefix, e.g. an apiKey scheme) must go in
     // as-is; only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
     if (authPrefix.empty()) {
       map_put(headers, name, Value(credVal));

@@ -1599,6 +1599,103 @@ static bool bare(const std::string& msg) {
   return std::string::npos != i && std::string::npos == msg.find(':', i + at.size());
 }
 
+static std::string lowered(std::string text) {
+  for (auto& c : text) c = ('A' <= c && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+  return text;
+}
+
+// A call passing its own credential header sends that value, as prepareAuth
+// leaves it, in either case of the name: the feature neither replaces nor
+// removes it, whatever the chain resolves, and its refusal buys no token.
+static void t_own_header_kept() {
+  if ("header" != credIn()) {
+    std::printf("SKIP [secrets]: the call's own header: the credential travels in the %s\n",
+                credIn().c_str());
+    return;
+  }
+  std::string upper = credName();
+  upper[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(upper[0])));
+  int kept = 0, sent = 0;
+  for (const std::string& name : {credName(), upper}) {
+    for (const std::string chain : {"off", "empty", "resolved", "refused"}) {
+      auto rec = std::make_shared<Rec>();
+      if ("refused" == chain) rec->script = {401};
+      auto s = std::make_shared<Script>();
+      if ("resolved" == chain) s->values = {"CUSTOMKEY"};
+      Value fopts = "off" == chain ? vmap({{"active", Value(false)}})
+        : "refused" == chain ? secretsOpts(vlist({memoryProvider(credEnv(), "REFRESH1")}),
+                                           vmap({{"exchange", exchangeOn()}}))
+        : secretsOpts(vlist({scripted(s)}));
+      auto client = liveClient(rec, fopts);
+      client->direct(vmap({{"path", Value(std::string("/thing"))},
+                           {"method", Value(std::string("GET"))},
+                           {"ctrl", vmap({{"headers", vmap({{name, Value(std::string("OWN01"))}})}})}}));
+      if ("refused" == chain) {
+        ASSERT_TRUE(1 == rec->api && 1 == rec->token,
+                    "header " + name + ": a refusal of the call's own credential was retried");
+      }
+      for (const Value& call : rec->calls) {
+        if (contains(as_str(getp(call, "url")), rec->tokenpath)) continue;
+        Value headers = getp(getp(call, "fetchdef"), "headers");
+        std::vector<std::string> given;
+        if (headers.is_map()) {
+          for (const auto& kv : *headers.as_map()) {
+            if (credName() == lowered(kv.first)) given.push_back(as_str(kv.second));
+          }
+        }
+        sent++;
+        bool alone = 1 == given.size() && "OWN01" == given[0];
+        ASSERT_TRUE(alone, "chain " + chain + ", header " + name +
+                    ": the call's own credential was not sent alone");
+        if (alone) kept++;
+      }
+    }
+  }
+  ASSERT_TRUE(0 < sent, "no request reached the wire");
+  std::printf("secrets: the call's own header kept on %d of %d request(s)\n", kept, sent);
+}
+
+// Under a scheme that signs, the signature is the credential: the feature
+// places no header of its own beside it, so the key goes out only in the
+// signature's own header.
+static void t_signing_key_in_signature_alone() {
+  Value signer = sdktest::schemeOf(vmap());
+  if ("hmac" != as_str(getp(signer, "kind"))) {
+    std::printf("SKIP [secrets]: a signing scheme: a client of these options does not sign\n");
+    return;
+  }
+  auto rec = std::make_shared<Rec>();
+  Value opts = withCred(sdktest::credential("SIGNKEY01", "SIGNSECRET01", signer), vmap({
+    {"base", Value(std::string("http://api.test"))},
+    {"system", vmap({{"fetch", recFetch(rec)}})},
+    {"feature", vmap({{"secrets", vmap({{"active", Value(true)}})}})}}));
+  auto client = std::make_shared<ProjectNameSDK>(fhSigned(sdktest::atPath(opts)));
+  std::string header = lowered(as_str(getp(getp(signer, "hmac"), "header")));
+
+  direct(client);
+
+  int beside = 0;
+  for (const Value& call : rec->calls) {
+    Value headers = getp(getp(call, "fetchdef"), "headers");
+    bool signedhere = false;
+    if (headers.is_map()) {
+      for (const auto& kv : *headers.as_map()) {
+        std::string key = lowered(kv.first);
+        if (header == key) {
+          signedhere = true;
+        } else if ("authorization" == key || contains(as_str(kv.second), "SIGNKEY01")) {
+          beside++;
+        }
+      }
+    }
+    ASSERT_TRUE(signedhere, "the request carries no signature in " + header);
+  }
+  ASSERT_TRUE(!rec->calls.empty(), "no request reached the wire");
+  ASSERT_TRUE(0 == beside, "a header beside the signature carried the key");
+  std::printf("secrets: signed %zu request(s) in %s, %d credential header(s) beside it\n",
+              rec->calls.size(), header.c_str(), beside);
+}
+
 // With the feature active the auth step leaves no mark, since the
 // credential is placed later, at the transport: a refusal reads as the
 // server sent it.
@@ -1695,7 +1792,9 @@ int main() {
     RUN(t_exchange_redirect_refused);
     RUN(t_exchange_redirect_same_origin);
     RUN(t_exchange_client_credentials);
+    RUN(t_own_header_kept);
   }
+  RUN(t_signing_key_in_signature_alone);
   RUN(t_auth_off);
 
   std::printf("secrets: ran %d case(s)\n", CASES);

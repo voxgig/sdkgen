@@ -453,13 +453,13 @@ static void keyless_401() {
     return;
   }
 
-  // What the transport was given last, by lower-cased name.
+  // The headers the transport was given last, as spelled.
   auto given = std::make_shared<std::vector<std::pair<std::string, std::string>>>();
   vs::Injector fetch = [given](vs::Injection&, const Value& args, const std::string&, const Value&) -> Value {
     given->clear();
     Value headers = getp(vs::getelem(args, Value(int64_t(1))), "headers");
     if (headers.is_map()) {
-      for (const auto& kv : *headers.as_map()) given->push_back({lower(kv.first), textOf(kv.second)});
+      for (const auto& kv : *headers.as_map()) given->push_back({kv.first, textOf(kv.second)});
     }
     Value response = fh::fhResponse(401, vmap(), vmap({{"content-type", Value("application/json")}}));
     map_put(response, "statusText", Value("Unauthorized"));
@@ -523,8 +523,10 @@ static void keyless_401() {
   if (fails == sdktest::fails()) std::cout << "keyless: 401 with a credential reads " << keyed << "\n";
   if (!credential.empty() || fails != sdktest::fails()) return;
 
-  // The caller's own header under the scheme's name, its first letter upper
-  // case: where it went out, the refusal names no option.
+  // The caller's own header under the scheme's name, in lower case and with
+  // its first letter upper case: it goes out where the client places no
+  // credential and gives way to the one it places, the transport is given one
+  // spelling, and the refusal names no option.
   Value auth = getp(scheme, "auth").is_map() ? getp(scheme, "auth") : getp(options, "auth");
   // The config omits the name where it is the default.
   std::string name = lower(textOf(getp(auth, "name")));
@@ -534,29 +536,38 @@ static void keyless_401() {
     std::cout << "keyless: 401 with the caller's own header: none, the scheme places no header\n";
     return;
   }
-  std::string own = name;
-  own[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(own[0])));
-  int sent = 0, read = 0, removed = 0;
-  for (bool switched : {false, true}) {
-    Value extra = vmap({{"headers", vmap({{own, Value("OWN01")}})}});
-    if (switched) map_put(extra, "auth", off());
-    std::string said = answer(extra);
-    bool went = false;
-    for (const auto& header : *given) {
-      if (name == header.first && "OWN01" == header.second) went = true;
-    }
-    if (went) {
-      sent++;
-      ASSERT_EQ(said, bare, own + " went out, yet the refusal reads: " + said);
+  std::string upper = name;
+  upper[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(upper[0])));
+  int sent = 0, replaced = 0, read = 0;
+  for (const std::string& own : {name, upper}) {
+    for (int shape = 0; shape < 3; shape++) {
+      Value extra = vmap({{"headers", vmap({{own, Value("OWN01")}})}});
+      if (1 == shape) map_put(extra, "auth", off());
+      if (2 == shape) {
+        for (const auto& kv : *keyedOpts.as_map()) map_put(extra, kv.first, kv.second);
+      }
+      std::string said = answer(extra);
+      std::vector<std::string> values;
+      for (const auto& header : *given) {
+        if (name == lower(header.first)) values.push_back(header.second);
+      }
+      std::string at = own + ", shape " + std::to_string(shape);
+      ASSERT_EQ(static_cast<int>(values.size()), 1, at + ": the spellings the transport was given");
+      if (1 != values.size()) continue;
+      if (2 == shape) {
+        ASSERT_TRUE("OWN01" != values[0], own + " was not replaced by the credential");
+        if ("OWN01" != values[0]) replaced++;
+      } else {
+        ASSERT_EQ(values[0], std::string("OWN01"), at + ": the caller's own header did not go out");
+        if ("OWN01" == values[0]) sent++;
+      }
+      ASSERT_EQ(said, bare, at + ": the refusal reads " + said);
       if (bare == said) read++;
-    } else {
-      removed++;
-      ASSERT_TRUE(needs.empty() || 0 == said.rfind(bare + ": ", 0), said);
     }
   }
   if (fails != sdktest::fails()) return;
-  std::cout << "keyless: 401 with the caller's own header: sent " << sent << ", bare " << read
-            << (0 < removed ? ", removed " + std::to_string(removed) : std::string()) << "\n";
+  std::cout << "keyless: 401 with the caller's own header: sent " << sent << ", replaced " << replaced
+            << ", bare " << read << "\n";
 }
 
 // Either test switch puts a client in test mode: the mock answers, and the

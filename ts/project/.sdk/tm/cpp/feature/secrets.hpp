@@ -114,6 +114,7 @@
 
 #include "../core/types.hpp"
 #include "../utility/option.hpp"
+#include "../utility/param.hpp"
 #include "../utility/prepare_headers.hpp"
 #include "base.hpp"
 #include "options.hpp"
@@ -544,35 +545,69 @@ private:
 
   // ---- credential injection ---------------------------------------------------
 
+  static std::string lower(std::string s) {
+    for (auto& c : s) c = ('A' <= c && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+    return s;
+  }
+
+  // The header prepareAuth writes: auth.name, or the declared name, lower-cased.
+  std::string headername() const {
+    std::string name = as_str(util::option(rootctx(), util::OPTION("auth.name")));
+    return lower(name.empty() ? credname_ : name);
+  }
+
+  // Whether a header name is the declared one or the run-time one, in any case.
+  bool credheader(const std::string& key) const {
+    std::string k = lower(key);
+    return k == lower(credname_) || k == headername();
+  }
+
+  // prepareAuth's first exit: the call passes the credential header itself,
+  // under the declared or the run-time name, in any case.
+  bool owns(CtxPtr ctx) const {
+    if ("header" != where_) return false;
+    for (const auto& arg : util::callArgs(ctx, "header")) {
+      if (!is_nullish(arg.val) && credheader(arg.wire)) return true;
+    }
+    Value call = ctx->ctrl ? ctx->ctrl->headers : Value::undef();
+    if (call.is_map()) {
+      for (const auto& kv : *call.as_map()) {
+        if (!is_nullish(kv.second) && credheader(kv.first)) return true;
+      }
+    }
+    return false;
+  }
+
+  // prepareAuth's other exit: a signing scheme's credential is the signature
+  // the hmac feature writes on each attempt.
+  bool signs() const {
+    return "hmac" == as_str(getp(util::authScheme(rootctx()), "kind"));
+  }
+
   // Write the resolved credential into THIS request's credential header,
   // the way prepareAuth builds it (same options auth name and prefix, same
   // suppression rule), so the two cannot drift.
   //
-  // `auth: null` is the documented way to send NO credential, and
-  // prepareAuth honours it by removing the header; so does this, and it
-  // never writes one - which is what keeps the exchange from transmitting
-  // exactly the credential the caller suppressed on a retry. Read with
-  // mapget + is_nullish exactly as prepareAuth reads it. An EMPTY
-  // credential leaves prepareAuth's header alone: nothing was resolved, so
-  // there is nothing to inject and nothing to retract that prepareAuth did
-  // not already decide.
+  // Switching auth off is the documented way to send NO credential:
+  // prepareAuth places none and leaves the caller's headers as they are, and
+  // so does this, which keeps the exchange from transmitting the credential
+  // the caller suppressed on a retry. An EMPTY credential leaves
+  // prepareAuth's header alone: nothing was resolved, so there is nothing to
+  // inject.
   void reheader(const Value& fetchdef) {
     Value headers = getp(fetchdef, "headers");
-    if (!headers.is_map()) return;
+    if (!headers.is_map() || authSuppressed() || cred_.empty()) return;
 
-    // The header prepareAuth writes: auth.name, lower-cased.
-    std::string name = as_str(util::option(rootctx(), util::OPTION("auth.name")));
-    if (name.empty()) name = "authorization";
-    for (auto& c : name) c = ('A' <= c && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
-
-    if (authSuppressed()) {
-      map_remove(headers, name);
-      return;
-    }
-
-    if (cred_.empty()) return;
-
+    std::string name = headername();
     std::string value = basic_ ? pair(cred_) : cred_;
+
+    // The credential replaces a header of either name, whatever its case, as
+    // prepareAuth's does.
+    std::vector<std::string> spelled;
+    for (const auto& kv : *headers.as_map()) {
+      if (kv.first != name && credheader(kv.first)) spelled.push_back(kv.first);
+    }
+    for (const auto& key : spelled) map_remove(headers, key);
 
     std::string prefix = as_str(util::option(rootctx(), util::OPTION("auth.prefix")));
     map_put(headers, name, Value(prefix.empty() ? value : prefix + " " + value));
@@ -626,12 +661,13 @@ private:
   // scheme: a header, the query of the URL sent, or the cookie. Answers the
   // URL to send.
   std::string reauth(const std::string& url, const Value& fetchdef) {
+    if (signs()) return url;
     if ("header" == where_) {
       reheader(fetchdef);
       return url;
     }
 
-    // As in a header: removed with auth off, left alone when nothing resolved.
+    // As prepareAuth: removed with auth off, left alone when nothing resolved.
     bool off = authSuppressed();
     if (!off && cred_.empty()) return url;
     std::optional<std::string> token;
@@ -1040,6 +1076,7 @@ private:
   Value transport(CtxPtr ctx, const std::string& url, const Value& fetchdef,
                   const Fetcher& inner) {
     bool suppressed = false;
+    bool own = false;
     std::string sent = url;
     {
       std::lock_guard<std::recursive_mutex> lk(mu_);
@@ -1067,16 +1104,20 @@ private:
 
       // Inject the resolved credential into THIS request (prepareAuth placed
       // it from the credential option; the chain-resolved value lives in feature
-      // state instead). A credential in the query rides in the URL sent.
-      sent = reauth(url, fetchdef);
+      // state instead). A credential in the query rides in the URL sent. A
+      // call that passes its own credential header sends that, as prepareAuth
+      // leaves it.
+      own = owns(ctx);
+      if (!own) sent = reauth(url, fetchdef);
       suppressed = authSuppressed();
     }
 
     if (!exchange_) return inner(ctx, sent, fetchdef);
 
     // A refusal of an unauthenticated request is not an expired token, and
-    // retrying would transmit the credential that auth off withholds.
-    if (suppressed) return inner(ctx, sent, fetchdef);
+    // retrying would transmit the credential that auth off withholds. Nor is
+    // a refusal of the call's own credential.
+    if (suppressed || own) return inner(ctx, sent, fetchdef);
 
     int max = exchange_->retries;
     int attempt = 0;

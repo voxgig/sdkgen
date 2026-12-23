@@ -483,27 +483,37 @@ static void prepareAuth_rawCredentialEmptyPrefixAsIs() {
                 authExpected(cred, "", plSent("K", "")), "raw credential");
 }
 
-static void prepareAuth_emptyCredentialDropsIt() {
+// Where no credential is placed, a header under the scheme's name is the
+// caller's and goes out; a query or cookie credential is dropped.
+static void assertLeft(SpecPtr spec, const AuthCredential& cred) {
+  if (!cred.name.empty() && "headers" == cred.bag && cred.pair.empty()) {
+    ASSERT_EQ_VAL(authActual(spec, cred), Value("stale"), "expected the caller's header kept");
+    return;
+  }
+  ASSERT_FALSE(authContains(spec, cred), "expected credential dropped");
+}
+
+static void prepareAuth_emptyCredentialPlacesNone() {
   auto cred = plCredential();
   auto client = plClient(plOpts("", nullptr, plAuth("Bearer")));
   UtilityPtr utility = client->getUtility();
   CtxPtr ctx = plCtx(client, utility, Value::undef());
   ctx->spec = authSeed(cred);
   utility->prepareAuth(ctx);
-  ASSERT_FALSE(authContains(ctx->spec, cred), "expected credential dropped");
+  assertLeft(ctx->spec, cred);
 }
 
-static void prepareAuth_switchedOffDropsTheCredential() {
+static void prepareAuth_switchedOffPlacesNoCredential() {
   auto cred = plCredential();
   auto client = plClient(plOpts("K", nullptr, fhMap({{"active", Value(false)}})));
   UtilityPtr utility = client->getUtility();
   CtxPtr ctx = plCtx(client, utility, Value::undef());
   ctx->spec = authSeed(cred);
   utility->prepareAuth(ctx);
-  ASSERT_FALSE(authContains(ctx->spec, cred), "auth switched off drops the credential");
+  assertLeft(ctx->spec, cred);
 }
 
-static void prepareAuth_missingCredentialDropsIt() {
+static void prepareAuth_missingCredentialPlacesNone() {
   auto cred = plCredential();
   Value sdkopts = plOpts(nullptr, nullptr, plAuth("Bearer"));
   auto client = plClient(sdkopts);
@@ -519,7 +529,7 @@ static void prepareAuth_missingCredentialDropsIt() {
   CtxPtr ctx = plCtx(client, utility, Value::undef());
   ctx->spec = authSeed(cred);
   utility->prepareAuth(ctx);
-  ASSERT_FALSE(authContains(ctx->spec, cred), "a missing credential drops it");
+  assertLeft(ctx->spec, cred);
 }
 
 // HTTP Basic joins the user with a password, which may be empty (RFC 7617).
@@ -543,7 +553,7 @@ static void prepareAuth_basicSendsTheUserWithABlankPassword() {
   CtxPtr ctx = plCtx(client, utility, Value::undef());
   ctx->spec = authSeed(cred);
   utility->prepareAuth(ctx);
-  ASSERT_FALSE(authContains(ctx->spec, cred), "HTTP Basic with no user drops the credential");
+  ASSERT_EQ_VAL(authActual(ctx->spec, cred), Value("stale"), "HTTP Basic with no user keeps the caller's header");
 }
 
 // --- feature order (array form + test-first default) ------------------------
@@ -683,9 +693,9 @@ int main() {
   } else {
     T_RUN(prepareAuth_credentialWithPrefixSpaceJoined);
     T_RUN(prepareAuth_rawCredentialEmptyPrefixAsIs);
-    T_RUN(prepareAuth_emptyCredentialDropsIt);
-    T_RUN(prepareAuth_switchedOffDropsTheCredential);
-    T_RUN(prepareAuth_missingCredentialDropsIt);
+    T_RUN(prepareAuth_emptyCredentialPlacesNone);
+    T_RUN(prepareAuth_switchedOffPlacesNoCredential);
+    T_RUN(prepareAuth_missingCredentialPlacesNone);
     T_RUN(prepareAuth_basicSendsTheUserWithABlankPassword);
   }
   return sdktest::summary("pipeline_test");
