@@ -482,6 +482,97 @@
     }
    }
   },
+  "/posters": {
+   "post": {
+    "operationId": "createPoster",
+    "tags": [
+     "posters"
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "multipart/form-data": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "title": {
+          "type": "string"
+         },
+         "art": {
+          "type": "string",
+          "format": "binary"
+         }
+        },
+        "required": [
+         "title"
+        ]
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "ok",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Poster"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/posters/{poster_id}": {
+   "put": {
+    "operationId": "updatePoster",
+    "tags": [
+     "posters"
+    ],
+    "parameters": [
+     {
+      "name": "poster_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "multipart/form-data": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "title": {
+          "type": "string"
+         },
+         "art": {
+          "type": "string",
+          "format": "binary"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "ok",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Poster"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/projects/{project_id}/thread-issue-summaries": {
    "post": {
     "operationId": "listThreadIssueSummaries",
@@ -615,6 +706,57 @@
           "id",
           "size"
          ]
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/teams/{team_id}/posters": {
+   "post": {
+    "operationId": "createTeamPoster",
+    "tags": [
+     "posters"
+    ],
+    "parameters": [
+     {
+      "name": "team_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "title": {
+          "type": "string"
+         },
+         "art": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "title"
+        ]
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "ok",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Poster"
         }
        }
       }
@@ -1210,6 +1352,26 @@
     "required": [
      "id",
      "name"
+    ]
+   },
+   "Poster": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     },
+     "art": {
+      "type": "string",
+      "description": "Where the art is served."
+     }
+    },
+    "required": [
+     "id",
+     "title",
+     "art"
     ]
    }
   }

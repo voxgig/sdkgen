@@ -705,7 +705,9 @@ The typed-model subsystem (full picture:
   sentinel (`` `$STRING` ``, …, or the `['`$ONE`', [members]]` union
   form) to a concrete type name in `lang`, from the `type` part of its
   module. An unknown sentinel reads as the language's `type.any`, and a
-  language with no `type` part as `any`; it never throws.
+  language with no `type` part as `any`; it never throws. `` `$BINARY` ``,
+  which `opTypeShape` gives to the content of a file, reads as the language's
+  `STRING` where the module names none.
   **`canonKey(sentinel) → string`**
   normalizes a sentinel to its bare key (`'`$STRING`' → 'STRING'`).
 - **`OP_SUFFIX`** / **`opTypeName(Name, op) → string`** — the generated

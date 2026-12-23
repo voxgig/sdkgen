@@ -72,6 +72,7 @@ const LANG: Language = {
       ARRAY: 'List<object?>',
       OBJECT: 'Dictionary<string, object?>',
       ANY: 'object?',
+      BINARY: 'byte[]',
     },
     any: 'object?',
   },

@@ -6,7 +6,7 @@ import {
   File, Content,
 } from '@voxgig/sdkgen'
 
-import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames, opActions, opRawBody, entityMatchItems, entityCollection } from '@voxgig/sdkgen'
+import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames, opActions, entityMatchItems, entityCollection } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -16,7 +16,10 @@ import {
 import { LANG, jsQuote, tsActionTypeName, tsMatchTypeName, tsTypeName } from './Language_ts'
 
 
-const RAW = 'Uint8Array | ArrayBuffer | Blob | ReadableStream | AsyncIterable<Uint8Array> | string'
+const SOURCE = 'BinarySourceBase'
+
+// A raw body may be a stream as well, which a part of a multipart body may not.
+const RAW = canonToType('`$BINARY`', LANG) + ' | ReadableStream | AsyncIterable<Uint8Array>'
 
 
 function propKey(name: string): string {
@@ -25,8 +28,18 @@ function propKey(name: string): string {
 
 
 function member(it: any): string {
-  return `${propKey(it.name)}${it.optional ? '?' : ''}: ${canonToType(it.type, LANG)}
+  return `${propKey(it.name)}${it.optional ? '?' : ''}: ${'$body' === it.name ? RAW : canonToType(it.type, LANG)}
 `
+}
+
+
+// Whether a request type of the entity's names the SDK's own class of file content.
+function namesSource(ent: any): boolean {
+  return ['create', 'update', 'patch'].some((opname: string) => {
+    const { items, actions } = opTypeShape(ent, opname)
+    return actions.some((shape: any) => shape.raw) ||
+      items.some((it: any) => member(it).includes(SOURCE))
+  })
 }
 
 
@@ -54,7 +67,9 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
 // canonical type sentinels via @voxgig/sdkgen canonToType (source of truth:
 // @voxgig/apidef VALID_CANON). Do not edit by hand.
 
-`)
+${entityList.some(namesSource) ? `import type { ${SOURCE} } from './utility/BinaryUtility'
+
+` : ''}`)
 
     entityList.forEach((ent: any) => {
       const Name = ent.Name
@@ -96,12 +111,6 @@ export interface ${tsMatchTypeName(ent, entityCollection(model))} {
         Content(`export interface ${typeName} {
 `)
         items.forEach((it: any) => Content('  ' + member(it)))
-
-        if (('create' === opname || 'update' === opname || 'patch' === opname) &&
-          null != opRawBody(ops[opname])) {
-          Content(`  $body?: ${RAW}
-`)
-        }
 
         const actions = opActions(ops[opname])
         if (0 < actions.length) {

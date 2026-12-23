@@ -30,7 +30,10 @@ the result.
    same `LANG`). An unknown or missing sentinel reads as the language's
    `any` and never throws. A `$ONE` union renders as a joined member list
    where the language declares `union` (ts, js/JSDoc, py, lua/LuaLS, elixir)
-   and as `any` elsewhere. `ts/test/canontype.test.ts` pins every bundled
+   and as `any` elsewhere. One sentinel is the generator's own and in no
+   model: `` `$BINARY` ``, which a request type gives to the content of a
+   file. A `canon` without a `BINARY` name reads it as `STRING`.
+   `ts/test/canontype.test.ts` pins every bundled
    target's names; `ts/test/canonsync.test.ts` asserts each covers apidef's
    exported vocabulary whenever an exporting apidef version is installed.
 
@@ -97,6 +100,14 @@ the result.
      (`op.list.type`), because a list's record is typed by its answer.
      Where the type holds the record's fields, a name that is one of them
      takes either type.
+   - **A file is typed by its content** — a part that the definition marks
+     binary, in a multipart body, is a `` `$STRING` `` field of the record,
+     since the JSON of an answer holds a text there. `opTypeShape` gives the
+     part the type [File content](#file-content) lists, and the record keeps
+     its string. A name that one endpoint takes a file under and another a
+     text takes either type. The content of a raw body is the last member,
+     `$body`, always optional. `opRequestShape` gives neither: an example
+     shows the text, which every target sends as the part's content.
    - **Headers and cookies are arguments** — the header and cookie params of
      a point follow every other member, each under its snake-cased name and
      required as the definition says. Each such item of `opTypeShape` names
@@ -168,6 +179,37 @@ the result.
    through all of them and fails when an entity's data type lacks a field
    of its model, or when a load with no `id` route requires `id`.
 
+## File content
+
+What a request type gives a part that takes a file, and the `$body` of a body
+of bytes:
+
+| Targets | Type |
+| --- | --- |
+| ts, js | `Uint8Array`, `ArrayBuffer`, `Blob`, a source or a string |
+| py | `bytes`, `bytearray`, `memoryview`, a source or a `str` |
+| go | `[]byte` |
+| java, csharp | `byte[]` |
+| kotlin | `ByteArray` |
+| scala | `Array[Byte]` |
+| swift | `Data` |
+| rust | `Vec<u8>` |
+| c | `BinarySource` |
+| lua | a string, or a source, which is a table |
+| elixir | a binary, or a source, which is a struct |
+| cpp, php, rb | the language's string, which holds bytes |
+
+A source is what `client.binary.bytes(data, { name, type })` builds, for a
+part that has a name or a media type of its own. A string is sent as its
+UTF-8 content. In ts, js and py a `$body` takes a stream or a file object as
+well. In `go`, the typed `CreateTyped`, `UpdateTyped` and `PatchTyped` send
+bytes as they are. A single part that needs a source goes through the untyped
+`Create(map[string]any{…})`, and a part that takes a list of files takes
+bytes and sources in either call.
+
+A part that takes a list of files is an untyped list in every target. A file
+that travels as text inside a JSON or a form-encoded body stays a string.
+
 ## Per-target enforcement tiers
 
 The same policy renders with different strength per target — a deliberate,
@@ -191,10 +233,6 @@ per-language decision:
   schemas, and its nullability from the field's type. The model carries no
   requiredness or nullability of the response alone, so a field the request
   requires reads as required in the record type.
-- A `` `$STRING` `` field with `fo: binary` renders as each language's
-  string type, so a typed call cannot pass a file's binary source to a part
-  that takes one file. A part that takes a list of files is an untyped list,
-  and takes one.
 - The model names the parts of a form or multipart body with neither a type
   nor a requirement of their own. A part takes both from the entity field it
   stands for, and one that no field stands for is optional and of any type.

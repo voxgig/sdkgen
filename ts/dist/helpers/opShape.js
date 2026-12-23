@@ -54,6 +54,7 @@ const jostraca_1 = require("jostraca");
 const apidef_1 = require("@voxgig/apidef");
 const pointPath_1 = require("./pointPath");
 const canonType_1 = require("./canonType");
+const media_1 = require("./media");
 const _entityCollCache = new WeakMap();
 function entityCollection(model) {
     if (null == model || 'object' !== typeof model) {
@@ -386,6 +387,8 @@ function pointRequires(pt) {
     return params.filter((p) => p && null != p.n && false !== p.r).map((p) => p.n);
 }
 const ANY = '`$ANY`';
+const STRING = '`$STRING`';
+const BINARY = '`$BINARY`';
 function unionType(have, type) {
     if (null == type || null == have) {
         return null == have ? type : have;
@@ -612,8 +615,19 @@ function bodyMembers(pt, opname, fields) {
     });
     return out;
 }
+function isFilePart(pt, name) {
+    return 'multipart' === pt?.rb?.kind && (pt.rb.fields || [])
+        .some((part) => name === part.name && true === part.binary && true !== part.list);
+}
+// What a type gives a name of the body: file content where every endpoint sends it as a
+// file, and either that or its field's text where one of them sends a text.
+function bodyType(name, field, points) {
+    const files = points.filter((pt) => isFilePart(pt, name)).length;
+    return 0 === files || 'STRING' !== (0, canonType_1.canonScalarKey)(field.t) ? field.t :
+        files === points.length && !Array.isArray(field.t) ? BINARY : unionType(field.t, BINARY);
+}
 // In the record's order, each required only where every endpoint sends and requires it.
-function bodyItems(op, opname, fields) {
+function bodyItems(op, opname, fields, typed) {
     const selectable = selectablePoints(op);
     const points = 0 < selectable.length ? selectable : [{}];
     const bodies = points.map((pt) => bodyMembers(pt, opname, fields));
@@ -626,7 +640,9 @@ function bodyItems(op, opname, fields) {
         .map(([name, field]) => {
         const by = points.filter((_pt, i) => true === bodies[i].get(name)?.required);
         const item = {
-            name, type: null == field ? ANY : field.t, optional: by.length < points.length,
+            name, optional: by.length < points.length,
+            type: null == field ? ANY : !typed ? field.t :
+                bodyType(name, field, points.filter((_pt, i) => bodies[i].has(name))),
         };
         if (item.optional && 0 < by.length) {
             item.requiredBy = by.map(pointRoute);
@@ -646,13 +662,19 @@ function pointRoute(pt) {
 // required/optional decision baked in. `fromParams` records whether the op's
 // declared params were used (true) or the entity-field fallback (false).
 function opRequestShape(ent, opname) {
-    return requestShape(ent, opname, opParams);
+    return requestShape(ent, opname, false);
+}
+// The content of a raw body, under the name the runtime reads it by.
+function rawItems(ent, opname) {
+    const rb = 'Data' === OP_SUFFIX[opname] ? (0, media_1.opRawBody)(ent?.op?.[opname]) : undefined;
+    return null == rb ? [] :
+        [{ name: media_1.RAW_BODY, type: true === rb.binary ? BINARY : STRING, optional: true }];
 }
 // The type of an operation's request: opRequestShape's members in its order,
 // each as every route decides it, then what else a route takes, so an added
 // member never moves one a positional initializer sets.
 function opTypeShape(ent, opname) {
-    const typed = requestShape(ent, opname, opTypeParams);
+    const typed = requestShape(ent, opname, true);
     const shape = opRequestShape(ent, opname);
     const param = Object.create(null);
     typed.items.forEach((it) => { param[it.name] = it; });
@@ -663,6 +685,7 @@ function opTypeShape(ent, opname) {
             typed.items,
             body,
             carriedItems(selectablePoints(ent?.op?.[opname])),
+            rawItems(ent, opname),
         ].reduce(withMore, shape.fromParams ? items : items.map((it) => eitherType(it, body))),
         fromParams: shape.fromParams,
         actions: actionShapes(ent, opname),
@@ -684,18 +707,18 @@ function paramItem(p) {
     }
     return item;
 }
-function requestShape(ent, opname, paramsOf) {
+function requestShape(ent, opname, typed) {
     const op = ent && ent.op ? ent.op[opname] : null;
     if (null == op) {
         return { items: [], fromParams: false };
     }
     const isbodyop = 'create' === opname || 'update' === opname || 'patch' === opname;
-    const paramItems = paramsOf(op).map(paramItem);
+    const paramItems = (typed ? opTypeParams(op) : opParams(op)).map(paramItem);
     const fields = ent.fields ? (0, jostraca_1.each)(ent.fields) : [];
     if (isbodyop) {
         const paramNames = new Set(paramItems.map((p) => p.name));
         return {
-            items: paramItems.concat(bodyItems(op, opname, fields)
+            items: paramItems.concat(bodyItems(op, opname, fields, typed)
                 .filter((it) => !paramNames.has(it.name))),
             fromParams: false,
         };
@@ -796,6 +819,7 @@ function entityMatchItems(ent) {
 // A value of another type for each scalar item type, which validate rejects.
 const MISTYPED = {
     STRING: 1,
+    BINARY: 1,
     NUMBER: 'x',
     INTEGER: 'x',
     BOOLEAN: 'x',
@@ -811,6 +835,7 @@ const WELLTYPED = {
 // one filled, so the call still resolves its route.
 const ADMITS = {
     STRING: (v) => 'string' === typeof v,
+    BINARY: (v) => 'number' !== typeof v,
     NUMBER: (v) => 'number' === typeof v,
     INTEGER: (v) => Number.isInteger(v),
     BOOLEAN: (v) => 'boolean' === typeof v,

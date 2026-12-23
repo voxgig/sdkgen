@@ -8,7 +8,7 @@ import Os from 'node:os'
 import Path from 'node:path'
 
 import { generateFiles, generateLoadable, makeModel, makeRoot } from './generateharness'
-import { SDKS, SENT, TYPED, asDeclared, requestSource, typeMembers } from './requestharness'
+import { FILE, SDKS, SENT, TYPED, asDeclared, memberDecl, requestSource, typeMembers } from './requestharness'
 
 
 const TSC = Path.resolve(__dirname, '..', 'node_modules/typescript/bin/tsc')
@@ -25,7 +25,9 @@ const REQUESTS: Record<string, string[]> = {
   ItemCreateData: ['box_id', 'files', 'extraTag?', 'note?'],
   OrderCreateData: ['currency', 'expand[]?', 'line-count?'],
   SessionCreateData: ['id?', 'note?', 'token?'],
-  SnapshotCreateData: ['id?', 'size?'],
+  PosterCreateData: ['title', 'art?', 'team_id?'],
+  PosterUpdateData: ['id', 'art?', 'title?'],
+  SnapshotCreateData: ['id?', 'size?', '$body?'],
   TranscriptCreateData: ['file', 'granularities[]', 'photo-file', 'image[]?', 'text?', 'user.name?'],
 
   TraceListMatch: ['cursor?', 'limit?', 'match?', 'project_id?', 'start_time?', 'tags?', 'trace_id?'],
@@ -33,12 +35,50 @@ const REQUESTS: Record<string, string[]> = {
   ThreadIssueSummaryListMatch: ['project_id', 'thread_ids?'],
 
   PhotoLoadMatch: ['id', 'x_tenant'],
-  PhotoUpdateData: ['id', 'size?', 'x_tenant'],
+  PhotoUpdateData: ['id', 'size?', 'x_tenant', '$body?'],
   ThingCreateData: ['name', 'note?', 'idempotency_key', 'tenant?'],
   ThingListMatch: ['id?', 'name?', 'note?', 'x_session_affinity?'],
   ThingLoadMatch: ['id'],
   ThingUpdateData: ['id', 'name?', 'note?', 'idempotency_key'],
   ThingRemoveMatch: ['id', 'idempotency_key'],
+}
+
+const CONTENT = 'Uint8Array | ArrayBuffer | globalThis.Blob | BinarySourceBase'
+const CONTENT_JS = "Uint8Array|ArrayBuffer|globalThis.Blob|InstanceType<typeof import('./utility/BinaryUtility')" +
+  '.BinarySourceBase>'
+const CONTENT_PY = 'bytes | bytearray | memoryview | BinarySourceBase'
+
+// How each target declares the poster's art: a file in its update, a file or a
+// text by the endpoint in its create, and a text in its record. Then the raw
+// body of a snapshot, where the target's member can have that name.
+const ART: Record<string, string[]> = {
+  c: ['BinarySource art;  // optional', 'voxgig_value*art;  // optional', 'char*art;',
+    'BinarySource _body;  // optional; "$body"'],
+  cpp: ['std::string art;  // optional', 'Value art;  // optional', 'std::string art;', ''],
+  csharp: ['public byte[]? art { get; init; }', 'public object? art { get; init; }',
+    'public string art { get; init; }', ''],
+  elixir: ['* `"art"` — binary() | struct() (optional)', '* `"art"` — String.t() | binary() | struct() (optional)',
+    '* `"art"` — String.t() (required)', '* `"$body"` — binary() | struct() (optional)'],
+  go: ['Art []byte `json:"art,omitempty"`', 'Art *any `json:"art,omitempty"`', 'Art string `json:"art"`',
+    'Body []byte `json:"$body,omitempty"`'],
+  java: ['byte[] art;', 'Object art;', 'String art;', 'byte[] $body;'],
+  js: [`* @property {${CONTENT_JS}|string} [art]`, `* @property {string|${CONTENT_JS}} [art]`,
+    '* @property {string} art',
+    `* @property {${CONTENT_JS}|string|ReadableStream|AsyncIterable<Uint8Array>} [$body]`],
+  kotlin: ['val art: ByteArray?', 'val art: Any?', 'val art: String?', ''],
+  lua: ['---@field art? string|table', '---@field art? string|table', '---@field art string',
+    '---@field ["$body"]? string|table'],
+  php: ['public ?string $art = null;', 'public mixed $art = null;', 'public string $art;', ''],
+  py: [`art: ${CONTENT_PY} | str`, `art: str | ${CONTENT_PY}`, 'art: str', `"$body": ${CONTENT_PY} | str | IO[bytes],`],
+  rb: ['# @!attribute [rw] art @return [String, nil]', '# @!attribute [rw] art @return [Object, nil]',
+    '# @!attribute [rw] art @return [String]', '# @!attribute [rw] $body @return [String, nil]'],
+  rust: ['pub art: Option<Vec<u8>>,', 'pub art: Option<Value>,', 'pub art: String,',
+    'pub _body: Option<Vec<u8>>,  // "$body"'],
+  scala: ['art: Array[Byte]', 'art: Object', 'art: String', ''],
+  swift: ['public var art: Data?', 'public var art: Value?', 'public var art: String',
+    'public var body: Data?  // "$body"'],
+  ts: [`art?: ${CONTENT} | string`, `art?: string | ${CONTENT}`, 'art: string',
+    `$body?: ${CONTENT} | string | ReadableStream | AsyncIterable<Uint8Array>`],
 }
 
 // The reference's rows for the headers and cookies of an entity's calls. The
@@ -89,6 +129,12 @@ describe('a request is typed by its own definition, not by the record it answers
       }
     })
   }
+
+  test('each target types a file by its content, and leaves the record its text', () => {
+    deepStrictEqual(Object.fromEntries(Object.keys(TYPED).map((target) => [target, [
+      ['PosterUpdateData', 'art'], ['PosterCreateData', 'art'], ['Poster', 'art'], ['SnapshotCreateData', '$body'],
+    ].map(([type, name]) => memberDecl(target, files, type, name))])), ART)
+  })
 
   for (const target of SDKS) {
     test(target + ': no example passes a member of the answer alone', () => {
@@ -155,7 +201,8 @@ describe('a request is typed by its own definition, not by the record it answers
   test('js: the typedefs admit what each request sends, and no less', () => {
     const root = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-requesttypes-'))
     try {
-      for (const name of ['jsconfig.json', 'src/RequestsTypes.js']) {
+      for (const name of ['jsconfig.json', 'src/RequestsTypes.js', 'src/utility/BinaryUtility.js',
+        'src/utility/MediaUtility.js']) {
         Fs.mkdirSync(Path.dirname(Path.join(root, name)), { recursive: true })
         Fs.writeFileSync(Path.join(root, name), files['js/' + name])
       }
@@ -174,6 +221,7 @@ describe('a request is typed by its own definition, not by the record it answers
 
 
 const TYPEDEFS = `// @ts-check
+const { binary } = require('./utility/BinaryUtility')
 /** @type {ItemCreateData} */
 exports.item = { box_id: 'b1', files: ['a'], note: 'n' }
 /** @type {TranscriptCreateData} */
@@ -182,6 +230,15 @@ exports.script = { file: 'f', 'photo-file': 'p', 'granularities[]': ['word'], 'u
 exports.traces = { cursor: 'c1', match: { kind: 'none' }, project_id: 'p1' }
 /** @type {ThingCreateData} */
 exports.thing = { name: 'n', idempotency_key: 'k1', tenant: 't1' }
+/** @type {TranscriptCreateData} */
+exports.upload = { file: new Uint8Array(1), 'photo-file': new Blob(['a']), 'granularities[]': ['word'] }
+/** @type {PosterUpdateData} */
+exports.poster = { id: 'p1', art: binary.bytes('a', { name: 'a.txt' }) }
+/** @type {SnapshotCreateData} */
+exports.snapshot = { $body: new ReadableStream() }
+/** @type {PosterUpdateData} */
+// @ts-expect-error a file is no number
+exports.number = { id: 'p1', art: 1 }
 /** @type {ItemCreateData} */
 // @ts-expect-error the request requires files
 exports.bare = { box_id: 'b1' }
@@ -214,6 +271,26 @@ export async function multipart(client: RequestsSDK, file: string, data: ItemCre
   await client.Item().create({ box_id: 'b1', files: [], count: 1 })
   // @ts-expect-error the request requires photo-file
   await client.Transcript().create({ file, 'granularities[]': [] })
+}
+
+// A file goes as bytes, a Blob, a source or its text, and only a raw body as a stream.
+export async function content(client: RequestsSDK, bytes: Uint8Array, blob: Blob, stream: ReadableStream<Uint8Array>) {
+  for (const file of [bytes, new ArrayBuffer(1), blob, client.binary.bytes(bytes, { type: 'image/png' }), 'text']) {
+    await client.Transcript().create({ file, 'photo-file': file, 'granularities[]': [], 'image[]': [file] })
+    await client.Poster().create({ title: 't', art: file })
+    await client.Poster().update({ id: 'p1', art: file })
+    await client.Snapshot().create({ $body: file })
+    await client.Photo().update({ id: 'i1', x_tenant: 't1', $body: file })
+  }
+  await client.Snapshot().create({ $body: stream })
+  // @ts-expect-error a part takes no bare stream
+  await client.Poster().update({ id: 'p1', art: stream })
+  // @ts-expect-error nor a number
+  await client.Poster().update({ id: 'p1', art: 1 })
+  // @ts-expect-error nor the record of an entity of the platform's name
+  await client.Poster().update({ id: 'p1', art: { id: 'b1' } })
+  // @ts-expect-error a raw body takes no number
+  await client.Snapshot().create({ $body: 1 })
 }
 
 // The definition names no member of these.
@@ -316,6 +393,16 @@ export async function extended(client: RequestsSDK, upload: Upload, parts: Trans
 `
 
 
+// An entity whose type hides the platform's class of its name.
+const BLOB = `
+main: kit: entity: blob: {
+  active: true, alias: field: {}, name: "blob", field: {}, op: {}
+  fields: id: { n: "id", r: true, t: "\`$STRING\`", h: "Id." }
+}
+main: kit: flow: BasicBlobFlow: { entity: "blob", kind: "basic", name: "BasicBlobFlow", step: [] }
+`
+
+
 describe('ts: the calls of a request typed by its own definition', () => {
   let tmp = ''
   let root = ''
@@ -323,7 +410,7 @@ describe('ts: the calls of a request typed by its own definition', () => {
   before(async () => {
     tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-requestcalls-'))
     root = (await generateLoadable(
-      makeModel(['ts'], undefined, '', ['test', 'validate'], undefined, await requestSource()), tmp)).ts
+      makeModel(['ts'], undefined, BLOB, ['test', 'validate'], undefined, await requestSource()), tmp)).ts
   })
 
   after(() => {
@@ -339,13 +426,16 @@ describe('ts: the calls of a request typed by its own definition', () => {
     const { RequestsSDK } = require(Path.join(root, 'dist', 'RequestsSDK.js'))
     let sent: string[] = []
     const server = createServer(async (req, res) => {
-      let body = ''
-      for await (const chunk of req) body += chunk
+      const chunks: Buffer[] = []
+      for await (const chunk of req) chunks.push(chunk)
+      const body = Buffer.concat(chunks).toString('latin1')
       const names = [...body.matchAll(/ name="([^"]+)"/g)].map((part) => part[1])
         .concat(body.startsWith('{') ? Object.keys(JSON.parse(body)) : [])
+      const held = body.split(Buffer.from(FILE).toString('latin1')).length - 1
       sent.push([req.method, req.url, ...['Idempotency-Key', 'X-Session-Affinity', 'Cookie'].flatMap((name) =>
         null == req.headers[name.toLowerCase()] ? [] : [name + '=' + req.headers[name.toLowerCase()]]),
-        names.filter((name) => !['id', 'box_id'].includes(name)).sort().join(',')].join(' ').trim())
+        [...new Set(names)].filter((name) => !['id', 'box_id'].includes(name)).sort().join(',')]
+        .filter((text) => '' !== text).join(' ') + (0 < held ? ` with ${held} files` : ''))
       res.setHeader('content-type', 'application/json')
       res.end('GET' === req.method ? '[]' : '{}')
     })
@@ -356,7 +446,14 @@ describe('ts: the calls of a request typed by its own definition', () => {
         const client = new RequestsSDK({
           apikey: 'K', base: 'http://127.0.0.1:' + (server.address() as any).port, feature: { validate: { active } },
         })
+        const file = Uint8Array.from(FILE)
         await client.Item().create({ box_id: 'b1', files: ['a'], note: 'n' })
+        await client.Transcript().create({ file, 'photo-file': new Blob([file]), 'granularities[]': ['word'],
+          'image[]': [client.binary.bytes(file), file] })
+        await client.Poster().create({ title: 't' })
+        await client.Poster().create({ title: 't', art: 'https://art', team_id: 't1' })
+        await client.Poster().update({ id: 'p1', art: file })
+        await client.Snapshot().create({ $body: file })
         await client.Trace().list({ cursor: 'c1', project_id: 'p1' })
         await client.Thing().create({ name: 'n', idempotency_key: 'k1', tenant: 't1' })
         await client.Thing().list({ x_session_affinity: 's1' })

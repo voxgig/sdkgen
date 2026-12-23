@@ -4,6 +4,7 @@ import { KIT, getModelPath } from '@voxgig/apidef'
 
 import { pointSegments, pointPlaceholders, pointTerminalParam, pointPathKey } from './pointPath'
 import { canonKey, canonScalarKey } from './canonType'
+import { RAW_BODY, opRawBody } from './media'
 
 import type { TargetOrigins } from '../action/resolve'
 import type { Language } from './language'
@@ -447,6 +448,8 @@ function pointRequires(pt: any): string[] {
 
 
 const ANY = '`$ANY`'
+const STRING = '`$STRING`'
+const BINARY = '`$BINARY`'
 
 
 function unionType(have: any, type: any): any {
@@ -722,8 +725,23 @@ function bodyMembers(pt: any, opname: string, fields: any[]): Map<string, BodyMe
 }
 
 
+function isFilePart(pt: any, name: string): boolean {
+  return 'multipart' === pt?.rb?.kind && (pt.rb.fields || [])
+    .some((part: any) => name === part.name && true === part.binary && true !== part.list)
+}
+
+
+// What a type gives a name of the body: file content where every endpoint sends it as a
+// file, and either that or its field's text where one of them sends a text.
+function bodyType(name: string, field: any, points: any[]): any {
+  const files = points.filter((pt: any) => isFilePart(pt, name)).length
+  return 0 === files || 'STRING' !== canonScalarKey(field.t) ? field.t :
+    files === points.length && !Array.isArray(field.t) ? BINARY : unionType(field.t, BINARY)
+}
+
+
 // In the record's order, each required only where every endpoint sends and requires it.
-function bodyItems(op: any, opname: string, fields: any[]): OpShapeItem[] {
+function bodyItems(op: any, opname: string, fields: any[], typed: boolean): OpShapeItem[] {
   const selectable = selectablePoints(op)
   const points = 0 < selectable.length ? selectable : [{}]
   const bodies = points.map((pt: any) => bodyMembers(pt, opname, fields))
@@ -740,7 +758,9 @@ function bodyItems(op: any, opname: string, fields: any[]): OpShapeItem[] {
     .map(([name, field]) => {
       const by = points.filter((_pt: any, i: number) => true === bodies[i].get(name)?.required)
       const item: OpShapeItem = {
-        name, type: null == field ? ANY : field.t, optional: by.length < points.length,
+        name, optional: by.length < points.length,
+        type: null == field ? ANY : !typed ? field.t :
+          bodyType(name, field, points.filter((_pt: any, i: number) => bodies[i].has(name))),
       }
       if (item.optional && 0 < by.length) {
         item.requiredBy = by.map(pointRoute)
@@ -765,7 +785,15 @@ function pointRoute(pt: any): string {
 // declared params were used (true) or the entity-field fallback (false).
 function opRequestShape(ent: any, opname: string):
   { items: OpShapeItem[], fromParams: boolean } {
-  return requestShape(ent, opname, opParams)
+  return requestShape(ent, opname, false)
+}
+
+
+// The content of a raw body, under the name the runtime reads it by.
+function rawItems(ent: any, opname: string): OpShapeItem[] {
+  const rb = 'Data' === OP_SUFFIX[opname] ? opRawBody(ent?.op?.[opname]) : undefined
+  return null == rb ? [] :
+    [{ name: RAW_BODY, type: true === rb.binary ? BINARY : STRING, optional: true }]
 }
 
 
@@ -774,7 +802,7 @@ function opRequestShape(ent: any, opname: string):
 // member never moves one a positional initializer sets.
 function opTypeShape(ent: any, opname: string):
   { items: OpShapeItem[], fromParams: boolean, actions: ActionShape[] } {
-  const typed = requestShape(ent, opname, opTypeParams)
+  const typed = requestShape(ent, opname, true)
   const shape = opRequestShape(ent, opname)
   const param: Record<string, OpShapeItem> = Object.create(null)
   typed.items.forEach((it: OpShapeItem) => { param[it.name] = it })
@@ -785,6 +813,7 @@ function opTypeShape(ent: any, opname: string):
       typed.items,
       body,
       carriedItems(selectablePoints(ent?.op?.[opname])),
+      rawItems(ent, opname),
     ].reduce(withMore, shape.fromParams ? items : items.map((it: OpShapeItem) => eitherType(it, body))),
     fromParams: shape.fromParams,
     actions: actionShapes(ent, opname),
@@ -814,7 +843,7 @@ function paramItem(p: any): OpShapeItem {
 }
 
 
-function requestShape(ent: any, opname: string, paramsOf: (op: any) => any[]):
+function requestShape(ent: any, opname: string, typed: boolean):
   { items: OpShapeItem[], fromParams: boolean } {
 
   const op = ent && ent.op ? ent.op[opname] : null
@@ -824,13 +853,13 @@ function requestShape(ent: any, opname: string, paramsOf: (op: any) => any[]):
 
   const isbodyop = 'create' === opname || 'update' === opname || 'patch' === opname
 
-  const paramItems = paramsOf(op).map(paramItem)
+  const paramItems = (typed ? opTypeParams(op) : opParams(op)).map(paramItem)
   const fields = ent.fields ? each(ent.fields) : []
 
   if (isbodyop) {
     const paramNames = new Set(paramItems.map((p: OpShapeItem) => p.name))
     return {
-      items: paramItems.concat(bodyItems(op, opname, fields)
+      items: paramItems.concat(bodyItems(op, opname, fields, typed)
         .filter((it: OpShapeItem) => !paramNames.has(it.name))),
       fromParams: false,
     }
@@ -952,6 +981,7 @@ function entityMatchItems(ent: any): { name: string, types: any[] }[] {
 // A value of another type for each scalar item type, which validate rejects.
 const MISTYPED: Record<string, any> = {
   STRING: 1,
+  BINARY: 1,
   NUMBER: 'x',
   INTEGER: 'x',
   BOOLEAN: 'x',
@@ -970,6 +1000,7 @@ const WELLTYPED: Record<string, any> = {
 // one filled, so the call still resolves its route.
 const ADMITS: Record<string, (v: any) => boolean> = {
   STRING: (v) => 'string' === typeof v,
+  BINARY: (v) => 'number' !== typeof v,
   NUMBER: (v) => 'number' === typeof v,
   INTEGER: (v) => Number.isInteger(v),
   BOOLEAN: (v) => 'boolean' === typeof v,

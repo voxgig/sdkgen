@@ -97,6 +97,7 @@ const LANG: Language = {
       ARRAY: 'voxgig_value*',
       OBJECT: 'voxgig_value*',
       ANY: 'voxgig_value*',
+      BINARY: 'BinarySource',
     },
     any: 'voxgig_value*',
   },

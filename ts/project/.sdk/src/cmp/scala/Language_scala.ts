@@ -103,6 +103,7 @@ const LANG: Language = {
       ARRAY: 'java.util.List[Object]',
       OBJECT: 'java.util.Map[String, Object]',
       ANY: 'Object',
+      BINARY: 'Array[Byte]',
     },
     any: 'Object',
   },
