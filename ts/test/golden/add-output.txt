@@ -823,7 +823,7 @@ tm/go/utility/result_basic.go 6c787cdb928f
 tm/go/utility/result_body.go 781c735c9e4b
 tm/go/utility/result_headers.go 1bf8bf65b390
 tm/go/utility/struct/voxgigstruct.go 4332da0dc300
-tm/go/utility/transfer.go 8036dd30abdd
+tm/go/utility/transfer.go ddbcd9367e4b
 tm/go/utility/transfer_test.go d44ea42ef3cc
 tm/go/utility/transform_request.go 3c16bf4bdb02
 tm/go/utility/transform_response.go 3c0e1101ed39
