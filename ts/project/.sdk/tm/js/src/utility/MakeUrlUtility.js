@@ -25,9 +25,8 @@ function makeUrl(ctx) {
 
   let url = join([spec.base, spec.prefix, spec.path, spec.suffix], '/', true)
 
-  // A route ending in a slash keeps it, as defined or as passed to direct(), for
-  // Django, and a host with no path takes /, or luasocket reads a query as the host.
-  // A followed link keeps its own ending, whatever the route's.
+  // A route ending in a slash keeps it, for Django, where a followed link keeps its
+  // own ending; a host with no path takes /, or luasocket reads a query as the host.
   const orig = spec.followed ? undefined : ctx.point && ctx.point.orig
   const slashed = ('string' === typeof orig && orig.endsWith('/')) ||
     ('string' === typeof spec.path && spec.path.endsWith('/'))
