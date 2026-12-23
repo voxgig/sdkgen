@@ -4782,6 +4782,33 @@ What a port changes, beside the keys the preceding parts list:
   paths. A path an active entry lists in its own `was` is refused as moved
   instead, so the moved refusal reads `was` from active entries alone.
 
+- The accessor that returns a copy of a client's options is `options`, in
+  the language's own form, as `ts` names it. `optionsMap`, `options_map`,
+  `OptionsMap`, `sdk_options_map` and `client_options_map` are gone, with
+  no alias.
+
+The constructor raises the first refusal it meets, in the order `ts`
+checks them, so every target refuses the same options with the same code:
+
+1. An option the table refuses: a former form with its entry's code, a
+   former path as `option_moved`, a retired option as `option_retired`,
+   and a credential no scheme reads as `option_unused`. Where several
+   apply, the one at the deepest path wins, and at one depth the entry
+   that comes first in the table.
+2. The scheme the caller or the named server chooses: `scheme_ambiguous`,
+   `scheme_unknown` and `scheme_placement`.
+3. The options against their specification: `options_invalid`.
+4. A required option left unset, outside test mode: `option_required`.
+5. A server the caller names that the API does not declare:
+   `server_unknown`. Then a server variable with no value, outside test
+   mode: `server_var_required`.
+6. An active feature the SDK neither generates nor carries in `extend`:
+   `feature_unknown`.
+7. A credential the project requires, unless auth is off, the client is
+   in test mode or its `secrets` feature is active: `auth_required`.
+8. A signing scheme whose `hmac` feature is not active, outside test
+   mode: `hmac_inactive`.
+
 A signing scheme's slots are `key.id` and `key.secret`, and the `hmac`
 feature computes the signature on each request. A consumer target that
 hands credentials to the SDK passes those two options. One that writes
