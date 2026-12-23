@@ -5474,9 +5474,9 @@ A credential that the API takes in the query or a cookie is placed as before.
 A call can pass the credential header itself, as a header argument its
 operation declares or in the `headers` of its control argument. The `secrets`
 feature replaced that header with the credential its provider chain resolved.
-It now sends the header as the call set it, in any case, and buys no token
-when the API refuses it. In `ts`, `js` and `py`, the feature replaced the
-header only on the request it sent again with a token bought on a refusal.
+In `ts`, `js` and `py` it did so only on a request it sent again with a token
+bought on a refusal. The feature now sends the header as the call set it, in
+any case, and buys no token when the API refuses it.
 
 Two more requests change where the feature is active:
 
@@ -5488,7 +5488,7 @@ Two more requests change where the feature is active:
   credential header, and in `php` and `rb` it also removed that header
   whenever its chain resolved nothing.
 
-[The features reference](../reference/features.md#secrets) describes both
+[The features reference](../reference/features.md#secrets) describes these
 rules.
 
 ## Constructors in Go, Rust, Zig and C return an error
