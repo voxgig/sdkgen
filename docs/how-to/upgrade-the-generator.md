@@ -89,13 +89,13 @@ installs with no lockfile a release whose command line fails on every verb
 with `One is not a function`, because it resolves a newer `shape` than it
 was written for. `package update` is one of those verbs, so it cannot move
 the pin. Move it by hand, with the tilde range `package update` writes and
-the floors the release sets for `aontu` and `jostraca`:
+the ranges the release sets for `aontu` and `jostraca`:
 
 ```bash
-npm install --save-dev --save-prefix=~ @voxgig/sdkgen@latest 'aontu@>=0.76.3' 'jostraca@>=0.43.0'
+npm install --save-dev --save-prefix=~ @voxgig/sdkgen@latest 'aontu@>=0.76.3 <0.77.0' 'jostraca@>=0.43.0'
 ```
 
-Those are the floors of 4.58.0, and `npm view @voxgig/sdkgen
+Those are the ranges of 4.81.0, and `npm view @voxgig/sdkgen
 peerDependencies` lists the current ones. Where the project's own range for
 either library stops below its floor, npm refuses an install that leaves it
 out, with `ERESOLVE`. Then take the safe path.
@@ -4295,15 +4295,46 @@ upgrade.
 
 ## Upgrade to 4.81.0
 
-4.81.0 lets a target's language module say how a statement keeps the result
-of an example call, as `example.bind`, which
+4.81.0 gives a few entities and fields a suffix in `c`, `rust`, `zig`, `java`
+and `scala`, where the name stopped the SDK from compiling, as
+[Expect a suffix on a name the compiler refuses](#expect-a-suffix-on-a-name-the-compiler-refuses)
+describes. A target's language module can also say how a statement keeps the
+result of an example call, as
+[Say how an example keeps its result with `example.bind`](#say-how-an-example-keeps-its-result-with-examplebind)
+describes. [The safe path](#the-safe-path) is the whole upgrade.
+
+The generator's range for `aontu` is now `>=0.76.3 <0.77.0`. The model files
+write a type, `top`, that aontu is renaming to `any`, so a release with the
+new name would not read them. Nothing changes for a project on 0.76.3.
+
+### Expect a suffix on a name the compiler refuses
+
+A generated name can meet one that the language or the SDK already uses. In
+five targets such a name stopped the build, and it now takes a suffix:
+
+| Target | Name in the model | Generated name |
+| --- | --- | --- |
+| `c` | An entity named as a type in the SDK's headers, such as `utility`, `context` or `spec` | The data type takes `Type`, as in `UtilityType`. |
+| `rust` | An entity named `value` | The data type is `ValueType`. |
+| `zig` | An entity named as a member or a variable of the client, or as a primitive type, such as `status`, `query` or `type` | The accessor takes an underscore, as in `client.status_`. |
+| `java` | A field or a parameter named as a method of `Object`, such as `wait` or `notify` | The member of the typed model takes an underscore, as in `wait_`. |
+| `scala` | The same names, and four that a case class holds, such as `productPrefix` | The same as in `java`. The code writes the field as `` `wait_` ``, as Scala asks of a name that ends in an underscore. |
+
+The name on the wire does not change. An SDK that compiled before keeps its
+names, with one exception. A `java` type with more fields than a record takes
+is a class, which may have a field named `wait`. That field is now `wait_`.
+
+### Say how an example keeps its result with `example.bind`
+
+A target's language module can say how a statement keeps the result of an
+example call, as `example.bind`, which
 [the project layout reference](../reference/project-layout.md#the-language-module)
 describes. It is the part docgen needs to write the examples on an entity's
 page from the target's own module rather than a table of its own. The
 bundled `ts`, `js`, `py`, `rb`, `php`, `lua` and `go` targets answer it as
-that table does, and nothing a generated SDK contains changes.
-[The safe path](#the-safe-path) is the whole upgrade, and it brings the
-project's copies of those modules up to the ones that answer it.
+that table does, so nothing a generated SDK contains changes for it. The
+safe path brings the project's copies of those modules up to the ones that
+answer it.
 
 A target that a package supplies answers `bind` in its own module. Until it
 does, its entity pages show no example, as before.
