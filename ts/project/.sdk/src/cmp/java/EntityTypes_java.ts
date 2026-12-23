@@ -15,37 +15,11 @@ import {
 
 import { javaPackage } from './utility_java'
 
-import { LANG } from './Language_java'
-
-
-// Java keywords and reserved literals, which a record component takes with a
-// trailing underscore: Java has no escaped form.
-const JAVA_KEYWORDS = new Set<string>([
-  'abstract', 'assert', 'boolean', 'break', 'byte', 'case', 'catch', 'char',
-  'class', 'const', 'continue', 'default', 'do', 'double', 'else', 'enum',
-  'extends', 'final', 'finally', 'float', 'for', 'goto', 'if', 'implements',
-  'import', 'instanceof', 'int', 'interface', 'long', 'native', 'new',
-  'package', 'private', 'protected', 'public', 'return', 'short', 'static',
-  'strictfp', 'super', 'switch', 'synchronized', 'this', 'throw', 'throws',
-  'transient', 'try', 'void', 'volatile', 'while',
-  'true', 'false', 'null', 'var', 'record', 'yield',
-])
+import { LANG, javaComponent } from './Language_java'
 
 
 function javaIdent(name: string): boolean {
   return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name)
-}
-
-
-// javac refuses a record component named after a method of Object that takes
-// no parameter, as its accessor would.
-const OBJECT_METHODS = new Set<string>([
-  'clone', 'finalize', 'getClass', 'hashCode', 'notify', 'notifyAll', 'toString', 'wait',
-])
-
-
-function javaComponent(name: string): string {
-  return JAVA_KEYWORDS.has(name) || OBJECT_METHODS.has(name) ? name + '_' : name
 }
 
 
