@@ -10267,7 +10267,7 @@ const CLEAN_LANES: CleanLane[] = [
       return null == cargo ? null
         : { bin: cargo, args: ['test', '--test', 'clean_test', '--', '--nocapture'] }
     },
-    quiet: /warning: [^\n]*\n\s*--> \S*utility[\\/]clean\.rs/,
+    quiet: /warning: [^\n]*\n\s*--> \S*utility[\\/](clean|fetcher)\.rs/,
   },
   {
     target: 'lua',
