@@ -77,7 +77,7 @@ tm/c/tests/omni_resolver.h d02058fb3bc4
 tm/c/tests/omni_smoke_test.c 6408be08e5b4
 tm/c/tests/pipeline_test.c f642a8924b91
 tm/c/tests/primary_corpus_test.c 5cd8abf1af90
-tm/c/tests/primary_utility_test.c 5d085eaa9f3a
+tm/c/tests/primary_utility_test.c f9586053f784
 tm/c/tests/server_variable_test.c 1e502bb7c6de
 tm/c/tests/shared_config_test.c bc9d0f574320
 tm/c/tests/struct_corpus_test.c 527117e509b0
@@ -680,7 +680,7 @@ tm/elixir/src/feature/base/.gitkeep e3b0c44298fc
 tm/elixir/src/feature/test/.gitkeep e3b0c44298fc
 tm/elixir/test/codec_test.exs 6403072486f8
 tm/elixir/test/concurrency_test.exs c1ee8f84dabe
-tm/elixir/test/construction_test.exs 7d347998806d
+tm/elixir/test/construction_test.exs 4fc8fda5e7d4
 tm/elixir/test/feature_test.exs 000e9d6d7e62
 tm/elixir/test/filecontent_test.exs a7c1577a4711
 tm/elixir/test/netsim_test.exs 18520b639d1e
@@ -1501,7 +1501,7 @@ tm/ocaml/test/omni_resolver.ml 7c2c69fdba75
 tm/ocaml/test/omni_smoke_test.ml 108355ab7c65
 tm/ocaml/test/primary_utility_test.ml e25cf42dddf9
 tm/ocaml/test/struct_corpus.ml c2da78edc42b
-tm/ocaml/test/t_construction.ml 624fb468bc63
+tm/ocaml/test/t_construction.ml 35ed632b4360
 tm/ocaml/test/t_feature.ml b90c0c1b352e
 tm/ocaml/test/t_main.ml 97b2ea6d5fda
 tm/ocaml/test/t_pipeline.ml 0c0a1d19aee6
@@ -2786,9 +2786,9 @@ tm/zig/test/fh.zig 86565d33f037
 tm/zig/test/gotcha_test.zig 178e15e61c5b
 tm/zig/test/omniresolver.zig d7def53f0590
 tm/zig/test/omnismoke_test.zig b70b834e00fd
-tm/zig/test/pipeline_test.zig 4403f6cd483d
-tm/zig/test/primary_utility_test.zig 146c8a183ebf
-tm/zig/test/server_variable_test.zig a8f1e7b89ee1
+tm/zig/test/pipeline_test.zig a96f7dd077f6
+tm/zig/test/primary_utility_test.zig f9653b699adc
+tm/zig/test/server_variable_test.zig 7386bba26c17
 tm/zig/test/struct_corpus.zig de599fb44c6f
 tm/zig/test/vendor/omni/omni.zig 1af522e74283
 tm/zig/test/vendor/omni/regex.zig 428fac128d4b

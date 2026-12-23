@@ -1296,6 +1296,7 @@ test "construction: test.active switches test mode on" {
 // unset holds the default.
 test "construction: a list option replaces its default" {
     const client = switch (sdk.SDK.new(fh.at_path(h.jo(&.{
+        .{ "base", h.vstr(KEYLESS_BASE) },
         .{ "auth", fh.auth_off() },
         .{ "allow", h.jo(&.{.{ "method", h.ja(&.{h.vstr("GET")}) }}) },
         .{ "clean", h.jo(&.{.{ "values", h.ja(&.{h.vstr("zzvalue-q1w2e3")}) }}) },

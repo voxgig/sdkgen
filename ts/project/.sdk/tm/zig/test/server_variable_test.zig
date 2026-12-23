@@ -87,13 +87,21 @@ test "server variable: test mode fills test-<name>" {
     try testing.expectEqualStrings("https://api.example.test/bottest-zzvar", baseOf(mock));
 }
 
+// The index of the brace closing a placeholder opened at i: a name of word
+// characters in braces, as the SDK reads one; any other brace is text.
+fn placeholder_close(url: []const u8, i: usize) ?usize {
+    if ('{' != url[i]) return null;
+    var j = i + 1;
+    while (j < url.len and (std.ascii.isAlphanumeric(url[j]) or '_' == url[j])) j += 1;
+    return if (j > i + 1 and j < url.len and '}' == url[j]) j else null;
+}
+
 // A URL with each {name} as a client in test mode fills it from these values.
 fn filled(url: []const u8, vars: sdk.Value) []const u8 {
     var out: std.ArrayList(u8) = .empty;
     var i: usize = 0;
     while (i < url.len) {
-        const close = if ('{' == url[i]) std.mem.indexOfScalarPos(u8, url, i, '}') else null;
-        if (close) |j| {
+        if (placeholder_close(url, i)) |j| {
             const name = url[i + 1 .. j];
             const val = h.get_str(vars, name) orelse "";
             if (0 < val.len) out.appendSlice(h.A(), val) catch {} else {
