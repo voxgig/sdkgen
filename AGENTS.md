@@ -1318,7 +1318,9 @@ emitted broken source reached the fleet unchallenged.
   mock (`SDK.test()` seeds nothing), and the entity table shows the entity's
   own route — never a custom action folded into `create`. Custom actions are
   reachable only through `$action`, so `ReadmeRef` documents them; an
-  undocumented action is an endpoint no reader can call.
+  undocumented action is an endpoint no reader can call. A file example reads
+  what its README test seeds under the values the example passes (`fileSeed`),
+  so one that ends in a `404` fails that test.
 - **A documented example in c, cpp, rust, zig, ocaml, csharp, scala, swift
   or clojure must COMPILE.** Their ops return entity handles, so an example
   that treats the result as a record is a type error; a page that never

@@ -943,7 +943,9 @@ under another parent answers 404 rather than moving the record. Where the
 entity declares a composite id (`id.parts`), a call whose data has no `id`
 also matches each part the entity's stored match holds, and a part that
 `id.from` locates in a nested field matches a record that keeps it there as
-well as one that keeps it flat. Every target applies the same rule.
+well as one that keeps it flat. A seed's keys are text, so a number in the
+call is also compared as text: `load({ id: 8 })` finds the record seeded
+under `8`. Every target applies the same rule.
 
 While `test` is active, the live transport refuses to send anything
 (`fetch_test_block`), so a mis-seeded test fails loudly instead of silently

@@ -64,6 +64,7 @@ import { LOG_PROBES, LOG_RECORDS, logFailures, logSummary } from './logprobes'
 import { LEVEL_PROBES, levelFailures, levelSummary } from './levelprobes'
 import { SCALAR_EXPECT, SCALAR_PROBES, scalarsListed } from './scalarprobes'
 import { REQD_EXPECT, REQD_PROBES, reqdListed } from './reqdprobes'
+import { NUMID_EXPECT, NUMID_PROBES, numidLoaded } from './numidprobes'
 import { ABORT_OUTCOMES, ABORT_PROBES, abortOutcomes } from './abortprobes'
 import { CAUSE_PROBES, causeOutcome } from './causeprobes'
 import { portableLine, recipeArgv, recipeLines } from './makerecipes'
@@ -1761,6 +1762,25 @@ pub fn main() void {
   })
 
 
+  test('typescript: the README example tests fail a file example whose record is not seeded', async () => {
+    ok(Fs.existsSync(TSC), 'no local typescript — run `npm install`')
+
+    const sdkroot = Path.join(tmp, 'ts-readme-unseeded-file', 'ts')
+    const files = await generateTo('ts', sdkroot, matchSlotModel(), undefined, { top: true })
+    linkDeps(sdkroot)
+    Fs.appendFileSync(Path.join(sdkroot, 'README.md'), unseededFile(String(files['README.md'])))
+
+    const built = run(process.execPath, [TSC, '--build', 'src', 'test'], sdkroot)
+    ok(built.ok, 'the generated SDK does not build:\n' + built.out)
+
+    const suite = run(process.execPath,
+      ['--test', '--test-reporter=tap', Path.join('dist-test', 'readme_examples.test.js')],
+      sdkroot, nestedTestEnv())
+    ok(!suite.ok && /threw at runtime: .*\b404\b/.test(suite.out),
+      'the README example tests passed a file example that ends in a 404:\n' + tail(suite.out, 60))
+  })
+
+
   // Each client a block constructs is built as written too, outside test mode,
   // where the project's credential refusal applies.
   let hqSource: Promise<string> | undefined
@@ -2382,7 +2402,7 @@ func TestReqformProbe(t *testing.T) {
     if (null == go) return t.skip('no go toolchain here (go)')
 
     const sdkroot = Path.join(tmp, 'go-match-typed')
-    await generateTo('go', sdkroot, matchSlotModel(true))
+    await generateTo('go', sdkroot, matchSlotModel())
 
     Fs.writeFileSync(Path.join(sdkroot, 'test', 'matchtyped_probe_test.go'), `package sdktest
 
@@ -15224,6 +15244,18 @@ const README_LANES: {
 ]
 
 
+// The README's file example under matchSlotModel, and a copy of it that names a
+// record no suite seeds.
+const FILE_EXAMPLE = /export_?job(\.|->|:)binary\(/i
+
+function unseededFile(readme: string): string {
+  const example = (readme.match(/```[a-z]+\n[\s\S]*?```/g) ?? []).find((block) => FILE_EXAMPLE.test(block)) ?? ''
+  const copy = example.replace(/(['"])box_id\1(?=\s*[}\]])/, '$1box_none$1')
+  ok(copy !== example, 'the README has no file example keyed by its box')
+  return '\n' + copy + '\n'
+}
+
+
 // Lane rows that fail on a known defect, keyed `<target> <model>`, each with
 // the catalogue id of its fix. A row is pending until that fix lands.
 const README_PENDING: Record<string, string> = {
@@ -15379,9 +15411,28 @@ describe('the README examples run for a slug carrying the word client', () => {
 
     test(lane.target + ': the README file examples run for slots matched under a parent route, or by an id typed otherwise',
       async (t) => {
-        await readmeLane(t, lane, lane.target + '-match-slot', matchSlotModel(true), /album_id/,
-          'photo file example')
+        await readmeLane(t, lane, lane.target + '-match-slot', matchSlotModel(), /box_id/,
+          'export job file example', FILE_EXAMPLE)
       })
+
+    // The seed is the suite's own, so a file example that ends in a 404 is a defect.
+    test(lane.target + ': the README examples fail for a file example whose record is not seeded', async (t) => {
+      const sdkroot = Path.join(tmp, lane.target + '-unseeded-file', lane.target)
+      const files = await generateTo(lane.target, sdkroot, matchSlotModel(), undefined,
+        { name: README_SLUG, top: true })
+      Fs.appendFileSync(Path.join(sdkroot, 'README.md'), unseededFile(String(files['README.md'])))
+
+      const cmd = lane.command()
+      if (null == cmd) {
+        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      }
+      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+      if (ran.unlaunchable) {
+        return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+      }
+      ok(!ran.ok && /\b404\b/.test(ran.out), lane.target + ': the README examples passed a file example ' +
+        'that ends in a 404:\n' + tail(ran.out, 60))
+    })
 
     test(lane.target + ': the README examples run with HTTP Basic in the header and a templated server URL',
       { todo: README_PENDING[lane.target + ' basic-templated'] }, async (t) => {
@@ -17593,6 +17644,22 @@ describe('probes driven through a generated SDK', () => {
         ok(ran.ok, name + ': the required-parameter probe failed:\n' + tail(ran.out, 60))
         strictEqual(reqdListed(ran.out), REQD_EXPECT, name + ' probe output:\n' + tail(ran.out))
       })
+
+    test(name + ': a test-mode load finds the record a number\'s text names', async (t) => {
+      const missing = lane.ready()
+      if (null != missing) return t.skip(missing)
+
+      const sdkroot = await sdkFor(lane.target)
+      const ran = lane.exec(sdkroot, nestedTestEnv(), writer(sdkroot),
+        { name: 'numid', source: NUMID_PROBES })
+
+      if (ran.unlaunchable) {
+        return t.skip(name + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+      }
+
+      ok(ran.ok, name + ': the numeric id probe failed:\n' + tail(ran.out, 60))
+      strictEqual(numidLoaded(ran.out), NUMID_EXPECT, name + ' probe output:\n' + tail(ran.out))
+    })
 
     test(lane.target + ': a body that is not JSON names its status, type, agent and preview',
       async (t) => {

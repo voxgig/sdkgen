@@ -569,13 +569,18 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
         v = ProjectNameUtilities.param_value(ctx, ctx.point, key)
         ka = op.alias_map ? ProjectNameStruct.getprop(op.alias_map, key) : nil
 
-        qor = [{ key => v }]
-        qor << { ka => v } if ka.is_a?(String)
-
-        # An alternative, never a replacement: a seed keeping the parameter
-        # flat is still found.
         kf = idfrom[key]
-        qor << kf.split(".").reverse.reduce(v) { |acc, k| { k => acc } } if kf.is_a?(String) && kf != key
+
+        qor = []
+        # A record's id is its map key, so a number is also tried as its text.
+        (v.is_a?(Numeric) ? [v, v.to_s] : [v]).each do |form|
+          qor << { key => form }
+          qor << { ka => form } if ka.is_a?(String)
+
+          # An alternative, never a replacement: a seed keeping the parameter
+          # flat is still found.
+          qor << kf.split(".").reverse.reduce(form) { |acc, k| { k => acc } } if kf.is_a?(String) && kf != key
+        end
 
         qand << { "`$OR`" => qor }
       end

@@ -3231,30 +3231,31 @@ main: kit: flow: BasicQuirkFlow: {
 }
 
 
-// Slots an example reaches through match(): one whose route's id is typed
-// otherwise than the record's, and three under a parent route, with and
-// without an id of their own. `seeded` keeps the two a README test seeds.
-function matchSlotModel(seeded = false): string {
+// Slots an example reaches through match(): under a parent route with and
+// without an id of its own, by an id typed otherwise than the record's, by a
+// number, by an id a later parameter follows, by a code, and by a record's
+// declared id field.
+function matchSlotModel(): string {
   const param = (n: string, t: string) =>
     `{ k: "param", n: "${n}", or: "${n}", r: true, t: "\`$${t}\`" }`
-  const entity = (name: string, idType: string, route: [string, string][], action: string) => {
+  const entity = (name: string, idType: string, route: [string, string, string?][], action: string,
+    idField = 'id') => {
     const path = route.map(([seg, p]) => '/' + seg + (p ? '/{' + p + '}' : '')).join('')
     const segs = route.flatMap(([seg, p]) => p ? [`{ lit: "${seg}" }`, `{ var: "${p}" }`] :
       [`{ lit: "${seg}" }`])
-    const params = route.filter(([, p]) => p)
-      .map(([, p]) => param(p, 'page_number' === p ? 'INTEGER' : 'STRING')).join(', ')
+    const params = route.filter(([, p]) => p).map(([, p, t]) => param(p, t ?? 'STRING')).join(', ')
     const exist = route.filter(([, p]) => p).map(([, p]) => '"' + p + '"').join(', ')
     return `
 main: kit: entity: ${name}: {
   alias: field: {}
   name: "${name}"
-  id: { field: "id", name: "id" }
+  id: { field: "${idField}", name: "id" }
   field: {
-    id:    { name: "id",    kind: "field", type: "\`$${idType}\`" }
+    ${idField}: { name: "${idField}", kind: "field", type: "\`$${idType}\`" }
     title: { name: "title", kind: "field", type: "\`$STRING\`" }
   }
   fields: {
-    "id": { h: 'Id', n: "id", r: false, t: "\`$${idType}\`" }
+    "${idField}": { h: 'Id', n: "${idField}", r: false, t: "\`$${idType}\`" }
     "title": { h: 'Title', n: "title", r: false, t: "\`$STRING\`" }
   }
   op: {
@@ -3286,9 +3287,14 @@ main: kit: flow: Basic${name.replace(/(^|_)(.)/g, (_m, _u, c) => c.toUpperCase()
   }
   return entity('project', 'INTEGER', [['project', 'id']], 'snapshot') +
     entity('photo', 'STRING', [['album', 'album_id'], ['photo', 'id']], 'image') +
-    (seeded ? '' : entity('item_page', 'STRING',
-      [['box', 'box_id'], ['item', 'item_id'], ['page', 'page_number']], 'image') +
-    entity('export_job', 'STRING', [['box', 'box_id'], ['export', '']], 'download'))
+    entity('item_page', 'STRING',
+      [['box', 'box_id'], ['item', 'item_id'], ['page', 'page_number', 'INTEGER']], 'image') +
+    entity('export_job', 'STRING', [['box', 'box_id'], ['export', '']], 'download') +
+    entity('scan', 'INTEGER', [['scan', 'id', 'INTEGER']], 'preview') +
+    entity('snippet_file', 'STRING',
+      [['workspace', 'id'], ['snippet', 'secret'], ['file', 'filename']], 'content') +
+    entity('voucher', 'STRING', [['voucher', 'code']], 'barcode') +
+    entity('vault', 'STRING', [['vault', 'id']], 'backup', '_id')
 }
 
 export {

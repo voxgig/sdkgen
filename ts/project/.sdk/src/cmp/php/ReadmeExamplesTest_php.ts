@@ -89,7 +89,8 @@ declare(strict_types=1);
 //      PHP-level error (undefined method, wrong-arg-count, TypeError, ...)
 //      REGARDLESS of exit code, so a bug a documented try/catch swallows and
 //      echoes cannot slip through. Expected not-found domain errors are
-//      tolerated. Each runs in a directory of its own as the current one, as
+//      tolerated, except in a file example, whose record and content are
+//      seeded. Each runs in a directory of its own as the current one, as
 //      a file example writes there. A block that drives an upload session is
 //      syntax-checked only: the mock answers no session. Each
 //      new ${model.const.Name}SDK the block runs is also built as written,
@@ -179,6 +180,9 @@ ${idFieldLines}
     // call gets for a record the mock does not hold.
     private const UNCAUGHT = '/^(?:FATAL: |PHP Fatal error: +Uncaught |Fatal error: +Uncaught )(.*)$/m';
     private const NOT_FOUND = '/\\b404\\b|not found/i';
+    // A file's handle, not the client's builder of the same name. A file
+    // example's record is seeded, so a not-found there fails.
+    private const FILE_HANDLE = '/(?<!\\$client)->binary\\(/';
 
     // The three documentation sources this gate covers.
     private function docs(): array
@@ -535,7 +539,7 @@ HELPER;
      * catch (Throwable) and echoes via getMessage(): the captured output is
      * scanned for FATAL either way, so a programming error in a documented
      * try/catch cannot slip through. An SDK error the snippet leaves uncaught
-     * fails it too, unless it is a not-found.
+     * fails it too, unless it is a not-found outside a file example.
      */
     public function test_php_examples_run_offline(): void
     {
@@ -597,7 +601,8 @@ HELPER;
                     $rc = $src;
                 }
                 $uncaught = preg_match(self::UNCAUGHT, $seg, $raised) === 1 &&
-                    preg_match(self::NOT_FOUND, $raised[1]) !== 1;
+                    (preg_match(self::NOT_FOUND, $raised[1]) !== 1 ||
+                        preg_match(self::FILE_HANDLE, $blk['code']) === 1);
                 if (preg_match(self::FATAL, $seg) === 1 || $uncaught) {
                     $failures[] = $blk['doc'] . ' #' . $blk['n'] . ' (exit ' . $rc . "):\\n" . $seg . "\\n" . $blk['code'];
                 }

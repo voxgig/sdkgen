@@ -5138,6 +5138,31 @@ REFERENCE to set it to true. Both now say that the feature is on by default,
 and how to switch it off. The "Ordering" section of a REFERENCE that covers
 both `cost` and `cache` no longer prints a backslash before their names.
 
+### Expect test mode to find a record by a number
+
+A seed's keys are text, so in test mode a call with a number found no
+record. Where a route types its id as a number, `load({ id: 8 })` answered
+`404` for the record seeded under `8`. In PHP, which holds such a key as a
+number, the text `'8'` found none instead. Every SDK target's mock now also
+compares a number by its text. A test that relied on that `404` needs an id
+that no seed has.
+
+In TypeScript and JavaScript, the mock also wrote a record's key over the
+parameter that ends its route. It now leaves a seed's own value in place
+where the route takes `{id}` as well, as with `filename` in
+`/files/{id}/{filename}`. The other targets already did.
+
+### Expect a file example that ends in a 404 to fail the SDK's tests
+
+The README example tests of `go`, `lua`, `perl`, `php`, `py`, `rb` and `ts`
+run the file examples in the README and the REFERENCE against records they
+seed. They seeded none for a file whose route has no `{id}`, such as
+`GET /boxes/{box_id}/export`. The Go test failed with a `404`, and the other
+six passed without reading the file. Each example now has a record under the
+values it passes, and in all seven a file example that ends in a `404` fails
+the test. If a component of your own writes a file example, let it pass the
+values that the generated example passes.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

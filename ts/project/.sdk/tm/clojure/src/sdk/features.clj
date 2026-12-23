@@ -592,13 +592,16 @@
           (let [v (core/param-value ctx (core/oget ctx :point) key)
                 ka (when (core/op-alias op) (vs/getprop (core/op-alias op) key))
                 kf (when (vs/ismap idfrom) (vs/getprop idfrom key))
-                qor (vs/jt (vs/jm key v))]
-            (when (string? ka) (.add ^java.util.List qor (vs/jm ka v)))
-            ;; An alternative, never a replacement: a seed keeping the parameter
-            ;; flat is still found.
-            (when (and (string? kf) (not= kf key))
-              (.add ^java.util.List qor (reduce (fn [acc seg] (vs/jm seg acc)) v
-                                                (reverse (clojure.string/split kf #"\.")))))
+                qor (vs/jt)]
+            ;; A record's id is its map key, so a number is also tried as its text.
+            (doseq [form (if (number? v) [v (vs/stringify v)] [v])]
+              (.add ^java.util.List qor (vs/jm key form))
+              (when (string? ka) (.add ^java.util.List qor (vs/jm ka form)))
+              ;; An alternative, never a replacement: a seed keeping the parameter
+              ;; flat is still found.
+              (when (and (string? kf) (not= kf key))
+                (.add ^java.util.List qor (reduce (fn [acc seg] (vs/jm seg acc)) form
+                                                  (reverse (clojure.string/split kf #"\."))))))
             (.add ^java.util.List qand (vs/jm "`$OR`" qor))))))
     (let [q (vs/jm "`$AND`" qand)]
       (when-let [ex (core/oget (core/oget ctx :ctrl) :explain)] (.put ^java.util.Map ex "test" (vs/jm "query" q)))

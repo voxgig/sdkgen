@@ -63,7 +63,7 @@ tm/c/core/spec.c a01dad0c15f5
 tm/c/core/utility.c 66b33f26ecb3
 tm/c/feature/base.c bb9766d14bfc
 tm/c/feature/support.c 5d93be930c38
-tm/c/feature/test.c a114aa94b65b
+tm/c/feature/test.c e60a3db5a181
 tm/c/src/feature/README.md c29c0aa3eaa0
 tm/c/src/feature/base/.gitkeep e3b0c44298fc
 tm/c/src/feature/test/.gitkeep e3b0c44298fc
@@ -265,7 +265,7 @@ tm/clojure/src/sdk/codec/handle.clj bfab9fd2d0bb
 tm/clojure/src/sdk/codec/multipart.clj b29a64b1c852
 tm/clojure/src/sdk/codec/raw.clj 40bcf3b02e1d
 tm/clojure/src/sdk/core.clj 5d60a8d66df6
-tm/clojure/src/sdk/features.clj 5bf4782a97ec
+tm/clojure/src/sdk/features.clj 3517c813dda0
 tm/clojure/src/sdk/make_options.clj 5710b814af96
 tm/clojure/src/sdk/option.clj ffb2797a0d4a
 tm/clojure/src/voxgig/struct.clj abf1bcea6da0
@@ -342,7 +342,7 @@ tm/cpp/core/struct.hpp 762e8182dab3
 tm/cpp/core/types.hpp bc748a088f79
 tm/cpp/feature/base.hpp 09bbe326cadb
 tm/cpp/feature/options.hpp e9ccac22fcf5
-tm/cpp/feature/test.hpp 4774018e26ba
+tm/cpp/feature/test.hpp 407f478c5af7
 tm/cpp/src/feature/README.md 3f39917d4bcf
 tm/cpp/src/feature/base/.gitkeep e3b0c44298fc
 tm/cpp/src/feature/test/.gitkeep e3b0c44298fc
@@ -513,7 +513,7 @@ tm/csharp/core/Types.cs 9d9e68e40355
 tm/csharp/core/Utility.cs 48a508756053
 tm/csharp/feature/BaseFeature.cs 2f5da25c6dea
 tm/csharp/feature/FeatureOptions.cs 3fa678843bfa
-tm/csharp/feature/TestFeature.cs 1045a778b899
+tm/csharp/feature/TestFeature.cs c2f075575b17
 tm/csharp/src/feature/README.md ddb1daf8f8fe
 tm/csharp/src/feature/base/.gitkeep e3b0c44298fc
 tm/csharp/src/feature/test/.gitkeep e3b0c44298fc
@@ -639,7 +639,7 @@ tm/elixir/lib/projectname/done.ex 451b91db6015
 tm/elixir/lib/projectname/entity_base.ex e97c26ab5824
 tm/elixir/lib/projectname/error.ex 6f324c40cce6
 tm/elixir/lib/projectname/feature.ex a174d741c819
-tm/elixir/lib/projectname/feature/test.ex d8524a4d5a37
+tm/elixir/lib/projectname/feature/test.ex a093d0e66501
 tm/elixir/lib/projectname/feature_add.ex 5bba88fe2cee
 tm/elixir/lib/projectname/feature_hook.ex b18c4beead0c
 tm/elixir/lib/projectname/feature_init.ex 746826cceb1a
@@ -734,7 +734,7 @@ src/cmp/go/TestEntity_go.ts b7bcb3eaec87
 src/cmp/go/TestSetup_go.ts af6f4b5400d4
 src/cmp/go/Test_go.ts fd0062cac206
 src/cmp/go/Wording_go.ts 87bff35c239c
-src/cmp/go/fileexample_go.ts 614d09b25348
+src/cmp/go/fileexample_go.ts 5b0bdcbc073a
 src/cmp/go/fragment/Entity.fragment.go d4dafc972b94
 src/cmp/go/fragment/EntityCreateOp.fragment.go 117bf3641e41
 src/cmp/go/fragment/EntityListOp.fragment.go e596b4b5f394
@@ -763,7 +763,7 @@ tm/go/core/types.go 4052e97cb699
 tm/go/core/utility_type.go 09786abcdd3a
 tm/go/feature/base_feature.go e32000612074
 tm/go/feature/feature_options.go fc05f13bb467
-tm/go/feature/test_feature.go a6afa9bcf6ed
+tm/go/feature/test_feature.go 448fbf9b2707
 tm/go/src/feature/README.md efebfaa50be0
 tm/go/src/feature/base/.gitkeep e3b0c44298fc
 tm/go/src/feature/test/.gitkeep e3b0c44298fc
@@ -931,7 +931,7 @@ tm/java/core/Spec.java 61361e55ed39
 tm/java/core/Utility.java 6259d2e4f0fc
 tm/java/feature/BaseFeature.java de43ff62c7d8
 tm/java/feature/FeatureOptions.java 2a82d956ec09
-tm/java/feature/TestFeature.java 35eeb6823f03
+tm/java/feature/TestFeature.java adf22a0e37c3
 tm/java/src/feature/README.md fe95b0698ffe
 tm/java/src/feature/base/.gitkeep e3b0c44298fc
 tm/java/src/feature/test/.gitkeep e3b0c44298fc
@@ -1068,7 +1068,7 @@ tm/js/src/Result.js 0cd509cec67d
 tm/js/src/Spec.js f07b6acf9d62
 tm/js/src/feature/README.md 630422c5567f
 tm/js/src/feature/base/BaseFeature.js 264e0b98075b
-tm/js/src/feature/test/TestFeature.js 6584ac53937b
+tm/js/src/feature/test/TestFeature.js 183bdf4ded3d
 tm/js/src/types.js f9c28fc58859
 tm/js/src/utility/BinaryUtility.js f5d86c524592
 tm/js/src/utility/CleanUtility.js b6a3ed19a206
@@ -1209,7 +1209,7 @@ tm/kotlin/core/Spec.kt 6749f8ee4d15
 tm/kotlin/core/Utility.kt 546cdd8f8f74
 tm/kotlin/feature/BaseFeature.kt 7c6e6ca6dbb1
 tm/kotlin/feature/FeatureOptions.kt 5395c5f02a7c
-tm/kotlin/feature/TestFeature.kt 6978ee1ca925
+tm/kotlin/feature/TestFeature.kt 4b39564e5206
 tm/kotlin/src/feature/README.md 9f8bde3f12e0
 tm/kotlin/src/feature/base/.gitkeep e3b0c44298fc
 tm/kotlin/src/feature/test/.gitkeep e3b0c44298fc
@@ -1296,7 +1296,7 @@ src/cmp/lua/Main_lua.ts 0f7240e4c959
 src/cmp/lua/Package_lua.ts b6674e17af29
 src/cmp/lua/PrepareAuth_lua.ts 06c2f4e03cf1
 src/cmp/lua/ReadmeEntity_lua.ts 9018a06a89c3
-src/cmp/lua/ReadmeExamplesTest_lua.ts 3dd659e90104
+src/cmp/lua/ReadmeExamplesTest_lua.ts ccf2d9dd3204
 src/cmp/lua/ReadmeExplanation_lua.ts 92961440f875
 src/cmp/lua/ReadmeHowto_lua.ts 45c8068a52d7
 src/cmp/lua/ReadmeInstall_lua.ts 7b73e18637c2
@@ -1313,7 +1313,7 @@ src/cmp/lua/TestDirect_lua.ts 90885feebeaf
 src/cmp/lua/TestEntity_lua.ts b4e7372b7316
 src/cmp/lua/Test_lua.ts c206f43dff79
 src/cmp/lua/Wording_lua.ts 71639a7bb020
-src/cmp/lua/fileexample_lua.ts ca27f11b48be
+src/cmp/lua/fileexample_lua.ts c4197def5619
 src/cmp/lua/fragment/Entity.fragment.lua a54788d6e175
 src/cmp/lua/fragment/EntityCreateOp.fragment.lua b9fbd8e72c85
 src/cmp/lua/fragment/EntityListOp.fragment.lua 50a7ca3835dd
@@ -1335,7 +1335,7 @@ tm/lua/core/result.lua bd744baa768a
 tm/lua/core/spec.lua 792de9f01fc9
 tm/lua/core/utility_type.lua b262cb0be428
 tm/lua/feature/base_feature.lua 6765a25652f4
-tm/lua/feature/test_feature.lua d0df02e4cfb2
+tm/lua/feature/test_feature.lua f5866b21aa44
 tm/lua/src/feature/README.md 74fc01b8a34f
 tm/lua/src/feature/base/.gitkeep e3b0c44298fc
 tm/lua/src/feature/test/.gitkeep e3b0c44298fc
@@ -1454,7 +1454,7 @@ tm/ocaml/sdk_done.ml a17c251379de
 tm/ocaml/sdk_feature_add.ml f8e87c5a62a2
 tm/ocaml/sdk_feature_hook.ml 3a741046d383
 tm/ocaml/sdk_feature_init.ml e749fecb2504
-tm/ocaml/sdk_features.ml b9d73a48977c
+tm/ocaml/sdk_features.ml 514b8944b251
 tm/ocaml/sdk_fetcher.ml fe674f71b94d
 tm/ocaml/sdk_graphql.ml ff025ecbd88c
 tm/ocaml/sdk_helpers.ml 75a86cd1f867
@@ -1528,7 +1528,7 @@ src/cmp/perl/Main_perl.ts 8ca7f0b1e7a0
 src/cmp/perl/Package_perl.ts d2ec55eddbfc
 src/cmp/perl/PrepareAuth_perl.ts 0c3b2b1e3a08
 src/cmp/perl/ReadmeEntity_perl.ts c8db0303c4c6
-src/cmp/perl/ReadmeExamplesTest_perl.ts 8736f0f48690
+src/cmp/perl/ReadmeExamplesTest_perl.ts 5e94012ae4ea
 src/cmp/perl/ReadmeExplanation_perl.ts 955c9fd61eee
 src/cmp/perl/ReadmeHowto_perl.ts 8531569a7d56
 src/cmp/perl/ReadmeInstall_perl.ts 911456ae0bbe
@@ -1545,7 +1545,7 @@ src/cmp/perl/TestDirect_perl.ts 8e42db4b1cd0
 src/cmp/perl/TestEntity_perl.ts a04949288325
 src/cmp/perl/Test_perl.ts cb7b4d57d5d1
 src/cmp/perl/Wording_perl.ts a4ad9d2689ca
-src/cmp/perl/fileexample_perl.ts a0aecc78613f
+src/cmp/perl/fileexample_perl.ts 94ac2cdbc084
 src/cmp/perl/fragment/Entity.fragment.pm 084e5d3dfd27
 src/cmp/perl/fragment/EntityCreateOp.fragment.pm 3248163ac139
 src/cmp/perl/fragment/EntityListOp.fragment.pm 4cf972ce75f3
@@ -1568,7 +1568,7 @@ tm/perl/core/result.pm e2b4b324246e
 tm/perl/core/spec.pm 403e27f37a85
 tm/perl/core/utility_type.pm ae99fdaaf3fb
 tm/perl/feature/base_feature.pm af88f71c0bd9
-tm/perl/feature/test_feature.pm 30c4fd0527db
+tm/perl/feature/test_feature.pm 0b223bcc0f8c
 tm/perl/lib/Voxgig/Struct.pm 254e31e19945
 tm/perl/src/feature/README.md 74fc01b8a34f
 tm/perl/src/feature/base/.gitkeep e3b0c44298fc
@@ -1650,7 +1650,7 @@ src/cmp/php/Main_php.ts 47a8de7f58af
 src/cmp/php/Package_php.ts 8eb0037c3e3e
 src/cmp/php/PrepareAuth_php.ts b1e55de21f3d
 src/cmp/php/ReadmeEntity_php.ts c512066a9acf
-src/cmp/php/ReadmeExamplesTest_php.ts ccf9833162af
+src/cmp/php/ReadmeExamplesTest_php.ts db8bd4d41b12
 src/cmp/php/ReadmeExplanation_php.ts 7fe26ca80832
 src/cmp/php/ReadmeHowto_php.ts 6ef513887f48
 src/cmp/php/ReadmeInstall_php.ts 3d4e0d182519
@@ -1667,7 +1667,7 @@ src/cmp/php/TestDirect_php.ts 4981e9037bd5
 src/cmp/php/TestEntity_php.ts 05326cb5619a
 src/cmp/php/Test_php.ts 4b04d7202c7a
 src/cmp/php/Wording_php.ts 4e702af07d61
-src/cmp/php/fileexample_php.ts ceec6cd71fc9
+src/cmp/php/fileexample_php.ts 952cae56bc4a
 src/cmp/php/fragment/Entity.fragment.php 365585360bd0
 src/cmp/php/fragment/EntityCreateOp.fragment.php 041ff22ba385
 src/cmp/php/fragment/EntityListOp.fragment.php 637b252a605f
@@ -1690,7 +1690,7 @@ tm/php/core/Result.php 6ab290d44d40
 tm/php/core/Spec.php 9f301a1f11fd
 tm/php/core/UtilityType.php 1c7a7c322a4e
 tm/php/feature/BaseFeature.php 99c2018327b3
-tm/php/feature/TestFeature.php 1ba7c80dcdbb
+tm/php/feature/TestFeature.php 799af29bc201
 tm/php/src/feature/README.md 74fc01b8a34f
 tm/php/src/feature/base/.gitkeep e3b0c44298fc
 tm/php/src/feature/test/.gitkeep e3b0c44298fc
@@ -1769,7 +1769,7 @@ src/cmp/py/Main_py.ts 602b45e1494d
 src/cmp/py/Package_py.ts 9e33965159f7
 src/cmp/py/PrepareAuth_py.ts 7ce0c0af6019
 src/cmp/py/ReadmeEntity_py.ts 7efe3c42f2a7
-src/cmp/py/ReadmeExamplesTest_py.ts 384d123c02a3
+src/cmp/py/ReadmeExamplesTest_py.ts 3a0eb9ec94c2
 src/cmp/py/ReadmeExplanation_py.ts 96d01b6f00b7
 src/cmp/py/ReadmeHowto_py.ts 4467dafa1e45
 src/cmp/py/ReadmeInstall_py.ts b627488fce3b
@@ -1786,7 +1786,7 @@ src/cmp/py/TestDirect_py.ts e6ce3249c86a
 src/cmp/py/TestEntity_py.ts d2643d852a5f
 src/cmp/py/Test_py.ts 637c586815a4
 src/cmp/py/Wording_py.ts 4800ab82906f
-src/cmp/py/fileexample_py.ts 7203ce09f6a0
+src/cmp/py/fileexample_py.ts 0cdb933c57a9
 src/cmp/py/fragment/Entity.fragment.py b4cf0c66dab2
 src/cmp/py/fragment/EntityCreateOp.fragment.py 52fe24fc2490
 src/cmp/py/fragment/EntityListOp.fragment.py f181126674f2
@@ -1814,7 +1814,7 @@ tm/py/pkg/core/utility_type.py fe5bc9fa9f75
 tm/py/pkg/entity/__init__.py e3b0c44298fc
 tm/py/pkg/feature/__init__.py e3b0c44298fc
 tm/py/pkg/feature/base_feature.py e53eb3f3dde6
-tm/py/pkg/feature/test_feature.py 243137b24854
+tm/py/pkg/feature/test_feature.py 64892bb68a46
 tm/py/pkg/utility/__init__.py e3b0c44298fc
 tm/py/pkg/utility/binary.py c40e42848c95
 tm/py/pkg/utility/clean.py 3dee2cbcc728
@@ -1925,7 +1925,7 @@ src/cmp/rb/Main_rb.ts b3debc78ff56
 src/cmp/rb/Package_rb.ts 3450cd25f1fc
 src/cmp/rb/PrepareAuth_rb.ts 662f599ec097
 src/cmp/rb/ReadmeEntity_rb.ts 57d0d0e8fd5d
-src/cmp/rb/ReadmeExamplesTest_rb.ts d4d81e85c84e
+src/cmp/rb/ReadmeExamplesTest_rb.ts 8e30d4b07f20
 src/cmp/rb/ReadmeExplanation_rb.ts 413dee3011ac
 src/cmp/rb/ReadmeHowto_rb.ts 60c2a8f0bcca
 src/cmp/rb/ReadmeInstall_rb.ts 9b902d4a86c9
@@ -1942,7 +1942,7 @@ src/cmp/rb/TestDirect_rb.ts 18b8894aec62
 src/cmp/rb/TestEntity_rb.ts 02a547dc2eff
 src/cmp/rb/Test_rb.ts a98c4dcbd2fb
 src/cmp/rb/Wording_rb.ts ac4353158f0d
-src/cmp/rb/fileexample_rb.ts d3580b865c97
+src/cmp/rb/fileexample_rb.ts 34e37a0b249b
 src/cmp/rb/fragment/Entity.fragment.rb b423b7d28e04
 src/cmp/rb/fragment/EntityCreateOp.fragment.rb 840cd7b4a2be
 src/cmp/rb/fragment/EntityListOp.fragment.rb 932618c88bfc
@@ -1966,7 +1966,7 @@ tm/rb/core/result.rb a17c1f687e0f
 tm/rb/core/spec.rb df9face9d29b
 tm/rb/core/utility_type.rb 9f9b14e9e3b7
 tm/rb/feature/base_feature.rb 52177ab1325f
-tm/rb/feature/test_feature.rb bb15e4152bae
+tm/rb/feature/test_feature.rb bd7455322d36
 tm/rb/src/feature/README.md 74fc01b8a34f
 tm/rb/src/feature/base/.gitkeep e3b0c44298fc
 tm/rb/src/feature/test/.gitkeep e3b0c44298fc
@@ -2093,7 +2093,7 @@ tm/rust/core/types.rs 91e83464b89c
 tm/rust/core/utility_type.rs 27628dbdc01b
 tm/rust/feature/base.rs 8f5e41de2dc6
 tm/rust/feature/support.rs 713da9ca37bc
-tm/rust/feature/test.rs 9f89294f4f46
+tm/rust/feature/test.rs d1b3d86a1e98
 tm/rust/feature/test/store.rs 2eb2f4d95ac0
 tm/rust/src/feature/README.md f623e5e15340
 tm/rust/src/feature/base/.gitkeep e3b0c44298fc
@@ -2250,7 +2250,7 @@ tm/scala/feature/RetryFeature.scala 528fdbfa12c7
 tm/scala/feature/SecretsFeature.scala ce6542582a6b
 tm/scala/feature/StreamingFeature.scala 7e5f982933ae
 tm/scala/feature/TelemetryFeature.scala 3d79542b9d77
-tm/scala/feature/TestFeature.scala a2edd4509f51
+tm/scala/feature/TestFeature.scala 4e655f966258
 tm/scala/feature/TimeoutFeature.scala 50bc24e8fe7d
 tm/scala/feature/ValidateFeature.scala 1b77f7c537de
 tm/scala/feature/binary/BinarySession.scala bbc9264f86be
@@ -2439,7 +2439,7 @@ tm/swift/Sources/ProjectNameSDK/core/Types.swift 59875c8086d0
 tm/swift/Sources/ProjectNameSDK/core/Utility.swift f7e28424ae8d
 tm/swift/Sources/ProjectNameSDK/feature/BaseFeature.swift 37dd198da054
 tm/swift/Sources/ProjectNameSDK/feature/FeatureOptions.swift ca4271b7cb6a
-tm/swift/Sources/ProjectNameSDK/feature/TestFeature.swift 7caa7271a4cf
+tm/swift/Sources/ProjectNameSDK/feature/TestFeature.swift eb052183f5a6
 tm/swift/Sources/ProjectNameSDK/utility/Binary.swift d4a3919b3f31
 tm/swift/Sources/ProjectNameSDK/utility/Feature.swift 78d446cfdf72
 tm/swift/Sources/ProjectNameSDK/utility/Fetcher.swift 3664528dac69
@@ -2501,7 +2501,7 @@ src/cmp/ts/Package_ts.ts a73d048b75ae
 src/cmp/ts/PrepareAuth_ts.ts cc809474cd8b
 src/cmp/ts/ReadmeEntity_ts.ts 432d1da1e71f
 src/cmp/ts/ReadmeExampleTest_ts.ts 12829706c57a
-src/cmp/ts/ReadmeExamplesTest_ts.ts 56df8c91805b
+src/cmp/ts/ReadmeExamplesTest_ts.ts 4f99edcc5eb0
 src/cmp/ts/ReadmeExplanation_ts.ts b4826fdb74b9
 src/cmp/ts/ReadmeHowto_ts.ts c3ae4de966bf
 src/cmp/ts/ReadmeInstall_ts.ts 45f7a559d8d1
@@ -2522,7 +2522,7 @@ src/cmp/ts/TestLive_ts.ts 3a4e94dbd0b2
 src/cmp/ts/TestMain_ts.ts 8b45d4d8db1a
 src/cmp/ts/Test_ts.ts e5c125bcc0dd
 src/cmp/ts/Wording_ts.ts bb3ca0a4309e
-src/cmp/ts/fileexample_ts.ts 067a47aafaaf
+src/cmp/ts/fileexample_ts.ts 0ba5b4ffda9d
 src/cmp/ts/fragment/Config.data.fragment.ts 8689b1457f2f
 src/cmp/ts/fragment/Config.fragment.ts 6226d4501a06
 src/cmp/ts/fragment/Direct.test.fragment.ts 67fdd13e5495
@@ -2551,7 +2551,7 @@ tm/ts/src/Result.ts 4f983fb0bf12
 tm/ts/src/Spec.ts 348c1844cce5
 tm/ts/src/feature/README.md 630422c5567f
 tm/ts/src/feature/base/BaseFeature.ts f42ad986da12
-tm/ts/src/feature/test/TestFeature.ts eb83b41acbef
+tm/ts/src/feature/test/TestFeature.ts 33805c53b552
 tm/ts/src/tsconfig.json 8276b533f6e4
 tm/ts/src/types.ts 1ab0f8701b88
 tm/ts/src/utility/BinaryUtility.ts d658d87b01f5
@@ -2749,7 +2749,7 @@ tm/zig/feature/secrets/sekreto/sekreto.zig 4b4e8d933722
 tm/zig/feature/streaming.zig ff5a0dad2c8f
 tm/zig/feature/support.zig 47290d3ae9d6
 tm/zig/feature/telemetry.zig f23332b10dce
-tm/zig/feature/test.zig d50676b3d734
+tm/zig/feature/test.zig 2ce7b72c268c
 tm/zig/feature/test/store.zig ccd0edc42969
 tm/zig/feature/timeout.zig 27f878be340b
 tm/zig/feature/validate.zig 2c8f64534f75

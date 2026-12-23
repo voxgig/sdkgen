@@ -865,26 +865,34 @@ private:
         Value v = util::paramValue(ctx, ctx->point, key);
         Value ka = getp(op->alias, key);
 
-        Value qor = vlist({vmap({{key, v}})});
-        if (ka.is_string()) {
-          qor.as_list()->push_back(vmap({{ka.as_string(), v}}));
-        }
-
-        // An alternative, never a replacement: a seed keeping the parameter
-        // flat is still found.
         Value kf = getp(idfrom, key);
-        if (kf.is_string() && kf.as_string() != key) {
-          Value nest = v;
-          std::string path = kf.as_string();
-          size_t end = path.size();
-          while (true) {
-            size_t dot = path.rfind('.', end == 0 ? 0 : end - 1);
-            size_t start = (dot == std::string::npos || dot >= end) ? 0 : dot + 1;
-            nest = vmap({{path.substr(start, end - start), nest}});
-            if (start == 0) break;
-            end = start - 1;
+
+        // A record's id is its map key, so a number is also tried as its text.
+        std::vector<Value> forms{v};
+        if (v.is_number()) forms.push_back(Value(Struct::stringify(v)));
+
+        Value qor = vlist();
+        for (const Value& form : forms) {
+          qor.as_list()->push_back(vmap({{key, form}}));
+          if (ka.is_string()) {
+            qor.as_list()->push_back(vmap({{ka.as_string(), form}}));
           }
-          qor.as_list()->push_back(nest);
+
+          // An alternative, never a replacement: a seed keeping the parameter
+          // flat is still found.
+          if (kf.is_string() && kf.as_string() != key) {
+            Value nest = form;
+            std::string path = kf.as_string();
+            size_t end = path.size();
+            while (true) {
+              size_t dot = path.rfind('.', end == 0 ? 0 : end - 1);
+              size_t start = (dot == std::string::npos || dot >= end) ? 0 : dot + 1;
+              nest = vmap({{path.substr(start, end - start), nest}});
+              if (start == 0) break;
+              end = start - 1;
+            }
+            qor.as_list()->push_back(nest);
+          }
         }
         qand.as_list()->push_back(vmap({{"`$OR`", qor}}));
       }

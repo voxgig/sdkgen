@@ -232,10 +232,10 @@ function attempts(model: any): number {
 
 
 // What the examples read, for the test that runs them: each entity with a
-// slot gets the record its examples address, and each slot it reads holds
-// content of the declared media type. Where a download resumes, the mock
-// cuts the first save's every attempt short, so its example has a token to
-// resume from.
+// slot gets a record under every value they pass, whichever of them is its
+// id, and each slot it reads holds content of the declared media type. Where
+// a download resumes, the mock cuts the first save's every attempt short, so
+// its example has a token to resume from.
 function fileSeed(model: any, entities: any[], target: any): {
   entity: Record<string, any>, binary: Record<string, any>, net?: Record<string, any>
 } {
@@ -247,33 +247,29 @@ function fileSeed(model: any, entities: any[], target: any): {
     'Example file content.'
   for (const ent of entities) {
     const slots = entitySlots(ent)
-    const idF = entityIdField(ent)
     if (0 === slots.length) {
       continue
     }
-    const items = slots.flatMap((s: any) => [
-      ...(null == s.read ? [] : fileIdentity(ent, s.read, 'read')),
-      ...(null == s.write ? [] : fileIdentity(ent, s.write, 'write')),
-    ])
-    // Slots whose routes name no record belong to the entity's one record.
-    const id = 0 === items.length ? 'example_id' : items.find((it) => it.name === idF)?.value
-    if (null == id || (null == idF && 0 < items.length)) {
-      continue
-    }
-    const record: Record<string, any> = { id }
-    for (const it of items) {
-      record[it.name] = it.value
-    }
-    if ('string' === typeof ent.id?.field && '' !== ent.id.field) {
-      record[ent.id.field] = id
-    }
-    entity[ent.name] = { [String(id)]: record }
-    for (const s of slots.filter((s: any) => null != s.read)) {
-      binary[ent.name] = binary[ent.name] || { [String(id)]: {} }
-      binary[ent.name][String(id)]['' === s.name ? '$body' : s.name] = {
-        data: content,
-        type: slotMedia(ent, s).read || 'application/octet-stream',
+    const record: Record<string, any> = {}
+    const held: Record<string, any> = {}
+    for (const s of slots) {
+      if (null != s.write) {
+        fileIdentity(ent, s.write, 'write').forEach((it) => { record[it.name] = it.value })
       }
+      if (null != s.read) {
+        fileIdentity(ent, s.read, 'read').forEach((it) => { record[it.name] = it.value })
+        held['' === s.name ? '$body' : s.name] = {
+          data: content,
+          type: slotMedia(ent, s).read || 'application/octet-stream',
+        }
+      }
+    }
+    // A slot whose route names no record reads the entity's first by key:
+    // `example_id` is seeded for that one.
+    const ids = ['example_id', ...Object.values(record).filter((v) => 'object' !== typeof v).map(String)]
+    entity[ent.name] = Object.fromEntries(ids.map((id) => [id, { ...record, id }]))
+    if (0 < Object.keys(held).length) {
+      binary[ent.name] = Object.fromEntries(ids.map((id) => [id, held]))
     }
   }
   return resumes && 0 < Object.keys(binary).length ?
