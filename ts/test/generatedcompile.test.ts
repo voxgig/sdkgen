@@ -6639,9 +6639,11 @@ describe('an assignment to the options a client holds does not compile', () => {
         const cmd = cmds.check(probe.file)
         const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env, cmd.timeoutMs)
         ok(!ran.ok, lane.target + ': an assignment to the options compiled:\n' + tail(ran.out))
-        ok(probe.said.test(ran.out) && !lane.other.test(ran.out), lane.target +
+        // A runner may force a compiler's colours, as one cargo setup does.
+        const out = ran.out.replace(/\x1b\[[0-9;]*m/g, '')
+        ok(probe.said.test(out) && !lane.other.test(out), lane.target +
           ': the probe failed, but not on the assignment alone (' + probe.said.source + '):\n' +
-          tail(ran.out))
+          tail(out))
       }
     })
   }
