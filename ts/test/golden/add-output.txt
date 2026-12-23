@@ -265,7 +265,7 @@ tm/clojure/src/sdk/codec/handle.clj bfab9fd2d0bb
 tm/clojure/src/sdk/codec/multipart.clj b29a64b1c852
 tm/clojure/src/sdk/codec/raw.clj 40bcf3b02e1d
 tm/clojure/src/sdk/core.clj b2dc7e479232
-tm/clojure/src/sdk/features.clj ba4344ace89e
+tm/clojure/src/sdk/features.clj 98d37d0874cb
 tm/clojure/src/sdk/make_options.clj 268f245283b8
 tm/clojure/src/sdk/option.clj 3877348c3395
 tm/clojure/src/voxgig/struct.clj abf1bcea6da0
@@ -1455,7 +1455,7 @@ tm/ocaml/sdk_done.ml a17c251379de
 tm/ocaml/sdk_feature_add.ml f8e87c5a62a2
 tm/ocaml/sdk_feature_hook.ml 3a741046d383
 tm/ocaml/sdk_feature_init.ml e749fecb2504
-tm/ocaml/sdk_features.ml 7cef9e3ecc76
+tm/ocaml/sdk_features.ml 7e5602300350
 tm/ocaml/sdk_fetcher.ml fe674f71b94d
 tm/ocaml/sdk_graphql.ml ff025ecbd88c
 tm/ocaml/sdk_helpers.ml 3be341f9c60a
@@ -2240,7 +2240,7 @@ tm/scala/feature/DebugFeature.scala 32c69dcf219e
 tm/scala/feature/FeatureOptions.scala 4a4e2944996f
 tm/scala/feature/HmacFeature.scala 44375fa3a441
 tm/scala/feature/IdempotencyFeature.scala ec244893b2bc
-tm/scala/feature/LogFeature.scala 1e62678fa436
+tm/scala/feature/LogFeature.scala bbc52f13f5d8
 tm/scala/feature/MetricsFeature.scala 55431e5c65d7
 tm/scala/feature/NetsimFeature.scala 5bb681a22084
 tm/scala/feature/PagingFeature.scala 8de8d3d731fb
@@ -2705,7 +2705,7 @@ tm/zig/feature/cost.zig aa8e82edd307
 tm/zig/feature/debug.zig a2393b464907
 tm/zig/feature/hmac.zig 93683676c966
 tm/zig/feature/idempotency.zig 73f7630ca257
-tm/zig/feature/log.zig 9978fa6377bc
+tm/zig/feature/log.zig d81b8888ef00
 tm/zig/feature/metrics.zig be55d5c30f48
 tm/zig/feature/netsim.zig 7564cd41c681
 tm/zig/feature/paging.zig 92d22d2c9fa3

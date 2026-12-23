@@ -55,6 +55,7 @@ import { TLS_PROXY_CASES, TLS_PROXY_PROBES, TLS_PROXY_SERVER } from './tlsproxyp
 import { ENVELOPE_CASES, ENVELOPE_EXPECT, ENVELOPE_PROBES, envelopeCounts } from './envelopeprobes'
 import { ITEMS_EXPECT, ITEMS_PROBES, itemsListed } from './itemprobes'
 import { LOG_PROBES, LOG_RECORDS, logFailures, logSummary } from './logprobes'
+import { LEVEL_PROBES, levelFailures, levelSummary } from './levelprobes'
 import { SCALAR_EXPECT, SCALAR_PROBES, scalarsListed } from './scalarprobes'
 import { REQD_EXPECT, REQD_PROBES, reqdListed } from './reqdprobes'
 import { ABORT_OUTCOMES, ABORT_PROBES, abortOutcomes } from './abortprobes'
@@ -16782,6 +16783,25 @@ describe('probes driven through a generated SDK', () => {
         ok(ran.ok, name + ': the log probe failed:\n' + tail(ran.out, 60))
         deepStrictEqual(logFailures(ran.out), [], name + ' probe output:\n' + tail(ran.out))
         t.diagnostic(name + ': over a list of ' + LOG_RECORDS + ' records, ' + logSummary(ran.out))
+      })
+    }
+
+    if (null == lane.label) {
+      test(name + ': each log level writes the lines it names, and no client sets another\'s', async (t) => {
+        const missing = lane.ready()
+        if (null != missing) return t.skip(missing)
+
+        const sdkroot = await sdkFor(lane.target)
+        const ran = lane.exec(sdkroot, nestedTestEnv(), writer(sdkroot),
+          { name: 'level', source: LEVEL_PROBES })
+
+        if (ran.unlaunchable) {
+          return t.skip(name + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+        }
+
+        ok(ran.ok, name + ': the level probe failed:\n' + tail(ran.out, 60))
+        t.diagnostic(name + ': lines written by level: ' + levelSummary(ran.out))
+        deepStrictEqual(levelFailures(lane.target, ran.out), [], name + ' probe output:\n' + tail(ran.out))
       })
     }
 

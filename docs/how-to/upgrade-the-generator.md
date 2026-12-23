@@ -4339,6 +4339,40 @@ answer it.
 A target that a package supplies answers `bind` in its own module. Until it
 does, its entity pages show no example, as before.
 
+## Upgrade to 4.82.0
+
+4.82.0 makes the `log` feature's `level` mean the same in every target, as
+[Expect every target to honour the log level](#expect-every-target-to-honour-the-log-level)
+describes. [The safe path](#the-safe-path) is the whole upgrade.
+
+### Expect every target to honour the log level
+
+The `log` feature writes each of its lines at `info`, so its `level` option
+decides whether an SDK writes them at all: `trace`, `debug` and `info` write
+one line per hook, and `warn`, `error`, `fatal` and `silent` write none. Only
+`ts` and `js` read every one of those names. The other targets now do too, so
+an SDK with one of the levels in this table stops writing the lines it wrote
+before:
+
+| Target | `level` that still wrote every line |
+| --- | --- |
+| `py`, `rb`, `php`, `perl`, `lua`, `elixir`, `clojure`, `ocaml` | `warn`, `error`, `fatal` and `silent`. The option was not read. |
+| `go`, `java`, `kotlin`, `scala`, `csharp`, `swift`, `rust`, `c`, `cpp`, `zig` | `fatal` and `silent`. Each was read as `info`. |
+
+Set `level` to `info`, or leave it out, where you want the lines. A name
+outside the seven still reads as `info` in these targets, and `ts` and `js`
+still refuse it.
+
+The option is the built-in logger's. In `rust`, `c` and `cpp` it filtered the
+records handed to a `logger` you supply as well. That logger now receives each
+one, as in the other targets, so filter there.
+
+In `java`, `kotlin` and `scala` every client writes to one `java.util.logging`
+logger, `<Name>SDK.log`, and the client made last set the level of them all.
+Each client now keeps its own, and opens the shared logger to `Level.ALL`. An
+application that sets that logger's level itself does so after it makes its
+clients, as before.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

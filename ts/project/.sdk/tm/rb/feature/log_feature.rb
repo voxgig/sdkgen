@@ -3,6 +3,9 @@
 require_relative 'base_feature'
 
 class ProjectNameLogFeature < ProjectNameBaseFeature
+  LEVELS = { "trace" => 10, "debug" => 20, "info" => 30, "warn" => 40,
+             "error" => 50, "fatal" => 60, "silent" => 70 }.freeze
+
   def initialize
     super
     @version = "0.0.1"
@@ -11,6 +14,7 @@ class ProjectNameLogFeature < ProjectNameBaseFeature
     @client = nil
     @options = nil
     @logger = nil
+    @floor = 0
   end
 
   def init(ctx, options)
@@ -23,6 +27,9 @@ class ProjectNameLogFeature < ProjectNameBaseFeature
         @logger = options["logger"]
       else
         @logger = $stderr
+        # The built-in logger's alone: a caller's own filters for itself. An
+        # unknown name is read as info.
+        @floor = LEVELS[options["level"]] || LEVELS["info"]
       end
     end
   end
@@ -31,6 +38,7 @@ class ProjectNameLogFeature < ProjectNameBaseFeature
   # it, as every emitted record is.
   def _loghook(hook, ctx, level = "info")
     return unless @logger
+    return if LEVELS.fetch(level, @floor) < @floor
     opname = ctx.op ? ctx.op.name : ""
     msg = ctx.utility.clean.call(ctx, "hook=#{hook} op=#{opname}")
     if @logger.respond_to?(:puts)
