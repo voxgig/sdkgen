@@ -1,0 +1,1089 @@
+{
+ "openapi": "3.0.3",
+ "info": {
+  "title": "Requests",
+  "version": "1.0.0",
+  "description": "What an operation takes, where the record it answers with does not say: a form body, a body no definition names, a body sent by a list, a header or cookie parameter, and an action beside a plain route."
+ },
+ "servers": [
+  {
+   "url": "https://requests.example.com"
+  }
+ ],
+ "security": [
+  {
+   "key": []
+  }
+ ],
+ "paths": {
+  "/boxes/{box_id}/items": {
+   "get": {
+    "operationId": "listItems",
+    "tags": [
+     "items"
+    ],
+    "parameters": [
+     {
+      "name": "box_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "ok",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "$ref": "#/components/schemas/Item"
+         }
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "operationId": "uploadItems",
+    "tags": [
+     "items"
+    ],
+    "parameters": [
+     {
+      "name": "box_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "multipart/form-data": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "files": {
+          "type": "array",
+          "items": {
+           "type": "string",
+           "format": "binary"
+          }
+         },
+         "note": {
+          "type": "string"
+         },
+         "extraTag": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "files"
+        ]
+       }
+      }
+     }
+    },
+    "responses": {
+     "202": {
+      "description": "ok",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Accepted"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/boxes/{box_id}/jobs": {
+   "post": {
+    "operationId": "createJob",
+    "tags": [
+     "jobs"
+    ],
+    "parameters": [
+     {
+      "name": "box_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "name": {
+          "type": "string"
+         },
+         "note": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "name"
+        ]
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "ok",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Job"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/boxes/{box_id}/jobs/launch": {
+   "post": {
+    "operationId": "launchJobs",
+    "tags": [
+     "jobs"
+    ],
+    "parameters": [
+     {
+      "name": "box_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "ok",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Job"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/boxes/{box_id}/jobs/schedule": {
+   "post": {
+    "operationId": "scheduleJobs",
+    "tags": [
+     "jobs"
+    ],
+    "parameters": [
+     {
+      "name": "box_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "Idempotency-Key",
+      "in": "header",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "when": {
+          "type": "string"
+         },
+         "note": {
+          "type": "object"
+         }
+        },
+        "required": [
+         "when"
+        ]
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "ok",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Job"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/boxes/{box_id}/jobs/schema": {
+   "get": {
+    "operationId": "getJobSchema",
+    "tags": [
+     "jobs"
+    ],
+    "parameters": [
+     {
+      "name": "box_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "ok",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "fields": {
+           "type": "array",
+           "items": {
+            "type": "string"
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/boxes/{box_id}/jobs/{job_id}": {
+   "get": {
+    "operationId": "getJob",
+    "tags": [
+     "jobs"
+    ],
+    "parameters": [
+     {
+      "name": "box_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "job_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "ok",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Job"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/orders": {
+   "post": {
+    "operationId": "createOrder",
+    "tags": [
+     "orders"
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/x-www-form-urlencoded": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "currency": {
+          "type": "string"
+         },
+         "expand[]": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         },
+         "line-count": {
+          "type": "integer"
+         }
+        },
+        "required": [
+         "currency"
+        ]
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "ok",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "id": {
+           "type": "string"
+          },
+          "currency": {
+           "type": "string"
+          },
+          "state": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "currency",
+          "state"
+         ]
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/projects/{project_id}/thread-issue-summaries": {
+   "post": {
+    "operationId": "listThreadIssueSummaries",
+    "tags": [
+     "thread_issue_summary"
+    ],
+    "parameters": [
+     {
+      "name": "project_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "thread_ids": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         }
+        },
+        "required": [
+         "thread_ids"
+        ]
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "ok",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "thread_id": {
+            "type": "string"
+           },
+           "count": {
+            "type": "integer"
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/sessions": {
+   "post": {
+    "operationId": "createSession",
+    "tags": [
+     "sessions"
+    ],
+    "responses": {
+     "200": {
+      "description": "ok",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "id": {
+           "type": "string"
+          },
+          "token": {
+           "type": "string"
+          },
+          "note": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "token"
+         ]
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/snapshots": {
+   "post": {
+    "operationId": "createSnapshot",
+    "tags": [
+     "snapshots"
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/octet-stream": {
+       "schema": {
+        "type": "string",
+        "format": "binary"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "ok",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "id": {
+           "type": "string"
+          },
+          "size": {
+           "type": "integer"
+          }
+         },
+         "required": [
+          "id",
+          "size"
+         ]
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/things": {
+   "get": {
+    "operationId": "listThings",
+    "tags": [
+     "things"
+    ],
+    "parameters": [
+     {
+      "name": "X-Session-Affinity",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "ok",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "$ref": "#/components/schemas/Thing"
+         }
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "operationId": "createThing",
+    "tags": [
+     "things"
+    ],
+    "parameters": [
+     {
+      "name": "Idempotency-Key",
+      "in": "header",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "tenant",
+      "in": "cookie",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "name": {
+          "type": "string"
+         },
+         "note": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "name"
+        ]
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "ok",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Thing"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/things/{thing_id}": {
+   "get": {
+    "operationId": "getThing",
+    "tags": [
+     "things"
+    ],
+    "parameters": [
+     {
+      "name": "thing_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "X-Api-Key",
+      "in": "header",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "ok",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Thing"
+        }
+       }
+      }
+     }
+    }
+   },
+   "put": {
+    "operationId": "updateThing",
+    "tags": [
+     "things"
+    ],
+    "parameters": [
+     {
+      "name": "thing_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "Idempotency-Key",
+      "in": "header",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "name": {
+          "type": "string"
+         },
+         "note": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "ok",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Thing"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "operationId": "deleteThing",
+    "tags": [
+     "things"
+    ],
+    "parameters": [
+     {
+      "name": "thing_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "Idempotency-Key",
+      "in": "header",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "gone"
+     }
+    }
+   }
+  },
+  "/traces/query": {
+   "post": {
+    "operationId": "queryTraces",
+    "tags": [
+     "traces"
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "project_id": {
+          "type": "string"
+         },
+         "cursor": {
+          "type": "string"
+         },
+         "limit": {
+          "type": "integer"
+         },
+         "tags": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         },
+         "match": {
+          "type": "object"
+         }
+        },
+        "required": [
+         "project_id"
+        ]
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "ok",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "traces": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Trace"
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/traces/{trace_id}": {
+   "get": {
+    "operationId": "getTrace",
+    "tags": [
+     "traces"
+    ],
+    "parameters": [
+     {
+      "name": "trace_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "ok",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Trace"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/traces/{trace_id}/spans/query": {
+   "post": {
+    "operationId": "querySpans",
+    "tags": [
+     "spans"
+    ],
+    "parameters": [
+     {
+      "name": "trace_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "project_id"
+        ],
+        "properties": {
+         "project_id": {
+          "type": "string"
+         },
+         "fields": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         },
+         "limit": {
+          "type": "integer"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "ok",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "spans": {
+           "type": "array",
+           "items": {
+            "type": "object"
+           }
+          },
+          "next": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/transcripts": {
+   "post": {
+    "operationId": "createTranscript",
+    "tags": [
+     "transcripts"
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "multipart/form-data": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "file": {
+          "type": "string",
+          "format": "binary"
+         },
+         "photo-file": {
+          "type": "string",
+          "format": "binary"
+         },
+         "granularities[]": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         },
+         "image[]": {
+          "type": "array",
+          "items": {
+           "type": "string",
+           "format": "binary"
+          }
+         },
+         "user.name": {
+          "type": "string"
+         },
+         "text": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "file",
+         "photo-file",
+         "granularities[]"
+        ]
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "ok",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "id": {
+           "type": "string"
+          },
+          "text": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "id",
+          "text"
+         ]
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ "components": {
+  "securitySchemes": {
+   "key": {
+    "type": "apiKey",
+    "in": "header",
+    "name": "x-api-key"
+   }
+  },
+  "schemas": {
+   "Item": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "size": {
+      "type": "integer"
+     }
+    },
+    "required": [
+     "id",
+     "name",
+     "size"
+    ]
+   },
+   "Accepted": {
+    "type": "object",
+    "properties": {
+     "items": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/Item"
+      }
+     },
+     "count": {
+      "type": "integer"
+     },
+     "queued": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "items",
+     "count",
+     "queued"
+    ]
+   },
+   "Thing": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "note": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "name"
+    ]
+   },
+   "Trace": {
+    "type": "object",
+    "properties": {
+     "trace_id": {
+      "type": "string"
+     },
+     "project_id": {
+      "type": "string"
+     },
+     "start_time": {
+      "type": "string"
+     },
+     "limit": {
+      "type": "integer"
+     },
+     "tags": {
+      "type": "object"
+     }
+    },
+    "required": [
+     "trace_id",
+     "project_id"
+    ]
+   },
+   "Job": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "note": {
+      "type": "string"
+     },
+     "state": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "name"
+    ]
+   }
+  }
+ }
+}

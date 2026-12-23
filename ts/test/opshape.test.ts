@@ -867,6 +867,90 @@ describe('opRequestShape — body ops take fields, not path params', () => {
 })
 
 
+// The record is what the create answers with, as apidef merges the two: a form
+// body names its own fields (`rb`), and a described point names none otherwise.
+describe('a body op whose JSON body the model does not name', () => {
+
+  const field = (n: string, r: boolean, t = '`$STRING`', more: any = {}) => ({ n, t, r, ...more })
+
+  function uploads(...points: any[]): any {
+    return {
+      Name: 'Item', name: 'item',
+      fields: {
+        count: field('count', true, '`$INTEGER`'),
+        files: field('files', false, '`$ARRAY`', { op: { create: { req: true, type: '`$ARRAY`' } } }),
+        id: field('id', true),
+        note: field('note', false),
+        photofile: field('photofile', true),
+      },
+      op: { create: { name: 'create', points } },
+    }
+  }
+
+  const form = (names: string[], more: any = {}) => ({
+    m: 'POST', o: '/item', co: { id: 'x' }, t: { req: '`reqdata`' },
+    rb: { kind: 'multipart', media: 'multipart/form-data', fields: names.map((name) => ({ name })) },
+    ...more,
+  })
+
+  const shape = (ent: any) => Object.fromEntries(opRequestShape(ent, 'create').items
+    .map((it: any) => [it.name, (it.optional ? 'optional ' : 'required ') + it.type]))
+
+  test('a multipart create takes the names of its own body, each required as the request says', () => {
+    deepStrictEqual(shape(uploads(form(['files', 'note', 'extraTag']))),
+      { files: 'required `$ARRAY`', note: 'optional `$STRING`', extraTag: 'optional `$ANY`' })
+    strictEqual(dataArg(TS, uploads(form(['files', 'note'])), 'create', 'id'), '{ files: [] }')
+  })
+
+  test('a name that is not an identifier takes the type of the field it stands for', () => {
+    deepStrictEqual(shape(uploads(form(['photo-file', 'files[]']))),
+      { 'files[]': 'required `$ARRAY`', 'photo-file': 'required `$STRING`' })
+  })
+
+  test('a name that could stand for two fields, or a field two names could be, stands for none', () => {
+    deepStrictEqual(shape(uploads(form(['photo-file', 'photo_file']))),
+      { 'photo-file': 'optional `$ANY`', photo_file: 'optional `$ANY`' })
+    const ent = uploads(form(['no-te']))
+    ent.fields.no_te = field('no_te', true)
+    deepStrictEqual(shape(ent), { 'no-te': 'optional `$ANY`' })
+  })
+
+  test('a body no definition names requires nothing, and no example shows a member of it', () => {
+    for (const pt of [{ m: 'POST', o: '/item', co: { id: 'x' } },
+      form([], { rb: { kind: 'raw', media: 'image/png', binary: true } }),
+      form([], { rb: { kind: 'form', media: 'application/x-www-form-urlencoded' } }),
+      form(['files'], { t: { req: { upload: '`reqdata`' } } })]) {
+      const ent = uploads({ ...pt, g: { params: { box: { n: 'box', t: '`$STRING`', r: true } } } })
+      deepStrictEqual(shape(ent), {
+        box: 'required `$STRING`', count: 'optional `$INTEGER`', files: 'optional `$ARRAY`',
+        id: 'optional `$STRING`', note: 'optional `$STRING`', photofile: 'optional `$STRING`',
+      })
+      strictEqual(dataArg(TS, ent, 'create', 'id'), '{ box: "example" }')
+      strictEqual(dataArg(TS, uploads(pt), 'create', 'id'), '{}')
+    }
+  })
+
+  test('a point no definition describes takes the record as the model states it', () => {
+    deepStrictEqual(shape(uploads({ m: 'POST', o: '/item' })), {
+      count: 'required `$INTEGER`', files: 'required `$ARRAY`', id: 'required `$STRING`',
+      note: 'optional `$STRING`', photofile: 'required `$STRING`',
+    })
+  })
+
+  test('an action requires none of its body, and a member two routes share is required by neither alone', () => {
+    const act = (action: string, names: string[]) =>
+      form([], { bf: names, rb: undefined, q: { $action: action } })
+    deepStrictEqual(shape(uploads(act('launch', ['note', 'files']))),
+      { files: 'optional `$ARRAY`', note: 'optional `$STRING`' })
+    const items = opRequestShape(uploads(form(['files']), { m: 'POST', o: '/note', co: {}, bf: ['note'] }), 'create').items
+    deepStrictEqual(items, [
+      { name: 'files', type: '`$ARRAY`', optional: true, requiredBy: ['POST /item'] },
+      { name: 'note', type: '`$STRING`', optional: true },
+    ])
+  })
+})
+
+
 // Points as apidef writes them: typed segments, and $action in the selector.
 function pt(path: string, action?: string): any {
   return {

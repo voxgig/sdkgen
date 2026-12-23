@@ -47,9 +47,11 @@ function requiredItems(ent: any, op: string): any[] {
 
 
 // Shape-ordered request members, required as requiredItems decides, so an example reaches a route.
+// A member the model only assumes is never shown as part of the request.
 function requestExampleItems(ent: any, op: string): OpShapeItem[] {
   const required = new Set(requiredItems(ent, op).map((it: any) => it.name))
-  return opRequestShape(ent, op).items.map((it: OpShapeItem) => ({ ...it, optional: !required.has(it.name) }))
+  return opRequestShape(ent, op).items.filter((it: OpShapeItem) => !it.assumed)
+    .map((it: OpShapeItem) => ({ ...it, optional: !required.has(it.name) }))
 }
 
 
@@ -122,7 +124,8 @@ function dataArg(language: Language, ent: any, op: string, idF: string | null): 
   const chosen = dataItems(ent, op, idF)
   const pairs = chosen.map((it: any) => litPair(language, it.name, litFor(language, it.type)))
   const [open, close] = language.example?.data ?? ['{ ', ' }']
-  return open + pairs.join(', ') + close
+  return 0 === pairs.length ? open.trimEnd() + close.trimStart() :
+    open + pairs.join(', ') + close
 }
 
 

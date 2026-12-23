@@ -29,6 +29,15 @@ function cppMember(name: string): string {
 }
 
 
+// The names left out below, which the wire still carries as they are written.
+function otherNames(items: any[]): string {
+  const names = items.filter((it: any) => null != it?.name && !cppIdent(it.name))
+    .map((it: any) => JSON.stringify(it.name) + (false === it.optional ? ' (required)' : ''))
+  return 0 === names.length ? '' :
+    `// Also holds these, whose names are not identifiers: ${names.join(', ')}.\n`
+}
+
+
 function emitStruct(typeName: string, items: any[], log?: any): void {
   const seen = new Set<string>()
   const usable = items.filter((it: any) => {
@@ -49,6 +58,8 @@ function emitStruct(typeName: string, items: any[], log?: any): void {
       })
     }
   })
+
+  Content(otherNames(items))
 
   if (0 === usable.length) {
     Content(`struct ${typeName} {};

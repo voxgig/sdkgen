@@ -712,7 +712,9 @@ The typed-model subsystem (full picture:
   members with the required/optional decision applied (the partiality
   policy). A body member that only some of the op's endpoints send is
   optional, and its `requiredBy` lists the endpoints that send and require
-  it, each as `METHOD /path`. **`opParams(op)`** is the underlying param
+  it, each as `METHOD /path`. Where the definition names no member of the
+  body, the entity's fields stand in for it, each optional and marked
+  `assumed`. **`opParams(op)`** is the underlying param
   merge (dedupe by name; required = intersection across points; `$action`
   points excluded). Where the routes differ in path and no parameter is
   required on all of them, both take the entity's own route alone: the one

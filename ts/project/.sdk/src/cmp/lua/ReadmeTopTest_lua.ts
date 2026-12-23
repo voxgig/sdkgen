@@ -54,7 +54,8 @@ local client = sdk.test()
         .filter((it: any) => it.name !== idF && it.name !== 'id')
       const required = items.filter((it: any) => !it.optional)
       const chosen = required.length ? required : items.slice(0, 3)
-      arg = `{ ${chosen.map((it: any) => `${luaKey(it.name)} = ${luaLit(it.type)}`).join(', ')} }`
+      arg = 0 === chosen.length ? '{}' :
+        `{ ${chosen.map((it: any) => `${luaKey(it.name)} = ${luaLit(it.type)}`).join(', ')} }`
     }
     // A list result is an array — name the variable accordingly.
     const rVar = 'list' === primaryOp ? 'results' : 'result'

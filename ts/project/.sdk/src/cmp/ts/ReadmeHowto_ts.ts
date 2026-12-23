@@ -55,7 +55,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
     const pairs = chosen.map((it: any) =>
       `${jsKey(it.name)}: ${exampleValue(exampleEntity, primaryOpDef, it.name,
         isIdField(it) ? idPlaceholder : 'example_' + it.name)}`)
-    return `{ ${pairs.join(', ')} }`
+    return 0 === pairs.length ? '{}' : `{ ${pairs.join(', ')} }`
   }
   const testCallArg = primaryArg('test01')
   const stateCallArg = primaryArg('example')

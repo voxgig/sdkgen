@@ -5084,6 +5084,71 @@ before it validates holds its code, the path and the words that follow:
 returns in `go` holds `Code`, `At` and `Text`, where it held `Entry`, `At`
 and `Moved`.
 
+## Upgrade to 5.1.0
+
+5.1.0 types an operation by what its request takes. Up to 5.0.0 the record
+stood in for the request wherever the generator read no names from its body.
+What a call sends does not change. A typed call can need an edit, so compile
+the code that calls the SDK once you have taken
+[the safe path](#the-safe-path).
+
+The data of an upload holds the parts that the definition names and no field
+of the answer, as
+[Pass an upload its own parts](#pass-an-upload-its-own-parts) describes.
+
+### Pass an upload its own parts
+
+A create whose body is a form or a multipart one took every field of its
+entity as its data. Where such a create answers with a shape of its own, the
+fields of the answer were arguments of the upload. The types required them,
+and the examples of every README and REFERENCE passed them:
+
+```ts
+const item = await client.Item().create({
+  box_id: 'example_box_id',
+  count: 1,
+  files: [],
+  items: [],
+  queued: [],
+})
+```
+
+The data now holds the parts that the definition names, beside the path and
+query parameters:
+
+```ts
+const item = await client.Item().create({
+  box_id: 'example_box_id',
+  files: [],
+})
+```
+
+The examples change in every target, and the types in each target that
+generates them. An update or a patch that sends a form follows the same rule.
+[The typed-models reference](../reference/typed-models.md) says when a part is
+required.
+
+Two calls that compiled before do not compile now:
+
+- A call that passes a field of the answer. The request carried the field as a
+  part that the definition does not have, so take it out of the call.
+- A call that passes a part by the model's name where the definition's is not
+  an identifier, such as `expand` for `expand[]`. The request carried the
+  model's name, so the server never saw the part it declares. Pass
+  `'expand[]'`.
+
+Code that builds the request type itself, as in `java` or `rust`, gives it the
+parts and nothing else.
+
+A body that the definition names no parts of, such as raw bytes, leaves the
+type nothing to hold, and so does a create that takes no body. Their types keep
+the fields of the record, each of them optional, and their examples pass none.
+
+The `validate` feature reads the same names. With it on, an upload that left
+out a required field of the answer was refused, and is now sent. With
+`strict: true`, it admits the parts that the definition names, and refuses a
+field of the answer.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

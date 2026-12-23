@@ -47,7 +47,8 @@ function fileIdentity(ent: any, op: string, way: 'read' | 'write'): Item[] {
 
 
 function tableLiteral(items: Item[]): string {
-  return '{ ' + items.map((it) => luaKey(it.name) + ' = ' + it.code).join(', ') + ' }'
+  return 0 === items.length ? '{}' :
+    '{ ' + items.map((it) => luaKey(it.name) + ' = ' + it.code).join(', ') + ' }'
 }
 
 

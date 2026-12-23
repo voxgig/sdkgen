@@ -70,12 +70,19 @@ the result.
      declare, so a member keeps its position when a route adds one. Where
      the example passes the entity's fields, the type keeps them.
    - **A body op takes its request, not the record** — create, update and
-     patch take their route and query params plus the entity fields the
-     point's JSON request body declares (`bf`), every active field where
-     the model records no `bf`, and never a read-only (`ro`) field. A name
-     the body declares that no entity field carries is an optional member
-     of any type. Create takes a field's own requirement for create
-     (`op.create.req`) over its record-wide `r`. Where the op has several
+     patch take their route and query params plus the names the point's
+     request body declares: `bf` for a JSON body, and the names of
+     `rb.fields` for a form or a multipart one, as they are on the wire. A
+     name has the type of the entity field it stands for, and never stands
+     for a read-only (`ro`) one. A name that no entity field carries is an
+     optional member of any type. Create takes a field's own requirement
+     for create (`op.create.req`) over its record-wide `r`, and the body of
+     an action requires nothing, since the model does not say what it
+     requires. Where a definition names no member of the body, as for raw
+     bytes, a GraphQL input or an operation that takes no body, the type
+     takes every active field, each optional, and no example passes one.
+     A point that no definition describes takes every active field as the
+     model states it. Where the op has several
      endpoints, a member is required only where every endpoint sends the
      field and the field requires it. A field that only some of them send
      is optional, and its member records the endpoints that send and
@@ -121,7 +128,11 @@ the result.
    without a type for each inactive entity, such a project does not
    compile. Fields whose names have no legal identifier form in
    the language are omitted **with a warning**
-   (`point: entity-types-skip-field`); ts/js quote such keys instead.
+   (`point: entity-types-skip-field`); ts/js quote such keys instead. A
+   form's part often has such a name, as `expand[]` has. Where a language
+   omits it, the comment of the request type names it and says whether it is
+   required. Where a language writes another form of it, as `c`, `rust` and
+   `swift` do, the member's comment gives the name on the wire.
    `ts/test/entitytypes.test.ts` renders each emitter against a fixture
    model (inactive entity, fieldless entity, non-identifier field, `$NULL`
    field, `$ONE` union) and asserts on the output. It also runs one fixture
@@ -152,8 +163,12 @@ per-language decision:
   requiredness or nullability of the response alone, so a field the request
   requires reads as required in the record type.
 - A `` `$STRING` `` field with `fo: binary` renders as each language's
-  string type. The SDKs send a multipart or form body as JSON, so a bytes
-  type would accept a value no SDK can send yet.
+  string type, so a typed call cannot pass a file's binary source to a part
+  that takes one file. A part that takes a list of files is an untyped list,
+  and takes one.
+- The model names the parts of a form or multipart body with neither a type
+  nor a requirement of their own. A part takes both from the entity field it
+  stands for, and one that no field stands for is optional and of any type.
 - `list` ops return `T[]` via op-kind inference in the op fragments, not
   via a sentinel.
 - A JVM method takes at most 255 parameter slots. So a Java or Scala type

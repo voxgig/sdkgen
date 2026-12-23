@@ -24,7 +24,9 @@ function memberLine(name: string, sentinel: any, optional: boolean, requiredBy?:
   const ct = canonToType(sentinel, LANG)
   const sep = ct.endsWith('*') ? '' : ' '
   const by = null == requiredBy ? '' : '; required by ' + requiredBy.join(', ')
-  return `  ${ct}${sep}${cVarName(name)};${optional ? '  // optional' + by : ''}\n`
+  const notes = [optional ? 'optional' + by : '', /^\w+$/.test(name) ? '' : JSON.stringify(name)]
+    .filter((note) => '' !== note).join('; ')
+  return `  ${ct}${sep}${cVarName(name)};${'' === notes ? '' : '  // ' + notes}\n`
 }
 
 

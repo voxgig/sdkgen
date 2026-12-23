@@ -9,6 +9,7 @@ type OpShapeItem = {
     type: any;
     optional: boolean;
     requiredBy?: string[];
+    assumed?: boolean;
 };
 declare function opActions(op: any): {
     action: string;

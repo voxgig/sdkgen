@@ -48,7 +48,8 @@ function fileIdentity(ent: any, op: string, way: 'read' | 'write'): Item[] {
 
 
 function hashLiteral(items: Item[]): string {
-  return '{ ' + items.map((it) => perlStringLiteral(it.name) + ' => ' + it.code).join(', ') + ' }'
+  return 0 === items.length ? '{}' :
+    '{ ' + items.map((it) => perlStringLiteral(it.name) + ' => ' + it.code).join(', ') + ' }'
 }
 
 

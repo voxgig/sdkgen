@@ -55,7 +55,8 @@ const ReadmeTopTest = cmp(function ReadmeTopTest(props: any) {
         .filter((it: any) => it.name !== idF && it.name !== 'id')
       const required = items.filter((it: any) => !it.optional)
       const chosen = required.length ? required : items.slice(0, 3)
-      callArg = `{ ${chosen.map((it: any) => litPair(LANG, it.name, rbLit(it.type))).join(', ')} }`
+      callArg = 0 === chosen.length ? '{}' :
+        `{ ${chosen.map((it: any) => litPair(LANG, it.name, rbLit(it.type))).join(', ')} }`
     }
     // A list result is an Array — name the variable accordingly. Sanitise the
     // base name — an entity whose lowercased name is a Ruby keyword (e.g.

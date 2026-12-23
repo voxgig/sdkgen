@@ -16,8 +16,19 @@ import {
 import { LANG } from './Language_js'
 
 
-function propKey(name: string): string {
-  return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) ? name : JSON.stringify(name)
+const IDENT = /^[A-Za-z_$][A-Za-z0-9_$]*$/
+
+
+// A @property takes an identifier alone. A star on an object type's line joins a quoted name.
+function typedef(typeName: string, members: { name: string, type: unknown, optional: boolean }[]): string {
+  if (members.every((m) => IDENT.test(m.name))) {
+    return `/**\n * @typedef {Object} ${typeName}\n` + members.map((m) =>
+      ` * @property {${canonToType(m.type, LANG)}} ${m.optional ? '[' + m.name + ']' : m.name}\n`).join('') +
+      ' */\n\n'
+  }
+  return `/**\n * @typedef ${typeName}\n * @type {{\n` + members.map((m) =>
+    '     ' + (IDENT.test(m.name) ? m.name : JSON.stringify(m.name)) + (m.optional ? '?' : '') + ': ' +
+    canonToType(m.type, LANG) + ',\n').join('') + '   }}\n */\n\n'
 }
 
 
@@ -53,17 +64,7 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
       const fields = (ent.fields ? each(ent.fields) : [])
         .filter((f: any) => f.a !== false)
 
-      Content(`/**
- * @typedef {Object} ${Name}
-`)
-      fields.forEach((f: any) => {
-        const key = false === f.r ? '[' + propKey(f.n) + ']' : propKey(f.n)
-        Content(` * @property {${canonToType(f.t, LANG)}} ${key}
-`)
-      })
-      Content(` */
-
-`)
+      Content(typedef(Name, fields.map((f: any) => ({ name: f.n, type: f.t, optional: false === f.r }))))
 
       const ops = ent.op || {}
       ;['load', 'list', 'create', 'update', 'patch', 'remove'].forEach((opname: string) => {
@@ -71,20 +72,7 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
           return
         }
 
-        const typeName = opTypeName(Name, opname)
-        const { items } = opTypeShape(ent, opname)
-
-        Content(`/**
- * @typedef {Object} ${typeName}
-`)
-        items.forEach((it: any) => {
-          const key = it.optional ? '[' + propKey(it.name) + ']' : propKey(it.name)
-          Content(` * @property {${canonToType(it.type, LANG)}} ${key}
-`)
-        })
-        Content(` */
-
-`)
+        Content(typedef(opTypeName(Name, opname), opTypeShape(ent, opname).items))
       })
     })
   })

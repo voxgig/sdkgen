@@ -39,7 +39,8 @@ function fileIdentity(ent: any, op: string, way: 'read' | 'write'): Item[] {
 
 
 function objectLiteral(items: Item[]): string {
-  return '{ ' + items.map((it) => jsKey(it.name) + ': ' + it.code).join(', ') + ' }'
+  return 0 === items.length ? '{}' :
+    '{ ' + items.map((it) => jsKey(it.name) + ': ' + it.code).join(', ') + ' }'
 }
 
 

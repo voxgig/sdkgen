@@ -242,7 +242,9 @@ describe('EntityTypes emitters — fixture model output', () => {
     ok(out.includes('public record Sun('), 'Sun record')
     ok(out.includes('public record Moon('), 'inactive Moon present')
     ok(out.includes('Long size'), 'boxed Long (matches README mapping)')
-    ok(!out.includes('wave-len'), 'non-identifier field omitted')
+    ok(!/ wave-len[,)]/.test(out), 'non-identifier field omitted')
+    ok(out.includes('  // Also holds these, whose names are not identifiers: "wave-len".\n  public record Sun('),
+      'and named on the type')
     ok(
       warnings.some((w) => 'entity-types-skip-field' === w.point && 'wave-len' === w.field),
       'skip warned',

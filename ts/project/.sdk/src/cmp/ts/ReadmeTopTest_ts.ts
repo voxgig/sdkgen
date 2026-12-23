@@ -85,7 +85,7 @@ const client = ${model.const.Name}SDK.test({
         .filter((it: any) => !isIdField(it) || !it.optional)
       const required = items.filter((it: any) => !it.optional)
       const chosen = required.length ? required : items.slice(0, 3)
-      arg = `{ ${chosen.map((it: any) =>
+      arg = 0 === chosen.length ? '{}' : `{ ${chosen.map((it: any) =>
         // A required id matches the record seeded into the mock above, so the
         // example reads as one coherent story rather than two.
         `${jsKey(it.name)}: ${exampleValue(exampleEntity, primaryOpDef, it.name,

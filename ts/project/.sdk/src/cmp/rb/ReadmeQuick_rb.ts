@@ -190,8 +190,9 @@ end
 \`\`\`ruby
 `)
       if (opnames.includes('create')) {
+        const given = examplePairs('create').join(', ')
         Content(`# create returns the ENTITY — call data_get for the created ${eName} record.
-created = client.${eName}.create({ ${examplePairs('create').join(', ')} })
+created = client.${eName}.create({${given && ` ${given} `}})
 
 `)
       }

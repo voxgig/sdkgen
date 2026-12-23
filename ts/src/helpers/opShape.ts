@@ -61,6 +61,7 @@ type OpShapeItem = {
   type: any     // canonical type sentinel (e.g. `$STRING`); render via canonToType
   optional: boolean
   requiredBy?: string[]
+  assumed?: boolean     // a record field the definition does not say the request takes
 }
 
 
@@ -571,17 +572,83 @@ function bodyFieldNames(pt: any, fields: any[]): string[] {
 }
 
 
-// A body member is required only where every endpoint sends and requires it.
-function fieldItem(f: any, opname: string, op: any, points: any[], bodies: string[][] | null):
-  OpShapeItem {
-  const item: OpShapeItem = { name: f.n, type: f.t, optional: fieldOptional(f, opname, op) }
-  if (item.optional || null == bodies || bodies.every((names) => names.includes(f.n))) {
-    return item
+// The record's field for each name a body declares: `bf`, or a form's wire names.
+function declaredFields(pt: any, fields: any[]): Map<string, any> | null {
+  const own = new Map(fields.map((f: any) => [f.n, f]))
+  if (null != pt?.bf) {
+    return new Map((pt.bf || []).map((name: string) => [name, own.get(name)]))
   }
-  item.optional = true
-  item.requiredBy = points.filter((_pt: any, i: number) => bodies[i].includes(f.n))
-    .map((pt: any) => pointRoute(pt))
-  return item
+
+  const reqform = pt?.t?.req
+  const wrapsData = null != reqform && 'object' === typeof reqform &&
+    Object.values(reqform).includes('`reqdata`')
+  if (wrapsData || !Array.isArray(pt?.rb?.fields)) {
+    return null
+  }
+
+  // apidef names a field from the wire name less its punctuation.
+  const plain = (name: string) => name.replace(/[^A-Za-z0-9]/g, '')
+  const names: string[] = pt.rb.fields.map((f: any) => f.name)
+  const near = (name: string) => {
+    const same = fields.filter((f: any) => plain(name) === plain(f.n) && !names.includes(f.n))
+    return 1 === same.length && 1 === names.filter((n) => plain(name) === plain(n)).length ?
+      same[0] : undefined
+  }
+  return new Map(names.map((name) => [name, own.get(name) ?? near(name)]))
+}
+
+
+type BodyMember = { field?: any, required: boolean, assumed: boolean }
+
+
+// A body the definition does not name assumes the record's fields, none of them
+// required. Nor does the model say what an action's body requires.
+function bodyMembers(pt: any, opname: string, fields: any[]): Map<string, BodyMember> {
+  const named = declaredFields(pt, fields)
+  const described = null != pt?.co || null != pt?.rb
+  const says = null == named ? !described : null == pt.q?.['$action']
+  const out = new Map<string, BodyMember>()
+  ;(named ?? new Map(fields.map((f: any) => [f.n, f]))).forEach((field: any, name: string) => {
+    if (null == field || (false !== field.a && true !== field.ro && fieldInOp(field, opname))) {
+      out.set(name, {
+        field,
+        required: says && null != field && !fieldOptional(field, opname, null),
+        assumed: null == named && described,
+      })
+    }
+  })
+  return out
+}
+
+
+// In the record's order, each required only where every endpoint sends and requires it.
+function bodyItems(op: any, opname: string, fields: any[]): OpShapeItem[] {
+  const selectable = selectablePoints(op)
+  const points = 0 < selectable.length ? selectable : [{}]
+  const bodies = points.map((pt: any) => bodyMembers(pt, opname, fields))
+
+  const found = new Map<string, any>()
+  bodies.forEach((body) => body.forEach((member, name) =>
+    found.set(name, found.get(name) ?? member.field)))
+
+  const place = new Map(fields.map((f: any, i: number) => [f, i]))
+  const at = (field: any) => place.get(field) ?? fields.length
+
+  return [...found]
+    .sort(([aname, a], [bname, b]) => at(a) - at(b) || (aname < bname ? -1 : 1))
+    .map(([name, field]) => {
+      const by = points.filter((_pt: any, i: number) => true === bodies[i].get(name)?.required)
+      const item: OpShapeItem = {
+        name, type: null == field ? '`$ANY`' : field.t, optional: by.length < points.length,
+      }
+      if (item.optional && 0 < by.length) {
+        item.requiredBy = by.map(pointRoute)
+      }
+      if (bodies.every((body) => false !== body.get(name)?.assumed)) {
+        item.assumed = true
+      }
+      return item
+    })
 }
 
 
@@ -638,38 +705,28 @@ function requestShape(ent: any, opname: string, paramsOf: (op: any) => any[]):
 
   const isbodyop = 'create' === opname || 'update' === opname || 'patch' === opname
 
-  const params = paramsOf(op)
-  if (0 < params.length && !isbodyop) {
-    return { items: params.map(paramItem), fromParams: true }
+  const paramItems = paramsOf(op).map(paramItem)
+  const fields = ent.fields ? each(ent.fields) : []
+
+  if (isbodyop) {
+    const paramNames = new Set(paramItems.map((p: OpShapeItem) => p.name))
+    return {
+      items: paramItems.concat(bodyItems(op, opname, fields)
+        .filter((it: OpShapeItem) => !paramNames.has(it.name))),
+      fromParams: false,
+    }
   }
 
-  const paramItems = isbodyop ? params.map(paramItem) : []
-  const paramNames = new Set(paramItems.map((p: any) => p.name))
+  if (0 < paramItems.length) {
+    return { items: paramItems, fromParams: true }
+  }
 
-  const allFields = ent.fields ? each(ent.fields) : []
-
-  const points = selectablePoints(op)
-  const bodies = isbodyop ? (0 < points.length ? points : [{}])
-    .map((pt: any) => bodyFieldNames(pt ?? {}, allFields)) : null
-  const sent = null == bodies ? null : new Set(bodies.flat())
-
-  const fields = allFields
-    .filter((f: any) => f.a !== false)
-    .filter((f: any) => fieldInOp(f, opname))
-    .filter((f: any) => null == sent || sent.has(f.n))
-
-  const known = new Set(allFields.map((f: any) => f.n))
-  const undeclared = null == sent ? [] : [...sent]
-    .filter((name) => !known.has(name) && !paramNames.has(name)).sort()
-    .map((name) => ({ name, type: '`$ANY`', optional: true }))
-
-  const items = paramItems.concat(
-    fields
-      .filter((f: any) => !paramNames.has(f.n))
-      .map((f: any) => fieldItem(f, opname, op, points, bodies)),
-    undeclared)
-
-  return { items, fromParams: false }
+  return {
+    items: fields
+      .filter((f: any) => false !== f.a && fieldInOp(f, opname))
+      .map((f: any) => ({ name: f.n, type: f.t, optional: fieldOptional(f, opname, op) })),
+    fromParams: false,
+  }
 }
 
 

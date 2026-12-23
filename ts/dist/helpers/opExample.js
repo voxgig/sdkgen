@@ -55,9 +55,11 @@ function requiredItems(ent, op) {
     return (0, opShape_1.exampleRequired)(ent, op);
 }
 // Shape-ordered request members, required as requiredItems decides, so an example reaches a route.
+// A member the model only assumes is never shown as part of the request.
 function requestExampleItems(ent, op) {
     const required = new Set(requiredItems(ent, op).map((it) => it.name));
-    return (0, opShape_1.opRequestShape)(ent, op).items.map((it) => ({ ...it, optional: !required.has(it.name) }));
+    return (0, opShape_1.opRequestShape)(ent, op).items.filter((it) => !it.assumed)
+        .map((it) => ({ ...it, optional: !required.has(it.name) }));
 }
 function sendsId(ent, op, idF) {
     return null != idF && (0, opShape_1.opRequestShape)(ent, op).items.some((it) => it.name === idF);
@@ -111,7 +113,8 @@ function dataArg(language, ent, op, idF) {
     const chosen = dataItems(ent, op, idF);
     const pairs = chosen.map((it) => litPair(language, it.name, litFor(language, it.type)));
     const [open, close] = language.example?.data ?? ['{ ', ' }'];
-    return open + pairs.join(', ') + close;
+    return 0 === pairs.length ? open.trimEnd() + close.trimStart() :
+        open + pairs.join(', ') + close;
 }
 // The members a primary-op example sends: those matchArg, listMatchArg and
 // dataArg write, each marked when it carries the entity's id.

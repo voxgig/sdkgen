@@ -2714,14 +2714,15 @@ const AUTH_REQUIRED = 'main: kit: config: auth: required: true\n'
 // apidef over a definition as a fresh project in `dir` runs it, building the
 // model in memory, with `guide` as the project's own guide lines. Answers the
 // API's kit.
-async function apiKit(dir: string, shape: { file: string, slug: string }, guide = ''): Promise<any> {
+async function apiKit(
+  dir: string, shape: { file: string, slug: string, dir?: string }, guide = ''): Promise<any> {
   // Loaded here, as only the tests reading a definition need it.
   const { ApiDef } = require('@voxgig/apidef')
   const pkg = Path.resolve(__dirname, '..')
   const base = Path.join(dir, 'model')
   Fs.mkdirSync(Path.join(base, 'guide'), { recursive: true })
   Fs.mkdirSync(Path.join(dir, 'def'), { recursive: true })
-  Fs.copyFileSync(Path.join(pkg, 'test', 'fixture', 'authshape', shape.file),
+  Fs.copyFileSync(Path.join(pkg, 'test', 'fixture', shape.dir ?? 'authshape', shape.file),
     Path.join(dir, 'def', shape.file))
   Fs.writeFileSync(Path.join(base, 'guide', 'guide.aontu'),
     '@"@voxgig/apidef/model/guide.aontu"\n@"./base-guide.aontu"\n' + guide)

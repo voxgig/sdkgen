@@ -491,16 +491,70 @@ function bodyFieldNames(pt, fields) {
         fields.filter((f) => false !== f.a).map((f) => f.n);
     return names.filter((name) => !readOnly.includes(name));
 }
-// A body member is required only where every endpoint sends and requires it.
-function fieldItem(f, opname, op, points, bodies) {
-    const item = { name: f.n, type: f.t, optional: fieldOptional(f, opname, op) };
-    if (item.optional || null == bodies || bodies.every((names) => names.includes(f.n))) {
-        return item;
+// The record's field for each name a body declares: `bf`, or a form's wire names.
+function declaredFields(pt, fields) {
+    const own = new Map(fields.map((f) => [f.n, f]));
+    if (null != pt?.bf) {
+        return new Map((pt.bf || []).map((name) => [name, own.get(name)]));
     }
-    item.optional = true;
-    item.requiredBy = points.filter((_pt, i) => bodies[i].includes(f.n))
-        .map((pt) => pointRoute(pt));
-    return item;
+    const reqform = pt?.t?.req;
+    const wrapsData = null != reqform && 'object' === typeof reqform &&
+        Object.values(reqform).includes('`reqdata`');
+    if (wrapsData || !Array.isArray(pt?.rb?.fields)) {
+        return null;
+    }
+    // apidef names a field from the wire name less its punctuation.
+    const plain = (name) => name.replace(/[^A-Za-z0-9]/g, '');
+    const names = pt.rb.fields.map((f) => f.name);
+    const near = (name) => {
+        const same = fields.filter((f) => plain(name) === plain(f.n) && !names.includes(f.n));
+        return 1 === same.length && 1 === names.filter((n) => plain(name) === plain(n)).length ?
+            same[0] : undefined;
+    };
+    return new Map(names.map((name) => [name, own.get(name) ?? near(name)]));
+}
+// A body the definition does not name assumes the record's fields, none of them
+// required. Nor does the model say what an action's body requires.
+function bodyMembers(pt, opname, fields) {
+    const named = declaredFields(pt, fields);
+    const described = null != pt?.co || null != pt?.rb;
+    const says = null == named ? !described : null == pt.q?.['$action'];
+    const out = new Map();
+    (named ?? new Map(fields.map((f) => [f.n, f]))).forEach((field, name) => {
+        if (null == field || (false !== field.a && true !== field.ro && fieldInOp(field, opname))) {
+            out.set(name, {
+                field,
+                required: says && null != field && !fieldOptional(field, opname, null),
+                assumed: null == named && described,
+            });
+        }
+    });
+    return out;
+}
+// In the record's order, each required only where every endpoint sends and requires it.
+function bodyItems(op, opname, fields) {
+    const selectable = selectablePoints(op);
+    const points = 0 < selectable.length ? selectable : [{}];
+    const bodies = points.map((pt) => bodyMembers(pt, opname, fields));
+    const found = new Map();
+    bodies.forEach((body) => body.forEach((member, name) => found.set(name, found.get(name) ?? member.field)));
+    const place = new Map(fields.map((f, i) => [f, i]));
+    const at = (field) => place.get(field) ?? fields.length;
+    return [...found]
+        .sort(([aname, a], [bname, b]) => at(a) - at(b) || (aname < bname ? -1 : 1))
+        .map(([name, field]) => {
+        const by = points.filter((_pt, i) => true === bodies[i].get(name)?.required);
+        const item = {
+            name, type: null == field ? '`$ANY`' : field.t, optional: by.length < points.length,
+        };
+        if (item.optional && 0 < by.length) {
+            item.requiredBy = by.map(pointRoute);
+        }
+        if (bodies.every((body) => false !== body.get(name)?.assumed)) {
+            item.assumed = true;
+        }
+        return item;
+    });
 }
 // Encoded as on the wire, so that no target's comment reads an escape in it.
 function pointRoute(pt) {
@@ -541,29 +595,25 @@ function requestShape(ent, opname, paramsOf) {
         return { items: [], fromParams: false };
     }
     const isbodyop = 'create' === opname || 'update' === opname || 'patch' === opname;
-    const params = paramsOf(op);
-    if (0 < params.length && !isbodyop) {
-        return { items: params.map(paramItem), fromParams: true };
+    const paramItems = paramsOf(op).map(paramItem);
+    const fields = ent.fields ? (0, jostraca_1.each)(ent.fields) : [];
+    if (isbodyop) {
+        const paramNames = new Set(paramItems.map((p) => p.name));
+        return {
+            items: paramItems.concat(bodyItems(op, opname, fields)
+                .filter((it) => !paramNames.has(it.name))),
+            fromParams: false,
+        };
     }
-    const paramItems = isbodyop ? params.map(paramItem) : [];
-    const paramNames = new Set(paramItems.map((p) => p.name));
-    const allFields = ent.fields ? (0, jostraca_1.each)(ent.fields) : [];
-    const points = selectablePoints(op);
-    const bodies = isbodyop ? (0 < points.length ? points : [{}])
-        .map((pt) => bodyFieldNames(pt ?? {}, allFields)) : null;
-    const sent = null == bodies ? null : new Set(bodies.flat());
-    const fields = allFields
-        .filter((f) => f.a !== false)
-        .filter((f) => fieldInOp(f, opname))
-        .filter((f) => null == sent || sent.has(f.n));
-    const known = new Set(allFields.map((f) => f.n));
-    const undeclared = null == sent ? [] : [...sent]
-        .filter((name) => !known.has(name) && !paramNames.has(name)).sort()
-        .map((name) => ({ name, type: '`$ANY`', optional: true }));
-    const items = paramItems.concat(fields
-        .filter((f) => !paramNames.has(f.n))
-        .map((f) => fieldItem(f, opname, op, points, bodies)), undeclared);
-    return { items, fromParams: false };
+    if (0 < paramItems.length) {
+        return { items: paramItems, fromParams: true };
+    }
+    return {
+        items: fields
+            .filter((f) => false !== f.a && fieldInOp(f, opname))
+            .map((f) => ({ name: f.n, type: f.t, optional: fieldOptional(f, opname, op) })),
+        fromParams: false,
+    };
 }
 function pointRequestShape(ent, opname, pt) {
     return opRequestShape({ ...ent, op: { ...ent.op, [opname]: { ...ent.op[opname], points: [pt] } } }, opname);
