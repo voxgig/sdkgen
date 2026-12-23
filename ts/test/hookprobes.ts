@@ -309,7 +309,7 @@ sub PreDone {
 package main;
 
 for my $kind (qw(load hook refuse late latethrow)) {
-  my $client = DemoSDK->test(undef, { apikey => 'CANARY_SECRET' });
+  my $client = DemoSDK->test(undef, { clean => { values => ['CANARY_SECRET'] } });
   my $probe = HookProbe->new($kind);
   push @{ $client->{features} }, $probe;
   my $seen = 'none';
@@ -329,7 +329,7 @@ const LUA_PROBE = String.raw`
 local sdk = require("demo_sdk")
 
 for _, kind in ipairs({ "load", "hook", "refuse", "late", "latethrow" }) do
-  local client = sdk.test(nil, { apikey = "CANARY_SECRET" })
+  local client = sdk.test(nil, { clean = { values = { "CANARY_SECRET" } } })
   local probe = { fired = 0, done = 0 }
   function probe:PrePoint(ctx)
     if kind == "refuse" or kind:sub(1, 4) == "late" then
@@ -415,7 +415,7 @@ const CLOJURE_PROBE = String.raw`
          '[sdk.entity.cat :as e-cat])
 
 (doseq [kind ["load" "hook" "refuse" "late" "latethrow"]]
-  (let [sdk (api/test-sdk nil (vs/jm "apikey" "CANARY_SECRET"))
+  (let [sdk (api/test-sdk nil (vs/jm "clean" (vs/jm "values" (vs/jt "CANARY_SECRET"))))
         late (.startsWith ^String kind "late")
         seen (atom "none")
         fired (atom 0)

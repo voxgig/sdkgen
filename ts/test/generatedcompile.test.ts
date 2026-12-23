@@ -9359,7 +9359,10 @@ const CREDNAME_LANES: CredNameLane[] = [
         name: 'the corpus prepareAuth section',
         corpus: true,
         cmd: () => busted(['--filter', 'prepareAuth', 'test/primary_utility_test.lua']),
-        ran: /1 success \/ 0 failures \/ 0 errors/,
+        // A primary that encodes or signs the key a case sends as given skips, naming why, as ts's runner does.
+        ran: new RegExp('1 success \\/ 0 failures \\/ 0 errors|' +
+          '^(?=[\\s\\S]*^0 successes \\/ 0 failures \\/ 0 errors \\/ 1 pending\\b)' +
+          '(?=[\\s\\S]*: ' + UNRAW_REASON + '$)', 'm'),
         public: /^(?=[\s\S]*0 successes \/ 0 failures \/ 0 errors \/ 1 pending)(?=[\s\S]*this SDK's config declares no auth, so it places no credential)/,
       },
       {
@@ -9381,7 +9384,7 @@ const CREDNAME_LANES: CredNameLane[] = [
           return null == perl ? null : { bin: perl, args: ['-Ilib', 't/pipeline.t'] }
         },
         // A cookie credential reports its placement on a line of its own.
-        ran: /^ok \d+ - prepare_auth places the apikey (where this API puts it|as a cookie pair)$/m,
+        ran: /^ok \d+ - prepare_auth places the credential (where this API puts it|as a cookie pair)$/m,
         public: /^ok \d+ - prepare_auth places no credential for a public API$/m,
       },
       {
@@ -9393,7 +9396,8 @@ const CREDNAME_LANES: CredNameLane[] = [
             ? null
             : { bin: perl, args: ['-Ilib', 't/primary_utility.t'] }
         },
-        ran: /^ok \d+ - prepareAuth\.basic/m,
+        // A primary that encodes or signs the key a case sends as given skips, naming why, as ts's runner does.
+        ran: new RegExp('^ok \\d+ - prepareAuth\\.basic|^ok \\d+ # skip ' + UNRAW_REASON + '$', 'm'),
         public: /^ok \d+ # skip this SDK's config declares no auth, so it places no credential$/m,
         byline: true,
       },
@@ -14807,7 +14811,7 @@ const README_LANES: {
       const perl = toolchain('perl')
       return null == perl ? null : { bin: perl, args: ['-Ilib', 't/readme_examples.t'] }
     },
-    ctor: '```perl\nmy $client = MultifonClientSDK->new({ \'apikey\' => ($ENV{\'MULTIFON_CLIENT_APIKEY\'} // \'none\') });\n' +
+    ctor: '```perl\nmy $client = MultifonClientSDK->new({ \'base\' => ($ENV{\'MULTIFON_CLIENT_BASE\'} // \'http://localhost:8000\') });\n' +
       'print ref($client), "\\n";\n```',
     entry: /^lib\/[^/]+SDK\.pm$/,
     unloaded: /syntax error/,

@@ -536,7 +536,7 @@ sub code_of {
 
 my $i = 0;
 for my $c (@$cases) {
-  my $opts = { base => "$base/c$i", apikey => 'SECRET_TOKEN' };
+  my $opts = { base => "$base/c$i", clean => { values => ['SECRET_TOKEN'] } };
   $opts->{headers} = { 'user-agent' => $c->{agent} } if defined $c->{agent};
   my $client = DemoSDK->new($opts);
   if (eval { $client->Cat->list({}); 1 }) {
@@ -556,7 +556,7 @@ for my $c (@$cases) {
   }
   my $text = $res->{text};
   report('text', $c->{name}, !defined $text ? 'none' : $text eq $c->{body} ? 'same' : 'differs');
-  my $copts = { base => "$base/c$i", apikey => 'SECRET_TOKEN',
+  my $copts = { base => "$base/c$i", clean => { values => ['SECRET_TOKEN'] },
     feature => { cache => { active => 1 } } };
   $copts->{headers} = { 'user-agent' => $c->{agent} } if defined $c->{agent};
   my $cached = DemoSDK->new($copts);
@@ -615,7 +615,7 @@ local function message_of(err)
 end
 
 for i, c in ipairs(cases) do
-  local opts = { base = base .. "/c" .. (i - 1), apikey = "SECRET_TOKEN" }
+  local opts = { base = base .. "/c" .. (i - 1), clean = { values = { "SECRET_TOKEN" } } }
   if c.agent ~= nil then opts.headers = { ["user-agent"] = c.agent } end
   if seam then opts.system = { fetch = stub_for(c) } end
   local client = sdk.new(opts)
@@ -635,7 +635,7 @@ for i, c in ipairs(cases) do
   end
   local text = dres.text
   report("text", c.name, text == nil and "none" or (text == c.body and "same" or "differs"))
-  local copts = { base = base .. "/c" .. (i - 1), apikey = "SECRET_TOKEN",
+  local copts = { base = base .. "/c" .. (i - 1), clean = { values = { "SECRET_TOKEN" } },
     feature = { cache = { active = true } } }
   if c.agent ~= nil then copts.headers = { ["user-agent"] = c.agent } end
   if seam then copts.system = { fetch = stub_for(c) } end
@@ -1103,7 +1103,7 @@ const CLOJURE_PROBE = String.raw`
 
 (doseq [[i line] (map-indexed vector (cstr/split-lines (slurp (System/getenv "NONJSON_TSV"))))]
   (let [[name _status _type agent body] (cstr/split line #"\t" -1)
-        opts (vs/jm "base" (str base "/c" i) "apikey" "SECRET_TOKEN")
+        opts (vs/jm "base" (str base "/c" i) "clean" (vs/jm "values" (vs/jt "SECRET_TOKEN")))
         _ (when (not= "" agent) (vs/setprop opts "headers" (vs/jm "user-agent" agent)))
         sdk (api/make-sdk opts)]
     (try
@@ -1117,7 +1117,7 @@ const CLOJURE_PROBE = String.raw`
         (let [err (vs/getprop res "err")]
           (report "direct" name (code-of err) (message-of err))))
       (report "text" name (cond (nil? text) "none" (= text body) "same" :else "differs") nil))
-    (let [copts (vs/jm "base" (str base "/c" i) "apikey" "SECRET_TOKEN"
+    (let [copts (vs/jm "base" (str base "/c" i) "clean" (vs/jm "values" (vs/jt "SECRET_TOKEN"))
                        "feature" (vs/jm "cache" (vs/jm "active" true)))
           _ (when (not= "" agent) (vs/setprop copts "headers" (vs/jm "user-agent" agent)))
           cached (api/make-sdk copts)]
