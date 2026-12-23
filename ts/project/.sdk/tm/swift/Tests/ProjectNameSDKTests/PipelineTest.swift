@@ -380,6 +380,23 @@ final class PipelineTest: XCTestCase {
     XCTAssertNotNil(ctx.ctrl.explain?.entries["fetchdef"])
   }
 
+  // With no origin in the base, a path that starts with // names a host.
+  func testMakeUrlFollowedLinkIsSentAsWrittenAndNamesNoHost() throws {
+    let (client, utility) = plClient(nil)
+    for (base, path, url) in [
+      ("http://h", "/v1//a", "http://h/v1//a"),
+      ("http://h", "//other.test/a", "http://h//other.test/a"),
+      ("", "//other.test/a", "/other.test/a"),
+    ] {
+      let ctx = plCtx(client, utility, nil)
+      let spec = Spec(vm(("base", .string(base)), ("path", .string(path))))
+      spec.followed = true
+      ctx.spec = spec
+      ctx.result = Result(nil)
+      XCTAssertEqual(try utility.makeUrl(ctx), url)
+    }
+  }
+
   func testDoneCleanedExplainKeepsTheBodySizeNeverASensitiveField() {
     let field = "CANARY-PW-j4k8m2n6p0"
     var sent = ""

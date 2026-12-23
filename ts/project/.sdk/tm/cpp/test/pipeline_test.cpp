@@ -272,6 +272,24 @@ static void makeRequest_recordsFetchdefToCtrlExplain() {
   ASSERT_NOVAL(getp(ctx->ctrl->explain, "fetchdef"), "expected explain.fetchdef recorded");
 }
 
+// With no origin in the base, a path that starts with // names a host.
+static void makeUrl_followedLinkIsSentAsWrittenAndNamesNoHost() {
+  auto client = plClient(Value::undef());
+  UtilityPtr utility = client->getUtility();
+  const std::vector<std::vector<std::string>> cases = {
+    {"http://h", "/v1//a", "http://h/v1//a"},
+    {"http://h", "//other.test/a", "http://h//other.test/a"},
+    {"", "//other.test/a", "/other.test/a"},
+  };
+  for (const auto& c : cases) {
+    CtxPtr ctx = plCtx(client, utility, Value::undef());
+    ctx->spec = std::make_shared<Spec>(fhMap({{"base", Value(c[0])}, {"path", Value(c[1])}}));
+    ctx->spec->followed = true;
+    ctx->result = std::make_shared<Result>(vmap());
+    ASSERT_EQ(utility->makeUrl(ctx), c[2], "a followed link is sent as written, and names no host");
+  }
+}
+
 static void done_cleanedExplainKeepsTheBodySizeNeverASensitiveField() {
   const std::string field = "CANARY-PW-j4k8m2n6p0";
   auto client = plClient(Value::undef());
@@ -665,6 +683,7 @@ int main() {
   T_RUN(makeRequest_nilTransportResultBecomesResponseError);
   T_RUN(makeRequest_normalTransportResponseWrapped);
   T_RUN(makeRequest_recordsFetchdefToCtrlExplain);
+  T_RUN(makeUrl_followedLinkIsSentAsWrittenAndNamesNoHost);
   T_RUN(done_cleanedExplainKeepsTheBodySizeNeverASensitiveField);
   T_RUN(done_returnsResdataOnSuccess);
   T_RUN(done_errorsWhenNotOk);

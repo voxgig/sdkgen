@@ -1177,6 +1177,24 @@ object SdkTestMain {
       utility.makeFetchDef(ctx).get("body"))
   }
 
+  // With no origin in the base, a path that starts with // names a host.
+  private def testMakeUrlFollowed(): Unit = {
+    val client = ProjectNameSDK.testSDK()
+    val utility = client.getUtility()
+    for ((base, path, url) <- Seq(
+      ("http://h", "/v1//a", "http://h/v1//a"),
+      ("http://h", "//other.test/a", "http://h//other.test/a"),
+      ("", "//other.test/a", "/other.test/a"))) {
+      val ctxmap = new LinkedHashMap[String, Object]()
+      ctxmap.put("opname", "load"); ctxmap.put("client", client); ctxmap.put("utility", utility)
+      val ctx = utility.makeContext(ctxmap, client.getRootCtx())
+      ctx.spec = new Spec(om("base" -> base, "path" -> path))
+      ctx.spec.followed = true
+      ctx.result = new Result(om())
+      eq("makeUrl.followed " + path, url, utility.makeUrl(ctx))
+    }
+  }
+
   // ---- end-to-end entity CRUD through the mock transport -------------------
 
   private def testEntityCrud(): Unit = {
@@ -1710,7 +1728,7 @@ object SdkTestMain {
       "redirectWithoutAContext" -> testRedirectWithoutAContext,
       "transformResponseNoValue" -> testTransformResponseNoValue,
       "explainBodySize" -> testExplainBodySize, "fetchDefCompactBody" -> testFetchDefCompactBody,
-      "fetchDefNumberDigits" -> testFetchDefNumberDigits,
+      "fetchDefNumberDigits" -> testFetchDefNumberDigits, "makeUrlFollowed" -> testMakeUrlFollowed,
       "listedRecord" -> testListedRecord, "utilityMemberSetLater" -> testUtilityMemberSetLater,
       "contextTakesBase" -> testContextTakesBase, "streamBodyFractionalMaxBuffer" -> testStreamBodyFractionalMaxBuffer)
 

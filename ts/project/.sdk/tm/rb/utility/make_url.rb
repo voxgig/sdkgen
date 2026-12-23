@@ -11,6 +11,9 @@ module ProjectNameUtilities
     return "", ctx.make_error("url_no_result", "Expected context result property to be defined.") unless result
 
     url = ProjectNameStruct.join([spec.base, spec.prefix, spec.path, spec.suffix], "/", true)
+    # join merges the // a followed link may hold; with no origin before it, a leading // names a host.
+    followed = spec.respond_to?(:followed) && spec.followed
+    url = "#{spec.base}/#{spec.path.sub(spec.base.empty? ? %r{\A/+} : %r{\A/}, "")}" if followed
     resmatch = {}
 
     # Sent with the request, never recorded as the entity's match.
@@ -19,7 +22,6 @@ module ProjectNameUtilities
     # A route ending in a slash keeps it, as defined or as passed to direct(), for
     # Django, and a host with no path takes /, or luasocket reads a query as the host.
     # A followed link keeps its own ending, whatever the route's.
-    followed = spec.respond_to?(:followed) && spec.followed
     orig = ctx.point && !followed ? ProjectNameStruct.getprop(ctx.point, "orig") : nil
     slashed = (orig.is_a?(String) && orig.end_with?("/")) ||
       (spec.path.is_a?(String) && spec.path.end_with?("/"))

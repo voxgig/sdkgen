@@ -485,6 +485,23 @@ class PipelineTest {
     assertNotNull(ctx.ctrl.explain!!["fetchdef"], "expected explain.fetchdef recorded")
   }
 
+  // With no origin in the base, a path that starts with // names a host.
+  @Test
+  fun makeUrl_followedLinkIsSentAsWrittenAndNamesNoHost() {
+    val client = plClient(null)
+    val utility = client.getUtility()
+    for ((base, path, url) in listOf(
+      Triple("http://h", "/v1//a", "http://h/v1//a"),
+      Triple("http://h", "//other.test/a", "http://h//other.test/a"),
+      Triple("", "//other.test/a", "/other.test/a"),
+    )) {
+      val ctx = plCtx(client, utility, null)
+      ctx.spec = Spec(fhMap("base", base, "path", path)).also { it.followed = true }
+      ctx.result = Result(linkedMapOf())
+      assertEquals(url, utility.makeUrl(ctx))
+    }
+  }
+
   @Test
   fun done_cleanedExplainKeepsTheBodySizeNeverASensitiveField() {
     val field = "CANARY-PW-j4k8m2n6p0"

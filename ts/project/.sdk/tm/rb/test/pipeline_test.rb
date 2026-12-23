@@ -583,6 +583,23 @@ class PipelineTest < Minitest::Test
   end
 
 
+  # === make_url ===
+
+  # With no origin in the base, a path that starts with // names a host.
+  def test_make_url_a_followed_link_is_sent_as_written_and_names_no_host
+    [
+      ["http://h", "/v1//a", "http://h/v1//a"],
+      ["http://h", "//other.test/a", "http://h//other.test/a"],
+      ["", "//other.test/a", "/other.test/a"],
+    ].each do |base, path, url|
+      ctx = make_ctx
+      ctx.result = ProjectNameResult.new({})
+      ctx.spec = spec_of("base" => base, "path" => path, "followed" => true)
+      assert_equal [url, nil], @utility.make_url.call(ctx)
+    end
+  end
+
+
   # === make_error + done ===
 
   def test_done_returns_resdata_on_success

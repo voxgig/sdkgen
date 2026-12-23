@@ -618,7 +618,7 @@ public class FeatureCorpusTest {
     assertEquals(expect.size(), sent.size(), label + ": requests sent: " + String.join(" | ", sent));
     for (int i = 0; i < expect.size(); i++) {
       Map<String, Object> want = (Map<String, Object>) expect.get(i);
-      String rest = sent.get(i).replaceFirst("(?i)^[a-z][a-z0-9+.-]*://[^/?#]*", "");
+      String rest = sent.get(i).replaceFirst("(?i)^(?:[a-z][a-z0-9+.-]*:)?//[^/?#]*", "");
       int mark = rest.indexOf('?');
       String path = mark < 0 ? rest : rest.substring(0, mark);
       String rawquery = mark < 0 ? "" : rest.substring(mark + 1);

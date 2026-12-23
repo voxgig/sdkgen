@@ -334,6 +334,11 @@ func makeUrlUtil(_ ctx: Context) throws -> String {
   }
 
   var url = join(jtp(spec.base, spec.prefix, spec.path, spec.suffix), "/", true)
+  // join merges the // a followed link may hold; with no origin before it, a leading // names a host.
+  if spec.followed {
+    let path = spec.path.hasPrefix("/") ? spec.path.dropFirst() : Substring(spec.path)
+    url = spec.base + "/" + String(spec.base.isEmpty ? path.drop(while: { "/" == $0 }) : path)
+  }
   let resmatch = VMap()
 
   // Sent with the request, never recorded as the entity's match.

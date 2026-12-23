@@ -51,12 +51,15 @@ def _resolve(link, url):
     if not isinstance(url, str) or "" == url or _SCHEME.match(link):
         return link
     try:
-        out = urlsplit(urljoin(url, link))
         frm = urlsplit(url)
+        # urljoin drops the empty segments of a path it merges, so it is given the whole path.
+        whole = link if link[:1] in ("", "/", "?", "#") else \
+            "/." + frm.path.rpartition("/")[0] + "/" + link
+        out = urlsplit(urljoin(url, whole))
     except ValueError:
         return link
     if (out.scheme, out.netloc) == (frm.scheme, frm.netloc):
-        return urlunsplit(("", "", out.path, out.query, ""))
+        return out.path + ("?" + out.query if out.query else "")
     return urlunsplit((out.scheme, out.netloc, out.path, out.query, ""))
 
 

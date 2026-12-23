@@ -23,6 +23,7 @@ const FOLLOW_CASES: typeof MEDIA_CASES = [
   followed('a route ending in a slash keeps it', undefined, '/cat/'),
   followed('a followed link that ends in no slash gains none', '/c1/page?cursor=n2', '/page', 'n2'),
   followed('a followed link that ends in a slash keeps it', '/c2/page/?cursor=n3', '/page/', 'n3'),
+  followed('a followed link keeps a double slash in its path', '/c3//page?cursor=n4', '//page', 'n4'),
 ]
 
 

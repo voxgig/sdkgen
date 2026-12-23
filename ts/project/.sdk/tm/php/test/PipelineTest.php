@@ -944,6 +944,25 @@ class PipelineTest extends TestCase
     }
 
 
+    // --- make_url ------------------------------------------------------------------
+
+    // With no origin in the base, a path that starts with // names a host.
+    public function test_make_url_followed_link_is_sent_as_written_and_names_no_host(): void
+    {
+        foreach ([
+            ['http://h', '/v1//a', 'http://h/v1//a'],
+            ['http://h', '//other.test/a', 'http://h//other.test/a'],
+            ['', '//other.test/a', '/other.test/a'],
+        ] as [$base, $path, $url]) {
+            $ctx = self::ctx([
+                'spec' => new ProjectNameSpec(['base' => $base, 'path' => $path, 'followed' => true]),
+                'result' => new ProjectNameResult([]),
+            ]);
+            $this->assertSame([$url, null], ProjectNameMakeUrl::call($ctx));
+        }
+    }
+
+
     // --- make_error + done ---------------------------------------------------------
 
     public function test_done_returns_resdata_on_success(): void

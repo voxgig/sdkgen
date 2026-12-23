@@ -5895,8 +5895,8 @@ main: kit: flow: ${flow}: { entity: "${name}", kind: "basic", name: "${flow}", s
 }).join('')
 
 // A feature that acts on a list alone has nothing to act on there. The project
-// switched two options off, so each case that sets one is skipped, by name. The
-// fixture names both by the key the feature's source reads: one is not the id.
+// switched these options off, so each case that sets one is skipped, by name, under
+// the key the feature's source reads, which need not be the option's id.
 const LISTLESS_OFF: Record<string, string> = {
   'feature.retry.delay.max': 'maxDelay', 'feature.retry.statuses': 'statuses',
 }
@@ -8798,6 +8798,41 @@ const CORPUS_FIXTURE: { feature: Record<string, any>, option: Record<string, any
               { query: { page: '1' } },
               { path: '/corpus/v1/items', query: { page: '2' } },
               { path: '/corpus/v1/more', query: { page: '3' } },
+            ],
+            out: { last: { hasMore: false } },
+          },
+          {
+            name: 'a followed link keeps a double slash in its path',
+            feature: [{ name: 'paging', active: true }],
+            options: { base: 'http://corpus.test' },
+            ctrl: { paging: {} },
+            res: [
+              { status: 200, headers: { Link: '</corpus//items?page=2>; rel="next"' }, body: [] },
+              { status: 200, headers: { Link: '<more?page=3>; rel="next"' }, body: [] },
+              { status: 200, body: [] },
+            ],
+            op: [{ op: '#OP1' }, { op: '#OP1' }, { op: '#OP1' }],
+            sent: [
+              { query: { page: '1' } },
+              { path: '/corpus//items', query: { page: '2' } },
+              { path: '/corpus//more', query: { page: '3' } },
+            ],
+            out: { last: { hasMore: false } },
+          },
+          // With no origin in the base, a path that starts with // names a host.
+          {
+            name: 'a followed link names no host where the base has none',
+            feature: [{ name: 'paging', active: true }],
+            options: { base: '/corpus' },
+            ctrl: { paging: {} },
+            res: [
+              { status: 200, headers: { Link: '</.//elsewhere.test/page?page=2>; rel="next"' }, body: [] },
+              { status: 200, body: [] },
+            ],
+            op: [{ op: '#OP1' }, { op: '#OP1' }],
+            sent: [
+              { query: { page: '1' } },
+              { path: '/elsewhere.test/page', query: { page: '2' } },
             ],
             out: { last: { hasMore: false } },
           },

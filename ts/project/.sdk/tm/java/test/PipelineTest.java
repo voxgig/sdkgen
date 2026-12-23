@@ -561,6 +561,23 @@ public class PipelineTest {
     assertNotNull(ctx.ctrl.explain.get("fetchdef"), "expected explain.fetchdef recorded");
   }
 
+  // With no origin in the base, a path that starts with // names a host.
+  @Test
+  public void makeUrl_followedLinkIsSentAsWrittenAndNamesNoHost() {
+    ProjectNameSDK client = plClient(null);
+    Utility utility = client.getUtility();
+    for (String[] c : new String[][] {
+        {"http://h", "/v1//a", "http://h/v1//a"},
+        {"http://h", "//other.test/a", "http://h//other.test/a"},
+        {"", "//other.test/a", "/other.test/a"}}) {
+      Context ctx = plCtx(client, utility, null);
+      ctx.spec = new Spec(fhMap("base", c[0], "path", c[1]));
+      ctx.spec.followed = true;
+      ctx.result = new Result(new LinkedHashMap<>());
+      assertEquals(c[2], utility.makeUrl.apply(ctx));
+    }
+  }
+
   @Test
   public void done_cleanedExplainKeepsTheBodySizeNeverASensitiveField() {
     String field = "CANARY-PW-j4k8m2n6p0";

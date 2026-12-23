@@ -5108,6 +5108,20 @@ as it is. In `ts`, `js`, `py`, `rb`, `perl`, `elixir`, `ocaml` and `clojure` it
 put an empty proxy on the request and called your `agent` function with an
 empty address.
 
+### Expect a followed link's path as the server wrote it
+
+A `Link` header or a body's next URL can name a path with a double slash in
+it, such as `/v1//items?page=2`. For one of those the `paging` feature asked
+for `/v1/items?page=2`, in every target but `java`, `kotlin` and `scala`. The
+request now keeps the path as the server wrote it.
+
+The change also keeps the request on the right host where the client's `base`
+names none, as `/api` does in a web page that calls its own server. A next URL
+of `/.//other.example/items` resolves to the path `//other.example/items`,
+which a browser reads as a URL on `other.example`, so the request went there
+with the client's credential. It now starts with one slash, and stays on the
+page's own host.
+
 ### Expect an empty `methods` or `ops` list to name none
 
 Five feature options are lists that name what the feature acts on: `methods` of
