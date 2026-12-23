@@ -44,12 +44,11 @@ import XCTest
 import Sekreto
 import struct VoxgigPlugin.Definition
 
-// Where the credential travels, as the config says prepareAuth places it,
-// and under the DEFAULT client's auth.name, a header's lower-cased. Read from
-// a default client because a test's `auth: nil` leaves no name to read.
+// Where the credential travels, as the scheme places it, and under the
+// DEFAULT client's auth.name, a header's lower-cased. Read from a default
+// client because a test's auth switched off leaves no name to read.
 let secretsCredIn: String = {
-  let options = SdkRunner.atHome(gp(SdkConfig.sharedConfig(), "options").asMap)
-  let place = gp(gp(options, "auth"), "in").asString ?? ""
+  let place = secretsScheme.flatMap { gp(gp($0, "auth"), "in").asString } ?? ""
   return "" == place ? "header" : place
 }()
 
@@ -96,7 +95,7 @@ func secretsCredentialOf(_ fetchdef: VMap) -> String? {
 // The query and the cookie take the key as it is.
 let secretsCredForm: (prefix: String, basic: Bool) = {
   let auth = "header" == secretsCredIn ? gp(defaultOptions(), "auth") : Value.noval
-  return (gp(auth, "prefix").asString ?? "", true == gp(auth, "basic").asBool)
+  return (gp(auth, "prefix").asString ?? "", "basic" == secretsScheme.flatMap { gp($0, "kind").asString })
 }()
 
 // Where the API's scheme signs, each client is pinned to one placing a key.
@@ -1201,7 +1200,7 @@ final class SecretsFeatureTest: XCTestCase {
     XCTAssertEqual(.bool(true), ok.entries["ok"], "the control request failed: " + messageOf(errOf(ok)))
     XCTAssertEqual(1, control.api().count, "the control request did not reach the wire: " + control.wire())
 
-    // THE RULE: no refresh token from the chain, no `exchange.refresh`, no
+    // THE RULE: no refresh token from the chain, no `refresh` option, no
     // starting `apikey` - there is nothing to buy with, so the request is
     // refused with the feature's own message rather than sent bare.
     let w = SecretsWire()
@@ -1550,14 +1549,20 @@ final class SecretsFeatureTest: XCTestCase {
       "client.id" == name ? clientid : "client.secret" == name ? clientsecret : nil
     })
 
-    func grant(_ w: SecretsWire?, _ extra: [(String, Value)] = [], _ provider: Value? = nil,
+    // `client` holds the client's own options: its id, secret and scope.
+    func grant(_ w: SecretsWire?, _ client: [(String, Value)] = [], _ provider: Value? = nil,
                _ base: String? = nil) -> ProjectNameSDK {
-      let x = [("grant", Value.string("client_credentials"))] + extra
-      let feature = chainOpts(provider ?? store, [exchangeOn(x)])
+      let feature = chainOpts(provider ?? store, [exchangeOn([("grant", .string("client_credentials"))])])
+      var top: [(String, Value)] = [("feature", feature)]
+      if !client.isEmpty {
+        let copts = VMap()
+        for (k, v) in client { copts.entries[k] = v }
+        top.append(("client", .map(copts)))
+      }
       guard let w = w else {
         let opts = VMap()
         opts.entries["base"] = .string(base ?? SecretsFeatureTest.BASE)
-        opts.entries["feature"] = feature
+        for (k, v) in top { opts.entries[k] = v }
         return withSecrets { extend in
           if extend {
             opts.entries["extend"] = .list([.nat(SecretsFeature())])
@@ -1565,7 +1570,7 @@ final class SecretsFeatureTest: XCTestCase {
           return try! SdkRunner.extendedClient(keyed(opts))
         }
       }
-      return secretsClient(w, [("feature", feature)])
+      return secretsClient(w, top)
     }
 
     // Every purchase was the grant: this form body, and the client's own
@@ -1598,7 +1603,7 @@ final class SecretsFeatureTest: XCTestCase {
     credentialIs(w.api()[1].auth, "ACCESS01")
 
     w = SecretsWire()
-    client = grant(w, [("clientid", .string("EXPLICITID01")), ("clientsecret", .string("EXPLICITSECRET01"))])
+    client = grant(w, [("id", .string("EXPLICITID01")), ("secret", .string("EXPLICITSECRET01"))])
     _ = client.direct(probe)
     granted(w, grantform, "EXPLICITID01:EXPLICITSECRET01", "explicit options")
     XCTAssertEqual("EXPLICITID01", try secretsOf(client)?.sekreto()?.getfrom("options", "client.id"))
@@ -1629,7 +1634,7 @@ final class SecretsFeatureTest: XCTestCase {
     res = grant(w, [], .nat(SecretsProbeProvider("empty:test") { _ in nil })).direct(probe)
     XCTAssertEqual(.bool(false), res.entries["ok"])
     XCTAssertTrue(messageOf(errOf(res)).contains("no client credentials: the provider chain has no " +
-      "'client.id', and feature.secrets.exchange.clientid is unset"), messageOf(errOf(res)))
+      "'client.id', and " + SdkRunner.pathOf("client.id") + " is unset"), messageOf(errOf(res)))
     XCTAssertEqual(0, w.calls().count)
 
     // No system.fetch: a supplied one is the caller's, and is not guarded.
