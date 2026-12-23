@@ -173,9 +173,10 @@ mark reads as before. The auth step leaves none for an API with no scheme,
 and for a spec that a `PreSpec` hook supplied. A scheme that signs gets no
 ending: the `hmac` feature writes the signature on each attempt, after the
 auth step, so that step places nothing and decides nothing. The auth step
-leaves no mark for a client whose `secrets` feature is active either: the feature places the
-credential after the auth step, at the transport in most targets, and a
-mark written there could be wrong, since an attempt the `timeout` feature
+leaves no mark for a client whose `secrets` or `station` feature is active
+either: each places the credential after the auth step, `secrets` at the
+transport in most targets and `station` in its transport wrap, and a mark
+written there could be wrong, since an attempt the `timeout` feature
 abandons can keep running with the caller's context on another thread. A
 scheme that takes no option from the caller, such as a cookie the API sets
 itself or an `oauth2` scheme, reads as before too. `direct()` returns a

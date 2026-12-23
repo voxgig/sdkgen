@@ -286,7 +286,7 @@ ${!header ? '' : `;; The scheme's header name, and the client's auth.name option
 
 `};; Whether a credential went onto this request under the scheme's name, kept on
 ;; the call's context for the error a 401 or 403 becomes. None where the secrets
-;; feature places the credential, later and perhaps on another thread.
+;; or station feature places the credential, later and perhaps on another thread.
 (defn- credential-mark! [ctx sent]
   (when (and (some-> (ctx-out ctx) deref) (not (secrets-active? ctx))${!header ? '' : `
              (or sent (not (own-spelled? ctx (some-> (oget ctx :spec) (oget :headers)))))`})

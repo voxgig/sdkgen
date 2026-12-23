@@ -17,8 +17,8 @@ defmodule ProjectName.MakeOptions do
   # The options whose type the spec cannot default: lists and integers.
   @typed Enum.filter(O.entries(), &(&1["active"] == true and Map.has_key?(&1, "default")))
 
-  # The secrets feature supplies the credential at the transport, after the
-  # construction check and the auth step.
+  # The secrets and station features supply the credential at the transport,
+  # after the construction check and the auth step.
   def secrets_active(options), do: O.secrets_active?(S.jm(["options", options]))
 
   # Public camelCase option key -> snake_case utility member name, or nil
@@ -262,7 +262,7 @@ defmodule ProjectName.MakeOptions do
     end
 
     # Refused without the credential the scheme needs, unless auth is off,
-    # the client is in test mode, or the secrets feature supplies it later.
+    # the client is in test mode, or the secrets or station feature supplies it later.
     credential =
       H.or_(if(scheme != nil, do: S.getprop(scheme, "credential"), else: nil),
         S.getprop(config, "credential"))

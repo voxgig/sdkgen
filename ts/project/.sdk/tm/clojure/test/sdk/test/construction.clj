@@ -11,6 +11,7 @@
   (:require [sdk.core :as core]
             [sdk.client :as client]
             [sdk.config :as config]
+            [sdk.features :as features]
             [sdk.testutil :as t]
             [voxgig.struct :as vs]
             [clojure.string :as str]))
@@ -53,6 +54,17 @@
                                  "variables" (vs/jm "region" "eu"))
                           (vs/jm "name" "sandbox" "url" "https://sandbox.example.test"))
          "credential" (apply vs/jt (t/bound))))
+
+;; The probe's config with station generated beside secrets.
+(defn- stationed-config []
+  (let [cfg (probe-config)]
+    (.put ^java.util.Map (.get ^java.util.Map cfg "feature") "station" (vs/jm))
+    cfg))
+
+;; What station's adopt path passes where the SDK does not generate station.
+(defn- station [] (doto (features/base-feature) (swap! assoc :name "station")))
+
+(defn- extend-retired? [] (some? (:retired (core/OPTION "extend"))))
 
 ;; make-options over a config of the test's own, the options placed where this
 ;; SDK sets them, unless given as they stand. Returns [options ctx].
@@ -165,6 +177,11 @@
     (let [keyed (answer (t/holding (map t/home-of (if (seq needs) needs (t/bound))) "k1"))]
       (t/is-eq keyed bare "a 401 with a credential")
       (println (str "keyless: 401 with a credential reads " keyed)))
+    ;; Station places the credential after the auth step, which leaves no mark.
+    (when-not (or (extend-retired?) (some? (vs/getprop (vs/getprop (config/make-config) "feature") "station")))
+      (t/is-eq (answer (vs/jm "feature" (vs/jm "station" (vs/jm "active" true)) "extend" (vs/jt (station))))
+               bare "a 401 with station active")
+      (println "keyless: 401 with station active reads bare"))
     ;; The caller's own header under the scheme's name, its first letter upper
     ;; case: where it went out, the refusal names no option.
     (when (empty? credential)
@@ -275,6 +292,7 @@
               (refusal (t/holding [(first bound)] "k1") "auth_required" "the first alone"
                        [(str "set the " (second bound) " option,")]))
             (refusal (vs/jm "feature" (vs/jm "secrets" (vs/jm "active" false))) "auth_required" "secrets off" [])
+            (refusal (vs/jm "feature" (vs/jm "station" (vs/jm "active" false))) "auth_required" "station off" [])
             (doseq [[opts label] [[(t/holding (t/bound-ids) "k1") "the credential"]
                                   [(off) "auth switched off"]
                                   [(vs/jm "test" (vs/jm "active" true)) "the test option"]
@@ -284,6 +302,25 @@
                          (str "exempt: " label)))
             (refusal (vs/jm "clean" (vs/jm "values" (vs/jt "credential"))) "auth_required" "a refusal, cleaned"
                      ["requires a [redacted]"]))))))
+
+  ;; Station places the credential at the transport, as secrets does: generated,
+  ;; or carried by an extend atom, which is how station adopts a client.
+  (t/run-check rec "construction-an-active-station-exempts-it"
+    (fn []
+      (if (empty? (t/bound))
+        (println "construction: station skipped, this SDK binds no credential")
+        (let [on (fn [] (vs/jm "feature" (vs/jm "station" (vs/jm "active" true))))]
+          (t/is-true (map? (try (construct (on) (stationed-config)) {}
+                                (catch Throwable e (t/fail! (str "exempt: a generated station: " e)))))
+                     "exempt: a generated station")
+          (refusal (vs/jm "feature" (vs/jm "station" (vs/jm "active" false))) "auth_required"
+                   "a generated station off" [] (stationed-config) false)
+          (refusal (on) "feature_unknown" "station neither generated nor carried"
+                   ["no feature is named 'station'"])
+          (when-not (extend-retired?)
+            (t/is-true (map? (try (construct (doto (on) (.put "extend" (vs/jt (station))))) {}
+                                  (catch Throwable e (t/fail! (str "exempt: a carried station: " e)))))
+                       "exempt: a carried station"))))))
 
   ;; A server named by the caller gives the base, unless the caller gave one.
   (t/run-check rec "construction-chooses-a-server"

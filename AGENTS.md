@@ -647,7 +647,8 @@ ones. 4.63.0 made the refusal opt-in: a project sets
 `main.kit.fact.auth.credential` and each scheme's `fact.credential` are
 empty and the constructor requires no credential. An SDK that opts in
 refuses exactly as #579 built it, with `auth_required`, and `auth.active:
-false`, test mode and an active `secrets` feature are still exempt.
+false`, test mode and an active `secrets` or `station` feature are still
+exempt.
 
 Three things follow. Each is checked BEFORE a change is proposed.
 
@@ -700,14 +701,17 @@ after the auth step, so that step places nothing and decides nothing; the
 README leaves its paragraph on the message out where the primary scheme
 signs, and where the project requires its credential it promises only the
 auth-off ending, since construction refuses a client with an option unset
-unless it is in test mode or its `secrets` feature is active. It leaves none for an API with no scheme, and for an older corpus. It leaves none where the client's
-`secrets` feature is active, by the predicate the constructor's
+unless it is in test mode or its `secrets` or `station` feature is active. It leaves none for an API with no scheme, and for an older corpus. It leaves none where the client's
+`secrets` or `station` feature is active, by the predicate the constructor's
 `auth_required` exemption uses, one function per target, so "active" has one
-meaning. That feature places the credential after the auth step, at the
-transport in seventeen targets, and no feature or transport wrapper writes
-the mark: an attempt the `timeout` feature abandons keeps running with the
-caller's context, on another thread in nine targets, so a mark written there
-races what the caller reads (#655). `ts/test/credentialmark.test.ts` fails
+meaning: each feature's `active` option where the option table puts it, the
+same entry that decides whether a feature a caller's `extend` supplies runs
+its `init`. Both place the credential after the auth step, `secrets` at the
+transport in seventeen targets and `station` in its transport wrap, and no
+feature or transport wrapper writes the mark: an attempt the `timeout`
+feature abandons keeps running with the caller's context, on another thread
+in nine targets, so a mark written there races what the caller reads
+(#655). `ts/test/credentialmark.test.ts` fails
 if one does. The mark records nothing that changes the request after the
 auth step: a credential a project's own hook adds, a caller-supplied transport,
 the paging follow under a query scheme, and a cross-origin redirect. A

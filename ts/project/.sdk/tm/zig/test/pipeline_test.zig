@@ -781,6 +781,11 @@ test "pipeline helpers: allow_list_has and secrets_active" {
     const on = fh.at_path(h.jo(&.{.{ "feature", h.jo(&.{.{ "secrets", h.jo(&.{.{ "active", h.vbool(true) }}) }}) }}));
     try testing.expect(h.secrets_active(on));
     try testing.expect(!h.secrets_active(h.omap()));
+    // Station places the credential at the transport, as secrets does.
+    const station = fh.at_path(h.jo(&.{.{ "feature", h.jo(&.{.{ "station", h.jo(&.{.{ "active", h.vbool(true) }}) }}) }}));
+    try testing.expect(h.secrets_active(station));
+    const off = fh.at_path(h.jo(&.{.{ "feature", h.jo(&.{.{ "station", h.jo(&.{.{ "active", h.vbool(false) }}) }}) }}));
+    try testing.expect(!h.secrets_active(off));
 }
 
 // ---- construction: a client built with no credential --------------------

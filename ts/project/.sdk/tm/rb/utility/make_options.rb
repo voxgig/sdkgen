@@ -396,7 +396,7 @@ module ProjectNameUtilities
     end
 
     # Refused without the credential the scheme needs, unless auth is off,
-    # the client is in test mode, or the secrets feature supplies it later.
+    # the client is in test mode, or the secrets or station feature supplies it later.
     credential = config["credential"].is_a?(Array) ? config["credential"] : []
     credential = scheme["credential"] if scheme.is_a?(Hash) && scheme["credential"].is_a?(Array)
     missing = credential.reject do |path|

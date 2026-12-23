@@ -153,7 +153,8 @@ public final class Option {
 
   /** One predicate for the constructor's credential check and the mark a call carries. */
   public static boolean secretsActive(Context ctx) {
-    return Boolean.TRUE.equals(featureOption(ctx, "secrets", "active"));
+    return Boolean.TRUE.equals(featureOption(ctx, "secrets", "active"))
+        || Boolean.TRUE.equals(featureOption(ctx, "station", "active"));
   }
 
   /** A feature's options by the keys its source reads, a dotted key as a member. */

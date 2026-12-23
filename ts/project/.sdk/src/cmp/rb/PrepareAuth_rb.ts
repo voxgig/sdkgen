@@ -185,7 +185,7 @@ end
 
 // Whether a credential went onto this request under the scheme's name, kept on
 // the call's context for the error of a 401 or 403. None where the secrets
-// feature places the credential, later and perhaps on another thread.
+// or station feature places the credential, later and perhaps on another thread.
 function mark(Name: string, header: boolean): string {
   return (!header ? '' : `  # The scheme's header name, and the client's auth.name option where it is set.
   def self.auth_names(ctx)

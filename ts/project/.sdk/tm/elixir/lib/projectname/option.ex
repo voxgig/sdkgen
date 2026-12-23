@@ -114,7 +114,10 @@ defmodule ProjectName.Option do
   end
 
   # One predicate for the constructor's credential check and the mark a call carries.
-  def secrets_active?(ctx), do: feature_option(ctx, "secrets", "active") == true
+  def secrets_active?(ctx) do
+    feature_option(ctx, "secrets", "active") == true or
+      feature_option(ctx, "station", "active") == true
+  end
 
   # A feature's options by the keys its source reads, a dotted key as a map
   # member, wherever the records place them.

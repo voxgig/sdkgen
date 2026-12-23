@@ -127,6 +127,7 @@ public func featurePath(_ name: String, _ key: String) -> String {
 // One predicate for the constructor's credential check and the mark a call carries.
 public func secretsActive(_ ctx: Context?) -> Bool {
   featureOption(ctx, "secrets", "active") == .bool(true)
+    || featureOption(ctx, "station", "active") == .bool(true)
 }
 
 // A feature's options by the keys its source reads, a dotted key as a member.

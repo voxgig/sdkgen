@@ -43,6 +43,9 @@ class ConstructionTest < Minitest::Test
     "credential" => BOUND.map { |id| ProjectNameUtilities::OPTION[id]["path"] },
   }.freeze
 
+  # The same with station generated beside secrets.
+  STATIONED = CONFIG.merge("feature" => CONFIG["feature"].merge("station" => {})).freeze
+
   # The config's options where the generator sets them.
   CONFIGURED = RUNNER.at_home(ProjectNameConfig.shared_config["options"] || {})
 
@@ -95,6 +98,7 @@ class ConstructionTest < Minitest::Test
       refused(some, "auth_required", last)
     end
     refused({ "feature" => { "secrets" => { "active" => false } } }, "auth_required")
+    refused({ "feature" => { "station" => { "active" => false } } }, "auth_required")
   end
 
   def test_construction_exemptions
@@ -106,6 +110,27 @@ class ConstructionTest < Minitest::Test
       { "feature" => { "test" => { "active" => true } } },
       { "feature" => { "secrets" => { "active" => true } } },
     ].each { |options| assert_kind_of Hash, construct(options) }
+  end
+
+  class Station < ProjectNameBaseFeature
+    def initialize
+      super
+      @name = "station"
+    end
+  end
+
+  # Station places the credential at the transport, as secrets does: generated,
+  # or carried by an extend instance, which is how station adopts a client.
+  def test_construction_an_active_station_exempts_it
+    skip("this SDK declares no scheme, so no credential is required") if BOUND.empty?
+    on = { "active" => true }
+    assert_kind_of Hash, made(RUNNER.at_path({ "feature" => { "station" => on } }), STATIONED)
+    err = assert_raises(ProjectNameError) { made(RUNNER.at_path({ "feature" => { "station" => OFF } }), STATIONED) }
+    assert_equal "auth_required", err.code, err.message
+    refused({ "feature" => { "station" => on } }, "feature_unknown", "no feature is named 'station'")
+    if ProjectNameUtilities::OPTION["extend"]["retired"].nil?
+      assert_kind_of Hash, construct({ "feature" => { "station" => on }, "extend" => [Station.new] })
+    end
   end
 
   def test_construction_names_a_server
@@ -267,6 +292,11 @@ class ConstructionTest < Minitest::Test
     keyed = answer.call(needs.empty? ? RUNNER.credential("k1") : holding(needs, "k1"))
     assert_equal bare, keyed
     puts "keyless: 401 with a credential reads #{keyed}"
+    # Station places the credential after the auth step, which leaves no mark.
+    if ProjectNameUtilities::OPTION["extend"]["retired"].nil? && !(config["feature"] || {}).key?("station")
+      assert_equal bare, answer.call({ "feature" => { "station" => { "active" => true } }, "extend" => [Station.new] })
+      puts "keyless: 401 with station active reads bare"
+    end
     return unless credential.empty?
 
     # The caller's own header under the scheme's name, its first letter upper
