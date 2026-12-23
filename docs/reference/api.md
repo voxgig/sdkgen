@@ -529,6 +529,12 @@ result, from the variable for one of its items: `statusList`, or
 `status_list` or `status-list` where the language's `words` part says
 `snake` or `kebab`.
 
+### `entityOpPhrase(op, name) → string`
+
+What an example's call does to one record, for the comment over it:
+`entityOpPhrase('create', 'planet')` is `Create a new planet`, and any other
+operation reads as `Update a specific planet` does.
+
 ### Example helpers
 
 What a target's language and wording modules build an example from:

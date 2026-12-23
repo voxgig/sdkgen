@@ -33,7 +33,7 @@ const TSC = Path.resolve(Path.dirname(require.resolve('typescript')), '..', 'bin
 import {
   makeModel, makeRoot, layeredFs, makeLog, toolchain, rubyEnv, pythonEnv, ROUTING_MODEL, entityTestData, ownIdRoutes,
   searchOnly, listOnly, retypedList, seedableList, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, routeShapes, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
-  ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, NEW_PREFIX_ENTITY, CRUD_MODEL, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
+  ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, NEW_PREFIX_ENTITY, CRUD_MODEL, CREATE_FIRST, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, nestedEntity, quotedRoute,
   AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, largeModel, wideModel, WIDE_WIDTHS, entityOnly,
 } from './generateharness'
@@ -1624,6 +1624,7 @@ pub fn main() void {
     ['load examples whose route parameters optional query parameters shadow', 'ts-readme-shadowed',
       shadowedLoad()],
     ['a quick start whose entity lists only through actions', 'ts-readme-action-list', actionList()],
+    ['a quick start where no entity reads', 'ts-readme-create-only', entityOnly(CREATE_FIRST)],
     ['create examples whose routes each need a parent of their own', 'ts-readme-parented-create',
       parentedCreate()],
     ['create examples whose routes each require a body field the other does not send',
@@ -15322,6 +15323,11 @@ describe('the README examples run for a slug carrying the word client', () => {
         await readmeLane(t, lane, lane.target + '-action-list', actionList(), /Enumeration/,
           'quick start on the action-only entity')
       })
+
+    test(lane.target + ': the README examples run where no entity reads', async (t) => {
+      await readmeLane(t, lane, lane.target + '-create-only', entityOnly(CREATE_FIRST), /acid/i,
+        'create example of the one entity', /\bcreate\(/i)
+    })
 
     test(lane.target + ': the README examples run where a create\'s routes each need a parent of their own',
       async (t) => {

@@ -190,7 +190,7 @@ const ReadmeTopEntityModel = (0, component_1.cmp)(function ReadmeTopEntityModel(
         const seeEntities = inlineNames
             ? ''
             : ' See the [Entities](#entities) table below for the full list.';
-        const exEnt = activeEntities[0];
+        const exEnt = model.main[types_1.KIT].entity[(0, facts_1.fact)(model.main[types_1.KIT], 'quick').top.entity];
         const opList = (0, opShape_1.introOps)(model).map((o) => '`' + o + '`').join(', ');
         // In the language of the target whose rank is lowest among those that
         // write the example; with none, no example at all.

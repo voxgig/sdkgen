@@ -185,7 +185,7 @@ section whose part is left out is written in neutral prose with no code.
 | `explanation.direct` | the paragraph on `direct` and `prepare` | the neutral paragraph |
 | `station` | flags for what the language's station port does, and functions for its install, loader and bootstrap lines; `port: false` leaves the section out | the section is written with each flag at its default |
 | `intro.rank` | the target's place among those that can write the root README's first example, lowest first | the target never writes it |
-| `intro.example` | a function from the first entity and its operation to that example | the target never writes it |
+| `intro.example` | a function from the entity the root README's examples call, and its operation, to that example | the target never writes it |
 
 ## An sdkgen package
 

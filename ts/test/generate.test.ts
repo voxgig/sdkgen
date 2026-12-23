@@ -3393,7 +3393,7 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
 
 
   test('elixir: no empty argument in a singleton load example', async () => {
-    const out = await generate(['elixir'])
+    const out = await generate(['elixir'], undefined, entityOnly('', 'ambient'))
 
     // The ROOT readme — the one ReadmeTop writes, directly under the output
     // folder rather than inside the target directory.
@@ -3401,8 +3401,7 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
     ok(null != quick, 'elixir: no root readme was generated')
 
     ok(/Entity\.Ambient\.load\(/.test(quick),
-      'elixir: the root quickstart no longer shows the singleton load — rename ' +
-      'the fixture entities so `ambient` is again the first active entity by key')
+      'elixir: the root quickstart does not show the singleton load')
 
     let checked = 0
     for (const [path, content] of Object.entries(out)) {
@@ -4489,7 +4488,7 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
   })
 
 
-  // A quick start leads with the first active entity, so each model shows a
+  // A tutorial leads with the first active entity, so each model shows a
   // different operation. Each generation is kept for its documents alone.
   const DOC_PAGE = /^(?:README\.md|[^/]+\/(?:README|REFERENCE)\.md)$/
   const modelOut = new Map<string, Promise<Record<string, string>>>()
@@ -4550,18 +4549,20 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
   }
 
   // A quick start's or tutorial's problems: a load or list with no record read
-  // after it, and a comment on one that does not name the entity.
+  // after it, and a comment on one that does not name the entity. Its writes
+  // count as calls too; the `create()` that makes a C++ client does not.
   function quickProblems(target: string, block: string): { calls: number, wrong: string[] } {
-    const OP_CALL = /(?:\.|->|:|\/)(?:e_)?(?:load|list)\b/i
+    const OP_CALL = /(?:\.|->|(?<!SDK:?):|\/)(?:e_)?(load|list|create|update|patch|remove)\b/i
     const COMMENT = /^\s*(?:\/\/|#(?!include|!)|--|;;|\(\*)/
     const wrong: string[] = []
     const lines = block.split('\n')
-    const calls = lines
-      .map((l: string, i: number) =>
-        !COMMENT.test(l) && !/^\s*import\b/.test(l) && OP_CALL.test(l) ? i : -1)
-      .filter((i: number) => -1 < i)
-    calls.forEach((at: number, n: number) => {
-      if (!RECORD_ACCESSOR[target].test(lines.slice(at, calls[n + 1]).join('\n'))) {
+    const calls = lines.flatMap((l: string, at: number) => {
+      const op = COMMENT.test(l) || /^\s*import\b/.test(l) ? null : OP_CALL.exec(l)
+      return null == op ? [] : [{ at, op: op[1].toLowerCase() }]
+    })
+    const reads = calls.filter((c) => ['load', 'list'].includes(c.op))
+    reads.forEach(({ at }, n: number) => {
+      if (!RECORD_ACCESSOR[target].test(lines.slice(at, reads[n + 1]?.at).join('\n'))) {
         wrong.push('no record read after ' + lines[at].trim())
       }
     })

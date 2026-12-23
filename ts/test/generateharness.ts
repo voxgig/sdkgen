@@ -2146,9 +2146,10 @@ function graphqlOnly(): string {
 }
 
 
-// The fixture's own entities made inactive, beside the given source.
-function entityOnly(source: string): string {
-  return source + Object.keys(makeModel(['ts']).main[KIT].entity)
+// The fixture's own entities made inactive, but those kept, beside the given source.
+function entityOnly(source: string, ...kept: string[]): string {
+  return source + [...API_MODEL.matchAll(/^main: kit: entity: (\w+): \{$/gm)].map((m) => m[1])
+    .filter((name: string) => !kept.includes(name))
     .map((name: string) => `main: kit: entity: ${name}: active: false\n`).join('')
 }
 
@@ -2392,7 +2393,7 @@ main: kit: flow: BasicContactsfieldFlow: {
 `
 
 
-// A quick start shows the first active entity: a load-only singleton, a
+// A tutorial shows the first active entity: a load-only singleton, a
 // list-only one, one with every operation (patch too), and one nested in it.
 const PLANET_FIRST = ['ambient', 'console', 'graph_ql', 'history']
   .map((name) => 'main: kit: entity: ' + name + ': active: false').join('\n')
@@ -2469,6 +2470,29 @@ const BASIC_QUERY = `
 main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'query', name: 'api_key' }
 `
 
+// Named to sort before every other entity, and only created.
+const CREATE_FIRST = `
+main: kit: entity: acid: {
+  alias: field: {}
+  name: "acid"
+  id: { field: "id", name: "id" }
+  fields: {
+    "id": { h: 'Id', n: "id", r: false, t: "\`$STRING\`" }
+    "title": { h: 'Title', n: "title", r: true, t: "\`$STRING\`" }
+    "note": { h: 'Note', n: "note", r: false, t: "\`$STRING\`" }
+  }
+  op: {
+    create: { name: "create", points: [ { g: {}, m: "POST", o: "/acid", s: [{ lit: "acid" }],
+      t: { req: "\`reqdata\`", res: "\`body\`" } } ] }
+  }
+}
+
+main: kit: flow: BasicAcidFlow: {
+  entity: "acid", kind: "basic", name: "BasicAcidFlow"
+  step: [ { o: "create", i: { ref: "acid_ref01" } } ]
+}
+`
+
 const DOC_MODELS: [string, string | undefined][] = [
   ['singleton', undefined],
   ['list', 'main: kit: entity: ambient: active: false'],
@@ -2476,6 +2500,9 @@ const DOC_MODELS: [string, string | undefined][] = [
   ['nested', PLANET_FIRST + SATELLITE],
   ['basic-templated', BASIC_TEMPLATED],
   ['basic-query', BASIC_QUERY],
+  ['create-first', CREATE_FIRST],
+  ['create-only', entityOnly(CREATE_FIRST)],
+  ['load-only', entityOnly('', 'ambient')],
 ]
 
 
@@ -3335,6 +3362,7 @@ export {
   INHERITED_FIELDS,
   NEW_PREFIX_ENTITY,
   CRUD_MODEL,
+  CREATE_FIRST,
   DOC_MODELS,
   BASIC_TEMPLATED,
   BASIC_QUERY,

@@ -245,7 +245,7 @@ const ReadmeTopEntityModel = cmp(function ReadmeTopEntityModel(props: any) {
     const seeEntities = inlineNames
       ? ''
       : ' See the [Entities](#entities) table below for the full list.'
-    const exEnt = activeEntities[0]
+    const exEnt = model.main[KIT].entity[fact(model.main[KIT], 'quick').top.entity]
     const opList = introOps(model).map((o) => '`' + o + '`').join(', ')
 
     // In the language of the target whose rank is lowest among those that

@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityItemsPhrase, entityPrimaryOp, entityOpPhrase, exampleParts } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -9,7 +9,7 @@ import {
 
 import { scalaVarName, scalaPackage, scalaListMatch, scalaLit, quickClient, quickOptions } from './utility_scala'
 
-import { javaMapItems, javaMapOf } from './Language_scala'
+import { LANG, javaMapItems, javaMapOf } from './Language_scala'
 
 
 const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
@@ -19,13 +19,13 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
 
-  const exampleEntity = Object.values(entity).find((e: any) => e.active !== false) as any
+  const quick = fact(model.main[KIT], 'quick').top
+  const exampleEntity = entity[quick.entity]
 
-  const showKey = fact(model.main[KIT], 'quick').top.key
+  const showKey = quick.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
 
-  const shown = null != exampleEntity &&
-    ['list', 'load'].some((op: string) => entityOps(exampleEntity).includes(op))
+  const shown = null != exampleEntity && null != entityPrimaryOp(exampleEntity)
 
   Content(`\`\`\`scala
 import ${scalaPackage(model)}.core.${SDK}
@@ -43,6 +43,7 @@ ${shown ? `import ${scalaPackage(model)}.core.SdkEntity\n` : ''}
     const accessor = scalaVarName(exampleEntity.name)
     const eNameLower = nom(exampleEntity, 'Name').toLowerCase()
     const opnames = entityOps(exampleEntity)
+    const primary = entityPrimaryOp(exampleEntity)
     const idF = entityIdField(exampleEntity)
 
     if (opnames.includes('list')) {
@@ -68,6 +69,14 @@ ${eVar}List.forEach(${eVar}Item => println(${eVar}Item.data()))
 // Load a specific ${eNameLower} (returns the entity, raises on error)
 val ${eVar} = client.${accessor}(null).load(${loadArg}, null).asInstanceOf[SdkEntity]
 println(${eVar}.data())
+`)
+    }
+
+    if (null != primary && 'list' !== primary && 'load' !== primary) {
+      const { v, factory, arg } = exampleParts(LANG, { model, ent: exampleEntity, op: primary, idF })
+      Content(`// ${entityOpPhrase(primary, eNameLower)} (returns the entity, raises on error)
+val ${v} = ${factory}.${primary}(${arg}, null).asInstanceOf[SdkEntity]
+println(${v}.data())
 `)
     }
   }

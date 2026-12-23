@@ -24,7 +24,7 @@ import {
   refuseRequiredCredentials, slotPaths,
 } from './credential'
 import type { Binding } from './credential'
-import { quickCalls, quickCounts } from './quickstart'
+import { quickCalls, quickCounts, quickEntity } from './quickstart'
 import type { QuickScope } from './quickstart'
 import { deriveSecurity } from './security'
 import { entityDiagram } from './diagram'
@@ -148,6 +148,7 @@ function applyFacts(model: any): any {
   chooseOptionDescs(kit, optdoc)
   kit.fact.field = mapOr(kit.fact.field)
   kit.fact.quick = quickFacts(quick, out)
+  kit.fact.quick.top.entity = quickEntity(model)
   titleFacts(kit.target)
   kit.fact.external = externalTargets(model)
   place(kit, ['definitionKind'], definitionKind(model))

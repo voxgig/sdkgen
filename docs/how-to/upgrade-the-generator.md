@@ -5084,6 +5084,26 @@ before it validates holds its code, the path and the words that follow:
 returns in `go` holds `Code`, `At` and `Text`, where it held `Entry`, `At`
 and `Moved`.
 
+## Upgrade to 5.1.0
+
+### Read the root README's example entity from the `quick.top.entity` fact
+
+The root README's quick starts, one per language, used to show the first
+active entity by key. Where that entity had neither a `list` nor a `load`,
+each stopped after the client it had made, and the `ocaml` one did not
+compile. They now show the first entity with a `list`, or failing that the
+first with a `load`. Where no entity reads, they show the first `create` with
+its required members, and then any other operation. Expect a different entity
+in the root README where your first one has no `list`.
+
+The new fact `main.kit.fact.quick.top.entity` names that entity, as
+[the model reference](../reference/model.md#what-a-quick-start-shows-of-the-credential)
+describes. The safe path brings the project's copies of the
+`ReadmeTopQuick_<target>` components up to the ones that read it. If you
+changed one of them, or keep a target of your own, take the entity from the
+fact. The sentence below the example says whether the calls need the
+credential, and it speaks of that entity alone.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

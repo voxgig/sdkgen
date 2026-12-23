@@ -279,7 +279,7 @@ describe('a quick start takes its nested entity from the links by path parameter
 describe('a quick start makes only the calls its scope judges', () => {
   const SCOPES = ['top', 'readme', 'data']
   const MODELS = DOC_MODELS.filter(([name]: [string, string | undefined]) =>
-    'singleton' === name || 'nested' === name)
+    ['singleton', 'nested', 'create-first'].includes(name))
 
   // The code a scope's quick starts show, by where it is shown: the prose may
   // list every operation. The root README's blocks go by their language tag.

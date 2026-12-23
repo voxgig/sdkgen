@@ -5,6 +5,7 @@ exports.safeVarName = safeVarName;
 exports.exampleVarName = exampleVarName;
 exports.fileExampleVarName = fileExampleVarName;
 exports.entityItemsPhrase = entityItemsPhrase;
+exports.entityOpPhrase = entityOpPhrase;
 exports.entityListVar = entityListVar;
 exports.entityCacheField = entityCacheField;
 exports.entityNames = entityNames;
@@ -172,6 +173,11 @@ function fileExampleVarName(name, language, locals) {
 // Plurals go on a fixed noun, never on an entity name.
 function entityItemsPhrase(name) {
     return 'the ' + name + ' items';
+}
+// What an example's call does, as the comment over it says.
+function entityOpPhrase(op, name) {
+    return op.charAt(0).toUpperCase() + op.slice(1) +
+        ('create' === op ? ' a new ' : ' a specific ') + name;
 }
 // The variable holding a list result, from the variable for one of its items.
 function entityListVar(name, language) {
