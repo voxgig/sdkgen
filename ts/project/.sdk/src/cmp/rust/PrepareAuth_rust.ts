@@ -127,8 +127,8 @@ fn named(ctx: &Context, key: &str) -> bool {
     key == CRED_NAME || key == auth_name(ctx)
 }
 
-/// A header the caller set under the scheme's name in another case is not
-/// cleared, and goes out.
+/// A header the caller set under the scheme's name, in any case, goes out
+/// where no credential is placed, and is replaced where one is.
 fn own_spelled(headers: &Value, ctx: &Context) -> bool {
     match headers {
         Value::Map(m) => m.borrow().keys().any(|k| named(ctx, k)),
@@ -213,20 +213,18 @@ ${'header' !== spec.where ? '' : `
 `}
     // A client with auth switched off sends no credential.
     if Value::Bool(false) == option(ctx, entry("auth.active")) {
-        ${clear(spec.where, 'CRED_NAME')};
-        credential_mark(ctx, false);
+${clear(spec.where, 'CRED_NAME', 8)}        credential_mark(ctx, false);
         return Ok(spec);
     }
 
     let scheme = auth_scheme(ctx);
 ${signedBlock(spec.signed, spec.where)}
     let name = auth_name(ctx);
-
+${'header' === spec.where ? '' : `
     // A credential left under the declared name would travel beside the renamed one.
     if name != CRED_NAME {
-        ${clear(spec.where, 'CRED_NAME')};
-    }
-
+${clear(spec.where, 'CRED_NAME', 8)}    }
+`}
     let cred = slot_option(ctx, &scheme, None);
 
     let skip = match &cred {
@@ -246,9 +244,7 @@ ${signedBlock(spec.signed, spec.where)}
             _ => String::new(),
         };
 
-        if skip {
-            ${clear(spec.where, '&name')};
-        } else {
+        if !skip {
             let cred_val = match &cred {
                 Value::Str(s) => s.clone(),
                 _ => String::new(),
@@ -257,7 +253,7 @@ ${signedBlock(spec.signed, spec.where)}
             // The joined, encoded pair is a wire form neither credential's own
             // registration covers.
             clean_add(ctx, &b64);
-
+${unspell(12)}
             let auth_prefix = match option(ctx, entry("auth.prefix")) {
                 Value::Str(s) => s,
                 _ => String::new(),
@@ -279,13 +275,16 @@ ${signedBlock(spec.signed, spec.where)}
     }
 `
 
-  const tail = `
-    if skip {
-        ${clear(spec.where, '&name')};
-    } else {
+  const tail = ('header' === spec.where ? `
+    if !skip {
 ${place(spec.where)}
     }
-
+` : `
+    if skip {
+${clear(spec.where, '&name', 8)}    } else {
+${place(spec.where)}
+    }
+`) + `
     credential_mark(ctx, !skip);
     Ok(spec)
 }
@@ -299,8 +298,7 @@ ${place(spec.where)}
 function signedBlock(signed: boolean, where: string): string {
   return !signed ? '' : `
     if Value::str("hmac") == getp(&scheme, "kind") {
-        ${clear(where, 'CRED_NAME')};
-        return Ok(spec);
+${clear(where, 'CRED_NAME', 8)}        return Ok(spec);
     }
 `
 }
@@ -327,12 +325,30 @@ function bagName(where: string): string {
 }
 
 
-// A cookie credential is a pair inside the `cookie` header, not a header.
-function clear(where: string, name: string): string {
+// A cookie credential is a pair inside the `cookie` header, not a header. A
+// header under the scheme's name is the caller's, and goes out.
+function clear(where: string, name: string, indent: number): string {
+  const pad = ' '.repeat(indent)
   if ('cookie' === where) {
-    return `set_cookie(&headers, ${name}, None)`
+    return `${pad}set_cookie(&headers, ${name}, None);\n`
   }
-  return `vs::del_prop(${bagName(where)}.clone(), &Value::str(${name}))`
+  return 'header' === where ? '' : `${pad}vs::del_prop(${bagName(where)}.clone(), &Value::str(${name}));\n`
+}
+
+
+// The credential replaces the caller's header under either name, in any case.
+function unspell(indent: number): string {
+  const pad = ' '.repeat(indent)
+  return `${pad}let keys: Vec<String> = match &headers {
+${pad}    Value::Map(m) => m.borrow().keys().cloned().collect(),
+${pad}    _ => Vec::new(),
+${pad}};
+${pad}for key in keys {
+${pad}    if key != name && named(ctx, &key) {
+${pad}        vs::del_prop(headers.clone(), &Value::str(key));
+${pad}    }
+${pad}}
+`
 }
 
 
@@ -386,7 +402,7 @@ function place(where: string): string {
             Value::Str(s) => s.clone(),
             _ => String::new(),
         };
-        // Empty prefix (raw apiKey credential) must not add a leading space.
+${'header' === where ? unspell(8) : ''}        // Empty prefix (raw apiKey credential) must not add a leading space.
         if auth_prefix.is_empty() {
             setp(&headers, &name, Value::str(cred_val));
         } else {

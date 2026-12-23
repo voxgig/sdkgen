@@ -599,14 +599,14 @@ fn construction_keyless_401() {
         return;
     }
 
-    // What the transport was given last, by lower-cased name.
+    // The headers the transport was given last, as spelled.
     let given: Rc<RefCell<Vec<(String, String)>>> = Rc::new(RefCell::new(Vec::new()));
     let seen = given.clone();
     let fetch = vfn(move |args| {
         let mut headers = Vec::new();
         if let Value::Map(sent) = getp(&get_elem(args, &Value::Num(1.0), Value::Noval), "headers") {
             for (name, value) in sent.borrow().iter() {
-                headers.push((name.to_lowercase(), value.as_str().unwrap_or_default().to_string()));
+                headers.push((name.to_string(), value.as_str().unwrap_or_default().to_string()));
             }
         }
         *seen.borrow_mut() = headers;
@@ -679,19 +679,22 @@ fn construction_keyless_401() {
             format!("{}: auth is switched off for this client", bare));
         println!("keyless: 401 with auth off says so");
     }
-    let keyed = answer(if needs.is_empty() {
+    let keys = || if needs.is_empty() {
         at_path(&credential(Value::str("k1"), Value::Noval, None))
     } else {
         paths_holding(&needs, "k1")
-    });
+    };
+    let keyed = answer(keys());
     assert_eq!(keyed, bare);
     println!("keyless: 401 with a credential reads {}", keyed);
     if !required.is_empty() {
         return;
     }
 
-    // The caller's own header under the scheme's name, its first letter upper
-    // case: where it went out, the refusal names no option.
+    // The caller's own header under the scheme's name, in lower case and with
+    // its first letter upper case: it goes out where the client places no
+    // credential and gives way to the one it places, the transport is given
+    // one spelling, and the refusal names no option.
     let auth = match getp(&scheme, "auth") {
         Value::Map(_) => getp(&scheme, "auth"),
         _ => getp(&options, "auth"),
@@ -705,26 +708,39 @@ fn construction_keyless_401() {
         println!("keyless: 401 with the caller's own header: none, the scheme places no header");
         return;
     }
-    let own = lower[..1].to_uppercase() + &lower[1..];
-    let (mut sent, mut read, mut removed) = (0, 0, 0);
-    for auth_off in [false, true] {
-        let extra = jo(vec![(path_of("headers").as_str(), jo(vec![(own.as_str(), Value::str("OWN01"))]))]);
-        if auth_off {
-            place(&extra, &path_of("auth"), off(), false);
-        }
-        let said = answer(extra);
-        let went = given.borrow().iter().any(|(name, value)| *name == lower && "OWN01" == value);
-        if went {
-            sent += 1;
-            assert_eq!(said, bare, "{} went out, yet the refusal reads: {}", own, said);
+    let (mut sent, mut replaced, mut read) = (0, 0, 0);
+    for own in [lower.clone(), lower[..1].to_uppercase() + &lower[1..]] {
+        for shape in 0..3 {
+            let extra = Value::empty_map();
+            place(&extra, &path_of("headers"), jo(vec![(own.as_str(), Value::str("OWN01"))]), false);
+            if 1 == shape {
+                place(&extra, &path_of("auth"), off(), false);
+            }
+            if 2 == shape {
+                if let Value::Map(held) = keys() {
+                    for (key, val) in held.borrow().iter() {
+                        place(&extra, key, val.clone(), false);
+                    }
+                }
+            }
+            let said = answer(extra);
+            let values: Vec<String> = given.borrow().iter()
+                .filter(|(name, _)| name.to_lowercase() == lower)
+                .map(|(_, value)| value.clone())
+                .collect();
+            assert_eq!(values.len(), 1, "{}, shape {}: {:?}", own, shape, given.borrow());
+            if 2 == shape {
+                assert_ne!(values[0], "OWN01", "{} was not replaced by the credential", own);
+                replaced += 1;
+            } else {
+                assert_eq!(values[0], "OWN01", "{}, shape {} did not go out", own, shape);
+                sent += 1;
+            }
+            assert_eq!(said, bare, "{}, shape {}", own, shape);
             read += 1;
-        } else {
-            removed += 1;
-            assert!(needs.is_empty() || said.starts_with(&format!("{}: ", bare)), "{}", said);
         }
     }
-    println!("keyless: 401 with the caller's own header: sent {}, bare {}{}", sent, read,
-        if 0 < removed { format!(", removed {}", removed) } else { String::new() });
+    println!("keyless: 401 with the caller's own header: sent {}, replaced {}, bare {}", sent, replaced, read);
 }
 
 // A value of the kind an option's earlier form took, beneath a path no option has.

@@ -90,6 +90,7 @@ struct Call {
     redirect: Option<String>,
     ctype: Option<String>,
     authz: Option<String>,
+    headers: Vec<(String, String)>,
 }
 
 /// A `system.fetch` that records every call it is handed, so "sent" is a
@@ -187,6 +188,14 @@ impl Wire {
                 redirect: get_str(&fetchdef, "redirect"),
                 ctype: get_str(&getp(&fetchdef, "headers"), "content-type"),
                 authz: get_str(&getp(&fetchdef, "headers"), "authorization"),
+                headers: match getp(&fetchdef, "headers") {
+                    Value::Map(m) => m
+                        .borrow()
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_string()))
+                        .collect(),
+                    _ => Vec::new(),
+                },
             });
 
             if w.istoken(&url) {
@@ -496,12 +505,29 @@ fn secrets_call(client: &Rc<ProjectNameSDK>, args: Vec<Value>) -> Value {
 // ---- the ENTITY path ----------------------------------------------------
 
 fn entity_request(client: &Rc<ProjectNameSDK>, path: &str) -> Option<String> {
+    entity_request_with(client, path, None)
+}
+
+// `own` is a header the call passes itself, in its control and so in the
+// request's headers, as prepare_headers merges it.
+fn entity_request_with(
+    client: &Rc<ProjectNameSDK>,
+    path: &str,
+    own: Option<(&str, &str)>,
+) -> Option<String> {
     let rootctx = client.get_root_ctx();
     let utility = rootctx.util();
+
+    let headers = Value::empty_map();
+    let ctrl = own.map(|(name, value)| {
+        RUSTCRATE::core::helpers::setp(&headers, name, Value::str(value));
+        jo(vec![("headers", jo(vec![(name, Value::str(value))]))])
+    });
 
     let ctx = utility.make_context(
         CtxSpec {
             opname: Some("list".to_string()),
+            ctrl,
             ..Default::default()
         },
         Some(&rootctx),
@@ -511,7 +537,7 @@ fn entity_request(client: &Rc<ProjectNameSDK>, path: &str) -> Option<String> {
         ("base", Value::str(BASE)),
         ("path", Value::str(path)),
         ("method", Value::str("GET")),
-        ("headers", Value::empty_map()),
+        ("headers", headers),
         ("step", Value::str("start")),
     ]))));
     *ctx.spec.borrow_mut() = Some(spec);
@@ -2686,6 +2712,99 @@ fn refusal(client: &Rc<ProjectNameSDK>) -> String {
 fn bare(msg: &str) -> bool {
     let at = "request: 401: ";
     msg.find(at).is_some_and(|i| !msg[i + at.len()..].contains(':'))
+}
+
+// A call passing its own credential header sends that value, as prepare_auth
+// leaves it, in either case of the name: the feature neither replaces nor
+// removes it, whatever the chain resolves, and its refusal buys no token.
+#[test]
+fn the_calls_own_header_is_kept() {
+    if skipped_without_auth() {
+        return;
+    }
+    if "header" != cred_in() {
+        println!("SKIP the_calls_own_header_is_kept: the credential travels in the {}", cred_in());
+        return;
+    }
+    let name = cred_name();
+    let upper = format!("{}{}", name[..1].to_uppercase(), &name[1..]);
+    let (mut kept, mut sent) = (0, 0);
+    for spelled in [name.to_string(), upper] {
+        for chain in ["off", "empty", "resolved", "refused"] {
+            let wire = Wire::new().apistatus(if "refused" == chain { &[401, 200] } else { &[200] });
+            let client = match chain {
+                "off" => ProjectNameSDK::new(keyed_or(jo(vec![
+                    ("base", Value::str(BASE)),
+                    ("system", jo(vec![("fetch", wire.fetch())])),
+                    ("feature", jo(vec![("secrets", jo(vec![("active", Value::Bool(false))]))])),
+                ])))
+                .unwrap(),
+                "refused" => exchange_sdk(&wire, vec![exchange(vec![])]),
+                "resolved" => sdk(&wire, vec![providers(vec![working()])]),
+                _ => sdk(&wire, vec![providers(vec![callable(|_name| Value::Noval)])]),
+            };
+            let _ = entity_request_with(&client, "/x", Some((spelled.as_str(), "OWN01")));
+            if "refused" == chain {
+                assert_eq!((wire.api().len(), wire.token().len()), (1, 1),
+                    "header {}: a refusal of the call's own credential was retried: {}", spelled, wire.trace());
+            }
+            for call in wire.api() {
+                sent += 1;
+                let given: Vec<&String> = call.headers.iter()
+                    .filter(|(k, _)| k.to_lowercase() == name)
+                    .map(|(_, v)| v)
+                    .collect();
+                assert_eq!(given, vec!["OWN01"],
+                    "chain {}, header {}: the call's own credential was not sent alone", chain, spelled);
+                kept += 1;
+            }
+        }
+    }
+    println!("secrets: the call's own header kept on {} of {} request(s)", kept, sent);
+}
+
+// Under a scheme that signs, the signature is the credential: the feature
+// places no header of its own beside it, so the key goes out only in the
+// signature's own header.
+#[test]
+fn a_signing_scheme_sends_the_key_in_the_signature_alone() {
+    let signer = scheme_of(&Value::empty_map());
+    if Some("hmac") != get_str(&signer, "kind").as_deref() {
+        println!("SKIP a_signing_scheme_sends_the_key_in_the_signature_alone: a client of these options does not sign");
+        return;
+    }
+    let wire = Wire::new();
+    let opts = with_cred(
+        bound(Value::str("SIGNKEY01"), Value::str("SIGNSECRET01"), Some(&signer)),
+        jo(vec![
+            ("base", Value::str(BASE)),
+            ("system", jo(vec![("fetch", wire.fetch())])),
+            ("feature", jo(vec![("secrets", jo(vec![("active", Value::Bool(true))]))])),
+        ]),
+    );
+    let client = ProjectNameSDK::new(common::signed(at_path(&opts))).unwrap();
+    let header = match getpath(&["hmac", "header"], &signer) {
+        Value::Str(s) => s.to_lowercase(),
+        _ => String::new(),
+    };
+
+    let _ = entity_request(&client, "/x");
+
+    let mut beside = 0;
+    for call in wire.api() {
+        assert!(call.headers.iter().any(|(k, _)| k.to_lowercase() == header),
+            "the request carries no signature in {}", header);
+        beside += call.headers.iter()
+            .filter(|(k, v)| {
+                let lower = k.to_lowercase();
+                lower != header && ("authorization" == lower || v.contains("SIGNKEY01"))
+            })
+            .count();
+    }
+    assert!(!wire.api().is_empty(), "no request reached the wire");
+    assert_eq!(beside, 0, "a header beside the signature carried the key");
+    println!("secrets: signed {} request(s) in {}, {} credential header(s) beside it",
+        wire.api().len(), header, beside);
 }
 
 // With the feature active the auth step leaves no mark, since the

@@ -17,6 +17,7 @@ use crate::core::types::{Feature, FetcherFn};
 use crate::feature::support::{fopt_bool, fopt_int, fopt_list, fopt_map, fopt_str, fres_status};
 use crate::utility::fetcher::getonly_refusal;
 use crate::utility::option::{auth_scheme, config_option, entry, feature_path, option, slot_id, slot_option};
+use crate::utility::param::call_args;
 use crate::utility::prepare_headers::cookie_keep;
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::{JsonFlags, Value};
@@ -633,13 +634,16 @@ fn transport(
         (s.cred.clone(), s.exchange.is_some())
     };
 
-    let sent = if token.is_empty() {
+    // A call that passes its own credential header sends that, as
+    // prepare_auth leaves it, and buys nothing on its refusal.
+    let own = owns(state, ctx);
+    let sent = if token.is_empty() || own {
         url.to_string()
     } else {
         reauth(state, url, fetchdef, &token)
     };
 
-    if !exchanging {
+    if !exchanging || own {
         return inner(ctx, &sent, fetchdef);
     }
 
@@ -732,6 +736,47 @@ fn authon(s: &SecretsState) -> bool {
     s.declared && Value::Bool(false) != client_option(&s.rootctx, "auth.active")
 }
 
+// The header prepare_auth writes: auth.name, or the declared name, lower-cased.
+fn headername(s: &SecretsState) -> String {
+    match client_option(&s.rootctx, "auth.name") {
+        Value::Str(name) if !name.is_empty() => name.to_lowercase(),
+        _ => s.credname.to_lowercase(),
+    }
+}
+
+// Whether a header name is the declared one or the run-time one, in any case.
+fn credheader(s: &SecretsState, key: &str) -> bool {
+    let key = key.to_lowercase();
+    key == s.credname.to_lowercase() || key == headername(s)
+}
+
+// prepare_auth's first exit: the call passes the credential header itself,
+// under the declared or the run-time name, in any case.
+fn owns(state: &Rc<RefCell<SecretsState>>, ctx: &Rc<Context>) -> bool {
+    let s = state.borrow();
+    if "header" != s.credin {
+        return false;
+    }
+    let given = |val: &Value| !(val.is_noval() || val.is_null());
+    if call_args(ctx, "header").iter().any(|(_, wire, val)| given(val) && credheader(&s, wire)) {
+        return true;
+    }
+    let call = ctx.ctrl.borrow().borrow().headers.clone();
+    match call {
+        Value::Map(call) => call.borrow().iter().any(|(key, val)| given(val) && credheader(&s, key)),
+        _ => false,
+    }
+}
+
+// prepare_auth's other exit: a signing scheme's credential is the signature
+// the hmac feature writes on each attempt.
+fn signs(rootctx: &Weak<Context>) -> bool {
+    match rootctx.upgrade() {
+        Some(ctx) => Some("hmac") == get_str(&auth_scheme(&ctx), "kind").as_deref(),
+        None => false,
+    }
+}
+
 // Place the credential where prepare_auth places it for the declared scheme:
 // a header, the query of the URL sent, or the cookie. Answers the URL to send.
 fn reauth(state: &Rc<RefCell<SecretsState>>, url: &str, fetchdef: &Value, token: &str) -> String {
@@ -739,6 +784,10 @@ fn reauth(state: &Rc<RefCell<SecretsState>>, url: &str, fetchdef: &Value, token:
         let s = state.borrow();
         (s.credin.clone(), s.credname.clone(), s.rootctx.clone(), authon(&s))
     };
+
+    if signs(&rootctx) {
+        return url.to_string();
+    }
 
     if "header" == credin {
         reheader(state, fetchdef, token);
@@ -750,7 +799,7 @@ fn reauth(state: &Rc<RefCell<SecretsState>>, url: &str, fetchdef: &Value, token:
         _ => credname,
     };
 
-    // Suppressed auth removes it, as it removes a header.
+    // Suppressed auth removes it, as prepare_auth does.
     let token = if on { Some(token) } else { None };
 
     if "query" == credin {
@@ -816,19 +865,13 @@ fn reheader(state: &Rc<RefCell<SecretsState>>, fetchdef: &Value, token: &str) {
         return;
     }
 
-    let (rootctx, cleancfg, on, basic) = {
+    let (rootctx, cleancfg, on, basic, name) = {
         let s = state.borrow();
-        (s.rootctx.clone(), s.cleancfg.clone(), authon(&s), s.basic)
+        (s.rootctx.clone(), s.cleancfg.clone(), authon(&s), s.basic, headername(&s))
     };
 
-    let name = match client_option(&rootctx, "auth.name") {
-        Value::Str(s) if !s.is_empty() => s.to_ascii_lowercase(),
-        _ => "authorization".to_string(),
-    };
-
-    // Suppressed auth means NO header, the same answer prepare_auth gives.
+    // As prepare_auth: with auth off the headers go as they are.
     if !on {
-        vs::del_prop(headers, &Value::str(name.as_str()));
         return;
     }
 
@@ -842,6 +885,18 @@ fn reheader(state: &Rc<RefCell<SecretsState>>, fetchdef: &Value, token: &str) {
         Value::Str(s) => s,
         _ => String::new(),
     };
+
+    // The credential replaces a header of either name, whatever its case, as
+    // prepare_auth's does.
+    let keys: Vec<String> = match &headers {
+        Value::Map(m) => m.borrow().keys().cloned().collect(),
+        _ => Vec::new(),
+    };
+    for key in keys {
+        if key != name && credheader(&state.borrow(), &key) {
+            vs::del_prop(headers.clone(), &Value::str(key));
+        }
+    }
 
     // Empty prefix (a raw apiKey credential) must not add a leading space.
     if prefix.is_empty() {
