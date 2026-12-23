@@ -53,6 +53,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #if !defined(_WIN32)
 #include <arpa/inet.h>
@@ -1703,6 +1704,111 @@ static bool bare(const char* msg) {
   return NULL != at && NULL == strchr(at + strlen("request: 401: "), ':');
 }
 
+// A call passing its own credential header sends that value, as prepare_auth
+// leaves it, in either case of the name: the feature neither replaces nor
+// removes it, whatever the chain resolves, and its refusal buys no token.
+static void t_own_header_kept(void) {
+  if (0 != strcmp(cred_in(), "header")) {
+    printf("SKIP [secrets]: the call's own header: the credential travels in the %s\n", cred_in());
+    return;
+  }
+  const char* name = cred_name();
+  char upper[256];
+  snprintf(upper, sizeof(upper), "%s", name);
+  upper[0] = (char)toupper((unsigned char)upper[0]);
+  const char* spelled[2] = {name, upper};
+  const char* chains[4] = {"off", "empty", "resolved", "refused"};
+  char msg[512];
+  int kept = 0, sent = 0;
+  for (int s = 0; s < 2; s++) {
+    for (int c = 0; c < 4; c++) {
+      bool refused = 0 == strcmp("refused", chains[c]);
+      Rec* r = rec_new();
+      if (refused) r->script[0] = 401;
+      voxgig_value* fopts = 0 == strcmp("off", chains[c]) ? cmap(1, "active", v_bool(false))
+        : refused ? exchange_opts(refresh_store(), v_undef())
+        : providers1(custom_spec(custom_new(0 == strcmp("resolved", chains[c]) ? "CUSTOM01" : NULL, 0), NULL));
+      ProjectNameSDK* sdk = live(r, fopts, v_map());
+      PNError* err = NULL;
+      sdk_direct(sdk, cmap(3, "path", v_str("/thing"), "method", v_str("GET"),
+                           "ctrl", cmap(1, "headers", cmap(1, spelled[s], v_str("OWN01")))), &err);
+      if (refused) {
+        snprintf(msg, sizeof(msg), "header %s: a refusal of the call's own credential was retried", spelled[s]);
+        CHECK(1 == r->api && 1 == r->token, msg);
+      }
+      voxgig_list* calls = voxgig_as_list(r->calls);
+      for (size_t i = 0; i < calls->len; i++) {
+        const char* url = get_str(calls->items[i], "url");
+        if (NULL != url && NULL != strstr(url, r->tokenpath)) continue;
+        voxgig_value* headers = getp(call_fetchdef(r, (int)i), "headers");
+        voxgig_map* m = voxgig_is_map(headers) ? voxgig_as_map(headers) : NULL;
+        int given = 0;
+        bool own = false;
+        for (size_t k = 0; NULL != m && k < m->len; k++) {
+          if (0 != strcasecmp(m->entries[k].key, name)) continue;
+          given++;
+          own = v_str_eq(m->entries[k].value, "OWN01");
+        }
+        sent++;
+        snprintf(msg, sizeof(msg), "chain %s, header %s: the call's own credential was not sent alone", chains[c], spelled[s]);
+        CHECK(1 == given && own, msg);
+        if (1 == given && own) kept++;
+      }
+    }
+  }
+  CHECK(0 < sent, "no request reached the wire");
+  printf("secrets: the call's own header kept on %d of %d request(s)\n", kept, sent);
+}
+
+// Under a scheme that signs, the signature is the credential: the feature
+// places no header of its own beside it, so the key goes out only in the
+// signature's own header.
+static void t_signing_key_in_signature_alone(void) {
+  voxgig_value* signer = scheme_of(v_map());
+  if (!v_str_eq(getp(signer, "kind"), "hmac")) {
+    printf("SKIP [secrets]: a signing scheme: a client of these options does not sign\n");
+    return;
+  }
+  Rec* r = rec_new();
+  voxgig_value* opts = with_cred(credential("SIGNKEY01", "SIGNSECRET01", signer), cmap(3,
+    "base", v_str("http://api.test"),
+    "system", cmap(1, "fetch", vfn(live_fetch, r)),
+    "feature", cmap(1, "secrets", cmap(1, "active", v_bool(true)))));
+  PNError* err = NULL;
+  ProjectNameSDK* sdk = projectname_sdk_new(fh_signed(at_path(opts)), &err);
+  CHECK(NULL != sdk, NULL == err ? "a signing client was refused" : err->msg);
+  if (NULL == sdk) return;
+  const char* given = get_str(getp(signer, "hmac"), "header");
+  char header[256];
+  snprintf(header, sizeof(header), "%s", NULL == given ? "" : given);
+  for (char* c = header; '\0' != *c; c++) *c = (char)tolower((unsigned char)*c);
+
+  direct(sdk);
+
+  int beside = 0;
+  voxgig_list* calls = voxgig_as_list(r->calls);
+  for (size_t i = 0; i < calls->len; i++) {
+    voxgig_value* headers = getp(call_fetchdef(r, (int)i), "headers");
+    voxgig_map* m = voxgig_is_map(headers) ? voxgig_as_map(headers) : NULL;
+    bool signedhere = false;
+    for (size_t k = 0; NULL != m && k < m->len; k++) {
+      const char* key = m->entries[k].key;
+      voxgig_value* v = m->entries[k].value;
+      if (0 == strcasecmp(key, header)) {
+        signedhere = true;
+      } else if (0 == strcasecmp(key, "authorization") ||
+                 (voxgig_is_string(v) && NULL != strstr(voxgig_as_string(v), "SIGNKEY01"))) {
+        beside++;
+      }
+    }
+    CHECK(signedhere, "the request carries no signature in its header");
+  }
+  CHECK(0 < calls->len, "no request reached the wire");
+  CHECK(0 == beside, "a header beside the signature carried the key");
+  printf("secrets: signed %zu request(s) in %s, %d credential header(s) beside it\n",
+         calls->len, header, beside);
+}
+
 // With the feature active the auth step leaves no mark, since the
 // credential is placed later, at the transport: a refusal reads as the
 // server sent it.
@@ -1802,7 +1908,9 @@ int main(void) {
     RUN(t_exchange_redirect_same_origin);
     RUN(t_exchange_redirect_query_supplied);
     RUN(t_exchange_client_credentials);
+    RUN(t_own_header_kept);
   }
+  RUN(t_signing_key_in_signature_alone);
   RUN(t_auth_off);
 
   // The generator's runtime lane reads this line: a suite that RAN fewer

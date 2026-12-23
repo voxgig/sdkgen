@@ -81,6 +81,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 typedef struct {
   // The client-credentials grant; else the refresh-token grant.
@@ -319,42 +320,80 @@ static const char* secrets_slot(SecretsFeature* f, const char* slot) {
   return voxgig_is_string(v) ? voxgig_as_string(v) : NULL;
 }
 
+// prepare_auth's other exit: a signing scheme's credential is the signature
+// the hmac feature writes on each attempt.
+static bool secrets_signs(SecretsFeature* f) {
+  return v_str_eq(getp(option_auth_scheme(f->rootctx), "kind"), "hmac");
+}
+
+// Whether a header name is the declared one or the run-time one, in any case.
+static bool secrets_credheader(SecretsFeature* f, const char* key) {
+  const char* runtime = secrets_text(f, "auth.name");
+  return 0 == strcasecmp(key, f->credname) ||
+         (NULL != runtime && '\0' != runtime[0] && 0 == strcasecmp(key, runtime));
+}
+
+// prepare_auth's first exit: the call passes the credential header itself,
+// under the declared or the run-time name, in any case.
+static bool secrets_own(SecretsFeature* f, Context* ctx) {
+  if (0 != strcmp(f->where, "header")) return false;
+  bool own = false;
+  voxgig_value* hargs = call_args(ctx, "header");
+  voxgig_list* hl = voxgig_as_list(hargs);
+  for (size_t i = 0; !own && i < hl->len; i++) {
+    voxgig_list* arg = voxgig_as_list(hl->items[i]);
+    voxgig_value* val = arg->items[2];
+    own = !v_is_noval(val) && !v_is_null(val) &&
+          secrets_credheader(f, voxgig_as_string(arg->items[1]));
+  }
+  voxgig_release(hargs);
+  voxgig_value* call = NULL == ctx->ctrl ? NULL : ctx->ctrl->headers;
+  voxgig_map* cm = v_is_map(call) ? voxgig_as_map(call) : NULL;
+  for (size_t i = 0; !own && NULL != cm && i < cm->len; i++) {
+    voxgig_value* val = cm->entries[i].value;
+    own = !v_is_noval(val) && !v_is_null(val) && secrets_credheader(f, cm->entries[i].key);
+  }
+  return own;
+}
+
 // Write the resolved credential into THIS request's credential header,
 // the way prepare_auth builds it (same options auth name and prefix, same
 // suppression rule), so the two cannot drift.
 //
-// Switching auth off is the documented way to send NO credential, and
-// prepare_auth honours it by removing the header; so does this, and it
-// never writes one - which is what keeps the exchange from transmitting
-// exactly the credential the caller suppressed on a retry. An EMPTY
-// credential leaves prepare_auth's header alone: nothing was resolved, so
-// there is nothing to inject and nothing to retract that prepare_auth did
-// not already decide.
+// Switching auth off is the documented way to send NO credential:
+// prepare_auth places none and leaves the caller's headers as they are, and
+// so does this, which keeps the exchange from transmitting the credential
+// the caller suppressed on a retry. An EMPTY credential leaves prepare_auth's
+// header alone: nothing was resolved, so there is nothing to inject.
 static void secrets_reheader(SecretsFeature* f, voxgig_value* fetchdef) {
   voxgig_value* headers = getp(fetchdef, "headers");
-  if (!voxgig_is_map(headers)) return;
+  if (!voxgig_is_map(headers) || !secrets_authon(f)) return;
+  if (NULL == f->cred || '\0' == f->cred[0]) return;
 
-  // The header prepare_auth writes: auth.name, lower-cased into a copy this
-  // function frees.
+  // The header prepare_auth writes: auth.name, or the declared name,
+  // lower-cased into a copy this function frees.
   const char* given = secrets_text(f, "auth.name");
-  if (NULL == given) given = "";
-  char* name = strdup('\0' == given[0] ? "authorization" : given);
+  char* name = strdup(NULL == given || '\0' == given[0] ? f->credname : given);
   if (NULL == name) return;
   for (char* c = name; '\0' != *c; c++) {
     if ('A' <= *c && *c <= 'Z') *c = (char)(*c - 'A' + 'a');
   }
 
-  if (!secrets_authon(f)) {
-    voxgig_value* k = voxgig_new_string(name);
-    voxgig_delprop(headers, k);
-    voxgig_release(k);
-    free(name);
-    return;
-  }
-
-  if (NULL == f->cred || '\0' == f->cred[0]) {
-    free(name);
-    return;
+  // The credential replaces a header of either name, whatever its case, as
+  // prepare_auth's does.
+  for (bool again = true; again;) {
+    again = false;
+    voxgig_map* m = voxgig_as_map(headers);
+    for (size_t i = 0; i < m->len; i++) {
+      const char* key = m->entries[i].key;
+      if (0 != strcmp(key, name) && secrets_credheader(f, key)) {
+        voxgig_value* k = voxgig_new_string(key);
+        voxgig_delprop(headers, k);
+        voxgig_release(k);
+        again = true;
+        break;
+      }
+    }
   }
 
   // Under Basic the token is the user half: prepare_auth's pair.
@@ -476,12 +515,13 @@ static void secrets_recookie(voxgig_value* headers, const char* name, const char
 // to send; one rebuilt here replaces *owned, which the caller frees.
 static const char* secrets_reauth(SecretsFeature* f, const char* url, voxgig_value* fetchdef,
                                   char** owned) {
+  if (secrets_signs(f)) return url;
   if (0 == strcmp(f->where, "header")) {
     secrets_reheader(f, fetchdef);
     return url;
   }
 
-  // As in a header: removed with auth off, left alone when nothing resolved.
+  // As prepare_auth: removed with auth off, left alone when nothing resolved.
   bool on = secrets_authon(f);
   if (on && (NULL == f->cred || '\0' == f->cred[0])) return url;
   const char* token = on ? f->cred : NULL;
@@ -920,13 +960,16 @@ static voxgig_value* secrets_fetch(Fetcher* self, Context* ctx, const char* url,
 
   // Inject the resolved credential into THIS request (prepare_auth placed it
   // from the credential option; the chain-resolved value lives in feature state
-  // instead). A credential in the query rides in the URL sent.
+  // instead). A credential in the query rides in the URL sent. A call that
+  // passes its own credential header sends that, as prepare_auth leaves it.
   char* owned = NULL;
-  const char* sent = secrets_reauth(f, url, fetchdef, &owned);
+  bool own = secrets_own(f, ctx);
+  const char* sent = own ? url : secrets_reauth(f, url, fetchdef, &owned);
 
   // A refusal of an unauthenticated request is not an expired token, and
-  // retrying would transmit the credential that auth off withholds.
-  if (NULL == f->exchange || !secrets_authon(f)) {
+  // retrying would transmit the credential that auth off withholds. Nor is a
+  // refusal of the call's own credential.
+  if (NULL == f->exchange || !secrets_authon(f) || own) {
     voxgig_value* out = st->inner->fn(st->inner, ctx, sent, fetchdef, err);
     free(owned);
     return out;

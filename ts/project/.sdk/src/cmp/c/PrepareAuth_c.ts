@@ -126,12 +126,11 @@ ${joins ? JOIN_HELPER : ''}${cookie ? COOKIE_HELPER : ''}${header ? OWN_HELPER :
   const head = `
 // Places or clears the credential under name, the one in effect.
 static Spec* prepare_auth_as(Context* ctx, Spec* spec, voxgig_value* ${bag}, const char* name,
-                             voxgig_value* scheme, PNError** err) {
+                             voxgig_value* scheme, PNError** err) {${header ? '' : `
   // A credential left under the declared name would travel beside the renamed one.
   if (0 != strcmp(name, CRED_NAME)) {
-${clear(spec.where, 'CRED_NAME', 4)}
-  }
-
+${clear(spec.where, 'CRED_NAME', 4)}  }
+`}
   voxgig_value* cred = option_slot_value(ctx, scheme, NULL);
   bool skip = v_is_noval(cred) || v_is_null(cred) ||
     (voxgig_is_string(cred) && '\\0' == voxgig_as_string(cred)[0]);
@@ -144,9 +143,7 @@ ${clear(spec.where, 'CRED_NAME', 4)}
   if (v_str_eq(getp(scheme, "kind"), "basic")) {
     voxgig_value* secret = option_slot_value(ctx, scheme, "pass");
 
-    if (skip) {
-${clear(spec.where, 'name', 6)}
-    } else {
+    if (!skip) {
       voxgig_value* prefix_v = option_value(ctx, option_entry("auth.prefix"));
       const char* auth_prefix = voxgig_is_string(prefix_v) ? voxgig_as_string(prefix_v) : "";
       const char* user = voxgig_is_string(cred) ? voxgig_as_string(cred) : "";
@@ -161,6 +158,7 @@ ${clear(spec.where, 'name', 6)}
       // The joined, encoded pair is a wire form neither credential's own
       // registration covers.
       clean_add_util(ctx, b64);
+      auth_unspell(headers, name);
 ${setHeader('b64', 6)}
     }
 
@@ -169,13 +167,16 @@ ${setHeader('b64', 6)}
   }
 `
 
-  const body = head + basicBlock + `
-  if (skip) {
-${clear(spec.where, 'name', 4)}
-  } else {
+  const body = head + basicBlock + (header ? `
+  if (!skip) {
 ${place(spec.where)}
   }
-
+` : `
+  if (skip) {
+${clear(spec.where, 'name', 4)}  } else {
+${place(spec.where)}
+  }
+`) + `
   credential_mark(ctx, !skip);
   return spec;
 }
@@ -197,8 +198,7 @@ ${header ? `  if (own_header(ctx)) {
   // A client with auth switched off sends no credential.
   voxgig_value* active = option_value(ctx, option_entry("auth.active"));
   if (voxgig_is_bool(active) && !voxgig_as_bool(active)) {
-${clear(spec.where, 'CRED_NAME', 4)}
-    credential_mark(ctx, false);
+${clear(spec.where, 'CRED_NAME', 4)}    credential_mark(ctx, false);
     return spec;
   }
 
@@ -228,8 +228,7 @@ ${signedBlock(spec)}${header ? `
 function signedBlock(spec: AuthSpec): string {
   return !spec.signed ? '' : `
   if (v_str_eq(getp(scheme, "kind"), "hmac")) {
-${clear(spec.where, 'CRED_NAME', 4)}
-    return spec;
+${clear(spec.where, 'CRED_NAME', 4)}    return spec;
   }
 `
 }
@@ -279,6 +278,25 @@ static bool ascii_same(const char* a, const char* b) {
   return *a == *b;
 }
 
+// The credential placed replaces the caller's header under either name,
+// whatever its case, so the request carries one spelling.
+static void auth_unspell(voxgig_value* headers, const char* name) {
+  for (bool again = voxgig_is_map(headers); again;) {
+    again = false;
+    voxgig_map* m = voxgig_as_map(headers);
+    for (size_t i = 0; i < m->len; i++) {
+      const char* key = m->entries[i].key;
+      if (0 != strcmp(key, name) && (ascii_same(key, CRED_NAME) || ascii_same(key, name))) {
+        voxgig_value* k = voxgig_new_string(key);
+        voxgig_delprop(headers, k);
+        voxgig_release(k);
+        again = true;
+        break;
+      }
+    }
+  }
+}
+
 // A call passing the credential header as an argument its operation
 // declares, or in its own headers, sends that value, under the declared or
 // the run-time name.
@@ -317,8 +335,8 @@ static bool own_header(Context* ctx) {
   return own;
 }
 
-// A header the caller set under the scheme's name in another case is not
-// cleared, and goes out.
+// A header the caller set under the scheme's name, in any case, goes out
+// where no credential is placed, and is replaced where one is.
 static bool own_spelled(Context* ctx, voxgig_value* headers) {
   if (!voxgig_is_map(headers)) return false;
   voxgig_value* rt = option_value(ctx, option_entry("auth.name"));
@@ -405,14 +423,16 @@ function bagName(where: string): string {
 }
 
 
+// A header under the scheme's name is the caller's, and goes out.
 function clear(where: string, name: string, indent: number): string {
   const pad = ' '.repeat(indent)
   if ('cookie' === where) {
-    return cookieCall(name, 'NULL', pad)
+    return cookieCall(name, 'NULL', pad) + '\n'
   }
-  return `${pad}voxgig_value* k = voxgig_new_string(${name});
+  return 'header' === where ? '' : `${pad}voxgig_value* k = voxgig_new_string(${name});
 ${pad}voxgig_delprop(${bagName(where)}, k);
-${pad}voxgig_release(k);`
+${pad}voxgig_release(k);
+`
 }
 
 
@@ -456,7 +476,8 @@ ${cookieCall('name', 'cred_val', '    ')}`
   return `    voxgig_value* prefix_v = option_value(ctx, option_entry("auth.prefix"));
     const char* auth_prefix = voxgig_is_string(prefix_v) ? voxgig_as_string(prefix_v) : "";
     const char* cred_val = voxgig_is_string(cred) ? voxgig_as_string(cred) : "";
-${setHeader('cred_val', 4)}`
+${'header' === where ? `    auth_unspell(headers, name);
+` : ''}${setHeader('cred_val', 4)}`
 }
 
 

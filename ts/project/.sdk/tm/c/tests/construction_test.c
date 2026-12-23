@@ -810,8 +810,10 @@ static void keyless_401(void) {
   free(keyed);
   if (0 < ncred || fails != CT_FAILS) return;
 
-  // The caller's own header under the scheme's name, its first letter upper
-  // case: where it went out, the refusal names no option.
+  // The caller's own header under the scheme's name, in lower case and with
+  // its first letter upper case: it goes out where the client places no
+  // credential and gives way to the one it places, the transport is given one
+  // spelling, and the refusal names no option.
   voxgig_value* auth = NULL != scheme && v_is_map(getp(scheme, "auth"))
     ? getp(scheme, "auth") : getp(options, "auth");
   const char* name = NULL == auth ? NULL : get_str(auth, "name");
@@ -822,41 +824,54 @@ static void keyless_401(void) {
     printf("keyless: 401 with the caller's own header: none, the scheme places no header\n");
     return;
   }
-  char own[256];
-  snprintf(own, sizeof(own), "%s", name);
-  for (size_t i = 0; '\0' != own[i]; i++) own[i] = (char)tolower((unsigned char)own[i]);
-  own[0] = (char)toupper((unsigned char)own[0]);
-  char prefix[256];
-  snprintf(prefix, sizeof(prefix), "%s: ", bare);
-  int sent = 0, read = 0, removed = 0;
-  for (int off = 0; off < 2; off++) {
-    voxgig_value* extra = cmap(1, "headers", cmap(1, own, v_str("OWN01")));
-    if (off) setp(extra, "auth", cmap(1, "active", v_bool(false)));
-    char* said = keyless_answer(extra);
-    bool went = false;
-    voxgig_map* hm = v_is_map(KEYLESS_401_HEADERS) ? voxgig_as_map(KEYLESS_401_HEADERS) : NULL;
-    for (size_t i = 0; NULL != hm && i < hm->len; i++) {
-      voxgig_value* value = hm->entries[i].value;
-      if (0 == strcasecmp(hm->entries[i].key, name) && voxgig_is_string(value) &&
-          0 == strcmp(voxgig_as_string(value), "OWN01")) went = true;
-    }
-    if (went) {
-      sent++;
-      CHECK_STR_EQ(said, bare, "keyless 401: the caller's own header went out, so the refusal reads bare");
+  char lower[256];
+  snprintf(lower, sizeof(lower), "%s", name);
+  for (size_t i = 0; '\0' != lower[i]; i++) lower[i] = (char)tolower((unsigned char)lower[i]);
+  char upper[256];
+  snprintf(upper, sizeof(upper), "%s", lower);
+  upper[0] = (char)toupper((unsigned char)upper[0]);
+  const char* spellings[2] = {lower, upper};
+  char msg[512];
+  int sent = 0, replaced = 0, read = 0;
+  for (int s = 0; s < 2; s++) {
+    for (int shape = 0; shape < 3; shape++) {
+      voxgig_value* extra = cmap(1, "headers", cmap(1, spellings[s], v_str("OWN01")));
+      if (1 == shape) setp(extra, "auth", cmap(1, "active", v_bool(false)));
+      if (2 == shape) {
+        voxgig_map* km = voxgig_as_map(keyed_opts);
+        for (size_t i = 0; i < km->len; i++) {
+          setp(extra, km->entries[i].key, voxgig_retain(km->entries[i].value));
+        }
+      }
+      char* said = keyless_answer(extra);
+      int count = 0;
+      const char* value = NULL;
+      voxgig_map* hm = v_is_map(KEYLESS_401_HEADERS) ? voxgig_as_map(KEYLESS_401_HEADERS) : NULL;
+      for (size_t i = 0; NULL != hm && i < hm->len; i++) {
+        if (0 != strcasecmp(hm->entries[i].key, lower)) continue;
+        count++;
+        value = voxgig_is_string(hm->entries[i].value) ? voxgig_as_string(hm->entries[i].value) : "";
+      }
+      snprintf(msg, sizeof(msg), "keyless 401: %s, shape %d: the spellings the transport was given", spellings[s], shape);
+      CHECK_INT_EQ(count, 1, msg);
+      bool own = NULL != value && 0 == strcmp(value, "OWN01");
+      if (2 == shape) {
+        snprintf(msg, sizeof(msg), "keyless 401: %s was not replaced by the credential", spellings[s]);
+        CHECK(!own, msg);
+        if (!own) replaced++;
+      } else {
+        snprintf(msg, sizeof(msg), "keyless 401: %s, shape %d: the caller's own header did not go out", spellings[s], shape);
+        CHECK(own, msg);
+        if (own) sent++;
+      }
+      snprintf(msg, sizeof(msg), "keyless 401: %s, shape %d: the refusal reads bare", spellings[s], shape);
+      CHECK_STR_EQ(said, bare, msg);
       if (NULL != said && 0 == strcmp(said, bare)) read++;
-    } else {
-      removed++;
-      CHECK(0 == nn || (NULL != said && 0 == strncmp(said, prefix, strlen(prefix))),
-        NULL == said ? "keyless 401: no message" : said);
+      free(said);
     }
-    free(said);
   }
   if (fails != CT_FAILS) return;
-  if (0 < removed) {
-    printf("keyless: 401 with the caller's own header: sent %d, bare %d, removed %d\n", sent, read, removed);
-  } else {
-    printf("keyless: 401 with the caller's own header: sent %d, bare %d\n", sent, read);
-  }
+  printf("keyless: 401 with the caller's own header: sent %d, replaced %d, bare %d\n", sent, replaced, read);
 }
 
 // A value of the kind an option's earlier form took, beneath a path no option has.
