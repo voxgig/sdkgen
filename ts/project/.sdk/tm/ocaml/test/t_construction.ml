@@ -456,18 +456,27 @@ let () =
 let () =
   test "construction.a server named by the caller" (fun () ->
       let servers = match getp (Sdk_config.make_config ()) "servers" with List r -> !r | _ -> [] in
+      (* A placeholder is a name of word characters in braces, as the SDK
+       * reads one; any other brace is text. *)
       let filled url vars =
-        let b = Buffer.create (String.length url) in
+        let n = String.length url in
+        let word c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                     || (c >= '0' && c <= '9') || c = '_' in
+        let rec name_end j = if j < n && word url.[j] then name_end (j + 1) else j in
+        let b = Buffer.create n in
         let i = ref 0 in
-        while !i < String.length url do
-          (match url.[!i], String.index_from_opt url !i '}' with
-           | '{', Some j ->
-             let name = String.sub url (!i + 1) (j - !i - 1) in
-             Buffer.add_string b (match getp vars name with
-                 | Str v when v <> "" -> v
-                 | _ -> "test-" ^ name);
-             i := j + 1
-           | c, _ -> Buffer.add_char b c; incr i)
+        while !i < n do
+          let j = if url.[!i] = '{' then name_end (!i + 1) else !i in
+          if j > !i + 1 && j < n && url.[j] = '}' then begin
+            let name = String.sub url (!i + 1) (j - !i - 1) in
+            Buffer.add_string b (match getp vars name with
+                | Str v when v <> "" -> v
+                | _ -> "test-" ^ name);
+            i := j + 1
+          end else begin
+            Buffer.add_char b url.[!i];
+            incr i
+          end
         done;
         Buffer.contents b in
       let named = ref 0 in
@@ -527,6 +536,7 @@ let () =
 let () =
   test "construction.a list option replaces its default" (fun () ->
       let client = Sdk_client.make (at_path (jo [
+          ("base", Str keyless_base);
           ("auth", auth_off ());
           ("allow", jo [("method", lst [Str "GET"])]);
           ("clean", jo [("values", lst [Str "zzvalue-q1w2e3"])])])) in

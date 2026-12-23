@@ -515,6 +515,7 @@ defmodule ProjectName.ConstructionTest do
       ProjectName.new(
         Omni.at_path(
           S.jm([
+            "base", @keyless_base,
             "auth", Omni.auth_off(),
             "allow", S.jm(["method", S.jt(["GET"])]),
             "clean", S.jm(["values", S.jt(["zzvalue-q1w2e3"])])
