@@ -879,16 +879,28 @@ describe("pipeline", function()
       assert.are.equal(want, auth_placed(credential_opts("K", nil, { auth = { prefix = "" } })))
     end)
 
-    it("an empty credential drops it", function()
-      assert.is_nil(auth_placed(credential_opts("", nil, { auth = { prefix = "Bearer" } }), "stale"))
+    -- Where no credential is placed, a header under the scheme's name is the
+    -- caller's and goes out; a query or cookie credential is dropped.
+    local function auth_left()
+      local cred = auth_credential()
+      if nil ~= cred and "headers" == cred.where and "" == cred.pair then
+        return "stale"
+      end
+      return nil
+    end
+
+    it("an empty credential places none", function()
+      assert.are.equal(auth_left(),
+        auth_placed(credential_opts("", nil, { auth = { prefix = "Bearer" } }), "stale"))
     end)
 
-    it("auth switched off drops the credential", function()
-      assert.is_nil(auth_placed(credential_opts("K", nil, { auth = { active = false } }), "stale"))
+    it("auth switched off places no credential", function()
+      assert.are.equal(auth_left(),
+        auth_placed(credential_opts("K", nil, { auth = { active = false } }), "stale"))
     end)
 
-    it("a missing credential option drops the credential", function()
-      assert.is_nil(auth_placed({ auth = { prefix = "Bearer" } }, "stale"))
+    it("a missing credential option places no credential", function()
+      assert.are.equal(auth_left(), auth_placed({ auth = { prefix = "Bearer" } }, "stale"))
     end)
 
     -- HTTP Basic joins the user with a password, which may be empty (RFC 7617):
@@ -899,7 +911,7 @@ describe("pipeline", function()
       assert.are.equal("Basic " .. base64("K:S"), auth_placed(credential_opts("K", "S", { auth = basic })))
       assert.are.equal("Basic " .. base64("K:"), auth_placed(credential_opts("K", nil, { auth = basic })))
       assert.are.equal("Basic " .. base64("K:"), auth_placed(credential_opts("K", "", { auth = basic })))
-      assert.is_nil(auth_placed(credential_opts("", "S", { auth = basic }), "stale"))
+      assert.are.equal("stale", auth_placed(credential_opts("", "S", { auth = basic }), "stale"))
     end)
   end)
 

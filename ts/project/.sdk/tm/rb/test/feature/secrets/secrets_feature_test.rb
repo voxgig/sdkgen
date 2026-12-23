@@ -148,6 +148,7 @@ class SecretsFeatureTest < Minitest::Test
           "redirect" => fetchdef["redirect"],
           "ctype" => headers["content-type"],
           "authz" => headers["authorization"],
+          "headers" => headers.dup,
         }
 
         if _istoken(fullurl)
@@ -358,7 +359,7 @@ class SecretsFeatureTest < Minitest::Test
   # the test is waiting for. Each op's own outcome is irrelevant (no seeded
   # data, a scripted response); an op the API does not define fails before
   # it reaches the transport, which is why several may need driving.
-  def drive_until(client, what)
+  def drive_until(client, what, ctrl = nil)
     entity_accessors(client).each do |accessor|
       ent = begin
         client.public_send(accessor)
@@ -369,7 +370,7 @@ class SecretsFeatureTest < Minitest::Test
       ["list", "load"].each do |opname|
         next unless ent.respond_to?(opname)
         begin
-          ent.public_send(opname)
+          ctrl.nil? ? ent.public_send(opname) : ent.public_send(opname, nil, ctrl)
         rescue StandardError
           # The op's own failure is not the assertion.
         end
@@ -1610,6 +1611,92 @@ class SecretsFeatureTest < Minitest::Test
 
     puts "secrets: auth off by #{by}: #{sent.length} request(s), " \
       "#{sent.count { |c| carries.call(c) }} credential(s), #{bought} token(s)"
+  end
+
+  # A call passing its own credential header sends that value, as the auth
+  # step leaves it, in either case of the name: the feature neither replaces
+  # nor removes it, whatever the chain resolves, and its refusal buys no token.
+  def test_the_calls_own_header_is_kept
+    skip("the credential travels in the #{CREDIN}, not a header") unless "header" == CREDIN
+    kept = 0
+    sent = 0
+    setenv("REFRESH_TOKEN", "OWNREFRESH01")
+    [CREDNAME, CREDNAME[0].upcase + CREDNAME[1..]].each do |spelled|
+      ["off", "empty", "resolved", "refused"].each do |chain|
+        wire = Wire.new
+        fopts = {}
+        if "resolved" == chain
+          setenv(CREDKEY, "CHAINKEY01")
+        elsif "refused" == chain
+          wire.apistatus = [401, 200]
+          fopts = { "name" => "refresh_token", "exchange" => { "active" => true } }
+        end
+        client = if "off" == chain
+          ProjectNameTestRunner.extended_client(keyed({
+            "base" => "http://secrets.test/api",
+            "system" => { "fetch" => wire.fetch },
+            "feature" => { "secrets" => { "active" => false } },
+          }))
+        else
+          secrets_client(wire, "feature" => secrets_opts(fopts))
+        end
+        drive_until(client, "reached the transport", { "headers" => { spelled => "OWN01" } }) do
+          0 < wire.api.length
+        end
+        clearenv(CREDKEY)
+
+        if "refused" == chain
+          assert_equal [1, 1], [wire.api.length, wire.token.length],
+            "header #{spelled}: a refusal of the call's own credential was retried"
+        end
+        wire.api.each do |call|
+          sent += 1
+          given = call["headers"].select { |key, _| CREDNAME == key.to_s.downcase }.values
+          assert_equal ["OWN01"], given,
+            "chain #{chain}, header #{spelled}: the call's own credential was not sent alone"
+          kept += 1
+        end
+      end
+    end
+    puts "\nsecrets: the call's own header kept on #{kept} of #{sent} request(s)"
+  ensure
+    clearenv(CREDKEY)
+    clearenv("REFRESH_TOKEN")
+  end
+
+  # Under a scheme that signs, the signature is the credential: the feature
+  # places no header of its own beside it, so the key goes out only in the
+  # signature's own header.
+  def test_a_signing_scheme_sends_the_key_in_the_signature_alone
+    scheme = ProjectNameTestRunner.scheme_of({}) || {}
+    skip("a client of these options does not sign") unless "hmac" == scheme["kind"]
+    wire = Wire.new
+    opts = ProjectNameTestRunner.signed(ProjectNameTestRunner.at_path(
+      ProjectNameTestRunner.credential("SIGNKEY01", "SIGNSECRET01", scheme).merge(
+        "base" => "http://secrets.test/api",
+        "system" => { "fetch" => wire.fetch },
+        "feature" => secrets_opts,
+      )))
+    client = with_secrets do |extend_it|
+      o = opts.dup
+      o["extend"] = [ProjectNameSecretsFeature.new] if extend_it
+      ProjectNameTestRunner.extended_client(o)
+    end
+    header = ProjectNameStruct.getpath(scheme, "hmac.header").to_s.downcase
+
+    drive_op(client, wire)
+
+    beside = 0
+    wire.api.each do |call|
+      assert call["headers"].any? { |key, _| header == key.to_s.downcase },
+        "the request carries no signature in #{header}"
+      call["headers"].each do |key, value|
+        lower = key.to_s.downcase
+        beside += 1 if header != lower && ("authorization" == lower || value.to_s.include?("SIGNKEY01"))
+      end
+    end
+    assert_equal 0, beside, "a header beside the signature carried the key"
+    puts "\nsecrets: signed #{wire.api.length} request(s) in #{header}, #{beside} credential header(s) beside it"
   end
 
   # With the feature active the auth step leaves no mark, since the

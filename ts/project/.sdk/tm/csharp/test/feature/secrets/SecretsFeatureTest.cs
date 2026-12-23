@@ -85,6 +85,7 @@ internal class WireCall
     public object? Redirect;
     public string ContentType = "";
     public string Authorization = "";
+    public Dictionary<string, object?> Headers = new();
 }
 
 // The recording transport: `system.fetch` for a LIVE client. It scripts one
@@ -126,6 +127,7 @@ internal class Wire
                 call.Values = string.Join("\n", headers.Values);
                 call.ContentType = headers.GetValueOrDefault("content-type") as string ?? "";
                 call.Authorization = headers.GetValueOrDefault("authorization") as string ?? "";
+                call.Headers = new Dictionary<string, object?>(headers);
             }
             if (fetchdef.TryGetValue("body", out var braw) && braw is string body)
             {
@@ -432,7 +434,8 @@ public class SecretsFeatureTest
     // not define fails BEFORE the transport, which is why several may need
     // driving. Entity names come from the SDK's own config, because this
     // file is a TEMPLATE and no project's entity names are known here.
-    private static void DriveEntityOpUntil(ProjectNameSDK client, string what, Func<bool> stop)
+    private static void DriveEntityOpUntil(ProjectNameSDK client, string what, Func<bool> stop,
+        Dictionary<string, object?>? ctrl = null)
     {
         var entities = SdkConfig.SharedConfig().GetValueOrDefault("entity")
             as Dictionary<string, object?> ?? new Dictionary<string, object?>();
@@ -484,7 +487,7 @@ public class SecretsFeatureTest
 
                 try
                 {
-                    op.Invoke(ent, new object?[] { null, null });
+                    op.Invoke(ent, new object?[] { null, ctrl });
                 }
                 catch (Exception ex)
                 {
@@ -2736,6 +2739,131 @@ public class SecretsFeatureTest
         Console.WriteLine("secrets: auth off by " + (declared ? "option" : "config") + ": " +
             sent.Count + " request(s), " + sent.Count(Carries) + " credential(s), " +
             bought + " token(s)");
+    }
+
+    // A call passing its own credential header sends that value, as
+    // PrepareAuth leaves it, in either case of the name: the feature neither
+    // replaces nor removes it, whatever the chain resolves, and its refusal
+    // buys no token.
+    [Fact]
+    public void TheCallsOwnHeaderIsKept()
+    {
+        if (SkippedWithoutAuth()) return;
+        if ("header" != CredIn)
+        {
+            Console.WriteLine("SKIP TheCallsOwnHeaderIsKept: the credential travels in the " + CredIn);
+            return;
+        }
+        var kept = 0;
+        var sent = 0;
+        foreach (var spelled in new[] { CredName, char.ToUpperInvariant(CredName[0]) + CredName.Substring(1) })
+        {
+            foreach (var chain in new[] { "off", "empty", "resolved", "refused" })
+            {
+                var w = new Wire();
+                var fopts = new Dictionary<string, object?>();
+                if ("refused" == chain)
+                {
+                    w.ApiStatus = new List<int> { 401, 200 };
+                    fopts["name"] = "refresh_token";
+                    fopts["exchange"] = new Dictionary<string, object?> { ["active"] = true };
+                }
+                Environment.SetEnvironmentVariable(CredEnv, "resolved" == chain ? "CHAINKEY01" : null);
+                Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", "OWNREFRESH01");
+                try
+                {
+                    var client = "off" != chain
+                        ? SecretsClient(w, new Dictionary<string, object?> { ["feature"] = SecretsOpts(fopts) })
+                        : TestRunner.ExtendedClient(Keyed(new Dictionary<string, object?>
+                        {
+                            ["base"] = SecretsBase,
+                            ["system"] = new Dictionary<string, object?>
+                            {
+                                ["fetch"] = (Func<string, Dictionary<string, object?>,
+                                    Dictionary<string, object?>>)w.Fetch,
+                            },
+                            ["feature"] = new Dictionary<string, object?>
+                            {
+                                ["secrets"] = new Dictionary<string, object?> { ["active"] = false },
+                            },
+                        }));
+                    DriveEntityOpUntil(client, "reached the transport", () => 0 < w.Api().Count,
+                        new Dictionary<string, object?>
+                        {
+                            ["headers"] = new Dictionary<string, object?> { [spelled] = "OWN01" },
+                        });
+                }
+                finally
+                {
+                    Environment.SetEnvironmentVariable(CredEnv, null);
+                    Environment.SetEnvironmentVariable(EnvPrefix + "REFRESH_TOKEN", null);
+                }
+                if ("refused" == chain)
+                {
+                    Assert.True(1 == w.Api().Count && 1 == w.Token().Count, "header " + spelled +
+                        ": a refusal of the call's own credential was retried: " + w.Report());
+                }
+                foreach (var call in w.Api())
+                {
+                    sent++;
+                    var given = call.Headers.Where(kv => CredName == kv.Key.ToLowerInvariant())
+                        .Select(kv => kv.Value as string).ToList();
+                    Assert.True(1 == given.Count && "OWN01" == given[0],
+                        "chain " + chain + ", header " + spelled +
+                        ": the call's own credential was not sent alone: " + string.Join(", ", given));
+                    kept++;
+                }
+            }
+        }
+        Console.WriteLine("secrets: the call's own header kept on " + kept + " of " + sent + " request(s)");
+    }
+
+    // Under a scheme that signs, the signature is the credential: the
+    // feature places no header of its own beside it, so the key goes out
+    // only in the signature's own header.
+    [Fact]
+    public void ASigningSchemeSendsTheKeyInTheSignatureAlone()
+    {
+        if (SkippedWithoutAuth()) return;
+        var scheme = TestRunner.SchemeOf(null);
+        if (!"hmac".Equals(StructUtils.GetProp(scheme, "kind")))
+        {
+            Console.WriteLine("SKIP ASigningSchemeSendsTheKeyInTheSignatureAlone: a client of these options does not sign");
+            return;
+        }
+        var w = new Wire();
+        var client = WithSecrets(extend =>
+        {
+            var opts = TestRunner.Credential("SIGNKEY01", "SIGNSECRET01", scheme);
+            opts["base"] = SecretsBase;
+            opts["system"] = new Dictionary<string, object?>
+            {
+                ["fetch"] = (Func<string, Dictionary<string, object?>,
+                    Dictionary<string, object?>>)w.Fetch,
+            };
+            opts["feature"] = SecretsOpts(null);
+            if (extend)
+            {
+                opts["extend"] = new List<object?> { new SecretsFeature() };
+            }
+            return TestRunner.ExtendedClient(TestRunner.Signed(TestRunner.AtPath(opts)));
+        });
+        var header = (StructUtils.GetPath(scheme, StructUtils.Jt("hmac", "header")) as string ?? "")
+            .ToLowerInvariant();
+
+        DriveEntityOp(client, w);
+
+        var beside = 0;
+        foreach (var call in w.Api())
+        {
+            Assert.True(call.Headers.Keys.Any(key => header == key.ToLowerInvariant()),
+                "the request carries no signature in " + header);
+            beside += call.Headers.Count(kv => header != kv.Key.ToLowerInvariant() &&
+                ("authorization" == kv.Key.ToLowerInvariant() || (kv.Value as string ?? "").Contains("SIGNKEY01")));
+        }
+        Assert.Equal(0, beside);
+        Console.WriteLine("secrets: signed " + w.Api().Count + " request(s) in " + header + ", " +
+            beside + " credential header(s) beside it");
     }
 
     // With the feature active the auth step leaves no mark, since the

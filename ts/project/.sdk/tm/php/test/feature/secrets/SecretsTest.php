@@ -143,6 +143,7 @@ class ProjectNameSecretsWire
             'redirect' => $fetchdef['redirect'] ?? null,
             'ctype' => $headers['content-type'] ?? null,
             'authz' => $headers['authorization'] ?? null,
+            'headers' => $headers,
         ];
 
         if ($this->istoken($fullurl)) {
@@ -393,7 +394,8 @@ class ProjectNameSecretsTest extends TestCase
     // seeded data, a scripted response); an op the API does not define fails
     // before it reaches the transport, which is why several may need
     // driving.
-    private function driveUntil($client, string $what, callable $stop, ?callable $onError = null): void
+    private function driveUntil($client, string $what, callable $stop, ?callable $onError = null,
+        ?array $ctrl = null): void
     {
         foreach ($this->entityAccessors($client) as $accessor) {
             try {
@@ -406,7 +408,7 @@ class ProjectNameSecretsTest extends TestCase
                     continue;
                 }
                 try {
-                    $ent->$opname();
+                    null === $ctrl ? $ent->$opname() : $ent->$opname(null, $ctrl);
                 } catch (\Throwable $e) {
                     // The op's own failure is not the assertion unless observed.
                     if ($onError !== null) {
@@ -1748,6 +1750,106 @@ ROUTER;
 
         print("\nsecrets: auth off by " . $by . ': ' . count($sent) . ' request(s), ' .
             count(array_filter($sent, $carries)) . ' credential(s), ' . $bought . " token(s)\n");
+    }
+
+    // A call passing its own credential header sends that value, as the auth
+    // step leaves it, in either case of the name: the feature neither replaces
+    // nor removes it, whatever the chain resolves, and its refusal buys no token.
+    public function testTheCallsOwnHeaderIsKept(): void
+    {
+        if ('header' !== ProjectNameSecretsWire::credin()) {
+            $this->markTestSkipped('the credential travels in the ' .
+                ProjectNameSecretsWire::credin() . ', not a header');
+        }
+        $name = ProjectNameSecretsWire::credname();
+        $kept = 0;
+        $sent = 0;
+        $this->setenv('REFRESH_TOKEN', 'OWNREFRESH01');
+        foreach ([$name, ucfirst($name)] as $spelled) {
+            foreach (['off', 'empty', 'resolved', 'refused'] as $chain) {
+                $wire = new ProjectNameSecretsWire();
+                $fopts = [];
+                if ('resolved' === $chain) {
+                    $this->setenv(self::credkey(), 'CHAINKEY01');
+                } elseif ('refused' === $chain) {
+                    $wire->apistatus = [401, 200];
+                    $fopts = ['name' => 'refresh_token', 'exchange' => ['active' => true]];
+                }
+                $client = 'off' !== $chain
+                    ? $this->secretsClient($wire, ['feature' => $this->secretsOpts($fopts)])
+                    : ProjectNameTestRunner::extendedClient(self::keyed([
+                        'base' => 'http://secrets.test/api',
+                        'system' => ['fetch' => $wire->fetch()],
+                        'feature' => ['secrets' => ['active' => false]],
+                    ]));
+                $this->driveUntil($client, 'reached the transport',
+                    fn() => 0 < count($wire->api()), null, ['headers' => [$spelled => 'OWN01']]);
+                $this->clearenv(self::credkey());
+
+                if ('refused' === $chain) {
+                    $this->assertSame([1, 1], [count($wire->api()), count($wire->token())],
+                        'header ' . $spelled . ": a refusal of the call's own credential was retried");
+                }
+                foreach ($wire->api() as $call) {
+                    $sent++;
+                    $given = [];
+                    foreach ($call['headers'] as $key => $value) {
+                        if ($name === strtolower((string) $key)) {
+                            $given[] = $value;
+                        }
+                    }
+                    $this->assertSame(['OWN01'], $given, 'chain ' . $chain . ', header ' . $spelled .
+                        ": the call's own credential was not sent alone");
+                    $kept++;
+                }
+            }
+        }
+        print("\nsecrets: the call's own header kept on " . $kept . ' of ' . $sent . " request(s)\n");
+    }
+
+    // Under a scheme that signs, the signature is the credential: the feature
+    // places no header of its own beside it, so the key goes out only in the
+    // signature's own header.
+    public function testASigningSchemeSendsTheKeyInTheSignatureAlone(): void
+    {
+        $scheme = ProjectNameTestRunner::schemeOf([]);
+        if ('hmac' !== ($scheme['kind'] ?? null)) {
+            $this->markTestSkipped('a client of these options does not sign');
+        }
+        $wire = new ProjectNameSecretsWire();
+        $opts = ProjectNameTestRunner::signed(ProjectNameTestRunner::atPath(array_merge(
+            ProjectNameTestRunner::credential('SIGNKEY01', 'SIGNSECRET01', $scheme), [
+                'base' => 'http://secrets.test/api',
+                'system' => ['fetch' => $wire->fetch()],
+                'feature' => $this->secretsOpts(),
+            ])));
+        $client = $this->withSecrets(function (bool $adopt) use ($opts) {
+            if ($adopt) {
+                $opts['extend'] = [new ProjectNameSecretsFeature()];
+            }
+            return ProjectNameTestRunner::extendedClient($opts);
+        });
+        $header = strtolower((string) ($scheme['hmac']['header'] ?? ''));
+
+        $this->driveOp($client, $wire);
+
+        $beside = 0;
+        foreach ($wire->api() as $call) {
+            $signed = false;
+            foreach ($call['headers'] as $key => $value) {
+                $lower = strtolower((string) $key);
+                if ($header === $lower) {
+                    $signed = true;
+                } elseif ('authorization' === $lower ||
+                    str_contains(is_scalar($value) ? (string) $value : '', 'SIGNKEY01')) {
+                    $beside++;
+                }
+            }
+            $this->assertTrue($signed, 'the request carries no signature in ' . $header);
+        }
+        $this->assertSame(0, $beside, 'a header beside the signature carried the key');
+        print("\nsecrets: signed " . count($wire->api()) . ' request(s) in ' . $header . ', ' .
+            $beside . " credential header(s) beside it\n");
     }
 
     // With the feature active the auth step leaves no mark, since the

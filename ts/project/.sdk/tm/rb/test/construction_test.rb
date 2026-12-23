@@ -226,10 +226,10 @@ class ConstructionTest < Minitest::Test
     skip("keyless: skipped, the first scheme signs, which the hmac feature does") if "hmac" == scheme["kind"]
     skip("keyless: skipped, this SDK's config sets a credential") if KEYED
 
-    # What the transport was given last, by lower-cased name.
+    # The headers the transport was given last, as spelled.
     given = {}
     fetcher = lambda do |_ctx, _fullurl, fetchdef|
-      given = ((fetchdef || {})["headers"] || {}).to_h { |k, v| [k.to_s.downcase, v.to_s] }
+      given = ((fetchdef || {})["headers"] || {}).to_h { |k, v| [k.to_s, v.to_s] }
       [{ "status" => 401, "statusText" => "Unauthorized", "headers" => { "content-type" => "application/json" },
          "json" => -> { {} }, "body" => "{}" }, nil]
     end
@@ -264,13 +264,16 @@ class ConstructionTest < Minitest::Test
       assert_equal "#{bare}: auth is switched off for this client", answer.call({ "auth" => OFF })
       puts "keyless: 401 with auth off says so"
     end
-    keyed = answer.call(needs.empty? ? RUNNER.credential("k1") : holding(needs, "k1"))
+    keys = needs.empty? ? RUNNER.credential("k1") : holding(needs, "k1")
+    keyed = answer.call(keys)
     assert_equal bare, keyed
     puts "keyless: 401 with a credential reads #{keyed}"
     return unless credential.empty?
 
-    # The caller's own header under the scheme's name, its first letter upper
-    # case: where it went out, the refusal names no option.
+    # The caller's own header under the scheme's name, in lower case and with
+    # its first letter upper case: it goes out where the client places no
+    # credential and gives way to the one it places, the transport is given one
+    # spelling, and the refusal names no option.
     auth = scheme["auth"].is_a?(Hash) ? scheme["auth"] : (options["auth"] || {})
     # The config omits the name where it is the default.
     lower = auth["name"].is_a?(String) ? auth["name"].downcase : (needs.empty? ? "" : "authorization")
@@ -279,21 +282,24 @@ class ConstructionTest < Minitest::Test
       puts "keyless: 401 with the caller's own header: none, the scheme places no header"
       return
     end
-    own = lower[0].upcase + lower[1..]
-    sent = read = removed = 0
-    [{}, { "auth" => OFF }].each do |off|
-      said = answer.call({ "headers" => { own => "OWN01" } }.merge(off))
-      if "OWN01" == given[lower]
-        sent += 1
-        assert_equal bare, said, "#{own} went out, yet the refusal reads: #{said}"
+    sent = replaced = read = 0
+    [lower, lower[0].upcase + lower[1..]].each do |own|
+      [{}, { "auth" => OFF }, keys].each_with_index do |opts, shape|
+        said = answer.call({ "headers" => { own => "OWN01" } }.merge(opts))
+        values = given.select { |k, _| lower == k.downcase }.values
+        assert_equal 1, values.length, "#{own}, shape #{shape}: #{given}"
+        if 2 == shape
+          refute_equal "OWN01", values[0], "#{own} was not replaced by the credential"
+          replaced += 1
+        else
+          assert_equal "OWN01", values[0], "#{own}, shape #{shape}: #{given}"
+          sent += 1
+        end
+        assert_equal bare, said, "#{own}, shape #{shape}: #{said}"
         read += 1
-      else
-        removed += 1
-        assert(needs.empty? || said.start_with?("#{bare}: "), said)
       end
     end
-    puts "keyless: 401 with the caller's own header: sent #{sent}, bare #{read}" \
-      "#{removed.positive? ? ", removed #{removed}" : ""}"
+    puts "keyless: 401 with the caller's own header: sent #{sent}, replaced #{replaced}, bare #{read}"
   end
 
   # A client that records each request it sends, by its URL and the probe

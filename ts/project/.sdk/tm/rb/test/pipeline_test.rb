@@ -841,16 +841,27 @@ class PipelineTest < Minitest::Test
     assert_equal found["pair"] + auth_sent("K"), placed
   end
 
-  def test_prepare_auth_an_empty_credential_drops_it
-    assert_nil auth_placed(cred("").merge("auth" => { "prefix" => "Bearer" }), "stale")
+  # Where no credential is placed, a header under the scheme's name is the
+  # caller's and goes out; a query or cookie credential is dropped.
+  def assert_left(placed)
+    found = auth_credential
+    if !found.nil? && "headers" == found["where"] && "" == found["pair"]
+      assert_equal "stale", placed
+    else
+      assert_nil placed
+    end
   end
 
-  def test_prepare_auth_auth_switched_off_drops_the_credential
-    assert_nil auth_placed(cred("K").merge("auth" => { "active" => false }), "stale")
+  def test_prepare_auth_an_empty_credential_places_none
+    assert_left auth_placed(cred("").merge("auth" => { "prefix" => "Bearer" }), "stale")
   end
 
-  def test_prepare_auth_a_missing_credential_option_drops_the_credential
-    assert_nil auth_placed({ "auth" => { "prefix" => "Bearer" } }, "stale")
+  def test_prepare_auth_auth_switched_off_places_no_credential
+    assert_left auth_placed(cred("K").merge("auth" => { "active" => false }), "stale")
+  end
+
+  def test_prepare_auth_a_missing_credential_option_places_no_credential
+    assert_left auth_placed({ "auth" => { "prefix" => "Bearer" } }, "stale")
   end
 
   # HTTP Basic joins the user with a password, which may be empty (RFC 7617):
@@ -864,7 +875,7 @@ class PipelineTest < Minitest::Test
     assert_equal "Basic #{b64("K:S")}", auth_placed(cred("K", "S").merge(basic))
     assert_equal "Basic #{b64("K:")}", auth_placed(cred("K").merge(basic))
     assert_equal "Basic #{b64("K:")}", auth_placed(cred("K", "").merge(basic))
-    assert_nil auth_placed(cred("", "S").merge(basic), "stale")
+    assert_equal "stale", auth_placed(cred("", "S").merge(basic), "stale")
   end
 
 

@@ -338,12 +338,12 @@ class ConstructionTest extends TestCase
             $this->markTestSkipped("keyless: skipped, this SDK's config sets a credential");
         }
 
-        // What the transport was given last, by lower-cased name.
+        // The headers the transport was given last, as spelled.
         $given = [];
         $fetcher = function ($ctx, $fullurl, $fetchdef) use (&$given) {
             $given = [];
             foreach ((array)($fetchdef['headers'] ?? []) as $k => $v) {
-                $given[strtolower((string)$k)] = (string)$v;
+                $given[(string)$k] = (string)$v;
             }
             return [['status' => 401, 'statusText' => 'Unauthorized',
                 'headers' => ['content-type' => 'application/json'],
@@ -387,15 +387,18 @@ class ConstructionTest extends TestCase
                 $answer(['auth' => self::OFF]));
             fwrite(STDERR, "keyless: 401 with auth off says so\n");
         }
-        $keyed = $answer(0 < count($needs) ? self::holding($needs, 'k1') : Runner::credential('k1'));
+        $keys = 0 < count($needs) ? self::holding($needs, 'k1') : Runner::credential('k1');
+        $keyed = $answer($keys);
         $this->assertSame($bare, $keyed);
         fwrite(STDERR, 'keyless: 401 with a credential reads ' . $keyed . "\n");
         if (0 < count($credential)) {
             return;
         }
 
-        // The caller's own header under the scheme's name, its first letter upper
-        // case: where it went out, the refusal names no option.
+        // The caller's own header under the scheme's name, in lower case and with
+        // its first letter upper case: it goes out where the client places no
+        // credential and gives way to the one it places, the transport is given
+        // one spelling, and the refusal names no option.
         $auth = is_array($scheme['auth'] ?? null) ? $scheme['auth']
             : (is_array($options['auth'] ?? null) ? $options['auth'] : []);
         // The config omits the name where it is the default.
@@ -405,21 +408,30 @@ class ConstructionTest extends TestCase
             fwrite(STDERR, "keyless: 401 with the caller's own header: none, the scheme places no header\n");
             return;
         }
-        $own = ucfirst($lower);
-        $sent = $read = $removed = 0;
-        foreach ([[], ['auth' => self::OFF]] as $off) {
-            $said = $answer(array_merge(['headers' => [$own => 'OWN01']], $off));
-            if ('OWN01' === ($given[$lower] ?? null)) {
-                $sent++;
-                $this->assertSame($bare, $said, $own . ' went out, yet the refusal reads: ' . $said);
+        $sent = $replaced = $read = 0;
+        foreach ([$lower, ucfirst($lower)] as $own) {
+            foreach ([[], ['auth' => self::OFF], $keys] as $shape => $opts) {
+                $said = $answer(array_merge(['headers' => [$own => 'OWN01']], $opts));
+                $values = [];
+                foreach ($given as $k => $v) {
+                    if ($lower === strtolower((string)$k)) {
+                        $values[] = $v;
+                    }
+                }
+                $this->assertCount(1, $values, $own . ', shape ' . $shape . ': ' . json_encode($given));
+                if (2 === $shape) {
+                    $this->assertNotSame('OWN01', $values[0], $own . ' was not replaced by the credential');
+                    $replaced++;
+                } else {
+                    $this->assertSame('OWN01', $values[0], $own . ', shape ' . $shape . ': ' . json_encode($given));
+                    $sent++;
+                }
+                $this->assertSame($bare, $said, $own . ', shape ' . $shape . ': ' . $said);
                 $read++;
-            } else {
-                $removed++;
-                $this->assertTrue(0 === count($needs) || str_starts_with($said, $bare . ': '), $said);
             }
         }
-        fwrite(STDERR, "keyless: 401 with the caller's own header: sent " . $sent . ', bare ' . $read
-            . (0 < $removed ? ', removed ' . $removed : '') . "\n");
+        fwrite(STDERR, "keyless: 401 with the caller's own header: sent " . $sent . ', replaced ' . $replaced
+            . ', bare ' . $read . "\n");
     }
 
     // The client reads its options once, at construction, from a map of its

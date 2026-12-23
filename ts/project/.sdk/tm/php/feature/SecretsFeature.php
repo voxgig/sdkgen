@@ -6,6 +6,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/BaseFeature.php';
 require_once __DIR__ . '/../utility/Fetcher.php';
 require_once __DIR__ . '/../utility/Option.php';
+require_once __DIR__ . '/../utility/Param.php';
 require_once __DIR__ . '/../utility/PrepareHeaders.php';
 require_once __DIR__ . '/secrets/sekreto/src/Sekreto.php';
 
@@ -356,14 +357,16 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         $this->renew();
 
         // Inject the resolved credential into THIS request, where
-        // prepare_auth placed it, from the same options auth.prefix so the
-        // two cannot drift. An EMPTY credential removes it: with the feature
-        // active the chain is the authority, and an uncached miss after an
-        // earlier hit (a revoked secret) must stop transmitting the value the
-        // previous hit put there.
-        $url = $this->inject($url, $fetchdef, $this->cred);
+        // prepare_auth places it, from the same options auth.prefix so the
+        // two cannot drift. A call that passes its own credential header
+        // sends that, as prepare_auth leaves it, and buys nothing on its
+        // refusal.
+        $own = $this->own($ctx);
+        if (!$own) {
+            $url = $this->inject($url, $fetchdef, $this->cred);
+        }
 
-        if (null === $this->exchange) {
+        if (null === $this->exchange || $own) {
             return $inner($ctx, $url, $fetchdef);
         }
 
@@ -753,6 +756,10 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
     // returns, or the cookie.
     private function inject(string $url, array &$fetchdef, string $token): string
     {
+        if ($this->signs()) {
+            return $url;
+        }
+
         if ('header' !== $this->where) {
             $name = self::str($this->opt('auth.name'), $this->credname);
             $value = $this->authon() && '' !== $token ? $token : null;
@@ -780,17 +787,13 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
             return $url;
         }
 
-        // The header prepare_auth writes: auth.name, lower-cased.
-        $name = $this->opt('auth.name');
-        $name = is_string($name) && '' !== $name
-            ? strtolower($name) : 'authorization';
-
-        // Suppressed auth means NO header, the same answer prepare_auth
-        // gives - and so does an empty credential.
+        // As prepare_auth: with auth off, or nothing to place, the headers
+        // go as they are.
         if (!$this->authon() || '' === $token) {
-            unset($fetchdef['headers'][$name]);
             return $url;
         }
+
+        $name = $this->headername();
 
         $value = $this->basic ? $this->pair($token) : $token;
 
@@ -799,10 +802,54 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
             $prefix = '';
         }
 
+        // The credential replaces a header of either name, whatever its
+        // case, as prepare_auth's does.
+        $declared = strtolower($this->credname);
+        foreach (array_keys($fetchdef['headers']) as $key) {
+            $lower = strtolower((string) $key);
+            if ($key !== $name && ($lower === $name || $lower === $declared)) {
+                unset($fetchdef['headers'][$key]);
+            }
+        }
+
         // Empty prefix (raw apiKey credential) must not add a leading space.
         $fetchdef['headers'][$name] = '' === $prefix
             ? $value : $prefix . ' ' . $value;
         return $url;
+    }
+
+    // The header prepare_auth writes: auth.name, or the declared name, lower-cased.
+    private function headername(): string
+    {
+        return strtolower(self::str($this->opt('auth.name'), $this->credname));
+    }
+
+    // prepare_auth's first exit: the call passes the credential header
+    // itself, under the declared or the run-time name, in any case.
+    private function own(ProjectNameContext $ctx): bool
+    {
+        if ('header' !== $this->where) {
+            return false;
+        }
+        $named = [strtolower($this->credname), $this->headername()];
+        foreach (ProjectNameParam::callArgs($ctx, 'header') as [$_n, $wire, $val]) {
+            if (null !== $val && in_array(strtolower($wire), $named, true)) {
+                return true;
+            }
+        }
+        foreach ($ctx->ctrl->headers ?? [] as $key => $val) {
+            if (null !== $val && in_array(strtolower((string) $key), $named, true)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // prepare_auth's other exit: a signing scheme's credential is the
+    // signature the hmac feature writes on each attempt.
+    private function signs(): bool
+    {
+        return 'hmac' === (ProjectNameOption::authSchemeOf($this->rootctx)['kind'] ?? null);
     }
 
     // prepare_auth's decision: auth the config declares, not switched off by the caller.

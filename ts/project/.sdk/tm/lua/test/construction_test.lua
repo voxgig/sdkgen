@@ -456,12 +456,12 @@ describe("construction", function()
       return
     end
 
-    -- What the transport was given last, by lower-cased name.
+    -- The headers the transport was given last, as spelled.
     local given = {}
     local fetcher = function(_ctx, _fullurl, fetchdef)
       given = {}
       for k, v in pairs((fetchdef or {}).headers or {}) do
-        given[string.lower(tostring(k))] = tostring(v)
+        given[tostring(k)] = tostring(v)
       end
       return { status = 401, statusText = "Unauthorized", headers = { ["content-type"] = "application/json" },
         json = function() return {} end, body = "{}" }, nil
@@ -504,15 +504,18 @@ describe("construction", function()
       assert.are.equal(bare .. ": auth is switched off for this client", answer(off()))
       print("keyless: 401 with auth off says so")
     end
-    local keyed = answer(#needs > 0 and holding(needs, "k1") or runner.credential("k1"))
+    local keys = #needs > 0 and holding(needs, "k1") or runner.credential("k1")
+    local keyed = answer(keys)
     assert.are.equal(bare, keyed)
     print("keyless: 401 with a credential reads " .. keyed)
     if #credential > 0 then
       return
     end
 
-    -- The caller's own header under the scheme's name, its first letter upper
-    -- case: where it went out, the refusal names no option.
+    -- The caller's own header under the scheme's name, in lower case and with
+    -- its first letter upper case: it goes out where the client places no
+    -- credential and gives way to the one it places, the transport is given
+    -- one spelling, and the refusal names no option.
     local auth = type(scheme.auth) == "table" and scheme.auth
       or (type(options.auth) == "table" and options.auth or {})
     -- The config omits the name where it is the default.
@@ -522,21 +525,30 @@ describe("construction", function()
       print("keyless: 401 with the caller's own header: none, the scheme places no header")
       return
     end
-    local own = string.upper(lower:sub(1, 1)) .. lower:sub(2)
-    local sent, read, removed = 0, 0, 0
-    for _, switch in ipairs({ {}, off() }) do
-      local said = answer(with({ headers = { [own] = "OWN01" } }, switch))
-      if given[lower] == "OWN01" then
-        sent = sent + 1
-        assert.are.equal(bare, said, own .. " went out, yet the refusal reads: " .. said)
+    local sent, replaced, read = 0, 0, 0
+    for _, own in ipairs({ lower, string.upper(lower:sub(1, 1)) .. lower:sub(2) }) do
+      for shape, set in ipairs({ {}, off(), keys }) do
+        local said = answer(with({ headers = { [own] = "OWN01" } }, set))
+        local values = {}
+        for k, v in pairs(given) do
+          if string.lower(k) == lower then
+            values[#values + 1] = v
+          end
+        end
+        assert.are.equal(1, #values, own .. ", shape " .. shape .. ": not given in one spelling")
+        if shape == 3 then
+          assert.are_not.equal("OWN01", values[1], own .. " was not replaced by the credential")
+          replaced = replaced + 1
+        else
+          assert.are.equal("OWN01", values[1], own .. ", shape " .. shape .. " did not go out")
+          sent = sent + 1
+        end
+        assert.are.equal(bare, said, own .. ", shape " .. shape .. ": " .. said)
         read = read + 1
-      else
-        removed = removed + 1
-        assert.is_true(#needs == 0 or said:find(bare .. ": ", 1, true) == 1, said)
       end
     end
-    print("keyless: 401 with the caller's own header: sent " .. sent .. ", bare " .. read ..
-      (removed > 0 and ", removed " .. removed or ""))
+    print("keyless: 401 with the caller's own header: sent " .. sent .. ", replaced " .. replaced ..
+      ", bare " .. read)
   end)
 
 

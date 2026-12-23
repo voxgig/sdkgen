@@ -214,7 +214,7 @@ public class ConstructionTest
             return;
         }
 
-        // What the transport was given last, by lower-cased name.
+        // The headers the transport was given last, as spelled.
         var given = new Dictionary<string, string>();
         var fetcher = (Context _, string _, Dictionary<string, object?> fetchdef) =>
         {
@@ -223,7 +223,7 @@ public class ConstructionTest
             {
                 foreach (var header in headers)
                 {
-                    given[header.Key.ToLowerInvariant()] = Convert.ToString(header.Value) ?? "";
+                    given[header.Key] = Convert.ToString(header.Value) ?? "";
                 }
             }
             return (object?)new Dictionary<string, object?>
@@ -283,7 +283,8 @@ public class ConstructionTest
                 Answer(new Dictionary<string, object?> { ["auth"] = Off() }));
             Console.WriteLine("keyless: 401 with auth off says so");
         }
-        var keyed = Answer(0 < needs.Count ? Holding(needs, "k1") : TestRunner.Credential("k1"));
+        var keys = 0 < needs.Count ? Holding(needs, "k1") : TestRunner.Credential("k1");
+        var keyed = Answer(keys);
         Assert.Equal(bare, keyed);
         Console.WriteLine("keyless: 401 with a credential reads " + keyed);
         if (0 < credential.Count)
@@ -291,8 +292,10 @@ public class ConstructionTest
             return;
         }
 
-        // The caller's own header under the scheme's name, its first letter upper
-        // case: where it went out, the refusal names no option.
+        // The caller's own header under the scheme's name, in lower case and with
+        // its first letter upper case: it goes out where the client places no
+        // credential and gives way to the one it places, the transport is given
+        // one spelling, and the refusal names no option.
         var auth = (scheme != null && scheme.TryGetValue("auth", out var araw) &&
                 araw is Dictionary<string, object?> a ? a : null)
             ?? (options.TryGetValue("auth", out var oaraw) && oaraw is Dictionary<string, object?> oa ? oa : null)
@@ -305,33 +308,36 @@ public class ConstructionTest
             Console.WriteLine("keyless: 401 with the caller's own header: none, the scheme places no header");
             return;
         }
-        var own = lower.Substring(0, 1).ToUpperInvariant() + lower.Substring(1);
-        int sent = 0, read = 0, removed = 0;
-        foreach (var off in new[] { false, true })
+        int sent = 0, replaced = 0, read = 0;
+        foreach (var own in new[] { lower, lower.Substring(0, 1).ToUpperInvariant() + lower.Substring(1) })
         {
-            var set = new Dictionary<string, object?>
+            for (var shape = 0; shape < 3; shape++)
             {
-                ["headers"] = new Dictionary<string, object?> { [own] = "OWN01" },
-            };
-            if (off)
-            {
-                set["auth"] = Off();
-            }
-            var said = Answer(set);
-            if ("OWN01" == given.GetValueOrDefault(lower))
-            {
-                sent++;
-                Assert.True(bare == said, own + " went out, yet the refusal reads: " + said);
+                var set = 2 == shape ? new Dictionary<string, object?>(keys) : new Dictionary<string, object?>();
+                set["headers"] = new Dictionary<string, object?> { [own] = "OWN01" };
+                if (1 == shape)
+                {
+                    set["auth"] = Off();
+                }
+                var said = Answer(set);
+                var values = given.Where(kv => lower == kv.Key.ToLowerInvariant()).Select(kv => kv.Value).ToList();
+                Assert.True(1 == values.Count, own + ", shape " + shape + ": " + string.Join(", ", given.Keys));
+                if (2 == shape)
+                {
+                    Assert.True("OWN01" != values[0], own + " was not replaced by the credential");
+                    replaced++;
+                }
+                else
+                {
+                    Assert.True("OWN01" == values[0], own + ", shape " + shape + " did not go out");
+                    sent++;
+                }
+                Assert.True(bare == said, own + ", shape " + shape + ": " + said);
                 read++;
             }
-            else
-            {
-                removed++;
-                Assert.True(0 == needs.Count || said.StartsWith(bare + ": "), said);
-            }
         }
-        Console.WriteLine("keyless: 401 with the caller's own header: sent " + sent + ", bare " + read
-            + (0 < removed ? ", removed " + removed : ""));
+        Console.WriteLine("keyless: 401 with the caller's own header: sent " + sent + ", replaced " + replaced
+            + ", bare " + read);
     }
 
     // Where the model moves or retires an option, a caller setting it at its

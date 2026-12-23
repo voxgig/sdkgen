@@ -108,11 +108,7 @@ ${clear(spec.where, 'self::' + credConst(spec.where))}            self::credenti
         $scheme = ${Name}Option::authSchemeOf($ctx);
 ${signedBlock(spec)}
         $name = self::authName($ctx);
-
-        // A credential left under the declared name would travel beside the renamed one.
-        if ($name !== self::${credConst(spec.where)}) {
-${clear(spec.where, 'self::' + credConst(spec.where))}        }
-
+${renamed(spec)}
         $cred = ${Name}Option::slotOption($ctx, $scheme);
 ${basicBlock(spec)}${placeBlock(spec)}
         self::credentialMark($ctx, $sent);
@@ -156,6 +152,29 @@ function ownHeader(spec: AuthSpec): string {
 }
 
 
+// A header placement drops the declared name as it writes the renamed one.
+function renamed(spec: AuthSpec): string {
+  return 'header' === spec.where ? '' : `
+        // A credential left under the declared name would travel beside the renamed one.
+        if ($name !== self::${credConst(spec.where)}) {
+${clear(spec.where, 'self::' + credConst(spec.where))}        }
+`
+}
+
+
+// The credential placed replaces the caller's header under either name,
+// whatever its case, so the request carries one spelling.
+function unspell(indent: number): string {
+  const i = ' '.repeat(indent)
+  return `${i}foreach (array_keys($headers) as $key) {
+${i}    if ($key !== $name && in_array(strtolower((string) $key), $named, true)) {
+${i}        unset($headers[$key]);
+${i}    }
+${i}}
+`
+}
+
+
 // The hmac feature writes a signing scheme's credential on each attempt.
 function signedBlock(spec: AuthSpec): string {
   return !spec.signed ? '' : `
@@ -190,12 +209,13 @@ ${cookieConst}`
 
 
 // A spec reaching prepare_auth may already carry the credential pair, and
-// leaving it sends a withdrawn credential.
+// leaving it sends a withdrawn credential. A header under the scheme's name
+// is the caller's, and goes out.
 function clear(where: string, name: string): string {
   if ('cookie' === where) {
     return `            self::applyCookie($headers, ${name}, null);\n`
   }
-  return `            unset($${bagVar(where)}[${name}]);\n`
+  return 'header' === where ? '' : `            unset($${bagVar(where)}[${name}]);\n`
 }
 
 
@@ -218,8 +238,8 @@ function authName(spec: AuthSpec): string {
 function credentialMark(spec: AuthSpec): string {
   const header = 'header' === spec.where
   return (!header ? '' : `
-    // A header the caller set under the scheme's name in another case is not
-    // cleared, and goes out.
+    // A header the caller set under the scheme's name, in any case, goes out
+    // where no credential is placed, and is replaced where one is.
     private static function ownSpelled(${spec.Name}Context $ctx, ?array $headers): bool
     {
         $named = [self::HEADER_AUTH, self::authName($ctx)];
@@ -312,15 +332,13 @@ function basicBlock(spec: AuthSpec): string {
             $cred_val = is_string($cred) ? $cred : '';
             $secret_val = is_string($secret) ? $secret : '';
 
-            if ($cred_val === '') {
-                unset($headers[$name]);
-            } else {
+            if ($cred_val !== '') {
                 $auth_prefix = ${spec.Name}Option::option($ctx, ${spec.Name}Option::entry('auth.prefix')) ?? '';
                 $b64 = base64_encode("{$cred_val}:{$secret_val}");
                 // The joined, encoded pair is a wire form neither credential's
                 // own registration covers.
                 ($ctx->utility->clean_add)($ctx, $b64);
-                $headers[$name] = $auth_prefix === ''
+${unspell(16)}                $headers[$name] = $auth_prefix === ''
                     ? $b64 : "{$auth_prefix} {$b64}";
             }
 
@@ -368,12 +386,11 @@ function placeBlock(spec: AuthSpec): string {
         if ($sent) {
             $auth_prefix = ${spec.Name}Option::option($ctx, ${spec.Name}Option::entry('auth.prefix')) ?? '';
             $cred_val = is_string($cred) ? $cred : '';
-            // Empty prefix (raw apiKey credential) must not add a leading space.
+${'header' === spec.where ? unspell(12) : ''}            // Empty prefix (raw apiKey credential) must not add a leading space.
             $headers[$name] = $auth_prefix === ''
                 ? $cred_val : "{$auth_prefix} {$cred_val}";
-        } else {
-            unset($headers[$name]);
-        }
+        }${'header' === spec.where ? '' : ` else {
+${clear(spec.where, '$name')}        }`}
 `
 }
 

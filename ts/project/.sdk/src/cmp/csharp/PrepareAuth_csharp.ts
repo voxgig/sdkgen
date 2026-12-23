@@ -90,11 +90,7 @@ function renderHeader(Name: string, cred: string, basic: boolean, signed: boolea
             var pass = SdkOption.SlotOption(ctx, scheme, "pass");
             var none = cred == null || (cred is string userStr && userStr == "");
 
-            if (none)
-            {
-                headers.Remove(name);
-            }
-            else
+            if (!none)
             {
                 var basicPrefix = "";
                 if (SdkOption.Option(ctx, SdkOption.OPTION["auth.prefix"]) is string bp)
@@ -106,7 +102,7 @@ function renderHeader(Name: string, cred: string, basic: boolean, signed: boolea
                 // The joined, encoded pair is a wire form neither credential's
                 // own registration covers.
                 ctx.Utility!.CleanAdd(ctx, b64);
-                headers[name] = basicPrefix == ""
+${unspell(16)}                headers[name] = basicPrefix == ""
                     ? b64
                     : basicPrefix + " " + b64;
             }
@@ -169,30 +165,19 @@ ${authName('HeaderAuth', true)}
         // A client with auth switched off sends no credential.
         if (SdkOption.Option(ctx, SdkOption.OPTION["auth.active"]) is false)
         {
-            headers.Remove(HeaderAuth);
             CredentialMark(ctx, false);
             return spec;
         }
 
         var scheme = SdkOption.AuthScheme(ctx);
-${signedBlock(signed, 'headers.Remove(HeaderAuth);')}
+${signedBlock(signed, '')}
         var name = PrepareAuthName(ctx);
-
-        // A credential left under the declared name would travel beside the renamed one.
-        if (name != HeaderAuth)
-        {
-            headers.Remove(HeaderAuth);
-        }
 
         var cred = SdkOption.SlotOption(ctx, scheme);
 ${basicBlock}
         var skip = cred == null || (cred is string credStr && credStr == "");
 
-        if (skip)
-        {
-            headers.Remove(name);
-        }
-        else
+        if (!skip)
         {
             var authPrefix = "";
             if (SdkOption.Option(ctx, SdkOption.OPTION["auth.prefix"]) is string ap)
@@ -200,7 +185,7 @@ ${basicBlock}
                 authPrefix = ap;
             }
             var credVal = cred as string ?? "";
-            // Empty prefix (raw apiKey credential) must not add a leading space.
+${unspell(12)}            // Empty prefix (raw apiKey credential) must not add a leading space.
             headers[name] = authPrefix == ""
                 ? credVal
                 : authPrefix + " " + credVal;
@@ -223,9 +208,23 @@ function signedBlock(signed: boolean, clear: string): string {
   return !signed ? '' : `
         if ("hmac".Equals(scheme?.GetValueOrDefault("kind")))
         {
-            ${clear}
-            return spec;
+${'' === clear ? '' : '            ' + clear + '\n'}            return spec;
         }
+`
+}
+
+
+// The credential replaces the caller's header under either name, in any case.
+function unspell(indent: number): string {
+  const pad = ' '.repeat(indent)
+  return `${pad}foreach (var key in headers.Keys.ToList())
+${pad}{
+${pad}    var lower = key.ToLowerInvariant();
+${pad}    if (key != name && (lower == HeaderAuth || lower == declared))
+${pad}    {
+${pad}        headers.Remove(key);
+${pad}    }
+${pad}}
 `
 }
 
@@ -377,8 +376,8 @@ function authName(declared: string, header: boolean): string {
         SdkOption.Option(ctx, SdkOption.OPTION["auth.name"]) is string name && name != ""
             ? ${header ? 'name.ToLowerInvariant()' : 'name'} : ${declared};
 
-${!header ? '' : `    // A header the caller set under the scheme's name in another case is not
-    // cleared, and goes out.
+${!header ? '' : `    // A header the caller set under the scheme's name, in any case, goes out
+    // where no credential is placed, and is replaced where one is.
     private static bool OwnSpelled(Context ctx, IDictionary<string, object?>? headers)
     {
         var named = new[] { ${declared}.ToLowerInvariant(), PrepareAuthName(ctx) };

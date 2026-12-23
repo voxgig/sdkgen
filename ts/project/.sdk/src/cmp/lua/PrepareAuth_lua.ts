@@ -148,8 +148,7 @@ ${bag(where)}${'header' !== where ? '' : `
 `}
   -- A client with auth switched off sends no credential.
   if option(ctx, OPTION["auth.active"]) == false then
-${clear(where, CRED, 4)}
-    credential_mark(ctx, false)
+${clear(where, CRED, 4)}    credential_mark(ctx, false)
     return spec, nil
   end
 
@@ -157,25 +156,22 @@ ${clear(where, CRED, 4)}
 ${!spec.signed ? '' : `
   -- A signing scheme places no credential: the hmac feature signs each attempt.
   if type(scheme) == "table" and scheme.kind == "hmac" then
-${clear(where, CRED, 4)}
-    return spec, nil
+${clear(where, CRED, 4)}    return spec, nil
   end
 `}
   local name = auth_name(ctx)
-
+${'header' === where ? '' : `
   -- A credential left under the declared name would travel beside the renamed one.
   if name ~= ${CRED} then
-${clear(where, CRED, 4)}
-  end
-
+${clear(where, CRED, 4)}  end
+`}
   local cred = optionmod.slot_option(ctx, scheme)
 ` + (basic ? BASIC : '') + `
   local sent = not (cred == nil or (type(cred) == "string" and cred == ""))
   if sent then
 ${place(where)}
-  else
-${clear(where, 'name', 4)}
-  end
+${'header' === where ? '' : `  else
+${clear(where, 'name', 4)}`}  end
 
   credential_mark(ctx, sent)
   return spec, nil
@@ -210,14 +206,27 @@ function clear(where: string, name: string, indent: number): string {
   const pad = ' '.repeat(indent)
 
   if ('query' === where) {
-    return pad + `query[${name}] = nil`
+    return pad + `query[${name}] = nil\n`
   }
 
   if ('cookie' === where) {
-    return pad + `cookie_set(headers, ${name}, nil)`
+    return pad + `cookie_set(headers, ${name}, nil)\n`
   }
 
-  return pad + `headers[${name}] = nil`
+  return 'header' === where ? '' : pad + `headers[${name}] = nil\n`
+}
+
+
+// The credential replaces the caller's header under either name, in any case.
+function unspell(indent: number): string {
+  const pad = ' '.repeat(indent)
+  return `${pad}for key in pairs(headers) do
+${pad}  local lower = (tostring(key):gsub("[A-Z]", function(c) return string.char(c:byte() + 32) end))
+${pad}  if key ~= name and (lower == HEADER_AUTH or lower == declared) then
+${pad}    headers[key] = nil
+${pad}  end
+${pad}end
+`
 }
 
 
@@ -252,7 +261,7 @@ function place(where: string): string {
     if type(cred) == "string" then
       cred_val = cred
     end
-    -- Empty prefix (raw apiKey credential) must not add a leading space.
+` + ('header' === where ? unspell(4) : '') + `    -- Empty prefix (raw apiKey credential) must not add a leading space.
     if auth_prefix == "" then
       headers[name] = cred_val
     else
@@ -272,9 +281,7 @@ const BASIC = `
     end
 
     local sent = not (cred == nil or (type(cred) == "string" and cred == ""))
-    if not sent then
-      headers[name] = nil
-    else
+    if sent then
       local auth_prefix = ""
       local ap = option(ctx, OPTION["auth.prefix"])
       if type(ap) == "string" then
@@ -284,7 +291,7 @@ const BASIC = `
       -- The joined, encoded pair is a wire form neither credential's own
       -- registration covers.
       ctx.utility.clean_add(ctx, joined)
-      if auth_prefix == "" then
+` + unspell(6) + `      if auth_prefix == "" then
         headers[name] = joined
       else
         headers[name] = auth_prefix .. " " .. joined
@@ -301,8 +308,8 @@ const BASIC = `
 function mark(where: string): string {
   const header = 'header' === where
   return (!header ? '' : `
--- A header the caller set under the scheme's name in another case is not
--- cleared, and goes out.
+-- A header the caller set under the scheme's name, in any case, goes out
+-- where no credential is placed, and is replaced where one is.
 local function own_spelled(ctx, headers)
   if type(headers) ~= "table" then
     return false

@@ -574,18 +574,61 @@ public class SecretsFeature : BaseFeature
         // lives in feature state instead, so the wrapper writes it here -
         // same construction, same suppression rules - and the shared options
         // map stays untouched.
+        // A call that passes its own credential header sends that, as
+        // PrepareAuth leaves it, and buys nothing on its refusal.
+        var own = Own(ctx);
         var token = Credential();
-        if ("" != token)
+        if ("" != token && !own)
         {
             url = Reauth(url, fetchdef, token);
         }
 
-        if (null == _exchange)
+        if (null == _exchange || own)
         {
             return inner(ctx, url, fetchdef);
         }
 
         return WithRefresh(ctx, url, fetchdef, inner);
+    }
+
+    // The header PrepareAuth writes: auth.name, or the declared name, lower-cased.
+    private string HeaderName()
+    {
+        var given = SdkOption.Option(_rootctx, SdkOption.OPTION["auth.name"]) as string;
+        return (string.IsNullOrEmpty(given) ? _credname : given).ToLowerInvariant();
+    }
+
+    // PrepareAuth's first exit: the call passes the credential header
+    // itself, under the declared or the run-time name, in any case.
+    private bool Own(Context ctx)
+    {
+        if ("header" != _where)
+        {
+            return false;
+        }
+        var named = new[] { _credname.ToLowerInvariant(), HeaderName() };
+        foreach (var arg in SdkUtility.CallArgs(ctx, "header"))
+        {
+            if (null != arg.Val && named.Contains(arg.Wire.ToLowerInvariant()))
+            {
+                return true;
+            }
+        }
+        foreach (var kv in ctx.Ctrl?.Headers ?? new Dictionary<string, object?>())
+        {
+            if (null != kv.Value && named.Contains(kv.Key.ToLowerInvariant()))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // PrepareAuth's other exit: a signing scheme's credential is the
+    // signature the hmac feature writes on each attempt.
+    private bool Signs()
+    {
+        return "hmac".Equals(StructUtils.GetProp(SdkOption.AuthScheme(_rootctx), "kind"));
     }
 
     // Replaces a token past the life its purchase stated. A failed purchase
@@ -709,6 +752,11 @@ public class SecretsFeature : BaseFeature
     // query of the URL sent again, or the cookie.
     private string Reauth(string url, Dictionary<string, object?>? fetchdef, string token)
     {
+        if (Signs())
+        {
+            return url;
+        }
+
         // Auth off means NO credential, the same answer PrepareAuth gives.
         // Reached defensively - WithRefresh does not retry at all with auth
         // off - but this is the function that writes the credential, so it
@@ -735,18 +783,29 @@ public class SecretsFeature : BaseFeature
             return url;
         }
 
-        // The header PrepareAuth writes: auth.name, lower-cased.
-        var header = string.IsNullOrEmpty(given) ? "authorization" : given.ToLowerInvariant();
-
+        // As PrepareAuth: with auth off the headers go as they are.
         if (!on)
         {
-            headers.Remove(header);
             return url;
         }
+
+        var header = HeaderName();
 
         var value = _basic ? Pair(token) : token;
 
         var prefix = SdkOption.Option(_rootctx, SdkOption.OPTION["auth.prefix"]) as string ?? "";
+
+        // The credential replaces a header of either name, whatever its
+        // case, as PrepareAuth's does.
+        var declared = _credname.ToLowerInvariant();
+        foreach (var key in headers.Keys.ToList())
+        {
+            var lower = key.ToLowerInvariant();
+            if (key != header && (lower == header || lower == declared))
+            {
+                headers.Remove(key);
+            }
+        }
 
         headers[header] = "" == prefix ? value : prefix + " " + value;
         return url;

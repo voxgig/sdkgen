@@ -855,8 +855,20 @@ public class PipelineTest
             AuthCredential.Actual(ctx.Spec!, cred));
     }
 
+    // Where no credential is placed, a header under the scheme's name is the
+    // caller's and goes out; a query or cookie credential is dropped.
+    private static void AssertLeft(Spec spec, AuthCredential? cred)
+    {
+        if (cred != null && cred.Bag == "headers" && cred.Pair == "")
+        {
+            Assert.Equal("stale", AuthCredential.Actual(spec, cred));
+            return;
+        }
+        Assert.False(AuthCredential.Contains(spec, cred), "expected credential dropped");
+    }
+
     [Fact]
-    public void PrepareAuthEmptyCredentialDropsHeader()
+    public void PrepareAuthEmptyCredentialPlacesNone()
     {
         var sdkopts = AuthKeyed(AuthOpts("", new Dictionary<string, object?> { ["prefix"] = "Bearer" }));
         if (null == sdkopts) return;
@@ -865,12 +877,11 @@ public class PipelineTest
         var ctx = PlCtx(client, utility, null);
         ctx.Spec = AuthCredential.Seed(cred);
         utility.PrepareAuth(ctx);
-        Assert.False(AuthCredential.Contains(ctx.Spec!, cred),
-            "expected credential dropped");
+        AssertLeft(ctx.Spec!, cred);
     }
 
     [Fact]
-    public void PrepareAuthMissingCredentialDropsHeader()
+    public void PrepareAuthMissingCredentialPlacesNone()
     {
         var sdkopts = AuthKeyed(new Dictionary<string, object?>
         {
@@ -889,12 +900,11 @@ public class PipelineTest
         var ctx = PlCtx(client, utility, null);
         ctx.Spec = AuthCredential.Seed(cred);
         utility.PrepareAuth(ctx);
-        Assert.False(AuthCredential.Contains(ctx.Spec!, cred),
-            "expected credential dropped");
+        AssertLeft(ctx.Spec!, cred);
     }
 
     [Fact]
-    public void PrepareAuthAuthOffDropsHeader()
+    public void PrepareAuthAuthOffPlacesNoCredential()
     {
         var sdkopts = AuthKeyed(AuthOpts("K", new Dictionary<string, object?> { ["active"] = false }));
         if (null == sdkopts) return;
@@ -903,8 +913,7 @@ public class PipelineTest
         var ctx = PlCtx(client, utility, null);
         ctx.Spec = AuthCredential.Seed(cred);
         utility.PrepareAuth(ctx);
-        Assert.False(AuthCredential.Contains(ctx.Spec!, cred),
-            "expected credential dropped");
+        AssertLeft(ctx.Spec!, cred);
     }
 
     // HTTP Basic joins the user with a password, which may be empty (RFC 7617):
@@ -927,6 +936,6 @@ public class PipelineTest
         Assert.Equal("Basic " + Sent(null, "K", "S"), Placed("K", "S", false));
         Assert.Equal("Basic " + Sent(null, "K"), Placed("K", null, false));
         Assert.Equal("Basic " + Sent(null, "K"), Placed("K", "", false));
-        Assert.Null(Placed("", "S", true));
+        Assert.Equal("stale", Placed("", "S", true));
     }
 }

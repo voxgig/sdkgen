@@ -106,9 +106,9 @@ end
     }
 `
 
-  const clear = (name: string) => cookie ? `set_cookie.call(headers, ${name}, nil)`
-    : query ? `query.delete(${name})`
-      : `headers.delete(${name})`
+  const clear = (name: string) => cookie ? `      set_cookie.call(headers, ${name}, nil)\n`
+    : query ? `      query.delete(${name})\n`
+      : ''
 
   const preamble = guard + `
 ` + bag + setCookie + (query || cookie ? '' : `
@@ -129,8 +129,7 @@ end
 `) + `
     # A client with auth switched off sends no credential.
     if ${spec.Name}Utilities.option(ctx, OPTION["auth.active"]) == false
-      ${clear(CRED)}
-      ${spec.Name}Utilities.credential_mark(ctx, false)
+${clear(CRED)}      ${spec.Name}Utilities.credential_mark(ctx, false)
       return spec, nil
     end
 
@@ -139,10 +138,10 @@ ${signedBlock(spec, clear(CRED))}
     # The client's auth.name option, when set, replaces the name the API declares.
     auth_name = ${spec.Name}Utilities.option(ctx, OPTION["auth.name"])
     name = auth_name.is_a?(String) && !auth_name.empty? ? auth_name${query || cookie ? '' : '.downcase'} : ${CRED}
-
+${query || cookie ? `
     # A credential left under the declared name would travel beside the renamed one.
-    ${clear(CRED)} unless name == ${CRED}
-
+    ${clear(CRED).trim()} unless name == ${CRED}
+` : ''}
 ${credential(spec.Name, spec.secrets)}`
 
   const basicBlock = !basicHere ? '' : `
@@ -154,9 +153,7 @@ ${credential(spec.Name, spec.secrets)}`
       no_cred = cred.nil? || !cred.is_a?(String) || cred == ""
       no_secret = secret.nil? || !secret.is_a?(String) || secret == ""
 
-      if no_cred
-        headers.delete(name)
-      else
+      unless no_cred
         auth_prefix = ${spec.Name}Utilities.option(ctx, OPTION["auth.prefix"]) || ""
         # \`pack("m0")\` rather than \`Base64.strict_encode64\`: base64 left
         # Ruby's default gems in 3.4, and pack is core.
@@ -164,7 +161,7 @@ ${credential(spec.Name, spec.secrets)}`
         # The joined, encoded pair is a wire form neither credential's own
         # registration covers.
         ctx.utility.clean_add.call(ctx, b64)
-        headers[name] =
+` + unspell(8) + `        headers[name] =
           auth_prefix.empty? ? b64 : "#{auth_prefix} #{b64}"
       end
 
@@ -195,8 +192,8 @@ function mark(Name: string, header: boolean): string {
     named
   end
 
-  # A header the caller set under the scheme's name in another case is not
-  # cleared, and goes out.
+  # A header the caller set under the scheme's name, in any case, goes out
+  # where no credential is placed, and is replaced where one is.
   def self.own_spelled?(ctx, headers)
     named = auth_names(ctx)
     headers.is_a?(Hash) && headers.keys.any? { |key| named.include?(key.to_s.downcase) }
@@ -226,11 +223,19 @@ function mark(Name: string, header: boolean): string {
 function signedBlock(spec: { Name: string, signed: boolean }, clear: string): string {
   return !spec.signed ? '' : `
     if ${spec.Name}Struct.getprop(scheme, "kind") == "hmac"
-      ${clear}
-      return spec, nil
+${clear}      return spec, nil
     end
 `
 }
+
+
+// The credential replaces the caller's header under either name, in any case.
+function unspell(indent: number): string {
+  const i = ' '.repeat(indent)
+  return `${i}headers.delete_if { |key, _| key != name && named.include?(key.to_s.downcase) }
+`
+}
+
 
 function credential(Name: string, secrets: boolean): string {
   return secrets ? `    # The secrets feature holds what it resolved or bought; the options hold what the caller set.
@@ -255,8 +260,7 @@ function place(where: string, clear: string, Name: string): string {
       # any API reads, so options.auth.prefix is dropped rather than joined.
       query[name] = cred_val
     else
-      ${clear}
-    end
+${clear}    end
 `
   }
 
@@ -270,8 +274,7 @@ function place(where: string, clear: string, Name: string): string {
       # value any API reads.
       set_cookie.call(headers, name, cred_val)
     else
-      ${clear}
-    end
+${clear}    end
 `
   }
 
@@ -280,11 +283,9 @@ function place(where: string, clear: string, Name: string): string {
     if sent
       auth_prefix = ${Name}Utilities.option(ctx, OPTION["auth.prefix"]) || ""
       cred_val = cred.is_a?(String) ? cred : ""
-      # Empty prefix (raw apiKey credential) must not add a leading space.
+` + ('header' === where ? unspell(6) : '') + `      # Empty prefix (raw apiKey credential) must not add a leading space.
       headers[name] =
         auth_prefix.empty? ? cred_val : "#{auth_prefix} #{cred_val}"
-    else
-      ${clear}
     end
 `
 }

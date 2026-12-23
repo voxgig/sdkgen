@@ -163,9 +163,13 @@ local function make_wire(script)
     local headers = type(fetchdef) == "table" and fetchdef.headers or {}
     local auth = placed(url, headers)
     local values = {}
-    for _, v in pairs(headers) do values[#values + 1] = tostring(v) end
+    local sent = {}
+    for k, v in pairs(headers) do
+      values[#values + 1] = tostring(v)
+      sent[tostring(k)] = tostring(v)
+    end
     w.calls[#w.calls + 1] = {
-      url = url, auth = auth, has = auth ~= nil, values = table.concat(values, "\n"),
+      url = url, auth = auth, has = auth ~= nil, values = table.concat(values, "\n"), headers = sent,
       body = fetchdef.body, method = fetchdef.method, redirect = fetchdef.redirect,
       ctype = headers["content-type"], authz = headers["authorization"],
     }
@@ -329,13 +333,13 @@ end
 -- for. Each op's own outcome is irrelevant (no seeded data, a scripted
 -- response); an op the API does not define fails BEFORE the transport,
 -- which is why several may need driving. Returns the last (res, err).
-local function drive_entity_op_until(client, what, stop)
+local function drive_entity_op_until(client, what, stop, ctrl)
   local last_res, last_err = nil, nil
   for _, accessor in ipairs(entity_accessors(client)) do
     local ent = client[accessor](client)
     for _, opname in ipairs({ "list", "load" }) do
       if type(ent[opname]) == "function" then
-        last_res, last_err = ent[opname](ent, { id = "id01" })
+        last_res, last_err = ent[opname](ent, { id = "id01" }, ctrl)
         if stop(last_res, last_err) then return last_res, last_err end
       end
     end
@@ -875,6 +879,108 @@ describe("secrets", function()
       assert.is_false(w.api()[2].has,
         "after the chain reports a miss the retracted credential must not go out; the wire saw " ..
         tostring(w.api()[2].auth))
+    end)
+  end)
+
+
+  -- A call passing its own credential header sends that value, as the auth
+  -- step leaves it, in either case of the name: the feature neither replaces
+  -- nor removes it, whatever the chain resolves, and its refusal buys no token.
+  describe("the call's own credential header", function()
+
+    it("goes out as the call set it, whatever the chain resolves", function()
+      if CREDIN ~= "header" then
+        print("\nSKIP the call's own header: the credential travels in the " .. CREDIN)
+        return
+      end
+      local kept, sent = 0, 0
+      for _, name in ipairs({ CREDNAME, CREDNAME:sub(1, 1):upper() .. CREDNAME:sub(2) }) do
+        for _, chained in ipairs({ "off", "empty", "resolved", "refused" }) do
+          local w = make_wire(chained == "refused" and { apistatus = { 401, 200 } } or nil)
+          local client
+          if chained == "off" then
+            client = runner.extended_client(keyed({
+              base = "http://secrets.test/api",
+              system = { fetch = w.fetch },
+              feature = { secrets = { active = false } },
+            }))
+          elseif chained == "refused" then
+            client = secrets_client(w, { feature = chain(
+              { { kind = "memory", values = { REFRESH_TOKEN = "OWNREFRESH01" } } },
+              { name = "refresh_token", exchange = { active = true } }) })
+          else
+            local values = chained == "resolved" and { [CREDKEY] = "CHAINKEY01" } or {}
+            client = secrets_client(w, { feature = chain({ { kind = "memory", values = values } }) })
+          end
+          drive_entity_op_until(client, "reached the transport",
+            function() return #w.api() > 0 end, { headers = { [name] = "OWN01" } })
+
+          if chained == "refused" then
+            assert.are.same({ 1, 1 }, { #w.api(), #w.token() },
+              "header " .. name .. ": a refusal of the call's own credential was retried")
+          end
+          for _, call in ipairs(w.api()) do
+            sent = sent + 1
+            local given = {}
+            for k, v in pairs(call.headers) do
+              if k:lower() == CREDNAME then given[#given + 1] = v end
+            end
+            assert.are.same({ "OWN01" }, given, "chain " .. chained .. ", header " .. name ..
+              ": the call's own credential was not sent alone")
+            kept = kept + 1
+          end
+        end
+      end
+      print("\nsecrets: the call's own header kept on " .. kept .. " of " .. sent .. " request(s)")
+    end)
+  end)
+
+
+  -- Under a scheme that signs, the signature is the credential: the feature
+  -- places no header of its own beside it, so the key goes out only in the
+  -- signature's own header.
+  describe("a signing scheme", function()
+
+    it("sends the key in the signature alone", function()
+      local scheme = runner.scheme_of({})
+      if scheme == nil or scheme.kind ~= "hmac" then
+        print("\nSKIP a signing scheme: a client of these options does not sign")
+        return
+      end
+      local w = make_wire()
+      local function build(extend)
+        return runner.extended_client(runner.signed(runner.at_path(spread(
+          runner.credential("SIGNKEY01", "SIGNSECRET01", scheme), {
+            base = "http://secrets.test/api",
+            system = { fetch = w.fetch },
+            feature = chain({ memory("SIGNKEY01") }),
+            extend = extend and { SecretsFeature.new() } or nil,
+          }))))
+      end
+      local client = build(false)
+      if secrets_feature_of(client) == nil then
+        client = build(true)
+      end
+      local header = string.lower(tostring(type(scheme.hmac) == "table" and scheme.hmac.header or ""))
+
+      drive_entity_op(client, w)
+
+      local beside = 0
+      for _, call in ipairs(w.api()) do
+        local signed = false
+        for k, v in pairs(call.headers) do
+          local lower = k:lower()
+          if lower == header then
+            signed = true
+          elseif lower == "authorization" or v:find("SIGNKEY01", 1, true) then
+            beside = beside + 1
+          end
+        end
+        assert.is_true(signed, "the request carries no signature in " .. header)
+      end
+      assert.are.equal(0, beside, "a header beside the signature carried the key")
+      print("\nsecrets: signed " .. #w.api() .. " request(s) in " .. header .. ", " .. beside ..
+        " credential header(s) beside it")
     end)
   end)
 

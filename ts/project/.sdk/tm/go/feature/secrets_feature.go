@@ -266,11 +266,12 @@ func (f *SecretsFeature) own(ctx *core.Context) bool {
 		utility.OwnHeader(ctx, strings.ToLower(f.credname), f.headername())
 }
 
-// headername is the header prepareAuth writes: auth.name, lower-cased.
+// headername is the header prepareAuth writes: auth.name, or the declared
+// name, lower-cased.
 func (f *SecretsFeature) headername() string {
 	name, _ := core.Option(f.rootctx, core.OPTION["auth.name"]).(string)
 	if "" == name {
-		name = "authorization"
+		name = f.credname
 	}
 	return strings.ToLower(name)
 }

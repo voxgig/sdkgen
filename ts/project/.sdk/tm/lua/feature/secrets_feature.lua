@@ -591,12 +591,15 @@ function SecretsFeature:_transport(ctx, fullurl, fetchdef, inner)
   -- state instead (see _cred), so the wrapper writes it here - same
   -- construction, same suppression rule - and the shared options map stays
   -- untouched.
+  -- A call that passes its own credential header sends that, as
+  -- prepare_auth leaves it, and buys nothing on its refusal.
+  local own = self:_own(ctx)
   local cred = self._cred
-  if type(cred) == "string" and cred ~= "" then
+  if type(cred) == "string" and cred ~= "" and not own then
     fullurl = self:_reauth(fullurl, fetchdef, cred)
   end
 
-  if self._exchange == nil then
+  if self._exchange == nil or own then
     return inner(ctx, fullurl, fetchdef)
   end
 
@@ -683,8 +686,12 @@ end
 
 -- Write the credential into the request where prepare_auth places it and
 -- the way it writes it: a header, the query of the URL it returns, or the
--- cookie. With auth off it is taken away instead.
+-- cookie. With auth off a query or cookie credential is taken away instead.
 function SecretsFeature:_reauth(url, fetchdef, token)
+  if self:_signs() then
+    return url
+  end
+
   local headers = helpers.to_map(type(fetchdef) == "table" and fetchdef["headers"] or nil)
 
   if self._where ~= "header" then
@@ -704,23 +711,13 @@ function SecretsFeature:_reauth(url, fetchdef, token)
     return url
   end
 
-  if headers == nil then
-    return url
-  end
-
-  -- Suppressed auth means NO header, the same answer prepare_auth gives.
-  if not self:_authon() then
-    headers["authorization"] = nil
+  -- As prepare_auth: with auth off the headers go as they are.
+  if headers == nil or not self:_authon() then
     return url
   end
   local rootctx = self._rootctx
 
-  -- The header prepare_auth writes: auth.name, lower-cased.
-  local name = option(rootctx, OPTION["auth.name"])
-  if type(name) ~= "string" or name == "" then
-    name = "authorization"
-  end
-  name = string.lower(name)
+  local name = self:_headername()
 
   local value = token
   if self._basic then
@@ -732,12 +729,69 @@ function SecretsFeature:_reauth(url, fetchdef, token)
     prefix = ""
   end
 
+  -- The credential replaces a header of either name, whatever its case, as
+  -- prepare_auth's does.
+  local declared = string.lower(self._credname)
+  for key in pairs(headers) do
+    local lower = string.lower(tostring(key))
+    if key ~= name and (lower == name or lower == declared) then
+      headers[key] = nil
+    end
+  end
+
   if prefix == "" then
     headers[name] = value
   else
     headers[name] = prefix .. " " .. value
   end
   return url
+end
+
+
+-- The header prepare_auth writes: auth.name, or the declared name, lower-cased.
+function SecretsFeature:_headername()
+  local name = option(self._rootctx, OPTION["auth.name"])
+  if type(name) ~= "string" or name == "" then
+    name = self._credname
+  end
+  return string.lower(name)
+end
+
+
+-- prepare_auth's first exit: the call passes the credential header itself,
+-- under the declared or the run-time name, in any case.
+function SecretsFeature:_own(ctx)
+  if self._where ~= "header" or type(ctx) ~= "table" then
+    return false
+  end
+  local declared = string.lower(self._credname)
+  local name = self:_headername()
+  local function given(key, val)
+    local lower = string.lower(tostring(key))
+    return val ~= nil and val ~= false and (lower == name or lower == declared)
+  end
+  for _, arg in ipairs(helpers.call_args(ctx, "header")) do
+    if given(arg.wire, arg.val) then
+      return true
+    end
+  end
+  local call = type(ctx.ctrl) == "table" and ctx.ctrl.headers or nil
+  if type(call) == "table" then
+    for key, val in pairs(call) do
+      if given(key, val) then
+        return true
+      end
+    end
+  end
+  return false
+end
+
+
+-- prepare_auth's other exit: a signing scheme's credential is the signature
+-- the hmac feature writes on each attempt.
+function SecretsFeature:_signs()
+  local scheme = optionmod.auth_scheme(self._rootctx)
+  return type(scheme) == "table" and scheme.kind == "hmac"
 end
 
 
