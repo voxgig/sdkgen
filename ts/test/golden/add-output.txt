@@ -850,7 +850,7 @@ model/sdk.aontu deb90c7d4659
 model/target/go-mcp.aontu 941e2bac93a9
 model/target/target-index.aontu d043228b9b1a
 src/cmp/go-mcp/Language_go-mcp.ts 5b6825b960ee
-src/cmp/go-mcp/Main_go-mcp.ts 150feaa473fd
+src/cmp/go-mcp/Main_go-mcp.ts 180ed8c80d24
 src/cmp/go-mcp/fragment/files.fragment.go 8e6ad110f93e
 src/cmp/go-mcp/fragment/main.fragment.go dee878b1b21f
 src/cmp/go-mcp/fragment/tools.fragment.go 4832381d64c4

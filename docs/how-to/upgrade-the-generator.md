@@ -4339,6 +4339,23 @@ answer it.
 A target that a package supplies answers `bind` in its own module. Until it
 does, its entity pages show no example, as before.
 
+## Upgrade to 4.82.0
+
+### Leave `query` out where a `go-mcp` load needs none
+
+The `load` and `remove` tools of a `go-mcp` server required `query` for every
+entity, so an agent had to send an empty map for a record that nothing names,
+such as the API's status. Where a tool serves an entity like that, `query` is
+now optional, and the tool's help says which entities need none:
+
+```text
+match map naming the record, such as {"id":"example_id"}; status needs none
+```
+
+An empty map still works. A call that leaves out a parameter the entity does
+need fails with an error that names the parameter, as it did when the map was
+empty.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a
