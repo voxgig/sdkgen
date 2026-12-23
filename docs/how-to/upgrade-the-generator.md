@@ -4717,7 +4717,17 @@ refusal starts `sdkgen options:` and says what to write:
 
 A record that moves a credential is keyed by its 5.0.0 id. Under a bearer
 scheme, a 4.x record `apikey: { path: 'login.key' }` becomes
-`token: { path: 'login.key' }`. A record for an option the scheme does not
+`token: { path: 'login.key' }`.
+
+A record that moves an option lists each path a caller set it at before in
+`was`, or a client given the option there is not refused but ignored. A
+project's `was` takes the place of the base model's, so it names the base
+model's earlier paths as well as its own:
+
+```aontu
+# .sdk/model/sdk.aontu
+main: kit: option: token: { path: 'access.token', was: ['apikey', 'token'] }
+``` A record for an option the scheme does not
 read is switched off: a client given the option at its path is refused
 with `option_unused`, and generation warns with `credential-unused`.
 
