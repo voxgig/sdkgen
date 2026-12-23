@@ -343,7 +343,7 @@ function pathFields(opname: string, pt: any, kept: string[], alias?: Record<stri
   if (MATCH_OPS.includes(opname) || 'graphql' === pt.k) {
     return []
   }
-  const reqform = JSON.stringify(pt.t?.req ?? '')
+  const reqform = JSON.stringify(pt.t?.req) ?? ''
   const names = each(pt.g?.params).filter((arg: any) => false !== arg.a)
     .flatMap((arg: any) => [arg.n, alias?.[arg.n]])
   return [...new Set(names)]

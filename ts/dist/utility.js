@@ -269,7 +269,7 @@ function pathFields(opname, pt, kept, alias) {
     if (MATCH_OPS.includes(opname) || 'graphql' === pt.k) {
         return [];
     }
-    const reqform = JSON.stringify(pt.t?.req ?? '');
+    const reqform = JSON.stringify(pt.t?.req) ?? '';
     const names = (0, jostraca_1.each)(pt.g?.params).filter((arg) => false !== arg.a)
         .flatMap((arg) => [arg.n, alias?.[arg.n]]);
     return [...new Set(names)]
