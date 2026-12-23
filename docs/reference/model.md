@@ -983,10 +983,10 @@ The id is the option's canonical name; `path` is where a caller sets it.
 | --- | --- | --- | --- |
 | `name` | string | `key()` | The id. |
 | `active` | boolean | `true` | Whether a caller can set the option. An inactive record stays in the model and out of the spec. |
-| `path` | string | `''` | Where a caller sets the option, as a dotted path. Empty means the id. |
+| `path` | string | `''` | Where a caller sets the option, as a dotted path. Empty means the id. Moving it refuses nothing at the former path unless `was` lists that path. |
 | `type` | any | — | A `struct.validate` spec for the value. |
 | `default` | any | — | The value the client starts from. With no `type` it is the type as well, by example: `'http://localhost:8000'` is a string that defaults to that. A client option has a `type` or a `default`. An option of a feature may have both, since the feature starts from its own `config.options`. |
-| `was` | list | `[]` | Paths the option was set at before. A constructor refuses a caller who sets one with `option_moved`, naming the path the option is set at now. A path that another of the client's options is set at stays that option's. |
+| `was` | list | `[]` | Paths the option was set at before. A constructor refuses a caller who sets one with `option_moved`, naming the path the option is set at now. A path that another of the client's options is set at stays that option's. A project's list replaces the base model's, so a project that moves an option lists each earlier path, the base model's included. |
 | `retyped` | map | — | A type the option had before: `from`, the kind of such a value (`string`, `number` or `null`), `was`, an example of it, and `form`, the same value in the option's type. A constructor refuses a value of that kind with `option_retyped`, quoting both examples. |
 | `required` | boolean | `false` | Whether a caller must set the option. A constructor refuses a client with no value for it, with `option_required`, unless the client is in test mode. Generation refuses the flag on a credential a security scheme reads, since [`main.kit.config.auth.required`](#mainkitconfig-from-apidef) requires a credential. |
 | `secret` | boolean | `false` | The option holds a credential, so the client options table never prints its default. |
