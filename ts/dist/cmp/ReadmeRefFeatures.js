@@ -17,6 +17,7 @@ const ReadmeRefFeatures = (0, component_1.cmp)(function ReadmeRefFeatures(props)
     const hooked = features.filter((f) => 'none' === f.transport);
     // Order decides nothing until one wrapping feature sits inside another.
     const nests = 1 < wrapping.length;
+    const dotted = (0, FeatureDocs_1.dottedNote)(features);
     // Emitted INSIDE the per-language `## Features` section, after its summary
     // table and activation snippet, so these are subsections of it rather than
     // a competing heading.
@@ -25,7 +26,7 @@ const ReadmeRefFeatures = (0, component_1.cmp)(function ReadmeRefFeatures(props)
 
 ${0 === on.length ? `Each feature is inactive until switched on, and an SDK with no feature
 configured does no feature work at all.` : `${(0, FeatureDocs_1.codeList)(on)} ${1 === on.length ? 'is' : 'are'} active by default${on.length < features.length ? '; every other feature is inactive until switched on' : ''}.`}
-Every option below keeps its default unless you name it.
+Every option below keeps its default unless you name it.${'' === dotted ? '' : '\n' + dotted}
 
 ${!nests ? '' : (ordered ?
         'The array form of `feature` is significant: several features wrap the\ntransport, and the order you list them in is the order they nest.' :
@@ -63,7 +64,7 @@ ${f.title}.
 
 `);
         ReadmeRefFeatureOptions({ feature: f });
-        (0, jostraca_1.Content)(`**Usage**
+        (0, jostraca_1.Content)(`${(0, FeatureDocs_1.outsideNote)(f)}**Usage**
 
 ${f.on ? `\`${f.name}\` is on by default. Set \`feature.${f.name}.active\` to false in the client options
 to switch it off${0 < f.options.length ? ', or override any option above in the same entry' : ''}.` :

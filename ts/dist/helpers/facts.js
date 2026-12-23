@@ -89,7 +89,7 @@ function applyFacts(model) {
     const named = (0, credential_1.slotPaths)(options, primary.kind, primary.slot, 2);
     input.optname = { apikey: named[0] ?? 'apikey', password: named[1] ?? 'password' };
     const optdoc = (0, optiondoc_1.optionDocRows)(model, options);
-    const texts = [...(0, doctext_1.docTexts)(model), ...(0, optiondoc_1.optionDocTexts)(kit, optdoc)];
+    const texts = [...(0, doctext_1.docTexts)(model), ...(0, optiondoc_1.optionDocTexts)(kit, optdoc), ...(0, optiondoc_1.featureOptionTexts)(kit, options)];
     const escape = Object.fromEntries(texts.map((t, i) => ['t' + i, { raw: t.raw, vendor: t.vendor }]));
     const path = (0, shipped_1.factRulesFile)();
     const src = JSON.stringify({

@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.chooseOptionDescs = chooseOptionDescs;
+exports.featureOptionTexts = featureOptionTexts;
 exports.optionDocRows = optionDocRows;
 exports.optionDocFacts = optionDocFacts;
 exports.optionDocTexts = optionDocTexts;
@@ -147,6 +148,17 @@ function optionDocTexts(kit, rows) {
         }
     }
     return texts;
+}
+// Each option of a feature by the name a caller sets it under: its default,
+// else its type, beside the feature.
+function featureOptionTexts(kit, records) {
+    return Object.values(kit.feature ?? {}).flatMap((feat) => (0, option_1.featureOptions)(feat, records).map(([name, rec]) => {
+        const typed = undefined === rec.default || rec.secret;
+        return {
+            raw: typed ? optionType(rec.type ?? rec.default) : (0, doctext_1.renderValue)(rec.default),
+            vendor: false, at: feat, path: ['option', name, typed ? 'type' : 'value'],
+        };
+    }));
 }
 // Once the auth facts are known, a row's escaped `required` text replaces its desc.
 function chooseOptionDescs(kit, rows) {

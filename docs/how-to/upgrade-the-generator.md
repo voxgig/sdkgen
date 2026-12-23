@@ -5371,6 +5371,21 @@ REFERENCE to set it to true. Both now say that the feature is on by default,
 and how to switch it off. The "Ordering" section of a REFERENCE that covers
 both `cost` and `cache` no longer prints a backslash before their names.
 
+### Read a feature's options by the names a client takes
+
+The option tables of each feature, in a target's README and its REFERENCE,
+listed 31 options in 5.0.0 under the names the feature's source reads, such
+as `retries` for `retry`, `onEntry` for `debug` and `pageParam` for `paging`.
+A client refuses each of those with `option_moved`. The tables now list the
+names a caller sets, here `count`, `sink` and `param.page`, where a dotted
+name is a key inside a block. An option your model moves is listed under its
+new name, with a sentence on where to set it where that is outside the
+feature's entry. One your model retires, or keeps from the target, is left
+out.
+
+A component of your own that calls `featureDocs`, or reads the `option` fact
+beside a feature, finds each option under the same names.
+
 ### Expect test mode to find a record by a number
 
 A seed's keys are text, so in test mode a call with a number found no

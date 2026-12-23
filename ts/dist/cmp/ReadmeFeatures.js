@@ -43,8 +43,12 @@ ${0 === off ? 'Configure' : 'Activate'} a feature by name in the \`feature\` cli
         (0, jostraca_1.Content)(`| [\`${f.name}\`](#${f.name}) | ${f.titleCell} |
 `);
     }
+    const dotted = (0, FeatureDocs_1.dottedNote)(features);
     (0, jostraca_1.Content)(`
-`);
+${'' === dotted ? '' : `Each feature's options are listed below.
+${dotted}
+
+`}`);
     const wrapping = features.filter((f) => f.wraps).map((f) => '`' + f.name + '`');
     if (1 < wrapping.length) {
         if ((0, FeatureDocs_1.honoursActivationOrder)(model, target.name)) {
@@ -76,7 +80,7 @@ ${f.title}.
             ReadmeFeatureOptions({ feature: f });
         }
         const above = 0 < f.options.length || 0 < f.extras.length;
-        (0, jostraca_1.Content)(`${f.on ? `\`${f.name}\` is on by default. Set \`feature.${f.name}.active\` to \`false\` to
+        (0, jostraca_1.Content)(`${(0, FeatureDocs_1.outsideNote)(f)}${f.on ? `\`${f.name}\` is on by default. Set \`feature.${f.name}.active\` to \`false\` to
 switch it off${above ? ', or override any of the options above' : ''}.` :
             `Set \`feature.${f.name}.active\` to enable it${above ? ', then override any of the options above' : ''}.`}
 

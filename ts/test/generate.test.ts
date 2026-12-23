@@ -23,7 +23,7 @@ import {
   REQUEST_SHAPED_ENTITY, ownIdRoutes, matchSlotModel, exampleParams, wireNameParams, slashRoutes, getOnlyFlows, getOnlyBuildctx, multiRouteLoad, keylessLoad,
   directDiscovery, liveFallbacks, slugKeyed, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, offFeature,
   stageAlias, CREATE_ONLY_ENTITY, quotedRoute, QUOTED_SEGMENT, QUOTED_LIST_PATH, QUOTED_QUERY, QUOTED_EXAMPLE,
-  bundledLanguage, wideModel, WIDE_WIDTHS, TS_CONFIG_LITERAL, AUTH_REQUIRED,
+  bundledLanguage, wideModel, WIDE_WIDTHS, TS_CONFIG_LITERAL, AUTH_REQUIRED, featureOptionRows,
 } from './generateharness'
 import { PAYCONEX_SECURITY } from './hmacvectors'
 import { supersededPaths } from '../dist/action/doctor.js'
@@ -3216,6 +3216,17 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
           /^\| `([^`]+)` \|/), docs.map((f: any) => f.name), target + ': the REFERENCE feature table')
         deepStrictEqual(rows(out[target + '/README.md'], 'The SDK ships with built-in features:\n\n',
           /^- \*\*(\w+)Feature\*\*: /), docs.map((f: any) => f.Name), target + ': the README feature list')
+
+        // Each option where a client takes it, whatever the feature's source calls it.
+        const named = docs.map((f: any) => f.name)
+        const paths = Object.values(fact(model.main[KIT], 'option')).filter((rec: any) => rec.active &&
+          named.includes(rec.feature) && (0 === rec.target.length || rec.target.includes(target)))
+          .map((rec: any) => rec.path).sort()
+        for (const file of ['README.md', 'REFERENCE.md']) {
+          deepStrictEqual(featureOptionRows(out[target + '/' + file], named)
+            .map((row) => 'feature.' + row.feature + '.' + row.name).sort(), paths,
+            target + ': the options in the ' + file)
+        }
       }
 
       deepStrictEqual(rows(out['README.md'], '| Feature | Purpose |\n', /^\| \*\*(\w+)Feature\*\* \|/),

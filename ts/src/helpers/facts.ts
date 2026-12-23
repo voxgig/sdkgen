@@ -14,7 +14,9 @@ import { providedBy, targetFeatures } from './applicability'
 import { titleFacts } from './title'
 import { termFacts } from './term'
 import { definitionKind } from './graphqlPoint'
-import { chooseOptionDescs, optionDocFacts, optionDocRows, optionDocTexts } from './optiondoc'
+import {
+  chooseOptionDescs, featureOptionTexts, optionDocFacts, optionDocRows, optionDocTexts,
+} from './optiondoc'
 import {
   assembleOptionSpec, legacyRoot, optionRecords, placeClientOptspec, shippedPath,
 } from './option'
@@ -102,7 +104,7 @@ function applyFacts(model: any): any {
   input.optname = { apikey: named[0] ?? 'apikey', password: named[1] ?? 'password' }
 
   const optdoc = optionDocRows(model, options)
-  const texts = [...docTexts(model), ...optionDocTexts(kit, optdoc)]
+  const texts = [...docTexts(model), ...optionDocTexts(kit, optdoc), ...featureOptionTexts(kit, options)]
   const escape = Object.fromEntries(texts.map((t, i) => ['t' + i, { raw: t.raw, vendor: t.vendor }]))
 
   const path = factRulesFile()

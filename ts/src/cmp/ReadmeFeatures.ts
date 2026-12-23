@@ -2,7 +2,7 @@ import { Content } from 'jostraca'
 import { cmp } from '../helpers/component'
 
 import { optionalComponent } from '../helpers/optional'
-import { featureDocs, codeList, honoursActivationOrder } from './FeatureDocs'
+import { featureDocs, codeList, dottedNote, honoursActivationOrder, outsideNote } from './FeatureDocs'
 import { ReadmeFeatureFiles } from './ReadmeFiles'
 import type { FeatureDoc } from './FeatureDocs'
 
@@ -53,8 +53,12 @@ ${0 === off ? 'Configure' : 'Activate'} a feature by name in the \`feature\` cli
 `)
   }
 
+  const dotted = dottedNote(features)
   Content(`
-`)
+${'' === dotted ? '' : `Each feature's options are listed below.
+${dotted}
+
+`}`)
 
   const wrapping = features.filter((f) => f.wraps).map((f) => '`' + f.name + '`')
   if (1 < wrapping.length) {
@@ -91,7 +95,7 @@ ${f.title}.
     }
 
     const above = 0 < f.options.length || 0 < f.extras.length
-    Content(`${f.on ? `\`${f.name}\` is on by default. Set \`feature.${f.name}.active\` to \`false\` to
+    Content(`${outsideNote(f)}${f.on ? `\`${f.name}\` is on by default. Set \`feature.${f.name}.active\` to \`false\` to
 switch it off${above ? ', or override any of the options above' : ''}.` :
       `Set \`feature.${f.name}.active\` to enable it${
         above ? ', then override any of the options above' : ''}.`}

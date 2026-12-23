@@ -2700,6 +2700,23 @@ async function generateLoadable(model: any, dir: string): Promise<Record<string,
 }
 
 
+// The rows of each feature's option tables in a README or a REFERENCE: the
+// name, and the cell beside it, which is a default in a code span or a type.
+function featureOptionRows(doc: string, features: string[]): { feature: string, name: string, cell: string }[] {
+  const rows: { feature: string, name: string, cell: string }[] = []
+  let feature = ''
+  for (const line of doc.split('\n')) {
+    if (line.startsWith('#')) {
+      const name = /^#+ `?(\w+)`?$/.exec(line)?.[1] ?? ''
+      feature = features.includes(name) ? name : ''
+    }
+    const row = '' === feature ? null : /^\| `([^`]+)` \| (.+) \|$/.exec(line)
+    if (null != row) rows.push({ feature, name: row[1], cell: row[2] })
+  }
+  return rows
+}
+
+
 // Real definitions in test/fixture/authshape/, one per way an API treats its credential.
 type AuthShape = {
   file: string
@@ -3389,6 +3406,7 @@ export {
   makeLog,
   layeredFs,
   generateLoadable,
+  featureOptionRows,
   AUTH_SHAPES,
   AUTH_REQUIRED,
   apiKit,

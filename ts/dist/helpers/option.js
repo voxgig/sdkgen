@@ -7,6 +7,7 @@ exports.OPTION_GROUPS = void 0;
 exports.activeFeatures = activeFeatures;
 exports.assembleOptionSpec = assembleOptionSpec;
 exports.checkedSpec = checkedSpec;
+exports.featureOptions = featureOptions;
 exports.featureRecords = featureRecords;
 exports.featureSpec = featureSpec;
 exports.isOptionKey = isOptionKey;
@@ -608,6 +609,17 @@ function sorted(spec) {
 }
 function carried(rec, target) {
     return rec.active && (null == target || 0 === rec.target.length || rec.target.includes(target));
+}
+// The options of its own a feature takes from a caller, each by the name it is
+// set under: its path in the feature's entry, else the whole path, where the
+// model sets it outside.
+function featureOptions(feat, records, target) {
+    const entry = 'feature.' + feat.name + '.';
+    const declared = isMap(feat.config?.options) && hasOwn(feat.config.options, 'active');
+    return records
+        .filter((rec) => feat.name === rec.feature && carried(rec, target) &&
+        ('active' !== rec.key || declared))
+        .map((rec) => [rec.path.startsWith(entry) ? rec.path.slice(entry.length) : rec.path, rec]);
 }
 // A feature's own options: each record placed at its path in the feature,
 // every one optional, since a caller names only those to change, and so is
