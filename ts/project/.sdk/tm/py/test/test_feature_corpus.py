@@ -297,7 +297,7 @@ def _usable_item(accessor):
     return None
 
 
-def _usable_ops(want):
+def _usable_ops(want, acts=None):
     """Pick operations by DRIVING them.
 
     An op is usable when it completes against a plain 200 with no feature
@@ -307,6 +307,8 @@ def _usable_ops(want):
     """
     picked = []
     for cand in _candidates(_client({})):
+        if acts is not None and cand["op"] not in acts:
+            continue
         try:
             _invoke(_client({}), cand, {})
         except Exception:
@@ -591,6 +593,12 @@ def _subset(actual, expect, path):
 def _generated(name):
     feature = shared_config().get("feature")
     return isinstance(feature, dict) and feature.get(name) is not None
+
+
+def _acts_on(name):
+    """The operations a feature acts on, where its `ops` option names them."""
+    acts = (shared_config()["feature"][name].get("options") or {}).get("ops")
+    return acts if isinstance(acts, list) else None
 
 
 def _record(client, name):
@@ -942,6 +950,15 @@ class TestFeatureCorpus:
         for found in (action, alt):
             if found is not None:
                 by_key[found[0]["key"]] = found[0]
+
+        acts = _acts_on(name)
+        if acts is not None:
+            ops = _usable_ops(2, acts)
+            by_key.update((o["key"], o) for o in ops)
+            if not ops:
+                print("feature.{}: inert (this SDK has no usable operation the feature acts on: {})".format(
+                    name, ", ".join(acts)))
+                pytest.skip("this SDK has no usable operation the {} feature acts on".format(name))
 
         ran = 0
         failed = []

@@ -5,6 +5,7 @@
 import { test, describe } from 'node:test'
 import { strictEqual, ok, deepStrictEqual, throws } from 'node:assert'
 
+import Fs from 'node:fs'
 import Path from 'node:path'
 
 import { sandboxLoad, loadBase } from './featureharness'
@@ -18,6 +19,13 @@ const TEMPLATES: Record<string, string> = {
 }
 
 const LEVELS = ['trace', 'debug', 'info', 'warn', 'error', 'fatal']
+
+// The names every object inherits, which no table of levels holds.
+const INHERITED = ['constructor', 'toString', 'hasOwnProperty', '__proto__']
+
+// The hooks the feature's model says it takes.
+const HOOKS = [...Fs.readFileSync(Path.resolve(TM, '..', 'model', 'feature', 'log.aontu'), 'utf8')
+  .matchAll(/^ +([A-Z]\w+): active: true$/gm)].map((m) => m[1])
 
 
 function loadLog(file: string): any {
@@ -121,7 +129,20 @@ for (const [lang, file] of Object.entries(TEMPLATES)) {
     })
 
     test('refuses a level it does not know, naming it', () => {
-      throws(() => started(loadLog(file), { level: 'verbose' }), /verbose/)
+      const LogFeature = loadLog(file)
+      for (const level of ['verbose', 'INFO', ...INHERITED]) {
+        throws(() => started(LogFeature, { level }), new RegExp('log: unknown level: ' + level + '$'))
+      }
+    })
+
+    test('writes one line for each hook its model declares', () => {
+      ok(HOOKS.includes('SetMatch') && HOOKS.includes('PreResult'), 'hooks read: ' + HOOKS.join(', '))
+      const feature = started(loadLog(file), {})
+      const lines = captured(() => { for (const hook of HOOKS) feature[hook](makeCtx()) })
+      deepStrictEqual(lines.map((line) => JSON.parse(line).hook), HOOKS)
+
+      const silent = started(loadLog(file), { level: 'silent' })
+      deepStrictEqual(captured(() => { for (const hook of HOOKS) silent[hook](makeCtx()) }), [])
     })
 
     test('writes a cycle as such and a repeated value whole', () => {
@@ -216,6 +237,7 @@ for (const [lang, file] of Object.entries(TEMPLATES)) {
         'an isLevelEnabled that answers nothing': { isLevelEnabled: () => undefined },
         'an isLevelEnabled that answers a string': { isLevelEnabled: () => 'no' },
         'an isLevelEnabled beside a level that turns it down': { isLevelEnabled: () => true, level: 'warn' },
+        ...Object.fromEntries(INHERITED.map((level) => ['the level ' + level, { level }])),
       }
       for (const [title, members] of Object.entries(loggers)) {
         const { logger, seen } = keeping(members)
@@ -232,7 +254,7 @@ for (const [lang, file] of Object.entries(TEMPLATES)) {
 
 test('the ts and js templates load nothing outside the SDK', () => {
   for (const file of Object.values(TEMPLATES)) {
-    const src = require('node:fs').readFileSync(file, 'utf8')
+    const src = Fs.readFileSync(file, 'utf8')
     ok(!/^import .* from '(?!\.)/m.test(src), file + ' imports a package')
     ok(!/require\(\s*(?!'\.)/.test(src), file + ' requires something other than a relative path')
     ok(!/pino/i.test(src), file + ' names pino')

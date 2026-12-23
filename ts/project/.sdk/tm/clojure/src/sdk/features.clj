@@ -90,6 +90,9 @@
 ;; log
 ;; ---------------------------------------------------------------------------
 
+(def ^:private log-levels
+  {"trace" 10 "debug" 20 "info" 30 "warn" 40 "error" 50 "fatal" 60 "silent" 70})
+
 (defn log-feature []
   (let [fa (new-feature "log" true "0.0.1")
         ;; A log line leaves the pipeline, so it carries the cleaned record:
@@ -115,7 +118,15 @@
                     (swap! fa assoc :client (core/oget ctx :client) :options options
                            :active (opts-active? options))
                     (when (active? fa)
-                      (swap! fa assoc :logger (if (mget options "logger") (mget options "logger") *err*))))
+                      (let [logger (mget options "logger")
+                            supplied (or (fn? logger)
+                                         (and (vs/ismap logger) (fn? (mget logger "info"))))
+                            info (log-levels "info")]
+                        ;; The level is the stderr default's: a supplied logger
+                        ;; takes every record. An unknown name is read as info.
+                        (swap! fa assoc :logger
+                               (when (or supplied (<= (get log-levels (mget options "level") info) info))
+                                 (or logger *err*))))))
            "PostConstruct" (fn [ctx] (loghook ctx "PostConstruct"))
            "PostConstructEntity" (fn [ctx] (loghook ctx "PostConstructEntity"))
            "SetData" (fn [ctx] (loghook ctx "SetData"))
@@ -1106,6 +1117,7 @@
     (core/oset! spec :prefix "")
     (core/oset! spec :path (or path ""))
     (core/oset! spec :suffix "")
+    (core/oset! spec :followed true)
     (core/oset! spec :query q)))
 
 ;; Relay pagination: the cursor is the `after` variable (or whatever the model

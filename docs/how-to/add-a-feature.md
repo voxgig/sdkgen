@@ -188,6 +188,11 @@ and `out` is asserted as a SUBSET of the client's own record
 the generated client, because no case may name an entity that only some
 SDKs have.
 
+Where the feature acts on some operations alone, as `paging` acts on lists,
+name them in an `ops` option with a default in its model. The runner then
+takes both tokens from those operations, and skips the section, by name, in an
+SDK that has none.
+
 Three conventions matter:
 
 - **The feature list is ordered.** Array position is add-order, and

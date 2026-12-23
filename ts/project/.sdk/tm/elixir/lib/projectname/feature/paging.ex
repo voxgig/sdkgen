@@ -415,6 +415,7 @@ defmodule ProjectName.Feature.Paging do
     S.setprop(spec, "prefix", "")
     S.setprop(spec, "path", path)
     S.setprop(spec, "suffix", "")
+    S.setprop(spec, "followed", true)
     S.setprop(spec, "query", query)
     nil
   end

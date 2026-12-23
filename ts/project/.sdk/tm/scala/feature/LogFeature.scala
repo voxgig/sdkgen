@@ -10,6 +10,7 @@ class LogFeature extends BaseFeature("log", "0.0.1", true) {
   private var client: SdkClient = null
   private var options: JMap[String, Object] = null
   private var logger: Logger = null
+  private var floor: Level = Level.ALL
 
   override def init(ctx: Context, options: JMap[String, Object]): Unit = {
     this.client = ctx.client
@@ -21,15 +22,10 @@ class LogFeature extends BaseFeature("log", "0.0.1", true) {
       options.get("logger") match {
         case l: Logger => this.logger = l
         case _ =>
-          var level = Level.INFO
-          options.get("level") match {
-            case "debug" => level = Level.FINE
-            case "warn" => level = Level.WARNING
-            case "error" => level = Level.SEVERE
-            case _ =>
-          }
+          // Every client shares this logger, so each keeps its level itself.
+          this.floor = LogFeature.levelOf(options.get("level"))
           this.logger = Logger.getLogger("ProjectNameSDK.log")
-          this.logger.setLevel(level)
+          this.logger.setLevel(Level.ALL)
       }
     }
   }
@@ -46,9 +42,9 @@ class LogFeature extends BaseFeature("log", "0.0.1", true) {
   override def preResponse(ctx: Context): Unit = loghook("PreResponse", ctx, "")
   override def preResult(ctx: Context): Unit = loghook("PreResult", ctx, "")
 
-  private def loghook(hook: String, ctx: Context, level0: String): Unit = {
-    if (this.logger == null) return
-    val level = if ("" == level0) "info" else level0
+  private def loghook(hook: String, ctx: Context, level: String): Unit = {
+    val at = LogFeature.levelOf(level)
+    if (this.logger == null || at.intValue() < this.floor.intValue()) return
 
     val msg = new StringBuilder("hook=" + hook)
     if (ctx.op != null) msg.append(" op=").append(ctx.op.name)
@@ -59,11 +55,22 @@ class LogFeature extends BaseFeature("log", "0.0.1", true) {
       if (ctx.utility == null || ctx.utility.clean == null) msg.toString
       else String.valueOf(ctx.utility.clean(ctx, msg.toString))
 
-    level match {
-      case "debug" => this.logger.fine(line)
-      case "warn" => this.logger.warning(line)
-      case "error" => this.logger.severe(line)
-      case _ => this.logger.info(line)
-    }
+    this.logger.log(at, line)
+  }
+}
+
+object LogFeature {
+  // java.util.logging has no level above SEVERE for a fatal line.
+  private val Fatal: Level = new Level("FATAL", 1100) {}
+
+  // An unknown name is read as info.
+  private def levelOf(name: Any): Level = name match {
+    case "trace" => Level.FINER
+    case "debug" => Level.FINE
+    case "warn" => Level.WARNING
+    case "error" => Level.SEVERE
+    case "fatal" => Fatal
+    case "silent" => Level.OFF
+    case _ => Level.INFO
   }
 }

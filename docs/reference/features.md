@@ -1661,12 +1661,20 @@ neither for every record. In Go it asks the `*slog.Logger`'s handler.
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
-| `level` | `'info'` | Log level: `trace`, `debug`, `info`, `warn`, `error`, `fatal` or `silent`. |
+| `level` | `'info'` | The lowest level the built-in logger writes: `trace`, `debug`, `info`, `warn`, `error` or `fatal`. `silent` writes nothing. |
 | `logger` | the built-in logger | Supply your own logger instead. |
 
 ```ts
 feature: { log: { active: true, level: 'debug' } }
 ```
+
+Every hook logs at `info`, so `trace`, `debug` and `info` write one line per
+hook, and `warn`, `error`, `fatal` and `silent` write none. Each client keeps
+its own level, and a logger you supply filters for itself.
+`ts/test/generatedcompile.test.ts` counts the lines each value writes in a
+generated SDK of every target.
+
+A name outside those seven is refused at construction in `ts` and `js`, and read as `info` in every other target.
 
 **Notes.** It needs no package: every target writes its log lines with its
 standard library alone, so an SDK installed alone can load, log, and pass

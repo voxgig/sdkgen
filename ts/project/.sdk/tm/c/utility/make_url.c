@@ -158,9 +158,10 @@ char* make_url_util(Context* ctx, PNError** err) {
 
   // A route ending in a slash keeps it, as defined or as passed to direct(), for
   // Django, and a host with no path takes /, or luasocket reads a query as the host.
+  // A followed link keeps its own ending, whatever the route's.
   voxgig_value* orig = getp(ctx->point, "orig");
   if (NULL == spec->suffix || '\0' == spec->suffix[0]) {
-    const char* o = voxgig_is_string(orig) ? voxgig_as_string(orig) : "";
+    const char* o = !spec->followed && voxgig_is_string(orig) ? voxgig_as_string(orig) : "";
     const char* p = NULL == spec->path ? "" : spec->path;
     size_t olen = strlen(o), plen = strlen(p), ulen = strlen(url);
     if (((0 < olen && '/' == o[olen - 1]) || (0 < plen && '/' == p[plen - 1])) &&

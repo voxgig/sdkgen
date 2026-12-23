@@ -19,6 +19,8 @@ pub struct Spec {
     /// The query parameters prepare_auth placed: the credential, which the
     /// request sends and the entity's match leaves out.
     pub authquery: Vec<String>,
+    /// Whether the path is a followed link's, not the route's.
+    pub followed: bool,
 }
 
 impl Spec {
@@ -38,6 +40,7 @@ impl Spec {
             url: String::new(),
             path: String::new(),
             authquery: Vec::new(),
+            followed: false,
         };
 
         if !matches!(specmap, Value::Map(_)) {

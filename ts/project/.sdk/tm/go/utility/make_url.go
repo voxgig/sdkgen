@@ -29,8 +29,9 @@ func makeUrlUtil(ctx *core.Context) (string, error) {
 
 	// A route ending in a slash keeps it, as defined or as passed to direct(), for
 	// Django, and a host with no path takes /, or luasocket reads a query as the host.
+	// A followed link keeps its own ending, whatever the route's.
 	orig, _ := vs.GetProp(ctx.Point, "orig").(string)
-	if (strings.HasSuffix(orig, "/") || strings.HasSuffix(spec.Path, "/")) &&
+	if (!spec.Followed && strings.HasSuffix(orig, "/") || strings.HasSuffix(spec.Path, "/")) &&
 		spec.Suffix == "" && !strings.HasSuffix(url, "/") {
 		url += "/"
 	}

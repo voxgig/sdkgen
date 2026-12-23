@@ -32,7 +32,9 @@ def make_url_util(ctx: ProjectNameContext) -> tuple[str, Exception | None]:
 
     # A route ending in a slash keeps it, as defined or as passed to direct(), for
     # Django, and a host with no path takes /, or luasocket reads a query as the host.
-    orig = vs.getprop(ctx.point, "orig") if ctx.point is not None else None
+    # A followed link keeps its own ending, whatever the route's.
+    orig = None if ctx.point is None or getattr(spec, "followed", False) else \
+        vs.getprop(ctx.point, "orig")
     slashed = (isinstance(orig, str) and orig.endswith("/")) or \
         (isinstance(spec.path, str) and spec.path.endswith("/"))
     if slashed and not spec.suffix and not url.endswith("/"):

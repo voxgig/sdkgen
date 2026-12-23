@@ -27,12 +27,14 @@ defmodule ProjectName.MakeUrl do
 
         # A route ending in a slash keeps it, as defined or as passed to direct(), for
         # Django, and a host with no path takes /, or luasocket reads a query as the host.
+        # A followed link keeps its own ending, whatever the route's.
+        followed = S.getprop(spec, "followed") == true
         orig = S.getprop(S.getprop(ctx, "point"), "orig")
         path = S.getprop(spec, "path")
         suffix = S.getprop(spec, "suffix")
 
         slashed =
-          (is_binary(orig) and String.ends_with?(orig, "/")) or
+          (not followed and is_binary(orig) and String.ends_with?(orig, "/")) or
             (is_binary(path) and String.ends_with?(path, "/"))
 
         url0 =

@@ -1,8 +1,8 @@
-// The log feature over a list, through a generated SDK in test mode. Each
-// case prints one `log-probe:` line: the records listed, the calls to clean,
-// the reads of a context's lazy maps where it has them, the hooks of the lines
-// written or of the records a caller's logger took, and the hooks a feature
-// added after the log feature saw fire.
+// The log feature over a list and an entity whose match is set, through a
+// generated SDK in test mode. Each case prints one `log-probe:` line: the
+// records listed, the calls to clean, the reads of a context's lazy maps where
+// it has them, the hooks of the lines written or of the records a caller's
+// logger took, and the hooks a feature added after the log feature saw fire.
 const LOG_RECORDS = 50
 
 const LOG_CASES = ['off', 'warn', 'info', 'logger-refuses', 'logger-takes']
@@ -54,6 +54,7 @@ function logFailures(out: string): string[] {
     if (fired.filter((hook) => 'PostConstructEntity' === hook).length < LOG_RECORDS) {
       fails.push(name + ': fewer than ' + LOG_RECORDS + ' entities were made: ' + c.fired)
     }
+    if (!fired.includes('SetMatch')) fails.push(name + ': no match was set: ' + c.fired)
     if (c.hooks !== c.fired) fails.push(name + ': the lines are not one per hook fired: ' + c.hooks)
     if (c.cleaned <= off.cleaned) fails.push(name + ': the record written was not cleaned')
   }
@@ -74,7 +75,7 @@ const NODE_PROBE = `
 const { SDK } = require('SDK_MODULE')
 
 const RECORDS = ${LOG_RECORDS}
-const HOOKS = ['PostConstruct', 'PostConstructEntity', 'SetData', 'GetData', 'GetMatch',
+const HOOKS = ['PostConstruct', 'PostConstructEntity', 'SetData', 'GetData', 'SetMatch', 'GetMatch',
   'PrePoint', 'PreSpec', 'PreRequest', 'PreResponse', 'PreResult']
 const MAPS = ['out', 'data', 'reqdata', 'match', 'reqmatch', 'current']
 
@@ -117,6 +118,7 @@ for (let i = 1; i <= RECORDS; i++) seed['c' + i] = { title: 'cat ' + i }
         Object.defineProperty(proto, map, { ...desc, get() { maps++; return desc.get.call(this) } })
       }
       listed = await client.Cat().list()
+      client.Cat().match({ id: 'c1' })
     }
     finally {
       console.log = write
@@ -225,6 +227,7 @@ func logProbeList(seed, log map[string]any, kept *[]string) (int, int, []string,
 		return clean(ctx, val)
 	}
 	res, err := client.Cat(nil).List(nil, nil)
+	client.Cat(nil).Match(map[string]any{"id": "c1"})
 	utility.Clean = clean
 
 	w.Close()

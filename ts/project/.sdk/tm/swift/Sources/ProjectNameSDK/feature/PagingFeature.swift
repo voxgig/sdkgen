@@ -334,6 +334,7 @@ public final class PagingFeature: BaseFeature {
     spec.prefix = ""
     spec.path = path
     spec.suffix = ""
+    spec.followed = true
     spec.query = query
   }
 
