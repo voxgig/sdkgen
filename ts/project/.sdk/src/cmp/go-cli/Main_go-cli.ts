@@ -3,7 +3,7 @@ import * as Path from 'node:path'
 
 import {
   cmp, each, deriveEntityNames, entityOps, consumedTarget, fact, targetFeatures, entitySlots,
-  entityIdField, matchArg, listMatchArg, dataArg, idLiteral,
+  entityIdField, matchArg, listMatchArg, dataArg, idLiteral, requiredItems,
   File, Content, Fragment, Slot, packageVersion, credentialIds, optionPath, serverVariableOption, JSON_LANG,
 } from '@voxgig/sdkgen'
 
@@ -107,11 +107,13 @@ function environment(model: any): Need[] {
 
 
 // The variables that set the options the scheme takes. None where the primary
-// scheme signs: the hmac feature refuses before sending while one is unset.
+// scheme signs, unless construction refuses a client without them: the hmac
+// feature refuses before sending while one is unset.
 function credentialNames(model: any): string[] {
   const kit = model.main[KIT]
   const env = fact(kit, 'env')
-  if ((fact(kit, 'schemes') as any[]).some((s) => s.primary && 'hmac' === s.kind)) {
+  if (!fact(kit, 'auth').refuses &&
+    (fact(kit, 'schemes') as any[]).some((s) => s.primary && 'hmac' === s.kind)) {
     return []
   }
   const byPath: Record<string, string> = {}
@@ -138,13 +140,6 @@ When ${what} is refused with \`401\` or \`403\` while ${phrase(names.map((name) 
 }
 
 
-// Whether the project requires its credential, so a client without it is
-// refused before any request.
-function requiresCredential(model: any): boolean {
-  return 0 < (fact(model.main[KIT], 'auth').credential as any[]).length
-}
-
-
 // The README's sentence on the line a refused client adds.
 function refusedText(names: string[], says: string, where: string): string {
   const line = 1 === names.length ? names[0] + ' is not set' : names.join(' and ') + ' are not set'
@@ -156,8 +151,8 @@ refused before any request is sent, and ${says} \`${line}\`${1 < names.length ?
 }
 
 
-// The variables the credential is read from, as a Go slice; empty for an API
-// with no scheme that takes an option, or whose primary scheme signs.
+// The variables the credential is read from, as a Go slice; empty where no
+// refusal names one.
 function credentialVars(model: any): string {
   const names = credentialNames(model)
   return `var credentialVars = []string{${names.map((name) => JSON.stringify(name)).join(', ')}}\n`
@@ -418,7 +413,10 @@ record is printed back.`)
     const readSlot = fileItem.slots.find((one: any) => null != one.read)
     const writeSlot = fileItem.slots.find((one: any) => null != one.write)
     const idF = entityIdField(ent)
-    const record = boruMap(matchArg(JSON_LANG, ent, 'load', idF, idLiteral(ent, 'load', idF))).slice(1, -1)
+    const match = JSON.parse(matchArg(JSON_LANG, ent, 'load', idF, idLiteral(ent, 'load', idF)))
+    // A file word sends no header and no cookie from the map.
+    requiredItems(ent, 'load').filter((it: any) => null != it.wire).forEach((it: any) => { delete match[it.name] })
+    const record = boruMap(JSON.stringify(match)).slice(1, -1)
     const keyed = (slot: any, keys: string) => "'{" + [record, ...('' === slot.name ? [] :
       ['"$action":' + JSON.stringify(slot.name)]), keys].filter((part) => '' !== part).join(',') + "}'"
     const lines = [
@@ -621,7 +619,7 @@ ${needs.map((need) => `| \`${need.name}\` | ${need.row} |\n`).join('')}| \`${bas
     'Optional override of the API base URL.'} |
 
 Unset variables fall back to the SDK's built-in defaults${servered ? ', and a server variable has none' : ''}.
-${requiresCredential(model)
+${fact(model.main[KIT], 'auth').refuses
   ? refusedText(credentialNames(model), 'the CLI prints', 'on its own line after the SDK\'s error')
   : unsetText(credentialNames(model), 'a command', 'the CLI prints', 'on its own line after the error', '')}
 ### CLI flags

@@ -3,6 +3,7 @@ import { each } from 'jostraca'
 
 import { canonKey } from './canonType'
 import { opTypeShape } from './opShape'
+import { RAW_BODY } from './media'
 
 
 // Backtick-wrapped, as the model and struct write an injection. Built per
@@ -104,11 +105,10 @@ function canonToSpec(type: unknown, optional?: boolean): any {
 
   if (Array.isArray(type)) {
     // The model's union, apidef's `['`$ONE`', [members]]` rather than struct's.
-    // Members are mapped individually and spliced in flat; a member may itself
-    // be a union.
+    // Its members are spliced in flat, since one may itself be a union.
     if ('ONE' === canonKey(type[0]) && Array.isArray(type[1])) {
       const members: any[] = []
-      for (const member of type[1]) {
+      for (const member of type[1].filter((m: any) => 'BINARY' !== canonKey(m))) {
         for (const alt of alternatives(canonToSpec(member))) {
           if (members.indexOf(alt) < 0 || 'string' !== typeof alt) {
             members.push(alt)
@@ -130,7 +130,7 @@ function canonToSpec(type: unknown, optional?: boolean): any {
   }
   else {
     const key = canonKey(type)
-    spec = 'STRING' === key ? SPEC_STRING : (CANON_STRUCT[key] ?? S_ANY)
+    spec = ['STRING', 'BINARY'].includes(key) ? SPEC_STRING : (CANON_STRUCT[key] ?? S_ANY)
   }
 
   return optional ? optionalSpec(spec) : spec
@@ -153,14 +153,15 @@ function entityDataSpec(ent: any): Record<string, any> {
 
 
 function entityOpSpec(ent: any, opname: string): Record<string, any> | null {
-  const { items } = opTypeShape(ent, opname)
+  // The content of a raw body never reaches validation.
+  const items = opTypeShape(ent, opname).items.filter((it) => RAW_BODY !== it.name)
   if (0 === items.length) {
     return null
   }
 
   const spec: Record<string, any> = { [S_OPEN]: true }
   for (const it of items) {
-    spec[it.name] = canonToSpec(it.type, it.optional)
+    spec[it.name] = null == it.in ? canonToSpec(it.type, it.optional) : S_ANY
   }
 
   return spec

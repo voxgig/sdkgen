@@ -71,6 +71,7 @@ declare function resolveOptions(model: any): {
     records: OptionRecord[];
 };
 declare function optionRecords(model: any): OptionRecord[];
+declare function featureOptions(feat: any, records: OptionRecord[], target?: string): [string, OptionRecord][];
 declare function featureSpec(feat: any, records: OptionRecord[], target?: string): Record<string, any>;
 declare function assembleOptionSpec(records: OptionRecord[], features: Record<string, any>, target?: string, root?: Record<string, any>): Record<string, any>;
 declare function tableEntries(records: OptionRecord[], features: string[], target: string, off?: Map<string, any>, bound?: Set<string>): OptionEntry[];
@@ -79,4 +80,4 @@ declare function schemeSlots(kit: any): Set<string>;
 declare function shippedPath(id: string): string;
 declare function placeDefaults(records: OptionRecord[], options: any, feature: Record<string, any>, target: string): Map<string, any>;
 export type { AdoptedOption, OptionEntry, OptionRecord, };
-export { OPTION_GROUPS, activeFeatures, assembleOptionSpec, checkedSpec, featureRecords, featureSpec, isOptionKey, legacyRoot, optionRecords, pathKeys, placeClientOptspec, placeDefaults, recordSpec, resolveOptions, schemeBound, schemeSlots, shippedPath, tableEntries, };
+export { OPTION_GROUPS, activeFeatures, assembleOptionSpec, checkedSpec, featureOptions, featureRecords, featureSpec, isOptionKey, legacyRoot, optionRecords, pathKeys, placeClientOptspec, placeDefaults, recordSpec, resolveOptions, schemeBound, schemeSlots, shippedPath, tableEntries, };

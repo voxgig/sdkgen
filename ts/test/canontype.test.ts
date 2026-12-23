@@ -167,6 +167,23 @@ describe('canonToType — each bundled target\'s own language', () => {
   test('a language that says nothing of types reads as any', () => {
     strictEqual(canonToTypeOf('`$STRING`', { name: 'cobol' }), 'any')
   })
+
+  // No model holds `$BINARY`: a request type gives it to the content of a file.
+  test('$BINARY is a type of the language\'s own, or its string where that holds bytes', () => {
+    const file = Object.fromEntries(typed.map((lang) => [lang, canonToTypeOf('`$BINARY`', bundledLanguage(lang))]))
+    deepStrictEqual(typed.filter((lang) => file[lang] === EXPECT.STRING[lang]), ['cpp', 'php', 'rb'])
+    deepStrictEqual(typed.filter((lang) => ANY[lang] === file[lang]), [])
+    strictEqual(canonToType('`$BINARY`', 'dart'), 'String')
+    strictEqual(canonToTypeOf('`$BINARY`', { name: 'cobol' }), 'any')
+  })
+
+  test('a union names each type of a member once', () => {
+    const either = UNION('`$STRING`', '`$BINARY`')
+    strictEqual(canonToTypeOf(either, bundledLanguage('ts')),
+      'string | Uint8Array | ArrayBuffer | globalThis.Blob | BinarySourceBase')
+    strictEqual(canonToTypeOf(either, bundledLanguage('lua')), 'string|table')
+    strictEqual(canonToTypeOf(either, bundledLanguage('rb')), ANY.rb)
+  })
 })
 
 

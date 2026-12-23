@@ -28,6 +28,7 @@ const credential_1 = require("./credential");
 const quickstart_1 = require("./quickstart");
 const security_1 = require("./security");
 const diagram_1 = require("./diagram");
+const sentArg_1 = require("./sentArg");
 // No fact rule reads these, and they are most of a large model. A model's
 // facts are left out too: the rules compute every one afresh.
 const UNREAD = ['entity', 'flow', 'fact'];
@@ -88,7 +89,7 @@ function applyFacts(model) {
     const named = (0, credential_1.slotPaths)(options, primary.kind, primary.slot, 2);
     input.optname = { apikey: named[0] ?? 'apikey', password: named[1] ?? 'password' };
     const optdoc = (0, optiondoc_1.optionDocRows)(model, options);
-    const texts = [...(0, doctext_1.docTexts)(model), ...(0, optiondoc_1.optionDocTexts)(kit, optdoc)];
+    const texts = [...(0, doctext_1.docTexts)(model), ...(0, optiondoc_1.optionDocTexts)(kit, optdoc), ...(0, optiondoc_1.featureOptionTexts)(kit, options)];
     const escape = Object.fromEntries(texts.map((t, i) => ['t' + i, { raw: t.raw, vendor: t.vendor }]));
     const path = (0, shipped_1.factRulesFile)();
     const src = JSON.stringify({
@@ -112,6 +113,7 @@ function applyFacts(model) {
     serverFacts(kit.fact, server, out.server.variables);
     kit.fact.schemes = schemeFacts(schemes, mapOr(out.schemes), binding, options, true === kit.fact.auth.required);
     authNeeds(kit.fact.auth, kit.fact.schemes, binding, options);
+    (0, sentArg_1.sentArgFacts)(kit);
     kit.fact.servers = serverNames(servers, mapOr(out.servers), kit.fact.schemes, securityNames(kit.info));
     kit.fact.env.entid = Object.fromEntries(Object.keys(entity).map((name) => [name, out.entity[name].fact.entid]));
     kit.fact.ops = entityOps(kit.entity);
@@ -127,13 +129,14 @@ function applyFacts(model) {
     (0, optiondoc_1.chooseOptionDescs)(kit, optdoc);
     kit.fact.field = mapOr(kit.fact.field);
     kit.fact.quick = quickFacts(quick, out);
+    kit.fact.quick.top.entity = (0, quickstart_1.quickEntity)(model);
     (0, title_1.titleFacts)(kit.target);
     kit.fact.external = externalTargets(model);
     place(kit, ['definitionKind'], (0, graphqlPoint_1.definitionKind)(model));
     return model;
 }
 const QUICK_SCOPES = ['top', 'readme', 'surface', 'data'];
-const QUICK_NOTES = ['optional', 'unspecified'];
+const QUICK_NOTES = ['optional', 'unspecified', 'required'];
 const QUICK_FORMS = ['option', 'env'];
 // Each quick-start sentence in each form, escaped by the rules: the credential
 // it names is spelled by the rules too. None where the model has no wording.
@@ -146,7 +149,8 @@ function quickTexts(kit) {
     ].join('\n') + '\n';
 }
 // What each quick start shows of the credential, the calls it was judged on,
-// and its sentence in each form, blank where it says nothing.
+// its sentence in each form, and the one above its steps, which names the
+// variables, each blank where it says nothing.
 function quickFacts(quick, out) {
     return Object.fromEntries(QUICK_SCOPES.map((scope) => {
         const decided = out.quick[scope].fact;
@@ -154,6 +158,7 @@ function quickFacts(quick, out) {
         return [scope, {
                 calls: quick[scope].map(({ entity, op, credential }) => ({ entity, op, credential })),
                 credential: decided.credential, key: decided.key, note: decided.note, text,
+                before: (decided.before && out.escape.quick_required_env) || out.escape.quick_blank,
             }];
     }));
 }

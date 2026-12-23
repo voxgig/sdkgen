@@ -172,6 +172,11 @@ describe('textguard', () => {
     deepStrictEqual(causes(['#### `retry`', '', '- Inactive by default: leaving it out costs nothing.']), [])
     deepStrictEqual(causes(['> **Features:** `cache`, `log`, `retry` — opt-in,', '> inactive until switched on.']),
       ['log'])
+    deepStrictEqual(causes(['### log', '', 'Set `feature.log.active` to enable it.']), ['log'])
+    deepStrictEqual(causes(['### retry', '', 'Set `feature.retry.active` to enable it.']), [])
+    deepStrictEqual(causes(['#### `log`', '', 'Set `feature.log.active` to true in the client options.']), ['log'])
+    deepStrictEqual(causes(['#### `log`', '', '`log` is on by default. Set `feature.log.active` to false in the',
+      'client options to switch it off.']), [])
     deepStrictEqual(causes(['## Features', '', '```', 'inactive until switched on', '```']), [])
     deepStrictEqual(causes(['# Tools', '', 'The write tools are off by default.']), [])
   })

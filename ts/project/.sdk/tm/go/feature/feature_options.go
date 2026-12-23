@@ -174,7 +174,8 @@ func foptList(options map[string]any, key string) []any {
 	return nil
 }
 
-// foptStrList reads a list option as strings ([]any or []string).
+// foptStrList reads a list option as strings ([]any or []string): nil where
+// the option is not a list, and an empty slice where the list is empty.
 func foptStrList(options map[string]any, key string) []string {
 	if options == nil {
 		return nil
@@ -182,8 +183,12 @@ func foptStrList(options map[string]any, key string) []string {
 	if sl, ok := options[key].([]string); ok {
 		return sl
 	}
-	var out []string
-	for _, v := range foptList(options, key) {
+	list := foptList(options, key)
+	if list == nil {
+		return nil
+	}
+	out := make([]string, 0, len(list))
+	for _, v := range list {
 		if s, ok := v.(string); ok {
 			out = append(out, s)
 		}

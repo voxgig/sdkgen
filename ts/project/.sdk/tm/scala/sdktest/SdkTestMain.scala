@@ -1026,8 +1026,26 @@ object SdkTestMain {
       val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new ProxyFeature(), null))
       h.op(fhOp("load")); check("proxy.noUrl", rec.fetchdef(0).get("proxy") == null, "expected no annotation") }
     { val rec = new FhRecorder()
+      val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new ProxyFeature(), om("url" -> "", "noProxy" -> jl())))
+      h.op(fhOp("load")); check("proxy.emptyUrl", rec.fetchdef(0).get("proxy") == null, "an empty url must not route") }
+    testProxyFromEnv()
+    { val rec = new FhRecorder()
       val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new ProxyFeature(), om("active" -> B(false), "url" -> "http://proxy:8080")))
       h.op(fhOp("load")); check("proxy.inactive", rec.fetchdef(0).get("proxy") == null, "inactive must not route") }
+  }
+
+  // A JVM cannot set its own environment, so the probe runs in a child JVM.
+  private def testProxyFromEnv(): Unit = {
+    val pb = new ProcessBuilder(ProcessHandle.current().info().command().orElse("java"),
+      s"-Xmx${Runtime.getRuntime.maxMemory / 1048576}m", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1",
+      "-cp", System.getProperty("java.class.path"), "SdkProxyEnvProbe")
+    pb.environment().put("HTTPS_PROXY", "http://env-proxy:8080")
+    pb.environment().put("NO_PROXY", "api.test")
+    pb.redirectError(ProcessBuilder.Redirect.INHERIT)
+    val proc = pb.start()
+    val out = new String(proc.getInputStream.readAllBytes(), "UTF-8")
+    eqI("proxy.fromEnv.exit", 0, proc.waitFor())
+    eq("proxy.fromEnv", "[] null\n[other.test] http://env-proxy:8080\n", out)
   }
 
   private def testMockOffersNoText(): Unit = {
@@ -1157,6 +1175,24 @@ object SdkTestMain {
       java.lang.Double.valueOf(0.1234567890123456), java.lang.Long.valueOf(9007199254740993L)))
     eq("fetchdef.body.digits", "{\"n\":[1234567.89,0.1234567890123456,9007199254740993]}",
       utility.makeFetchDef(ctx).get("body"))
+  }
+
+  // With no origin in the base, a path that starts with // names a host.
+  private def testMakeUrlFollowed(): Unit = {
+    val client = ProjectNameSDK.testSDK()
+    val utility = client.getUtility()
+    for ((base, path, url) <- Seq(
+      ("http://h", "/v1//a", "http://h/v1//a"),
+      ("http://h", "//other.test/a", "http://h//other.test/a"),
+      ("", "//other.test/a", "/other.test/a"))) {
+      val ctxmap = new LinkedHashMap[String, Object]()
+      ctxmap.put("opname", "load"); ctxmap.put("client", client); ctxmap.put("utility", utility)
+      val ctx = utility.makeContext(ctxmap, client.getRootCtx())
+      ctx.spec = new Spec(om("base" -> base, "path" -> path))
+      ctx.spec.followed = true
+      ctx.result = new Result(om())
+      eq("makeUrl.followed " + path, url, utility.makeUrl(ctx))
+    }
   }
 
   // ---- end-to-end entity CRUD through the mock transport -------------------
@@ -1692,7 +1728,7 @@ object SdkTestMain {
       "redirectWithoutAContext" -> testRedirectWithoutAContext,
       "transformResponseNoValue" -> testTransformResponseNoValue,
       "explainBodySize" -> testExplainBodySize, "fetchDefCompactBody" -> testFetchDefCompactBody,
-      "fetchDefNumberDigits" -> testFetchDefNumberDigits,
+      "fetchDefNumberDigits" -> testFetchDefNumberDigits, "makeUrlFollowed" -> testMakeUrlFollowed,
       "listedRecord" -> testListedRecord, "utilityMemberSetLater" -> testUtilityMemberSetLater,
       "contextTakesBase" -> testContextTakesBase, "streamBodyFractionalMaxBuffer" -> testStreamBodyFractionalMaxBuffer)
 
@@ -1710,6 +1746,22 @@ object SdkTestMain {
     println("\nRUNTIME PASS " + npass + "  FAIL " + failures.size())
     if (failures.size() > 0) System.exit(1)
   }
+}
+
+
+// The proxy environment test's child: each noProxy, and the proxy its call was given.
+object SdkProxyEnvProbe {
+  import SdkTestMain._
+  import SdkTestSupport.{B, jl, om}
+
+  def main(args: Array[String]): Unit =
+    for (noProxy <- Seq(jl(), jl("other.test"))) {
+      val rec = new FhRecorder()
+      val h = fhMake((c, u, fd) => rec.fetch(c, u, fd),
+        fhF(new ProxyFeature(), om("fromEnv" -> B(true), "url" -> "", "noProxy" -> noProxy)))
+      h.op(fhOp("load"))
+      print(s"$noProxy ${rec.fetchdef(0).get("proxy")}\n")
+    }
 }
 
 

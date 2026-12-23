@@ -48,7 +48,7 @@ public final class ProxyFeature: BaseFeature {
       if target == "" {
         target = firstEnv("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy")
       }
-      if noProxyList == nil {
+      if noProxyList?.isEmpty ?? true {
         let np = firstEnv("NO_PROXY", "no_proxy")
         if np != "" {
           noProxyList = np.split(separator: ",", omittingEmptySubsequences: false).map { String($0) }

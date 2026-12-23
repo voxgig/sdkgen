@@ -592,13 +592,16 @@
           (let [v (core/param-value ctx (core/oget ctx :point) key)
                 ka (when (core/op-alias op) (vs/getprop (core/op-alias op) key))
                 kf (when (vs/ismap idfrom) (vs/getprop idfrom key))
-                qor (vs/jt (vs/jm key v))]
-            (when (string? ka) (.add ^java.util.List qor (vs/jm ka v)))
-            ;; An alternative, never a replacement: a seed keeping the parameter
-            ;; flat is still found.
-            (when (and (string? kf) (not= kf key))
-              (.add ^java.util.List qor (reduce (fn [acc seg] (vs/jm seg acc)) v
-                                                (reverse (clojure.string/split kf #"\.")))))
+                qor (vs/jt)]
+            ;; A record's id is its map key, so a number is also tried as its text.
+            (doseq [form (if (number? v) [v (vs/stringify v)] [v])]
+              (.add ^java.util.List qor (vs/jm key form))
+              (when (string? ka) (.add ^java.util.List qor (vs/jm ka form)))
+              ;; An alternative, never a replacement: a seed keeping the parameter
+              ;; flat is still found.
+              (when (and (string? kf) (not= kf key))
+                (.add ^java.util.List qor (reduce (fn [acc seg] (vs/jm seg acc)) form
+                                                  (reverse (clojure.string/split kf #"\."))))))
             (.add ^java.util.List qand (vs/jm "`$OR`" qor))))))
     (let [q (vs/jm "`$AND`" qand)]
       (when-let [ex (core/oget (core/oget ctx :ctrl) :explain)] (.put ^java.util.Map ex "test" (vs/jm "query" q)))
@@ -1546,14 +1549,13 @@
                     (swap! fa assoc :client (core/oget ctx :client)
                            :options (if (vs/ismap options) options (vs/jm)) :active (opts-active? options))
                     (when (active? fa)
-                      (let [url0 (opt fa "url")
-                            no-proxy0 (opt fa "noProxy")
-                            from-env (= true (opt fa "fromEnv"))
-                            url (if from-env (or url0 (System/getenv "HTTPS_PROXY") (System/getenv "https_proxy")
-                                                  (System/getenv "HTTP_PROXY") (System/getenv "http_proxy")) url0)
-                            no-proxy1 (if from-env (or no-proxy0 (System/getenv "NO_PROXY") (System/getenv "no_proxy")) no-proxy0)
-                            no-proxy (->> (cond (string? no-proxy1) (str/split no-proxy1 #"\s*,\s*")
-                                                (vs/islist no-proxy1) (vec no-proxy1)
+                      (let [env (fn [name] (when (= true (opt fa "fromEnv")) (System/getenv name)))
+                            filled (fn [option names]
+                                     (first (remove vs/isempty (cons (opt fa option) (map env names)))))
+                            url (filled "url" ["HTTPS_PROXY" "https_proxy" "HTTP_PROXY" "http_proxy"])
+                            no-proxy0 (filled "noProxy" ["NO_PROXY" "no_proxy"])
+                            no-proxy (->> (cond (string? no-proxy0) (str/split no-proxy0 #"\s*,\s*")
+                                                (vs/islist no-proxy0) (vec no-proxy0)
                                                 :else [])
                                           (remove (fn [s] (or (nil? s) (= s "")))))]
                         (register-userinfo! ctx url)

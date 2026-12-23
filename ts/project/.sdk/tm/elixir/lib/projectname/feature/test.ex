@@ -685,17 +685,24 @@ defmodule ProjectName.Feature.Test do
         v = Utility.param_value(ctx, S.getprop(ctx, "point"), key)
         ka = if S.getprop(op, "alias") != nil, do: S.getprop(S.getprop(op, "alias"), key), else: nil
 
-        qor = S.jt([S.jm([key, v])])
-        if is_binary(ka), do: Feature.list_push(qor, S.jm([ka, v]))
-
-        # An alternative, never a replacement: a seed keeping the parameter
-        # flat is still found.
         kf = if idfrom != nil, do: S.getprop(idfrom, key), else: nil
 
-        if is_binary(kf) and kf != key do
-          nest = kf |> String.split(".") |> Enum.reverse() |> Enum.reduce(v, fn seg, acc -> S.jm([seg, acc]) end)
-          Feature.list_push(qor, nest)
-        end
+        # A record's id is its map key, so a number is also tried as its text.
+        forms = if is_number(v), do: [v, S.stringify(v)], else: [v]
+
+        qor = S.jt([])
+
+        Enum.each(forms, fn form ->
+          Feature.list_push(qor, S.jm([key, form]))
+          if is_binary(ka), do: Feature.list_push(qor, S.jm([ka, form]))
+
+          # An alternative, never a replacement: a seed keeping the parameter
+          # flat is still found.
+          if is_binary(kf) and kf != key do
+            nest = kf |> String.split(".") |> Enum.reverse() |> Enum.reduce(form, fn seg, acc -> S.jm([seg, acc]) end)
+            Feature.list_push(qor, nest)
+          end
+        end)
 
         Feature.list_push(qand, S.jm(["`$OR`", qor]))
       end

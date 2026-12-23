@@ -276,6 +276,25 @@ test "pipeline make_request: records fetchdef to ctrl explain" {
     try testing.expect(!h.is_noval(h.getp(ctx.ctrl.explain, "fetchdef")));
 }
 
+// With no origin in the base, a path that starts with // names a host.
+test "pipeline make_url: a followed link is sent as written, and names no host" {
+    const client = sdk.test_sdk(vnull(), vnull());
+    const utility = client.get_utility();
+    const cases = [_][3][]const u8{
+        .{ "http://h", "/v1//a", "http://h/v1//a" },
+        .{ "http://h", "//other.test/a", "http://h//other.test/a" },
+        .{ "", "//other.test/a", "/other.test/a" },
+    };
+    for (cases) |case| {
+        const ctx = plCtx(client, utility, null);
+        const spec = sdk.Spec.make(h.jo(&.{ .{ "base", h.vstr(case[0]) }, .{ "path", h.vstr(case[1]) } }));
+        spec.followed = true;
+        ctx.spec = spec;
+        ctx.result = sdk.SdkResult.make(h.omap());
+        try testing.expectEqualStrings(case[2], try utility.make_url(ctx));
+    }
+}
+
 test "pipeline done: the cleaned explain record keeps the body size, never a sensitive field" {
     const field = "CANARY-PW-j4k8m2n6p0";
     const client = sdk.test_sdk(vnull(), vnull());

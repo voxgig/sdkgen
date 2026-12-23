@@ -5,7 +5,7 @@ import { targetFeatures } from './applicability'
 import { alternatives, isAnyOf, sentinel } from './canonSpec'
 import { renderValue, sentinelName } from './doctext'
 import type { DocText } from './doctext'
-import { OPTION_GROUPS, assembleOptionSpec, isOptionKey, legacyRoot } from './option'
+import { OPTION_GROUPS, assembleOptionSpec, featureOptions, isOptionKey, legacyRoot } from './option'
 import type { OptionRecord } from './option'
 
 
@@ -197,6 +197,20 @@ function optionDocTexts(kit: any, rows: OptionDocRow[]): DocText[] {
 }
 
 
+// Each option of a feature by the name a caller sets it under: its default,
+// else its type, beside the feature.
+function featureOptionTexts(kit: any, records: OptionRecord[]): DocText[] {
+  return (Object.values(kit.feature ?? {}) as any[]).flatMap((feat: any) =>
+    featureOptions(feat, records).map(([name, rec]) => {
+      const typed = undefined === rec.default || rec.secret
+      return {
+        raw: typed ? optionType(rec.type ?? rec.default) : renderValue(rec.default),
+        vendor: false, at: feat, path: ['option', name, typed ? 'type' : 'value'],
+      }
+    }))
+}
+
+
 // Once the auth facts are known, a row's escaped `required` text replaces its desc.
 function chooseOptionDescs(kit: any, rows: OptionDocRow[]): void {
   const required = true === kit.fact?.auth?.required
@@ -218,6 +232,7 @@ export type {
 
 export {
   chooseOptionDescs,
+  featureOptionTexts,
   optionDocRows,
   optionDocFacts,
   optionDocTexts,

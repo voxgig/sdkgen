@@ -33,9 +33,9 @@ const TSC = Path.resolve(Path.dirname(require.resolve('typescript')), '..', 'bin
 import {
   makeModel, makeRoot, layeredFs, makeLog, toolchain, rubyEnv, pythonEnv, ROUTING_MODEL, entityTestData, ownIdRoutes,
   searchOnly, listOnly, retypedList, seedableList, selectorLoad, shadowedLoad, actionList, parentedCreate, splitCreate, routeShapes, underscoreKeyed, idlessUpdate, parentKeyedUpdate, namedFieldEntity, FOLD_ENTITY, BUILTIN_TYPE_ENTITY, SAFE_TYPE_ENTITY,
-  ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, NEW_PREFIX_ENTITY, CRUD_MODEL, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
+  ESCAPED_TYPE_ENTITY, KEYWORD_ACCESSOR_ENTITY, ZIG_MEMBER_ENTITY, C_SDK_TYPE_ENTITY, RUST_SDK_TYPE_ENTITY, INHERITED_FIELDS, NEW_PREFIX_ENTITY, CRUD_MODEL, CREATE_FIRST, DOC_MODELS, OPLESS_ENTITY, CREATE_ONLY_ENTITY, PATCH_ONLY_ENTITY, REQUEST_SHAPED_ENTITY, multiRouteLoad, keylessLoad,
   namedEntity, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, nestedEntity, quotedRoute,
-  AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, largeModel, wideModel, WIDE_WIDTHS, entityOnly,
+  AUTH_SHAPES, AUTH_REQUIRED, apiSource, matchSlotModel, largeModel, wideModel, WIDE_WIDTHS, entityOnly, TS_CONFIG_LITERAL,
 } from './generateharness'
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
 import {
@@ -59,11 +59,13 @@ import { TLS_EOF_LUA_PROBE, TLS_EOF_SERVER, TLS_PROBE, TLS_SERVER } from './tlsp
 import { TLS_CASES, TLS_PIN_PROBES, tlsOutcomes } from './tlspinprobes'
 import { TLS_PROXY_CASES, TLS_PROXY_PROBES, TLS_PROXY_SERVER } from './tlsproxyprobes'
 import { ENVELOPE_CASES, ENVELOPE_EXPECT, ENVELOPE_PROBES, envelopeCounts } from './envelopeprobes'
+import { PROGRAMS, requestSource } from './requestharness'
 import { ITEMS_EXPECT, ITEMS_PROBES, itemsListed } from './itemprobes'
 import { LOG_PROBES, LOG_RECORDS, logFailures, logSummary } from './logprobes'
 import { LEVEL_PROBES, levelFailures, levelSummary } from './levelprobes'
 import { SCALAR_EXPECT, SCALAR_PROBES, scalarsListed } from './scalarprobes'
 import { REQD_EXPECT, REQD_PROBES, reqdListed } from './reqdprobes'
+import { NUMID_EXPECT, NUMID_PROBES, numidLoaded } from './numidprobes'
 import { ABORT_OUTCOMES, ABORT_PROBES, abortOutcomes } from './abortprobes'
 import { CAUSE_PROBES, causeOutcome } from './causeprobes'
 import { portableLine, recipeArgv, recipeLines } from './makerecipes'
@@ -459,10 +461,11 @@ function tsc(cwd: string, project: string) {
 
 // `top` also writes the project's root files (the root README.md) into the
 // directory above `root`, where a generated suite reading them looks. `api`
-// replaces the fixture API, as apiSource answers one.
+// replaces the fixture API, as apiSource answers one, and `def` is the
+// definition apidef publishes the operations of.
 async function generateTo(
   target: string, root: string, extra?: string, features?: string[],
-  project?: { name?: string, top?: boolean, api?: string }, adjust?: (model: any) => void,
+  project?: { name?: string, top?: boolean, api?: string, def?: any }, adjust?: (model: any) => void,
 ): Promise<Record<string, string>> {
   const { fs, vol } = memfs({})
 
@@ -476,9 +479,14 @@ async function generateTo(
   const model = makeModel([target], project?.name, extra, features, undefined, project?.api)
   adjust?.(model)
 
+  const def = project?.def
+  const buildctx = null == def ? undefined : { resolved: {
+    operation: (m: string, o: string) => require('@voxgig/apidef').operationFacts(def, { m, o }),
+  } }
+
   const cwd = process.cwd()
   process.chdir(SCAFFOLD)
-  const res = await sdkgen.generate({ model, root: makeRoot() })
+  const res = await sdkgen.generate({ model, root: makeRoot(), buildctx } as any)
   process.chdir(cwd)
   strictEqual(res.ok, true, target + ': generation did not report ok')
 
@@ -1609,7 +1617,7 @@ pub fn main() void {
   // compile the snippets in the OS temp directory, whose mtime moves while the
   // SDK's own folders keep theirs. FOLD_ENTITY's contacts_field has a PATCH
   // beside its PUT, and the crud model's tutorial patches its first entity.
-  for (const [what, dir, extra, features] of [
+  for (const [what, dir, extra, features, api] of [
     ['the examples', 'ts-readme', undefined],
     ['the examples, with a patch', 'ts-readme-patch', FOLD_ENTITY],
     ['the examples, with a patch in the tutorial', 'ts-readme-crud', CRUD_MODEL],
@@ -1624,6 +1632,7 @@ pub fn main() void {
     ['load examples whose route parameters optional query parameters shadow', 'ts-readme-shadowed',
       shadowedLoad()],
     ['a quick start whose entity lists only through actions', 'ts-readme-action-list', actionList()],
+    ['a quick start where no entity reads', 'ts-readme-create-only', entityOnly(CREATE_FIRST)],
     ['create examples whose routes each need a parent of their own', 'ts-readme-parented-create',
       parentedCreate()],
     ['create examples whose routes each require a body field the other does not send',
@@ -1650,13 +1659,17 @@ pub fn main() void {
       () => binaryModel([...BINARY_PLUGINS, ...SESSION_PLUGINS], true), ['test', 'log', 'binary']],
     ['the file examples of slots under a parent route, or matched by a parameter its field types otherwise',
       'ts-readme-files-match', () => matchSlotModel()],
-  ] as [string, string, string | undefined | (() => string), string[]?][]) {
+    ['the file examples of slots and sessions whose calls each require a header', 'ts-readme-files-header',
+      () => headed(binaryModel([...BINARY_PLUGINS, ...SESSION_PLUGINS], true)), ['test', 'log', 'binary']],
+    ['the examples of requests typed by their own definition', 'ts-readme-requests', undefined, undefined,
+      requestSource],
+  ] as [string, string, string | undefined | (() => string), string[]?, (() => Promise<string>)?][]) {
     test('typescript: the README example tests type-check and run ' + what, async () => {
       ok(Fs.existsSync(TSC), 'no local typescript — run `npm install`')
 
       const sdkroot = Path.join(tmp, dir, 'ts')
       const files = 'function' === typeof extra
-      await generateTo('ts', sdkroot, files ? extra() : extra, features, { top: true })
+      await generateTo('ts', sdkroot, files ? extra() : extra, features, { top: true, api: await api?.() })
       linkDeps(sdkroot)
       if (files) {
         const pages = ['README.md', 'REFERENCE.md']
@@ -1757,6 +1770,25 @@ pub fn main() void {
     ok(suite.ok, 'the README example tests failed:\n' + tail(suite.out, 60))
     ok(/^\s*ok \d+ - .*every runnable example executes/m.test(suite.out),
       'the README example tests did not run the examples:\n' + tail(suite.out, 40))
+  })
+
+
+  test('typescript: the README example tests fail a file example whose record is not seeded', async () => {
+    ok(Fs.existsSync(TSC), 'no local typescript — run `npm install`')
+
+    const sdkroot = Path.join(tmp, 'ts-readme-unseeded-file', 'ts')
+    const files = await generateTo('ts', sdkroot, matchSlotModel(), undefined, { top: true })
+    linkDeps(sdkroot)
+    Fs.appendFileSync(Path.join(sdkroot, 'README.md'), unseededFile(String(files['README.md'])))
+
+    const built = run(process.execPath, [TSC, '--build', 'src', 'test'], sdkroot)
+    ok(built.ok, 'the generated SDK does not build:\n' + built.out)
+
+    const suite = run(process.execPath,
+      ['--test', '--test-reporter=tap', Path.join('dist-test', 'readme_examples.test.js')],
+      sdkroot, nestedTestEnv())
+    ok(!suite.ok && /threw at runtime: .*\b404\b/.test(suite.out),
+      'the README example tests passed a file example that ends in a 404:\n' + tail(suite.out, 60))
   })
 
 
@@ -1967,7 +1999,7 @@ pub fn main() void {
     const cfgsrc = String(cfg![1])
     ok(/const CONFIG_DATA = "/.test(cfgsrc),
       'repr:data did not emit the data representation')
-    ok(!/^\s*entity = \{/m.test(cfgsrc),
+    ok(!TS_CONFIG_LITERAL.test(cfgsrc),
       'data path still emitted the entity field as a literal')
 
     const m = cfgsrc.match(/const CONFIG_DATA = ("(?:[^"\\]|\\.)*")/)
@@ -2381,7 +2413,7 @@ func TestReqformProbe(t *testing.T) {
     if (null == go) return t.skip('no go toolchain here (go)')
 
     const sdkroot = Path.join(tmp, 'go-match-typed')
-    await generateTo('go', sdkroot, matchSlotModel(true))
+    await generateTo('go', sdkroot, matchSlotModel())
 
     Fs.writeFileSync(Path.join(sdkroot, 'test', 'matchtyped_probe_test.go'), `package sdktest
 
@@ -4321,7 +4353,7 @@ echo get_class($client->ContactsField(null)), ' ',
 
 const CORPUS_FEATURES = [
   'test', 'log', 'cost', 'netsim', 'retry', 'cache', 'timeout', 'ratelimit', 'paging',
-  'streaming', 'metrics', 'rbac', 'debug', 'telemetry', 'hmac',
+  'streaming', 'metrics', 'rbac', 'debug', 'telemetry', 'hmac', 'idempotency',
 ]
 
 
@@ -5870,10 +5902,12 @@ describe('the binary corpus section runs from a generated SDK', () => {
 })
 
 
-// An SDK whose every operation is a load: a feature that acts on a list alone
-// has nothing to act on there, while the other sections run in full.
-const LISTLESS_MODEL = ['gauge', 'meter'].map((name) => {
+// An SDK whose every operation is a load, of the whole route or of one record.
+const loadOnlyModel = (byId: boolean) => ['gauge', 'meter'].map((name) => {
   const flow = 'Basic' + name[0].toUpperCase() + name.slice(1) + 'Flow'
+  const args = !byId ? '{}' :
+    '{ params: [{ k: "param", n: "id", or: "id", r: true, t: "`$STRING`", ex: "s01" }] }'
+  const route = '{ lit: "' + name + '" }' + (byId ? ', { var: "id" }' : '')
   return `
 main: kit: entity: ${name}: {
   alias: field: {}
@@ -5882,7 +5916,7 @@ main: kit: entity: ${name}: {
   field: { id: { name: "id", kind: "field", type: "\`$STRING\`", required: true } }
   fields: { "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" } }
   op: load: { name: "load", points: [ {
-    g: {}, m: "GET", o: "/${name}", s: [{ lit: "${name}" }]
+    g: ${args}, m: "GET", o: "/${name}${byId ? '/{id}' : ''}", s: [${route}]
     t: { req: "\`reqdata\`", res: "\`body\`" }
     rs: { kind: "json", media: "application/json" }
   } ] }
@@ -5892,6 +5926,16 @@ main: kit: flow: ${flow}: { entity: "${name}", kind: "basic", name: "${flow}", s
 `
 }).join('')
 
+// A feature that acts on a list alone has nothing to act on there. The project
+// switched these options off, so each case that sets one is skipped, by name, under
+// the key the feature's source reads, which need not be the option's id.
+const LISTLESS_OFF: Record<string, string> = {
+  'feature.retry.delay.max': 'maxDelay', 'feature.retry.statuses': 'statuses',
+}
+const LISTLESS_MODEL = loadOnlyModel(false) + Object.keys(LISTLESS_OFF)
+  .map((id) => `main: kit: option: '${id}': active: false\n`).join('')
+const listlessOff = (kase: any) => Object.keys(LISTLESS_OFF)
+  .find((id) => kase.feature.some((f: any) => 'retry' === f.name && LISTLESS_OFF[id] in f))
 const LISTLESS_INERT = ['paging', 'streaming']
 const LISTLESS_RUN = ['metrics', 'retry']
 
@@ -5899,6 +5943,25 @@ function noOpLine(name: string, ops: string): RegExp {
   return new RegExp('feature\\.' + name + ': inert \\(this SDK has no usable operation the feature ' +
     'acts on: ' + ops + '\\)')
 }
+
+// The runner's output against an SDK generated from a model; undefined where
+// this machine cannot run it.
+async function corpusOutput(
+  t: any, lane: CorpusLane, sdkroot: string, model: string,
+): Promise<string | undefined> {
+  await generateTo(lane.target, sdkroot, entityOnly(model), CORPUS_FEATURES)
+  const cmd = lane.command()
+  if (null == cmd) {
+    t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+    return undefined
+  }
+  const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+  ok(null == notready, lane.target + ': ' + notready)
+  const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+  ok(ran.ok, lane.target + ': the feature corpus FAILED:\n' + failedTail(ran.out))
+  return ran.out
+}
+
 
 describe('the feature corpus runs from an SDK with no list operation', () => {
 
@@ -5920,27 +5983,87 @@ describe('the feature corpus runs from an SDK with no list operation', () => {
   for (const lane of CORPUS_LANES) {
     test(lane.target + ': with no list operation, a section whose feature acts on lists alone is inert',
       async (t) => {
-        const sdkroot = Path.join(tmp, lane.target)
-        await generateTo(lane.target, sdkroot, entityOnly(LISTLESS_MODEL), CORPUS_FEATURES)
-        const cmd = lane.command()
-        if (null == cmd) return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
-        const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
-        ok(null == notready, lane.target + ': ' + notready)
-        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
-        ok(ran.ok, lane.target + ': the feature corpus FAILED:\n' + failedTail(ran.out))
+        const out = await corpusOutput(t, lane, Path.join(tmp, lane.target), LISTLESS_MODEL)
+        if (null == out) return
 
         for (const name of LISTLESS_INERT) {
-          ok(noOpLine(name, 'list').test(ran.out) && !ranLine(name).test(ran.out),
-            lane.target + ': the runner did not say that feature.' + name + ' is inert:\n' + tail(ran.out))
+          ok(noOpLine(name, 'list').test(out) && !ranLine(name).test(out),
+            lane.target + ': the runner did not say that feature.' + name + ' is inert:\n' + tail(out))
         }
         for (const name of LISTLESS_RUN) {
           const cases = CORPUS_FIXTURE.feature[name].basic.set
-            .filter((c: any) => SKIPPED_CASE !== c.name).length
-          const counted = ran.out.match(ranLine(name))
+            .filter((c: any) => SKIPPED_CASE !== c.name)
+          const off = cases.filter((c: any) => null != listlessOff(c))
+          const counted: RegExpMatchArray | null = out.match(ranLine(name))
           t.diagnostic(lane.target + ': ' + (counted?.[0] ?? 'feature.' + name + ': not run'))
-          strictEqual(Number(counted?.[1]), cases,
-            lane.target + ': the runner did not run every feature.' + name + ' case:\n' + tail(ran.out))
+          strictEqual(Number(counted?.[1]), cases.length - off.length,
+            lane.target + ': the runner did not run every feature.' + name + ' case:\n' + tail(out))
+          for (const kase of off) {
+            ok(out.replaceAll('\\"', '"').includes('skip "' + kase.name + '": needs the ' +
+              listlessOff(kase) + ' option, which this SDK does not have'),
+              lane.target + ': the runner did not skip "' + kase.name + '", which sets an option ' +
+              'that is off:\n' + tail(out))
+          }
         }
+      })
+  }
+})
+
+
+// Where every operation needs an argument, no case that calls one can run:
+// each section says so, and the suite passes. A case that builds no client
+// still runs.
+const ARGFUL_REFUSED = {
+  name: 'an option of the wrong type is refused where this SDK sets it',
+  options: { headers: 'corpus' },
+  refused: 'to be map, but found string: corpus',
+}
+
+describe('the feature corpus runs from an SDK whose every operation needs an argument', () => {
+
+  let tmp = ''
+  const undriven = ['metrics', 'retry']
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-argful-'))
+    const testdir = Path.join(tmp, '.sdk', 'test')
+    Fs.mkdirSync(testdir, { recursive: true })
+    const only = (name: string) => CORPUS_FIXTURE.feature[name].basic.set
+      .filter((c: any) => null == c.refused)
+    const feature = Object.fromEntries(['paging', ...undriven]
+      .map((name) => [name, { basic: { set: only(name) } }]))
+    const option = { ...OPTION_CASES,
+      rename: { basic: { set: [...OPTION_CASES.rename.basic.set, ARGFUL_REFUSED] } } }
+    Fs.writeFileSync(Path.join(testdir, 'test.json'), JSON.stringify({ feature, option }, null, 2))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  for (const lane of CORPUS_LANES) {
+    test(lane.target + ': with every operation needing an argument, a section no case can run is inert',
+      async (t) => {
+        const out = await corpusOutput(t, lane, Path.join(tmp, lane.target), loadOnlyModel(true))
+        if (null == out) return
+
+        ok(noOpLine('paging', 'list').test(out),
+          lane.target + ': the runner did not say that feature.paging is inert:\n' + tail(out))
+        for (const name of undriven) {
+          ok(out.includes('feature.' + name + ': inert (this SDK can drive none of its cases)') &&
+            !ranLine(name).test(out),
+            lane.target + ': the runner did not say that feature.' + name + ' is inert:\n' + tail(out))
+        }
+
+        if (!OPTION_RUNNERS.includes(lane.target)) return
+        for (const [name, count] of [['rename', '1 of 3'], ['was', '2 of 2']]) {
+          const counted: RegExpMatchArray | null = out.match(optionRanLine(name))
+          t.diagnostic(lane.target + ': ' + (counted?.[0] ?? 'option.' + name + ': not run'))
+          strictEqual(counted?.[1] + ' of ' + counted?.[2], count, lane.target +
+            ': the runner did not run the option.' + name + ' cases that build no client:\n' + tail(out))
+        }
+        ok(optionInertLine('required', OPTION_LANE.required as string[]).test(out),
+          lane.target + ': the runner did not say that option.required is inert:\n' + tail(out))
       })
   }
 })
@@ -8512,6 +8635,13 @@ const CORPUS_FIXTURE: { feature: Record<string, any>, option: Record<string, any
             out: { hit: 1, miss: 1 },
           },
           {
+            name: 'an empty methods list caches nothing',
+            feature: [{ name: 'cache', active: true, ttl: 10000, methods: [] }],
+            op: [{ op: '#OP1' }, { op: '#OP1' }],
+            sent: [{}, {}],
+            out: {},
+          },
+          {
             name: 'a write drops the cached reads of its entity',
             feature: [{ name: 'cache', active: true, ttl: 10000 }],
             op: [{ op: '#READ' }, { op: '#WRITE' }, { op: '#READ' }],
@@ -8569,9 +8699,41 @@ const CORPUS_FIXTURE: { feature: Record<string, any>, option: Record<string, any
         ],
       },
     },
+    idempotency: {
+      basic: {
+        set: [
+          {
+            name: 'an empty methods list leaves the operations keyed',
+            feature: [{ name: 'idempotency', active: true, methods: [] }],
+            op: [{ op: '#WRITE' }, { op: '#READ' }],
+            out: { issued: 1 },
+          },
+          {
+            name: 'an empty ops list leaves the methods keyed',
+            feature: [{ name: 'idempotency', active: true, ops: [] }],
+            op: [{ op: '#WRITE' }, { op: '#READ' }],
+            out: { issued: 1 },
+          },
+          {
+            name: 'with both lists empty no request is keyed',
+            feature: [{ name: 'idempotency', active: true, methods: [], ops: [] }],
+            op: [{ op: '#WRITE' }],
+            sent: [{ headers: { 'Idempotency-Key': null } }],
+            out: {},
+          },
+        ],
+      },
+    },
     paging: {
       basic: {
         set: [
+          {
+            name: 'an empty ops list pages nothing',
+            feature: [{ name: 'paging', active: true, ops: [] }],
+            op: [{ op: '#OP1' }],
+            sent: [{ query: {} }],
+            out: {},
+          },
           {
             name: 'a snake_case body flag is read',
             feature: [{ name: 'paging', active: true }],
@@ -8668,6 +8830,41 @@ const CORPUS_FIXTURE: { feature: Record<string, any>, option: Record<string, any
               { query: { page: '1' } },
               { path: '/corpus/v1/items', query: { page: '2' } },
               { path: '/corpus/v1/more', query: { page: '3' } },
+            ],
+            out: { last: { hasMore: false } },
+          },
+          {
+            name: 'a followed link keeps a double slash in its path',
+            feature: [{ name: 'paging', active: true }],
+            options: { base: 'http://corpus.test' },
+            ctrl: { paging: {} },
+            res: [
+              { status: 200, headers: { Link: '</corpus//items?page=2>; rel="next"' }, body: [] },
+              { status: 200, headers: { Link: '<more?page=3>; rel="next"' }, body: [] },
+              { status: 200, body: [] },
+            ],
+            op: [{ op: '#OP1' }, { op: '#OP1' }, { op: '#OP1' }],
+            sent: [
+              { query: { page: '1' } },
+              { path: '/corpus//items', query: { page: '2' } },
+              { path: '/corpus//more', query: { page: '3' } },
+            ],
+            out: { last: { hasMore: false } },
+          },
+          // With no origin in the base, a path that starts with // names a host.
+          {
+            name: 'a followed link names no host where the base has none',
+            feature: [{ name: 'paging', active: true }],
+            options: { base: '/corpus' },
+            ctrl: { paging: {} },
+            res: [
+              { status: 200, headers: { Link: '</.//elsewhere.test/page?page=2>; rel="next"' }, body: [] },
+              { status: 200, body: [] },
+            ],
+            op: [{ op: '#OP1' }, { op: '#OP1' }],
+            sent: [
+              { query: { page: '1' } },
+              { path: '/elsewhere.test/page', query: { page: '2' } },
             ],
             out: { last: { hasMore: false } },
           },
@@ -13464,6 +13661,106 @@ describe('the secrets suite runs from a generated SDK', () => {
 })
 
 
+// A record beside a thumbnail read and written as bytes, each of which needs a
+// header: the entity's match selects the point by it, and the call sends it.
+const DEFINED_THUMB = (m: string, media: string, more = '') => `
+        {
+          g: {
+            params: [ { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`", ex: "s01" } ]
+            header: [ { k: "header", n: "trace_id", or: "X-Trace-Id", r: true, t: "\`$STRING\`" } ]
+            cookie: [ { k: "cookie", n: "theme", or: "theme", t: "\`$STRING\`" } ]${more}
+          }
+          m: "${m}", o: "/scan/{id}/thumb", s: [{ lit: "scan" }, { var: "id" }, { lit: "thumb" }]
+          q: { "$action": "thumb", exist: ["id", "trace_id"] }
+          ${media}: { kind: "raw", media: "image/png", binary: true }
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }`
+
+const DEFINED_MODEL = `
+main: kit: entity: scan: {
+  alias: field: {}
+  name: "scan"
+  id: { field: "id", name: "id" }
+  field: id: { name: "id", kind: "field", type: "\`$STRING\`", required: true }
+  fields: "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" }
+  op: {
+    load: { name: "load", points: [
+        {
+          g: { params: [ { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`", ex: "s01" } ] }
+          m: "GET", o: "/scan/{id}", s: [{ lit: "scan" }, { var: "id" }]
+          q: { exist: ["id"] }
+          rs: { kind: "json", media: "application/json" }
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }${DEFINED_THUMB('GET', 'rs', `
+            query: [ { k: "query", n: "size", or: "size", t: "\`$STRING\`" } ]`)}
+    ] }
+    update: { name: "update", points: [${DEFINED_THUMB('PUT', 'rb')}
+    ] }
+  }
+}
+
+main: kit: flow: BasicScanFlow: { entity: "scan", kind: "basic", name: "BasicScanFlow", step: [] }
+`
+
+const DEFINED_ARGS = [
+  { in: 'path', name: 'id', required: true, schema: { type: 'string' }, example: 's 01' },
+  { in: 'header', name: 'X-Trace-Id', required: true, schema: { type: 'string' }, example: 't-1' },
+  { in: 'cookie', name: 'theme', schema: { type: 'string' }, example: 'dark blue' },
+]
+
+const DEFINED = {
+  openapi: '3.1.0',
+  paths: {
+    '/scan/{id}': { get: { parameters: [DEFINED_ARGS[0]],
+      responses: { '200': { content: { 'application/json': { example: { id: 's 01' } } } } } } },
+    '/scan/{id}/thumb': {
+      get: { parameters: [...DEFINED_ARGS,
+        { in: 'query', name: 'size', schema: { type: 'string' }, example: 'small' }],
+      responses: { '200': { content: { 'image/png': {} } } } },
+      put: { parameters: DEFINED_ARGS, requestBody: { content: { 'image/png': {} } },
+        responses: { '204': { description: 'Stored' } } },
+    },
+  },
+}
+
+
+describe('the generated definition suite runs against its SDK', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-defined-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+
+  for (const target of ['ts', 'js']) {
+    test(target + ': the definition suite passes with a slot that needs a header', async () => {
+      const root = Path.join(tmp, target)
+      const files = await generateTo(target, root, DEFINED_MODEL, undefined, { def: DEFINED })
+      const suite = 'test/definition.test.' + target
+      ok(null != files[suite], target + ': no definition suite was generated')
+      linkDeps(root)
+      if ('ts' === target) {
+        for (const tree of ['src', 'test']) {
+          const built = tsc(root, tree)
+          ok(built.ok, 'ts: the generated ' + tree + ' does not compile:\n' + built.out)
+        }
+      }
+
+      const res = run(process.execPath, ['--test', '--test-reporter=tap',
+        'ts' === target ? 'dist-test/definition.test.js' : suite], root, nestedTestEnv())
+      ok(res.ok, target + ': the generated definition suite failed:\n' + tail(res.out, 60))
+      ok(/^# pass 3$/m.test(res.out) && /^# skipped 0$/m.test(res.out),
+        target + ': expected the record and both thumbnail points to be checked:\n' + tail(res.out))
+    })
+  }
+})
+
+
 // The runtime refuses a call that fills no route of its operation, or names
 // no action where every route is one. Generated from the routing fixture, a
 // stream, smoke or flow test that made such a call fails here, as it would in
@@ -13498,6 +13795,10 @@ describe('generated entity tests make only calls the runtime takes', () => {
       const built = tsc(root, tree)
       ok(built.ok, 'ts: the generated ' + tree + ' does not compile:\n' + built.out)
     }
+
+    // A consumer's compiler loads this file with the package.
+    const declared = Fs.readFileSync(Path.join(root, 'dist', 'Config.d.ts'), 'utf8')
+    ok(!/planet/i.test(declared), 'ts: the config declares the model:\n' + declared.slice(0, 600))
 
     const files = ['moon/Moon', 'signal/Signal', 'planet/Planet']
       .map((n) => Path.join('dist-test', 'entity', n + 'Entity.test.js'))
@@ -15223,6 +15524,18 @@ const README_LANES: {
 ]
 
 
+// The README's file example under matchSlotModel, and a copy of it that names a
+// record no suite seeds.
+const FILE_EXAMPLE = /export_?job(\.|->|:)binary\(/i
+
+function unseededFile(readme: string): string {
+  const example = (readme.match(/```[a-z]+\n[\s\S]*?```/g) ?? []).find((block) => FILE_EXAMPLE.test(block)) ?? ''
+  const copy = example.replace(/(['"])box_id\1(?=\s*[}\]])/, '$1box_none$1')
+  ok(copy !== example, 'the README has no file example keyed by its box')
+  return '\n' + copy + '\n'
+}
+
+
 // Lane rows that fail on a known defect, keyed `<target> <model>`, each with
 // the catalogue id of its fix. A row is pending until that fix lands.
 const README_PENDING: Record<string, string> = {
@@ -15242,10 +15555,10 @@ describe('the README examples run for a slug carrying the word client', () => {
   })
 
   const readmeLane = async (t: any, lane: any, dir: string, extra?: string, mark = /engine/,
-    shows = 'list example with its required parameters', code?: RegExp) => {
+    shows = 'list example with its required parameters', code?: RegExp, api?: string) => {
     const sdkroot = Path.join(tmp, dir, lane.target)
     const files = await generateTo(lane.target, sdkroot, extra, undefined,
-      { name: README_SLUG, top: true })
+      { name: README_SLUG, top: true, api })
     ok(null != files[lane.runner], lane.target + ': ' + lane.runner + ' was not generated')
     ok(String(files['README.md']).includes(README_SLUG),
       lane.target + ': the README does not carry the slug, so it tests nothing')
@@ -15323,6 +15636,11 @@ describe('the README examples run for a slug carrying the word client', () => {
           'quick start on the action-only entity')
       })
 
+    test(lane.target + ': the README examples run where no entity reads', async (t) => {
+      await readmeLane(t, lane, lane.target + '-create-only', entityOnly(CREATE_FIRST), /acid/i,
+        'create example of the one entity', /\bcreate\(/i)
+    })
+
     test(lane.target + ': the README examples run where a create\'s routes each need a parent of their own',
       async (t) => {
         await readmeLane(t, lane, lane.target + '-parented-create', parentedCreate(), /conversation_id/,
@@ -15373,9 +15691,28 @@ describe('the README examples run for a slug carrying the word client', () => {
 
     test(lane.target + ': the README file examples run for slots matched under a parent route, or by an id typed otherwise',
       async (t) => {
-        await readmeLane(t, lane, lane.target + '-match-slot', matchSlotModel(true), /album_id/,
-          'photo file example')
+        await readmeLane(t, lane, lane.target + '-match-slot', matchSlotModel(), /box_id/,
+          'export job file example', FILE_EXAMPLE)
       })
+
+    // The seed is the suite's own, so a file example that ends in a 404 is a defect.
+    test(lane.target + ': the README examples fail for a file example whose record is not seeded', async (t) => {
+      const sdkroot = Path.join(tmp, lane.target + '-unseeded-file', lane.target)
+      const files = await generateTo(lane.target, sdkroot, matchSlotModel(), undefined,
+        { name: README_SLUG, top: true })
+      Fs.appendFileSync(Path.join(sdkroot, 'README.md'), unseededFile(String(files['README.md'])))
+
+      const cmd = lane.command()
+      if (null == cmd) {
+        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      }
+      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+      if (ran.unlaunchable) {
+        return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+      }
+      ok(!ran.ok && /\b404\b/.test(ran.out), lane.target + ': the README examples passed a file example ' +
+        'that ends in a 404:\n' + tail(ran.out, 60))
+    })
 
     test(lane.target + ': the README examples run with HTTP Basic in the header and a templated server URL',
       { todo: README_PENDING[lane.target + ' basic-templated'] }, async (t) => {
@@ -15388,6 +15725,13 @@ describe('the README examples run for a slug carrying the word client', () => {
       { todo: README_PENDING[lane.target + ' basic-query'] }, async (t) => {
         await readmeLane(t, lane, lane.target + '-basic-query', BASIC_QUERY, /APIKEY/,
           'constructor with its key and no secret', /^(?=[\s\S]*APIKEY)(?![\s\S]*SECRET)/)
+      })
+
+    test(lane.target + ': the README examples run where a list posts a body and a create requires a header',
+      async (t) => {
+        await readmeLane(t, lane, lane.target + '-requests', undefined, undefined,
+          'list with its body or create with its header',
+          /^(?=[\s\S]*project_id)(?=[\s\S]*idempotency_key)/, await requestSource())
       })
 
     test(lane.target + ': the README examples fail for a load the runtime refuses', async (t) => {
@@ -16546,9 +16890,9 @@ describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift and cloj
   })
 
   const docLane = async (t: any, lane: typeof DOC_LANES[number], shape: string, extra?: string,
-    features?: string[], check?: (blocks: DocBlock[]) => void) => {
+    features?: string[], check?: (blocks: DocBlock[]) => void, api?: string) => {
     const sdkroot = Path.join(tmp, lane.target + '-' + shape, lane.target)
-    await generateTo(lane.target, sdkroot, extra, features, { top: true })
+    await generateTo(lane.target, sdkroot, extra, features, { name: 'demo', top: true, api })
 
     const blocks = docBlocks(sdkroot, lane.fence, lane.join).filter((b) => !lane.manifest?.(b))
     for (const doc of DOC_PAGES) {
@@ -16614,6 +16958,15 @@ describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift and cloj
           ok(['box_id', 'album_id', 'project_id'].every((p) => blocks.some((b) => b.code.includes(p))),
             lane.target + ': no compiled block matches a slot by a parent or a retyped id'))
       })
+  }
+
+  for (const lane of DOC_LANES) {
+    test(lane.target + ': every documented example compiles, where a list posts a body and a create ' +
+      'requires a header', async (t) => {
+      await docLane(t, lane, 'requests', undefined, undefined, (blocks) =>
+        ok(['project_id', 'idempotency_key'].every((name) => blocks.some((b) => b.code.includes(name))),
+          lane.target + ': no compiled block lists with a body or creates with a header'), await requestSource())
+    })
   }
 
   // A block calling a method the SDK lacks fails the lane, and the failure
@@ -17587,6 +17940,22 @@ describe('probes driven through a generated SDK', () => {
         ok(ran.ok, name + ': the required-parameter probe failed:\n' + tail(ran.out, 60))
         strictEqual(reqdListed(ran.out), REQD_EXPECT, name + ' probe output:\n' + tail(ran.out))
       })
+
+    test(name + ': a test-mode load finds the record a number\'s text names', async (t) => {
+      const missing = lane.ready()
+      if (null != missing) return t.skip(missing)
+
+      const sdkroot = await sdkFor(lane.target)
+      const ran = lane.exec(sdkroot, nestedTestEnv(), writer(sdkroot),
+        { name: 'numid', source: NUMID_PROBES })
+
+      if (ran.unlaunchable) {
+        return t.skip(name + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+      }
+
+      ok(ran.ok, name + ': the numeric id probe failed:\n' + tail(ran.out, 60))
+      strictEqual(numidLoaded(ran.out), NUMID_EXPECT, name + ' probe output:\n' + tail(ran.out))
+    })
 
     test(lane.target + ': a body that is not JSON names its status, type, agent and preview',
       async (t) => {
@@ -18936,6 +19305,14 @@ const TRANSPORT_LINE = /binary: transport ran (\d+) case\(s\), (\d+) failed/
 const binaryModel = (plugins: string[], sessions = false) => CODEC_MODEL + '\n' +
   (sessions ? SESSION_MODEL + '\n' : '') +
   plugins.map((p) => `main: kit: feature: binary: plugin: '${p}': active: true`).join('\n')
+
+// The model with a required header on each point that declares none.
+const headed = (model: string) => {
+  const header = 'header: [ { k: "header", n: "x_tenant", or: "X-Tenant", r: true, t: "`$STRING`" } ]'
+  return model.split('\n').map((line) => /header:/.test(line) ? line : line
+    .replace(/\bg: \{\}/, 'g: { ' + header + ' }')
+    .replace(/\bg: \{ params: (\[ .* \]) \}/, 'g: { params: $1, ' + header + ' }')).join('\n')
+}
 
 const SESSION_LINE = /binary: session ran (\d+) case\(s\), (\d+) failed/
 
@@ -21018,7 +21395,7 @@ print(df.to_json(orient="records"))
 // A 401 or 403, or a refusal for a required credential, while a variable is
 // unset gets a line of the command's own naming it after the SDK's error.
 // Nothing is added with the variable set, on another status, for an API whose
-// scheme takes no option, or for one whose primary scheme signs.
+// scheme takes no option, or where the primary scheme signs and none is required.
 describe('the consumer targets name a credential variable that is unset', () => {
 
   const SIGNS = `main: kit: info: security: {
@@ -21105,6 +21482,8 @@ main: kit: feature: hmac: config: options: active: true
           ['a scheme that signs', SIGNS, [], ['test', 'log', 'hmac']],
           ['HTTP Basic, required', auth("{ active: true, prefix: 'Basic', basic: true, in: 'header', " +
             "name: 'X-Api-Key', required: true }"), ['DEMO_APIKEY', 'DEMO_SECRET'], undefined, true],
+          ['a scheme that signs, required', SIGNS + auth('{ required: true }'),
+            ['DEMO_APIKEY', 'DEMO_SECRET'], ['test', 'log', 'hmac'], true],
         ] as [string, string, string[], string[]?, boolean?][]) {
           const root = Path.join(tmp, label.replace(/\W+/g, '-'))
           await generateBeside(['go', 'go-cli', 'go-mcp'], root, model, features)
@@ -24329,4 +24708,35 @@ describe('a config or schema parse holds each key once', () => {
       /^entityspec keys: [1-9]\d* held, 0 held again$/m.test(ran.out),
       'scala: a key is held more than once:\n' + tail(ran.out))
   })
+})
+
+
+// ts makes the same calls in requestshape.test.ts, which needs no toolchain.
+describe('the request types hold what their own requests send', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-requests-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  for (const [target, program] of Object.entries(PROGRAMS)) {
+    test(target + ': a program that holds what each request sends compiles', async (t) => {
+      const root = Path.join(tmp, target)
+      const use = program(await generateTo(target, root, undefined, ['test', 'validate'], { api: await requestSource() }))
+      materialise(use.files, root)
+      for (const [tool, ...args] of use.run) {
+        const bin = tool.split('|').map((name) => toolchain(name)).find((found) => null != found)
+        const cmd = 'mypy' === tool ? mypyCommand() : null == bin ? null : { bin, args: [] }
+        if (null == cmd) return t.skip(tool + ' is not installed')
+        const res = run(cmd.bin, [...cmd.args, ...args], root, undefined, 10 * 60 * 1000)
+        if (res.unlaunchable || res.timedOut) return t.skip(target + ': ' + tail(res.out, 3))
+        ok(res.ok, target + ': ' + tool + ' failed:\n' + tail(res.out))
+      }
+    })
+  }
 })

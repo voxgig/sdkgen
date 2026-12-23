@@ -1,5 +1,5 @@
 
-import { cmp, Content, entityIdField, opRequestShape, entityCollection, exampleVarName, matchExampleItems, entityOps, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, entityIdField, opRequestShape, entityCollection, exampleVarName, matchExampleItems, entityOps, fact, entityListVar, entityItemsPhrase, entityPrimaryOp, entityOpPhrase, exampleParts } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -18,9 +18,10 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
   const Name = model.const.Name
   const entity = getModelPath(model, `main.${KIT}.entity`)
 
-  const exampleEntity = Object.values(entity).find((e: any) => e.active !== false) as any
+  const quick = fact(model.main[KIT], 'quick').top
+  const exampleEntity = entity[quick.entity]
 
-  const showKey = fact(model.main[KIT], 'quick').top.key
+  const showKey = quick.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
   const ctor = quickClient(model, showKey, showSecret)
 
@@ -36,6 +37,7 @@ sdk = ${ctor}
     const eVar = exampleVarName(exampleEntity.name, LANG)
     const eCall = elixirAccessor(exampleEntity, entityCollection(model))
     const opnames = entityOps(exampleEntity)
+    const primary = entityPrimaryOp(exampleEntity)
     const idF = entityIdField(exampleEntity)
 
     Content(`${eVar} = ${Name}.${eCall}(sdk)
@@ -69,6 +71,16 @@ end
       Content(`
 # Load a specific ${eName.toLowerCase()} (returns the entity, raises on error)
 ${eVar} = ${Name}.Entity.${eName}.load(${loadArgs})
+IO.puts(Voxgig.Struct.jsonify(${Name}.Entity.${eName}.data_get(${eVar})))
+`)
+    }
+
+    if (null != primary && 'list' !== primary && 'load' !== primary) {
+      const arg = exampleParts(LANG, { model, ent: exampleEntity, op: primary, idF }).arg
+        .replaceAll(Name + '.Helpers.', 'H.')
+      Content(`
+# ${entityOpPhrase(primary, eName.toLowerCase())} (returns the entity, raises on error)
+${eVar} = ${Name}.Entity.${eName}.${primary}(${eVar}, ${arg})
 IO.puts(Voxgig.Struct.jsonify(${Name}.Entity.${eName}.data_get(${eVar})))
 `)
     }

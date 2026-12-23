@@ -457,6 +457,19 @@
                       (t/is-true (string? (vs/getprop fetchdef "body")) "body string")
                       (t/is-some (core/oget ctx :result) "result created")))))
 
+      ;; ---- make-url ----
+      ;; With no origin in the base, a path that starts with // names a host.
+      (chk "url-followed-link-is-sent-as-written-and-names-no-host"
+           (fn [] (doseq [[base path url] [["http://h" "/v1//a" "http://h/v1//a"]
+                                           ["http://h" "//other.test/a" "http://h//other.test/a"]
+                                           ["" "//other.test/a" "/other.test/a"]]]
+                    (let [ctx (make-ctx sdk "load")]
+                      (core/oset! ctx :result (core/make-result (vs/jm)))
+                      (core/oset! ctx :spec (spec-of "base" base "path" path "followed" true))
+                      (let [[got err] ((core/uget ctx :make-url) ctx)]
+                        (t/is-nil err "no err")
+                        (t/is-eq got url path))))))
+
       ;; ---- done + make-error ----
       (chk "done-returns-resdata"
            (fn [] (let [ctx (make-ctx sdk "load")]

@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityItemsPhrase } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityItemsPhrase, entityPrimaryOp, entityOpPhrase, exampleParts } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,8 @@ import {
 } from '@voxgig/apidef'
 
 import { swiftVarName, swiftListMatch, swiftString, quickClient, quickOptions } from './utility_swift'
+
+import { LANG } from './Language_swift'
 
 
 // A type-correct Swift `Value` literal for a param: a typed literal for a
@@ -31,9 +33,10 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
 
-  const exampleEntity = Object.values(entity).find((e: any) => e.active !== false) as any
+  const quick = fact(model.main[KIT], 'quick').top
+  const exampleEntity = entity[quick.entity]
 
-  const showKey = fact(model.main[KIT], 'quick').top.key
+  const showKey = quick.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
 
   // ProcessInfo, which reads the credential, is Foundation's.
@@ -53,6 +56,7 @@ ${showKey ? 'import Foundation\n' : ''}
     const eVar = swiftVarName(exampleEntity.name)
     const eNameLower = eName.toLowerCase()
     const opnames = entityOps(exampleEntity)
+    const primary = entityPrimaryOp(exampleEntity)
     // Model-driven id key: null when the entity has no id-like field, in which
     // case the load example takes an empty match.
     const idF = entityIdField(exampleEntity)
@@ -85,6 +89,16 @@ for ${eVar}Item in ${eVar}List.asList?.items ?? [] {
 let ${eVar} = try client.${eName}().load(${loadArg}, nil)
 if let ${eVar}Entity = ${eVar}.asNative as? Entity {
     print(${eVar}Entity.data())
+}
+`)
+    }
+
+    if (null != primary && 'list' !== primary && 'load' !== primary) {
+      const { v, factory, arg } = exampleParts(LANG, { model, ent: exampleEntity, op: primary, idF })
+      Content(`// ${entityOpPhrase(primary, eNameLower)} (returns the entity, throws on error)
+let ${v} = try ${factory}.${primary}(${arg}, nil)
+if let ${v}Entity = ${v}.asNative as? Entity {
+    print(${v}Entity.data())
 }
 `)
     }

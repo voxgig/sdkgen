@@ -1,0 +1,60 @@
+
+import { describe, test } from 'node:test'
+import { deepStrictEqual, ok, strictEqual } from 'node:assert'
+
+import Fs from 'node:fs'
+import Path from 'node:path'
+
+import { SCAFFOLD, STAGE, makeModel, matchSlotModel } from './generateharness'
+
+
+// The records a README test seeds for the file examples it runs, in each
+// target whose test runs them.
+const KIT = 'kit'
+const TARGETS = Fs.readdirSync(Path.join(SCAFFOLD, 'src', 'cmp')).filter((t: string) => {
+  const suite = Path.join(SCAFFOLD, 'src', 'cmp', t, `ReadmeExamplesTest_${t}.ts`)
+  return Fs.existsSync(suite) && Fs.readFileSync(suite, 'utf8').includes('fileSeed(')
+}).sort()
+
+// What each entity's example passes, by the parameter it passes it for.
+const PASSED: Record<string, Record<string, any>> = {
+  export_job: { box_id: 'box_id' },
+  item_page: { box_id: 'box_id', item_id: 'item_id', page_number: 1 },
+  photo: { id: 'photo_id', album_id: 'album_id' },
+  project: { id: 'project_id' },
+  scan: { id: 1 },
+  snippet_file: { id: 'snippet_file_id', secret: 'secret', filename: 'filename' },
+  vault: { id: 'vault_id' },
+  voucher: { code: 'code' },
+}
+
+
+describe('the seed of the README file examples', () => {
+  const model = makeModel(TARGETS, undefined, matchSlotModel())
+  const entities: any[] = Object.values(model.main[KIT].entity)
+
+  test('every target whose test runs a file example is covered', () => {
+    deepStrictEqual(TARGETS, ['go', 'lua', 'perl', 'php', 'py', 'rb', 'ts'])
+  })
+
+  for (const target of TARGETS) {
+    test(target + ': a record under every value an example passes holds the slot it reads', () => {
+      const { fileSeed } = require(Path.join(STAGE, '.sdk', 'dist', 'cmp', target, `fileexample_${target}.js`))
+      const seed = fileSeed(model, entities, model.main[KIT].target[target])
+      deepStrictEqual(Object.keys(seed.entity).sort(), Object.keys(PASSED), target + ': the entities seeded')
+
+      for (const [name, params] of Object.entries(PASSED)) {
+        const ids = ['example_id', ...Object.values(params).map(String)].sort()
+        deepStrictEqual(Object.keys(seed.entity[name] ?? {}).sort(), ids, target + ': the records of ' + name)
+        deepStrictEqual(Object.keys(seed.binary[name] ?? {}).sort(), ids, target + ': the content of ' + name)
+        for (const id of ids) {
+          deepStrictEqual(seed.entity[name][id], { ...params, id }, target + ': record ' + id + ' of ' + name)
+          const held: any[] = Object.values(seed.binary[name][id])
+          strictEqual(held.length, 1, target + ': record ' + id + ' of ' + name + ' does not hold its one slot')
+          ok('string' === typeof held[0].data && '' !== held[0].data &&
+            'application/octet-stream' === held[0].type, target + ': the slot of ' + name + ' is empty')
+        }
+      }
+    })
+  }
+})

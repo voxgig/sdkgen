@@ -111,8 +111,10 @@ main: kit: fact: auth: {
         match(maybe($.main.kit.fact.auth.in), "header", true, false), false)))
   required: match(maybe($.main.kit.config.auth.required), true,
     match(maybe($.main.kit.fact.auth.suppressed), true, false, true), false)
-  # Whether the client takes its credential as options, as the pass binds them.
+  # Whether the client takes its credential as options, and whether one made without them is refused.
   takes: maybe($.main.kit.derive.auth.takes)
+  refuses: match(maybe($.main.kit.fact.auth.required), true, match(maybe($.main.kit.derive.auth.takes), true,
+    match((*false | boolean) & maybe($.main.kit.feature.secrets.fact.on), true, false, true), false), false)
 }
 
 # Every scheme the client can be told to use, the primary first, as the pass
@@ -196,6 +198,7 @@ quick: &: {
         match(maybe($.main.kit.fact.auth.required), true, "",
           match(maybe(.credential), "optional", "optional",
             "unspecified", match(maybe(..unspecified), 0, "", "unspecified"), ""))))
+    before: maybe($.main.kit.fact.auth.refuses)
   }
 }
 

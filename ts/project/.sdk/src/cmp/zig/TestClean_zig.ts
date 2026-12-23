@@ -279,7 +279,7 @@ const Sinks = struct {
     }
 };
 
-// A sink callback (audit sink, telemetry exporter, debug sink, cost sink)
+// A sink callback (logger, audit sink, telemetry exporter, debug sink, cost sink)
 // that records each record's forms under its name.
 const Capture = struct {
     sinks: *Sinks,
@@ -593,7 +593,10 @@ fn makeSdk(scenario: Scenario, sinks: *Sinks, clean_active: bool, extra: ?sdk.Fe
 // Every diagnostic feature this SDK ships, switched on with a capturing sink.
 fn diagnostics(sinks: *Sinks) Value {
     const feature = h.omap();
-    if (fh.fh_has_feature("log")) h.setp(feature, "log", h.jo(&.{.{ "active", h.vbool(true) }}));
+    if (fh.fh_has_feature("log")) h.setp(feature, "log", h.jo(&.{
+        .{ "active", h.vbool(true) },
+        .{ "logger", Capture.make(sinks, "log") },
+    }));
     if (fh.fh_has_feature("debug")) h.setp(feature, "debug", h.jo(&.{
         .{ "active", h.vbool(true) },
         .{ "sink", Capture.make(sinks, "debug") },

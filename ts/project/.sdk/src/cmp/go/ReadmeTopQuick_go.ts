@@ -1,5 +1,5 @@
 
-import { cmp, Content, entityIdField, entityOps, opRequestShape, listMatchArg, matchExampleItems, requiredItems, litString, fact, entityListVar, entityItemsPhrase, hasParamAncestors } from '@voxgig/sdkgen'
+import { cmp, Content, entityIdField, entityOps, opRequestShape, listMatchArg, matchExampleItems, requiredItems, litString, fact, entityListVar, entityItemsPhrase, hasParamAncestors, entityPrimaryOp, entityOpPhrase, primaryOpCall } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -18,9 +18,10 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
   const entity = getModelPath(model, `main.${KIT}.entity`)
   const gomodule = goModule(model, target.name)
 
-  const exampleEntity = Object.values(entity).find((e: any) => e.active !== false) as any
+  const quick = fact(model.main[KIT], 'quick').top
+  const exampleEntity = entity[quick.entity]
 
-  const showKey = fact(model.main[KIT], 'quick').top.key
+  const showKey = quick.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
   const ctor = quickClient(model, showKey, showSecret, '')
 
@@ -38,8 +39,7 @@ if err != nil {
     const eName = nom(exampleEntity, 'Name')
     const eVar = goVarName(exampleEntity.name)
     const opnames = entityOps(exampleEntity)
-
-    let hasCall = false
+    const primary = entityPrimaryOp(exampleEntity)
 
     if (opnames.includes('list')) {
       Content(`// List all ${entityItemsPhrase(eName)} (one entity per record; err is non-nil on failure)
@@ -51,7 +51,6 @@ for _, ${eVar} := range ${entityListVar(eVar, LANG)}.([]any) {
     fmt.Println(${eVar}.(sdk.Entity).Data())
 }
 `)
-      hasCall = true
     }
 
     const nestedEntity = Object.values(entity).find((e: any) =>
@@ -61,6 +60,25 @@ for _, ${eVar} := range ${entityListVar(eVar, LANG)}.([]any) {
       opRequestShape(e, 'load').items.some((it: any) =>
         !it.optional && it.name !== entityIdField(e))
     ) as any
+
+    if ('load' === primary && nestedEntity !== exampleEntity) {
+      const idF = entityIdField(exampleEntity)
+      const loadItems = matchExampleItems(exampleEntity, 'load', idF)
+        .sort((a: any, b: any) =>
+          (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
+      const loadArg = 0 < loadItems.length
+        ? `map[string]any{${loadItems.map((it: any) =>
+          `${litString(LANG, it.name)}: ${exampleValue(exampleEntity, exampleEntity.op && exampleEntity.op.load, it.name,
+            it.name === idF ? 'example_id' : 'example_' + it.name)}`).join(', ')}}`
+        : 'nil'
+      Content(`// Load a specific ${eName.toLowerCase()} (returns the entity; err is non-nil on failure)
+${eVar}, err := client.${eName}(nil).Load(${loadArg}, nil)
+if err != nil {
+    panic(err)
+}
+fmt.Println(${eVar}.(sdk.Entity).Data())
+`)
+    }
 
     if (nestedEntity) {
       const neName = nom(nestedEntity, 'Name')
@@ -88,27 +106,17 @@ if err != nil {
 }
 fmt.Println(${neVar}.(sdk.Entity).Data())
 `)
-      hasCall = true
     }
 
-    if (!hasCall && opnames.includes('load')) {
-      const idF = entityIdField(exampleEntity)
-      const loadItems = matchExampleItems(exampleEntity, 'load', idF)
-        .sort((a: any, b: any) =>
-          (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
-      const loadArg = 0 < loadItems.length
-        ? `map[string]any{${loadItems.map((it: any) =>
-          `${litString(LANG, it.name)}: ${exampleValue(exampleEntity, exampleEntity.op && exampleEntity.op.load, it.name,
-            it.name === idF ? 'example_id' : 'example_' + it.name)}`).join(', ')}}`
-        : 'nil'
-      Content(`// Load a specific ${eName.toLowerCase()} (returns the entity; err is non-nil on failure)
-${eVar}, err := client.${eName}(nil).Load(${loadArg}, nil)
+    if (null != primary && 'list' !== primary && 'load' !== primary) {
+      const call = primaryOpCall(LANG, eName, eVar, primary, entityIdField(exampleEntity), exampleEntity)
+      Content(`// ${entityOpPhrase(primary, eName.toLowerCase())} (returns the entity; err is non-nil on failure)
+${call.resultVar}, err := ${call.expr}
 if err != nil {
     panic(err)
 }
-fmt.Println(${eVar}.(sdk.Entity).Data())
+fmt.Println(${call.resultVar}.(sdk.Entity).Data())
 `)
-      hasCall = true
     }
   }
 

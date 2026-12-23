@@ -63,7 +63,7 @@ public class ProxyFeature extends BaseFeature {
       if ("".equals(this.target)) {
         this.target = firstEnv("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy");
       }
-      if (noProxyRaw == null) {
+      if (noProxyRaw == null || noProxyRaw.isEmpty()) {
         String np = firstEnv("NO_PROXY", "no_proxy");
         if (!"".equals(np)) {
           noProxyRaw = new ArrayList<>(List.of(np.split(",")));

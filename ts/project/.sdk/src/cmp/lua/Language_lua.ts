@@ -36,6 +36,7 @@ const LANG: Language = {
       ARRAY: 'table',
       OBJECT: 'table',
       ANY: 'any',
+      BINARY: 'string|table',
     },
     any: 'any',
     union: '|',

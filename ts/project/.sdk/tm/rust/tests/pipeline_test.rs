@@ -375,6 +375,24 @@ fn pipeline_make_request_records_fetchdef_to_ctrl_explain() {
     );
 }
 
+// With no origin in the base, a path that starts with // names a host.
+#[test]
+fn pipeline_make_url_followed_link_is_sent_as_written_and_names_no_host() {
+    let (client, utility) = pl_client(Value::Noval);
+    for (base, path, url) in [
+        ("http://h", "/v1//a", "http://h/v1//a"),
+        ("http://h", "//other.test/a", "http://h//other.test/a"),
+        ("", "//other.test/a", "/other.test/a"),
+    ] {
+        let ctx = pl_ctx(&client, &utility, None);
+        let mut spec = Spec::new(&jo(vec![("base", Value::str(base)), ("path", Value::str(path))]));
+        spec.followed = true;
+        *ctx.spec.borrow_mut() = Some(Rc::new(RefCell::new(spec)));
+        *ctx.result.borrow_mut() = Some(Rc::new(RefCell::new(SdkResult::new(&jo(vec![])))));
+        assert_eq!(utility.make_url(&ctx).ok().as_deref(), Some(url));
+    }
+}
+
 #[test]
 fn pipeline_done_cleaned_explain_keeps_the_body_size_never_a_sensitive_field() {
     let field = "CANARY-PW-j4k8m2n6p0";

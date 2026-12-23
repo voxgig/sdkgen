@@ -17,9 +17,12 @@ type FeatureDoc = {
         name: string;
         type: string;
     }>;
+    outside: string[];
 };
 declare function featureDocs(model: any, target?: any): FeatureDoc[];
 declare function codeList(names: string[]): string;
+declare function dottedNote(features: FeatureDoc[]): string;
+declare function outsideNote(f: FeatureDoc): string;
 declare function honoursActivationOrder(model: any, name: string): boolean;
-export { featureDocs, codeList, honoursActivationOrder, };
+export { featureDocs, codeList, dottedNote, outsideNote, honoursActivationOrder, };
 export type { FeatureDoc };

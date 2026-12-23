@@ -43,28 +43,21 @@ public:
     if (!active) return;
 
     target_ = fopt::foptStr(options, "url", "");
-    bool hasNoProxy = fopt::foptList(options, "noProxy").is_list();
     std::vector<std::string> noProxyRaw = fopt::foptStrList(options, "noProxy");
 
     if (fopt::foptBool(options, "fromEnv", false)) {
       if (target_.empty()) {
         target_ = firstEnv({"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"});
       }
-      if (!hasNoProxy) {
-        std::string np = firstEnv({"NO_PROXY", "no_proxy"});
-        if (!np.empty()) {
-          noProxyRaw = splitComma(np);
-          hasNoProxy = true;
-        }
+      if (noProxyRaw.empty()) {
+        noProxyRaw = splitComma(firstEnv({"NO_PROXY", "no_proxy"}));
       }
     }
 
     noProxy.clear();
-    if (hasNoProxy) {
-      for (std::string np : noProxyRaw) {
-        np = trim(np);
-        if (!np.empty()) noProxy.push_back(np);
-      }
+    for (std::string np : noProxyRaw) {
+      np = trim(np);
+      if (!np.empty()) noProxy.push_back(np);
     }
 
     // A proxy URL may carry credentials as userinfo, from the option or the

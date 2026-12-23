@@ -1,0 +1,19 @@
+# What a project's own guide says of this definition: the reads it routes to
+# POST, and the route of a job's schema, which is an action.
+guide: entity: trace: path: '/traces/query': {
+  action: query: active: false
+  op: list: method: 'POST'
+}
+guide: entity: trace: path: '/traces/{trace_id}/spans/query': active: false
+guide: entity: span_query: path: '/traces/{trace_id}/spans/query': op: {
+  load: method: 'POST'
+}
+guide: entity: thread_issue_summary: path: '/projects/{project_id}/thread-issue-summaries': op: {
+  create: active: false
+  list: method: 'POST'
+}
+guide: entity: box: active: false
+guide: entity: job: path: '/boxes/{box_id}/jobs/schema': {
+  action: schema: kind: '*'
+  op: load: method: 'GET'
+}

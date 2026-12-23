@@ -30,7 +30,10 @@ the result.
    same `LANG`). An unknown or missing sentinel reads as the language's
    `any` and never throws. A `$ONE` union renders as a joined member list
    where the language declares `union` (ts, js/JSDoc, py, lua/LuaLS, elixir)
-   and as `any` elsewhere. `ts/test/canontype.test.ts` pins every bundled
+   and as `any` elsewhere. One sentinel is the generator's own and in no
+   model: `` `$BINARY` ``, which a request type gives to the content of a
+   file. A `canon` without a `BINARY` name reads it as `STRING`.
+   `ts/test/canontype.test.ts` pins every bundled
    target's names; `ts/test/canonsync.test.ts` asserts each covers apidef's
    exported vocabulary whenever an exporting apidef version is installed.
 
@@ -70,17 +73,61 @@ the result.
      declare, so a member keeps its position when a route adds one. Where
      the example passes the entity's fields, the type keeps them.
    - **A body op takes its request, not the record** — create, update and
-     patch take their route and query params plus the entity fields the
-     point's JSON request body declares (`bf`), every active field where
-     the model records no `bf`, and never a read-only (`ro`) field. A name
-     the body declares that no entity field carries is an optional member
-     of any type. Create takes a field's own requirement for create
-     (`op.create.req`) over its record-wide `r`. Where the op has several
+     patch take their route and query params plus the names the point's
+     request body declares: `bf` for a JSON body, and the names of
+     `rb.fields` for a form or a multipart one, as they are on the wire. A
+     name has the type of the entity field it stands for, and never stands
+     for a read-only (`ro`) one. A name that no entity field carries is an
+     optional member of any type. Create takes a field's own requirement
+     for create (`op.create.req`) over its record-wide `r`, and the body of
+     an action requires nothing, since the model does not say what it
+     requires. Where a definition names no member of the body, as for raw
+     bytes, a GraphQL input or an operation that takes no body, the type
+     takes every active field, each optional, and no example passes one.
+     A point that no definition describes takes every active field as the
+     model states it. Where the op has several
      endpoints, a member is required only where every endpoint sends the
      field and the field requires it. A field that only some of them send
      is optional, and its member records the endpoints that send and
      require it (`requiredBy`), which the `c`, `cpp` and `elixir` type
      comments name.
+   - **A match op takes the body it sends** — a list, load or remove whose
+     point has a method that takes a body (POST, PUT or PATCH) and records
+     `bf` takes those names after its route and query params, each optional,
+     since the model does not say what such a body requires. In a load or a
+     remove a name has the type of the entity field it stands for. In a list
+     it is of any type unless the field records one for the list
+     (`op.list.type`), because a list's record is typed by its answer.
+     Where the type holds the record's fields, a name that is one of them
+     takes either type.
+   - **A file is typed by its content** — a part that the definition marks
+     binary, in a multipart body, is a `` `$STRING` `` field of the record,
+     since the JSON of an answer holds a text there. `opTypeShape` gives the
+     part the type [File content](#file-content) lists, and the record keeps
+     its string. A name that one endpoint takes a file under and another a
+     text takes either type. The content of a raw body is the last member,
+     `$body`, always optional. `opRequestShape` gives neither: an example
+     shows the text, which every target sends as the part's content.
+   - **Headers and cookies are arguments** — the header and cookie params of
+     a point follow every other member, each under its snake-cased name and
+     required as the definition says. Each such item of `opTypeShape` names
+     where it goes (`in`) and what it is called there (`wire`), which the
+     REFERENCE lists. The fact pass marks the ones that a client sends by
+     itself, as the `fact.sent` of the param. One marked `credential` carries
+     the client's own credential, by any scheme the model declares, and is no
+     member. One marked `default` is a header of `main.kit.config.headers`,
+     and is optional. The runtime sends the argument in place of a header of
+     that name from anywhere else.
+   - **An action beside a plain route takes its own** — `opTypeShape` also
+     returns `actions`, the shape of each action of such an op: the params,
+     headers and cookies of that action's points as they require them, and the
+     names of their body, each optional and of any type. ts writes them as a
+     union on `$action`, `<Name><Op>Action`, which the op's argument takes in
+     place of the plain type. The plain type keeps its index signature and an
+     optional `$action` of any string, so a call that types its action as a
+     string still fits it. An op made of actions alone has one type, whose
+     members are required only where every action requires them. No other
+     target types an action's call.
    - **Collision handling** — two entity names whose PascalCase forms
      meet once case is ignored never reach an emitter: generation renames
      one of them on the model first (see
@@ -121,12 +168,47 @@ the result.
    without a type for each inactive entity, such a project does not
    compile. Fields whose names have no legal identifier form in
    the language are omitted **with a warning**
-   (`point: entity-types-skip-field`); ts/js quote such keys instead.
+   (`point: entity-types-skip-field`); ts/js quote such keys instead. A
+   form's part often has such a name, as `expand[]` has. Where a language
+   omits it, the comment of the request type names it and says whether it is
+   required. Where a language writes another form of it, as `c`, `rust` and
+   `swift` do, the member's comment gives the name on the wire.
    `ts/test/entitytypes.test.ts` renders each emitter against a fixture
    model (inactive entity, fieldless entity, non-identifier field, `$NULL`
    field, `$ONE` union) and asserts on the output. It also runs one fixture
    through all of them and fails when an entity's data type lacks a field
    of its model, or when a load with no `id` route requires `id`.
+
+## File content
+
+What a request type gives a part that takes a file, and the `$body` of a body
+of bytes:
+
+| Targets | Type |
+| --- | --- |
+| ts, js | `Uint8Array`, `ArrayBuffer`, `Blob`, a source or a string |
+| py | `bytes`, `bytearray`, `memoryview`, a source or a `str` |
+| go | `[]byte` |
+| java, csharp | `byte[]` |
+| kotlin | `ByteArray` |
+| scala | `Array[Byte]` |
+| swift | `Data` |
+| rust | `Vec<u8>` |
+| c | `BinarySource` |
+| lua | a string, or a source, which is a table |
+| elixir | a binary, or a source, which is a struct |
+| cpp, php, rb | the language's string, which holds bytes |
+
+A source is what `client.binary.bytes(data, { name, type })` builds, for a
+part that has a name or a media type of its own. A string is sent as its
+UTF-8 content. In ts, js and py a `$body` takes a stream or a file object as
+well. In `go`, the typed `CreateTyped`, `UpdateTyped` and `PatchTyped` send
+bytes as they are. A single part that needs a source goes through the untyped
+`Create(map[string]any{…})`, and a part that takes a list of files takes
+bytes and sources in either call.
+
+A part that takes a list of files is an untyped list in every target. A file
+that travels as text inside a JSON or a form-encoded body stays a string.
 
 ## Per-target enforcement tiers
 
@@ -135,7 +217,7 @@ per-language decision:
 
 | Tier | Targets | What you get |
 | --- | --- | --- |
-| Enforced | ts, py | Types on real op signatures (`load(reqmatch?: <Name>LoadMatch): Promise<<Name>>`; TypedDict annotations), and on the match (`match()` in ts, `match_get`/`match_set` in py). ts also binds the generic base `<Sdk>EntityBase<D>`. |
+| Enforced | ts, py | Types on real op signatures (`load(reqmatch?: <Name>LoadMatch): Promise<<Name>>`; TypedDict annotations), and on the match (`match()` in ts, `match_get`/`match_set` in py). ts also binds the generic base `<Sdk>EntityBase<D>`, and admits a call without a required header where it passes the control argument, whose `headers` can hold one. |
 | Additive wrappers | go | Untyped `Load(map[string]any)` kept (go-cli/go-mcp dispatch through it); typed `LoadTyped`/`DataTyped`/`MatchTyped` wrappers convert at the boundary. |
 | Annotations | js (JSDoc + shipped `jsconfig.json`), php (PHPDoc), rb (YARD), lua (LuaLS; the types module is `require`d by the main module), elixir (`@spec` on ops referencing the Types aliases) | Tooling-visible types; permissive native signatures. |
 | Documentary | csharp, java, kotlin, scala, swift, dart, rust, c, cpp | Compilable reference records/structs mirroring the shapes; ops stay on the loose runtime type. dart additionally generates `fromMap`/`toMap`. |
@@ -151,9 +233,9 @@ per-language decision:
   schemas, and its nullability from the field's type. The model carries no
   requiredness or nullability of the response alone, so a field the request
   requires reads as required in the record type.
-- A `` `$STRING` `` field with `fo: binary` renders as each language's
-  string type. The SDKs send a multipart or form body as JSON, so a bytes
-  type would accept a value no SDK can send yet.
+- The model names the parts of a form or multipart body with neither a type
+  nor a requirement of their own. A part takes both from the entity field it
+  stands for, and one that no field stands for is optional and of any type.
 - `list` ops return `T[]` via op-kind inference in the op fragments, not
   via a sentinel.
 - A JVM method takes at most 255 parameter slots. So a Java or Scala type

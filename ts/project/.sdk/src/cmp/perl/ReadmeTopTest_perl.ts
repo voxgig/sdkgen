@@ -61,7 +61,8 @@ my $client = ${model.const.Name}SDK->test(undef, undef);
         .filter((it: any) => it.name !== idF && it.name !== 'id')
       const required = items.filter((it: any) => !it.optional)
       const chosen = required.length ? required : items.slice(0, 3)
-      arg = `{ ${chosen.map((it: any) => `${perlStringLiteral(it.name)} => ${perlLit(it.type)}`).join(', ')} }`
+      arg = 0 === chosen.length ? '{}' :
+        `{ ${chosen.map((it: any) => `${perlStringLiteral(it.name)} => ${perlLit(it.type)}`).join(', ')} }`
     }
     // A list() result is an arrayref — name the variable accordingly.
     const eVar = 'list' === primaryOp ? entityListVar(eName.toLowerCase(), LANG) : eName.toLowerCase()

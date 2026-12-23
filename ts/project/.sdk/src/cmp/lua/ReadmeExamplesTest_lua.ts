@@ -68,7 +68,8 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
 --      test client injected. A call to a method that does not exist raises
 --      "call a nil value" and FAILS the test, as does an SDK module that
 --      does not load. A seeded-fixture miss surfaces
---      as a tolerated (nil, err) not-found domain error, not a raised error.
+--      as a tolerated (nil, err) not-found domain error, not a raised error,
+--      except in a file example, whose record and content are seeded.
 --      A block that writes a file names it relative, and runs with that
 --      name moved into a temporary directory of its own, removed after.
 --      A block that drives an upload session is compiled only: the mock
@@ -438,12 +439,15 @@ for _, doc in ipairs(DOCS) do
                 "\\n----\\n" .. src .. "\\n----")
             end
             -- The one error a snippet may leave uncaught: the not-found a
-            -- test-mode call gets for a record the mock does not hold.
+            -- test-mode call gets for a record the mock does not hold. A file
+            -- example's record is seeded.
             local notfound = (type(e) == "table" and e.status == 404)
               or msg:lower():find("not found", 1, true) or msg:find("%f[%d]404%f[%D]")
-            assert.is_true(notfound and true or false,
+            local file = block:find(":binary(", 1, true)
+            assert.is_true(notfound and not file and true or false,
               doc.label .. " runnable block #" .. i .. " raised an error a " ..
-              "test-mode call cannot get (only a not-found is expected): " .. msg ..
+              "test-mode call cannot get (only a not-found is expected, and none " ..
+              "in a file example): " .. msg ..
               "\\n----\\n" .. src .. "\\n----")
           end
           ran = ran + 1

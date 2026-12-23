@@ -8,7 +8,9 @@ import Path from 'node:path'
 import { configDefinition, fact } from '../dist/sdkgen'
 import { optionSpec, optionTable } from '../dist/helpers/optspec'
 
-import { API_MODEL, BASIC_TEMPLATED, generateLoadable, makeModel } from './generateharness'
+import {
+  API_MODEL, BASIC_TEMPLATED, featureOptionRows, generateLoadable, makeModel,
+} from './generateharness'
 import { sandboxLoad, struct } from './featureharness'
 
 
@@ -30,6 +32,9 @@ const BASIC = scheme("scheme: 'basicAuth', type: 'http', in: 'header', name: 'Au
 const BEARER = scheme("type: 'http', prefix: 'Bearer'")
 const HEADER_KEY = scheme("type: 'apiKey', in: 'header', name: 'X-Api-Key'")
 const QUERY_KEY = scheme("type: 'apiKey', in: 'query', name: 'api_key'")
+const SIGNING = scheme("scheme: 'sig', type: 'hmac', hmac: { header: 'authorization', " +
+  "value: 'Hmac id=\"{id}\", response=\"{signature}\"', sign: '{method} {path}' }") +
+  'main: kit: feature: hmac: config: options: active: true\n'
 
 // The one line a project writes to refuse a client without its credential.
 const REQUIRED = 'main: kit: config: auth: required: true\n'
@@ -632,8 +637,8 @@ describe('a generated client: the credential and the named server', () => {
     return new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json' } })
   }
 
-  async function generateTo(target: string, extra: string, api: string): Promise<string> {
-    const model = makeModel([target], undefined, extra, ['test'], undefined, api)
+  async function generateTo(target: string, extra: string, api: string, features = ['test']): Promise<string> {
+    const model = makeModel([target], undefined, extra, features, undefined, api)
     const roots = await generateLoadable(model, Path.join(tmp, String(Object.keys(mods).length)))
     return roots[target]
   }
@@ -687,6 +692,7 @@ describe('a generated client: the credential and the named server', () => {
     for (const target of ['ts', 'js']) {
       mods[target] = require(await generateTo(target, BASIC + SERVERS, SECURED))
       mods[target + ':required'] = require(await generateTo(target, BASIC + SERVERS + REQUIRED, SECURED))
+      mods[target + ':signing'] = require(await generateTo(target, SIGNING + SERVERS, SECURED, ['test', 'hmac']))
     }
     for (const [label, extra] of SHAPES.slice(1)) {
       mods['js:' + label] = require(await generateTo('js', extra, SECURED))
@@ -783,6 +789,17 @@ describe('a generated client: the credential and the named server', () => {
         'DemoSDK: list: request: 401: Unauthorized')
     })
 
+    // The auth step leaves no mark for a signature, which the hmac feature writes later.
+    test(target + ': under a scheme that signs, only a client with auth switched off gets an ending', async () => {
+      const SDK = mods[target + ':signing'].DemoSDK
+      const bare = 'DemoSDK: list: request: 401: Unauthorized'
+      const said = async (options: any) => (await answered(SDK, options, 401, 'Unauthorized')).message
+      const off = { auth: { active: false } }
+      strictEqual(await said(off), bare + ': auth is switched off for this client')
+      strictEqual(await said({ ...off, headers: { Authorization: 'own' } }), bare)
+      strictEqual(await said({ key: { id: 'k1', secret: 's1' } }), bare)
+    })
+
     test(target + ': a request goes to the server the caller names', async () => {
       const client = new mods[target].DemoSDK({ username: 'k1', password: 's1',
         server: { name: 'sandbox_test_environment' }, system: { fetch } })
@@ -829,5 +846,98 @@ describe('a generated client: the credential and the named server', () => {
   test('js: an OAuth or cookie API constructs with no credential, as before', () => {
     new mods.oauth.DemoSDK({})
     new mods.cookie.DemoSDK({})
+  })
+})
+
+
+// Each name the documents print for a feature's option, given to a client with
+// the default beside it, or a value of the type.
+describe('a generated client takes each feature option its documents name', () => {
+
+  const FEATURES = Fs.readdirSync(Path.join(TM, '..', 'model', 'feature'))
+    .filter((file) => file.endsWith('.aontu') && !file.includes('-index'))
+    .map((file) => file.replace(/\.aontu$/, '')).filter((name) => 'base' !== name).sort()
+
+  // An option renamed, one set outside the feature's entry, one retired and
+  // one another target alone takes.
+  const MOVED = `main: kit: option: {
+  'feature.retry.count': { path: 'feature.retry.attempts', was: ['feature.retry.retries', 'feature.retry.count'] }
+  'feature.retry.delay.min': { path: 'backoff.min', was: ['feature.retry.minDelay', 'feature.retry.delay.min'] }
+  'feature.retry.delay.max': active: false
+  'feature.retry.jitter': target: ['ts']
+}
+`
+  const DOCS = ['README.md', 'REFERENCE.md']
+  const OF_TYPE: Record<string, any> = {
+    any: 'x', boolean: true, function: () => null, list: [], map: {}, number: 1, string: 'x',
+  }
+
+  let tmp = ''
+  const made: Record<string, { SDK: any, docs: Record<string, string> }> = {}
+
+  before(async () => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-optname-'))
+    for (const [name, extra] of [['shipped', ''], ['moved', MOVED]]) {
+      const model = makeModel(['js'], undefined, extra, FEATURES)
+      const root = (await generateLoadable(model, Path.join(tmp, name))).js
+      made[name] = { SDK: require(root).DemoSDK, docs: Object.fromEntries(DOCS
+        .map((file) => [file, Fs.readFileSync(Path.join(root, file), 'utf8')])) }
+    }
+  })
+
+  after(() => {
+    if (tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  function valueOf(cell: string): any {
+    const text = cell.replace(/\\\|/g, '|')
+    const code = /^(`+) ?(.*?) ?\1$/.exec(text)?.[2]
+    if (undefined !== code) {
+      return new Function('return (' + code + ')')()
+    }
+    const kind = text.split(' | ')[0]
+    ok(kind in OF_TYPE, 'a type the test has no value of: ' + cell)
+    return OF_TYPE[kind]
+  }
+
+  const nest = (path: string, value: any): any =>
+    path.split('.').reduceRight((at: any, key: string) => ({ [key]: at }), value)
+
+  // What the client refuses of the names both documents print.
+  function refusals(name: string, outside: string[] = []): string[] {
+    const { SDK, docs } = made[name]
+    const found = new Set<string>()
+    for (const row of DOCS.flatMap((file) => featureOptionRows(docs[file], FEATURES))) {
+      const path = outside.includes(row.name) ? row.name : 'feature.' + row.feature + '.' + row.name
+      try {
+        new SDK(nest(path, valueOf(row.cell)))
+      }
+      catch (err: any) {
+        found.add(path + ': ' + err.message)
+      }
+    }
+    return [...found].sort()
+  }
+
+  test('as the generator ships them', () => {
+    const { SDK, docs } = made.shipped
+    for (const file of DOCS) {
+      deepStrictEqual([...new Set(featureOptionRows(docs[file], FEATURES).map((row) => row.feature))].sort(),
+        FEATURES, file)
+    }
+    deepStrictEqual(refusals('shipped'), [])
+    throws(() => new SDK({ feature: { retry: { unlisted: 1 } } }), /unlisted/)
+  })
+
+  test('as a project moves them', () => {
+    const { SDK, docs } = made.moved
+    for (const file of DOCS) {
+      deepStrictEqual(featureOptionRows(docs[file], ['retry']).map((row) => row.name),
+        ['active', 'attempts', 'backoff.min', 'factor', 'statuses', 'sleep'], file)
+      ok(docs[file].includes(
+        'Set `backoff.min` at the top of the client options, not in the `retry` entry.'), file)
+    }
+    deepStrictEqual(refusals('moved', ['backoff.min']), [])
+    throws(() => new SDK({ feature: { retry: { backoff: { min: 1 } } } }), /backoff/)
   })
 })

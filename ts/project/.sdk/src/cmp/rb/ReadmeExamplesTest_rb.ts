@@ -76,7 +76,8 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
 #      SDK. The captured output is scanned for a real Ruby-level error (undefined
 #      method, wrong number of arguments, NameError, ...) REGARDLESS of exit
 #      code, so a bug a documented begin/rescue swallows and prints cannot slip
-#      through. Expected not-found domain errors are tolerated. A block that
+#      through. Expected not-found domain errors are tolerated, except in a
+#      file example, whose record and content are seeded. A block that
 #      drives an upload session is syntax-checked only: the mock answers no
 #      session. Each ${model.const.Name}SDK.new the block runs is also built as
 #      written, outside test mode, and a client the SDK refuses with its own
@@ -168,6 +169,10 @@ ${idFieldLines}
   # The one error a snippet may leave uncaught: the not-found a test-mode call
   # gets for a record the mock does not hold.
   NOT_FOUND = /\\b404\\b|not found/i
+
+  # A file's handle, not the client's builder of the same name. A file
+  # example's record is seeded, so a not-found there fails.
+  FILE_HANDLE = /(?<!\\bclient)\\.binary\\b/
 
   # Extract every fenced ruby block from all three docs, each tagged with its
   # source doc label and its index within that doc.
@@ -397,7 +402,8 @@ ${idFieldLines}
   # real Ruby-level error — even one an error-handling example swallows in a
   # rescue and prints: the captured output is scanned for FATAL either way, so a
   # programming error in a documented begin/rescue cannot slip through. An SDK
-  # error the snippet leaves uncaught fails it too, unless it is a not-found.
+  # error the snippet leaves uncaught fails it too, unless it is a not-found
+  # outside a file example.
   def test_ruby_examples_run_offline
     failures = []
     tally = { built: 0, signatures: 0, unjudged: 0 }
@@ -446,7 +452,7 @@ ${idFieldLines}
           end
           raised = seg[/^FATAL: (.*)$/, 1]
           raised = seg if raised.nil? && code != 0 && solo
-          if seg =~ FATAL || (!raised.nil? && raised !~ NOT_FOUND)
+          if seg =~ FATAL || (!raised.nil? && (raised !~ NOT_FOUND || blk[:code] =~ FILE_HANDLE))
             failures << "#{blk[:doc]} ##{blk[:n]} (exit #{code}):\\n#{seg}\\n#{blk[:code]}"
           end
           failures.concat(as_written_failures(seg, blk, tally))

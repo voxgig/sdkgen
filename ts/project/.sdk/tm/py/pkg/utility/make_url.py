@@ -25,6 +25,9 @@ def make_url_util(ctx: ProjectNameContext) -> tuple[str, Exception | None]:
             "Expected context result property to be defined.")
 
     url = vs.join([spec.base, spec.prefix, spec.path, spec.suffix], "/", True)
+    # join merges the // a followed link may hold; with no origin before it, a leading // names a host.
+    if getattr(spec, "followed", False):
+        url = spec.base + "/" + (spec.path.removeprefix("/") if spec.base else spec.path.lstrip("/"))
     resmatch: dict[str, Any] = {}
 
     # Sent with the request, never recorded as the entity's match.

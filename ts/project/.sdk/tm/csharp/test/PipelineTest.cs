@@ -665,6 +665,23 @@ public class PipelineTest
         Assert.Equal("POST", fetchdef["method"]);
     }
 
+    // --- MakeUrl ---------------------------------------------------------------
+
+    // With no origin in the base, a path that starts with // names a host.
+    [Theory]
+    [InlineData("http://h", "/v1//a", "http://h/v1//a")]
+    [InlineData("http://h", "//other.test/a", "http://h//other.test/a")]
+    [InlineData("", "//other.test/a", "/other.test/a")]
+    public void MakeUrlFollowedLinkIsSentAsWrittenAndNamesNoHost(string at, string path, string url)
+    {
+        var (client, utility) = PlClient(null);
+        var ctx = PlCtx(client, utility, null);
+        ctx.Spec = new Spec(new Dictionary<string, object?> { ["base"] = at, ["path"] = path });
+        ctx.Spec.Followed = true;
+        ctx.Result = new Result(new Dictionary<string, object?>());
+        Assert.Equal(url, utility.MakeUrl(ctx));
+    }
+
     // --- Done / MakeError -------------------------------------------------------
 
     [Fact]

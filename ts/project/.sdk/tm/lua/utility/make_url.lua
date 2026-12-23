@@ -75,6 +75,10 @@ local function make_url_util(ctx)
   end
 
   local url = vs.join({ spec.base, spec.prefix, spec.path, spec.suffix }, "/", true)
+  -- join merges the // a followed link may hold; with no origin before it, a leading // names a host.
+  if spec.followed then
+    url = spec.base .. "/" .. string.gsub(spec.path, spec.base == "" and "^/+" or "^/", "")
+  end
   local resmatch = {}
 
   -- Sent with the request, never recorded as the entity's match.

@@ -103,7 +103,11 @@ main: kit: feature: retry: {
   active: true
   version: '0.0.1'
 
-  config: options: active: true
+  config: options: {
+    active: *false | boolean
+    retries: *2 | number
+    statuses: *[429, 503] | [&: number]
+  }
 
   hook: {
     PreRequest:  { active: true }
@@ -119,6 +123,12 @@ main: kit: feature: retry: {
 
 Choose hooks from the [hooks reference](../reference/hooks.md). Only hooks
 marked `active: true` fire.
+
+Write each default with a `*`, followed by the type it may take. A project can
+then replace it in its own model. A plain `retries: 2` is fixed: a project that
+sets another number cannot compile its model. A plain list is worse: a project
+that sets only the first few of its values gets your whole list back, and
+nothing reports it.
 
 ### 2. Register it
 

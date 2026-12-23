@@ -20,6 +20,12 @@ public static partial class SdkUtility
 
         var url = StructUtils.Join(
             StructUtils.Jt(spec.Base, spec.Prefix, spec.Path, spec.Suffix), "/", true);
+        // join merges the // a followed link may hold; with no origin before it, a leading // names a host.
+        if (spec.Followed)
+        {
+            var path = spec.Path.StartsWith('/') ? spec.Path.Substring(1) : spec.Path;
+            url = spec.Base + "/" + ("" == spec.Base ? path.TrimStart('/') : path);
+        }
         var resmatch = new Dictionary<string, object?>();
 
         // Sent with the request, never recorded as the entity's match.

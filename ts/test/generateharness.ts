@@ -2146,9 +2146,10 @@ function graphqlOnly(): string {
 }
 
 
-// The fixture's own entities made inactive, beside the given source.
-function entityOnly(source: string): string {
-  return source + Object.keys(makeModel(['ts']).main[KIT].entity)
+// The fixture's own entities made inactive, but those kept, beside the given source.
+function entityOnly(source: string, ...kept: string[]): string {
+  return source + [...API_MODEL.matchAll(/^main: kit: entity: (\w+): \{$/gm)].map((m) => m[1])
+    .filter((name: string) => !kept.includes(name))
     .map((name: string) => `main: kit: entity: ${name}: active: false\n`).join('')
 }
 
@@ -2392,7 +2393,7 @@ main: kit: flow: BasicContactsfieldFlow: {
 `
 
 
-// A quick start shows the first active entity: a load-only singleton, a
+// A tutorial shows the first active entity: a load-only singleton, a
 // list-only one, one with every operation (patch too), and one nested in it.
 const PLANET_FIRST = ['ambient', 'console', 'graph_ql', 'history']
   .map((name) => 'main: kit: entity: ' + name + ': active: false').join('\n')
@@ -2469,6 +2470,29 @@ const BASIC_QUERY = `
 main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'query', name: 'api_key' }
 `
 
+// Named to sort before every other entity, and only created.
+const CREATE_FIRST = `
+main: kit: entity: acid: {
+  alias: field: {}
+  name: "acid"
+  id: { field: "id", name: "id" }
+  fields: {
+    "id": { h: 'Id', n: "id", r: false, t: "\`$STRING\`" }
+    "title": { h: 'Title', n: "title", r: true, t: "\`$STRING\`" }
+    "note": { h: 'Note', n: "note", r: false, t: "\`$STRING\`" }
+  }
+  op: {
+    create: { name: "create", points: [ { g: {}, m: "POST", o: "/acid", s: [{ lit: "acid" }],
+      t: { req: "\`reqdata\`", res: "\`body\`" } } ] }
+  }
+}
+
+main: kit: flow: BasicAcidFlow: {
+  entity: "acid", kind: "basic", name: "BasicAcidFlow"
+  step: [ { o: "create", i: { ref: "acid_ref01" } } ]
+}
+`
+
 const DOC_MODELS: [string, string | undefined][] = [
   ['singleton', undefined],
   ['list', 'main: kit: entity: ambient: active: false'],
@@ -2476,6 +2500,9 @@ const DOC_MODELS: [string, string | undefined][] = [
   ['nested', PLANET_FIRST + SATELLITE],
   ['basic-templated', BASIC_TEMPLATED],
   ['basic-query', BASIC_QUERY],
+  ['create-first', CREATE_FIRST],
+  ['create-only', entityOnly(CREATE_FIRST)],
+  ['load-only', entityOnly('', 'ambient')],
 ]
 
 
@@ -2673,6 +2700,23 @@ async function generateLoadable(model: any, dir: string): Promise<Record<string,
 }
 
 
+// The rows of each feature's option tables in a README or a REFERENCE: the
+// name, and the cell beside it, which is a default in a code span or a type.
+function featureOptionRows(doc: string, features: string[]): { feature: string, name: string, cell: string }[] {
+  const rows: { feature: string, name: string, cell: string }[] = []
+  let feature = ''
+  for (const line of doc.split('\n')) {
+    if (line.startsWith('#')) {
+      const name = /^#+ `?(\w+)`?$/.exec(line)?.[1] ?? ''
+      feature = features.includes(name) ? name : ''
+    }
+    const row = '' === feature ? null : /^\| `([^`]+)` \| (.+) \|$/.exec(line)
+    if (null != row) rows.push({ feature, name: row[1], cell: row[2] })
+  }
+  return rows
+}
+
+
 // Real definitions in test/fixture/authshape/, one per way an API treats its credential.
 type AuthShape = {
   file: string
@@ -2714,14 +2758,15 @@ const AUTH_REQUIRED = 'main: kit: config: auth: required: true\n'
 // apidef over a definition as a fresh project in `dir` runs it, building the
 // model in memory, with `guide` as the project's own guide lines. Answers the
 // API's kit.
-async function apiKit(dir: string, shape: { file: string, slug: string }, guide = ''): Promise<any> {
+async function apiKit(
+  dir: string, shape: { file: string, slug: string, dir?: string }, guide = ''): Promise<any> {
   // Loaded here, as only the tests reading a definition need it.
   const { ApiDef } = require('@voxgig/apidef')
   const pkg = Path.resolve(__dirname, '..')
   const base = Path.join(dir, 'model')
   Fs.mkdirSync(Path.join(base, 'guide'), { recursive: true })
   Fs.mkdirSync(Path.join(dir, 'def'), { recursive: true })
-  Fs.copyFileSync(Path.join(pkg, 'test', 'fixture', 'authshape', shape.file),
+  Fs.copyFileSync(Path.join(pkg, 'test', 'fixture', shape.dir ?? 'authshape', shape.file),
     Path.join(dir, 'def', shape.file))
   Fs.writeFileSync(Path.join(base, 'guide', 'guide.aontu'),
     '@"@voxgig/apidef/model/guide.aontu"\n@"./base-guide.aontu"\n' + guide)
@@ -3204,30 +3249,31 @@ main: kit: flow: BasicQuirkFlow: {
 }
 
 
-// Slots an example reaches through match(): one whose route's id is typed
-// otherwise than the record's, and three under a parent route, with and
-// without an id of their own. `seeded` keeps the two a README test seeds.
-function matchSlotModel(seeded = false): string {
+// Slots an example reaches through match(): under a parent route with and
+// without an id of its own, by an id typed otherwise than the record's, by a
+// number, by an id a later parameter follows, by a code, and by a record's
+// declared id field.
+function matchSlotModel(): string {
   const param = (n: string, t: string) =>
     `{ k: "param", n: "${n}", or: "${n}", r: true, t: "\`$${t}\`" }`
-  const entity = (name: string, idType: string, route: [string, string][], action: string) => {
+  const entity = (name: string, idType: string, route: [string, string, string?][], action: string,
+    idField = 'id') => {
     const path = route.map(([seg, p]) => '/' + seg + (p ? '/{' + p + '}' : '')).join('')
     const segs = route.flatMap(([seg, p]) => p ? [`{ lit: "${seg}" }`, `{ var: "${p}" }`] :
       [`{ lit: "${seg}" }`])
-    const params = route.filter(([, p]) => p)
-      .map(([, p]) => param(p, 'page_number' === p ? 'INTEGER' : 'STRING')).join(', ')
+    const params = route.filter(([, p]) => p).map(([, p, t]) => param(p, t ?? 'STRING')).join(', ')
     const exist = route.filter(([, p]) => p).map(([, p]) => '"' + p + '"').join(', ')
     return `
 main: kit: entity: ${name}: {
   alias: field: {}
   name: "${name}"
-  id: { field: "id", name: "id" }
+  id: { field: "${idField}", name: "id" }
   field: {
-    id:    { name: "id",    kind: "field", type: "\`$${idType}\`" }
+    ${idField}: { name: "${idField}", kind: "field", type: "\`$${idType}\`" }
     title: { name: "title", kind: "field", type: "\`$STRING\`" }
   }
   fields: {
-    "id": { h: 'Id', n: "id", r: false, t: "\`$${idType}\`" }
+    "${idField}": { h: 'Id', n: "${idField}", r: false, t: "\`$${idType}\`" }
     "title": { h: 'Title', n: "title", r: false, t: "\`$STRING\`" }
   }
   op: {
@@ -3259,13 +3305,22 @@ main: kit: flow: Basic${name.replace(/(^|_)(.)/g, (_m, _u, c) => c.toUpperCase()
   }
   return entity('project', 'INTEGER', [['project', 'id']], 'snapshot') +
     entity('photo', 'STRING', [['album', 'album_id'], ['photo', 'id']], 'image') +
-    (seeded ? '' : entity('item_page', 'STRING',
-      [['box', 'box_id'], ['item', 'item_id'], ['page', 'page_number']], 'image') +
-    entity('export_job', 'STRING', [['box', 'box_id'], ['export', '']], 'download'))
+    entity('item_page', 'STRING',
+      [['box', 'box_id'], ['item', 'item_id'], ['page', 'page_number', 'INTEGER']], 'image') +
+    entity('export_job', 'STRING', [['box', 'box_id'], ['export', '']], 'download') +
+    entity('scan', 'INTEGER', [['scan', 'id', 'INTEGER']], 'preview') +
+    entity('snippet_file', 'STRING',
+      [['workspace', 'id'], ['snippet', 'secret'], ['file', 'filename']], 'content') +
+    entity('voucher', 'STRING', [['voucher', 'code']], 'barcode') +
+    entity('vault', 'STRING', [['vault', 'id']], 'backup', '_id')
 }
+
+const TS_CONFIG_LITERAL = /^\s*entity: Record<string, any> = \{/m
+
 
 export {
   KIT,
+  TS_CONFIG_LITERAL,
   largeModel,
   wideModel,
   WIDE_WIDTHS,
@@ -3335,6 +3390,7 @@ export {
   INHERITED_FIELDS,
   NEW_PREFIX_ENTITY,
   CRUD_MODEL,
+  CREATE_FIRST,
   DOC_MODELS,
   BASIC_TEMPLATED,
   BASIC_QUERY,
@@ -3350,6 +3406,7 @@ export {
   makeLog,
   layeredFs,
   generateLoadable,
+  featureOptionRows,
   AUTH_SHAPES,
   AUTH_REQUIRED,
   apiKit,

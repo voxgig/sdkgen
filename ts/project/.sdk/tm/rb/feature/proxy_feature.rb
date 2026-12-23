@@ -11,6 +11,7 @@
 
 require 'uri'
 
+require_relative '../utility/struct/voxgig_struct'
 require_relative 'base_feature'
 
 class ProjectNameProxyFeature < ProjectNameBaseFeature
@@ -35,14 +36,10 @@ class ProjectNameProxyFeature < ProjectNameBaseFeature
 
     return unless @active
 
-    @url = @options["url"]
-    no_proxy = @options["noProxy"]
-
-    if @options["fromEnv"] == true
-      @url = @url || ENV["HTTPS_PROXY"] || ENV["https_proxy"] ||
-        ENV["HTTP_PROXY"] || ENV["http_proxy"]
-      no_proxy = no_proxy || ENV["NO_PROXY"] || ENV["no_proxy"]
-    end
+    env = @options["fromEnv"] == true ? ENV : {}
+    @url = _filled(@options["url"],
+      *env.values_at("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"))
+    no_proxy = _filled(@options["noProxy"], *env.values_at("NO_PROXY", "no_proxy"))
 
     @no_proxy = (no_proxy.is_a?(String) ? no_proxy.split(/\s*,\s*/) : (no_proxy || []))
       .reject { |s| s.nil? || s == "" }
@@ -92,6 +89,10 @@ class ProjectNameProxyFeature < ProjectNameBaseFeature
 
     _track(url)
     out
+  end
+
+  def _filled(*values)
+    values.find { |value| !ProjectNameStruct.isempty(value) }
   end
 
   def _bypass(url)
