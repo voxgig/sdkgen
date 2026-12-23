@@ -5415,6 +5415,30 @@ Where a project's compiled corpus has no `feature` or `option` section, the
 runner's skip now says how to get one: re-scaffold the project with the current
 create-sdkgen.
 
+### Expect the definition suite to check two more kinds of operation
+
+In `ts` and `js`, `test/definition.test.*` holds each operation to the API
+definition, as
+[How to check a generated SDK against its API definition](check-against-the-definition.md)
+describes. It now covers two kinds of operation that it did not:
+
+- **An operation whose security scheme only your guide declares.** The suite
+  expected no credential there, so nothing checked that the SDK sent one. It
+  now checks the credential as your model describes it, and can find a key
+  that goes out in the wrong place.
+- **A file whose endpoint takes a header or a cookie.** The suite reads and
+  writes a file through the entity's `binary(slot)` handle, and it left the
+  header out of the handle's call, so the test failed with `header parameter
+  not sent as a header`. It now gives each header and cookie to the call. If
+  your `test/sdk-test-control.json` skips such an operation, remove the skip.
+
+### Expect a short `Config.d.ts` in `ts`
+
+The declarations that a `ts` package publishes no longer spell out its whole
+configuration as a type, which took 232 KB in an SDK of 38 entities. The
+compiler of every project that installs the package reads that file. Each part
+of the configuration is now declared as a record of `any`.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

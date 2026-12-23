@@ -461,10 +461,11 @@ function tsc(cwd: string, project: string) {
 
 // `top` also writes the project's root files (the root README.md) into the
 // directory above `root`, where a generated suite reading them looks. `api`
-// replaces the fixture API, as apiSource answers one.
+// replaces the fixture API, as apiSource answers one, and `def` is the
+// definition apidef publishes the operations of.
 async function generateTo(
   target: string, root: string, extra?: string, features?: string[],
-  project?: { name?: string, top?: boolean, api?: string }, adjust?: (model: any) => void,
+  project?: { name?: string, top?: boolean, api?: string, def?: any }, adjust?: (model: any) => void,
 ): Promise<Record<string, string>> {
   const { fs, vol } = memfs({})
 
@@ -478,9 +479,14 @@ async function generateTo(
   const model = makeModel([target], project?.name, extra, features, undefined, project?.api)
   adjust?.(model)
 
+  const def = project?.def
+  const buildctx = null == def ? undefined : { resolved: {
+    operation: (m: string, o: string) => require('@voxgig/apidef').operationFacts(def, { m, o }),
+  } }
+
   const cwd = process.cwd()
   process.chdir(SCAFFOLD)
-  const res = await sdkgen.generate({ model, root: makeRoot() })
+  const res = await sdkgen.generate({ model, root: makeRoot(), buildctx } as any)
   process.chdir(cwd)
   strictEqual(res.ok, true, target + ': generation did not report ok')
 
@@ -13620,6 +13626,106 @@ describe('the secrets suite runs from a generated SDK', () => {
 })
 
 
+// A record beside a thumbnail read and written as bytes, each of which needs a
+// header: the entity's match selects the point by it, and the call sends it.
+const DEFINED_THUMB = (m: string, media: string, more = '') => `
+        {
+          g: {
+            params: [ { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`", ex: "s01" } ]
+            header: [ { k: "header", n: "trace_id", or: "X-Trace-Id", r: true, t: "\`$STRING\`" } ]
+            cookie: [ { k: "cookie", n: "theme", or: "theme", t: "\`$STRING\`" } ]${more}
+          }
+          m: "${m}", o: "/scan/{id}/thumb", s: [{ lit: "scan" }, { var: "id" }, { lit: "thumb" }]
+          q: { "$action": "thumb", exist: ["id", "trace_id"] }
+          ${media}: { kind: "raw", media: "image/png", binary: true }
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }`
+
+const DEFINED_MODEL = `
+main: kit: entity: scan: {
+  alias: field: {}
+  name: "scan"
+  id: { field: "id", name: "id" }
+  field: id: { name: "id", kind: "field", type: "\`$STRING\`", required: true }
+  fields: "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" }
+  op: {
+    load: { name: "load", points: [
+        {
+          g: { params: [ { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`", ex: "s01" } ] }
+          m: "GET", o: "/scan/{id}", s: [{ lit: "scan" }, { var: "id" }]
+          q: { exist: ["id"] }
+          rs: { kind: "json", media: "application/json" }
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }${DEFINED_THUMB('GET', 'rs', `
+            query: [ { k: "query", n: "size", or: "size", t: "\`$STRING\`" } ]`)}
+    ] }
+    update: { name: "update", points: [${DEFINED_THUMB('PUT', 'rb')}
+    ] }
+  }
+}
+
+main: kit: flow: BasicScanFlow: { entity: "scan", kind: "basic", name: "BasicScanFlow", step: [] }
+`
+
+const DEFINED_ARGS = [
+  { in: 'path', name: 'id', required: true, schema: { type: 'string' }, example: 's 01' },
+  { in: 'header', name: 'X-Trace-Id', required: true, schema: { type: 'string' }, example: 't-1' },
+  { in: 'cookie', name: 'theme', schema: { type: 'string' }, example: 'dark blue' },
+]
+
+const DEFINED = {
+  openapi: '3.1.0',
+  paths: {
+    '/scan/{id}': { get: { parameters: [DEFINED_ARGS[0]],
+      responses: { '200': { content: { 'application/json': { example: { id: 's 01' } } } } } } },
+    '/scan/{id}/thumb': {
+      get: { parameters: [...DEFINED_ARGS,
+        { in: 'query', name: 'size', schema: { type: 'string' }, example: 'small' }],
+      responses: { '200': { content: { 'image/png': {} } } } },
+      put: { parameters: DEFINED_ARGS, requestBody: { content: { 'image/png': {} } },
+        responses: { '204': { description: 'Stored' } } },
+    },
+  },
+}
+
+
+describe('the generated definition suite runs against its SDK', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-defined-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+
+  for (const target of ['ts', 'js']) {
+    test(target + ': the definition suite passes with a slot that needs a header', async () => {
+      const root = Path.join(tmp, target)
+      const files = await generateTo(target, root, DEFINED_MODEL, undefined, { def: DEFINED })
+      const suite = 'test/definition.test.' + target
+      ok(null != files[suite], target + ': no definition suite was generated')
+      linkDeps(root)
+      if ('ts' === target) {
+        for (const tree of ['src', 'test']) {
+          const built = tsc(root, tree)
+          ok(built.ok, 'ts: the generated ' + tree + ' does not compile:\n' + built.out)
+        }
+      }
+
+      const res = run(process.execPath, ['--test', '--test-reporter=tap',
+        'ts' === target ? 'dist-test/definition.test.js' : suite], root, nestedTestEnv())
+      ok(res.ok, target + ': the generated definition suite failed:\n' + tail(res.out, 60))
+      ok(/^# pass 3$/m.test(res.out) && /^# skipped 0$/m.test(res.out),
+        target + ': expected the record and both thumbnail points to be checked:\n' + tail(res.out))
+    })
+  }
+})
+
+
 // The runtime refuses a call that fills no route of its operation, or names
 // no action where every route is one. Generated from the routing fixture, a
 // stream, smoke or flow test that made such a call fails here, as it would in
@@ -13654,6 +13760,10 @@ describe('generated entity tests make only calls the runtime takes', () => {
       const built = tsc(root, tree)
       ok(built.ok, 'ts: the generated ' + tree + ' does not compile:\n' + built.out)
     }
+
+    // A consumer's compiler loads this file with the package.
+    const declared = Fs.readFileSync(Path.join(root, 'dist', 'Config.d.ts'), 'utf8')
+    ok(!/planet/i.test(declared), 'ts: the config declares the model:\n' + declared.slice(0, 600))
 
     const files = ['moon/Moon', 'signal/Signal', 'planet/Planet']
       .map((n) => Path.join('dist-test', 'entity', n + 'Entity.test.js'))
