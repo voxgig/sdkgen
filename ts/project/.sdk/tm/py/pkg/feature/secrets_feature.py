@@ -606,10 +606,9 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
 
         rootctx = self._client._rootctx
 
-        # The header prepare_auth wrote: auth.name, lower-cased.
+        # The header prepare_auth wrote: auth.name, or the declared name, lower-cased.
         name = option(rootctx, OPTION["auth.name"])
-        name = name.lower() if isinstance(name, str) and "" != name \
-            else "authorization"
+        name = (name if isinstance(name, str) and "" != name else self._credname).lower()
 
         value = self._pair(token) if self._basic else token
 
