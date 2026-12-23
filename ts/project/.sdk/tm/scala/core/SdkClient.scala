@@ -18,7 +18,7 @@ abstract class SdkClient(options0: JMap[String, Object]) {
   // Declared before the features are initialised, which set it.
   var signer: (Context, String, JMap[String, Object]) => JMap[String, Object] = null
 
-  protected var options: JMap[String, Object] = null
+  private var _options: JMap[String, Object] = null
   protected var utility: Utility = new Utility()
   protected var rootctx: Context = null
 
@@ -42,7 +42,7 @@ abstract class SdkClient(options0: JMap[String, Object]) {
 
     this.rootctx = this.utility.makeContext(ctxmap, null)
 
-    this.options = this.utility.makeOptions(this.rootctx)
+    this._options = this.utility.makeOptions(this.rootctx)
 
     val rootctx = this.rootctx
 
@@ -51,8 +51,8 @@ abstract class SdkClient(options0: JMap[String, Object]) {
     }
 
     // A copy: the pipeline reads the table, so a write through getRootCtx()
-    // reaches no request, and optionsMap() still shows what the client reads.
-    this.rootctx.options = Struct.clone(this.options).asInstanceOf[JMap[String, Object]]
+    // reaches no request, and options() still shows what the client reads.
+    this.rootctx.options = Struct.clone(this._options).asInstanceOf[JMap[String, Object]]
 
     // Add features in the resolved order (makeOptions puts an explicit list
     // order first, else defaults to test-first). Ordering matters: the `test`
@@ -130,7 +130,7 @@ abstract class SdkClient(options0: JMap[String, Object]) {
   // The options hold the credential; a printed client shows only its name.
   override def toString: String = this.getClass.getSimpleName + "(mode=" + this.mode + ")"
 
-  def optionsMap(): JMap[String, Object] = Struct.clone(this.options) match {
+  def options(): JMap[String, Object] = Struct.clone(this._options) match {
     case m: JMap[_, _] => m.asInstanceOf[JMap[String, Object]]
     case _ => new LinkedHashMap[String, Object]()
   }
@@ -157,10 +157,10 @@ abstract class SdkClient(options0: JMap[String, Object]) {
     method = method.toUpperCase(java.util.Locale.ROOT)
 
     if (!OptionUtility.allows(option(ctx, DERIVED.allowmethod), method)) {
-      val allowMethod = option(ctx, OPTION.get("allow.method"))
+      val allowMethod = OptionUtility.listText(option(ctx, OPTION.get("allow.method")))
       throw ctx.makeError("spec_method_allow",
         "Method \"" + method + "\" not allowed by SDK option " + OptionUtility.path("allow.method") +
-          " value: \"" + (allowMethod match { case s: String => s; case _ => "" }) + "\"")
+          " value: \"" + allowMethod + "\"")
     }
 
     val params = SCALAPACKAGE.utility.Param.directParams(ctx, path,
@@ -215,10 +215,7 @@ abstract class SdkClient(options0: JMap[String, Object]) {
     OptionUtility.allows(option(this.rootctx, DERIVED.allowop), op)
 
   private def opDenied(op: String): JMap[String, Object] = {
-    val allow = option(this.rootctx, OPTION.get("allow.op")) match {
-      case s: String => s
-      case _ => ""
-    }
+    val allow = OptionUtility.listText(option(this.rootctx, OPTION.get("allow.op")))
     val out = new LinkedHashMap[String, Object]()
     out.put("ok", java.lang.Boolean.FALSE)
     out.put("err", new SdkError(op + "_allow",

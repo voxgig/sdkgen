@@ -77,9 +77,9 @@ let live_client () : sdk_client =
         ("status", Num 200.); ("statusText", Str "OK"); ("headers", Sdk_helpers.jo []);
         ("json", Sdk_helpers.json_thunk (Sdk_helpers.jo [("ok", Bool true)]))]) in
   Sdk_client.make (Testutil.at_path (Sdk_helpers.jo [
-      ("auth", Null);
+      ("auth", Testutil.auth_off ());
       ("base", Str "http://concurrency.test/api");
-      ("allow", Sdk_helpers.jo [("op", Str "direct")]);
+      ("allow", Sdk_helpers.jo [("op", lst [Str "direct"])]);
       ("system", Sdk_helpers.jo [("fetch", fetch)])]))
 
 (* Registers thread n's secrets, then counts the thread out of registering. *)
@@ -179,7 +179,7 @@ let feature_run (name : string) : feature_run =
                              ("permissions", Sdk_helpers.ja [Str "read"])];
                fr_count = "rbac.allowed" }
   | "retry" ->
-    { run with fr_options = [("retries", Num 1.); ("minDelay", Num 0.); ("maxDelay", Num 0.)];
+    { run with fr_options = [("count", Num 1.); ("delay", Sdk_helpers.jo [("min", Num 0.); ("max", Num 0.)])];
                fr_answer = "fail"; fr_count = "retry.attempts" }
   | "streaming" -> { run with fr_count = "streaming.opened" }
   | "telemetry" -> { run with fr_count = "telemetry.spans" }
@@ -199,7 +199,7 @@ let feature_fetch (answer : string) : value =
 (* A live client with the named feature active under options, or with none. *)
 let feature_client (feature : (string * value) option) (answer : string) : sdk_client =
   Sdk_client.make (Testutil.at_path (Sdk_helpers.jo ([
-      ("auth", Null);
+      ("auth", Testutil.auth_off ());
       ("base", Str "http://concurrency.test/api");
       ("system", Sdk_helpers.jo [("fetch", feature_fetch answer)])]
       @ (match feature with
@@ -322,10 +322,16 @@ let () = test "concurrent requests on one test-mode client keep every record" (f
       Printf.printf "test mode: kept %d of %d records\n%!" kept (width * made);
       check_int "records kept" kept (width * made))
 
+let generates (name : string) : bool =
+  match Sdk_helpers.getpath_s (Sdk_config.shared_config ()) ("feature." ^ name) with
+  | Map _ -> true
+  | _ -> false
+
 (* A cache that keeps nothing passes each request by, and its eviction ends
  * at an empty store, which it does holding the cache's lock. *)
 let () = test "requests pass a cache that keeps nothing" (fun () ->
     match first_lister () with
+    | _ when not (generates "cache") -> print_endline "cache: skipped, this SDK lacks the cache feature"
     | None -> print_endline "cache: skipped, no entity of this SDK lists"
     | Some entname ->
       let cl = feature_client (Some ("cache", Sdk_helpers.jo [("active", Bool true); ("max", Num 0.)])) "" in
@@ -382,24 +388,21 @@ let signing_fetch ?(failing = Atomic.make false) (bought : int Atomic.t) : value
 (* A live client that signs each request with the access token its secrets
  * feature buys. *)
 let signing_client (scheme : string) (fetch : value) : sdk_client =
-  let exchange = Sdk_helpers.jo [("active", Bool true); ("refresh", Str "CONCURRENCY-REFRESH")] in
-  Sdk_client.make (Testutil.at_path (Sdk_helpers.jo [
-      ("secret", Str "concurrency-signing-key");
+  let exchange = Sdk_helpers.jo [("active", Bool true)] in
+  Sdk_client.make (Testutil.at_path (Testutil.bound ~pass:"concurrency-signing-key" (Sdk_helpers.jo [
+      ("refresh", Str "CONCURRENCY-REFRESH");
       ("auth", Sdk_helpers.jo [("scheme", Str scheme)]);
       ("base", Str "http://concurrency.test/api");
       ("system", Sdk_helpers.jo [("fetch", fetch)]);
       ("feature", Sdk_helpers.jo [
           ("hmac", Sdk_helpers.jo [("active", Bool true)]);
-          ("secrets", Sdk_helpers.jo [("active", Bool true); ("exchange", exchange)])])]))
+          ("secrets", Sdk_helpers.jo [("active", Bool true); ("exchange", exchange)])])])))
 
 (* Rounds of first requests at once, each on a new client: the requests of a
  * client buy one token between them, and each is resolved and signed once. *)
 let () = test "concurrent first requests buy one token and are each signed once" (fun () ->
-    let has name = match Sdk_helpers.getpath_s (Sdk_config.shared_config ()) ("feature." ^ name) with
-      | Map _ -> true
-      | _ -> false in
     match first_lister (), hmac_scheme () with
-    | _ when not (has "hmac" && has "secrets") ->
+    | _ when not (generates "hmac" && generates "secrets") ->
       print_endline "signing: skipped, this SDK lacks the hmac or the secrets feature"
     | _, None -> print_endline "signing: skipped, this SDK declares no hmac scheme"
     | None, _ -> print_endline "signing: skipped, no entity of this SDK lists"
@@ -433,11 +436,8 @@ let contains (text : string) (part : string) : bool =
  * make one purchase between them and each fails with its error, and the first
  * request after it buys again. *)
 let () = test "concurrent first requests share one failed purchase" (fun () ->
-    let has name = match Sdk_helpers.getpath_s (Sdk_config.shared_config ()) ("feature." ^ name) with
-      | Map _ -> true
-      | _ -> false in
     match first_lister (), hmac_scheme () with
-    | _ when not (has "hmac" && has "secrets") ->
+    | _ when not (generates "hmac" && generates "secrets") ->
       print_endline "purchase: skipped, this SDK lacks the hmac or the secrets feature"
     | _, None -> print_endline "purchase: skipped, this SDK declares no hmac scheme"
     | None, _ -> print_endline "purchase: skipped, no entity of this SDK lists"

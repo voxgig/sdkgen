@@ -7,7 +7,9 @@ exports.TAGS = void 0;
 exports.carries = carries;
 exports.featureApplies = featureApplies;
 exports.providedBy = providedBy;
+exports.shippedOption = shippedOption;
 exports.shippedProvides = shippedProvides;
+exports.shipsTarget = shipsTarget;
 exports.targetFeatures = targetFeatures;
 exports.featureTags = tags;
 exports.unknownTags = unknownTags;
@@ -24,7 +26,8 @@ function tags(val) {
     if (null == val || 'object' !== typeof val) {
         return [];
     }
-    return Object.keys(val).filter((name) => true === val[name]);
+    // A number is the version of what the tag names, as `option: 5`.
+    return Object.keys(val).filter((name) => true === val[name] || 'number' === typeof val[name]);
 }
 // A feature named true makes the map the whole list; one named false is out.
 function carries(target, feature) {
@@ -81,22 +84,33 @@ function targetFeatures(model, target) {
     return applies;
 }
 const shipped = new Map();
-// The tags this package's own copy of a target provides; a project's older
-// copy of the same target may lack them.
-function shippedProvides(origin) {
+// What this package's own copy of a target provides; a project's older copy
+// of the same target may lack it.
+function shippedProvidesMap(origin) {
     if (!shipped.has(origin)) {
         const path = (0, definition_1.definitionPathAny)(node_fs_1.default, (0, shipped_1.scaffoldFolder)(), 'target', origin);
-        let provides = [];
+        let provides = {};
         if (node_fs_1.default.existsSync(path)) {
             const errs = [];
             const model = new aontu_1.Aontu().generate((0, definition_1.migrateIncludes)(node_fs_1.default.readFileSync(path, 'utf8')), { path, errs });
-            if (0 === errs.length) {
-                provides = tags(model?.main?.[apidef_1.KIT]?.target?.[origin]?.provides);
+            const own = model?.main?.[apidef_1.KIT]?.target?.[origin]?.provides;
+            if (0 === errs.length && null != own && 'object' === typeof own) {
+                provides = own;
             }
         }
         shipped.set(origin, provides);
     }
     return shipped.get(origin);
+}
+function shippedProvides(origin) {
+    return tags(shippedProvidesMap(origin));
+}
+function shippedOption(origin) {
+    return shippedProvidesMap(origin).option;
+}
+// Whether this package ships a target of the name.
+function shipsTarget(name) {
+    return node_fs_1.default.existsSync((0, definition_1.definitionPathAny)(node_fs_1.default, (0, shipped_1.scaffoldFolder)(), 'target', name));
 }
 const TAGS = [
     // A vendored sekreto port lives in this target's feature container.

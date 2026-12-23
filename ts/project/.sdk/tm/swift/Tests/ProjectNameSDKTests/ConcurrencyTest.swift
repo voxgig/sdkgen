@@ -50,7 +50,7 @@ final class ConcurrencyTest: XCTestCase {
   }
 
   // A live client whose transport answers at once.
-  private static func liveClient() -> ProjectNameSDK {
+  private static func liveClient() throws -> ProjectNameSDK {
     let fetcher: FetcherFunc = { _, _, _ in
       let res = VMap()
       res.entries["status"] = .int(200)
@@ -59,10 +59,10 @@ final class ConcurrencyTest: XCTestCase {
       res.entries["json"] = .nat({ () -> Value in .map(vm(("ok", .bool(true)))) } as NativeCall0)
       return .map(res)
     }
-    return ProjectNameSDK(SdkRunner.atPath(vm(
-      ("auth", .null),
+    return try ProjectNameSDK(SdkRunner.atPath(vm(
+      ("auth", .map(vm(("active", .bool(false))))),
       ("base", .string("http://concurrency.test/api")),
-      ("allow", .map(vm(("op", .string("direct"))))),
+      ("allow", .map(vm(("op", .list(VList([.string("direct")])))))),
       ("utility", .map(vm(("fetcher", .nat(fetcher))))))))
   }
 
@@ -122,10 +122,10 @@ final class ConcurrencyTest: XCTestCase {
     return nil
   }
 
-  func testConcurrentFirstRequestsSucceed() {
+  func testConcurrentFirstRequestsSucceed() throws {
     for round in 0..<ConcurrencyTest.rounds {
       // A fresh client each round, so every request in it is a first request.
-      let client = ConcurrencyTest.liveClient()
+      let client = try ConcurrencyTest.liveClient()
       let outcome = Outcome(registering: 0)
       ConcurrencyTest.atOnce(outcome) { n in
         let res = client.direct(vm(("path", .string("p\(n)"))))
@@ -143,11 +143,11 @@ final class ConcurrencyTest: XCTestCase {
   // Secrets registered on some threads while others clean: every clean masks
   // what was registered before it, the longer secret whole, and no
   // registration is lost.
-  func testConcurrentRegistrationKeepsEverySecretMasked() {
+  func testConcurrentRegistrationKeepsEverySecretMasked() throws {
     let half = ConcurrencyTest.width / 2
     let masked = ConcurrencyTest.masked
     for round in 0..<(ConcurrencyTest.rounds / 4) {
-      let client = ConcurrencyTest.liveClient()
+      let client = try ConcurrencyTest.liveClient()
       let utility = client.getUtility()
       let root = client.getRootCtx()
       let inner = "INNER-SECRET-\(round)"
@@ -183,10 +183,10 @@ final class ConcurrencyTest: XCTestCase {
 
   // Requests on one client while secrets register on it: each request copies
   // the client's options, the registry among them.
-  func testConcurrentRequestsSurviveRegistration() {
+  func testConcurrentRequestsSurviveRegistration() throws {
     let half = ConcurrencyTest.width / 2
     for round in 0..<(ConcurrencyTest.rounds / 4) {
-      let client = ConcurrencyTest.liveClient()
+      let client = try ConcurrencyTest.liveClient()
       let utility = client.getUtility()
       let root = client.getRootCtx()
       let outcome = Outcome(registering: half)
@@ -239,7 +239,7 @@ final class ConcurrencyTest: XCTestCase {
       options: [("rules", .map(vm(("*", .string("read"))))), ("permissions", .list(VList([.string("read")])))],
       count: "allowed"),
     "retry": FeatureRun(
-      options: [("retries", .int(1)), ("minDelay", .int(0)), ("maxDelay", .int(0))],
+      options: [("count", .int(1)), ("delay", .map(vm(("min", .int(0)), ("max", .int(0)))))],
       answer: "fail", count: "attempts"),
     "streaming": FeatureRun(count: "opened"),
     "telemetry": FeatureRun(count: "spans"),
@@ -262,9 +262,9 @@ final class ConcurrencyTest: XCTestCase {
   }
 
   // A live client with the named feature active, or with none where name is "".
-  private static func featureClient(_ name: String, _ run: FeatureRun) -> ProjectNameSDK {
+  private static func featureClient(_ name: String, _ run: FeatureRun) throws -> ProjectNameSDK {
     let options = vm(
-      ("auth", .null),
+      ("auth", .map(vm(("active", .bool(false))))),
       ("base", .string("http://concurrency.test/api")),
       ("system", .map(vm(("fetch", .nat(featureFetch(run.answer)))))))
     if name != "" {
@@ -274,7 +274,7 @@ final class ConcurrencyTest: XCTestCase {
       }
       options.entries["feature"] = .map(vm((name, .map(feature))))
     }
-    return ProjectNameSDK(SdkRunner.atPath(options))
+    return try ProjectNameSDK(SdkRunner.atPath(options))
   }
 
   // The first of the SDK's entities, by name, whose list succeeds on client.
@@ -312,7 +312,7 @@ final class ConcurrencyTest: XCTestCase {
   // what a feature keeps for the client is shared by every request, and
   // counts each request once.
   func testConcurrentFeaturesCountEachRequestOnce() throws {
-    guard nil != ConcurrencyTest.lister(ConcurrencyTest.featureClient("", FeatureRun())) else {
+    guard try nil != ConcurrencyTest.lister(ConcurrencyTest.featureClient("", FeatureRun())) else {
       throw XCTSkip("no entity of this SDK lists")
     }
 
@@ -326,10 +326,10 @@ final class ConcurrencyTest: XCTestCase {
     var ran = 0
     for name in names {
       let run = ConcurrencyTest.featureRuns[name] ?? FeatureRun()
-      let client = ConcurrencyTest.featureClient(name, run)
+      let client = try ConcurrencyTest.featureClient(name, run)
       // A feature can refuse a request by its shape, as validate refuses a
       // list missing a required parameter: list an entity it accepts.
-      guard let make = ConcurrencyTest.lister(
+      guard let make = try ConcurrencyTest.lister(
         ConcurrencyTest.featureClient(name, FeatureRun(options: run.options))) else {
         print("features: no entity lists with \(name) active")
         continue
@@ -384,8 +384,8 @@ final class ConcurrencyTest: XCTestCase {
   // Requests at once on one test-mode client: the mock serves each from the
   // records it holds, which a list marks as it reads them.
   func testConcurrentTestModeRequestsSucceed() throws {
-    let seeded = { (name: String) -> ProjectNameSDK in
-      ProjectNameSDK.testSDK(vm(("entity", .map(vm((name, .map(vm(("c1", .map(VMap()))))))))), nil)
+    let seeded = { (name: String) throws -> ProjectNameSDK in
+      try ProjectNameSDK.testSDK(vm(("entity", .map(vm((name, .map(vm(("c1", .map(VMap()))))))))), nil)
     }
     var found: (make: (ProjectNameSDK) -> ProjectNameEntityBase, name: String)? = nil
     for name in CodecEntities.entities.keys.sorted() {
@@ -399,7 +399,7 @@ final class ConcurrencyTest: XCTestCase {
       throw XCTSkip("no entity of this SDK lists in test mode")
     }
 
-    let client = seeded(entity.name)
+    let client = try seeded(entity.name)
     let outcome = Outcome(registering: 0)
     ConcurrencyTest.atOnce(outcome) { _ in
       for i in 0..<ConcurrencyTest.rounds {

@@ -28,11 +28,14 @@ local Response = require("core.response")
 local Operation = require("core.operation")
 local BaseFeature = require("feature.base_feature")
 local ProjectNameError = require("core.error")
+local base64 = require("utility.clean").base64
+
+local CONFIG = require("config_shared")()
 
 
 local ALLOW = {
-  op = "load,list,create,update,remove",
-  method = "GET,PUT,POST,PATCH,DELETE",
+  op = { "load", "list", "create", "update", "remove" },
+  method = { "GET", "PUT", "POST", "PATCH", "DELETE" },
 }
 
 
@@ -112,7 +115,7 @@ describe("pipeline", function()
     it("make_point rejects a disallowed operation", function()
       local ctx = base_ctx({
         op = Operation.new({ name = "nope" }),
-        options = { allow = { op = "load" } },
+        options = { allow = { op = { "load" } } },
       })
       local _, err = ctx.utility.make_point(ctx)
       assert.are.equal("point_op_allow", err.code)
@@ -127,7 +130,7 @@ describe("pipeline", function()
         local ctx = base_ctx({
           op = Operation.new({ name = "load", entity = "episode", input = "match",
             points = { plain, audio } }),
-          options = { allow = { op = allow } },
+          options = { allow = { op = { allow } } },
         })
         ctx.reqmatch = reqmatch
         ctx.match = {}
@@ -743,13 +746,14 @@ describe("pipeline", function()
       return "string" == type(value) and nil ~= value:match("^[^=;]+=K$")
     end
 
-    -- Fake client so the exact options.auth / apikey shape is controlled.
+    -- Fake client so the exact options.auth / credential shape is controlled.
     local function auth_ctx(options, spec)
       local ctx = base_ctx({})
+      ctx.config = CONFIG
       -- No options of its own: the accessor reads the client's.
       ctx.options = nil
       ctx.client = {
-        options_map = function(_self)
+        options = function(_self)
           return runner.at_path(options)
         end,
       }
@@ -767,12 +771,25 @@ describe("pipeline", function()
       return spec.headers
     end
 
-    -- `basic = false` is explicit: an HTTP Basic API's generated config
-    -- carries `auth.basic: true`, and a client that merges it in takes a
-    -- branch needing a secret as well. With none supplied that branch writes
-    -- nothing, which the probe would read as a public API.
-    local function auth_block(prefix)
-      return { prefix = prefix, basic = false }
+    -- The options of a credential for the first scheme, and those given.
+    local function credential_opts(value, second, over)
+      local opts = runner.credential(value, second)
+      for k, v in pairs(over or {}) do
+        opts[k] = v
+      end
+      return opts
+    end
+
+    -- The first scheme decides what goes out: a key or a token as it is, HTTP
+    -- Basic the user and password joined and base64-encoded (RFC 7617).
+    local first = (type(CONFIG.schemes) == "table" and CONFIG.schemes[1]) or {}
+    local BASIC = "basic" == first.kind
+    -- A first scheme that takes a credential option and does not sign places it.
+    local STATIC = first.kind ~= nil and "hmac" ~= first.kind
+      and type(first.needs) == "table" and #first.needs > 0
+    local function sent(key, pass)
+      if BASIC then return base64(key .. ":" .. (pass or "")) end
+      return key
     end
 
     -- Run prepare_auth with both containers present and see which one the
@@ -797,15 +814,13 @@ describe("pipeline", function()
     end
 
     local function auth_credential()
-      return auth_probe({ apikey = "K", auth = auth_block("Bearer") })
+      return auth_probe(credential_opts("K", nil, { auth = { prefix = "Bearer" } }))
     end
 
-    -- Every credential this SDK could possibly place: both credentials and
-    -- Basic switched on, so whichever branch the API has, something lands
-    -- unless the API is public.
+    -- Every credential this SDK could place: each slot its scheme binds set, so
+    -- something lands unless the API is public.
     local function auth_any_credential()
-      return auth_probe({ apikey = "K", secret = "S",
-        auth = { prefix = "Bearer", basic = true } })
+      return auth_probe(credential_opts("K", "S", { auth = { prefix = "Bearer" } }))
     end
 
     local function auth_placed(options, seed)
@@ -823,7 +838,7 @@ describe("pipeline", function()
     end
 
     it("guards a missing spec", function()
-      local ctx = auth_ctx({ auth = auth_block(""), apikey = "K" }, nil)
+      local ctx = auth_ctx(credential_opts("K", nil, { auth = { prefix = "" } }), nil)
       local _, err = ctx.utility.prepare_auth(ctx)
       assert.are.equal("auth_no_spec", err.code)
     end)
@@ -832,13 +847,15 @@ describe("pipeline", function()
     -- probe misses: every one of them takes the public-API path instead.
     it("the probe finds the credential this SDK places", function()
       assert.are.equal(nil == auth_credential(), nil == auth_any_credential())
+      assert.is_true(not STATIC or nil ~= auth_credential(),
+        "the first scheme is static and does not sign, and the probe finds no credential")
     end)
 
-    it("the apikey is placed where this API puts it", function()
+    it("the credential is placed where this API puts it", function()
       local cred = auth_credential()
       if nil == cred then
         -- A public API places nothing, and that is the whole assertion.
-        assert.is_nil(auth_placed({ apikey = "K", auth = auth_block("Bearer") }))
+        assert.is_nil(auth_placed(credential_opts("K", nil, { auth = { prefix = "Bearer" } })))
         return
       end
       assert.is_true("headers" == cred.where or "query" == cred.where)
@@ -850,28 +867,39 @@ describe("pipeline", function()
       end
       -- A header credential is prefix-joined; a query credential is the raw
       -- key, because a query parameter has nowhere to put a scheme name.
-      local want = "Bearer K"
+      local want = "Bearer " .. sent("K")
       if "query" == cred.where then want = "K" end
       assert.are.equal(want, cred.value)
     end)
 
-    it("a raw apikey (empty prefix) goes in as-is", function()
-      local cred = auth_credential()
+    it("a raw credential (empty prefix) goes in as-is", function()
+      local placed = auth_credential()
       local want = nil
-      if nil ~= cred then want = cred.pair .. "K" end
-      assert.are.equal(want, auth_placed({ apikey = "K", auth = auth_block("") }))
+      if nil ~= placed then want = placed.pair .. sent("K") end
+      assert.are.equal(want, auth_placed(credential_opts("K", nil, { auth = { prefix = "" } })))
     end)
 
-    it("an empty apikey drops the credential", function()
-      assert.is_nil(auth_placed({ apikey = "", auth = auth_block("Bearer") }, "stale"))
+    it("an empty credential drops it", function()
+      assert.is_nil(auth_placed(credential_opts("", nil, { auth = { prefix = "Bearer" } }), "stale"))
     end)
 
-    it("a public API (no auth block) drops the credential", function()
-      assert.is_nil(auth_placed({ apikey = "K" }, "stale"))
+    it("auth switched off drops the credential", function()
+      assert.is_nil(auth_placed(credential_opts("K", nil, { auth = { active = false } }), "stale"))
     end)
 
-    it("a missing apikey option drops the credential", function()
-      assert.is_nil(auth_placed({ auth = auth_block("Bearer") }, "stale"))
+    it("a missing credential option drops the credential", function()
+      assert.is_nil(auth_placed({ auth = { prefix = "Bearer" } }, "stale"))
+    end)
+
+    -- HTTP Basic joins the user with a password, which may be empty (RFC 7617):
+    -- Lob documents its key as the user with a blank password.
+    it("HTTP Basic sends the user with a blank password", function()
+      if not BASIC then return end
+      local basic = { prefix = "Basic" }
+      assert.are.equal("Basic " .. base64("K:S"), auth_placed(credential_opts("K", "S", { auth = basic })))
+      assert.are.equal("Basic " .. base64("K:"), auth_placed(credential_opts("K", nil, { auth = basic })))
+      assert.are.equal("Basic " .. base64("K:"), auth_placed(credential_opts("K", "", { auth = basic })))
+      assert.is_nil(auth_placed(credential_opts("", "S", { auth = basic }), "stale"))
     end)
   end)
 

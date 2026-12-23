@@ -138,7 +138,13 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
       java.util.function.Function<String, String[]> offeredDigest,
       java.util.function.Function<Response, InputStream> bodyOf,
       Consumer<Response> cancelBody, String entity, Map<String, Object> match,
-      TokenKeeper keepToken, Consumer<String> dropToken) {}
+      TokenKeeper keepToken, Consumer<String> dropToken) {
+
+    /** Where a caller sets the feature's option of that name. */
+    public String optionPath(String name) {
+      return Option.featurePath("binary", name);
+    }
+  }
 
   /**
    * An upload session dialect: what its offset reads and appends carry, and
@@ -286,6 +292,10 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
   }
 
   /** The feature's options, for its session driver. */
+  private static String optionPath(String name) {
+    return Option.featurePath("binary", name);
+  }
+
   public Map<String, Object> options() {
     return this.options;
   }
@@ -872,8 +882,8 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
     if (digest == null && require && !resuming) {
       throw ctx.makeError("binary_digest_required", encoded ? "The server answered a coded "
           + "file, whose digest cannot be verified, and this SDK requires one (option "
-          + "requireDigest)." : "The server offered no SHA-256 or SHA-512 digest, and this SDK "
-          + "requires one (option requireDigest).");
+          + optionPath("requireDigest") + ")." : "The server offered no SHA-256 or SHA-512 "
+          + "digest, and this SDK requires one (option " + optionPath("requireDigest") + ").");
     }
     if (encoded && named != null && named[1] != null) {
       Map<String, Object> coded = new LinkedHashMap<>();
@@ -895,7 +905,7 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
 
     Long cap = memory ? Long.valueOf(max) : length == null
         ? Long.valueOf(Transfer.numericOption(this.options.get("maxBytes"), 1073741824L)) : null;
-    return new Expect(length, cap, memory ? Option.path("limit.buffer") : "maxBytes",
+    return new Expect(length, cap, memory ? Option.path("limit.buffer") : optionPath("maxBytes"),
         this.plugins.get("digest") == null ? null : digest, encoded);
   }
 

@@ -325,12 +325,8 @@ function withPointParts(op, fields = [], entityName = '', ident) {
 // The options a generated config holds, which every client starts from beneath
 // the caller's own.
 function configOptions(model) {
-    const entity = (0, apidef_1.getModelPath)(model, `main.${apidef_1.KIT}.entity`, { required: false }) || {};
     const headers = (0, apidef_1.getModelPath)(model, `main.${apidef_1.KIT}.config.headers`, { required: false }) || {};
-    const authIn = resolveAuthIn(model);
     const authName = resolveAuthName(model);
-    // PrepareAuth composes Basic only in the header; elsewhere nothing reads the flag.
-    const authBasic = isHttpBasicAuth(model) && 'header' === authIn;
     let baseUrl = '';
     try {
         baseUrl = (0, apidef_1.getModelPath)(model, `main.${apidef_1.KIT}.info.servers.0.url`);
@@ -339,38 +335,33 @@ function configOptions(model) {
     const svars = (0, serverVars_1.serverVariables)(model);
     const options = { base: baseUrl };
     if (0 < svars.length) {
-        options.server = svars.reduce((a, v) => (a[v.name] = v.dflt, a), {});
+        options.server = { variable: svars.reduce((a, v) => (a[v.name] = v.dflt, a), {}) };
     }
-    // The placement only where it is not the default, as every Config literal writes it.
+    // The name only where it is not the default, as every Config literal writes it.
     if (isAuthActive(model)) {
         options.auth = {
             prefix: resolveAuthPrefix(model),
-            ...(authBasic ? { basic: true } : {}),
-            ...('header' === authIn ? {} : { in: authIn }),
             ...('Authorization' === authName ? {} : { name: authName }),
         };
     }
     options.headers = headers;
-    options.entity = Object.fromEntries((0, jostraca_1.each)(entity).map((e) => [e.name, {}]));
     return options;
 }
-// A scheme the client can choose: the credentials it is refused without, the
-// options that set one, and the auth options it sets beneath the caller's. The
-// primary's are the config's own.
+// A scheme the client can choose: its kind, the record each of its slots
+// reads, the credentials it is refused without, the options that set one, and
+// its placement. The primary's prefix and name are the config's own options.
 function configScheme(scheme, primary) {
     const out = {
-        name: scheme.scheme, kind: scheme.kind, credential: [...scheme.credential], needs: [...scheme.needs],
+        name: scheme.scheme, kind: scheme.kind, slot: { ...scheme.slot },
+        credential: [...scheme.credential], needs: [...scheme.needs],
     };
     if ('hmac' === scheme.kind) {
         out.hmac = scheme.hmac;
     }
     else {
-        out.auth = scheme.primary && null != primary ? { ...primary } : {
-            prefix: scheme.prefix,
-            ...('basic' === scheme.kind && 'header' === scheme.in ? { basic: true } : {}),
-            in: scheme.in,
-            name: scheme.name,
-        };
+        out.auth = scheme.primary && null != primary ?
+            { ...primary, ...('header' === scheme.in ? {} : { in: scheme.in }) } :
+            { prefix: scheme.prefix, in: scheme.in, name: scheme.name };
     }
     return out;
 }
@@ -424,8 +415,11 @@ function configDefinition(model, targetname) {
             def.needs = [...auth.needs];
         }
         const schemes = (0, facts_1.fact)(kit, 'schemes');
-        if (!auth.suppressed && schemes.some((s) => '' !== s.scheme)) {
-            def.schemes = schemes.map((s) => configScheme(s, options.auth));
+        if (!auth.suppressed) {
+            def.schemes = (0 < schemes.length ? schemes : [{
+                    scheme: '', primary: true, kind: auth.kind, slot: auth.slot, in: auth.in,
+                    credential: auth.credential, needs: auth.needs,
+                }]).map((s) => configScheme(s, options.auth));
         }
         placedDefaults(model, targetname, options, featureDefs);
     }

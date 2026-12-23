@@ -18,7 +18,9 @@ public class Context
     public Dictionary<string, object?>? Point;
     public Dictionary<string, object?>? Config;
     public Dictionary<string, object?>? Entopts;
-    public Dictionary<string, object?>? Options;
+    // Read-only outside this SDK. The root context's is a copy, so a write
+    // into it reaches no request.
+    public Dictionary<string, object?>? Options { get; internal set; }
     // The option table make-options builds; read it through SdkOption.
     public object?[]? Optable;
     // The clean registry, beside the options rather than in them.

@@ -812,7 +812,7 @@ final class BinaryTest: XCTestCase {
 
   // A client that sends nothing: it makes the entities whose marker says
   // which are upload sessions.
-  static let probe = ProjectNameSDK(SdkRunner.atPath(vm(("base", .string("http://127.0.0.1:1")), ("auth", .null))))
+  static let probe = try! ProjectNameSDK(SdkRunner.atPath(vm(("base", .string("http://127.0.0.1:1")), ("auth", .map(vm(("active", .bool(false))))))))
 
   static let noSlot = "binary: skipped, this SDK declares no binary slot"
   // Lazily initialised: the first test that skips prints the line.
@@ -855,12 +855,12 @@ final class BinaryTest: XCTestCase {
     for (key, value) in opts?.entries ?? [:] {
       binary.entries[key] = value
     }
-    let options = vm(("base", .string(net.base)), ("auth", .null),
+    let options = vm(("base", .string(net.base)), ("auth", .map(vm(("active", .bool(false))))),
       ("feature", .map(vm(("binary", .map(binary))))))
     for (key, value) in sdkopts?.entries ?? [:] {
       options.entries[key] = value
     }
-    return ProjectNameSDK(SdkRunner.atPath(options))
+    return try! ProjectNameSDK(SdkRunner.atPath(options))
   }
 
   static func handleOf(_ sdk: ProjectNameSDK, _ slot: Slot) throws
@@ -1050,14 +1050,14 @@ final class BinaryTest: XCTestCase {
       try check(code(refused { _ = try h.bytes(nil, nil) }) == "binary_truncated", "short")
     }
 
-    add("past maxBuffer is refused in memory") { net in
-      let (_, h) = try handleOf(client(net, nil, vm(("maxBuffer", .int(100)))), slot)
-      try check(code(refused { _ = try h.bytes(nil, nil) }) == "binary_too_large", "maxBuffer")
+    add("past limit.buffer is refused in memory") { net in
+      let (_, h) = try handleOf(client(net, nil, vm(("limit", .map(vm(("buffer", .int(100))))))), slot)
+      try check(code(refused { _ = try h.bytes(nil, nil) }) == "binary_too_large", "limit.buffer")
     }
 
-    add("past maxBuffer with no declared length is refused as it arrives") { net in
+    add("past limit.buffer with no declared length is refused as it arrives") { net in
       net.fault = "chunked"
-      let (_, h) = try handleOf(client(net, nil, vm(("maxBuffer", .int(100)))), slot)
+      let (_, h) = try handleOf(client(net, nil, vm(("limit", .map(vm(("buffer", .int(100))))))), slot)
       try check(code(refused { _ = try h.bytes(nil, nil) }) == "binary_too_large", "undeclared")
     }
 
@@ -1081,9 +1081,9 @@ final class BinaryTest: XCTestCase {
         gp(digest, "verified").asBool == has("digest"), "sha-512")
     }
 
-    add("requireDigest refuses a file with no digest") { net in
+    add("digest.required refuses a file with no digest") { net in
       net.fault = "nodigest"
-      let (_, h) = try handleOf(client(net, vm(("requireDigest", .bool(true)))), slot)
+      let (_, h) = try handleOf(client(net, vm(("digest", .map(vm(("required", .bool(true))))))), slot)
       try check(code(refused { _ = try h.bytes(nil, nil) }) == "binary_digest_required", "required")
     }
 
@@ -1216,11 +1216,11 @@ final class BinaryTest: XCTestCase {
         try check(entries(dir).isEmpty, entries(dir).joined(separator: ","))
       }
 
-      add("an undeclared length past maxBytes fails, and leaves no partial file") { net in
+      add("an undeclared length past size.max fails, and leaves no partial file") { net in
         net.fault = "chunked"
         let dir = tmpdir()
-        let (_, h) = try handleOf(client(net, vm(("maxBytes", .int(100)))), slot)
-        try check(code(refused { _ = try h.save(dir + "/x.bin", nil, nil) }) == "binary_too_large", "maxBytes")
+        let (_, h) = try handleOf(client(net, vm(("size", .map(vm(("max", .int(100))))))), slot)
+        try check(code(refused { _ = try h.save(dir + "/x.bin", nil, nil) }) == "binary_too_large", "size.max")
         try check(entries(dir).isEmpty, entries(dir).joined(separator: ","))
       }
 
@@ -1402,8 +1402,8 @@ final class BinaryTest: XCTestCase {
         try check(isNil(gp(seen.defs.first, "reopen")), "a stream has a reopen")
       }
 
-      add("a stream source past maxBuffer still moves, unbuffered") { net in
-        let sdk = client(net, nil, vm(("maxBuffer", .int(1024))))
+      add("a stream source past limit.buffer still moves, unbuffered") { net in
+        let sdk = client(net, nil, vm(("limit", .map(vm(("buffer", .int(1024)))))))
         let (_, h) = try handleOf(sdk, slot)
         _ = try h.put(try BinarySource.stream(sdk, (0..<64).map { Data(repeating: UInt8($0), count: 512) }), nil, nil)
         try check(net.seen().first?.body.count == 64 * 512, "the length differs")
@@ -1551,7 +1551,7 @@ final class BinaryTest: XCTestCase {
     if let digest = digest {
       seed.entries["digest"] = .string(digest)
     }
-    return ProjectNameSDK.testSDK(
+    return try! ProjectNameSDK.testSDK(
       vm(("entity", .map(vm((slot.entity, .map(vm(("p1", .map(needs(slot.point))))))))),
         ("binary", .map(vm((slot.entity, .map(vm(("p1", .map(vm((slot.name.isEmpty ? "$body" : slot.name,
           .map(seed)))))))))))),
@@ -1754,7 +1754,7 @@ final class BinaryTest: XCTestCase {
     let entity = vm((read.entity, .map(vm(("p1", .map(needs(read.point)))))))
     let test = vm(("entity", .map(entity)), ("binary", .map(binary)), ("net", .map(net)))
     let active = vm(("binary", .map(vm(("active", .bool(true))))))
-    return ProjectNameSDK.testSDK(test, SdkRunner.atPath(vm(("feature", .map(active)))))
+    return try! ProjectNameSDK.testSDK(test, SdkRunner.atPath(vm(("feature", .map(active)))))
   }
 
   // A download into a file that survives a broken body, against the listener's
@@ -2392,13 +2392,13 @@ final class BinaryTest: XCTestCase {
       features.entries[key] = value
     }
     features.entries["binary"] = .map(binary)
-    let options = vm(("auth", .null))
+    let options = vm(("auth", .map(vm(("active", .bool(false))))))
     for (key, value) in sdkopts?.entries ?? [:] {
       options.entries[key] = value
     }
     options.entries["base"] = .string(base)
     options.entries["feature"] = .map(features)
-    return ProjectNameSDK(SdkRunner.atPath(options))
+    return try! ProjectNameSDK(SdkRunner.atPath(options))
   }
 
   static func via(_ s: Scripted, _ opts: VMap? = nil, _ sdkopts: VMap? = nil) -> ProjectNameSDK {
@@ -2515,7 +2515,7 @@ final class BinaryTest: XCTestCase {
     // A session append reads its own share of a bytes source from an offset,
     // never a copy of the rest of it.
     add("a bytes source read from an offset hands back bounded chunks that sum to the rest") { _ in
-      let ctx = ProjectNameSDK(SdkRunner.atPath(vm(("base", .string("http://api.test")), ("auth", .null)))).getRootCtx()
+      let ctx = try ProjectNameSDK(SdkRunner.atPath(vm(("base", .string("http://api.test")), ("auth", .map(vm(("active", .bool(false)))))))).getRootCtx()
       let size = 300_000
       let content = Data((0..<size).map { UInt8(truncatingIfNeeded: $0 * 7 + 3) })
       for offset in [0, 1, 65_535, 65_536, 200_001, size - 1, size] {
@@ -2598,8 +2598,8 @@ final class BinaryTest: XCTestCase {
         if has("stream") {
           for bad in [Value.int(-1), .double(1.5)] {
             let s = Scripted { _, _, _ in reply(200, typed(read), file) }
-            let reader = try handleOf(via(s, vm(("maxBytes", bad))), read).h.stream(nil, nil)
-            try check(try reader.readAll().count == file.count, "maxBytes " + jsonify(bad, indent: 0))
+            let reader = try handleOf(via(s, vm(("size", .map(vm(("max", bad)))))), read).h.stream(nil, nil)
+            try check(try reader.readAll().count == file.count, "size.max " + jsonify(bad, indent: 0))
           }
         }
         let s = Scripted { _, _, _ in reply(200, typed(read), file) }
@@ -2750,7 +2750,7 @@ final class BinaryTest: XCTestCase {
           gp(digest, "reason").asString == "coded", jsonify(digest.map { Value.map($0) } ?? .noval, indent: 0))
         let required = Scripted { _, _, _ in reply(200, typed(read) + [("content-encoding", "gzip")] + digests, file) }
         let err = refused {
-          _ = try handleOf(via(required, vm(("identity", .bool(false)), ("requireDigest", .bool(true)))), read).h
+          _ = try handleOf(via(required, vm(("identity", .bool(false)), ("digest", .map(vm(("required", .bool(true))))))), read).h
             .bytes(nil, nil)
         }
         try check(code(err) == "binary_digest_required", seenIn(err))
@@ -3392,7 +3392,7 @@ final class BinaryTest: XCTestCase {
           let err = refused { _ = try h.save(k.file, resumed(k.token), nil) }
           return (k: k, h: h, err: err, before: before)
         }
-        let required = vm(("requireDigest", .bool(true)))
+        let required = vm(("digest", .map(vm(("required", .bool(true))))))
 
         var r = try resumedWith([("content-digest", wrong)])
         try check(code(r.err) == "binary_digest_mismatch", "a wrong digest of the part passed: " + seenIn(r.err))
@@ -3933,7 +3933,7 @@ final class BinaryTest: XCTestCase {
       }
 
       add("faults: a cut, a corrupt byte and a stall fall on their bytes, and spend their times") { _ in
-        let ctx = ProjectNameSDK(SdkRunner.atPath(vm(("base", .string("http://api.test")), ("auth", .null)))).getRootCtx()
+        let ctx = try ProjectNameSDK(SdkRunner.atPath(vm(("base", .string("http://api.test")), ("auth", .map(vm(("active", .bool(false)))))))).getRootCtx()
         let carried = vm(("transfer", .map(VMap())))
         let two: () -> Value = {
           var chunks = [Data("abcde".utf8), Data("fghij".utf8)]

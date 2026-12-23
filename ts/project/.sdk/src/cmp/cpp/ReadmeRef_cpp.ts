@@ -85,7 +85,7 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 
 `)
 
-    const listed = 0 === optionDocs(model, ['extend', 'utility']).length ? '' :
+    const listed = 0 === optionDocs(model, ['extend', 'utility'], target).length ? '' :
       ', listed under [Client options](#client-options)'
 
     Content(`\`\`\`cpp
@@ -144,7 +144,7 @@ entity's match, such as a parent path parameter.
     })
 
 
-    Content(`#### \`optionsMap() -> Value\`
+    Content(`#### \`options() -> Value\`
 
 Return a deep copy of the current SDK options.
 

@@ -165,6 +165,23 @@ public class HmacFeatureTest {
     Assumptions.assumeTrue(null == reason, reason);
   }
 
+  // Test mode answers from the mock unless the test feature is switched off, as
+  // these clients' own transport must answer.
+  static Object unmocked(Object feature) {
+    Object carried = Config.sharedConfig().get("feature");
+    if (!(carried instanceof Map) || null == ((Map<String, Object>) carried).get("test")) {
+      return feature;
+    }
+    if (feature instanceof List) {
+      List<Object> out = new ArrayList<>((List<Object>) feature);
+      out.add(map("name", "test", "active", false));
+      return out;
+    }
+    Map<String, Object> out = map("test", map("active", false));
+    out.putAll((Map<String, Object>) feature);
+    return out;
+  }
+
   // A client of the hmac scheme, in test mode unless told otherwise, whose
   // transport records what it is sent and answers with the statuses given.
   static final class Client {
@@ -172,7 +189,7 @@ public class HmacFeatureTest {
     final ProjectNameSDK sdk;
 
     Client(Object feature, List<Integer> statuses, Map<String, Object> seam, boolean test,
-        String apikey, String secret) {
+        String id, String secret) {
       List<Integer> answers = null == statuses ? List.of(200) : statuses;
       BiFunction<String, Map<String, Object>, Object> fetch = (url, fetchdef) -> {
         int status;
@@ -197,14 +214,15 @@ public class HmacFeatureTest {
       };
       Map<String, Object> system = map("fetch", fetch);
       system.putAll(null == seam ? map("now", NOW, "nonce", NONCE) : seam);
-      this.sdk = new ProjectNameSDK(RunnerSupport.atPath(map(
-          "test", map("active", test),
-          "apikey", null == apikey ? APIKEY : apikey,
-          "secret", null == secret ? SECRET : secret,
-          "base", BASE, "prefix", "", "suffix", "",
-          "auth", map("scheme", null == SCHEME ? null : SCHEME.get("name")),
-          "system", system,
-          "feature", null == feature ? map("hmac", map("active", true)) : feature)));
+      Map<String, Object> opts = RunnerSupport.schemeCredential(SCHEME,
+          null == id ? APIKEY : id, null == secret ? SECRET : secret);
+      opts.put("test", map("active", test));
+      opts.put("base", BASE);
+      opts.put("path", map("prefix", "", "suffix", ""));
+      opts.put("auth", map("scheme", null == SCHEME ? null : SCHEME.get("name")));
+      opts.put("system", system);
+      opts.put("feature", unmocked(null == feature ? map("hmac", map("active", true)) : feature));
+      this.sdk = new ProjectNameSDK(RunnerSupport.atPath(opts));
     }
 
     Client() {
@@ -284,12 +302,13 @@ public class HmacFeatureTest {
 
     // A live client of this server, signing in the vendor's format.
     ProjectNameSDK client() {
-      return signingAs(new ProjectNameSDK(RunnerSupport.atPath(map(
-          "test", map("active", false),
-          "apikey", APIKEY, "secret", SECRET,
-          "base", base(), "prefix", "", "suffix", "",
-          "auth", map("scheme", SCHEME.get("name")),
-          "feature", map("hmac", map("active", true))))), VENDOR_FORMAT);
+      Map<String, Object> opts = RunnerSupport.schemeCredential(SCHEME, APIKEY, SECRET);
+      opts.put("test", map("active", false));
+      opts.put("base", base());
+      opts.put("path", map("prefix", "", "suffix", ""));
+      opts.put("auth", map("scheme", SCHEME.get("name")));
+      opts.put("feature", map("hmac", map("active", true)));
+      return signingAs(new ProjectNameSDK(RunnerSupport.atPath(opts)), VENDOR_FORMAT);
     }
 
     static void ok(HttpExchange ex) throws IOException {
@@ -563,7 +582,7 @@ public class HmacFeatureTest {
   @Test
   void aRetryIsSignedAfreshWhereverHmacIsActivated() throws Exception {
     skipUnless(null != NO_SCHEME ? NO_SCHEME : without("retry"));
-    Map<String, Object> retry = map("name", "retry", "active", true, "minDelay", 1, "jitter", false);
+    Map<String, Object> retry = map("name", "retry", "active", true, "delay", map("min", 1), "jitter", false);
     Map<String, Object> signer = map("name", "hmac", "active", true);
     for (List<Object> feature : List.of(List.<Object>of(signer, retry), List.<Object>of(retry, signer))) {
       Client c = new Client(feature, List.of(503, 200), map("now", NOW), true, null, null);
@@ -585,7 +604,7 @@ public class HmacFeatureTest {
     Assumptions.assumeTrue(null != write, "no write of this SDK completes against a plain 200");
     Client c = new Client(List.of(
         map("name", "idempotency", "active", true),
-        map("name", "retry", "active", true, "minDelay", 1, "jitter", false),
+        map("name", "retry", "active", true, "delay", map("min", 1), "jitter", false),
         map("name", "hmac", "active", true)), List.of(503, 200), map("now", NOW), true, null, null);
     write.apply(c.sdk);
     assertEquals(2, c.sent.size());
@@ -659,10 +678,10 @@ public class HmacFeatureTest {
   @Test
   void neitherACredentialNorASignatureReachesADiagnostic() throws Exception {
     skipUnless(NO_SCHEME);
-    String apikey = "CANARY-ID-r4t7y1u3i9";
+    String id = "CANARY-ID-r4t7y1u3i9";
     String secret = "CANARY-SECRET-o2p5a8s1d4";
     List<String> forms = new ArrayList<>();
-    for (String v : List.of(apikey, secret)) {
+    for (String v : List.of(id, secret)) {
       forms.add(v);
       forms.add(Base64.getEncoder().encodeToString(v.getBytes(StandardCharsets.UTF_8)));
       forms.add(URLEncoder.encode(v, StandardCharsets.UTF_8));
@@ -689,7 +708,7 @@ public class HmacFeatureTest {
       feature.put("log", map("active", true, "logger", logger));
     }
     if (null == without("debug")) {
-      feature.put("debug", map("active", true, "trace", true, "onEntry", sink));
+      feature.put("debug", map("active", true, "trace", true, "sink", sink));
     }
     if (null == without("audit")) {
       feature.put("audit", map("active", true, "sink", sink));
@@ -700,7 +719,7 @@ public class HmacFeatureTest {
 
     // Each call is answered once with success and once with a failure.
     Function<ProjectNameSDK, Object> op = usableOp(OPS);
-    Client c = new Client(feature, List.of(200, 401, 200, 401), null, true, apikey, secret);
+    Client c = new Client(feature, List.of(200, 401, 200, 401), null, true, id, secret);
     List<Object> results = new ArrayList<>();
     for (int i = 0; null != op && i < 2; i++) {
       try {

@@ -220,13 +220,10 @@ describe('utility', () => {
       } },
     })
 
-    test('Basic in the header carries the flag', () => {
-      deepStrictEqual(configDefinition(modelIn('header')).def.options.auth, { prefix: 'Basic', basic: true })
-    })
-
-    for (const where of ['query', 'cookie']) {
-      test('Basic in the ' + where + ' carries no flag, and its placement', () => {
-        deepStrictEqual(configDefinition(modelIn(where)).def.options.auth, { prefix: 'Basic', in: where })
+    // The kind and the placement are the bound scheme's, in `schemes`.
+    for (const where of ['header', 'query', 'cookie']) {
+      test('Basic in the ' + where + ' carries only its prefix', () => {
+        deepStrictEqual(configDefinition(modelIn(where)).def.options.auth, { prefix: 'Basic' })
       })
     }
 

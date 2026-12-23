@@ -170,10 +170,10 @@ let () =
           jo [("status", vint_of st); ("statusText", Str "X"); ("headers", empty_map ());
               ("json", json_thunk Noval)]) in
       (calls, fetch) in
-    let client fetch =
-      Sdk_client.make (at_path (jo [("base", Str "http://retry.test"); ("auth", Null); ("system", jo [("fetch", fetch)]);
-                                    ("feature", jo [("retry", jo [("active", Bool true); ("retries", Num 3.);
-                                                                  ("minDelay", Num 0.); ("jitter", Bool false)])])])) in
+    let client ?(also = []) fetch =
+      Sdk_client.make (at_path (jo [("base", Str "http://retry.test"); ("auth", auth_off ()); ("system", jo [("fetch", fetch)]);
+                                    ("feature", jo ([("retry", jo [("active", Bool true); ("count", Num 3.);
+                                                                   ("delay", jo [("min", Num 0.)]); ("jitter", Bool false)])] @ also))])) in
     let stream () = let q = ref ["ab"; "c"] in Func (fun _ _ _ _ -> match !q with [] -> Noval | c :: t -> q := t; Str c) in
     let send cl meth ?(headers = []) ?reopen body =
       let ctx = cl.cl_utility.u_make_context (Sdk_runtime.default_ctxspec ()) cl.cl_rootctx in
@@ -206,6 +206,13 @@ let () =
         let r = send (client fetch) "POST" ~headers:[("Idempotency-Key", Str "k1")]
             ~reopen:(Func (fun _ _ _ _ -> stream ())) (stream ()) in
         check_int "status" (st r) 200; check_int "calls" (List.length !calls) 2);
+    if has_feature_named "idempotency" then
+      test "retry.post_stream_keyed_under_an_empty_header_option" (fun () ->
+          let (calls, fetch) = scripted [503; 200] in
+          let cl = client ~also:[("idempotency", jo [("header", Str "")])] fetch in
+          let r = send cl "POST" ~headers:[("Idempotency-Key", Str "k1")]
+              ~reopen:(Func (fun _ _ _ _ -> stream ())) (stream ()) in
+          check_int "status" (st r) 200; check_int "calls" (List.length !calls) 2);
     test "retry.post_bytes_unchanged" (fun () ->
         let (calls, fetch) = scripted [503; 503; 200] in
         let r = send (client fetch) "POST" (Str "bytes") in

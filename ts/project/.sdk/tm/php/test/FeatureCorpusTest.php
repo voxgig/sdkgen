@@ -18,6 +18,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/../projectname_sdk.php';
+require_once __DIR__ . '/Runner.php';
 
 use PHPUnit\Framework\TestCase;
 
@@ -33,121 +34,65 @@ class FeatureCorpusTest extends TestCase
 
     private const DIRECT = ['key' => 'direct', 'accessor' => '', 'entity' => '', 'op' => 'direct'];
 
-    // Each option by its id and by each path it was set at, and each
-    // feature's options by the key its source reads.
-    private static ?array $byname = null;
-    private static array $bykey = [];
-
-    private static function byName(): array
-    {
-        if (null === self::$byname) {
-            self::$byname = [];
-            foreach (ProjectNameSchema::option() as $id => $entry) {
-                self::$byname[(string) $id] = $entry;
-                foreach ($entry['was'] ?? [] as $was) {
-                    self::$byname[$was] = $entry;
-                }
-                if (isset($entry['feature'])) {
-                    self::$bykey[$entry['feature'] . '.' . $entry['key']] = $entry;
-                }
-            }
-        }
-        return self::$byname;
-    }
-
-    private static function isMap(mixed $val): bool
-    {
-        return is_array($val) && ([] === $val || !array_is_list($val));
-    }
-
-    // Where this SDK sets an option, by its id; a name no option has, beneath
-    // one that has, follows it.
     private static function pathOf(string $name): string
     {
-        $head = null;
-        foreach (array_keys(self::byName()) as $n) {
-            $n = (string) $n;
-            if (($name === $n || str_starts_with($name, $n . '.'))
-                && (null === $head || strlen($n) > strlen($head))) {
-                $head = $n;
-            }
-        }
-        return null === $head ? $name : self::byName()[$head]['path'] . substr($name, strlen($head));
+        return ProjectNameTestRunner::pathOf($name);
     }
 
-    // A value at a dotted path, merged with a map already there unless it replaces it.
     private static function place(array &$node, string $path, mixed $value, bool $replace = false): void
     {
-        $keys = explode('.', $path);
-        $last = array_pop($keys);
-        foreach ($keys as $key) {
-            if (!self::isMap($node[$key] ?? null)) {
-                $node[$key] = [];
-            }
-            $node = &$node[$key];
-        }
-        $here = $node[$last] ?? null;
-        $node[$last] = !$replace && self::isMap($here) && self::isMap($value)
-            ? array_replace($here, $value) : $value;
+        ProjectNameTestRunner::place($node, $path, $value, $replace);
     }
 
     /**
-     * A case names an option by its id, or a path it was set at (D36): each
-     * is placed where this SDK sets it, before tokens are read, so a token
-     * stays as the case wrote it. A feature's own key is renamed within its
-     * entry while the option stays in the feature's block.
+     * A case names an option by its id, or a path it was set at, and may
+     * give it in a former form: each is placed where this SDK sets it,
+     * before tokens are read, so a token stays as the case wrote it.
      */
     private static function translated(array $kase): array
     {
-        $names = array_map('strval', array_keys(self::byName()));
-        $options = [];
-        $visit = function (array $node, string $prefix) use (&$visit, &$options, $names): void {
-            foreach ($node as $key => $value) {
-                $name = '' === $prefix ? (string) $key : $prefix . '.' . $key;
-                $deeper = false;
-                if (is_array($value) && [] !== $value && !array_is_list($value)) {
-                    foreach ($names as $n) {
-                        if (str_starts_with($n, $name . '.')) {
-                            $deeper = true;
-                            break;
-                        }
-                    }
-                }
-                if ($deeper) {
-                    $visit($value, $name);
-                } else {
-                    self::place($options, self::pathOf($name), $value);
-                }
+        $given = is_array($kase['options'] ?? null) ? $kase['options'] : [];
+        $given['feature'] = $kase['feature'] ?? null;
+        $options = ProjectNameTestRunner::translated($given);
+        $keys = explode('.', self::pathOf('feature'));
+        $last = array_pop($keys);
+        $holder = &$options;
+        foreach ($keys as $key) {
+            if (!is_array($holder[$key] ?? null)) {
+                $holder = null;
+                break;
             }
-        };
-        $visit(is_array($kase['options'] ?? null) ? $kase['options'] : [], '');
-
-        $block = self::pathOf('feature') . '.';
-        $entry = function ($item) use (&$options, $block) {
-            if (!is_array($item) || !is_string($item['name'] ?? null)) {
-                return $item;
-            }
-            $own = $block . $item['name'] . '.';
-            $out = [];
-            foreach ($item as $key => $val) {
-                $opt = 'name' === $key ? null
-                    : (self::byName()['feature.' . $item['name'] . '.' . $key]
-                        ?? self::$bykey[$item['name'] . '.' . $key] ?? null);
-                if (null === $opt) {
-                    $out[$key] = $val;
-                } elseif (str_starts_with($opt['path'], $own)) {
-                    self::place($out, substr($opt['path'], strlen($own)), $val);
-                } else {
-                    self::place($options, $opt['path'], $val);
-                }
-            }
-            return $out;
-        };
-        if (is_array($kase['feature'] ?? null) && array_is_list($kase['feature'])) {
-            $kase['feature'] = array_map($entry, $kase['feature']);
+            $holder = &$holder[$key];
         }
+        $feature = is_array($holder) ? ($holder[$last] ?? null) : null;
+        if (is_array($holder)) {
+            unset($holder[$last]);
+        }
+        unset($holder);
         $kase['options'] = $options;
+        $kase['feature'] = $feature;
         return $kase;
+    }
+
+    /**
+     * A case's features, with the mock transport off where the case names no
+     * test feature itself, so test mode answers from the case's script.
+     */
+    private static function scripted(mixed $feature): mixed
+    {
+        $carried = ProjectNameConfig::shared_config()['feature'] ?? null;
+        if (!is_array($carried) || !array_key_exists('test', $carried)) {
+            return $feature;
+        }
+        if (null !== $feature && !(is_array($feature) && array_is_list($feature))) {
+            return $feature;
+        }
+        foreach ($feature ?? [] as $item) {
+            if (is_array($item) && 'test' === ($item['name'] ?? null)) {
+                return $feature;
+            }
+        }
+        return array_merge($feature ?? [], [['name' => 'test', 'active' => false]]);
     }
 
     private static function corpus(): array
@@ -234,9 +179,9 @@ class FeatureCorpusTest extends TestCase
     /**
      * Build a client the way a caller would.
      *
-     * The plain constructor, not the test-mode one: the `test` feature is
-     * transport: 'base' and REPLACES the transport, so a client in test mode
-     * would shadow the script.
+     * A case's `options` are client options beside its features: a
+     * credential, a seam, even `test` itself. A key a token became is a
+     * dotted path.
      */
     private static function buildClient(array $kase, ?array &$sent = null, ?array &$at = null,
         ?array &$got = null)
@@ -244,15 +189,6 @@ class FeatureCorpusTest extends TestCase
         $sent = $sent ?? [];
         $at = $at ?? [];
         $got = $got ?? [];
-        // 'test' here is the OPTION, not the `test` FEATURE. It says "this
-        // client is not live", which is what makes a REQUIRED OpenAPI server
-        // variable resolve to a deterministic test-<name> rather than throw
-        // at construction (see makeOptions). It installs no transport, so the
-        // scripted fetcher still stands - the FEATURE is transport: 'base'
-        // and would shadow it.
-        // A case's `options` are client options beside its features: a
-        // credential, a seam, even `test` itself. A key a token became is a
-        // dotted path.
         $opts = [];
         self::place($opts, self::pathOf('test.active'), true);
         $given = [];
@@ -262,9 +198,7 @@ class FeatureCorpusTest extends TestCase
         foreach ($given as $key => $val) {
             $opts[$key] = $val;
         }
-        if (isset($kase['feature'])) {
-            self::place($opts, self::pathOf('feature'), $kase['feature'], true);
-        }
+        self::place($opts, self::pathOf('feature'), self::scripted($kase['feature'] ?? null), true);
         self::place($opts, self::pathOf('utility'),
             ['fetcher' => self::scriptedFetcher($kase['res'] ?? null, $sent, $at, $got)], true);
         return new ProjectNameSDK($opts);
@@ -935,9 +869,7 @@ class FeatureCorpusTest extends TestCase
             self::place($opts, (string) $key, $val);
         }
         self::place($opts, self::pathOf('test.active'), true);
-        if (isset($kase['feature'])) {
-            self::place($opts, self::pathOf('feature'), $kase['feature'], true);
-        }
+        self::place($opts, self::pathOf('feature'), self::scripted($kase['feature'] ?? null), true);
         self::place($opts, self::pathOf('utility'),
             ['fetcher' => self::bytesFetcher($kase['res'] ?? [['status' => 200, 'body' => '']], $sent)], true);
         $client = new ProjectNameSDK($opts);
@@ -1091,23 +1023,49 @@ class FeatureCorpusTest extends TestCase
     }
 
     /**
-     * #WAS and #NOW: an option's earlier path and the path it is set at now;
-     * #RETIRED: an option that is retired; #REQUIRED: one that is required.
+     * #WAS and #NOW: a former path of one option alone, and the path that
+     * option is set at now; #RETIRED: an option that is retired; #REQUIRED:
+     * one that is required. Each is one a case's options can hold: none is
+     * in the feature or utility map, which its client is given whole.
      */
     private static function optionTokens(): array
     {
+        $whole = [self::pathOf('feature'), self::pathOf('utility')];
+        $held = function (string $path) use ($whole): bool {
+            foreach ($whole as $at) {
+                if ($path === $at || str_starts_with($path, $at . '.')) {
+                    return false;
+                }
+            }
+            return true;
+        };
         $entries = ProjectNameSchema::option();
         ksort($entries, SORT_STRING);
+        $sole = function (string $path) use ($held, $entries): bool {
+            $count = 0;
+            foreach ($entries as $e) {
+                if (true === $e['active'] && in_array($path, $e['was'] ?? [], true)) {
+                    $count++;
+                }
+            }
+            return $held($path) && 1 === $count;
+        };
         $tokens = [];
         foreach ($entries as $e) {
-            if (!isset($tokens['#WAS']) && true === $e['active'] && [] !== ($e['was'] ?? [])) {
-                $tokens['#WAS'] = $e['was'][0];
-                $tokens['#NOW'] = $e['path'];
+            if (!isset($tokens['#WAS']) && true === $e['active'] && $held($e['path'])) {
+                foreach ($e['was'] ?? [] as $was) {
+                    if ($sole($was)) {
+                        $tokens['#WAS'] = $was;
+                        $tokens['#NOW'] = $e['path'];
+                        break;
+                    }
+                }
             }
-            if (!isset($tokens['#RETIRED']) && null !== ($e['retired'] ?? null)) {
+            if (!isset($tokens['#RETIRED']) && null !== ($e['retired'] ?? null) && $held($e['path'])) {
                 $tokens['#RETIRED'] = $e['path'];
             }
-            if (!isset($tokens['#REQUIRED']) && true === $e['active'] && true === ($e['required'] ?? null)) {
+            if (!isset($tokens['#REQUIRED']) && true === $e['active'] && true === ($e['required'] ?? null)
+                && $held($e['path'])) {
                 $tokens['#REQUIRED'] = $e['path'];
             }
         }

@@ -101,7 +101,7 @@ module ProjectNameFeatureHarness
       @options = options
     end
 
-    def options_map
+    def options
       out = ProjectNameStruct.clone(@options)
       out.is_a?(Hash) ? out : {}
     end
@@ -167,7 +167,7 @@ module ProjectNameFeatureHarness
     # The SDK's own clean configuration, installed as make_options does.
     def clean_config
       @rootctx.cleancfg ||=
-        ProjectNameUtilities::CleanSupport.make_config(ProjectNameTestRunner.at_home(ProjectNameSchema::OPTSPEC)["clean"])
+        ProjectNameUtilities::CleanSupport.make_config(ProjectNameUtilities::CleanSupport.defaults)
     end
 
     def feature(name)
@@ -800,6 +800,18 @@ class FeatureTest < Minitest::Test
     h = harness([fspec("idempotency", "header" => "X-Idem")], server: server)
     h.op(opname: "create", path: "/w", headers: { "X-Idem" => "caller-1" })
     assert_equal "caller-1", calls[0]["fetchdef"]["headers"]["X-Idem"]
+  end
+
+  # An empty header option reads as the default, in the feature and in the
+  # transfer that asks whether a request may be sent again.
+  def test_idempotency_an_empty_header_option_reads_as_the_default
+    skip_unless_feature("idempotency")
+    server, calls = H.recording_server
+    h = harness([fspec("idempotency", "header" => "")], server: server)
+    h.op(opname: "create", path: "/w")
+    refute_nil calls[0]["fetchdef"]["headers"]["Idempotency-Key"]
+    assert_equal true, ProjectNameUtilities.idempotent?(h.rootctx,
+      { "method" => "POST", "headers" => { "Idempotency-Key" => "k1" } })
   end
 
   def test_idempotency_injected_keygen

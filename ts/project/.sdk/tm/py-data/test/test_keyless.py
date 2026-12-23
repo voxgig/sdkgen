@@ -50,13 +50,19 @@ def keyless_config():
         credential = config.get("credential") or []
     sdkauth = scheme.get("auth")
     if not isinstance(sdkauth, dict):
-        sdkauth = {key: configured(options, "auth." + key) for key in ("name", "in")}
+        sdkauth = configured(options, "auth") or {}
     if "hmac" == scheme.get("kind"):
         pytest.skip("keyless: skipped, the first scheme signs, which the hmac feature does")
     if any(isinstance(configured(options, id), str) and "" != configured(options, id)
-           for id in ("apikey", "password")):
+           for id in bound(scheme)):
         pytest.skip("keyless: skipped, this SDK's config sets a credential")
     return config, credential, sdkauth
+
+
+# The options a scheme reads its credential from, by their ids.
+def bound(scheme):
+    slots = scheme.get("slot") if isinstance(scheme, dict) else None
+    return [id for id in (slots or {}).values() if isinstance(id, str)]
 
 
 def has_feature(config, name):
@@ -136,14 +142,14 @@ def test_data_keyless(monkeypatch):
 
 # The SDK's exemptions from its refusal, which data() follows.
 
-def test_data_keyless_auth_none(monkeypatch):
+def test_data_keyless_auth_off(monkeypatch):
     _config, _credential, sdkauth = keyless_config()
     find_nothing(monkeypatch)
     fetcher, sent = stub()
-    ad = data(base_url=KEYLESS_BASE, **placed((OPTION["auth"]["path"], None),
+    ad = data(base_url=KEYLESS_BASE, **placed((OPTION["auth.active"]["path"], False),
                                               (OPTION["utility"]["path"], {"fetcher": fetcher})))
     assert_no_credential(send_one(ad, sent), sdkauth)
-    print("keyless: auth=None, sent 1 request, no credential")
+    print("keyless: auth off, sent 1 request, no credential")
 
 
 def test_data_keyless_test_mode(monkeypatch):
@@ -160,10 +166,14 @@ def test_data_keyless_secrets(monkeypatch):
     config, _credential, _sdkauth = keyless_config()
     if not has_feature(config, "secrets"):
         pytest.skip("keyless: skipped secrets, this SDK has no secrets feature")
+    # The feature asks for each credential by the id of the option it fills.
+    ids = bound(((config.get("schemes") or [None])[0]))
+    if not ids:
+        pytest.skip("keyless: skipped secrets, no scheme of this SDK reads a credential option")
     find_nothing(monkeypatch)
     fetcher, sent = stub()
     held = [{
-        "lookup": lambda name: HELD if "apikey" == name else None,
+        "lookup": lambda name: HELD if name in ids else None,
         "describe": lambda: "keyless:held",
     }]
     ad = data(base_url=KEYLESS_BASE, **placed((feature_path("secrets", "active"), True),

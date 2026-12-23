@@ -171,8 +171,8 @@ basic: set: [
   {
     name: 'retries a 503 and succeeds'
     feature: [
-      { name: 'netsim', active: true, failTimes: 1, failStatus: 503 }
-      { name: 'retry', active: true, retries: 2, minDelay: 1 }
+      { name: 'netsim', active: true, fail: { times: 1, status: 503 } }
+      { name: 'retry', active: true, count: 2, delay: { min: 1 } }
     ]
     op: [ { op: '#OP1' } ]
     out: { attempts: 2 }
@@ -181,9 +181,11 @@ basic: set: [
 ```
 
 Everything in a case is data. Features are activated by name through the
-generated config, options are plain JSON, `res` scripts the transport,
-and `out` is asserted as a SUBSET of the client's own record
-(`client._<name>`), so a case states only what it is about. `#OP1` and
+generated config, options are plain JSON at their canonical names, `res`
+scripts the transport, and `out` is asserted as a SUBSET of the client's own
+record (`client._<name>`), so a case states only what it is about. A runner
+also takes an option at the key an earlier release set it at, as cases
+written before 5.0.0 do, and places it where the SDK sets it now. `#OP1` and
 `#OP2` stand for two distinct operations; the runner discovers them from
 the generated client, because no case may name an entity that only some
 SDKs have.

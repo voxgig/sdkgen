@@ -33,7 +33,7 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
   const listResult = opUnion.has('list') ? ', and `list` a `std::vector` of\nentities, one per record' : ''
 
   // A closed value union holds no feature instance or function: no `extend` or `utility`.
-  const optionRows = optionDocs(model, ['extend', 'utility'])
+  const optionRows = optionDocs(model, ['extend', 'utility'], target)
     .map((o: any) => '| `' + o.name + '` | ' + o.typeCell + ' | ' + o.desc + ' |\n').join('')
 
   Content(`### ${model.const.Name}SDK
@@ -65,7 +65,7 @@ also provided.
 
 | Method | Signature | Description |
 | --- | --- | --- |
-| \`optionsMap\` | \`() -> Value\` | Deep copy of current SDK options. |
+| \`options\` | \`() -> Value\` | Deep copy of current SDK options. |
 | \`getUtility\` | \`() -> UtilityPtr\` | Copy of the SDK utility object. |
 | \`prepare\` | \`(fetchargs) -> Value\` | Build an HTTP request definition without sending. Throws on error. |
 | \`direct\` | \`(fetchargs) -> Value\` | Build and send an HTTP request. Returns a result Value (branch on \`ok\`). |

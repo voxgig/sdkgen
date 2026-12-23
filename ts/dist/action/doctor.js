@@ -9,6 +9,7 @@ exports.doctor = doctor;
 exports.copyCheck = copyCheck;
 exports.copyWarnings = copyWarnings;
 exports.refreshCommand = refreshCommand;
+exports.supersededPaths = supersededPaths;
 const kindCollection_1 = require("../helpers/kindCollection");
 const node_fs_1 = __importDefault(require("node:fs"));
 const node_path_1 = __importDefault(require("node:path"));
@@ -29,6 +30,7 @@ const copymerge_1 = require("../helpers/copymerge");
 const semver_1 = require("../helpers/semver");
 const exportnames_1 = require("../helpers/exportnames");
 const targetguard_1 = require("../helpers/targetguard");
+const opShape_1 = require("../helpers/opShape");
 const IGNORED_RE = /(~|-jostraca-off)$/;
 function ignoredEntry(name) {
     return IGNORED_RE.test(name) || (0, junk_1.isJunk)(name);
@@ -199,6 +201,26 @@ function orphanItem(actx, rel) {
     }
     return undefined;
 }
+// `{entity}` in a superseded path stands for each entity of the model,
+// inactive ones too: an entity switched off can leave its old file behind.
+const ENTITY_SLOT = '{entity}';
+// The paths a target's model names as superseded, relative to its output.
+function supersededPaths(model, target) {
+    const named = Object.values((0, opShape_1.entityCollection)(model))
+        .map((entity) => entity?.name)
+        .filter((name) => 'string' === typeof name && '' !== name)
+        .sort();
+    const paths = [];
+    for (const rel of (target?.superseded || []).map(String)) {
+        if (rel.includes(ENTITY_SLOT)) {
+            named.forEach((name) => paths.push(rel.split(ENTITY_SLOT).join(name)));
+        }
+        else {
+            paths.push(rel);
+        }
+    }
+    return paths;
+}
 function supersededFiles(actx) {
     const fs = actx.fs();
     const model = actx.model;
@@ -206,8 +228,8 @@ function supersededFiles(actx) {
     const targets = model?.main?.[types_1.KIT]?.target ?? {};
     const found = [];
     for (const tname of Object.keys(targets).sort()) {
-        for (const rel of (targets[tname].superseded || [])) {
-            const abs = node_path_1.default.join(root, '..', tname, String(rel));
+        for (const rel of supersededPaths(model, targets[tname])) {
+            const abs = node_path_1.default.join(root, '..', tname, rel);
             if (fs.existsSync(abs)) {
                 found.push(abs);
             }

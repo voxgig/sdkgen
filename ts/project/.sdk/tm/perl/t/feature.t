@@ -101,7 +101,7 @@ sub recording_server {
     return bless { features => [], mode => 'test', options => $options }, $class;
   }
 
-  sub options_map {
+  sub options {
     my ($self) = @_;
     my $out = Voxgig::Struct::clone($self->{options});
     return Voxgig::Struct::ismap($out) ? $out : {};
@@ -185,7 +185,7 @@ sub recording_server {
   sub clean_config {
     my ($self) = @_;
     return $self->{rootctx}{cleancfg}
-      ||= ProjectNameCleanSupport::make_config(ProjectNameTestRunner::at_home(ProjectNameSchema::optspec())->{clean});
+      ||= ProjectNameCleanSupport::make_config(ProjectNameCleanSupport::clean_defaults());
   }
 
   sub track {
@@ -849,6 +849,17 @@ if (has_feature('idempotency')) {
     $h->op('opname' => 'create', 'path' => '/w');
     is($calls->[0]{fetchdef}{headers}{'Idempotency-Key'}, 'K1',
       'idempotency injected keygen');
+  }
+
+  {
+    my ($server, $calls) = recording_server();
+    my $h = harness([fspec('idempotency', 'header' => '')], server => $server);
+    $h->op('opname' => 'create', 'path' => '/w');
+    ok(defined $calls->[0]{fetchdef}{headers}{'Idempotency-Key'},
+      'idempotency reads an empty header option as the default');
+    ok(ProjectNameUtilities::idempotent($h->{rootctx},
+      { 'method' => 'POST', 'headers' => { 'Idempotency-Key' => 'k1' } }),
+      'a transfer reads an empty header option as the default');
   }
 }
 else { note('feature "idempotency" not present in this SDK') }

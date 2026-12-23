@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral, optionPairs, optionPath } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral, optionPairs, optionPath, credentialIds } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -34,8 +34,9 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const ENVVAR = fact(model.main[KIT], 'env')
   // The options a required credential needs, read as the quick start reads them.
   const required: string[] = fact(model.main[KIT], 'auth').credential
-  const credential: [string, any][] = [['apikey', ENVVAR.apikey], ['password', ENVVAR.secret]]
-    .filter(([id]) => required.includes(optionPath(model, id) as string))
+  const [credId, secretId] = credentialIds(model)
+  const credential: [string, any][] = [[credId, ENVVAR.apikey], [secretId, ENVVAR.secret]]
+    .filter(([id]) => null != id && required.includes(optionPath(model, id) as string))
     .map(([id, env]) => [id, `Value::str(std::env::var("${env}").unwrap_or_default())`])
   const baseClient = `${model.const.Name}SDK::new(` +
     rustOptions(optionPairs(model, [...credential, ['base', 'Value::str("http://localhost:8080")']]), '') + ')'

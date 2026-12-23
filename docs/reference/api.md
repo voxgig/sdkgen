@@ -175,7 +175,7 @@ carries, as `{ feature, plugins, methods }`: the two of core, then what the
 
 The servers section of a target's `REFERENCE.md`, which each per-language
 `ReadmeRef` writes after the constructor's options. It lists each server the
-API declares, by the name the `server` option takes and with its URL, from the
+API declares, by the name the `server.name` option takes and with its URL, from the
 `servers` fact. Where the model declares one server or none, it writes nothing.
 
 #### `TargetLicense` and `TargetVersion`
@@ -243,15 +243,11 @@ a credential only when the project sets
 
 ### `clientOptions(model) → ClientOption[]`
 
-The rows of a client options table as 4.66.0 gave them, as
-`{ name, kind, desc }`, where `kind` is `string`, `map` or `list`. The server
-variables come first where the server URL is a template, marked required when
-one has no default. The API key and the Basic secret follow where the
-generated `PrepareAuth` places them, then each option a caller sets that an
-active [option record](./model.md#mainkitoptionid) declares, from a fixed
-list, and `feature`. A component written against these rows keeps working.
-The bundled targets read [`optionDocs`](#optiondocsmodel-omit--optiondoc)
-instead, which lists every option the records hold, under its path.
+The rows of a client options table, as
+[`optionDocs`](#optiondocsmodel-omit--optiondoc) gives them: every option
+the records hold, under its path. Until 5.0.0 the rows were
+`{ name, kind, desc }`, from a fixed list; a component that prints `kind`
+reads `type` now.
 
 ### `optionPath(model, id) → string | null`
 
@@ -271,11 +267,19 @@ out. `jsObject(pairs, indent?)` prints the pairs as a JavaScript object
 literal: on one line, or, given an `indent`, one key per line, each note a
 comment on the line before its key.
 
+### `credentialIds(model) → string[]`
+
+The ids of the options the primary security scheme reads, its credential's
+first: `apikey`, `token`, `username` and `password`, or `key.id` and
+`key.secret`, unless the project binds others. Empty where the model takes
+no credential. A component that prints a client's credential reads its id
+here, and its path through `optionPath` or `optionPairs`.
+
 ### `serverVariableOption(model) → string`
 
 The id of the option a caller passes the server URL's variables in:
 `server.variable` where the model has that record active, else
-`server.name`, which takes a server's name or its variables.
+`server.name`.
 
 ### `guardModel(model, log?) → model`
 
@@ -611,9 +615,9 @@ list the same rows.
 ### `configOptions(model) → object`
 
 The options a generated config holds, which every client starts from beneath
-the caller's own: `base` from the first server, `server` with each URL
-variable's default, `auth` where the client takes a credential, the
-project's `headers`, and an empty entry per active entity. `configDefinition`
+the caller's own: `base` from the first server, `server.variable` with each
+URL variable's default, `''` where it has none, `auth` where the client
+takes a credential, and the project's `headers`. `configDefinition`
 writes it as the config's `options`, and the client options table reads its
 defaults from it. For a target that reads its options through the table,
 `configDefinition` moves each default to its option's path, and leaves out a

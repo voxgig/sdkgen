@@ -147,16 +147,30 @@ class HmacTest {
     }
     val system = linkedMapOf<String, Any?>("fetch" to fetch)
     system.putAll(seam)
-    val sdk = ProjectNameSDK(RunnerSupport.atPath(linkedMapOf(
+    val opts = RunnerSupport.credential(apikey, secret, SCHEME)
+    opts.putAll(linkedMapOf(
       "test" to linkedMapOf<String, Any?>("active" to test),
-      "apikey" to apikey,
-      "secret" to secret,
-      "base" to BASE, "prefix" to "", "suffix" to "",
+      "base" to BASE, "path" to linkedMapOf<String, Any?>("prefix" to "", "suffix" to ""),
       "auth" to linkedMapOf<String, Any?>("scheme" to SCHEME?.get("name")),
       "system" to system,
-      "feature" to feature,
-    )))
+      "feature" to unmocked(feature),
+    ))
+    val sdk = ProjectNameSDK(RunnerSupport.atPath(opts))
     return sdk to sent
+  }
+
+  // Test mode answers from the mock unless the test feature is switched off,
+  // as these clients' own transport must answer.
+  private fun unmocked(feature: Any?): Any? {
+    if (!hasFeature("test")) {
+      return feature
+    }
+    if (feature is List<*>) {
+      return feature + listOf(linkedMapOf<String, Any?>("name" to "test", "active" to false))
+    }
+    val out = linkedMapOf<String, Any?>("test" to linkedMapOf<String, Any?>("active" to false))
+    (feature as? Map<String, Any?>)?.let { out.putAll(it) }
+    return out
   }
 
   private fun hmacOf(sdk: ProjectNameSDK): HmacFeature = sdk.features.first { it is HmacFeature } as HmacFeature
@@ -210,13 +224,15 @@ class HmacTest {
     }
   }
 
-  private fun live(base: String): ProjectNameSDK = signingAs(ProjectNameSDK(RunnerSupport.atPath(linkedMapOf(
-    "test" to linkedMapOf<String, Any?>("active" to false),
-    "apikey" to APIKEY, "secret" to SECRET,
-    "base" to base, "prefix" to "", "suffix" to "",
-    "auth" to linkedMapOf<String, Any?>("scheme" to SCHEME?.get("name")),
-    "feature" to hmacOn(),
-  ))), VENDOR_FORMAT)
+  private fun live(base: String): ProjectNameSDK = signingAs(ProjectNameSDK(RunnerSupport.atPath(
+    RunnerSupport.credential(APIKEY, SECRET, SCHEME).apply {
+      putAll(linkedMapOf(
+        "test" to linkedMapOf<String, Any?>("active" to false),
+        "base" to base, "path" to linkedMapOf<String, Any?>("prefix" to "", "suffix" to ""),
+        "auth" to linkedMapOf<String, Any?>("scheme" to SCHEME?.get("name")),
+        "feature" to hmacOn(),
+      ))
+    })), VENDOR_FORMAT)
 
   private fun answerOk(ex: HttpExchange) {
     val out = "{\"id\":\"i1\"}".toByteArray(Charsets.UTF_8)
@@ -436,7 +452,8 @@ class HmacTest {
   fun aRetryIsSignedAfreshWhereverHmacIsActivated() {
     scheme()
     need("retry")
-    val retry = linkedMapOf<String, Any?>("name" to "retry", "active" to true, "minDelay" to 1, "jitter" to false)
+    val retry = linkedMapOf<String, Any?>("name" to "retry", "active" to true,
+      "delay" to linkedMapOf<String, Any?>("min" to 1), "jitter" to false)
     val hmac = linkedMapOf<String, Any?>("name" to "hmac", "active" to true)
     for (feature in listOf(mutableListOf<Any?>(hmac, retry), mutableListOf<Any?>(retry, hmac))) {
       val (sdk, sent) = client(feature = feature, statuses = listOf(503, 200), seam = mapOf("now" to NOW))
@@ -460,7 +477,8 @@ class HmacTest {
     assumeTrue(null != write, "no write of this SDK completes against a plain 200")
     val (sdk, sent) = client(statuses = listOf(503, 200), seam = mapOf("now" to NOW), feature = mutableListOf<Any?>(
       linkedMapOf<String, Any?>("name" to "idempotency", "active" to true),
-      linkedMapOf<String, Any?>("name" to "retry", "active" to true, "minDelay" to 1, "jitter" to false),
+      linkedMapOf<String, Any?>("name" to "retry", "active" to true,
+        "delay" to linkedMapOf<String, Any?>("min" to 1), "jitter" to false),
       linkedMapOf<String, Any?>("name" to "hmac", "active" to true),
     ))
     call(sdk, write!!)
@@ -548,7 +566,7 @@ class HmacTest {
         listOf("trace", "debug", "info", "warn", "error", "fatal").associateWith { sink }.toMutableMap())
     }
     if (hasFeature("debug")) {
-      feature["debug"] = linkedMapOf<String, Any?>("active" to true, "trace" to true, "onEntry" to sink)
+      feature["debug"] = linkedMapOf<String, Any?>("active" to true, "trace" to true, "sink" to sink)
     }
     if (hasFeature("audit")) {
       feature["audit"] = linkedMapOf<String, Any?>("active" to true, "sink" to sink)

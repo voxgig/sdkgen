@@ -1,9 +1,10 @@
 # Behavioural tests for the secrets feature (vendored @voxgig/sekreto).
 #
-# The contract under test: the `apikey` OPTION keeps its exact old meaning
-# and always wins, because ProjectName.Feature.Secrets places it FIRST in the
-# provider chain (a `memory` store named `options`) - explicit-beats-lookup
-# falls out of sekreto's first-hit rule rather than from special-case logic.
+# The contract under test: the credential OPTION the scheme binds keeps its
+# exact old meaning and always wins, because ProjectName.Feature.Secrets
+# places it FIRST in the provider chain (a `memory` store named `options`) -
+# explicit-beats-lookup falls out of sekreto's first-hit rule rather than
+# from special-case logic.
 # With the feature inactive nothing changes at all. With it active and the
 # option unset, the chain (env, dotenv, a custom provider, a vault) supplies
 # the credential instead.
@@ -51,20 +52,37 @@ defmodule ProjectName.SecretsTest do
   @envprefix "PROJECTENV_TEST_SECRETS_"
   @base "http://raw.test/api"
 
-  # Where the credential travels, as the config says prepare_auth places it.
-  @credin (case S.getpath(ProjectName.Omni.at_home(S.getprop(ProjectName.Config.shared_config(), "options")), "auth.in") do
-             where when is_binary(where) and where != "" -> where
-             _ -> "header"
+  # The scheme these clients use: its kind, where it places the credential,
+  # and the options its slots bind, the credential's first.
+  @scheme (if @keyless do
+             %{name: nil, kind: nil, in: "header", ids: []}
+           else
+             scheme = ProjectName.Omni.scheme_of(ProjectName.Omni.keyed(nil))
+             where = if scheme, do: S.getpath(scheme, "auth.in")
+
+             %{
+               name: if(scheme, do: S.getprop(scheme, "name")),
+               kind: if(scheme, do: S.getprop(scheme, "kind")),
+               in: if(is_binary(where) and where != "", do: where, else: "header"),
+               ids: ProjectName.Omni.slot_ids(scheme)
+             }
            end)
 
-  # The DEFAULT client's auth, read once: a test's `auth: nil` leaves nothing
-  # to read, and building a client validates the whole option spec, which
+  # Where the credential travels, the option it is read from, and the
+  # variable an env provider finds it in.
+  @credin @scheme.in
+  @credid List.first(@scheme.ids) || "apikey"
+  @credkey @credid |> String.replace(".", "_") |> String.upcase()
+  @credenv @envprefix <> @credkey
+
+  # The DEFAULT client's auth, read once: a test's auth switched off leaves
+  # nothing to read, and building a client validates the whole option spec, which
   # takes seconds on a slow runner in an SDK carrying every feature. The
   # query and the cookie take the key as it is, under the name as it is.
   defp default_auth do
     case :persistent_term.get({__MODULE__, :default_auth}, nil) do
       nil ->
-        auth = S.getprop(ProjectName.Omni.at_home(ProjectName.options_map(ProjectName.test(nil, keyed(nil)))), "auth")
+        auth = S.getprop(ProjectName.Omni.at_home(ProjectName.options(ProjectName.test(nil, keyed(nil)))), "auth")
         name = S.getprop(auth, "name")
         prefix = S.getprop(auth, "prefix")
 
@@ -74,7 +92,7 @@ defmodule ProjectName.SecretsTest do
               %{
                 name: if(is_binary(name) and name != "", do: String.downcase(name), else: "authorization"),
                 prefix: if(is_binary(prefix), do: prefix, else: ""),
-                basic: S.getprop(auth, "basic") == true
+                basic: @scheme.kind == "basic"
               }
 
             _ ->
@@ -220,18 +238,31 @@ defmodule ProjectName.SecretsTest do
     opts =
       S.jm([
         "base", @base,
-        "allow", S.jm(["op", "direct,graphql,list,load"]),
+        "allow", S.jm(["op", allowed()]),
         "system", S.jm(["fetch", r.fetch])
       ])
 
-    Enum.each(extra, fn {k, v} -> S.setprop(opts, k, v) end)
+    Enum.each(extra, fn {k, v} -> S.setpath(opts, k, v) end)
     ProjectName.new(keyed(opts))
   end
+
+  defp allowed, do: S.jt(["direct", "graphql", "list", "load"])
 
   # Options at this SDK's model paths, pinned to a scheme placing a key.
   defp keyed(opts), do: ProjectName.Omni.at_path(ProjectName.Omni.keyed(opts) || opts)
 
-  defp held(client, id), do: S.getprop(ProjectName.Omni.at_home(ProjectName.options_map(client)), id)
+  # The credential at its options, for the scheme these clients use.
+  defp cred(value, second \\ nil) do
+    [value, second]
+    |> Enum.zip(@scheme.ids ++ [nil, nil])
+    |> Enum.flat_map(fn
+      {v, id} when v != nil and id != nil -> [{ProjectName.Omni.id_home(id), v}]
+      _ -> []
+    end)
+  end
+
+  defp held(client, id),
+    do: S.getpath(ProjectName.Omni.at_home(ProjectName.options(client)), ProjectName.Omni.id_home(id))
 
   defp secrets(fopts) do
     node = S.jm(["active", true])
@@ -251,7 +282,7 @@ defmodule ProjectName.SecretsTest do
 
   # Live provider maps, duck-typed on `lookup/1` exactly as
   # Sekreto.Provider.provider?/1 is.
-  defp working(value \\ "RAWKEY01", name \\ "apikey") do
+  defp working(value \\ "RAWKEY01", name \\ @credid) do
     %{
       lookup: fn n -> if n == name, do: value, else: nil end,
       describe: fn -> "working:test" end
@@ -303,12 +334,12 @@ defmodule ProjectName.SecretsTest do
   end
 
   setup do
-    System.delete_env(@envprefix <> "APIKEY")
+    System.delete_env(@credenv)
     System.delete_env(@envprefix <> "REFRESH_TOKEN")
     System.delete_env(@envprefix <> "API_TOKEN")
 
     on_exit(fn ->
-      System.delete_env(@envprefix <> "APIKEY")
+      System.delete_env(@credenv)
       System.delete_env(@envprefix <> "REFRESH_TOKEN")
       System.delete_env(@envprefix <> "API_TOKEN")
     end)
@@ -321,15 +352,15 @@ defmodule ProjectName.SecretsTest do
     if @keyless, do: @describetag(skip: @keyless)
 
     test "active: a resolved key is placed as prepare_auth places it, the secret kept" do
-      System.put_env(@envprefix <> "APIKEY", "ENVKEY05")
+      System.put_env(@credenv, "ENVKEY05")
       r = recorder()
-      ProjectName.direct(sdk(r, [{"secret", "PASS01"}, {"feature", envchain()}]), S.jm(["path", "/thing"]))
+      ProjectName.direct(sdk(r, cred(nil, "PASS01") ++ [{"feature", envchain()}]), S.jm(["path", "/thing"]))
       auth_is(hd(api(r)), "ENVKEY05", "PASS01")
     end
 
-    test "inactive: the apikey option behaves exactly as before" do
+    test "inactive: the credential option behaves exactly as before" do
       r = recorder()
-      client = sdk(r, [{"apikey", "OPTKEY01"}, {"secret", "PASS01"}])
+      client = sdk(r, cred("OPTKEY01", "PASS01"))
 
       assert S.getprop(ProjectName.direct(client, S.jm(["path", "/thing"])), "ok") == true
       assert length(api(r)) == 1
@@ -340,37 +371,35 @@ defmodule ProjectName.SecretsTest do
       assert Secrets.sekreto(client) == nil
     end
 
-    test "inactive: no apikey means no credential header" do
-      r = recorder()
-      client = sdk(r, [{"auth", nil}])
-      ProjectName.direct(client, S.jm(["path", "/thing"]))
-
-      assert hd(api(r)).auth == nil
+    # prepare/2 returns the fetchdef the transport would receive, in test
+    # mode, which a project requiring its credential exempts.
+    test "inactive: no credential option means no credential header" do
+      fetchdef = ProjectName.prepare(ProjectName.test(nil, keyed(S.jm([]))), S.jm(["path", "/"]))
+      assert placed(S.getprop(fetchdef, "url"), S.getprop(fetchdef, "headers")) == nil
     end
 
-    test "active: the apikey option still wins over the chain" do
-      System.put_env(@envprefix <> "APIKEY", "ENVKEY01")
+    test "active: the credential option still wins over the chain" do
+      System.put_env(@credenv, "ENVKEY01")
 
       r = recorder()
-      client = sdk(r, [{"apikey", "OPTKEY01"}, {"feature", envchain()}])
+      client = sdk(r, cred("OPTKEY01") ++ [{"feature", envchain()}])
       ProjectName.direct(client, S.jm(["path", "/thing"]))
 
       auth_is(hd(api(r)), "OPTKEY01")
 
       # The explicit option is a real store, not a special case: a directed
       # read names it like any other.
-      assert Sekreto.getfrom(Secrets.sekreto(client), "options", "apikey") == "OPTKEY01"
+      assert Sekreto.getfrom(Secrets.sekreto(client), "options", @credid) == "OPTKEY01"
     end
 
-    # The three ways an apikey can be "not given", pinned together because
+    # The three ways a credential can be "not given", pinned together because
     # they are easy to conflate and only one of them is a suppression.
     #
-    # make_options normalises an omitted apikey to "" before features
-    # initialise, so by init time omitted and explicit-empty are
-    # indistinguishable - both defer to the chain, deliberately.
+    # Omitted and explicitly empty both leave the options store without it,
+    # so both defer to the chain, deliberately.
 
-    test "active: an OMITTED apikey defers to the chain" do
-      System.put_env(@envprefix <> "APIKEY", "ENVKEY01")
+    test "active: an OMITTED credential defers to the chain" do
+      System.put_env(@credenv, "ENVKEY01")
 
       r = recorder()
       ProjectName.direct(sdk(r, [{"feature", envchain()}]), S.jm(["path", "/thing"]))
@@ -378,45 +407,37 @@ defmodule ProjectName.SecretsTest do
       auth_is(hd(api(r)), "ENVKEY01")
     end
 
-    test "active: an explicitly EMPTY apikey also defers to the chain" do
-      System.put_env(@envprefix <> "APIKEY", "ENVKEY01")
+    test "active: an explicitly EMPTY credential also defers to the chain" do
+      System.put_env(@credenv, "ENVKEY01")
 
       r = recorder()
-      ProjectName.direct(sdk(r, [{"apikey", ""}, {"feature", envchain()}]), S.jm(["path", "/thing"]))
+      ProjectName.direct(sdk(r, cred("") ++ [{"feature", envchain()}]), S.jm(["path", "/thing"]))
 
       auth_is(hd(api(r)), "ENVKEY01")
     end
 
-    # `auth: nil` - the documented way to disable auth outright, which
-    # prepare_auth honours before it ever reads the apikey.
-    #
-    # This needs an explicit guard because struct 0.3.2 nearly removed it in
-    # silence: a stored null began reading as "no value", so the optspec's
-    # default auth map fired instead and the suppression became "use default
-    # auth" - transmitting a credential the caller explicitly asked not to
-    # send. make_options now captures suppliedness BEFORE validate and
-    # restores the nil after it.
-    test "active: auth nil suppresses the credential, chain or no chain" do
-      System.put_env(@envprefix <> "APIKEY", "ENVKEY01")
+    # `auth.active: false` - the way to switch auth off outright, which
+    # prepare_auth honours before it ever reads the credential.
+    test "active: auth switched off suppresses the credential, chain or no chain" do
+      System.put_env(@credenv, "ENVKEY01")
 
       r = recorder()
-      client = sdk(r, [{"auth", nil}, {"feature", envchain()}])
+      client = sdk(r, [{"auth", ProjectName.Omni.auth_off()}, {"feature", envchain()}])
       ProjectName.direct(client, S.jm(["path", "/thing"]))
 
       # Nothing on the wire, even though the chain would have resolved.
       assert length(api(r)) == 1
       assert hd(api(r)).auth == nil
 
-      # The suppression survives option validation rather than being replaced
-      # by the optspec's default auth map.
-      assert held(client, "auth") == nil
+      # The switch survives option validation.
+      assert held(client, "auth.active") == false
     end
 
-    test "active: auth nil suppresses an EXPLICIT apikey too" do
+    test "active: auth switched off suppresses an EXPLICIT credential too" do
       r = recorder()
 
       client =
-        sdk(r, [{"apikey", "OPTKEY01"}, {"auth", nil}, {"feature", envchain()}])
+        sdk(r, cred("OPTKEY01") ++ [{"auth", ProjectName.Omni.auth_off()}, {"feature", envchain()}])
 
       ProjectName.direct(client, S.jm(["path", "/thing"]))
 
@@ -444,7 +465,7 @@ defmodule ProjectName.SecretsTest do
       )
 
       auth_is(hd(api(r)), "CUSTOM01")
-      assert (:ets.lookup(asked, :names) |> hd() |> elem(1)) == ["apikey"]
+      assert (:ets.lookup(asked, :names) |> hd() |> elem(1)) == [@credid]
     end
 
     test "active: a miss everywhere leaves the header off and the request still goes" do
@@ -471,9 +492,8 @@ defmodule ProjectName.SecretsTest do
       r = recorder()
       client = sdk(r, [{"feature", secrets([{"providers", providers([working()])}])}])
 
-      # What the map holds BEFORE anything is resolved. make_options
-      # normalises an omitted apikey to "", and that is what must survive.
-      before = held(client, "apikey")
+      # What the map holds BEFORE anything is resolved, which must survive.
+      before = held(client, @credid)
       refute credential?(before, "RAWKEY01")
 
       assert S.getprop(ProjectName.direct(client, S.jm(["path", "/thing"])), "ok") == true
@@ -488,17 +508,17 @@ defmodule ProjectName.SecretsTest do
 
       # THE RULE. The public copy, and the map behind it that the client
       # reads, both unchanged, and neither carrying the token.
-      after_ = held(client, "apikey")
+      after_ = held(client, @credid)
 
       assert after_ == before,
-             "resolving the credential changed options.apikey from " <>
+             "resolving the credential changed options." <> @credid <> " from " <>
                inspect(before) <> " to " <> inspect(after_) <>
                " - the credential must live in feature state, not in the shared options map"
 
       refute credential?(after_, "RAWKEY01"),
              "the resolved credential was published into the options map"
 
-      live = S.getpath(S.getprop(client, "_options"), ProjectName.Omni.path_of("apikey"))
+      live = S.getpath(S.getprop(client, "_options"), ProjectName.Omni.path_of(@credid))
 
       assert live == before,
              "the LIVE options node was written: " <> inspect(live)
@@ -508,7 +528,7 @@ defmodule ProjectName.SecretsTest do
       ProjectName.direct(client, S.jm(["path", "/again"]))
       assert length(api(r)) == 2
       auth_is(Enum.at(api(r), 1), "RAWKEY01")
-      assert held(client, "apikey") == before
+      assert held(client, @credid) == before
     end
 
     # sekreto's miss-vs-error invariant: a MISS falls through to the next
@@ -647,7 +667,7 @@ defmodule ProjectName.SecretsTest do
 
       auth_is(hd(api(c)), "RAWKEY01")
 
-      # THE RULE, on all three wire paths, with NO apikey so a dropped entry
+      # THE RULE, on all three wire paths, with NO credential so a dropped entry
       # would leave nothing to send and the leak would be an unauthenticated
       # request rather than a wrong credential.
       r = recorder()
@@ -850,7 +870,7 @@ defmodule ProjectName.SecretsTest do
         client =
           sdk(r, [{"feature",
             secrets([{"providers", providers([
-              spec(["kind", "memory", "values", S.jm(["APIKEY", "VOCAB01"])]),
+              spec(["kind", "memory", "values", S.jm([@credkey, "VOCAB01"])]),
               spec(["kind", "hashicorp", "addr", "https://vault.test", "token", "x"])
             ])}])}])
 
@@ -875,7 +895,7 @@ defmodule ProjectName.SecretsTest do
           client =
             sdk(r, [{"feature",
               secrets([{"providers",
-                providers([spec(["kind", "memory", "values", S.jm(["APIKEY", "CELLKEY01"])])])}])}])
+                providers([spec(["kind", "memory", "values", S.jm([@credkey, "CELLKEY01"])])])}])}])
 
           send(parent, {:client, self(), client})
           Process.sleep(20)
@@ -961,11 +981,11 @@ defmodule ProjectName.SecretsTest do
       auth_is(hd(api(r)), "ACCESS01")
     end
 
-    test "an explicit exchange.refresh wins over the chain" do
+    test "an explicit refresh option wins over the chain" do
       System.put_env(@envprefix <> "REFRESH_TOKEN", "FROMCHAIN")
 
       r = recorder()
-      ProjectName.direct(exchange_sdk(r, [{"refresh", "EXPLICIT01"}]), S.jm(["path", "/thing"]))
+      ProjectName.direct(exchange_sdk(r, [], [{"refresh", "EXPLICIT01"}]), S.jm(["path", "/thing"]))
 
       assert S.getprop(ProjectName.Json.parse(hd(token(r)).body), "refresh_token") == "EXPLICIT01"
     end
@@ -979,7 +999,7 @@ defmodule ProjectName.SecretsTest do
 
       r = recorder()
       client = exchange_sdk(r)
-      before = held(client, "apikey")
+      before = held(client, @credid)
 
       ProjectName.direct(client, S.jm(["path", "/thing"]))
 
@@ -989,10 +1009,10 @@ defmodule ProjectName.SecretsTest do
       auth_is(hd(api(r)), "ACCESS01")
       assert Secrets.credential(client) == "ACCESS01"
 
-      after_ = held(client, "apikey")
+      after_ = held(client, @credid)
 
       assert after_ == before,
-             "the token purchase changed options.apikey from " <> inspect(before) <>
+             "the token purchase changed options." <> @credid <> " from " <> inspect(before) <>
                " to " <> inspect(after_)
 
       refute credential?(after_, "ACCESS01"),
@@ -1035,25 +1055,47 @@ defmodule ProjectName.SecretsTest do
       System.put_env(@envprefix <> "REFRESH_TOKEN", @refresh)
 
       r = recorder(%{api: [401, 200]})
-      ProjectName.direct(exchange_sdk(r, [], [{"secret", "PASS01"}]), S.jm(["path", "/thing"]))
+      ProjectName.direct(exchange_sdk(r, [], cred(nil, "PASS01")), S.jm(["path", "/thing"]))
 
       assert length(api(r)) == 2, "expected the request to be retried"
       auth_is(Enum.at(api(r), 0), "ACCESS01", "PASS01")
       auth_is(Enum.at(api(r), 1), "ACCESS02", "PASS01")
     end
 
-    # Whichever scheme the client chose, and whatever it says of Basic, the
-    # re-placed token is what prepare_auth places with it as the credential.
+    # Whichever scheme the client chose, the re-placed token is what
+    # prepare_auth places with it as the credential.
     test "a token bought on a refusal is re-placed as prepare_auth places it for the same options" do
       System.put_env(@envprefix <> "REFRESH_TOKEN", @refresh)
-      auths = [S.jm([]), S.jm(["basic", true])]
+      found = S.getprop(ProjectName.Config.shared_config(), "schemes")
+      schemes = if S.islist(found), do: for(i <- 0..(S.size(found) - 1)//1, do: S.getelem(found, i)), else: []
+      where = fn s -> S.getpath(s, "auth.in") || "header" end
 
-      Enum.each(auths, fn auth ->
+      # The client's own scheme, then each other one placing a credential
+      # where the primary does, chosen by name.
+      auths =
+        [{S.jm([]), @scheme.ids}] ++
+          for s <- schemes,
+              S.getprop(s, "name") not in ["", nil, @scheme.name],
+              S.getprop(s, "kind") in ["apikey", "bearer", "basic"],
+              where.(s) == where.(List.first(schemes)),
+              do: {S.jm(["scheme", S.getprop(s, "name")]), ProjectName.Omni.slot_ids(s)}
+
+      at = fn ids, values ->
+        values
+        |> Enum.zip(ids ++ [nil, nil])
+        |> Enum.flat_map(fn
+          {v, id} when v != nil and id != nil -> [{ProjectName.Omni.id_home(id), v}]
+          _ -> []
+        end)
+      end
+
+      Enum.each(auths, fn {auth, ids} ->
         r = recorder(%{api: [401, 200]})
-        sdkopts = [{"secret", "PASS01"}, {"auth", S.clone(auth)}]
+        sdkopts = at.(ids, [nil, "PASS01"]) ++ [{"auth", S.clone(auth)}]
         ProjectName.direct(exchange_sdk(r, [], sdkopts), S.jm(["path", "/thing"]))
 
-        prepared = S.jm([{"apikey", "ACCESS02"} | sdkopts] |> Enum.flat_map(fn {k, v} -> [k, S.clone(v)] end))
+        prepared = S.jm([])
+        Enum.each(sdkopts ++ at.(ids, ["ACCESS02", "PASS01"]), fn {k, v} -> S.setpath(prepared, k, S.clone(v)) end)
         fetchdef = ProjectName.prepare(ProjectName.test(nil, keyed(prepared)), S.jm(["path", "/"]))
         expected = placed(S.getprop(fetchdef, "url"), S.getprop(fetchdef, "headers"))
 
@@ -1186,23 +1228,23 @@ defmodule ProjectName.SecretsTest do
       auth_is(hd(api(r)), "ACCESS01")
     end
 
-    test "an explicit apikey is spent before anything is bought" do
+    test "an explicit credential is spent before anything is bought" do
       System.put_env(@envprefix <> "REFRESH_TOKEN", @refresh)
 
       # A caller who already holds an access token should use it; expiry is
       # what moves them onto the exchange, and the API is what says so.
       r = recorder()
-      ProjectName.direct(exchange_sdk(r, [], [{"apikey", "HELDTOKEN01"}]), S.jm(["path", "/thing"]))
+      ProjectName.direct(exchange_sdk(r, [], cred("HELDTOKEN01")), S.jm(["path", "/thing"]))
 
       assert token(r) == [], "nothing needed buying"
       auth_is(hd(api(r)), "HELDTOKEN01")
     end
 
-    test "a held apikey that has expired falls through to the exchange" do
+    test "a held credential that has expired falls through to the exchange" do
       System.put_env(@envprefix <> "REFRESH_TOKEN", @refresh)
 
       r = recorder(%{api: [401, 200]})
-      ProjectName.direct(exchange_sdk(r, [], [{"apikey", "STALETOKEN01"}]), S.jm(["path", "/thing"]))
+      ProjectName.direct(exchange_sdk(r, [], cred("STALETOKEN01")), S.jm(["path", "/thing"]))
 
       auth_is(Enum.at(api(r), 0), "STALETOKEN01")
       auth_is(Enum.at(api(r), 1), "ACCESS01")
@@ -1252,11 +1294,12 @@ defmodule ProjectName.SecretsTest do
             client =
               ProjectName.new(keyed(S.jm([
                 "base", base,
-                "allow", S.jm(["op", "direct,graphql,list,load"]),
+                "allow", S.jm(["op", allowed()]),
+                "refresh", @refresh,
                 "feature",
                 secrets([
                   {"name", "refresh_token"},
-                  {"exchange", S.jm(["active", true, "refresh", @refresh])}
+                  {"exchange", S.jm(["active", true])}
                 ])
               ])))
 
@@ -1326,12 +1369,12 @@ defmodule ProjectName.SecretsTest do
             client =
               ProjectName.new(keyed(S.jm([
                 "base", base,
-                "allow", S.jm(["op", "direct,graphql,list,load"]),
+                "allow", S.jm(["op", allowed()]),
+                "refresh", @refresh,
                 "feature",
                 secrets([
                   {"name", "refresh_token"},
-                  {"exchange",
-                   S.jm(["active", true, "refresh", @refresh, "redirect", "same-origin"])}
+                  {"exchange", S.jm(["active", true, "redirect", "same-origin"])}
                 ])
               ])))
 
@@ -1382,15 +1425,15 @@ defmodule ProjectName.SecretsTest do
       end
     end
 
-    test "auth nil suppresses the credential and buys nothing" do
+    test "auth switched off suppresses the credential, refusal or not" do
       System.put_env(@envprefix <> "REFRESH_TOKEN", @refresh)
 
-      # `auth: nil` is the documented way to send no credential at all. A
+      # `auth.active: false` is the way to send no credential at all. A
       # refusal of a deliberately unauthenticated request is not an expired
       # token: buying one and retrying would transmit exactly the credential
       # the caller suppressed.
       r = recorder(%{api: [401]})
-      ProjectName.direct(exchange_sdk(r, [], [{"auth", nil}]), S.jm(["path", "/thing"]))
+      ProjectName.direct(exchange_sdk(r, [], [{"auth", ProjectName.Omni.auth_off()}]), S.jm(["path", "/thing"]))
 
       assert length(api(r)) == 1, "a suppressed request must not be retried"
       assert hd(api(r)).auth == nil, "no credential may be sent when auth is suppressed"
@@ -1398,7 +1441,7 @@ defmodule ProjectName.SecretsTest do
     end
 
     test "exchange off leaves the feature exactly as it was" do
-      System.put_env(@envprefix <> "APIKEY", "PLAINKEY01")
+      System.put_env(@credenv, "PLAINKEY01")
 
       r = recorder()
       ProjectName.direct(sdk(r, [{"feature", envchain()}]), S.jm(["path", "/thing"]))
@@ -1415,7 +1458,7 @@ defmodule ProjectName.SecretsTest do
       client =
         ProjectName.test(S.jm([]), keyed(S.jm([
           "base", @base,
-          "allow", S.jm(["op", "direct,graphql,list,load"]),
+          "allow", S.jm(["op", allowed()]),
           "system", S.jm(["fetch", r.fetch]),
           "feature",
           secrets([
@@ -1465,7 +1508,7 @@ defmodule ProjectName.SecretsTest do
       secrets([{"providers", providers(chain || [client_store()])}, {"exchange", x}])
     end
 
-    defp grant_sdk(r, xextra \\ []), do: sdk(r, [{"feature", grant_feature(xextra)}])
+    defp grant_sdk(r, xextra \\ [], extra \\ []), do: sdk(r, extra ++ [{"feature", grant_feature(xextra)}])
 
     # Every purchase was the grant: this form body, and the client's own Basic
     # credentials. Answers how many there were.
@@ -1484,7 +1527,7 @@ defmodule ProjectName.SecretsTest do
       path = S.jm(["path", "/thing"])
 
       r = recorder()
-      res = ProjectName.direct(grant_sdk(r, [{"scope", "payments:read accounts"}]), path)
+      res = ProjectName.direct(grant_sdk(r, [], [{"client.scope", "payments:read accounts"}]), path)
       assert S.getprop(res, "ok") == true, "grant: " <> err_message(res)
       assert length(token(r)) == 1, "grant: one purchase"
       bought = granted(r, @grantform <> "&scope=payments%3Aread+accounts", @clientpair, "with a scope")
@@ -1500,7 +1543,7 @@ defmodule ProjectName.SecretsTest do
       auth_is(Enum.at(api(r), 1), "ACCESS01")
 
       r = recorder()
-      client = grant_sdk(r, [{"clientid", "EXPLICITID01"}, {"clientsecret", "EXPLICITSECRET01"}])
+      client = grant_sdk(r, [], [{"client.id", "EXPLICITID01"}, {"client.secret", "EXPLICITSECRET01"}])
       ProjectName.direct(client, path)
       bought = bought + granted(r, @grantform, "EXPLICITID01:EXPLICITSECRET01", "explicit options")
       assert Sekreto.getfrom(Secrets.sekreto(client), "options", "client.id") == "EXPLICITID01"
@@ -1531,7 +1574,7 @@ defmodule ProjectName.SecretsTest do
 
       assert err_message(res) =~
                "no client credentials: the provider chain has no 'client.id', " <>
-                 "and feature.secrets.exchange.clientid is unset"
+                 "and " <> ProjectName.Option.feature_path("secrets", "exchange.clientid") <> " is unset"
 
       assert calls(r) == [], "nothing went out: " <> wire(r)
 
@@ -1546,7 +1589,7 @@ defmodule ProjectName.SecretsTest do
           ProjectName.direct(
             ProjectName.new(keyed(S.jm([
               "base", "http://127.0.0.1:9/api",
-              "allow", S.jm(["op", "direct,graphql,list,load"]),
+              "allow", S.jm(["op", allowed()]),
               "feature", grant_feature([])
             ]))),
             path
@@ -1577,7 +1620,7 @@ defmodule ProjectName.SecretsTest do
       cleaned = ProjectName.Feature.clean(rootctx, "id #{@clientid}, secret #{@clientsecret}, basic #{basic}")
 
       surfaces = [
-        S.jsonify(ProjectName.options_map(client)),
+        S.jsonify(ProjectName.options(client)),
         err_message(failed),
         err_message(broken),
         to_string(cleaned)
@@ -1624,7 +1667,7 @@ defmodule ProjectName.SecretsTest do
         {r, msg != nil}
       end
 
-      {r, ran} = refused.([{"APIKEY", "BAREKEY01"}], [], [401])
+      {r, ran} = refused.([{@credkey, "BAREKEY01"}], [], [401])
       if ran, do: auth_is(hd(api(r)), "BAREKEY01")
       resolved = if ran, do: 1, else: 0
 
@@ -1655,20 +1698,28 @@ defmodule ProjectName.SecretsTest do
 
   # A listener on 127.0.0.1 that answers by `route` and sends the test
   # {:req, tag, method, path, body} for each request. {socket, port}.
-  # Off by the config where it declares no auth, else by `auth: nil`: either
-  # way the feature places no credential, buys no token and retries nothing.
+  # Off by the config where it declares no auth, else by the auth.active
+  # option: either way the feature places no credential, buys no token and
+  # retries nothing.
   describe "secrets with auth off" do
     test "places no credential and buys no token" do
-      off = if @noauth, do: [], else: [{"auth", nil}]
+      off = if @noauth, do: [], else: [{"auth", ProjectName.Omni.auth_off()}]
       secrets = ["OFFKEY01", "OFFKEY02", "OFFREFRESH01", "ACCESS01"]
       # The credential prepare_auth places, or a header or the URL holding a secret.
       carries = fn c ->
         c.auth != nil or Enum.any?(secrets, &String.contains?(c.url <> "\n" <> c.values, &1))
       end
 
+      # The credential at the option the API's first scheme binds.
+      bound =
+        case ProjectName.Omni.credential_id() do
+          nil -> []
+          id -> [{ProjectName.Omni.id_home(id), "OFFKEY02"}]
+        end
+
       scenarios = [
-        {"a key the chain resolves", [{"APIKEY", "OFFKEY01"}], [], [], [200]},
-        {"an explicit apikey", [], [{"apikey", "OFFKEY02"}], [], [200]},
+        {"a key the chain resolves", [{@credkey, "OFFKEY01"}], [], [], [200]},
+        {"an explicit credential", [], bound, [], [200]},
         {"a refusal", [{"REFRESH_TOKEN", "OFFREFRESH01"}], [],
          [{"name", "refresh_token"}, {"exchange", S.jm(["active", true])}], [401]}
       ]

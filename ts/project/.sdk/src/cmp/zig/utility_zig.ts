@@ -4,7 +4,7 @@ import {
   walk,
 } from '@voxgig/struct'
 
-import { canonScalarKey, envName, fact, optionPairs, requiredItems, serverVariableOption } from '@voxgig/sdkgen'
+import { canonScalarKey, credentialIds, envName, fact, optionPairs, requiredItems, serverVariableOption } from '@voxgig/sdkgen'
 
 import type { OptionPairs } from '@voxgig/sdkgen'
 
@@ -172,9 +172,10 @@ function zigOptions(pairs: OptionPairs, indent?: string, fmt?: boolean): string 
 function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
   const env = (name: string) => `h.vstr(init.environ_map.get("${envName(model)}_${name}") orelse "")`
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const [credId, secretId] = credentialIds(model)
   const pairs = optionPairs(model, [
-    ...(showKey ? [['apikey', env('APIKEY')] as [string, any]] : []),
-    ...(showSecret ? [['password', env('SECRET')] as [string, any]] : []),
+    ...(showKey && null != credId ? [[credId, env('APIKEY')] as [string, any]] : []),
+    ...(showSecret && null != secretId ? [[secretId, env('SECRET')] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, `h.vstr(${JSON.stringify('<' + v.name + '>')})`])] as [string, any]]),
   ])

@@ -40,6 +40,16 @@ private func hmacScheme() -> VMap? {
     .compactMap { $0.asMap }.first { "hmac" == gp($0, "kind").asString }
 }
 
+// Options for a client signing with the hmac scheme: its credential where the
+// scheme binds it, and paths with no prefix or suffix.
+private func signingOptions(_ id: String, _ secret: String, _ more: [(String, Value)]) -> VMap {
+  let opts = SdkRunner.credential(.string(id), .string(secret), hmacScheme().map { Value.map($0) })
+  opts.entries["path"] = .map(vm(("prefix", .string("")), ("suffix", .string(""))))
+  opts.entries["auth"] = .map(vm(("scheme", .string(gp(hmacScheme(), "name").asString ?? ""))))
+  for (key, val) in more { opts.entries[key] = val }
+  return opts
+}
+
 private func noScheme() -> String? {
   nil == hmacScheme() ? "this SDK's API declares no hmac scheme" : nil
 }
@@ -71,6 +81,22 @@ private func without(_ name: String) -> String? {
 
 private func header() -> String {
   gpath(hmacScheme(), "hmac", "header").asString ?? ""
+}
+
+// Test mode answers from the mock unless the test feature is switched off,
+// as these clients' own transport must answer.
+private func unmocked(_ feature: Value) -> Value {
+  if nil != without("test") {
+    return feature
+  }
+  let off = vm(("active", .bool(false)))
+  if let list = feature.asList {
+    off.entries["name"] = .string("test")
+    return .list(VList(list.items + [.map(off)]))
+  }
+  let out = vm(("test", .map(off)))
+  for (k, v) in feature.asMap?.entries ?? [:] { out.entries[k] = v }
+  return .map(out)
 }
 
 // The recording transport: what each attempt was sent, answered with the
@@ -127,21 +153,15 @@ final class HmacFeatureTest: XCTestCase {
     let system = VMap()
     for (k, v) in o.seam { system.entries[k] = v }
     system.entries["fetch"] = .nat(w.fetch)
-    return vm(
+    return signingOptions(o.apikey, o.secret, [
       ("test", .map(vm(("active", .bool(!o.live))))),
-      ("apikey", .string(o.apikey)),
-      ("secret", .string(o.secret)),
       ("base", .string(BASE)),
-      ("prefix", .string("")),
-      ("suffix", .string("")),
-      ("allow", .map(vm(("op", .string("direct,graphql"))))),
-      ("auth", .map(vm(("scheme", .string(gp(hmacScheme(), "name").asString ?? ""))))),
       ("system", .map(system)),
-      ("feature", o.feature))
+      ("feature", unmocked(o.feature))])
   }
 
-  private func client(_ o: HmacOver, _ w: HmacWire) -> ProjectNameSDK {
-    ProjectNameSDK(SdkRunner.atPath(options(o, w)))
+  private func client(_ o: HmacOver, _ w: HmacWire) throws -> ProjectNameSDK {
+    try ProjectNameSDK(SdkRunner.atPath(options(o, w)))
   }
 
   private func direct(_ sdk: ProjectNameSDK, _ method: String, _ body: String? = nil,
@@ -163,7 +183,7 @@ final class HmacFeatureTest: XCTestCase {
   }
 
   private func retry() -> VMap {
-    vm(("active", .bool(true)), ("minDelay", .int(1)), ("maxDelay", .int(1)),
+    vm(("active", .bool(true)), ("delay", .map(vm(("min", .int(1)), ("max", .int(1))))),
        ("jitter", .bool(false)))
   }
 
@@ -175,7 +195,7 @@ final class HmacFeatureTest: XCTestCase {
   func testGetSignedAsVendor() throws {
     try skipped(noVendor())
     let w = HmacWire()
-    let sdk = client(HmacOver(), w)
+    let sdk = try client(HmacOver(), w)
     XCTAssertTrue(ok(direct(sdk, "GET")), "get: the request completes")
     XCTAssertEqual(w.header(0, "authorization"), GET_HEADER, "get: the vendor's signature")
     XCTAssertEqual(feature(sdk)?.signed, 1, "get: signed once")
@@ -185,7 +205,7 @@ final class HmacFeatureTest: XCTestCase {
   func testPostHashesBody() throws {
     try skipped(noVendor())
     let w = HmacWire()
-    let sdk = client(HmacOver(), w)
+    let sdk = try client(HmacOver(), w)
     XCTAssertTrue(ok(direct(sdk, "POST", POSTED_BODY)), "post: the request completes")
     XCTAssertEqual(gp(w.sent.first, "body").asString, POSTED_BODY, "post: the body as sent")
     XCTAssertEqual(w.header(0, "authorization"), POSTED_HEADER, "post: the body's signature")
@@ -224,7 +244,7 @@ final class HmacFeatureTest: XCTestCase {
   func testUntypedBodySignedWithItsType() throws {
     try skipped(noScheme())
     let w = HmacWire()
-    let sdk = client(HmacOver(), w)
+    let sdk = try client(HmacOver(), w)
     let format = vendorFormat()
     format.entries["sign"] = .list(VList(["", "method", " ", "path", "\n", "contenttype", "\n",
       "nonce", "\n", "timestamp", ""].map { Value.string($0) }))
@@ -255,7 +275,7 @@ final class HmacFeatureTest: XCTestCase {
       var o = HmacOver()
       o.secret = key
       let w = HmacWire()
-      let sdk = client(o, w)
+      let sdk = try client(o, w)
       let format = vendorFormat()
       format.entries["decode"] = .string(decode)
       signingAs(sdk, format)
@@ -325,16 +345,10 @@ final class HmacFeatureTest: XCTestCase {
       }
     }
 
-    let sdk = ProjectNameSDK(SdkRunner.atPath(vm(
+    let sdk = try ProjectNameSDK(SdkRunner.atPath(signingOptions(APIKEY, SECRET, [
       ("test", .map(vm(("active", .bool(false))))),
-      ("apikey", .string(APIKEY)),
-      ("secret", .string(SECRET)),
       ("base", .string(base)),
-      ("prefix", .string("")),
-      ("suffix", .string("")),
-      ("allow", .map(vm(("op", .string("direct,graphql"))))),
-      ("auth", .map(vm(("scheme", .string(gp(hmacScheme(), "name").asString ?? ""))))),
-      ("feature", .map(vm(("hmac", .map(vm(("active", .bool(true)))))))))))
+      ("feature", .map(vm(("hmac", .map(vm(("active", .bool(true))))))))])))
     signingAs(sdk, vendorFormat())
     let res = sdk.direct(vm(("method", .string("GET")), ("path", .string("/first"))))
     XCTAssertTrue(ok(res), "redirect: the request completes: " + message(res))
@@ -414,16 +428,10 @@ final class HmacFeatureTest: XCTestCase {
       }
     }
 
-    let sdk = ProjectNameSDK(SdkRunner.atPath(vm(
+    let sdk = try ProjectNameSDK(SdkRunner.atPath(signingOptions(APIKEY, SECRET, [
       ("test", .map(vm(("active", .bool(false))))),
-      ("apikey", .string(APIKEY)),
-      ("secret", .string(SECRET)),
       ("base", .string(home)),
-      ("prefix", .string("")),
-      ("suffix", .string("")),
-      ("allow", .map(vm(("op", .string("direct,graphql"))))),
-      ("auth", .map(vm(("scheme", .string(gp(hmacScheme(), "name").asString ?? ""))))),
-      ("feature", .map(vm(("hmac", .map(vm(("active", .bool(true)))))))))))
+      ("feature", .map(vm(("hmac", .map(vm(("active", .bool(true))))))))])))
     signingAs(sdk, vendorFormat())
     let res = sdk.direct(vm(("method", .string("GET")), ("path", .string("/first"))))
     XCTAssertTrue(ok(res), "chain: the request completes: " + message(res))
@@ -469,7 +477,7 @@ final class HmacFeatureTest: XCTestCase {
       o.statuses = [503, 200]
       o.seam = [("now", .double(NOW))]
       let w = HmacWire()
-      let sdk = client(o, w)
+      let sdk = try client(o, w)
       XCTAssertTrue(ok(direct(sdk, "GET")), "retry: the request completes")
       XCTAssertEqual(w.sent.count, 2, "retry: two attempts")
       XCTAssertNotEqual(w.header(0, header()), w.header(1, header()),
@@ -485,7 +493,7 @@ final class HmacFeatureTest: XCTestCase {
       ("cache", .map(vm(("active", .bool(true)), ("ttl", .int(10000))))),
       ("hmac", .map(vm(("active", .bool(true)))))))
     let w = HmacWire()
-    let sdk = client(o, w)
+    let sdk = try client(o, w)
     _ = direct(sdk, "GET")
     _ = direct(sdk, "GET")
     XCTAssertEqual(w.sent.count, 1, "cache: one request sent")
@@ -500,7 +508,7 @@ final class HmacFeatureTest: XCTestCase {
       || stringify(gp(h, "value")).contains("bodyhash")
       ? nil : "this SDK's hmac scheme does not hash the body")
     let w = HmacWire()
-    let sdk = client(HmacOver(), w)
+    let sdk = try client(HmacOver(), w)
     let res = direct(sdk, "POST", "--x--",
       vm(("content-type", .string("multipart/form-data; boundary=x"))))
     XCTAssertFalse(ok(res), "multipart: refused")
@@ -530,14 +538,14 @@ final class HmacFeatureTest: XCTestCase {
     let w1 = HmacWire()
     let w2 = HmacWire()
     let w3 = HmacWire()
-    _ = direct(client(HmacOver(), w1), "GET")
-    _ = direct(client(HmacOver(), w2), "GET")
+    _ = try direct(client(HmacOver(), w1), "GET")
+    _ = try direct(client(HmacOver(), w2), "GET")
     XCTAssertEqual(w1.header(0, header()), w2.header(0, header()),
       "seam: the same signature twice in test mode")
 
     var o = HmacOver()
     o.live = true
-    _ = direct(client(o, w3), "GET")
+    _ = try direct(client(o, w3), "GET")
     let live = w3.header(0, header())
     XCTAssertNotNil(live, "seam: live signs")
     XCTAssertNotEqual(live, w1.header(0, header()), "seam: live signs afresh")
@@ -550,24 +558,23 @@ final class HmacFeatureTest: XCTestCase {
     o.apikey = ""
     o.secret = ""
     let w = HmacWire()
-    let sdk = client(o, w)
+    let sdk = try client(o, w)
     XCTAssertTrue(ok(direct(sdk, "GET")), "unsigned: the request completes")
     XCTAssertNil(w.header(0, header()), "unsigned: no signature")
     XCTAssertEqual(feature(sdk)?.signed, 0, "unsigned: signed none")
     XCTAssertEqual(feature(sdk)?.refused, 0, "unsigned: refused none")
   }
 
-  // The initializer cannot throw, so the refusal it traps on is asked of the
-  // check it calls, over the options a test client resolved. Switched off by
-  // name: an empty map keeps a model default that turns it on.
+  // Switched off by name: an empty map keeps a model default that turns it on.
   func testLiveWithoutFeatureRefused() throws {
     try skipped(noScheme())
     var o = HmacOver()
+    o.live = true
     o.feature = .map(vm(("hmac", .map(vm(("active", .bool(false)))))))
-    let opts = client(o, HmacWire()).optionsMap()
-    XCTAssertThrowsError(try requireSigner(opts, SdkConfig.sharedConfig(), hmacScheme()!,
-                                           "SDK", false, nil)) { error in
-      let why = (error as? ProjectNameError)?.message ?? String(describing: error)
+    XCTAssertThrowsError(try client(o, HmacWire())) { error in
+      let err = error as? ProjectNameError
+      XCTAssertEqual("hmac_inactive", err?.code, String(describing: error))
+      let why = err?.message ?? String(describing: error)
       XCTAssertTrue(why.contains("signs every request"), why)
     }
   }
@@ -580,7 +587,7 @@ final class HmacFeatureTest: XCTestCase {
     o.secret = canary[1]
     o.statuses = [200, 401, 200, 401]
     let w = HmacWire()
-    let sdk = client(o, w)
+    let sdk = try client(o, w)
     var swept = ""
     for body in [nil, POSTED_BODY, nil, POSTED_BODY] {
       let res = direct(sdk, nil == body ? "GET" : "POST", body)

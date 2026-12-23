@@ -21,14 +21,19 @@ public struct OptionDerived {
   public let testmode = OptionSlot(slot: OPTION_SIZE + 1, derive: nil)
   public let scheme = OptionSlot(slot: OPTION_SIZE + 2, derive: nil)
   public let allowmethod = OptionSlot(slot: OPTION_SIZE + 3, derive: { options in
-    allowSet(optionWalk(options, optionPath("allow.method")))
+    allowSet(optionGiven(options, OPTION["allow.method"]))
   })
   public let allowop = OptionSlot(slot: OPTION_SIZE + 4, derive: { options in
-    allowSet(optionWalk(options, optionPath("allow.op")))
+    allowSet(optionGiven(options, OPTION["allow.op"]))
   })
 }
 
 public let DERIVED = OptionDerived()
+
+// The slot carrying a kind's credential: Basic's `user`, a signing key's `id`.
+private let CREDENTIAL_SLOT: [String: String] = [
+  "apikey": "key", "bearer": "token", "basic": "user", "hmac": "id",
+]
 
 // Each feature's options by the key its source reads.
 private let OPTION_FEATURE: [String: [String: OptionEntry]] = {
@@ -68,8 +73,7 @@ public func option(_ ctx: Context?, _ slot: OptionSlot) -> Value {
   return untabled(ctx, slot.slot, nil, slot.derive)
 }
 
-// A context built by hand has no table: its options map is read as
-// make-options would read it, else its client's table, else its client's options.
+// A hand-built context has no table: read as make-options would, else from its client.
 private func untabled(_ ctx: Context?, _ slot: Int, _ entry: OptionEntry?,
                       _ derive: ((Value) -> Value)?) -> Value {
   let client = ctx?.client
@@ -80,13 +84,20 @@ private func untabled(_ ctx: Context?, _ slot: Int, _ entry: OptionEntry?,
   if let given = ctx?.options {
     options = .map(given)
   } else if let client = client {
-    options = .map(client.optionsMap())
+    options = .map(client.options())
   }
   if let derive = derive {
     return derive(options)
   }
   guard let entry = entry else { return .noval }
-  return entry.active ? optionWalk(options, entry.path) : clone(entry.dflt)
+  return entry.active ? optionGiven(options, entry) : clone(entry.dflt)
+}
+
+// The value at an option's path, else the default make-options fills there.
+func optionGiven(_ options: Value, _ entry: OptionEntry?) -> Value {
+  guard let entry = entry else { return .noval }
+  let val = optionWalk(options, entry.path)
+  return val.isNoval && entry.active ? clone(entry.dflt) : val
 }
 
 public func configOption(_ ctx: Context?, _ entry: OptionEntry?) -> Value {
@@ -118,29 +129,55 @@ public func secretsActive(_ ctx: Context?) -> Bool {
   featureOption(ctx, "secrets", "active") == .bool(true)
 }
 
-// A feature's options in the shape its own model declares, wherever a project sets them.
+// A feature's options by the keys its source reads, a dotted key as a member.
 public func featureOptions(_ ctx: Context?, _ name: String) -> VMap {
-  let out = VMap()
-  if let given = option(ctx, OPTION["feature"]).asMap?.entries[name]?.asMap {
-    for (key, val) in given.entries {
-      out.entries[key] = val
-    }
-  }
-  if let own = OPTION_FEATURE[name] {
+  var out = option(ctx, OPTION["feature"]).asMap?.entries[name]?.asMap ?? VMap()
+  if let own = OPTION_FEATURE[name]?.sorted(by: { $0.value.slot < $1.value.slot }) {
     let prefix = optionPath("feature") + "." + name + "."
-    // Every moved key goes before any is restored, since options may swap paths.
+    // Every path a key replaces goes before any key is placed: a key may be another's path.
     for (key, entry) in own where entry.path.hasPrefix(prefix) && entry.path != prefix + key {
-      let rest = entry.path.dropFirst(prefix.count)
-      let first = rest.split(separator: ".", omittingEmptySubsequences: false)[0]
-      out.entries.removeValue(forKey: String(first))
+      out = optionWithout(out, optionKeys(String(entry.path.dropFirst(prefix.count))))
     }
     for (key, entry) in own {
       let val = option(ctx, entry)
       if !val.isNoval {
-        out.entries[key] = val
+        out = optionWithin(.map(out), optionKeys(key), val)
       }
     }
   }
+  return VMap(out.entries)
+}
+
+private func optionKeys(_ path: String) -> [String] {
+  path.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+}
+
+// A copy of a map without the value at a path, and without a map that held only it.
+private func optionWithout(_ map: VMap, _ keys: [String]) -> VMap {
+  let key = keys[0]
+  guard let inner = map.entries[key] else { return map }
+  let out = VMap(map.entries)
+  if 1 == keys.count {
+    out.entries.removeValue(forKey: key)
+  } else if let innerMap = inner.asMap {
+    let rest = optionWithout(innerMap, Array(keys.dropFirst()))
+    if rest.entries.isEmpty {
+      out.entries.removeValue(forKey: key)
+    } else {
+      out.entries[key] = .map(rest)
+    }
+  } else {
+    return map
+  }
+  return out
+}
+
+// A copy of a map with a value at a path, making the maps on the way.
+private func optionWithin(_ map: Value, _ keys: [String], _ val: Value) -> VMap {
+  let out = map.asMap.map { VMap($0.entries) } ?? VMap()
+  let key = keys[0]
+  out.entries[key] = 1 == keys.count ? val
+    : .map(optionWithin(out.entries[key] ?? .noval, Array(keys.dropFirst()), val))
   return out
 }
 
@@ -161,24 +198,103 @@ func makeOptionTable(_ opts: VMap, _ featureorder: [Value], _ testmode: Bool, _ 
   return table
 }
 
-// Where a caller set a moved or retired option: the first, by id.
-func refusedOption(_ opts: VMap) -> (entry: OptionEntry, at: String, moved: Bool)? {
+// The refusal for the deepest path a caller set in a former form or path, or at
+// all where retired or unused, the first by id of paths as deep: its code, the
+// path, and the words that follow it. A path an active option lists as its
+// former one stays moved.
+func refusedOption(_ opts: VMap) -> (code: String, at: String, text: String)? {
+  let given = Value.map(opts)
+  var refused: (code: String, at: String, text: String)? = nil
+  func deeper(_ at: String) -> Bool {
+    guard let refused = refused else { return true }
+    return optionDepth(refused.at) < optionDepth(at)
+  }
   for entry in OPTION_ENTRIES {
-    for at in entry.was where !optionWalk(.map(opts), at).isNoval {
-      return (entry, at, true)
+    if let earlier = entry.earlier, deeper(earlier.at),
+       optionFormer(optionWalk(given, earlier.at), earlier.at, earlier.from) {
+      refused = (earlier.code, earlier.at, earlier.text)
     }
-    if nil != entry.retired && !optionWalk(.map(opts), entry.path).isNoval {
-      return (entry, entry.path, false)
+    for at in entry.was where entry.active && deeper(at) && !optionWalk(given, at).isNoval {
+      refused = ("option_moved", at, "has moved: set " + optionMovedTo(at) + " instead")
+    }
+    if let retired = entry.retired, deeper(entry.path), !optionWalk(given, entry.path).isNoval {
+      refused = ("option_retired", entry.path, "is retired: " + retired)
+    }
+    guard let unused = entry.unused else { continue }
+    for at in [entry.path] + entry.was where deeper(at) && !optionWalk(given, at).isNoval &&
+      !OPTION_ENTRIES.contains(where: { $0.active && $0.was.contains(at) }) {
+      refused = ("option_unused", at, "is not used: " + unused)
     }
   }
-  return nil
+  return refused
 }
 
-// The names a comma-separated allow option lists, upper-cased.
+private func optionDepth(_ path: String) -> Int {
+  optionKeys(path).count
+}
+
+// A value of the kind an option's former form took. A map where the options
+// now sit beneath the same path is the former form only with a key of its own.
+private func optionFormer(_ val: Value, _ at: String, _ from: String) -> Bool {
+  if kindOf(val) != from {
+    return false
+  }
+  if "map" != from {
+    return true
+  }
+  let keys = OPTION_ENTRIES.filter { $0.active && $0.path.hasPrefix(at + ".") }
+    .map { optionKeys(String($0.path.dropFirst(at.count + 1)))[0] }
+  return keys.isEmpty || (val.asMap?.entries.keys ?? []).contains { !keys.contains($0) }
+}
+
+// Where an option set at a former path is set now: each option that names it.
+private func optionMovedTo(_ at: String) -> String {
+  OPTION_ENTRIES.filter { $0.active && $0.was.contains(at) }.map { $0.path }.sorted()
+    .joined(separator: " or ")
+}
+
+// A value's kind as the table's former forms name it.
+public func kindOf(_ val: Value) -> String {
+  switch val {
+  case .null: return "null"
+  case .list: return "list"
+  case .map: return "map"
+  case .string: return "string"
+  case .int, .double: return "number"
+  case .bool: return "boolean"
+  default: return "other"
+  }
+}
+
+// The scheme the client authenticates with: none where auth is off, the primary by hand.
+public func authScheme(_ ctx: Context?) -> VMap? {
+  if option(ctx, OPTION["auth.active"]) == .bool(false) {
+    return nil
+  }
+  return option(ctx, DERIVED.scheme).asMap
+    ?? ctx?.config?.entries["schemes"]?.asList?.items.first?.asMap
+}
+
+// The id of the option a slot of a scheme reads; the credential's slot by default.
+public func slotId(_ scheme: VMap?, _ slot: String? = nil) -> String? {
+  guard let scheme = scheme,
+        let name = slot ?? CREDENTIAL_SLOT[gp(scheme, "kind").asString ?? ""] else {
+    return nil
+  }
+  return gp(gp(scheme, "slot"), name).asString
+}
+
+public func slotOption(_ ctx: Context?, _ scheme: VMap?, _ slot: String? = nil) -> Value {
+  guard let id = slotId(scheme, slot) else { return .noval }
+  return option(ctx, OPTION[id])
+}
+
+// The names an allow option lists, upper-cased.
 public func allowSet(_ list: Value) -> Value {
   var out = Set<String>()
-  for name in list.asString?.split(separator: ",", omittingEmptySubsequences: false) ?? [] {
-    let upper = name.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+  for name in list.asList?.items ?? [] {
+    guard let text = name.asString else { continue }
+    let upper = text.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
     if !upper.isEmpty {
       out.insert(upper)
     }
@@ -189,6 +305,14 @@ public func allowSet(_ list: Value) -> Value {
 public func allows(_ set: Value, _ item: String?) -> Bool {
   guard let item = item, let names = set.asNative as? Set<String> else { return false }
   return names.contains(item.uppercased())
+}
+
+// An allow list as a refusal names it: its entries joined by commas.
+public func listText(_ val: Value) -> String {
+  if let items = val.asList?.items {
+    return items.map { $0.asString ?? stringify($0) }.joined(separator: ",")
+  }
+  return val.asString ?? (isNil(val) ? "" : stringify(val))
 }
 
 // A value at a dotted path through nested maps; absent where any step is not a map.

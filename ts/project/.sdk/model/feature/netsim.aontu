@@ -12,7 +12,7 @@ main: kit: feature: netsim: {
   config: {
     options: {
       active: *false | boolean
-      latency: 0
+      latency: { min: 0, max: 0 }
       failTimes: 0
       failStatus: 503
       failEvery: 0
@@ -29,11 +29,6 @@ main: kit: feature: netsim: {
     # the default above still documents the value and this states what the
     # feature actually accepts.
     optspec: {
-      # `latency: 0` reads as "a number", but the feature also takes
-      # `{ min, max }` for a uniform sample — the comment above said so and
-      # the spec would have rejected it.
-      latency: ['`$NOF`', { min: 1 }, '`$NUMBER`', '`$MAP`']
-
       # Injected clock, for tests that must not really wait.
       sleep: '`$FUNCTION`'
 
@@ -51,7 +46,11 @@ main: kit: feature: netsim: option: {
   failRate: { name: 'fail.rate', desc: 'The chance, from 0 to 1, that a call fails.' }
   failStatus: { name: 'fail.status', desc: 'The status a failed call carries.' }
   failTimes: { name: 'fail.times', desc: 'How many first calls fail with the failure status.' }
-  latency: desc: 'The latency of each call in milliseconds, or a `min` and `max` to sample between.'
+  'latency.min': {
+    desc: 'The least latency of a call, in milliseconds; set `max` to the same for a fixed latency.'
+    retyped: { at: 'latency', from: 'number', was: '20', form: '{ min: 20, max: 20 }' }
+  }
+  'latency.max': desc: 'The most latency of a call, in milliseconds, sampled uniformly from `min`.'
   offline: desc: 'Whether every call fails, as in an outage.'
   rateLimitTimes: { name: 'ratelimit.times', desc: 'How many first calls answer 429 with `Retry-After`.' }
   retryAfter: { name: 'ratelimit.after', desc: 'The seconds `Retry-After` advertises.' }

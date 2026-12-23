@@ -7,12 +7,12 @@ const { inspect, isDeepStrictEqual } = require('node:util')
 
 const { SDK, config } = require('../../..')
 const { hmac } = require('../../../src/feature/hmac/HmacFeature')
-const { atPath } = require('../../utility/index')
+const { atPath, credential } = require('../../utility/index')
 
 
 // The vendor's published example request, and the same request as a POST.
 const VENDOR = {
-  apikey: 'api_0c169931aa624727a6d7202ab1e9d320',
+  id: 'api_0c169931aa624727a6d7202ab1e9d320',
   secret: '6bf6b48e1794489598bbef89aab69948',
   nonce: '42bb8a1624ce4273adf2f81a3af564386b91512a71f74cf6b2766edaa0d70e67',
   now: 1664932648,
@@ -82,14 +82,24 @@ function client(over = {}) {
   }
   const sdk = new SDK(atPath({
     test: { active: false !== over.test },
-    apikey: over.apikey ?? VENDOR.apikey,
-    secret: over.secret ?? VENDOR.secret,
-    base: VENDOR.base, prefix: '', suffix: '',
+    ...credential(over.id ?? VENDOR.id, over.secret ?? VENDOR.secret, SCHEME),
+    base: VENDOR.base, path: { prefix: '', suffix: '' },
     auth: { scheme: SCHEME?.name },
     system: { fetch, ...(over.seam ?? { now: VENDOR.now, nonce: VENDOR.nonce }) },
-    feature: over.feature ?? { hmac: { active: true } },
+    feature: unmocked(over.feature ?? { hmac: { active: true } }),
   }))
   return { sdk, sent }
+}
+
+
+// Test mode answers from the mock unless the test feature is switched off,
+// as these clients' own transport must answer.
+function unmocked(feature) {
+  if (null == config.feature?.test) {
+    return feature
+  }
+  return Array.isArray(feature) ? [...feature, { name: 'test', active: false }] :
+    { test: { active: false }, ...feature }
 }
 
 
@@ -217,7 +227,7 @@ describe('feature:hmac', () => {
 
   test('a retry is signed afresh, wherever hmac is activated', { skip: NO_SCHEME || without('retry') },
     async () => {
-      const retry = { name: 'retry', active: true, minDelay: 1, jitter: false }
+      const retry = { name: 'retry', active: true, delay: { min: 1 }, jitter: false }
       for (const feature of [[{ name: 'hmac', active: true }, retry], [retry, { name: 'hmac', active: true }]]) {
         const { sdk, sent } = client({ feature, statuses: [503, 200], seam: { now: VENDOR.now } })
         const res = await sdk.direct({ method: 'GET', path: VENDOR.path })
@@ -249,8 +259,8 @@ describe('feature:hmac', () => {
       try {
         const sdk = signingAs(new SDK(atPath({
           test: { active: false },
-          apikey: VENDOR.apikey, secret: VENDOR.secret,
-          base: 'http://127.0.0.1:' + server.address().port, prefix: '', suffix: '',
+          ...credential(VENDOR.id, VENDOR.secret, SCHEME),
+          base: 'http://127.0.0.1:' + server.address().port, path: { prefix: '', suffix: '' },
           auth: { scheme: SCHEME.name },
           feature: { hmac: { active: true } },
         })), VENDOR_FORMAT)
@@ -294,8 +304,8 @@ describe('feature:hmac', () => {
       try {
         const sdk = signingAs(new SDK(atPath({
           test: { active: false },
-          apikey: VENDOR.apikey, secret: VENDOR.secret,
-          base: origin(home), prefix: '', suffix: '',
+          ...credential(VENDOR.id, VENDOR.secret, SCHEME),
+          base: origin(home), path: { prefix: '', suffix: '' },
           auth: { scheme: SCHEME.name },
           feature: { hmac: { active: true } },
         })), VENDOR_FORMAT)
@@ -328,7 +338,7 @@ describe('feature:hmac', () => {
         statuses: [503, 200], seam: { now: VENDOR.now },
         feature: [
           { name: 'idempotency', active: true },
-          { name: 'retry', active: true, minDelay: 1, jitter: false },
+          { name: 'retry', active: true, delay: { min: 1 }, jitter: false },
           { name: 'hmac', active: true },
         ],
       })
@@ -384,7 +394,7 @@ describe('feature:hmac', () => {
 
 
   test('a test client without its credentials is sent unsigned', { skip: NO_SCHEME }, async () => {
-    const { sdk, sent } = client({ apikey: '', secret: '' })
+    const { sdk, sent } = client({ id: '', secret: '' })
     assert.ok((await sdk.direct({ method: 'GET', path: VENDOR.path })).ok)
     assert.equal(sent[0].headers[SCHEME.hmac.header], undefined)
     assert.deepEqual(sdk._hmac, { signed: 0, refused: 0 })
@@ -399,7 +409,7 @@ describe('feature:hmac', () => {
 
 
   test('neither a credential nor a signature reaches a diagnostic', { skip: NO_SCHEME }, async () => {
-    const CANARY = { apikey: 'CANARY-ID-r4t7y1u3i9', secret: 'CANARY-SECRET-o2p5a8s1d4' }
+    const CANARY = { id: 'CANARY-ID-r4t7y1u3i9', secret: 'CANARY-SECRET-o2p5a8s1d4' }
     const forms = Object.values(CANARY).flatMap((v) =>
       [v, Buffer.from(v).toString('base64'), encodeURIComponent(v)])
     const records = []
@@ -409,7 +419,7 @@ describe('feature:hmac', () => {
       feature.log = { active: true, logger: Object.fromEntries(
         ['trace', 'debug', 'info', 'warn', 'error', 'fatal'].map((level) => [level, sink])) }
     }
-    if (!without('debug')) feature.debug = { active: true, trace: true, onEntry: sink }
+    if (!without('debug')) feature.debug = { active: true, trace: true, sink }
     if (!without('audit')) feature.audit = { active: true, sink }
     if (!without('telemetry')) feature.telemetry = { active: true, exporter: sink }
 

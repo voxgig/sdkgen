@@ -229,7 +229,7 @@ enum Fh {
   // real clean utility with a registered secret.
   static func makeWith(_ sdkopts: VMap?, _ server: FetcherFunc?,
                        _ features: [(BaseFeature, VMap?)]) -> FhHarness {
-    let client = ProjectNameSDK.testSDK(nil, SdkRunner.atPath(sdkopts))
+    let client = try! ProjectNameSDK.testSDK(nil, SdkRunner.atPath(sdkopts))
     client.features = []
 
     let utility = client.getUtility()
@@ -1221,7 +1221,7 @@ final class FeatureActionKeysTest: XCTestCase {
 
   // A caller's action may hold a registered secret: what a consumer reads is
   // cleaned, while the lookup still matches the raw action.
-  private func secretOpts() -> VMap { vm(("apikey", .string(actionSecret))) }
+  private func secretOpts() -> VMap { vm(("clean", .map(vm(("values", .list([.string(actionSecret)])))))) }
   private func secretArg() -> VMap { vm(("$action", .string(actionSecret)), ("id", .string("e1"))) }
 
   func testRbacRecordCleansTheAction() {
@@ -1276,7 +1276,7 @@ final class FeatureActionKeysTest: XCTestCase {
     let rbac = RbacFeature()
     let metrics = MetricsFeature()
     let cost = CostFeature()
-    let h = Fh.makeWith(vm(("clean", .map(vm(("keys", .string("action")))))), nil, [
+    let h = Fh.makeWith(vm(("clean", .map(vm(("keys", .list([.string("action")])))))), nil, [
       (rbac, vm(
         ("rules", .map(vm(("episode.load:audio", .string("audio"))))),
         ("permissions", .list([.string("audio")])))),

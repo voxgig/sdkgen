@@ -2157,6 +2157,23 @@ test "feature retry: a stream is sent again only from its reopen" {
     }
 }
 
+test "feature retry: an empty idempotency header option reads as the default" {
+    if (!fh.fh_present(&.{"retry"})) return;
+    const opts = h.omap();
+    sdk.option.place(opts, sdk.option.feature_path("idempotency", "header"), h.vstr(""));
+    const server = Reading.make(&.{ 503, 200 });
+    const opens = h.A().create(Opens) catch unreachable;
+    opens.* = .{};
+    const harness = fh.fh_make_with(server.fetcher(), &.{.{ .feat = sdk.RetryFeature.make(), .options = h.jo(&.{
+        .{ "retries", h.vnum(3) },
+        .{ "minDelay", h.vnum(0) },
+        .{ "jitter", h.vbool(false) },
+    }) }}, opts);
+    const res = harness.op(.{ .op = "create", .method = "POST", .body = chunkBody(&.{"x"}), .reopen = h.callable(@ptrCast(opens), Opens.call), .headers = h.jo(&.{.{ "Idempotency-Key", h.vstr("k1") }}) });
+    try testing.expect(res.ok);
+    try testing.expectEqual(@as(usize, 2), server.bodies.items.len);
+}
+
 // D6: a body that fails inside is not requested again: its read comes
 // after the fetch, which answered 200.
 const HalfServer = struct {

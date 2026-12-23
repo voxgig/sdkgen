@@ -80,9 +80,10 @@ import { guardFlowSteps } from './helpers/flowGuard'
 import { guardModel } from './helpers/guardModel'
 import { cdTarget, envLocalAt, readerDir } from './helpers/readerdir'
 import {
-  applyFacts, fact, refuseRootPlan, unsignedDigests, warnRequiredCredentials, warnUnreadRenames,
+  applyFacts, fact, refuseRootPlan, unsignedDigests, warnCredentialNames,
   warnServerSets,
   warnUnsignedDigests,
+  warnUnusedCredentials,
 } from './helpers/facts'
 import { docFindings, inputFindings } from './helpers/doccheck'
 import { generateByTarget } from './helpers/targetrun'
@@ -102,14 +103,13 @@ import type {
 } from './helpers/wording'
 import { canonToSpec, entityDataSpec, entityOpSpec, entitySpecs, validateSeeds } from './helpers/canonSpec'
 import { optionSpec, optionTable, featureOptionSpec, entitySpecMap } from './helpers/optspec'
-import { warnAdoptedOptions } from './helpers/option'
 import { fileContentDigest } from './helpers/fileFlow'
 import { OP_SUFFIX, opTypeName, opParams, opTypeParams, activeArgs, entitySession, opReachable, opReachableAt, opNeedsAction, opNeedsHandle, ownPoint, opActions, entityActions, entitySlots, slotMedia, modelCodecs, entityPath, directRoute, opRequestShape, opTypeShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityMatchItems, entityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection, routeParams, routeDirectPath } from './helpers/opShape'
 import { constructorNames, entityItemsPhrase, entityCacheField, entityNames, matchTypeNames, prefixLeadingDigit, safeNames, typeNames } from './helpers/naming'
 import type { MatchTypeRule } from './helpers/naming'
 import { serverVariables, hasServerVariables, serverVarEnv } from './helpers/serverVars'
 import { clientOptions } from './helpers/clientOptions'
-import { optionMap, optionPairs, optionPath, serverVariableOption } from './helpers/optionkey'
+import { credentialIds, optionMap, optionPairs, optionPath, serverVariableOption } from './helpers/optionkey'
 import type { OptionPairs } from './helpers/optionkey'
 import { mcpTools, MCP_READ_OPS, MCP_WRITE_OPS } from './helpers/mcpTools'
 import type { McpTool } from './helpers/mcpTools'
@@ -377,9 +377,8 @@ function SdkGen(opts: SdkGenOptions) {
     warnUngeneratedOps(model, log, targetOrigins(model))
     warnUnsignedDigests(model, log)
     warnServerSets(model, log)
-    warnAdoptedOptions(model, log)
-    warnUnreadRenames(model, log)
-    warnRequiredCredentials(model, log)
+    warnCredentialNames(model, log)
+    warnUnusedCredentials(model, log)
 
     const jopts = {
       fs: () => fs,
@@ -1405,6 +1404,7 @@ export {
   optionPath,
   optionPairs,
   optionMap,
+  credentialIds,
   serverVariableOption,
   featureTags,
   unknownTags,

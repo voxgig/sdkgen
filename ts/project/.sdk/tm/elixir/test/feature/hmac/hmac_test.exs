@@ -88,6 +88,27 @@ defmodule ProjectName.HmacTest do
   defp hmac_on, do: S.jm(["hmac", S.jm(["active", true])])
   defp named(name, kvs \\ []), do: S.jm(["name", name, "active", true] ++ kvs)
 
+  # Test mode answers from the mock unless the test feature is switched off,
+  # as these clients' own transport must answer.
+  defp unmocked(feature) do
+    cond do
+      not has_feature("test") ->
+        feature
+
+      S.islist(feature) ->
+        S.jt(Enum.map(0..(S.size(feature) - 1)//1, &S.getelem(feature, &1)) ++
+          [S.jm(["name", "test", "active", false])])
+
+      "test" in S.keysof(feature) ->
+        feature
+
+      true ->
+        out = S.clone(feature)
+        S.setprop(out, "test", S.jm(["active", false]))
+        out
+    end
+  end
+
   # A client of the hmac scheme, in test mode unless told otherwise, whose
   # transport records what it is sent and answers with the statuses given.
   defp client(over \\ []) do
@@ -119,15 +140,17 @@ defmodule ProjectName.HmacTest do
     sdk =
       ProjectName.new(
         ProjectName.Omni.at_path(
-          S.jm([
-            "test", S.jm(["active", Keyword.get(over, :test, true)]),
-            "apikey", Keyword.get(over, :apikey, @apikey),
-            "secret", Keyword.get(over, :secret, @secret),
-            "base", @base, "prefix", "", "suffix", "",
-            "auth", S.jm(["scheme", scheme() && S.getprop(scheme(), "name")]),
-            "system", S.jm(["fetch", fetch] ++ seam),
-            "feature", Keyword.get(over, :feature, hmac_on())
-          ])
+          ProjectName.Omni.bound(
+            S.jm([
+              "test", S.jm(["active", Keyword.get(over, :test, true)]),
+              "base", @base, "path", S.jm(["prefix", "", "suffix", ""]),
+              "auth", S.jm(["scheme", scheme() && S.getprop(scheme(), "name")]),
+              "system", S.jm(["fetch", fetch] ++ seam),
+              "feature", unmocked(Keyword.get(over, :feature, hmac_on()))
+            ]),
+            key: Keyword.get(over, :id, @apikey),
+            pass: Keyword.get(over, :secret, @secret)
+          )
         )
       )
 
@@ -172,13 +195,16 @@ defmodule ProjectName.HmacTest do
   defp live_client(base) do
     ProjectName.new(
       ProjectName.Omni.at_path(
-        S.jm([
-          "test", S.jm(["active", false]),
-          "apikey", @apikey, "secret", @secret,
-          "base", base, "prefix", "", "suffix", "",
-          "auth", S.jm(["scheme", S.getprop(scheme(), "name")]),
-          "feature", hmac_on()
-        ])
+        ProjectName.Omni.bound(
+          S.jm([
+            "test", S.jm(["active", false]),
+            "base", base, "path", S.jm(["prefix", "", "suffix", ""]),
+            "auth", S.jm(["scheme", S.getprop(scheme(), "name")]),
+            "feature", hmac_on()
+          ]),
+          key: @apikey,
+          pass: @secret
+        )
       )
     )
   end
@@ -450,7 +476,7 @@ defmodule ProjectName.HmacTest do
 
     test "a retry is signed afresh, wherever hmac is activated" do
       if has_feature("retry") do
-        retry = named("retry", ["minDelay", 1, "jitter", false])
+        retry = named("retry", ["delay", S.jm(["min", 1]), "jitter", false])
         hmac = named("hmac")
 
         for feature <- [S.jt([hmac, retry]), S.jt([retry, hmac])] do
@@ -472,7 +498,7 @@ defmodule ProjectName.HmacTest do
       if write != nil do
         {sdk, sent} =
           client(statuses: [503, 200], seam: ["now", @now],
-            feature: S.jt([named("idempotency"), named("retry", ["minDelay", 1, "jitter", false]), named("hmac")]))
+            feature: S.jt([named("idempotency"), named("retry", ["delay", S.jm(["min", 1]), "jitter", false]), named("hmac")]))
 
         call(sdk, write)
         [a, b] = sent.()
@@ -540,7 +566,7 @@ defmodule ProjectName.HmacTest do
     end
 
     test "a test client without its credentials is sent unsigned" do
-      {sdk, sent} = client(apikey: "", secret: "")
+      {sdk, sent} = client(id: "", secret: "")
       assert S.getprop(direct(sdk, "GET"), "ok") == true
       assert sig(hd(sent.())) == nil
       assert counts(sdk) == {0, 0}
@@ -566,13 +592,13 @@ defmodule ProjectName.HmacTest do
       end
 
       on.("log", ["logger", sink])
-      on.("debug", ["trace", true, "onEntry", sink])
+      on.("debug", ["trace", true, "sink", sink])
       on.("audit", ["sink", sink])
       on.("telemetry", ["exporter", sink])
 
       # Each call is answered once with success and once with a failure.
       op = usable_op()
-      {sdk, sent} = client(apikey: Enum.at(canary, 0), secret: Enum.at(canary, 1), feature: feature,
+      {sdk, sent} = client(id: Enum.at(canary, 0), secret: Enum.at(canary, 1), feature: feature,
                            statuses: [200, 401, 200, 401])
 
       results =

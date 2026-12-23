@@ -86,29 +86,31 @@ func (f *HmacFeature) sign(ctx *core.Context, fullurl string,
 	fetchdef map[string]any) (map[string]any, error) {
 	format := f.Format
 	testmode := true == core.Option(ctx, core.DERIVED.TestMode)
-	apikey, password := core.OptionPath("apikey"), core.OptionPath("password")
+	scheme := core.AuthScheme(ctx)
+	secret, _ := core.SlotOption(ctx, scheme, "secret").(string)
 
 	id := f.held()
 	if "" == id {
-		id, _ = core.Option(ctx, core.OPTION["apikey"]).(string)
+		id, _ = core.SlotOption(ctx, scheme, "id").(string)
 	}
-	secret, _ := core.Option(ctx, core.OPTION["password"]).(string)
 	if "" == id || "" == secret {
 		if testmode {
 			return fetchdef, nil
 		}
-		missing := apikey
+		missing := "id"
 		if "" != id {
-			missing = password
+			missing = "secret"
 		}
-		return nil, f.refuse(ctx, "hmac_credential", "the hmac scheme signs with the "+apikey+
-			" and "+password+" options, and "+missing+" is not set")
+		return nil, f.refuse(ctx, "hmac_credential", "the hmac scheme signs with the "+
+			slotPath(scheme, "id")+" and "+slotPath(scheme, "secret")+" options, and "+
+			slotPath(scheme, missing)+" is not set")
 	}
 
 	decode, _ := format["decode"].(string)
 	key := keyBytes(secret, decode)
 	if key == nil {
-		return nil, f.refuse(ctx, "hmac_secret", "the "+password+" option is not "+decode)
+		return nil, f.refuse(ctx, "hmac_secret", "the "+slotPath(scheme, "secret")+
+			" option is not "+decode)
 	}
 
 	signparts := partsOf(format["sign"])
@@ -208,11 +210,20 @@ func (f *HmacFeature) track(counter *int) {
 
 // The chosen scheme's format; none where the client authenticates some other way.
 func signingFormat(ctx *core.Context) map[string]any {
-	scheme := core.ToMapAny(core.Option(ctx, core.DERIVED.Scheme))
-	if nil == core.Option(ctx, core.OPTION["auth"]) || "hmac" != scheme["kind"] {
+	scheme := core.AuthScheme(ctx)
+	if "hmac" != scheme["kind"] {
 		return nil
 	}
 	return core.ToMapAny(scheme["hmac"])
+}
+
+// Where a caller sets the option a slot of the scheme reads.
+func slotPath(scheme map[string]any, slot string) string {
+	id := core.SlotId(scheme, slot)
+	if "" == id {
+		id = slot
+	}
+	return core.OptionPath(id)
 }
 
 func partsOf(raw any) []string {

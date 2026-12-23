@@ -44,10 +44,6 @@ class Config {
     base: 'BASEURL',
 
     'SERVERBLOCK''AUTHBLOCK'headers: 'HEADERS',
-
-    entity: {
-      // #EntityConfigs
-    }
   }
 
 

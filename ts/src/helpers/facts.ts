@@ -8,7 +8,7 @@ import { factRulesFile } from './shipped'
 import { CANON_OP_ORDER } from './opShape'
 import { diagramHref, hasPackageName, mainPackage, packageName, registryState, repoInfo } from './packageMeta'
 import { legacyConsumer, legacyProjectPackages } from './targetLanguage'
-import { SdkGenError } from '../utility'
+import { SdkGenError, isAuthActive } from '../utility'
 import { resolvesBundled } from '../action/resolve'
 import { providedBy, targetFeatures } from './applicability'
 import { titleFacts } from './title'
@@ -16,8 +16,14 @@ import { termFacts } from './term'
 import { definitionKind } from './graphqlPoint'
 import { chooseOptionDescs, optionDocFacts, optionDocRows, optionDocTexts } from './optiondoc'
 import {
-  assembleOptionSpec, legacyRoot, optionRecords, placeClientOptspec, renamedRecords, schemeBound,
+  assembleOptionSpec, legacyRoot, optionRecords, placeClientOptspec, shippedPath,
 } from './option'
+import type { OptionRecord } from './option'
+import {
+  EXCHANGE_IDS, applyBinding, bindCredentials, primaryBasic, primaryBinding,
+  refuseRequiredCredentials, slotPaths,
+} from './credential'
+import type { Binding } from './credential'
 import { quickCalls, quickCounts } from './quickstart'
 import type { QuickScope } from './quickstart'
 import { deriveSecurity } from './security'
@@ -82,13 +88,17 @@ function applyFacts(model: any): any {
   const entity = Object.fromEntries(Object.keys(mapOr(kit.entity)).map((name) => [name, {}]))
   const quick = quickCalls(model)
 
+  // The credentials are bound before the rules run: the texts they escape
+  // name the options the primary scheme reads.
   const options = optionRecords(model)
-  input.option = Object.fromEntries(options.filter((rec) => rec.active && null == rec.feature)
-    .map((rec) => [rec.name, { path: rec.path }]))
-  // A sentence names a credential option by its path, or by its id where the
-  // model has retired it.
-  input.optname = Object.fromEntries(['apikey', 'password'].map((id) =>
-    [id, input.option[id]?.path ?? id]))
+  const binding = bindCredentials(kit, schemes, options)
+  options.push(...applyBinding(options, schemes, binding, mapOr(kit.feature), !isAuthActive(model)))
+  refuseRequiredCredentials(options, binding, schemes)
+  schemes.forEach((s: any, i: number) => { s.kind = binding.kind[i] })
+  input.derive = { ...mapOr(kit.derive), auth: { ...mapOr(kit.derive?.auth), basic: primaryBasic(kit) } }
+  const primary = primaryBinding(binding)
+  const named = slotPaths(options, primary.kind, primary.slot, 2)
+  input.optname = { apikey: named[0] ?? 'apikey', password: named[1] ?? 'password' }
 
   const optdoc = optionDocRows(model, options)
   const texts = [...docTexts(model), ...optionDocTexts(kit, optdoc)]
@@ -116,7 +126,9 @@ function applyFacts(model: any): any {
   kit.fact = isMap(kit.fact) ? kit.fact : {}
   kit.fact.active = activeNames(kit.target)
   serverFacts(kit.fact, server, out.server.variables)
-  kit.fact.schemes = schemeFacts(schemes, mapOr(out.schemes))
+  kit.fact.schemes = schemeFacts(schemes, mapOr(out.schemes), binding, options,
+    true === kit.fact.auth.required)
+  authNeeds(kit.fact.auth, kit.fact.schemes, binding, options)
   kit.fact.servers = serverNames(servers, mapOr(out.servers), kit.fact.schemes,
     securityNames(kit.info))
   kit.fact.env.entid = Object.fromEntries(Object.keys(entity).map((name) =>
@@ -130,7 +142,7 @@ function applyFacts(model: any): any {
     legacyRoot(kit))
   placeClientOptspec(kit, kit.fact.optspec)
   kit.fact.optdoc = optionDocFacts(optdoc,
-    schemeListings(kit.fact.optdoc, kit.fact.auth, kit.fact.schemes, input.option))
+    schemeListings(kit.fact.optdoc, kit.fact.auth, kit.fact.schemes, options))
   releaseTags(model)
   texts.forEach((t, i) => place(t.at, t.path, out.escape['t' + i]))
   chooseOptionDescs(kit, optdoc)
@@ -140,57 +152,6 @@ function applyFacts(model: any): any {
   kit.fact.external = externalTargets(model)
   place(kit, ['definitionKind'], definitionKind(model))
   return model
-}
-
-
-// A move takes effect only in a target that reads its options through the
-// table. Any other generates as 4.66.0 did, and the next major refuses it.
-function warnUnreadRenames(model: any, log: any): void {
-  const kit = model?.main?.[KIT]
-  const moved = isMap(kit) ? renamedRecords(optionRecords(model)) : []
-  const unread = 0 === moved.length ? [] : activeNames(kit.target)
-    .filter((name) => !providedBy(kit.target[name]).includes('option'))
-  if (0 === unread.length) {
-    return
-  }
-  const one = 1 === unread.length
-  log.warn({
-    point: 'option-unread',
-    moved: moved.map(({ rec, from }) => ({ option: rec.name, from, to: rec.path })),
-    targets: unread,
-    note: 'the model moves ' + moved.map(({ rec, from }) =>
-      'option `' + rec.name + '` from `' + from + '` to `' + rec.path + '`').join(', ') +
-      ', and ' + (one ? 'target ' : 'targets ') + unread.map((name) => '`' + name + '`').join(', ') +
-      (one ? ' does' : ' do') + ' not read options through the table (`provides: { option: true }`). ' +
-      (one ? 'Its client reads' : 'Their clients read') + ' each option at the generator\'s path, ' +
-      'where construction no longer accepts it, so a caller cannot set it, and a default ' +
-      'the config holds there stops every client from being built. Generate ' +
-      (one ? 'it' : 'them') + ' without the move: the next major release refuses it.',
-  })
-}
-
-
-// The mark goes unread on a credential: `main.kit.config.auth.required`
-// decides, with its exemptions.
-function warnRequiredCredentials(model: any, log: any): void {
-  const kit = model?.main?.[KIT]
-  const bound = isMap(kit) ? schemeBound(kit) : new Set<string>()
-  const marked = 0 === bound.size ? [] : optionRecords(model)
-    .filter((rec) => rec.active && rec.required && bound.has(rec.path))
-  if (0 === marked.length) {
-    return
-  }
-  const one = 1 === marked.length
-  log.warn({
-    point: 'option-required-credential',
-    options: marked.map((rec) => rec.name),
-    note: 'the model marks ' + (one ? 'option ' : 'options ') +
-      marked.map((rec) => '`' + rec.name + '`').join(', ') + ' required, and a declared ' +
-      'security scheme authenticates with ' + (one ? 'it' : 'them') + ', so construction ' +
-      'does not check the mark. Set `main.kit.config.auth.required: true` to refuse a client ' +
-      'made without its credential: test mode, an active `secrets` feature and `auth: null` ' +
-      'stay exempt. The next major release refuses the mark.',
-  })
 }
 
 
@@ -362,10 +323,12 @@ function securityNames(info: any): string[] {
 type SchemeFact = {
   scheme: string
   primary: boolean
-  kind: 'key' | 'basic' | 'hmac'
+  kind: 'apikey' | 'bearer' | 'basic' | 'hmac'
   in: string
   name: string
   prefix: string
+  // Each slot of the kind and the id of the record it reads.
+  slot: Record<string, string>
   needs: string[]
   credential: string[]
   hmac?: Record<string, any>
@@ -413,12 +376,15 @@ function declaredSchemes(info: any): any[] {
 }
 
 
-function schemeFacts(schemes: any[], decided: any): SchemeFact[] {
+// The rules decide how many slots a scheme takes; the binding, which records.
+function schemeFacts(schemes: any[], decided: any, binding: Binding, records: OptionRecord[],
+  required: boolean): SchemeFact[] {
   return schemes.map((s: any, i: number) => {
     const f = decided[String(i)]?.fact ?? {}
+    const needs = slotPaths(records, binding.kind[i], binding.slot[i], f.takes, true)
     const out: SchemeFact = {
       scheme: s.scheme, primary: s.primary, kind: f.kind, in: f.in, name: f.name,
-      prefix: f.prefix, needs: f.needs, credential: f.credential,
+      prefix: f.prefix, slot: binding.slot[i], needs, credential: required ? [...needs] : [],
     }
     if ('hmac' === f.kind) {
       out.hmac = signingFormat(s.scheme, f.hmac)
@@ -473,17 +439,74 @@ function schemeList(schemes: SchemeFact[]): string {
 }
 
 
+// The primary's: the options it reads (`needs`), and those construction is
+// refused without, none unless the project requires them (`credential`).
+function authNeeds(auth: any, schemes: SchemeFact[], binding: Binding,
+  records: OptionRecord[]): void {
+  const primary = schemes.find((s) => s.primary)
+  const bound = primaryBinding(binding)
+  const needs = null != primary ? primary.needs : slotPaths(records, bound.kind, bound.slot,
+    true !== auth.takes ? 0 : true === auth.secret ? 2 : 1, true)
+  auth.kind = bound.kind
+  auth.slot = bound.slot
+  auth.needs = needs
+  auth.credential = true === auth.required ? [...needs] : []
+  auth.renamed = binding.renamed
+}
+
+
+// A scheme that shares its kind takes an id from its name; where another holds
+// that id, it takes the next free number, which `bind` can replace.
+function warnCredentialNames(model: any, log: any): void {
+  const renamed = model?.main?.[KIT]?.fact?.auth?.renamed
+  if (!Array.isArray(renamed) || 0 === renamed.length) {
+    return
+  }
+  log.warn({
+    point: 'credential-name',
+    renamed,
+    note: renamed.map((r: any) => 'security scheme `' + r.scheme + '` reads option `' + r.to +
+      '`' + ('' === r.from ? '' : ', as `' + r.from + '` is taken')).join('; ') +
+      '. To choose the options, bind them under main.kit.config.auth.bind.',
+  })
+}
+
+
+// A credential no scheme reads, at a path the project gave it: a client given
+// it there is refused, so the path only misleads.
+function warnUnusedCredentials(model: any, log: any): void {
+  const moved = Object.values(mapOr(model?.main?.[KIT]?.fact?.option)).filter((rec: any) =>
+    'string' === typeof rec?.unused && '' !== rec.unused && rec.path !== shippedPath(rec.name))
+  if (0 === moved.length) {
+    return
+  }
+  log.warn({
+    point: 'credential-unused',
+    unused: moved.map((rec: any) => ({ option: rec.name, path: rec.path, reason: rec.unused })),
+    note: moved.map((rec: any) => 'option `' + rec.name + '` is set at `' + rec.path +
+      '`, which no security scheme reads: ' + rec.unused).join('; ') +
+      '. A client given it there is refused: remove its path from main.kit.option, or bind ' +
+      'a scheme to it under main.kit.config.auth.bind.',
+  })
+}
+
+
 // Rows that depend on every scheme, which aontu cannot iterate, keyed by option
-// id. A scheme is worth naming only where there is another to choose.
+// id. A scheme is worth naming only where there is another to choose. A
+// credential is listed where a scheme sends it, and the primary's first always.
 function schemeListings(decided: any, auth: any, schemes: SchemeFact[],
-  option: Record<string, { path: string }>): any {
+  records: OptionRecord[]): any {
   const listed = (yes: boolean) => ({ listed: true === auth.apikey && yes })
   const signed = schemes.some((s) => 'hmac' === s.kind)
-  const password = option.password?.path
+  const first = slotPaths(records, auth.kind, auth.slot, 1)
+  const sent = new Set<string>([...first, ...auth.needs, ...schemes.flatMap((s) => s.needs)])
+  const credentials = Object.fromEntries(records
+    .filter((rec) => rec.active && 'credential' === rec.group && null == rec.feature &&
+      !EXCHANGE_IDS.includes(rec.name))
+    .map((rec) => [rec.name, listed(sent.has(rec.path))]))
   return {
     ...mapOr(decided),
-    password: listed(true === auth.secret ||
-      schemes.some((s) => !s.primary && undefined !== password && s.needs.includes(password))),
+    ...credentials,
     'auth.scheme': listed(1 < schemes.filter((s) => '' !== s.scheme).length),
     'system.now': listed(signed),
     'system.nonce': listed(signed),
@@ -738,8 +761,8 @@ export {
   fact,
   refuseRootPlan,
   unsignedDigests,
-  warnRequiredCredentials,
-  warnUnreadRenames,
+  warnCredentialNames,
+  warnUnusedCredentials,
   warnServerSets,
   warnUnsignedDigests,
 }

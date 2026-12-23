@@ -1,55 +1,226 @@
-// A client built with no credential, outside test mode, as this SDK's config
-// describes it: created, with its one request carrying none, unless the
-// project requires the credential, when construction is refused.
+// A client at construction: makeOptions over a config that declares a
+// credential, its servers and its features, and over the option keys this
+// SDK's own table moves, retypes, retires or does not use.
 
 import { test } from 'node:test'
-import { ok, strictEqual, throws } from 'node:assert'
+import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
 
 import { ProjectNameSDK, config } from '..'
-import { atHome, atPath, homeOf, pathOf } from './utility/index'
+import { OPTION, OPTSPEC } from '../dist/Schema'
+import { atHome, atPath, credential, pathOf, place, slotIds, walk } from './utility/index'
 
 
 // A base of its own, so the client takes the first scheme, not a server's.
 const BASE = 'https://keyless.example.test'
 
+const OFF = { active: false }
+
+const ENTRIES = Object.values(OPTION).sort((a, b) => a.slot - b.slot)
+
+// The text a masked value reads as: the table's default, else the spec's.
+const MASK = OPTION['clean.mask'].default ?? walk(OPTSPEC, OPTION['clean.mask'].path)
+
+// The options the first scheme of this SDK reads its credential from.
+const BOUND: string[] = slotIds(((config as any).schemes ?? [])[0]).slice(0, 2)
+
+const CONFIG = {
+  main: { name: 'Probe' },
+  feature: { secrets: {}, test: {} },
+  options: atPath({
+    base: 'https://{region}.api.example.test',
+    server: { variable: { region: 'eu' } },
+  }),
+  servers: [
+    { name: 'production', url: 'https://{region}.api.example.test', variables: { region: 'eu' } },
+    { name: 'sandbox', url: 'https://sandbox.example.test' },
+  ],
+  credential: BOUND.map((id) => OPTION[id].path),
+}
+
 // The config's options where the generator sets them.
 const CONFIGURED: any = atHome((config as any).options) ?? {}
 
+// Whether the config itself sets a credential the first scheme reads.
+const KEYED = Object.keys(credential('')).some((id) => {
+  const val = id.split('.').reduce((node: any, key: string) => node?.[key], CONFIGURED)
+  return 'string' === typeof val && '' !== val
+})
 
+// Options holding a value at each of these paths.
+function holding(paths: string[], value: string): any {
+  const opts: any = {}
+  for (const path of paths) { place(opts, path, value) }
+  return opts
+}
+
+function placed(path: string, value: any): any {
+  const opts: any = {}
+  place(opts, path, value)
+  return opts
+}
+
+// The options makeOptions makes of these under a config, each at its path.
+function made(options: any, config: any = CONFIG): any {
+  const client: any = ProjectNameSDK.test()
+  const utility = client._utility
+  return utility.makeOptions(utility.makeContext({ client, utility, options, config }))
+}
+
+// The same, given and answered where the generator sets each option.
+function construct(options: any): any {
+  return atHome(made(atPath(options)))
+}
+
+function refused(options: any, code: string, ...words: string[]): void {
+  throws(() => construct(options), (err: any) => {
+    strictEqual(err.code, code, err.message)
+    strictEqual(err.isProjectNameError, true, err.message)
+    for (const word of words) {
+      ok(err.message.includes(word), word + ': ' + err.message)
+    }
+    return true
+  })
+}
+
+// Each request header, by lower-cased name.
+function lowered(headers: any): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const [name, value] of Object.entries(headers ?? {})) {
+    out[name.toLowerCase()] = String(value)
+  }
+  return out
+}
+
+function answered(status: number, statusText = 'OK'): Response {
+  return new Response('{}', { status, statusText, headers: { 'content-type': 'application/json' } })
+}
+
+
+test('construction: refuses a client with no credential', (t) => {
+  if (0 === BOUND.length) {
+    return t.skip('this SDK declares no scheme, so no credential is required')
+  }
+  const paths = CONFIG.credential
+  refused({}, 'auth_required', 'set the ' + paths.join(' and ') + ' option',
+    'set ' + pathOf('auth.active') + ' to false')
+  if (1 < paths.length) {
+    const last = 'the ' + paths[paths.length - 1] + ' option'
+    const some = holding(paths.slice(0, -1), 'k1')
+    refused(some, 'auth_required', last)
+    place(some, paths[paths.length - 1], '')
+    refused(some, 'auth_required', last)
+  }
+  refused({ feature: { secrets: { active: false } } }, 'auth_required')
+})
+
+
+test('construction: exemptions', (t) => {
+  if (0 === BOUND.length) {
+    return t.skip('this SDK declares no scheme, so no credential is required')
+  }
+  for (const options of [
+    credential('k1', 's1'),
+    { auth: OFF },
+    { test: { active: true } },
+    { feature: { test: { active: true } } },
+    { feature: { secrets: { active: true } } },
+  ]) {
+    construct(options)
+  }
+})
+
+
+test('construction: names a server', () => {
+  const named: [any, string][] = [
+    [{ server: { name: 'sandbox' } }, 'https://sandbox.example.test'],
+    [{ server: { name: 'production' } }, 'https://eu.api.example.test'],
+    [{ server: { name: 'sandbox' }, base: 'http://localhost:9000' }, 'http://localhost:9000'],
+    [{}, 'https://eu.api.example.test'],
+    [{ server: { variable: { region: 'us' } } }, 'https://us.api.example.test'],
+  ]
+  for (const [options, base] of named) {
+    strictEqual(construct({ ...options, auth: OFF }).base, base, JSON.stringify(options))
+  }
+  refused({ auth: OFF, server: { name: 'prod' } }, 'server_unknown', "'prod'", 'production, sandbox')
+  refused({ auth: OFF, server: { name: 'prod' }, test: { active: true } }, 'server_unknown')
+})
+
+
+test('construction: refuses an unfillable server variable', () => {
+  refused({ auth: OFF, server: { variable: { region: '' } } }, 'server_var_required',
+    "the server variable 'region' is required", 'https://{region}.api.example.test')
+  strictEqual(construct({ server: { variable: { region: '' } }, test: { active: true } }).base,
+    'https://test-region.api.example.test')
+})
+
+
+test('construction: refuses an invalid option', () => {
+  refused({ auth: OFF, base: { zz: 'ZZVALUE1' } }, 'options_invalid',
+    pathOf('base').split('.').pop()!, 'ZZVALUE1')
+  // The value is a credential where the SDK takes one, else a value to clean.
+  const keys = credential('ZZSECRET1', 's1')
+  const given = 0 < Object.keys(keys).length ? keys : { clean: { values: ['ZZSECRET1'] } }
+  throws(() => construct({ ...given, base: { zz: 'ZZSECRET1' } }), (err: any) => {
+    strictEqual(err.code, 'options_invalid', err.message)
+    ok(!(err.message + JSON.stringify(err)).includes('ZZSECRET1'), err.message)
+    return true
+  })
+})
+
+
+test('construction: refuses a feature the SDK does not generate', () => {
+  const on = { active: true }
+  refused({ auth: OFF, feature: { nosuch: on } }, 'feature_unknown',
+    "no feature is named 'nosuch'", 'the SDK generates secrets, test')
+  refused({ auth: OFF, feature: [{ ...on, name: 'nosuch' }] }, 'feature_unknown', "'nosuch'")
+  refused({ feature: { nosuch: on, secrets: on } }, 'feature_unknown', "'nosuch'")
+  refused({ auth: OFF, clean: { values: ['nosuch'] }, feature: { nosuch: on } },
+    'feature_unknown', "no feature is named '" + MASK + "'")
+  construct({ auth: OFF, feature: { nosuch: { active: false } } })
+  construct({ auth: OFF, feature: { nosuch: {} } })
+  const carried = { auth: OFF, feature: { nosuch: on }, extend: [{ name: 'nosuch' }] }
+  if (null == OPTION.extend.retired) {
+    construct(carried)
+  }
+  else {
+    refused(carried, 'option_retired', 'the ' + OPTION.extend.path + ' option is retired')
+  }
+})
+
+
+// A client built with no credential, outside test mode, as this SDK's config
+// describes it: created, with its one request carrying none, unless the
+// project requires the credential, when construction is refused.
 test('construction: keyless', async (t) => {
   const cfg: any = config
   const scheme = (cfg.schemes ?? [])[0]
-  const credential: string[] = scheme?.credential ?? cfg.credential ?? []
+  const required: string[] = scheme?.credential ?? cfg.credential ?? []
   const auth = scheme?.auth ?? CONFIGURED.auth ?? {}
   if ('hmac' === scheme?.kind) {
     return t.skip('keyless: skipped, the first scheme signs, which the hmac feature does')
   }
-  if (['apikey', 'secret'].some((name) => 'string' === typeof CONFIGURED[name] && '' !== CONFIGURED[name])) {
+  if (KEYED) {
     return t.skip("keyless: skipped, this SDK's config sets a credential")
   }
 
   const sent: { url: string, headers: Record<string, string> }[] = []
   const fetch = async (url: any, init: any) => {
-    const headers: Record<string, string> = {}
-    for (const [name, value] of Object.entries(init?.headers ?? {})) {
-      headers[name.toLowerCase()] = String(value)
-    }
-    sent.push({ url: String(url), headers })
-    return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+    sent.push({ url: String(url), headers: lowered(init?.headers) })
+    return answered(200)
   }
   const options = { base: BASE, system: { fetch } }
 
-  if (0 < credential.length) {
+  if (0 < required.length) {
     throws(() => new ProjectNameSDK(atPath(options)), (err: any) => {
       strictEqual(err.code, 'auth_required', err.message)
-      for (const name of credential) {
+      for (const name of required) {
         ok(err.message.includes(name), name + ': ' + err.message)
       }
-      ok(err.message.includes(pathOf('auth') + ': null'), err.message)
+      ok(err.message.includes('set ' + pathOf('auth.active') + ' to false'), err.message)
       return true
     })
     strictEqual(sent.length, 0)
-    console.log('keyless: refused without ' + credential.join(', '))
+    console.log('keyless: refused without ' + required.join(', '))
     return
   }
 
@@ -79,24 +250,20 @@ test('construction: keyless', async (t) => {
 test('construction: keyless 401', async (t) => {
   const cfg: any = config
   const scheme = (cfg.schemes ?? [])[0]
-  const credential: string[] = scheme?.credential ?? cfg.credential ?? []
+  const required: string[] = scheme?.credential ?? cfg.credential ?? []
   const needs: string[] = scheme?.needs ?? cfg.needs ?? []
   if ('hmac' === scheme?.kind) {
     return t.skip('keyless: skipped, the first scheme signs, which the hmac feature does')
   }
-  if (['apikey', 'secret'].some((name) => 'string' === typeof CONFIGURED[name] && '' !== CONFIGURED[name])) {
+  if (KEYED) {
     return t.skip("keyless: skipped, this SDK's config sets a credential")
   }
 
   // What the transport was given last, by lower-cased name.
   let given: Record<string, string> = {}
   const fetch = async (_url: any, init: any) => {
-    given = {}
-    for (const [name, value] of Object.entries(init?.headers ?? {})) {
-      given[name.toLowerCase()] = String(value)
-    }
-    return new Response('{}',
-      { status: 401, statusText: 'Unauthorized', headers: { 'content-type': 'application/json' } })
+    given = lowered(init?.headers)
+    return answered(401, 'Unauthorized')
   }
   const point = { parts: [], args: { params: [] }, params: [], alias: {}, transform: {} }
 
@@ -117,25 +284,23 @@ test('construction: keyless 401', async (t) => {
   const named = needs.join(' and ')
   const unset = (names: string[]) =>
     ': the ' + names.join(' and ') + (1 < names.length ? ' options are' : ' option is') + ' not set'
-  if (0 === credential.length) {
+  if (0 === required.length) {
     strictEqual(await answer({}), 0 === needs.length ? bare : bare + unset(needs))
     console.log('keyless: 401 names ' + (0 === needs.length ? 'no option' : named))
     if (1 < needs.length) {
       const set = needs.slice(1)
-      strictEqual(await answer(Object.fromEntries(set.map((name: string) => [homeOf(name), 'k1']))),
-        bare + unset(needs.slice(0, 1)))
+      strictEqual(await answer(holding(set, 'k1')), bare + unset(needs.slice(0, 1)))
       console.log('keyless: 401 with ' + set.join(' and ') + ' set names ' + needs[0])
     }
   }
   if (0 < needs.length) {
-    strictEqual(await answer({ auth: null }), bare + ': auth is switched off for this client')
+    strictEqual(await answer({ auth: OFF }), bare + ': auth is switched off for this client')
     console.log('keyless: 401 with auth off says so')
   }
-  const keyed = await answer(Object.fromEntries((0 < needs.length ? needs : ['apikey'])
-    .map((name) => [homeOf(name), 'k1'])))
+  const keyed = await answer(0 < needs.length ? holding(needs, 'k1') : credential('k1'))
   strictEqual(keyed, bare)
   console.log('keyless: 401 with a credential reads ' + keyed)
-  if (0 < credential.length) {
+  if (0 < required.length) {
     return
   }
 
@@ -152,7 +317,7 @@ test('construction: keyless 401', async (t) => {
   let sent = 0
   let read = 0
   let removed = 0
-  for (const off of [{}, { auth: null }]) {
+  for (const off of [{}, { auth: OFF }]) {
     const said = await answer({ headers: { [own]: 'OWN01' }, ...off })
     if ('OWN01' === given[lower]) {
       sent++
@@ -166,4 +331,289 @@ test('construction: keyless 401', async (t) => {
   }
   console.log("keyless: 401 with the caller's own header: sent " + sent + ', bare ' + read +
     (0 < removed ? ', removed ' + removed : ''))
+})
+
+
+// options() copies the map the client reads: a write into the copy, at any
+// depth, or a replaced entry, changes no request, sent directly or by an
+// operation's steps, and no later copy holds it.
+test('construction: a write into the options changes no request', async () => {
+  const sent: string[] = []
+  const fetch = async (url: any, init: any) => {
+    const probe = Object.keys(lowered(init?.headers)).filter((name) => name.startsWith('x-probe-'))
+    sent.push(new URL(String(url)).host + ' ' + probe.sort().join(','))
+    return answered(200)
+  }
+  const client: any = new ProjectNameSDK(atPath({ base: BASE, auth: OFF,
+    headers: { 'x-probe-a': '1' }, system: { fetch } }))
+  const point = { parts: [], args: { params: [] }, params: [], alias: {}, transform: {} }
+
+  const call = async () => {
+    const res: any = await client.direct({ path: '/probe', method: 'GET' })
+    ok(res.ok, 'the request failed: ' + res.err?.message)
+    const utility = client.utility()
+    const ctx = utility.makeContext({ opname: 'list', point }, client._rootctx)
+    for (const step of [utility.makeSpec, utility.makeRequest, utility.makeResponse]) {
+      const out = await step(ctx)
+      if (out instanceof Error) throw out
+    }
+    ok(null == ctx.result?.err, String(ctx.result?.err?.message))
+  }
+
+  const written = 'https://written.example.test'
+  await call()
+  const copy = client.options()
+  walk(copy, pathOf('headers'))['x-probe-b'] = '2'
+  place(copy, pathOf('base'), written)
+  await call()
+  place(copy, pathOf('headers'), { 'x-probe-c': '3' }, true)
+  await call()
+  deepStrictEqual(sent, Array(6).fill(new URL(BASE).host + ' x-probe-a'))
+  const read = client.options()
+  strictEqual(walk(read, pathOf('base')), BASE)
+  deepStrictEqual(Object.keys(walk(read, pathOf('headers')) ?? {})
+    .filter((name) => name.startsWith('x-probe-')), ['x-probe-a'])
+})
+
+
+type Case = { options: any, code: string, at: string, text: string }
+
+// What makeOptions refuses these with: its code and message.
+function refusal(options: any): [string, string] {
+  try {
+    made(options)
+  }
+  catch (err: any) {
+    return [err.code, err.message]
+  }
+  return ['', 'nothing was refused: ' + JSON.stringify(options)]
+}
+
+// Each refused alone, auth off beside it where that is another key.
+function check(cases: Case[]): void {
+  const off = pathOf('auth.active')
+  const failed: string[] = []
+  for (const c of cases) {
+    const options = { ...c.options }
+    if (off.split('.')[0] !== c.at.split('.')[0]) place(options, off, false)
+    const [code, message] = refusal(options)
+    const words = ': the ' + c.at + ' option ' + c.text
+    if (c.code !== code || !message.endsWith(words)) {
+      failed.push(JSON.stringify(c.options) + ': wanted ' + c.code + ' ending ' + JSON.stringify(words) +
+        ', got ' + code + ': ' + message)
+    }
+  }
+  deepStrictEqual(failed, [])
+}
+
+// Each former path an active option lists, naming each option set there now.
+function movedCases(): Case[] {
+  const taken: Record<string, string[]> = {}
+  for (const entry of ENTRIES.filter((e) => e.active)) {
+    for (const was of entry.was) { (taken[was] = taken[was] ?? []).push(entry.path) }
+  }
+  return Object.keys(taken).sort().map((at) => ({ options: placed(at, 'sample'), code: 'option_moved', at,
+    text: 'has moved: set ' + taken[at].sort().join(' or ') + ' instead' }))
+}
+
+// A value as an option's record writes it: null, an integer, or a quoted string.
+function literal(text: string): any {
+  return 'null' === text ? null : /^-?\d+$/.test(text) ? Number(text) :
+    /^['"]/.test(text) ? text.slice(1, -1) : text
+}
+
+const SAMPLES: Record<string, any> = { string: 'prod', map: { region: 'eu' }, number: 1, null: null }
+
+// A value in the form an option had, at the path it had it.
+function earlierCases(): Case[] {
+  return ENTRIES.filter((e) => e.active && null != e.earlier).map((e) => {
+    const { at, code, from, text } = e.earlier!
+    const value = 'option_retyped' === code ? literal(text.split(' in place of ').pop()!) : SAMPLES[from]
+    return { options: placed(at, value), code, at, text }
+  })
+}
+
+function retiredCases(): Case[] {
+  return ENTRIES.filter((e) => null != e.retired).map((e) => ({ options: placed(e.path, true),
+    code: 'option_retired', at: e.path, text: 'is retired: ' + e.retired }))
+}
+
+// A credential no scheme reads, at its path or at a former path only such
+// options list, the first of them in the table giving the reason.
+function unusedCases(): Case[] {
+  const listed = new Set(ENTRIES.filter((e) => e.active).flatMap((e) => e.was))
+  const cases: Record<string, Case> = {}
+  for (const entry of ENTRIES.filter((e) => null != e.unused)) {
+    for (const at of [entry.path, ...entry.was].filter((p) => !listed.has(p) && null == cases[p])) {
+      cases[at] = { options: placed(at, 'sample'), code: 'option_unused', at,
+        text: 'is not used: ' + entry.unused }
+    }
+  }
+  return Object.values(cases)
+}
+
+
+test('construction: refuses an option at a key it has left', () => {
+  const cases = [...movedCases(), ...earlierCases().filter((c) => 'option_moved' === c.code)]
+  ok(0 < cases.length, "this SDK's table moves no option")
+  check(cases)
+  const twice = cases.filter((c) => c.text.includes(' or '))
+  console.log('moved: refused ' + cases.length + ' key(s), ' + twice.length + ' naming more than one option')
+})
+
+
+test('construction: refuses a value of the type an option had', () => {
+  const cases = earlierCases().filter((c) => 'option_retyped' === c.code)
+  ok(0 < cases.length, "this SDK's table retypes no option")
+  const values = cases.map((c) => walk(c.options, c.at))
+  ok(values.some((v) => 'string' === typeof v) && values.includes(null), JSON.stringify(values))
+  check(cases)
+  console.log('retyped: refused ' + cases.length + ' value(s)')
+})
+
+
+test('construction: refuses a retired option', () => {
+  const cases = retiredCases()
+  ok(0 < cases.length, "this SDK's table retires no option")
+  check(cases)
+  console.log('retired: refused ' + cases.length + ' option(s)')
+})
+
+
+test('construction: refuses a credential no scheme reads', (t) => {
+  const cases = unusedCases()
+  // A path an active option lists is refused as moved, though an unused option sits at it.
+  const moved = new Map(movedCases().map((c) => [c.at, c]))
+  const taken = ENTRIES.filter((e) => null != e.unused && moved.has(e.path)).map((e) => moved.get(e.path)!)
+  if (0 === cases.length && 0 === taken.length) {
+    return t.skip('this SDK reads every credential its table holds')
+  }
+  check([...cases, ...taken])
+  console.log('unused: refused ' + cases.length + ' key(s), ' + taken.length + ' an active option took over')
+})
+
+
+// Given several keys it refuses, the constructor names the deepest, and of
+// keys as deep, the first in the option table, whatever order they are given in.
+test('construction: refuses the deepest key first', () => {
+  const first: Record<string, number> = {}
+  for (const entry of ENTRIES) {
+    for (const at of [...(entry.active ? entry.was : []), ...(null != entry.retired ? [entry.path] : [])]) {
+      first[at] = first[at] ?? entry.slot
+    }
+  }
+  const cases = [...movedCases(), ...retiredCases()].sort((a, b) => first[a.at] - first[b.at])
+  const depth = (c: Case) => c.at.split('.').length
+  const apart = (a: Case, b: Case) => a.at.split('.')[0] !== b.at.split('.')[0]
+  const pair = (deeper: boolean): [Case, Case] => {
+    for (const a of cases) {
+      const b = cases.find((c) => first[c.at] > first[a.at] && apart(a, c) &&
+        (deeper ? depth(c) > depth(a) : depth(c) === depth(a)))
+      if (null != b) return [a, b]
+    }
+    throw new Error('no two keys to compare: ' + cases.map((c) => c.at).join(', '))
+  }
+
+  const names = (want: Case, options: any) => {
+    const [code, message] = refusal(options)
+    strictEqual(code, want.code, message)
+    ok(message.endsWith(': the ' + want.at + ' option ' + want.text), message)
+  }
+
+  // A shallow key early in the table and a deeper one after it: the first in
+  // the table alone would name the shallow one.
+  const [shallow, deep] = pair(true)
+  const [early, late] = pair(false)
+  for (const [want, other] of [[deep, shallow], [early, late]]) {
+    names(want, { ...want.options, ...other.options })
+    names(want, { ...other.options, ...want.options })
+  }
+  console.log('deepest: ' + deep.at + ' over ' + shallow.at + ', ' + early.at + ' over ' + late.at)
+})
+
+
+test('construction: test.active puts the client in test mode', () => {
+  const testmode = placed(OPTION['test.active'].path, true)
+  const out = made(testmode)
+  strictEqual(walk(out, OPTION['test.active'].path), true)
+  strictEqual(walk(out, pathOf('feature.test.active')), true, JSON.stringify(walk(out, OPTION.feature.path)))
+  const client = new ProjectNameSDK(testmode)
+  strictEqual(walk(client.options(), pathOf('feature.test.active')), true)
+})
+
+
+// A caller's list replaces the default whole, never merged with it by index,
+// whether the option's own default or a config's list sits beneath it.
+test('construction: a list replaces its default whole', () => {
+  const lists = ENTRIES.filter((e) => e.active && Array.isArray(e.default) && 1 < e.default.length)
+  ok(0 < lists.length, "this SDK's table has no list of two or more defaults")
+  const listed = JSON.parse(JSON.stringify(CONFIG.options))
+  for (const entry of lists) place(listed, entry.path, [...entry.default].reverse())
+  for (const entry of lists) {
+    for (const cfg of [CONFIG, { ...CONFIG, options: listed }]) {
+      const beneath = walk(cfg.options, entry.path) ?? entry.default
+      const given = placed(pathOf('auth.active'), false)
+      place(given, entry.path, [entry.default[0]])
+      deepStrictEqual(walk(made(given, cfg), entry.path), [entry.default[0]], entry.path)
+      deepStrictEqual(walk(made(placed(pathOf('auth.active'), false), cfg), entry.path), beneath, entry.path)
+    }
+  }
+  console.log('lists: ' + lists.map((e) => e.path).join(', ') + ' replaced whole')
+})
+
+
+// A caller's `__proto__` key is a key of its map, whether a default lies
+// beneath it or not, and writes onto no prototype.
+test('construction: a __proto__ key writes onto no prototype', () => {
+  const owned = () => JSON.parse('{"__proto__":{"polluted":"yes"}}')
+  const config = { ...CONFIG, options: JSON.parse(JSON.stringify(CONFIG.options)) }
+  place(config.options, pathOf('headers'), { 'x-probe': 'on' })
+  const given: any = owned()
+  place(given, pathOf('headers'), owned())
+  place(given, pathOf('auth.active'), false)
+  let code: any
+  try {
+    made(given, config)
+  } catch (err: any) {
+    code = err.code
+  }
+  const polluted = Object.prototype.hasOwnProperty.call(Object.prototype, 'polluted')
+  delete (Object.prototype as any).polluted
+  strictEqual(polluted, false, 'a __proto__ key wrote onto Object.prototype')
+  ok(null == code || 'options_invalid' === code, 'refused as ' + code)
+})
+
+// What one request of a client of these options carried.
+async function sentWith(options: any): Promise<string> {
+  const seen: any[] = []
+  const fetch = async (url: any, init: any) => {
+    seen.push({ url: String(url), headers: lowered(init?.headers) })
+    return answered(200)
+  }
+  const client = new ProjectNameSDK(atPath({ ...options, base: BASE, system: { fetch } }))
+  const res: any = await client.direct({ path: '/probe', method: 'GET' })
+  ok(res.ok, 'the request failed: ' + res.err?.message)
+  return JSON.stringify(seen[0])
+}
+
+// Each scheme placing a credential where the primary does reads it from the
+// options its kind binds, wherever this SDK sets them; auth off sends none.
+test('construction: a credential goes through its scheme', async (t) => {
+  const schemes: any[] = (config as any).schemes ?? []
+  const where = (s: any) => s?.auth?.in ?? 'header'
+  const placing = schemes.filter((s) => ['apikey', 'bearer', 'basic'].includes(s.kind) &&
+    where(s) === where(schemes[0]))
+  if (0 === placing.length) {
+    return t.skip('this SDK declares no scheme placing a credential where its primary does')
+  }
+  for (const scheme of placing) {
+    const keys = credential('ZZKEY01', 'ZZPASS01', scheme)
+    ok(0 < Object.keys(keys).length, JSON.stringify(scheme))
+    const wire = await sentWith('' === (scheme.name ?? '') ? keys : { ...keys, auth: { scheme: scheme.name } })
+    const pair = Buffer.from('ZZKEY01:ZZPASS01').toString('base64')
+    ok(wire.includes('basic' === scheme.kind ? pair : 'ZZKEY01'), wire)
+    const off = await sentWith({ ...keys, auth: OFF })
+    ok(!off.includes('ZZKEY01') && !off.includes('ZZPASS01'), off)
+    console.log('credential: ' + scheme.kind + ' through ' + slotIds(scheme).join(', ') + ', none with auth off')
+  }
 })

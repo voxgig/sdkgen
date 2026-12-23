@@ -1,6 +1,7 @@
 import { kindCollection } from '../helpers/kindCollection'
 
 import { unknownTags, TAGS } from '../helpers/applicability'
+import { OPTION_CONTRACT, optionContractProblem } from '../helpers/optioncontract'
 import { SURFACE_TERM, TERM_SINCE, ownTerm } from '../helpers/term'
 import { applyFacts, fact } from '../helpers/facts'
 import { admitsBelow } from '../helpers/semver'
@@ -362,6 +363,15 @@ function checkDefinition(
 
   if ('target' === kind) {
     found.push(...checkTargetModel(checked, name, file, at))
+
+    const contract = null == declared ? '' : optionContractProblem((declared as any).provides?.option)
+    if ('' !== contract) {
+      found.push(at('error', 'target-option-contract',
+        contract + ', and sdkgen ' + OPTION_CONTRACT + ' refuses to generate a target that ' +
+        'reads another release\'s table. Port the target to the table of sdkgen ' +
+        OPTION_CONTRACT + ', declare `provides: { option: ' + OPTION_CONTRACT + ' }`, and raise ' +
+        'the manifest\'s `engines.sdkgen` to `>=' + OPTION_CONTRACT + '.0.0`'))
+    }
 
     const carried = Object.keys((declared as any)?.feature?.carries ?? {})
     const stray = null == pkg?.features ? [] :

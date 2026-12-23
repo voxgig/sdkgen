@@ -71,13 +71,14 @@ class ProjectNameHmacFeature extends ProjectNameBaseFeature
     {
         $fmt = $this->format;
         $testmode = true === ProjectNameOption::option($ctx, ProjectNameOption::derived('testmode'));
-        $secret = ProjectNameOption::option($ctx, ProjectNameOption::entry('password'));
-        $idpath = ProjectNameOption::path('apikey');
-        $secretpath = ProjectNameOption::path('password');
+        $scheme = ProjectNameOption::authSchemeOf($ctx);
+        $secret = ProjectNameOption::slotOption($ctx, $scheme, 'secret');
+        $idpath = self::slotPath($scheme, 'id');
+        $secretpath = self::slotPath($scheme, 'secret');
 
         $secrets = $this->client->_secrets ?? null;
         $held = is_object($secrets) && method_exists($secrets, 'credential') ? $secrets->credential() : null;
-        $ident = self::filled($held) ? $held : ProjectNameOption::option($ctx, ProjectNameOption::entry('apikey'));
+        $ident = self::filled($held) ? $held : ProjectNameOption::slotOption($ctx, $scheme, 'id');
         if (!self::filled($ident) || !self::filled($secret)) {
             if ($testmode) {
                 return [$fetchdef, null];
@@ -149,12 +150,17 @@ class ProjectNameHmacFeature extends ProjectNameBaseFeature
     // The chosen scheme's format; null where the client authenticates some other way.
     private static function signingFormat(ProjectNameContext $ctx): ?array
     {
-        $scheme = ProjectNameOption::option($ctx, ProjectNameOption::derived('scheme'));
-        if (null === ProjectNameOption::option($ctx, ProjectNameOption::entry('auth'))
-            || !is_array($scheme) || 'hmac' !== ($scheme['kind'] ?? null)) {
+        $scheme = ProjectNameOption::authSchemeOf($ctx);
+        if (!is_array($scheme) || 'hmac' !== ($scheme['kind'] ?? null)) {
             return null;
         }
         return is_array($scheme['hmac'] ?? null) ? $scheme['hmac'] : null;
+    }
+
+    // Where a caller sets the option a slot of the scheme reads.
+    private static function slotPath(?array $scheme, string $slot): string
+    {
+        return ProjectNameOption::path(ProjectNameOption::slotId($scheme, $slot) ?? $slot);
     }
 
     private static function filled(mixed $value): bool

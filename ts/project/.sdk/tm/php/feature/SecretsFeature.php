@@ -109,15 +109,14 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
     /** @var array<string,mixed> */
     private array $options = [];
 
-    // What prepare_auth was generated from: the config declares auth only
-    // where it places a credential, and composes Basic where the primary or a
-    // scheme the caller may choose is Basic.
+    // What prepare_auth places: the config declares auth only where it places
+    // a credential, and the client's scheme gives its kind and placement.
     private bool $declared = false;
     private bool $basic = false;
     private string $where = 'header';
     private string $credname = 'Authorization';
 
-    private string $secretname = 'apikey';
+    private string $secretname = '';
     private bool $cache = true;
     private ?\Voxgig\Sekreto\Sekreto $sekreto = null;
     private ?\Throwable $initerr = null;
@@ -144,7 +143,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
     // `prepare(...)` then hands back a request with no credential AND no
     // error, the silent authenticate-as-nobody shape this feature exists to
     // prevent. What it does deliver is the cost: the vault secret parked in
-    // a map every consumer can read and `options_map()` hands out, even
+    // a map every consumer can read and `$client->options` hands out, even
     // when `auth: null` says no credential may be sent at all.
     //
     // So `prepare(...)` reflects the OPTIONS, as it always has: an explicit
@@ -176,13 +175,10 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         $this->active = ($options['active'] ?? null) === true;
         $this->rootctx = $ctx;
 
+        $scheme = ProjectNameOption::authSchemeOf($ctx);
         $this->declared = is_array(ProjectNameOption::configOption($ctx, ProjectNameOption::entry('auth')));
-        $schemes = \Voxgig\Struct\Struct::getpath($ctx->config, 'schemes');
-        $this->basic = ($this->declared
-                && true === ProjectNameOption::configOption($ctx, ProjectNameOption::entry('auth.basic')))
-            || (is_array($schemes) && [] !== array_filter($schemes,
-                fn ($s) => is_array($s) && 'basic' === ($s['kind'] ?? null)));
-        $where = ProjectNameOption::configOption($ctx, ProjectNameOption::entry('auth.in'));
+        $this->basic = 'basic' === ($scheme['kind'] ?? null);
+        $where = $scheme['auth']['in'] ?? null;
         $this->where = 'query' === $where || 'cookie' === $where ? $where : 'header';
         $this->credname = self::str(
             ProjectNameOption::configOption($ctx, ProjectNameOption::entry('auth.name')), 'Authorization');
@@ -191,8 +187,10 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
             return;
         }
 
+        // The provider chain is asked for the credential by its option's id.
         $name = $options['name'] ?? null;
-        $this->secretname = (is_string($name) && '' !== $name) ? $name : 'apikey';
+        $this->secretname = (is_string($name) && '' !== $name) ? $name
+            : (ProjectNameOption::slotId($scheme) ?? '');
         $this->cache = ($options['cache'] ?? null) !== false;
 
         $xopts = is_array($options['exchange'] ?? null) ? $options['exchange'] : [];
@@ -229,15 +227,15 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         // chain.
         //
         // WHICH option that is depends on the exchange. Without one, the
-        // secret being resolved IS the credential the transport sends, so
-        // `apikey` is it. With one, the secret is a REFRESH token and
-        // `apikey` means the opposite thing - an access token the caller
-        // already holds - so the explicit seat belongs to
-        // `exchange.refresh`, and apikey is left alone to serve as the
+        // secret being resolved IS the credential the transport sends, so the
+        // scheme's credential option is it. With one, the secret is a REFRESH
+        // token and that option means the opposite thing - an access token
+        // the caller already holds - so the explicit seat belongs to
+        // `refresh`, and the credential option is left alone to serve as the
         // starting access token (see resolve_once). The client grant seats
         // its client id and secret there instead.
         if (null === $this->exchange) {
-            $given = [$this->secretname => $this->opt('apikey')];
+            $given = [$this->secretname => ProjectNameOption::slotOption($ctx, $scheme)];
         } elseif (self::GRANT_CLIENT === $this->exchange['grant']) {
             $given = [
                 self::CLIENT_ID => $xopts['clientid'] ?? null,
@@ -467,16 +465,17 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
 
     private function hold(): bool
     {
-        $apikey = $this->cred;
-        if ('' === $apikey) {
-            $starting = $this->opt('apikey');
-            $apikey = is_string($starting) ? $starting : '';
-            if ('' !== $apikey) {
-                $this->setcred($apikey);
+        $cred = $this->cred;
+        if ('' === $cred) {
+            $starting = ProjectNameOption::slotOption($this->rootctx,
+                ProjectNameOption::authSchemeOf($this->rootctx));
+            $cred = is_string($starting) ? $starting : '';
+            if ('' !== $cred) {
+                $this->setcred($cred);
             }
         }
 
-        if ('' !== $apikey) {
+        if ('' !== $cred) {
             // A starting access token was supplied. Spend it: if it is
             // stale the API answers with an expiry status and the wrapper
             // buys another, which is the same path expiry takes anyway.
@@ -600,21 +599,20 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
 
         if ($client) {
             foreach ([
-                [$this->clientid, self::CLIENT_ID, 'clientid'],
-                [$this->clientsecret, self::CLIENT_SECRET, 'clientsecret'],
-            ] as [$value, $name, $option]) {
+                [$this->clientid, self::CLIENT_ID, 'exchange.clientid'],
+                [$this->clientsecret, self::CLIENT_SECRET, 'exchange.clientsecret'],
+            ] as [$value, $name, $key]) {
                 if (null === $value || '' === $value) {
                     throw new \Voxgig\Sekreto\SekretoError(
                         "secrets: no client credentials: the provider chain has no '" .
-                        $name . "', and " . ProjectNameOption::featurePath('secrets', 'exchange') . '.' .
-                        $option . ' is unset');
+                        $name . "', and " . ProjectNameOption::featurePath('secrets', $key) . ' is unset');
                 }
             }
         } elseif (null === $this->refresh || '' === $this->refresh) {
             throw new \Voxgig\Sekreto\SekretoError(
                 "secrets: no refresh token: the provider chain has no '" .
-                $this->secretname . "', and " . ProjectNameOption::featurePath('secrets', 'exchange') .
-                '.refresh is unset');
+                $this->secretname . "', and " .
+                ProjectNameOption::featurePath('secrets', 'exchange.refresh') . ' is unset');
         }
 
         // Without exchange.url the token endpoint is RELATIVE to the base, which
@@ -794,9 +792,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
             return $url;
         }
 
-        $value = $this->basic
-            && true === $this->opt('auth.basic')
-            ? $this->pair($token) : $token;
+        $value = $this->basic ? $this->pair($token) : $token;
 
         $prefix = $this->opt('auth.prefix');
         if (!is_string($prefix)) {
@@ -809,11 +805,10 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         return $url;
     }
 
-    // prepare_auth's decision: auth the config declares, not suppressed by
-    // `auth: null`.
+    // prepare_auth's decision: auth the config declares, not switched off by the caller.
     private function authon(): bool
     {
-        return $this->declared && null !== $this->opt('auth');
+        return $this->declared && false !== $this->opt('auth.active');
     }
 
     // A client option as make_options read it, by id.
@@ -822,10 +817,11 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         return ProjectNameOption::option($this->rootctx, ProjectNameOption::entry($id));
     }
 
-    // Under Basic the token is the key half, as apikey is: prepare_auth's pair.
+    // Under Basic the token is the user half: prepare_auth's pair.
     private function pair(string $token): string
     {
-        $secret = $this->opt('password');
+        $secret = ProjectNameOption::slotOption($this->rootctx,
+            ProjectNameOption::authSchemeOf($this->rootctx), 'pass');
         $pair = base64_encode($token . ':' . (is_string($secret) ? $secret : ''));
         $this->_register($pair);
         return $pair;

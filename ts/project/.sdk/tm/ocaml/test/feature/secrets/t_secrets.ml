@@ -1,11 +1,12 @@
 (* Behavioural tests for the secrets feature (vendored @voxgig/sekreto).
  *
- * The contract under test: the `apikey` OPTION keeps its exact old meaning
- * and always wins, because the feature seats it FIRST in the provider chain
- * (a `memory` store named `options`) - explicit-beats-lookup falls out of
- * sekreto's first-hit rule rather than from special-case logic. With the
- * feature inactive nothing changes at all. With it active and the option
- * unset, the chain supplies the credential instead.
+ * The contract under test: the credential OPTION, the one the client's
+ * scheme binds, keeps its meaning and always wins, because the feature seats
+ * it FIRST in the provider chain (a `memory` store named `options`) -
+ * explicit-beats-lookup falls out of sekreto's first-hit rule rather than
+ * from special-case logic. With the feature inactive nothing changes at all.
+ * With it active and the option unset, the chain supplies the credential
+ * instead.
  *
  * THE SHAPE OF EVERY FAIL-CLOSED CASE HERE, and why. A test that passes
  * whether or not the thing it names is present is worthless, so:
@@ -52,6 +53,24 @@ let () = if places_credential && keyless then print_endline ("SKIP secrets: " ^ 
 
 let keyed_or (opts : value) : value = match keyed opts with Some o -> o | None -> opts
 
+(* The scheme these clients send by, and the option its credential slot binds:
+ * the name the provider chain is asked for. *)
+let cred_scheme : value Lazy.t = lazy (scheme_of (keyed_or (empty_map ())))
+
+let cred_id () : string =
+  match Sdk_option.slot_id (Lazy.force cred_scheme) with Some id -> id | None -> ""
+
+(* Where an env or memory store holds a secret: `key.id` as `KEY_ID`. *)
+let env_key (name : string) : string =
+  String.uppercase_ascii (String.map (fun c -> if '.' = c then '_' else c) name)
+
+(* Top-level options with the credential at the option the scheme binds, and
+ * a Basic password where the scheme takes one. *)
+let with_cred ?key ?pass (sdkopts : (string * value) list) : (string * value) list =
+  match bound ?key ?pass (keyed_or (jo sdkopts)) with
+  | Map m -> m.entries
+  | _ -> sdkopts
+
 (* Executed-case count, for the line the lane reads. *)
 let ran = ref 0
 let test (name : string) (f : unit -> unit) : unit =
@@ -66,13 +85,12 @@ let envprefix = "PROJECTENV_TEST_SECRETS_"
 
 (* The DEFAULT client's options, where the generator sets them. *)
 let default_options () : value =
-  at_home (client_options_map (Sdk_client.test_with Noval (at_path (keyed_or (empty_map ())))))
+  at_home (client_options (Sdk_client.test_with Noval (at_path (keyed_or (empty_map ())))))
 
-(* Where the credential travels, as the config says prepare_auth places it,
- * and under the DEFAULT client's auth.name, a header's lower-cased. Read from
- * a default client because a test's `auth: null` leaves no name to read. *)
+(* Where the credential travels, as the scheme these clients send by places
+ * it, and under the DEFAULT client's auth.name, a header's lower-cased. *)
 let credin : string =
-  match getpath_s (at_home (getp (Sdk_config.make_config ()) "options")) "auth.in" with
+  match getpath_s (Lazy.force cred_scheme) "auth.in" with
   | Str s when s <> "" -> s
   | _ -> "header"
 
@@ -186,14 +204,14 @@ let auth_of (r : recorder) (i : int) : value =
   | None -> Noval
 
 (* The value prepare_auth writes for a token, in the form the DEFAULT
- * client's auth gives: under Basic the token is the key half of the encoded
- * pair, and a prefix is space-joined. The query and the cookie take the key
- * as it is. *)
+ * client's scheme gives: under Basic the token is the user half of the
+ * encoded pair, and a prefix is space-joined. The query and the cookie take
+ * the key as it is. *)
 let credential ?(secret = "") (token : string) : string =
   let opts = default_options () in
-  let value = match getpath_s opts "auth.basic" with
-    | Bool true when "header" = credin -> base64_encode (token ^ ":" ^ secret)
-    | _ -> token in
+  let value =
+    if "header" = credin && getp (Lazy.force cred_scheme) "kind" = Str "basic"
+    then base64_encode (token ^ ":" ^ secret) else token in
   match getpath_s opts "auth.prefix" with
   | Str p when p <> "" && "header" = credin -> p ^ " " ^ value
   | _ -> value
@@ -210,7 +228,7 @@ let absent (header : value) : bool = is_nullish header
 (* ---------------------------------------------------------------------- *)
 
 (* A LIVE client with the secrets feature active and the recorder as its
- * transport. `sdkopts` are extra top-level options (apikey, auth, name...). *)
+ * transport. `sdkopts` are extra top-level options (a credential, auth...). *)
 let live ?(sdkopts : (string * value) list = []) ?(base = "http://secrets.test/api")
     (fetch : value) (fopts : (string * value) list) : sdk_client =
   Sdk_client.make (at_path (keyed_or (jo ([
@@ -315,9 +333,9 @@ let memory ?(name = "options2") (values : (string * value) list) : value =
 (* ---------------------------------------------------------------------- *)
 
 let () =
-  test "inactive.apikey_option_behaves_as_before" (fun () ->
+  test "inactive.the_credential_option_behaves_as_before" (fun () ->
       let (r, fetch) = recorder () in
-      let client = inactive ~sdkopts:[("apikey", Str "OPTKEY01"); ("secret", Str "PASS01")] fetch in
+      let client = inactive ~sdkopts:(with_cred ~key:"OPTKEY01" ~pass:"PASS01" []) fetch in
       check "ok" (res_ok (direct client));
       check_int "one call" (List.length (api_calls r)) 1;
       (* THE FEATURE IS INACTIVE HERE, so what reaches the wire is exactly
@@ -326,9 +344,9 @@ let () =
          and not a header. *)
       check "carries OPTKEY01" (credential_is ~secret:"PASS01" (auth_of r 0) "OPTKEY01"));
 
-  test "inactive.no_apikey_no_header" (fun () ->
+  test "inactive.no_credential_option_no_credential" (fun () ->
       let (r, fetch) = recorder () in
-      let client = inactive ~sdkopts:[("auth", Null)] fetch in
+      let client = inactive fetch in
       check "ok" (res_ok (direct client));
       check "no header" (absent (auth_of r 0)));
 
@@ -336,25 +354,25 @@ let () =
   (* the chain                                                              *)
   (* ---------------------------------------------------------------------- *)
 
-  Unix.putenv (envprefix ^ "APIKEY") "ENVKEY01";
+  Unix.putenv (envprefix ^ env_key (cred_id ())) "ENVKEY01";
 
-  test "chain.apikey_option_still_wins" (fun () ->
+  test "chain.the_credential_option_still_wins" (fun () ->
       let (r, fetch) = recorder () in
-      let client = live ~sdkopts:[("apikey", Str "OPTKEY01")] fetch
+      let client = live ~sdkopts:(with_cred ~key:"OPTKEY01" []) fetch
           [("providers", ja [jo [("kind", Str "env"); ("prefix", Str envprefix)]])] in
       check "ok" (res_ok (direct client));
       check "carries OPTKEY01, not ENVKEY01" (credential_is (auth_of r 0) "OPTKEY01"));
 
-  test "chain.omitted_apikey_defers_to_the_chain" (fun () ->
+  test "chain.an_omitted_credential_option_defers_to_the_chain" (fun () ->
       let (r, fetch) = recorder () in
       let client = live fetch
           [("providers", ja [jo [("kind", Str "env"); ("prefix", Str envprefix)]])] in
       check "ok" (res_ok (direct client));
       check "carries ENVKEY01" (credential_is (auth_of r 0) "ENVKEY01"));
 
-  test "chain.explicitly_empty_apikey_defers_to_the_chain" (fun () ->
+  test "chain.an_explicitly_empty_credential_option_defers_to_the_chain" (fun () ->
       let (r, fetch) = recorder () in
-      let client = live ~sdkopts:[("apikey", Str "")] fetch
+      let client = live ~sdkopts:(with_cred ~key:"" []) fetch
           [("providers", ja [jo [("kind", Str "env"); ("prefix", Str envprefix)]])] in
       check "ok" (res_ok (direct client));
       check "carries ENVKEY01" (credential_is (auth_of r 0) "ENVKEY01"));
@@ -366,7 +384,7 @@ let () =
       let client = live fetch [("providers", ja [fn])] in
       check "ok" (res_ok (direct client));
       check "carries CUSTOM01" (credential_is (auth_of r 0) "CUSTOM01");
-      check "asked for the configured secret name" (!names = [Str "apikey"]));
+      check "asked for the configured secret name" (!names = [Str (cred_id ())]));
 
   test "chain.custom_provider_asked_for_the_configured_name" (fun () ->
       let (r, fetch) = recorder () in
@@ -391,7 +409,7 @@ let () =
   test "chain.miss_falls_through_to_the_next_provider" (fun () ->
       let (r, fetch) = recorder () in
       let (fn, _) = custom (fun _ -> Null) in
-      let client = live fetch [("providers", ja [fn; memory [("APIKEY", Str "MEM01")]])] in
+      let client = live fetch [("providers", ja [fn; memory [(env_key (cred_id ()), Str "MEM01")]])] in
       check "ok" (res_ok (direct client));
       check "carries MEM01" (credential_is (auth_of r 0) "MEM01"));
 
@@ -449,7 +467,7 @@ let () =
   test "error.fails_even_though_a_later_provider_has_the_secret" (fun () ->
       let (r, fetch) = recorder () in
       let client = live fetch
-          [("providers", ja [broken "vault unreachable"; memory [("APIKEY", Str "MEM01")]])] in
+          [("providers", ja [broken "vault unreachable"; memory [(env_key (cred_id ()), Str "MEM01")]])] in
       let res = direct client in
       check "refused" (not (res_ok res));
       check "the provider's message" (contains (res_err res) "vault unreachable");
@@ -472,7 +490,7 @@ let () =
       let dir = Filename.get_temp_dir_name () in
       let client = live fetch
           [("providers", ja [jo [("kind", Str "dotenv"); ("file", Str dir)];
-                            memory [("APIKEY", Str "MEM01")]])] in
+                            memory [(env_key (cred_id ()), Str "MEM01")]])] in
       let res = direct client in
       check "refused" (not (res_ok res));
       check ("sekreto's message: " ^ res_err res)
@@ -487,7 +505,7 @@ let () =
   test "gate.a_bare_kind_name_is_refused_not_dropped" (fun () ->
       let (r, fetch) = recorder () in
       let client = live fetch
-          [("providers", ja [Str "hashicorp"; memory [("APIKEY", Str "MEM01")]])] in
+          [("providers", ja [Str "hashicorp"; memory [(env_key (cred_id ()), Str "MEM01")]])] in
       let res = direct client in
       check "refused" (not (res_ok res));
       check ("sekreto's wording: " ^ res_err res)
@@ -497,7 +515,7 @@ let () =
 
   test "gate.a_number_is_refused_not_dropped" (fun () ->
       let (r, fetch) = recorder () in
-      let client = live fetch [("providers", ja [Num 42.; memory [("APIKEY", Str "MEM01")]])] in
+      let client = live fetch [("providers", ja [Num 42.; memory [(env_key (cred_id ()), Str "MEM01")]])] in
       let res = direct client in
       check "refused" (not (res_ok res));
       check "sekreto's wording" (contains (res_err res) "not a provider or a provider spec");
@@ -505,7 +523,7 @@ let () =
 
   test "gate.a_null_hole_does_not_shorten_the_chain" (fun () ->
       let (r, fetch) = recorder () in
-      let client = live fetch [("providers", ja [Null; memory [("APIKEY", Str "MEM01")]])] in
+      let client = live fetch [("providers", ja [Null; memory [(env_key (cred_id ()), Str "MEM01")]])] in
       let res = direct client in
       check "refused" (not (res_ok res));
       check "sekreto's wording" (contains (res_err res) "not a provider or a provider spec");
@@ -522,7 +540,7 @@ let () =
 
   test "gate.an_invalid_secret_name_is_refused_not_skipped" (fun () ->
       let (r, fetch) = recorder () in
-      let client = live ~sdkopts:[("apikey", Str "OPTKEY01")] fetch
+      let client = live ~sdkopts:(with_cred ~key:"OPTKEY01" []) fetch
           [("providers", ja [working "CUSTOM01"]); ("name", Str "not a name!")] in
       let res = direct client in
       check "refused" (not (res_ok res));
@@ -554,35 +572,35 @@ let () =
   (* auth suppression                                                       *)
   (* ---------------------------------------------------------------------- *)
 
-  test "auth.null_suppresses_the_credential_chain_or_no_chain" (fun () ->
+  test "auth.off_suppresses_the_credential_chain_or_no_chain" (fun () ->
       let (r, fetch) = recorder () in
-      let client = live ~sdkopts:[("auth", Null)] fetch
+      let client = live ~sdkopts:[("auth", auth_off ())] fetch
           [("providers", ja [jo [("kind", Str "env"); ("prefix", Str envprefix)]])] in
       check "ok" (res_ok (direct client));
       check_int "one call" (List.length (api_calls r)) 1;
       check "nothing placed, though the chain resolved" (absent (auth_of r 0));
-      (* The suppression survives option validation as a present null. *)
-      check "options.auth survives as a present null"
-        (getprop_raw (at_home (client_options_map client)) "auth" = Null));
+      (* auth.active survives option validation as the caller set it. *)
+      check "auth.active survives as false"
+        (getpath_s (at_home (client_options client)) "auth.active" = Bool false));
 
   test "chain.a_resolved_key_is_placed_as_prepare_auth_places_it" (fun () ->
       let (r, fetch) = recorder () in
-      let client = live ~sdkopts:[("secret", Str "PASS01")] fetch
+      let client = live ~sdkopts:(with_cred ~pass:"PASS01" []) fetch
           [("providers", ja [working "CHAINKEY05"])] in
       check "ok" (res_ok (direct client));
       check "carries CHAINKEY05, the secret kept"
         (credential_is ~secret:"PASS01" (auth_of r 0) "CHAINKEY05"));
 
-  test "auth.null_suppresses_an_explicit_apikey_too" (fun () ->
+  test "auth.off_suppresses_an_explicit_credential_too" (fun () ->
       let (r, fetch) = recorder () in
-      let client = live ~sdkopts:[("auth", Null); ("apikey", Str "OPTKEY01")] fetch
+      let client = live ~sdkopts:(with_cred ~key:"OPTKEY01" [("auth", auth_off ())]) fetch
           [("providers", ja [working "CUSTOM01"])] in
       check "ok" (res_ok (direct client));
       check "nothing placed" (absent (auth_of r 0)));
 
-  test "auth.null_suppresses_on_the_entity_path" (fun () ->
+  test "auth.off_suppresses_on_the_entity_path" (fun () ->
       let (r, fetch) = recorder () in
-      let client = live ~sdkopts:[("auth", Null)] fetch [("providers", ja [working "CUSTOM01"])] in
+      let client = live ~sdkopts:[("auth", auth_off ())] fetch [("providers", ja [working "CUSTOM01"])] in
       (match drive_entity client r with
        | Ok () -> ()
        | Error msg -> failwith ("entity op failed: " ^ msg));
@@ -698,7 +716,7 @@ let () =
       token_server r (fun token ->
           sent := !sent @ [Str token];
           if credential_is ~secret:"PASS01" (Str token) "ACCESS1" then 401 else 200);
-      let client = live ~sdkopts:[("secret", Str "PASS01")] fetch
+      let client = live ~sdkopts:(with_cred ~pass:"PASS01" []) fetch
           [refresh_chain "R1"; ("name", Str "refresh_token"); xchg []] in
       check "ok" (res_ok (direct client));
       check_int "two API calls: the refusal and the retry" (List.length (api_calls r)) 2;
@@ -708,29 +726,35 @@ let () =
       check "the retry carries ACCESS2, the secret kept"
         (credential_is ~secret:"PASS01" (nth 1) "ACCESS2"));
 
-  (* Whichever scheme the client chose, and whatever it says of Basic, the
-   * re-placed token is what prepare_auth places with it as the credential. *)
+  (* Whichever scheme the client chose, Basic or not, the re-placed token is
+   * what prepare_auth places with it as the credential. *)
   test "exchange.a_token_bought_on_a_refusal_is_re_placed_as_prepare_auth_places_it" (fun () ->
-      let auths = [("{}", (fun () -> empty_map ())); ("{basic: true}", (fun () -> jo [("basic", Bool true)]))] in
-      List.iter (fun (what, auth) ->
+      let name_of s = match getpath_s s "auth.name" with Str n -> n | _ -> "" in
+      let placement s = match getpath_s s "auth.in" with Str i when i <> "" -> i | _ -> "header" in
+      let schemes = match getp (Sdk_config.make_config ()) "schemes" with List r -> !r | _ -> [] in
+      let alike = List.filter (fun s ->
+          getp s "kind" <> Str "hmac" && placement s = credin
+          && name_of s = name_of (Lazy.force cred_scheme)) schemes in
+      List.iter (fun scheme ->
+          let what = stringify (getp scheme "name") in
+          let auth () = jo [("scheme", getp scheme "name")] in
           let (r, fetch) = recorder () in
           let sent = ref [] in
           token_server r (fun token ->
               sent := !sent @ [Str token];
               if 1 = List.length !sent then 401 else 200);
-          let sdkopts () = [("secret", Str "PASS01"); ("auth", auth ())] in
-          let client = live ~sdkopts:(sdkopts ()) fetch
+          let client = live ~sdkopts:(with_cred ~pass:"PASS01" [("auth", auth ())]) fetch
               [refresh_chain "R1"; ("name", Str "refresh_token"); xchg []] in
           ignore (direct client);
-          let fd = Sdk_client.prepare
-              (Sdk_client.test_with Noval (at_path (keyed_or (jo (("apikey", Str "ACCESS2") :: sdkopts ())))))
+          let held = with_cred ~key:"ACCESS2" ~pass:"PASS01" [("auth", auth ())] in
+          let fd = Sdk_client.prepare (Sdk_client.test_with Noval (at_path (jo held)))
               (jo [("path", Str "/")]) in
           let expected = placed (match getp fd "url" with Str u -> u | _ -> "") (getp fd "headers") in
-          check ("auth " ^ what ^ ": the re-placed token differs from prepare_auth's")
+          check ("scheme " ^ what ^ ": the re-placed token differs from prepare_auth's")
             (veq (match List.nth_opt !sent 1 with Some v -> v | None -> Noval) expected))
-        auths;
+        alike;
       Printf.printf "secrets: re-placed %d bought token(s) in the %s as prepareAuth places one\n"
-        (List.length auths) credin);
+        (List.length alike) credin);
 
   (* The refresh grant renews a token past its expires_in before it is sent,
    * as the client grant does, and keeps one still in its life. *)
@@ -791,9 +815,10 @@ let () =
             match live spare [refresh_chain "R1"; ("name", Str "refresh_token");
                               xchg [("url", Str b)]] with
             | _ -> ""
-            | exception Struct_error m -> m in
+            | exception Sdk_error_exc e -> e.err_code ^ ": " ^ e.err_msg in
           check ("exchange.url " ^ b ^ " was not refused at construction: " ^ message)
-            (contains message "feature.secrets" && contains message ("url:" ^ b))) bad;
+            (starts_with message "options_invalid: " && contains message "feature.secrets"
+             && contains message ("url:" ^ b))) bad;
       Printf.printf "secrets: exchange.url bought %d token(s) at its endpoint, and construction refused %d url(s)\n"
         (List.length (token_calls r)) (List.length bad));
 
@@ -818,15 +843,16 @@ let () =
   test "exchange.refresh_option_seats_first_as_the_explicit_credential" (fun () ->
       let (r, fetch) = recorder () in
       token_server r (fun _ -> 200);
-      let client = live fetch [refresh_chain "R2"; ("name", Str "refresh_token"); xchg [("refresh", Str "R1")]] in
+      let client = live ~sdkopts:[("refresh", Str "R1")] fetch
+          [refresh_chain "R2"; ("name", Str "refresh_token"); xchg []] in
       check "ok" (res_ok (direct client));
       check "the explicit refresh token was spent, not the chain's"
         (getp (body_of (List.hd (token_calls r))) "refresh_token" = Str "R1"));
 
-  test "exchange.a_held_apikey_is_spent_before_anything_is_bought" (fun () ->
+  test "exchange.a_held_credential_is_spent_before_anything_is_bought" (fun () ->
       let (r, fetch) = recorder () in
       token_server r (fun _ -> 200);
-      let client = live ~sdkopts:[("apikey", Str "HELD01")] fetch
+      let client = live ~sdkopts:(with_cred ~key:"HELD01" []) fetch
           [refresh_chain "R1"; ("name", Str "refresh_token"); xchg []] in
       check "ok" (res_ok (direct client));
       check_int "nothing bought" (List.length (token_calls r)) 0;
@@ -940,8 +966,9 @@ let () =
           let base = "http://127.0.0.1:" ^ string_of_int oport ^ "/api" in
           let client = Sdk_client.make (at_path (keyed_or (jo [
               ("base", Str base);
+              ("refresh", Str "REFRESH01");
               ("feature", jo [("secrets", jo [("active", Bool true); ("name", Str "refresh_token");
-                                              xchg [("refresh", Str "REFRESH01")]])])]))) in
+                                              xchg []])])]))) in
           let message = res_err (direct client) in
           let stop = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
           (try
@@ -971,7 +998,8 @@ let () =
                 ("headers", jo [("location", Str location)]); ("body", Str "");
                 ("json", json_thunk Noval)]);
         let base = "http://secrets.test/api" in
-        let client = live ~base fetch [("name", Str "refresh_token"); xchg [("refresh", Str "REFRESH01")]] in
+        let client = live ~sdkopts:[("refresh", Str "REFRESH01")] ~base fetch
+            [("name", Str "refresh_token"); xchg []] in
         let message = res_err (direct client) in
         let want = "token exchange failed: " ^ string_of_int status ^ " from " ^ base ^ "/auth/token" in
         let calls = !(r.calls) in
@@ -1023,9 +1051,8 @@ let () =
               else if api url then ok200 (jo [("id", Str "r01")])
               else if on_origin url then ok200 (jo [("access_token", Str "MOVED01")])
               else ok200 (jo [("access_token", Str "ELSEWHERE01")]));
-          let client = live ~base fetch [("name", Str "refresh_token");
-                                         xchg [("refresh", Str "REFRESH01");
-                                               ("redirect", Str "same-origin")]] in
+          let client = live ~sdkopts:[("refresh", Str "REFRESH01")] ~base fetch
+              [("name", Str "refresh_token"); xchg [("redirect", Str "same-origin")]] in
           let res = direct client in
           let message = res_err res in
           let asked = List.filter (fun c -> not (api (url_of c))) !(r.calls) in
@@ -1114,8 +1141,8 @@ let () =
           | Str "client.id" -> Str clientid
           | Str "client.secret" -> Str clientsecret
           | _ -> Null) in
-      let grant_opts extra =
-        [("providers", ja [store]); xchg (("grant", Str "client_credentials") :: extra)] in
+      let grant_opts () =
+        [("providers", ja [store]); xchg [("grant", Str "client_credentials")]] in
       (* The token endpoint answers ACCESS0<k> to the k-th purchase, stating
        * `expires` when set and answering 500 from purchase `fail`; the API
        * answers `api` of its call number. *)
@@ -1146,7 +1173,8 @@ let () =
       let (r, fetch) = recorder () in
       serve r (fun _ -> 200);
       check "grant: ok"
-        (res_ok (direct (live fetch (grant_opts [("scope", Str "payments:read accounts")]))));
+        (res_ok (direct (live ~sdkopts:[("client", jo [("scope", Str "payments:read accounts")])]
+                           fetch (grant_opts ()))));
       check_int "grant: one purchase" (List.length (token_calls r)) 1;
       granted r (grant ^ "&scope=payments%3Aread+accounts") pair "grant: with a scope";
       check_int "grant: one API call" (List.length (api_calls r)) 1;
@@ -1154,7 +1182,7 @@ let () =
 
       let (r, fetch) = recorder () in
       serve ~expires:3600. r (fun _ -> 200);
-      let client = live fetch (grant_opts []) in
+      let client = live fetch (grant_opts ()) in
       ignore (direct client);
       ignore (direct client);
       check_int "grant: a token still in its life is not rebought" (List.length (token_calls r)) 1;
@@ -1163,13 +1191,14 @@ let () =
 
       let (r, fetch) = recorder () in
       serve r (fun _ -> 200);
-      ignore (direct (live fetch (grant_opts [("clientid", Str "EXPLICITID01");
-                                              ("clientsecret", Str "EXPLICITSECRET01")])));
+      ignore (direct (live ~sdkopts:[("client", jo [("id", Str "EXPLICITID01");
+                                                    ("secret", Str "EXPLICITSECRET01")])]
+                        fetch (grant_opts ())));
       granted r grant "EXPLICITID01:EXPLICITSECRET01" "grant: explicit client credentials win";
 
       let (r, fetch) = recorder () in
       serve r (fun n -> if 1 = n then 401 else 200);
-      check "grant 401: the retried request succeeds" (res_ok (direct (live fetch (grant_opts []))));
+      check "grant 401: the retried request succeeds" (res_ok (direct (live fetch (grant_opts ()))));
       check_int "grant 401: a second purchase" (List.length (token_calls r)) 2;
       granted r grant pair "grant 401: the purchases";
       check_int "grant 401: the request was retried" (List.length (api_calls r)) 2;
@@ -1178,7 +1207,7 @@ let () =
 
       let (r, fetch) = recorder () in
       serve ~expires:1. r (fun _ -> 200);
-      let client = live fetch (grant_opts []) in
+      let client = live fetch (grant_opts ()) in
       ignore (direct client);
       let before = List.length (token_calls r) in
       Unix.sleepf 1.1;
@@ -1197,7 +1226,8 @@ let () =
                                     xchg [("grant", Str "client_credentials")]]) in
       check "grant: no client credentials fails the request" (not (res_ok res));
       check ("grant: with the feature's message: " ^ res_err res)
-        (contains (res_err res) "no client credentials: the provider chain has no 'client.id'");
+        (contains (res_err res) ("no client credentials: the provider chain has no 'client.id', and "
+                                 ^ Sdk_option.path "client.id" ^ " is unset"));
       check_int "grant: nothing went out" (List.length !(r.calls)) 0;
 
       (* No system.fetch: a supplied one is the caller's, and is not guarded.
@@ -1207,7 +1237,7 @@ let () =
       Unix.putenv "VOXGIG_GETONLY_GUARD" "TRUE";
       let res = direct (Sdk_client.make (at_path (keyed_or (jo [
           ("base", Str "http://127.0.0.1:9/api");
-          ("feature", jo [("secrets", jo (("active", Bool true) :: grant_opts []))])])))) in
+          ("feature", jo [("secrets", jo (("active", Bool true) :: grant_opts ()))])])))) in
       Unix.putenv "VOXGIG_GETONLY_GUARD" prior;
       check ("grant: a GET-only run refuses the purchase before anything is sent: " ^ res_err res)
         (not (res_ok res)
@@ -1218,13 +1248,13 @@ let () =
        * answer. Then the first purchase fails. *)
       let (r, fetch) = recorder () in
       serve ~fail:2 r (fun _ -> 401);
-      let client = live fetch (grant_opts []) in
+      let client = live fetch (grant_opts ()) in
       let failed = direct client in
       check_int "grant: bought, then the second purchase failed" (List.length (token_calls r)) 2;
       check "grant: the refusal is the answer" (not (res_ok failed));
       let (rb, brokenfetch) = recorder () in
       serve ~fail:1 rb (fun _ -> 200);
-      let broken = direct (live brokenfetch (grant_opts [])) in
+      let broken = direct (live brokenfetch (grant_opts ())) in
       check "grant: a failed first purchase is the error"
         (not (res_ok broken) && contains (res_err broken) "token exchange failed: 500");
 
@@ -1232,7 +1262,7 @@ let () =
       let rootctx = match client.cl_rootctx with Some c -> c | None -> failwith "no root context" in
       let cleaned = (cu rootctx).u_clean rootctx
           (Str ("id " ^ clientid ^ ", secret " ^ clientsecret ^ ", basic " ^ basic)) in
-      let surfaces = [ stringify (client_options_map client); stringify failed; stringify broken;
+      let surfaces = [ stringify (client_options client); stringify failed; stringify broken;
                        res_err broken; stringify cleaned ] in
       let leaks = List.length (List.filter (fun s ->
           List.exists (contains s) [clientid; clientsecret; basic]) surfaces) in
@@ -1269,7 +1299,7 @@ let () =
         (r, bare msg) in
       let seen = Array.make 3 0 in
 
-      let (r, ok) = refused [("providers", ja [memory [("APIKEY", Str "BAREKEY01")]])] in
+      let (r, ok) = refused [("providers", ja [memory [(env_key (cred_id ()), Str "BAREKEY01")]])] in
       check "resolved: the chain's key was sent" (credential_is (auth_of r 0) "BAREKEY01");
       if ok then seen.(0) <- seen.(0) + 1;
 
@@ -1287,11 +1317,12 @@ let () =
       Printf.printf "secrets: 401 bare with a resolved credential: %d, after a purchase: %d, with none: %d\n"
         seen.(0) seen.(1) seen.(2))
 
-(* Off by the config where it declares no auth, else by `auth: null`: either
- * way the feature places no credential, buys no token and retries nothing. *)
+(* Off by the config where it declares no auth, else by `auth.active: false`:
+ * either way the feature places no credential, buys no token and retries
+ * nothing. *)
 let () =
   Testutil.test "secrets.auth_off.places_no_credential_and_buys_no_token" (fun () ->
-      let off = if places_credential then [("auth", Null)] else [] in
+      let off = if places_credential then [("auth", auth_off ())] else [] in
       let secrets = ["OFFKEY01"; "OFFKEY02"; "OFFREFRESH01"; "ACCESS01"] in
       (* The credential prepare_auth places, or a header or the URL holding a secret. *)
       let carries (c : value) : bool =
@@ -1318,7 +1349,7 @@ let () =
           sent := !sent @ api_calls r;
           bought := !bought + List.length (token_calls r))
         [ ("a key the chain resolves", [], [("providers", ja [working "OFFKEY01"])], 200);
-          ("an explicit apikey", [("apikey", Str "OFFKEY02")], [], 200);
+          ("an explicit credential", with_cred ~key:"OFFKEY02" [], [], 200);
           ("a refusal", [], [refresh; ("name", Str "refresh_token");
                              ("exchange", jo [("active", Bool true)])], 401) ];
       Printf.printf "secrets: auth off by %s: %d request(s), %d credential(s), %d token(s)\n"

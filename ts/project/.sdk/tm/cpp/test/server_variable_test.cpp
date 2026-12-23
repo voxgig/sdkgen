@@ -1,5 +1,5 @@
-// ProjectName SDK - a templated base URL takes each {name} from the `server`
-// option. A missing or empty value fails construction; test mode fills in
+// ProjectName SDK - a templated base URL takes each {name} from the
+// `server.variable` option. A missing or empty value fails construction; test mode fills in
 // test-<name>.
 
 #include "harness.hpp"
@@ -10,15 +10,15 @@ using namespace sdk;
 static const std::string BASE = "https://api.example.test/bot{zzvar}";
 
 static Value baseOf(const std::shared_ptr<ProjectNameSDK>& client) {
-  return getp(sdktest::atHome(client->optionsMap()), "base");
+  return getp(sdktest::atHome(client->options()), "base");
 }
 
 static void a_missing_or_empty_value_fails_construction() {
-  for (const Value& server : {vmap(), vmap({{"zzvar", Value("")}})}) {
+  for (const Value& server : {vmap(), vmap({{"variable", vmap({{"zzvar", Value("")}})}})}) {
     SdkErrorPtr err;
     try {
       std::make_shared<ProjectNameSDK>(sdktest::atPath(vmap({{"base", Value(BASE)}, {"server", server},
-                                                             {"auth", Value(nullptr)}})));
+                                                             {"auth", vmap({{"active", Value(false)}})}})));
     } catch (const SdkErrorPtr& e) {
       err = e;
     }
@@ -33,7 +33,8 @@ static void a_missing_or_empty_value_fails_construction() {
 
 static void a_server_value_fills_the_base() {
   auto client = std::make_shared<ProjectNameSDK>(sdktest::atPath(vmap({
-    {"base", Value(BASE)}, {"server", vmap({{"zzvar", Value("T1")}})}, {"auth", Value(nullptr)},
+    {"base", Value(BASE)}, {"server", vmap({{"variable", vmap({{"zzvar", Value("T1")}})}})},
+    {"auth", vmap({{"active", Value(false)}})},
   })));
   ASSERT_EQ_VAL(baseOf(client), Value("https://api.example.test/botT1"), "a server value fills the base");
 }

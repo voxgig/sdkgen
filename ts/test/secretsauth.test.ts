@@ -92,7 +92,7 @@ const SUITES: Record<string, Suite> = {
     file: 'perl/t/feature/secrets/secrets.t',
     gate: /^if \(!exists ProjectNameTestRunner::at_home\(ProjectNameConfig::make_config\(\)->\{options\} \/\/ \{\}\)->\{auth\}\) \{\s*auth_off\('config'\);\s*SKIP: \{\s*skip\("[^"]+", 1\);\s*\}\s*done_testing;\s*exit 0;\s*\}/m,
     before: /^(SKIP: )?\{$|^subtest\b/m,
-    whole: (src) => 1 === count(src, /^auth_off\('option', 'auth' => undef\);$/gm)
+    whole: (src) => 1 === count(src, /^auth_off\('option', 'auth' => \{ 'active' => 0 \}\);$/gm)
       ? null : 'the auth-off case does not run where the config declares auth',
   },
   java: {
@@ -134,7 +134,7 @@ const SUITES: Record<string, Suite> = {
   },
   rust: {
     file: 'rust/tests/feature/secrets/main.rs',
-    gate: /fn skipped_without_auth\(\) -> bool \{\s*if declares_auth\(\) && keyed\(Value::Noval\)\.is_none\(\) \{\s*println!\("SKIP secrets: \{\}", UNKEYED\);\s*return true;\s*\}\s*if declares_auth\(\) \{\s*return false;\s*\}\s*println!\("SKIP secrets: [^"]+"\);\s*true\s*\}\s*fn declares_auth\(\) -> bool \{\s*matches!\(getp\(&at_home\(&getp\(&RUSTCRATE::make_config\(\), "options"\)\), "auth"\), Value::Map\(_\)\)\s*\}/,
+    gate: /fn skipped_without_auth\(\) -> bool \{\s*if declares_auth\(\) && keyed\(&Value::empty_map\(\), &PLACING\)\.is_none\(\) \{\s*println!\("SKIP secrets: \{\}", UNKEYED\);\s*return true;\s*\}\s*if declares_auth\(\) \{\s*return false;\s*\}\s*println!\("SKIP secrets: [^"]+"\);\s*true\s*\}\s*fn declares_auth\(\) -> bool \{\s*matches!\(getp\(&at_home\(&getp\(&RUSTCRATE::make_config\(\), "options"\)\), "auth"\), Value::Map\(_\)\)\s*\}/,
     each: {
       test: /^#\[test\]\nfn (?!auth_off_)/gm,
       guarded: /^#\[test\]\nfn \w+\(\) \{\n {4}if skipped_without_auth\(\) \{\n {8}return;\n {4}\}\n/gm,

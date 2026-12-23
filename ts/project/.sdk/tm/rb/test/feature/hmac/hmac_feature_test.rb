@@ -16,7 +16,7 @@ require_relative "../../runner"
 class HmacFeatureTest < Minitest::Test
   # The vendor's published example request, and the same request as a POST.
   VENDOR = {
-    "apikey" => "api_0c169931aa624727a6d7202ab1e9d320",
+    "id" => "api_0c169931aa624727a6d7202ab1e9d320",
     "secret" => "6bf6b48e1794489598bbef89aab69948",
     "nonce" => "42bb8a1624ce4273adf2f81a3af564386b91512a71f74cf6b2766edaa0d70e67",
     "now" => 1664932648,
@@ -94,7 +94,7 @@ class HmacFeatureTest < Minitest::Test
 
   # A client of the hmac scheme, in test mode unless told otherwise, whose
   # transport records what it is sent and answers with the statuses given.
-  def client(feature: nil, statuses: nil, seam: nil, test: true, apikey: nil, secret: nil)
+  def client(feature: nil, statuses: nil, seam: nil, test: true, id: nil, secret: nil)
     sent = []
     statuses ||= [200]
     lock = Mutex.new
@@ -112,14 +112,22 @@ class HmacFeatureTest < Minitest::Test
       seam.nil? ? { "now" => VENDOR["now"], "nonce" => VENDOR["nonce"] } : seam)
     sdk = ProjectNameSDK.new(ProjectNameTestRunner.at_path({
       "test" => { "active" => test },
-      "apikey" => apikey.nil? ? VENDOR["apikey"] : apikey,
-      "secret" => secret.nil? ? VENDOR["secret"] : secret,
-      "base" => VENDOR["base"], "prefix" => "", "suffix" => "",
+      "base" => VENDOR["base"], "path" => { "prefix" => "", "suffix" => "" },
       "auth" => { "scheme" => SCHEME.nil? ? nil : SCHEME["name"] },
       "system" => system,
-      "feature" => feature.nil? ? { "hmac" => { "active" => true } } : feature,
-    }))
+      "feature" => unmocked(feature.nil? ? { "hmac" => { "active" => true } } : feature),
+    }.merge(ProjectNameTestRunner.credential(id.nil? ? VENDOR["id"] : id,
+      secret.nil? ? VENDOR["secret"] : secret, SCHEME))))
     [sdk, sent]
+  end
+
+  # Test mode answers from the mock unless the test feature is switched off,
+  # as these clients' own transport must answer.
+  def unmocked(feature)
+    carried = ProjectNameConfig.shared_config["feature"]
+    return feature unless carried.is_a?(Hash) && carried.key?("test")
+    return feature + [{ "name" => "test", "active" => false }] if feature.is_a?(Array)
+    { "test" => { "active" => false } }.merge(feature)
   end
 
   def signed(sdk)
@@ -181,11 +189,10 @@ class HmacFeatureTest < Minitest::Test
   def live_client(base)
     ProjectNameSDK.new(ProjectNameTestRunner.at_path({
       "test" => { "active" => false },
-      "apikey" => VENDOR["apikey"], "secret" => VENDOR["secret"],
-      "base" => base, "prefix" => "", "suffix" => "",
+      "base" => base, "path" => { "prefix" => "", "suffix" => "" },
       "auth" => { "scheme" => SCHEME["name"] },
       "feature" => { "hmac" => { "active" => true } },
-    }))
+    }.merge(ProjectNameTestRunner.credential(VENDOR["id"], VENDOR["secret"], SCHEME))))
   end
 
   OPS = %w[create list load patch remove update].freeze
@@ -295,7 +302,7 @@ class HmacFeatureTest < Minitest::Test
 
   def test_a_retry_is_signed_afresh_wherever_hmac_is_activated
     skip_unless(NO_SCHEME || without("retry"))
-    retry_feature = { "name" => "retry", "active" => true, "minDelay" => 1, "jitter" => false }
+    retry_feature = { "name" => "retry", "active" => true, "delay" => { "min" => 1 }, "jitter" => false }
     signer = { "name" => "hmac", "active" => true }
     [[signer, retry_feature], [retry_feature, signer]].each do |feature|
       sdk, sent = client(feature: feature, statuses: [503, 200], seam: { "now" => VENDOR["now"] })
@@ -348,7 +355,7 @@ class HmacFeatureTest < Minitest::Test
     skip("no write of this SDK completes against a plain 200") if write.nil?
     sdk, sent = client(statuses: [503, 200], seam: { "now" => VENDOR["now"] }, feature: [
       { "name" => "idempotency", "active" => true },
-      { "name" => "retry", "active" => true, "minDelay" => 1, "jitter" => false },
+      { "name" => "retry", "active" => true, "delay" => { "min" => 1 }, "jitter" => false },
       { "name" => "hmac", "active" => true },
     ])
     write.call(sdk)
@@ -399,7 +406,7 @@ class HmacFeatureTest < Minitest::Test
 
   def test_a_test_client_without_its_credentials_is_sent_unsigned
     skip_unless(NO_SCHEME)
-    sdk, sent = client(apikey: "", secret: "")
+    sdk, sent = client(id: "", secret: "")
     assert_equal true, sdk.direct({ "method" => "GET", "path" => VENDOR["path"] })["ok"]
     refute sent[0]["headers"].key?(SCHEME["hmac"]["header"])
     assert_equal({ "signed" => 0, "refused" => 0 }, signed(sdk))
@@ -416,7 +423,7 @@ class HmacFeatureTest < Minitest::Test
 
   def test_neither_a_credential_nor_a_signature_reaches_a_diagnostic
     skip_unless(NO_SCHEME)
-    canary = { "apikey" => "CANARY-ID-r4t7y1u3i9", "secret" => "CANARY-SECRET-o2p5a8s1d4" }
+    canary = { "id" => "CANARY-ID-r4t7y1u3i9", "secret" => "CANARY-SECRET-o2p5a8s1d4" }
     forms = canary.values.flat_map do |v|
       [v, Base64.strict_encode64(v), ERB::Util.url_encode(v)]
     end
@@ -424,13 +431,13 @@ class HmacFeatureTest < Minitest::Test
 
     feature = { "hmac" => { "active" => true } }
     feature["log"] = { "active" => true, "logger" => sink } if without("log").nil?
-    feature["debug"] = { "active" => true, "trace" => true, "onEntry" => sink.to_proc } if without("debug").nil?
+    feature["debug"] = { "active" => true, "trace" => true, "sink" => sink.to_proc } if without("debug").nil?
     feature["audit"] = { "active" => true, "sink" => sink.to_proc } if without("audit").nil?
     feature["telemetry"] = { "active" => true, "exporter" => sink.to_proc } if without("telemetry").nil?
 
     # Each call is answered once with success and once with a failure.
     op = usable_op
-    sdk, sent = client(apikey: canary["apikey"], secret: canary["secret"], feature: feature,
+    sdk, sent = client(id: canary["id"], secret: canary["secret"], feature: feature,
                        statuses: [200, 401, 200, 401])
     results = []
     (op.nil? ? [] : [op, op]).each do |call|

@@ -30,11 +30,10 @@ pub const NewResult = union(enum) {
 
 pub const ProjectNameSDK = struct {
     mode: []const u8 = "live",
-    // A copy of the options: no request reads it, so a write into it changes none.
-    options: Value = .{ .null = {} },
     // The options as make_options resolved them, whose maps the option table
-    // shares. A field, not a private value, since zig has none: the uppercase
-    // letter keeps it out of every entity accessor's reach, as with sdkUtility.
+    // shares, and which options() copies. zig has no private field, so
+    // nothing stops a write here: the uppercase letter keeps it out of every
+    // entity accessor's reach, as with sdkUtility.
     sdkOptions: Value = .{ .null = {} },
     // NOT named `utility`, and NOT a name `zigVarName` can produce.
     //
@@ -59,8 +58,8 @@ pub const ProjectNameSDK = struct {
     // follows itself.
     hopSigner: ?types.Fetcher = null,
 
-    pub fn new(options: Value) NewResult {
-        return new_with(options, &.{});
+    pub fn new(options_in: Value) NewResult {
+        return new_with(options_in, &.{});
     }
 
     // The `extend` seam, in zig's spelling. go/ts/py read live Feature
@@ -75,11 +74,10 @@ pub const ProjectNameSDK = struct {
     // purchases) by probing the config first; here the seam itself keeps the
     // set to one feature per name, so a suite can always hand in the feature
     // it needs and hold in any generated tree.
-    pub fn new_with(options: Value, extend: []const Feature) NewResult {
+    pub fn new_with(options_in: Value, extend: []const Feature) NewResult {
         const sdk = h.A().create(ProjectNameSDK) catch unreachable;
         sdk.* = .{
             .mode = "live",
-            .options = h.vnull(),
             .sdkUtility = Utility.new(),
             .features = .empty,
             .rootctx = null,
@@ -93,7 +91,7 @@ pub const ProjectNameSDK = struct {
             .client = sdk,
             .utility = sdk.sdkUtility,
             .config = cfg,
-            .options = options,
+            .options = options_in,
             .shared = h.omap(),
         }, null);
 
@@ -105,7 +103,6 @@ pub const ProjectNameSDK = struct {
 
         const opts = sdk.sdkUtility.make_options(rootctx) catch return .{ .err = rootctx.take_err().? };
         sdk.sdkOptions = opts;
-        sdk.options = h.clone(opts);
 
         if (h.veq(option.feature_option(rootctx, "test", "active"), h.vbool(true))) {
             sdk.mode = "test";
@@ -194,7 +191,7 @@ pub const ProjectNameSDK = struct {
         return if (active == .bool) active.bool else f.active();
     }
 
-    pub fn options_map(self: *ProjectNameSDK) Value {
+    pub fn options(self: *ProjectNameSDK) Value {
         return h.clone(self.sdkOptions);
     }
 
@@ -238,10 +235,7 @@ pub const ProjectNameSDK = struct {
 
         // The root context holds the failure, where direct() reads it.
         if (!option.allows(option.held(ctx, &option.DERIVED.allowmethod), method)) {
-            const shown: []const u8 = switch (option.held(ctx, option.entry("allow.method"))) {
-                .string => |text| text,
-                else => "",
-            };
+            const shown = option.listed(option.held(ctx, option.entry("allow.method")));
             return self.get_root_ctx().fail("spec_method_allow", std.fmt.allocPrint(h.A(), "Method \"{s}\" not allowed by SDK option {s} value: \"{s}\"", .{ method, option.path("allow.method"), shown }) catch "");
         }
 
@@ -311,10 +305,7 @@ pub const ProjectNameSDK = struct {
     }
 
     fn op_denied(self: *ProjectNameSDK, op: []const u8) Value {
-        const allow: []const u8 = switch (option.held(self.get_root_ctx(), option.entry("allow.op"))) {
-            .string => |s| s,
-            else => "",
-        };
+        const allow = option.listed(option.held(self.get_root_ctx(), option.entry("allow.op")));
         const msg = std.fmt.allocPrint(h.A(), "ProjectNameSDK: {s}: operation not allowed by" ++
             " SDK option {s} value: \"{s}\"", .{ op, option.path("allow.op"), allow }) catch "";
         return h.jo(&.{

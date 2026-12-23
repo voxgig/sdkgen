@@ -21,6 +21,8 @@ class ProjectNameContext implements \JsonSerializable
     public array $meta;
     public ?array $config;
     public ?array $entopts;
+    // An array is a value, so a write here, or a map assigned here, changes
+    // nothing a built client reads: its option table and its own map.
     public ?array $options;
     // Each option read once by make_options, by slot: the client's own, inherited.
     public ?array $optable = null;

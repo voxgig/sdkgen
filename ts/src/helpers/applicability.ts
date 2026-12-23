@@ -18,7 +18,8 @@ function tags(val: any): string[] {
     return []
   }
 
-  return Object.keys(val).filter((name: string) => true === val[name])
+  // A number is the version of what the tag names, as `option: 5`.
+  return Object.keys(val).filter((name: string) => true === val[name] || 'number' === typeof val[name])
 }
 
 
@@ -95,24 +96,41 @@ function targetFeatures(model: any, target: any): Record<string, any> {
 }
 
 
-const shipped = new Map<string, string[]>()
+const shipped = new Map<string, Record<string, any>>()
 
-// The tags this package's own copy of a target provides; a project's older
-// copy of the same target may lack them.
-function shippedProvides(origin: string): string[] {
+// What this package's own copy of a target provides; a project's older copy
+// of the same target may lack it.
+function shippedProvidesMap(origin: string): Record<string, any> {
   if (!shipped.has(origin)) {
     const path = definitionPathAny(Fs, scaffoldFolder(), 'target', origin)
-    let provides: string[] = []
+    let provides: Record<string, any> = {}
     if (Fs.existsSync(path)) {
       const errs: any[] = []
       const model = new Aontu().generate(migrateIncludes(Fs.readFileSync(path, 'utf8')), { path, errs })
-      if (0 === errs.length) {
-        provides = tags(model?.main?.[KIT]?.target?.[origin]?.provides)
+      const own = model?.main?.[KIT]?.target?.[origin]?.provides
+      if (0 === errs.length && null != own && 'object' === typeof own) {
+        provides = own
       }
     }
     shipped.set(origin, provides)
   }
-  return shipped.get(origin) as string[]
+  return shipped.get(origin) as Record<string, any>
+}
+
+
+function shippedProvides(origin: string): string[] {
+  return tags(shippedProvidesMap(origin))
+}
+
+
+function shippedOption(origin: string): any {
+  return shippedProvidesMap(origin).option
+}
+
+
+// Whether this package ships a target of the name.
+function shipsTarget(name: string): boolean {
+  return Fs.existsSync(definitionPathAny(Fs, scaffoldFolder(), 'target', name))
 }
 
 
@@ -138,7 +156,9 @@ export {
   carries,
   featureApplies,
   providedBy,
+  shippedOption,
   shippedProvides,
+  shipsTarget,
   targetFeatures,
   tags as featureTags,
   unknownTags,

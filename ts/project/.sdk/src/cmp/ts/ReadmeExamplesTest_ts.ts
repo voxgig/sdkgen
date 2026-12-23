@@ -56,9 +56,9 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
   // The examples of an SDK with the binary feature turn it on.
   const sdkopts = featureDocs(model, target).some((f: any) => 'binary' === f.name) ?
     jsObject(optionPairs(model, [['feature.binary.active', 'true']])) : 'undefined'
-  const auth = optionPath(model, 'auth')
-  const credhint = null == auth ? '\'Pass the credential it names.\'' :
-    '\'Pass the credential it names, or ' + auth + ': null for a client that calls only \' +\n' +
+  const authActive = optionPath(model, 'auth.active')
+  const credhint = null == authActive ? '\'Pass the credential it names.\'' :
+    '\'Pass the credential it names, or set ' + authActive + ' to false for a client that calls only \' +\n' +
     '      \'operations needing none.\''
   const kit = model.main[KIT]
   const credentials = [...new Set([fact(kit, 'auth'), ...fact(kit, 'schemes')]

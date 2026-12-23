@@ -194,7 +194,7 @@ final class BinaryHardening {
     Map<String, Object> binary = new LinkedHashMap<>(opts);
     binary.put("active", true);
     Map<String, Object> options = new LinkedHashMap<>();
-    options.put("auth", null);
+    options.put("auth", new LinkedHashMap<>(Map.of("active", false)));
     options.putAll(sdkopts);
     options.put("base", base);
     Map<String, Object> features = new LinkedHashMap<>();
@@ -455,9 +455,9 @@ final class BinaryHardening {
             if (BinaryTest.has("stream")) {
               for (Object bad : new Object[] {-1, Double.NaN, Double.POSITIVE_INFINITY, 1.5}) {
                 Scripted s = new Scripted((u, d, n) -> answer(200, typed(read), FILE));
-                InputStream reader = new BinaryTest.H(via(s, map("maxBytes", bad)), read)
+                InputStream reader = new BinaryTest.H(via(s, map("size", map("max", bad))), read)
                     .stream(null, null);
-                assertEquals(FILE.length, readAll(reader).length, "maxBytes " + bad);
+                assertEquals(FILE.length, readAll(reader).length, "size.max " + bad);
               }
             }
             Scripted s = new Scripted((u, d, n) -> answer(200, typed(read), FILE));
@@ -606,7 +606,7 @@ final class BinaryHardening {
             Scripted required = new Scripted((u, d, n) -> answer(200, typed(read,
                 "content-encoding", "gzip", digests[0], digests[1], digests[2], digests[3]), FILE));
             assertEquals("binary_digest_required", BinaryTest.refused(() -> new BinaryTest.H(
-                via(required, map("identity", false, "requireDigest", true)), read)
+                via(required, map("identity", false, "digest", map("required", true))), read)
                 .bytes(null, null)).code);
             for (String listed : List.of("identity, identity", " IDENTITY ,identity")) {
               Scripted t = new Scripted((u, d, n) -> answer(200, typed(read, "content-encoding",

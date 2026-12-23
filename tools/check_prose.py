@@ -137,6 +137,7 @@ REQUIRED_PAGES = (
     "docs/reference/features.md",
     "docs/reference/hooks.md",
     "docs/reference/model.md",
+    "docs/reference/option-migration.md",
     "docs/reference/project-layout.md",
     "docs/reference/station-errors.md",
     "docs/reference/typed-models.md",

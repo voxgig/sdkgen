@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, entityIdField, entityDataIdField, pickExampleEntity, exampleVarName, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar, optionPairs, optionPath, serverVariableOption, stringLiteral } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, entityIdField, entityDataIdField, pickExampleEntity, exampleVarName, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar, credentialIds, optionPairs, optionPath, serverVariableOption, stringLiteral } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -96,9 +96,10 @@ ${stateDataLine}
   const authBasic = authActive && fact(model.main[KIT], 'auth').secret
   // A client built over a templated URL needs the variables it has no default for.
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const [credId, secretId] = credentialIds(model)
   const needs: [string, any][] = [
-    ...(authActive ? [['apikey', `'...'`] as [string, any]] : []),
-    ...(authBasic ? [['password', `'...'`] as [string, any]] : []),
+    ...(authActive && null != credId ? [[credId, `'...'`] as [string, any]] : []),
+    ...(authBasic && null != secretId ? [[secretId, `'...'`] as [string, any]] : []),
     ...(0 === svars.length ? [] :
       [[serverVariableOption(model), svars.map((v: any) => [v.name, `'...'`])] as [string, any]]),
   ]

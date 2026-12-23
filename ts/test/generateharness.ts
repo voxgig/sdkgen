@@ -2699,12 +2699,12 @@ const AUTH_SHAPES: AuthShape[] = [
   {
     file: 'mixed.ip-intelligence.json', slug: 'ip-intelligence',
     call: { path: '/api/{ip}', method: 'GET', params: { ip: '8.8.8.8' } },
-    absent: { header: 'x-api-key' }, needs: ['apikey'],
+    absent: { header: 'x-api-key' }, needs: ['apikeyauth'],
   },
   {
     file: 'all-required.hq-live-sports.json', slug: 'hq-live-sports',
     call: { path: '/api/v1/{sport}/{feature}', method: 'GET', params: { sport: 'nba', feature: 'odds' } },
-    absent: { header: 'authorization' }, needs: ['apikey'],
+    absent: { header: 'authorization' }, needs: ['token'],
   },
 ]
 

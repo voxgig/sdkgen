@@ -35,13 +35,13 @@ static const std::string BASIC_PASS = "CONCURRENCY-BASIC-PASS";
 
 static Value liveOptions() {
   return vmap({{"base", Value(std::string("http://concurrency.test/api"))},
-               {"allow", vmap({{"op", Value(std::string("direct"))}})}});
+               {"allow", vmap({{"op", vlist({Value(std::string("direct"))})}})}});
 }
 
 // A client that sends no credential, as nothing here is the API's.
 static Value offlineOptions() {
   Value options = liveOptions();
-  map_put(options, "auth", Value(nullptr));
+  map_put(options, "auth", vmap({{"active", Value(false)}}));
   return options;
 }
 
@@ -288,9 +288,7 @@ static void concurrent_basic_requests_survive_registration() {
   for (int round = 0; round < QUARTER; round++) {
     std::atomic<int> roundSent{0};
     std::atomic<int> roundPaired{0};
-    Value options = liveOptions();
-    map_put(options, "apikey", Value(BASIC_USER));
-    map_put(options, "secret", Value(BASIC_PASS));
+    Value options = sdktest::withCredential(liveOptions(), BASIC_USER.c_str(), BASIC_PASS.c_str());
     auto client = liveClient(options, [&](const Value& headers) {
       roundSent.fetch_add(1);
       if (carries(headers, pair)) roundPaired.fetch_add(1);
@@ -332,7 +330,11 @@ static void concurrent_basic_requests_survive_registration() {
                   std::to_string(rsent) + " requests carried the Basic pair");
       return;
     }
-    std::vector<std::string> known{BASIC_USER, BASIC_PASS};
+    // The user and the pass are options only where the scheme binds their slots.
+    std::vector<std::string> bound = sdktest::slotIds(sdktest::primary());
+    std::vector<std::string> known;
+    if (0 < bound.size()) known.push_back(BASIC_USER);
+    if (1 < bound.size()) known.push_back(BASIC_PASS);
     if (0 < rpaired) known.push_back(pair);
     std::string raw = unmaskedSecret(utility, root, r, 1, known);
     if (!raw.empty()) {
@@ -421,7 +423,7 @@ static std::pair<Value, std::string> featureRun(const std::string& name) {
                   {"permissions", vlist({Value(std::string("read"))})}}), ""};
   }
   if ("retry" == name) {
-    return {vmap({{"retries", Value(1)}, {"minDelay", Value(0)}, {"maxDelay", Value(0)}}), "fail"};
+    return {vmap({{"count", Value(1)}, {"delay", vmap({{"min", Value(0)}, {"max", Value(0)}})}}), "fail"};
   }
   if ("timeout" == name) return {vmap({{"ms", Value(1)}}), "slow"};
   return {vmap(), ""};
@@ -493,7 +495,7 @@ static std::shared_ptr<ProjectNameSDK> featureClient(const std::string& name, co
     answered->fetch_add(1);
     return res;
   };
-  Value opts = vmap({{"auth", Value(nullptr)},
+  Value opts = vmap({{"auth", vmap({{"active", Value(false)}})},
                      {"base", Value(std::string("http://concurrency.test/api"))},
                      {"system", vmap({{"fetch", Value(fetch)}})}});
   if (!name.empty()) {

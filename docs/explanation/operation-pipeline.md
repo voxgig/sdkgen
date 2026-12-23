@@ -145,8 +145,8 @@ on an SDK error now also match the caller's fetcher error.
 The server decides whether a request needs a credential, so the client
 sends every request it is asked to send and reports the server's answer.
 The auth step runs while the spec is built and puts the credential on the
-request under the scheme's name, from the `apikey` option or a header the
-call passed. At its exit it marks the call's own context with what it did, in `ctx.out.credential`, the same per-call slot every
+request under the scheme's name, from the option the scheme reads, such as
+`apikey` or `token`, or a header the call passed. At its exit it marks the call's own context with what it did, in `ctx.out.credential`, the same per-call slot every
 feature's mark uses. The C++ SDK keeps it in `out.extra`, and the C SDK in
 `ctx_out_extra`. The mark holds `sent`, and where nothing was sent, `needs`,
 the options the scheme takes, read from the scheme's facts in the generated
@@ -160,7 +160,7 @@ auth switched off it says so:
 
 ```text
 request: 401: Unauthorized: the apikey option is not set
-request: 403: Forbidden: the apikey and secret options are not set
+request: 403: Forbidden: the username and password options are not set
 request: 401: Unauthorized: auth is switched off for this client
 ```
 
@@ -243,7 +243,7 @@ there rather than at the end.
 
 A feature's `config.options` in the model are the defaults its options
 start from at construction: the caller's own options for that feature sit
-on top, key by key. So a feature whose model sets `active: true` is on
+on top, key by key at every depth. So a feature whose model sets `active: true` is on
 without a caller option, and a caller turns it off with `active: false`.
 
 `test` is special: every generated target depends on it (the generated

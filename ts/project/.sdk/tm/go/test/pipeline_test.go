@@ -2,6 +2,7 @@ package sdktest
 
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -501,9 +502,9 @@ func TestPipelineMakeRequest(t *testing.T) {
 func TestPipelineDirectLetsGo(t *testing.T) {
 	body := &fhLetGo{}
 	client := newClient(atPath(map[string]any{
-		"auth":  nil,
+		"auth":  map[string]any{"active": false},
 		"base":  "http://direct.test/api",
-		"allow": map[string]any{"op": "direct"},
+		"allow": map[string]any{"op": []any{"direct"}},
 		"system": map[string]any{
 			"fetch": func(string, map[string]any) (map[string]any, error) {
 				return fhHeld(200, body), errors.New("read: connection reset by peer")
@@ -517,6 +518,21 @@ func TestPipelineDirectLetsGo(t *testing.T) {
 	if released := body.count(); 1 != released {
 		t.Errorf("the answer returned beside the error was let go %d time(s)", released)
 	}
+}
+
+func TestPipelinePrepareBody(t *testing.T) {
+	t.Run("a-fractional-limit-buffer-reads-a-bare-stream-within-the-default", func(t *testing.T) {
+		client, utility := plClient(t, map[string]any{"limit": map[string]any{"buffer": 2.5}})
+		ctx := plCtx(client, utility, nil)
+		ctx.Op = sdk.NewOperation(map[string]any{"input": "data"})
+		ctx.Point = map[string]any{"body": map[string]any{"kind": "raw"}}
+		ctx.Reqdata = map[string]any{"$body": strings.NewReader("0123456789")}
+		ctx.Spec = sdk.NewSpec(map[string]any{"headers": map[string]any{}})
+		body := utility.PrepareBody(ctx)
+		if data, ok := body.([]byte); !ok || "0123456789" != string(data) {
+			t.Fatalf("expected the whole stream, got %v", body)
+		}
+	})
 }
 
 func TestPipelineDoneMakeError(t *testing.T) {
@@ -592,7 +608,7 @@ func TestPipelineMakePointAllowAction(t *testing.T) {
 		for k, v := range atHome(ctx.Options) {
 			options[k] = v
 		}
-		options["allow"] = map[string]any{"op": allow}
+		options["allow"] = map[string]any{"op": []any{allow}}
 		// A context built by hand reads its own options, not its client's table.
 		ctx.Options = atPath(options)
 		ctx.Optable = nil
@@ -639,7 +655,7 @@ func TestPipelineMakePointAllowAction(t *testing.T) {
 	ctx := plCtx(client, utility, nil)
 	ctx.Op = sdk.NewOperation(map[string]any{"name": "load", "entity": "episode",
 		"input": "match", "points": []any{plain, audio}})
-	ctx.Options = atPath(map[string]any{"allow": map[string]any{"op": "list"}})
+	ctx.Options = atPath(map[string]any{"allow": map[string]any{"op": []any{"list"}}})
 	ctx.Optable = nil
 	ctx.Reqmatch = AUDIO()
 	if _, err := utility.MakePoint(ctx); err == nil ||
@@ -857,13 +873,18 @@ func plAuthBag(spec *sdk.Spec, where string) map[string]any {
 	return spec.Headers
 }
 
-// plAuth is the options auth block every case passes. `basic: false` is
-// explicit: an HTTP Basic API's generated config carries `auth.basic: true`,
-// and a client that merges it in takes a branch needing a secret as well.
-// With none supplied that branch writes nothing, which the probe would then
-// read as a public API.
+// plAuth is the options auth block every case passes.
 func plAuth(prefix string) map[string]any {
-	return map[string]any{"prefix": prefix, "basic": false}
+	return map[string]any{"prefix": prefix}
+}
+
+// plKeyed is a credential, the first scheme's slots set in order, beside other options.
+func plKeyed(values []any, more map[string]any) map[string]any {
+	opts := credential(values...)
+	for k, v := range more {
+		opts[k] = v
+	}
+	return opts
 }
 
 // plAuthCredential runs PrepareAuth once with both containers present and
@@ -893,25 +914,20 @@ func plAuthProbe(t *testing.T, sdkopts map[string]any) *plAuthCred {
 
 func plAuthCredential(t *testing.T) *plAuthCred {
 	t.Helper()
-	return plAuthProbe(t, keyed(map[string]any{"apikey": "K", "auth": plAuth("Bearer")}))
+	return plAuthProbe(t, keyed(plKeyed([]any{"K"}, map[string]any{"auth": plAuth("Bearer")})))
 }
 
-// plAuthAnyCredential is every credential this SDK could possibly place: both
-// credentials and Basic switched on, so whichever branch the API has,
-// something lands unless the API is public.
+// plAuthAnyCredential is every credential this SDK could place: each slot its
+// scheme binds set, so something lands unless the API is public.
 func plAuthAnyCredential(t *testing.T) *plAuthCred {
 	t.Helper()
-	return plAuthProbe(t, keyed(map[string]any{
-		"apikey": "K",
-		"secret": "S",
-		"auth":   map[string]any{"prefix": "Bearer", "basic": true},
-	}))
+	return plAuthProbe(t, keyed(plKeyed([]any{"K", "S"}, map[string]any{"auth": plAuth("Bearer")})))
 }
 
 func TestPipelinePrepareAuth(t *testing.T) {
 
 	t.Run("guards-missing-spec", func(t *testing.T) {
-		client, utility := plClient(t, map[string]any{"apikey": "K"})
+		client, utility := plClient(t, credential("K"))
 		ctx := plCtx(client, utility, nil)
 		ctx.Spec = nil
 		if _, err := utility.PrepareAuth(ctx); fhErrCode(err) != "auth_no_spec" {
@@ -923,6 +939,25 @@ func TestPipelinePrepareAuth(t *testing.T) {
 	// cases below run on the scheme keyed pins.
 	if nil == keyed(nil) {
 		t.Skip(unkeyed)
+	}
+
+	// The scheme the cases run on decides what goes out: a key or a token as it
+	// is, HTTP Basic the user and password joined and base64-encoded (RFC 7617).
+	chosen := schemeOf(keyed(plKeyed([]any{"K"}, map[string]any{"auth": plAuth("Bearer")})))
+	basic := nil != chosen && "basic" == chosen["kind"]
+
+	// A primary scheme that is static and signs nothing places its credential.
+	primary, _ := sdk.MakeConfig()["schemes"].([]any)
+	static := false
+	for _, kind := range placing {
+		static = static || (0 < len(primary) && kind == core.ToMapAny(primary[0])["kind"])
+	}
+	b64 := func(text string) string { return base64.StdEncoding.EncodeToString([]byte(text)) }
+	sent := func(key string) string {
+		if basic {
+			return b64(key + ":")
+		}
+		return key
 	}
 
 	cred := plAuthCredential(t)
@@ -957,15 +992,15 @@ func TestPipelinePrepareAuth(t *testing.T) {
 			t.Error("the probe missed a credential this SDK places, so every " +
 				"case below takes the public-API path")
 		}
+		if static && cred == nil {
+			t.Error("the probe found no credential, though the primary scheme places one")
+		}
 	})
 
-	t.Run("apikey-placed-where-this-api-puts-it", func(t *testing.T) {
+	t.Run("credential-placed-where-this-api-puts-it", func(t *testing.T) {
 		if cred == nil {
 			// A public API places nothing, and that is the whole assertion.
-			if _, has := placed(t, map[string]any{
-				"apikey": "K",
-				"auth":   plAuth("Bearer"),
-			}, nil); has {
+			if _, has := placed(t, plKeyed([]any{"K"}, map[string]any{"auth": plAuth("Bearer")}), nil); has {
 				t.Errorf("expected no credential placed at all")
 			}
 			return
@@ -984,7 +1019,7 @@ func TestPipelinePrepareAuth(t *testing.T) {
 		}
 		// A header credential is prefix-joined; a query credential is the raw
 		// key, because a query parameter has nowhere to put a scheme name.
-		want := "Bearer K"
+		want := "Bearer " + sent("K")
 		if "query" == cred.where {
 			want = "K"
 		}
@@ -994,55 +1029,70 @@ func TestPipelinePrepareAuth(t *testing.T) {
 		}
 	})
 
-	t.Run("raw-apikey-empty-prefix-as-is", func(t *testing.T) {
-		value, has := placed(t, map[string]any{
-			"apikey": "K",
-			"auth":   plAuth(""),
-		}, nil)
+	t.Run("raw-credential-empty-prefix-as-is", func(t *testing.T) {
+		value, has := placed(t, plKeyed([]any{"K"}, map[string]any{"auth": plAuth("")}), nil)
 		if cred == nil {
 			if has {
 				t.Errorf("expected no credential placed at all")
 			}
 			return
 		}
-		if value != cred.pair+"K" {
-			t.Errorf("expected %q, got %v", cred.pair+"K", value)
+		if value != cred.pair+sent("K") {
+			t.Errorf("expected %q, got %v", cred.pair+sent("K"), value)
 		}
 	})
 
-	t.Run("empty-apikey-drops-credential", func(t *testing.T) {
-		if _, has := placed(t, map[string]any{
-			"apikey": "",
-			"auth":   plAuth("Bearer"),
-		}, "stale"); has {
+	t.Run("empty-credential-drops-it", func(t *testing.T) {
+		if _, has := placed(t, plKeyed([]any{""}, map[string]any{"auth": plAuth("Bearer")}), "stale"); has {
 			t.Errorf("expected the credential dropped")
 		}
 	})
 
-	t.Run("missing-apikey-drops-credential", func(t *testing.T) {
+	t.Run("auth-switched-off-drops-the-credential", func(t *testing.T) {
+		off := plKeyed([]any{"K"}, map[string]any{"auth": map[string]any{"active": false}})
+		if _, has := placed(t, off, "stale"); has {
+			t.Errorf("expected the credential dropped")
+		}
+	})
+
+	t.Run("missing-credential-option-drops-the-credential", func(t *testing.T) {
 		sdkopts := map[string]any{"auth": plAuth("Bearer")}
-		client, _ := plClient(t, sdkopts)
-		options := atHome(client.OptionsMap())
-		if apikey, _ := options["apikey"].(string); apikey != "" {
-			t.Skip("SDK options carry a configured apikey; case not reproducible here")
+		client, _ := plClient(t, keyed(sdkopts))
+		options := atHome(client.Options())
+		for _, id := range slotIds(schemeOf(nil)) {
+			if value, _ := walk(options, id).(string); "" != value {
+				t.Skip("SDK options carry a configured credential; case not reproducible here")
+			}
 		}
 		if _, has := placed(t, sdkopts, "stale"); has {
 			t.Errorf("expected the credential dropped")
 		}
 	})
 
-	t.Run("public-api-no-auth-block-drops-credential", func(t *testing.T) {
-		sdkopts := map[string]any{"apikey": "K"}
-		client, _ := plClient(t, sdkopts)
-		if atHome(client.OptionsMap())["auth"] != nil {
-			// Option validation supplies an auth shape for this SDK, so a
-			// truly auth-less client cannot be constructed here (the ts test
-			// fakes the client object; Go's prepareAuth reads the concrete
-			// client options).
-			t.Skip("options always carry an auth block in this SDK")
+	// HTTP Basic joins the user with a password, which may be empty (RFC 7617):
+	// Lob documents its key as the user with a blank password.
+	t.Run("http-basic-sends-the-user-with-a-blank-password", func(t *testing.T) {
+		if basic && nil == cred {
+			t.Fatal("the probe found no credential where the scheme is HTTP Basic")
 		}
-		if _, has := placed(t, sdkopts, "stale"); has {
-			t.Errorf("expected the credential dropped")
+		if !basic || "headers" != cred.where || "" != cred.pair {
+			return
+		}
+		auth := map[string]any{"auth": plAuth("Basic")}
+		for _, c := range []struct {
+			values []any
+			want   string
+		}{
+			{[]any{"K", "S"}, "Basic " + b64("K:S")},
+			{[]any{"K"}, "Basic " + b64("K:")},
+			{[]any{"K", ""}, "Basic " + b64("K:")},
+		} {
+			if value, _ := placed(t, plKeyed(c.values, auth), nil); c.want != value {
+				t.Errorf("%v: expected %q, got %v", c.values, c.want, value)
+			}
+		}
+		if _, has := placed(t, plKeyed([]any{"", "S"}, auth), "stale"); has {
+			t.Errorf("a blank user should drop the credential")
 		}
 	})
 }

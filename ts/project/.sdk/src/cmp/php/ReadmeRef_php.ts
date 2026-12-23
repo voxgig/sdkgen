@@ -87,7 +87,7 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 
 `)
 
-    const listed = 0 === optionDocs(model).length ? '' :
+    const listed = 0 === optionDocs(model, [], target).length ? '' :
       ', listed under [Client options](#client-options)'
 
     Content(`\`\`\`php
@@ -142,9 +142,9 @@ entity's match, such as a parent path parameter.
     })
 
 
-    Content(`#### \`options_map(): array\`
+    Content(`#### \`options: array\`
 
-Return a deep copy of the current SDK options.
+A readonly property: a copy of the SDK options as construction validated them.
 
 #### \`get_utility(): ${model.const.Name}Utility\`
 

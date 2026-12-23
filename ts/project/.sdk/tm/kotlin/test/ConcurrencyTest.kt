@@ -43,9 +43,9 @@ class ConcurrencyTest {
       )
     }
     return ProjectNameSDK(RunnerSupport.atPath(linkedMapOf<String, Any?>(
-      "auth" to null,
+      "auth" to mapOf("active" to false),
       "base" to "http://concurrency.test/api",
-      "allow" to linkedMapOf<String, Any?>("op" to "direct"),
+      "allow" to linkedMapOf<String, Any?>("op" to listOf("direct")),
       "system" to linkedMapOf<String, Any?>("fetch" to fetch),
     )))
   }
@@ -222,7 +222,7 @@ class ConcurrencyTest {
       linkedMapOf("rules" to linkedMapOf<String, Any?>("*" to "read"),
         "permissions" to mutableListOf<Any?>("read")), count = "allowed"),
     "retry" to ConcurrentFeature(
-      linkedMapOf("retries" to 1, "minDelay" to 0, "maxDelay" to 0), "fail", "attempts"),
+      linkedMapOf("count" to 1, "delay" to linkedMapOf("min" to 0, "max" to 0)), "fail", "attempts"),
     "streaming" to ConcurrentFeature(count = "opened"),
     "telemetry" to ConcurrentFeature(count = "spans"),
     "timeout" to ConcurrentFeature(linkedMapOf("ms" to 1), "slow", "count"),
@@ -281,7 +281,7 @@ class ConcurrencyTest {
   // null.
   private fun concurrentFeatureClient(name: String?, run: ConcurrentFeature): ProjectNameSDK {
     val opts = linkedMapOf<String, Any?>(
-      "auth" to null,
+      "auth" to mapOf("active" to false),
       "base" to "http://concurrency.test/api",
       "system" to linkedMapOf<String, Any?>("fetch" to concurrentFetch(run.answer)),
     )

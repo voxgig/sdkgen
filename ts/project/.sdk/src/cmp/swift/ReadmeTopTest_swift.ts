@@ -34,7 +34,7 @@ const ReadmeTopTest = cmp(function ReadmeTopTest(props: any) {
   const { entity: exampleEntity, primaryOp } = pickExampleEntity(entity)
 
   Content(`\`\`\`swift
-let client = ${SDK}.testSDK(nil, nil)
+let client = try ${SDK}.testSDK(nil, nil)
 `)
 
   if (exampleEntity && primaryOp) {

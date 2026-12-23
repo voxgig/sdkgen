@@ -40,14 +40,16 @@ import { inspect } from 'node:util'
 
 import { SDK, BaseFeature } from '..'
 import { hasFeature } from './feature/harness'
-import { atHome, atPath, extendedClient, keyed, UNKEYED } from './utility/index'
+import {
+  atHome, atPath, credential, extendedClient, keyed, schemeOf, slotIds, walk, UNKEYED,
+} from './utility/index'
 
 
 // Generated: the credential's wire placement is fixed when the SDK is built.
 const AUTH = ${JSON.stringify(auth)}
 
 const CANARY = {
-  apikey: 'CANARY-APIKEY-k9x2m7q4p1',
+  credential: 'CANARY-APIKEY-k9x2m7q4p1',
   secret: 'CANARY-SECRET-w3e8r5t2y6',
   header: 'CANARY-HEADER-z1x4c7v0b3',
   value: 'CANARY-VALUE-n5m8b2v9c4',
@@ -61,7 +63,7 @@ const FORMS: string[] = []
 for (const v of Object.values(CANARY)) {
   FORMS.push(v, Buffer.from(v).toString('base64'), encodeURIComponent(v))
 }
-FORMS.push(Buffer.from(CANARY.apikey + ':' + CANARY.secret).toString('base64'))
+FORMS.push(Buffer.from(CANARY.credential + ':' + CANARY.secret).toString('base64'))
 
 // The marker a body of bytes carries, short enough that inspect prints all of it.
 const CONTENT = 'CANARY-CONTENT-b7n3v9x1c5'
@@ -198,20 +200,22 @@ const SCENARIOS: Scenario[] = [
   }) },
   // The SDK's own error, its code quoting a registered value.
   { name: 'coded', respond: (_url: string, _fetchdef: any, ctx: any) => {
-    throw ctx.error('denied_' + CANARY.apikey, 'coded failure')
+    throw ctx.error('denied_' + CANARY.credential, 'coded failure')
   } },
   // fetch rejects a timed-out or aborted request with a DOMException, whose
   // message is a getter with no setter.
   { name: 'timeout', respond: (url: string) => {
-    throw new DOMException('timed out sending ' + CANARY.apikey + ' (URL was: "' + url + '")', 'TimeoutError')
+    throw new DOMException('timed out sending ' + CANARY.credential + ' (URL was: "' + url + '")', 'TimeoutError')
   } },
 ]
 
 
-// Offline, as every generated suite is: the test OPTION resolves a required
-// server variable to test-<name>, and installs no transport.
+// Offline, as every generated suite is: test mode resolves a required server
+// variable to test-<name>, and with the test feature off the scenario's own
+// transport answers.
 function offline(opts: any): any {
-  return { ...opts, test: { active: true } }
+  const off = hasFeature('test') ? { feature: { ...opts.feature, test: { active: false, ...opts.feature?.test } } } : {}
+  return { ...opts, ...off, test: { active: true } }
 }
 
 
@@ -227,10 +231,17 @@ function construct(opts: any): any {
 }
 
 
+// The options the client's scheme binds, its credential's first.
+const KEYS: string[] = slotIds(schemeOf())
+
+// The values a sweep's client registers. Where the client takes no
+// credential, nothing else registers the credential canary the scenarios quote.
+const VALUES: string[] = [CANARY.value, ...(KEYS.length ? [] : [CANARY.credential])]
+
 // A signing scheme places no credential in the request: its signature is
 // written on the transport's own copy, which no diagnostic reads.
 const SIGNS = (() => {
-  const sdk = construct({ apikey: CANARY.apikey, secret: CANARY.secret })
+  const sdk = construct(credential(CANARY.credential, CANARY.secret))
   const name = atHome(sdk.options()).auth?.scheme
   return 'hmac' === (sdk._rootctx.config.schemes || []).find((s: any) => name === s.name)?.kind
 })()
@@ -247,7 +258,7 @@ function diagnostics(sinks: Sink[]): any {
     }
     feature.log = { active: true, logger }
   }
-  if (hasFeature('debug')) feature.debug = { active: true, trace: true, onEntry: capture('debug') }
+  if (hasFeature('debug')) feature.debug = { active: true, trace: true, sink: capture('debug') }
   if (hasFeature('audit')) feature.audit = { active: true, sink: capture('audit') }
   if (hasFeature('telemetry')) feature.telemetry = { active: true, exporter: capture('telemetry') }
   if (hasFeature('cost')) feature.cost = { active: true, sink: capture('cost') }
@@ -260,8 +271,7 @@ function diagnostics(sinks: Sink[]): any {
 function makeSdk(scenario: Scenario, sinks: Sink[], cleanopts?: any, extra?: any[], auth?: any): any {
   const feature: any = diagnostics(sinks)
   const opts: any = {
-    apikey: CANARY.apikey,
-    secret: CANARY.secret,
+    ...credential(CANARY.credential, CANARY.secret),
     headers: { 'X-Custom-Token': CANARY.header },
     feature,
     extend: [new CaptureFeature(sinks), ...(extra || [])],
@@ -270,7 +280,7 @@ function makeSdk(scenario: Scenario, sinks: Sink[], cleanopts?: any, extra?: any
     },
   }
   // null builds the client with no clean block at all, as most callers do.
-  if (null !== cleanopts) opts.clean = { values: CANARY.value, ...(cleanopts || {}) }
+  if (null !== cleanopts) opts.clean = { values: VALUES, ...(cleanopts || {}) }
   if (null != auth) opts.auth = auth
   return construct(opts)
 }
@@ -282,7 +292,7 @@ type Target = { accessor: string, op: string, match: any }
 
 async function usableOp(): Promise<Target | null> {
   const plain = construct({
-    apikey: CANARY.apikey,
+    ...credential(CANARY.credential),
     utility: { fetcher: async () => response(200, { id: 'i1' }) },
   })
   const entities: Record<string, any> = plain._rootctx.config.entity || {}
@@ -316,7 +326,7 @@ async function usableOp(): Promise<Target | null> {
 // The first operation with a point that sends a raw body the model marks
 // binary, with every path parameter of that point filled in.
 function binaryOp(): (Target & { media: string }) | null {
-  const plain = construct({ apikey: CANARY.apikey })
+  const plain = construct(credential(CANARY.credential))
   const entities: Record<string, any> = plain._rootctx.config.entity || {}
   for (const m of Object.getOwnPropertyNames(Object.getPrototypeOf(plain)).sort()) {
     if (!/^[A-Z]/.test(m) || 'function' !== typeof plain[m]) { continue }
@@ -367,7 +377,7 @@ class StreamThrowFeature extends BaseFeature {
   active = true
   init() { }
   PreDone(this: any, ctx: any) {
-    ctx.result.stream = async function* () { throw new Error('stream saw ' + CANARY.apikey) }
+    ctx.result.stream = async function* () { throw new Error('stream saw ' + CANARY.credential) }
   }
 }
 
@@ -445,7 +455,7 @@ function pointMatch(point: any): any {
 // is one by its action, and an unnamed one only beside an unnamed read. Any
 // other raw binary write is an operation's own body, or an upload session's append.
 function binarySlots(): Slot[] {
-  const plain = construct({ apikey: CANARY.apikey })
+  const plain = construct(credential(CANARY.credential))
   const entities: Record<string, any> = plain._rootctx.config.entity || {}
   const out: Slot[] = []
   for (const m of Object.getOwnPropertyNames(Object.getPrototypeOf(plain)).sort()) {
@@ -526,11 +536,10 @@ function capabilitySdk(sinks: Sink[], listed: boolean, cleanopts?: any): any {
   if (SIGNS) feature.hmac = { active: true }
   const opts: any = {
     base: 'https://api.example.test',
-    apikey: CANARY.apikey,
-    secret: CANARY.secret,
+    ...credential(CANARY.credential, CANARY.secret),
     feature,
     extend: [new CaptureFeature(sinks)],
-    clean: { values: CANARY.value, ...(cleanopts || {}) },
+    clean: { values: VALUES, ...(cleanopts || {}) },
   }
   return extendedClient(opts)
 }
@@ -597,10 +606,10 @@ describe('clean', () => {
 
     // A credential mistyped as an object is rejected by validation, whose
     // message quotes the value it rejected; with and without a clean block.
-    for (const cleanblock of [{ clean: { values: CANARY.value } }, {}]) {
+    for (const cleanblock of KEYS.length ? [{ clean: { values: [CANARY.value] } }, {}] : []) {
       let rejected: any = undefined
       try {
-        new (SDK as any)(atPath(offline({ apikey: { value: CANARY.apikey }, ...cleanblock })))
+        new (SDK as any)(atPath(offline({ ...credential({ value: CANARY.credential }), ...cleanblock })))
       }
       catch (e: any) {
         rejected = e
@@ -644,23 +653,22 @@ describe('clean', () => {
     // The generated config's own clean block is read beside the caller's,
     // and is not changed by it.
     const util: any = makeSdk(SCENARIOS[0], sinks).utility()
-    const cfgclean = { keys: 'zzsens', values: CANARY.config }
+    const cfgclean = { keys: ['zzsens'], values: [CANARY.config] }
     const built: any = { utility: util, config: { options: atPath({ clean: cfgclean }) },
-      options: atPath({ clean: { values: CANARY.value } }) }
+      options: atPath({ clean: { values: [CANARY.value] } }) }
     built.options = util.makeOptions(built)
     const seeded = util.clean(built, 'config ' + CANARY.config + ' caller ' + CANARY.value)
     sinks.push({ name: 'config-clean', text: seeded })
 
     // A feature's name is not a field name: only the sensitive names inside
-    // its settings register. An entity block, of per-entity settings or seeded
-    // records keyed by entity name and id, is not read at all, and nor are
-    // rbac's rules, keyed by entity and operation names.
-    const featured: any = construct({ apikey: CANARY.apikey, feature: {
+    // its settings register. Seeded records keyed by entity name and id are
+    // not read at all, and nor are rbac's rules, keyed by entity and operation names.
+    const featured: any = construct({ ...credential(CANARY.credential), feature: {
       zzsecrets: { active: false, kind: 'PLAINSETTING-q8w2e4r6' },
       zzfeat: { active: false, apitoken: 'FEATTOKEN-z9y8x7w6' },
       rbac: { active: false, rules: { 'zztoken.load': 'PLAINRULE-k7j5h3g1' } },
       test: { active: false, entity: { zztoken: { ZZTOKEN01: { note: 'PLAINRECORD-t5r3e1w9' } } } },
-    }, entity: { zztoken: { alias: { zzkey: 'PLAINALIAS-m2n4b6v8' } } } })
+    } })
     const fctx = featured._rootctx
 
     // The raw path returns its failure rather than throwing it, a
@@ -674,10 +682,10 @@ describe('clean', () => {
     sinks.push(...forms('direct', raw.err))
 
     // The clean registry holds every credential in plain form, and is no option.
-    const held = atHome(construct({ apikey: CANARY.apikey }).options())
+    const held = atHome(construct(credential(CANARY.credential)).options())
     const optsjson = JSON.stringify(held)
-    equal(held.apikey, CANARY.apikey)
-    deepStrictEqual(leaks(optsjson.replace(JSON.stringify(CANARY.apikey), '')), [],
+    if (0 < KEYS.length) equal(walk(held, KEYS[0]), CANARY.credential)
+    deepStrictEqual(leaks(optsjson.replace(JSON.stringify(CANARY.credential), '')), [],
       'options() carries a credential beyond the option the caller set: ' + optsjson)
 
     const leaked = sinks
@@ -714,12 +722,11 @@ describe('clean', () => {
 
     equal(seeded, 'config ' + MASK + ' caller ' + MASK)
     deepStrictEqual(util.clean(built, { my_zzsens: 'x', other: 'y' }), { my_zzsens: MASK, other: 'y' })
-    deepStrictEqual(cfgclean, { keys: 'zzsens', values: CANARY.config })
+    deepStrictEqual(cfgclean, { keys: ['zzsens'], values: [CANARY.config] })
 
     equal(featured.utility().clean(fctx, 'kind PLAINSETTING-q8w2e4r6'), 'kind PLAINSETTING-q8w2e4r6')
     equal(featured.utility().clean(fctx, 'token FEATTOKEN-z9y8x7w6'), 'token ' + MASK)
     equal(featured.utility().clean(fctx, 'record PLAINRECORD-t5r3e1w9'), 'record PLAINRECORD-t5r3e1w9')
-    equal(featured.utility().clean(fctx, 'alias PLAINALIAS-m2n4b6v8'), 'alias PLAINALIAS-m2n4b6v8')
     equal(featured.utility().clean(fctx, 'rule PLAINRULE-k7j5h3g1'), 'rule PLAINRULE-k7j5h3g1')
 
     const coded = errors['coded/throw']
@@ -752,8 +759,8 @@ describe('clean', () => {
 
     if (!AUTH.suppressed && !SIGNS) {
       const text = JSON.stringify(err.spec)
-      ok(text.includes(CANARY.apikey) ||
-        text.includes(Buffer.from(CANARY.apikey + ':' + CANARY.secret).toString('base64')),
+      ok(text.includes(CANARY.credential) ||
+        text.includes(Buffer.from(CANARY.credential + ':' + CANARY.secret).toString('base64')),
         'the raw spec should carry the credential when clean is off')
     }
   })

@@ -21,7 +21,7 @@ namespace {
 const char* const CLEAN[] = {"active", "keys", "values", "mask", "hint", "min"};
 
 // The auth options a scheme sets, by the key after `auth.` in each option's id.
-const char* const SCHEME_AUTH[] = {"prefix", "basic", "in", "name"};
+const char* const SCHEME_AUTH[] = {"prefix", "name"};
 
 // An option's value at its path in a map, by its id.
 Value read(const Value& map, const std::string& id) {
@@ -74,24 +74,20 @@ Value without(const Value& map, const std::string& path) {
   return out;
 }
 
-// A value as a caller passes it at a path: {"a", vmap({{"b", value}})}.
+// A value as a caller passes it at a path: `{ a: { b: value } }`.
 std::string passed(const std::string& path, const std::string& value) {
   std::vector<std::string> keys = keysOf(path);
   std::string inner = value;
-  for (size_t i = keys.size() - 1; 0 < i; i--) {
-    inner = "vmap({{\"" + keys[i] + "\", " + inner + "}})";
-  }
-  return "{\"" + keys[0] + "\", " + inner + "}";
+  for (size_t i = keys.size(); 0 < i; i--) inner = "{ " + keys[i - 1] + ": " + inner + " }";
+  return inner;
 }
 
-// The clean settings in one map, each read at its option's path.
-Value layer(const Value& from) {
-  Value out = vmap();
-  for (const char* key : CLEAN) {
-    Value val = read(from, std::string("clean.") + key);
-    if (!val.is_undef()) map_put(out, key, val);
-  }
-  return out;
+// The over values on base, which it changes: maps merge at every depth, and
+// anything else, a list among them, replaces what is beneath it.
+Value overlay(const Value& base, const Value& over) {
+  if (!base.is_map() || !over.is_map()) return over.is_undef() ? base : over;
+  for (const auto& kv : *over.as_map()) map_put(base, kv.first, overlay(mapget(base, kv.first), kv.second));
+  return base;
 }
 
 void addSecrets(const Value& cleancfg, const Value& opts) {
@@ -106,7 +102,6 @@ void addSecrets(const Value& cleancfg, const Value& opts) {
 // the scheme's, each at its option's path.
 Value schemeAuth(const Value& cfgopts, const Value& auth) {
   Value out = Struct::clone(cfgopts);
-  place(out, optionPath("auth"), vmap());
   for (const char* key : SCHEME_AUTH) {
     place(out, optionPath(std::string("auth.") + key), Struct::clone(mapget(auth, key)));
   }
@@ -126,13 +121,12 @@ Value plain(const Value& block, const std::string& name) {
 
 // The options to scan for secrets. The feature map is keyed by feature
 // names, not field names, so it is scanned as a list: `secrets` must not
-// make every setting of that feature a secret. Entity blocks, rbac's rules
-// and the clean settings, wherever the model places them, are skipped.
+// make every setting of that feature a secret. A feature's entity block,
+// rbac's rules and the clean settings, wherever the model places them, are skipped.
 Value settings(const Value& opts) {
   Value out = vmap();
   if (!opts.is_map()) return out;
   for (const auto& kv : *opts.as_map()) {
-    if ("entity" == kv.first) continue;
     if ("feature" == kv.first && (kv.second.is_map() || kv.second.is_list())) {
       Value list = vlist();
       if (kv.second.is_map()) {
@@ -144,8 +138,6 @@ Value settings(const Value& opts) {
         }
       }
       map_put(out, kv.first, list);
-    } else if ("test" == kv.first) {
-      map_put(out, kv.first, plain(kv.second, ""));
     } else {
       map_put(out, kv.first, kv.second);
     }
@@ -155,9 +147,8 @@ Value settings(const Value& opts) {
   return out;
 }
 
-// The model's options for a feature sit beneath the caller's, key by key: a
-// key the caller sets replaces the default whole, so a list is never merged.
-// Undef when there is nothing to merge.
+// The model's options for a feature sit beneath the caller's. Undef when there
+// is nothing to merge.
 Value featureDefaults(const Value& cfgfeature, const Value& feature) {
   if (!cfgfeature.is_map() || !(feature.is_map() || is_nullish(feature))) return Value::undef();
   Value out = vmap();
@@ -171,11 +162,7 @@ Value featureDefaults(const Value& cfgfeature, const Value& feature) {
         (!is_nullish(fopts) && !fopts.is_map())) {
       continue;
     }
-    Value merged = Struct::clone(dflt);
-    if (fopts.is_map()) {
-      for (const auto& f : *fopts.as_map()) map_put(merged, f.first, f.second);
-    }
-    map_put(out, c.first, merged);
+    map_put(out, c.first, overlay(Struct::clone(dflt), fopts));
   }
   return out;
 }
@@ -183,8 +170,8 @@ Value featureDefaults(const Value& cfgfeature, const Value& feature) {
 // A templated base URL takes each {name} from the server variables. An empty value
 // cannot make a working URL, so it fails construction, except in test mode,
 // where it becomes test-<name>.
-std::string resolveServerBase(const std::string& base, const Value& server,
-                              bool testmode, const std::string& sdkname, CtxPtr ctx) {
+std::string resolveServerBase(const std::string& base, const Value& server, bool testmode,
+                              const std::string& sdkname, const Value& cleancfg, CtxPtr ctx) {
   auto namechar = [](char c) {
     return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || ('0' <= c && c <= '9') || '_' == c;
   };
@@ -209,10 +196,10 @@ std::string resolveServerBase(const std::string& base, const Value& server,
     } else if (testmode) {
       out += "test-" + name;
     } else {
-      throw std::make_shared<SdkError>("server_var_required",
+      throw std::make_shared<SdkError>("server_var_required", cleanString(cleancfg,
           sdkname + ": the server variable '" + name + "' is required: the API base URL is '" +
-          base + "' - pass " + passed(optionPath("server.name"),
-          "vmap({{\"" + name + "\", Value(\"...\")}})") + " in the SDK options", ctx.get());
+          base + "' \u2014 pass " + passed(optionPath("server.variable"), "{ " + name + ": '...' }") +
+          " in the SDK options"), ctx.get());
     }
     i = j + 1;
   }
@@ -238,7 +225,8 @@ std::string where(const Value& scheme) {
 Value authScheme(const Value& config, const Value& given, const std::string& sdkname,
                  const Value& cleancfg, CtxPtr ctx) {
   std::vector<Value> schemes = listOf(getp(config, "schemes"));
-  if (read(given, "auth").is_null() || schemes.empty()) return Value::undef();
+  Value active = read(given, "auth.active");
+  if ((active.is_bool() && !active.as_bool()) || schemes.empty()) return Value::undef();
 
   std::vector<Value> servers = listOf(getp(config, "servers"));
   Value named = read(given, "server.name");
@@ -280,8 +268,7 @@ Value authScheme(const Value& config, const Value& given, const std::string& sdk
 
   // prepareAuth places a credential where the primary scheme does, and nowhere else.
   std::string own = where(found);
-  std::string primary = as_str(read(getp(config, "options"), "auth.in"));
-  if (primary.empty()) primary = "header";
+  std::string primary = where(schemes[0]);
   if ("hmac" != text(found, "kind") && own != primary) {
     throw std::make_shared<SdkError>("scheme_placement", cleanString(cleancfg,
         sdkname + ": the auth scheme '" + name + "' sends its credential in the " + own +
@@ -368,13 +355,10 @@ bool secretsActive(const Value& options) {
 }
 
 Value makeOptions(CtxPtr ctx) {
-  Value options = ctx->options;
+  Value options = ctx->options();
   if (!options.is_map()) options = vmap();
 
   Value opts = Struct::clone(options);
-
-  // read keeps a stored null: only an explicit null suppresses auth.
-  bool authSuppressed = read(options, "auth").is_null();
 
   Value config = ctx->config;
   if (!config.is_map()) config = vmap();
@@ -385,13 +369,20 @@ Value makeOptions(CtxPtr ctx) {
     ? nameV.as_string() : "SDK";
   const Value& given = options;
 
-  // The registry exists BEFORE validation, so rejecting a mistyped credential
-  // is clean too. An absent setting is left out, or merge would erase the defaults.
-  Value derivedClean = makeCleanConfig(Struct::merge(vlist({vmap(), layer(sharedOptspec()),
-      Struct::clone(layer(cfgopts)), layer(opts)})));
+  // Registered BEFORE validation, so refusing a mistyped credential is clean too.
+  Value cleanopts = cleanDefaults();
+  for (const Value& layer : {cfgopts, opts}) {
+    for (const char* key : CLEAN) {
+      Value val = read(layer, std::string("clean.") + key);
+      if (!val.is_undef() && kindOf(val) == kindOf(getp(cleanopts, key))) {
+        map_put(cleanopts, key, Struct::clone(val));
+      }
+    }
+  }
+  Value derivedClean = makeCleanConfig(cleanopts);
   cleanAddSensitive(derivedClean, settings(opts));
   for (const Value& src : {cfgopts, opts}) {
-    for (const auto& raw : splitvalues(read(src, "clean.values"))) {
+    for (const auto& raw : cleanStrings(read(src, "clean.values"))) {
       cleanAdd(derivedClean, Value(raw));
     }
   }
@@ -420,19 +411,20 @@ Value makeOptions(CtxPtr ctx) {
   }
   addSecrets(derivedClean, opts);
 
-  // Refused before validation: a moved or retired option, naming where it is set now.
+  // Refused before validation: an option in a former form, at a former path,
+  // or retired, naming what to set now.
   OptionRefusal refused = refusedOption(opts);
-  if (nullptr != refused.entry) {
-    const OptionEntry* entry = refused.entry;
-    if (refused.moved) {
-      throw std::make_shared<SdkError>("option_moved", cleanString(derivedClean,
-          sdkname + ": the " + refused.at + " option has moved: set " + entry->path +
-          " instead"), ctx.get());
-    }
-    std::string reason = as_str(entry->retired);
-    throw std::make_shared<SdkError>("option_retired", cleanString(derivedClean,
-        sdkname + ": the " + refused.at + " option is retired" +
-        (reason.empty() ? "" : ": " + reason)), ctx.get());
+  if (!refused.code.empty()) {
+    throw std::make_shared<SdkError>(refused.code, cleanString(derivedClean,
+        sdkname + ": the " + refused.at + " option " + refused.text), ctx.get());
+  }
+
+  // Either switch puts the client in test mode; the mock transport is on
+  // unless the caller switched the feature off itself.
+  std::string testswitch = featurePath("test", "active");
+  if (is_true(read(opts, "test.active")) && !is_nullish(getp(getp(config, "feature"), "test")) &&
+      optionWalk(opts, testswitch).is_undef()) {
+    place(opts, testswitch, Value(true));
   }
 
   Value fdefaults = featureDefaults(getp(config, "feature"), mapget(opts, "feature"));
@@ -474,15 +466,17 @@ Value makeOptions(CtxPtr ctx) {
   // Generated from the model's option records, parsed once and shared.
   const Value& optspec = sharedOptspec();
 
-  // validate reads a stored null as no value and would fill the default, so
-  // a suppressed auth is withheld until it is restored below. A fetch is
-  // kept aside too: validate may drop a function value.
-  if (authSuppressed) place(opts, optionPath("auth"), Value::undef());
+  // A fetch is kept aside: validate may drop a function value.
   Value sysFetch = read(opts, "system.fetch");
 
   // CLONE the config side: `config` is a process-wide singleton (sharedConfig)
-  // and merge uses its nested maps as merge TARGETS.
-  Value merged = Struct::merge(vlist({vmap(), Struct::clone(cfgopts), opts}));
+  // and the overlay writes into what it is given.
+  Value merged = overlay(Struct::clone(cfgopts), opts);
+  for (const OptionEntry* entry : optionEntries()) {
+    if (entry->active && !entry->dflt.is_undef() && optionWalk(merged, entry->path).is_undef()) {
+      place(merged, entry->path, Struct::clone(entry->dflt));
+    }
+  }
   addSecrets(derivedClean, merged);
 
   Value vopts = vmap();
@@ -496,7 +490,7 @@ Value makeOptions(CtxPtr ctx) {
       vmsg += Struct::stringify(e);
     }
     throw std::make_shared<SdkError>("options_invalid",
-        cleanString(derivedClean, "ProjectNameSDK: invalid options: " + vmsg), ctx.get());
+        cleanString(derivedClean, vmsg), ctx.get());
   }
   opts = validated;
 
@@ -504,8 +498,8 @@ Value makeOptions(CtxPtr ctx) {
   // function, so a fetch is the caller's or a feature's.
   if (!is_nullish(sysFetch)) place(opts, optionPath("system.fetch"), sysFetch);
 
-  // Restore the suppression the optspec default would otherwise erase.
-  if (authSuppressed) place(opts, optionPath("auth"), Value(nullptr));
+  Value activeV = read(opts, "auth.active");
+  bool authoff = activeV.is_bool() && !activeV.as_bool();
 
   bool testmode = is_true(read(opts, "test.active")) ||
     is_true(read(opts, "feature.test.active"));
@@ -522,10 +516,10 @@ Value makeOptions(CtxPtr ctx) {
   }
 
   // A server named by the caller gives the base URL, unless the caller gave
-  // one, and its own variables' defaults.
+  // one, and its variables' defaults, beneath the caller's.
   Value named = read(given, "server.name");
   Value givenbase = read(given, "base");
-  Value server = read(opts, "server.name");
+  Value variables = read(opts, "server.variable");
   if (named.is_string()) {
     Value found = Value::undef();
     std::string names;
@@ -543,13 +537,15 @@ Value makeOptions(CtxPtr ctx) {
     if (!givenbase.is_string() || givenbase.as_string().empty()) {
       place(opts, optionPath("base"), getp(found, "url"));
     }
-    server = getp(found, "variables");
+    Value own = getp(found, "variables");
+    variables = overlay(Struct::clone(own.is_map() ? own : vmap()), read(given, "server.variable"));
+    place(opts, optionPath("server.variable"), variables);
   }
 
   Value baseV = read(opts, "base");
   if (baseV.is_string() && std::string::npos != baseV.as_string().find('{')) {
-    place(opts, optionPath("base"),
-          Value(resolveServerBase(baseV.as_string(), server, testmode, sdkname, ctx)));
+    place(opts, optionPath("base"), Value(resolveServerBase(baseV.as_string(),
+        variables.is_map() ? variables : vmap(), testmode, sdkname, derivedClean, ctx)));
   }
 
   // An active feature is one this SDK generates. The options are pure data,
@@ -597,14 +593,14 @@ Value makeOptions(CtxPtr ctx) {
       count++;
     }
   }
-  if (0 < count && !authSuppressed && !testmode && !secretsActive(opts)) {
+  if (0 < count && !authoff && !testmode && !secretsActive(opts)) {
     throw std::make_shared<SdkError>("auth_required", cleanString(derivedClean,
         sdkname + ": the API requires a credential: set the " + missing + " option" +
         (1 < count ? "s" : "") + ", or, for a client that calls only endpoints needing no "
-        "credential, pass " + passed(optionPath("auth"), "Value(nullptr)")), ctx.get());
+        "credential, set " + optionPath("auth.active") + " to false"), ctx.get());
   }
 
-  if (scheme.is_map() && !authSuppressed) {
+  if (scheme.is_map() && !authoff) {
     std::string name = text(scheme, "name");
     place(opts, optionPath("auth.scheme"), Value(name));
     if ("hmac" == text(scheme, "kind") && !testmode) {
@@ -656,7 +652,7 @@ Value makeOptions(CtxPtr ctx) {
     }
   }
 
-  // Beside the options, not in them: optionsMap hands them to callers.
+  // Beside the options, not in them: options() hands them to callers.
   ctx->cleancfg = derivedClean;
 
   // Again over the merged result: the config's own defaults can carry one.
@@ -667,7 +663,7 @@ Value makeOptions(CtxPtr ctx) {
   derived.featureorder = vlist();
   for (const auto& n : featureOrder) derived.featureorder.as_list()->push_back(Value(n));
   derived.testmode = testmode;
-  if (scheme.is_map() && !authSuppressed) derived.scheme = Struct::clone(scheme);
+  if (scheme.is_map() && !authoff) derived.scheme = Struct::clone(scheme);
   derived.allowmethod = allowSet(read(opts, "allow.method"));
   derived.allowop = allowSet(read(opts, "allow.op"));
   ctx->optable = makeOptionTable(opts, derived);

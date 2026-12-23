@@ -405,7 +405,7 @@ public class CodecTest
     private static List<CodecCase> Cases()
     {
         var cases = new List<CodecCase>();
-        var probe = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?> { ["base"] = "http://127.0.0.1:1", ["auth"] = null }));
+        var probe = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?> { ["base"] = "http://127.0.0.1:1", ["auth"] = new Dictionary<string, object?> { ["active"] = false } }));
         var accessors = Accessors(probe);
         var entities = Config().GetValueOrDefault("entity") as Dictionary<string, object?> ??
             new Dictionary<string, object?>();
@@ -495,13 +495,13 @@ public class CodecTest
 
                     if ("raw" == rbkind && writes)
                     {
-                        cases.Add(new CodecCase(label + " refuses a bare stream past maxBuffer, read no further", net =>
+                        cases.Add(new CodecCase(label + " refuses a bare stream past limit.buffer, read no further", net =>
                         {
                             var small = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
                             {
                                 ["base"] = net.Base,
-                                ["auth"] = null,
-                                ["maxBuffer"] = 1024,
+                                ["auth"] = new Dictionary<string, object?> { ["active"] = false },
+                                ["limit"] = new Dictionary<string, object?> { ["buffer"] = 1024 },
                             }));
                             var stream = new Pulled(64, 512);
                             var ent = Entity(small);
@@ -930,7 +930,7 @@ public class CodecTest
     }
 
     private static ProjectNameSDK Client(Listener net) =>
-        new(new Dictionary<string, object?> { ["base"] = net.Base, ["auth"] = null });
+        new(new Dictionary<string, object?> { ["base"] = net.Base, ["auth"] = new Dictionary<string, object?> { ["active"] = false } });
 
     [Fact]
     public void EveryBodyPointRoundTripsThroughAListener()
@@ -1117,7 +1117,7 @@ public class CodecTest
     {
         var reads = new List<(MethodInfo, string, Dictionary<string, object?>, string)>();
         var writes = new List<(MethodInfo, string, Dictionary<string, object?>, string)>();
-        var probe = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?> { ["base"] = "http://127.0.0.1:1", ["auth"] = null }));
+        var probe = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?> { ["base"] = "http://127.0.0.1:1", ["auth"] = new Dictionary<string, object?> { ["active"] = false } }));
         var accessors = Accessors(probe);
         var entities = Config().GetValueOrDefault("entity") as Dictionary<string, object?> ??
             new Dictionary<string, object?>();
@@ -1246,17 +1246,13 @@ public class CodecTest
         ProjectNameEntityBase Entity(MethodInfo accessor, Dictionary<string, object?> point, string want,
             List<object?>? hosts = null)
         {
-            var options = new Dictionary<string, object?>
+            var options = TestRunner.Credential(OriginSecret, OriginSecret);
+            options["base"] = api.Base;
+            options["clean"] = new Dictionary<string, object?> { ["values"] = new List<object?> { OriginSecret } };
+            options["headers"] = new Dictionary<string, object?>
             {
-                ["base"] = api.Base,
-                ["apikey"] = OriginSecret,
-                ["secret"] = OriginSecret,
-                ["clean"] = new Dictionary<string, object?> { ["values"] = OriginSecret },
-                ["headers"] = new Dictionary<string, object?>
-                {
-                    ["authorization"] = "Bearer " + OriginSecret,
-                    ["x-want"] = want,
-                },
+                ["authorization"] = "Bearer " + OriginSecret,
+                ["x-want"] = want,
             };
             if (hosts != null)
             {
@@ -1404,7 +1400,7 @@ public class CodecTest
             var client = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
             {
                 ["base"] = wire.Base,
-                ["auth"] = null,
+                ["auth"] = new Dictionary<string, object?> { ["active"] = false },
                 ["feature"] = new Dictionary<string, object?> { ["binary"] = limits },
             }));
             var ent = (ProjectNameEntityBase)read.Accessor.Invoke(client, new object?[] { null })!;
@@ -1499,7 +1495,7 @@ public class CodecTest
             var client = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
             {
                 ["base"] = "http://api.test",
-                ["auth"] = null,
+                ["auth"] = new Dictionary<string, object?> { ["active"] = false },
                 ["system"] = new Dictionary<string, object?> { ["fetch"] = fetch },
             }));
             var ent = (ProjectNameEntityBase)read.Accessor.Invoke(client, new object?[] { null })!;

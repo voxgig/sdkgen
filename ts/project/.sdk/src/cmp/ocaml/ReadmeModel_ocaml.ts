@@ -33,7 +33,7 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
     '\n`e_remove` resolves to the entity marked deleted (`e_deleted`); it keeps the\ndata it held.' : ''
 
   // A closed value union holds no feature instance or function: no `extend` or `utility`.
-  const optionRows = optionDocs(model, ['extend', 'utility'])
+  const optionRows = optionDocs(model, ['extend', 'utility'], target)
     .map((o: any) => '| `' + o.name + '` | ' + o.typeCell + ' | ' + o.desc + ' |\n').join('')
 
   Content(`### Sdk_client

@@ -3,9 +3,9 @@ declare(strict_types=1);
 
 // ProjectName SDK construction test
 //
-// make_options over a config that declares a credential, its servers and its
-// features: a client without the credential is refused unless exempt, a server
-// is chosen by name, and only a generated feature can be switched on.
+// A client at construction: make_options over a config that declares a
+// credential, its servers and its features, and over the option keys this
+// SDK's own table moves, retypes, retires or does not use.
 
 require_once __DIR__ . '/../projectname_sdk.php';
 require_once __DIR__ . '/Runner.php';
@@ -14,6 +14,37 @@ use PHPUnit\Framework\TestCase;
 
 class ConstructionTest extends TestCase
 {
+    private const OFF = ['active' => false];
+
+    // A base of its own, so the client takes the first scheme, not a server's.
+    private const KEYLESS_BASE = 'https://keyless.example.test';
+
+    private static function entries(): array
+    {
+        $entries = array_values(ProjectNameSchema::option());
+        usort($entries, fn (array $a, array $b): int => (int) $a['slot'] <=> (int) $b['slot']);
+        return $entries;
+    }
+
+    // The text a masked value reads as: the table's default, else the spec's.
+    private static function mask(): string
+    {
+        $entry = ProjectNameSchema::option()['clean.mask'];
+        return (string) ($entry['default'] ?? Runner::walk(ProjectNameSchema::optspec(), $entry['path']));
+    }
+
+    // The first scheme of this SDK, and the options it reads its credential from.
+    private static function first(): ?array
+    {
+        $first = (ProjectNameConfig::shared_config()['schemes'] ?? [])[0] ?? null;
+        return is_array($first) ? $first : null;
+    }
+
+    private static function bound(): array
+    {
+        return array_slice(Runner::slotIds(self::first()), 0, 2);
+    }
+
     private static function config(): array
     {
         return [
@@ -21,14 +52,15 @@ class ConstructionTest extends TestCase
             'feature' => ['secrets' => [], 'test' => []],
             'options' => Runner::atPath([
                 'base' => 'https://{region}.api.example.test',
-                'server' => ['region' => 'eu'],
+                'server' => ['variable' => ['region' => 'eu']],
             ]),
             'servers' => [
                 ['name' => 'production', 'url' => 'https://{region}.api.example.test',
                     'variables' => ['region' => 'eu']],
                 ['name' => 'sandbox', 'url' => 'https://sandbox.example.test'],
             ],
-            'credential' => [Runner::pathOf('apikey'), Runner::pathOf('secret')],
+            'credential' => array_map(fn (string $id): string => ProjectNameSchema::option()[$id]['path'],
+                self::bound()),
         ];
     }
 
@@ -39,14 +71,50 @@ class ConstructionTest extends TestCase
         return is_array($options) ? $options : [];
     }
 
-    private static function construct(array $options): array
+    // Whether the config itself sets a credential the first scheme reads.
+    private static function keyed(): bool
+    {
+        foreach (array_slice(Runner::slotIds(self::first()), 0, 1) as $id) {
+            $val = Runner::walk(self::configured(), $id);
+            if (is_string($val) && '' !== $val) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Options holding a value at each of these paths.
+    private static function holding(array $paths, mixed $value): array
+    {
+        $opts = [];
+        foreach ($paths as $path) {
+            Runner::place($opts, $path, $value);
+        }
+        return $opts;
+    }
+
+    private static function placed(string $path, mixed $value): array
+    {
+        $opts = [];
+        Runner::place($opts, $path, $value);
+        return $opts;
+    }
+
+    // The options make_options makes of these under a config, each at its path.
+    private static function made(array $options, ?array $config = null): mixed
     {
         $client = ProjectNameSDK::test();
         $utility = $client->get_utility();
-        $ctx = ($utility->make_context)(['options' => Runner::atPath($options), 'config' => self::config()], null);
+        $ctx = ($utility->make_context)(['options' => $options, 'config' => $config ?? self::config()], null);
         $ctx->client = $client;
         $ctx->utility = $utility;
-        return Runner::atHome(($utility->make_options)($ctx));
+        return ($utility->make_options)($ctx);
+    }
+
+    // The same, given and answered where the generator sets each option.
+    private static function construct(array $options): array
+    {
+        return Runner::atHome(self::made(Runner::atPath($options)));
     }
 
     private function refused(array $options, string $code, string ...$words): void
@@ -74,19 +142,30 @@ class ConstructionTest extends TestCase
 
     public function test_construction_refuses_a_client_with_no_credential(): void
     {
-        $both = Runner::pathOf('apikey') . ' and ' . Runner::pathOf('secret') . ' options';
-        $this->refused([], 'auth_required', $both, "'" . Runner::pathOf('auth') . "' => null");
-        $this->refused(['apikey' => 'k1'], 'auth_required', 'the ' . Runner::pathOf('secret') . ' option');
-        $this->refused(['apikey' => 'k1', 'secret' => ''], 'auth_required',
-            'the ' . Runner::pathOf('secret') . ' option');
+        if ([] === self::bound()) {
+            $this->markTestSkipped('this SDK declares no scheme, so no credential is required');
+        }
+        $paths = self::config()['credential'];
+        $this->refused([], 'auth_required', 'set the ' . implode(' and ', $paths) . ' option',
+            'set ' . Runner::pathOf('auth.active') . ' to false');
+        if (1 < count($paths)) {
+            $last = 'the ' . $paths[count($paths) - 1] . ' option';
+            $some = self::holding(array_slice($paths, 0, -1), 'k1');
+            $this->refused($some, 'auth_required', $last);
+            Runner::place($some, $paths[count($paths) - 1], '');
+            $this->refused($some, 'auth_required', $last);
+        }
         $this->refused(['feature' => ['secrets' => ['active' => false]]], 'auth_required');
     }
 
     public function test_construction_exemptions(): void
     {
+        if ([] === self::bound()) {
+            $this->markTestSkipped('this SDK declares no scheme, so no credential is required');
+        }
         foreach ([
-            ['apikey' => 'k1', 'secret' => 's1'],
-            ['auth' => null],
+            Runner::credential('k1', 's1'),
+            ['auth' => self::OFF],
             ['test' => ['active' => true]],
             ['feature' => ['test' => ['active' => true]]],
             ['feature' => ['secrets' => ['active' => true]]],
@@ -98,49 +177,75 @@ class ConstructionTest extends TestCase
     public function test_construction_names_a_server(): void
     {
         foreach ([
-            [['server' => 'sandbox'], 'https://sandbox.example.test'],
-            [['server' => 'production'], 'https://eu.api.example.test'],
-            [['server' => 'sandbox', 'base' => 'http://localhost:9000'], 'http://localhost:9000'],
+            [['server' => ['name' => 'sandbox']], 'https://sandbox.example.test'],
+            [['server' => ['name' => 'production']], 'https://eu.api.example.test'],
+            [['server' => ['name' => 'sandbox'], 'base' => 'http://localhost:9000'], 'http://localhost:9000'],
             [[], 'https://eu.api.example.test'],
-            [['server' => ['region' => 'us']], 'https://us.api.example.test'],
+            [['server' => ['variable' => ['region' => 'us']]], 'https://us.api.example.test'],
         ] as [$options, $base]) {
-            $options['auth'] = null;
+            $options['auth'] = self::OFF;
             $this->assertSame($base, self::construct($options)['base'], json_encode($options));
         }
-        $this->refused(['auth' => null, 'server' => 'prod'], 'server_unknown',
+        $this->refused(['auth' => self::OFF, 'server' => ['name' => 'prod']], 'server_unknown',
             "'prod'", 'production, sandbox');
-        $this->refused(['auth' => null, 'server' => 'prod', 'test' => ['active' => true]],
+        $this->refused(['auth' => self::OFF, 'server' => ['name' => 'prod'], 'test' => ['active' => true]],
             'server_unknown');
+    }
+
+    public function test_construction_refuses_an_unfillable_server_variable(): void
+    {
+        $this->refused(['auth' => self::OFF, 'server' => ['variable' => ['region' => '']]], 'server_var_required',
+            "the server variable 'region' is required", 'https://{region}.api.example.test');
+        $this->assertSame('https://test-region.api.example.test',
+            self::construct(['server' => ['variable' => ['region' => '']], 'test' => ['active' => true]])['base']);
+    }
+
+    public function test_construction_refuses_an_invalid_option(): void
+    {
+        $base = explode('.', Runner::pathOf('base'));
+        $this->refused(['auth' => self::OFF, 'base' => ['zz' => 'ZZVALUE1']], 'options_invalid',
+            end($base), 'ZZVALUE1');
+        // The value is a credential where the SDK takes one, else a value to clean.
+        $keys = Runner::credential('ZZSECRET1', 's1');
+        $keys = [] === $keys ? ['clean' => ['values' => ['ZZSECRET1']]] : $keys;
+        try {
+            self::construct($keys + ['base' => ['zz' => 'ZZSECRET1']]);
+        } catch (ProjectNameError $err) {
+            $this->assertSame('options_invalid', $err->sdk_code, $err->getMessage());
+            foreach ([$err->getMessage(), (string)$err, (string)json_encode($err), print_r($err, true)] as $form) {
+                $this->assertStringNotContainsString('ZZSECRET1', $form);
+            }
+            return;
+        }
+        $this->fail('expected an options_invalid error');
     }
 
     public function test_construction_refuses_a_feature_the_sdk_does_not_generate(): void
     {
         $on = ['active' => true];
-        $this->refused(['auth' => null, 'feature' => ['nosuch' => $on]], 'feature_unknown',
+        $this->refused(['auth' => self::OFF, 'feature' => ['nosuch' => $on]], 'feature_unknown',
             "no feature is named 'nosuch'", 'the SDK generates secrets, test');
-        $this->refused(['auth' => null, 'feature' => [['name' => 'nosuch', 'active' => true]]],
+        $this->refused(['auth' => self::OFF, 'feature' => [['name' => 'nosuch', 'active' => true]]],
             'feature_unknown', "'nosuch'");
         $this->refused(['feature' => ['nosuch' => $on, 'secrets' => $on]], 'feature_unknown', "'nosuch'");
-        $this->refused(['auth' => null, 'clean' => ['values' => 'nosuch'], 'feature' => ['nosuch' => $on]],
-            'feature_unknown', "no feature is named '[redacted]'");
-        $this->assertIsArray(self::construct(['auth' => null, 'feature' => ['nosuch' => ['active' => false]]]));
-        $this->assertIsArray(self::construct(['auth' => null, 'feature' => ['nosuch' => []]]));
+        $this->refused(['auth' => self::OFF, 'clean' => ['values' => ['nosuch']], 'feature' => ['nosuch' => $on]],
+            'feature_unknown', "no feature is named '" . self::mask() . "'");
+        $this->assertIsArray(self::construct(['auth' => self::OFF, 'feature' => ['nosuch' => ['active' => false]]]));
+        $this->assertIsArray(self::construct(['auth' => self::OFF, 'feature' => ['nosuch' => []]]));
         $carrier = new class {
             public function get_name(): string
             {
                 return 'nosuch';
             }
         };
-        $carried = ['auth' => null, 'feature' => ['nosuch' => $on], 'extend' => [$carrier]];
+        $carried = ['auth' => self::OFF, 'feature' => ['nosuch' => $on], 'extend' => [$carrier]];
         if (null === (ProjectNameSchema::option()['extend']['retired'] ?? null)) {
             $this->assertIsArray(self::construct($carried));
         } else {
-            $this->refused($carried, 'option_retired', 'the extend option is retired');
+            $this->refused($carried, 'option_retired',
+                'the ' . ProjectNameSchema::option()['extend']['path'] . ' option is retired');
         }
     }
-
-    // A base of its own, so the client takes the first scheme, not a server's.
-    private const KEYLESS_BASE = 'https://keyless.example.test';
 
     // A client built with no credential, outside test mode, as this SDK's config
     // describes it: created, with its one request carrying none, unless the
@@ -158,10 +263,8 @@ class ConstructionTest extends TestCase
         if ('hmac' === ($scheme['kind'] ?? null)) {
             $this->markTestSkipped('keyless: skipped, the first scheme signs, which the hmac feature does');
         }
-        foreach (['apikey', 'secret'] as $name) {
-            if (is_string($options[$name] ?? null) && '' !== $options[$name]) {
-                $this->markTestSkipped("keyless: skipped, this SDK's config sets a credential");
-            }
+        if (self::keyed()) {
+            $this->markTestSkipped("keyless: skipped, this SDK's config sets a credential");
         }
 
         $sent = [];
@@ -182,7 +285,7 @@ class ConstructionTest extends TestCase
                 $this->fail('a client built without its credential was created');
             } catch (ProjectNameError $err) {
                 $this->assertSame('auth_required', $err->sdk_code, $err->getMessage());
-                foreach (array_merge($credential, ["'" . Runner::pathOf('auth') . "' => null"]) as $name) {
+                foreach (array_merge($credential, ['set ' . Runner::pathOf('auth.active') . ' to false']) as $name) {
                     $this->assertStringContainsString($name, $err->getMessage());
                 }
             }
@@ -231,10 +334,8 @@ class ConstructionTest extends TestCase
         if ('hmac' === ($scheme['kind'] ?? null)) {
             $this->markTestSkipped('keyless: skipped, the first scheme signs, which the hmac feature does');
         }
-        foreach (['apikey', 'secret'] as $name) {
-            if (is_string($options[$name] ?? null) && '' !== $options[$name]) {
-                $this->markTestSkipped("keyless: skipped, this SDK's config sets a credential");
-            }
+        if (self::keyed()) {
+            $this->markTestSkipped("keyless: skipped, this SDK's config sets a credential");
         }
 
         // What the transport was given last, by lower-cased name.
@@ -277,18 +378,16 @@ class ConstructionTest extends TestCase
             fwrite(STDERR, 'keyless: 401 names ' . (0 === count($needs) ? 'no option' : $named) . "\n");
             if (1 < count($needs)) {
                 $set = array_slice($needs, 1);
-                $this->assertSame($bare . $unset(array_slice($needs, 0, 1)),
-                    $answer(array_fill_keys(array_map([Runner::class, 'homeOf'], $set), 'k1')));
+                $this->assertSame($bare . $unset(array_slice($needs, 0, 1)), $answer(self::holding($set, 'k1')));
                 fwrite(STDERR, 'keyless: 401 with ' . implode(' and ', $set) . ' set names ' . $needs[0] . "\n");
             }
         }
         if (0 < count($needs)) {
             $this->assertSame($bare . ': auth is switched off for this client',
-                $answer(['auth' => null]));
+                $answer(['auth' => self::OFF]));
             fwrite(STDERR, "keyless: 401 with auth off says so\n");
         }
-        $keyed = $answer(array_fill_keys(
-            array_map([Runner::class, 'homeOf'], 0 < count($needs) ? $needs : ['apikey']), 'k1'));
+        $keyed = $answer(0 < count($needs) ? self::holding($needs, 'k1') : Runner::credential('k1'));
         $this->assertSame($bare, $keyed);
         fwrite(STDERR, 'keyless: 401 with a credential reads ' . $keyed . "\n");
         if (0 < count($credential)) {
@@ -308,7 +407,7 @@ class ConstructionTest extends TestCase
         }
         $own = ucfirst($lower);
         $sent = $read = $removed = 0;
-        foreach ([[], ['auth' => null]] as $off) {
+        foreach ([[], ['auth' => self::OFF]] as $off) {
             $said = $answer(array_merge(['headers' => [$own => 'OWN01']], $off));
             if ('OWN01' === ($given[$lower] ?? null)) {
                 $sent++;
@@ -324,9 +423,10 @@ class ConstructionTest extends TestCase
     }
 
     // The client reads its options once, at construction, from a map of its
-    // own that options_map() copies: a write into its options, at any depth,
-    // a replaced entry, or a new map assigned there, changes no request,
-    // whether sent directly or by an operation's steps.
+    // own that $client->options copies. Its options take no write and no new
+    // map, and a write into that copy or into the root context's options, at
+    // any depth, or a new map assigned there, changes no request, whether
+    // sent directly or by an operation's steps.
     public function test_construction_a_write_into_the_options_changes_no_request(): void
     {
         $sent = [];
@@ -342,7 +442,7 @@ class ConstructionTest extends TestCase
             return [['status' => 200, 'statusText' => 'OK', 'headers' => [],
                 'json' => function () { return []; }, 'body' => '{}'], null];
         };
-        $client = new ProjectNameSDK(Runner::atPath(['base' => self::KEYLESS_BASE, 'auth' => null,
+        $client = new ProjectNameSDK(Runner::atPath(['base' => self::KEYLESS_BASE, 'auth' => self::OFF,
             'headers' => ['x-probe-a' => '1'], 'utility' => ['fetcher' => $fetcher]]));
         $point = ['parts' => [], 'args' => ['params' => []], 'params' => [], 'alias' => [], 'transform' => []];
 
@@ -363,17 +463,357 @@ class ConstructionTest extends TestCase
 
         $written = 'https://written.example.test';
         $call();
-        self::place($client->options, Runner::pathOf('headers') . '.x-probe-b', '2');
-        $call();
-        self::place($client->options, Runner::pathOf('base'), $written);
-        $call();
+        foreach ([
+            fn() => self::place($client->options, Runner::pathOf('headers') . '.x-probe-b', '2'),
+            fn() => self::place($client->options, Runner::pathOf('base'), $written),
+            function () use ($client, $written): void {
+                $client->options = Runner::atPath(['base' => $written, 'headers' => ['x-probe-c' => '3']]);
+            },
+        ] as $write) {
+            try {
+                $write();
+            } catch (\Error $err) {
+                $this->assertStringContainsString('readonly', $err->getMessage());
+                continue;
+            }
+            $this->fail('the client options took a write');
+        }
         $held = Runner::atHome($client->options);
-        $this->assertSame(['2', $written], [$held['headers']['x-probe-b'] ?? null, $held['base'] ?? null]);
-        $client->options = Runner::atPath(['base' => $written, 'headers' => ['x-probe-c' => '3']]);
+        $this->assertSame([self::KEYLESS_BASE, null], [$held['base'] ?? null, $held['headers']['x-probe-b'] ?? null]);
+        $copy = $client->options;
+        self::place($copy, Runner::pathOf('headers') . '.x-probe-b', '2');
+        self::place($copy, Runner::pathOf('base'), $written);
+        $call();
+        $root = $client->get_root_ctx();
+        self::place($root->options, Runner::pathOf('headers') . '.x-probe-d', '4');
+        self::place($root->options, Runner::pathOf('base'), $written);
+        $call();
+        $root->options = Runner::atPath(['base' => $written, 'headers' => ['x-probe-c' => '3']]);
         $call();
         $this->assertSame(array_fill(0, 8, ['keyless.example.test', ['x-probe-a']]), $sent);
-        $read = Runner::atHome($client->options_map());
+        $read = Runner::atHome($client->options);
         $this->assertSame([self::KEYLESS_BASE, ['x-probe-a']], [$read['base'] ?? null, array_values(array_filter(
             array_keys($read['headers'] ?? []), fn($k) => str_starts_with((string)$k, 'x-probe-')))]);
+    }
+
+    // What make_options refuses these with: its code and message.
+    private function refusal(array $options): array
+    {
+        try {
+            self::made($options);
+        } catch (ProjectNameError $err) {
+            return [$err->sdk_code, $err->getMessage()];
+        }
+        return ['', 'nothing was refused: ' . json_encode($options)];
+    }
+
+    // Each refused alone, auth off beside it where that is another key.
+    private function check(array $cases): void
+    {
+        $off = Runner::pathOf('auth.active');
+        $failed = [];
+        foreach ($cases as [$options, $code, $at, $text]) {
+            $given = $options;
+            if (explode('.', $off)[0] !== explode('.', $at)[0]) {
+                Runner::place($given, $off, false);
+            }
+            [$got, $message] = $this->refusal($given);
+            $words = ': the ' . $at . ' option ' . $text;
+            if ($code !== $got || !str_ends_with($message, $words)) {
+                $failed[] = json_encode($options) . ': wanted ' . $code . ' ending ' . json_encode($words)
+                    . ', got ' . $got . ': ' . $message;
+            }
+        }
+        $this->assertSame([], $failed, implode("\n", $failed));
+    }
+
+    // Each former path an active option lists, naming each option set there now.
+    private static function moved_cases(): array
+    {
+        $taken = [];
+        foreach (self::entries() as $entry) {
+            if (true === ($entry['active'] ?? null)) {
+                foreach ($entry['was'] ?? [] as $was) {
+                    $taken[$was][] = $entry['path'];
+                }
+            }
+        }
+        ksort($taken, SORT_STRING);
+        $cases = [];
+        foreach ($taken as $was => $paths) {
+            sort($paths, SORT_STRING);
+            $cases[] = [self::placed((string) $was, 'sample'), 'option_moved', (string) $was,
+                'has moved: set ' . implode(' or ', $paths) . ' instead'];
+        }
+        return $cases;
+    }
+
+    // A value as an option's record writes it: null, an integer, or a quoted string.
+    private static function literal(string $text): mixed
+    {
+        if ('null' === $text) {
+            return null;
+        }
+        if (1 === preg_match('/^-?\d+$/', $text)) {
+            return (int) $text;
+        }
+        return in_array($text[0] ?? '', ["'", '"'], true) ? substr($text, 1, -1) : $text;
+    }
+
+    private const SAMPLES = ['string' => 'prod', 'map' => ['region' => 'eu'], 'number' => 1, 'null' => null];
+
+    // A value in the form an option had, at the path it had it.
+    private static function earlier_cases(): array
+    {
+        $cases = [];
+        foreach (self::entries() as $entry) {
+            $earlier = $entry['earlier'] ?? null;
+            if (true !== ($entry['active'] ?? null) || !is_array($earlier)) {
+                continue;
+            }
+            $parts = explode(' in place of ', $earlier['text']);
+            $value = 'option_retyped' === $earlier['code']
+                ? self::literal(end($parts)) : self::SAMPLES[$earlier['from']] ?? null;
+            $cases[] = [self::placed($earlier['at'], $value), $earlier['code'], $earlier['at'], $earlier['text']];
+        }
+        return $cases;
+    }
+
+    private static function retired_cases(): array
+    {
+        $cases = [];
+        foreach (self::entries() as $entry) {
+            if (is_string($entry['retired'] ?? null)) {
+                $cases[] = [self::placed($entry['path'], true), 'option_retired', $entry['path'],
+                    'is retired: ' . $entry['retired']];
+            }
+        }
+        return $cases;
+    }
+
+    // A credential no scheme reads, at its path or at a former path only such
+    // options list, the first of them in the table giving the reason.
+    private static function unused_cases(): array
+    {
+        $listed = [];
+        foreach (self::entries() as $entry) {
+            if (true === ($entry['active'] ?? null)) {
+                foreach ($entry['was'] ?? [] as $was) {
+                    $listed[$was] = true;
+                }
+            }
+        }
+        $cases = [];
+        foreach (self::entries() as $entry) {
+            if (!is_string($entry['unused'] ?? null)) {
+                continue;
+            }
+            foreach ([$entry['path'], ...($entry['was'] ?? [])] as $at) {
+                if (!isset($listed[$at]) && !isset($cases[$at])) {
+                    $cases[$at] = [self::placed((string) $at, 'sample'), 'option_unused', (string) $at,
+                        'is not used: ' . $entry['unused']];
+                }
+            }
+        }
+        return array_values($cases);
+    }
+
+    public function test_construction_refuses_an_option_at_a_key_it_has_left(): void
+    {
+        $cases = array_merge(self::moved_cases(), array_values(array_filter(self::earlier_cases(),
+            fn (array $c): bool => 'option_moved' === $c[1])));
+        $this->assertNotEmpty($cases, "this SDK's table moves no option");
+        $this->check($cases);
+        $twice = count(array_filter($cases, fn (array $c): bool => str_contains($c[3], ' or ')));
+        fwrite(STDERR, 'moved: refused ' . count($cases) . ' key(s), ' . $twice . " naming more than one option\n");
+    }
+
+    public function test_construction_refuses_a_value_of_the_type_an_option_had(): void
+    {
+        $cases = array_values(array_filter(self::earlier_cases(),
+            fn (array $c): bool => 'option_retyped' === $c[1]));
+        $this->assertNotEmpty($cases, "this SDK's table retypes no option");
+        $values = array_map(fn (array $c): mixed => Runner::walk($c[0], $c[2]), $cases);
+        $this->assertTrue([] !== array_filter($values, 'is_string') && in_array(null, $values, true),
+            json_encode($values));
+        $this->check($cases);
+        fwrite(STDERR, 'retyped: refused ' . count($cases) . " value(s)\n");
+    }
+
+    public function test_construction_refuses_a_retired_option(): void
+    {
+        $cases = self::retired_cases();
+        $this->assertNotEmpty($cases, "this SDK's table retires no option");
+        $this->check($cases);
+        fwrite(STDERR, 'retired: refused ' . count($cases) . " option(s)\n");
+    }
+
+    public function test_construction_refuses_a_credential_no_scheme_reads(): void
+    {
+        $cases = self::unused_cases();
+        // A path an active option lists is refused as moved, though an unused
+        // option sits at it.
+        $moved = [];
+        foreach (self::moved_cases() as $c) {
+            $moved[$c[2]] = $c;
+        }
+        $taken = [];
+        foreach (self::entries() as $entry) {
+            if (is_string($entry['unused'] ?? null) && isset($moved[$entry['path']])) {
+                $taken[] = $moved[$entry['path']];
+            }
+        }
+        if ([] === $cases && [] === $taken) {
+            $this->markTestSkipped('this SDK reads every credential its table holds');
+        }
+        $this->check(array_merge($cases, $taken));
+        fwrite(STDERR, 'unused: refused ' . count($cases) . ' key(s), ' . count($taken)
+            . " an active option took over\n");
+    }
+
+    // Given several keys it refuses, the constructor names the deepest, and of
+    // keys as deep, the first in the option table, whatever order they are given in.
+    public function test_construction_refuses_the_deepest_key_first(): void
+    {
+        $first = [];
+        foreach (self::entries() as $entry) {
+            $ats = array_merge(true === ($entry['active'] ?? null) ? ($entry['was'] ?? []) : [],
+                is_string($entry['retired'] ?? null) ? [$entry['path']] : []);
+            foreach ($ats as $at) {
+                $first[$at] ??= $entry['slot'];
+            }
+        }
+        $cases = array_merge(self::moved_cases(), self::retired_cases());
+        usort($cases, fn (array $a, array $b): int => $first[$a[2]] <=> $first[$b[2]]);
+        $depth = fn (array $c): int => count(explode('.', $c[2]));
+        $apart = fn (array $a, array $b): bool => explode('.', $a[2])[0] !== explode('.', $b[2])[0];
+        $pair = function (bool $deeper) use ($cases, $first, $depth, $apart): array {
+            foreach ($cases as $a) {
+                foreach ($cases as $c) {
+                    if ($first[$c[2]] > $first[$a[2]] && $apart($a, $c)
+                        && ($deeper ? $depth($c) > $depth($a) : $depth($c) === $depth($a))) {
+                        return [$a, $c];
+                    }
+                }
+            }
+            $this->fail('no two keys to compare: ' . implode(', ', array_map(fn (array $c): string => $c[2], $cases)));
+        };
+        $names = function (array $want, array $options): void {
+            [$code, $message] = $this->refusal($options);
+            $this->assertSame($want[1], $code, $message);
+            $this->assertStringEndsWith(': the ' . $want[2] . ' option ' . $want[3], $message);
+        };
+
+        // A shallow key early in the table and a deeper one after it: the first in
+        // the table alone would name the shallow one.
+        [$shallow, $deep] = $pair(true);
+        [$early, $late] = $pair(false);
+        foreach ([[$deep, $shallow], [$early, $late]] as [$want, $other]) {
+            $names($want, array_merge($want[0], $other[0]));
+            $names($want, array_merge($other[0], $want[0]));
+        }
+        fwrite(STDERR, 'deepest: ' . $deep[2] . ' over ' . $shallow[2] . ', ' . $early[2] . ' over ' . $late[2] . "\n");
+    }
+
+    public function test_construction_test_active_puts_the_client_in_test_mode(): void
+    {
+        $testmode = self::placed(ProjectNameSchema::option()['test.active']['path'], true);
+        $out = self::made($testmode);
+        $this->assertTrue(Runner::walk($out, ProjectNameSchema::option()['test.active']['path']));
+        $this->assertTrue(Runner::walk($out, Runner::pathOf('feature.test.active')),
+            json_encode(Runner::walk($out, ProjectNameSchema::option()['feature']['path'])));
+        $client = new ProjectNameSDK($testmode);
+        $this->assertTrue(Runner::walk($client->options, Runner::pathOf('feature.test.active')));
+    }
+
+    public function test_construction_test_keeps_a_feature_given_in_extend(): void
+    {
+        if (null !== (ProjectNameSchema::option()['extend']['retired'] ?? null)) {
+            $this->markTestSkipped('this SDK retires the extend option');
+        }
+        $watch = new class extends ProjectNameBaseFeature {
+            public function __construct()
+            {
+                parent::__construct();
+                $this->name = 'watch';
+            }
+        };
+        $client = ProjectNameSDK::test(null, Runner::atPath(['extend' => [$watch]]));
+        $this->assertContains($watch, $client->features, 'test() dropped the feature given in extend');
+    }
+
+    // A caller's list replaces the default whole, never merged with it by index,
+    // whether the option's own default or a config's list sits beneath it.
+    public function test_construction_a_list_replaces_its_default_whole(): void
+    {
+        $lists = array_values(array_filter(self::entries(), fn (array $e): bool => true === ($e['active'] ?? null)
+            && is_array($e['default'] ?? null) && array_is_list($e['default']) && 1 < count($e['default'])));
+        $this->assertNotEmpty($lists, "this SDK's table has no list of two or more defaults");
+        $config = self::config();
+        $listed = $config['options'];
+        foreach ($lists as $entry) {
+            Runner::place($listed, $entry['path'], array_reverse($entry['default']));
+        }
+        foreach ($lists as $entry) {
+            foreach ([$config, array_merge($config, ['options' => $listed])] as $cfg) {
+                $beneath = Runner::walk($cfg['options'], $entry['path']) ?? $entry['default'];
+                $given = self::placed(Runner::pathOf('auth.active'), false);
+                Runner::place($given, $entry['path'], [$entry['default'][0]]);
+                $this->assertSame([$entry['default'][0]], Runner::walk(self::made($given, $cfg), $entry['path']),
+                    $entry['path']);
+                $this->assertSame($beneath, Runner::walk(self::made(self::placed(Runner::pathOf('auth.active'),
+                    false), $cfg), $entry['path']), $entry['path']);
+            }
+        }
+        fwrite(STDERR, 'lists: ' . implode(', ', array_map(fn (array $e): string => $e['path'], $lists))
+            . " replaced whole\n");
+    }
+
+    // What one request of a client of these options carried.
+    private function sent(array $options): string
+    {
+        $seen = [];
+        $fetcher = function ($ctx, $fullurl, $fetchdef) use (&$seen) {
+            $headers = [];
+            foreach ((array)($fetchdef['headers'] ?? []) as $k => $v) {
+                $headers[strtolower((string)$k)] = is_scalar($v) ? (string)$v : json_encode($v);
+            }
+            $seen[] = ['url' => (string)$fullurl, 'headers' => $headers];
+            return [['status' => 200, 'statusText' => 'OK', 'headers' => [],
+                'json' => function () { return []; }, 'body' => '{}'], null];
+        };
+        $client = new ProjectNameSDK(Runner::atPath(array_merge($options,
+            ['base' => self::KEYLESS_BASE, 'utility' => ['fetcher' => $fetcher]])));
+        $res = $client->direct(['path' => '/probe', 'method' => 'GET']);
+        $this->assertTrue(true === ($res['ok'] ?? null), 'the request failed: '
+            . (($res['err'] ?? null) instanceof \Throwable ? $res['err']->getMessage() : ''));
+        return (string) json_encode($seen[0], JSON_UNESCAPED_SLASHES);
+    }
+
+    // Each scheme placing a credential where the primary does reads it from the
+    // options its kind binds, wherever this SDK sets them; auth off sends none.
+    public function test_construction_a_credential_goes_through_its_scheme(): void
+    {
+        $schemes = array_values(array_filter(ProjectNameConfig::shared_config()['schemes'] ?? [], 'is_array'));
+        $where = fn (?array $s): string => is_string($s['auth']['in'] ?? null) && '' !== $s['auth']['in']
+            ? $s['auth']['in'] : 'header';
+        $placing = array_values(array_filter($schemes, fn (array $s): bool =>
+            in_array($s['kind'] ?? null, ['apikey', 'bearer', 'basic'], true) && $where($s) === $where($schemes[0])));
+        if ([] === $placing) {
+            $this->markTestSkipped('this SDK declares no scheme placing a credential where its primary does');
+        }
+        $pair = base64_encode('ZZKEY01:ZZPASS01');
+        foreach ($placing as $scheme) {
+            $keys = Runner::credential('ZZKEY01', 'ZZPASS01', $scheme);
+            $this->assertNotEmpty($keys, json_encode($scheme));
+            $wire = $this->sent('' === (string)($scheme['name'] ?? '') ? $keys
+                : $keys + ['auth' => ['scheme' => $scheme['name']]]);
+            $this->assertStringContainsString('basic' === $scheme['kind'] ? $pair : 'ZZKEY01', $wire);
+            $off = $this->sent($keys + ['auth' => self::OFF]);
+            $this->assertStringNotContainsString('ZZKEY01', $off);
+            $this->assertStringNotContainsString('ZZPASS01', $off);
+            fwrite(STDERR, 'credential: ' . $scheme['kind'] . ' through '
+                . implode(', ', Runner::slotIds($scheme)) . ", none with auth off\n");
+        }
     }
 }

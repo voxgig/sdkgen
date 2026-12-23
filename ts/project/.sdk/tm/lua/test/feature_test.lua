@@ -147,7 +147,7 @@ local function make_client(spec)
     features = {},
     _options = runner.at_path({ base = base, headers = spec.headers or {}, feature = {} }),
   }
-  function client:options_map()
+  function client:options()
     local out = vs.clone(self._options)
     if type(out) == "table" then
       return out
@@ -1036,6 +1036,17 @@ describe("feature", function()
       assert.are.equal("fixed-key", h.client._idempotency.last)
     end)
 
+    it("reads an empty header option as the default", function()
+      local rec = recording_server()
+      local h = make_client({ features = {
+        { name = "idempotency", options = { header = "" } },
+      }, server = rec.server })
+      h.op({ op = "create", path = "/w" })
+      assert.is_not_nil(rec.calls[1].fetchdef.headers["Idempotency-Key"])
+      assert.is_true(require("utility.transfer").idempotent(h.rootctx,
+        { method = "POST", headers = { ["Idempotency-Key"] = "k1" } }))
+    end)
+
     it("inactive idempotency adds nothing", function()
       local rec = recording_server()
       local h = make_client({ features = {
@@ -1610,7 +1621,7 @@ describe("feature", function()
       require("utility.register")
       local ctx = require("core.context").new({ opname = "" }, nil)
       ctx.utility = require("core.utility_type").new()
-      ctx.options = runner.at_path({ apikey = SECRET, clean = { active = active ~= false, keys = keys } })
+      ctx.options = runner.at_path({ clean = { active = active ~= false, keys = keys, values = { SECRET } } })
       ctx.config = { options = {} }
       ctx.utility.make_options(ctx)
       return ctx.cleancfg
@@ -1662,7 +1673,7 @@ describe("feature", function()
 
     if has_feature("rbac") and has_feature("metrics") and has_feature("cost") then
       it("an action under a sensitive key name is masked in the record and bucket names", function()
-        local cfg = secret_cleancfg(true, "apikey,action")
+        local cfg = secret_cleancfg(true, { "action" })
         local mask = cfg.mask
         local h = make_client({ cleancfg = cfg, features = {
           { name = "rbac", options = {

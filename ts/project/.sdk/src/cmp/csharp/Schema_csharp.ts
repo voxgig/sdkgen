@@ -32,9 +32,13 @@ function csOptionEntry(entry: any): string {
     ...(entry.required ? ['Required = true'] : []),
     ...(entry.secret ? ['Secret = true'] : []),
     ...(null == entry.retired ? [] : ['Retired = ' + formatCsString(entry.retired)]),
+    ...(null == entry.earlier ? [] : ['Earlier = new OptionEarlier { ' +
+      ['At', 'From', 'Code', 'Text'].map((name) =>
+        name + ' = ' + formatCsString(entry.earlier[name.toLowerCase()])).join(', ') + ' }']),
     ...(undefined === entry.default ? [] : ['Default = ' + formatCsValue(entry.default, 3)]),
     ...(null == entry.feature ? [] : ['Feature = ' + formatCsString(entry.feature)]),
     ...(null == entry.key ? [] : ['Key = ' + formatCsString(entry.key)]),
+    ...(null == entry.unused ? [] : ['Unused = ' + formatCsString(entry.unused)]),
   ]
   return 'new OptionEntry { ' + parts.join(', ') + ' }'
 }
@@ -80,7 +84,7 @@ public static class SdkSchema
 
     /// <summary>
     /// Each option by id: its slot in the table make-options builds, the path
-    /// a caller sets it at, the earlier paths a caller is refused at, and its flags.
+    /// a caller sets it at, the earlier paths and form a caller is refused at, and its flags.
     /// </summary>
     public static readonly Dictionary<string, OptionEntry> Option = new()
     {

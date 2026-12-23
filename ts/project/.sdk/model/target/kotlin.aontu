@@ -15,7 +15,7 @@ main: kit: target: kotlin: {
   codec: tier: 'resumable'
 
   # `sign`: it carries the hmac signer.
-  provides: { sekreto: true, schema: true, binary: true, sign: true, option: true }
+  provides: { sekreto: true, schema: true, binary: true, sign: true, option: 5 }
   sign: digest: ['sha256', 'sha512']
 
   superseded: [

@@ -24,9 +24,9 @@ const concurrencyOps = 32
 // concurrencyClient is a live client whose transport answers at once.
 func concurrencyClient() *sdk.ProjectNameSDK {
 	return newClient(atPath(map[string]any{
-		"auth":  nil,
+		"auth":  map[string]any{"active": false},
 		"base":  "http://concurrency.test/api",
-		"allow": map[string]any{"op": "direct"},
+		"allow": map[string]any{"op": []any{"direct"}},
 		"system": map[string]any{
 			"fetch": func(url string, fetchdef map[string]any) (map[string]any, error) {
 				return map[string]any{
@@ -269,7 +269,7 @@ func TestConcurrentStreams(t *testing.T) {
 	hook := &streamOptionsHook{
 		BaseFeature: sdk.BaseFeature{Version: "0.0.1", Name: "streamoptions", Active: true}}
 	client, err := extendedClient(map[string]any{
-		"auth": nil,
+		"auth": map[string]any{"active": false},
 		"base": "http://concurrency.test/api",
 		"system": map[string]any{
 			"fetch": func(url string, fetchdef map[string]any) (map[string]any, error) {
@@ -336,7 +336,7 @@ var concurrentFeatures = map[string]concurrentFeature{
 	"ratelimit": {options: map[string]any{"rate": 1000000}},
 	"rbac": {options: map[string]any{"rules": map[string]any{"*": "read"},
 		"permissions": []any{"read"}}, count: "Allowed"},
-	"retry": {options: map[string]any{"retries": 1, "minDelay": 0, "maxDelay": 0},
+	"retry": {options: map[string]any{"count": 1, "delay": map[string]any{"min": 0, "max": 0}},
 		answer: "fail", count: "Attempts"},
 	"streaming": {count: "Opened"},
 	"telemetry": {count: "Spans"},
@@ -410,7 +410,7 @@ func concurrentCount(client *sdk.ProjectNameSDK, name, path string) int {
 // with none where name is "".
 func concurrentFeatureClient(name string, run concurrentFeature) (*sdk.ProjectNameSDK, error) {
 	opts := map[string]any{
-		"auth":   nil,
+		"auth":   map[string]any{"active": false},
 		"base":   "http://concurrency.test/api",
 		"system": map[string]any{"fetch": concurrentFetch(run.answer)},
 	}

@@ -30,12 +30,20 @@ end
 
 -- The chosen scheme's format; nil where the client authenticates some other way.
 local function signing_format(ctx)
-  local scheme = option(ctx, DERIVED.scheme)
-  if option(ctx, OPTION.auth) == nil or type(scheme) ~= "table" or scheme.kind ~= "hmac" then
+  local scheme = optionmod.auth_scheme(ctx)
+  if type(scheme) ~= "table" or scheme.kind ~= "hmac" then
     return nil
   end
   local format = scheme.hmac
   return type(format) == "table" and format or nil
+end
+
+
+-- Where a caller sets the option a slot of the scheme reads.
+local function slot_path(scheme, slot)
+  local id = optionmod.slot_id(scheme, slot) or slot
+  local entry = OPTION[id]
+  return entry ~= nil and entry.path or id
 end
 
 
@@ -251,23 +259,24 @@ end
 function HmacFeature:_sign(ctx, url, fetchdef)
   local format = self._format
   local testmode = option(ctx, DERIVED.testmode) == true
-  local secret = option(ctx, OPTION.password)
+  local scheme = optionmod.auth_scheme(ctx)
+  local secret = optionmod.slot_option(ctx, scheme, "secret")
 
   local held = self:_held()
-  local id = filled(held) and held or option(ctx, OPTION.apikey)
+  local id = filled(held) and held or optionmod.slot_option(ctx, scheme, "id")
   if not filled(id) or not filled(secret) then
     if testmode then
       return fetchdef
     end
     return nil, self:_refuse(ctx, "hmac_credential",
-      "the hmac scheme signs with the " .. OPTION.apikey.path .. " and " ..
-      OPTION.password.path .. " options, and " ..
-      (filled(id) and OPTION.password or OPTION.apikey).path .. " is not set")
+      "the hmac scheme signs with the " .. slot_path(scheme, "id") .. " and " ..
+      slot_path(scheme, "secret") .. " options, and " ..
+      slot_path(scheme, filled(id) and "secret" or "id") .. " is not set")
   end
 
   local key = key_bytes(secret, format.decode)
   if key == nil then
-    return nil, self:_refuse(ctx, "hmac_secret", "the " .. OPTION.password.path ..
+    return nil, self:_refuse(ctx, "hmac_secret", "the " .. slot_path(scheme, "secret") ..
       " option is not " .. tostring(format.decode))
   end
 

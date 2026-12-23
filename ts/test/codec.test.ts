@@ -19,7 +19,7 @@ import { CODEC_CASES, CodecCase } from './codeccases'
 
 const TM = process.env.CODEC_TM || Path.resolve(__dirname, '..', 'project', '.sdk', 'tm')
 
-const OPTSPEC = { maxBuffer: 16777216, clean: CLEAN_DEFAULTS }
+const OPTSPEC = { limit: { buffer: 16777216 }, clean: CLEAN_DEFAULTS }
 
 
 // A loader for one target's src tree: relative imports resolve inside it and
@@ -220,7 +220,7 @@ function streamOf(chunks: string[], read: { n: number }): ReadableStream {
 }
 
 
-describe('codec: a raw response is read to maxBuffer', () => {
+describe('codec: a raw response is read to limit.buffer', () => {
   for (const lang of LANGS) {
     const rt = RT[lang]
 
@@ -242,28 +242,28 @@ describe('codec: a raw response is read to maxBuffer', () => {
     test(lang + ': a declared length past the bound is refused unread', async () => {
       const seen = { n: 0 }
       const ctx = makeCtx(rt, { op: 'load', response: { kind: 'raw', media: 'text/plain' },
-        options: { maxBuffer: 8 } })
+        options: { limit: { buffer: 8 } } })
       ctx.response = response(streamOf(['0123456789'], seen), { 'Content-Length': '10' })
       let err: any
       try { await rt.result.resultBody(ctx) } catch (e) { err = e }
       strictEqual(err?.code, 'response_too_large')
       strictEqual(seen.n, 0, 'the body was read')
-      ok(/10 bytes exceeds maxBuffer \(8 bytes\)/.test(err.message), err.message)
+      ok(/10 bytes exceeds limit\.buffer \(8 bytes\)/.test(err.message), err.message)
     })
 
     test(lang + ': an undeclared length is counted as it arrives', async () => {
       const ctx = makeCtx(rt, { op: 'load', response: { kind: 'raw', media: 'text/plain' },
-        options: { maxBuffer: 8 } })
+        options: { limit: { buffer: 8 } } })
       ctx.response = response(streamOf(['01234', '56789', 'abcde'], { n: 0 }))
       let err: any
       try { await rt.result.resultBody(ctx) } catch (e) { err = e }
       strictEqual(err?.code, 'response_too_large')
-      ok(/longer than maxBuffer \(8 bytes\)/.test(err.message), err.message)
+      ok(/longer than limit\.buffer \(8 bytes\)/.test(err.message), err.message)
     })
 
     test(lang + ': the bound is inclusive', async () => {
       const ctx = await read({ kind: 'raw', media: 'text/plain' },
-        response(streamOf(['01234567'], { n: 0 })), { maxBuffer: 8 })
+        response(streamOf(['01234567'], { n: 0 })), { limit: { buffer: 8 } })
       deepStrictEqual(ctx.result.body, { $body: '01234567' })
     })
 
@@ -278,7 +278,7 @@ describe('codec: a raw response is read to maxBuffer', () => {
 
     test(lang + ': bytes past the bound are binary_too_large', async () => {
       const ctx = makeCtx(rt, { op: 'load', response: { kind: 'raw', media: 'audio/wav', binary: true },
-        options: { maxBuffer: 4 }, ctrl: { transfer: { slot: 'audio', direction: 'read' } } })
+        options: { limit: { buffer: 4 } }, ctrl: { transfer: { slot: 'audio', direction: 'read' } } })
       ctx.response = response(streamOf(['RIFF', 'data'], { n: 0 }), { 'content-type': 'audio/wav' })
       let err: any
       try { await rt.result.resultBody(ctx) } catch (e) { err = e }

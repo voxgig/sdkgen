@@ -918,8 +918,7 @@ describe('feature:hmac', () => {
       server: over.server || rec.server,
       features: over.features || [{ name: 'hmac' }],
       options: {
-        apikey: PAYCONEX_GET.apikey,
-        secret: PAYCONEX_GET.secret,
+        key: { id: PAYCONEX_GET.apikey, secret: PAYCONEX_GET.secret },
         auth: { scheme: 'hmac' },
         system: { now: PAYCONEX_GET.now, nonce: PAYCONEX_GET.nonce },
         ...(over.options || {}),
@@ -1052,14 +1051,14 @@ describe('feature:hmac', () => {
 
   test('a live client without its secret is refused; a test client is sent unsigned', async () => {
     const live = signer({
-      options: { secret: undefined }, derived: { testmode: false, scheme: PAYCONEX_SCHEME },
+      options: { key: { id: PAYCONEX_GET.apikey } }, derived: { testmode: false, scheme: PAYCONEX_SCHEME },
     })
     const refused = await live.h.op({ op: 'load', path: PAYCONEX_GET.path })
     strictEqual(refused.error.code, 'hmac_credential')
-    ok(/secret is not set/.test(refused.error.message), refused.error.message)
+    ok(/key\.secret is not set/.test(refused.error.message), refused.error.message)
     strictEqual(live.rec.calls.length, 0)
 
-    const mock = signer({ options: { apikey: undefined, secret: undefined } })
+    const mock = signer({ options: { key: undefined } })
     strictEqual((await mock.h.op({ op: 'load', path: PAYCONEX_GET.path })).ok, true)
     strictEqual(mock.rec.calls[0].fetchdef.headers.authorization, undefined)
     deepStrictEqual(mock.h.client._hmac, { signed: 0, refused: 0 })
@@ -1067,14 +1066,15 @@ describe('feature:hmac', () => {
 
   test('a secret that is not in the declared encoding is refused', async () => {
     const scheme = { ...PAYCONEX_SCHEME, hmac: { ...PAYCONEX_FORMAT, decode: 'hex' } }
-    const { h, rec } = signer({ options: { secret: 'not-hex' }, derived: { testmode: true, scheme } })
+    const { h, rec } = signer({
+      options: { key: { id: PAYCONEX_GET.apikey, secret: 'not-hex' } }, derived: { testmode: true, scheme } })
     strictEqual((await h.op({ op: 'load', path: PAYCONEX_GET.path })).error.code, 'hmac_secret')
     strictEqual(rec.calls.length, 0)
   })
 
   test('another scheme, or auth off, leaves the request as it is', async () => {
     const basic = { testmode: true, scheme: { name: 'basicAuth', kind: 'basic' } }
-    for (const over of [{ options: { auth: null } }, { derived: basic }]) {
+    for (const over of [{ options: { auth: { active: false } } }, { derived: basic }]) {
       const { h, rec } = signer(over)
       strictEqual((await h.op({ op: 'load', path: PAYCONEX_GET.path })).ok, true)
       strictEqual(rec.calls[0].fetchdef.headers.authorization, undefined)
@@ -2388,7 +2388,10 @@ describe('feature:file-transfer-joins', () => {
       else names.push([...open.map((o) => o.name), m[2]].join('.'))
     }
     ok(names.includes('session.chunk') && names.includes('connect'), 'the option names were not read: ' + names)
-    for (const name of names) {
+    // The table names an option by the canonical name its option record gives.
+    const records = model.slice(model.indexOf('main: kit: feature: binary: option:'))
+    for (const source of names) {
+      const name = new RegExp('\\n\\s*' + source + ": \\{ name: '([^']+)'").exec(records)?.[1] ?? source
       ok(table.includes('| `' + name + '` |'), 'the binary option table lacks ' + name)
     }
   })
@@ -3251,7 +3254,7 @@ describe('feature:action-keys', () => {
     const ctx: any = {
       op: { name: 'load', entity: 'episode', input: 'match', points: [plain, audio] },
       entity: { name: 'episode' },
-      options: { allow: { op: allow } },
+      options: { allow: { op: [allow] } },
       utility: { struct: vstruct },
       out: {}, data: {}, reqdata: {}, match: {}, reqmatch,
       error: (code: string, msg: string) => Object.assign(new Error(msg), { code }),
@@ -3313,7 +3316,7 @@ describe('feature:action-keys', () => {
 
   test('an action under a sensitive key name is filed and recorded under the mask', async () => {
     const h = makeClient({
-      options: { clean: { keys: 'action' } },
+      options: { clean: { keys: ['action'] } },
       features: [
         { name: 'metrics' },
         { name: 'cost', options: { rates: { 'episode.load:audio': 5, 'episode.load': 1 } } },

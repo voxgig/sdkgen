@@ -7,6 +7,7 @@ exports.cmd_package_check = cmd_package_check;
 exports.checkPackage = checkPackage;
 const kindCollection_1 = require("../helpers/kindCollection");
 const applicability_1 = require("../helpers/applicability");
+const optioncontract_1 = require("../helpers/optioncontract");
 const term_1 = require("../helpers/term");
 const facts_1 = require("../helpers/facts");
 const semver_1 = require("../helpers/semver");
@@ -230,6 +231,13 @@ function checkDefinition(fs, kind, name, file, pkg) {
     }
     if ('target' === kind) {
         found.push(...checkTargetModel(checked, name, file, at));
+        const contract = null == declared ? '' : (0, optioncontract_1.optionContractProblem)(declared.provides?.option);
+        if ('' !== contract) {
+            found.push(at('error', 'target-option-contract', contract + ', and sdkgen ' + optioncontract_1.OPTION_CONTRACT + ' refuses to generate a target that ' +
+                'reads another release\'s table. Port the target to the table of sdkgen ' +
+                optioncontract_1.OPTION_CONTRACT + ', declare `provides: { option: ' + optioncontract_1.OPTION_CONTRACT + ' }`, and raise ' +
+                'the manifest\'s `engines.sdkgen` to `>=' + optioncontract_1.OPTION_CONTRACT + '.0.0`'));
+        }
         const carried = Object.keys(declared?.feature?.carries ?? {});
         const stray = null == pkg?.features ? [] :
             carried.filter((f) => !pkg.features?.includes(f));

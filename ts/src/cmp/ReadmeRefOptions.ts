@@ -3,6 +3,7 @@ import { KIT } from '@voxgig/apidef'
 
 import { cmp } from '../helpers/component'
 import { fact } from '../helpers/facts'
+import { heldOff } from '../helpers/optspec'
 import { serverVariableOption } from '../helpers/optionkey'
 
 
@@ -38,13 +39,16 @@ function withServerVariables(model: any, rows: OptionDoc[]): void {
 
 // The client options a target's REFERENCE lists, by group and then by name:
 // every listed row of the option table but those whose record is named in
-// `omit`, by id, where a block's name leaves out each of its members.
-function optionDocs(model: any, omit: string[] = []): OptionDoc[] {
+// `omit`, by id, where a block's name leaves out each of its members, and
+// those the target holds off.
+function optionDocs(model: any, omit: string[] = [], target?: any): OptionDoc[] {
   const rows: Record<string, any> = fact(model.main[KIT], 'optdoc')
+  const off = heldOff(model, target)
   const docs = Object.values(rows)
     .filter((row: any) => {
       const id = row.id ?? row.name
-      return true === row.listed && !omit.some((name: string) => name === id || id.startsWith(name + '.'))
+      return true === row.listed && !off.has(id) &&
+        !omit.some((name: string) => name === id || id.startsWith(name + '.'))
     })
     .map((row: any) => ({
       name: row.name,
@@ -62,8 +66,8 @@ function optionDocs(model: any, omit: string[] = []): OptionDoc[] {
 
 
 const ReadmeRefOptions = cmp(function ReadmeRefOptions(props: any) {
-  const { ctx$, omit } = props
-  const options = optionDocs(ctx$.model, omit)
+  const { ctx$, omit, target } = props
+  const options = optionDocs(ctx$.model, omit, target)
 
   if (0 === options.length) {
     return

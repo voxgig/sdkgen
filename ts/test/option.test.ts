@@ -10,9 +10,9 @@ import { getModelPath } from '@voxgig/apidef'
 import { optionSpec, optionTable, featureOptionSpec } from '../dist/helpers/optspec'
 import { optionPairs, optionPath } from '../dist/helpers/optionkey'
 import { configDefinition, configPlaced } from '../dist/utility'
-import { applyFacts, fact, warnRequiredCredentials, warnUnreadRenames } from '../dist/helpers/facts'
-import { warnAdoptedOptions } from '../dist/helpers/option'
+import { applyFacts, fact, warnCredentialNames, warnUnusedCredentials } from '../dist/helpers/facts'
 import { sentinel } from '../dist/helpers/canonSpec'
+import { refuseBrokenTargets } from '../dist/helpers/targetguard'
 
 import {
   KIT, SCAFFOLD, API_MODEL, AUTH_REQUIRED, makeModel, BASIC_TEMPLATED, bundledModule, OWNED_TARGET,
@@ -40,27 +40,84 @@ function records(model: any): Record<string, any> {
 
 describe('option records: the shipped set', () => {
 
-  test('a canonical name that is new keeps the key it replaces as its path', () => {
+  test('each option is set at its id, and the keys it replaced are its `was`', () => {
     const rec = records(makeModel(['ts']))
-    const at = (id: string) => [rec[id].active, rec[id].path]
-    deepStrictEqual(at('apikey'), [true, 'apikey'])
-    deepStrictEqual(at('password'), [true, 'secret'])
-    deepStrictEqual(at('path.prefix'), [true, 'prefix'])
-    deepStrictEqual(at('limit.buffer'), [true, 'maxBuffer'])
-    deepStrictEqual(at('server.name'), [true, 'server'])
-    deepStrictEqual(at('server.variable'), [false, 'server'])
-    deepStrictEqual(at('token'), [false, 'apikey'])
-    deepStrictEqual(at('auth.scheme'), [true, 'auth.scheme'])
-    deepStrictEqual(at('system.now'), [true, 'system.now'])
-    deepStrictEqual(at('system.nonce'), [true, 'system.nonce'])
+    const at = (id: string) => [rec[id].active, rec[id].path, rec[id].was]
+    deepStrictEqual(at('path.prefix'), [true, 'path.prefix', ['prefix']])
+    deepStrictEqual(at('path.suffix'), [true, 'path.suffix', ['suffix']])
+    deepStrictEqual(at('limit.buffer'), [true, 'limit.buffer', ['maxBuffer']])
+    deepStrictEqual(at('server.name'), [true, 'server.name', ['server']])
+    deepStrictEqual(at('server.variable'), [true, 'server.variable', ['server']])
+    deepStrictEqual(at('auth.active'), [true, 'auth.active', []])
+    deepStrictEqual(at('auth.scheme'), [true, 'auth.scheme', []])
+    deepStrictEqual(at('system.now'), [true, 'system.now', []])
+    for (const id of Object.keys(rec)) {
+      strictEqual(rec[id].path, id, id + ' is set somewhere other than its id')
+    }
   })
 
-  test('the binary feature\'s two camel-case options take their canonical names', () => {
+  test('each credential is named for its role, and one no scheme reads is off', () => {
+    const rec = records(makeModel(['ts']))
+    const at = (id: string) => [rec[id].active, rec[id].was, rec[id].secret]
+    deepStrictEqual(at('apikey'), [false, [], true])
+    deepStrictEqual(at('token'), [false, ['apikey'], true])
+    deepStrictEqual(at('username'), [false, ['apikey'], true])
+    deepStrictEqual(at('password'), [false, ['secret'], true])
+    deepStrictEqual(at('key.id'), [false, ['apikey'], true])
+    deepStrictEqual(at('key.secret'), [false, ['secret'], true])
+    deepStrictEqual(at('client.id'), [false, ['feature.secrets.exchange.clientid'], true])
+    deepStrictEqual(at('client.secret'), [false, ['feature.secrets.exchange.clientsecret'], true])
+    deepStrictEqual(at('client.scope'), [false, ['feature.secrets.exchange.scope'], false])
+    deepStrictEqual(at('refresh'), [false, ['feature.secrets.exchange.refresh'], true])
+    ok(!('secret' in rec), 'secret is an option')
+  })
+
+  test('an option no client reads is retired, with its reason', () => {
+    const rec = records(makeModel(['ts']))
+    for (const id of ['auth.basic', 'auth.in', 'entity', 'test.entity']) {
+      deepStrictEqual([rec[id].active, '' !== rec[id].reason], [false, true], id)
+    }
+  })
+
+  test('the binary feature\'s options take their canonical names', () => {
     const rec = records(makeModel(['ts'], undefined, '', ['binary']))
-    const at = (id: string) => [rec[id].path, rec[id].default]
-    deepStrictEqual(at('feature.binary.size.max'), ['feature.binary.maxBytes', 1073741824])
-    deepStrictEqual(at('feature.binary.digest.required'), ['feature.binary.requireDigest', false])
-    ok(!('feature.binary.maxBytes' in rec) && !('feature.binary.requireDigest' in rec))
+    const at = (id: string) => [rec[id].path, rec[id].key, rec[id].was, rec[id].default]
+    deepStrictEqual(at('feature.binary.size.max'),
+      ['feature.binary.size.max', 'maxBytes', ['feature.binary.maxBytes'], 1073741824])
+    deepStrictEqual(at('feature.binary.digest.required'),
+      ['feature.binary.digest.required', 'requireDigest', ['feature.binary.requireDigest'], false])
+    deepStrictEqual(at('feature.binary.session.chunk'),
+      ['feature.binary.session.chunk', 'session.chunk', [], 8388608])
+    deepStrictEqual(at('feature.binary.session.attempts'),
+      ['feature.binary.session.attempts', 'session.attempts', [], 5])
+    ok(!('feature.binary.maxBytes' in rec) && !('feature.binary.session' in rec))
+  })
+
+  test('netsim\'s latency is two numbers, and the test feature\'s net takes netsim\'s names', () => {
+    const rec = records(makeModel(['ts'], undefined, '', ['test', 'log', 'netsim']))
+    const at = (id: string) => [rec[id].key, rec[id].was]
+    deepStrictEqual(at('feature.netsim.latency.min'), ['latency.min', []])
+    deepStrictEqual(at('feature.netsim.latency.max'), ['latency.max', []])
+    deepStrictEqual(at('feature.test.net.fail.times'), ['net.failTimes', ['feature.test.net.failTimes']])
+    deepStrictEqual(at('feature.test.net.fail.status'), ['net.failStatus', ['feature.test.net.failStatus']])
+    deepStrictEqual(at('feature.test.net.error.times'), ['net.errorTimes', ['feature.test.net.errorTimes']])
+    deepStrictEqual(at('feature.test.net.latency.min'), ['net.latency.min', []])
+    ok(!('feature.netsim.latency' in rec) && !('feature.test.net' in rec))
+  })
+
+  test('the secrets exchange is a record per setting, and its credentials are client options', () => {
+    const rec = records(makeModel(['ts'], undefined, '', ['test', 'log', 'secrets']))
+    const exchange = Object.keys(rec).filter((id) => id.startsWith('feature.secrets.exchange.')).sort()
+    deepStrictEqual(exchange, ['active', 'grant', 'method', 'path', 'redirect', 'request', 'response',
+      'retries', 'statuses', 'url'].map((key) => 'feature.secrets.exchange.' + key))
+    deepStrictEqual(['client.id', 'client.secret', 'client.scope', 'refresh']
+      .map((id) => [rec[id].active, rec[id].serves]), [
+      [true, { feature: 'secrets', key: 'exchange.clientid' }],
+      [true, { feature: 'secrets', key: 'exchange.clientsecret' }],
+      [true, { feature: 'secrets', key: 'exchange.scope' }],
+      [true, { feature: 'secrets', key: 'exchange.refresh' }],
+    ])
+    strictEqual(model0Secrets().name, '', 'the chain is asked by option id')
   })
 
   test('every record has a group and a description, every feature\'s included', () => {
@@ -79,34 +136,62 @@ describe('option records: the shipped set', () => {
       const declared = new Set(['active', ...Object.keys(feat.config.options || {}),
         ...Object.keys(feat.config.optspec || {})])
       for (const key of Object.keys(feat.option || {})) {
-        ok(declared.has(key), name + ': option block names `' + key + '`')
+        ok(declared.has(key.split('.')[0]), name + ': option block names `' + key + '`')
       }
     }
   })
 
-  test('a feature option is a record under its canonical name, set at its own key', () => {
+  test('a feature option is a record under its canonical name, set at it, read at its key', () => {
     const rec = records(makeModel(['ts'], undefined, '', ['retry']))
     const retry = Object.values(rec).filter((r: any) => 'retry' === r.feature)
-    deepStrictEqual(retry.map((r: any) => [r.name, r.path]), [
-      ['feature.retry.active', 'feature.retry.active'],
-      ['feature.retry.factor', 'feature.retry.factor'],
-      ['feature.retry.delay.max', 'feature.retry.maxDelay'],
-      ['feature.retry.delay.min', 'feature.retry.minDelay'],
-      ['feature.retry.count', 'feature.retry.retries'],
-      ['feature.retry.statuses', 'feature.retry.statuses'],
-      ['feature.retry.jitter', 'feature.retry.jitter'],
-      ['feature.retry.sleep', 'feature.retry.sleep'],
+    deepStrictEqual(retry.map((r: any) => [r.name, r.path, r.key]), [
+      ['feature.retry.active', 'feature.retry.active', 'active'],
+      ['feature.retry.factor', 'feature.retry.factor', 'factor'],
+      ['feature.retry.delay.max', 'feature.retry.delay.max', 'maxDelay'],
+      ['feature.retry.delay.min', 'feature.retry.delay.min', 'minDelay'],
+      ['feature.retry.count', 'feature.retry.count', 'retries'],
+      ['feature.retry.statuses', 'feature.retry.statuses', 'statuses'],
+      ['feature.retry.jitter', 'feature.retry.jitter', 'jitter'],
+      ['feature.retry.sleep', 'feature.retry.sleep', 'sleep'],
     ])
-    deepStrictEqual([rec['feature.retry.count'].default, rec['feature.retry.count'].key], [2, 'retries'])
+    deepStrictEqual([rec['feature.retry.count'].default, rec['feature.retry.count'].was],
+      [2, ['feature.retry.retries']])
     strictEqual(rec['feature.retry.sleep'].type, sentinel('FUNCTION'))
   })
 
-  test('a feature spec assembled from its records is the one its config declares', () => {
+  test('a feature\'s spec types each option at its path, the maps above it optional', () => {
     const model = makeModel(['ts'], undefined, '', ['retry', 'netsim', 'secrets'])
-    const spec: any = optionSpec(model, 'ts')
-    for (const name of ['retry', 'netsim', 'secrets']) {
-      deepStrictEqual(spec.feature[name][2], featureOptionSpec(model.main[KIT].feature[name]), name)
+    const own: any = (optionSpec(model, 'ts') as any).feature.retry[2]
+    deepStrictEqual(Object.keys(own).sort(),
+      ['active', 'count', 'delay', 'factor', 'jitter', 'sleep', 'statuses'])
+    const optional = (spec: any) => [sentinel('NOF'), { min: 1 }, spec, sentinel('NIL')]
+    deepStrictEqual(own.delay, optional({
+      max: optional(sentinel('NUMBER')), min: optional(sentinel('NUMBER')),
+    }))
+    const spec = { feature: (optionSpec(model, 'ts') as any).feature }
+    for (const ok_ of [{}, { retry: { delay: {} } }, { retry: { delay: { min: 5 } } },
+      { netsim: { latency: { min: 10, max: 20 } } }]) {
+      deepStrictEqual(Object.keys(validate({ feature: ok_ }, spec).feature).sort(),
+        Object.keys(ok_).sort(), JSON.stringify(ok_))
     }
+    throws(() => validate({ feature: { retry: { delay: { min: 'soon' } } } }, spec),
+      /field feature\.retry .* but found map: \{delay:\{min:soon\}\}/)
+    throws(() => validate({ feature: { retry: { retries: 3 } } }, spec), /retries/)
+    throws(() => validate({ feature: { netsim: { latency: 20 } } }, spec), /latency:20/)
+  })
+
+  // A project moving a feature's option deeper inside the feature: the maps
+  // between are optional, and the leaf keeps the type.
+  test('a feature option moved beneath a map of its own is typed at its leaf', () => {
+    const model = makeModel(['ts'], undefined,
+      `main: kit: option: 'feature.retry.sleep': path: 'feature.retry.hook.sleep'`, ['retry'])
+    const spec = { feature: (optionSpec(model, 'ts') as any).feature }
+    for (const given of [{}, { hook: {} }, { hook: { sleep: () => undefined } }]) {
+      ok(validate({ feature: { retry: given } }, spec), JSON.stringify(given))
+    }
+    throws(() => validate({ feature: { retry: { hook: { sleep: 'x' } } } }, spec),
+      /field feature\.retry .*hook:\[nof,\{min:1\},\{sleep:\[nof,\{min:1\},function,nil\]\},nil\].* but found map: \{hook:\{sleep:x\}\}/)
+    throws(() => validate({ feature: { retry: { sleep: () => undefined } } }, spec), /sleep/)
   })
 
   test('the spec is a fact, and the same for a target with every feature', () => {
@@ -114,6 +199,12 @@ describe('option records: the shipped set', () => {
     deepStrictEqual(optionSpec(model, 'ts'), fact(model.main[KIT], 'optspec'))
   })
 })
+
+
+function model0Secrets(): any {
+  return makeModel(['ts'], undefined, '', ['test', 'log', 'secrets']).main[KIT].feature.secrets
+    .config.options
+}
 
 
 describe('option records: a project changes them', () => {
@@ -124,21 +215,22 @@ main: kit: option: {
   base: default: 'https://api.example.test'
   'path.suffix': active: false
   region: { type: ${S('STRING')}, desc: 'The region.' }
-  apikey: path: 'credential.key'
+  'path.prefix': path: 'route.prefix'
 }`)
     const spec: any = optionSpec(model, 'ts')
     strictEqual(spec.base, 'https://api.example.test')
-    ok(!('suffix' in spec))
+    deepStrictEqual(spec.path, undefined)
     strictEqual(spec.region, sentinel('STRING'))
-    deepStrictEqual([spec.credential, 'apikey' in spec], [{ key: '' }, false])
+    deepStrictEqual(spec.route, { prefix: '' })
   })
 
   test('a feature option moves or retires by its id', () => {
     const model = makeModel(['ts'], undefined, `
-main: kit: option: 'feature.retry.count': path: 'feature.retry.count'
+main: kit: option: 'feature.retry.count': path: 'feature.retry.attempts'
 main: kit: option: 'feature.retry.jitter': active: false`, ['retry'])
-    const own = optionSpec(model, 'ts').feature.retry[2]
-    ok('count' in own && !('retries' in own) && !('jitter' in own), Object.keys(own).join())
+    const own = (optionSpec(model, 'ts') as any).feature.retry[2]
+    ok('attempts' in own && !('count' in own) && !('retries' in own) && !('jitter' in own),
+      Object.keys(own).join())
     strictEqual(records(model)['feature.retry.count'].desc, 'Attempts after the first.')
   })
 
@@ -157,35 +249,166 @@ main: kit: option: 'feature.retry.jitter': active: false`, ['retry'])
       [true, false])
   })
 
+  // A record typed apart from its default: the spec holds the type, and the
+  // table the default a client fills in before it validates.
+  test('a client option may carry a type and a default, and the default must pass the type', () => {
+    const model = makeModel(['ts'], undefined,
+      `main: kit: option: region: { type: ${S('INTEGER')}, default: 4 }`)
+    strictEqual((optionSpec(model, 'ts') as any).region, sentinel('INTEGER'))
+    strictEqual(optionTable(withConst(model), 'ts').find((e: any) => 'region' === e.id)?.default, 4)
+    throws(() => makeModel(['ts'], undefined,
+      `main: kit: option: region: { type: ${S('INTEGER')}, default: 'eu' }`),
+    /option `region`: the default "eu" does not validate against the type/)
+  })
+
   test('the options a scheme needs, and those a project requires, are named by the records\' paths', () => {
     const auth = (extra: string) =>
       fact(makeModel(['ts'], undefined, BASIC_TEMPLATED + extra).main[KIT], 'auth')
-    const moved = `main: kit: option: password: path: 'key'\n`
+    const moved = `main: kit: option: password: path: 'pass'\n`
     const none = `main: kit: option: password: active: false\n`
-    deepStrictEqual([auth('').needs, auth('').credential], [['apikey', 'secret'], []])
-    deepStrictEqual(auth(AUTH_REQUIRED).credential, ['apikey', 'secret'])
+    deepStrictEqual([auth('').needs, auth('').credential], [['username', 'password'], []])
+    deepStrictEqual(auth(AUTH_REQUIRED).credential, ['username', 'password'])
     deepStrictEqual([auth(moved).needs, auth(AUTH_REQUIRED + moved).credential],
-      [['apikey', 'key'], ['apikey', 'key']])
-    deepStrictEqual([auth(none).needs, auth(AUTH_REQUIRED + none).credential], [['apikey'], ['apikey']])
+      [['username', 'pass'], ['username', 'pass']])
+    deepStrictEqual([auth(none).needs, auth(AUTH_REQUIRED + none).credential],
+      [['username'], ['username']])
   })
 
   test('each scheme names the options it needs by the records\' paths', () => {
     const schemes = (extra: string) => fact(makeModel(['ts'], undefined, PAYCONEX_MODEL + extra,
       ['test', 'log', 'hmac'], undefined, API_MODEL.replace('auth: false', 'auth: true')).main[KIT],
     'schemes').map((s: any) => [s.scheme, s.needs, s.credential])
-    deepStrictEqual(schemes(`main: kit: option: password: path: 'key'\n`),
-      [['hmac', ['apikey', 'key'], []], ['basicAuth', ['apikey', 'key'], []]])
-    deepStrictEqual(schemes(AUTH_REQUIRED + `main: kit: option: apikey: path: 'id'\n`),
-      [['hmac', ['id', 'secret'], ['id', 'secret']], ['basicAuth', ['id', 'secret'], ['id', 'secret']]])
+    deepStrictEqual(schemes(''),
+      [['hmac', ['key.id', 'key.secret'], []], ['basicAuth', ['username', 'password'], []]])
+    deepStrictEqual(schemes(AUTH_REQUIRED + `main: kit: option: 'key.id': path: 'signing.id'\n`), [
+      ['hmac', ['signing.id', 'key.secret'], ['signing.id', 'key.secret']],
+      ['basicAuth', ['username', 'password'], ['username', 'password']],
+    ])
   })
 
   test('a row listed only where a scheme needs it follows its record to a new path', () => {
     const optdoc = (extra: string, api = API_MODEL.replace('auth: false', 'auth: true')) =>
       fact(makeModel(['ts'], undefined, extra, ['test', 'log', 'hmac'], undefined, api).main[KIT], 'optdoc')
-    const signed = optdoc(PAYCONEX_MODEL + `main: kit: option: password: path: 'key'\n`)
-    deepStrictEqual([signed.key.listed, 'secret' in signed, signed['system.now'].listed], [true, false, true])
+    const signed = optdoc(PAYCONEX_MODEL + `main: kit: option: 'key.secret': path: 'signing.secret'\n`)
+    deepStrictEqual([signed['signing.secret'].listed, 'key.secret' in signed, signed['system.now'].listed],
+      [true, false, true])
     const plain = optdoc('', API_MODEL)
-    deepStrictEqual([plain.secret.listed, plain['system.now'].listed], [false, false])
+    deepStrictEqual(['password' in plain, plain['system.now'].listed], [false, false])
+  })
+})
+
+
+describe('option records: the credentials a scheme binds', () => {
+
+  const secured = (security: string, extra = '') => makeModel(['ts'], undefined,
+    `main: kit: info: security: ${security}\n` + extra, ['test', 'log'], 'target',
+    API_MODEL.replace('auth: false', 'auth: true'))
+  const bound = (model: any) => {
+    const kit = model.main[KIT]
+    return [fact(kit, 'auth').kind, fact(kit, 'auth').slot, fact(kit, 'auth').needs]
+  }
+
+  test('a scheme takes the records of its kind', () => {
+    deepStrictEqual(bound(secured(`{ scheme: 'key', type: 'apiKey', in: 'header', name: 'X-Key' }`)),
+      ['apikey', { key: 'apikey' }, ['apikey']])
+    deepStrictEqual(bound(secured(`{ scheme: 'bearer', type: 'http', in: 'header', ` +
+      `name: 'Authorization', prefix: 'Bearer' }`)), ['bearer', { token: 'token' }, ['token']])
+    deepStrictEqual(bound(secured(`{ scheme: 'basic', type: 'http', in: 'header', ` +
+      `name: 'Authorization', prefix: 'Basic' }`)),
+    ['basic', { user: 'username', pass: 'password' }, ['username', 'password']])
+  })
+
+  test('with no scheme declared, the configuration is sent as the kind its shape is', () => {
+    const configured = (auth: string) => bound(makeModel(['ts'], undefined,
+      `main: kit: config: auth: ${auth}`))
+    deepStrictEqual(configured(`{ active: true, prefix: 'Bearer' }`), ['bearer', { token: 'token' }, ['token']])
+    deepStrictEqual(configured(`{ active: true, prefix: 'Bearer', name: 'X-Api-Key' }`),
+      ['apikey', { key: 'apikey' }, ['apikey']])
+    deepStrictEqual(configured(`{ active: true, prefix: 'Basic', basic: true }`),
+      ['basic', { user: 'username', pass: 'password' }, ['username', 'password']])
+    deepStrictEqual(configured(`{ active: true, prefix: 'Basic', basic: true, in: 'query', name: 'k' }`),
+      ['apikey', { key: 'apikey' }, ['apikey']])
+    deepStrictEqual(bound(makeModel(['ts'])), ['', {}, []])
+  })
+
+  // Schemes of one kind cannot all read `apikey`: each takes its name.
+  test('schemes sharing a kind each take an option named for the scheme', () => {
+    const model = secured(`{ scheme: 'ClientId', type: 'apiKey', in: 'header', name: 'X-Client-Id',
+  alternatives: [[{ scheme: 'Client-Token', type: 'apiKey', in: 'header', name: 'X-Client-Token' }]] }`)
+    deepStrictEqual(fact(model.main[KIT], 'schemes').map((s: any) => [s.scheme, s.slot, s.needs]), [
+      ['ClientId', { key: 'clientid' }, ['clientid']],
+      ['Client-Token', { key: 'clienttoken' }, ['clienttoken']],
+    ])
+    const rec = records(model)
+    deepStrictEqual([rec.clientid.was, rec.clientid.secret, rec.clienttoken.desc],
+      [['apikey'], true, 'The API key the `Client-Token` security scheme sends.'])
+    strictEqual(rec.apikey.active, false)
+  })
+
+  test('a derived name another option holds takes the next number, with a warning', () => {
+    const model = secured(`{ scheme: 'base', type: 'apiKey', in: 'header', name: 'X-A',
+  alternatives: [[{ scheme: 'other', type: 'apiKey', in: 'query', name: 'k' }]] }`)
+    deepStrictEqual(fact(model.main[KIT], 'schemes').map((s: any) => s.slot), [{ key: 'base2' }, { key: 'other' }])
+    const warned: any[] = []
+    warnCredentialNames(model, { warn: (w: any) => warned.push(w) })
+    deepStrictEqual(warned.map((w: any) => [w.point, w.renamed]),
+      [['credential-name', [{ scheme: 'base', from: 'base', to: 'base2' }]]])
+  })
+
+  test('a path a project gives a credential no scheme reads is warned of', () => {
+    const moved = "main: kit: option: { password: path: 'login.pass', username: path: 'login.user' }\n"
+    const warnings = (model: any) => {
+      const warned: any[] = []
+      warnUnusedCredentials(model, { warn: (w: any) => warned.push(w) })
+      return warned.map((w: any) => [w.point, w.unused])
+    }
+    const key = "this API's credential is set with the apikey option"
+    deepStrictEqual(warnings(secured("{ scheme: 'key', type: 'apiKey', in: 'header', name: 'X-Key' }",
+      moved)), [['credential-unused', [
+      { option: 'password', path: 'login.pass', reason: key },
+      { option: 'username', path: 'login.user', reason: key },
+    ]]])
+    deepStrictEqual(warnings(secured("{ scheme: 'basic', type: 'http', in: 'header', " +
+      "name: 'Authorization', prefix: 'Basic' }", moved)), [])
+    deepStrictEqual(warnings(secured("{ scheme: 'key', type: 'apiKey', in: 'header', name: 'X-Key' }")),
+      [])
+    deepStrictEqual(warnings(makeModel(['ts'], undefined, moved)), [['credential-unused', [
+      { option: 'password', path: 'login.pass', reason: 'this API declares no credential' },
+      { option: 'username', path: 'login.user', reason: 'this API declares no credential' },
+    ]]])
+  })
+
+  test('a project binds a scheme\'s slot to an option of its choice', () => {
+    const model = makeModel(['ts'], undefined, PAYCONEX_MODEL +
+      `main: kit: config: auth: bind: basicAuth: { user: 'key.id', pass: 'key.secret' }\n`,
+    ['test', 'log', 'hmac'], undefined, API_MODEL.replace('auth: false', 'auth: true'))
+    deepStrictEqual(fact(model.main[KIT], 'schemes').map((s: any) => [s.scheme, s.slot, s.needs]), [
+      ['hmac', { id: 'key.id', secret: 'key.secret' }, ['key.id', 'key.secret']],
+      ['basicAuth', { user: 'key.id', pass: 'key.secret' }, ['key.id', 'key.secret']],
+    ])
+    deepStrictEqual(['username', 'password'].map((id) => records(model)[id].active), [false, false])
+  })
+
+  test('a binding that names no scheme, slot or option is refused', () => {
+    const bind = (b: string) => () => makeModel(['ts'], undefined, PAYCONEX_MODEL +
+      `main: kit: config: auth: bind: ${b}\n`, ['test', 'log', 'hmac'], undefined,
+    API_MODEL.replace('auth: false', 'auth: true'))
+    throws(bind(`nope: { user: 'key.id' }`),
+      /main\.kit\.config\.auth\.bind names the security scheme `nope`, which the API does not declare: it declares hmac, basicAuth\./)
+    throws(bind(`basicAuth: { key: 'key.id' }`),
+      /names the slot `key`, which a basic scheme does not have: its slots are user, pass\./)
+    throws(bind(`basicAuth: { user: 'no.such' }`),
+      /main\.kit\.config\.auth\.bind\.basicAuth\.user names "no\.such", which is not an active string option/)
+  })
+
+  test('a credential a scheme reads is required by the auth switch, never by its record', () => {
+    throws(() => makeModel(['ts'], undefined, BASIC_TEMPLATED + 'main: kit: option: password: required: true\n'),
+      /option `password` is marked required, and the client authenticates with it\. A credential is required by one switch, main\.kit\.config\.auth\.required: true/)
+    throws(() => secured(`{ scheme: 'basic', type: 'http', in: 'header', name: 'Authorization', prefix: 'Basic' }`,
+      'main: kit: option: username: required: true\n'),
+    /option `username` is marked required, and the security scheme `basic` reads it\./)
+    const table = optionTable(withConst(makeModel(['ts'], undefined, 'main: kit: option: base: required: true\n')), 'ts')
+    strictEqual(table.find((e: any) => 'base' === e.id)?.required, true)
   })
 })
 
@@ -196,8 +419,8 @@ describe('option records: what the fact pass refuses', () => {
     throws(() => makeModel(['ts'], undefined, extra, features), re)
 
   test('two active options at one path', () => {
-    refused(`main: kit: option: token: active: true`,
-      /options `apikey` and `token` are both set at `apikey`/)
+    refused(`main: kit: option: region: { path: 'base', default: '' }`,
+      /options `base` and `region` are both set at `base`/)
   })
 
   test('a path through an option that is not a map, or under one a caller keys', () => {
@@ -229,13 +452,17 @@ main: kit: option: region: { path: 'connection.endpoint.region', default: 'eu' }
   test('a path segment that is not a word', () => {
     refused(`main: kit: option: region: { path: 'the-region', default: '' }`,
       /`the-region` is not a word/)
+    refused(`main: kit: feature: retry: config: options: { max_wait: 100 }`,
+      /`max_wait` is not a word/, ['retry'])
   })
 
-  test('a type naming `$ONE`, and a feature option\'s default its type refuses', () => {
+  test('a type naming `$ONE`, and a default its type refuses', () => {
     refused(`main: kit: option: region: type: [${S('ONE')}, ${S('STRING')}, ${S('NUMBER')}]`,
       /option `region`: the struct spec names .* at region\.0/)
     refused(`main: kit: option: 'feature.retry.count': { type: ${S('NUMBER')}, default: 'eu' }`,
       /option `feature.retry.count`: the default "eu" does not validate against the type/, ['retry'])
+    refused(`main: kit: feature: retry: config: optspec: { retries: ${S('STRING')} }`,
+      /option `feature.retry.count`: the default 2 does not validate against the type/, ['retry'])
   })
 
   // The struct package installed beside the generator refuses the first and
@@ -247,109 +474,27 @@ main: kit: option: region: { path: 'connection.endpoint.region', default: 'eu' }
       /the default "eu" does not validate against the type: Unknown validator \$SCALAR/, ['retry'])
   })
 
-  // The spec carries the type, and no target's config starts a client from
-  // a client option's default.
-  test('a client option with both a type and a default', () => {
-    refused(`main: kit: option: region: { type: ${S('STRING')}, default: 'eu' }`,
-      /option `region` has both a type and a default\. A client option has one/)
-    refused(`main: kit: option: base: type: ${S('STRING')}`,
-      /option `base` has both a type and a default/)
-  })
-})
-
-
-describe('option records: optspec and optdoc are read as records', () => {
-
-  const LEGACY = `
-main: kit: optspec: { region: 'eu', tls: { pin: ${S('STRING')} } }
-main: kit: optdoc: region: { desc: 'The region.', credential: true }
-`
-
-  test('each declaration becomes a record, and generation names the record to write', () => {
-    const model = makeModel(['ts'], undefined, LEGACY)
-    const rec = records(model)
-    deepStrictEqual([rec.region.default, rec.region.desc, rec.region.secret], ['eu', 'The region.', true])
-    const spec: any = optionSpec(model, 'ts')
-    deepStrictEqual([spec.region, spec.tls.pin], ['eu', sentinel('STRING')])
-
-    const warned: any[] = []
-    warnAdoptedOptions(model, { warn: (w: any) => warned.push(w) })
-    strictEqual(warned.length, 1)
-    const region = 'main: kit: option: region: { default: "eu", desc: "The region.", secret: true }'
-    deepStrictEqual(warned[0].adopted.map((a: any) => a.write), [
-      region, `main: kit: option: 'tls.pin': { type: "${BT}$STRING${BT}" }`, region,
-    ])
-    ok(warned[0].note.includes(region + ' (for main.kit.optspec.region, main.kit.optdoc.region);'))
+  test('a record with neither a type nor a default', () => {
+    for (const extra of [`main: kit: option: region: desc: 'The region.'`,
+      'main: kit: option: region: active: false']) {
+      refused(extra, /option `region` has neither a type nor a default; give it one\./)
+    }
   })
 
-  test('a declaration that repeats what the generator defines is one to remove', () => {
-    const model = makeModel(['ts'], undefined, `main: kit: optspec: { apikey: '', base: 'http://localhost:8000' }`)
-    const warned: any[] = []
-    warnAdoptedOptions(model, { warn: (w: any) => warned.push(w) })
-    deepStrictEqual(warned[0].adopted.map((a: any) => a.write), ['', ''])
-    match(warned[0].note, /Remove main\.kit\.optspec\.apikey, main\.kit\.optspec\.base, which change nothing\.$/)
-  })
-
-  test('an optdoc text for a project that requires the credential becomes the record\'s `when`', () => {
-    const model = makeModel(['ts'], undefined, BASIC_TEMPLATED + AUTH_REQUIRED + `
-main: kit: optspec: region: 'eu'
-main: kit: optdoc: region: { desc: 'The region.', required: 'The region the key was issued in.' }
-`)
-    deepStrictEqual(records(model).region.when, { required: { desc: 'The region the key was issued in.' } })
-    strictEqual(fact(model.main[KIT], 'optdoc').region.desc.cell, 'The region the key was issued in.')
-
-    const warned: any[] = []
-    warnAdoptedOptions(model, { warn: (w: any) => warned.push(w) })
-    strictEqual(warned[0].adopted[1].write, 'main: kit: option: region: { default: "eu", desc: "The region.", ' +
-      'when: {"required":{"desc":"The region the key was issued in."}} }')
-  })
-
-  test('a key that is the id of an option set elsewhere is an option of its own, as before', () => {
-    const model = makeModel(['ts'], undefined, `main: kit: optspec: { token: ${S('STRING')}, limit: { buffer: 5 } }`)
-    const spec: any = optionSpec(model, 'ts')
-    deepStrictEqual([spec.token, spec.limit.buffer, spec.apikey], [sentinel('STRING'), 5, ''])
-    ok(undefined !== spec.maxBuffer)
-    deepStrictEqual([records(model).token.path, records(model).token.active], ['apikey', false])
-
-    const warned: any[] = []
-    warnAdoptedOptions(model, { warn: (w: any) => warned.push(w) })
-    deepStrictEqual(warned[0].adopted.map((a: any) => a.write), [
-      'main: kit: option: <id>: { path: "limit.buffer", default: 5 }',
-      `main: kit: option: <id>: { path: "token", type: "${BT}$STRING${BT}" }`,
-    ])
-    match(warned[0].note, /\. Each <id> is a different id of your own, for a key that is the id of an option the generator defines\.$/)
-  })
-
-  test('a description of nothing the spec holds, and a feature key in the spec, change nothing', () => {
-    const plain = makeModel(['ts'])
-    const model = makeModel(['ts'], undefined, `
-main: kit: optdoc: nothere: { desc: 'Not an option.' }
-main: kit: optspec: feature: { retry: { foo: 1 } }
-`)
-    deepStrictEqual(Object.keys(records(model)), Object.keys(records(plain)))
-    deepStrictEqual(optionSpec(model, 'ts'), optionSpec(plain, 'ts'))
-
-    const warned: any[] = []
-    warnAdoptedOptions(model, { warn: (w: any) => warned.push(w) })
-    deepStrictEqual(warned[0].adopted, [
-      { from: 'main.kit.optspec.feature', write: '' },
-      { from: 'main.kit.optdoc.nothere', write: '' },
-    ])
-    match(warned[0].note, /Remove main\.kit\.optspec\.feature, main\.kit\.optdoc\.nothere, which change nothing\.$/)
-  })
-
-  test('a model that declares none warns of nothing', () => {
-    const warned: any[] = []
-    warnAdoptedOptions(makeModel(['ts']), { warn: (w: any) => warned.push(w) })
-    strictEqual(warned.length, 0)
+  test('client options declared under main.kit.optspec or main.kit.optdoc, naming the records to write', () => {
+    refused(`main: kit: optspec: { region: 'eu', tls: { pin: ${S('STRING')} } }`,
+      /main\.kit\.optspec or main\.kit\.optdoc, which 5\.0\.0 no longer reads\. Write each as a record in its place: main: kit: option: region: \{ default: "eu" \} \(for main\.kit\.optspec\.region\)/)
+    refused(`main: kit: optdoc: region: { desc: 'The region.' }`, /main\.kit\.optdoc\.region/)
+    refused(`main: kit: optspec: { ${S('OPEN')}: true }`, /main\.kit\.optspec/)
   })
 })
 
 
 describe('option records: a packaged target reads the client spec at main.kit.optspec', () => {
 
-  const BEFORE_RECORDS = ['allow', 'apikey', 'auth', 'base', 'clean', 'entity', 'extend', 'headers',
-    'maxBuffer', 'params', 'prefix', 'secret', 'server', 'suffix', 'system', 'test', 'tls', 'utility']
+  // With every feature: the secrets feature's credentials are client options.
+  const CLIENT = ['allow', 'auth', 'base', 'clean', 'client', 'extend', 'headers', 'limit', 'params',
+    'path', 'refresh', 'server', 'system', 'test', 'tls', 'utility']
 
   const read = (model: any) => JSON.parse(JSON.stringify(
     getModelPath(model, `main.${KIT}.optspec`, { required: false, only_active: false }) || {}))
@@ -363,24 +508,11 @@ describe('option records: a packaged target reads the client spec at main.kit.op
   test('the fact pass places the assembled spec there, without its feature map', () => {
     const model = makeModel(['ts'], undefined, '', FEATURES)
     deepStrictEqual(read(model), client(model))
-    for (const key of BEFORE_RECORDS) {
-      ok(undefined !== read(model)[key], key)
-    }
+    deepStrictEqual(Object.keys(read(model)).sort(), CLIENT)
   })
 
-  test('the project\'s own declarations there are read as before', () => {
-    const model = makeModel(['ts'], undefined, `main: kit: optspec: { region: 'eu', tls: { pin: ${S('STRING')} } }`)
-    deepStrictEqual([read(model).region, read(model).tls.pin], ['eu', sentinel('STRING')])
-    deepStrictEqual(read(model), client(model))
-
-    const warned: any[] = []
-    warnAdoptedOptions(model, { warn: (w: any) => warned.push(w) })
-    deepStrictEqual(warned[0].adopted.map((a: any) => a.from),
-      ['main.kit.optspec.region', 'main.kit.optspec.tls.pin'])
-  })
-
-  test('a second fact pass reads what the project declared, not what the first placed', () => {
-    for (const extra of ['', `main: kit: optspec: { region: 'eu' }`]) {
+  test('a second fact pass reads the spec the first placed as its own', () => {
+    for (const extra of ['', BASIC_TEMPLATED]) {
       const model = makeModel(['ts'], undefined, extra)
       const spec = JSON.parse(JSON.stringify(fact(model.main[KIT], 'optspec')))
       const ids = Object.keys(records(model))
@@ -388,129 +520,65 @@ describe('option records: a packaged target reads the client spec at main.kit.op
       deepStrictEqual(fact(model.main[KIT], 'optspec'), spec)
       deepStrictEqual(Object.keys(records(model)), ids)
       deepStrictEqual(read(model), client(model))
-
-      const warned: any[] = []
-      warnAdoptedOptions(model, { warn: (w: any) => warned.push(w) })
-      strictEqual(warned.length, '' === extra ? 0 : 1, extra)
     }
   })
 
-  test('a model without the base model\'s records keeps the path as it was', () => {
+  test('a model without the base model\'s records places nothing there', () => {
     const aontu = new Aontu()
     const bare = aontu.generate('main: kit: js: {}')
     applyFacts(bare)
     deepStrictEqual(Object.keys(bare.main[KIT]).sort(), ['fact', 'js'])
-
-    const declared = aontu.generate(`main: kit: optspec: { region: 'eu' }`)
-    applyFacts(declared)
-    deepStrictEqual(declared.main[KIT].optspec, { region: 'eu' })
   })
 })
 
 
-describe('option records: a rule a release before records did not have is deferred', () => {
+describe('option records: a target declares the option table it reads', () => {
 
-  const deferred = (model: any) => {
-    const warned: any[] = []
-    warnAdoptedOptions(model, { warn: (w: any) => warned.push(w) })
-    return warned.find((w: any) => 'option-deferred' === w.point)?.deferred ?? []
+  const contract = (provides: string, extra = '') => () => {
+    const model = makeModel(['ts'], undefined, OWNED_TARGET.replace(
+      "module: name: 'demo' }", "module: name: 'demo', " + provides + ' }') + extra)
+    refuseBrokenTargets(model)
   }
 
-  test('a declared key that is not a word, or under a map a caller keys, is generated as before', () => {
-    const model = makeModel(['ts'], undefined,
-      `main: kit: optspec: { api_version: ${S('STRING')}, headers: { trace: ${S('STRING')} } }`)
-    const spec: any = optionSpec(model, 'ts')
-    deepStrictEqual([spec.api_version, spec.headers.trace], [sentinel('STRING'), sentinel('STRING')])
-
-    const found = deferred(model)
-    deepStrictEqual(found.map((d: any) => d.from),
-      ['main.kit.optspec.api_version', 'main.kit.optspec.headers.trace'])
-    match(found[0].rule, /`api_version` is not a word/)
-    match(found[1].rule, /under option `headers` at `headers`, whose keys a caller chooses/)
+  test('a target that reads the table of this release generates', () => {
+    contract('provides: { option: 5 }')()
+    refuseBrokenTargets(makeModel(['ts', 'js', 'go']))
   })
 
-  test('a feature option whose key is not a word, or whose default its type refuses, is generated as before', () => {
-    const model = makeModel(['ts'], undefined, `
-main: kit: feature: retry: config: options: { max_wait: 100 }
-main: kit: feature: retry: config: optspec: { retries: ${S('STRING')} }
-`, ['retry'])
-    const retry = model.main[KIT].feature.retry
-    deepStrictEqual((optionSpec(model, 'ts') as any).feature.retry[2], featureOptionSpec(retry))
-
-    deepStrictEqual(deferred(model).map((d: any) => d.from), [
-      'main.kit.feature.retry.config.options.retries',
-      'main.kit.feature.retry.config.options.max_wait',
-    ])
+  test('a target that reads another release\'s table, or declares none, is refused, naming the fix', () => {
+    throws(contract('provides: { option: true }'),
+      /Target "bash" reads the option table of sdkgen 4 \(`provides: \{ option: true \}`\), and this release generates the table of sdkgen 5\. To generate it, port it to the table and declare `provides: \{ option: 5 \}`: the 5\.0\.0 section of the upgrade guide/)
+    throws(contract('provides: { option: 6 }'),
+      /Target "bash" declares the option table of sdkgen 6 \(`provides: \{ option: 6 \}`\), which this release does not generate/)
+    throws(contract('provides: { cli: true }'),
+      /Target "bash" does not declare that it reads its options through the option table \(`provides: \{ option: 5 \}`\)/)
+    throws(contract('provides: { option: true }', `main: kit: target: bash: {
+  base: '/p/node_modules/@acme/sdkgen-bash/.sdk', package: '@acme/sdkgen-bash' }\n`),
+      /To generate it, resync it from a release of `@acme\/sdkgen-bash` written for sdkgen 5 \(`voxgig-sdkgen package update @acme\/sdkgen-bash`\), or port it/)
+    throws(contract('provides: { option: 6 }', `main: kit: target: bash: active: true\n`), /"bash"/)
+    contract('provides: { option: true }', `main: kit: target: bash: active: false\n`)()
   })
 
-  // The release before records documented `main.kit.option.<name>` with a
-  // name and `active` alone, and read nothing there.
-  test('a record with neither a type nor a default names no option', () => {
-    for (const extra of [`main: kit: option: region: desc: 'The region.'`,
-      'main: kit: option: region: active: false']) {
-      const model = makeModel(['ts'], undefined, extra)
-      ok(!('region' in records(model)), extra)
-      ok(!('region' in (optionSpec(model, 'ts') as any)), extra)
-      const found = deferred(model)
-      deepStrictEqual(found.map((d: any) => d.from), ['main.kit.option.region'])
-      match(found[0].rule, /option `region` has neither a type nor a default, so it is not an option/)
-    }
-
-    // A declaration at its path adds the option as it did before records.
-    const beside = makeModel(['ts'], undefined, `
-main: kit: option: region: desc: 'The region.'
-main: kit: optspec: region: 'eu'
-`)
-    deepStrictEqual([records(beside).region.default, records(beside).region.desc], ['eu', ''])
-    deepStrictEqual(deferred(beside).map((d: any) => d.from), ['main.kit.option.region'])
-  })
-
-  test('a directive on the declared options as a whole is generated as before', () => {
-    const model = makeModel(['ts'], undefined, `main: kit: optspec: { ${S('OPEN')}: true }`)
-    strictEqual((optionSpec(model, 'ts') as any)[BT + '$OPEN' + BT], true)
-    strictEqual(fact(model.main[KIT], 'optspec')[BT + '$OPEN' + BT], true)
-    const found = deferred(model)
-    deepStrictEqual(found.map((d: any) => d.from), ['main.kit.optspec.' + BT + '$OPEN' + BT])
-    match(found[0].rule, /applies to the client options as a whole, and no record can declare it/)
-  })
-
-  test('a declared key that holds a dot stays one key', () => {
-    const model = makeModel(['ts'], undefined, `
-main: kit: optspec: { 'api.version': 'v1' }
-main: kit: feature: retry: config: options: { 'api.version': '1' }
-`, ['retry'])
-    const spec: any = optionSpec(model, 'ts')
-    deepStrictEqual([spec['api.version'], spec.api], ['v1', undefined])
-    const own = spec.feature.retry[2]
-    deepStrictEqual([undefined !== own['api.version'], own.api], [true, undefined])
-
-    const warned: any[] = []
-    warnAdoptedOptions(model, { warn: (w: any) => warned.push(w) })
-    deepStrictEqual(warned.map((w: any) => w.point), ['option-deferred'])
-    deepStrictEqual(warned[0].deferred.map((d: any) => d.from), [
-      'main.kit.optspec.api.version',
-      'main.kit.feature.retry.config.options.api.version',
-    ])
-    ok(warned[0].deferred.every((d: any) => /`api\.version` is not a word/.test(d.rule)))
-  })
-
-  test('the same rules refuse a record the model writes under `main.kit.option`', () => {
-    throws(() => makeModel(['ts'], undefined, `
-main: kit: feature: retry: config: options: { max_wait: 100 }
-main: kit: option: 'feature.retry.max_wait': desc: 'The longest wait.'
-`, ['retry']), /`max_wait` is not a word/)
+  test('a bundled target copied from a release before this one is told to resync', () => {
+    const model = makeModel(['ts'])
+    model.main[KIT].target.ts.provides.option = true
+    throws(() => refuseBrokenTargets(model),
+      /Target "ts" reads the option table of sdkgen 4 .* To generate it, resync it from this release \(`voxgig-sdkgen target add ts`\), or port it/)
   })
 })
+
+
+function withConst(model: any): any {
+  model.const = { name: model.name, Name: 'Demo' }
+  return model
+}
 
 
 describe('option records: the table a target reads them through', () => {
 
   // As the Root prepares the model before a target's config reads it.
-  const model = (extra: string, targets = ['ts'], features = ['test', 'log', 'retry']) => {
-    const out = makeModel(targets, undefined, extra, features)
-    out.const = { name: out.name, Name: 'Demo' }
-    return out
-  }
+  const model = (extra: string, targets = ['ts'], features = ['test', 'log', 'retry']) =>
+    withConst(makeModel(targets, undefined, extra, features))
   const entry = (table: any[], id: string) => table.find((e: any) => id === e.id)
 
   test('one entry per record the target carries, active or not, in id order', () => {
@@ -519,52 +587,19 @@ describe('option records: the table a target reads them through', () => {
     deepStrictEqual([ids, table.map((e: any) => e.slot)], [[...ids].sort(), ids.map((_: any, i: number) => i)])
     deepStrictEqual(entry(table, 'feature.retry.count'),
       { id: 'feature.retry.count', slot: entry(table, 'feature.retry.count').slot,
-        path: 'feature.retry.retries', was: [], active: true, required: false, secret: false,
-        feature: 'retry', key: 'retries' })
+        path: 'feature.retry.count', was: ['feature.retry.retries'], active: true, required: false,
+        secret: false, feature: 'retry', key: 'retries' })
     deepStrictEqual([entry(table, 'token').active, 'retired' in entry(table, 'token')], [false, false])
+    deepStrictEqual(entry(table, 'path.prefix').was, ['prefix'])
   })
 
   test('an earlier path is refused only where no active option is set at, under or over it', () => {
-    const table = optionTable(model(`main: kit: option: {
-  apikey: { path: 'credential.key', was: ['apikey', 'base', 'headers.trace', 'credential'], required: true }
-  token: required: true
+    const table = optionTable(model(BASIC_TEMPLATED + `main: kit: option: {
+  username: { path: 'credential.user', was: ['apikey', 'base', 'headers.trace', 'credential'] }
+  region: { default: '', required: true }
 }`), 'ts')
-    deepStrictEqual([entry(table, 'apikey').was, entry(table, 'apikey').required], [['apikey'], true])
-    strictEqual(entry(table, 'token').required, false)
-  })
-
-  test('a credential a declared scheme authenticates with is not required by its record', () => {
-    const secured = (extra: string) => {
-      const out = makeModel(['ts'], undefined, `main: kit: info: security: { scheme: 'basicAuth',
-  type: 'http', in: 'header', name: 'Authorization', prefix: 'Basic' }
-` + extra, ['test', 'log', 'retry'], 'target', API_MODEL.replace('auth: false', 'auth: true'))
-      out.const = { name: out.name, Name: 'Demo' }
-      return out
-    }
-    const warnings = (m: any) => {
-      const warned: any[] = []
-      warnRequiredCredentials(m, { warn: (w: any) => warned.push(w) })
-      return warned
-    }
-
-    const marked = secured(`main: kit: option: {
-  apikey: required: true
-  password: required: true
-  base: required: true
-}`)
-    const table = optionTable(marked, 'ts')
-    deepStrictEqual(['apikey', 'password', 'base'].map((id) => entry(table, id).required),
-      [false, false, true])
-    const warned = warnings(marked)
-    deepStrictEqual(warned.map((w: any) => [w.point, w.options]),
-      [['option-required-credential', ['apikey', 'password']]])
-    match(warned[0].note, /options `apikey`, `password` required, and a declared security scheme/)
-    match(warned[0].note, /Set `main\.kit\.config\.auth\.required: true`/)
-    match(warned[0].note, /The next major release refuses the mark/)
-
-    deepStrictEqual(warnings(secured('')), [])
-    deepStrictEqual(warnings(model('main: kit: option: apikey: required: true')), [],
-      'no scheme authenticates with an option where the API declares none')
+    deepStrictEqual([entry(table, 'username').was, entry(table, 'username').required], [['apikey'], false])
+    strictEqual(entry(table, 'region').required, true)
   })
 
   test('an option that is off holds its default, and is retired only where the generator has it on', () => {
@@ -578,8 +613,109 @@ describe('option records: the table a target reads them through', () => {
       ['', { 'content-type': 'application/json' }])
   })
 
+  test('an option the generator retires is refused with its reason', () => {
+    const table = optionTable(model(''), 'ts')
+    deepStrictEqual(['auth.basic', 'auth.in', 'entity', 'test.entity'].map((id) => entry(table, id).retired), [
+      'the API definition decides whether a scheme is HTTP Basic',
+      'the API definition decides where the credential is sent',
+      'no client reads it',
+      'no client reads it, and the test feature reads its own entity option',
+    ])
+    strictEqual('retired' in entry(table, 'apikey'), false, 'a credential no scheme reads is no retirement')
+  })
+
+  // What a caller who sets one is told, and the former paths it is told at.
+  test('a credential no scheme reads is refused at its path and its former paths, saying why', () => {
+    const declared = (extra: string, features = ['test', 'log']) => withConst(makeModel(['ts'],
+      undefined, extra, features, 'target', API_MODEL.replace('auth: false', 'auth: true')))
+    const unused = (m: any) => Object.fromEntries(optionTable(m, 'ts')
+      .filter((e: any) => 'unused' in e).map((e: any) => [e.id, [e.unused, e.was]]))
+    const basicScheme = "main: kit: info: security: { scheme: 'basic', type: 'http', in: 'header', " +
+      "name: 'Authorization', prefix: 'Basic' }\n"
+
+    const none = 'this API declares no credential'
+    deepStrictEqual(unused(model('')), {
+      apikey: [none, []], 'key.id': [none, ['apikey']], 'key.secret': [none, ['secret']],
+      password: [none, ['secret']], token: [none, ['apikey']], username: [none, ['apikey']],
+    })
+    const key = "this API's credential is set with the apikey option"
+    deepStrictEqual(unused(declared("main: kit: info: security: { scheme: 'key', type: 'apiKey', " +
+      "in: 'header', name: 'X-Key' }\n")), {
+      'key.id': [key, []], 'key.secret': [key, ['secret']], password: [key, ['secret']],
+      token: [key, []], username: [key, []],
+    })
+    const basic = "this API's credential is set with the password and username options"
+    deepStrictEqual(unused(model(BASIC_TEMPLATED)), {
+      apikey: [basic, []], 'key.id': [basic, ['apikey']], 'key.secret': [basic, ['secret']],
+      token: [basic, ['apikey']],
+    })
+    const signed = "this API's credential is set with the key.id, key.secret, password and username options"
+    deepStrictEqual(unused(declared(PAYCONEX_MODEL, ['test', 'log', 'hmac'])),
+      { apikey: [signed, []], token: [signed, ['apikey']] })
+    const bound = "this API's credential is set with the key.id and key.secret options"
+    deepStrictEqual(unused(declared(PAYCONEX_MODEL +
+      "main: kit: config: auth: bind: basicAuth: { user: 'key.id', pass: 'key.secret' }\n",
+    ['test', 'log', 'hmac'])), {
+      apikey: [bound, []], password: [bound, ['secret']], token: [bound, ['apikey']],
+      username: [bound, ['apikey']],
+    })
+
+    // The project switches auth off, so the scheme's own records send nothing either.
+    const off = 'this SDK sends no credential'
+    deepStrictEqual(unused(declared(basicScheme + 'main: kit: config: auth: active: false\n')), {
+      apikey: [off, []], 'key.id': [off, ['apikey']], 'key.secret': [off, ['secret']],
+      token: [off, ['apikey']],
+    })
+
+    // A credential the secrets feature reads is no scheme's to explain.
+    const table = optionTable(model(''), 'ts')
+    deepStrictEqual(['client.id', 'client.secret', 'client.scope', 'refresh']
+      .map((id) => ['unused' in entry(table, id), 'retired' in entry(table, id), entry(table, id).was]),
+    [[false, false, []], [false, false, []], [false, false, []], [false, false, []]])
+  })
+
+  // One former path, a form per kind of value: the value's kind says which it was.
+  test('an earlier form is told apart by the kind of value a caller gives', () => {
+    const table = optionTable(model(''), 'ts')
+    const earlier = (id: string) => entry(table, id).earlier
+    deepStrictEqual(earlier('server.name'),
+      { at: 'server', from: 'string', code: 'option_moved', text: 'has moved: set server.name instead' })
+    deepStrictEqual(earlier('server.variable'),
+      { at: 'server', from: 'map', code: 'option_moved', text: 'has moved: set server.variable instead' })
+    deepStrictEqual(earlier('auth'), { at: 'auth', from: 'null', code: 'option_retyped',
+      text: 'is a map now: pass { active: false } in place of null' })
+    deepStrictEqual(earlier('allow.method'), { at: 'allow.method', from: 'string', code: 'option_retyped',
+      text: "is a list now: pass ['GET', 'POST'] in place of 'GET,POST'" })
+    deepStrictEqual(earlier('clean.hint'), { at: 'clean.hint', from: 'string', code: 'option_retyped',
+      text: "is an integer now: pass 2 in place of '2'" })
+    deepStrictEqual(['server.name', 'server.variable'].map((id) => entry(table, id).was), [[], []])
+  })
+
+  test('an option typed apart from its default carries the default in its entry', () => {
+    const table = optionTable(model(''), 'ts')
+    deepStrictEqual(['allow.method', 'clean.keys', 'clean.values', 'clean.hint', 'clean.min']
+      .map((id) => entry(table, id).default), [
+      ['GET', 'PUT', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+      ['key', 'secret', 'token', 'refresh', 'password', 'passwd', 'authorization', 'cookie',
+        'credential', 'signature'],
+      [], 0, 4,
+    ])
+    deepStrictEqual(['base', 'path.prefix', 'feature.retry.count'].map((id) => 'default' in entry(table, id)),
+      [false, false, false])
+  })
+
+  test('a feature option\'s earlier type is refused by its feature\'s entry', () => {
+    const table = optionTable(model('', ['ts'], ['test', 'log', 'netsim', 'proxy']), 'ts')
+    deepStrictEqual(entry(table, 'feature.netsim.latency.min').earlier, { at: 'feature.netsim.latency',
+      from: 'number', code: 'option_retyped', text: 'is a map now: pass { min: 20, max: 20 } in place of 20' })
+    deepStrictEqual(entry(table, 'feature.proxy.bypass').earlier, { at: 'feature.proxy.bypass',
+      from: 'string', code: 'option_retyped',
+      text: "is a list now: pass ['localhost', '.internal'] in place of 'localhost,.internal'" })
+    deepStrictEqual(entry(table, 'feature.test.net.latency.min').earlier.at, 'feature.test.net.latency')
+  })
+
   test('a feature option the project moves keeps its feature\'s type, and stays optional', () => {
-    const home = optionSpec(model(''), 'ts').feature.retry[2].minDelay
+    const home = (optionSpec(model(''), 'ts') as any).feature.retry[2].delay[2].min
     const moved: any = optionSpec(model(`main: kit: option: 'feature.retry.delay.min': path: 'retry.delay.min'`), 'ts')
     deepStrictEqual(moved.retry.delay.min, home)
     const spec = { retry: { delay: { min: moved.retry.delay.min } } }
@@ -620,73 +756,51 @@ main: kit: option: {
     deepStrictEqual([def.options.endpoint, 'base' in def.options, def.options.retry],
       [{ base: '' }, false, { delay: { min: 50 } }])
     const retry = def.feature.retry.options
-    deepStrictEqual([retry.attempts, 'retries' in retry, 'minDelay' in retry], [2, false, false])
+    deepStrictEqual([retry.attempts, retry.delay, 'retries' in retry, 'count' in retry, 'minDelay' in retry],
+      [2, { max: 2000 }, false, false, false])
     const own = moved.main[KIT].feature.retry.config.options
     deepStrictEqual([own.retries, own.minDelay, 'attempts' in own], [2, 50, false])
-    deepStrictEqual([configPlaced(moved, 'ts'), configPlaced(model(''), 'ts')], [true, false])
-  })
 
-  test('a move warns, and generates, while an active target does not read options through the table', () => {
-    const warned = (extra: string) => {
-      const out: any[] = []
-      warnUnreadRenames(model(OWNED_TARGET + extra, ['ts', 'go', 'lua']), { warn: (w: any) => out.push(w) })
-      return out
-    }
-    const move = `main: kit: option: {
-  base: path: 'endpoint.base'
-  'feature.retry.count': path: 'feature.retry.attempts'
-}\n`
-    const [w] = warned(move)
-    deepStrictEqual([w.point, w.targets, w.moved], ['option-unread', ['bash'], [
-      { option: 'base', from: 'base', to: 'endpoint.base' },
-      { option: 'feature.retry.count', from: 'feature.retry.retries', to: 'feature.retry.attempts' },
-    ]])
-    match(w.note, /moves option `base` from `base` to `endpoint.base`, .* and target `bash` does not read options through the table/)
-    match(w.note, /the next major release refuses it/)
-    deepStrictEqual([
-      warned(move + `main: kit: target: bash: active: false\n`),
-      warned(`main: kit: option: 'path.suffix': active: false\n`),
-      warned(`main: kit: option: base: path: 'base'\n`),
-    ], [[], [], []])
+    const plain = configDefinition(model(''), 'ts').def.feature.retry.options
+    deepStrictEqual([plain.count, plain.delay, 'retries' in plain], [2, { max: 2000, min: 50 }, false])
+    deepStrictEqual([configPlaced(moved, 'ts'), configPlaced(model('', ['ts'], ['test', 'log']), 'ts')],
+      [true, false])
   })
 
   test('an entry the model moves holds the generator\'s path as its home, and no other does', () => {
     const table = optionTable(model(`main: kit: option: {
-  apikey: path: 'credential.key'
+  'path.prefix': path: 'route.prefix'
   'feature.retry.count': path: 'feature.retry.attempts'
   base: path: 'base'
   'path.suffix': { active: false, reason: 'not in this SDK' }
 }`), 'ts')
-    deepStrictEqual(['apikey', 'feature.retry.count', 'base', 'path.suffix', 'headers']
-      .map((id) => entry(table, id).home), ['apikey', 'feature.retry.retries', undefined, undefined, undefined])
+    deepStrictEqual(['path.prefix', 'feature.retry.count', 'base', 'path.suffix', 'headers']
+      .map((id) => entry(table, id).home), ['path.prefix', 'feature.retry.count', undefined, undefined, undefined])
     deepStrictEqual(optionTable(model(''), 'ts').filter((e: any) => 'home' in e), [])
   })
 
   test('an example writes each option where the model sets it, and leaves out one it retires', () => {
     const moves = `main: kit: option: {
-  apikey: path: 'credential.key'
-  password: path: 'credential.secret'
-  'server.name': path: 'endpoint.server'
+  username: path: 'credential.user'
+  password: path: 'credential.pass'
+  'server.variable': path: 'endpoint.vars'
   extend: { active: false, reason: 'not in this SDK' }
 }\n`
-    const moved = model(moves)
-    const plain = model('')
-    deepStrictEqual(['apikey', 'password', 'server.name', 'extend', 'base', 'feature', 'feature.retry.count']
+    const moved = model(BASIC_TEMPLATED + moves)
+    const plain = model(BASIC_TEMPLATED)
+    deepStrictEqual(['username', 'password', 'server.variable', 'extend', 'base', 'feature', 'feature.retry.count']
       .map((id) => optionPath(moved, id)),
-    ['credential.key', 'credential.secret', 'endpoint.server', null, 'base', 'feature',
-      'feature.retry.retries'])
+    ['credential.user', 'credential.pass', 'endpoint.vars', null, 'base', 'feature', 'feature.retry.count'])
     deepStrictEqual([optionPath(plain, 'extend'), optionPath(plain, 'no.such.option')], ['extend', null])
 
-    const pairs = (m: any) => optionPairs(m, [['apikey', "'k'"], ['password', "'s'"],
-      ['server.name', [['tenant', "'t'"]], 'Required: templated.'], ['extend', '[x]']])
-    strictEqual(jsObject(pairs(plain)), "{ apikey: 'k', secret: 's', server: { tenant: 't' }, extend: [x] }")
+    const pairs = (m: any) => optionPairs(m, [['username', "'u'"], ['password', "'p'"],
+      ['server.variable', [['tenant', "'t'"]], 'Required: templated.'], ['extend', '[x]']])
+    strictEqual(jsObject(pairs(plain)),
+      "{ username: 'u', password: 'p', server: { variable: { tenant: 't' } }, extend: [x] }")
     strictEqual(jsObject(pairs(plain), ''),
-      "{\n  apikey: 'k',\n  secret: 's',\n  // Required: templated.\n  server: {\n    tenant: 't',\n  },\n" +
-      '  extend: [x],\n}')
-    strictEqual(jsObject(pairs(moved)), "{ credential: { key: 'k', secret: 's' }, endpoint: { server: { tenant: 't' } } }")
-    strictEqual(jsObject(pairs(moved), ''),
-      "{\n  credential: {\n    key: 'k',\n    secret: 's',\n  },\n  endpoint: {\n" +
-      "    // Required: templated.\n    server: {\n      tenant: 't',\n    },\n  },\n}")
+      "{\n  username: 'u',\n  password: 'p',\n  server: {\n    // Required: templated.\n    variable: {\n" +
+      "      tenant: 't',\n    },\n  },\n  extend: [x],\n}")
+    strictEqual(jsObject(pairs(moved)), "{ credential: { user: 'u', pass: 'p' }, endpoint: { vars: { tenant: 't' } } }")
     strictEqual(jsObject(optionPairs(plain, [])), '{}')
   })
 })

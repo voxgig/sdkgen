@@ -4,9 +4,9 @@
 // SecretsFeature.ts, following the GO port's structure
 // (tm/go/feature/secrets_feature.go) - same contract, C++ idiom.
 //
-// The SDK's `apikey` option keeps exactly its old meaning: an explicit
+// The credential option keeps exactly its old meaning: an explicit
 // credential given in code. This feature makes it ONE SOURCE among several
-// rather than the only one: when active, the apikey is resolved through a
+// rather than the only one: when active, the credential is resolved through a
 // sekreto chain in which the explicit option (when set) is the FIRST
 // provider - a `memory` store named `options` - so an explicit value always
 // wins, by sekreto's own first-hit rule rather than by special-case logic.
@@ -30,10 +30,10 @@
 // and the raw paths alike, with one implementation.
 //
 // WHERE THE CREDENTIAL LIVES, and why it is not the options map. As in
-// every port, this feature never writes `options.apikey`. prepareAuth places
+// every port, this feature never writes the credential option. prepareAuth places
 // the credential from the client's options on every request, and this
 // feature re-places it at the seam from a value it holds itself - same
-// construction, same suppression rules - so `optionsMap()` stays exactly
+// construction, same suppression rules - so `options()` stays exactly
 // what the caller passed, and the raw paths and the entity path cannot
 // disagree about it. go's structural rule, and in cpp it is load-bearing:
 // the timeout feature runs the inner transport on a DETACHED thread
@@ -219,16 +219,12 @@ public:
     // A context built without a client keeps its own options: read them there.
     initctx_ = nullptr == client ? ctx : CtxPtr();
 
-    // What prepareAuth was generated from: the config declares auth only
-    // where it places a credential, and composes Basic where the primary or
-    // a scheme the caller may choose is Basic.
+    // What prepareAuth places: the config declares auth only where it places a
+    // credential, and the client's scheme gives its kind and placement.
+    Value scheme = util::authScheme(ctx);
     declared_ = !is_nullish(util::configOption(ctx, util::OPTION("auth")));
-    basic_ = is_true(util::configOption(ctx, util::OPTION("auth.basic")));
-    Value schemes = Struct::getpath(ctx->config, {"schemes"});
-    for (size_t i = 0; schemes.is_list() && i < schemes.as_list()->size(); i++) {
-      if ("basic" == as_str(getp((*schemes.as_list())[i], "kind"))) basic_ = true;
-    }
-    std::string where = as_str(util::configOption(ctx, util::OPTION("auth.in")));
+    basic_ = "basic" == as_str(getp(scheme, "kind"));
+    std::string where = as_str(getp(getp(scheme, "auth"), "in"));
     where_ = "query" == where || "cookie" == where ? where : "header";
     std::string credname = as_str(util::configOption(ctx, util::OPTION("auth.name")));
     credname_ = credname.empty() ? "Authorization" : credname;
@@ -246,7 +242,9 @@ public:
       return self->transport(ctx2, url, fetchdef, inner);
     };
 
-    secretname_ = fopt::foptStr(options, "name", "apikey");
+    // The provider chain is asked for the credential by its option's id.
+    std::string named = fopt::foptStr(options, "name", "");
+    secretname_ = !named.empty() ? named : util::slotId(scheme);
     cache_ = fopt::foptBool(options, "cache", true);
 
     // Exchange config, normalised once. Null when off, so every later
@@ -276,18 +274,18 @@ public:
     // The explicit credential, when set, is the first store in the chain.
     //
     // WHICH option that is depends on the exchange. Without one, the secret
-    // being resolved IS the credential the transport sends, so `apikey` is
-    // it. With one, the secret is a REFRESH token and `apikey` means the
-    // opposite thing - an access token the caller already holds - so the
-    // explicit seat belongs to `exchange.refresh`, and apikey is left alone
-    // to serve as the starting access token (see resolve).
+    // being resolved IS the credential the transport sends, so the credential
+    // option is it. With one, the secret is a REFRESH token and the credential
+    // means the opposite thing - an access token the caller already holds - so
+    // the explicit seat belongs to the refresh option, and the credential is
+    // left alone to serve as the starting access token (see resolve).
     //
-    // Read as set, not through foptStr: an explicitly EMPTY apikey means
+    // Read as set, not through foptStr: an explicitly EMPTY credential means
     // "defer to the chain", and foptStr would answer its default for it.
     // The client grant seats its client id and secret there instead.
     std::vector<std::pair<std::string, Value>> seated;
     if (!exchange_) {
-      seated.push_back({secretname_, util::option(ctx, util::OPTION("apikey"))});
+      seated.push_back({secretname_, util::slotOption(ctx, scheme)});
     } else if (exchange_->client) {
       seated.push_back({CLIENT_ID, getp(xopts, "clientid")});
       seated.push_back({CLIENT_SECRET, getp(xopts, "clientsecret")});
@@ -450,7 +448,7 @@ private:
   // name the config declares for it.
   std::string where_ = "header";
   std::string credname_ = "Authorization";
-  std::string secretname_ = "apikey";
+  std::string secretname_;
   bool cache_ = true;
 
   std::shared_ptr<sekreto::Sekreto> sek_;
@@ -574,10 +572,7 @@ private:
 
     if (cred_.empty()) return;
 
-    std::string value = cred_;
-    if (basic_ && is_true(util::option(rootctx(), util::OPTION("auth.basic")))) {
-      value = pair(cred_);
-    }
+    std::string value = basic_ ? pair(cred_) : cred_;
 
     std::string prefix = as_str(util::option(rootctx(), util::OPTION("auth.prefix")));
     map_put(headers, name, Value(prefix.empty() ? value : prefix + " " + value));
@@ -652,19 +647,21 @@ private:
   }
 
   // prepareAuth's decision: suppressed where the config declares no auth,
-  // or where `auth` is null.
+  // or where the caller switched auth off.
   bool authSuppressed() const {
-    return !declared_ || is_nullish(util::option(rootctx(), util::OPTION("auth")));
+    Value active = util::option(rootctx(), util::OPTION("auth.active"));
+    return !declared_ || (active.is_bool() && !active.as_bool());
   }
 
   // The client's root context, which carries its option table.
   CtxPtr rootctx() const { return nullptr != client ? client->getRootCtx() : initctx_; }
 
-  // Under Basic the token is the key half, as apikey is: prepareAuth's pair.
+  // Under Basic the token is the user half: prepareAuth's pair.
   std::string pair(const std::string& token) {
     static const char* ALPHABET =
       "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string in = token + ":" + as_str(util::option(rootctx(), util::OPTION("password")));
+    std::string in = token + ":" +
+      as_str(util::slotOption(rootctx(), util::authScheme(rootctx()), "pass"));
     std::string out;
     out.reserve(((in.size() + 2) / 3) * 4);
     for (size_t i = 0; i < in.size(); i += 3) {
@@ -767,17 +764,16 @@ private:
     if (x.client) {
       const std::string* held[2] = {&clientid_, &clientsecret_};
       const char* names[2] = {CLIENT_ID, CLIENT_SECRET};
-      const char* given[2] = {"clientid", "clientsecret"};
+      const char* given[2] = {"exchange.clientid", "exchange.clientsecret"};
       for (int i = 0; i < 2; i++) {
         if (held[i]->empty()) {
           return std::string("secrets: no client credentials: the provider chain has no '") +
-                 names[i] + "', and " + util::featurePath("secrets", "exchange") + "." +
-                 given[i] + " is unset";
+                 names[i] + "', and " + util::featurePath("secrets", given[i]) + " is unset";
         }
       }
     } else if (refresh_.empty()) {
       return "secrets: no refresh token: the provider chain has no '" + secretname_ +
-             "', and " + util::featurePath("secrets", "exchange") + ".refresh is unset";
+             "', and " + util::featurePath("secrets", "exchange.refresh") + " is unset";
     }
 
     CtxPtr root = rootctx();
@@ -1004,7 +1000,7 @@ private:
       // A hit is the credential. An UNCACHED miss after an earlier hit is a
       // revocation: the chain now says no provider has the secret, so the
       // resolved value must not keep going out on the wire. (An explicit
-      // apikey OPTION is never lost here - it seats FIRST in the chain as a
+      // credential OPTION is never lost here - it seats FIRST in the chain as a
       // memory provider, so the chain HITS while one is set.)
       cred_ = found.has_value() ? found.value() : "";
       resolved_ = true;
@@ -1012,9 +1008,9 @@ private:
     }
 
     // Exchanging: what the chain resolved is the REFRESH token, kept for
-    // every later purchase. A miss is not fatal here - an explicit `apikey`
-    // may already hold a usable access token, and the API is what gets to
-    // say whether it does.
+    // every later purchase. A miss is not fatal here - the credential the
+    // caller set may already be a usable access token, and the API is what
+    // gets to say whether it does.
     refresh_ = found.has_value() ? found.value() : "";
 
     return hold();
@@ -1023,7 +1019,7 @@ private:
   std::string hold() {
     if (cred_.empty()) {
       // A starting access token supplied as the OPTION (no feature ever writes it).
-      Value held = util::option(rootctx(), util::OPTION("apikey"));
+      Value held = util::slotOption(rootctx(), util::authScheme(rootctx()));
       if (held.is_string()) cred_ = held.as_string();
     }
     if (!cred_.empty()) {
@@ -1070,7 +1066,7 @@ private:
       if (exchange_) renew();
 
       // Inject the resolved credential into THIS request (prepareAuth placed
-      // it from the options apikey; the chain-resolved value lives in feature
+      // it from the credential option; the chain-resolved value lives in feature
       // state instead). A credential in the query rides in the URL sent.
       sent = reauth(url, fetchdef);
       suppressed = authSuppressed();

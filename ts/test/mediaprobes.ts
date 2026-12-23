@@ -1131,7 +1131,7 @@ final class MediaProbeTest: XCTestCase {
       opts.entries["base"] = .string(base + "/c" + String(i))
       let headers = gp(c, "headers")
       if !isNil(headers) { opts.entries["headers"] = headers }
-      let client = DemoSDK(opts)
+      let client = try DemoSDK(opts)
       let data = VMap()
       for (k, v) in gp(c, "input").asMap?.entries ?? [:] { data.entries[k] = v }
       if let hex = gp(c, "bodyHex").asString {

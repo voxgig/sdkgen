@@ -24,9 +24,9 @@ object SdkConcurrencyTestMain {
     val fetch: BiFunction[String, JMap[String, Object], Object] = (_, _) =>
       om("status" -> SdkTestSupport.I(200), "statusText" -> "OK", "headers" -> om(), "json" -> json)
     new ProjectNameSDK(SdkTestSupport.atPath(om(
-      "auth" -> null,
+      "auth" -> om("active" -> SdkTestSupport.B(false)),
       "base" -> "http://concurrency.test/api",
-      "allow" -> om("op" -> "direct"),
+      "allow" -> om("op" -> SdkTestSupport.jl("direct")),
       "system" -> om("fetch" -> fetch))))
   }
 
@@ -95,8 +95,8 @@ object SdkConcurrencyTestMain {
     "ratelimit" -> ConcurrentFeature(om("rate" -> SdkTestSupport.I(1000000))),
     "rbac" -> ConcurrentFeature(
       om("rules" -> om("*" -> "read"), "permissions" -> SdkTestSupport.jl("read")), count = "allowed"),
-    "retry" -> ConcurrentFeature(om("retries" -> SdkTestSupport.I(1),
-      "minDelay" -> SdkTestSupport.I(0), "maxDelay" -> SdkTestSupport.I(0)), "fail", "attempts"),
+    "retry" -> ConcurrentFeature(om("count" -> SdkTestSupport.I(1),
+      "delay" -> om("min" -> SdkTestSupport.I(0), "max" -> SdkTestSupport.I(0))), "fail", "attempts"),
     "streaming" -> ConcurrentFeature(count = "opened"),
     "telemetry" -> ConcurrentFeature(count = "spans"),
     "timeout" -> ConcurrentFeature(om("ms" -> SdkTestSupport.I(1)), "slow", "count"))
@@ -159,7 +159,7 @@ object SdkConcurrencyTestMain {
   // null.
   private def concurrentFeatureClient(name: String, run: ConcurrentFeature): ProjectNameSDK = {
     val opts = om(
-      "auth" -> null,
+      "auth" -> om("active" -> SdkTestSupport.B(false)),
       "base" -> "http://concurrency.test/api",
       "system" -> om("fetch" -> concurrentFetch(run.answer)))
     if (name != null) {

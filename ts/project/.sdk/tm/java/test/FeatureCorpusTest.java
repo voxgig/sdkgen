@@ -192,8 +192,9 @@ public class FeatureCorpusTest {
       }
     }
     opts.putAll(given);
-    if (kase.get("feature") != null) {
-      place(opts, pathOf("feature"), kase.get("feature"), true);
+    Object feature = scripted(kase.get("feature"));
+    if (feature != null) {
+      place(opts, pathOf("feature"), feature, true);
     }
     Map<String, Object> utility = new LinkedHashMap<>();
     utility.put("fetcher", scriptedFetcher(kase.get("res"), sent, sentAt, got));
@@ -201,34 +202,9 @@ public class FeatureCorpusTest {
     return new ProjectNameSDK(opts);
   }
 
-  // Each option by its id and by each path it was set at, and each feature's
-  // options by the key its source reads.
-  private static final Map<String, OptionEntry> BYNAME = new LinkedHashMap<>();
-  private static final Map<String, OptionEntry> BYKEY = new LinkedHashMap<>();
-
-  static {
-    for (Map.Entry<String, OptionEntry> e : Option.OPTION.entrySet()) {
-      BYNAME.put(e.getKey(), e.getValue());
-      for (String was : e.getValue().was()) {
-        BYNAME.put(was, e.getValue());
-      }
-      if (null != e.getValue().feature()) {
-        BYKEY.put(e.getValue().feature() + "." + e.getValue().key(), e.getValue());
-      }
-    }
-  }
-
-  // Where this SDK sets an option, by its id; a name no option has, beneath one
-  // that has, follows it.
+  // Where this SDK sets an option a case names.
   private static String pathOf(String name) {
-    String head = null;
-    for (String n : BYNAME.keySet()) {
-      if ((name.equals(n) || name.startsWith(n + "."))
-          && (null == head || head.length() < n.length())) {
-        head = n;
-      }
-    }
-    return null == head ? name : BYNAME.get(head).path() + name.substring(head.length());
+    return RunnerSupport.pathOf(name);
   }
 
   // A value at a dotted path, merged with a map already there unless it replaces it.
@@ -253,61 +229,51 @@ public class FeatureCorpusTest {
     }
   }
 
-  // A case names an option by its id, or a path it was set at (D36): each is
-  // placed where this SDK sets it, before tokens are read, so a token stays as
-  // the case wrote it. A feature's own key is renamed within its entry while
-  // the option stays in the feature's block.
+  // A case's features, with the mock transport off where the case names no
+  // test feature itself, so test mode answers from the case's script.
+  private static Object scripted(Object feature) {
+    Object carried = Config.sharedConfig().get("feature");
+    if (!(carried instanceof Map) || !((Map<String, Object>) carried).containsKey("test")
+        || (null != feature && !(feature instanceof List))) {
+      return feature;
+    }
+    List<Object> list = null == feature ? new ArrayList<>() : new ArrayList<>((List<Object>) feature);
+    for (Object item : list) {
+      if (item instanceof Map && "test".equals(((Map<String, Object>) item).get("name"))) {
+        return feature;
+      }
+    }
+    Map<String, Object> off = new LinkedHashMap<>();
+    off.put("name", "test");
+    off.put("active", false);
+    list.add(off);
+    return list;
+  }
+
+  // A case names an option by its id, or a path it was set at, and may give it
+  // in a former form: each is placed where this SDK sets it, before tokens are
+  // read, so a token stays as the case wrote it.
   private static Map<String, Object> translated(Map<String, Object> kase) {
-    Map<String, Object> options = new LinkedHashMap<>();
+    Map<String, Object> given = new LinkedHashMap<>();
     if (kase.get("options") instanceof Map) {
-      visit(options, (Map<String, Object>) kase.get("options"), "");
+      given.putAll((Map<String, Object>) kase.get("options"));
+    }
+    if (kase.containsKey("feature")) {
+      given.put("feature", kase.get("feature"));
+    }
+    Map<String, Object> options = RunnerSupport.translated(given);
+    String[] keys = pathOf("feature").split("\\.", -1);
+    Map<String, Object> holder = options;
+    for (int i = 0; i < keys.length - 1 && null != holder; i++) {
+      holder = mapOrNull(holder.get(keys[i]));
     }
     Map<String, Object> out = new LinkedHashMap<>(kase);
+    out.remove("feature");
+    String last = keys[keys.length - 1];
+    if (null != holder && holder.containsKey(last)) {
+      out.put("feature", holder.remove(last));
+    }
     out.put("options", options);
-    if (kase.get("feature") instanceof List) {
-      List<Object> feature = new ArrayList<>();
-      for (Object item : (List<Object>) kase.get("feature")) {
-        feature.add(entry(item, options));
-      }
-      out.put("feature", feature);
-    }
-    return out;
-  }
-
-  private static void visit(Map<String, Object> options, Map<String, Object> node, String prefix) {
-    for (Map.Entry<String, Object> e : node.entrySet()) {
-      String name = "".equals(prefix) ? e.getKey() : prefix + "." + e.getKey();
-      Object value = e.getValue();
-      if (value instanceof Map && !((Map<String, Object>) value).isEmpty()
-          && BYNAME.keySet().stream().anyMatch((n) -> n.startsWith(name + "."))) {
-        visit(options, (Map<String, Object>) value, name);
-      }
-      else {
-        place(options, pathOf(name), value, false);
-      }
-    }
-  }
-
-  private static Object entry(Object item, Map<String, Object> options) {
-    if (!(item instanceof Map) || !(((Map<String, Object>) item).get("name") instanceof String)) {
-      return item;
-    }
-    String name = (String) ((Map<String, Object>) item).get("name");
-    String block = pathOf("feature") + "." + name + ".";
-    Map<String, Object> out = new LinkedHashMap<>();
-    for (Map.Entry<String, Object> e : ((Map<String, Object>) item).entrySet()) {
-      OptionEntry opt = "name".equals(e.getKey()) ? null
-          : BYNAME.getOrDefault("feature." + name + "." + e.getKey(), BYKEY.get(name + "." + e.getKey()));
-      if (null == opt) {
-        out.put(e.getKey(), e.getValue());
-      }
-      else if (opt.path().startsWith(block)) {
-        place(out, opt.path().substring(block.length()), e.getValue(), false);
-      }
-      else {
-        place(options, opt.path(), e.getValue(), false);
-      }
-    }
     return out;
   }
 
@@ -1144,8 +1110,9 @@ public class FeatureCorpusTest {
       }
     }
     place(opts, pathOf("test.active"), true, false);
-    if (kase.get("feature") != null) {
-      place(opts, pathOf("feature"), kase.get("feature"), true);
+    Object feature = scripted(kase.get("feature"));
+    if (feature != null) {
+      place(opts, pathOf("feature"), feature, true);
     }
     Map<String, Object> utility = new LinkedHashMap<>();
     utility.put("fetcher", bytesFetcher(res, sent));
@@ -1559,22 +1526,36 @@ public class FeatureCorpusTest {
     }
   }
 
-  // #WAS and #NOW: an option's earlier path and the path it is set at now;
-  // #RETIRED: an option that is retired; #REQUIRED: one that is required.
+  // #WAS and #NOW: a former path of one option alone, and the path that option
+  // is set at now; #RETIRED: an option that is retired; #REQUIRED: one that is
+  // required. Each is one a case's options can hold: none is in the feature or
+  // utility map, which its client is given whole.
   private static Map<String, String> optionTokens() {
     List<String> ids = new ArrayList<>(Option.OPTION.keySet());
     Collections.sort(ids);
+    List<String> whole = List.of(pathOf("feature"), pathOf("utility"));
+    java.util.function.Predicate<String> held = (path) ->
+        whole.stream().noneMatch((at) -> path.equals(at) || path.startsWith(at + "."));
+    java.util.function.Predicate<String> sole = (path) -> held.test(path)
+        && 1 == ids.stream().map(Option.OPTION::get)
+            .filter((e) -> e.active() && e.was().contains(path)).count();
     Map<String, String> tokens = new LinkedHashMap<>();
     for (String id : ids) {
       OptionEntry entry = Option.OPTION.get(id);
-      if (!tokens.containsKey("#WAS") && entry.active() && !entry.was().isEmpty()) {
-        tokens.put("#WAS", entry.was().get(0));
-        tokens.put("#NOW", entry.path());
+      if (!tokens.containsKey("#WAS") && entry.active() && held.test(entry.path())) {
+        for (String was : entry.was()) {
+          if (sole.test(was)) {
+            tokens.put("#WAS", was);
+            tokens.put("#NOW", entry.path());
+            break;
+          }
+        }
       }
-      if (!tokens.containsKey("#RETIRED") && null != entry.retired()) {
+      if (!tokens.containsKey("#RETIRED") && null != entry.retired() && held.test(entry.path())) {
         tokens.put("#RETIRED", entry.path());
       }
-      if (!tokens.containsKey("#REQUIRED") && entry.active() && entry.required()) {
+      if (!tokens.containsKey("#REQUIRED") && entry.active() && entry.required()
+          && held.test(entry.path())) {
         tokens.put("#REQUIRED", entry.path());
       }
     }

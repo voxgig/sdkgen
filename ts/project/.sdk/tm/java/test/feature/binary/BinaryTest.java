@@ -115,7 +115,7 @@ public class BinaryTest {
     Map<String, Object> binary = new LinkedHashMap<>(opts);
     binary.put("active", true);
     Map<String, Object> options = new LinkedHashMap<>();
-    options.put("auth", null);
+    options.put("auth", new LinkedHashMap<>(Map.of("active", false)));
     options.putAll(sdkopts);
     options.put("base", "".equals(base) ? "http://127.0.0.1:1" : base);
     options.put("feature", new LinkedHashMap<>(Map.of("binary", binary)));
@@ -519,14 +519,14 @@ public class BinaryTest {
       assertEquals("binary_truncated", refused(() -> h.bytes(null, null)).code);
     }));
 
-    out.add(add.apply("past maxBuffer is refused in memory", () -> {
-      H h = new H(client(Map.of(), ctrl("maxBuffer", 100)), slot);
+    out.add(add.apply("past limit.buffer is refused in memory", () -> {
+      H h = new H(client(Map.of(), ctrl("limit", ctrl("buffer", 100))), slot);
       assertEquals("binary_too_large", refused(() -> h.bytes(null, null)).code);
     }));
 
-    out.add(add.apply("past maxBuffer with no declared length is refused as it arrives", () -> {
+    out.add(add.apply("past limit.buffer with no declared length is refused as it arrives", () -> {
       fault = "chunked";
-      H h = new H(client(Map.of(), ctrl("maxBuffer", 100)), slot);
+      H h = new H(client(Map.of(), ctrl("limit", ctrl("buffer", 100))), slot);
       assertEquals("binary_too_large", refused(() -> h.bytes(null, null)).code);
     }));
 
@@ -550,9 +550,9 @@ public class BinaryTest {
           mapOf(h.info(), "digest"));
     }));
 
-    out.add(add.apply("requireDigest refuses a file with no digest", () -> {
+    out.add(add.apply("digest.required refuses a file with no digest", () -> {
       fault = "nodigest";
-      H h = new H(client(ctrl("requireDigest", true), Map.of()), slot);
+      H h = new H(client(ctrl("digest", ctrl("required", true)), Map.of()), slot);
       assertEquals("binary_digest_required", refused(() -> h.bytes(null, null)).code);
     }));
 
@@ -697,11 +697,11 @@ public class BinaryTest {
         assertEquals(List.of(), listing(dir));
       }));
 
-      out.add(add.apply("an undeclared length past maxBytes fails, and leaves no partial file",
+      out.add(add.apply("an undeclared length past size.max fails, and leaves no partial file",
           () -> {
             fault = "chunked";
             Path dir = tmpdir();
-            H h = new H(client(ctrl("maxBytes", 100), Map.of()), slot);
+            H h = new H(client(ctrl("size", ctrl("max", 100)), Map.of()), slot);
             assertEquals("binary_too_large",
                 refused(() -> h.save(dir.resolve("x.bin"), null, null)).code);
             assertEquals(List.of(), listing(dir));
@@ -901,8 +901,8 @@ public class BinaryTest {
         assertFalse(defs.get(0).containsKey("reopen"), "a stream was given a reopen");
       }));
 
-      out.add(add.apply("a stream source past maxBuffer still moves, unbuffered", () -> {
-        ProjectNameSDK sdk = client(Map.of(), ctrl("maxBuffer", 1024));
+      out.add(add.apply("a stream source past limit.buffer still moves, unbuffered", () -> {
+        ProjectNameSDK sdk = client(Map.of(), ctrl("limit", ctrl("buffer", 1024)));
         H h = new H(sdk, slot);
         List<byte[]> chunks = new ArrayList<>();
         for (int i = 0; i < 64; i++) {

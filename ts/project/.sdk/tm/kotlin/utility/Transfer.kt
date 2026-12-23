@@ -312,7 +312,7 @@ object Transfer {
       return true
     }
     val header = Option.featureOption(ctx, "idempotency", "header")
-    val name = (header as? String ?: "idempotency-key").lowercase()
+    val name = (if (header is String && "" != header) header else "idempotency-key").lowercase()
     val headers = fetchdef?.get("headers") as? Map<*, *> ?: return false
     return headers.keys.any { name == it.toString().lowercase() }
   }

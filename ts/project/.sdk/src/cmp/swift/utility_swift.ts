@@ -3,6 +3,7 @@ import * as Path from 'node:path'
 
 import {
   camelify,
+  credentialIds,
   targetFeatures,
   canonScalarKey,
   requiredItems,
@@ -192,7 +193,7 @@ function swiftClient(Name: string, pairs: OptionPairs, taken: string[]): string 
     blocks.push('let ' + name + ' = ' + swiftOptionMap(value) + '\n')
     return '(' + swiftString(key) + ', .map(' + name + '))'
   })
-  return blocks.join('') + 'let client = ' + Name + 'SDK(' +
+  return blocks.join('') + 'let client = try ' + Name + 'SDK(' +
     (0 === items.length ? 'nil' : 'VMap([' + items.join(', ') + '])') + ')\n'
 }
 
@@ -207,9 +208,11 @@ function swiftEnv(name: string): string {
 // no default for.
 function quickOptions(model: any, showKey: boolean, showSecret: boolean): OptionPairs {
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const [first, second] = credentialIds(model)
   return optionPairs(model, [
-    ...(showKey ? [['apikey', swiftEnv(envName(model) + '_APIKEY')] as [string, any]] : []),
-    ...(showSecret ? [['password', swiftEnv(envName(model) + '_SECRET')] as [string, any]] : []),
+    ...(showKey && null != first ? [[first, swiftEnv(envName(model) + '_APIKEY')] as [string, any]] : []),
+    ...(showSecret && null != second ?
+      [[second, swiftEnv(envName(model) + '_SECRET')] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model), svars.map((v: any) =>
       [v.name, '.string(' + swiftString('<' + v.name + '>') + ')'])] as [string, any]]),
   ])
@@ -218,9 +221,9 @@ function quickOptions(model: any, showKey: boolean, showSecret: boolean): Option
 
 function quickClient(model: any, options: OptionPairs): string {
   const SDK = model.const.Name + 'SDK'
-  return 0 === options.length ? `let client = ${SDK}()` :
+  return 0 === options.length ? `let client = try ${SDK}()` :
     ['let options = VMap()', ...swiftOptionLines(options, 'options', ['options', 'client']),
-      `let client = ${SDK}(options)`].join('\n')
+      `let client = try ${SDK}(options)`].join('\n')
 }
 
 

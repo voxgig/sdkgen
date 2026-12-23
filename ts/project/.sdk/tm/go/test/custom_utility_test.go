@@ -8,9 +8,8 @@ import (
 
 func TestCustomUtility(t *testing.T) {
 	t.Run("basic", func(t *testing.T) {
-		client := sdk.TestSDK(nil, atPath(map[string]any{
-			"apikey": "APIKEY01",
-			"utility": map[string]any{
+		opts := credential("APIKEY01")
+		opts["utility"] = map[string]any{
 				"auth":       func() map[string]any { return map[string]any{"util": "AUTH"} },
 				"body":       func() map[string]any { return map[string]any{"util": "BODY"} },
 				"contextify": func() map[string]any { return map[string]any{"util": "CONTEXTIFY"} },
@@ -32,8 +31,8 @@ func TestCustomUtility(t *testing.T) {
 				"response":   func() map[string]any { return map[string]any{"util": "RESPONSE"} },
 				"result":     func() map[string]any { return map[string]any{"util": "RESULT"} },
 				"spec":       func() map[string]any { return map[string]any{"util": "SPEC"} },
-			},
-		}))
+		}
+		client := sdk.TestSDK(nil, atPath(opts))
 
 		u := client.GetUtility()
 
@@ -92,6 +91,7 @@ func TestCustomUtility(t *testing.T) {
 
 		client := newClient(atPath(map[string]any{
 			"test":    map[string]any{"active": true},
+			"feature": map[string]any{"test": map[string]any{"active": false}},
 			"utility": map[string]any{"fetcher": scripted},
 		}))
 
@@ -116,12 +116,13 @@ func TestCustomUtility(t *testing.T) {
 
 	t.Run("a converted fetcher is accepted too", func(t *testing.T) {
 		reached := 0
-		// "test" is the OPTION, not the `test` FEATURE: it says "this client
-		// is not live", so a REQUIRED OpenAPI server variable resolves to a
-		// deterministic test-<name> instead of refusing construction. It
-		// installs no transport, so the override under test still stands.
+		// test.active says "this client is not live", so a REQUIRED OpenAPI
+		// server variable resolves to a deterministic test-<name> instead of
+		// refusing construction. It would switch the test feature on too, whose
+		// mock transport replaces any other, so that is switched off.
 		client := newClient(atPath(map[string]any{
 			"test": map[string]any{"active": true},
+			"feature": map[string]any{"test": map[string]any{"active": false}},
 			"utility": map[string]any{
 				"fetcher": sdk.FetcherFunc(func(
 					ctx *sdk.Context, fullurl string, fetchdef map[string]any,
@@ -152,12 +153,13 @@ func TestCustomUtility(t *testing.T) {
 	})
 
 	t.Run("an unknown key is still attached", func(t *testing.T) {
-		// "test" is the OPTION, not the `test` FEATURE: it says "this client
-		// is not live", so a REQUIRED OpenAPI server variable resolves to a
-		// deterministic test-<name> instead of refusing construction. It
-		// installs no transport, so the override under test still stands.
+		// test.active says "this client is not live", so a REQUIRED OpenAPI
+		// server variable resolves to a deterministic test-<name> instead of
+		// refusing construction. It would switch the test feature on too, whose
+		// mock transport replaces any other, so that is switched off.
 		client := newClient(atPath(map[string]any{
 			"test": map[string]any{"active": true},
+			"feature": map[string]any{"test": map[string]any{"active": false}},
 			"utility": map[string]any{
 				"notAUtilityMember": func() string { return "EXTRA" },
 			},

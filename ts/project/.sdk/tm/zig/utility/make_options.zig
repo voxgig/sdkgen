@@ -16,7 +16,7 @@ const E = err.E;
 const CLEAN = [_][]const u8{ "active", "keys", "values", "mask", "hint", "min" };
 
 // The auth options a scheme sets, by the key after `auth.` in each option's id.
-const SCHEME_AUTH = [_][]const u8{ "prefix", "basic", "in", "name" };
+const SCHEME_AUTH = [_][]const u8{ "prefix", "name" };
 
 fn fmt(comptime f: []const u8, args: anytype) []const u8 {
     return std.fmt.allocPrint(h.A(), f, args) catch "";
@@ -24,6 +24,10 @@ fn fmt(comptime f: []const u8, args: anytype) []const u8 {
 
 fn is_true(v: Value) bool {
     return v == .bool and v.bool;
+}
+
+fn is_false(v: Value) bool {
+    return v == .bool and !v.bool;
 }
 
 fn str_less(_: void, a: []const u8, b: []const u8) bool {
@@ -47,12 +51,7 @@ pub fn make_options_util(ctx: *Context) E!Value {
         else => h.omap(),
     };
 
-    // A stored null is told from an absent key by lookup alone.
-    const authpath = option.path("auth");
-    const auth_suppressed = if (option.lookup(options, authpath)) |auth| auth == .null else false;
-
     var opts = h.clone(options);
-    if (auth_suppressed) unplace(opts, authpath);
 
     const config = ctx.config;
     var cfgopts: Value = switch (h.getp(config, "options")) {
@@ -68,9 +67,7 @@ pub fn make_options_util(ctx: *Context) E!Value {
 
     // The secret registry exists BEFORE validation, fed from the raw input, so
     // the constructor's own rejection of a mistyped credential is clean too.
-    const cleancfg = utility.make_clean_config(h.merge(h.ja(&.{
-        h.omap(), clean_layer(optspec), clean_layer(cfgopts), clean_layer(opts),
-    })));
+    const cleancfg = utility.make_clean_config(clean_settings(cfgopts, opts));
     utility.clean_add_sensitive_cfg(cleancfg, settings(opts));
     for ([_]Value{ cfgopts, opts }) |src| {
         for (utility.clean_splitvalues(read(src, "clean.values"))) |raw| utility.clean_add_cfg(cleancfg, raw);
@@ -97,24 +94,20 @@ pub fn make_options_util(ctx: *Context) E!Value {
     }
     add_secrets(cleancfg, opts);
 
-    // Refused before validation: a moved or retired option, naming where it is set now.
+    // Refused before validation: an option in its former form, set where it
+    // was, retired, or a credential no scheme reads.
     if (option.refused_option(opts)) |refused| {
-        if (refused.moved) {
-            return ctx.fail("option_moved", clean_text(cleancfg, fmt(
-                "{s}: the {s} option has moved: set {s} instead",
-                .{ sdkname, refused.at, refused.entry.path },
-            )));
-        }
-        const reason = refused.entry.retired orelse "";
-        return ctx.fail("option_retired", clean_text(cleancfg, fmt(
-            "{s}: the {s} option is retired{s}{s}",
-            .{ sdkname, refused.at, if (0 == reason.len) "" else ": ", reason },
+        return ctx.fail(refused.code, clean_text(cleancfg, fmt(
+            "{s}: the {s} option {s}",
+            .{ sdkname, refused.at, refused.text },
         )));
     }
 
-    if (feature_defaults(h.getp(config, "feature"), option.walk(opts, fpath))) |fdefaults| {
-        place(opts, fpath, fdefaults);
-    }
+    // Either switch puts the client in test mode; the mock transport is on
+    // unless the caller switched the feature off itself.
+    const testpath = option.feature_path("test", "active");
+    if (is_true(read(opts, "test.active")) and h.getp(h.getp(config, "feature"), "test") != .null and
+        null == option.lookup(opts, testpath)) place(opts, testpath, h.vbool(true));
 
     // The chosen scheme's auth options sit beneath the caller's, as the primary's do.
     const scheme = try auth_scheme(ctx, cleancfg, config, options, sdkname);
@@ -133,23 +126,30 @@ pub fn make_options_util(ctx: *Context) E!Value {
     // Validation strips a function, so the caller's fetch is put back after it.
     const sys_fetch = read(opts, "system.fetch");
 
-    // CLONE the config side: `config` is a process-wide singleton
-    // (config.shared_config) and merge uses its nested maps as merge TARGETS,
-    // so without this one client's options (headers, server, ...) are written
-    // into the shared config and inherited by every client built after it.
-    const merged = vs.merge(h.A(), h.ja(&.{ h.omap(), h.clone(cfgopts), opts }), vs.MAXDEPTH) catch opts;
+    // The config's options and each feature's defaults sit beneath the
+    // caller's: maps merge key by key, and anything else replaces, so a list
+    // is never merged by index.
+    const layers = h.omap();
+    place(layers, fpath, feature_layer(h.getp(config, "feature"), option.walk(opts, fpath)));
+    const merged = overlay(overlay(h.clone(cfgopts), layers), opts);
+    for (&schema.OPTION) |*entry| {
+        if (entry.active and null != entry.default and null == option.lookup(merged, entry.path)) {
+            place(merged, entry.path, entry.default_value());
+        }
+    }
     add_secrets(cleancfg, merged);
     const vres = vs.validate(h.A(), merged, given_optspec(optspec, merged)) catch null;
     if (vres) |vr| {
         if (vr.err) |msg| return ctx.fail("options_invalid", clean_text(cleancfg, msg));
-        if (vr.out == .object) opts = vr.out;
+        opts = if (vr.out == .object) vr.out else merged;
+    } else {
+        opts = merged;
     }
 
     // There is no platform fetch to place as a default.
     if (sys_fetch != .null) place(opts, option.path("system.fetch"), sys_fetch);
 
-    // Restore the suppression the optspec default would otherwise erase.
-    if (auth_suppressed) place(opts, authpath, h.vnull());
+    const auth_off = is_false(read(opts, "auth.active"));
 
     const testmode = is_true(read(opts, "test.active")) or
         is_true(option.walk(opts, option.feature_path("test", "active")));
@@ -172,9 +172,9 @@ pub fn make_options_util(ctx: *Context) E!Value {
     }
 
     // A server named by the caller gives the base URL, unless the caller gave
-    // one, and its own variables' defaults.
+    // one, and its own variables' defaults beneath the caller's.
     const basepath = option.path("base");
-    var server = read(opts, "server.name");
+    var server = read(opts, "server.variable");
     switch (read(options, "server.name")) {
         .string => |wanted| {
             var named: ?Value = null;
@@ -199,7 +199,11 @@ pub fn make_options_util(ctx: *Context) E!Value {
                 else => false,
             };
             if (!based) place(opts, basepath, h.getp(found, "url"));
-            server = h.getp(found, "variables");
+            const own = h.getp(found, "variables");
+            const defaults = if (own == .object) own else h.omap();
+            const given = read(options, "server.variable");
+            server = if (given == .object) overlay(h.clone(defaults), given) else h.clone(defaults);
+            place(opts, option.path("server.variable"), server);
         },
         else => {},
     }
@@ -242,11 +246,11 @@ pub fn make_options_util(ctx: *Context) E!Value {
                             out.appendSlice(h.A(), "test-") catch {};
                             out.appendSlice(h.A(), name) catch {};
                         } else {
-                            return ctx.fail("server_var_required", fmt(
+                            return ctx.fail("server_var_required", clean_text(cleancfg, fmt(
                                 "{s}: the server variable '{s}' is required: the API " ++
-                                    "base URL is '{s}' - pass {s} in the SDK options",
-                                .{ sdkname, name, base, passed(option.path("server.name"), fmt(".{{ .{s} = \"...\" }}", .{name})) },
-                            ));
+                                    "base URL is '{s}' — pass {s} in the SDK options",
+                                .{ sdkname, name, base, passed(option.path("server.variable"), fmt(".{{ .{s} = \"...\" }}", .{name})) },
+                            )));
                         }
                     } else {
                         out.appendSlice(h.A(), val) catch {};
@@ -302,16 +306,16 @@ pub fn make_options_util(ctx: *Context) E!Value {
             if (!have) missing.append(h.A(), item.string) catch {};
         }
     }
-    if (0 < missing.items.len and !auth_suppressed and !testmode and !secrets_active(opts)) {
+    if (0 < missing.items.len and !auth_off and !testmode and !secrets_active(opts)) {
         return ctx.fail("auth_required", clean_text(cleancfg, fmt(
             "{s}: the API requires a credential: set the {s} option{s}, or, for a " ++
-                "client that calls only endpoints needing no credential, pass {s}",
-            .{ sdkname, join(missing.items, " and "), if (1 < missing.items.len) "s" else "", passed(authpath, "null") },
+                "client that calls only endpoints needing no credential, set {s} to false",
+            .{ sdkname, join(missing.items, " and "), if (1 < missing.items.len) "s" else "", option.path("auth.active") },
         )));
     }
 
     var derived_scheme = h.vnull();
-    if (scheme == .object and !auth_suppressed) {
+    if (scheme == .object) {
         const name = h.scalar_str(h.getp(scheme, "name"));
         place(opts, option.path("auth.scheme"), h.getp(scheme, "name"));
         const signs = std.mem.eql(u8, h.get_str(scheme, "kind") orelse "", "hmac");
@@ -369,7 +373,7 @@ pub fn make_options_util(ctx: *Context) E!Value {
         for (rest.items) |nm| feature_order.array.append(h.vstr(nm)) catch {};
     }
 
-    // Beside the options, not in them: options_map hands them to callers.
+    // Beside the options, not in them: options() hands them to callers.
     ctx.cleancfg = cleancfg;
 
     // Again over the merged result: the config's own defaults can carry one.
@@ -445,9 +449,7 @@ fn scheme_auth(cfgopts: Value, auth: Value) Value {
 fn auth_scheme(ctx: *Context, cleancfg: Value, config: Value, given: Value, sdkname: []const u8) E!Value {
     const schemes = h.getp(config, "schemes");
     if (schemes != .array or 0 == schemes.array.data.items.len) return h.vnull();
-    if (option.lookup(given, option.path("auth"))) |auth| {
-        if (auth == .null) return h.vnull();
-    }
+    if (is_false(read(given, "auth.active"))) return h.vnull();
 
     var server: Value = h.vnull();
     const servers = h.getp(config, "servers");
@@ -501,13 +503,8 @@ fn auth_scheme(ctx: *Context, cleancfg: Value, config: Value, given: Value, sdkn
     };
 
     // prepare_auth places a credential where the primary scheme does, and nowhere else.
-    const placed = h.get_str(h.getp(sc, "auth"), "in") orelse "";
-    const own: []const u8 = if (0 < placed.len) placed else "header";
-    const declared = switch (read(h.getp(config, "options"), "auth.in")) {
-        .string => |s| s,
-        else => "",
-    };
-    const primary: []const u8 = if (0 < declared.len) declared else "header";
+    const own = placement(sc);
+    const primary = placement(schemes.array.data.items[0]);
     const signs = std.mem.eql(u8, h.get_str(sc, "kind") orelse "", "hmac");
     if (!signs and !std.mem.eql(u8, own, primary)) {
         return ctx.fail("scheme_placement", clean_text(cleancfg, fmt(
@@ -518,6 +515,11 @@ fn auth_scheme(ctx: *Context, cleancfg: Value, config: Value, given: Value, sdkn
     }
 
     return sc;
+}
+
+fn placement(scheme: Value) []const u8 {
+    const in = h.get_str(h.getp(scheme, "auth"), "in") orelse "";
+    return if (0 < in.len) in else "header";
 }
 
 // The spec less the optional entries the options leave out, one per set:
@@ -586,40 +588,44 @@ fn optional_entry(spec: Value) bool {
     };
 }
 
-// The model's options for a feature sit beneath the caller's, key by key: a
-// key the caller sets replaces the default whole, so a list is never merged.
-fn feature_defaults(cfgfeature: Value, feature: Value) ?Value {
-    if (feature != .null and feature != .object) return null;
+// Each feature's defaults the client starts from: those of a feature the
+// caller names, and of one its model switches on.
+fn feature_layer(cfgfeature: Value, feature: Value) Value {
     const out = h.omap();
-    if (feature == .object) {
-        var it = feature.object.iterator();
-        while (it.next()) |kv| h.setp(out, kv.key_ptr.*, kv.value_ptr.*);
-    }
     if (cfgfeature != .object) return out;
-    var cit = cfgfeature.object.iterator();
-    while (cit.next()) |kv| {
+    var it = cfgfeature.object.iterator();
+    while (it.next()) |kv| {
         const dflt = h.getp(kv.value_ptr.*, "options");
-        const given = h.getp(out, kv.key_ptr.*);
-        const named = given == .object;
         if (dflt != .object) continue;
-        if (!named and given != .null) continue;
-        if (!named and !is_true(h.getp(dflt, "active"))) continue;
-        const merged = h.clone(dflt);
-        if (named) {
-            var git = given.object.iterator();
-            while (git.next()) |g| h.setp(merged, g.key_ptr.*, g.value_ptr.*);
-        }
-        h.setp(out, kv.key_ptr.*, merged);
+        const given = h.getp(feature, kv.key_ptr.*);
+        if (given != .object and (given != .null or !is_true(h.getp(dflt, "active")))) continue;
+        h.setp(out, kv.key_ptr.*, dflt);
     }
     return out;
 }
 
-// The clean settings a map holds, by key, each read at its option's path: a
-// missing one is left out, as merge lets it replace everything before it.
-fn clean_layer(map: Value) Value {
+/// The `top` values on `base`, which it changes: maps merge at every depth,
+/// and anything else, a list among them, replaces what is beneath it.
+pub fn overlay(base: Value, top: Value) Value {
+    if (base != .object or top != .object) return h.clone(top);
+    var it = top.object.iterator();
+    while (it.next()) |kv| h.setp(base, kv.key_ptr.*, overlay(h.getp(base, kv.key_ptr.*), kv.value_ptr.*));
+    return base;
+}
+
+// The clean settings, each read at its option's path: the caller's over the
+// config's over the option's own, each of its default's kind.
+fn clean_settings(cfgopts: Value, opts: Value) Value {
     const out = h.omap();
     inline for (CLEAN) |key| {
-        if (option.lookup(map, option.path("clean." ++ key))) |val| h.setp(out, key, h.clone(val));
+        const at = option.path("clean." ++ key);
+        const kind = option.kind_of(option.initial("clean." ++ key));
+        var val = option.initial("clean." ++ key);
+        for ([_]Value{ cfgopts, opts }) |src| {
+            const given = option.lookup(src, at) orelse continue;
+            if (std.mem.eql(u8, option.kind_of(given), kind)) val = given;
+        }
+        h.setp(out, key, h.clone(val));
     }
     return out;
 }

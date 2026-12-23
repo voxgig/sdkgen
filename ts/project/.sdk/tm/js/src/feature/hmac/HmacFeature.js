@@ -1,6 +1,8 @@
 const { BaseFeature } = require('../base/BaseFeature')
 const { headerValue, isStream } = require('../../utility/MediaUtility')
-const { DERIVED, OPTION, option } = require('../../utility/OptionUtility')
+const {
+  DERIVED, OPTION, authScheme, option, slotId, slotOption,
+} = require('../../utility/OptionUtility')
 
 
 // Each attempt that reaches the base transport is signed afresh, with a new
@@ -58,20 +60,22 @@ class HmacFeature extends BaseFeature {
   async _sign(ctx, url, fetchdef) {
     const format = this._format
     const testmode = true === option(ctx, DERIVED.testmode)
-    const secret = option(ctx, OPTION.password)
+    const scheme = authScheme(ctx)
+    const secret = slotOption(ctx, scheme, 'secret')
 
     const held = this._client?._secrets?.credential?.()
-    const id = filled(held) ? held : option(ctx, OPTION.apikey)
+    const id = filled(held) ? held : slotOption(ctx, scheme, 'id')
     if (!filled(id) || !filled(secret)) {
       return testmode ? fetchdef : this._refuse(ctx, 'hmac_credential',
-        'the hmac scheme signs with the ' + OPTION.apikey.path + ' and ' + OPTION.password.path +
-        ' options, and ' + (filled(id) ? OPTION.password : OPTION.apikey).path + ' is not set')
+        'the hmac scheme signs with the ' + slotPath(scheme, 'id') + ' and ' +
+        slotPath(scheme, 'secret') + ' options, and ' +
+        slotPath(scheme, filled(id) ? 'secret' : 'id') + ' is not set')
     }
 
     const key = keyBytes(secret, format.decode)
     if (null == key) {
       return this._refuse(ctx, 'hmac_secret',
-        'the ' + OPTION.password.path + ' option is not ' + format.decode)
+        'the ' + slotPath(scheme, 'secret') + ' option is not ' + format.decode)
     }
 
     const hashed = format.sign.includes('bodyhash') || format.value.includes('bodyhash')
@@ -126,8 +130,20 @@ class HmacFeature extends BaseFeature {
 
 // The chosen scheme's format; none where the client authenticates some other way.
 function signingFormat(ctx) {
-  const scheme = option(ctx, DERIVED.scheme)
-  return null == option(ctx, OPTION.auth) || 'hmac' !== scheme?.kind ? undefined : scheme.hmac
+  const scheme = authScheme(ctx)
+  return 'hmac' !== scheme?.kind ? undefined : scheme.hmac
+}
+
+
+// Where a caller sets the option a slot of the scheme reads.
+/**
+ * @param {any} scheme
+ * @param {string} slot
+ * @returns {string}
+ */
+function slotPath(scheme, slot) {
+  const id = slotId(scheme, slot) ?? slot
+  return OPTION[id]?.path ?? id
 }
 
 

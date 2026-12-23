@@ -34,7 +34,8 @@ class ProjectNameIdempotencyFeature < ProjectNameBaseFeature
 
     return unless _mutating(ctx)
 
-    header = @options["header"] || "Idempotency-Key"
+    header = @options["header"]
+    header = "Idempotency-Key" unless header.is_a?(String) && !header.empty?
     spec.headers = {} if spec.headers.nil?
 
     # Respect a key the caller already provided.

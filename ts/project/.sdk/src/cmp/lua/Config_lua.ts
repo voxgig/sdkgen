@@ -78,7 +78,6 @@ const Config = cmp(async function Config(props: any) {
 
   const model: Model = ctx$.model
 
-  const entity = getModelPath(model, `main.${KIT}.entity`)
   const feature = targetFeatures(model, target)
 
   const headers = getModelPath(model, `main.${KIT}.config.headers`) || {}
@@ -93,15 +92,13 @@ const Config = cmp(async function Config(props: any) {
   const baseUrl = configDef.options.base
 
   const serverBlock = null == server ? '' :
-    '      server = {\n' +
-    Object.entries(server).map(([name, dflt]: [string, any]) => `        [${JSON.stringify(name)}] = ${JSON.stringify(dflt)},\n`).join('') +
-    '      },\n'
+    '      server = {\n        variable = {\n' +
+    Object.entries(server.variable).map(([name, dflt]: [string, any]) => `          [${JSON.stringify(name)}] = ${JSON.stringify(dflt)},\n`).join('') +
+    '        },\n      },\n'
 
   const authBlock = null != auth
     ? `      auth = {
-        prefix = "${auth.prefix}",${auth.basic ? `
-        basic = true,` : ''}${null == auth.in ? '' : `
-        ["in"] = "${auth.in}",`}${null == auth.name ? '' : `
+        prefix = "${auth.prefix}",${null == auth.name ? '' : `
         name = "${auth.name}",`}
       },\n`
     : ''
@@ -164,15 +161,6 @@ local function make_config()
     options = {
       base = "${baseUrl}",
 ${serverBlock}${authBlock}      headers = ${formatLuaTable(headers, 3)},
-      entity = {
-`)
-
-    each(entity, (entity: any) => {
-      Content(`        ["${entity.name}"] = {},
-`)
-    })
-
-    Content(`      },
     },
     entity = ${templateSafe(LANG, formatLuaTable(
 configDef.entity, 2))},

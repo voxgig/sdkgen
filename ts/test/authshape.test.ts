@@ -103,7 +103,7 @@ describe('a real definition, generated: a client without its credential', () => 
           for (const name of shape.needs) {
             ok(err.message.includes('the ' + name + ' option'), err.message)
           }
-          ok(err.message.includes('auth: null'), err.message)
+          ok(err.message.includes('auth.active'), err.message)
           return true
         })
       })
@@ -133,21 +133,23 @@ type Shows = { key: boolean, note: '' | 'optional' | 'unspecified' }
 // Worked out by hand from each definition. `sdk` is what the quick starts of
 // the SDK READMEs call: the first entity's one load. `surface` is every call a
 // consumer can make, ip-intelligence's required usage load among them.
-const QUICK: Record<string, { name: string, sdk: Shows, surface: Shows, placement: string }> = {
+// `option` is the credential option the scheme binds: where API key schemes
+// share the kind, each takes its own name.
+const QUICK: Record<string, { name: string, option: string, sdk: Shows, surface: Shows, placement: string }> = {
   'random-fox': {
-    name: 'RandomFoxSDK', placement: '',
+    name: 'RandomFoxSDK', option: '', placement: '',
     sdk: { key: false, note: '' }, surface: { key: false, note: '' },
   },
   agifyio: {
-    name: 'AgifyioSDK', placement: 'The client sends the API key as the `apikey` query parameter.',
+    name: 'AgifyioSDK', option: 'apikey', placement: 'The client sends the API key as the `apikey` query parameter.',
     sdk: { key: true, note: 'unspecified' }, surface: { key: true, note: 'unspecified' },
   },
   'ip-intelligence': {
-    name: 'IpIntelligenceSDK', placement: 'The client sends the API key in the `X-API-Key` header.',
+    name: 'IpIntelligenceSDK', option: 'apikeyauth', placement: 'The client sends the API key in the `X-API-Key` header.',
     sdk: { key: false, note: 'optional' }, surface: { key: true, note: '' },
   },
   'hq-live-sports': {
-    name: 'HqLiveSportsSDK', placement: '',
+    name: 'HqLiveSportsSDK', option: 'token', placement: '',
     sdk: { key: true, note: '' }, surface: { key: true, note: '' },
   },
 }
@@ -242,12 +244,13 @@ describe('a real definition, generated: the quick start shows the key its calls 
         const env = fact(model[key].main[KIT], 'env').apikey
         const lead = section(docs[key]['README.md'], '## Quickstart')
         const ctor = want.key ?
-          `const client = new ${QUICK[shape.slug].name}({\n  apikey: process.env.${env},\n})\n` :
+          `const client = new ${QUICK[shape.slug].name}({\n  ${QUICK[shape.slug].option}: process.env.${env},\n})\n` :
           `const client = new ${QUICK[shape.slug].name}()\n`
         ok(lead.startsWith('## Quickstart\n\n### TypeScript\n'), lead)
         ok(lead.includes(ctor), 'expected ' + JSON.stringify(ctor) + ' in:\n' + lead)
 
-        const said = [want.key ? QUICK[shape.slug].placement : '', SAY[want.note]('the `apikey` option')]
+        const said = [want.key ? QUICK[shape.slug].placement : '',
+          SAY[want.note]('the `' + QUICK[shape.slug].option + '` option')]
           .filter((part: string) => '' !== part).join(' ')
         const after = lead.slice(lead.indexOf('```\n', lead.indexOf('```ts')) + 4).trim()
         strictEqual(after.startsWith('See the [TypeScript README]') ? '' :
@@ -260,7 +263,7 @@ describe('a real definition, generated: the quick start shows the key its calls 
         const env = fact(kit, 'env').apikey
         const root = docs[key]['README.md']
         const others = section(root, '## Quickstart in other languages')
-        const said = SAY[want.note]('the `apikey` option')
+        const said = SAY[want.note]('the `' + QUICK[shape.slug].option + '` option')
         const intro = 'This tutorial walks through creating a client and loading a specific record.' +
           [want.key ? QUICK[shape.slug].placement : '', said].filter((p) => '' !== p).map((p) => ' ' + p).join('')
 
@@ -277,7 +280,9 @@ describe('a real definition, generated: the quick start shows the key its calls 
           strictEqual((readme.match(new RegExp(SAID, 'g')) ?? []).length, '' === said ? 0 : 1, t)
         }
 
-        strictEqual(section(root, '## Entities, not endpoints').includes('apikey'), want.key)
+        const option = QUICK[shape.slug].option
+        strictEqual('' !== option && new RegExp('\\b' + option + '\\b')
+          .test(section(root, '## Entities, not endpoints')), want.key)
         strictEqual((root.match(new RegExp(SAID, 'g')) ?? []).length, '' === said ? 0 : 1, 'root README')
       })
 
@@ -342,7 +347,7 @@ describe('a scheme only the guide declares, generated: the quick start says what
     }
 
     const env = fact(kit, 'env').apikey
-    const said = SAY.unspecified('the `apikey` option')
+    const said = SAY.unspecified('the `token` option')
     const root = docs['README.md']
     ok(section(root, '## Quickstart').includes(said), 'root README:\n' + section(root, '## Quickstart'))
     strictEqual((root.match(new RegExp(SAID, 'g')) ?? []).length, 1, 'root README')

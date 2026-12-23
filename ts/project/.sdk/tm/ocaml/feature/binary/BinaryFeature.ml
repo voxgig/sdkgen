@@ -475,9 +475,10 @@ let make ?(plugins : binary_plugin list = []) () : feature =
     let resuming = status = 206 && getp x.x_map "resumeFrom" = Bool true in
     (match digest with
      | None when require && not resuming ->
+       let named = Sdk_option.feature_path "binary" "requireDigest" in
        refuse "binary_digest_required"
-         (if encoded then "The server answered a coded file, whose digest cannot be verified, and this SDK requires one (option requireDigest)."
-          else "The server offered no SHA-256 or SHA-512 digest, and this SDK requires one (option requireDigest).")
+         (if encoded then "The server answered a coded file, whose digest cannot be verified, and this SDK requires one (option " ^ named ^ ")."
+          else "The server offered no SHA-256 or SHA-512 digest, and this SDK requires one (option " ^ named ^ ").")
      | _ -> ());
     (match encoded, named with
      | true, Some (Offered (alg, _)) -> info.ti_digest <- Some (alg, false); info.ti_digest_reason <- Some "coded"
@@ -491,7 +492,7 @@ let make ?(plugins : binary_plugin list = []) () : feature =
 
     let max_bytes = Sdk_binary.numeric_option (getp !options "maxBytes") max_bytes_default in
     let cap = if memory then Some (max_buffer, limit.oe_path)
-      else if length = None then Some (max_bytes, "maxBytes") else None in
+      else if length = None then Some (max_bytes, Sdk_option.feature_path "binary" "maxBytes") else None in
     let checked = match digest_p, digest with
       | Some p, Some (Offered (alg, v)) -> Some (p, (alg, v))
       | _ -> None in

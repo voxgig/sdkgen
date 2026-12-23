@@ -19,11 +19,12 @@ const UTILITY_DIR = Path.resolve(FEATURE_DIR, '..', 'utility')
 // (which has no generated Schema module); clean.test.ts pins the two equal.
 const CLEAN_DEFAULTS = {
   active: true,
-  keys: 'key,secret,token,refresh,password,passwd,authorization,cookie,credential,signature',
-  values: '',
+  keys: ['key', 'secret', 'token', 'refresh', 'password', 'passwd', 'authorization', 'cookie',
+    'credential', 'signature'],
+  values: [] as string[],
   mask: '[redacted]',
-  hint: '0',
-  min: '4',
+  hint: 0,
+  min: 4,
 }
 
 
@@ -299,8 +300,11 @@ function makeClient(spec: {
     options() { return this._options },
     utility() { return utility },
   }
-  for (const raw of [client._options.apikey, client._options.secret]
-    .concat(cleanmod.splitvalues(client._options.clean?.values))) {
+  // Each credential by its record, as make-options registers it.
+  const credentials = Object.values(schema().OPTION)
+    .filter((entry: any) => entry.active && entry.secret)
+    .map((entry: any) => struct.getpath(client._options, entry.path))
+  for (const raw of credentials.concat(cleanmod.cleanValues(client._options.clean?.values))) {
     cleanmod.cleanAdd({ cleancfg }, raw)
   }
 

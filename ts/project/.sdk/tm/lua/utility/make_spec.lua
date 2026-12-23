@@ -62,7 +62,7 @@ local function make_spec_util(ctx)
     return nil, ctx:make_error("spec_method_allow",
       'Method "' .. tostring(ctx.spec.method or "") ..
       '" not allowed by SDK option ' .. OPTION["allow.method"].path .. ' value: "' ..
-      tostring(option(ctx, OPTION["allow.method"]) or "") .. '"')
+      optionmod.listed(option(ctx, OPTION["allow.method"])) .. '"')
   end
 
   ctx.spec.params = utility.prepare_params(ctx)

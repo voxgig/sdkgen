@@ -4,7 +4,7 @@ declare(strict_types=1);
 // Behavioural tests for the secrets feature (vendored @voxgig/sekreto) -
 // the php port of tm/ts/test/feature/secrets/Secrets.test.ts.
 //
-// The contract under test: the `apikey` OPTION keeps its exact old meaning
+// The contract under test: the credential OPTION keeps its exact old meaning
 // and always wins, because the feature places it FIRST in the provider
 // chain (a `memory` store named 'options') - explicit-beats-lookup falls
 // out of sekreto's first-hit rule rather than from special-case logic. With
@@ -41,13 +41,25 @@ class ProjectNameSecretsWire
 {
     private static ?string $credin = null;
     private static ?string $credname = null;
+    private static ?array $scheme = null;
+    private static bool $schemed = false;
 
-    // Where the credential travels, as the config says prepare_auth places it.
+    // The scheme these clients use.
+    public static function scheme(): ?array
+    {
+        if (!self::$schemed) {
+            $pinned = ProjectNameTestRunner::keyed([]);
+            self::$scheme = null === $pinned ? null : ProjectNameTestRunner::schemeOf($pinned);
+            self::$schemed = true;
+        }
+        return self::$scheme;
+    }
+
+    // Where the credential travels, as the scheme places it.
     public static function credin(): string
     {
         if (null === self::$credin) {
-            $in = ProjectNameTestRunner::atHome(
-                ProjectNameConfig::shared_config()['options'] ?? [])['auth']['in'] ?? null;
+            $in = self::scheme()['auth']['in'] ?? null;
             self::$credin = is_string($in) && '' !== $in ? $in : 'header';
         }
         return self::$credin;
@@ -55,13 +67,12 @@ class ProjectNameSecretsWire
 
     // The name the credential travels under: the DEFAULT client's auth.name,
     // a header's lower-cased as prepare_auth sends it. Read from a default
-    // client because a test's `auth: null` leaves no name to read.
+    // client because a test's auth switched off leaves no name to read.
     public static function credname(): string
     {
         if (null === self::$credname) {
-            $client = ProjectNameSDK::test(null,
-                ProjectNameTestRunner::atPath(ProjectNameTestRunner::keyed([]) ?? []));
-            $name = ProjectNameTestRunner::atHome($client->options_map())['auth']['name'] ?? null;
+            $client = ProjectNameSDK::test(null, ProjectNameTestRunner::keyed([]) ?? []);
+            $name = ProjectNameTestRunner::atHome($client->options)['auth']['name'] ?? null;
             self::$credname = !is_string($name) || '' === $name ? 'authorization'
                 : ('header' === self::credin() ? strtolower($name) : $name);
         }
@@ -208,10 +219,38 @@ class ProjectNameSecretsTest extends TestCase
         }
     }
 
-    // Where the API's scheme signs, each client is pinned to one placing a key.
+    // Where the API's scheme signs, each client is pinned to one placing a
+    // key. The options are where the generator sets them, as the clients take them.
     private static function keyed(array $opts): array
     {
-        return ProjectNameTestRunner::keyed($opts) ?? $opts;
+        $found = ProjectNameTestRunner::keyed(ProjectNameTestRunner::atPath($opts));
+        return null === $found ? $opts : ProjectNameTestRunner::atHome($found);
+    }
+
+    private const OFF = ['active' => false];
+
+    // The option the scheme reads its credential from, and the name an env
+    // provider finds it under.
+    private static function credid(): string
+    {
+        return ProjectNameTestRunner::slotIds(ProjectNameSecretsWire::scheme())[0] ?? 'apikey';
+    }
+
+    private static function credkey(): string
+    {
+        return strtoupper(str_replace('.', '_', self::credid()));
+    }
+
+    // The credential at its option, for the scheme these clients use.
+    private static function cred(?string $value, ?string $second = null): array
+    {
+        return ProjectNameTestRunner::credential($value, $second, ProjectNameSecretsWire::scheme());
+    }
+
+    private static function unset_credential(ProjectNameSDK $client): bool
+    {
+        return in_array(ProjectNameTestRunner::walk($client->options,
+            ProjectNameTestRunner::pathOf(self::credid())), [null, ''], true);
     }
 
     protected function tearDown(): void
@@ -238,15 +277,15 @@ class ProjectNameSecretsTest extends TestCase
     // Support.
 
     // The value prepare_auth places for a token, in the form the DEFAULT
-    // client's auth gives: under Basic the token is the key half of the
+    // client's auth gives: under Basic the token is the user half of the
     // encoded pair, and a prefix is space-joined. The query and the cookie
     // take the key as it is.
     private function credential(string $token, string $secret = ''): string
     {
         $auth = 'header' === ProjectNameSecretsWire::credin() ? (ProjectNameTestRunner::atHome(
-            ProjectNameSDK::test(null, ProjectNameTestRunner::atPath(self::keyed([])))->options_map())['auth'] ?? []) : [];
+            ProjectNameSDK::test(null, ProjectNameTestRunner::atPath(self::keyed([])))->options)['auth'] ?? []) : [];
         $prefix = is_string($auth['prefix'] ?? null) ? $auth['prefix'] : '';
-        $value = true === ($auth['basic'] ?? null)
+        $value = 'basic' === (ProjectNameSecretsWire::scheme()['kind'] ?? null)
             ? base64_encode($token . ':' . $secret) : $token;
         return '' === $prefix ? $value : $prefix . ' ' . $value;
     }
@@ -412,7 +451,7 @@ class ProjectNameSecretsTest extends TestCase
 
     public function testInactiveApikeyOptionBehavesExactlyAsBefore(): void
     {
-        $client = ProjectNameSDK::test(null, ProjectNameTestRunner::atPath(self::keyed(['apikey' => 'OPTKEY01'])));
+        $client = ProjectNameSDK::test(null, ProjectNameTestRunner::atPath(self::keyed(self::cred('OPTKEY01'))));
         $fetchdef = $client->prepare(['path' => '/']);
         $this->assertCredential($this->credentialOf($fetchdef), 'OPTKEY01');
 
@@ -432,10 +471,9 @@ class ProjectNameSecretsTest extends TestCase
 
     public function testApikeyOptionStillWinsOverTheChain(): void
     {
-        $this->setenv('APIKEY', 'ENVKEY01');
+        $this->setenv(self::credkey(), 'ENVKEY01');
         $wire = new ProjectNameSecretsWire();
-        $client = $this->secretsClient($wire, [
-            'apikey' => 'OPTKEY01',
+        $client = $this->secretsClient($wire, self::cred('OPTKEY01') + [
             'feature' => $this->secretsOpts(),
         ]);
 
@@ -446,17 +484,17 @@ class ProjectNameSecretsTest extends TestCase
         // directed read names it like any other.
         $feature = $this->secretsFeatureOf($client);
         $this->assertNotNull($feature, 'the extend seam did not install the feature');
-        $this->assertSame('OPTKEY01', $feature->sekreto()->getfrom('options', 'apikey'));
+        $this->assertSame('OPTKEY01', $feature->sekreto()->getfrom('options', self::credid()));
     }
 
     public function testAnOmittedApikeyDefersToTheChainAtTheTransportSeam(): void
     {
-        $this->setenv('APIKEY', 'ENVKEY02');
+        $this->setenv(self::credkey(), 'ENVKEY02');
         $wire = new ProjectNameSecretsWire();
         $client = $this->secretsClient($wire, ['feature' => $this->secretsOpts()]);
 
         // Before any op, nothing has been resolved.
-        $this->assertSame('', ProjectNameTestRunner::atHome($client->options_map())['apikey']);
+        $this->assertTrue(self::unset_credential($client));
 
         $this->driveOp($client, $wire);
 
@@ -466,7 +504,7 @@ class ProjectNameSecretsTest extends TestCase
         $this->assertSame('ENVKEY02', $this->secretsFeatureOf($client)->credential());
 
         // FEATURE STATE is the credential's only home. The options map -
-        // which `options_map()` hands to any caller, which every concurrent
+        // which `$client->options` hands to any caller, which every concurrent
         // operation reads, and which a debug or audit feature may print -
         // must be exactly as the caller left it: a vault secret has no
         // business there. (go's `cred` field, secrets_feature.go, for the
@@ -477,16 +515,15 @@ class ProjectNameSecretsTest extends TestCase
         // prepare() is unauthenticated either way, and with a broken chain
         // publication yields a request carrying neither a credential nor an
         // error.
-        $this->assertSame('', ProjectNameTestRunner::atHome($client->options_map())['apikey'],
+        $this->assertTrue(self::unset_credential($client),
             'the chain credential must never be written into the client options');
     }
 
     public function testAResolvedKeyIsPlacedAsPrepareAuthPlacesItTheSecretKept(): void
     {
-        $this->setenv('APIKEY', 'ENVKEY04');
+        $this->setenv(self::credkey(), 'ENVKEY04');
         $wire = new ProjectNameSecretsWire();
-        $client = $this->secretsClient($wire, [
-            'secret' => 'PASS01',
+        $client = $this->secretsClient($wire, self::cred(null, 'PASS01') + [
             'feature' => $this->secretsOpts(),
         ]);
 
@@ -494,25 +531,25 @@ class ProjectNameSecretsTest extends TestCase
         $this->assertCredential($wire->api()[0]['auth'], 'ENVKEY04', 'PASS01');
     }
 
-    // The same pin where it matters most: `auth: null` is the caller saying
+    // The same pin where it matters most: auth switched off is the caller saying
     // NO credential may be sent. Nothing goes on the wire - and nothing is
     // parked in the options map either, where it would outlive the request
-    // and reach every reader of options_map().
+    // and reach every reader of $client->options.
     public function testTheChainCredentialIsNeverParkedInTheOptionsMap(): void
     {
-        $this->setenv('APIKEY', 'SHOULD_NOT_SEND');
+        $this->setenv(self::credkey(), 'SHOULD_NOT_SEND');
         $wire = new ProjectNameSecretsWire();
         $client = $this->secretsClient($wire, [
-            'auth' => null,
+            'auth' => self::OFF,
             'feature' => $this->secretsOpts(),
         ]);
 
         $this->driveOp($client, $wire);
 
         $this->assertFalse($wire->api()[0]['has'],
-            'auth null must suppress the credential, got ' .
+            'auth switched off must suppress the credential, got ' .
             var_export($wire->api()[0]['auth'], true));
-        $this->assertSame('', ProjectNameTestRunner::atHome($client->options_map())['apikey'],
+        $this->assertTrue(self::unset_credential($client),
             'the suppressed secret was parked in the client options');
 
         // Nor may it surface through the fetchdef prepare() builds.
@@ -537,7 +574,7 @@ class ProjectNameSecretsTest extends TestCase
 
         $this->driveOp($client, $wire);
         $this->assertCredential($wire->api()[0]['auth'], 'CUSTOM01');
-        $this->assertSame('apikey', $asked[0]);
+        $this->assertSame(self::credid(), $asked[0]);
     }
 
     // php cannot carry a provider CLASS INSTANCE through the option
@@ -564,7 +601,7 @@ class ProjectNameSecretsTest extends TestCase
 
     public function testAMissEverywhereLeavesTheHeaderOff(): void
     {
-        $this->clearenv('APIKEY');
+        $this->clearenv(self::credkey());
         $wire = new ProjectNameSecretsWire();
         $client = $this->secretsClient($wire, ['feature' => $this->secretsOpts()]);
 
@@ -628,7 +665,7 @@ class ProjectNameSecretsTest extends TestCase
     // not hold the secret falls through to the next one...
     public function testAMissFallsThroughToTheNextProvider(): void
     {
-        $this->setenv('APIKEY', 'ENVKEY04');
+        $this->setenv(self::credkey(), 'ENVKEY04');
         $asked = false;
         $wire = new ProjectNameSecretsWire();
         $client = $this->secretsClient($wire, [
@@ -655,7 +692,7 @@ class ProjectNameSecretsTest extends TestCase
     // differently-authenticated - request.
     public function testAnErrorFailsTheOpEvenThoughALaterProviderHasTheSecret(): void
     {
-        $this->setenv('APIKEY', 'ENVKEY05');
+        $this->setenv(self::credkey(), 'ENVKEY05');
         $wire = new ProjectNameSecretsWire();
         $client = $this->secretsClient($wire, [
             'feature' => ['secrets' => [
@@ -802,28 +839,24 @@ class ProjectNameSecretsTest extends TestCase
             'a hit must be cached under the default cache: true');
     }
 
-    public function testAuthNullSuppressesTheCredentialChainOrNoChain(): void
+    public function testAuthSwitchedOffSuppressesTheCredentialChainOrNoChain(): void
     {
-        $this->setenv('APIKEY', 'ENVKEY03');
+        $this->setenv(self::credkey(), 'ENVKEY03');
         $wire = new ProjectNameSecretsWire();
-        $client = $this->secretsClient($wire, [
-            'auth' => null,
-            'apikey' => 'OPTKEY01',
+        $client = $this->secretsClient($wire, self::cred('OPTKEY01') + [
+            'auth' => self::OFF,
             'feature' => $this->secretsOpts(),
         ]);
 
         $this->driveOp($client, $wire);
 
         $this->assertFalse($wire->api()[0]['has'],
-            'auth null must suppress the credential, got ' .
+            'auth switched off must suppress the credential, got ' .
             var_export($wire->api()[0]['auth'], true));
 
-        // The suppression survives option validation rather than being
-        // replaced by the optspec's default auth map.
-        $opts = ProjectNameTestRunner::atHome($client->options_map());
-        $this->assertTrue(array_key_exists('auth', $opts),
-            'options.auth must stay a present null');
-        $this->assertNull($opts['auth']);
+        // The switch survives option validation.
+        $this->assertFalse(ProjectNameTestRunner::walk($client->options,
+            ProjectNameTestRunner::pathOf('auth.active')));
     }
 
     // -----------------------------------------------------------------
@@ -832,7 +865,7 @@ class ProjectNameSecretsTest extends TestCase
 
     public function testDirectCarriesTheChainCredentialAndFailsClosed(): void
     {
-        $this->setenv('APIKEY', 'DIRECTKEY01');
+        $this->setenv(self::credkey(), 'DIRECTKEY01');
         $wire = new ProjectNameSecretsWire();
         $client = $this->secretsClient($wire, ['feature' => $this->secretsOpts()]);
 
@@ -862,7 +895,7 @@ class ProjectNameSecretsTest extends TestCase
 
     public function testGraphqlCarriesTheChainCredentialAndFailsClosed(): void
     {
-        $this->setenv('APIKEY', 'GQLKEY01');
+        $this->setenv(self::credkey(), 'GQLKEY01');
         $wire = new ProjectNameSecretsWire();
         $client = $this->secretsClient($wire, ['feature' => $this->secretsOpts()]);
 
@@ -923,8 +956,7 @@ class ProjectNameSecretsTest extends TestCase
         $wire = new ProjectNameSecretsWire();
         $wire->apistatus = [401, 200];
 
-        $client = $this->secretsClient($wire, [
-            'secret' => 'PASS01',
+        $client = $this->secretsClient($wire, self::cred(null, 'PASS01') + [
             'feature' => $this->secretsOpts([
                 'name' => 'refresh_token',
                 'exchange' => ['active' => true],
@@ -944,9 +976,27 @@ class ProjectNameSecretsTest extends TestCase
     public function testATokenBoughtOnARefusalIsRePlacedAsPrepareAuthPlacesItForTheSameOptions(): void
     {
         $this->setenv('REFRESH_TOKEN', 'REFRESH01');
-        $auths = [[], ['basic' => true]];
+        $where = fn ($s): string => (is_array($s) && is_array($s['auth'] ?? null)
+            ? ($s['auth']['in'] ?? null) : null) ?? 'header';
+        $schemes = ProjectNameConfig::shared_config()['schemes'] ?? [];
+        $auths = [[]];
+        foreach ($schemes as $s) {
+            if ('' !== ($s['name'] ?? '') && ProjectNameSecretsWire::scheme() != $s
+                && in_array($s['kind'] ?? null, ['apikey', 'bearer', 'basic'], true)
+                && $where($s) === $where($schemes[0] ?? null)) {
+                $auths[] = ['scheme' => $s['name']];
+            }
+        }
         foreach ($auths as $auth) {
-            $sdkopts = ['secret' => 'PASS01', 'auth' => $auth];
+            $chosen = ProjectNameSecretsWire::scheme();
+            foreach ($schemes as $s) {
+                if (($auth['scheme'] ?? null) === ($s['name'] ?? null)) {
+                    $chosen = $s;
+                    break;
+                }
+            }
+            $sdkopts = ProjectNameTestRunner::credential(null, 'PASS01', $chosen)
+                + ([] === $auth ? [] : ['auth' => $auth]);
             $wire = new ProjectNameSecretsWire();
             $wire->apistatus = [401, 200];
             $this->secretsClient($wire, $sdkopts + ['feature' => $this->secretsOpts([
@@ -955,7 +1005,8 @@ class ProjectNameSecretsTest extends TestCase
             ])])->direct(['path' => '/thing']);
 
             $fetchdef = ProjectNameSDK::test(null,
-                ProjectNameTestRunner::atPath(self::keyed($sdkopts + ['apikey' => 'ACCESS02'])))
+                ProjectNameTestRunner::atPath(self::keyed(
+                    ProjectNameTestRunner::credential('ACCESS02', 'PASS01', $chosen) + $sdkopts)))
                 ->prepare(['path' => '/']);
 
             $api = $wire->api();
@@ -1059,14 +1110,14 @@ class ProjectNameSecretsTest extends TestCase
     // here. Stopping the retry does not unsend it - this asserts on the
     // token endpoint, which is the half the API-header assertions cannot
     // see.
-    public function testAuthNullBuysNoTokenAtAll(): void
+    public function testAuthSwitchedOffBuysNoTokenAtAll(): void
     {
         $this->setenv('REFRESH_TOKEN', 'REFRESH01');
         $wire = new ProjectNameSecretsWire();
         $wire->apistatus = [401];
 
         $client = $this->secretsClient($wire, [
-            'auth' => null,
+            'auth' => self::OFF,
             'feature' => $this->secretsOpts([
                 'name' => 'refresh_token',
                 'exchange' => ['active' => true],
@@ -1076,7 +1127,7 @@ class ProjectNameSecretsTest extends TestCase
         $this->driveOp($client, $wire);
 
         $this->assertCount(0, $wire->token(),
-            'auth null suppressed the credential but the refresh token was ' .
+            'auth off suppressed the credential but the refresh token was ' .
             'still POSTed to the exchange endpoint');
         $this->assertFalse($wire->api()[0]['has'],
             'no credential may be sent when auth is suppressed');
@@ -1143,8 +1194,7 @@ class ProjectNameSecretsTest extends TestCase
         $wire = new ProjectNameSecretsWire();
         $wire->apistatus = [401];
 
-        $client = $this->secretsClient($wire, [
-            'apikey' => 'STALE01',
+        $client = $this->secretsClient($wire, self::cred('STALE01') + [
             'feature' => $this->secretsOpts([
                 'name' => 'refresh_token',
                 'exchange' => ['active' => true],
@@ -1175,8 +1225,8 @@ class ProjectNameSecretsTest extends TestCase
         $seen = ['bought' => 0, 'refusal' => 0, 'expiry' => 0, 'getonly' => 0, 'leaks' => 0];
 
         $grantClient = function (?ProjectNameSecretsWire $wire, array $exchange = [],
-            string $base = 'http://grant.test/api') {
-            $opts = [
+            string $base = 'http://grant.test/api', array $sdkopts = []) {
+            $opts = $sdkopts + [
                 'base' => $base,
                 'feature' => $this->secretsOpts([
                     'exchange' => array_merge(
@@ -1210,7 +1260,8 @@ class ProjectNameSecretsTest extends TestCase
         // The grant posts a form body with Basic client authentication, and
         // the request carries the token.
         $wire = new ProjectNameSecretsWire();
-        $grantClient($wire, ['scope' => 'payments:read accounts'])->direct(['path' => '/thing']);
+        $grantClient($wire, [], 'http://grant.test/api', ['client' => ['scope' => 'payments:read accounts']])
+            ->direct(['path' => '/thing']);
         $this->assertCount(1, $wire->token());
         $granted($wire, $grant . '&scope=payments%3Aread+accounts');
         $this->assertCount(1, $wire->api());
@@ -1227,10 +1278,10 @@ class ProjectNameSecretsTest extends TestCase
         $granted($wire, $grant);
         $this->assertCredential($wire->api()[1]['auth'], 'ACCESS01');
 
-        // An explicit clientid and clientsecret win over the chain.
+        // An explicit client.id and client.secret win over the chain.
         $wire = new ProjectNameSecretsWire();
-        $client = $grantClient($wire,
-            ['clientid' => 'EXPLICITID01', 'clientsecret' => 'EXPLICITSECRET01']);
+        $client = $grantClient($wire, [], 'http://grant.test/api',
+            ['client' => ['id' => 'EXPLICITID01', 'secret' => 'EXPLICITSECRET01']]);
         $client->direct(['path' => '/thing']);
         $granted($wire, $grant, base64_encode('EXPLICITID01:EXPLICITSECRET01'));
         $this->assertSame('EXPLICITID01',
@@ -1308,7 +1359,7 @@ class ProjectNameSecretsTest extends TestCase
             $seen['getonly']++;
         }
 
-        // The client credentials stay in the feature: options_map and an
+        // The client credentials stay in the feature: the options and an
         // error hold none of them. Bought, refused, and the second purchase
         // fails: the refusal is the answer. Then the first purchase fails.
         $wire = new ProjectNameSecretsWire();
@@ -1330,7 +1381,7 @@ class ProjectNameSecretsTest extends TestCase
             JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR);
         $rootctx = $client->get_root_ctx();
         $surfaces = [
-            $json($client->options_map()),
+            $json($client->options),
             $json($failed),
             $json($broken),
             $broken['err']->getMessage(),
@@ -1384,10 +1435,11 @@ class ProjectNameSecretsTest extends TestCase
             $client = $this->withSecrets(function (bool $adopt) use ($port, $tricky) {
                 $opts = [
                     'base' => 'http://127.0.0.1:' . $port . '/api',
+                    'refresh' => $tricky,
                     'feature' => ['secrets' => [
                         'active' => true,
                         'name' => 'refresh_token',
-                        'exchange' => ['active' => true, 'refresh' => $tricky],
+                        'exchange' => ['active' => true],
                     ]],
                 ];
                 if ($adopt) {
@@ -1471,10 +1523,11 @@ ROUTER;
         return $this->withSecrets(function (bool $adopt) use ($base, $exchange) {
             $opts = [
                 'base' => $base,
+                'refresh' => 'REFRESH01',
                 'feature' => ['secrets' => [
                     'active' => true,
                     'name' => 'refresh_token',
-                    'exchange' => array_merge(['active' => true, 'refresh' => 'REFRESH01'], $exchange),
+                    'exchange' => array_merge(['active' => true], $exchange),
                 ]],
             ];
             if ($adopt) {
@@ -1637,7 +1690,7 @@ ROUTER;
     }
 
     // -----------------------------------------------------------------
-    // Off by the config where it declares no auth, else by `auth: null`:
+    // Off by the config where it declares no auth, else by auth.active:
     // either way the feature places no credential, buys no token and
     // retries nothing.
 
@@ -1646,7 +1699,7 @@ ROUTER;
         $declared = array_key_exists('auth',
             ProjectNameTestRunner::atHome(ProjectNameConfig::shared_config()['options'] ?? []));
         $by = $declared ? 'option' : 'config';
-        $off = $declared ? ['auth' => null] : [];
+        $off = $declared ? ['auth' => self::OFF] : [];
         $secrets = ['OFFKEY01', 'OFFKEY02', 'OFFREFRESH01', 'ACCESS01'];
         $carries = function (array $call) use ($secrets): bool {
             if ($call['has']) {
@@ -1663,8 +1716,8 @@ ROUTER;
         $bought = 0;
 
         $scenarios = [
-            ['a key the chain resolves', ['APIKEY' => 'OFFKEY01'], [], [], [200]],
-            ['an explicit apikey', [], ['apikey' => 'OFFKEY02'], [], [200]],
+            ['a key the chain resolves', [self::credkey() => 'OFFKEY01'], [], [], [200]],
+            ['an explicit credential', [], ProjectNameTestRunner::credential('OFFKEY02'), [], [200]],
             ['a refusal', ['REFRESH_TOKEN' => 'OFFREFRESH01'], [],
                 ['name' => 'refresh_token', 'exchange' => ['active' => true]], [401]],
         ];
@@ -1715,13 +1768,13 @@ ROUTER;
         };
         $seen = ['resolved' => 0, 'purchased' => 0, 'none' => 0];
 
-        $this->setenv('APIKEY', 'BAREKEY01');
+        $this->setenv(self::credkey(), 'BAREKEY01');
         $wire = new ProjectNameSecretsWire();
         $wire->apistatus = [401];
         $refused($wire, []);
         $this->assertCredential($wire->api()[0]['auth'], 'BAREKEY01');
         $seen['resolved']++;
-        $this->clearenv('APIKEY');
+        $this->clearenv(self::credkey());
 
         $this->setenv('REFRESH_TOKEN', 'BAREREFRESH01');
         $wire = new ProjectNameSecretsWire();

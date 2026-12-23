@@ -133,17 +133,36 @@ public class HmacFeatureTest
         {
             system[kv.Key] = kv.Value;
         }
-        var sdk = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
-        {
-            ["test"] = new Dictionary<string, object?> { ["active"] = test },
-            ["apikey"] = apikey,
-            ["secret"] = secret,
-            ["base"] = Base, ["prefix"] = "", ["suffix"] = "",
-            ["auth"] = new Dictionary<string, object?> { ["scheme"] = Scheme?.GetValueOrDefault("name") },
-            ["system"] = system,
-            ["feature"] = feature ?? HmacOn(),
-        }));
+        var opts = TestRunner.Credential(apikey, secret, Scheme);
+        opts["test"] = new Dictionary<string, object?> { ["active"] = test };
+        opts["base"] = Base;
+        opts["path"] = new Dictionary<string, object?> { ["prefix"] = "", ["suffix"] = "" };
+        opts["auth"] = new Dictionary<string, object?> { ["scheme"] = Scheme?.GetValueOrDefault("name") };
+        opts["system"] = system;
+        opts["feature"] = Unmocked(feature ?? HmacOn());
+        var sdk = new ProjectNameSDK(TestRunner.AtPath(opts));
         return (sdk, sent);
+    }
+
+    // Test mode answers from the mock unless the test feature is switched off,
+    // as these clients' own transport must answer.
+    private static object? Unmocked(object? feature)
+    {
+        if (!HasFeature("test"))
+        {
+            return feature;
+        }
+        var off = new Dictionary<string, object?> { ["active"] = false };
+        if (feature is List<object?> list)
+        {
+            return new List<object?>(list) { new Dictionary<string, object?>(off) { ["name"] = "test" } };
+        }
+        var map = new Dictionary<string, object?> { ["test"] = off };
+        foreach (var kv in feature as Dictionary<string, object?> ?? new())
+        {
+            map[kv.Key] = kv.Value;
+        }
+        return map;
     }
 
     private static HmacFeature HmacOf(ProjectNameSDK sdk) => sdk.Features.OfType<HmacFeature>().First();
@@ -241,14 +260,16 @@ public class HmacFeatureTest
         }
 
         // A live client of this server, signing in the vendor's format.
-        public ProjectNameSDK Client() => SigningAs(new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
+        public ProjectNameSDK Client()
         {
-            ["test"] = new Dictionary<string, object?> { ["active"] = false },
-            ["apikey"] = Apikey, ["secret"] = Secret,
-            ["base"] = Base, ["prefix"] = "", ["suffix"] = "",
-            ["auth"] = new Dictionary<string, object?> { ["scheme"] = Scheme?.GetValueOrDefault("name") },
-            ["feature"] = HmacOn(),
-        })), VendorFormatMap());
+            var opts = TestRunner.Credential(Apikey, Secret, Scheme);
+            opts["test"] = new Dictionary<string, object?> { ["active"] = false };
+            opts["base"] = Base;
+            opts["path"] = new Dictionary<string, object?> { ["prefix"] = "", ["suffix"] = "" };
+            opts["auth"] = new Dictionary<string, object?> { ["scheme"] = Scheme?.GetValueOrDefault("name") };
+            opts["feature"] = HmacOn();
+            return SigningAs(new ProjectNameSDK(TestRunner.AtPath(opts)), VendorFormatMap());
+        }
 
         public static void Ok(HttpListenerContext ex)
         {
@@ -543,7 +564,10 @@ public class HmacFeatureTest
     public void ARetryIsSignedAfreshWhereverHmacIsActivated()
     {
         if (NoScheme() || Without("retry")) return;
-        var retry = Named("retry", new() { ["minDelay"] = 1, ["jitter"] = false });
+        var retry = Named("retry", new()
+        {
+            ["delay"] = new Dictionary<string, object?> { ["min"] = 1 }, ["jitter"] = false,
+        });
         var hmac = Named("hmac");
         foreach (var feature in new[] { new List<object?> { hmac, retry }, new List<object?> { retry, hmac } })
         {
@@ -570,7 +594,10 @@ public class HmacFeatureTest
         var (sdk, sent) = Client(new List<object?>
         {
             Named("idempotency"),
-            Named("retry", new() { ["minDelay"] = 1, ["jitter"] = false }),
+            Named("retry", new()
+            {
+                ["delay"] = new Dictionary<string, object?> { ["min"] = 1 }, ["jitter"] = false,
+            }),
             Named("hmac"),
         }, new List<int> { 503, 200 }, new Dictionary<string, object?> { ["now"] = Now });
         Call(sdk, write!);
@@ -669,7 +696,7 @@ public class HmacFeatureTest
         {
             feature["debug"] = new Dictionary<string, object?>
             {
-                ["active"] = true, ["trace"] = true, ["onEntry"] = sink,
+                ["active"] = true, ["trace"] = true, ["sink"] = sink,
             };
         }
         if (HasFeature("audit"))

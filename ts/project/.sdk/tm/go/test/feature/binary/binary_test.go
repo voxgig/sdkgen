@@ -117,7 +117,7 @@ func newClient(t *testing.T, base string, opts map[string]any, sdkopts map[strin
 	for k, v := range opts {
 		binary[k] = v
 	}
-	options := map[string]any{"base": base, "auth": nil, "feature": map[string]any{"binary": binary}}
+	options := map[string]any{"base": base, "auth": map[string]any{"active": false}, "feature": map[string]any{"binary": binary}}
 	for k, v := range sdkopts {
 		options[k] = v
 	}
@@ -129,7 +129,7 @@ func newClient(t *testing.T, base string, opts map[string]any, sdkopts map[strin
 }
 
 func plugins() map[string]bool {
-	client, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": "http://127.0.0.1:1", "auth": nil,
+	client, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": "http://127.0.0.1:1", "auth": map[string]any{"active": false},
 		"feature": map[string]any{"binary": map[string]any{"active": true}}}))
 	if nil != err {
 		panic(err)
@@ -233,7 +233,7 @@ func action(point map[string]any) string {
 // An unnamed upload beside no unnamed load is no slot: it is a session's
 // append, or a plain operation's body.
 func slots() (reads []slot, writes []slot, multiparts []slot) {
-	probe, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": "http://127.0.0.1:1", "auth": nil}))
+	probe, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": "http://127.0.0.1:1", "auth": map[string]any{"active": false}}))
 	if nil != err {
 		panic(err)
 	}
@@ -579,15 +579,15 @@ func readCases(s slot) []kase {
 		refused(t, err, "binary_truncated")
 	})
 
-	add("past maxBuffer is refused in memory", func(t *testing.T, net *listener) {
-		_, h := handleOf(t, newClient(t, net.base, nil, map[string]any{"maxBuffer": 100}), s)
+	add("past limit.buffer is refused in memory", func(t *testing.T, net *listener) {
+		_, h := handleOf(t, newClient(t, net.base, nil, map[string]any{"limit": map[string]any{"buffer": 100}}), s)
 		_, err := h.Bytes(bg(), nil, nil)
 		refused(t, err, "binary_too_large")
 	})
 
-	add("past maxBuffer with no declared length is refused as it arrives", func(t *testing.T, net *listener) {
+	add("past limit.buffer with no declared length is refused as it arrives", func(t *testing.T, net *listener) {
 		net.setFault("chunked", "")
-		_, h := handleOf(t, newClient(t, net.base, nil, map[string]any{"maxBuffer": 100}), s)
+		_, h := handleOf(t, newClient(t, net.base, nil, map[string]any{"limit": map[string]any{"buffer": 100}}), s)
 		_, err := h.Bytes(bg(), nil, nil)
 		refused(t, err, "binary_too_large")
 	})
@@ -618,9 +618,9 @@ func readCases(s slot) []kase {
 		}
 	})
 
-	add("requireDigest refuses a file with no digest", func(t *testing.T, net *listener) {
+	add("digest.required refuses a file with no digest", func(t *testing.T, net *listener) {
 		net.setFault("nodigest", "")
-		_, h := handleOf(t, newClient(t, net.base, map[string]any{"requireDigest": true}, nil), s)
+		_, h := handleOf(t, newClient(t, net.base, map[string]any{"digest": map[string]any{"required": true}}, nil), s)
 		_, err := h.Bytes(bg(), nil, nil)
 		refused(t, err, "binary_digest_required")
 	})
@@ -797,10 +797,10 @@ func readCases(s slot) []kase {
 			}
 		})
 
-		add("an undeclared length past maxBytes fails, and leaves no partial file", func(t *testing.T, net *listener) {
+		add("an undeclared length past size.max fails, and leaves no partial file", func(t *testing.T, net *listener) {
 			net.setFault("chunked", "")
 			dir := tmpdir(t)
-			_, h := handleOf(t, newClient(t, net.base, map[string]any{"maxBytes": 100}, nil), s)
+			_, h := handleOf(t, newClient(t, net.base, map[string]any{"size": map[string]any{"max": 100}}, nil), s)
 			_, err := h.Save(bg(), filepath.Join(dir, "x.bin"), nil, nil)
 			refused(t, err, "binary_too_large")
 			if 0 != len(entries(t, dir)) {
@@ -1100,8 +1100,8 @@ func writeCases(s slot) []kase {
 			}
 		})
 
-		add("a stream source past maxBuffer still moves, unbuffered", func(t *testing.T, net *listener) {
-			client := newClient(t, net.base, nil, map[string]any{"maxBuffer": 1024})
+		add("a stream source past limit.buffer still moves, unbuffered", func(t *testing.T, net *listener) {
+			client := newClient(t, net.base, nil, map[string]any{"limit": map[string]any{"buffer": 1024}})
 			_, h := handleOf(t, client, s)
 			parts := []io.Reader{}
 			for i := 0; i < 64; i++ {

@@ -735,7 +735,7 @@ describe('feature', () => {
     test('an action under a sensitive key name is filed and recorded under the mask', {
       skip: skipWithout('metrics') || skipWithout('cost') || skipWithout('rbac'),
     }, async () => {
-      const h = makeClient({ options: { clean: { keys: 'action' } }, features: [
+      const h = makeClient({ options: { clean: { keys: ['action'] } }, features: [
         { name: 'metrics' },
         { name: 'cost', options: { rates: { 'episode.load:audio': 5, 'episode.load': 1 } } },
         { name: 'rbac', options: { rules: { 'episode.load:audio': 'audio' }, permissions: ['audio'] } },
@@ -1246,7 +1246,7 @@ describe('feature', () => {
     })
 
     test('the test transport aborts a request in flight', async () => {
-      const sdk = ProjectNameSDK.test({ net: { latency: 2000 } })
+      const sdk = ProjectNameSDK.test({ net: { latency: { min: 2000, max: 2000 } } })
       const ac = new AbortController()
       const reason = new Error('stop')
       setTimeout(() => ac.abort(reason), 20)

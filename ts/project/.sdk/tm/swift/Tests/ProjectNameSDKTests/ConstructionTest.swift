@@ -1,8 +1,8 @@
 // A client built with no credential, outside test mode, as this SDK's config
 // describes it: created, with its one request carrying none, unless the
-// project requires the credential, when construction is refused. Construction
-// traps on that refusal, which XCTest cannot observe, so the refusal case
-// calls the check construction makes.
+// project requires the credential, when construction is refused. And the
+// options construction refuses: one the model moved or retired, one in a form
+// it no longer takes, and one of the wrong type.
 
 import Foundation
 import XCTest
@@ -12,6 +12,30 @@ import XCTest
 final class ConstructionTest: XCTestCase {
   // A base of its own, so the client takes the first scheme, not a server's.
   let base = "https://keyless.example.test"
+
+  // Auth switched off, as a caller sets it.
+  private var off: Value { .map(vm(("active", .bool(false)))) }
+
+  // Whether the config itself sets a credential the first scheme reads.
+  private func setsCredential(_ options: VMap) -> Bool {
+    SdkRunner.credential(.string("")).entries.keys.contains {
+      !(optionWalk(.map(options), $0).asString ?? "").isEmpty
+    }
+  }
+
+  // Options holding a value at each of these paths.
+  private func holding(_ paths: [String], _ value: Value) -> VMap {
+    let opts = VMap()
+    for path in paths {
+      SdkRunner.place(opts, path, value)
+    }
+    return opts
+  }
+
+  // Options holding one value, at a dotted path.
+  private func placed(_ path: String, _ value: Value) -> VMap {
+    holding([path], value)
+  }
 
   func testKeyless() throws {
     let config = SdkConfig.makeConfig()
@@ -23,7 +47,7 @@ final class ConstructionTest: XCTestCase {
     if let scheme = scheme, "hmac" == gp(scheme, "kind").asString {
       throw XCTSkip("keyless: skipped, the first scheme signs, which the hmac feature does")
     }
-    for name in ["apikey", "secret"] where !(gp(options, name).asString ?? "").isEmpty {
+    if setsCredential(options) {
       throw XCTSkip("keyless: skipped, this SDK's config sets a credential")
     }
 
@@ -50,14 +74,14 @@ final class ConstructionTest: XCTestCase {
     if !credential.isEmpty {
       var refusal: ProjectNameError? = nil
       do {
-        try requireCredential(SdkRunner.atPath(opts), config, gpath(config, "main", "name").asString ?? "SDK",
-                              false, nil, list)
+        _ = try ProjectNameSDK(SdkRunner.atPath(opts))
       } catch {
         refusal = error as? ProjectNameError
       }
       let err = try XCTUnwrap(refusal, "a client without its credential was not refused")
       guard "auth_required" == err.code else { return XCTFail("\(err.code): \(err.message)") }
-      for name in credential + [authOff()] where !err.message.contains(name) {
+      for name in credential + ["set " + SdkRunner.pathOf("auth.active") + " to false"]
+      where !err.message.contains(name) {
         return XCTFail("the error should name \(name): \(err.message)")
       }
       guard sent.isEmpty else { return XCTFail("a refused client sent a request") }
@@ -65,7 +89,7 @@ final class ConstructionTest: XCTestCase {
       return
     }
 
-    let client = ProjectNameSDK(SdkRunner.atPath(opts))
+    let client = try ProjectNameSDK(SdkRunner.atPath(opts))
     let res = client.direct(vm(("path", .string("/keyless")), ("method", .string("GET"))))
     guard .bool(true) == res.entries["ok"] else {
       return XCTFail("the request failed: \(res.entries["err"] ?? .null)")
@@ -114,7 +138,7 @@ final class ConstructionTest: XCTestCase {
     if let scheme = scheme, "hmac" == gp(scheme, "kind").asString {
       throw XCTSkip("keyless: skipped, the first scheme signs, which the hmac feature does")
     }
-    for name in ["apikey", "secret"] where !(gp(options, name).asString ?? "").isEmpty {
+    if setsCredential(options) {
       throw XCTSkip("keyless: skipped, this SDK's config sets a credential")
     }
 
@@ -136,10 +160,12 @@ final class ConstructionTest: XCTestCase {
       ("parts", .list(VList())), ("args", .map(vm(("params", .list(VList()))))),
       ("params", .list(VList())), ("alias", .map(VMap())), ("transform", .map(VMap())))
 
-    func answer(_ extra: [(String, Value)]) throws -> String {
+    func answer(_ extra: VMap) throws -> String {
       let opts = vm(("base", .string(base)), ("utility", .map(vm(("fetcher", .nat(fetcher))))))
-      for (key, value) in extra { try setpath(.map(opts), .string(key), value) }
-      let client = ProjectNameSDK(SdkRunner.atPath(opts))
+      for (key, value) in extra.entries {
+        opts.entries[key] = value
+      }
+      let client = try ProjectNameSDK(SdkRunner.atPath(opts))
       let utility = client.getUtility()
       let ctx = utility.makeContext(["opname": "list", "point": point], client.getRootCtx())
       _ = try utility.makeSpec(ctx)
@@ -157,25 +183,23 @@ final class ConstructionTest: XCTestCase {
       ": the " + names.joined(separator: " and ") + (1 < names.count ? " options are" : " option is") + " not set"
     }
     if credential.isEmpty {
-      XCTAssertEqual(try answer([]), needs.isEmpty ? bare : bare + unset(needs))
+      XCTAssertEqual(try answer(VMap()), needs.isEmpty ? bare : bare + unset(needs))
       print("keyless: 401 names " + (needs.isEmpty ? "no option" : named))
       if 1 < needs.count {
         let others = Array(needs.dropFirst())
-        XCTAssertEqual(try answer(others.map { (SdkRunner.homeOf($0), Value.string("k1")) }),
-                       bare + unset([needs[0]]))
+        XCTAssertEqual(try answer(holding(others, .string("k1"))), bare + unset([needs[0]]))
         print("keyless: 401 with " + others.joined(separator: " and ") + " set names " + needs[0])
       }
     }
     if !needs.isEmpty {
       XCTAssertEqual(
-        try answer([("auth", .null)]),
+        try answer(vm(("auth", off))),
         bare + ": auth is switched off for this client")
       print("keyless: 401 with auth off says so")
     }
-    let keyed = try answer((needs.isEmpty ? ["apikey"] : needs)
-      .map { (SdkRunner.homeOf($0), Value.string("k1")) })
-    XCTAssertEqual(keyed, bare)
-    print("keyless: 401 with a credential reads " + keyed)
+    let withKey = try answer(needs.isEmpty ? SdkRunner.credential(.string("k1")) : holding(needs, .string("k1")))
+    XCTAssertEqual(withKey, bare)
+    print("keyless: 401 with a credential reads " + withKey)
     if !credential.isEmpty {
       return
     }
@@ -194,10 +218,10 @@ final class ConstructionTest: XCTestCase {
     var sent = 0
     var read = 0
     var removed = 0
-    for off in [false, true] {
-      var extra: [(String, Value)] = [("headers", .map(vm((own, .string("OWN01")))))]
-      if off {
-        extra.append(("auth", .null))
+    for quiet in [false, true] {
+      let extra = vm(("headers", .map(vm((own, .string("OWN01"))))))
+      if quiet {
+        extra.entries["auth"] = off
       }
       let said = try answer(extra)
       if "OWN01" == given[lower] {
@@ -213,48 +237,313 @@ final class ConstructionTest: XCTestCase {
       + (0 < removed ? ", removed \(removed)" : ""))
   }
 
-  // Each option the model moved, retired or requires: set where it was, set at
-  // all, or left unset, construction is refused, naming where it is set now.
-  func testRefusesAnOptionWhereItWas() throws {
-    let off = { SdkRunner.atPath(vm(("auth", .null))) }
-    var moved = 0
-    var retired = 0
-    var required = 0
-    for entry in OPTION_ENTRIES {
-      for was in entry.was {
-        let given = off()
-        try setpath(.map(given), .string(was), .string("x"))
-        guard let err = refusal(given) as? ProjectNameError else {
-          XCTFail("the \(was) option was taken where it was")
-          continue
-        }
-        XCTAssertEqual("option_moved", err.code, err.message)
-        // A path beneath another moved option is refused at the outer one.
-        let outer = OPTION_ENTRIES.flatMap { other in other.was.map { (at: $0, now: other.path) } }
-          .first { err.message.contains("the \($0.at) option has moved: set \($0.now) instead") }
-        XCTAssertTrue(nil != outer && (was == outer!.at || was.hasPrefix(outer!.at + ".")),
-                      was + ": " + err.message)
-        moved += 1
-      }
-      if let reason = entry.retired {
-        let given = off()
-        try setpath(.map(given), .string(entry.path), .string("x"))
-        refused(given, "option_retired",
-                "the " + entry.path + " option is retired" + (reason.isEmpty ? "" : ": " + reason))
-        retired += 1
-      }
+  // Where the model moves or retires an option, a caller setting it at its
+  // earlier path is refused, naming where to set it now: every option that
+  // path moved to. One the model requires is refused unset.
+  func testRefusesAMovedOrRetiredOption() throws {
+    let name = sdkName()
+    var paths: [String] = []
+    for was in OPTION_ENTRIES.filter({ $0.active }).flatMap({ $0.was }) where !paths.contains(was) {
+      paths.append(was)
     }
+    let retired = OPTION_ENTRIES.filter { nil != $0.retired }
+    for was in paths {
+      refused(placed(was, .string("x")), "option_moved",
+              name + ": the " + was + " option has moved: set " + movedTo(was) + " instead")
+    }
+    for entry in retired {
+      refused(placed(entry.path, .string("x")), "option_retired",
+              name + ": the " + entry.path + " option is retired: " + (entry.retired ?? ""))
+    }
+    var required = 0
     if let first = OPTION_ENTRIES.first(where: { $0.required }) {
-      refused(off(), "option_required", "the " + first.path + " option is required")
-      let test = SdkRunner.atPath(vm(("auth", .null), ("test", .map(vm(("active", .bool(true)))))))
+      let err = try XCTUnwrap(refusal(SdkRunner.atPath(vm(("auth", off)))) as? ProjectNameError,
+                              "a required option unset was not refused")
+      XCTAssertEqual("option_required", err.code, err.message)
+      XCTAssertTrue(err.message.contains("the " + first.path + " option is required"), err.message)
+      let test = SdkRunner.atPath(vm(("auth", off), ("test", .map(vm(("active", .bool(true)))))))
       XCTAssertNil(refusal(test), "a required option unset refuses no test client")
       required = OPTION_ENTRIES.filter { $0.required }.count
     }
-    print("options: refused \(moved) moved, \(retired) retired, \(required) required")
+    print("construction: refused \(paths.count) moved and \(retired.count) retired option(s)"
+      + (0 < required ? ", and \(required) required" : ""))
+  }
+
+  // An option set in a form it no longer takes is refused, naming the form now:
+  // null for a map, a string for a list, an integer or a map, a number for a map.
+  func testRefusesAnOptionInAnEarlierForm() {
+    let name = sdkName()
+    var seen: [String] = []
+    for entry in OPTION_ENTRIES {
+      guard let earlier = entry.earlier, !seen.contains(earlier.at + " " + earlier.from) else { continue }
+      seen.append(earlier.at + " " + earlier.from)
+      refused(placed(earlier.at, former(earlier.from)), earlier.code,
+              name + ": the " + earlier.at + " option " + earlier.text)
+    }
+    let auth = SdkRunner.pathOf("auth")
+    refused(placed(auth, .null), "option_retyped",
+            name + ": the " + auth + " option is a map now: pass { active: false } in place of null")
+    print("construction: refused \(seen.count) option(s) in an earlier form")
+  }
+
+  // Given several keys it refuses, a client names the deepest, and of keys as
+  // deep, the first in its option table.
+  func testRefusesTheDeepestKeyItIsGiven() throws {
+    let all = refusals()
+    guard let first = all.first else {
+      throw XCTSkip("this SDK refuses no option")
+    }
+    func apart(_ other: Refusal) -> Bool {
+      other.at != first.at && !other.at.hasPrefix(first.at + ".") && !first.at.hasPrefix(other.at + ".")
+    }
+    let deeper = all.first { apart($0) && depth($0.at) > depth(first.at) }
+    let level = all.first { apart($0) && depth($0.at) == depth(first.at) }
+    let name = sdkName()
+    let pairs: [(Refusal?, Refusal?)] = [(deeper, deeper), (first, level)]
+    for (expected, other) in pairs {
+      guard let expected = expected, let other = other else { continue }
+      // The later key first, so the order a caller writes them in decides nothing.
+      let opts = VMap()
+      SdkRunner.place(opts, other.at, other.value)
+      SdkRunner.place(opts, first.at, first.value)
+      refused(opts, expected.code, name + ": the " + expected.at + " option " + expected.text)
+    }
+  }
+
+  private struct Refusal {
+    let at: String
+    let value: Value
+    let code: String
+    let text: String
+  }
+
+  // Each key the option table refuses alone, in the order a client looks for them.
+  private func refusals() -> [Refusal] {
+    OPTION_ENTRIES.flatMap { entry -> [Refusal] in
+      var out: [Refusal] = []
+      if let earlier = entry.earlier {
+        out.append(Refusal(at: earlier.at, value: former(earlier.from), code: earlier.code, text: earlier.text))
+      }
+      for was in entry.was where entry.active {
+        out.append(Refusal(at: was, value: .string("x"), code: "option_moved",
+                           text: "has moved: set " + movedTo(was) + " instead"))
+      }
+      if let retired = entry.retired {
+        out.append(Refusal(at: entry.path, value: .string("x"), code: "option_retired",
+                           text: "is retired: " + retired))
+      }
+      if let unused = entry.unused {
+        for at in [entry.path] + entry.was where unmoved(at) {
+          out.append(Refusal(at: at, value: .string("x"), code: "option_unused", text: "is not used: " + unused))
+        }
+      }
+      return out
+    }
+  }
+
+  private func unmoved(_ at: String) -> Bool {
+    !OPTION_ENTRIES.contains { $0.active && $0.was.contains(at) }
+  }
+
+  // A credential option no scheme of the SDK reads is refused, naming why: at
+  // its own path, and at a former path no active option lists, with the reason
+  // of the first option by id that lists it.
+  func testRefusesAnOptionNoSchemeReads() throws {
+    var cases: [(at: String, why: String)] = []
+    for entry in OPTION_ENTRIES {
+      guard let unused = entry.unused else { continue }
+      for at in [entry.path] + entry.was where unmoved(at) && !cases.contains(where: { $0.at == at }) {
+        cases.append((at, unused))
+      }
+    }
+    if cases.isEmpty { throw XCTSkip("a scheme of this SDK reads each credential option") }
+    let name = sdkName()
+    for (at, why) in cases {
+      refused(placed(at, .string("x")), "option_unused", name + ": the " + at + " option is not used: " + why)
+    }
+    print("construction: refused \(cases.count) option(s) no scheme reads")
+  }
+
+  // Where an option set at a former path is set now: each option that names it.
+  private func movedTo(_ was: String) -> String {
+    OPTION_ENTRIES.filter { $0.active && $0.was.contains(was) }.map { $0.path }.sorted()
+      .joined(separator: " or ")
+  }
+
+  private func depth(_ path: String) -> Int {
+    path.split(separator: ".", omittingEmptySubsequences: false).count
+  }
+
+  // A value of the kind an earlier form took.
+  private func former(_ from: String) -> Value {
+    switch from {
+    case "null": return .null
+    case "string": return .string("x")
+    case "number": return .int(20)
+    case "map": return .map(vm(("former", .string("x"))))
+    case "list": return .list(VList([.string("x")]))
+    case "boolean": return .bool(true)
+    default: return .noval
+    }
+  }
+
+  // The test option alone puts the client in test mode, its feature on.
+  func testTheTestOptionSwitchesTheTestFeatureOn() throws {
+    guard nil != gp(SdkConfig.makeConfig(), "feature").asMap?.entries["test"] else {
+      throw XCTSkip("this SDK does not generate the test feature")
+    }
+    let client = try ProjectNameSDK(placed(SdkRunner.pathOf("test.active"), .bool(true)))
+    let root = client.getRootCtx()
+    XCTAssertEqual(Value.bool(true), option(root, DERIVED.testmode))
+    XCTAssertEqual(Value.bool(true), featureOption(root, "test", "active"))
+    XCTAssertEqual(Value.bool(true), optionWalk(.map(client.options()), featurePath("test", "active")))
+  }
+
+  // A list replaces the default whole, where a merge by index would keep the
+  // default's tail: the client's own, the project config's and a feature's.
+  func testAListReplacesItsDefault() throws {
+    guard let entry = OPTION["allow.method"], nil != entry.dflt.asList else {
+      throw XCTSkip("this SDK has no allow.method list")
+    }
+    let path = entry.path
+    let quiet = { (opts: VMap) -> VMap in
+      let out = VMap(opts.entries)
+      out.entries["base"] = .string(self.base)
+      out.entries["auth"] = self.off
+      return SdkRunner.atPath(out)
+    }
+    let made = { (opts: VMap, at: String) throws -> Value in
+      optionWalk(.map(try ProjectNameSDK(quiet(opts)).options()), at)
+    }
+    let delete = Value.list(VList([.string("DELETE")]))
+    XCTAssertEqual(delete, try made(placed(path, delete), path))
+    XCTAssertEqual(entry.dflt, try made(VMap(), path))
+
+    let client = try ProjectNameSDK(quiet(VMap()))
+    let utility = client.getUtility()
+    let config = VMap(SdkConfig.sharedConfig().entries)
+    let cfgopts = clone(config.entries["options"] ?? .map(VMap())).asMap ?? VMap()
+    let three = Value.list(VList([.string("GET"), .string("POST"), .string("PUT")]))
+    SdkRunner.place(cfgopts, path, three)
+    config.entries["options"] = .map(cfgopts)
+    let configured = { (opts: VMap) throws -> Value in
+      let ctx = utility.makeContext(["client": client, "utility": utility, "options": quiet(opts),
+        "config": config], client.getRootCtx())
+      return optionWalk(.map(try utility.makeOptions(ctx)), path)
+    }
+    XCTAssertEqual(delete, try configured(placed(path, delete)))
+    XCTAssertEqual(three, try configured(VMap()))
+
+    if nil != gp(config, "feature").asMap?.entries["retry"] {
+      let statuses = featurePath("retry", "statuses")
+      let opts = placed(featurePath("retry", "active"), .bool(true))
+      let one = Value.list(VList([.int(503)]))
+      SdkRunner.place(opts, statuses, one)
+      XCTAssertEqual(one, try made(opts, statuses))
+    }
+  }
+
+  // The credential a caller sets at the options a scheme binds goes out as the
+  // scheme places it, for each scheme that places one where the primary does;
+  // with auth switched off, none goes out.
+  func testTheCredentialGoesWhereTheSchemeBindsIt() throws {
+    let schemes = (gp(SdkConfig.makeConfig(), "schemes").asList?.items ?? []).compactMap { $0.asMap }
+    guard let first = schemes.first else {
+      throw XCTSkip("this SDK declares no scheme")
+    }
+    let placement = { (scheme: VMap) -> String in gpath(scheme, "auth", "in").asString ?? "header" }
+    let primary = placement(first)
+    var urls: [String] = []
+    var sent: [[String: String]] = []
+    let fetcher: FetcherFunc = { _, fullurl, fetchdef in
+      var headers: [String: String] = [:]
+      for (name, value) in gp(fetchdef, "headers").asMap?.entries ?? [:] {
+        headers[name.lowercased()] = value.asString ?? "\(value)"
+      }
+      urls.append(fullurl)
+      sent.append(headers)
+      return answered()
+    }
+    var kinds: [String] = []
+    for (i, scheme) in schemes.enumerated() {
+      let kind = gp(scheme, "kind").asString ?? ""
+      if "hmac" == kind || primary != placement(scheme) {
+        continue
+      }
+      let opts = vm(("base", .string(base)), ("utility", .map(vm(("fetcher", .nat(fetcher))))))
+      for (at, id) in SdkRunner.slotIds(.map(scheme)).enumerated() {
+        SdkRunner.place(opts, SdkRunner.pathOf(id), .string(0 == at ? "k1" : "p1"))
+      }
+      if 0 < i {
+        SdkRunner.place(opts, SdkRunner.pathOf("auth.scheme"), gp(scheme, "name"))
+      }
+      let auth = gp(scheme, "auth").asMap ?? VMap()
+      let name = gp(auth, "name").asString ?? ""
+      let header = (name.isEmpty ? "authorization" : name).lowercased()
+      let prefix = gp(auth, "prefix").asString ?? ""
+      let value = "basic" == kind ? Data("k1:p1".utf8).base64EncodedString() : "k1"
+      for on in [true, false] {
+        let given = VMap(opts.entries)
+        if !on {
+          SdkRunner.place(given, SdkRunner.pathOf("auth.active"), .bool(false))
+        }
+        let res = try ProjectNameSDK(SdkRunner.atPath(given))
+          .direct(vm(("path", .string("/bound")), ("method", .string("GET"))))
+        XCTAssertEqual(Value.bool(true), res.entries["ok"], "the request failed: \(res.entries["err"] ?? .null)")
+        let headers = sent.last ?? [:]
+        let url = urls.last ?? ""
+        let seen = "\(url) \(headers)"
+        let got: String?
+        switch primary {
+        case "query":
+          got = URLComponents(string: url)?.queryItems?.first(where: { name == $0.name })?.value
+        case "cookie":
+          got = (headers["cookie"] ?? "").split(separator: ";")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first(where: { $0.hasPrefix(name + "=") })
+            .map { String($0.dropFirst(name.count + 1)) }
+        default:
+          got = headers[header]
+        }
+        if on {
+          XCTAssertEqual("header" == primary && !prefix.isEmpty ? prefix + " " + value : value, got, seen)
+        } else {
+          XCTAssertNil(got, "auth is off, yet the credential went out: " + seen)
+        }
+      }
+      kinds.append(kind)
+    }
+    if kinds.isEmpty {
+      throw XCTSkip("no scheme of this SDK places a credential where its primary does")
+    }
+    print("construction: a credential bound by " + kinds.joined(separator: ", ")
+      + " goes where its scheme places it, and none with auth off")
+  }
+
+  // An option of the wrong type is the SDK's own error, its message the struct
+  // port's: as it is, or cleaned of the credential it quotes.
+  func testRefusesAnInvalidOption() {
+    let plain = "INVALID-p4q5r6"
+    let secret = "INVALID-k1j2h3"
+    for (given, keyed) in [(plain, false), (secret, true)] {
+      let opts = vm(("base", .string(base)), ("headers", .string(given)))
+      let credential = keyed ? SdkRunner.credential(.string(secret)) : VMap()
+      for (key, value) in credential.entries {
+        SdkRunner.place(opts, key, value)
+      }
+      XCTAssertThrowsError(try ProjectNameSDK(SdkRunner.atPath(opts))) { error in
+        guard let err = error as? ProjectNameError else {
+          return XCTFail("not the SDK's own error: \(error)")
+        }
+        XCTAssertEqual("options_invalid", err.code, err.message)
+        XCTAssertTrue(err.message.contains(SdkRunner.pathOf("headers")), err.message)
+        XCTAssertEqual(credential.entries.isEmpty, err.message.contains(given), err.message)
+      }
+    }
   }
 
   // The client reads its options once, from a map of its own that it keeps
-  // private and optionsMap() copies, so a caller can write only into the root
+  // private and options() copies, so a caller can write only into the root
   // context's: a write there at any depth, a replaced entry, or a new map
   // assigned changes no request.
   func testAWriteIntoTheOptionsChangesNoRequest() throws {
@@ -266,8 +555,8 @@ final class ConstructionTest: XCTestCase {
       sent.append(([fullurl.hasPrefix(base) ? "base" : fullurl] + probes).joined(separator: " "))
       return answered()
     }
-    let client = ProjectNameSDK(SdkRunner.atPath(vm(
-      ("base", .string(base)), ("auth", .null),
+    let client = try ProjectNameSDK(SdkRunner.atPath(vm(
+      ("base", .string(base)), ("auth", off),
       ("headers", .map(vm(("x-probe-a", .string("1"))))),
       ("utility", .map(vm(("fetcher", .nat(fetcher))))))))
     func call() {
@@ -289,7 +578,7 @@ final class ConstructionTest: XCTestCase {
     call()
 
     XCTAssertEqual(Array(repeating: "base x-probe-a", count: 4), sent, "a write reached a request")
-    let held = SdkRunner.atHome(client.optionsMap())
+    let held = SdkRunner.atHome(client.options())
     let kept = (gp(held, "headers").asMap?.entries.keys.map { $0 } ?? []).filter { $0.hasPrefix("x-probe-") }
     XCTAssertEqual(["x-probe-a"], kept, "the options hold the caller's headers")
     XCTAssertEqual(Value.string(base), gp(held, "base"), "the options hold the caller's base")
@@ -311,8 +600,8 @@ final class ConstructionTest: XCTestCase {
       sent.append(probes.sorted().joined(separator: " "))
       return answered()
     }
-    var client = ProjectNameSDK(SdkRunner.atPath(vm(
-      ("base", .string(base)), ("auth", .null),
+    var client = try ProjectNameSDK(SdkRunner.atPath(vm(
+      ("base", .string(base)), ("auth", off),
       ("headers", .map(vm(("x-probe-a", .string("1")), ("x-probe-b", .string("2"))))),
       ("utility", .map(vm(("fetcher", .nat(fetcher))))))))
     func call(_ headers: VMap?) {
@@ -339,55 +628,52 @@ final class ConstructionTest: XCTestCase {
     let auth = scheme.flatMap { gp($0, "auth").asMap }
       ?? gp(SdkRunner.atHome(gp(config, "options").asMap), "auth").asMap
     let place = gp(auth, "in").asString ?? ""
+    let slots = SdkRunner.slotIds(scheme.map { .map($0) })
     guard nil != auth, "hmac" != gp(scheme, "kind").asString, place.isEmpty || "header" == place,
-      true == OPTION["apikey"]?.active else {
+      true == slots.first.flatMap({ OPTION[$0] })?.active else {
       print("construction: no scheme sends a credential header, so a call's own goes unpinned")
       return
     }
     let keyed = SdkRunner.atPath(vm(
-      ("base", .string(base)), ("apikey", .string("client-key-q7")),
+      ("base", .string(base)),
       ("auth", .map(vm(("name", .string("x-probe-key"))))),
       ("feature", .map(vm(("secrets", .map(vm(("active", .bool(false)))))))),
       ("utility", .map(vm(("fetcher", .nat(fetcher)))))))
     let credential = scheme.flatMap { gp($0, "credential").asList } ?? gp(config, "credential").asList
-    for path in (credential?.items ?? []).compactMap({ $0.asString }) {
-      try setpath(.map(keyed), .string(path), .string("client-key-q7"))
+    for path in slots.map({ SdkRunner.pathOf($0) }) + (credential?.items ?? []).compactMap({ $0.asString }) {
+      SdkRunner.place(keyed, path, .string("client-key-q7"))
     }
     sent.removeAll()
-    client = ProjectNameSDK(keyed)
+    client = try ProjectNameSDK(keyed)
     call(vm(("X-Probe-Key", .string("call-key-w2"))))
     XCTAssertEqual(["x-probe-key=call-key-w2"], sent, "a call's credential header goes in place of the client's")
     print("construction: a call's headers reach that call alone, its credential header in place of the client's")
   }
 
-  // As construction makes the options, whose refusal it traps on.
+  // What construction throws for these options, if anything.
   private func refusal(_ given: VMap) -> Error? {
-    let utility = Utility()
-    let ctx = utility.makeContext(
-      ["utility": utility, "config": SdkConfig.sharedConfig(), "options": given], nil)
     do {
-      _ = try makeOptionsThrowing(ctx)
+      _ = try ProjectNameSDK(given)
     } catch {
       return error
     }
     return nil
   }
 
-  private func refused(_ given: VMap, _ code: String, _ said: String) {
+  // Construction refuses these options with that code and exactly that message.
+  private func refused(_ given: VMap, _ code: String, _ said: String,
+                       file: StaticString = #filePath, line: UInt = #line) {
     guard let err = refusal(given) as? ProjectNameError else {
-      return XCTFail("expected a " + code + " error")
+      return XCTFail("expected " + code + ": " + said, file: file, line: line)
     }
-    XCTAssertEqual(code, err.code, err.message)
-    XCTAssertTrue(err.message.contains(said), said + ": " + err.message)
+    XCTAssertEqual(code, err.code, err.message, file: file, line: line)
+    XCTAssertEqual(said, err.message, file: file, line: line)
   }
 
-  // How make-options spells switching auth off, as a caller passes it.
-  private func authOff() -> String {
-    let keys = SdkRunner.pathOf("auth").split(separator: ".", omittingEmptySubsequences: false).map(String.init)
-    let inner = keys.dropFirst().reversed().reduce(".null") { inner, key in
-      ".map([(\"" + key + "\", " + inner + ")])"
-    }
-    return "options.entries[\"" + keys[0] + "\"] = " + inner
+  // The SDK's name, as its errors begin.
+  private func sdkName() -> String {
+    let name = gpath(SdkConfig.makeConfig(), "main", "name").asString ?? ""
+    return name.isEmpty ? "SDK" : name
   }
 }
 

@@ -25,8 +25,11 @@ const { readFileSync } = require('node:fs')
 const { join } = require('node:path')
 const { isDeepStrictEqual } = require('node:util')
 
-const { SDK, TEST_JSON_FILE } = require('../utility/index')
+const {
+  SDK, TEST_JSON_FILE, define, pathOf, place, translated: translateOptions,
+} = require('../utility/index')
 const { OPTION } = require('../../src/Schema')
+const { config } = require('../..')
 
 
 // Features with a corpus section — read from the corpus itself, so a
@@ -108,104 +111,42 @@ function scriptedFetcher(res, sent = [], at = [], got = []) {
 }
 
 
+// A case's `options` are client options beside its features: a credential,
+// a seam, even `test` itself. A key a token became is a dotted path.
 function makeClient(kase, sent = [], at = [], got = []) {
-  // `test: { active: true }` is the OPTION, not the `test` FEATURE.
-  //
-  // It says "this client is not live", which is what makes a REQUIRED
-  // OpenAPI server variable resolve to a deterministic `test-<name>`
-  // rather than refuse to construct (see makeOptions). It installs no
-  // transport, so the scripted fetcher below still stands — the FEATURE
-  // is transport: 'base' and would shadow it, which is why this cannot
-  // just turn the feature on. A case's `options` are client options beside
-  // its features: a credential, a seam, even `test` itself. A key a token
-  // became is a dotted path.
   const opts = {}
   place(opts, pathOf('test.active'), true)
   const given = {}
   for (const key of Object.keys(kase.options || {})) { place(given, key, kase.options[key]) }
   for (const key of Object.keys(given)) { define(opts, key, given[key]) }
-  place(opts, pathOf('feature'), kase.feature, true)
+  place(opts, pathOf('feature'), scripted(kase.feature), true)
   place(opts, pathOf('utility'),
     { fetcher: scriptedFetcher(kase.res || [{ status: 200, body: {} }], sent, at, got) }, true)
   return new SDK(opts)
 }
 
 
-// Each option by its id and by each path it was set at, and each feature's
-// options by the key its source reads.
-const BYNAME = {}
-const BYKEY = {}
-for (const id of Object.keys(OPTION)) {
-  const entry = OPTION[id]
-  BYNAME[id] = entry
-  for (const was of entry.was || []) { BYNAME[was] = entry }
-  if (null != entry.feature) { BYKEY[entry.feature + '.' + entry.key] = entry }
-}
-const NAMES = Object.keys(BYNAME)
-
-const isMap = (v) => null != v && 'object' === typeof v && !Array.isArray(v)
-
-function define(node, key, value) {
-  Object.defineProperty(node, key, { value, enumerable: true, writable: true, configurable: true })
-}
-
-// Where this SDK sets an option, by its id; a name no option has, beneath one
-// that has, follows it.
-function pathOf(name) {
-  const head = NAMES.filter((n) => name === n || name.startsWith(n + '.'))
-    .sort((a, b) => b.length - a.length)[0]
-  return null == head ? name : BYNAME[head].path + name.slice(head.length)
-}
-
-// A value at a dotted path, merged with a map already there unless it replaces it.
-function place(node, path, value, replace = false) {
-  const keys = path.split('.')
-  for (const key of keys.slice(0, -1)) {
-    if (!isMap(node[key]) || !Object.prototype.hasOwnProperty.call(node, key)) { define(node, key, {}) }
-    node = node[key]
-  }
-  const last = keys[keys.length - 1]
-  const here = Object.prototype.hasOwnProperty.call(node, last) ? node[last] : undefined
-  define(node, last, !replace && isMap(here) && isMap(value) ? { ...here, ...value } : value)
-}
-
-// A case names an option by its id, or a path it was set at (D36): each is
-// placed where this SDK sets it, before tokens are read, so a token stays as
-// the case wrote it. A feature's own key is renamed within its entry while the
-// option stays in the feature's block.
+// A case names an option by its id, or a path it was set at, and may give it
+// in a former form: each is placed where this SDK sets it, before tokens are
+// read, so a token stays as the case wrote it.
 function translated(kase) {
-  const options = {}
-  const visit = (node, prefix) => {
-    for (const key of Object.keys(node)) {
-      const name = '' === prefix ? key : prefix + '.' + key
-      const value = node[key]
-      if (isMap(value) && 0 < Object.keys(value).length && NAMES.some((n) => n.startsWith(name + '.'))) {
-        visit(value, name)
-      }
-      else {
-        place(options, pathOf(name), value)
-      }
-    }
-  }
-  visit(kase.options || {}, '')
-
-  const block = pathOf('feature') + '.'
-  const entry = (item) => {
-    if (!isMap(item) || 'string' !== typeof item.name) { return item }
-    const out = {}
-    for (const key of Object.keys(item)) {
-      const opt = 'name' === key ? undefined :
-        BYNAME['feature.' + item.name + '.' + key] ?? BYKEY[item.name + '.' + key]
-      if (null == opt) { define(out, key, item[key]) }
-      else if (opt.path.startsWith(block + item.name + '.')) {
-        place(out, opt.path.slice((block + item.name + '.').length), item[key])
-      }
-      else { place(options, opt.path, item[key]) }
-    }
-    return out
-  }
-  const feature = Array.isArray(kase.feature) ? kase.feature.map(entry) : kase.feature
+  const options = translateOptions({ ...(kase.options || {}), feature: kase.feature })
+  const keys = pathOf('feature').split('.')
+  const holder = keys.slice(0, -1).reduce((node, key) => node?.[key], options)
+  const feature = holder?.[keys[keys.length - 1]]
+  if (null != holder) { delete holder[keys[keys.length - 1]] }
   return { ...kase, options, feature }
+}
+
+
+// A case's features, with the mock transport off where the case names no
+// test feature itself, so test mode answers from the case's script.
+function scripted(feature) {
+  if (null == config.feature?.test || (null != feature && !Array.isArray(feature)) ||
+    (feature || []).some((item) => 'test' === item?.name)) {
+    return feature
+  }
+  return [...(feature || []), { name: 'test', active: false }]
 }
 
 
@@ -614,7 +555,7 @@ async function runBinaryCase(kase, ref) {
   const opts = {}
   for (const key of Object.keys(kase.options || {})) { place(opts, key, kase.options[key]) }
   place(opts, pathOf('test.active'), true)
-  place(opts, pathOf('feature'), kase.feature, true)
+  place(opts, pathOf('feature'), scripted(kase.feature), true)
   place(opts, pathOf('utility'),
     { fetcher: bytesFetcher(kase.res || [{ status: 200, body: '' }], sent) }, true)
   const client = new SDK(opts)
@@ -748,19 +689,25 @@ async function runCase(kase, byKey, feature) {
 }
 
 
-// #WAS and #NOW: an option's earlier path and the path it is set at now;
-// #RETIRED: an option that is retired; #REQUIRED: one that is required.
+// #WAS and #NOW: a former path of one option alone, and the path that option
+// is set at now; #RETIRED: an option that is retired; #REQUIRED: one that is
+// required. Each is one a case's options can hold: none is in the feature or
+// utility map, which its client is given whole.
 function optionTokens() {
+  const whole = [pathOf('feature'), pathOf('utility')]
+  const held = (path) => !whole.some((at) => path === at || path.startsWith(at + '.'))
   const entries = Object.keys(OPTION).sort().map((id) => OPTION[id])
+  const sole = (path) => held(path) &&
+    1 === entries.filter((e) => e.active && (e.was || []).includes(path)).length
   const tokens = {}
-  const moved = entries.find((e) => e.active && 0 < (e.was || []).length)
+  const moved = entries.find((e) => e.active && held(e.path) && (e.was || []).some(sole))
   if (null != moved) {
-    tokens['#WAS'] = moved.was[0]
+    tokens['#WAS'] = moved.was.find(sole)
     tokens['#NOW'] = moved.path
   }
-  const retired = entries.find((e) => undefined !== e.retired)
+  const retired = entries.find((e) => undefined !== e.retired && held(e.path))
   if (null != retired) { tokens['#RETIRED'] = retired.path }
-  const required = entries.find((e) => e.active && e.required)
+  const required = entries.find((e) => e.active && e.required && held(e.path))
   if (null != required) { tokens['#REQUIRED'] = required.path }
   return tokens
 }

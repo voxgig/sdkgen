@@ -187,7 +187,7 @@ Sixteen categories:
 | **below the floor** | The copy record dates an item's copies from before 4.23.0, the oldest release whose copies the generator builds. Commit, then run `target add <t> --force`. |
 | **unreadable** | A copied model file that does not compile, so the model leaves its item out without an error. Model files copied before 1.3.18 use `//` comments, which the compiler does not read. Commit, then run `target add <t> --force`. |
 | **unresolved** | A declared target, feature or edition whose source is not installed, so its copies cannot be compared. Install the package it names. Until then its files are not reported as stale, and `target add` keeps an active feature's files rather than pruning them. |
-| **superseded** | Generated output that a target's model names as retired (`superseded`) and that is still on disk beside `.sdk/`. `doctor prune` deletes it. |
+| **superseded** | Generated output that a target's model names as retired (`superseded`) and that is still on disk beside `.sdk/`. A path naming `{entity}` stands for one path per entity of the model. `doctor prune` deletes it. |
 | **orphan model** | A file under `.sdk/model/` that no entry point includes, so nothing reads it. Either restore the include that went missing, or review it with `doctor prune --orphans`. |
 | **untested** | An active SDK target in a model with no active `test` feature, which its generated tests and test mode need. `generate` refuses the model; `target add <t>` installs the feature. |
 | **additive** | A project-owned component that the scaffold never shipped and no add copied. Reported, never a failure — this is the supported way to extend a target (see `registerComponent`). |
@@ -448,6 +448,7 @@ gate. What it checks:
 | `target-term-ignored` | warn | The target gives a `term` to `sdk`, `cli` or `mcp`. The generator words those itself, so generation ignores the `term`. |
 | `target-facts` | error | The fact rules fail on the target's model alone, so a project that installs it cannot generate. |
 | `target-entity-off` | error | An SDK target switches its entity phase off. Its main module and documents still name the entity classes that phase writes, so the SDK does not build, and `generate` refuses it. |
+| `target-option-contract` | error | The target does not declare `provides: { option: 5 }`: it declares the option table of sdkgen 4 (`option: true`), another release's, or none. Generation refuses such a target, since it reads keys the generated config does not hold. Port it to the table of sdkgen 5, declare `option: 5`, and raise the manifest's `engines.sdkgen` to `>=5.0.0`. |
 | `target-title-missing` | warn | A target model with no `title`. The generated documents name the target by the label of its origin, else by its name. |
 | `feature-option-required` | warn | A feature option declared with a type and no default, such as `product: string`. It is required: a project that installs the feature sets it under `main: kit: feature: <f>: config: options:`, or its model does not compile. The rest of the checks read the file with a sample value in its place. Give the option a default if it is optional. |
 | `feature-deps-misplaced` | warn | Dependencies under `feature.<f>.target.<t>.deps`, which nothing reads. They go directly under the feature: `deps: <target>: {…}`. |

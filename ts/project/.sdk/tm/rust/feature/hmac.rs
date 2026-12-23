@@ -7,7 +7,7 @@ use crate::core::types::{Feature, FetcherFn};
 use crate::feature::support::*;
 use crate::utility::clean;
 use crate::utility::make_options::{digest_refusal, uncarried_digest};
-use crate::utility::option::{entry, held, option, path, DERIVED};
+use crate::utility::option::{auth_scheme, entry, held, option, path, slot_id, slot_option, DERIVED};
 use crate::utility::voxgigstruct::Value;
 
 pub mod crypto;
@@ -98,11 +98,19 @@ impl Feature for HmacFeature {
 /// The chosen scheme's format, as the signer holds it; none where the client
 /// authenticates some other way.
 pub fn signing_format(ctx: &Context) -> Option<Value> {
-    let scheme = held(ctx, &DERIVED.scheme);
-    if !matches!(option(ctx, entry("auth")), Value::Map(_)) || Some("hmac".to_string()) != get_str(&scheme, "kind") {
+    let scheme = match held(ctx, &DERIVED.scheme) {
+        scheme @ Value::Map(_) if Value::Bool(false) != option(ctx, entry("auth.active")) => scheme,
+        _ => auth_scheme(ctx),
+    };
+    if Some("hmac".to_string()) != get_str(&scheme, "kind") {
         return None;
     }
     Some(getp(&scheme, "hmac"))
+}
+
+// Where a caller sets the option a slot of the scheme reads.
+fn slot_path(scheme: &Value, slot: &str) -> String {
+    path(&slot_id(scheme, Some(slot)).unwrap_or_else(|| slot.to_string()))
 }
 
 fn sign(
@@ -118,18 +126,19 @@ fn sign(
         f @ Value::Func(_) => call_vfn(&f, &ja(vec![Value::str("credential")])),
         _ => Value::Noval,
     };
-    let id = if filled(&held) { held } else { option(ctx, entry("apikey")) };
-    let secret = option(ctx, entry("password"));
+    let scheme = auth_scheme(ctx);
+    let secret = slot_option(ctx, &scheme, Some("secret"));
+    let id = if filled(&held) { held } else { slot_option(ctx, &scheme, Some("id")) };
     if !filled(&id) || !filled(&secret) {
         if testmode {
             return Ok(fetchdef.clone());
         }
         return Err(refuse(record, ctx, "hmac_credential", &format!(
             "the hmac scheme signs with the {} and {} options, and {} is not set",
-            path("apikey"), path("password"), path(if filled(&id) { "password" } else { "apikey" }))));
+            slot_path(&scheme, "id"), slot_path(&scheme, "secret"),
+            slot_path(&scheme, if filled(&id) { "secret" } else { "id" }))));
     }
 
-    let scheme = option(ctx, &DERIVED.scheme);
     if let Some(digest) = uncarried_digest(&scheme) {
         let sdkname = get_str(&getp(&ctx.config.borrow(), "main"), "name").unwrap_or_else(|| "SDK".to_string());
         return Err(refuse(record, ctx, "hmac_digest", &digest_refusal(&sdkname, &text(&scheme, "name"), &digest)));
@@ -139,7 +148,8 @@ fn sign(
     let key = match key_bytes(&secret, &decode) {
         Some(key) => key,
         None => {
-            return Err(refuse(record, ctx, "hmac_secret", &format!("the {} option is not {}", path("password"), decode)))
+            return Err(refuse(record, ctx, "hmac_secret", &format!("the {} option is not {}",
+                slot_path(&scheme, "secret"), decode)))
         }
     };
 

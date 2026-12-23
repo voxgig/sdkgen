@@ -8,7 +8,7 @@ open Sdk_clean
 let clean_keys = ["active"; "keys"; "values"; "mask"; "hint"; "min"]
 
 (* The auth options a scheme sets, by the key after `auth.` in each option's id. *)
-let scheme_auth_keys = ["prefix"; "basic"; "in"; "name"]
+let scheme_auth_keys = ["prefix"; "name"]
 
 (* A credential is one by its record, wherever the model moves it. *)
 let secret_entries =
@@ -73,35 +73,43 @@ let add_secrets (cleanctx : ctx) (opts : value) : unit =
   List.iter (fun e -> clean_add_sensitive ~under:true cleanctx (Sdk_option.walk opts e.oe_keys))
     secret_entries
 
-(* The clean settings a map holds, each at its option's path; an absent one is left out. *)
-let clean_layer (src : value) : (string * value) list =
-  List.filter_map (fun key ->
-      match read src ("clean." ^ key) with Noval -> None | v -> Some (key, v)) clean_keys
+(* The clean settings, each read at its option's path: the caller's over the
+   config's over the option's own, each of its default's kind. *)
+let clean_settings (cfgopts : value) (opts : value) : value =
+  let out = empty_map () in
+  List.iter (fun key ->
+      let id = "clean." ^ key in
+      let kind = Sdk_option.kind_of (Sdk_option.initial id) in
+      let v = List.fold_left (fun v src -> match read src id with
+          | Noval -> v
+          | given -> if Sdk_option.kind_of given = kind then given else v)
+          (Sdk_option.initial id) [cfgopts; opts] in
+      setp out key (clone v)) clean_keys;
+  out
 
-(* The model's options for a feature sit beneath the caller's, key by key: a
-   key the caller sets replaces the default whole, so a list is never merged. *)
-let feature_defaults (opts : value) (cfgfeature : value) : unit =
-  let fkeys = (Sdk_option.entry "feature").oe_keys in
-  let given = Sdk_option.walk opts fkeys in
-  let absent v = match v with Noval | Null -> true | _ -> false in
-  match cfgfeature with
-  | Map _ when absent given || (match given with Map _ -> true | _ -> false) ->
-    let out = empty_map () in
-    (match given with Map _ -> List.iter (fun k -> setp out k (getp given k)) (keysof given) | _ -> ());
-    List.iter (fun name ->
-        let dflt = getp (getp cfgfeature name) "options" in
-        let fopts = getp out name in
-        let wanted = match dflt, fopts with
-          | Map _, Map _ -> true
-          | Map _, v when absent v -> (match getp dflt "active" with Bool b -> b | _ -> false)
-          | _ -> false in
-        if wanted then begin
-          let merged = clone dflt in
-          (match fopts with Map _ -> List.iter (fun k -> setp merged k (getp fopts k)) (keysof fopts) | _ -> ());
-          setp out name merged
-        end) (keysof cfgfeature);
-    if not (absent given) || [] <> keysof out then Sdk_option.place opts fkeys out
-  | _ -> ()
+(* Each feature's defaults the client starts from: those of a feature the
+   caller names, and of one its model switches on. *)
+let feature_layer (cfgfeature : value) (given : value) : value =
+  let out = empty_map () in
+  (match cfgfeature with
+   | Map _ ->
+     List.iter (fun name ->
+         let dflt = getp (getp cfgfeature name) "options" in
+         match dflt, getp given name with
+         | Map _, Map _ -> setp out name dflt
+         | Map _, (Noval | Null) when is_true (getp dflt "active") -> setp out name dflt
+         | _ -> ()) (keysof cfgfeature)
+   | _ -> ());
+  out
+
+(* The top values on base, which it changes: maps merge at every depth, and
+   anything else, a list among them, replaces what is beneath it. *)
+let rec overlay (base : value) (top : value) : value =
+  match base, top with
+  | Map _, Map _ ->
+    List.iter (fun k -> setp base k (overlay (getprop_raw base k) (getprop_raw top k))) (keysof top);
+    base
+  | _ -> clone top
 
 (* The digests the signer carries: the vendored crypto has SHA-256 alone. *)
 let sign_digests = ["sha256"]
@@ -128,11 +136,11 @@ let maps_of (v : value) : value list =
 
 (* The caller's scheme, else the named server's, else the default server's
    where the caller gave no base, else the primary. *)
-let auth_scheme (config : value) (given : value) (suppressed : bool) (sdkname : string)
+let auth_scheme (config : value) (given : value) (sdkname : string)
     (refuse : string -> string -> value) : value =
   match maps_of (getp config "schemes") with
   | [] -> Noval
-  | _ when suppressed -> Noval
+  | _ when read given "auth.active" = Bool false -> Noval
   | (primary :: _) as schemes ->
     let servers = maps_of (getp config "servers") in
     let server =
@@ -170,7 +178,7 @@ let auth_scheme (config : value) (given : value) (suppressed : bool) (sdkname : 
       (* prepareAuth places a credential where the primary scheme does, and nowhere else. *)
       let where auth = match auth with Str i when i <> "" -> i | _ -> "header" in
       let own = where (getp (getp found "auth") "in") in
-      let first = where (read (getp config "options") "auth.in") in
+      let first = where (getp (getp primary "auth") "in") in
       if text_of found "kind" <> "hmac" && own <> first then
         refuse "scheme_placement"
           (sdkname ^ ": the auth scheme '" ^ name ^ "' sends its credential in the " ^ own
@@ -226,14 +234,7 @@ let given_optspec (optspec : value) (opts : value) : value =
 let make_options_util (ctx : ctx) : value =
   let options = match ctx.c_options with Map _ as m -> m | _ -> empty_map () in
   let opts = match clone options with Map _ as m -> m | _ -> empty_map () in
-  (* `auth: null` is the documented way to suppress auth outright. validate()
-     treats a STORED null as "no value", so the optspec `auth` default would
-     fire and turn the suppression into "use the default auth" - transmitting
-     a credential the caller withheld. Withhold the key across merge/validate,
-     then restore the null below. *)
   let authkeys = (Sdk_option.entry "auth").oe_keys in
-  let auth_suppressed = (match Sdk_option.walk options authkeys with Null -> true | _ -> false) in
-  if auth_suppressed then Sdk_option.unplace opts authkeys;
   let config = match ctx.c_config with Map _ as m -> m | _ -> empty_map () in
   let cfgopts = match to_map (getp config "options") with Map _ as m -> m | _ -> empty_map () in
   let sdkname =
@@ -244,10 +245,7 @@ let make_options_util (ctx : ctx) : value =
   (* The registry exists BEFORE validation, so rejecting a mistyped
      credential is clean too. An absent setting is left out, so it keeps
      the default beneath it. *)
-  let cleanraw = empty_map () in
-  List.iter (fun src -> List.iter (fun (k, v) -> setp cleanraw k v) (clean_layer src))
-    [optspec; cfgopts; opts];
-  let cleancfg = make_clean_config cleanraw in
+  let cleancfg = make_clean_config (clean_settings cfgopts opts) in
   let cleanctx = { ctx with c_cleancfg = cleancfg } in
   clean_add_sensitive cleanctx (settings opts);
   List.iter (fun src -> List.iter (clean_add_util cleanctx) (splitvalues (read src "clean.values")))
@@ -276,20 +274,21 @@ let make_options_util (ctx : ctx) : value =
       order
     | _ -> [] in
   add_secrets cleanctx opts;
-  (* Refused before validation: a moved or retired option, naming where it is set now. *)
+  (* Refused before validation: an option in its former form, set where it
+     was, retired, or a credential no scheme reads. *)
   (match Sdk_option.refused_option opts with
-   | Some (e, at, true) ->
-     ignore (refuse "option_moved" (sdkname ^ ": the " ^ at ^ " option has moved: set "
-                                    ^ e.oe_path ^ " instead"))
-   | Some (e, at, false) ->
-     ignore (refuse "option_retired" (sdkname ^ ": the " ^ at ^ " option is retired"
-                                      ^ (match e.oe_retired with
-                                          | Some "" | None -> ""
-                                          | Some reason -> ": " ^ reason)))
+   | Some r ->
+     ignore (refuse r.Sdk_option.rf_code (sdkname ^ ": the " ^ r.Sdk_option.rf_at ^ " option "
+                                          ^ r.Sdk_option.rf_text))
    | None -> ());
-  feature_defaults opts (getp config "feature");
+  (* Either switch puts the client in test mode; the mock transport is on
+     unless the caller switched the feature off itself. *)
+  let testkeys = String.split_on_char '.' (Sdk_option.feature_path "test" "active") in
+  if is_true (read opts "test.active") && not (is_nullish (getp (getp config "feature") "test"))
+     && (match Sdk_option.walk opts testkeys with Noval -> true | _ -> false) then
+    Sdk_option.place opts testkeys (Bool true);
   (* The chosen scheme's auth options sit beneath the caller's, as the primary's do. *)
-  let scheme = auth_scheme config options auth_suppressed sdkname refuse in
+  let scheme = auth_scheme config options sdkname refuse in
   let cfgopts =
     match getp scheme "auth" with
     | Map _ as auth ->
@@ -310,18 +309,25 @@ let make_options_util (ctx : ctx) : value =
    | _ -> ());
   (* Validation strips a function, so the caller's fetch is put back after it. *)
   let sys_fetch = read opts "system.fetch" in
-  (* Clone the config side: merge writes into the nested maps it takes. *)
-  let merged = merge (ja [empty_map (); clone cfgopts; opts]) in
+  (* The config's options and each feature's defaults sit beneath the
+     caller's: maps merge key by key, and anything else replaces, so a list
+     is never merged by index. *)
+  let layers = empty_map () in
+  Sdk_option.place layers fkeys (feature_layer (getp config "feature") (Sdk_option.walk opts fkeys));
+  let merged = overlay (overlay (clone cfgopts) layers) opts in
+  Array.iter (fun e ->
+      match e.oe_default with
+      | Noval -> ()
+      | d -> if e.oe_active && not (Sdk_option.is_set merged e.oe_keys) then
+          Sdk_option.place merged e.oe_keys (clone d)) Sdk_option.entries;
   add_secrets cleanctx merged;
   let validated =
     try validate merged (given_optspec optspec merged)
-    with Struct_error msg ->
-      raise (Struct_error (match clean_util cleanctx (Str msg) with Str s -> s | _ -> msg)) in
+    with Struct_error msg -> refuse "options_invalid" msg in
   let opts = match validated with Map _ as m -> m | _ -> empty_map () in
   (* There is no platform fetch to place as a default. *)
   if not (is_noval sys_fetch) then place_at opts "system.fetch" sys_fetch;
-  (* Restore the suppression the optspec default would otherwise erase. *)
-  if auth_suppressed then Sdk_option.place opts authkeys Null;
+  let auth_off = read opts "auth.active" = Bool false in
   let testmode = is_true (read opts "test.active") || is_true (read opts "feature.test.active") in
   (if not testmode then
      match List.find_opt (fun e ->
@@ -332,7 +338,7 @@ let make_options_util (ctx : ctx) : value =
                                                       ^ " option is required"))
      | None -> ());
   (* A server named by the caller gives the base URL, unless the caller gave
-     one, and its own variables' defaults. *)
+     one, and its own variables' defaults beneath the caller's. *)
   let server =
     match read options "server.name" with
     | Str wanted ->
@@ -355,8 +361,13 @@ let make_options_util (ctx : ctx) : value =
          (match read options "base" with
           | Str b when b <> "" -> ()
           | _ -> place_at opts "base" (getp named "url"));
-         (match getp named "variables" with Map _ as m -> m | _ -> empty_map ()))
-    | _ -> (match read opts "server.name" with Map _ as m -> m | _ -> empty_map ()) in
+         let defaults = match getp named "variables" with Map _ as m -> m | _ -> empty_map () in
+         let vars = match read options "server.variable" with
+           | Map _ as given -> overlay (clone defaults) given
+           | _ -> clone defaults in
+         place_at opts "server.variable" vars;
+         vars)
+    | _ -> (match read opts "server.variable" with Map _ as m -> m | _ -> empty_map ()) in
   (* Resolve a templated base URL (e.g. https://{tenant_id}.hanko.io).
      Every placeholder must resolve to a non-empty value: from the server
      variables. A placeholder that resolves to "" is a construction ERROR in
@@ -391,10 +402,11 @@ let make_options_util (ctx : ctx) : value =
            if value <> "" then Buffer.add_string buf value
            else if testmode then Buffer.add_string buf ("test-" ^ name)
            else
-             raise (Sdk_error_exc (ctx_make_error ctx "server_var_required"
+             refuse "server_var_required"
                (sdkname ^ ": the server variable '" ^ name ^ "' is required: the API "
-                ^ "base URL is '" ^ base ^ "' - pass ~" ^ Sdk_option.path "server.name"
-                ^ ":[(\"" ^ name ^ "\", \"...\")] in the SDK options")));
+                ^ "base URL is '" ^ base ^ "' — pass jo ["
+                ^ passed (Sdk_option.path "server.variable") ("jo [(\"" ^ name ^ "\", Str \"...\")]")
+                ^ "] in the SDK options");
            i := !j + 1
          end
        end
@@ -430,13 +442,13 @@ let make_options_util (ctx : ctx) : value =
              | _ -> Some at)
           | _ -> None) !r
     | _ -> [] in
-  (if missing <> [] && not auth_suppressed && not testmode && not (secrets_active ctx opts) then
+  (if missing <> [] && not auth_off && not testmode && not (secrets_active ctx opts) then
      refuse "auth_required"
        (sdkname ^ ": the API requires a credential: set the "
         ^ String.concat " and " missing ^ " option"
         ^ (if List.length missing > 1 then "s" else "")
         ^ ", or, for a client that calls only endpoints needing no credential, "
-        ^ "pass " ^ passed (Sdk_option.path "auth") "Null"));
+        ^ "set " ^ Sdk_option.path "auth.active" ^ " to false"));
   (* A signing scheme is refused outside test mode without the feature that
      signs, and where it needs a digest the signer does not carry. *)
   (match scheme with
@@ -478,7 +490,7 @@ let make_options_util (ctx : ctx) : value =
         | _ -> "station" :: rest
       else names in
     explicit_order @ names in
-  (* Beside the options, not in them: client_options_map hands them to callers. *)
+  (* Beside the options, not in them: client_options hands them to callers. *)
   ctx.c_cleancfg <- cleancfg;
   (* Again over the merged result: the config's own defaults can carry one. *)
   clean_add_sensitive cleanctx (settings opts);

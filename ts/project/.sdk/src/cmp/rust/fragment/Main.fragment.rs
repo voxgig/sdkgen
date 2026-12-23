@@ -10,7 +10,7 @@ use crate::core::helpers::{call_json, get_str, getp, getpath, jo, setp, to_int, 
 use crate::core::spec::Spec;
 use crate::core::types::{FeatureRef, FetcherFn};
 use crate::core::utility_type::Utility;
-use crate::utility::option::{allows, entry, feature_option, feature_path, option, path, DERIVED};
+use crate::utility::option::{allow_text, allows, entry, feature_option, feature_path, option, path, DERIVED};
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
@@ -117,7 +117,7 @@ impl ProjectNameSDK {
         Ok(sdk)
     }
 
-    pub fn options_map(&self) -> Value {
+    pub fn options(&self) -> Value {
         vs::clone(&self.options.borrow())
     }
 
@@ -186,10 +186,7 @@ impl ProjectNameSDK {
                     "Method \"{}\" not allowed by SDK option {} value: \"{}\"",
                     method,
                     path("allow.method"),
-                    match option(&ctx, entry("allow.method")) {
-                        Value::Str(s) => s,
-                        _ => String::new(),
-                    }
+                    allow_text(&option(&ctx, entry("allow.method")))
                 ),
             ));
         }
@@ -262,10 +259,7 @@ impl ProjectNameSDK {
     }
 
     fn op_denied(&self, op: &str) -> Value {
-        let allow = match option(&self.get_root_ctx(), entry("allow.op")) {
-            Value::Str(s) => s,
-            _ => String::new(),
-        };
+        let allow = allow_text(&option(&self.get_root_ctx(), entry("allow.op")));
         jo(vec![
             ("ok", Value::Bool(false)),
             ("err", Value::str(format!(

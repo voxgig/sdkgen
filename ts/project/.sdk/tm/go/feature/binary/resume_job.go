@@ -46,6 +46,7 @@ func expectMap(ex *expectation) map[string]any {
 }
 
 func (j *resumeJob) Option(name string) any              { return j.f.options[name] }
+func (j *resumeJob) OptionPath(name string) string       { return core.FeaturePath("binary", name) }
 func (j *resumeJob) From() map[string]any                { return j.transfer.ResumeFrom }
 func (j *resumeJob) Ranged() bool                        { return nil != j.transfer.Range && nil == j.transfer.ResumeFrom }
 func (j *resumeJob) KeepPartial() bool                   { return j.transfer.KeepPartial }

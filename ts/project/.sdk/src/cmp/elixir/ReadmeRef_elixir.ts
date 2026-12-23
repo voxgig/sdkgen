@@ -56,7 +56,7 @@ const ReadmeRef = cmp(function ReadmeRef(props: any) {
 
   File({ name: 'REFERENCE.md' }, () => {
 
-    const optionKeys = 0 === optionDocs(model).length ? '' :
+    const optionKeys = 0 === optionDocs(model, [], target).length ? '' :
       'The keys `options` takes are listed under [Client options](#client-options).\n'
 
     Content(`# ${model.Name} ${target.title} SDK Reference
@@ -108,7 +108,7 @@ entity's match, such as a parent path parameter.
     })
 
 
-    Content(`#### \`options_map(client) :: map()\`
+    Content(`#### \`options(client) :: map()\`
 
 Return a deep copy of the current SDK options.
 

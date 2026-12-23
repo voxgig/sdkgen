@@ -16,7 +16,7 @@ use crate::core::helpers::{
 use crate::core::types::{Feature, FetcherFn};
 use crate::feature::support::{fopt_bool, fopt_int, fopt_list, fopt_map, fopt_str, fres_status};
 use crate::utility::fetcher::getonly_refusal;
-use crate::utility::option::{config_option, entry, feature_path, option};
+use crate::utility::option::{auth_scheme, config_option, entry, feature_path, option, slot_id, slot_option};
 use crate::utility::prepare_headers::cookie_keep;
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::{JsonFlags, Value};
@@ -114,7 +114,7 @@ impl SecretsState {
     fn empty() -> SecretsState {
         SecretsState {
             sek: None,
-            secretname: "apikey".to_string(),
+            secretname: String::new(),
             cache: true,
             exchange: None,
             cleancfg: Value::Noval,
@@ -255,12 +255,12 @@ impl Feature for SecretsFeature {
             .unwrap_or_else(|| "live".to_string());
         state.cleancfg = ctx.cleancfg.borrow().clone();
 
-        let config = ctx.config.borrow().clone();
+        // What prepare_auth places: the config declares auth only where it
+        // places a credential, and the client's scheme gives its kind and placement.
+        let scheme = auth_scheme(ctx);
         state.declared = matches!(config_option(ctx, entry("auth")), Value::Map(_));
-        state.basic = Value::Bool(true) == config_option(ctx, entry("auth.basic"))
-            || matches!(getp(&config, "schemes"), Value::List(l)
-                if l.borrow().iter().any(|s| matches!(getp(s, "kind"), Value::Str(k) if "basic" == k)));
-        state.credin = match config_option(ctx, entry("auth.in")) {
+        state.basic = Value::str("basic") == getp(&scheme, "kind");
+        state.credin = match getp(&getp(&scheme, "auth"), "in") {
             Value::Str(s) if "query" == s || "cookie" == s => s,
             _ => "header".to_string(),
         };
@@ -269,7 +269,11 @@ impl Feature for SecretsFeature {
             _ => "Authorization".to_string(),
         };
 
-        state.secretname = fopt_str(options, "name", "apikey");
+        // The provider chain is asked for the credential by its option's id.
+        state.secretname = match fopt_str(options, "name", "") {
+            name if !name.is_empty() => name,
+            _ => slot_id(&scheme, None).unwrap_or_default(),
+        };
         state.cache = fopt_bool(options, "cache", true);
 
         let xopts = fopt_map(options, "exchange");
@@ -310,7 +314,7 @@ impl Feature for SecretsFeature {
         let seated: Vec<(String, String)> = match &state.exchange {
             None => vec![(
                 state.secretname.clone(),
-                match option(ctx, entry("apikey")) {
+                match slot_option(ctx, &scheme, None) {
                     Value::Str(s) => s,
                     _ => String::new(),
                 },
@@ -547,8 +551,8 @@ fn resolve_once(state: &Rc<RefCell<SecretsState>>) -> Result<bool, ProjectNameEr
         }
 
         // Exchanging: what the chain resolved is the REFRESH token, kept
-        // for every later purchase. A miss is not fatal here - an explicit
-        // `apikey` may already hold a usable access token, and the API is
+        // for every later purchase. A miss is not fatal here - the credential
+        // the caller set may already be a usable access token, and the API is
         // what gets to say whether it does.
         s.refresh = found.unwrap_or_default();
     }
@@ -586,8 +590,8 @@ fn hold(state: &Rc<RefCell<SecretsState>>) -> Result<bool, ProjectNameError> {
         let mut s = state.borrow_mut();
 
         if s.cred.is_empty() {
-            s.cred = match client_option(&s.rootctx, "apikey") {
-                Value::Str(v) => v,
+            s.cred = match s.rootctx.upgrade().map(|ctx| slot_option(&ctx, &auth_scheme(&ctx), None)) {
+                Some(Value::Str(v)) => v,
                 _ => String::new(),
             };
         }
@@ -723,10 +727,9 @@ fn client_option(rootctx: &Weak<Context>, id: &str) -> Value {
     }
 }
 
-// prepare_auth's decision: auth the config declares, not suppressed by
-// `auth: null`.
+// prepare_auth's decision: auth the config declares, not switched off by the caller.
 fn authon(s: &SecretsState) -> bool {
-    s.declared && matches!(client_option(&s.rootctx, "auth"), Value::Map(_))
+    s.declared && Value::Bool(false) != client_option(&s.rootctx, "auth.active")
 }
 
 // Place the credential where prepare_auth places it for the declared scheme:
@@ -829,7 +832,7 @@ fn reheader(state: &Rc<RefCell<SecretsState>>, fetchdef: &Value, token: &str) {
         return;
     }
 
-    let value = if basic && Value::Bool(true) == client_option(&rootctx, "auth.basic") {
+    let value = if basic {
         pair(&rootctx, &cleancfg, token)
     } else {
         token.to_string()
@@ -848,13 +851,13 @@ fn reheader(state: &Rc<RefCell<SecretsState>>, fetchdef: &Value, token: &str) {
     }
 }
 
-// Under Basic the token is the key half, as apikey is: prepare_auth's pair.
+// Under Basic the token is the user half: prepare_auth's pair.
 fn pair(rootctx: &Weak<Context>, cleancfg: &Value, token: &str) -> String {
-    let secret = match client_option(rootctx, "password") {
-        Value::Str(s) => s,
+    let pass = match rootctx.upgrade().map(|ctx| slot_option(&ctx, &auth_scheme(&ctx), Some("pass"))) {
+        Some(Value::Str(s)) => s,
         _ => String::new(),
     };
-    let pair = crate::utility::clean::base64_encode(format!("{}:{}", token, secret).as_bytes());
+    let pair = crate::utility::clean::base64_encode(format!("{}:{}", token, pass).as_bytes());
     register(cleancfg, &pair);
     pair
 }
@@ -913,23 +916,23 @@ fn buy_once(state: &Rc<RefCell<SecretsState>>) -> Result<String, ProjectNameErro
     let client = GRANT_CLIENT == x.grant;
 
     if client {
-        for (held, name, option) in [
-            (&clientid, CLIENT_ID, "clientid"),
-            (&clientsecret, CLIENT_SECRET, "clientsecret"),
+        for (held, name, key) in [
+            (&clientid, CLIENT_ID, "exchange.clientid"),
+            (&clientsecret, CLIENT_SECRET, "exchange.clientsecret"),
         ] {
             if held.is_empty() {
                 return Err(fail(&format!(
                     "secrets: no client credentials: the provider chain has no '{}', \
-                     and {}.{} is unset",
-                    name, feature_path("secrets", "exchange"), option
+                     and {} is unset",
+                    name, feature_path("secrets", key)
                 )));
             }
         }
     } else if refresh.is_empty() {
         return Err(fail(&format!(
             "secrets: no refresh token: the provider chain has no '{}', \
-             and {}.refresh is unset",
-            secretname, feature_path("secrets", "exchange")
+             and {} is unset",
+            secretname, feature_path("secrets", "exchange.refresh")
         )));
     }
 

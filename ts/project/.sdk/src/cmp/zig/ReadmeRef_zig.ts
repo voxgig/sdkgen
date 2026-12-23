@@ -88,7 +88,7 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 
 `)
 
-    const optionKeys = 0 === optionDocs(model, ['extend', 'utility']).length ? '' :
+    const optionKeys = 0 === optionDocs(model, ['extend', 'utility'], target).length ? '' :
       'The keys `options` takes are listed under [Client options](#client-options).\n'
 
     const required = fact(model.main[KIT], 'server').filter((v: any) => v.required)
@@ -154,7 +154,7 @@ entity's match, such as a parent path parameter.
     })
 
 
-    Content(`#### \`options_map() Value\`
+    Content(`#### \`options() Value\`
 
 Return a deep copy of the current SDK options.
 

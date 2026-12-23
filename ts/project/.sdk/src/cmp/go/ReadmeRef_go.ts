@@ -68,7 +68,7 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 
 `)
 
-    const listed = 0 === optionDocs(model).length ? '' :
+    const listed = 0 === optionDocs(model, [], target).length ? '' :
       ', listed under [Client options](#client-options)'
     const required = fact(model.main[KIT], 'server').filter((v: any) => v.required)
       .map((v: any) => '`' + v.name + '`')
@@ -136,7 +136,7 @@ entity's match, such as a parent path parameter.
     })
 
 
-    Content(`#### \`OptionsMap() map[string]any\`
+    Content(`#### \`Options() map[string]any\`
 
 Return a deep copy of the current SDK options.
 

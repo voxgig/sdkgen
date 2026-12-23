@@ -3,7 +3,9 @@ import type { Context, FeatureOptions } from '../../types'
 import { BaseFeature } from '../base/BaseFeature'
 import { fetcher, getOnlyRefusal } from '../../utility/FetcherUtility'
 import { cancelBody } from '../../utility/TransferUtility'
-import { OPTION, configOption, featurePath, option } from '../../utility/OptionUtility'
+import {
+  OPTION, authScheme, configOption, featurePath, option, slotId, slotOption,
+} from '../../utility/OptionUtility'
 import { cookieKeep } from '../../utility/PrepareHeadersUtility'
 import { escurl } from '../../utility/StructUtility'
 import { Sekreto, envkey } from './sekreto'
@@ -94,7 +96,7 @@ class SecretsFeature extends BaseFeature {
   _where: string = 'header'
   _credname: string = 'Authorization'
   _sekreto?: Sekreto
-  _secretname: string = 'apikey'
+  _secretname: string = ''
   _resolving?: Promise<void>
   _cache: boolean = true
 
@@ -112,19 +114,19 @@ class SecretsFeature extends BaseFeature {
 
     this._client = client
 
-    // What PrepareAuth was generated from: the config declares auth only
-    // where it places a credential, and composes Basic where the primary or
-    // a scheme the caller may choose is Basic.
+    // What PrepareAuth places: the config declares auth only where it places
+    // a credential, and the client's scheme gives its kind and placement.
+    const scheme = authScheme(ctx)
     this._declared = null != configOption(ctx, OPTION.auth)
-    this._basic = true === configOption(ctx, OPTION['auth.basic']) ||
-      (ctx.config?.schemes || []).some((s: any) => 'basic' === s?.kind)
-    const where = configOption(ctx, OPTION['auth.in'])
+    this._basic = 'basic' === scheme?.kind
+    const where = scheme?.auth?.in
     this._where = 'query' === where || 'cookie' === where ? where : 'header'
     const credname = configOption(ctx, OPTION['auth.name'])
     this._credname = 'string' === typeof credname && '' !== credname ? credname : 'Authorization'
 
+    // The provider chain is asked for the credential by its option's id.
     this._secretname = 'string' === typeof (fopts as any).name &&
-      '' !== (fopts as any).name ? (fopts as any).name : 'apikey'
+      '' !== (fopts as any).name ? (fopts as any).name : slotId(scheme) ?? ''
 
     const xopts = (fopts as any).exchange
     this._exchange = (null != xopts && true === xopts.active) ? {
@@ -151,7 +153,7 @@ class SecretsFeature extends BaseFeature {
     }
 
     if (null == this._exchange) {
-      give(this._secretname, option(ctx, OPTION.apikey))
+      give(this._secretname, slotOption(ctx, scheme))
     }
     else if (GRANT_CLIENT === this._exchange.grant) {
       give(CLIENT_ID, xopts.clientid)
@@ -205,9 +207,9 @@ class SecretsFeature extends BaseFeature {
   }
 
 
-  // PrepareAuth's decision: auth the config declares, not suppressed by `auth: null`.
+  // PrepareAuth's decision: auth the config declares, not switched off by the caller.
   _authon(): boolean {
-    return this._declared && null != option(this._client._rootctx, OPTION.auth)
+    return this._declared && false !== option(this._client._rootctx, OPTION['auth.active'])
   }
 
 
@@ -270,8 +272,8 @@ class SecretsFeature extends BaseFeature {
     }
 
     // Exchanging: what the chain resolved is the REFRESH token, kept for
-    // every later purchase. A miss is not fatal here — an explicit
-    // `apikey` may already hold a usable access token, and the API is
+    // every later purchase. A miss is not fatal here — the credential the
+    // caller set may already be a usable access token, and the API is
     // what gets to say whether it does.
     this._refresh = undefined === found ? undefined : String(found)
 
@@ -291,11 +293,12 @@ class SecretsFeature extends BaseFeature {
       return true
     }
 
-    const apikey = option(this._client._rootctx, OPTION.apikey)
+    const rootctx = this._client._rootctx
+    const given = slotOption(rootctx, authScheme(rootctx))
 
     // A starting access token is spent before one is bought: if it is stale
     // the API answers 401 and the transport wrapper buys another.
-    this._cred = 'string' === typeof apikey && '' !== apikey ? apikey : await this._buy()
+    this._cred = 'string' === typeof given && '' !== given ? given : await this._buy()
 
     return true
   }
@@ -352,21 +355,21 @@ class SecretsFeature extends BaseFeature {
 
     if (client) {
       const held: [string | undefined, string, string][] = [
-        [this._clientid, CLIENT_ID, 'clientid'],
-        [this._clientsecret, CLIENT_SECRET, 'clientsecret'],
+        [this._clientid, CLIENT_ID, 'exchange.clientid'],
+        [this._clientsecret, CLIENT_SECRET, 'exchange.clientsecret'],
       ]
-      for (const [value, name, option] of held) {
+      for (const [value, name, key] of held) {
         if (null == value || '' === value) {
           throw new Error(
             "secrets: no client credentials: the provider chain has no '" +
-            name + "', and " + featurePath('secrets', 'exchange') + '.' + option + " is unset")
+            name + "', and " + featurePath('secrets', key) + " is unset")
         }
       }
     }
     else if (null == this._refresh || "" === this._refresh) {
       throw new Error(
         "secrets: no refresh token: the provider chain has no '" +
-        this._secretname + "', and " + featurePath('secrets', 'exchange') + ".refresh is unset")
+        this._secretname + "', and " + featurePath('secrets', 'exchange.refresh') + " is unset")
     }
 
     const rootctx = this._client._rootctx
@@ -536,17 +539,18 @@ class SecretsFeature extends BaseFeature {
       return url
     }
 
-    const value = this._basic && true === option(rootctx, OPTION['auth.basic']) ? this._pair(token) : token
+    const value = this._basic ? this._pair(token) : token
     const prefix = option(rootctx, OPTION['auth.prefix'])
     headers[name.toLowerCase()] = prefix ? prefix + " " + value : value
     return url
   }
 
 
-  // Under Basic the token is the key half, as apikey is: prepareAuth's pair.
+  // Under Basic the token is the user half: prepareAuth's pair.
   _pair(this: any, token: string): string {
-    const secret = option(this._client._rootctx, OPTION.password)
-    const pair = Buffer.from(token + ":" + (null == secret ? "" : secret)).toString("base64")
+    const rootctx = this._client._rootctx
+    const pass = slotOption(rootctx, authScheme(rootctx), 'pass')
+    const pair = Buffer.from(token + ":" + (null == pass ? "" : pass)).toString("base64")
     this._register(pair)
     return pair
   }

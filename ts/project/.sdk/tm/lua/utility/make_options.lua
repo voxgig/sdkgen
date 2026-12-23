@@ -8,25 +8,37 @@ local option = require("utility.option")
 
 local OPTION = option.OPTION
 local walk = option.walk
-
-local CLEAN = { "active", "keys", "values", "mask", "hint", "min" }
+local is_map = option.is_map
+local kind_of = option.kind_of
 
 -- The auth options a scheme sets, by the key after `auth.` in each option's id.
-local SCHEME_AUTH = { "prefix", "basic", "in", "name" }
+local SCHEME_AUTH = { "prefix", "name" }
 
 -- A credential is one by its record, wherever the model moves it.
-local SECRET_OPTIONS = {}
+local SECRETS = {}
+
+-- The options whose type the spec cannot default: lists and integers.
+local TYPED = {}
+
 for _, entry in ipairs(option.ENTRIES) do
   if entry.active == true and entry.secret == true then
-    SECRET_OPTIONS[#SECRET_OPTIONS + 1] = entry
+    SECRETS[#SECRETS + 1] = entry
+  end
+  if entry.active == true and entry.default ~= nil then
+    TYPED[#TYPED + 1] = entry
   end
 end
 
--- What the key-name pass leaves out: the clean settings, wherever the model
+local CLEAN = { "active", "keys", "values", "mask", "hint", "min" }
+
+local CLEAN_DEFAULTS = cleanmod.clean_defaults()
+
+-- What registration leaves out: the clean settings, wherever the model
 -- places them, and the extend instances, which hold their client once added.
 local UNSCANNED = { "clean", OPTION.extend.path }
 for _, key in ipairs(CLEAN) do
-  UNSCANNED[#UNSCANNED + 1] = OPTION["clean." .. key].path
+  UNSCANNED[#UNSCANNED + 1] = OPTION["clean." .. key] ~= nil and OPTION["clean." .. key].path
+    or "clean." .. key
 end
 
 
@@ -86,16 +98,55 @@ local function without(map, path)
 end
 
 
--- A value as a caller passes it at a path: `{ a = { b = value } }`.
+-- A value as a caller passes it at a path, in the words every target prints:
+-- `{ a: { b: value } }`.
 local function passed(path, value)
   local keys = {}
   for key in string.gmatch(path, "[^.]+") do
     keys[#keys + 1] = key
   end
   for i = #keys, 1, -1 do
-    value = "{ " .. keys[i] .. " = " .. value .. " }"
+    value = "{ " .. keys[i] .. ": " .. value .. " }"
   end
   return value
+end
+
+
+-- A lua table cannot tell an empty list from an empty map: an empty one
+-- where an option's default is a list is the empty list. A feature's
+-- defaults are its config's.
+local function empty_lists(opts, cfgfeature)
+  for _, entry in ipairs(option.ENTRIES) do
+    local val = walk(opts, entry.path)
+    if entry.active == true and type(val) == "table" and getmetatable(val) == nil
+      and next(val) == nil then
+      local dflt = entry.default
+      if dflt == nil and entry.feature ~= nil and type(cfgfeature) == "table" then
+        local own = cfgfeature[entry.feature]
+        dflt = walk(type(own) == "table" and own.options or nil,
+          string.sub(entry.path, #(OPTION.feature.path .. "." .. entry.feature .. ".") + 1))
+      end
+      if vs.islist(dflt) then
+        place(opts, entry.path, setmetatable({}, { __jsontype = "array" }))
+      end
+    end
+  end
+end
+
+
+-- The over values on base, which it changes: maps merge at every depth, and
+-- anything else, a list among them, replaces what is beneath it.
+local function overlay(base, over)
+  if not is_map(base) or not is_map(over) then
+    if over == nil then
+      return base
+    end
+    return over
+  end
+  for key, val in pairs(over) do
+    base[key] = overlay(base[key], val)
+  end
+  return base
 end
 
 
@@ -144,12 +195,13 @@ local function densify_lists(v, seen)
   return v
 end
 
-local function plain(settings, name)
-  if type(settings) ~= "table" then
-    return settings
+
+local function plain(block, name)
+  if not is_map(block) then
+    return block
   end
   local out = {}
-  for k, v in pairs(settings) do
+  for k, v in pairs(block) do
     if k ~= "entity" and not (name == "rbac" and k == "rules") then
       out[k] = v
     end
@@ -157,30 +209,27 @@ local function plain(settings, name)
   return out
 end
 
--- The options to scan for secrets by key name. The feature map is keyed by
--- feature names, not field names, so it is scanned as a list: `secrets`
--- must not make every setting of that feature a secret. Entity blocks hold
--- entity settings and seeded records, never a credential, so none is
--- scanned, and nor are rbac's rules, keyed by entity and operation names.
--- The raw scan still sees the feature list form, whose entries each carry
--- `name`.
+
+-- Registration skips rbac's rules, keyed by entity and op names, the test
+-- feature's entity data, and what UNSCANNED names.
 local function settings(opts)
   local out = {}
   for k, v in pairs(opts) do
-    if k ~= "entity" then
-      if k == "feature" and type(v) == "table" then
-        local list = {}
-        for fname, fopts in pairs(v) do
-          local name = type(fname) == "string" and fname or
-            (type(fopts) == "table" and fopts.name or nil)
-          list[#list + 1] = plain(fopts, name)
-        end
-        v = list
-      elseif k == "test" then
-        v = plain(v, nil)
+    out[k] = v
+  end
+  local feature = opts.feature
+  if type(feature) == "table" then
+    local blocks = {}
+    if vs.islist(feature) then
+      for i, block in ipairs(feature) do
+        blocks[i] = plain(block, type(block) == "table" and block.name or nil)
       end
-      out[k] = v
+    else
+      for name, block in pairs(feature) do
+        blocks[name] = plain(block, name)
+      end
     end
+    out.feature = blocks
   end
   for _, path in ipairs(UNSCANNED) do
     out = without(out, path)
@@ -188,87 +237,37 @@ local function settings(opts)
   return out
 end
 
+
 local function add_secrets(cleanctx, opts)
-  for _, entry in ipairs(SECRET_OPTIONS) do
+  for _, entry in ipairs(SECRETS) do
     cleanmod.clean_add_sensitive(cleanctx, walk(opts, entry.path), true)
   end
 end
 
--- The clean settings a map holds, by key, each read at its option's path.
-local function clean_layer(node)
-  local out = {}
-  for _, key in ipairs(CLEAN) do
-    local val = read(node, "clean." .. key)
-    if val ~= nil then
-      out[key] = val
-    end
-  end
-  return out
-end
 
-local function copy_data(v)
-  if type(v) ~= 'table' then
-    return v
-  end
-  local out = {}
-  for k, e in pairs(v) do
-    out[k] = copy_data(e)
-  end
-  return setmetatable(out, getmetatable(v))
-end
-
--- struct's lua getprop scans every key of the parent to classify it, so
--- validating a map of n entities costs n^2. Each entity entry validates on its
--- own, and the config's entries are fixed for this Lua state: validate them
--- once, and per client only the entries the caller passes.
-local entity_defaults_src = nil
-local entity_defaults = nil
-
-local function validate_entities(entities, spec)
-  local out = vs.validate({ entity = densify_lists(entities) }, { entity = spec })
-  if type(out) == 'table' and type(out.entity) == 'table' then
-    return out.entity
-  end
-  return {}
-end
-
-local function validated_entity_defaults(cfgentity, spec)
-  if entity_defaults_src ~= cfgentity then
-    entity_defaults = validate_entities(vs.clone(cfgentity), spec)
-    entity_defaults_src = cfgentity
-  end
-  return entity_defaults
-end
-
--- The model's options for a feature sit beneath the caller's, key by key: a
--- key the caller sets replaces the default whole, so a list is never merged.
+-- The model's options for a feature sit beneath the caller's.
 local function feature_defaults(cfgfeature, feature)
-  if feature ~= nil and type(feature) ~= "table" then
-    return nil
+  if feature ~= nil and not is_map(feature) then
+    return feature
   end
   local out = {}
   for k, v in pairs(feature or {}) do
     out[k] = v
   end
-  local changed = false
   for name, fdef in pairs(type(cfgfeature) == "table" and cfgfeature or {}) do
     local dflt = type(fdef) == "table" and fdef["options"] or nil
     local given = out[name]
-    if type(dflt) == "table" and (given ~= nil or dflt["active"] == true)
-      and (given == nil or type(given) == "table") then
-      local merged = vs.clone(dflt)
-      for k, v in pairs(given or {}) do
-        merged[k] = v
-      end
-      out[name] = merged
-      changed = true
+    if is_map(dflt) and not (given == nil and dflt["active"] ~= true)
+      and not (given ~= nil and not is_map(given)) then
+      out[name] = overlay(vs.clone(dflt), given)
     end
   end
-  if not changed then
-    return nil
+  if feature == nil and next(out) == nil then
+    return feature
   end
   return out
 end
+
 
 -- [`$NOF`, {min = 1}, ..., `$NIL`]: an absent value passes it and stays absent.
 local function optional_entry(spec)
@@ -309,9 +308,9 @@ end
 -- validating their alternatives is the bulk of a client's construction.
 local given_optspecs = {}
 
-local function given_optspec(optspec, merged)
-  local top = unused_optional(optspec, merged)
-  local named = unused_optional(optspec["feature"], merged["feature"])
+local function given_optspec(optspec, opts)
+  local top = unused_optional(optspec, opts)
+  local named = unused_optional(optspec["feature"], opts["feature"])
   if #top == 0 and #named == 0 then
     return optspec
   end
@@ -336,16 +335,16 @@ local function text(v, key)
   return type(found) == "string" and found or ""
 end
 
-local function where(auth)
-  local at = text(auth, "in")
+local function where(scheme)
+  local at = text(type(scheme) == "table" and scheme.auth or nil, "in")
   return at == "" and "header" or at
 end
 
 -- The caller's scheme, else the named server's, else the default server's
 -- where the caller gave no base, else the primary.
-local function auth_scheme(config, given, suppressed, refuse)
+local function auth_scheme(config, given, refuse)
   local schemes = type(config.schemes) == "table" and config.schemes or {}
-  if suppressed or #schemes == 0 then
+  if read(given, "auth.active") == false or #schemes == 0 then
     return nil
   end
 
@@ -368,32 +367,31 @@ local function auth_scheme(config, given, suppressed, refuse)
   end
 
   -- A declared name, else a kind exactly one scheme has.
-  local found, kinded = nil, {}
+  local found, kinded, names = nil, {}, {}
   for _, s in ipairs(schemes) do
     if found == nil and text(s, "name") == name then found = s end
     if text(s, "kind") == name then table.insert(kinded, s) end
+    if text(s, "name") ~= "" then table.insert(names, text(s, "name")) end
   end
   if found == nil and #kinded == 1 then found = kinded[1] end
+  if found == nil and #kinded > 1 then
+    local kindnames = {}
+    for _, s in ipairs(kinded) do
+      table.insert(kindnames, text(s, "name"))
+    end
+    refuse("scheme_ambiguous", "the API declares " .. #kinded .. " '" .. name ..
+      "' schemes: name one of " .. table.concat(kindnames, ", "))
+  end
   if found == nil then
-    local names = {}
-    for _, s in ipairs(#kinded > 1 and kinded or schemes) do
-      if text(s, "name") ~= "" then table.insert(names, text(s, "name")) end
-    end
-    if #kinded > 1 then
-      refuse("scheme_ambiguous", "the API declares " .. #kinded .. " '" .. name ..
-        "' schemes: name one of " .. table.concat(names, ", "))
-    end
     refuse("scheme_unknown", "no auth scheme is named '" .. name .. "': the API declares " ..
       (#names == 0 and "none" or table.concat(names, ", ")))
   end
 
   -- prepare_auth places a credential where the primary scheme does, and nowhere else.
-  local own = where(found.auth)
-  local primary = read(config.options, "auth.in")
-  primary = (type(primary) == "string" and primary ~= "") and primary or "header"
-  if text(found, "kind") ~= "hmac" and own ~= primary then
+  local primary = where(schemes[1])
+  if text(found, "kind") ~= "hmac" and where(found) ~= primary then
     refuse("scheme_placement", "the auth scheme '" .. name .. "' sends its credential in the " ..
-      own .. ", and this client places one in the " .. primary)
+      where(found) .. ", and this client places one in the " .. primary)
   end
   return found
 end
@@ -402,7 +400,6 @@ end
 -- the scheme's, each at its option's path.
 local function scheme_auth(cfgopts, auth)
   local out = vs.clone(cfgopts)
-  place(out, OPTION.auth.path, {})
   for _, key in ipairs(SCHEME_AUTH) do
     local path = OPTION["auth." .. key].path
     if auth[key] ~= nil then
@@ -450,18 +447,11 @@ local function make_options_util(ctx)
   if type(options) ~= "table" then
     options = {}
   end
-
-  -- A table stores no nil, so `auth = false` is how a caller sends no
-  -- credential: held out of validate, then dropped, as prepare_auth reads it.
-  local authpath = OPTION.auth.path
-  local auth_suppressed = walk(options, authpath) == false
+  local given = options
 
   local opts = vs.clone(options)
   if type(opts) ~= "table" then
     opts = {}
-  end
-  if auth_suppressed then
-    drop(opts, authpath)
   end
 
   local config = ctx.config or {}
@@ -470,18 +460,27 @@ local function make_options_util(ctx)
   if type(sdkname) ~= "string" or sdkname == "" then
     sdkname = "SDK"
   end
-  local given = options
 
-  -- The secret registry exists BEFORE validation, fed from the raw input, so
-  -- the constructor's own rejection of a mistyped credential is clean too.
-  -- An absent setting is left out, or merge would erase the defaults.
-  local cleancfg = cleanmod.make_clean_config(vs.merge({
-    {}, clean_layer(schema.OPTSPEC), vs.clone(clean_layer(cfgopts)), clean_layer(opts),
-  }))
+  -- The registry exists BEFORE validation, so rejecting a mistyped credential
+  -- is clean too. A setting of another type than its default's is refused
+  -- below, and masks nothing meanwhile.
+  local cleanopts = {}
+  for key, val in pairs(CLEAN_DEFAULTS) do
+    cleanopts[key] = val
+  end
+  for _, layer in ipairs({ cfgopts, opts }) do
+    for _, key in ipairs(CLEAN) do
+      local val = read(layer, "clean." .. key)
+      if val ~= nil and kind_of(val) == kind_of(CLEAN_DEFAULTS[key]) then
+        cleanopts[key] = val
+      end
+    end
+  end
+  local cleancfg = cleanmod.make_clean_config(cleanopts)
   local cleanctx = { cleancfg = cleancfg }
   cleanmod.clean_add_sensitive(cleanctx, settings(opts))
   for _, node in ipairs({ cfgopts, opts }) do
-    for _, raw in ipairs(cleanmod.splitvalues(read(node, "clean.values"))) do
+    for _, raw in ipairs(cleanmod.clean_values(read(node, "clean.values"))) do
       cleanmod.clean_add(cleanctx, raw)
     end
   end
@@ -512,20 +511,26 @@ local function make_options_util(ctx)
     end
     place(opts, fpath, fmap)
   end
+  empty_lists(opts, config["feature"])
   add_secrets(cleanctx, opts)
 
   local function refuse(code, why)
     error(cleanmod.clean(cleanctx, ctx:make_error(code, sdkname .. ": " .. why)), 0)
   end
 
-  -- Refused before validation: a moved or retired option, naming where it is set now.
-  local refused, at, moved = option.refused_option(opts)
-  if refused ~= nil then
-    if moved then
-      refuse("option_moved", "the " .. at .. " option has moved: set " .. refused.path .. " instead")
-    end
-    refuse("option_retired", "the " .. at .. " option is retired" ..
-      (refused.retired == "" and "" or ": " .. tostring(refused.retired)))
+  -- Refused before validation: an option in a former form, at a former path,
+  -- or retired, naming what to set now.
+  local code, at, why = option.refused_option(opts)
+  if code ~= nil then
+    refuse(code, "the " .. at .. " option " .. why)
+  end
+
+  -- Either switch puts the client in test mode; the mock transport is on
+  -- unless the caller switched the feature off itself.
+  local testpath = option.feature_path("test", "active")
+  if read(opts, "test.active") == true and type(config["feature"]) == "table"
+    and config["feature"]["test"] ~= nil and walk(opts, testpath) == nil then
+    place(opts, testpath, true)
   end
 
   local fdefaults = feature_defaults(config["feature"], walk(opts, fpath))
@@ -534,7 +539,7 @@ local function make_options_util(ctx)
   end
 
   -- The chosen scheme's auth options sit beneath the caller's, as the primary's do.
-  local scheme = auth_scheme(config, given, auth_suppressed, refuse)
+  local scheme = auth_scheme(config, given, refuse)
   if scheme ~= nil and type(scheme.auth) == "table" then
     cfgopts = scheme_auth(cfgopts, scheme.auth)
   end
@@ -555,9 +560,9 @@ local function make_options_util(ctx)
   -- RESULT, never to the spec.
   local optspec = schema.OPTSPEC
 
-  -- merge/validate are data-oriented and would mangle a function or an
-  -- instance table carrying functions, so the transport and the extend
-  -- instances are kept by the caller's own reference and put back after.
+  -- validate is data-oriented and would mangle a function or an instance
+  -- table carrying functions, so the transport and the extend instances are
+  -- kept by the caller's own reference and put back after.
   local fetchpath = OPTION["system.fetch"].path
   local sys_fetch = walk(opts, fetchpath)
   local extpath = OPTION.extend.path
@@ -566,22 +571,15 @@ local function make_options_util(ctx)
     extend = nil
   end
 
-  -- Clone the config side before merging: `config` is a per-Lua-state
-  -- singleton (see config_shared), and merge would otherwise use its nested
-  -- tables as merge TARGETS — one instance's options (server, headers, ...)
-  -- would contaminate every instance constructed after it.
-  local entpath = OPTION.entity.path
-  local cfgentity = walk(cfgopts, entpath)
-  local userentity = walk(opts, entpath)
-  local split = type(cfgentity) == 'table' and vs.ismap(cfgentity)
-    and (userentity == nil or vs.ismap(userentity))
-
-  if split then
-    cfgopts = without(cfgopts, entpath)
-    drop(opts, entpath)
+  -- The config's options are cloned: the overlay keeps a map it does not
+  -- replace, and `config` is a per-Lua-state singleton (see config_shared)
+  -- that must not carry one client's options into the next.
+  opts = overlay(vs.clone(cfgopts), opts)
+  for _, entry in ipairs(TYPED) do
+    if walk(opts, entry.path) == nil then
+      place(opts, entry.path, vs.clone(entry.default))
+    end
   end
-
-  local merged = vs.merge({ {}, vs.clone(cfgopts), opts })
 
   -- LUA CANNOT STORE NIL, so `{ a, nil, b }` is a table holding keys 1 and 3
   -- and no 2 -- not a sequence. struct classifies it as a MAP and refuses it
@@ -594,33 +592,23 @@ local function make_options_util(ctx)
   -- PRESENT -- dropping it would silently shorten a provider chain, which is
   -- the failure the secrets suite pins -- and `false` is not a table, so the
   -- feature reading it refuses it by its own rule, with its own message.
-  merged = densify_lists(merged)
-  add_secrets(cleanctx, merged)
+  opts = densify_lists(opts)
+  add_secrets(cleanctx, opts)
 
-  local vok, validated = pcall(vs.validate, merged, given_optspec(optspec, merged))
+  -- Collected, so the message is struct's own, without the place an error adds.
+  local verrs = {}
+  local vok, validated = pcall(vs.validate, opts, given_optspec(optspec, opts), { errs = verrs })
   if not vok then
     error(cleanmod.clean(cleanctx, validated), 0)
+  end
+  if #verrs > 0 then
+    -- The message quotes the offending value.
+    error(cleanmod.clean(cleanctx, ctx:make_error("options_invalid", table.concat(verrs, " | "))), 0)
   end
   if type(validated) ~= "table" then
     validated = {}
   end
   opts = validated
-
-  if split then
-    local entspec = walk(optspec, entpath)
-    local entity = copy_data(validated_entity_defaults(cfgentity, entspec))
-    if userentity ~= nil then
-      local picked = {}
-      for name, _ in pairs(userentity) do
-        picked[name] = cfgentity[name]
-      end
-      local own = vs.merge({ {}, vs.clone(picked), userentity })
-      for name, e in pairs(validate_entities(own, entspec)) do
-        entity[name] = e
-      end
-    end
-    place(opts, entpath, entity)
-  end
 
   if sys_fetch ~= nil then
     place(opts, fetchpath, sys_fetch)
@@ -629,10 +617,7 @@ local function make_options_util(ctx)
     place(opts, extpath, extend)
   end
 
-  -- Restore the suppression the optspec default would otherwise erase.
-  if auth_suppressed then
-    drop(opts, authpath)
-  end
+  local authoff = read(opts, "auth.active") == false
 
   local testmode = read(opts, "test.active") == true
     or read(opts, "feature.test.active") == true
@@ -649,11 +634,11 @@ local function make_options_util(ctx)
   end
 
   -- A server named by the caller gives the base URL, unless the caller gave
-  -- one, and its own variables' defaults.
+  -- one, and its variables' defaults, beneath the caller's.
   local basepath = OPTION.base.path
   local named = read(given, "server.name")
   local givenbase = read(given, "base")
-  local server = read(opts, "server.name")
+  local variables = read(opts, "server.variable")
   if type(named) == "string" then
     local found = nil
     local names = {}
@@ -674,19 +659,19 @@ local function make_options_util(ctx)
     if type(givenbase) ~= "string" or givenbase == "" then
       place(opts, basepath, found.url)
     end
-    server = found.variables
+    variables = overlay(vs.clone(type(found.variables) == "table" and found.variables or {}),
+      read(given, "server.variable"))
+    place(opts, OPTION["server.variable"].path, variables)
   end
 
-  -- Resolve a templated base URL (e.g. https://{tenant_id}.hanko.io).
-  -- Every placeholder must resolve to a non-empty value: from the server
-  -- variables. A placeholder that resolves to "" is a construction ERROR in
-  -- live mode — the URL cannot work — but in test mode substitutes the
-  -- deterministic value "test-<name>" so offline tests need no configuration.
+  -- A templated base URL takes each {name} from the server variables. An
+  -- empty value cannot make a working URL, so it fails construction, except
+  -- in test mode, where it becomes test-<name>.
   local base = read(opts, "base")
   if type(base) == "string" and string.find(base, "{", 1, true) then
-    server = type(server) == "table" and server or {}
+    local vars = is_map(variables) and variables or {}
     place(opts, basepath, (string.gsub(base, "{([%w_]+)}", function(name)
-      local val = server[name]
+      local val = vars[name]
       if type(val) ~= "string" then
         val = ""
       end
@@ -694,10 +679,10 @@ local function make_options_util(ctx)
         if testmode then
           return "test-" .. name
         end
-        error(sdkname .. ": the server variable '" .. name .. "' is required: " ..
+        refuse("server_var_required", "the server variable '" .. name .. "' is required: " ..
           "the API base URL is '" .. base .. "' — pass " ..
-          passed(OPTION["server.name"].path, "{ " .. name .. " = \"...\" }") ..
-          " in the SDK options", 0)
+          passed(OPTION["server.variable"].path, "{ " .. name .. ": '...' }") ..
+          " in the SDK options")
       end
       return val
     end)))
@@ -738,8 +723,10 @@ local function make_options_util(ctx)
   -- Refused without the credential the scheme needs, unless auth is off, the
   -- client is in test mode, or the secrets feature supplies it later.
   local missing = {}
-  local credential = scheme ~= nil and type(scheme.credential) == "table"
-    and scheme.credential or config["credential"]
+  local credential = config["credential"]
+  if scheme ~= nil and type(scheme.credential) == "table" then
+    credential = scheme.credential
+  end
   if type(credential) == "table" then
     for _, path in ipairs(credential) do
       local val = walk(opts, path)
@@ -748,17 +735,17 @@ local function make_options_util(ctx)
       end
     end
   end
-  if #missing > 0 and not auth_suppressed and not testmode
+  if #missing > 0 and not authoff and not testmode
     and not option.secrets_active({ options = opts }) then
     refuse("auth_required", "the API requires a credential: set the " ..
       table.concat(missing, " and ") .. " option" .. (#missing > 1 and "s" or "") ..
-      ", or, for a client that calls only endpoints needing no credential, pass " ..
-      authpath .. " = false")
+      ", or, for a client that calls only endpoints needing no credential, set " ..
+      OPTION["auth.active"].path .. " to false")
   end
 
   -- A signing scheme is refused outside test mode without the feature that
   -- signs, and where it needs a digest the signer does not carry.
-  if scheme ~= nil and not auth_suppressed then
+  if scheme ~= nil and not authoff then
     local name = text(scheme, "name")
     place(opts, OPTION["auth.scheme"].path, name)
     if text(scheme, "kind") == "hmac" and not testmode then
@@ -828,7 +815,7 @@ local function make_options_util(ctx)
     end
   end
 
-  -- Beside the options, not in them: options_map hands them to callers.
+  -- Beside the options, not in them: options() hands them to callers.
   ctx.cleancfg = cleancfg
 
   -- Again over the merged result: the config's own defaults can carry one.
@@ -838,7 +825,7 @@ local function make_options_util(ctx)
   ctx.optable = option.make_option_table(opts, {
     featureorder = featureorder,
     testmode = testmode,
-    scheme = (scheme ~= nil and not auth_suppressed) and vs.clone(scheme) or nil,
+    scheme = (scheme ~= nil and not authoff) and vs.clone(scheme) or nil,
     allowmethod = option.allow_set(read(opts, "allow.method")),
     allowop = option.allow_set(read(opts, "allow.op")),
   })

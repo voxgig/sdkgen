@@ -119,7 +119,7 @@ ${'header' !== spec.where ? '' : `	if !sent && ownSpelled(ctx, ctx.Spec.Headers)
 		ctx.Out["credential"] = map[string]any{"sent": sent}
 		return
 	}
-	needs, listed := core.ToMapAny(core.Option(ctx, core.DERIVED.Scheme))["needs"].([]any)
+	needs, listed := core.AuthScheme(ctx)["needs"].([]any)
 	if !listed {
 		needs, _ = ctx.Config["needs"].([]any)
 	}
@@ -131,7 +131,7 @@ ${'header' !== spec.where ? '' : `	if !sent && ownSpelled(ctx, ctx.Spec.Headers)
 		}
 	}
 	ctx.Out["credential"] = map[string]any{
-		"sent": sent, "off": nil == core.Option(ctx, core.OPTION["auth"]),
+		"sent": sent, "off": false == core.Option(ctx, core.OPTION["auth.active"]),
 		"needs": append([]any{}, needs...), "unset": unset,
 	}
 }
@@ -172,64 +172,62 @@ ${'header' !== spec.where ? '' : `
 		return spec, nil
 	}
 `}
-	// Public APIs that need no auth omit the options.auth block entirely.
-	if nil == core.Option(ctx, core.OPTION["auth"]) {
+	// A client with auth switched off sends no credential.
+	if false == core.Option(ctx, core.OPTION["auth.active"]) {
 		${clear(spec.where, 'credName')}
 		credentialMark(ctx, false)
 		return spec, nil
 	}
-${signedBlock(spec.signed, spec.where)}
-	name := authName(ctx)
+
+	scheme := core.AuthScheme(ctx)
+${signedBlock(spec.signed, spec.where)}${headerPlaced(spec.where) ? `	prefix, _ := core.Option(ctx, core.OPTION["auth.prefix"]).(string)
+` : ''}	name := authName(ctx)
 
 	// A credential left under the declared name would travel beside the renamed one.
 	if name != credName {
 		${clear(spec.where, 'credName')}
 	}
 
-	apikey := core.Option(ctx, core.OPTION["apikey"])
-	skip := nil == apikey || "" == apikey
+	cred, _ := core.SlotOption(ctx, scheme, "").(string)
+	sent := "" != cred
 `
 
   const basicBlock = !withBasic ? '' : `
-	// True HTTP Basic Auth joins the two credentials, base64-encoded - a single
-	// token in the header (the branch below) can never authenticate against
-	// an API that actually checks \`Authorization: Basic base64(user:pass)\`.
-	// The password may be empty (RFC 7617): Lob, for one, documents the key as
-	// the user with a blank password (\`curl -u key:\`).
-	if basicAuth, _ := core.Option(ctx, core.OPTION["auth.basic"]).(bool); basicAuth {
-		secretVal, _ := core.Option(ctx, core.OPTION["password"]).(string)
+	// HTTP Basic joins the user and the password, base64-encoded. The password
+	// may be empty (RFC 7617): Lob, for one, documents the key as the user with
+	// a blank password (\`curl -u key:\`).
+	if "basic" == scheme["kind"] {
+		pass, _ := core.SlotOption(ctx, scheme, "pass").(string)
 
-		if skip {
+		if !sent {
 			${clear(spec.where, 'name')}
 		} else {
-			apikeyVal, _ := apikey.(string)
-			b64 := base64.StdEncoding.EncodeToString([]byte(apikeyVal + ":" + secretVal))
+			b64 := base64.StdEncoding.EncodeToString([]byte(cred + ":" + pass))
 			// The joined, encoded pair is a wire form neither credential's own
 			// registration covers.
 			ctx.Utility.CleanAdd(ctx, b64)
 
-			basicPrefix, _ := core.Option(ctx, core.OPTION["auth.prefix"]).(string)
 			// Empty prefix (raw apiKey credential) must not add a leading space.
-			if basicPrefix == "" {
+			if prefix == "" {
 				${bagName(spec.where)}[name] = b64
 			} else {
-				${bagName(spec.where)}[name] = basicPrefix + " " + b64
+				${bagName(spec.where)}[name] = prefix + " " + b64
 			}
 		}
 
-		credentialMark(ctx, !skip)
+		credentialMark(ctx, sent)
 		return spec, nil
 	}
 `
 
   const body = head + basicBlock + `
-	if skip {
-		${clear(spec.where, 'name')}
-	} else {
+	if sent {
 ${place(spec.where, 'name')}
+	} else {
+		${clear(spec.where, 'name')}
 	}
 
-	credentialMark(ctx, !skip)
+	credentialMark(ctx, sent)
 	return spec, nil
 }
 `
@@ -254,7 +252,7 @@ const STD_IMPORTS = ['encoding/base64', 'strings']
 // The hmac feature writes a signing scheme's credential on each attempt.
 function signedBlock(signed: boolean, where: string): string {
   return !signed ? '' : `
-	if "hmac" == core.ToMapAny(core.Option(ctx, core.DERIVED.Scheme))["kind"] {
+	if "hmac" == scheme["kind"] {
 		${clear(where, 'credName')}
 		return spec, nil
 	}
@@ -332,33 +330,27 @@ function cookieHelper(where: string): string {
 }
 
 
+// Every placement but the query and a cookie goes in a header, with the prefix.
+function headerPlaced(where: string): boolean {
+  return 'query' !== where && 'cookie' !== where
+}
+
+
 function place(where: string, name: string): string {
   if ('query' === where) {
-    return `		apikeyVal := ""
-		if av, ok := apikey.(string); ok {
-			apikeyVal = av
-		}
-		query[${name}] = apikeyVal`
+    return `		query[${name}] = cred`
   }
 
   if ('cookie' === where) {
-    return `		apikeyVal := ""
-		if av, ok := apikey.(string); ok {
-			apikeyVal = av
-		}
-		cookieSet(headers, ${name}, apikeyVal)`
+    return `		cookieSet(headers, ${name}, cred)`
   }
 
-  return `		authPrefix, _ := core.Option(ctx, core.OPTION["auth.prefix"]).(string)
-		apikeyVal := ""
-		if av, ok := apikey.(string); ok {
-			apikeyVal = av
-		}
-		// Empty prefix (raw apiKey credential) must not add a leading space.
-		if authPrefix == "" {
-			headers[${name}] = apikeyVal
+  return `		// A raw credential (empty prefix, e.g. an apiKey scheme) must go in
+		// as-is; only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
+		if prefix == "" {
+			headers[${name}] = cred
 		} else {
-			headers[${name}] = authPrefix + " " + apikeyVal
+			headers[${name}] = prefix + " " + cred
 		}`
 }
 

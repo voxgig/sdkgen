@@ -104,7 +104,7 @@ class FeatureTest {
       fhMap("status", 200, "statusText", "OK", "headers", fhMap(),
         "body", java.io.ByteArrayInputStream("abcdefghij".toByteArray()))
     }
-    val client = KOTLINPACKAGE.core.ProjectNameSDK(RunnerSupport.atPath(fhMap("base", "http://api.test", "auth", null,
+    val client = KOTLINPACKAGE.core.ProjectNameSDK(RunnerSupport.atPath(fhMap("base", "http://api.test", "auth", mapOf("active" to false),
       "system", fhMap("fetch", fetch),
       "feature", fhMap("netsim", fhMap("active", true, "body", fhMap("cut", fhMap("after", 4)))))))
     val ctx = client.getUtility().makeContext(fhMap("opname", "load"), client.getRootCtx())
@@ -853,6 +853,11 @@ class FeatureTest {
 
   private fun akSecret(): MutableMap<String, Any?> = fhMap("\$action", akSecretValue, "id", "e1")
 
+  private fun akWithSecret(h: FhHarness): FhHarness {
+    h.utility.cleanAdd(h.rootctx, akSecretValue)
+    return h
+  }
+
   private fun akNoSecret(what: String, keys: Iterable<String>) {
     for (key in keys) {
       assertFalse(key.contains(akSecretValue), "$what names the secret: $key")
@@ -863,9 +868,9 @@ class FeatureTest {
   fun actionKeys_rbacCleansTheRecordedAction() {
     assumeFeatures("rbac")
     val f = RbacFeature()
-    val h = fhMakeWith(fhMap("apikey", akSecretValue), null, fhF(f, fhMap(
+    val h = akWithSecret(fhMakeWith(null, null, fhF(f, fhMap(
       "rules", fhMap("episode.load:" + akSecretValue, "audio"),
-      "permissions", mutableListOf<Any?>())))
+      "permissions", mutableListOf<Any?>()))))
     assertEquals("rbac_denied",
       fhErrCode(h.op(fhOp("load").entity("episode").reqmatch(akSecret())).err))
     assertFalse(f.last!!["action"].toString().contains(akSecretValue),
@@ -877,7 +882,7 @@ class FeatureTest {
   fun actionKeys_metricsCleansTheBucketName() {
     assumeFeatures("metrics")
     val f = MetricsFeature()
-    val h = fhMakeWith(fhMap("apikey", akSecretValue), null, fhF(f, null))
+    val h = akWithSecret(fhMakeWith(null, null, fhF(f, null)))
     h.op(fhOp("load").entity("episode").reqmatch(akSecret()))
     h.op(fhOp("load").entity("episode").reqmatch(akAudio()))
     akNoSecret("metrics.ops", f.ops.keys)
@@ -889,8 +894,8 @@ class FeatureTest {
   fun actionKeys_costCleansTheBucketName() {
     assumeFeatures("cost")
     val f = CostFeature()
-    val h = fhMakeWith(fhMap("apikey", akSecretValue), null, fhF(f, fhMap(
-      "rates", fhMap("episode.load:" + akSecretValue, 7, "episode.load", 1))))
+    val h = akWithSecret(fhMakeWith(null, null, fhF(f, fhMap(
+      "rates", fhMap("episode.load:" + akSecretValue, 7, "episode.load", 1)))))
     h.op(fhOp("load").entity("episode").reqmatch(akSecret()))
     h.op(fhOp("load").entity("episode").reqmatch(akAudio()))
     akNoSecret("cost.ops", f.ops.keys)
@@ -904,7 +909,7 @@ class FeatureTest {
     val rbac = RbacFeature()
     val metrics = MetricsFeature()
     val cost = CostFeature()
-    val h = fhMakeWith(fhMap("clean", fhMap("keys", "action")), null,
+    val h = fhMakeWith(fhMap("clean", fhMap("keys", listOf("action"))), null,
       fhF(rbac, fhMap("rules", fhMap("episode.load:audio", "audio"),
         "permissions", mutableListOf<Any?>("audio"))),
       fhF(metrics, null),
@@ -921,7 +926,7 @@ class FeatureTest {
   fun actionKeys_auditSequenceUnderSensitiveKeyIsMasked() {
     assumeFeatures("audit")
     val f = AuditFeature()
-    val h = fhMakeWith(fhMap("clean", fhMap("keys", "seq")), null, fhF(f, null))
+    val h = fhMakeWith(fhMap("clean", fhMap("keys", listOf("seq"))), null, fhF(f, null))
     h.op(fhOp("load").entity("episode").reqmatch(akAudio()))
     assertEquals(1, f.records.size, "expected one record")
     assertEquals("[redacted]", f.records[0]["seq"])

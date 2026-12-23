@@ -178,45 +178,36 @@ func fcClientSent(kase map[string]any, sent *fcSent) *sdk.ProjectNameSDK {
 // a seam, even `test` itself. A key a token became is a dotted path.
 func fcOptions(kase map[string]any, fetcher any) map[string]any {
 	opts := map[string]any{}
-	fcPlace(opts, fcPathOf("test.active"), true, false)
+	place(opts, pathOf("test.active"), true)
 	given := map[string]any{}
 	options := core.ToMapAny(kase["options"])
 	for _, key := range fcKeys(options) {
-		fcPlace(given, key, options[key], false)
+		place(given, key, options[key])
 	}
 	for k, v := range given {
 		opts[k] = v
 	}
-	if f, ok := kase["feature"]; ok {
-		fcPlace(opts, fcPathOf("feature"), f, true)
+	if f := fcScripted(kase["feature"]); nil != f {
+		place(opts, pathOf("feature"), f, true)
 	}
-	fcPlace(opts, fcPathOf("utility"), map[string]any{"fetcher": fetcher}, true)
+	place(opts, pathOf("utility"), map[string]any{"fetcher": fetcher}, true)
 	return opts
 }
 
-// Each option by its id and by each path it was set at, and each feature's
-// options by the key its source reads.
-var fcByName, fcByKey = fcOptionNames()
-
-func fcOptionNames() (map[string]*core.OptionEntry, map[string]*core.OptionEntry) {
-	byname := map[string]*core.OptionEntry{}
-	bykey := map[string]*core.OptionEntry{}
-	ids := []string{}
-	for id := range core.OPTION {
-		ids = append(ids, id)
+// A case's features, with the mock transport off where the case names no
+// test feature itself, so test mode answers from the case's script.
+func fcScripted(feature any) any {
+	carried, _ := sdk.MakeConfig()["feature"].(map[string]any)
+	list, listed := feature.([]any)
+	if _, has := carried["test"]; !has || (nil != feature && !listed) {
+		return feature
 	}
-	sort.Strings(ids)
-	for _, id := range ids {
-		entry := core.OPTION[id]
-		byname[id] = entry
-		for _, was := range entry.Was {
-			byname[was] = entry
-		}
-		if "" != entry.Feature {
-			bykey[entry.Feature+"."+entry.Key] = entry
+	for _, item := range list {
+		if entry, _ := item.(map[string]any); "test" == entry["name"] {
+			return feature
 		}
 	}
-	return byname, bykey
+	return append(append([]any{}, list...), map[string]any{"name": "test", "active": false})
 }
 
 func fcKeys(m map[string]any) []string {
@@ -228,120 +219,37 @@ func fcKeys(m map[string]any) []string {
 	return keys
 }
 
-// Where this SDK sets an option, by its id; a name no option has, beneath one
-// that has, follows it.
-func fcPathOf(name string) string {
-	head := ""
-	for n := range fcByName {
-		if (name == n || strings.HasPrefix(name, n+".")) && len(n) > len(head) {
-			head = n
-		}
-	}
-	if "" == head {
-		return name
-	}
-	return fcByName[head].Path + name[len(head):]
-}
-
-func fcBeneath(name string) bool {
-	for n := range fcByName {
-		if strings.HasPrefix(n, name+".") {
-			return true
-		}
-	}
-	return false
-}
-
-// A value at a dotted path, merged with a map already there unless it replaces it.
-func fcPlace(node map[string]any, path string, value any, replace bool) {
-	keys := strings.Split(path, ".")
-	for _, key := range keys[:len(keys)-1] {
-		next, ok := node[key].(map[string]any)
-		if !ok {
-			next = map[string]any{}
-			node[key] = next
-		}
-		node = next
-	}
-	last := keys[len(keys)-1]
-	here, isMap := node[last].(map[string]any)
-	given, givenMap := value.(map[string]any)
-	if replace || !isMap || !givenMap {
-		node[last] = value
-		return
-	}
-	merged := map[string]any{}
-	for k, v := range here {
-		merged[k] = v
-	}
-	for k, v := range given {
-		merged[k] = v
-	}
-	node[last] = merged
-}
-
-// A case names an option by its id, or a path it was set at: each is placed
-// where this SDK sets it, before tokens are read, so a token stays as the
-// case wrote it. A feature's own key is renamed within its entry while the
-// option stays in the feature's block.
+// A case names an option by its id, or a path it was set at, and may give it
+// in a former form: each is placed where this SDK sets it, before tokens are
+// read, so a token stays as the case wrote it.
 func fcTranslated(kase map[string]any) map[string]any {
-	options := map[string]any{}
-	var visit func(node map[string]any, prefix string)
-	visit = func(node map[string]any, prefix string) {
-		for _, key := range fcKeys(node) {
-			name := key
-			if "" != prefix {
-				name = prefix + "." + key
-			}
-			if vm, ok := node[key].(map[string]any); ok && 0 < len(vm) && fcBeneath(name) {
-				visit(vm, name)
-			} else {
-				fcPlace(options, fcPathOf(name), node[key], false)
-			}
+	given := map[string]any{}
+	for k, v := range core.ToMapAny(kase["options"]) {
+		given[k] = v
+	}
+	if f, has := kase["feature"]; has {
+		given["feature"] = f
+	}
+	options := translated(given)
+	keys := strings.Split(pathOf("feature"), ".")
+	holder := options
+	for _, key := range keys[:len(keys)-1] {
+		if holder, _ = holder[key].(map[string]any); nil == holder {
+			break
 		}
 	}
-	visit(core.ToMapAny(kase["options"]), "")
-
-	block := fcPathOf("feature") + "."
-	entry := func(item any) any {
-		m, _ := item.(map[string]any)
-		name, named := m["name"].(string)
-		if !named {
-			return item
-		}
-		own := block + name + "."
-		out := map[string]any{}
-		for _, key := range fcKeys(m) {
-			var opt *core.OptionEntry
-			if "name" != key {
-				if opt = fcByName["feature."+name+"."+key]; nil == opt {
-					opt = fcByKey[name+"."+key]
-				}
-			}
-			switch {
-			case nil == opt:
-				out[key] = m[key]
-			case strings.HasPrefix(opt.Path, own):
-				fcPlace(out, opt.Path[len(own):], m[key], false)
-			default:
-				fcPlace(options, opt.Path, m[key], false)
-			}
-		}
-		return out
-	}
-
 	out := map[string]any{}
 	for k, v := range kase {
 		out[k] = v
 	}
-	out["options"] = options
-	if list, ok := kase["feature"].([]any); ok {
-		feature := make([]any, len(list))
-		for i, item := range list {
-			feature[i] = entry(item)
+	delete(out, "feature")
+	if nil != holder {
+		if feature, has := holder[keys[len(keys)-1]]; has {
+			out["feature"] = feature
+			delete(holder, keys[len(keys)-1])
 		}
-		out["feature"] = feature
 	}
+	out["options"] = options
 	return out
 }
 
@@ -1268,11 +1176,13 @@ func fcRunBinaryCase(kase map[string]any, ref *fcSlotRef) []string {
 	opts := map[string]any{}
 	options := core.ToMapAny(kase["options"])
 	for _, key := range fcKeys(options) {
-		fcPlace(opts, key, options[key], false)
+		place(opts, key, options[key])
 	}
-	fcPlace(opts, fcPathOf("test.active"), true, false)
-	fcPlace(opts, fcPathOf("feature"), kase["feature"], true)
-	fcPlace(opts, fcPathOf("utility"), map[string]any{"fetcher": fcBytesFetcher(res, &sent)}, true)
+	place(opts, pathOf("test.active"), true)
+	if f := fcScripted(kase["feature"]); nil != f {
+		place(opts, pathOf("feature"), f, true)
+	}
+	place(opts, pathOf("utility"), map[string]any{"fetcher": fcBytesFetcher(res, &sent)}, true)
 	client, err := sdk.NewProjectNameSDK(opts)
 	if nil != err {
 		fail("client: %v", err)
@@ -1774,25 +1684,57 @@ func fcFeatureSections(t *testing.T, spec map[string]any) {
 	}
 }
 
-// #WAS and #NOW: an option's earlier path and the path it is set at now;
-// #RETIRED: an option that is retired; #REQUIRED: one that is required.
+// #WAS and #NOW: a former path of one option alone, and the path that option
+// is set at now; #RETIRED: an option that is retired; #REQUIRED: one that is
+// required. Each is one a case's options can hold: none is in the feature or
+// utility map, which its client is given whole.
 func fcOptionTokens() map[string]string {
+	whole := []string{pathOf("feature"), pathOf("utility")}
+	held := func(path string) bool {
+		for _, at := range whole {
+			if path == at || strings.HasPrefix(path, at+".") {
+				return false
+			}
+		}
+		return true
+	}
 	ids := []string{}
 	for id := range core.OPTION {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
+	sole := func(path string) bool {
+		if !held(path) {
+			return false
+		}
+		listing := 0
+		for _, id := range ids {
+			if entry := core.OPTION[id]; entry.Active {
+				for _, was := range entry.Was {
+					if path == was {
+						listing++
+					}
+				}
+			}
+		}
+		return 1 == listing
+	}
 	tokens := map[string]string{}
 	for _, id := range ids {
 		entry := core.OPTION[id]
-		if _, has := tokens["#WAS"]; !has && entry.Active && 0 < len(entry.Was) {
-			tokens["#WAS"] = entry.Was[0]
-			tokens["#NOW"] = entry.Path
+		if _, has := tokens["#WAS"]; !has && entry.Active && held(entry.Path) {
+			for _, was := range entry.Was {
+				if sole(was) {
+					tokens["#WAS"] = was
+					tokens["#NOW"] = entry.Path
+					break
+				}
+			}
 		}
-		if _, has := tokens["#RETIRED"]; !has && nil != entry.Retired {
+		if _, has := tokens["#RETIRED"]; !has && nil != entry.Retired && held(entry.Path) {
 			tokens["#RETIRED"] = entry.Path
 		}
-		if _, has := tokens["#REQUIRED"]; !has && entry.Active && entry.Required {
+		if _, has := tokens["#REQUIRED"]; !has && entry.Active && entry.Required && held(entry.Path) {
 			tokens["#REQUIRED"] = entry.Path
 		}
 	}

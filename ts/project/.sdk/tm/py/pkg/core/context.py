@@ -54,7 +54,6 @@ class ProjectNameContext:
     meta: dict[str, Any]
     config: dict[str, Any] | None
     entopts: dict[str, Any] | None
-    options: dict[str, Any] | None
     optable: list[Any] | None
     cleancfg: dict[str, Any] | None
     entity: Any
@@ -66,6 +65,26 @@ class ProjectNameContext:
     result: ProjectNameResult | None
     response: ProjectNameResponse | None
     op: ProjectNameOperation
+
+    _options: dict[str, Any] | None = None
+    _fixed: bool = False
+
+    @property
+    def options(self) -> dict[str, Any] | None:
+        """A built client's root context holds a copy of its options and takes
+        no other map. The client reads its option table, so a write into this
+        one changes no request."""
+        return self._options
+
+    @options.setter
+    def options(self, value: dict[str, Any] | None) -> None:
+        if self._fixed:
+            raise AttributeError("the client's options are fixed at construction: "
+                                 "build another client for other options")
+        self._options = value
+
+    def fix_options(self) -> None:
+        self._fixed = True
 
     def __init__(self, ctxmap: dict[str, Any] | None = None,
                  basectx: ProjectNameContext | None = None) -> None:

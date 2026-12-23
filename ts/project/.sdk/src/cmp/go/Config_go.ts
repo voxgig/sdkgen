@@ -42,7 +42,6 @@ const Config = cmp(async function Config(props: any) {
 
   const model: Model = ctx$.model
 
-  const entity = getModelPath(model, `main.${KIT}.entity`)
   const feature = targetFeatures(model, target)
 
   const headers = getModelPath(model, `main.${KIT}.config.headers`) || {}
@@ -57,15 +56,13 @@ const Config = cmp(async function Config(props: any) {
   const baseUrl = configDef.options.base
 
   const serverBlock = null == server ? '' :
-    '\t\t\t"server": map[string]any{\n' +
-    Object.entries(server).map(([name, dflt]: [string, any]) => `\t\t\t\t${JSON.stringify(name)}: ${JSON.stringify(dflt)},\n`).join('') +
-    '\t\t\t},\n'
+    '\t\t\t"server": map[string]any{\n\t\t\t\t"variable": map[string]any{\n' +
+    Object.entries(server.variable).map(([name, dflt]: [string, any]) => `\t\t\t\t\t${JSON.stringify(name)}: ${JSON.stringify(dflt)},\n`).join('') +
+    '\t\t\t\t},\n\t\t\t},\n'
 
   const authBlock = null != auth
     ? `			"auth": map[string]any{
-				"prefix": "${auth.prefix}",${auth.basic ? `
-				"basic": true,` : ''}${null == auth.in ? '' : `
-				"in": "${auth.in}",`}${null == auth.name ? '' : `
+				"prefix": "${auth.prefix}",${null == auth.name ? '' : `
 				"name": "${auth.name}",`}
 			},\n`
     : ''
@@ -200,15 +197,6 @@ func MakeConfig() map[string]any {
 		"options": map[string]any{
 			"base": "${baseUrl}",
 ${serverBlock}${authBlock}			"headers": ${formatGoMap(headers, 3)},
-			"entity": map[string]any{
-`)
-
-    each(entity, (entity: any) => {
-      Content(`				"${entity.name}": map[string]any{},
-`)
-    })
-
-    Content(`			},
 		},
 		"entity": ${templateSafe(LANG, formatGoMap(
 configDef.entity, 2))},

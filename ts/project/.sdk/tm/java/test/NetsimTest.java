@@ -30,9 +30,9 @@ public class NetsimTest {
   }
 
   @Test
-  public void failstatusSimulationSurfacesStatus() {
+  public void aSimulatedFailureSurfacesItsStatus() {
     ProjectNameSDK client = ProjectNameSDK.testSDK(fhMap(
-        "net", fhMap("failTimes", 1, "failStatus", 503)), null);
+        "net", fhMap("fail", fhMap("times", 1, "status", 503))), null);
     Map<String, Object> res = client.direct(fhMap("path", "/ping"));
     assertEquals(false, res.get("ok"), "expected failed call: " + res);
     assertEquals(503, res.get("status"), "expected simulated 503");
@@ -42,7 +42,7 @@ public class NetsimTest {
   public void mockOffersNoText() {
     for (ProjectNameSDK client : new ProjectNameSDK[] {
         ProjectNameSDK.testSDK(),
-        ProjectNameSDK.testSDK(fhMap("net", fhMap("failTimes", 1, "failStatus", 503)), null)}) {
+        ProjectNameSDK.testSDK(fhMap("net", fhMap("fail", fhMap("times", 1, "status", 503))), null)}) {
       Map<String, Object> res = client.direct(fhMap("path", "/ping"));
       assertTrue(!res.containsKey("text"), "a test-mode result has no text: " + res);
     }
@@ -52,7 +52,7 @@ public class NetsimTest {
   public void latencySimulationDelaysRequest() {
     int delay = 60;
     ProjectNameSDK client = ProjectNameSDK.testSDK(fhMap(
-        "net", fhMap("latency", delay)), null);
+        "net", fhMap("latency", fhMap("min", delay, "max", delay))), null);
     long start = System.currentTimeMillis();
     client.direct(fhMap("path", "/ping"));
     long elapsed = System.currentTimeMillis() - start;

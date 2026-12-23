@@ -12,7 +12,6 @@
 
 defmodule ProjectName.Utility do
   alias Voxgig.Struct, as: S
-  alias ProjectName.Helpers, as: H
   alias ProjectName.{
     Clean, Done, FeatureAdd, FeatureHook, FeatureInit, Fetcher,
     Graphql, MakeContext, MakeError, MakeFetchDef, MakeOptions, MakePoint,
@@ -228,5 +227,4 @@ defmodule ProjectName.Utility do
   defdelegate transform_request_impl(ctx), to: TransformRequest
   defdelegate canonical_request(point, data), to: TransformRequest
   defdelegate transform_response_impl(ctx), to: TransformResponse
-  defdelegate allowed?(names, item), to: H
 end

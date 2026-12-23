@@ -1,6 +1,6 @@
 {
   "name": "@voxgig/sdkgen",
-  "version": "4.82.0",
+  "version": "5.0.0",
   "main": "dist/sdkgen.js",
   "type": "commonjs",
   "engines": {
@@ -48,6 +48,7 @@
     "test-some": "node --enable-source-maps --test-concurrency=${SDKGEN_TEST_JOBS:-1} --test-name-pattern=\"$npm_config_pattern\" --test dist-test/**/*.test.js",
     "lanes": "node build/lanes.js run",
     "targetneutral-update": "SDKGEN_TARGETNEUTRAL_UPDATE=1 node --test dist-test/targetneutral.test.js",
+    "migration-update": "SDKGEN_MIGRATION_UPDATE=1 node --test dist-test/migration.test.js",
     "golden": "npm run build && SDKGEN_GOLDEN_UPDATE=1 node --test dist-test/characterize.test.js",
     "textguard": "SDKGEN_TEXTGUARD_FULL=1 node --test dist-test/textguard.test.js",
     "textguard-update": "SDKGEN_TEXTGUARD_UPDATE=1 node --test dist-test/textguard.test.js",

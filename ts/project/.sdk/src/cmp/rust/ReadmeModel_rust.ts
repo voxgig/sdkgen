@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, isAuthActive, entityClassName, entityCollection, fact, optionDocs, entityOps, entityPath, introOps } from '@voxgig/sdkgen'
+import { cmp, each, Content, isAuthActive, entityClassName, entityCollection, fact, optionDocs, optionPath, serverVariableOption, entityOps, entityPath, introOps } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -33,12 +33,12 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
   const listResult = opUnion.has('list') ? ', and `list` a `Vec` of\nentities, one per record' : ''
 
   // A closed value union holds no feature instance or function: no `extend` or `utility`.
-  const optionRows = optionDocs(model, ['extend', 'utility'])
+  const optionRows = optionDocs(model, ['extend', 'utility'], target)
     .map((o: any) => '| `' + o.name + '` | ' + o.typeCell + ' | ' + o.desc + ' |\n').join('')
   const required = fact(model.main[KIT], 'server').filter((v: any) => v.required)
     .map((v: any) => '`' + v.name + '`')
   const refusal = 0 === required.length ? '' : `
-Construction refuses \`options\` without a \`server\` value for ${required.join(' or ')}:
+Construction refuses \`options\` without a \`${optionPath(model, serverVariableOption(model))}\` value for ${required.join(' or ')}:
 \`new\` returns an \`Err\` holding a \`${model.const.Name}Error\` whose \`code\` is
 \`server_var_required\` and whose message names the variable.
 `
@@ -72,7 +72,7 @@ Creates a test-mode client with mock transport. Both arguments may be
 
 | Method | Signature | Description |
 | --- | --- | --- |
-| \`options_map\` | \`() -> Value\` | Deep copy of the current SDK options. |
+| \`options\` | \`() -> Value\` | Deep copy of the current SDK options. |
 | \`get_utility\` | \`() -> Rc<Utility>\` | Copy of the SDK utility object. |
 | \`prepare\` | \`(fetchargs: Value) -> Result<Value, ${model.const.Name}Error>\` | Build an HTTP request definition without sending. |
 | \`direct\` | \`(fetchargs: Value) -> Result<Value, ${model.const.Name}Error>\` | Build and send an HTTP request. \`Ok\` is a result map (branch on \`ok\`). |

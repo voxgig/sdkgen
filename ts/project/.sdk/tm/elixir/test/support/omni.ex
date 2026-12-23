@@ -124,42 +124,65 @@ defmodule ProjectName.Omni do
 
     found = S.getprop(ProjectName.Config.shared_config(), "schemes")
     schemes = if S.islist(found), do: for(i <- 0..(S.size(found) - 1)//1, do: S.getelem(found, i)), else: []
-    name = S.getpath(at_home(ProjectName.options_map(ProjectName.test(nil, at_path(scope)))), "auth.scheme")
+    name = S.getpath(at_home(ProjectName.options(ProjectName.test(nil, at_path(scope)))), "auth.scheme")
     "hmac" == S.getprop(Enum.find(schemes, &(name == S.getprop(&1, "name"))), "kind")
   end
 
-  # A test of where the credential goes needs a scheme that places one. Where
-  # a client of these options would sign, they are pinned to the first
-  # declared scheme placing a key where the primary does; nil where there is
-  # none.
+  # The kinds of scheme that place a credential, and those that send it as given.
+  @placing ["apikey", "bearer", "basic"]
+  @raw ["apikey", "bearer"]
 
+  def raw, do: @raw
+
+  # Why a test of where the credential goes skips: no scheme places one where
+  # the client signs, or each that does encodes the key a raw case sends as given.
   def unkeyed,
     do:
       "a client of these options signs, and this SDK declares no scheme " <>
         "placing a credential where its primary does"
 
-  def keyed(opts \\ nil) do
-    given = if S.ismap(opts), do: S.clone(opts), else: S.jm([])
+  def unraw,
+    do: "this SDK declares no scheme sending a key as given where its primary places one"
 
-    if not signs?(given) do
+  @doc """
+  A test of where the credential goes needs a scheme of one of `kinds`:
+  options whose client would use another are pinned to the first such scheme
+  placing it where the primary does, each credential at the option of its
+  slot; nil where none.
+  """
+  def keyed(opts \\ nil, kinds \\ @placing) do
+    given = if S.ismap(opts), do: S.clone(opts), else: S.jm([])
+    chosen = if false == S.getpath(given, id_home("auth.active")), do: nil, else: scheme_of(given)
+
+    if chosen == nil or S.getprop(chosen, "kind") in kinds do
       given
     else
-      config = ProjectName.Config.shared_config()
-      found = S.getprop(config, "schemes")
-      schemes = if S.islist(found), do: for(i <- 0..(S.size(found) - 1)//1, do: S.getelem(found, i)), else: []
-      primary = placement(S.getprop(at_home(S.getprop(config, "options")), "auth"))
+      schemes = schemes()
+      where = fn scheme -> placement(S.getprop(scheme, "auth")) end
 
-      case Enum.find(schemes, &("hmac" != S.getprop(&1, "kind") and primary == placement(S.getprop(&1, "auth")))) do
+      case Enum.find(schemes, &(S.getprop(&1, "kind") in kinds and where.(&1) == where.(List.first(schemes)))) do
         nil ->
           nil
 
         scheme ->
-          auth = if S.ismap(S.getprop(given, "auth")), do: S.getprop(given, "auth"), else: S.jm([])
-          S.setprop(auth, "scheme", S.getprop(scheme, "name"))
-          S.setprop(given, "auth", auth)
+          values = Enum.map(slot_ids(chosen), &take(given, String.split(id_home(&1), ".")))
+          put(given, String.split(id_home("auth.scheme"), "."), S.getprop(scheme, "name"))
+
+          values
+          |> Enum.zip(slot_ids(scheme) ++ List.duplicate(nil, length(values)))
+          |> Enum.each(fn
+            {{:ok, value}, id} when id != nil -> put(given, String.split(id_home(id), "."), value)
+            _ -> nil
+          end)
+
           given
       end
     end
+  end
+
+  defp schemes do
+    found = S.getprop(ProjectName.Config.shared_config(), "schemes")
+    if S.islist(found), do: elements(found), else: []
   end
 
   defp placement(auth), do: S.getprop(auth, "in") || "header"
@@ -179,6 +202,81 @@ defmodule ProjectName.Omni do
       S.setprop(given, "feature", feature)
       given
     end
+  end
+
+  # --- the credential through the scheme's binding --------------------------
+
+  @doc "The auth option of a client that sends no credential."
+  def auth_off, do: S.jm(["active", false])
+
+  @doc "Where a test sets the option of an id: the generator's path for it."
+  def id_home(id), do: home_of(ProjectName.Option.path(id))
+
+  @doc """
+  The scheme a client of these options sends its credential by, were its auth
+  on: the one they choose, else the API's primary; nil where the API declares
+  none.
+  """
+  def scheme_of(opts \\ nil) do
+    scope = S.jm([])
+
+    Enum.each(["auth", "server", "base"], fn key ->
+      if S.ismap(opts) and key in S.keysof(opts), do: S.setprop(scope, key, S.clone(S.getprop(opts, key)))
+    end)
+
+    if S.ismap(S.getprop(scope, "auth")), do: S.delprop(S.getprop(scope, "auth"), "active")
+    ProjectName.Option.scheme(ProjectName.get_root_ctx(ProjectName.test(nil, at_path(scope))))
+  end
+
+  @doc """
+  These options with `key` at the option the first slot of their scheme binds,
+  and `pass` at a Basic password's or a signing secret's.
+  """
+  def bound(opts, given \\ []) do
+    out = if S.ismap(opts), do: S.clone(opts), else: S.jm([])
+    scheme = scheme_of(out)
+    set = fn id, value -> put(out, String.split(id_home(id), "."), value) end
+    key = Keyword.get(given, :key)
+    pass = Keyword.get(given, :pass)
+    id = ProjectName.Option.slot_id(scheme)
+    if key != nil and id != nil, do: set.(id, key)
+
+    secret =
+      ProjectName.Option.slot_id(scheme, "pass") || ProjectName.Option.slot_id(scheme, "secret")
+
+    if pass != nil and secret != nil, do: set.(secret, pass)
+    out
+  end
+
+  @doc "The option the primary scheme binds its credential to; nil where none."
+  def credential_id, do: ProjectName.Option.slot_id(scheme_of(S.jm([])))
+
+  @slots ["key", "token", "user", "id", "pass", "secret"]
+
+  @doc "The options a scheme's slots bind, a key or user slot before a secret."
+  def slot_ids(scheme) do
+    slot = if S.ismap(scheme), do: S.getprop(scheme, "slot")
+
+    if S.ismap(slot) do
+      slot
+      |> S.keysof()
+      |> Enum.filter(&is_binary(S.getprop(slot, &1)))
+      |> Enum.sort_by(&(Enum.find_index(@slots, fn name -> name == &1 end) || length(@slots)))
+      |> Enum.map(&S.getprop(slot, &1))
+    else
+      []
+    end
+  end
+
+  @doc "Whether options where the generator sets them give the API's first scheme a credential."
+  def credentialed?(opts) do
+    found = S.getprop(ProjectName.Config.shared_config(), "schemes")
+    first = if S.islist(found) and S.size(found) > 0, do: S.getelem(found, 0)
+
+    Enum.any?(slot_ids(first), fn id ->
+      value = ProjectName.Option.walk(opts, id_home(id))
+      is_binary(value) and value != ""
+    end)
   end
 
   # --- options where this SDK's model sets them ----------------------------
@@ -205,8 +303,22 @@ defmodule ProjectName.Omni do
   @doc "Options this SDK hands back, where the generator sets them."
   def at_home(opts), do: moved(opts, @to_home)
 
-  @doc "Where this SDK's model sets what the generator sets at a path."
-  def path_of(home), do: renamed(home, @to_path)
+  @doc """
+  Where this SDK sets an option a test names by its id or by a path it was
+  set at. A name no option has, beneath one that has, follows it.
+  """
+  def path_of(name), do: path_of(names(), name)
+
+  defp path_of(table, name) do
+    head =
+      table.names
+      |> Enum.filter(&(name == &1 or String.starts_with?(name, &1 <> ".")))
+      |> Enum.max_by(&byte_size/1, &>=/2, fn -> nil end)
+
+    if head == nil,
+      do: renamed(name, @to_path),
+      else: table.byname[head]["path"] <> binary_part(name, byte_size(head), byte_size(name) - byte_size(head))
+  end
 
   @doc "Where the generator sets what this SDK's model sets at a path."
   def home_of(path), do: renamed(path, @to_home)
@@ -324,6 +436,278 @@ defmodule ProjectName.Omni do
       S.setprop(holder, last, val)
     end
   end
+
+  # --- a corpus case's options, where this SDK sets them --------------------
+  #
+  # Each option by its id and by each path it was set at. A former path
+  # several options list names the one the first scheme binds, else the first.
+
+  defp names do
+    key = {__MODULE__, :names}
+
+    case :persistent_term.get(key, nil) do
+      nil ->
+        table = names_table()
+        :persistent_term.put(key, table)
+        table
+
+      table ->
+        table
+    end
+  end
+
+  defp names_table do
+    entries =
+      ProjectName.Schema.option()
+      |> Enum.map(fn {id, entry} -> Map.put(entry, "id", id) end)
+      |> Enum.sort_by(& &1["slot"])
+
+    found = S.getprop(ProjectName.Config.shared_config(), "schemes")
+    bound = slot_ids(if S.islist(found) and S.size(found) > 0, do: S.getelem(found, 0))
+    claims = fn entry -> if entry["id"] in bound, do: 0, else: 1 end
+
+    byname =
+      entries
+      |> Enum.sort_by(&{claims.(&1), &1["slot"]})
+      |> Enum.reduce(Map.new(entries, &{&1["id"], &1}), fn entry, byname ->
+        Enum.reduce(entry["was"] || [], byname, fn was, byname ->
+          if get_in(byname, [was, "active"]), do: byname, else: Map.put(byname, was, entry)
+        end)
+      end)
+
+    # The earlier names a message can quote: camel-cased or dotted, never a word.
+    quoted =
+      for({name, entry} <- byname, name != entry["id"] and String.match?(name, ~r/[A-Z.]/), do: name)
+      |> Enum.sort_by(&(-byte_size(&1)))
+
+    # A feature's option by the key its source reads, where no id or former path names it.
+    bykey =
+      for entry <- entries,
+          entry["active"] == true and is_binary(entry["feature"]) and is_binary(entry["key"]),
+          key = "feature." <> entry["feature"] <> "." <> entry["key"],
+          not Map.has_key?(byname, key),
+          into: %{},
+          do: {key, entry["id"]}
+
+    %{entries: entries, byname: byname, names: Map.keys(byname), quoted: quoted, bykey: bykey}
+  end
+
+  defp kind_of(nil), do: "null"
+  defp kind_of(val) when is_boolean(val), do: "boolean"
+  defp kind_of(val) when is_list(val), do: "list"
+  defp kind_of(val) when is_map(val), do: "map"
+  defp kind_of(val) when is_binary(val), do: "string"
+  defp kind_of(val) when is_number(val), do: "number"
+  defp kind_of(_), do: "function"
+
+  defp plain?(val), do: is_map(val) and not is_struct(val)
+
+  # A corpus value in a former form, given to `into` in today's. A map holding
+  # keys no option has replaced a scalar: a number sets each leaf; a string
+  # sets a list of its comma-separated parts, or a number; null switches it off.
+  defp former(table, name, value, acc, into) do
+    kind = kind_of(value)
+
+    map =
+      kind != "map" or
+        Enum.any?(Map.keys(value), fn key ->
+          inner = name <> "." <> key
+          not Enum.any?(table.names, &(&1 == inner or String.starts_with?(&1, inner <> ".")))
+        end)
+
+    at = [name, path_of(table, name)]
+
+    entry =
+      Enum.find(table.entries, fn entry ->
+        earlier = entry["earlier"]
+        is_map(earlier) and earlier["at"] in at and kind == earlier["from"] and map
+      end)
+
+    cond do
+      entry == nil ->
+        :none
+
+      entry["earlier"]["code"] == "option_moved" ->
+        {:ok, into.(acc, entry["id"], value)}
+
+      kind == "null" ->
+        {:ok, into.(acc, name <> ".active", false)}
+
+      entry["id"] != name ->
+        {:ok,
+         table.entries
+         |> Enum.filter(&(&1["active"] == true and String.starts_with?(&1["id"], name <> ".")))
+         |> Enum.reduce(acc, &into.(&2, &1["id"], value))}
+
+      is_list(entry["default"]) ->
+        parts = value |> to_string() |> String.split(",") |> Enum.map(&String.trim/1)
+        {:ok, into.(acc, entry["id"], Enum.reject(parts, &(&1 == "")))}
+
+      true ->
+        {:ok, into.(acc, entry["id"], number(value))}
+    end
+  end
+
+  defp number(val) when is_binary(val) do
+    text = String.trim(val)
+
+    case Integer.parse(text) do
+      {int, ""} ->
+        int
+
+      _ ->
+        case Float.parse(text) do
+          {float, ""} -> float
+          _ -> val
+        end
+    end
+  end
+
+  defp number(val), do: val
+
+  defp visit(table, node, prefix, acc, into) do
+    Enum.reduce(node, acc, fn {key, value}, acc ->
+      name = if prefix == "", do: key, else: prefix <> "." <> key
+
+      case if(U.isabsent(value), do: {:ok, acc}, else: former(table, name, value, acc, into)) do
+        {:ok, acc} ->
+          acc
+
+        :none ->
+          cond do
+            plain?(value) and map_size(value) > 0 and
+                Enum.any?(table.names, &String.starts_with?(&1, name <> ".")) ->
+              visit(table, value, name, acc, into)
+
+            get_in(table.byname, [name, "active"]) != false ->
+              into.(acc, name, value)
+
+            true ->
+              acc
+          end
+      end
+    end)
+  end
+
+  @doc """
+  The options a corpus case writes, where this SDK sets them: by id or former
+  path, in today's form, less any it does not take, a retired one among them.
+  A feature's options in the array form of `feature` stay in its entry.
+  """
+  def translated(opts), do: translated(names(), opts)
+
+  defp translated(table, opts) do
+    at = fn name -> path_of(table, Map.get(table.bykey, name, name)) end
+    into = fn out, name, value -> place(out, at.(name), value) end
+    given = if plain?(opts), do: opts, else: %{}
+
+    case given["feature"] do
+      list when is_list(list) ->
+        out = visit(table, Map.delete(given, "feature"), "", %{}, into)
+        block = path_of(table, "feature") <> "."
+
+        {items, out} =
+          Enum.map_reduce(list, out, fn item, out ->
+            if plain?(item) and is_binary(item["name"]) do
+              own = block <> item["name"] <> "."
+
+              visit(table, Map.delete(item, "name"), "feature." <> item["name"], {%{"name" => item["name"]}, out},
+                fn {entry, out}, key, value ->
+                  path = at.(key)
+
+                  if String.starts_with?(path, own),
+                    do: {place(entry, binary_part(path, byte_size(own), byte_size(path) - byte_size(own)), value), out},
+                    else: {entry, place(out, path, value)}
+                end)
+            else
+              {item, out}
+            end
+          end)
+
+        place(out, path_of(table, "feature"), items, true)
+
+      _ ->
+        visit(table, given, "", %{}, into)
+    end
+  end
+
+  # A value at a dotted path, merged with a map already there unless it replaces it.
+  defp place(node, path, value, replace \\ false), do: placed(node, String.split(path, "."), value, replace)
+
+  defp placed(node, [last], value, replace) do
+    here = Map.get(node, last)
+    Map.put(node, last, if(not replace and plain?(here) and plain?(value), do: Map.merge(here, value), else: value))
+  end
+
+  defp placed(node, [key | keys], value, replace) do
+    inner = Map.get(node, key)
+    Map.put(node, key, placed(if(plain?(inner), do: inner, else: %{}), keys, value, replace))
+  end
+
+  @doc "A message naming an option by a former name, renamed as this SDK sets it."
+  def renamed_text(text), do: renamed_text(names(), text)
+
+  defp renamed_text(table, text) do
+    Enum.reduce(table.quoted, text, fn name, out ->
+      pattern = Regex.compile!("(?<![\\w.$])" <> Regex.escape(name) <> "(?![\\w$])")
+      Regex.replace(pattern, out, table.byname[name]["path"], global: true)
+    end)
+  end
+
+  @doc """
+  A corpus section map with the options each case gives, by id or by a former
+  path, where this SDK sets them, with what makeOptions returns; an error
+  naming an option by a former name names it by today's.
+  """
+  def translated_corpus(spec) do
+    table = names()
+    Map.new(spec, fn {name, section} -> {name, translated_section(table, name, section)} end)
+  end
+
+  defp translated_section(table, name, section) when is_map(section) do
+    section =
+      case dig(section, ["DEF", "setup"]) do
+        setup when is_map(setup) ->
+          put_in(section, ["DEF", "setup"], Map.new(setup, fn {key, opts} -> {key, translated(table, opts)} end))
+
+        _ ->
+          section
+      end
+
+    Map.new(section, fn
+      {key, %{"set" => set} = group} when is_list(set) ->
+        {key, Map.put(group, "set", Enum.map(set, &translated_case(table, name, &1)))}
+
+      other ->
+        other
+    end)
+  end
+
+  defp translated_section(_table, _name, section), do: section
+
+  defp translated_case(table, name, kase) when is_map(kase) do
+    kase =
+      Enum.reduce([["ctx"], ["in"], ["in", "config"]], kase, fn keys, kase ->
+        case dig(kase, keys ++ ["options"]) do
+          opts when is_map(opts) -> put_in(kase, keys ++ ["options"], translated(table, opts))
+          _ -> kase
+        end
+      end)
+
+    kase =
+      case dig(kase, ["match", "out"]) do
+        out when name == "makeOptions" and out != nil -> put_in(kase, ["match", "out"], translated(table, out))
+        _ -> kase
+      end
+
+    if is_binary(kase["err"]), do: Map.put(kase, "err", renamed_text(table, kase["err"])), else: kase
+  end
+
+  defp translated_case(_table, _name, kase), do: kase
+
+  defp dig(node, []), do: node
+  defp dig(node, [key | keys]) when is_map(node), do: dig(Map.get(node, key), keys)
+  defp dig(_node, _keys), do: nil
 
   # A client with features of a test's own, given as `extend`. Where this SDK
   # retires that option, each active one joins the client after construction,

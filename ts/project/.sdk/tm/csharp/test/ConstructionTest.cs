@@ -1,10 +1,11 @@
 // A client built with no credential, outside test mode, as this SDK's config
 // describes it: created, with its one request carrying none, unless the
 // project requires the credential, when construction is refused. An option set
-// where it was is refused, a built client's options are fixed, and a call's
-// own headers reach that call alone.
+// where it was, or in a form it no longer takes, is refused, a built client's
+// options are fixed, and a call's own headers reach that call alone.
 
 using System.Collections;
+using System.Text;
 using System.Text.RegularExpressions;
 
 using Voxgig.Struct;
@@ -28,16 +29,29 @@ public class ConstructionTest
             ?? new Dictionary<string, object?>();
     }
 
-    // How a refusal spells passing null at an option's path.
-    private static string NullAt(string path)
+    // Whether the config itself sets a credential the first scheme reads.
+    private static bool Keyed(Dictionary<string, object?> options)
     {
-        var keys = path.Split('.');
-        var inner = "null";
-        for (var i = keys.Length - 1; 0 < i; i--)
+        return TestRunner.Credential("").Keys.Any(id => SdkOption.Walk(options, id) is string value && "" != value);
+    }
+
+    // Options holding a value at each of these paths.
+    private static Dictionary<string, object?> Holding(IEnumerable<string> paths, object? value)
+    {
+        var opts = new Dictionary<string, object?>();
+        foreach (var path in paths)
         {
-            inner = "new Dictionary<string, object?> { [\"" + keys[i] + "\"] = " + inner + " }";
+            TestRunner.Place(opts, path, value);
         }
-        return "[\"" + keys[0] + "\"] = " + inner;
+        return opts;
+    }
+
+    private static Dictionary<string, object?> Off() => new() { ["active"] = false };
+
+    // Options for a client of its own base with auth switched off.
+    private static Dictionary<string, object?> Quiet(Dictionary<string, object?> opts)
+    {
+        return new Dictionary<string, object?>(opts) { ["base"] = KeylessBase, ["auth"] = Off() };
     }
 
     private static Dictionary<string, object?> Answered()
@@ -86,13 +100,10 @@ public class ConstructionTest
             Console.WriteLine("keyless: skipped, the first scheme signs, which the hmac feature does");
             return;
         }
-        foreach (var name in new[] { "apikey", "secret" })
+        if (Keyed(options))
         {
-            if (options.GetValueOrDefault(name) is string value && "" != value)
-            {
-                Console.WriteLine("keyless: skipped, this SDK's config sets a credential");
-                return;
-            }
+            Console.WriteLine("keyless: skipped, this SDK's config sets a credential");
+            return;
         }
 
         var urls = new List<string>();
@@ -132,7 +143,7 @@ public class ConstructionTest
             {
                 Assert.True(err.Message.Contains(name), name + ": " + err.Message);
             }
-            Assert.True(err.Message.Contains(NullAt(TestRunner.PathOf("auth"))), err.Message);
+            Assert.True(err.Message.Contains("set " + TestRunner.PathOf("auth.active") + " to false"), err.Message);
             Assert.True(0 == sent.Count, "a refused client sent a request");
             Console.WriteLine("keyless: refused without " + string.Join(", ", credential));
             return;
@@ -197,13 +208,10 @@ public class ConstructionTest
             Console.WriteLine("keyless: skipped, the first scheme signs, which the hmac feature does");
             return;
         }
-        foreach (var name in new[] { "apikey", "secret" })
+        if (Keyed(options))
         {
-            if (options.GetValueOrDefault(name) is string value && "" != value)
-            {
-                Console.WriteLine("keyless: skipped, this SDK's config sets a credential");
-                return;
-            }
+            Console.WriteLine("keyless: skipped, this SDK's config sets a credential");
+            return;
         }
 
         // What the transport was given last, by lower-cased name.
@@ -265,19 +273,17 @@ public class ConstructionTest
             if (1 < needs.Count)
             {
                 var others = needs.Skip(1).ToList();
-                Assert.Equal(bare + Unset(needs.Take(1).ToList()),
-                    Answer(others.ToDictionary(name => TestRunner.HomeOf(name), name => (object?)"k1")));
+                Assert.Equal(bare + Unset(needs.Take(1).ToList()), Answer(Holding(others, "k1")));
                 Console.WriteLine("keyless: 401 with " + string.Join(" and ", others) + " set names " + needs[0]);
             }
         }
         if (0 < needs.Count)
         {
             Assert.Equal(bare + ": auth is switched off for this client",
-                Answer(new Dictionary<string, object?> { ["auth"] = null }));
+                Answer(new Dictionary<string, object?> { ["auth"] = Off() }));
             Console.WriteLine("keyless: 401 with auth off says so");
         }
-        var keyed = Answer((0 < needs.Count ? needs : new List<string> { "apikey" })
-            .ToDictionary(name => TestRunner.HomeOf(name), name => (object?)"k1"));
+        var keyed = Answer(0 < needs.Count ? Holding(needs, "k1") : TestRunner.Credential("k1"));
         Assert.Equal(bare, keyed);
         Console.WriteLine("keyless: 401 with a credential reads " + keyed);
         if (0 < credential.Count)
@@ -309,7 +315,7 @@ public class ConstructionTest
             };
             if (off)
             {
-                set["auth"] = null;
+                set["auth"] = Off();
             }
             var said = Answer(set);
             if ("OWN01" == given.GetValueOrDefault(lower))
@@ -328,61 +334,383 @@ public class ConstructionTest
             + (0 < removed ? ", removed " + removed : ""));
     }
 
-    // A path inside another option's earlier or retired path is refused as that one.
-    private static bool Covered(string path)
-    {
-        return SdkOption.ENTRIES.Any(entry =>
-            entry.Was.Any(was => path.StartsWith(was + ".", StringComparison.Ordinal))
-            || (null != entry.Retired && path.StartsWith(entry.Path + ".", StringComparison.Ordinal)));
-    }
-
-    private static void RefusedWith(Dictionary<string, object?> options, string code, string words)
-    {
-        var err = Assert.Throws<ProjectNameError>(() => new ProjectNameSDK(options));
-        Assert.True(code == err.Code, err.Message);
-        Assert.True(err.Message.Contains(words), words + ": " + err.Message);
-    }
-
-    // Where the model moves an option, its earlier path is refused, naming where
-    // it is set now; a retired option is refused; the first required one, unset,
-    // is refused outside test mode.
+    // Where the model moves or retires an option, a caller setting it at its
+    // earlier path is refused, naming where to set it now: every option that
+    // path moved to.
     [Fact]
-    public void RefusesAnOptionWhereItWas()
+    public void RefusesAMovedOrRetiredOption()
     {
-        int moved = 0, retired = 0, required = 0;
-        Dictionary<string, object?> Off() =>
-            TestRunner.AtPath(new Dictionary<string, object?> { ["auth"] = null });
-        const string given = "probe-was-q9";
+        var name = SdkName();
+        var retired = SdkOption.ENTRIES.Where(entry => null != entry.Retired).ToList();
+        var paths = SdkOption.ENTRIES.Where(entry => entry.Active).SelectMany(entry => entry.Was).Distinct().ToList();
+        foreach (var was in paths)
+        {
+            var err = Assert.Throws<ProjectNameError>(() => new ProjectNameSDK(Placed(was, "x")));
+            Assert.True("option_moved" == err.Code, err.Message);
+            Assert.Equal(name + ": the " + was + " option has moved: set " + MovedTo(was) + " instead",
+                err.Message);
+        }
+        foreach (var entry in retired)
+        {
+            var err = Assert.Throws<ProjectNameError>(() => new ProjectNameSDK(Placed(entry.Path, "x")));
+            Assert.True("option_retired" == err.Code, err.Message);
+            Assert.Equal(name + ": the " + entry.Path + " option is retired: " + entry.Retired, err.Message);
+        }
+        Console.WriteLine("construction: refused " + paths.Count + " moved and " + retired.Count +
+            " retired option(s)");
+    }
+
+    // An option set in a form it no longer takes is refused, naming the form now:
+    // null for a map, a string for a list, an integer or a map, a number for a map.
+    [Fact]
+    public void RefusesAnOptionInAnEarlierForm()
+    {
+        var name = SdkName();
+        var seen = new HashSet<string>();
         foreach (var entry in SdkOption.ENTRIES)
         {
-            foreach (var was in entry.Was)
+            var earlier = entry.Earlier;
+            if (null == earlier || !seen.Add(earlier.At + " " + earlier.From))
             {
-                if (Covered(was))
-                {
-                    continue;
-                }
-                var opts = Off();
-                StructUtils.SetPath(opts, was, given);
-                RefusedWith(opts, "option_moved", "the " + was + " option has moved: set " + entry.Path + " instead");
-                moved++;
+                continue;
             }
-            if (null != entry.Retired && !Covered(entry.Path))
+            var err = Assert.Throws<ProjectNameError>(() =>
+                new ProjectNameSDK(Placed(earlier.At, Former(earlier.From))));
+            Assert.True(earlier.Code == err.Code, err.Message);
+            Assert.Equal(name + ": the " + earlier.At + " option " + earlier.Text, err.Message);
+        }
+        var auth = TestRunner.PathOf("auth");
+        var nulled = Assert.Throws<ProjectNameError>(() => new ProjectNameSDK(Placed(auth, null)));
+        Assert.True("option_retyped" == nulled.Code, nulled.Message);
+        Assert.Equal(name + ": the " + auth + " option is a map now: pass { active: false } in place of null",
+            nulled.Message);
+        Console.WriteLine("construction: refused " + seen.Count + " option(s) in an earlier form");
+    }
+
+    // Given several keys it refuses, a client names the deepest, and of keys as
+    // deep, the first in its option table.
+    [Fact]
+    public void RefusesTheDeepestKeyItIsGiven()
+    {
+        var refusals = Refusals();
+        if (0 == refusals.Count)
+        {
+            Console.WriteLine("construction: this SDK refuses no option");
+            return;
+        }
+        var first = refusals[0];
+        bool Apart(Refusal other) => other.At != first.At &&
+            !other.At.StartsWith(first.At + ".", StringComparison.Ordinal) &&
+            !first.At.StartsWith(other.At + ".", StringComparison.Ordinal);
+        var deeper = refusals.FirstOrDefault(other => Apart(other) && Depth(other.At) > Depth(first.At));
+        var level = refusals.FirstOrDefault(other => Apart(other) && Depth(other.At) == Depth(first.At));
+        var name = SdkName();
+        foreach (var (refused, other) in new[] { (deeper, deeper), (first, level) })
+        {
+            if (null == refused || null == other)
             {
-                var opts = Off();
-                StructUtils.SetPath(opts, entry.Path, given);
-                RefusedWith(opts, "option_retired", "the " + entry.Path + " option is retired" +
-                    ("" == entry.Retired ? "" : ": " + entry.Retired));
-                retired++;
+                continue;
             }
-            if (entry.Required && 0 == required)
+            // The later key first, so the order a caller writes them in decides nothing.
+            var opts = new Dictionary<string, object?>();
+            TestRunner.Place(opts, other.At, other.Value);
+            TestRunner.Place(opts, first.At, first.Value);
+            var err = Assert.Throws<ProjectNameError>(() => new ProjectNameSDK(opts));
+            Assert.True(refused.Code == err.Code, err.Message);
+            Assert.Equal(name + ": the " + refused.At + " option " + refused.Text, err.Message);
+        }
+    }
+
+    private sealed record Refusal(string At, object? Value, string Code, string Text);
+
+    // Each key the option table refuses alone, in the order a client looks for them.
+    private static List<Refusal> Refusals() => SdkOption.ENTRIES.SelectMany(entry =>
+        (null == entry.Earlier ? new List<Refusal>() :
+            new List<Refusal> { new(entry.Earlier.At, Former(entry.Earlier.From), entry.Earlier.Code, entry.Earlier.Text) })
+        .Concat((entry.Active ? entry.Was : Array.Empty<string>())
+            .Select(was => new Refusal(was, "x", "option_moved", "has moved: set " + MovedTo(was) + " instead")))
+        .Concat(null == entry.Retired ? new List<Refusal>() :
+            new List<Refusal> { new(entry.Path, "x", "option_retired", "is retired: " + entry.Retired) })
+        .Concat(null == entry.Unused ? new List<Refusal>() : entry.Was.Prepend(entry.Path).Where(Unmoved)
+            .Select(at => new Refusal(at, "x", "option_unused", "is not used: " + entry.Unused))))
+        .ToList();
+
+    private static bool Unmoved(string at) => !SdkOption.ENTRIES.Any(entry => entry.Active && entry.Was.Contains(at));
+
+    // A credential option no scheme of the SDK reads is refused, naming why: at
+    // its own path, and at a former path no active option lists, with the reason
+    // of the first option by id that lists it.
+    [Fact]
+    public void RefusesAnOptionNoSchemeReads()
+    {
+        var cases = new List<(string At, string Why)>();
+        foreach (var entry in SdkOption.ENTRIES.Where(entry => null != entry.Unused))
+        {
+            foreach (var at in entry.Was.Prepend(entry.Path).Where(Unmoved))
             {
-                RefusedWith(Off(), "option_required", "the " + entry.Path + " option is required");
-                // A required option unset refuses no test client.
-                ProjectNameSDK.TestSDK(null, null);
-                required++;
+                if (!cases.Any(c => c.At == at)) cases.Add((at, entry.Unused!));
             }
         }
-        Console.WriteLine("refusals: " + moved + " moved, " + retired + " retired, " + required + " required");
+        if (0 == cases.Count)
+        {
+            Console.WriteLine("SKIP RefusesAnOptionNoSchemeReads: a scheme of this SDK reads each credential option");
+            return;
+        }
+        var name = SdkName();
+        foreach (var (at, why) in cases)
+        {
+            var err = Assert.Throws<ProjectNameError>(() => new ProjectNameSDK(Placed(at, "x")));
+            Assert.True("option_unused" == err.Code, err.Message);
+            Assert.Equal(name + ": the " + at + " option is not used: " + why, err.Message);
+        }
+        Console.WriteLine("construction: refused " + cases.Count + " option(s) no scheme reads");
+    }
+
+    // Where an option set at a former path is set now: each option that names it.
+    private static string MovedTo(string was) => string.Join(" or ", SdkOption.ENTRIES
+        .Where(entry => entry.Active && entry.Was.Contains(was)).Select(entry => entry.Path)
+        .OrderBy(path => path, StringComparer.Ordinal));
+
+    private static int Depth(string path) => path.Split('.').Length;
+
+    // A value of the kind an earlier form took.
+    private static object? Former(string from) => from switch
+    {
+        "null" => null,
+        "string" => "x",
+        "number" => 20,
+        "map" => new Dictionary<string, object?> { ["former"] = "x" },
+        "list" => new List<object?> { "x" },
+        "boolean" => true,
+        _ => new object(),
+    };
+
+    // A base URL variable left unset is refused, and the refusal, which quotes
+    // the base URL, is cleaned of a credential that URL carries.
+    [Fact]
+    public void AServerVariableRefusalIsCleaned()
+    {
+        const string secret = "ZZSECRET9";
+        var opts = Quiet(new Dictionary<string, object?>
+        {
+            ["clean"] = new Dictionary<string, object?> { ["values"] = new List<object?> { secret } },
+        });
+        opts["base"] = "https://zzuser:" + secret + "@api.example.test/bot{zzvar}";
+        var err = Assert.Throws<ProjectNameError>(() => new ProjectNameSDK(TestRunner.AtPath(opts)));
+        Assert.True("server_var_required" == err.Code, err.Message);
+        Assert.Contains("the server variable 'zzvar' is required", err.Message);
+        Assert.DoesNotContain(secret, err.Message);
+    }
+
+    // The first required option, unset, is refused outside test mode.
+    [Fact]
+    public void RefusesARequiredOptionUnset()
+    {
+        var entry = SdkOption.ENTRIES.FirstOrDefault(entry => entry.Required);
+        if (null == entry)
+        {
+            Console.WriteLine("construction: this SDK requires no option");
+            return;
+        }
+        var err = Assert.Throws<ProjectNameError>(() => new ProjectNameSDK(TestRunner.AtPath(
+            new Dictionary<string, object?> { ["auth"] = Off() })));
+        Assert.True("option_required" == err.Code, err.Message);
+        Assert.True(err.Message.Contains("the " + entry.Path + " option is required"), err.Message);
+        // A required option unset refuses no test client.
+        ProjectNameSDK.TestSDK(null, null);
+    }
+
+    // The test option alone puts the client in test mode, its feature on.
+    [Fact]
+    public void TheTestOptionSwitchesTheTestFeatureOn()
+    {
+        if (null == StructUtils.GetProp(SdkConfig.MakeConfig().GetValueOrDefault("feature"), "test"))
+        {
+            Console.WriteLine("construction: this SDK does not generate the test feature");
+            return;
+        }
+        var client = new ProjectNameSDK(Placed(TestRunner.PathOf("test.active"), true));
+        var root = client.GetRootCtx();
+        Assert.True(Equals(true, SdkOption.Option(root, SdkOption.DERIVED.TestMode)), "not in test mode");
+        Assert.True(Equals(true, SdkOption.FeatureOption(root, "test", "active")), "the test feature is off");
+        Assert.True(Equals(true, SdkOption.Walk(client.Options(), SdkOption.FeaturePath("test", "active"))),
+            "the resolved options leave the test feature off");
+    }
+
+    // A list replaces the default whole, where a merge by index would keep the
+    // default's tail: the client's own, the project config's and a feature's.
+    [Fact]
+    public void AListReplacesItsDefault()
+    {
+        var entry = SdkOption.OPTION["allow.method"];
+        if (entry?.Default is not IList dflt)
+        {
+            Console.WriteLine("construction: this SDK has no allow.method list");
+            return;
+        }
+        var path = entry.Path;
+        static List<string>? Listed(object? value) =>
+            (value as IList)?.Cast<object?>().Select(item => Convert.ToString(item) ?? "").ToList();
+        object? Made(Dictionary<string, object?> opts, string at) =>
+            SdkOption.Walk(new ProjectNameSDK(TestRunner.AtPath(Quiet(opts))).Options(), at);
+        Assert.Equal(new List<string> { "DELETE" }, Listed(Made(Placed(path, new List<object?> { "DELETE" }), path)));
+        Assert.Equal(Listed(dflt), Listed(Made(new Dictionary<string, object?>(), path)));
+
+        var client = new ProjectNameSDK(TestRunner.AtPath(Quiet(new Dictionary<string, object?>())));
+        var utility = client.GetUtility();
+        var config = new Dictionary<string, object?>(SdkConfig.SharedConfig());
+        var cfgopts = StructUtils.Clone(config.GetValueOrDefault("options") ?? new Dictionary<string, object?>())
+            as Dictionary<string, object?> ?? new Dictionary<string, object?>();
+        TestRunner.Place(cfgopts, path, new List<object?> { "GET", "POST", "PUT" });
+        config["options"] = cfgopts;
+        object? FromConfig(Dictionary<string, object?> opts)
+        {
+            var ctx = utility.MakeContext(new Dictionary<string, object?>
+            {
+                ["client"] = client,
+                ["utility"] = utility,
+                ["options"] = TestRunner.AtPath(Quiet(opts)),
+                ["config"] = config,
+            }, client.GetRootCtx());
+            return SdkOption.Walk(utility.MakeOptions(ctx), path);
+        }
+        Assert.Equal(new List<string> { "DELETE" }, Listed(FromConfig(Placed(path, new List<object?> { "DELETE" }))));
+        Assert.Equal(new List<string> { "GET", "POST", "PUT" }, Listed(FromConfig(new Dictionary<string, object?>())));
+
+        if (null != StructUtils.GetProp(config.GetValueOrDefault("feature"), "retry"))
+        {
+            var statuses = SdkOption.FeaturePath("retry", "statuses");
+            var opts = Placed(SdkOption.FeaturePath("retry", "active"), true);
+            TestRunner.Place(opts, statuses, new List<object?> { 503 });
+            Assert.Equal(new List<string> { "503" }, Listed(Made(opts, statuses)));
+        }
+    }
+
+    private static List<Dictionary<string, object?>> Schemes() =>
+        (SdkConfig.MakeConfig().GetValueOrDefault("schemes") as IList)?.Cast<object?>()
+            .OfType<Dictionary<string, object?>>().ToList() ?? new List<Dictionary<string, object?>>();
+
+    private static string Where(Dictionary<string, object?> scheme) =>
+        StructUtils.GetProp(scheme.GetValueOrDefault("auth"), "in") as string ?? "header";
+
+    // Whether the binding test sends through a scheme: it places a credential
+    // where the primary scheme does.
+    private static bool Places(List<Dictionary<string, object?>> schemes, Dictionary<string, object?> scheme) =>
+        "hmac" != (scheme.GetValueOrDefault("kind") as string ?? "") && Where(schemes[0]) == Where(scheme);
+
+    // xunit 2 skips a test only by the attribute it reads when it finds the
+    // test, so the binding test's reason to skip is decided there.
+    private sealed class BindingFactAttribute : FactAttribute
+    {
+        public BindingFactAttribute()
+        {
+            var schemes = Schemes();
+            if (0 == schemes.Count)
+            {
+                Skip = "this SDK declares no scheme";
+            }
+            else if (!schemes.Any(scheme => Places(schemes, scheme)))
+            {
+                Skip = "no scheme of this SDK places a credential where its primary does";
+            }
+        }
+    }
+
+    // The credential a caller sets at the options a scheme binds goes out as the
+    // scheme places it, for each scheme that places one where the primary does;
+    // with auth switched off, none goes out.
+    [BindingFact]
+    public void TheCredentialGoesWhereTheSchemeBindsIt()
+    {
+        var schemes = Schemes();
+        var primary = Where(schemes[0]);
+        var urls = new List<string>();
+        var sent = new List<Dictionary<string, string>>();
+        var fetcher = (Context _, string fullurl, Dictionary<string, object?> fetchdef) =>
+        {
+            var headers = new Dictionary<string, string>();
+            if (fetchdef.GetValueOrDefault("headers") is Dictionary<string, object?> given)
+            {
+                foreach (var header in given)
+                {
+                    headers[header.Key.ToLowerInvariant()] = Convert.ToString(header.Value) ?? "";
+                }
+            }
+            urls.Add(fullurl);
+            sent.Add(headers);
+            return (object?)Answered();
+        };
+        var kinds = new List<string>();
+        for (var i = 0; i < schemes.Count; i++)
+        {
+            var scheme = schemes[i];
+            var kind = scheme.GetValueOrDefault("kind") as string ?? "";
+            if (!Places(schemes, scheme))
+            {
+                continue;
+            }
+            var opts = new Dictionary<string, object?>
+            {
+                ["base"] = KeylessBase,
+                ["utility"] = new Dictionary<string, object?> { ["fetcher"] = fetcher },
+            };
+            var slots = TestRunner.SlotIds(scheme);
+            for (var at = 0; at < slots.Count; at++)
+            {
+                TestRunner.Place(opts, slots[at], 0 == at ? "k1" : "p1");
+            }
+            if (0 < i)
+            {
+                TestRunner.Place(opts, "auth.scheme", scheme.GetValueOrDefault("name"));
+            }
+            var auth = scheme.GetValueOrDefault("auth") as Dictionary<string, object?> ?? new Dictionary<string, object?>();
+            var authName = auth.GetValueOrDefault("name") as string ?? "";
+            var header = ("" == authName ? "authorization" : authName).ToLowerInvariant();
+            var prefix = auth.GetValueOrDefault("prefix") as string ?? "";
+            var value = "basic" == kind ? Convert.ToBase64String(Encoding.UTF8.GetBytes("k1:p1")) : "k1";
+            foreach (var on in new[] { true, false })
+            {
+                var given = new Dictionary<string, object?>(opts);
+                if (!on)
+                {
+                    var authopts = given.GetValueOrDefault("auth") is Dictionary<string, object?> held
+                        ? new Dictionary<string, object?>(held) : new Dictionary<string, object?>();
+                    authopts["active"] = false;
+                    given["auth"] = authopts;
+                }
+                var res = new ProjectNameSDK(TestRunner.AtPath(given))
+                    .Direct(new Dictionary<string, object?> { ["path"] = "/bound", ["method"] = "GET" });
+                Assert.True(Equals(res.GetValueOrDefault("ok"), true), "the request failed: " + res.GetValueOrDefault("err"));
+                var headers = sent[^1];
+                var query = new Dictionary<string, string>();
+                foreach (var pair in new Uri(urls[^1]).Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var parts = pair.Split('=', 2);
+                    query[Uri.UnescapeDataString(parts[0])] = Uri.UnescapeDataString(1 < parts.Length ? parts[1] : "");
+                }
+                var seen = urls[^1] + " " + string.Join(", ", headers.Select(h => h.Key + "=" + h.Value));
+                var got = primary switch
+                {
+                    "query" => query.GetValueOrDefault(authName),
+                    "cookie" => (headers.GetValueOrDefault("cookie") ?? "").Split(';').Select(part => part.Trim())
+                        .Where(part => part.StartsWith(authName + "=", StringComparison.Ordinal))
+                        .Select(part => part.Substring(authName.Length + 1)).FirstOrDefault(),
+                    _ => headers.GetValueOrDefault(header),
+                };
+                if (on)
+                {
+                    Assert.True(("header" == primary && "" != prefix ? prefix + " " + value : value) == got,
+                        "the credential went out as " + got + ": " + seen);
+                }
+                else
+                {
+                    Assert.True(null == got, "auth is off, yet the credential went out: " + seen);
+                }
+            }
+            kinds.Add(kind);
+        }
+        Console.WriteLine("construction: a credential bound by " + string.Join(", ", kinds) +
+            " goes where its scheme places it, and none with auth off");
     }
 
     // A built client's options are fixed: a header written into its options, a
@@ -407,7 +735,7 @@ public class ConstructionTest
         var client = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
         {
             ["base"] = KeylessBase,
-            ["auth"] = null,
+            ["auth"] = Off(),
             ["headers"] = new Dictionary<string, object?> { ["x-probe-a"] = "1" },
             ["utility"] = new Dictionary<string, object?> { ["fetcher"] = fetcher },
         }));
@@ -443,11 +771,46 @@ public class ConstructionTest
         Call();
 
         Assert.Equal(Enumerable.Repeat("base x-probe-a", 8).ToList(), sent);
-        var held = TestRunner.AtHome(client.OptionsMap());
+        var held = TestRunner.AtHome(client.Options());
         var heldHeaders = Assert.IsType<Dictionary<string, object?>>(held.GetValueOrDefault("headers"));
         Assert.Equal(new List<string> { "x-probe-a" },
             heldHeaders.Keys.Where(name => name.StartsWith("x-probe-", StringComparison.Ordinal)).ToList());
         Assert.Equal(KeylessBase, held.GetValueOrDefault("base"));
+    }
+
+    // Outside this SDK the root context's options take no assignment, and the
+    // client's own are fixed when it is built.
+    [Fact]
+    public void TheOptionsTakeNoAssignment()
+    {
+        var setter = typeof(Context).GetProperty("Options")?.SetMethod;
+        Assert.True(null != setter && setter.IsAssembly, "the context's options are assigned through " +
+            (setter?.ToString() ?? "a public field"));
+        var held = typeof(ProjectNameSDK).GetField("_options",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        Assert.True(null != held && held.IsPrivate && held.IsInitOnly, "the client's options are " + held);
+    }
+
+    // An invalid option is refused as the SDK's own error, its message the
+    // struct port's: as it is, or cleaned of the credential it quotes.
+    [Fact]
+    public void RefusesAnInvalidOption()
+    {
+        const string plain = "INVALID-p4q5r6";
+        const string secret = "INVALID-k1j2h3";
+        foreach (var (given, keyed) in new (string, bool)[] { (plain, false), (secret, true) })
+        {
+            var opts = new Dictionary<string, object?> { ["base"] = KeylessBase, ["headers"] = given };
+            var credential = keyed ? TestRunner.Credential(secret) : new Dictionary<string, object?>();
+            foreach (var kv in credential)
+            {
+                TestRunner.Place(opts, kv.Key, kv.Value);
+            }
+            var err = Assert.Throws<ProjectNameError>(() => new ProjectNameSDK(TestRunner.AtPath(opts)));
+            Assert.True("options_invalid" == err.Code, err.Message);
+            Assert.True(err.Message.Contains(TestRunner.PathOf("headers")), err.Message);
+            Assert.True((0 == credential.Count) == err.Message.Contains(given), err.Message);
+        }
     }
 
     // A call's own headers, in its control, reach that call alone: a name in any
@@ -476,7 +839,7 @@ public class ConstructionTest
         var client = new ProjectNameSDK(TestRunner.AtPath(new Dictionary<string, object?>
         {
             ["base"] = KeylessBase,
-            ["auth"] = null,
+            ["auth"] = Off(),
             ["headers"] = new Dictionary<string, object?> { ["x-probe-a"] = "1", ["x-probe-b"] = "2" },
             ["utility"] = new Dictionary<string, object?> { ["fetcher"] = fetcher },
         }));
@@ -509,33 +872,47 @@ public class ConstructionTest
         var auth = scheme?.GetValueOrDefault("auth") as Dictionary<string, object?>
             ?? Configured(config).GetValueOrDefault("auth") as Dictionary<string, object?>;
         var where = auth?.GetValueOrDefault("in") as string ?? "";
-        var key = SdkOption.OPTION["apikey"];
+        var key = SdkOption.OPTION[TestRunner.SlotIds(scheme).FirstOrDefault() ?? ""];
         if (null == auth || Equals("hmac", scheme?.GetValueOrDefault("kind")) ||
             !("" == where || "header" == where) || null == key || !key.Active)
         {
             Console.WriteLine("construction: no scheme sends a credential header, so a call's own goes unpinned");
             return;
         }
-        var keyed = TestRunner.AtPath(new Dictionary<string, object?>
+        var keyed = new Dictionary<string, object?>
         {
             ["base"] = KeylessBase,
-            ["apikey"] = "client-key-q7",
             ["auth"] = new Dictionary<string, object?> { ["name"] = "x-probe-key" },
             ["feature"] = new Dictionary<string, object?>
             {
                 ["secrets"] = new Dictionary<string, object?> { ["active"] = false },
             },
             ["utility"] = new Dictionary<string, object?> { ["fetcher"] = fetcher },
-        });
-        var credential = (scheme?.GetValueOrDefault("credential") as IList)
-            ?? (config.GetValueOrDefault("credential") as IList) ?? new List<object?>();
-        foreach (var name in credential)
+        };
+        var credential = (scheme?.GetValueOrDefault("credential") as IList)?.Cast<object?>()
+            ?? (config.GetValueOrDefault("credential") as IList)?.Cast<object?>() ?? new List<object?>();
+        foreach (var name in TestRunner.SlotIds(scheme).Concat(credential.Select(name => Convert.ToString(name) ?? "")))
         {
-            StructUtils.SetPath(keyed, Convert.ToString(name), "client-key-q7");
+            TestRunner.Place(keyed, name, "client-key-q7");
         }
         sent.Clear();
-        client = new ProjectNameSDK(keyed);
+        client = new ProjectNameSDK(TestRunner.AtPath(keyed));
         Call(new Dictionary<string, object?> { ["X-Probe-Key"] = "call-key-w2" });
         Assert.Equal(new List<string> { "x-probe-key=call-key-w2" }, sent);
+    }
+
+    // The SDK's name, as its errors begin.
+    private static string SdkName()
+    {
+        return StructUtils.GetProp(SdkConfig.MakeConfig().GetValueOrDefault("main"), "name") is string name
+            && "" != name ? name : "SDK";
+    }
+
+    // Options holding one value, at a dotted path.
+    private static Dictionary<string, object?> Placed(string path, object? value)
+    {
+        var opts = new Dictionary<string, object?>();
+        TestRunner.Place(opts, path, value);
+        return opts;
     }
 }

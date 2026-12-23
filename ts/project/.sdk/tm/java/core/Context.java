@@ -23,6 +23,8 @@ public class Context {
   public Map<String, Object> point;
   public Map<String, Object> config;
   public Map<String, Object> entopts;
+  // A context built by hand sets it, so Java cannot close it: the root
+  // context's is a copy, and neither a write nor a new map reaches a request.
   public Map<String, Object> options;
   // The option table make-options builds; read it through utility/Option.
   public Object[] optable;

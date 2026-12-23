@@ -59,7 +59,7 @@ class ProjectNameCodecTest < Minitest::Test
     sock.write(out)
   end
 
-  PROBE = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => "http://127.0.0.1:1", "auth" => nil }))
+  PROBE = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => "http://127.0.0.1:1", "auth" => { "active" => false } }))
   CONFIG = ProjectNameConfig.shared_config
 
   # The client's entity accessors, by entity name.
@@ -248,9 +248,9 @@ class ProjectNameCodecTest < Minitest::Test
           end
 
           if rb["kind"] == "raw" && writes
-            out << ["#{label} refuses a bare stream past maxBuffer, read no further", lambda do |t, _client|
-              small = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => listener, "auth" => nil,
-                                                                        "maxBuffer" => 1024 }))
+            out << ["#{label} refuses a bare stream past limit.buffer, read no further", lambda do |t, _client|
+              small = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => listener, "auth" => { "active" => false },
+                                                                        "limit" => { "buffer" => 1024 } }))
               pulled = 0
               stream = Enumerator.new { |y| 64.times { pulled += 1; y << ("\0" * 512).b } }
               ent = small.public_send(accessor)
@@ -434,7 +434,7 @@ class ProjectNameCodecTest < Minitest::Test
       @@arrivals.clear
       @@answer = {}
       begin
-        run.call(self, ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => self.class.listener, "auth" => nil })))
+        run.call(self, ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => self.class.listener, "auth" => { "active" => false } })))
       rescue StandardError, Minitest::Assertion
         @@failed += 1
         raise
@@ -560,9 +560,10 @@ class ProjectNameCodecOriginsTest < Minitest::Test
     define_method(name) do
       @@arrived.clear
       want = s["way"] == "read" ? s["point"]["response"]["media"] : "application/json"
-      client = ProjectNameSDK.new(ProjectNameTestRunner.at_path(ProjectNameTestRunner.signed({ "base" => self.class.bases,
-        "apikey" => SECRET, "secret" => SECRET, "clean" => { "values" => SECRET },
-        "headers" => { "authorization" => "Bearer #{SECRET}", "x-want" => want } })))
+      given = { "base" => self.class.bases, "clean" => { "values" => [SECRET] },
+                "headers" => { "authorization" => "Bearer #{SECRET}", "x-want" => want } }
+      client = ProjectNameSDK.new(ProjectNameTestRunner.at_path(ProjectNameTestRunner.signed(
+        given.merge(ProjectNameTestRunner.credential(SECRET, SECRET)))))
       ent = client.public_send(s["accessor"])
       ent.data_set(C.params(s["point"]))
       ent.match_set(C.params(s["point"]))
@@ -616,7 +617,7 @@ class ProjectNameCodecCoreReadTest < Minitest::Test
       res[body.is_a?(String) ? "body" : "stream"] = body
       [res, nil]
     end
-    client = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => "http://api.test", "auth" => nil,
+    client = ProjectNameSDK.new(ProjectNameTestRunner.at_path({ "base" => "http://api.test", "auth" => { "active" => false },
                                                                "system" => { "fetch" => fetch } }))
     ent = client.public_send(READ["accessor"])
     ent.data_set(C.params(READ["point"]))

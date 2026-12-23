@@ -646,8 +646,8 @@ ones. 4.63.0 made the refusal opt-in: a project sets
 `main.kit.fact.auth.required` says it did. Unless it is true,
 `main.kit.fact.auth.credential` and each scheme's `fact.credential` are
 empty and the constructor requires no credential. An SDK that opts in
-refuses exactly as #579 built it, with `auth_required`, and `auth: null`,
-test mode and an active `secrets` feature are still exempt.
+refuses exactly as #579 built it, with `auth_required`, and `auth.active:
+false`, test mode and an active `secrets` feature are still exempt.
 
 Three things follow. Each is checked BEFORE a change is proposed.
 
@@ -687,8 +687,8 @@ with whether it put a credential on the request: `ctx.out.credential`
 (cpp's `out.extra`, c's `ctx_out_extra`), `{ sent: true }` or
 `{ sent: false, off, needs, unset }`. A `401` or `403` to a call marked as
 sent without one ends its `request_status` message with
-`: the apikey option is not set` (`: the apikey and secret options are not
-set`), naming only the options in `unset`, those of `needs` the client has
+`: the apikey option is not set` (`: the username and password options are
+not set`), naming only the options in `unset`, those of `needs` the client has
 not set as a non-empty string, or, where the client has auth switched off,
 `: auth is switched off for this client`. With auth on and `unset` empty
 there is no ending. The ending states a fact about the client's options,
@@ -742,7 +742,7 @@ shipped in 4.61.0), and the pull request says so in its first lines.
 | Make shared code differ by language | an optional field on `Language` or `Wording` (`ts/src/helpers/`), answered in each target's module | `ts/test/targetneutral.test.ts` fails on a target's name in `ts/src`, `ts/model` or `ts/bin` |
 | Change the base model schema | `ts/model/sdkgen.aontu` (authoritative) | `make check-model build test` |
 | Add a **fact** generated text or code depends on | a rule in `ts/model/fact.aontu` | components read it with `fact(node, name)`; see [Facts are computed once](#facts-are-computed-once-in-the-model-templates-only-read-them) |
-| Add or retype an **SDK client option** | its record under `main: kit: option` in `ts/model/sdkgen.aontu`: `type` and/or `default`, `desc`, `group`, and `path` where a caller sets it somewhere other than its id | one place, not twenty: the fact pass assembles the spec from the records (the `optspec` fact, read by `optionSpec`) and the generated `Schema` module carries it into every SDK target. No `make_options` template holds a spec of its own any more — if you find one, it is a regression. The record's `desc` is its one line of meaning, and `when.required.desc` the line a project that requires its credential prints instead: every REFERENCE's Client options table derives its rows from the records, so a new option gets a row with no other change. `main: kit: optspec` and `main: kit: optdoc` are only READ now, as records, with a generation warning naming the record to write; see [reference/model](./docs/reference/model.md#mainkitoptionid) for the fields and what the fact pass refuses |
+| Add or retype an **SDK client option** | its record under `main: kit: option` in `ts/model/sdkgen.aontu`: `type` and/or `default`, `desc`, `group`, and `path` where a caller sets it somewhere other than its id | one place, not twenty: the fact pass assembles the spec from the records (the `optspec` fact, read by `optionSpec`) and the generated `Schema` module carries it into every SDK target. No `make_options` template holds a spec of its own any more — if you find one, it is a regression. The record's `desc` is its one line of meaning, and `when.required.desc` the line a project that requires its credential prints instead: every REFERENCE's Client options table derives its rows from the records, so a new option gets a row with no other change. `main: kit: optspec` and `main: kit: optdoc` are refused from 5.0.0, the error naming the record to write for each entry; see [reference/model](./docs/reference/model.md#mainkitoptionid) for the fields and what the fact pass refuses |
 | Add or retype a **feature option** | that feature's `config.options` (with a default) or `config.optspec` (a type, for a callback or an option whose default understates it), plus its canonical `name` and `desc` in the feature's `option` block | the option spec, the README table and the REFERENCE table all derive from these two — see `ts/src/helpers/optspec.ts` and `ts/src/cmp/FeatureDocs.ts`; the fact pass derives the option's record, `feature.<name>.<canonical>`, from all three (`ts/src/helpers/option.ts`) |
 | Add/remove a bundled target or feature | the trees above **and** `ts/project/sdkgen-package.json` | a guard test fails if the manifest and the directories disagree |
 | Change what an `add` writes | `ts/src/action/…` **and** `ts/src/action/doctor.ts` | a file add writes that doctor does not compare is a file the next add silently reverts; `remove` (`action/remove.ts`) plans from the same trees and refuses on doctor's findings, so it follows for free; the add must also pass its jostraca result to `recordCopies` (`action/copies.ts`), or doctor cannot tell its files outdated from edited |

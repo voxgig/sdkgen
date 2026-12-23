@@ -2006,8 +2006,11 @@ SDK's test targets needs no change. The entity and direct tests of a `rust`
 SDK now build as one test target, `entity`. Until now cargo built each of
 their files as a target of its own, with a link of its own. The files keep
 their names and move from `tests/` to `tests/entity/`, beside a generated
-`tests/entity/main.rs` that declares each one as a module, and regeneration
-removes the old files. A test's name now starts with its module, so `cargo
+`tests/entity/main.rs` that declares each one as a module. A regeneration
+can leave the old files in `tests/`, where cargo still builds them; from
+5.0.0 `doctor` reports them, as
+[Delete the `rust` entity tests left under `tests/`](#delete-the-rust-entity-tests-left-under-tests)
+describes. A test's name now starts with its module, so `cargo
 test` reports `planet_entity_test::planet_entity_basic` where 4.74.0 reported
 `planet_entity_basic`.
 
@@ -4460,6 +4463,626 @@ A test that compares the whole body of such a call expects one property less.
 Where the server reads the parameter from the body although the definition does
 not say so, declare the property in the definition's request body and
 regenerate.
+
+## Upgrade to 5.0.0
+
+5.0.0 is a major release, and it changes what a caller passes to a
+generated client. Each client and feature option sits at its id unless the
+project's model moves it. Before it validates anything, a constructor
+refuses an option set where an earlier release took it, naming what to pass
+now. [Option keys that 5.0.0 moves, retypes and retires](../reference/option-migration.md)
+lists every key, generated from the option records a constructor refuses
+by.
+
+Generation changes as well: it refuses a target that does not read its
+options through the option table of sdkgen 5, so resync every target first,
+as [Resync every target before you generate](#resync-every-target-before-you-generate)
+describes. The parts after it say what a caller, a test and a project's
+model each change. Each part states the change for every SDK target, then
+the words and forms particular to a target, starting with `ts` and `js`.
+
+### Resync every target before you generate
+
+A target declares the option table it reads in its model file, as
+`provides: { option: 5 }`. 5.0.0 generates the table of sdkgen 5 alone, so
+it refuses to generate an active target that declares the table of sdkgen
+4, `provides: { option: true }`, or none, and names the target:
+
+```text
+Target "ts" reads the option table of sdkgen 4 (`provides: { option: true }`), and this
+release generates the table of sdkgen 5. To generate it, resync it from this release
+(`voxgig-sdkgen target add ts`), or port it to the table and declare
+`provides: { option: 5 }`: the 5.0.0 section of the upgrade guide
+(docs/how-to/upgrade-the-generator.md) lists what changed.
+```
+
+Every bundled target declares `option: 5` in 5.0.0, and
+[the safe path](#the-safe-path) brings that line into the project's copy
+of each. Four kinds of target need more:
+
+- **An alias** (`target add go~go2`) keeps its own model file through an
+  add. Resync its trees with the same `target add`, then change
+  `option: true` to `option: 5` under `provides` in
+  `.sdk/model/target/<alias>.aontu`.
+- **A target from a package** takes a release of that package written for
+  sdkgen 5: run `npx voxgig-sdkgen package update <package>`. Until the
+  package has one, keep the project on 4.x, or set the target
+  `active: false` in the project's model, which keeps it out of the
+  generation.
+- **A target the project defines itself** is ported to the table, as
+  [Port a target to the option table of sdkgen 5](#port-a-target-to-the-option-table-of-sdkgen-5)
+  describes, and then declares `provides: { option: 5 }`.
+- **A consumer target** (`go-cli`, `go-mcp`, `py-data`) follows the target
+  it wraps, so resync both.
+
+4.x warned of such a target with `option-unread` and generated it.
+5.0.0 refuses it, so a release of sdkgen and a release of a package each
+generate the table they declare.
+
+### Set each option at its 5.0.0 key
+
+A client given an option at a key it has left refuses it with
+`option_moved`, naming the key to set now:
+
+```text
+<Name>: the prefix option has moved: set path.prefix instead
+```
+
+The keys that move for every SDK:
+
+| Key before 5.0.0 | Key in 5.0.0 |
+| --- | --- |
+| `prefix`, `suffix` | `path.prefix`, `path.suffix` |
+| `maxBuffer` | `limit.buffer` |
+| `server`, a string | `server.name` |
+| `server`, a map of variables | `server.variable` |
+| `feature.secrets.exchange.clientid`, `clientsecret`, `scope` | `client.id`, `client.secret`, `client.scope` |
+| `feature.secrets.exchange.refresh` | `refresh` |
+
+Each feature option is set at its canonical name: `feature.retry.retries`
+becomes `feature.retry.count`, `feature.paging.pageParam` becomes
+`feature.paging.param.page`, and so on for each key
+[the migration page](../reference/option-migration.md#feature-options)
+lists. A feature's own source reads the keys it always read, so a
+feature, hook or extension that reads a feature's options through that
+feature changes nothing. The array form of `feature` is refused the same
+way: an entry's keys are the feature's options.
+
+Where several options take over one key, the message names each, joined by
+`or`. A client refuses a key only where none of its own options uses it,
+so an SDK whose API declares an API key scheme keeps `apikey`.
+
+### Pass the credential its scheme names
+
+The credential option is named for the kind of the scheme the API
+declares, where 4.x took `apikey`, and `secret` beside it, for all of them:
+
+| Scheme the API declares | Options in 5.0.0 |
+| --- | --- |
+| `apiKey` | `apikey` |
+| `http` with the Basic scheme, sent in a header | `username` and `password` |
+| `http` with any other scheme, `oauth2` or `openIdConnect` | `token` |
+| `hmac`, which signs each request | `key.id` and `key.secret` |
+
+HTTP Basic sent anywhere but a header carries one credential, so its
+option is `apikey`.
+
+An API that declares more than one scheme of a kind gives each scheme
+options of its own, named for the scheme: `<scheme>` for an API key or a
+token, `<scheme>.user` and `<scheme>.pass` for HTTP Basic, and
+`<scheme>.id` and `<scheme>.secret` for a signature, where `<scheme>` is
+the declared name in lower case with only its letters and digits kept. A
+client given `apikey` or `secret` where its own options took the key over
+refuses it with `option_moved`, naming them:
+
+```text
+<Name>: the apikey option has moved: set token instead
+```
+
+A project whose model switches auth on for an API that declares no scheme
+gets the kind its configuration has the shape of: HTTP Basic where it sets
+`basic: true` in a header, a bearer token where its prefix is `Bearer` in
+the `Authorization` header, and an API key otherwise.
+
+Every SDK target refuses a credential option that none of its schemes reads
+with `option_unused`, before it validates anything, in the same words. The
+reason says why:
+
+```text
+<Name>: the apikey option is not used: this API declares no credential
+```
+
+| Reason | When |
+| --- | --- |
+| `this API declares no credential` | The API declares no scheme, and the project's model configures none, so the client takes no credential option at all. |
+| `this API's credential is set with the apikey option` | The scheme reads other options, and the reason names them: `secret` under an API key scheme gives this one, and `token` under HTTP Basic gives `this API's credential is set with the password and username options`. |
+| `this SDK sends no credential` | The project's model switches auth off, so the client sends no credential. |
+
+4.x accepted `apikey` and `secret` in every SDK, whatever its scheme, and
+ignored any the scheme did not read. A key that one of the client's
+own options took over is refused as moved instead, as `apikey` is under a
+bearer scheme.
+
+`auth.scheme` chooses a scheme by its declared name, or by a kind exactly
+one scheme has: `apikey`, `bearer`, `basic` or `hmac`. 4.x named the kind
+of an API key and of a bearer token `key`, and a client given `key` now
+refuses it with `scheme_unknown`, which lists the declared names.
+
+### Give the new form where an option's type changed
+
+An option that took a comma-separated string takes a list, one that took a
+number written as a string takes an integer, and a latency takes a range.
+A client given the earlier form refuses it with `option_retyped`, showing
+both forms:
+
+```text
+<Name>: the allow.method option is a list now: pass ['GET', 'POST'] in place of 'GET,POST'
+```
+
+| Option | Before 5.0.0 | In 5.0.0 |
+| --- | --- | --- |
+| `allow.method` | `'GET,POST'` | `['GET', 'POST']` |
+| `allow.op` | `'load,list'` | `['load', 'list']` |
+| `clean.keys`, `clean.values` | `'key,secret'` | `['key', 'secret']` |
+| `clean.hint`, `clean.min` | `'4'` | `4` |
+| `feature.proxy.bypass` | `'localhost,.internal'` | `['localhost', '.internal']` |
+| `feature.netsim.latency`, `feature.test.net.latency` | `20` | `{ min: 20, max: 20 }` |
+
+`clean.keys` replaces the key names the client masks, as the string did.
+
+### Switch auth off with `auth.active`
+
+`auth: null` switched auth off in 4.x. In 5.0.0, pass
+`auth: { active: false }`; a client given `null` refuses it with
+`option_retyped`:
+
+```text
+<Name>: the auth option is a map now: pass { active: false } in place of null
+```
+
+The refusal of a client made without a credential its project requires,
+`auth_required`, ends with the new switch in every SDK target:
+`set auth.active to false`. 4.x ended with `pass auth: null` in `ts` and
+`js`, and with the same pair in each language's own syntax elsewhere, such
+as `pass "auth": nil` in `go` and `pass auth = false` in `lua`.
+
+`auth.basic` and `auth.in` are retired, because the API definition decides
+whether a scheme is HTTP Basic and where it sends the credential. A client
+given either refuses it with `option_retired`, giving that reason. So are
+`entity` and `test.entity`, which no client read: the `test` feature reads
+its own `entity` option, as `SDK.test()` sets it.
+
+### Expect `test.active` to switch the mock transport on
+
+In 4.x, `test: { active: true }` relaxed construction alone: no credential
+check, and a templated base URL built without its variables. Its requests
+still went to that URL. In 5.0.0 it puts the client in test mode as
+`feature.test.active` does, so the `test` feature's mock transport answers
+them too. A test that passes `test.active` beside a transport of its own
+keeps that transport with `feature: { test: { active: false } }`.
+
+### Expect a feature's maps to merge with the configured ones
+
+A feature's options start from the defaults the generated config holds, and
+the caller's sit on top. In 4.x the caller's replaced the configured ones
+key by key at the first level only, so a map the caller passed, such as the
+`secrets` feature's `exchange`, replaced the configured map whole. In 5.0.0
+maps merge at every depth: `feature: { secrets: { exchange: { active: true } } }`
+keeps the endpoint, the grant and the response field the generated config
+gives. A list still replaces the configured one whole. An option that moved
+to a nested key keeps its configured siblings the same way, so
+`feature: { retry: { delay: { min: 100 } } }` keeps the default `delay.max`,
+as `minDelay` kept `maxDelay` in 4.x.
+
+### Keep the secret store's name
+
+The `secrets` feature asks its provider chain for the credential by the id
+of the option the scheme reads: `token` under a bearer scheme, `username`
+under HTTP Basic, `key.id` under a signature. 4.x asked for `apikey`
+whatever the scheme. A provider reads the id as its own name for a secret:
+the environment provider reads `TOKEN`, after any prefix it is given,
+where it read `APIKEY`. Keep a store's name with
+`feature: { secrets: { name: 'apikey' } }`, or rename the secret.
+
+### Catch a construction refusal by its code
+
+Every SDK target raises each refusal of the preceding parts as the SDK's
+error, which carries its code:
+
+| Target | Catch the refusal | Read its code |
+| --- | --- | --- |
+| `ts`, `js` | `catch (err)` around `new <Name>SDK(options)` | `err.code` |
+| `go` | `err.(*sdk.<Name>Error)` on the error `sdk.New<Name>SDK(options)` returns | `Code` |
+| `py` | `except <Name>Error as err` | `err.code` |
+| `rb` | `rescue <Name>Error => err` | `err.code` |
+| `php` | `catch (<Name>Error $err)` | `$err->sdk_code` |
+| `perl` | `$@` after an `eval` around `<Name>SDK->new($options)` | `$@->code` |
+| `lua` | `pcall(sdk.new, options)`, which returns `false` and the error | `err.code` |
+| `java` | `catch (SdkError err)` | `err.code` |
+| `kotlin` | `catch (err: SdkError)` | `err.code` |
+| `scala` | `case err: SdkError` in a `catch` | `err.code` |
+| `csharp` | `catch (<Name>Error err)` | `err.Code` |
+| `swift` | `catch let err as <Name>Error` around `try <Name>SDK(options)` | `err.code` |
+| `rust` | `Err(err)` from `<Name>SDK::new(options)` | `err.code` |
+| `c` | `<name>_sdk_new(options, &err)`, which returns `NULL` and sets `err` | `err->code` |
+| `cpp` | `catch (const SdkErrorPtr& err)` around `std::make_shared<<Name>SDK>(options)` | `err->code` |
+| `zig` | the `.err` case of what `sdk.<Name>SDK.new(options)` returns | `code` on that error |
+| `ocaml` | `exception Sdk_error_exc e` in a `match` on `Sdk_client.make options` | `e.err_code` |
+| `elixir` | `rescue err in <Name>.Error` around `<Name>.new(options)` | `err.code` |
+| `clojure` | `catch clojure.lang.ExceptionInfo e` around `(api/make-sdk options)` | `(:code (sdk.core/ex->sdk e))` |
+
+Two refusals that were something else in 4.x take that form in every
+target:
+
+- A value the option spec refuses is `options_invalid`, whose message is
+  the spec's, cleaned of any credential. 4.x raised the `struct` library's
+  own error, with no code, in `ts`, `js`, `py`, `rb`, `php`, `perl`, `lua`,
+  `clojure`, `elixir` and `ocaml`. `java` threw `IllegalArgumentException`,
+  `csharp` threw `InvalidOperationException` unless cleaning masked part of
+  the message, and `swift` ended the process. The other targets coded it
+  already. The message no longer starts `invalid options: ` in `c`, nor
+  `<Name>SDK: invalid options: ` in `cpp`, and in `php` it keeps the
+  `Invalid data: ` that its `struct` port writes.
+- A server variable with no value is `server_var_required`, cleaned, whose
+  message shows the variable under `server.variable`, in the words of `ts`:
+
+  ```text
+  <Name>: the server variable 'tenant' is required: the API base URL is 'https://{tenant}.example.com' — pass { server: { variable: { tenant: '...' } } } in the SDK options
+  ```
+
+  `zig`, `ocaml` and `elixir` write that map in their own syntax:
+  `.server = .{ .variable = .{ .tenant = "..." } }`,
+  `jo [("server", jo [("variable", jo [("tenant", Str "...")])])]` and
+  `%{"server" => %{"variable" => %{"tenant" => "..."}}}`. 4.x named the
+  variable directly under `server`, and raised the refusal with no code in
+  `ts` and `js` (a plain `Error`), `py` (`ValueError`), `rb`
+  (`ArgumentError`), `php` (`InvalidArgumentException`), `java` and
+  `clojure` (`IllegalArgumentException`) and `lua` (a string), while
+  `swift` ended the process. Only `php` cleaned its message.
+
+### Construct a `swift` client with `try`
+
+In `swift`, `init` and `<Name>SDK.testSDK` throw, so a refusal is the
+SDK's error, `<Name>Error`, where 4.x ended the process on every refusal.
+Build a client with `try`, and catch the error to read its code:
+
+```swift
+do {
+  let client = try <Name>SDK(options)
+} catch let err as <Name>Error {
+  print(err.code)
+}
+```
+
+The generated README's examples write `try` too. A project that replaces
+`utility.makeOptions` gives it a function that throws: its type is
+`((Context) throws -> VMap)!`.
+
+### Read a client's options through `options`
+
+The accessor that returns the options a client reads is named `options` in
+every SDK target, in the language's own form, and the name it replaces is
+gone, with no alias. It returns what that accessor returned: a copy of the
+validated options, keyed by path, so a write into it changes no request.
+
+| Target | Before 5.0.0 | In 5.0.0 |
+| --- | --- | --- |
+| `ts`, `js` | `client.options()` | `client.options()`, unchanged |
+| `go` | `client.OptionsMap()` | `client.Options()` |
+| `py` | `client.options_map()`, or the `client.options` property | `client.options`, a property with no setter |
+| `rb` | `client.options_map`, or `client.options` | `client.options`, with no writer |
+| `php` | `$client->options_map()`, or `$client->options` | `$client->options`, a `readonly` property |
+| `perl` | `$client->options_map`, or `$client->{options}` | `$client->options`, beside a read-only `$client->{options}` |
+| `lua` | `client:options_map()`, or `client.options` | `client:options()` |
+| `java`, `kotlin`, `scala`, `swift` | `client.optionsMap()` | `client.options()` |
+| `csharp` | `client.OptionsMap()` | `client.Options()` |
+| `rust` | `client.options_map()` | `client.options()` |
+| `zig` | `client.options_map()`, or `client.options` | `client.options()` |
+| `c` | `sdk_options_map(client)`, or `client->options` | `sdk_options(client)` |
+| `cpp` | `client->optionsMap()`, or the member `client->options` | `client->options()` |
+| `ocaml` | `Sdk_helpers.client_options_map client`, or `client.cl_options` | `Sdk_helpers.client_options client` |
+| `elixir` | `<Name>.options_map(client)`, `<Name>.Helpers.opts_map(client)`, or `client["options"]` | `<Name>.options(client)` |
+| `clojure` | `(api/options-map client)`, or `@(:options client)` | `(api/options client)` |
+
+What held the options beside the accessor is gone, or refuses a write.
+Assigning `client.options` raises `AttributeError` in `py`, `NoMethodError`
+in `rb` and `Error` in `php`. In `lua` it raises `the client's options are
+fixed at construction: build another client for other options`, and reading
+`client.options` gives the method. `$client->{options}` in `perl` refuses a
+new map, and `(:options client)` in `clojure` refuses `reset!` and `swap!`
+with `IllegalStateException`. `c`, `cpp`, `zig`, `ocaml` and `elixir` drop
+the field or key. In `java`, `kotlin` and `scala` the client's own map, a
+`protected` member in 4.x, is private, so a subclass reads `options()` as
+any caller does.
+
+A context's options follow. Only the SDK assigns them in `kotlin`,
+`csharp` and `swift`, and in `ocaml` the field is immutable. In `rust` and
+`cpp` they are the SDK's own, and a hook reads a copy with `ctx.options()`
+in `rust` and `ctx->options()` in `cpp`. The root context holds a copy of
+the options in `go`, `py`, `rb`, `perl`, `lua`, `clojure` and `c`, where
+4.x gave it the map the client reads, so a write into the root context's
+options no longer reaches a request. In `py`, `rb`, `perl`, `lua` and
+`clojure` the root context refuses a new map as well.
+
+### Expect two values to read as the default
+
+Two option values that some targets took literally in 4.x read as the
+option's default in 5.0.0, as they do in `ts`:
+
+- An empty `feature.idempotency.header` names the default header,
+  `Idempotency-Key`. In 4.x the `idempotency` feature of `rb`, `perl`,
+  `lua`, `clojure` and `ocaml` sent the key under an empty name. The check
+  the `retry` feature makes before it sends a streamed write again looked
+  for an empty name in `rb`, `php`, `perl`, `lua`, `java`, `kotlin`,
+  `rust`, `zig` and `ocaml`, so it never retried that write.
+- A `limit.buffer` that is not a whole number reads as unset, so the
+  default of 16 MiB applies. In 4.x `go` and `scala` cut it to a whole
+  number where they read a caller's stream into memory before sending it,
+  and `java` and `kotlin` did so where they read a response body.
+
+### Change what a test expects
+
+A generated SDK's own tests are regenerated with it. A test of the
+project's own, and an application's, change where they build a client
+with a 4.x key, catch a 4.x message or error type, read the options
+through the accessor 4.x named, or rely on `test.active` sending live
+requests, as the preceding parts describe. A test that expected a client
+to take a credential option its scheme does not read expects
+`option_unused` now, and a `swift` test builds each client with `try`.
+Options that a project's `sdk-test-control.json` gives the live client
+under `test.client.options` take the 5.0.0 keys too.
+
+A message that names an option names it at its 5.0.0 key:
+
+- The ending a `401` or `403` adds to a `request_status` message names the
+  options the scheme reads: `the token option is not set` under a bearer
+  scheme, and `the username and password options are not set` under HTTP
+  Basic. 4.x named `apikey`, and `secret` beside it under HTTP Basic,
+  whatever the scheme.
+- `hmac_credential` and `hmac_secret` name `key.id` and `key.secret`, where
+  4.x named `apikey` and `secret`.
+- The `secrets` feature's exchange errors name `refresh`, `client.id` and
+  `client.secret`, where 4.x named `feature.secrets.exchange.refresh`,
+  `feature.secrets.exchange.clientid` and
+  `feature.secrets.exchange.clientsecret`.
+- The `binary` feature's errors name `feature.binary.digest.required` and
+  `feature.binary.size.max`, where 4.x named `requireDigest` and
+  `maxBytes`.
+
+The shared corpus names options by id. The corpus runners of `ts`, `js`,
+`go`, `py`, `rb`, `php`, `perl` and `java` translate a case's options to
+the SDK's keys before they build a client, and translate a key or form
+from 4.x as well, so a project's materialised `.sdk/test/test.json` from
+4.x runs unchanged.
+
+### Write each option as a record
+
+A project's model declares a client option as a record under
+`main: kit: option`, and 5.0.0 refuses what 4.x only warned about. Each
+refusal starts `sdkgen options:` and says what to write:
+
+- `main: kit: optspec` and `main: kit: optdoc`, read as records with the
+  `option-adopted` warning, are refused, naming the record to write for
+  each key.
+- A record whose default its type refuses, set under a map whose keys a
+  caller chooses, or at a path segment that is not a word, generated with
+  the `option-deferred` warning, is refused.
+- `required: true` on a credential record is refused. A project that
+  refuses a client made without its credential sets
+  `main: kit: config: auth: required: true`.
+
+A record that moves a credential is keyed by its 5.0.0 id. Under a bearer
+scheme, a 4.x record `apikey: { path: 'login.key' }` becomes
+`token: { path: 'login.key' }`.
+
+A record that moves an option lists each path a caller set it at before in
+`was`, or a client given the option there is not refused but ignored. A
+project's `was` takes the place of the base model's, so it names the base
+model's earlier paths as well as its own:
+
+```aontu
+# .sdk/model/sdk.aontu
+main: kit: option: token: { path: 'access.token', was: ['apikey', 'token'] }
+``` A record for an option the scheme does not
+read is switched off: a client given the option at its path is refused
+with `option_unused`, and generation warns with `credential-unused`.
+
+A project chooses which options a scheme reads with
+`main: kit: config: auth: bind`, which names an option for each slot of a
+scheme. An API that
+declares two key schemes, `ApiKeyHeader` and `ApiKeyQuery`, gets the
+options `apikeyheader` and `apikeyquery`; to keep `apikey` for the first:
+
+```aontu
+# .sdk/model/sdk.aontu
+main: kit: config: auth: bind: ApiKeyHeader: { key: 'apikey' }
+```
+
+A slot is `key` for an API key, `token` for a bearer token, `user` and
+`pass` for HTTP Basic, and `id` and `secret` for a signature. Generation
+warns with `credential-name` where a scheme's options take a number,
+because another option holds the name.
+
+### Port a target to the option table of sdkgen 5
+
+A target in a package, or one a project defines, reads its options through
+the table its `Schema` carries, and declares `provides: { option: 5 }`. A
+package that ships one raises `engines.sdkgen` in its manifest to
+`>=5.0.0`, and its `peerDependencies` and `devDependencies` ranges on
+`@voxgig/sdkgen` with it: `package update` raises a project's
+`@voxgig/sdkgen` only as far as the package's peer range asks, and the
+package's own tests run on the release its development range installs.
+`package check` reports a target that declares another table as the error
+`target-option-contract`.
+
+What a port changes, beside the keys the preceding parts list:
+
+- `clientOptions(model)` gives the rows of `optionDocs(model)`. A
+  component that printed a row's `kind` reads its `type`.
+- `credentialIds(model)` lists the active options the primary scheme
+  binds, in slot order, and leaves out any the model retires. A component
+  that printed `apikey` or `password` reads the ids there, and their keys
+  through `optionPath` or `optionPairs`. A component that needs one slot,
+  such as Basic's user or a signing key's id, reads it from the scheme's
+  `slot` map, not from a position in that list.
+- `optionPath(model, 'apikey')`, `optionPath(model, 'password')` and
+  `optionPairs` name an option only where the model has an active record
+  by that id. The 4.x ids do not read as the primary scheme's slots, so a
+  component reads the scheme's own ids.
+- `configOptions(model)` holds `server.variable` where it held `server`,
+  `auth` with `prefix` and `name` alone, and no `entity`. The generated
+  config, the `def` that `configDefinition(model)` returns, lists under
+  `schemes` every declared scheme, or the implicit one, with its `kind`
+  (`apikey`, `bearer`, `basic` or `hmac`, where 4.x wrote `key` for the
+  first two) and the option each slot reads, under `slot`. The primary
+  scheme's map is also the `slot` of the `auth` fact.
+- The `secrets` feature's exchange takes `client.id`, `client.secret`,
+  `client.scope` and `refresh` as client options. The feature's source
+  reads each at its own key, such as `exchange.clientid`: the table's
+  entry carries the feature and that key, under `feature` and `key`.
+- Each entry of the table may carry `earlier`: a form at a path that the
+  constructor refuses with that entry's `code` and `text`, before the
+  entry's `was` paths and its retirement.
+- An inactive entry may carry `unused`, the reason a credential no scheme
+  reads is refused with `option_unused`, at its path and at its `was`
+  paths. A path an active entry lists in its own `was` is refused as moved
+  instead, so the moved refusal reads `was` from active entries alone.
+
+- The accessor that returns a copy of a client's options is `options`, in
+  the language's own form, as `ts` names it. `optionsMap`, `options_map`,
+  `OptionsMap`, `sdk_options_map` and `client_options_map` are gone, with
+  no alias.
+
+The constructor raises the first refusal it meets, in the order `ts`
+checks them, so every target refuses the same options with the same code:
+
+1. An option the table refuses: a former form with its entry's code, a
+   former path as `option_moved`, a retired option as `option_retired`,
+   and a credential no scheme reads as `option_unused`. Where several
+   apply, the one at the deepest path wins, and at one depth the entry
+   that comes first in the table.
+2. The scheme the caller or the named server chooses: `scheme_ambiguous`,
+   `scheme_unknown` and `scheme_placement`.
+3. The options against their specification: `options_invalid`.
+4. A required option left unset, outside test mode: `option_required`.
+5. A server the caller names that the API does not declare:
+   `server_unknown`. Then a server variable with no value, outside test
+   mode: `server_var_required`.
+6. An active feature the SDK neither generates nor carries in `extend`:
+   `feature_unknown`.
+7. A credential the project requires, unless auth is off, the client is
+   in test mode or its `secrets` feature is active: `auth_required`.
+8. A signing scheme whose `hmac` feature is not active, outside test
+   mode: `hmac_inactive`.
+
+A signing scheme's slots are `key.id` and `key.secret`, and the `hmac`
+feature computes the signature on each request. A consumer target that
+hands credentials to the SDK passes those two options. One that writes
+requests of its own, such as a Postman collection, cannot sign them
+without a script of its own.
+
+A package's tests that set `apikey` on a model that declares no scheme,
+and configures none, fail at construction with `option_unused`. Such a
+test sets no credential, or declares the scheme it means to test.
+
+The `ts` target is the archetype: its `OptionUtility` and
+`MakeOptionsUtility` templates and its `PrepareAuth_ts` component read the
+table as a port does.
+
+### Delete the `rust` entity tests left under `tests/`
+
+A `rust` SDK first generated before 4.75.0 can still hold an entity's
+`tests/<entity>_entity_test.rs` and `tests/<entity>_direct_test.rs` beside
+`tests/entity/`, where a regeneration left them. Cargo builds each as a test
+target of its own, so a test they hold that 5.0.0 no longer supports fails
+`cargo test`. `doctor` reports each as superseded, and `doctor prune`
+deletes them, as [Leftover output and model files](#leftover-output-and-model-files)
+describes.
+
+### Know which generated files change in 5.0.0
+
+| Target | File | What changes |
+| --- | --- | --- |
+| `ts` | `src/utility/OptionUtility.ts` | Refuses an option at a key it has left, of a type it no longer takes, retired, or a credential no scheme reads, and reads a scheme's options by slot (`authScheme`, `slotId`, `slotOption`). |
+| `ts` | `src/utility/MakeOptionsUtility.ts` | Refuses before it validates, raises `options_invalid` and `server_var_required` as the SDK's error, switches the `test` feature on with `test.active`, merges a feature's maps at every depth, reads `server.name` and `server.variable`, and places a chosen scheme's options. |
+| `ts` | `src/utility/CleanUtility.ts` | Reads `clean.keys` and `clean.values` as lists, and `clean.hint` and `clean.min` as integers. |
+| `ts` | `src/utility/PrepareAuthUtility.ts` | Places the credential of the client's scheme from the options its slots read, and switches auth off with `auth.active`. |
+| `ts` | `src/Config.ts` | Holds `server.variable`, `auth` with `prefix` and `name`, no `entity`, and each scheme's `kind` and `slot`. |
+| `ts` | `src/types.ts` | `OptionEntry` gains `earlier`, of the new type `OptionEarlier`, and `unused`. |
+| `ts` | `src/feature/secrets/SecretsFeature.ts` | Asks for the credential by its option's id, and reads `client.id`, `client.secret`, `client.scope` and `refresh`. |
+| `ts` | `src/feature/hmac/HmacFeature.ts` | Reads `key.id` and `key.secret`. |
+| `ts` | `src/feature/binary/BinaryFeature.ts` and `plugin/resume/ResumePlugin.ts` | Name `feature.binary.size.max` and `feature.binary.digest.required` in their errors. |
+| `ts` | `README.md` and `REFERENCE.md` | Examples and tables name each option at its 5.0.0 key. |
+| `ts` | The tests under `test/` | Set each option at its 5.0.0 key, test the refusals, and translate a corpus case's options to the SDK's keys. |
+| `js` | The files of the same names under `src/` and `test/`, as `.js` | The same as in `ts`. |
+| `go` | `core/option.go`, `core/types.go` and `utility/make_options.go` | The same as `OptionUtility.ts`, `types.ts` and `MakeOptionsUtility.ts` in `ts`. |
+| `go` | `core/<name>_sdk.go` | `OptionsMap()` becomes `Options()`, and the root context holds a copy of the options. |
+| `go` | `utility/clean.go`, `utility/prepare_auth.go`, `utility/media.go`, the generated config, the `secrets`, `hmac` and `binary` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `test/` | The same as in `ts`; `utility/media.go` reads a `limit.buffer` that is not a whole number as unset. |
+| `py` | `<name>_sdk/utility/option.py` and `<name>_sdk/utility/make_options.py` | The same as `OptionUtility.ts` and `MakeOptionsUtility.ts` in `ts`. |
+| `py` | `<name>_sdk/__init__.py` and `<name>_sdk/core/context.py` | `options_map()` is gone, and `options` is a property with no setter, copied at each read; the root context holds a copy and refuses a new map. |
+| `py` | `<name>_sdk/utility/clean.py`, `<name>_sdk/utility/prepare_auth.py`, the generated config, the `secrets`, `hmac` and `binary` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `test/` | The same as in `ts`. |
+| `rb` | `utility/option.rb` and `utility/make_options.rb` | The same as in `py`. |
+| `rb` | `<Name>_sdk.rb`, `core/context.rb` and `core/helpers.rb` | `options_map` is gone, and `options` is a method that returns a copy, with no writer; the root context holds a copy and refuses a new map with `FrozenError`. |
+| `rb` | `utility/clean.rb`, `utility/prepare_auth.rb`, `utility/transfer.rb`, the generated config, the `secrets`, `hmac`, `binary` and `idempotency` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `test/` | The same as in `ts`; `utility/transfer.rb` and the `idempotency` feature read an empty idempotency header as `Idempotency-Key`. |
+| `php` | `utility/Option.php` and `utility/MakeOptions.php` | The same as in `py`. |
+| `php` | `<name>_sdk.php` | `options_map()` is gone, `$options` is a `readonly` property, and `test()` keeps a feature given in `extend`. |
+| `php` | `utility/Clean.php`, `utility/PrepareAuth.php`, `utility/Transfer.php`, the generated config, the `secrets`, `hmac` and `binary` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `test/` | The same as in `ts`; `utility/Transfer.php` reads an empty idempotency header as `Idempotency-Key`. |
+| `perl` | `utility/option.pm` and `utility/make_options.pm` | The same as in `py`. |
+| `perl` | `lib/<Name>SDK.pm` and `core/context.pm` | `options_map` becomes `options`, `$client->{options}` is a read-only copy, and the root context holds a copy and refuses a new map. |
+| `perl` | `utility/clean.pm`, `utility/prepare_auth.pm`, `utility/transfer.pm`, the generated config, the `secrets`, `hmac`, `binary` and `idempotency` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `t/` | The same as in `rb`. |
+| `lua` | `utility/option.lua` and `utility/make_options.lua` | The same as in `py`. |
+| `lua` | `<name>_sdk.lua` and `core/context.lua` | `client:options_map()` is gone, `client:options()` returns a copy, and assigning `client.options` raises an error; the root context holds a copy and refuses a new map. |
+| `lua` | `utility/clean.lua`, `utility/prepare_auth.lua`, `utility/transfer.lua`, the generated config, the `secrets`, `hmac`, `binary` and `idempotency` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `test/` | The same as in `rb`. |
+| `clojure` | `src/sdk/option.clj` and `src/sdk/make_options.clj` | The same as in `py`; a `station` feature goes just after `test`, as in `ts`. |
+| `clojure` | `src/sdk/client.clj`, `src/sdk/api.clj` and `src/sdk/core.clj` | `options-map` becomes `options` in `sdk.client` and `sdk.api`, and `client-options-map` becomes `client-options` in `sdk.core`; `(:options client)` and the root context's options refuse a change, and a feature given in `extend` is added only where it is active, in the place `ts` gives it. |
+| `clojure` | `src/sdk/prepare_auth.clj`, `src/sdk/features.clj`, `feature/secrets/sdk/feature/secrets.clj`, the generated config, the other files under `src/sdk/` that read an option, `README.md`, `REFERENCE.md` and the tests under `test/` | The same as in `ts`, but for the `binary` feature, which does not change; `src/sdk/features.clj` reads an empty idempotency header as `Idempotency-Key`. |
+| `java` | `utility/Option.java`, `core/OptionEntry.java` and `utility/MakeOptions.java` | The same as in `go`. |
+| `java` | `core/SdkClient.java` | `optionsMap()` becomes `options()`, and the client's own map is private. |
+| `java` | `utility/Clean.java`, `utility/PrepareAuth.java`, `utility/Transfer.java`, `utility/codec/RawCodec.java`, the generated config, the `secrets`, `hmac` and `binary` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `test/` | The same as in `ts`; `utility/Transfer.java` reads an empty idempotency header as `Idempotency-Key`, and `utility/codec/RawCodec.java` reads a `limit.buffer` that is not a whole number as unset. |
+| `kotlin` | `utility/Option.kt`, `core/OptionEntry.kt` and `utility/MakeOptions.kt` | The same as in `go`. |
+| `kotlin` | `core/SdkClient.kt` and `core/Context.kt` | `optionsMap()` becomes `options()`, the client's own map is private, and only the SDK assigns a context's `options`. |
+| `kotlin` | `utility/Clean.kt`, `utility/PrepareAuth.kt`, `utility/Transfer.kt`, `utility/codec/RawCodec.kt`, the generated config, the `secrets`, `hmac` and `binary` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `test/` | The same as in `java`. |
+| `scala` | `utility/Option.scala`, `core/Types.scala` and `utility/MakeOptions.scala` | The same as in `go`. |
+| `scala` | `core/SdkClient.scala` | `optionsMap()` becomes `options()`, and the client's own map is private. |
+| `scala` | `utility/Misc.scala`, `utility/PrepareAuth.scala`, `utility/Media.scala`, the generated config, the `secrets`, `hmac` and `binary` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `sdktest/` | The same as in `ts`; `utility/Media.scala` reads a `limit.buffer` that is not a whole number as unset. |
+| `csharp` | `utility/Option.cs`, `core/Types.cs` and `utility/MakeOptions.cs` | The same as in `go`. |
+| `csharp` | `core/<Name>SDK.cs` and `core/Context.cs` | `OptionsMap()` becomes `Options()`, and only the SDK assigns a context's `Options`. |
+| `csharp` | `<Name>SDK.csproj` | Lets the test project, `<Name>SDKTest`, reach the SDK's internal members. |
+| `csharp` | `utility/Clean.cs`, `utility/PrepareAuth.cs`, the generated config, the `secrets`, `hmac` and `binary` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `test/` | The same as in `ts`. |
+| `swift` | `Sources/<Name>Sdk/utility/Option.swift`, `core/Types.swift` and `utility/MakeOptions.swift` | The same as in `go`, raising each refusal where 4.x ended the process. |
+| `swift` | `Sources/<Name>Sdk/core/<Name>SDK.swift`, `core/Context.swift` and `core/Utility.swift` | `init` and `testSDK` throw, `optionsMap()` becomes `options()`, only the SDK assigns a context's `options`, and `utility.makeOptions` throws. |
+| `swift` | `Sources/<Name>Sdk/utility/ResultUtil.swift`, `utility/PrepareAuth.swift`, the generated config, the `secrets`, `hmac` and `binary` features, the other files under `utility/` and `feature/` that read an option, `README.md`, `REFERENCE.md` and the tests under `Tests/` | The same as in `ts`, with `try` where an example or a test builds a client. |
+| `rust` | `utility/option.rs` and `utility/make_options.rs` | The same as in `go`. |
+| `rust` | `core/sdk.rs` and `core/context.rs` | `options_map()` becomes `options()`, and a context's `options` field is the SDK's own, read through `options()`. |
+| `rust` | `utility/clean.rs`, `utility/prepare_auth.rs`, `utility/transfer.rs`, the generated config, the `secrets`, `hmac` and `binary` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `tests/` | The same as in `ts`; `utility/transfer.rs` reads an empty idempotency header as `Idempotency-Key`. |
+| `c` | `utility/option.c` and `utility/make_options.c` | The same as in `go`; an invalid option's message no longer starts `invalid options: `. |
+| `c` | `core/client.c`, `core/sdk.h` and `core/utility.c` | `sdk_options_map` becomes `sdk_options`, `client->options` is gone, the root context holds a copy of the options, and `OptionEntry` gains `earlier`, of the new type `OptionEarlier`, and `unused`. |
+| `c` | `utility/clean.c`, `utility/prepare_auth.c`, the generated config, the `secrets`, `hmac` and `binary` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `tests/` | The same as in `ts`. |
+| `cpp` | `utility/option.hpp`, `utility/option.cpp` and `utility/make_options.cpp` | The same as in `go`; an invalid option's message no longer starts `<Name>SDK: invalid options: `. |
+| `cpp` | `core/types.hpp` | The client's member `options` and a context's become the method `options()`, which returns a copy, `optionsMap()` is gone, and `OptionEntry` gains `earlier`, of the new type `OptionEarlier`, and `unused`. |
+| `cpp` | `utility/clean.cpp`, `utility/prepare_auth.cpp`, the generated config, the `secrets`, `hmac` and `binary` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `test/` | The same as in `ts`. |
+| `zig` | `utility/option.zig` and `utility/make_options.zig` | The same as in `go`. Each name an allow list holds is trimmed before it is compared, as in `ts`, where 4.x trimmed each name of the comma string it split. |
+| `zig` | `core/sdk.zig` | `options_map()` becomes `options()`, the field `options` is gone, and `new` and `new_with` take `options_in`. |
+| `zig` | `core/prepare_auth.zig`, `core/helpers.zig`, `core/transfer.zig`, the generated config, the `secrets`, `hmac` and `binary` features, the other files under `core/` and `feature/` that read an option, `README.md`, `REFERENCE.md` and the tests under `test/` | The same as in `ts`; `core/transfer.zig` reads an empty idempotency header as `Idempotency-Key`. |
+| `ocaml` | `sdk_option.ml`, `sdk_make_options.ml` and `sdk_types.ml` | The same as in `go`; the client drops `cl_options`, and a context's `c_options` is immutable. Each name an allow list holds is trimmed before it is compared, as in `ts`, where 4.x trimmed each name of the comma string it split. |
+| `ocaml` | `sdk_helpers.ml` | `client_options_map` becomes `client_options`. |
+| `ocaml` | `sdk_clean.ml`, `sdk_prepare_auth.ml`, `sdk_features.ml`, the generated config, the `secrets`, `hmac` and `binary` features, the other files that read an option, `README.md`, `REFERENCE.md` and the tests under `test/` | The same as in `ts`; `sdk_features.ml` reads an empty idempotency header as `Idempotency-Key`. |
+| `elixir` | `lib/<name>/option.ex` and `lib/<name>/make_options.ex` | The same as in `go`. |
+| `elixir` | `lib/<name>.ex` and `lib/<name>/helpers.ex` | `options_map/1` becomes `options/1`, `Helpers.opts_map/1` is gone, and the client holds no `"options"` key. |
+| `elixir` | `lib/<name>/clean.ex`, `lib/<name>/prepare_auth.ex`, the generated config, the `secrets`, `hmac` and `binary` features, the other files under `lib/<name>/` that read an option, `README.md`, `REFERENCE.md` and the tests under `test/` | The same as in `ts`. |
+| `go-cli`, `go-mcp` | `main.go` and `README.md` | `<NAME>_APIKEY` and `<NAME>_SECRET` set the options the scheme reads, such as `token` under a bearer scheme, where they set `apikey` and `password`. |
+| `py-data` | `<name>_data/__init__.py` | The `token` and `secret` arguments of `data()` set the options the scheme reads, where they set `apikey` and `password`, and its documentation switches auth off with `auth.active`. |
+
+The generated schema of every target changes as well: an option's entry
+carries `earlier` and `unused`, as the
+[port](#port-a-target-to-the-option-table-of-sdkgen-5) describes. In
+`java`, the constructor of the record `OptionEntry` takes both, `unused`
+after `retired` and `earlier` after `dflt`. The refusal a client finds
+before it validates holds its code, the path and the words that follow:
+`refusedOption` in `ts` returns `code`, `at` and `text`, where it returned
+`entry`, `at` and `moved`, and the `OptionRefusal` that `RefusedOption`
+returns in `go` holds `Code`, `At` and `Text`, where it held `Entry`, `At`
+and `Moved`.
 
 ## Constructors in Go, Rust, Zig and C return an error
 

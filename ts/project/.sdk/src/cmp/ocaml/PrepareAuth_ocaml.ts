@@ -30,7 +30,7 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const prefix = authFact.prefix
 
   const schemes = fact(model.main[KIT], 'schemes')
-  const basic = authFact.basic || schemes.some((s: any) => 'basic' === s.kind)
+  const basic = 'basic' === authFact.kind || schemes.some((s: any) => 'basic' === s.kind)
   const signed = schemes.some((s: any) => 'hmac' === s.kind)
   const active = !authFact.suppressed
 
@@ -160,29 +160,29 @@ let prepare_auth_util (ctx : ctx) : (spec option * sdk_error option) =
     (Some spec, None)
   | Some spec ->
     let headers = spec.sp_headers in
-    (match opt ctx "auth" with
-     (* \`auth: null\` is the documented suppression, and a public API that
-      * needs no auth omits the block entirely. Both land here. *)
-     | Noval | Null ->
+    (match auth_off ctx with
+     | true ->
        ignore (delprop headers (Str cred_name));
        credential_mark ctx false;
        (Some spec, None)
-${signedArm(spec, 'ignore (delprop headers (Str cred_name))')}     | _ ->
+${signedArm(spec, 'ignore (delprop headers (Str cred_name))')}     | false ->
        let name = auth_name ctx in
        (* A credential left under the declared name would travel beside the renamed one. *)
        if name <> cred_name then ignore (delprop headers (Str cred_name));
-       let apikey = opt ctx "apikey" in
-       let no_apikey = blank apikey in
-${spec.basic ? BASIC : ''}       if no_apikey then
+       let scheme = Sdk_option.scheme ctx in
+       let kind = text (getp scheme "kind") in
+       let cred = credential ctx scheme (token_slot kind) in
+       let no_cred = blank cred in
+${spec.basic ? BASIC : ''}       if no_cred then
          ignore (delprop headers (Str name))
        else begin
          let auth_prefix = text (opt ctx "auth.prefix") in
-         let apikey_val = text apikey in
+         let cred_val = text cred in
          (* Empty prefix (a raw apiKey credential) must not add a leading space. *)
-         let authval = if auth_prefix <> "" then auth_prefix ^ " " ^ apikey_val else apikey_val in
+         let authval = if auth_prefix <> "" then auth_prefix ^ " " ^ cred_val else cred_val in
          setp headers name (Str authval)
        end;
-       credential_mark ctx (not no_apikey);
+       credential_mark ctx (not no_cred);
        (Some spec, None))
 `
 }
@@ -199,28 +199,28 @@ let prepare_auth_util (ctx : ctx) : (spec option * sdk_error option) =
   | None -> (None, Some (ctx_make_error ctx "auth_no_spec" "Expected context spec property to be defined."))
   | Some spec ->
     let query = spec.sp_query in
-    (match opt ctx "auth" with
-     (* \`auth: null\` is the documented suppression, and a public API that
-      * needs no auth omits the block entirely. Both land here. *)
-     | Noval | Null ->
+    (match auth_off ctx with
+     | true ->
        ignore (delprop query (Str cred_name));
        credential_mark ctx false;
        (Some spec, None)
-${signedArm(spec, 'ignore (delprop query (Str cred_name))')}     | _ ->
+${signedArm(spec, 'ignore (delprop query (Str cred_name))')}     | false ->
        let name = auth_name ctx in
        (* A credential left under the declared name would travel beside the renamed one. *)
        if name <> cred_name then ignore (delprop query (Str cred_name));
-       let apikey = opt ctx "apikey" in
-       let no_apikey = blank apikey in
-       if no_apikey then
+       let scheme = Sdk_option.scheme ctx in
+       let kind = text (getp scheme "kind") in
+       let cred = credential ctx scheme (token_slot kind) in
+       let no_cred = blank cred in
+       if no_cred then
          ignore (delprop query (Str name))
        else begin
          (* NO PREFIX IN A QUERY STRING. \`?${spec.name}=Bearer%20abc\` is not a
           * thing any API reads: the prefix is a header-value convention, so
           * it is dropped here deliberately rather than concatenated. *)
-         setp query name (Str (text apikey))
+         setp query name (Str (text cred))
        end;
-       credential_mark ctx (not no_apikey);
+       credential_mark ctx (not no_cred);
        (Some spec, None))
 `
 }
@@ -244,27 +244,27 @@ let prepare_auth_util (ctx : ctx) : (spec option * sdk_error option) =
   | None -> (None, Some (ctx_make_error ctx "auth_no_spec" "Expected context spec property to be defined."))
   | Some spec ->
     let headers = spec.sp_headers in
-    (match opt ctx "auth" with
-     (* \`auth: null\` is the documented suppression, and a public API that
-      * needs no auth omits the block entirely. Both land here. *)
-     | Noval | Null ->
+    (match auth_off ctx with
+     | true ->
        cookie_set headers cred_name None;
        credential_mark ctx false;
        (Some spec, None)
-${signedArm(spec, 'cookie_set headers cred_name None')}     | _ ->
+${signedArm(spec, 'cookie_set headers cred_name None')}     | false ->
        let name = auth_name ctx in
        (* A credential left under the declared name would travel beside the renamed one. *)
        if name <> cred_name then cookie_set headers cred_name None;
-       let apikey = opt ctx "apikey" in
-       let no_apikey = blank apikey in
-       if no_apikey then
+       let scheme = Sdk_option.scheme ctx in
+       let kind = text (getp scheme "kind") in
+       let cred = credential ctx scheme (token_slot kind) in
+       let no_cred = blank cred in
+       if no_cred then
          cookie_set headers name None
        else begin
          (* NO PREFIX IN A COOKIE either - a cookie carries a bare
           * \`name=value\` pair, not a header's scheme-prefixed credential. *)
-         cookie_set headers name (Some (text apikey))
+         cookie_set headers name (Some (text cred))
        end;
-       credential_mark ctx (not no_apikey);
+       credential_mark ctx (not no_cred);
        (Some spec, None))
 `
 }
@@ -294,7 +294,7 @@ let credential_mark (ctx : ctx) (sent : bool) : unit =
     let needs = match getp (Sdk_option.option ctx Sdk_option.derived_scheme) "needs" with
       | List r -> !r
       | _ -> (match getp ctx.c_config "needs" with List r -> !r | _ -> []) in
-    let off = match opt ctx "auth" with Noval | Null -> true | _ -> false in
+    let off = auth_off ctx in
     let unset = List.filter (fun need ->
         match Sdk_option.option_at ctx (match need with Str n -> n | _ -> "") with
         | Str s -> s = ""
@@ -313,6 +313,15 @@ let opt (ctx : ctx) (id : string) : value = Sdk_option.option ctx (Sdk_option.en
 let blank (v : value) : bool = match v with Noval | Null | Str "" -> true | _ -> false
 
 let text (v : value) : string = match v with Str s -> s | _ -> ""
+
+let auth_off (ctx : ctx) : bool = opt ctx "auth.active" = Bool false
+
+(* The option a scheme's slot binds. *)
+let credential (ctx : ctx) (scheme : value) (slot : string) : value =
+  match Sdk_option.slot_id ~name:slot scheme with Some id -> opt ctx id | None -> Noval
+
+(* The slot of a scheme that sends one token. *)
+let token_slot (kind : string) : string = if kind = "bearer" then "token" else "key"
 `
 
 // The client's `auth.name` option, when set, replaces the declared name; a
@@ -330,25 +339,27 @@ let auth_name (ctx : ctx) : string =
 
 // A signing scheme places no credential: the hmac feature signs each attempt.
 function signedArm(spec: AuthSpec, clear: string): string {
-  return !spec.signed ? '' : `     | _ when getp (Sdk_option.option ctx Sdk_option.derived_scheme) "kind" = Str "hmac" ->
+  return !spec.signed ? '' : `     | false when getp (Sdk_option.scheme ctx) "kind" = Str "hmac" ->
        ${clear}; (Some spec, None)
 `
 }
 
 
-const BASIC = `       if opt ctx "auth.basic" = Bool true then begin
+const BASIC = `       if kind = "basic" then begin
          (* True HTTP Basic Auth joins the two credentials, base64-encoded -
           * a single token in the header (the branch below) can never
           * authenticate against an API that actually checks
           * \`Authorization: Basic base64(user:pass)\`. The password may be
           * empty (RFC 7617): Lob, for one, documents the key as the user
           * with a blank password (\`curl -u key:\`). *)
-         let secret = opt ctx "password" in
-         if no_apikey then
+         let cred = credential ctx scheme "user" in
+         let no_cred = blank cred in
+         let secret = credential ctx scheme "pass" in
+         if no_cred then
            ignore (delprop headers (Str name))
          else begin
            let auth_prefix = text (opt ctx "auth.prefix") in
-           let joined = base64_encode (text apikey ^ ":" ^ text secret) in
+           let joined = base64_encode (text cred ^ ":" ^ text secret) in
            (* The joined, encoded pair is a wire form neither credential's
             * own registration covers. base64_encode is Sdk_helpers'. *)
            (cu ctx).u_clean_add ctx joined;

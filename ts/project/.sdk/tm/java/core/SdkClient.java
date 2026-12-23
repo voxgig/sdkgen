@@ -47,7 +47,7 @@ public abstract class SdkClient {
 
   public Signer signer;
 
-  protected Map<String, Object> options;
+  private final Map<String, Object> options;
   protected Utility utility;
   protected Context rootctx;
 
@@ -78,7 +78,7 @@ public abstract class SdkClient {
     }
 
     // A copy, as the context is the caller's to reach: the client reads its
-    // table, and optionsMap copies the map the table was read from.
+    // table, and options() copies the map the table was read from.
     this.rootctx.options = (Map<String, Object>) Struct.clone(this.options);
 
     // Add features in the resolved order (makeOptions puts an explicit list
@@ -160,7 +160,7 @@ public abstract class SdkClient {
     return Struct.getpath(config, List.of("feature", f.getName(), "transport"));
   }
 
-  public Map<String, Object> optionsMap() {
+  public Map<String, Object> options() {
     Object out = Struct.clone(this.options);
     if (out instanceof Map) {
       return (Map<String, Object>) out;
@@ -203,10 +203,10 @@ public abstract class SdkClient {
     method = method.toUpperCase(java.util.Locale.ROOT);
 
     if (!Option.allows(option(ctx, DERIVED.allowmethod), method)) {
-      Object allowMethod = option(ctx, OPTION.get("allow.method"));
+      String allowMethod = Option.allowText(option(ctx, OPTION.get("allow.method")));
       throw ctx.makeError("spec_method_allow",
           "Method \"" + method + "\" not allowed by SDK option " + Option.path("allow.method")
-              + " value: \"" + (allowMethod instanceof String ? allowMethod : "") + "\"");
+              + " value: \"" + allowMethod + "\"");
     }
 
     Map<String, Object> params =
@@ -272,13 +272,13 @@ public abstract class SdkClient {
   }
 
   private Map<String, Object> opDenied(String op) {
-    Object allow = option(this.rootctx, OPTION.get("allow.op"));
+    String allow = Option.allowText(option(this.rootctx, OPTION.get("allow.op")));
     Map<String, Object> out = new LinkedHashMap<>();
     out.put("ok", false);
     out.put("err", new SdkError(op + "_allow",
         "ProjectNameSDK: " + op + ": operation not allowed by"
         + " SDK option " + Option.path("allow.op") + " value: \""
-        + (allow instanceof String ? allow : "") + "\"", null));
+        + allow + "\"", null));
     return out;
   }
 

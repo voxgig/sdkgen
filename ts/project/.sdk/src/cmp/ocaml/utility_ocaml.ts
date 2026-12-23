@@ -4,7 +4,7 @@ import {
   walk,
 } from '@voxgig/struct'
 
-import { sdkName, canonScalarKey, requiredItems, envName, fact, optionPairs, serverVariableOption } from '@voxgig/sdkgen'
+import { sdkName, canonScalarKey, credentialIds, requiredItems, envName, fact, optionPairs, serverVariableOption } from '@voxgig/sdkgen'
 import type { OptionPairs } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
@@ -174,9 +174,10 @@ function ocamlOptions(pairs: OptionPairs, indent?: string): string {
 function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
   const env = (name: string) => `Str (Sys.getenv "${envName(model)}_${name}")`
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const [credId, secretId] = credentialIds(model)
   const pairs = optionPairs(model, [
-    ...(showKey ? [['apikey', env('APIKEY')] as [string, any]] : []),
-    ...(showSecret ? [['password', env('SECRET')] as [string, any]] : []),
+    ...(showKey && null != credId ? [[credId, env('APIKEY')] as [string, any]] : []),
+    ...(showSecret && null != secretId ? [[secretId, env('SECRET')] as [string, any]] : []),
     ...(0 === svars.length ? [] : [[serverVariableOption(model),
       svars.map((v: any) => [v.name, `Str "<${v.name}>"`])] as [string, any]]),
   ])

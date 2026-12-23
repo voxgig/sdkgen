@@ -52,19 +52,20 @@ defmodule ProjectName.Feature.Hmac do
 
   # The chosen scheme's format; none where the client authenticates some other way.
   def signing_format(ctx) do
-    scheme = O.option(ctx, O.derived("scheme"))
-
-    if O.option(ctx, O.entry("auth")) != nil and S.ismap(scheme) and S.getprop(scheme, "kind") == "hmac",
-      do: S.getprop(scheme, "hmac"),
-      else: nil
+    scheme = O.scheme(ctx)
+    if S.ismap(scheme) and S.getprop(scheme, "kind") == "hmac", do: S.getprop(scheme, "hmac"), else: nil
   end
+
+  # Where a caller sets the option a slot of the scheme reads.
+  defp slot_path(scheme, slot), do: O.path(O.slot_id(scheme, slot) || slot)
 
   defp sign(f, ctx, url, fetchdef) do
     format = S.getprop(f, "format")
     testmode = O.option(ctx, O.derived("testmode")) == true
+    scheme = O.scheme(ctx)
     held = held(f)
-    id = if filled?(held), do: held, else: str(O.option(ctx, O.entry("apikey")))
-    secret = str(O.option(ctx, O.entry("password")))
+    id = if filled?(held), do: held, else: str(O.slot_option(ctx, scheme, "id"))
+    secret = str(O.slot_option(ctx, scheme, "secret"))
     sign_parts = list(S.getprop(format, "sign"))
     value_parts = list(S.getprop(format, "value"))
     hashed = "bodyhash" in sign_parts or "bodyhash" in value_parts
@@ -75,11 +76,11 @@ defmodule ProjectName.Feature.Hmac do
 
       "" == id or "" == secret ->
         refuse(f, ctx, "hmac_credential",
-          "the hmac scheme signs with the #{O.path("apikey")} and #{O.path("password")} options, and " <>
-            if("" != id, do: O.path("password"), else: O.path("apikey")) <> " is not set")
+          "the hmac scheme signs with the #{slot_path(scheme, "id")} and #{slot_path(scheme, "secret")} " <>
+            "options, and " <> slot_path(scheme, if("" != id, do: "secret", else: "id")) <> " is not set")
 
       nil == key_bytes(secret, S.getprop(format, "decode")) ->
-        refuse(f, ctx, "hmac_secret", "the #{O.path("password")} option is not #{S.getprop(format, "decode")}")
+        refuse(f, ctx, "hmac_secret", "the #{slot_path(scheme, "secret")} option is not #{S.getprop(format, "decode")}")
 
       hashed and is_atom(body_bytes(ctx, fetchdef)) ->
         refuse(f, ctx, "hmac_body",

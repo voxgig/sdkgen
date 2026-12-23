@@ -63,9 +63,10 @@ function clientNeeds(model: any): OptionPairs {
   const auth = fact(model.main[KIT], 'auth')
   const key = fact(model.main[KIT], 'quick').top.key
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const [first, second] = Object.values(auth.slot ?? {}) as string[]
   return optionPairs(model, [
-    ...(key ? [['apikey', '...'] as [string, any]] : []),
-    ...(key && auth.secret ? [['password', '...'] as [string, any]] : []),
+    ...(key && null != first ? [[first, '...'] as [string, any]] : []),
+    ...(key && auth.secret && null != second ? [[second, '...'] as [string, any]] : []),
     ...(0 === svars.length ? [] :
       [[serverVariableOption(model), svars.map((v: any) => [v.name, '...'])] as [string, any]]),
   ])

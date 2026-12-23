@@ -145,6 +145,9 @@ describe('secret redaction coverage is honest', () => {
 })
 
 
+const DEBUG_CAPTURE = /onEntry.*debug|\bsink\b\W+\w+(?:\.\w+)*\([^)]*debug|\bsink\b\W+\(\w+[^)]*debug/
+
+
 // A debug trace copies the spec and the fetch definition into its entry, so
 // each debug feature records it on the entry it cleans, and the sweep, which
 // is what proves nothing leaks, runs with the trace on. The fetch definition's
@@ -177,7 +180,7 @@ describe('the debug trace is recorded and swept', () => {
     test(row.target + ': the canary sweep turns the debug trace on', () => {
       const lines = Fs.readFileSync(Path.join(CMP, row.target, 'TestClean_' + row.target + '.ts'),
         'utf8').split('\n')
-      const at = lines.findIndex((line: string) => /onEntry.*debug/.test(line))
+      const at = lines.findIndex((line: string) => DEBUG_CAPTURE.test(line))
       ok(0 <= at, row.target + ': the sweep never captures the debug feature\'s entries')
       ok(/\btrace\b/.test(lines.slice(at - 1, at + 3).join('\n')),
         row.target + ': the sweep runs the debug feature without its trace')

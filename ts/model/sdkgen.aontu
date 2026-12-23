@@ -95,7 +95,9 @@ main: kit: target: &: {
   ext: string
   comment: line: string
 
-  provides: &: boolean
+  # A tag, or the version of what it names: `option: 5` is the option table
+  # of sdkgen 5.
+  provides: &: boolean | integer
 
   base:     *'' | string
   origname: *'' | string
@@ -227,10 +229,19 @@ main: kit: feature: &: {
   }
 
   # Keyed by the option's key in `config`: its canonical name, where that
-  # differs from the key, and one line on what it does.
+  # differs from the key, and one line on what it does. A key whose value a
+  # client option holds names that option, and has no record of its own.
   option: &: {
     name: **'' | string
     desc: **'' | string
+    option: **'' | string
+    # As a record's, with `at` the key, in the feature, of the map it was.
+    retyped: {
+      at: **'' | string
+      from: **'' | string
+      was: **'' | string
+      form: **'' | string
+    }
   }
   option: active: desc: *'Whether the feature is on.' | string
 
@@ -304,6 +315,14 @@ main: kit: option: &: {
   # Why a record that is off is off, for the error that refuses a caller who sets it.
   reason: **'' | string
 
+  # A value of the option's former type, refused before validation: its JSON
+  # type, an example of it, and the same value in the option's type.
+  retyped: {
+    from: **'' | string
+    was: **'' | string
+    form: **'' | string
+  }
+
   # The description where the project requires the credential, in place of `desc`.
   when: required: desc: **'' | string
 }
@@ -311,7 +330,9 @@ main: kit: option: &: {
 
 main: kit: option: {
 
-  # '' is the documented "not supplied" value of a credential.
+  # The credentials, one record per slot of each kind of scheme. The fact pass
+  # switches off each one no scheme, binding or feature of the SDK uses. '' is
+  # the documented "not supplied" value of a credential.
   apikey: {
     default: *'' | top
     secret: *true | boolean
@@ -319,92 +340,85 @@ main: kit: option: {
     desc: *'The API key the client authenticates with.' | string
   }
   token: {
-    active: *false | boolean
-    path: *'apikey' | string
+    was: *['apikey'] | [&: string]
     default: *'' | top
     secret: *true | boolean
     group: *'credential' | string
     desc: *'The bearer token the client authenticates with.' | string
   }
   username: {
-    active: *false | boolean
-    path: *'apikey' | string
+    was: *['apikey'] | [&: string]
     default: *'' | top
     secret: *true | boolean
     group: *'credential' | string
     desc: *'The user name sent as an HTTP Basic credential.' | string
   }
   password: {
-    path: *'secret' | string
+    was: *['secret'] | [&: string]
     default: *'' | top
     secret: *true | boolean
     group: *'credential' | string
-    desc: *'The API secret: the password sent with the API key as an HTTP Basic credential, or the key a signing scheme signs each request with.' | string
+    desc: *'The password sent with the user name as an HTTP Basic credential.' | string
   }
   'client.id': {
-    active: *false | boolean
-    path: *'feature.secrets.exchange.clientid' | string
+    was: *['feature.secrets.exchange.clientid'] | [&: string]
     default: *'' | top
+    secret: *true | boolean
     group: *'credential' | string
     desc: *'The client id an OAuth2 token exchange sends.' | string
   }
   'client.secret': {
-    active: *false | boolean
-    path: *'feature.secrets.exchange.clientsecret' | string
+    was: *['feature.secrets.exchange.clientsecret'] | [&: string]
     default: *'' | top
     secret: *true | boolean
     group: *'credential' | string
     desc: *'The client secret an OAuth2 token exchange sends.' | string
   }
   'client.scope': {
-    active: *false | boolean
-    path: *'feature.secrets.exchange.scope' | string
+    was: *['feature.secrets.exchange.scope'] | [&: string]
     default: *'' | top
     group: *'credential' | string
     desc: *'The scope an OAuth2 token exchange asks for.' | string
   }
   refresh: {
-    active: *false | boolean
-    path: *'feature.secrets.exchange.refresh' | string
+    was: *['feature.secrets.exchange.refresh'] | [&: string]
     default: *'' | top
     secret: *true | boolean
     group: *'credential' | string
     desc: *'The refresh token an OAuth2 token exchange sends.' | string
   }
   'key.id': {
-    active: *false | boolean
-    path: *'apikey' | string
+    was: *['apikey'] | [&: string]
     default: *'' | top
+    secret: *true | boolean
     group: *'credential' | string
     desc: *'The id of the key a request is signed with.' | string
   }
   'key.secret': {
-    active: *false | boolean
-    path: *'secret' | string
+    was: *['secret'] | [&: string]
     default: *'' | top
     secret: *true | boolean
     group: *'credential' | string
     desc: *'The secret a request is signed with.' | string
   }
 
-  # A map record holds the records under its path. A client restores a
-  # caller's `auth: null` after validate, which would refill it from these.
+  # A map record holds the records under its path.
   auth: {
     type: *{} | top
     group: *'auth' | string
-    desc: *'How the client sends its credential, set key by key in the rows that follow it. Null sends no credential, even where one is set.' | string
-    when: required: desc: *'How the client sends its credential, set key by key in the rows that follow it. Null sends no credential, so a client that calls only endpoints needing none is created without one.' | string
+    desc: *'How the client sends its credential, set key by key in the rows that follow it.' | string
+    retyped: { from: *'null' | string, was: *'null' | string, form: *'{ active: false }' | string }
   }
   'auth.active': {
-    active: *false | boolean
     default: *true | top
     group: *'auth' | string
-    desc: *'Whether the client sends its credential.' | string
+    desc: *'Whether the client sends its credential. False sends none, even where one is set.' | string
+    when: required: desc: *'Whether the client sends its credential. False sends none, so a client that calls only endpoints needing none is created without one.' | string
   }
   'auth.scheme': {
     default: *'' | top
     group: *'auth' | string
-    desc: *'The security scheme the client authenticates with, by the name the API declares or by a kind only one scheme has: basic, key or hmac. Empty is the scheme of the server the client uses, else the API\'s own.' | string
+    desc: *"The security scheme the client authenticates with, by the name the API declares or by a kind only one scheme has: apikey, bearer, basic or hmac. Empty is the scheme of the server the client uses, else the API's own." | string
   }
   'auth.name': {
     default: *'' | top
@@ -417,13 +431,17 @@ main: kit: option: {
     desc: *'The scheme word sent before the credential, such as `Bearer`. Empty sends the credential alone.' | string
   }
   'auth.basic': {
+    active: *false | boolean
     default: *false | top
     group: *'auth' | string
+    reason: *'the API definition decides whether a scheme is HTTP Basic' | string
     desc: *'Whether the API key is sent as an HTTP Basic credential.' | string
   }
   'auth.in': {
+    active: *false | boolean
     default: *'' | top
     group: *'auth' | string
+    reason: *'the API definition decides where the credential is sent' | string
     desc: *'Where the credential is sent: `header`, `query` or `cookie`. Empty is the header.' | string
   }
 
@@ -432,27 +450,28 @@ main: kit: option: {
     group: *'endpoint' | string
     desc: *'The base URL every request path is joined to.' | string
   }
+  # A string at `server` was a name, and a map its variables.
   'server.name': {
-    path: *'server' | string
-    type: *['`$NOF`', { min: 1 }, '`$STRING`', { '`$CHILD`': '' }, '`$NIL`'] | top
+    was: *['server'] | [&: string]
+    type: *['`$NOF`', { min: 1 }, '`$STRING`', '`$NIL`'] | top
     group: *'endpoint' | string
-    desc: *'The name of a declared server, or values for the variables in the base URL keyed by variable name. A non-empty base URL option wins.' | string
+    desc: *'The name of a declared server. A non-empty base URL option wins.' | string
   }
+  # An empty variable is unset: the base URL fill asks for it.
   'server.variable': {
-    active: *false | boolean
-    path: *'server' | string
-    type: *{ '`$CHILD`': '`$STRING`' } | top
+    was: *['server'] | [&: string]
+    type: *{ '`$CHILD`': '' } | top
     group: *'endpoint' | string
     desc: *'Values for the variables in the base URL, keyed by variable name.' | string
   }
   'path.prefix': {
-    path: *'prefix' | string
+    was: *['prefix'] | [&: string]
     default: *'' | top
     group: *'endpoint' | string
     desc: *'A path added before every request path.' | string
   }
   'path.suffix': {
-    path: *'suffix' | string
+    was: *['suffix'] | [&: string]
     default: *'' | top
     group: *'endpoint' | string
     desc: *'A path added after every request path.' | string
@@ -487,7 +506,7 @@ main: kit: option: {
   'tls.ca': {
     default: *'' | top
     group: *'transport' | string
-    desc: *'A PEM certificate authority, trusted in place of the system\'s.' | string
+    desc: *"A PEM certificate authority, trusted in place of the system's." | string
   }
   'tls.fingerprint': {
     default: *'' | top
@@ -495,7 +514,7 @@ main: kit: option: {
     desc: *'The SHA-256 fingerprint of the one server certificate to trust.' | string
   }
   'limit.buffer': {
-    path: *'maxBuffer' | string
+    was: *['maxBuffer'] | [&: string]
     type: *['`$NOF`', { min: 1 }, '`$NUMBER`', '`$NIL`'] | top
     group: *'transport' | string
     desc: *'The most bytes a response body read into memory may hold. Unset, the client allows 16 MiB.' | string
@@ -503,40 +522,51 @@ main: kit: option: {
   'test.active': {
     default: *false | top
     group: *'transport' | string
-    desc: *'Whether the client is in test mode.' | string
+    desc: *"Whether the client is in test mode, answered by the test feature's mock transport." | string
   }
   'test.entity': {
+    active: *false | boolean
     type: *{ '`$OPEN`': true } | top
     group: *'transport' | string
+    reason: *'no client reads it, and the test feature reads its own entity option' | string
     desc: *'Test-mode settings, keyed by entity name.' | string
   }
 
+  # A list is replaced whole by a caller's list, never merged by index.
   'allow.method': {
-    default: *'GET,PUT,POST,PATCH,DELETE,OPTIONS' | top
+    type: *['`$CHILD`', '`$STRING`'] | top
+    default: *['GET', 'PUT', 'POST', 'PATCH', 'DELETE', 'OPTIONS'] | top
     group: *'policy' | string
-    desc: *'The HTTP methods the client may send, comma-separated.' | string
+    desc: *'The HTTP methods the client may send.' | string
+    retyped: { from: *'string' | string, was: *"'GET,POST'" | string, form: *"['GET', 'POST']" | string }
   }
   'allow.op': {
-    default: *'create,update,patch,load,list,remove,command,direct,graphql' | top
+    type: *['`$CHILD`', '`$STRING`'] | top
+    default: *['create', 'update', 'patch', 'load', 'list', 'remove', 'command', 'direct', 'graphql'] | top
     group: *'policy' | string
-    desc: *'The operations the client may call, comma-separated, each an operation key such as `load` or `<entity>.<op>`.' | string
+    desc: *'The operations the client may call, each an operation key such as `load` or `<entity>.<op>`.' | string
+    retyped: { from: *'string' | string, was: *"'load,list'" | string, form: *"['load', 'list']" | string }
   }
 
-  # Redaction of everything the SDK emits (ADR-003); numbers are strings.
+  # Redaction of everything the SDK emits (ADR-003).
   'clean.active': {
     default: *true | top
     group: *'redaction' | string
     desc: *'Whether the client masks credentials in everything it emits.' | string
   }
   'clean.keys': {
-    default: *'key,secret,token,refresh,password,passwd,authorization,cookie,credential,signature' | top
+    type: *['`$CHILD`', '`$STRING`'] | top
+    default: *['key', 'secret', 'token', 'refresh', 'password', 'passwd', 'authorization', 'cookie', 'credential', 'signature'] | top
     group: *'redaction' | string
-    desc: *'Field names whose values are masked, comma-separated, matched by containment ignoring case, `-` and `_`.' | string
+    desc: *'Field names whose values are masked, matched by containment ignoring case, `-` and `_`.' | string
+    retyped: { from: *'string' | string, was: *"'key,secret'" | string, form: *"['key', 'secret']" | string }
   }
   'clean.values': {
-    default: *'' | top
+    type: *['`$CHILD`', '`$STRING`'] | top
+    default: *[] | top
     group: *'redaction' | string
-    desc: *'Further values to mask wherever they appear, comma-separated.' | string
+    desc: *'Further values to mask wherever they appear.' | string
+    retyped: { from: *'string' | string, was: *"'one,two'" | string, form: *"['one', 'two']" | string }
   }
   'clean.mask': {
     default: *'[redacted]' | top
@@ -544,14 +574,18 @@ main: kit: option: {
     desc: *'The text that replaces a masked value.' | string
   }
   'clean.hint': {
-    default: *'0' | top
+    type: *'`$INTEGER`' | top
+    default: *0 | top
     group: *'redaction' | string
     desc: *'How many trailing characters of a masked value stay visible.' | string
+    retyped: { from: *'string' | string, was: *"'2'" | string, form: *'2' | string }
   }
   'clean.min': {
-    default: *'4' | top
+    type: *'`$INTEGER`' | top
+    default: *4 | top
     group: *'redaction' | string
     desc: *'The length of the shortest value the client registers for masking.' | string
+    retyped: { from: *'string' | string, was: *"'4'" | string, form: *'4' | string }
   }
 
   # The fact pass places each feature's own options under this one.
@@ -561,20 +595,22 @@ main: kit: option: {
     desc: *'Settings per feature, keyed by feature name. Each feature lists its own options.' | string
   }
   extend: {
-    type: *'`$ANY`' | top
+    type: *['`$NOF`', { min: 1 }, '`$LIST`', '`$NIL`'] | top
     group: *'extension' | string
     desc: *'Feature instances to add to the client, beside those its options switch on.' | string
   }
   utility: {
     type: *{} | top
     group: *'extension' | string
-    desc: *'Utilities to use in place of the client\'s own, keyed by utility name.' | string
+    desc: *"Utilities to use in place of the client's own, keyed by utility name." | string
   }
   # `$OPEN` because an entity entry carries target-specific keys this schema
   # does not enumerate.
   entity: {
+    active: *false | boolean
     type: *{ '`$CHILD`': { '`$OPEN`': true, active: false, alias: {} } } | top
     group: *'extension' | string
+    reason: *'no client reads it' | string
     desc: *'Settings per entity, keyed by entity name.' | string
   }
 }

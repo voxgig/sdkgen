@@ -7,7 +7,9 @@ import { memfs } from 'memfs'
 import { SdkGen } from '../dist/sdkgen.js'
 import { carries, featureApplies, shippedProvides } from '../dist/helpers/applicability.js'
 import { compileModel } from '../dist/helpers/modelcheck.js'
-import { STAGE, SCAFFOLD, makeModel, makeRoot, layeredFs, makeLog } from './generateharness'
+import { heldOff, optionTable } from '../dist/helpers/optspec'
+import { API_MODEL, STAGE, SCAFFOLD, makeModel, makeRoot, layeredFs, makeLog } from './generateharness'
+import { PAYCONEX_MODEL } from './hmacvectors'
 
 
 const SECRETS_ON = 'main: kit: feature: secrets: active: true'
@@ -47,10 +49,10 @@ describe('feature tags', () => {
   })
 
 
-  // A project's ts copy from before `provides` existed drops an active feature
-  // that needs a tag; the shipped ts provides it, so the remedy is a refresh.
+  // A project's ts copy that lacks a tag drops an active feature that needs it;
+  // the shipped ts provides it, so the remedy is a refresh.
   test('an active feature an old copy cannot take warns, with the refresh', async () => {
-    const found = await warningsFor((model: any) => { delete model.main.kit.target.ts.provides })
+    const found = await warningsFor((model: any) => { model.main.kit.target.ts.provides = { option: 5 } })
     strictEqual(found.length, 1, JSON.stringify(found))
     deepStrictEqual(found[0].unmet, ['sekreto'])
     ok(/secrets is active but not generated for ts, which does not provide sekreto/.test(found[0].note),
@@ -61,7 +63,7 @@ describe('feature tags', () => {
 
   test('a target from another package is not told to refresh from this one', async () => {
     const found = await warningsFor((model: any) => {
-      delete model.main.kit.target.ts.provides
+      model.main.kit.target.ts.provides = { option: 5 }
       model.main.kit.target.ts.base = '/elsewhere/pack/.sdk'
     })
     strictEqual(found.length, 1, JSON.stringify(found))
@@ -159,6 +161,27 @@ describe('the features a target carries', () => {
     for (const p of Object.keys(tree(files))) {
       strictEqual(files[p], without[p], p + ' differs from the SDK generated without the feature')
     }
+  })
+
+
+  // A binding keeps an exchange option on without the feature, as the
+  // credential pass does in a model with the feature off.
+  test('a target holds off only the options a feature it leaves out alone reads', () => {
+    const model = makeModel(['ts'], undefined, PAYCONEX_MODEL + '\n' + SECRETS_ON + '\n' +
+      "main: kit: config: auth: bind: basicAuth: { user: 'client.id', pass: 'client.secret' }\n",
+    ['test', 'log', 'hmac', 'secrets'], undefined, API_MODEL.replace('auth: false', 'auth: true'))
+    const exchange = () => ['client.id', 'client.secret', 'client.scope', 'refresh'].map((id) => {
+      const entry: any = optionTable(model, 'ts').find((e: any) => id === e.id)
+      return [id, entry.active, entry.feature ?? '']
+    })
+    deepStrictEqual([...heldOff(model, 'ts')], [])
+    deepStrictEqual(exchange(), [['client.id', true, 'secrets'], ['client.secret', true, 'secrets'],
+      ['client.scope', true, 'secrets'], ['refresh', true, 'secrets']])
+
+    model.main.kit.target.ts.feature.carries = { test: true, log: true, hmac: true }
+    deepStrictEqual([...heldOff(model, 'ts')].sort(), ['client.scope', 'refresh'])
+    deepStrictEqual(exchange(), [['client.id', true, ''], ['client.secret', true, ''],
+      ['client.scope', false, ''], ['refresh', false, '']])
   })
 
 

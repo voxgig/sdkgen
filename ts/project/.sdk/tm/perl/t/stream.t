@@ -5,7 +5,7 @@
 # stream() runs an operation through the full pipeline and returns an
 # ITERATOR coderef (call it repeatedly; undef when exhausted). With the
 # streaming feature active the result carries an incremental iterator and
-# stream() yields from it (honouring chunkSize); otherwise it falls back to
+# stream() yields from it (honouring chunk.size); otherwise it falls back to
 # yielding the materialised items, so stream() always yields. API-agnostic:
 # it discovers an entity a bare list call reaches from the config and seeds it
 # via the test mock.
@@ -106,17 +106,17 @@ SKIP: {
         'stream (streaming active) yields bare records');
     }
 
-    # chunkSize groups items into arrayref batches: 3 items / 2 -> [2, 1].
+    # chunk.size groups items into arrayref batches: 3 items / 2 -> [2, 1].
     {
       my $sdk = ProjectNameSDK->test(
         { 'entity' => $seed },
         ProjectNameTestRunner::at_path({ 'feature' => { 'streaming' => {
-          'active' => Voxgig::Struct::JTRUE(), 'chunkSize' => 2 } } }));
+          'active' => Voxgig::Struct::JTRUE(), 'chunk' => { 'size' => 2 } } } }));
       my $ent = $sdk->$method(undef);
       my $batches = drain($ent->stream('list', {}, undef));
-      is(scalar @$batches, 2, 'stream chunkSize groups items into 2 batches');
-      is(scalar @{ $batches->[0] }, 2, 'stream chunkSize first batch size 2');
-      is(scalar @{ $batches->[1] }, 1, 'stream chunkSize final batch size 1');
+      is(scalar @$batches, 2, 'stream chunk.size groups items into 2 batches');
+      is(scalar @{ $batches->[0] }, 2, 'stream chunk.size first batch size 2');
+      is(scalar @{ $batches->[1] }, 1, 'stream chunk.size final batch size 1');
     }
 
     # signal cancels iteration between yields.

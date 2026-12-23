@@ -6,10 +6,12 @@ exports.untestedTargets = untestedTargets;
 exports.entitylessTargets = entitylessTargets;
 exports.entitylessNote = entitylessNote;
 exports.refuseBrokenTargets = refuseBrokenTargets;
+exports.uncontractedTargets = uncontractedTargets;
 const apidef_1 = require("@voxgig/apidef");
 const applicability_1 = require("./applicability");
 const facts_1 = require("./facts");
 const surface_1 = require("./surface");
+const optioncontract_1 = require("./optioncontract");
 const utility_1 = require("../utility");
 // What every SDK target's generated suite and test mode need.
 const REQUIRED_FEATURE = 'test';
@@ -70,8 +72,17 @@ function entitylessNote(name) {
         'does not build. Remove `phase: entity: active: false` from its model or, ' +
         'for a target that is not an SDK, declare its `surface`.';
 }
+// A target that reads another release's option table builds a client that
+// reads keys this release's config does not hold.
+function uncontractedTargets(model) {
+    return activeTargets(model)
+        .map(([name, target]) => ({ target: name, problem: 'option',
+        note: (0, optioncontract_1.optionContractNote)(name, target) }))
+        .filter((b) => '' !== b.note);
+}
 function refuseBrokenTargets(model) {
-    const broken = [...untestedTargets(model), ...entitylessTargets(model)];
+    const broken = [...uncontractedTargets(model), ...untestedTargets(model),
+        ...entitylessTargets(model)];
     if (0 < broken.length) {
         throw new utility_1.SdkGenError(broken.map((b) => b.note).join('\n'));
     }
