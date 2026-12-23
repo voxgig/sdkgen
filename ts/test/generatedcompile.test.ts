@@ -4094,6 +4094,35 @@ echo get_class($client->ContactsField(null)), ' ',
   })
 
 
+  // These stream tests are templates, so they pick their entity as they run.
+  // Alarm sorts first and lists only through actions, as enumeration does,
+  // alone in its SDK.
+  const STREAM_PICKS: [string, string, boolean][] = [
+    ['alarm', ROUTING_MODEL.replace(/signal/g, 'alarm').replace(/Signal/g, 'Alarm'), true],
+    ['enumeration', actionList(), false],
+  ]
+
+  for (const target of ['perl', 'elixir']) {
+    test(target + ': the stream test runs on a list a bare call reaches, or says there is none', async (t) => {
+      const perl = toolchain('perl')
+      const cmd = 'elixir' === target ? mixTest([Path.join('test', 'stream_test.exs')]) :
+        null == perl || !probeOk(perl, ['-MTest::More', '-e', '1']) ? null :
+          { bin: perl, args: ['-Ilib', 't/stream.t'], env: process.env }
+      if (null == cmd) return t.skip('no usable ' + target + ' toolchain here')
+
+      for (const [first, model, reached] of STREAM_PICKS) {
+        const root = Path.join(tmp, target + '-stream-' + first)
+        await generateTo(target, root, model, ['test', 'log', 'streaming'])
+        const ran = run(cmd.bin, cmd.args, root, cmd.env)
+        if (ran.unlaunchable || ran.timedOut) return t.skip(target + ': ' + tail(ran.out, 3))
+        ok(ran.ok, target + ': the stream test failed where ' + first + ' sorts first:\n' + tail(ran.out))
+        strictEqual(/no entity in this SDK has a list a bare call reaches/.test(ran.out), !reached,
+          target + ': ' + first + ':\n' + tail(ran.out))
+      }
+    })
+  }
+
+
   // The timeout feature runs each fetch in a future, whose pool keeps the JVM
   // alive for a minute after its last task unless the run exits.
   test('clojure: a passing run exits as soon as it reports', async (t) => {

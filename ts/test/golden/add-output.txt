@@ -688,7 +688,7 @@ tm/elixir/test/omni_smoke_test.exs d79d4e7faab8
 tm/elixir/test/pipeline_test.exs 4e48cab6ddbe
 tm/elixir/test/primary_utility_test.exs 1106975c7e89
 tm/elixir/test/shared_config_test.exs ad16355f3374
-tm/elixir/test/stream_test.exs 45a31a086a57
+tm/elixir/test/stream_test.exs 738a48f6e0b4
 tm/elixir/test/struct_corpus_test.exs 5ea52e33f7f4
 tm/elixir/test/support/feature_harness.ex 377d1dd2b997
 tm/elixir/test/support/file_content.ex b9361a359837
@@ -1588,7 +1588,7 @@ tm/perl/t/runner.pm 1431d5c64cfd
 tm/perl/t/sdk-test-control.json b75ea700c514
 tm/perl/t/server_variables.t 34a6278474e4
 tm/perl/t/shared_config.t 61e1700fe636
-tm/perl/t/stream.t bfa552ea68ef
+tm/perl/t/stream.t e01d1ed218fc
 tm/perl/t/struct_utility.t 4eca798fb74a
 tm/perl/t/vendor/omni/Voxgig/Omni.pm c753a8058c46
 tm/perl/t/vendor/omni/Voxgig/Omni/Runner.pm f74dd4c61f27
