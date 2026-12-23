@@ -59,6 +59,7 @@ import { TLS_EOF_LUA_PROBE, TLS_EOF_SERVER, TLS_PROBE, TLS_SERVER } from './tlsp
 import { TLS_CASES, TLS_PIN_PROBES, tlsOutcomes } from './tlspinprobes'
 import { TLS_PROXY_CASES, TLS_PROXY_PROBES, TLS_PROXY_SERVER } from './tlsproxyprobes'
 import { ENVELOPE_CASES, ENVELOPE_EXPECT, ENVELOPE_PROBES, envelopeCounts } from './envelopeprobes'
+import { PROGRAMS, requestSource } from './requestharness'
 import { ITEMS_EXPECT, ITEMS_PROBES, itemsListed } from './itemprobes'
 import { LOG_PROBES, LOG_RECORDS, logFailures, logSummary } from './logprobes'
 import { LEVEL_PROBES, levelFailures, levelSummary } from './levelprobes'
@@ -1609,7 +1610,7 @@ pub fn main() void {
   // compile the snippets in the OS temp directory, whose mtime moves while the
   // SDK's own folders keep theirs. FOLD_ENTITY's contacts_field has a PATCH
   // beside its PUT, and the crud model's tutorial patches its first entity.
-  for (const [what, dir, extra, features] of [
+  for (const [what, dir, extra, features, api] of [
     ['the examples', 'ts-readme', undefined],
     ['the examples, with a patch', 'ts-readme-patch', FOLD_ENTITY],
     ['the examples, with a patch in the tutorial', 'ts-readme-crud', CRUD_MODEL],
@@ -1650,13 +1651,17 @@ pub fn main() void {
       () => binaryModel([...BINARY_PLUGINS, ...SESSION_PLUGINS], true), ['test', 'log', 'binary']],
     ['the file examples of slots under a parent route, or matched by a parameter its field types otherwise',
       'ts-readme-files-match', () => matchSlotModel()],
-  ] as [string, string, string | undefined | (() => string), string[]?][]) {
+    ['the file examples of slots and sessions whose calls each require a header', 'ts-readme-files-header',
+      () => headed(binaryModel([...BINARY_PLUGINS, ...SESSION_PLUGINS], true)), ['test', 'log', 'binary']],
+    ['the examples of requests typed by their own definition', 'ts-readme-requests', undefined, undefined,
+      requestSource],
+  ] as [string, string, string | undefined | (() => string), string[]?, (() => Promise<string>)?][]) {
     test('typescript: the README example tests type-check and run ' + what, async () => {
       ok(Fs.existsSync(TSC), 'no local typescript — run `npm install`')
 
       const sdkroot = Path.join(tmp, dir, 'ts')
       const files = 'function' === typeof extra
-      await generateTo('ts', sdkroot, files ? extra() : extra, features, { top: true })
+      await generateTo('ts', sdkroot, files ? extra() : extra, features, { top: true, api: await api?.() })
       linkDeps(sdkroot)
       if (files) {
         const pages = ['README.md', 'REFERENCE.md']
@@ -15242,10 +15247,10 @@ describe('the README examples run for a slug carrying the word client', () => {
   })
 
   const readmeLane = async (t: any, lane: any, dir: string, extra?: string, mark = /engine/,
-    shows = 'list example with its required parameters', code?: RegExp) => {
+    shows = 'list example with its required parameters', code?: RegExp, api?: string) => {
     const sdkroot = Path.join(tmp, dir, lane.target)
     const files = await generateTo(lane.target, sdkroot, extra, undefined,
-      { name: README_SLUG, top: true })
+      { name: README_SLUG, top: true, api })
     ok(null != files[lane.runner], lane.target + ': ' + lane.runner + ' was not generated')
     ok(String(files['README.md']).includes(README_SLUG),
       lane.target + ': the README does not carry the slug, so it tests nothing')
@@ -15388,6 +15393,13 @@ describe('the README examples run for a slug carrying the word client', () => {
       { todo: README_PENDING[lane.target + ' basic-query'] }, async (t) => {
         await readmeLane(t, lane, lane.target + '-basic-query', BASIC_QUERY, /APIKEY/,
           'constructor with its key and no secret', /^(?=[\s\S]*APIKEY)(?![\s\S]*SECRET)/)
+      })
+
+    test(lane.target + ': the README examples run where a list posts a body and a create requires a header',
+      async (t) => {
+        await readmeLane(t, lane, lane.target + '-requests', undefined, undefined,
+          'list with its body or create with its header',
+          /^(?=[\s\S]*project_id)(?=[\s\S]*idempotency_key)/, await requestSource())
       })
 
     test(lane.target + ': the README examples fail for a load the runtime refuses', async (t) => {
@@ -16546,9 +16558,9 @@ describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift and cloj
   })
 
   const docLane = async (t: any, lane: typeof DOC_LANES[number], shape: string, extra?: string,
-    features?: string[], check?: (blocks: DocBlock[]) => void) => {
+    features?: string[], check?: (blocks: DocBlock[]) => void, api?: string) => {
     const sdkroot = Path.join(tmp, lane.target + '-' + shape, lane.target)
-    await generateTo(lane.target, sdkroot, extra, features, { top: true })
+    await generateTo(lane.target, sdkroot, extra, features, { name: 'demo', top: true, api })
 
     const blocks = docBlocks(sdkroot, lane.fence, lane.join).filter((b) => !lane.manifest?.(b))
     for (const doc of DOC_PAGES) {
@@ -16614,6 +16626,15 @@ describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift and cloj
           ok(['box_id', 'album_id', 'project_id'].every((p) => blocks.some((b) => b.code.includes(p))),
             lane.target + ': no compiled block matches a slot by a parent or a retyped id'))
       })
+  }
+
+  for (const lane of DOC_LANES) {
+    test(lane.target + ': every documented example compiles, where a list posts a body and a create ' +
+      'requires a header', async (t) => {
+      await docLane(t, lane, 'requests', undefined, undefined, (blocks) =>
+        ok(['project_id', 'idempotency_key'].every((name) => blocks.some((b) => b.code.includes(name))),
+          lane.target + ': no compiled block lists with a body or creates with a header'), await requestSource())
+    })
   }
 
   // A block calling a method the SDK lacks fails the lane, and the failure
@@ -18936,6 +18957,14 @@ const TRANSPORT_LINE = /binary: transport ran (\d+) case\(s\), (\d+) failed/
 const binaryModel = (plugins: string[], sessions = false) => CODEC_MODEL + '\n' +
   (sessions ? SESSION_MODEL + '\n' : '') +
   plugins.map((p) => `main: kit: feature: binary: plugin: '${p}': active: true`).join('\n')
+
+// The model with a required header on each point that declares none.
+const headed = (model: string) => {
+  const header = 'header: [ { k: "header", n: "x_tenant", or: "X-Tenant", r: true, t: "`$STRING`" } ]'
+  return model.split('\n').map((line) => /header:/.test(line) ? line : line
+    .replace(/\bg: \{\}/, 'g: { ' + header + ' }')
+    .replace(/\bg: \{ params: (\[ .* \]) \}/, 'g: { params: $1, ' + header + ' }')).join('\n')
+}
 
 const SESSION_LINE = /binary: session ran (\d+) case\(s\), (\d+) failed/
 
@@ -24329,4 +24358,35 @@ describe('a config or schema parse holds each key once', () => {
       /^entityspec keys: [1-9]\d* held, 0 held again$/m.test(ran.out),
       'scala: a key is held more than once:\n' + tail(ran.out))
   })
+})
+
+
+// ts makes the same calls in requestshape.test.ts, which needs no toolchain.
+describe('the request types hold what their own requests send', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-requests-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  for (const [target, program] of Object.entries(PROGRAMS)) {
+    test(target + ': a program that holds what each request sends compiles', async (t) => {
+      const root = Path.join(tmp, target)
+      const use = program(await generateTo(target, root, undefined, ['test', 'validate'], { api: await requestSource() }))
+      materialise(use.files, root)
+      for (const [tool, ...args] of use.run) {
+        const bin = tool.split('|').map((name) => toolchain(name)).find((found) => null != found)
+        const cmd = 'mypy' === tool ? mypyCommand() : null == bin ? null : { bin, args: [] }
+        if (null == cmd) return t.skip(tool + ' is not installed')
+        const res = run(cmd.bin, [...cmd.args, ...args], root, undefined, 10 * 60 * 1000)
+        if (res.unlaunchable || res.timedOut) return t.skip(target + ': ' + tail(res.out, 3))
+        ok(res.ok, target + ': ' + tool + ' failed:\n' + tail(res.out))
+      }
+    })
+  }
 })

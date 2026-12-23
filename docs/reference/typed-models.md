@@ -97,6 +97,16 @@ the result.
      (`op.list.type`), because a list's record is typed by its answer.
      Where the type holds the record's fields, a name that is one of them
      takes either type.
+   - **Headers and cookies are arguments** — the header and cookie params of
+     a point follow every other member, each under its snake-cased name and
+     required as the definition says. Each such item of `opTypeShape` names
+     where it goes (`in`) and what it is called there (`wire`), which the
+     REFERENCE lists. The fact pass marks the ones that a client sends by
+     itself, as the `fact.sent` of the param. One marked `credential` carries
+     the client's own credential, by any scheme the model declares, and is no
+     member. One marked `default` is a header of `main.kit.config.headers`,
+     and is optional. The runtime sends the argument in place of a header of
+     that name from anywhere else.
    - **Collision handling** — two entity names whose PascalCase forms
      meet once case is ignored never reach an emitter: generation renames
      one of them on the model first (see

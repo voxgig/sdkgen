@@ -166,7 +166,9 @@ write example. A per-language `ReadmeEntity` calls
 `ReadmeEntityFiles({ target, entity, lang })` for the first entity with a
 slot: the slots and one example. `lang` holds the target's own spelling: its
 code fence, the handle expression, a row per handle method, and the two
-examples. Both write nothing for an entity with no slot.
+examples. Both write nothing for an entity with no slot, except that `ReadmeRefFiles`
+first lists the header and cookie arguments of the entity's operations, other
+than a read of bytes.
 `fileMethods(model, target)` answers which handle methods the target's SDK
 carries, as `{ feature, plugins, methods }`: the two of core, then what the
 `binary` feature and its active plugins add.
@@ -729,8 +731,10 @@ The typed-model subsystem (full picture:
   require it. Where routes give a parameter different types, it takes
   either, as a `$ONE` union. The members are `opRequestShape`'s, in its
   order, then the parameters only other routes declare, then the body that a
-  list, load or remove sends, so a member the type had keeps its position.
-  Where `opRequestShape` gives the entity's
+  list, load or remove sends, then the headers and cookies, so a member the
+  type had keeps its position. An item of that body, a header or a cookie
+  says where it goes (`in`), and the last two the name they have there
+  (`wire`). Where `opRequestShape` gives the entity's
   fields because the own route declares no parameter, the type keeps those
   fields.
 - **`entityMatchItems(ent) → { name, types }[]`** — what an entity's match

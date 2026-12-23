@@ -384,6 +384,104 @@
     }
    }
   },
+  "/photos/{photo_id}": {
+   "get": {
+    "operationId": "getPhoto",
+    "tags": [
+     "photos"
+    ],
+    "parameters": [
+     {
+      "name": "photo_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "X-Tenant",
+      "in": "header",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "ok",
+      "content": {
+       "image/png": {
+        "schema": {
+         "type": "string",
+         "format": "binary"
+        }
+       }
+      }
+     }
+    }
+   },
+   "put": {
+    "operationId": "putPhoto",
+    "tags": [
+     "photos"
+    ],
+    "parameters": [
+     {
+      "name": "photo_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "X-Tenant",
+      "in": "header",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "image/png": {
+       "schema": {
+        "type": "string",
+        "format": "binary"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "ok",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "id": {
+           "type": "string"
+          },
+          "size": {
+           "type": "integer"
+          }
+         },
+         "required": [
+          "id",
+          "size"
+         ]
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/projects/{project_id}/thread-issue-summaries": {
    "post": {
     "operationId": "listThreadIssueSummaries",
@@ -731,6 +829,36 @@
     "responses": {
      "204": {
       "description": "gone"
+     }
+    }
+   }
+  },
+  "/things/{thing_id}/archive": {
+   "post": {
+    "operationId": "archiveThing",
+    "tags": [
+     "things"
+    ],
+    "parameters": [
+     {
+      "name": "thing_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "ok",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Thing"
+        }
+       }
+      }
      }
     }
    }

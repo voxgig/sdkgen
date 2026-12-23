@@ -41,7 +41,7 @@ const ReadmeTopTest = cmp(function ReadmeTopTest(props: any) {
     `${jsKey('id')}: '${seedId}'`,
     ...[...seedFields, ...listItems.filter((it: any) =>
       !seedFields.some((sf: any) => sf.name === it.name))]
-      .filter((it: any) => 'id' !== it.name)
+      .filter((it: any) => 'id' !== it.name && null == it.wire)
       .map((it: any) => `${jsKey(it.name)}: ${listed(it) ? listLit(it) : exampleValue(
         exampleEntity, exampleEntity.op && exampleEntity.op.create, it.name,
         'example_' + it.name)}`),

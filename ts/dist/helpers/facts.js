@@ -28,6 +28,7 @@ const credential_1 = require("./credential");
 const quickstart_1 = require("./quickstart");
 const security_1 = require("./security");
 const diagram_1 = require("./diagram");
+const sentArg_1 = require("./sentArg");
 // No fact rule reads these, and they are most of a large model. A model's
 // facts are left out too: the rules compute every one afresh.
 const UNREAD = ['entity', 'flow', 'fact'];
@@ -112,6 +113,7 @@ function applyFacts(model) {
     serverFacts(kit.fact, server, out.server.variables);
     kit.fact.schemes = schemeFacts(schemes, mapOr(out.schemes), binding, options, true === kit.fact.auth.required);
     authNeeds(kit.fact.auth, kit.fact.schemes, binding, options);
+    (0, sentArg_1.sentArgFacts)(kit);
     kit.fact.servers = serverNames(servers, mapOr(out.servers), kit.fact.schemes, securityNames(kit.info));
     kit.fact.env.entid = Object.fromEntries(Object.keys(entity).map((name) => [name, out.entity[name].fact.entid]));
     kit.fact.ops = entityOps(kit.entity);

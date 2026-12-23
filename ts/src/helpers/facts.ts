@@ -28,6 +28,7 @@ import { quickCalls, quickCounts } from './quickstart'
 import type { QuickScope } from './quickstart'
 import { deriveSecurity } from './security'
 import { entityDiagram } from './diagram'
+import { sentArgFacts } from './sentArg'
 
 
 // No fact rule reads these, and they are most of a large model. A model's
@@ -129,6 +130,7 @@ function applyFacts(model: any): any {
   kit.fact.schemes = schemeFacts(schemes, mapOr(out.schemes), binding, options,
     true === kit.fact.auth.required)
   authNeeds(kit.fact.auth, kit.fact.schemes, binding, options)
+  sentArgFacts(kit)
   kit.fact.servers = serverNames(servers, mapOr(out.servers), kit.fact.schemes,
     securityNames(kit.info))
   kit.fact.env.entid = Object.fromEntries(Object.keys(entity).map((name) =>

@@ -5098,6 +5098,11 @@ of the answer, as
 or a load that sends a body takes the members of that body, as
 [Pass a search the body it sends](#pass-a-search-the-body-it-sends) describes.
 
+A header or a cookie that an operation declares is an argument of the typed
+call too, and a required one is required. A `ts` call that leaves one out
+compiles only with a control argument beside it: read
+[Pass a header or a cookie as an argument](#pass-a-header-or-a-cookie-as-an-argument).
+
 ### Pass an upload its own parts
 
 A create whose body is a form or a multipart one took every field of its
@@ -5169,6 +5174,68 @@ or a remove it takes the type of the record's field, where there is one.
 
 A `ts` call that compiled before still compiles. With `strict: true`, the
 `validate` feature admits these members, which it refused before.
+
+### Pass a header or a cookie as an argument
+
+A call could already pass a header or a cookie parameter of its operation, by
+its snake-cased name: `idempotency_key` for `Idempotency-Key`. The call sent
+it, but the typed request did not have it and no document named it. The typed
+request of every target now has it, and requires it where the definition does.
+The REFERENCE lists each one under the entity's "Headers and cookies", with
+the name it goes out as, and an example passes each one its operation requires:
+
+```ts
+await client.Thing().create({ name: 'a', idempotency_key: key })
+```
+
+A header that carries the client's own credential is no argument, because the
+client sends it. One that the model's `main: kit: config: headers` gives to
+every request is an optional one.
+
+In `ts`, a call without a header that its operation requires still compiles
+where it passes a control argument, so a call that gives the header there needs
+no change:
+
+```ts
+await client.Thing().create({ name: 'a' }, { headers: { 'Idempotency-Key': key } })
+```
+
+A call that leaves the header to the client's `headers` option, and passes no
+control argument, does not compile any more. Do one of these:
+
+- Pass the header as the argument, where each call has a value of its own.
+- Pass `{}` as the control argument, which leaves the header to the client.
+- Set the header in the project's `main: kit: config: headers`, where every
+  client sends the same value, which makes the argument optional.
+
+An action that requires a header takes it as the argument alone. The SDK
+refuses the call of an action that lacks an argument its route requires, and it
+does not look for the header elsewhere.
+
+A file is read and written through a handle, such as
+`entity.binary().bytes()`, and a handle takes none of these arguments. Give
+the header in the control object, which each method of a handle takes as its
+last argument, or in the client's `headers` option, as before.
+
+With `strict: true`, the `validate` feature admits these arguments, which it
+refused before.
+
+### Give a request type its new members
+
+In `java`, `kotlin`, `scala` and `rust`, code that builds a request type gives
+every member a value. A type that gains a search's body or a header needs one
+more value for each, which is `null` or `None` for an optional member. The new
+members come last, so a value passed by position keeps its place. In `go`,
+`csharp`, `c` and `cpp`, code that names the members it sets compiles as
+before.
+
+A search can also change the type of a member it had. Where the type held the
+fields of the record, one that the body names too is now of any type: `*any` in
+`go`, `Option<Value>` in `rust`. Code that builds the type passes it that way.
+
+In `py`, a type checker asks the data of a call for each header that its
+operation requires, even where the control argument holds the header. Pass it
+as the argument.
 
 ## Constructors in Go, Rust, Zig and C return an error
 

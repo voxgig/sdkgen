@@ -2,7 +2,7 @@
 import * as Path from 'node:path'
 
 import {
-  cmp, each, deriveEntityNames, entityIdField, mcpTools, matchArg, listMatchArg, dataArg, idLiteral,
+  cmp, each, deriveEntityNames, entityIdField, mcpTools, matchArg, requiredItems, dataArg, idLiteral,
   consumedTarget, fact, targetFeatures, entitySlots,
   File, Content, Fragment, Slot, packageVersion, MCP_WRITE_OPS,
   credentialIds, optionPath, serverVariableOption, JSON_LANG,
@@ -108,7 +108,8 @@ function specOf(tool: McpTool, paging: boolean): ToolSpec {
   const spec = { ...TOOL_SPEC[tool.op] }
   const names = entityNames(tool)
   if ('list' === tool.op) {
-    const parented = tool.entities.filter((ent: any) => '{}' !== listMatchArg(JSON_LANG, ent))
+    const parented = tool.entities
+      .filter((ent: any) => requiredItems(ent, 'list').some((it: any) => null == it.wire))
       .map((ent: any) => String(ent.name).toLowerCase())
     const rest = paging ? 'omit it for the first page' : 'omit it to list without a filter'
     spec.optional = parented.length < names.length

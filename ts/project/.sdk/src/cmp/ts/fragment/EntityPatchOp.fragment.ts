@@ -10,6 +10,7 @@ class EntityOperation {
 
   // EJECT-START
 
+  // #CallHeaders
   async patch(this: any, reqdata?: EntityNamePatchData, ctrl?: Control): Promise<EntyClass> {
 
     const utility = this._utility

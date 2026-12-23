@@ -103,7 +103,7 @@ const TYPED: Record<string, Typed> = {
   },
   go: {
     file: /^entity\/types\.go$/,
-    read: (text, type) => members(after(text, `type ${type} struct {`, '\n}'), /json:"([^",]+)/, /,omitempty"/),
+    read: (text, type) => members(after(text, `type ${type} struct {`, '\n}'), /json:"([^",]+)/, /^\s*\w+ \*/),
   },
   java: {
     file: /^core\/\w+Types\.java$/, unmarked: true,
@@ -184,8 +184,299 @@ function asDeclared(target: string, names: string[]): string[] {
 }
 
 
+// The requests a target's typed calls send: the method and path, the header
+// and the cookie an argument went out as, and the other names in the body.
+const SENT = [
+  'POST /boxes/b1/items files,note',
+  'POST /traces/query cursor,project_id',
+  'POST /things Idempotency-Key=k1 Cookie=tenant=t1 name',
+  'GET /things X-Session-Affinity=s1',
+  'DELETE /things/i1 Idempotency-Key=k1',
+]
+
+
+type Program = { files: Record<string, string>, run: string[][] }
+
+const typesFile = (sdk: Record<string, string>, ext: string) =>
+  Object.keys(sdk).find((name) => name.endsWith('RequestsTypes' + ext))!
+const packageOf = (text: string) => /^package ([\w.]+)/m.exec(text)![1]
+
+
+// For each target whose toolchain checks its request types, a program that
+// holds what requests of the fixture send, and the commands that compile it: a
+// member the types lack, or one they still ask for, fails it.
+const PROGRAMS: Record<string, (sdk: Record<string, string>) => Program> = {
+  c: () => ({
+    files: {
+      'use.c': `#include "entity/types.h"
+ItemCreateData item(void) { return (ItemCreateData){ .box_id = "b1", .files = NULL, .note = "n" }; }
+TranscriptCreateData script(void) { return (TranscriptCreateData){ .photo_file = "p", .granularities__ = NULL }; }
+TraceListMatch traces(void) { return (TraceListMatch){ .cursor = NULL, .match = NULL, .project_id = NULL }; }
+ThingCreateData thing(void) { return (ThingCreateData){ .name = "n", .idempotency_key = "k1", .tenant = "t1" }; }
+`,
+    },
+    run: [
+      ['make', 'core/prefix_api.h'],
+      ['cc|gcc', '-std=c11', '-fsyntax-only', '-D_GNU_SOURCE', '-iquote', '.', '-I', 'core', '-I', 'utility/struct',
+        '-I', 'feature', 'use.c'],
+    ],
+  }),
+
+  cpp: () => ({
+    files: {
+      'use.cpp': `#include "requests_types.hpp"
+using namespace sdk::types;
+ItemCreateData item() { ItemCreateData d; d.box_id = "b1"; d.files = {}; d.note = "n"; return d; }
+TranscriptCreateData script() { TranscriptCreateData d; d.file = "f"; d.text = "t"; return d; }
+TraceListMatch traces() { TraceListMatch m; m.cursor = {}; m.match = {}; m.project_id = {}; return m; }
+ThingCreateData thing() { ThingCreateData d; d.name = "n"; d.idempotency_key = "k1"; d.tenant = "t1"; return d; }
+`,
+    },
+    run: [['g++|c++|clang++', '-std=c++17', '-fsyntax-only', '-I', '.', 'use.cpp']],
+  }),
+
+  csharp: () => ({
+    files: {
+      'use/Use.cs': `using RequestsSdk.Types;
+public static class Use {
+  public static object[] All() => new object[] {
+    new ItemCreateData { box_id = "b1", files = new List<object?> { "a" }, note = "n" },
+    new TranscriptCreateData { file = "f", text = "t" },
+    new TraceListMatch { cursor = "c1", match = "m", project_id = "p1" },
+    new ThingCreateData { name = "n", idempotency_key = "k1", tenant = "t1" },
+  };
+}
+`,
+      'use/use.csproj': '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework>' +
+        '<Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings></PropertyGroup>' +
+        '<ItemGroup><Compile Include="../core/RequestsTypes.cs" /></ItemGroup></Project>\n',
+    },
+    run: [['dotnet', 'build', 'use/use.csproj', '--nologo', '-v', 'quiet']],
+  }),
+
+  go: (sdk) => ({
+    files: {
+      'test/request_use_test.go': `package sdktest
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"regexp"
+	"sort"
+	"strings"
+	"testing"
+
+	"${/^module (\S+)/m.exec(sdk['go.mod'])![1]}/entity"
+)
+
+func TestRequestUse(t *testing.T) {
+	want := []string{
+		${SENT.map((line) => JSON.stringify(line)).join(',\n\t\t')},
+	}
+	part := regexp.MustCompile(\` name="([^"]+)"\`)
+	for _, validate := range []bool{false, true} {
+		sent := []string{}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			line := r.Method + " " + r.URL.Path
+			for _, header := range []string{"Idempotency-Key", "X-Session-Affinity", "Cookie"} {
+				if value := r.Header.Get(header); "" != value {
+					line += " " + header + "=" + value
+				}
+			}
+			body, _ := io.ReadAll(r.Body)
+			data := map[string]any{}
+			json.Unmarshal(body, &data)
+			for _, found := range part.FindAllStringSubmatch(string(body), -1) {
+				data[found[1]] = true
+			}
+			names := []string{}
+			for name := range data {
+				if "id" != name && "box_id" != name {
+					names = append(names, name)
+				}
+			}
+			sort.Strings(names)
+			sent = append(sent, strings.TrimSpace(line+" "+strings.Join(names, ",")))
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(map[bool]string{true: "[]", false: "{}"}["GET" == r.Method]))
+		}))
+		client := newClient(map[string]any{"apikey": "K", "base": server.URL,
+			"feature": map[string]any{"validate": map[string]any{"active": validate}}})
+		things := client.Thing(nil).(*entity.ThingEntity)
+		note, tenant, session := "n", "t1", "s1"
+		var cursor, project any = "c1", "p1"
+		errs := []error{}
+		try := func(_ any, err error) { errs = append(errs, err) }
+		try(client.Item(nil).(*entity.ItemEntity).CreateTyped(
+			entity.ItemCreateData{BoxId: "b1", Files: []any{"a"}, Note: &note}, nil))
+		try(client.Trace(nil).(*entity.TraceEntity).ListTyped(
+			entity.TraceListMatch{Cursor: &cursor, ProjectId: &project}, nil))
+		try(things.CreateTyped(entity.ThingCreateData{Name: "n", IdempotencyKey: "k1", Tenant: &tenant}, nil))
+		try(things.ListTyped(entity.ThingListMatch{XSessionAffinity: &session}, nil))
+		try(things.RemoveTyped(entity.ThingRemoveMatch{Id: "i1", IdempotencyKey: "k1"}, nil))
+		server.Close()
+		for _, err := range errs {
+			if nil != err {
+				t.Fatalf("validate %v: %v", validate, err)
+			}
+		}
+		if !reflect.DeepEqual(want, sent) {
+			t.Fatalf("validate %v: sent %q", validate, sent)
+		}
+	}
+}
+`,
+    },
+    run: [['go', 'test', './test/', '-count=1', '-run', '^TestRequestUse$']],
+  }),
+
+  java: (sdk) => ({
+    files: {
+      'core/RequestUse.java': `package ${packageOf(sdk['core/RequestsTypes.java'])};
+final class RequestUse {
+  static final Object[] ALL = {
+    new RequestsTypes.ItemCreateData("b1", null, java.util.List.of("a"), "n"),
+    new RequestsTypes.TranscriptCreateData("f", "t"),
+    new RequestsTypes.TraceListMatch(20, "p1", null, null, null, "c1", "m"),
+    new RequestsTypes.ThingCreateData("n", null, "k1", "t1"),
+  };
+}
+`,
+    },
+    run: [['javac', '-d', 'use', 'core/RequestsTypes.java', 'core/RequestUse.java']],
+  }),
+
+  kotlin: (sdk) => ({
+    files: {
+      'core/RequestUse.kt': `package ${packageOf(sdk['core/RequestsTypes.kt'])}
+val requestUse = listOf(
+  RequestsTypes.ItemCreateData(box_id = "b1", extraTag = null, files = listOf("a"), note = "n"),
+  RequestsTypes.TranscriptCreateData(file = "f", text = "t"),
+  RequestsTypes.TraceListMatch(limit = 20, project_id = "p1", start_time = null, tags = null, trace_id = null,
+    cursor = "c1", match = "m"),
+  RequestsTypes.ThingCreateData(name = "n", note = null, idempotency_key = "k1", tenant = "t1"),
+)
+`,
+    },
+    run: [['gradle', '--console=plain', 'compileKotlin']],
+  }),
+
+  php: () => ({
+    files: {
+      'use.php': `<?php
+declare(strict_types=1);
+set_error_handler(function (int $level, string $message) { throw new ErrorException($message); });
+require __DIR__ . '/types/RequestsTypes.php';
+foreach ([
+  [ItemCreateData::class, ['box_id' => 'b1', 'files' => ['a'], 'note' => 'n']],
+  [TranscriptCreateData::class, ['file' => 'f', 'text' => 't']],
+  [TraceListMatch::class, ['cursor' => 'c1', 'match' => ['kind' => 'none'], 'project_id' => 'p1']],
+  [ThingCreateData::class, ['name' => 'n', 'idempotency_key' => 'k1', 'tenant' => 't1']],
+] as [$type, $members]) {
+  $held = new $type();
+  foreach ($members as $name => $value) { $held->$name = $value; }
+  foreach ((new ReflectionClass($held))->getProperties() as $member) {
+    if (!$member->isInitialized($held)) { throw new Exception($type . ' still asks for ' . $member->getName()); }
+  }
+}
+`,
+    },
+    run: [['php', 'use.php']],
+  }),
+
+  py: () => ({
+    files: {
+      'use.py': `from requests_sdk.requests_types import ItemCreateData, ThingCreateData, TraceListMatch, TranscriptCreateData
+item: ItemCreateData = {"box_id": "b1", "files": ["a"], "note": "n"}
+script: TranscriptCreateData = {"file": "f", "photo-file": "p", "granularities[]": ["word"], "user.name": "u"}
+traces: TraceListMatch = {"cursor": "c1", "match": {"kind": "none"}, "project_id": "p1"}
+thing: ThingCreateData = {"name": "n", "idempotency_key": "k1", "tenant": "t1"}
+`,
+    },
+    run: [['mypy', '--follow-imports=silent', '--no-error-summary', 'use.py']],
+  }),
+
+  rb: () => ({
+    files: {
+      'use.rb': `require_relative 'Requests_types'
+Requests::ItemCreateData.new(box_id: 'b1', files: ['a'], note: 'n')
+Requests::TranscriptCreateData.new(file: 'f', 'photo-file': 'p', 'granularities[]': ['word'], 'user.name': 'u')
+Requests::TraceListMatch.new(cursor: 'c1', match: { 'kind' => 'none' }, project_id: 'p1')
+Requests::ThingCreateData.new(name: 'n', idempotency_key: 'k1', tenant: 't1')
+`,
+    },
+    run: [['ruby', 'use.rb']],
+  }),
+
+  rust: () => ({
+    files: {
+      'use.rs': `mod utility { pub mod voxgigstruct { #[derive(Debug, Clone, PartialEq)] pub enum Value { Null } } }
+#[path = "entity/types.rs"] pub mod types;
+use utility::voxgigstruct::Value;
+fn text(s: &str) -> Option<String> { Some(s.to_string()) }
+pub fn item() -> types::ItemCreateData {
+  types::ItemCreateData { box_id: "b1".to_string(), extratag: None, files: vec![Value::Null], note: text("n") }
+}
+pub fn script() -> types::TranscriptCreateData {
+  types::TranscriptCreateData { file: "f".to_string(), granularities__: vec![], image__: None,
+    photo_file: "p".to_string(), text: text("t"), user_name: None }
+}
+pub fn traces() -> types::TraceListMatch {
+  types::TraceListMatch { limit: None, project_id: Some(Value::Null), start_time: None, tags: None, trace_id: None,
+    cursor: Some(Value::Null), match_: None }
+}
+pub fn thing() -> types::ThingCreateData {
+  types::ThingCreateData { name: "n".to_string(), note: None, idempotency_key: "k1".to_string(), tenant: text("t1") }
+}
+`,
+    },
+    run: [['rustc', '--edition', '2021', '--crate-type', 'lib', '--emit', 'metadata', '-o', 'use.rmeta', 'use.rs']],
+  }),
+
+  scala: (sdk) => ({
+    files: {
+      'use/RequestsTypes.scala': sdk['core/RequestsTypes.scala'],
+      'use/RequestUse.scala': `package ${packageOf(sdk['core/RequestsTypes.scala'])}
+object RequestUse {
+  val all = List(
+    RequestsTypes.ItemCreateData(box_id = "b1", extraTag = null, files = java.util.List.of("a"), note = "n"),
+    RequestsTypes.TranscriptCreateData(file = "f", text = "t"),
+    RequestsTypes.TraceListMatch(limit = null, project_id = "p1", start_time = null, tags = null, trace_id = null,
+      cursor = "c1", \`match\` = "m"),
+    RequestsTypes.ThingCreateData(name = "n", note = null, idempotency_key = "k1", tenant = "t1"),
+  )
+}
+`,
+    },
+    run: [['scala-cli', 'compile', 'use']],
+  }),
+
+  swift: (sdk) => {
+    const module = typesFile(sdk, '.swift').split('/').slice(0, 2).join('/')
+    const sources = Object.keys(sdk).filter((name) => name.startsWith(module + '/') && name.endsWith('.swift'))
+    return {
+      files: {
+        [module + '/RequestUse.swift']: `let requestUse: [Any] = [
+  ItemCreateData(boxId: "b1", files: [], note: "n"),
+  TranscriptCreateData(file: "f", granularities: [], photoFile: "p", text: "t"),
+  TraceListMatch(projectId: .string("p1"), cursor: .string("c1")),
+  ThingCreateData(name: "n", idempotencyKey: "k1", tenant: "t1"),
+]
+`,
+      },
+      run: [['swiftc', '-typecheck', '-module-name', Path.basename(module), ...sources, module + '/RequestUse.swift']],
+    }
+  },
+}
+
+
 export {
+  PROGRAMS,
   SDKS,
+  SENT,
   TYPED,
   asDeclared,
   requestSource,

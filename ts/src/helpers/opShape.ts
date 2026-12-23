@@ -62,7 +62,8 @@ type OpShapeItem = {
   optional: boolean
   requiredBy?: string[]
   assumed?: boolean     // a record field the definition does not say the request takes
-  in?: 'body'
+  in?: 'body' | 'header' | 'cookie'
+  wire?: string         // a header's or cookie's own name
 }
 
 
@@ -512,6 +513,45 @@ function mergeParams(points: any[], typed: boolean): any[] {
 }
 
 
+const CARRIED = ['header', 'cookie']
+
+// The header and cookie arguments of some points, but for one that carries the client's
+// own credential. One the client sends by default is optional.
+function carriedItems(points: any[]): OpShapeItem[] {
+  const carriers = points.map((pt: any) => {
+    const g = activeArgs(pt?.g)
+    return { ...pt, g: { params: CARRIED.flatMap((kind) => (g[kind] || [])
+      .filter((arg: any) => 'credential' !== arg.fact?.sent)
+      .map((arg: any) => ({ ...arg, k: kind, r: true === arg.r && 'default' !== arg.fact?.sent }))) } }
+  })
+  return mergeParams(carriers, true)
+    .map((arg: any) => ({ ...paramItem(arg), in: arg.k, wire: String(arg.or ?? arg.n) }))
+}
+
+
+type CarriedUse = OpShapeItem & { uses: { op: string, action?: string }[] }
+
+
+// One for each need, with the operations and actions that have it. A read of
+// bytes has none, for the handle it goes through takes no argument.
+function carriedUses(ent: any): CarriedUse[] {
+  const found = new Map<string, CarriedUse>()
+  for (const op of CANON_OP_ORDER) {
+    const points = false === ent?.op?.[op]?.active ? [] :
+      each(ent?.op?.[op]?.points || []).filter((pt: any) => false !== pt?.a && !answersBytes(pt))
+    for (const action of new Set<string | undefined>(points.map((pt: any) => pt?.q?.['$action']))) {
+      for (const it of carriedItems(points.filter((pt: any) => action === pt?.q?.['$action']))) {
+        const key = JSON.stringify([it.name, it.in, it.wire, it.optional, it.requiredBy])
+        const use = found.get(key) ?? { ...it, uses: [] }
+        use.uses.push(null == action ? { op } : { op, action })
+        found.set(key, use)
+      }
+    }
+  }
+  return [...found.values()].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+}
+
+
 // Where no parameter is required on every point and the paths differ, the
 // entity's own route alone, so that an example reaches a route.
 function opParams(op: any): any[] {
@@ -707,19 +747,29 @@ function opTypeShape(ent: any, opname: string):
   const shape = opRequestShape(ent, opname)
   const param: Record<string, OpShapeItem> = Object.create(null)
   typed.items.forEach((it: OpShapeItem) => { param[it.name] = it })
+  const body = matchBodyItems(ent, opname)
   const items = shape.items.map((it: OpShapeItem) => param[it.name] ?? it)
-  const have = new Set(items.map((it: OpShapeItem) => it.name))
-  items.push(...typed.items.filter((it: OpShapeItem) => !have.has(it.name)))
-  return { items: withBody(items, matchBodyItems(ent, opname), shape.fromParams), fromParams: shape.fromParams }
+  return {
+    items: [
+      typed.items,
+      body,
+      carriedItems(selectablePoints(ent?.op?.[opname])),
+    ].reduce(withMore, shape.fromParams ? items : items.map((it: OpShapeItem) => eitherType(it, body))),
+    fromParams: shape.fromParams,
+  }
 }
 
 
-function withBody(items: OpShapeItem[], body: OpShapeItem[], fromParams: boolean): OpShapeItem[] {
+function withMore(items: OpShapeItem[], more: OpShapeItem[]): OpShapeItem[] {
   const have = new Set(items.map((it: OpShapeItem) => it.name))
-  const sent = new Map(fromParams ? [] : body.map((it: OpShapeItem) => [it.name, it.type]))
-  return items.map((it: OpShapeItem) => !sent.has(it.name) ? it : {
-    ...it, type: [it.type, sent.get(it.name)].includes(ANY) ? ANY : unionType(it.type, sent.get(it.name)),
-  }).concat(body.filter((it: OpShapeItem) => !have.has(it.name)))
+  return items.concat(more.filter((it: OpShapeItem) => !have.has(it.name)))
+}
+
+
+function eitherType(it: OpShapeItem, body: OpShapeItem[]): OpShapeItem {
+  const sent = body.find((b: OpShapeItem) => it.name === b.name)
+  return null == sent ? it :
+    { ...it, type: [it.type, sent.type].includes(ANY) ? ANY : unionType(it.type, sent.type) }
 }
 
 
@@ -774,26 +824,38 @@ function pointRequestShape(ent: any, opname: string, pt: any):
 }
 
 
-// What an example must send to the endpoint it reaches, picked as selectPoint
-// picks it; where none is reached, the endpoint that needs fewest.
 function exampleRequired(ent: any, opname: string): OpShapeItem[] {
+  const { items, pt } = exampleReach(ent, opname)
+  return withMore(items, carriedItems([pt]).filter((it: OpShapeItem) => !it.optional))
+}
+
+
+// The endpoint an example reaches, picked as selectPoint picks it; where none
+// is reached, the endpoint that needs fewest.
+function exampleReach(ent: any, opname: string): { items: OpShapeItem[], pt: any } {
   const items = opRequestShape(ent, opname).items.filter((it: OpShapeItem) => !it.optional)
   const points = selectablePoints(ent?.op?.[opname])
   if (points.length < 2) {
-    return items
+    return { items, pt: points[0] }
   }
   const given = items.map((it: OpShapeItem) => it.name)
   const reached = points.filter((pt: any) => pointRequires(pt).every((n) => given.includes(n)))
   if (0 === reached.length) {
     const fewest = points.reduce((a: any, b: any) =>
       pointRequires(b).length < pointRequires(a).length ? b : a)
-    return pointRequestShape(ent, opname, fewest).items.filter((it: OpShapeItem) => !it.optional)
+    return {
+      items: pointRequestShape(ent, opname, fewest).items.filter((it: OpShapeItem) => !it.optional),
+      pt: fewest,
+    }
   }
   const named = (pt: any) => (activeArgs(pt?.g).params || [])
     .filter((p: any) => given.includes(p?.n)).length
   const pt = reached.reduce((a: any, b: any) => named(a) < named(b) ? b : a)
-  return items.concat(pointRequestShape(ent, opname, pt).items
-    .filter((it: OpShapeItem) => !it.optional && !given.includes(it.name)))
+  return {
+    items: withMore(items, pointRequestShape(ent, opname, pt).items
+      .filter((it: OpShapeItem) => !it.optional)),
+    pt,
+  }
 }
 
 
@@ -1279,6 +1341,8 @@ export {
   answersBytes,
   bodyFieldNames,
   matchBodyFields,
+  withMore,
+  carriedUses,
   deriveEntityNames,
   entityCollection,
   opTypeName,

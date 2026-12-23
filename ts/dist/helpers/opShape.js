@@ -4,6 +4,8 @@ exports.OP_SUFFIX = exports.CANON_OP_ORDER = void 0;
 exports.answersBytes = answersBytes;
 exports.bodyFieldNames = bodyFieldNames;
 exports.matchBodyFields = matchBodyFields;
+exports.withMore = withMore;
+exports.carriedUses = carriedUses;
 exports.deriveEntityNames = deriveEntityNames;
 exports.entityCollection = entityCollection;
 exports.opTypeName = opTypeName;
@@ -442,6 +444,37 @@ function mergeParams(points, typed) {
         return 0 < by.length ? { ...p, r, requiredBy: by.map(pointRoute) } : { ...p, r };
     });
 }
+const CARRIED = ['header', 'cookie'];
+// The header and cookie arguments of some points, but for one that carries the client's
+// own credential. One the client sends by default is optional.
+function carriedItems(points) {
+    const carriers = points.map((pt) => {
+        const g = activeArgs(pt?.g);
+        return { ...pt, g: { params: CARRIED.flatMap((kind) => (g[kind] || [])
+                    .filter((arg) => 'credential' !== arg.fact?.sent)
+                    .map((arg) => ({ ...arg, k: kind, r: true === arg.r && 'default' !== arg.fact?.sent }))) } };
+    });
+    return mergeParams(carriers, true)
+        .map((arg) => ({ ...paramItem(arg), in: arg.k, wire: String(arg.or ?? arg.n) }));
+}
+// One for each need, with the operations and actions that have it. A read of
+// bytes has none, for the handle it goes through takes no argument.
+function carriedUses(ent) {
+    const found = new Map();
+    for (const op of CANON_OP_ORDER) {
+        const points = false === ent?.op?.[op]?.active ? [] :
+            (0, jostraca_1.each)(ent?.op?.[op]?.points || []).filter((pt) => false !== pt?.a && !answersBytes(pt));
+        for (const action of new Set(points.map((pt) => pt?.q?.['$action']))) {
+            for (const it of carriedItems(points.filter((pt) => action === pt?.q?.['$action']))) {
+                const key = JSON.stringify([it.name, it.in, it.wire, it.optional, it.requiredBy]);
+                const use = found.get(key) ?? { ...it, uses: [] };
+                use.uses.push(null == action ? { op } : { op, action });
+                found.set(key, use);
+            }
+        }
+    }
+    return [...found.values()].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+}
 // Where no parameter is required on every point and the paths differ, the
 // entity's own route alone, so that an example reaches a route.
 function opParams(op) {
@@ -598,17 +631,25 @@ function opTypeShape(ent, opname) {
     const shape = opRequestShape(ent, opname);
     const param = Object.create(null);
     typed.items.forEach((it) => { param[it.name] = it; });
+    const body = matchBodyItems(ent, opname);
     const items = shape.items.map((it) => param[it.name] ?? it);
-    const have = new Set(items.map((it) => it.name));
-    items.push(...typed.items.filter((it) => !have.has(it.name)));
-    return { items: withBody(items, matchBodyItems(ent, opname), shape.fromParams), fromParams: shape.fromParams };
+    return {
+        items: [
+            typed.items,
+            body,
+            carriedItems(selectablePoints(ent?.op?.[opname])),
+        ].reduce(withMore, shape.fromParams ? items : items.map((it) => eitherType(it, body))),
+        fromParams: shape.fromParams,
+    };
 }
-function withBody(items, body, fromParams) {
+function withMore(items, more) {
     const have = new Set(items.map((it) => it.name));
-    const sent = new Map(fromParams ? [] : body.map((it) => [it.name, it.type]));
-    return items.map((it) => !sent.has(it.name) ? it : {
-        ...it, type: [it.type, sent.get(it.name)].includes(ANY) ? ANY : unionType(it.type, sent.get(it.name)),
-    }).concat(body.filter((it) => !have.has(it.name)));
+    return items.concat(more.filter((it) => !have.has(it.name)));
+}
+function eitherType(it, body) {
+    const sent = body.find((b) => it.name === b.name);
+    return null == sent ? it :
+        { ...it, type: [it.type, sent.type].includes(ANY) ? ANY : unionType(it.type, sent.type) };
 }
 function paramItem(p) {
     const item = { name: p.n, type: p.t, optional: false === p.r };
@@ -646,25 +687,35 @@ function requestShape(ent, opname, paramsOf) {
 function pointRequestShape(ent, opname, pt) {
     return opRequestShape({ ...ent, op: { ...ent.op, [opname]: { ...ent.op[opname], points: [pt] } } }, opname);
 }
-// What an example must send to the endpoint it reaches, picked as selectPoint
-// picks it; where none is reached, the endpoint that needs fewest.
 function exampleRequired(ent, opname) {
+    const { items, pt } = exampleReach(ent, opname);
+    return withMore(items, carriedItems([pt]).filter((it) => !it.optional));
+}
+// The endpoint an example reaches, picked as selectPoint picks it; where none
+// is reached, the endpoint that needs fewest.
+function exampleReach(ent, opname) {
     const items = opRequestShape(ent, opname).items.filter((it) => !it.optional);
     const points = selectablePoints(ent?.op?.[opname]);
     if (points.length < 2) {
-        return items;
+        return { items, pt: points[0] };
     }
     const given = items.map((it) => it.name);
     const reached = points.filter((pt) => pointRequires(pt).every((n) => given.includes(n)));
     if (0 === reached.length) {
         const fewest = points.reduce((a, b) => pointRequires(b).length < pointRequires(a).length ? b : a);
-        return pointRequestShape(ent, opname, fewest).items.filter((it) => !it.optional);
+        return {
+            items: pointRequestShape(ent, opname, fewest).items.filter((it) => !it.optional),
+            pt: fewest,
+        };
     }
     const named = (pt) => (activeArgs(pt?.g).params || [])
         .filter((p) => given.includes(p?.n)).length;
     const pt = reached.reduce((a, b) => named(a) < named(b) ? b : a);
-    return items.concat(pointRequestShape(ent, opname, pt).items
-        .filter((it) => !it.optional && !given.includes(it.name)));
+    return {
+        items: withMore(items, pointRequestShape(ent, opname, pt).items
+            .filter((it) => !it.optional)),
+        pt,
+    };
 }
 function entityIdField(ent) {
     if (null == ent) {

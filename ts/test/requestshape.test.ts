@@ -1,13 +1,22 @@
 import { test, describe, before, after } from 'node:test'
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
 import { spawnSync } from 'node:child_process'
+import { createServer } from 'node:http'
 
 import Fs from 'node:fs'
 import Os from 'node:os'
 import Path from 'node:path'
 
 import { generateFiles, generateLoadable, makeModel, makeRoot } from './generateharness'
-import { SDKS, TYPED, asDeclared, requestSource, typeMembers } from './requestharness'
+import { SDKS, SENT, TYPED, asDeclared, requestSource, typeMembers } from './requestharness'
+
+
+const TSC = Path.resolve(__dirname, '..', 'node_modules/typescript/bin/tsc')
+
+function tsc(root: string, ...args: string[]): { status: number | null, out: string } {
+  const res = spawnSync(process.execPath, [TSC, ...args], { cwd: root, encoding: 'utf8', timeout: 120000 })
+  return { status: res.status, out: res.stdout + res.stderr }
+}
 
 
 // What each request takes by its own definition, `?` after a member it leaves
@@ -22,6 +31,27 @@ const REQUESTS: Record<string, string[]> = {
   TraceListMatch: ['cursor?', 'limit?', 'match?', 'project_id?', 'start_time?', 'tags?', 'trace_id?'],
   SpanQueryLoadMatch: ['trace_id', 'fields?', 'limit?', 'project_id?'],
   ThreadIssueSummaryListMatch: ['project_id', 'thread_ids?'],
+
+  PhotoLoadMatch: ['id', 'x_tenant'],
+  PhotoUpdateData: ['id', 'size?', 'x_tenant'],
+  ThingCreateData: ['name', 'note?', 'idempotency_key', 'tenant?'],
+  ThingListMatch: ['id?', 'name?', 'note?', 'x_session_affinity?'],
+  ThingLoadMatch: ['id'],
+  ThingUpdateData: ['id', 'name?', 'note?', 'idempotency_key'],
+  ThingRemoveMatch: ['id', 'idempotency_key'],
+}
+
+// The reference's rows for the headers and cookies of an entity's calls. The
+// one that carries the client's own credential has none, nor has a read of
+// bytes, whose handle takes no argument.
+const CARRIED: Record<string, string[]> = {
+  Job: ['| `idempotency_key` | header `Idempotency-Key` | `create` (action `schedule`) | Yes |'],
+  Photo: ['| `x_tenant` | header `X-Tenant` | `update` | Yes |'],
+  Thing: [
+    '| `idempotency_key` | header `Idempotency-Key` | `create`, `update`, `remove` | Yes |',
+    '| `tenant` | cookie `tenant` | `create` | No |',
+    '| `x_session_affinity` | header `X-Session-Affinity` | `list` | No |',
+  ],
 }
 
 
@@ -67,6 +97,28 @@ describe('a request is typed by its own definition, not by the record it answers
       ok(blocks.some((block) => /\bfiles\b/.test(block)), target + ': no example creates an item')
       deepStrictEqual(blocks.filter((block) => /\b(?:queued|linecount|photofile)\b/.test(block)), [])
     })
+
+    test(target + ': the reference lists each header and cookie argument, and an example passes a required one', () => {
+      const page = files[target + '/REFERENCE.md']
+      const sections = page.split(/^(?=## )/m)
+      const tables = Object.fromEntries(sections
+        .map((text) => [/^## (?:\w+\.)*(\w+?)(?:Entity)?\b/.exec(text)?.[1],
+          /^### Headers and cookies$[^]*?(?=^#)/m.exec(text)?.[0]])
+        .filter(([, table]) => null != table)
+        .map(([name, table]) => [name, table!.split('\n').filter((line) => line.startsWith('| `'))]))
+      deepStrictEqual(tables, CARRIED)
+
+      const blocks = page.match(/```[^\n]*\n[\s\S]*?```/g) ?? []
+      strictEqual(blocks.filter((block) => /\bidempotency_key\b/.test(block)).length, 3)
+      deepStrictEqual(blocks.filter((block) => /\b(?:tenant|x_session_affinity|x_api_key)\b/.test(block)), [])
+    })
+
+    test(target + ': a file\'s own examples give its handle no header, and its update has one', () => {
+      const shown = ['README.md', 'REFERENCE.md'].flatMap((page) =>
+        files[target + '/' + page].match(/```[^\n]*\n[\s\S]*?```/g) ?? [])
+        .filter((block) => /\bphoto_id\b/.test(block))
+      deepStrictEqual([shown.length, shown.filter((block) => /\bx_tenant\b/.test(block)).length], [4, 1])
+    })
   }
 
   test('an example with nothing to name passes an empty record, with no gap in it', async () => {
@@ -79,15 +131,75 @@ describe('a request is typed by its own definition, not by the record it answers
       deepStrictEqual(lines(rel).filter((line) => /\{ {2}\}|\([^\s()]+ \)/.test(line)), [], rel)
     }
   })
+
+  test('ts: the record a test client is seeded with holds no header', async () => {
+    const model = makeModel(['ts'], undefined, '', ['test'], undefined, await requestSource())
+    Object.values(model.main.kit.entity).forEach((ent: any) => { ent.active = 'thing' === ent.name })
+    const readme = (await generateFiles(model, makeRoot()))['README.md']
+    strictEqual(/^ +test01: .*$/m.exec(readme)?.[0].trim(), "test01: { id: 'test01', name: 'example_name' },")
+  })
+
+  test('go-cli: the map of a file word holds no header', async () => {
+    const out = await generateFiles(makeModel(['go', 'go-cli'], undefined,
+      `main: kit: feature: binary: plugin: 'fs': active: true`, ['test', 'binary'], undefined,
+      await requestSource()), makeRoot())
+    const words = out['go-cli/README.md'].match(/^\.\/\S+ (?:save|saveinto|put) .*$/gm)
+      ?.map((line) => line.replace(/^\S+ /, ''))
+    deepStrictEqual(words, [
+      `save '{id:"example_id","$to":"./photo.bin"}' photo`,
+      `saveinto '{id:"example_id","$dir":"./downloads"}' photo`,
+      `put '{id:"example_id","$from":"./photo.bin"}' photo`,
+    ])
+  })
+
+  test('js: the typedefs admit what each request sends, and no less', () => {
+    const root = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-requesttypes-'))
+    try {
+      for (const name of ['jsconfig.json', 'src/RequestsTypes.js']) {
+        Fs.mkdirSync(Path.dirname(Path.join(root, name)), { recursive: true })
+        Fs.writeFileSync(Path.join(root, name), files['js/' + name])
+      }
+      Fs.writeFileSync(Path.join(root, 'src', 'use.js'), TYPEDEFS)
+      deepStrictEqual(tsc(root, '-p', 'jsconfig.json', '--noEmit'), { status: 0, out: '' })
+    }
+    finally {
+      Fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('no generated file holds the mark of an argument the client sends itself', () => {
+    deepStrictEqual(Object.keys(files).filter((name) => /\bfact\b[^a-z]{1,12}\bsent\b/.test(files[name])), [])
+  })
 })
+
+
+const TYPEDEFS = `// @ts-check
+/** @type {ItemCreateData} */
+exports.item = { box_id: 'b1', files: ['a'], note: 'n' }
+/** @type {TranscriptCreateData} */
+exports.script = { file: 'f', 'photo-file': 'p', 'granularities[]': ['word'], 'user.name': 'u' }
+/** @type {TraceListMatch} */
+exports.traces = { cursor: 'c1', match: { kind: 'none' }, project_id: 'p1' }
+/** @type {ThingCreateData} */
+exports.thing = { name: 'n', idempotency_key: 'k1', tenant: 't1' }
+/** @type {ItemCreateData} */
+// @ts-expect-error the request requires files
+exports.bare = { box_id: 'b1' }
+/** @type {ThingCreateData} */
+// @ts-expect-error the definition requires Idempotency-Key
+exports.keyless = { name: 'n' }
+`
 
 
 // Calls a caller writes, compiled against the generated ts SDK.
 const CALLS = `
 import { RequestsSDK } from './RequestsSDK'
+import type { Control } from './types'
 import type {
-  ItemCreateData, SessionCreateData, SnapshotCreateData, SpanQueryLoadMatch, TraceListMatch, TranscriptCreateData,
+  ItemCreateData, SessionCreateData, SnapshotCreateData, SpanQueryLoadMatch, ThingCreateData, ThingListMatch,
+  TraceListMatch, TranscriptCreateData,
 } from './RequestsTypes'
+import { ThingEntity } from './entity/ThingEntity'
 
 export async function multipart(client: RequestsSDK, file: string, data: ItemCreateData) {
   await client.Item().create({ box_id: 'b1', files: [client.binary.bytes(new Uint8Array(1), { name: 'a.pdf' })] })
@@ -128,6 +240,35 @@ export async function reads(client: RequestsSDK, trace: TraceListMatch, spans: S
   await client.ThreadIssueSummary().list({ project_id: 'p1', issue_ids: [] })
 }
 
+// A header or a cookie goes beside the other arguments, or with the call's own headers.
+export async function carried(client: RequestsSDK, thing: ThingCreateData, match: ThingListMatch, ctrl: Control) {
+  await client.Thing().create({ name: 'n', idempotency_key: 'k1' })
+  await client.Thing().create({ ...thing, tenant: 't1' })
+  await client.Thing().list({ x_session_affinity: 's1' })
+  await client.Thing().list(match)
+  await client.Thing().list()
+  await client.Thing().load({ id: 'i1' })
+  await client.Thing().update({ id: 'i1', note: 'n', idempotency_key: 'k1' })
+  await client.Thing().remove({ id: 'i1', idempotency_key: 'k1' })
+  await client.Thing().create({ name: 'n' }, { headers: { 'Idempotency-Key': 'k1' } })
+  await client.Thing().update({ id: 'i1', note: 'n' }, ctrl)
+  await client.Thing().remove({ id: 'i1' }, { headers: { 'Idempotency-Key': 'k1' } })
+  // @ts-expect-error the definition requires Idempotency-Key
+  await client.Thing().create({ name: 'n' })
+  // @ts-expect-error the request requires name, wherever its headers are
+  await client.Thing().create({ note: 'n' }, { headers: { 'Idempotency-Key': 'k1' } })
+  // @ts-expect-error so does an update, whose arguments no action widens
+  await client.Thing().update({ note: 'n' }, { headers: { 'Idempotency-Key': 'k1' } })
+  // @ts-expect-error the client sends its own credential
+  await client.Thing().load({ id: 'i1', x_api_key: 'k1' })
+}
+
+export class OwnThing extends ThingEntity {
+  async create(this: any, reqdata?: ThingCreateData): Promise<ThingEntity> {
+    return super.create(reqdata)
+  }
+}
+
 interface Upload extends ItemCreateData { trace: string }
 interface Search extends TraceListMatch { limit: number }
 
@@ -146,7 +287,7 @@ describe('ts: the calls of a request typed by its own definition', () => {
   before(async () => {
     tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-requestcalls-'))
     root = (await generateLoadable(
-      makeModel(['ts'], undefined, '', ['test'], undefined, await requestSource()), tmp)).ts
+      makeModel(['ts'], undefined, '', ['test', 'validate'], undefined, await requestSource()), tmp)).ts
   })
 
   after(() => {
@@ -155,9 +296,40 @@ describe('ts: the calls of a request typed by its own definition', () => {
 
   test('each compiles, and each call a request does not take is refused', () => {
     Fs.writeFileSync(Path.join(root, 'src', 'calls.ts'), CALLS)
-    const res = spawnSync(process.execPath,
-      [Path.resolve(__dirname, '..', 'node_modules/typescript/bin/tsc'), '--build', 'src'],
-      { cwd: root, encoding: 'utf8', timeout: 120000 })
-    strictEqual(res.status, 0, res.stdout + res.stderr)
+    deepStrictEqual(tsc(root, '--build', 'src'), { status: 0, out: '' })
+  })
+
+  test('each member goes out where the definition puts it, with validate on as with it off', async () => {
+    const { RequestsSDK } = require(Path.join(root, 'dist', 'RequestsSDK.js'))
+    let sent: string[] = []
+    const server = createServer(async (req, res) => {
+      let body = ''
+      for await (const chunk of req) body += chunk
+      const names = [...body.matchAll(/ name="([^"]+)"/g)].map((part) => part[1])
+        .concat(body.startsWith('{') ? Object.keys(JSON.parse(body)) : [])
+      sent.push([req.method, req.url, ...['Idempotency-Key', 'X-Session-Affinity', 'Cookie'].flatMap((name) =>
+        null == req.headers[name.toLowerCase()] ? [] : [name + '=' + req.headers[name.toLowerCase()]]),
+        names.filter((name) => !['id', 'box_id'].includes(name)).sort().join(',')].join(' ').trim())
+      res.setHeader('content-type', 'application/json')
+      res.end('GET' === req.method ? '[]' : '{}')
+    })
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
+    try {
+      for (const active of [false, true]) {
+        sent = []
+        const client = new RequestsSDK({
+          apikey: 'K', base: 'http://127.0.0.1:' + (server.address() as any).port, feature: { validate: { active } },
+        })
+        await client.Item().create({ box_id: 'b1', files: ['a'], note: 'n' })
+        await client.Trace().list({ cursor: 'c1', project_id: 'p1' })
+        await client.Thing().create({ name: 'n', idempotency_key: 'k1', tenant: 't1' })
+        await client.Thing().list({ x_session_affinity: 's1' })
+        await client.Thing().remove({ id: 'i1', idempotency_key: 'k1' })
+        deepStrictEqual(sent, SENT, 'validate ' + active)
+      }
+    }
+    finally {
+      server.close()
+    }
   })
 })
