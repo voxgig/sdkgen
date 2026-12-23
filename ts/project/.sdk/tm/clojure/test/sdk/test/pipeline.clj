@@ -580,7 +580,10 @@
                          (.put ^java.util.Map (bag spec (:where cred)) (:name cred) (str (:pair cred) seed)))
                        (let [ctx (auth-ctx opts spec)]
                          ((core/uget ctx :prepare-auth) ctx)
-                         (when cred (mget (bag spec (:where cred)) (:name cred))))))]
+                         (when cred (mget (bag spec (:where cred)) (:name cred))))))
+            ;; Where no credential is placed, a header under the scheme's name is
+            ;; the caller's and goes out; a query or cookie credential is dropped.
+            left (when (and cred (= "headers" (:where cred)) (= "" (:pair cred))) "stale")]
         (chk "auth-guards-missing-spec"
              (fn [] (let [ctx (auth-ctx (with-credential "K" nil "auth" (auth "")) nil)]
                       (t/is-eq (:code (second ((core/uget ctx :prepare-auth) ctx))) "auth_no_spec" "no spec"))))
@@ -600,12 +603,12 @@
         (chk "auth-raw-apikey"
              (fn [] (t/is-eq (placed (with-credential "K" nil "auth" (auth "")) nil)
                              (when cred (str (:pair cred) (sent "K"))) "raw")))
-        (chk "auth-empty-apikey-drops"
-             (fn [] (t/is-nil (placed (with-credential "" nil "auth" (auth "Bearer")) "stale") "dropped")))
-        (chk "auth-switched-off-drops"
-             (fn [] (t/is-nil (placed (with-credential "K" nil "auth" (vs/jm "active" false)) "stale") "dropped")))
-        (chk "auth-missing-credential-drops"
-             (fn [] (t/is-nil (placed (vs/jm "auth" (auth "Bearer")) "stale") "dropped")))
+        (chk "auth-empty-credential-places-none"
+             (fn [] (t/is-eq (placed (with-credential "" nil "auth" (auth "Bearer")) "stale") left "left")))
+        (chk "auth-switched-off-places-none"
+             (fn [] (t/is-eq (placed (with-credential "K" nil "auth" (vs/jm "active" false)) "stale") left "left")))
+        (chk "auth-missing-credential-places-none"
+             (fn [] (t/is-eq (placed (vs/jm "auth" (auth "Bearer")) "stale") left "left")))
         ;; HTTP Basic joins the user with a password, which may be empty (RFC 7617).
         (chk "auth-basic-joins-user-and-password"
              (fn [] (if-not basic?
@@ -614,7 +617,7 @@
                         (t/is-eq (placed (with-credential "K" "S" "auth" basic) nil) (str "Basic " (b64 "K:S")) "both")
                         (t/is-eq (placed (with-credential "K" nil "auth" basic) nil) (str "Basic " (b64 "K:")) "no password")
                         (t/is-eq (placed (with-credential "K" "" "auth" basic) nil) (str "Basic " (b64 "K:")) "an empty password")
-                        (t/is-nil (placed (with-credential "" "S" "auth" basic) "stale") "no user"))))))
+                        (t/is-eq (placed (with-credential "" "S" "auth" basic) "stale") left "no user"))))))
 
       ;; ---- result helpers ----
       (chk "result-headers-non-hash-empty"

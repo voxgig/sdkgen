@@ -500,6 +500,41 @@
       (.put ^java.util.Map headers "cookie" (str/join "; " kept)))))
 
 
+(defn- lower [k] (.toLowerCase (str k) java.util.Locale/ROOT))
+
+
+;; The header u-prepare-auth writes: auth.name, or the declared name,
+;; lower-cased.
+(defn- header-name [fa]
+  (let [given (opt fa "auth.name")]
+    (if (and (string? given) (not= "" given)) (lower given) core/HEADER-AUTH)))
+
+
+;; Whether a header name is the declared one or the run-time one, in any case.
+(defn- cred-header? [fa k]
+  (contains? (hash-set (lower (st fa :credname)) (header-name fa)) (lower k)))
+
+
+;; u-prepare-auth's first exit: the call passes the credential header itself,
+;; under the declared or the run-time name, in any case. call-args is private
+;; to core, so it is reached through its var.
+(defn- own? [fa ctx]
+  (and (= "header" (st fa :credin))
+       (boolean
+        (or (some (fn [[_ wire v]] (and (some? v) (cred-header? fa wire)))
+                  (#'core/call-args ctx "header"))
+            (let [call (some-> (core/oget ctx :ctrl) (core/oget :headers))]
+              (when (vs/ismap call)
+                (some (fn [k] (and (some? (vs/getprop call k)) (cred-header? fa k)))
+                      (vs/keysof call))))))))
+
+
+;; u-prepare-auth's other exit: a signing scheme's credential is the signature
+;; the hmac feature writes on each attempt.
+(defn- signs? [fa]
+  (= "hmac" (vs/getprop (core/auth-scheme (st fa :rootctx)) "kind")))
+
+
 ;; Write the credential into THIS request where u-prepare-auth placed it -
 ;; same prefix, same suppression - so the two cannot drift: a header or the
 ;; cookie in place on the fetchdef's "headers", the spec's headers map
@@ -509,24 +544,23 @@
         given (opt fa "auth.name")
         credname (if (and (string? given) (not= "" given)) given (st fa :credname))]
     (cond
+      (signs? fa) url
       (= "query" (st fa :credin)) (requery url credname (when (authon? fa) token))
       (not (vs/ismap headers)) url
       (= "cookie" (st fa :credin)) (do (recookie! headers credname (when (authon? fa) token)) url)
+      ;; As u-prepare-auth: with auth off the headers go as they are.
+      (not (authon? fa)) url
       :else
-      ;; The header u-prepare-auth writes: auth.name, lower-cased, else the
-      ;; name the API declares.
-      (let [name (if (and (string? given) (not= "" given))
-                   (.toLowerCase ^String given java.util.Locale/ROOT)
-                   core/HEADER-AUTH)]
-        (if (not (authon? fa))
-          ;; Suppressed auth means NO header, the same answer u-prepare-auth
-          ;; gives.
-          (vs/delprop headers name)
-          (let [value (if (st fa :basic) (pair! fa token) token)
-                prefix (let [p (opt fa "auth.prefix")]
-                         (if (string? p) p ""))]
-            (.put ^java.util.Map headers name
-                  (if (= "" prefix) value (str prefix " " value)))))
+      (let [name (header-name fa)]
+        ;; The credential replaces a header of either name, whatever its case,
+        ;; as u-prepare-auth's does.
+        (doseq [k (vec (vs/keysof headers))]
+          (when (and (not= name k) (cred-header? fa k)) (vs/delprop headers k)))
+        (let [value (if (st fa :basic) (pair! fa token) token)
+              prefix (let [p (opt fa "auth.prefix")]
+                       (if (string? p) p ""))]
+          (.put ^java.util.Map headers name
+                (if (= "" prefix) value (str prefix " " value))))
         url))))
 
 
@@ -598,9 +632,12 @@
       :else
       (do
         (renew! fa)
+        ;; A call that passes its own credential header sends that, as
+        ;; u-prepare-auth leaves it, and buys nothing on its refusal.
         (let [token (credential fa)
-              url (if (seq token) (reauth! fa url fetchdef token) url)]
-          (if (nil? (st fa :exchange))
+              own (own? fa ctx)
+              url (if (and (seq token) (not own)) (reauth! fa url fetchdef token) url)]
+          (if (or own (nil? (st fa :exchange)))
             (inner ctx url fetchdef)
             (with-refresh fa ctx url fetchdef inner)))))))
 

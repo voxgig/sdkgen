@@ -126,7 +126,8 @@
                                    :body (vs/getprop fetchdef "body")
                                    :redirect (vs/getprop fetchdef "redirect")
                                    :ctype (when (vs/ismap headers) (vs/getprop headers "content-type"))
-                                   :authz (when (vs/ismap headers) (vs/getprop headers "authorization"))})
+                                   :authz (when (vs/ismap headers) (vs/getprop headers "authorization"))
+                                   :headers (if (vs/ismap headers) (into {} headers) {})})
                 (if reply
                   (reply n url fetchdef)
                   [(response 200 (vs/jm "ok" true "n" n)) nil])))))))
@@ -518,6 +519,87 @@
                  (println (str "secrets: client credentials grant bought " @bought " token(s), renewed "
                                refusal " on a refusal and " expiry " on expiry, refused " getonly
                                " under GET-only, " leaks " leak(s)")))))))))))
+
+
+(defn- lower [s] (.toLowerCase (str s) java.util.Locale/ROOT))
+
+;; A call passing its own credential header sends that value, as u-prepare-auth
+;; leaves it, in either case of the name: the feature neither replaces nor
+;; removes it, whatever the chain resolves, and its refusal buys no token.
+(defn- own-header [rec]
+  (t/run-check
+   rec "secrets-a-calls-own-header-goes-out-as-set"
+   (fn []
+     (if (not= "header" CREDIN)
+       (println (str "SKIP the call's own header: the credential travels in the " CREDIN))
+       (let [upper (str (.toUpperCase (subs CREDNAME 0 1) java.util.Locale/ROOT) (subs CREDNAME 1))
+             kept (atom 0)
+             seen (atom 0)]
+         (doseq [name [CREDNAME upper]
+                 chain [:off :empty :resolved :refused]]
+           (let [stub (counting-fetch
+                       (fn [_n url _fd]
+                         (cond
+                           (str/ends-with? url "auth/token")
+                           [(response 200 (vs/jm "access_token" "ACCESS01")) nil]
+                           (= :refused chain) [(response 401 (vs/jm "err" "refused")) nil]
+                           :else [(response 200 (vs/jm "ok" true)) nil])))
+                 secrets (case chain
+                           :off (vs/jm "active" false)
+                           :empty (sekopts "providers" (vs/jt (miss-provider)))
+                           :resolved (sekopts "providers" (vs/jt (fixed-provider CREDID "CHAINKEY01")))
+                           :refused (sekopts "name" "refresh_token"
+                                             "providers" (vs/jt (fixed-provider "refresh_token" "REFRESH01"))
+                                             "exchange" (vs/jm "active" true)))
+                 at (str "chain " chain ", header " name)]
+             (client/direct (live-sdk stub :secrets secrets)
+                            (vs/jm "path" "/thing" "ctrl" (vs/jm "headers" (vs/jm name "OWN01"))))
+             (when (= :refused chain)
+               (t/is-eq [(count (api-calls stub)) (count (token-calls stub))] [1 1]
+                        (str at ": a refusal of the call's own credential is not retried")))
+             (doseq [c (api-calls stub)]
+               (swap! seen inc)
+               (t/is-eq (vec (for [[k v] (:headers c) :when (= CREDNAME (lower k))] (str v)))
+                        ["OWN01"]
+                        (str at ": the call's own credential did not go out alone"))
+               (swap! kept inc))))
+         (t/is-true (pos? @seen) "no request reached the wire")
+         (println (str "secrets: the call's own header kept on " @kept " of " @seen " request(s)")))))))
+
+;; Under a scheme that signs, the signature is the credential: the feature
+;; places no header of its own beside it, so the key goes out only in the
+;; signature's own header.
+(defn- signing-alone [rec]
+  (t/run-check
+   rec "secrets-a-signing-scheme-sends-the-key-in-the-signature-alone"
+   (fn []
+     (if-not (t/signs?)
+       (println "SKIP a signing scheme: a client of these options does not sign")
+       (let [signer (t/scheme-of)
+             stub (counting-fetch)
+             opts (doto (t/credential "SIGNKEY01" "SIGNSECRET01" signer)
+                    (.putAll ^java.util.Map
+                             (vs/jm "base" BASE
+                                    "allow" (vs/jm "op" (allowop))
+                                    "system" (vs/jm "fetch" (:fetch stub))
+                                    "feature" (vs/jm "secrets" (sekopts)))))
+             sdk (client/make-sdk (t/at-path (t/signed opts)))
+             header (lower (vs/getpath signer "hmac.header"))
+             _ (client/direct sdk (vs/jm "path" "/thing"))
+             calls (api-calls stub)
+             beside (count (for [c calls
+                                 [k v] (:headers c)
+                                 :let [key (lower k)]
+                                 :when (and (not= header key)
+                                            (or (= "authorization" key) (str/includes? (str v) "SIGNKEY01")))]
+                             key))]
+         (doseq [c calls]
+           (t/is-true (some #(= header (lower %)) (keys (:headers c)))
+                      (str "the request carries no signature in " header)))
+         (t/is-true (pos? (count calls)) "no request reached the wire")
+         (t/is-eq beside 0 "a header beside the signature carried the key")
+         (println (str "secrets: signed " (count calls) " request(s) in " header ", " beside
+                       " credential header(s) beside it")))))))
 
 
 ;; With the feature active the auth step leaves no mark, since the credential
@@ -1130,6 +1212,7 @@
                           "the missing-refresh-token message")))))
 
     (client-grant rec)
+    (own-header rec)
     (refusal-reads-bare rec)))
 
 
@@ -1137,7 +1220,8 @@
 (defn- run-checks [rec]
   (if (nil? (t/keyed))
     (println (str "SKIP secrets: " t/UNKEYED))
-    (placement-checks rec)))
+    (placement-checks rec))
+  (signing-alone rec))
 
 
 ;; Off by the config where it declares no auth, else by the auth.active option:

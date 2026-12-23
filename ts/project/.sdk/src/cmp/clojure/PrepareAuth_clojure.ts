@@ -105,14 +105,12 @@ ${authName('HEADER-AUTH', true)}
             (own-header? ctx) (do (credential-mark! ctx true) [spec nil])
             ;; A client with auth switched off sends no credential.
             (false? (option ctx (OPTION "auth.active")))
-            (do (vs/delprop headers HEADER-AUTH) (credential-mark! ctx false) [spec nil])
-${signedBranch(spec.signed, '(vs/delprop headers HEADER-AUTH)')}            :else
+            (do (credential-mark! ctx false) [spec nil])
+${signedBranch(spec.signed, '')}            :else
             (let [scheme (auth-scheme ctx)
                   cred-name (prepare-auth-name ctx)
                   cred (slot-option ctx scheme)
                   sent (not (or (nil? cred) (= "" cred)))]
-              ;; A credential left under the declared name would travel beside the renamed one.
-              (when (not= cred-name HEADER-AUTH) (vs/delprop headers HEADER-AUTH))
 ${spec.basic ? basicBlock() : headerPlace(14)}
               (credential-mark! ctx sent)
               [spec nil]))))))
@@ -124,17 +122,17 @@ ${spec.basic ? basicBlock() : headerPlace(14)}
 // each attempt, so nothing is placed here, and the call carries no mark.
 function signedBranch(signed: boolean, clear: string): string {
   return !signed ? '' : `            (= "hmac" (vs/getprop (auth-scheme ctx) "kind"))
-            (do ${clear} [spec nil])
+            ${'' === clear ? '[spec nil]' : `(do ${clear} [spec nil])`}
 `
 }
 
 
 function headerPlace(col: number): string {
   const p = ' '.repeat(col)
-  return `${p}(if (not sent)
-${p}  (vs/delprop headers cred-name)
+  return `${p}(when sent
 ${p}  (let [auth-prefix (or (option ctx (OPTION "auth.prefix")) "")
 ${p}        cred-val (if (string? cred) cred "")]
+${p}    (unspell! ctx headers cred-name)
 ${p}    (.put ^java.util.Map headers cred-name
 ${p}          (if (= auth-prefix "") cred-val (str auth-prefix " " cred-val)))))`
 }
@@ -146,14 +144,14 @@ function basicBlock(): string {
               ;; key as the user with a blank password (\`curl -u key:\`).
               (if (= "basic" (vs/getprop scheme "kind"))
                 (let [pass (slot-option ctx scheme "pass")]
-                  (if (not sent)
-                    (vs/delprop headers cred-name)
+                  (when sent
                     (let [auth-prefix (or (option ctx (OPTION "auth.prefix")) "")
                           b64 (.encodeToString (java.util.Base64/getEncoder)
                                                (.getBytes ^String (str cred ":" (if (nil? pass) "" pass)) "UTF-8"))]
                       ;; The joined, encoded pair is a wire form neither
                       ;; credential's own registration covers.
                       (ucall ctx :clean-add b64)
+                      (unspell! ctx headers cred-name)
                       (.put ^java.util.Map headers cred-name
                             (if (= auth-prefix "") b64 (str auth-prefix " " b64))))))
 ${headerPlace(16)})`
@@ -277,12 +275,20 @@ ${!header ? '' : `;; The scheme's header name, and the client's auth.name option
 (defn- auth-names [ctx]
   (hash-set ${declared} (prepare-auth-name ctx)))
 
-;; A header the caller set under the scheme's name in another case is not
-;; cleared, and goes out.
+;; A header the caller set under the scheme's name, in any case, goes out
+;; where no credential is placed, and is replaced where one is.
 (defn- own-spelled? [ctx headers]
   (let [named (auth-names ctx)]
     (boolean (and (vs/ismap headers)
                   (some #(contains? named (.toLowerCase ^String % java.util.Locale/ROOT)) (vs/keysof headers))))))
+
+;; The credential placed replaces the caller's header under either name,
+;; whatever its case, so the request carries one spelling.
+(defn- unspell! [ctx headers cred]
+  (let [named (auth-names ctx)]
+    (doseq [k (vec (vs/keysof headers))]
+      (when (and (not= cred k) (contains? named (.toLowerCase ^String k java.util.Locale/ROOT)))
+        (vs/delprop headers k)))))
 
 `};; Whether a credential went onto this request under the scheme's name, kept on
 ;; the call's context for the error a 401 or 403 becomes. None where the secrets

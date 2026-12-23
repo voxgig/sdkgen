@@ -114,8 +114,8 @@
 (defn- unauthorized [credential needs auth]
   (let [point (vs/jm "parts" (java.util.ArrayList.) "args" (vs/jm "params" (java.util.ArrayList.))
                      "params" (java.util.ArrayList.) "alias" (vs/jm) "transform" (vs/jm))
-        ;; What the transport was given last, by lower-cased name.
-        given (atom {})
+        ;; What the transport was given last, each header by its lower-cased name.
+        given (atom [])
         answer (fn [extra]
                  (let [opts (vs/jm "base" keyless-base
                                    "utility"
@@ -124,10 +124,10 @@
                                             (let [headers (vs/getprop fetchdef "headers")]
                                               (reset! given
                                                       (if (vs/ismap headers)
-                                                        (into {} (map (fn [k] [(str/lower-case (str k))
-                                                                               (str (vs/getprop headers k))])
-                                                                      (vs/keysof headers)))
-                                                        {})))
+                                                        (mapv (fn [k] [(str/lower-case (str k))
+                                                                       (str (vs/getprop headers k))])
+                                                              (vs/keysof headers))
+                                                        [])))
                                             [(vs/jm "status" 401 "statusText" "Unauthorized"
                                                     "headers" (vs/jm "content-type" "application/json")
                                                     "body" "{}" "json" (fn [] (vs/jm)))
@@ -165,8 +165,10 @@
     (let [keyed (answer (t/holding (map t/home-of (if (seq needs) needs (t/bound))) "k1"))]
       (t/is-eq keyed bare "a 401 with a credential")
       (println (str "keyless: 401 with a credential reads " keyed)))
-    ;; The caller's own header under the scheme's name, its first letter upper
-    ;; case: where it went out, the refusal names no option.
+    ;; The caller's own header under the scheme's name, in lower case and with
+    ;; its first letter upper case: it goes out where the client places no
+    ;; credential and gives way to the one it places, the transport is given one
+    ;; spelling, and the refusal names no option.
     (when (empty? credential)
       ;; The config omits the name where it is the default.
       (let [lower (let [n (vs/getprop auth "name")]
@@ -174,23 +176,29 @@
             where (let [w (vs/getprop auth "in")] (if (and (string? w) (seq w)) w "header"))]
         (if (or (not= "header" where) (empty? lower))
           (println "keyless: 401 with the caller's own header: none, the scheme places no header")
-          (let [own (str (str/upper-case (subs lower 0 1)) (subs lower 1))
+          (let [shapes [(vs/jm) (off) (t/holding (map t/home-of (if (seq needs) needs (t/bound))) "k1")]
                 tally (reduce
-                       (fn [tally off]
-                         (let [said (answer (if off
-                                              (vs/jm "headers" (vs/jm own "OWN01") "auth" (vs/jm "active" false))
-                                              (vs/jm "headers" (vs/jm own "OWN01"))))]
-                           (if (= "OWN01" (get @given lower))
-                             (do (t/is-eq said bare (str own " went out, yet the refusal reads: " said))
-                                 (cond-> (update tally :sent inc) (= bare said) (update :read inc)))
-                             (do (t/is-true (or (empty? needs)
-                                                (str/starts-with? said (str bare ": ")))
-                                            said)
-                                 (update tally :removed inc)))))
-                       {:sent 0 :read 0 :removed 0}
-                       [false true])]
-            (println (str "keyless: 401 with the caller's own header: sent " (:sent tally) ", bare " (:read tally)
-                          (when (pos? (:removed tally)) (str ", removed " (:removed tally)))))))))))
+                       (fn [tally [own shape]]
+                         (let [said (answer (doto (vs/jm "headers" (vs/jm own "OWN01"))
+                                              (.putAll ^java.util.Map (nth shapes shape))))
+                               values (keep (fn [[k v]] (when (= lower k) v)) @given)
+                               at (str own ", shape " shape)]
+                           (t/is-eq (count values) 1 (str at ": the spellings the transport was given"))
+                           (t/is-eq said bare (str at ": the refusal reads " said))
+                           (cond-> (if (= 2 shape)
+                                     (do (t/is-true (not= "OWN01" (first values))
+                                                    (str own " was not replaced by the credential"))
+                                         (update tally :replaced inc))
+                                     (do (t/is-eq (first values) "OWN01"
+                                                  (str at ": the caller's own header did not go out"))
+                                         (update tally :sent inc)))
+                             (= bare said) (update :read inc))))
+                       {:sent 0 :replaced 0 :read 0}
+                       (for [own [lower (str (str/upper-case (subs lower 0 1)) (subs lower 1))]
+                             shape [0 1 2]]
+                         [own shape]))]
+            (println (str "keyless: 401 with the caller's own header: sent " (:sent tally)
+                          ", replaced " (:replaced tally) ", bare " (:read tally)))))))))
 
 ;; The accessor and load of the first entity whose load takes a path
 ;; parameter, or nil.
