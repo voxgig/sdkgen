@@ -12,8 +12,9 @@ import {
   entityIdField, pointPlaceholders, requiredItems, matchArg, requestExampleItems, dataArg,
   entitySlots, modelCodecs, codecExcludes, codecSuite, fileContentDigest, activeArgs, opParams, routeDirectPath,
   opTypeShape, opTypeParams, entityOpSpec, canonToSpec, invalidRequest, listMatchArg, matchExampleItems,
-  entityMatchItems,
+  entityMatchItems, applyFacts, seededList,
 } from '../dist/sdkgen.js'
+import { carriedUses } from '../dist/helpers/opShape.js'
 import { targetOrigins, resolvesBundled, resolveSource, BUNDLED } from '../dist/action/resolve.js'
 
 import { bundledLanguage, bundledModule, makeStampedModel } from './generateharness'
@@ -867,6 +868,163 @@ describe('opRequestShape — body ops take fields, not path params', () => {
 })
 
 
+// The record is what the create answers with, as apidef merges the two: a form
+// body names its own fields (`rb`), and a described point names none otherwise.
+describe('a body op whose JSON body the model does not name', () => {
+
+  const field = (n: string, r: boolean, t = '`$STRING`', more: any = {}) => ({ n, t, r, ...more })
+
+  function uploads(...points: any[]): any {
+    return {
+      Name: 'Item', name: 'item',
+      fields: {
+        count: field('count', true, '`$INTEGER`'),
+        files: field('files', false, '`$ARRAY`', { op: { create: { req: true, type: '`$ARRAY`' } } }),
+        id: field('id', true),
+        note: field('note', false),
+        photofile: field('photofile', true),
+      },
+      op: { create: { name: 'create', points } },
+    }
+  }
+
+  const form = (names: string[], more: any = {}) => ({
+    m: 'POST', o: '/item', co: { id: 'x' }, t: { req: '`reqdata`' },
+    rb: { kind: 'multipart', media: 'multipart/form-data', fields: names.map((name) => ({ name })) },
+    ...more,
+  })
+
+  const shape = (ent: any) => Object.fromEntries(opRequestShape(ent, 'create').items
+    .map((it: any) => [it.name, (it.optional ? 'optional ' : 'required ') + it.type]))
+
+  test('a multipart create takes the names of its own body, each required as the request says', () => {
+    deepStrictEqual(shape(uploads(form(['files', 'note', 'extraTag']))),
+      { files: 'required `$ARRAY`', note: 'optional `$STRING`', extraTag: 'optional `$ANY`' })
+    strictEqual(dataArg(TS, uploads(form(['files', 'note'])), 'create', 'id'), '{ files: [] }')
+  })
+
+  test('a name that is not an identifier takes the type of the field it stands for', () => {
+    deepStrictEqual(shape(uploads(form(['photo-file', 'files[]']))),
+      { 'files[]': 'required `$ARRAY`', 'photo-file': 'required `$STRING`' })
+  })
+
+  test('a name that could stand for two fields, or a field two names could be, stands for none', () => {
+    deepStrictEqual(shape(uploads(form(['photo-file', 'photo_file']))),
+      { 'photo-file': 'optional `$ANY`', photo_file: 'optional `$ANY`' })
+    const ent = uploads(form(['no-te']))
+    ent.fields.no_te = field('no_te', true)
+    deepStrictEqual(shape(ent), { 'no-te': 'optional `$ANY`' })
+  })
+
+  test('a body no definition names requires nothing, and no example shows a member of it', () => {
+    for (const pt of [{ m: 'POST', o: '/item', co: { id: 'x' } },
+      form([], { rb: { kind: 'raw', media: 'image/png', binary: true } }),
+      form([], { rb: { kind: 'form', media: 'application/x-www-form-urlencoded' } }),
+      form(['files'], { t: { req: { upload: '`reqdata`' } } })]) {
+      const ent = uploads({ ...pt, g: { params: { box: { n: 'box', t: '`$STRING`', r: true } } } })
+      deepStrictEqual(shape(ent), {
+        box: 'required `$STRING`', count: 'optional `$INTEGER`', files: 'optional `$ARRAY`',
+        id: 'optional `$STRING`', note: 'optional `$STRING`', photofile: 'optional `$STRING`',
+      })
+      strictEqual(dataArg(TS, ent, 'create', 'id'), '{ box: "example" }')
+      strictEqual(dataArg(TS, uploads(pt), 'create', 'id'), '{}')
+    }
+  })
+
+  test('a point no definition describes takes the record as the model states it', () => {
+    deepStrictEqual(shape(uploads({ m: 'POST', o: '/item' })), {
+      count: 'required `$INTEGER`', files: 'required `$ARRAY`', id: 'required `$STRING`',
+      note: 'optional `$STRING`', photofile: 'required `$STRING`',
+    })
+  })
+
+  test('an action requires none of its body, and a member two routes share is required by neither alone', () => {
+    const act = (action: string, names: string[]) =>
+      form([], { bf: names, rb: undefined, q: { $action: action } })
+    deepStrictEqual(shape(uploads(act('launch', ['note', 'files']))),
+      { files: 'optional `$ARRAY`', note: 'optional `$STRING`' })
+    const items = opRequestShape(uploads(form(['files']), { m: 'POST', o: '/note', co: {}, bf: ['note'] }), 'create').items
+    deepStrictEqual(items, [
+      { name: 'files', type: '`$ARRAY`', optional: true, requiredBy: ['POST /item'] },
+      { name: 'note', type: '`$STRING`', optional: true },
+    ])
+  })
+})
+
+
+describe('a list, load or remove whose point sends a body', () => {
+
+  const field = (n: string, t: string, more: any = {}) => ({ n, t, r: true, ...more })
+
+  function trace(opname: string, ...points: any[]): any {
+    return {
+      Name: 'Trace', name: 'trace',
+      fields: {
+        id: field('id', '`$STRING`', { ro: true }),
+        limit: field('limit', '`$INTEGER`'),
+        old: field('old', '`$STRING`', { a: false }),
+        tags: field('tags', '`$OBJECT`', { op: { list: { req: false, type: '`$ARRAY`' } } }),
+      },
+      op: { [opname]: { name: opname, points } },
+    }
+  }
+
+  const param = (n: string) => ({ n, t: '`$STRING`', r: true, k: 'param' })
+  const query = (names: string[], more: any = {}) => ({ m: 'POST', o: '/traces/query', co: {}, bf: names, ...more })
+  const types = (ent: any, opname: string) => Object.fromEntries(opTypeShape(ent, opname).items
+    .map((it: any) => [it.name, (it.optional ? 'optional ' : 'required ') + JSON.stringify(it.type)]))
+
+  test('takes the body\'s names beside its parameters, none of them required', () => {
+    for (const m of ['POST', 'put', 'PATCH']) {
+      deepStrictEqual(types(trace('list', query(['id', 'cursor', 'limit', 'tags'],
+        { m, g: { params: { project_id: param('project_id') } } })), 'list'), {
+        project_id: 'required "`$STRING`"', id: 'optional "`$ANY`"', cursor: 'optional "`$ANY`"',
+        limit: 'optional "`$ANY`"', tags: 'optional "`$ARRAY`"',
+      }, m)
+    }
+  })
+
+  test('with no parameters, a record field the body names takes either type', () => {
+    deepStrictEqual(types(trace('list', query(['cursor', 'limit', 'tags'])), 'list'), {
+      id: 'optional "`$STRING`"', limit: 'optional "`$ANY`"',
+      tags: 'optional ["`$ONE`",["`$OBJECT`","`$ARRAY`"]]', cursor: 'optional "`$ANY`"',
+    })
+  })
+
+  test('a load or remove types a name as the record does, which holds its body', () => {
+    for (const opname of ['load', 'remove']) {
+      deepStrictEqual(types(trace(opname, query(['limit', 'fields', 'trace_id'],
+        { g: { params: { trace_id: param('trace_id') } } })), opname), {
+        trace_id: 'required "`$STRING`"', limit: 'optional "`$INTEGER`"', fields: 'optional "`$ANY`"',
+      }, opname)
+    }
+  })
+
+  test('a point that sends no body, or names none, adds no member', () => {
+    const g = { params: { trace_id: param('trace_id') } }
+    for (const more of [{ m: 'GET' }, { m: 'DELETE' }, { m: 'QUERY' }, { bf: [] }, { bf: false }, { bf: undefined }]) {
+      deepStrictEqual(Object.keys(types(trace('load', query(['limit'], { g, ...more })), 'load')), ['trace_id'],
+        JSON.stringify(more))
+    }
+    deepStrictEqual(Object.keys(types(trace('list', query(['old'], { g })), 'list')), ['trace_id'])
+  })
+
+  test('each route adds the names of its own body, and an action beside a plain route none', () => {
+    const g = { params: { trace_id: param('trace_id') } }
+    deepStrictEqual(Object.keys(types(trace('list', query(['cursor'], { g }), query(['until'], { g }),
+      query(['since'], { g, q: { $action: 'facets' } })), 'list')), ['trace_id', 'cursor', 'until'])
+  })
+
+  test('an example passes none of them, and validate leaves each unchecked', () => {
+    const ent = trace('load', query(['limit'], { g: { params: { trace_id: param('trace_id') } } }))
+    deepStrictEqual(opRequestShape(ent, 'load').items.map((it: any) => it.name), ['trace_id'])
+    const spec = entityOpSpec(ent, 'load')!
+    deepStrictEqual(Object.keys(spec), ['`$OPEN`', 'trace_id', 'limit'])
+    strictEqual(spec.limit, '`$ANY`')
+  })
+})
+
+
 // Points as apidef writes them: typed segments, and $action in the selector.
 function pt(path: string, action?: string): any {
   return {
@@ -1655,5 +1813,214 @@ describe('entityMatchItems: what an entity\'s match holds', () => {
       { g: { params: [arg('param', 'id', 'STRING'), arg('param', 'user_id', 'STRING', false)] } },
     ]))
     deepStrictEqual(types(items), { id: ['`$INTEGER`', '`$STRING`'], title: ['`$STRING`'] })
+  })
+})
+
+
+describe('a header or a cookie argument', () => {
+
+  const arg = (kind: string, or: string, more: any = {}) =>
+    ({ n: or.toLowerCase().replace(/-/g, '_'), or, k: kind, t: '`$STRING`', r: false, ...more })
+  const key = arg('header', 'Idempotency-Key', { r: true })
+  const id = { n: 'id', t: '`$STRING`', r: true, k: 'param' }
+
+  function order(opname: string, ...args: any[]): any {
+    return {
+      Name: 'Order', name: 'order',
+      fields: {
+        id: { n: 'id', t: '`$STRING`', r: true },
+        note: { n: 'note', t: '`$STRING`', r: false },
+      },
+      op: {
+        [opname]: {
+          name: opname,
+          points: args.map((g: any, i: number) =>
+            ({ m: 'POST', o: '/orders/' + i, co: {}, ...('list' === opname ? {} : { bf: ['note'] }), g })),
+        },
+      },
+    }
+  }
+
+  const shape = (ent: any, opname: string) => opTypeShape(ent, opname).items.map((it: any) =>
+    [it.name, it.optional ? 'optional' : 'required', it.in, it.wire, ...(it.requiredBy ? [it.requiredBy] : [])])
+  const names = (items: any[]) => items.map((it: any) => it.name + (it.optional ? '?' : ''))
+
+  test('is typed after the rest, as the model says it is required', () => {
+    deepStrictEqual(shape(order('create', {
+      header: [key, arg('header', 'X-Trace', { t: '`$INTEGER`', a: false })], cookie: [arg('cookie', 'tenant')],
+      params: [{ ...id, n: 'shop' }],
+    }), 'create'), [
+      ['shop', 'required', undefined, undefined],
+      ['note', 'optional', undefined, undefined],
+      ['idempotency_key', 'required', 'header', 'Idempotency-Key'],
+      ['tenant', 'optional', 'cookie', 'tenant'],
+    ])
+  })
+
+  test('is required only where every endpoint requires it', () => {
+    deepStrictEqual(shape(order('create', { header: [key] }, {}), 'create'), [
+      ['note', 'optional', undefined, undefined],
+      ['idempotency_key', 'optional', 'header', 'Idempotency-Key', ['POST /orders/0']],
+    ])
+  })
+
+  test('adds no second member where another has its name', () => {
+    deepStrictEqual(shape(order('create', { header: [arg('header', 'Note', { r: true })] }), 'create'),
+      [['note', 'optional', undefined, undefined]])
+    const ent = order('create', { header: [arg('header', 'Note', { r: true })] })
+    deepStrictEqual(names(requestExampleItems(ent, 'create')), ['note'])
+  })
+
+  test('an example passes the one its endpoint requires, and no other', () => {
+    const optional = arg('cookie', 'tenant')
+    const g = { params: [id], header: [key], cookie: [optional] }
+    strictEqual(matchArg(TS, order('load', g), 'load', 'id', "'o1'"), "{ id: 'o1', idempotency_key: \"example\" }")
+    deepStrictEqual(names(matchExampleItems(order('remove', g), 'remove', 'id')), ['id', 'idempotency_key'])
+    deepStrictEqual(names(requestExampleItems(order('create', g), 'create')), ['id', 'note?', 'idempotency_key'])
+    strictEqual(listMatchArg(TS, order('list', { header: [optional] })), '')
+
+    // The one that leaves it out needs the fewest, so it is the one shown.
+    deepStrictEqual(names(requestExampleItems(order('create', {}, { header: [key] }), 'create')), ['note?'])
+  })
+
+  test('an example still sends the data it did beside one', () => {
+    strictEqual(dataArg(TS, order('create', { header: [key] }), 'create', 'id'),
+      '{ note: "example", idempotency_key: "example" }')
+    strictEqual(dataArg(TS, order('update', { params: [id], header: [key] }), 'update', 'id'),
+      '{ id: "example", note: "example", idempotency_key: "example" }')
+  })
+
+  test('a seeded record does not hold it', () => {
+    deepStrictEqual(seededList(TS, order('list', { query: [{ ...id, n: 'shop' }], header: [key] }), 'id', 'test01'), {
+      call: ['shop: "example"', 'idempotency_key: "example"'], record: ['id: "test01"', 'shop: "example"'],
+    })
+  })
+
+  test('the reference lists it once for each need, and none that a read of bytes declares', () => {
+    const uses = (ent: any) => carriedUses(ent).map((it: any) => [it.name, it.optional, it.uses])
+    const ent = order('load', { header: [arg('header', 'Range'), key] })
+    ent.op.create = order('create', { header: [key], cookie: [arg('cookie', 'tenant')] }).op.create
+    ent.op.create.points.push({ ...ent.op.create.points[0], q: { $action: 'send' }, g: { header: [key] } })
+    const write = [{ op: 'create' }, { op: 'create', action: 'send' }]
+    deepStrictEqual(uses(ent), [
+      ['idempotency_key', false, [{ op: 'load' }, ...write]],
+      ['range', true, [{ op: 'load' }]],
+      ['tenant', true, [{ op: 'create' }]],
+    ])
+
+    ent.op.load.points[0].rs = { kind: 'raw', media: 'application/pdf', binary: true }
+    deepStrictEqual(uses(ent), [['idempotency_key', false, write], ['tenant', true, [{ op: 'create' }]]])
+  })
+
+  test('validate names it, and leaves it unchecked', () => {
+    const spec = entityOpSpec(order('create', { header: [key] }), 'create')!
+    deepStrictEqual(spec, { '`$OPEN`': true, note: canonToSpec('`$STRING`', true), idempotency_key: '`$ANY`' })
+  })
+
+
+  // The members of a create that takes these, in an API that declares these.
+  function declared(args: any, info: any = {}, config: any = {}): any {
+    return applyFacts({ name: 'shop', main: { kit: { info, config, entity: { order: order('create', args) } } } })
+  }
+  const taken = (model: any) => names(opTypeShape(model.main.kit.entity.order, 'create').items).slice(1)
+  const apikey = (place: string, name: string) => ({ type: 'apiKey', in: place, name })
+
+  test('that carries the client\'s own credential is no argument', () => {
+    const header = [arg('header', 'X-API-Key', { r: true }), key]
+    const cookie = [arg('cookie', 'session', { r: true }), arg('cookie', 'Session')]
+    const all = ['x_api_key', 'idempotency_key', 'session', 'Session?']
+
+    const info = (...schemes: any[]) => ({
+      auth: true, scheme: Object.fromEntries(schemes.map((s, i) => ['s' + i, s])),
+      requirement: schemes.map((_s, i) => ['s' + i]),
+    })
+    cookie[1].n = 'Session'
+
+    deepStrictEqual(taken(declared({ header, cookie })), all)
+    deepStrictEqual(taken(declared({ header, cookie }, info(apikey('header', 'x-api-key')))), all.slice(1))
+    deepStrictEqual(taken(declared({ header, cookie }, info(apikey('cookie', 'session')))),
+      ['x_api_key', 'idempotency_key', 'Session?'])
+    deepStrictEqual(taken(declared({ header, cookie },
+      info({ type: 'http', prefix: 'Bearer' }, apikey('header', 'X-Api-Key')))), all.slice(1))
+    deepStrictEqual(taken(declared({ header, cookie }, info({ type: 'hmac', hmac: {
+      header: 'X-API-Key', value: '{signature}', sign: '{method}',
+    } }))), all.slice(1))
+
+    // A client the project gives no credential sends none.
+    deepStrictEqual(taken(declared({ header, cookie }, info(apikey('header', 'x-api-key')),
+      { auth: { active: false } })), all)
+  })
+
+  test('that the client sends by default may be left out', () => {
+    const header = [arg('header', 'X-Client', { r: true }), key]
+    const model = declared({ header }, {}, { headers: { 'x-client': 'c1' } })
+    deepStrictEqual(taken(model), ['x_client?', 'idempotency_key'])
+
+    model.main.kit.config.headers = {}
+    deepStrictEqual(taken(applyFacts(model)), ['x_client', 'idempotency_key'])
+  })
+})
+
+
+describe('an action beside a plain route', () => {
+
+  const param = (n: string, r = true) => ({ n, t: '`$STRING`', r, k: 'param' })
+  const act = (action: string, args: any = {}, more: any = {}) =>
+    ({ m: 'POST', o: '/boxes/{box_id}/jobs/' + action, co: {}, q: { $action: action }, g: args, ...more })
+
+  function job(opname: string, ...points: any[]): any {
+    return {
+      Name: 'Job', name: 'job',
+      fields: {
+        name: { n: 'name', t: '`$STRING`', r: true },
+        note: { n: 'note', t: '`$STRING`', r: false },
+        kept: { n: 'kept', t: '`$STRING`', r: false, op: { create: { active: false } } },
+      },
+      op: { [opname]: { name: opname, points } },
+    }
+  }
+  const box = param('box_id')
+  const plain = { m: 'POST', o: '/boxes/{box_id}/jobs', co: {}, g: { params: [box] }, bf: ['name', 'note'] }
+  const members = (shape: any) => [shape.action, ...shape.items.map((it: any) => it.name + (it.optional ? '?' : ''))]
+
+  test('takes what its own route does, and nothing the plain one requires', () => {
+    const { items, actions } = opTypeShape(job('create', plain,
+      act('schedule', { params: [box], header: [{ n: 'idempotency_key', or: 'Idempotency-Key', t: '`$STRING`', r: true }] },
+        { bf: ['note', 'when', 'kept'] }),
+      act('launch', { params: [box] })), 'create')
+    deepStrictEqual(items.map((it: any) => it.name), ['box_id', 'name', 'note'])
+    deepStrictEqual(actions.map(members),
+      [['launch', 'box_id'], ['schedule', 'box_id', 'note?', 'when?', 'idempotency_key']])
+    // The record's type of a name an action's body has is the record's alone.
+    deepStrictEqual(actions[1].items.filter((it: any) => 'note' === it.name).map((it: any) => it.type), ['`$ANY`'])
+  })
+
+  test('with several routes requires what each of them does', () => {
+    const { actions } = opTypeShape(job('create', plain,
+      act('launch', { params: [box] }), act('launch', { params: [box, param('zone')] })), 'create')
+    deepStrictEqual(actions.map(members), [['launch', 'box_id', 'zone?']])
+  })
+
+  test('takes the parts and the raw bytes its body does', () => {
+    const { actions } = opTypeShape(job('create', plain,
+      act('attach', { params: [box] }, { rb: { kind: 'multipart', media: 'multipart/form-data', fields: [{ name: 'photo-file', binary: true }] } }),
+      act('import', {}, { rb: { kind: 'raw', media: 'application/octet-stream', binary: true } })), 'create')
+    deepStrictEqual(actions.map((shape: any) => [...members(shape), shape.raw]),
+      [['attach', 'box_id', 'photo-file?', false], ['import', true]])
+  })
+
+  test('of a read takes its own parameters and the body it sends', () => {
+    const { actions } = opTypeShape(job('load',
+      { m: 'GET', o: '/boxes/{box_id}/jobs/{id}', co: {}, g: { params: [box, param('id')] } },
+      act('schema', { params: [box], query: [{ ...param('verbose', false), k: 'query' }] }, { m: 'GET' }),
+      act('search', { params: [box] }, { bf: ['name', 'since'] })), 'load')
+    deepStrictEqual(actions.map(members),
+      [['schema', 'box_id', 'verbose?'], ['search', 'box_id', 'name?', 'since?']])
+  })
+
+  test('has no shape of its own in an op of actions alone, which one type fits already', () => {
+    deepStrictEqual(opTypeShape(job('create', act('launch', { params: [box] })), 'create').actions, [])
+    deepStrictEqual(opTypeShape(job('create', plain), 'create').actions, [])
+    deepStrictEqual(opTypeShape(job('create'), 'load').actions, [])
   })
 })

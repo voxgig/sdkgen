@@ -61,10 +61,13 @@ function goTag(name: string, omitempty: boolean): string {
 // One Go struct field line. `optional` -> pointer + ,omitempty (Go's closest
 // analog to an optional/absent field). `ident` overrides the derived field
 // identifier when goField() would collide with a sibling (see uniqueGoFields).
-function fieldLine(name: string, sentinel: any, optional: boolean, ident?: string): string {
+// `unsent` leaves a required member out while it is unset, behind a pointer where
+// its zero value could be meant.
+function fieldLine(name: string, sentinel: any, optional: boolean, ident?: string,
+  unsent = false): string {
   const gt = canonToType(sentinel, LANG)
-  const typ = optional ? ('*' + gt) : gt
-  return `\t${ident || goField(name)} ${typ} ${goTag(name, optional)}\n`
+  const typ = optional || (unsent && 'string' !== gt) ? ('*' + gt) : gt
+  return `\t${ident || goField(name)} ${typ} ${goTag(name, optional || unsent)}\n`
 }
 
 
@@ -200,7 +203,7 @@ type ${typeName} struct {
             (it: any) => skipUntaggable(it, typeName, log))
           const itemIdents = uniqueGoFields(taggableItems)
           taggableItems.forEach((it: any, i: number) => {
-            Content(fieldLine(it.name, it.type, it.optional, itemIdents[i]))
+            Content(fieldLine(it.name, it.type, it.optional, itemIdents[i], null != it.wire))
           })
           Content(`}
 

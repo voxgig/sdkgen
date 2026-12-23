@@ -13,11 +13,20 @@ import {
   getModelPath,
 } from '@voxgig/apidef'
 
-import { LANG, tsMatchTypeName, tsTypeName } from './Language_ts'
+import { LANG, jsQuote, tsActionTypeName, tsMatchTypeName, tsTypeName } from './Language_ts'
+
+
+const RAW = 'Uint8Array | ArrayBuffer | Blob | ReadableStream | AsyncIterable<Uint8Array> | string'
 
 
 function propKey(name: string): string {
   return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) ? name : JSON.stringify(name)
+}
+
+
+function member(it: any): string {
+  return `${propKey(it.name)}${it.optional ? '?' : ''}: ${canonToType(it.type, LANG)}
+`
 }
 
 
@@ -81,19 +90,16 @@ export interface ${tsMatchTypeName(ent, entityCollection(model))} {
         }
 
         const typeName = opTypeName(Name, opname)
-        const { items } = opTypeShape(ent, opname)
+        const { items, actions: own } = opTypeShape(ent, opname)
+        const ownName = tsActionTypeName(ent, opname, entityCollection(model))
 
         Content(`export interface ${typeName} {
 `)
-        items.forEach((it: any) => {
-          const opt = it.optional ? '?' : ''
-          Content(`  ${propKey(it.name)}${opt}: ${canonToType(it.type, LANG)}
-`)
-        })
+        items.forEach((it: any) => Content('  ' + member(it)))
 
         if (('create' === opname || 'update' === opname || 'patch' === opname) &&
           null != opRawBody(ops[opname])) {
-          Content(`  $body?: Uint8Array | ArrayBuffer | Blob | ReadableStream | AsyncIterable<Uint8Array> | string
+          Content(`  $body?: ${RAW}
 `)
         }
 
@@ -102,7 +108,8 @@ export interface ${tsMatchTypeName(ent, entityCollection(model))} {
           Content(`
   // Selects a custom action instead of the plain ${opname}:
   //   ${actions.map((a: any) => `'` + a.action + `'`).join(' | ')}
-  // The remaining keys are that action's own payload.
+  // The remaining keys are that action's own payload.${0 === own.length ? '' : `
+  // A call may take ${ownName} in place of this.`}
   $action?: string
   [action: string]: any
 `)
@@ -111,6 +118,25 @@ export interface ${tsMatchTypeName(ent, entityCollection(model))} {
         Content(`}
 
 `)
+
+        if (0 < own.length) {
+          const unnamed = items.filter((it: any) => null == it.wire || it.optional)
+          Content(`// What a call that selects an action of ${opname} takes: what that action's own
+// route requires, and not what the plain ${opname} does.
+export type ${ownName} =
+${own.map((shape: any) => `  | {
+    $action: ${jsQuote(shape.action)}
+${shape.items.map((it: any) => '    ' + member(it)).join('')}${shape.raw ? `    $body?: ${RAW}
+` : ''}    [key: string]: any
+  }
+`).join('')}${unnamed.length === items.length ? '' : `  | {
+    // Named by a variable: what the plain ${opname} takes, less the headers it requires.
+    $action: string
+${unnamed.map((it: any) => '    ' + member(it)).join('')}    [key: string]: any
+  }
+`}
+`)
+        }
       })
     })
   })

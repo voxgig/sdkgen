@@ -20,12 +20,14 @@ const LOCALS = [
 ]
 
 
-// The record a file example addresses: what a slot's read is matched by, or
-// its write is sent with, as the pairs of a cmap.
-function fileIdentity(ent: any, op: string, way: 'read' | 'write'): string[] {
+// The record a file example addresses: what a slot's read is matched by, its
+// write is sent with, or a call takes, as the pairs of a cmap. A handle sends
+// no header and no cookie from it.
+function fileIdentity(ent: any, op: string, way: 'read' | 'write' | 'call'): string[] {
   const idF = entityIdField(ent)
-  const items = 'read' === way ? matchExampleItems(ent, op, idF) :
-    requestExampleItems(ent, op).filter((it: any) => !it.optional || it.name === idF)
+  const items = ('read' === way ? matchExampleItems(ent, op, idF) :
+    requestExampleItems(ent, op).filter((it: any) => !it.optional || it.name === idF))
+    .filter((it: any) => 'call' === way || null == it.wire)
   return items
     .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
     .map((it: any) => cString(it.name) + ', ' +
@@ -260,7 +262,7 @@ function sessionExample(ent: any, evar: string, fn: string, ident: string,
     'BinarySource source = binary_bytes(content, sizeof(content), NULL, NULL);\n' +
     'Entity* ' + evar + ' = ' + acc + '(client, NULL);\n' +
     'Entity* created = ' + evar + '->vt->create(' + evar + ', ' +
-    cmapOf(fileIdentity(ent, 'create', 'write')) + ', NULL, &err);\n' +
+    cmapOf(fileIdentity(ent, 'create', 'call')) + ', NULL, &err);\n' +
     'if (NULL == created) {\n' + FAIL + '    return;\n}\n\n' +
     'if (NULL == ' + fn + '_send(created, source, NULL, NULL, &err)) {\n' +
     '    BinarySessionToken* token = ' + fn + '_token(created, &err);\n' +

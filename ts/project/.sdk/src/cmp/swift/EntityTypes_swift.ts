@@ -23,7 +23,8 @@ import { LANG, swiftTypeName } from './Language_swift'
 function propLine(name: string, sentinel: any, optional: boolean): string {
   const st = canonToType(sentinel, LANG)
   const typ = optional ? `${st}?` : st
-  return `  public var ${swiftVarName(name)}: ${typ}\n`
+  const sent = /^\w+$/.test(name) ? '' : '  // ' + JSON.stringify(name)
+  return `  public var ${swiftVarName(name)}: ${typ}${sent}\n`
 }
 
 

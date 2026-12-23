@@ -3,7 +3,7 @@ import * as Path from 'node:path'
 
 import {
   cmp, each, deriveEntityNames, entityOps, consumedTarget, fact, targetFeatures, entitySlots,
-  entityIdField, matchArg, listMatchArg, dataArg, idLiteral,
+  entityIdField, matchArg, listMatchArg, dataArg, idLiteral, requiredItems,
   File, Content, Fragment, Slot, packageVersion, credentialIds, optionPath, serverVariableOption, JSON_LANG,
 } from '@voxgig/sdkgen'
 
@@ -418,7 +418,10 @@ record is printed back.`)
     const readSlot = fileItem.slots.find((one: any) => null != one.read)
     const writeSlot = fileItem.slots.find((one: any) => null != one.write)
     const idF = entityIdField(ent)
-    const record = boruMap(matchArg(JSON_LANG, ent, 'load', idF, idLiteral(ent, 'load', idF))).slice(1, -1)
+    const match = JSON.parse(matchArg(JSON_LANG, ent, 'load', idF, idLiteral(ent, 'load', idF)))
+    // A file word sends no header and no cookie from the map.
+    requiredItems(ent, 'load').filter((it: any) => null != it.wire).forEach((it: any) => { delete match[it.name] })
+    const record = boruMap(JSON.stringify(match)).slice(1, -1)
     const keyed = (slot: any, keys: string) => "'{" + [record, ...('' === slot.name ? [] :
       ['"$action":' + JSON.stringify(slot.name)]), keys].filter((part) => '' !== part).join(',') + "}'"
     const lines = [

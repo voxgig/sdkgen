@@ -73,8 +73,18 @@ function pastParameterLimit(usable: any[]): boolean {
 }
 
 
+// The names left out below, which the wire still carries as they are written.
+function otherNames(items: any[]): string {
+  const names = items.filter((it: any) => null != it?.name && !kotlinIdent(it.name))
+    .map((it: any) => JSON.stringify(it.name) + (false === it.optional ? ' (required)' : ''))
+  return 0 === names.length ? '' :
+    `  // Also holds these, whose names are not identifiers: ${names.join(', ')}.\n`
+}
+
+
 function emitRecord(typeName: string, items: any[], log?: any): void {
   const usable = usableItems(typeName, items, log)
+  Content(otherNames(items))
 
   if (0 === usable.length) {
     Content(`  class ${typeName}

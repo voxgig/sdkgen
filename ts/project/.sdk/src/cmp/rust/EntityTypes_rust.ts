@@ -24,7 +24,8 @@ import { LANG, rustTypeName } from './Language_rust'
 function fieldLine(name: string, sentinel: any, optional: boolean): string {
   const rt = canonToType(sentinel, LANG)
   const typ = optional ? `Option<${rt}>` : rt
-  return `    pub ${rustVarName(name)}: ${typ},\n`
+  const sent = /^\w+$/.test(name) ? '' : '  // ' + JSON.stringify(name)
+  return `    pub ${rustVarName(name)}: ${typ},${sent}\n`
 }
 
 

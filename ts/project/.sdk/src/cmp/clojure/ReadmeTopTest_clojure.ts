@@ -63,7 +63,8 @@ const ReadmeTopTest = cmp(function ReadmeTopTest(props: any) {
         .filter((it: any) => it.name !== idF && it.name !== 'id')
       const required = items.filter((it: any) => !it.optional)
       const chosen = required.length ? required : items.slice(0, 3)
-      arg = `(vs/jm ${chosen.map((it: any) => `${cljString(it.name)} ${cljLit(it.type)}`).join(' ')})`
+      arg = 0 === chosen.length ? '(vs/jm)' :
+        `(vs/jm ${chosen.map((it: any) => `${cljString(it.name)} ${cljLit(it.type)}`).join(' ')})`
     }
     Content('list' === primaryOp
       ? `(def ${entityListVar(eLow, LANG)} (e-${eLow}/list (api/${eLow} client nil) ${arg} nil))

@@ -5086,6 +5086,182 @@ and `Moved`.
 
 ## Upgrade to 5.1.0
 
+5.1.0 types an operation by what its request takes. Up to 5.0.0 the record
+stood in for the request wherever the generator read no names from its body.
+What a call sends does not change. A typed call can need an edit, so compile
+the code that calls the SDK once you have taken
+[the safe path](#the-safe-path).
+
+The data of an upload holds the parts that the definition names and no field
+of the answer, as
+[Pass an upload its own parts](#pass-an-upload-its-own-parts) describes. A list
+or a load that sends a body takes the members of that body, as
+[Pass a search the body it sends](#pass-a-search-the-body-it-sends) describes.
+
+A header or a cookie that an operation declares is an argument of the typed
+call too, and a required one is required. A `ts` call that leaves one out
+compiles only with a control argument beside it: read
+[Pass a header or a cookie as an argument](#pass-a-header-or-a-cookie-as-an-argument).
+A `ts` call that selects an action no longer passes what the plain call
+requires, as
+[Call an action by what its own route takes](#call-an-action-by-what-its-own-route-takes)
+describes.
+
+### Pass an upload its own parts
+
+A create whose body is a form or a multipart one took every field of its
+entity as its data. Where such a create answers with a shape of its own, the
+fields of the answer were arguments of the upload. The types required them,
+and the examples of every README and REFERENCE passed them:
+
+```ts
+const item = await client.Item().create({
+  box_id: 'example_box_id',
+  count: 1,
+  files: [],
+  items: [],
+  queued: [],
+})
+```
+
+The data now holds the parts that the definition names, beside the path and
+query parameters:
+
+```ts
+const item = await client.Item().create({
+  box_id: 'example_box_id',
+  files: [],
+})
+```
+
+The examples change in every target, and the types in each target that
+generates them. An update or a patch that sends a form follows the same rule.
+[The typed-models reference](../reference/typed-models.md) says when a part is
+required.
+
+Two calls that compiled before do not compile now:
+
+- A call that passes a field of the answer. The request carried the field as a
+  part that the definition does not have, so take it out of the call.
+- A call that passes a part by the model's name where the definition's is not
+  an identifier, such as `expand` for `expand[]`. The request carried the
+  model's name, so the server never saw the part it declares. Pass
+  `'expand[]'`.
+
+Code that builds the request type itself, as in `java` or `rust`, gives it the
+parts and nothing else.
+
+A body that the definition names no parts of, such as raw bytes, leaves the
+type nothing to hold, and so does a create that takes no body. Their types keep
+the fields of the record, each of them optional, and their examples pass none.
+
+The `validate` feature reads the same names. With it on, an upload that left
+out a required field of the answer was refused, and is now sent. With
+`strict: true`, it admits the parts that the definition names, and refuses a
+field of the answer.
+
+### Pass a search the body it sends
+
+A list, a load or a remove can send a body, as a search that a project routes
+to `POST` does. The call sent each member that the body declares, and the typed
+request had none of them, so a typed call needed a cast. The typed request now
+has them, in every target that generates one:
+
+```ts
+await client.Trace().list({ project_id, match: { kind: 'none' }, limit: 20 })
+```
+
+Each of them is optional, because the model names what the body holds and not
+what it requires. In a list each is of any type, since the record's field of
+that name is typed by the answer, which can differ from the request. In a load
+or a remove it takes the type of the record's field, where there is one.
+
+A `ts` call that compiled before still compiles. With `strict: true`, the
+`validate` feature admits these members, which it refused before.
+
+### Pass a header or a cookie as an argument
+
+A call could already pass a header or a cookie parameter of its operation, by
+its snake-cased name: `idempotency_key` for `Idempotency-Key`. The call sent
+it, but the typed request did not have it and no document named it. The typed
+request of every target now has it, and requires it where the definition does.
+The REFERENCE lists each one under the entity's "Headers and cookies", with
+the name it goes out as, and an example passes each one its operation requires:
+
+```ts
+await client.Thing().create({ name: 'a', idempotency_key: key })
+```
+
+A header that carries the client's own credential is no argument, because the
+client sends it. One that the model's `main: kit: config: headers` gives to
+every request is an optional one.
+
+In `ts`, a call without a header that its operation requires still compiles
+where it passes a control argument, so a call that gives the header there needs
+no change:
+
+```ts
+await client.Thing().create({ name: 'a' }, { headers: { 'Idempotency-Key': key } })
+```
+
+A call that leaves the header to the client's `headers` option, and passes no
+control argument, does not compile any more. Do one of these:
+
+- Pass the header as the argument, where each call has a value of its own.
+- Pass `{}` as the control argument, which leaves the header to the client.
+- Set the header in the project's `main: kit: config: headers`, where every
+  client sends the same value, which makes the argument optional.
+
+An action that requires a header takes it as the argument alone. The SDK
+refuses the call of an action that lacks an argument its route requires, and it
+does not look for the header elsewhere.
+
+A file is read and written through a handle, such as
+`entity.binary().bytes()`, and a handle takes none of these arguments. Give
+the header in the control object, which each method of a handle takes as its
+last argument, or in the client's `headers` option, as before.
+
+With `strict: true`, the `validate` feature admits these arguments, which it
+refused before.
+
+### Give a request type its new members
+
+In `java`, `kotlin`, `scala` and `rust`, code that builds a request type gives
+every member a value. A type that gains a search's body or a header needs one
+more value for each, which is `null` or `None` for an optional member. The new
+members come last, so a value passed by position keeps its place. In `go`,
+`csharp`, `c` and `cpp`, code that names the members it sets compiles as
+before.
+
+A search can also change the type of a member it had. Where the type held the
+fields of the record, one that the body names too is now of any type: `*any` in
+`go`, `Option<Value>` in `rust`. Code that builds the type passes it that way.
+
+In `py`, a type checker asks the data of a call for each header that its
+operation requires, even where the control argument holds the header. Pass it
+as the argument.
+
+### Call an action by what its own route takes
+
+An operation that has actions beside its plain route had one `ts` type for the
+plain call and for every action. A call that selected an action had to pass
+what the plain call requires, although its own route does not take it. The call
+now passes what the route of its action requires:
+
+```ts
+await client.Job().create({ box_id, $action: 'launch' })
+```
+
+The operation takes either of two types. `JobCreateData` is the type of the
+plain call and does not change, so an action given as a variable, a member of
+your own, and an interface that extends the type compile as before.
+`JobCreateAction` is new, and is a union with one type for each action, which
+holds the parameters, the headers and the body members of that action.
+
+The `validate` feature still checks the call of an action against the plain
+operation. With it on, a call that leaves out what the plain call requires is
+refused before it is sent, as it was.
+
 ### Read the root README's example entity from the `quick.top.entity` fact
 
 The root README's quick starts, one per language, used to show the first
