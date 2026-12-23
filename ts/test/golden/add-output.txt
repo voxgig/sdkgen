@@ -2128,7 +2128,7 @@ tm/rust/utility/done.rs 327a114be9a3
 tm/rust/utility/feature_add.rs 8c1b1a9d77c7
 tm/rust/utility/feature_hook.rs 12f5054a0db2
 tm/rust/utility/feature_init.rs 7f5228c2e6ef
-tm/rust/utility/fetcher.rs 3f17500bcabb
+tm/rust/utility/fetcher.rs b0d826f77507
 tm/rust/utility/graphql.rs 5115a012964e
 tm/rust/utility/jsonparse.rs 17f7ee7b908a
 tm/rust/utility/make_context.rs 04f34b592c9c
