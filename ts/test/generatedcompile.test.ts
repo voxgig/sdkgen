@@ -2070,12 +2070,13 @@ pub fn main() void {
       ok(built.ok, 'generated go-mcp does not build:\n' + tail(built.out))
 
       // moon has no update, so the update tool must refuse it before it runs.
-      // The API answers a list with an array and a load with a record.
+      // The API answers a list with an array and a load, ambient's at a route of
+      // one part among them, with a record.
       const api = Http.createServer((req, res) => {
         const parts = new URL(req.url || '/', 'http://localhost').pathname.split('/').filter(Boolean)
         res.writeHead(200, { 'content-type': 'application/json' })
-        res.end(JSON.stringify(1 === parts.length ? [{ id: 'p01', title: 'one' }] :
-          { id: parts[parts.length - 1], title: 'one' }))
+        res.end(JSON.stringify(1 === parts.length && 'ambient' !== parts[0] ?
+          [{ id: 'p01', title: 'one' }] : { id: parts[parts.length - 1], title: 'one' }))
       })
       await new Promise<void>((resolve) => api.listen(0, '127.0.0.1', resolve))
       let session: { tools: any[], answers: any[] }
@@ -2084,6 +2085,8 @@ pub fn main() void {
           { name: 'demo_update', arguments: { entity: 'moon', data: { id: 'm01', title: 'x' } } },
           { name: 'demo_list', arguments: { entity: 'planet' } },
           { name: 'demo_load', arguments: { entity: 'planet', query: { id: 'p01' } } },
+          { name: 'demo_load', arguments: { entity: 'ambient' } },
+          { name: 'demo_load', arguments: { entity: 'planet' } },
         ], { DEMO_BASE: 'http://127.0.0.1:' + (api.address() as any).port })
       }
       finally {
@@ -2103,7 +2106,7 @@ pub fn main() void {
           ...served(['console', 'graph_ql', 'history', 'moon', 'planet', 'record', 'utility']),
         },
         demo_load: {
-          hints: { readOnlyHint: true }, required: ['entity', 'query'],
+          hints: { readOnlyHint: true }, required: ['entity'],
           ...served(['ambient', 'moon', 'planet', 'signal']),
         },
         demo_create: {
@@ -2124,12 +2127,24 @@ pub fn main() void {
         'go-mcp: the update tool did not refuse an entity it does not serve: ' + refused)
 
       // MCP requires structuredContent to be an object, a list's included.
-      const [listed, loaded] = session.answers.slice(1).map((answer: any) => answer.result)
+      const [listed, loaded, single, unnamed] = session.answers.slice(1)
+        .map((answer: any) => answer.result)
       ok(true !== listed.isError, 'go-mcp: the list tool failed: ' + JSON.stringify(listed))
       deepStrictEqual(listed.structuredContent, { items: [{ id: 'p01', title: 'one' }] })
       deepStrictEqual(JSON.parse(listed.content[0].text), listed.structuredContent)
       ok(true !== loaded.isError, 'go-mcp: the load tool failed: ' + JSON.stringify(loaded))
       deepStrictEqual(loaded.structuredContent, { id: 'p01', title: 'one' })
+
+      // The query is optional since ambient has one record; a record that needs
+      // naming is the SDK's to refuse.
+      const query = session.tools.find((tool: any) => 'demo_load' === tool.name)
+        .inputSchema.properties.query.description
+      ok(/; ambient (and signal need|needs) none$/.test(query),
+        'go-mcp: the load help does not name what needs no query: ' + query)
+      ok(true !== single.isError, 'go-mcp: a load of a single record needs a query: ' + JSON.stringify(single))
+      deepStrictEqual(single.structuredContent, { id: 'ambient', title: 'one' })
+      ok(true === unnamed.isError && /\{id\}/.test(unnamed.content[0].text),
+        'go-mcp: a load with no id is not refused by naming it: ' + JSON.stringify(unnamed))
     })
 
 
@@ -7027,7 +7042,7 @@ const HMAC_SUITE_LANES: HmacSuiteLane[] = [
     command: () => {
       const py = toolchain('python3') || toolchain('python')
       if (null == py || !probeOk(py, ['-m', 'pytest', '--version'])) return null
-      return { bin: py, args: ['-m', 'pytest', 'test/feature/hmac/test_hmac.py', '-q'],
+      return { bin: py, args: ['-m', 'pytest', 'test/feature/hmac/test_hmac.py', '-q', '-s'],
         env: pythonEnv() }
     },
     tally: (out) => {
@@ -7111,6 +7126,16 @@ function ranCases(out: string, clean = /^hmac: \d+ checks, 0 failed$/m): number 
   return null == ran || printedSkip(out) || !clean.test(out) ? null : Number(ran[1])
 }
 
+// These sweep a context they sign themselves; every other suite sweeps calls of
+// an operation it finds, and prints how many.
+const HMAC_OWN_CONTEXT = ['rust', 'c', 'cpp', 'ocaml', 'lua', 'swift']
+
+function sweptCalls(target: string, out: string): void {
+  if (HMAC_OWN_CONTEXT.includes(target)) return
+  ok(/hmac: swept 2 operation call\(s\), 2 direct call\(s\)/.test(out),
+    target + ': the diagnostics sweep called no operation:\n' + tail(out))
+}
+
 describe('the shipped hmac suite runs against a generated SDK', () => {
   let tmp = ''
 
@@ -7141,6 +7166,7 @@ describe('the shipped hmac suite runs against a generated SDK', () => {
         ok(null != counted && tests === counted.passed && 0 === counted.skipped,
           lane.target + ': the hmac suite did not run all ' + tests + ' tests:\n' +
           tail(ran.out))
+        sweptCalls(lane.target, ran.out)
       })
     }
   }
@@ -7369,6 +7395,7 @@ describe('the shipped hmac suite runs in each port', () => {
         const tests = lane.tests ?? HMAC_SUITE_TESTS
         strictEqual(lane.passed(seen), tests,
           lane.target + ': the hmac suite did not run all ' + tests + ' tests:\n' + tail(seen))
+        sweptCalls(lane.target, seen)
         const skipped = platformSkips(seen)
         t.diagnostic(lane.target + ': hmac suite passed ' + (tests - skipped) + ' of ' + tests +
           (0 === skipped ? '' : ', ' + skipped + ' skipped by this platform'))

@@ -188,9 +188,13 @@ class HmacFeatureTest < Minitest::Test
     }))
   end
 
+  OPS = %w[create list load patch remove update].freeze
+
   # The first operation, of those named, that completes against a plain 200:
-  # with no arguments, else with every path parameter its points declare.
-  def usable_op(only = nil)
+  # with no arguments, else with every path parameter its points declare. Where
+  # none does, an error not the SDK's own, or nothing tried, fails the search.
+  def usable_op(only = OPS)
+    failures = []
     probe, = client(feature: {})
     entities = ProjectNameConfig.shared_config["entity"] || {}
     probe.class.instance_methods(false).select { |m| m.to_s =~ /\A[A-Z]/ }.sort.each do |attr|
@@ -201,7 +205,7 @@ class HmacFeatureTest < Minitest::Test
       end
       name = inst.respond_to?(:get_name) ? inst.get_name : nil
       opdefs = ((entities[name] || {})["op"]) || {}
-      opdefs.keys.select { |o| only.nil? || only.include?(o) }.sort.each do |op|
+      only.select { |o| opdefs.key?(o) }.each do |op|
         filled = {}
         (opdefs[op]["points"] || []).each do |point|
           ((((point || {})["args"] || {})["params"]) || []).each do |p|
@@ -212,13 +216,18 @@ class HmacFeatureTest < Minitest::Test
           begin
             fresh, = client(feature: {})
             fresh.public_send(attr).public_send(op, match.dup, {})
-          rescue StandardError
+          rescue StandardError => e
+            failures << e
             next
           end
           return ->(sdk) { sdk.public_send(attr).public_send(op, match.dup, {}) }
         end
       end
     end
+    broken = failures.find { |e| !e.is_a?(ProjectNameError) }
+    raise broken unless broken.nil?
+    declared = entities.values.any? { |e| only.any? { |op| (e["op"] || {}).key?(op) } }
+    assert !failures.empty? || !declared, "the search tried none of the operations this SDK declares"
     nil
   end
 
@@ -435,6 +444,7 @@ class HmacFeatureTest < Minitest::Test
       res = sdk.direct({ "method" => body.nil? ? "GET" : "POST", "path" => VENDOR["path"], "body" => body })
       results.push(res, res["err"])
     end
+    puts "hmac: swept #{op.nil? ? 0 : 2} operation call(s), 2 direct call(s)"
 
     header = SCHEME["hmac"]["header"]
     assert !sent.empty? && sent.all? { |req| req["headers"][header].is_a?(String) }

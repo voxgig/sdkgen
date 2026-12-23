@@ -241,12 +241,17 @@ class ProjectNameHmacTest extends TestCase
         ]));
     }
 
+    private const OPS = ['create', 'list', 'load', 'patch', 'remove', 'update'];
+
     /**
      * The first operation, of those named, that completes against a plain
      * 200: with no arguments, else with every path parameter its points declare.
+     * Where none does, an error not the SDK's own, or nothing tried, fails the
+     * search.
      */
-    private static function usableOp(?array $only = null): ?\Closure
+    private static function usableOp(array $only = self::OPS): ?\Closure
     {
+        $failures = [];
         [$probe] = self::client([]);
         $entities = ProjectNameConfig::shared_config()['entity'] ?? [];
         $methods = get_class_methods($probe);
@@ -262,10 +267,8 @@ class ProjectNameHmacTest extends TestCase
             }
             $name = is_object($inst) && method_exists($inst, 'get_name') ? $inst->get_name() : null;
             $opdefs = $entities[$name]['op'] ?? [];
-            $ops = array_keys($opdefs);
-            sort($ops);
-            foreach ($ops as $op) {
-                if (null !== $only && !in_array($op, $only, true)) {
+            foreach ($only as $op) {
+                if (!isset($opdefs[$op])) {
                     continue;
                 }
                 $filled = [];
@@ -281,11 +284,21 @@ class ProjectNameHmacTest extends TestCase
                         [$fresh] = self::client([]);
                         $fresh->$attr()->$op($match, []);
                     } catch (\Throwable $e) {
+                        $failures[] = $e;
                         continue;
                     }
                     return fn ($sdk) => $sdk->$attr()->$op($match, []);
                 }
             }
+        }
+        foreach ($failures as $e) {
+            if (!$e instanceof ProjectNameError) {
+                throw $e;
+            }
+        }
+        foreach ([] === $failures ? $entities : [] as $entity) {
+            self::assertSame([], array_intersect($only, array_keys($entity['op'] ?? [])),
+                'the search tried none of the operations this SDK declares');
         }
         return null;
     }
@@ -564,6 +577,7 @@ class ProjectNameHmacTest extends TestCase
                 'path' => self::VENDOR['path'], 'body' => $body]);
             array_push($results, $res, $res['err'] ?? null);
         }
+        print("\nhmac: swept " . (null === $op ? 0 : 2) . " operation call(s), 2 direct call(s)\n");
 
         $header = self::scheme()['hmac']['header'];
         $this->assertGreaterThan(0, count($sent));

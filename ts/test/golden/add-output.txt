@@ -275,7 +275,7 @@ tm/clojure/test/sdk/test/concurrency.clj dc844085b49a
 tm/clojure/test/sdk/test/construction.clj bef4ea5ad0dd
 tm/clojure/test/sdk/test/feature.clj f5cd4be984b4
 tm/clojure/test/sdk/test/feature/binary/binary_test.clj b36b1b85dd58
-tm/clojure/test/sdk/test/feature/hmac.clj 22c4eba4cb9a
+tm/clojure/test/sdk/test/feature/hmac.clj 6eaddbec9fcd
 tm/clojure/test/sdk/test/feature/secrets.clj 6abdb198e1e3
 tm/clojure/test/sdk/test/netsim.clj 81210194b892
 tm/clojure/test/sdk/test/omni.clj 7fa7c90b1bb7
@@ -607,7 +607,7 @@ src/cmp/elixir/ReadmeTopHowto_elixir.ts b7b8d64b1cd3
 src/cmp/elixir/ReadmeTopQuick_elixir.ts 277bd5e23f12
 src/cmp/elixir/ReadmeTopTest_elixir.ts 05a0315a48be
 src/cmp/elixir/Schema_elixir.ts 877088e6f279
-src/cmp/elixir/TestClean_elixir.ts 9016dbba8867
+src/cmp/elixir/TestClean_elixir.ts 0a1833d85da1
 src/cmp/elixir/TestDirect_elixir.ts 6154e8bd8754
 src/cmp/elixir/TestEntity_elixir.ts f773151fc8fd
 src/cmp/elixir/TestHeap_elixir.ts dae68f250c8b
@@ -850,7 +850,7 @@ model/sdk.aontu deb90c7d4659
 model/target/go-mcp.aontu 941e2bac93a9
 model/target/target-index.aontu d043228b9b1a
 src/cmp/go-mcp/Language_go-mcp.ts 5b6825b960ee
-src/cmp/go-mcp/Main_go-mcp.ts 150feaa473fd
+src/cmp/go-mcp/Main_go-mcp.ts 180ed8c80d24
 src/cmp/go-mcp/fragment/files.fragment.go 8e6ad110f93e
 src/cmp/go-mcp/fragment/main.fragment.go dee878b1b21f
 src/cmp/go-mcp/fragment/tools.fragment.go 4832381d64c4
@@ -2307,7 +2307,7 @@ tm/scala/sdktest/SdkTestSupport.scala 1edb2e0946e0
 tm/scala/sdktest/ServerVariableTest.scala 3ddc25091632
 tm/scala/sdktest/StructCorpus.scala c3748da821e3
 tm/scala/sdktest/feature/binary/BinaryTest.scala 565635f1db67
-tm/scala/sdktest/feature/hmac/HmacTestMain.scala 396dd482c39b
+tm/scala/sdktest/feature/hmac/HmacTestMain.scala a96cd0629abf
 tm/scala/sdktest/feature/secrets/SecretsTestMain.scala 03ee6ade6db2
 tm/scala/sdktest/sdk-test-control.json acadc87764f6
 tm/scala/sdktest/vendor/omni/Json.scala 7ee999f86550
@@ -2780,7 +2780,7 @@ tm/zig/src/feature/timeout/.gitkeep e3b0c44298fc
 tm/zig/src/feature/validate/.gitkeep e3b0c44298fc
 tm/zig/test/codec_test.zig aabe2ee188fb
 tm/zig/test/feature/binary/test_binary.zig e4f69480a001
-tm/zig/test/feature/hmac/hmac_test.zig 8fc6fee1fb79
+tm/zig/test/feature/hmac/hmac_test.zig bf1f0156f644
 tm/zig/test/feature/secrets/secrets_test.zig 9e236cb06df4
 tm/zig/test/feature_test.zig 8270c09948fa
 tm/zig/test/fh.zig bb7d3f365664
