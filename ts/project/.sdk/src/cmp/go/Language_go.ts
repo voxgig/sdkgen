@@ -86,6 +86,7 @@ const LANG: Language = {
       ARRAY: '[]any',
       OBJECT: 'map[string]any',
       ANY: 'any',
+      BINARY: '[]byte',
     },
     any: 'any',
   },

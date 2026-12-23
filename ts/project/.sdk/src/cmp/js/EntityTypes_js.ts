@@ -19,16 +19,23 @@ import { LANG } from './Language_js'
 const IDENT = /^[A-Za-z_$][A-Za-z0-9_$]*$/
 
 
+// A raw body may be a stream as well, which a part of a multipart body may not.
+function memberType(m: { name: string, type: unknown }): string {
+  return '$body' !== m.name ? canonToType(m.type, LANG) :
+    canonToType('`$BINARY`', LANG) + '|ReadableStream|AsyncIterable<Uint8Array>'
+}
+
+
 // A @property takes an identifier alone. A star on an object type's line joins a quoted name.
 function typedef(typeName: string, members: { name: string, type: unknown, optional: boolean }[]): string {
   if (members.every((m) => IDENT.test(m.name))) {
     return `/**\n * @typedef {Object} ${typeName}\n` + members.map((m) =>
-      ` * @property {${canonToType(m.type, LANG)}} ${m.optional ? '[' + m.name + ']' : m.name}\n`).join('') +
+      ` * @property {${memberType(m)}} ${m.optional ? '[' + m.name + ']' : m.name}\n`).join('') +
       ' */\n\n'
   }
   return `/**\n * @typedef ${typeName}\n * @type {{\n` + members.map((m) =>
     '     ' + (IDENT.test(m.name) ? m.name : JSON.stringify(m.name)) + (m.optional ? '?' : '') + ': ' +
-    canonToType(m.type, LANG) + ',\n').join('') + '   }}\n */\n\n'
+    memberType(m) + ',\n').join('') + '   }}\n */\n\n'
 }
 
 
@@ -36,14 +43,9 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
   const { model, log } = props.ctx$
 
   const entity = getModelPath(model, `main.${KIT}.entity`, { only_active: false, required: false })
-  // Every entity, active or not: a Root scaffolded before create-sdkgen
-  // filtered on `active` still generates class files for inactive entities,
-  // and a project keeps its Root until it re-scaffolds. Filter on `name`
-  // (always present), not `active`.
+  // Every entity, active or not: an older Root generates class files for both,
+  // and a project keeps its Root until it re-scaffolds.
   const entityList = deriveEntityNames(entity)
-  // Derive the PascalCase Name up-front — it is set LAZILY by names(), so an
-  // entity not yet named (e.g. a fieldless placeholder) would otherwise read
-  // `Name = undefined` below. Parity with the go emitter's fix.
 
   warnEntityTypeCollisions(entity, log, LANG)
 

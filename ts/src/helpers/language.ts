@@ -25,7 +25,8 @@ type Language = {
 }
 
 
-// `canon` is keyed as `canonKey` gives.
+// `canon` is keyed as `canonKey` gives. Its BINARY is the content of a file, which
+// reads as its STRING where it names none.
 type LanguageTypes = {
   canon?: Record<string, string>
   any?: string

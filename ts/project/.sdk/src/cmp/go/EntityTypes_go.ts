@@ -62,11 +62,11 @@ function goTag(name: string, omitempty: boolean): string {
 // analog to an optional/absent field). `ident` overrides the derived field
 // identifier when goField() would collide with a sibling (see uniqueGoFields).
 // `unsent` leaves a required member out while it is unset, behind a pointer where
-// its zero value could be meant.
+// its zero value could be meant. A nil slice of bytes is no value already.
 function fieldLine(name: string, sentinel: any, optional: boolean, ident?: string,
   unsent = false): string {
   const gt = canonToType(sentinel, LANG)
-  const typ = optional || (unsent && 'string' !== gt) ? ('*' + gt) : gt
+  const typ = '[]byte' !== gt && (optional || (unsent && 'string' !== gt)) ? ('*' + gt) : gt
   return `\t${ident || goField(name)} ${typ} ${goTag(name, optional || unsent)}\n`
 }
 
@@ -141,6 +141,8 @@ package entity
 
 import (
 	"encoding/json"
+	"reflect"
+	"strings"
 
 	"${gomodule}/core"
 )
@@ -224,6 +226,37 @@ func asMap(v any) map[string]any {
 	}
 	_ = json.Unmarshal(b, &out)
 	return out
+}
+
+// asData is asMap for the data a call sends, with file content as it was given:
+// JSON would write it as text.
+func asData(v any) map[string]any {
+	out := asMap(v)
+	data := reflect.ValueOf(v)
+	for i := 0; i < data.NumField(); i++ {
+		held := reflect.Indirect(data.Field(i))
+		if held.IsValid() && holdsFile(held.Interface()) {
+			name, _, _ := strings.Cut(data.Type().Field(i).Tag.Get("json"), ",")
+			out[name] = held.Interface()
+		}
+	}
+	return out
+}
+
+// holdsFile reports whether a value is the content of a file, or a list of them.
+func holdsFile(v any) bool {
+	if content, ok := v.([]byte); ok {
+		return nil != content
+	}
+	if list, ok := v.([]any); ok {
+		for _, item := range list {
+			if holdsFile(item) {
+				return true
+			}
+		}
+	}
+	_, source := core.AsAnySource(v)
+	return source || core.IsStream(v)
 }
 
 // entityData unwraps an entity to its data map.

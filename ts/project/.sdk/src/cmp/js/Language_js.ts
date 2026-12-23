@@ -70,6 +70,8 @@ const LANG: Language = {
       ARRAY: 'Array',
       OBJECT: 'Object',
       ANY: '*',
+      BINARY: "Uint8Array|ArrayBuffer|globalThis.Blob|" +
+        "InstanceType<typeof import('./utility/BinaryUtility').BinarySourceBase>|string",
     },
     any: '*',
     union: '|',

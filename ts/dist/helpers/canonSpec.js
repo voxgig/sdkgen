@@ -16,6 +16,7 @@ exports.validateSeeds = validateSeeds;
 const jostraca_1 = require("jostraca");
 const canonType_1 = require("./canonType");
 const opShape_1 = require("./opShape");
+const media_1 = require("./media");
 // Backtick-wrapped, as the model and struct write an injection. Built per
 // call, not written literally: no editor can lose the backticks, and a module
 // reaching this one through an import cycle calls it before any constant exists.
@@ -88,11 +89,10 @@ function canonToSpec(type, optional) {
     let spec;
     if (Array.isArray(type)) {
         // The model's union, apidef's `['`$ONE`', [members]]` rather than struct's.
-        // Members are mapped individually and spliced in flat; a member may itself
-        // be a union.
+        // Its members are spliced in flat, since one may itself be a union.
         if ('ONE' === (0, canonType_1.canonKey)(type[0]) && Array.isArray(type[1])) {
             const members = [];
-            for (const member of type[1]) {
+            for (const member of type[1].filter((m) => 'BINARY' !== (0, canonType_1.canonKey)(m))) {
                 for (const alt of alternatives(canonToSpec(member))) {
                     if (members.indexOf(alt) < 0 || 'string' !== typeof alt) {
                         members.push(alt);
@@ -112,7 +112,7 @@ function canonToSpec(type, optional) {
     }
     else {
         const key = (0, canonType_1.canonKey)(type);
-        spec = 'STRING' === key ? SPEC_STRING : (CANON_STRUCT[key] ?? S_ANY);
+        spec = ['STRING', 'BINARY'].includes(key) ? SPEC_STRING : (CANON_STRUCT[key] ?? S_ANY);
     }
     return optional ? optionalSpec(spec) : spec;
 }
@@ -128,7 +128,8 @@ function entityDataSpec(ent) {
     return spec;
 }
 function entityOpSpec(ent, opname) {
-    const { items } = (0, opShape_1.opTypeShape)(ent, opname);
+    // The content of a raw body never reaches validation.
+    const items = (0, opShape_1.opTypeShape)(ent, opname).items.filter((it) => media_1.RAW_BODY !== it.name);
     if (0 === items.length) {
         return null;
     }

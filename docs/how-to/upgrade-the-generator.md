@@ -5089,13 +5089,15 @@ and `Moved`.
 
 5.1.0 types an operation by what its request takes. Up to 5.0.0 the record
 stood in for the request wherever the generator read no names from its body.
-What a call sends does not change. A typed call can need an edit, so compile
-the code that calls the SDK once you have taken
-[the safe path](#the-safe-path).
+What a call sends does not change, but for a file in a typed `go` call, which
+used to arrive corrupted. A typed call can need an edit, so compile the code
+that calls the SDK once you have taken [the safe path](#the-safe-path).
 
 The data of an upload holds the parts that the definition names and no field
 of the answer, as
-[Pass an upload its own parts](#pass-an-upload-its-own-parts) describes. A list
+[Pass an upload its own parts](#pass-an-upload-its-own-parts) describes. A part
+that takes a file has the type of the file's content, as
+[Pass a file as its content](#pass-a-file-as-its-content) describes. A list
 or a load that sends a body takes the members of that body, as
 [Pass a search the body it sends](#pass-a-search-the-body-it-sends) describes.
 
@@ -5177,6 +5179,43 @@ The `validate` feature reads the same names. With it on, an upload that left
 out a required field of the answer was refused, and is now sent. With
 `strict: true`, it admits the parts that the definition names, and refuses a
 field of the answer.
+
+### Pass a file as its content
+
+A part that takes one file had the type of the record's field, which is a
+string. In `go` a typed call wrote that string through JSON, which replaces
+each byte that is not UTF-8, so an image reached the server corrupted and no
+error said so. Bytes in a list of files arrived as base64 text, and a source
+there arrived as a description of itself. A typed call now sends each file as it
+is, and the part has the type of the file's content:
+
+```go
+photos := client.Photo(nil).(*entity.PhotoEntity)
+photo, err := photos.CreateTyped(entity.PhotoCreateData{Title: "a", File: data}, nil)
+```
+
+What to change depends on the target:
+
+- In `go` the part is a `[]byte`, required or not, and a `string` does not
+  compile there any more. Pass `[]byte(text)` where the file is a text. A file
+  that needs a name or a media type goes through the untyped call, with a
+  source.
+- In `java`, `kotlin`, `scala`, `csharp`, `swift` and `rust`, code that builds
+  the request type gives the part the language's bytes. In `c` it gives a
+  `BinarySource`, which `binary_bytes` makes.
+- In `ts`, `js`, `py`, `lua` and `elixir` the part takes bytes or a source as
+  well as a string, so a call needs no change. Code that reads the member back
+  as a string narrows it first.
+
+The request type of every target now names the content of a raw body too, where
+only that of `ts` did. It is the optional `$body`, after every other member. In
+`go` it is the field `Body`. Code that builds such a type in `java` or `rust`
+passes one more value. In `kotlin`, `scala`, `csharp`, `cpp` and `php`, where
+`$body` is not an identifier, the type names it in a comment.
+
+The type of the record does not change, and neither does a file that a JSON
+body carries as text. [File content](../reference/typed-models.md#file-content)
+lists the type in each target.
 
 ### Pass a search the body it sends
 

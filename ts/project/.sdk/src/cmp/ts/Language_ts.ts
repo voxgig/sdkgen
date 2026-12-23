@@ -136,6 +136,7 @@ const LANG: Language = {
       ARRAY: 'any[]',
       OBJECT: 'Record<string, any>',
       ANY: 'any',
+      BINARY: 'Uint8Array | ArrayBuffer | globalThis.Blob | BinarySourceBase | string',
     },
     any: 'any',
     union: ' | ',

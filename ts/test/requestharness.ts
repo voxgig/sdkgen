@@ -32,7 +32,8 @@ function requestSource(): Promise<string> {
 }
 
 
-type Member = { name: string, optional: boolean }
+// `decl` is the text that declares the member, which a name in a comment has none of.
+type Member = { name: string, optional: boolean, decl?: string }
 
 
 // The text between `open` and the first `close` after it.
@@ -56,7 +57,7 @@ function before(text: string, open: string, close: string): string {
 function members(text: string, name: RegExp, optional: RegExp): Member[] {
   return text.split('\n').flatMap((line) => {
     const m = name.exec(line)
-    return null == m ? [] : [{ name: m[1] ?? m[2], optional: optional.test(line) }]
+    return null == m ? [] : [{ name: m[1] ?? m[2], optional: optional.test(line), decl: line.trim() }]
   })
 }
 
@@ -103,17 +104,18 @@ const TYPED: Record<string, Typed> = {
   },
   go: {
     file: /^entity\/types\.go$/,
-    read: (text, type) => members(after(text, `type ${type} struct {`, '\n}'), /json:"([^",]+)/, /^\s*\w+ \*/),
+    read: (text, type) => members(after(text, `type ${type} struct {`, '\n}'), /json:"([^",]+)/,
+      /^\s*\w+ (?:\*|\[\]byte .*,omitempty)/),
   },
   java: {
     file: /^core\/\w+Types\.java$/, unmarked: true,
-    read: (text, type) => [...members(after(text, `record ${type}(`, ') {}').replace(/ (\w+)(?=, |$)/g, ' $1;\n'),
-      / (\w+);$/, NEVER), ...noted(text, `  public record ${type}(`)],
+    read: (text, type) => [...members(after(text, `record ${type}(`, ') {}').replace(/ ([\w$]+)(?:, |$)/g, ' $1;\n'),
+      / ([\w$]+);$/, NEVER), ...noted(text, `  public record ${type}(`)],
   },
   js: {
     file: /^src\/\w+Types\.js$/,
     read: (text, type) => text.includes(`{Object} ${type}\n`) ?
-      members(after(text, `{Object} ${type}\n`, '*/'), /\} \[?(\w+)/, /\} \[/) :
+      members(after(text, `{Object} ${type}\n`, '*/'), /\} \[?([\w$]+)/, /\} \[/) :
       members(after(text, `@typedef ${type}\n * @type {{\n`, '}}'), /^ +(?:"(.+)"|(\w+))\??: /, /^ +\S+\?: /),
   },
   kotlin: {
@@ -160,18 +162,31 @@ const TYPED: Record<string, Typed> = {
   },
   ts: {
     file: /^src\/\w+Types\.ts$/,
-    read: (text, type) => members(after(text, `interface ${type} {`, '\n}'), /^ {2}(?:"(.+)"|(\w+))\??: /, /^ {2}\S+\?: /),
+    read: (text, type) => members(after(text, `interface ${type} {`, '\n}'), /^ {2}(?:"(.+)"|([\w$]+))\??: /,
+      /^ {2}\S+\?: /).filter((m) => '$action' !== m.name),
   },
+}
+
+
+function readType(target: string, files: Record<string, string>, type: string): Member[] {
+  const found = Object.entries(files).find(([name]) =>
+    name.startsWith(target + '/') && TYPED[target].file.test(name.slice(target.length + 1)))
+  ok(null != found, target + ' generated no types file')
+  return TYPED[target].read(found![1], type)
 }
 
 
 // What `type` takes in the target's generated types, as `asDeclared` writes it.
 function typeMembers(target: string, files: Record<string, string>, type: string): string[] {
-  const found = Object.entries(files).find(([name]) =>
-    name.startsWith(target + '/') && TYPED[target].file.test(name.slice(target.length + 1)))
-  ok(null != found, target + ' generated no types file')
-  return asDeclared(target, TYPED[target].read(found![1], type)
-    .map((m) => m.name + (m.optional ? '?' : '')))
+  return asDeclared(target, readType(target, files, type).map((m) => m.name + (m.optional ? '?' : '')))
+}
+
+
+// The text that declares one member of `type` in the target's generated types.
+function memberDecl(target: string, files: Record<string, string>, type: string, name: string): string {
+  const [want] = asDeclared(target, [name])
+  const held = readType(target, files, type).find((m) => want === asDeclared(target, [m.name])[0])
+  return held?.decl ?? ''
 }
 
 
@@ -184,10 +199,20 @@ function asDeclared(target: string, names: string[]): string[] {
 }
 
 
+// The first bytes of an image, which no text holds.
+const FILE = [0x89, 0x50, 0xff, 0x00]
+
+
 // The requests a target's typed calls send: the method and path, the header
-// and the cookie an argument went out as, and the other names in the body.
+// and the cookie an argument went out as, the other names in the body, and
+// how often the bytes of FILE are in it.
 const SENT = [
   'POST /boxes/b1/items files,note',
+  'POST /transcripts file,granularities[],image[],photo-file with 4 files',
+  'POST /posters title',
+  'POST /teams/t1/posters art,title',
+  'PUT /posters/p1 art with 1 files',
+  'POST /snapshots with 1 files',
   'POST /traces/query cursor,project_id',
   'POST /things Idempotency-Key=k1 Cookie=tenant=t1 name',
   'GET /things X-Session-Affinity=s1',
@@ -209,8 +234,12 @@ const PROGRAMS: Record<string, (sdk: Record<string, string>) => Program> = {
   c: () => ({
     files: {
       'use.c': `#include "entity/types.h"
+static BinarySource held(void) { return binary_bytes("\\x89\\xff", 2, NULL, NULL); }
 ItemCreateData item(void) { return (ItemCreateData){ .box_id = "b1", .files = NULL, .note = "n" }; }
-TranscriptCreateData script(void) { return (TranscriptCreateData){ .photo_file = "p", .granularities__ = NULL }; }
+TranscriptCreateData script(void) { return (TranscriptCreateData){ .photo_file = held(), .granularities__ = NULL }; }
+PosterCreateData poster(void) { return (PosterCreateData){ .title = "t", .art = NULL }; }
+PosterUpdateData redone(void) { return (PosterUpdateData){ .id = "p1", .art = held() }; }
+SnapshotCreateData snapshot(void) { return (SnapshotCreateData){ ._body = held() }; }
 TraceListMatch traces(void) { return (TraceListMatch){ .cursor = NULL, .match = NULL, .project_id = NULL }; }
 ThingCreateData thing(void) { return (ThingCreateData){ .name = "n", .idempotency_key = "k1", .tenant = "t1" }; }
 `,
@@ -227,7 +256,9 @@ ThingCreateData thing(void) { return (ThingCreateData){ .name = "n", .idempotenc
       'use.cpp': `#include "requests_types.hpp"
 using namespace sdk::types;
 ItemCreateData item() { ItemCreateData d; d.box_id = "b1"; d.files = {}; d.note = "n"; return d; }
-TranscriptCreateData script() { TranscriptCreateData d; d.file = "f"; d.text = "t"; return d; }
+TranscriptCreateData script() { TranscriptCreateData d; d.file = std::string("\\x89\\xff", 2); d.text = "t"; return d; }
+PosterCreateData poster() { PosterCreateData d; d.title = "t"; d.art = {}; return d; }
+PosterUpdateData redone() { PosterUpdateData d; d.id = "p1"; d.art = std::string("\\x89\\xff", 2); return d; }
 TraceListMatch traces() { TraceListMatch m; m.cursor = {}; m.match = {}; m.project_id = {}; return m; }
 ThingCreateData thing() { ThingCreateData d; d.name = "n"; d.idempotency_key = "k1"; d.tenant = "t1"; return d; }
 `,
@@ -241,7 +272,9 @@ ThingCreateData thing() { ThingCreateData d; d.name = "n"; d.idempotency_key = "
 public static class Use {
   public static object[] All() => new object[] {
     new ItemCreateData { box_id = "b1", files = new List<object?> { "a" }, note = "n" },
-    new TranscriptCreateData { file = "f", text = "t" },
+    new TranscriptCreateData { file = new byte[] { 0x89 }, text = "t" },
+    new PosterCreateData { title = "t", art = "https://art" },
+    new PosterUpdateData { id = "p1", art = new byte[] { 0x89 } },
     new TraceListMatch { cursor = "c1", match = "m", project_id = "p1" },
     new ThingCreateData { name = "n", idempotency_key = "k1", tenant = "t1" },
   };
@@ -259,7 +292,9 @@ public static class Use {
       'test/request_use_test.go': `package sdktest
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -277,6 +312,7 @@ func TestRequestUse(t *testing.T) {
 		${SENT.map((line) => JSON.stringify(line)).join(',\n\t\t')},
 	}
 	part := regexp.MustCompile(\` name="([^"]+)"\`)
+	file := []byte{${FILE.join(', ')}}
 	for _, validate := range []bool{false, true} {
 		sent := []string{}
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -299,7 +335,11 @@ func TestRequestUse(t *testing.T) {
 				}
 			}
 			sort.Strings(names)
-			sent = append(sent, strings.TrimSpace(line+" "+strings.Join(names, ",")))
+			line = strings.TrimSpace(line + " " + strings.Join(names, ","))
+			if held := bytes.Count(body, file); 0 < held {
+				line += fmt.Sprintf(" with %d files", held)
+			}
+			sent = append(sent, line)
 			w.Header().Set("Content-Type", "application/json")
 			w.Write([]byte(map[bool]string{true: "[]", false: "{}"}["GET" == r.Method]))
 		}))
@@ -312,6 +352,16 @@ func TestRequestUse(t *testing.T) {
 		try := func(_ any, err error) { errs = append(errs, err) }
 		try(client.Item(nil).(*entity.ItemEntity).CreateTyped(
 			entity.ItemCreateData{BoxId: "b1", Files: []any{"a"}, Note: &note}, nil))
+		images := []any{client.Binary.Bytes(file, nil), file}
+		try(client.Transcript(nil).(*entity.TranscriptEntity).CreateTyped(
+			entity.TranscriptCreateData{File: file, PhotoFile: file, Granularities: []any{"word"}, Image: &images}, nil))
+		posters := client.Poster(nil).(*entity.PosterEntity)
+		team := "t1"
+		var link any = "https://art"
+		try(posters.CreateTyped(entity.PosterCreateData{Title: "t"}, nil))
+		try(posters.CreateTyped(entity.PosterCreateData{Title: "t", Art: &link, TeamId: &team}, nil))
+		try(posters.UpdateTyped(entity.PosterUpdateData{Id: "p1", Art: file}, nil))
+		try(client.Snapshot(nil).(*entity.SnapshotEntity).CreateTyped(entity.SnapshotCreateData{Body: file}, nil))
 		try(client.Trace(nil).(*entity.TraceEntity).ListTyped(
 			entity.TraceListMatch{Cursor: &cursor, ProjectId: &project}, nil))
 		try(things.CreateTyped(entity.ThingCreateData{Name: "n", IdempotencyKey: "k1", Tenant: &tenant}, nil))
@@ -339,7 +389,10 @@ func TestRequestUse(t *testing.T) {
 final class RequestUse {
   static final Object[] ALL = {
     new RequestsTypes.ItemCreateData("b1", null, java.util.List.of("a"), "n"),
-    new RequestsTypes.TranscriptCreateData("f", "t"),
+    new RequestsTypes.TranscriptCreateData(new byte[] { 1 }, "t"),
+    new RequestsTypes.PosterCreateData("https://art", "t", null),
+    new RequestsTypes.PosterUpdateData("p1", new byte[] { 1 }, null),
+    new RequestsTypes.SnapshotCreateData(null, null, new byte[] { 1 }),
     new RequestsTypes.TraceListMatch(20, "p1", null, null, null, "c1", "m"),
     new RequestsTypes.ThingCreateData("n", null, "k1", "t1"),
   };
@@ -354,7 +407,9 @@ final class RequestUse {
       'core/RequestUse.kt': `package ${packageOf(sdk['core/RequestsTypes.kt'])}
 val requestUse = listOf(
   RequestsTypes.ItemCreateData(box_id = "b1", extraTag = null, files = listOf("a"), note = "n"),
-  RequestsTypes.TranscriptCreateData(file = "f", text = "t"),
+  RequestsTypes.TranscriptCreateData(file = byteArrayOf(1), text = "t"),
+  RequestsTypes.PosterCreateData(art = "https://art", title = "t", team_id = null),
+  RequestsTypes.PosterUpdateData(id = "p1", art = byteArrayOf(1), title = null),
   RequestsTypes.TraceListMatch(limit = 20, project_id = "p1", start_time = null, tags = null, trace_id = null,
     cursor = "c1", match = "m"),
   RequestsTypes.ThingCreateData(name = "n", note = null, idempotency_key = "k1", tenant = "t1"),
@@ -372,7 +427,9 @@ set_error_handler(function (int $level, string $message) { throw new ErrorExcept
 require __DIR__ . '/types/RequestsTypes.php';
 foreach ([
   [ItemCreateData::class, ['box_id' => 'b1', 'files' => ['a'], 'note' => 'n']],
-  [TranscriptCreateData::class, ['file' => 'f', 'text' => 't']],
+  [TranscriptCreateData::class, ['file' => "\\x89\\xff", 'text' => 't']],
+  [PosterCreateData::class, ['title' => 't', 'art' => 'https://art']],
+  [PosterUpdateData::class, ['id' => 'p1', 'art' => "\\x89\\xff"]],
   [TraceListMatch::class, ['cursor' => 'c1', 'match' => ['kind' => 'none'], 'project_id' => 'p1']],
   [ThingCreateData::class, ['name' => 'n', 'idempotency_key' => 'k1', 'tenant' => 't1']],
 ] as [$type, $members]) {
@@ -389,9 +446,16 @@ foreach ([
 
   py: () => ({
     files: {
-      'use.py': `from requests_sdk.requests_types import ItemCreateData, ThingCreateData, TraceListMatch, TranscriptCreateData
+      'use.py': `import io
+from requests_sdk.core.binary_source import binary
+from requests_sdk.requests_types import (ItemCreateData, PosterCreateData, PosterUpdateData, SnapshotCreateData,
+    ThingCreateData, TraceListMatch, TranscriptCreateData)
 item: ItemCreateData = {"box_id": "b1", "files": ["a"], "note": "n"}
-script: TranscriptCreateData = {"file": "f", "photo-file": "p", "granularities[]": ["word"], "user.name": "u"}
+script: TranscriptCreateData = {"file": b"\\x89", "photo-file": binary.bytes(b"\\x89", {"name": "a.png"}),
+    "granularities[]": ["word"], "user.name": "u"}
+poster: PosterCreateData = {"title": "t", "team_id": "t1", "art": "https://art"}
+redone: PosterUpdateData = {"id": "p1", "art": bytearray(b"\\x89")}
+snapshot: SnapshotCreateData = {"$body": io.BytesIO(b"\\x89")}
 traces: TraceListMatch = {"cursor": "c1", "match": {"kind": "none"}, "project_id": "p1"}
 thing: ThingCreateData = {"name": "n", "idempotency_key": "k1", "tenant": "t1"}
 `,
@@ -403,7 +467,10 @@ thing: ThingCreateData = {"name": "n", "idempotency_key": "k1", "tenant": "t1"}
     files: {
       'use.rb': `require_relative 'Requests_types'
 Requests::ItemCreateData.new(box_id: 'b1', files: ['a'], note: 'n')
-Requests::TranscriptCreateData.new(file: 'f', 'photo-file': 'p', 'granularities[]': ['word'], 'user.name': 'u')
+Requests::TranscriptCreateData.new(file: "\\xFF".b, 'photo-file': 'p', 'granularities[]': ['word'], 'user.name': 'u')
+Requests::PosterCreateData.new(title: 't', team_id: 't1', art: 'https://art')
+Requests::PosterUpdateData.new(id: 'p1', art: "\\xFF".b)
+Requests::SnapshotCreateData.new('$body': "\\xFF".b)
 Requests::TraceListMatch.new(cursor: 'c1', match: { 'kind' => 'none' }, project_id: 'p1')
 Requests::ThingCreateData.new(name: 'n', idempotency_key: 'k1', tenant: 't1')
 `,
@@ -421,8 +488,17 @@ pub fn item() -> types::ItemCreateData {
   types::ItemCreateData { box_id: "b1".to_string(), extratag: None, files: vec![Value::Null], note: text("n") }
 }
 pub fn script() -> types::TranscriptCreateData {
-  types::TranscriptCreateData { file: "f".to_string(), granularities__: vec![], image__: None,
-    photo_file: "p".to_string(), text: text("t"), user_name: None }
+  types::TranscriptCreateData { file: vec![0x89], granularities__: vec![], image__: None,
+    photo_file: vec![0xff], text: text("t"), user_name: None }
+}
+pub fn poster() -> types::PosterCreateData {
+  types::PosterCreateData { art: Some(Value::Null), title: "t".to_string(), team_id: None }
+}
+pub fn redone() -> types::PosterUpdateData {
+  types::PosterUpdateData { id: "p1".to_string(), art: Some(vec![0x89]), title: None }
+}
+pub fn snapshot() -> types::SnapshotCreateData {
+  types::SnapshotCreateData { id: None, size: None, _body: Some(vec![0x89]) }
 }
 pub fn traces() -> types::TraceListMatch {
   types::TraceListMatch { limit: None, project_id: Some(Value::Null), start_time: None, tags: None, trace_id: None,
@@ -443,7 +519,9 @@ pub fn thing() -> types::ThingCreateData {
 object RequestUse {
   val all = List(
     RequestsTypes.ItemCreateData(box_id = "b1", extraTag = null, files = java.util.List.of("a"), note = "n"),
-    RequestsTypes.TranscriptCreateData(file = "f", text = "t"),
+    RequestsTypes.TranscriptCreateData(file = Array[Byte](1), text = "t"),
+    RequestsTypes.PosterCreateData(art = "https://art", title = "t", team_id = null),
+    RequestsTypes.PosterUpdateData(id = "p1", art = Array[Byte](1), title = null),
     RequestsTypes.TraceListMatch(limit = null, project_id = "p1", start_time = null, tags = null, trace_id = null,
       cursor = "c1", \`match\` = "m"),
     RequestsTypes.ThingCreateData(name = "n", note = null, idempotency_key = "k1", tenant = "t1"),
@@ -459,9 +537,13 @@ object RequestUse {
     const sources = Object.keys(sdk).filter((name) => name.startsWith(module + '/') && name.endsWith('.swift'))
     return {
       files: {
-        [module + '/RequestUse.swift']: `let requestUse: [Any] = [
+        [module + '/RequestUse.swift']: `import Foundation
+let requestUse: [Any] = [
   ItemCreateData(boxId: "b1", files: [], note: "n"),
-  TranscriptCreateData(file: "f", granularities: [], photoFile: "p", text: "t"),
+  TranscriptCreateData(file: Data([0x89]), granularities: [], photoFile: Data([0xff]), text: "t"),
+  PosterCreateData(art: .string("https://art"), title: "t"),
+  PosterUpdateData(id: "p1", art: Data([0x89])),
+  SnapshotCreateData(body: Data([0x89])),
   TraceListMatch(projectId: .string("p1"), cursor: .string("c1")),
   ThingCreateData(name: "n", idempotencyKey: "k1", tenant: "t1"),
 ]
@@ -474,11 +556,13 @@ object RequestUse {
 
 
 export {
+  FILE,
   PROGRAMS,
   SDKS,
   SENT,
   TYPED,
   asDeclared,
+  memberDecl,
   requestSource,
   typeMembers,
 }

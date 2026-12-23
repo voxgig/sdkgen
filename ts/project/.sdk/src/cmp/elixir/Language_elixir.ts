@@ -128,6 +128,7 @@ const LANG: Language = {
       ARRAY: 'list()',
       OBJECT: 'map()',
       ANY: 'any()',
+      BINARY: 'binary() | struct()',
     },
     any: 'any()',
     union: ' | ',

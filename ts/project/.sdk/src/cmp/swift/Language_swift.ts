@@ -117,6 +117,7 @@ const LANG: Language = {
       ARRAY: '[Value]',
       OBJECT: 'VMap',
       ANY: 'Value',
+      BINARY: 'Data',
     },
     any: 'Value',
   },

@@ -952,6 +952,57 @@ describe('a body op whose JSON body the model does not name', () => {
 })
 
 
+describe('a file of a body is typed as its content, and shown as the text its record holds', () => {
+
+  const STRING = '`$STRING`'
+  const BINARY = '`$BINARY`'
+  const pt = (o: string, more: any) => ({ m: 'POST', o, co: {}, t: { req: '`reqdata`' }, ...more })
+  const parts = (kind: string, ...fields: any[]) => ({ rb: { kind, media: 'multipart/form-data', fields } })
+  const FILE = { name: 'file', binary: true }
+
+  function upload(points: any[], t: any = STRING): any {
+    return {
+      Name: 'Doc', name: 'doc',
+      fields: { file: { n: 'file', t, r: false, fo: 'binary' }, size: { n: 'size', t: '`$INTEGER`', r: false } },
+      op: { create: { name: 'create', points } },
+    }
+  }
+
+  const type = (ent: any, name = 'file') =>
+    opTypeShape(ent, 'create').items.find((it: any) => name === it.name)?.type
+  const shown = (ent: any) => opRequestShape(ent, 'create').items.map((it: any) => it.type)
+
+  test('only as a lone part of a multipart body, whose field is a string', () => {
+    const file = upload([pt('/doc', parts('multipart', FILE))])
+    strictEqual(type(file), BINARY)
+    deepStrictEqual(shown(file), [STRING])
+    for (const more of [parts('multipart', { name: 'file' }), parts('multipart', { ...FILE, list: true }),
+      parts('form', FILE), { bf: ['file'] }, {}]) {
+      strictEqual(type(upload([pt('/doc', more)])), STRING, JSON.stringify(more))
+    }
+    strictEqual(type(upload([pt('/doc', parts('multipart', FILE))], '`$ARRAY`')), '`$ARRAY`')
+  })
+
+  test('beside its text where another route, or the field\'s own type, takes one', () => {
+    const file = pt('/doc', parts('multipart', FILE))
+    deepStrictEqual(type(upload([file, pt('/box/doc', { bf: ['file'] })])), ['`$ONE`', [STRING, BINARY]])
+    strictEqual(type(upload([file, pt('/box/doc', { bf: ['size'] })])), BINARY)
+    const nullable = ['`$ONE`', [STRING, '`$NULL`']]
+    deepStrictEqual(type(upload([file], nullable)), ['`$ONE`', [STRING, '`$NULL`', BINARY]])
+  })
+
+  test('a raw body is a member of its own, last, which no example shows and validate leaves out', () => {
+    for (const [binary, want] of [[true, BINARY], [undefined, STRING]]) {
+      const ent = upload([pt('/doc', { rb: { kind: 'raw', media: 'image/png', binary } })])
+      deepStrictEqual(opTypeShape(ent, 'create').items.slice(-1)[0], { name: '$body', type: want, optional: true })
+      deepStrictEqual(shown(ent), [STRING, '`$INTEGER`'])
+      deepStrictEqual(Object.keys(entityOpSpec(ent, 'create')!), ['`$OPEN`', 'file', 'size'])
+    }
+    strictEqual(type(upload([pt('/doc', parts('multipart', FILE))]), '$body'), undefined)
+  })
+})
+
+
 describe('a list, load or remove whose point sends a body', () => {
 
   const field = (n: string, t: string, more: any = {}) => ({ n, t, r: true, ...more })

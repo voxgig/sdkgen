@@ -93,6 +93,7 @@ const LANG: Language = {
       ARRAY: 'Vec<Value>',
       OBJECT: 'std::collections::HashMap<String, Value>',
       ANY: 'Value',
+      BINARY: 'Vec<u8>',
     },
     any: 'Value',
   },

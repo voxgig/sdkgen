@@ -91,7 +91,7 @@ module leaves it out.
 | Part | Holds | When left out |
 | --- | --- | --- |
 | `name` | the language's short name, as a message prints it | required |
-| `type.canon` | the type name for each canonical type: `STRING`, `INTEGER`, `NUMBER`, `BOOLEAN`, `NULL`, `ARRAY`, `OBJECT`, `ANY` | every type reads as `type.any` |
+| `type.canon` | the type name for each canonical type: `STRING`, `INTEGER`, `NUMBER`, `BOOLEAN`, `NULL`, `ARRAY`, `OBJECT`, `ANY`, and `BINARY` for the content of a file | every type reads as `type.any`, and `BINARY` alone as `STRING` |
 | `type.any` | the type of a value of unknown type | `any` |
 | `type.union` | the text that joins the members of a union type | a union reads as `type.any` |
 | `type.fold` | `true` where type names compare without regard to case | names compare as written |

@@ -36,15 +36,18 @@ function canonToType(sentinel, language) {
     const fallback = type.any ?? 'any';
     if (Array.isArray(sentinel)) {
         if ('ONE' === canonKey(sentinel[0]) && Array.isArray(sentinel[1])) {
-            if (null == type.union) {
+            const union = type.union;
+            if (null == union) {
                 return fallback;
             }
-            const members = sentinel[1].map((m) => canonToType(m, language));
+            const members = sentinel[1].flatMap((m) => canonToType(m, language).split(union));
             const uniq = members.filter((m, i) => members.indexOf(m) === i);
-            return 0 === uniq.length ? fallback : uniq.join(type.union);
+            return 0 === uniq.length ? fallback : uniq.join(union);
         }
         return fallback;
     }
-    return type.canon?.[canonKey(sentinel)] ?? fallback;
+    // A language that names no type for file content holds it in its string.
+    const key = canonKey(sentinel);
+    return type.canon?.[key] ?? ('BINARY' === key ? type.canon?.STRING : undefined) ?? fallback;
 }
 //# sourceMappingURL=canonType.js.map
