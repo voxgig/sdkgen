@@ -9552,9 +9552,12 @@ const CREDNAME_LANES: CredNameLane[] = [
         name: 'the corpus prepareAuth section',
         corpus: true,
         cmd: () => dotnetTest('PrimaryUtilityTest.PrepareAuthBasic', 'detailed'),
-        // The detailed logger, which shows the skip line, names a count only
-        // when it is not zero: one test in all, and that one passed.
-        ran: /^\s*Total tests: 1\s*\n\s*Passed: 1\s*$/m,
+        // The detailed logger names a count only when it is not zero. xunit 2
+        // cannot skip at run time, so a skipped case passes: a run prints no
+        // skip line, and only a primary that encodes or signs the key a case
+        // sends as given skips, naming why, as ts's runner does.
+        ran: new RegExp('(?<![\\s\\S])(?=[\\s\\S]*^\\s*Total tests: 1\\s*\\n\\s*Passed: 1\\s*$)' +
+          '(?:(?![\\s\\S]*SKIP PrepareAuthBasic:)|(?=[\\s\\S]*SKIP PrepareAuthBasic: ' + UNRAW_REASON + '$))', 'm'),
         public: /SKIP PrepareAuthBasic: this SDK's config declares no auth, so it places no credential/,
       },
       {
