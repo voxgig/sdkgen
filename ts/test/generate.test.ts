@@ -23,8 +23,9 @@ import {
   REQUEST_SHAPED_ENTITY, ownIdRoutes, matchSlotModel, exampleParams, wireNameParams, slashRoutes, getOnlyFlows, getOnlyBuildctx, multiRouteLoad, keylessLoad,
   directDiscovery, liveFallbacks, slugKeyed, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, offFeature,
   stageAlias, CREATE_ONLY_ENTITY, quotedRoute, QUOTED_SEGMENT, QUOTED_LIST_PATH, QUOTED_QUERY, QUOTED_EXAMPLE,
-  bundledLanguage, wideModel, WIDE_WIDTHS,
+  bundledLanguage, wideModel, WIDE_WIDTHS, AUTH_REQUIRED,
 } from './generateharness'
+import { PAYCONEX_SECURITY } from './hmacvectors'
 import { supersededPaths } from '../dist/action/doctor.js'
 import { CODEC_MODEL, FILE_ALONE_MODEL } from './codeccases'
 import { optionUtility } from './featureharness'
@@ -8048,6 +8049,36 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
 
     const nested = await generate(['go', 'go-mcp'], undefined, ROUTING_MODEL)
     ok(nested['go-mcp/tools.go'].includes('moon needs one naming the parent'), 'go-mcp: the nested list')
+  })
+
+
+  // Construction refuses a client without a credential the project requires,
+  // where no `secrets` feature is on. The hmac feature refuses before sending.
+  test('go-cli, go-mcp: each README names the unset variables after the refusal its client can meet', async () => {
+    const signs = PAYCONEX_SECURITY + '\nmain: kit: config: auth: active: true\n' +
+      'main: kit: feature: hmac: config: options: active: true\n'
+    const secrets = 'main: kit: feature: secrets: config: options: active: true\n'
+    for (const [label, extra, features, after] of [
+      ['HTTP Basic', BASIC_TEMPLATED, [], 'an answer'],
+      ['HTTP Basic, required', BASIC_TEMPLATED + AUTH_REQUIRED, [], 'construction'],
+      ['HTTP Basic, required, secrets on', BASIC_TEMPLATED + AUTH_REQUIRED + secrets, ['secrets'], 'an answer'],
+      ['a scheme that signs', signs, ['hmac'], 'none'],
+      ['a scheme that signs, required', signs + AUTH_REQUIRED, ['hmac'], 'construction'],
+      ['a scheme that signs, required, secrets on', signs + AUTH_REQUIRED + secrets, ['hmac', 'secrets'], 'none'],
+    ] as [string, string, string[], string][]) {
+      const out = await generate(['go', 'go-cli', 'go-mcp'], undefined, extra, undefined,
+        ['test', 'log', ...features])
+      for (const target of ['go-cli', 'go-mcp']) {
+        const readme = out[target + '/README.md']
+        const at = target + ', ' + label
+        strictEqual(readme.includes('`DEMO_APIKEY and DEMO_SECRET are not set'), 'none' !== after, at)
+        strictEqual(/refused with `401` or `403` while/.test(readme), 'an answer' === after, at)
+        strictEqual(readme.includes('refused before any request is sent'), 'construction' === after, at)
+        const vars = (out[target + '/main.go'] + (out[target + '/tools.go'] ?? '')).match(/var credentialVars = .*/)?.[0]
+        strictEqual(vars, 'var credentialVars = []string{' +
+          ('none' === after ? '' : '"DEMO_APIKEY", "DEMO_SECRET"') + '}', at)
+      }
+    }
   })
 
 

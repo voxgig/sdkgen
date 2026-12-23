@@ -21091,7 +21091,7 @@ print(df.to_json(orient="records"))
 // A 401 or 403, or a refusal for a required credential, while a variable is
 // unset gets a line of the command's own naming it after the SDK's error.
 // Nothing is added with the variable set, on another status, for an API whose
-// scheme takes no option, or for one whose primary scheme signs.
+// scheme takes no option, or where the primary scheme signs and none is required.
 describe('the consumer targets name a credential variable that is unset', () => {
 
   const SIGNS = `main: kit: info: security: {
@@ -21178,6 +21178,8 @@ main: kit: feature: hmac: config: options: active: true
           ['a scheme that signs', SIGNS, [], ['test', 'log', 'hmac']],
           ['HTTP Basic, required', auth("{ active: true, prefix: 'Basic', basic: true, in: 'header', " +
             "name: 'X-Api-Key', required: true }"), ['DEMO_APIKEY', 'DEMO_SECRET'], undefined, true],
+          ['a scheme that signs, required', SIGNS + auth('{ required: true }'),
+            ['DEMO_APIKEY', 'DEMO_SECRET'], ['test', 'log', 'hmac'], true],
         ] as [string, string, string[], string[]?, boolean?][]) {
           const root = Path.join(tmp, label.replace(/\W+/g, '-'))
           await generateBeside(['go', 'go-cli', 'go-mcp'], root, model, features)

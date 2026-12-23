@@ -910,10 +910,11 @@ the tool's error text with `<NAME>_APIKEY is not set.` on a line of its
 own. Where a scheme takes two, the line names each that is unset. With the
 variables set, on any other status, and for an API whose scheme takes no
 option from the caller, neither adds anything. For an API whose primary
-scheme signs each request, neither adds anything. Where the project
-requires its credential, a client with a variable unset is refused before
-any request, and the line follows that refusal: the CLI prints it after
-the SDK's error, and the MCP server logs it after the error and exits. A
+scheme signs each request, neither adds anything after a `401` or `403`.
+Where the project requires its credential, a client with a variable unset
+is refused before any request, and the line follows that refusal: the CLI
+prints it after the SDK's error, and the MCP server logs it after the
+error and exits. Until 5.1.0 neither did where the primary scheme signs. A
 script that reads the error output of the CLI gets the line after the
 error. The `py-data` package's `data()` passes an operation's error on as
 the SDK made it, so it shows the ending with no change of its own. The
@@ -5162,6 +5163,21 @@ six passed without reading the file. Each example now has a record under the
 values it passes, and in all seven a file example that ends in a `404` fails
 the test. If a component of your own writes a file example, let it pass the
 values that the generated example passes.
+
+### Expect `go-cli` and `go-mcp` to name an unset variable where your scheme signs
+
+This affects a project that sets `main.kit.config.auth.required` and whose
+primary scheme signs each request. While a credential variable is unset, its
+`go-cli` and `go-mcp` exit with the SDK's `auth_required` error. They now add
+the line that they add under any other scheme, such as
+`ACME_SECRET is not set`, and the README of each describes it. The error
+itself does not change. A script that reads the error output gets one more
+line.
+
+In a project that requires its credential and has the `secrets` feature on by
+default, a client is made without those variables. Under a scheme that does
+not sign, the README of each said that the client is refused. It now
+describes the line that follows a `401` or `403`, which is what you get.
 
 ## Constructors in Go, Rust, Zig and C return an error
 

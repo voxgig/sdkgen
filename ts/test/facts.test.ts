@@ -405,6 +405,7 @@ describe('auth, server and environment facts', () => {
           ...KINDS[label],
           needs: NEEDS[label],
           credential: required ? NEEDS[label] : [],
+          refuses: required && 0 < NEEDS[label].length,
           renamed: [],
         }, label + (required ? ', required' : ''))
       }

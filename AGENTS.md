@@ -647,7 +647,9 @@ ones. 4.63.0 made the refusal opt-in: a project sets
 `main.kit.fact.auth.credential` and each scheme's `fact.credential` are
 empty and the constructor requires no credential. An SDK that opts in
 refuses exactly as #579 built it, with `auth_required`, and `auth.active:
-false`, test mode and an active `secrets` feature are still exempt.
+false`, test mode and an active `secrets` feature are still exempt. A text
+that promises the refusal reads `main.kit.fact.auth.refuses`, which is false
+where the model switches `secrets` on by default.
 
 Three things follow. Each is checked BEFORE a change is proposed.
 
