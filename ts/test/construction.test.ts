@@ -30,6 +30,9 @@ const BASIC = scheme("scheme: 'basicAuth', type: 'http', in: 'header', name: 'Au
 const BEARER = scheme("type: 'http', prefix: 'Bearer'")
 const HEADER_KEY = scheme("type: 'apiKey', in: 'header', name: 'X-Api-Key'")
 const QUERY_KEY = scheme("type: 'apiKey', in: 'query', name: 'api_key'")
+const SIGNING = scheme("scheme: 'sig', type: 'hmac', hmac: { header: 'authorization', " +
+  "value: 'Hmac id=\"{id}\", response=\"{signature}\"', sign: '{method} {path}' }") +
+  'main: kit: feature: hmac: config: options: active: true\n'
 
 // The one line a project writes to refuse a client without its credential.
 const REQUIRED = 'main: kit: config: auth: required: true\n'
@@ -632,8 +635,8 @@ describe('a generated client: the credential and the named server', () => {
     return new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json' } })
   }
 
-  async function generateTo(target: string, extra: string, api: string): Promise<string> {
-    const model = makeModel([target], undefined, extra, ['test'], undefined, api)
+  async function generateTo(target: string, extra: string, api: string, features = ['test']): Promise<string> {
+    const model = makeModel([target], undefined, extra, features, undefined, api)
     const roots = await generateLoadable(model, Path.join(tmp, String(Object.keys(mods).length)))
     return roots[target]
   }
@@ -687,6 +690,7 @@ describe('a generated client: the credential and the named server', () => {
     for (const target of ['ts', 'js']) {
       mods[target] = require(await generateTo(target, BASIC + SERVERS, SECURED))
       mods[target + ':required'] = require(await generateTo(target, BASIC + SERVERS + REQUIRED, SECURED))
+      mods[target + ':signing'] = require(await generateTo(target, SIGNING + SERVERS, SECURED, ['test', 'hmac']))
     }
     for (const [label, extra] of SHAPES.slice(1)) {
       mods['js:' + label] = require(await generateTo('js', extra, SECURED))
@@ -781,6 +785,17 @@ describe('a generated client: the credential and the named server', () => {
         'DemoSDK: list: request: 401: Unauthorized: auth is switched off for this client')
       strictEqual((await answered(required, { username: 'k1', password: 's1' }, 401, 'Unauthorized')).message,
         'DemoSDK: list: request: 401: Unauthorized')
+    })
+
+    // The auth step leaves no mark for a signature, which the hmac feature writes later.
+    test(target + ': under a scheme that signs, only a client with auth switched off gets an ending', async () => {
+      const SDK = mods[target + ':signing'].DemoSDK
+      const bare = 'DemoSDK: list: request: 401: Unauthorized'
+      const said = async (options: any) => (await answered(SDK, options, 401, 'Unauthorized')).message
+      const off = { auth: { active: false } }
+      strictEqual(await said(off), bare + ': auth is switched off for this client')
+      strictEqual(await said({ ...off, headers: { Authorization: 'own' } }), bare)
+      strictEqual(await said({ key: { id: 'k1', secret: 's1' } }), bare)
     })
 
     test(target + ': a request goes to the server the caller names', async () => {

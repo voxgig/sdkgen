@@ -859,9 +859,9 @@ step put none on the request. These keep the message they had:
 
 A scheme that signs gets no ending: the `hmac` feature writes the signature
 on each attempt, after the auth step, so that step places nothing and
-decides nothing. The README leaves its paragraph on the message out where
-the API's primary scheme signs, and, where a scheme the caller may choose
-signs, says that a request under it gets neither ending.
+decides nothing. Until 5.1.0 the README left its paragraph on the message
+out where the API's primary scheme signs. Where a scheme the caller may
+choose signs, it says that a request under it gets neither ending.
 
 The `secrets` feature places its credential after the auth step, at the
 transport in most targets, so where the feature is active the auth step
@@ -5119,6 +5119,15 @@ which you can replace in your own model. In every project, the `ocaml` README
 now passes an unset variable on as the empty string. Its examples used to stop
 at the variable, with `Not_found`, before the client could say what was
 missing.
+
+### Read the auth-off ending in the README where your scheme signs
+
+This affects an SDK whose primary scheme signs each request. A client of it
+with auth switched off has had an ending on the message of a `401` or `403`
+since 4.65.0, and no target README mentioned it:
+`request: 401: Unauthorized: auth is switched off for this client`. The
+"Error handling" section of each target README now gives that ending, and
+says that a signed request gets none. The SDK itself does not change.
 
 ## Constructors in Go, Rust, Zig and C return an error
 
