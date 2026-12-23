@@ -72,6 +72,8 @@ const station: StationWording = {
   tagged: false,
   envSecret: true,
   checkout: 'elixir',
+  options: 'options/1',
+  prepare: 'prepare/2',
 }
 
 

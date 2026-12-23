@@ -73,6 +73,8 @@ ${v}.${cap(x.op)}(${arg});
 
 const station: StationWording = {
   frontDoor: false,
+  options: 'Options()',
+  prepare: 'Prepare()',
 }
 
 

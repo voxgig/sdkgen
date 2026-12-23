@@ -183,7 +183,7 @@ section whose part is left out is written in neutral prose with no code.
 | `explanation.featureKind` | the paragraph on what a feature is in the language | required where `explanation` is given |
 | `explanation.entityState` | a function from an entity's example to the paragraph on entity state | the paragraph is left out |
 | `explanation.direct` | the paragraph on `direct` and `prepare` | the neutral paragraph |
-| `station` | flags for what the language's station port does, and functions for its install, loader and bootstrap lines; `port: false` leaves the section out | the section is written with each flag at its default |
+| `station` | flags for what the language's station port does, functions for its install, loader and bootstrap lines, and the names of the client's `options` and `prepare` methods; `port: false` leaves the section out | the section is written with each flag at its default, naming `options()` and `prepare()` |
 | `intro.rank` | the target's place among those that can write the root README's first example, lowest first | the target never writes it |
 | `intro.example` | a function from the first entity and its operation to that example | the target never writes it |
 

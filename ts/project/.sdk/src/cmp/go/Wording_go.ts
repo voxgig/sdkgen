@@ -87,6 +87,8 @@ library ignores a \`package\` key, with a warning. The import that names
 this SDK's types is the bootstrap, and an application that reaches the
 SDK only through station imports it blank:
 \`import _ "${pkg}"\`.`,
+  options: 'Options()',
+  prepare: 'Prepare()',
 }
 
 

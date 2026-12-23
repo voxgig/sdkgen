@@ -5084,6 +5084,19 @@ before it validates holds its code, the path and the words that follow:
 returns in `go` holds `Code`, `At` and `Text`, where it held `Entry`, `At`
 and `Moved`.
 
+## Upgrade to NEXT
+
+An active `station` feature exempts a client as an active `secrets`
+feature does, since both place the credential after the auth step: a
+project that requires its credential makes the client without it, and the
+message of a `401` or `403` to its call ends at the status. That holds
+where a caller's `extend` supplies the feature, as station's `adopt()`
+does. In an SDK that carries the feature, the README says which ways of
+building the client keep the key out of its options, names
+`<instance>.secret` beside `<instance>.apikey` under HTTP Basic, and under
+a scheme that signs says the signing key stays with the SDK.
+[The safe path](#the-safe-path) is the whole upgrade.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

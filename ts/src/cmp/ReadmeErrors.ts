@@ -38,10 +38,14 @@ HTTP status (for error responses) and \`err\` holds the error.
 `,
 }
 
+// The features that place the credential after the auth step, so it leaves no mark.
+const PLACERS = ['secrets', 'station']
+
+
 // The paragraph on a 401 or 403 to a request sent without a credential. None
 // for a scheme that takes none from the caller, nor for a primary scheme
 // that signs: its signature is written after the auth step.
-function unauthenticated(kit: any, secrets: boolean): string {
+function unauthenticated(kit: any, placers: string[]): string {
   const needs: string[] = fact(kit, 'auth').needs
   const schemes: any[] = fact(kit, 'schemes')
   if (0 === needs.length || schemes.some((s) => s.primary && 'hmac' === s.kind)) {
@@ -50,17 +54,21 @@ function unauthenticated(kit: any, secrets: boolean): string {
   const named = needs.map((need) => '`' + need + '`').join(' and ')
   const all = 'the ' + needs.join(' and ') + (1 < needs.length ? ' options are' : ' option is') + ' not set'
   const signs = schemes.some((s) => 'hmac' === s.kind)
-  const secretsLine = secrets ? `
-Nor does a client whose \`secrets\` feature is active, since the feature
-places its credential after the step that decides the ending.` : ''
+  const features = placers.map((name) => '`' + name + '`').join(' or ')
+  const placed = 0 === placers.length ? '' : 1 === placers.length ? `
+Nor does a client whose ${features} feature is active, since the feature
+places its credential after the step that decides the ending.` : `
+Nor does a client whose ${features} feature is active,
+since either feature places its credential after the step that decides
+the ending.`
 
   // Construction refuses a client without its credential, outside test mode
-  // and the secrets feature, so no request goes out with an option unset.
+  // and the features that place it, so no request goes out with an option unset.
   if (0 < (fact(kit, 'auth').credential as string[]).length) {
     return `An operation answered \`401\` or \`403\` fails with the code
 \`request_status\` and that status. A client made with its
-${needs.map((need) => '`' + need + '`').join(' or ')} option unset is refused${secrets
-    ? ' unless its `secrets` feature\nis active' : ''}, so outside test mode the one ending the message can gain
+${needs.map((need) => '`' + need + '`').join(' or ')} option unset is refused${0 < placers.length
+    ? ' unless its ' + features + ' feature\nis active' : ''}, so outside test mode the one ending the message can gain
 is for a client with auth switched off:
 \`request: 401: Unauthorized: auth is switched off for this client\`.
 The ending states a fact about the client's options, not about what
@@ -68,7 +76,7 @@ reached the server, so a credential added another way, such as another
 header, a cookie, a hook or the caller's own transport, does not change
 it. A request gets no ending where it carries a header the caller set in
 the \`headers\` option under the scheme's own header name.${signs ? `
-A request under a scheme that signs gets no ending.` : ''}${secretsLine}
+A request under a scheme that signs gets no ending.` : ''}${placed}
 
 `
   }
@@ -89,7 +97,7 @@ change it. A request gets neither ending where the client put a credential
 on it, from its options or from a header the call passed, or where it
 carries a header the caller set in the \`headers\` option under the
 scheme's own header name.${signs ? `
-A request under a scheme that signs gets neither ending.` : ''}${secretsLine}
+A request under a scheme that signs gets neither ending.` : ''}${placed}
 
 `
 }
@@ -128,9 +136,9 @@ const ReadmeErrors = cmp(function ReadmeErrors(props: any) {
     const idF = entityIdField(ex)
     const call = primaryOpCall(language, eName, eLower, primaryOp, idF, ex)
     Content(lang.entity({ model, ent: ex, op: primaryOp, idF, call }))
-    const secrets = Object.values(targetFeatures(model, target))
-      .some((f: any) => 'secrets' === f?.name && false !== f.active)
-    Content(unauthenticated(model.main[KIT], secrets))
+    const features = Object.values(targetFeatures(model, target))
+      .filter((f: any) => false !== f?.active).map((f: any) => f.name)
+    Content(unauthenticated(model.main[KIT], PLACERS.filter((name) => features.includes(name))))
   }
 
   if (!hasDirect(model, target.name)) {

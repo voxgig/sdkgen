@@ -13,6 +13,7 @@ import { ReadmeExplanation, ReadmeErrors, applyFacts } from '../dist/sdkgen.js'
 import { ReadmeStation } from '../dist/cmp/ReadmeStation.js'
 import { PIPELINE_STAGES, pipelineLength } from '../dist/cmp/FeatureHook'
 import { generateDocs, TARGETS, SDK_TARGETS } from './textguard'
+import { bindBundled } from './generateharness'
 
 
 // A logger stub keeps the optional-component warning out of the test
@@ -353,6 +354,32 @@ scheme's own header name.
     }
   })
 
+  // Station places the credential after the auth step too, so it is named
+  // beside secrets wherever the SDK carries it.
+  test('an SDK with the station feature names it beside secrets', async () => {
+    const key = { auth: { active: true, prefix: '', in: 'header', name: 'X-Api-Key' } }
+    const required = { auth: { ...key.auth, required: true } }
+    const feature = (name: string, active: boolean = true) => ({ [name]: {
+      active, name, title: name, config: { options: { active: false } } } })
+    const both = { ...feature('secrets'), ...feature('station') }
+    for (const lang of ['ts', 'go', 'c']) {
+      const alone = await render(ReadmeErrors, lang, makeModel(key, feature('station')))
+      ok(/Nor does a client whose `station` feature is active, since the feature\nplaces/.test(alone),
+        lang + ': ' + alone)
+      const two = await render(ReadmeErrors, lang, makeModel(key, both))
+      ok(two.includes('Nor does a client whose `secrets` or `station` feature is active,\nsince either ' +
+        'feature places its credential'), lang + ': ' + two)
+      const off = await render(ReadmeErrors, lang, makeModel(key, feature('station', false)))
+      ok(!/station/.test(off), lang + ': station off')
+      ok(!/station/.test(await render(ReadmeErrors, lang, makeModel(key))), lang + ': no station feature')
+      const refused = await render(ReadmeErrors, lang, makeModel(required, feature('station')))
+      ok(refused.includes('option unset is refused unless its `station` feature\nis active'), lang)
+      const either = await render(ReadmeErrors, lang, makeModel(required, both))
+      ok(either.includes('option unset is refused unless its `secrets` or `station` feature\nis active'),
+        lang + ': ' + either)
+    }
+  })
+
   test('the c Error handling section shows c, never ts', async () => {
     const c = await renderErrors('c')
     ok(!c.includes('```ts'))
@@ -420,6 +447,91 @@ describe('ReadmeStation', () => {
     const out = await renderStation(stationModel({ active: true }, false, ts), ts.ts)
     match(out, /## Use with Station/)
     ok(!/secret name|APIKEY/.test(out), out)
+  })
+
+  // Over the shipped option records, so the auth facts name the options a
+  // scheme reads, and with the target's own modules bound.
+  const stationOver = (config: any, name: string, info?: any) => {
+    const model = makeModel(config,
+      { station: { active: true, name: 'station', config: { options: { active: false } } } }, info)
+    model.main.kit.target = { [name]: { name } }
+    return renderStation(bindBundled(model), { name })
+  }
+  const flat = (text: string) => text.replace(/\s+/g, ' ')
+  const KEY = { auth: { active: true, prefix: '', in: 'header', name: 'X-Api-Key' } }
+  const BASIC = { auth: { active: true, prefix: 'Basic', basic: true, in: 'header', name: 'Authorization' } }
+
+  // Station takes the key out of the options it builds, before construction.
+  test('the README says which paths keep the key out, by the client\'s own methods', async () => {
+    const PATHS: Record<string, [string, string, string]> = {
+      ts: ['`station.sdk()` and `station.connect()`', 'options()', 'prepare()'],
+      go: ['`station.sdk()` and `station.options()`', 'Options()', 'Prepare()'],
+      rb: ['`station.sdk()` and `station.connect()`', 'options', 'prepare'],
+      c: ['`station.sdk()` and `station.options()`', 'sdk_options()', 'sdk_prepare()'],
+      csharp: ['`station.options()`', 'Options()', 'Prepare()'],
+      lua: ['`station.connect()`', 'options()', 'prepare()'],
+      elixir: ['`station.options()`', 'options/1', 'prepare/2'],
+    }
+    for (const [name, [paths, options, prepare]] of Object.entries(PATHS)) {
+      ok(flat(await stationOver(KEY, name)).includes('through ' + paths + ', before the constructor ' +
+        'runs, so `' + options + '` and `' + prepare + '` output never carry it'), name)
+    }
+    for (const name of SDK_TARGETS.filter((t) => !PORTLESS.includes(t))) {
+      const out = flat(await stationOver(KEY, name))
+      ok(out.includes('A key passed to the constructor in options station did not build, or added to ' +
+        'them afterwards, stays in them.'), name + ': ' + out)
+      ok(!/stays out of|\.secret|_SECRET/.test(out), name + ': ' + out)
+    }
+  })
+
+  test('under HTTP Basic the README names the second secret beside the first', async () => {
+    for (const name of ['ts', 'c', 'lua']) {
+      const out = flat(await stationOver(BASIC, name))
+      ok(out.includes('`demo.apikey` for the `username` option and `demo.secret` for `password`'),
+        name + ': ' + out)
+      ok(out.includes('the `DEMO_APIKEY` and `DEMO_SECRET` environment variables'), name)
+      ok(out.includes('it names the first, and the second keeps its derived name'), name)
+    }
+    for (const name of ['ts', 'c']) {
+      const out = flat(await stationOver(BASIC, name))
+      ok(out.includes('plus `.apikey`, and `.secret` for the second of its two values.'), name)
+      ok(out.includes('`demo$test` → `demo_test.apikey` and `demo_test.secret` → `DEMO_TEST_APIKEY` ' +
+        'and `DEMO_TEST_SECRET`'), name + ': ' + out)
+    }
+  })
+
+  // An unnamed construction takes out only the names every sdkgen SDK has used.
+  test('a credential named after its scheme comes out only where the instance is named', async () => {
+    const two = { security: { scheme: 'partner', type: 'apiKey', in: 'header', name: 'X-Partner',
+      alternatives: [[{ scheme: 'admin', type: 'apiKey', in: 'header', name: 'X-Admin' }]] } }
+    const model = makeModel({ auth: { active: true } }, {}, two)
+    deepStrictEqual(model.main.kit.fact.auth.needs, ['partner'], 'the primary takes its scheme\'s name')
+    const NAMED: Record<string, string> = {
+      ts: '`station.sdk(\'demo\')`, or options that name it, `{ instance: \'demo\' }`',
+      csharp: '`station.options(\'demo\')`',
+      lua: 'options that name it, `{ instance: \'demo\' }`',
+    }
+    for (const [name, named] of Object.entries(NAMED)) {
+      const out = flat(await stationOver({ auth: { active: true } }, name, two))
+      ok(out.includes('`partner` comes out only where station knows the instance before construction: ' +
+        named + '. Otherwise it stays in the client, and station warns.'), name + ': ' + out)
+    }
+    ok(!/comes out only/.test(await stationOver(KEY, 'ts')), 'a key every SDK names')
+  })
+
+  // A signing scheme's key is the SDK's: station resolves no secret for it.
+  test('under a signing scheme the README keeps the key with the SDK', async () => {
+    const hmac = { security: { scheme: 'hmac', type: 'hmac', hmac: {
+      header: 'authorization', value: 'Hmac id="{id}", response="{signature}"', sign: '{method} {path}',
+      digest: 'sha256', key: 'utf8', output: 'hex', body: { digest: 'sha256', output: 'hex' },
+      nonce: { bytes: 32, output: 'hex' }, time: 'unix', path: 'path' } } }
+    for (const [name, options] of [['ts', 'options()'], ['go', 'Options()']]) {
+      const out = flat(await stationOver({ auth: { active: true } }, name, hmac))
+      ok(out.includes('### The signing key stays with the SDK'), name + ': ' + out)
+      ok(out.includes('station holds no key for it and places none: construction leaves the signing ' +
+        'key in the options, where the SDK reads it, and `' + options + '` shows it.'), name + ': ' + out)
+      ok(!/\.apikey|secret name|never carry it/.test(out), name + ': ' + out)
+    }
   })
 
   // What each station port offers, read from the ports. clojure, ocaml, scala
