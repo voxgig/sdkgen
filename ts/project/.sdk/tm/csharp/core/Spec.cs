@@ -23,6 +23,9 @@ public class Spec
     // Whether the path is a followed link's, not the route's.
     public bool Followed = false;
 
+    // Field for field: what a field holds is shared.
+    internal Spec Copy() => (Spec)MemberwiseClone();
+
     public Spec(Dictionary<string, object?>? specmap)
     {
         if (specmap == null)

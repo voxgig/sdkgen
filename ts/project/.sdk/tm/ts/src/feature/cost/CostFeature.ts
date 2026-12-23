@@ -59,12 +59,9 @@ class CostFeature extends BaseFeature {
       return
     }
 
-    let pending = this._pending.get(ctx)
-    if (null == pending) {
-      pending = this._newPending()
-      this._pending.set(ctx, pending)
+    if (null == this._pending.get(ctx)) {
+      this._pending.set(ctx, this._newPending())
     }
-    pending.piped = true
 
     const limit = this._limit()
     if (0 >= limit) {
@@ -96,6 +93,12 @@ class CostFeature extends BaseFeature {
     let res: any
     let threw = false
 
+    // PrePoint's record. direct() and graphql() dispatch no hook to file it,
+    // and an operation that has ended is filed already.
+    const op = this._pending.get(ctx)
+    const pending = null == op || op.closed ? this._newPending() : op
+    pending.open++
+
     // A rejecting transport still costs an attempt. Without this, a run of
     // connection-level failures under `retry` (which catches the throw and
     // tries again) would be charged nothing at all, and an onBudget: 'deny'
@@ -108,28 +111,14 @@ class CostFeature extends BaseFeature {
       res = err
     }
 
-    const priced = this._price(ctx, res)
-    const client: any = this._client
-    const cost = client._cost
-
-    let pending = this._pending.get(ctx)
-    if (null == pending) {
-      pending = this._newPending()
-      this._pending.set(ctx, pending)
+    // An attempt still open when its operation ended was charged then.
+    if (!pending.closed) {
+      pending.open--
+      this._tally(ctx, pending, res)
     }
-
-    pending.attempts++
-
-    pending.amount += priced.amount
-    pending[('header' === priced.source || 'body' === priced.source) ?
-      'reported' : 'estimated'] += priced.amount
-    pending.source = priced.source
-
-    cost.total.attempts++
-
-    if (!pending.piped) {
-      this._commit(ctx, pending, { key: '_.direct', entity: '_', op: 'direct' })
-      this._pending.delete(ctx)
+    if (pending !== op) {
+      this._commit(ctx, pending, null == op ?
+        { key: '_.direct', entity: '_', op: 'direct' } : this._call(ctx), op)
     }
 
     if (threw) {
@@ -141,7 +130,22 @@ class CostFeature extends BaseFeature {
 
 
   _newPending(this: any): any {
-    return { attempts: 0, amount: 0, reported: 0, estimated: 0, source: 'none', piped: false }
+    return { attempts: 0, amount: 0, reported: 0, estimated: 0, source: 'none', open: 0, closed: false, called: false }
+  }
+
+
+  // Adds one attempt, priced by its answer where one was read.
+  _tally(this: any, ctx: any, pending: any, res: any) {
+    const priced = this._price(ctx, res)
+    const client: any = this._client
+
+    pending.attempts++
+    pending.amount += priced.amount
+    pending[('header' === priced.source || 'body' === priced.source) ?
+      'reported' : 'estimated'] += priced.amount
+    pending.source = priced.source
+
+    client._cost.total.attempts++
   }
 
 
@@ -155,7 +159,7 @@ class CostFeature extends BaseFeature {
   // PreDone never runs, so without this the attempts are counted and the
   // spend is not — and a budget could never see the cost of a call that
   // failed. Committing is once-per-operation either way: whichever hook
-  // fires first consumes the pending entry.
+  // fires first closes the pending entry.
   PreUnexpected(this: any, ctx: any) {
     this._finish(ctx, false)
   }
@@ -166,26 +170,39 @@ class CostFeature extends BaseFeature {
       return
     }
     const pending = this._pending.get(ctx)
-    if (null == pending) {
+    if (null == pending || pending.closed) {
       return
     }
-    this._pending.delete(ctx)
+    pending.closed = true
+
+    // An attempt the deadline gave up on was sent all the same: charged here,
+    // as one that got no answer.
+    for (; 0 < pending.open; pending.open--) {
+      this._tally(ctx, pending, undefined)
+    }
 
     if (!done && 0 === pending.attempts) {
       return
     }
 
-    this._commit(ctx, pending, {
+    this._commit(ctx, pending, this._call(ctx))
+  }
+
+
+  // What the operation's spend is filed under.
+  _call(this: any, ctx: any): any {
+    return {
       key: opFileKey(ctx),
       entity: (ctx.op && ctx.op.entity) || '_',
       op: (ctx.op && ctx.op.name) || '_',
       action: opAction(ctx),
-    })
+    }
   }
 
 
   // `call` names what the spend is filed under: its key, entity, op and action.
-  _commit(this: any, ctx: any, pending: any, call: any) {
+  // `ended` is the operation's own record, for an attempt sent after its end.
+  _commit(this: any, ctx: any, pending: any, call: any, ended?: any) {
     const client: any = this._client
     const cost = client._cost
 
@@ -197,7 +214,7 @@ class CostFeature extends BaseFeature {
     // A body figure prices the whole call, so it replaces the per-attempt
     // estimate rather than adding to it — and, being server-stated, the
     // whole amount counts as reported.
-    const body = this._body(ctx)
+    const body = null == ended ? this._body(ctx) : null
     if (null != body) {
       amount = body
       reported = body
@@ -208,9 +225,12 @@ class CostFeature extends BaseFeature {
     this._spend(cost, amount, reported, estimated)
     const actor = (ctx.ctrl && ctx.ctrl.actor) || this._options.actor || 'anonymous'
 
-    cost.total.calls++
-    this._bump(cost.ops, call.key, amount)
-    this._bump(cost.actors, actor, amount)
+    const filed = ended || pending
+    const calls = filed.called ? 0 : 1
+    filed.called = true
+    cost.total.calls += calls
+    this._bump(cost.ops, call.key, amount, calls)
+    this._bump(cost.actors, actor, amount, calls)
 
     this._seq++
     const entry: any = {
@@ -307,12 +327,12 @@ class CostFeature extends BaseFeature {
   }
 
 
-  _bump(this: any, bucket: any, key: string, amount: number) {
+  _bump(this: any, bucket: any, key: string, amount: number, calls: number) {
     let b = bucket[key]
     if (null == b) {
       b = bucket[key] = { calls: 0, amount: 0 }
     }
-    b.calls++
+    b.calls += calls
     b.amount += amount
   }
 

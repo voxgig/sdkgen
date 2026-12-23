@@ -654,6 +654,13 @@ public class ConstructionTest {
     return false;
   }
 
+  // Whether the config starts the secrets feature, which asks for the credential.
+  static boolean keylessResolved() {
+    ProjectNameSDK client = new ProjectNameSDK(RunnerSupport.atPath(fhMap("base", KEYLESS_BASE,
+        "auth", fhMap("active", false))));
+    return Boolean.TRUE.equals(RunnerSupport.walk(client.options(), RunnerSupport.pathOf("feature.secrets.active")));
+  }
+
   static Map<String, Object> firstScheme(Map<String, Object> config) {
     Object list = config.get("schemes");
     return list instanceof List && !((List<Object>) list).isEmpty()
@@ -676,6 +683,8 @@ public class ConstructionTest {
     }
     Assumptions.assumeFalse(scheme != null && "hmac".equals(scheme.get("kind")),
         "keyless: skipped, the first scheme signs, which the hmac feature does");
+    Assumptions.assumeFalse(keylessResolved(),
+        "keyless: skipped, the secrets feature resolves the credential");
     Assumptions.assumeFalse(keylessConfigured(options, scheme),
         "keyless: skipped, this SDK's config sets a credential");
 
@@ -822,6 +831,8 @@ public class ConstructionTest {
     List<String> needs = keylessNames(scheme, config, "needs");
     Assumptions.assumeFalse(scheme != null && "hmac".equals(scheme.get("kind")),
         "keyless: skipped, the first scheme signs, which the hmac feature does");
+    Assumptions.assumeFalse(keylessResolved(),
+        "keyless: skipped, the secrets feature resolves the credential");
     Assumptions.assumeFalse(keylessConfigured(options, scheme),
         "keyless: skipped, this SDK's config sets a credential");
 

@@ -54,6 +54,13 @@ public class ConstructionTest
         return new Dictionary<string, object?>(opts) { ["base"] = KeylessBase, ["auth"] = Off() };
     }
 
+    // Whether the config starts the secrets feature, which asks for the credential.
+    private static bool Resolved()
+    {
+        var client = new ProjectNameSDK(TestRunner.AtPath(Quiet(new Dictionary<string, object?>())));
+        return Equals(true, SdkOption.Walk(client.Options(), SdkOption.FeaturePath("secrets", "active")));
+    }
+
     private static Dictionary<string, object?> Answered()
     {
         return new Dictionary<string, object?>
@@ -98,6 +105,11 @@ public class ConstructionTest
         if (scheme != null && Equals("hmac", scheme.GetValueOrDefault("kind")))
         {
             Console.WriteLine("keyless: skipped, the first scheme signs, which the hmac feature does");
+            return;
+        }
+        if (Resolved())
+        {
+            Console.WriteLine("keyless: skipped, the secrets feature resolves the credential");
             return;
         }
         if (Keyed(options))
@@ -206,6 +218,11 @@ public class ConstructionTest
         if (scheme != null && Equals("hmac", scheme.GetValueOrDefault("kind")))
         {
             Console.WriteLine("keyless: skipped, the first scheme signs, which the hmac feature does");
+            return;
+        }
+        if (Resolved())
+        {
+            Console.WriteLine("keyless: skipped, the secrets feature resolves the credential");
             return;
         }
         if (Keyed(options))

@@ -510,6 +510,10 @@ fn construction_keyless() {
         println!("keyless: skipped, the first scheme signs, which the hmac feature does");
         return;
     }
+    if resolved_config() {
+        println!("keyless: skipped, the secrets feature resolves the credential");
+        return;
+    }
     if keyed_config(&options) {
         println!("keyless: skipped, this SDK's config sets a credential");
         return;
@@ -575,6 +579,15 @@ fn keyed_config(options: &Value) -> bool {
     ids.iter().any(|id| matches!(walk(options, id), Value::Str(v) if !v.is_empty()))
 }
 
+// Whether the config starts the secrets feature, which asks for the credential.
+fn resolved_config() -> bool {
+    let opts = at_path(&jo(vec![("base", Value::str(KEYLESS_BASE)), ("auth", off())]));
+    match ProjectNameSDK::new(opts) {
+        Ok(client) => walk(&client.options(), &path_of("feature.secrets.active")) == Value::Bool(true),
+        Err(err) => panic!("no client with auth switched off: {}", err.msg),
+    }
+}
+
 // The keyless client's request answered 401, through the steps an operation
 // takes from its point to its response: the error names the options the
 // scheme takes that the client has not set, and only those. With auth
@@ -592,6 +605,10 @@ fn construction_keyless_401() {
     let needs = named("needs");
     if get_str(&scheme, "kind").as_deref() == Some("hmac") {
         println!("keyless: skipped, the first scheme signs, which the hmac feature does");
+        return;
+    }
+    if resolved_config() {
+        println!("keyless: skipped, the secrets feature resolves the credential");
         return;
     }
     if keyed_config(&options) {

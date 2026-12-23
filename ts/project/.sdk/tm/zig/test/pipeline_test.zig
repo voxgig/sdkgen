@@ -819,6 +819,21 @@ fn keylessQueryHas(url: []const u8, name: []const u8) bool {
     return false;
 }
 
+// Whether the config starts the secrets feature, which asks for the credential.
+fn keylessResolved() !bool {
+    const client = switch (sdk.SDK.new(fh.at_path(h.jo(&.{
+        .{ "base", h.vstr(KEYLESS_BASE) },
+        .{ "auth", fh.auth_off() },
+    })))) {
+        .ok => |c| c,
+        .err => |e| {
+            std.debug.print("no client with auth switched off: {s}\n", .{e.msg});
+            return error.NoClient;
+        },
+    };
+    return h.veq(sdk.option.walk(client.options(), fh.path_of("feature.secrets.active")), h.vbool(true));
+}
+
 // A client built with no credential, outside test mode, as this SDK's config
 // describes it: created, with its one request carrying none, unless the
 // project requires the credential, when construction is refused.
@@ -831,6 +846,10 @@ test "construction keyless" {
     const auth = if (h.getp(scheme, "auth") == .object) h.getp(scheme, "auth") else h.getp(options, "auth");
     if (std.mem.eql(u8, h.get_str(scheme, "kind") orelse "", "hmac")) {
         std.debug.print("keyless: skipped, the first scheme signs, which the hmac feature does\n", .{});
+        return error.SkipZigTest;
+    }
+    if (try keylessResolved()) {
+        std.debug.print("keyless: skipped, the secrets feature resolves the credential\n", .{});
         return error.SkipZigTest;
     }
     if (fh.credentialed(options)) {
@@ -972,6 +991,10 @@ test "construction keyless 401" {
     const listed = if (h.getp(scheme, "needs") == .array) h.getp(scheme, "needs") else h.getp(config, "needs");
     if (std.mem.eql(u8, h.get_str(scheme, "kind") orelse "", "hmac")) {
         std.debug.print("keyless: skipped, the first scheme signs, which the hmac feature does\n", .{});
+        return error.SkipZigTest;
+    }
+    if (try keylessResolved()) {
+        std.debug.print("keyless: skipped, the secrets feature resolves the credential\n", .{});
         return error.SkipZigTest;
     }
     if (fh.credentialed(options)) {

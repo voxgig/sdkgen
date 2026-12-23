@@ -68,6 +68,10 @@ object SdkConstructionTestMain {
   private def client(opts: JMap[String, Object]): ProjectNameSDK =
     new ProjectNameSDK(SdkTestSupport.atPath(opts))
 
+  // Whether the config starts the secrets feature, which asks for the credential.
+  private def resolved(): Boolean = java.lang.Boolean.TRUE == OptionUtility.walk(
+    client(om("base" -> BASE, "auth" -> authOff())).options(), OptionUtility.featurePath("secrets", "active"))
+
   // The error construction gives these options, or null for a client.
   private def refusal(opts: JMap[String, Object]): SdkError =
     try { new ProjectNameSDK(opts); null }
@@ -100,6 +104,10 @@ object SdkConstructionTestMain {
 
     if (scheme != null && "hmac" == scheme.get("kind")) {
       println("keyless: skipped, the first scheme signs, which the hmac feature does")
+      return
+    }
+    if (resolved()) {
+      println("keyless: skipped, the secrets feature resolves the credential")
       return
     }
     if (keyed(options)) {
@@ -186,6 +194,10 @@ object SdkConstructionTestMain {
 
     if (scheme != null && "hmac" == scheme.get("kind")) {
       println("keyless: skipped, the first scheme signs, which the hmac feature does")
+      return
+    }
+    if (resolved()) {
+      println("keyless: skipped, the secrets feature resolves the credential")
       return
     }
     if (keyed(options)) {

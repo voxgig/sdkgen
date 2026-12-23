@@ -52,6 +52,11 @@ class ConstructionTest < Minitest::Test
     val.is_a?(String) && !val.empty?
   end
 
+  # Whether the config starts the secrets feature, which asks for the credential.
+  RESOLVED = true == RUNNER.walk(
+    ProjectNameSDK.new(RUNNER.at_path({ "base" => KEYLESS_BASE, "auth" => OFF })).options,
+    RUNNER.path_of("feature.secrets.active"))
+
   # Options holding a value at each of these paths.
   def holding(paths, value)
     paths.each_with_object({}) { |path, opts| RUNNER.place(opts, path, value) }
@@ -176,6 +181,7 @@ class ConstructionTest < Minitest::Test
     credential = scheme["credential"].is_a?(Array) ? scheme["credential"] : (config["credential"] || [])
     auth = scheme["auth"].is_a?(Hash) ? scheme["auth"] : (options["auth"] || {})
     skip("keyless: skipped, the first scheme signs, which the hmac feature does") if "hmac" == scheme["kind"]
+    skip("keyless: skipped, the secrets feature resolves the credential") if RESOLVED
     skip("keyless: skipped, this SDK's config sets a credential") if KEYED
 
     sent = []
@@ -224,6 +230,7 @@ class ConstructionTest < Minitest::Test
     credential = scheme["credential"].is_a?(Array) ? scheme["credential"] : (config["credential"] || [])
     needs = scheme["needs"].is_a?(Array) ? scheme["needs"] : (config["needs"] || [])
     skip("keyless: skipped, the first scheme signs, which the hmac feature does") if "hmac" == scheme["kind"]
+    skip("keyless: skipped, the secrets feature resolves the credential") if RESOLVED
     skip("keyless: skipped, this SDK's config sets a credential") if KEYED
 
     # What the transport was given last, by lower-cased name.

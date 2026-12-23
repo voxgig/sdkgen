@@ -8,7 +8,7 @@ const { test, describe } = require('node:test')
 const { strictEqual, ok, deepStrictEqual } = require('node:assert')
 const { getEventListeners } = require('node:events')
 
-const { ProjectNameSDK } = require('..')
+const { ProjectNameSDK, config } = require('..')
 const { hasFeature, makeClient, makeClock, makeResponse } = require('./feature/harness')
 
 
@@ -295,6 +295,37 @@ describe('feature', () => {
       reply()
       await new Promise((r) => setTimeout(r, 10))
       deepStrictEqual(releases(answers), [1], 'the late answer was let go ' + releases(answers) + ' time(s)')
+    })
+
+    // Every other attempt comes to cost only after its deadline.
+    test('cost: an attempt the deadline gave up on is charged to its operation', { skip: skipWithout('cost') }, async () => {
+      const filed = { own: 0, direct: 0 }
+      for (let round = 0; round < 10; round++) {
+        const early = 1 === round % 2
+        let release = () => undefined
+        const released = new Promise((resolve) => { release = resolve })
+        const h = makeClient({
+          features: [{ name: 'cost', options: { unit: 1 } }],
+          server: () => released.then(() => makeResponse(200, { ok: true })),
+        })
+        const charge = h.utility.fetcher
+        if (early) h.utility.fetcher = (...args) => released.then(() => charge(...args))
+        config.makeFeature('timeout').init(h.rootctx, { active: true, ms: 5 })
+
+        strictEqual((await h.op({ op: 'list' })).error.code, 'timeout')
+        const { ops, total } = h.client._cost
+        strictEqual(total.attempts, early ? 0 : 1, 'charged at the deadline')
+        release()
+        await new Promise((resolve) => setImmediate(resolve))
+
+        strictEqual(total.calls, 1, 'calls for one request')
+        for (const key of Object.keys(ops)) {
+          filed['_.direct' === key ? 'direct' : 'own'] += ops[key].amount
+        }
+      }
+      console.log('cost: 10 timed out request(s) charged ' + filed.own +
+        ' attempt(s) to their operation, ' + filed.direct + ' to _.direct')
+      deepStrictEqual(filed, { own: 10, direct: 0 })
     })
   })
 

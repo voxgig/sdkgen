@@ -44,6 +44,11 @@
 
 (defn- with-off [opts] (doto (vs/jm) (.putAll ^java.util.Map opts) (.putAll ^java.util.Map (off))))
 
+;; Whether the config starts the secrets feature, which asks for the credential.
+(defn- resolved? []
+  (true? (t/walk (client/options (client/make-sdk (t/at-path (with-off (vs/jm "base" keyless-base)))))
+                 (t/path-of "feature.secrets.active"))))
+
 (defn- probe-config []
   (vs/jm "main" (vs/jm "name" "Probe")
          "feature" (vs/jm "secrets" (vs/jm) "test" (vs/jm))
@@ -235,6 +240,9 @@
           (= "hmac" (vs/getprop scheme "kind"))
           (println "keyless: skipped, the first scheme signs, which the hmac feature does")
 
+          (resolved?)
+          (println "keyless: skipped, the secrets feature resolves the credential")
+
           (some #(let [v (t/walk options %)] (and (string? v) (seq v))) (t/bound-ids))
           (println "keyless: skipped, this SDK's config sets a credential")
 
@@ -257,6 +265,9 @@
         (cond
           (= "hmac" (vs/getprop scheme "kind"))
           (println "keyless: skipped, the first scheme signs, which the hmac feature does")
+
+          (resolved?)
+          (println "keyless: skipped, the secrets feature resolves the credential")
 
           (some #(let [v (t/walk options %)] (and (string? v) (seq v))) (t/bound-ids))
           (println "keyless: skipped, this SDK's config sets a credential")

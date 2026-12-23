@@ -46,6 +46,10 @@ const KEYED = Object.keys(credential('')).some((id) => {
   return 'string' === typeof val && '' !== val
 })
 
+// Whether the config starts the secrets feature, which asks for the credential.
+const RESOLVED = true === walk((new ProjectNameSDK(atPath({ base: BASE, auth: OFF })) as any).options(),
+  pathOf('feature.secrets.active'))
+
 // Options holding a value at each of these paths.
 function holding(paths: string[], value: string): any {
   const opts: any = {}
@@ -199,6 +203,9 @@ test('construction: keyless', async (t) => {
   if ('hmac' === scheme?.kind) {
     return t.skip('keyless: skipped, the first scheme signs, which the hmac feature does')
   }
+  if (RESOLVED) {
+    return t.skip('keyless: skipped, the secrets feature resolves the credential')
+  }
   if (KEYED) {
     return t.skip("keyless: skipped, this SDK's config sets a credential")
   }
@@ -254,6 +261,9 @@ test('construction: keyless 401', async (t) => {
   const needs: string[] = scheme?.needs ?? cfg.needs ?? []
   if ('hmac' === scheme?.kind) {
     return t.skip('keyless: skipped, the first scheme signs, which the hmac feature does')
+  }
+  if (RESOLVED) {
+    return t.skip('keyless: skipped, the secrets feature resolves the credential')
   }
   if (KEYED) {
     return t.skip("keyless: skipped, this SDK's config sets a credential")

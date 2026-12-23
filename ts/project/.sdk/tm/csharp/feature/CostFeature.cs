@@ -58,9 +58,12 @@ public class CostPending
     public double Estimated;
     public string Source = "none";
 
-    // Set by PrePoint. Its absence means the call never entered the
-    // pipeline (direct/graphql), so Charge commits the spend itself.
-    public bool Piped;
+    // Attempts sent and not yet charged, whether the operation has ended and
+    // whether its call is counted. The record changes under the lock alone:
+    // an attempt that `timeout` sent has a task of its own.
+    public int Open;
+    public bool Closed;
+    public bool Called;
 }
 
 public class CostTotal
@@ -96,6 +99,11 @@ public class CostFeature : BaseFeature
     public CostRecord? Last;
 
     private const string PendingKey = "cost_pending";
+
+    // What a spend is filed under; Action is null for a call that names none.
+    private sealed record CostCall(string Key, string Entity, string Op, string? Action);
+
+    private static readonly CostCall Direct = new("_.direct", "_", "direct", null);
 
     public CostFeature()
     {
@@ -140,8 +148,10 @@ public class CostFeature : BaseFeature
 
         // Mark the context as running through the pipeline, so Charge knows
         // a PreDone is coming and does not commit the spend itself.
-        var pending = Pending(ctx);
-        pending.Piped = true;
+        if (Pending(ctx) == null)
+        {
+            ctx.Out[PendingKey] = new CostPending();
+        }
 
         var limit = Limit();
         if (limit <= 0)
@@ -183,6 +193,19 @@ public class CostFeature : BaseFeature
         object? res = null;
         Exception? err = null;
 
+        // PrePoint's record. Direct() and Graphql() reach the transport
+        // without dispatching any pipeline hook, so none will file theirs,
+        // and an operation that has ended is filed already: such an attempt
+        // is committed below, or it would never be counted and could run past
+        // an onBudget = "deny" ceiling indefinitely.
+        var op = Pending(ctx);
+        CostPending pending;
+        lock (_lock)
+        {
+            pending = op == null || op.Closed ? new CostPending() : op;
+            pending.Open++;
+        }
+
         // A throwing transport still costs an attempt. Without this, a run
         // of connection-level failures under `retry` (which catches the
         // throw and tries again) would be charged nothing at all, and an
@@ -196,9 +219,35 @@ public class CostFeature : BaseFeature
             err = ex;
         }
 
+        // An attempt still open when its operation ended was charged then.
+        lock (_lock)
+        {
+            if (!pending.Closed)
+            {
+                pending.Open--;
+                Tally(ctx, pending, res);
+            }
+        }
+
+        if (pending != op)
+        {
+            Commit(ctx, pending, op == null ? Direct : Call(ctx), op);
+        }
+
+        if (err != null)
+        {
+            throw err;
+        }
+
+        return res;
+    }
+
+    // Adds one attempt, priced by its answer where one was read; runs under
+    // the lock.
+    private void Tally(Context ctx, CostPending pending, object? res)
+    {
         var (amount, source) = Price(ctx, res);
 
-        var pending = Pending(ctx);
         pending.Attempts++;
 
         // Accumulated here, committed once at PreDone. Adding each attempt
@@ -222,40 +271,12 @@ public class CostFeature : BaseFeature
         }
         pending.Source = source;
 
-        lock (_lock)
-        {
-            Total.Attempts++;
-        }
-
-        // Direct() and Graphql() reach the transport without dispatching
-        // any pipeline hooks - no PrePoint to gate on, and no PreDone to
-        // commit. Their spend is committed here instead, or it would never
-        // be counted and could run past an onBudget = "deny" ceiling
-        // indefinitely. Piped is set by PrePoint, so its absence is the
-        // signal.
-        if (!pending.Piped)
-        {
-            Commit(ctx, pending, "_.direct", "_", "direct", null);
-            ctx.Out.Remove(PendingKey);
-        }
-
-        if (err != null)
-        {
-            throw err;
-        }
-
-        return res;
+        Total.Attempts++;
     }
 
-    private CostPending Pending(Context ctx)
+    private static CostPending? Pending(Context ctx)
     {
-        if (ctx.Out.TryGetValue(PendingKey, out var raw) && raw is CostPending p)
-        {
-            return p;
-        }
-        var pending = new CostPending();
-        ctx.Out[PendingKey] = pending;
-        return pending;
+        return ctx.Out.TryGetValue(PendingKey, out var raw) ? raw as CostPending : null;
     }
 
     // Attribute the operation's spend once the call is finished.
@@ -267,7 +288,7 @@ public class CostFeature : BaseFeature
     // A failed operation still spent the money. When the pipeline errors,
     // PreDone never runs, so without this the attempts are counted and the
     // spend is not, and a budget could never see the cost of a failed call.
-    // Whichever hook fires first consumes the pending entry, so it commits
+    // Whichever hook fires first closes the pending entry, so it commits
     // exactly once.
     public override void PreUnexpected(Context ctx)
     {
@@ -280,11 +301,27 @@ public class CostFeature : BaseFeature
         {
             return;
         }
-        if (!ctx.Out.TryGetValue(PendingKey, out var raw) || raw is not CostPending pending)
+        var pending = Pending(ctx);
+        if (pending == null)
         {
             return;
         }
-        ctx.Out.Remove(PendingKey);
+
+        lock (_lock)
+        {
+            if (pending.Closed)
+            {
+                return;
+            }
+            pending.Closed = true;
+
+            // An attempt the deadline gave up on was sent all the same:
+            // charged here, as one that got no answer.
+            for (; pending.Open > 0; pending.Open--)
+            {
+                Tally(ctx, pending, null);
+            }
+        }
 
         // A FAILED operation that made no attempt never reached the network:
         // PrePoint creates the pending entry to mark the context as piped,
@@ -302,6 +339,12 @@ public class CostFeature : BaseFeature
             return;
         }
 
+        Commit(ctx, pending, Call(ctx), null);
+    }
+
+    // What the operation's spend is filed under.
+    private static CostCall Call(Context ctx)
+    {
         var entity = ctx.Op?.Entity ?? "_";
         var opname = ctx.Op?.Name ?? "_";
         if (entity == "")
@@ -313,14 +356,15 @@ public class CostFeature : BaseFeature
             opname = "_";
         }
 
-        Commit(ctx, pending, SdkUtility.OpFileKey(ctx), entity, opname, SdkUtility.OpAction(ctx));
+        return new CostCall(SdkUtility.OpFileKey(ctx), entity, opname, SdkUtility.OpAction(ctx));
     }
 
     // Commit one operation's spend: totals, budget, per-op and per-actor
-    // attribution, and the record. Shared by Finish and the raw-request
-    // path in Charge, which has no PreDone to reach.
-    private void Commit(Context ctx, CostPending pending, string key, string entity,
-        string opname, string? action)
+    // attribution, and the record. Shared by Finish and by the attempts
+    // Charge commits, which have no PreDone to reach. `ended` is the
+    // operation's own record, for an attempt sent after its end: it adds its
+    // spend, and a call only where the operation counted none.
+    private void Commit(Context ctx, CostPending pending, CostCall call, CostPending? ended)
     {
         var amount = pending.Amount;
         var reported = pending.Reported;
@@ -330,7 +374,7 @@ public class CostFeature : BaseFeature
         // A body figure prices the whole call, so it replaces the
         // per-attempt estimate rather than adding to it - and, being
         // server-stated, the whole amount counts as reported.
-        var (body, hasBody) = Body(ctx);
+        var (body, hasBody) = ended == null ? Body(ctx) : (0, false);
         if (hasBody)
         {
             amount = body;
@@ -353,23 +397,26 @@ public class CostFeature : BaseFeature
         // the record as a whole.
         var record = new CostRecord
         {
-            Entity = FcleanStr(ctx, entity),
-            Op = FcleanStr(ctx, opname),
+            Entity = FcleanStr(ctx, call.Entity),
+            Op = FcleanStr(ctx, call.Op),
             Actor = FcleanStr(ctx, actor),
             Amount = amount,
             Currency = FcleanStr(ctx, Currency),
             Source = FcleanStr(ctx, source),
             Attempts = pending.Attempts,
-            Action = action == null ? null : FcleanStr(ctx, action),
+            Action = call.Action == null ? null : FcleanStr(ctx, call.Action),
         };
 
         // The spend, its sequence number and the last record change together.
+        var filed = ended ?? pending;
         lock (_lock)
         {
+            var calls = filed.Called ? 0 : 1;
+            filed.Called = true;
             Spend(amount, reported, estimated);
-            Total.Calls++;
-            Bump(Ops, key, amount);
-            Bump(Actors, actor, amount);
+            Total.Calls += calls;
+            Bump(Ops, call.Key, amount, calls);
+            Bump(Actors, actor, amount, calls);
             _seq++;
             record.Seq = _seq;
             Last = record;
@@ -484,14 +531,15 @@ public class CostFeature : BaseFeature
         }
     }
 
-    private static void Bump(Dictionary<string, CostBucket> bucket, string key, double amount)
+    private static void Bump(Dictionary<string, CostBucket> bucket, string key, double amount,
+        int calls)
     {
         if (!bucket.TryGetValue(key, out var b))
         {
             b = new CostBucket();
             bucket[key] = b;
         }
-        b.Calls++;
+        b.Calls += calls;
         b.Amount += amount;
     }
 

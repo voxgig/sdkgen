@@ -592,6 +592,21 @@ static bool keyed_config(voxgig_value* options) {
   return false;
 }
 
+// Whether the config starts the secrets feature, which asks for the credential.
+static bool resolved_config(void) {
+  PNError* err = NULL;
+  ProjectNameSDK* client = projectname_sdk_new(at_path(cmap(2,
+    "base", v_str(KEYLESS_BASE),
+    "auth", active(false))), &err);
+  CHECK(NULL != client && NULL == err, "keyless: a client with auth switched off is created");
+  char* path = path_of("feature.secrets.active");
+  voxgig_value* held = NULL;
+  bool on = NULL != client && option_lookup(sdk_options(client), path, &held) &&
+    voxgig_is_bool(held) && voxgig_as_bool(held);
+  free(path);
+  return on;
+}
+
 // A client built with no credential, outside test mode, as this SDK's config
 // describes it: created, with its one request carrying none, unless the
 // project requires the credential, when construction is refused.
@@ -610,6 +625,10 @@ static void keyless(void) {
   const char* kind = NULL == scheme ? NULL : get_str(scheme, "kind");
   if (NULL != kind && 0 == strcmp(kind, "hmac")) {
     printf("keyless: skipped, the first scheme signs, which the hmac feature does\n");
+    return;
+  }
+  if (resolved_config()) {
+    printf("keyless: skipped, the secrets feature resolves the credential\n");
     return;
   }
   if (keyed_config(options)) {
@@ -742,6 +761,10 @@ static void keyless_401(void) {
   const char* kind = NULL == scheme ? NULL : get_str(scheme, "kind");
   if (NULL != kind && 0 == strcmp(kind, "hmac")) {
     printf("keyless: skipped, the first scheme signs, which the hmac feature does\n");
+    return;
+  }
+  if (resolved_config()) {
+    printf("keyless: skipped, the secrets feature resolves the credential\n");
     return;
   }
   if (keyed_config(options)) {

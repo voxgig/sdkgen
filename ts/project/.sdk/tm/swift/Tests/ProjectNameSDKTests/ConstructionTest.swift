@@ -23,6 +23,12 @@ final class ConstructionTest: XCTestCase {
     }
   }
 
+  // Whether the config starts the secrets feature, which asks for the credential.
+  private func resolved() throws -> Bool {
+    let client = try ProjectNameSDK(SdkRunner.atPath(vm(("base", .string(base)), ("auth", off))))
+    return .bool(true) == optionWalk(.map(client.options()), featurePath("secrets", "active"))
+  }
+
   // Options holding a value at each of these paths.
   private func holding(_ paths: [String], _ value: Value) -> VMap {
     let opts = VMap()
@@ -46,6 +52,9 @@ final class ConstructionTest: XCTestCase {
     let auth = scheme.flatMap { gp($0, "auth").asMap } ?? gp(options, "auth").asMap ?? VMap()
     if let scheme = scheme, "hmac" == gp(scheme, "kind").asString {
       throw XCTSkip("keyless: skipped, the first scheme signs, which the hmac feature does")
+    }
+    if try resolved() {
+      throw XCTSkip("keyless: skipped, the secrets feature resolves the credential")
     }
     if setsCredential(options) {
       throw XCTSkip("keyless: skipped, this SDK's config sets a credential")
@@ -137,6 +146,9 @@ final class ConstructionTest: XCTestCase {
     let needs = listed("needs")
     if let scheme = scheme, "hmac" == gp(scheme, "kind").asString {
       throw XCTSkip("keyless: skipped, the first scheme signs, which the hmac feature does")
+    }
+    if try resolved() {
+      throw XCTSkip("keyless: skipped, the secrets feature resolves the credential")
     }
     if setsCredential(options) {
       throw XCTSkip("keyless: skipped, this SDK's config sets a credential")

@@ -123,6 +123,9 @@ def carries(request, key):
 def test_data_keyless(monkeypatch):
     _config, credential, sdkauth = keyless_config()
     find_nothing(monkeypatch)
+    off = data(base_url=KEYLESS_BASE, **placed((OPTION["auth.active"]["path"], False)))
+    if option_at(off.sdk.options, feature_path("secrets", "active")) is True:
+        pytest.skip("keyless: skipped, the secrets feature resolves the credential")
     fetcher, sent = stub()
 
     if credential:

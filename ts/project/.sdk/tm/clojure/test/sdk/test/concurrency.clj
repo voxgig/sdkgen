@@ -247,6 +247,146 @@
       (t/is-true (empty? @failed) (str/join "; " @failed)))
     (println "features: skipped, no entity of this SDK lists")))
 
+(def ^:private abandoned-rounds 10)
+(def ^:private held-mark "x-held")
+
+;; Waits whatever interrupts the thread: an attempt past its deadline is sent
+;; an interrupt.
+(defn- await-latch [^CountDownLatch latch]
+  (when (try (.await latch) false (catch InterruptedException _ true))
+    (recur latch)))
+
+;; What a transport writes on a call.
+(defn- written [ctx headers]
+  [@(core/oget ctx :out) (core/oget (core/oget ctx :ctrl) :explain) headers])
+
+;; A feature that sits between timeout and cost, and holds an attempt until the
+;; test lets it go: before it is sent where early, else, by the transport, once
+;; it is. The attempt then writes on its call, as a wrapper does.
+(defn- held-feature [early]
+  (let [[begun sent released ended] (repeatedly 4 #(CountDownLatch. 1))
+        call (atom nil)
+        attempt (fn [inner ctx url fetchdef]
+                  (.countDown ^CountDownLatch begun)
+                  (when early (await-latch released))
+                  (try (inner ctx url fetchdef)
+                       (finally
+                         (doseq [live (written ctx (vs/getprop fetchdef "headers"))]
+                           (.put ^java.util.Map live held-mark true))
+                         (.countDown ^CountDownLatch ended))))]
+    {:early early :begun begun :sent sent :released released :ended ended :call call
+     :feature
+     (atom {:name "held" :version "0.0.1" :active true
+            "init" (fn [ctx _options]
+                     (let [utility (core/oget ctx :utility)]
+                       (core/oset! utility :fetcher (partial attempt (core/oget utility :fetcher)))))
+            ;; The caller comes here with its own call once it has an answer or
+            ;; has given up, and goes on once the attempt is sent, unless that
+            ;; is held.
+            "PreResponse" (fn [ctx]
+                            (reset! call ctx)
+                            (when-not early (await-latch sent)))})}))
+
+;; How much of what the attempt wrote the caller's call holds.
+(defn- marks [held]
+  (let [call @(:call held)]
+    (count (filter #(.containsKey ^java.util.Map % held-mark)
+                   (written call (core/oget (core/oget call :spec) :headers))))))
+
+;; Lets an attempt the deadline gave up on finish.
+(defn- land! [held]
+  (.countDown ^CountDownLatch (:released held))
+  (await-latch (:ended held))
+  (let [err (core/oget (core/oget @(:call held) :ctrl) :err)]
+    (t/is-eq (core/err-code err) "timeout" "the failure of a list whose attempt outlives the deadline")))
+
+;; An entity that lists, on an SDK that takes a feature of the test's own and
+;; these options; nil, saying why, where there is none.
+(defn- held-lister [name & options]
+  (let [lacking (first (filter #(let [entry (core/OPTION %)] (or (nil? entry) (some? (:retired entry))))
+                               (cons "extend" options)))
+        entname (when (nil? lacking)
+                  (let [probe (feature-client nil nil nil)]
+                    (first (filter #(nil? ((entity-lister %) probe))
+                                   (sort (vs/keysof (vs/getprop (config/shared-config) "entity")))))))]
+    (when (nil? entname)
+      (println (str name ": skipped, " (if lacking
+                                         (str "this SDK takes no " lacking " option")
+                                         "no entity of this SDK lists"))))
+    entname))
+
+;; Lists once on a new client whose attempt held holds, and returns the client.
+(defn- held-list [held entname ms & [cost]]
+  (let [reads (atom 0)
+        ;; The caller reads the clock again before it waits out the deadline,
+        ;; and there lets the attempt begin: one given up on before that never
+        ;; runs.
+        now (fn []
+              (when (< 1 (swap! reads inc)) (await-latch (:begun held)))
+              (System/currentTimeMillis))
+        fetch (fn [url fetchdef]
+                (.countDown ^CountDownLatch (:sent held))
+                (await-latch (:released held))
+                ((feature-fetch nil) url fetchdef))
+        features (remove nil? [cost
+                               (vs/jm "name" "held" "active" true)
+                               (vs/jm "name" "timeout" "active" true "ms" ms "now" now)])
+        sdk (client/make-sdk
+             (t/at-path
+              (vs/jm "auth" (vs/jm "active" false)
+                     "base" "http://concurrency.test/api"
+                     "system" (vs/jm "fetch" fetch)
+                     "feature" (apply vs/jt features)
+                     "extend" (vs/jt (:feature held)))))
+        accessor (requiring-resolve (symbol "sdk.api" entname))
+        list-op (requiring-resolve (symbol (str "sdk.entity." entname) "list"))]
+    (list-op (accessor sdk nil) nil (vs/jm "explain" (vs/jm) "throw" false))
+    sdk))
+
+;; An attempt the deadline gave up on runs on, on a thread of its own, and
+;; nothing it writes then reaches the caller. What an attempt taken in time
+;; wrote does.
+(defn- abandoned-attempt-leaves-its-call-alone []
+  (when-let [entname (held-lister "timeout" "feature.timeout.ms" "feature.timeout.now")]
+    (let [seen (reduce + (for [round (range abandoned-rounds)]
+                           (let [held (held-feature (odd? round))]
+                             (held-list held entname 5)
+                             (land! held)
+                             (marks held))))]
+      (println (str "timeout: " abandoned-rounds " abandoned attempt(s), " seen
+                    " write(s) seen by the caller"))
+      (t/is-eq seen 0 "write(s) of an abandoned attempt on its caller's call"))
+    (let [held (held-feature false)]
+      (.countDown ^CountDownLatch (:released held))
+      (held-list held entname 60000)
+      (t/is-eq (marks held) 3 "of the 3 writes of an attempt taken in time"))))
+
+;; The attempts the client's cost feature charged, at a price of 1 each: those
+;; filed under an operation, then those under _.direct.
+(defn- charged-attempts [sdk]
+  (let [ops (vs/getprop (core/client-track sdk "_cost") "ops")
+        amount (fn [ks] (long (reduce + (map #(vs/getprop (vs/getprop ops %) "amount") ks))))
+        {direct true own false} (group-by #(= "_.direct" %) (vs/keysof ops))]
+    [(amount own) (amount direct)]))
+
+;; cost files an attempt the deadline gave up on once, under the operation that
+;; sent it, whether it was sent before the deadline or after.
+(defn- abandoned-attempt-is-charged-to-its-operation []
+  (when-let [entname (held-lister "cost" "feature.timeout.ms" "feature.timeout.now" "feature.cost.unit")]
+    (let [filed (vec (for [round (range abandoned-rounds)]
+                       (let [held (held-feature (odd? round))
+                             sdk (held-list held entname 5 (vs/jm "name" "cost" "active" true "unit" 1))
+                             [early _] (charged-attempts sdk)]
+                         (land! held)
+                         (t/is-eq early (if (:early held) 0 1) "attempt(s) charged as the caller gave up on one")
+                         (t/is-eq (recorded sdk ["_cost" "total" "calls"]) 1 "call(s) for one request")
+                         (charged-attempts sdk))))
+          charged (reduce + (map first filed))
+          direct (reduce + (map second filed))]
+      (println (str "cost: " abandoned-rounds " timed out request(s) charged " charged
+                    " attempt(s) to their operation, " direct " to _.direct"))
+      (t/is-eq [charged direct] [abandoned-rounds 0] "attempt(s) filed under their operation and _.direct"))))
+
 (defn run [rec]
   (let [ran (atom 0)
         failed (atom 0)
@@ -262,6 +402,10 @@
                  requests-survive-registration)
     (t/run-check counting "concurrency-features-count-every-request"
                  features-count-every-request)
+    (t/run-check counting "concurrency-abandoned-attempt-leaves-its-call-alone"
+                 abandoned-attempt-leaves-its-call-alone)
+    (t/run-check counting "concurrency-abandoned-attempt-is-charged-to-its-operation"
+                 abandoned-attempt-is-charged-to-its-operation)
     ;; Generated where an entity's load route has a parameter the mock selects.
     (when (io/resource "sdk/test/concurrency_testmode.clj")
       (t/run-check counting "concurrency-test-mode-requests"

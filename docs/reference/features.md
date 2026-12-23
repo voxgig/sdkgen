@@ -647,6 +647,12 @@ a request in flight (`ts`, `js`, `go`, `csharp`, `java`, `kotlin`, `scala`
 and `swift`) the deadline also follows the caller's own signal, so either
 one ends the request: see [Cancelling a request](#cancelling-a-request).
 
+An attempt that is still running after its deadline has its answer dropped. In
+`go`, `java`, `kotlin`, `scala`, `csharp`, `swift`, `cpp` and `clojure`, where
+each attempt runs on a thread of its own, it works on a copy of the call: what
+it writes there, such as the `netsim` entry of `explain`, reaches the call only
+where its answer arrived in time.
+
 **Seam:** transport wrapper. No pipeline hooks.
 
 | Option | Default | Meaning |
@@ -1180,6 +1186,11 @@ loop that would otherwise run until the invoice arrives.
   `PreUnexpected` rather than being lost. Otherwise a run of
   connection-level failures under `retry` would spend real money and record
   nothing, and no budget could stop it.
+- **A call that timed out still costs.** An attempt the [`timeout`](#timeout)
+  feature gave up on is charged as its operation ends, at the price in `rates`
+  or at `unit`, because no answer has priced it. An answer that arrives later
+  changes nothing. An attempt sent after that end, by a `retry` inside the
+  deadline, adds its spend to the same operation and counts no second call.
 - **`direct()` and `graphql()` are counted too.** Those call the transport
   without dispatching pipeline hooks, so their spend is committed at the
   transport seam and attributed to `_.direct`. They are counted, but they
@@ -1836,9 +1847,8 @@ refusal; `sdk.secrets()` still answers arbitrary lookups.
 **The message of a refusal.** Where the feature is active, a `401` or `403`
 reads as the server sent it, with no ending added to the message. The
 feature places the credential after the auth step, at the transport in most
-targets, so the auth step leaves no mark of whether one went out, and a
-mark written later could be wrong, since an attempt the `timeout` feature
-abandons can keep running with the caller's context on another thread.
+targets, so the auth step, which decides the ending, leaves no mark of whether
+one went out.
 
 **HTTP Basic.** The value the chain resolves, or the access token the
 exchange buys, is the user half of the pair, as the `username` option is.

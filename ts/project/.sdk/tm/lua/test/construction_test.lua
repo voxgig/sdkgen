@@ -39,6 +39,11 @@ local AUTHOFF = "set " .. runner.path_of("auth.active") .. " to false"
 -- A base of its own, so the client takes the first scheme, not a server's.
 local KEYLESS_BASE = "https://keyless.example.test"
 
+-- Whether the config starts the secrets feature, which asks for the credential.
+local RESOLVED = true == vs.getpath(
+  sdk.new(runner.at_path({ base = KEYLESS_BASE, auth = { active = false } })):options(),
+  runner.path_of("feature.secrets.active"))
+
 
 -- The options of each map, a later one's winning.
 local function with(...)
@@ -366,6 +371,10 @@ describe("construction", function()
       pending("keyless: skipped, the first scheme signs, which the hmac feature does")
       return
     end
+    if RESOLVED then
+      pending("keyless: skipped, the secrets feature resolves the credential")
+      return
+    end
     if KEYED then
       pending("keyless: skipped, this SDK's config sets a credential")
       return
@@ -449,6 +458,10 @@ describe("construction", function()
       or (type(config.needs) == "table" and config.needs or {})
     if scheme.kind == "hmac" then
       pending("keyless: skipped, the first scheme signs, which the hmac feature does")
+      return
+    end
+    if RESOLVED then
+      pending("keyless: skipped, the secrets feature resolves the credential")
       return
     end
     if KEYED then

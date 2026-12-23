@@ -57,6 +57,10 @@ CONFIGURED = at_home(shared_config().get("options") or {})
 KEYED = any(isinstance(walk(CONFIGURED, oid), str) and "" != walk(CONFIGURED, oid)
             for oid in slot_ids(FIRST)[:1])
 
+# Whether the config starts the secrets feature, which asks for the credential.
+RESOLVED = walk(ProjectNameSDK(at_path({"base": KEYLESS_BASE, "auth": OFF})).options,
+                path_of("feature.secrets.active")) is True
+
 
 def holding(paths, value):
     """Options holding a value at each of these paths."""
@@ -194,6 +198,8 @@ def test_construction_keyless():
         auth = options.get("auth") or {}
     if "hmac" == scheme.get("kind"):
         pytest.skip("keyless: skipped, the first scheme signs, which the hmac feature does")
+    if RESOLVED:
+        pytest.skip("keyless: skipped, the secrets feature resolves the credential")
     if KEYED:
         pytest.skip("keyless: skipped, this SDK's config sets a credential")
 
@@ -252,6 +258,8 @@ def test_construction_keyless_401():
         needs = config.get("needs") or []
     if "hmac" == scheme.get("kind"):
         pytest.skip("keyless: skipped, the first scheme signs, which the hmac feature does")
+    if RESOLVED:
+        pytest.skip("keyless: skipped, the secrets feature resolves the credential")
     if KEYED:
         pytest.skip("keyless: skipped, this SDK's config sets a credential")
 

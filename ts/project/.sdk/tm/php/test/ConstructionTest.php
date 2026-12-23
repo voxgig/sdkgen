@@ -83,6 +83,18 @@ class ConstructionTest extends TestCase
         return false;
     }
 
+    // A config that starts the secrets feature asks it for the credential.
+    // phpunit shows a skip's reason only under a flag its versions spell differently.
+    private function skipResolved(): void
+    {
+        $client = new ProjectNameSDK(Runner::atPath(['base' => self::KEYLESS_BASE, 'auth' => self::OFF]));
+        if (true === Runner::walk($client->options, Runner::pathOf('feature.secrets.active'))) {
+            $why = 'keyless: skipped, the secrets feature resolves the credential';
+            fwrite(STDERR, $why . "\n");
+            $this->markTestSkipped($why);
+        }
+    }
+
     // Options holding a value at each of these paths.
     private static function holding(array $paths, mixed $value): array
     {
@@ -263,6 +275,7 @@ class ConstructionTest extends TestCase
         if ('hmac' === ($scheme['kind'] ?? null)) {
             $this->markTestSkipped('keyless: skipped, the first scheme signs, which the hmac feature does');
         }
+        $this->skipResolved();
         if (self::keyed()) {
             $this->markTestSkipped("keyless: skipped, this SDK's config sets a credential");
         }
@@ -334,6 +347,7 @@ class ConstructionTest extends TestCase
         if ('hmac' === ($scheme['kind'] ?? null)) {
             $this->markTestSkipped('keyless: skipped, the first scheme signs, which the hmac feature does');
         }
+        $this->skipResolved();
         if (self::keyed()) {
             $this->markTestSkipped("keyless: skipped, this SDK's config sets a credential");
         }

@@ -65,6 +65,11 @@ let query_has (url : string) (name : string) : bool =
     String.split_on_char '&' (String.sub url (q + 1) (String.length url - q - 1))
     |> List.exists (fun pair -> List.hd (String.split_on_char '=' pair) = name)
 
+(* Whether the config starts the secrets feature, which asks for the credential. *)
+let resolved () : bool =
+  let client = Sdk_client.make (at_path (jo [("base", Str keyless_base); ("auth", auth_off ())])) in
+  Sdk_option.walk (client_options client) (String.split_on_char '.' (path_of "feature.secrets.active")) = Bool true
+
 let () =
   test "construction.keyless" (fun () ->
       let config = Sdk_config.make_config () in
@@ -76,6 +81,8 @@ let () =
       let auth = match getp scheme "auth" with Map _ as m -> m | _ -> getp options "auth" in
       if text (getp scheme "kind") = "hmac" then
         print_endline "keyless: skipped, the first scheme signs, which the hmac feature does"
+      else if resolved () then
+        print_endline "keyless: skipped, the secrets feature resolves the credential"
       else if credentialed options then
         print_endline "keyless: skipped, this SDK's config sets a credential"
       else begin
@@ -137,6 +144,8 @@ let () =
       let needs = listed "needs" in
       if text (getp scheme "kind") = "hmac" then
         print_endline "keyless: skipped, the first scheme signs, which the hmac feature does"
+      else if resolved () then
+        print_endline "keyless: skipped, the secrets feature resolves the credential"
       else if credentialed options then
         print_endline "keyless: skipped, this SDK's config sets a credential"
       else begin

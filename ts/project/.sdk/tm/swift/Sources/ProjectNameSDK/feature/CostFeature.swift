@@ -68,10 +68,23 @@ public final class CostPending {
   public var estimated: Double = 0
   public var source = "none"
 
-  // Set by prePoint. Its absence means the call never entered the pipeline
-  // (direct/graphql), so charge commits the spend itself.
-  public var piped = false
+  // Attempts sent and not yet charged, whether the operation has ended and
+  // whether its call is counted. The record changes under the lock alone: an
+  // attempt that `timeout` sent has a thread of its own.
+  public var open = 0
+  public var closed = false
+  public var called = false
   public init() {}
+}
+
+// What a spend is filed under; `action` is nil for a call that names none.
+private struct CostCall {
+  let key: String
+  let entity: String
+  let op: String
+  let action: String?
+
+  static let direct = CostCall(key: "_.direct", entity: "_", op: "direct", action: nil)
 }
 
 public final class CostFeature: BaseFeature {
@@ -132,8 +145,9 @@ public final class CostFeature: BaseFeature {
 
     // Mark the context as running through the pipeline, so charge knows a
     // preDone is coming and does not commit the spend itself.
-    let pending = pendingFor(ctx)
-    pending.piped = true
+    if pendingOf(ctx) == nil {
+      ctx.out[CostFeature.pendingKey] = CostPending()
+    }
 
     let lim = limitValue()
     if lim <= 0 {
@@ -166,6 +180,22 @@ public final class CostFeature: BaseFeature {
     var res: Value = .noval
     var err: Error? = nil
 
+    // prePoint's record. direct() and graphql() reach the transport without
+    // dispatching any pipeline hook, so none will file theirs, and an
+    // operation that has ended is filed already: such an attempt is committed
+    // below, or it would never be counted and could run past an onBudget =
+    // "deny" ceiling indefinitely.
+    let op = pendingOf(ctx)
+    lock.lock()
+    let pending: CostPending
+    if let op = op, !op.closed {
+      pending = op
+    } else {
+      pending = CostPending()
+    }
+    pending.open += 1
+    lock.unlock()
+
     // A throwing transport still costs an attempt. Without this, a run of
     // connection-level failures under `retry` (which catches the throw and
     // tries again) would be charged nothing at all, and an onBudget =
@@ -176,9 +206,30 @@ public final class CostFeature: BaseFeature {
       err = error
     }
 
+    // An attempt still open when its operation ended was charged then.
+    lock.lock()
+    if !pending.closed {
+      pending.open -= 1
+      tally(ctx, pending, res)
+    }
+    lock.unlock()
+
+    if pending !== op {
+      commit(ctx, pending, op == nil ? .direct : callOf(ctx), op)
+    }
+
+    if let err = err {
+      throw err
+    }
+
+    return res
+  }
+
+  // Adds one attempt, priced by its answer where one was read; runs under
+  // the lock.
+  private func tally(_ ctx: Context, _ pending: CostPending, _ res: Value) {
     let (amount, source) = price(ctx, res)
 
-    let pending = pendingFor(ctx)
     pending.attempts += 1
 
     // Accumulated here, committed once at preDone. Adding each attempt to
@@ -198,34 +249,11 @@ public final class CostFeature: BaseFeature {
     }
     pending.source = source
 
-    lock.lock()
     total.attempts += 1
-    lock.unlock()
-
-    // direct() and graphql() reach the transport without dispatching any
-    // pipeline hooks - no prePoint to gate on, and no preDone to commit.
-    // Their spend is committed here instead, or it would never be counted
-    // and could run past an onBudget = "deny" ceiling indefinitely. `piped`
-    // is set by prePoint, so its absence is the signal.
-    if !pending.piped {
-      commit(ctx, pending, "_.direct", "_", "direct", nil)
-      ctx.out.removeValue(forKey: CostFeature.pendingKey)
-    }
-
-    if let err = err {
-      throw err
-    }
-
-    return res
   }
 
-  private func pendingFor(_ ctx: Context) -> CostPending {
-    if let existing = ctx.out[CostFeature.pendingKey] as? CostPending {
-      return existing
-    }
-    let pending = CostPending()
-    ctx.out[CostFeature.pendingKey] = pending
-    return pending
+  private func pendingOf(_ ctx: Context) -> CostPending? {
+    return ctx.out[CostFeature.pendingKey] as? CostPending
   }
 
   // Attribute the operation's spend once the call is finished.
@@ -236,7 +264,7 @@ public final class CostFeature: BaseFeature {
   // A failed operation still spent the money. When the pipeline errors,
   // preDone never runs, so without this the attempts are counted and the
   // spend is not, and a budget could never see the cost of a failed call.
-  // Whichever hook fires first consumes the pending entry, so it commits
+  // Whichever hook fires first closes the pending entry, so it commits
   // exactly once.
   public override func preUnexpected(_ ctx: Context) {
     finish(ctx, false)
@@ -246,10 +274,23 @@ public final class CostFeature: BaseFeature {
     if !active {
       return
     }
-    guard let pending = ctx.out[CostFeature.pendingKey] as? CostPending else {
+    guard let pending = pendingOf(ctx) else {
       return
     }
-    ctx.out.removeValue(forKey: CostFeature.pendingKey)
+
+    lock.lock()
+    let ended = pending.closed
+    pending.closed = true
+    // An attempt the deadline gave up on was sent all the same: charged here,
+    // as one that got no answer.
+    while 0 < pending.open {
+      pending.open -= 1
+      tally(ctx, pending, .noval)
+    }
+    lock.unlock()
+    if ended {
+      return
+    }
 
     // A FAILED operation that made no attempt never reached the network:
     // prePoint creates the pending entry to mark the context as piped, and
@@ -264,6 +305,11 @@ public final class CostFeature: BaseFeature {
       return
     }
 
+    commit(ctx, pending, callOf(ctx), nil)
+  }
+
+  // What the operation's spend is filed under.
+  private func callOf(_ ctx: Context) -> CostCall {
     var entity = ctx.op?.entity ?? "_"
     var opname = ctx.op?.name ?? "_"
     if entity == "" {
@@ -273,14 +319,16 @@ public final class CostFeature: BaseFeature {
       opname = "_"
     }
 
-    commit(ctx, pending, opFileKey(ctx), entity, opname, opAction(ctx))
+    return CostCall(key: opFileKey(ctx), entity: entity, op: opname, action: opAction(ctx))
   }
 
   // Commit one operation's spend: totals, budget, per-op and per-actor
-  // attribution, and the record. Shared by finish and the raw-request path
-  // in charge, which has no preDone to reach.
-  private func commit(_ ctx: Context, _ pending: CostPending, _ key: String,
-                      _ entity: String, _ opname: String, _ action: String?) {
+  // attribution, and the record. Shared by finish and by the attempts charge
+  // commits, which have no preDone to reach. `ended` is the operation's own
+  // record, for an attempt sent after its end: it adds its spend, and a call
+  // only where the operation counted none.
+  private func commit(_ ctx: Context, _ pending: CostPending, _ call: CostCall,
+                      _ ended: CostPending?) {
     var amount = pending.amount
     var reported = pending.reported
     var estimated = pending.estimated
@@ -289,7 +337,7 @@ public final class CostFeature: BaseFeature {
     // A body figure prices the whole call, so it replaces the per-attempt
     // estimate rather than adding to it - and, being server-stated, the
     // whole amount counts as reported.
-    if let body = bodyAmount(ctx) {
+    if ended == nil, let body = bodyAmount(ctx) {
       amount = body
       reported = body
       estimated = 0
@@ -308,21 +356,24 @@ public final class CostFeature: BaseFeature {
     // A typed record, so its strings are cleaned one by one rather than the
     // record as a whole.
     let record = CostRecord()
-    record.entity = fcleanStr(ctx, entity)
-    record.op = fcleanStr(ctx, opname)
+    record.entity = fcleanStr(ctx, call.entity)
+    record.op = fcleanStr(ctx, call.op)
     record.actor = fcleanStr(ctx, actor)
     record.amount = amount
     record.currency = fcleanStr(ctx, currency)
     record.source = fcleanStr(ctx, source)
     record.attempts = pending.attempts
-    record.action = action.map { fcleanStr(ctx, $0) }
+    record.action = call.action.map { fcleanStr(ctx, $0) }
 
     // The spend, its sequence number and the last record change together.
+    let filed = ended ?? pending
     lock.lock()
+    let calls = filed.called ? 0 : 1
+    filed.called = true
     spend(amount, reported, estimated)
-    total.calls += 1
-    bump(&ops, key, amount)
-    bump(&actors, actor, amount)
+    total.calls += calls
+    bump(&ops, call.key, amount, calls)
+    bump(&actors, actor, amount, calls)
     seq += 1
     record.seq = seq
     last = record
@@ -403,7 +454,8 @@ public final class CostFeature: BaseFeature {
     }
   }
 
-  private func bump(_ bucket: inout [String: CostBucket], _ key: String, _ amount: Double) {
+  private func bump(_ bucket: inout [String: CostBucket], _ key: String, _ amount: Double,
+                    _ calls: Int) {
     let b: CostBucket
     if let existing = bucket[key] {
       b = existing
@@ -411,7 +463,7 @@ public final class CostFeature: BaseFeature {
       b = CostBucket()
       bucket[key] = b
     }
-    b.calls += 1
+    b.calls += calls
     b.amount += amount
   }
 

@@ -342,6 +342,13 @@ static bool keyedConfig(const Value& options) {
   return false;
 }
 
+// Whether the config starts the secrets feature, which asks for the credential.
+static bool resolvedConfig() {
+  auto client = std::make_shared<ProjectNameSDK>(
+    sdktest::atPath(vmap({{"base", Value(KEYLESS_BASE)}, {"auth", off()}})));
+  return is_true(util::optionWalk(client->options(), sdktest::pathOf("feature.secrets.active")));
+}
+
 // A client built with no credential, outside test mode, as this SDK's config
 // describes it: created, with its one request carrying none, unless the
 // project requires the credential, when construction is refused.
@@ -355,6 +362,10 @@ static void keyless() {
   Value auth = getp(scheme, "auth").is_map() ? getp(scheme, "auth") : getp(options, "auth");
   if ("hmac" == textOf(getp(scheme, "kind"))) {
     std::cout << "keyless: skipped, the first scheme signs, which the hmac feature does\n";
+    return;
+  }
+  if (resolvedConfig()) {
+    std::cout << "keyless: skipped, the secrets feature resolves the credential\n";
     return;
   }
   if (keyedConfig(options)) {
@@ -446,6 +457,10 @@ static void keyless_401() {
   std::vector<std::string> needs = listed("needs");
   if ("hmac" == textOf(getp(scheme, "kind"))) {
     std::cout << "keyless: skipped, the first scheme signs, which the hmac feature does\n";
+    return;
+  }
+  if (resolvedConfig()) {
+    std::cout << "keyless: skipped, the secrets feature resolves the credential\n";
     return;
   }
   if (keyedConfig(options)) {

@@ -174,9 +174,9 @@ and for a spec that a `PreSpec` hook supplied. A scheme that signs gets no
 ending while auth is on: the `hmac` feature writes the signature on each attempt, after the
 auth step, so that step places nothing and decides nothing. The auth step
 leaves no mark for a client whose `secrets` feature is active either: the feature places the
-credential after the auth step, at the transport in most targets, and a
-mark written there could be wrong, since an attempt the `timeout` feature
-abandons can keep running with the caller's context on another thread. A
+credential after the auth step, at the transport in most targets. No feature
+writes a mark of its own there, since an attempt the `timeout` feature gave up
+on works on a copy of the call that the caller never sees. A
 scheme that takes no option from the caller, such as a cookie the API sets
 itself or an `oauth2` scheme, reads as before too. `direct()` returns a
 `401` as a status with no error, so it carries no ending. Nor does the failure of a

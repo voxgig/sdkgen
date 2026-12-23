@@ -720,6 +720,17 @@ func keylessConfigured(options map[string]any, scheme map[string]any) bool {
 	return false
 }
 
+// Whether the config starts the secrets feature, which asks for the credential.
+func keylessResolved(t *testing.T) bool {
+	t.Helper()
+	client, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": keylessBase,
+		"auth": map[string]any{"active": false}}))
+	if nil != err {
+		t.Fatal(err)
+	}
+	return true == core.OptionWalk(client.Options(), pathOf("feature.secrets.active"))
+}
+
 type keylessRequest struct {
 	url     string
 	headers map[string]string
@@ -745,6 +756,9 @@ func TestConstructionKeyless(t *testing.T) {
 	}
 	if "hmac" == scheme["kind"] {
 		t.Skip("keyless: skipped, the first scheme signs, which the hmac feature does")
+	}
+	if keylessResolved(t) {
+		t.Skip("keyless: skipped, the secrets feature resolves the credential")
 	}
 	if keylessConfigured(options, scheme) {
 		t.Skip("keyless: skipped, this SDK's config sets a credential")
@@ -849,6 +863,9 @@ func TestConstructionKeyless401(t *testing.T) {
 	}
 	if "hmac" == scheme["kind"] {
 		t.Skip("keyless: skipped, the first scheme signs, which the hmac feature does")
+	}
+	if keylessResolved(t) {
+		t.Skip("keyless: skipped, the secrets feature resolves the credential")
 	}
 	if keylessConfigured(options, scheme) {
 		t.Skip("keyless: skipped, this SDK's config sets a credential")

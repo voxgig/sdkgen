@@ -7,11 +7,12 @@
 defmodule ProjectName.ConcurrencyTest do
   use ExUnit.Case
 
-  alias ProjectName.Utility
+  alias ProjectName.{Feature, Utility}
   alias Voxgig.Struct, as: S
 
   @rounds 3
   @feature_rounds 20
+  @abandoned_rounds 10
   @signing_rounds 20
   @purchase_ms 300
   @width 8
@@ -349,6 +350,150 @@ defmodule ProjectName.ConcurrencyTest do
         IO.puts("features: ran #{Enum.count(outcomes, &(:ran == &1))} of #{length(names)}")
         failed = for {:failed, message} <- outcomes, do: message
         assert [] == failed, Enum.join(failed, "; ")
+    end
+  end
+
+  # What a transport writes on a call.
+  defp written(ctx), do: [S.getprop(ctx, "out"), S.getprop(S.getprop(ctx, "ctrl"), "explain")]
+
+  # A feature between timeout and cost. An attempt writes on its call through
+  # it, as a wrapper does; its caller, which comes to PreResponse once it has an
+  # answer or has given up, reports how much of that its call holds.
+  defp held_feature(test) do
+    held = Feature.base("held")
+
+    Feature.install(held, "init", fn ctx, _options ->
+      utility = S.getprop(ctx, "utility")
+      inner = S.getprop(utility, "fetcher")
+
+      S.setprop(utility, "fetcher", fn ctx, url, fetchdef ->
+        answer = inner.(ctx, url, fetchdef)
+        for live <- written(ctx), do: S.setprop(live, "x-held", true)
+        answer
+      end)
+    end)
+
+    Feature.install(held, "PreResponse", fn ctx ->
+      send(test, {:marks, Enum.count(written(ctx), &(true == S.getprop(&1, "x-held")))})
+    end)
+
+    held
+  end
+
+  # An entity that lists, on an SDK that takes a feature of the test's own and
+  # these options; nil, saying why, where there is none.
+  defp held_lister(name, options) do
+    table = ProjectName.Schema.option()
+    lacking = Enum.find(["extend" | options], &(nil == table[&1] or nil != table[&1]["retired"]))
+    entname = if nil == lacking, do: first_lister()
+
+    if nil == entname do
+      why = if nil == lacking, do: "no entity of this SDK lists", else: "this SDK takes no #{lacking} option"
+      IO.puts("#{name}: skipped, #{why}")
+    end
+
+    entname
+  end
+
+  # Lists once on a new client whose transport reports each attempt it is sent
+  # and, where hold, answers none. Returns the client, the marks its caller
+  # reported, and the attempt's process: nil where none was sent.
+  defp held_list(entname, ms, hold, cost) do
+    test = self()
+
+    fetch = fn url, fetchdef ->
+      send(test, {:sent, self()})
+      if hold, do: Process.sleep(:infinity)
+      feature_fetch(nil).(url, fetchdef)
+    end
+
+    features =
+      if(cost, do: [S.jm(["name", "cost", "active", true, "unit", 1])], else: []) ++
+        [S.jm(["name", "held", "active", true]), S.jm(["name", "timeout", "active", true, "ms", ms])]
+
+    client =
+      ProjectName.new(
+        ProjectName.Omni.at_path(
+          S.jm([
+            "auth", ProjectName.Omni.auth_off(),
+            "base", "http://concurrency.test/api",
+            "system", S.jm(["fetch", fetch]),
+            "feature", S.jt(features),
+            "extend", S.jt([held_feature(test)])
+          ])
+        )
+      )
+
+    ent = apply(ProjectName, String.to_atom(entname), [client, nil])
+    S.getprop(ent, "_module").list(ent, nil, S.jm(["explain", S.jm([]), "throw", false]))
+    assert_received {:marks, marks}
+
+    receive do
+      {:sent, attempt} -> {client, marks, attempt}
+    after
+      0 -> {client, marks, nil}
+    end
+  end
+
+  # Lists with a deadline that ends an attempt already sent: one too short for
+  # that is doubled.
+  defp abandon(entname, cost, ms \\ 5) do
+    {client, marks, attempt} = held_list(entname, ms, true, cost)
+
+    if nil == attempt do
+      abandon(entname, cost, 2 * ms)
+    else
+      refute Process.alive?(attempt), "an attempt past its deadline runs on"
+      assert 1 == recorded(client, ["_timeout", "count"])
+      {client, marks}
+    end
+  end
+
+  # An attempt runs in a process of its own, which has ended when the caller of
+  # one past its deadline goes on, so nothing it writes reaches that caller.
+  # What an attempt taken in time wrote does.
+  test "concurrent: an abandoned attempt leaves its call alone" do
+    entname = held_lister("timeout", ["feature.timeout.ms"])
+
+    if nil != entname do
+      seen = Enum.sum(for _ <- 1..@abandoned_rounds, do: elem(abandon(entname, false), 1))
+      IO.puts("timeout: #{@abandoned_rounds} abandoned attempt(s), #{seen} write(s) seen by the caller")
+      assert 0 == seen
+
+      {_client, marks, _attempt} = held_list(entname, 60_000, false, false)
+      assert 2 == marks, "the caller sees #{marks} of the 2 writes of an attempt taken in time"
+    end
+  end
+
+  # The attempts the client's cost feature charged, at a price of 1 each: those
+  # filed under an operation, and those under _.direct.
+  defp charged_attempts(client) do
+    ops = S.getprop(S.getprop(client, "_cost"), "ops")
+    {direct, own} = Enum.split_with(S.keysof(ops), &("_.direct" == &1))
+    amount = fn keys -> Enum.sum(for key <- keys, do: S.getprop(S.getprop(ops, key), "amount")) end
+    {amount.(own), amount.(direct)}
+  end
+
+  # cost files an attempt the deadline gave up on once, under the operation
+  # that sent it.
+  test "concurrent: an abandoned attempt is charged to its operation" do
+    entname = held_lister("cost", ["feature.timeout.ms", "feature.cost.unit"])
+
+    if nil != entname do
+      filed =
+        for _ <- 1..@abandoned_rounds do
+          {client, _marks} = abandon(entname, true)
+          assert 1 == recorded(client, ["_cost", "total", "calls"])
+          charged_attempts(client)
+        end
+
+      charged = Enum.sum(Enum.map(filed, &elem(&1, 0)))
+      direct = Enum.sum(Enum.map(filed, &elem(&1, 1)))
+
+      IO.puts("cost: #{@abandoned_rounds} timed out request(s) charged #{charged} attempt(s) " <>
+                "to their operation, #{direct} to _.direct")
+
+      assert {@abandoned_rounds, 0} == {charged, direct}
     end
   end
 

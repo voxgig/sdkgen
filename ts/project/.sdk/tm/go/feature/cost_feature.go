@@ -56,9 +56,12 @@ type costPending struct {
 	reported  float64
 	estimated float64
 	source    string
-	// Set by PrePoint. Its absence means the call never entered the pipeline
-	// (direct/graphql), so charge commits the spend itself.
-	piped bool
+	// Attempts sent and not yet charged, whether the operation has ended and
+	// whether its call is counted. The record changes under mu alone, which an
+	// attempt's own goroutine takes too.
+	open   int
+	closed bool
+	called bool
 }
 
 const costPendingKey = "cost_pending"
@@ -113,12 +116,9 @@ func (f *CostFeature) PrePoint(ctx *core.Context) {
 		return
 	}
 
-	pending, ok := ctx.Out[costPendingKey].(*costPending)
-	if !ok || pending == nil {
-		pending = &costPending{source: "none"}
-		ctx.Out[costPendingKey] = pending
+	if _, ok := ctx.Out[costPendingKey].(*costPending); !ok {
+		ctx.Out[costPendingKey] = &costPending{source: "none"}
 	}
-	pending.piped = true
 
 	limit := f.Budget.Limit
 	if limit <= 0 {
@@ -150,18 +150,44 @@ func (f *CostFeature) PrePoint(ctx *core.Context) {
 func (f *CostFeature) charge(ctx *core.Context, url string, fetchdef map[string]any,
 	inner core.FetcherFunc) (any, error) {
 
+	// PrePoint's record. Direct and Graphql dispatch no hook to file it, and
+	// an operation that has ended is filed already.
+	op, _ := ctx.Out[costPendingKey].(*costPending)
+
+	f.mu.Lock()
+	pending := op
+	if op == nil || op.closed {
+		pending = &costPending{source: "none"}
+	}
+	pending.open++
+	f.mu.Unlock()
+
 	res, err := inner(ctx, url, fetchdef)
 
 	amount, source := f.price(ctx, res)
 
-	pending, ok := ctx.Out[costPendingKey].(*costPending)
-	if !ok || pending == nil {
-		pending = &costPending{source: "none"}
-		ctx.Out[costPendingKey] = pending
+	// An attempt still open when its operation ended was charged then.
+	f.mu.Lock()
+	if !pending.closed {
+		pending.open--
+		f.tally(pending, amount, source)
+	}
+	f.mu.Unlock()
+
+	if pending != op {
+		call := costCall{key: "_.direct", entity: "_", op: "direct"}
+		if op != nil {
+			call = f.call(ctx)
+		}
+		f.commit(ctx, pending, call, op)
 	}
 
-	pending.attempts++
+	return res, err
+}
 
+// tally adds one attempt, priced by its answer where one was read; mu is held.
+func (f *CostFeature) tally(pending *costPending, amount float64, source string) {
+	pending.attempts++
 	pending.amount += amount
 	if source == "header" || source == "body" {
 		pending.reported += amount
@@ -169,17 +195,7 @@ func (f *CostFeature) charge(ctx *core.Context, url string, fetchdef map[string]
 		pending.estimated += amount
 	}
 	pending.source = source
-
-	f.mu.Lock()
 	f.Total.Attempts++
-	f.mu.Unlock()
-
-	if !pending.piped {
-		f.commit(ctx, pending, costCall{key: "_.direct", entity: "_", op: "direct"})
-		delete(ctx.Out, costPendingKey)
-	}
-
-	return res, err
 }
 
 // PreDone attributes the operation's spend once the call is finished.
@@ -190,7 +206,7 @@ func (f *CostFeature) PreDone(ctx *core.Context) {
 // PreUnexpected commits a FAILED operation's spend. When the pipeline errors,
 // PreDone never runs, so without this the attempts are counted and the spend
 // is not, and a budget could never see the cost of a failed call. Whichever
-// hook fires first consumes the pending entry, so it commits exactly once.
+// hook fires first closes the pending entry, so it commits exactly once.
 func (f *CostFeature) PreUnexpected(ctx *core.Context) {
 	f.finish(ctx, false)
 }
@@ -199,16 +215,31 @@ func (f *CostFeature) finish(ctx *core.Context, done bool) {
 	if !f.Active {
 		return
 	}
-	pending, ok := ctx.Out[costPendingKey].(*costPending)
-	if !ok || pending == nil {
-		return
-	}
-	delete(ctx.Out, costPendingKey)
-
-	if !done && pending.attempts == 0 {
+	pending, _ := ctx.Out[costPendingKey].(*costPending)
+	if pending == nil {
 		return
 	}
 
+	f.mu.Lock()
+	ended := pending.closed
+	pending.closed = true
+	// An attempt the deadline gave up on was sent all the same: charged here,
+	// as one that got no answer.
+	for ; pending.open > 0; pending.open-- {
+		amount, source := f.price(ctx, nil)
+		f.tally(pending, amount, source)
+	}
+	f.mu.Unlock()
+
+	if ended || (!done && pending.attempts == 0) {
+		return
+	}
+
+	f.commit(ctx, pending, f.call(ctx), nil)
+}
+
+// call is what the operation's spend is filed under.
+func (f *CostFeature) call(ctx *core.Context) costCall {
 	call := costCall{
 		key:    utility.OpFileKey(ctx),
 		entity: "_",
@@ -219,11 +250,13 @@ func (f *CostFeature) finish(ctx *core.Context, done bool) {
 		call.entity = ctx.Op.Entity
 		call.op = ctx.Op.Name
 	}
-
-	f.commit(ctx, pending, call)
+	return call
 }
 
-func (f *CostFeature) commit(ctx *core.Context, pending *costPending, call costCall) {
+// commit files a record's spend. ended is the operation's own record, for an
+// attempt sent after its end.
+func (f *CostFeature) commit(ctx *core.Context, pending *costPending, call costCall,
+	ended *costPending) {
 	amount := pending.amount
 	reported := pending.reported
 	estimated := pending.estimated
@@ -232,11 +265,13 @@ func (f *CostFeature) commit(ctx *core.Context, pending *costPending, call costC
 	// A body figure prices the whole call, so it replaces the per-attempt
 	// estimate rather than adding to it, and being server-stated the whole
 	// amount counts as reported.
-	if body, has := f.body(ctx); has {
-		amount = body
-		reported = body
-		estimated = 0
-		source = "body"
+	if ended == nil {
+		if body, has := f.body(ctx); has {
+			amount = body
+			reported = body
+			estimated = 0
+			source = "body"
+		}
 	}
 
 	actor := "anonymous"
@@ -260,12 +295,22 @@ func (f *CostFeature) commit(ctx *core.Context, pending *costPending, call costC
 		entry["action"] = call.action
 	}
 
+	filed := pending
+	if ended != nil {
+		filed = ended
+	}
+
 	// The spend, its sequence number and the last record change together.
 	f.mu.Lock()
+	calls := 1
+	if filed.called {
+		calls = 0
+	}
+	filed.called = true
 	f.spend(amount, reported, estimated)
-	f.Total.Calls++
-	f.bump(f.Ops, call.key, amount)
-	f.bump(f.Actors, actor, amount)
+	f.Total.Calls += calls
+	f.bump(f.Ops, call.key, amount, calls)
+	f.bump(f.Actors, actor, amount, calls)
 	f.seq++
 	entry["seq"] = f.seq
 	record := fclean(ctx, entry)
@@ -367,13 +412,13 @@ func (f *CostFeature) spend(amount, reported, estimated float64) {
 	}
 }
 
-func (f *CostFeature) bump(bucket map[string]*CostBucket, key string, amount float64) {
+func (f *CostFeature) bump(bucket map[string]*CostBucket, key string, amount float64, calls int) {
 	b := bucket[key]
 	if b == nil {
 		b = &CostBucket{}
 		bucket[key] = b
 	}
-	b.Calls++
+	b.Calls += calls
 	b.Amount += amount
 }
 

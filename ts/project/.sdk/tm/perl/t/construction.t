@@ -51,6 +51,11 @@ my $KEYED = grep {
 my $AUTHOFF = 'set ' . ProjectNameTestRunner::path_of('auth.active') . ' to false';
 my $OFF = { 'auth' => { 'active' => Voxgig::Struct::JFALSE() } };
 
+# Whether the config starts the secrets feature, which asks for the credential.
+my $RESOLVED = ProjectNameHelpers::is_true(Voxgig::Struct::getpath(
+  ProjectNameSDK->new(ProjectNameTestRunner::at_path({ 'base' => 'https://keyless.example.test', %$OFF }))->options(),
+  ProjectNameTestRunner::path_of('feature.secrets.active')));
+
 # Options holding a value at each of these paths.
 sub holding {
   my ($paths, $value) = @_;
@@ -417,6 +422,7 @@ SKIP: {
     : Voxgig::Struct::ismap($options->{auth}) ? $options->{auth} : {};
   skip 'keyless: skipped, the first scheme signs, which the hmac feature does', 1
     if defined $scheme->{kind} && !ref $scheme->{kind} && 'hmac' eq $scheme->{kind};
+  skip 'keyless: skipped, the secrets feature resolves the credential', 1 if $RESOLVED;
   skip "keyless: skipped, this SDK's config sets a credential", 1 if $KEYED;
 
   my @sent;
@@ -486,6 +492,7 @@ SKIP: {
     : Voxgig::Struct::islist($config->{needs}) ? $config->{needs} : [];
   skip 'keyless: skipped, the first scheme signs, which the hmac feature does', 1
     if defined $scheme->{kind} && !ref $scheme->{kind} && 'hmac' eq $scheme->{kind};
+  skip 'keyless: skipped, the secrets feature resolves the credential', 1 if $RESOLVED;
   skip "keyless: skipped, this SDK's config sets a credential", 1 if $KEYED;
 
   # What the transport was given last, by lower-cased name.

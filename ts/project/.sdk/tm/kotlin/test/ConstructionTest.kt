@@ -58,6 +58,16 @@ class ConstructionTest {
   private fun quiet(opts: Map<String, Any?>): MutableMap<String, Any?> =
     LinkedHashMap(opts).apply { put("base", base); put("auth", off) }
 
+  // A config that starts the secrets feature asks it for the credential.
+  // gradle names no reason for a skip, so the test prints it.
+  private fun skipResolved() {
+    val why = "keyless: skipped, the secrets feature resolves the credential"
+    val client = ProjectNameSDK(RunnerSupport.atPath(quiet(mapOf())))
+    val resolved = true == Option.walk(client.options(), Option.featurePath("secrets", "active"))
+    if (resolved) println(why)
+    assumeFalse(resolved, why)
+  }
+
   @Test
   fun keyless() {
     val config = Config.makeConfig()
@@ -68,6 +78,7 @@ class ConstructionTest {
     val auth = Helpers.toMapAny(scheme?.get("auth")) ?: Helpers.toMapAny(options["auth"]) ?: linkedMapOf()
     assumeFalse("hmac" == scheme?.get("kind"),
       "keyless: skipped, the first scheme signs, which the hmac feature does")
+    skipResolved()
     assumeFalse(keyed(options), "keyless: skipped, this SDK's config sets a credential")
 
     val urls = mutableListOf<String>()
@@ -141,6 +152,7 @@ class ConstructionTest {
       ?: listOf<Any?>()).map { it.toString() }
     assumeFalse("hmac" == scheme?.get("kind"),
       "keyless: skipped, the first scheme signs, which the hmac feature does")
+    skipResolved()
     assumeFalse(keyed(options), "keyless: skipped, this SDK's config sets a credential")
 
     // What the transport was given last, by lower-cased name.

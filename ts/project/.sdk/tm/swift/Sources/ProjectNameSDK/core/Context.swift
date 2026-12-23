@@ -161,6 +161,36 @@ public final class Context {
     op = resolveOp(opname)
   }
 
+  // Field for field: what a field holds is shared, but `out` is a value.
+  init(copying ctx: Context) {
+    id = ctx.id
+    out = ctx.out
+    ctrl = ctx.ctrl
+    meta = ctx.meta
+    heldClient = ctx.client
+    owned = ctx.owned
+    utility = ctx.utility
+    op = ctx.op
+    point = ctx.point
+    config = ctx.config
+    entopts = ctx.entopts
+    options = ctx.options
+    optable = ctx.optable
+    cleancfg = ctx.cleancfg
+    opmap = ctx.opmap
+    response = ctx.response
+    result = ctx.result
+    spec = ctx.spec
+    data = ctx.data
+    reqdata = ctx.reqdata
+    match = ctx.match
+    reqmatch = ctx.reqmatch
+    sources = ctx.sources
+    transfer = ctx.transfer
+    entity = ctx.entity
+    shared = ctx.shared
+  }
+
   private func resolveOp(_ opname: String) -> Operation {
     // Cache key `<entity>:<opname>` so two entities with the same op get
     // distinct cached Operations.

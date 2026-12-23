@@ -32,6 +32,9 @@ defmodule ProjectName.ConstructionTest do
       "hmac" == S.getprop(scheme, "kind") ->
         IO.puts("keyless: skipped, the first scheme signs, which the hmac feature does")
 
+      resolved?() ->
+        IO.puts("keyless: skipped, the secrets feature resolves the credential")
+
       configured ->
         IO.puts("keyless: skipped, this SDK's config sets a credential")
 
@@ -41,6 +44,12 @@ defmodule ProjectName.ConstructionTest do
       true ->
         sends(auth)
     end
+  end
+
+  # Whether the config starts the secrets feature, which asks for the credential.
+  defp resolved? do
+    client = ProjectName.new(Omni.at_path(S.jm(["base", @keyless_base, "auth", Omni.auth_off()])))
+    true == O.walk(ProjectName.options(client), Omni.path_of("feature.secrets.active"))
   end
 
   # The keyless client's request answered 401, through the steps an operation
@@ -110,6 +119,9 @@ defmodule ProjectName.ConstructionTest do
     cond do
       "hmac" == S.getprop(scheme, "kind") ->
         IO.puts("keyless: skipped, the first scheme signs, which the hmac feature does")
+
+      resolved?() ->
+        IO.puts("keyless: skipped, the secrets feature resolves the credential")
 
       configured ->
         IO.puts("keyless: skipped, this SDK's config sets a credential")

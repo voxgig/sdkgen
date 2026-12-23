@@ -763,6 +763,39 @@
 ;; timeout
 ;; ---------------------------------------------------------------------------
 
+;; Hands back what an attempt changed in its copy of a map: a map the caller
+;; cannot write to is left alone by a transport that writes none.
+(defn- hand-back! [^java.util.Map live ^java.util.Map own]
+  (doseq [k (vec (.keySet live)) :when (not (.containsKey own k))]
+    (.remove live k))
+  (doseq [[k v] own :when (not (and (.containsKey live k) (identical? v (.get live k))))]
+    (.put live k v)))
+
+;; An attempt's own copy of what a transport writes on a call: past the
+;; deadline it goes on writing while the caller reads the call. `keep!` hands
+;; those writes back, once the caller has taken the attempt's answer.
+(defn- apart [ctx fetchdef]
+  (let [kept (atom [])
+        mine (fn [live]
+               (when (vs/ismap live)
+                 (let [own (java.util.LinkedHashMap. ^java.util.Map live)]
+                   (swap! kept conj [live own])
+                   own)))
+        {:keys [out ctrl spec] :as fields} @ctx
+        headers (vs/getprop fetchdef "headers")
+        own-headers (mine headers)
+        own (atom (assoc fields
+                         :out (atom (mine @out))
+                         :ctrl (when ctrl (atom (assoc @ctrl :explain (mine (:explain @ctrl)))))
+                         :spec (when spec
+                                 (atom (if (and own-headers (identical? headers (:headers @spec)))
+                                         (assoc @spec :headers own-headers)
+                                         @spec))))
+                  :meta (meta ctx))
+        sent (java.util.LinkedHashMap. ^java.util.Map fetchdef)]
+    (when own-headers (.put sent "headers" own-headers))
+    [own sent (fn keep! [] (doseq [[live own] @kept] (hand-back! live own)))]))
+
 (defn timeout-feature []
   (let [fa (new-feature "timeout" false "0.0.1")
         track! (fn [ms]
@@ -783,17 +816,20 @@
                 (let [now (let [n (opt fa "now")] (if (fn? n) n #(System/currentTimeMillis)))
                       start (now)
                       arrived (atom Long/MAX_VALUE)
-                      fut (future (try (inner ctx url fetchdef) (finally (reset! arrived (now)))))
+                      [own sent keep!] (apart ctx fetchdef)
+                      fut (future (try (inner own url sent) (finally (reset! arrived (now)))))
                       remaining (max 0 (- ms (- (now) start)))
                       late? (fn [] (< ms (- @arrived start)))
                       r (try (deref fut (long remaining) ::timeout)
                              (catch java.util.concurrent.ExecutionException e
-                               (if (late?) ::timeout (throw (or (.getCause e) e)))))]
+                               (if (late?)
+                                 ::timeout
+                                 (do (keep!) (throw (or (.getCause e) e))))))]
                   (if (or (= r ::timeout) (late?))
                     (do (future-cancel fut) (track! ms)
                         (when (and (vector? r) (some? (second r))) (core/cancel-body (first r)))
                         [nil (core/ctx-error ctx "timeout" (str "Request exceeded timeout of " ms "ms"))])
-                    r)))))]
+                    (do (keep!) r))))))]
     (swap! fa assoc
            "init" (fn [ctx options]
                     (swap! fa assoc :client (core/oget ctx :client)
@@ -1317,12 +1353,13 @@
         ;; Accumulated per context, committed once at PreDone: adding each
         ;; attempt to the running total and subtracting it again when a body
         ;; figure supersedes it loses precision to catastrophic cancellation.
-        pending (fn [ctx]
-                  (let [id (core/oget ctx :id)]
-                    (or (get (:pending @fa) id)
-                        (let [p (vs/jm "attempts" 0 "amount" 0 "reported" 0 "estimated" 0
-                                       "source" "none" "piped" false)]
-                          (swap! fa update :pending assoc id p) p))))
+        ;; `open` counts the attempts sent and not yet charged, `closed` says
+        ;; the operation has ended and `called` that its call is counted. The
+        ;; record changes under the lock alone: an attempt that `timeout` sent
+        ;; has a thread of its own.
+        new-pending (fn [] (vs/jm "attempts" 0 "amount" 0 "reported" 0 "estimated" 0
+                                  "source" "none" "open" 0 "closed" false "called" false))
+        pending (fn [ctx] (core/out-get ctx "cost_pending"))
         price-header (fn [res]
                        (let [name (opt fa "header")]
                          (when (and (string? name) (seq name))
@@ -1362,17 +1399,37 @@
                            (if (> lim 0) (max 0 (- lim spent)) 0))
                      (when (and (> lim 0) (>= spent lim))
                        (.put ^java.util.Map budget "exceeded" true)))))
-        bump-bucket! (fn [bucket key amount]
+        bump-bucket! (fn [bucket key amount calls]
                        (let [b (let [x (vs/getprop bucket key)]
                                  (if (vs/ismap x) x
                                      (let [m (vs/jm "calls" 0 "amount" 0)]
                                        (.put ^java.util.Map bucket key m) m)))]
-                         (bump! b "calls" 1)
+                         (bump! b "calls" calls)
                          (bump! b "amount" amount)))
-        ;; `call` names what the spend is filed under: its key, entity, op and action.
-        commit! (fn [ctx p call]
+        ;; What the operation's spend is filed under.
+        call-of (fn [ctx]
+                  (let [op (core/oget ctx :op)]
+                    {:key (core/op-file-key ctx)
+                     :entity (if (and op (seq (core/op-entity op))) (core/op-entity op) "_")
+                     :op (if (and op (seq (core/op-name op))) (core/op-name op) "_")
+                     :action (core/op-action ctx)}))
+        ;; Adds one attempt, priced by its answer where one was read; runs
+        ;; under the lock.
+        tally! (fn [ctx p res]
+                 (let [[amount source] (price ctx res)]
+                   (bump! p "attempts" 1)
+                   (bump! p "amount" amount)
+                   (bump! p (if (or (= source "header") (= source "body")) "reported" "estimated") amount)
+                   (.put ^java.util.Map p "source" source)
+                   (bump! (mget (record!) "total") "attempts" 1)))
+        ;; `call` names what the spend is filed under: its key, entity, op and
+        ;; action. `ended` is the operation's own record, for an attempt sent
+        ;; after its end: it adds its spend, and a call only where the
+        ;; operation counted none.
+        commit! (fn [ctx p call ended]
                   (let [rec (record!)
-                        body (price-body ctx)
+                        filed (or ended p)
+                        body (when (nil? ended) (price-body ctx))
                         amount (if (some? body) body (or (mget p "amount") 0))
                         reported (if (some? body) body (or (mget p "reported") 0))
                         estimated (if (some? body) 0 (or (mget p "estimated") 0))
@@ -1381,10 +1438,12 @@
                                   (opt fa "actor") "anonymous")
                         ;; The spend, its sequence number and the last record change together.
                         last (locking fa
-                               (spend! rec amount reported estimated)
-                               (bump! (mget rec "total") "calls" 1)
-                               (bump-bucket! (mget rec "ops") (:key call) amount)
-                               (bump-bucket! (mget rec "actors") (str actor) amount)
+                               (let [calls (if (mget filed "called") 0 1)]
+                                 (.put ^java.util.Map filed "called" true)
+                                 (spend! rec amount reported estimated)
+                                 (bump! (mget rec "total") "calls" calls)
+                                 (bump-bucket! (mget rec "ops") (:key call) amount calls)
+                                 (bump-bucket! (mget rec "actors") (str actor) amount calls))
                                (let [entry (vs/jm "seq" (:seq (swap! fa update :seq (fnil inc 0)))
                                                   "entity" (:entity call) "op" (:op call) "actor" (str actor)
                                                   "amount" amount "currency" (mget rec "currency")
@@ -1397,47 +1456,54 @@
                       (when (fn? sink) (try (sink last) (catch Throwable _ nil))))))
         finish! (fn [ctx done]
                   (when (active? fa)
-                    (let [id (core/oget ctx :id) p (get (:pending @fa) id)]
-                      (when (some? p)
-                        (swap! fa update :pending dissoc id)
-                        ;; A FAILED operation that made no attempt never reached
-                        ;; the network - the budget gate refused it - and must
-                        ;; not be counted. A SUCCEEDED one that made no attempt
-                        ;; was served from the cache: a real call that cost
-                        ;; nothing, which is the point of ordering cost inside
-                        ;; the cache.
-                        (when (or done (> (or (mget p "attempts") 0) 0))
-                          (let [op (core/oget ctx :op)
-                                entity (if (and op (seq (core/op-entity op))) (core/op-entity op) "_")
-                                opname (if (and op (seq (core/op-name op))) (core/op-name op) "_")]
-                            (commit! ctx p {:key (core/op-file-key ctx) :entity entity :op opname
-                                            :action (core/op-action ctx)})))))))
+                    (let [p (pending ctx)
+                          ends? (and (some? p)
+                                     (locking fa
+                                       (when-not (mget p "closed")
+                                         (.put ^java.util.Map p "closed" true)
+                                         ;; An attempt the deadline gave up on
+                                         ;; was sent all the same: charged here,
+                                         ;; as one that got no answer.
+                                         (dotimes [_ (mget p "open")] (tally! ctx p nil))
+                                         true)))]
+                      ;; A FAILED operation that made no attempt never reached
+                      ;; the network - the budget gate refused it - and must
+                      ;; not be counted. A SUCCEEDED one that made no attempt
+                      ;; was served from the cache: a real call that cost
+                      ;; nothing, which is the point of ordering cost inside
+                      ;; the cache.
+                      (when (and ends? (or done (> (mget p "attempts") 0)))
+                        (commit! ctx p (call-of ctx) nil)))))
         charge (fn [ctx url fetchdef inner]
-                 ;; A rejecting transport still costs an attempt: without this a
-                 ;; run of connection-level failures under retry would be
-                 ;; charged nothing, and an onBudget "deny" ceiling could never
-                 ;; stop it.
-                 (let [[res err] (inner ctx url fetchdef)
-                       [amount source] (price ctx res)
-                       p (pending ctx)]
-                   (bump! p "attempts" 1)
-                   (bump! p "amount" amount)
-                   (bump! p (if (or (= source "header") (= source "body")) "reported" "estimated") amount)
-                   (.put ^java.util.Map p "source" source)
-                   (locking fa (bump! (mget (record!) "total") "attempts" 1))
-                   ;; direct() and graphql() dispatch no pipeline hooks, so
-                   ;; their spend is committed here or never. `piped` is set by
-                   ;; PrePoint, so its absence is the signal.
-                   (when (not= true (mget p "piped"))
-                     (swap! fa update :pending dissoc (core/oget ctx :id))
-                     (commit! ctx p {:key "_.direct" :entity "_" :op "direct"}))
+                 ;; PrePoint's record. direct() and graphql() dispatch no hook to
+                 ;; file one, and an operation that has ended is filed already:
+                 ;; such an attempt is committed below, or never.
+                 (let [op (pending ctx)
+                       p (locking fa
+                           (doto (if (or (nil? op) (mget op "closed")) (new-pending) op)
+                             (bump! "open" 1)))
+                       ;; A rejecting transport still costs an attempt: without
+                       ;; this a run of connection-level failures under retry
+                       ;; would be charged nothing, and an onBudget "deny"
+                       ;; ceiling could never stop it.
+                       [res err threw] (try (let [[res err] (inner ctx url fetchdef)] [res err nil])
+                                            (catch Throwable e [nil nil e]))]
+                   ;; An attempt still open when its operation ended was
+                   ;; charged then.
+                   (locking fa
+                     (when-not (mget p "closed")
+                       (bump! p "open" -1)
+                       (tally! ctx p res)))
+                   (when-not (identical? p op)
+                     (commit! ctx p (if (nil? op) {:key "_.direct" :entity "_" :op "direct"} (call-of ctx)) op))
+                   (when threw (throw threw))
                    [res err]))]
-    (swap! fa assoc :pending {} :seq 0)
+    (swap! fa assoc :seq 0)
     (swap! fa assoc
            "init" (fn [ctx options]
                     (swap! fa assoc :client (core/oget ctx :client)
                            :options (if (vs/ismap options) options (vs/jm))
-                           :active (opts-active? options) :pending {} :seq 0)
+                           :active (opts-active? options) :seq 0)
                     (when (active? fa)
                       (record!)
                       (wrap-fetcher! ctx (fn [fctx url fd inner] (charge fctx url fd inner)))))
@@ -1445,7 +1511,7 @@
            (fn [ctx]
              (when (active? fa)
                ;; Mark the context as piped, so charge knows a PreDone follows.
-               (.put ^java.util.Map (pending ctx) "piped" true)
+               (when (nil? (pending ctx)) (core/out-set! ctx "cost_pending" (new-pending)))
                (let [lim (budget-limit)]
                  (when (> lim 0)
                    (let [rec (record!)

@@ -9385,11 +9385,22 @@ const CREDNAME_UNKEYED = 'a signing primary with no other scheme, the signer on'
 const CREDNAME_UNKEYED_LANES = ['ts', 'js', 'go', 'py', 'rb', 'php', 'perl', 'lua', 'java',
   'kotlin', 'rust', 'c', 'elixir', 'ocaml']
 
+// A project whose config starts the secrets feature: the provider's variable
+// is set, so a client built with no credential sends one, or, where the project
+// requires it, is built all the same. The keyless test has nothing to prove
+// there and skips, saying why. Only its step runs.
+const CREDNAME_RESOLVED_ENV = { DEMO_APIKEY: 'ENVKEY01' }
+
+const credNameResolved = (required: string) => `
+main: kit: config: auth: { active: true, prefix: '', in: 'header', name: 'X-Api-Key'${required} }
+main: kit: feature: secrets: config: options: { active: true, providers: [{ kind: 'env', prefix: 'DEMO_' }] }
+`
+
 // `names` is what the keyless client's error names after a 401: the options
 // that set the credential, or `no option` where the scheme takes none.
 const CREDNAME_MODELS: {
   name: string, extra: string, names: string, lanes?: string[], public?: boolean, required?: boolean,
-  features?: string[], signs?: boolean, unkeyed?: boolean,
+  features?: string[], signs?: boolean, unkeyed?: boolean, resolved?: boolean,
 }[] = [
   {
     name: 'a credential named by the API, not `authorization`',
@@ -9467,6 +9478,22 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
     unkeyed: true,
     lanes: CREDNAME_UNKEYED_LANES,
   },
+  {
+    name: 'an API whose project requires the credential, and starts the secrets feature',
+    extra: credNameResolved(', required: true'),
+    names: 'apikey',
+    features: ['test', 'log', 'secrets'],
+    resolved: true,
+    lanes: CREDNAME_UNKEYED_LANES,
+  },
+  {
+    name: 'an API whose project starts the secrets feature',
+    extra: credNameResolved(''),
+    names: 'apikey',
+    features: ['test', 'log', 'secrets'],
+    resolved: true,
+    lanes: ['ts', 'js', 'go', 'py'],
+  },
 ]
 
 // What each SDK's keyless construction test prints once it has passed: the
@@ -9475,6 +9502,14 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
 // without. A test that skipped prints neither.
 const KEYLESS_SENT = /keyless: sent 1 request, no credential/
 const KEYLESS_REFUSED = /keyless: refused without username, password/
+
+// What it and the 401 test print in place of all that where the config starts
+// the secrets feature, and nothing of what they print once passed.
+const KEYLESS_RESOLVED = /keyless: skipped, the secrets feature resolves the credential/g
+
+function keylessResolved(seen: string): boolean {
+  return 2 <= (seen.match(KEYLESS_RESOLVED) ?? []).length && !/keyless: (sent|refused|401)\b/.test(seen)
+}
 
 // What the same test prints once a 401 has answered it: the options the keyless
 // client's error names, and with all but the first set, that only the first is;
@@ -9734,7 +9769,7 @@ const CREDNAME_LANES: CredNameLane[] = [
       {
         name: 'the keyless construction test',
         keyless: true,
-        cmd: () => pytest(['test/test_construction.py', '-q', '-s']),
+        cmd: () => pytest(['test/test_construction.py', '-q', '-s', '-rs']),
         ran: KEYLESS_SENT,
       },
     ],
@@ -10413,7 +10448,8 @@ describe('generated auth tests discover the credential name', () => {
       if (null != model.lanes && !model.lanes.includes(lane.target)) continue
       if (null != lane.only && !lane.only.includes(model.name)) continue
       const steps = lane.steps.filter((step) => !(model.public && null === step.public) &&
-        !(model.signs && !step.corpus && !step.builds && !step.pinned))
+        !(model.signs && !step.corpus && !step.builds && !step.pinned) &&
+        !(model.resolved && !step.keyless && !step.builds))
       if (model.signs && !steps.some((step) => step.corpus || step.pinned)) continue
 
     test(lane.target + ': ' + model.name,
@@ -10438,7 +10474,8 @@ describe('generated auth tests discover the credential name', () => {
         for (let at = 0; at < steps.length; at++) {
           const step = steps[at]
           const cmd = cmds[at]!
-          const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+          const ran = run(cmd.bin, cmd.args, sdkroot, !model.resolved ? cmd.env
+            : { ...(cmd.env ?? process.env), ...CREDNAME_RESOLVED_ENV })
 
           if (ran.unlaunchable) {
             return t.skip(lane.target + ': the toolchain could not be started ' +
@@ -10465,6 +10502,11 @@ describe('generated auth tests discover the credential name', () => {
             ' compares with nil through assert_equal for ' + model.name + ':\n' + tail(ran.out))
 
           const seen = ran.out + (null == step.report ? '' : '\n' + step.report(sdkroot))
+          if (step.keyless && model.resolved) {
+            ok(keylessResolved(seen), lane.target + ': ' + step.name + ' did not skip its two ' +
+              'tests, saying that the secrets feature resolves the credential:\n' + tail(ran.out))
+            continue
+          }
           if (step.keyless) {
             const line = model.required ? KEYLESS_REFUSED : KEYLESS_SENT
             ok(line.test(seen), lane.target + ': ' + step.name + ' did not report ' +
@@ -10667,24 +10709,32 @@ describe('data() without a credential, as the SDK it wraps', () => {
   before(() => { tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-pydata-keyless-')) })
   after(() => { if ('' !== tmp) removeTree(tmp) })
 
-  for (const model of CREDNAME_MODELS.filter((m) => KEYLESS_MODELS.includes(m.name) || m.public)) {
+  for (const model of CREDNAME_MODELS.filter((m) =>
+    KEYLESS_MODELS.includes(m.name) || m.public || m.resolved)) {
     test('py-data: data() without a credential, ' + model.name, async (t) => {
       const cmd = pytest(['test/test_keyless.py', '-q', '-s', '-rs'])
       if (null == cmd) return t.skip('no python with pytest here')
       if (!probeOk(cmd.bin, ['-c', 'import pandas'])) return t.skip('no pandas for this python here')
 
-      const root = Path.join(tmp, model.required ? 'required' : model.public ? 'public' : 'open')
-      removeTree(root)
+      const root = Path.join(tmp, String(CREDNAME_MODELS.indexOf(model)))
       await generateBeside(['py', 'py-data'], root, model.extra, ['test', 'log', 'secrets'])
-      const ran = run(cmd.bin, cmd.args, Path.join(root, 'py-data'), cmd.env)
+      const ran = run(cmd.bin, cmd.args, Path.join(root, 'py-data'), !model.resolved ? cmd.env
+        : { ...(cmd.env ?? process.env), ...CREDNAME_RESOLVED_ENV })
       ok(ran.ok, 'py-data: the keyless data() test FAILED for ' + model.name + ':\n' + tail(ran.out))
-      const line = model.required ? KEYLESS_REFUSED : KEYLESS_SENT
       for (const said of ran.out.match(/keyless: [^\n]*/g) ?? ['no keyless line']) {
         t.diagnostic('py-data: ' + said)
       }
-      ok(line.test(ran.out), 'py-data: data() did not report ' +
-        (model.required ? 'refusing' : 'sending no credential for') +
-        ' a client built without one (' + line.source + '):\n' + tail(ran.out))
+      if (model.resolved) {
+        ok(1 === (ran.out.match(KEYLESS_RESOLVED) ?? []).length && !/keyless: (sent|refused)\b/.test(ran.out),
+          'py-data: data() without a credential did not skip, saying that the secrets feature ' +
+          'resolves it:\n' + tail(ran.out))
+      }
+      else {
+        const line = model.required ? KEYLESS_REFUSED : KEYLESS_SENT
+        ok(line.test(ran.out), 'py-data: data() did not report ' +
+          (model.required ? 'refusing' : 'sending no credential for') +
+          ' a client built without one (' + line.source + '):\n' + tail(ran.out))
+      }
       for (const exempt of dataExempt(model)) {
         ok(exempt.test(ran.out), 'py-data: data() did not report ' + exempt.source + ':\n' + tail(ran.out))
       }
@@ -11729,6 +11779,14 @@ type ConcurrencyLane = {
 
 type SuiteRun = { build?: 'tsan' | 'race' | 'plain', why?: string, ran: Run }
 
+// What each suite prints of requests whose deadline passed with the attempt
+// still open: the caller sees nothing that attempt wrote, and its cost is
+// charged to the operation that sent it.
+const ABANDONED_WRITES =
+  /\btimeout: [1-9]\d* abandoned attempt\(s\), 0 write\(s\) seen by the caller\s*$/m
+const ABANDONED_COST =
+  /\bcost: ([1-9]\d*) timed out request\(s\) charged \1 attempt\(s\) to their operation, 0 to _\.direct\s*$/m
+
 // Room for a report's access, location, mutex and thread-creation stacks.
 const RACE_REPORT_LINES = 200
 
@@ -11978,8 +12036,12 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentRequestsSurviveRegistration\b/m,
       /^\s*Passed \S*\.ConcurrencyTestModeTest\.ConcurrentTestModeRequests\b/m,
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentFeatures\b/m,
-      /^\s*Total tests: 6\b/m,
+      /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentAbandonedAttemptLeavesItsCallAlone\b/m,
+      /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentAbandonedAttemptIsChargedToItsOperation\b/m,
+      /^\s*Total tests: 8\b/m,
       /^\s*features: ran ([1-9]\d*) of \1\s*$/m,
+      ABANDONED_WRITES,
+      ABANDONED_COST,
     ],
   },
   {
@@ -12001,7 +12063,11 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /^--- PASS: TestConcurrentTestModeRequests /m,
       /^--- PASS: TestConcurrentStreams /m,
       /^--- PASS: TestConcurrentFeatures /m,
+      /^--- PASS: TestConcurrentAbandonedAttempt /m,
+      /^--- PASS: TestConcurrentAbandonedCost /m,
       /: features: ran ([1-9]\d*) of \1$/m,
+      ABANDONED_WRITES,
+      ABANDONED_COST,
     ],
     race: GO_RACE_REPORT,
   },
@@ -12019,8 +12085,10 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     },
     every: true,
     ran: [
-      /Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: .* in [\w.]*\.ConcurrencyTest$/m,
+      /Tests run: 8, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: .* in [\w.]*\.ConcurrencyTest$/m,
       /^features: ran ([1-9]\d*) of \1$/m,
+      ABANDONED_WRITES,
+      ABANDONED_COST,
     ],
   },
   {
@@ -12036,8 +12104,10 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     },
     every: true,
     ran: [
-      /<testsuite name="[^"]*ConcurrencyTest" tests="6" skipped="0" failures="0" errors="0"/,
+      /<testsuite name="[^"]*ConcurrencyTest" tests="8" skipped="0" failures="0" errors="0"/,
       /^\s*features: ran ([1-9]\d*) of \1$/m,
+      ABANDONED_WRITES,
+      ABANDONED_COST,
     ],
     report: (sdkroot) => {
       const dir = Path.join(sdkroot, 'build', 'test-results', 'test')
@@ -12122,8 +12192,10 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     },
     every: true,
     ran: [
-      /^concurrency: 5 check\(s\), 0 failed$/m,
+      /^concurrency: 7 check\(s\), 0 failed$/m,
       /^features: ran ([1-9]\d*) of \1$/m,
+      ABANDONED_WRITES,
+      ABANDONED_COST,
     ],
   },
   {
@@ -12152,12 +12224,16 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /\* test concurrent first requests buy one token and are each signed once \(/,
       /\* test concurrent first requests share one failed purchase \(/,
       /\* test the lock server outlives the application of the process that started it \(/,
+      /\* test concurrent: an abandoned attempt leaves its call alone \(/,
+      /\* test concurrent: an abandoned attempt is charged to its operation \(/,
       // ExUnit's trace prints a test's name and then what the test prints.
       /\bfeatures: ran ([1-9]\d*) of \1$/m,
       /\bsigning: signed ([1-9]\d*) of \1 requests, bought ([1-9]\d*) token\(s\) for \2 clients$/m,
       /\bpurchase: ([1-9]\d*) of \1 first requests shared 1 failed purchase\(s\)$/m,
       /\block: the server outlived its starter's application$/m,
-      exunitPassed('7'),
+      ABANDONED_WRITES,
+      ABANDONED_COST,
+      exunitPassed('9'),
     ],
   },
   {
@@ -12180,7 +12256,9 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /Test Case '[^']*testConcurrentFeaturesCountEachRequestOnce[^']*' passed/,
       /Test Case '[^']*testConcurrentTestModeRequestsSucceed[^']*' passed/,
       /^features: ran ([1-9]\d*) of \1$/m,
-      /Executed 5 tests, with 0 failures/,
+      ABANDONED_WRITES,
+      ABANDONED_COST,
+      /Executed 7 tests, with 0 failures/,
     ],
   },
   OCAML_CONCURRENCY_LANE,
@@ -13264,6 +13342,8 @@ describe('the feature suite runs from a generated SDK', () => {
       }
       strictEqual(tapRan(ran.out, 'abort'), FEATURE_SUITE_ABORT_TESTS,
         lane.target + ': not every abort test ran in the generated feature suite:\n' + tail(ran.out))
+      ok(ABANDONED_COST.test(ran.out), lane.target +
+        ': no timed out request was charged to its operation:\n' + tail(ran.out))
       strictEqual(tapRan(ran.out, 'action-keys'), FEATURE_SUITE_ACTION_KEY_TESTS,
         lane.target + ': not every action-key test ran in the generated feature suite:\n' +
         tail(ran.out))
