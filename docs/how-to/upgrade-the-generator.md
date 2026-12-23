@@ -910,10 +910,11 @@ the tool's error text with `<NAME>_APIKEY is not set.` on a line of its
 own. Where a scheme takes two, the line names each that is unset. With the
 variables set, on any other status, and for an API whose scheme takes no
 option from the caller, neither adds anything. For an API whose primary
-scheme signs each request, neither adds anything. Where the project
-requires its credential, a client with a variable unset is refused before
-any request, and the line follows that refusal: the CLI prints it after
-the SDK's error, and the MCP server logs it after the error and exits. A
+scheme signs each request, neither adds anything after a `401` or `403`.
+Where the project requires its credential, a client with a variable unset
+is refused before any request, and the line follows that refusal: the CLI
+prints it after the SDK's error, and the MCP server logs it after the
+error and exits. Until 5.1.0 neither did where the primary scheme signs. A
 script that reads the error output of the CLI gets the line after the
 error. The `py-data` package's `data()` passes an operation's error on as
 the SDK made it, so it shows the ending with no change of its own. The
@@ -5107,6 +5108,23 @@ requires, as
 [Call an action by what its own route takes](#call-an-action-by-what-its-own-route-takes)
 describes.
 
+Three things change in a running client. The `paging` feature asks
+for a followed link's path as the server wrote it, and a link can no longer
+name another host, as
+[Expect a followed link's path as the server wrote it](#expect-a-followed-links-path-as-the-server-wrote-it)
+describes. The `proxy` feature finds the proxy the environment names, as
+[Read the proxy from the environment in every target](#read-the-proxy-from-the-environment-in-every-target)
+describes. A list option set to an empty list names nothing, as
+[Expect an empty `methods` or `ops` list to name none](#expect-an-empty-methods-or-ops-list-to-name-none)
+describes.
+
+Your model can now replace any default of a bundled feature: read
+[Change a feature's defaults in your own model](#change-a-features-defaults-in-your-own-model)
+if it sets one already. The other parts cover the README, the REFERENCE, the
+tests that generation writes, the `logger` option in `zig`, and what `go-cli`
+and `go-mcp` print. None of them asks for a change to the code that calls the
+SDK.
+
 ### Pass an upload its own parts
 
 A create whose body is a form or a multipart one took every field of its
@@ -5338,6 +5356,21 @@ six passed without reading the file. Each example now has a record under the
 values it passes, and in all seven a file example that ends in a `404` fails
 the test. If a component of your own writes a file example, let it pass the
 values that the generated example passes.
+
+### Expect `go-cli` and `go-mcp` to name an unset variable where your scheme signs
+
+This affects a project that sets `main.kit.config.auth.required` and whose
+primary scheme signs each request. While a credential variable is unset, its
+`go-cli` and `go-mcp` exit with the SDK's `auth_required` error. They now add
+the line that they add under any other scheme, such as
+`ACME_SECRET is not set`, and the README of each describes it. The error
+itself does not change. A script that reads the error output gets one more
+line.
+
+In a project that requires its credential and has the `secrets` feature on by
+default, a client is made without those variables. Under a scheme that does
+not sign, the README of each said that the client is refused. It now
+describes the line that follows a `401` or `403`, which is what you get.
 
 ### Read the proxy from the environment in every target
 
