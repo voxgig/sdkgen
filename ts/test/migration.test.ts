@@ -20,7 +20,9 @@ describe('the option migration page', () => {
     if (UPDATE) {
       Fs.writeFileSync(PAGE, page)
     }
-    strictEqual(Fs.existsSync(PAGE) ? Fs.readFileSync(PAGE, 'utf8') : '', page,
+    const committed = Fs.existsSync(PAGE) ?
+      Fs.readFileSync(PAGE, 'utf8').replace(/\r\n/g, '\n') : ''
+    strictEqual(committed, page,
       'docs/reference/option-migration.md differs from the option records: ' +
       'run `npm run migration-update` in ts/')
   })
