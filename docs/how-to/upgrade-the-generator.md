@@ -5102,6 +5102,10 @@ A header or a cookie that an operation declares is an argument of the typed
 call too, and a required one is required. A `ts` call that leaves one out
 compiles only with a control argument beside it: read
 [Pass a header or a cookie as an argument](#pass-a-header-or-a-cookie-as-an-argument).
+A `ts` call that selects an action no longer passes what the plain call
+requires, as
+[Call an action by what its own route takes](#call-an-action-by-what-its-own-route-takes)
+describes.
 
 ### Pass an upload its own parts
 
@@ -5236,6 +5240,27 @@ fields of the record, one that the body names too is now of any type: `*any` in
 In `py`, a type checker asks the data of a call for each header that its
 operation requires, even where the control argument holds the header. Pass it
 as the argument.
+
+### Call an action by what its own route takes
+
+An operation that has actions beside its plain route had one `ts` type for the
+plain call and for every action. A call that selected an action had to pass
+what the plain call requires, although its own route does not take it. The call
+now passes what the route of its action requires:
+
+```ts
+await client.Job().create({ box_id, $action: 'launch' })
+```
+
+The operation takes either of two types. `JobCreateData` is the type of the
+plain call and does not change, so an action given as a variable, a member of
+your own, and an interface that extends the type compile as before.
+`JobCreateAction` is new, and is a union with one type for each action, which
+holds the parameters, the headers and the body members of that action.
+
+The `validate` feature still checks the call of an action against the plain
+operation. With it on, a call that leaves out what the plain call requires is
+refused before it is sent, as it was.
 
 ## Constructors in Go, Rust, Zig and C return an error
 

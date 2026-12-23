@@ -569,6 +569,31 @@ function matchBodyItems(ent, opname) {
         in: 'body',
     }));
 }
+// The shape of each action of an op with a plain route beside them. The model names an
+// action's body and says neither its types nor what it requires: a record field of the
+// same name types the record alone.
+function actionShapes(ent, opname) {
+    const op = ent?.op?.[opname];
+    if (opNeedsAction(op)) {
+        return [];
+    }
+    const fields = ent?.fields ? (0, jostraca_1.each)(ent.fields) : [];
+    const own = new Map(fields.map((f) => [f.n, f]));
+    return [...new Set(opActions(op).map((a) => a.action))].map((action) => {
+        const points = (0, jostraca_1.each)(op.points).filter((pt) => action === String(pt?.q?.['$action']));
+        const body = new Map(points.flatMap((pt) => 'Data' === OP_SUFFIX[opname] ?
+            [...declaredFields(pt, fields) ?? []] :
+            (matchBodyFields(opname, pt) ?? []).map((name) => [name, own.get(name)])));
+        const sent = [...body]
+            .filter(([_name, field]) => null == field || (false !== field.a && fieldInOp(field, opname)))
+            .map(([name]) => ({ name, type: ANY, optional: true, in: 'body' }));
+        return {
+            action,
+            items: [sent, carriedItems(points)].reduce(withMore, mergeParams(points, true).map(paramItem)),
+            raw: 'Data' === OP_SUFFIX[opname] && points.some((pt) => 'raw' === pt?.rb?.kind),
+        };
+    });
+}
 // A body the definition does not name assumes the record's fields, none of them
 // required. Nor does the model say what an action's body requires.
 function bodyMembers(pt, opname, fields) {
@@ -640,6 +665,7 @@ function opTypeShape(ent, opname) {
             carriedItems(selectablePoints(ent?.op?.[opname])),
         ].reduce(withMore, shape.fromParams ? items : items.map((it) => eitherType(it, body))),
         fromParams: shape.fromParams,
+        actions: actionShapes(ent, opname),
     };
 }
 function withMore(items, more) {

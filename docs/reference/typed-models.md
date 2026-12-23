@@ -107,6 +107,16 @@ the result.
      member. One marked `default` is a header of `main.kit.config.headers`,
      and is optional. The runtime sends the argument in place of a header of
      that name from anywhere else.
+   - **An action beside a plain route takes its own** — `opTypeShape` also
+     returns `actions`, the shape of each action of such an op: the params,
+     headers and cookies of that action's points as they require them, and the
+     names of their body, each optional and of any type. ts writes them as a
+     union on `$action`, `<Name><Op>Action`, which the op's argument takes in
+     place of the plain type. The plain type keeps its index signature and an
+     optional `$action` of any string, so a call that types its action as a
+     string still fits it. An op made of actions alone has one type, whose
+     members are required only where every action requires them. No other
+     target types an action's call.
    - **Collision handling** — two entity names whose PascalCase forms
      meet once case is ignored never reach an emitter: generation renames
      one of them on the model first (see
@@ -165,7 +175,7 @@ per-language decision:
 
 | Tier | Targets | What you get |
 | --- | --- | --- |
-| Enforced | ts, py | Types on real op signatures (`load(reqmatch?: <Name>LoadMatch): Promise<<Name>>`; TypedDict annotations), and on the match (`match()` in ts, `match_get`/`match_set` in py). ts also binds the generic base `<Sdk>EntityBase<D>`. |
+| Enforced | ts, py | Types on real op signatures (`load(reqmatch?: <Name>LoadMatch): Promise<<Name>>`; TypedDict annotations), and on the match (`match()` in ts, `match_get`/`match_set` in py). ts also binds the generic base `<Sdk>EntityBase<D>`, and admits a call without a required header where it passes the control argument, whose `headers` can hold one. |
 | Additive wrappers | go | Untyped `Load(map[string]any)` kept (go-cli/go-mcp dispatch through it); typed `LoadTyped`/`DataTyped`/`MatchTyped` wrappers convert at the boundary. |
 | Annotations | js (JSDoc + shipped `jsconfig.json`), php (PHPDoc), rb (YARD), lua (LuaLS; the types module is `require`d by the main module), elixir (`@spec` on ops referencing the Types aliases) | Tooling-visible types; permissive native signatures. |
 | Documentary | csharp, java, kotlin, scala, swift, dart, rust, c, cpp | Compilable reference records/structs mirroring the shapes; ops stay on the loose runtime type. dart additionally generates `fromMap`/`toMap`. |

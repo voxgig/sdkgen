@@ -79,6 +79,11 @@ declare function opParams(op: any): any[];
 declare function opTypeParams(op: any): any[];
 declare function bodyFieldNames(pt: any, fields: any[]): string[];
 declare function matchBodyFields(opname: string, pt: any): string[] | undefined;
+type ActionShape = {
+    action: string;
+    items: OpShapeItem[];
+    raw: boolean;
+};
 declare function opRequestShape(ent: any, opname: string): {
     items: OpShapeItem[];
     fromParams: boolean;
@@ -86,6 +91,7 @@ declare function opRequestShape(ent: any, opname: string): {
 declare function opTypeShape(ent: any, opname: string): {
     items: OpShapeItem[];
     fromParams: boolean;
+    actions: ActionShape[];
 };
 declare function withMore(items: OpShapeItem[], more: OpShapeItem[]): OpShapeItem[];
 declare function pointRequestShape(ent: any, opname: string, pt: any): {

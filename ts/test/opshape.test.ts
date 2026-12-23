@@ -1960,3 +1960,67 @@ describe('a header or a cookie argument', () => {
     deepStrictEqual(taken(applyFacts(model)), ['x_client', 'idempotency_key'])
   })
 })
+
+
+describe('an action beside a plain route', () => {
+
+  const param = (n: string, r = true) => ({ n, t: '`$STRING`', r, k: 'param' })
+  const act = (action: string, args: any = {}, more: any = {}) =>
+    ({ m: 'POST', o: '/boxes/{box_id}/jobs/' + action, co: {}, q: { $action: action }, g: args, ...more })
+
+  function job(opname: string, ...points: any[]): any {
+    return {
+      Name: 'Job', name: 'job',
+      fields: {
+        name: { n: 'name', t: '`$STRING`', r: true },
+        note: { n: 'note', t: '`$STRING`', r: false },
+        kept: { n: 'kept', t: '`$STRING`', r: false, op: { create: { active: false } } },
+      },
+      op: { [opname]: { name: opname, points } },
+    }
+  }
+  const box = param('box_id')
+  const plain = { m: 'POST', o: '/boxes/{box_id}/jobs', co: {}, g: { params: [box] }, bf: ['name', 'note'] }
+  const members = (shape: any) => [shape.action, ...shape.items.map((it: any) => it.name + (it.optional ? '?' : ''))]
+
+  test('takes what its own route does, and nothing the plain one requires', () => {
+    const { items, actions } = opTypeShape(job('create', plain,
+      act('schedule', { params: [box], header: [{ n: 'idempotency_key', or: 'Idempotency-Key', t: '`$STRING`', r: true }] },
+        { bf: ['note', 'when', 'kept'] }),
+      act('launch', { params: [box] })), 'create')
+    deepStrictEqual(items.map((it: any) => it.name), ['box_id', 'name', 'note'])
+    deepStrictEqual(actions.map(members),
+      [['launch', 'box_id'], ['schedule', 'box_id', 'note?', 'when?', 'idempotency_key']])
+    // The record's type of a name an action's body has is the record's alone.
+    deepStrictEqual(actions[1].items.filter((it: any) => 'note' === it.name).map((it: any) => it.type), ['`$ANY`'])
+  })
+
+  test('with several routes requires what each of them does', () => {
+    const { actions } = opTypeShape(job('create', plain,
+      act('launch', { params: [box] }), act('launch', { params: [box, param('zone')] })), 'create')
+    deepStrictEqual(actions.map(members), [['launch', 'box_id', 'zone?']])
+  })
+
+  test('takes the parts and the raw bytes its body does', () => {
+    const { actions } = opTypeShape(job('create', plain,
+      act('attach', { params: [box] }, { rb: { kind: 'multipart', media: 'multipart/form-data', fields: [{ name: 'photo-file', binary: true }] } }),
+      act('import', {}, { rb: { kind: 'raw', media: 'application/octet-stream', binary: true } })), 'create')
+    deepStrictEqual(actions.map((shape: any) => [...members(shape), shape.raw]),
+      [['attach', 'box_id', 'photo-file?', false], ['import', true]])
+  })
+
+  test('of a read takes its own parameters and the body it sends', () => {
+    const { actions } = opTypeShape(job('load',
+      { m: 'GET', o: '/boxes/{box_id}/jobs/{id}', co: {}, g: { params: [box, param('id')] } },
+      act('schema', { params: [box], query: [{ ...param('verbose', false), k: 'query' }] }, { m: 'GET' }),
+      act('search', { params: [box] }, { bf: ['name', 'since'] })), 'load')
+    deepStrictEqual(actions.map(members),
+      [['schema', 'box_id', 'verbose?'], ['search', 'box_id', 'name?', 'since?']])
+  })
+
+  test('has no shape of its own in an op of actions alone, which one type fits already', () => {
+    deepStrictEqual(opTypeShape(job('create', act('launch', { params: [box] })), 'create').actions, [])
+    deepStrictEqual(opTypeShape(job('create', plain), 'create').actions, [])
+    deepStrictEqual(opTypeShape(job('create'), 'load').actions, [])
+  })
+})

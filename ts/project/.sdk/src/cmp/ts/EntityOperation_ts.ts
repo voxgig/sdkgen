@@ -8,7 +8,7 @@ import {
 
 import { jsonify } from '@voxgig/struct'
 
-import { jsQuote } from './Language_ts'
+import { jsQuote, tsRequestTypes } from './Language_ts'
 
 import { formatJSONSrc, formatJson } from './utility_ts'
 
@@ -28,6 +28,7 @@ const EntityOperation = cmp(function Operation(props: any) {
 
   const cls = entityClassName(entity, entityCollection(model))
   const typeName = opTypeName(entity.Name, opname)
+  const argType = tsRequestTypes(entity, opname, entityCollection(model)).join(' | ')
   const arg = 'Match' === OP_SUFFIX[opname] ? 'reqmatch' : 'reqdata'
   const answer = `Promise<${cls}${'list' === opname ? '[]' : ''}>`
   const carried = opTypeShape(entity, opname).items
@@ -44,6 +45,7 @@ const EntityOperation = cmp(function Operation(props: any) {
       ...entrep,
       SdkName: model.const.Name,
       EntityName: entity.Name,
+      [opTypeName('EntityName', opname)]: '' === carried ? argType : 'any',
       entityname: entity.name,
 
       // The CLASS token. Operations resolve to the entity instance, so their
@@ -56,7 +58,7 @@ const EntityOperation = cmp(function Operation(props: any) {
       '#CallHeaders': ({ indent }: any) => '' === carried ? undefined :
         Content({ indent }, `// The headers of the call's own control argument may hold what it requires.
 ${opname}(this: any, ${arg}: ${uncarried} | undefined, ctrl: Control): ${answer}
-${opname}(this: any, ${arg}?: ${typeName}, ctrl?: Control): ${answer}
+${opname}(this: any, ${arg}?: ${argType}, ctrl?: Control): ${answer}
 `),
 
       "['POINTS']": formatJson(entop.points, { margin: 6 }).trim(),

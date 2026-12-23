@@ -668,6 +668,37 @@ function matchBodyItems(ent: any, opname: string): OpShapeItem[] {
 }
 
 
+// What a call of one action takes; `raw` where its body is the caller's own bytes.
+type ActionShape = { action: string, items: OpShapeItem[], raw: boolean }
+
+// The shape of each action of an op with a plain route beside them. The model names an
+// action's body and says neither its types nor what it requires: a record field of the
+// same name types the record alone.
+function actionShapes(ent: any, opname: string): ActionShape[] {
+  const op = ent?.op?.[opname]
+  if (opNeedsAction(op)) {
+    return []
+  }
+  const fields = ent?.fields ? each(ent.fields) : []
+  const own = new Map(fields.map((f: any) => [f.n, f]))
+
+  return [...new Set(opActions(op).map((a) => a.action))].map((action) => {
+    const points = each(op.points).filter((pt: any) => action === String(pt?.q?.['$action']))
+    const body = new Map(points.flatMap((pt: any) => 'Data' === OP_SUFFIX[opname] ?
+      [...declaredFields(pt, fields) ?? []] :
+      (matchBodyFields(opname, pt) ?? []).map((name) => [name, own.get(name)] as [string, any])))
+    const sent = [...body]
+      .filter(([_name, field]) => null == field || (false !== field.a && fieldInOp(field, opname)))
+      .map(([name]) => ({ name, type: ANY, optional: true, in: 'body' as const }))
+    return {
+      action,
+      items: [sent, carriedItems(points)].reduce(withMore, mergeParams(points, true).map(paramItem)),
+      raw: 'Data' === OP_SUFFIX[opname] && points.some((pt: any) => 'raw' === pt?.rb?.kind),
+    }
+  })
+}
+
+
 type BodyMember = { field?: any, required: boolean, assumed: boolean }
 
 
@@ -742,7 +773,7 @@ function opRequestShape(ent: any, opname: string):
 // each as every route decides it, then what else a route takes, so an added
 // member never moves one a positional initializer sets.
 function opTypeShape(ent: any, opname: string):
-  { items: OpShapeItem[], fromParams: boolean } {
+  { items: OpShapeItem[], fromParams: boolean, actions: ActionShape[] } {
   const typed = requestShape(ent, opname, opTypeParams)
   const shape = opRequestShape(ent, opname)
   const param: Record<string, OpShapeItem> = Object.create(null)
@@ -756,6 +787,7 @@ function opTypeShape(ent: any, opname: string):
       carriedItems(selectablePoints(ent?.op?.[opname])),
     ].reduce(withMore, shape.fromParams ? items : items.map((it: OpShapeItem) => eitherType(it, body))),
     fromParams: shape.fromParams,
+    actions: actionShapes(ent, opname),
   }
 }
 

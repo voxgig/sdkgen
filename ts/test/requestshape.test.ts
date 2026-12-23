@@ -196,9 +196,10 @@ const CALLS = `
 import { RequestsSDK } from './RequestsSDK'
 import type { Control } from './types'
 import type {
-  ItemCreateData, SessionCreateData, SnapshotCreateData, SpanQueryLoadMatch, ThingCreateData, ThingListMatch,
-  TraceListMatch, TranscriptCreateData,
+  ItemCreateData, JobCreateAction, JobCreateData, JobLoadMatch, SessionCreateData, SnapshotCreateData,
+  SpanQueryLoadMatch, ThingCreateData, ThingListMatch, TraceListMatch, TranscriptCreateData,
 } from './RequestsTypes'
+import { JobEntity } from './entity/JobEntity'
 import { ThingEntity } from './entity/ThingEntity'
 
 export async function multipart(client: RequestsSDK, file: string, data: ItemCreateData) {
@@ -263,9 +264,44 @@ export async function carried(client: RequestsSDK, thing: ThingCreateData, match
   await client.Thing().load({ id: 'i1', x_api_key: 'k1' })
 }
 
+// An action takes what its own route requires, not what the plain call does.
+export async function actions(client: RequestsSDK, action: string, job: JobCreateData, match: JobLoadMatch) {
+  await client.Job().create({ box_id: 'b1', $action: 'launch' })
+  await client.Job().create({ box_id: 'b1', $action: 'schedule', idempotency_key: 'k1', when: 'noon', dry: true })
+  await client.Job().load({ box_id: 'b1', $action: 'schema' })
+  const launch: JobCreateAction = { $action: 'launch', box_id: 'b1' }
+  await client.Job().create(launch)
+  await client.Job().create({ box_id: 'b1', name: 'n', $action: action })
+  await client.Job().create({ box_id: 'b1', name: 'n', $action: 'launch', priority: { level: 5 } })
+  await client.Job().create({ ...job, $action: action })
+  await client.Thing().create({ $action: 'archive', id: 'i1' })
+  await client.Thing().create({ id: 'i1', name: 'n', $action: action })
+  await client.Job().create(job)
+  await client.Job().load(match)
+  // @ts-expect-error the plain create requires name
+  await client.Job().create({ box_id: 'b1' })
+  // @ts-expect-error so does one whose action the definition does not have
+  await client.Job().create({ box_id: 'b1', $action: 'lunch' })
+  // @ts-expect-error the action's own route requires box_id
+  await client.Job().create({ $action: 'launch' })
+  // @ts-expect-error and this one's the header
+  await client.Job().create({ box_id: 'b1', $action: 'schedule' })
+  // @ts-expect-error the plain load requires id
+  await client.Job().load({ box_id: 'b1' })
+}
+
 export class OwnThing extends ThingEntity {
   async create(this: any, reqdata?: ThingCreateData): Promise<ThingEntity> {
     return super.create(reqdata)
+  }
+}
+
+interface Labelled extends JobCreateData { label: string }
+
+export class OwnJob extends JobEntity {
+  async create(this: any, reqdata?: JobCreateData): Promise<JobEntity> {
+    const data: Parameters<JobEntity['create']>[0] = reqdata
+    return super.create({ ...data, label: data?.name } as Labelled)
   }
 }
 

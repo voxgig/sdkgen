@@ -736,7 +736,9 @@ The typed-model subsystem (full picture:
   says where it goes (`in`), and the last two the name they have there
   (`wire`). Where `opRequestShape` gives the entity's
   fields because the own route declares no parameter, the type keeps those
-  fields.
+  fields. `actions` holds the shape of each action of an op that has a plain
+  route beside them: its name (`action`), its `items`, and whether its body is
+  raw bytes (`raw`).
 - **`entityMatchItems(ent) → { name, types }[]`** — what an entity's match
   holds: each active field of its record, then each path parameter of its
   active points, with every type the name is given.
