@@ -6471,7 +6471,11 @@ const OCAML_NO_FIELD = (field: string) =>
   new RegExp('(This expression has type ' + OCAML_NAME('[\\w.]+') + '\\s+There is no field ' +
     OCAML_NAME(field) + '|Unbound record field ' + OCAML_NAME(field) + ')')
 
-const SWIFT_SETTER = /error: cannot assign to property: '?options'? setter is inaccessible/
+// The Linux toolchain colours a diagnostic's words even where its output is
+// piped, so the patterns read through the escapes.
+const SWIFT_ESC = '(?:\\x1b\\[[0-9;]*m)*'
+const SWIFT_SETTER_SAID = "cannot assign to property: '?options'? setter is inaccessible"
+const SWIFT_SETTER = new RegExp('error: ' + SWIFT_ESC + SWIFT_SETTER_SAID)
 
 const CLOSED_OPTIONS_LANES: ClosedOptionsLane[] = [
   {
@@ -6600,7 +6604,8 @@ const CLOSED_OPTIONS_LANES: ClosedOptionsLane[] = [
         }),
       }
     },
-    other: new RegExp('\\.swift:\\d+:\\d+: error: (?!' + SWIFT_SETTER.source.replace(/^error: /, '') + ')'),
+    other: new RegExp('\\.swift:\\d+:\\d+: ' + SWIFT_ESC + 'error: ' + SWIFT_ESC +
+      '(?!\\x1b|' + SWIFT_SETTER_SAID + ')'),
   },
 ]
 
@@ -9607,7 +9612,11 @@ const CREDNAME_LANES: CredNameLane[] = [
         name: 'the pipeline suite',
         cmd: () => swiftTest('PipelineTest/testPrepareAuth'),
         pinned: true,
-        ran: /Executed [1-9]\d* tests?, with 0 failures/,
+        // The HTTP Basic case skips, naming why, where the first scheme is not Basic.
+        ran: new RegExp('Executed [1-9]\\d* tests?, with 0 failures|^(?=[\\s\\S]*Executed ([2-9]|[1-9]\\d+) ' +
+          'tests, with 1 test skipped and 0 failures)(?=[\\s\\S]*PipelineTest[. ]' +
+          "testPrepareAuthBasicSendsTheUserWithABlankPassword\\]? : Test skipped - this SDK's first " +
+          'scheme is not HTTP Basic)'),
       },
       {
         name: 'the corpus prepareAuth section',
