@@ -419,6 +419,11 @@ describe('generate', () => {
     ok(/`voxgig-sdkgen target add ts`/.test(untested), untested)
     ok(!/go-cli/.test(untested), 'a consumer needs no test feature: ' + untested)
 
+    const uncarried = await refused('main: kit: target: go: feature: carries: log: true')
+    ok(/Target "go" is an SDK whose `feature.carries` leaves out the `test` feature/.test(uncarried),
+      uncarried)
+    ok(!/"ts"|go-cli/.test(uncarried), 'a target that carries test is not named: ' + uncarried)
+
     const entityless = await refused('main: kit: target: ts: phase: entity: active: false')
     ok(/Target "ts" is an SDK with its entity phase off/.test(entityless), entityless)
     ok(!/"go"|go-cli/.test(entityless), entityless)

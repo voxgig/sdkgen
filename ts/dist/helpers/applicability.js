@@ -4,6 +4,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.TAGS = void 0;
+exports.carries = carries;
 exports.featureApplies = featureApplies;
 exports.providedBy = providedBy;
 exports.shippedOption = shippedOption;
@@ -28,8 +29,24 @@ function tags(val) {
     // A number is the version of what the tag names, as `option: 5`.
     return Object.keys(val).filter((name) => true === val[name] || 'number' === typeof val[name]);
 }
+// A feature named true makes the map the whole list; one named false is out.
+function carries(target, feature) {
+    const map = target?.feature?.carries;
+    if (null == map || 'object' !== typeof map) {
+        return true;
+    }
+    const names = [feature?.name, feature?.origname]
+        .filter((n) => 'string' === typeof n && '' !== n);
+    if (names.some((n) => false === map[n])) {
+        return false;
+    }
+    return 0 === tags(map).length || names.some((n) => true === map[n]);
+}
 // Does this feature apply to this target?
 function featureApplies(feature, target) {
+    if (!carries(target, feature)) {
+        return false;
+    }
     const needs = tags(feature && feature.needs);
     if (0 === needs.length) {
         return true;

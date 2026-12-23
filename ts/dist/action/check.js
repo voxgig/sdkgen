@@ -13,6 +13,7 @@ const facts_1 = require("../helpers/facts");
 const semver_1 = require("../helpers/semver");
 const shipped_1 = require("../helpers/shipped");
 const targetguard_1 = require("../helpers/targetguard");
+const node_fs_1 = __importDefault(require("node:fs"));
 const node_path_1 = __importDefault(require("node:path"));
 const types_1 = require("../types");
 const utility_1 = require("../utility");
@@ -109,6 +110,10 @@ function checkItems(fs, sdk, manifest) {
     // The bundled scaffold ships inside this generator, so no other release reads it.
     const self = node_path_1.default.resolve(sdk) === node_path_1.default.resolve((0, shipped_2.scaffoldFolder)());
     const range = manifest?.engines?.sdkgen ?? (self ? shipped_1.SDKGEN_VERSION : undefined);
+    const features = Array.from(new Set([
+        ...(0, definition_1.definitionNames)(fs, sdk, 'feature'),
+        ...(0, definition_1.definitionNames)(node_fs_1.default, (0, shipped_2.scaffoldFolder)(), 'feature'),
+    ]));
     for (const kind of Object.keys(kind_1.KINDS).sort()) {
         const claimed = claims(manifest?.provides, kind);
         const ondisk = (0, definition_1.definitionNames)(fs, sdk, kind);
@@ -123,6 +128,7 @@ function checkItems(fs, sdk, manifest) {
                 tier: manifest?.parity?.[name],
                 range,
                 self,
+                features,
             }));
         }
     }
@@ -231,6 +237,14 @@ function checkDefinition(fs, kind, name, file, pkg) {
                 'reads another release\'s table. Port the target to the table of sdkgen ' +
                 optioncontract_1.OPTION_CONTRACT + ', declare `provides: { option: ' + optioncontract_1.OPTION_CONTRACT + ' }`, and raise ' +
                 'the manifest\'s `engines.sdkgen` to `>=' + optioncontract_1.OPTION_CONTRACT + '.0.0`'));
+        }
+        const carried = Object.keys(declared?.feature?.carries ?? {});
+        const stray = null == pkg?.features ? [] :
+            carried.filter((f) => !pkg.features?.includes(f));
+        if (0 < stray.length) {
+            found.push(at('warn', 'target-carries-unknown', 'names feature(s) in `feature.carries` that neither this package nor sdkgen ' +
+                'defines: ' + stray.join(', ') + ' (a name with a typo leaves that feature out of ' +
+                'this target)'));
         }
         if (0 === unified.errors.length && null != declared) {
             found.push(...checkTargetSurface(unified.model, name, pkg, at));

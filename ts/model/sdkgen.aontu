@@ -144,6 +144,10 @@ main: kit: target: &: {
     trim: *true | boolean
 
     fullset: *[] | [&: string]
+
+    # The features the target carries, named only by one that lacks some:
+    # unset, it carries every feature.
+    carries: &: boolean
   }
 
   output: {
