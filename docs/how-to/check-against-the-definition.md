@@ -21,7 +21,7 @@ mock transport, and checks these against the definition:
 | Headers | a header parameter the test passes does not arrive as a header under the definition's name. The credential check owns the header the security scheme names and the header the SDK's own credential goes in, and the SDK sets the content type from the body it sends |
 | Cookies | a cookie parameter the test passes does not arrive in the `Cookie` header as `name=value`, percent-encoded, beside the cookies the client's own headers send |
 | Body | a header, cookie or query parameter the test passes to a create or update, whose name the JSON request body declares too, does not also arrive in the body with the value the test passed. The call has one value for the name, and the SDK sends it in both places only when the JSON request body declares it and it is not read-only, so a property the body marks read-only is not checked. The [model reference](../reference/model.md#api-model-attributes) gives the rule |
-| Credential | the request lacks the credential the security scheme names: an HTTP Basic pair with the key as the user, a bearer token, or an API key in its header, query or cookie. A generated SDK sends one credential, under the scheme its placement meets: the scheme apidef chose, unless `main.kit.config.auth` moves the credential to where one of the operation's other schemes puts it, as for a definition that lists a cookie first and a bearer token beside it. An operation secured only by another scheme is not checked for one |
+| Credential | the request lacks the credential the security scheme names: an HTTP Basic pair with the key as the user, a bearer token, or an API key in its header, query or cookie. A scheme that only your guide declares is checked as the model describes it. A generated SDK sends one credential, under the scheme its placement meets: the scheme apidef chose, unless `main.kit.config.auth` moves the credential to where one of the operation's other schemes puts it, as for a definition that lists a cookie first and a bearer token beside it. An operation secured only by another scheme is not checked for one |
 | Response | the SDK reads a different number of records, or a different record, than the definition's response example holds |
 
 An operation that answers a file is refused by its plain method, so its
@@ -31,7 +31,8 @@ The route, the query and the credential are checked as for any other
 operation. In place of the response check, the bytes must arrive as the
 mock answered them, or leave as the test gave them. The handle's calls take
 no argument of the endpoint, so the test gives each query parameter as a
-default in the client's `params` option.
+default in the client's `params` option, and each header and cookie in the
+call's own `headers`.
 
 The response check compares only what the example proves. A list compares
 the body when it is an array, or the one list of objects in a page, whose
@@ -82,7 +83,9 @@ The reason prints with the skip, so the exception stays visible.
 ## Where the checks come from
 
 The generator reads the resolved API definition that apidef publishes during
-the model build, never the model (`definitionPlan`, pinned by
-`ts/test/definition.test.ts`). Only the ts and js targets generate the suite,
+the model build, not the model (`definitionPlan`, pinned by
+`ts/test/definition.test.ts`). The one exception is a security scheme that
+only your guide declares, which the definition does not hold. Only the ts and
+js targets generate the suite,
 the same two that carry the live suite described in
 [Run a generated SDK's live suite](./run-a-live-suite.md).

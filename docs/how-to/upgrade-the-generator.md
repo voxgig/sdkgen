@@ -5084,6 +5084,25 @@ before it validates holds its code, the path and the words that follow:
 returns in `go` holds `Code`, `At` and `Text`, where it held `Entry`, `At`
 and `Moved`.
 
+## Upgrade to 5.1.0
+
+### Expect the definition suite to check two more kinds of operation
+
+In `ts` and `js`, `test/definition.test.*` holds each operation to the API
+definition, as
+[How to check a generated SDK against its API definition](check-against-the-definition.md)
+describes. It now covers two kinds of operation that it did not:
+
+- **An operation whose security scheme only your guide declares.** The suite
+  expected no credential there, so nothing checked that the SDK sent one. It
+  now checks the credential as your model describes it, and can find a key
+  that goes out in the wrong place.
+- **A file whose endpoint takes a header or a cookie.** The suite reads and
+  writes a file through the entity's `binary(slot)` handle, and it left the
+  header out of the handle's call, so the test failed with `header parameter
+  not sent as a header`. It now gives each header and cookie to the call. If
+  your `test/sdk-test-control.json` skips such an operation, remove the skip.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

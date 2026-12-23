@@ -604,6 +604,39 @@ describe('definitionPlan', () => {
     deepStrictEqual(plan({ auth: { in: 'query', name: 'token' } }), [[{ in: 'cookie', name: 'hanko' }]])
   })
 
+  // A definition that declares no scheme: the guide declares one and states what
+  // each operation needs, so only the model describes it.
+  test('a scheme the guide declares is checked as the model describes it', () => {
+    const def = { ...DEF, security: undefined, components: {}, paths: {
+      '/models': { get: { security: [{ guided: [] }],
+        responses: { '200': { content: { 'application/json': { example: [] } } } } } },
+      '/health': { get: { security: [],
+        responses: { '200': { content: { 'application/json': { example: [] } } } } } },
+    } }
+    const auth = (security: any, config: any = {}) => {
+      const list = (o: string) => ({ list: { points: [{ m: 'GET', o }] } })
+      const plan = definitionPlan({ model: { main: { kit: { info: { security }, config, entity: {
+        model: { name: 'model', id: { field: 'id' }, op: list('/models') },
+        health: { name: 'health', id: { field: 'id' }, op: list('/health') },
+      } } } }, meta: { apidef: {
+        operation: (m: string, o: string) => operationFacts(def, { m, o }),
+      } } })
+      return Object.fromEntries(plan.map((p: any) => [p.entity, p.auth]))
+    }
+    const key = { scheme: 'guided', type: 'apiKey', in: 'header', name: 'X-Api-Key', prefix: '' }
+    const http = { scheme: 'guided', type: 'http', in: 'header', name: 'Authorization' }
+    deepStrictEqual(auth(key), { model: [[{ in: 'header', name: 'x-api-key' }]], health: [] })
+    deepStrictEqual(auth({ ...http, prefix: 'Bearer' }),
+      { model: [[{ in: 'header', name: 'authorization', scheme: 'bearer' }]], health: [] })
+    deepStrictEqual(auth({ ...http, prefix: 'Basic' }),
+      { model: [[{ in: 'header', name: 'authorization', scheme: 'basic' }]], health: [] })
+    deepStrictEqual(auth({ scheme: 'guided', type: 'hmac', hmac: {} }), { model: null, health: [] })
+    // An alternative the project sends in place of the primary.
+    const other = { scheme: 'other', type: 'apiKey', in: 'query', name: 'key', prefix: '' }
+    deepStrictEqual(auth({ ...other, alternatives: [[key]] },
+      { auth: { in: 'header', name: 'X-Api-Key' } }), { model: [[{ in: 'header', name: 'x-api-key' }]], health: [] })
+  })
+
   // GitHub writes the example of its page of deployment rule apps as a list
   // of the page's parts, where the schema is an object.
   test('an example that contradicts its schema is no sample', () => {
@@ -969,6 +1002,7 @@ const THUMB = (m: string, extra: any = {}) => MEDIA_POINT(m, '/cats/{cat_id}/thu
   { q: { $action: 'thumb', exist: ['id'] }, ...extra })
 
 // The cat's own bytes on its load, and a thumb slot read, at a size, and written.
+// The read takes a header and a cookie of its own.
 const BYTES_MODEL: any = {
   main: { kit: { entity: { cat: {
     name: 'cat',
@@ -977,7 +1011,8 @@ const BYTES_MODEL: any = {
       list: MEDIA_MODEL.main.kit.entity.cat.op.list,
       load: { points: [
         MEDIA_POINT('GET', '/cats/{cat_id}', BYTES),
-        THUMB('GET', { ...BYTES, g: { params: [{ n: 'id', or: 'cat_id' }], query: [{ n: 'size' }] } }),
+        THUMB('GET', { ...BYTES, g: { params: [{ n: 'id', or: 'cat_id' }], query: [{ n: 'size' }],
+          header: [{ n: 'trace_id', or: 'X-Trace-Id' }], cookie: [{ n: 'theme' }] } }),
       ] },
       update: { points: [
         MEDIA_POINT('PUT', '/cats/{cat_id}', { rb: { kind: 'raw', media: 'image/png', binary: true } }),
@@ -994,7 +1029,9 @@ const BYTES_DEF: any = { ...MEDIA_DEF, paths: {
   '/cats/{cat_id}/thumb': {
     parameters: MEDIA_DEF.paths['/cats/{cat_id}'].parameters,
     get: {
-      parameters: [{ in: 'query', name: 'size', schema: { type: 'string' }, example: 'small' }],
+      parameters: [{ in: 'query', name: 'size', schema: { type: 'string' }, example: 'small' },
+        { in: 'header', name: 'X-Trace-Id', schema: { type: 'string' }, example: 't-1' },
+        { in: 'cookie', name: 'theme', schema: { type: 'string' }, example: 'dark blue' }],
       responses: { '200': { content: { 'image/png': {} } } },
     },
     put: MEDIA_DEF.paths['/cats/{cat_id}'].put,
@@ -1078,6 +1115,10 @@ describe('definitionPlan: media types', () => {
     deepStrictEqual(at('load', '/cats/{cat_id}/thumb').responseMedia, ['image/png'])
     deepStrictEqual(at('load', '/cats/{cat_id}/thumb').queryArgs, [{ name: 'size', wire: 'size' }])
     strictEqual(at('load', '/cats/{cat_id}/thumb').select.size, 'small')
+    deepStrictEqual(at('load', '/cats/{cat_id}/thumb').headers,
+      [{ name: 'trace_id', wire: 'X-Trace-Id', value: 't-1' }])
+    deepStrictEqual(at('load', '/cats/{cat_id}/thumb').cookies,
+      [{ name: 'theme', wire: 'theme', value: 'dark blue' }])
     strictEqual(at('list', '/cats').slot, undefined)
     strictEqual(at('update', '/cats/{cat_id}').slot, undefined)
   })
@@ -1183,7 +1224,8 @@ for (const [lang, runner] of [
 
 // A cat SDK whose bytes, like the generated one's, are refused by the plain
 // operation and move through the slot's handle, unless one defect is on.
-function bytesSDK(defect: '' | 'bytes-lost' | 'match-lost' | 'put-lost' | 'query-lost') {
+function bytesSDK(defect: '' | 'bytes-lost' | 'match-lost' | 'put-lost' | 'query-lost' |
+  'headers-lost') {
   return class {
     opts: any
     binary = { bytes: (data: any, opts: any) => ({ binary$: true, data, type: opts?.type }) }
@@ -1218,9 +1260,9 @@ function bytesSDK(defect: '' | 'bytes-lost' | 'match-lost' | 'put-lost' | 'query
         },
         data: () => ({}),
         binary: (slot?: string) => ({
-          bytes: async () => {
-            const res = await opts.system.fetch(opts.base + route(slot) + query(slot),
-              { method: 'GET', headers: { accept: 'image/png' } })
+          bytes: async (_opts?: any, ctrl?: any) => {
+            const res = await opts.system.fetch(opts.base + route(slot) + query(slot), { method: 'GET',
+              headers: { accept: 'image/png', ...('headers-lost' === defect ? {} : ctrl?.headers) } })
             const bytes = new Uint8Array(await res.arrayBuffer())
             return 'bytes-lost' === defect ? bytes.subarray(1) : bytes
           },
@@ -1269,6 +1311,15 @@ for (const [lang, runner] of [
     test('catches a slot read that drops its query argument', async () => {
       await rejects(runDefinitionPoint(bytesSDK('query-lost'), at('load', '/cats/{cat_id}/thumb')),
         /query parameter not sent: size/)
+    })
+
+    // The handle reads neither from the entity, only from the call's own headers.
+    test('catches a slot read that drops its header and its cookie', async () => {
+      const thumb = at('load', '/cats/{cat_id}/thumb')
+      await rejects(runDefinitionPoint(bytesSDK('headers-lost'), thumb),
+        /header parameter not sent as a header: X-Trace-Id/)
+      await rejects(runDefinitionPoint(bytesSDK('headers-lost'), { ...thumb, headers: [] }),
+        /cookie parameter not sent in the cookie header: theme/)
     })
 
     test('catches a slot write that drops its bytes', async () => {
