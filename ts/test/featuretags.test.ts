@@ -1,10 +1,12 @@
 import { test, describe } from 'node:test'
 import { ok, strictEqual, deepStrictEqual } from 'node:assert'
+import Path from 'node:path'
 
 import { memfs } from 'memfs'
 
 import { SdkGen } from '../dist/sdkgen.js'
 import { carries, featureApplies, shippedProvides } from '../dist/helpers/applicability.js'
+import { compileModel } from '../dist/helpers/modelcheck.js'
 import { STAGE, SCAFFOLD, makeModel, makeRoot, layeredFs, makeLog } from './generateharness'
 
 
@@ -113,6 +115,26 @@ describe('the features a target carries', () => {
     const alias = { name: 'retry2', origname: 'retry' }
     ok(carries({ name: 't', feature: { carries: { retry: true } } }, alias))
     ok(!carries({ name: 't', feature: { carries: { retry: false } } }, alias))
+  })
+
+
+  test('a project switches off an entry the target wrote as a default', () => {
+    const dir = Path.join(SCAFFOLD, 'model', 'target')
+    const compiled = (entry: string) => compileModel(
+      `@'${Path.join(dir, 'go.aontu')}'\n` +
+      `main: kit: target: go: feature: carries: { test: ${entry}, retry: ${entry} }\n` +
+      'main: kit: target: go: feature: carries: retry: false',
+      Path.join(dir, 'ts.aontu'), { schema: true })
+
+    const fromDefault = compiled('*true | boolean')
+    deepStrictEqual(fromDefault.errors, [])
+    const go = fromDefault.model?.main?.kit?.target?.go
+    ok(!carries(go, { name: 'retry' }), 'the project\'s false did not replace the default')
+    ok(carries(go, { name: 'test' }))
+    ok(!carries(go, { name: 'log' }), 'the map stopped being the whole list')
+
+    ok(compiled('true').errors.some((e: string) => /feature\.carries\.retry/.test(e)),
+      'a plain true unified with the project\'s false')
   })
 
 

@@ -443,14 +443,15 @@ does not. The maintainer has ruled:
    that names none carries every feature, so no bundled target changes.
    `featureApplies` asks `carries` first, so generation leaves an
    uncarried active feature out of the target's source, configuration and
-   documents, and warns `feature-not-applicable`. `feature add` still
+   documents, and warns `feature-not-applicable`; it refuses an SDK target
+   whose map leaves out `test`, which its generated tests need. `feature add` still
    copies the source it finds, so doctor compares what it compared before,
    and says at info level, as `feature-not-carried`, why a target that
    does not carry the feature got none. `package check` warns about a name
    no feature has. ts generated with `secrets` active but not carried
-   matches, byte for byte, ts generated with `secrets` switched off. P2
-   waits on the maintainer's word for its pull request; F# waits on the
-   rulings.
+   matches, byte for byte, ts generated with `secrets` switched off. Its
+   pull request, voxgig/sdkgen#879, opened on 2026-12-23 at the
+   maintainer's word; F# waits on the rulings.
 
 ## How #834 was verified, and how to verify the next change
 

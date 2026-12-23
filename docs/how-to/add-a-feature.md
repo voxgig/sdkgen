@@ -274,11 +274,11 @@ the same, because each keeps every feature in one module.
 A target that does not yet implement every feature names the ones it does,
 in its own model:
 
-```jsonic
+```aontu
 main: kit: target: acme: feature: carries: {
-  test: true
-  log: true
-  retry: true
+  test: *true | boolean
+  log: *true | boolean
+  retry: *true | boolean
 }
 ```
 
@@ -286,7 +286,12 @@ A feature set to `true` makes the map the whole list, so a feature added
 later, by sdkgen or by a package, stays out of that target until its model
 names it. A feature set to `false` stays out whatever the rest of the map
 says, which lets a project switch one feature off for one target in its own
-model. A target that names no feature carries every one.
+model. Write each entry as a default, `*true | boolean`, as the example
+does: a default gives way to a project's `false`, where a plain `true`
+conflicts with it. A target that names no feature carries every one.
+
+An SDK target must carry `test`, which its generated tests and test mode
+need, so generation refuses one whose map leaves it out.
 
 An active feature the target does not carry generates nothing for it: no
 source, no entry in its configuration, and no mention in its README or
