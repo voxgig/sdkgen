@@ -1953,7 +1953,7 @@ pub fn main() void {
   })
 
 
-  test('typescript: src and tests type-check with the config as DATA', async () => {
+  test('typescript: src and tests type-check with the config as DATA, and the shared-config test runs', async () => {
     ok(Fs.existsSync(TSC), 'no local typescript — run `npm install`')
 
     const sdkroot = Path.join(tmp, 'ts-data')
@@ -1983,6 +1983,13 @@ pub fn main() void {
     ok(suite.ok,
       'the GENERATED TEST SUITE does not compile on the DATA path:\n' +
       suite.out)
+
+    // Its reference is a fresh config, which skips the test where the data
+    // form builds an empty one.
+    const shared = run(process.execPath, ['--test', '--test-reporter=tap',
+      Path.join('dist-test', 'sharedconfig.test.js')], sdkroot, nestedTestEnv())
+    ok(shared.ok && /^\s*ok \d+ - test-mode operations leave it as built\r?$/m.test(shared.out),
+      'the shared-config test did not run on the DATA path:\n' + tail(shared.out))
   })
 
 

@@ -5095,7 +5095,14 @@ does. In an SDK that carries the feature, the README says which ways of
 building the client keep the key out of its options, names
 `<instance>.secret` beside `<instance>.apikey` under HTTP Basic, and under
 a scheme that signs says the signing key stays with the SDK.
-[The safe path](#the-safe-path) is the whole upgrade.
+
+Where a `ts` or `js` SDK writes its config as data, `new Config()` now
+builds the whole config, as it does where the config is a literal. The
+config is written as data where `main.kit.config.repr` is `'data'`, where
+it passes 256 KB of JSON and `repr` is not `'literal'`, and wherever the
+option records move or switch off a default it holds. The SDK's
+shared-config test then runs, where it skipped with `this SDK has no
+entity`. [The safe path](#the-safe-path) is the whole upgrade.
 
 ## Constructors in Go, Rust, Zig and C return an error
 

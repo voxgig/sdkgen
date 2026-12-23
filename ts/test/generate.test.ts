@@ -324,6 +324,16 @@ function loadTsConfig(src: string): any {
 }
 
 
+// The same for a generated js config, which is CommonJS already.
+function loadJsConfig(src: string): any {
+  const mod: any = { exports: {} }
+  const req = () => new Proxy({}, { get: () => class Stub { } })
+  new Function('require', 'module', 'exports', src)(req, mod, mod.exports)
+  ok(null != mod.exports.config, 'generated Config.js exported no config')
+  return mod.exports.config
+}
+
+
 // The components decide the layout, so matching on a path suffix is the stable
 // way to find one generated file.
 function findFile(out: Record<string, string>, suffix: string): string | undefined {
@@ -1822,6 +1832,19 @@ describe('generate', () => {
     })
 
 
+  test('js: a fresh config is the config, whichever representation is emitted', async () => {
+    for (const repr of ['literal', 'data']) {
+      const out = await generate(['js'], undefined, `main: kit: config: repr: '${repr}'`)
+      const src = findFile(out, 'src/Config.js')
+      ok(null != src, repr + ': no src/Config.js generated')
+      strictEqual(/const CONFIG_DATA = "/.test(src!), 'data' === repr, repr + ': the other representation was emitted')
+      const config = loadJsConfig(src!)
+      ok(0 < Object.keys(config.entity || {}).length, repr + ': the config has no entities')
+      deepStrictEqual(new config.constructor(), config, repr + ': a fresh config is not the config')
+    }
+  })
+
+
   test('the same ts model pinned to literal emits a literal', async () => {
     const out = await generate(['ts'], undefined, "main: kit: config: repr: 'literal'")
     const src = tsConfigSrc(filesFor(out, 'ts'))
@@ -2233,6 +2256,10 @@ main: kit: feature: station: {
         // data over an instance must not have shadowed it.
         strictEqual(typeof litcfg.makeFeature, 'function', 'literal lost makeFeature')
         strictEqual(typeof datcfg.makeFeature, 'function', 'data lost makeFeature')
+
+        // The shared-config test reads its reference from a fresh instance.
+        deepStrictEqual(new litcfg.constructor(), litcfg, 'a fresh literal config is not the config')
+        deepStrictEqual(new datcfg.constructor(), datcfg, 'a fresh data config is not the config')
 
         for (const [what, cfg] of [['literal', litcfg], ['data', datcfg]] as any[]) {
           ok(!/\$[\w.]*\$/.test(JSON.stringify(snap(cfg))),
