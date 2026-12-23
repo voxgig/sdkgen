@@ -22,6 +22,15 @@ fn baseClient() *sdk.SDK {
     return sdk.test_sdk(vnull(), vnull());
 }
 
+// Auth off, in test mode as baseClient is, so a server variable the API
+// leaves empty takes its test value rather than refusing the options.
+fn testmodeOptions() Value {
+    return fh.at_path(h.jo(&.{
+        .{ "auth", fh.auth_off() },
+        .{ "test", h.jo(&.{.{ "active", h.vbool(true) }}) },
+    }));
+}
+
 fn makeTestCtx(client: *sdk.SDK, utility: *sdk.Utility) *sdk.Context {
     return utility.make_context(sdk.CtxSpec{
         .opname = "load",
@@ -116,7 +125,7 @@ test "primary utility exists" {
     try testing.expect(utility.prepare_headers(ctx) == .object);
     try testing.expect(util.prepare_query_util(ctx) == .object);
     try testing.expect(util.prepare_params_util(ctx) == .object);
-    ctx.options = fh.at_path(h.jo(&.{.{ "auth", fh.auth_off() }}));
+    ctx.options = testmodeOptions();
     try testing.expect((try utility.make_options(ctx)) == .object);
     _ = utility.clean(ctx, h.vstr("x"));
 }
@@ -144,7 +153,7 @@ test "primary make_options basic" {
     const client = baseClient();
     const utility = client.get_utility();
     const ctx = makeTestCtx(client, utility);
-    ctx.options = fh.at_path(h.jo(&.{.{ "auth", fh.auth_off() }}));
+    ctx.options = testmodeOptions();
     const opts = fh.at_home(try utility.make_options(ctx));
     try testing.expect(opts == .object);
     try testing.expect(!h.is_noval(h.getp(opts, "base")));

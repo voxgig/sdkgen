@@ -25,6 +25,13 @@ static void base_client(void) {
   U = sdk_get_utility(C);
 }
 
+// Auth off, in test mode as base_client is, so a server variable the API
+// leaves empty takes its test value rather than refusing the options.
+static voxgig_value* testmode_options(void) {
+  return at_path(cmap(2, "auth", cmap(1, "active", v_bool(false)),
+                      "test", cmap(1, "active", v_bool(true))));
+}
+
 static Context* test_ctx(void) {
   CtxSpec cs;
   memset(&cs, 0, sizeof(cs));
@@ -107,7 +114,7 @@ static void test_primary_utility_exists(void) {
   CHECK(voxgig_is_map(prepare_headers_util(ctx)), "prepare_headers is map");
   CHECK(voxgig_is_map(prepare_query_util(ctx)), "prepare_query is map");
   CHECK(voxgig_is_map(prepare_params_util(ctx)), "prepare_params is map");
-  ctx->options = at_path(cmap(1, "auth", cmap(1, "active", v_bool(false))));
+  ctx->options = testmode_options();
   CHECK(voxgig_is_map(make_options_util(ctx, NULL)), "make_options is map");
   clean_util(ctx, v_str("x"));
 }
@@ -188,7 +195,7 @@ static void test_primary_prepare_body_basic(void) {
 static void test_primary_make_options_basic(void) {
   base_client();
   Context* ctx = test_ctx();
-  ctx->options = at_path(cmap(1, "auth", cmap(1, "active", v_bool(false))));
+  ctx->options = testmode_options();
   voxgig_value* opts = make_options_util(ctx, NULL);
   CHECK(voxgig_is_map(opts), "make_options map");
   CHECK(!v_is_noval(getp(at_home(opts), "base")), "make_options has base");

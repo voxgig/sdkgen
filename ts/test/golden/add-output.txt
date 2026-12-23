@@ -77,7 +77,7 @@ tm/c/tests/omni_resolver.h d02058fb3bc4
 tm/c/tests/omni_smoke_test.c 6408be08e5b4
 tm/c/tests/pipeline_test.c f642a8924b91
 tm/c/tests/primary_corpus_test.c 5cd8abf1af90
-tm/c/tests/primary_utility_test.c 5d085eaa9f3a
+tm/c/tests/primary_utility_test.c f9586053f784
 tm/c/tests/server_variable_test.c 1e502bb7c6de
 tm/c/tests/shared_config_test.c bc9d0f574320
 tm/c/tests/struct_corpus_test.c 527117e509b0
@@ -2787,7 +2787,7 @@ tm/zig/test/gotcha_test.zig 178e15e61c5b
 tm/zig/test/omniresolver.zig d7def53f0590
 tm/zig/test/omnismoke_test.zig b70b834e00fd
 tm/zig/test/pipeline_test.zig a96f7dd077f6
-tm/zig/test/primary_utility_test.zig 146c8a183ebf
+tm/zig/test/primary_utility_test.zig f9653b699adc
 tm/zig/test/server_variable_test.zig 7386bba26c17
 tm/zig/test/struct_corpus.zig de599fb44c6f
 tm/zig/test/vendor/omni/omni.zig 1af522e74283
