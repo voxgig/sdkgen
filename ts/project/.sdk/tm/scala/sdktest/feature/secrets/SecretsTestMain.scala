@@ -197,6 +197,7 @@ object SecretsTestMain {
         call.put("redirect", fetchdef.get("redirect"))
         call.put("ctype", headers.get("content-type"))
         call.put("authz", headers.get("authorization"))
+        call.put("headers", new LinkedHashMap[String, Object](headers))
         calls.add(call)
 
         if (url.endsWith("/" + tokenpath)) {
@@ -1633,6 +1634,94 @@ object SecretsTestMain {
 
   // =========================================================================
 
+  // The values a recorded call's headers carry under `name`, in any case.
+  private def sentUnder(call: JMap[String, Object], name: String): List[String] = {
+    val out = ListBuffer.empty[String]
+    call.get("headers").asInstanceOf[JMap[String, Object]].forEach((key, value) =>
+      if (name.equalsIgnoreCase(key)) out += String.valueOf(value))
+    out.toList
+  }
+
+  // A call passing its own credential header sends that value, as prepareAuth
+  // leaves it, in either case of the name: the feature neither replaces nor
+  // removes it, whatever the chain resolves, and its refusal buys no token.
+  private def testOwnHeaderKept(): Unit = {
+    if ("header" != CREDIN) {
+      println("SKIP the call's own header: the credential travels in the " + CREDIN)
+      return
+    }
+    var kept = 0
+    var sent = 0
+    for (name <- List(CREDNAME, CREDNAME.take(1).toUpperCase + CREDNAME.drop(1));
+         chain <- List("off", "empty", "resolved", "refused")) {
+      val w = new Wire()
+      val client = chain match {
+        case "off" => SdkTestSupport.extendedClient(sdkopts(w,
+          "feature" -> jmap("secrets" -> jmap("active" -> java.lang.Boolean.FALSE))))
+        case "refused" =>
+          w.apistatus = List(401, 200)
+          secretsClient(w, "feature" -> secretsOpts(memchain("REFRESH_TOKEN" -> "OWNREFRESH01"),
+            "name" -> "refresh_token", "exchange" -> jmap("active" -> java.lang.Boolean.TRUE)))
+        case _ => secretsClient(w, "feature" ->
+          secretsOpts(memchain((if ("resolved" == chain) ENVKEY else "OTHER") -> "CHAINKEY01")))
+      }
+      client.direct(jmap("path" -> "/thing", "ctrl" -> jmap("headers" -> jmap(name -> "OWN01"))))
+      if ("refused" == chain) {
+        eqs("ownheader.refused." + name, "1 request(s), 1 token(s)",
+          w.api().length + " request(s), " + w.token().length + " token(s)",
+          "a refusal of the call's own credential was retried: " + w.report())
+      }
+      for (call <- w.api()) {
+        sent += 1
+        val given = sentUnder(call, CREDNAME)
+        check("ownheader." + chain + "." + name, List("OWN01") == given,
+          "the call's own credential was not sent alone: " + given)
+        if (List("OWN01") == given) kept += 1
+      }
+    }
+    check("ownheader.sent", 0 < sent, "no request reached the wire")
+    println("secrets: the call's own header kept on " + kept + " of " + sent + " request(s)")
+  }
+
+  // Under a scheme that signs, the signature is the credential: the feature
+  // places no header of its own beside it, so the key goes out only in the
+  // signature's own header.
+  private def testSigningKeyInSignatureAlone(): Unit = {
+    val scheme = SdkTestSupport.schemeOf()
+    if (scheme == null || "hmac" != scheme.get("kind")) {
+      println("SKIP a signing scheme: a client of these options does not sign")
+      return
+    }
+    val w = new Wire()
+    val opts = SdkTestSupport.credential("SIGNKEY01", "SIGNSECRET01", scheme)
+    opts.put("base", BASE)
+    opts.put("system", jmap("fetch" -> w.fetch))
+    opts.put("feature", jmap("secrets" -> jmap("active" -> java.lang.Boolean.TRUE)))
+    val signed = SdkTestSupport.signed(SdkTestSupport.atPath(opts))
+    val client = withSecrets { extend =>
+      if (extend) signed.put("extend", jlist(new SecretsFeature()))
+      SdkTestSupport.extendedClient(signed)
+    }
+    val header = scheme.get("hmac") match {
+      case m: JMap[_, _] => String.valueOf(m.get("header")).toLowerCase
+      case _ => ""
+    }
+
+    client.direct(jmap("path" -> "/thing"))
+
+    var beside = 0
+    for (call <- w.api()) {
+      check("signing.signed", sentUnder(call, header).nonEmpty, "the request carries no signature in " + header)
+      call.get("headers").asInstanceOf[JMap[String, Object]].forEach((key, value) =>
+        if (!header.equalsIgnoreCase(key) &&
+          ("authorization".equalsIgnoreCase(key) || String.valueOf(value).contains("SIGNKEY01"))) beside += 1)
+    }
+    check("signing.sent", w.api().nonEmpty, "no request reached the wire")
+    eqi("signing.beside", 0, beside)
+    println("secrets: signed " + w.api().length + " request(s) in " + header + ", " + beside +
+      " credential header(s) beside it")
+  }
+
   // With the feature active the auth step leaves no mark, since the
   // credential is placed later, at the transport: a refusal reads as the
   // server sent it.
@@ -1722,6 +1811,8 @@ object SecretsTestMain {
       "exchangeRetryPaired" -> testExchangeRetryPaired,
       "exchangeRePlacedAsPrepareAuth" -> testExchangeRePlacedAsPrepareAuth,
       "clientCredentialsGrant" -> testClientCredentialsGrant,
+      "ownHeaderKept" -> testOwnHeaderKept,
+      "signingKeyInSignatureAlone" -> testSigningKeyInSignatureAlone,
       "refusalReadsBare" -> testRefusalReadsBare,
     )
     val cases: List[(String, () => Unit)] =

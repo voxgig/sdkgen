@@ -127,31 +127,23 @@ ${authName(true)}
 
     // A client with auth switched off sends no credential.
     if (java.lang.Boolean.FALSE == option(ctx, OPTION.get("auth.active"))) {
-      headers.remove(CRED_NAME)
       credentialMark(ctx, false)
       return spec
     }
 
     val scheme = authScheme(ctx)
-` + signedBlock(spec.signed, 'headers.remove(CRED_NAME)') + `
+` + signedBlock(spec.signed, '') + `
     val name = authName(ctx)
-
-    // A credential left under the declared name would travel beside the renamed one.
-    if (name != CRED_NAME) {
-      headers.remove(CRED_NAME)
-    }
 
     val cred = slotOption(ctx, scheme)
 ${basicBlock(spec)}
     val skip = cred == null || "" == cred
 
-    if (skip) {
-      headers.remove(name)
-    } else {
+    if (!skip) {
       var authPrefix = ""
       option(ctx, OPTION.get("auth.prefix")) match { case s: String => authPrefix = s; case _ => }
       val credVal = cred match { case s: String => s; case _ => "" }
-      // A raw credential (empty prefix, e.g. an apiKey scheme) must go in
+` + unspell(6) + `      // A raw credential (empty prefix, e.g. an apiKey scheme) must go in
       // as-is; only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
       if ("" == authPrefix) headers.put(name, credVal)
       else headers.put(name, authPrefix + " " + credVal)
@@ -181,9 +173,7 @@ function basicBlock(spec: AuthSpec): string {
       val pass = slotOption(ctx, scheme, "pass")
       val none = cred == null || "" == cred
 
-      if (none) {
-        headers.remove(name)
-      } else {
+      if (!none) {
         var basicPrefix = ""
         option(ctx, OPTION.get("auth.prefix")) match { case s: String => basicPrefix = s; case _ => }
         val b64 = Base64.getEncoder.encodeToString(
@@ -192,7 +182,7 @@ function basicBlock(spec: AuthSpec): string {
         // The joined, encoded pair is a wire form neither credential's own
         // registration covers.
         if (ctx.utility != null && ctx.utility.cleanAdd != null) ctx.utility.cleanAdd(ctx, b64)
-        if ("" == basicPrefix) headers.put(name, b64)
+` + unspell(8) + `        if ("" == basicPrefix) headers.put(name, b64)
         else headers.put(name, basicPrefix + " " + b64)
       }
 
@@ -347,10 +337,16 @@ function signedBlock(signed: boolean, clear: string): string {
   return !signed ? '' : `
     // The hmac feature writes a signing scheme's credential on each attempt.
     if (scheme != null && "hmac" == scheme.get("kind")) {
-      ${clear}
-      return spec
+${'' === clear ? '' : '      ' + clear + '\n'}      return spec
     }
 `
+}
+
+
+// The credential replaces the caller's header under either name, in any case.
+function unspell(indent: number): string {
+  return ' '.repeat(indent) +
+    'headers.keySet.removeIf(key => key != name && named.contains(key.toLowerCase(java.util.Locale.ROOT)))\n'
 }
 
 
@@ -363,8 +359,8 @@ function authName(header: boolean): string {
       case _ => CRED_NAME
     }
 
-${!header ? '' : `  // A header the caller set under the scheme's name in another case is not
-  // cleared, and goes out.
+${!header ? '' : `  // A header the caller set under the scheme's name, in any case, goes out
+  // where no credential is placed, and is replaced where one is.
   private def ownSpelled(ctx: Context, headers: java.util.Map[String, Object]): Boolean = {
     val declared = authName(ctx)
     val named = Set(CRED_NAME.toLowerCase(java.util.Locale.ROOT), declared)

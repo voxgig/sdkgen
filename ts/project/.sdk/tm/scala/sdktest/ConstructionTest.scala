@@ -193,12 +193,12 @@ object SdkConstructionTestMain {
       return
     }
 
-    // What the transport was given last, by lower-cased name.
+    // The headers the transport was given last, as spelled.
     val wire = new LinkedHashMap[String, String]()
     val fetcher: (Context, String, JMap[String, Object]) => Object = (_, _, fetchdef) => {
       wire.clear()
       Option(map(fetchdef.get("headers"))).foreach(_.forEach((name, value) =>
-        wire.put(name.toLowerCase(java.util.Locale.ROOT), String.valueOf(value))))
+        wire.put(name, String.valueOf(value))))
       om("status" -> Integer.valueOf(401), "statusText" -> "Unauthorized",
         "headers" -> om("content-type" -> "application/json"),
         "json" -> ((() => new LinkedHashMap[String, Object]()): Supplier[Object]))
@@ -224,6 +224,8 @@ object SdkConstructionTestMain {
       err.msg
     }
 
+    def keys = if (needs.isEmpty) SdkTestSupport.credential("k1") else holding(needs, "k1")
+
     // Each line is printed once what it reports has been checked.
     def said(name: String, want: String, got: String, line: => String): Unit = {
       rep.eq(name, want, got)
@@ -248,13 +250,15 @@ object SdkConstructionTestMain {
         said("keyless.401.off", bare + ": auth is switched off for this client",
           answer(om("auth" -> authOff())), "keyless: 401 with auth off says so")
       }
-      val keyed = answer(if (needs.isEmpty) SdkTestSupport.credential("k1") else holding(needs, "k1"))
+      val keyed = answer(keys)
       said("keyless.401.keyed", bare, keyed, "keyless: 401 with a credential reads " + keyed)
     }
     if (credential.nonEmpty) return
 
-    // The caller's own header under the scheme's name, its first letter upper
-    // case: where it went out, the refusal names no option.
+    // The caller's own header under the scheme's name, in lower case and with
+    // its first letter upper case: it goes out where the client places no
+    // credential and gives way to the one it places, the transport is given
+    // one spelling, and the refusal names no option.
     val auth = Option(if (scheme == null) null else map(scheme.get("auth")))
       .orElse(Option(map(options.get("auth")))).getOrElse(om())
     // The config omits the name where it is the default.
@@ -267,27 +271,34 @@ object SdkConstructionTestMain {
       println("keyless: 401 with the caller's own header: none, the scheme places no header")
       return
     }
-    val own = lower.substring(0, 1).toUpperCase(java.util.Locale.ROOT) + lower.substring(1)
     rep.scope("keyless.own") {
       val bare = "request: 401: Unauthorized"
       var sent = 0
+      var replaced = 0
       var read = 0
-      var removed = 0
-      for (quiet <- List(false, true)) {
+      for (own <- List(lower, lower.substring(0, 1).toUpperCase(java.util.Locale.ROOT) + lower.substring(1));
+           shape <- 0 to 2) {
         val set = om("headers" -> om(own -> "OWN01"))
-        if (quiet) set.put("auth", authOff())
+        if (1 == shape) set.put("auth", authOff())
+        if (2 == shape) set.putAll(keys)
         val got = answer(set)
-        if ("OWN01" == wire.get(lower)) {
-          sent += 1
-          rep.eq("keyless.own.bare", bare, got)
-          if (bare == got) read += 1
+        val values = new ArrayList[String]()
+        wire.forEach((name, value) => if (lower == name.toLowerCase(java.util.Locale.ROOT)) values.add(value))
+        rep.check("keyless.own.spelled", 1 == values.size, own + ", shape " + shape + ": " + wire.keySet)
+        if (2 == shape) {
+          rep.check("keyless.own.replaced", 1 == values.size && "OWN01" != values.get(0),
+            own + " was not replaced by the credential")
+          replaced += 1
         } else {
-          removed += 1
-          rep.check("keyless.own.removed", needs.isEmpty || got.startsWith(bare + ": "), got)
+          rep.check("keyless.own.sent", 1 == values.size && "OWN01" == values.get(0),
+            own + ", shape " + shape + " did not go out")
+          sent += 1
         }
+        rep.eq("keyless.own.bare", bare, got)
+        if (bare == got) read += 1
       }
-      if (rep.failures.isEmpty) println("keyless: 401 with the caller's own header: sent " + sent + ", bare " + read +
-        (if (0 < removed) ", removed " + removed else ""))
+      if (rep.failures.isEmpty) println("keyless: 401 with the caller's own header: sent " + sent +
+        ", replaced " + replaced + ", bare " + read)
     }
   }
 

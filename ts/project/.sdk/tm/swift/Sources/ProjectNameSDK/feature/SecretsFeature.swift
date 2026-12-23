@@ -494,17 +494,45 @@ public final class SecretsFeature: BaseFeature {
     // state instead (see `cred`), so the wrapper writes it here - same
     // construction, same suppression rules - and the shared options map
     // stays untouched.
+    // A call that passes its own credential header sends that, as
+    // prepareAuth leaves it, and buys nothing on its refusal.
     var sendurl = url
+    let own = owns(ctx)
     let token = getcred()
-    if "" != token {
+    if "" != token && !own {
       sendurl = reauth(sendurl, fetchdef, token)
     }
 
-    if nil == exchange {
+    if nil == exchange || own {
       return try inner(ctx, sendurl, fetchdef)
     }
 
     return try withrefresh(ctx, sendurl, fetchdef, inner)
+  }
+
+  // The header prepareAuth writes: auth.name, or the declared name, lower-cased.
+  private func headername() -> String {
+    let given = option(rootctx, OPTION["auth.name"]).asString ?? ""
+    return ("" == given ? credname : given).lowercased()
+  }
+
+  // prepareAuth's first exit: the call passes the credential header itself,
+  // under the declared or the run-time name, in any case.
+  private func owns(_ ctx: Context) -> Bool {
+    guard "header" == credin else {
+      return false
+    }
+    let named = [credname.lowercased(), headername()]
+    if callArgs(ctx, "header").contains(where: { !isNil($0.val) && named.contains($0.wire.lowercased()) }) {
+      return true
+    }
+    return (ctx.ctrl.headers?.entries ?? [:]).contains(where: { !isNil($0.value) && named.contains($0.key.lowercased()) })
+  }
+
+  // prepareAuth's other exit: a signing scheme's credential is the signature
+  // the hmac feature writes on each attempt.
+  private func signs() -> Bool {
+    return "hmac" == gp(authScheme(rootctx), "kind").asString
   }
 
   // renew replaces a token past the life its purchase stated. A failed
@@ -600,6 +628,10 @@ public final class SecretsFeature: BaseFeature {
   // Where prepareAuth placed the credential the API refused: a header, the
   // query of the URL sent again, or the cookie.
   private func reauth(_ url: String, _ fetchdef: VMap, _ token: String) -> String {
+    if signs() {
+      return url
+    }
+
     // Auth switched off means NO credential, the same answer prepareAuth
     // gives. Reached defensively - withrefresh does not retry at all when
     // auth is off - but this is the function that writes the credential, so
@@ -623,13 +655,20 @@ public final class SecretsFeature: BaseFeature {
       return url
     }
 
+    // As prepareAuth: with auth off the headers go as they are.
     guard on else {
-      headers.entries.removeValue(forKey: "authorization")
       return url
     }
 
-    // The header prepareAuth writes: auth.name, lower-cased.
-    let header = "" == given ? "authorization" : given.lowercased()
+    let header = headername()
+
+    // The credential replaces a header of either name, whatever its case, as
+    // prepareAuth's does.
+    let declared = credname.lowercased()
+    for key in Array(headers.entries.keys) where key != header &&
+      (key.lowercased() == header || key.lowercased() == declared) {
+      headers.entries.removeValue(forKey: key)
+    }
 
     let value = basic ? pair(token) : token
 

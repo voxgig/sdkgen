@@ -9,7 +9,7 @@ import scala.collection.immutable.ListMap
 import scala.collection.mutable.ListBuffer
 
 import SCALAPACKAGE.core.{Config, Context, FetcherFn, SdkClient}
-import SCALAPACKAGE.utility.{Fetcher, OptionUtility, PrepareHeaders}
+import SCALAPACKAGE.utility.{Fetcher, OptionUtility, Param, PrepareHeaders}
 import SCALAPACKAGE.utility.OptionUtility.OPTION
 import SCALAPACKAGE.utility.struct.Struct
 
@@ -315,11 +315,39 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     // placed the credential option; the chain-resolved value lives in feature
     // state instead, so the wrapper writes it here - same construction, same
     // suppression rules - and the shared options map stays untouched.
+    // A call that passes its own credential header sends that, as
+    // prepareAuth leaves it, and buys nothing on its refusal.
+    val own = owns(ctx)
     val token = credential()
-    val sendurl = if ("" != token) reauth(url, fetchdef, token) else url
+    val sendurl = if ("" != token && !own) reauth(url, fetchdef, token) else url
 
-    if (!this.xactive) inner(ctx, sendurl, fetchdef)
+    if (!this.xactive || own) inner(ctx, sendurl, fetchdef)
     else withrefresh(ctx, sendurl, fetchdef, inner)
+  }
+
+  // The header prepareAuth writes: auth.name, or the declared name, lower-cased.
+  private def headername(): String = {
+    val named = optstr("auth.name")
+    (if (named.nonEmpty) named else this.credname).toLowerCase(Locale.ROOT)
+  }
+
+  // prepareAuth's first exit: the call passes the credential header itself,
+  // under the declared or the run-time name, in any case.
+  private def owns(ctx: Context): Boolean = {
+    if ("header" != this.where || ctx == null) return false
+    val named = Set(this.credname.toLowerCase(Locale.ROOT), headername())
+    if (Param.callArgs(ctx, "header").exists { case (_, wire, v) =>
+      v != null && named.contains(wire.toLowerCase(Locale.ROOT)) }) return true
+    val call = if (ctx.ctrl == null) null else ctx.ctrl.headers
+    call != null && call.entrySet().stream().anyMatch(e =>
+      e.getValue != null && named.contains(String.valueOf(e.getKey).toLowerCase(Locale.ROOT)))
+  }
+
+  // prepareAuth's other exit: a signing scheme's credential is the signature
+  // the hmac feature writes on each attempt.
+  private def signs(): Boolean = {
+    val scheme = OptionUtility.authScheme(this.rootctx)
+    scheme != null && "hmac" == scheme.get("kind")
   }
 
   // One resolution, shared by every concurrent caller. A settled HIT is
@@ -479,6 +507,8 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
   // touches this request's own fetchdef and reads options fixed at
   // construction, neither of which is shared mutable state.
   private def reauth(url: String, fetchdef: JMap[String, Object], token: String): String = {
+    if (signs()) return url
+
     // Auth switched off means NO credential, the same answer prepareAuth
     // gives. Reached defensively on the exchange path - withrefresh does not
     // retry at all when auth is off - but this is the function that writes
@@ -502,10 +532,14 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
       return url
     }
 
-    if (!on) headers.remove("authorization")
-    else {
-      // The header prepareAuth wrote: auth.name, lower-cased.
-      val header = if (named.nonEmpty) named.toLowerCase(java.util.Locale.ROOT) else "authorization"
+    // As prepareAuth: with auth off the headers go as they are.
+    if (on) {
+      val header = headername()
+      // The credential replaces a header of either name, whatever its case,
+      // as prepareAuth's does.
+      val declared = this.credname.toLowerCase(Locale.ROOT)
+      headers.keySet().removeIf(key => key != header &&
+        (key.toLowerCase(Locale.ROOT) == header || key.toLowerCase(Locale.ROOT) == declared))
       val value = if (this.basic) pair(token) else token
       val prefix = optstr("auth.prefix")
       if ("" == prefix) headers.put(header, value)

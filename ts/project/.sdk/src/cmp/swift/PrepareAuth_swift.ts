@@ -127,29 +127,21 @@ func prepareAuthUtil(_ ctx: Context) throws -> Spec {
 
   // A client with auth switched off sends no credential.
   if option(ctx, OPTION["auth.active"]) == .bool(false) {
-    headers.entries.removeValue(forKey: headerAuth)
     credentialMark(ctx, false)
     return spec
   }
 
   let scheme = authScheme(ctx)
-${signedBlock(spec, 'headers.entries.removeValue(forKey: headerAuth)')}
+${signedBlock(spec, '')}
   let name = declared
-
-  // A credential left under the declared name would travel beside the renamed one.
-  if name != headerAuth {
-    headers.entries.removeValue(forKey: headerAuth)
-  }
 
   let cred = slotOption(ctx, scheme)
   let skip = isNil(cred) || cred == .string("")
 ${basicBlock(spec)}
-  if skip {
-    headers.entries.removeValue(forKey: name)
-  } else {
+  if !skip {
     let authPrefix = option(ctx, OPTION["auth.prefix"]).asString ?? ""
     let credVal = cred.asString ?? ""
-    // Empty prefix (raw apiKey credential) must not add a leading space.
+${unspell(4)}    // Empty prefix (raw apiKey credential) must not add a leading space.
     headers.entries[name] = .string(authPrefix == "" ? credVal : authPrefix + " " + credVal)
   }
 
@@ -165,9 +157,18 @@ ${basicBlock(spec)}
 function signedBlock(spec: AuthSpec, clear: string): string {
   return !spec.signed ? '' : `
   if "hmac" == gp(scheme, "kind").asString {
-    ${clear}
-    return spec
+${'' === clear ? '' : '    ' + clear + '\n'}    return spec
   }
+`
+}
+
+
+// The credential replaces the caller's header under either name, in any case.
+function unspell(indent: number): string {
+  const pad = ' '.repeat(indent)
+  return `${pad}for key in Array(headers.entries.keys) where key != name && named.contains(key.lowercased()) {
+${pad}  headers.entries.removeValue(forKey: key)
+${pad}}
 `
 }
 
@@ -187,16 +188,14 @@ function basicBlock(spec: AuthSpec): string {
   if "basic" == gp(scheme, "kind").asString {
     let pass = slotOption(ctx, scheme, "pass")
 
-    if skip {
-      headers.entries.removeValue(forKey: name)
-    } else {
+    if !skip {
       let authPrefix = option(ctx, OPTION["auth.prefix"]).asString ?? ""
       let joined = (cred.asString ?? "") + ":" + (pass.asString ?? "")
       let b64 = Data(joined.utf8).base64EncodedString()
       // The joined, encoded pair is a wire form neither credential's own
       // registration covers.
       ctx.utility!.cleanAdd(ctx, .string(b64))
-      // Empty prefix (raw credential) must not add a leading space.
+${unspell(6)}      // Empty prefix (raw credential) must not add a leading space.
       headers.entries[name] = .string(authPrefix == "" ? b64 : authPrefix + " " + b64)
     }
 
@@ -330,8 +329,8 @@ ${signedBlock(spec, 'applyCookie(headers, cookieAuth, nil)')}
 
 function markHelper(header: boolean): string {
   return (!header ? '' : `
-// A header the caller set under the scheme's name in another case is not
-// cleared, and goes out.
+// A header the caller set under the scheme's name, in any case, goes out
+// where no credential is placed, and is replaced where one is.
 private func ownSpelled(_ ctx: Context, _ headers: VMap?) -> Bool {
   let named = [headerAuth.lowercased(), prepareAuthName(ctx)]
   return headers?.entries.keys.contains { named.contains($0.lowercased()) } ?? false

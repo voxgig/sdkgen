@@ -142,12 +142,12 @@ final class ConstructionTest: XCTestCase {
       throw XCTSkip("keyless: skipped, this SDK's config sets a credential")
     }
 
-    // What the transport was given last, by lower-cased name.
+    // The headers the transport was given last, as spelled.
     var given: [String: String] = [:]
     let fetcher: FetcherFunc = { _, _, fetchdef in
       given = [:]
       for (name, value) in gp(fetchdef, "headers").asMap?.entries ?? [:] {
-        given[name.lowercased()] = value.asString ?? "\(value)"
+        given[name] = value.asString ?? "\(value)"
       }
       let res = VMap()
       res.entries["status"] = .int(401)
@@ -197,15 +197,18 @@ final class ConstructionTest: XCTestCase {
         bare + ": auth is switched off for this client")
       print("keyless: 401 with auth off says so")
     }
-    let withKey = try answer(needs.isEmpty ? SdkRunner.credential(.string("k1")) : holding(needs, .string("k1")))
+    let keys = needs.isEmpty ? SdkRunner.credential(.string("k1")) : holding(needs, .string("k1"))
+    let withKey = try answer(keys)
     XCTAssertEqual(withKey, bare)
     print("keyless: 401 with a credential reads " + withKey)
     if !credential.isEmpty {
       return
     }
 
-    // The caller's own header under the scheme's name, its first letter upper
-    // case: where it went out, the refusal names no option.
+    // The caller's own header under the scheme's name, in lower case and with
+    // its first letter upper case: it goes out where the client places no
+    // credential and gives way to the one it places, the transport is given
+    // one spelling, and the refusal names no option.
     let auth = scheme.flatMap { gp($0, "auth").asMap } ?? gp(options, "auth").asMap ?? VMap()
     // The config omits the name where it is the default.
     let lower = (gp(auth, "name").asString ?? (needs.isEmpty ? "" : "authorization")).lowercased()
@@ -214,27 +217,33 @@ final class ConstructionTest: XCTestCase {
       print("keyless: 401 with the caller's own header: none, the scheme places no header")
       return
     }
-    let own = lower.prefix(1).uppercased() + lower.dropFirst()
     var sent = 0
+    var replaced = 0
     var read = 0
-    var removed = 0
-    for quiet in [false, true] {
-      let extra = vm(("headers", .map(vm((own, .string("OWN01"))))))
-      if quiet {
-        extra.entries["auth"] = off
-      }
-      let said = try answer(extra)
-      if "OWN01" == given[lower] {
-        sent += 1
-        XCTAssertEqual(said, bare, own + " went out, yet the refusal reads: " + said)
+    for own in [lower, lower.prefix(1).uppercased() + lower.dropFirst()] {
+      for shape in 0...2 {
+        let extra = vm(("headers", .map(vm((own, .string("OWN01"))))))
+        if 1 == shape {
+          extra.entries["auth"] = off
+        }
+        if 2 == shape {
+          for (key, value) in keys.entries { extra.entries[key] = value }
+        }
+        let said = try answer(extra)
+        let values = given.filter { $0.key.lowercased() == lower }.map { $0.value }
+        XCTAssertEqual(1, values.count, "\(own), shape \(shape): \(given.keys.sorted())")
+        if 2 == shape {
+          XCTAssertNotEqual("OWN01", values.first, own + " was not replaced by the credential")
+          if 1 == values.count && "OWN01" != values[0] { replaced += 1 }
+        } else {
+          XCTAssertEqual("OWN01", values.first, "\(own), shape \(shape) did not go out")
+          if 1 == values.count && "OWN01" == values[0] { sent += 1 }
+        }
+        XCTAssertEqual(said, bare, "\(own), shape \(shape): " + said)
         if bare == said { read += 1 }
-      } else {
-        removed += 1
-        XCTAssertTrue(needs.isEmpty || said.hasPrefix(bare + ": "), said)
       }
     }
-    print("keyless: 401 with the caller's own header: sent \(sent), bare \(read)"
-      + (0 < removed ? ", removed \(removed)" : ""))
+    print("keyless: 401 with the caller's own header: sent \(sent), replaced \(replaced), bare \(read)")
   }
 
   // Where the model moves or retires an option, a caller setting it at its

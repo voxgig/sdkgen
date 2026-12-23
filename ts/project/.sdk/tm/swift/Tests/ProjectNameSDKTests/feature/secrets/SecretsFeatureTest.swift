@@ -141,6 +141,7 @@ final class SecretsWire {
     var values: String = ""
     var ctype: String = ""
     var authz: String = ""
+    var headers: [String: String] = [:]
   }
 
   private let lock = NSLock()
@@ -190,7 +191,9 @@ final class SecretsWire {
     recorded.append(Call(url: url, auth: auth, hasAuth: hasAuth, body: body, redirect: redirect,
                          values: values.joined(separator: "\n"),
                          ctype: gp(headers, "content-type").asString ?? "",
-                         authz: gp(headers, "authorization").asString ?? ""))
+                         authz: gp(headers, "authorization").asString ?? "",
+                         headers: Dictionary(uniqueKeysWithValues: (headers.asMap?.entries ?? [:])
+                           .map { ($0.key, $0.value.asString ?? stringify($0.value)) })))
 
     if url.hasSuffix("/" + tokenpath) {
       if issued >= tokenok {
@@ -384,10 +387,11 @@ final class SecretsFeatureTest: XCTestCase {
   }
 
   private func runEntityOp(_ client: ProjectNameSDK, _ entity: String,
-                           _ opname: String) throws -> Value {
+                           _ opname: String, _ ctrl: VMap? = nil) throws -> Value {
     let ent = ProjectNameEntityBase(client, nil, entity)
-    let ctx = ent.utility.makeContext(
-      ["opname": opname, "match": ent.match, "data": ent.data], ent.entctx)
+    var ctxmap: [String: Any?] = ["opname": opname, "match": ent.match, "data": ent.data]
+    if let ctrl = ctrl { ctxmap["ctrl"] = ctrl }
+    let ctx = ent.utility.makeContext(ctxmap, ent.entctx)
     return try ent.runOp(ctx) {}
   }
 
@@ -398,14 +402,14 @@ final class SecretsFeatureTest: XCTestCase {
   // outcome - the refusal it wants, or a request going out, which is the
   // failure it exists to catch; stopping only on the refusal would report
   // "nothing to assert on" for the leak.
-  private func driveEntityOpUntil(_ client: ProjectNameSDK, _ what: String,
+  private func driveEntityOpUntil(_ client: ProjectNameSDK, _ what: String, _ ctrl: VMap? = nil,
                                   _ stop: (Error?) -> Bool) -> Error? {
     var last: Error? = nil
 
     for name in entityNames() {
       for op in ["list", "load"] {
         do {
-          let out = try runEntityOp(client, name, op)
+          let out = try runEntityOp(client, name, op, ctrl)
           if let m = out.asMap, let e = m.entries["err"]?.asNative as? Error {
             last = e
           }
@@ -1719,6 +1723,91 @@ final class SecretsFeatureTest: XCTestCase {
 
     print("secrets: auth off by \(declared ? "option" : "config"): \(sent.count) request(s), " +
       "\(sent.filter(carries).count) credential(s), \(bought) token(s)")
+  }
+
+  // A call passing its own credential header sends that value, as
+  // prepareAuth leaves it, in either case of the name: the feature neither
+  // replaces nor removes it, whatever the chain resolves, and its refusal
+  // buys no token.
+  func testTheCallsOwnHeaderIsKept() throws {
+    guard "header" == secretsCredIn else {
+      throw XCTSkip("the credential travels in the \(secretsCredIn)")
+    }
+    var kept = 0
+    var sent = 0
+    for spelled in [secretsCredName, secretsCredName.prefix(1).uppercased() + secretsCredName.dropFirst()] {
+      for chain in ["off", "empty", "resolved", "refused"] {
+        let w = SecretsWire()
+        let client: ProjectNameSDK
+        if "off" == chain {
+          let opts = VMap()
+          opts.entries["base"] = .string(SecretsFeatureTest.BASE)
+          opts.entries["system"] = .map(vm(("fetch", .nat(w.fetch))))
+          opts.entries["feature"] = .map(vm(("secrets", .map(vm(("active", .bool(false)))))))
+          client = try SdkRunner.extendedClient(keyed(opts))
+        } else if "refused" == chain {
+          w.apistatus = [401, 200]
+          client = secretsClient(w, [("feature", chainOpts(.nat(SecretsProbeProvider("refresh:test") { name in
+            "refresh_token" == name ? "OWNREFRESH01" : nil
+          }), [("name", .string("refresh_token")), exchangeOn()]))])
+        } else {
+          client = secretsClient(w, [("feature", chainOpts(.nat(SecretsProbeProvider("chain:test") { name in
+            secretsKey == name && "resolved" == chain ? "CHAINKEY01" : nil
+          })))])
+        }
+        let before = w.api().count
+        _ = driveEntityOpUntil(client, "reached the transport",
+          vm(("headers", .map(vm((spelled, .string("OWN01"))))))) { _ in before < w.api().count }
+        if "refused" == chain {
+          XCTAssertEqual("1 request(s), 1 token(s)", "\(w.api().count) request(s), \(w.token().count) token(s)",
+            "header \(spelled): a refusal of the call's own credential was retried: " + w.wire())
+        }
+        for call in w.api() {
+          sent += 1
+          let given = call.headers.filter { $0.key.lowercased() == secretsCredName }.map { $0.value }
+          XCTAssertEqual(given, ["OWN01"],
+            "chain \(chain), header \(spelled): the call's own credential was not sent alone")
+          if ["OWN01"] == given { kept += 1 }
+        }
+      }
+    }
+    print("secrets: the call's own header kept on \(kept) of \(sent) request(s)")
+  }
+
+  // Under a scheme that signs, the signature is the credential: the feature
+  // places no header of its own beside it, so the key goes out only in the
+  // signature's own header.
+  func testASigningSchemeSendsTheKeyInTheSignatureAlone() throws {
+    guard let scheme = SdkRunner.schemeOf(), "hmac" == gp(scheme, "kind").asString else {
+      throw XCTSkip("a client of these options does not sign")
+    }
+    let w = SecretsWire()
+    let opts = SdkRunner.credential(.string("SIGNKEY01"), .string("SIGNSECRET01"), scheme)
+    opts.entries["base"] = .string(SecretsFeatureTest.BASE)
+    opts.entries["allow"] = everyOp
+    opts.entries["system"] = .map(vm(("fetch", .nat(w.fetch))))
+    opts.entries["feature"] = .map(vm(("secrets", .map(vm(("active", .bool(true)))))))
+    let signed = SdkRunner.signed(SdkRunner.atPath(opts))
+    let client = withSecrets { extend in
+      let use = VMap(signed.entries)
+      if extend {
+        use.entries["extend"] = .list([.nat(SecretsFeature())])
+      }
+      return try! SdkRunner.extendedClient(use)
+    }
+    let header = (gp(gp(scheme, "hmac"), "header").asString ?? "").lowercased()
+
+    driveEntityOp(client, w)
+
+    var beside = 0
+    for call in w.api() {
+      XCTAssertTrue(call.headers.keys.contains { header == $0.lowercased() },
+        "the request carries no signature in \(header)")
+      beside += call.headers.filter { $0.key.lowercased() != header &&
+        ("authorization" == $0.key.lowercased() || $0.value.contains("SIGNKEY01")) }.count
+    }
+    XCTAssertEqual(beside, 0, "a header beside the signature carried the key")
+    print("secrets: signed \(w.api().count) request(s) in \(header), \(beside) credential header(s) beside it")
   }
 
   // With the feature active the auth step leaves no mark, since the
