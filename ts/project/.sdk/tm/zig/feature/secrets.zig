@@ -105,7 +105,6 @@ const pv = sekreto.plugin.value;
 const Environ = std.process.Environ;
 
 const ERRCODE = "secrets";
-const HEADER_AUTH = "authorization";
 
 const GRANT_CLIENT = "client_credentials";
 
@@ -604,9 +603,12 @@ fn transport(st: *State, ctx: *Context, url: []const u8, fetchdef: Value, inner:
     // construction, same suppression rules - and the shared options map
     // stays untouched. A MISS leaves whatever prepare_auth built, which is
     // nothing.
-    const sent = if (0 != st.cred.len) reauth(st, url, fetchdef, st.cred) else url;
+    const own = owns(st, ctx);
+    const sent = if (0 != st.cred.len and !own) reauth(st, url, fetchdef, st.cred) else url;
 
-    if (st.exchange == null) return inner.invoke(ctx, sent, fetchdef);
+    // A call that passes its own credential header sends that, as
+    // prepare_auth leaves it, and buys nothing on its refusal.
+    if (st.exchange == null or own) return inner.invoke(ctx, sent, fetchdef);
 
     return with_refresh(st, ctx, sent, fetchdef, inner);
 }
@@ -793,6 +795,42 @@ fn auth_on(st: *State) bool {
     return st.declared and !h.veq(client_option(st, "auth.active"), h.vbool(false));
 }
 
+// The header prepare_auth writes: auth.name, or the declared name, lower-cased.
+fn headername(st: *State) []const u8 {
+    const name = str_of(client_option(st, "auth.name"));
+    return std.ascii.allocLowerString(h.A(), if (0 == name.len) st.credname else name) catch st.credname;
+}
+
+// Whether a header name is the declared one or the run-time one, in any case.
+fn credheader(st: *State, key: []const u8) bool {
+    const name = str_of(client_option(st, "auth.name"));
+    return std.ascii.eqlIgnoreCase(key, st.credname) or
+        (0 != name.len and std.ascii.eqlIgnoreCase(key, name));
+}
+
+// prepare_auth's first exit: the call passes the credential header itself,
+// under the declared or the run-time name, in any case.
+fn owns(st: *State, ctx: *Context) bool {
+    if (!std.mem.eql(u8, st.credin, "header")) return false;
+    for (utility.call_args(ctx, "header")) |arg| {
+        if (!h.is_noval(arg.val) and credheader(st, arg.wire)) return true;
+    }
+    const call = ctx.ctrl.headers;
+    if (call != .object) return false;
+    var it = call.object.iterator();
+    while (it.next()) |kv| {
+        if (!h.is_noval(kv.value_ptr.*) and credheader(st, kv.key_ptr.*)) return true;
+    }
+    return false;
+}
+
+// prepare_auth's other exit: a signing scheme's credential is the signature
+// the hmac feature writes on each attempt.
+fn signs(st: *State) bool {
+    const ctx = st.rootctx orelse return false;
+    return std.mem.eql(u8, h.get_str(option.scheme(ctx), "kind") orelse "", "hmac");
+}
+
 // Under Basic the token is the user half: prepare_auth's pair.
 fn pair(st: *State, token: []const u8) []const u8 {
     const secret = str_of(client_option(st, st.passid));
@@ -807,6 +845,7 @@ fn pair(st: *State, token: []const u8) []const u8 {
 // Place the credential where prepare_auth places it for the declared scheme:
 // a header, the query of the URL sent, or the cookie. Answers the URL to send.
 fn reauth(st: *State, url: []const u8, fetchdef: Value, token: []const u8) []const u8 {
+    if (signs(st)) return url;
     if (std.mem.eql(u8, st.credin, "header")) {
         reheader(st, fetchdef, token);
         return url;
@@ -817,7 +856,7 @@ fn reauth(st: *State, url: []const u8, fetchdef: Value, token: []const u8) []con
         else => st.credname,
     };
 
-    // Suppressed auth removes it, as it removes a header.
+    // Suppressed auth removes it, as prepare_auth does.
     const value: ?[]const u8 = if (auth_on(st)) token else null;
 
     if (std.mem.eql(u8, st.credin, "query")) return requery(url, name, value);
@@ -872,18 +911,25 @@ fn recookie(headers: Value, name: []const u8, token: ?[]const u8) void {
 
 fn reheader(st: *State, fetchdef: Value, token: []const u8) void {
     const headers = h.getp(fetchdef, "headers");
-    if (headers != .object) return;
+    // As prepare_auth: with auth off the headers go as they are.
+    if (headers != .object or !auth_on(st)) return;
 
-    // The header prepare_auth writes: auth.name, lower-cased.
-    const name: []const u8 = switch (client_option(st, "auth.name")) {
-        .string => |s| if (s.len == 0) HEADER_AUTH else std.ascii.allocLowerString(h.A(), s) catch HEADER_AUTH,
-        else => HEADER_AUTH,
-    };
+    const name = headername(st);
 
-    // Suppressed auth means NO header, the same answer prepare_auth gives.
-    if (!auth_on(st)) {
-        h.del_prop(headers, h.vstr(name));
-        return;
+    // The credential replaces a header of either name, whatever its case, as
+    // prepare_auth's does.
+    var left = headers.object.count();
+    while (left > 0) : (left -= 1) {
+        var spelled: ?[]const u8 = null;
+        var it = headers.object.iterator();
+        while (it.next()) |e| {
+            const key = e.key_ptr.*;
+            if (!std.mem.eql(u8, key, name) and credheader(st, key)) {
+                spelled = h.A().dupe(u8, key) catch return;
+                break;
+            }
+        }
+        h.del_prop(headers, h.vstr(spelled orelse break));
     }
 
     const value = if (st.basic) pair(st, token) else token;

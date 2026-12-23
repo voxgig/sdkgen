@@ -138,31 +138,24 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
     }
 
     if (auth_off(ctx)) {
-        h.del_prop(headers, h.vstr(CRED_NAME));
         credential_mark(ctx, false);
         return spec;
     }
 
     const scheme = option.scheme(ctx);
     const kind = h.get_str(scheme, "kind") orelse "";
-` + signedBlock(spec.signed, 'h.del_prop(headers, h.vstr(CRED_NAME));') + `
+` + signedBlock(spec.signed, '') + `
     const name = auth_name(ctx);
-
-    // A credential left under the declared name would travel beside the renamed one.
-    if (!std.mem.eql(u8, name, CRED_NAME)) {
-        h.del_prop(headers, h.vstr(CRED_NAME));
-    }
 ` + (withBasic ? basicBlock() : '') + `
     const value = credential(ctx, scheme, token_slot(kind));
     const skip = value.len == 0;
 
-    if (skip) {
-        h.del_prop(headers, h.vstr(name));
-    } else {
+    if (!skip) {
         const auth_prefix: []const u8 = switch (option.held(ctx, option.entry("auth.prefix"))) {
             .string => |s| s,
             else => "",
         };
+        unspell(headers, name);
         // A raw credential (empty prefix, e.g. an apiKey scheme) must go in
         // as-is; only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
         if (auth_prefix.len == 0) {
@@ -308,8 +301,7 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
 function signedBlock(signed: boolean, clear: string): string {
   return !signed ? '' : `
     if (std.mem.eql(u8, kind, "hmac")) {
-        ${clear}
-        return spec;
+${'' === clear ? '' : '        ' + clear + '\n'}        return spec;
     }
 `
 }
@@ -317,8 +309,8 @@ function signedBlock(signed: boolean, clear: string): string {
 
 function markHelper(header: boolean): string {
   return (!header ? '' : `
-// A header the caller set under the scheme's name in another case is not
-// cleared, and goes out.
+// A header the caller set under the scheme's name, in any case, goes out
+// where no credential is placed, and is replaced where one is.
 fn own_spelled(ctx: *Context, headers: Value) bool {
     if (headers != .object) return false;
     const declared = auth_name(ctx);
@@ -328,6 +320,27 @@ fn own_spelled(ctx: *Context, headers: Value) bool {
         if (std.ascii.eqlIgnoreCase(key, CRED_NAME) or std.ascii.eqlIgnoreCase(key, declared)) return true;
     }
     return false;
+}
+
+// The credential placed replaces the caller's header under either name,
+// whatever its case, so the request carries one spelling.
+fn unspell(headers: Value, name: []const u8) void {
+    if (headers != .object) return;
+    var left = headers.object.count();
+    while (left > 0) : (left -= 1) {
+        var spelled: ?[]const u8 = null;
+        var it = headers.object.iterator();
+        while (it.next()) |e| {
+            const key = e.key_ptr.*;
+            if (!std.mem.eql(u8, key, name) and
+                (std.ascii.eqlIgnoreCase(key, CRED_NAME) or std.ascii.eqlIgnoreCase(key, name)))
+            {
+                spelled = h.A().dupe(u8, key) catch return;
+                break;
+            }
+        }
+        h.del_prop(headers, h.vstr(spelled orelse return));
+    }
 }
 `) + `
 // Whether a credential went onto this request under the scheme's name, kept on
@@ -445,9 +458,7 @@ function basicBlock(): string {
         const user = credential(ctx, scheme, "user");
         const skip = user.len == 0;
 
-        if (skip) {
-            h.del_prop(headers, h.vstr(name));
-        } else {
+        if (!skip) {
             const basic_prefix: []const u8 = switch (option.held(ctx, option.entry("auth.prefix"))) {
                 .string => |s| s,
                 else => "",
@@ -456,6 +467,7 @@ function basicBlock(): string {
             // The joined, encoded pair is a wire form neither credential's own
             // registration covers.
             ctx.util().clean_add(ctx, b64);
+            unspell(headers, name);
             if (basic_prefix.len == 0) {
                 h.setp(headers, name, h.vstr(b64));
             } else {

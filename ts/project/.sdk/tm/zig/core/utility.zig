@@ -1729,13 +1729,13 @@ pub fn prepare_method_util(ctx: *Context) []const u8 {
 
 // One argument a point declares, with the name it travels under and the value
 // the call passes for it.
-const CallArg = struct { name: []const u8, wire: []const u8, val: Value };
+pub const CallArg = struct { name: []const u8, wire: []const u8, val: Value };
 
 // The arguments a point declares in one location, query or header, each with
 // the name it travels under and the value this call passes in its match or
 // else its data. Unlike a path parameter, the entity's stored match and data
 // never supply one.
-fn call_args(ctx: *Context, kind: []const u8) []CallArg {
+pub fn call_args(ctx: *Context, kind: []const u8) []CallArg {
     var out: std.ArrayList(CallArg) = .empty;
     const defs: Value = h.getpath(&.{ "args", kind }, ctx.point);
     if (defs == .array) {

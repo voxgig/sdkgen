@@ -217,6 +217,7 @@ const Call = struct {
     redirect: ?[]const u8,
     ctype: ?[]const u8 = null,
     authz: ?[]const u8 = null,
+    headers: Value = .{ .null = {} },
 };
 
 /// A `system.fetch` that records every call it is handed, so "sent" is a
@@ -272,6 +273,7 @@ const Wire = struct {
             .redirect = redirect,
             .ctype = h.get_str(headers, "content-type"),
             .authz = h.get_str(headers, "authorization"),
+            .headers = h.clone(headers),
         }) catch {};
 
         const suffix = std.fmt.allocPrint(h.A(), "/{s}", .{self.tokenpath}) catch "/auth/token";
@@ -1698,6 +1700,109 @@ fn bare(msg: []const u8) bool {
     const at = "request: 401: ";
     const i = std.mem.indexOf(u8, msg, at) orelse return false;
     return std.mem.indexOfScalar(u8, msg[i + at.len ..], ':') == null;
+}
+
+// The values a request's headers carry under `name`, in any case.
+fn header_values(headers: Value, name: []const u8) []const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    if (headers == .object) {
+        var it = headers.object.iterator();
+        while (it.next()) |kv| {
+            if (!std.ascii.eqlIgnoreCase(kv.key_ptr.*, name)) continue;
+            out.append(h.A(), if (kv.value_ptr.* == .string) kv.value_ptr.*.string else "") catch {};
+        }
+    }
+    return out.items;
+}
+
+// A call passing its own credential header sends that value, as prepare_auth
+// leaves it, in either case of the name: the feature neither replaces nor
+// removes it, whatever the chain resolves, and its refusal buys no token.
+test "secrets active: the call's own credential header is kept" {
+    if (!present() or !placesCredential()) return error.SkipZigTest;
+    if (!std.mem.eql(u8, cred_in(), "header")) {
+        std.debug.print("\n  SKIP the call's own header: the credential travels in the {s}\n", .{cred_in()});
+        return error.SkipZigTest;
+    }
+    const name = cred_name();
+    const upper = h.A().dupe(u8, name) catch unreachable;
+    upper[0] = std.ascii.toUpper(upper[0]);
+    const Chain = enum { off, empty, resolved, refused };
+    var kept: usize = 0;
+    var sent: usize = 0;
+    for ([_][]const u8{ name, upper }) |spelled| {
+        for ([_]Chain{ .off, .empty, .resolved, .refused }) |chain| {
+            const w = Wire.new();
+            if (chain == .refused) w.apistatus = &.{ 401, 200 };
+            const fopts = switch (chain) {
+                .off => h.jo(&.{.{ "active", h.vbool(false) }}),
+                .empty => secrets_opts(h.ja(&.{Scripted.new(null, null).fn_val()}), vnull()),
+                .resolved => secrets_opts(h.ja(&.{Scripted.new("CHAINKEY06", null).fn_val()}), vnull()),
+                .refused => exchange_opts(h.ja(&.{Scripted.new("REFRESH01", null).fn_val()}), vnull()),
+            };
+            const client = secrets_client(w, h.omap(), fopts);
+            _ = client.direct(h.jo(&.{
+                .{ "path", h.vstr("/probe") },
+                .{ "ctrl", h.jo(&.{.{ "headers", h.jo(&.{.{ spelled, h.vstr("OWN01") }}) }}) },
+            }));
+            if (chain == .refused and !(1 == w.api().len and 1 == w.token_calls())) {
+                std.debug.print("header {s}: a refusal of the call's own credential was retried: {d} request(s), {d} token(s)\n", .{ spelled, w.api().len, w.token_calls() });
+                return error.TestUnexpectedResult;
+            }
+            for (w.api()) |c| {
+                const given = header_values(c.headers, name);
+                sent += 1;
+                if (!(1 == given.len and std.mem.eql(u8, given[0], "OWN01"))) {
+                    std.debug.print("chain {s}, header {s}: the call's own credential was not sent alone\n", .{ @tagName(chain), spelled });
+                    return error.TestUnexpectedResult;
+                }
+                kept += 1;
+            }
+        }
+    }
+    try testing.expect(0 < sent);
+    std.debug.print("\nsecrets: the call's own header kept on {d} of {d} request(s)\n", .{ kept, sent });
+}
+
+// Under a scheme that signs, the signature is the credential: the feature
+// places no header of its own beside it, so the key goes out only in the
+// signature's own header.
+test "secrets active: under a signing scheme the key goes in the signature alone" {
+    if (!present()) return error.SkipZigTest;
+    const signer = fh.scheme_of(vnull());
+    if (!std.mem.eql(u8, fh.kind_of(signer), "hmac")) {
+        std.debug.print("\n  SKIP a signing scheme: a client of these options does not sign\n", .{});
+        return error.SkipZigTest;
+    }
+    const w = Wire.new();
+    const opts = fh.bound(vnull(), "SIGNKEY01", "SIGNSECRET01");
+    h.setp(opts, "base", h.vstr(BASE));
+    h.setp(opts, "system", h.jo(&.{.{ "fetch", w.fetch_fn() }}));
+    h.setp(opts, "feature", h.jo(&.{.{ "secrets", h.jo(&.{.{ "active", h.vbool(true) }}) }}));
+    const client = sdk.SDK.new_with(fh.at_path(fh.signed(opts)), &.{sdk.SecretsFeature.make()}).ok;
+    const header = h.get_str(h.getp(signer, "hmac"), "header") orelse "";
+
+    _ = direct_probe(client);
+
+    var beside: usize = 0;
+    for (w.api()) |c| {
+        if (0 == header_values(c.headers, header).len) {
+            std.debug.print("the request carries no signature in {s}\n", .{header});
+            return error.TestUnexpectedResult;
+        }
+        var it = c.headers.object.iterator();
+        while (it.next()) |kv| {
+            if (std.ascii.eqlIgnoreCase(kv.key_ptr.*, header)) continue;
+            const text = if (kv.value_ptr.* == .string) kv.value_ptr.*.string else "";
+            if (std.ascii.eqlIgnoreCase(kv.key_ptr.*, "authorization") or contains(text, "SIGNKEY01")) beside += 1;
+        }
+    }
+    try testing.expect(0 < w.api().len);
+    if (0 < beside) std.debug.print("{d} header(s) beside the signature carried the key\n", .{beside});
+    try testing.expectEqual(@as(usize, 0), beside);
+    std.debug.print("\nsecrets: signed {d} request(s) in {s}, {d} credential header(s) beside it\n", .{
+        w.api().len, std.ascii.allocLowerString(h.A(), header) catch header, beside,
+    });
 }
 
 // With the feature active the auth step leaves no mark, since the

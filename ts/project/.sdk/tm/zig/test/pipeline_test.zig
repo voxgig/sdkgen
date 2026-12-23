@@ -581,13 +581,24 @@ test "pipeline prepare_auth: raw apikey empty prefix as is" {
     try testing.expect(placed != null and h.veq(placed.?, h.vstr(want)));
 }
 
-test "pipeline prepare_auth: empty apikey drops the credential" {
-    try plAuthKeyed();
-    const opts = plKeyed("", h.jo(&.{.{ "auth", plAuth("Bearer") }})) orelse return;
-    try testing.expect(null == plAuthPlaced(opts, "stale"));
+// Where no credential is placed, a header under the scheme's name is the
+// caller's and goes out; a query or cookie credential is dropped.
+fn plAuthLeft(left: ?Value) !void {
+    const cred = plAuthCredential();
+    if (cred != null and !cred.?.query and 0 == cred.?.pair.len) {
+        try testing.expect(left != null and h.veq(left.?, h.vstr("stale")));
+        return;
+    }
+    try testing.expect(null == left);
 }
 
-test "pipeline prepare_auth: missing apikey drops the credential" {
+test "pipeline prepare_auth: empty apikey places no credential" {
+    try plAuthKeyed();
+    const opts = plKeyed("", h.jo(&.{.{ "auth", plAuth("Bearer") }})) orelse return;
+    try plAuthLeft(plAuthPlaced(opts, "stale"));
+}
+
+test "pipeline prepare_auth: missing apikey places no credential" {
     try plAuthKeyed();
     const opts = fh.keyed(h.jo(&.{.{ "auth", plAuth("Bearer") }})) orelse return;
     const client = sdk.test_sdk(vnull(), fh.at_path(opts));
@@ -595,15 +606,14 @@ test "pipeline prepare_auth: missing apikey drops the credential" {
     const id = sdk.option.slot_id(fh.scheme_of(opts), null) orelse return;
     const held = sdk.option.walk(fh.at_home(client.options()), id);
     if (held == .string and held.string.len != 0) return;
-    try testing.expect(null == plAuthPlaced(opts, "stale"));
+    try plAuthLeft(plAuthPlaced(opts, "stale"));
 }
 
-// With auth switched off, the credential set is not sent, and one already in
-// the request is taken out.
-test "pipeline prepare_auth: auth switched off drops the credential" {
+// With auth switched off, the credential set is not sent.
+test "pipeline prepare_auth: auth switched off places no credential" {
     try plAuthKeyed();
     const opts = plKeyed("K", h.jo(&.{.{ "auth", h.jo(&.{ .{ "prefix", h.vstr("Bearer") }, .{ "active", h.vbool(false) } }) }})) orelse return;
-    try testing.expect(null == plAuthPlaced(opts, "stale"));
+    try plAuthLeft(plAuthPlaced(opts, "stale"));
 }
 
 // HTTP Basic joins the user with a password, which may be empty (RFC 7617).
@@ -615,8 +625,9 @@ test "pipeline prepare_auth: HTTP Basic sends the user with a blank password" {
     try testing.expect(plBasicSends("K", "S", "K:S"));
     try testing.expect(plBasicSends("K", null, "K:"));
     try testing.expect(plBasicSends("K", "", "K:"));
+    // With no user, the caller's header is kept.
     const opts = fh.keyed(h.jo(&.{.{ "auth", plAuth("Basic") }})) orelse return error.TestUnexpectedResult;
-    try testing.expect(null == plAuthPlaced(fh.bound(opts, "", "S"), "stale"));
+    try plAuthLeft(plAuthPlaced(fh.bound(opts, "", "S"), "stale"));
 }
 
 // Each scheme a client can choose reads its credential from the options its
@@ -1023,8 +1034,10 @@ test "construction keyless 401" {
     std.debug.print("keyless: 401 with a credential reads {s}\n", .{keyed});
     if (ncred > 0) return;
 
-    // The caller's own header under the scheme's name, its first letter upper
-    // case: where it went out, the refusal names no option.
+    // The caller's own header under the scheme's name, in lower case and with
+    // its first letter upper case: it goes out where the client places no
+    // credential and gives way to the one it places, the transport is given one
+    // spelling, and the refusal names no option.
     const auth = if (h.getp(scheme, "auth") == .object) h.getp(scheme, "auth") else h.getp(options, "auth");
     // The config omits the name where it is the default.
     const declared: []const u8 = h.get_str(auth, "name") orelse "";
@@ -1034,42 +1047,53 @@ test "construction keyless 401" {
         std.debug.print("keyless: 401 with the caller's own header: none, the scheme places no header\n", .{});
         return;
     }
-    const own = try std.ascii.allocLowerString(h.A(), name);
-    own[0] = std.ascii.toUpper(own[0]);
+    const lower = try std.ascii.allocLowerString(h.A(), name);
+    const upper = try h.A().dupe(u8, lower);
+    upper[0] = std.ascii.toUpper(upper[0]);
     var sent: usize = 0;
+    var replaced: usize = 0;
     var read: usize = 0;
-    var removed: usize = 0;
-    for ([_]bool{ false, true }) |off| {
-        var extra: std.ArrayList(h.Pair) = .empty;
-        try extra.append(h.A(), .{ "headers", h.jo(&.{.{ own, h.vstr("OWN01") }}) });
-        if (off) try extra.append(h.A(), .{ "auth", fh.auth_off() });
-        const said = try keylessAnswer(rec, extra.items);
-        if (keylessWent(rec.given, name)) {
-            sent += 1;
-            if (!std.mem.eql(u8, bare, said)) std.debug.print("{s} went out, yet the refusal reads: {s}\n", .{ own, said });
+    for ([_][]const u8{ lower, upper }) |own| {
+        for (0..3) |shape| {
+            var extra: std.ArrayList(h.Pair) = .empty;
+            try extra.append(h.A(), .{ "headers", h.jo(&.{.{ own, h.vstr("OWN01") }}) });
+            if (1 == shape) try extra.append(h.A(), .{ "auth", fh.auth_off() });
+            if (2 == shape) try extra.appendSlice(h.A(), keyed_opts.items);
+            const said = try keylessAnswer(rec, extra.items);
+            const values = try keylessGiven(rec.given, lower);
+            if (1 != values.len) std.debug.print("{s}, shape {d}: the transport was given {d} spelling(s)\n", .{ own, shape, values.len });
+            try testing.expectEqual(@as(usize, 1), values.len);
+            const kept = std.mem.eql(u8, values[0], "OWN01");
+            if (2 == shape) {
+                if (kept) std.debug.print("{s} was not replaced by the credential\n", .{own});
+                try testing.expect(!kept);
+                replaced += 1;
+            } else {
+                if (!kept) std.debug.print("{s}, shape {d}: the caller's own header did not go out\n", .{ own, shape });
+                try testing.expect(kept);
+                sent += 1;
+            }
+            if (!std.mem.eql(u8, bare, said)) std.debug.print("{s}, shape {d}: the refusal reads {s}\n", .{ own, shape, said });
             try testing.expectEqualStrings(bare, said);
             read += 1;
-        } else {
-            removed += 1;
-            try testing.expect(needs.len == 0 or std.mem.startsWith(u8, said, bare ++ ": "));
         }
     }
-    const tail: []const u8 = if (removed > 0) try std.fmt.allocPrint(h.A(), ", removed {d}", .{removed}) else "";
-    std.debug.print("keyless: 401 with the caller's own header: sent {d}, bare {d}{s}\n", .{ sent, read, tail });
+    std.debug.print("keyless: 401 with the caller's own header: sent {d}, replaced {d}, bare {d}\n", .{ sent, replaced, read });
 }
 
-// Whether the headers carry OWN01 under the name, in any case.
-fn keylessWent(headers: Value, name: []const u8) bool {
-    if (headers != .object) return false;
+// The values the headers carry under the name, in any case.
+fn keylessGiven(headers: Value, name: []const u8) ![]const []const u8 {
+    var values: std.ArrayList([]const u8) = .empty;
+    if (headers != .object) return values.items;
     var it = headers.object.iterator();
     while (it.next()) |kv| {
-        const value: []const u8 = switch (kv.value_ptr.*) {
+        if (!std.ascii.eqlIgnoreCase(kv.key_ptr.*, name)) continue;
+        try values.append(h.A(), switch (kv.value_ptr.*) {
             .string => |s| s,
             else => "",
-        };
-        if (std.ascii.eqlIgnoreCase(kv.key_ptr.*, name) and std.mem.eql(u8, value, "OWN01")) return true;
+        });
     }
-    return false;
+    return values.items;
 }
 
 // Each option the model moved, retired, finds unused or requires: set where
