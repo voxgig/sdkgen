@@ -51,24 +51,8 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
   const returnBullets = retBullets.join('\n')
 
   const options = optionDocs(model)
-  const listed = new Set(options.map((o: any) => o.id))
-
+  const listed = options.map((o: any) => o.id)
   const svars = fact(model.main[KIT], 'server')
-  const optional = (required: boolean) => required ? '' : '?'
-  const svarsRequired = svars.some((v: any) => v.required)
-  const records = fact(model.main[KIT], 'option')
-  const member = (id: string, type: string, required?: boolean): [string, any] =>
-    [id, { type, required: required ?? true === records[id]?.required }]
-  const signature = optionPairs(model, [
-    ...credentialIds(model).filter((id) => listed.has(id)).map((id) => member(id, 'string')),
-    ...(0 === svars.length ? [] : [member('server.variable', `{ ${svars.map((v: any) =>
-      `${v.name}${optional(v.required)}: string`).join(', ')} }`, svarsRequired)]),
-    member('base', 'string'),
-    member('path.prefix', 'string'),
-    member('path.suffix', 'string'),
-    member('feature', 'Record<string, { active: boolean }>'),
-    member('extend', 'Feature[]'),
-  ])
 
   const optionRows = options
     .map((o: any) => '| `' + o.name + '` | ' + o.typeCell + ' | ' + o.desc + ' |\n').join('')
@@ -77,11 +61,11 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
 
 #### Constructor
 
-\`\`\`ts
-new ${model.const.Name}SDK(options${optional(anyRequired(signature))}: {${typeMembers(signature, '  ')}
-})
-\`\`\`
+`)
 
+  ReadmeModelSignature({ listed, svars })
+
+  Content(`
 | Option | Type | Description |
 | --- | --- | --- |
 ${optionRows}
@@ -192,6 +176,38 @@ ${0 === opnames.length ? '' : `Operations: ${opnames.join(', ')}.
 
 })
 
+
+
+// Only ts types its options, so only its signature reads the slots the scheme binds.
+const ReadmeModelSignature = cmp(function ReadmeModelSignature(props: any) {
+  const { listed, svars, ctx$: { model } } = props
+
+  const svarsRequired = svars.some((v: any) => v.required)
+  const records = fact(model.main[KIT], 'option')
+  const member = (id: string, type: string, required?: boolean): [string, any] =>
+    [id, { type, required: required ?? true === records[id]?.required }]
+  const signature = optionPairs(model, [
+    ...credentialIds(model).filter((id) => listed.includes(id)).map((id) => member(id, 'string')),
+    ...(0 === svars.length ? [] : [member('server.variable', `{ ${svars.map((v: any) =>
+      `${v.name}${optional(v.required)}: string`).join(', ')} }`, svarsRequired)]),
+    member('base', 'string'),
+    member('path.prefix', 'string'),
+    member('path.suffix', 'string'),
+    member('feature', 'Record<string, { active: boolean }>'),
+    member('extend', 'Feature[]'),
+  ])
+
+  Content(`\`\`\`ts
+new ${model.const.Name}SDK(options${optional(anyRequired(signature))}: {${typeMembers(signature, '  ')}
+})
+\`\`\`
+`)
+})
+
+
+function optional(required: boolean): string {
+  return required ? '' : '?'
+}
 
 
 // Whether a member of an options type, or one nested in it, is required.
