@@ -9,7 +9,7 @@ import {
 
 import { zigVarName } from './utility_zig'
 
-import { LANG } from './Language_zig'
+import { LANG, zigAccessor } from './Language_zig'
 
 
 // A type-correct zig expression constructing a voxgig struct Value.
@@ -42,7 +42,7 @@ const client = sdk.test_sdk(h.vnull(), h.vnull());
 `)
 
   if (exampleEntity && primaryOp) {
-    const method = zigVarName(exampleEntity.name)
+    const method = zigAccessor(exampleEntity.name)
     const idF = entityIdField(exampleEntity)
     const isMatchOp = 'load' === primaryOp || 'remove' === primaryOp
     let arg = 'h.vnull()'

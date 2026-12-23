@@ -47,6 +47,26 @@ function suffixed(name: string, reserved: Set<string>): string {
 }
 
 
+// scalac refuses a field that would override one of these members of Any,
+// AnyRef or Product, backquoted or not.
+const INHERITED_MEMBERS = new Set<string>([
+  'clone', 'finalize', 'hashCode', 'notify', 'notifyAll', 'toString', 'wait',
+  'productArity', 'productElementNames', 'productIterator', 'productPrefix',
+])
+
+
+function scalaName(name: string): string {
+  return INHERITED_MEMBERS.has(name) ? name + '_' : name
+}
+
+
+// A name ending in `_` lexes with the colon after it as one identifier.
+function scalaParam(name: string): string {
+  const field = scalaName(name)
+  return RESERVED.has(field) || field.endsWith('_') ? '`' + field + '`' : field
+}
+
+
 const jsonString = (s: string) => JSON.stringify(s)
 
 
@@ -142,4 +162,6 @@ export {
   javaMap,
   javaMapOf,
   javaMapItems,
+  scalaName,
+  scalaParam,
 }

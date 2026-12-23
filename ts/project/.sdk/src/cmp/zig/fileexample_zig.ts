@@ -6,9 +6,9 @@ import {
 
 import type { FileLang } from '@voxgig/sdkgen'
 
-import { zigOptions, zigVarName } from './utility_zig'
+import { zigOptions } from './utility_zig'
 
-import { LANG } from './Language_zig'
+import { LANG, zigAccessor } from './Language_zig'
 
 
 // The names the file examples declare beside the entity's own variable, with
@@ -65,7 +65,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const { feature, plugins } = fileMethods(model, target)
   const Name = model.const.Name
   const slots = entitySlots(ent)
-  const acc = zigVarName(ent.name)
+  const acc = zigAccessor(ent.name)
   const eVar = fileExampleVarName(ent.name, LANG, LOCALS)
   const cls = entityClassName(ent, entityCollection(model))
   const err = '*' + Name + 'Error'

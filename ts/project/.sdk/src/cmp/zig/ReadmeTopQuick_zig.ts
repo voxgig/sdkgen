@@ -9,7 +9,7 @@ import {
 
 import { quickClient, zigVarName, zigListMatch } from './utility_zig'
 
-import { LANG } from './Language_zig'
+import { LANG, zigAccessor } from './Language_zig'
 
 
 // A type-correct zig expression constructing a voxgig struct Value for a
@@ -52,7 +52,7 @@ ${showKey ? '// init is the std.process.Init that main receives.\n' : ''}const c
   if (exampleEntity) {
     const eName = nom(exampleEntity, 'Name')
     const eVar = zigVarName(exampleEntity.name)
-    const method = zigVarName(exampleEntity.name)
+    const method = zigAccessor(exampleEntity.name)
     const opnames = entityOps(exampleEntity)
     // Model-driven id key: null when the entity has no id-like field, in which
     // case the load example takes no match argument.

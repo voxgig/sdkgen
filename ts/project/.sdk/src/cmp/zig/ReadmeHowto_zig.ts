@@ -9,7 +9,7 @@ import {
 
 import { zigOptions, zigVarName } from './utility_zig'
 
-import { LANG } from './Language_zig'
+import { LANG, zigAccessor } from './Language_zig'
 
 const lit = (text: any): string => stringLiteral(LANG, String(text))
 
@@ -47,7 +47,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { entity: exampleEntity, primaryOp } = pickExampleEntity(entity)
   const eName = exampleEntity ? nom(exampleEntity, 'Name') : 'Entity'
   const eVar = exampleEntity ? zigVarName(exampleEntity.name) : 'entity'
-  const method = exampleEntity ? zigVarName(exampleEntity.name) : 'entity'
+  const method = exampleEntity ? zigAccessor(exampleEntity.name) : 'entity'
   const idF = exampleEntity ? entityIdField(exampleEntity) : null
   const isMatchOp = 'load' === primaryOp || 'remove' === primaryOp
   let testArg = 'h.vnull()'

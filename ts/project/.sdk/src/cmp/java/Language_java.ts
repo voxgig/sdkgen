@@ -49,6 +49,19 @@ function suffixed(name: string, reserved: Set<string>): string {
 }
 
 
+// javac refuses a record component named after a method of Object that takes
+// no parameter, as its accessor would.
+const OBJECT_METHODS = new Set<string>([
+  'clone', 'finalize', 'getClass', 'hashCode', 'notify', 'notifyAll', 'toString', 'wait',
+])
+
+
+// Java has no escaped form for a reserved word.
+function javaComponent(name: string): string {
+  return RESERVED.has(name) || OBJECT_METHODS.has(name) ? name + '_' : name
+}
+
+
 const jsonString = (s: string) => JSON.stringify(s)
 
 
@@ -139,6 +152,7 @@ function jvmStringChunks(text: string, maxBytes: number = JVM_CHUNK_BYTES): stri
 export {
   JVM_CHUNK_BYTES,
   LANG,
+  javaComponent,
   jvmStringChunks,
   javaMap,
   javaMapOf,

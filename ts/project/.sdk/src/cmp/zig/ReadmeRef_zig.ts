@@ -8,6 +8,7 @@ import {
 } from '@voxgig/apidef'
 
 import { zigVarName, zigListMatch } from './utility_zig'
+import { zigAccessor } from './Language_zig'
 import { fileLang } from './fileexample_zig'
 
 
@@ -143,7 +144,7 @@ const client = sdk.test_sdk(h.vnull(), h.vnull());
 
     // Entity factory methods
     publishedEntities.map((ent: any) => {
-      Content(`#### \`${zigVarName(ent.name)}(entopts: Value) *${entityClassName(ent, entityCollection(model))}\`
+      Content(`#### \`${zigAccessor(ent.name)}(entopts: Value) *${entityClassName(ent, entityCollection(model))}\`
 
 Create a new \`${entityClassName(ent, entityCollection(model))}\` instance. Pass \`h.vnull()\` for none.
 Its \`active\` member is an entity option; any other member starts the
@@ -193,7 +194,7 @@ Prepare a fetch definition without sending. Returns the fetchdef (use
       const fields = Object.values(ent.fields || {})
       const idF = entityIdField(ent)
       const eVar = zigVarName(ent.name)
-      const method = zigVarName(ent.name)
+      const method = zigAccessor(ent.name)
 
       Content(`
 ---
