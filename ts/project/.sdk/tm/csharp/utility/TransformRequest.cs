@@ -182,11 +182,12 @@ public static partial class SdkUtility
     }
 
     // A header, cookie or query argument travels where PrepareHeadersUtil or
-    // PrepareQueryUtil sends it, so the body is built from the request data
-    // without it, unless the point marks it as a field the body keeps.
+    // PrepareQueryUtil sends it, and a `path` one in the URL, so the body is
+    // built from the request data without it, unless the point marks it as a
+    // field the body keeps.
     private static List<string> RoutedArgNames(Context ctx)
     {
-        return CallArgs(ctx, "header").Concat(CallArgs(ctx, "cookie")).Concat(CallArgs(ctx, "query"))
+        return new[] { "header", "cookie", "query", "path" }.SelectMany(kind => CallArgs(ctx, kind))
             .Select(arg => arg.Name).Where(name => !FieldArg(ctx, name)).ToList();
     }
 

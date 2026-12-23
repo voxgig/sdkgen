@@ -4339,6 +4339,24 @@ answer it.
 A target that a package supplies answers `bind` in its own module. Until it
 does, its entity pages show no example, as before.
 
+## Upgrade to 4.82.0
+
+### Expect a path parameter in the URL alone
+
+A create, update or patch fills its path from the call's data, and it sent
+that data whole as the body. So `update({ id: 'p1', title: 'Mars' })` put `id`
+in the URL and in the body, and a server that refuses a property its schema
+does not declare refused the call. The body now leaves each path parameter
+out, together with the record field that the entity keeps its identity in,
+unless the definition's JSON body declares the name. Where the model does not
+say what the body declares, a parameter that is also a field of the record is
+still sent, as before.
+
+A test that compares the whole body of such a call expects one property less.
+Where the server reads the parameter from the body although the definition does
+not say so, declare the property in the definition's request body and
+regenerate.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

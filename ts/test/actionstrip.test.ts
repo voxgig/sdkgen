@@ -148,6 +148,20 @@ describe('actionstrip: the $action selector never reaches the wire', () => {
     })
 
 
+    test(lang + ': transformRequest keeps a path argument out of the body', () => {
+      const reqdata = { name: 'n', id: 'i1', thing_id: 'i1' }
+      const before = JSON.stringify(reqdata)
+      const args = { params: [{ name: 'id', orig: 'thingId' }], path: [{ name: 'id' }, { name: 'thing_id' }] }
+      const plain: any = bodyCtx(reqdata)
+      plain.point.args = args
+      deepStrictEqual(transformRequest(plain), { name: 'n' })
+      const wrapped: any = bodyCtx(reqdata, { thing: '`reqdata`' })
+      wrapped.point.args = args
+      deepStrictEqual(transformRequest(wrapped), { thing: { name: 'n' } })
+      strictEqual(JSON.stringify(reqdata), before, 'reqdata was mutated')
+    })
+
+
     test(lang + ': transformRequest keeps an argument its point marks as a field', () => {
       const reqdata = { name: 'n', locale: 'en', session_id: 's1' }
       for (const kind of ['header', 'cookie', 'query']) {
@@ -175,7 +189,9 @@ describe('actionstrip: the $action selector never reaches the wire', () => {
 
 // An update whose `version` is read-only and `hidden` inactive, beside the
 // writable `title`, `locale`, `theme` and `lang`, several of them routed too.
-function updatePoint(bf?: any): any {
+// `more` replaces parts of the point, `op` names the operation it belongs to,
+// and `field` the record field the entity keeps its identity in.
+function updatePoint(bf?: any, more: any = {}, op = 'update', field = 'id'): any {
   const arg = (k: string, n: string, or = n) => ({ k, n, or, t: '`$STRING`' })
   const model = {
     const: { Name: 'Marker' },
@@ -186,14 +202,16 @@ function updatePoint(bf?: any): any {
         entity: {
           thing: {
             name: 'thing',
+            id: { name: 'id', field },
             fields: {
               id: { n: 'id' }, title: { n: 'title' }, locale: { n: 'locale' },
               theme: { n: 'theme' }, lang: { n: 'lang' },
               version: { n: 'version', ro: true }, hidden: { n: 'hidden', a: false },
+              ...('id' === field ? {} : { [field]: { n: field } }),
             },
             op: {
-              update: {
-                name: 'update', points: [{
+              [op]: {
+                name: op, points: [{
                   m: 'PUT', o: '/things/{id}', s: [{ lit: 'things' }, { var: 'id' }],
                   g: {
                     params: [arg('param', 'id')],
@@ -203,6 +221,7 @@ function updatePoint(bf?: any): any {
                   },
                   t: { req: '`reqdata`', res: '`body`' },
                   ...(undefined === bf ? {} : { bf }),
+                  ...more,
                 }],
               },
             },
@@ -211,7 +230,7 @@ function updatePoint(bf?: any): any {
       },
     },
   }
-  return configDefinition(model as any).def.entity.thing.op.update.points[0]
+  return configDefinition(model as any).def.entity.thing.op[op].points[0]
 }
 
 
@@ -249,7 +268,60 @@ describe('actionstrip: the config marks a routed argument the body keeps', () =>
         id: 't1', title: 'x', locale: 'en', theme: 'dark', lang: 'fr', version: '2', trace: 't1',
       })
       ctx.point.args = updatePoint(['lang', 'title', 'version']).args
-      deepStrictEqual(transformRequest(ctx), { id: 't1', title: 'x', lang: 'fr' })
+      deepStrictEqual(transformRequest(ctx), { title: 'x', lang: 'fr' })
+    })
+  }
+})
+
+
+describe('actionstrip: the config names the path parameters a body leaves out', () => {
+
+  const left = (...args: Parameters<typeof updatePoint>) =>
+    (updatePoint(...args).args.path || []).map((arg: any) => arg.name)
+  const params = (...names: string[]) => ({
+    g: { params: names.map((n) => ({ k: 'param', n, or: n, t: '`$STRING`' })) },
+  })
+
+
+  test('a parameter the JSON body does not declare is left out', () => {
+    deepStrictEqual(left(['title']), ['id'])
+    deepStrictEqual(left(false), ['id'])
+  })
+
+
+  test('a parameter the JSON body declares too is kept', () => {
+    deepStrictEqual(left(['id', 'title']), [])
+  })
+
+
+  test('without bf an active field is kept, and a name that is no field is left out', () => {
+    deepStrictEqual(left(undefined, params('id', 'group_id')), ['group_id'])
+    deepStrictEqual(left(undefined, params('hidden', 'version')), ['hidden', 'version'])
+  })
+
+
+  test('the record field an entity keeps its identity in is left out beside the parameter', () => {
+    deepStrictEqual(left(['title'], {}, 'update', 'thing_id'), ['id', 'thing_id'])
+    deepStrictEqual(left(['thing_id', 'title'], {}, 'update', 'thing_id'), ['id'])
+  })
+
+
+  test('a parameter the request transform reads is kept', () => {
+    deepStrictEqual(left(['title'], { t: { req: { ref: '`reqdata.id`' }, res: '`body`' } }), [])
+  })
+
+
+  test('a match and a GraphQL call have no such list', () => {
+    for (const op of ['load', 'list', 'remove']) {
+      deepStrictEqual(left(['title'], {}, op), [], op)
+    }
+    deepStrictEqual(left(['title'], { k: 'graphql' }), [])
+  })
+
+
+  for (const op of ['create', 'update', 'patch']) {
+    test('a ' + op + ' leaves its path parameter out', () => {
+      deepStrictEqual(left(['title'], {}, op), ['id'])
     })
   }
 })
@@ -382,6 +454,11 @@ describe('actionstrip: every SDK target strips the selector', () => {
       const text = siteText(SITES[lang].body)
       ok(/call[_-]?args/i.test(text) && /["']query["']/.test(text),
         lang + ': ' + SITES[lang].body[0] + ' never leaves the query arguments out')
+    })
+
+    test(lang + ': transform-request builds the body without the path arguments', () => {
+      ok(/\bheader\W+cookie\W+query\W+path\b/.test(siteText(SITES[lang].body)),
+        lang + ': ' + SITES[lang].body[0] + ' never leaves the path arguments out')
     })
 
     test(lang + ': transform-request keeps an argument its point marks as a field', () => {
