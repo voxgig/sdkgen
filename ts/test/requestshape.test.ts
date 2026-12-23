@@ -18,6 +18,10 @@ const REQUESTS: Record<string, string[]> = {
   SessionCreateData: ['id?', 'note?', 'token?'],
   SnapshotCreateData: ['id?', 'size?'],
   TranscriptCreateData: ['file', 'granularities[]', 'photo-file', 'image[]?', 'text?', 'user.name?'],
+
+  TraceListMatch: ['cursor?', 'limit?', 'match?', 'project_id?', 'start_time?', 'tags?', 'trace_id?'],
+  SpanQueryLoadMatch: ['trace_id', 'fields?', 'limit?', 'project_id?'],
+  ThreadIssueSummaryListMatch: ['project_id', 'thread_ids?'],
 }
 
 
@@ -81,7 +85,9 @@ describe('a request is typed by its own definition, not by the record it answers
 // Calls a caller writes, compiled against the generated ts SDK.
 const CALLS = `
 import { RequestsSDK } from './RequestsSDK'
-import type { ItemCreateData, SessionCreateData, SnapshotCreateData, TranscriptCreateData } from './RequestsTypes'
+import type {
+  ItemCreateData, SessionCreateData, SnapshotCreateData, SpanQueryLoadMatch, TraceListMatch, TranscriptCreateData,
+} from './RequestsTypes'
 
 export async function multipart(client: RequestsSDK, file: string, data: ItemCreateData) {
   await client.Item().create({ box_id: 'b1', files: [client.binary.bytes(new Uint8Array(1), { name: 'a.pdf' })] })
@@ -107,11 +113,28 @@ export async function unnamed(client: RequestsSDK, snapshot: SnapshotCreateData,
   await client.Session().create(session)
 }
 
-interface Upload extends ItemCreateData { trace: string }
+// A read that sends its match as a JSON body.
+export async function reads(client: RequestsSDK, trace: TraceListMatch, spans: SpanQueryLoadMatch) {
+  await client.Trace().list({ project_id: 'p1', match: { kind: 'none' }, limit: 20, tags: ['slow'] })
+  await client.Trace().list({ start_time: 's1', trace_id: 't1' })
+  await client.Trace().list({ ...trace, cursor: 'c1' })
+  await client.Trace().list()
+  await client.SpanQuery().load({ trace_id: 't1', project_id: 'p1', fields: ['name'], limit: 5 })
+  await client.SpanQuery().load(spans)
+  await client.ThreadIssueSummary().list({ project_id: 'p1', thread_ids: ['x1'] })
+  // @ts-expect-error the route requires trace_id
+  await client.SpanQuery().load({ project_id: 'p1' })
+  // @ts-expect-error the body declares no such name
+  await client.ThreadIssueSummary().list({ project_id: 'p1', issue_ids: [] })
+}
 
-export async function extended(client: RequestsSDK, upload: Upload, parts: TranscriptCreateData) {
+interface Upload extends ItemCreateData { trace: string }
+interface Search extends TraceListMatch { limit: number }
+
+export async function extended(client: RequestsSDK, upload: Upload, parts: TranscriptCreateData, search: Search) {
   await client.Item().create(upload)
   await client.Transcript().create({ ...parts, text: 't' })
+  await client.Trace().list(search)
 }
 `
 

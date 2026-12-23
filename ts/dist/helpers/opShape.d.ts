@@ -10,6 +10,7 @@ type OpShapeItem = {
     optional: boolean;
     requiredBy?: string[];
     assumed?: boolean;
+    in?: 'body';
 };
 declare function opActions(op: any): {
     action: string;
@@ -69,6 +70,7 @@ declare function pointRequires(pt: any): string[];
 declare function opParams(op: any): any[];
 declare function opTypeParams(op: any): any[];
 declare function bodyFieldNames(pt: any, fields: any[]): string[];
+declare function matchBodyFields(opname: string, pt: any): string[] | undefined;
 declare function opRequestShape(ent: any, opname: string): {
     items: OpShapeItem[];
     fromParams: boolean;
@@ -114,5 +116,5 @@ declare function pickExampleEntity(entity: any): {
 };
 declare function entityDataIdField(ent: any): string | null;
 declare function entityRecordIdField(ent: any): string;
-export { CANON_OP_ORDER, OP_SUFFIX, answersBytes, bodyFieldNames, deriveEntityNames, entityCollection, opTypeName, opParams, opTypeParams, selectablePoints, pointRequires, activeArgs, entitySession, opReachable, opReachableAt, routeParams, routeDirectPath, opNeedsHandle, opNeedsAction, ownPoint, opActions, entityActions, entitySlots, slotMedia, modelCodecs, modelRawBody, entityPath, directRoute, opRequestShape, opTypeShape, pointRequestShape, exampleRequired, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, generatedOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityClassNames, entityMatchItems, entityTypeCollisions, warnEntityTypeCollisions, ungeneratedOps, warnUngeneratedOps, };
+export { CANON_OP_ORDER, OP_SUFFIX, answersBytes, bodyFieldNames, matchBodyFields, deriveEntityNames, entityCollection, opTypeName, opParams, opTypeParams, selectablePoints, pointRequires, activeArgs, entitySession, opReachable, opReachableAt, routeParams, routeDirectPath, opNeedsHandle, opNeedsAction, ownPoint, opActions, entityActions, entitySlots, slotMedia, modelCodecs, modelRawBody, entityPath, directRoute, opRequestShape, opTypeShape, pointRequestShape, exampleRequired, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, generatedOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityClassNames, entityMatchItems, entityTypeCollisions, warnEntityTypeCollisions, ungeneratedOps, warnUngeneratedOps, };
 export type { BinarySlot, DirectRoute, OpShapeItem, UngeneratedOp, };

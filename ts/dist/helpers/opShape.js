@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.OP_SUFFIX = exports.CANON_OP_ORDER = void 0;
 exports.answersBytes = answersBytes;
 exports.bodyFieldNames = bodyFieldNames;
+exports.matchBodyFields = matchBodyFields;
 exports.deriveEntityNames = deriveEntityNames;
 exports.entityCollection = entityCollection;
 exports.opTypeName = opTypeName;
@@ -382,6 +383,7 @@ function pointRequires(pt) {
     const params = [...(g.params || []), ...(g.query || [])];
     return params.filter((p) => p && null != p.n && false !== p.r).map((p) => p.n);
 }
+const ANY = '`$ANY`';
 function unionType(have, type) {
     if (null == type || null == have) {
         return null == have ? type : have;
@@ -513,6 +515,27 @@ function declaredFields(pt, fields) {
     };
     return new Map(names.map((name) => [name, own.get(name) ?? near(name)]));
 }
+// The names a list, load or remove sends as its body.
+const BODY_METHODS = ['POST', 'PUT', 'PATCH'];
+function matchBodyFields(opname, pt) {
+    return 'Match' === OP_SUFFIX[opname] && BODY_METHODS.includes(String(pt?.m).toUpperCase()) &&
+        Array.isArray(pt.bf) && 0 < pt.bf.length ? [...pt.bf] : undefined;
+}
+// None is required, for the model does not say. A record field types a list's answer,
+// not its body, unless it records a type for the list.
+function matchBodyItems(ent, opname) {
+    const fields = new Map((ent?.fields ? (0, jostraca_1.each)(ent.fields) : []).map((f) => [f.n, f]));
+    const sent = new Set(selectablePoints(ent?.op?.[opname])
+        .flatMap((pt) => matchBodyFields(opname, pt) ?? []));
+    return [...sent].map((name) => ({ name, field: fields.get(name) }))
+        .filter(({ field }) => null == field || (false !== field.a && fieldInOp(field, opname)))
+        .map(({ name, field }) => ({
+        name,
+        type: field?.op?.[opname]?.type ?? ('list' === opname ? null : field?.t) ?? ANY,
+        optional: true,
+        in: 'body',
+    }));
+}
 // A body the definition does not name assumes the record's fields, none of them
 // required. Nor does the model say what an action's body requires.
 function bodyMembers(pt, opname, fields) {
@@ -545,7 +568,7 @@ function bodyItems(op, opname, fields) {
         .map(([name, field]) => {
         const by = points.filter((_pt, i) => true === bodies[i].get(name)?.required);
         const item = {
-            name, type: null == field ? '`$ANY`' : field.t, optional: by.length < points.length,
+            name, type: null == field ? ANY : field.t, optional: by.length < points.length,
         };
         if (item.optional && 0 < by.length) {
             item.requiredBy = by.map(pointRoute);
@@ -568,8 +591,8 @@ function opRequestShape(ent, opname) {
     return requestShape(ent, opname, opParams);
 }
 // The type of an operation's request: opRequestShape's members in its order,
-// each as every route decides it, then the parameters only other routes
-// declare, so an added member never moves one a positional initializer sets.
+// each as every route decides it, then what else a route takes, so an added
+// member never moves one a positional initializer sets.
 function opTypeShape(ent, opname) {
     const typed = requestShape(ent, opname, opTypeParams);
     const shape = opRequestShape(ent, opname);
@@ -577,10 +600,15 @@ function opTypeShape(ent, opname) {
     typed.items.forEach((it) => { param[it.name] = it; });
     const items = shape.items.map((it) => param[it.name] ?? it);
     const have = new Set(items.map((it) => it.name));
-    return {
-        items: items.concat(typed.items.filter((it) => !have.has(it.name))),
-        fromParams: shape.fromParams,
-    };
+    items.push(...typed.items.filter((it) => !have.has(it.name)));
+    return { items: withBody(items, matchBodyItems(ent, opname), shape.fromParams), fromParams: shape.fromParams };
+}
+function withBody(items, body, fromParams) {
+    const have = new Set(items.map((it) => it.name));
+    const sent = new Map(fromParams ? [] : body.map((it) => [it.name, it.type]));
+    return items.map((it) => !sent.has(it.name) ? it : {
+        ...it, type: [it.type, sent.get(it.name)].includes(ANY) ? ANY : unionType(it.type, sent.get(it.name)),
+    }).concat(body.filter((it) => !have.has(it.name)));
 }
 function paramItem(p) {
     const item = { name: p.n, type: p.t, optional: false === p.r };

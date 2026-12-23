@@ -62,6 +62,7 @@ type OpShapeItem = {
   optional: boolean
   requiredBy?: string[]
   assumed?: boolean     // a record field the definition does not say the request takes
+  in?: 'body'
 }
 
 
@@ -444,6 +445,9 @@ function pointRequires(pt: any): string[] {
 }
 
 
+const ANY = '`$ANY`'
+
+
 function unionType(have: any, type: any): any {
   if (null == type || null == have) {
     return null == have ? type : have
@@ -598,6 +602,32 @@ function declaredFields(pt: any, fields: any[]): Map<string, any> | null {
 }
 
 
+// The names a list, load or remove sends as its body.
+const BODY_METHODS = ['POST', 'PUT', 'PATCH']
+
+function matchBodyFields(opname: string, pt: any): string[] | undefined {
+  return 'Match' === OP_SUFFIX[opname] && BODY_METHODS.includes(String(pt?.m).toUpperCase()) &&
+    Array.isArray(pt.bf) && 0 < pt.bf.length ? [...pt.bf] : undefined
+}
+
+
+// None is required, for the model does not say. A record field types a list's answer,
+// not its body, unless it records a type for the list.
+function matchBodyItems(ent: any, opname: string): OpShapeItem[] {
+  const fields = new Map((ent?.fields ? each(ent.fields) : []).map((f: any) => [f.n, f]))
+  const sent = new Set(selectablePoints(ent?.op?.[opname])
+    .flatMap((pt: any) => matchBodyFields(opname, pt) ?? []))
+  return [...sent].map((name) => ({ name, field: fields.get(name) as any }))
+    .filter(({ field }) => null == field || (false !== field.a && fieldInOp(field, opname)))
+    .map(({ name, field }) => ({
+      name,
+      type: field?.op?.[opname]?.type ?? ('list' === opname ? null : field?.t) ?? ANY,
+      optional: true,
+      in: 'body',
+    }))
+}
+
+
 type BodyMember = { field?: any, required: boolean, assumed: boolean }
 
 
@@ -639,7 +669,7 @@ function bodyItems(op: any, opname: string, fields: any[]): OpShapeItem[] {
     .map(([name, field]) => {
       const by = points.filter((_pt: any, i: number) => true === bodies[i].get(name)?.required)
       const item: OpShapeItem = {
-        name, type: null == field ? '`$ANY`' : field.t, optional: by.length < points.length,
+        name, type: null == field ? ANY : field.t, optional: by.length < points.length,
       }
       if (item.optional && 0 < by.length) {
         item.requiredBy = by.map(pointRoute)
@@ -669,8 +699,8 @@ function opRequestShape(ent: any, opname: string):
 
 
 // The type of an operation's request: opRequestShape's members in its order,
-// each as every route decides it, then the parameters only other routes
-// declare, so an added member never moves one a positional initializer sets.
+// each as every route decides it, then what else a route takes, so an added
+// member never moves one a positional initializer sets.
 function opTypeShape(ent: any, opname: string):
   { items: OpShapeItem[], fromParams: boolean } {
   const typed = requestShape(ent, opname, opTypeParams)
@@ -679,10 +709,17 @@ function opTypeShape(ent: any, opname: string):
   typed.items.forEach((it: OpShapeItem) => { param[it.name] = it })
   const items = shape.items.map((it: OpShapeItem) => param[it.name] ?? it)
   const have = new Set(items.map((it: OpShapeItem) => it.name))
-  return {
-    items: items.concat(typed.items.filter((it: OpShapeItem) => !have.has(it.name))),
-    fromParams: shape.fromParams,
-  }
+  items.push(...typed.items.filter((it: OpShapeItem) => !have.has(it.name)))
+  return { items: withBody(items, matchBodyItems(ent, opname), shape.fromParams), fromParams: shape.fromParams }
+}
+
+
+function withBody(items: OpShapeItem[], body: OpShapeItem[], fromParams: boolean): OpShapeItem[] {
+  const have = new Set(items.map((it: OpShapeItem) => it.name))
+  const sent = new Map(fromParams ? [] : body.map((it: OpShapeItem) => [it.name, it.type]))
+  return items.map((it: OpShapeItem) => !sent.has(it.name) ? it : {
+    ...it, type: [it.type, sent.get(it.name)].includes(ANY) ? ANY : unionType(it.type, sent.get(it.name)),
+  }).concat(body.filter((it: OpShapeItem) => !have.has(it.name)))
 }
 
 
@@ -1241,6 +1278,7 @@ export {
   OP_SUFFIX,
   answersBytes,
   bodyFieldNames,
+  matchBodyFields,
   deriveEntityNames,
   entityCollection,
   opTypeName,

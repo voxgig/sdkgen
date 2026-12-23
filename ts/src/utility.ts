@@ -9,7 +9,7 @@ import { providedBy, targetFeatures } from './helpers/applicability'
 
 import { serverVariables } from './helpers/serverVars'
 import { pointParts } from './helpers/pointPath'
-import { bodyFieldNames, entityRecordIdField } from './helpers/opShape'
+import { bodyFieldNames, matchBodyFields, entityRecordIdField } from './helpers/opShape'
 import { ownPointFirst, pointGraphql } from './helpers/graphqlPoint'
 import { pointCredential } from './helpers/quickstart'
 import { packageVersion } from './helpers/packageMeta'
@@ -327,15 +327,7 @@ const SPEC_FACTS: Record<string, (model: any) => any> = {
 const ROUTED_KINDS = ['header', 'cookie', 'query']
 
 
-// A list, load or remove takes a match, not data. Routed to a method that
-// carries a body, it sends the fields that body declares there.
 const MATCH_OPS = ['list', 'load', 'remove']
-const BODY_METHODS = ['POST', 'PUT', 'PATCH']
-
-function matchBodyFields(opname: string, pt: any): string[] | undefined {
-  return MATCH_OPS.includes(opname) && BODY_METHODS.includes(String(pt.m).toUpperCase()) &&
-    Array.isArray(pt.bf) && 0 < pt.bf.length ? [...pt.bf] : undefined
-}
 
 
 // The data fields that fill the path, less those the body declares or transforms.

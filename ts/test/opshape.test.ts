@@ -951,6 +951,79 @@ describe('a body op whose JSON body the model does not name', () => {
 })
 
 
+describe('a list, load or remove whose point sends a body', () => {
+
+  const field = (n: string, t: string, more: any = {}) => ({ n, t, r: true, ...more })
+
+  function trace(opname: string, ...points: any[]): any {
+    return {
+      Name: 'Trace', name: 'trace',
+      fields: {
+        id: field('id', '`$STRING`', { ro: true }),
+        limit: field('limit', '`$INTEGER`'),
+        old: field('old', '`$STRING`', { a: false }),
+        tags: field('tags', '`$OBJECT`', { op: { list: { req: false, type: '`$ARRAY`' } } }),
+      },
+      op: { [opname]: { name: opname, points } },
+    }
+  }
+
+  const param = (n: string) => ({ n, t: '`$STRING`', r: true, k: 'param' })
+  const query = (names: string[], more: any = {}) => ({ m: 'POST', o: '/traces/query', co: {}, bf: names, ...more })
+  const types = (ent: any, opname: string) => Object.fromEntries(opTypeShape(ent, opname).items
+    .map((it: any) => [it.name, (it.optional ? 'optional ' : 'required ') + JSON.stringify(it.type)]))
+
+  test('takes the body\'s names beside its parameters, none of them required', () => {
+    for (const m of ['POST', 'put', 'PATCH']) {
+      deepStrictEqual(types(trace('list', query(['id', 'cursor', 'limit', 'tags'],
+        { m, g: { params: { project_id: param('project_id') } } })), 'list'), {
+        project_id: 'required "`$STRING`"', id: 'optional "`$ANY`"', cursor: 'optional "`$ANY`"',
+        limit: 'optional "`$ANY`"', tags: 'optional "`$ARRAY`"',
+      }, m)
+    }
+  })
+
+  test('with no parameters, a record field the body names takes either type', () => {
+    deepStrictEqual(types(trace('list', query(['cursor', 'limit', 'tags'])), 'list'), {
+      id: 'optional "`$STRING`"', limit: 'optional "`$ANY`"',
+      tags: 'optional ["`$ONE`",["`$OBJECT`","`$ARRAY`"]]', cursor: 'optional "`$ANY`"',
+    })
+  })
+
+  test('a load or remove types a name as the record does, which holds its body', () => {
+    for (const opname of ['load', 'remove']) {
+      deepStrictEqual(types(trace(opname, query(['limit', 'fields', 'trace_id'],
+        { g: { params: { trace_id: param('trace_id') } } })), opname), {
+        trace_id: 'required "`$STRING`"', limit: 'optional "`$INTEGER`"', fields: 'optional "`$ANY`"',
+      }, opname)
+    }
+  })
+
+  test('a point that sends no body, or names none, adds no member', () => {
+    const g = { params: { trace_id: param('trace_id') } }
+    for (const more of [{ m: 'GET' }, { m: 'DELETE' }, { m: 'QUERY' }, { bf: [] }, { bf: false }, { bf: undefined }]) {
+      deepStrictEqual(Object.keys(types(trace('load', query(['limit'], { g, ...more })), 'load')), ['trace_id'],
+        JSON.stringify(more))
+    }
+    deepStrictEqual(Object.keys(types(trace('list', query(['old'], { g })), 'list')), ['trace_id'])
+  })
+
+  test('each route adds the names of its own body, and an action beside a plain route none', () => {
+    const g = { params: { trace_id: param('trace_id') } }
+    deepStrictEqual(Object.keys(types(trace('list', query(['cursor'], { g }), query(['until'], { g }),
+      query(['since'], { g, q: { $action: 'facets' } })), 'list')), ['trace_id', 'cursor', 'until'])
+  })
+
+  test('an example passes none of them, and validate leaves each unchecked', () => {
+    const ent = trace('load', query(['limit'], { g: { params: { trace_id: param('trace_id') } } }))
+    deepStrictEqual(opRequestShape(ent, 'load').items.map((it: any) => it.name), ['trace_id'])
+    const spec = entityOpSpec(ent, 'load')!
+    deepStrictEqual(Object.keys(spec), ['`$OPEN`', 'trace_id', 'limit'])
+    strictEqual(spec.limit, '`$ANY`')
+  })
+})
+
+
 // Points as apidef writes them: typed segments, and $action in the selector.
 function pt(path: string, action?: string): any {
   return {

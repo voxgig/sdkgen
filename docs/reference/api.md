@@ -728,8 +728,9 @@ The typed-model subsystem (full picture:
   it, and otherwise optional with `requiredBy` naming the routes that
   require it. Where routes give a parameter different types, it takes
   either, as a `$ONE` union. The members are `opRequestShape`'s, in its
-  order, then the parameters only other routes declare, so a member the
-  type had keeps its position. Where `opRequestShape` gives the entity's
+  order, then the parameters only other routes declare, then the body that a
+  list, load or remove sends, so a member the type had keeps its position.
+  Where `opRequestShape` gives the entity's
   fields because the own route declares no parameter, the type keeps those
   fields.
 - **`entityMatchItems(ent) → { name, types }[]`** — what an entity's match

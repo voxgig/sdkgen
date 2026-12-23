@@ -88,6 +88,15 @@ the result.
      is optional, and its member records the endpoints that send and
      require it (`requiredBy`), which the `c`, `cpp` and `elixir` type
      comments name.
+   - **A match op takes the body it sends** — a list, load or remove whose
+     point has a method that takes a body (POST, PUT or PATCH) and records
+     `bf` takes those names after its route and query params, each optional,
+     since the model does not say what such a body requires. In a load or a
+     remove a name has the type of the entity field it stands for. In a list
+     it is of any type unless the field records one for the list
+     (`op.list.type`), because a list's record is typed by its answer.
+     Where the type holds the record's fields, a name that is one of them
+     takes either type.
    - **Collision handling** — two entity names whose PascalCase forms
      meet once case is ignored never reach an emitter: generation renames
      one of them on the model first (see

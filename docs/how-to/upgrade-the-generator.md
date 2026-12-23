@@ -5094,7 +5094,9 @@ the code that calls the SDK once you have taken
 
 The data of an upload holds the parts that the definition names and no field
 of the answer, as
-[Pass an upload its own parts](#pass-an-upload-its-own-parts) describes.
+[Pass an upload its own parts](#pass-an-upload-its-own-parts) describes. A list
+or a load that sends a body takes the members of that body, as
+[Pass a search the body it sends](#pass-a-search-the-body-it-sends) describes.
 
 ### Pass an upload its own parts
 
@@ -5148,6 +5150,25 @@ The `validate` feature reads the same names. With it on, an upload that left
 out a required field of the answer was refused, and is now sent. With
 `strict: true`, it admits the parts that the definition names, and refuses a
 field of the answer.
+
+### Pass a search the body it sends
+
+A list, a load or a remove can send a body, as a search that a project routes
+to `POST` does. The call sent each member that the body declares, and the typed
+request had none of them, so a typed call needed a cast. The typed request now
+has them, in every target that generates one:
+
+```ts
+await client.Trace().list({ project_id, match: { kind: 'none' }, limit: 20 })
+```
+
+Each of them is optional, because the model names what the body holds and not
+what it requires. In a list each is of any type, since the record's field of
+that name is typed by the answer, which can differ from the request. In a load
+or a remove it takes the type of the record's field, where there is one.
+
+A `ts` call that compiled before still compiles. With `strict: true`, the
+`validate` feature admits these members, which it refused before.
 
 ## Constructors in Go, Rust, Zig and C return an error
 

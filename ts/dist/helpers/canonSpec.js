@@ -134,7 +134,7 @@ function entityOpSpec(ent, opname) {
     }
     const spec = { [S_OPEN]: true };
     for (const it of items) {
-        spec[it.name] = canonToSpec(it.type, it.optional);
+        spec[it.name] = null == it.in ? canonToSpec(it.type, it.optional) : S_ANY;
     }
     return spec;
 }

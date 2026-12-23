@@ -160,7 +160,7 @@ function entityOpSpec(ent: any, opname: string): Record<string, any> | null {
 
   const spec: Record<string, any> = { [S_OPEN]: true }
   for (const it of items) {
-    spec[it.name] = canonToSpec(it.type, it.optional)
+    spec[it.name] = null == it.in ? canonToSpec(it.type, it.optional) : S_ANY
   }
 
   return spec
