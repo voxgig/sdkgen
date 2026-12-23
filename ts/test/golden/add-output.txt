@@ -2524,7 +2524,7 @@ src/cmp/ts/Test_ts.ts e5c125bcc0dd
 src/cmp/ts/Wording_ts.ts bb3ca0a4309e
 src/cmp/ts/fileexample_ts.ts 067a47aafaaf
 src/cmp/ts/fragment/Config.data.fragment.ts 8689b1457f2f
-src/cmp/ts/fragment/Config.fragment.ts 6226d4501a06
+src/cmp/ts/fragment/Config.fragment.ts e74268151c6e
 src/cmp/ts/fragment/Direct.test.fragment.ts 67fdd13e5495
 src/cmp/ts/fragment/Entity.fragment.ts fc29cca741f8
 src/cmp/ts/fragment/Entity.test.fragment.ts 8170866f0891

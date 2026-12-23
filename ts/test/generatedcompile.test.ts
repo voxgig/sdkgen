@@ -13605,6 +13605,10 @@ describe('generated entity tests make only calls the runtime takes', () => {
       ok(built.ok, 'ts: the generated ' + tree + ' does not compile:\n' + built.out)
     }
 
+    // A consumer's compiler loads this file with the package.
+    const declared = Fs.readFileSync(Path.join(root, 'dist', 'Config.d.ts'), 'utf8')
+    ok(!/planet/i.test(declared), 'ts: the config declares the model:\n' + declared.slice(0, 600))
+
     const files = ['moon/Moon', 'signal/Signal', 'planet/Planet']
       .map((n) => Path.join('dist-test', 'entity', n + 'Entity.test.js'))
     const res = run(process.execPath,

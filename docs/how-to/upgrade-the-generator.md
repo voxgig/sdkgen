@@ -5103,6 +5103,13 @@ describes. It now covers two kinds of operation that it did not:
   not sent as a header`. It now gives each header and cookie to the call. If
   your `test/sdk-test-control.json` skips such an operation, remove the skip.
 
+### Expect a short `Config.d.ts` in `ts`
+
+The declarations that a `ts` package publishes no longer spell out its whole
+configuration as a type, which took 232 KB in an SDK of 38 entities. The
+compiler of every project that installs the package reads that file. Each part
+of the configuration is now declared as a record of `any`.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a
