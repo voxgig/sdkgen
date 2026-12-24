@@ -66,6 +66,16 @@
 
 (def ^:private VENDOR (and (some? SCHEME) (= (plain FORMAT) (plain VENDOR-FORMAT))))
 
+;; Whether the project requires the credential of the set the scheme is sent alone in.
+(def ^:private REQUIRED
+  (let [sets (vs/getprop (config/shared-config) "sets")
+        alone (first (filter #(let [l (when (vs/ismap %) (vs/getprop % "scheme"))]
+                                (and (some? SCHEME) (vs/islist l) (= 1 (count l))
+                                     (= (vs/getprop SCHEME "name") (vs/getprop (first l) "name"))))
+                             (if (vs/islist sets) (vec sets) [])))
+        cred (when alone (vs/getprop alone "credential"))]
+    (boolean (and (vs/islist cred) (pos? (count cred))))))
+
 (def ^:private HASHES
   (boolean (some #(= "bodyhash" %) (concat (vec (or (vs/getprop FORMAT "sign") []))
                                            (vec (or (vs/getprop FORMAT "value") []))))))
@@ -413,15 +423,34 @@
         (t/is-eq (counts sdk) [0 0] "neither signed nor refused")))]
 
    ;; Switched off by name: an empty map keeps a model default that turns it on.
-   ["a live client of the scheme without the feature is refused"
+   ;; Where the project requires the credential the client is refused; else it
+   ;; sends the request unsigned, and the refusal names the feature.
+   ["a live client of the scheme without the feature is refused only where its credential is required"
     (fn []
       (scheme!)
-      (let [off (vs/jm "hmac" (vs/jm "active" false))
-            thrown (try (make-client :test false :feature off) nil (catch Throwable e e))
-            err (when thrown (core/ex->sdk thrown))]
-        (t/is-some err "the client was refused")
-        (t/is-true (re-find #"hmac_inactive|signs every request" (str (core/err-code err) " " (core/err-msg err)))
-                   (str (core/err-msg err)))))]
+      (let [off (vs/jm "hmac" (vs/jm "active" false))]
+        (if REQUIRED
+          (let [thrown (try (make-client :test false :feature off) nil (catch Throwable e e))
+                err (when thrown (core/ex->sdk thrown))]
+            (t/is-some err "the client was refused")
+            (t/is-true (re-find #"hmac_inactive|signs every request" (str (core/err-code err) " " (core/err-msg err)))
+                       (str (core/err-msg err))))
+          (let [[sdk sent] (make-client :test false :feature off :statuses [401])
+                point (vs/jm "parts" (java.util.ArrayList.) "args" (vs/jm "params" (java.util.ArrayList.))
+                             "params" (java.util.ArrayList.) "alias" (vs/jm) "transform" (vs/jm))
+                utility (client/get-utility sdk)
+                ctx ((get (deref utility) :make-context) (vs/jm "opname" "list" "point" point)
+                                                         (client/get-root-ctx sdk))]
+            (doseq [step [:make-spec :make-request :make-response]]
+              (let [[_ err] ((get (deref utility) step) ctx)]
+                (when (some? err) (throw (ex-info (str (name step) ": " (core/err-msg err)) {})))))
+            (let [result (core/oget ctx :result)
+                  said (str (core/err-msg (core/oget result :err)))]
+              (t/is-eq (count @sent) 1 "one request")
+              (t/is-nil (sig (first @sent)) "unsigned")
+              (t/is-eq (core/oget result :status) 401 said)
+              (t/is-true (str/ends-with? said ": the hmac feature is not active") said))
+            (println "hmac: a client without the feature constructed and its 401 named the feature")))))]
 
    ["neither a credential nor a signature reaches a diagnostic"
     (fn []

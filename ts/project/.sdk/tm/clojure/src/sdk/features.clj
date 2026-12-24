@@ -2317,11 +2317,13 @@
 ;; hmac
 ;; ---------------------------------------------------------------------------
 
-;; The chosen scheme's format; none where the client authenticates some other way.
+;; The chosen set's signing scheme; none where the client authenticates some other way.
+(defn- hmac-signing-scheme [ctx]
+  (first (filter #(= "hmac" (mget % "kind")) (core/set-schemes (core/auth-set ctx)))))
+
 (defn hmac-signing-format [ctx]
-  (let [scheme (core/auth-scheme ctx)]
-    (when (and (vs/ismap scheme) (= "hmac" (mget scheme "kind")))
-      (let [f (mget scheme "hmac")] (when (vs/ismap f) f)))))
+  (let [f (some-> (hmac-signing-scheme ctx) (mget "hmac"))]
+    (when (vs/ismap f) f)))
 
 ;; Where a caller sets the option a slot of the scheme reads.
 (defn- hmac-slot-path [scheme slot]
@@ -2412,19 +2414,15 @@
         refuse (fn [ctx code why]
                  (swap! fa update :refused inc)
                  [nil (core/ctx-error ctx code why)])
-        ;; The secrets feature, where this SDK carries it, holds what it resolved or bought.
-        held (fn []
-               (some (fn [f] (when (and (= "secrets" (:name @f)) (true? (:active @f)))
-                               (let [c (:cred @f)] (when (string? c) c))))
-                     (some-> (:client @fa) core/client-features deref)))
         sign
         (fn [ctx url fetchdef inner]
           (let [fmt (:format @fa)
                 testmode (true? (core/option ctx (core/DERIVED "testmode")))
-                scheme (core/auth-scheme ctx)
-                h (held)
-                id (if (and (string? h) (seq h)) h (let [k (core/slot-option ctx scheme "id")] (if (string? k) k "")))
-                secret (let [s (core/slot-option ctx scheme "secret")] (if (string? s) s ""))
+                scheme (hmac-signing-scheme ctx)
+                ;; Each read as the secrets feature resolved it, where it is on.
+                text (fn [v] (if (string? v) v ""))
+                id (text (core/held-option ctx (core/slot-id scheme "id")))
+                secret (text (core/held-option ctx (core/slot-id scheme "secret")))
                 sign-parts (vec (mget fmt "sign"))
                 value-parts (vec (mget fmt "value"))
                 hashed (some #(= "bodyhash" %) (concat sign-parts value-parts))]

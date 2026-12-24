@@ -553,81 +553,88 @@
       ;; The credential's container and name are this API's own, so the cases
       ;; read them from a probe run. A nil probe means a public API. The first
       ;; scheme decides what goes out: a key or a token as it is, HTTP Basic
-      ;; the user and password joined and base64-encoded (RFC 7617).
-      (let [auth-config (config/shared-config)
-            first-scheme (let [s (vs/getprop auth-config "schemes")] (when (vs/islist s) (first s)))
-            basic? (and (vs/ismap first-scheme) (= "basic" (vs/getprop first-scheme "kind")))
-            ;; A first scheme that takes a credential option and does not sign places it.
-            static? (and (vs/ismap first-scheme) (some? (vs/getprop first-scheme "kind"))
-                         (not= "hmac" (vs/getprop first-scheme "kind"))
-                         (let [n (vs/getprop first-scheme "needs")] (and (vs/islist n) (pos? (count n)))))
-            b64 (fn [^String v] (.encodeToString (java.util.Base64/getEncoder) (.getBytes v "UTF-8")))
-            sent (fn [k] (if basic? (b64 (str k ":")) k))
-            with-credential (fn [value second & kvs]
-                              (doto (t/credential value second) (.putAll ^java.util.Map (apply vs/jm kvs))))
-            auth-ctx (fn [opts spec]
-                       (let [c (fake-client-opts opts)
-                             ctx (core/make-context (vs/jm "client" c "utility" utility "opname" "load"
-                                                           "config" auth-config) nil)]
-                         (core/oset! ctx :spec spec)
-                         ctx))
-            auth (fn [prefix] (vs/jm "prefix" prefix))
-            bags (fn [] (core/make-spec (vs/jm "headers" (vs/jm) "query" (vs/jm) "step" "s")))
-            bag (fn [spec where] (core/oget spec (if (= "query" where) :query :headers)))
-            ;; A cookie credential rides the header bag as `<scheme>=K`.
-            cookie-pair? (fn [v] (and (string? v) (some? (re-matches #"[^=;]+=K" v))))
-            probe (fn [opts]
-                    (let [spec (bags) ctx (auth-ctx opts spec)]
-                      ((core/uget ctx :prepare-auth) ctx)
-                      (some (fn [where]
-                              (when-let [name (first (vs/keysof (bag spec where)))]
-                                (let [value (mget (bag spec where) name)]
-                                  {:where where :name name :value value
-                                   :pair (if (and (= "headers" where) (= "cookie" name) (cookie-pair? value))
-                                           (subs value 0 (dec (count value))) "")})))
-                            ["headers" "query"])))
-            cred (probe (with-credential "K" nil "auth" (auth "Bearer")))
-            placed (fn [opts seed]
-                     (let [spec (bags)]
-                       (when (and cred seed)
-                         (.put ^java.util.Map (bag spec (:where cred)) (:name cred) (str (:pair cred) seed)))
-                       (let [ctx (auth-ctx opts spec)]
-                         ((core/uget ctx :prepare-auth) ctx)
-                         (when cred (mget (bag spec (:where cred)) (:name cred))))))]
-        (chk "auth-guards-missing-spec"
-             (fn [] (let [ctx (auth-ctx (with-credential "K" nil "auth" (auth "")) nil)]
-                      (t/is-eq (:code (second ((core/uget ctx :prepare-auth) ctx))) "auth_no_spec" "no spec"))))
-        ;; Without this every case below could pass on the public-API path.
-        (chk "auth-probe-finds-the-credential"
-             (fn [] (t/is-eq (some? cred)
-                             (some? (probe (with-credential "K" "S" "auth" (auth "Bearer"))))
-                             "probe")
-               (t/is-true (or (not static?) (some? cred))
-                          "the first scheme is static and does not sign, and the probe finds no credential")))
-        (chk "auth-apikey-placed-where-this-api-puts-it"
-             (fn [] (cond
-                      (nil? cred) (t/is-nil (placed (with-credential "K" nil "auth" (auth "Bearer")) nil) "public API")
-                      (not= "" (:pair cred)) (t/is-true (cookie-pair? (:value cred)) (str "cookie: " (:value cred)))
-                      ;; A query parameter has nowhere to put a scheme name.
-                      :else (t/is-eq (:value cred) (if (= "query" (:where cred)) "K" (str "Bearer " (sent "K"))) "placed"))))
-        (chk "auth-raw-apikey"
-             (fn [] (t/is-eq (placed (with-credential "K" nil "auth" (auth "")) nil)
-                             (when cred (str (:pair cred) (sent "K"))) "raw")))
-        (chk "auth-empty-apikey-drops"
-             (fn [] (t/is-nil (placed (with-credential "" nil "auth" (auth "Bearer")) "stale") "dropped")))
-        (chk "auth-switched-off-drops"
-             (fn [] (t/is-nil (placed (with-credential "K" nil "auth" (vs/jm "active" false)) "stale") "dropped")))
-        (chk "auth-missing-credential-drops"
-             (fn [] (t/is-nil (placed (vs/jm "auth" (auth "Bearer")) "stale") "dropped")))
-        ;; HTTP Basic joins the user with a password, which may be empty (RFC 7617).
-        (chk "auth-basic-joins-user-and-password"
-             (fn [] (if-not basic?
-                      (println "pipeline: auth-basic skipped, the first scheme is not HTTP Basic")
-                      (let [basic (auth "Basic")]
-                        (t/is-eq (placed (with-credential "K" "S" "auth" basic) nil) (str "Basic " (b64 "K:S")) "both")
-                        (t/is-eq (placed (with-credential "K" nil "auth" basic) nil) (str "Basic " (b64 "K:")) "no password")
-                        (t/is-eq (placed (with-credential "K" "" "auth" basic) nil) (str "Basic " (b64 "K:")) "an empty password")
-                        (t/is-nil (placed (with-credential "" "S" "auth" basic) "stale") "no user"))))))
+      ;; the user and password joined and base64-encoded (RFC 7617). A first
+      ;; set of several schemes places each where the API declares it, and
+      ;; takes no auth.prefix.
+      (if-let [several (let [s (vs/getprop (config/shared-config) "sets")
+                             l (when (and (vs/islist s) (vs/ismap (first s))) (vs/getprop (first s) "scheme"))]
+                         (when (and (vs/islist l) (< 1 (count l)))
+                           "the first set of this SDK sends several schemes, each placed where the API declares it"))]
+        (println (str "pipeline: prepare-auth skipped, " several))
+        (let [auth-config (config/shared-config)
+              first-scheme (let [s (vs/getprop auth-config "schemes")] (when (vs/islist s) (first s)))
+              basic? (and (vs/ismap first-scheme) (= "basic" (vs/getprop first-scheme "kind")))
+              ;; A first scheme that takes a credential option and does not sign places it.
+              static? (and (vs/ismap first-scheme) (some? (vs/getprop first-scheme "kind"))
+                           (not= "hmac" (vs/getprop first-scheme "kind"))
+                           (let [n (vs/getprop first-scheme "needs")] (and (vs/islist n) (pos? (count n)))))
+              b64 (fn [^String v] (.encodeToString (java.util.Base64/getEncoder) (.getBytes v "UTF-8")))
+              sent (fn [k] (if basic? (b64 (str k ":")) k))
+              with-credential (fn [value second & kvs]
+                                (doto (t/credential value second) (.putAll ^java.util.Map (apply vs/jm kvs))))
+              auth-ctx (fn [opts spec]
+                         (let [c (fake-client-opts opts)
+                               ctx (core/make-context (vs/jm "client" c "utility" utility "opname" "load"
+                                                             "config" auth-config) nil)]
+                           (core/oset! ctx :spec spec)
+                           ctx))
+              auth (fn [prefix] (vs/jm "prefix" prefix))
+              bags (fn [] (core/make-spec (vs/jm "headers" (vs/jm) "query" (vs/jm) "step" "s")))
+              bag (fn [spec where] (core/oget spec (if (= "query" where) :query :headers)))
+              ;; A cookie credential rides the header bag as `<scheme>=K`.
+              cookie-pair? (fn [v] (and (string? v) (some? (re-matches #"[^=;]+=K" v))))
+              probe (fn [opts]
+                      (let [spec (bags) ctx (auth-ctx opts spec)]
+                        ((core/uget ctx :prepare-auth) ctx)
+                        (some (fn [where]
+                                (when-let [name (first (vs/keysof (bag spec where)))]
+                                  (let [value (mget (bag spec where) name)]
+                                    {:where where :name name :value value
+                                     :pair (if (and (= "headers" where) (= "cookie" name) (cookie-pair? value))
+                                             (subs value 0 (dec (count value))) "")})))
+                              ["headers" "query"])))
+              cred (probe (with-credential "K" nil "auth" (auth "Bearer")))
+              placed (fn [opts seed]
+                       (let [spec (bags)]
+                         (when (and cred seed)
+                           (.put ^java.util.Map (bag spec (:where cred)) (:name cred) (str (:pair cred) seed)))
+                         (let [ctx (auth-ctx opts spec)]
+                           ((core/uget ctx :prepare-auth) ctx)
+                           (when cred (mget (bag spec (:where cred)) (:name cred))))))]
+          (chk "auth-guards-missing-spec"
+               (fn [] (let [ctx (auth-ctx (with-credential "K" nil "auth" (auth "")) nil)]
+                        (t/is-eq (:code (second ((core/uget ctx :prepare-auth) ctx))) "auth_no_spec" "no spec"))))
+          ;; Without this every case below could pass on the public-API path.
+          (chk "auth-probe-finds-the-credential"
+               (fn [] (t/is-eq (some? cred)
+                               (some? (probe (with-credential "K" "S" "auth" (auth "Bearer"))))
+                               "probe")
+                 (t/is-true (or (not static?) (some? cred))
+                            "the first scheme is static and does not sign, and the probe finds no credential")))
+          (chk "auth-apikey-placed-where-this-api-puts-it"
+               (fn [] (cond
+                        (nil? cred) (t/is-nil (placed (with-credential "K" nil "auth" (auth "Bearer")) nil) "public API")
+                        (not= "" (:pair cred)) (t/is-true (cookie-pair? (:value cred)) (str "cookie: " (:value cred)))
+                        ;; A query parameter has nowhere to put a scheme name.
+                        :else (t/is-eq (:value cred) (if (= "query" (:where cred)) "K" (str "Bearer " (sent "K"))) "placed"))))
+          (chk "auth-raw-apikey"
+               (fn [] (t/is-eq (placed (with-credential "K" nil "auth" (auth "")) nil)
+                               (when cred (str (:pair cred) (sent "K"))) "raw")))
+          (chk "auth-empty-apikey-drops"
+               (fn [] (t/is-nil (placed (with-credential "" nil "auth" (auth "Bearer")) "stale") "dropped")))
+          (chk "auth-switched-off-drops"
+               (fn [] (t/is-nil (placed (with-credential "K" nil "auth" (vs/jm "active" false)) "stale") "dropped")))
+          (chk "auth-missing-credential-drops"
+               (fn [] (t/is-nil (placed (vs/jm "auth" (auth "Bearer")) "stale") "dropped")))
+          ;; HTTP Basic joins the user with a password, which may be empty (RFC 7617).
+          (chk "auth-basic-joins-user-and-password"
+               (fn [] (if-not basic?
+                        (println "pipeline: auth-basic skipped, the first scheme is not HTTP Basic")
+                        (let [basic (auth "Basic")]
+                          (t/is-eq (placed (with-credential "K" "S" "auth" basic) nil) (str "Basic " (b64 "K:S")) "both")
+                          (t/is-eq (placed (with-credential "K" nil "auth" basic) nil) (str "Basic " (b64 "K:")) "no password")
+                          (t/is-eq (placed (with-credential "K" "" "auth" basic) nil) (str "Basic " (b64 "K:")) "an empty password")
+                          (t/is-nil (placed (with-credential "" "S" "auth" basic) "stale") "no user")))))))
 
       ;; ---- result helpers ----
       (chk "result-headers-non-hash-empty"

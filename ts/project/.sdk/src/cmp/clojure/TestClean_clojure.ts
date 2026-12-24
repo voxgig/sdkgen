@@ -110,9 +110,19 @@ function render(model: any, entity: any[], auth: {
 (defn- b64 [^String s]
   (.encodeToString (java.util.Base64/getEncoder) (.getBytes s "UTF-8")))
 
+;; Every other credential record holds a canary of its own, which the client
+;; registers by the record's secret flag, wherever the model moves it.
+(def ^:private RECORDS
+  (let [filling (t/credential (:credential CANARY) (:secret CANARY))]
+    (->> (keys core/OPTION)
+         (filter (fn [id] (let [e (core/OPTION id)]
+                            (and (:active e) (:secret e) (nil? (t/walk filling id))))))
+         (map-indexed (fn [i id] [id (str "CANARY-RECORD" i "-" (str/replace id #"[^A-Za-z0-9]" "") "-q7w3e1")]))
+         vec)))
+
 ;; Every form a canary can travel in.
 (def FORMS
-  (vec (concat (mapcat (fn [v] [v (b64 v) (vs/escurl v)]) (vals CANARY))
+  (vec (concat (mapcat (fn [v] [v (b64 v) (vs/escurl v)]) (concat (vals CANARY) (map second RECORDS)))
                [(b64 (str (:credential CANARY) ":" (:secret CANARY)))])))
 
 (defn- leaks [^String text] (filterv (fn [^String f] (.contains text f)) FORMS))
@@ -234,8 +244,8 @@ function render(model: any, entity: any[], auth: {
       (.put ^java.util.Map opts "feature" feature)))
   opts)
 
-;; The options the client's scheme binds, its credential's first.
-(def ^:private KEYS (delay (t/slot-ids (t/scheme-of))))
+;; The options the client's set binds, its credential's first.
+(def ^:private KEYS (delay (t/set-ids (t/set-of))))
 
 ;; The values a client registers to mask: with no credential option, the
 ;; credential canary too, as the scenarios quote it.
@@ -276,15 +286,20 @@ function render(model: any, entity: any[], auth: {
     clean))
 
 (defn- sdk-opts [scenario sinks cleanopts extra]
-  (keyed-opts "headers" (vs/jm "X-Custom-Token" (:header CANARY))
-         "clean" (clean-opts cleanopts)
-         "feature" (diagnostics sinks)
-         "extend" (apply vs/jt (capture-feature sinks) extra)
-         "utility" (vs/jm "fetcher" (fn [_fctx url fd] ((:respond scenario) url fd)))))
+  (let [opts (keyed-opts "headers" (vs/jm "X-Custom-Token" (:header CANARY))
+                         "clean" (clean-opts cleanopts)
+                         "feature" (diagnostics sinks)
+                         "extend" (apply vs/jt (capture-feature sinks) extra)
+                         "utility" (vs/jm "fetcher" (fn [_fctx url fd] ((:respond scenario) url fd))))]
+    (doseq [[id v] RECORDS] (t/place opts id v))
+    opts))
 
-;; A signing scheme places no credential in the request: its signature is
-;; written on the transport's own copy, which no diagnostic reads.
-(def ^:private SIGNS (delay (t/signs?)))
+;; A set of signing schemes alone places no credential in the request: its
+;; signature is written on the transport's own copy, which no diagnostic reads.
+(def ^:private SIGNS
+  (delay (let [chosen (t/set-of (t/credential (:credential CANARY) (:secret CANARY)))
+               listed (let [l (when (vs/ismap chosen) (vs/getprop chosen "scheme"))] (if (vs/islist l) (vec l) []))]
+           (boolean (and (seq listed) (every? #(= "hmac" (vs/getprop % "kind")) listed))))))
 
 (defn- make-sdk [scenario sinks cleanopts & extra]
   (construct (sdk-opts scenario sinks cleanopts extra)))
@@ -634,6 +649,8 @@ ${candidates(entity)}
                      (str "options carries a credential beyond the option the caller set: " text)))
           (let [leaked (filterv (fn [s] (seq (leaks (:text s)))) @sinks)]
             (println (str "clean: swept " (count @sinks) " surface(s), " (count leaked) " leak(s)"))
+            (println (str "clean: " (count RECORDS) " other credential record(s) carried a canary"
+                          (when (seq RECORDS) (str ": " (str/join ", " (map (comp t/path-of first) RECORDS))))))
             (t/is-eq (count leaked) 0
                      (str "credential leaked through: "
                           (str/join "; " (map (fn [s] (str (:name s) " [" (str/join ", " (leaks (:text s))) "]"))
@@ -690,6 +707,7 @@ ${candidates(entity)}
           (when-not (or (:suppressed AUTH) @SIGNS)
             (let [text (pr-str (:spec (core/ex->sdk err)))]
               (t/is-true (or (str/includes? text (:credential CANARY))
+                             (some (fn [[_ v]] (str/includes? text v)) RECORDS)
                              (str/includes? text (b64 (str (:credential CANARY) ":" (:secret CANARY)))))
                          "the raw spec should carry the credential when clean is off"))))
         (println (str "SKIP clean-the-sweep-can-see-a-leak: " NO-TARGET)))))

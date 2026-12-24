@@ -21,6 +21,38 @@
 
 (defn- map-or [v alt] (if (vs/ismap v) v alt))
 (defn- listed [v] (when (vs/islist v) (vec v)))
+(defn- strs [v] (if (vs/islist v) (mapv str (vec v)) []))
+
+;; The options the first scheme of this SDK reads its credential from, at
+;; their ids, and where this SDK sets them.
+(defn- scheme-bound-ids []
+  (vec (take 2 (t/slot-ids (first (filterv vs/ismap (or (listed (vs/getprop (config/shared-config) "schemes")) [])))))))
+(defn- scheme-bound [] (mapv t/path-of (scheme-bound-ids)))
+
+;; The sets of schemes a client chooses between, in declared order.
+(defn- sets
+  ([] (sets (config/shared-config)))
+  ([cfg] (filterv vs/ismap (or (listed (vs/getprop cfg "sets")) []))))
+
+(defn- schemes-of [s] (filterv vs/ismap (or (listed (when (vs/ismap s) (vs/getprop s "scheme"))) [])))
+(defn- set-name [s] (let [n (vs/getprop s "name")] (if (string? n) n "")))
+(defn- signing? [s] (boolean (some #(= "hmac" (vs/getprop % "kind")) (schemes-of s))))
+(defn- id-path [id] (or (:path (core/OPTION id)) id))
+(defn- carried? [name] (some? (vs/getprop (vs/getprop (config/shared-config) "feature") name)))
+
+;; What the first set is refused without and the options that set it, by
+;; path, and whether it signs; the first scheme's where no set is declared.
+(defn- first-set-facts [cfg]
+  (let [first-set (first (sets cfg))
+        scheme (map-or (first (listed (vs/getprop cfg "schemes"))) (vs/jm))]
+    {:set first-set
+     :required (if first-set
+                 (mapv id-path (strs (vs/getprop first-set "credential")))
+                 (or (listed (vs/getprop scheme "credential")) (listed (vs/getprop cfg "credential")) []))
+     :needs (if first-set
+              (mapv id-path (strs (vs/getprop first-set "option")))
+              (mapv str (or (listed (vs/getprop scheme "needs")) (listed (vs/getprop cfg "needs")) [])))
+     :signs (if first-set (signing? first-set) (= "hmac" (vs/getprop scheme "kind")))}))
 
 (defn- keyless-opts [sent]
   (t/at-path
@@ -53,7 +85,7 @@
          "servers" (vs/jt (vs/jm "name" "production" "url" "https://{region}.api.example.test"
                                  "variables" (vs/jm "region" "eu"))
                           (vs/jm "name" "sandbox" "url" "https://sandbox.example.test"))
-         "credential" (apply vs/jt (t/bound))))
+         "credential" (apply vs/jt (scheme-bound))))
 
 ;; The probe's config with station generated beside secrets.
 (defn- stationed-config []
@@ -101,29 +133,31 @@
     (t/is-eq (count @sent) 0 "a refused client sent a request")
     (println (str "keyless: refused without " (str/join ", " credential)))))
 
-(defn- sends [auth]
+(defn- sends [placing]
   (let [sent (atom [])
         res (client/direct (client/make-sdk (keyless-opts sent)) (vs/jm "path" "/keyless" "method" "GET"))]
     (t/is-eq (vs/getprop res "ok") true (str "the request failed: " (core/err-msg (vs/getprop res "err"))))
     (t/is-eq (count @sent) 1 "one request")
     (let [req (first @sent)
-          seen (pr-str req)
-          name (let [n (vs/getprop auth "name")] (if (string? n) n ""))
-          where (let [w (vs/getprop auth "in")] (if (and (string? w) (seq w)) w "header"))
-          absent (cond-> ["authorization" "cookie"]
-                   (and (= "header" where) (seq name)) (conj (str/lower-case name)))]
-      (doseq [header absent]
-        (t/is-false (contains? (:headers req) header) (str header " was sent: " seen)))
+          seen (pr-str req)]
+      (doseq [scheme placing]
+        (let [auth (map-or (vs/getprop scheme "auth") (vs/jm))
+              name (let [n (vs/getprop auth "name")] (if (string? n) n ""))
+              where (let [w (vs/getprop auth "in")] (if (and (string? w) (seq w)) w "header"))
+              absent (cond-> ["authorization" "cookie"]
+                       (and (= "header" where) (seq name)) (conj (str/lower-case name)))]
+          (doseq [header absent]
+            (t/is-false (contains? (:headers req) header) (str header " was sent: " seen)))
+          (when (and (= "query" where) (seq name))
+            (let [query (or (second (re-find #"\?([^#]*)" (:url req))) "")
+                  names (map #(java.net.URLDecoder/decode ^String (first (str/split % #"=" 2)) "UTF-8")
+                             (remove str/blank? (str/split query #"&")))]
+              (t/is-false (some #{name} names) (str "the credential parameter was sent: " seen))))))
       (t/is-false (some #(re-find #"(?i)^(basic|bearer)\b" %) (vals (:headers req)))
                   (str "a credential header was sent: " seen))
-      (when (and (= "query" where) (seq name))
-        (let [query (or (second (re-find #"\?([^#]*)" (:url req))) "")
-              names (map #(java.net.URLDecoder/decode ^String (first (str/split % #"=" 2)) "UTF-8")
-                         (remove str/blank? (str/split query #"&")))]
-          (t/is-false (some #{name} names) (str "the credential parameter was sent: " seen))))
       (println "keyless: sent 1 request, no credential"))))
 
-(defn- unauthorized [credential needs auth]
+(defn- unauthorized [credential needs auth lone]
   (let [point (vs/jm "parts" (java.util.ArrayList.) "args" (vs/jm "params" (java.util.ArrayList.))
                      "params" (java.util.ArrayList.) "alias" (vs/jm) "transform" (vs/jm))
         ;; What the transport was given last, by lower-cased name.
@@ -183,13 +217,14 @@
                bare "a 401 with station active")
       (println "keyless: 401 with station active reads bare"))
     ;; The caller's own header under the scheme's name, its first letter upper
-    ;; case: where it went out, the refusal names no option.
+    ;; case: where it went out, the refusal names no option. A set of several
+    ;; schemes has no one name.
     (when (empty? credential)
       ;; The config omits the name where it is the default.
       (let [lower (let [n (vs/getprop auth "name")]
                     (cond (string? n) (str/lower-case n) (seq needs) "authorization" :else ""))
             where (let [w (vs/getprop auth "in")] (if (and (string? w) (seq w)) w "header"))]
-        (if (or (not= "header" where) (empty? lower))
+        (if (or (not lone) (not= "header" where) (empty? lower))
           (println "keyless: 401 with the caller's own header: none, the scheme places no header")
           (let [own (str (str/upper-case (subs lower 0 1)) (subs lower 1))
                 tally (reduce
@@ -220,6 +255,70 @@
                :when (and accessor load)]
            [ename accessor load])))
 
+;; The options a client of this SDK's own config makes, where the generator
+;; sets each. A base of its own leaves the set to the caller and the values.
+(defn- chose [options]
+  (first (construct (doto (vs/jm "base" keyless-base) (.putAll ^java.util.Map options)) (config/make-config))))
+
+(defn- refused-by [options code & words]
+  (let [thrown (try (chose options) nil (catch Throwable e e))
+        e (when (instance? Throwable thrown) (core/ex->sdk thrown))
+        msg (str (or (:msg e) thrown))]
+    (t/is-true (some? thrown) (str code ": construction fails: " (pr-str (t/canon options))))
+    (t/is-eq (:code e) code msg)
+    (doseq [w words] (t/is-true (str/includes? msg w) (str w ": " msg)))))
+
+(defn- chosen-name [options] (t/walk options "auth.scheme"))
+
+(defn- naming [options name] (doto options (.put "auth" (vs/jm "scheme" name))))
+
+;; A value for each option a set's schemes read, and the signer on where the
+;; set signs and this SDK carries it.
+(defn- keys-of [s]
+  (let [keys (t/holding (t/set-ids s) "v1")]
+    (when (and (signing? s) (carried? "hmac")) (t/place keys "feature.hmac.active" true))
+    keys))
+
+;; The options with the secrets feature off, where this SDK carries it: a model
+;; that switches it on exempts every client from the refusal.
+(defn- quietly [options]
+  (when (carried? "secrets") (t/place options "feature.secrets.active" false))
+  options)
+
+;; Whether a client of a set can be built outside test mode.
+(defn- buildable? [s]
+  (or (not (signing? s)) (carried? "hmac") (empty? (strs (vs/getprop s "credential")))))
+
+;; Each scheme of these sets once, by name, in the order they first appear.
+(defn- distinct-schemes [all]
+  (:out (reduce (fn [{:keys [seen] :as acc} x]
+                  (let [n (vs/getprop x "name")]
+                    (if (contains? seen n) acc (-> acc (update :seen conj n) (update :out conj x)))))
+                {:seen #{} :out []}
+                (mapcat schemes-of all))))
+
+;; The message of a request the server refused as unauthorized, for a client
+;; of these options.
+(defn- answer-401 [options]
+  (let [point (vs/jm "parts" (java.util.ArrayList.) "args" (vs/jm "params" (java.util.ArrayList.))
+                     "params" (java.util.ArrayList.) "alias" (vs/jm) "transform" (vs/jm))
+        fetch (fn [_url _fetchdef]
+                [(vs/jm "status" 401 "statusText" "Unauthorized"
+                        "headers" (vs/jm "content-type" "application/json")
+                        "body" "{}" "json" (fn [] (vs/jm)))
+                 nil])
+        opts (doto (vs/jm "base" keyless-base "system" (vs/jm "fetch" fetch)) (.putAll ^java.util.Map options))
+        cl (client/make-sdk (t/at-path opts))
+        utility (client/get-utility cl)
+        ctx ((get (deref utility) :make-context) (vs/jm "opname" "list" "point" point) (client/get-root-ctx cl))]
+    (doseq [step [:make-spec :make-request :make-response]]
+      (let [[_ err] ((get (deref utility) step) ctx)]
+        (when (some? err) (throw (ex-info (str (name step) ": " (core/err-msg err)) {})))))
+    (let [result (core/oget ctx :result)
+          said (core/err-msg (core/oget result :err))]
+      (t/is-eq (core/oget result :status) 401 (str said))
+      (str said))))
+
 (defn run [rec]
   ;; Every client reads the one config, and each keeps its own options.
   (t/run-check rec "construction-shared-config"
@@ -245,11 +344,13 @@
     (fn []
       (let [cfg (config/make-config)
             options (t/at-home (map-or (vs/getprop cfg "options") (vs/jm)))
-            scheme (map-or (first (listed (vs/getprop cfg "schemes"))) (vs/jm))
-            credential (or (listed (vs/getprop scheme "credential")) (listed (vs/getprop cfg "credential")) [])
-            auth (map-or (vs/getprop scheme "auth") (map-or (vs/getprop options "auth") (vs/jm)))]
+            {first-set :set credential :required signs :signs} (first-set-facts cfg)
+            placing (filterv #(not= "hmac" (vs/getprop % "kind"))
+                             (if first-set
+                               (schemes-of first-set)
+                               [(vs/jm "auth" (map-or (vs/getprop options "auth") (vs/jm)))]))]
         (cond
-          (= "hmac" (vs/getprop scheme "kind"))
+          signs
           (println "keyless: skipped, the first scheme signs, which the hmac feature does")
 
           (some #(let [v (t/walk options %)] (and (string? v) (seq v))) (t/bound-ids))
@@ -257,7 +358,7 @@
 
           (seq credential) (refused credential)
 
-          :else (sends auth)))))
+          :else (sends placing)))))
 
   ;; The keyless client's request answered 401, through the steps an operation
   ;; takes from its point to its response: the error names the options the
@@ -267,23 +368,23 @@
     (fn []
       (let [cfg (config/make-config)
             options (t/at-home (map-or (vs/getprop cfg "options") (vs/jm)))
-            scheme (map-or (first (listed (vs/getprop cfg "schemes"))) (vs/jm))
-            credential (or (listed (vs/getprop scheme "credential")) (listed (vs/getprop cfg "credential")) [])
-            needs (mapv str (or (listed (vs/getprop scheme "needs")) (listed (vs/getprop cfg "needs")) []))
-            auth (map-or (vs/getprop scheme "auth") (map-or (vs/getprop options "auth") (vs/jm)))]
+            {first-set :set credential :required needs :needs signs :signs} (first-set-facts cfg)
+            lone (or (nil? first-set) (= 1 (count (schemes-of first-set))))
+            auth (map-or (when first-set (vs/getprop (first (schemes-of first-set)) "auth"))
+                         (map-or (vs/getprop options "auth") (vs/jm)))]
         (cond
-          (= "hmac" (vs/getprop scheme "kind"))
+          signs
           (println "keyless: skipped, the first scheme signs, which the hmac feature does")
 
           (some #(let [v (t/walk options %)] (and (string? v) (seq v))) (t/bound-ids))
           (println "keyless: skipped, this SDK's config sets a credential")
 
-          :else (unauthorized credential needs auth)))))
+          :else (unauthorized credential needs auth lone)))))
 
   ;; A client without the credential the project requires is refused, unless exempt.
   (t/run-check rec "construction-refuses-without-the-credential"
     (fn []
-      (let [bound (t/bound)]
+      (let [bound (scheme-bound)]
         (if (empty? bound)
           (println "construction: auth required skipped, this SDK binds no credential")
           (let [named (str (str/join " and " bound) (if (< 1 (count bound)) " options" " option"))]
@@ -293,7 +394,7 @@
                        [(str "set the " (second bound) " option,")]))
             (refusal (vs/jm "feature" (vs/jm "secrets" (vs/jm "active" false))) "auth_required" "secrets off" [])
             (refusal (vs/jm "feature" (vs/jm "station" (vs/jm "active" false))) "auth_required" "station off" [])
-            (doseq [[opts label] [[(t/holding (t/bound-ids) "k1") "the credential"]
+            (doseq [[opts label] [[(t/holding (scheme-bound-ids) "k1") "the credential"]
                                   [(off) "auth switched off"]
                                   [(vs/jm "test" (vs/jm "active" true)) "the test option"]
                                   [(vs/jm "feature" (vs/jm "test" (vs/jm "active" true))) "the test feature"]
@@ -307,7 +408,7 @@
   ;; or carried by an extend atom, which is how station adopts a client.
   (t/run-check rec "construction-an-active-station-exempts-it"
     (fn []
-      (if (empty? (t/bound))
+      (if (empty? (scheme-bound))
         (println "construction: station skipped, this SDK binds no credential")
         (let [on (fn [] (vs/jm "feature" (vs/jm "station" (vs/jm "active" true))))]
           (t/is-true (map? (try (construct (on) (stationed-config)) {}
@@ -481,14 +582,12 @@
                      (str (pr-str (t/canon opts)) ": " (or (:msg e) "a client was built")))))
         (println (str "construction: refused " (count cases) " value(s) given where a map is expected")))))
 
-  ;; Each scheme the client can choose sends its credential through the options
-  ;; its slots bind, and none with auth switched off.
+  ;; Each scheme a set sends alone, placing a credential, sends it through the
+  ;; options its slots bind, and none with auth switched off.
   (t/run-check rec "construction-a-scheme-binds-its-credential"
     (fn []
       (let [cfg (config/make-config)
-            schemes (filterv vs/ismap (or (listed (vs/getprop cfg "schemes")) []))
-            where (fn [s] (let [w (vs/getpath s "auth.in")] (if (and (string? w) (seq w)) w "header")))
-            primary (if (seq schemes) (where (first schemes)) "header")
+            alone (keep #(let [l (schemes-of %)] (when (= 1 (count l)) (first l))) (sets cfg))
             seen (fn [opts]
                    (let [req (atom nil)
                          fetcher (fn [_ctx url fetchdef]
@@ -504,13 +603,13 @@
                                                          (.putAll ^java.util.Map opts))))
                          res (client/direct c (vs/jm "path" "/binding" "method" "GET"))]
                      (if (true? (vs/getprop res "ok")) @req "no request")))
-            kinds (for [s schemes
+            kinds (for [s alone
                         :let [kind (str (vs/getprop s "kind"))
                               slot (vs/getprop s "slot")
                               user (when (vs/ismap slot)
                                      (some #(vs/getprop slot %) ["key" "token" "user"]))
                               pass (when (vs/ismap slot) (vs/getprop slot "pass"))]
-                        :when (and (not= "hmac" kind) (= primary (where s)) (string? user))]
+                        :when (and (#{"apikey" "bearer" "basic"} kind) (string? user))]
                     (let [opts (t/place (vs/jm "auth" (vs/jm "scheme" (vs/getprop s "name"))) user "BIND01")
                           _ (when (string? pass) (t/place opts pass "PASS01"))
                           value (if (= "basic" kind)
@@ -526,7 +625,7 @@
                       kind))]
         (if (seq kinds)
           (println (str "construction: binding: sent through " (str/join ", " kinds)))
-          (do (println "construction: binding: skipped, no scheme of this SDK places a credential where its primary does")
+          (do (println "construction: binding: skipped, this SDK declares no scheme placing a credential that a set sends alone")
               :skipped)))))
 
   ;; The client reads its options once, from a map of its own that options
@@ -581,4 +680,147 @@
           (t/is-eq (vec (filter #(str/starts-with? (str %) "x-probe-")
                                 (vs/keysof (vs/getpath held (t/path-of "headers")))))
                    ["x-probe-a"] "the headers the client holds")
-          (t/is-eq (vs/getpath held (t/path-of "base")) keyless-base "the base the client holds"))))))
+          (t/is-eq (vs/getpath held (t/path-of "base")) keyless-base "the base the client holds")))))
+
+  ;; A set is named by its schemes' declared names joined by +, in any order;
+  ;; a set of one scheme by that name, or by a kind no other scheme has. A name
+  ;; no set sends alone, an unknown name and a shared kind are refused, listing
+  ;; the sets.
+  (t/run-check rec "construction-auth-scheme-names-a-set"
+    (fn []
+      (let [all (sets)
+            named (filterv #(and (seq (set-name %)) (buildable? %)) all)]
+        (if (empty? named)
+          (do (println "SKIP construction-auth-scheme-names-a-set: this SDK declares no named set") :skipped)
+          (let [schemes (distinct-schemes all)
+                kinds (mapv #(vs/getprop % "kind") schemes)
+                bykind (reduce
+                        (fn [bykind s]
+                          (let [names (mapv #(str (vs/getprop % "name")) (schemes-of s))
+                                kind (vs/getprop (first (schemes-of s)) "kind")]
+                            (doseq [name [(set-name s) (str/join "+" (reverse names))]]
+                              (t/is-eq (chosen-name (chose (naming (keys-of s) name))) (set-name s) name))
+                            (if (and (= 1 (count names)) (= 1 (count (filter #(= kind %) kinds)))
+                                     (not (some #(= kind (vs/getprop % "name")) schemes)))
+                              (do (t/is-eq (chosen-name (chose (naming (keys-of s) kind))) (set-name s) kind)
+                                  (inc bykind))
+                              bykind)))
+                        0 named)
+                alone (set (keep #(let [l (schemes-of %)] (when (= 1 (count l)) (vs/getprop (first l) "name"))) all))
+                inner (first (remove #(contains? alone (vs/getprop % "name")) schemes))
+                shared (first (filter (fn [k] (and (< 1 (count (filter #(= k %) kinds)))
+                                                   (not (some #(= k (vs/getprop % "name")) schemes))))
+                                      kinds))]
+            (refused-by (naming (vs/jm) "zznoset") "scheme_unknown" "'zznoset'" (str/join ", " (map set-name all)))
+            (when inner
+              (let [n (vs/getprop inner "name")]
+                (refused-by (naming (vs/jm) n) "scheme_unknown" (str "'" n "'")
+                            (set-name (first (filter (fn [s] (some #(= n (vs/getprop % "name")) (schemes-of s))) all))))))
+            (when shared
+              (refused-by (naming (vs/jm) shared) "scheme_ambiguous" (str "'" shared "'")))
+            (println (str "sets: named " (count named) " set(s), " bykind " by kind, refused "
+                          (+ 1 (if inner 1 0) (if shared 1 0)) " name(s)")))))))
+
+  ;; With none named, the server in use names the set; else the first set
+  ;; whose every option has a value; else the first, sent with what it has.
+  (t/run-check rec "construction-with-no-set-named-the-first-whose-every-option-has-a-value"
+    (fn []
+      (let [all (sets)
+            usable (filterv buildable? all)]
+        (if (or (< (count all) 2) (< (count usable) 2))
+          (do (println "SKIP construction-with-no-set-named-the-first-whose-every-option-has-a-value: this SDK declares one set")
+              :skipped)
+          (let [met (reduce (fn [met s]
+                              (let [given (set (t/set-ids s))
+                                    expected (first (filter (fn [x] (every? #(contains? given %) (t/set-ids x))) all))]
+                                (t/is-eq (chosen-name (chose (keys-of s))) (set-name expected) (set-name s))
+                                (if (identical? expected s) (inc met) met)))
+                            0 usable)
+                servers (filterv #(and (vs/ismap %) (some? (vs/getprop % "set")))
+                                 (or (listed (vs/getprop (config/shared-config) "servers")) []))
+                byserver (reduce (fn [byserver server]
+                                   (let [s (first (filter #(= (vs/getprop server "set") (set-name %)) all))]
+                                     (if (or (nil? s) (not (buildable? s)))
+                                       byserver
+                                       (do (t/is-eq (chosen-name (chose (doto (keys-of s)
+                                                                         (.put "server" (vs/jm "name" (vs/getprop server "name"))))))
+                                                    (set-name s) (str "the server " (vs/getprop server "name")))
+                                           (inc byserver)))))
+                                 0 servers)]
+            (t/is-eq (chosen-name (chose (vs/jm "test" (vs/jm "active" true)))) (set-name (first all)) "test mode")
+            (println (str "sets: chose " met " of " (count usable) " set(s) by their values, "
+                          byserver " by the server")))))))
+
+  ;; Where the project requires its credential, a client no set of which it can
+  ;; send is refused, naming every set that needs one, sets by or and options
+  ;; by and; a set the caller names is refused without its own options, by path.
+  (t/run-check rec "construction-refuses-a-client-that-can-send-no-set-naming-each"
+    (fn []
+      (let [all (sets)
+            creds (fn [s] (strs (vs/getprop s "credential")))
+            required (filterv #(seq (creds %)) all)]
+        (if (or (empty? required) (empty? (creds (first all))))
+          (do (println (str "SKIP construction-refuses-a-client-that-can-send-no-set-naming-each: "
+                            "this SDK's project requires no credential of its first set"))
+              :skipped)
+          (let [words (if (< 1 (count required))
+                        (str "set " (str/join ", or " (map (fn [s] (str/join " and " (map #(str "`" (id-path %) "`") (creds s))))
+                                                          required)))
+                        (str "set the " (str/join " and " (map id-path (creds (first all)))) " option"))]
+            (refused-by (quietly (vs/jm)) "auth_required" words (str "set " (t/path-of "auth.active") " to false"))
+            (let [named (reduce (fn [named s]
+                                  (refused-by (naming (quietly (vs/jm)) (set-name s)) "auth_required"
+                                              (str "set the " (str/join " and " (map id-path (creds s))) " option"))
+                                  (chose (naming (quietly (keys-of s)) (set-name s)))
+                                  (inc named))
+                                0 (filterv #(and (seq (set-name %)) (buildable? %)) required))]
+              (println (str "sets: refused naming " (count required) " set(s), and " named " named set(s) "
+                            "without their own options"))))))))
+
+  ;; auth.name and auth.prefix place the credential of a set of one scheme; a
+  ;; set of several places each where the API declares it, and refuses either.
+  (t/run-check rec "construction-a-set-of-several-schemes-takes-no-auth-name-or-auth-prefix"
+    (fn []
+      (let [several (filterv #(and (< 1 (count (schemes-of %))) (buildable? %)) (sets))]
+        (if (empty? several)
+          (do (println (str "SKIP construction-a-set-of-several-schemes-takes-no-auth-name-or-auth-prefix: "
+                            "every set of this SDK holds one scheme"))
+              :skipped)
+          (do (doseq [s several k ["name" "prefix"]]
+                (refused-by (doto (keys-of s) (.put "auth" (vs/jm "scheme" (set-name s) k "zz"))) "set_placement"
+                            (str "'" (set-name s) "'") (t/path-of (str "auth." k))))
+              (println (str "sets: refused auth.name and auth.prefix for " (count several)
+                            " set(s) of several schemes")))))))
+
+  ;; A set whose scheme needs a feature that is off, the signer or the secrets
+  ;; feature that buys a token the caller does not hold, constructs where the
+  ;; project does not require its credential, and an unauthorized answer names it.
+  (t/run-check rec "construction-a-401-names-the-feature-a-set-needs-that-is-off"
+    (fn []
+      (let [needing (filterv #(and (some (fn [x] (some? (vs/getprop x "feature"))) (schemes-of %))
+                                   (seq (set-name %)))
+                             (sets))]
+        (if (empty? needing)
+          (do (println "SKIP construction-a-401-names-the-feature-a-set-needs-that-is-off: no set of this SDK needs a feature")
+              :skipped)
+          (let [tally (reduce
+                       (fn [tally s]
+                         (let [signs (signing? s)
+                               options (if signs (t/holding (t/set-ids s) "v1") (vs/jm))]
+                           (doseq [x (schemes-of s)
+                                   :let [f (vs/getprop x "feature")]
+                                   :when (and (string? f) (carried? f))]
+                             (t/place options (str "feature." f ".active") false))
+                           (naming options (set-name s))
+                           (if (seq (strs (vs/getprop s "credential")))
+                             (do (refused-by options (if signs "hmac_inactive" "auth_required"))
+                                 (update tally :refused inc))
+                             (let [said (answer-401 options)]
+                               (doseq [x (schemes-of s)
+                                       :let [f (vs/getprop x "feature")]
+                                       :when (string? f)]
+                                 (t/is-true (str/includes? said (str "the " f " feature is not active")) said))
+                               (update tally :named inc)))))
+                       {:named 0 :refused 0} needing)]
+            (println (str "features: " (:named tally) " set(s) constructed with a feature off and a 401 named it, "
+                          (:refused tally) " refused"))))))))
