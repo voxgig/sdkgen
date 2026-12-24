@@ -163,8 +163,9 @@ func (f *SecretsFeature) Init(ctx *core.Context, options map[string]any) {
 	}
 	f.cache = foptBool(options, "cache", true)
 
+	// A set with no scheme to place a bought token buys none.
 	xopts := foptMap(options, "exchange")
-	if foptBool(xopts, "active", false) {
+	if nil != target && foptBool(xopts, "active", false) {
 		statuses := []int{}
 		for _, s := range foptList(xopts, "statuses") {
 			statuses = append(statuses, core.ToInt(s))

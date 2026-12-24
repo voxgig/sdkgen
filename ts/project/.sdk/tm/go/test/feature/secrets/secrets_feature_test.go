@@ -2491,7 +2491,10 @@ func TestSecretsSets(t *testing.T) {
 				"system":  map[string]any{"fetch": w.fetch, "now": 1664932648, "nonce": "n0"},
 				"feature": feature,
 			})
-			directOk(t, client)
+			client.Direct(map[string]any{"path": "/thing"})
+			if 0 == len(w.api()) {
+				return ""
+			}
 			value, _ := w.api()[0].headers[header].(string)
 			return value
 		}
@@ -2501,11 +2504,19 @@ func TestSecretsSets(t *testing.T) {
 		defer os.Unsetenv(envOf(id))
 		defer os.Unsetenv(envOf(secret))
 		chained := signedBy(map[string]any{"feature": secretsOpts(nil)})
+		// With the exchange on, the set has no scheme to place a bought token:
+		// it buys none, and its request goes out signed as before.
+		exchanged := signedBy(with(holding([2]string{id, "SIGNID01"}, [2]string{secret, "SIGNSECRET01"}),
+			map[string]any{"refresh": "REFRESH01", "feature": map[string]any{"secrets": map[string]any{
+				"active": true, "exchange": map[string]any{"active": true}}}}))
 		if "" == given {
 			t.Fatal("the signer signed nothing with its key given")
 		}
 		if chained != given {
 			t.Fatalf("expected the chain's key to sign as the given key does: %q, got %q", given, chained)
+		}
+		if exchanged != given {
+			t.Fatalf("with the exchange on, the signing set did not sign as without it: %q, got %q", given, exchanged)
 		}
 		seen.records += 2
 		seen.signing++
