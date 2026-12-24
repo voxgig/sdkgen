@@ -4445,7 +4445,7 @@ function signs(target: string): boolean {
 
 // Where a live client is refused without the signer only when the project
 // requires its credential, the corpus SDK requires it.
-const SIGNER_REQUIRED = ['ts', 'js']
+const SIGNER_REQUIRED = ['ts', 'js', 'go', 'java']
 
 function corpusModel(target: string): string {
   return CORPUS_MODEL + (signs(target) ? PAYCONEX_SECURITY + '\nmain: kit: config: auth: active: true\n' +
@@ -5566,7 +5566,7 @@ const SET_SKIP = /# SKIP (every set of this SDK holds one scheme|no set of this 
 
 // The targets whose clients choose a set. Each runs the corpus and keyless
 // construction steps of its credential-name lane, and the suite of its secrets lane.
-const SET_TARGETS = ['ts', 'js']
+const SET_TARGETS = ['ts', 'js', 'go', 'java']
 
 describe('a client chooses, refuses and marks by the set of schemes it sends', () => {
 
@@ -7148,7 +7148,7 @@ main: kit: config: auth: active: true
 // runners that read their fields and tokens.
 const CREDENTIAL_SECTIONS: [string, string][] = [['option', 'credential'], ['feature', 'secrets'],
   ['feature', 'hmac']]
-const CREDENTIAL_TARGETS = ['ts', 'js']
+const CREDENTIAL_TARGETS = ['ts', 'js', 'go', 'java']
 
 // A case with `required` runs only where the SDK requires its credential, or
 // only where it does not, and the runner names it in a skip line elsewhere.
@@ -10133,6 +10133,7 @@ const CREDNAME_LANES: CredNameLane[] = [
         },
         // As ts, a raw-key case skips where the only scheme placing a key encodes it.
         ran: /--- PASS: TestPrimaryUtility\/prepareAuth-basic|^(?=[\s\S]*--- SKIP: TestPrimaryUtility\/prepareAuth-basic)(?=[\s\S]*: this SDK declares no scheme sending a key as given where its primary places one$)/m,
+        passed: /--- PASS: TestPrimaryUtility\/prepareAuth-basic \(/,
         public: /^(?=[\s\S]*--- SKIP: TestPrimaryUtility\/prepareAuth-basic)(?=[\s\S]*: this SDK's config declares no auth, so it places no credential$)/m,
       },
       {
@@ -10624,6 +10625,7 @@ const CREDNAME_LANES: CredNameLane[] = [
         report: (sdkroot) => surefireReport(sdkroot, 'PrimaryUtilityTest'),
         // As ts, a raw-key case skips where the only scheme placing a key encodes it.
         ran: /Tests run: 1, Failures: 0, Errors: 0, Skipped: 0|^(?=[\s\S]*Tests run: 1, Failures: 0, Errors: 0, Skipped: 1)(?=[\s\S]*this SDK declares no scheme sending a key as given where its primary places one)/,
+        passed: /Tests run: 1, Failures: 0, Errors: 0, Skipped: 0|<testcase name="prepareAuthBasic"[^>]*\/>/,
         public: /^(?=[\s\S]*Tests run: 1, Failures: 0, Errors: 0, Skipped: 1)(?=[\s\S]*config declares no auth, so it places no credential)/,
       },
       {
@@ -11228,7 +11230,7 @@ main: kit: flow: BasicScanFlow: {
 const CLEAN_STREAMED = ['js', 'ts']
 
 // The targets whose sweep puts a canary in every other credential record.
-const CLEAN_RECORDS = ['js', 'ts']
+const CLEAN_RECORDS = ['js', 'ts', 'go', 'java']
 const CLEAN_RECORDS_LINE = /clean: (\d+) other credential record\(s\) carried a canary[^\n]*/
 
 // Two of the three also template the server URL on a variable the spec
