@@ -714,7 +714,7 @@ src/cmp/go/Language_go.ts a95419640477
 src/cmp/go/MainEntity_go.ts b9f011d284f8
 src/cmp/go/Main_go.ts 4a3fc51f4376
 src/cmp/go/Package_go.ts 5f7f9ae8cc7c
-src/cmp/go/PrepareAuth_go.ts 04c54904e81b
+src/cmp/go/PrepareAuth_go.ts 5c8b4eeeec42
 src/cmp/go/ReadmeEntity_go.ts 264f342c2d2a
 src/cmp/go/ReadmeExamplesTest_go.ts 109453210b2b
 src/cmp/go/ReadmeExplanation_go.ts a41dc992f4af
@@ -785,7 +785,7 @@ tm/go/test/sdk-test-control.json acadc87764f6
 tm/go/test/server_variable_test.go c02f95a88427
 tm/go/test/shared_config_test.go 0a80f3bc9a16
 tm/go/test/struct_utility_test.go 01dcefa59681
-tm/go/test/testsupport/testsupport.go d6a32d443def
+tm/go/test/testsupport/testsupport.go 1a02b58b3207
 tm/go/test/testsupport_test.go f749cdb3157b
 tm/go/utility/binary.go faa248f602e4
 tm/go/utility/clean.go 0221fe1281d4
@@ -802,7 +802,7 @@ tm/go/utility/graphql.go f0e6b8fef4a8
 tm/go/utility/make_context.go c30482d43cbb
 tm/go/utility/make_error.go 66866f0e2325
 tm/go/utility/make_fetch_def.go a7553f4ed1a0
-tm/go/utility/make_options.go f216e26ae2fb
+tm/go/utility/make_options.go f8cf4f5e6de2
 tm/go/utility/make_point.go 6ea5a99e12b8
 tm/go/utility/make_request.go d5c43af590b7
 tm/go/utility/make_response.go 57ad84a7b3be
@@ -875,7 +875,7 @@ src/cmp/java/Language_java.ts d04d216f5a0f
 src/cmp/java/MainEntity_java.ts 3f146ec80ca7
 src/cmp/java/Main_java.ts 104bae7f0e03
 src/cmp/java/Package_java.ts 6fa02e5496b4
-src/cmp/java/PrepareAuth_java.ts e5cd27a2fb7c
+src/cmp/java/PrepareAuth_java.ts 7845361cfdaf
 src/cmp/java/ReadmeEntity_java.ts 63e4bf2b1852
 src/cmp/java/ReadmeExamplesTest_java.ts 540d5d2b9e70
 src/cmp/java/ReadmeExplanation_java.ts 893604fbacc6
@@ -948,7 +948,7 @@ tm/java/test/OmniResolver.java 660be3130881
 tm/java/test/OmniSmokeTest.java 722cc2d6bfe7
 tm/java/test/PipelineTest.java cf11c0b70a12
 tm/java/test/PrimaryUtilityTest.java 45ee713490c3
-tm/java/test/RunnerSupport.java 35870e0d4d74
+tm/java/test/RunnerSupport.java 356da3627cd6
 tm/java/test/SharedConfigTest.java 5413f07a9079
 tm/java/test/StructCorpusTest.java e96cbd2ca854
 tm/java/test/TransferTest.java 25131385f9c2
@@ -970,7 +970,7 @@ tm/java/utility/Json.java 713096c771da
 tm/java/utility/MakeContext.java c7789b287936
 tm/java/utility/MakeError.java 5698aa3b3249
 tm/java/utility/MakeFetchDef.java a0116fa01173
-tm/java/utility/MakeOptions.java 9511276cca43
+tm/java/utility/MakeOptions.java 1c3f075b33e6
 tm/java/utility/MakePoint.java 02aeba6d63a5
 tm/java/utility/MakeRequest.java 4ccf68ba305d
 tm/java/utility/MakeResponse.java bce6807c2f70

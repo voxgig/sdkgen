@@ -96,6 +96,16 @@ type secretsBuy struct {
 	err   error
 }
 
+// The credentials the client was given in code, each under its record's own name.
+type givenProvider map[string]string
+
+func (given givenProvider) Lookup(name string) (string, bool, error) {
+	value, has := given[name]
+	return value, has, nil
+}
+
+func (given givenProvider) Describe() string { return "options" }
+
 func NewSecretsFeature() *SecretsFeature {
 	return &SecretsFeature{
 		BaseFeature: BaseFeature{
@@ -199,11 +209,8 @@ func (f *SecretsFeature) Init(ctx *core.Context, options map[string]any) {
 			return
 		}
 		f.register(value)
-		if "" == name {
-			return
-		}
-		if key, err := sekreto.EnvKey(name, ""); nil == err {
-			given[key] = value
+		if "" != name {
+			given[name] = value
 		}
 	}
 	value := func(id string) string {
@@ -269,11 +276,7 @@ func (f *SecretsFeature) Init(ctx *core.Context, options map[string]any) {
 	specs := []*sekreto.ProviderSpec{}
 
 	if 0 < len(given) {
-		specs = append(specs, &sekreto.ProviderSpec{
-			Kind:   "memory",
-			Name:   "options",
-			Values: given,
-		})
+		specs = append(specs, &sekreto.ProviderSpec{Provider: givenProvider(given)})
 	}
 
 	for _, p := range foptList(options, "providers") {
@@ -428,7 +431,8 @@ func (f *SecretsFeature) resolveonce() (bool, error) {
 		}
 		f.clientid = id
 		f.clientsecret = secret
-		return f.hold()
+		ok, err := f.hold()
+		return ok && hit, err
 	}
 
 	if nil == f.exchange {
@@ -452,7 +456,8 @@ func (f *SecretsFeature) resolveonce() (bool, error) {
 	// what gets to say whether it does.
 	f.refresh = found
 
-	return f.hold()
+	ok, err := f.hold()
+	return ok && hit, err
 }
 
 func (f *SecretsFeature) secret(name string) (string, error) {

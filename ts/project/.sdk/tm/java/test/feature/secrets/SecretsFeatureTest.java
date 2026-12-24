@@ -1907,6 +1907,9 @@ public class SecretsFeatureTest {
     int first;
     int refresh;
     int credname;
+    int given;
+    int scope;
+    int again;
   }
 
   static final Seen SEEN = new Seen();
@@ -1920,6 +1923,34 @@ public class SecretsFeatureTest {
     System.out.println("secrets: refresh sets asked the chain for the refresh token by its own id in "
         + SEEN.refresh + " set(s), and by the credential's name where that held none in "
         + SEEN.credname);
+    System.out.println("secrets: " + SEEN.given + " value(s) given in code reached their own scheme, "
+        + SEEN.scope + " token request(s) carried their scheme's scope, and " + SEEN.again
+        + " set(s) resolved in part were asked again");
+  }
+
+  // The kinds of scheme that send a key as given, and those that buy a token.
+  static final List<String> RAWKINDS = List.of("apikey", "bearer");
+  static final List<String> BUYING = List.of("client", "refresh");
+
+  // Whether a set's schemes are several, and each sends a key as given.
+  static boolean severalRaw(List<Map<String, Object>> schemes) {
+    return 1 < schemes.size() && schemes.stream().allMatch((x) -> RAWKINDS.contains(x.get("kind")));
+  }
+
+  // Whether some of the records meet as environment names, which are then one variable.
+  static boolean meetAsEnv(List<String> ids) {
+    return ids.stream().map(SecretsFeatureTest::envOf).distinct().count() < ids.size();
+  }
+
+  // A field of a form-encoded body, decoded.
+  static String formValue(String body, String field) {
+    for (String pair : body.split("&", -1)) {
+      String[] kv = pair.split("=", 2);
+      if (field.equals(URLDecoder.decode(kv[0], StandardCharsets.UTF_8))) {
+        return URLDecoder.decode(1 < kv.length ? kv[1] : "", StandardCharsets.UTF_8);
+      }
+    }
+    return null;
   }
 
   // What a request carries under one scheme of a set, where that scheme places it.
@@ -2046,8 +2077,9 @@ public class SecretsFeatureTest {
 
   @Test
   public void sets_eachRecordOfASetOfSeveralSchemesIsAskedOfTheChainByItsOwnId() {
-    Map<String, Object> set = findSet((s, schemes) -> 1 < schemes.size() && schemes.stream()
-        .allMatch((x) -> "apikey".equals(x.get("kind")) || "bearer".equals(x.get("kind"))));
+    // Records that meet as environment names are one variable there.
+    Map<String, Object> set = findSet((s, schemes) ->
+        severalRaw(schemes) && !meetAsEnv(RunnerSupport.setIds(s)));
     Assumptions.assumeTrue(null != set, "no set of this SDK sends several schemes that each place a key");
     List<String> ids = RunnerSupport.setIds(set);
     Map<String, String> values = new LinkedHashMap<>();
@@ -2218,5 +2250,97 @@ public class SecretsFeatureTest {
     assertEquals("OLDREFRESH01", sent.apply(Map.of(token, "OLDREFRESH01")),
         "expected the token under the credential's name");
     SEEN.credname++;
+  }
+
+  @Test
+  public void sets_eachValueGivenInCodeReachesItsOwnSchemeWhereTwoRecordsMeetAsEnvironmentNames() {
+    Map<String, Object> set = findSet((s, schemes) ->
+        severalRaw(schemes) && meetAsEnv(RunnerSupport.setIds(s)));
+    Assumptions.assumeTrue(null != set,
+        "no set of this SDK sends two keys whose records meet as environment names");
+    List<String> ids = RunnerSupport.setIds(set);
+    String[][] given = new String[ids.size()][];
+    for (int i = 0; i < ids.size(); i++) {
+      given[i] = new String[] {ids.get(i), "GIVEN0" + i};
+    }
+    // The feature places what it resolved at the transport, so the request shows it.
+    Wire wire = new Wire();
+    directOk(setClient(wire, set, holding(given),
+        map("feature", map("secrets", map("active", true, "providers", List.of())))));
+    for (Map<String, Object> scheme : Option.setSchemes(set)) {
+      String id = RunnerSupport.slotIds(scheme).get(0);
+      assertEquals(formed(scheme, "GIVEN0" + ids.indexOf(id)), carried(wire.api().get(0), scheme),
+          String.valueOf(scheme.get("name")));
+    }
+    SEEN.given += ids.size();
+  }
+
+  @Test
+  public void sets_eachClientSchemeAsksForItsTokenWithTheScopeItsOwnExchangeDeclares() {
+    List<Map<String, Object>> scoped = SETS.stream().filter((s) -> {
+      List<Map<String, Object>> schemes = Option.setSchemes(s);
+      Map<String, Object> exchange = 1 == schemes.size() && "client".equals(schemes.get(0).get("kind"))
+          ? Helpers.toMapAny(schemes.get(0).get("exchange")) : null;
+      return null != exchange && exchange.get("scope") instanceof String scope && !scope.isEmpty();
+    }).toList();
+    Assumptions.assumeFalse(scoped.isEmpty(),
+        "no set of this SDK sends a client scheme whose exchange declares a scope");
+    for (Map<String, Object> set : scoped) {
+      Map<String, Object> scheme = Option.setSchemes(set).get(0);
+      Map<String, Object> exchange = Helpers.toMapAny(scheme.get("exchange"));
+      Wire wire = new Wire();
+      wire.tokenpath = tokenPath(exchange);
+      directOk(setClient(wire, set,
+          holding(new String[] {slotOf(scheme, "id"), "CLIENT01"},
+              new String[] {slotOf(scheme, "secret"), "SECRET01"}),
+          map("base", "http://grant.test/api",
+              "feature", map("secrets", map("active", true, "providers", List.of(),
+                  "exchange", map("active", true))))));
+      List<Call> bought = wire.token();
+      assertEquals(1, bought.size(), set.get("name") + ": expected one purchase");
+      assertEquals(exchange.get("scope"), formValue(bought.get(0).body, "scope"),
+          set.get("name") + ": " + bought.get(0).body);
+      SEEN.scope++;
+    }
+  }
+
+  @Test
+  public void sets_aSetTheChainResolvesInPartIsAskedAgainOnTheNextRequest() {
+    List<Map<String, Object>> parted = SETS.stream().filter((s) -> {
+      List<Map<String, Object>> schemes = Option.setSchemes(s);
+      return 2 == schemes.size()
+          && schemes.stream().anyMatch((x) -> BUYING.contains(x.get("kind")) && null != x.get("exchange"))
+          && schemes.stream().anyMatch((x) -> RAWKINDS.contains(x.get("kind")));
+    }).toList();
+    Assumptions.assumeFalse(parted.isEmpty(), "no set of this SDK sends a key beside a scheme that buys its token");
+    for (Map<String, Object> set : parted) {
+      List<Map<String, Object>> schemes = Option.setSchemes(set);
+      Map<String, Object> buyer = schemes.stream().filter((x) -> BUYING.contains(x.get("kind"))).findFirst().get();
+      Map<String, Object> key = schemes.stream().filter((x) -> RAWKINDS.contains(x.get("kind"))).findFirst().get();
+      Map<String, Object> given = "client".equals(buyer.get("kind"))
+          ? holding(new String[] {slotOf(buyer, "id"), "CLIENT01"},
+              new String[] {slotOf(buyer, "secret"), "SECRET01"})
+          : holding(new String[] {slotOf(buyer, "refresh"), "REFRESH01"});
+      // The process environment cannot change here, so the chain's value
+      // changes in a provider of the test's own, asked by the record's id.
+      Map<String, String> late = new java.util.concurrent.ConcurrentHashMap<>();
+      Wire wire = new Wire();
+      wire.tokenpath = tokenPath(Helpers.toMapAny(buyer.get("exchange")));
+      ProjectNameSDK client = setClient(wire, set, given, map("base", "http://grant.test/api"),
+          secretsOpts(List.of(new TestProvider(late::get)), "exchange", map("active", true)));
+
+      Map<String, Object> first = client.direct(map("path", "/one"));
+      late.put(RunnerSupport.slotIds(key).get(0), "LATEKEY01");
+      Map<String, Object> second = client.direct(map("path", "/two"));
+
+      assertTrue(Boolean.TRUE.equals(first.get("ok")), set.get("name") + ": " + errMessage(first));
+      assertTrue(Boolean.TRUE.equals(second.get("ok")), set.get("name") + ": " + errMessage(second));
+      List<Call> api = wire.api();
+      assertEquals(2, api.size(), set.get("name") + ": expected two requests");
+      assertEquals("", carried(api.get(0), key), String.valueOf(set.get("name")));
+      assertEquals(formed(key, "LATEKEY01"), carried(api.get(1), key), set.get("name") + ": the second request");
+      assertEquals(formed(buyer, "ACCESS01"), carried(api.get(1), buyer), String.valueOf(set.get("name")));
+      SEEN.again++;
+    }
   }
 }
