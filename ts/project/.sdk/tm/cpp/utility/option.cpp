@@ -70,7 +70,7 @@ struct Registry {
     std::sort(entries.begin(), entries.end(),
               [](const OptionEntry& a, const OptionEntry& b) { return a.slot < b.slot; });
 
-    const char* names[] = {"featureorder", "testmode", "scheme", "allowmethod", "allowop"};
+    const char* names[] = {"featureorder", "testmode", "set", "allowmethod", "allowop"};
     for (size_t i = 0; i < 5; i++) {
       OptionEntry slot;
       slot.id = names[i];
@@ -217,7 +217,7 @@ std::string movedTo(const std::string& at) {
 // The slot carrying a kind's credential: Basic's `user`, a signing key's `id`.
 std::string credentialSlot(const std::string& kind) {
   if ("apikey" == kind) return "key";
-  if ("bearer" == kind) return "token";
+  if ("bearer" == kind || "client" == kind || "refresh" == kind) return "token";
   if ("basic" == kind) return "user";
   if ("hmac" == kind) return "id";
   return "";
@@ -332,7 +332,7 @@ Value makeOptionTable(const Value& opts, const OptionDerived& derived) {
   }
   list->push_back(derived.featureorder);
   list->push_back(Value(derived.testmode));
-  list->push_back(derived.scheme);
+  list->push_back(derived.set);
   list->push_back(derived.allowmethod);
   list->push_back(derived.allowop);
   return table;
@@ -382,6 +382,38 @@ std::string kindOf(const Value& val) {
   return "other";
 }
 
+Value authSet(const CtxPtr& ctx) {
+  Value active = option(ctx, OPTION("auth.active"));
+  if (active.is_bool() && !active.as_bool()) return Value::undef();
+  return declaredSet(ctx);
+}
+
+Value declaredSet(const CtxPtr& ctx) {
+  Value set = option(ctx, DERIVED().set);
+  if (set.is_map()) return set;
+  Value sets = ctx ? getp(ctx->config, "sets") : Value::undef();
+  return sets.is_list() && !sets.as_list()->empty() ? (*sets.as_list())[0] : Value::undef();
+}
+
+Value heldOption(const CtxPtr& ctx, const std::string& id) {
+  if (id.empty() || !ctx) return Value::undef();
+  SdkClient* client = ctx->client;
+  if (nullptr != client) {
+    for (const auto& f : client->features) {
+      if (!f || "secrets" != f->getName()) continue;
+      Value held = f->heldCredential(id);
+      if (held.is_string() && !held.as_string().empty()) return held;
+    }
+  }
+  return option(ctx, OPTION(id));
+}
+
+std::string slotId(const Value& scheme, const std::string& slot) {
+  if (!scheme.is_map()) return "";
+  Value id = getp(getp(scheme, "slot"), slot.empty() ? credentialSlot(as_str(getp(scheme, "kind"))) : slot);
+  return id.is_string() ? id.as_string() : "";
+}
+
 Value authScheme(const CtxPtr& ctx) {
   Value active = option(ctx, OPTION("auth.active"));
   if (active.is_bool() && !active.as_bool()) return Value::undef();
@@ -389,16 +421,15 @@ Value authScheme(const CtxPtr& ctx) {
 }
 
 Value declaredScheme(const CtxPtr& ctx) {
-  Value scheme = option(ctx, DERIVED().scheme);
-  if (scheme.is_map()) return scheme;
+  Value held = getp(declaredSet(ctx), "scheme");
+  Value first = held.is_list() && !held.as_list()->empty() ? (*held.as_list())[0] : Value::undef();
   Value schemes = ctx ? getp(ctx->config, "schemes") : Value::undef();
-  return schemes.is_list() && !schemes.as_list()->empty() ? (*schemes.as_list())[0] : Value::undef();
-}
-
-std::string slotId(const Value& scheme, const std::string& slot) {
-  if (!scheme.is_map()) return "";
-  Value id = getp(getp(scheme, "slot"), slot.empty() ? credentialSlot(as_str(getp(scheme, "kind"))) : slot);
-  return id.is_string() ? id.as_string() : "";
+  if (schemes.is_list()) {
+    for (const Value& s : *schemes.as_list()) {
+      if (first.is_map() && as_str(getp(s, "name")) == as_str(getp(first, "name"))) return s;
+    }
+  }
+  return first;
 }
 
 Value slotOption(const CtxPtr& ctx, const Value& scheme, const std::string& slot) {

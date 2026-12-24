@@ -99,7 +99,7 @@ struct OptionEntry {
 struct OptionDerivedEntries {
   const OptionEntry* featureorder;
   const OptionEntry* testmode;
-  const OptionEntry* scheme;
+  const OptionEntry* set;
   const OptionEntry* allowmethod;
   const OptionEntry* allowop;
 };
@@ -985,6 +985,9 @@ public:
   virtual Value addOptions() { return Value::undef(); }
 
   virtual void init(CtxPtr ctx, const Value& options) {}
+  // What the feature holds for a credential record, as the secrets feature
+  // holds what its chain resolved; undef where it holds none.
+  virtual Value heldCredential(const std::string& id) { return Value::undef(); }
   virtual void postConstruct(CtxPtr ctx) {}
   virtual void postConstructEntity(CtxPtr ctx) {}
   virtual void setData(CtxPtr ctx) {}

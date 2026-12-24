@@ -330,8 +330,8 @@ static void concurrent_basic_requests_survive_registration() {
                   std::to_string(rsent) + " requests carried the Basic pair");
       return;
     }
-    // The user and the pass are options only where the scheme binds their slots.
-    std::vector<std::string> bound = sdktest::slotIds(sdktest::primary());
+    // The user and the pass are options only where the first set binds their slots.
+    std::vector<std::string> bound = sdktest::bound();
     std::vector<std::string> known;
     if (0 < bound.size()) known.push_back(BASIC_USER);
     if (1 < bound.size()) known.push_back(BASIC_PASS);

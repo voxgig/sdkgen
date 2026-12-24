@@ -108,6 +108,7 @@ function render(
 // hand-edit.
 
 #include <algorithm>
+#include <cctype>
 #include <functional>
 #include <iostream>
 #include <stdexcept>
@@ -145,6 +146,22 @@ struct Sink {
 };
 
 
+// Every other credential record holds a canary of its own, which the client
+// registers by the record's secret flag, wherever the model moves it.
+static std::vector<std::pair<std::string, std::string>> records() {
+  Value filled = sdktest::credential(CANARY_APIKEY.c_str(), CANARY_SECRET.c_str());
+  std::vector<std::pair<std::string, std::string>> out;
+  for (const OptionEntry* e : util::optionEntries()) {
+    if (!e->active || !e->secret || sdktest::lookupAt(filled, e->id, nullptr)) continue;
+    std::string bare;
+    for (char c : e->id) {
+      if (std::isalnum(static_cast<unsigned char>(c))) bare += c;
+    }
+    out.push_back({e->id, "CANARY-RECORD" + std::to_string(out.size()) + "-" + bare + "-q7w3e1"});
+  }
+  return out;
+}
+
 // Every form a canary can travel in.
 static std::vector<std::string> canaryForms() {
   std::vector<std::string> out;
@@ -154,6 +171,11 @@ static std::vector<std::string> canaryForms() {
     out.push_back(Struct::escurl(Value(v)));
   }
   out.push_back(util::cleanBase64(CANARY_APIKEY + ":" + CANARY_SECRET));
+  for (const auto& record : records()) {
+    out.push_back(record.second);
+    out.push_back(util::cleanBase64(record.second));
+    out.push_back(Struct::escurl(Value(record.second)));
+  }
   return out;
 }
 
@@ -403,8 +425,8 @@ static bool hasFeature(const std::string& name) {
 }
 
 
-// The options the scheme of a default client binds, its credential's first.
-static std::vector<std::string> keys() { return sdktest::slotIds(sdktest::schemeOf(vmap())); }
+// The options the set of a default client binds, its credential's first.
+static std::vector<std::string> keys() { return sdktest::setIds(sdktest::setOf(vmap())); }
 
 // The values a sweep's client registers. Where the client takes no
 // credential, nothing else registers the credential canary the scenarios quote.
@@ -414,13 +436,19 @@ static Value values() {
   return out;
 }
 
-// The credential canaries at the options the first scheme binds, the second
+// The credential canaries at the options the first set binds, the second
 // only where asked, and the rest.
 static Value canaried(bool second, const Value& rest = Value::undef()) {
   Value opts = sdktest::credential(CANARY_APIKEY.c_str(), second ? CANARY_SECRET.c_str() : nullptr);
   if (rest.is_map()) {
     for (const auto& kv : *rest.as_map()) sdktest::placeAt(opts, kv.first, kv.second);
   }
+  return opts;
+}
+
+// The same with every other credential record's canary.
+static Value recorded(const Value& opts) {
+  for (const auto& record : records()) sdktest::placeAt(opts, record.first, Value(record.second));
   return opts;
 }
 
@@ -452,15 +480,18 @@ static std::shared_ptr<${ProjectName}SDK> construct(const Value& opts) {
   }
 }
 
-// A signing scheme places no credential in the request: its signature is
-// written on the transport's own copy, which no diagnostic reads.
+// A set that only signs places no credential in the request: its signature
+// is written on the transport's own copy, which no diagnostic reads.
 static bool signing() {
   auto sdk = construct(canaried(true));
   Value name = Struct::getpath(sdktest::atHome(sdk->options()), {"auth", "scheme"});
-  Value schemes = getp(sdk->getRootCtx()->config, "schemes");
-  if (!schemes.is_list()) return false;
-  for (const auto& s : *schemes.as_list()) {
-    if (name == getp(s, "name") && "hmac" == as_str(getp(s, "kind"))) return true;
+  Value sets = getp(sdk->getRootCtx()->config, "sets");
+  if (!sets.is_list()) return false;
+  for (const auto& set : *sets.as_list()) {
+    Value held = getp(set, "scheme");
+    if (name != getp(set, "name") || !held.is_list()) continue;
+    return std::all_of(held.as_list()->begin(), held.as_list()->end(),
+                       [](const Value& s) { return "hmac" == as_str(getp(s, "kind")); });
   }
   return false;
 }
@@ -508,12 +539,12 @@ static std::shared_ptr<${ProjectName}SDK> makeSdk(const Scenario& scenario, std:
     for (const auto& kv : *cleanopts.as_map()) map_put(clean, kv.first, kv.second);
   }
 
-  Value opts = canaried(true, vmap({
+  Value opts = recorded(canaried(true, vmap({
     {"headers", vmap({{"X-Custom-Token", Value(CANARY_HEADER)}})},
     {"clean", clean},
     {"feature", feature},
     {"system", vmap({{"fetch", Value(fetch)}})},
-  }));
+  })));
   if (auth.is_map()) map_put(opts, "auth", auth);
   auto sdk = construct(opts);
   sdk->getRootCtx()->utility->featureAdd(sdk->getRootCtx(), std::make_shared<CaptureFeature>(sinks));
@@ -778,10 +809,10 @@ static void no_credential_leaves_the_sdk() {
     Value url = vs::getelem(args, Value(int64_t(0)));
     return notfoundsc.respond(url.is_string() ? url.as_string() : "", vs::getelem(args, Value(int64_t(1))));
   };
-  auto bare = construct(canaried(true, vmap({
+  auto bare = construct(recorded(canaried(true, vmap({
     {"headers", vmap({{"X-Custom-Token", Value(CANARY_HEADER)}})},
     {"system", vmap({{"fetch", Value(barefetch)}})},
-  })));
+  }))));
   SdkErrorPtr barerr = drive(*bare, cand, target, vmap(), sinks);
   ASSERT_TRUE((bool)barerr, "the 404 scenario must throw without a clean block");
 
@@ -818,6 +849,11 @@ static void no_credential_leaves_the_sdk() {
   }
 
   std::cout << "clean: swept " << sinks.size() << " surface(s), " << leakcount << " leak(s)"
+            << std::endl;
+  std::vector<std::pair<std::string, std::string>> carried = records();
+  std::string paths;
+  for (const auto& record : carried) paths += (paths.empty() ? ": " : ", ") + sdktest::pathOf(record.first);
+  std::cout << "clean: " << carried.size() << " other credential record(s) carried a canary" << paths
             << std::endl;
 
   ASSERT_EQ(leakcount, 0, "credential leaked through: " + leaked);
@@ -882,7 +918,10 @@ static void the_sweep_can_see_a_leak() {
 
   if (!AUTH_SUPPRESSED && !signing()) {
     std::string text = vs::jsonify(err->spec, 0);
+    std::vector<std::pair<std::string, std::string>> carried = records();
     ASSERT_TRUE(std::string::npos != text.find(CANARY_APIKEY) ||
+                std::any_of(carried.begin(), carried.end(),
+                            [&](const auto& record) { return std::string::npos != text.find(record.second); }) ||
                 std::string::npos != text.find(util::cleanBase64(CANARY_APIKEY + ":" + CANARY_SECRET)),
                 "the raw spec should carry the credential when clean is off");
   }
