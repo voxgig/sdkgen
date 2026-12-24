@@ -631,14 +631,18 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
 
     // Construction is where an unknown kind is refused, so the Sekreto
     // being built at all IS the regression check. The memory store comes
-    // FIRST so sekreto's first-hit rule answers from it and the vault is
-    // never contacted — the kind has to be declarable, not reachable.
+    // FIRST and holds every record the set asks for, so sekreto's first-hit
+    // rule answers from it and the vault is never contacted — the kind has
+    // to be declarable, not reachable.
+    const ids = [CREDID, ...slotIds(SCHEME).slice(1)]
+    const held = Object.fromEntries(ids
+      .map((id, i) => [id.split('.').join('_').toUpperCase(), 'VOCAB0' + (i + 1)]))
     const sdk = keyedTest({
       feature: {
         secrets: {
           active: true,
           providers: [
-            { kind: 'memory', values: { [CREDVAR]: 'VOCAB01' } },
+            { kind: 'memory', values: held },
             { kind: 'hashicorp', addr: 'https://vault.test', token: 'x' },
           ],
         },
@@ -647,7 +651,7 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
 
     const fetchdef = await sdk.prepare({ path: '/' })
     assert.ok(!(fetchdef instanceof Error), String(fetchdef))
-    credentialIs(credentialOf(fetchdef), 'VOCAB01')
+    credentialIs(credentialOf(fetchdef), 'VOCAB01', 1 < ids.length ? 'VOCAB02' : undefined)
   })
 
 

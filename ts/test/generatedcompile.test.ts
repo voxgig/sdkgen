@@ -2739,8 +2739,11 @@ describe('auth off', () => {
     exchangeUrl('js', probe.out)
     refusalBare('js', probe.out)
 
-    // A suite that skips exits zero too, so with auth on none may.
-    ok(!/# SKIP/.test(probe.out), 'js: secrets tests were SKIPPED with auth on:\n' +
+    // A suite that skips exits zero too, so with auth on none may, but for a
+    // set test whose set this SDK lacks, which says so by name.
+    const skipped = probe.out.split(/\r?\n/)
+      .filter((l: string) => /# SKIP/.test(l) && !SET_SKIP.test(l))
+    deepStrictEqual(skipped, [], 'js: secrets tests were SKIPPED with auth on:\n' +
       tail(probe.out))
     const passed = /^# pass (\d+)$/m.exec(probe.out)
     ok(null != passed && 10 < Number(passed[1]),
@@ -5508,6 +5511,9 @@ const SET_MODELS: {
     ],
   },
 ]
+
+// Why a set test of a secrets suite skips: this SDK has no such set.
+const SET_SKIP = /# SKIP (every set of this SDK holds one scheme|no set of this SDK [^\n]+)$/
 
 // The suites of the targets whose clients choose a set, as each runs them.
 const SET_SUITES: Record<string, { construction: string, secrets: string }> = {
