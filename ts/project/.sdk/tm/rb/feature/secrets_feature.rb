@@ -216,8 +216,9 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     xopts = @options["exchange"]
     xopts = {} unless xopts.is_a?(Hash)
 
-    # Exchange config, normalised once.
-    if xopts["active"] == true
+    # Exchange config, normalised once. A set with no scheme to place a
+    # bought token buys none.
+    if !@target.nil? && xopts["active"] == true
       statuses = xopts["statuses"].is_a?(Array) ?
         xopts["statuses"].select { |s| s.is_a?(Numeric) }.map(&:to_i) : []
       statuses = [401] if statuses.empty?

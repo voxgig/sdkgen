@@ -233,8 +233,9 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
 
         $xopts = is_array($options['exchange'] ?? null) ? $options['exchange'] : [];
 
-        // Exchange config, normalised once.
-        if (($xopts['active'] ?? null) === true) {
+        // Exchange config, normalised once. A set with no scheme to place a
+        // bought token buys none.
+        if (null !== $this->target && ($xopts['active'] ?? null) === true) {
             $statuses = [];
             if (is_array($xopts['statuses'] ?? null)) {
                 foreach ($xopts['statuses'] as $s) {
