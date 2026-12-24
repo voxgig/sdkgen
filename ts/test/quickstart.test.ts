@@ -28,6 +28,9 @@ const COOKIE = "main: kit: config: auth: { active: true, prefix: '', in: 'cookie
 const OAUTH = "main: kit: config: auth: active: true\nmain: kit: info: security: { type: 'oauth2' }\n"
 const OWN_WORDS = "main: kit: quickdoc: optional: 'No call here needs {credential}.'\n"
 const secretsOn = (on: boolean) => 'main: kit: feature: secrets: config: options: active: ' + on + '\n'
+// From its own package, so declared here.
+const STATION_ON = "main: kit: feature: station: { name: 'station', title: 'Station', active: true, " +
+  "config: options: { active: true } }\n"
 
 
 // Sets what each point's definition says of its credential, then the facts again.
@@ -109,6 +112,7 @@ describe('a quick start shows the key its calls need: hand-built models', () => 
     model.cookieRequired = make(COOKIE + REQUIRED, () => 'none')
     model.secretsRequired = saying(makeModel(TARGETS, undefined, BASIC_TEMPLATED + REQUIRED + secretsOn(true),
       ['test', 'secrets']), () => 'optional')
+    model.stationRequired = make(BASIC_TEMPLATED + REQUIRED + STATION_ON, () => 'optional')
     model.oauth = make(OAUTH, () => 'none')
     model.writes = make(CRUD_MODEL + KEY_HEADER, (_e, op) => READS.includes(op) ? 'none' : 'required')
     model.nested = make(NESTED + KEY_HEADER,
@@ -182,7 +186,8 @@ describe('a quick start shows the key its calls need: hand-built models', () => 
 
   // The API sets a cookie itself, and the secrets feature finds the credential.
   for (const [shape, why] of [['cookieRequired', 'the client does not take'],
-    ['secretsRequired', 'the secrets feature, on by default, supplies']]) {
+    ['secretsRequired', 'the secrets feature, on by default, supplies'],
+    ['stationRequired', 'the station feature, on by default, places']]) {
     test('a project that requires a credential ' + why + ': nothing to set first', () => {
       const quick = fact(model[shape].main[KIT], 'quick')
       deepStrictEqual([quick.top.before.text, quick.readme.before.text], ['', ''])

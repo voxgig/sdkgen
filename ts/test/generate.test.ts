@@ -8091,18 +8091,21 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
 
 
   // Construction refuses a client without a credential the project requires,
-  // where no `secrets` feature is on. The hmac feature refuses before sending.
+  // where no `secrets` or `station` feature is on. The hmac feature refuses before sending.
   test('go-cli, go-mcp: each README names the unset variables after the refusal its client can meet', async () => {
     const signs = PAYCONEX_SECURITY + '\nmain: kit: config: auth: active: true\n' +
       'main: kit: feature: hmac: config: options: active: true\n'
     const secrets = 'main: kit: feature: secrets: config: options: active: true\n'
+    const station = stationFeature(['go']).replace('options: { active: false', 'options: { active: true')
     for (const [label, extra, features, after] of [
       ['HTTP Basic', BASIC_TEMPLATED, [], 'an answer'],
       ['HTTP Basic, required', BASIC_TEMPLATED + AUTH_REQUIRED, [], 'construction'],
       ['HTTP Basic, required, secrets on', BASIC_TEMPLATED + AUTH_REQUIRED + secrets, ['secrets'], 'an answer'],
+      ['HTTP Basic, required, station on', BASIC_TEMPLATED + AUTH_REQUIRED + station, [], 'an answer'],
       ['a scheme that signs', signs, ['hmac'], 'none'],
       ['a scheme that signs, required', signs + AUTH_REQUIRED, ['hmac'], 'construction'],
       ['a scheme that signs, required, secrets on', signs + AUTH_REQUIRED + secrets, ['hmac', 'secrets'], 'none'],
+      ['a scheme that signs, required, station on', signs + AUTH_REQUIRED + station, ['hmac'], 'none'],
     ] as [string, string, string[], string][]) {
       const out = await generate(['go', 'go-cli', 'go-mcp'], undefined, extra, undefined,
         ['test', 'log', ...features])

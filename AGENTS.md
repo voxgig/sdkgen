@@ -656,7 +656,7 @@ empty and the constructor requires no credential. An SDK that opts in
 refuses exactly as #579 built it, with `auth_required`, and `auth.active:
 false`, test mode and an active `secrets` or `station` feature are still
 exempt. A text that promises the refusal reads `main.kit.fact.auth.refuses`,
-which is false where the model switches `secrets` on by default.
+which is false where the model switches `secrets` or `station` on by default.
 
 Three things follow. Each is checked BEFORE a change is proposed.
 

@@ -5552,7 +5552,11 @@ where a caller's `extend` supplies the feature, as station's `adopt()`
 does. In an SDK that carries the feature, the README says which ways of
 building the client keep the key out of its options, names
 `<instance>.secret` beside `<instance>.apikey` under HTTP Basic, and under
-a scheme that signs says the signing key stays with the SDK.
+a scheme that signs says the signing key stays with the SDK. Where the
+project requires its credential and switches `station` on by default, the
+quick start no longer says that a client made without it fails, and the
+README of `go-cli` and of `go-mcp` describes the line that follows a `401`
+or `403`, as it does with `secrets` on.
 
 Where a `ts` or `js` SDK writes its config as data, `new Config()` now
 builds the whole config, as it does where the config is a literal. The
