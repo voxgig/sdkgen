@@ -637,16 +637,18 @@ object RunnerSupport {
     return move.second + path.substring(move.first.length)
   }
 
-  // The options that give a scheme, the first by default, a credential, at
-  // their ids: its first slot takes value, its second second.
+  // The options that give a scheme, the first by default, a credential, where
+  // a test sets them: its first slot takes value, its second second.
   fun credential(value: Any?, second: Any? = null, scheme: Map<*, *>? = null): MutableMap<String, Any?> {
     val opts = linkedMapOf<String, Any?>()
     (if (null == scheme) BOUND else slotIds(scheme)).forEachIndexed { i, id ->
       val v = if (0 == i) value else if (1 == i) second else null
-      if (null != v) place(opts, id, v)
+      if (null != v) place(opts, settingPath(id), v)
     }
     return opts
   }
+
+  private fun settingPath(id: String): String = Option.OPTION[id]?.let { it.home ?: it.path } ?: id
 
   // A value at a dotted path, merged with a map already there unless it replaces it.
   fun place(node: MutableMap<String, Any?>, path: String, value: Any?, replace: Boolean = false) {

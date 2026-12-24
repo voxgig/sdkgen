@@ -8,7 +8,7 @@
 // credential given in code. This feature makes it ONE SOURCE among several
 // rather than the only one: when active, the apikey is resolved through a
 // sekreto chain in which the explicit option (when set) is the FIRST
-// provider - a `memory` store named `options` - so an explicit value always
+// provider - one named `options` - so an explicit value always
 // wins, by sekreto's own first-hit rule rather than by special-case logic.
 // When the option is unset, the remaining providers (env, dotenv, a vault)
 // are asked in order, and moving a credential from code to a vault becomes
@@ -240,7 +240,7 @@ public class SecretsFeature : BaseFeature
         // token, or the client's own id and secret. The credential option then
         // means the opposite thing - an access token the caller already holds -
         // and is left alone to serve as the starting access token (see Hold).
-        var seated = new Dictionary<string, object>();
+        var seated = new Dictionary<string, string>();
         bool Give(string name, object? value)
         {
             if (value is not string seat || "" == seat)
@@ -254,7 +254,7 @@ public class SecretsFeature : BaseFeature
             }
             try
             {
-                seated[Names.EnvKey(name)] = seat;
+                seated[Names.CheckName(name)] = seat;
                 return true;
             }
             catch (Exception ex)
@@ -327,12 +327,7 @@ public class SecretsFeature : BaseFeature
 
         if (0 < seated.Count)
         {
-            specs.Add(new Dictionary<string, object>
-            {
-                ["kind"] = "memory",
-                ["name"] = "options",
-                ["values"] = seated,
-            });
+            specs.Add(new SecretsGiven(seated));
         }
 
         foreach (var p in FoptList(options, "providers") ?? new List<object?>())
@@ -571,7 +566,7 @@ public class SecretsFeature : BaseFeature
                 _clientid = id;
                 _clientsecret = secret;
             }
-            return Hold();
+            return Hold() && hit;
         }
 
         if (null == _exchange)
@@ -582,7 +577,7 @@ public class SecretsFeature : BaseFeature
                 // the chain now says no provider has the secret, so the
                 // resolved value must not keep going out on the wire. (An
                 // explicit credential OPTION is never lost here - it seats
-                // FIRST in the chain as a memory provider, so the chain
+                // FIRST in the chain as the `options` provider, so the chain
                 // HITS while one is set.)
                 _cred = null == _tokenid ? "" : _held.GetValueOrDefault(_tokenid) ?? "";
             }
@@ -605,7 +600,7 @@ public class SecretsFeature : BaseFeature
             _refresh = refresh ?? "";
         }
 
-        return Hold();
+        return Hold() && hit;
     }
 
     private string Secret(string name)
@@ -1339,4 +1334,20 @@ internal sealed class SecretsBuy
     public readonly ManualResetEventSlim Done = new(false);
     public string Token = "";
     public Exception? Err;
+}
+
+// The credentials given in code, each under its record's own name: a store
+// keyed as the environment would meet two records whose names differ in `.` and `_`.
+internal sealed class SecretsGiven : IProvider
+{
+    private readonly Dictionary<string, string> _given;
+
+    public SecretsGiven(Dictionary<string, string> given)
+    {
+        _given = given;
+    }
+
+    public string Lookup(string name) => _given.GetValueOrDefault(name)!;
+
+    public string Describe() => "options";
 }

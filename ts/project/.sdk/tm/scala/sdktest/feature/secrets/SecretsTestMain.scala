@@ -3,7 +3,7 @@
 //
 // The contract under test: the credential OPTION the client's scheme binds
 // keeps its exact meaning and always wins, because SecretsFeature places it
-// FIRST in the provider chain (a `memory` store named `options`) -
+// FIRST in the provider chain (a provider named `options`) -
 // explicit-beats-lookup falls out of sekreto's first-hit rule rather than
 // from special-case logic. With the feature inactive nothing changes at all.
 // With it active and the option unset, the chain supplies the credential
@@ -1731,9 +1731,9 @@ object SecretsTestMain {
   // record of the chosen set by the record's id.
 
   // What the set cases found: records asked, sets of several schemes, Basic
-  // sets, signing sets, client sets, and refresh tokens asked by their own id
-  // and by the credential's name.
-  private val setsSeen = Array(0, 0, 0, 0, 0, 0, 0)
+  // sets, signing sets, client sets, refresh tokens asked by their own id and
+  // by the credential's name, values given in code, scopes, and sets asked again.
+  private val setsSeen = Array(0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 
   private def setsSummary(): Unit = {
     val n = setsSeen
@@ -1742,6 +1742,8 @@ object SecretsTestMain {
       "in " + n(4) + " client set(s)")
     println("secrets: refresh sets asked the chain for the refresh token by its own id in " + n(5) +
       " set(s), and by the credential's name where that held none in " + n(6))
+    println("secrets: " + n(7) + " value(s) given in code reached their own scheme, " + n(8) +
+      " token request(s) carried their scheme's scope, and " + n(9) + " set(s) resolved in part were asked again")
   }
 
   private def text(v: Object): String = v match { case s: String => s; case _ => null }
@@ -1833,6 +1835,25 @@ object SecretsTestMain {
       case _ => false
     }).orNull
 
+  // The kinds of scheme that send a key as given, and those that buy a token.
+  private val RAWKINDS = Set("apikey", "bearer")
+  private val BUYING = Set("client", "refresh")
+
+  // A set of several schemes that each send a key as given.
+  private def keys(set: JMap[String, Object]): Boolean = {
+    val schemes = OptionUtility.setSchemes(set)
+    1 < schemes.length && schemes.forall(x => RAWKINDS.contains(text(x.get("kind"))))
+  }
+
+  // How many environment names a set's records take.
+  private def envNames(set: JMap[String, Object]): Int =
+    SdkTestSupport.setIds(set).map(id => com.voxgig.sekreto.envkey(id, None)).distinct.length
+
+  // A field of a form-encoded body.
+  private def formField(body: String, field: String): String =
+    body.split("&").map(_.split("=", 2)).find(kv => field == URLDecoder.decode(kv(0), StandardCharsets.UTF_8))
+      .map(kv => URLDecoder.decode(if (1 < kv.length) kv(1) else "", StandardCharsets.UTF_8)).orNull
+
   private def okOf(name: String, res: JMap[String, Object]): Unit =
     check(name + ".ok", java.lang.Boolean.TRUE == res.get("ok"), "direct refused: " + (res.get("err") match {
       case err: Throwable => errtext(err)
@@ -1840,10 +1861,8 @@ object SecretsTestMain {
     }))
 
   private def testSetRecordsByOwnId(): Unit = {
-    val set = SdkTestSupport.sets().find { s =>
-      val schemes = OptionUtility.setSchemes(s)
-      1 < schemes.length && schemes.forall(x => "apikey" == x.get("kind") || "bearer" == x.get("kind"))
-    }.orNull
+    // Records that meet as environment names are one variable there.
+    val set = SdkTestSupport.sets().find(s => keys(s) && envNames(s) == SdkTestSupport.setIds(s).length).orNull
     if (null == set) return println("SKIP secrets: no set of this SDK sends several schemes that each place a key")
     val ids = SdkTestSupport.setIds(set)
     val failed = failures.size()
@@ -2043,6 +2062,108 @@ object SecretsTestMain {
     if (failed == failures.size()) setsSeen(6) += 1
   }
 
+  // The values reach the wire through what the chain resolved, which the
+  // transport places; prepare shows the options as given.
+  private def testSetGivenByOwnName(): Unit = {
+    val set = SdkTestSupport.sets().find(s => keys(s) && envNames(s) < SdkTestSupport.setIds(s).length).orNull
+    if (null == set) {
+      return println("SKIP secrets: no set of this SDK sends two keys whose records meet as environment names")
+    }
+    val ids = SdkTestSupport.setIds(set)
+    val failed = failures.size()
+    val w = new Wire()
+    val opts = holding(ids.zipWithIndex.map { case (id, i) => id -> ("GIVEN0" + i) }*)
+    opts.putAll(jmap("auth" -> jmap("scheme" -> set.get("name")), "allow" -> allow(),
+      "feature" -> secretsOpts(jlist())))
+
+    val res = setClient(w, opts).direct(jmap("path" -> "/thing"))
+
+    okOf("sets.given", res)
+    check("sets.given.sent", w.api().nonEmpty, "no request reached the transport")
+    if (w.api().nonEmpty) for (scheme <- OptionUtility.setSchemes(set)) {
+      eqs("sets.given." + scheme.get("name"),
+        formed(scheme, "GIVEN0" + ids.indexOf(SdkTestSupport.slotIds(scheme).head)), carried(w.api().head, scheme))
+    }
+    if (failed == failures.size()) setsSeen(7) += ids.length
+  }
+
+  private def testSetClientScope(): Unit = {
+    val sets = SdkTestSupport.sets().filter(set => OptionUtility.setSchemes(set) match {
+      case List(one) => "client" == one.get("kind") && exchangeOf(one) != null &&
+        Option(text(exchangeOf(one).get("scope"))).exists(_.nonEmpty)
+      case _ => false
+    })
+    if (sets.isEmpty) {
+      return println("SKIP secrets: no set of this SDK sends a client scheme whose exchange declares a scope")
+    }
+    for (set <- sets) {
+      val scheme = OptionUtility.setSchemes(set).head
+      val label = "sets.scope." + set.get("name")
+      val failed = failures.size()
+      val w = new Wire()
+      w.tokenpath = tokenPath(scheme)
+      val opts = holding(slotOf(scheme, "id") -> "CLIENT01", slotOf(scheme, "secret") -> "SECRET01")
+      opts.putAll(jmap("base" -> "http://grant.test/api", "auth" -> jmap("scheme" -> set.get("name")),
+        "allow" -> allow(), "feature" -> secretsOpts(jlist(), "exchange" -> jmap("active" -> java.lang.Boolean.TRUE))))
+
+      val res = setClient(w, opts).direct(jmap("path" -> "/thing"))
+
+      okOf(label, res)
+      val bought = w.token()
+      eqi(label + ".bought", 1, bought.length)
+      if (bought.nonEmpty) eqs(label, text(exchangeOf(scheme).get("scope")),
+        formField(Option(text(bought.head.get("body"))).getOrElse(""), "scope"))
+      if (failed == failures.size()) setsSeen(8) += 1
+    }
+  }
+
+  private def testSetPartAskedAgain(): Unit = {
+    val sets = SdkTestSupport.sets().filter { set =>
+      val schemes = OptionUtility.setSchemes(set)
+      2 == schemes.length && schemes.exists(x => BUYING.contains(text(x.get("kind"))) && exchangeOf(x) != null) &&
+        schemes.exists(x => RAWKINDS.contains(text(x.get("kind"))))
+    }
+    if (sets.isEmpty) {
+      return println("SKIP secrets: no set of this SDK sends a key beside a scheme that buys its token")
+    }
+    for (set <- sets) {
+      val schemes = OptionUtility.setSchemes(set)
+      val buyer = schemes.find(x => BUYING.contains(text(x.get("kind")))).get
+      val key = schemes.find(x => RAWKINDS.contains(text(x.get("kind")))).get
+      val keyid = SdkTestSupport.slotIds(key).head
+      val label = "sets.again." + set.get("name")
+      // A JVM cannot set its own environment, so the chain's later answer is
+      // a provider of the test's own.
+      var late: Option[String] = None
+      val failed = failures.size()
+      val w = new Wire()
+      w.tokenpath = tokenPath(buyer)
+      val opts =
+        if ("client" == buyer.get("kind"))
+          holding(slotOf(buyer, "id") -> "CLIENT01", slotOf(buyer, "secret") -> "SECRET01")
+        else holding(slotOf(buyer, "refresh") -> "REFRESH01")
+      opts.putAll(jmap("base" -> "http://grant.test/api", "auth" -> jmap("scheme" -> set.get("name")),
+        "allow" -> allow(), "feature" -> secretsOpts(jlist(new CodeProvider(name => if (keyid == name) late else None)),
+          "exchange" -> jmap("active" -> java.lang.Boolean.TRUE))))
+      val client = setClient(w, opts)
+
+      val first = client.direct(jmap("path" -> "/one"))
+      late = Some("LATEKEY01")
+      val second = client.direct(jmap("path" -> "/two"))
+
+      okOf(label + ".first", first)
+      okOf(label + ".second", second)
+      val api = w.api()
+      eqi(label + ".calls", 2, api.length)
+      if (2 <= api.length) {
+        eqs(label + ".before", null, carried(api.head, key))
+        eqs(label + ".key", formed(key, "LATEKEY01"), carried(api(1), key))
+        eqs(label + ".buyer", formed(buyer, "ACCESS01"), carried(api(1), buyer))
+      }
+      if (failed == failures.size()) setsSeen(9) += 1
+    }
+  }
+
   def main(args: Array[String]): Unit = {
     // Read from the config, never from a probe: an SDK whose config declares
     // no auth places no credential, and these tests assert on the one it places.
@@ -2093,6 +2214,9 @@ object SecretsTestMain {
       "setSignerByIds" -> testSetSignerByIds,
       "setClientTokenFirst" -> testSetClientTokenFirst,
       "setRefreshByOwnId" -> testSetRefreshByOwnId,
+      "setGivenByOwnName" -> testSetGivenByOwnName,
+      "setClientScope" -> testSetClientScope,
+      "setPartAskedAgain" -> testSetPartAskedAgain,
     )
     val cases: List[(String, () => Unit)] =
       (if (declared) placing else Nil) :+ ("authOff" -> (() => testAuthOff(declared)))

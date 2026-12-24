@@ -450,12 +450,13 @@ private fun namedSet(ctx: Context, cleancfg: CleanConfig, sets: List<Map<String,
 
 
 // The chosen set's exchange in the feature's options, where the model's hold
-// the primary's. A key an option of its own carries goes to that option's
-// path. Copies: the config is the one every client starts from.
+// the primary's. A key bound to an option of its own goes to that option.
+// Copies: the config is the one every client starts from.
 @Suppress("UNCHECKED_CAST")
 private fun setExchange(config: Map<String, Any?>, cfgopts: MutableMap<String, Any?>,
   set: Map<String, Any?>): Pair<Map<String, Any?>, MutableMap<String, Any?>> {
-  val exchange = Option.setSchemes(set).firstNotNullOfOrNull { Helpers.toMapAny(it["exchange"]) }
+  val scheme = Option.setSchemes(set).firstOrNull { Helpers.toMapAny(it["exchange"]) != null }
+  val exchange = Helpers.toMapAny(scheme?.get("exchange"))
   val feature = Helpers.toMapAny(config["feature"])
   val secrets = Helpers.toMapAny(feature?.get("secrets"))
   val fopts = Helpers.toMapAny(secrets?.get("options"))
@@ -466,7 +467,8 @@ private fun setExchange(config: Map<String, Any?>, cfgopts: MutableMap<String, A
   val own = linkedMapOf<String, Any?>()
   var placed = cfgopts
   for ((key, value) in exchange) {
-    val at = Option.featurePath("secrets", "exchange.$key")
+    val bound = if ("scope" == key) Helpers.toMapAny(scheme?.get("slot"))?.get("scope") as? String else null
+    val at = if (bound != null) Option.path(bound) else Option.featurePath("secrets", "exchange.$key")
     if ("$block.$key" == at) {
       own[key] = Struct.clone(value)
     } else {
