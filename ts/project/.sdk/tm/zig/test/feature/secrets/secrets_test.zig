@@ -2080,9 +2080,19 @@ test "secrets sets: the signer asks the chain for its key by each record's id" {
     const name: []const u8 = if (header == .string) header.string else "authorization";
     const given = try signed_by(set, name, holding(h.omap(), &.{ .{ ids[0], "SIGNID01" }, .{ ids[1], "SIGNSECRET01" } }), null);
     const chained = try signed_by(set, name, h.omap(), secrets_opts(memory(&.{ .{ ids[0], "SIGNID01" }, .{ ids[1], "SIGNSECRET01" } }), vnull()));
+    // With the exchange on, the set has no scheme to place a bought token:
+    // it buys none, and its request goes out signed as before.
+    const exchanging = holding(h.omap(), &.{ .{ ids[0], "SIGNID01" }, .{ ids[1], "SIGNSECRET01" } });
+    h.setp(exchanging, "refresh", h.vstr("REFRESH01"));
+    const exchanged = try signed_by(set, name, exchanging, h.jo(&.{
+        .{ "active", h.vbool(true) },
+        .{ "exchange", h.jo(&.{.{ "active", h.vbool(true) }}) },
+    }));
     if (given == null or 0 == given.?.len) std.debug.print("the signer signed nothing with its key given\n", .{});
     try testing.expect(given != null and 0 < given.?.len);
     try testing.expectEqualStrings(given.?, chained orelse "");
+    if (!std.mem.eql(u8, given.?, exchanged orelse "")) std.debug.print("with the exchange on, the signing set did not sign as without it\n", .{});
+    try testing.expectEqualStrings(given.?, exchanged orelse "");
     set_seen.records += 2;
     set_seen.signing += 1;
 }

@@ -774,10 +774,11 @@ let make ?(plugins : Defs.definition list = [])
         cache := (getp opts "cache" <> Bool false);
 
         (* Exchange config, normalised once. None when off, so every later
-         * decision is an option match. *)
+         * decision is an option match. A set with no scheme to place a
+         * bought token buys none. *)
         let xopts = match to_map (getp opts "exchange") with Map _ as m -> m | _ -> empty_map () in
         exchange :=
-          (if opt_active xopts then begin
+          (if (match !target with Map _ -> true | _ -> false) && opt_active xopts then begin
              let statuses = match getp xopts "statuses" with
                | List r -> List.filter_map (function Num n -> Some (int_of_float n) | _ -> None) !r
                | _ -> [] in

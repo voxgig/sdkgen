@@ -1620,8 +1620,16 @@ let () =
            setp withchain "feature" (secrets_on [("providers", ja [memory [
                (env_key id, Str "SIGNID01"); (env_key secret, Str "SIGNSECRET01")]])]);
            let chained = signed_by set header withchain in
+           (* With the exchange on, the set has no scheme to place a bought
+            * token: it buys none, and its request goes out signed as before. *)
+           let exchanging = named_set set [(id, "SIGNID01"); (secret, "SIGNSECRET01")] in
+           setp exchanging "refresh" (Str "REFRESH01");
+           setp exchanging "feature" (secrets_on [("exchange", jo [("active", Bool true)])]);
+           let exchanged = signed_by set header exchanging in
            check "the signer signed with its key given" (match given with Str g -> g <> "" | _ -> false);
            check ("the signer signed alike from the chain: " ^ stringify chained) (veq chained given);
+           check ("with the exchange on, the signing set did not sign as without it: " ^ stringify exchanged)
+             (veq exchanged given);
            saw 0 2;
            saw 3 1
          | _ -> failwith "signer: the scheme binds no id and secret")
