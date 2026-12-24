@@ -11451,6 +11451,14 @@ main: kit: config: auth: { active: true, prefix: 'Bearer', in: 'header', name: '
     dir: '-only',
     unkeyed: true,
   },
+  // Keys bound to records a caller sets elsewhere, one of them at a path
+  // that is not its id.
+  {
+    name: 'bound',
+    server: 'keys bound to records set elsewhere',
+    extra: SET_BOUND,
+    records: 12,
+  },
   // An API whose one set sends a key beside another: no run-time name
   // applies to it.
   {

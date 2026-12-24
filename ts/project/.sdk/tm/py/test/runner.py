@@ -517,11 +517,11 @@ def credential(value, second=None, scheme=None):
     for i, id in enumerate(ids[:2]):
         val = value if 0 == i else second
         if val is not None:
-            place(opts, _setting_path(id), val)
+            place(opts, setting_path(id), val)
     return opts
 
 
-def _setting_path(id):
+def setting_path(id):
     entry = OPTION.get(id) or {}
     return entry.get("home") or entry.get("path") or id
 

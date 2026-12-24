@@ -104,7 +104,7 @@ my @RECORDS = do {
   my $i = 0;
   map { [$_, 'CANARY-RECORD' . $i++ . '-' . ($_ =~ s/[^A-Za-z0-9]//gr) . '-q7w3e1'] }
     grep { $OPTIONS->{$_}{active} && $OPTIONS->{$_}{secret}
-      && !defined ${Name}TestRunner::walk($FILLING, $_) } sort keys %$OPTIONS;
+      && !defined ${Name}TestRunner::walk($FILLING, ${Name}TestRunner::setting_path($_)) } sort keys %$OPTIONS;
 };
 for my $record (@RECORDS) {
   push @FORMS, $record->[1], MIME::Base64::encode_base64($record->[1], ''), pct($record->[1]);
@@ -567,7 +567,7 @@ sub make_sdk {
       return $respond->($url, $fetchdef);
     } },
   };
-  ${Name}TestRunner::place($opts, $_->[0], $_->[1]) for @RECORDS;
+  ${Name}TestRunner::place($opts, ${Name}TestRunner::setting_path($_->[0]), $_->[1]) for @RECORDS;
   $opts->{auth} = $auth if defined $auth;
   return construct($opts);
 }

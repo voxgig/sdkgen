@@ -800,7 +800,7 @@ pub fn credential(value: Value, second: Value, scheme: Option<&Value>) -> Value 
     opts
 }
 
-fn setting_path(id: &str) -> String {
+pub fn setting_path(id: &str) -> String {
     let entry = OPTION.iter().find(|entry| id == entry.id);
     entry.map_or_else(|| id.to_string(), |entry| entry.home.unwrap_or(entry.path).to_string())
 }

@@ -98,7 +98,7 @@ var cleanRecords = func() [][2]string {
 	filled := credential(cleanCanary["credential"], cleanCanary["secret"])
 	ids := []string{}
 	for id, entry := range core.OPTION {
-		if entry.Active && entry.Secret && nil == walk(filled, id) {
+		if entry.Active && entry.Secret && nil == walk(filled, settingPath(id)) {
 			ids = append(ids, id)
 		}
 	}
@@ -552,7 +552,7 @@ func cleanOptions(scenario cleanScenario, sinks *[]cleanSink, cleanopts map[stri
 
 	opts := credential(cleanCanary["credential"], cleanCanary["secret"])
 	for _, record := range cleanRecords {
-		place(opts, record[0], record[1])
+		place(opts, settingPath(record[0]), record[1])
 	}
 	opts["headers"] = map[string]any{"X-Custom-Token": cleanCanary["header"]}
 	opts["clean"] = clean

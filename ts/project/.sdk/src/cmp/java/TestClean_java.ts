@@ -175,7 +175,7 @@ public class CleanTest {
     List<String> ids = new ArrayList<>();
     for (Map.Entry<String, OptionEntry> e : Option.OPTION.entrySet()) {
       if (e.getValue().active() && e.getValue().secret()
-          && null == RunnerSupport.walk(filled, e.getKey())) {
+          && null == RunnerSupport.walk(filled, RunnerSupport.settingPath(e.getKey()))) {
         ids.add(e.getKey());
       }
     }
@@ -651,7 +651,7 @@ public class CleanTest {
 
     Map<String, Object> opts = RunnerSupport.credential(CANARY_CREDENTIAL, CANARY_SECRET);
     for (String[] record : RECORDS) {
-      RunnerSupport.place(opts, record[0], record[1]);
+      RunnerSupport.place(opts, RunnerSupport.settingPath(record[0]), record[1]);
     }
     opts.put("headers", jm("X-Custom-Token", CANARY_HEADER));
     opts.put("clean", clean);

@@ -41,7 +41,8 @@ const { inspect } = require('node:util')
 const { SDK, BaseFeature } = require('..')
 const { hasFeature } = require('./feature/harness')
 const {
-  atHome, atPath, credential, extendedClient, keyed, pathOf, place, setIds, setOf, walk,
+  atHome, atPath, credential, extendedClient, keyed, pathOf, place, setIds, setOf, settingPath,
+  walk,
   UNKEYED,
 } = require('./utility/index')
 const { OPTION } = require('../src/Schema')
@@ -70,7 +71,7 @@ FORMS.push(Buffer.from(CANARY.credential + ':' + CANARY.secret).toString('base64
 // Every other credential record holds a canary of its own, which the client
 // registers by the record's secret flag, wherever the model moves it.
 const FILLED = Object.keys(OPTION).filter((id) =>
-  undefined !== walk(credential(CANARY.credential, CANARY.secret), id))
+  undefined !== walk(credential(CANARY.credential, CANARY.secret), settingPath(id)))
 const RECORDS = Object.keys(OPTION)
   .filter((id) => OPTION[id].active && OPTION[id].secret && !FILLED.includes(id))
   .map((id, i) => [id, 'CANARY-RECORD' + i + '-' + id.replace(/[^A-Za-z0-9]/g, '') + '-q7w3e1'])
@@ -288,7 +289,7 @@ function makeSdk(scenario, sinks, cleanopts, extra, auth) {
       fetcher: async (ctx, url, fetchdef) => scenario.respond(url, fetchdef, ctx),
     },
   }
-  for (const [id, value] of RECORDS) place(opts, id, value)
+  for (const [id, value] of RECORDS) place(opts, settingPath(id), value)
   // null builds the client with no clean block at all, as most callers do.
   if (null !== cleanopts) opts.clean = { values: VALUES, ...(cleanopts || {}) }
   if (null != auth) opts.auth = auth

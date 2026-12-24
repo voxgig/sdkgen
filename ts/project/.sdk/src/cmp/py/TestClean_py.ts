@@ -60,7 +60,8 @@ from ${pkg}.schema import OPTION
 from ${pkg}.utility import fetcher as _fetcher
 from test.feature_harness import has_feature
 from test.runner import (
-    at_home, at_path, credential, extended_client, path_of, place, set_ids, set_of, walk)
+    at_home, at_path, credential, extended_client, path_of, place, set_ids, set_of, setting_path,
+    walk)
 
 
 # Generated: the credential's wire placement is fixed when the SDK is built.
@@ -102,7 +103,7 @@ FORMS.append(_b64(CANARY["credential"] + ":" + CANARY["secret"]))
 # Every other credential record holds a canary of its own, which the client
 # registers by the record's secret flag, wherever the model moves it.
 _FILLED = [id for id in OPTION
-           if walk(credential(CANARY["credential"], CANARY["secret"]), id) is not None]
+           if walk(credential(CANARY["credential"], CANARY["secret"]), setting_path(id)) is not None]
 RECORDS = [(id, "CANARY-RECORD" + str(i) + "-" + re.sub(r"[^A-Za-z0-9]", "", id) + "-q7w3e1")
            for i, id in enumerate(id for id in OPTION if OPTION[id]["active"] is True
                                   and OPTION[id]["secret"] is True and id not in _FILLED)]
@@ -405,7 +406,7 @@ def _make_sdk(respond, sinks, cleanopts=None, extra=None, auth=None):
         "utility": {"fetcher": lambda ctx, url, fetchdef: respond(url, fetchdef)},
     }
     for id, value in RECORDS:
-        place(opts, id, value)
+        place(opts, setting_path(id), value)
     if auth is not None:
         opts["auth"] = auth
     return _construct(opts)

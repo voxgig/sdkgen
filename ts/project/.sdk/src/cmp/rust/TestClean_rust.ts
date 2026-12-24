@@ -176,7 +176,9 @@ mod common;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use common::{at_home, at_path, credential, fh_has_feature, path_of, place, set_ids, set_of};
+use common::{
+    at_home, at_path, credential, fh_has_feature, path_of, place, set_ids, set_of, setting_path,
+};
 use ${rustcrate}::core::helpers::{getp, getpath, jo, json_thunk, setp, vfn};
 use ${rustcrate}::core::schema::OPTION;
 use ${rustcrate}::core::response::Response;
@@ -214,7 +216,7 @@ fn records() -> Vec<(String, String)> {
     let filled = credential(Value::str(CANARY_APIKEY), Value::str(CANARY_SECRET), None);
     OPTION
         .iter()
-        .filter(|entry| entry.active && entry.secret && walk(&filled, entry.id).is_noval())
+        .filter(|entry| entry.active && entry.secret && walk(&filled, &setting_path(entry.id)).is_noval())
         .enumerate()
         .map(|(i, entry)| {
             let bare: String = entry.id.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
@@ -669,7 +671,7 @@ fn sweep_options(fetch: Value, sinks: &Sinks, cleanopts: Option<Value>, auth: Op
         ("system", jo(vec![("fetch", fetch)])),
     ]);
     for (id, value) in records() {
-        place(&opts, &id, Value::str(value), false);
+        place(&opts, &setting_path(&id), Value::str(value), false);
     }
     if let Some(auth) = auth {
         setp(&opts, "auth", auth);

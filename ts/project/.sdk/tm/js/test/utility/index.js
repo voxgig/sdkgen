@@ -401,6 +401,7 @@ module.exports = {
   schemeOf,
   setIds,
   setOf,
+  settingPath,
   signed,
   slotIds,
   translated,

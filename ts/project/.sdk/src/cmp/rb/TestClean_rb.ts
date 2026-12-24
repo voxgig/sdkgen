@@ -85,7 +85,8 @@ class ${Name}CleanTest < Minitest::Test
   # Every other credential record holds a canary of its own, which the client
   # registers by the record's secret flag, wherever the model moves it.
   FILLED = ${Name}Utilities::OPTION.keys.reject do |id|
-    ${Name}TestRunner.walk(${Name}TestRunner.credential(CANARY["credential"], CANARY["secret"]), id).nil?
+    ${Name}TestRunner.walk(${Name}TestRunner.credential(CANARY["credential"], CANARY["secret"]),
+                           ${Name}TestRunner.setting_path(id)).nil?
   end.freeze
   RECORDS = ${Name}Utilities::OPTION.keys
     .select { |id| ${Name}Utilities::OPTION[id]["active"] == true && ${Name}Utilities::OPTION[id]["secret"] == true }
@@ -398,7 +399,7 @@ class ${Name}CleanTest < Minitest::Test
       "extend" => [CaptureFeature.new(sinks)] + extra,
       "utility" => { "fetcher" => ->(_ctx, url, fetchdef) { respond.call(url, fetchdef) } },
     )
-    RECORDS.each { |id, value| ${Name}TestRunner.place(opts, id, value) }
+    RECORDS.each { |id, value| ${Name}TestRunner.place(opts, ${Name}TestRunner.setting_path(id), value) }
     opts["auth"] = auth unless auth.nil?
     construct(opts)
   end

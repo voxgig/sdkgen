@@ -119,7 +119,7 @@ class CleanTest extends TestCase
         $out = [];
         foreach (${Name}Schema::option() as $id => $entry) {
             if (true === ($entry['active'] ?? null) && true === ($entry['secret'] ?? null)
-                && null === ${Name}TestRunner::walk($filled, (string)$id)) {
+                && null === ${Name}TestRunner::walk($filled, ${Name}TestRunner::settingPath((string)$id))) {
                 $out[(string)$id] = 'CANARY-RECORD' . count($out) . '-' .
                     preg_replace('/[^A-Za-z0-9]/', '', (string)$id) . '-q7w3e1';
             }
@@ -579,7 +579,7 @@ class CleanTest extends TestCase
             $opts['feature'] = $feature;
         }
         foreach (self::records() as $id => $value) {
-            ${Name}TestRunner::place($opts, $id, $value);
+            ${Name}TestRunner::place($opts, ${Name}TestRunner::settingPath($id), $value);
         }
         if (null !== $auth) {
             $opts['auth'] = $auth;

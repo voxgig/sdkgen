@@ -136,7 +136,7 @@ do
   local ids = {}
   for id, entry in pairs(require("schema").OPTION) do
     if type(entry) == "table" and entry.active == true and entry.secret == true
-      and runner.walk(filling, id) == nil then
+      and runner.walk(filling, runner.setting_path(id)) == nil then
       ids[#ids + 1] = id
     end
   end
@@ -627,7 +627,7 @@ local function make_sdk(scenario, sinks, cleanopts, extra, auth)
     auth = auth,
   })
   for _, record in ipairs(RECORDS) do
-    runner.place(opts, record[1], record[2])
+    runner.place(opts, runner.setting_path(record[1]), record[2])
   end
   return construct(opts)
 end

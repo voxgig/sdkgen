@@ -711,7 +711,7 @@ public final class RunnerSupport {
 
   // Where a test sets an option by its id: the generator's path, which atPath
   // moves to this SDK's, else the option's own path.
-  private static String settingPath(String id) {
+  public static String settingPath(String id) {
     OptionEntry entry = Option.OPTION.get(id);
     return null == entry ? id : null != entry.home() ? entry.home() : entry.path();
   }

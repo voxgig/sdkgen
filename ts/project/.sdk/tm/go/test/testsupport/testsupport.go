@@ -325,7 +325,7 @@ func credentialAt(ids []string, values []any) map[string]any {
 	opts := map[string]any{}
 	for i, id := range ids {
 		if i < len(values) && nil != values[i] {
-			Place(opts, settingPath(id), values[i])
+			Place(opts, SettingPath(id), values[i])
 		}
 	}
 	return opts
@@ -333,7 +333,7 @@ func credentialAt(ids []string, values []any) map[string]any {
 
 // Where a test sets an option by its id: the generator's path, which AtPath
 // moves to this SDK's, else the option's own path.
-func settingPath(id string) string {
+func SettingPath(id string) string {
 	entry := core.OPTION[id]
 	if nil == entry {
 		return id

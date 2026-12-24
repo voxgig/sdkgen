@@ -5823,8 +5823,9 @@ names one.
 SDK target bundled with the generator. Each case needs an API that declares
 more than one scheme, or a project that binds a credential to an option of
 its own. It also runs the credential cases of the feature corpus in an SDK
-whose base URL needs a server variable. [The safe path](#the-safe-path) is
-the whole upgrade.
+whose base URL needs a server variable, and makes the generated clean test
+pass for two shapes of API where it could not build a client.
+[The safe path](#the-safe-path) is the whole upgrade.
 
 ### Expect no credential from a set of two signing schemes
 
@@ -5888,6 +5889,25 @@ do. Where the API's base URL names a server variable with no default, 5.4.0
 built that client without the variable, so construction failed with
 `server_var_required` and the case failed. 5.4.1 gives such a client
 `test-<name>` for each variable that the case leaves out, as test mode does.
+
+### Expect the clean test to pass where a set sends several schemes
+
+Each SDK target generates a clean test, `test/clean.test.<ext>`, that
+builds its client with canary credentials and searches everything that
+leaves the SDK for them. One of its clients renames the credential at run
+time through `auth.name`, which a client whose set sends more than one
+scheme refuses, so for such an API the 5.4.0 test failed before it searched
+anything. 5.4.1 leaves the rename out where the set sends more than one
+scheme.
+
+### Expect the clean test to pass where an option moves a credential
+
+The clean test also gives a canary to each credential record that the
+client's set does not send, so that a record registered as a secret is
+searched for as well. 5.4.0 set each such canary under the record's id,
+which a client refuses where the project's model moves that option to
+another path, so the test failed before it searched anything. 5.4.1 sets
+each canary at the path the client reads.
 
 ## Constructors in Go, Rust, Zig and C return an error
 
