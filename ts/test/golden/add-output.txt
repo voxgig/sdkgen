@@ -2780,7 +2780,7 @@ tm/zig/src/feature/validate/.gitkeep e3b0c44298fc
 tm/zig/test/codec_test.zig 231bba90afa4
 tm/zig/test/feature/binary/test_binary.zig b5c7f5189c6e
 tm/zig/test/feature/hmac/hmac_test.zig 72e4a04c8621
-tm/zig/test/feature/secrets/secrets_test.zig bf10a5922dae
+tm/zig/test/feature/secrets/secrets_test.zig d245d5b5d976
 tm/zig/test/feature_test.zig b3ca21b75518
 tm/zig/test/fh.zig cdfafc09e238
 tm/zig/test/gotcha_test.zig 178e15e61c5b

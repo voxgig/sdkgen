@@ -167,15 +167,16 @@ type recorder = {
   calls : value list ref;
   (* (call number, url, fetchdef) -> the transport-shaped response *)
   mutable reply : (int -> string -> value -> value) option;
+  (* How the token endpoint's URL ends. *)
+  mutable tokenpath : string;
 }
 
-let is_token (url : string) : bool =
-  let suffix = "/auth/token" in
-  let lu = String.length url and ls = String.length suffix in
-  lu >= ls && String.sub url (lu - ls) ls = suffix
+let is_token ?(path = "/auth/token") (url : string) : bool =
+  let lu = String.length url and ls = String.length path in
+  lu >= ls && String.sub url (lu - ls) ls = path
 
 let recorder () : recorder * value =
-  let r = { calls = ref []; reply = None } in
+  let r = { calls = ref []; reply = None; tokenpath = "/auth/token" } in
   let fetch = Func (fun _ args _ _ ->
       let (url, fd) = match args with
         | List l -> (match !l with
@@ -193,10 +194,50 @@ let recorder () : recorder * value =
 
 (* The API calls (not the token endpoint) the recorder saw, in order. *)
 let api_calls (r : recorder) : value list =
-  List.filter (fun c -> not (is_token (match getp c "url" with Str u -> u | _ -> ""))) !(r.calls)
+  List.filter (fun c -> not (is_token ~path:r.tokenpath (match getp c "url" with Str u -> u | _ -> "")))
+    !(r.calls)
 
 let token_calls (r : recorder) : value list =
-  List.filter (fun c -> is_token (match getp c "url" with Str u -> u | _ -> "")) !(r.calls)
+  List.filter (fun c -> is_token ~path:r.tokenpath (match getp c "url" with Str u -> u | _ -> "")) !(r.calls)
+
+let split_at (sep : char) (s : string) : string * string =
+  match String.index_opt s sep with
+  | Some i -> (String.sub s 0 i, String.sub s (i + 1) (String.length s - i - 1))
+  | None -> (s, "")
+
+(* The path of a URL, without its query. *)
+let url_path (url : string) : string =
+  let rest = match String.index_opt url ':' with
+    | Some i when i + 2 < String.length url && String.sub url (i + 1) 2 = "//" ->
+      let after = String.sub url (i + 3) (String.length url - i - 3) in
+      (match String.index_opt after '/' with
+       | Some j -> String.sub after j (String.length after - j)
+       | None -> "/")
+    | _ -> url in
+  fst (split_at '?' rest)
+
+let exchange_path (exchange : value) : string =
+  match getp exchange "url" with Str url -> url_path url | _ -> "/auth/token"
+
+(* The exchange the set these options meet declares, from the first of its
+ * schemes that declares one; Noval where none does. *)
+let declared_exchange (sdkopts : (string * value) list) : value =
+  let meets = jo (("base", Str "http://secrets.test/api") :: List.map (fun (k, v) -> (k, clone v)) sdkopts) in
+  match List.find_opt (fun s -> match getp s "exchange" with Map _ -> true | _ -> false)
+          (schemes_of (set_of meets)) with
+  | Some s -> getp s "exchange"
+  | None -> Noval
+
+(* A value as a form body writes it, by the rules URLSearchParams follows. *)
+let form (text : string) : string =
+  let out = Buffer.create (String.length text) in
+  String.iter (fun c ->
+      match c with
+      | '0' .. '9' | 'A' .. 'Z' | 'a' .. 'z' | '*' | '-' | '.' | '_' -> Buffer.add_char out c
+      | ' ' -> Buffer.add_char out '+'
+      | c -> Buffer.add_string out (Printf.sprintf "%%%02X" (Char.code c)))
+    text;
+  Buffer.contents out
 
 (* The credential the i-th API call carried, read as it left, or Noval. *)
 let auth_of (r : recorder) (i : int) : value =
@@ -1168,7 +1209,7 @@ let () =
        * answers `api` of its call number. *)
       let serve ?(expires = 0.) ?(fail = 0) (r : recorder) (api : int -> int) : unit =
         r.reply <- Some (fun _ url _ ->
-            if is_token url then begin
+            if is_token ~path:r.tokenpath url then begin
               let k = List.length (token_calls r) in
               if fail > 0 && k >= fail then status_res 500 (empty_map ())
               else ok200 (jo ([("access_token", Str ("ACCESS0" ^ string_of_int k))]
@@ -1209,12 +1250,20 @@ let () =
       granted r grant pair "grant: without a scope";
       check "grant: the token serves the next request" (credential_is (auth_of r 1) "ACCESS01");
 
+      let explicit = [("client", jo [("id", Str "EXPLICITID01"); ("secret", Str "EXPLICITSECRET01")])] in
+      (* The pair can meet a set whose scheme declares its own exchange: the purchase goes there. *)
+      let exchange = declared_exchange explicit in
       let (r, fetch) = recorder () in
+      r.tokenpath <- exchange_path exchange;
       serve r (fun _ -> 200);
-      ignore (direct (live ~sdkopts:[("client", jo [("id", Str "EXPLICITID01");
-                                                    ("secret", Str "EXPLICITSECRET01")])]
-                        fetch (grant_opts ())));
-      granted r grant "EXPLICITID01:EXPLICITSECRET01" "grant: explicit client credentials win";
+      check "grant: explicit client credentials: ok"
+        (res_ok (direct (live ~sdkopts:explicit fetch (grant_opts ()))));
+      check_int "grant: explicit client credentials: one purchase" (List.length (token_calls r)) 1;
+      (match getp exchange "url", token_calls r with
+       | Str url, c :: _ -> check "grant: explicit client credentials: the declared exchange" (getp c "url" = Str url)
+       | _ -> ());
+      let scope = match getp exchange "scope" with Str sc -> "&scope=" ^ form sc | _ -> "" in
+      granted r (grant ^ scope) "EXPLICITID01:EXPLICITSECRET01" "grant: explicit client credentials win";
 
       let (r, fetch) = recorder () in
       serve r (fun n -> if 1 = n then 401 else 200);
@@ -1406,11 +1455,6 @@ let exchanging (set : value) (kind : string) : bool =
 
 let text_at (v : value) (path : string) : string = match getpath_s v path with Str s -> s | _ -> ""
 
-let split_at (sep : char) (s : string) : string * string =
-  match String.index_opt s sep with
-  | Some i -> (String.sub s 0 i, String.sub s (i + 1) (String.length s - i - 1))
-  | None -> (s, "")
-
 (* The headers a call carried as it left: a retry re-places on the same map. *)
 let headers_of (call : value) : value =
   match getp call "headers" with Map _ as h -> h | _ -> empty_map ()
@@ -1456,17 +1500,6 @@ let set_client (fetch : value) (base : string) (opts : value) : sdk_client =
   setp opts "system" (jo [("fetch", fetch)]);
   Sdk_client.make (at_path opts)
 
-(* The path of a URL, without its query. *)
-let url_path (url : string) : string =
-  let rest = match String.index_opt url ':' with
-    | Some i when i + 2 < String.length url && String.sub url (i + 1) 2 = "//" ->
-      let after = String.sub url (i + 3) (String.length url - i - 3) in
-      (match String.index_opt after '/' with
-       | Some j -> String.sub after j (String.length after - j)
-       | None -> "/")
-    | _ -> url in
-  fst (split_at '?' rest)
-
 (* A recorder whose API answers these statuses in turn and whose token
  * endpoint, at this path, sells ACCESS01 under the response field. *)
 let grant_recorder (api : int list) (path : string) (field : string) : recorder * value * (value -> bool) =
@@ -1478,9 +1511,6 @@ let grant_recorder (api : int list) (path : string) (field : string) : recorder 
         let n = List.length (List.filter (fun c -> not (buys c)) !(r.calls)) in
         status_res (List.nth api (min n (List.length api) - 1)) (jo [("id", Str "r01")]));
   (r, fetch, buys)
-
-let exchange_path (exchange : value) : string =
-  match getp exchange "url" with Str url -> url_path url | _ -> "/auth/token"
 
 let exchange_field (exchange : value) : string =
   match getp exchange "response" with Str f when f <> "" -> f | _ -> "access_token"

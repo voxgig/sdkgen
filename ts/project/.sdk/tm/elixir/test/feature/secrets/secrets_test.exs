@@ -1587,6 +1587,25 @@ defmodule ProjectName.SecretsTest do
       length(token(r))
     end
 
+    # The exchange the set these options meet declares, from the first of its
+    # schemes that declares one; nil where none does.
+    defp declared_exchange(extra) do
+      meets = S.jm(["base", @base])
+      Enum.each(extra, fn {k, v} -> S.setpath(meets, k, v) end)
+
+      ProjectName.Omni.set_of(meets)
+      |> ProjectName.Omni.schemes_of()
+      |> Enum.map(&S.getprop(&1, "exchange"))
+      |> Enum.find(&S.ismap/1)
+    end
+
+    # A value as a form body writes it, by the rules URLSearchParams follows.
+    defp form(value) do
+      value
+      |> URI.encode(&(&1 in ?0..?9 or &1 in ?A..?Z or &1 in ?a..?z or &1 in ~c"*-._"))
+      |> String.replace("%20", "+")
+    end
+
     test "the grant buys a token with the client's own credentials, renewed on a refusal and on expiry" do
       path = S.jm(["path", "/thing"])
 
@@ -1606,10 +1625,19 @@ defmodule ProjectName.SecretsTest do
       bought = bought + granted(r, @grantform, @clientpair, "without a scope")
       auth_is(Enum.at(api(r), 1), "ACCESS01")
 
-      r = recorder()
-      client = grant_sdk(r, [], [{"client.id", "EXPLICITID01"}, {"client.secret", "EXPLICITSECRET01"}])
-      ProjectName.direct(client, path)
-      bought = bought + granted(r, @grantform, "EXPLICITID01:EXPLICITSECRET01", "explicit options")
+      explicit = [{"client.id", "EXPLICITID01"}, {"client.secret", "EXPLICITSECRET01"}]
+      # The pair can meet a set whose scheme declares its own exchange: the purchase goes there.
+      exchange = declared_exchange(explicit)
+      url = if exchange, do: S.getprop(exchange, "url")
+      r = recorder(%{path: token_path(url)})
+      client = grant_sdk(r, [], explicit)
+      res = ProjectName.direct(client, path)
+      assert S.getprop(res, "ok") == true, "explicit options: " <> err_message(res)
+      assert length(token(r)) == 1, "explicit options: one purchase"
+      if url != nil, do: assert(hd(token(r)).url == url)
+      scope = if exchange, do: S.getprop(exchange, "scope")
+      body = if is_binary(scope), do: @grantform <> "&scope=" <> form(scope), else: @grantform
+      bought = bought + granted(r, body, "EXPLICITID01:EXPLICITSECRET01", "explicit options")
       assert Sekreto.getfrom(Secrets.sekreto(client), "options", "client.id") == "EXPLICITID01"
 
       r = recorder(%{api: [401, 200]})
