@@ -5531,6 +5531,9 @@ const SET_MODELS: {
     extra: SET_REFRESH,
     features: ['test', 'secrets'],
     construction: [
+      /sets: named 2 set\(s\), 2 by kind, refused 1 name\(s\)/,
+      /sets: chose 2 of 2 set\(s\) by their values, 0 by the server/,
+      /features: 1 set\(s\) constructed with a feature off and a 401 named it, 0 refused/,
       /keyless: sent 1 request, no credential/,
     ],
     secrets: [
