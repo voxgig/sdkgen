@@ -1371,6 +1371,49 @@ static Value grantOpts(const Value& more = Value::undef()) {
   return secretsOpts(vlist({store}), vmap({{"exchange", x}}));
 }
 
+// The index in the recorder of the i-th API call, or of the first purchase.
+static size_t apiCall(const Rec& rec, size_t i) {
+  for (size_t k = 0; k < rec.calls.size(); k++) {
+    if (std::string::npos == rec.url(k).find(rec.tokenpath) && 0 == i--) return k;
+  }
+  return rec.calls.size();
+}
+
+static size_t tokenCall(const Rec& rec) {
+  for (size_t k = 0; k < rec.calls.size(); k++) {
+    if (std::string::npos != rec.url(k).find(rec.tokenpath)) return k;
+  }
+  return rec.calls.size();
+}
+
+// Where a declared exchange buys, as the recorder marks a purchase: its URL's
+// path, else the default.
+static std::string tokenPath(const Value& exchange) {
+  std::string url = as_str(getp(exchange, "url"));
+  size_t rest = url.find("://");
+  size_t at = std::string::npos == rest ? std::string::npos : url.find('/', rest + 3);
+  if (std::string::npos == at) return "/auth/token";
+  return url.substr(at, url.find_first_of("?#", at) - at);
+}
+
+// The form codec's serialisation of one value, as the grant body carries it.
+static std::string formPart(const std::string& in) {
+  std::string out;
+  for (unsigned char c : in) {
+    if (('0' <= c && c <= '9') || ('A' <= c && c <= 'Z') || ('a' <= c && c <= 'z') ||
+        '*' == c || '-' == c || '.' == c || '_' == c) {
+      out += static_cast<char>(c);
+    } else if (' ' == c) {
+      out += '+';
+    } else {
+      char hex[4];
+      std::snprintf(hex, sizeof(hex), "%%%02X", c);
+      out += hex;
+    }
+  }
+  return out;
+}
+
 // Every purchase was the grant: this form body, and the client's own Basic
 // credentials. Answers the purchases counted.
 static int granted(const Rec& rec, const std::string& body, const std::string& pair,
@@ -1421,11 +1464,28 @@ static void t_exchange_client_credentials() {
   ASSERT_EQ(rec->auth(2), expectAuth(client.get(), "ACCESS01"), "grant: the token serves the next request");
 
   // An explicit client.id and client.secret win over the chain.
+  Value explicitPair = vmap({{"client", vmap({{"id", Value(std::string("EXPLICITID01"))},
+                                              {"secret", Value(std::string("EXPLICITSECRET01"))}})}});
+  // The pair can meet a set whose scheme declares its own exchange: the purchase goes there.
+  Value exchange = Value::undef();
+  Value pairOpts = withCred(vmap({{"base", Value(std::string("http://api.test"))}}), explicitPair);
+  for (const Value& scheme : sdktest::setSchemes(sdktest::setOf(sdktest::atPath(pairOpts)))) {
+    if (exchange.is_undef() && getp(scheme, "exchange").is_map()) exchange = getp(scheme, "exchange");
+  }
   rec = std::make_shared<Rec>();
-  client = liveClient(rec, grantOpts(), vmap({{"client", vmap({{"id", Value(std::string("EXPLICITID01"))},
-                                                            {"secret", Value(std::string("EXPLICITSECRET01"))}})}}));
-  direct(client);
-  bought += granted(*rec, GRANT, "EXPLICITID01:EXPLICITSECRET01", "grant: explicit client credentials");
+  rec->tokenpath = tokenPath(exchange);
+  client = liveClient(rec, grantOpts(), explicitPair);
+  res = direct(client);
+  ASSERT_TRUE(okOf(res), "grant: explicit client credentials, the request succeeds: " + errOf(res));
+  ASSERT_EQ(rec->token, 1, "grant: explicit client credentials, one purchase");
+  std::string xurl = as_str(getp(exchange, "url"));
+  if (!xurl.empty()) {
+    ASSERT_EQ(rec->url(tokenCall(*rec)), xurl,
+              "grant: explicit client credentials, the purchase goes to the declared exchange");
+  }
+  std::string xscope = as_str(getp(exchange, "scope"));
+  bought += granted(*rec, GRANT + (xscope.empty() ? "" : "&scope=" + formPart(xscope)),
+                    "EXPLICITID01:EXPLICITSECRET01", "grant: explicit client credentials");
   auto f = SecretsFeature::of(client.get());
   auto chain = nullptr == f ? nullptr : f->chain();
   ASSERT_NOTNULL(chain, "grant: the chain built");
@@ -1742,21 +1802,6 @@ static std::string formed(const Value& scheme, const std::string& value) {
   return prefix.empty() ? value : prefix + " " + value;
 }
 
-// The index in the recorder of the i-th API call, or of the first purchase.
-static size_t apiCall(const Rec& rec, size_t i) {
-  for (size_t k = 0; k < rec.calls.size(); k++) {
-    if (std::string::npos == rec.url(k).find(rec.tokenpath) && 0 == i--) return k;
-  }
-  return rec.calls.size();
-}
-
-static size_t tokenCall(const Rec& rec) {
-  for (size_t k = 0; k < rec.calls.size(); k++) {
-    if (std::string::npos != rec.url(k).find(rec.tokenpath)) return k;
-  }
-  return rec.calls.size();
-}
-
 // A client naming a set, not pinned to a key, its options at the paths this
 // SDK sets them, the secrets feature's own beside them.
 static std::shared_ptr<ProjectNameSDK> setClient(std::shared_ptr<Rec> rec, const std::string& base,
@@ -1773,16 +1818,6 @@ static bool sentOk(std::shared_ptr<ProjectNameSDK> client, const std::string& pa
   Value res = client->direct(vmap({{"path", Value(path)}, {"method", Value(std::string("GET"))}}));
   ASSERT_TRUE(okOf(res), "sets: the request failed: " + errOf(res));
   return okOf(res);
-}
-
-// Where a declared exchange buys, as the recorder marks a purchase: its URL's
-// path, else the default.
-static std::string tokenPath(const Value& exchange) {
-  std::string url = as_str(getp(exchange, "url"));
-  size_t rest = url.find("://");
-  size_t at = std::string::npos == rest ? std::string::npos : url.find('/', rest + 3);
-  if (std::string::npos == at) return "/auth/token";
-  return url.substr(at, url.find_first_of("?#", at) - at);
 }
 
 // Each record of a set of several schemes is asked of the chain by its own id.

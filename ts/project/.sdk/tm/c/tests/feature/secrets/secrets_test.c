@@ -1480,6 +1480,51 @@ static voxgig_value* grant_opts(voxgig_value* xextra) {
   return cmap(2, "providers", clist(1, store), "exchange", x);
 }
 
+// The index in the recorder of the i-th API call, or -1.
+static int api_call(Rec* r, int i) {
+  int n = (int)voxgig_list_len(voxgig_as_list(r->calls));
+  for (int k = 0; k < n; k++) {
+    const char* url = get_str(voxgig_getelem(r->calls, v_int(k), voxgig_new_undef()), "url");
+    if (NULL != url && NULL == strstr(url, r->tokenpath) && 0 == i--) return k;
+  }
+  return -1;
+}
+
+// The index in the recorder of the first purchase, or -1.
+static int token_call(Rec* r) {
+  int n = (int)voxgig_list_len(voxgig_as_list(r->calls));
+  for (int k = 0; k < n; k++) {
+    const char* url = get_str(voxgig_getelem(r->calls, v_int(k), voxgig_new_undef()), "url");
+    if (NULL != url && NULL != strstr(url, r->tokenpath)) return k;
+  }
+  return -1;
+}
+
+// Where a declared exchange buys, as the recorder marks a purchase: its URL's
+// path, else the default.
+static const char* token_path(voxgig_value* exchange, char* out, size_t size) {
+  const char* url = get_str(exchange, "url");
+  const char* rest = NULL == url ? NULL : strstr(url, "://");
+  const char* path = NULL == rest ? NULL : strchr(rest + 3, '/');
+  if (NULL == path) return "/auth/token";
+  size_t n = strcspn(path, "?#");
+  snprintf(out, size, "%.*s", (int)n, path);
+  return out;
+}
+
+// The form codec's serialisation of one value, as the grant body carries it.
+static const char* form_part(const char* in, char* out, size_t size) {
+  size_t n = 0;
+  for (const unsigned char* p = (const unsigned char*)in; '\0' != *p && n + 4 < size; p++) {
+    if (('0' <= *p && *p <= '9') || ('A' <= *p && *p <= 'Z') || ('a' <= *p && *p <= 'z') ||
+        '*' == *p || '-' == *p || '.' == *p || '_' == *p) out[n++] = (char)*p;
+    else if (' ' == *p) out[n++] = '+';
+    else n += (size_t)snprintf(out + n, size - n, "%%%02X", *p);
+  }
+  out[n] = '\0';
+  return out;
+}
+
 // Every purchase was the grant: this form body, and the client's own Basic
 // credentials. Answers the purchases counted.
 static int granted(Rec* r, const char* body, const char* pair, const char* what) {
@@ -1539,11 +1584,34 @@ static void t_exchange_client_credentials(void) {
   CHECK(credential_is(call_auth(r, 2, NULL), "ACCESS01"), "grant: the token serves the next request");
 
   // An explicit client.id and client.secret win over the chain.
+  voxgig_value* explicit_pair = cmap(1, "client", cmap(2, "id", v_str("EXPLICITID01"),
+                                                       "secret", v_str("EXPLICITSECRET01")));
+  // The pair can meet a set whose scheme declares its own exchange: the purchase goes there.
+  voxgig_list* pairschemes =
+    ct_set_schemes(set_of(at_path(with_cred(cmap(1, "base", v_str("http://api.test")), explicit_pair))));
+  voxgig_value* exchange = NULL;
+  for (size_t i = 0; NULL != pairschemes && NULL == exchange && i < pairschemes->len; i++) {
+    voxgig_value* x = getp(pairschemes->items[i], "exchange");
+    if (voxgig_is_map(x)) exchange = x;
+  }
+  char xpath[256];
   r = rec_new();
-  sdk = live(r, grant_opts(v_undef()), cmap(1, "client", cmap(2, "id", v_str("EXPLICITID01"),
-                                                              "secret", v_str("EXPLICITSECRET01"))));
-  direct(sdk);
-  bought += granted(r, GRANT, "EXPLICITID01:EXPLICITSECRET01", "grant: explicit client credentials");
+  r->tokenpath = token_path(exchange, xpath, sizeof(xpath));
+  sdk = live(r, grant_opts(v_undef()), explicit_pair);
+  voxgig_value* xres = direct(sdk);
+  CHECK(res_ok(xres), res_err(xres));
+  CHECK_INT_EQ(r->token, 1, "grant: explicit client credentials, one purchase");
+  const char* xurl = get_str(exchange, "url");
+  if (NULL != xurl) {
+    CHECK_STR_EQ(get_str(voxgig_getelem(r->calls, v_int(token_call(r)), voxgig_new_undef()), "url"), xurl,
+                 "grant: explicit client credentials, the purchase goes to the declared exchange");
+  }
+  const char* xscope = get_str(exchange, "scope");
+  char xscoped[256];
+  char xbody[320];
+  snprintf(xbody, sizeof(xbody), "%s%s%s", GRANT, NULL == xscope ? "" : "&scope=",
+           NULL == xscope ? "" : form_part(xscope, xscoped, sizeof(xscoped)));
+  bought += granted(r, xbody, "EXPLICITID01:EXPLICITSECRET01", "grant: explicit client credentials");
   char* seated = NULL;
   sek_err serr = sek_getfrom(feature_secrets_sekreto(sdk_feature_secrets(sdk)), "options", "client.id", &seated);
   CHECK(NULL == serr, "grant: the options store can be read");
@@ -1911,38 +1979,6 @@ static bool sent_ok(ProjectNameSDK* sdk, const char* path) {
   bool ok = NULL == err && res_ok(res);
   CHECK(ok, NULL != err ? err->msg : res_err(res));
   return ok;
-}
-
-// The index in the recorder of the i-th API call, or -1.
-static int api_call(Rec* r, int i) {
-  int n = (int)voxgig_list_len(voxgig_as_list(r->calls));
-  for (int k = 0; k < n; k++) {
-    const char* url = get_str(voxgig_getelem(r->calls, v_int(k), voxgig_new_undef()), "url");
-    if (NULL != url && NULL == strstr(url, r->tokenpath) && 0 == i--) return k;
-  }
-  return -1;
-}
-
-// The index in the recorder of the first purchase, or -1.
-static int token_call(Rec* r) {
-  int n = (int)voxgig_list_len(voxgig_as_list(r->calls));
-  for (int k = 0; k < n; k++) {
-    const char* url = get_str(voxgig_getelem(r->calls, v_int(k), voxgig_new_undef()), "url");
-    if (NULL != url && NULL != strstr(url, r->tokenpath)) return k;
-  }
-  return -1;
-}
-
-// Where a declared exchange buys, as the recorder marks a purchase: its URL's
-// path, else the default.
-static const char* token_path(voxgig_value* exchange, char* out, size_t size) {
-  const char* url = get_str(exchange, "url");
-  const char* rest = NULL == url ? NULL : strstr(url, "://");
-  const char* path = NULL == rest ? NULL : strchr(rest + 3, '/');
-  if (NULL == path) return "/auth/token";
-  size_t n = strcspn(path, "?#");
-  snprintf(out, size, "%.*s", (int)n, path);
-  return out;
 }
 
 static bool keys_only(voxgig_value* set) {

@@ -12,8 +12,8 @@ use RUSTCRATE::{ProjectNameSDK, Value};
 #[path = "../../common/mod.rs"]
 mod common;
 use common::{
-    at_home, at_path, credential as bound, fh_has_feature, keyed, path_of, place, scheme_of, schemes, set_ids, sets,
-    slot_ids, PLACING, UNKEYED,
+    at_home, at_path, credential as bound, fh_has_feature, keyed, path_of, place, scheme_of, schemes, set_ids,
+    set_of, sets, slot_ids, PLACING, UNKEYED,
 };
 use RUSTCRATE::utility::option::walk;
 
@@ -2475,6 +2475,18 @@ fn grant(extra: Vec<(&str, Value)>) -> Vec<(&'static str, Value)> {
     vec![providers(vec![client_store()]), (key, value)]
 }
 
+// The form codec's serialisation of one value, as the grant body carries it.
+fn form_part(value: &str) -> String {
+    value
+        .bytes()
+        .map(|b| match b {
+            b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'*' | b'-' | b'.' | b'_' => (b as char).to_string(),
+            b' ' => "+".to_string(),
+            _ => format!("%{:02X}", b),
+        })
+        .collect()
+}
+
 // Every purchase was the grant: this form body, and the client's own Basic
 // credentials.
 fn granted(wire: &Wire, body: &str, pair: &str) -> usize {
@@ -2520,17 +2532,29 @@ fn the_client_credentials_grant() {
     credential_is(call_auth(&wire.api(), 1), "ACCESS01");
 
     // An explicit client.id and client.secret win over the chain.
-    let wire = Wire::new();
-    let client = sdk_opts(
-        &wire,
-        grant(vec![]),
+    let explicit = || {
         jo(vec![("client", jo(vec![
             ("id", Value::str("EXPLICITID01")),
             ("secret", Value::str("EXPLICITSECRET01")),
-        ]))]),
-    );
-    client.direct(thing()).expect("direct");
-    bought += granted(&wire, GRANT, &basic("EXPLICITID01:EXPLICITSECRET01"));
+        ]))])
+    };
+    // The pair can meet a set whose scheme declares its own exchange: the purchase goes there.
+    let given = with_cred(explicit(), jo(vec![("base", Value::str(BASE))]));
+    let declared = items(&set_of(&at_path(&given)), "scheme")
+        .iter()
+        .map(|scheme| getp(scheme, "exchange"))
+        .find(|x| matches!(x, Value::Map(_)))
+        .unwrap_or(Value::Noval);
+    let wire = Wire::new().tokenpath(&token_path(&declared), "access_token");
+    let client = sdk_opts(&wire, grant(vec![]), explicit());
+    let res = client.direct(thing()).expect("direct");
+    assert_eq!(getp(&res, "ok"), Value::Bool(true), "the request failed: {:?}", get_str(&res, "err"));
+    assert_eq!(wire.token().len(), 1, "expected one purchase");
+    if let Some(url) = get_str(&declared, "url") {
+        assert_eq!(wire.token()[0].url, url);
+    }
+    let scope = get_str(&declared, "scope").map_or(String::new(), |scope| format!("&scope={}", form_part(&scope)));
+    bought += granted(&wire, &format!("{}{}", GRANT, scope), &basic("EXPLICITID01:EXPLICITSECRET01"));
     assert_eq!(
         secrets_call(
             &client,
