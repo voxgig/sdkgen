@@ -579,9 +579,8 @@ Rules:
   none is required; elsewhere each skips, by name. `exchange: { res, sent }`
   scripts the token endpoint a feature reaches through `system.fetch`, and
   an `extend` entry in a case's options becomes a feature of that name whose
-  stages do nothing, so the `station` exemption is an option case. The ts
-  and js runners read these credential fields and tokens; the other six do
-  not yet.
+  stages do nothing, so the `station` exemption is an option case. All
+  eight runners read these credential fields and tokens.
   A section that runs but defers part
   of its subject says so with `partial:`, not `basic: pending:`. `ts`, `js`,
   `go`, `py`, `rb`, `php`, `perl` and `java` have runners; the other targets
@@ -697,8 +696,8 @@ needs a feature the model leaves off is named by `security-set-feature`. A
 server whose scheme 5.1.0 took names no set (a join of declared schemes, the
 primary where it opens a set of several, a scheme only a dropped set holds):
 it chooses none, keeps the scheme where a client can send it alone, and is
-named by `server-scheme-unchosen`. In a
-ported target (`ts` and `js` so far) `hmac_inactive` refuses only under the
+named by `server-scheme-unchosen`. In every
+bundled SDK target `hmac_inactive` refuses only under the
 requirement, and a refusal across sets names each one ("set `apiemail` and
 `apikey`, or `token`"). Without the requirement a client whose set needs a
 feature it has off is built, and its mark carries `feature`.
@@ -751,14 +750,14 @@ not about what reached the server. The names are
 in the generated config. No mark reads as before. The auth step leaves none
 for a signing scheme, since `hmac` writes the signature on each attempt,
 after the auth step, so that step places nothing and decides nothing; it
-marks a client with auth switched off before it reads the scheme. In a
-ported target it marks a signing scheme whose `hmac` feature is off, and a
+marks a client with auth switched off before it reads the scheme. In
+every bundled SDK target it marks a signing scheme whose `hmac` feature is off, and a
 scheme that buys its token with neither the token nor `secrets`, as sent
 without, with `feature` naming the feature, and the message ends
-`: the hmac feature is not active`, after any unset options. The ts and js
-signing corpus SDKs of the lanes set the requirement (`SIGNER_REQUIRED` in
+`: the hmac feature is not active`, after any unset options. The signing
+corpus SDKs of the lanes set the requirement (`SIGNER_REQUIRED` in
 `generatedcompile.test.ts`), since the corpus case that expects
-`hmac_inactive` holds only there; a target joins the list when it is ported.
+`hmac_inactive` holds only there.
 So the
 README promises only the auth-off ending where the primary scheme signs, and
 where the project requires its credential, since construction then refuses a

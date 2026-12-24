@@ -5627,9 +5627,9 @@ names no secret, construction goes ahead, and a `refresh` given in code stays
 out of the chain unless `name` is set, as
 [the `secrets` reference](../reference/features.md#secrets) describes.
 
-## Upgrade to NEXT
+## Upgrade to 5.4.0
 
-NEXT sends the schemes that an API declares together as one set, where
+5.4.0 sends the schemes that an API declares together as one set, where
 5.3.0 sent one scheme, and chooses among the sets where the client names
 none. The generator now needs apidef 9 or 10, as
 [Move apidef to 9 or 10 with the generator](#move-apidef-to-9-or-10-with-the-generator)
@@ -5638,13 +5638,14 @@ describes. Then take [the safe path](#the-safe-path).
 A client of an API that declares one scheme sends what it sent before,
 unless that scheme signs, buys its token, or is one the generator cannot
 send. Where an API declares more than one way to authenticate, four things
-can change what a test of a `ts` or `js` client expects: the set a client
-sends where it names none, the end of `scheme_placement`, `hmac_inactive`
-only where the project requires its credential, and the words of
-`auth_required` where several sets carry a credential. The parts below
-describe each, with two new refusals and a new ending of the message of a
-`401`. The other targets keep the behaviour of 5.3.0 until they take the
-same change.
+can change what a test of a client expects: the set a client sends where
+it names none, the end of `scheme_placement`, `hmac_inactive` only where
+the project requires its credential, and the words of `auth_required`
+where several sets carry a credential. The parts below describe each, with
+two new refusals and a new ending of the message of a `401`. Every SDK
+target bundled with the generator takes the change in this release. The
+language pack's dart, haskell and lean SDKs take it in the pack's first
+release that requires 5.4.0, and until then behave as in 5.3.0.
 
 ### Move apidef to 9 or 10 with the generator
 
@@ -5659,7 +5660,7 @@ first, since apidef 9 writes the API's schemes in another form.
 ### Expect a client to send the set it holds a credential for
 
 5.3.0 sent the scheme of the server a client chose, else the API's primary
-scheme. A `ts` or `js` client now sends a set: the one its `auth.scheme`
+scheme. A client now sends a set: the one its `auth.scheme`
 option names, else the chosen server's, else the first set whose every
 credential option holds a value, else the API's first set, with whatever
 the client holds. So a client that sets only the option of another scheme,
@@ -5694,8 +5695,8 @@ in 5.3.0, and the error now names the sets, unless the scheme is the one
 ### Expect each scheme of a set where the API declares it
 
 5.3.0 placed a credential where the primary scheme places it, and refused a
-client that chose a scheme placed elsewhere with `scheme_placement`. A `ts`
-or `js` client places each scheme where the API declares it, under the
+client that chose a scheme placed elsewhere with `scheme_placement`. A
+client places each scheme where the API declares it, under the
 scheme's own name and with its own prefix, so that refusal is gone, and
 such a client sends its credential where the API reads it.
 
@@ -5711,7 +5712,7 @@ with `set_placement`, naming the set:
 
 5.3.0 refused a client whose scheme signs while the `hmac` feature is off,
 outside test mode, with `hmac_inactive`, although the API can leave an
-operation open. A `ts` or `js` client is refused so only where the project
+operation open. A client is refused so only where the project
 sets `main.kit.config.auth.required`, and there whether or not its
 `secrets` or `station` feature is active. Elsewhere the client is built,
 sends its requests unsigned, and, unless one of those two features is
@@ -5725,7 +5726,7 @@ A test that expects the refusal from a project that does not require its
 credential expects a client instead. A set whose token the `secrets`
 feature buys gets the same kind of ending where the client holds no token
 and the feature is off, after the options that are not set. The README of
-a `ts` or `js` SDK says so where one of its sets signs or buys its token.
+an SDK says so where one of its sets signs or buys its token.
 Three or more options, which only a set of several schemes takes, read as a
 list:
 
@@ -5735,7 +5736,7 @@ request: 401: Unauthorized: the key.id, key.secret and apikey options are not se
 
 ### Read the refusal that names every set
 
-Where the project requires its credential, a `ts` or `js` client that names
+Where the project requires its credential, a client that names
 no set and holds no set's credential is refused with `auth_required`. Where
 more than one set carries a credential, the refusal now names each of them
 in declared order, sets joined by "or" and options by "and", since any one
@@ -5752,7 +5753,7 @@ off, test mode, and an active `secrets` or `station` feature.
 
 ### Ask the `secrets` feature for each credential of a set
 
-A `ts` or `js` client asks the feature's chain for each option its set
+A client asks the feature's chain for each option its set
 reads, by the option's id, and each scheme sends what the chain resolved for
 its own options, or the option where the chain holds none. A client whose
 set holds several schemes refuses `feature.secrets.name` with
@@ -5808,7 +5809,7 @@ generation.
 and each server's fact names its `set`. `main.kit.fact.schemes`, each
 scheme's `primary`, `needs` and `credential`, and `main.kit.fact.auth` keep
 their values from 5.3.0, so a component that reads them, a pack's among
-them, reads what it read before. The generated config of a `ts` or `js`
+them, reads what it read before. The generated config of an
 SDK carries `sets` beside `schemes`, and each server its `set` where it
 names one.
 
