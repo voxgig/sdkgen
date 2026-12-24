@@ -3,7 +3,7 @@
 #
 # The contract under test: the credential OPTION keeps its exact old meaning
 # and always wins, because the feature places it FIRST in the provider chain
-# (a `memory` store named 'options') - explicit-beats-lookup falls out of
+# (a provider named 'options') - explicit-beats-lookup falls out of
 # sekreto's first-hit rule rather than from special-case logic. With the
 # feature inactive nothing changes at all. With it active and the option
 # unset, the chain (env, a custom provider, a vault) supplies the credential
@@ -1691,7 +1691,11 @@ class SecretsFeatureTest < Minitest::Test
   SETS = ProjectNameConfig.shared_config["sets"] || []
 
   SEEN = { "records" => 0, "several" => 0, "basic" => 0, "signing" => 0, "first" => 0,
-           "refresh" => 0, "credname" => 0 }
+           "refresh" => 0, "credname" => 0, "given" => 0, "scope" => 0, "again" => 0 }
+
+  # The kinds of scheme that send a key as given, and those that buy a token.
+  RAWKINDS = %w[apikey bearer].freeze
+  BUYING = %w[client refresh].freeze
 
   Minitest.after_run do
     puts "secrets: sets asked the chain for #{SEEN["records"]} record(s) of #{SEEN["several"]} " \
@@ -1700,6 +1704,9 @@ class SecretsFeatureTest < Minitest::Test
     puts "secrets: refresh sets asked the chain for the refresh token by its own id in " \
       "#{SEEN["refresh"]} set(s), and by the credential's name where that held none in " \
       "#{SEEN["credname"]}"
+    puts "secrets: #{SEEN["given"]} value(s) given in code reached their own scheme, " \
+      "#{SEEN["scope"]} token request(s) carried their scheme's scope, and #{SEEN["again"]} " \
+      "set(s) resolved in part were asked again"
   end
 
   # What a request carries under one scheme of a set, where that scheme places it.
@@ -1767,8 +1774,11 @@ class SecretsFeatureTest < Minitest::Test
   end
 
   def test_each_record_of_a_set_of_several_schemes_is_asked_of_the_chain_by_its_own_id
+    # Records that meet as environment names are one variable there.
     found = SETS.find do |s|
-      (s["scheme"] || []).length > 1 && s["scheme"].all? { |x| %w[apikey bearer].include?(x["kind"]) }
+      ids = ProjectNameTestRunner.set_ids(s)
+      (s["scheme"] || []).length > 1 && s["scheme"].all? { |x| RAWKINDS.include?(x["kind"]) } &&
+        ids.map { |id| SecretsFeatureTest.env_of(id) }.uniq.length == ids.length
     end
     skip("no set of this SDK sends several schemes that each place a key") if found.nil?
     ids = ProjectNameTestRunner.set_ids(found)
@@ -1958,5 +1968,107 @@ class SecretsFeatureTest < Minitest::Test
   ensure
     clearenv(refreshname) unless refreshname.nil?
     clearenv(tokenname) unless tokenname.nil?
+  end
+
+  def test_each_value_given_in_code_reaches_its_own_scheme_where_two_records_meet_as_environment_names
+    found = SETS.find do |s|
+      ids = ProjectNameTestRunner.set_ids(s)
+      (s["scheme"] || []).length > 1 && s["scheme"].all? { |x| RAWKINDS.include?(x["kind"]) } &&
+        ids.map { |id| SecretsFeatureTest.env_of(id) }.uniq.length < ids.length
+    end
+    skip("no set of this SDK sends two keys whose records meet as environment names") if found.nil?
+    ids = ProjectNameTestRunner.set_ids(found)
+
+    wire = Wire.new
+    opts = SecretsFeatureTest.holding(ids.each_with_index.map { |id, i| [id, "GIVEN0#{i}"] })
+    opts["feature"] = { "secrets" => { "active" => true, "providers" => [] } }
+    res = set_client(wire, found, opts).direct({ "path" => "/thing" })
+    assert res["ok"], "direct refused: #{res['err']}"
+    found["scheme"].each do |scheme|
+      id = ProjectNameTestRunner.slot_ids(scheme)[0]
+      assert_equal SecretsFeatureTest.formed(scheme, "GIVEN0#{ids.index(id)}"),
+        SecretsFeatureTest.carried(wire.api[0], scheme), scheme["name"]
+    end
+    SEEN["given"] += ids.length
+  end
+
+  def test_each_client_scheme_asks_for_its_token_with_the_scope_its_own_exchange_declares
+    sets = SETS.select do |s|
+      (s["scheme"] || []).length == 1 && "client" == s["scheme"][0]["kind"] &&
+        s["scheme"][0]["exchange"].is_a?(Hash) && s["scheme"][0]["exchange"]["scope"].is_a?(String) &&
+        !s["scheme"][0]["exchange"]["scope"].empty?
+    end
+    skip("no set of this SDK sends a client scheme whose exchange declares a scope") if sets.empty?
+    sets.each do |found|
+      scheme = found["scheme"][0]
+      wire = Wire.new
+      wire.tokenpath = SecretsFeatureTest.exchange_path(scheme["exchange"])
+      opts = {
+        "base" => "http://grant.test/api",
+        "allow" => { "op" => ["direct"] },
+        "system" => { "fetch" => wire.fetch },
+        "auth" => { "scheme" => found["name"] },
+      }.merge(SecretsFeatureTest.holding([[scheme["slot"]["id"], "CLIENT01"],
+        [scheme["slot"]["secret"], "SECRET01"]]))
+      opts["feature"] = { "secrets" => { "active" => true, "providers" => [], "exchange" => { "active" => true } } }
+
+      res = ProjectNameSDK.new(ProjectNameTestRunner.at_path(opts)).direct({ "path" => "/thing" })
+
+      assert res["ok"], "#{found["name"]}: direct refused: #{res['err']}"
+      bought = wire.token
+      assert_equal 1, bought.length, "#{found["name"]}: expected one purchase"
+      assert_equal scheme["exchange"]["scope"], URI.decode_www_form(bought[0]["body"].to_s).to_h["scope"],
+        "#{found["name"]}: #{bought[0]["body"]}"
+      SEEN["scope"] += 1
+    end
+  end
+
+  def test_a_set_the_chain_resolves_in_part_is_asked_again_on_the_next_request
+    sets = SETS.select do |s|
+      (s["scheme"] || []).length == 2 &&
+        s["scheme"].any? { |x| BUYING.include?(x["kind"]) && !x["exchange"].nil? } &&
+        s["scheme"].any? { |x| RAWKINDS.include?(x["kind"]) }
+    end
+    skip("no set of this SDK sends a key beside a scheme that buys its token") if sets.empty?
+    sets.each do |found|
+      buyer = found["scheme"].find { |x| BUYING.include?(x["kind"]) }
+      key = found["scheme"].find { |x| RAWKINDS.include?(x["kind"]) }
+      keyenv = SecretsFeatureTest.env_of(ProjectNameTestRunner.slot_ids(key)[0])
+      given = if "client" == buyer["kind"]
+        [[buyer["slot"]["id"], "CLIENT01"], [buyer["slot"]["secret"], "SECRET01"]]
+      else
+        [[buyer["slot"]["refresh"], "REFRESH01"]]
+      end
+      wire = Wire.new
+      wire.tokenpath = SecretsFeatureTest.exchange_path(buyer["exchange"])
+      clearenv(keyenv)
+      begin
+        opts = {
+          "base" => "http://grant.test/api",
+          "allow" => { "op" => ["direct"] },
+          "system" => { "fetch" => wire.fetch },
+          "auth" => { "scheme" => found["name"] },
+        }.merge(SecretsFeatureTest.holding(given))
+        opts["feature"] = secrets_opts("exchange" => { "active" => true })
+        sdk = ProjectNameSDK.new(ProjectNameTestRunner.at_path(opts))
+
+        first = sdk.direct({ "path" => "/one" })
+        setenv(keyenv, "LATEKEY01")
+        second = sdk.direct({ "path" => "/two" })
+
+        assert first["ok"], "#{found["name"]}: direct refused: #{first['err']}"
+        assert second["ok"], "#{found["name"]}: direct refused: #{second['err']}"
+        api = wire.api
+        assert_equal 2, api.length, "#{found["name"]}: expected two requests"
+        assert_nil SecretsFeatureTest.carried(api[0], key), found["name"]
+        assert_equal SecretsFeatureTest.formed(key, "LATEKEY01"), SecretsFeatureTest.carried(api[1], key),
+          "#{found["name"]}: the second request"
+        assert_equal SecretsFeatureTest.formed(buyer, "ACCESS01"), SecretsFeatureTest.carried(api[1], buyer),
+          found["name"]
+        SEEN["again"] += 1
+      ensure
+        clearenv(keyenv)
+      end
+    end
   end
 end

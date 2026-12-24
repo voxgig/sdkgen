@@ -3,7 +3,7 @@
 from __future__ import annotations
 import re
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.schema import OPTSPEC
 from projectname_sdk.utility.clean import (
@@ -522,8 +522,9 @@ def _auth_set(ctx: ProjectNameContext, cleanctx: _CleanCtx, config: Any, given: 
 
 # A scheme has what it sends with: every slot's credential, or for a kind
 # that buys its token, the token or what buys one.
-def _scheme_met(scheme: dict[str, Any], value: Any) -> bool:
-    slot = scheme.get("slot") if isinstance(scheme.get("slot"), dict) else {}
+def _scheme_met(scheme: dict[str, Any], value: Callable[[Any], bool]) -> bool:
+    found = scheme.get("slot")
+    slot: dict[str, Any] = found if isinstance(found, dict) else {}
     if "client" == scheme.get("kind"):
         return value(slot.get("token")) or (value(slot.get("id")) and value(slot.get("secret")))
     if "refresh" == scheme.get("kind"):
@@ -580,20 +581,23 @@ def _named_set(ctx: ProjectNameContext, cleanctx: _CleanCtx, sets: list[dict[str
 
 
 # The chosen set's exchange in the feature's options, where the model's hold
-# the primary's. A key an option of its own carries goes to that option's path.
+# the primary's. A key bound to an option of its own goes to that option.
 def _set_exchange(config: dict[str, Any], cfgopts: dict[str, Any],
                   authset: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    exchange = next((s["exchange"] for s in authset.get("scheme") or []
-                     if isinstance(s.get("exchange"), dict)), None)
+    scheme = next((s for s in authset.get("scheme") or []
+                   if isinstance(s.get("exchange"), dict)), None)
     secrets = vs.getprop(config.get("feature"), "secrets")
     fopts = vs.getprop(secrets, "options")
-    if exchange is None or not isinstance(fopts, dict):
+    if scheme is None or not isinstance(fopts, dict):
         return config, cfgopts
+    exchange = scheme["exchange"]
     block = feature_path("secrets", "exchange")
     own: dict[str, Any] = {}
     placed = cfgopts
     for key, val in exchange.items():
-        at = feature_path("secrets", "exchange." + key)
+        bound = vs.getprop(scheme.get("slot"), "scope") if "scope" == key else None
+        at = _option_path(bound) if isinstance(bound, str) else \
+            feature_path("secrets", "exchange." + key)
         if block + "." + key == at:
             own[key] = vs.clone(val)
         else:
