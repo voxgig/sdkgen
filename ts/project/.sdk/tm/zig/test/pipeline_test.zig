@@ -1443,6 +1443,124 @@ test "construction sets: a set of several schemes takes no auth.name or auth.pre
     std.debug.print("sets: refused auth.name and auth.prefix for {d} set(s) of several schemes\n", .{several});
 }
 
+// What one request of a client of these options carried.
+fn sentWith(options: Value) !Value {
+    const rec = h.A().create(KeylessFetch) catch unreachable;
+    rec.* = .{ .calls = .empty };
+    const given = if (options == .object) h.clone(options) else h.omap();
+    sdk.option.place(given, fh.id_home("base"), h.vstr(KEYLESS_BASE));
+    h.setp(given, "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(rec), KeylessFetch.call) }}));
+    const client = switch (sdk.SDK.new(fh.at_path(given))) {
+        .ok => |c| c,
+        .err => |e| {
+            std.debug.print("{s}: {s}\n", .{ e.code, e.msg });
+            return error.SetClientRefused;
+        },
+    };
+    const res = client.direct(h.jo(&.{ .{ "path", h.vstr("/probe") }, .{ "method", h.vstr("GET") } }));
+    if (!h.veq(h.getp(res, "ok"), h.vbool(true))) std.debug.print("the request failed: {s}\n", .{h.stringify(h.getp(res, "err"))});
+    try testing.expect(h.veq(h.getp(res, "ok"), h.vbool(true)) and 0 < rec.calls.items.len);
+    const call = rec.calls.items[0];
+    return h.jo(&.{
+        .{ "url", h.get_elem(call, h.vnum(0), h.vnull()) },
+        .{ "headers", h.getp(h.get_elem(call, h.vnum(1), h.vnull()), "headers") },
+    });
+}
+
+// What one request carries under a scheme, where that scheme places it.
+fn carried(gpa: std.mem.Allocator, wire: Value, scheme: Value) !?[]u8 {
+    const auth = h.getp(scheme, "auth");
+    const where = fh.placement(auth);
+    const name = h.get_str(auth, "name") orelse "Authorization";
+    const headers = h.getp(wire, "headers");
+    var scratch = std.heap.ArenaAllocator.init(gpa);
+    defer scratch.deinit();
+    const a = scratch.allocator();
+    var found: std.ArrayList([]const u8) = .empty;
+    if (std.mem.eql(u8, where, "query")) {
+        const url = h.get_str(wire, "url") orelse "";
+        if (std.mem.indexOfScalar(u8, url, '?')) |at| {
+            var pairs = std.mem.splitScalar(u8, url[at + 1 ..], '&');
+            while (pairs.next()) |pair| {
+                const eq = std.mem.indexOfScalar(u8, pair, '=') orelse pair.len;
+                if (!std.mem.eql(u8, std.Uri.percentDecodeInPlace(try a.dupe(u8, pair[0..eq])), name)) continue;
+                try found.append(a, std.Uri.percentDecodeInPlace(try a.dupe(u8, pair[@min(eq + 1, pair.len)..])));
+            }
+        }
+    } else if (std.mem.eql(u8, where, "cookie")) {
+        var pieces = std.mem.splitScalar(u8, sentHeader(headers, "cookie").value, ';');
+        while (pieces.next()) |piece| {
+            const pair = std.mem.trim(u8, piece, &std.ascii.whitespace);
+            const eq = std.mem.indexOfScalar(u8, pair, '=') orelse pair.len;
+            if (std.mem.eql(u8, pair[0..eq], name)) try found.append(a, pair[@min(eq + 1, pair.len)..]);
+        }
+    } else {
+        const sent = sentHeader(headers, name);
+        if (0 < sent.count) try found.append(a, sent.value);
+    }
+    return if (0 == found.items.len) null else try std.mem.join(gpa, ", ", found.items);
+}
+
+fn formed(gpa: std.mem.Allocator, scheme: Value, value: []const u8) ![]u8 {
+    const auth = h.getp(scheme, "auth");
+    const prefix: []const u8 = if (std.mem.eql(u8, fh.placement(auth), "header")) (h.get_str(auth, "prefix") orelse "") else "";
+    return if (0 == prefix.len) gpa.dupe(u8, value) else std.fmt.allocPrint(gpa, "{s} {s}", .{ prefix, value });
+}
+
+// With no feature placing it, each scheme of a set of several sends its own
+// options where the API declares it, whether the set is named or chosen by
+// its values.
+test "construction sets: a set of several schemes places each credential where its scheme declares it" {
+    const gpa = testing.allocator;
+    var several: std.ArrayList(Value) = .empty;
+    defer several.deinit(gpa);
+    for (fh.sets()) |set| {
+        const schemes = fh.schemes_of(set);
+        if (schemes.len < 2) continue;
+        const placing = for (schemes) |s| {
+            if (!among(fh.kind_of(s), fh.PLACING)) break false;
+        } else true;
+        if (placing) try several.append(gpa, set);
+    }
+    if (0 == several.items.len) return setSkip("this SDK declares no set of several schemes that each place a credential");
+    var count: usize = 0;
+    for (several.items) |set| {
+        const schemes = fh.schemes_of(set);
+        const own = try gpa.alloc([2][]const u8, schemes.len);
+        defer gpa.free(own);
+        const keys = h.omap();
+        for (schemes, own, 0..) |scheme, *pair, i| {
+            pair.* = .{ try std.fmt.allocPrint(h.A(), "ZZSET{d}A", .{i}), try std.fmt.allocPrint(h.A(), "ZZSET{d}B", .{i}) };
+            const ids = fh.slot_ids(scheme);
+            if (0 < ids.len) sdk.option.place(keys, fh.id_home(ids[0]), h.vstr(pair[0]));
+            if (1 < ids.len and std.mem.eql(u8, fh.kind_of(scheme), "basic")) sdk.option.place(keys, fh.id_home(ids[1]), h.vstr(pair[1]));
+        }
+        var ways: std.ArrayList(Value) = .empty;
+        defer ways.deinit(gpa);
+        try ways.append(gpa, withScheme(keys, setName(set)));
+        if (std.mem.eql(u8, setName(set), try chose(keys))) try ways.append(gpa, keys);
+        for (ways.items) |options| {
+            const wire = try sentWith(quietly(options));
+            for (schemes, own) |scheme, pair| {
+                var joined: [64]u8 = undefined;
+                var encoded: [128]u8 = undefined;
+                const value = if (std.mem.eql(u8, fh.kind_of(scheme), "basic"))
+                    std.base64.standard.Encoder.encode(&encoded, try std.fmt.bufPrint(&joined, "{s}:{s}", .{ pair[0], pair[1] }))
+                else
+                    pair[0];
+                const want = try formed(gpa, scheme, value);
+                defer gpa.free(want);
+                const got = try carried(gpa, wire, scheme);
+                defer if (got) |g| gpa.free(g);
+                if (got == null or !std.mem.eql(u8, want, got.?)) std.debug.print("{s}: {s}: {s}\n", .{ setName(set), h.get_str(scheme, "name") orelse "", h.stringify(wire) });
+                try testing.expectEqualStrings(want, got orelse "");
+                count += 1;
+            }
+        }
+    }
+    std.debug.print("sets: placed {d} credential(s) of {d} set(s) of several schemes, each where its scheme declares it\n", .{ count, several.items.len });
+}
+
 // The message of a request the server refused as unauthorized, for a client of these options.
 fn answer401(options: Value) ![]const u8 {
     const rec = h.A().create(Keyless401Fetch) catch unreachable;
