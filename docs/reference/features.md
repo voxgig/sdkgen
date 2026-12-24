@@ -1876,6 +1876,18 @@ longer the one refused. A set whose every scheme signs has no place for a
 token, so with the exchange on, its client buys none, and the `hmac` feature
 signs each request.
 
+**What `prepare()` shows.** `prepare()` builds the request a call would send
+and runs no transport, so the request it returns carries what the feature
+places only where the auth step already has it. In `ts`, `js` and `py` it
+asks the chain first, as a call does, so the request carries the credential
+the chain resolves, or the token the feature holds; where the exchange is
+on, that can buy a token. In `rb` and `php` the auth step reads what the
+feature holds, so the request carries a value resolved, or a token bought,
+for an earlier call, and the credential option before any call. In the
+other fifteen targets it carries the credential option alone. Where the
+caller sets that option, every target shows it, since a value given in code
+is the chain's first provider.
+
 **Seam:** `PreSpec` (awaited), plus a transport wrapper installed only when
 `exchange.active`. Resolution is async and the auth header is built
 synchronously inside `makeSpec`, so `PreSpec` is the one place a lookup can
