@@ -48,6 +48,7 @@ var (
 	pathOf           = testsupport.PathOf
 	schemeCredential = testsupport.SchemeCredential
 	schemeOf         = testsupport.SchemeOf
+	setOf            = testsupport.SetOf
 	slotIds          = testsupport.SlotIds
 	walk             = testsupport.Walk
 )
@@ -1908,12 +1909,34 @@ func TestSecretsClientCredentials(t *testing.T) {
 	})
 
 	t.Run("an explicit client id and secret win over the chain", func(t *testing.T) {
+		explicit := map[string]any{"client": map[string]any{"id": "EXPLICITID01", "secret": "EXPLICITSECRET01"}}
+		// The pair can meet a set whose scheme declares its own exchange: the purchase goes there.
+		var exchange map[string]any
+		for _, s := range schemesOf(setOf(atPath(with(explicit, map[string]any{"base": "http://secrets.test/api"})))) {
+			if nil != s["exchange"] {
+				exchange = core.ToMapAny(s["exchange"])
+				break
+			}
+		}
 		w := makewire()
-		client := grantClient(w, "", nil, map[string]any{"client": map[string]any{
-			"id": "EXPLICITID01", "secret": "EXPLICITSECRET01"}})
-		direct(client, "/thing")
+		w.tokenpath = tokenPath(exchange)
+		client := grantClient(w, "", nil, explicit)
+		res := direct(client, "/thing")
 
-		granted(t, w, grant, base64.StdEncoding.EncodeToString([]byte("EXPLICITID01:EXPLICITSECRET01")))
+		if true != res["ok"] {
+			t.Fatalf("expected the call to succeed, got %v", res)
+		}
+		if 1 != len(w.token()) {
+			t.Fatalf("expected one purchase, got %d", len(w.token()))
+		}
+		if url, _ := exchange["url"].(string); "" != url && url != w.token()[0].url {
+			t.Fatalf("expected the purchase at the declared exchange %q, got %q", url, w.token()[0].url)
+		}
+		scope := ""
+		if declared, _ := exchange["scope"].(string); "" != declared {
+			scope = "&scope=" + formPart(declared)
+		}
+		granted(t, w, grant+scope, base64.StdEncoding.EncodeToString([]byte("EXPLICITID01:EXPLICITSECRET01")))
 		if v, _ := secretsFeatureOf(client).Sekreto().GetFrom("options", "client.id"); "EXPLICITID01" != v {
 			t.Fatalf("the explicit client id is not the options store's: %q", v)
 		}
@@ -2345,6 +2368,11 @@ func tokenPath(exchange map[string]any) string {
 		return "auth/token"
 	}
 	return strings.TrimLeft(parsed.Path, "/")
+}
+
+// A value as the form codec encodes it, as the grant body carries it.
+func formPart(value string) string {
+	return strings.NewReplacer("%2A", "*", "~", "%7E").Replace(neturl.QueryEscape(value))
 }
 
 func TestSecretsSets(t *testing.T) {

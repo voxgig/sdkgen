@@ -42,6 +42,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 import java.lang.reflect.Method;
 import java.net.URLDecoder;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -1637,12 +1638,31 @@ public class SecretsFeatureTest {
     granted.apply(wire, new String[] {GRANT, pair});
     credentialIs(wire.api().get(1).auth, "ACCESS01");
 
-    // An explicit client id and secret win over the chain.
+    // An explicit client id and secret win over the chain. The pair can meet
+    // a set whose scheme declares its own exchange: the purchase goes there.
+    Map<String, Object> explicit = map("client", map("id", "EXPLICITID01", "secret", "EXPLICITSECRET01"));
+    Map<String, Object> exchange = null;
+    for (Map<String, Object> scheme : Option.setSchemes(
+        RunnerSupport.setOf(RunnerSupport.atPath(with(explicit, map("base", BASE)))))) {
+      if (null == exchange && null != scheme.get("exchange")) {
+        exchange = Helpers.toMapAny(scheme.get("exchange"));
+      }
+    }
     wire = new Wire();
-    client = liveClient(wire, with(grantOpts(),
-        map("client", map("id", "EXPLICITID01", "secret", "EXPLICITSECRET01"))));
-    client.direct(map("path", "/thing"));
-    granted.apply(wire, new String[] {GRANT, basic("EXPLICITID01:EXPLICITSECRET01")});
+    wire.tokenpath = tokenPath(exchange);
+    client = liveClient(wire, with(grantOpts(), explicit));
+    Map<String, Object> answer = client.direct(map("path", "/thing"));
+    assertTrue(null != answer && Boolean.TRUE.equals(answer.get("ok")),
+        "direct failed: " + (null == answer ? null : errMessage(answer)));
+    assertEquals(1, wire.token().size(), "expected one purchase");
+    Object url = null == exchange ? null : exchange.get("url");
+    if (url instanceof String && !"".equals(url)) {
+      assertEquals(url, wire.token().get(0).url);
+    }
+    Object scope = null == exchange ? null : exchange.get("scope");
+    String scoped = scope instanceof String && !"".equals(scope)
+        ? "&scope=" + URLEncoder.encode((String) scope, StandardCharsets.UTF_8) : "";
+    granted.apply(wire, new String[] {GRANT + scoped, basic("EXPLICITID01:EXPLICITSECRET01")});
     assertEquals("EXPLICITID01", requireFeature(client).sekreto().getfrom("options", "client.id"));
 
     // A 401 buys another token with the grant and retries the request.
