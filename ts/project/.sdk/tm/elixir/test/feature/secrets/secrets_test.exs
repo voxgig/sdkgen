@@ -857,6 +857,31 @@ defmodule ProjectName.SecretsTest do
       auth_is(Enum.at(api(r), 1), "CACHED01")
     end
 
+    # An uncached miss after a hit is a revocation: the value must not keep going out.
+    test "active: an uncached miss after a hit retracts the credential" do
+      n = :counters.new(1, [])
+
+      revocable = %{
+        lookup: fn name ->
+          if name == @credid do
+            :counters.add(n, 1, 1)
+            if :counters.get(n, 1) == 1, do: "REVOCABLE01"
+          end
+        end,
+        describe: fn -> "revocable:test" end
+      }
+
+      r = recorder()
+      client = sdk(r, [{"feature", secrets([{"cache", false}, {"providers", providers([revocable])}])}])
+
+      ProjectName.direct(client, S.jm(["path", "/one"]))
+      ProjectName.direct(client, S.jm(["path", "/two"]))
+
+      assert length(api(r)) == 2
+      auth_is(Enum.at(api(r), 0), "REVOCABLE01")
+      assert Enum.at(api(r), 1).auth == nil, "the revoked credential kept going out"
+    end
+
     test "active: the secret name is configurable" do
       System.put_env(@envprefix <> "API_TOKEN", "TOKKEY01")
 

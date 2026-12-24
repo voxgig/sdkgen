@@ -1025,59 +1025,59 @@ defmodule ProjectName.PipelineTest do
           refute basic?(), "a Basic SDK's probe found no credential in the header"
       end
     end
+  end
 
-      # Each scheme a set sends alone, placing a credential, reads it from the
-    # options its slots bind: a key or a token as it is, a Basic user and
-    # password encoded as a pair. Auth off sends none.
-    test "prepare_auth each scheme sends what its slots bind" do
-      found = S.getprop(ProjectName.Config.shared_config(), "sets")
-      sets = if S.islist(found), do: for(i <- 0..(S.size(found) - 1)//1, do: S.getelem(found, i)), else: []
-      where = fn auth -> H.str_or(if(S.ismap(auth), do: S.getprop(auth, "in")), "header") end
+  # Each scheme a set sends alone, placing a credential, reads it from the
+  # options its slots bind: a key or a token as it is, a Basic user and
+  # password encoded as a pair. Auth off sends none.
+  test "prepare_auth each scheme sends what its slots bind" do
+    found = S.getprop(ProjectName.Config.shared_config(), "sets")
+    sets = if S.islist(found), do: for(i <- 0..(S.size(found) - 1)//1, do: S.getelem(found, i)), else: []
+    where = fn auth -> H.str_or(if(S.ismap(auth), do: S.getprop(auth, "in")), "header") end
 
-      first = fn bag ->
-        case S.keysof(bag) do
-          [key | _] -> S.getprop(bag, key)
-          _ -> nil
-        end
+    first = fn bag ->
+      case S.keysof(bag) do
+        [key | _] -> S.getprop(bag, key)
+        _ -> nil
       end
-
-      placed = fn opts ->
-        ctx = make_ctx(ProjectName.test(nil, Omni.at_path(opts)), "load")
-        spec = auth_bags()
-        S.setprop(ctx, "spec", spec)
-        Utility.prepare_auth(ctx)
-        first.(S.getprop(spec, "headers")) || first.(S.getprop(spec, "query"))
-      end
-
-      checked =
-        for set <- sets,
-            [scheme] <- [Omni.schemes_of(set)],
-            S.getprop(scheme, "kind") in ["apikey", "bearer", "basic"] do
-          kind = S.getprop(scheme, "kind")
-          auth = S.getprop(scheme, "auth")
-          opts = credential(S.jm(["auth", S.jm(["scheme", S.getprop(set, "name")])]), "BOUND01", "PASS01")
-          got = placed.(opts)
-
-          raw = if kind == "basic", do: Base.encode64("BOUND01:PASS01"), else: "BOUND01"
-          text = fn key -> H.str_or(if(S.ismap(auth), do: S.getprop(auth, key)), "") end
-
-          want =
-            case where.(auth) do
-              "query" -> raw
-              "cookie" -> text.("name") <> "=" <> raw
-              _ -> if text.("prefix") == "", do: raw, else: text.("prefix") <> " " <> raw
-            end
-
-          assert got == want, "the #{kind} scheme '#{S.getprop(scheme, "name")}' placed #{inspect(got)}"
-          off = S.clone(opts)
-          S.setpath(off, Omni.id_home("auth.active"), false)
-          assert placed.(off) == nil, "the #{kind} scheme '#{S.getprop(scheme, "name")}' placed a credential with auth off"
-          IO.puts("credential: #{kind} through #{Enum.join(Omni.slot_ids(scheme), ", ")}, none with auth off")
-          kind
-        end
-
-      IO.puts("prepare_auth: #{length(checked)} scheme(s) send what their slots bind")
     end
+
+    placed = fn opts ->
+      ctx = make_ctx(ProjectName.test(nil, Omni.at_path(opts)), "load")
+      spec = auth_bags()
+      S.setprop(ctx, "spec", spec)
+      Utility.prepare_auth(ctx)
+      first.(S.getprop(spec, "headers")) || first.(S.getprop(spec, "query"))
+    end
+
+    checked =
+      for set <- sets,
+          [scheme] <- [Omni.schemes_of(set)],
+          S.getprop(scheme, "kind") in ["apikey", "bearer", "basic"] do
+        kind = S.getprop(scheme, "kind")
+        auth = S.getprop(scheme, "auth")
+        opts = credential(S.jm(["auth", S.jm(["scheme", S.getprop(set, "name")])]), "BOUND01", "PASS01")
+        got = placed.(opts)
+
+        raw = if kind == "basic", do: Base.encode64("BOUND01:PASS01"), else: "BOUND01"
+        text = fn key -> H.str_or(if(S.ismap(auth), do: S.getprop(auth, key)), "") end
+
+        want =
+          case where.(auth) do
+            "query" -> raw
+            "cookie" -> text.("name") <> "=" <> raw
+            _ -> if text.("prefix") == "", do: raw, else: text.("prefix") <> " " <> raw
+          end
+
+        assert got == want, "the #{kind} scheme '#{S.getprop(scheme, "name")}' placed #{inspect(got)}"
+        off = S.clone(opts)
+        S.setpath(off, Omni.id_home("auth.active"), false)
+        assert placed.(off) == nil, "the #{kind} scheme '#{S.getprop(scheme, "name")}' placed a credential with auth off"
+        IO.puts("credential: #{kind} through #{Enum.join(Omni.slot_ids(scheme), ", ")}, none with auth off")
+        kind
+      end
+
+    IO.puts("prepare_auth: #{length(checked)} scheme(s) send what their slots bind")
   end
 
   # === result helpers ===

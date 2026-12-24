@@ -213,18 +213,19 @@ end
   defp place(spec, _where, name, nil), do: S.delprop(S.getprop(spec, "headers"), name)
   defp place(spec, _where, name, value), do: S.setprop(S.getprop(spec, "headers"), name, value)
 
-  # What a scheme sends: the secrets feature's value for its record, else the
-  # option's. HTTP Basic joins the user and the password, base64-encoded. The
-  # password may be empty (RFC 7617): Lob, for one, documents the key as the
-  # user with a blank password (\`curl -u key:\`).
+  # What a scheme sends from its options. The secrets feature resolves at the
+  # transport and places what it resolved there, so a value it held for an
+  # earlier call is not read here. HTTP Basic joins the user and the password,
+  # base64-encoded. The password may be empty (RFC 7617): Lob, for one,
+  # documents the key as the user with a blank password (\`curl -u key:\`).
   defp credential(ctx, scheme) do
     if "basic" == S.getprop(scheme, "kind") do
-      case text(O.held_option(ctx, O.slot_id(scheme, "user"))) do
+      case text(O.slot_option(ctx, scheme, "user")) do
         "" ->
           ""
 
         user ->
-          pass = text(O.held_option(ctx, O.slot_id(scheme, "pass")))
+          pass = text(O.slot_option(ctx, scheme, "pass"))
           b64 = Base.encode64(user <> ":" <> pass)
           # The joined, encoded pair is a wire form neither credential's own
           # registration covers.
@@ -232,7 +233,7 @@ end
           b64
       end
     else
-      text(O.held_option(ctx, O.slot_id(scheme)))
+      text(O.slot_option(ctx, scheme))
     end
   end
 
