@@ -221,7 +221,7 @@ function credentialMark(ctx: Context, set: any, lacking: any[], carried: string[
   }
   const path = (id: string) => OPTION[id]?.path ?? id
   const needs: string[] = (Array.isArray(set?.option) ? set.option : []).map(path)
-  const theirs: string[] = missing.flatMap((scheme) => Object.values(scheme?.slot ?? {}).map(path))
+  const theirs: string[] = missing.flatMap((scheme) => Object.values<string>(scheme?.slot ?? {}).map(path))
   ctx.out.credential = {
     sent: false, off: false === option(ctx, OPTION['auth.active']), needs,
     unset: needs.filter((need) => theirs.includes(need) &&

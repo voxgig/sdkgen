@@ -559,7 +559,9 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
     process.env[ENVPREFIX + 'REFRESH_TOKEN'] = 'FROMCHAIN'
 
     const stub = stubfetch()
-    const sdk = exchangeSdk(stub, {}, { refresh: 'EXPLICIT01' })
+    // Pinned, since a scheme holding `refresh` buys where its definition says.
+    const sdk = exchangeSdk(stub, { exchange: { active: true, url: BASE + '/auth/token' } },
+      { refresh: 'EXPLICIT01' })
 
     await sdk.direct({ path: '/thing' })
 
@@ -1145,7 +1147,8 @@ describe('secrets exchange', { skip: NOAUTH || KEYLESS }, () => {
         secrets: {
           active: true,
           name: 'refresh_token',
-          exchange: Object.assign({ active: true }, exchange || {}),
+          // Pinned, since a scheme holding `refresh` buys where its definition says.
+          exchange: Object.assign({ active: true, url: o.base + '/auth/token' }, exchange || {}),
         },
       },
     })

@@ -5682,10 +5682,17 @@ A scheme that buys its token reads its own `client.id`, `client.secret`
 and `client.scope` options, spends a `token` given in code before it buys
 one, and takes the exchange that the definition declares for it beneath the
 `exchange` options that the caller sets. Where an API declares one such
-scheme, those are the options 5.1.0 read. A scheme that buys its token with
-a refresh token asks the chain for it by the id of its own `refresh`
-option, then, where the chain holds nothing under that id, by the name
-5.1.0 asked: the name of the credential.
+scheme, those are the options 5.1.0 read. 5.1.0 took a declared exchange
+only from the API's primary scheme, though, and placed a bought token as
+that scheme places its credential. So where such a scheme is not the
+primary, a client that sets its `refresh` option, or its `client.id` and
+`client.secret`, now buys from the exchange the definition declares for it
+and sends the token as it declares, where 5.1.0 bought with the feature's
+own `exchange` options and sent the token as the primary scheme's
+credential. A scheme that buys its
+token with a refresh token asks the chain for it by the id of its own
+`refresh` option, then, where the chain holds nothing under that id, by the
+name 5.1.0 asked: the name of the credential.
 
 ### Expect no credential from a set the generator cannot send
 
