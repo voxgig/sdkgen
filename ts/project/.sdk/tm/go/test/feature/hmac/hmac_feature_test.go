@@ -763,12 +763,58 @@ func TestHmacTestClientWithoutCredentialsUnsigned(t *testing.T) {
 	}
 }
 
+// Whether the project requires the credential of the set the scheme is sent alone in.
+var required = func() bool {
+	for _, set := range testsupport.Sets() {
+		if inset := core.SetSchemes(set); nil != scheme && 1 == len(inset) && scheme["name"] == inset[0]["name"] {
+			list, _ := set["credential"].([]any)
+			return 0 < len(list)
+		}
+	}
+	return false
+}()
+
 // Switched off by name: an empty map keeps a model default that turns it on.
-func TestHmacLiveClientRefusedWithoutFeature(t *testing.T) {
+// Where the project requires the credential the client is refused; else it
+// sends the request unsigned, and the refusal names the feature.
+func TestHmacLiveClientRefusedWithoutFeatureOnlyWhereItsCredentialIsRequired(t *testing.T) {
 	noScheme(t)
-	_, _, err := client(over{live: true, feature: map[string]any{"hmac": map[string]any{"active": false}}})
-	if err == nil || !regexp.MustCompile(`hmac_inactive|signs every request`).MatchString(err.Error()) {
-		t.Errorf("not refused: %v", err)
+	off := map[string]any{"hmac": map[string]any{"active": false}}
+	if required {
+		_, _, err := client(over{live: true, feature: off})
+		if err == nil || !regexp.MustCompile(`hmac_inactive|signs every request`).MatchString(err.Error()) {
+			t.Errorf("not refused: %v", err)
+		}
+		return
+	}
+	client, w := must(t, over{live: true, feature: off, statuses: []int{401}})
+	utility := client.GetUtility()
+	point := map[string]any{"parts": []any{}, "args": map[string]any{"params": []any{}},
+		"params": []any{}, "alias": map[string]any{}, "transform": map[string]any{}}
+	ctx := utility.MakeContext(map[string]any{"opname": "list", "point": point}, client.GetRootCtx())
+	if _, err := utility.MakeSpec(ctx); nil != err {
+		t.Fatal(err)
+	}
+	if _, err := utility.MakeRequest(ctx); nil != err {
+		t.Fatal(err)
+	}
+	if _, err := utility.MakeResponse(ctx); nil != err {
+		t.Fatal(err)
+	}
+	if 1 != len(w.sent) {
+		t.Fatalf("expected one request, got %d", len(w.sent))
+	}
+	if got, has := w.sent[0].headers[signHeader()]; has {
+		t.Errorf("signed: %v", got)
+	}
+	if 401 != ctx.Result.Status {
+		t.Fatalf("expected status 401, got %d", ctx.Result.Status)
+	}
+	if msg := fmt.Sprint(ctx.Result.Err); !strings.HasSuffix(msg, ": the hmac feature is not active") {
+		t.Errorf("the refusal should name the feature: %s", msg)
+	}
+	if !t.Failed() {
+		fmt.Println("hmac: a client without the feature constructed and its 401 named the feature")
 	}
 }
 

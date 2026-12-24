@@ -943,6 +943,11 @@ func plAuthAnyCredential(t *testing.T) *plAuthCred {
 }
 
 func TestPipelinePrepareAuth(t *testing.T) {
+	// A first set of several schemes places each where the API declares it, and
+	// takes no auth.prefix.
+	if sets := configSets(); 0 < len(sets) && 1 < len(core.SetSchemes(sets[0])) {
+		t.Skip("the first set of this SDK sends several schemes, each placed where the API declares it")
+	}
 
 	t.Run("guards-missing-spec", func(t *testing.T) {
 		client, utility := plClient(t, credential("K"))

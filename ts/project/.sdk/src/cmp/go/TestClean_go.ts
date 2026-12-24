@@ -84,8 +84,36 @@ var cleanForms = func() []string {
 		v := cleanCanary[k]
 		out = append(out, v, base64.StdEncoding.EncodeToString([]byte(v)), url.QueryEscape(v))
 	}
+	for _, record := range cleanRecords {
+		v := record[1]
+		out = append(out, v, base64.StdEncoding.EncodeToString([]byte(v)), url.QueryEscape(v))
+	}
 	return append(out, base64.StdEncoding.EncodeToString(
 		[]byte(cleanCanary["credential"]+":"+cleanCanary["secret"])))
+}()
+
+// Every other credential record holds a canary of its own, which the client
+// registers by the record's secret flag, wherever the model moves it.
+var cleanRecords = func() [][2]string {
+	filled := credential(cleanCanary["credential"], cleanCanary["secret"])
+	ids := []string{}
+	for id, entry := range core.OPTION {
+		if entry.Active && entry.Secret && nil == walk(filled, id) {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	out := [][2]string{}
+	for i, id := range ids {
+		word := strings.Map(func(r rune) rune {
+			if r < 128 && (unicode.IsLetter(r) || unicode.IsDigit(r)) {
+				return r
+			}
+			return -1
+		}, id)
+		out = append(out, [2]string{id, "CANARY-RECORD" + strconv.Itoa(i) + "-" + word + "-q7w3e1"})
+	}
+	return out
 }()
 
 // The marker a body of bytes carries.
@@ -445,8 +473,8 @@ func cleanHarness(t *testing.T) {
 	}
 }
 
-// The options the client's scheme binds, its credential's first.
-var cleanKeys = slotIds(schemeOf(nil))
+// The options the client's set binds, its credential's first.
+var cleanKeys = setIds(setOf(nil))
 
 // The values a sweep's client registers. Where the client takes no
 // credential, nothing else registers the credential canary the scenarios quote.
@@ -462,11 +490,18 @@ var cleanValues = func() []any {
 var cleanSigns = func() bool {
 	client := cleanNew(credential(cleanCanary["credential"], cleanCanary["secret"]))
 	name, _ := core.ToMapAny(atHome(client.Options())["auth"])["scheme"].(string)
-	schemes, _ := client.GetRootCtx().Config["schemes"].([]any)
-	for _, s := range schemes {
-		if scheme := core.ToMapAny(s); "" != name && name == scheme["name"] {
-			return "hmac" == scheme["kind"]
+	sets, _ := client.GetRootCtx().Config["sets"].([]any)
+	for _, s := range sets {
+		set := core.ToMapAny(s)
+		if name != set["name"] {
+			continue
 		}
+		for _, scheme := range core.SetSchemes(set) {
+			if "hmac" != scheme["kind"] {
+				return false
+			}
+		}
+		return true
 	}
 	return false
 }()
@@ -516,6 +551,9 @@ func cleanOptions(scenario cleanScenario, sinks *[]cleanSink, cleanopts map[stri
 	}
 
 	opts := credential(cleanCanary["credential"], cleanCanary["secret"])
+	for _, record := range cleanRecords {
+		place(opts, record[0], record[1])
+	}
 	opts["headers"] = map[string]any{"X-Custom-Token": cleanCanary["header"]}
 	opts["clean"] = clean
 	opts["feature"] = feature
@@ -1043,6 +1081,15 @@ func TestCleanSweep(t *testing.T) {
 	}
 
 	fmt.Printf("clean: swept %d surface(s), %d leak(s)\\n", len(sinks), len(leaked))
+	paths := []string{}
+	for _, record := range cleanRecords {
+		paths = append(paths, pathOf(record[0]))
+	}
+	records := fmt.Sprintf("clean: %d other credential record(s) carried a canary", len(paths))
+	if 0 < len(paths) {
+		records += ": " + strings.Join(paths, ", ")
+	}
+	fmt.Println(records)
 
 	if 0 < len(leaked) {
 		t.Fatalf("credential leaked through: %s", strings.Join(leaked, "; "))
@@ -1141,7 +1188,11 @@ func TestCleanSensitivity(t *testing.T) {
 		text := string(raw)
 		composite := base64.StdEncoding.EncodeToString(
 			[]byte(cleanCanary["credential"] + ":" + cleanCanary["secret"]))
-		if !strings.Contains(text, cleanCanary["credential"]) && !strings.Contains(text, composite) {
+		carries := strings.Contains(text, cleanCanary["credential"]) || strings.Contains(text, composite)
+		for _, record := range cleanRecords {
+			carries = carries || strings.Contains(text, record[1])
+		}
+		if !carries {
 			t.Errorf("the raw spec should carry the credential when clean is off, got %s", text)
 		}
 	}
