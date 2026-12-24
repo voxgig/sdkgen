@@ -842,6 +842,114 @@ let () =
         Printf.printf "sets: refused auth.name and auth.prefix for %d set(s) of several schemes\n"
           (List.length several))
 
+(* What one request of a client of these options carried. *)
+let sent_with (options : value) : value =
+  let seen = ref [] in
+  let fetch = Func (fun _ args _ _ ->
+      let headers = getp (getelem args (Num 1.)) "headers" in
+      seen := !seen @ [jo [("url", getelem args (Num 0.));
+                           ("headers", jo (List.map (fun k -> (String.lowercase_ascii k, getp headers k))
+                                             (keysof headers)))]];
+      jo [("status", Num 200.); ("statusText", Str "OK");
+          ("headers", jo [("content-type", Str "application/json")]);
+          ("json", json_thunk (empty_map ()))]) in
+  let given = match options with Map _ -> clone options | _ -> empty_map () in
+  place given (id_home "base") (Str keyless_base);
+  place given "system" (jo [("fetch", fetch)]);
+  let client = Sdk_client.make (at_path given) in
+  let res = Sdk_client.direct client (jo [("path", Str "/probe"); ("method", Str "GET")]) in
+  check ("sets: the request failed: " ^ stringify res) (getp res "ok" = Bool true);
+  match !seen with wire :: _ -> wire | [] -> failwith "sets: no request was sent"
+
+let decode_uri_component (s : string) : string =
+  let hex c = match c with
+    | '0' .. '9' -> Char.code c - 48
+    | 'a' .. 'f' -> Char.code c - 87
+    | 'A' .. 'F' -> Char.code c - 55
+    | _ -> -1 in
+  let n = String.length s in
+  let buf = Buffer.create n in
+  let rec go i =
+    if i < n then
+      if s.[i] = '%' && i + 2 < n && hex s.[i + 1] >= 0 && hex s.[i + 2] >= 0 then begin
+        Buffer.add_char buf (Char.chr ((hex s.[i + 1] * 16) + hex s.[i + 2]));
+        go (i + 3)
+      end
+      else (Buffer.add_char buf s.[i]; go (i + 1)) in
+  go 0;
+  Buffer.contents buf
+
+(* What one request carries under a scheme, where that scheme places it. *)
+let carried (wire : value) (scheme : value) : string option =
+  let auth = getp scheme "auth" in
+  let where = match text (getp auth "in") with "" -> "header" | w -> w in
+  let name = match getp auth "name" with Str n -> n | _ -> "Authorization" in
+  let split sep s = match String.index_opt s sep with
+    | Some i -> (String.sub s 0 i, String.sub s (i + 1) (String.length s - i - 1))
+    | None -> (s, "") in
+  let found =
+    if where = "query" then begin
+      let url = text (getp wire "url") in
+      match String.index_opt url '?' with
+      | None -> []
+      | Some at ->
+        List.filter_map (fun pair ->
+            let (key, v) = split '=' pair in
+            if name = decode_uri_component key then Some (decode_uri_component v) else None)
+          (String.split_on_char '&' (String.sub url (at + 1) (String.length url - at - 1)))
+    end
+    else if where = "cookie" then
+      List.filter_map (fun piece ->
+          let (key, v) = split '=' (String.trim piece) in
+          if name = key then Some v else None)
+        (String.split_on_char ';' (text (getp (getp wire "headers") "cookie")))
+    else
+      (match getp (getp wire "headers") (String.lowercase_ascii name) with Str v -> [v] | _ -> []) in
+  match found with [] -> None | _ -> Some (String.concat ", " found)
+
+let formed (scheme : value) (value : string) : string =
+  let auth = getp scheme "auth" in
+  let prefix = match text (getp auth "in"), getp auth "prefix" with
+    | ("" | "header"), Str p -> p
+    | _ -> "" in
+  if prefix = "" then value else prefix ^ " " ^ value
+
+(* With no feature placing it, each scheme of a set of several sends its own
+ * options where the API declares it, whether the set is named or chosen by
+ * its values. *)
+let () =
+  test "construction.sets: a set of several schemes places each credential where its scheme declares it" (fun () ->
+      let placing s = List.mem (text (getp s "kind")) ["apikey"; "bearer"; "basic"] in
+      match List.filter (fun set ->
+          List.length (schemes_of set) > 1 && List.for_all placing (schemes_of set)) (sets ()) with
+      | [] -> set_skip "this SDK declares no set of several schemes that each place a credential"
+      | several ->
+        let count = ref 0 in
+        List.iter (fun set ->
+            let own = List.mapi (fun i _ -> (Printf.sprintf "ZZSET%dA" i, Printf.sprintf "ZZSET%dB" i))
+                (schemes_of set) in
+            let keys = empty_map () in
+            List.iter2 (fun scheme (key, pass) ->
+                match slot_ids scheme with
+                | first :: rest ->
+                  place keys (id_home first) (Str key);
+                  (match rest with
+                   | second :: _ when text (getp scheme "kind") = "basic" -> place keys (id_home second) (Str pass)
+                   | _ -> ())
+                | [] -> ()) (schemes_of set) own;
+            let ways = [with_scheme keys (set_name set)] @ (if chose keys = set_name set then [keys] else []) in
+            List.iter (fun options ->
+                let wire = sent_with (quietly options) in
+                List.iter2 (fun scheme (key, pass) ->
+                    let value = if text (getp scheme "kind") = "basic" then base64_encode (key ^ ":" ^ pass) else key in
+                    let label = "sets: " ^ set_name set ^ ": " ^ text (getp scheme "name") ^ ": " ^ stringify wire in
+                    (match carried wire scheme with
+                     | Some got -> check_str label got (formed scheme value)
+                     | None -> failwith (label ^ ": carried none"));
+                    incr count) (schemes_of set) own) ways) several;
+        Printf.printf "sets: placed %d credential(s) of %d set(s) of several schemes, each where its scheme declares it\n"
+          !count (List.length several))
+
 (* The message of a request the server refused as unauthorized, for a client of these options. *)
 let answer401 (options : value) : string =
   let fetch = Func (fun _ _ _ _ ->
