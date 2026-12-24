@@ -586,6 +586,48 @@ public class ConstructionTest
         }
     }
 
+    // Each map an option with a default sits in: an empty one is filled, and a
+    // value of another kind is refused, never replaced by the defaults. So is one
+    // in place of the feature map that test mode switches the mock on in.
+    [Fact]
+    public void RefusesAValueGivenWhereAnOptionTakesAMap()
+    {
+        var typed = SdkOption.ENTRIES.Where(entry => entry.Active && null != entry.Default).ToList();
+        var maps = typed.SelectMany(entry =>
+        {
+            var keys = entry.Path.Split('.');
+            return Enumerable.Range(1, keys.Length - 1).Select(n => string.Join(".", keys.Take(n)));
+        }).Distinct().OrderBy(path => path, StringComparer.Ordinal).ToList();
+        Assert.True(0 < maps.Count, "this SDK's table has no option with a default inside a map");
+
+        foreach (var path in maps)
+        {
+            var empty = Placed(TestRunner.PathOf("base"), KeylessBase);
+            TestRunner.Place(empty, path, new Dictionary<string, object?>());
+            TestRunner.Place(empty, TestRunner.PathOf("auth.active"), false);
+            var resolved = new ProjectNameSDK(empty).Options();
+            foreach (var entry in typed.Where(entry => entry.Path.StartsWith(path + ".")))
+            {
+                Assert.Equal(StructUtils.Jsonify(entry.Default, 0),
+                    StructUtils.Jsonify(SdkOption.Walk(resolved, entry.Path), 0));
+            }
+        }
+
+        var cases = maps.SelectMany(path => new object?[] { 123, "x" }.Select(value => Placed(path, value)))
+            .Concat(new[] { SdkOption.OPTION["feature"]!.Path, TestRunner.PathOf("feature.test") }.Select(path =>
+            {
+                var opts = Placed(path, 5);
+                TestRunner.Place(opts, SdkOption.OPTION["test.active"]!.Path, true);
+                return opts;
+            })).ToList();
+        foreach (var opts in cases)
+        {
+            var err = Assert.Throws<ProjectNameError>(() => new ProjectNameSDK(opts));
+            Assert.True("options_invalid" == err.Code, err.Code + ": " + err.Message);
+        }
+        Console.WriteLine("construction: refused " + cases.Count + " value(s) given where a map is expected");
+    }
+
     private static List<Dictionary<string, object?>> Schemes() =>
         (SdkConfig.MakeConfig().GetValueOrDefault("schemes") as IList)?.Cast<object?>()
             .OfType<Dictionary<string, object?>>().ToList() ?? new List<Dictionary<string, object?>>();

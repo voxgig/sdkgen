@@ -49,15 +49,18 @@ local function read(node, id)
 end
 
 
--- Sets a value at a path, making the maps on the way.
+-- Sets a value at a path, making the maps absent on the way. A value on the
+-- way that is not a map is left for validation to refuse.
 local function place(node, path, value)
   local keys = {}
   for key in string.gmatch(path, "[^.]+") do
     keys[#keys + 1] = key
   end
   for i = 1, #keys - 1 do
-    if type(node[keys[i]]) ~= "table" then
+    if node[keys[i]] == nil then
       node[keys[i]] = {}
+    elseif type(node[keys[i]]) ~= "table" or vs.islist(node[keys[i]]) then
+      return
     end
     node = node[keys[i]]
   end

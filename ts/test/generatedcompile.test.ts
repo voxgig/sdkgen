@@ -9511,6 +9511,10 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
 const KEYLESS_SENT = /keyless: sent 1 request, no credential/
 const KEYLESS_REFUSED = /keyless: refused without username, password/
 
+// What the construction suite the same step runs prints once it has refused
+// each value given where an option takes a map, rather than filling defaults.
+const CONTAINER_REFUSED = /construction: refused [1-9]\d* value\(s\) given where a map is expected/
+
 // What the same test prints once a 401 has answered it: the options the keyless
 // client's error names, and with all but the first set, that only the first is;
 // that auth switched off says so; the keyed client's error, unchanged; and how
@@ -10149,7 +10153,7 @@ const CREDNAME_LANES: CredNameLane[] = [
       {
         name: 'the keyless construction test',
         keyless: true,
-        cmd: () => zigTest('construction keyless'),
+        cmd: () => zigTest('construction keyless', 'construction: refuses a value given where'),
         ran: KEYLESS_SENT,
       },
     ],
@@ -10283,12 +10287,12 @@ function zigAllPassed(out: string): boolean {
 }
 
 
-function zigTest(filter: string) {
+function zigTest(...filters: string[]) {
   const zig = toolchain('zig')
   if (null == zig) return null
   const version = run(zig, ['version'], process.cwd())
   return !version.ok || !/^0\.16\./.test(version.out.trim()) ? null
-    : { bin: zig, args: ['build', 'test', '-Dtest-filter=' + filter, '--summary', 'all'] }
+    : { bin: zig, args: ['build', 'test', ...filters.map((f) => '-Dtest-filter=' + f), '--summary', 'all'] }
 }
 
 
@@ -10509,6 +10513,9 @@ describe('generated auth tests discover the credential name', () => {
               ok(said.test(seen), lane.target + ': ' + step.name + ' did not report what a ' +
                 '401 to it says (' + said.source + '):\n' + tail(ran.out))
             }
+            ok(CONTAINER_REFUSED.test(seen), lane.target + ': ' + step.name + ' did not report ' +
+              'refusing a value given where an option takes a map (' + CONTAINER_REFUSED.source +
+              '):\n' + tail(ran.out))
             continue
           }
           if (model.public && null != step.public) {

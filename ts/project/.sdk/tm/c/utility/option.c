@@ -61,7 +61,9 @@ voxgig_value* option_walk(voxgig_value* node, const char* path) {
   return option_lookup(node, path, &found) ? voxgig_retain(found) : voxgig_new_undef();
 }
 
-// Sets a value at a dotted path, making the maps on the way; undef removes it.
+// Sets a value at a dotted path, making the maps absent on the way; undef
+// removes it. A value on the way that is not a map is left for validation to
+// refuse.
 void option_place(voxgig_value* map, const char* path, voxgig_value* val) {
   if (!v_is_map(map) || NULL == path) return;
   bool remove = NULL == val || voxgig_is_undef(val);
@@ -80,7 +82,7 @@ void option_place(voxgig_value* map, const char* path, voxgig_value* val) {
     }
     voxgig_value* next = voxgig_map_get(voxgig_as_map(node), key);
     if (!v_is_map(next)) {
-      if (remove || v_is_list(next)) {
+      if (remove || !(v_is_noval(next) || v_is_null(next))) {
         free(key);
         return;
       }

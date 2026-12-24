@@ -35,6 +35,7 @@ object SdkConstructionTestMain {
     deepest(rep)
     testSwitch(rep)
     listsReplace(rep)
+    containers(rep)
     bound(rep)
     written(rep)
     closed(rep)
@@ -499,6 +500,44 @@ object SdkConstructionTestMain {
       }
     }
     if (fails == rep.failures.size()) println("construction: a list replaces its default")
+  }
+
+  // Each map an option with a default sits in: an empty one is filled, and a
+  // value of another kind is refused, never replaced by the defaults. So is one
+  // in place of the feature map that test mode switches the mock on in.
+  private def containers(rep: SdkTestReport): Unit = {
+    val typed = ENTRIES.filter(e => e.active && e.default != null)
+    val maps = typed.flatMap { e =>
+      val keys = e.path.split("\\.", -1)
+      (1 until keys.length).map(i => keys.take(i).mkString("."))
+    }.distinct.sorted
+    val fails = rep.failures.size()
+    rep.check("maps.some", maps.nonEmpty, "this SDK's table has no option with a default inside a map")
+    rep.scope("maps.empty") {
+      for (path <- maps) {
+        val empty = placed(SdkTestSupport.pathOf("base"), BASE)
+        SdkTestSupport.place(empty, path, om())
+        SdkTestSupport.place(empty, SdkTestSupport.pathOf("auth.active"), java.lang.Boolean.FALSE)
+        val out = new ProjectNameSDK(empty).options()
+        for (e <- typed if e.path.startsWith(path + ".")) {
+          rep.eq("maps.default." + e.path, e.default, OptionUtility.walk(out, e.path))
+        }
+      }
+    }
+    val cases = maps.flatMap(path => List[Object](Integer.valueOf(123), "x").map(v => placed(path, v))) ++
+      List(OptionUtility.OPTION.get("feature").path, SdkTestSupport.pathOf("feature.test")).map { path =>
+        val opts = placed(path, Integer.valueOf(5))
+        SdkTestSupport.place(opts, OptionUtility.OPTION.get("test.active").path, java.lang.Boolean.TRUE)
+        opts
+      }
+    for (opts <- cases) {
+      val err = refusal(opts)
+      rep.check("maps.refused", null != err && "options_invalid" == err.code,
+        String.valueOf(opts) + ": " + (if (null == err) "a client was built" else err.code + " " + err.getMessage))
+    }
+    if (fails == rep.failures.size()) {
+      println("construction: refused " + cases.size + " value(s) given where a map is expected")
+    }
   }
 
   // The credential a caller sets at the options a scheme binds goes out as the

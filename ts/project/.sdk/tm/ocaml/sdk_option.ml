@@ -56,17 +56,18 @@ let rec walk (node : value) (keys : string list) : value =
 let is_set (node : value) (keys : string list) : bool =
   match walk node keys with Noval -> false | _ -> true
 
-(* Sets a value at a path, making the maps on the way. *)
+(* Sets a value at a path, making the maps absent on the way. A value on the
+   way that is not a map is left for validation to refuse. *)
 let place (node : value) (keys : string list) (v : value) : unit =
   let rec go node keys =
     match keys with
     | [] -> ()
     | [last] -> setp node last v
     | key :: rest ->
-      let next = match getprop_raw node key with
-        | Map _ as m -> m
-        | _ -> let m = empty_map () in setp node key m; m in
-      go next rest in
+      match getprop_raw node key with
+      | Map _ as m -> go m rest
+      | Noval | Null -> let m = empty_map () in setp node key m; go m rest
+      | _ -> () in
   match node with Map _ -> go node keys | _ -> ()
 
 (* Removes the value at a path, where there is one. *)

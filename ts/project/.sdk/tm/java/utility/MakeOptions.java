@@ -540,15 +540,19 @@ final class MakeOptions {
     return bmap;
   }
 
-  // Sets a value at a path, making the maps on the way.
+  // Sets a value at a path, making the maps absent on the way. A value on the
+  // way that is not a map is left for validation to refuse.
   private static void place(Map<String, Object> map, String path, Object value) {
     String[] keys = path.split("\\.", -1);
     Map<String, Object> node = map;
     for (int i = 0; i < keys.length - 1; i++) {
       Object next = node.get(keys[i]);
-      if (!(next instanceof Map)) {
+      if (next == null) {
         next = new LinkedHashMap<String, Object>();
         node.put(keys[i], next);
+      }
+      else if (!(next instanceof Map)) {
+        return;
       }
       node = (Map<String, Object>) next;
     }

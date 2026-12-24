@@ -556,6 +556,54 @@ public class ConstructionTest {
         constructWith(authOff(), over)), "allow.method"));
   }
 
+  // Each map an option with a default sits in: an empty one is filled, and a
+  // value of another kind is refused, never replaced by the defaults. So is one
+  // in place of the feature map that test mode switches the mock on in.
+  @Test
+  public void refusesAValueGivenWhereAnOptionTakesAMap() {
+    List<OptionEntry> typed = Option.OPTION.values().stream()
+        .filter((entry) -> entry.active() && null != entry.dflt()).toList();
+    TreeMap<String, Boolean> maps = new TreeMap<>();
+    for (OptionEntry entry : typed) {
+      String[] keys = entry.path().split("\\.");
+      for (int i = 1; i < keys.length; i++) {
+        maps.put(String.join(".", java.util.Arrays.copyOfRange(keys, 0, i)), true);
+      }
+    }
+    assertFalse(maps.isEmpty(), "this SDK's table has no option with a default inside a map");
+
+    for (String path : maps.keySet()) {
+      Map<String, Object> given = new LinkedHashMap<>();
+      RunnerSupport.place(given, path, new LinkedHashMap<String, Object>());
+      RunnerSupport.place(given, RunnerSupport.pathOf("auth.active"), false);
+      Map<String, Object> out = constructAt(given, null);
+      for (OptionEntry entry : typed) {
+        if (entry.path().startsWith(path + ".")) {
+          assertEquals(entry.dflt(), RunnerSupport.walk(out, entry.path()), entry.path());
+        }
+      }
+    }
+
+    List<Map<String, Object>> cases = new ArrayList<>();
+    for (String path : maps.keySet()) {
+      for (Object value : List.of(123, "x")) {
+        Map<String, Object> opts = new LinkedHashMap<>();
+        RunnerSupport.place(opts, path, value);
+        cases.add(opts);
+      }
+    }
+    for (String path : List.of(Option.OPTION.get("feature").path(), RunnerSupport.pathOf("feature.test"))) {
+      Map<String, Object> opts = new LinkedHashMap<>();
+      RunnerSupport.place(opts, path, 5);
+      RunnerSupport.place(opts, Option.OPTION.get("test.active").path(), true);
+      cases.add(opts);
+    }
+    for (Map<String, Object> opts : cases) {
+      refusedAt(opts, "options_invalid");
+    }
+    System.out.println("construction: refused " + cases.size() + " value(s) given where a map is expected");
+  }
+
   static String where(Map<String, Object> scheme) {
     Map<String, Object> auth = Helpers.toMapAny(scheme.get("auth"));
     Object in = null == auth ? null : auth.get("in");

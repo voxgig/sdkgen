@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cctype>
 #include <memory>
+#include <set>
 #include <type_traits>
 
 #include "harness.hpp"
@@ -602,6 +603,61 @@ static void list_replaces() {
   if (nullptr != entry) ASSERT_EQ_VAL(at(made, "allow.method"), entry->dflt, "the default where none is given");
 }
 
+// Each map an option with a default sits in: an empty one is filled, and a
+// value of another kind is refused, never replaced by the defaults. So is one
+// in place of the feature map that test mode switches the mock on in.
+static void map_refusals() {
+  int fails = sdktest::fails();
+  std::vector<const OptionEntry*> typed;
+  for (const OptionEntry* e : util::optionEntries()) {
+    if (e->active && !e->dflt.is_undef()) typed.push_back(e);
+  }
+  std::set<std::string> maps;
+  for (const OptionEntry* e : typed) {
+    for (size_t dot = e->path.find('.'); std::string::npos != dot; dot = e->path.find('.', dot + 1)) {
+      maps.insert(e->path.substr(0, dot));
+    }
+  }
+  ASSERT_TRUE(!maps.empty(), "this SDK's table has no option with a default inside a map");
+
+  for (const std::string& path : maps) {
+    Value given = vmap();
+    sdktest::placeAt(given, path, vmap());
+    sdktest::placeAt(given, sdktest::pathOf("auth.active"), Value(false));
+    SdkErrorPtr err = refusal(given, true);
+    ASSERT_FALSE((bool)err, "an empty " + path + ": " + (err ? err->msg : std::string()));
+    if (err) continue;
+    Value made = constructRawIn(constructConfig(), given);
+    for (const OptionEntry* e : typed) {
+      if (0 != e->path.rfind(path + ".", 0)) continue;
+      ASSERT_EQ_VAL(at(made, e->path), e->dflt, e->path);
+    }
+  }
+
+  std::vector<Value> cases;
+  for (const std::string& path : maps) {
+    for (const Value& value : {Value(123), Value("x")}) {
+      Value given = vmap();
+      sdktest::placeAt(given, path, value);
+      cases.push_back(given);
+    }
+  }
+  for (const std::string& path : {util::OPTION("feature")->path, sdktest::pathOf("feature.test")}) {
+    Value given = vmap();
+    sdktest::placeAt(given, path, Value(5));
+    sdktest::placeAt(given, util::OPTION("test.active")->path, Value(true));
+    cases.push_back(given);
+  }
+  for (const Value& given : cases) {
+    SdkErrorPtr err = refusal(given, true);
+    ASSERT_TRUE(err && "options_invalid" == err->code,
+      vs::stringify(given) + ": " + (err ? err->code + " " + err->msg : std::string("a client was made")));
+  }
+  if (fails == sdktest::fails()) {
+    std::cout << "construction: refused " << cases.size() << " value(s) given where a map is expected\n";
+  }
+}
+
 // Each scheme that places a credential where the primary does reads it from
 // the options its slots bind: a key or a token as given, HTTP Basic the user
 // and password joined and base64-encoded. With auth off nothing goes out.
@@ -1044,6 +1100,7 @@ int main() {
   T_RUN(feature_refusals);
   T_RUN(test_switch);
   T_RUN(list_replaces);
+  T_RUN(map_refusals);
   T_RUN(binding);
   T_RUN(keyless);
   T_RUN(keyless_401);

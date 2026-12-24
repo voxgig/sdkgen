@@ -415,6 +415,35 @@
         (t/is-eq (listed-at (first (construct (off) cfg)) "allow.method") ["GET" "POST" "PUT"]
                  "the project's own list stands where the caller sets none"))))
 
+  ;; Each map an option with a default sits in: an empty one is filled, and a
+  ;; value of another kind is refused, never replaced by the defaults. So is one
+  ;; in place of the feature map that test mode switches the mock on in.
+  (t/run-check rec "construction-refuses-a-value-given-where-an-option-takes-a-map"
+    (fn []
+      (let [typed (filter #(and (:active %) (some? (:default %))) (vals core/OPTION))
+            maps (sort (distinct (mapcat (fn [e]
+                                           (let [ks (str/split (:path e) #"\.")]
+                                             (map #(str/join "." (take % ks)) (range 1 (count ks)))))
+                                         typed)))
+            cases (concat (for [path maps v [123 "x"]] (t/place (vs/jm) path v))
+                          (for [path [(:path (core/OPTION "feature")) (t/path-of "feature.test")]]
+                            (t/place (t/place (vs/jm) path 5) (:path (core/OPTION "test.active")) true)))]
+        (t/is-true (seq maps) "this SDK's table has no option with a default inside a map")
+        (doseq [path maps]
+          (let [given (-> (vs/jm)
+                          (t/place (t/path-of "base") keyless-base)
+                          (t/place path (vs/jm))
+                          (t/place (t/path-of "auth.active") false))
+                opts (client/options (client/make-sdk given))]
+            (doseq [e typed :when (str/starts-with? (:path e) (str path "."))]
+              (t/is-deep (t/walk opts (:path e)) (:default e) (str "an empty " path ": " (:path e))))))
+        (doseq [opts cases]
+          (let [thrown (try (client/make-sdk opts) nil (catch Throwable e e))
+                e (when (instance? Throwable thrown) (core/ex->sdk thrown))]
+            (t/is-eq (:code e) "options_invalid"
+                     (str (pr-str (t/canon opts)) ": " (or (:msg e) "a client was built")))))
+        (println (str "construction: refused " (count cases) " value(s) given where a map is expected")))))
+
   ;; Each scheme the client can choose sends its credential through the options
   ;; its slots bind, and none with auth switched off.
   (t/run-check rec "construction-a-scheme-binds-its-credential"

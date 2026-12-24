@@ -454,6 +454,39 @@ class ConstructionTest {
     }
   }
 
+  // Each map an option with a default sits in: an empty one is filled, and a
+  // value of another kind is refused, never replaced by the defaults. So is one
+  // in place of the feature map that test mode switches the mock on in.
+  @Test
+  fun refusesAValueGivenWhereAnOptionTakesAMap() {
+    val typed = Option.OPTION.values.filter { it.active && null != it.default }
+    val maps = typed.flatMap { entry ->
+      val keys = entry.path.split(".")
+      (1 until keys.size).map { keys.take(it).joinToString(".") }
+    }.distinct().sorted()
+    assertFalse(maps.isEmpty(), "this SDK's table has no option with a default inside a map")
+
+    for (path in maps) {
+      val given = placed(RunnerSupport.pathOf("base"), base)
+      RunnerSupport.place(given, path, linkedMapOf<String, Any?>())
+      RunnerSupport.place(given, RunnerSupport.pathOf("auth.active"), false)
+      val out = ProjectNameSDK(given).options()
+      for (entry in typed.filter { it.path.startsWith("$path.") }) {
+        assertEquals(entry.default, Option.walk(out, entry.path), entry.path)
+      }
+    }
+
+    val cases = maps.flatMap { path -> listOf<Any>(123, "x").map { placed(path, it) } } +
+      listOf(Option.OPTION["feature"]!!.path, RunnerSupport.pathOf("feature.test")).map { path ->
+        placed(path, 5).also { RunnerSupport.place(it, Option.OPTION["test.active"]!!.path, true) }
+      }
+    for (opts in cases) {
+      val err = assertThrows(SdkError::class.java, { ProjectNameSDK(opts) }, opts.toString())
+      assertEquals("options_invalid", err.code, "$opts: ${err.msg}")
+    }
+    println("construction: refused ${cases.size} value(s) given where a map is expected")
+  }
+
   // The credential a caller sets at the options a scheme binds goes out as the
   // scheme places it, for each scheme that places one where the primary does;
   // with auth switched off, none goes out.

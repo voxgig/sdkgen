@@ -559,6 +559,40 @@ class ConstructionTest < Minitest::Test
     puts "lists: #{lists.map { |e| e["path"] }.join(", ")} replaced whole"
   end
 
+  # Each map an option with a default sits in: an empty one is filled, and a
+  # value of another kind is refused, never replaced by the defaults. So is one
+  # in place of the feature map that test mode switches the mock on in.
+  def test_construction_refuses_a_value_given_where_an_option_takes_a_map
+    typed = ENTRIES.select { |e| e["active"] == true && e.key?("default") }
+    maps = typed.flat_map do |e|
+      keys = e["path"].split(".")
+      (1...keys.length).map { |i| keys[0, i].join(".") }
+    end.uniq.sort
+    refute_empty maps, "this SDK's table has no option with a default inside a map"
+
+    maps.each do |path|
+      given = placed(path, {})
+      RUNNER.place(given, RUNNER.path_of("auth.active"), false)
+      out = made(given)
+      typed.select { |e| e["path"].start_with?(path + ".") }.each do |e|
+        assert_equal e["default"], RUNNER.walk(out, e["path"]), e["path"]
+      end
+    end
+
+    testmode = lambda do |opts|
+      RUNNER.place(opts, ProjectNameUtilities::OPTION["test.active"]["path"], true)
+      opts
+    end
+    cases = maps.flat_map { |path| [123, "x"].map { |value| placed(path, value) } } +
+      [ProjectNameUtilities::OPTION["feature"]["path"], RUNNER.path_of("feature.test")]
+        .map { |path| testmode.call(placed(path, 5)) }
+    cases.each do |opts|
+      err = assert_raises(ProjectNameError) { made(opts) }
+      assert_equal "options_invalid", err.code, "#{JSON.generate(opts)}: #{err.message}"
+    end
+    puts "construction: refused #{cases.length} value(s) given where a map is expected"
+  end
+
   # What one request of a client of these options carried.
   def sent(options)
     seen = []

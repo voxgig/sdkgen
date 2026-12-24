@@ -572,17 +572,23 @@ public static partial class SdkUtility
     private static string OptionPassed(string path, string value) =>
         path.Split('.').Reverse().Aggregate(value, (inner, key) => "{ " + key + ": " + inner + " }");
 
-    // Sets a value at a path, making the maps on the way.
+    // Sets a value at a path, making the maps absent on the way. A value on the
+    // way that is not a map is left for validation to refuse.
     private static void OptionPlace(Dictionary<string, object?> map, string path, object? value)
     {
         var keys = path.Split('.');
         var node = map;
         for (var i = 0; i < keys.Length - 1; i++)
         {
-            if (!(node.TryGetValue(keys[i], out var next) && next is Dictionary<string, object?> nm))
+            node.TryGetValue(keys[i], out var next);
+            if (next == null)
             {
-                nm = new Dictionary<string, object?>();
-                node[keys[i]] = nm;
+                next = new Dictionary<string, object?>();
+                node[keys[i]] = next;
+            }
+            if (next is not Dictionary<string, object?> nm)
+            {
+                return;
             }
             node = nm;
         }

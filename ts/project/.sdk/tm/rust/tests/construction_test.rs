@@ -376,6 +376,58 @@ fn construction_replaces_a_list_whole() {
     assert_eq!(Some(walk(&made, "allow.method")), dflt, "the default where none is given");
 }
 
+// Each map an option with a default sits in: an empty one is filled, and a
+// value of another kind is refused, never replaced by the defaults. So is one
+// in place of the feature map that test mode switches the mock on in.
+#[test]
+fn construction_refuses_a_value_given_where_an_option_takes_a_map() {
+    let typed: Vec<_> = OPTION.iter().filter(|entry| entry.active && entry.default.is_some()).collect();
+    let mut maps: Vec<String> = typed
+        .iter()
+        .flat_map(|entry| {
+            let keys: Vec<&str> = entry.path.split('.').collect();
+            (1..keys.len()).map(move |n| keys[..n].join("."))
+        })
+        .collect();
+    maps.sort();
+    maps.dedup();
+    assert!(!maps.is_empty(), "this SDK's table has no option with a default inside a map");
+
+    for path in &maps {
+        let given = jo(vec![]);
+        place(&given, &path_of("base"), Value::str(KEYLESS_BASE), false);
+        place(&given, path, jo(vec![]), false);
+        place(&given, &path_of("auth.active"), Value::Bool(false), false);
+        let client = ProjectNameSDK::new(given).unwrap_or_else(|err| panic!("an empty {}: {}", path, err.msg));
+        for entry in typed.iter().filter(|entry| entry.path.starts_with(&format!("{}.", path))) {
+            assert_eq!(walk(&client.options(), entry.path), entry.default_value(), "{}", entry.path);
+        }
+    }
+
+    let option_path = |id: &str| OPTION.iter().find(|entry| id == entry.id).map(|entry| entry.path).unwrap();
+    let mut cases: Vec<Value> = Vec::new();
+    for path in &maps {
+        for value in [Value::Num(123.0), Value::str("x")] {
+            let given = jo(vec![]);
+            place(&given, path, value, false);
+            cases.push(given);
+        }
+    }
+    for path in [option_path("feature").to_string(), path_of("feature.test")] {
+        let given = jo(vec![]);
+        place(&given, &path, Value::Num(5.0), false);
+        place(&given, option_path("test.active"), Value::Bool(true), false);
+        cases.push(given);
+    }
+    for given in &cases {
+        match ProjectNameSDK::new(given.clone()) {
+            Ok(_) => panic!("{}: a client was built", vs::stringify(given, None, false)),
+            Err(err) => assert_eq!(err.code, "options_invalid", "{}: {}", vs::stringify(given, None, false), err.msg),
+        }
+    }
+    println!("construction: refused {} value(s) given where a map is expected", cases.len());
+}
+
 // A base of its own, so the client takes the first scheme, not a server's.
 const KEYLESS_BASE: &str = "https://keyless.example.test";
 

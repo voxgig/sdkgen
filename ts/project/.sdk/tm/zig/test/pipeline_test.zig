@@ -1338,6 +1338,80 @@ test "construction: a list option replaces its default" {
     try testing.expectEqualStrings("[redacted]", h.scalar_str(utility_clean(client, "zzvalue-q1w2e3")));
 }
 
+// Each map an option with a default sits in: an empty one is filled, and a
+// value of another kind is refused, never replaced by the defaults. So is one
+// in place of the feature map that test mode switches the mock on in.
+test "construction: refuses a value given where an option takes a map" {
+    var maps: std.ArrayList([]const u8) = .empty;
+    for (sdk.option.OPTION) |*entry| {
+        if (!entry.active or null == entry.default) continue;
+        var from: usize = 0;
+        while (std.mem.indexOfScalarPos(u8, entry.path, from, '.')) |dot| : (from = dot + 1) {
+            const prefix = entry.path[0..dot];
+            for (maps.items) |seen| {
+                if (std.mem.eql(u8, seen, prefix)) break;
+            } else try maps.append(h.A(), prefix);
+        }
+    }
+    std.mem.sort([]const u8, maps.items, {}, struct {
+        fn less(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.lessThan(u8, a, b);
+        }
+    }.less);
+    try testing.expect(0 < maps.items.len);
+
+    for (maps.items) |at| {
+        const given = h.omap();
+        sdk.option.place(given, sdk.option.path("base"), h.vstr(KEYLESS_BASE));
+        sdk.option.place(given, at, h.omap());
+        sdk.option.place(given, sdk.option.path("auth.active"), h.vbool(false));
+        const client = switch (sdk.SDK.new(given)) {
+            .ok => |c| c,
+            .err => |e| {
+                std.debug.print("an empty {s}: {s}\n", .{ at, e.msg });
+                return error.EmptyMapRefused;
+            },
+        };
+        const ctx = client.get_root_ctx();
+        for (sdk.option.OPTION) |*entry| {
+            if (!entry.active or null == entry.default) continue;
+            if (!std.mem.startsWith(u8, entry.path, at) or entry.path.len <= at.len or entry.path[at.len] != '.') continue;
+            if (!h.veq(sdk.option.held(ctx, entry), entry.default_value())) std.debug.print("{s} is not its default\n", .{entry.path});
+            try testing.expect(h.veq(sdk.option.held(ctx, entry), entry.default_value()));
+        }
+    }
+
+    var refused: usize = 0;
+    var cases: std.ArrayList(struct { at: []const u8, given: Value }) = .empty;
+    for (maps.items) |at| {
+        for ([_]Value{ h.vnum(123), h.vstr("x") }) |value| {
+            const given = h.omap();
+            sdk.option.place(given, at, value);
+            try cases.append(h.A(), .{ .at = at, .given = given });
+        }
+    }
+    for ([_][]const u8{ sdk.option.path("feature"), fh.path_of("feature.test") }) |at| {
+        const given = h.omap();
+        sdk.option.place(given, at, h.vnum(5));
+        sdk.option.place(given, sdk.option.path("test.active"), h.vbool(true));
+        try cases.append(h.A(), .{ .at = at, .given = given });
+    }
+    for (cases.items) |case| {
+        switch (sdk.SDK.new(case.given)) {
+            .ok => {
+                std.debug.print("{s}: a client was made\n", .{case.at});
+                return error.ClientCreated;
+            },
+            .err => |e| {
+                if (!std.mem.eql(u8, "options_invalid", e.code)) std.debug.print("{s}: {s} {s}\n", .{ case.at, e.code, e.msg });
+                try testing.expectEqualStrings("options_invalid", e.code);
+            },
+        }
+        refused += 1;
+    }
+    std.debug.print("construction: refused {d} value(s) given where a map is expected\n", .{refused});
+}
+
 fn utility_clean(client: *sdk.SDK, text: []const u8) Value {
     return client.get_utility().clean(client.get_root_ctx(), h.vstr(text));
 }

@@ -396,24 +396,30 @@ defmodule ProjectName.MakeOptions do
     path |> String.split(".") |> Enum.reverse() |> Enum.reduce(value, &"%{\"#{&1}\" => #{&2}}")
   end
 
-  # Sets a value at a path, making the maps on the way; nil is stored as a null.
+  # Sets a value at a path, making the maps absent on the way; nil is stored as
+  # a null. A value on the way that is not a map is left for validation to refuse.
   defp place(map, path, value) do
     {parents, [last]} = Enum.split(String.split(path, "."), -1)
 
     node =
-      Enum.reduce(parents, map, fn key, node ->
+      Enum.reduce_while(parents, map, fn key, node ->
         child = S.getprop(node, key)
 
-        if S.ismap(child) do
-          child
-        else
-          fresh = S.jm([])
-          S.setprop(node, key, fresh)
-          fresh
+        cond do
+          S.ismap(child) ->
+            {:cont, child}
+
+          nil == child ->
+            fresh = S.jm([])
+            S.setprop(node, key, fresh)
+            {:cont, fresh}
+
+          true ->
+            {:halt, nil}
         end
       end)
 
-    S.setprop(node, last, value)
+    if nil != node, do: S.setprop(node, last, value)
   end
 
   defp drop(map, path) do

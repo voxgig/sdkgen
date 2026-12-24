@@ -501,20 +501,22 @@ object MakeOptions {
   private def passed(at: String, value: String): String =
     at.split("\\.", -1).foldRight(value)((key, inner) => "{ " + key + ": " + inner + " }")
 
-  // Sets a value at a path, making the maps on the way.
+  // Sets a value at a path, making the maps absent on the way. A value on the
+  // way that is not a map is left for validation to refuse.
   private def place(map: JMap[String, Object], at: String, value: Object): Unit = {
     val keys = at.split("\\.", -1)
     var node = map
-    for (key <- keys.init) {
+    for (key <- keys.init if node != null) {
       node = node.get(key) match {
         case next: JMap[_, _] => next.asInstanceOf[JMap[String, Object]]
-        case _ =>
+        case null =>
           val next = new LinkedHashMap[String, Object]()
           node.put(key, next)
           next
+        case _ => null
       }
     }
-    node.put(keys.last, value)
+    if (node != null) node.put(keys.last, value)
   }
 
   private def remove(map: JMap[String, Object], at: String): Unit = {

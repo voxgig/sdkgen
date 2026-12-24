@@ -174,11 +174,13 @@ module ProjectNameUtilities
     path.split(".").reverse.reduce(value) { |inner, key| "{ #{key}: #{inner} }" }
   end
 
-  # Sets a value at a path, making the maps on the way.
+  # Sets a value at a path, making the maps absent on the way. A value on the
+  # way that is not a map is left for validation to refuse.
   def self.place(node, path, value)
     keys = path.split(".")
     keys[0...-1].each do |key|
-      node[key] = {} unless node[key].is_a?(Hash)
+      node[key] = {} if node[key].nil?
+      return unless node[key].is_a?(Hash)
       node = node[key]
     end
     node[keys[-1]] = value

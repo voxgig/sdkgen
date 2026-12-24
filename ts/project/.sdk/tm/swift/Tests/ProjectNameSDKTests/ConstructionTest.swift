@@ -443,6 +443,55 @@ final class ConstructionTest: XCTestCase {
     }
   }
 
+  // Each map an option with a default sits in: an empty one is filled, and a
+  // value of another kind is refused, never replaced by the defaults. So is one
+  // in place of the feature map that test mode switches the mock on in.
+  func testRefusesAValueGivenWhereAnOptionTakesAMap() throws {
+    let typed = OPTION_ENTRIES.filter { $0.active && !$0.dflt.isNoval }
+    var maps: [String] = []
+    for entry in typed {
+      let keys = entry.path.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+      for n in 1..<keys.count {
+        let prefix = keys[0..<n].joined(separator: ".")
+        if !maps.contains(prefix) {
+          maps.append(prefix)
+        }
+      }
+    }
+    maps.sort()
+    XCTAssertFalse(maps.isEmpty, "this SDK's table has no option with a default inside a map")
+
+    for path in maps {
+      let given = placed(SdkRunner.pathOf("base"), .string(base))
+      SdkRunner.place(given, path, .map(VMap()))
+      SdkRunner.place(given, SdkRunner.pathOf("auth.active"), .bool(false))
+      let made = try ProjectNameSDK(given).options()
+      for entry in typed where entry.path.hasPrefix(path + ".") {
+        XCTAssertEqual(entry.dflt, optionWalk(.map(made), entry.path), entry.path)
+      }
+    }
+
+    var cases: [(String, VMap)] = []
+    for path in maps {
+      for value in [Value.int(123), Value.string("x")] {
+        cases.append((path, placed(path, value)))
+      }
+    }
+    for path in [SdkRunner.pathOf("feature"), SdkRunner.pathOf("feature.test")] {
+      let given = placed(path, .int(5))
+      SdkRunner.place(given, SdkRunner.pathOf("test.active"), .bool(true))
+      cases.append((path, given))
+    }
+    for (path, given) in cases {
+      guard let err = refusal(given) as? ProjectNameError else {
+        XCTFail(path + ": a client was made")
+        continue
+      }
+      XCTAssertEqual("options_invalid", err.code, path + ": " + err.message)
+    }
+    print("construction: refused \(cases.count) value(s) given where a map is expected")
+  }
+
   // The credential a caller sets at the options a scheme binds goes out as the
   // scheme places it, for each scheme that places one where the primary does;
   // with auth switched off, none goes out.

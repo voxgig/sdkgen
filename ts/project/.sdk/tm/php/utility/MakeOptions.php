@@ -617,7 +617,8 @@ class ProjectNameMakeOptions
         return ProjectNameOption::present($node, $path);
     }
 
-    // Sets a value at a path, making the maps on the way.
+    // Sets a value at a path, making the maps absent on the way. A value on the
+    // way that is not a map is left for validation to refuse.
     private static function place(mixed &$node, string $path, mixed $value): void
     {
         $keys = explode('.', $path);
@@ -627,8 +628,11 @@ class ProjectNameMakeOptions
             if (!is_array($at)) {
                 $at = [];
             }
-            if (!is_array($at[$key] ?? null)) {
-                $at[$key] = [];
+            $next = $at[$key] ?? null;
+            if (null === $next || $next instanceof \stdClass) {
+                $at[$key] = (array)($next ?? []);
+            } elseif (!is_array($next) || ([] !== $next && array_is_list($next))) {
+                return;
             }
             $at = &$at[$key];
         }

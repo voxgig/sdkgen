@@ -562,6 +562,42 @@ test('construction: a list replaces its default whole', () => {
 })
 
 
+// Each map an option with a default sits in: an empty one is filled, and a
+// value of another kind is refused, never replaced by the defaults. So is one
+// in place of the feature map that test mode switches the mock on in.
+test('construction: refuses a value given where an option takes a map', () => {
+  const typed = ENTRIES.filter((e) => e.active && undefined !== e.default)
+  const maps = [...new Set(typed.flatMap((e) => e.path.split('.').slice(0, -1)
+    .map((_key, i, keys) => keys.slice(0, i + 1).join('.'))))].sort()
+  ok(0 < maps.length, "this SDK's table has no option with a default inside a map")
+
+  for (const path of maps) {
+    const given = placed(path, {})
+    place(given, pathOf('auth.active'), false)
+    const out = made(given)
+    for (const entry of typed.filter((e) => e.path.startsWith(path + '.'))) {
+      deepStrictEqual(walk(out, entry.path), entry.default, entry.path)
+    }
+  }
+
+  const testmode = (opts: any) => {
+    place(opts, OPTION['test.active'].path, true)
+    return opts
+  }
+  const cases = [
+    ...maps.flatMap((path) => [123, 'x'].map((value) => placed(path, value))),
+    ...[OPTION.feature.path, pathOf('feature.test')].map((path) => testmode(placed(path, 5))),
+  ]
+  for (const opts of cases) {
+    throws(() => made(opts), (err: any) => {
+      strictEqual(err.code, 'options_invalid', JSON.stringify(opts) + ': ' + err.message)
+      return true
+    })
+  }
+  console.log('construction: refused ' + cases.length + ' value(s) given where a map is expected')
+})
+
+
 // A caller's `__proto__` key is a key of its map, whether a default lies
 // beneath it or not, and writes onto no prototype.
 test('construction: a __proto__ key writes onto no prototype', () => {

@@ -40,16 +40,18 @@
 (defn- opt-read [m id]
   (walk m (or (:path (OPTION id)) id)))
 
-;; Sets a value at a path, making the maps on the way.
+;; Sets a value at a path, making the maps absent on the way. A value on the
+;; way that is not a map is left for validation to refuse.
 (defn- place! [^java.util.Map m path v]
   (let [keys (str/split path #"\.")]
     (loop [^java.util.Map node m ks (butlast keys)]
       (if (empty? ks)
         (.put node (last keys) v)
         (let [child (.get node (first ks))]
-          (if (instance? java.util.Map child)
-            (recur child (rest ks))
-            (let [made (vs/jm)] (.put node (first ks) made) (recur made (rest ks)))))))))
+          (cond
+            (instance? java.util.Map child) (recur child (rest ks))
+            (nil? child) (let [made (vs/jm)] (.put node (first ks) made) (recur made (rest ks)))
+            :else nil))))))
 
 (defn- drop! [m path]
   (let [keys (str/split path #"\.")
