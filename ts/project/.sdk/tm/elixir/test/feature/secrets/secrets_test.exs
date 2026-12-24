@@ -2030,9 +2030,16 @@ defmodule ProjectName.SecretsTest do
           withchain = named(set)
           S.setprop(withchain, "feature", envchain())
           chained = signed_by(set, header, withchain)
+          # With the exchange on, the set has no scheme to place a bought token:
+          # it buys none, and its request goes out signed as before.
+          exchanging = named(set, [{id, "SIGNID01"}, {secret, "SIGNSECRET01"}])
+          S.setprop(exchanging, "refresh", "REFRESH01")
+          S.setprop(exchanging, "feature", secrets([{"exchange", S.jm(["active", true])}]))
+          exchanged = signed_by(set, header, exchanging)
 
           assert is_binary(given) and given != "", "the signer signed nothing with its key given"
           assert chained == given
+          assert exchanged == given, "with the exchange on, the signing set did not sign as without it"
           seen(1, 2)
           seen(4, 1)
         after

@@ -341,8 +341,9 @@ pub const SecretsFeature = struct {
         st.refreshname = if (refreshid) |id| (if (st.lone and 0 < named.len) named else id) else st.secretname;
         st.cache = sup.fopt_bool(options, "cache", true);
 
+        // A set with no scheme to place a bought token buys none.
         const xopts = sup.fopt_map(options, "exchange");
-        if (sup.fopt_bool(xopts, "active", false)) {
+        if (target != null and sup.fopt_bool(xopts, "active", false)) {
             var statuses: std.ArrayList(i64) = .empty;
             const raw = sup.fopt_list(xopts, "statuses");
             if (raw == .array) {
