@@ -820,7 +820,7 @@ public static class TestRunner
         return opts;
     }
 
-    private static string SettingPath(string id) =>
+    public static string SettingPath(string id) =>
         SdkOption.OPTION[id] is { } entry ? entry.Home ?? entry.Path : id;
 
     // A value at a dotted path, merged with a map already there unless it replaces it.

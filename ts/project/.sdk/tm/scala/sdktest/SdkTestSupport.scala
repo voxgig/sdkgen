@@ -191,7 +191,7 @@ object SdkTestSupport {
     opts
   }
 
-  private def settingPath(id: String): String = OptionUtility.OPTION.get(id) match {
+  def settingPath(id: String): String = OptionUtility.OPTION.get(id) match {
     case null => id
     case entry => if (entry.home != null) entry.home else entry.path
   }

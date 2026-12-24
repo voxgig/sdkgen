@@ -648,7 +648,7 @@ object RunnerSupport {
     return opts
   }
 
-  private fun settingPath(id: String): String = Option.OPTION[id]?.let { it.home ?: it.path } ?: id
+  fun settingPath(id: String): String = Option.OPTION[id]?.let { it.home ?: it.path } ?: id
 
   // A value at a dotted path, merged with a map already there unless it replaces it.
   fun place(node: MutableMap<String, Any?>, path: String, value: Any?, replace: Boolean = false) {

@@ -276,7 +276,7 @@ enum SdkRunner {
     return opts
   }
 
-  private static func settingPath(_ id: String) -> String {
+  static func settingPath(_ id: String) -> String {
     guard let entry = OPTION[id] else { return id }
     return entry.home ?? entry.path
   }
