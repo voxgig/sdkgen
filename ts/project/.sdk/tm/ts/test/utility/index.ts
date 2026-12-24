@@ -279,11 +279,12 @@ function walk(node: any, path: string): any {
 }
 
 // The set a client of these options (at their paths) uses, and the scheme of
-// a set of one. A set is chosen by the values its records hold too.
+// a set of one. A set is chosen by the values its schemes' slots hold too.
 function setOf(opts: any = {}): any {
   const scope: any = {}
-  for (const id of ['auth.active', 'auth.scheme', 'server.name', 'base',
-    ...Object.keys(OPTION).filter((id) => 'credential' === (OPTION as any)[id].group)]) {
+  const slots: string[] = ((config as any).sets || []).flatMap((set: any) =>
+    set.scheme.flatMap((s: any) => Object.values(s.slot || {})))
+  for (const id of new Set(['auth.active', 'auth.scheme', 'server.name', 'base', ...slots])) {
     const val = walk(opts, pathOf(id))
     if (undefined !== val) place(scope, pathOf(id), val)
   }
