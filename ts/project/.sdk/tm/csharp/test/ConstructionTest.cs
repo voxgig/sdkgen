@@ -1222,6 +1222,126 @@ public class ConstructionTest
             " set(s) of several schemes");
     }
 
+    // What one request of a client of these options carried.
+    private static (string Url, Dictionary<string, string> Headers) SentWith(Dictionary<string, object?> options)
+    {
+        var seen = new List<(string Url, Dictionary<string, string> Headers)>();
+        var fetcher = (Context _, string fullurl, Dictionary<string, object?> fetchdef) =>
+        {
+            var headers = new Dictionary<string, string>();
+            if (fetchdef.GetValueOrDefault("headers") is Dictionary<string, object?> given)
+            {
+                foreach (var header in given)
+                {
+                    headers[header.Key.ToLowerInvariant()] = Convert.ToString(header.Value) ?? "";
+                }
+            }
+            seen.Add((fullurl, headers));
+            return (object?)Answered();
+        };
+        var opts = new Dictionary<string, object?>(options)
+        {
+            ["base"] = KeylessBase,
+            ["utility"] = new Dictionary<string, object?> { ["fetcher"] = fetcher },
+        };
+        var res = new ProjectNameSDK(TestRunner.AtPath(opts))
+            .Direct(new Dictionary<string, object?> { ["path"] = "/probe", ["method"] = "GET" });
+        Assert.True(Equals(res.GetValueOrDefault("ok"), true), "the request failed: " + res.GetValueOrDefault("err"));
+        return seen[0];
+    }
+
+    // What one request carries under a scheme, where that scheme places it.
+    private static string? Carried((string Url, Dictionary<string, string> Headers) wire,
+        Dictionary<string, object?> scheme)
+    {
+        var name = StructUtils.GetProp(scheme.GetValueOrDefault("auth"), "name") as string ?? "Authorization";
+        var found = new List<string>();
+        if ("query" == Where(scheme))
+        {
+            var at = wire.Url.IndexOf('?');
+            foreach (var pair in at < 0 ? Array.Empty<string>() : wire.Url.Substring(at + 1).Split('&'))
+            {
+                var parts = pair.Split('=', 2);
+                if (name == Uri.UnescapeDataString(parts[0]))
+                {
+                    found.Add(Uri.UnescapeDataString(1 < parts.Length ? parts[1] : ""));
+                }
+            }
+        }
+        else if ("cookie" == Where(scheme))
+        {
+            foreach (var piece in (wire.Headers.GetValueOrDefault("cookie") ?? "").Split(';'))
+            {
+                var parts = piece.Trim().Split('=', 2);
+                if (name == parts[0])
+                {
+                    found.Add(1 < parts.Length ? parts[1] : "");
+                }
+            }
+        }
+        else if (wire.Headers.TryGetValue(name.ToLowerInvariant(), out var value))
+        {
+            found.Add(value);
+        }
+        return 0 == found.Count ? null : string.Join(", ", found);
+    }
+
+    private static string Formed(Dictionary<string, object?> scheme, string value)
+    {
+        var prefix = "header" == Where(scheme) &&
+            StructUtils.GetProp(scheme.GetValueOrDefault("auth"), "prefix") is string given ? given : "";
+        return "" == prefix ? value : prefix + " " + value;
+    }
+
+    // With no feature placing it, each scheme of a set of several sends its own
+    // options where the API declares it, whether the set is named or chosen by
+    // its values.
+    [Fact]
+    public void ASetOfSeveralSchemesPlacesEachCredentialWhereItsSchemeDeclaresIt()
+    {
+        var several = Sets.Where(s => 1 < SchemesOf(s).Count &&
+            SchemesOf(s).All(x => new[] { "apikey", "bearer", "basic" }.Contains(KindOf(x)))).ToList();
+        if (0 == several.Count)
+        {
+            Console.WriteLine("SKIP ASetOfSeveralSchemesPlacesEachCredentialWhereItsSchemeDeclaresIt: " +
+                "this SDK declares no set of several schemes that each place a credential");
+            return;
+        }
+        var count = 0;
+        foreach (var set in several)
+        {
+            var schemes = SchemesOf(set);
+            var own = schemes.Select((_, i) => new[] { "ZZSET" + i + "A", "ZZSET" + i + "B" }).ToList();
+            var keys = new Dictionary<string, object?>();
+            for (var i = 0; i < schemes.Count; i++)
+            {
+                var second = "basic" == KindOf(schemes[i]) ? own[i][1] : null;
+                foreach (var kv in TestRunner.Credential(own[i][0], second, schemes[i]))
+                {
+                    keys[kv.Key] = kv.Value;
+                }
+            }
+            var ways = new List<Dictionary<string, object?>> { With(keys, ("auth", SchemeNamed(NameOf(set)))) };
+            if (NameOf(set) == ChosenSet(keys) as string) ways.Add(keys);
+            foreach (var options in ways)
+            {
+                var wire = SentWith(Quietly(options));
+                var seen = wire.Url + " " + string.Join(", ", wire.Headers.Select(h => h.Key + "=" + h.Value));
+                for (var i = 0; i < schemes.Count; i++)
+                {
+                    var value = "basic" == KindOf(schemes[i])
+                        ? Convert.ToBase64String(Encoding.UTF8.GetBytes(own[i][0] + ":" + own[i][1])) : own[i][0];
+                    var got = Carried(wire, schemes[i]);
+                    Assert.True(Formed(schemes[i], value) == got,
+                        NameOf(set) + ": " + NameOf(schemes[i]) + ": sent " + (got ?? "none") + ": " + seen);
+                    count++;
+                }
+            }
+        }
+        Console.WriteLine("sets: placed " + count + " credential(s) of " + several.Count +
+            " set(s) of several schemes, each where its scheme declares it");
+    }
+
     // A set whose scheme needs a feature that is off, the signer or the secrets
     // feature that buys a token the caller does not hold, constructs where the
     // project does not require its credential, and an unauthorized answer names it.
