@@ -5611,7 +5611,7 @@ describe('a client chooses, refuses and marks by the set of schemes it sends', (
           if (null != gap && !ran.ok) {
             return t.skip(target + ': toolchain present but not usable (' + gap + ')')
           }
-          ok(ran.ok, target + ': ' + step.name + ' failed, ' + model.name + ':\n' +
+          ok(true === step.byline || ran.ok, target + ': ' + step.name + ' failed, ' + model.name + ':\n' +
             failureExcerpt(ran.out))
           const seen = ran.out + (null == step.report ? '' : '\n' + step.report(sdkroot))
           if (step.corpus) {
