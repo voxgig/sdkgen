@@ -814,17 +814,20 @@ public static class AuthProbe
             {
                 var options = (Dictionary<string, object?>)s["options"]!;
                 options.TryGetValue("apikey", out var apikey);
-                // Construct with a valid key. A client's options are fixed at construction, so the
-                // raw missing/null values reach prepareAuth through a context with no option table.
-                var client = new DemoSDK(new(options)
-                    { ["apikey"] = apikey is string key && "" != key ? key : "PROBE-KEY" });
+                var keyed = SdkOption.OPTION["apikey"] is { Active: true };
+                // Construct with a valid key where the SDK takes one. A client's options are fixed at
+                // construction, so the raw missing/null values reach prepareAuth through a context with
+                // no option table.
+                var client = new DemoSDK(keyed
+                    ? new(options) { ["apikey"] = apikey is string key && "" != key ? key : "PROBE-KEY" }
+                    : new(options));
                 var ctx = new Context(new()
                 {
                     ["client"] = client, ["spec"] = spec, ["point"] = c.GetValueOrDefault("point"),
                     ["reqmatch"] = s.GetValueOrDefault("reqmatch"), ["reqdata"] = s.GetValueOrDefault("reqdata"),
                     ["options"] = options,
                 }, client.GetRootCtx()) { Optable = null };
-                if (!Equals(SdkOption.Option(ctx, SdkOption.OPTION["apikey"]), apikey))
+                if (keyed && !Equals(SdkOption.Option(ctx, SdkOption.OPTION["apikey"]), apikey))
                     throw new Exception("API key fixture was not applied: " + c["name"]);
                 var utility = client.GetUtility();
                 var secret = s.GetValueOrDefault("secret") as List<object?>;

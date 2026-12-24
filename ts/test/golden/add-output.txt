@@ -465,7 +465,7 @@ src/cmp/csharp/Language_csharp.ts 40846cd7b35c
 src/cmp/csharp/MainEntity_csharp.ts 1c24807ab2fe
 src/cmp/csharp/Main_csharp.ts 92c6b709e0bb
 src/cmp/csharp/Package_csharp.ts e8b06b1a6758
-src/cmp/csharp/PrepareAuth_csharp.ts 0de1baab41f7
+src/cmp/csharp/PrepareAuth_csharp.ts 67a1fdb8c634
 src/cmp/csharp/ReadmeEntity_csharp.ts b5387459e013
 src/cmp/csharp/ReadmeExamplesTest_csharp.ts e2beaa8aad0a
 src/cmp/csharp/ReadmeExplanation_csharp.ts abb62895ddb9
@@ -530,7 +530,7 @@ tm/csharp/test/OmniResolver.cs 07f5271e4631
 tm/csharp/test/OmniSmokeTest.cs adbc2519341d
 tm/csharp/test/PipelineTest.cs 5417a46bbeb9
 tm/csharp/test/PrimaryUtilityTest.cs 0a2a5de73353
-tm/csharp/test/Runner.cs 4dd0d9e24a9f
+tm/csharp/test/Runner.cs b7942c7d5c91
 tm/csharp/test/SharedConfigTest.cs 679dba883350
 tm/csharp/test/StructUtilityTest.cs 9defb6992ef5
 tm/csharp/test/sdk-test-control.json 1368770ffc61
@@ -547,7 +547,7 @@ tm/csharp/utility/Graphql.cs 6b8bdb457f11
 tm/csharp/utility/MakeContext.cs d3279f4ed96d
 tm/csharp/utility/MakeError.cs fa4b230a859c
 tm/csharp/utility/MakeFetchDef.cs 24bb02a4ed76
-tm/csharp/utility/MakeOptions.cs 8cc414b3b185
+tm/csharp/utility/MakeOptions.cs 0028b1506b2f
 tm/csharp/utility/MakePoint.cs ec59cd85c1ff
 tm/csharp/utility/MakeRequest.cs 5dfabedb56d0
 tm/csharp/utility/MakeResponse.cs 86cf8db8ebd2

@@ -803,8 +803,8 @@ public static class TestRunner
         return null == head ? Renamed(name, ToPath) : ByName[head].Path + name.Substring(head.Length);
     }
 
-    // The options that give a scheme, the first by default, a credential, at
-    // their ids: its first slot takes value, its second second.
+    // The options that give a scheme, the first by default, a credential, where
+    // a test sets them: its first slot takes value, its second second.
     public static Dictionary<string, object?> Credential(object? value, object? second = null, object? scheme = null)
     {
         var opts = new Dictionary<string, object?>();
@@ -814,11 +814,14 @@ public static class TestRunner
             var val = 0 == i ? value : 1 == i ? second : null;
             if (null != val)
             {
-                Place(opts, ids[i], val);
+                Place(opts, SettingPath(ids[i]), val);
             }
         }
         return opts;
     }
+
+    private static string SettingPath(string id) =>
+        SdkOption.OPTION[id] is { } entry ? entry.Home ?? entry.Path : id;
 
     // A value at a dotted path, merged with a map already there unless it replaces it.
     public static void Place(Dictionary<string, object?> node, string path, object? value, bool replace = false)

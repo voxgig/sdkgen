@@ -4,7 +4,7 @@
 //
 // The contract under test: the credential OPTION the client's scheme binds
 // keeps its exact meaning and always wins, because SecretsFeature places it
-// FIRST in the provider chain (a `memory` store named `options`) -
+// FIRST in the provider chain (a provider named `options`) -
 // explicit-beats-lookup falls out of sekreto's first-hit rule rather than
 // from special-case logic.
 // With the feature inactive nothing changes at all. With it active and the
@@ -2932,10 +2932,21 @@ public class SecretsFeatureTest
         return opts;
     }
 
+    // The kinds of scheme that send a key as given, and those that buy a token.
+    private static readonly string[] RawKinds = { "apikey", "bearer" };
+    private static readonly string[] Buying = { "client", "refresh" };
+
+    // A field of a form-encoded body.
+    private static string? FormField(string body, string field) =>
+        body.Split('&').Select(pair => pair.Split('=', 2))
+            .Where(kv => field == Uri.UnescapeDataString(kv[0].Replace('+', ' ')))
+            .Select(kv => Uri.UnescapeDataString((1 < kv.Length ? kv[1] : "").Replace('+', ' ')))
+            .FirstOrDefault();
+
     // What the set cases saw, for the lines the lanes read.
     private sealed class SetsSeen
     {
-        public int Records, Several, Basic, Signing, First, Refresh, Credname;
+        public int Records, Several, Basic, Signing, First, Refresh, Credname, Given, Scope, Again;
     }
 
     // xunit 2 has neither a runtime skip nor an after-all hook whose output the
@@ -2952,11 +2963,17 @@ public class SecretsFeatureTest
         TheSignerAsksTheChainForItsKeyByEachRecordsId(seen);
         AClientSchemeSpendsTheCallersTokenFirstThenBuysWithItsDeclaredExchange(seen);
         ARefreshSchemeAsksTheChainForItsRefreshTokenByThatRecordsId(seen);
+        EachValueGivenInCodeReachesItsOwnSchemeWhereTwoRecordsMeetAsEnvironmentNames(seen);
+        EachClientSchemeAsksForItsTokenWithTheScopeItsOwnExchangeDeclares(seen);
+        ASetTheChainResolvesInPartIsAskedAgainOnTheNextRequest(seen);
         Console.WriteLine("secrets: sets asked the chain for " + seen.Records + " record(s) of " + seen.Several +
             " set(s) of several schemes, " + seen.Basic + " Basic set(s) and " + seen.Signing +
             " signing set(s), and spent the caller's token first in " + seen.First + " client set(s)");
         Console.WriteLine("secrets: refresh sets asked the chain for the refresh token by its own id in " +
             seen.Refresh + " set(s), and by the credential's name where that held none in " + seen.Credname);
+        Console.WriteLine("secrets: " + seen.Given + " value(s) given in code reached their own scheme, " +
+            seen.Scope + " token request(s) carried their scheme's scope, and " + seen.Again +
+            " set(s) resolved in part were asked again");
     }
 
     private static void SetSkip(string why, [System.Runtime.CompilerServices.CallerMemberName] string test = "")
@@ -2966,8 +2983,10 @@ public class SecretsFeatureTest
 
     private static void EachRecordOfASetOfSeveralSchemesIsAskedOfTheChainByItsOwnId(SetsSeen seen)
     {
+        // Records that meet as environment names are one variable there.
         var set = Sets.FirstOrDefault(s => 1 < SchemesOf(s).Count &&
-            SchemesOf(s).All(x => "apikey" == KindOf(x) || "bearer" == KindOf(x)));
+            SchemesOf(s).All(x => RawKinds.Contains(KindOf(x))) &&
+            TestRunner.SetIds(s).Select(EnvOf).Distinct().Count() == TestRunner.SetIds(s).Count);
         if (null == set)
         {
             SetSkip("no set of this SDK sends several schemes that each place a key");
@@ -3254,6 +3273,129 @@ public class SecretsFeatureTest
         {
             Environment.SetEnvironmentVariable(refreshname, null);
             Environment.SetEnvironmentVariable(tokenname, null);
+        }
+    }
+
+    // The values reach the wire through what the chain resolved, which the
+    // transport places; prepare shows the options as given.
+    private static void EachValueGivenInCodeReachesItsOwnSchemeWhereTwoRecordsMeetAsEnvironmentNames(SetsSeen seen)
+    {
+        var set = Sets.FirstOrDefault(s => 1 < SchemesOf(s).Count &&
+            SchemesOf(s).All(x => RawKinds.Contains(KindOf(x))) &&
+            TestRunner.SetIds(s).Select(EnvOf).Distinct().Count() < TestRunner.SetIds(s).Count);
+        if (null == set)
+        {
+            SetSkip("no set of this SDK sends two keys whose records meet as environment names");
+            return;
+        }
+        var ids = TestRunner.SetIds(set);
+        var opts = HoldingIds(ids.Select((id, i) => ((string?)id, "GIVEN0" + i)).ToArray());
+        opts["auth"] = new Dictionary<string, object?> { ["scheme"] = NameOf(set) };
+        opts["feature"] = new Dictionary<string, object?>
+        {
+            ["secrets"] = new Dictionary<string, object?>
+            {
+                ["active"] = true,
+                ["providers"] = new List<object?>(),
+            },
+        };
+        var w = new Wire();
+        var res = SecretsClient(w, opts, false).Direct(new Dictionary<string, object?> { ["path"] = "/probe" });
+
+        Assert.True(Equals(res["ok"], true), ErrMessage(res));
+        foreach (var scheme in SchemesOf(set))
+        {
+            Assert.True(Formed(scheme, "GIVEN0" + ids.IndexOf(TestRunner.SlotIds(scheme)[0])) ==
+                Carried(w.Api()[0], scheme), NameOf(scheme) + ": " + w.Report());
+        }
+        seen.Given += ids.Count;
+    }
+
+    private static void EachClientSchemeAsksForItsTokenWithTheScopeItsOwnExchangeDeclares(SetsSeen seen)
+    {
+        var sets = Sets.Where(s => SchemesOf(s) is { Count: 1 } one && "client" == KindOf(one[0]) &&
+            StructUtils.GetPath(one[0], StructUtils.Jt("exchange", "scope")) is string scope && "" != scope).ToList();
+        if (0 == sets.Count)
+        {
+            SetSkip("no set of this SDK sends a client scheme whose exchange declares a scope");
+            return;
+        }
+        foreach (var set in sets)
+        {
+            var scheme = SchemesOf(set)[0];
+            var exchange = (Dictionary<string, object?>)scheme["exchange"]!;
+            var w = new Wire { TokenPath = TokenPathOf(exchange) };
+            var opts = HoldingIds((SlotOf(scheme, "id"), "CLIENT01"), (SlotOf(scheme, "secret"), "SECRET01"));
+            opts["base"] = "http://grant.test/api";
+            opts["auth"] = new Dictionary<string, object?> { ["scheme"] = NameOf(set) };
+            opts["feature"] = new Dictionary<string, object?>
+            {
+                ["secrets"] = new Dictionary<string, object?>
+                {
+                    ["active"] = true,
+                    ["providers"] = new List<object?>(),
+                    ["exchange"] = new Dictionary<string, object?> { ["active"] = true },
+                },
+            };
+            var res = SecretsClient(w, opts, false).Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
+
+            Assert.True(Equals(res["ok"], true), NameOf(set) + ": " + ErrMessage(res));
+            var bought = w.Token();
+            Assert.True(1 == bought.Count, NameOf(set) + ": expected one purchase: " + w.Report());
+            Assert.True(exchange["scope"] as string == FormField(bought[0].Body, "scope"),
+                NameOf(set) + ": " + bought[0].Body);
+            seen.Scope++;
+        }
+    }
+
+    private static void ASetTheChainResolvesInPartIsAskedAgainOnTheNextRequest(SetsSeen seen)
+    {
+        var sets = Sets.Where(s => 2 == SchemesOf(s).Count &&
+            SchemesOf(s).Any(x => Buying.Contains(KindOf(x)) &&
+                x.GetValueOrDefault("exchange") is Dictionary<string, object?>) &&
+            SchemesOf(s).Any(x => RawKinds.Contains(KindOf(x)))).ToList();
+        if (0 == sets.Count)
+        {
+            SetSkip("no set of this SDK sends a key beside a scheme that buys its token");
+            return;
+        }
+        foreach (var set in sets)
+        {
+            var buyer = SchemesOf(set).First(x => Buying.Contains(KindOf(x)));
+            var key = SchemesOf(set).First(x => RawKinds.Contains(KindOf(x)));
+            var keyenv = EnvOf(TestRunner.SlotIds(key)[0]);
+            var opts = "client" == KindOf(buyer)
+                ? HoldingIds((SlotOf(buyer, "id"), "CLIENT01"), (SlotOf(buyer, "secret"), "SECRET01"))
+                : HoldingIds((SlotOf(buyer, "refresh"), "REFRESH01"));
+            opts["base"] = "http://grant.test/api";
+            opts["auth"] = new Dictionary<string, object?> { ["scheme"] = NameOf(set) };
+            opts["feature"] = SecretsOpts(new Dictionary<string, object?>
+            {
+                ["exchange"] = new Dictionary<string, object?> { ["active"] = true },
+            });
+            var w = new Wire { TokenPath = TokenPathOf((Dictionary<string, object?>)buyer["exchange"]!) };
+            Environment.SetEnvironmentVariable(keyenv, null);
+            try
+            {
+                var client = SecretsClient(w, opts, false);
+                var first = client.Direct(new Dictionary<string, object?> { ["path"] = "/one" });
+                Environment.SetEnvironmentVariable(keyenv, "LATEKEY01");
+                var second = client.Direct(new Dictionary<string, object?> { ["path"] = "/two" });
+
+                Assert.True(Equals(first["ok"], true), NameOf(set) + ": " + ErrMessage(first));
+                Assert.True(Equals(second["ok"], true), NameOf(set) + ": " + ErrMessage(second));
+                var api = w.Api();
+                Assert.True(2 == api.Count, NameOf(set) + ": expected two requests: " + w.Report());
+                Assert.True(null == Carried(api[0], key), NameOf(set) + ": " + w.Report());
+                Assert.True(Formed(key, "LATEKEY01") == Carried(api[1], key),
+                    NameOf(set) + ": the second request: " + w.Report());
+                Assert.True(Formed(buyer, "ACCESS01") == Carried(api[1], buyer), NameOf(set) + ": " + w.Report());
+                seen.Again++;
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(keyenv, null);
+            }
         }
     }
 }
