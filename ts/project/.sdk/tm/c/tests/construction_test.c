@@ -463,35 +463,6 @@ static voxgig_value* bound_fetch(void* ud, voxgig_value* args) {
     "json", json_thunk(v_map()));
 }
 
-// What went out last under the scheme's name: a header's value, its name in
-// any case, or a query parameter's, its name exactly. Malloc'd; NULL where none.
-static char* credential_sent(const char* where, const char* name) {
-  if (0 == strcmp(where, "query")) {
-    const char* q = NULL == BOUND_URL ? NULL : strchr(BOUND_URL, '?');
-    size_t n = strlen(name);
-    while (NULL != q) {
-      q++;
-      if (0 == strncmp(q, name, n) && '=' == q[n]) {
-        const char* end = strchr(q + n + 1, '&');
-        size_t len = NULL == end ? strlen(q + n + 1) : (size_t)(end - (q + n + 1));
-        char* out = (char*)malloc(len + 1);
-        memcpy(out, q + n + 1, len);
-        out[len] = '\0';
-        return out;
-      }
-      q = strchr(q, '&');
-    }
-    return NULL;
-  }
-  voxgig_map* hm = v_is_map(BOUND_HEADERS) ? voxgig_as_map(BOUND_HEADERS) : NULL;
-  for (size_t i = 0; NULL != hm && i < hm->len; i++) {
-    if (0 == strcasecmp(hm->entries[i].key, name) && voxgig_is_string(hm->entries[i].value)) {
-      return strdup(voxgig_as_string(hm->entries[i].value));
-    }
-  }
-  return NULL;
-}
-
 // What one request of a client of these options carried: its URL and every
 // header. Malloc'd; NULL where the client was not made or the request failed.
 static char* sent_with(voxgig_value* options, const char* label) {
