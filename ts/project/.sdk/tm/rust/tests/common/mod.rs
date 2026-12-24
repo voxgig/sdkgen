@@ -794,10 +794,15 @@ pub fn credential(value: Value, second: Value, scheme: Option<&Value>) -> Value 
             _ => Value::Noval,
         };
         if !val.is_noval() {
-            place(&opts, id, val, false);
+            place(&opts, &setting_path(id), val, false);
         }
     }
     opts
+}
+
+fn setting_path(id: &str) -> String {
+    let entry = OPTION.iter().find(|entry| id == entry.id);
+    entry.map_or_else(|| id.to_string(), |entry| entry.home.unwrap_or(entry.path).to_string())
 }
 
 /// The options giving the first set's credential slot `value`.

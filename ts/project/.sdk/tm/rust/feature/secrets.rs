@@ -25,7 +25,7 @@ use crate::utility::voxgigstruct::{JsonFlags, Value};
 
 use self::plugin::value::Value as PluginValue;
 use self::sekreto::{
-    envkey, specof, Answer, Options, Provider, ProviderSpec, Refuse, Sekreto, SekretoError,
+    specof, Answer, Options, Provider, ProviderSpec, Refuse, Sekreto, SekretoError,
 };
 
 // Every refusal this feature raises carries the same error code, so a
@@ -173,6 +173,20 @@ impl Provider for FuncProvider {
 
     fn describe(&self) -> String {
         "custom".to_string()
+    }
+}
+
+struct GivenProvider {
+    values: BTreeMap<String, String>,
+}
+
+impl Provider for GivenProvider {
+    fn lookup(&self, name: &str) -> Answer<Option<String>> {
+        Ok(self.values.get(name).cloned())
+    }
+
+    fn describe(&self) -> String {
+        "options".to_string()
     }
 }
 
@@ -362,14 +376,8 @@ impl Feature for SecretsFeature {
                 return;
             }
             register(&state.cleancfg, &value);
-            if name.is_empty() {
-                return;
-            }
-            match envkey(name, "") {
-                Ok(key) => {
-                    values.insert(key, value);
-                }
-                Err(err) => state.initerr = Some(format!("{}", err)),
+            if !name.is_empty() {
+                values.insert(name.to_string(), value);
             }
         };
         let value = |id: Option<String>| match id {
@@ -439,9 +447,7 @@ impl Feature for SecretsFeature {
 
         if !values.is_empty() {
             specs.push(ProviderSpec {
-                kind: "memory".to_string(),
-                name: "options".to_string(),
-                values,
+                provider: Some(Rc::new(GivenProvider { values })),
                 ..Default::default()
             });
         }
@@ -655,7 +661,7 @@ fn resolve_once(state: &Rc<RefCell<SecretsState>>) -> Result<bool, ProjectNameEr
             s.clientid = id;
             s.clientsecret = clientsecret;
         }
-        return hold(state);
+        return Ok(hold(state)? && hit);
     }
 
     if !exchanging {
@@ -679,7 +685,7 @@ fn resolve_once(state: &Rc<RefCell<SecretsState>>) -> Result<bool, ProjectNameEr
     // whether it does.
     state.borrow_mut().refresh = found.unwrap_or_default();
 
-    hold(state)
+    Ok(hold(state)? && hit)
 }
 
 // The chain lookup runs under a mutable borrow (Sekreto::trysecret takes

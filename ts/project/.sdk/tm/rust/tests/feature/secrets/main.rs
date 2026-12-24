@@ -2844,6 +2844,28 @@ fn kind_is(scheme: &Value, kind: &str) -> bool {
     get_str(scheme, "kind").as_deref() == Some(kind)
 }
 
+// The kinds of scheme that send a key as given, and those that buy a token.
+const RAWKINDS: [&str; 2] = ["apikey", "bearer"];
+const BUYING: [&str; 2] = ["client", "refresh"];
+
+fn kind_in(scheme: &Value, kinds: &[&str]) -> bool {
+    kinds.iter().any(|kind| kind_is(scheme, kind))
+}
+
+// Whether each record of a set has an environment name of its own.
+fn env_apart(set: &Value) -> bool {
+    let ids = set_ids(set);
+    ids.iter().map(|id| env_of(id)).collect::<std::collections::BTreeSet<String>>().len() == ids.len()
+}
+
+// A set of several schemes that each place a key as given.
+fn raw_set(check: &dyn Fn(&Value) -> bool) -> Option<Value> {
+    sets().into_iter().find(|set| {
+        let held = items(set, "scheme");
+        1 < held.len() && held.iter().all(|scheme| kind_in(scheme, &RAWKINDS)) && check(set)
+    })
+}
+
 // The set of one scheme of this kind, where it passes the check.
 fn lone_set(kind: &str, check: &dyn Fn(&Value) -> bool) -> Option<Value> {
     sets().into_iter().find(|set| {
@@ -2940,14 +2962,15 @@ struct SetsSeen {
     first: usize,
     refresh: usize,
     credname: usize,
+    given: usize,
+    scope: usize,
+    again: usize,
 }
 
 // Each record of a set of several schemes is asked of the chain by its own id.
 fn sets_several(seen: &mut SetsSeen) {
-    let Some(set) = sets().into_iter().find(|set| {
-        let held = items(set, "scheme");
-        1 < held.len() && held.iter().all(|scheme| kind_is(scheme, "apikey") || kind_is(scheme, "bearer"))
-    }) else {
+    // Records that meet as environment names are one variable there.
+    let Some(set) = raw_set(&env_apart) else {
         println!("SKIP secrets: no set of this SDK sends several schemes that each place a key");
         return;
     };
@@ -3146,6 +3169,129 @@ fn sets_refresh(seen: &mut SetsSeen) {
     seen.credname += 1;
 }
 
+// Each value given in code reaches its own scheme where records meet as
+// environment names.
+fn sets_given(seen: &mut SetsSeen) {
+    let Some(set) = raw_set(&|set| !env_apart(set)) else {
+        println!("SKIP secrets: no set of this SDK sends two keys whose records meet as environment names");
+        return;
+    };
+    let ids = set_ids(&set);
+    let values: Vec<String> = (0..ids.len()).map(|i| format!("GIVEN0{}", i)).collect();
+    let records: Vec<(String, &str)> = ids.iter().cloned().zip(values.iter().map(String::as_str)).collect();
+    let wire = Wire::new();
+    let fopts = jo(vec![("active", Value::Bool(true)), ("providers", Value::list(vec![]))]);
+    let client = set_sdk(&wire, BASE, &set, holding(&records), fopts)
+        .unwrap_or_else(|err| panic!("no client: {}", err.msg));
+    sent_ok(&client, "/");
+    for scheme in items(&set, "scheme") {
+        let id = slot_ids(&scheme).into_iter().next().unwrap_or_default();
+        let at = ids.iter().position(|held| *held == id).unwrap_or(0);
+        assert_eq!(carried(&wire.api()[0], &scheme), Some(formed(&scheme, &values[at])),
+            "{}: {}", get_str(&scheme, "name").unwrap_or_default(), wire.trace());
+    }
+    seen.given += ids.len();
+}
+
+// One field of a form body, decoded.
+fn form_value(body: &str, key: &str) -> Option<String> {
+    let decode = |text: &str| pct_decode(&text.replace('+', " "));
+    body.split('&').find_map(|pair| {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        (key == decode(name)).then(|| decode(value))
+    })
+}
+
+// Each client scheme asks for its token with the scope its own exchange declares.
+fn sets_scope(seen: &mut SetsSeen) {
+    let found: Vec<Value> = sets().into_iter().filter(|set| {
+        let held = items(set, "scheme");
+        1 == held.len() && kind_is(&held[0], "client")
+            && get_str(&getp(&held[0], "exchange"), "scope").is_some_and(|scope| !scope.is_empty())
+    }).collect();
+    if found.is_empty() {
+        println!("SKIP secrets: no set of this SDK sends a client scheme whose exchange declares a scope");
+        return;
+    }
+    for set in found {
+        let name = get_str(&set, "name").unwrap_or_default();
+        let scheme = items(&set, "scheme")[0].clone();
+        let exchange = getp(&scheme, "exchange");
+        let slot = getp(&scheme, "slot");
+        let slotted = |key: &str| get_str(&slot, key).unwrap_or_default();
+        let wire = Wire::new().tokenpath(&token_path(&exchange), "access_token");
+        let given = holding(&[(slotted("id"), "CLIENT01"), (slotted("secret"), "SECRET01")]);
+        let fopts = jo(vec![
+            ("active", Value::Bool(true)),
+            ("providers", Value::list(vec![])),
+            ("exchange", jo(vec![("active", Value::Bool(true))])),
+        ]);
+        let client = set_sdk(&wire, "http://grant.test/api", &set, given, fopts)
+            .unwrap_or_else(|err| panic!("{}: no client: {}", name, err.msg));
+        sent_ok(&client, "/thing");
+        let bought = wire.token();
+        assert_eq!(bought.len(), 1, "{}: expected one purchase: {}", name, wire.trace());
+        let body = bought[0].body.clone().unwrap_or_default();
+        assert_eq!(form_value(&body, "scope"), get_str(&exchange, "scope"), "{}: {}", name, body);
+        seen.scope += 1;
+    }
+}
+
+// A set the chain resolves in part is asked again on the next request.
+fn sets_again(seen: &mut SetsSeen) {
+    let found: Vec<Value> = sets().into_iter().filter(|set| {
+        let held = items(set, "scheme");
+        2 == held.len()
+            && held.iter().any(|scheme| kind_in(scheme, &BUYING) && matches!(getp(scheme, "exchange"), Value::Map(_)))
+            && held.iter().any(|scheme| kind_in(scheme, &RAWKINDS))
+    }).collect();
+    if found.is_empty() {
+        println!("SKIP secrets: no set of this SDK sends a key beside a scheme that buys its token");
+        return;
+    }
+    for set in found {
+        let name = get_str(&set, "name").unwrap_or_default();
+        let held = items(&set, "scheme");
+        let buyer = held.iter().find(|scheme| kind_in(scheme, &BUYING)).cloned().unwrap_or(Value::Noval);
+        let key = held.iter().find(|scheme| kind_in(scheme, &RAWKINDS)).cloned().unwrap_or(Value::Noval);
+        let keyid = slot_ids(&key).into_iter().next().unwrap_or_default();
+        let slot = getp(&buyer, "slot");
+        let slotted = |key: &str| get_str(&slot, key).unwrap_or_default();
+        let given = if kind_is(&buyer, "client") {
+            holding(&[(slotted("id"), "CLIENT01"), (slotted("secret"), "SECRET01")])
+        } else {
+            holding(&[(slotted("refresh"), "REFRESH01")])
+        };
+        // The environment is the whole process's and these tests run at once,
+        // so a provider over a cell stands in for it.
+        let late: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+        let chain = {
+            let late = late.clone();
+            callable(move |asked| match late.borrow().as_ref() {
+                Some(value) if asked == keyid => Value::str(value),
+                _ => Value::Noval,
+            })
+        };
+        let wire = Wire::new().tokenpath(&token_path(&getp(&buyer, "exchange")), "access_token");
+        let fopts = jo(vec![
+            ("active", Value::Bool(true)),
+            ("providers", Value::list(vec![chain])),
+            ("exchange", jo(vec![("active", Value::Bool(true))])),
+        ]);
+        let client = set_sdk(&wire, "http://grant.test/api", &set, given, fopts)
+            .unwrap_or_else(|err| panic!("{}: no client: {}", name, err.msg));
+        sent_ok(&client, "/one");
+        *late.borrow_mut() = Some("LATEKEY01".to_string());
+        sent_ok(&client, "/two");
+        let api = wire.api();
+        assert_eq!(api.len(), 2, "{}: expected two requests: {}", name, wire.trace());
+        assert_eq!(carried(&api[0], &key), None, "{}", name);
+        assert_eq!(carried(&api[1], &key), Some(formed(&key, "LATEKEY01")), "{}: the second request", name);
+        assert_eq!(carried(&api[1], &buyer), Some(formed(&buyer, "ACCESS01")), "{}", name);
+        seen.again += 1;
+    }
+}
+
 // libtest has no hook after a group of tests, so one test runs the cases of
 // the sets in turn and prints what they saw.
 #[test]
@@ -3160,6 +3306,9 @@ fn secrets_sets() {
     sets_signing(&mut seen);
     sets_client(&mut seen);
     sets_refresh(&mut seen);
+    sets_given(&mut seen);
+    sets_scope(&mut seen);
+    sets_again(&mut seen);
     println!(
         "secrets: sets asked the chain for {} record(s) of {} set(s) of several schemes, {} Basic set(s) and \
          {} signing set(s), and spent the caller's token first in {} client set(s)",
@@ -3169,5 +3318,10 @@ fn secrets_sets() {
         "secrets: refresh sets asked the chain for the refresh token by its own id in {} set(s), and by the \
          credential's name where that held none in {}",
         seen.refresh, seen.credname
+    );
+    println!(
+        "secrets: {} value(s) given in code reached their own scheme, {} token request(s) carried their \
+         scheme's scope, and {} set(s) resolved in part were asked again",
+        seen.given, seen.scope, seen.again
     );
 }
