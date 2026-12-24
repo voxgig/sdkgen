@@ -381,7 +381,7 @@ def _credential(ctx: ${spec.Name}Context, scheme: Any) -> Any:
 
 // Whether a credential went onto this request under the scheme's name, kept on
 // the call's context for the error of a 401 or 403. None where the secrets
-// feature places the credential, later and perhaps on another thread.
+// or station feature places the credential, later and perhaps on another thread.
 function markFn(spec: AuthSpec): string {
   const header = 'header' === spec.where
   return (!header ? '' : `

@@ -320,7 +320,7 @@ static bool mo_require_known_features(voxgig_value* opts, voxgig_value* config,
 }
 
 /* Refused without the credential the API's scheme needs, unless auth is off,
- * the client is in test mode, or the secrets feature supplies it later. */
+ * the client is in test mode, or the secrets or station feature supplies it later. */
 static bool mo_require_credential(voxgig_value* opts, voxgig_value* credential,
     voxgig_value* cleancfg, const char* sdkname, bool exempt, PNError** err) {
   if (exempt || !v_is_list(credential)) return true;

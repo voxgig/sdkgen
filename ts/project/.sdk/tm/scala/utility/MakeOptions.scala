@@ -23,8 +23,8 @@ object MakeOptions {
   private lazy val CLEAN_PATHS: List[String] =
     "clean" :: CLEAN_DEFAULTS.keySet().asScala.toList.map(key => path("clean." + key))
 
-  // The secrets feature supplies the credential at the transport, after the
-  // construction check and the auth step.
+  // The secrets and station features supply the credential at the transport,
+  // after the construction check and the auth step.
   def secretsActive(options: JMap[String, Object]): Boolean = {
     val ctxmap = new LinkedHashMap[String, Object]()
     ctxmap.put("options", options)
@@ -332,7 +332,7 @@ object MakeOptions {
     }
 
     // Refused without the credential the scheme needs, unless auth is off,
-    // the client is in test mode, or the secrets feature supplies it later.
+    // the client is in test mode, or the secrets or station feature supplies it later.
     val credential =
       if (scheme != null && scheme.get("credential").isInstanceOf[JList[?]]) scheme.get("credential")
       else config.get("credential")

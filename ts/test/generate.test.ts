@@ -325,6 +325,16 @@ function loadTsConfig(src: string): any {
 }
 
 
+// The same for a generated js config, which is CommonJS already.
+function loadJsConfig(src: string): any {
+  const mod: any = { exports: {} }
+  const req = () => new Proxy({}, { get: () => class Stub { } })
+  new Function('require', 'module', 'exports', src)(req, mod, mod.exports)
+  ok(null != mod.exports.config, 'generated Config.js exported no config')
+  return mod.exports.config
+}
+
+
 // The components decide the layout, so matching on a path suffix is the stable
 // way to find one generated file.
 function findFile(out: Record<string, string>, suffix: string): string | undefined {
@@ -1823,6 +1833,19 @@ describe('generate', () => {
     })
 
 
+  test('js: a fresh config is the config, whichever representation is emitted', async () => {
+    for (const repr of ['literal', 'data']) {
+      const out = await generate(['js'], undefined, `main: kit: config: repr: '${repr}'`)
+      const src = findFile(out, 'src/Config.js')
+      ok(null != src, repr + ': no src/Config.js generated')
+      strictEqual(/const CONFIG_DATA = "/.test(src!), 'data' === repr, repr + ': the other representation was emitted')
+      const config = loadJsConfig(src!)
+      ok(0 < Object.keys(config.entity || {}).length, repr + ': the config has no entities')
+      deepStrictEqual(new config.constructor(), config, repr + ': a fresh config is not the config')
+    }
+  })
+
+
   test('the same ts model pinned to literal emits a literal', async () => {
     const out = await generate(['ts'], undefined, "main: kit: config: repr: 'literal'")
     const src = tsConfigSrc(filesFor(out, 'ts'))
@@ -2234,6 +2257,10 @@ main: kit: feature: station: {
         // data over an instance must not have shadowed it.
         strictEqual(typeof litcfg.makeFeature, 'function', 'literal lost makeFeature')
         strictEqual(typeof datcfg.makeFeature, 'function', 'data lost makeFeature')
+
+        // The shared-config test reads its reference from a fresh instance.
+        deepStrictEqual(new litcfg.constructor(), litcfg, 'a fresh literal config is not the config')
+        deepStrictEqual(new datcfg.constructor(), datcfg, 'a fresh data config is not the config')
 
         for (const [what, cfg] of [['literal', litcfg], ['data', datcfg]] as any[]) {
           ok(!/\$[\w.]*\$/.test(JSON.stringify(snap(cfg))),
@@ -8064,18 +8091,21 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
 
 
   // Construction refuses a client without a credential the project requires,
-  // where no `secrets` feature is on. The hmac feature refuses before sending.
+  // where no `secrets` or `station` feature is on. The hmac feature refuses before sending.
   test('go-cli, go-mcp: each README names the unset variables after the refusal its client can meet', async () => {
     const signs = PAYCONEX_SECURITY + '\nmain: kit: config: auth: active: true\n' +
       'main: kit: feature: hmac: config: options: active: true\n'
     const secrets = 'main: kit: feature: secrets: config: options: active: true\n'
+    const station = stationFeature(['go']).replace('options: { active: false', 'options: { active: true')
     for (const [label, extra, features, after] of [
       ['HTTP Basic', BASIC_TEMPLATED, [], 'an answer'],
       ['HTTP Basic, required', BASIC_TEMPLATED + AUTH_REQUIRED, [], 'construction'],
       ['HTTP Basic, required, secrets on', BASIC_TEMPLATED + AUTH_REQUIRED + secrets, ['secrets'], 'an answer'],
+      ['HTTP Basic, required, station on', BASIC_TEMPLATED + AUTH_REQUIRED + station, [], 'an answer'],
       ['a scheme that signs', signs, ['hmac'], 'none'],
       ['a scheme that signs, required', signs + AUTH_REQUIRED, ['hmac'], 'construction'],
       ['a scheme that signs, required, secrets on', signs + AUTH_REQUIRED + secrets, ['hmac', 'secrets'], 'none'],
+      ['a scheme that signs, required, station on', signs + AUTH_REQUIRED + station, ['hmac'], 'none'],
     ] as [string, string, string[], string][]) {
       const out = await generate(['go', 'go-cli', 'go-mcp'], undefined, extra, undefined,
         ['test', 'log', ...features])

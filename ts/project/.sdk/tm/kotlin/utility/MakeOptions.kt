@@ -27,8 +27,8 @@ private val CLEAN_DEFAULTS: Map<String, Any?> = cleanDefaults()
 private val CLEAN_PATHS: List<String> =
   listOf("clean") + CLEAN_DEFAULTS.keys.map { Option.path("clean.$it") }
 
-// The secrets feature supplies the credential at the transport, after the
-// construction check and the auth step.
+// The secrets and station features supply the credential at the transport,
+// after the construction check and the auth step.
 internal fun secretsActive(options: Map<String, Any?>): Boolean =
   Option.secretsActive(Context(linkedMapOf<String, Any?>("options" to options), null))
 
@@ -229,7 +229,7 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
   }
 
   // Refused without the credential the scheme needs, unless auth is off,
-  // the client is in test mode, or the secrets feature supplies it later.
+  // the client is in test mode, or the secrets or station feature supplies it later.
   val missing = ((scheme?.get("credential") as? List<*>) ?: (config["credential"] as? List<*>)
     ?: listOf<Any?>())
     .filterIsInstance<String>()

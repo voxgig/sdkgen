@@ -156,7 +156,9 @@ let feature_path (name : string) (key : string) : string =
   | None -> path "feature" ^ "." ^ name ^ "." ^ key
 
 (* One predicate for the constructor's credential check and the mark a call carries. *)
-let secrets_active (ctx : ctx) : bool = is_true (feature_option ctx "secrets" "active")
+let secrets_active (ctx : ctx) : bool =
+  is_true (feature_option ctx "secrets" "active")
+  || is_true (feature_option ctx "station" "active")
 
 (* The scheme the client sends its credential by: none where auth is off, the
  * one it chose, else the API's primary. *)

@@ -13,8 +13,8 @@ class ProjectNameMakeOptions
     // The auth options a scheme sets, by the key after `auth.` in each option's id.
     private const SCHEME_AUTH = ['prefix', 'name'];
 
-    // The secrets feature supplies the credential at the transport, after the
-    // construction check and the auth step.
+    // The secrets and station features supply the credential at the transport,
+    // after the construction check and the auth step.
     public static function secrets_active(mixed $options): bool
     {
         return ProjectNameOption::secretsActive((object)['options' => $options]);
@@ -523,7 +523,7 @@ class ProjectNameMakeOptions
         }
 
         // Refused without the credential the scheme needs, unless auth is off,
-        // the client is in test mode, or the secrets feature supplies it later.
+        // the client is in test mode, or the secrets or station feature supplies it later.
         $missing = [];
         $credential = is_array($scheme['credential'] ?? null) ? $scheme['credential']
             : \Voxgig\Struct\Struct::getprop($config, 'credential');

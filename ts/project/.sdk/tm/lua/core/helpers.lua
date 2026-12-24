@@ -266,9 +266,9 @@ function helpers.allowed(names, item)
 end
 
 
--- The secrets feature supplies the credential at the transport, after the
--- construction check and the auth step. Given an options map, it is read
--- as make_options reads it.
+-- The secrets and station features supply the credential at the transport,
+-- after the construction check and the auth step. Given an options map, it is
+-- read as make_options reads it.
 function helpers.secrets_active(options)
   return optionmod.secrets_active({ options = options })
 end

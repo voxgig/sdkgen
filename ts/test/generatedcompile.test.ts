@@ -1985,7 +1985,7 @@ pub fn main() void {
   })
 
 
-  test('typescript: src and tests type-check with the config as DATA', async () => {
+  test('typescript: src and tests type-check with the config as DATA, and the shared-config test runs', async () => {
     ok(Fs.existsSync(TSC), 'no local typescript — run `npm install`')
 
     const sdkroot = Path.join(tmp, 'ts-data')
@@ -2015,6 +2015,13 @@ pub fn main() void {
     ok(suite.ok,
       'the GENERATED TEST SUITE does not compile on the DATA path:\n' +
       suite.out)
+
+    // Its reference is a fresh config, which skips the test where the data
+    // form builds an empty one.
+    const shared = run(process.execPath, ['--test', '--test-reporter=tap',
+      Path.join('dist-test', 'sharedconfig.test.js')], sdkroot, nestedTestEnv())
+    ok(shared.ok && /^\s*ok \d+ - test-mode operations leave it as built\r?$/m.test(shared.out),
+      'the shared-config test did not run on the DATA path:\n' + tail(shared.out))
   })
 
 
@@ -9533,6 +9540,11 @@ function keyless401(model: { names: string, required?: boolean, header?: boolean
 // The models a lane with no prepareAuth step runs its keyless test under.
 const KEYLESS_MODELS = [CREDNAME_MODELS[0].name, CREDNAME_REQUIRED]
 
+// A target whose options take an extend instance activates station through
+// one, as station's adopt() does, and a 401 to that client reads bare.
+const STATION_KEYLESS = ['clojure', 'go', 'java', 'js', 'lua', 'perl', 'php', 'py', 'rb', 'ts']
+const STATION_BARE = /keyless: 401 with station active reads bare\r?$/m
+
 
 // The prepareAuth corpus section, in the shape create-sdkgen compiles. The
 // `authorization` name here is the PLACEHOLDER each runner must retarget onto
@@ -10509,6 +10521,9 @@ describe('generated auth tests discover the credential name', () => {
               ok(said.test(seen), lane.target + ': ' + step.name + ' did not report what a ' +
                 '401 to it says (' + said.source + '):\n' + tail(ran.out))
             }
+            ok(!STATION_KEYLESS.includes(lane.target) || STATION_BARE.test(seen), lane.target + ': ' +
+              step.name + ' did not report a 401 with station active (' + STATION_BARE.source + '):\n' +
+              tail(ran.out))
             continue
           }
           if (model.public && null != step.public) {
@@ -10692,6 +10707,7 @@ function dataExempt(model: { public?: boolean }): RegExp[] {
     /keyless: test mode, built the client/,
     model.public ? /keyless: skipped secrets, no scheme of this SDK reads a credential option/
       : /keyless: secrets, sent 1 request with the credential it held/,
+    /keyless: station, sent 1 request, no credential/,
   ]
 }
 

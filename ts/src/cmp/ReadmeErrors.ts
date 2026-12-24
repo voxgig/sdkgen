@@ -38,9 +38,13 @@ HTTP status (for error responses) and \`err\` holds the error.
 `,
 }
 
+// The features that place the credential after the auth step, so it leaves no mark.
+const PLACERS = ['secrets', 'station']
+
+
 // The paragraph on a 401 or 403 to a request sent without a credential. None
 // for a scheme that takes none from the caller.
-function unauthenticated(kit: any, secrets: boolean): string {
+function unauthenticated(kit: any, placers: string[]): string {
   const auth = fact(kit, 'auth')
   const needs: string[] = auth.needs
   if (0 === needs.length) {
@@ -52,18 +56,25 @@ function unauthenticated(kit: any, secrets: boolean): string {
   const signs = schemes.some((s) => 'hmac' === s.kind)
   const signed = schemes.some((s) => s.primary && 'hmac' === s.kind)
   const required = 0 < (auth.credential as string[]).length
-  const secretsLine = secrets ? `
-Nor does a client whose \`secrets\` feature is active, since the feature
-places its credential after the step that decides the ending.` : ''
+  const features = placers.map((name) => '`' + name + '`').join(' or ')
+  // Station places nothing under a primary scheme that signs: the hmac feature does.
+  const unplaced = signed && placers.includes('station')
+  const placed = 0 === placers.length ? '' : unplaced ? `
+Nor does a client whose ${features} feature is active.` : 1 === placers.length ? `
+Nor does a client whose ${features} feature is active, since the feature
+places its credential after the step that decides the ending.` : `
+Nor does a client whose ${features} feature is active,
+since either feature places its credential after the step that decides
+the ending.`
 
   // The one ending a client of the primary scheme can get: construction refuses
-  // one without a required credential, outside test mode and the secrets
-  // feature, and the auth step leaves no mark under a scheme that signs.
+  // one without a required credential, outside test mode and the features that
+  // place it, and the auth step leaves no mark under a scheme that signs.
   if (required || signed) {
     return `An operation answered \`401\` or \`403\` fails with the code
 \`request_status\` and that status. ${required ? `A client made with its
-${needs.map((need) => '`' + need + '`').join(' or ')} option unset is refused${secrets
-    ? ' unless its `secrets` feature\nis active' : ''}, so outside test mode the one ending the message can gain
+${needs.map((need) => '`' + need + '`').join(' or ')} option unset is refused${0 < placers.length
+    ? ' unless its ' + features + ' feature\nis active' : ''}, so outside test mode the one ending the message can gain
 is for a client with auth switched off:` : `Where the client has auth
 switched off, the message ends by saying so:`}
 \`request: 401: Unauthorized: auth is switched off for this client\`.
@@ -73,7 +84,7 @@ header, a cookie, a hook or the caller's own transport, does not change
 it. A request gets no ending where ${signed ? `the caller set the
 \`${auth.name}\` header in the \`headers\` option` : `it carries a header the caller set in
 the \`headers\` option under the scheme's own header name`}.${signs ? `
-A request under a scheme that signs gets no ending.` : ''}${secretsLine}
+A request under a scheme that signs gets no ending.` : ''}${placed}
 
 `
   }
@@ -94,7 +105,7 @@ change it. A request gets neither ending where the client put a credential
 on it, from its options or from a header the call passed, or where it
 carries a header the caller set in the \`headers\` option under the
 scheme's own header name.${signs ? `
-A request under a scheme that signs gets neither ending.` : ''}${secretsLine}
+A request under a scheme that signs gets neither ending.` : ''}${placed}
 
 `
 }
@@ -133,9 +144,9 @@ const ReadmeErrors = cmp(function ReadmeErrors(props: any) {
     const idF = entityIdField(ex)
     const call = primaryOpCall(language, eName, eLower, primaryOp, idF, ex)
     Content(lang.entity({ model, ent: ex, op: primaryOp, idF, call }))
-    const secrets = Object.values(targetFeatures(model, target))
-      .some((f: any) => 'secrets' === f?.name && false !== f.active)
-    Content(unauthenticated(model.main[KIT], secrets))
+    const features = Object.values(targetFeatures(model, target))
+      .filter((f: any) => false !== f?.active).map((f: any) => f.name)
+    Content(unauthenticated(model.main[KIT], PLACERS.filter((name) => features.includes(name))))
   }
 
   if (!hasDirect(model, target.name)) {

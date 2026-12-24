@@ -186,8 +186,8 @@ let auth_scheme (config : value) (given : value) (sdkname : string)
       else found
     end
 
-(* The secrets feature supplies the credential at the transport, after the
- * construction check and the auth step. *)
+(* The secrets and station features supply the credential at the transport,
+ * after the construction check and the auth step. *)
 let secrets_active (ctx : ctx) (options : value) : bool =
   Sdk_option.secrets_active { ctx with c_optable = None; c_client = None; c_options = options }
 
@@ -429,7 +429,7 @@ let make_options_util (ctx : ctx) : value =
         ^ (match generated with [] -> "none" | _ -> String.concat ", " generated))
    | None -> ());
   (* Refused without the credential the scheme needs, unless auth is off, the
-     client is in test mode, or the secrets feature supplies it later. *)
+     client is in test mode, or the secrets or station feature supplies it later. *)
   let credential =
     match getp scheme "credential" with List _ as l -> l | _ -> getp config "credential" in
   let missing =

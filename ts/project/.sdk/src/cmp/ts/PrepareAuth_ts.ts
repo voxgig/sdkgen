@@ -88,7 +88,7 @@ function credName(name: any): string {
 ${ownSpelled(spec.where)}
 // Whether a credential went onto this request under the scheme's name, kept on
 // the call's context for the error a 401 or 403 becomes. None where the secrets
-// feature places the credential, later and perhaps on another thread.
+// or station feature places the credential, later and perhaps on another thread.
 function credentialMark(ctx: Context, sent: boolean): void {
   if (null == ctx.out || secretsActive(ctx)${'header' === spec.where ? ' || (!sent && ownSpelled(ctx, ctx.spec?.headers))' : ''}) {
     return

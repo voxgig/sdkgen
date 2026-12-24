@@ -47,6 +47,9 @@ type StationWording = {
   // null where the loader imports no module for the package.
   loader?: null | ((Name: string) => string)
   bootstrap?: (pkg: string) => string
+  // The client's methods, where not `options()` and `prepare()`.
+  options?: string
+  prepare?: string
 }
 
 

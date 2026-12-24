@@ -39,6 +39,21 @@ const SIGNING = scheme("scheme: 'sig', type: 'hmac', hmac: { header: 'authorizat
 // The one line a project writes to refuse a client without its credential.
 const REQUIRED = 'main: kit: config: auth: required: true\n'
 
+// The station feature as its package declares it: a transport wrap, off by default.
+const STATION = `
+main: kit: feature: station: {
+  name: key()
+  title: 'Station control surface binding'
+  active: true
+  transport: 'wrap'
+  config: options: { active: false }
+}
+`
+
+// What station's adopt path passes where the SDK does not generate station.
+const stationCarried = (active: boolean) => ({ feature: { station: { active } },
+  extend: [{ name: 'station', version: '0.0.0', active: true, init() { } }] })
+
 // The first server is templated, one has no description, two share one, and
 // one is described as the name the shared one would take next.
 const SERVERS = `main: kit: info: servers: [
@@ -234,6 +249,30 @@ for (const lang of ['ts', 'js'] as const) {
     test('the refusal is cleaned like any error', () => {
       refused(() => make({ username: 'u1', clean: { values: ['credential'] } }),
         'auth_required', 'requires a [redacted]')
+    })
+  })
+
+
+  describe(lang + ' makeOptions: an active station exempts it, as secrets does', () => {
+    const generated = shipped(lang, BASIC + SERVERS + REQUIRED + STATION)
+    const plain = shipped(lang, BASIC + SERVERS + REQUIRED)
+    const make = (sdk: any, options: any) => construct(sdk.makeOptions, options, sdk.config)
+
+    test('a generated station constructs while active, and is no exemption off', () => {
+      make(generated, { feature: { station: { active: true } } })
+      refused(() => make(generated, {}), 'auth_required')
+      refused(() => make(generated, { feature: { station: { active: false } } }), 'auth_required')
+    })
+
+    test('a station an extend instance carries constructs while its option is on', () => {
+      make(plain, stationCarried(true))
+      refused(() => make(plain, stationCarried(false)), 'auth_required')
+      refused(() => make(plain, { extend: stationCarried(true).extend }), 'auth_required')
+    })
+
+    test('a station neither generated nor carried is refused as unknown first', () => {
+      refused(() => make(plain, { feature: { station: { active: true } } }), 'feature_unknown',
+        "no feature is named 'station'")
     })
   })
 
@@ -745,6 +784,17 @@ describe('a generated client: the credential and the named server', () => {
       new SDK({ auth: { active: false } })
       SDK.test()
       new SDK({ test: { active: true } })
+      new SDK(stationCarried(true))
+      throws(() => new SDK(stationCarried(false)), (err: any) => 'auth_required' === err.code)
+    })
+
+    // Station places the credential at the transport, after the auth step.
+    test(target + ': a 401 to a client whose station is active reads bare', async () => {
+      const bare = 'DemoSDK: list: request: 401: Unauthorized'
+      strictEqual((await answered(mods[target].DemoSDK, stationCarried(true), 401, 'Unauthorized')).message,
+        bare)
+      strictEqual((await answered(mods[target].DemoSDK, stationCarried(false), 401, 'Unauthorized')).message,
+        bare + ': the username and password options are not set')
     })
 
     // The server's answer is the error it always was; a request the auth step
