@@ -5603,11 +5603,13 @@ const ZIG_SET_SKIP = /^ {2}SKIP secrets: (every set of this SDK holds one scheme
 // JUnit report records them.
 const SET_SKIP_REASON = /^(every set of this SDK holds one scheme|no set of this SDK .+)$/
 
-// The skip line a c, cpp or rust secrets suite prints of its own, its reason captured.
+// The skip line a c, cpp or rust secrets suite prints of its own, its reason
+// captured. Under --nocapture rust's can share a line with libtest's
+// `test <name> ... `.
 const SECRETS_SKIP_LINE: Record<string, RegExp> = {
   c: /^SKIP \[secrets\]: (.*)$/gm,
   cpp: /^ {2}SKIP \[secrets\]: (.*)$/gm,
-  rust: /^SKIP secrets: (.*)$/gm,
+  rust: /(?:^|\.\.\. )SKIP secrets: (.*)$/gm,
 }
 
 // What a secrets suite skipped but a set case whose set this SDK lacks;
