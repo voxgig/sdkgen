@@ -665,6 +665,11 @@ function runner.home_of(path)
   return renamed(path, TO_HOME)
 end
 
+local function setting_path(id)
+  local entry = OPTION[id]
+  return type(entry) == "table" and (entry.home or entry.path) or id
+end
+
 -- A value at a dotted path, merged with a map already there unless it
 -- replaces it.
 function runner.place(node, path, value, replace)
@@ -684,8 +689,8 @@ function runner.place(node, path, value, replace)
   node[last] = value
 end
 
--- The options that give a scheme, the first set's by default, a credential,
--- at their ids: its first slot takes `value`, its second `second`.
+-- The options that give a scheme, the first set's by default, a credential:
+-- its first slot takes `value`, its second `second`.
 function runner.credential(value, second, scheme)
   index()
   local ids = scheme == nil and BOUND or runner.slot_ids(scheme)
@@ -693,7 +698,7 @@ function runner.credential(value, second, scheme)
   for i, id in ipairs(ids) do
     local val = nil
     if i == 1 then val = value elseif i == 2 then val = second end
-    if val ~= nil then runner.place(opts, id, val) end
+    if val ~= nil then runner.place(opts, setting_path(id), val) end
   end
   return opts
 end

@@ -326,8 +326,12 @@
 ;; Where this SDK sets the options the first set binds.
 (defn bound [] (mapv path-of (bound-ids)))
 
-;; The options that give a scheme, the first set's by default, a credential,
-;; at their ids: its first slot takes `value`, its second `second`.
+;; Where a test sets the option of a record id.
+(defn setting-path [id]
+  (let [e (core/OPTION id)] (or (:home e) (:path e) id)))
+
+;; The options that give a scheme, the first set's by default, a credential:
+;; its first slot takes `value`, its second `second`.
 (defn credential
   ([value] (credential value nil nil))
   ([value second] (credential value second nil))
@@ -336,7 +340,7 @@
          out (vs/jm)]
      (doseq [[i id] (map-indexed vector ids)]
        (let [v (case i 0 value 1 second nil)]
-         (when (some? v) (place out id v))))
+         (when (some? v) (place out (setting-path id) v))))
      out)))
 
 ;; The set a client of these options, at the generator's paths, uses. A set

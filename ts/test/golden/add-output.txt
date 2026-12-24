@@ -157,7 +157,7 @@ src/cmp/clojure/Language_clojure.ts 5140a42a0149
 src/cmp/clojure/MainEntity_clojure.ts 7c402f26036e
 src/cmp/clojure/Main_clojure.ts 94079b5b2b35
 src/cmp/clojure/Package_clojure.ts 12f70f2b5bdb
-src/cmp/clojure/PrepareAuth_clojure.ts 2a266e8678d8
+src/cmp/clojure/PrepareAuth_clojure.ts 9466961838b2
 src/cmp/clojure/ReadmeEntity_clojure.ts bfd93f956f6b
 src/cmp/clojure/ReadmeExamplesTest_clojure.ts 25f229623930
 src/cmp/clojure/ReadmeExplanation_clojure.ts da41588af3a1
@@ -171,7 +171,7 @@ src/cmp/clojure/ReadmeTopHowto_clojure.ts ea5788a0847e
 src/cmp/clojure/ReadmeTopQuick_clojure.ts b0a75f6c5d6c
 src/cmp/clojure/ReadmeTopTest_clojure.ts 9e89b4e13363
 src/cmp/clojure/Schema_clojure.ts fe9fde55efe0
-src/cmp/clojure/TestClean_clojure.ts 1fed3760a784
+src/cmp/clojure/TestClean_clojure.ts 5a4e28646e70
 src/cmp/clojure/TestDirect_clojure.ts f0c4b0595cde
 src/cmp/clojure/TestEntity_clojure.ts 459d50fecd39
 src/cmp/clojure/Test_clojure.ts 578e6acd413e
@@ -197,7 +197,7 @@ tm/clojure/feature/binary/sdk/feature/binary/plugin/resume/resume.clj 7926285c47
 tm/clojure/feature/binary/sdk/feature/binary/plugin/session_rufh/rufh.clj e3ef9ef58d17
 tm/clojure/feature/binary/sdk/feature/binary/plugin/session_tus/tus.clj cf3a7a8ff314
 tm/clojure/feature/binary/sdk/feature/binary/plugin/stream/stream.clj f86ed8450a58
-tm/clojure/feature/secrets/sdk/feature/secrets.clj 2825c48d9c45
+tm/clojure/feature/secrets/sdk/feature/secrets.clj 871ff6a79c3d
 tm/clojure/feature/secrets/voxgig/plugin.clj 07ea8e3913b1
 tm/clojure/feature/secrets/voxgig/plugin/capability.clj 06a10247c21a
 tm/clojure/feature/secrets/voxgig/plugin/catalog.clj 6e3950bfab13
@@ -266,17 +266,17 @@ tm/clojure/src/sdk/codec/multipart.clj b29a64b1c852
 tm/clojure/src/sdk/codec/raw.clj 40bcf3b02e1d
 tm/clojure/src/sdk/core.clj 4353c8ddc07b
 tm/clojure/src/sdk/features.clj 00456d80312d
-tm/clojure/src/sdk/make_options.clj 49196c3d9e71
+tm/clojure/src/sdk/make_options.clj b78a44310d6c
 tm/clojure/src/sdk/option.clj 720b503d9424
 tm/clojure/src/voxgig/struct.clj abf1bcea6da0
 tm/clojure/test/sdk/filecontent.clj 9a7b5ad461de
 tm/clojure/test/sdk/test/codec_test.clj 6a0fb22a522e
 tm/clojure/test/sdk/test/concurrency.clj 046466863dcf
-tm/clojure/test/sdk/test/construction.clj 2be1cfc59abd
+tm/clojure/test/sdk/test/construction.clj 814f4cefc51b
 tm/clojure/test/sdk/test/feature.clj cb5abcc6cf35
 tm/clojure/test/sdk/test/feature/binary/binary_test.clj 96de4c2a32e9
 tm/clojure/test/sdk/test/feature/hmac.clj fd1eaa965004
-tm/clojure/test/sdk/test/feature/secrets.clj eae0c29650ea
+tm/clojure/test/sdk/test/feature/secrets.clj c0e2c80fe8d0
 tm/clojure/test/sdk/test/netsim.clj 4c939263e8ff
 tm/clojure/test/sdk/test/omni.clj 7fa7c90b1bb7
 tm/clojure/test/sdk/test/omni_smoke.clj 8a48e55961c6
@@ -284,7 +284,7 @@ tm/clojure/test/sdk/test/pipeline.clj e919ee7bc498
 tm/clojure/test/sdk/test/primary.clj 6b9c8633a6b1
 tm/clojure/test/sdk/test/struct_corpus.clj 5ab1267b1745
 tm/clojure/test/sdk/test_runner.clj aba4d2639419
-tm/clojure/test/sdk/testutil.clj d64e984db4cb
+tm/clojure/test/sdk/testutil.clj cf89751f44b7
 tm/clojure/test/vendor/omni/voxgig/omni/json.clj 52792031db28
 tm/clojure/test/vendor/omni/voxgig/omni/runner.clj 39782be92e1d
 tm/clojure/test/vendor/omni/voxgig/omni/util.clj ade9e502331e
@@ -1294,7 +1294,7 @@ src/cmp/lua/Language_lua.ts 22dc4c214ab3
 src/cmp/lua/MainEntity_lua.ts 5dcd807504e4
 src/cmp/lua/Main_lua.ts 0f7240e4c959
 src/cmp/lua/Package_lua.ts b6674e17af29
-src/cmp/lua/PrepareAuth_lua.ts 724dfd2bede9
+src/cmp/lua/PrepareAuth_lua.ts 30311a50c469
 src/cmp/lua/ReadmeEntity_lua.ts 9018a06a89c3
 src/cmp/lua/ReadmeExamplesTest_lua.ts ccf2d9dd3204
 src/cmp/lua/ReadmeExplanation_lua.ts 92961440f875
@@ -1348,7 +1348,7 @@ tm/lua/test/omni.lua 751451c0685f
 tm/lua/test/omni_smoke_test.lua f889b585f462
 tm/lua/test/pipeline_test.lua 02b1a0a37ac2
 tm/lua/test/primary_utility_test.lua 8b674fe67c1b
-tm/lua/test/runner.lua 44b37b0c4176
+tm/lua/test/runner.lua 43dcab4b8ef3
 tm/lua/test/sdk-test-control.json da0a617f04f6
 tm/lua/test/shared_config_test.lua 407ad1618111
 tm/lua/test/struct_utility_test.lua 57c5a14bcd82
@@ -1373,7 +1373,7 @@ tm/lua/utility/graphql.lua f3e3b77601c5
 tm/lua/utility/make_context.lua 453357de18e8
 tm/lua/utility/make_error.lua ee99c13d1324
 tm/lua/utility/make_fetch_def.lua 99a596297782
-tm/lua/utility/make_options.lua d087ac920085
+tm/lua/utility/make_options.lua 5ab0b16ffa2c
 tm/lua/utility/make_point.lua 75c8b9374e5d
 tm/lua/utility/make_request.lua 6a5ecd7b5c1d
 tm/lua/utility/make_response.lua 3da76d967ae6
@@ -1526,7 +1526,7 @@ src/cmp/perl/Language_perl.ts 086291e6aa87
 src/cmp/perl/MainEntity_perl.ts 49d50e77add8
 src/cmp/perl/Main_perl.ts 8ca7f0b1e7a0
 src/cmp/perl/Package_perl.ts d2ec55eddbfc
-src/cmp/perl/PrepareAuth_perl.ts 9e4984afd207
+src/cmp/perl/PrepareAuth_perl.ts d30e78294577
 src/cmp/perl/ReadmeEntity_perl.ts c8db0303c4c6
 src/cmp/perl/ReadmeExamplesTest_perl.ts 5e94012ae4ea
 src/cmp/perl/ReadmeExplanation_perl.ts 955c9fd61eee
@@ -1583,7 +1583,7 @@ tm/perl/t/omni.pm 9dc7e1c80539
 tm/perl/t/omni_smoke.t 5b5284fad82f
 tm/perl/t/pipeline.t 8be022983389
 tm/perl/t/primary_utility.t df5e7b48194e
-tm/perl/t/runner.pm de2768009f3c
+tm/perl/t/runner.pm c83499ea33ee
 tm/perl/t/sdk-test-control.json b75ea700c514
 tm/perl/t/server_variables.t 9ba7f6acf836
 tm/perl/t/shared_config.t 61e1700fe636
@@ -1607,7 +1607,7 @@ tm/perl/utility/graphql.pm b36a79acd986
 tm/perl/utility/make_context.pm ac110e01d837
 tm/perl/utility/make_error.pm 8c42cee541e7
 tm/perl/utility/make_fetch_def.pm 1aa2adf0d79e
-tm/perl/utility/make_options.pm 81e7ed78022b
+tm/perl/utility/make_options.pm 7cbba95b7a77
 tm/perl/utility/make_point.pm b72f66cc5a7d
 tm/perl/utility/make_request.pm c5ea1cf67b49
 tm/perl/utility/make_response.pm 59d1ebd61353
