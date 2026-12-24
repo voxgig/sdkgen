@@ -1857,8 +1857,15 @@ class SecretsFeatureTest < Minitest::Test
     setenv(SecretsFeatureTest.env_of(id), "SIGNID01")
     setenv(SecretsFeatureTest.env_of(secret), "SIGNSECRET01")
     chained = signed_by.call("feature" => secrets_opts)
+    # With the exchange on, the set has no scheme to place a bought token:
+    # it buys none, and its request goes out signed as before.
+    exchanged = signed_by.call(SecretsFeatureTest.holding([[id, "SIGNID01"], [secret, "SIGNSECRET01"]]).merge(
+      "refresh" => "REFRESH01",
+      "feature" => { "secrets" => { "active" => true, "exchange" => { "active" => true } } },
+    ))
     assert given.is_a?(String) && !given.empty?, "the signer signed nothing with its key given"
     assert_equal given, chained
+    assert_equal given, exchanged, "with the exchange on, the signing set did not sign as without it"
     SEEN["records"] += 2
     SEEN["signing"] += 1
   ensure

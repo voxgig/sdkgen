@@ -2067,8 +2067,15 @@ ROUTER;
         $this->setenv(self::envOf($id), 'SIGNID01');
         $this->setenv(self::envOf($secret), 'SIGNSECRET01');
         $chained = $signedBy(['feature' => $this->secretsOpts()]);
+        // With the exchange on, the set has no scheme to place a bought token:
+        // it buys none, and its request goes out signed as before.
+        $exchanged = $signedBy(array_merge(self::holding([[$id, 'SIGNID01'], [$secret, 'SIGNSECRET01']]), [
+            'refresh' => 'REFRESH01',
+            'feature' => ['secrets' => ['active' => true, 'exchange' => ['active' => true]]],
+        ]));
         $this->assertTrue(is_string($given) && '' !== $given, 'the signer signed nothing with its key given');
         $this->assertSame($given, $chained);
+        $this->assertSame($given, $exchanged, 'with the exchange on, the signing set did not sign as without it');
         self::$seen['records'] += 2;
         self::$seen['signing']++;
     }

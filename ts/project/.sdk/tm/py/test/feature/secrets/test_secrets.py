@@ -1490,9 +1490,17 @@ class TestSecretsSets(unittest.TestCase):
         os.environ[env_of(secret)] = "SIGNSECRET01"
         try:
             chained = signed_by(envchain())
+            # With the exchange on, the set has no scheme to place a bought token:
+            # it buys none, and its request goes out signed as before.
+            exchanged = signed_by(dict(
+                holding([(id, "SIGNID01"), (secret, "SIGNSECRET01")]),
+                refresh="REFRESH01",
+                feature={"secrets": {"active": True, "exchange": {"active": True}}}))
             self.assertTrue(isinstance(given, str) and "" != given,
                             "the signer signed nothing with its key given")
             self.assertEqual(given, chained)
+            self.assertEqual(given, exchanged,
+                             "with the exchange on, the signing set did not sign as without it")
             TestSecretsSets.seen["records"] += 2
             TestSecretsSets.seen["signing"] += 1
         finally:

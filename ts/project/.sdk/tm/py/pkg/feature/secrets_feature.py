@@ -180,9 +180,10 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
             else named if self._lone and named is not None else refreshid
 
         # Exchange config, normalised once. None when off, so every later
-        # decision is a None check rather than a repeated active test.
+        # decision is a None check rather than a repeated active test. A set
+        # with no scheme to place a bought token buys none.
         xopts = fopts.get("exchange")
-        if isinstance(xopts, dict) and xopts.get("active") is True:
+        if target is not None and isinstance(xopts, dict) and xopts.get("active") is True:
             self._exchange = {
                 "grant": _GRANT_CLIENT
                 if _GRANT_CLIENT == xopts.get("grant") else "refresh_token",
