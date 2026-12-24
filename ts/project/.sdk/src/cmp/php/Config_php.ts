@@ -289,8 +289,8 @@ ${featurePluginsBlock}
 
 
 // The servers a caller names, the options a client is refused without, the
-// options that set its credential, and the security schemes it can choose
-// between.
+// options that set its credential, the security schemes it can choose
+// between, and the sets of them a request sends together.
 function constructEntries(configDef: any): string {
   return (null == configDef.servers ? '' :
     `            "servers" => ${templateSafe(LANG, formatPhpArray(configDef.servers, 3))},\n`) +
@@ -299,7 +299,9 @@ function constructEntries(configDef: any): string {
     (null == configDef.needs ? '' :
       `            "needs" => ${formatPhpArray(configDef.needs, 3)},\n`) +
     (null == configDef.schemes ? '' :
-      `            "schemes" => ${templateSafe(LANG, formatPhpArray(configDef.schemes, 3))},\n`)
+      `            "schemes" => ${templateSafe(LANG, formatPhpArray(configDef.schemes, 3))},\n`) +
+    (null == configDef.sets ? '' :
+      `            "sets" => ${templateSafe(LANG, formatPhpArray(configDef.sets, 3))},\n`)
 }
 
 

@@ -45,6 +45,61 @@ class ConstructionTest extends TestCase
         return array_slice(Runner::slotIds(self::first()), 0, 2);
     }
 
+    // The sets of schemes a client chooses between, and the first.
+    private static function sets(): array
+    {
+        return array_values(array_filter(ProjectNameConfig::shared_config()['sets'] ?? [], 'is_array'));
+    }
+
+    private static function firstSet(): ?array
+    {
+        return self::sets()[0] ?? null;
+    }
+
+    private static function idPath(string $id): string
+    {
+        return ProjectNameSchema::option()[$id]['path'] ?? $id;
+    }
+
+    private static function listed(mixed ...$found): array
+    {
+        foreach ($found as $each) {
+            if (is_array($each)) {
+                return $each;
+            }
+        }
+        return [];
+    }
+
+    // What the first set is refused without, the options that set it, and
+    // whether a scheme of it signs, by path.
+    private static function firstRequired(): array
+    {
+        $first = self::firstSet();
+        $config = ProjectNameConfig::shared_config();
+        return null === $first ? self::listed(self::first()['credential'] ?? null, $config['credential'] ?? null)
+            : array_map(fn ($id) => self::idPath((string)$id), $first['credential'] ?? []);
+    }
+
+    private static function firstNeeds(): array
+    {
+        $first = self::firstSet();
+        $config = ProjectNameConfig::shared_config();
+        return null === $first ? self::listed(self::first()['needs'] ?? null, $config['needs'] ?? null)
+            : array_map(fn ($id) => self::idPath((string)$id), $first['option'] ?? []);
+    }
+
+    private static function firstSigns(): bool
+    {
+        $first = self::firstSet();
+        foreach (null === $first ? array_filter([self::first()]) : ($first['scheme'] ?? []) as $s) {
+            if ('hmac' === ($s['kind'] ?? null)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static function config(): array
     {
         return [
@@ -86,10 +141,11 @@ class ConstructionTest extends TestCase
         return is_array($options) ? $options : [];
     }
 
-    // Whether the config itself sets a credential the first scheme reads.
+    // Whether the config itself sets a credential the first set reads.
     private static function keyed(): bool
     {
-        foreach (array_slice(Runner::slotIds(self::first()), 0, 1) as $id) {
+        $first = self::firstSet();
+        foreach (array_slice(null === $first ? Runner::slotIds(self::first()) : Runner::setIds($first), 0, 1) as $id) {
             $val = Runner::walk(self::configured(), $id);
             if (is_string($val) && '' !== $val) {
                 return true;
@@ -289,15 +345,13 @@ class ConstructionTest extends TestCase
     // project requires the credential, when construction is refused.
     public function test_construction_keyless(): void
     {
-        $config = ProjectNameConfig::shared_config();
         $options = self::configured();
-        $schemes = is_array($config['schemes'] ?? null) ? $config['schemes'] : [];
-        $scheme = is_array($schemes[0] ?? null) ? $schemes[0] : [];
-        $credential = is_array($scheme['credential'] ?? null) ? $scheme['credential']
-            : (is_array($config['credential'] ?? null) ? $config['credential'] : []);
-        $auth = is_array($scheme['auth'] ?? null) ? $scheme['auth']
-            : (is_array($options['auth'] ?? null) ? $options['auth'] : []);
-        if ('hmac' === ($scheme['kind'] ?? null)) {
+        $credential = self::firstRequired();
+        $first = self::firstSet();
+        $placing = array_values(array_filter(null === $first
+            ? [['auth' => is_array($options['auth'] ?? null) ? $options['auth'] : []]] : ($first['scheme'] ?? []),
+            fn ($s) => 'hmac' !== ($s['kind'] ?? null)));
+        if (self::firstSigns()) {
             $this->markTestSkipped('keyless: skipped, the first scheme signs, which the hmac feature does');
         }
         if (self::keyed()) {
@@ -337,19 +391,22 @@ class ConstructionTest extends TestCase
         $this->assertCount(1, $sent, 'one request');
 
         $seen = json_encode($sent[0]);
-        $name = is_string($auth['name'] ?? null) ? $auth['name'] : '';
-        $where = is_string($auth['in'] ?? null) && '' !== $auth['in'] ? $auth['in'] : 'header';
-        foreach (['authorization', 'cookie', 'header' === $where ? strtolower($name) : ''] as $header) {
-            $this->assertArrayNotHasKey($header, $sent[0]['headers'], $header . ' was sent: ' . $seen);
+        foreach ($placing as $scheme) {
+            $auth = is_array($scheme['auth'] ?? null) ? $scheme['auth'] : [];
+            $name = is_string($auth['name'] ?? null) ? $auth['name'] : '';
+            $where = is_string($auth['in'] ?? null) && '' !== $auth['in'] ? $auth['in'] : 'header';
+            foreach (['authorization', 'cookie', 'header' === $where ? strtolower($name) : ''] as $header) {
+                $this->assertArrayNotHasKey($header, $sent[0]['headers'], $header . ' was sent: ' . $seen);
+            }
+            if ('query' === $where && '' !== $name) {
+                $query = (string)parse_url($sent[0]['url'], PHP_URL_QUERY);
+                $names = array_map(fn ($pair) => urldecode(explode('=', $pair, 2)[0]),
+                    '' === $query ? [] : explode('&', $query));
+                $this->assertNotContains($name, $names, 'the credential parameter was sent: ' . $seen);
+            }
         }
         foreach ($sent[0]['headers'] as $value) {
             $this->assertSame(0, preg_match('/^(basic|bearer)\b/i', $value), 'a credential header was sent: ' . $seen);
-        }
-        if ('query' === $where && '' !== $name) {
-            $query = (string)parse_url($sent[0]['url'], PHP_URL_QUERY);
-            $names = array_map(fn ($pair) => urldecode(explode('=', $pair, 2)[0]),
-                '' === $query ? [] : explode('&', $query));
-            $this->assertNotContains($name, $names, 'the credential parameter was sent: ' . $seen);
         }
         fwrite(STDERR, "keyless: sent 1 request, no credential\n");
     }
@@ -362,13 +419,9 @@ class ConstructionTest extends TestCase
     {
         $config = ProjectNameConfig::shared_config();
         $options = self::configured();
-        $schemes = is_array($config['schemes'] ?? null) ? $config['schemes'] : [];
-        $scheme = is_array($schemes[0] ?? null) ? $schemes[0] : [];
-        $credential = is_array($scheme['credential'] ?? null) ? $scheme['credential']
-            : (is_array($config['credential'] ?? null) ? $config['credential'] : []);
-        $needs = is_array($scheme['needs'] ?? null) ? $scheme['needs']
-            : (is_array($config['needs'] ?? null) ? $config['needs'] : []);
-        if ('hmac' === ($scheme['kind'] ?? null)) {
+        $credential = self::firstRequired();
+        $needs = self::firstNeeds();
+        if (self::firstSigns()) {
             $this->markTestSkipped('keyless: skipped, the first scheme signs, which the hmac feature does');
         }
         if (self::keyed()) {
@@ -439,13 +492,18 @@ class ConstructionTest extends TestCase
         }
 
         // The caller's own header under the scheme's name, its first letter upper
-        // case: where it went out, the refusal names no option.
-        $auth = is_array($scheme['auth'] ?? null) ? $scheme['auth']
-            : (is_array($options['auth'] ?? null) ? $options['auth'] : []);
+        // case: where it went out, the refusal names no option. A set of several
+        // schemes has no one name.
+        $first = self::firstSet();
+        $lone = null === $first || 1 === count($first['scheme'] ?? []);
+        $auth = null === $first ? null : (($first['scheme'] ?? [])[0]['auth'] ?? null);
+        if (!is_array($auth)) {
+            $auth = is_array($options['auth'] ?? null) ? $options['auth'] : [];
+        }
         // The config omits the name where it is the default.
         $lower = strtolower(is_string($auth['name'] ?? null) ? $auth['name'] : (0 < count($needs) ? 'authorization' : ''));
         $where = is_string($auth['in'] ?? null) && '' !== $auth['in'] ? $auth['in'] : 'header';
-        if ('header' !== $where || '' === $lower) {
+        if (!$lone || 'header' !== $where || '' === $lower) {
             fwrite(STDERR, "keyless: 401 with the caller's own header: none, the scheme places no header\n");
             return;
         }
@@ -887,30 +945,328 @@ class ConstructionTest extends TestCase
         return (string) json_encode($seen[0], JSON_UNESCAPED_SLASHES);
     }
 
-    // Each scheme placing a credential where the primary does reads it from the
+    // Each scheme a set sends alone, placing a credential, reads it from the
     // options its kind binds, wherever this SDK sets them; auth off sends none.
     public function test_construction_a_credential_goes_through_its_scheme(): void
     {
-        $schemes = array_values(array_filter(ProjectNameConfig::shared_config()['schemes'] ?? [], 'is_array'));
-        $where = fn (?array $s): string => is_string($s['auth']['in'] ?? null) && '' !== $s['auth']['in']
-            ? $s['auth']['in'] : 'header';
-        $placing = array_values(array_filter($schemes, fn (array $s): bool =>
-            in_array($s['kind'] ?? null, ['apikey', 'bearer', 'basic'], true) && $where($s) === $where($schemes[0])));
+        $placing = [];
+        foreach (self::sets() as $set) {
+            $only = $set['scheme'] ?? [];
+            if (1 === count($only) && in_array($only[0]['kind'] ?? null, ['apikey', 'bearer', 'basic'], true)) {
+                $placing[] = $only[0];
+            }
+        }
         if ([] === $placing) {
-            $this->markTestSkipped('this SDK declares no scheme placing a credential where its primary does');
+            $this->markTestSkipped('this SDK declares no scheme placing a credential that a set sends alone');
         }
         $pair = base64_encode('ZZKEY01:ZZPASS01');
         foreach ($placing as $scheme) {
             $keys = Runner::credential('ZZKEY01', 'ZZPASS01', $scheme);
             $this->assertNotEmpty($keys, json_encode($scheme));
             $wire = $this->sent('' === (string)($scheme['name'] ?? '') ? $keys
-                : $keys + ['auth' => ['scheme' => $scheme['name']]]);
+                : array_merge($keys, ['auth' => ['scheme' => $scheme['name']]]));
             $this->assertStringContainsString('basic' === $scheme['kind'] ? $pair : 'ZZKEY01', $wire);
-            $off = $this->sent($keys + ['auth' => self::OFF]);
+            $off = $this->sent(array_merge($keys, ['auth' => self::OFF]));
             $this->assertStringNotContainsString('ZZKEY01', $off);
             $this->assertStringNotContainsString('ZZPASS01', $off);
             fwrite(STDERR, 'credential: ' . $scheme['kind'] . ' through '
                 . implode(', ', Runner::slotIds($scheme)) . ", none with auth off\n");
         }
+    }
+
+    // The options a client of this SDK's own config makes, where the generator
+    // sets each. A base of its own leaves the set to the caller and the values.
+    private static function chose(array $options): array
+    {
+        $made = Runner::atHome(self::made(Runner::atPath(array_merge(['base' => self::KEYLESS_BASE], $options)),
+            ProjectNameConfig::shared_config()));
+        return is_array($made) ? $made : [];
+    }
+
+    private static function chosen(array $options): mixed
+    {
+        return self::chose($options)['auth']['scheme'] ?? null;
+    }
+
+    private function refusedBy(array $options, string $code, string ...$words): void
+    {
+        try {
+            self::chose($options);
+        } catch (ProjectNameError $err) {
+            $this->assertSame($code, $err->sdk_code, $err->getMessage());
+            foreach ($words as $word) {
+                $this->assertStringContainsString($word, $err->getMessage());
+            }
+            return;
+        }
+        $this->fail('expected a ' . $code . ' error for ' . json_encode($options));
+    }
+
+    private static function carries(mixed $name): bool
+    {
+        return is_string($name) && array_key_exists($name, ProjectNameConfig::shared_config()['feature'] ?? []);
+    }
+
+    // A value for each option a set's schemes read, and the signer on where the
+    // set signs and this SDK carries it.
+    private static function keysOf(array $set): array
+    {
+        $keys = self::holding(array_map(fn ($id) => self::idPath((string)$id), Runner::setIds($set)), 'v1');
+        foreach ($set['scheme'] ?? [] as $s) {
+            if ('hmac' === ($s['kind'] ?? null) && self::carries('hmac')) {
+                Runner::place($keys, Runner::pathOf('feature.hmac.active'), true);
+            }
+        }
+        return $keys;
+    }
+
+    // The options with the secrets feature off, where this SDK carries it: a
+    // model that switches it on exempts every client from the refusal.
+    private static function quietly(array $options): array
+    {
+        if (self::carries('secrets')) {
+            Runner::place($options, Runner::pathOf('feature.secrets.active'), false);
+        }
+        return $options;
+    }
+
+    // Whether a client of a set can be built outside test mode.
+    private static function buildable(array $set): bool
+    {
+        $signs = [] !== array_filter($set['scheme'] ?? [], fn ($s) => 'hmac' === ($s['kind'] ?? null));
+        return !$signs || self::carries('hmac') || [] === ($set['credential'] ?? []);
+    }
+
+    private static function names(array $set): array
+    {
+        return array_map(fn ($s) => $s['name'] ?? null, $set['scheme'] ?? []);
+    }
+
+    // The message of a request the server refused as unauthorized, for a
+    // client of these options.
+    private function answer401(array $options): string
+    {
+        $fetcher = function ($ctx, $fullurl, $fetchdef) {
+            return [['status' => 401, 'statusText' => 'Unauthorized',
+                'headers' => ['content-type' => 'application/json'],
+                'json' => function () { return []; }, 'body' => '{}'], null];
+        };
+        $client = new ProjectNameSDK(Runner::atPath(array_merge(
+            ['base' => self::KEYLESS_BASE, 'utility' => ['fetcher' => $fetcher]], $options)));
+        $utility = $client->get_utility();
+        $point = ['parts' => [], 'args' => ['params' => []], 'params' => [], 'alias' => [], 'transform' => []];
+        $ctx = ($utility->make_context)(['opname' => 'list', 'point' => $point], $client->get_root_ctx());
+        foreach ([$utility->make_spec, $utility->make_request, $utility->make_response] as $step) {
+            [, $err] = $step($ctx);
+            if (null !== $err) {
+                throw $err;
+            }
+        }
+        $this->assertSame(401, $ctx->result?->status, (string)($ctx->result?->err?->msg ?? ''));
+        return (string)$ctx->result->err->msg;
+    }
+
+    // A set is named by its schemes' declared names joined by +, in any order;
+    // a set of one scheme by that name, or by a kind no other scheme has. A
+    // name no set sends alone, an unknown name and a shared kind are refused,
+    // listing the sets.
+    public function test_construction_auth_scheme_names_a_set(): void
+    {
+        $named = array_values(array_filter(self::sets(), fn ($s) => '' !== ($s['name'] ?? '') && self::buildable($s)));
+        if ([] === $named) {
+            $this->markTestSkipped('this SDK declares no named set');
+        }
+        $byname = [];
+        foreach (self::sets() as $set) {
+            foreach ($set['scheme'] ?? [] as $s) {
+                $byname[$s['name']] = $byname[$s['name']] ?? $s;
+            }
+        }
+        $schemes = array_values($byname);
+        $kinds = array_map(fn ($s) => $s['kind'] ?? null, $schemes);
+        $isname = fn ($k) => [] !== array_filter($schemes, fn ($s) => $k === ($s['name'] ?? null));
+        $count = fn ($k) => count(array_filter($kinds, fn ($x) => $k === $x));
+        $bykind = 0;
+        foreach ($named as $set) {
+            $names = self::names($set);
+            foreach ([$set['name'], implode('+', array_reverse($names))] as $name) {
+                $this->assertSame($set['name'],
+                    self::chosen(array_merge(self::keysOf($set), ['auth' => ['scheme' => $name]])), $name);
+            }
+            $kind = $set['scheme'][0]['kind'] ?? null;
+            if (1 === count($names) && 1 === $count($kind) && !$isname($kind)) {
+                $this->assertSame($set['name'],
+                    self::chosen(array_merge(self::keysOf($set), ['auth' => ['scheme' => $kind]])), (string)$kind);
+                $bykind++;
+            }
+        }
+        $this->refusedBy(['auth' => ['scheme' => 'zznoset']], 'scheme_unknown', "'zznoset'",
+            implode(', ', array_map(fn ($s) => $s['name'], self::sets())));
+        $alone = [];
+        foreach (self::sets() as $set) {
+            if (1 === count($set['scheme'] ?? [])) {
+                $alone[] = $set['scheme'][0]['name'];
+            }
+        }
+        $inner = null;
+        foreach ($schemes as $s) {
+            if (null === $inner && !in_array($s['name'], $alone, true)) {
+                $inner = $s;
+            }
+        }
+        if (null !== $inner) {
+            $holder = null;
+            foreach (self::sets() as $set) {
+                if (null === $holder && in_array($inner['name'], self::names($set), true)) {
+                    $holder = $set;
+                }
+            }
+            $this->refusedBy(['auth' => ['scheme' => $inner['name']]], 'scheme_unknown',
+                "'" . $inner['name'] . "'", $holder['name']);
+        }
+        $shared = null;
+        foreach ($kinds as $k) {
+            if (null === $shared && 1 < $count($k) && !$isname($k)) {
+                $shared = $k;
+            }
+        }
+        if (null !== $shared) {
+            $this->refusedBy(['auth' => ['scheme' => $shared]], 'scheme_ambiguous', "'" . $shared . "'");
+        }
+        fwrite(STDERR, 'sets: named ' . count($named) . ' set(s), ' . $bykind . ' by kind, refused '
+            . (1 + (null === $inner ? 0 : 1) + (null === $shared ? 0 : 1)) . " name(s)\n");
+    }
+
+    // With none named, the server in use names the set; else the first set
+    // whose every option has a value; else the first, sent with what it has.
+    public function test_construction_with_no_set_named_the_first_whose_every_option_has_a_value(): void
+    {
+        $usable = array_values(array_filter(self::sets(), fn ($s) => self::buildable($s)));
+        if (count(self::sets()) < 2 || count($usable) < 2) {
+            $this->markTestSkipped('this SDK declares one set');
+        }
+        $met = 0;
+        foreach ($usable as $set) {
+            $given = Runner::setIds($set);
+            $expected = null;
+            foreach (self::sets() as $s) {
+                if (null === $expected && [] === array_diff(Runner::setIds($s), $given)) {
+                    $expected = $s;
+                }
+            }
+            $this->assertSame($expected['name'], self::chosen(self::keysOf($set)), (string)$set['name']);
+            if ($expected === $set) {
+                $met++;
+            }
+        }
+        $this->assertSame(self::firstSet()['name'], self::chosen(['test' => ['active' => true]]));
+        $byserver = 0;
+        foreach (ProjectNameConfig::shared_config()['servers'] ?? [] as $server) {
+            if (!isset($server['set'])) {
+                continue;
+            }
+            $set = null;
+            foreach (self::sets() as $s) {
+                if (null === $set && $server['set'] === $s['name']) {
+                    $set = $s;
+                }
+            }
+            if (null === $set || !self::buildable($set)) {
+                continue;
+            }
+            $this->assertSame($set['name'],
+                self::chosen(array_merge(self::keysOf($set), ['server' => ['name' => $server['name']]])));
+            $byserver++;
+        }
+        fwrite(STDERR, 'sets: chose ' . $met . ' of ' . count($usable) . ' set(s) by their values, '
+            . $byserver . " by the server\n");
+    }
+
+    // Where the project requires its credential, a client no set of which it
+    // can send is refused, naming every set that needs one, sets by or and
+    // options by and; a set the caller names is refused without its own
+    // options, by path.
+    public function test_construction_refuses_a_client_that_can_send_no_set_naming_each(): void
+    {
+        $required = array_values(array_filter(self::sets(), fn ($s) => [] !== ($s['credential'] ?? [])));
+        if ([] === $required || [] === (self::firstSet()['credential'] ?? [])) {
+            $this->markTestSkipped("this SDK's project requires no credential of its first set");
+        }
+        $paths = fn (array $set): array => array_map(fn ($id) => self::idPath((string)$id), $set['credential']);
+        $words = 1 < count($required)
+            ? 'set ' . implode(', or ', array_map(fn ($s) => implode(' and ',
+                array_map(fn ($p) => '`' . $p . '`', $paths($s))), $required))
+            : 'set the ' . implode(' and ', $paths(self::firstSet())) . ' option';
+        $this->refusedBy(self::quietly([]), 'auth_required', $words, 'set ' . Runner::pathOf('auth.active') . ' to false');
+        $named = 0;
+        foreach ($required as $set) {
+            if ('' === ($set['name'] ?? '') || !self::buildable($set)) {
+                continue;
+            }
+            $this->refusedBy(array_merge(self::quietly([]), ['auth' => ['scheme' => $set['name']]]), 'auth_required',
+                'set the ' . implode(' and ', $paths($set)) . ' option');
+            self::chose(array_merge(self::quietly(self::keysOf($set)), ['auth' => ['scheme' => $set['name']]]));
+            $named++;
+        }
+        fwrite(STDERR, 'sets: refused naming ' . count($required) . ' set(s), and ' . $named
+            . " named set(s) without their own options\n");
+    }
+
+    // auth.name and auth.prefix place the credential of a set of one scheme; a
+    // set of several places each where the API declares it, and refuses either.
+    public function test_construction_a_set_of_several_schemes_takes_no_auth_name_or_auth_prefix(): void
+    {
+        $several = array_values(array_filter(self::sets(),
+            fn ($s) => 1 < count($s['scheme'] ?? []) && self::buildable($s)));
+        if ([] === $several) {
+            $this->markTestSkipped('every set of this SDK holds one scheme');
+        }
+        foreach ($several as $set) {
+            foreach (['name', 'prefix'] as $key) {
+                $this->refusedBy(array_merge(self::keysOf($set), ['auth' => ['scheme' => $set['name'], $key => 'zz']]),
+                    'set_placement', "'" . $set['name'] . "'", Runner::pathOf('auth.' . $key));
+            }
+        }
+        fwrite(STDERR, 'sets: refused auth.name and auth.prefix for ' . count($several)
+            . " set(s) of several schemes\n");
+    }
+
+    // A set whose scheme needs a feature that is off, the signer or the secrets
+    // feature that buys a token the caller does not hold, constructs where the
+    // project does not require its credential, and an unauthorized answer names it.
+    public function test_construction_a_401_names_the_feature_a_set_needs_that_is_off(): void
+    {
+        $needing = array_values(array_filter(self::sets(), fn ($s) => '' !== ($s['name'] ?? '')
+            && [] !== array_filter($s['scheme'] ?? [], fn ($x) => isset($x['feature']))));
+        if ([] === $needing) {
+            $this->markTestSkipped('no set of this SDK needs a feature');
+        }
+        $named = 0;
+        $refused = 0;
+        foreach ($needing as $set) {
+            $signs = [] !== array_filter($set['scheme'], fn ($x) => 'hmac' === ($x['kind'] ?? null));
+            $options = $signs
+                ? self::holding(array_map(fn ($id) => self::idPath((string)$id), Runner::setIds($set)), 'v1') : [];
+            foreach ($set['scheme'] as $scheme) {
+                if (self::carries($scheme['feature'] ?? null)) {
+                    Runner::place($options, Runner::pathOf('feature.' . $scheme['feature'] . '.active'), false);
+                }
+            }
+            $options['auth'] = ['scheme' => $set['name']];
+            if ([] !== ($set['credential'] ?? [])) {
+                $this->refusedBy($options, $signs ? 'hmac_inactive' : 'auth_required');
+                $refused++;
+                continue;
+            }
+            $said = $this->answer401($options);
+            foreach ($set['scheme'] as $scheme) {
+                if (isset($scheme['feature'])) {
+                    $this->assertStringContainsString('the ' . $scheme['feature'] . ' feature is not active', $said);
+                }
+            }
+            $named++;
+        }
+        fwrite(STDERR, 'features: ' . $named . ' set(s) constructed with a feature off and a 401 named it, '
+            . $refused . " refused\n");
     }
 }
