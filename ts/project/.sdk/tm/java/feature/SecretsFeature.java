@@ -25,6 +25,7 @@ import JAVAPACKAGE.utility.Option;
 import JAVAPACKAGE.utility.struct.Struct;
 import JAVAPACKAGE.feature.secrets.plugin.Definition;
 import JAVAPACKAGE.feature.secrets.sekreto.Json;
+import JAVAPACKAGE.feature.secrets.sekreto.Provider;
 import JAVAPACKAGE.feature.secrets.sekreto.Sekreto;
 
 // Secret access via a vendored @voxgig/sekreto provider chain, and the
@@ -38,8 +39,9 @@ import JAVAPACKAGE.feature.secrets.sekreto.Sekreto;
 // credential given in code. This feature makes it ONE SOURCE among several
 // rather than the only one: when active, the credential is resolved through a
 // sekreto chain in which the explicit option (when set) is the FIRST
-// provider - a `memory` store named `options` - so an explicit value always
-// wins, by sekreto's own first-hit rule rather than by special-case logic.
+// provider - a store named `options`, keyed by each record's own name - so an
+// explicit value always wins, by sekreto's own first-hit rule rather than by
+// special-case logic.
 // When the option is unset, the remaining providers (env, dotenv, a vault)
 // are asked in order, and moving a credential from code to a vault becomes
 // a configuration change.
@@ -254,21 +256,14 @@ public class SecretsFeature extends BaseFeature {
     // token, or the client grant's id and secret - and its token option
     // means the opposite thing: an access token the caller already holds,
     // left alone to serve as the starting access token (see hold).
-    Map<String, Object> values = new LinkedHashMap<>();
+    Map<String, String> values = new LinkedHashMap<>();
     BiConsumer<String, String> give = (gname, explicit) -> {
       if (null == explicit || explicit.isEmpty()) {
         return;
       }
       register(explicit);
-      if (gname.isEmpty()) {
-        return;
-      }
-      try {
-        values.put(Sekreto.envkey(gname, null), explicit);
-      }
-      catch (RuntimeException err) {
-        // A malformed secret name: the chain refuses it at lookup with the
-        // same message, so seating a store keyed by nothing helps nobody.
+      if (!gname.isEmpty()) {
+        values.put(gname, explicit);
       }
     };
     Function<String, String> value = (id) -> {
@@ -328,11 +323,17 @@ public class SecretsFeature extends BaseFeature {
 
     List<Object> specs = new ArrayList<>();
     if (!values.isEmpty()) {
-      Map<String, Object> spec = new LinkedHashMap<>();
-      spec.put("kind", "memory");
-      spec.put("name", "options");
-      spec.put("values", values);
-      specs.add(spec);
+      specs.add(new Provider() {
+        @Override
+        public String lookup(String name) {
+          return values.get(name);
+        }
+
+        @Override
+        public String describe() {
+          return "options";
+        }
+      });
     }
 
     List<Object> given = FeatureOptions.foptList(options, "providers");
@@ -567,7 +568,7 @@ public class SecretsFeature extends BaseFeature {
       String key = secret(this.clientnames[1]);
       this.clientid = id == null ? "" : id;
       this.clientsecret = key == null ? "" : key;
-      return hold();
+      return hold() && hit;
     }
 
     if (this.exchange == null) {
@@ -575,9 +576,8 @@ public class SecretsFeature extends BaseFeature {
         // An UNCACHED miss after an earlier hit is a revocation: the chain
         // now says no provider has the secret, so the resolved value must
         // not keep going out on the wire. (A credential OPTION is
-        // never lost here - it seats FIRST in the chain as a memory
-        // provider, so the chain HITS while one is set and this branch is
-        // unreachable.)
+        // never lost here - it seats FIRST in the chain, so the chain HITS
+        // while one is set and this branch is unreachable.)
         String found = null == this.tokenid ? null : resolved.get(this.tokenid);
         this.cred = found == null ? "" : found;
       }
@@ -595,7 +595,7 @@ public class SecretsFeature extends BaseFeature {
     // gets to say whether it does.
     this.refresh = found == null ? "" : found;
 
-    return hold();
+    return hold() && hit;
   }
 
   // tryget: null is a MISS (the chain had nothing), an exception is an

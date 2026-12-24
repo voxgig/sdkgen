@@ -219,14 +219,16 @@ final class MakeOptions {
   private record Exchanged(Map<String, Object> config, Map<String, Object> cfgopts) {}
 
   // The chosen set's exchange in the feature's options, where the model's hold
-  // the primary's. A key an option of its own carries goes to that option's
-  // path. The config is shared by every client, so the maps on the way are copied.
+  // the primary's. A key bound to an option of its own goes to that option. The
+  // config is shared by every client, so the maps on the way are copied.
   private static Exchanged setExchange(Map<String, Object> config, Map<String, Object> cfgopts,
       Map<String, Object> set) {
+    Map<String, Object> scheme = null;
     Map<String, Object> exchange = null;
-    for (Map<String, Object> scheme : Option.setSchemes(set)) {
-      if (scheme.get("exchange") instanceof Map) {
-        exchange = (Map<String, Object>) scheme.get("exchange");
+    for (Map<String, Object> one : Option.setSchemes(set)) {
+      if (one.get("exchange") instanceof Map) {
+        scheme = one;
+        exchange = (Map<String, Object>) one.get("exchange");
         break;
       }
     }
@@ -240,7 +242,9 @@ final class MakeOptions {
     Map<String, Object> own = new LinkedHashMap<>();
     Map<String, Object> placed = cfgopts;
     for (Map.Entry<String, Object> e : exchange.entrySet()) {
-      String at = Option.featurePath("secrets", "exchange." + e.getKey());
+      String bound = "scope".equals(e.getKey()) ? Option.slotId(scheme, "scope") : null;
+      String at = null != bound ? Option.path(bound)
+          : Option.featurePath("secrets", "exchange." + e.getKey());
       if ((block + "." + e.getKey()).equals(at)) {
         own.put(e.getKey(), Struct.clone(e.getValue()));
       }
