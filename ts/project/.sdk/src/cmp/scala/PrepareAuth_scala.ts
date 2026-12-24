@@ -249,7 +249,7 @@ object PrepareAuth {
       case _ => null
     })
     for (scheme <- first ++ schemes; at <- authNames(ctx, scheme, lone && schemes.contains(scheme))) {
-      if (!own.contains(at.name)) authPlace(spec, at.where, at.name, null)
+      if (!("header" == at.where && own.contains(at.name))) authPlace(spec, at.where, at.name, null)
     }
 
     val carried: List[String] = ${header ? 'carriedHeaders(ctx)' : 'Nil'}

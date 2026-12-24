@@ -181,14 +181,19 @@ object SdkTestSupport {
   def homeOf(path: String): String = renamed(path, TO_HOME)
 
   // The options that give a scheme, the first set's by default, a credential,
-  // at their ids: its first slot takes value, its second second.
+  // where a test sets them: its first slot takes value, its second second.
   def credential(value: Object, second: Object = null, scheme: JMap[String, Object] = null): JMap[String, Object] = {
     val opts = new LinkedHashMap[String, Object]()
     (if (scheme == null) BOUND else slotIds(scheme)).zipWithIndex.foreach { case (id, i) =>
       val v = if (0 == i) value else if (1 == i) second else null
-      if (v != null) place(opts, id, v)
+      if (v != null) place(opts, settingPath(id), v)
     }
     opts
+  }
+
+  private def settingPath(id: String): String = OptionUtility.OPTION.get(id) match {
+    case null => id
+    case entry => if (entry.home != null) entry.home else entry.path
   }
 
   // A value at a dotted path, merged with a map already there unless it replaces it.
