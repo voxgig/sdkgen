@@ -862,6 +862,69 @@ test('construction: a set of several schemes takes no auth.name or auth.prefix',
 })
 
 
+// What one request carries under a scheme, where that scheme places it.
+function carried(wire, scheme) {
+  const where = scheme.auth?.in ?? 'header'
+  const name = String(scheme.auth?.name ?? 'Authorization')
+  const found = []
+  if ('query' === where) {
+    const url = String(wire?.url ?? '')
+    const at = url.indexOf('?')
+    for (const pair of at < 0 ? [] : url.slice(at + 1).split('&')) {
+      const [key, ...val] = pair.split('=')
+      if (name === decodeURIComponent(key)) found.push(decodeURIComponent(val.join('=')))
+    }
+  }
+  else if ('cookie' === where) {
+    for (const piece of String(wire?.headers?.cookie ?? '').split(';')) {
+      const [key, ...val] = piece.trim().split('=')
+      if (name === key) found.push(val.join('='))
+    }
+  }
+  else if (undefined !== wire?.headers?.[name.toLowerCase()]) {
+    found.push(wire.headers[name.toLowerCase()])
+  }
+  return 0 === found.length ? undefined : found.join(', ')
+}
+
+function formed(scheme, value) {
+  const prefix = 'header' === (scheme.auth?.in ?? 'header') && 'string' === typeof scheme.auth?.prefix ?
+    scheme.auth.prefix : ''
+  return '' === prefix ? value : prefix + ' ' + value
+}
+
+// With no feature placing it, each scheme of a set of several sends its own
+// options where the API declares it, whether the set is named or chosen by
+// its values.
+test('construction: a set of several schemes places each credential where its scheme declares it', async (t) => {
+  const several = SETS.filter((s) => 1 < s.scheme.length &&
+    s.scheme.every((x) => ['apikey', 'bearer', 'basic'].includes(x.kind)))
+  if (0 === several.length) {
+    return t.skip('this SDK declares no set of several schemes that each place a credential')
+  }
+  let count = 0
+  for (const set of several) {
+    const own = set.scheme.map((_, i) => ['ZZSET' + i + 'A', 'ZZSET' + i + 'B'])
+    const keys = Object.assign({}, ...set.scheme.map((scheme, i) =>
+      credential(own[i][0], 'basic' === scheme.kind ? own[i][1] : undefined, scheme)))
+    const ways = [{ ...keys, auth: { scheme: set.name } }]
+    if (set.name === chose(keys).auth?.scheme) ways.push(keys)
+    for (const options of ways) {
+      const wire = JSON.parse(await sentWith(quietly(options)))
+      set.scheme.forEach((scheme, i) => {
+        const value = 'basic' === scheme.kind ?
+          Buffer.from(own[i][0] + ':' + own[i][1]).toString('base64') : own[i][0]
+        strictEqual(carried(wire, scheme), formed(scheme, value),
+          set.name + ': ' + scheme.name + ': ' + JSON.stringify(wire))
+        count++
+      })
+    }
+  }
+  console.log('sets: placed ' + count + ' credential(s) of ' + several.length +
+    ' set(s) of several schemes, each where its scheme declares it')
+})
+
+
 // A set whose scheme needs a feature that is off, the signer or the secrets
 // feature that buys a token the caller does not hold, constructs where the
 // project does not require its credential, and a 401 to it names the feature.
