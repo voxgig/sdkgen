@@ -5613,14 +5613,15 @@ describe('a client chooses, refuses and marks by the set of schemes it sends', (
           }
           ok(ran.ok, target + ': ' + step.name + ' failed, ' + model.name + ':\n' +
             failureExcerpt(ran.out))
+          const seen = ran.out + (null == step.report ? '' : '\n' + step.report(sdkroot))
           if (step.corpus) {
-            ok(model.unraw ? ran.out.includes(UNRAW_REASON) : step.passed?.test(ran.out),
+            ok(model.unraw ? seen.includes(UNRAW_REASON) : step.passed?.test(seen),
               target + ': ' + step.name + (model.unraw
                 ? ' did not skip saying no scheme sends a key as given, '
                 : ' did not pass: its client sent a set that holds none of the case\'s credential, ') +
-              model.name + ':\n' + tail(ran.out))
+              model.name + ':\n' + tail(seen))
           }
-          out += ran.out
+          out += seen
         }
         for (const line of model.construction) {
           ok(line.test(out), target + ': the construction suite did not print ' + line + ':\n' +
