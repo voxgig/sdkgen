@@ -65,6 +65,11 @@ class HmacFeatureTest < Minitest::Test
 
   HASHES = !SCHEME.nil? && (SCHEME["hmac"]["sign"] + SCHEME["hmac"]["value"]).include?("bodyhash")
 
+  # Whether the project requires the credential of the set the scheme is sent alone in.
+  REQUIRED = !SCHEME.nil? && !((((ProjectNameConfig.shared_config["sets"] || []).find do |s|
+    (s["scheme"] || []).length == 1 && SCHEME["name"] == s["scheme"][0]["name"]
+  end) || {})["credential"] || []).empty?
+
   # Each level answers as a logger does, so a log line reaches the sweep.
   class Sink
     attr_reader :records
@@ -413,12 +418,30 @@ class HmacFeatureTest < Minitest::Test
   end
 
   # Switched off by name: an empty map keeps a model default that turns it on.
-  def test_a_live_client_of_the_scheme_without_the_feature_is_refused
+  # Where the project requires the credential the client is refused; else it
+  # sends the request unsigned, and the refusal names the feature.
+  def test_a_live_client_of_the_scheme_without_the_feature_is_refused_only_where_its_credential_is_required
     skip_unless(NO_SCHEME)
-    err = assert_raises(StandardError) do
-      client(test: false, feature: { "hmac" => { "active" => false } })
+    if REQUIRED
+      err = assert_raises(StandardError) do
+        client(test: false, feature: { "hmac" => { "active" => false } })
+      end
+      assert_match(/hmac_inactive|signs every request/, err.to_s)
+      return
     end
-    assert_match(/hmac_inactive|signs every request/, err.to_s)
+    sdk, sent = client(test: false, feature: { "hmac" => { "active" => false } }, statuses: [401])
+    utility = sdk.get_utility
+    point = { "parts" => [], "args" => { "params" => [] }, "params" => [], "alias" => {}, "transform" => {} }
+    ctx = utility.make_context.call({ "opname" => "list", "point" => point }, sdk.get_root_ctx)
+    [utility.make_spec, utility.make_request, utility.make_response].each do |step|
+      _, err = step.call(ctx)
+      raise err unless err.nil?
+    end
+    assert_equal 1, sent.length
+    refute_includes sent[0]["headers"].keys.map { |k| k.to_s.downcase }, SCHEME["hmac"]["header"].downcase
+    assert_equal 401, ctx.result&.status
+    assert_match(/: the hmac feature is not active\z/, ctx.result.err.to_s)
+    puts "hmac: a client without the feature constructed and its 401 named the feature"
   end
 
   def test_neither_a_credential_nor_a_signature_reaches_a_diagnostic

@@ -25,8 +25,9 @@ module ProjectNameUtilities
   }
 
   # A 401 or 403 to a request the auth step marked as sent without a
-  # credential names the options the scheme takes that the client has not set,
-  # or says auth is switched off. No mark, no hint.
+  # credential names the options the set takes that the client has not set,
+  # and the feature it needed and lacked, or says auth is switched off. No
+  # mark, no hint.
   def self.credential_hint(ctx, status)
     mark = ctx.respond_to?(:out) && ctx.out.is_a?(Hash) ? ctx.out["credential"] : nil
     mark = {} unless mark.is_a?(Hash)
@@ -34,7 +35,11 @@ module ProjectNameUtilities
     unset = mark["unset"].is_a?(Array) ? mark["unset"] : []
     return "" if (401 != status && 403 != status) || false != mark["sent"] || needs.empty?
     return ": auth is switched off for this client" if true == mark["off"]
-    return "" if unset.empty?
-    ": the #{unset.join(" and ")} #{1 < unset.length ? "options are" : "option is"} not set"
+    last = unset.length - 1
+    named = 1 < last ? unset[0...last].join(", ") + " and " + unset[last].to_s : unset.join(" and ")
+    missing = []
+    missing << "the #{named} #{1 < unset.length ? "options are" : "option is"} not set" unless unset.empty?
+    missing << "the #{mark["feature"]} feature is not active" if mark["feature"].is_a?(String)
+    missing.empty? ? "" : ": " + missing.join(1 < unset.length ? ", and " : " and ")
   end
 end

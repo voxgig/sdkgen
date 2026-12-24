@@ -17,7 +17,7 @@ from projectname_sdk.config import shared_config
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.schema import OPTION, OPTSPEC
 
-from test.runner import at_home, at_path, credential, path_of, place, slot_ids, walk
+from test.runner import at_home, at_path, credential, path_of, place, set_ids, slot_ids, walk
 
 
 # A base of its own, so the client takes the first scheme, not a server's.
@@ -33,8 +33,31 @@ if MASK is None:
     MASK = walk(OPTSPEC, OPTION["clean.mask"]["path"])
 
 # The options the first scheme of this SDK reads its credential from.
-FIRST = (shared_config().get("schemes") or [None])[0]
-BOUND = slot_ids(FIRST)[:2]
+BOUND = slot_ids((shared_config().get("schemes") or [None])[0])[:2]
+
+# The sets of schemes a client chooses between, and the first.
+SETS = shared_config().get("sets") or []
+FIRST = SETS[0] if SETS else None
+
+
+def id_path(id):
+    entry = OPTION.get(id)
+    return entry["path"] if entry is not None else id
+
+
+def _listed(*found):
+    return next((each for each in found if isinstance(each, list)), [])
+
+
+# What the first set is refused without, the options that set it, and
+# whether a scheme of it signs, by path.
+_SCHEME0 = (shared_config().get("schemes") or [{}])[0] or {}
+FIRST_REQUIRED = [id_path(id) for id in FIRST.get("credential") or []] if FIRST is not None else \
+    _listed(_SCHEME0.get("credential"), shared_config().get("credential"))
+FIRST_NEEDS = [id_path(id) for id in FIRST.get("option") or []] if FIRST is not None else \
+    _listed(_SCHEME0.get("needs"), shared_config().get("needs"))
+FIRST_SIGNS = any("hmac" == s.get("kind") for s in (
+    FIRST.get("scheme") or [] if FIRST is not None else (shared_config().get("schemes") or [])[:1]))
 
 CONFIG = {
     "main": {"name": "Probe"},
@@ -57,9 +80,9 @@ STATIONED = dict(CONFIG, feature=dict(CONFIG["feature"], station={}))
 # The config's options where the generator sets them.
 CONFIGURED = at_home(shared_config().get("options") or {})
 
-# Whether the config itself sets a credential the first scheme reads.
+# Whether the config itself sets a credential the first set reads.
 KEYED = any(isinstance(walk(CONFIGURED, oid), str) and "" != walk(CONFIGURED, oid)
-            for oid in slot_ids(FIRST)[:1])
+            for oid in (set_ids(FIRST) if FIRST is not None else BOUND)[:1])
 
 
 def holding(paths, value):
@@ -208,17 +231,11 @@ def test_construction_refuses_a_feature_the_sdk_does_not_generate():
 # describes it: created, with its one request carrying none, unless the
 # project requires the credential, when construction is refused.
 def test_construction_keyless():
-    config = shared_config()
-    options = CONFIGURED
-    schemes = config.get("schemes") or []
-    scheme = schemes[0] if schemes else {}
-    required = scheme.get("credential")
-    if not isinstance(required, list):
-        required = config.get("credential") or []
-    auth = scheme.get("auth")
-    if not isinstance(auth, dict):
-        auth = options.get("auth") or {}
-    if "hmac" == scheme.get("kind"):
+    required = FIRST_REQUIRED
+    placing = [s for s in (FIRST.get("scheme") or [] if FIRST is not None
+                           else [{"auth": CONFIGURED.get("auth") or {}}])
+               if "hmac" != s.get("kind")]
+    if FIRST_SIGNS:
         pytest.skip("keyless: skipped, the first scheme signs, which the hmac feature does")
     if KEYED:
         pytest.skip("keyless: skipped, this SDK's config sets a credential")
@@ -249,15 +266,17 @@ def test_construction_keyless():
     assert 1 == len(sent), "one request"
 
     seen = repr(sent[0])
-    name = auth.get("name") if isinstance(auth.get("name"), str) else ""
-    where = auth.get("in") or "header"
-    for header in ["authorization", "cookie", name.lower() if "header" == where else ""]:
-        assert header not in sent[0]["headers"], header + " was sent: " + seen
+    for scheme in placing:
+        auth = scheme.get("auth") if isinstance(scheme.get("auth"), dict) else {}
+        name = auth.get("name") if isinstance(auth.get("name"), str) else ""
+        where = auth.get("in") or "header"
+        for header in ["authorization", "cookie", name.lower() if "header" == where else ""]:
+            assert header not in sent[0]["headers"], header + " was sent: " + seen
+        if "query" == where and "" != name:
+            assert name not in parse_qs(urlparse(sent[0]["url"]).query, keep_blank_values=True), \
+                "the credential parameter was sent: " + seen
     assert not any(re.match(r"(?i)(basic|bearer)\b", v) for v in sent[0]["headers"].values()), \
         "a credential header was sent: " + seen
-    if "query" == where and "" != name:
-        assert name not in parse_qs(urlparse(sent[0]["url"]).query, keep_blank_values=True), \
-            "the credential parameter was sent: " + seen
     print("keyless: sent 1 request, no credential")
 
 
@@ -268,15 +287,9 @@ def test_construction_keyless():
 def test_construction_keyless_401():
     config = shared_config()
     options = CONFIGURED
-    schemes = config.get("schemes") or []
-    scheme = schemes[0] if schemes else {}
-    required = scheme.get("credential")
-    if not isinstance(required, list):
-        required = config.get("credential") or []
-    needs = scheme.get("needs")
-    if not isinstance(needs, list):
-        needs = config.get("needs") or []
-    if "hmac" == scheme.get("kind"):
+    required = FIRST_REQUIRED
+    needs = FIRST_NEEDS
+    if FIRST_SIGNS:
         pytest.skip("keyless: skipped, the first scheme signs, which the hmac feature does")
     if KEYED:
         pytest.skip("keyless: skipped, this SDK's config sets a credential")
@@ -332,14 +345,16 @@ def test_construction_keyless_401():
         return
 
     # The caller's own header under the scheme's name, its first letter upper
-    # case: where it went out, the refusal names no option.
-    auth = scheme.get("auth")
+    # case: where it went out, the refusal names no option. A set of several
+    # schemes has no one name.
+    lone = FIRST is None or 1 == len(FIRST.get("scheme") or [])
+    auth = ((FIRST.get("scheme") or [{}])[0] if FIRST is not None else {}).get("auth")
     if not isinstance(auth, dict):
         auth = options.get("auth") or {}
     # The config omits the name where it is the default.
     lower = (auth.get("name") if isinstance(auth.get("name"), str)
              else "authorization" if needs else "").lower()
-    if "header" != (auth.get("in") or "header") or "" == lower:
+    if not lone or "header" != (auth.get("in") or "header") or "" == lower:
         print("keyless: 401 with the caller's own header: none, the scheme places no header")
         return
     own = lower[:1].upper() + lower[1:]
@@ -649,18 +664,13 @@ def _sent(options):
     return json.dumps(seen[0])
 
 
-# Each scheme placing a credential where the primary does reads it from the
+# Each scheme a set sends alone, placing a credential, reads it from the
 # options its kind binds, wherever this SDK sets them; auth off sends none.
 def test_construction_a_credential_goes_through_its_scheme():
-    schemes = shared_config().get("schemes") or []
-
-    def where(scheme):
-        return ((scheme or {}).get("auth") or {}).get("in") or "header"
-
-    placing = [s for s in schemes if s.get("kind") in ("apikey", "bearer", "basic")
-               and where(s) == where(schemes[0])]
+    placing = [s["scheme"][0] for s in SETS if 1 == len(s.get("scheme") or [])
+               and s["scheme"][0].get("kind") in ("apikey", "bearer", "basic")]
     if not placing:
-        pytest.skip("this SDK declares no scheme placing a credential where its primary does")
+        pytest.skip("this SDK declares no scheme placing a credential that a set sends alone")
     pair = base64.b64encode(b"ZZKEY01:ZZPASS01").decode()
     for scheme in placing:
         keys = credential("ZZKEY01", "ZZPASS01", scheme)
@@ -670,3 +680,190 @@ def test_construction_a_credential_goes_through_its_scheme():
         off = _sent(dict(keys, auth=OFF))
         assert "ZZKEY01" not in off and "ZZPASS01" not in off, off
         print("credential: %s through %s, none with auth off" % (scheme["kind"], ", ".join(slot_ids(scheme))))
+
+
+def chose(options):
+    """The options a client of this SDK's own config makes, where the generator
+    sets each. A base of its own leaves the set to the caller and the values."""
+    return at_home(made(at_path(dict({"base": KEYLESS_BASE}, **options)), shared_config()))
+
+
+def chosen(options):
+    return (chose(options).get("auth") or {}).get("scheme")
+
+
+def refused_by(options, code, *words):
+    with pytest.raises(Exception) as caught:
+        chose(options)
+    err = caught.value
+    assert code == getattr(err, "code", None), str(err)
+    for word in words:
+        assert word in str(err), word + ": " + str(err)
+
+
+def _carries(name):
+    return (shared_config().get("feature") or {}).get(name) is not None
+
+
+def keys_of(found):
+    """A value for each option a set's schemes read, and the signer on where the
+    set signs and this SDK carries it."""
+    keys = holding([id_path(id) for id in set_ids(found)], "v1")
+    if any("hmac" == s.get("kind") for s in found["scheme"]) and _carries("hmac"):
+        place(keys, path_of("feature.hmac.active"), True)
+    return keys
+
+
+def quietly(options):
+    """The options with the secrets feature off, where this SDK carries it: a
+    model that switches it on exempts every client from the refusal."""
+    if _carries("secrets"):
+        place(options, path_of("feature.secrets.active"), False)
+    return options
+
+
+def buildable(found):
+    """Whether a client of a set can be built outside test mode."""
+    return not any("hmac" == s.get("kind") for s in found["scheme"]) or _carries("hmac") or \
+        0 == len(found.get("credential") or [])
+
+
+def answer401(options):
+    """The message of a request the server refused as unauthorized, for a client of these options."""
+    def fetcher(ctx, fullurl, fetchdef):
+        return {"status": 401, "statusText": "Unauthorized",
+                "headers": {"content-type": "application/json"},
+                "json": lambda: {}, "body": "{}"}, None
+
+    client = ProjectNameSDK(at_path(dict({"base": KEYLESS_BASE, "utility": {"fetcher": fetcher}},
+                                         **options)))
+    utility = client.get_utility()
+    point = {"parts": [], "args": {"params": []}, "params": [], "alias": {}, "transform": {}}
+    ctx = utility.make_context({"opname": "list", "point": point}, client.get_root_ctx())
+    for step in (utility.make_spec, utility.make_request, utility.make_response):
+        _, err = step(ctx)
+        if err is not None:
+            raise err
+    assert 401 == ctx.result.status, str(ctx.result.err)
+    return str(ctx.result.err)
+
+
+# A set is named by its schemes' declared names joined by +, in any order; a
+# set of one scheme by that name, or by a kind no other scheme has. A name no
+# set sends alone, an unknown name and a shared kind are refused, listing the sets.
+def test_construction_auth_scheme_names_a_set():
+    named = [s for s in SETS if "" != s.get("name") and buildable(s)]
+    if not named:
+        pytest.skip("this SDK declares no named set")
+    schemes = list({s["name"]: s for found in SETS for s in found["scheme"]}.values())
+    kinds = [s.get("kind") for s in schemes]
+    bykind = 0
+    for found in named:
+        names = [s["name"] for s in found["scheme"]]
+        for name in (found["name"], "+".join(reversed(names))):
+            assert found["name"] == chosen(dict(keys_of(found), auth={"scheme": name})), name
+        kind = found["scheme"][0].get("kind")
+        if 1 == len(names) and 1 == kinds.count(kind) and \
+                not any(kind == s["name"] for s in schemes):
+            assert found["name"] == chosen(dict(keys_of(found), auth={"scheme": kind})), kind
+            bykind += 1
+    refused_by({"auth": {"scheme": "zznoset"}}, "scheme_unknown", "'zznoset'",
+               ", ".join(s["name"] for s in SETS))
+    alone = {s["scheme"][0]["name"] for s in SETS if 1 == len(s["scheme"])}
+    inner = next((s for s in schemes if s["name"] not in alone), None)
+    if inner is not None:
+        refused_by({"auth": {"scheme": inner["name"]}}, "scheme_unknown", "'" + inner["name"] + "'",
+                   next(s for s in SETS
+                        if any(inner["name"] == x["name"] for x in s["scheme"]))["name"])
+    shared = next((k for k in kinds if 1 < kinds.count(k) and
+                   not any(k == s["name"] for s in schemes)), None)
+    if shared is not None:
+        refused_by({"auth": {"scheme": shared}}, "scheme_ambiguous", "'" + shared + "'")
+    print("sets: named %d set(s), %d by kind, refused %d name(s)" %
+          (len(named), bykind, 1 + (0 if inner is None else 1) + (0 if shared is None else 1)))
+
+
+# With none named, the server in use names the set; else the first set whose
+# every option has a value; else the first, sent with what it has.
+def test_construction_with_no_set_named_the_first_whose_every_option_has_a_value():
+    usable = [s for s in SETS if buildable(s)]
+    if len(SETS) < 2 or len(usable) < 2:
+        pytest.skip("this SDK declares one set")
+    met = 0
+    for found in usable:
+        given = set_ids(found)
+        expected = next(s for s in SETS if all(id in given for id in set_ids(s)))
+        assert expected["name"] == chosen(keys_of(found)), found["name"]
+        if expected is found:
+            met += 1
+    assert FIRST["name"] == chosen({"test": {"active": True}})
+    byserver = 0
+    for server in [s for s in shared_config().get("servers") or [] if s.get("set") is not None]:
+        found = next((s for s in SETS if server["set"] == s["name"]), None)
+        if found is None or not buildable(found):
+            continue
+        assert found["name"] == chosen(dict(keys_of(found), server={"name": server["name"]}))
+        byserver += 1
+    print("sets: chose %d of %d set(s) by their values, %d by the server" %
+          (met, len(usable), byserver))
+
+
+# Where the project requires its credential, a client no set of which it can
+# send is refused, naming every set that needs one, sets by or and options by
+# and; a set the caller names is refused without its own options, by path.
+def test_construction_refuses_a_client_that_can_send_no_set_naming_each():
+    required = [s for s in SETS if s.get("credential")]
+    if not required or not FIRST.get("credential"):
+        pytest.skip("this SDK's project requires no credential of its first set")
+    words = "set " + ", or ".join(" and ".join("`" + id_path(id) + "`" for id in s["credential"])
+                                  for s in required) if 1 < len(required) else \
+        "set the " + " and ".join(id_path(id) for id in FIRST["credential"]) + " option"
+    refused_by(quietly({}), "auth_required", words, "set " + path_of("auth.active") + " to false")
+    named = 0
+    for found in [s for s in required if "" != s.get("name") and buildable(s)]:
+        refused_by(dict(quietly({}), auth={"scheme": found["name"]}), "auth_required",
+                   "set the " + " and ".join(id_path(id) for id in found["credential"]) + " option")
+        chose(dict(quietly(keys_of(found)), auth={"scheme": found["name"]}))
+        named += 1
+    print("sets: refused naming %d set(s), and %d named set(s) without their own options" %
+          (len(required), named))
+
+
+# auth.name and auth.prefix place the credential of a set of one scheme; a
+# set of several places each where the API declares it, and refuses either.
+def test_construction_a_set_of_several_schemes_takes_no_auth_name_or_auth_prefix():
+    several = [s for s in SETS if 1 < len(s["scheme"]) and buildable(s)]
+    if not several:
+        pytest.skip("every set of this SDK holds one scheme")
+    for found in several:
+        for key in ("name", "prefix"):
+            refused_by(dict(keys_of(found), auth={"scheme": found["name"], key: "zz"}),
+                       "set_placement", "'" + found["name"] + "'", path_of("auth." + key))
+    print("sets: refused auth.name and auth.prefix for %d set(s) of several schemes" % len(several))
+
+
+# A set whose scheme needs a feature that is off, the signer or the secrets
+# feature that buys a token the caller does not hold, constructs where the
+# project does not require its credential, and an unauthorized answer names it.
+def test_construction_a_401_names_the_feature_a_set_needs_that_is_off():
+    needing = [s for s in SETS if any(x.get("feature") is not None for x in s["scheme"])
+               and "" != s.get("name")]
+    if not needing:
+        pytest.skip("no set of this SDK needs a feature")
+    named = refused = 0
+    for found in needing:
+        signs = any("hmac" == x.get("kind") for x in found["scheme"])
+        options = holding([id_path(id) for id in set_ids(found)], "v1") if signs else {}
+        for scheme in [x for x in found["scheme"] if _carries(x.get("feature"))]:
+            place(options, path_of("feature." + scheme["feature"] + ".active"), False)
+        options["auth"] = {"scheme": found["name"]}
+        if found.get("credential"):
+            refused_by(options, "hmac_inactive" if signs else "auth_required")
+            refused += 1
+            continue
+        said = answer401(options)
+        for scheme in [x for x in found["scheme"] if x.get("feature") is not None]:
+            assert "the " + scheme["feature"] + " feature is not active" in said, said
+        named += 1
+    print("features: %d set(s) constructed with a feature off and a 401 named it, %d refused" %
+          (named, refused))

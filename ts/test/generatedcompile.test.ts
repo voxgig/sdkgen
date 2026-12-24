@@ -4445,7 +4445,7 @@ function signs(target: string): boolean {
 
 // Where a live client is refused without the signer only when the project
 // requires its credential, the corpus SDK requires it.
-const SIGNER_REQUIRED = ['ts', 'js']
+const SIGNER_REQUIRED = ['ts', 'js', 'py', 'rb', 'php']
 
 function corpusModel(target: string): string {
   return CORPUS_MODEL + (signs(target) ? PAYCONEX_SECURITY + '\nmain: kit: config: auth: active: true\n' +
@@ -5566,7 +5566,7 @@ const SET_SKIP = /# SKIP (every set of this SDK holds one scheme|no set of this 
 
 // The targets whose clients choose a set. Each runs the corpus and keyless
 // construction steps of its credential-name lane, and the suite of its secrets lane.
-const SET_TARGETS = ['ts', 'js']
+const SET_TARGETS = ['ts', 'js', 'py', 'rb', 'php']
 
 describe('a client chooses, refuses and marks by the set of schemes it sends', () => {
 
@@ -7148,7 +7148,7 @@ main: kit: config: auth: active: true
 // runners that read their fields and tokens.
 const CREDENTIAL_SECTIONS: [string, string][] = [['option', 'credential'], ['feature', 'secrets'],
   ['feature', 'hmac']]
-const CREDENTIAL_TARGETS = ['ts', 'js']
+const CREDENTIAL_TARGETS = ['ts', 'js', 'py', 'rb', 'php']
 
 // A case with `required` runs only where the SDK requires its credential, or
 // only where it does not, and the runner names it in a skip line elsewhere.
@@ -10162,6 +10162,7 @@ const CREDNAME_LANES: CredNameLane[] = [
         // A primary that encodes or signs the key a case sends as given skips, naming why, as ts's runner does.
         ran: new RegExp('1 passed|^(?=[\\s\\S]*\\b1 skipped\\b)' +
           '(?=[\\s\\S]*^SKIPPED \\[1\\] [^\\n]*: ' + UNRAW_REASON + '$)', 'm'),
+        passed: /^1 passed\b/m,
         public: /^SKIPPED \[1\] [^\n]*: this SDK's config declares no auth, so it places no credential$/m,
       },
       {
@@ -10190,6 +10191,7 @@ const CREDNAME_LANES: CredNameLane[] = [
           '^(?=[\\s\\S]*1 runs, \\d+ assertions, 0 failures, 0 errors, 1 skips)' +
           '(?=[\\s\\S]*Skipped:\\s*\\nPrimaryUtilityTest#test_prepare_auth_basic [^\\n]*\\n' +
           UNRAW_REASON + '$)', 'm'),
+        passed: /^PrimaryUtilityTest#test_prepare_auth_basic = [\d.]+ s = \.\r?$/m,
         public: /Skipped:\s*\nPrimaryUtilityTest#test_prepare_auth_basic [^\n]*\nthis SDK's config declares no auth, so it places no credential$/m,
       },
       {
@@ -10217,6 +10219,7 @@ const CREDNAME_LANES: CredNameLane[] = [
         // differently, so the test prints it. A primary that encodes or signs
         // the key a case sends as given skips, naming why, as ts's runner does.
         ran: new RegExp('OK \\(1 test|' + phpSkipped(UNRAW_REASON), 'm'),
+        passed: /^OK \(1 test, \d+ assertions?\)\r?$/m,
         public: new RegExp(phpSkipped("this SDK's config declares no auth, so it places no credential"), 'm'),
         unkeyed: new RegExp(phpSkipped(UNKEYED_REASON), 'm'),
       },
@@ -11228,7 +11231,7 @@ main: kit: flow: BasicScanFlow: {
 const CLEAN_STREAMED = ['js', 'ts']
 
 // The targets whose sweep puts a canary in every other credential record.
-const CLEAN_RECORDS = ['js', 'ts']
+const CLEAN_RECORDS = ['js', 'php', 'py', 'rb', 'ts']
 const CLEAN_RECORDS_LINE = /clean: (\d+) other credential record\(s\) carried a canary[^\n]*/
 
 // Two of the three also template the server URL on a variable the spec

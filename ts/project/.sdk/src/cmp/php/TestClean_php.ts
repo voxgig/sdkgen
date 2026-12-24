@@ -103,13 +103,34 @@ class CleanTest extends TestCase
             $out[] = rawurlencode($v);
         }
         $out[] = base64_encode(self::CANARY['credential'] . ':' . self::CANARY['secret']);
+        foreach (self::records() as $v) {
+            $out[] = $v;
+            $out[] = base64_encode($v);
+            $out[] = rawurlencode($v);
+        }
         return $out;
     }
 
-    // The options the client's scheme binds, its credential's first.
+    // Every other credential record holds a canary of its own, which the client
+    // registers by the record's secret flag, wherever the model moves it.
+    private static function records(): array
+    {
+        $filled = self::credential(self::CANARY['credential'], self::CANARY['secret']);
+        $out = [];
+        foreach (${Name}Schema::option() as $id => $entry) {
+            if (true === ($entry['active'] ?? null) && true === ($entry['secret'] ?? null)
+                && null === ${Name}TestRunner::walk($filled, (string)$id)) {
+                $out[(string)$id] = 'CANARY-RECORD' . count($out) . '-' .
+                    preg_replace('/[^A-Za-z0-9]/', '', (string)$id) . '-q7w3e1';
+            }
+        }
+        return $out;
+    }
+
+    // The options the client's set binds, its credential's first.
     private static function keys(): array
     {
-        return ${Name}TestRunner::slotIds(${Name}TestRunner::schemeOf());
+        return ${Name}TestRunner::setIds(${Name}TestRunner::setOf());
     }
 
     // The values a sweep's client registers. Where the client takes no
@@ -512,7 +533,15 @@ class CleanTest extends TestCase
     // written on the transport's own copy, which no diagnostic reads.
     private static function signs(): bool
     {
-        return ${Name}TestRunner::signs();
+        $sdk = self::construct(self::credential(self::CANARY['credential'], self::CANARY['secret']));
+        $name = ${Name}TestRunner::walk(${Name}TestRunner::atHome($sdk->options), 'auth.scheme');
+        foreach ($sdk->get_root_ctx()->config['sets'] ?? [] as $set) {
+            if (null !== $name && $name === ($set['name'] ?? null)) {
+                return [] === array_filter($set['scheme'] ?? [],
+                    fn ($s) => 'hmac' !== ($s['kind'] ?? null));
+            }
+        }
+        return false;
     }
 
     // A client the sweep cannot build leaves nothing swept: a harness error,
@@ -548,6 +577,9 @@ class CleanTest extends TestCase
         ];
         if (0 < count($feature)) {
             $opts['feature'] = $feature;
+        }
+        foreach (self::records() as $id => $value) {
+            ${Name}TestRunner::place($opts, $id, $value);
         }
         if (null !== $auth) {
             $opts['auth'] = $auth;
@@ -1139,6 +1171,10 @@ class CleanTest extends TestCase
         // The one line the generator's compile lane reads.
         fwrite(STDERR, sprintf("clean: swept %d surface(s), %d leak(s)\\n",
             count($sinks), count($leaked)));
+        $records = array_keys(self::records());
+        fwrite(STDERR, 'clean: ' . count($records) . ' other credential record(s) carried a canary' .
+            ([] === $records ? '' : ': ' . implode(', ', array_map(
+                fn ($id) => ${Name}TestRunner::pathOf((string)$id), $records))) . "\\n");
 
         $this->assertSame([], $leaked, 'credential leaked through: ' . implode('; ', $leaked) . $excerpt);
 
@@ -1229,6 +1265,7 @@ class CleanTest extends TestCase
             $text = (string)json_encode($err instanceof ${Name}Error ? $err->spec : null);
             $this->assertTrue(
                 str_contains($text, self::CANARY['credential'])
+                || [] !== array_filter(self::records(), fn ($v) => str_contains($text, $v))
                 || str_contains($text, base64_encode(self::CANARY['credential'] . ':' . self::CANARY['secret'])),
                 'the raw spec should carry the credential when clean is off');
         }

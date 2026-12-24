@@ -16,7 +16,7 @@ from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.core.binary_source import is_stream
 from projectname_sdk.utility.media import header_value
 from projectname_sdk.utility.option import (
-    DERIVED, OPTION, auth_scheme, option, slot_id, slot_option)
+    DERIVED, OPTION, auth_set, held_option, option, slot_id)
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
 
@@ -73,12 +73,10 @@ class ProjectNameHmacFeature(ProjectNameBaseFeature):
     def _sign(self, ctx, url, fetchdef):
         fmt = self._format
         testmode = option(ctx, DERIVED["testmode"]) is True
-        scheme = auth_scheme(ctx)
-        secret = slot_option(ctx, scheme, "secret")
-
-        secrets_feature = getattr(self._client, "_secrets", None)
-        held = secrets_feature.credential() if secrets_feature is not None else None
-        ident = held if _filled(held) else slot_option(ctx, scheme, "id")
+        scheme = _signing_scheme(ctx)
+        # Each read as the secrets feature resolved it, where it is on.
+        secret = held_option(ctx, slot_id(scheme, "secret"))
+        ident = held_option(ctx, slot_id(scheme, "id"))
         if not _filled(ident) or not _filled(secret):
             if testmode:
                 return fetchdef, None
@@ -139,12 +137,17 @@ class ProjectNameHmacFeature(ProjectNameBaseFeature):
             self._client._hmac[outcome] += 1
 
 
-# The chosen scheme's format; none where the client authenticates some other way.
+# The scheme of the client's set that signs, and its format; none where the
+# client authenticates some other way.
+def _signing_scheme(ctx):
+    schemes = vs.getprop(auth_set(ctx), "scheme")
+    return next((s for s in (schemes if isinstance(schemes, list) else [])
+                 if isinstance(s, dict) and "hmac" == s.get("kind")), None)
+
+
 def _signing_format(ctx):
-    scheme = auth_scheme(ctx)
-    if not isinstance(scheme, dict) or "hmac" != scheme.get("kind"):
-        return None
-    return scheme.get("hmac")
+    scheme = _signing_scheme(ctx)
+    return None if scheme is None else scheme.get("hmac")
 
 
 # Where a caller sets the option a slot of the scheme reads.

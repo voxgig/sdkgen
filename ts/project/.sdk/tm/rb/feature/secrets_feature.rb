@@ -128,11 +128,24 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     @client = nil
     @options = {}
     @declared = false
+    @schemes = []
+    @target = nil
+    @lone = true
     @basic = false
     @where = "header"
     @credname = "Authorization"
+    @prefix = ""
+    @tokenid = nil
+
+    # The chain's name for each record the set sends, by the record's id, and
+    # the records whose value a scheme sends as its credential.
+    @names = {}
+    @sends = []
+    @held = {}
 
     @secretname = ""
+    @refreshname = ""
+    @clientnames = [CLIENT_ID, CLIENT_SECRET]
     @cache = true
     @sekreto = nil
     @initerr = nil
@@ -171,21 +184,33 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     @active = @options["active"] == true
 
     # What prepare_auth places: the config declares auth only where it places
-    # a credential, and the client's scheme gives its kind and placement.
-    scheme = ProjectNameUtilities.auth_scheme_of(ctx)
+    # a credential, and the client's set gives each scheme's kind and
+    # placement, with auth on or off. A bought token goes to the scheme that
+    # buys one, else to the set's first that sends a credential.
+    schemes = ProjectNameStruct.getprop(ProjectNameUtilities.declared_set(ctx), "scheme")
+    @schemes = schemes.is_a?(Array) ? schemes.select { |s| s.is_a?(Hash) } : []
+    @target = @schemes.find { |s| @name == s["feature"] } || @schemes.find { |s| "hmac" != s["kind"] }
+    @lone = @schemes.length == 1
     @declared = ProjectNameUtilities.config_option(ctx, ProjectNameUtilities::OPTION["auth"]).is_a?(Hash)
-    @basic = "basic" == ProjectNameStruct.getprop(scheme, "kind")
-    where = ProjectNameStruct.getpath(scheme, "auth.in")
+    @basic = "basic" == ProjectNameStruct.getprop(@target, "kind")
+    where = ProjectNameStruct.getpath(@target, "auth.in")
     @where = ["query", "cookie"].include?(where) ? where : "header"
-    @credname = _str(ProjectNameUtilities.config_option(ctx, ProjectNameUtilities::OPTION["auth.name"]),
-      "Authorization")
+    @credname = _str(ProjectNameStruct.getpath(@target, "auth.name"), "Authorization")
+    prefix = ProjectNameStruct.getpath(@target, "auth.prefix")
+    @prefix = prefix.is_a?(String) ? prefix : ""
+    @tokenid = ProjectNameUtilities.slot_id(@target)
 
     return unless @active
 
-    # The provider chain is asked for the credential by its option's id, which
-    # the declared scheme names with auth on or off. An API with none names none.
-    @secretname = _str(@options["name"],
-      ProjectNameUtilities.slot_id(ProjectNameUtilities.declared_scheme_of(ctx)) || "")
+    # The provider chain is asked for each credential by its option's id, or
+    # for the one of a set of one scheme by the name the caller gives.
+    named = _str(@options["name"], nil)
+    name_of = ->(scheme, id) { @lone && !named.nil? && id == ProjectNameUtilities.slot_id(scheme) ? named : id }
+    @secretname = @target.nil? || @tokenid.nil? ? (named || "") : name_of.(@target, @tokenid)
+    # A refresh token is asked for by its record's id, else the credential's name.
+    refreshid = @name == ProjectNameStruct.getprop(@target, "feature") ?
+      ProjectNameStruct.getpath(@target, "slot.refresh") : nil
+    @refreshname = !refreshid.is_a?(String) ? @secretname : (@lone && !named.nil? ? named : refreshid)
     @cache = @options["cache"] != false
 
     xopts = @options["exchange"]
@@ -210,34 +235,47 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
       }
     end
 
-    # The explicit credential, when set, is the first store in the chain.
+    # The explicit credentials, where set, are the first store in the chain.
     #
-    # WHICH option that is depends on the exchange. Without one, the secret
-    # being resolved IS the credential the transport sends, so the scheme's
-    # credential option is it. With one, the secret is a REFRESH token and
-    # that option means the opposite thing - an access token the caller
-    # already holds - so the explicit seat belongs to `refresh`, and the
-    # credential option is left alone to serve as the starting access token
-    # (see _resolve_once). The client grant seats its client id and secret
-    # there instead.
-    given =
-      if @exchange.nil?
-        { @secretname => ProjectNameUtilities.slot_option(ctx, scheme) }
-      elsif GRANT_CLIENT == @exchange["grant"]
-        { CLIENT_ID => xopts["clientid"], CLIENT_SECRET => xopts["clientsecret"] }
-      else
-        { @secretname => xopts["refresh"] }
+    # WHICH options those are depends on the exchange. Without one, each
+    # record of the set is resolved as the transport sends it. With one, the
+    # scheme that buys its token is asked for what buys it instead - a REFRESH
+    # token, or the client grant's id and secret - and its credential option is
+    # left alone to serve as the starting access token (see _hold).
+    values = {}
+    give = ->(name, value) {
+      next unless value.is_a?(String) && !value.empty?
+      _register(value)
+      values[VoxgigSekreto.envkey(name)] = value unless name.empty?
+    }
+    value = ->(id) { id.nil? ? nil : ProjectNameUtilities.option(ctx, ProjectNameUtilities::OPTION[id]) }
+
+    @schemes.each do |scheme|
+      next if !@exchange.nil? && scheme.equal?(@target)
+      ids = @name == scheme["feature"] ? [ProjectNameUtilities.slot_id(scheme)] :
+        (scheme["slot"].is_a?(Hash) ? scheme["slot"].values : [])
+      ids.each do |id|
+        next unless id.is_a?(String) && !@names.key?(id)
+        @names[id] = name_of.(scheme, id)
+        give.(name_of.(scheme, id), value.(id))
+        @sends << id if id == ProjectNameUtilities.slot_id(scheme)
       end
+    end
+
+    # The exchange reads the records of the scheme it buys for, where the
+    # set has one, else the feature's own options.
+    slot = _slot
+    if !@exchange.nil? && GRANT_CLIENT == @exchange["grant"]
+      @clientnames = [slot["id"] || CLIENT_ID, slot["secret"] || CLIENT_SECRET]
+      give.(@clientnames[0], slot["id"].nil? ? xopts["clientid"] : value.(slot["id"]))
+      give.(@clientnames[1], slot["secret"].nil? ? xopts["clientsecret"] : value.(slot["secret"]))
+      @exchange["scope"] = value.(slot["scope"]).to_s unless slot["scope"].nil?
+    elsif !@exchange.nil?
+      give.(@refreshname, slot["refresh"].nil? ? xopts["refresh"] : value.(slot["refresh"]))
+    end
 
     begin
       specs = []
-
-      values = {}
-      given.each do |name, explicit|
-        next unless explicit.is_a?(String) && !explicit.empty?
-        _register(explicit)
-        values[VoxgigSekreto.envkey(name)] = explicit unless name.empty?
-      end
 
       unless values.empty?
         specs << {
@@ -267,6 +305,9 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
       @sekreto = nil
     end
 
+    # What prepare_auth and the signer read through held_option.
+    @client.instance_variable_set(:@_secrets, self)
+
     # Wrap the transport UNCONDITIONALLY while active - including after an
     # init failure, which is exactly when the gate matters most. The
     # exchange additionally needs to SEE responses (a spent token is only
@@ -292,10 +333,11 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     @sekreto
   end
 
-  # The resolved credential (empty when none) - the state the transport
-  # injects. Tests and callers read it here rather than inferring it.
-  def credential
-    @statelock.synchronize { @cred }
+  # What the chain resolved for a record, or the token the exchange holds
+  # (empty when none) - the state the transport injects. Tests and callers
+  # read it here rather than inferring it.
+  def credential(id = nil)
+    @statelock.synchronize { id.nil? || id == @tokenid ? @cred : @held[id] }
   end
 
   # transport wraps whatever transport was current at init.
@@ -314,13 +356,13 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
 
     _renew
 
-    # Inject the resolved credential into THIS request, where prepare_auth
+    # Inject each resolved credential into THIS request, where prepare_auth
     # placed it, from the same options.auth.prefix so the two cannot drift.
     # An EMPTY credential removes it: with the feature active the chain is
     # the authority, and an uncached miss after an earlier hit (a revoked
     # secret) must stop transmitting the value prepare_auth placed from this
     # feature's own earlier credential.
-    url = _inject(url, fetchdef, credential)
+    url = _place_all(ctx, url, fetchdef)
 
     return inner.call(ctx, url, fetchdef) if @exchange.nil?
 
@@ -386,30 +428,36 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
   def _resolve_once
     return false if @sekreto.nil? || !_authon
 
-    # The client-credentials grant asks the chain for the client's pair, not
-    # for `name`.
-    if !@exchange.nil? && GRANT_CLIENT == @exchange["grant"]
-      @clientid = _secret(CLIENT_ID)
-      @clientsecret = _secret(CLIENT_SECRET)
-      return _hold
+    # Miss-vs-error: `try` answers nil for "no store has it" and RAISES for
+    # "a store could not answer" - only the miss falls through. A credential
+    # each scheme sends decides the hit.
+    hit = true
+    @names.each do |id, name|
+      found = _secret(name)
+      @statelock.synchronize { @held[id] = found }
+      hit = false if @sends.include?(id) && found.nil?
     end
 
-    # Miss-vs-error: `try` answers nil for "no store has it" and RAISES for
-    # "a store could not answer" - only the miss falls through.
-    found = @sekreto.try(@secretname)
-    found = nil unless found.is_a?(String)
-    _register(found)
+    # The client-credentials grant asks the chain for the client's pair.
+    if !@exchange.nil? && GRANT_CLIENT == @exchange["grant"]
+      @clientid = _secret(@clientnames[0])
+      @clientsecret = _secret(@clientnames[1])
+      return _hold
+    end
 
     if @exchange.nil?
       # An UNCACHED miss after an earlier hit is a revocation: the chain
       # now says no provider has the secret, so the resolved value must not
-      # keep going out on the wire. (An explicit apikey OPTION is never
+      # keep going out on the wire. (An explicit credential OPTION is never
       # lost here - it seats FIRST in the chain as a memory provider, so
       # the chain HITS while one is set and the miss branch is
       # unreachable.)
-      _setcred(found)
-      return !found.nil?
+      _setcred(@tokenid.nil? ? nil : @statelock.synchronize { @held[@tokenid] })
+      return hit
     end
+
+    found = _secret(@refreshname)
+    found = _secret(@secretname) if found.nil? && !@secretname.empty? && @secretname != @refreshname
 
     # Exchanging: what the chain resolved is the REFRESH token, kept for
     # every later purchase. A miss is not fatal here - the credential the
@@ -430,7 +478,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
   def _hold
     cred = credential
     if cred.nil? || cred.empty?
-      starting = ProjectNameUtilities.slot_option(@ctx, ProjectNameUtilities.auth_scheme_of(@ctx))
+      starting = @tokenid.nil? ? nil : _option(@tokenid)
       cred = starting.is_a?(String) ? starting : ""
       _setcred(cred) unless cred.empty?
     end
@@ -553,18 +601,25 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     x = @exchange
     client = GRANT_CLIENT == x["grant"]
 
+    # Each named by the option the caller sets it with.
+    slot = _slot
+    path = ->(id, key) {
+      entry = id.nil? ? nil : ProjectNameUtilities::OPTION[id]
+      entry.nil? ? ProjectNameUtilities.feature_path("secrets", key) : entry["path"]
+    }
     if client
-      [[@clientid, CLIENT_ID, "exchange.clientid"], [@clientsecret, CLIENT_SECRET, "exchange.clientsecret"]]
-        .each do |value, name, key|
+      [[@clientid, @clientnames[0], path.(slot["id"], "exchange.clientid")],
+       [@clientsecret, @clientnames[1], path.(slot["secret"], "exchange.clientsecret")]]
+        .each do |value, name, at|
           next unless value.nil? || value.empty?
           raise VoxgigSekreto::SekretoError,
-            "secrets: no client credentials: the provider chain has no '#{name}'," \
-            " and #{ProjectNameUtilities.feature_path("secrets", key)} is unset"
+            "secrets: no client credentials: the provider chain has no '#{name}', and #{at} is unset"
         end
     elsif @refresh.nil? || @refresh.empty?
       raise VoxgigSekreto::SekretoError,
-        "secrets: no refresh token: the provider chain has no '#{@secretname}'," \
-        " and #{ProjectNameUtilities.feature_path("secrets", "exchange.refresh")} is unset"
+        "secrets: no refresh token: the provider chain has no '#{@refreshname}" +
+        (!@secretname.empty? && @secretname != @refreshname ? "' or '#{@secretname}" : "") +
+        "', and #{path.(slot["refresh"], "exchange.refresh")} is unset"
     end
 
     # Without exchange.url the token endpoint is RELATIVE to the base, which
@@ -666,22 +721,69 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     @statelock.synchronize { @cred = value }
   end
 
+  # The records of the scheme this feature buys a token for; none otherwise.
+  def _slot
+    slot = @name == ProjectNameStruct.getprop(@target, "feature") ? @target["slot"] : nil
+    slot.is_a?(Hash) ? slot : {}
+  end
+
+  # Each credential of the set where prepare_auth places it, from what this
+  # feature holds: the token for the scheme that buys one, else the first that
+  # sends a credential, and each other scheme's own records. The hmac feature
+  # writes a signature after this, and a call's own header is the caller's.
+  def _place_all(ctx, url, fetchdef)
+    # A call's own header under a scheme's name is the caller's: prepare_auth
+    # left it, and so does this.
+    own = ProjectNameUtilities.respond_to?(:auth_own_headers) ?
+      ProjectNameUtilities.auth_own_headers(ctx, @schemes) : []
+    @schemes.each do |scheme|
+      next if "hmac" == scheme["kind"]
+      next if !own.empty? && ProjectNameUtilities.auth_scheme_names(@ctx, scheme, @lone)
+        .any? { |where, name| "header" == where && own.include?(name) }
+      url = scheme.equal?(@target) ? _inject(url, fetchdef, credential) : _inject_scheme(url, fetchdef, scheme)
+    end
+    url
+  end
+
   # Rebuild the credential from the token where prepare_auth places it, and
   # exactly as it builds it: a header, the query of the URL it returns, or
-  # the cookie.
+  # the cookie. A set of one scheme takes the client's auth.name and
+  # auth.prefix, another its scheme's own.
   def _inject(url, fetchdef, token)
+    token = nil if !_authon || token.nil? || token.empty?
+    name = _str(@lone ? _option("auth.name") : nil, @credname)
+    prefix = @lone ? _option("auth.prefix") : @prefix
+    _put(url, fetchdef, @where, name, prefix, token.nil? ? nil : (@basic ? _pair(token) : token))
+  end
+
+  # Another scheme of a set of several, from its own records.
+  def _inject_scheme(url, fetchdef, scheme)
+    auth = scheme["auth"].is_a?(Hash) ? scheme["auth"] : {}
+    where = ["query", "cookie"].include?(auth["in"]) ? auth["in"] : "header"
+    slot = scheme["slot"].is_a?(Hash) ? scheme["slot"] : {}
+    value = nil
+    if _authon && "basic" == scheme["kind"]
+      user = ProjectNameUtilities.held_option(@ctx, slot["user"])
+      value = _basic_pair(user, ProjectNameUtilities.held_option(@ctx, slot["pass"])) if user.is_a?(String) && !user.empty?
+    elsif _authon
+      value = ProjectNameUtilities.held_option(@ctx, ProjectNameUtilities.slot_id(scheme))
+      value = nil unless value.is_a?(String) && !value.empty?
+    end
+    _put(url, fetchdef, where, _str(auth["name"], "Authorization"), auth["prefix"], value)
+  end
+
+  # Sets a credential under a name, or with none removes it.
+  def _put(url, fetchdef, where, name, prefix, value)
+    return ProjectNameSecretsFeature.requery(url, name, value) if "query" == where
+
     headers = fetchdef.is_a?(Hash) ? fetchdef["headers"] : nil
+    return url unless headers.is_a?(Hash)
 
-    unless "header" == @where
-      name = _str(_option("auth.name"), @credname)
-      token = nil if !_authon || token.nil? || token.empty?
-      return ProjectNameSecretsFeature.requery(url, name, token) if "query" == @where
-      return url unless headers.is_a?(Hash)
-
-      # As prepare_auth's set_cookie: another cookie the caller set survives.
+    if "cookie" == where
+      # As prepare_auth's: another cookie the caller set survives.
       cookie = headers["cookie"]
       kept = cookie.is_a?(String) ? ProjectNameUtilities.cookie_keep(cookie, [name]) : []
-      kept << "#{name}=#{token}" unless token.nil?
+      kept << "#{name}=#{value}" unless value.nil?
       if kept.empty?
         headers.delete("cookie")
       else
@@ -690,32 +792,25 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
       return url
     end
 
-    return url unless headers.is_a?(Hash)
-
-    # The header prepare_auth writes: auth.name, lower-cased.
-    name = _option("auth.name")
-    name = name.is_a?(String) && !name.empty? ? name.downcase : "authorization"
-
-    # Suppressed auth means NO header, the same answer prepare_auth gives.
-    if !_authon || token.nil? || token.empty?
-      headers.delete(name)
+    # The header prepare_auth writes: its name lower-cased.
+    if value.nil?
+      headers.delete(name.downcase)
       return url
     end
-
-    value = @basic ? _pair(token) : token
-
-    prefix = _option("auth.prefix")
     prefix = "" unless prefix.is_a?(String)
 
     # Empty prefix (raw apiKey credential) must not add a leading space.
-    headers[name] = prefix.empty? ? value : "#{prefix} #{value}"
+    headers[name.downcase] = prefix.empty? ? value : "#{prefix} #{value}"
     url
   end
 
   # Under Basic the token is the user half: prepare_auth's pair.
   def _pair(token)
-    secret = ProjectNameUtilities.slot_option(@ctx, ProjectNameUtilities.auth_scheme_of(@ctx), "pass")
-    pair = ["#{token}:#{secret.is_a?(String) ? secret : ""}"].pack("m0")
+    _basic_pair(token, ProjectNameUtilities.held_option(@ctx, ProjectNameStruct.getpath(@target, "slot.pass")))
+  end
+
+  def _basic_pair(user, pass)
+    pair = ["#{user}:#{pass.is_a?(String) ? pass : ""}"].pack("m0")
     _register(pair)
     pair
   end

@@ -246,14 +246,31 @@ module ProjectNameTestRunner
     slots.sort_by { |slot, _| SLOTS.index(slot) || -1 }.map { |_, id| id }
   end
 
+  # A set's options, scheme by scheme; of a scheme that buys its token, the token.
+  def self.set_ids(found)
+    ids = []
+    schemes = found.is_a?(Hash) ? found["scheme"] : nil
+    (schemes.is_a?(Array) ? schemes : []).each do |scheme|
+      each = %w[client refresh].include?(scheme["kind"]) ? [(scheme["slot"] || {})["token"]] : slot_ids(scheme)
+      each.each { |id| ids << id if id.is_a?(String) && !ids.include?(id) }
+    end
+    ids
+  end
+
+  # The option ids the first set binds, a key or user slot before a secret.
+  def self.bound
+    sets = ProjectNameConfig.shared_config["sets"] || []
+    sets.empty? ? slot_ids((ProjectNameConfig.shared_config["schemes"] || [])[0]) : set_ids(sets[0])
+  end
+
   # Each option by its id, and each active one by each path it was set at: a
-  # former path several options list names the one the first scheme binds,
+  # former path several options list names the one the first set binds,
   # else the first. Built on first use, as the config is.
   class Names
     attr_reader :entries, :byname, :names, :quoted, :bykey
 
     def initialize
-      bound = ProjectNameTestRunner.slot_ids((ProjectNameConfig.shared_config["schemes"] || [])[0])
+      bound = ProjectNameTestRunner.bound
       @entries = ProjectNameUtilities::OPTION.map { |id, entry| entry.merge("id" => id) }
       @byname = @entries.to_h { |entry| [entry["id"], entry] }
       claimed = @entries.sort_by { |entry| [bound.include?(entry["id"]) ? 0 : 1, entry["slot"].to_i] }
@@ -371,9 +388,9 @@ module ProjectNameTestRunner
     node
   end
 
-  # The options giving a scheme (the first by default) `value` and `second` by slot.
+  # The options giving a scheme (the first set's by default) `value` and `second` by slot.
   def self.credential(value, second = nil, scheme = nil)
-    ids = slot_ids(scheme.nil? ? (ProjectNameConfig.shared_config["schemes"] || [])[0] : scheme)
+    ids = scheme.nil? ? bound : slot_ids(scheme)
     opts = {}
     ids.first(2).each_with_index do |id, i|
       val = i.zero? ? value : second
@@ -497,16 +514,26 @@ module ProjectNameTestRunner
     client
   end
 
-  # The scheme a client of these options (at their paths) uses.
-  def self.scheme_of(opts = nil)
+  # The set a client of these options (at their paths) uses. A set is
+  # chosen by the values its schemes' slots hold too.
+  def self.set_of(opts = nil)
     opts = {} unless opts.is_a?(Hash)
     scope = {}
-    %w[auth.active auth.scheme server.name base].each do |id|
+    sets = ProjectNameConfig.shared_config["sets"] || []
+    slots = sets.flat_map { |found| (found["scheme"] || []).flat_map { |s| (s["slot"] || {}).values } }
+    (%w[auth.active auth.scheme server.name base] + slots).uniq.each do |id|
       path = path_of(id)
       place(scope, path, walk(opts, path)) if present?(opts, path)
     end
     name = walk(ProjectNameSDK.test(nil, scope).options, path_of("auth.scheme"))
-    (ProjectNameConfig.shared_config["schemes"] || []).find { |s| name == s["name"] }
+    sets.find { |s| name == s["name"] }
+  end
+
+  # The scheme of a set of one that a client of these options uses.
+  def self.scheme_of(opts = nil)
+    schemes = (set_of(opts) || {})["scheme"] || []
+    return nil unless schemes.length == 1
+    (ProjectNameConfig.shared_config["schemes"] || []).find { |s| schemes[0]["name"] == s["name"] }
   end
 
   def self.present?(node, path)
@@ -519,33 +546,48 @@ module ProjectNameTestRunner
 
   # Whether a client of these options would sign.
   def self.signs(opts = nil)
-    "hmac" == (scheme_of(opts) || {})["kind"]
+    ((set_of(opts) || {})["scheme"] || []).any? { |s| "hmac" == s["kind"] }
   end
 
   # The kinds of scheme that place a credential, and those that send it as given.
   PLACING = %w[apikey bearer basic].freeze
   RAW = %w[apikey bearer].freeze
 
-  # A test of where the credential goes needs a scheme of one of `kinds`:
-  # options whose client would use another are pinned to the first such scheme
-  # placing it where the primary does, each credential at the option of its
-  # slot; nil where there is none.
+  # A test of where the credential goes needs a scheme of one of `kinds`, sent
+  # alone: options whose client would use another set, or that hold the
+  # credential of another scheme only, are pinned to the first such scheme
+  # placing it where the primary does, each credential at the option of the
+  # same slot; nil where there is none.
   def self.keyed(opts = nil, kinds = PLACING)
     opts = {} unless opts.is_a?(Hash)
+    sets = ProjectNameConfig.shared_config["sets"] || []
     schemes = ProjectNameConfig.shared_config["schemes"] || []
+    set = set_of(opts)
+    return opts if set.nil?
     chosen = scheme_of(opts)
-    return opts if chosen.nil? || kinds.include?(chosen["kind"])
+    own = chosen.nil? ? set_ids(set) : slot_ids(chosen)
+    held = ->(id) { present?(opts, ProjectNameUtilities::OPTION[id]["path"]) }
+    given = nil
+    unless own.any?(&held)
+      given = sets.flat_map { |each| each["scheme"] || [] }
+        .find { |s| kinds.include?(s["kind"]) && slot_ids(s).any?(&held) }
+    end
+    return opts if kinds.include?((chosen || {})["kind"]) && given.nil?
+    alone = sets.select { |s| (s["scheme"] || []).length == 1 }.map { |s| s["scheme"][0]["name"] }
 
     where = ->(s) { ((s || {})["auth"] || {})["in"] || "header" }
-    scheme = schemes.find { |s| kinds.include?(s["kind"]) && where.call(s) == where.call(schemes[0]) }
+    scheme = schemes.find do |s|
+      alone.include?(s["name"]) && kinds.include?(s["kind"]) && where.call(s) == where.call(schemes[0])
+    end
     return nil if scheme.nil?
 
     out = copy(opts)
     to = slot_ids(scheme)
-    values = slot_ids(chosen).map { |id| take(out, ProjectNameUtilities::OPTION[id]["path"].split(".")) }
+    values = (given.nil? ? own : slot_ids(given))
+      .map { |id| take(out, ProjectNameUtilities::OPTION[id]["path"].split(".")) }
     place(out, path_of("auth.scheme"), scheme["name"])
-    values.each_with_index do |(found, value), i|
-      place(out, ProjectNameUtilities::OPTION[to[i]]["path"], value) if found && i < to.length
+    values.each_with_index do |(present, value), i|
+      place(out, ProjectNameUtilities::OPTION[to[i]]["path"], value) if present && i < to.length
     end
     out
   end

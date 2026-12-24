@@ -373,17 +373,25 @@ class ProjectNameTestRunner
 
     private static ?array $names = null;
 
+    /** The option ids the first set binds, a key or user slot before a secret. */
+    private static function bound(): array
+    {
+        $config = ProjectNameConfig::shared_config();
+        $first = ($config['sets'] ?? [])[0] ?? null;
+        return is_array($first) ? self::setIds($first) : self::slotIds(($config['schemes'] ?? [])[0] ?? null);
+    }
+
     /**
      * Each option by its id, and each active one by each path it was set at:
-     * a former path several options list names the one the first scheme
-     * binds, else the first. Built on first use, as the config is.
+     * a former path several options list names the one the first set binds,
+     * else the first. Built on first use, as the config is.
      */
     private static function names(): array
     {
         if (null !== self::$names) {
             return self::$names;
         }
-        $bound = self::slotIds((ProjectNameConfig::shared_config()['schemes'] ?? [])[0] ?? null);
+        $bound = self::bound();
         $entries = [];
         $byname = [];
         foreach (ProjectNameSchema::option() as $id => $entry) {
@@ -611,10 +619,10 @@ class ProjectNameTestRunner
         return true;
     }
 
-    /** The options giving a scheme (the first by default) `value` and `second` by slot. */
+    /** The options giving a scheme (the first set's by default) `value` and `second` by slot. */
     public static function credential(mixed $value, mixed $second = null, ?array $scheme = null): array
     {
-        $ids = self::slotIds($scheme ?? ((ProjectNameConfig::shared_config()['schemes'] ?? [])[0] ?? null));
+        $ids = null === $scheme ? self::bound() : self::slotIds($scheme);
         $opts = [];
         foreach (array_slice($ids, 0, 2) as $i => $id) {
             $val = 0 === $i ? $value : $second;
@@ -784,20 +792,47 @@ class ProjectNameTestRunner
         return $text;
     }
 
-    /** The scheme a client of these options (at their paths) uses. */
-    public static function schemeOf(?array $opts = null): ?array
+    /**
+     * The set a client of these options (at their paths) uses. A set is
+     * chosen by the values its records hold too.
+     */
+    public static function setOf(?array $opts = null): ?array
     {
         $opts = $opts ?? [];
+        $sets = ProjectNameConfig::shared_config()['sets'] ?? [];
+        $ids = ['auth.active', 'auth.scheme', 'server.name', 'base'];
+        foreach ($sets as $set) {
+            foreach ($set['scheme'] ?? [] as $s) {
+                foreach (is_array($s['slot'] ?? null) ? $s['slot'] : [] as $id) {
+                    $ids[] = $id;
+                }
+            }
+        }
         $scope = [];
-        foreach (['auth.active', 'auth.scheme', 'server.name', 'base'] as $id) {
+        foreach (array_unique($ids) as $id) {
             $path = self::pathOf($id);
             if (self::present($opts, $path)) {
                 self::place($scope, $path, self::walk($opts, $path));
             }
         }
         $name = self::walk(ProjectNameSDK::test(null, $scope)->options, self::pathOf('auth.scheme'));
+        foreach ($sets as $set) {
+            if (null !== $name && $name === ($set['name'] ?? null)) {
+                return $set;
+            }
+        }
+        return null;
+    }
+
+    /** The scheme of a set of one a client of these options uses. */
+    public static function schemeOf(?array $opts = null): ?array
+    {
+        $set = self::setOf($opts);
+        if (1 !== count($set['scheme'] ?? [])) {
+            return null;
+        }
         foreach (ProjectNameConfig::shared_config()['schemes'] ?? [] as $scheme) {
-            if (null !== $name && $name === ($scheme['name'] ?? null)) {
+            if (($set['scheme'][0]['name'] ?? null) === ($scheme['name'] ?? null)) {
                 return $scheme;
             }
         }
@@ -807,7 +842,28 @@ class ProjectNameTestRunner
     /** Whether a client of these options would sign. */
     public static function signs(?array $opts = null): bool
     {
-        return 'hmac' === (self::schemeOf($opts)['kind'] ?? null);
+        foreach (self::setOf($opts)['scheme'] ?? [] as $s) {
+            if ('hmac' === ($s['kind'] ?? null)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** A set's options, scheme by scheme; of a scheme that buys its token, the token. */
+    public static function setIds(?array $set): array
+    {
+        $ids = [];
+        foreach ($set['scheme'] ?? [] as $scheme) {
+            $each = in_array($scheme['kind'] ?? null, ['client', 'refresh'], true)
+                ? [$scheme['slot']['token'] ?? null] : self::slotIds($scheme);
+            foreach ($each as $id) {
+                if (is_string($id) && !in_array($id, $ids, true)) {
+                    $ids[] = $id;
+                }
+            }
+        }
+        return $ids;
     }
 
     // The kinds of scheme that place a credential, and those that send it as given.
@@ -815,24 +871,51 @@ class ProjectNameTestRunner
     public const RAW = ['apikey', 'bearer'];
 
     /**
-     * A test of where the credential goes needs a scheme of one of `kinds`:
-     * options whose client would use another are pinned to the first such
-     * scheme placing it where the primary does, each credential at the
-     * option of its slot; null where there is none.
+     * A test of where the credential goes needs a scheme of one of `kinds`,
+     * sent alone: options whose client would use another set, or that give
+     * only another scheme's records, are pinned to the first such scheme
+     * placing it where the primary does, each credential at the option of
+     * its slot by position; null where there is none.
      */
     public static function keyed(?array $opts = null, array $kinds = self::PLACING): ?array
     {
         $opts = $opts ?? [];
-        $schemes = ProjectNameConfig::shared_config()['schemes'] ?? [];
-        $chosen = self::schemeOf($opts);
-        if (null === $chosen || in_array($chosen['kind'] ?? null, $kinds, true)) {
+        $config = ProjectNameConfig::shared_config();
+        $schemes = $config['schemes'] ?? [];
+        $set = self::setOf($opts);
+        if (null === $set) {
             return $opts;
+        }
+        $chosen = self::schemeOf($opts);
+        $own = null === $chosen ? self::setIds($set) : self::slotIds($chosen);
+        $table = ProjectNameSchema::option();
+        $held = fn (string $id): bool => self::present($opts, $table[$id]['path']);
+        $given = null;
+        if ([] === array_filter($own, $held)) {
+            foreach ($config['sets'] ?? [] as $each) {
+                foreach ($each['scheme'] ?? [] as $s) {
+                    if (null === $given && in_array($s['kind'] ?? null, $kinds, true)
+                        && [] !== array_filter(self::slotIds($s), $held)) {
+                        $given = $s;
+                    }
+                }
+            }
+        }
+        if (in_array($chosen['kind'] ?? null, $kinds, true) && null === $given) {
+            return $opts;
+        }
+        $alone = [];
+        foreach ($config['sets'] ?? [] as $each) {
+            if (1 === count($each['scheme'] ?? [])) {
+                $alone[] = $each['scheme'][0]['name'] ?? null;
+            }
         }
         $where = fn ($s): string => (is_array($s) && is_array($s['auth'] ?? null)
             ? ($s['auth']['in'] ?? null) : null) ?? 'header';
         $scheme = null;
         foreach ($schemes as $s) {
-            if (in_array($s['kind'] ?? null, $kinds, true) && $where($s) === $where($schemes[0] ?? null)) {
+            if (in_array($s['name'] ?? null, $alone, true) && in_array($s['kind'] ?? null, $kinds, true)
+                && $where($s) === $where($schemes[0] ?? null)) {
                 $scheme = $s;
                 break;
             }
@@ -841,10 +924,9 @@ class ProjectNameTestRunner
             return null;
         }
         $out = $opts;
-        $table = ProjectNameSchema::option();
         $to = self::slotIds($scheme);
         $values = [];
-        foreach (self::slotIds($chosen) as $id) {
+        foreach (null === $given ? $own : self::slotIds($given) as $id) {
             $values[] = self::take($out, explode('.', $table[$id]['path']));
         }
         self::place($out, self::pathOf('auth.scheme'), $scheme['name']);

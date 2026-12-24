@@ -42,17 +42,13 @@ module ProjectNameUtilities
     base
   end
 
-  # The caller's scheme, else the named server's, else the default server's
-  # where the caller gave no base, else the primary.
-  # @param ctx [ProjectNameContext]
-  # @param cleanctx [ProjectNameContext, #cleancfg]
-  # @param config [Hash]
-  # @param given [Hash]
-  # @param sdkname [String]
-  # @return [Hash, nil]
-  def self.auth_scheme(ctx, cleanctx, config, given, sdkname)
-    schemes = config["schemes"].is_a?(Array) ? config["schemes"].select { |s| s.is_a?(Hash) } : []
-    return nil if read(given, "auth.active") == false || schemes.empty?
+  # The set the caller names, else the server in use's, else the first whose
+  # every credential has a value, else the first; and which of those it was.
+  # Named apart from option.rb's auth_set, the held set: one module holds both.
+  # @return [Array(Hash, String), nil]
+  def self.choose_auth_set(ctx, cleanctx, config, given, opts, cfgopts, sdkname)
+    sets = config["sets"].is_a?(Array) ? config["sets"].select { |s| s.is_a?(Hash) } : []
+    return nil if read(given, "auth.active") == false || sets.empty?
 
     servers = config["servers"].is_a?(Array) ? config["servers"].select { |s| s.is_a?(Hash) } : []
     named = read(given, "server.name")
@@ -63,34 +59,96 @@ module ProjectNameUtilities
       servers[0]
     end
     asked = read(given, "auth.scheme")
-    name = asked.is_a?(String) && !asked.empty? ? asked : (server || {})["scheme"]
-    return schemes[0] if name.nil? || name == ""
+    served = server || {}
+    name = asked.is_a?(String) && !asked.empty? ? asked : (served["set"].nil? ? served["scheme"] : served["set"])
+    return [named_set(ctx, cleanctx, sets, name, sdkname), "name"] if name.is_a?(String) && !name.empty?
 
-    # A declared name, else a kind exactly one scheme has.
-    kinded = schemes.select { |s| name == s["kind"] }
-    found = schemes.find { |s| name == s["name"] } || (kinded.length == 1 ? kinded[0] : nil)
-    names = schemes.map { |s| s["name"] }.reject { |n| n == "" }
-    if found.nil? && 1 < kinded.length
+    value = ->(id) {
+      next false unless id.is_a?(String)
+      val = walk(opts, option_path(id))
+      val = walk(cfgopts, option_path(id)) if val.nil?
+      val.is_a?(String) && !val.empty?
+    }
+    met = sets.find { |set| (set["scheme"] || []).all? { |scheme| scheme_met(scheme, value) } }
+    met.nil? ? [sets[0], "first"] : [met, "met"]
+  end
+
+  # A scheme has what it sends with: every slot's credential, or for a kind
+  # that buys its token, the token or what buys one.
+  def self.scheme_met(scheme, value)
+    slot = scheme["slot"].is_a?(Hash) ? scheme["slot"] : {}
+    case scheme["kind"]
+    when "client" then value.(slot["token"]) || (value.(slot["id"]) && value.(slot["secret"]))
+    when "refresh" then value.(slot["token"]) || value.(slot["refresh"])
+    else slot.values.all? { |id| value.(id) }
+    end
+  end
+
+  # A set by its name, its schemes' names joined by + in any order, else the
+  # set a declared scheme, or a kind only one scheme has, is sent alone in.
+  def self.named_set(ctx, cleanctx, sets, name, sdkname)
+    key = ->(n) { n.to_s.split("+").sort.join("+") }
+    found = sets.find { |set| key.(name) == key.(set["name"]) }
+    return found unless found.nil?
+
+    schemes = sets.flat_map { |set| set["scheme"] || [] }
+    kinded = schemes.select { |s| name == s["kind"] }.map { |s| s["name"].to_s }.uniq
+    scheme = schemes.any? { |s| name == s["name"] } ? name : (kinded.length == 1 ? kinded[0] : nil)
+    holding = ->(names) {
+      sets.select { |set| (set["scheme"] || []).any? { |s| names.include?(s["name"]) } }.map { |set| set["name"].to_s }
+    }
+
+    unless scheme.nil?
+      alone = sets.find { |set| (set["scheme"] || []).length == 1 && scheme == set["scheme"][0]["name"] }
+      return alone unless alone.nil?
+      sending = holding.([scheme])
+      raise CleanSupport.clean(cleanctx, ctx.make_error("scheme_unknown",
+        "#{sdkname}: no set sends the auth scheme '#{scheme}' alone: name " +
+        (sending.length == 1 ? "the set " : "one of the sets ") +
+        sending.map { |n| "'#{n}'" }.join(", "))), cause: nil
+    end
+
+    if 1 < kinded.length
       raise CleanSupport.clean(cleanctx, ctx.make_error("scheme_ambiguous",
         "#{sdkname}: the API declares #{kinded.length} '#{name}' schemes: name one of " +
-        kinded.map { |s| s["name"] }.join(", "))), cause: nil
-    end
-    if found.nil?
-      raise CleanSupport.clean(cleanctx, ctx.make_error("scheme_unknown",
-        "#{sdkname}: no auth scheme is named '#{name}': the API declares " +
-        (names.empty? ? "none" : names.join(", ")))), cause: nil
+        holding.(kinded).join(", "))), cause: nil
     end
 
-    # prepare_auth places a credential where the primary scheme does, and nowhere else.
-    where = ->(auth) { (auth.is_a?(Hash) && auth["in"].is_a?(String) && !auth["in"].empty?) ? auth["in"] : "header" }
-    primary = where.(schemes[0]["auth"])
-    if found["kind"] != "hmac" && where.(found["auth"]) != primary
-      raise CleanSupport.clean(cleanctx, ctx.make_error("scheme_placement",
-        "#{sdkname}: the auth scheme '#{name}' sends its credential in the " \
-        "#{where.(found["auth"])}, and this client places one in the #{primary}")), cause: nil
-    end
+    names = sets.map { |set| set["name"].to_s }.reject(&:empty?)
+    raise CleanSupport.clean(cleanctx, ctx.make_error("scheme_unknown",
+      "#{sdkname}: no auth scheme is named '#{name}': the API declares " +
+      (names.empty? ? "none" : names.join(", ")))), cause: nil
+  end
 
-    found
+  # The chosen set's exchange in the feature's options, where the model's hold
+  # the primary's. A key an option of its own carries goes to that option's path.
+  # @return [Array(Hash, Hash)]
+  def self.set_exchange(config, cfgopts, set)
+    exchange = (set["scheme"] || []).map { |s| s["exchange"] }.find { |x| x.is_a?(Hash) }
+    secrets = ProjectNameStruct.getprop(config["feature"], "secrets")
+    fopts = ProjectNameStruct.getprop(secrets, "options")
+    return [config, cfgopts] if exchange.nil? || !fopts.is_a?(Hash)
+    block = feature_path("secrets", "exchange")
+    own = {}
+    placed = cfgopts
+    exchange.each do |key, val|
+      at = feature_path("secrets", "exchange.#{key}")
+      if "#{block}.#{key}" == at
+        own[key] = ProjectNameStruct.clone(val)
+      else
+        placed = ProjectNameStruct.clone(cfgopts) if placed.equal?(cfgopts)
+        place(placed, at, ProjectNameStruct.clone(val))
+      end
+    end
+    given = fopts["exchange"]
+    options = fopts.merge("exchange" => overlay(ProjectNameStruct.clone(given.is_a?(Hash) ? given : {}), own))
+    feature = config["feature"].merge("secrets" => secrets.merge("options" => options))
+    [config.merge("feature" => feature), placed]
+  end
+
+  # Where a caller sets an option, by its id.
+  def self.option_path(id)
+    OPTION[id].nil? ? id : OPTION[id]["path"]
   end
 
   # The spec less the optional entries the options leave out, one per set:
@@ -192,7 +250,8 @@ module ProjectNameUtilities
     node.delete(keys[-1]) if node.is_a?(Hash)
   end
 
-  private_class_method :scheme_auth, :read, :walk, :add_secrets, :passed, :place, :drop
+  private_class_method :scheme_auth, :read, :walk, :add_secrets, :passed, :place, :drop,
+                       :scheme_met, :named_set, :set_exchange, :option_path
 
   # @param ctx [ProjectNameContext]
   # @return [Hash]
@@ -265,12 +324,35 @@ module ProjectNameUtilities
       place(opts, testpath, true)
     end
 
+    # The chosen set's auth options and exchange sit beneath the caller's, as
+    # the primary's do. A set of several schemes places each where the API
+    # declares it.
+    set, chosenby = ProjectNameUtilities.choose_auth_set(ctx, cleanctx, config, given, opts, cfgopts, sdkname)
+    unless set.nil?
+      schemes = set["scheme"] || []
+      lone = schemes.length == 1 ? schemes[0] : nil
+      placed = lone.nil? ? SCHEME_AUTH.find { |key| ![nil, ""].include?(read(given, "auth.#{key}")) } : nil
+      unless placed.nil?
+        raise CleanSupport.clean(cleanctx, ctx.make_error("set_placement",
+          "#{sdkname}: the auth set '#{set["name"]}' places each of its schemes where the API " \
+          "declares it, so it takes no #{OPTION["auth.#{placed}"]["path"]} option")), cause: nil
+      end
+      secretname = walk(opts, feature_path("secrets", "name"))
+      if lone.nil? && cfgfeature.is_a?(Hash) && !cfgfeature["secrets"].nil? &&
+         secretname.is_a?(String) && !secretname.empty?
+        raise CleanSupport.clean(cleanctx, ctx.make_error("secrets_name",
+          "#{sdkname}: the auth set '#{set["name"]}' asks the secrets feature for each of its " \
+          "credentials by its option's id, so it takes no #{feature_path("secrets", "name")} option")), cause: nil
+      end
+      if lone.nil? || lone["auth"].is_a?(Hash)
+        cfgopts = scheme_auth(cfgopts, lone.nil? || !lone["auth"].is_a?(Hash) ? {} : lone["auth"])
+      end
+      config, cfgopts = set_exchange(config, cfgopts, set)
+      cfgfeature = config["feature"]
+    end
+
     fdefaults = ProjectNameUtilities.feature_defaults(cfgfeature, walk(opts, fpath))
     place(opts, fpath, fdefaults) unless fdefaults.nil?
-
-    # The chosen scheme's auth options sit beneath the caller's, as the primary's do.
-    scheme = ProjectNameUtilities.auth_scheme(ctx, cleanctx, config, given, sdkname)
-    cfgopts = scheme_auth(cfgopts, scheme["auth"]) if scheme.is_a?(Hash) && scheme["auth"].is_a?(Hash)
 
     # A key naming a real utility member REPLACES it; anything else is
     # attached as a custom extra, as one setprop does both in ts. Option keys
@@ -397,28 +479,41 @@ module ProjectNameUtilities
         (generated.empty? ? "none" : generated.join(", ")))), cause: nil
     end
 
-    # Refused without the credential the scheme needs, unless auth is off,
-    # the client is in test mode, or the secrets or station feature supplies it later.
-    credential = config["credential"].is_a?(Array) ? config["credential"] : []
-    credential = scheme["credential"] if scheme.is_a?(Hash) && scheme["credential"].is_a?(Array)
+    # Where the project requires its credential, a client is refused without
+    # the chosen set's, unless auth is off, the client is in test mode, or the
+    # secrets or station feature supplies it later. With none chosen, every set
+    # is named.
+    required = (config["sets"].is_a?(Array) ? config["sets"] : [])
+      .select { |s| s.is_a?(Hash) && s["credential"].is_a?(Array) && !s["credential"].empty? }
+    credential = if set.nil?
+      config["credential"].is_a?(Array) ? config["credential"] : []
+    else
+      (set["credential"] || []).map { |id| option_path(id) }
+    end
     missing = credential.reject do |path|
       val = walk(opts, path)
       val.is_a?(String) && !val.empty?
     end
     if !missing.empty? && !authoff && !testmode && !secrets_active?(opts)
+      words = if "first" == chosenby && 1 < required.length
+        "set " + required.map { |s| s["credential"].map { |id| "`#{option_path(id)}`" }.join(" and ") }.join(", or ")
+      else
+        "set the #{missing.join(" and ")} option#{1 < missing.length ? "s" : ""}"
+      end
       raise CleanSupport.clean(cleanctx, ctx.make_error("auth_required",
-        "#{sdkname}: the API requires a credential: set the #{missing.join(" and ")} " \
-        "option#{1 < missing.length ? "s" : ""}, or, for a client that calls only endpoints " \
-        "needing no credential, set #{OPTION["auth.active"]["path"]} to false")), cause: nil
+        "#{sdkname}: the API requires a credential: #{words}, or, for a client that calls only " \
+        "endpoints needing no credential, set #{OPTION["auth.active"]["path"]} to false")), cause: nil
     end
 
-    if !scheme.nil? && !authoff
-      place(opts, OPTION["auth.scheme"]["path"], scheme["name"])
-      if scheme["kind"] == "hmac" && !testmode && read(opts, "feature.hmac.active") != true
+    if !set.nil? && !authoff
+      place(opts, OPTION["auth.scheme"]["path"], set["name"])
+      signs = (set["scheme"] || []).find { |s| s["kind"] == "hmac" }
+      if !(set["credential"] || []).empty? && !signs.nil? && !testmode &&
+         read(opts, "feature.hmac.active") != true
         which = generated.include?("hmac") ?
           "is not active: set #{feature_path("hmac", "active")}, or" : "is not in this SDK:"
         raise CleanSupport.clean(cleanctx, ctx.make_error("hmac_inactive",
-          "#{sdkname}: the auth scheme '#{scheme["name"]}' signs every request, and the hmac " \
+          "#{sdkname}: the auth scheme '#{signs["name"]}' signs every request, and the hmac " \
           "feature that signs #{which} choose another scheme with " +
           OPTION["auth.scheme"]["path"])), cause: nil
       end
@@ -455,7 +550,7 @@ module ProjectNameUtilities
     # Last, once the options are final: each is read here, once, by its path.
     ctx.optable = make_option_table(opts, {
       "featureorder" => featureorder, "testmode" => testmode,
-      "scheme" => scheme.nil? || authoff ? nil : ProjectNameStruct.clone(scheme),
+      "set" => set.nil? || authoff ? nil : ProjectNameStruct.clone(set),
       "allowmethod" => allow_set(read(opts, "allow.method")),
       "allowop" => allow_set(read(opts, "allow.op")),
     })

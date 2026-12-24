@@ -229,7 +229,9 @@ function constructEntries(configDef: any): string {
     (null == configDef.needs ? '' :
       `      "needs" => ${formatRubyHash(configDef.needs, 3)},\n`) +
     (null == configDef.schemes ? '' :
-      `      "schemes" => ${templateSafe(LANG, formatRubyHash(configDef.schemes, 3))},\n`)
+      `      "schemes" => ${templateSafe(LANG, formatRubyHash(configDef.schemes, 3))},\n`) +
+    (null == configDef.sets ? '' :
+      `      "sets" => ${templateSafe(LANG, formatRubyHash(configDef.sets, 3))},\n`)
 }
 
 

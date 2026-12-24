@@ -206,8 +206,8 @@ ${constructEntries(configDef)}    }
 
 
 // The servers a caller names, the options a client is refused without, the
-// options that set its credential, and the security schemes it can choose
-// between.
+// options that set its credential, the security schemes it can choose
+// between, and the sets of them a request sends together.
 function constructEntries(configDef: any): string {
   return (null == configDef.servers ? '' :
     `        "servers": ${templateSafe(LANG, formatPyDict(configDef.servers, 2))},\n`) +
@@ -216,7 +216,9 @@ function constructEntries(configDef: any): string {
     (null == configDef.needs ? '' :
       `        "needs": ${formatPyDict(configDef.needs, 2)},\n`) +
     (null == configDef.schemes ? '' :
-      `        "schemes": ${templateSafe(LANG, formatPyDict(configDef.schemes, 2))},\n`)
+      `        "schemes": ${templateSafe(LANG, formatPyDict(configDef.schemes, 2))},\n`) +
+    (null == configDef.sets ? '' :
+      `        "sets": ${templateSafe(LANG, formatPyDict(configDef.sets, 2))},\n`)
 }
 
 

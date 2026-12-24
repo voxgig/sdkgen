@@ -64,12 +64,10 @@ class ProjectNameHmacFeature < ProjectNameBaseFeature
   def sign(ctx, url, fetchdef)
     fmt = @format
     testmode = ProjectNameUtilities.option(ctx, ProjectNameUtilities::DERIVED["testmode"]) == true
-    scheme = ProjectNameUtilities.auth_scheme_of(ctx)
-    secret = ProjectNameUtilities.slot_option(ctx, scheme, "secret")
-
-    secrets = @client.instance_variable_get(:@_secrets)
-    held = secrets.respond_to?(:credential) ? secrets.credential : nil
-    ident = filled?(held) ? held : ProjectNameUtilities.slot_option(ctx, scheme, "id")
+    scheme = ProjectNameHmacFeature.signing_scheme(ctx)
+    # Each read as the secrets feature resolved it, where it is on.
+    secret = ProjectNameUtilities.held_option(ctx, ProjectNameUtilities.slot_id(scheme, "secret"))
+    ident = ProjectNameUtilities.held_option(ctx, ProjectNameUtilities.slot_id(scheme, "id"))
     unless filled?(ident) && filled?(secret)
       return fetchdef, nil if testmode
       return nil, refuse(ctx, "hmac_credential",
@@ -157,11 +155,16 @@ class ProjectNameHmacFeature < ProjectNameBaseFeature
     body.is_a?(String) ? body.b : body.to_s.encode(Encoding::UTF_8).b
   end
 
-  # The chosen scheme's format; nil where the client authenticates some other way.
+  # The scheme of the client's set that signs, and its format; nil where the
+  # client authenticates some other way.
+  def self.signing_scheme(ctx)
+    schemes = ProjectNameStruct.getprop(ProjectNameUtilities.auth_set(ctx), "scheme")
+    (schemes.is_a?(Array) ? schemes : []).find { |s| s.is_a?(Hash) && "hmac" == s["kind"] }
+  end
+
   def self.signing_format(ctx)
-    scheme = ProjectNameUtilities.auth_scheme_of(ctx)
-    return nil if !scheme.is_a?(Hash) || "hmac" != scheme["kind"]
-    scheme["hmac"]
+    scheme = signing_scheme(ctx)
+    scheme.nil? ? nil : scheme["hmac"]
   end
 
   # Where a caller sets the option a slot of the scheme reads.
