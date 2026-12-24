@@ -1134,7 +1134,7 @@ tm/js/test/utility.js b5c8d83ad502
 tm/js/test/utility/Custom.test.js c64571cd29d9
 tm/js/test/utility/PrimaryUtility.test.js a6f0e37504aa
 tm/js/test/utility/StructUtility.test.js 5af8547cc9c4
-tm/js/test/utility/index.js c0630883e47b
+tm/js/test/utility/index.js 67c424ee1ca8
 tm/js/test/vendor/omni/index.js 5a17f4edb719
 tm/js/test/vendor/omni/runner.js 1e7b75ee9bbb
 tm/js/test/vendor/omni/util.js 1bc77639bedf
@@ -2620,7 +2620,7 @@ tm/ts/test/utility/Corpus.test.ts e7efaa88df0f
 tm/ts/test/utility/Custom.test.ts 393baf6dd541
 tm/ts/test/utility/PrimaryUtility.test.ts 6eb7de503e12
 tm/ts/test/utility/StructUtility.test.ts 63decac1f19d
-tm/ts/test/utility/index.ts fc0dc1eecdbe
+tm/ts/test/utility/index.ts 00a0be238b81
 tm/ts/test/vendor/omni/Runner.ts dde1d9809b3d
 tm/ts/test/vendor/omni/Util.ts fcee733e533a
 tm/ts/test/vendor/omni/index.ts 3f18929cc729
