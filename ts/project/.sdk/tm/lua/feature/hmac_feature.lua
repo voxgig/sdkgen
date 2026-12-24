@@ -28,13 +28,23 @@ local function filled(value)
 end
 
 
--- The chosen scheme's format; nil where the client authenticates some other way.
-local function signing_format(ctx)
-  local scheme = optionmod.auth_scheme(ctx)
-  if type(scheme) ~= "table" or scheme.kind ~= "hmac" then
-    return nil
+-- The scheme of the client's set that signs; nil where the client
+-- authenticates some other way.
+local function signing_scheme(ctx)
+  local set = optionmod.auth_set(ctx)
+  local schemes = type(set) == "table" and set.scheme or nil
+  for _, scheme in ipairs(type(schemes) == "table" and schemes or {}) do
+    if type(scheme) == "table" and scheme.kind == "hmac" then
+      return scheme
+    end
   end
-  local format = scheme.hmac
+  return nil
+end
+
+
+local function signing_format(ctx)
+  local scheme = signing_scheme(ctx)
+  local format = type(scheme) == "table" and scheme.hmac or nil
   return type(format) == "table" and format or nil
 end
 
@@ -244,26 +254,13 @@ function HmacFeature:init(ctx, options)
 end
 
 
--- The credential the secrets feature resolved, when it is in this client.
-function HmacFeature:_held()
-  local client = self.client
-  for _, f in ipairs(type(client) == "table" and client.features or {}) do
-    if f.name == "secrets" and type(f.credential) == "function" then
-      return f:credential()
-    end
-  end
-  return nil
-end
-
-
 function HmacFeature:_sign(ctx, url, fetchdef)
   local format = self._format
   local testmode = option(ctx, DERIVED.testmode) == true
-  local scheme = optionmod.auth_scheme(ctx)
-  local secret = optionmod.slot_option(ctx, scheme, "secret")
-
-  local held = self:_held()
-  local id = filled(held) and held or optionmod.slot_option(ctx, scheme, "id")
+  local scheme = signing_scheme(ctx)
+  -- Each read as the secrets feature resolved it, where it is on.
+  local secret = optionmod.held_option(ctx, optionmod.slot_id(scheme, "secret"))
+  local id = optionmod.held_option(ctx, optionmod.slot_id(scheme, "id"))
   if not filled(id) or not filled(secret) then
     if testmode then
       return fetchdef

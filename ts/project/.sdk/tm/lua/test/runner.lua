@@ -525,7 +525,24 @@ local function schemes()
   return type(config.schemes) == "table" and config.schemes or {}
 end
 
--- The option ids the first scheme binds, a key or user slot before a secret.
+local function sets()
+  local config = require("config_shared")()
+  local out = {}
+  for _, set in ipairs(type(config.sets) == "table" and config.sets or {}) do
+    if plain(set) then out[#out + 1] = set end
+  end
+  return out
+end
+
+local function schemes_of(set)
+  local out = {}
+  for _, scheme in ipairs(plain(set) and type(set.scheme) == "table" and set.scheme or {}) do
+    if plain(scheme) then out[#out + 1] = scheme end
+  end
+  return out
+end
+
+-- The option ids the first set binds, a key or user slot before a secret.
 local SLOTS = { "key", "token", "user", "id", "pass", "secret" }
 
 local function rank(slot)
@@ -549,6 +566,24 @@ function runner.slot_ids(scheme)
   return ids
 end
 
+-- A set's options, scheme by scheme; of a scheme that buys its token, the token.
+function runner.set_ids(set)
+  local ids, seen = {}, {}
+  for _, scheme in ipairs(schemes_of(set)) do
+    local each = runner.slot_ids(scheme)
+    if scheme.kind == "client" or scheme.kind == "refresh" then
+      each = { plain(scheme.slot) and scheme.slot.token or nil }
+    end
+    for _, id in ipairs(each) do
+      if type(id) == "string" and not seen[id] then
+        seen[id] = true
+        ids[#ids + 1] = id
+      end
+    end
+  end
+  return ids
+end
+
 -- Each option by its id, and each active one by each path it was set at
 -- (D36). An earlier path several options list names the one the first scheme
 -- binds, else the first. Read on first use.
@@ -556,7 +591,7 @@ local BOUND, ENTRIES, BYNAME, NAMES, QUOTED, BYKEY
 
 local function index()
   if ENTRIES ~= nil then return end
-  BOUND = runner.slot_ids(schemes()[1])
+  BOUND = sets()[1] ~= nil and runner.set_ids(sets()[1]) or runner.slot_ids(schemes()[1])
   ENTRIES, BYNAME, NAMES, QUOTED, BYKEY = {}, {}, {}, {}, {}
   for id, entry in pairs(OPTION) do
     local own = { id = id }
@@ -649,8 +684,8 @@ function runner.place(node, path, value, replace)
   node[last] = value
 end
 
--- The options that give a scheme, the first by default, a credential, at
--- their ids: its first slot takes `value`, its second `second`.
+-- The options that give a scheme, the first set's by default, a credential,
+-- at their ids: its first slot takes `value`, its second `second`.
 function runner.credential(value, second, scheme)
   index()
   local ids = scheme == nil and BOUND or runner.slot_ids(scheme)
@@ -851,26 +886,49 @@ function runner.extended_client(opts, make)
 end
 
 
--- The scheme a client of these options (at their paths) uses.
-function runner.scheme_of(opts)
+-- The set a client of these options (at their paths) uses, and the scheme of
+-- a set of one. A set is chosen by the values its schemes' slots hold too.
+function runner.set_of(opts)
   opts = plain(opts) and opts or {}
+  local ids, seen = { "auth.active", "auth.scheme", "server.name", "base" }, {}
+  for _, set in ipairs(sets()) do
+    for _, scheme in ipairs(schemes_of(set)) do
+      for _, id in pairs(plain(scheme.slot) and scheme.slot or {}) do
+        if type(id) == "string" and not seen[id] then
+          seen[id] = true
+          ids[#ids + 1] = id
+        end
+      end
+    end
+  end
   local scope = {}
-  for _, id in ipairs({ "auth.active", "auth.scheme", "server.name", "base" }) do
+  for _, id in ipairs(ids) do
     local val = runner.walk(opts, runner.path_of(id))
     if val ~= nil then runner.place(scope, runner.path_of(id), val) end
   end
   local client = require("project-name-_sdk").test(nil, scope)
   local name = runner.walk(client:options(), runner.path_of("auth.scheme"))
+  for _, set in ipairs(sets()) do
+    if set.name == name then return set end
+  end
+  return nil
+end
+
+function runner.scheme_of(opts)
+  local list = schemes_of(runner.set_of(opts))
+  if #list ~= 1 then return nil end
   for _, s in ipairs(schemes()) do
-    if s.name == name then return s end
+    if s.name == list[1].name then return s end
   end
   return nil
 end
 
 -- Whether a client of these options would sign.
 function runner.signs(opts)
-  local scheme = runner.scheme_of(opts)
-  return scheme ~= nil and scheme.kind == "hmac"
+  for _, scheme in ipairs(schemes_of(runner.set_of(opts))) do
+    if scheme.kind == "hmac" then return true end
+  end
+  return false
 end
 
 -- The kinds of scheme that place a credential, and those that send it as given.
@@ -884,22 +942,45 @@ local function among(kinds, kind)
   return false
 end
 
--- A test of where the credential goes needs a scheme of one of `kinds`.
--- Options whose client would use another are pinned to the first declared
--- scheme of those kinds placing it where the primary does, each credential
--- moved to the option of the same slot there; nil where there is none.
+-- A test of where the credential goes needs a scheme of one of `kinds`, sent
+-- alone. Options are kept where the client's scheme is of those kinds and no
+-- other scheme of them holds the values; else they are pinned to the first
+-- such scheme placing where the primary does, each value moved by position
+-- from the scheme holding it; nil where there is none.
 function runner.keyed(opts, kinds)
   opts = plain(opts) and opts or {}
   kinds = kinds or runner.PLACING
   local all = schemes()
+  local set = runner.set_of(opts)
+  if set == nil then return opts end
   local chosen = runner.scheme_of(opts)
-  if chosen == nil or among(kinds, chosen.kind) then return opts end
+  local own = chosen ~= nil and runner.slot_ids(chosen) or runner.set_ids(set)
+  local function holds(ids)
+    for _, id in ipairs(ids) do
+      if OPTION[id] ~= nil and runner.walk(opts, OPTION[id].path) ~= nil then return true end
+    end
+    return false
+  end
+  local given = nil
+  if not holds(own) then
+    for _, s in ipairs(sets()) do
+      for _, x in ipairs(schemes_of(s)) do
+        if given == nil and among(kinds, x.kind) and holds(runner.slot_ids(x)) then given = x end
+      end
+    end
+  end
+  if chosen ~= nil and among(kinds, chosen.kind) and given == nil then return opts end
+  local alone = {}
+  for _, s in ipairs(sets()) do
+    local list = schemes_of(s)
+    if #list == 1 then alone[list[1].name] = true end
+  end
   local function where(s)
     return (plain(s) and plain(s.auth) and s.auth["in"]) or "header"
   end
   local scheme = nil
   for _, s in ipairs(all) do
-    if among(kinds, s.kind) and where(s) == where(all[1]) then
+    if alone[s.name] and among(kinds, s.kind) and where(s) == where(all[1]) then
       scheme = s
       break
     end
@@ -908,7 +989,7 @@ function runner.keyed(opts, kinds)
   local out = copy(opts)
   local to = runner.slot_ids(scheme)
   local values = {}
-  for i, id in ipairs(runner.slot_ids(chosen)) do
+  for i, id in ipairs(given ~= nil and runner.slot_ids(given) or own) do
     local found, val = take(out, keys_of(OPTION[id].path))
     values[i] = { found = found, val = val }
   end

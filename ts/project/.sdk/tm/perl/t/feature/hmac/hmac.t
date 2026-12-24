@@ -65,6 +65,15 @@ my $NO_VENDOR = $NO_SCHEME // ($JSON->encode($SCHEME->{hmac}) eq $JSON->encode($
   : "this SDK's hmac scheme does not sign as the vendor example does");
 my $HASHES = $SCHEME && grep { 'bodyhash' eq $_ } @{ $SCHEME->{hmac}{sign} }, @{ $SCHEME->{hmac}{value} };
 
+# Whether the project requires the credential of the set the scheme is sent alone in.
+my $REQUIRED = do {
+  my ($set) = grep {
+    'HASH' eq ref $_ && 'ARRAY' eq ref $_->{scheme} && 1 == @{ $_->{scheme} }
+      && $SCHEME && ($SCHEME->{name} // '') eq ($_->{scheme}[0]{name} // '')
+  } @{ $CONFIG->{sets} || [] };
+  $set && @{ $set->{credential} || [] } ? 1 : 0;
+};
+
 sub without {
   my $features = $CONFIG->{feature} || {};
   my ($missing) = grep { !exists $features->{$_} } @_;
@@ -453,11 +462,30 @@ subtest 'a test client without its credentials is sent unsigned' => sub {
 };
 
 # Switched off by name: an empty map keeps a model default that turns it on.
-subtest 'a live client of the scheme without the feature is refused' => sub {
+# Where the project requires the credential the client is refused; else it
+# sends the request unsigned, and the refusal names the feature.
+subtest 'a live client of the scheme without the feature is refused only where its credential is required' => sub {
   plan skip_all => $NO_SCHEME if $NO_SCHEME;
-  my $built = eval { client(test => 0, feature => { hmac => { active => 0 } }); 1 };
-  ok(!$built, 'refused');
-  like("$@", qr/hmac_inactive|signs every request/);
+  if ($REQUIRED) {
+    my $built = eval { client(test => 0, feature => { hmac => { active => 0 } }); 1 };
+    ok(!$built, 'refused');
+    like("$@", qr/hmac_inactive|signs every request/);
+    return;
+  }
+  my ($sdk, $sent) = client(test => 0, feature => { hmac => { active => 0 } }, statuses => [401]);
+  my $utility = $sdk->get_utility;
+  my $point = { parts => [], args => { params => [] }, params => [], alias => {}, transform => {} };
+  my $ctx = $utility->{make_context}->({ opname => 'list', point => $point }, $sdk->get_root_ctx);
+  for my $step (qw(make_spec make_request make_response)) {
+    my (undef, $err) = $utility->{$step}->($ctx);
+    die $err if defined $err;
+  }
+  is(scalar(@$sent), 1, 'one request');
+  ok(!exists $sent->[0]{headers}{ $SCHEME->{hmac}{header} }, 'unsigned');
+  is($ctx->{result}{status}, 401, 'answered 401');
+  my $err = $ctx->{result}{err};
+  like(defined $err ? "$err" : '', qr/: the hmac feature is not active$/, 'the refusal names the feature');
+  print STDERR "hmac: a client without the feature constructed and its 401 named the feature\n";
 };
 
 subtest 'neither a credential nor a signature reaches a diagnostic' => sub {

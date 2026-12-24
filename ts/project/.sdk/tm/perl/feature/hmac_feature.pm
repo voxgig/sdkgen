@@ -82,12 +82,10 @@ sub sign {
   my %option = map { ($_ => $ProjectNameOption::OPTION{$_}) } qw(system.now system.nonce);
   my $testmode = ProjectNameHelpers::is_true(
     ProjectNameOption::option($ctx, $ProjectNameOption::DERIVED{testmode}));
-  my $scheme = ProjectNameOption::auth_scheme($ctx);
-  my $secret = ProjectNameOption::slot_option($ctx, $scheme, 'secret');
-
-  my $secrets = $self->{client}{_secrets};
-  my $held = Scalar::Util::blessed($secrets) && $secrets->can('credential') ? $secrets->credential : undef;
-  my $ident = filled($held) ? $held : ProjectNameOption::slot_option($ctx, $scheme, 'id');
+  my $scheme = signing_scheme($ctx);
+  # Each read as the secrets feature resolved it, where it is on.
+  my $secret = ProjectNameOption::held_option($ctx, ProjectNameOption::slot_id($scheme, 'secret'));
+  my $ident = ProjectNameOption::held_option($ctx, ProjectNameOption::slot_id($scheme, 'id'));
   unless (filled($ident) && filled($secret)) {
     return ($fetchdef, undef) if $testmode;
     return (undef, $self->refuse($ctx, 'hmac_credential',
@@ -150,12 +148,19 @@ sub refuse {
   return $ctx->make_error($code, $why);
 }
 
-# The chosen scheme's format; undef where the client authenticates some other way.
+# The chosen set's signing scheme; undef where the client's set signs nothing.
+sub signing_scheme {
+  my ($ctx) = @_;
+  my $set = ProjectNameOption::auth_set($ctx);
+  my ($scheme) = grep { Voxgig::Struct::ismap($_) && 'hmac' eq ($_->{kind} // '') }
+    @{ Voxgig::Struct::ismap($set) && Voxgig::Struct::islist($set->{scheme}) ? $set->{scheme} : [] };
+  return $scheme;
+}
+
 sub signing_format {
   my ($ctx) = @_;
-  my $scheme = ProjectNameOption::auth_scheme($ctx);
-  return undef unless Voxgig::Struct::ismap($scheme) && 'hmac' eq ($scheme->{kind} // '');
-  return $scheme->{hmac};
+  my $scheme = signing_scheme($ctx);
+  return defined $scheme ? $scheme->{hmac} : undef;
 }
 
 sub slot_path {

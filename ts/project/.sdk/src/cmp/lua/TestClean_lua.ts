@@ -128,6 +128,27 @@ for _, v in ipairs({ CANARY.credential, CANARY.secret, CANARY.header, CANARY.val
 end
 FORMS[#FORMS + 1] = base64(CANARY.credential .. ":" .. CANARY.secret)
 
+-- Every other credential record holds a canary of its own, which the client
+-- registers by the record's secret flag, wherever the model moves it.
+local RECORDS = {}
+do
+  local filling = runner.credential(CANARY.credential, CANARY.secret)
+  local ids = {}
+  for id, entry in pairs(require("schema").OPTION) do
+    if type(entry) == "table" and entry.active == true and entry.secret == true
+      and runner.walk(filling, id) == nil then
+      ids[#ids + 1] = id
+    end
+  end
+  table.sort(ids)
+  for i, id in ipairs(ids) do
+    RECORDS[i] = { id, "CANARY-RECORD" .. (i - 1) .. "-" .. (string.gsub(id, "[^%w]", "")) .. "-q7w3e1" }
+    FORMS[#FORMS + 1] = RECORDS[i][2]
+    FORMS[#FORMS + 1] = base64(RECORDS[i][2])
+    FORMS[#FORMS + 1] = percent(RECORDS[i][2])
+  end
+end
+
 
 -- The marker a body of bytes carries.
 local CONTENT = "CANARY-CONTENT-b7n3v9x1c5"
@@ -516,8 +537,8 @@ local function construct(opts)
 end
 
 
--- The options the client's scheme binds, its credential's first.
-local KEYS = runner.slot_ids(runner.scheme_of())
+-- The options the client's set binds, its credential's first.
+local KEYS = runner.set_ids(runner.set_of())
 
 -- The values a sweep's client registers. Where the client takes no
 -- credential, nothing else registers the credential canary the scenarios quote.
@@ -532,10 +553,14 @@ end
 local function signs()
   local client = construct(runner.credential(CANARY.credential, CANARY.secret))
   local name = vs.getpath(runner.at_home(client:options()), "auth.scheme")
-  local schemes = vs.getpath(client:get_root_ctx().config, "schemes")
-  for _, s in ipairs(type(schemes) == "table" and schemes or {}) do
-    if s.name == name and s.kind == "hmac" then
-      return true
+  local sets = vs.getpath(client:get_root_ctx().config, "sets")
+  for _, set in ipairs(type(sets) == "table" and sets or {}) do
+    if set.name == name and type(set.scheme) == "table" then
+      local every = #set.scheme > 0
+      for _, s in ipairs(set.scheme) do
+        if s.kind ~= "hmac" then every = false end
+      end
+      return every
     end
   end
   return false
@@ -591,7 +616,7 @@ local function make_sdk(scenario, sinks, cleanopts, extra, auth)
     extend[#extend + 1] = f
   end
 
-  return construct(spread(runner.credential(CANARY.credential, CANARY.secret), {
+  local opts = spread(runner.credential(CANARY.credential, CANARY.secret), {
     headers = { ["X-Custom-Token"] = CANARY.header },
     clean = clean,
     feature = feature,
@@ -600,7 +625,11 @@ local function make_sdk(scenario, sinks, cleanopts, extra, auth)
       fetcher = function(_ctx, url, fetchdef) return scenario.respond(url, fetchdef) end,
     },
     auth = auth,
-  }))
+  })
+  for _, record in ipairs(RECORDS) do
+    runner.place(opts, record[1], record[2])
+  end
+  return construct(opts)
 end
 
 
@@ -1164,6 +1193,12 @@ describe("clean", function()
     end
 
     say("clean: swept " .. #sinks .. " surface(s), " .. #leaked .. " leak(s)")
+    local recorded = {}
+    for i, record in ipairs(RECORDS) do
+      recorded[i] = runner.path_of(record[1])
+    end
+    say("clean: " .. #RECORDS .. " other credential record(s) carried a canary" ..
+      (#RECORDS > 0 and ": " .. table.concat(recorded, ", ") or ""))
 
     assert.are.equal(0, #leaked, "credential leaked through: " .. table.concat(leaked, "; "))
 
@@ -1220,8 +1255,12 @@ describe("clean", function()
 
     if not AUTH.suppressed and not signs() then
       local text = tojson(err.spec)
+      local recorded = false
+      for _, record in ipairs(RECORDS) do
+        if string.find(text, record[2], 1, true) ~= nil then recorded = true end
+      end
       assert.is_true(
-        string.find(text, CANARY.credential, 1, true) ~= nil
+        string.find(text, CANARY.credential, 1, true) ~= nil or recorded
           or string.find(text, base64(CANARY.credential .. ":" .. CANARY.secret), 1, true) ~= nil,
         "the raw spec should carry the credential when clean is off")
     end

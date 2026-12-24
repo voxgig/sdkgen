@@ -102,16 +102,17 @@ end
 local DERIVED = {
   featureorder = { slot = SIZE },
   testmode = { slot = SIZE + 1 },
-  scheme = { slot = SIZE + 2 },
+  set = { slot = SIZE + 2 },
   allowmethod = { slot = SIZE + 3,
     derive = function(options) return allow_set(given(options, OPTION["allow.method"])) end },
   allowop = { slot = SIZE + 4,
     derive = function(options) return allow_set(given(options, OPTION["allow.op"])) end },
 }
 
--- The slot of a scheme's kind that carries its credential. Basic's password
--- is its `pass` slot, and a signing key's secret its `secret` slot.
-local CREDENTIAL_SLOT = { apikey = "key", bearer = "token", basic = "user", hmac = "id" }
+-- The slot carrying a kind's credential: Basic's `user`, a signing key's `id`.
+local CREDENTIAL_SLOT = {
+  apikey = "key", bearer = "token", basic = "user", hmac = "id", client = "token", refresh = "token",
+}
 
 -- Each feature's options by the key its source reads, and those keys in slot order.
 local FEATURE = {}
@@ -422,28 +423,28 @@ local function refused_option(opts)
 end
 
 
--- The client's scheme whether or not auth is off: the primary where it is.
-local function declared_scheme(ctx)
-  local scheme = option(ctx, DERIVED.scheme)
-  if scheme ~= nil then
-    return scheme
+-- The client's set whether or not auth is off: the API's first where it is.
+local function declared_set(ctx)
+  local set = option(ctx, DERIVED.set)
+  if type(set) == "table" then
+    return set
   end
   local config = type(ctx) == "table" and ctx.config or nil
-  local schemes = type(config) == "table" and config.schemes or nil
-  if type(schemes) ~= "table" then
+  local sets = type(config) == "table" and config.sets or nil
+  if type(sets) ~= "table" or type(sets[1]) ~= "table" then
     return nil
   end
-  return schemes[1]
+  return sets[1]
 end
 
 
--- The scheme the client authenticates with: none where auth is off, and the
--- primary for a context built by hand.
-local function auth_scheme(ctx)
+-- The set of schemes the client authenticates with: none where auth is off,
+-- the API's first for a context built by hand.
+local function auth_set(ctx)
   if option(ctx, OPTION["auth.active"]) == false then
     return nil
   end
-  return declared_scheme(ctx)
+  return declared_set(ctx)
 end
 
 
@@ -454,6 +455,53 @@ local function slot_id(scheme, slot)
   end
   local id = scheme.slot[slot or CREDENTIAL_SLOT[scheme.kind]]
   return type(id) == "string" and id or nil
+end
+
+
+-- A credential's value: what the secrets feature resolved, else the option's.
+local function held_option(ctx, id)
+  if id == nil then
+    return nil
+  end
+  local client = type(ctx) == "table" and ctx.client or nil
+  local features = type(client) == "table" and client.features or nil
+  for _, f in ipairs(type(features) == "table" and features or {}) do
+    if type(f) == "table" and f.name == "secrets" and type(f.credential) == "function" then
+      local held = f:credential(id)
+      if type(held) == "string" and held ~= "" then
+        return held
+      end
+      break
+    end
+  end
+  return option(ctx, OPTION[id])
+end
+
+
+-- Unused here, kept for a project's own code: the declared set's first scheme
+-- whether or not auth is off.
+local function declared_scheme(ctx)
+  local set = declared_set(ctx)
+  local first = type(set) == "table" and type(set.scheme) == "table" and set.scheme[1] or nil
+  if type(first) ~= "table" then
+    return nil
+  end
+  local config = type(ctx) == "table" and ctx.config or nil
+  local schemes = type(config) == "table" and config.schemes or nil
+  for _, scheme in ipairs(type(schemes) == "table" and schemes or {}) do
+    if type(scheme) == "table" and scheme.name == first.name then
+      return scheme
+    end
+  end
+  return first
+end
+
+
+local function auth_scheme(ctx)
+  if option(ctx, OPTION["auth.active"]) == false then
+    return nil
+  end
+  return declared_scheme(ctx)
 end
 
 
@@ -473,11 +521,14 @@ return {
   allow_set = allow_set,
   allows = allows,
   auth_scheme = auth_scheme,
+  auth_set = auth_set,
   config_option = config_option,
   declared_scheme = declared_scheme,
+  declared_set = declared_set,
   feature_option = feature_option,
   feature_options = feature_options,
   feature_path = feature_path,
+  held_option = held_option,
   is_map = is_map,
   kind_of = kind_of,
   listed = listed,

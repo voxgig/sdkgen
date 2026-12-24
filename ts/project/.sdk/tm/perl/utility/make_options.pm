@@ -178,14 +178,21 @@ sub feature_defaults {
   return !defined $feature && !%out ? $feature : \%out;
 }
 
-# The caller's scheme, else the named server's, else the default server's
-# where the caller gave no base, else the primary.
-sub auth_scheme {
-  my ($ctx, $cleanctx, $config, $given, $sdkname) = @_;
+# The schemes of a set.
+sub schemes_of {
+  my ($set) = @_;
+  return grep { Voxgig::Struct::ismap($_) }
+    @{ Voxgig::Struct::ismap($set) && Voxgig::Struct::islist($set->{scheme}) ? $set->{scheme} : [] };
+}
+
+# The set the caller names, else the server in use's, else the first whose
+# every credential has a value, else the first.
+sub auth_set {
+  my ($ctx, $cleanctx, $config, $given, $opts, $cfgopts, $sdkname) = @_;
   my $str = sub { defined $_[0] && !ref $_[0] && '' ne $_[0] };
-  my @schemes = grep { Voxgig::Struct::ismap($_) }
-    @{ Voxgig::Struct::islist($config->{schemes}) ? $config->{schemes} : [] };
-  return undef if ProjectNameHelpers::is_false(option_read($given, 'auth.active')) || !@schemes;
+  my @sets = grep { Voxgig::Struct::ismap($_) }
+    @{ Voxgig::Struct::islist($config->{sets}) ? $config->{sets} : [] };
+  return undef if ProjectNameHelpers::is_false(option_read($given, 'auth.active')) || !@sets;
 
   my @servers = grep { Voxgig::Struct::ismap($_) }
     @{ Voxgig::Struct::islist($config->{servers}) ? $config->{servers} : [] };
@@ -198,39 +205,103 @@ sub auth_scheme {
     $server = $servers[0];
   }
   my $asked = option_read($given, 'auth.scheme');
-  my $name = $str->($asked) ? $asked : ($server ? $server->{scheme} : undef);
-  return $schemes[0] unless $str->($name);
+  my $name = $str->($asked) ? $asked : ($server ? $server->{set} // $server->{scheme} : undef);
+  if ($str->($name)) {
+    return { 'set' => named_set($ctx, $cleanctx, \@sets, $name, $sdkname), 'by' => 'name' };
+  }
 
-  # A declared name, else a kind exactly one scheme has.
-  my ($found) = grep { defined $_->{name} && $name eq $_->{name} } @schemes;
-  my @kinded = grep { defined $_->{kind} && $name eq $_->{kind} } @schemes;
-  $found = $kinded[0] if !defined $found && 1 == @kinded;
-  if (!defined $found && 1 < @kinded) {
+  my $value = sub {
+    my ($id) = @_;
+    return 0 unless defined $id;
+    my $val = ProjectNameOption::walk($opts, option_path($id))
+      // ProjectNameOption::walk($cfgopts, option_path($id));
+    return $str->($val) ? 1 : 0;
+  };
+  my ($met) = grep { my $set = $_; !grep { !scheme_met($_, $value) } schemes_of($set) } @sets;
+  return defined $met ? { 'set' => $met, 'by' => 'met' } : { 'set' => $sets[0], 'by' => 'first' };
+}
+
+# A scheme has what it sends with: every slot's credential, or for a kind
+# that buys its token, the token or what buys one.
+sub scheme_met {
+  my ($scheme, $value) = @_;
+  my $slot = Voxgig::Struct::ismap($scheme->{slot}) ? $scheme->{slot} : {};
+  my $kind = $scheme->{kind} // '';
+  return $value->($slot->{token}) || ($value->($slot->{id}) && $value->($slot->{secret}))
+    if 'client' eq $kind;
+  return $value->($slot->{token}) || $value->($slot->{refresh}) if 'refresh' eq $kind;
+  return !grep { !$value->($_) } values %$slot;
+}
+
+# A set by its name, its schemes' names joined by + in any order, else the
+# set a declared scheme, or a kind only one scheme has, is sent alone in.
+sub named_set {
+  my ($ctx, $cleanctx, $sets, $name, $sdkname) = @_;
+  my $key = sub { join '+', sort split /\+/, $_[0], -1 };
+  my ($found) = grep { $key->($name) eq $key->($_->{name} // '') } @$sets;
+  return $found if defined $found;
+
+  my @schemes = map { schemes_of($_) } @$sets;
+  my %seen;
+  my @kinded = grep { !$seen{$_}++ }
+    map { $_->{name} // '' } grep { $name eq ($_->{kind} // '') } @schemes;
+  my $scheme = (grep { $name eq ($_->{name} // '') } @schemes) ? $name
+    : 1 == @kinded ? $kinded[0] : undef;
+  my $holding = sub {
+    my %names = map { ($_ => 1) } @_;
+    return map { $_->{name} // '' } grep { grep { $names{ $_->{name} // '' } } schemes_of($_) } @$sets;
+  };
+
+  if (defined $scheme) {
+    my ($alone) = grep {
+      my @each = schemes_of($_);
+      1 == @each && $scheme eq ($each[0]{name} // '')
+    } @$sets;
+    return $alone if defined $alone;
+    my @sending = $holding->($scheme);
+    die ProjectNameCleanSupport::clean($cleanctx, ProjectNameError->new('scheme_unknown',
+      "$sdkname: no set sends the auth scheme '$scheme' alone: name "
+      . (1 == @sending ? 'the set ' : 'one of the sets ') . join(', ', map { "'$_'" } @sending), $ctx));
+  }
+
+  if (1 < @kinded) {
     die ProjectNameCleanSupport::clean($cleanctx, ProjectNameError->new('scheme_ambiguous',
       "$sdkname: the API declares " . scalar(@kinded) . " '$name' schemes: name one of "
-      . join(', ', map { $_->{name} // '' } @kinded), $ctx));
-  }
-  if (!defined $found) {
-    my @names = grep { '' ne $_ } map { $_->{name} // '' } @schemes;
-    die ProjectNameCleanSupport::clean($cleanctx, ProjectNameError->new('scheme_unknown',
-      "$sdkname: no auth scheme is named '$name': the API declares "
-      . (@names ? join(', ', @names) : 'none'), $ctx));
+      . join(', ', $holding->(@kinded)), $ctx));
   }
 
-  # prepare_auth places a credential where the primary scheme does, and nowhere else.
-  my $where = sub {
-    my ($scheme) = @_;
-    my $in = Voxgig::Struct::ismap($scheme->{auth}) ? $scheme->{auth}{in} : undef;
-    $str->($in) ? $in : 'header';
-  };
-  my $primary = $where->($schemes[0]);
-  if ('hmac' ne ($found->{kind} // '') && $where->($found) ne $primary) {
-    die ProjectNameCleanSupport::clean($cleanctx, ProjectNameError->new('scheme_placement',
-      "$sdkname: the auth scheme '$name' sends its credential in the "
-      . $where->($found) . ", and this client places one in the $primary", $ctx));
-  }
+  my @names = grep { '' ne $_ } map { $_->{name} // '' } @$sets;
+  die ProjectNameCleanSupport::clean($cleanctx, ProjectNameError->new('scheme_unknown',
+    "$sdkname: no auth scheme is named '$name': the API declares "
+    . (@names ? join(', ', @names) : 'none'), $ctx));
+}
 
-  return $found;
+# The chosen set's exchange in the feature's options, where the model's hold
+# the primary's. A key an option of its own carries goes to that option's path.
+sub set_exchange {
+  my ($config, $cfgopts, $set) = @_;
+  my ($exchange) = map { $_->{exchange} } grep { Voxgig::Struct::ismap($_->{exchange}) } schemes_of($set);
+  my $secrets = Voxgig::Struct::ismap($config->{feature}) ? $config->{feature}{secrets} : undef;
+  my $fopts = Voxgig::Struct::ismap($secrets) ? $secrets->{options} : undef;
+  return ($config, $cfgopts) unless defined $exchange && Voxgig::Struct::ismap($fopts);
+  my $block = ProjectNameOption::feature_path('secrets', 'exchange');
+  my %own;
+  my $placed = $cfgopts;
+  my $copied = 0;
+  for my $key (sort keys %$exchange) {
+    my $at = ProjectNameOption::feature_path('secrets', "exchange.$key");
+    if ("$block.$key" eq $at) {
+      $own{$key} = Voxgig::Struct::clone($exchange->{$key});
+    }
+    else {
+      ($placed, $copied) = (Voxgig::Struct::clone($cfgopts), 1) unless $copied;
+      option_place($placed, $at, Voxgig::Struct::clone($exchange->{$key}));
+    }
+  }
+  my $held = Voxgig::Struct::ismap($fopts->{exchange}) ? Voxgig::Struct::clone($fopts->{exchange}) : {};
+  my $options = { %$fopts, 'exchange' => overlay($held, \%own) };
+  my $feature = { %{ $config->{feature} }, 'secrets' => { %$secrets, 'options' => $options } };
+  return ({ %$config, 'feature' => $feature }, $placed);
 }
 
 # The spec less the optional entries the options leave out, one per set:
@@ -358,13 +429,38 @@ $REGISTRY{make_options} = sub {
     option_place($opts, $testpath, Voxgig::Struct::JTRUE());
   }
 
+  # The chosen set's auth options and exchange sit beneath the caller's, as
+  # the primary's do. A set of several schemes places each where the API
+  # declares it.
+  my $chosen = auth_set($ctx, $cleanctx, $config, $given, $opts, $cfgopts, $sdkname);
+  my $set = defined $chosen ? $chosen->{set} : undef;
+  if (defined $set) {
+    my @schemes = schemes_of($set);
+    my $lone = 1 == @schemes ? $schemes[0] : undef;
+    my ($placed) = defined $lone ? () : grep {
+      my $val = option_read($given, "auth.$_");
+      defined $val && !Voxgig::Struct::is_jnull($val) && !(!ref $val && '' eq $val)
+    } @SCHEME_AUTH;
+    if (defined $placed) {
+      die ProjectNameCleanSupport::clean($cleanctx, ProjectNameError->new('set_placement',
+        "$sdkname: the auth set '" . ($set->{name} // '') . "' places each of its schemes where"
+        . ' the API declares it, so it takes no ' . option_path("auth.$placed") . ' option', $ctx));
+    }
+    my $secretname = ProjectNameOption::walk($opts, ProjectNameOption::feature_path('secrets', 'name'));
+    if (!defined $lone && Voxgig::Struct::ismap($config->{feature}) && defined $config->{feature}{secrets}
+      && defined $secretname && !ref $secretname && '' ne $secretname) {
+      die ProjectNameCleanSupport::clean($cleanctx, ProjectNameError->new('secrets_name',
+        "$sdkname: the auth set '" . ($set->{name} // '') . "' asks the secrets feature for each of"
+        . " its credentials by its option's id, so it takes no "
+        . ProjectNameOption::feature_path('secrets', 'name') . ' option', $ctx));
+    }
+    $cfgopts = scheme_auth($cfgopts, defined $lone ? $lone->{auth} : {})
+      if !defined $lone || Voxgig::Struct::ismap($lone->{auth});
+    ($config, $cfgopts) = set_exchange($config, $cfgopts, $set);
+  }
+
   my $fdefaults = feature_defaults($config->{feature}, ProjectNameOption::walk($opts, $fpath));
   option_place($opts, $fpath, $fdefaults) if defined $fdefaults;
-
-  # The chosen scheme's auth options sit beneath the caller's, as the primary's do.
-  my $scheme = auth_scheme($ctx, $cleanctx, $config, $given, $sdkname);
-  $cfgopts = scheme_auth($cfgopts, $scheme->{auth})
-    if defined $scheme && Voxgig::Struct::ismap($scheme->{auth});
 
   # A key naming a real utility member REPLACES it; anything else is attached
   # as a custom extra, as ts's one setprop does both. Option keys are
@@ -511,30 +607,41 @@ $REGISTRY{make_options} = sub {
       . (@generated ? join(', ', @generated) : 'none'), $ctx));
   }
 
-  # Refused without the credential the scheme needs, unless auth is off, the
-  # client is in test mode, or the secrets or station feature supplies it later.
-  my $credential = defined $scheme && Voxgig::Struct::islist($scheme->{credential})
-    ? $scheme->{credential} : $config->{credential};
+  # Where the project requires its credential, a client is refused without
+  # the chosen set's, unless auth is off, the client is in test mode, or the
+  # secrets or station feature supplies it later. With none chosen, every set
+  # is named.
+  my @required = grep {
+    Voxgig::Struct::ismap($_) && Voxgig::Struct::islist($_->{credential}) && @{ $_->{credential} }
+  } @{ Voxgig::Struct::islist($config->{sets}) ? $config->{sets} : [] };
+  my $credential = defined $set
+    ? [map { option_path($_) } @{ Voxgig::Struct::islist($set->{credential}) ? $set->{credential} : [] }]
+    : Voxgig::Struct::islist($config->{credential}) ? $config->{credential} : [];
   my @missing = grep {
     my $val = ProjectNameOption::walk($opts, $_);
     !(defined $val && !ref $val && '' ne $val)
-  } @{ Voxgig::Struct::islist($credential) ? $credential : [] };
+  } @$credential;
   if (@missing && !$authoff && !$testmode && !secrets_active($opts)) {
+    my $what = defined $chosen && 'first' eq $chosen->{by} && 1 < @required
+      ? 'set ' . join(', or ', map {
+        join(' and ', map { '`' . option_path($_) . '`' } @{ $_->{credential} })
+      } @required)
+      : 'set the ' . join(' and ', @missing) . ' option' . (1 < @missing ? 's' : '');
     die ProjectNameCleanSupport::clean($cleanctx, ProjectNameError->new('auth_required',
-      "$sdkname: the API requires a credential: set the " . join(' and ', @missing)
-      . ' option' . (1 < @missing ? 's' : '') . ', or, for a client that calls only endpoints'
+      "$sdkname: the API requires a credential: $what, or, for a client that calls only endpoints"
       . ' needing no credential, set ' . option_path('auth.active') . ' to false', $ctx));
   }
 
-  if (defined $scheme && !$authoff) {
-    option_place($opts, option_path('auth.scheme'), $scheme->{name});
-    if ('hmac' eq ($scheme->{kind} // '') && !$testmode
-      && !ProjectNameHelpers::is_true(option_read($opts, 'feature.hmac.active'))) {
+  if (defined $set && !$authoff) {
+    option_place($opts, option_path('auth.scheme'), $set->{name});
+    my ($signs) = grep { 'hmac' eq ($_->{kind} // '') } schemes_of($set);
+    if (Voxgig::Struct::islist($set->{credential}) && @{ $set->{credential} } && defined $signs
+      && !$testmode && !ProjectNameHelpers::is_true(option_read($opts, 'feature.hmac.active'))) {
       my $which = (grep { 'hmac' eq $_ } @generated)
         ? 'is not active: set ' . ProjectNameOption::feature_path('hmac', 'active') . ', or'
         : 'is not in this SDK:';
       die ProjectNameCleanSupport::clean($cleanctx, ProjectNameError->new('hmac_inactive',
-        "$sdkname: the auth scheme '" . ($scheme->{name} // '') . "' signs every request, and"
+        "$sdkname: the auth scheme '" . ($signs->{name} // '') . "' signs every request, and"
         . " the hmac feature that signs $which choose another scheme with "
         . option_path('auth.scheme'), $ctx));
     }
@@ -579,7 +686,7 @@ $REGISTRY{make_options} = sub {
   # Last, once the options are final: each is read here, once, by its path.
   $ctx->{optable} = ProjectNameOption::make_option_table($opts, {
     'featureorder' => \@featureorder, 'testmode' => $testmode,
-    'scheme' => defined $scheme && !$authoff ? Voxgig::Struct::clone($scheme) : undef,
+    'set' => defined $set && !$authoff ? Voxgig::Struct::clone($set) : undef,
     'allowmethod' => ProjectNameOption::allow_set(option_read($opts, 'allow.method')),
     'allowop' => ProjectNameOption::allow_set(option_read($opts, 'allow.op')),
   });

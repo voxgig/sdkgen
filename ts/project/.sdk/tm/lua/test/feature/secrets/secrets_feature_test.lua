@@ -146,7 +146,7 @@ local function make_wire(script)
     calls = {},
     apistatus = script.apistatus or { 200 },
     tokens = script.tokens or { "ACCESS01", "ACCESS02", "ACCESS03" },
-    tokenpath = "auth/token",
+    tokenpath = script.path or "auth/token",
     respfield = script.respfield or "access_token",
     tokenfail = script.tokenfail,
     expires = script.expires,
@@ -162,10 +162,13 @@ local function make_wire(script)
   w.fetch = function(url, fetchdef)
     local headers = type(fetchdef) == "table" and fetchdef.headers or {}
     local auth = placed(url, headers)
-    local values = {}
-    for _, v in pairs(headers) do values[#values + 1] = tostring(v) end
+    local values, lowered = {}, {}
+    for k, v in pairs(headers) do
+      values[#values + 1] = tostring(v)
+      lowered[string.lower(tostring(k))] = v
+    end
     w.calls[#w.calls + 1] = {
-      url = url, auth = auth, has = auth ~= nil, values = table.concat(values, "\n"),
+      url = url, auth = auth, has = auth ~= nil, values = table.concat(values, "\n"), headers = lowered,
       body = fetchdef.body, method = fetchdef.method, redirect = fetchdef.redirect,
       ctype = headers["content-type"], authz = headers["authorization"],
     }
@@ -252,8 +255,10 @@ local function custom_provider(lookup, label)
   }
 end
 
+-- Each answers for the credential's record alone, as a set asks the chain
+-- for every record it sends.
 local function working_provider(value)
-  return custom_provider(function(_name) return value end, "working")
+  return custom_provider(function(name) return CREDID == name and value or nil end, "working")
 end
 
 local function broken_provider(message)
@@ -354,6 +359,97 @@ end
 local function drive_refusal(client, asked)
   local _, err = drive_entity_op_until(client, "consulted the chain", asked)
   return err
+end
+
+
+-- ---------------------------------------------------------------------
+-- Sets of schemes.
+
+-- The sets of schemes this SDK chooses between.
+local SETS = {}
+for _, set in ipairs(type(require("config_shared")().sets) == "table" and require("config_shared")().sets or {}) do
+  if type(set) == "table" and type(set.scheme) == "table" then SETS[#SETS + 1] = set end
+end
+
+-- What a request carries under one scheme of a set, where that scheme places it.
+local function carried(call, scheme)
+  local auth = type(scheme.auth) == "table" and scheme.auth or {}
+  local where = type(auth["in"]) == "string" and auth["in"] or "header"
+  local name = type(auth.name) == "string" and auth.name or "Authorization"
+  local headers = type(call.headers) == "table" and call.headers or {}
+  local found = {}
+  if where == "query" then
+    local at = type(call.url) == "string" and string.find(call.url, "?", 1, true) or nil
+    for pair in string.gmatch(at ~= nil and string.sub(call.url, at + 1) .. "&" or "", "([^&]*)&") do
+      local key, val = string.match(pair, "^([^=]*)=?(.*)$")
+      if unescape(key) == name then found[#found + 1] = unescape(val) end
+    end
+  elseif where == "cookie" then
+    for piece in string.gmatch(tostring(headers.cookie or "") .. ";", "([^;]*);") do
+      local key, val = string.match(string.match(piece, "^%s*(.-)%s*$"), "^([^=]*)=?(.*)$")
+      if key == name then found[#found + 1] = val end
+    end
+  elseif headers[string.lower(name)] ~= nil then
+    found[#found + 1] = headers[string.lower(name)]
+  end
+  return #found > 0 and table.concat(found, ", ") or nil
+end
+
+local function formed(scheme, value)
+  local auth = type(scheme.auth) == "table" and scheme.auth or {}
+  local where = type(auth["in"]) == "string" and auth["in"] or "header"
+  local prefix = where == "header" and type(auth.prefix) == "string" and auth.prefix or ""
+  return prefix == "" and value or prefix .. " " .. value
+end
+
+-- A memory store holding each value under its record's id.
+local function store(values)
+  local envkey = require("feature.secrets.sekreto.name").envkey
+  local held = {}
+  for id, value in pairs(values) do held[envkey(id)] = value end
+  return { kind = "memory", values = held }
+end
+
+-- Options holding each value at its record's option.
+local function holding(entries)
+  local opts = {}
+  for _, entry in ipairs(entries) do runner.place(opts, runner.path_of(entry[1]), entry[2]) end
+  return opts
+end
+
+-- The path of an exchange's url, which the wire answers as the token endpoint.
+local function token_path(exchange)
+  if type(exchange) ~= "table" or type(exchange.url) ~= "string" then return "auth/token" end
+  return string.match(exchange.url, "^%a[%w+.-]*://[^/?#]*/*([^?#]*)") or ""
+end
+
+-- The first set of one scheme of this kind that passes the test.
+local function lone(kind, test)
+  for _, set in ipairs(SETS) do
+    local scheme = set.scheme[1]
+    if #set.scheme == 1 and type(scheme) == "table" and scheme.kind == kind and (test == nil or test(scheme)) then
+      return set
+    end
+  end
+  return nil
+end
+
+-- A live client of a set, never pinned to another scheme, with the secrets
+-- feature's options as given.
+local function set_client(w, set, sopts, extra)
+  local function build(extend)
+    local opts = { base = "http://secrets.test/api", system = { fetch = w.fetch } }
+    for k, v in pairs(extra or {}) do opts[k] = v end
+    opts.auth = { scheme = set.name }
+    local fopts = { active = true }
+    for k, v in pairs(sopts or {}) do fopts[k] = v end
+    opts.feature = { secrets = fopts }
+    if extend then opts.extend = { SecretsFeature.new() } end
+    return runner.extended_client(opts)
+  end
+  local client = build(false)
+  if secrets_feature_of(client) == nil then client = build(true) end
+  return client
 end
 
 
@@ -462,14 +558,14 @@ describe("secrets", function()
         feature = chain({
           custom_provider(function(name)
             asked[#asked + 1] = name
-            return "CUSTOM01"
+            return CREDID == name and "CUSTOM01" or nil
           end),
         }),
       })
 
       drive_entity_op(client, w)
       assert_credential(w.api()[1].auth, "CUSTOM01")
-      assert.are.equal(CREDID, asked[1])
+      assert.are.same(runner.slot_ids(SCHEME), asked)
     end)
 
     it("a miss everywhere leaves the header off", function()
@@ -552,9 +648,9 @@ describe("secrets", function()
       local w = make_wire()
       local client = secrets_client(w, {
         feature = chain({
-          custom_provider(function(_name)
+          custom_provider(function(name)
             if broken then error(sekreto.SekretoError("sekreto: vault unreachable"), 0) end
-            return "RECOVERED01"
+            return CREDID == name and "RECOVERED01" or nil
           end, "flaky"),
         }),
       })
@@ -834,7 +930,11 @@ describe("secrets", function()
       local w = make_wire()
       local client = secrets_client(w, {
         feature = chain({
-          custom_provider(function(_name) asked = asked + 1; return "V" .. asked end),
+          custom_provider(function(name)
+            if CREDID ~= name then return nil end
+            asked = asked + 1
+            return "V" .. asked
+          end),
         }),
       })
       client:direct({ path = "/a" })
@@ -849,7 +949,11 @@ describe("secrets", function()
       local w = make_wire()
       local client = secrets_client(w, {
         feature = chain({
-          custom_provider(function(_name) asked = asked + 1; return "V" .. asked end),
+          custom_provider(function(name)
+            if CREDID ~= name then return nil end
+            asked = asked + 1
+            return "V" .. asked
+          end),
         }, { cache = false }),
       })
       client:direct({ path = "/a" })
@@ -864,7 +968,7 @@ describe("secrets", function()
       local w = make_wire()
       local client = secrets_client(w, {
         feature = chain({
-          custom_provider(function(_name) return value end),
+          custom_provider(function(name) return CREDID == name and value or nil end),
         }, { cache = false }),
       })
       client:direct({ path = "/a" })
@@ -1069,7 +1173,9 @@ describe("secrets", function()
 
     it("an explicit refresh option wins over the chain", function()
       local w = make_wire()
-      local client = exchange_client(w, nil, { refresh = "EXPLICIT01" })
+      -- Pinned, since a scheme holding `refresh` buys where its definition says.
+      local client = exchange_client(w, { exchange = { active = true, url = "http://secrets.test/api/auth/token" } },
+        { refresh = "EXPLICIT01" })
       client:direct({ path = "/probe" })
       assert.is_truthy(w.token()[1].body:find('"refresh_token":"EXPLICIT01"', 1, true),
         tostring(w.token()[1].body))
@@ -1154,7 +1260,8 @@ describe("secrets", function()
       local port, served = string.match(assert(child:read("*l")), "^(%d+)\t(.*)$")
       local base = "http://127.0.0.1:" .. port .. "/api"
 
-      local exchange = { active = true }
+      -- Pinned, since a scheme holding `refresh` buys where its definition says.
+      local exchange = { active = true, url = base .. "/auth/token" }
       for k, v in pairs(xextra or {}) do exchange[k] = v end
       local client = secrets_client(nil, {
         base = base,
@@ -1473,6 +1580,207 @@ describe("secrets", function()
 
       print("\nsecrets: 401 bare with a resolved credential: " .. seen.resolved ..
         ", after a purchase: " .. seen.purchased .. ", with none: " .. seen.none)
+    end)
+  end)
+
+  describe("sets", function()
+
+    local seen = { records = 0, several = 0, basic = 0, signing = 0, first = 0, refresh = 0, credname = 0 }
+
+    teardown(function()
+      print("\nsecrets: sets asked the chain for " .. seen.records .. " record(s) of " .. seen.several ..
+        " set(s) of several schemes, " .. seen.basic .. " Basic set(s) and " .. seen.signing ..
+        " signing set(s), and spent the caller's token first in " .. seen.first .. " client set(s)")
+      print("secrets: refresh sets asked the chain for the refresh token by its own id in " ..
+        seen.refresh .. " set(s), and by the credential's name where that held none in " .. seen.credname)
+    end)
+
+
+    it("each record of a set of several schemes is asked of the chain by its own id", function()
+      local set = nil
+      for _, s in ipairs(SETS) do
+        local each = #s.scheme > 1
+        for _, scheme in ipairs(s.scheme) do
+          if scheme.kind ~= "apikey" and scheme.kind ~= "bearer" then each = false end
+        end
+        if set == nil and each then set = s end
+      end
+      if set == nil then
+        pending("no set of this SDK sends several schemes that each place a key")
+        return
+      end
+      local ids = runner.set_ids(set)
+      local values = {}
+      for i, id in ipairs(ids) do values[id] = "CHAINED0" .. (i - 1) end
+      local w = make_wire()
+      local res = set_client(w, set, { providers = { store(values) } }):direct({ path = "/thing" })
+      assert.is_true(res.ok, tostring(res.err))
+      for _, scheme in ipairs(set.scheme) do
+        local id = runner.slot_ids(scheme)[1]
+        assert.are.equal(formed(scheme, values[id]), carried(w.api()[1], scheme), scheme.name)
+      end
+      seen.records = seen.records + #ids
+      seen.several = seen.several + 1
+    end)
+
+
+    it("feature.secrets.name is refused where the chosen set asks for several records", function()
+      local set = nil
+      for _, s in ipairs(SETS) do
+        if set == nil and #s.scheme > 1 then set = s end
+      end
+      if set == nil then
+        pending("every set of this SDK holds one scheme")
+        return
+      end
+      local ok, err = pcall(sdk.test, nil, runner.at_path({
+        auth = { scheme = set.name },
+        feature = { secrets = { active = true, providers = { store({}) }, name = "zzname" } },
+      }))
+      assert.is_false(ok, "feature.secrets.name was not refused")
+      local msg = type(err) == "table" and tostring(err.msg) or tostring(err)
+      assert.are.equal("secrets_name", type(err) == "table" and err.code or nil, msg)
+      assert.is_truthy(msg:find("'" .. set.name .. "'", 1, true), msg)
+    end)
+
+
+    it("a Basic set asks the chain for its user and its password by their ids", function()
+      local set = lone("basic")
+      if set == nil then
+        pending("no set of this SDK sends HTTP Basic alone")
+        return
+      end
+      local scheme = set.scheme[1]
+      local ids = runner.slot_ids(scheme)
+      local w = make_wire()
+      local res = set_client(w, set, { providers = { store({ [ids[1]] = "CHAINUSER01", [ids[2]] = "CHAINPASS01" }) } })
+        :direct({ path = "/thing" })
+      assert.is_true(res.ok, tostring(res.err))
+      assert.are.equal(formed(scheme, base64("CHAINUSER01:CHAINPASS01")), carried(w.api()[1], scheme))
+      seen.records = seen.records + 2
+      seen.basic = seen.basic + 1
+    end)
+
+
+    it("the signer asks the chain for its key by each record's id", function()
+      local set = lone("hmac")
+      local features = require("config_shared")().feature
+      if set == nil or type(features) ~= "table" or features.hmac == nil then
+        pending("no set of this SDK signs alone with the hmac feature generated")
+        return
+      end
+      local scheme = set.scheme[1]
+      local ids = runner.slot_ids(scheme)
+      local header = string.lower(type(scheme.hmac) == "table" and type(scheme.hmac.header) == "string"
+        and scheme.hmac.header or "authorization")
+      local function signed_by(opts)
+        local sent = {}
+        local fetch = function(_url, fetchdef)
+          local headers = {}
+          for k, v in pairs(type(fetchdef.headers) == "table" and fetchdef.headers or {}) do
+            headers[string.lower(k)] = v
+          end
+          sent[#sent + 1] = headers
+          return { status = 200, statusText = "OK", headers = { ["content-type"] = "application/json" },
+            json = function() return {} end, body = "{}" }, nil
+        end
+        local function build(extend)
+          local o = {}
+          for k, v in pairs(opts) do o[k] = v end
+          local feature = { hmac = { active = true } }
+          for k, v in pairs(opts.feature or {}) do feature[k] = v end
+          if features.test ~= nil then feature.test = { active = false } end
+          o.test = { active = true }
+          o.base = "http://sign.test"
+          o.path = { prefix = "", suffix = "" }
+          o.auth = { scheme = set.name }
+          o.system = { fetch = fetch, now = 1664932648, nonce = "n0" }
+          o.feature = feature
+          if extend then o.extend = { SecretsFeature.new() } end
+          return runner.extended_client(o)
+        end
+        local client = build(false)
+        if opts.feature ~= nil and secrets_feature_of(client) == nil then client = build(true) end
+        client:direct({ method = "GET", path = "/thing" })
+        return sent[1] ~= nil and sent[1][header] or nil
+      end
+
+      local given = signed_by(holding({ { ids[1], "SIGNID01" }, { ids[2], "SIGNSECRET01" } }))
+      local chained = signed_by({ feature = { secrets = { active = true,
+        providers = { store({ [ids[1]] = "SIGNID01", [ids[2]] = "SIGNSECRET01" }) } } } })
+      assert.is_true(type(given) == "string" and given ~= "", "the signer signed nothing with its key given")
+      assert.are.equal(given, chained)
+      seen.records = seen.records + 2
+      seen.signing = seen.signing + 1
+    end)
+
+
+    it("a client scheme spends the caller's token first, then buys with its declared exchange", function()
+      local set = lone("client", function(scheme) return type(scheme.exchange) == "table" end)
+      if set == nil then
+        pending("no set of this SDK sends a client credentials scheme with a declared exchange")
+        return
+      end
+      local scheme = set.scheme[1]
+      local exchange = scheme.exchange
+      local slot = scheme.slot
+      local w = make_wire({ apistatus = { 401, 200 }, path = token_path(exchange) })
+      local client = set_client(w, set, { providers = {}, exchange = { active = true } },
+        spread({ base = "http://grant.test/api" },
+          holding({ { slot.token, "CALLER01" }, { slot.id, "CLIENT01" }, { slot.secret, "SECRET01" } })))
+
+      local res = client:direct({ path = "/thing" })
+
+      assert.is_true(res.ok, tostring(res.err))
+      local api = w.api()
+      assert.are.equal(2, #api, "expected the refused request and its retry")
+      assert.are.equal(formed(scheme, "CALLER01"), carried(api[1], scheme))
+      assert.are.equal(formed(scheme, "ACCESS01"), carried(api[2], scheme))
+      local bought = w.token()
+      assert.are.equal(1, #bought, "expected one purchase, on the refusal")
+      if type(exchange.url) == "string" then assert.are.equal(exchange.url, bought[1].url) end
+      assert.is_truthy(tostring(bought[1].body):find("^grant_type=client_credentials"), tostring(bought[1].body))
+      assert.are.equal("Basic " .. base64("CLIENT01:SECRET01"), bought[1].authz)
+      seen.first = seen.first + 1
+    end)
+
+
+    it("a refresh scheme asks the chain for its refresh token by that record's id", function()
+      local set = lone("refresh", function(scheme)
+        return type(scheme.exchange) == "table" and type(scheme.slot) == "table" and type(scheme.slot.refresh) == "string"
+      end)
+      if set == nil then
+        pending("no set of this SDK sends a refresh scheme with a declared exchange")
+        return
+      end
+      local scheme = set.scheme[1]
+      local exchange = scheme.exchange
+      local slot = scheme.slot
+      local field = type(exchange.request) == "string" and exchange.request or "refresh_token"
+      local function bought_with(values)
+        local w = make_wire({ apistatus = { 401, 200 }, path = token_path(exchange) })
+        local res = set_client(w, set, { providers = { store(values) }, exchange = { active = true } },
+          spread({ base = "http://grant.test/api" }, holding({ { slot.token, "CALLER01" } })))
+          :direct({ path = "/thing" })
+        assert.is_true(res.ok, tostring(res.err))
+        local bought = w.token()
+        assert.are.equal(1, #bought, "expected one purchase, on the refusal")
+        local body = require("dkjson").decode(tostring(bought[1].body))
+        return type(body) == "table" and body[field] or nil, w
+      end
+
+      local got, w = bought_with({ [slot.refresh] = "CHAINREFRESH01", [slot.token] = "WRONGREFRESH01" })
+      assert.are.equal("CHAINREFRESH01", got)
+      local api = w.api()
+      assert.are.equal(2, #api, "expected the refused request and its retry")
+      assert.are.equal(formed(scheme, "CALLER01"), carried(api[1], scheme))
+      assert.are.equal(formed(scheme, "ACCESS01"), carried(api[2], scheme))
+      seen.refresh = seen.refresh + 1
+
+      -- Where the chain holds it under the credential's name alone, as 5.1.0
+      -- asked for it, the exchange still finds it.
+      assert.are.equal("OLDREFRESH01", (bought_with({ [slot.token] = "OLDREFRESH01" })))
+      seen.credname = seen.credname + 1
     end)
   end)
 end)

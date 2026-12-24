@@ -296,7 +296,7 @@ sub at_path { option_table(); return moved($_[0], \@TO_PATH) }
 # Options this SDK hands back, where the generator sets them.
 sub at_home { option_table(); return moved($_[0], \@TO_HOME) }
 
-# The option ids the first scheme binds, a key or user slot before a secret.
+# The option ids the first set binds, a key or user slot before a secret.
 my @SLOTS = qw(key token user id pass secret);
 my (@BOUND, @ENTRIES, %BYNAME, @NAMES, @QUOTED, %BYKEY);
 
@@ -307,8 +307,10 @@ sub option_index {
   return if @ENTRIES;
   my $option = option_table();
   require(Cwd::abs_path("$DIR/../config.pm")) unless ProjectNameConfig->can('make_config');
-  my $schemes = ProjectNameConfig::make_config()->{schemes};
-  @BOUND = slot_ids('ARRAY' eq ref $schemes ? $schemes->[0] : undef);
+  my $config = ProjectNameConfig::make_config();
+  my ($sets, $schemes) = ($config->{sets}, $config->{schemes});
+  @BOUND = 'ARRAY' eq ref $sets && 'HASH' eq ref $sets->[0] ? set_ids($sets->[0])
+    : slot_ids('ARRAY' eq ref $schemes ? $schemes->[0] : undef);
   @ENTRIES = map { +{ %{ $option->{$_} }, 'id' => $_ } } sort keys %$option;
   %BYNAME = map { ($_->{id} => $_) } @ENTRIES;
   my %bound = map { ($_ => 1) } @BOUND;
@@ -342,14 +344,14 @@ sub path_of {
 
 sub home_of { option_table(); return renamed($_[0], \@TO_HOME) }
 
-# Where this SDK sets the options the first scheme binds, a key or user first.
+# Where this SDK sets the options the first set binds, a key or user first.
 sub bound {
   option_index();
   return map { path_of($_) } @BOUND;
 }
 
-# The options that give a scheme, the first by default, a credential, at
-# their ids: its first slot takes `value`, its second `second`.
+# The options that give a scheme, the first set's by default, a credential,
+# at their ids: its first slot takes `value`, its second `second`.
 sub credential {
   my ($value, $second, $scheme) = @_;
   option_index();
@@ -593,26 +595,41 @@ sub walk {
   return $node;
 }
 
-# The scheme a client of these options (at their paths) uses.
-sub scheme_of {
+# The set a client of these options (at their paths) uses, and the scheme of
+# a set of one. A set is chosen by the values its schemes' slots hold too.
+sub set_of {
   my ($opts) = @_;
   $opts = {} unless 'HASH' eq ref $opts;
+  my $sets = ProjectNameConfig::make_config()->{sets} // [];
+  my %seen;
+  my @ids = grep { defined $_ && !ref $_ && !$seen{$_}++ } ('auth.active', 'auth.scheme', 'server.name', 'base',
+    map { values %{ 'HASH' eq ref $_->{slot} ? $_->{slot} : {} } }
+    map { @{ 'ARRAY' eq ref $_->{scheme} ? $_->{scheme} : [] } } grep { 'HASH' eq ref $_ } @$sets);
   my $scope = {};
-  for my $id ('auth.active', 'auth.scheme', 'server.name', 'base') {
+  for my $id (@ids) {
     my $val = walk($opts, path_of($id));
     place($scope, path_of($id), $val) if defined $val;
   }
   my $name = walk(ProjectNameSDK->test(undef, $scope)->options(), path_of('auth.scheme'));
   return undef unless defined $name;
-  my ($scheme) = grep { 'HASH' eq ref $_ && ($_->{name} // '') eq $name }
+  my ($set) = grep { 'HASH' eq ref $_ && ($_->{name} // '') eq $name } @$sets;
+  return $set;
+}
+
+sub scheme_of {
+  my $set = set_of($_[0]);
+  my $schemes = defined $set && 'ARRAY' eq ref $set->{scheme} ? $set->{scheme} : [];
+  return undef unless 1 == @$schemes;
+  my ($scheme) = grep { 'HASH' eq ref $_ && ($_->{name} // '') eq ($schemes->[0]{name} // '') }
     @{ ProjectNameConfig::make_config()->{schemes} // [] };
   return $scheme;
 }
 
 # Whether a client of these options would sign.
 sub signs {
-  my $scheme = scheme_of($_[0]);
-  return defined $scheme && 'hmac' eq ($scheme->{kind} // '') ? 1 : 0;
+  my $set = set_of($_[0]);
+  return (grep { 'hmac' eq ($_->{kind} // '') }
+    @{ defined $set && 'ARRAY' eq ref $set->{scheme} ? $set->{scheme} : [] }) ? 1 : 0;
 }
 
 # The kinds of scheme that place a credential, and those that send it as given.
@@ -627,27 +644,59 @@ sub slot_ids {
   return map { $slot->{$_} } sort { ($rank{$a} // @SLOTS) <=> ($rank{$b} // @SLOTS) } keys %$slot;
 }
 
-# A test of where the credential goes needs a scheme of one of `kinds`.
-# Options whose client would use another are pinned to the first declared
-# scheme of those kinds placing it where the primary does, each credential
-# moved to the option of the same slot there; undef where there is none.
+# A set's options, scheme by scheme; of a scheme that buys its token, the token.
+sub set_ids {
+  my ($set) = @_;
+  my (@ids, %seen);
+  for my $scheme (@{ 'HASH' eq ref $set && 'ARRAY' eq ref $set->{scheme} ? $set->{scheme} : [] }) {
+    my $kind = $scheme->{kind} // '';
+    my @each = 'client' eq $kind || 'refresh' eq $kind
+      ? ('HASH' eq ref $scheme->{slot} ? $scheme->{slot}{token} : undef) : slot_ids($scheme);
+    push @ids, grep { defined $_ && !ref $_ && !$seen{$_}++ } @each;
+  }
+  return @ids;
+}
+
+# A test of where the credential goes needs a scheme of one of `kinds`, sent
+# alone. Options are kept where the client's scheme is of those kinds and no
+# other scheme of them holds the values; else they are pinned to the first
+# such scheme placing where the primary does, each value moved by position
+# from the scheme holding it; undef where there is none.
 sub keyed {
   my ($opts, $kinds) = @_;
   $opts = {} unless 'HASH' eq ref $opts;
   my %kind = map { ($_ => 1) } @{ $kinds // PLACING };
-  my $schemes = ProjectNameConfig::make_config()->{schemes} // [];
+  my $config = ProjectNameConfig::make_config();
+  my $schemes = $config->{schemes} // [];
+  my $set = set_of($opts);
+  return $opts unless defined $set;
   my $chosen = scheme_of($opts);
-  return $opts if !defined $chosen || $kind{ $chosen->{kind} // '' };
+  my $option = option_table();
+  my @own = defined $chosen ? slot_ids($chosen) : set_ids($set);
+  my $holds = sub {
+    grep { defined $option->{$_} && defined walk($opts, $option->{$_}{path}) } @_;
+  };
+  my $given;
+  if (!$holds->(@own)) {
+    ($given) = grep { $kind{ $_->{kind} // '' } && $holds->(slot_ids($_)) }
+      map { 'HASH' eq ref $_ && 'ARRAY' eq ref $_->{scheme} ? grep { 'HASH' eq ref $_ } @{ $_->{scheme} } : () }
+      @{ $config->{sets} // [] };
+  }
+  return $opts if defined $chosen && $kind{ $chosen->{kind} // '' } && !defined $given;
+  my %alone = map { ($_->{scheme}[0]{name} // '' => 1) }
+    grep { 'HASH' eq ref $_ && 'ARRAY' eq ref $_->{scheme} && 1 == @{ $_->{scheme} } } @{ $config->{sets} // [] };
   my $where = sub {
     my ($scheme) = @_;
     ('HASH' eq ref $scheme && 'HASH' eq ref $scheme->{auth} ? $scheme->{auth}{in} : undef) // 'header';
   };
-  my ($scheme) = grep { $kind{ $_->{kind} // '' } && $where->($_) eq $where->($schemes->[0]) } @$schemes;
+  my ($scheme) = grep {
+    $alone{ $_->{name} // '' } && $kind{ $_->{kind} // '' } && $where->($_) eq $where->($schemes->[0])
+  } @$schemes;
   return undef unless defined $scheme;
-  my $option = option_table();
   my $out = copied($opts);
   my @to = slot_ids($scheme);
-  my @values = map { [ take($out, [split /\./, $option->{$_}{path}]) ] } slot_ids($chosen);
+  my @values = map { [ take($out, [split /\./, $option->{$_}{path}]) ] }
+    defined $given ? slot_ids($given) : @own;
   place($out, path_of('auth.scheme'), $scheme->{name});
   for my $i (0 .. $#values) {
     my ($found, $value) = @{ $values[$i] };

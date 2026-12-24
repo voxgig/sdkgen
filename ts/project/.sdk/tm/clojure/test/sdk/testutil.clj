@@ -62,7 +62,7 @@
 (declare bound-ids)
 
 ;; Each option by its id, and each active one by each path it was set at. A
-;; former path several options list names the one the first scheme binds, else
+;; former path several options list names the one the first set binds, else
 ;; the first.
 (def ^:private INDEX
   (delay
@@ -294,6 +294,13 @@
 (defn- schemes []
   (let [s (vs/getprop (config/shared-config) "schemes")] (if (vs/islist s) (filterv vs/ismap (vec s)) [])))
 
+;; The sets of schemes a client of this SDK may send, in declared order.
+(defn- sets []
+  (let [s (vs/getprop (config/shared-config) "sets")] (if (vs/islist s) (filterv vs/ismap (vec s)) [])))
+
+(defn- schemes-of [s]
+  (let [l (when (vs/ismap s) (vs/getprop s "scheme"))] (if (vs/islist l) (filterv vs/ismap (vec l)) [])))
+
 (def ^:private SLOTS ["key" "token" "user" "id" "pass" "secret"])
 
 ;; A scheme's options by slot, the credential's slot first.
@@ -304,14 +311,23 @@
       (mapv #(vs/getprop slot %) (sort-by rank (map str (vs/keysof slot))))
       [])))
 
-;; The options the first scheme binds, at their ids, a key or user first.
-(defn bound-ids [] (slot-ids (first (schemes))))
+;; A set's options, scheme by scheme; of a scheme that buys its token, the token.
+(defn set-ids [s]
+  (vec (distinct (filter string? (mapcat (fn [scheme]
+                                           (if (#{"client" "refresh"} (vs/getprop scheme "kind"))
+                                             [(vs/getprop (vs/getprop scheme "slot") "token")]
+                                             (slot-ids scheme)))
+                                         (schemes-of s))))))
 
-;; Where this SDK sets the options the first scheme binds.
+;; The options the first set binds, at their ids, a key or user first.
+(defn bound-ids []
+  (if-let [first-set (first (sets))] (set-ids first-set) (slot-ids (first (schemes)))))
+
+;; Where this SDK sets the options the first set binds.
 (defn bound [] (mapv path-of (bound-ids)))
 
-;; The options that give a scheme, the first by default, a credential, at
-;; their ids: its first slot takes `value`, its second `second`.
+;; The options that give a scheme, the first set's by default, a credential,
+;; at their ids: its first slot takes `value`, its second `second`.
 (defn credential
   ([value] (credential value nil nil))
   ([value second] (credential value second nil))
@@ -323,25 +339,41 @@
          (when (some? v) (place out id v))))
      out)))
 
-;; The scheme a client of these options, at the generator's paths, uses.
-(defn scheme-of
-  ([] (scheme-of nil))
+;; The set a client of these options, at the generator's paths, uses. A set
+;; is chosen by the values its schemes' slots hold too.
+(defn set-of
+  ([] (set-of nil))
   ([opts]
-   (let [scope (vs/jm)
-         _ (doseq [id ["auth.active" "auth.scheme" "server.name" "base"]]
+   (let [ids (distinct (concat ["auth.active" "auth.scheme" "server.name" "base"]
+                               (for [s (sets) scheme (schemes-of s)
+                                     :let [slot (vs/getprop scheme "slot")]
+                                     :when (vs/ismap slot)
+                                     k (vs/keysof slot)
+                                     :let [id (vs/getprop slot k)]
+                                     :when (string? id)]
+                                 id)))
+         scope (vs/jm)
+         _ (doseq [id ids]
              (let [v (walk opts id)]
                (when (some? v) (place scope id v))))
          held (at-home (core/client-options (client/test-sdk nil (at-path scope))))
          name (walk held "auth.scheme")]
-     (first (filter #(and (some? name) (= name (vs/getprop % "name"))) (schemes))))))
+     (first (filter #(and (some? name) (= name (vs/getprop % "name"))) (sets))))))
 
-;; Whether a client of these options would sign: its scheme is one the hmac
-;; feature signs with.
+;; The scheme a client of these options uses, where its set holds one.
+(defn scheme-of
+  ([] (scheme-of nil))
+  ([opts]
+   (let [listed (schemes-of (set-of opts))]
+     (when (= 1 (count listed))
+       (let [name (vs/getprop (first listed) "name")]
+         (first (filter #(= name (vs/getprop % "name")) (schemes))))))))
+
+;; Whether a client of these options would sign: its set holds a scheme the
+;; hmac feature signs with.
 (defn signs?
   ([] (signs? nil))
-  ([opts]
-   (let [chosen (scheme-of opts)]
-     (boolean (and (some? chosen) (= "hmac" (vs/getprop chosen "kind")))))))
+  ([opts] (boolean (some #(= "hmac" (vs/getprop % "kind")) (schemes-of (set-of opts))))))
 
 ;; Why a test of where the credential goes skips: no scheme places one where
 ;; the client signs, or each that does encodes the key a raw case sends as given.
@@ -358,29 +390,45 @@
   (let [in (vs/getpath scheme "auth.in")]
     (if (and (string? in) (seq in)) in "header")))
 
-;; Options whose client would use a scheme of no kind given are pinned to the
-;; first declared scheme of those kinds placing a credential where the primary
-;; does, each credential moved to the option of the same slot there; nil where
-;; there is none. Options at the generator's paths.
+;; A test of where the credential goes needs a scheme of one of `kinds`, sent
+;; alone. Options are kept where the client's scheme is of those kinds and no
+;; other scheme of them holds the values; else they are pinned to the first
+;; such scheme placing where the primary does, each value moved by position
+;; from the scheme holding it; nil where there is none. Options at the
+;; generator's paths.
 (defn keyed
   ([] (keyed nil))
   ([opts] (keyed opts PLACING))
   ([opts kinds]
    (let [given (copy (if (vs/ismap opts) opts (vs/jm)))
-         chosen (scheme-of given)
-         kind? (fn [s] (contains? (set kinds) (vs/getprop s "kind")))]
-     (if (or (nil? chosen) (kind? chosen))
+         chosen-set (set-of given)]
+     (if (nil? chosen-set)
        given
-       (let [all (schemes)
-             target (first (filter #(and (kind? %) (= (placement (first all)) (placement %))) all))]
-         (when (some? target)
-           (let [to (slot-ids target)
-                 values (mapv #(take! given (str/split % #"\.")) (slot-ids chosen))]
-             (place given "auth.scheme" (vs/getprop target "name"))
-             (doseq [[i [found v]] (map-indexed vector values)]
-               (when (and found (< i (count to)))
-                 (place given (nth to i) v)))
-             given)))))))
+       (let [kind? (fn [s] (contains? (set kinds) (vs/getprop s "kind")))
+             holds? (fn [ids] (some #(some? (walk given %)) ids))
+             chosen (scheme-of given)
+             own (if (some? chosen) (slot-ids chosen) (set-ids chosen-set))
+             holder (when-not (holds? own)
+                      (first (for [s (sets) x (schemes-of s)
+                                   :when (and (kind? x) (holds? (slot-ids x)))]
+                               x)))]
+         (if (and (some? chosen) (kind? chosen) (nil? holder))
+           given
+           (let [all (schemes)
+                 alone (set (keep #(let [l (schemes-of %)] (when (= 1 (count l)) (vs/getprop (first l) "name")))
+                                  (sets)))
+                 target (first (filter #(and (contains? alone (vs/getprop % "name")) (kind? %)
+                                             (= (placement (first all)) (placement %)))
+                                       all))]
+             (when (some? target)
+               (let [to (slot-ids target)
+                     values (mapv #(take! given (str/split % #"\."))
+                                  (if (some? holder) (slot-ids holder) own))]
+                 (place given "auth.scheme" (vs/getprop target "name"))
+                 (doseq [[i [found v]] (map-indexed vector values)]
+                   (when (and found (< i (count to)))
+                     (place given (nth to i) v)))
+                 given)))))))))
 
 ;; A client that would sign is refused while the signer is off, so where this
 ;; SDK carries the signer these options switch it on, as a caller would.
