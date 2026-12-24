@@ -79,7 +79,7 @@ function render(spec: AuthSpec): string {
 ` : ''}
 (defn- auth-text [v] (when (and (string? v) (not= "" v)) v))
 
-(defn- auth-fold [v] (.toLowerCase (str v) java.util.Locale/ROOT))
+(defn- auth-fold [v] (let [s (str v)] (.toLowerCase ^String s java.util.Locale/ROOT)))
 
 ;; Where a scheme sends its credential, and under what name. A set of one
 ;; scheme takes the client's auth.name and auth.prefix options, beneath which

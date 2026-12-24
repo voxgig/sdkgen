@@ -355,29 +355,34 @@
     (doseq [[k v] xextra] (vs/setprop exchange k v))
     (sekopts "providers" (vs/jt store) "exchange" exchange)))
 
-;; The token endpoint answers ACCESS0<k> to the k-th purchase, stating
-;; `expires` when set and answering 500 from purchase `fail`; the API answers
-;; `api` of its call number.
-(defn- grant-fetch [& {:keys [expires fail api] :or {api (constantly 200)}}]
+;; The token endpoint, at `path` or else auth/token, answers ACCESS0<k> to the
+;; k-th purchase, stating `expires` when set and answering 500 from purchase
+;; `fail`; the API answers `api` of its call number.
+(defn- grant-fetch [& {:keys [expires fail api path] :or {api (constantly 200)}}]
   (let [issued (atom 0)
-        apicalls (atom 0)]
-    (counting-fetch
-     (fn [_n url _fd]
-       (if (str/ends-with? url "/auth/token")
-         (let [k (swap! issued inc)
-               answer (vs/jm "access_token" (str "ACCESS0" k))]
-           (when expires (vs/setprop answer "expires_in" expires))
-           (if (and fail (>= k fail))
-             [(response 500 (vs/jm)) nil]
-             [(response 200 answer) nil]))
-         (let [status (api (swap! apicalls inc))]
-           [(response status (vs/jm "ok" (< status 400))) nil]))))))
+        apicalls (atom 0)
+        tail (str "/" (if (seq path) path "auth/token"))]
+    (assoc
+     (counting-fetch
+      (fn [_n url _fd]
+        (if (str/ends-with? url tail)
+          (let [k (swap! issued inc)
+                answer (vs/jm "access_token" (str "ACCESS0" k))]
+            (when expires (vs/setprop answer "expires_in" expires))
+            (if (and fail (>= k fail))
+              [(response 500 (vs/jm)) nil]
+              [(response 200 answer) nil]))
+          (let [status (api (swap! apicalls inc))]
+            [(response status (vs/jm "ok" (< status 400))) nil]))))
+     :tail tail)))
+
+(defn- token-tail [stub] (or (:tail stub) "/auth/token"))
 
 (defn- token-calls [stub]
-  (filterv #(str/ends-with? (str (:url %)) "/auth/token") (deref (:calls stub))))
+  (filterv #(str/ends-with? (str (:url %)) (token-tail stub)) (deref (:calls stub))))
 
 (defn- api-calls [stub]
-  (filterv #(not (str/ends-with? (str (:url %)) "/auth/token")) (deref (:calls stub))))
+  (filterv #(not (str/ends-with? (str (:url %)) (token-tail stub))) (deref (:calls stub))))
 
 ;; Every purchase was the grant: this form body, and the client's own Basic
 ;; credentials. Answers how many there were.
@@ -452,10 +457,24 @@
          (swap! bought + (granted stub GRANTFORM CLIENTPAIR "without a scope"))
          (credential-is (:auth (second (api-calls stub))) "ACCESS01" "the token serves the next request"))
 
-       (let [stub (grant-fetch)
-             sdk (grant-sdk stub {} (vs/jm "client" (vs/jm "id" "EXPLICITID01" "secret" "EXPLICITSECRET01")))]
-         (client/direct sdk probe)
-         (swap! bought + (granted stub GRANTFORM "EXPLICITID01:EXPLICITSECRET01" "explicit options"))
+       ;; The pair can meet a set whose scheme declares its own exchange: the purchase goes there.
+       (let [pair #(vs/jm "id" "EXPLICITID01" "secret" "EXPLICITSECRET01")
+             met (t/set-of (vs/jm "client" (pair) "base" BASE))
+             listed (when (vs/ismap met) (vs/getprop met "scheme"))
+             exchange (some #(when (vs/ismap %) (vs/getprop % "exchange")) (when (vs/islist listed) listed))
+             url (when (vs/ismap exchange) (vs/getprop exchange "url"))
+             scope (when (vs/ismap exchange) (vs/getprop exchange "scope"))
+             stub (grant-fetch :path (when (string? url)
+                                       (str/replace (str (.getPath (java.net.URI. ^String url))) #"^/+" "")))
+             sdk (grant-sdk stub {} (vs/jm "client" (pair)))
+             res (client/direct sdk probe)]
+         (t/is-eq (vs/getprop res "ok") true (brief res))
+         (t/is-eq (count (token-calls stub)) 1 "explicit options: one purchase")
+         (when (some? url)
+           (t/is-eq (:url (first (token-calls stub))) url "explicit options: the declared exchange"))
+         (swap! bought + (granted stub (str GRANTFORM (when (some? scope)
+                                                         (str "&scope=" (java.net.URLEncoder/encode (str scope) "UTF-8"))))
+                                  "EXPLICITID01:EXPLICITSECRET01" "explicit options"))
          (t/is-eq (sekreto/getfrom (secrets/sek (secrets/of sdk)) "options" "client.id") "EXPLICITID01"
                   "the explicit id seats in the options store"))
 
