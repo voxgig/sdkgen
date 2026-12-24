@@ -344,7 +344,7 @@ local function prepare_auth_util(ctx)
   for _, each in ipairs({ { first, false }, { schemes, lone } }) do
     for _, scheme in ipairs(each[1]) do
       for _, at in ipairs(names(ctx, scheme, each[2])) do
-        if not own[at[2]] then
+        if not (at[1] == "header" and own[at[2]]) then
           place(ctx, at[1], at[2], nil)
         end
       end

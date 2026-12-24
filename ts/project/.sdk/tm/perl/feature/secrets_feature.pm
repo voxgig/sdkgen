@@ -9,9 +9,8 @@
 # an explicit credential given in code. This feature makes it ONE SOURCE
 # among several rather than the only one: when active, the credential is
 # resolved through a sekreto chain in which the explicit option (when set)
-# is the FIRST provider - a `memory` store named `options` - so an explicit
-# value always wins, by sekreto's own first-hit rule rather than by
-# special-case logic.
+# is the FIRST provider - one named `options` - so an explicit value always
+# wins, by sekreto's own first-hit rule rather than by special-case logic.
 # When the option is unset, the remaining providers (env, dotenv, a vault)
 # are asked in order, and moving a credential from code to a vault becomes
 # a configuration change.
@@ -302,13 +301,10 @@ sub _build {
 
   my $give = sub {
     my ($name, $explicit) = @_;
-    return undef unless defined $explicit && !ref $explicit && '' ne $explicit;
+    return unless defined $explicit && !ref $explicit && '' ne $explicit;
     $self->_register($explicit);
-    return undef if '' eq $name;
-    my $key = eval { Voxgig::Sekreto::envkey($name, '') };
-    return _trim("$@") if !defined $key;
-    $values{$key} = "$explicit";
-    return undef;
+    $values{$name} = "$explicit" if '' ne $name;
+    return;
   };
   my $value = sub {
     my ($id) = @_;
@@ -328,8 +324,7 @@ sub _build {
       next unless defined $id && !ref $id && !exists $self->{names}{$id};
       $self->{names}{$id} = $nameof->($scheme, $id);
       push @{ $self->{order} }, $id;
-      my $err = $give->($nameof->($scheme, $id), $value->($id));
-      return $err if defined $err;
+      $give->($nameof->($scheme, $id), $value->($id));
       $self->{sends}{$id} = 1 if defined $own && $id eq $own;
     }
   }
@@ -341,9 +336,8 @@ sub _build {
   if (defined $self->{exchange} && $GRANT_CLIENT eq $self->{exchange}{grant}) {
     $self->{clientnames} = [$slot->{id} // $CLIENT_ID, $slot->{secret} // $CLIENT_SECRET];
     for my $pair ([$slot->{id}, 'clientid'], [$slot->{secret}, 'clientsecret']) {
-      my $err = $give->($self->{clientnames}[ 'clientid' eq $pair->[1] ? 0 : 1 ],
+      $give->($self->{clientnames}[ 'clientid' eq $pair->[1] ? 0 : 1 ],
         defined $pair->[0] ? $value->($pair->[0]) : $xopts->{ $pair->[1] });
-      return $err if defined $err;
     }
     if (defined $slot->{scope}) {
       my $scope = $value->($slot->{scope});
@@ -351,17 +345,17 @@ sub _build {
     }
   }
   elsif (defined $self->{exchange}) {
-    my $err = $give->($self->{refreshname},
+    $give->($self->{refreshname},
       defined $slot->{refresh} ? $value->($slot->{refresh}) : $xopts->{refresh});
-    return $err if defined $err;
   }
 
+  # Each value under its record's own name: keyed as environment variables,
+  # two records could meet under one key.
   if (%values) {
-    push @providers, {
-      'kind' => 'memory',
-      'name' => 'options',
-      'values' => \%values,
-    };
+    push @providers, ProjectNameSecretsProvider->new({
+      'lookup' => sub { $values{ $_[0] } },
+      'describe' => sub { 'options' },
+    });
   }
 
   my $given = $o->{providers};
@@ -523,8 +517,8 @@ sub _resolve_once {
   # earlier hit is a REVOCATION: the chain now says no provider has the
   # secret, so the value it gave before must not keep going out on the wire.
   # (An explicit credential OPTION is never lost this way - it seats FIRST in
-  # the chain as a memory provider, so the chain HITS while one is set.) A
-  # credential each scheme sends decides the hit.
+  # the chain, so the chain HITS while one is set.) A credential each scheme
+  # sends decides the hit.
   my $hit = 1;
   for my $id (@{ $self->{order} }) {
     my ($found, $err) = $self->_secret($self->{names}{$id});
@@ -542,7 +536,8 @@ sub _resolve_once {
     return ($secreterr, 0) if defined $secreterr;
     $self->{clientid} = defined $id ? "$id" : '';
     $self->{clientsecret} = defined $secret ? "$secret" : '';
-    return $self->_hold();
+    my ($holderr, $held) = $self->_hold();
+    return ($holderr, $held && $hit);
   }
 
   if (!defined $self->{exchange}) {
@@ -564,7 +559,8 @@ sub _resolve_once {
   # gets to say whether it does.
   $self->{refresh} = defined $found ? "$found" : '';
 
-  return $self->_hold();
+  my ($holderr, $held) = $self->_hold();
+  return ($holderr, $held && $hit);
 }
 
 

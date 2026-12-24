@@ -277,10 +277,11 @@ sub named_set {
 }
 
 # The chosen set's exchange in the feature's options, where the model's hold
-# the primary's. A key an option of its own carries goes to that option's path.
+# the primary's. A key bound to an option of its own goes to that option.
 sub set_exchange {
   my ($config, $cfgopts, $set) = @_;
-  my ($exchange) = map { $_->{exchange} } grep { Voxgig::Struct::ismap($_->{exchange}) } schemes_of($set);
+  my ($scheme) = grep { Voxgig::Struct::ismap($_->{exchange}) } schemes_of($set);
+  my $exchange = defined $scheme ? $scheme->{exchange} : undef;
   my $secrets = Voxgig::Struct::ismap($config->{feature}) ? $config->{feature}{secrets} : undef;
   my $fopts = Voxgig::Struct::ismap($secrets) ? $secrets->{options} : undef;
   return ($config, $cfgopts) unless defined $exchange && Voxgig::Struct::ismap($fopts);
@@ -289,7 +290,9 @@ sub set_exchange {
   my $placed = $cfgopts;
   my $copied = 0;
   for my $key (sort keys %$exchange) {
-    my $at = ProjectNameOption::feature_path('secrets', "exchange.$key");
+    my $bound = 'scope' eq $key && Voxgig::Struct::ismap($scheme->{slot}) ? $scheme->{slot}{scope} : undef;
+    my $at = defined $bound && !ref $bound ? option_path($bound)
+      : ProjectNameOption::feature_path('secrets', "exchange.$key");
     if ("$block.$key" eq $at) {
       $own{$key} = Voxgig::Struct::clone($exchange->{$key});
     }

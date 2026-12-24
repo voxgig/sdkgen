@@ -11,9 +11,8 @@
 -- explicit credential given in code. This feature makes it ONE SOURCE among
 -- several rather than the only one: when active, the credential is resolved
 -- through a sekreto chain in which the explicit option (when set) is the
--- FIRST provider - a `memory` store named `options` - so an explicit value
--- always wins, by sekreto's own first-hit rule rather than by special-case
--- logic.
+-- FIRST provider - one named `options` - so an explicit value always wins,
+-- by sekreto's own first-hit rule rather than by special-case logic.
 --
 -- WHY THE TRANSPORT, NOT A HOOK. Every entity op runs feature_hook("PreSpec")
 -- before make_spec builds the auth header, so a hook COULD resolve in time -
@@ -431,17 +430,9 @@ function SecretsFeature:init(ctx, options)
       return
     end
     self:_register(explicit)
-    if name == "" then
-      return
-    end
-    local ok, key = pcall(sekreto.envkey, name, "")
-    if ok then
+    if name ~= "" then
       seated = seated or {}
-      seated[key] = explicit
-    else
-      -- An invalid secret `name` is a misconfiguration, and sekreto's own
-      -- message says which. Refused at the gate rather than skipped.
-      self._initerr = self._initerr or key
+      seated[name] = explicit
     end
   end
   local function value(id)
@@ -509,8 +500,13 @@ function SecretsFeature:init(ctx, options)
     give(self._refreshname, seat(slot.refresh, "refresh"))
   end
 
+  -- Each value under its record's own name: keyed as environment variables,
+  -- two records could meet under one key.
   if seated ~= nil then
-    specs[#specs + 1] = { kind = "memory", name = "options", values = seated }
+    specs[#specs + 1] = {
+      lookup = function(name) return seated[name] end,
+      describe = function() return "options" end,
+    }
   end
 
   -- The chain, entry by entry. A table is handed to sekreto verbatim - a
@@ -600,10 +596,11 @@ function SecretsFeature:init_error()
 end
 
 
--- One resolution. A settled SUCCESS is kept only when caching is on
+-- One resolution. A settled HIT is kept only when caching is on
 -- (`cache = false` means every request asks the chain again); a FAILURE
 -- is never kept, so a transient vault outage does not poison the client
--- permanently - the next operation asks the chain again.
+-- permanently - the next operation asks the chain again. Nor is a MISS,
+-- which sekreto never caches either.
 function SecretsFeature:_resolve()
   if self._initerr ~= nil then
     return self._initerr
@@ -613,14 +610,9 @@ function SecretsFeature:_resolve()
     return nil
   end
 
-  local err = self:_resolve_once()
-  if err ~= nil then
-    self._resolved = false
-    return err
-  end
-
-  self._resolved = true
-  return nil
+  local hit, err = self:_resolve_once()
+  self._resolved = err == nil and hit
+  return err
 end
 
 
@@ -645,53 +637,60 @@ function SecretsFeature:_secret(name)
 end
 
 
+-- Resolve once, answering whether a credential came out of it, and the
+-- error that stopped it.
 function SecretsFeature:_resolve_once()
   if self._sek == nil or not self:_authon() then
-    return nil
+    return false, nil
   end
 
   -- Each record is asked of the chain by its id. A hit is the credential. An
   -- UNCACHED miss after an earlier hit is a revocation: the chain now says
   -- no provider has the secret, so the resolved value must not keep going
   -- out on the wire - nil RETRACTS it. (An explicit credential option is
-  -- never lost here: it seats FIRST in the chain as a memory provider, so
-  -- the chain HITS while one is set and the miss branch is unreachable.)
+  -- never lost here: it seats FIRST in the chain, so the chain HITS while
+  -- one is set.) A credential each scheme sends decides the hit.
+  local hit = true
   for _, id in ipairs(self._order) do
     local found, err = self:_secret(self._names[id])
     if err ~= nil then
-      return err
+      return false, err
     end
     self._held[id] = found
+    if self._sends[id] and found == nil then
+      hit = false
+    end
   end
 
   -- The client-credentials grant asks the chain for the client's pair, not for `name`.
   if self._exchange ~= nil and self._exchange.grant == GRANT_CLIENT then
     local id, iderr = self:_secret(self._clientnames[1])
     if iderr ~= nil then
-      return iderr
+      return false, iderr
     end
     local secret, secreterr = self:_secret(self._clientnames[2])
     if secreterr ~= nil then
-      return secreterr
+      return false, secreterr
     end
     self._clientid = id
     self._clientsecret = secret
-    return self:_hold()
+    local holderr = self:_hold()
+    return holderr == nil and hit, holderr
   end
 
   if self._exchange == nil then
     self._cred = self._tokenid ~= nil and self._held[self._tokenid] or nil
-    return nil
+    return hit, nil
   end
 
   local found, err = self:_secret(self._refreshname)
   if err ~= nil then
-    return err
+    return false, err
   end
   if found == nil and self._secretname ~= "" and self._secretname ~= self._refreshname then
     found, err = self:_secret(self._secretname)
     if err ~= nil then
-      return err
+      return false, err
     end
   end
 
@@ -701,7 +700,8 @@ function SecretsFeature:_resolve_once()
   -- say whether it does.
   self._refresh = found
 
-  return self:_hold()
+  local holderr = self:_hold()
+  return holderr == nil and hit, holderr
 end
 
 
