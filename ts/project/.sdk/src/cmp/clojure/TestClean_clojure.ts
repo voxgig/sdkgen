@@ -116,7 +116,7 @@ function render(model: any, entity: any[], auth: {
   (let [filling (t/credential (:credential CANARY) (:secret CANARY))]
     (->> (keys core/OPTION)
          (filter (fn [id] (let [e (core/OPTION id)]
-                            (and (:active e) (:secret e) (nil? (t/walk filling id))))))
+                            (and (:active e) (:secret e) (nil? (t/walk filling (t/setting-path id)))))))
          (map-indexed (fn [i id] [id (str "CANARY-RECORD" i "-" (str/replace id #"[^A-Za-z0-9]" "") "-q7w3e1")]))
          vec)))
 
@@ -291,7 +291,7 @@ function render(model: any, entity: any[], auth: {
                          "feature" (diagnostics sinks)
                          "extend" (apply vs/jt (capture-feature sinks) extra)
                          "utility" (vs/jm "fetcher" (fn [_fctx url fd] ((:respond scenario) url fd))))]
-    (doseq [[id v] RECORDS] (t/place opts id v))
+    (doseq [[id v] RECORDS] (t/place opts (t/setting-path id) v))
     opts))
 
 ;; A set of signing schemes alone places no credential in the request: its

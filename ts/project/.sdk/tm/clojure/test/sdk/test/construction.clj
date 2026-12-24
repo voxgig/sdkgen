@@ -275,7 +275,7 @@
 ;; A value for each option a set's schemes read, and the signer on where the
 ;; set signs and this SDK carries it.
 (defn- keys-of [s]
-  (let [keys (t/holding (t/set-ids s) "v1")]
+  (let [keys (t/holding (map id-path (t/set-ids s)) "v1")]
     (when (and (signing? s) (carried? "hmac")) (t/place keys "feature.hmac.active" true))
     keys))
 
@@ -394,7 +394,7 @@
                        [(str "set the " (second bound) " option,")]))
             (refusal (vs/jm "feature" (vs/jm "secrets" (vs/jm "active" false))) "auth_required" "secrets off" [])
             (refusal (vs/jm "feature" (vs/jm "station" (vs/jm "active" false))) "auth_required" "station off" [])
-            (doseq [[opts label] [[(t/holding (scheme-bound-ids) "k1") "the credential"]
+            (doseq [[opts label] [[(t/holding (map t/setting-path (scheme-bound-ids)) "k1") "the credential"]
                                   [(off) "auth switched off"]
                                   [(vs/jm "test" (vs/jm "active" true)) "the test option"]
                                   [(vs/jm "feature" (vs/jm "test" (vs/jm "active" true))) "the test feature"]
@@ -806,7 +806,7 @@
           (let [tally (reduce
                        (fn [tally s]
                          (let [signs (signing? s)
-                               options (if signs (t/holding (t/set-ids s) "v1") (vs/jm))]
+                               options (if signs (t/holding (map id-path (t/set-ids s)) "v1") (vs/jm))]
                            (doseq [x (schemes-of s)
                                    :let [f (vs/getprop x "feature")]
                                    :when (and (string? f) (carried? f))]

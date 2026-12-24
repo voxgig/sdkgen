@@ -2,8 +2,8 @@
 ;;
 ;; The contract under test: the credential OPTION keeps its exact old meaning
 ;; and always wins, because the feature places it FIRST in the provider
-;; chain (a `memory` store named `options`) - explicit-beats-lookup falls
-;; out of sekreto's first-hit rule rather than from special-case logic.
+;; chain (a store named `options`) - explicit-beats-lookup falls out of
+;; sekreto's first-hit rule rather than from special-case logic.
 ;; With the feature inactive nothing changes at all. With it active and the
 ;; option unset, the chain supplies the credential instead. A provider MISS
 ;; falls through unauthenticated; a provider ERROR FAILS the operation.
@@ -1242,7 +1242,7 @@
                     "auth" (vs/jm "scheme" setname)
                     "system" (vs/jm "fetch" (:fetch stub))
                     "feature" (vs/jm "secrets" secrets))]
-    (doseq [[id v] given] (t/place opts id v))
+    (doseq [[id v] given] (t/place opts (t/setting-path id) v))
     (client/make-sdk (t/at-path opts))))
 
 ;; The token endpoint a declared exchange names, as the transport sees it.
@@ -1254,17 +1254,33 @@
   (println (str "SKIP secrets: " why))
   :skipped)
 
+;; The kinds of scheme that send a key as given, and those that buy a token.
+(def ^:private RAWKINDS #{"apikey" "bearer"})
+(def ^:private BUYING #{"client" "refresh"})
+
+;; A set of several schemes, each placing a key as given.
+(defn- raw-set? [s]
+  (let [l (set-schemes s)] (and (< 1 (count l)) (every? #(RAWKINDS (vs/getprop % "kind")) l))))
+
+(defn- distinct-env? [s]
+  (let [ids (t/set-ids s)] (= (count ids) (count (distinct (map sekreto/envkey ids))))))
+
+;; A field of a form-encoded body.
+(defn- form-field [body name]
+  (let [decode (fn [s] (java.net.URLDecoder/decode (str s) "UTF-8"))]
+    (some (fn [pair] (let [[k v] (str/split pair #"=" 2)] (when (= name (decode k)) (decode (or v "")))))
+          (str/split (str body) #"&"))))
+
 (defn- set-checks [rec]
-  (let [seen (atom {:records 0 :several 0 :basic 0 :signing 0 :first 0 :refresh 0 :credname 0})
+  (let [seen (atom {:records 0 :several 0 :basic 0 :signing 0 :first 0 :refresh 0 :credname 0
+                    :given 0 :scope 0 :again 0})
         count! (fn [& kvs] (doseq [[k n] (partition 2 kvs)] (swap! seen update k + n)))]
 
     (t/run-check
      rec "secrets-sets-each-record-of-a-set-of-several-schemes-is-asked-of-the-chain-by-its-own-id"
      (fn []
-       (if-let [set (first (filter (fn [s] (let [l (set-schemes s)]
-                                             (and (< 1 (count l))
-                                                  (every? #(#{"apikey" "bearer"} (vs/getprop % "kind")) l))))
-                                   SETS))]
+       ;; Records that meet as environment names are one key in a memory store.
+       (if-let [set (first (filter #(and (raw-set? %) (distinct-env? %)) SETS))]
          (let [ids (t/set-ids set)
                value (fn [id] (str "CHAINED0" (.indexOf ^java.util.List ids id)))
                stub (set-fetch)
@@ -1413,13 +1429,102 @@
              (count! :credname 1)))
          (set-skip "no set of this SDK sends a refresh scheme with a declared exchange"))))
 
+    (t/run-check
+     rec "secrets-sets-each-value-given-in-code-reaches-its-own-scheme-where-two-records-meet-as-environment-names"
+     (fn []
+       (if-let [set (first (filter #(and (raw-set? %) (not (distinct-env? %))) SETS))]
+         (let [ids (t/set-ids set)
+               value (fn [id] (str "GIVEN0" (.indexOf ^java.util.List ids id)))
+               stub (set-fetch)
+               res (client/direct (set-sdk stub (vs/getprop set "name") BASE (map (fn [id] [id (value id)]) ids)
+                                           (sekopts "providers" (vs/jt)))
+                                  (vs/jm "path" "/thing"))]
+           (t/is-eq (vs/getprop res "ok") true (brief res))
+           (doseq [scheme (set-schemes set)]
+             (t/is-eq (carried (first @(:calls stub)) scheme)
+                      (formed scheme (value (first (t/slot-ids scheme)))) (vs/getprop scheme "name")))
+           (count! :given (count ids)))
+         (set-skip "no set of this SDK sends two keys whose records meet as environment names"))))
+
+    (t/run-check
+     rec "secrets-sets-each-client-scheme-asks-for-its-token-with-the-scope-its-own-exchange-declares"
+     (fn []
+       (let [sets (filterv (fn [s] (let [l (set-schemes s)]
+                                     (and (= 1 (count l)) (= "client" (vs/getprop (first l) "kind"))
+                                          (let [scope (vs/getpath (first l) "exchange.scope")]
+                                            (and (string? scope) (seq scope))))))
+                           SETS)]
+         (if (empty? sets)
+           (set-skip "no set of this SDK sends a client scheme whose exchange declares a scope")
+           (doseq [set sets]
+             (let [scheme (first (set-schemes set))
+                   exchange (vs/getprop scheme "exchange")
+                   label (vs/getprop set "name")
+                   stub (set-fetch :path (token-path exchange))
+                   res (client/direct (set-sdk stub label "http://grant.test/api"
+                                               [[(vs/getpath scheme "slot.id") "CLIENT01"]
+                                                [(vs/getpath scheme "slot.secret") "SECRET01"]]
+                                               (sekopts "providers" (vs/jt) "exchange" (vs/jm "active" true)))
+                                      (vs/jm "path" "/thing"))
+                   bought (bought-of stub)]
+               (t/is-eq (vs/getprop res "ok") true (str label ": " (brief res)))
+               (t/is-eq (count bought) 1 (str label ": expected one purchase"))
+               (t/is-eq (form-field (:body (first bought)) "scope") (vs/getprop exchange "scope")
+                        (str label ": " (:body (first bought))))
+               (count! :scope 1)))))))
+
+    (t/run-check
+     rec "secrets-sets-a-set-the-chain-resolves-in-part-is-asked-again-on-the-next-request"
+     (fn []
+       (let [sets (filterv (fn [s] (let [l (set-schemes s)]
+                                     (and (= 2 (count l))
+                                          (some #(and (BUYING (vs/getprop % "kind"))
+                                                      (vs/ismap (vs/getprop % "exchange")))
+                                                l)
+                                          (some #(RAWKINDS (vs/getprop % "kind")) l))))
+                           SETS)]
+         (if (empty? sets)
+           (set-skip "no set of this SDK sends a key beside a scheme that buys its token")
+           (doseq [set sets]
+             (let [schemes (set-schemes set)
+                   buyer (first (filter #(BUYING (vs/getprop % "kind")) schemes))
+                   key (first (filter #(RAWKINDS (vs/getprop % "kind")) schemes))
+                   keyid (first (t/slot-ids key))
+                   label (vs/getprop set "name")
+                   given (if (= "client" (vs/getprop buyer "kind"))
+                           [[(vs/getpath buyer "slot.id") "CLIENT01"] [(vs/getpath buyer "slot.secret") "SECRET01"]]
+                           [[(vs/getpath buyer "slot.refresh") "REFRESH01"]])
+                   ;; The JVM cannot set an environment variable, so the key reaches
+                   ;; the chain through a provider of the test's own between the requests.
+                   late (atom nil)
+                   chained (reify provider/Provider
+                             (lookup [_ n] (when (= n keyid) @late))
+                             (describe [_] "late:test"))
+                   stub (set-fetch :path (token-path (vs/getprop buyer "exchange")))
+                   sdk (set-sdk stub label "http://grant.test/api" given
+                                (sekopts "providers" (vs/jt chained) "exchange" (vs/jm "active" true)))
+                   one (client/direct sdk (vs/jm "path" "/one"))
+                   _ (reset! late "LATEKEY01")
+                   two (client/direct sdk (vs/jm "path" "/two"))
+                   api (api-of stub)]
+               (t/is-eq (vs/getprop one "ok") true (str label ": " (brief one)))
+               (t/is-eq (vs/getprop two "ok") true (str label ": " (brief two)))
+               (t/is-eq (count api) 2 (str label ": expected two requests"))
+               (t/is-nil (carried (first api) key) label)
+               (t/is-eq (carried (second api) key) (formed key "LATEKEY01") (str label ": the second request"))
+               (t/is-eq (carried (second api) buyer) (formed buyer "ACCESS01") label)
+               (count! :again 1)))))))
+
     (let [s @seen]
       (println (str "secrets: sets asked the chain for " (:records s) " record(s) of " (:several s)
                     " set(s) of several schemes, " (:basic s) " Basic set(s) and " (:signing s)
                     " signing set(s), and spent the caller's token first in " (:first s) " client set(s)"))
       (println (str "secrets: refresh sets asked the chain for the refresh token by its own id in "
                     (:refresh s) " set(s), and by the credential's name where that held none in "
-                    (:credname s))))))
+                    (:credname s)))
+      (println (str "secrets: " (:given s) " value(s) given in code reached their own scheme, "
+                    (:scope s) " token request(s) carried their scheme's scope, and " (:again s)
+                    " set(s) resolved in part were asked again")))))
 
 
 ;; An SDK whose clients sign, and that declares no scheme to pin, places no key.

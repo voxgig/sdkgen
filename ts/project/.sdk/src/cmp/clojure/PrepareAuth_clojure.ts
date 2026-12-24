@@ -226,7 +226,7 @@ ${header ? `
         (doseq [[each alone] [[(set-schemes first-set) false] [schemes lone]]
                 scheme each
                 [where name] (auth-names ctx scheme alone)]
-          (when-not (contains? own name) (auth-place! ctx where name nil)))
+          (when-not (and (= "header" where) (contains? own name)) (auth-place! ctx where name nil)))
         (let [carried ${header ? '(carried-headers ctx)' : '#{}'}
               ;; A call's own header under the scheme's name is its credential.
               own-carries? (fn [scheme]
