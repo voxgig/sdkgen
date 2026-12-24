@@ -2378,7 +2378,7 @@ src/cmp/swift/Language_swift.ts 575bca98efca
 src/cmp/swift/MainEntity_swift.ts a077a33118e1
 src/cmp/swift/Main_swift.ts 319b795b5a11
 src/cmp/swift/Package_swift.ts 3867408088b4
-src/cmp/swift/PrepareAuth_swift.ts e0a1680ccd61
+src/cmp/swift/PrepareAuth_swift.ts 3e205dbb569f
 src/cmp/swift/ReadmeEntity_swift.ts effc219be01f
 src/cmp/swift/ReadmeExamplesTest_swift.ts cc471fcab010
 src/cmp/swift/ReadmeExplanation_swift.ts a82c92acc625
@@ -2447,7 +2447,7 @@ tm/swift/Sources/ProjectNameSDK/utility/Graphql.swift 7a1b53755d05
 tm/swift/Sources/ProjectNameSDK/utility/HashUtility.swift e9d02371aff3
 tm/swift/Sources/ProjectNameSDK/utility/Make.swift e7c9cd18e3fc
 tm/swift/Sources/ProjectNameSDK/utility/MakeError.swift f89a13ab705a
-tm/swift/Sources/ProjectNameSDK/utility/MakeOptions.swift 76fdf5ad0062
+tm/swift/Sources/ProjectNameSDK/utility/MakeOptions.swift 04e9c8d86d12
 tm/swift/Sources/ProjectNameSDK/utility/Media.swift a5758f96c39c
 tm/swift/Sources/ProjectNameSDK/utility/OpKey.swift 2ee72744a436
 tm/swift/Sources/ProjectNameSDK/utility/Option.swift 1d03dff2334f
@@ -2470,7 +2470,7 @@ tm/swift/Tests/ProjectNameSDKTests/OmniResolver.swift 2f94c20b966e
 tm/swift/Tests/ProjectNameSDKTests/OmniSmokeTest.swift 17f74831eca6
 tm/swift/Tests/ProjectNameSDKTests/PipelineTest.swift cbc98d44cecb
 tm/swift/Tests/ProjectNameSDKTests/PrimaryUtilityTest.swift fb6e6d2d9ca1
-tm/swift/Tests/ProjectNameSDKTests/Runner.swift 03cc9222db5d
+tm/swift/Tests/ProjectNameSDKTests/Runner.swift c33646afafb4
 tm/swift/Tests/ProjectNameSDKTests/ServerVariableTest.swift f2f84cddb309
 tm/swift/Tests/ProjectNameSDKTests/SharedConfigTest.swift f84805e332ce
 tm/swift/Tests/ProjectNameSDKTests/StructUtilityTest.swift dc94692131d4

@@ -271,9 +271,14 @@ enum SdkRunner {
     let ids = nil == scheme ? BOUND : slotIds(scheme)
     for (i, id) in ids.enumerated() {
       let val: Value = 0 == i ? value : 1 == i ? second : .noval
-      if !val.isNoval { place(opts, id, val) }
+      if !val.isNoval { place(opts, settingPath(id), val) }
     }
     return opts
+  }
+
+  private static func settingPath(_ id: String) -> String {
+    guard let entry = OPTION[id] else { return id }
+    return entry.home ?? entry.path
   }
 
   // A value at a dotted path, merged with a map already there unless it

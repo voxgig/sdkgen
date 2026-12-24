@@ -7,7 +7,7 @@
 // credential given in code. This feature makes it ONE SOURCE among several
 // rather than the only one: when active, the credential is resolved through a
 // sekreto chain in which the explicit option (when set) is the FIRST
-// provider - a `memory` store named `options` - so an explicit value always
+// provider - one named `options` - so an explicit value always
 // wins, by sekreto's own first-hit rule rather than by special-case logic.
 // When the option is unset, the remaining providers (env, dotenv, a vault)
 // are asked in order, and moving a credential from code to a vault becomes
@@ -298,7 +298,7 @@ public final class SecretsFeature: BaseFeature {
     // opposite thing - an access token the caller already holds - and is left
     // alone to serve as the starting access token (see hold).
     var chain: [Sekreto.ChainItem] = []
-    var seated: [(String, String)] = []
+    var seated: [String: String] = [:]
 
     func give(_ seat: String, _ value: Value) {
       guard let explicit = value.asString, "" != explicit else {
@@ -309,7 +309,8 @@ public final class SecretsFeature: BaseFeature {
         return
       }
       do {
-        seated.append((try envkey(seat), explicit))
+        let key = try checkname(seat)
+        seated[key] = explicit
       } catch {
         initerr = initerr ?? error
       }
@@ -357,10 +358,7 @@ public final class SecretsFeature: BaseFeature {
     }
 
     if !seated.isEmpty {
-      chain.append(.spec(ProviderSpec(
-        kind: "memory",
-        name: "options",
-        values: Ordered<String>(seated))))
+      chain.append(.provider(Given(seated)))
     }
 
     if let providers = foptList(options, "providers") {
@@ -516,14 +514,14 @@ public final class SecretsFeature: BaseFeature {
       clientid = try secret(s, clientnames.id)
       clientsecret = try secret(s, clientnames.secret)
       try hold()
-      return true
+      return hit
     }
 
     if nil == exchange {
       // An UNCACHED miss after an earlier hit is a revocation: the chain
       // now says no provider has the secret, so the resolved value must
       // not keep going out on the wire. (An explicit credential OPTION is
-      // never lost here - it seats FIRST in the chain as a memory
+      // never lost here - it seats FIRST in the chain as the `options`
       // provider, so the chain HITS while one is set.)
       setcred(heldValue(tokenid))
       return hit
@@ -542,7 +540,7 @@ public final class SecretsFeature: BaseFeature {
     refresh = token ?? ""
 
     try hold()
-    return true
+    return hit
   }
 
   private func secret(_ s: Sekreto, _ name: String) throws -> String {
@@ -1053,6 +1051,24 @@ public final class SecretsFeature: BaseFeature {
       return nil
     }
     return "\(scheme)://\(host):\(parts.port ?? (scheme == "https" ? 443 : 80))"
+  }
+
+  // The credentials given in code, each under its record's own name: a store
+  // keyed as the environment would meet two records whose names differ in `.` and `_`.
+  private final class Given: Provider {
+    private let given: [String: String]
+
+    init(_ given: [String: String]) {
+      self.given = given
+    }
+
+    func lookup(_ name: String) throws -> String? {
+      given[name]
+    }
+
+    func describe() -> String {
+      "options"
+    }
   }
 
   // An SDK Value (a plain map from the options) as the plugin host's own
