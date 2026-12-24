@@ -9,7 +9,7 @@
 # credential given in code. This feature makes it ONE SOURCE among several
 # rather than the only one: when active, the credential is resolved through a
 # sekreto chain in which the explicit option (when set) is the FIRST
-# provider - a `memory` store named `options` - so an explicit value always
+# provider - a store named `options` - so an explicit value always
 # wins, by sekreto's own first-hit rule rather than by special-case logic.
 # When the option is unset the remaining providers (env, dotenv, a vault)
 # are asked in order, and moving a credential from code to a vault becomes
@@ -363,15 +363,13 @@ defmodule ProjectName.Feature.Secrets do
     filled = for {key, value} <- given, is_binary(value) and value != "", do: {key, value}
     Enum.each(filled, fn {_key, value} -> register(f, value) end)
 
-    seated =
-      for({key, value} <- filled, key != "", do: {Sekreto.envkey(key), value})
-      |> Enum.reverse()
-      |> Enum.uniq_by(&elem(&1, 0))
-      |> Enum.reverse()
+    # Each value under the name its record is asked by: a `memory` store keys
+    # it as an environment variable, where records can meet.
+    seated = for {key, value} <- filled, key != "", into: %{}, do: {Sekreto.checkname(key), value}
 
     first =
-      if seated != [] do
-        [%Sekreto.ProviderSpec{kind: "memory", name: "options", values: seated}]
+      if seated != %{} do
+        [%{lookup: &Map.get(seated, &1), describe: fn -> "options" end}]
       else
         []
       end
@@ -563,7 +561,7 @@ defmodule ProjectName.Feature.Secrets do
                   S.setprop(f, "_clientsecret", tostr(secret))
                 end)
 
-                hold(f, x)
+                hold(f, x, hit)
               end
 
             x == nil ->
@@ -662,8 +660,8 @@ defmodule ProjectName.Feature.Secrets do
       # An UNCACHED miss after an earlier hit is a revocation: the chain now
       # says no provider has the secret, so the resolved value must not keep
       # going out on the wire. (An explicit credential OPTION is never lost
-      # here - it seats FIRST in the chain as a memory provider, so the chain
-      # HITS while one is set and the miss branch is unreachable.)
+      # here - it seats FIRST in the chain, so the chain HITS while one is set
+      # and the miss branch is unreachable.)
       F.locked(f, fn -> S.setprop(f, "_cred", tostr(found)) end)
       # Only a HIT is kept: see resolve/1.
       if hit, do: keep(f)
@@ -674,18 +672,19 @@ defmodule ProjectName.Feature.Secrets do
       # caller set may already be a usable access token, and the API is what
       # gets to say whether it does.
       F.locked(f, fn -> S.setprop(f, "_refresh", tostr(found)) end)
-      hold(f, x)
+      hold(f, x, hit)
     end
   end
 
-  defp hold(f, x) do
+  # Only a HIT is kept: a record of the set the chain missed is asked again.
+  defp hold(f, x, hit) do
     {cred, seen} = held(f)
 
     if cred != "" do
       # A starting access token was supplied. Spend it: if it is stale the
       # API answers with an expiry status and the wrapper buys another,
       # which is the same path expiry takes anyway.
-      keep(f)
+      if hit, do: keep(f)
       :ok
     else
       # No suppression check here: transport/5 returns before resolve/1
@@ -693,7 +692,7 @@ defmodule ProjectName.Feature.Secrets do
       # purchase at all.
       case buy(f, x, seen) do
         {:ok, _token} ->
-          keep(f)
+          if hit, do: keep(f)
           :ok
 
         {:error, err} ->

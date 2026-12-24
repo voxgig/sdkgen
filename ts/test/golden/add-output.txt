@@ -593,7 +593,7 @@ src/cmp/elixir/Language_elixir.ts 4048598090c6
 src/cmp/elixir/MainEntity_elixir.ts 8e5db7220631
 src/cmp/elixir/Main_elixir.ts 13f9f3f76133
 src/cmp/elixir/Package_elixir.ts 4000e161bbd7
-src/cmp/elixir/PrepareAuth_elixir.ts b4c88e2e16d7
+src/cmp/elixir/PrepareAuth_elixir.ts e88247835c0b
 src/cmp/elixir/ReadmeEntity_elixir.ts 03b9989b9575
 src/cmp/elixir/ReadmeExamplesTest_elixir.ts 73e9cba96b95
 src/cmp/elixir/ReadmeExplanation_elixir.ts 7de0e823e8f1
@@ -650,7 +650,7 @@ tm/elixir/lib/projectname/json.ex 83dcd67bcb75
 tm/elixir/lib/projectname/make_context.ex bccc11ec52a6
 tm/elixir/lib/projectname/make_error.ex b63bf956e320
 tm/elixir/lib/projectname/make_fetch_def.ex 4da883d9ca42
-tm/elixir/lib/projectname/make_options.ex 075b8b8d5353
+tm/elixir/lib/projectname/make_options.ex 8f46adfe640e
 tm/elixir/lib/projectname/make_point.ex 9afcc3e9bd4a
 tm/elixir/lib/projectname/make_request.ex 0454cb1bb421
 tm/elixir/lib/projectname/make_response.ex cece2f009f62
@@ -1419,7 +1419,7 @@ src/cmp/ocaml/Language_ocaml.ts 8165b328988b
 src/cmp/ocaml/MainEntity_ocaml.ts ab4c2d6c3549
 src/cmp/ocaml/Main_ocaml.ts f5e1f557822a
 src/cmp/ocaml/Package_ocaml.ts e81aafa466ed
-src/cmp/ocaml/PrepareAuth_ocaml.ts 24a8975ad8bc
+src/cmp/ocaml/PrepareAuth_ocaml.ts 4e9937dcdcc1
 src/cmp/ocaml/ReadmeEntity_ocaml.ts 45d804790406
 src/cmp/ocaml/ReadmeExamplesTest_ocaml.ts 8d23f89b3db1
 src/cmp/ocaml/ReadmeExplanation_ocaml.ts 576a600366a7
@@ -1462,7 +1462,7 @@ tm/ocaml/sdk_json.ml 80177e21e341
 tm/ocaml/sdk_make_context.ml 14db3c7479fe
 tm/ocaml/sdk_make_error.ml 2eaecbad25ca
 tm/ocaml/sdk_make_fetch_def.ml cab6debe410e
-tm/ocaml/sdk_make_options.ml df6dedd6c1f4
+tm/ocaml/sdk_make_options.ml 5fff34adae00
 tm/ocaml/sdk_make_point.ml 1c9e8503b619
 tm/ocaml/sdk_make_request.ml 0bed85964488
 tm/ocaml/sdk_make_response.ml a0b54a5f3c54
@@ -2640,7 +2640,7 @@ src/cmp/zig/Language_zig.ts 857648d8c4d9
 src/cmp/zig/MainEntity_zig.ts 6269f2d40764
 src/cmp/zig/Main_zig.ts ec4154c616ae
 src/cmp/zig/Package_zig.ts 5da49f4a8d5b
-src/cmp/zig/PrepareAuth_zig.ts 35ad8c472359
+src/cmp/zig/PrepareAuth_zig.ts c4b461bb6bb5
 src/cmp/zig/ReadmeEntity_zig.ts 8c5081250a3b
 src/cmp/zig/ReadmeExamplesTest_zig.ts 6b852efb1a40
 src/cmp/zig/ReadmeExplanation_zig.ts 3bcfd192aa00
@@ -2712,7 +2712,7 @@ tm/zig/feature/proxy.zig 595456e67fcb
 tm/zig/feature/ratelimit.zig 9ac30fe150ab
 tm/zig/feature/rbac.zig bbb7db7095c4
 tm/zig/feature/retry.zig 7dd81b2597d2
-tm/zig/feature/secrets.zig 29bdd2897850
+tm/zig/feature/secrets.zig 8738c84a21c9
 tm/zig/feature/secrets/plugin/capability.zig ecb7e04d850b
 tm/zig/feature/secrets/plugin/catalog.zig 6da5133fee6f
 tm/zig/feature/secrets/plugin/config.zig 17285009af10
@@ -2780,7 +2780,7 @@ tm/zig/src/feature/validate/.gitkeep e3b0c44298fc
 tm/zig/test/codec_test.zig 231bba90afa4
 tm/zig/test/feature/binary/test_binary.zig b5c7f5189c6e
 tm/zig/test/feature/hmac/hmac_test.zig 72e4a04c8621
-tm/zig/test/feature/secrets/secrets_test.zig aed06566bdef
+tm/zig/test/feature/secrets/secrets_test.zig 49ad07d2cc61
 tm/zig/test/feature_test.zig b3ca21b75518
 tm/zig/test/fh.zig cdfafc09e238
 tm/zig/test/gotcha_test.zig 178e15e61c5b
@@ -2797,7 +2797,7 @@ tm/zig/utility/codec/handle.zig 0b4d801d2350
 tm/zig/utility/codec/multipart.zig cdf51af09502
 tm/zig/utility/codec/raw.zig f56952f6517e
 tm/zig/utility/jsonparse.zig 3bf825b60025
-tm/zig/utility/make_options.zig 4146da6df23c
+tm/zig/utility/make_options.zig abf966ea2502
 tm/zig/utility/option.zig f72bdb5955b2
 tm/zig/utility/session.zig 0fefd217890e
 tm/zig/utility/voxgigstruct/regex.zig 5faf4af6ec90

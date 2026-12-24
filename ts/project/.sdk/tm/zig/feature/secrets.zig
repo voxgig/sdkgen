@@ -7,7 +7,7 @@
 // credential given in code. This feature makes it ONE SOURCE among several
 // rather than the only one: when active, the credential is resolved through a
 // sekreto chain in which the explicit option (when set) is the FIRST
-// provider - a `memory` store named `options` - so an explicit value always
+// provider - a store named `options` - so an explicit value always
 // wins, by sekreto's own first-hit rule rather than by special-case logic.
 // When the option is unset the remaining providers (env, dotenv, a vault)
 // are asked in order, and moving a credential from code to a vault becomes
@@ -411,7 +411,7 @@ pub const SecretsFeature = struct {
         }
 
         if (0 != seated.items.len) {
-            specs.append(alloc, .{ .kind = "memory", .name = "options", .values = seated.items }) catch {};
+            specs.append(alloc, .{ .kind = GIVEN_KIND, .name = "options", .values = seated.items }) catch {};
         }
 
         const providers = sup.fopt_list(options, "providers");
@@ -462,6 +462,7 @@ pub const SecretsFeature = struct {
         var defs: std.ArrayList(sekreto.Definition) = .empty;
         for (sekplugins.SELECTED) |d| defs.append(alloc, d) catch {};
         defs.append(alloc, FUNC_DEFINITION) catch {};
+        defs.append(alloc, GIVEN_DEFINITION) catch {};
 
         st.envmap = environ_map(alloc);
 
@@ -532,9 +533,9 @@ fn held_of(st: *State, id: []const u8) ?[]const u8 {
     return null;
 }
 
-// The values the caller set, seated in the chain's first store by the name
-// each is asked for. A value is a secret the SDK handles whatever its name,
-// and an empty name seats nothing.
+// The values the caller set, seated in the chain's first store under the
+// name each is asked for. A value is a secret the SDK handles whatever its
+// name, and an empty name seats nothing.
 const Seats = struct {
     st: *State,
     ctx: *Context,
@@ -544,17 +545,17 @@ const Seats = struct {
         if (0 == value.len) return;
         self.ctx.util().clean_add(self.ctx, value);
         if (0 == name.len) return;
-        const keyed = sekreto.envkey(h.A(), name, "") catch
-            sekreto.Answer([]const u8){ .err = "secrets: out of memory" };
-        switch (keyed) {
-            .ok => |key| {
+        const checked = sekreto.checkname(h.A(), name) catch
+            sekreto.Answer(sekreto.Name){ .err = "secrets: out of memory" };
+        switch (checked) {
+            .ok => {
                 for (self.seated.items) |*kv| {
-                    if (std.mem.eql(u8, kv.key, key)) {
+                    if (std.mem.eql(u8, kv.key, name)) {
                         kv.value = value;
                         return;
                     }
                 }
-                self.seated.append(h.A(), .{ .key = key, .value = value }) catch {};
+                self.seated.append(h.A(), .{ .key = name, .value = value }) catch {};
             },
             .err => |message| {
                 if (self.st.initerr == null) self.st.initerr = message;
@@ -653,6 +654,37 @@ fn makefunc(alloc: Allocator, config: sekreto.Config, spec: sekreto.ProviderSpec
 
 const FUNC_DEFINITION = sekreto.providerplugin(FUNC_KIND, makefunc);
 
+// ---- the values given in code --------------------------------------------
+
+/// The kind of the store holding what the caller set, under each record's
+/// own name: a `memory` store keys it as an environment variable, where
+/// records can meet.
+const GIVEN_KIND = "sdkgiven";
+
+const GivenProvider = struct {
+    values: []const sekreto.KeyValue,
+
+    pub fn lookup(self: *GivenProvider, _: Allocator, name: []const u8) Allocator.Error!sekreto.Found {
+        for (self.values) |kv| {
+            if (std.mem.eql(u8, kv.key, name)) return .{ .ok = kv.value };
+        }
+        return .{ .ok = null };
+    }
+
+    pub fn describe(_: *GivenProvider, alloc: Allocator) Allocator.Error![]const u8 {
+        return alloc.dupe(u8, "options");
+    }
+
+    pub fn deinit(_: *GivenProvider, _: Allocator) void {}
+};
+
+fn makegiven(alloc: Allocator, config: sekreto.Config, spec: sekreto.ProviderSpec) Allocator.Error!sekreto.Answer(sekreto.Provider) {
+    _ = config;
+    return .{ .ok = try sekreto.provide(alloc, GivenProvider, .{ .values = spec.values }) };
+}
+
+const GIVEN_DEFINITION = sekreto.providerplugin(GIVEN_KIND, makegiven);
+
 // ---- SDK Value -> voxgig/plugin Value ------------------------------------
 
 /// SDK Value -> voxgig/plugin Value, so an option map can be handed to
@@ -733,32 +765,40 @@ fn refuse(p: ?*anyopaque, alloc: Allocator, method: []const u8, url: []const u8)
     return try alloc.dupe(u8, msg);
 }
 
-// One resolution, shared by every request. A settled SUCCESS is kept only
-// when caching is on; a FAILURE is never kept, so a transient vault outage
-// never poisons the client permanently - the next operation asks again.
+// One resolution, shared by every request. A settled HIT is kept only when
+// caching is on; a miss and a FAILURE are never kept, so a transient vault
+// outage never poisons the client permanently - the next operation asks
+// again.
 fn resolve(st: *State, ctx: *Context) E!void {
     if (st.initerr) |message| return ctx.fail(ERRCODE, message);
     if (st.resolved) return;
 
-    resolve_once(st, ctx) catch |e| {
+    const hit = resolve_once(st, ctx) catch |e| {
         st.resolved = false;
         return e;
     };
 
-    if (st.cache) st.resolved = true;
+    if (st.cache and hit) st.resolved = true;
 }
 
-fn resolve_once(st: *State, ctx: *Context) E!void {
-    const s = st.sek orelse return;
-    if (!auth_on(st)) return;
+// Resolve once, reporting whether a credential came out of it: a credential
+// each scheme sends decides the hit.
+fn resolve_once(st: *State, ctx: *Context) E!bool {
+    const s = st.sek orelse return false;
+    if (!auth_on(st)) return false;
 
-    for (st.names.items) |*n| n.value = try lookup(st, ctx, s, n.name);
+    var hit = true;
+    for (st.names.items) |*n| {
+        n.value = try lookup(st, ctx, s, n.name);
+        if (n.sends and n.value == null) hit = false;
+    }
 
     if (st.exchange) |x| {
         if (x.client) {
             st.clientid = (try lookup(st, ctx, s, st.clientnames[0])) orelse "";
             st.clientsecret = (try lookup(st, ctx, s, st.clientnames[1])) orelse "";
-            return hold(st, ctx);
+            try hold(st, ctx);
+            return hit;
         }
     }
 
@@ -766,16 +806,15 @@ fn resolve_once(st: *State, ctx: *Context) E!void {
         // An UNCACHED miss after an earlier hit is a revocation: the chain
         // now says no provider has the secret, so the resolved value must
         // not keep going out on the wire. (An explicit credential OPTION is
-        // never lost here - it seats FIRST in the chain as a memory
-        // provider, so the chain HITS while one is set and the miss branch
-        // is unreachable.)
+        // never lost here - it seats FIRST in the chain, so the chain HITS
+        // while one is set and the miss branch is unreachable.)
         st.cred = "";
         if (st.tokenid) |token| {
             for (st.names.items) |n| {
                 if (std.mem.eql(u8, n.id, token)) st.cred = n.value orelse "";
             }
         }
-        return;
+        return hit;
     }
 
     // Exchanging: what the chain resolved is the REFRESH token, kept for
@@ -788,7 +827,8 @@ fn resolve_once(st: *State, ctx: *Context) E!void {
     }
     st.refresh = found orelse "";
 
-    return hold(st, ctx);
+    try hold(st, ctx);
+    return hit;
 }
 
 fn lookup(st: *State, ctx: *Context, s: *sekreto.Sekreto, name: []const u8) E!?[]const u8 {
