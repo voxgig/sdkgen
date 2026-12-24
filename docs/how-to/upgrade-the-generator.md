@@ -5866,8 +5866,10 @@ scope option, unless the caller set that option.
 Where the client's set buys its token beside a credential that the
 providers supply, and the providers did not supply it, 5.4.0 kept the
 resolution while the feature's `cache` option was on, so the providers were
-not asked again. 5.4.1 keeps only a resolution that supplied every
-credential of the set, as 5.4.0 did for a set that buys no token.
+not asked again. Zig kept such a resolution for a set that buys no token
+as well. 5.4.1 keeps only a resolution that supplied every credential of
+the set. OCaml keeps no resolution and asks its providers on every
+request, so nothing changes there.
 
 ### Read the empty parts of a set's name in Ruby, Lua and C++
 
