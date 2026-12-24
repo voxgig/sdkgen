@@ -2105,8 +2105,15 @@ class SecretsTest {
 
     val given = signedBy(holding(listOf(id to "SIGNID01", secret to "SIGNSECRET01")))
     val chained = signedBy(map("feature" to chainOpts(memory(listOf(id to "SIGNID01", secret to "SIGNSECRET01")))))
+    // With the exchange on, the set has no scheme to place a bought token:
+    // it buys none, and its request goes out signed as before.
+    val exchanging = holding(listOf(id to "SIGNID01", secret to "SIGNSECRET01"))
+    exchanging["refresh"] = "REFRESH01"
+    exchanging["feature"] = map("secrets" to map("active" to true, "exchange" to map("active" to true)))
+    val exchanged = signedBy(exchanging)
     assertTrue(null != given && "" != given, "the signer signed nothing with its key given")
     assertEquals(given, chained)
+    assertEquals(given, exchanged, "with the exchange on, the signing set did not sign as without it")
     setsSeen[0] += 2
     setsSeen[3]++
   }

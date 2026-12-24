@@ -2069,9 +2069,17 @@ final class SecretsFeatureTest: XCTestCase {
 
     let given = signedBy(holdingIds([(slots[0], "SIGNID01"), (slots[1], "SIGNSECRET01")]))
     let chained = signedBy(vm(("feature", holdingChain([(slots[0], "SIGNID01"), (slots[1], "SIGNSECRET01")]))))
+    // With the exchange on, the set has no scheme to place a bought token:
+    // it buys none, and its request goes out signed as before.
+    let exchanging = holdingIds([(slots[0], "SIGNID01"), (slots[1], "SIGNSECRET01")])
+    exchanging.entries["refresh"] = .string("REFRESH01")
+    exchanging.entries["feature"] = .map(vm(("secrets", .map(vm(("active", .bool(true)),
+      ("exchange", .map(vm(("active", .bool(true))))))))))
+    let exchanged = signedBy(exchanging)
     XCTAssertFalse((given ?? "").isEmpty, "the signer signed nothing with its key given")
     XCTAssertEqual(given, chained)
-    if !(given ?? "").isEmpty && given == chained {
+    XCTAssertEqual(given, exchanged, "with the exchange on, the signing set did not sign as without it")
+    if !(given ?? "").isEmpty && given == chained && given == exchanged {
       seen.records += 2
       seen.signing += 1
     }

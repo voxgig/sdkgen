@@ -3118,8 +3118,22 @@ public class SecretsFeatureTest
         try
         {
             var chained = SignedBy(new Dictionary<string, object?> { ["feature"] = SecretsOpts(null) });
+            // With the exchange on, the set has no scheme to place a bought
+            // token: it buys none, and its request goes out signed as before.
+            var exchanging = HoldingIds((slots[0], "SIGNID01"), (slots[1], "SIGNSECRET01"));
+            exchanging["refresh"] = "REFRESH01";
+            exchanging["feature"] = new Dictionary<string, object?>
+            {
+                ["secrets"] = new Dictionary<string, object?>
+                {
+                    ["active"] = true,
+                    ["exchange"] = new Dictionary<string, object?> { ["active"] = true },
+                },
+            };
+            var exchanged = SignedBy(exchanging);
             Assert.True(!string.IsNullOrEmpty(givenSig), "the signer signed nothing with its key given");
             Assert.Equal(givenSig, chained);
+            Assert.True(givenSig == exchanged, "with the exchange on, the signing set did not sign as without it");
             seen.Records += 2;
             seen.Signing++;
         }

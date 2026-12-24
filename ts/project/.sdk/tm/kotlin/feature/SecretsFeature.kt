@@ -281,8 +281,9 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     this.refreshname = if (refreshid == null) this.secretname else if (this.lone && "" != named) named else refreshid
     this.cache = FeatureOptions.foptBool(options, "cache", true)
 
+    // A set with no scheme to place a bought token buys none.
     val xopts = FeatureOptions.foptMap(options, "exchange")
-    if (FeatureOptions.foptBool(xopts, "active", false)) {
+    if (null != target && FeatureOptions.foptBool(xopts, "active", false)) {
       val statuses = mutableListOf<Int>()
       for (s in (FeatureOptions.foptList(xopts, "statuses") ?: mutableListOf())) {
         if (s is Number) {
