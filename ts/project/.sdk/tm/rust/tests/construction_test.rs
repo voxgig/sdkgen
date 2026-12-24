@@ -1360,6 +1360,136 @@ fn construction_a_set_of_several_schemes_takes_no_auth_name_or_auth_prefix() {
     println!("sets: refused auth.name and auth.prefix for {} set(s) of several schemes", several.len());
 }
 
+// What one request of a client of these options carried.
+fn sent_with(options: Value) -> (String, Vec<(String, String)>) {
+    let (fetch, sent) = recording();
+    let opts = vs::clone(&options);
+    place_all(&opts, vec![("base", Value::str(KEYLESS_BASE)), ("system.fetch", fetch)]);
+    let client = ProjectNameSDK::new(at_path(&opts)).unwrap_or_else(|err| panic!("no client: {}", err.msg));
+    let res = client
+        .direct(jo(vec![("path", Value::str("/probe")), ("method", Value::str("GET"))]))
+        .unwrap_or_else(|err| panic!("{}", err.msg));
+    assert!(matches!(getp(&res, "ok"), Value::Bool(true)), "the request failed: {:?}", get_str(&res, "err"));
+    let first = sent.borrow().first().cloned().unwrap_or_default();
+    first
+}
+
+fn pct_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        match text.get(i + 1..i + 3).filter(|hex| b'%' == bytes[i] && hex.bytes().all(|c| c.is_ascii_hexdigit())) {
+            Some(hex) => {
+                out.push(u8::from_str_radix(hex, 16).unwrap_or(0));
+                i += 3;
+            }
+            None => {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+// What one request carries under a scheme, where that scheme places it.
+fn carried(wire: &(String, Vec<(String, String)>), scheme: &Value) -> Option<String> {
+    let auth = getp(scheme, "auth");
+    let name = get_str(&auth, "name").unwrap_or_else(|| "Authorization".to_string());
+    let (url, headers) = wire;
+    let header = |held: &str| headers.iter().rev().find(|(name, _)| held == name).map(|(_, value)| value.clone());
+    let mut found: Vec<String> = Vec::new();
+    match get_str(&auth, "in").as_deref().unwrap_or("header") {
+        "query" => {
+            if let Some((_, query)) = url.split_once('?') {
+                for pair in query.split('&') {
+                    let (key, val) = pair.split_once('=').unwrap_or((pair, ""));
+                    if name == pct_decode(key) {
+                        found.push(pct_decode(val));
+                    }
+                }
+            }
+        }
+        "cookie" => {
+            for piece in header("cookie").unwrap_or_default().split(';') {
+                let (key, val) = piece.trim().split_once('=').unwrap_or((piece.trim(), ""));
+                if name == key {
+                    found.push(val.to_string());
+                }
+            }
+        }
+        _ => found.extend(header(&name.to_lowercase())),
+    }
+    (!found.is_empty()).then(|| found.join(", "))
+}
+
+fn formed(scheme: &Value, value: &str) -> String {
+    let auth = getp(scheme, "auth");
+    let prefix = match (get_str(&auth, "in").as_deref().unwrap_or("header"), getp(&auth, "prefix")) {
+        ("header", Value::Str(prefix)) => prefix,
+        _ => String::new(),
+    };
+    if prefix.is_empty() {
+        value.to_string()
+    } else {
+        format!("{} {}", prefix, value)
+    }
+}
+
+// With no feature placing it, each scheme of a set of several sends its own
+// options where the API declares it, whether the set is named or chosen by
+// its values.
+#[test]
+fn construction_a_set_of_several_schemes_places_each_credential_where_its_scheme_declares_it() {
+    let several: Vec<Value> = sets()
+        .into_iter()
+        .filter(|set| {
+            let held = items(set, "scheme");
+            1 < held.len()
+                && held.iter().all(|scheme| get_str(scheme, "kind").is_some_and(|kind| PLACING.contains(&kind.as_str())))
+        })
+        .collect();
+    if several.is_empty() {
+        println!("sets: skipped, this SDK declares no set of several schemes that each place a credential");
+        return;
+    }
+    let mut count = 0;
+    for set in &several {
+        let held = items(set, "scheme");
+        let own: Vec<(String, String)> =
+            (0..held.len()).map(|i| (format!("ZZSET{}A", i), format!("ZZSET{}B", i))).collect();
+        let keys = Value::empty_map();
+        for (scheme, (value, second)) in held.iter().zip(&own) {
+            let second = if kind_is(scheme, "basic") { Value::str(second) } else { Value::Noval };
+            if let Value::Map(given) = credential(Value::str(value), second, Some(scheme)) {
+                for (key, val) in given.borrow().iter() {
+                    setp(&keys, key, val.clone());
+                }
+            }
+        }
+        let mut ways = vec![naming(vs::clone(&keys), &named_of(set))];
+        if named_of(set) == chosen(vs::clone(&keys)) {
+            ways.push(keys);
+        }
+        for options in ways {
+            let wire = sent_with(quietly(options));
+            for (scheme, (value, second)) in held.iter().zip(&own) {
+                let value = if kind_is(scheme, "basic") {
+                    base64_encode(format!("{}:{}", value, second).as_bytes())
+                } else {
+                    value.clone()
+                };
+                assert_eq!(carried(&wire, scheme), Some(formed(scheme, &value)), "{}: {}: {:?}",
+                    named_of(set), named_of(scheme), wire);
+                count += 1;
+            }
+        }
+    }
+    println!("sets: placed {} credential(s) of {} set(s) of several schemes, each where its scheme declares it",
+        count, several.len());
+}
+
 // A set whose scheme needs a feature that is off, the signer or the secrets
 // feature that buys a token the caller does not hold, constructs where the
 // project does not require its credential, and an unauthorized answer names it.
