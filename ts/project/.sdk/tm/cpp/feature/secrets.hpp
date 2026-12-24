@@ -8,8 +8,8 @@
 // credential given in code. This feature makes it ONE SOURCE among several
 // rather than the only one: when active, the credential is resolved through a
 // sekreto chain in which the explicit option (when set) is the FIRST
-// provider - a `memory` store named `options` - so an explicit value always
-// wins, by sekreto's own first-hit rule rather than by special-case logic.
+// provider - a store named `options` - so an explicit value always wins, by
+// sekreto's own first-hit rule rather than by special-case logic.
 //
 // MISS vs ERROR (sekreto's invariant): a provider MISS falls through - the
 // op proceeds, unauthenticated if nothing else supplies a credential. A
@@ -174,6 +174,25 @@ private:
 };
 
 
+// ---- the values given in code -----------------------------------------------
+
+class SecretsGivenProvider : public sekreto::Provider {
+public:
+  explicit SecretsGivenProvider(std::map<std::string, std::string> values) : values_(std::move(values)) {}
+
+  std::optional<std::string> lookup(const std::string& name) override {
+    auto it = values_.find(name);
+    if (values_.end() == it) return std::nullopt;
+    return it->second;
+  }
+
+  std::string describe() const override { return "options"; }
+
+private:
+  std::map<std::string, std::string> values_;
+};
+
+
 class SecretsFeature : public BaseFeature {
 public:
   using Fetcher = std::function<Value(CtxPtr, const std::string&, const Value&)>;
@@ -296,20 +315,11 @@ public:
     // "defer to the chain", and foptStr would answer its default for it.
     std::vector<sekreto::ProviderSpec> specs;
 
-    sekreto::ProviderSpec seat;
-    seat.kind = "memory";
-    seat.name = "options";
-    bool seats = false;
+    std::map<std::string, std::string> given;
     auto give = [&](const std::string& name, const Value& value) {
       if (!value.is_string() || value.as_string().empty()) return;
       registerSecret(value.as_string());
-      if (name.empty()) return;
-      try {
-        seat.values.set(sekreto::envkey(name, ""), value.as_string());
-        seats = true;
-      } catch (const std::exception& e) {
-        fail(e.what());
-      }
+      if (!name.empty()) given[name] = value.as_string();
     };
     auto value = [&ctx](const std::string& id) {
       return id.empty() ? Value::undef() : util::option(ctx, util::OPTION(id));
@@ -354,7 +364,11 @@ public:
       std::string refresh = slotOf("refresh");
       give(refreshname_, refresh.empty() ? getp(xopts, "refresh") : value(refresh));
     }
-    if (seats) specs.push_back(seat);
+    if (!given.empty()) {
+      sekreto::ProviderSpec seat;
+      seat.kind = "options";
+      specs.push_back(seat);
+    }
 
     Value providers = fopt::foptList(options, "providers");
     if (providers.is_list()) {
@@ -411,6 +425,14 @@ public:
       defs.push_back(std::static_pointer_cast<plugin::Definition>(erased));
     }
     if (!customs_.empty()) defs.push_back(customDefinition());
+    // The chain takes specs alone, so the values given in code join it as a
+    // kind of their own.
+    if (!given.empty()) {
+      defs.push_back(sekreto::providerplugin("options",
+        [given](const sekreto::ProviderSpec&) -> std::shared_ptr<sekreto::Provider> {
+          return std::make_shared<SecretsGivenProvider>(given);
+        }));
+    }
 
     sekreto::SekretoOptions sopts;
     sopts.providers = specs;
@@ -1077,7 +1099,7 @@ private:
       track_.resolves++;
       clientid_ = id.value_or("");
       clientsecret_ = secret.value_or("");
-      return hold();
+      return hold(hit);
     }
 
     if (!exchange_) {
@@ -1085,7 +1107,7 @@ private:
       // revocation: the chain now says no provider has the secret, so the
       // resolved value must not keep going out on the wire. A miss is never
       // kept, so the next request asks again. (An explicit credential OPTION
-      // is never lost here - it seats FIRST in the chain as a memory
+      // is never lost here - it seats FIRST in the chain as the `options`
       // provider, so the chain HITS while one is set.)
       track_.resolves++;
       auto it = tokenid_.empty() ? held_.end() : held_.find(tokenid_);
@@ -1107,7 +1129,7 @@ private:
     track_.resolves++;
     refresh_ = found.value_or("");
 
-    return hold();
+    return hold(hit);
   }
 
   // One lookup, a hit registered as a secret. A provider ERROR answers false
@@ -1125,7 +1147,7 @@ private:
     return true;
   }
 
-  std::string hold() {
+  std::string hold(bool hit) {
     if (cred_.empty() && !tokenid_.empty()) {
       // A starting access token supplied as the OPTION (no feature ever writes it).
       Value held = util::option(rootctx(), util::OPTION(tokenid_));
@@ -1134,13 +1156,13 @@ private:
     if (!cred_.empty()) {
       // Spend it: if it is stale the API answers with an expiry status and
       // the wrapper buys another, which is the same path expiry takes anyway.
-      resolved_ = true;
+      resolved_ = hit;
       return "";
     }
 
     std::string berr = buy();
     if (!berr.empty()) return berr;
-    resolved_ = true;
+    resolved_ = hit;
     return "";
   }
 

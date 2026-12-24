@@ -1742,7 +1742,13 @@ struct SetsSeen {
   int first = 0;
   int refresh = 0;
   int credname = 0;
+  int given = 0;
+  int scope = 0;
+  int again = 0;
 };
+
+// The kinds of scheme that buy a token.
+static const std::vector<std::string> BUYING = {"client", "refresh"};
 
 using Records = std::vector<std::pair<std::string, std::string>>;
 
@@ -1751,6 +1757,27 @@ static std::string envOf(const std::string& id) {
   std::string out;
   for (char c : id) out += '.' == c ? '_' : static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
   return out;
+}
+
+// Whether each record of a set has an environment name of its own.
+static bool envApart(const Value& set) {
+  std::vector<std::string> ids = sdktest::setIds(set);
+  std::vector<std::string> envs;
+  for (const std::string& id : ids) {
+    if (envs.end() == std::find(envs.begin(), envs.end(), envOf(id))) envs.push_back(envOf(id));
+  }
+  return envs.size() == ids.size();
+}
+
+// A set of several schemes that each send a key as given, passing the check, or undef.
+static Value rawSet(const std::function<bool(const Value&)>& check) {
+  for (const Value& set : sdktest::sets()) {
+    std::vector<Value> held = sdktest::setSchemes(set);
+    bool keys = 1 < held.size();
+    for (const Value& scheme : held) keys = keys && sdktest::kinded(scheme, sdktest::RAW);
+    if (keys && check(set)) return set;
+  }
+  return Value::undef();
 }
 
 // The feature's options: active, its chain a memory store holding each record
@@ -1822,16 +1849,8 @@ static bool sentOk(std::shared_ptr<ProjectNameSDK> client, const std::string& pa
 
 // Each record of a set of several schemes is asked of the chain by its own id.
 static void setsSeveral(SetsSeen& seen) {
-  Value set = Value::undef();
-  for (const Value& each : sdktest::sets()) {
-    std::vector<Value> held = sdktest::setSchemes(each);
-    bool keys = 1 < held.size();
-    for (const Value& scheme : held) {
-      std::string kind = as_str(getp(scheme, "kind"));
-      keys = keys && ("apikey" == kind || "bearer" == kind);
-    }
-    if (keys && !set.is_map()) set = each;
-  }
+  // Records that meet as environment names are one variable there.
+  Value set = rawSet(envApart);
   if (!set.is_map()) {
     std::cout << "  SKIP [secrets]: no set of this SDK sends several schemes that each place a key\n";
     return;
@@ -2023,6 +2042,128 @@ static void setsRefresh(SetsSeen& seen) {
   seen.credname++;
 }
 
+// Each value given in code reaches its own scheme where records meet as
+// environment names.
+static void setsGiven(SetsSeen& seen) {
+  Value set = rawSet([](const Value& each) { return !envApart(each); });
+  if (!set.is_map()) {
+    std::cout << "  SKIP [secrets]: no set of this SDK sends two keys whose records meet as environment names\n";
+    return;
+  }
+  std::vector<std::string> ids = sdktest::setIds(set);
+  Records records;
+  for (size_t i = 0; i < ids.size(); i++) records.push_back({ids[i], "GIVEN0" + std::to_string(i)});
+  auto rec = std::make_shared<Rec>();
+  auto client = setClient(rec, "http://api.test", set, holding(records),
+                          vmap({{"active", Value(true)}, {"providers", vlist()}}));
+  if (!sentOk(client, "/")) return;
+  for (const Value& scheme : sdktest::setSchemes(set)) {
+    std::vector<std::string> own = sdktest::slotIds(scheme);
+    size_t at = 0;
+    for (size_t i = 0; i < ids.size(); i++) {
+      if (!own.empty() && ids[i] == own[0]) at = i;
+    }
+    ASSERT_EQ(carried(*rec, apiCall(*rec, 0), scheme), formed(scheme, "GIVEN0" + std::to_string(at)),
+              as_str(getp(scheme, "name")));
+  }
+  seen.given += static_cast<int>(ids.size());
+}
+
+// The value a form body carries under a name, decoded, or "".
+static std::string formValue(const std::string& body, const std::string& name) {
+  std::string query = "?" + body;
+  std::replace(query.begin(), query.end(), '+', ' ');
+  return as_str(foundAt(query, Value::undef(), "query", name));
+}
+
+// Each client scheme asks for its token with the scope its own exchange declares.
+static void setsScope(SetsSeen& seen) {
+  std::vector<Value> sets;
+  for (const Value& set : sdktest::sets()) {
+    std::vector<Value> held = sdktest::setSchemes(set);
+    if (1 == held.size() && "client" == as_str(getp(held[0], "kind")) &&
+        !as_str(getp(getp(held[0], "exchange"), "scope")).empty()) {
+      sets.push_back(set);
+    }
+  }
+  if (sets.empty()) {
+    std::cout << "  SKIP [secrets]: no set of this SDK sends a client scheme whose exchange declares a scope\n";
+    return;
+  }
+  for (const Value& set : sets) {
+    std::string name = as_str(getp(set, "name"));
+    Value scheme = sdktest::setSchemes(set)[0];
+    Value exchange = getp(scheme, "exchange");
+    Value slot = getp(scheme, "slot");
+    auto rec = std::make_shared<Rec>();
+    rec->tokenpath = tokenPath(exchange);
+    Value fopts = vmap({{"active", Value(true)}, {"providers", vlist()},
+                        {"exchange", vmap({{"active", Value(true)}})}});
+    auto client = setClient(rec, "http://grant.test/api", set,
+      holding({{as_str(getp(slot, "id")), "CLIENT01"}, {as_str(getp(slot, "secret")), "SECRET01"}}), fopts);
+    if (!sentOk(client, "/thing")) continue;
+    ASSERT_EQ(rec->token, 1, name + ": expected one purchase");
+    std::string body = rec->body(tokenCall(*rec));
+    ASSERT_EQ(formValue(body, "scope"), as_str(getp(exchange, "scope")), name + ": " + body);
+    seen.scope++;
+  }
+}
+
+// A set the chain resolves in part is asked again on the next request.
+static void setsAgain(SetsSeen& seen) {
+  std::vector<Value> sets;
+  for (const Value& set : sdktest::sets()) {
+    std::vector<Value> held = sdktest::setSchemes(set);
+    bool buys = false;
+    bool keys = false;
+    for (const Value& scheme : held) {
+      buys = buys || (sdktest::kinded(scheme, BUYING) && getp(scheme, "exchange").is_map());
+      keys = keys || sdktest::kinded(scheme, sdktest::RAW);
+    }
+    if (2 == held.size() && buys && keys) sets.push_back(set);
+  }
+  if (sets.empty()) {
+    std::cout << "  SKIP [secrets]: no set of this SDK sends a key beside a scheme that buys its token\n";
+    return;
+  }
+  for (const Value& set : sets) {
+    std::string name = as_str(getp(set, "name"));
+    Value buyer = Value::undef();
+    Value key = Value::undef();
+    for (const Value& scheme : sdktest::setSchemes(set)) {
+      if (!buyer.is_map() && sdktest::kinded(scheme, BUYING)) buyer = scheme;
+      if (!key.is_map() && sdktest::kinded(scheme, sdktest::RAW)) key = scheme;
+    }
+    Value slot = getp(buyer, "slot");
+    Records given = "client" == as_str(getp(buyer, "kind")) ?
+      Records{{as_str(getp(slot, "id")), "CLIENT01"}, {as_str(getp(slot, "secret")), "SECRET01"}} :
+      Records{{as_str(getp(slot, "refresh")), "REFRESH01"}};
+    // No environment here, as in the rest of this suite: a provider whose
+    // value changes between the requests stands in for it.
+    std::string want = sdktest::slotIds(key)[0];
+    auto late = std::make_shared<std::string>();
+    vs::Injector lookup = [late, want](vs::Injection&, const Value& args, const std::string&, const Value&) -> Value {
+      if (late->empty() || want != as_str(vs::getelem(args, Value(int64_t(0))))) return Value::undef();
+      return Value(*late);
+    };
+    auto rec = std::make_shared<Rec>();
+    rec->tokenpath = tokenPath(getp(buyer, "exchange"));
+    Value fopts = vmap({
+      {"active", Value(true)},
+      {"providers", vlist({vmap({{"kind", Value(std::string("custom"))}, {"lookup", Value(lookup)}})})},
+      {"exchange", vmap({{"active", Value(true)}})}});
+    auto client = setClient(rec, "http://grant.test/api", set, holding(given), fopts);
+    if (!sentOk(client, "/one")) continue;
+    *late = "LATEKEY01";
+    if (!sentOk(client, "/two")) continue;
+    ASSERT_EQ(rec->api, 2, name + ": expected two requests");
+    ASSERT_EQ(carried(*rec, apiCall(*rec, 0), key), std::string(""), name);
+    ASSERT_EQ(carried(*rec, apiCall(*rec, 1), key), formed(key, "LATEKEY01"), name + ": the second request");
+    ASSERT_EQ(carried(*rec, apiCall(*rec, 1), buyer), formed(buyer, "ACCESS01"), name);
+    seen.again++;
+  }
+}
+
 static void t_sets() {
   SetsSeen seen;
   setsSeveral(seen);
@@ -2031,12 +2172,18 @@ static void t_sets() {
   setsSigning(seen);
   setsClient(seen);
   setsRefresh(seen);
+  setsGiven(seen);
+  setsScope(seen);
+  setsAgain(seen);
   std::printf("secrets: sets asked the chain for %d record(s) of %d set(s) of several schemes, %d Basic set(s) and "
               "%d signing set(s), and spent the caller's token first in %d client set(s)\n",
               seen.records, seen.several, seen.basic, seen.signing, seen.first);
   std::printf("secrets: refresh sets asked the chain for the refresh token by its own id in %d set(s), and by the "
               "credential's name where that held none in %d\n",
               seen.refresh, seen.credname);
+  std::printf("secrets: %d value(s) given in code reached their own scheme, %d token request(s) carried their "
+              "scheme's scope, and %d set(s) resolved in part were asked again\n",
+              seen.given, seen.scope, seen.again);
 }
 
 int main() {

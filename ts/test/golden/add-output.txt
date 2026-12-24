@@ -306,7 +306,7 @@ src/cmp/cpp/Language_cpp.ts a681403c00ef
 src/cmp/cpp/MainEntity_cpp.ts e419d3bb76ae
 src/cmp/cpp/Main_cpp.ts 961d39702327
 src/cmp/cpp/Package_cpp.ts e1fcd4b774ba
-src/cmp/cpp/PrepareAuth_cpp.ts 668044e2662e
+src/cmp/cpp/PrepareAuth_cpp.ts 27689698418d
 src/cmp/cpp/ReadmeEntity_cpp.ts 5b43e59b70a1
 src/cmp/cpp/ReadmeExamplesTest_cpp.ts 76378502fb3c
 src/cmp/cpp/ReadmeExplanation_cpp.ts 2be5cd038457
@@ -349,7 +349,7 @@ tm/cpp/src/feature/test/.gitkeep e3b0c44298fc
 tm/cpp/test/auth_credential.hpp 641c1fc7de45
 tm/cpp/test/codec_test.cpp 450e6a53955d
 tm/cpp/test/concurrency_test.cpp d8bf12788d47
-tm/cpp/test/construction_test.cpp 3be6f1dbe610
+tm/cpp/test/construction_test.cpp b961545ec146
 tm/cpp/test/custom_utility_test.cpp c3b95f676da0
 tm/cpp/test/exists_test.cpp 9e03ef43cc67
 tm/cpp/test/filecontent.hpp ae20441a10ee
@@ -365,7 +365,7 @@ tm/cpp/test/sdk-test-control.json acadc87764f6
 tm/cpp/test/server_variable_test.cpp 46b76d3ba135
 tm/cpp/test/shared_config_test.cpp cb50a762478b
 tm/cpp/test/struct_corpus_test.cpp 598d4eac49a4
-tm/cpp/test/testlib.hpp c8653c672015
+tm/cpp/test/testlib.hpp b61712f09df1
 tm/cpp/test/vendor/omni/json.hpp 73c93dec563e
 tm/cpp/test/vendor/omni/omni.hpp 032be93e3cc3
 tm/cpp/test/vendor/omni/util.hpp e92c4f4c4f16
@@ -395,7 +395,7 @@ tm/cpp/utility/make_error.cpp 4a8b5780ecb5
 tm/cpp/utility/make_error.hpp 8c70a7b0b3c6
 tm/cpp/utility/make_fetch_def.cpp 9a1c70f6dd53
 tm/cpp/utility/make_fetch_def.hpp a5773ef0a879
-tm/cpp/utility/make_options.cpp 4ecbe84b2e9c
+tm/cpp/utility/make_options.cpp 8c3c9825bf8d
 tm/cpp/utility/make_options.hpp 3ed89c1cf1c6
 tm/cpp/utility/make_point.cpp 240f200e7db5
 tm/cpp/utility/make_point.hpp 362c3580fed0
