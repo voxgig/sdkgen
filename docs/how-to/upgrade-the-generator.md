@@ -5853,6 +5853,11 @@ environment variable would take, so two records whose names differ only in
 The records that the generator binds by default never met so; a project's
 own binding could.
 
+Where code gives a credential under a record name that sekreto refuses,
+as the `auth.name` option can set, the first request that resolves it
+fails with sekreto's error in every target. In ts and js, 5.4.0 refused
+to build such a client.
+
 ### Expect the declared scope in the chosen scheme's token request
 
 Where the client's set buys its token with a client credentials scheme
