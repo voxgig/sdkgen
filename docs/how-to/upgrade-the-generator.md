@@ -5869,13 +5869,13 @@ resolution while the feature's `cache` option was on, so the providers were
 not asked again. 5.4.1 keeps only a resolution that supplied every
 credential of the set, as 5.4.0 did for a set that buys no token.
 
-### Read the empty parts of a set's name in Ruby and Lua
+### Read the empty parts of a set's name in Ruby, Lua and C++
 
 `auth.scheme` names a set by its schemes' names joined by `+`, in any
-order. Ruby dropped the empty parts at the end of such a name, and Lua
-dropped every empty part, so where a scheme's own name ends in `+`, the
+order. Ruby dropped the empty parts at the end of such a name, and Lua and
+C++ dropped every empty part, so where a scheme's own name ends in `+`, the
 name of its set could choose another set. Every other target kept them
-already, and 5.4.1 keeps them in Ruby and Lua too.
+already, and 5.4.1 keeps them in Ruby, Lua and C++ too.
 
 ### Expect the credential cases to run where a server variable is required
 
