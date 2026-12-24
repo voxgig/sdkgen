@@ -350,8 +350,8 @@ sub bound {
   return map { path_of($_) } @BOUND;
 }
 
-# The options that give a scheme, the first set's by default, a credential,
-# at their ids: its first slot takes `value`, its second `second`.
+# The options that give a scheme, the first set's by default, a credential:
+# its first slot takes `value`, its second `second`.
 sub credential {
   my ($value, $second, $scheme) = @_;
   option_index();
@@ -359,9 +359,15 @@ sub credential {
   my $opts = {};
   for my $i (0 .. $#ids) {
     my $val = 0 == $i ? $value : 1 == $i ? $second : undef;
-    place($opts, $ids[$i], $val) if defined $val;
+    place($opts, setting_path($ids[$i]), $val) if defined $val;
   }
   return $opts;
+}
+
+sub setting_path {
+  my ($id) = @_;
+  my $entry = option_table()->{$id};
+  return 'HASH' eq ref $entry ? $entry->{home} // $entry->{path} // $id : $id;
 }
 
 # A value at a dotted path, merged with a map already there unless it replaces it.

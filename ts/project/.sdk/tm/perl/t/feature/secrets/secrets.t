@@ -5,7 +5,7 @@
 #
 # The contract under test: the credential OPTION keeps its exact old meaning
 # and always wins, because the feature places it FIRST in the provider
-# chain (a `memory` store named `options`) - explicit-beats-lookup falls
+# chain (a store named `options`) - explicit-beats-lookup falls
 # out of sekreto's first-hit rule rather than from special-case logic.
 # With the feature inactive nothing changes at all. With it active and the
 # option unset, the chain (env, dotenv, a custom provider, a vault)
@@ -474,7 +474,7 @@ if ($KEYLESS) {
   # The explicit option is a real store, not a special case: a directed
   # read names it like any other.
   is($sdk->secrets->getfrom('options', $CREDID), 'OPTKEY01',
-    'active: the explicit credential is the `options` memory store');
+    'active: the explicit credential is the `options` store');
 }
 
 # The three ways a credential can be "not given", pinned together because
@@ -882,7 +882,7 @@ SKIP: {
 # Construction is where an unknown kind is refused, so the Sekreto being
 # built at all IS the regression check: if Config emitted no
 # FEATURE_PLUGINS table (or the feature failed to read it), the chain
-# below is refused and the request never goes out. The memory store comes
+# below is refused and the request never goes out. The `options` store comes
 # FIRST and holds every record the set asks for, so sekreto's first-hit rule
 # answers from it and the vault is never contacted - the kind has to be
 # DECLARABLE, not reachable.
@@ -1800,6 +1800,16 @@ sub set_sdk {
   return ProjectNameTestRunner::extended_client(\%o);
 }
 
+# A field of a form-encoded body.
+sub form_field {
+  my ($body, $name) = @_;
+  for my $pair (split /&/, $body // '') {
+    my ($key, $val) = map { (my $part = $_) =~ tr/+/ /; unescape($part) } split /=/, $pair, 2;
+    return $val if $name eq $key;
+  }
+  return undef;
+}
+
 # The path of an exchange's url, which the stub answers as the token endpoint.
 sub token_path {
   my ($exchange) = @_;
@@ -1810,7 +1820,7 @@ sub token_path {
 
 {
   my %seen = ('records' => 0, 'several' => 0, 'basic' => 0, 'signing' => 0, 'first' => 0,
-    'refresh' => 0, 'credname' => 0);
+    'refresh' => 0, 'credname' => 0, 'given' => 0, 'scope' => 0, 'again' => 0);
   my $features = ProjectNameConfig::make_config()->{feature} // {};
   my $lone = sub {
     my ($kind, $test) = @_;
@@ -1819,13 +1829,23 @@ sub token_path {
     } @SETS;
     return $set;
   };
+  my %rawkind = map { ($_ => 1) } @{ ProjectNameTestRunner::RAW() };
+  my %buying = map { ($_ => 1) } qw(client refresh);
+  # A set of several schemes that each send a key as given.
+  my $raw = sub {
+    my ($set) = @_;
+    return 1 < @{ $set->{scheme} } && !grep { !$rawkind{ $_->{kind} // '' } } @{ $set->{scheme} };
+  };
+  my $distinct = sub {
+    my @ids = ProjectNameTestRunner::set_ids($_[0]);
+    my %env = map { (env_of($_) => 1) } @ids;
+    return scalar(keys %env) == scalar(@ids);
+  };
 
   SKIP: {
     clear_env();
-    my ($set) = grep {
-      my $schemes = $_->{scheme};
-      1 < @$schemes && !grep { 'apikey' ne ($_->{kind} // '') && 'bearer' ne ($_->{kind} // '') } @$schemes
-    } @SETS;
+    # Records that meet as environment names are one variable there.
+    my ($set) = grep { $raw->($_) && $distinct->($_) } @SETS;
     skip('no set of this SDK sends several schemes that each place a key', 1) unless $set;
     my @ids = ProjectNameTestRunner::set_ids($set);
     $ENV{ env_of($ids[$_]) } = 'CHAINED0' . $_ for 0 .. $#ids;
@@ -2000,11 +2020,99 @@ sub token_path {
     delete $ENV{$tokenname};
   }
 
+  SKIP: {
+    clear_env();
+    my ($set) = grep { $raw->($_) && !$distinct->($_) } @SETS;
+    skip('no set of this SDK sends two keys whose records meet as environment names', 1) unless $set;
+    my @ids = ProjectNameTestRunner::set_ids($set);
+    my $stub = counting_fetch();
+    my $res = set_sdk($stub, $set, { 'providers' => [] },
+      holding(map { [$ids[$_], "GIVEN0$_"] } 0 .. $#ids))->direct({ 'path' => '/thing' });
+    my $pass = is($res->{ok}, 1, 'sets: a set given in code is answered')
+      or diag(defined $res->{err} ? "$res->{err}" : '');
+    my $call = api_calls($stub)->[0];
+    for my $scheme (@{ $set->{scheme} }) {
+      my ($id) = ProjectNameTestRunner::slot_ids($scheme);
+      my ($at) = grep { $ids[$_] eq $id } 0 .. $#ids;
+      $pass = is(carried($call, $scheme), formed($scheme, "GIVEN0$at"), 'sets: each value given in code'
+        . " reaches its own scheme where two records meet as environment names: $scheme->{name}") && $pass;
+    }
+    $seen{given} += @ids if $pass;
+  }
+
+  SKIP: {
+    clear_env();
+    my @sets = grep {
+      my $exchange = $_->{scheme}[0]{exchange};
+      1 == @{ $_->{scheme} } && 'client' eq ($_->{scheme}[0]{kind} // '') && 'HASH' eq ref $exchange
+        && defined $exchange->{scope} && !ref $exchange->{scope} && '' ne $exchange->{scope}
+    } @SETS;
+    skip('no set of this SDK sends a client scheme whose exchange declares a scope', 1) unless @sets;
+    for my $set (@sets) {
+      my $scheme = $set->{scheme}[0];
+      my $slot = $scheme->{slot};
+      my $stub = counting_fetch('path' => token_path($scheme->{exchange}));
+      my $res = set_sdk($stub, $set, { 'providers' => [], 'exchange' => { 'active' => 1 } }, {
+        'base' => 'http://grant.test/api',
+        %{ holding([$slot->{id}, 'CLIENT01'], [$slot->{secret}, 'SECRET01']) },
+      })->direct({ 'path' => '/thing' });
+      my $pass = is($res->{ok}, 1, "sets: $set->{name}: a client set is answered")
+        or diag(defined $res->{err} ? "$res->{err}" : '');
+      my $bought = token_calls($stub);
+      $pass = is(scalar @$bought, 1, "sets: $set->{name}: one purchase") && $pass;
+      $pass = is(form_field($bought->[0]{body}, 'scope'), $scheme->{exchange}{scope},
+        "sets: each client scheme asks for its token with the scope its own exchange declares: $set->{name}")
+        && $pass;
+      $seen{scope}++ if $pass;
+    }
+  }
+
+  SKIP: {
+    clear_env();
+    my @sets = grep {
+      my @schemes = @{ $_->{scheme} };
+      2 == @schemes && (grep { $buying{ $_->{kind} // '' } && 'HASH' eq ref $_->{exchange} } @schemes)
+        && (grep { $rawkind{ $_->{kind} // '' } } @schemes)
+    } @SETS;
+    skip('no set of this SDK sends a key beside a scheme that buys its token', 1) unless @sets;
+    for my $set (@sets) {
+      my ($buyer) = grep { $buying{ $_->{kind} // '' } } @{ $set->{scheme} };
+      my ($key) = grep { $rawkind{ $_->{kind} // '' } } @{ $set->{scheme} };
+      my $keyenv = env_of((ProjectNameTestRunner::slot_ids($key))[0]);
+      my $slot = $buyer->{slot};
+      my @given = 'client' eq $buyer->{kind} ? ([$slot->{id}, 'CLIENT01'], [$slot->{secret}, 'SECRET01'])
+        : ([$slot->{refresh}, 'REFRESH01']);
+      my $stub = counting_fetch('path' => token_path($buyer->{exchange}));
+      delete $ENV{$keyenv};
+      my $sdk = set_sdk($stub, $set, envchain('exchange' => { 'active' => 1 }), {
+        'base' => 'http://grant.test/api', %{ holding(@given) },
+      });
+      my $first = $sdk->direct({ 'path' => '/one' });
+      $ENV{$keyenv} = 'LATEKEY01';
+      my $second = $sdk->direct({ 'path' => '/two' });
+      delete $ENV{$keyenv};
+      my $pass = is($first->{ok}, 1, "sets: $set->{name}: the first request is answered")
+        or diag(defined $first->{err} ? "$first->{err}" : '');
+      $pass = (is($second->{ok}, 1, "sets: $set->{name}: the second request is answered")
+        or diag(defined $second->{err} ? "$second->{err}" : '')) && $pass;
+      my $api = api_calls($stub);
+      $pass = is(scalar @$api, 2, "sets: $set->{name}: two requests") && $pass;
+      $pass = is(carried($api->[0], $key), undef, "sets: $set->{name}: the first request carries no key") && $pass;
+      $pass = is(carried($api->[1], $key), formed($key, 'LATEKEY01'),
+        "sets: a set the chain resolves in part is asked again on the next request: $set->{name}") && $pass;
+      $pass = is(carried($api->[1], $buyer), formed($buyer, 'ACCESS01'), "sets: $set->{name}: the token bought")
+        && $pass;
+      $seen{again}++ if $pass;
+    }
+  }
+
   print STDERR "secrets: sets asked the chain for $seen{records} record(s) of $seen{several} set(s) of several"
     . " schemes, $seen{basic} Basic set(s) and $seen{signing} signing set(s), and spent the caller's token"
     . " first in $seen{first} client set(s)\n";
   print STDERR "secrets: refresh sets asked the chain for the refresh token by its own id in $seen{refresh}"
     . " set(s), and by the credential's name where that held none in $seen{credname}\n";
+  print STDERR "secrets: $seen{given} value(s) given in code reached their own scheme, $seen{scope} token"
+    . " request(s) carried their scheme's scope, and $seen{again} set(s) resolved in part were asked again\n";
 }
 
 clear_env();

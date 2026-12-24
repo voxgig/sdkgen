@@ -328,7 +328,7 @@ $REGISTRY{prepare_auth} = sub {
     my ($list, $alone) = @$each;
     for my $scheme (@$list) {
       for my $at ($names->($ctx, $scheme, $alone)) {
-        $place->($ctx, @$at, undef) unless $own{ $at->[1] };
+        $place->($ctx, @$at, undef) unless 'header' eq $at->[0] && $own{ $at->[1] };
       }
     }
   }
