@@ -17,8 +17,9 @@ const { Sekreto } = require('./sekreto')
 // credential given in code. This feature makes it ONE SOURCE among several
 // rather than the only one: when active, the credential is resolved through a
 // sekreto chain in which the explicit option (when set) is the FIRST
-// provider — a `memory` store named `options` — so an explicit value always
-// wins, by sekreto's own first-hit rule rather than by special-case logic.
+// provider — one named `options`, holding each value under its record's name —
+// so an explicit value always wins, by sekreto's own first-hit rule rather
+// than by special-case logic.
 // When the option is unset, the remaining providers (env, dotenv, a vault)
 // are asked in order, and moving a credential from code to a vault becomes
 // a configuration change.
