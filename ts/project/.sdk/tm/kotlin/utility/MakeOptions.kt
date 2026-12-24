@@ -38,7 +38,7 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
 
   var opts = Struct.clone(options) as MutableMap<String, Any?>
 
-  val config: MutableMap<String, Any?> = ctx.config ?: linkedMapOf()
+  var config: Map<String, Any?> = ctx.config ?: linkedMapOf()
   var cfgopts: MutableMap<String, Any?> = Helpers.toMapAny(config["options"]) ?: linkedMapOf()
 
   val mainName = Struct.getpath(config, listOf("main", "name"))
@@ -102,14 +102,39 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
     place(opts, Option.featurePath("test", "active"), true)
   }
 
-  featureDefaults(config["feature"], opts["feature"])?.let { opts["feature"] = it }
-
-  // The chosen scheme's auth options sit beneath the caller's, as the primary's do.
-  val scheme = authScheme(ctx, cleancfg, config, options, sdkname)
-  val auth = Helpers.toMapAny(scheme?.get("auth"))
-  if (auth != null) {
-    cfgopts = schemeAuth(cfgopts, auth)
+  // The chosen set's auth options and exchange sit beneath the caller's, as
+  // the primary's do. A set of several schemes places each where the API
+  // declares it.
+  val chosen = authSet(ctx, cleancfg, config, options, opts, cfgopts, sdkname)
+  val set = chosen?.first
+  if (set != null) {
+    val lone = Option.setSchemes(set).singleOrNull()
+    val placed = if (lone != null) null else SCHEME_AUTH.firstOrNull { key ->
+      read(options, "auth.$key").let { it != null && "" != it }
+    }
+    if (placed != null) {
+      throw cleanWith(cleancfg, SdkError("set_placement",
+        "$sdkname: the auth set '${set["name"]}' places each of its schemes where the API declares " +
+          "it, so it takes no " + Option.path("auth.$placed") + " option", ctx)) as SdkError
+    }
+    val secretname = Option.walk(opts, Option.featurePath("secrets", "name"))
+    if (lone == null && null != Helpers.toMapAny(config["feature"])?.get("secrets") &&
+      secretname is String && "" != secretname) {
+      throw cleanWith(cleancfg, SdkError("secrets_name",
+        "$sdkname: the auth set '${set["name"]}' asks the secrets feature for each of its " +
+          "credentials by its option's id, so it takes no " + Option.featurePath("secrets", "name") +
+          " option", ctx)) as SdkError
+    }
+    val loneauth = Helpers.toMapAny(lone?.get("auth"))
+    if (lone == null || loneauth != null) {
+      cfgopts = schemeAuth(cfgopts, loneauth ?: linkedMapOf())
+    }
+    val exchanged = setExchange(config, cfgopts, set)
+    config = exchanged.first
+    cfgopts = exchanged.second
   }
+
+  featureDefaults(config["feature"], opts["feature"])?.let { opts["feature"] = it }
 
   // A key naming a real utility member REPLACES it; anything else is attached
   // as a custom extra. Shelving everything in `custom` - a map nothing reads -
@@ -228,24 +253,31 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
         (if (generated.isEmpty()) "none" else generated.joinToString(", ")), ctx)) as SdkError
   }
 
-  // Refused without the credential the scheme needs, unless auth is off,
-  // the client is in test mode, or the secrets or station feature supplies it later.
-  val missing = ((scheme?.get("credential") as? List<*>) ?: (config["credential"] as? List<*>)
-    ?: listOf<Any?>())
-    .filterIsInstance<String>()
-    .filter { val v = Option.walk(opts, it); v !is String || "" == v }
+  // Where the project requires its credential, a client is refused without
+  // the chosen set's, unless auth is off, the client is in test mode, or the
+  // secrets or station feature supplies it later. With none chosen, every set
+  // is named.
+  val required = configMaps(config, "sets").filter { ids(it["credential"]).isNotEmpty() }
+  val credential = if (set != null) ids(set["credential"]).map { Option.path(it) }
+    else ids(config["credential"])
+  val missing = credential.filter { val v = Option.walk(opts, it); v !is String || "" == v }
   if (missing.isNotEmpty() && !authoff && !testmode && !secretsActive(opts)) {
     throw cleanWith(cleancfg, SdkError("auth_required",
-      "$sdkname: the API requires a credential: set the ${missing.joinToString(" and ")} option" +
-        (if (1 < missing.size) "s" else "") + ", or, for a client that calls only endpoints " +
-        "needing no credential, set " + Option.path("auth.active") + " to false", ctx)) as SdkError
+      "$sdkname: the API requires a credential: " +
+        (if ("first" == chosen?.second && 1 < required.size) "set " + required.joinToString(", or ") { s ->
+          ids(s["credential"]).joinToString(" and ") { "`" + Option.path(it) + "`" }
+        } else "set the ${missing.joinToString(" and ")} option" + (if (1 < missing.size) "s" else "")) +
+        ", or, for a client that calls only endpoints needing no credential, set " +
+        Option.path("auth.active") + " to false", ctx)) as SdkError
   }
 
-  if (scheme != null && !authoff) {
-    place(opts, Option.path("auth.scheme"), scheme["name"])
-    if ("hmac" == scheme["kind"] && !testmode && true != read(opts, "feature.hmac.active")) {
+  if (set != null && !authoff) {
+    place(opts, Option.path("auth.scheme"), set["name"])
+    val signs = Option.setSchemes(set).firstOrNull { "hmac" == it["kind"] }
+    if (ids(set["credential"]).isNotEmpty() && signs != null && !testmode &&
+      true != read(opts, "feature.hmac.active")) {
       throw cleanWith(cleancfg, SdkError("hmac_inactive",
-        "$sdkname: the auth scheme '${scheme["name"]}' signs every request, and the hmac feature " +
+        "$sdkname: the auth scheme '${signs["name"]}' signs every request, and the hmac feature " +
           "that signs " + (if ("hmac" in generated) "is not active: set " +
             Option.featurePath("hmac", "active") + ", or" else "is not in this SDK:") +
           " choose another scheme with " + Option.path("auth.scheme"), ctx)) as SdkError
@@ -290,7 +322,7 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
 
   // Last, once the options are final: each is read here, once, by its path.
   ctx.optable = Option.makeOptionTable(opts, featureorder, testmode,
-    if (scheme == null || authoff) null else Struct.clone(scheme) as Map<String, Any?>,
+    if (set == null || authoff) null else Struct.clone(set) as Map<String, Any?>,
     Option.allowSet(read(opts, "allow.method")), Option.allowSet(read(opts, "allow.op")))
 
   return opts
@@ -315,55 +347,140 @@ internal fun overlay(base: Any?, over: Any?): Any? {
 }
 
 
-// The caller's scheme, else the named server's, else the default server's
-// where the caller gave no base, else the primary.
-internal fun authScheme(ctx: Context, cleancfg: CleanConfig, config: Map<String, Any?>,
-  given: Map<String, Any?>, sdkname: String): Map<String, Any?>? {
-  val schemes = (config["schemes"] as? List<*>)?.mapNotNull { Helpers.toMapAny(it) } ?: listOf()
-  if (false == read(given, "auth.active") || schemes.isEmpty()) {
+// The maps a config lists under a key.
+private fun configMaps(config: Map<String, Any?>, key: String): List<Map<String, Any?>> =
+  (config[key] as? List<*>)?.mapNotNull { Helpers.toMapAny(it) } ?: listOf()
+
+// The option ids, or paths, a list holds.
+private fun ids(list: Any?): List<String> = (list as? List<*>)?.filterIsInstance<String>() ?: listOf()
+
+// The caller's set, else the named server's, else the default server's where
+// the caller gave no base; else the first set whose every scheme has what it
+// sends with; else the first. With how it was chosen: by name, by the values
+// its records hold, or as the first.
+internal fun authSet(ctx: Context, cleancfg: CleanConfig, config: Map<String, Any?>,
+  given: Map<String, Any?>, opts: Map<String, Any?>, cfgopts: Map<String, Any?>,
+  sdkname: String): Pair<Map<String, Any?>, String>? {
+  val sets = configMaps(config, "sets")
+  if (false == read(given, "auth.active") || sets.isEmpty()) {
     return null
   }
 
-  val servers = (config["servers"] as? List<*>)?.mapNotNull { Helpers.toMapAny(it) } ?: listOf()
-  val givenServer = read(given, "server.name")
+  val servers = configMaps(config, "servers")
+  val named = read(given, "server.name")
   val givenBase = read(given, "base")
   val server = when {
-    givenServer is String -> servers.firstOrNull { givenServer == it["name"] }
+    named is String -> servers.firstOrNull { named == it["name"] }
     givenBase !is String || "" == givenBase -> servers.firstOrNull()
     else -> null
   }
   val asked = read(given, "auth.scheme")
-  val name = if (asked is String && "" != asked) asked else server?.get("scheme") as? String
-  if (name == null || "" == name) {
-    return schemes[0]
+  val name = if (asked is String && "" != asked) asked else
+    (server?.get("set") as? String) ?: (server?.get("scheme") as? String)
+  if (name != null && "" != name) {
+    return namedSet(ctx, cleancfg, sets, name, sdkname) to "name"
   }
 
-  // A declared name, else a kind exactly one scheme has.
-  val kinded = schemes.filter { name == it["kind"] }
-  val found = schemes.firstOrNull { name == it["name"] } ?: (if (1 == kinded.size) kinded[0] else null)
-  val names = schemes.mapNotNull { it["name"] as? String }.filter { "" != it }
-  if (found == null && 1 < kinded.size) {
+  fun value(id: Any?): Boolean {
+    if (id !is String) {
+      return false
+    }
+    val v = read(opts, id) ?: read(cfgopts, id)
+    return v is String && "" != v
+  }
+  val met = sets.firstOrNull { set -> Option.setSchemes(set).all { schemeMet(it, ::value) } }
+  return if (met != null) met to "met" else sets[0] to "first"
+}
+
+
+// A scheme has what it sends with: every slot's credential, or for a kind
+// that buys its token, the token or what buys one.
+private fun schemeMet(scheme: Map<String, Any?>, value: (Any?) -> Boolean): Boolean {
+  val slot = Helpers.toMapAny(scheme["slot"]) ?: linkedMapOf()
+  return when (scheme["kind"]) {
+    "client" -> value(slot["token"]) || (value(slot["id"]) && value(slot["secret"]))
+    "refresh" -> value(slot["token"]) || value(slot["refresh"])
+    else -> slot.values.all(value)
+  }
+}
+
+
+// A set by its name, its schemes' names joined by + in any order, else the
+// set a declared scheme, or a kind only one scheme has, is sent alone in.
+private fun namedSet(ctx: Context, cleancfg: CleanConfig, sets: List<Map<String, Any?>>,
+  name: String, sdkname: String): Map<String, Any?> {
+  fun nameOf(node: Map<String, Any?>?): String = node?.get("name") as? String ?: ""
+  fun key(n: String): String = n.split("+").sorted().joinToString("+")
+  val found = sets.firstOrNull { key(name) == key(nameOf(it)) }
+  if (found != null) {
+    return found
+  }
+
+  val schemes = sets.flatMap { Option.setSchemes(it) }
+  val kinded = schemes.filter { name == it["kind"] }.map { nameOf(it) }.distinct()
+  val scheme = if (schemes.any { name == nameOf(it) }) name else kinded.singleOrNull()
+  fun holding(names: List<String>): List<String> =
+    sets.filter { set -> Option.setSchemes(set).any { nameOf(it) in names } }.map { nameOf(it) }
+
+  if (scheme != null) {
+    val alone = sets.firstOrNull { set ->
+      Option.setSchemes(set).let { 1 == it.size && scheme == nameOf(it[0]) }
+    }
+    if (alone != null) {
+      return alone
+    }
+    val sending = holding(listOf(scheme))
+    throw cleanWith(cleancfg, SdkError("scheme_unknown",
+      "$sdkname: no set sends the auth scheme '$scheme' alone: name " +
+        (if (1 == sending.size) "the set " else "one of the sets ") +
+        sending.joinToString(", ") { "'$it'" }, ctx)) as SdkError
+  }
+
+  if (1 < kinded.size) {
     throw cleanWith(cleancfg, SdkError("scheme_ambiguous",
       "$sdkname: the API declares ${kinded.size} '$name' schemes: name one of " +
-        kinded.joinToString(", ") { it["name"].toString() }, ctx)) as SdkError
-  }
-  if (found == null) {
-    throw cleanWith(cleancfg, SdkError("scheme_unknown",
-      "$sdkname: no auth scheme is named '$name': the API declares " +
-        (if (names.isEmpty()) "none" else names.joinToString(", ")), ctx)) as SdkError
+        holding(kinded).joinToString(", "), ctx)) as SdkError
   }
 
-  // PrepareAuth places a credential where the primary scheme does, and nowhere else.
-  fun where(scheme: Map<String, Any?>): String =
-    (Struct.getprop(scheme["auth"], "in", null) as? String)?.takeIf { "" != it } ?: "header"
-  val primary = where(schemes[0])
-  if ("hmac" != found["kind"] && where(found) != primary) {
-    throw cleanWith(cleancfg, SdkError("scheme_placement",
-      "$sdkname: the auth scheme '$name' sends its credential in the ${where(found)}, " +
-        "and this client places one in the $primary", ctx)) as SdkError
-  }
+  val names = sets.map { nameOf(it) }.filter { "" != it }
+  throw cleanWith(cleancfg, SdkError("scheme_unknown",
+    "$sdkname: no auth scheme is named '$name': the API declares " +
+      (if (names.isEmpty()) "none" else names.joinToString(", ")), ctx)) as SdkError
+}
 
-  return found
+
+// The chosen set's exchange in the feature's options, where the model's hold
+// the primary's. A key an option of its own carries goes to that option's
+// path. Copies: the config is the one every client starts from.
+@Suppress("UNCHECKED_CAST")
+private fun setExchange(config: Map<String, Any?>, cfgopts: MutableMap<String, Any?>,
+  set: Map<String, Any?>): Pair<Map<String, Any?>, MutableMap<String, Any?>> {
+  val exchange = Option.setSchemes(set).firstNotNullOfOrNull { Helpers.toMapAny(it["exchange"]) }
+  val feature = Helpers.toMapAny(config["feature"])
+  val secrets = Helpers.toMapAny(feature?.get("secrets"))
+  val fopts = Helpers.toMapAny(secrets?.get("options"))
+  if (exchange == null || feature == null || secrets == null || fopts == null) {
+    return config to cfgopts
+  }
+  val block = Option.featurePath("secrets", "exchange")
+  val own = linkedMapOf<String, Any?>()
+  var placed = cfgopts
+  for ((key, value) in exchange) {
+    val at = Option.featurePath("secrets", "exchange.$key")
+    if ("$block.$key" == at) {
+      own[key] = Struct.clone(value)
+    } else {
+      if (placed === cfgopts) {
+        placed = Struct.clone(cfgopts) as MutableMap<String, Any?>
+      }
+      place(placed, at, Struct.clone(value))
+    }
+  }
+  val options = LinkedHashMap(fopts)
+  options["exchange"] = overlay(Struct.clone(fopts["exchange"] ?: linkedMapOf<String, Any?>()), own)
+  val withsecrets = LinkedHashMap(secrets).also { it["options"] = options }
+  val withfeature = LinkedHashMap(feature).also { it["secrets"] = withsecrets }
+  return LinkedHashMap(config).also { it["feature"] = withfeature } to placed
 }
 
 

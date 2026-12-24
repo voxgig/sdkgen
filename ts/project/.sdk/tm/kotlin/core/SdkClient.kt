@@ -27,6 +27,9 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
   // Signs a redirect hop the transport follows; set by a signing feature.
   var signer: ((Context, String, MutableMap<String, Any?>) -> MutableMap<String, Any?>)? = null
 
+  // What the secrets feature resolved for a record, by the option's id; set by its init.
+  var secrets: ((String) -> String)? = null
+
   protected val util: Utility = Utility()
   private val options: MutableMap<String, Any?>
   protected val rootctx: Context

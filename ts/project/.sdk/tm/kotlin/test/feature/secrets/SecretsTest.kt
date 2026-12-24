@@ -39,6 +39,7 @@ package KOTLINPACKAGE.sdktest
 // answers when the option does not - is identical either way.
 
 import java.lang.reflect.Method
+import java.net.URI
 import java.net.URLDecoder
 import java.util.Base64
 import java.util.concurrent.CountDownLatch
@@ -46,10 +47,12 @@ import java.util.concurrent.TimeUnit
 import java.util.function.BiFunction
 import java.util.function.Supplier
 
+import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.fail
 import org.junit.jupiter.api.Assumptions
@@ -61,6 +64,7 @@ import KOTLINPACKAGE.core.Config
 import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.core.ProjectNameSDK
 import KOTLINPACKAGE.core.SdkEntity
+import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.feature.SecretsFeature
 import KOTLINPACKAGE.feature.secrets.sekreto.Provider
 import KOTLINPACKAGE.feature.secrets.sekreto.ProviderSpec
@@ -84,6 +88,8 @@ class SecretsTest {
     val values: String = "",
     val ctype: String = "",
     val authz: String = "",
+    // The headers as sent, by lower-cased name.
+    val headers: Map<String, String> = mapOf(),
   )
 
   class Wire {
@@ -128,7 +134,8 @@ class SecretsTest {
         val auth = placed(url, named)
         recorded.add(Call(url, auth ?: "", null != auth, if (body is String) body else "", fetchdef["redirect"],
           values.joinToString("\n"), named?.get("content-type") as? String ?: "",
-          named?.get("authorization") as? String ?: ""))
+          named?.get("authorization") as? String ?: "",
+          named?.entries?.associate { it.key.toString().lowercase() to (it.value?.toString() ?: "") } ?: mapOf()))
 
         if (url.endsWith("/$tokenpath")) {
           if (issued >= tokenok) {
@@ -173,12 +180,32 @@ class SecretsTest {
   // Support.
 
   companion object {
+    // What the set tests found, printed once every one has run, skipped or
+    // not, in an SDK where they run at all: one that declares auth and places a key.
+    private val setsSeen = IntArray(7)
+
+    @AfterAll
+    @JvmStatic
+    fun setsSummary() {
+      val declared = RunnerSupport.atHome(Helpers.toMapAny(Config.sharedConfig()["options"]) ?: linkedMapOf())
+        .containsKey("auth")
+      if (!declared || null == RunnerSupport.keyed(null)) {
+        return
+      }
+      val n = setsSeen
+      println("secrets: sets asked the chain for ${n[0]} record(s) of ${n[1]} set(s) of several " +
+        "schemes, ${n[2]} Basic set(s) and ${n[3]} signing set(s), and spent the caller's token first " +
+        "in ${n[4]} client set(s)")
+      println("secrets: refresh sets asked the chain for the refresh token by its own id in ${n[5]} " +
+        "set(s), and by the credential's name where that held none in ${n[6]}")
+    }
+
     const val BASE = "http://secrets.test/api"
 
     // The scheme a default client places its credential with. Its credential
     // slot names the option, and the secret the chain is asked for.
     val SCHEME: Map<String, Any?>? by lazy {
-      Option.authScheme(ProjectNameSDK.testSDK(null, RunnerSupport.atPath(keyed(null))).getRootCtx())
+      RunnerSupport.schemeOf(keyed(null)) as Map<String, Any?>?
     }
 
     val KEY: String by lazy { Option.slotId(SCHEME) ?: "apikey" }
@@ -344,14 +371,15 @@ class SecretsTest {
     return build(true)
   }
 
-  // A LIVE client carrying the secrets feature, wired to the recorder.
-  private fun secretsClient(w: Wire, sdkopts: MutableMap<String, Any?>): ProjectNameSDK {
+  // A LIVE client carrying the secrets feature, wired to the recorder, and
+  // pinned to a scheme placing a key unless it names its own set.
+  private fun secretsClient(w: Wire, sdkopts: MutableMap<String, Any?>, keyed: Boolean = true): ProjectNameSDK {
     val opts = map(
       "base" to BASE,
       "system" to map("fetch" to w.fetch),
     )
     opts.putAll(sdkopts)
-    val pinned = keyed(opts)
+    val pinned = if (keyed) keyed(opts) else opts
 
     return withSecrets { extend ->
       val use = LinkedHashMap(pinned)
@@ -565,14 +593,13 @@ class SecretsTest {
     val client = secretsClient(w, map(
       "feature" to chainOpts(TestProvider({ name ->
         synchronized(asked) { asked.add(name) }
-        "CUSTOM01"
+        if (KEY == name) "CUSTOM01" else null
       })),
     ))
 
     driveEntityOp(client, w)
     credentialIs(w.api()[0].auth, "CUSTOM01")
-    assertTrue(asked.contains(KEY),
-      "the custom provider was asked $asked, want it to include $KEY")
+    assertEquals(RunnerSupport.slotIds(SCHEME), synchronized(asked) { asked.toList() })
   }
 
   @Test
@@ -637,8 +664,8 @@ class SecretsTest {
     var calls = 0
     val w = Wire()
     val client = secretsClient(w, map(
-      "feature" to chainOpts(TestProvider({ _ ->
-        synchronized(this) {
+      "feature" to chainOpts(TestProvider({ name ->
+        if (KEY != name) null else synchronized(this) {
           calls++
           if (present) "LATEKEY01" else null
         }
@@ -670,9 +697,11 @@ class SecretsTest {
     var calls = 0
     val w = Wire()
     val client = secretsClient(w, map(
-      "feature" to chainOpts(TestProvider({ _ ->
-        synchronized(this) { calls++ }
-        "STABLEKEY01"
+      "feature" to chainOpts(TestProvider({ name ->
+        if (KEY != name) null else {
+          synchronized(this) { calls++ }
+          "STABLEKEY01"
+        }
       }, "counting:test")),
     ))
 
@@ -1006,12 +1035,12 @@ class SecretsTest {
     var calls = 0
     val w = Wire()
     val client = secretsClient(w, map(
-      "feature" to chainOpts(TestProvider({ _ ->
+      "feature" to chainOpts(TestProvider({ name ->
         val n = synchronized(this) { ++calls }
         if (1 == n) {
           throw RuntimeException("vault unreachable")
         }
-        "RECOVERED01"
+        if (KEY == name) "RECOVERED01" else null
       }, "flaky:test")),
     ))
 
@@ -1031,7 +1060,7 @@ class SecretsTest {
     val w = Wire()
     val client = secretsClient(w, map(
       "feature" to chainOpts(
-        TestProvider({ _ -> if (synchronized(this) { have }) "REVOCABLE01" else null },
+        TestProvider({ name -> if (KEY == name && synchronized(this) { have }) "REVOCABLE01" else null },
           "revocable:test"),
         map("cache" to false)),
     ))
@@ -1059,7 +1088,7 @@ class SecretsTest {
 
     val client = secretsClient(w, map(
       "feature" to chainOpts(
-        TestProvider({ _ ->
+        TestProvider({ name ->
           val m = synchronized(this) { mode }
           if ("fail" == m) {
             throw RuntimeException("vault unreachable")
@@ -1067,7 +1096,7 @@ class SecretsTest {
           if ("slow" == m) {
             release.await(5, TimeUnit.SECONDS)
           }
-          "FRESH01"
+          if (KEY == name) "FRESH01" else null
         }, "gate:test"),
         map("cache" to false)),
     ))
@@ -1164,7 +1193,8 @@ class SecretsTest {
     // that literal value, not as malformed JSON.
     val tricky = "re\"fresh\\to\nken"
     val w = Wire()
-    val client = exchangeClient(w, "", null, map("refresh" to tricky))
+    // Pinned, since a scheme holding `refresh` buys where its definition says.
+    val client = exchangeClient(w, "", map("url" to "$BASE/auth/token"), map("refresh" to tricky))
 
     client.direct(map("path" to "/thing"))
 
@@ -1176,7 +1206,8 @@ class SecretsTest {
   @Test
   fun anExplicitRefreshWinsOverTheChain() {
     val w = Wire()
-    val client = exchangeClient(w, "FROMCHAIN", null, map("refresh" to "EXPLICIT01"))
+    // Pinned, since a scheme holding `refresh` buys where its definition says.
+    val client = exchangeClient(w, "FROMCHAIN", map("url" to "$BASE/auth/token"), map("refresh" to "EXPLICIT01"))
 
     client.direct(map("path" to "/thing"))
     assertEquals("EXPLICIT01", bodyField(w.token()[0].body, "refresh_token"))
@@ -1688,7 +1719,8 @@ class SecretsTest {
 
   private fun redirectClient(o: Origins, exchange: Map<String, Any?> = mapOf()): ProjectNameSDK =
     withSecrets { extend ->
-      val x = map("active" to true)
+      // Pinned, since a scheme holding `refresh` buys where its definition says.
+      val x = map("active" to true, "url" to o.base + "/auth/token")
       x.putAll(exchange)
       val opts = map(
         "base" to o.base,
@@ -1906,5 +1938,230 @@ class SecretsTest {
 
     println("secrets: 401 bare with a resolved credential: " + seen[0] +
       ", after a purchase: " + seen[1] + ", with none: " + seen[2])
+  }
+
+  // -------------------------------------------------------------------
+  // The sets of schemes this SDK chooses between: the chain is asked for each
+  // record of the chosen set by the record's id.
+
+  // What a request carries under one scheme of a set, where that scheme places it.
+  private fun carried(call: Call, scheme: Map<String, Any?>): String? {
+    val auth = scheme["auth"] as? Map<*, *>
+    val where = auth?.get("in") as? String ?: "header"
+    val name = auth?.get("name") as? String ?: "Authorization"
+    val found = mutableListOf<String>()
+    if ("query" == where) {
+      val at = call.url.indexOf('?')
+      for (pair in if (at < 0) listOf() else call.url.substring(at + 1).split("&")) {
+        if (name == URLDecoder.decode(pair.substringBefore("="), Charsets.UTF_8)) {
+          found.add(URLDecoder.decode(pair.substringAfter("=", ""), Charsets.UTF_8))
+        }
+      }
+    } else if ("cookie" == where) {
+      for (piece in (call.headers["cookie"] ?: "").split(";")) {
+        val cookie = piece.trim()
+        if (name == cookie.substringBefore("=")) found.add(cookie.substringAfter("=", ""))
+      }
+    } else {
+      call.headers[name.lowercase()]?.let { found.add(it) }
+    }
+    return if (found.isEmpty()) null else found.joinToString(", ")
+  }
+
+  private fun formed(scheme: Map<String, Any?>, value: String): String {
+    val auth = scheme["auth"] as? Map<*, *>
+    val prefix = if ("header" == (auth?.get("in") ?: "header")) auth?.get("prefix") as? String ?: "" else ""
+    return if ("" == prefix) value else "$prefix $value"
+  }
+
+  // A store holding each of these records, under the name the chain asks for it by.
+  private fun memory(entries: List<Pair<String, String>>): MutableMap<String, Any?> =
+    map("kind" to "memory", "values" to entries.associate { envkey(it.first) to it.second })
+
+  // Options holding each of these records, at its option's path.
+  private fun holding(entries: List<Pair<String, String>>): MutableMap<String, Any?> {
+    val opts = map()
+    for ((id, value) in entries) RunnerSupport.place(opts, Option.OPTION.getValue(id).path, value)
+    return opts
+  }
+
+  private fun slotOf(scheme: Map<String, Any?>, key: String): String =
+    (scheme["slot"] as? Map<*, *>)?.get(key) as String
+
+  // The path of the endpoint a scheme's declared exchange buys at.
+  private fun tokenPath(scheme: Map<String, Any?>): String =
+    ((scheme["exchange"] as? Map<*, *>)?.get("url") as? String)?.let { URI(it).path.trimStart('/') } ?: "auth/token"
+
+  private fun allow(): MutableMap<String, Any?> = map("op" to listOf("direct", "graphql"))
+
+  // A set of one scheme of this kind, where there is one.
+  private fun alone(kind: String): Map<String, Any?>? =
+    RunnerSupport.sets().firstOrNull { kind == Option.setSchemes(it).singleOrNull()?.get("kind") }
+
+  @Test
+  fun eachRecordOfASetOfSeveralSchemesIsAskedOfTheChainByItsOwnId() {
+    val set = RunnerSupport.sets().firstOrNull { s ->
+      Option.setSchemes(s).let { 1 < it.size && it.all { x -> x["kind"] in listOf("apikey", "bearer") } }
+    }
+    Assumptions.assumeTrue(null != set, "no set of this SDK sends several schemes that each place a key")
+    val ids = RunnerSupport.setIds(set)
+    val w = Wire()
+    val client = secretsClient(w, map("auth" to map("scheme" to set!!["name"]), "allow" to allow(),
+      "feature" to chainOpts(memory(ids.mapIndexed { i, id -> id to "CHAINED0$i" }))), false)
+
+    val res = client.direct(map("path" to "/thing"))
+
+    assertEquals(true, res["ok"], "direct refused: " + res["err"])
+    for (scheme in Option.setSchemes(set)) {
+      val id = RunnerSupport.slotIds(scheme)[0]
+      assertEquals(formed(scheme, "CHAINED0" + ids.indexOf(id)), carried(w.api()[0], scheme),
+        scheme["name"].toString())
+    }
+    setsSeen[0] += ids.size
+    setsSeen[1]++
+  }
+
+  @Test
+  fun featureSecretsNameIsRefusedWhereTheChosenSetAsksForSeveralRecords() {
+    val set = RunnerSupport.sets().firstOrNull { 1 < Option.setSchemes(it).size }
+    Assumptions.assumeTrue(null != set, "every set of this SDK holds one scheme")
+    val err = assertThrows(SdkError::class.java) {
+      ProjectNameSDK.testSDK(null, RunnerSupport.atPath(map("auth" to map("scheme" to set!!["name"]),
+        "feature" to chainOpts(memory(listOf()), map("name" to "zzname")))))
+    }
+    assertEquals("secrets_name", err.code, err.msg)
+    assertTrue(err.msg.contains("'" + set!!["name"] + "'"), err.msg)
+  }
+
+  @Test
+  fun aBasicSetAsksTheChainForItsUserAndItsPasswordByTheirIds() {
+    val set = alone("basic")
+    Assumptions.assumeTrue(null != set, "no set of this SDK sends HTTP Basic alone")
+    val scheme = Option.setSchemes(set)[0]
+    val (user, pass) = RunnerSupport.slotIds(scheme)
+    val w = Wire()
+    val client = secretsClient(w, map("auth" to map("scheme" to set!!["name"]), "allow" to allow(),
+      "feature" to chainOpts(memory(listOf(user to "CHAINUSER01", pass to "CHAINPASS01")))), false)
+
+    val res = client.direct(map("path" to "/thing"))
+
+    assertEquals(true, res["ok"], "direct refused: " + res["err"])
+    assertEquals(formed(scheme, Base64.getEncoder().encodeToString("CHAINUSER01:CHAINPASS01".toByteArray())),
+      carried(w.api()[0], scheme))
+    setsSeen[0] += 2
+    setsSeen[2]++
+  }
+
+  @Test
+  fun theSignerAsksTheChainForItsKeyByEachRecordsId() {
+    val set = alone("hmac")
+    Assumptions.assumeTrue(null != set && null != Helpers.toMapAny(Config.sharedConfig()["feature"])?.get("hmac"),
+      "no set of this SDK signs alone with the hmac feature generated")
+    val scheme = Option.setSchemes(set)[0]
+    val (id, secret) = RunnerSupport.slotIds(scheme)
+    val header = ((scheme["hmac"] as? Map<*, *>)?.get("header") as? String ?: "authorization").lowercase()
+    val signedBy = { opts: MutableMap<String, Any?> ->
+      val sent = mutableListOf<Map<String, String>>()
+      val fetch = BiFunction<String, MutableMap<String, Any?>, Any?> { _, fetchdef ->
+        synchronized(sent) {
+          sent.add((fetchdef["headers"] as? Map<*, *>)?.entries
+            ?.associate { it.key.toString().lowercase() to it.value.toString() } ?: mapOf())
+        }
+        map("status" to 200, "statusText" to "OK",
+          "headers" to map("content-type" to "application/json"), "json" to Supplier<Any?> { map() })
+      }
+      val feature = LinkedHashMap(Helpers.toMapAny(opts["feature"]) ?: mapOf())
+      feature["hmac"] = map("active" to true)
+      if (null != Helpers.toMapAny(Config.sharedConfig()["feature"])?.get("test")) {
+        feature["test"] = map("active" to false)
+      }
+      val all = LinkedHashMap(opts)
+      all.putAll(map("test" to map("active" to true), "base" to "http://sign.test",
+        "path" to map("prefix" to "", "suffix" to ""), "auth" to map("scheme" to set!!["name"]),
+        "allow" to allow(), "system" to map("fetch" to fetch, "now" to 1664932648L, "nonce" to "n0"),
+        "feature" to feature))
+      ProjectNameSDK(RunnerSupport.atPath(all)).direct(map("method" to "GET", "path" to "/thing"))
+      synchronized(sent) { sent.firstOrNull()?.get(header) }
+    }
+
+    val given = signedBy(holding(listOf(id to "SIGNID01", secret to "SIGNSECRET01")))
+    val chained = signedBy(map("feature" to chainOpts(memory(listOf(id to "SIGNID01", secret to "SIGNSECRET01")))))
+    assertTrue(null != given && "" != given, "the signer signed nothing with its key given")
+    assertEquals(given, chained)
+    setsSeen[0] += 2
+    setsSeen[3]++
+  }
+
+  @Test
+  fun aClientSchemeSpendsTheCallersTokenFirstThenBuysWithItsDeclaredExchange() {
+    val set = RunnerSupport.sets().firstOrNull { s ->
+      Option.setSchemes(s).singleOrNull()?.let { "client" == it["kind"] && null != it["exchange"] } == true
+    }
+    Assumptions.assumeTrue(null != set,
+      "no set of this SDK sends a client credentials scheme with a declared exchange")
+    val scheme = Option.setSchemes(set)[0]
+    val url = (scheme["exchange"] as Map<*, *>)["url"] as? String
+    val w = Wire()
+    w.apistatus = listOf(401, 200)
+    w.tokenpath = tokenPath(scheme)
+    val opts = holding(listOf(slotOf(scheme, "token") to "CALLER01", slotOf(scheme, "id") to "CLIENT01",
+      slotOf(scheme, "secret") to "SECRET01"))
+    opts.putAll(map("auth" to map("scheme" to set!!["name"]), "allow" to allow(),
+      "feature" to map("secrets" to map("active" to true, "providers" to mutableListOf<Any?>(),
+        "exchange" to map("active" to true)))))
+    val client = secretsClient(w, opts, false)
+
+    val res = client.direct(map("path" to "/thing"))
+
+    assertEquals(true, res["ok"], "direct refused: " + res["err"])
+    val api = w.api()
+    assertEquals(2, api.size, "expected the refused request and its retry: " + w.wire())
+    assertEquals(formed(scheme, "CALLER01"), carried(api[0], scheme))
+    assertEquals(formed(scheme, "ACCESS01"), carried(api[1], scheme))
+    val bought = w.token()
+    assertEquals(1, bought.size, "expected one purchase, on the refusal")
+    if (null != url) assertEquals(url, bought[0].url)
+    assertTrue(bought[0].body.startsWith("grant_type=client_credentials"), bought[0].body)
+    assertEquals("Basic " + Base64.getEncoder().encodeToString("CLIENT01:SECRET01".toByteArray()),
+      bought[0].authz)
+    setsSeen[4]++
+  }
+
+  @Test
+  fun aRefreshSchemeAsksTheChainForItsRefreshTokenByThatRecordsId() {
+    val set = RunnerSupport.sets().firstOrNull { s ->
+      Option.setSchemes(s).singleOrNull()?.let {
+        "refresh" == it["kind"] && null != it["exchange"] && (it["slot"] as? Map<*, *>)?.get("refresh") is String
+      } == true
+    }
+    Assumptions.assumeTrue(null != set, "no set of this SDK sends a refresh scheme with a declared exchange")
+    val scheme = Option.setSchemes(set)[0]
+    val field = (scheme["exchange"] as Map<*, *>)["request"] as? String ?: "refresh_token"
+    val token = slotOf(scheme, "token")
+    val renew = slotOf(scheme, "refresh")
+    val bought = { chain: List<Pair<String, String>> ->
+      val w = Wire()
+      w.apistatus = listOf(401, 200)
+      w.tokenpath = tokenPath(scheme)
+      val opts = holding(listOf(token to "CALLER01"))
+      opts.putAll(map("auth" to map("scheme" to set!!["name"]), "allow" to allow(),
+        "feature" to chainOpts(memory(chain), map("exchange" to map("active" to true)))))
+      val res = secretsClient(w, opts, false).direct(map("path" to "/thing"))
+      assertEquals(true, res["ok"], "direct refused: " + res["err"])
+      val api = w.api()
+      assertEquals(2, api.size, "expected the refused request and its retry: " + w.wire())
+      assertEquals(formed(scheme, "CALLER01"), carried(api[0], scheme))
+      assertEquals(formed(scheme, "ACCESS01"), carried(api[1], scheme))
+      assertEquals(1, w.token().size, "expected one purchase, on the refusal")
+      bodyField(w.token()[0].body, field)
+    }
+
+    assertEquals("CHAINREFRESH01", bought(listOf(renew to "CHAINREFRESH01", token to "WRONGREFRESH01")))
+    setsSeen[5]++
+
+    // Where the chain holds it under the credential's name alone, as 5.1.0
+    // asked for it, the exchange still finds it.
+    assertEquals("OLDREFRESH01", bought(listOf(token to "OLDREFRESH01")))
+    setsSeen[6]++
   }
 }
