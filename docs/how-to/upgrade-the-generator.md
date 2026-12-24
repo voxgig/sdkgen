@@ -5782,6 +5782,10 @@ token with a refresh token asks the chain for it by the id of its own
 `refresh` option, then, where the chain holds nothing under that id, by the
 name 5.3.0 asked: the name of the credential.
 
+A set whose schemes all sign has no scheme to send a bought token, so with
+the exchange on, its client buys none, where 5.3.0 bought one, and each
+request goes out as the `hmac` feature signs it.
+
 ### Expect no credential from a set the generator cannot send
 
 The fact pass drops a set that holds two schemes which each buy a token,
