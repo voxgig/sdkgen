@@ -2,7 +2,7 @@
 //
 // The contract under test: the credential OPTION keeps its exact meaning
 // and always wins, because SecretsFeature places it FIRST in the provider
-// chain (a `memory` store named `options`) — explicit-beats-lookup falls
+// chain (a provider named `options`) — explicit-beats-lookup falls
 // out of sekreto's first-hit rule rather than from special-case logic.
 // With the feature inactive nothing changes at all. With it active and the
 // option unset, the chain (env, dotenv, a custom provider, a vault)
