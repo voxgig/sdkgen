@@ -155,8 +155,9 @@ class SecretsFeature extends BaseFeature {
     this._refreshname = 'string' !== typeof refreshid ? this._secretname :
       this._lone && null != named ? named : refreshid
 
+    // A set with no scheme to place a bought token buys none.
     const xopts = (fopts as any).exchange
-    this._exchange = (null != xopts && true === xopts.active) ? {
+    this._exchange = (null != target && null != xopts && true === xopts.active) ? {
       grant: GRANT_CLIENT === xopts.grant ? GRANT_CLIENT : 'refresh_token',
       path: 'string' === typeof xopts.path ? xopts.path : 'auth/token',
       url: 'string' === typeof xopts.url ? xopts.url : '',

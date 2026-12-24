@@ -223,8 +223,9 @@ class SecretsFeature extends BaseFeature {
 
     // Exchange config, normalised once. Null when off, so every later
     // decision is a null check rather than a repeated `true === ...active`.
+    // A set with no scheme to place a bought token buys none.
     const xopts = fopts.exchange
-    this._exchange = (null != xopts && true === xopts.active) ? {
+    this._exchange = (null != target && null != xopts && true === xopts.active) ? {
       grant: GRANT_CLIENT === xopts.grant ? GRANT_CLIENT : 'refresh_token',
       path: 'string' === typeof xopts.path ? xopts.path : 'auth/token',
       url: 'string' === typeof xopts.url ? xopts.url : '',

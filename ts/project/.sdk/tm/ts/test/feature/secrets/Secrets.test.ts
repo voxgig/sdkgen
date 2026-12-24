@@ -1850,8 +1850,16 @@ describe('secrets sets', { skip: NOAUTH || KEYLESS }, () => {
     process.env[envOf(secret)] = 'SIGNSECRET01'
     try {
       const chained = await signedBy(envchain())
+      // With the exchange on, the set has no scheme to place a bought token:
+      // it buys none, and its request goes out signed as before.
+      const exchanged = await signedBy({
+        ...holding([[id, 'SIGNID01'], [secret, 'SIGNSECRET01']]),
+        refresh: 'REFRESH01',
+        feature: { secrets: { active: true, exchange: { active: true } } },
+      })
       assert.ok('string' === typeof given && '' !== given, 'the signer signed nothing with its key given')
       assert.equal(chained, given)
+      assert.equal(exchanged, given, 'with the exchange on, the signing set did not sign as without it')
       seen.records += 2
       seen.signing++
     }
