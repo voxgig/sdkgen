@@ -580,20 +580,23 @@ def _named_set(ctx: ProjectNameContext, cleanctx: _CleanCtx, sets: list[dict[str
 
 
 # The chosen set's exchange in the feature's options, where the model's hold
-# the primary's. A key an option of its own carries goes to that option's path.
+# the primary's. A key bound to an option of its own goes to that option.
 def _set_exchange(config: dict[str, Any], cfgopts: dict[str, Any],
                   authset: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    exchange = next((s["exchange"] for s in authset.get("scheme") or []
-                     if isinstance(s.get("exchange"), dict)), None)
+    scheme = next((s for s in authset.get("scheme") or []
+                   if isinstance(s.get("exchange"), dict)), None)
     secrets = vs.getprop(config.get("feature"), "secrets")
     fopts = vs.getprop(secrets, "options")
-    if exchange is None or not isinstance(fopts, dict):
+    if scheme is None or not isinstance(fopts, dict):
         return config, cfgopts
+    exchange = scheme["exchange"]
     block = feature_path("secrets", "exchange")
     own: dict[str, Any] = {}
     placed = cfgopts
     for key, val in exchange.items():
-        at = feature_path("secrets", "exchange." + key)
+        bound = vs.getprop(scheme.get("slot"), "scope") if "scope" == key else None
+        at = _option_path(bound) if isinstance(bound, str) else \
+            feature_path("secrets", "exchange." + key)
         if block + "." + key == at:
             own[key] = vs.clone(val)
         else:

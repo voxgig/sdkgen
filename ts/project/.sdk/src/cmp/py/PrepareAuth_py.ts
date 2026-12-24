@@ -260,7 +260,7 @@ def prepare_auth_util(ctx: ${spec.Name}Context) -> tuple[${spec.Name}Spec | None
     first = vs.getprop(sets[0], "scheme") if isinstance(sets, list) and sets else None
     for scheme in (first if isinstance(first, list) else []) + schemes:
         for where, name in _names(ctx, scheme, lone and any(scheme is s for s in schemes)):
-            if name not in own:
+            if not ("header" == where and name in own):
                 _place(ctx, where, name, None)
 
     carried = ${header ? '_carried_headers(ctx)' : '[]'}

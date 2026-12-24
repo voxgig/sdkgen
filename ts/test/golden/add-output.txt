@@ -1648,7 +1648,7 @@ src/cmp/php/Language_php.ts dafa1acc4592
 src/cmp/php/MainEntity_php.ts f27183c0b6ce
 src/cmp/php/Main_php.ts 47a8de7f58af
 src/cmp/php/Package_php.ts 8eb0037c3e3e
-src/cmp/php/PrepareAuth_php.ts 1c67189ebeda
+src/cmp/php/PrepareAuth_php.ts 4776d21aec7b
 src/cmp/php/ReadmeEntity_php.ts c512066a9acf
 src/cmp/php/ReadmeExamplesTest_php.ts db8bd4d41b12
 src/cmp/php/ReadmeExplanation_php.ts 7fe26ca80832
@@ -1704,7 +1704,7 @@ tm/php/test/Omni.php d7f82c29bdf2
 tm/php/test/OmniSmokeTest.php cad939a73897
 tm/php/test/PipelineTest.php ee3d2ac29730
 tm/php/test/PrimaryUtilityTest.php 24bdbea08e14
-tm/php/test/Runner.php 022906cdfb62
+tm/php/test/Runner.php 8d2cc54b9606
 tm/php/test/StructUtilityTest.php cc1147675c82
 tm/php/test/TransferTest.php 852e251b4084
 tm/php/test/sdk-test-control.json 0ef7278caec2
@@ -1721,7 +1721,7 @@ tm/php/utility/Graphql.php d5b9f6cc8b3b
 tm/php/utility/MakeContext.php f1de1402ecad
 tm/php/utility/MakeError.php 2bb4e7ce83ff
 tm/php/utility/MakeFetchDef.php 465f9e48a5d5
-tm/php/utility/MakeOptions.php 64cf01016b7d
+tm/php/utility/MakeOptions.php e848225d35fd
 tm/php/utility/MakePoint.php d6f822dfc4dc
 tm/php/utility/MakeRequest.php a333a36010d4
 tm/php/utility/MakeResponse.php df7020149617
@@ -1767,7 +1767,7 @@ src/cmp/py/Language_py.ts 836897f34795
 src/cmp/py/MainEntity_py.ts 853d7533f8fb
 src/cmp/py/Main_py.ts 602b45e1494d
 src/cmp/py/Package_py.ts 9e33965159f7
-src/cmp/py/PrepareAuth_py.ts 16a7b64ef4d4
+src/cmp/py/PrepareAuth_py.ts bc3611bea1ab
 src/cmp/py/ReadmeEntity_py.ts 7efe3c42f2a7
 src/cmp/py/ReadmeExamplesTest_py.ts 3a0eb9ec94c2
 src/cmp/py/ReadmeExplanation_py.ts 96d01b6f00b7
@@ -1831,7 +1831,7 @@ tm/py/pkg/utility/graphql.py db6ad0f162f0
 tm/py/pkg/utility/make_context.py 05aa638d104a
 tm/py/pkg/utility/make_error.py 4b1382bc6a50
 tm/py/pkg/utility/make_fetch_def.py 2fe6304a1d2d
-tm/py/pkg/utility/make_options.py 873cbef88ba7
+tm/py/pkg/utility/make_options.py 73f4fb22a0e8
 tm/py/pkg/utility/make_point.py 2ce5700ded6c
 tm/py/pkg/utility/make_request.py 8d81f448f806
 tm/py/pkg/utility/make_response.py 6fc497b9fa5c
@@ -1865,7 +1865,7 @@ tm/py/test/__init__.py e3b0c44298fc
 tm/py/test/feature/__init__.py e3b0c44298fc
 tm/py/test/feature_harness.py e82ecab65f2e
 tm/py/test/omni.py 831a35447076
-tm/py/test/runner.py 70d71b81a9d5
+tm/py/test/runner.py 2ef9e8acfe73
 tm/py/test/sdk-test-control.json ea9bf9046c8a
 tm/py/test/test_codec.py ea5c637b452c
 tm/py/test/test_concurrency.py 226b4866aba1
@@ -1923,7 +1923,7 @@ src/cmp/rb/Language_rb.ts ba9b208c18ba
 src/cmp/rb/MainEntity_rb.ts 42355612ed0e
 src/cmp/rb/Main_rb.ts b3debc78ff56
 src/cmp/rb/Package_rb.ts 3450cd25f1fc
-src/cmp/rb/PrepareAuth_rb.ts e2791601ce6e
+src/cmp/rb/PrepareAuth_rb.ts 815738fcb083
 src/cmp/rb/ReadmeEntity_rb.ts 57d0d0e8fd5d
 src/cmp/rb/ReadmeExamplesTest_rb.ts 8e30d4b07f20
 src/cmp/rb/ReadmeExplanation_rb.ts 413dee3011ac
@@ -1981,7 +1981,7 @@ tm/rb/test/omni.rb 048321855200
 tm/rb/test/omni_smoke_test.rb b39afea20e26
 tm/rb/test/pipeline_test.rb 71c19658d4f2
 tm/rb/test/primary_utility_test.rb 8adad01ede0e
-tm/rb/test/runner.rb 09e8194240c5
+tm/rb/test/runner.rb 884db6eb205c
 tm/rb/test/sdk-test-control.json 9b96054952f6
 tm/rb/test/shared_config_test.rb 0d904c661fe8
 tm/rb/test/struct_utility_test.rb 2b65f68eeec0
@@ -2003,7 +2003,7 @@ tm/rb/utility/graphql.rb 8a405ca79083
 tm/rb/utility/make_context.rb 9efb6a492727
 tm/rb/utility/make_error.rb c6355085dd54
 tm/rb/utility/make_fetch_def.rb 9caa59df6080
-tm/rb/utility/make_options.rb cccc843acf67
+tm/rb/utility/make_options.rb 8266053cc7c2
 tm/rb/utility/make_point.rb bd3def3d5be3
 tm/rb/utility/make_request.rb 36e6a0488bc5
 tm/rb/utility/make_response.rb 76b03558312e

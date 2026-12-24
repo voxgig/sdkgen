@@ -10,7 +10,7 @@
 # credential given in code. This feature makes it ONE SOURCE among several
 # rather than the only one: when active, the apikey is resolved through a
 # sekreto chain in which the explicit option (when set) is the FIRST
-# provider - a `memory` store named 'options' - so an explicit value always
+# provider - a provider named 'options' - so an explicit value always
 # wins, by sekreto's own first-hit rule rather than by special-case logic.
 # When the option is unset, the remaining providers (env, dotenv, a vault)
 # are asked in order, and moving a credential from code to a vault becomes
@@ -64,6 +64,21 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
   # An env store holds these as CLIENT_ID and CLIENT_SECRET.
   CLIENT_ID = "client.id"
   CLIENT_SECRET = "client.secret"
+
+  # The values given in code, each under its record's own name.
+  class GivenProvider
+    def initialize(values)
+      @values = values
+    end
+
+    def lookup(name)
+      @values[name]
+    end
+
+    def describe
+      "options"
+    end
+  end
 
   # Renewed a minute early, as sekreto renews its own tokens, and never
   # within a second of the purchase. No expires_in sets no expiry.
@@ -247,7 +262,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     give = ->(name, value) {
       next unless value.is_a?(String) && !value.empty?
       _register(value)
-      values[VoxgigSekreto.envkey(name)] = value unless name.empty?
+      values[name] = value unless name.empty?
     }
     value = ->(id) { id.nil? ? nil : ProjectNameUtilities.option(ctx, ProjectNameUtilities::OPTION[id]) }
 
@@ -278,13 +293,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     begin
       specs = []
 
-      unless values.empty?
-        specs << {
-          "kind" => "memory",
-          "name" => "options",
-          "values" => values,
-        }
-      end
+      specs << GivenProvider.new(values) unless values.empty?
 
       providers = @options["providers"]
       specs.concat(providers) if providers.is_a?(Array)
@@ -443,16 +452,15 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     if !@exchange.nil? && GRANT_CLIENT == @exchange["grant"]
       @clientid = _secret(@clientnames[0])
       @clientsecret = _secret(@clientnames[1])
-      return _hold
+      return _hold && hit
     end
 
     if @exchange.nil?
       # An UNCACHED miss after an earlier hit is a revocation: the chain
       # now says no provider has the secret, so the resolved value must not
       # keep going out on the wire. (An explicit credential OPTION is never
-      # lost here - it seats FIRST in the chain as a memory provider, so
-      # the chain HITS while one is set and the miss branch is
-      # unreachable.)
+      # lost here - it seats FIRST in the chain, so the chain HITS while one
+      # is set and the miss branch is unreachable.)
       _setcred(@tokenid.nil? ? nil : @statelock.synchronize { @held[@tokenid] })
       return hit
     end
@@ -466,7 +474,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     # gets to say whether it does.
     @refresh = found
 
-    _hold
+    _hold && hit
   end
 
   def _secret(name)

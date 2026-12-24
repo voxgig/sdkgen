@@ -231,7 +231,7 @@ end
     first = sets.is_a?(Array) && !sets.empty? ? ${N}Struct.getprop(sets[0], "scheme") : nil
     ((first.is_a?(Array) ? first : []) + schemes).each do |scheme|
       auth_scheme_names(ctx, scheme, lone && schemes.any? { |s| s.equal?(scheme) }).each do |where, name|
-        auth_place(ctx, where, name, nil) unless own.include?(name)
+        auth_place(ctx, where, name, nil) unless "header" == where && own.include?(name)
       end
     end
 

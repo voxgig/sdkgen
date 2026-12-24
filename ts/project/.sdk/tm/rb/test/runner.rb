@@ -394,9 +394,14 @@ module ProjectNameTestRunner
     opts = {}
     ids.first(2).each_with_index do |id, i|
       val = i.zero? ? value : second
-      place(opts, id, val) unless val.nil?
+      place(opts, setting_path(id), val) unless val.nil?
     end
     opts
+  end
+
+  def self.setting_path(id)
+    entry = ProjectNameUtilities::OPTION[id] || {}
+    entry["home"] || entry["path"] || id
   end
 
   def self.kind(val)
