@@ -1435,6 +1435,148 @@ static void a_set_of_several_schemes_takes_no_auth_name_or_auth_prefix() {
   }
 }
 
+// What one request of a client of these options carried.
+static KeylessRequest sentWith(const Value& options) {
+  auto sent = std::make_shared<std::vector<KeylessRequest>>();
+  vs::Injector fetch = [sent](vs::Injection&, const Value& args, const std::string&, const Value&) -> Value {
+    KeylessRequest request{textOf(vs::getelem(args, Value(int64_t(0)))), {}};
+    Value headers = getp(vs::getelem(args, Value(int64_t(1))), "headers");
+    if (headers.is_map()) {
+      for (const auto& kv : *headers.as_map()) request.headers.push_back({lower(kv.first), textOf(kv.second)});
+    }
+    sent->push_back(request);
+    return fh::fhResponse(200, vmap(), vmap({{"content-type", Value("application/json")}}));
+  };
+  Value opts = Struct::clone(options);
+  sdktest::placeAt(opts, "base", Value(KEYLESS_BASE));
+  sdktest::placeAt(opts, "system.fetch", Value(fetch));
+  auto client = std::make_shared<ProjectNameSDK>(sdktest::atPath(opts));
+  Value res = client->direct(vmap({{"path", Value("/probe")}, {"method", Value("GET")}}));
+  ASSERT_TRUE(is_true(getp(res, "ok")), "the request failed: " + sdktest::vstr(res));
+  return sent->empty() ? KeylessRequest{} : sent->front();
+}
+
+static std::string pctDecode(const std::string& text) {
+  auto hex = [](char c) {
+    return '0' <= c && c <= '9' ? c - '0' : 'a' <= c && c <= 'f' ? c - 'a' + 10 :
+      'A' <= c && c <= 'F' ? c - 'A' + 10 : -1;
+  };
+  std::string out;
+  for (size_t i = 0; i < text.size(); i++) {
+    if ('%' == text[i] && i + 2 < text.size() && 0 <= hex(text[i + 1]) && 0 <= hex(text[i + 2])) {
+      out += static_cast<char>(hex(text[i + 1]) * 16 + hex(text[i + 2]));
+      i += 2;
+    } else {
+      out += text[i];
+    }
+  }
+  return out;
+}
+
+// What one request carries under a scheme, where that scheme places it, or undef.
+static Value carried(const KeylessRequest& wire, const Value& scheme) {
+  Value auth = getp(scheme, "auth");
+  std::string where = getp(auth, "in").is_string() ? getp(auth, "in").as_string() : "header";
+  std::string name = getp(auth, "name").is_string() ? getp(auth, "name").as_string() : "Authorization";
+  auto header = [&wire](const std::string& held) {
+    const std::string* value = nullptr;
+    for (const auto& kv : wire.headers) {
+      if (held == kv.first) value = &kv.second;
+    }
+    return value;
+  };
+  std::vector<std::string> found;
+  if ("query" == where) {
+    size_t at = wire.url.find('?');
+    std::string query = std::string::npos == at ? "" : wire.url.substr(at + 1);
+    for (size_t from = 0; std::string::npos != at && from <= query.size();) {
+      size_t end = std::min(query.find('&', from), query.size());
+      std::string pair = query.substr(from, end - from);
+      size_t eq = pair.find('=');
+      if (name == pctDecode(pair.substr(0, eq))) {
+        found.push_back(std::string::npos == eq ? "" : pctDecode(pair.substr(eq + 1)));
+      }
+      from = end + 1;
+    }
+  } else if ("cookie" == where) {
+    const std::string* given = header("cookie");
+    std::string cookie = nullptr == given ? "" : *given;
+    for (size_t from = 0; from <= cookie.size();) {
+      size_t end = std::min(cookie.find(';', from), cookie.size());
+      std::string piece = cookie.substr(from, end - from);
+      size_t a = piece.find_first_not_of(" \t\r\n");
+      piece = std::string::npos == a ? "" : piece.substr(a, piece.find_last_not_of(" \t\r\n") - a + 1);
+      size_t eq = piece.find('=');
+      if (name == piece.substr(0, eq)) found.push_back(std::string::npos == eq ? "" : piece.substr(eq + 1));
+      from = end + 1;
+    }
+  } else if (const std::string* value = header(lower(name))) {
+    found.push_back(*value);
+  }
+  if (found.empty()) return Value::undef();
+  std::string joined;
+  for (size_t i = 0; i < found.size(); i++) joined += (0 < i ? ", " : "") + found[i];
+  return Value(joined);
+}
+
+static std::string formed(const Value& scheme, const std::string& value) {
+  Value auth = getp(scheme, "auth");
+  Value in = getp(auth, "in");
+  Value prefix = getp(auth, "prefix");
+  std::string by = (!in.is_string() || "header" == in.as_string()) && prefix.is_string() ? prefix.as_string() : "";
+  return by.empty() ? value : by + " " + value;
+}
+
+// With no feature placing it, each scheme of a set of several sends its own
+// options where the API declares it, whether the set is named or chosen by
+// its values.
+static void a_set_of_several_schemes_places_each_credential_where_its_scheme_declares_it() {
+  int fails = sdktest::fails();
+  std::vector<Value> several;
+  for (const Value& set : sdktest::sets()) {
+    std::vector<Value> held = sdktest::setSchemes(set);
+    if (1 < held.size() &&
+        std::all_of(held.begin(), held.end(), [](const Value& s) { return sdktest::kinded(s, sdktest::PLACING); })) {
+      several.push_back(set);
+    }
+  }
+  if (several.empty()) {
+    std::cout << "sets: skipped, this SDK declares no set of several schemes that each place a credential\n";
+    return;
+  }
+  int count = 0;
+  for (const Value& set : several) {
+    std::vector<Value> held = sdktest::setSchemes(set);
+    std::vector<std::pair<std::string, std::string>> own;
+    for (size_t i = 0; i < held.size(); i++) {
+      own.push_back({"ZZSET" + std::to_string(i) + "A", "ZZSET" + std::to_string(i) + "B"});
+    }
+    Value keys = vmap();
+    for (size_t i = 0; i < held.size(); i++) {
+      bool basic = "basic" == textOf(getp(held[i], "kind"));
+      sdktest::withCredential(keys, own[i].first.c_str(), basic ? own[i].second.c_str() : nullptr, held[i]);
+    }
+    std::vector<Value> ways = {naming(Struct::clone(keys), nameOf(set))};
+    if (nameOf(set) == chosen(keys)) ways.push_back(keys);
+    for (const Value& options : ways) {
+      KeylessRequest wire = sentWith(quietly(options));
+      std::string shown = wire.url;
+      for (const auto& kv : wire.headers) shown += " " + kv.first + ": " + kv.second;
+      for (size_t i = 0; i < held.size(); i++) {
+        std::string value = "basic" == textOf(getp(held[i], "kind")) ?
+          util::cleanBase64(own[i].first + ":" + own[i].second) : own[i].first;
+        ASSERT_EQ_VAL(carried(wire, held[i]), Value(formed(held[i], value)),
+                      nameOf(set) + ": " + nameOf(held[i]) + ": " + shown);
+        count++;
+      }
+    }
+  }
+  if (fails == sdktest::fails()) {
+    std::cout << "sets: placed " << count << " credential(s) of " << several.size()
+              << " set(s) of several schemes, each where its scheme declares it\n";
+  }
+}
+
 // A set whose scheme needs a feature that is off, the signer or the secrets
 // feature that buys a token the caller does not hold, constructs where the
 // project does not require its credential, and an unauthorized answer names it.
@@ -1509,6 +1651,7 @@ int main() {
   T_RUN(with_no_set_named_the_first_whose_every_option_has_a_value);
   T_RUN(refuses_a_client_that_can_send_no_set_naming_each);
   T_RUN(a_set_of_several_schemes_takes_no_auth_name_or_auth_prefix);
+  T_RUN(a_set_of_several_schemes_places_each_credential_where_its_scheme_declares_it);
   T_RUN(a_401_names_the_feature_a_set_needs_that_is_off);
   return sdktest::summary("construction_test");
 }
