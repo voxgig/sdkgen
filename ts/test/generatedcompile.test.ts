@@ -3025,6 +3025,11 @@ abort("FAIL: a multi-segment envelope was not synthesised - #{n} of 3 records") 
       ' checks across ' + (ran as RegExpExecArray)[1] +
       ' cases - cases are exiting before they assert:\n' + tail(out))
 
+    // With auth on none may skip, but a set test whose set this SDK lacks,
+    // which says so by name.
+    deepStrictEqual(unsetSkips('c', out), [], 'c: secrets tests were SKIPPED with auth on:\n' +
+      tail(out))
+
     ok(/^secrets: 2 plugin definition\(s\) selected by the model$/m.test(out),
       'c: feature_plugins("secrets") did not answer the vault group\'s two definitions:\n' +
       tail(out))
@@ -3783,6 +3788,11 @@ func TestTypesProbe(t *testing.T) {
 
     ok(/^secrets: 2 plugin definition\(s\) selected by the model$/m.test(out),
       'cpp: featurePlugins("secrets") did not answer the vault group\'s two definitions:\n' +
+      tail(out))
+
+    // With auth on none may skip, but a set test whose set this SDK lacks,
+    // which says so by name.
+    deepStrictEqual(unsetSkips('cpp', out), [], 'cpp: secrets tests were SKIPPED with auth on:\n' +
       tail(out))
   })
 
@@ -5564,9 +5574,26 @@ const SET_MODELS: {
 // Why a set test of a secrets suite skips: this SDK has no such set.
 const SET_SKIP = /# SKIP (every set of this SDK holds one scheme|no set of this SDK [^\n]+)$/
 
+// The same reason, where a suite prints a skip line of its own.
+const SET_SKIP_REASON = /^(every set of this SDK holds one scheme|no set of this SDK .+)$/
+
+// The skip line a secrets suite prints of its own, its reason captured.
+const SECRETS_SKIP_LINE: Record<string, RegExp> = {
+  c: /^SKIP \[secrets\]: (.*)$/gm,
+  cpp: /^ {2}SKIP \[secrets\]: (.*)$/gm,
+  rust: /^SKIP secrets: (.*)$/gm,
+}
+
+// The skip lines a secrets suite printed that no set test of it explains.
+function unsetSkips(target: string, out: string): string[] {
+  const line = SECRETS_SKIP_LINE[target]
+  return null == line ? []
+    : [...out.matchAll(line)].filter((m) => !SET_SKIP_REASON.test(m[1])).map((m) => m[0])
+}
+
 // The targets whose clients choose a set. Each runs the corpus and keyless
 // construction steps of its credential-name lane, and the suite of its secrets lane.
-const SET_TARGETS = ['ts', 'js']
+const SET_TARGETS = ['ts', 'js', 'rust', 'c', 'cpp']
 
 describe('a client chooses, refuses and marks by the set of schemes it sends', () => {
 
@@ -10312,6 +10339,7 @@ const CREDNAME_LANES: CredNameLane[] = [
         cmd: () => cargoTest(['--test', 'primary_utility_test', 'primary_prepare_auth_basic',
           '--', '--nocapture']),
         ran: /test result: ok\. 1 passed; 0 failed/,
+        passed: /^prepareAuth: [1-9]\d* case\(s\) passed\r?$/m,
         public: /^SKIP prepareAuth: this SDK's config declares no auth, so it places no credential$/m,
       },
       {
@@ -10359,6 +10387,7 @@ const CREDNAME_LANES: CredNameLane[] = [
         ran: new RegExp('^PRIMARY CORPUS: 1 cases in 1 sections, 0 section\\(s\\) FAILED$|' +
           '^(?=[\\s\\S]*^PRIMARY CORPUS: 0 cases in 0 sections, 0 section\\(s\\) FAILED$)' +
           '(?=[\\s\\S]*^PRIMARY-SKIP prepareAuth - ' + UNRAW_REASON + '$)', 'm'),
+        passed: /^PRIMARY CORPUS: [1-9]\d* cases in [1-9]\d* sections, 0 section\(s\) FAILED$/m,
         public: /^PRIMARY-SKIP prepareAuth - this SDK's config declares no auth, so it places no credential$/m,
       },
       {
@@ -10403,6 +10432,7 @@ const CREDNAME_LANES: CredNameLane[] = [
         ran: new RegExp('^primary_utility_test: 1 tests, [1-9]\\d* checks, 0 failures$|' +
           '^(?=[\\s\\S]*^primary_utility_test: 1 tests, 0 checks, 0 failures$)' +
           '(?=[\\s\\S]*^ {2}SKIP \\[prepareAuth\\]: ' + UNRAW_REASON + '$)', 'm'),
+        passed: /^primary_utility_test: 1 tests, [1-9]\d* checks, 0 failures$/m,
         public: /^ {2}SKIP \[prepareAuth\]: this SDK's config declares no auth, so it places no credential$/m,
       },
       {
@@ -11227,7 +11257,7 @@ main: kit: flow: BasicScanFlow: {
 const CLEAN_STREAMED = ['js', 'ts']
 
 // The targets whose sweep puts a canary in every other credential record.
-const CLEAN_RECORDS = ['js', 'ts']
+const CLEAN_RECORDS = ['c', 'cpp', 'js', 'rust', 'ts']
 const CLEAN_RECORDS_LINE = /clean: (\d+) other credential record\(s\) carried a canary[^\n]*/
 
 // Two of the three also template the server URL on a variable the spec
@@ -13975,6 +14005,8 @@ describe('the secrets suite runs from a generated SDK', () => {
       refreshExpiry(lane.target, ran.out)
       exchangeUrl(lane.target, ran.out)
       refusalBare(lane.target, ran.out)
+      deepStrictEqual(unsetSkips(lane.target, ran.out), [], lane.target +
+        ': secrets tests were SKIPPED with auth on:\n' + tail(ran.out))
     })
   }
 
