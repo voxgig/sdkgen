@@ -510,12 +510,20 @@ pub fn at_home(opts: &Value) -> Value {
     moved(opts, &moves(false))
 }
 
-// The option ids a scheme binds, a key or user slot before a secret.
+// The option ids a set binds, a key or user slot before a secret.
 const SLOTS: [&str; 6] = ["key", "token", "user", "id", "pass", "secret"];
 
 /// The schemes this SDK declares, the primary first.
 pub fn schemes() -> Vec<Value> {
     match getp(&RUSTCRATE::make_config(), "schemes") {
+        Value::List(list) => list.borrow().clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// The sets of schemes this SDK chooses between, the first the default.
+pub fn sets() -> Vec<Value> {
+    match getp(&RUSTCRATE::make_config(), "sets") {
         Value::List(list) => list.borrow().clone(),
         _ => Vec::new(),
     }
@@ -538,12 +546,39 @@ pub fn slot_ids(scheme: &Value) -> Vec<String> {
     ids.into_iter().map(|(_, id)| id).collect()
 }
 
+/// A set's options, scheme by scheme; of a scheme that buys its token, the token.
+pub fn set_ids(set: &Value) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    if let Value::List(schemes) = getp(set, "scheme") {
+        for scheme in schemes.borrow().iter() {
+            let each = match get_str(scheme, "kind").as_deref() {
+                Some("client") | Some("refresh") => get_str(&getp(scheme, "slot"), "token").into_iter().collect(),
+                _ => slot_ids(scheme),
+            };
+            for id in each {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+        }
+    }
+    ids
+}
+
+/// The option ids the first set binds, a key or user slot before a secret.
+pub fn bound() -> Vec<String> {
+    match sets().first() {
+        Some(set) => set_ids(set),
+        None => slot_ids(&schemes().first().cloned().unwrap_or(Value::Noval)),
+    }
+}
+
 thread_local! {
     // Each option by its id, and each active one by each path it was set at. A
-    // former path several options list names the one the first scheme binds,
+    // former path several options list names the one the first set binds,
     // else the first.
     static BYNAME: Vec<(String, &'static OptionEntry)> = {
-        let bound = slot_ids(&schemes().first().cloned().unwrap_or(Value::Noval));
+        let bound = bound();
         let mut byname: Vec<(String, &'static OptionEntry)> =
             OPTION.iter().map(|entry| (entry.id.to_string(), entry)).collect();
         let mut ranked: Vec<&'static OptionEntry> = OPTION.iter().collect();
@@ -745,12 +780,12 @@ pub fn place(node: &Value, path: &str, value: Value, replace: bool) {
     setp(&node, last, value);
 }
 
-/// The options giving a scheme (the first by default) `value` and `second` by slot.
+/// The options giving a scheme (the first set's by default) `value` and `second` by slot.
 pub fn credential(value: Value, second: Value, scheme: Option<&Value>) -> Value {
     let opts = Value::empty_map();
     let ids = match scheme {
         Some(scheme) => slot_ids(scheme),
-        None => slot_ids(&schemes().first().cloned().unwrap_or(Value::Noval)),
+        None => bound(),
     };
     for (i, id) in ids.iter().enumerate() {
         let val = match i {
@@ -765,7 +800,7 @@ pub fn credential(value: Value, second: Value, scheme: Option<&Value>) -> Value 
     opts
 }
 
-/// The options giving the first scheme's credential slot `value`.
+/// The options giving the first set's credential slot `value`.
 pub fn key(value: &str) -> Value {
     credential(Value::str(value), Value::Noval, None)
 }
@@ -941,11 +976,26 @@ pub fn renamed_text(text: &str) -> String {
 
 // ---- auth -----------------------------------------------------------------
 
-/// The scheme a client of these options (at their paths) uses.
-pub fn scheme_of(opts: &Value) -> Value {
+/// The set a client of these options (at their paths) uses. A set is chosen by
+/// the values its schemes' slots hold too.
+pub fn set_of(opts: &Value) -> Value {
     let scope = Value::empty_map();
-    for id in ["auth.active", "auth.scheme", "server.name", "base"] {
-        let path = path_of(id);
+    let mut ids: Vec<String> = ["auth.active", "auth.scheme", "server.name", "base"].iter().map(|id| id.to_string()).collect();
+    for set in sets() {
+        if let Value::List(schemes) = getp(&set, "scheme") {
+            for scheme in schemes.borrow().iter() {
+                if let Value::Map(slot) = getp(scheme, "slot") {
+                    for id in slot.borrow().values().filter_map(|id| id.as_str().map(String::from)) {
+                        if !ids.contains(&id) {
+                            ids.push(id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for id in ids {
+        let path = path_of(&id);
         if let Some(val) = lookup(opts, &path) {
             place(&scope, &path, val, false);
         }
@@ -954,40 +1004,80 @@ pub fn scheme_of(opts: &Value) -> Value {
         Value::Str(name) => name,
         _ => return Value::Noval,
     };
-    schemes().into_iter().find(|scheme| get_str(scheme, "name").as_deref() == Some(name.as_str())).unwrap_or(Value::Noval)
+    sets().into_iter().find(|set| get_str(set, "name").as_deref() == Some(name.as_str())).unwrap_or(Value::Noval)
+}
+
+/// The scheme of the set of one scheme a client of these options uses.
+pub fn scheme_of(opts: &Value) -> Value {
+    let lone = match getp(&set_of(opts), "scheme") {
+        Value::List(schemes) if 1 == schemes.borrow().len() => get_str(&schemes.borrow()[0], "name"),
+        _ => None,
+    };
+    match lone {
+        Some(name) => schemes().into_iter().find(|scheme| get_str(scheme, "name") == Some(name.clone())).unwrap_or(Value::Noval),
+        None => Value::Noval,
+    }
 }
 
 /// Whether a client of these options would sign.
 pub fn signs(opts: &Value) -> bool {
-    Some("hmac") == get_str(&scheme_of(opts), "kind").as_deref()
+    match getp(&set_of(opts), "scheme") {
+        Value::List(schemes) => schemes.borrow().iter().any(|scheme| Some("hmac") == get_str(scheme, "kind").as_deref()),
+        _ => false,
+    }
 }
 
 /// The kinds of scheme that place a credential, and those that send it as given.
 pub const PLACING: [&str; 3] = ["apikey", "bearer", "basic"];
 pub const RAW: [&str; 2] = ["apikey", "bearer"];
 
-/// A test of where the credential goes needs a scheme of one of `kinds`: options whose
-/// client would use another are pinned to the first such scheme placing it where the
-/// primary does, each credential at the option of its slot; None where none.
+/// A test of where the credential goes needs a scheme of one of `kinds`, sent alone:
+/// options whose client would use another set, or that hold no value its scheme
+/// reads but one another scheme of those kinds reads, are pinned to the first
+/// such scheme placing it where the primary does, each value moved by position
+/// to the option of its slot; None where none.
 pub fn keyed(opts: &Value, kinds: &[&str]) -> Option<Value> {
     let given = match opts {
         Value::Map(_) => vs::clone(opts),
         _ => Value::empty_map(),
     };
+    let set = set_of(&given);
     let chosen = scheme_of(&given);
     let kinded = |scheme: &Value| get_str(scheme, "kind").is_some_and(|kind| kinds.contains(&kind.as_str()));
-    if chosen.is_noval() || kinded(&chosen) {
+    if set.is_noval() {
         return Some(given);
     }
+    let own = if chosen.is_noval() { set_ids(&set) } else { slot_ids(&chosen) };
+    let holds = |id: &String| lookup(&given, &option_path(id)).is_some_and(|value| !value.is_noval());
+    let held = if own.iter().any(holds) {
+        None
+    } else {
+        sets().iter().flat_map(|each| match getp(each, "scheme") {
+            Value::List(schemes) => schemes.borrow().clone(),
+            _ => Vec::new(),
+        }).find(|scheme| kinded(scheme) && slot_ids(scheme).iter().any(holds))
+    };
+    if kinded(&chosen) && held.is_none() {
+        return Some(given);
+    }
+    let alone: Vec<String> = sets()
+        .iter()
+        .filter_map(|set| match getp(set, "scheme") {
+            Value::List(schemes) if 1 == schemes.borrow().len() => get_str(&schemes.borrow()[0], "name"),
+            _ => None,
+        })
+        .collect();
     let all = schemes();
     let place_of = |scheme: &Value| {
         get_str(&getp(scheme, "auth"), "in").filter(|at| !at.is_empty()).unwrap_or_else(|| "header".to_string())
     };
     let primary = all.first().map_or_else(|| "header".to_string(), place_of);
-    let scheme = all.iter().find(|scheme| kinded(scheme) && place_of(scheme) == primary)?;
+    let scheme = all.iter().find(|scheme| {
+        get_str(scheme, "name").is_some_and(|name| alone.contains(&name)) && kinded(scheme) && place_of(scheme) == primary
+    })?;
     let to = slot_ids(scheme);
-    let values: Vec<Option<Value>> =
-        slot_ids(&chosen).iter().map(|id| take(&given, &option_path(id))).collect();
+    let from = held.as_ref().map_or(own, slot_ids);
+    let values: Vec<Option<Value>> = from.iter().map(|id| take(&given, &option_path(id))).collect();
     place(&given, &path_of("auth.scheme"), getp(scheme, "name"), false);
     for (value, id) in values.into_iter().zip(to.iter()) {
         if let Some(value) = value {

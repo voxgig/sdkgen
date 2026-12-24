@@ -8,8 +8,10 @@ mod common;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use common::{at_home, at_path, credential, path_of, place, schemes, slot_ids, PLACING};
-use RUSTCRATE::core::helpers::{get_str, getp, ja, jo, vfn};
+use common::{
+    at_home, at_path, bound, credential, fh_has_feature, path_of, place, schemes, set_ids, sets, slot_ids, PLACING,
+};
+use RUSTCRATE::core::helpers::{get_str, getp, ja, jo, setp, vfn};
 use RUSTCRATE::core::schema::OPTION;
 use RUSTCRATE::utility::clean::base64_encode;
 use RUSTCRATE::utility::option::walk;
@@ -486,76 +488,52 @@ fn recording() -> (Value, Sent) {
     (fetch, sent)
 }
 
-// Where the client's scheme places a credential: header or query, and the name.
-fn placement() -> (String, String) {
-    let config = make_config();
-    let first = schemes().first().cloned().unwrap_or(Value::Noval);
-    let auth = match getp(&first, "auth") {
-        Value::Map(_) => getp(&first, "auth"),
-        _ => getp(&at_home(&getp(&config, "options")), "auth"),
-    };
-    let place = get_str(&auth, "in").filter(|w| !w.is_empty()).unwrap_or_else(|| "header".to_string());
-    let name = get_str(&auth, "name").unwrap_or_else(|| "authorization".to_string());
-    (place, name)
+// What the last request carried: its URL and every header.
+fn wire_text(sent: &Sent) -> String {
+    sent.borrow().last().map_or_else(String::new, |(url, headers)| format!("{} {:?}", url, headers))
 }
 
-// What went out under the scheme's name: a header's value, its name in any
-// case, or a query parameter's, its name exactly.
-fn credential_sent(sent: &Sent, place: &str, name: &str) -> Option<String> {
-    let sent = sent.borrow();
-    let (url, headers) = sent.last()?;
-    if "query" == place {
-        let query = url.split_once('?').map(|(_, q)| q).unwrap_or_default();
-        return query.split('&').find_map(|pair| {
-            pair.split_once('=').filter(|(key, _)| *key == name).map(|(_, value)| value.to_string())
-        });
-    }
-    headers.iter().find(|(header, _)| header.eq_ignore_ascii_case(name)).map(|(_, value)| value.clone())
-}
-
-// Each scheme that places a credential where the primary does reads it from
-// the options its slots bind: a key or a token as given, HTTP Basic the user
-// and password joined and base64-encoded. With auth off nothing goes out.
+// Each scheme a set sends alone, placing a credential, reads it from the
+// options its slots bind: a key or a token as given, HTTP Basic the user and
+// password joined and base64-encoded. With auth off nothing goes out.
 #[test]
 fn construction_sends_each_scheme_credential_through_its_binding() {
-    let (place, name) = placement();
-    if "cookie" == place {
-        println!("binding: skipped, this SDK places its credential in a cookie");
+    let placing: Vec<Value> = sets()
+        .iter()
+        .filter_map(|set| {
+            let held = items(set, "scheme");
+            (1 == held.len()).then(|| held[0].clone())
+        })
+        .filter(|scheme| get_str(scheme, "kind").is_some_and(|kind| PLACING.contains(&kind.as_str())))
+        .collect();
+    if placing.is_empty() {
+        println!("credential: skipped, this SDK declares no scheme placing a credential that a set sends alone");
         return;
     }
-    let primary = |scheme: &Value| {
-        get_str(&getp(scheme, "auth"), "in").filter(|w| !w.is_empty()).unwrap_or_else(|| "header".to_string())
-    };
-    let mut kinds = Vec::new();
-    for scheme in schemes() {
+    let pair = base64_encode(b"ZZKEY01:ZZPASS01");
+    for scheme in placing {
         let kind = get_str(&scheme, "kind").unwrap_or_default();
-        if !PLACING.contains(&kind.as_str()) || primary(&scheme) != place {
-            continue;
-        }
         let (fetch, sent) = recording();
-        let opts = credential(Value::str("K1"), Value::str("S1"), Some(&scheme));
-        place_all(&opts, vec![
-            ("auth.scheme", getp(&scheme, "name")),
-            ("base", Value::str(KEYLESS_BASE)),
-            ("system.fetch", fetch),
-        ]);
+        let opts = credential(Value::str("ZZKEY01"), Value::str("ZZPASS01"), Some(&scheme));
+        assert!(matches!(&opts, Value::Map(m) if !m.borrow().is_empty()), "{:?}", scheme);
+        if let Some(name) = get_str(&scheme, "name").filter(|name| !name.is_empty()) {
+            place_all(&opts, vec![("auth.scheme", Value::str(name))]);
+        }
+        place_all(&opts, vec![("base", Value::str(KEYLESS_BASE)), ("system.fetch", fetch)]);
         let client = ProjectNameSDK::new(at_path(&opts)).unwrap_or_else(|err| panic!("no client: {}", err.msg));
-        client.direct(jo(vec![("path", Value::str("/bound")), ("method", Value::str("GET"))]))
+        client.direct(jo(vec![("path", Value::str("/probe")), ("method", Value::str("GET"))]))
             .unwrap_or_else(|err| panic!("{}", err.msg));
-        let value = credential_sent(&sent, &place, &name)
-            .unwrap_or_else(|| panic!("{}: no credential went out: {:?}", kind, sent.borrow()));
-        let expected = if "basic" == kind { base64_encode(b"K1:S1") } else { "K1".to_string() };
-        assert!(value == expected || value.ends_with(&format!(" {}", expected)),
-            "{}: sent {}, wanted {}", kind, value, expected);
+        let wire = wire_text(&sent);
+        assert!(wire.contains(if "basic" == kind { pair.as_str() } else { "ZZKEY01" }), "{}: {}", kind, wire);
 
         place_all(&opts, vec![("auth.active", Value::Bool(false))]);
         let client = ProjectNameSDK::new(at_path(&opts)).unwrap_or_else(|err| panic!("no client: {}", err.msg));
         client.direct(jo(vec![("path", Value::str("/off")), ("method", Value::str("GET"))]))
             .unwrap_or_else(|err| panic!("{}", err.msg));
-        assert_eq!(credential_sent(&sent, &place, &name), None, "{}: a credential went out with auth off", kind);
-        kinds.push(kind);
+        let off = wire_text(&sent);
+        assert!(!off.contains("ZZKEY01") && !off.contains("ZZPASS01") && !off.contains(&pair), "{}: {}", kind, off);
+        println!("credential: {} through {}, none with auth off", kind, slot_ids(&scheme).join(", "));
     }
-    println!("binding: {} scheme(s) sent their credential, none with auth off: {}", kinds.len(), kinds.join(", "));
 }
 
 fn place_all(opts: &Value, pairs: Vec<(&str, Value)>) {
@@ -571,16 +549,12 @@ fn place_all(opts: &Value, pairs: Vec<(&str, Value)>) {
 fn construction_keyless() {
     let config = make_config();
     let options = at_home(&getp(&config, "options"));
-    let scheme = get_elem(&getp(&config, "schemes"), &Value::Num(0.0), Value::Noval);
-    let required = match getp(&scheme, "credential") {
-        Value::List(_) => strings(&getp(&scheme, "credential")),
-        _ => strings(&getp(&config, "credential")),
+    let required = first_named("credential");
+    let placing: Vec<Value> = match sets().first() {
+        Some(set) => items(set, "scheme").into_iter().filter(|scheme| !kind_is(scheme, "hmac")).collect(),
+        None => vec![jo(vec![("auth", getp(&options, "auth"))])],
     };
-    let auth = match getp(&scheme, "auth") {
-        Value::Map(_) => getp(&scheme, "auth"),
-        _ => getp(&options, "auth"),
-    };
-    if get_str(&scheme, "kind").as_deref() == Some("hmac") {
+    if first_signs() {
         println!("keyless: skipped, the first scheme signs, which the hmac feature does");
         return;
     }
@@ -621,32 +595,56 @@ fn construction_keyless() {
 
     let (url, headers) = &sent[0];
     let seen = format!("{} {:?}", url, headers);
-    let name = get_str(&auth, "name").unwrap_or_default();
-    let place = get_str(&auth, "in").filter(|w| !w.is_empty()).unwrap_or_else(|| "header".to_string());
-    let mut absent = vec!["authorization".to_string(), "cookie".to_string()];
-    if "header" == place && !name.is_empty() {
-        absent.push(name.to_lowercase());
-    }
-    for header in &absent {
-        assert!(!headers.iter().any(|(sent, _)| sent == header), "{} was sent: {}", header, seen);
+    for scheme in &placing {
+        let auth = getp(scheme, "auth");
+        let name = get_str(&auth, "name").unwrap_or_default();
+        let place = get_str(&auth, "in").filter(|w| !w.is_empty()).unwrap_or_else(|| "header".to_string());
+        let mut absent = vec!["authorization".to_string(), "cookie".to_string()];
+        if "header" == place && !name.is_empty() {
+            absent.push(name.to_lowercase());
+        }
+        for header in &absent {
+            assert!(!headers.iter().any(|(sent, _)| sent == header), "{} was sent: {}", header, seen);
+        }
+        if "query" == place && !name.is_empty() {
+            let query = url.split_once('?').map(|(_, q)| q).unwrap_or_default();
+            assert!(!query.split('&').any(|pair| pair.split('=').next() == Some(name.as_str())),
+                "the credential parameter was sent: {}", seen);
+        }
     }
     for (_, value) in headers {
         let word = value.to_lowercase();
         let word = word.split(|c: char| !c.is_alphanumeric() && '_' != c).next().unwrap_or_default();
         assert!("basic" != word && "bearer" != word, "a credential header was sent: {}", seen);
     }
-    if "query" == place && !name.is_empty() {
-        let query = url.split_once('?').map(|(_, q)| q).unwrap_or_default();
-        assert!(!query.split('&').any(|pair| pair.split('=').next() == Some(name.as_str())),
-            "the credential parameter was sent: {}", seen);
-    }
     println!("keyless: sent 1 request, no credential");
 }
 
-// Whether the config itself sets a credential the first scheme reads.
+// Whether the config itself sets a credential the first set reads.
 fn keyed_config(options: &Value) -> bool {
-    let ids = slot_ids(&schemes().first().cloned().unwrap_or(Value::Noval));
-    ids.iter().any(|id| matches!(walk(options, id), Value::Str(v) if !v.is_empty()))
+    bound().iter().any(|id| matches!(walk(options, id), Value::Str(v) if !v.is_empty()))
+}
+
+// What the first set is refused without, or the options that set it, by path.
+fn first_named(key: &str) -> Vec<String> {
+    let config = make_config();
+    if let Some(set) = sets().first() {
+        let ids = strings(&getp(set, if "needs" == key { "option" } else { "credential" }));
+        return ids.iter().map(|id| path_of(id)).collect();
+    }
+    let scheme = get_elem(&getp(&config, "schemes"), &Value::Num(0.0), Value::Noval);
+    match getp(&scheme, key) {
+        Value::List(_) => strings(&getp(&scheme, key)),
+        _ => strings(&getp(&config, key)),
+    }
+}
+
+// Whether the first set signs, which the hmac feature does.
+fn first_signs() -> bool {
+    match sets().first() {
+        Some(set) => signing(set),
+        None => schemes().first().is_some_and(|scheme| kind_is(scheme, "hmac")),
+    }
 }
 
 // The keyless client's request answered 401, through the steps an operation
@@ -657,14 +655,9 @@ fn keyed_config(options: &Value) -> bool {
 fn construction_keyless_401() {
     let config = make_config();
     let options = at_home(&getp(&config, "options"));
-    let scheme = get_elem(&getp(&config, "schemes"), &Value::Num(0.0), Value::Noval);
-    let named = |key: &str| match getp(&scheme, key) {
-        Value::List(_) => strings(&getp(&scheme, key)),
-        _ => strings(&getp(&config, key)),
-    };
-    let required = named("credential");
-    let needs = named("needs");
-    if get_str(&scheme, "kind").as_deref() == Some("hmac") {
+    let required = first_named("credential");
+    let needs = first_named("needs");
+    if first_signs() {
         println!("keyless: skipped, the first scheme signs, which the hmac feature does");
         return;
     }
@@ -765,9 +758,12 @@ fn construction_keyless_401() {
     }
 
     // The caller's own header under the scheme's name, its first letter upper
-    // case: where it went out, the refusal names no option.
-    let auth = match getp(&scheme, "auth") {
-        Value::Map(_) => getp(&scheme, "auth"),
+    // case: where it went out, the refusal names no option. A set of several
+    // schemes has no one name.
+    let first = sets().first().cloned();
+    let lone = first.as_ref().map_or(true, |set| 1 == items(set, "scheme").len());
+    let auth = match first.as_ref().map(|set| getp(&items(set, "scheme")[0], "auth")) {
+        Some(auth @ Value::Map(_)) => auth,
         _ => getp(&options, "auth"),
     };
     // The config omits the name where it is the default.
@@ -775,7 +771,7 @@ fn construction_keyless_401() {
         .unwrap_or_else(|| if needs.is_empty() { String::new() } else { "authorization".to_string() })
         .to_lowercase();
     let place_at = get_str(&auth, "in").filter(|w| !w.is_empty()).unwrap_or_else(|| "header".to_string());
-    if "header" != place_at || lower.is_empty() {
+    if !lone || "header" != place_at || lower.is_empty() {
         println!("keyless: 401 with the caller's own header: none, the scheme places no header");
         return;
     }
@@ -1069,4 +1065,335 @@ fn a_write_into_the_options_changes_no_request() {
             "{}: options() reads a header written in", label);
     }
     println!("options: 3 writes into the copies the client hands out, no request changed");
+}
+
+// ---- sets -----------------------------------------------------------------
+
+fn items(node: &Value, key: &str) -> Vec<Value> {
+    match getp(node, key) {
+        Value::List(list) => list.borrow().clone(),
+        _ => Vec::new(),
+    }
+}
+
+fn named_of(node: &Value) -> String {
+    get_str(node, "name").unwrap_or_default()
+}
+
+fn kind_is(scheme: &Value, kind: &str) -> bool {
+    get_str(scheme, "kind").as_deref() == Some(kind)
+}
+
+fn signing(set: &Value) -> bool {
+    items(set, "scheme").iter().any(|scheme| kind_is(scheme, "hmac"))
+}
+
+fn required_of(set: &Value) -> Vec<String> {
+    strings(&getp(set, "credential"))
+}
+
+// Options holding a value at the path of each of these options.
+fn holding_paths(ids: &[String], value: &str) -> Value {
+    let opts = Value::empty_map();
+    for id in ids {
+        place(&opts, &path_of(id), Value::str(value), false);
+    }
+    opts
+}
+
+// The options with auth naming a set, its other auth options gone.
+fn naming(options: Value, set: &str) -> Value {
+    place(&options, "auth", jo(vec![("scheme", Value::str(set))]), true);
+    options
+}
+
+// The options with a base of their own, which leaves the set to the caller
+// and the values.
+fn with_base(options: Value) -> Value {
+    let given = jo(vec![("base", Value::str(KEYLESS_BASE))]);
+    if let Value::Map(map) = &options {
+        for (key, val) in map.borrow().iter() {
+            setp(&given, key, val.clone());
+        }
+    }
+    given
+}
+
+// The options a client of this SDK's own config makes, where the generator
+// sets each.
+fn chose(options: Value) -> Result<Value, ProjectNameError> {
+    construct_in(make_config(), with_base(options))
+}
+
+fn chosen(options: Value) -> String {
+    match chose(options) {
+        Ok(opts) => get_str(&walk(&opts, "auth"), "scheme").unwrap_or_default(),
+        Err(err) => panic!("no client: {}: {}", err.code, err.msg),
+    }
+}
+
+fn refused_by(options: Value, code: &str, words: &[&str]) {
+    refused_in(make_config(), with_base(options), code, words)
+}
+
+// A value for each option a set's schemes read, and the signer on where the
+// set signs and this SDK carries it.
+fn keys_of(set: &Value) -> Value {
+    let keys = holding_paths(&set_ids(set), "v1");
+    if signing(set) && fh_has_feature("hmac") {
+        place(&keys, &path_of("feature.hmac.active"), Value::Bool(true), false);
+    }
+    keys
+}
+
+// The options with the secrets feature off, where this SDK carries it: a model
+// that switches it on exempts every client from the refusal.
+fn quietly(options: Value) -> Value {
+    if fh_has_feature("secrets") {
+        place(&options, &path_of("feature.secrets.active"), Value::Bool(false), false);
+    }
+    options
+}
+
+// Whether a client of a set can be built outside test mode.
+fn buildable(set: &Value) -> bool {
+    !signing(set) || fh_has_feature("hmac") || required_of(set).is_empty()
+}
+
+// The message of a request the server refused as unauthorized, for a client of these options.
+fn answer_401(options: Value) -> String {
+    let fetch = vfn(|_| {
+        jo(vec![
+            ("status", Value::Num(401.0)),
+            ("statusText", Value::str("Unauthorized")),
+            ("headers", jo(vec![("content-type", Value::str("application/json"))])),
+            ("body", Value::str("{}")),
+            ("json", vfn(|_| Value::empty_map())),
+        ])
+    });
+    let given = jo(vec![("base", Value::str(KEYLESS_BASE)), ("system", jo(vec![("fetch", fetch)]))]);
+    if let Value::Map(map) = &options {
+        for (key, val) in map.borrow().iter() {
+            setp(&given, key, val.clone());
+        }
+    }
+    let client = ProjectNameSDK::new(at_path(&given)).unwrap_or_else(|err| panic!("no client: {}", err.msg));
+    let utility = client.get_utility();
+    let point = jo(vec![
+        ("parts", ja(vec![])),
+        ("args", jo(vec![("params", ja(vec![]))])),
+        ("params", ja(vec![])),
+        ("alias", jo(vec![])),
+        ("transform", jo(vec![])),
+    ]);
+    let ctx = utility.make_context(
+        CtxSpec { opname: Some("list".to_string()), point: Some(point), ..Default::default() },
+        Some(&client.get_root_ctx()),
+    );
+    utility.make_spec(&ctx).unwrap_or_else(|err| panic!("{}", err.msg));
+    utility.make_request(&ctx).unwrap_or_else(|err| panic!("{}", err.msg));
+    utility.make_response(&ctx).unwrap_or_else(|err| panic!("{}", err.msg));
+    let result = ctx.result.borrow().clone().expect("a result");
+    let result = result.borrow();
+    let err = result.err.clone().expect("an error");
+    assert_eq!(result.status, 401, "{}", err.msg);
+    err.msg
+}
+
+// A set is named by its schemes' declared names joined by +, in any order; a
+// set of one scheme by that name, or by a kind no other scheme has. A name no
+// set sends alone, an unknown name and a shared kind are refused, listing the sets.
+#[test]
+fn construction_auth_scheme_names_a_set() {
+    let all = sets();
+    let named: Vec<Value> = all.iter().filter(|set| !named_of(set).is_empty() && buildable(set)).cloned().collect();
+    if named.is_empty() {
+        println!("sets: skipped, this SDK declares no named set");
+        return;
+    }
+    let mut declared: Vec<Value> = Vec::new();
+    for scheme in all.iter().flat_map(|set| items(set, "scheme")) {
+        match declared.iter().position(|held| named_of(held) == named_of(&scheme)) {
+            Some(at) => declared[at] = scheme,
+            None => declared.push(scheme),
+        }
+    }
+    let kinds: Vec<String> = declared.iter().map(|scheme| get_str(scheme, "kind").unwrap_or_default()).collect();
+    let is_name = |kind: &str| declared.iter().any(|scheme| named_of(scheme) == kind);
+    let mut bykind = 0;
+    for set in &named {
+        let names: Vec<String> = items(set, "scheme").iter().map(named_of).collect();
+        let reversed: Vec<String> = names.iter().rev().cloned().collect();
+        for name in [named_of(set), reversed.join("+")] {
+            assert_eq!(chosen(naming(keys_of(set), &name)), named_of(set), "{}", name);
+        }
+        let kind = get_str(&items(set, "scheme")[0], "kind").unwrap_or_default();
+        if 1 == names.len() && 1 == kinds.iter().filter(|held| **held == kind).count() && !is_name(&kind) {
+            assert_eq!(chosen(naming(keys_of(set), &kind)), named_of(set), "{}", kind);
+            bykind += 1;
+        }
+    }
+    let listed = all.iter().map(named_of).collect::<Vec<String>>().join(", ");
+    refused_by(naming(Value::empty_map(), "zznoset"), "scheme_unknown", &["'zznoset'", listed.as_str()]);
+    let alone: Vec<String> = all
+        .iter()
+        .filter_map(|set| {
+            let held = items(set, "scheme");
+            (1 == held.len()).then(|| named_of(&held[0]))
+        })
+        .collect();
+    let inner = declared.iter().find(|scheme| !alone.contains(&named_of(scheme)));
+    if let Some(inner) = inner {
+        let holder = all
+            .iter()
+            .find(|set| items(set, "scheme").iter().any(|held| named_of(held) == named_of(inner)))
+            .map(named_of)
+            .unwrap_or_default();
+        let quoted = format!("'{}'", named_of(inner));
+        refused_by(naming(Value::empty_map(), &named_of(inner)), "scheme_unknown", &[quoted.as_str(), holder.as_str()]);
+    }
+    let shared = kinds.iter().find(|kind| 1 < kinds.iter().filter(|held| held == kind).count() && !is_name(kind));
+    if let Some(shared) = shared {
+        let quoted = format!("'{}'", shared);
+        refused_by(naming(Value::empty_map(), shared), "scheme_ambiguous", &[quoted.as_str()]);
+    }
+    println!("sets: named {} set(s), {} by kind, refused {} name(s)", named.len(), bykind,
+        1 + usize::from(inner.is_some()) + usize::from(shared.is_some()));
+}
+
+// With none named, the server in use names the set; else the first set whose
+// every option has a value; else the first, sent with what it has.
+#[test]
+fn construction_with_no_set_named_the_first_whose_every_option_has_a_value() {
+    let all = sets();
+    let usable: Vec<Value> = all.iter().filter(|set| buildable(set)).cloned().collect();
+    if all.len() < 2 || usable.len() < 2 {
+        println!("sets: skipped, this SDK declares one set");
+        return;
+    }
+    let mut met = 0;
+    for set in &usable {
+        let given = set_ids(set);
+        let expected = all
+            .iter()
+            .find(|held| set_ids(held).iter().all(|id| given.contains(id)))
+            .map(named_of)
+            .unwrap_or_default();
+        assert_eq!(chosen(keys_of(set)), expected, "{}", named_of(set));
+        if expected == named_of(set) {
+            met += 1;
+        }
+    }
+    assert_eq!(chosen(jo(vec![("test", active(true))])), named_of(&all[0]));
+    let mut byserver = 0;
+    for server in items(&make_config(), "servers") {
+        let Value::Str(setname) = getp(&server, "set") else {
+            continue;
+        };
+        let Some(set) = all.iter().find(|set| named_of(set) == setname) else {
+            continue;
+        };
+        if !buildable(set) {
+            continue;
+        }
+        let opts = keys_of(set);
+        place(&opts, "server", jo(vec![("name", getp(&server, "name"))]), true);
+        assert_eq!(chosen(opts), named_of(set), "{}", named_of(&server));
+        byserver += 1;
+    }
+    println!("sets: chose {} of {} set(s) by their values, {} by the server", met, usable.len(), byserver);
+}
+
+// Where the project requires its credential, a client no set of which it can
+// send is refused, naming every set that needs one, sets by or and options by
+// and; a set the caller names is refused without its own options, by path.
+#[test]
+fn construction_refuses_a_client_that_can_send_no_set_naming_each() {
+    let all = sets();
+    let required: Vec<Value> = all.iter().filter(|set| !required_of(set).is_empty()).cloned().collect();
+    if required.is_empty() || required_of(&all[0]).is_empty() {
+        println!("sets: skipped, this SDK's project requires no credential of its first set");
+        return;
+    }
+    let paths = |set: &Value| required_of(set).iter().map(|id| path_of(id)).collect::<Vec<String>>();
+    let words = if 1 < required.len() {
+        let each: Vec<String> = required
+            .iter()
+            .map(|set| paths(set).iter().map(|path| format!("`{}`", path)).collect::<Vec<String>>().join(" and "))
+            .collect();
+        format!("set {}", each.join(", or "))
+    } else {
+        format!("set the {} option", paths(&all[0]).join(" and "))
+    };
+    refused_by(quietly(Value::empty_map()), "auth_required", &[words.as_str(), auth_off().as_str()]);
+    let mut named = 0;
+    for set in required.iter().filter(|set| !named_of(set).is_empty() && buildable(set)) {
+        let own = format!("set the {} option", paths(set).join(" and "));
+        refused_by(naming(quietly(Value::empty_map()), &named_of(set)), "auth_required", &[own.as_str()]);
+        if let Err(err) = chose(naming(quietly(keys_of(set)), &named_of(set))) {
+            panic!("{}: no client: {}", named_of(set), err.msg);
+        }
+        named += 1;
+    }
+    println!("sets: refused naming {} set(s), and {} named set(s) without their own options", required.len(), named);
+}
+
+// auth.name and auth.prefix place the credential of a set of one scheme; a
+// set of several places each where the API declares it, and refuses either.
+#[test]
+fn construction_a_set_of_several_schemes_takes_no_auth_name_or_auth_prefix() {
+    let several: Vec<Value> =
+        sets().into_iter().filter(|set| 1 < items(set, "scheme").len() && buildable(set)).collect();
+    if several.is_empty() {
+        println!("sets: skipped, every set of this SDK holds one scheme");
+        return;
+    }
+    for set in &several {
+        for key in ["name", "prefix"] {
+            let opts = keys_of(set);
+            place(&opts, "auth", jo(vec![("scheme", Value::str(named_of(set))), (key, Value::str("zz"))]), true);
+            let quoted = format!("'{}'", named_of(set));
+            let path = path_of(&format!("auth.{}", key));
+            refused_by(opts, "set_placement", &[quoted.as_str(), path.as_str()]);
+        }
+    }
+    println!("sets: refused auth.name and auth.prefix for {} set(s) of several schemes", several.len());
+}
+
+// A set whose scheme needs a feature that is off, the signer or the secrets
+// feature that buys a token the caller does not hold, constructs where the
+// project does not require its credential, and an unauthorized answer names it.
+#[test]
+fn construction_a_401_names_the_feature_a_set_needs_that_is_off() {
+    let needing: Vec<Value> = sets()
+        .into_iter()
+        .filter(|set| {
+            items(set, "scheme").iter().any(|scheme| get_str(scheme, "feature").is_some()) && !named_of(set).is_empty()
+        })
+        .collect();
+    if needing.is_empty() {
+        println!("features: skipped, no set of this SDK needs a feature");
+        return;
+    }
+    let (mut named, mut refused) = (0, 0);
+    for set in &needing {
+        let signs = signing(set);
+        let options = if signs { holding_paths(&set_ids(set), "v1") } else { Value::empty_map() };
+        let needed: Vec<String> = items(set, "scheme").iter().filter_map(|scheme| get_str(scheme, "feature")).collect();
+        for feature in needed.iter().filter(|feature| fh_has_feature(feature)) {
+            place(&options, &path_of(&format!("feature.{}.active", feature)), Value::Bool(false), false);
+        }
+        let options = naming(options, &named_of(set));
+        if !required_of(set).is_empty() {
+            refused_by(options, if signs { "hmac_inactive" } else { "auth_required" }, &[]);
+            refused += 1;
+            continue;
+        }
+        let said = answer_401(options);
+        for feature in &needed {
+            assert!(said.contains(&format!("the {} feature is not active", feature)), "{}", said);
+        }
+        named += 1;
+    }
+    println!("features: {} set(s) constructed with a feature off and a 401 named it, {} refused", named, refused);
 }

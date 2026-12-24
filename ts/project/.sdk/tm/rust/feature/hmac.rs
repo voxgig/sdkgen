@@ -2,12 +2,12 @@ use std::rc::Rc;
 
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
-use crate::core::helpers::{call_vfn, get_str, getp, getpath, ja, jo, now_ms, setp};
+use crate::core::helpers::{get_str, getp, getpath, jo, now_ms, setp};
 use crate::core::types::{Feature, FetcherFn};
 use crate::feature::support::*;
 use crate::utility::clean;
 use crate::utility::make_options::{digest_refusal, uncarried_digest};
-use crate::utility::option::{auth_scheme, entry, held, option, path, slot_id, slot_option, DERIVED};
+use crate::utility::option::{auth_set, entry, held_option, option, path, slot_id, DERIVED};
 use crate::utility::voxgigstruct::Value;
 
 pub mod crypto;
@@ -95,17 +95,22 @@ impl Feature for HmacFeature {
     }
 }
 
-/// The chosen scheme's format, as the signer holds it; none where the client
-/// authenticates some other way.
-pub fn signing_format(ctx: &Context) -> Option<Value> {
-    let scheme = match held(ctx, &DERIVED.scheme) {
-        scheme @ Value::Map(_) if Value::Bool(false) != option(ctx, entry("auth.active")) => scheme,
-        _ => auth_scheme(ctx),
-    };
-    if Some("hmac".to_string()) != get_str(&scheme, "kind") {
-        return None;
+/// The chosen set's signing scheme; none where the client authenticates some other way.
+pub fn signing_scheme(ctx: &Context) -> Value {
+    match getp(&auth_set(ctx), "scheme") {
+        Value::List(schemes) => {
+            schemes.borrow().iter().find(|s| "hmac" == text(s, "kind")).cloned().unwrap_or(Value::Noval)
+        }
+        _ => Value::Noval,
     }
-    Some(getp(&scheme, "hmac"))
+}
+
+/// The signing scheme's format, as the signer holds it.
+pub fn signing_format(ctx: &Context) -> Option<Value> {
+    match getp(&signing_scheme(ctx), "hmac") {
+        format @ Value::Map(_) => Some(format),
+        _ => None,
+    }
 }
 
 // Where a caller sets the option a slot of the scheme reads.
@@ -122,13 +127,10 @@ fn sign(
 ) -> Result<Value, ProjectNameError> {
     let testmode = Value::Bool(true) == option(ctx, &DERIVED.testmode);
 
-    let held = match getp(&ctx.shared.borrow(), "secrets") {
-        f @ Value::Func(_) => call_vfn(&f, &ja(vec![Value::str("credential")])),
-        _ => Value::Noval,
-    };
-    let scheme = auth_scheme(ctx);
-    let secret = slot_option(ctx, &scheme, Some("secret"));
-    let id = if filled(&held) { held } else { slot_option(ctx, &scheme, Some("id")) };
+    let scheme = signing_scheme(ctx);
+    // Each read as the secrets feature resolved it, where it is on.
+    let secret = held_option(ctx, slot_id(&scheme, Some("secret")).as_deref());
+    let id = held_option(ctx, slot_id(&scheme, Some("id")).as_deref());
     if !filled(&id) || !filled(&secret) {
         if testmode {
             return Ok(fetchdef.clone());
