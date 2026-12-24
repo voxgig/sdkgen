@@ -593,10 +593,15 @@ public final class RunnerSupport {
   // One option of the table, by its id.
   private record Opt(String id, OptionEntry entry) {}
 
-  // The option ids the first scheme binds, a key or user slot before a secret.
+  // The option ids the first set binds, a key or user slot before a secret.
   private static final List<String> SLOTS = List.of("key", "token", "user", "id", "pass", "secret");
 
-  private static final List<String> BOUND = slotIds(schemeAt(0));
+  private static final List<String> BOUND = firstBound();
+
+  private static List<String> firstBound() {
+    List<Map<String, Object>> sets = sets();
+    return sets.isEmpty() ? slotIds(schemeAt(0)) : setIds(sets.get(0));
+  }
 
   // Each option in slot order.
   private static final List<Opt> ENTRIES = optionEntries();
@@ -1076,12 +1081,21 @@ public final class RunnerSupport {
   }
 
   private static List<Map<String, Object>> schemes() {
+    return configList("schemes");
+  }
+
+  // The sets of schemes this SDK's config declares.
+  public static List<Map<String, Object>> sets() {
+    return configList("sets");
+  }
+
+  private static List<Map<String, Object>> configList(String key) {
     List<Map<String, Object>> out = new ArrayList<>();
-    Object list = Config.sharedConfig().get("schemes");
+    Object list = Config.sharedConfig().get(key);
     for (Object s : list instanceof List ? (List<?>) list : List.of()) {
-      Map<String, Object> scheme = Helpers.toMapAny(s);
-      if (null != scheme) {
-        out.add(scheme);
+      Map<String, Object> item = Helpers.toMapAny(s);
+      if (null != item) {
+        out.add(item);
       }
     }
     return out;
@@ -1092,18 +1106,43 @@ public final class RunnerSupport {
     return i < all.size() ? all.get(i) : null;
   }
 
-  // The scheme a client of these options (at their paths) uses.
-  public static Map<String, Object> schemeOf(Map<String, Object> opts) {
+  // The set a client of these options (at their paths) uses. A set is chosen
+  // by the values its schemes' slots hold too.
+  public static Map<String, Object> setOf(Map<String, Object> opts) {
+    List<String> ids = new ArrayList<>(List.of("auth.active", "auth.scheme", "server.name", "base"));
+    for (Map<String, Object> set : sets()) {
+      for (Map<String, Object> scheme : Option.setSchemes(set)) {
+        Map<String, Object> slot = Helpers.toMapAny(scheme.get("slot"));
+        for (Object id : null == slot ? List.of() : slot.values()) {
+          if (id instanceof String text && !ids.contains(text)) {
+            ids.add(text);
+          }
+        }
+      }
+    }
     Map<String, Object> scope = new LinkedHashMap<>();
-    for (String id : List.of("auth.active", "auth.scheme", "server.name", "base")) {
+    for (String id : ids) {
       if (null != opts && has(opts, pathOf(id))) {
         place(scope, pathOf(id), Option.walk(opts, pathOf(id)));
       }
     }
     Object name = Option.walk(ProjectNameSDK.testSDK(null, scope).options(), pathOf("auth.scheme"));
-    for (Map<String, Object> scheme : schemes()) {
-      if (name instanceof String && name.equals(scheme.get("name"))) {
-        return scheme;
+    for (Map<String, Object> set : sets()) {
+      if (name instanceof String && name.equals(set.get("name"))) {
+        return set;
+      }
+    }
+    return null;
+  }
+
+  // The scheme a client of these options uses, where its set holds one.
+  public static Map<String, Object> schemeOf(Map<String, Object> opts) {
+    List<Map<String, Object>> inset = Option.setSchemes(setOf(opts));
+    if (1 == inset.size()) {
+      for (Map<String, Object> scheme : schemes()) {
+        if (Objects.equals(inset.get(0).get("name"), scheme.get("name"))) {
+          return scheme;
+        }
       }
     }
     return null;
@@ -1111,8 +1150,12 @@ public final class RunnerSupport {
 
   // Whether a client of these options would sign.
   public static boolean signs(Map<String, Object> opts) {
-    Map<String, Object> scheme = schemeOf(opts);
-    return null != scheme && "hmac".equals(scheme.get("kind"));
+    for (Map<String, Object> scheme : Option.setSchemes(setOf(opts))) {
+      if ("hmac".equals(scheme.get("kind"))) {
+        return true;
+      }
+    }
+    return false;
   }
 
   // The kinds of scheme that place a credential, and those that send it as given.
@@ -1133,30 +1176,71 @@ public final class RunnerSupport {
     return ids;
   }
 
+  // A set's options, scheme by scheme; of a scheme that buys its token, the token.
+  public static List<String> setIds(Map<String, Object> set) {
+    List<String> ids = new ArrayList<>();
+    for (Map<String, Object> scheme : Option.setSchemes(set)) {
+      List<String> each = "client".equals(scheme.get("kind")) || "refresh".equals(scheme.get("kind"))
+          ? java.util.Collections.singletonList(Option.slotId(scheme, "token")) : slotIds(scheme);
+      for (String id : each) {
+        if (null != id && !id.isEmpty() && !ids.contains(id)) {
+          ids.add(id);
+        }
+      }
+    }
+    return ids;
+  }
+
   // Pins options to a scheme of one of `kinds` (by default, one that places a
-  // credential), as a test of where the credential goes needs: options whose
-  // client would use another are pinned to the first such scheme placing it
-  // where the primary does, each credential at the option of its slot. Null
-  // where the API declares none.
+  // credential), sent alone, as a test of where the credential goes needs:
+  // options whose client would use another set, or whose values sit in another
+  // scheme of such a kind than the one their client uses, are pinned to the
+  // first such scheme placing it where the primary does, each value moved slot
+  // by slot. Null where the API declares none.
   public static Map<String, Object> keyed(Map<String, Object> opts) {
     return keyed(opts, PLACING);
   }
 
   public static Map<String, Object> keyed(Map<String, Object> opts, List<String> kinds) {
     Map<String, Object> given = null == opts ? new LinkedHashMap<>() : opts;
-    Map<String, Object> chosen = schemeOf(given);
-    if (null == chosen || kinds.contains(chosen.get("kind"))) {
+    Map<String, Object> set = setOf(given);
+    if (null == set) {
       return given;
+    }
+    Map<String, Object> chosen = schemeOf(given);
+    List<String> own = null != chosen ? slotIds(chosen) : setIds(set);
+    // Where the client's own scheme holds no value, the values are those of
+    // the first scheme of such a kind that holds one.
+    Map<String, Object> holder = null;
+    if (!holds(given, own)) {
+      for (Map<String, Object> each : sets()) {
+        for (Map<String, Object> scheme : Option.setSchemes(each)) {
+          if (null == holder && kinds.contains(scheme.get("kind")) && holds(given, slotIds(scheme))) {
+            holder = scheme;
+          }
+        }
+      }
+    }
+    if (null != chosen && kinds.contains(chosen.get("kind")) && null == holder) {
+      return given;
+    }
+    List<Object> alone = new ArrayList<>();
+    for (Map<String, Object> each : sets()) {
+      List<Map<String, Object>> inset = Option.setSchemes(each);
+      if (1 == inset.size()) {
+        alone.add(inset.get(0).get("name"));
+      }
     }
     Object primary = placement(schemeAt(0));
     for (Map<String, Object> scheme : schemes()) {
-      if (!kinds.contains(scheme.get("kind")) || !primary.equals(placement(scheme))) {
+      if (!alone.contains(scheme.get("name")) || !kinds.contains(scheme.get("kind"))
+          || !primary.equals(placement(scheme))) {
         continue;
       }
       Map<String, Object> out = (Map<String, Object>) copy(given);
       List<String> to = slotIds(scheme);
       List<Object> values = new ArrayList<>();
-      for (String id : slotIds(chosen)) {
+      for (String id : null != holder ? slotIds(holder) : own) {
         Object val = take(out, Option.OPTION.get(id).path().split("\\.", -1));
         values.add(ABSENT == val ? null : val);
       }
@@ -1169,6 +1253,17 @@ public final class RunnerSupport {
       return out;
     }
     return null;
+  }
+
+  // Whether any of these options holds a value.
+  private static boolean holds(Map<String, Object> opts, List<String> ids) {
+    for (String id : ids) {
+      OptionEntry entry = Option.OPTION.get(id);
+      if (null != entry && null != Option.walk(opts, entry.path())) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private static Object placement(Map<String, Object> scheme) {

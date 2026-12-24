@@ -26,6 +26,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.TreeMap;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
@@ -44,6 +45,7 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
 import JAVAPACKAGE.core.Config;
+import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Feature;
 import JAVAPACKAGE.core.ProjectNameSDK;
 import JAVAPACKAGE.core.SdkEntity;
@@ -51,6 +53,7 @@ import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.feature.HmacFeature;
 import JAVAPACKAGE.sdktest.RunnerSupport;
+import JAVAPACKAGE.utility.Option;
 
 @SuppressWarnings({"unchecked"})
 public class HmacFeatureTest {
@@ -665,14 +668,49 @@ public class HmacFeatureTest {
     assertEquals(counts(0, 0), c.signed());
   }
 
+  // Whether the project requires the credential of the set the scheme is sent alone in.
+  static final boolean REQUIRED = required();
+
+  static boolean required() {
+    for (Map<String, Object> set : RunnerSupport.sets()) {
+      List<Map<String, Object>> inset = Option.setSchemes(set);
+      if (null != SCHEME && 1 == inset.size()
+          && Objects.equals(SCHEME.get("name"), inset.get(0).get("name"))) {
+        return set.get("credential") instanceof List<?> list && !list.isEmpty();
+      }
+    }
+    return false;
+  }
+
   // Switched off by name: an empty map keeps a model default that turns it on.
+  // Where the project requires the credential the client is refused; else it
+  // sends the request unsigned, and the refusal names the feature.
   @Test
-  void aLiveClientOfTheSchemeWithoutTheFeatureIsRefused() {
+  void aLiveClientWithoutTheFeatureIsRefusedOnlyWhereItsCredentialIsRequired() {
     skipUnless(NO_SCHEME);
-    RuntimeException err = assertThrows(RuntimeException.class,
-        () -> new Client(map("hmac", map("active", false)), null, null, false, null, null));
-    assertTrue(Pattern.compile("hmac_inactive|signs every request").matcher(
-        err.toString() + " " + err.getMessage()).find(), err.toString());
+    Map<String, Object> off = map("hmac", map("active", false));
+    if (REQUIRED) {
+      RuntimeException err = assertThrows(RuntimeException.class,
+          () -> new Client(off, null, null, false, null, null));
+      assertTrue(Pattern.compile("hmac_inactive|signs every request").matcher(
+          err.toString() + " " + err.getMessage()).find(), err.toString());
+      return;
+    }
+    Client c = new Client(off, List.of(401), null, false, null, null);
+    Utility utility = c.sdk.getUtility();
+    Map<String, Object> point = map("parts", new ArrayList<>(), "args", map("params", new ArrayList<>()),
+        "params", new ArrayList<>(), "alias", map(), "transform", map());
+    Context ctx = utility.makeContext.apply(map("opname", "list", "point", point), c.sdk.getRootCtx());
+    utility.makeSpec.apply(ctx);
+    utility.makeRequest.apply(ctx);
+    utility.makeResponse.apply(ctx);
+    assertEquals(1, c.sent.size(), "one request");
+    assertFalse(((Map<String, Object>) c.sent.get(0).get("headers")).containsKey(header()), "signed");
+    assertEquals(401, ctx.result.status);
+    assertNotNull(ctx.result.err, "a 401 without its error");
+    assertTrue(String.valueOf(ctx.result.err.getMessage()).endsWith(": the hmac feature is not active"),
+        "the refusal should name the feature: " + ctx.result.err.getMessage());
+    System.out.println("hmac: a client without the feature constructed and its 401 named the feature");
   }
 
   @Test
