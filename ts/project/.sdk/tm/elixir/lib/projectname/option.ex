@@ -6,6 +6,8 @@ defmodule ProjectName.Option do
 
   @option ProjectName.Schema.option()
 
+  @secrets ProjectName.Feature.Secrets
+
   # Each option in slot order, then what make_options derives, in the slots after.
   @entries @option |> Map.values() |> Enum.sort_by(& &1["slot"])
   @size length(@entries)
@@ -13,14 +15,21 @@ defmodule ProjectName.Option do
   @derived %{
     "featureorder" => %{"slot" => @size},
     "testmode" => %{"slot" => @size + 1},
-    "scheme" => %{"slot" => @size + 2},
+    "set" => %{"slot" => @size + 2},
     "allowmethod" => %{"slot" => @size + 3, "derive" => "allow.method"},
     "allowop" => %{"slot" => @size + 4, "derive" => "allow.op"}
   }
 
   # The slot of a scheme's kind that carries its credential. Basic's password
   # is its `pass` slot, and a signing key's secret its `secret` slot.
-  @credential_slot %{"apikey" => "key", "bearer" => "token", "basic" => "user", "hmac" => "id"}
+  @credential_slot %{
+    "apikey" => "key",
+    "bearer" => "token",
+    "basic" => "user",
+    "hmac" => "id",
+    "client" => "token",
+    "refresh" => "token"
+  }
 
   # Each feature's options by the key its source reads.
   @feature Enum.reduce(@entries, %{}, fn
@@ -175,7 +184,7 @@ defmodule ProjectName.Option do
 
     List.to_tuple(
       values ++
-        Enum.map(["featureorder", "testmode", "scheme", "allowmethod", "allowop"], &Map.get(derived, &1))
+        Enum.map(["featureorder", "testmode", "set", "allowmethod", "allowop"], &Map.get(derived, &1))
     )
   end
 
@@ -265,22 +274,50 @@ defmodule ProjectName.Option do
     end
   end
 
-  # The scheme the client sends its credential by: none where auth is off, the
-  # one it chose, else the API's primary.
-  def scheme(ctx) do
-    if option(ctx, entry("auth.active")) == false, do: nil, else: declared_scheme(ctx)
+  # The client's set of schemes, none where auth is off; `declared_set` either way.
+  def auth_set(ctx) do
+    if option(ctx, entry("auth.active")) == false, do: nil, else: declared_set(ctx)
   end
 
-  # The client's scheme whether or not auth is off: the primary where it is.
-  def declared_scheme(ctx) do
-    case option(ctx, derived("scheme")) do
+  def declared_set(ctx) do
+    case option(ctx, derived("set")) do
       nil ->
-        schemes = prop(prop(ctx, "config"), "schemes")
-        if S.islist(schemes) and S.size(schemes) > 0, do: S.getelem(schemes, 0)
+        sets = prop(prop(ctx, "config"), "sets")
+        if S.islist(sets) and S.size(sets) > 0, do: S.getelem(sets, 0)
 
       chosen ->
         chosen
     end
+  end
+
+  # A credential's value: what the secrets feature resolved, else the option's.
+  # The feature is called by name: a trimmed SDK has no such module.
+  def held_option(_ctx, nil), do: nil
+
+  def held_option(ctx, id) do
+    held =
+      if Code.ensure_loaded?(@secrets) and function_exported?(@secrets, :credential, 2),
+        do: apply(@secrets, :credential, [prop(ctx, "client"), id])
+
+    if is_binary(held) and held != "", do: held, else: option(ctx, entry(id))
+  end
+
+  # Kept for a project's own code: the first scheme of the client's set.
+  def scheme(ctx) do
+    if option(ctx, entry("auth.active")) == false, do: nil, else: declared_scheme(ctx)
+  end
+
+  def declared_scheme(ctx) do
+    first = schemes(declared_set(ctx)) |> List.first()
+    config = prop(prop(ctx, "config"), "schemes")
+    listed = if S.islist(config), do: items(config), else: []
+    Enum.find(listed, &(prop(&1, "name") == prop(first, "name") and first != nil)) || first
+  end
+
+  # The schemes of a set, in order.
+  def schemes(set) do
+    list = prop(set, "scheme")
+    if S.islist(list), do: items(list), else: []
   end
 
   # The id of the option a slot of a scheme reads; the credential's slot by default.

@@ -122,8 +122,37 @@ defmodule ${Name}.CleanTest do
 
   # Every form a canary can travel in.
   defp forms_of do
-    Enum.flat_map(Map.values(@canary), fn v -> [v, Base.encode64(v), S.escurl(v)] end) ++
+    canaries = Map.values(@canary) ++ Enum.map(records(), &elem(&1, 1))
+
+    Enum.flat_map(canaries, fn v -> [v, Base.encode64(v), S.escurl(v)] end) ++
       [Base.encode64(@canary.credential <> ":" <> @canary.secret)]
+  end
+
+  # Every other credential record holds a canary of its own, which the client
+  # registers by the record's secret flag, wherever the model moves it.
+  defp records do
+    case :persistent_term.get({__MODULE__, :records}, nil) do
+      nil ->
+        filled = credential(S.jm([]), true)
+
+        found =
+          ${Name}.Schema.option()
+          |> Enum.sort_by(fn {_id, entry} -> entry["slot"] end)
+          |> Enum.filter(fn {id, entry} ->
+            entry["active"] == true and entry["secret"] == true and
+              not ${Name}.Option.present?(filled, ${Name}.Omni.id_home(id))
+          end)
+          |> Enum.with_index()
+          |> Enum.map(fn {{id, _entry}, i} ->
+            {id, "CANARY-RECORD#{i}-" <> String.replace(id, ~r/[^A-Za-z0-9]/, "") <> "-q7w3e1"}
+          end)
+
+        :persistent_term.put({__MODULE__, :records}, found)
+        found
+
+      found ->
+        found
+    end
   end
 
   defp leaks(text), do: Enum.filter(forms_of(), &String.contains?(text, &1))
@@ -306,8 +335,8 @@ defmodule ${Name}.CleanTest do
     ${Name}.Omni.bound(opts, key: @canary.credential, pass: if(secret, do: @canary.secret))
   end
 
-  # The options the client's scheme binds, its credential's first.
-  defp keys, do: ${Name}.Omni.slot_ids(${Name}.Omni.scheme_of())
+  # The options the client's set binds, its credential's first.
+  defp keys, do: ${Name}.Omni.set_ids(${Name}.Omni.set_of())
 
   # The values a sweep's client registers. Where the client takes no
   # credential, nothing else registers the credential canary the scenarios quote.
@@ -329,13 +358,15 @@ defmodule ${Name}.CleanTest do
   defp signs? do
     sdk = construct(credential(S.jm([]), true))
     name = S.getpath(${Name}.Omni.at_home(${Name}.options(sdk)), "auth.scheme")
-    schemes = S.getprop(S.getprop(${Name}.get_root_ctx(sdk), "config"), "schemes")
 
-    name != nil and S.islist(schemes) and
-      Enum.any?(0..(max(S.size(schemes), 1) - 1), fn i ->
-        sc = S.getelem(schemes, i)
-        S.ismap(sc) and S.getprop(sc, "name") == name and S.getprop(sc, "kind") == "hmac"
-      end)
+    case Enum.find(${Name}.Omni.sets(), &(name != nil and S.getprop(&1, "name") == name)) do
+      nil ->
+        false
+
+      set ->
+        members = ${Name}.Omni.schemes_of(set)
+        members != [] and Enum.all?(members, &(S.getprop(&1, "kind") == "hmac"))
+    end
   end
 
   # Every diagnostic feature this SDK ships, switched on with a capturing sink.
@@ -373,7 +404,9 @@ defmodule ${Name}.CleanTest do
       ])
 
     if auth != nil, do: S.setprop(opts, "auth", auth)
-    construct(credential(opts, true))
+    withcred = credential(opts, true)
+    Enum.each(records(), fn {id, value} -> S.setpath(withcred, ${Name}.Omni.id_home(id), value) end)
+    construct(withcred)
   end
 
   # A fresh struct node of the match, since an operation may keep what it is
@@ -678,6 +711,12 @@ ${candidates(Name, entity, model)}
     leaked = Enum.filter(all, fn s -> leaks(s.text) != [] end)
 
     IO.puts("clean: swept #{length(all)} surface(s), #{length(leaked)} leak(s)")
+    paths = Enum.map(records(), fn {id, _value} -> ${Name}.Omni.path_of(id) end)
+
+    IO.puts(
+      "clean: #{length(paths)} other credential record(s) carried a canary" <>
+        if(paths == [], do: "", else: ": " <> Enum.join(paths, ", "))
+    )
 
     assert leaked == [],
            "credential leaked through: " <>
@@ -737,6 +776,7 @@ ${candidates(Name, entity, model)}
       text = S.jsonify(err.spec)
 
       assert String.contains?(text, @canary.credential) or
+               Enum.any?(records(), fn {_id, value} -> String.contains?(text, value) end) or
                String.contains?(text, Base.encode64(@canary.credential <> ":" <> @canary.secret)),
              "the raw spec should carry the credential when clean is off"
     end

@@ -5567,7 +5567,7 @@ const ZIG_SET_SKIP = /^ {2}SKIP secrets: (every set of this SDK holds one scheme
 
 // The targets whose clients choose a set. Each runs the keyless construction
 // steps of its credential-name lane, and the suite of its secrets lane.
-const SET_TARGETS = ['ts', 'js', 'zig']
+const SET_TARGETS = ['ts', 'js', 'zig', 'elixir']
 
 describe('a client chooses, refuses and marks by the set of schemes it sends', () => {
 
@@ -11213,7 +11213,7 @@ main: kit: flow: BasicScanFlow: {
 const CLEAN_STREAMED = ['js', 'ts']
 
 // The targets whose sweep puts a canary in every other credential record.
-const CLEAN_RECORDS = ['js', 'ts', 'zig']
+const CLEAN_RECORDS = ['elixir', 'js', 'ts', 'zig']
 const CLEAN_RECORDS_LINE = /clean: (\d+) other credential record\(s\) carried a canary[^\n]*/
 
 // Two of the three also template the server URL on a variable the spec

@@ -942,121 +942,142 @@ defmodule ProjectName.PipelineTest do
     end
   end
 
-  test "prepare_auth guards a missing spec" do
-    ctx = auth_ctx(client(), credential(auth_opts(""), "K"), nil)
-    {_o, err} = Utility.prepare_auth(ctx)
-    assert err.code == "auth_no_spec"
-  end
+  # A first set of several schemes places each where the API declares it, and
+  # takes no auth.prefix.
+  @several (case ProjectName.Omni.sets() do
+              [first | _] ->
+                if length(ProjectName.Omni.schemes_of(first)) > 1,
+                  do: "the first set of this SDK sends several schemes, each placed where the API declares it"
 
-  # Without this every case below could pass on the public-API path. Every
-  # credential the scheme takes, a Basic password included, so something
-  # lands unless the API is public.
-  test "prepare_auth the probe finds the credential this sdk places" do
-    any = auth_probe(credential(auth_opts("Bearer"), "K", "S"))
-    assert (auth_cred() == nil) == (any == nil), "the probe missed a credential this SDK places"
-    # A primary scheme that places a credential leaves no public-API path.
-    if primary_kind() in ["apikey", "bearer", "basic"],
-      do: assert(auth_cred() != nil, "the probe found no credential of the primary scheme")
-  end
+              _ ->
+                nil
+            end)
 
-  test "prepare_auth places the credential where this api puts it" do
-    case auth_cred() do
-      nil ->
-        assert auth_placed(credential(auth_opts("Bearer"), "K"), nil) == nil
+  describe "pipeline" do
+    if @several, do: @describetag(skip: @several)
 
-      %{pair: pair, value: value} when pair != "" ->
-        assert cookie_pair?(value), "expected a cookie pair, got #{inspect(value)}"
-
-      # A query parameter has nowhere to put a scheme name.
-      %{where: where, value: value} ->
-        assert value == if(where == "query", do: "K", else: "Bearer " <> sent("K"))
+    test "prepare_auth guards a missing spec" do
+      ctx = auth_ctx(client(), credential(auth_opts(""), "K"), nil)
+      {_o, err} = Utility.prepare_auth(ctx)
+      assert err.code == "auth_no_spec"
     end
-  end
 
-  test "prepare_auth a raw credential goes in as is" do
-    placed = auth_placed(credential(auth_opts(""), "K"), nil)
-
-    case auth_cred() do
-      nil -> assert placed == nil
-      cred -> assert placed == cred.pair <> sent("K")
+    # Without this every case below could pass on the public-API path. Every
+    # credential the scheme takes, a Basic password included, so something
+    # lands unless the API is public.
+    test "prepare_auth the probe finds the credential this sdk places" do
+      any = auth_probe(credential(auth_opts("Bearer"), "K", "S"))
+      assert (auth_cred() == nil) == (any == nil), "the probe missed a credential this SDK places"
+      # A primary scheme that places a credential leaves no public-API path.
+      if primary_kind() in ["apikey", "bearer", "basic"],
+        do: assert(auth_cred() != nil, "the probe found no credential of the primary scheme")
     end
-  end
 
-  test "prepare_auth an empty credential drops it" do
-    assert auth_placed(credential(auth_opts("Bearer"), ""), "stale") == nil
-  end
+    test "prepare_auth places the credential where this api puts it" do
+      case auth_cred() do
+        nil ->
+          assert auth_placed(credential(auth_opts("Bearer"), "K"), nil) == nil
 
-  test "prepare_auth auth switched off drops the credential" do
-    assert auth_placed(credential(H.deep(%{"auth" => %{"active" => false}}), "K"), "stale") == nil
-  end
+        %{pair: pair, value: value} when pair != "" ->
+          assert cookie_pair?(value), "expected a cookie pair, got #{inspect(value)}"
 
-  test "prepare_auth a missing credential option drops the credential" do
-    assert auth_placed(auth_opts("Bearer"), "stale") == nil
-  end
+        # A query parameter has nowhere to put a scheme name.
+        %{where: where, value: value} ->
+          assert value == if(where == "query", do: "K", else: "Bearer " <> sent("K"))
+      end
+    end
 
-  # HTTP Basic joins the user with a password, which may be empty (RFC 7617).
-  test "prepare_auth HTTP Basic sends the user with a blank password" do
-    case auth_cred() do
-      %{where: "headers", pair: ""} ->
-        if basic?() do
-          basic = H.deep(%{"auth" => %{"prefix" => "Basic"}})
-          placed = fn key, pass, seed -> auth_placed(credential(basic, key, pass), seed) end
-          assert placed.("K", "S", nil) == "Basic " <> Base.encode64("K:S")
-          assert placed.("K", nil, nil) == "Basic " <> Base.encode64("K:")
-          assert placed.("K", "", nil) == "Basic " <> Base.encode64("K:")
-          assert placed.("", "S", "stale") == nil
+    test "prepare_auth a raw credential goes in as is" do
+      placed = auth_placed(credential(auth_opts(""), "K"), nil)
+
+      case auth_cred() do
+        nil -> assert placed == nil
+        cred -> assert placed == cred.pair <> sent("K")
+      end
+    end
+
+    test "prepare_auth an empty credential drops it" do
+      assert auth_placed(credential(auth_opts("Bearer"), ""), "stale") == nil
+    end
+
+    test "prepare_auth auth switched off drops the credential" do
+      assert auth_placed(credential(H.deep(%{"auth" => %{"active" => false}}), "K"), "stale") == nil
+    end
+
+    test "prepare_auth a missing credential option drops the credential" do
+      assert auth_placed(auth_opts("Bearer"), "stale") == nil
+    end
+
+    # HTTP Basic joins the user with a password, which may be empty (RFC 7617).
+    test "prepare_auth HTTP Basic sends the user with a blank password" do
+      case auth_cred() do
+        %{where: "headers", pair: ""} ->
+          if basic?() do
+            basic = H.deep(%{"auth" => %{"prefix" => "Basic"}})
+            placed = fn key, pass, seed -> auth_placed(credential(basic, key, pass), seed) end
+            assert placed.("K", "S", nil) == "Basic " <> Base.encode64("K:S")
+            assert placed.("K", nil, nil) == "Basic " <> Base.encode64("K:")
+            assert placed.("K", "", nil) == "Basic " <> Base.encode64("K:")
+            assert placed.("", "S", "stale") == nil
+          end
+
+        _ ->
+          refute basic?(), "a Basic SDK's probe found no credential in the header"
+      end
+    end
+
+      # Each scheme a set sends alone, placing a credential, reads it from the
+    # options its slots bind: a key or a token as it is, a Basic user and
+    # password encoded as a pair. Auth off sends none.
+    test "prepare_auth each scheme sends what its slots bind" do
+      found = S.getprop(ProjectName.Config.shared_config(), "sets")
+      sets = if S.islist(found), do: for(i <- 0..(S.size(found) - 1)//1, do: S.getelem(found, i)), else: []
+      where = fn auth -> H.str_or(if(S.ismap(auth), do: S.getprop(auth, "in")), "header") end
+
+      first = fn bag ->
+        case S.keysof(bag) do
+          [key | _] -> S.getprop(bag, key)
+          _ -> nil
         end
+      end
 
-      _ ->
-        refute basic?(), "a Basic SDK's probe found no credential in the header"
-    end
-  end
-
-  # Each scheme a client can choose reads its credential from the options its
-  # slots bind: a key or a token as it is, a Basic user and password encoded
-  # as a pair. A signing scheme places nothing here: the hmac feature signs,
-  # and a scheme placing it elsewhere than the primary cannot be chosen.
-  test "prepare_auth each scheme sends what its slots bind" do
-    found = S.getprop(ProjectName.Config.shared_config(), "schemes")
-    schemes = if S.islist(found), do: for(i <- 0..(S.size(found) - 1)//1, do: S.getelem(found, i)), else: []
-    where = fn auth -> H.str_or(if(S.ismap(auth), do: S.getprop(auth, "in")), "header") end
-    primary = if schemes == [], do: "header", else: where.(S.getprop(hd(schemes), "auth"))
-
-    checked =
-      schemes
-      |> Enum.filter(&("hmac" != S.getprop(&1, "kind") and where.(S.getprop(&1, "auth")) == primary))
-      |> Enum.map(fn scheme ->
-        kind = S.getprop(scheme, "kind")
-        auth = S.getprop(scheme, "auth")
-        opts = credential(S.jm(["auth", S.jm(["scheme", S.getprop(scheme, "name")])]), "BOUND01", "PASS01")
+      placed = fn opts ->
         ctx = make_ctx(ProjectName.test(nil, Omni.at_path(opts)), "load")
         spec = auth_bags()
         S.setprop(ctx, "spec", spec)
         Utility.prepare_auth(ctx)
+        first.(S.getprop(spec, "headers")) || first.(S.getprop(spec, "query"))
+      end
 
-        raw = if kind == "basic", do: Base.encode64("BOUND01:PASS01"), else: "BOUND01"
-        text = fn key -> H.str_or(if(S.ismap(auth), do: S.getprop(auth, key)), "") end
+      checked =
+        for set <- sets,
+            [scheme] <- [Omni.schemes_of(set)],
+            S.getprop(scheme, "kind") in ["apikey", "bearer", "basic"] do
+          kind = S.getprop(scheme, "kind")
+          auth = S.getprop(scheme, "auth")
+          opts = credential(S.jm(["auth", S.jm(["scheme", S.getprop(set, "name")])]), "BOUND01", "PASS01")
+          got = placed.(opts)
 
-        want =
-          case where.(auth) do
-            "query" -> raw
-            "cookie" -> text.("name") <> "=" <> raw
-            _ -> if text.("prefix") == "", do: raw, else: text.("prefix") <> " " <> raw
-          end
+          raw = if kind == "basic", do: Base.encode64("BOUND01:PASS01"), else: "BOUND01"
+          text = fn key -> H.str_or(if(S.ismap(auth), do: S.getprop(auth, key)), "") end
 
-        first = fn bag ->
-          case S.keysof(bag) do
-            [key | _] -> S.getprop(bag, key)
-            _ -> nil
-          end
+          want =
+            case where.(auth) do
+              "query" -> raw
+              "cookie" -> text.("name") <> "=" <> raw
+              _ -> if text.("prefix") == "", do: raw, else: text.("prefix") <> " " <> raw
+            end
+
+          assert got == want, "the #{kind} scheme '#{S.getprop(scheme, "name")}' placed #{inspect(got)}"
+          off = S.clone(opts)
+          S.setpath(off, Omni.id_home("auth.active"), false)
+          assert placed.(off) == nil, "the #{kind} scheme '#{S.getprop(scheme, "name")}' placed a credential with auth off"
+          IO.puts("credential: #{kind} through #{Enum.join(Omni.slot_ids(scheme), ", ")}, none with auth off")
+          kind
         end
 
-        got = first.(S.getprop(spec, "headers")) || first.(S.getprop(spec, "query"))
-        assert got == want, "the #{kind} scheme '#{S.getprop(scheme, "name")}' placed #{inspect(got)}"
-        kind
-      end)
-
-    IO.puts("prepare_auth: #{length(checked)} scheme(s) send what their slots bind")
+      IO.puts("prepare_auth: #{length(checked)} scheme(s) send what their slots bind")
+    end
   end
 
   # === result helpers ===
