@@ -107,7 +107,7 @@ end
       for {list, mine} <- [{first, false}, {schemes, true}],
           scheme <- list,
           {where, name} <- names(ctx, scheme, lone and mine),
-          name not in own,
+          not (where == "header" and name in own),
           do: place(spec, where, name, nil)
 
       carried = carried_headers(spec)

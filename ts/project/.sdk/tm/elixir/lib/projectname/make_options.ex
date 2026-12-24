@@ -634,10 +634,11 @@ defmodule ProjectName.MakeOptions do
   end
 
   # The chosen set's exchange in the feature's options, where the model's hold
-  # the primary's. A key an option of its own carries goes to that option's path.
+  # the primary's. A key bound to an option of its own goes to that option.
   # The config is shared by every client, so what changes is a copy.
   defp set_exchange(config, cfgopts, set) do
-    exchange = O.schemes(set) |> Enum.map(&S.getprop(&1, "exchange")) |> Enum.find(&S.ismap/1)
+    scheme = O.schemes(set) |> Enum.find(&S.ismap(S.getprop(&1, "exchange")))
+    exchange = if scheme != nil, do: S.getprop(scheme, "exchange")
     secrets = S.getpath(config, "feature.secrets")
     fopts = S.getprop(secrets, "options")
 
@@ -649,7 +650,8 @@ defmodule ProjectName.MakeOptions do
 
       placed =
         Enum.reduce(H.entries(exchange), cfgopts, fn {key, val}, placed ->
-          at = O.feature_path("secrets", "exchange." <> key)
+          bound = if key == "scope", do: O.walk(scheme, "slot.scope")
+          at = if is_binary(bound), do: O.path(bound), else: O.feature_path("secrets", "exchange." <> key)
 
           if block <> "." <> key == at do
             S.setprop(own, key, S.clone(val))

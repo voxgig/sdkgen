@@ -593,7 +593,7 @@ src/cmp/elixir/Language_elixir.ts 4048598090c6
 src/cmp/elixir/MainEntity_elixir.ts 8e5db7220631
 src/cmp/elixir/Main_elixir.ts 13f9f3f76133
 src/cmp/elixir/Package_elixir.ts 4000e161bbd7
-src/cmp/elixir/PrepareAuth_elixir.ts b4c88e2e16d7
+src/cmp/elixir/PrepareAuth_elixir.ts e88247835c0b
 src/cmp/elixir/ReadmeEntity_elixir.ts 03b9989b9575
 src/cmp/elixir/ReadmeExamplesTest_elixir.ts 73e9cba96b95
 src/cmp/elixir/ReadmeExplanation_elixir.ts 7de0e823e8f1
@@ -650,7 +650,7 @@ tm/elixir/lib/projectname/json.ex 83dcd67bcb75
 tm/elixir/lib/projectname/make_context.ex bccc11ec52a6
 tm/elixir/lib/projectname/make_error.ex b63bf956e320
 tm/elixir/lib/projectname/make_fetch_def.ex 4da883d9ca42
-tm/elixir/lib/projectname/make_options.ex 075b8b8d5353
+tm/elixir/lib/projectname/make_options.ex 8f46adfe640e
 tm/elixir/lib/projectname/make_point.ex 9afcc3e9bd4a
 tm/elixir/lib/projectname/make_request.ex 0454cb1bb421
 tm/elixir/lib/projectname/make_response.ex cece2f009f62
