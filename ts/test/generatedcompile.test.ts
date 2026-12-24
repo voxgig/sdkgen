@@ -2840,6 +2840,14 @@ describe('auth off', () => {
     exchangeUrl('lua', out)
     refusalBare('lua', out)
 
+    // A set test is pending, by name, on an SDK with no such set, and the
+    // redirect cases are pending without LuaSocket; any other did not run.
+    const unran = [...out.matchAll(/^Pending -> [^\n]*\n([^\n]*)(?:\n([^\n]+))?/gm)]
+      .filter((m) => !/:\d+: (every set of this SDK holds one scheme|no set of this SDK .+)$/.test(m[2] ?? '') &&
+        !/a redirect (answering|on) the exchange/.test(m[1]))
+    ok(0 === unran.length, 'lua: the secrets suite left tests pending:\n' +
+      unran.map((m) => m[0]).join('\n\n'))
+
     // The redirect case listens through LuaSocket, and is pending without it.
     if (/^Pending -> [^\n]*\n[^\n]*a redirect answering the exchange/m.test(out)) {
       return t.skip('lua: the redirect case is pending: no LuaSocket here for its listeners')
@@ -3425,7 +3433,10 @@ int main(void) {
       tail(probe.out))
     const planned = Number((plan as RegExpExecArray)[1])
     const passed = lines.filter((l: string) => /^ok \d+/.test(l)).length
-    const skipped = lines.filter((l: string) => /^ok \d+ # skip/i.test(l))
+    // A set test whose set this SDK lacks skips by name, as the ts suite's do;
+    // any other skip fails the lane.
+    const skipped = lines.filter((l: string) => /^ok \d+ # skip/i.test(l) &&
+      !SET_SKIP.test(l.replace(/# skip /i, '# SKIP ')))
 
     ok(10 < planned, 'perl: the secrets suite planned only ' + planned +
       ' assertion(s) - it was trimmed, not run:\n' + tail(probe.out))
@@ -4251,6 +4262,10 @@ echo get_class($client->ContactsField(null)), ' ',
       .filter((l: string) => /^FAIL /.test(l))
     ok(probe.ok, 'clojure secrets suite failed:\n' + failed.join('\n') +
       '\n' + tail(probe.out))
+    // A set test skips, by name, on an SDK with no such set; any other skip fails the lane.
+    const skipped = probe.out.split(/\r?\n/).filter((l: string) => /^SKIP secrets\b/.test(l) &&
+      !/^SKIP secrets: (every set of this SDK holds one scheme|no set of this SDK .+)$/.test(l))
+    ok(0 === skipped.length, 'clojure: the secrets suite skipped tests:\n' + skipped.join('\n'))
     exchangeRefused('clojure', probe.out)
     authOff('clojure', probe.out, 'option')
     clientGrant('clojure', probe.out)
@@ -4445,7 +4460,7 @@ function signs(target: string): boolean {
 
 // Where a live client is refused without the signer only when the project
 // requires its credential, the corpus SDK requires it.
-const SIGNER_REQUIRED = ['ts', 'js']
+const SIGNER_REQUIRED = ['ts', 'js', 'perl']
 
 function corpusModel(target: string): string {
   return CORPUS_MODEL + (signs(target) ? PAYCONEX_SECURITY + '\nmain: kit: config: auth: active: true\n' +
@@ -5566,7 +5581,7 @@ const SET_SKIP = /# SKIP (every set of this SDK holds one scheme|no set of this 
 
 // The targets whose clients choose a set. Each runs the corpus and keyless
 // construction steps of its credential-name lane, and the suite of its secrets lane.
-const SET_TARGETS = ['ts', 'js']
+const SET_TARGETS = ['ts', 'js', 'perl', 'lua', 'clojure']
 
 describe('a client chooses, refuses and marks by the set of schemes it sends', () => {
 
@@ -7148,7 +7163,7 @@ main: kit: config: auth: active: true
 // runners that read their fields and tokens.
 const CREDENTIAL_SECTIONS: [string, string][] = [['option', 'credential'], ['feature', 'secrets'],
   ['feature', 'hmac']]
-const CREDENTIAL_TARGETS = ['ts', 'js']
+const CREDENTIAL_TARGETS = ['ts', 'js', 'perl']
 
 // A case with `required` runs only where the SDK requires its credential, or
 // only where it does not, and the runner names it in a skip line elsewhere.
@@ -10247,6 +10262,7 @@ const CREDNAME_LANES: CredNameLane[] = [
         ran: new RegExp('1 success \\/ 0 failures \\/ 0 errors|' +
           '^(?=[\\s\\S]*^0 successes \\/ 0 failures \\/ 0 errors \\/ 1 pending\\b)' +
           '(?=[\\s\\S]*: ' + UNRAW_REASON + '$)', 'm'),
+        passed: /^1 success \/ 0 failures \/ 0 errors \/ 0 pending\b/m,
         public: /^(?=[\s\S]*0 successes \/ 0 failures \/ 0 errors \/ 1 pending)(?=[\s\S]*this SDK's config declares no auth, so it places no credential)/,
       },
       {
@@ -10282,6 +10298,7 @@ const CREDNAME_LANES: CredNameLane[] = [
         },
         // A primary that encodes or signs the key a case sends as given skips, naming why, as ts's runner does.
         ran: new RegExp('^ok \\d+ - prepareAuth\\.basic|^ok \\d+ # skip ' + UNRAW_REASON + '$', 'm'),
+        passed: /^ok \d+ - prepareAuth\.basic\r?$/m,
         public: /^ok \d+ # skip this SDK's config declares no auth, so it places no credential$/m,
         byline: true,
       },
@@ -11228,7 +11245,7 @@ main: kit: flow: BasicScanFlow: {
 const CLEAN_STREAMED = ['js', 'ts']
 
 // The targets whose sweep puts a canary in every other credential record.
-const CLEAN_RECORDS = ['js', 'ts']
+const CLEAN_RECORDS = ['js', 'ts', 'perl', 'lua', 'clojure']
 const CLEAN_RECORDS_LINE = /clean: (\d+) other credential record\(s\) carried a canary[^\n]*/
 
 // Two of the three also template the server URL on a variable the spec
