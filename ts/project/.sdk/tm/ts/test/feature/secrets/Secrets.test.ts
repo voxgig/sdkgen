@@ -4,7 +4,7 @@ import assert from 'node:assert'
 import Http from 'node:http'
 
 import {
-  SDK, atHome, atPath, credential, keyed, pathOf, place, schemeOf, setIds, slotIds, UNKEYED,
+  SDK, atHome, atPath, credential, keyed, pathOf, place, schemeOf, setIds, setOf, slotIds, UNKEYED,
 } from '../../utility/index'
 
 import { config } from '../../..'
@@ -1368,12 +1368,22 @@ describe('secrets client credentials', { skip: NOAUTH || KEYLESS }, () => {
 
 
   test('an explicit client id and secret win over the chain', async () => {
-    const stub = stubfetch()
-    const sdk = grantSdk(stub, {}, { client: { id: 'EXPLICITID01', secret: 'EXPLICITSECRET01' } })
+    const explicit = { client: { id: 'EXPLICITID01', secret: 'EXPLICITSECRET01' } }
+    // The pair can meet a set whose scheme declares its own exchange: the purchase goes there.
+    const exchange = (setOf(atPath({ ...explicit, base: BASE }))?.scheme ?? [])
+      .find((s: any) => null != s.exchange)?.exchange
+    const stub = stubfetch(null == exchange?.url ? {} :
+      { path: new URL(exchange.url).pathname.replace(/^\/+/, '') })
+    const sdk = grantSdk(stub, {}, explicit)
 
-    await sdk.direct({ path: '/thing' })
+    const res = await sdk.direct({ path: '/thing' })
 
-    granted(stub, GRANT, Buffer.from('EXPLICITID01:EXPLICITSECRET01').toString('base64'))
+    assert.equal(res.ok, true, JSON.stringify(res.err?.message ?? res))
+    assert.equal(stub.token().length, 1, 'expected one purchase')
+    if (null != exchange?.url) assert.equal(stub.token()[0].url, exchange.url)
+    const scope = null == exchange?.scope ? '' :
+      '&' + new URLSearchParams({ scope: exchange.scope }).toString()
+    granted(stub, GRANT + scope, Buffer.from('EXPLICITID01:EXPLICITSECRET01').toString('base64'))
     assert.equal(await sdk.secrets().getfrom('options', 'client.id'), 'EXPLICITID01')
   })
 
