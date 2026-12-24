@@ -1798,6 +1798,12 @@ sent, and that refusal is the operation's error as well.
 Set `name` to the refresh secret when exchanging — `name` is what the chain
 is asked for.
 
+**A set of several schemes.** The chain is asked for each option the
+client's set reads, by the option's id, and each scheme sends what the chain
+resolved for its own option. `name` takes the place of the id only where the
+set holds one scheme: a client whose set holds several, and that sets
+`name`, is refused at construction with `secrets_name`, naming the set.
+
 **Client credentials.** With `exchange.grant: 'client_credentials'` the
 exchange makes the client-credentials grant that RFC 6749 defines in section
 4.4, in place of the refresh token. The chain is asked for `client.id` and
@@ -1810,7 +1816,12 @@ section 2.3.1 says. Its body is form-encoded: `grant_type=client_credentials`,
 and `scope` when the `client.scope` option is set or the generated config
 gives one.
 The access token comes back in `exchange.response`, as for the refresh
-grant, and `name` is not asked for. The renewal on `expires_in`, the
+grant, and `name` is not asked for. Where the client's set holds a scheme
+that buys its token, the scheme's own options are the ones read: the id,
+secret and scope its records name, and its `token` option as the starting
+access token, spent before anything is bought. The exchange the definition
+declares for that scheme is the default beneath the caller's own
+`exchange` options. The renewal on `expires_in`, the
 redirect rule, the GET-only guard, the `test` feature's block and test mode
 apply to this grant as they do to the refresh grant. The client id, the
 client secret and the Basic value join the clean registry, so none of them
@@ -1935,7 +1946,7 @@ rather than hidden.
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
 | `providers` | `[]` | The chain, in first-hit order. Each entry is a sekreto `ProviderSpec` (`{ kind, name, ... }`) or a provider object. A kind outside the built-in four needs its plugin group activated too — see [Provider kinds](#provider-kinds-the-built-ins-and-the-plugin-groups). |
-| `name` | `''` | The secret to resolve. Empty asks for the credential by its option's id, such as `apikey` or `token`. Set to the refresh secret when exchanging with the refresh grant. |
+| `name` | `''` | The secret to resolve. Empty asks for the credential by its option's id, such as `apikey` or `token`. Set to the refresh secret when exchanging with the refresh grant. Refused where the client's set holds several schemes, each of which is asked by its own option's id. |
 | `cache` | `true` | Off means every `resolve()` asks the chain again. |
 | `exchange.active` | `false` | Turn the access-token exchange on. Inert when off: the feature then behaves exactly as it always did. |
 | `exchange.grant` | `'refresh_token'` | The grant the exchange makes. `'refresh_token'`: the resolved refresh token, sent as JSON. `'client_credentials'`: the client's own id and secret, sent as HTTP Basic with a form-encoded body. |
@@ -2530,21 +2541,26 @@ where several schemes sign. A live request without both fails with
 `hmac_credential`, naming the option that is not set. Where the project sets `main.kit.config.auth.required`,
 a client built outside test mode without both is refused at construction
 instead, as any client of a credential scheme is there. With
-[`secrets`](#secrets) active, the credential it resolves is the key id; the
-key is still the `key.secret` option.
+[`secrets`](#secrets) active, the signer takes each of the two as the chain
+resolves it, asked by the option's id, and the option where the chain has
+none.
 
-**Choosing the scheme.** The `auth.scheme` client option names one of the
-API's schemes, as the API declares it, or a kind that only one of them has:
-`apikey`, `bearer`, `basic` or `hmac`. Without it, the scheme of the server
-the client chose decides, the first server's when the client gives neither
-a `server.name` nor a `base`, and else the API's primary scheme. A name the API does not
-declare is refused at construction, listing the names it does, and so is a
-kind that several schemes share, naming them. A client whose scheme signs is
-refused at construction unless the feature is active, outside test mode.
+**Choosing the scheme.** The `auth.scheme` client option names the set of
+schemes the client sends, as [the model reference](model.md#mainkitinfo-from-apidef)
+describes: a scheme the API sends alone by its declared name, schemes sent
+together by their names joined by `+`, or a kind that only one scheme has.
+Without it, the set of the server the client chose decides, the first
+server's when the client gives neither a `server.name` nor a `base`, else the
+first set whose every option holds a value, and else the API's first set. A
+client whose set signs is refused at construction unless the feature is
+active, outside test mode, only where the project requires its credential.
+Elsewhere such a client is built, and sends its requests unsigned.
 
 **The message of a refusal.** A `401` or `403` to a signed request reads as
 the server sent it: the feature writes the signature on each attempt, after
-the auth step, so that step places nothing and decides nothing.
+the auth step, so that step places nothing and decides nothing. A request
+that went unsigned because the feature is off ends by naming it:
+`request: 401: Unauthorized: the hmac feature is not active`.
 
 **Seam:** transport, in the `sign` role (see
 [The signer](#the-signer-transport-sign)). Each attempt that reaches the

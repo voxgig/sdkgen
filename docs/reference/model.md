@@ -1303,7 +1303,7 @@ id except where the [records](#mainkitoptionid) say otherwise.
 | `apikey`, `token`, `username`, `password`, `key.id`, `key.secret` | Credentials: the options the API's schemes read, as [Credentials a scheme reads](#credentials-a-scheme-reads) describes, named for each scheme where several share a kind. `auth.active: false` switches auth off. A client is created with or without them, and one without sends no credential. Where the project sets [`main.kit.config.auth.required`](#mainkitconfig-from-apidef) and the API's scheme takes a credential at construction (HTTP Basic, a bearer token, an API key or an HMAC signature), a client without it is refused with `auth_required`, naming the missing option; HTTP Basic and HMAC need both. A client in test mode, one with the `secrets` feature on, and one with `auth.active` false construct without it there too. |
 | `base`, `path.prefix`, `path.suffix` | The API base URL and path affixes. |
 | `auth.active`, `auth.prefix` | Whether the client sends its credential, and the scheme word sent before it. |
-| `auth.scheme` | The security scheme the client uses, by the name the API declares it under, or by a kind only one scheme has: `apikey`, `bearer`, `basic` or `hmac`. Without it, the chosen server's scheme decides, else the API's primary one. An unknown name is refused at construction, listing the names, and so is a kind several schemes share. See [the `hmac` feature](features.md#hmac). |
+| `auth.scheme` | The set of schemes the client sends, as [Sets of schemes](#sets-of-schemes) describes: the name the API declares for a scheme it sends alone, the names of schemes sent together joined by `+` in any order, or a kind only one set has: `apikey`, `bearer`, `basic`, `hmac`, `client` or `refresh`. A name is matched before a kind. Without it, the chosen server's set decides, else the first set whose every credential option holds a value, else the API's first set. An unknown name is refused at construction with `scheme_unknown`, and a kind several sets share with `scheme_ambiguous`, each listing the sets. See [the `hmac` feature](features.md#hmac). |
 | `auth.name` | The header, query parameter or cookie that carries the credential, in the placement the API declares. Read on every request; empty means the declared name, and a different name also removes a credential under the declared one. An operation that declares that header as an argument of its own sends the value a call passes for it instead, under either name. |
 | `headers` | Extra headers sent with every request. |
 | `params` | Default values for the path and query parameters an operation declares, each a string or a number, keyed by the model's name for the parameter or the API's, and the model's name wins. The option is read last: a value the operation would otherwise take wins, from the call's match or data or, for a path parameter, the entity's match or data. A name the operation does not declare is never sent, and a default never enters a request body. A default for a path parameter lets the call reach an endpoint that requires it, but among the endpoints a call can reach it does not decide which one. `direct()` fills each placeholder of its path that its own `params` leave out, under the model's name for that parameter first and then the placeholder's own; where the model names it more than one way, the first name in sorted order that the option holds wins. |
@@ -1477,11 +1477,47 @@ differently from apidef 8:
   token, the exchange stays with that scheme, among the alternatives, so
   the derived `info.security` carries none.
 
-A server's `scheme` may name a set, its names joined by `+`, under
-apidef 9. A client sends one scheme per server, so a server whose set
-names only schemes the API declares has no scheme of its own, and the
-generation warning names both the server and the set. A set that names any
-other scheme fails generation.
+A server's `scheme` may name a set, its names joined by `+` in any order,
+or one scheme's name for the set that holds it alone. A client of that
+server sends the set unless its `auth.scheme` option names another. A name
+that matches no set fails generation, listing the sets, and so does a
+scheme's name where no set holds that scheme alone.
+
+### Sets of schemes
+
+`info.requirement` lists the sets of schemes a call can send, the API's
+first set first. In a model built by apidef 8, the primary scheme alone is
+the first set, and each of its `alternatives` follows. The fact pass writes
+`main.kit.fact.sets` from them, in that order: each set's `name`, its schemes' names joined by `+`, its `scheme`
+names, the `option` records it is sent with and the `credential` records a
+client must hold where the project requires them. `main.kit.fact.schemes`
+lists every scheme that some set names, and the generated config carries
+`sets` beside `schemes`.
+
+A scheme's kind is the shape of what it sends: `apikey`, `bearer`, `basic`
+and `hmac`, as before, `client` for an `oauth2` scheme whose token the
+client buys with its own id and secret, and `refresh` for one whose token
+it buys with a refresh token. The fact pass drops a set it cannot send, and
+a generation warning names the set and the reason:
+
+- a set holding a scheme with no kind, such as HTTP Digest or mutual TLS;
+- a set holding two schemes that each buy a token;
+- a set holding a scheme whose own name holds `+`, which joins the names of
+  a set.
+
+Where no set is left, the SDK sends no credential, and the warning says so.
+Each scheme of a set is placed where the API declares it, with its own
+header, query parameter or cookie name, and its own prefix. A client whose
+set holds several schemes refuses `auth.name` and `auth.prefix` with
+`set_placement`, naming the set, since one name cannot place them all.
+
+Generation warns where the API's first set needs a feature the model leaves
+off: `hmac` for a scheme that signs, and `secrets` for one that buys its
+token. A client of that set is built, and a `401` or `403` to a request it
+sends without the credential ends by naming the feature. Where the project
+requires its credential, construction refuses instead: a client of a signing
+set without the `hmac` feature, and one of a set that buys its token with
+neither the token nor the `secrets` feature, outside test mode.
 
 ## `main.kit.config` (from apidef)
 

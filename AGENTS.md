@@ -658,6 +658,22 @@ false`, test mode and an active `secrets` feature are still exempt. A text
 that promises the refusal reads `main.kit.fact.auth.refuses`, which is false
 where the model switches `secrets` on by default.
 
+**A client sends a SET of schemes.** `main.kit.fact.sets` lists the sets of
+the API's requirement in declared order, each with its `name` (the schemes'
+names joined by `+`), `scheme`, `option`, `credential` (empty unless the
+requirement is on) and `feature` (the features that stand in for a credential:
+`hmac` signs, `secrets` buys a token); the generated config carries them as
+`sets`. `main.kit.fact.schemes`, each scheme's `primary`, `needs` and
+`credential`, and `main.kit.fact.auth.needs` and `credential` keep their
+5.1.0 values, because the packs read them: a minor moves none of them. A set
+the generator cannot send (a kindless scheme, two exchange schemes, a `+` in a
+scheme's name) is dropped with `security-set-dropped`, and a first set that
+needs a feature the model leaves off is named by `security-set-feature`. In a
+ported target (`ts` and `js` so far) `hmac_inactive` refuses only under the
+requirement, and a refusal across sets names each one ("set `apiemail` and
+`apikey`, or `token`"). Without the requirement a client whose set needs a
+feature it has off is built, and its mark carries `feature`.
+
 Three things follow. Each is checked BEFORE a change is proposed.
 
 - **A declared scheme is not a required one.** `components.securitySchemes`
@@ -706,7 +722,15 @@ not about what reached the server. The names are
 in the generated config. No mark reads as before. The auth step leaves none
 for a signing scheme, since `hmac` writes the signature on each attempt,
 after the auth step, so that step places nothing and decides nothing; it
-marks a client with auth switched off before it reads the scheme. So the
+marks a client with auth switched off before it reads the scheme. In a
+ported target it marks a signing scheme whose `hmac` feature is off, and a
+scheme that buys its token with neither the token nor `secrets`, as sent
+without, with `feature` naming the feature, and the message ends
+`: the hmac feature is not active`, after any unset options. The ts and js
+signing corpus SDKs of the lanes set the requirement (`SIGNER_REQUIRED` in
+`generatedcompile.test.ts`), since the corpus case that expects
+`hmac_inactive` holds only there; a target joins the list when it is ported.
+So the
 README promises only the auth-off ending where the primary scheme signs, and
 where the project requires its credential, since construction then refuses a
 client with an option unset unless it is in test mode or its `secrets` feature is active. It leaves none for an API with no scheme, and for an older corpus. It leaves none where the client's
