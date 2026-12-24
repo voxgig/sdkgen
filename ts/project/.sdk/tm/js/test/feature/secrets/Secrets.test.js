@@ -17,7 +17,7 @@ const assert = require('node:assert')
 const Http = require('node:http')
 
 const {
-  SDK, atHome, atPath, credential, keyed, pathOf, schemeOf, slotIds, UNKEYED,
+  SDK, atHome, atPath, credential, keyed, pathOf, place, schemeOf, setIds, slotIds, UNKEYED,
 } = require('../../utility/index')
 
 const { config } = require('../../..')
@@ -148,7 +148,8 @@ function stubfetch(opts) {
   let apicall = -1
 
   const fetch = async (url, init) => {
-    calls.push({ url, init, auth: placed(url, init.headers) })
+    // The headers as sent: a retry rewrites the request's own map.
+    calls.push({ url, init, auth: placed(url, init.headers), headers: { ...init.headers } })
 
     if (url.endsWith('/' + (o.path || 'auth/token'))) {
       if (true === o.tokenfails) {
@@ -285,14 +286,14 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
         secrets: {
           active: true,
           providers: [{
-            lookup(name) { asked.push(name); return 'CUSTOM01' },
+            lookup(name) { asked.push(name); return CREDID === name ? 'CUSTOM01' : undefined },
             describe() { return 'custom:test' },
           }],
         },
       },
     })
     credentialIs(credentialOf(fetchdef), 'CUSTOM01')
-    assert.deepEqual(asked, [CREDID])
+    assert.deepEqual(asked, slotIds(SCHEME))
   })
 
 
@@ -461,10 +462,10 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
         secrets: {
           active: true,
           providers: [{
-            lookup(_name) {
+            lookup(name) {
               calls++
               if (1 === calls) throw new Error('vault unreachable')
-              return 'RECOVERED01'
+              return CREDID === name ? 'RECOVERED01' : undefined
             },
             describe() { return 'flaky:test' },
           }],
@@ -491,7 +492,7 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
           active: true,
           cache: false,
           providers: [{
-            lookup(_name) { calls++; return 'KEY' + calls },
+            lookup(name) { return CREDID === name ? 'KEY' + (++calls) : undefined },
             describe() { return 'counting:test' },
           }],
         },
@@ -522,7 +523,8 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
           secrets: {
             active: true,
             providers: [{
-              lookup(_name) {
+              lookup(name) {
+                if (CREDID !== name) return undefined
                 calls++
                 // Absent on the first ask, present on the second.
                 return 1 < calls ? 'LATEKEY' : undefined
@@ -555,7 +557,7 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
         secrets: {
           active: true,
           providers: [{
-            lookup(_name) { calls++; return 'KEY' + calls },
+            lookup(name) { return CREDID === name ? 'KEY' + (++calls) : undefined },
             describe() { return 'counting:test' },
           }],
         },
@@ -1883,6 +1885,209 @@ describe('secrets refusal reads bare', { skip: NOAUTH || KEYLESS }, () => {
     await refused(stub, {})
     assert.equal(stub.api()[0].auth, undefined, 'nothing resolved, yet a credential went out')
     seen.none++
+  })
+
+})
+
+
+
+// The sets of schemes this SDK chooses between.
+const SETS = config.sets ?? []
+
+// What a request carries under one scheme of a set, where that scheme places it.
+function carried(fetchdef, scheme) {
+  const where = scheme.auth?.in ?? 'header'
+  const name = String(scheme.auth?.name ?? 'Authorization')
+  const found = []
+  if ('query' === where) {
+    const url = String(fetchdef?.url ?? '')
+    const at = url.indexOf('?')
+    for (const pair of at < 0 ? [] : url.slice(at + 1).split('&')) {
+      const [key, ...val] = pair.split('=')
+      if (name === decodeURIComponent(key)) found.push(decodeURIComponent(val.join('=')))
+    }
+  }
+  else if ('cookie' === where) {
+    for (const piece of String(fetchdef?.headers?.cookie ?? '').split(';')) {
+      const [key, ...val] = piece.trim().split('=')
+      if (name === key) found.push(val.join('='))
+    }
+  }
+  else if (undefined !== fetchdef?.headers?.[name.toLowerCase()]) {
+    found.push(fetchdef.headers[name.toLowerCase()])
+  }
+  return 0 === found.length ? undefined : found.join(', ')
+}
+
+function formed(scheme, value) {
+  const prefix = 'header' === (scheme.auth?.in ?? 'header') && 'string' === typeof scheme.auth?.prefix ?
+    scheme.auth.prefix : ''
+  return '' === prefix ? value : prefix + ' ' + value
+}
+
+function envOf(id) {
+  return ENVPREFIX + id.split('.').join('_').toUpperCase()
+}
+
+function holding(entries) {
+  const opts = {}
+  for (const [id, value] of entries) place(opts, OPTION[id].path, value)
+  return opts
+}
+
+
+describe('secrets sets', { skip: NOAUTH || KEYLESS }, () => {
+
+  const seen = { records: 0, several: 0, basic: 0, signing: 0, first: 0 }
+
+  after(() => {
+    console.log('secrets: sets asked the chain for ' + seen.records + ' record(s) of ' + seen.several +
+      ' set(s) of several schemes, ' + seen.basic + ' Basic set(s) and ' + seen.signing +
+      ' signing set(s), and spent the caller\'s token first in ' + seen.first + ' client set(s)')
+  })
+
+
+  test('each record of a set of several schemes is asked of the chain by its own id', async (t) => {
+    const set = SETS.find((s) => 1 < s.scheme.length &&
+      s.scheme.every((x) => ['apikey', 'bearer'].includes(x.kind)))
+    if (null == set) {
+      return t.skip('no set of this SDK sends several schemes that each place a key')
+    }
+    const ids = setIds(set)
+    ids.forEach((id, i) => { process.env[envOf(id)] = 'CHAINED0' + i })
+    try {
+      const sdk = SDK.test({}, atPath({ auth: { scheme: set.name }, ...envchain() }))
+      const fetchdef = await sdk.prepare({ path: '/' })
+      assert.ok(!(fetchdef instanceof Error), String(fetchdef))
+      for (const scheme of set.scheme) {
+        const id = slotIds(scheme)[0]
+        assert.equal(carried(fetchdef, scheme), formed(scheme, 'CHAINED0' + ids.indexOf(id)), scheme.name)
+      }
+      seen.records += ids.length
+      seen.several++
+    }
+    finally {
+      ids.forEach((id) => { delete process.env[envOf(id)] })
+    }
+  })
+
+
+  test('feature.secrets.name is refused where the chosen set asks for several records', (t) => {
+    const set = SETS.find((s) => 1 < s.scheme.length)
+    if (null == set) {
+      return t.skip('every set of this SDK holds one scheme')
+    }
+    assert.throws(() => SDK.test({}, atPath({ auth: { scheme: set.name }, ...envchain({ name: 'zzname' }) })),
+      (err) => {
+        assert.equal(err.code, 'secrets_name', err.message)
+        assert.ok(err.message.includes("'" + set.name + "'"), err.message)
+        return true
+      })
+  })
+
+
+  test('a Basic set asks the chain for its user and its password by their ids', async (t) => {
+    const set = SETS.find((s) => 1 === s.scheme.length && 'basic' === s.scheme[0].kind)
+    if (null == set) {
+      return t.skip('no set of this SDK sends HTTP Basic alone')
+    }
+    const scheme = set.scheme[0]
+    const [user, pass] = slotIds(scheme)
+    process.env[envOf(user)] = 'CHAINUSER01'
+    process.env[envOf(pass)] = 'CHAINPASS01'
+    try {
+      const sdk = SDK.test({}, atPath({ auth: { scheme: set.name }, ...envchain() }))
+      const fetchdef = await sdk.prepare({ path: '/' })
+      assert.ok(!(fetchdef instanceof Error), String(fetchdef))
+      assert.equal(carried(fetchdef, scheme),
+        formed(scheme, Buffer.from('CHAINUSER01:CHAINPASS01').toString('base64')))
+      seen.records += 2
+      seen.basic++
+    }
+    finally {
+      delete process.env[envOf(user)]
+      delete process.env[envOf(pass)]
+    }
+  })
+
+
+  test('the signer asks the chain for its key by each record\'s id', async (t) => {
+    const set = SETS.find((s) => 1 === s.scheme.length && 'hmac' === s.scheme[0].kind)
+    if (null == set || null == config.feature?.hmac) {
+      return t.skip('no set of this SDK signs alone with the hmac feature generated')
+    }
+    const scheme = set.scheme[0]
+    const [id, secret] = slotIds(scheme)
+    const header = String(scheme.hmac?.header ?? 'authorization').toLowerCase()
+    const signedBy = async (opts) => {
+      const sent = []
+      const fetch = async (_url, init) => {
+        sent.push(init.headers)
+        return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      const feature = { ...(opts.feature ?? {}), hmac: { active: true } }
+      if (null != config.feature?.test) feature.test = { active: false }
+      const sdk = new SDK(atPath({
+        ...opts,
+        test: { active: true },
+        base: 'http://sign.test', path: { prefix: '', suffix: '' },
+        auth: { scheme: set.name },
+        system: { fetch, now: 1664932648, nonce: 'n0' },
+        feature,
+      }))
+      await sdk.direct({ method: 'GET', path: '/thing' })
+      return sent[0]?.[header]
+    }
+
+    const given = await signedBy(holding([[id, 'SIGNID01'], [secret, 'SIGNSECRET01']]))
+    process.env[envOf(id)] = 'SIGNID01'
+    process.env[envOf(secret)] = 'SIGNSECRET01'
+    try {
+      const chained = await signedBy(envchain())
+      assert.ok('string' === typeof given && '' !== given, 'the signer signed nothing with its key given')
+      assert.equal(chained, given)
+      seen.records += 2
+      seen.signing++
+    }
+    finally {
+      delete process.env[envOf(id)]
+      delete process.env[envOf(secret)]
+    }
+  })
+
+
+  test('a client scheme spends the caller\'s token first, then buys with its declared exchange', async (t) => {
+    const set = SETS.find((s) => 1 === s.scheme.length && 'client' === s.scheme[0].kind &&
+      null != s.scheme[0].exchange)
+    if (null == set) {
+      return t.skip('no set of this SDK sends a client credentials scheme with a declared exchange')
+    }
+    const scheme = set.scheme[0]
+    const exchange = scheme.exchange
+    const path = null == exchange.url ? 'auth/token' : new URL(exchange.url).pathname.replace(/^\/+/, '')
+    const stub = stubfetch({ apiStatus: [401, 200], path })
+    const sdk = new SDK(atPath({
+      base: 'http://grant.test/api',
+      system: { fetch: stub.fetch },
+      auth: { scheme: set.name },
+      ...holding([[scheme.slot.token, 'CALLER01'], [scheme.slot.id, 'CLIENT01'], [scheme.slot.secret, 'SECRET01']]),
+      feature: { secrets: { active: true, providers: [], exchange: { active: true } } },
+    }))
+
+    const res = await sdk.direct({ path: '/thing' })
+
+    assert.equal(res.ok, true, JSON.stringify(res.err?.message ?? res))
+    const api = stub.api()
+    assert.equal(api.length, 2, 'expected the refused request and its retry')
+    assert.equal(carried(api[0], scheme), formed(scheme, 'CALLER01'))
+    assert.equal(carried(api[1], scheme), formed(scheme, 'ACCESS01'))
+    const bought = stub.token()
+    assert.equal(bought.length, 1, 'expected one purchase, on the refusal')
+    if (null != exchange.url) assert.equal(bought[0].url, exchange.url)
+    assert.ok(String(bought[0].init.body).startsWith('grant_type=client_credentials'), bought[0].init.body)
+    assert.equal(bought[0].init.headers.authorization,
+      'Basic ' + Buffer.from('CLIENT01:SECRET01').toString('base64'))
+    seen.first++
   })
 
 })

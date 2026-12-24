@@ -35,8 +35,9 @@ function resultBasic(ctx: Context): Result | undefined {
 
 
 // A 401 or 403 to a request the auth step marked as sent without a
-// credential names the options the scheme takes that the client has not set,
-// or says auth is switched off. No mark, no hint.
+// credential names the options the set takes that the client has not set,
+// and the feature it needed that is off, or says auth is switched off. No
+// mark, no hint.
 function credentialHint(ctx: Context, status: number): string {
   const mark = ctx.out?.credential
   const needs: string[] = Array.isArray(mark?.needs) ? mark.needs : []
@@ -47,8 +48,12 @@ function credentialHint(ctx: Context, status: number): string {
   if (true === mark.off) {
     return ': auth is switched off for this client'
   }
-  return 0 === unset.length ? '' :
-    ': the ' + unset.join(' and ') + (1 < unset.length ? ' options are' : ' option is') + ' not set'
+  const missing = [
+    ...(0 === unset.length ? [] :
+      ['the ' + unset.join(' and ') + (1 < unset.length ? ' options are' : ' option is') + ' not set']),
+    ...('string' === typeof mark.feature ? ['the ' + mark.feature + ' feature is not active'] : []),
+  ]
+  return 0 === missing.length ? '' : ': ' + missing.join(' and ')
 }
 
 

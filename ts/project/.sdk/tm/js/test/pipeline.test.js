@@ -547,7 +547,13 @@ describe('pipeline:makeOptions', () => {
 const COOKIE_PAIR = /^[^=;]+=K$/
 
 
-describe('pipeline:prepareAuth', () => {
+// A first set of several schemes places each where the API declares it, and
+// takes no auth.prefix.
+const SEVERAL = 1 < ((config.sets || [])[0]?.scheme?.length ?? 1) ?
+  'the first set of this SDK sends several schemes, each placed where the API declares it' : false
+
+
+describe('pipeline:prepareAuth', { skip: SEVERAL }, () => {
 
   // Fake client so the exact options.auth / apikey shape is controlled.
   // The first scheme decides what goes out: a key or a token as it is, HTTP

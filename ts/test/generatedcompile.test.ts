@@ -47,7 +47,7 @@ import { test, describe } from './lanepart'
 import { heldLines } from './heldwords'
 import { unusable } from './unusable'
 import {
-  PAYCONEX_FORMAT, PAYCONEX_GET, PAYCONEX_MODEL, PAYCONEX_POST, PAYCONEX_SECURITY,
+  PAYCONEX_FORMAT, PAYCONEX_GET, PAYCONEX_MODEL, PAYCONEX_MODEL_9, PAYCONEX_POST, PAYCONEX_SECURITY,
 } from './hmacvectors'
 import {
   MEDIA_CASES, MEDIA_MODEL, MEDIA_PROBES, MEDIA_RAN, MEDIA_SERVER, UNSENT_CASES,
@@ -4433,8 +4433,13 @@ function signs(target: string): boolean {
   return shippedProvides(target).includes('sign')
 }
 
+// Where a live client is refused without the signer only when the project
+// requires its credential, the corpus SDK requires it.
+const SIGNER_REQUIRED = ['ts', 'js']
+
 function corpusModel(target: string): string {
-  return CORPUS_MODEL + (signs(target) ? PAYCONEX_SECURITY + '\nmain: kit: config: auth: active: true\n' : '')
+  return CORPUS_MODEL + (signs(target) ? PAYCONEX_SECURITY + '\nmain: kit: config: auth: active: true\n' +
+    (SIGNER_REQUIRED.includes(target) ? 'main: kit: config: auth: required: true\n' : '') : '')
 }
 
 function corpusInert(target: string): string[] {
@@ -5386,6 +5391,175 @@ describe('a secrets suite places the key by the scheme it pins where the primary
           lane.target + ': the run did not print ' + lane.basic + ':\n' + tail(out))
         removeTree(sdkroot)
       })
+  }
+})
+
+
+// apidef's `two-scheme-first-entry` row: a token, a pair of keys sent
+// together and a key of its own, each a set, in declared order.
+const SET_TWO = `
+main: kit: info: scheme: {
+  api_email: { type: 'apiKey', in: 'header', name: 'X-Auth-Email', prefix: '' }
+  api_key: { type: 'apiKey', in: 'header', name: 'X-Auth-Key', prefix: '' }
+  api_token: { type: 'http', http: 'bearer', in: 'header', name: 'Authorization', prefix: 'Bearer' }
+  user_service_key: { type: 'apiKey', in: 'header', name: 'X-Auth-User-Service-Key', prefix: '' }
+}
+main: kit: info: requirement: [ [ 'api_token' ], [ 'api_email', 'api_key' ], [ 'user_service_key' ] ]
+main: kit: config: auth: active: true
+`
+
+// The same with a server naming each set.
+const SET_TWO_SERVED = SET_TWO + `
+main: kit: info: servers: [
+  { url: 'https://api.example.test', name: 'main', scheme: 'api_token' }
+  { url: 'https://pairs.example.test', name: 'pairs', scheme: 'api_email+api_key' }
+]
+`
+
+// A key, then an OAuth scheme that buys its token with the client's credentials.
+const SET_CLIENT = `
+main: kit: info: scheme: {
+  key: { type: 'apiKey', in: 'query', name: 'key' }
+  oauth: {
+    type: 'oauth2', in: 'header', name: 'Authorization', prefix: 'Bearer'
+    exchange: {
+      grant: 'client_credentials', method: 'POST', response: 'access_token', scope: 'widgets:read'
+      url: 'https://vault.example.com/oauth/token'
+    }
+  }
+}
+main: kit: info: requirement: [ [ 'key' ], [ 'oauth' ] ]
+main: kit: config: auth: active: true
+`
+
+const SET_REQUIRED = 'main: kit: config: auth: required: true\n'
+
+// Each model, and the lines its construction suite and, where it runs, its
+// secrets suite print once every case of the sets has run.
+const SET_MODELS: {
+  name: string, dir: string, extra: string, features: string[], construction: RegExp[], secrets?: RegExp[],
+}[] = [
+  {
+    name: 'three sets whose credential the project requires',
+    dir: 'two-required',
+    extra: SET_TWO + SET_REQUIRED,
+    features: ['test', 'secrets'],
+    construction: [
+      /sets: named 3 set\(s\), 1 by kind, refused 3 name\(s\)/,
+      /sets: chose 3 of 3 set\(s\) by their values, 0 by the server/,
+      /sets: refused naming 3 set\(s\), and 3 named set\(s\) without their own options/,
+      /sets: refused auth\.name and auth\.prefix for 1 set\(s\) of several schemes/,
+      /keyless: refused without token/,
+    ],
+  },
+  {
+    name: 'three sets, two of them named by a server',
+    dir: 'two-served',
+    extra: SET_TWO_SERVED,
+    features: ['test', 'secrets'],
+    construction: [
+      /sets: named 3 set\(s\), 1 by kind, refused 3 name\(s\)/,
+      /sets: chose 3 of 3 set\(s\) by their values, 2 by the server/,
+      /sets: refused auth\.name and auth\.prefix for 1 set\(s\) of several schemes/,
+      /keyless: sent 1 request, no credential/,
+      /keyless: 401 names token/,
+    ],
+    secrets: [
+      /secrets: sets asked the chain for 2 record\(s\) of 1 set\(s\) of several schemes, 0 Basic set\(s\) and 0 signing set\(s\), and spent the caller's token first in 0 client set\(s\)/,
+    ],
+  },
+  {
+    name: 'the signer beside HTTP Basic, the signer off',
+    dir: 'signing',
+    extra: PAYCONEX_MODEL_9 + '\nmain: kit: config: auth: active: true\n',
+    features: ['test', 'hmac', 'secrets'],
+    construction: [
+      /sets: named 2 set\(s\), 1 by kind, refused 1 name\(s\)/,
+      /sets: chose 2 of 2 set\(s\) by their values, 2 by the server/,
+      /features: 1 set\(s\) constructed with a feature off and a 401 named it, 0 refused/,
+    ],
+    secrets: [
+      /secrets: sets asked the chain for 4 record\(s\) of 0 set\(s\) of several schemes, 1 Basic set\(s\) and 1 signing set\(s\), and spent the caller's token first in 0 client set\(s\)/,
+    ],
+  },
+  {
+    name: 'the signer beside HTTP Basic, whose credential the project requires',
+    dir: 'signing-required',
+    extra: PAYCONEX_MODEL_9 + '\nmain: kit: config: auth: active: true\n' + SET_REQUIRED,
+    features: ['test', 'hmac', 'secrets'],
+    construction: [
+      /sets: refused naming 2 set\(s\), and 2 named set\(s\) without their own options/,
+      /features: 0 set\(s\) constructed with a feature off and a 401 named it, 1 refused/,
+    ],
+  },
+  {
+    name: 'a key beside a client credentials scheme',
+    dir: 'client',
+    extra: SET_CLIENT,
+    features: ['test', 'secrets'],
+    construction: [
+      /sets: named 2 set\(s\), 2 by kind, refused 1 name\(s\)/,
+      /sets: chose 2 of 2 set\(s\) by their values, 0 by the server/,
+      /features: 1 set\(s\) constructed with a feature off and a 401 named it, 0 refused/,
+      /keyless: sent 1 request, no credential/,
+    ],
+    secrets: [
+      /secrets: sets asked the chain for 0 record\(s\) of 0 set\(s\) of several schemes, 0 Basic set\(s\) and 0 signing set\(s\), and spent the caller's token first in 1 client set\(s\)/,
+    ],
+  },
+]
+
+// The suites of the targets whose clients choose a set, as each runs them.
+const SET_SUITES: Record<string, { construction: string, secrets: string }> = {
+  ts: {
+    construction: Path.join('dist-test', 'construction.test.js'),
+    secrets: Path.join('dist-test', 'feature', 'secrets', 'Secrets.test.js'),
+  },
+  js: {
+    construction: Path.join('test', 'construction.test.js'),
+    secrets: Path.join('test', 'feature', 'secrets', 'Secrets.test.js'),
+  },
+}
+
+describe('a client chooses, refuses and marks by the set of schemes it sends', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-sets-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  for (const target of Object.keys(SET_SUITES)) {
+    for (const model of SET_MODELS) {
+      test(target + ': the sets suites run, ' + model.name, async (t) => {
+        if ('ts' === target && !Fs.existsSync(TSC)) {
+          return t.skip('needs the local typescript (run `npm install`)')
+        }
+        const sdkroot = Path.join(tmp, target + '-' + model.dir)
+        await generateTo(target, sdkroot, model.extra, model.features)
+        linkDeps(sdkroot)
+        if ('ts' === target) {
+          for (const tree of ['src', 'test']) {
+            const built = tsc(sdkroot, tree)
+            ok(built.ok, 'the generated ' + tree + ' does not compile:\n' + tail(built.out))
+          }
+        }
+        const suites: [string, RegExp[]][] = [[SET_SUITES[target].construction, model.construction]]
+        if (null != model.secrets) suites.push([SET_SUITES[target].secrets, model.secrets])
+        for (const [suite, lines] of suites) {
+          const ran = run(process.execPath, ['--test', '--test-reporter=tap', suite], sdkroot, nestedTestEnv())
+          ok(ran.ok, target + ': ' + suite + ' failed, ' + model.name + ':\n' + failureExcerpt(ran.out))
+          for (const line of lines) {
+            ok(line.test(ran.out), target + ': ' + suite + ' did not print ' + line + ':\n' + tail(ran.out))
+          }
+        }
+        removeTree(sdkroot)
+      })
+    }
   }
 })
 

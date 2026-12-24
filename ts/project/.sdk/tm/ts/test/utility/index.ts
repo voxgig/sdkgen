@@ -14,9 +14,10 @@ const TO_HOME = MOVED.map((entry) => [entry.path, entry.home as string]).sort(de
 const plain = (val: any): boolean => null != val && 'object' === typeof val &&
   [Object.prototype, null].includes(Object.getPrototypeOf(val))
 
-// The option ids the first scheme binds, a key or user slot before a secret.
+// The option ids the first set binds, a key or user slot before a secret.
 const SLOTS = ['key', 'token', 'user', 'id', 'pass', 'secret']
-const BOUND: string[] = slotIds(((config as any).schemes || [])[0])
+const BOUND: string[] = null != (config as any).sets?.[0] ? setIds((config as any).sets[0]) :
+  slotIds(((config as any).schemes || [])[0])
 
 // Each option by its id, and each active one by each path it was set at. A
 // former path several options list names the one the first scheme binds, else
@@ -277,20 +278,28 @@ function walk(node: any, path: string): any {
   return path.split('.').reduce((at: any, key: string) => plain(at) ? at[key] : undefined, node)
 }
 
-// The scheme a client of these options (at their paths) uses.
-function schemeOf(opts: any = {}): any {
+// The set a client of these options (at their paths) uses, and the scheme of
+// a set of one. A set is chosen by the values its records hold too.
+function setOf(opts: any = {}): any {
   const scope: any = {}
-  for (const id of ['auth.active', 'auth.scheme', 'server.name', 'base']) {
+  for (const id of ['auth.active', 'auth.scheme', 'server.name', 'base',
+    ...Object.keys(OPTION).filter((id) => 'credential' === (OPTION as any)[id].group)]) {
     const val = walk(opts, pathOf(id))
     if (undefined !== val) place(scope, pathOf(id), val)
   }
   const name = walk((SDK as any).test({}, scope).options(), pathOf('auth.scheme'))
-  return ((config as any).schemes || []).find((s: any) => name === s.name)
+  return ((config as any).sets || []).find((s: any) => name === s.name)
+}
+
+function schemeOf(opts: any = {}): any {
+  const set = setOf(opts)
+  return 1 === set?.scheme?.length ?
+    ((config as any).schemes || []).find((s: any) => set.scheme[0].name === s.name) : undefined
 }
 
 // Whether a client of these options would sign.
 function signs(opts: any = {}): boolean {
-  return 'hmac' === schemeOf(opts)?.kind
+  return (setOf(opts)?.scheme || []).some((s: any) => 'hmac' === s.kind)
 }
 
 
@@ -304,22 +313,39 @@ function slotIds(scheme: any): string[] {
     .sort((a, b) => SLOTS.indexOf(a[0]) - SLOTS.indexOf(b[0])).map(([, id]) => id as string)
 }
 
-// A test of where the credential goes needs a scheme of one of `kinds`: options whose
-// client would use another are pinned to the first such scheme placing it where the
-// primary does, each credential at the option of its slot; undefined where none.
+// A set's options, scheme by scheme; of a scheme that buys its token, the token.
+function setIds(set: any): string[] {
+  const ids: string[] = []
+  for (const scheme of set?.scheme || []) {
+    const each = ['client', 'refresh'].includes(scheme.kind) ? [scheme.slot?.token] : slotIds(scheme)
+    for (const id of each) {
+      if ('string' === typeof id && !ids.includes(id)) ids.push(id)
+    }
+  }
+  return ids
+}
+
+// A test of where the credential goes needs a scheme of one of `kinds`, sent alone:
+// options whose client would use another set are pinned to the first such scheme
+// placing it where the primary does, each credential at the option of its slot;
+// undefined where none.
 function keyed(opts: any = {}, kinds: string[] = PLACING): any {
   const schemes: any[] = (config as any).schemes || []
+  const set = setOf(opts)
   const chosen = schemeOf(opts)
-  if (null == chosen || kinds.includes(chosen.kind)) {
+  if (null == set || kinds.includes(chosen?.kind)) {
     return opts
   }
+  const alone = ((config as any).sets || []).filter((s: any) => 1 === s.scheme.length)
+    .map((s: any) => s.scheme[0].name)
   const where = (s: any) => s?.auth?.in || 'header'
-  const scheme = schemes.find((s: any) => kinds.includes(s.kind) && where(s) === where(schemes[0]))
+  const scheme = schemes.find((s: any) => alone.includes(s.name) && kinds.includes(s.kind) &&
+    where(s) === where(schemes[0]))
   if (null == scheme) {
     return undefined
   }
   const out = copy(opts)
-  const from = slotIds(chosen)
+  const from = null == chosen ? setIds(set) : slotIds(chosen)
   const to = slotIds(scheme)
   const values = from.map((id) => take(out, OPTION[id].path.split('.')))
   place(out, pathOf('auth.scheme'), scheme.name)
@@ -361,6 +387,8 @@ export {
   RAW,
   renamedText,
   schemeOf,
+  setIds,
+  setOf,
   signed,
   slotIds,
   translated,

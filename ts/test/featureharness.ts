@@ -266,7 +266,7 @@ function makeClient(spec: {
   base?: string
   headers?: Record<string, any>
   options?: Record<string, any>
-  derived?: { testmode?: boolean, scheme?: any }
+  derived?: { testmode?: boolean, scheme?: any, set?: any }
   lang?: 'ts' | 'js'
 }) {
   const base = spec.base || 'http://api.test'
@@ -312,8 +312,10 @@ function makeClient(spec: {
   // make-options derived: a context reads its options through it.
   const optmod = optionUtility()
   const derived = spec.derived || {}
+  const set = null == derived.scheme ? derived.set :
+    { name: derived.scheme.name, scheme: [derived.scheme], option: [], credential: [] }
   const optable = optmod.makeOptionTable(client._options, {
-    featureorder: [], testmode: true === derived.testmode, scheme: derived.scheme,
+    featureorder: [], testmode: true === derived.testmode, set,
     allowmethod: optmod.allowSet(client._options.allow?.method),
     allowop: optmod.allowSet(client._options.allow?.op),
   })

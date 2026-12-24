@@ -14,9 +14,9 @@ const TO_HOME = MOVED.map((entry) => [entry.path, entry.home]).sort(deepest)
 const plain = (val) => null != val && 'object' === typeof val &&
   [Object.prototype, null].includes(Object.getPrototypeOf(val))
 
-// The option ids the first scheme binds, a key or user slot before a secret.
+// The option ids the first set binds, a key or user slot before a secret.
 const SLOTS = ['key', 'token', 'user', 'id', 'pass', 'secret']
-const BOUND = slotIds((config.schemes || [])[0])
+const BOUND = null != config.sets?.[0] ? setIds(config.sets[0]) : slotIds((config.schemes || [])[0])
 
 // Each option by its id, and each active one by each path it was set at. A
 // former path several options list names the one the first scheme binds, else
@@ -277,20 +277,28 @@ function walk(node, path) {
   return path.split('.').reduce((at, key) => plain(at) ? at[key] : undefined, node)
 }
 
-// The scheme a client of these options (at their paths) uses.
-function schemeOf(opts = {}) {
+// The set a client of these options (at their paths) uses, and the scheme of
+// a set of one. A set is chosen by the values its records hold too.
+function setOf(opts = {}) {
   const scope = {}
-  for (const id of ['auth.active', 'auth.scheme', 'server.name', 'base']) {
+  for (const id of ['auth.active', 'auth.scheme', 'server.name', 'base',
+    ...Object.keys(OPTION).filter((id) => 'credential' === OPTION[id].group)]) {
     const val = walk(opts, pathOf(id))
     if (undefined !== val) place(scope, pathOf(id), val)
   }
   const name = walk(SDK.test({}, scope).options(), pathOf('auth.scheme'))
-  return (config.schemes || []).find((s) => name === s.name)
+  return (config.sets || []).find((s) => name === s.name)
+}
+
+function schemeOf(opts = {}) {
+  const set = setOf(opts)
+  return 1 === set?.scheme?.length ?
+    (config.schemes || []).find((s) => set.scheme[0].name === s.name) : undefined
 }
 
 // Whether a client of these options would sign.
 function signs(opts = {}) {
-  return 'hmac' === schemeOf(opts)?.kind
+  return (setOf(opts)?.scheme || []).some((s) => 'hmac' === s.kind)
 }
 
 
@@ -304,22 +312,39 @@ function slotIds(scheme) {
     .sort((a, b) => SLOTS.indexOf(a[0]) - SLOTS.indexOf(b[0])).map(([, id]) => id)
 }
 
-// A test of where the credential goes needs a scheme of one of `kinds`: options whose
-// client would use another are pinned to the first such scheme placing it where the
-// primary does, each credential at the option of its slot; undefined where none.
+// A set's options, scheme by scheme; of a scheme that buys its token, the token.
+function setIds(set) {
+  const ids = []
+  for (const scheme of set?.scheme || []) {
+    const each = ['client', 'refresh'].includes(scheme.kind) ? [scheme.slot?.token] : slotIds(scheme)
+    for (const id of each) {
+      if ('string' === typeof id && !ids.includes(id)) ids.push(id)
+    }
+  }
+  return ids
+}
+
+// A test of where the credential goes needs a scheme of one of `kinds`, sent alone:
+// options whose client would use another set are pinned to the first such scheme
+// placing it where the primary does, each credential at the option of its slot;
+// undefined where none.
 function keyed(opts = {}, kinds = PLACING) {
   const schemes = config.schemes || []
+  const set = setOf(opts)
   const chosen = schemeOf(opts)
-  if (null == chosen || kinds.includes(chosen.kind)) {
+  if (null == set || kinds.includes(chosen?.kind)) {
     return opts
   }
+  const alone = (config.sets || []).filter((s) => 1 === s.scheme.length)
+    .map((s) => s.scheme[0].name)
   const where = (s) => s?.auth?.in || 'header'
-  const scheme = schemes.find((s) => kinds.includes(s.kind) && where(s) === where(schemes[0]))
+  const scheme = schemes.find((s) => alone.includes(s.name) && kinds.includes(s.kind) &&
+    where(s) === where(schemes[0]))
   if (null == scheme) {
     return undefined
   }
   const out = copy(opts)
-  const from = slotIds(chosen)
+  const from = null == chosen ? setIds(set) : slotIds(chosen)
   const to = slotIds(scheme)
   const values = from.map((id) => take(out, OPTION[id].path.split('.')))
   place(out, pathOf('auth.scheme'), scheme.name)
@@ -361,6 +386,8 @@ module.exports = {
   RAW,
   renamedText,
   schemeOf,
+  setIds,
+  setOf,
   signed,
   slotIds,
   translated,

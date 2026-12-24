@@ -295,8 +295,11 @@ async function usableAlt() {
 // #HMAC: the name of a declared scheme that signs; where the case carries
 // `format`, one that signs with exactly that compiled format.
 function signingScheme(client, format) {
-  return (client._rootctx.config.schemes || []).find((s) =>
-    'hmac' === s.kind && (null == format || isDeepStrictEqual(s.hmac, format)))
+  const config = client._rootctx.config
+  const alone = Array.isArray(config.sets) ?
+    config.sets.filter((s) => 1 === s.scheme.length).map((s) => s.scheme[0].name) : undefined
+  return (config.schemes || []).find((s) => 'hmac' === s.kind &&
+    (null == alone || alone.includes(s.name)) && (null == format || isDeepStrictEqual(s.hmac, format)))
 }
 
 

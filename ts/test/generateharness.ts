@@ -2726,8 +2726,9 @@ type AuthShape = {
   call: { path: string, method: string, params?: Record<string, string> }
   // Where the definition places its credential, which the call must not carry.
   absent: { query?: string, header?: string }
-  // What construction is refused without, in a project requiring the credential.
+  // What a project requiring the credential is refused without, or the words naming each set.
   needs: string[]
+  either?: string
 }
 
 const AUTH_SHAPES: AuthShape[] = [
@@ -2745,6 +2746,7 @@ const AUTH_SHAPES: AuthShape[] = [
     file: 'mixed.ip-intelligence.json', slug: 'ip-intelligence',
     call: { path: '/api/{ip}', method: 'GET', params: { ip: '8.8.8.8' } },
     absent: { header: 'x-api-key' }, needs: ['apikeyauth'],
+    either: 'set `apikeyauth`, or `apikeyquery`, or',
   },
   {
     file: 'all-required.hq-live-sports.json', slug: 'hq-live-sports',

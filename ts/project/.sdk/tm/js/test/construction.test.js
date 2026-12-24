@@ -7,7 +7,7 @@ const { deepStrictEqual, ok, strictEqual, throws } = require('node:assert')
 
 const { ProjectNameSDK, config } = require('..')
 const { OPTION, OPTSPEC } = require('../src/Schema')
-const { atHome, atPath, credential, pathOf, place, slotIds, walk } = require('./utility/index')
+const { atHome, atPath, credential, pathOf, place, setIds, slotIds, walk } = require('./utility/index')
 
 
 // A base of its own, so the client takes the first scheme, not a server's.
@@ -22,6 +22,19 @@ const MASK = OPTION['clean.mask'].default ?? walk(OPTSPEC, OPTION['clean.mask'].
 
 // The options the first scheme of this SDK reads its credential from.
 const BOUND = slotIds((config.schemes ?? [])[0]).slice(0, 2)
+
+// The sets of schemes a client chooses between, and the first.
+const SETS = config.sets ?? []
+const FIRST = SETS[0]
+
+// What the first set is refused without, the options that set it, and the
+// schemes of it that place a credential, by path.
+const FIRST_REQUIRED = null != FIRST ? FIRST.credential.map(idPath) :
+  config.schemes?.[0]?.credential ?? config.credential ?? []
+const FIRST_NEEDS = null != FIRST ? FIRST.option.map(idPath) :
+  config.schemes?.[0]?.needs ?? config.needs ?? []
+const FIRST_SIGNS = (FIRST?.scheme ?? config.schemes?.slice(0, 1) ?? [])
+  .some((s) => 'hmac' === s.kind)
 
 const CONFIG = {
   main: { name: 'Probe' },
@@ -45,6 +58,10 @@ const KEYED = Object.keys(credential('')).some((id) => {
   const val = id.split('.').reduce((node, key) => node?.[key], CONFIGURED)
   return 'string' === typeof val && '' !== val
 })
+
+function idPath(id) {
+  return OPTION[id]?.path ?? id
+}
 
 // Options holding a value at each of these paths.
 function holding(paths, value) {
@@ -192,10 +209,10 @@ test('construction: refuses a feature the SDK does not generate', () => {
 // describes it: created, with its one request carrying none, unless the
 // project requires the credential, when construction is refused.
 test('construction: keyless', async (t) => {
-  const scheme = (config.schemes ?? [])[0]
-  const required = scheme?.credential ?? config.credential ?? []
-  const auth = scheme?.auth ?? CONFIGURED.auth ?? {}
-  if ('hmac' === scheme?.kind) {
+  const required = FIRST_REQUIRED
+  const placing = (FIRST?.scheme ?? [{ auth: CONFIGURED.auth ?? {} }])
+    .filter((s) => 'hmac' !== s.kind)
+  if (FIRST_SIGNS) {
     return t.skip('keyless: skipped, the first scheme signs, which the hmac feature does')
   }
   if (KEYED) {
@@ -228,16 +245,19 @@ test('construction: keyless', async (t) => {
   strictEqual(sent.length, 1, 'one request')
 
   const seen = JSON.stringify(sent[0])
-  const name = String(auth.name ?? '').toLowerCase()
-  const where = auth.in ?? 'header'
-  for (const header of ['authorization', 'cookie', 'header' === where ? name : '']) {
-    strictEqual(sent[0].headers[header], undefined, header + ' was sent: ' + seen)
+  for (const scheme of placing) {
+    const auth = scheme.auth ?? {}
+    const name = String(auth.name ?? '').toLowerCase()
+    const where = auth.in ?? 'header'
+    for (const header of ['authorization', 'cookie', 'header' === where ? name : '']) {
+      strictEqual(sent[0].headers[header], undefined, header + ' was sent: ' + seen)
+    }
+    if ('query' === where && '' !== name) {
+      ok(!new URL(sent[0].url).searchParams.has(auth.name), 'the credential parameter was sent: ' + seen)
+    }
   }
   ok(!Object.values(sent[0].headers).some((v) => /^(basic|bearer)\b/i.test(v)),
     'a credential header was sent: ' + seen)
-  if ('query' === where && '' !== name) {
-    ok(!new URL(sent[0].url).searchParams.has(auth.name), 'the credential parameter was sent: ' + seen)
-  }
   console.log('keyless: sent 1 request, no credential')
 })
 
@@ -247,10 +267,9 @@ test('construction: keyless', async (t) => {
 // scheme takes that the client has not set, and only those. With auth
 // switched off it says that, and with a credential it reads as it always has.
 test('construction: keyless 401', async (t) => {
-  const scheme = (config.schemes ?? [])[0]
-  const required = scheme?.credential ?? config.credential ?? []
-  const needs = scheme?.needs ?? config.needs ?? []
-  if ('hmac' === scheme?.kind) {
+  const required = FIRST_REQUIRED
+  const needs = FIRST_NEEDS
+  if (FIRST_SIGNS) {
     return t.skip('keyless: skipped, the first scheme signs, which the hmac feature does')
   }
   if (KEYED) {
@@ -303,11 +322,13 @@ test('construction: keyless 401', async (t) => {
   }
 
   // The caller's own header under the scheme's name, its first letter upper
-  // case: where it went out, the refusal names no option.
-  const auth = scheme?.auth ?? CONFIGURED.auth ?? {}
+  // case: where it went out, the refusal names no option. A set of several
+  // schemes has no one name.
+  const lone = null == FIRST || 1 === FIRST.scheme.length
+  const auth = (null == FIRST ? undefined : FIRST.scheme[0].auth) ?? CONFIGURED.auth ?? {}
   // The config omits the name where it is the default.
   const lower = String(auth.name ?? (0 < needs.length ? 'authorization' : '')).toLowerCase()
-  if ('header' !== (auth.in ?? 'header') || '' === lower) {
+  if (!lone || 'header' !== (auth.in ?? 'header') || '' === lower) {
     console.log("keyless: 401 with the caller's own header: none, the scheme places no header")
     return
   }
@@ -592,15 +613,13 @@ async function sentWith(options) {
   return JSON.stringify(seen[0])
 }
 
-// Each scheme placing a credential where the primary does reads it from the
+// Each scheme a set sends alone, placing a credential, reads it from the
 // options its kind binds, wherever this SDK sets them; auth off sends none.
 test('construction: a credential goes through its scheme', async (t) => {
-  const schemes = config.schemes ?? []
-  const where = (s) => s?.auth?.in ?? 'header'
-  const placing = schemes.filter((s) => ['apikey', 'bearer', 'basic'].includes(s.kind) &&
-    where(s) === where(schemes[0]))
+  const placing = SETS.filter((s) => 1 === s.scheme.length).map((s) => s.scheme[0])
+    .filter((s) => ['apikey', 'bearer', 'basic'].includes(s.kind))
   if (0 === placing.length) {
-    return t.skip('this SDK declares no scheme placing a credential where its primary does')
+    return t.skip('this SDK declares no scheme placing a credential that a set sends alone')
   }
   for (const scheme of placing) {
     const keys = credential('ZZKEY01', 'ZZPASS01', scheme)
@@ -612,4 +631,203 @@ test('construction: a credential goes through its scheme', async (t) => {
     ok(!off.includes('ZZKEY01') && !off.includes('ZZPASS01'), off)
     console.log('credential: ' + scheme.kind + ' through ' + slotIds(scheme).join(', ') + ', none with auth off')
   }
+})
+
+
+// The options a client of this SDK's own config makes, where the generator
+// sets each. A base of its own leaves the set to the caller and the values.
+function chose(options) {
+  return atHome(made(atPath({ base: BASE, ...options }), config))
+}
+
+function refusedBy(options, code, ...words) {
+  throws(() => chose(options), (err) => {
+    strictEqual(err.code, code, err.message)
+    for (const word of words) {
+      ok(err.message.includes(word), word + ': ' + err.message)
+    }
+    return true
+  })
+}
+
+// A value for each option a set's schemes read, and the signer on where the
+// set signs and this SDK carries it.
+function keysOf(set) {
+  const keys = holding(setIds(set).map(idPath), 'v1')
+  if (set.scheme.some((s) => 'hmac' === s.kind) && null != config.feature?.hmac) {
+    place(keys, pathOf('feature.hmac.active'), true)
+  }
+  return keys
+}
+
+// The options with the secrets feature off, where this SDK carries it: a model
+// that switches it on exempts every client from the refusal.
+function quietly(options) {
+  if (null != config.feature?.secrets) place(options, pathOf('feature.secrets.active'), false)
+  return options
+}
+
+// Whether a client of a set can be built outside test mode.
+function buildable(set) {
+  return !set.scheme.some((s) => 'hmac' === s.kind) || null != config.feature?.hmac ||
+    0 === set.credential.length
+}
+
+// The message a request answered 401 fails with, for a client of these options.
+async function answer401(options) {
+  const fetch = async () => answered(401, 'Unauthorized')
+  const client = new ProjectNameSDK(atPath({ base: BASE, system: { fetch }, ...options }))
+  const utility = client.utility()
+  const point = { parts: [], args: { params: [] }, params: [], alias: {}, transform: {} }
+  const ctx = utility.makeContext({ opname: 'list', point }, client._rootctx)
+  for (const step of [utility.makeSpec, utility.makeRequest, utility.makeResponse]) {
+    const out = await step(ctx)
+    if (out instanceof Error) throw out
+  }
+  strictEqual(ctx.result?.status, 401, String(ctx.result?.err?.message))
+  return String(ctx.result.err.message)
+}
+
+
+// A set is named by its schemes' declared names joined by +, in any order; a
+// set of one scheme by that name, or by a kind no other scheme has. A name no
+// set sends alone, an unknown name and a shared kind are refused, listing the sets.
+test('construction: auth.scheme names a set', (t) => {
+  const named = SETS.filter((s) => '' !== s.name && buildable(s))
+  if (0 === named.length) {
+    return t.skip('this SDK declares no named set')
+  }
+  const schemes = [...new Map(SETS.flatMap((s) => s.scheme).map((s) => [s.name, s])).values()]
+  const kinds = schemes.map((s) => s.kind)
+  let bykind = 0
+  for (const set of named) {
+    const names = set.scheme.map((s) => s.name)
+    for (const name of [set.name, [...names].reverse().join('+')]) {
+      strictEqual(chose({ ...keysOf(set), auth: { scheme: name } }).auth?.scheme, set.name, name)
+    }
+    const kind = set.scheme[0].kind
+    if (1 === names.length && 1 === kinds.filter((k) => kind === k).length &&
+      !schemes.some((s) => kind === s.name)) {
+      strictEqual(chose({ ...keysOf(set), auth: { scheme: kind } }).auth?.scheme, set.name, kind)
+      bykind++
+    }
+  }
+  refusedBy({ auth: { scheme: 'zznoset' } }, 'scheme_unknown', "'zznoset'",
+    SETS.map((s) => s.name).join(', '))
+  const alone = new Set(SETS.filter((s) => 1 === s.scheme.length).map((s) => s.scheme[0].name))
+  const inner = schemes.find((s) => !alone.has(s.name))
+  if (null != inner) {
+    refusedBy({ auth: { scheme: inner.name } }, 'scheme_unknown', "'" + inner.name + "'",
+      SETS.find((s) => s.scheme.some((x) => inner.name === x.name)).name)
+  }
+  const shared = kinds.find((k) => 1 < kinds.filter((x) => k === x).length &&
+    !schemes.some((s) => k === s.name))
+  if (null != shared) {
+    refusedBy({ auth: { scheme: shared } }, 'scheme_ambiguous', "'" + shared + "'")
+  }
+  console.log('sets: named ' + named.length + ' set(s), ' + bykind + ' by kind, refused ' +
+    (1 + (null == inner ? 0 : 1) + (null == shared ? 0 : 1)) + ' name(s)')
+})
+
+
+// With none named, the server in use names the set; else the first set whose
+// every option has a value; else the first, sent with what it has.
+test('construction: with no set named, the first whose every option has a value', (t) => {
+  const usable = SETS.filter(buildable)
+  if (SETS.length < 2 || usable.length < 2) {
+    return t.skip('this SDK declares one set')
+  }
+  let met = 0
+  for (const set of usable) {
+    const given = setIds(set)
+    const expected = SETS.find((s) => setIds(s).every((id) => given.includes(id)))
+    strictEqual(chose(keysOf(set)).auth?.scheme, expected.name, set.name)
+    if (expected === set) met++
+  }
+  strictEqual(chose({ test: { active: true } }).auth?.scheme, FIRST.name)
+  let byserver = 0
+  for (const server of (config.servers ?? []).filter((s) => null != s.set)) {
+    const set = SETS.find((s) => server.set === s.name)
+    if (null == set || !buildable(set)) continue
+    strictEqual(chose({ ...keysOf(set), server: { name: server.name } }).auth?.scheme, set.name)
+    byserver++
+  }
+  console.log('sets: chose ' + met + ' of ' + usable.length + ' set(s) by their values, ' +
+    byserver + ' by the server')
+})
+
+
+// Where the project requires its credential, a client no set of which it can
+// send is refused, naming every set that needs one, sets by or and options by
+// and; a set the caller names is refused without its own options, by path.
+test('construction: refuses a client that can send no set, naming each', (t) => {
+  const required = SETS.filter((s) => 0 < s.credential.length)
+  if (0 === required.length || 0 === FIRST.credential.length) {
+    return t.skip("this SDK's project requires no credential of its first set")
+  }
+  const words = 1 < required.length ?
+    'set ' + required.map((s) => s.credential.map((id) => '`' + idPath(id) + '`').join(' and '))
+      .join(', or ') :
+    'set the ' + FIRST.credential.map(idPath).join(' and ') + ' option'
+  refusedBy(quietly({}), 'auth_required', words, 'set ' + pathOf('auth.active') + ' to false')
+  let named = 0
+  for (const set of required.filter((s) => '' !== s.name && buildable(s))) {
+    refusedBy({ ...quietly({}), auth: { scheme: set.name } }, 'auth_required',
+      'set the ' + set.credential.map(idPath).join(' and ') + ' option')
+    chose({ ...quietly(keysOf(set)), auth: { scheme: set.name } })
+    named++
+  }
+  console.log('sets: refused naming ' + required.length + ' set(s), and ' + named + ' named set(s) ' +
+    'without their own options')
+})
+
+
+// auth.name and auth.prefix place the credential of a set of one scheme; a
+// set of several places each where the API declares it, and refuses either.
+test('construction: a set of several schemes takes no auth.name or auth.prefix', (t) => {
+  const several = SETS.filter((s) => 1 < s.scheme.length && buildable(s))
+  if (0 === several.length) {
+    return t.skip('every set of this SDK holds one scheme')
+  }
+  for (const set of several) {
+    for (const key of ['name', 'prefix']) {
+      refusedBy({ ...keysOf(set), auth: { scheme: set.name, [key]: 'zz' } }, 'set_placement',
+        "'" + set.name + "'", pathOf('auth.' + key))
+    }
+  }
+  console.log('sets: refused auth.name and auth.prefix for ' + several.length + ' set(s) of several schemes')
+})
+
+
+// A set whose scheme needs a feature that is off, the signer or the secrets
+// feature that buys a token the caller does not hold, constructs where the
+// project does not require its credential, and a 401 to it names the feature.
+test('construction: a 401 names the feature a set needs that is off', async (t) => {
+  const needing = SETS.filter((s) => s.scheme.some((x) => null != x.feature) && '' !== s.name)
+  if (0 === needing.length) {
+    return t.skip('no set of this SDK needs a feature')
+  }
+  let named = 0
+  let refused = 0
+  for (const set of needing) {
+    const signs = set.scheme.some((x) => 'hmac' === x.kind)
+    const keys = signs ? holding(setIds(set).map(idPath), 'v1') : {}
+    const off = {}
+    for (const scheme of set.scheme.filter((x) => null != config.feature?.[x.feature])) {
+      place(off, pathOf('feature.' + scheme.feature + '.active'), false)
+    }
+    const options = { ...keys, ...off, auth: { scheme: set.name } }
+    if (0 < set.credential.length) {
+      refusedBy(options, signs ? 'hmac_inactive' : 'auth_required')
+      refused++
+      continue
+    }
+    const said = await answer401(options)
+    for (const scheme of set.scheme.filter((x) => null != x.feature)) {
+      ok(said.includes('the ' + scheme.feature + ' feature is not active'), said)
+    }
+    named++
+  }
+  console.log('features: ' + named + ' set(s) constructed with a feature off and a 401 named it, ' +
+    refused + ' refused')
 })
