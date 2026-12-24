@@ -204,9 +204,10 @@ public class SecretsFeature : BaseFeature
         _cache = FoptBool(options, "cache", true);
 
         // Exchange config, normalised once. Null when off, so every later
-        // decision is a null check.
+        // decision is a null check. A set with no scheme to place a bought
+        // token buys none.
         var xopts = FoptMap(options, "exchange");
-        if (FoptBool(xopts, "active", false))
+        if (null != _target && FoptBool(xopts, "active", false))
         {
             var statuses = new List<int>();
             foreach (var s in FoptList(xopts, "statuses") ?? new List<object?>())

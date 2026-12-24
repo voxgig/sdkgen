@@ -249,8 +249,9 @@ public final class SecretsFeature: BaseFeature {
     }
     cache = foptBool(options, "cache", true)
 
+    // A set with no scheme to place a bought token buys none.
     let xopts = foptMap(options, "exchange")
-    if foptBool(xopts, "active", false) {
+    if nil != target && foptBool(xopts, "active", false) {
       var statuses: [Int] = []
       if let list = foptList(xopts, "statuses") {
         for s in list.items {

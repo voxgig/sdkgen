@@ -197,8 +197,9 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
       if (refreshid == null) this.secretname else if (this.lone && "" != named) named else refreshid
     this.docache = FeatureOptions.foptBool(options, "cache", true)
 
+    // A set with no scheme to place a bought token buys none.
     val xopts = FeatureOptions.foptMap(options, "exchange")
-    if (FeatureOptions.foptBool(xopts, "active", false)) {
+    if (target != null && FeatureOptions.foptBool(xopts, "active", false)) {
       this.xactive = true
       this.xpath = FeatureOptions.foptStr(xopts, "path", "auth/token")
       this.xurl = FeatureOptions.foptStr(xopts, "url", "")

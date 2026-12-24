@@ -1950,6 +1950,16 @@ object SecretsTestMain {
     check("sets.signer.given", given != null && "" != given, "the signer signed nothing with its key given")
     eqs("sets.signer.chained", given, chained)
     if (failed == failures.size()) {
+      // With the exchange on, the set has no scheme to place a bought token:
+      // it buys none, and its request goes out signed as before.
+      val exchanging = holding(id -> "SIGNID01", secret -> "SIGNSECRET01")
+      exchanging.put("refresh", "REFRESH01")
+      exchanging.put("feature", jmap("secrets" -> jmap("active" -> java.lang.Boolean.TRUE,
+        "exchange" -> jmap("active" -> java.lang.Boolean.TRUE))))
+      eqs("sets.signer.exchanged", chained, signedBy(exchanging),
+        "with the exchange on, the signing set did not sign as without it")
+    }
+    if (failed == failures.size()) {
       setsSeen(0) += 2
       setsSeen(3) += 1
     }
