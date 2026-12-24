@@ -134,14 +134,78 @@ let maps_of (v : value) : value list =
   | List r -> List.filter (fun m -> match m with Map _ -> true | _ -> false) !r
   | _ -> []
 
-(* The caller's scheme, else the named server's, else the default server's
-   where the caller gave no base, else the primary. *)
-let auth_scheme (config : value) (given : value) (sdkname : string)
+(* The strings of a list a map holds at a key. *)
+let ids_of (of_ : value) (key : string) : string list =
+  match getp of_ key with
+  | List r -> List.filter_map (fun v -> match v with Str s -> Some s | _ -> None) !r
+  | _ -> []
+
+(* Whether the caller's options, else the config's, give a record a value. *)
+let valued (opts : value) (cfgopts : value) (id : string option) : bool =
+  match id with
+  | None -> false
+  | Some one ->
+    let v = match read opts one with Noval | Null -> read cfgopts one | v -> v in
+    (match v with Str s -> s <> "" | _ -> false)
+
+(* A scheme has what it sends with: every slot's credential, or for a kind
+   that buys its token, the token or what buys one. *)
+let scheme_met (scheme : value) (value : string option -> bool) : bool =
+  let slot = getp scheme "slot" in
+  let id key = match getp slot key with Str s -> Some s | _ -> None in
+  match text_of scheme "kind" with
+  | "client" -> value (id "token") || (value (id "id") && value (id "secret"))
+  | "refresh" -> value (id "token") || value (id "refresh")
+  | _ -> List.for_all (fun key -> value (id key)) (keysof slot)
+
+(* A set by its name, its schemes' names joined by + in any order, else the
+   set a declared scheme, or a kind only one scheme has, is sent alone in. *)
+let named_set (sets : value list) (name : string) (sdkname : string)
     (refuse : string -> string -> value) : value =
-  match maps_of (getp config "schemes") with
-  | [] -> Noval
-  | _ when read given "auth.active" = Bool false -> Noval
-  | (primary :: _) as schemes ->
+  let key n = String.concat "+" (List.sort compare (String.split_on_char '+' n)) in
+  match List.find_opt (fun set -> key name = key (text_of set "name")) sets with
+  | Some found -> found
+  | None ->
+    let schemes = List.concat_map Sdk_option.schemes_of sets in
+    let kinded = List.fold_left (fun acc s ->
+        let n = text_of s "name" in
+        if text_of s "kind" = name && not (List.mem n acc) then acc @ [n] else acc) [] schemes in
+    let holding names = List.filter_map (fun set ->
+        if List.exists (fun s -> List.mem (text_of s "name") names) (Sdk_option.schemes_of set)
+        then Some (text_of set "name") else None) sets in
+    let scheme =
+      if List.exists (fun s -> text_of s "name" = name) schemes then Some name
+      else match kinded with [one] -> Some one | _ -> None in
+    match scheme with
+    | Some sn ->
+      (match List.find_opt (fun set -> match Sdk_option.schemes_of set with
+           | [only] -> text_of only "name" = sn
+           | _ -> false) sets with
+       | Some alone -> alone
+       | None ->
+         let sending = holding [sn] in
+         refuse "scheme_unknown"
+           (sdkname ^ ": no set sends the auth scheme '" ^ sn ^ "' alone: name "
+            ^ (if 1 = List.length sending then "the set " else "one of the sets ")
+            ^ String.concat ", " (List.map (fun n -> "'" ^ n ^ "'") sending)))
+    | None when 1 < List.length kinded ->
+      refuse "scheme_ambiguous"
+        (sdkname ^ ": the API declares " ^ string_of_int (List.length kinded) ^ " '" ^ name
+         ^ "' schemes: name one of " ^ String.concat ", " (holding kinded))
+    | None ->
+      let names = List.filter (fun n -> n <> "") (List.map (fun set -> text_of set "name") sets) in
+      refuse "scheme_unknown"
+        (sdkname ^ ": no auth scheme is named '" ^ name ^ "': the API declares "
+         ^ (if [] = names then "none" else String.concat ", " names))
+
+(* The set the caller names, else the server in use's, else the first whose
+   every credential has a value, else the first, with how it was chosen. *)
+let auth_set (config : value) (given : value) (opts : value) (cfgopts : value)
+    (sdkname : string) (refuse : string -> string -> value) : (value * string) option =
+  match maps_of (getp config "sets") with
+  | [] -> None
+  | _ when read given "auth.active" = Bool false -> None
+  | (first :: _) as sets ->
     let servers = maps_of (getp config "servers") in
     let server =
       match read given "server.name" with
@@ -149,42 +213,60 @@ let auth_scheme (config : value) (given : value) (sdkname : string)
       | _ ->
         (match read given "base", servers with
          | Str b, _ when b <> "" -> None
-         | _, first :: _ -> Some first
+         | _, one :: _ -> Some one
          | _, [] -> None) in
     let name =
       match read given "auth.scheme", server with
       | Str n, _ when n <> "" -> n
-      | _, Some s -> text_of s "scheme"
+      | _, Some s -> (match getp s "set" with Str n -> n | _ -> text_of s "scheme")
       | _ -> "" in
-    if name = "" then primary else begin
-      (* A declared name, else a kind exactly one scheme has. *)
-      let kinded = List.filter (fun s -> text_of s "kind" = name) schemes in
-      let found =
-        match List.find_opt (fun s -> text_of s "name" = name) schemes, kinded with
-        | Some s, _ -> s
-        | None, [one] -> one
-        | None, _ ->
-          let names =
-            String.concat ", " (List.filter (fun n -> n <> "")
-              (List.map (fun s -> text_of s "name") (if [] <> kinded then kinded else schemes))) in
-          if [] <> kinded then
-            refuse "scheme_ambiguous"
-              (sdkname ^ ": the API declares " ^ string_of_int (List.length kinded) ^ " '"
-               ^ name ^ "' schemes: name one of " ^ names)
-          else
-            refuse "scheme_unknown"
-              (sdkname ^ ": no auth scheme is named '" ^ name ^ "': the API declares "
-               ^ (if names = "" then "none" else names)) in
-      (* prepareAuth places a credential where the primary scheme does, and nowhere else. *)
-      let where auth = match auth with Str i when i <> "" -> i | _ -> "header" in
-      let own = where (getp (getp found "auth") "in") in
-      let first = where (getp (getp primary "auth") "in") in
-      if text_of found "kind" <> "hmac" && own <> first then
-        refuse "scheme_placement"
-          (sdkname ^ ": the auth scheme '" ^ name ^ "' sends its credential in the " ^ own
-           ^ ", and this client places one in the " ^ first)
-      else found
-    end
+    if name <> "" then Some (named_set sets name sdkname refuse, "name")
+    else
+      match List.find_opt (fun set ->
+          List.for_all (fun s -> scheme_met s (valued opts cfgopts)) (Sdk_option.schemes_of set)) sets with
+      | Some met -> Some (met, "met")
+      | None -> Some (first, "first")
+
+(* The config's options with the primary's auth options replaced by a scheme's. *)
+let scheme_auth (cfgopts : value) (auth : value) : value =
+  let out = clone cfgopts in
+  Sdk_option.place out (Sdk_option.entry "auth").oe_keys (empty_map ());
+  List.iter (fun key ->
+      let keys = (Sdk_option.entry ("auth." ^ key)).oe_keys in
+      match getprop_raw auth key with
+      | Noval -> Sdk_option.unplace out keys
+      | v -> Sdk_option.place out keys (clone v)) scheme_auth_keys;
+  out
+
+(* The chosen set's exchange in the feature's options, where the model's hold
+   the primary's. A key an option of its own carries goes to that option's path. *)
+let set_exchange (cfgfeature : value) (cfgopts : value) (set : value) : value * value =
+  let exchange = List.find_map (fun s -> match getp s "exchange" with
+      | Map _ as x -> Some x
+      | _ -> None) (Sdk_option.schemes_of set) in
+  let secrets = getp cfgfeature "secrets" in
+  match exchange, getp secrets "options" with
+  | Some x, (Map _ as fopts) ->
+    let block = Sdk_option.feature_path "secrets" "exchange" in
+    let own = empty_map () in
+    let placed = clone cfgopts in
+    List.iter (fun key ->
+        let at = Sdk_option.feature_path "secrets" ("exchange." ^ key) in
+        if at = block ^ "." ^ key then setp own key (clone (getprop_raw x key))
+        else Sdk_option.place placed (String.split_on_char '.' at) (clone (getprop_raw x key)))
+      (keysof x);
+    let options = empty_map () in
+    List.iter (fun k -> setp options k (getprop_raw fopts k)) (keysof fopts);
+    let was = match getp fopts "exchange" with Map _ as m -> clone m | _ -> empty_map () in
+    setp options "exchange" (overlay was own);
+    let declared = empty_map () in
+    List.iter (fun k -> setp declared k (getprop_raw secrets k)) (keysof secrets);
+    setp declared "options" options;
+    let feature = empty_map () in
+    List.iter (fun k -> setp feature k (getprop_raw cfgfeature k)) (keysof cfgfeature);
+    setp feature "secrets" declared;
+    (feature, placed)
+  | _ -> (cfgfeature, cfgopts)
 
 (* The secrets and station features supply the credential at the transport,
  * after the construction check and the auth step. *)
@@ -234,7 +316,6 @@ let given_optspec (optspec : value) (opts : value) : value =
 let make_options_util (ctx : ctx) : value =
   let options = match ctx.c_options with Map _ as m -> m | _ -> empty_map () in
   let opts = match clone options with Map _ as m -> m | _ -> empty_map () in
-  let authkeys = (Sdk_option.entry "auth").oe_keys in
   let config = match ctx.c_config with Map _ as m -> m | _ -> empty_map () in
   let cfgopts = match to_map (getp config "options") with Map _ as m -> m | _ -> empty_map () in
   let sdkname =
@@ -287,20 +368,38 @@ let make_options_util (ctx : ctx) : value =
   if is_true (read opts "test.active") && not (is_nullish (getp (getp config "feature") "test"))
      && (match Sdk_option.walk opts testkeys with Noval -> true | _ -> false) then
     Sdk_option.place opts testkeys (Bool true);
-  (* The chosen scheme's auth options sit beneath the caller's, as the primary's do. *)
-  let scheme = auth_scheme config options sdkname refuse in
-  let cfgopts =
-    match getp scheme "auth" with
-    | Map _ as auth ->
-      let out = clone cfgopts in
-      Sdk_option.place out authkeys (empty_map ());
-      List.iter (fun key ->
-          let keys = (Sdk_option.entry ("auth." ^ key)).oe_keys in
-          match getprop_raw auth key with
-          | Noval -> Sdk_option.unplace out keys
-          | v -> Sdk_option.place out keys (clone v)) scheme_auth_keys;
-      out
-    | _ -> cfgopts in
+  (* The chosen set's auth options and exchange sit beneath the caller's, as
+     the primary's do. A set of several schemes places each where the API
+     declares it. *)
+  let chosen = auth_set config options opts cfgopts sdkname refuse in
+  let set = match chosen with Some (set, _) -> set | None -> Noval in
+  let (cfgfeature, cfgopts) =
+    match set with
+    | Map _ ->
+      let lone = match Sdk_option.schemes_of set with [only] -> Some only | _ -> None in
+      let setname = text_of set "name" in
+      if None = lone then begin
+        List.iter (fun key ->
+            match read options ("auth." ^ key) with
+            | Noval | Null | Str "" -> ()
+            | _ ->
+              ignore (refuse "set_placement"
+                        (sdkname ^ ": the auth set '" ^ setname ^ "' places each of its schemes where "
+                         ^ "the API declares it, so it takes no " ^ Sdk_option.path ("auth." ^ key)
+                         ^ " option"))) scheme_auth_keys;
+        match Sdk_option.walk opts (String.split_on_char '.' (Sdk_option.feature_path "secrets" "name")) with
+        | Str n when n <> "" && not (is_nullish (getp (getp config "feature") "secrets")) ->
+          ignore (refuse "secrets_name"
+                    (sdkname ^ ": the auth set '" ^ setname ^ "' asks the secrets feature for each of "
+                     ^ "its credentials by its option's id, so it takes no "
+                     ^ Sdk_option.feature_path "secrets" "name" ^ " option"))
+        | _ -> ()
+      end;
+      let cfgopts = match lone with
+        | None -> scheme_auth cfgopts (empty_map ())
+        | Some one -> (match getp one "auth" with Map _ as auth -> scheme_auth cfgopts auth | _ -> cfgopts) in
+      set_exchange (getp config "feature") cfgopts set
+    | _ -> (getp config "feature", cfgopts) in
   (* No function the pipeline calls can be passed in options, so the utility
      map is kept in `custom`, where a test or project reads it. *)
   (match read opts "utility", ctx.c_utility with
@@ -313,7 +412,7 @@ let make_options_util (ctx : ctx) : value =
      caller's: maps merge key by key, and anything else replaces, so a list
      is never merged by index. *)
   let layers = empty_map () in
-  Sdk_option.place layers fkeys (feature_layer (getp config "feature") (Sdk_option.walk opts fkeys));
+  Sdk_option.place layers fkeys (feature_layer cfgfeature (Sdk_option.walk opts fkeys));
   let merged = overlay (overlay (clone cfgopts) layers) opts in
   Array.iter (fun e ->
       match e.oe_default with
@@ -428,46 +527,52 @@ let make_options_util (ctx : ctx) : value =
        (sdkname ^ ": no feature is named '" ^ fname ^ "': the SDK generates "
         ^ (match generated with [] -> "none" | _ -> String.concat ", " generated))
    | None -> ());
-  (* Refused without the credential the scheme needs, unless auth is off, the
-     client is in test mode, or the secrets or station feature supplies it later. *)
-  let credential =
-    match getp scheme "credential" with List _ as l -> l | _ -> getp config "credential" in
-  let missing =
-    match credential with
-    | List r ->
-      List.filter_map (fun c -> match c with
-          | Str at ->
-            (match Sdk_option.walk opts (String.split_on_char '.' at) with
-             | Str v when v <> "" -> None
-             | _ -> Some at)
-          | _ -> None) !r
-    | _ -> [] in
+  (* Where the project requires its credential, a client is refused without
+     the chosen set's, unless auth is off, the client is in test mode, or the
+     secrets or station feature supplies it later. With none chosen, every set
+     is named. *)
+  let required = List.filter (fun each -> [] <> ids_of each "credential") (maps_of (getp config "sets")) in
+  let credential = match set with
+    | Map _ -> List.map Sdk_option.path (ids_of set "credential")
+    | _ -> ids_of config "credential" in
+  let missing = List.filter (fun at ->
+      match Sdk_option.walk opts (String.split_on_char '.' at) with
+      | Str v -> v = ""
+      | _ -> true) credential in
   (if missing <> [] && not auth_off && not testmode && not (secrets_active ctx opts) then
+     let first = match chosen with Some (_, "first") -> true | _ -> false in
      refuse "auth_required"
-       (sdkname ^ ": the API requires a credential: set the "
-        ^ String.concat " and " missing ^ " option"
-        ^ (if List.length missing > 1 then "s" else "")
+       (sdkname ^ ": the API requires a credential: "
+        ^ (if first && 1 < List.length required then
+             "set " ^ String.concat ", or " (List.map (fun each ->
+                 String.concat " and " (List.map (fun id -> "`" ^ Sdk_option.path id ^ "`")
+                                          (ids_of each "credential"))) required)
+           else
+             "set the " ^ String.concat " and " missing ^ " option"
+             ^ (if List.length missing > 1 then "s" else ""))
         ^ ", or, for a client that calls only endpoints needing no credential, "
         ^ "set " ^ Sdk_option.path "auth.active" ^ " to false"));
   (* A signing scheme is refused outside test mode without the feature that
-     signs, and where it needs a digest the signer does not carry. *)
-  (match scheme with
-   | Map _ ->
-     let name = text_of scheme "name" in
-     place_at opts "auth.scheme" (Str name);
-     if text_of scheme "kind" = "hmac" && not testmode then begin
-       if not (is_true (read opts "feature.hmac.active")) then
-         refuse "hmac_inactive"
-           (sdkname ^ ": the auth scheme '" ^ name ^ "' signs every request, and the hmac "
-            ^ "feature that signs "
-            ^ (if List.mem "hmac" generated
-               then "is not active: set " ^ Sdk_option.feature_path "hmac" "active" ^ ", or"
-               else "is not in this SDK:")
-            ^ " choose another scheme with " ^ Sdk_option.path "auth.scheme");
-       match uncarried_digest scheme with
-       | Some digest -> refuse "hmac_digest" (digest_refusal sdkname name digest)
-       | None -> ()
-     end
+     signs, where the project requires its credential, and wherever it needs a
+     digest the signer does not carry. *)
+  (match set with
+   | Map _ when not auth_off ->
+     place_at opts "auth.scheme" (getp set "name");
+     (match List.find_opt (fun s -> text_of s "kind" = "hmac") (Sdk_option.schemes_of set) with
+      | Some signs when not testmode ->
+        let name = text_of signs "name" in
+        if [] <> ids_of set "credential" && not (is_true (read opts "feature.hmac.active")) then
+          ignore (refuse "hmac_inactive"
+                    (sdkname ^ ": the auth scheme '" ^ name ^ "' signs every request, and the hmac "
+                     ^ "feature that signs "
+                     ^ (if List.mem "hmac" generated
+                        then "is not active: set " ^ Sdk_option.feature_path "hmac" "active" ^ ", or"
+                        else "is not in this SDK:")
+                     ^ " choose another scheme with " ^ Sdk_option.path "auth.scheme"));
+        (match uncarried_digest signs with
+         | Some digest -> ignore (refuse "hmac_digest" (digest_refusal sdkname name digest))
+         | None -> ())
+      | _ -> ())
    | _ -> ());
   (* Names an explicit list order leaves out follow it test-first, then
      sorted, so the outcome is deterministic and `test` is the base transport
@@ -497,7 +602,7 @@ let make_options_util (ctx : ctx) : value =
   (* Last, once the options are final: each is read here, once, by its path. *)
   ctx.c_optable <- Some (Sdk_option.make_option_table opts
                            ~featureorder:feature_order ~testmode
-                           ~scheme:(match scheme with Map _ -> clone scheme | _ -> Noval)
+                           ~set:(match set with Map _ when not auth_off -> clone set | _ -> Noval)
                            ~allowmethod:(Sdk_option.allow_set (read opts "allow.method"))
                            ~allowop:(Sdk_option.allow_set (read opts "allow.op")));
   opts

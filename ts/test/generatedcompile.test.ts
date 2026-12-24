@@ -5571,7 +5571,7 @@ const ZIG_SET_SKIP = /^ {2}SKIP secrets: (every set of this SDK holds one scheme
 
 // The targets whose clients choose a set. Each runs the corpus and keyless
 // construction steps of its credential-name lane, and the suite of its secrets lane.
-const SET_TARGETS = ['ts', 'js', 'zig', 'elixir']
+const SET_TARGETS = ['ts', 'js', 'zig', 'elixir', 'ocaml']
 
 describe('a client chooses, refuses and marks by the set of schemes it sends', () => {
 
@@ -10602,6 +10602,8 @@ const CREDNAME_LANES: CredNameLane[] = [
         ran: new RegExp('^PRIMARY CORPUS: PASS 1 {2}FAIL 0$|' +
           '^(?=[\\s\\S]*^PRIMARY CORPUS: PASS 0 {2}FAIL 0$)' +
           '(?=[\\s\\S]*^SKIP prepareAuth \\(' + UNRAW_REASON + '\\)$)', 'm'),
+        // The corpus these lanes write holds the one case, so its one pass is that case.
+        passed: /^PRIMARY CORPUS: PASS 1 {2}FAIL 0\r?$/m,
         public: /^SKIP prepareAuth \(this SDK's config declares no auth, so it places no credential\)$/m,
       },
       {
@@ -11235,7 +11237,7 @@ main: kit: flow: BasicScanFlow: {
 const CLEAN_STREAMED = ['js', 'ts']
 
 // The targets whose sweep puts a canary in every other credential record.
-const CLEAN_RECORDS = ['elixir', 'js', 'ts', 'zig']
+const CLEAN_RECORDS = ['elixir', 'js', 'ocaml', 'ts', 'zig']
 const CLEAN_RECORDS_LINE = /clean: (\d+) other credential record\(s\) carried a canary[^\n]*/
 
 // Two of the three also template the server URL on a variable the spec
