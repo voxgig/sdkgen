@@ -1483,12 +1483,21 @@ class SecretsFeatureTest < Minitest::Test
     granted.call(wire, grant)
     assert_credential(wire.api[1]["auth"], "ACCESS01")
 
-    # An explicit clientid and clientsecret win over the chain.
+    # An explicit clientid and clientsecret win over the chain. The pair can
+    # meet a set whose scheme declares its own exchange: the purchase goes there.
+    explicit = { "client" => { "id" => "EXPLICITID01", "secret" => "EXPLICITSECRET01" } }
+    base = "http://grant.test/api"
+    found = ProjectNameTestRunner.set_of(ProjectNameTestRunner.at_path(explicit.merge("base" => base)))
+    exchange = ((found || {})["scheme"] || []).map { |s| s["exchange"] }.compact.first || {}
     wire = Wire.new
-    client = grant_client.call(wire, {}, "http://grant.test/api",
-      { "client" => { "id" => "EXPLICITID01", "secret" => "EXPLICITSECRET01" } })
-    client.direct({ "path" => "/thing" })
-    granted.call(wire, grant, ["EXPLICITID01:EXPLICITSECRET01"].pack("m0"))
+    wire.tokenpath = SecretsFeatureTest.exchange_path(exchange)
+    client = grant_client.call(wire, {}, base, explicit)
+    res = client.direct({ "path" => "/thing" })
+    assert_equal true, res["ok"], res.inspect
+    assert_equal 1, wire.token.length, "expected one purchase"
+    assert_equal exchange["url"], wire.token[0]["url"] unless exchange["url"].nil?
+    scope = exchange["scope"].nil? ? "" : "&" + URI.encode_www_form("scope" => exchange["scope"])
+    granted.call(wire, grant + scope, ["EXPLICITID01:EXPLICITSECRET01"].pack("m0"))
     assert_equal "EXPLICITID01", secrets_feature_of(client).sekreto.getfrom("options", "client.id")
 
     # A 401 buys another token with the grant and retries the request.

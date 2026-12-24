@@ -1285,12 +1285,30 @@ class ProjectNameSecretsTest extends TestCase
         $granted($wire, $grant);
         $this->assertCredential($wire->api()[1]['auth'], 'ACCESS01');
 
-        // An explicit client.id and client.secret win over the chain.
+        // An explicit client.id and client.secret win over the chain. The pair
+        // can meet a set whose scheme declares its own exchange: the purchase
+        // goes there.
+        $explicit = ['client' => ['id' => 'EXPLICITID01', 'secret' => 'EXPLICITSECRET01']];
+        $base = 'http://grant.test/api';
+        $found = ProjectNameTestRunner::setOf(ProjectNameTestRunner::atPath($explicit + ['base' => $base]));
+        $exchange = [];
+        foreach ($found['scheme'] ?? [] as $s) {
+            if (isset($s['exchange'])) {
+                $exchange = $s['exchange'];
+                break;
+            }
+        }
         $wire = new ProjectNameSecretsWire();
-        $client = $grantClient($wire, [], 'http://grant.test/api',
-            ['client' => ['id' => 'EXPLICITID01', 'secret' => 'EXPLICITSECRET01']]);
-        $client->direct(['path' => '/thing']);
-        $granted($wire, $grant, base64_encode('EXPLICITID01:EXPLICITSECRET01'));
+        $wire->tokenpath = self::exchangePath($exchange);
+        $client = $grantClient($wire, [], $base, $explicit);
+        $res = $client->direct(['path' => '/thing']);
+        $this->assertTrue($res['ok'] ?? false, (string)json_encode($res));
+        $this->assertCount(1, $wire->token(), 'expected one purchase');
+        if (isset($exchange['url'])) {
+            $this->assertSame($exchange['url'], $wire->token()[0]['url']);
+        }
+        $scope = isset($exchange['scope']) ? '&' . http_build_query(['scope' => $exchange['scope']]) : '';
+        $granted($wire, $grant . $scope, base64_encode('EXPLICITID01:EXPLICITSECRET01'));
         $this->assertSame('EXPLICITID01',
             $this->secretsFeatureOf($client)->sekreto()->getfrom('options', 'client.id'));
 

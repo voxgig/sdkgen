@@ -43,7 +43,7 @@ from projectname_sdk.schema import OPTION
 
 from test.runner import (
     at_home, at_path, credential as bound, extended_client, keyed, path_of, place, scheme_of,
-    set_ids, slot_ids, walk, UNKEYED)
+    set_ids, set_of, slot_ids, walk, UNKEYED)
 
 
 ENVPREFIX = "PROJECTENV_TEST_SECRETS_"
@@ -1070,11 +1070,23 @@ class TestSecretsClientCredentials(unittest.TestCase):
         self.assertEqual(credential("ACCESS01"), stub.api()[1]["auth"])
 
     def test_an_explicit_client_id_and_secret_win_over_the_chain(self):
-        stub = StubFetch()
-        sdk = self._sdk(stub, sdkopts={"client": {"id": "EXPLICITID01", "secret": "EXPLICITSECRET01"}})
-        sdk.direct({"path": "/thing"})
+        explicit = {"client": {"id": "EXPLICITID01", "secret": "EXPLICITSECRET01"}}
+        base = "http://grant.test/api"
+        # The pair can meet a set whose scheme declares its own exchange: the purchase goes there.
+        found = set_of(at_path(dict(explicit, base=base)))
+        exchange = next((s["exchange"] for s in (found or {}).get("scheme") or []
+                         if s.get("exchange") is not None), {})
+        stub = StubFetch(path=exchange_path(exchange))
+        sdk = self._sdk(stub, base=base, sdkopts=explicit)
+        res = sdk.direct({"path": "/thing"})
 
-        self._granted(stub, _GRANT,
+        self.assertTrue(res.get("ok"), res)
+        self.assertEqual(1, len(stub.token()), "expected one purchase")
+        if exchange.get("url") is not None:
+            self.assertEqual(exchange["url"], stub.token()[0]["url"])
+        scope = "" if exchange.get("scope") is None else \
+            "&" + urllib.parse.urlencode({"scope": exchange["scope"]})
+        self._granted(stub, _GRANT + scope,
                       base64.b64encode(b"EXPLICITID01:EXPLICITSECRET01").decode("ascii"))
         self.assertEqual("EXPLICITID01", sdk._secrets.sekreto().getfrom("options", "client.id"))
 
