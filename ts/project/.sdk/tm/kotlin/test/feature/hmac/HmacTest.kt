@@ -31,6 +31,7 @@ import KOTLINPACKAGE.core.ProjectNameSDK
 import KOTLINPACKAGE.core.SdkEntity
 import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.feature.HmacFeature
+import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.struct.Struct
 
 // The kotlin port of tm/ts/test/feature/hmac/Hmac.test.ts.
@@ -101,6 +102,11 @@ class HmacTest {
 
     val HASHES: Boolean = ((FORMAT["sign"] as? List<*> ?: listOf<Any?>()) +
       (FORMAT["value"] as? List<*> ?: listOf<Any?>())).contains("bodyhash")
+
+    // Whether the project requires the credential of the set the scheme is sent alone in.
+    val REQUIRED: Boolean = null != SCHEME && RunnerSupport.sets()
+      .firstOrNull { set -> Option.setSchemes(set).singleOrNull()?.get("name") == SCHEME?.get("name") }
+      ?.let { (it["credential"] as? List<*>)?.isNotEmpty() } ?: false
 
     fun hasFeature(name: String): Boolean =
       null != Helpers.toMapAny(Config.sharedConfig()["feature"])?.get(name)
@@ -541,13 +547,33 @@ class HmacTest {
   }
 
   // Switched off by name: an empty map keeps a model default that turns it on.
+  // Where the project requires the credential the client is refused; else it
+  // sends the request unsigned, and the refusal names the feature.
   @Test
-  fun aLiveClientOfTheSchemeWithoutTheFeatureIsRefused() {
+  fun aLiveClientOfTheSchemeWithoutTheFeatureIsRefusedOnlyWhereItsCredentialIsRequired() {
     scheme()
     val off = linkedMapOf<String, Any?>("hmac" to linkedMapOf<String, Any?>("active" to false))
-    val err = assertThrows(SdkError::class.java) { client(test = false, feature = off) }
-    assertTrue(Regex("hmac_inactive|signs every request").containsMatchIn(err.code + " " + err.message),
-      err.message)
+    if (REQUIRED) {
+      val err = assertThrows(SdkError::class.java) { client(test = false, feature = off) }
+      assertTrue(Regex("hmac_inactive|signs every request").containsMatchIn(err.code + " " + err.message),
+        err.message)
+      return
+    }
+    val (sdk, sent) = client(test = false, feature = off, statuses = listOf(401))
+    val utility = sdk.getUtility()
+    val point = linkedMapOf<String, Any?>("parts" to mutableListOf<Any?>(),
+      "args" to linkedMapOf<String, Any?>("params" to mutableListOf<Any?>()), "params" to mutableListOf<Any?>(),
+      "alias" to linkedMapOf<String, Any?>(), "transform" to linkedMapOf<String, Any?>())
+    val ctx = utility.makeContext(linkedMapOf<String, Any?>("opname" to "list", "point" to point), sdk.getRootCtx())
+    utility.makeSpec(ctx)
+    utility.makeRequest(ctx)
+    utility.makeResponse(ctx)
+    assertEquals(1, sent.size)
+    assertNull(sent[0].headers[SIGNHEADER])
+    assertEquals(401, ctx.result?.status)
+    val said = (ctx.result?.err as? SdkError)?.msg ?: ctx.result?.err?.toString() ?: ""
+    assertTrue(Regex(": the hmac feature is not active$").containsMatchIn(said), said)
+    println("hmac: a client without the feature constructed and its 401 named the feature")
   }
 
   @Test

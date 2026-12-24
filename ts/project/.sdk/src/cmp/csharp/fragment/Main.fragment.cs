@@ -28,6 +28,9 @@ public class ProjectNameSDK
     // The active binary feature, set by its Init; named so no entity accessor can be.
     internal IBinaryTransfers? _binary;
 
+    // What the secrets feature resolved for a record, where it is active.
+    internal Func<string, string?>? _secrets;
+
     public ProjectNameSDK(Dictionary<string, object?>? options = null)
     {
         _utility = new Utility();

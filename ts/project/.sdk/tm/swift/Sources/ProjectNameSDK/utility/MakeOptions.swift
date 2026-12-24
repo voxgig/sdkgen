@@ -24,7 +24,7 @@ func makeOptionsUtil(_ ctx: Context) throws -> VMap {
 
   var opts = clone(.map(options)).asMap ?? VMap()
 
-  let config = ctx.config ?? VMap()
+  var config = ctx.config ?? VMap()
   var cfgopts = gp(config, "options").asMap ?? VMap()
   var sdkname = gpath(config, "main", "name").asString ?? ""
   if sdkname.isEmpty { sdkname = "SDK" }
@@ -77,15 +77,40 @@ func makeOptionsUtil(_ ctx: Context) throws -> VMap {
     place(opts, featurePath("test", "active"), .bool(true))
   }
 
+  // The chosen set's auth options and exchange sit beneath the caller's, as
+  // the primary's do. A set of several schemes places each where the API
+  // declares it.
+  let chosen = try authSet(ctx, cleanctx, config, given, opts, cfgopts, sdkname)
+  let set = chosen?.set
+  if let set = set {
+    let schemes = setSchemes(set)
+    let lone: VMap? = 1 == schemes.count ? schemes[0] : nil
+    let setname = gp(set, "name").asString ?? ""
+    if nil == lone, let placed = SCHEME_AUTH.first(where: { key in
+      let val = optionRead(given, "auth." + key)
+      return !isNil(val) && val != .string("")
+    }) {
+      throw refusal(cleanctx, ctx, "set_placement", "\(sdkname): the auth set '\(setname)' places"
+        + " each of its schemes where the API declares it, so it takes no "
+        + optionPath("auth." + placed) + " option")
+    }
+    if nil == lone, !isNil(gpath(config, "feature", "secrets")),
+      let secretname = optionWalk(.map(opts), featurePath("secrets", "name")).asString,
+      !secretname.isEmpty {
+      throw refusal(cleanctx, ctx, "secrets_name", "\(sdkname): the auth set '\(setname)' asks the"
+        + " secrets feature for each of its credentials by its option's id, so it takes no "
+        + featurePath("secrets", "name") + " option")
+    }
+    let loneauth = lone.flatMap { gp($0, "auth").asMap }
+    if nil == lone || nil != loneauth {
+      cfgopts = schemeAuth(cfgopts, loneauth ?? VMap())
+    }
+    (config, cfgopts) = setExchange(config, cfgopts, set)
+  }
+
   let fdefaults = featureDefaults(gp(config, "feature"), opts.entries["feature"] ?? .noval)
   if !fdefaults.isNoval {
     opts.entries["feature"] = fdefaults
-  }
-
-  // The chosen scheme's auth options sit beneath the caller's, as the primary's do.
-  let scheme = try authScheme(ctx, cleanctx, config, given, sdkname)
-  if let auth = scheme.flatMap({ gp($0, "auth").asMap }) {
-    cfgopts = schemeAuth(cfgopts, auth)
   }
 
   // `fetcher` REPLACES the member; every other key is attached as a custom
@@ -201,30 +226,38 @@ func makeOptionsUtil(_ ctx: Context) throws -> VMap {
       + " the SDK generates " + (generated.isEmpty ? "none" : generated.joined(separator: ", ")))
   }
 
-  // Refused without the credential the scheme needs, unless auth is off,
-  // the client is in test mode, or the secrets or station feature supplies it later.
-  let credential = (scheme.flatMap { gp($0, "credential").asList }
-    ?? gp(config, "credential").asList)?.items.compactMap { $0.asString } ?? []
+  // Where the project requires its credential, a client is refused without
+  // the chosen set's, unless auth is off, the client is in test mode, or the
+  // secrets or station feature supplies it later. With none chosen, every set
+  // is named.
+  let required = configMaps(config, "sets").filter { !ids(gp($0, "credential")).isEmpty }
+  let credential = set.map { ids(gp($0, "credential")).map(optionPath) }
+    ?? ids(gp(config, "credential"))
   let missing = credential.filter { (optionWalk(.map(opts), $0).asString ?? "").isEmpty }
   if !missing.isEmpty && !authoff && !testmode && !secretsActive(opts) {
-    throw refusal(cleanctx, ctx, "auth_required", "\(sdkname): the API requires a credential:"
-      + " set the " + missing.joined(separator: " and ") + " option" + (missing.count > 1 ? "s" : "")
-      + ", or, for a client that calls only endpoints needing no credential, set "
+    let ask = "first" == chosen?.by && 1 < required.count
+      ? "set " + required.map { one in
+        ids(gp(one, "credential")).map { "`" + optionPath($0) + "`" }.joined(separator: " and ")
+      }.joined(separator: ", or ")
+      : "set the " + missing.joined(separator: " and ") + " option" + (missing.count > 1 ? "s" : "")
+    throw refusal(cleanctx, ctx, "auth_required", "\(sdkname): the API requires a credential: "
+      + ask + ", or, for a client that calls only endpoints needing no credential, set "
       + optionPath("auth.active") + " to false")
   }
 
-  if let chosen = scheme, !authoff {
-    let name = gp(chosen, "name").asString ?? ""
-    place(opts, optionPath("auth.scheme"), .string(name))
-    if "hmac" == gp(chosen, "kind").asString && !testmode {
-      if optionWalk(.map(opts), featurePath("hmac", "active")) != .bool(true) {
+  if let set = set, !authoff {
+    place(opts, optionPath("auth.scheme"), gp(set, "name"))
+    if let signs = setSchemes(set).first(where: { "hmac" == gp($0, "kind").asString }), !testmode {
+      let name = gp(signs, "name").asString ?? ""
+      let signing = optionWalk(.map(opts), featurePath("hmac", "active")) == .bool(true)
+      if !ids(gp(set, "credential")).isEmpty && !signing {
         throw refusal(cleanctx, ctx, "hmac_inactive", "\(sdkname): the auth scheme '\(name)' signs"
           + " every request, and the hmac feature that signs " + (generated.contains("hmac")
             ? "is not active: set " + featurePath("hmac", "active") + ", or" : "is not in this SDK:")
           + " choose another scheme with " + optionPath("auth.scheme"))
       }
-      // The signer computes no digest the vendored crypto lacks.
-      if let digest = uncarriedDigest(chosen) {
+      // The signer, where it is on, computes no digest the vendored crypto lacks.
+      if signing, let digest = uncarriedDigest(signs) {
         throw refusal(cleanctx, ctx, "hmac_digest", digestRefusal(sdkname, name, digest))
       }
     }
@@ -240,7 +273,7 @@ func makeOptionsUtil(_ ctx: Context) throws -> VMap {
 
   // Last, once the options are final: each is read here, once, by its path.
   ctx.optable = makeOptionTable(opts, featureorder, testmode,
-    authoff ? nil : scheme.flatMap { clone(.map($0)).asMap },
+    authoff ? nil : set.flatMap { clone(.map($0)).asMap },
     allowSet(optionRead(opts, "allow.method")), allowSet(optionRead(opts, "allow.op")))
 
   return opts
@@ -360,16 +393,27 @@ private func serverBase(_ base: String, _ variables: VMap,
 }
 
 
-// The caller's scheme, else the named server's, else the default server's
-// where the caller gave no base, else the primary.
-private func authScheme(_ ctx: Context, _ cleanctx: Context, _ config: VMap, _ given: VMap,
-                        _ sdkname: String) throws -> VMap? {
-  let schemes = (gp(config, "schemes").asList?.items ?? []).compactMap { $0.asMap }
-  if optionRead(given, "auth.active") == .bool(false) || schemes.isEmpty {
+// The maps a config lists under a key.
+private func configMaps(_ config: VMap, _ key: String) -> [VMap] {
+  (gp(config, key).asList?.items ?? []).compactMap { $0.asMap }
+}
+
+// The option ids, or paths, a list holds.
+private func ids(_ list: Value) -> [String] {
+  (list.asList?.items ?? []).compactMap { $0.asString }
+}
+
+// The caller's set, else the named server's, else the default server's
+// where the caller gave no base; else the first set whose every scheme has
+// what it sends with; else the first.
+private func authSet(_ ctx: Context, _ cleanctx: Context, _ config: VMap, _ given: VMap,
+                     _ opts: VMap, _ cfgopts: VMap, _ sdkname: String) throws -> (set: VMap, by: String)? {
+  let sets = configMaps(config, "sets")
+  if optionRead(given, "auth.active") == .bool(false) || sets.isEmpty {
     return nil
   }
 
-  let servers = (gp(config, "servers").asList?.items ?? []).compactMap { $0.asMap }
+  let servers = configMaps(config, "servers")
   var server: VMap? = nil
   if let named = optionRead(given, "server.name").asString {
     server = servers.first { gp($0, "name").asString == named }
@@ -377,32 +421,117 @@ private func authScheme(_ ctx: Context, _ cleanctx: Context, _ config: VMap, _ g
     server = servers.first
   }
   var name = optionRead(given, "auth.scheme").asString ?? ""
-  if name.isEmpty, let s = server { name = gp(s, "scheme").asString ?? "" }
-  if name.isEmpty { return schemes[0] }
+  if name.isEmpty, let s = server {
+    name = gp(s, "set").asString ?? gp(s, "scheme").asString ?? ""
+  }
+  if !name.isEmpty {
+    return (set: try namedSet(ctx, cleanctx, sets, name, sdkname), by: "name")
+  }
 
-  // A declared name, else a kind exactly one scheme has.
-  let kinded = schemes.filter { gp($0, "kind").asString == name }
-  let names = schemes.compactMap { gp($0, "name").asString }.filter { !$0.isEmpty }
-  guard let found = schemes.first(where: { gp($0, "name").asString == name })
-    ?? (1 == kinded.count ? kinded[0] : nil) else {
-    if 1 < kinded.count {
-      throw refusal(cleanctx, ctx, "scheme_ambiguous", "\(sdkname): the API declares"
-        + " \(kinded.count) '\(name)' schemes: name one of "
-        + kinded.map { gp($0, "name").asString ?? "" }.joined(separator: ", "))
+  let value = { (id: Value) -> Bool in
+    guard let at = id.asString else { return false }
+    let val = optionWalk(.map(opts), optionPath(at))
+    return !((isNil(val) ? optionWalk(.map(cfgopts), optionPath(at)) : val).asString ?? "").isEmpty
+  }
+  if let met = sets.first(where: { one in setSchemes(one).allSatisfy { schemeMet($0, value) } }) {
+    return (set: met, by: "met")
+  }
+  return (set: sets[0], by: "first")
+}
+
+// A scheme has what it sends with: every slot's credential, or for a kind
+// that buys its token, the token or what buys one.
+private func schemeMet(_ scheme: VMap, _ value: (Value) -> Bool) -> Bool {
+  let slot = gp(scheme, "slot").asMap ?? VMap()
+  switch gp(scheme, "kind").asString ?? "" {
+  case "client":
+    return value(gp(slot, "token")) || (value(gp(slot, "id")) && value(gp(slot, "secret")))
+  case "refresh":
+    return value(gp(slot, "token")) || value(gp(slot, "refresh"))
+  default:
+    return slot.entries.values.allSatisfy { value($0) }
+  }
+}
+
+// A set by its name, its schemes' names joined by + in any order, else the
+// set a declared scheme, or a kind only one scheme has, is sent alone in.
+private func namedSet(_ ctx: Context, _ cleanctx: Context, _ sets: [VMap], _ name: String,
+                      _ sdkname: String) throws -> VMap {
+  func nameOf(_ node: VMap) -> String { gp(node, "name").asString ?? "" }
+  func key(_ text: String) -> String {
+    text.split(separator: "+", omittingEmptySubsequences: false).map(String.init).sorted()
+      .joined(separator: "+")
+  }
+  if let found = sets.first(where: { key(name) == key(nameOf($0)) }) {
+    return found
+  }
+
+  let schemes = sets.flatMap { setSchemes($0) }
+  var kinded: [String] = []
+  for one in schemes where name == gp(one, "kind").asString && !kinded.contains(nameOf(one)) {
+    kinded.append(nameOf(one))
+  }
+  let scheme: String? = schemes.contains(where: { name == nameOf($0) }) ? name
+    : 1 == kinded.count ? kinded[0] : nil
+  func holding(_ names: [String]) -> [String] {
+    sets.filter { one in setSchemes(one).contains { names.contains(nameOf($0)) } }.map { nameOf($0) }
+  }
+
+  if let scheme = scheme {
+    if let alone = sets.first(where: { one in
+      let only = setSchemes(one)
+      return 1 == only.count && scheme == nameOf(only[0])
+    }) {
+      return alone
     }
-    throw refusal(cleanctx, ctx, "scheme_unknown", "\(sdkname): no auth scheme is named"
-      + " '\(name)': the API declares " + (names.isEmpty ? "none" : names.joined(separator: ", ")))
+    let sending = holding([scheme])
+    throw refusal(cleanctx, ctx, "scheme_unknown", "\(sdkname): no set sends the auth scheme"
+      + " '\(scheme)' alone: name " + (1 == sending.count ? "the set " : "one of the sets ")
+      + sending.map { "'" + $0 + "'" }.joined(separator: ", "))
   }
 
-  // prepareAuth places a credential where the primary scheme does, and nowhere else.
-  func placement(_ s: VMap) -> String { gpath(s, "auth", "in").asString ?? "header" }
-  let own = placement(found)
-  let primary = placement(schemes[0])
-  if "hmac" != gp(found, "kind").asString && own != primary {
-    throw refusal(cleanctx, ctx, "scheme_placement", "\(sdkname): the auth scheme '\(name)' sends"
-      + " its credential in the \(own), and this client places one in the \(primary)")
+  if 1 < kinded.count {
+    throw refusal(cleanctx, ctx, "scheme_ambiguous", "\(sdkname): the API declares"
+      + " \(kinded.count) '\(name)' schemes: name one of " + holding(kinded).joined(separator: ", "))
   }
-  return found
+
+  let names = sets.map { nameOf($0) }.filter { !$0.isEmpty }
+  throw refusal(cleanctx, ctx, "scheme_unknown", "\(sdkname): no auth scheme is named"
+    + " '\(name)': the API declares " + (names.isEmpty ? "none" : names.joined(separator: ", ")))
+}
+
+// The chosen set's exchange in the feature's options, where the model's hold
+// the primary's. A key an option of its own carries goes to that option's
+// path. Copies: the config is the one every client starts from.
+private func setExchange(_ config: VMap, _ cfgopts: VMap, _ set: VMap) -> (VMap, VMap) {
+  guard let exchange = setSchemes(set).compactMap({ gp($0, "exchange").asMap }).first,
+    let secrets = gpath(config, "feature", "secrets").asMap,
+    let fopts = gp(secrets, "options").asMap else {
+    return (config, cfgopts)
+  }
+  let block = featurePath("secrets", "exchange")
+  let own = VMap()
+  var placed = cfgopts
+  for (key, val) in exchange.entries {
+    let at = featurePath("secrets", "exchange." + key)
+    if block + "." + key == at {
+      own.entries[key] = clone(val)
+    } else {
+      if placed === cfgopts {
+        placed = clone(.map(cfgopts)).asMap ?? VMap()
+      }
+      place(placed, at, clone(val))
+    }
+  }
+  let options = VMap(fopts.entries)
+  options.entries["exchange"] = overlay(clone(fopts.entries["exchange"] ?? .map(VMap())), .map(own))
+  let withoptions = VMap(secrets.entries)
+  withoptions.entries["options"] = .map(options)
+  let feature = VMap(gp(config, "feature").asMap?.entries ?? [:])
+  feature.entries["secrets"] = .map(withoptions)
+  let withset = VMap(config.entries)
+  withset.entries["feature"] = .map(feature)
+  return (withset, placed)
 }
 
 

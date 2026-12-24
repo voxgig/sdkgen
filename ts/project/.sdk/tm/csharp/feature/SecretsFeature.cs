@@ -88,13 +88,25 @@ public class SecretsFeature : BaseFeature
     private Context? _rootctx;
 
     // What PrepareAuth places: the config declares auth only where it places
-    // a credential, and the client's scheme gives its kind and placement.
+    // a credential, and the client's set gives each scheme's kind and placement.
     private bool _declared;
+    private Dictionary<string, object?>? _target;
+    private bool _lone = true;
     private bool _basic;
     private string _where = "header";
     private string _credname = "Authorization";
+    private string _prefix = "";
+    private string? _tokenid;
+
+    // Each record the chain is asked for, by its option's id, in the set's
+    // order; the records a scheme sends with; and what the chain held for each.
+    private readonly List<(string Id, string Name)> _names = new();
+    private readonly HashSet<string> _sends = new();
+    private readonly Dictionary<string, string?> _held = new();
 
     private string _secretname = "";
+    private string _refreshname = "";
+    private (string Id, string Secret) _clientnames = (ClientIdName, ClientSecretName);
     private bool _cache = true;
     private Sekreto? _sek;
 
@@ -145,13 +157,21 @@ public class SecretsFeature : BaseFeature
         _rootctx = ctx;
         Active = FoptBool(options, "active", false);
 
-        var scheme = SdkOption.AuthScheme(ctx);
+        // A bought token goes to the scheme that buys one, else to the set's
+        // first that sends a credential, with auth on or off.
+        var schemes = SdkOption.SetSchemes(SdkOption.DeclaredSet(ctx));
+        _target = schemes.FirstOrDefault(s => Name.Equals(StructUtils.GetProp(s, "feature")))
+            ?? schemes.FirstOrDefault(s => !"hmac".Equals(StructUtils.GetProp(s, "kind")));
+        _lone = 1 == schemes.Count;
         _declared = SdkOption.ConfigOption(ctx, SdkOption.OPTION["auth"]) is Dictionary<string, object?>;
-        _basic = "basic".Equals(StructUtils.GetProp(scheme, "kind"));
-        var authin = StructUtils.GetProp(StructUtils.GetProp(scheme, "auth"), "in") as string;
+        _basic = "basic".Equals(StructUtils.GetProp(_target, "kind"));
+        var auth = StructUtils.GetProp(_target, "auth");
+        var authin = StructUtils.GetProp(auth, "in") as string;
         _where = authin is "query" or "cookie" ? authin : "header";
-        var credname = SdkOption.ConfigOption(ctx, SdkOption.OPTION["auth.name"]) as string;
+        var credname = StructUtils.GetProp(auth, "name") as string;
         _credname = string.IsNullOrEmpty(credname) ? "Authorization" : credname;
+        _prefix = StructUtils.GetProp(auth, "prefix") as string ?? "";
+        _tokenid = SdkOption.SlotId(_target);
 
         if (!Active)
         {
@@ -166,14 +186,21 @@ public class SecretsFeature : BaseFeature
         // one place this feature exists to close.
         var inner = ctx.Utility!.Fetcher;
         ctx.Utility.Fetcher = (ctx2, url, fetchdef) => Transport(ctx2, url, fetchdef, inner);
-
-        // The provider chain is asked for the credential by its option's id, which
-        // the declared scheme names with auth on or off. An API with none names none.
-        _secretname = FoptStr(options, "name", "");
-        if ("" == _secretname)
+        if (null != _client)
         {
-            _secretname = SdkOption.SlotId(SdkOption.DeclaredScheme(ctx)) ?? "";
+            _client._secrets = id => Credential(id);
         }
+
+        // The provider chain is asked for each credential by its option's id, or
+        // for the one of a set of one scheme by the name the caller gives.
+        var named = FoptStr(options, "name", "");
+        string NameOf(Dictionary<string, object?> scheme, string id) =>
+            _lone && "" != named && id == SdkOption.SlotId(scheme) ? named : id;
+        _secretname = null == _target || null == _tokenid ? named : NameOf(_target, _tokenid);
+        // A refresh token is asked for by its record's id, else the credential's name.
+        var refreshid = Name.Equals(StructUtils.GetProp(_target, "feature"))
+            ? StructUtils.GetPath(_target, StructUtils.Jt("slot", "refresh")) as string : null;
+        _refreshname = null == refreshid ? _secretname : _lone && "" != named ? named : refreshid;
         _cache = FoptBool(options, "cache", true);
 
         // Exchange config, normalised once. Null when off, so every later
@@ -205,51 +232,29 @@ public class SecretsFeature : BaseFeature
             };
         }
 
-        // The explicit credential, when set, is the first store in the
-        // chain.
+        // The explicit credentials, where set, are the first store in the chain.
         //
-        // WHICH option that is depends on the exchange. Without one, the
-        // secret being resolved IS the credential the transport sends, so
-        // the scheme's credential option is it. With one, the secret is a
-        // REFRESH token, or the client's own id and secret, and the
-        // credential option means the opposite thing - an access token the
-        // caller already holds - so the explicit seats belong to the
-        // exchange's options, and the credential is left alone to serve as
-        // the starting access token (see Hold).
-        var seats = new List<(string Name, string Value)>();
-        if (null == _exchange)
-        {
-            seats.Add((_secretname, SdkOption.SlotOption(ctx, scheme) as string ?? ""));
-        }
-        else if (_exchange.Client)
-        {
-            seats.Add((ClientIdName, FoptStr(xopts, "clientid", "")));
-            seats.Add((ClientSecretName, FoptStr(xopts, "clientsecret", "")));
-        }
-        else
-        {
-            seats.Add((_secretname, FoptStr(xopts, "refresh", "")));
-        }
-
-        var specs = new List<object>();
+        // A scheme that buys its token is asked for that token alone, and with
+        // the exchange on, the chain holds what buys it instead: a REFRESH
+        // token, or the client's own id and secret. The credential option then
+        // means the opposite thing - an access token the caller already holds -
+        // and is left alone to serve as the starting access token (see Hold).
         var seated = new Dictionary<string, object>();
-
-        foreach (var (name, seat) in seats)
+        bool Give(string name, object? value)
         {
-            if ("" == seat)
+            if (value is not string seat || "" == seat)
             {
-                continue;
+                return true;
             }
-
             Register(seat);
             if ("" == name)
             {
-                continue;
+                return true;
             }
-
             try
             {
                 seated[Names.EnvKey(name)] = seat;
+                return true;
             }
             catch (Exception ex)
             {
@@ -257,9 +262,67 @@ public class SecretsFeature : BaseFeature
                 // holding the error here only makes the refusal EARLY and
                 // specific instead of arriving on the first request.
                 _initerr = ex;
+                return false;
+            }
+        }
+        object? Value(string? id) => null == id ? null : SdkOption.Option(ctx, SdkOption.OPTION[id]);
+
+        foreach (var scheme in schemes)
+        {
+            if (null != _exchange && ReferenceEquals(scheme, _target))
+            {
+                continue;
+            }
+            var ids = Name.Equals(StructUtils.GetProp(scheme, "feature"))
+                ? new List<string?> { SdkOption.SlotId(scheme) }
+                : (StructUtils.GetProp(scheme, "slot") as Dictionary<string, object?>)?.Values
+                    .Select(id => id as string).ToList() ?? new List<string?>();
+            foreach (var id in ids)
+            {
+                if (null == id || _names.Any(n => id == n.Id))
+                {
+                    continue;
+                }
+                _names.Add((id, NameOf(scheme, id)));
+                if (!Give(NameOf(scheme, id), Value(id)))
+                {
+                    return;
+                }
+                if (id == SdkOption.SlotId(scheme))
+                {
+                    _sends.Add(id);
+                }
+            }
+        }
+
+        // The exchange reads the records of the scheme it buys for, where the
+        // set has one, else the feature's own options.
+        var slot = Name.Equals(StructUtils.GetProp(_target, "feature"))
+            ? StructUtils.GetProp(_target, "slot") as Dictionary<string, object?> : null;
+        string? SlotOf(string key) => slot?.GetValueOrDefault(key) as string;
+        if (null != _exchange && _exchange.Client)
+        {
+            _clientnames = (SlotOf("id") ?? ClientIdName, SlotOf("secret") ?? ClientSecretName);
+            if (!Give(_clientnames.Id, null != SlotOf("id") ? Value(SlotOf("id")) : FoptStr(xopts, "clientid", "")) ||
+                !Give(_clientnames.Secret,
+                    null != SlotOf("secret") ? Value(SlotOf("secret")) : FoptStr(xopts, "clientsecret", "")))
+            {
+                return;
+            }
+            if (null != SlotOf("scope"))
+            {
+                _exchange.Scope = Value(SlotOf("scope")) as string ?? "";
+            }
+        }
+        else if (null != _exchange)
+        {
+            if (!Give(_refreshname, null != SlotOf("refresh") ? Value(SlotOf("refresh")) : FoptStr(xopts, "refresh", "")))
+            {
                 return;
             }
         }
+
+        var specs = new List<object>();
 
         if (0 < seated.Count)
         {
@@ -358,14 +421,15 @@ public class SecretsFeature : BaseFeature
         }
     }
 
-    // Credential exposes the resolved credential (empty when none) - the
-    // state the transport injects. Tests and callers read it here rather
-    // than from the options map, which this feature never mutates.
-    public string Credential()
+    // What the chain resolved for a record, or the token the exchange holds
+    // (empty when none) - the state the transport injects. Tests and callers
+    // read it here rather than from the options map, which this feature never
+    // mutates.
+    public string Credential(string? id = null)
     {
         lock (_mu)
         {
-            return _cred;
+            return null == id || id == _tokenid ? _cred : _held.GetValueOrDefault(id) ?? "";
         }
     }
 
@@ -473,10 +537,34 @@ public class SecretsFeature : BaseFeature
             return false;
         }
 
+        // A miss after a hit, with caching off, withdraws the credential. A
+        // credential each scheme sends decides the hit. TryGet returns null on a
+        // MISS and THROWS on a provider error - sekreto's invariant, and the
+        // whole of this feature's fail-closed behaviour rides on the difference.
+        var hit = true;
+        var held = new List<(string Id, string? Value)>();
+        foreach (var (id, name) in _names)
+        {
+            var found = _sek.TryGet(name);
+            Register(found);
+            held.Add((id, found));
+            if (_sends.Contains(id) && null == found)
+            {
+                hit = false;
+            }
+        }
+        lock (_mu)
+        {
+            foreach (var (id, value) in held)
+            {
+                _held[id] = value;
+            }
+        }
+
         if (null != _exchange && _exchange.Client)
         {
-            var id = Secret(ClientIdName);
-            var secret = Secret(ClientSecretName);
+            var id = Secret(_clientnames.Id);
+            var secret = Secret(_clientnames.Secret);
             lock (_mu)
             {
                 _clientid = id;
@@ -485,12 +573,6 @@ public class SecretsFeature : BaseFeature
             return Hold();
         }
 
-        // TryGet returns null on a MISS and THROWS on a provider error -
-        // sekreto's invariant, and the whole of this feature's fail-closed
-        // behaviour rides on the difference.
-        var found = _sek.TryGet(_secretname);
-        Register(found);
-
         if (null == _exchange)
         {
             lock (_mu)
@@ -498,21 +580,28 @@ public class SecretsFeature : BaseFeature
                 // An UNCACHED miss after an earlier hit is a revocation:
                 // the chain now says no provider has the secret, so the
                 // resolved value must not keep going out on the wire. (An
-                // explicit apikey OPTION is never lost here - it seats
+                // explicit credential OPTION is never lost here - it seats
                 // FIRST in the chain as a memory provider, so the chain
-                // HITS while one is set and this branch is unreachable.)
-                _cred = found ?? "";
+                // HITS while one is set.)
+                _cred = null == _tokenid ? "" : _held.GetValueOrDefault(_tokenid) ?? "";
             }
-            return null != found;
+            return hit;
         }
 
-        // Exchanging: what the chain resolved is the REFRESH token, kept
-        // for every later purchase. A miss is not fatal here - an explicit
-        // `apikey` may already hold a usable access token, and the API is
-        // what gets to say whether it does.
+        // Exchanging: what the chain resolved is the REFRESH token, kept for
+        // every later purchase, asked for by its record's id and then by the
+        // credential's name. A miss is not fatal here - the credential the
+        // caller set may already be a usable access token, and the API is what
+        // gets to say whether it does.
+        var refresh = _sek.TryGet(_refreshname);
+        if (null == refresh && "" != _secretname && _secretname != _refreshname)
+        {
+            refresh = _sek.TryGet(_secretname);
+        }
+        Register(refresh);
         lock (_mu)
         {
-            _refresh = found ?? "";
+            _refresh = refresh ?? "";
         }
 
         return Hold();
@@ -537,7 +626,7 @@ public class SecretsFeature : BaseFeature
         {
             // A starting access token supplied as the OPTION: read from
             // the option table (nothing writes it).
-            apikey = SdkOption.SlotOption(_rootctx, SdkOption.AuthScheme(_rootctx)) as string ?? "";
+            apikey = (null == _tokenid ? null : SdkOption.Option(_rootctx, SdkOption.OPTION[_tokenid])) as string ?? "";
             lock (_mu)
             {
                 _cred = apikey;
@@ -584,6 +673,7 @@ public class SecretsFeature : BaseFeature
         {
             url = Reauth(url, fetchdef, token);
         }
+        url = Replace(url, fetchdef);
 
         if (null == _exchange)
         {
@@ -711,7 +801,8 @@ public class SecretsFeature : BaseFeature
     }
 
     // Where PrepareAuth placed the credential the API refused: a header, the
-    // query of the URL sent again, or the cookie.
+    // query of the URL sent again, or the cookie. A set of one scheme takes the
+    // client's auth.name and auth.prefix options; several, the scheme's own.
     private string Reauth(string url, Dictionary<string, object?>? fetchdef, string token)
     {
         // Auth off means NO credential, the same answer PrepareAuth gives.
@@ -719,12 +810,63 @@ public class SecretsFeature : BaseFeature
         // off - but this is the function that writes the credential, so it
         // is where the rule has to hold.
         var on = AuthOn();
-        var given = SdkOption.Option(_rootctx, SdkOption.OPTION["auth.name"]) as string;
+        var given = _lone ? SdkOption.Option(_rootctx, SdkOption.OPTION["auth.name"]) as string : null;
         var name = string.IsNullOrEmpty(given) ? _credname : given;
+        var prefix = _lone ? SdkOption.Option(_rootctx, SdkOption.OPTION["auth.prefix"]) as string ?? "" : _prefix;
+        return Place(url, fetchdef, _where, name, prefix, on ? (_basic ? Pair(token) : token) : null);
+    }
 
-        if ("query" == _where)
+    // The set's other credentials the chain resolved, placed as PrepareAuth
+    // places each: it placed the options' values, before this resolution.
+    private string Replace(string url, Dictionary<string, object?>? fetchdef)
+    {
+        if (_lone || !AuthOn())
         {
-            return Requery(url, name, on ? token : null);
+            return url;
+        }
+        foreach (var scheme in SdkOption.SetSchemes(SdkOption.AuthSet(_rootctx)))
+        {
+            if ("hmac".Equals(StructUtils.GetProp(scheme, "kind")) ||
+                Equals(StructUtils.GetProp(scheme, "name"), StructUtils.GetProp(_target, "name")))
+            {
+                continue;
+            }
+            var value = Held(SdkOption.SlotId(scheme));
+            if ("" == value)
+            {
+                continue;
+            }
+            if ("basic".Equals(StructUtils.GetProp(scheme, "kind")))
+            {
+                var pass = SdkOption.HeldOption(_rootctx, SdkOption.SlotId(scheme, "pass")) as string ?? "";
+                value = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(value + ":" + pass));
+                Register(value);
+            }
+            var auth = StructUtils.GetProp(scheme, "auth");
+            var where = StructUtils.GetProp(auth, "in") as string;
+            url = Place(url, fetchdef, where is "query" or "cookie" ? where : "header",
+                StructUtils.GetProp(auth, "name") as string ?? "", StructUtils.GetProp(auth, "prefix") as string ?? "",
+                value);
+        }
+        return url;
+    }
+
+    private string Held(string? id)
+    {
+        lock (_mu)
+        {
+            return null == id ? "" : _held.GetValueOrDefault(id) ?? "";
+        }
+    }
+
+    // A credential where PrepareAuth places one, or with none, removed: a header,
+    // lower-cased and with any prefix space-joined, the query, or the cookie.
+    private static string Place(string url, Dictionary<string, object?>? fetchdef, string where, string name,
+        string prefix, string? value)
+    {
+        if ("query" == where)
+        {
+            return Requery(url, name, value);
         }
 
         if (null == fetchdef ||
@@ -734,26 +876,21 @@ public class SecretsFeature : BaseFeature
             return url;
         }
 
-        if ("cookie" == _where)
+        if ("cookie" == where)
         {
-            Recookie(headers, name, on ? token : null);
+            Recookie(headers, name, value);
             return url;
         }
 
-        // The header PrepareAuth writes: auth.name, lower-cased.
-        var header = string.IsNullOrEmpty(given) ? "authorization" : given.ToLowerInvariant();
-
-        if (!on)
+        var header = name.ToLowerInvariant();
+        if (null == value)
         {
             headers.Remove(header);
-            return url;
         }
-
-        var value = _basic ? Pair(token) : token;
-
-        var prefix = SdkOption.Option(_rootctx, SdkOption.OPTION["auth.prefix"]) as string ?? "";
-
-        headers[header] = "" == prefix ? value : prefix + " " + value;
+        else
+        {
+            headers[header] = "" == prefix ? value : prefix + " " + value;
+        }
         return url;
     }
 
@@ -799,7 +936,7 @@ public class SecretsFeature : BaseFeature
     // Under Basic the token is the user half: PrepareAuth's pair.
     private string Pair(string token)
     {
-        var pass = SdkOption.SlotOption(_rootctx, SdkOption.AuthScheme(_rootctx), "pass") as string ?? "";
+        var pass = SdkOption.HeldOption(_rootctx, SdkOption.SlotId(_target, "pass")) as string ?? "";
         var pair = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(token + ":" + pass));
         Register(pair);
         return pair;
@@ -903,27 +1040,34 @@ public class SecretsFeature : BaseFeature
             clientsecret = _clientsecret;
         }
 
+        // Each named by the option the caller sets it with.
+        var slot = Name.Equals(StructUtils.GetProp(_target, "feature"))
+            ? StructUtils.GetProp(_target, "slot") as Dictionary<string, object?> : null;
+        string PathOf(string key, string fallback) =>
+            slot?.GetValueOrDefault(key) is string id && null != SdkOption.OPTION[id]
+                ? SdkOption.OPTION[id]!.Path : SdkOption.FeaturePath("secrets", fallback);
         if (x.Client)
         {
-            foreach (var (held, name, key) in new[]
+            foreach (var (held, name, at) in new[]
             {
-                (clientid, ClientIdName, "exchange.clientid"),
-                (clientsecret, ClientSecretName, "exchange.clientsecret"),
+                (clientid, _clientnames.Id, PathOf("id", "exchange.clientid")),
+                (clientsecret, _clientnames.Secret, PathOf("secret", "exchange.clientsecret")),
             })
             {
                 if ("" == held)
                 {
                     throw new SekretoError(
                         "secrets: no client credentials: the provider chain has no '" + name +
-                        "', and " + SdkOption.FeaturePath("secrets", key) + " is unset");
+                        "', and " + at + " is unset");
                 }
             }
         }
         else if ("" == refresh)
         {
             throw new SekretoError(
-                "secrets: no refresh token: the provider chain has no '" +
-                _secretname + "', and " + SdkOption.FeaturePath("secrets", "exchange.refresh") + " is unset");
+                "secrets: no refresh token: the provider chain has no '" + _refreshname +
+                ("" != _secretname && _secretname != _refreshname ? "' or '" + _secretname : "") +
+                "', and " + PathOf("refresh", "exchange.refresh") + " is unset");
         }
 
         // Without exchange.url the token endpoint is RELATIVE to the base, which

@@ -50,9 +50,14 @@ enum SdkRunner {
     gp(SdkConfig.sharedConfig(), "schemes").asList?.items ?? []
   }
 
-  // The option ids the first scheme binds, a key or user slot before a secret.
+  // The sets of schemes a client chooses between.
+  static func sets() -> [Value] {
+    gp(SdkConfig.sharedConfig(), "sets").asList?.items ?? []
+  }
+
+  // The option ids the first set binds, a key or user slot before a secret.
   private static let SLOTS = ["key", "token", "user", "id", "pass", "secret"]
-  private static let BOUND: [String] = slotIds(schemes().first)
+  private static let BOUND: [String] = sets().first.map { setIds($0) } ?? slotIds(schemes().first)
 
   // A scheme's options by slot, the credential's slot first.
   static func slotIds(_ scheme: Value?) -> [String] {
@@ -66,6 +71,21 @@ enum SdkRunner {
       rank($0.element.slot) != rank($1.element.slot)
         ? rank($0.element.slot) < rank($1.element.slot) : $0.offset < $1.offset
     }.map { $0.element.id }
+  }
+
+  // A set's options, scheme by scheme; of a scheme that buys its token, the token.
+  static func setIds(_ set: Value?) -> [String] {
+    var ids: [String] = []
+    for scheme in setSchemes(set?.asMap) {
+      let kind = gp(scheme, "kind").asString ?? ""
+      let bound: [String] = "client" == kind || "refresh" == kind
+        ? [gpath(scheme, "slot", "token").asString ?? ""]
+        : slotIds(.map(scheme))
+      for id in bound where "" != id && !ids.contains(id) {
+        ids.append(id)
+      }
+    }
+    return ids
   }
 
   // Each option by its id and by each path it was set at. An earlier path
@@ -380,16 +400,32 @@ enum SdkRunner {
     return out
   }
 
-  // The scheme a client of these options (at their paths) uses.
-  static func schemeOf(_ opts: VMap? = nil) -> Value? {
+  // The set a client of these options (at their paths) uses, and the scheme of
+  // a set of one. A set is chosen by the values its schemes' slots hold too.
+  static func setOf(_ opts: VMap? = nil) -> Value? {
+    var ids = ["auth.active", "auth.scheme", "server.name", "base"]
+    for set in sets() {
+      for scheme in setSchemes(set.asMap) {
+        for slot in gp(scheme, "slot").asMap?.entries.values ?? [] {
+          if let id = slot.asString, !ids.contains(id) { ids.append(id) }
+        }
+      }
+    }
     let scope = VMap()
-    for id in ["auth.active", "auth.scheme", "server.name", "base"] {
+    for id in ids {
       let val = optionWalk(.map(opts ?? VMap()), pathOf(id))
       if !val.isNoval { place(scope, pathOf(id), val) }
     }
-    // Options no client takes use no scheme; building the client says why.
+    // Options no client takes use no set; building the client says why.
     guard let probe = try? ProjectNameSDK.testSDK(VMap(), scope) else { return nil }
-    return schemeNamed(optionWalk(.map(probe.options()), pathOf("auth.scheme")))
+    let name = optionWalk(.map(probe.options()), pathOf("auth.scheme"))
+    guard !name.isNoval else { return nil }
+    return sets().first(where: { name == gp($0, "name") })
+  }
+
+  static func schemeOf(_ opts: VMap? = nil) -> Value? {
+    let schemes = setSchemes(setOf(opts)?.asMap)
+    return 1 == schemes.count ? schemeNamed(gp(schemes[0], "name")) : nil
   }
 
   // The scheme this SDK declares by that name.
@@ -400,8 +436,7 @@ enum SdkRunner {
 
   // Whether a client of these options would sign.
   static func signs(_ opts: VMap?) -> Bool {
-    guard let scheme = schemeOf(opts) else { return false }
-    return "hmac" == gp(scheme, "kind").asString
+    setSchemes(setOf(opts)?.asMap).contains(where: { "hmac" == gp($0, "kind").asString })
   }
 
   // The kinds of scheme that place a credential, and those that send it as given.
@@ -415,35 +450,46 @@ enum SdkRunner {
   static let UNRAW = "this SDK declares no scheme sending a key as given where its primary" +
     " places one"
 
-  // A test of where the credential goes needs a scheme of one of `kinds`: options
-  // whose client would use another are pinned to the first such scheme placing it
-  // where the primary does, each credential at the option of its slot; nil where
-  // there is none.
+  // A test of where the credential goes needs a scheme of one of `kinds`, sent
+  // alone. Options whose client would use another set, or that hold a
+  // credential only for a scheme of those kinds the client does not choose, are
+  // pinned to the first such scheme placing it where the primary does, each
+  // credential at the option of its slot; nil where there is none.
   static func keyed(_ opts: VMap?, _ kinds: [String] = PLACING) -> VMap? {
-    let given = opts ?? VMap()
-    guard let chosen = schemeOf(given), !kinds.contains(gp(chosen, "kind").asString ?? "") else {
-      return given
+    let out = clone(.map(opts ?? VMap())).asMap ?? VMap()
+    guard let set = setOf(out) else {
+      return out
     }
+    let chosen = schemeOf(out)
+    let holds = { (id: String) -> Bool in !optionWalk(.map(out), optionPath(id)).isNoval }
+    let own = nil == chosen ? setIds(set) : slotIds(chosen)
+    let held: Value? = own.contains(where: holds) ? nil : sets()
+      .flatMap { setSchemes($0.asMap) }
+      .first(where: { kinds.contains(gp($0, "kind").asString ?? "") && slotIds(.map($0)).contains(where: holds) })
+      .map { Value.map($0) }
+    if kinds.contains(chosen.flatMap { gp($0, "kind").asString } ?? "") && nil == held {
+      return out
+    }
+    let alone: [Value] = sets().map { setSchemes($0.asMap) }.filter { 1 == $0.count }.map { gp($0[0], "name") }
     let all = schemes()
     let placement = { (scheme: Value?) -> String in
       let at = scheme.flatMap { gp(gp($0, "auth"), "in").asString } ?? ""
       return at.isEmpty ? "header" : at
     }
     guard let scheme = all.first(where: {
-      kinds.contains(gp($0, "kind").asString ?? "") && placement($0) == placement(all.first)
+      alone.contains(gp($0, "name")) && kinds.contains(gp($0, "kind").asString ?? "")
+        && placement($0) == placement(all.first)
     }) else {
       return nil
     }
-    let out = clone(.map(given)).asMap ?? VMap()
-    let values = slotIds(chosen).map { (id: String) -> Value? in
-      guard let entry = OPTION[id] else { return nil }
-      return take(out, keys(entry.path))
+    let values = (held.map { slotIds($0) } ?? own).map { (id: String) -> Value? in
+      take(out, keys(optionPath(id)))
     }
     place(out, pathOf("auth.scheme"), gp(scheme, "name"))
     let to = slotIds(scheme)
     for (i, value) in values.enumerated() {
-      if let value = value, i < to.count, let entry = OPTION[to[i]] {
-        place(out, entry.path, value)
+      if let value = value, i < to.count {
+        place(out, optionPath(to[i]), value)
       }
     }
     return out

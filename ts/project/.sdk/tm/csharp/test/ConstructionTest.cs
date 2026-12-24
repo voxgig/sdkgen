@@ -76,26 +76,53 @@ public class ConstructionTest
         ["transform"] = new Dictionary<string, object?>(),
     };
 
+    // The sets of schemes a client chooses between, and the first.
+    private static readonly List<Dictionary<string, object?>> Sets =
+        TestRunner.Sets().OfType<Dictionary<string, object?>>().ToList();
+    private static readonly Dictionary<string, object?>? First = Sets.FirstOrDefault();
+
+    private static List<string> Strings(object? list) =>
+        (list as IList)?.Cast<object?>().Select(one => Convert.ToString(one) ?? "").ToList() ?? new List<string>();
+
+    private static string IdPath(string id) => SdkOption.OPTION[id]?.Path ?? id;
+
+    private static List<Dictionary<string, object?>> SchemesOf(Dictionary<string, object?>? set) =>
+        SdkOption.SetSchemes(set);
+
+    private static string NameOf(Dictionary<string, object?>? node) => node?.GetValueOrDefault("name") as string ?? "";
+
+    private static string KindOf(Dictionary<string, object?>? node) => node?.GetValueOrDefault("kind") as string ?? "";
+
+    private static Dictionary<string, object?>? FirstScheme(Dictionary<string, object?> config) =>
+        config.GetValueOrDefault("schemes") is IList schemes && 0 < schemes.Count
+            ? schemes[0] as Dictionary<string, object?> : null;
+
+    // What the first set is refused without, the options that set it, and
+    // whether it signs, by path.
+    private static List<string> FirstRequired(Dictionary<string, object?> config) => null != First
+        ? Strings(First.GetValueOrDefault("credential")).Select(IdPath).ToList()
+        : Strings(FirstScheme(config)?.GetValueOrDefault("credential") ?? config.GetValueOrDefault("credential"));
+
+    private static List<string> FirstNeeds(Dictionary<string, object?> config) => null != First
+        ? Strings(First.GetValueOrDefault("option")).Select(IdPath).ToList()
+        : Strings(FirstScheme(config)?.GetValueOrDefault("needs") ?? config.GetValueOrDefault("needs"));
+
+    private static bool FirstSigns(Dictionary<string, object?> config) =>
+        (null != First ? SchemesOf(First) : new List<Dictionary<string, object?>>
+            { FirstScheme(config) ?? new Dictionary<string, object?>() }).Any(s => "hmac" == KindOf(s));
+
     // xunit 2 has no runtime skip, so a skip is a printed reason.
     [Fact]
     public void Keyless()
     {
         var config = SdkConfig.MakeConfig();
         var options = Configured(config);
-        var scheme = config.TryGetValue("schemes", out var sraw) && sraw is IList schemes && 0 < schemes.Count
-            ? schemes[0] as Dictionary<string, object?> : null;
-        var list = (scheme != null && scheme.TryGetValue("credential", out var craw) && craw is IList c ? c : null)
-            ?? (config.TryGetValue("credential", out var ccraw) && ccraw is IList cc ? cc : null);
-        var credential = new List<string>();
-        foreach (var one in list ?? new List<object?>())
-        {
-            credential.Add(Convert.ToString(one) ?? "");
-        }
-        var auth = (scheme != null && scheme.TryGetValue("auth", out var araw) &&
-                araw is Dictionary<string, object?> a ? a : null)
-            ?? (options.TryGetValue("auth", out var oaraw) && oaraw is Dictionary<string, object?> oa ? oa : null)
-            ?? new Dictionary<string, object?>();
-        if (scheme != null && Equals("hmac", scheme.GetValueOrDefault("kind")))
+        var credential = FirstRequired(config);
+        var placing = (null != First ? SchemesOf(First) : new List<Dictionary<string, object?>>
+            {
+                new() { ["auth"] = options.GetValueOrDefault("auth") as Dictionary<string, object?> ?? new() },
+            }).Where(s => "hmac" != KindOf(s)).ToList();
+        if (FirstSigns(config))
         {
             Console.WriteLine("keyless: skipped, the first scheme signs, which the hmac feature does");
             return;
@@ -159,30 +186,34 @@ public class ConstructionTest
 
         var sentHeaders = sent[0];
         var seen = urls[0] + " " + string.Join(", ", sentHeaders.Select(h => h.Key + "=" + h.Value));
-        var authName = auth.GetValueOrDefault("name") as string ?? "";
-        var where = auth.GetValueOrDefault("in") as string ?? "";
-        var absent = new List<string> { "authorization", "cookie" };
-        if (("" == where || "header" == where) && "" != authName)
+        foreach (var scheme in placing)
         {
-            absent.Add(authName.ToLowerInvariant());
-        }
-        foreach (var header in absent)
-        {
-            Assert.False(sentHeaders.ContainsKey(header), header + " was sent: " + seen);
+            var auth = scheme.GetValueOrDefault("auth") as Dictionary<string, object?> ?? new Dictionary<string, object?>();
+            var authName = auth.GetValueOrDefault("name") as string ?? "";
+            var where = auth.GetValueOrDefault("in") as string ?? "";
+            var absent = new List<string> { "authorization", "cookie" };
+            if (("" == where || "header" == where) && "" != authName)
+            {
+                absent.Add(authName.ToLowerInvariant());
+            }
+            foreach (var header in absent)
+            {
+                Assert.False(sentHeaders.ContainsKey(header), header + " was sent: " + seen);
+            }
+            if ("query" == where && "" != authName)
+            {
+                var query = new Uri(urls[0]).Query.TrimStart('?');
+                foreach (var pair in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var key = Uri.UnescapeDataString(pair.Split('=', 2)[0]);
+                    Assert.False(authName == key, "the credential parameter was sent: " + seen);
+                }
+            }
         }
         var prefixed = new Regex(@"^(basic|bearer)\b", RegexOptions.IgnoreCase);
         foreach (var value in sentHeaders.Values)
         {
             Assert.False(prefixed.IsMatch(value), "a credential header was sent: " + seen);
-        }
-        if ("query" == where && "" != authName)
-        {
-            var query = new Uri(urls[0]).Query.TrimStart('?');
-            foreach (var pair in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
-            {
-                var key = Uri.UnescapeDataString(pair.Split('=', 2)[0]);
-                Assert.False(authName == key, "the credential parameter was sent: " + seen);
-            }
         }
         Console.WriteLine("keyless: sent 1 request, no credential");
     }
@@ -196,14 +227,9 @@ public class ConstructionTest
     {
         var config = SdkConfig.MakeConfig();
         var options = Configured(config);
-        var scheme = config.TryGetValue("schemes", out var sraw) && sraw is IList schemes && 0 < schemes.Count
-            ? schemes[0] as Dictionary<string, object?> : null;
-        List<string> Names(string key) =>
-            ((scheme?.GetValueOrDefault(key) as IList) ?? (config.GetValueOrDefault(key) as IList) ?? new List<object?>())
-            .Cast<object?>().Select(one => Convert.ToString(one) ?? "").ToList();
-        var credential = Names("credential");
-        var needs = Names("needs");
-        if (scheme != null && Equals("hmac", scheme.GetValueOrDefault("kind")))
+        var credential = FirstRequired(config);
+        var needs = FirstNeeds(config);
+        if (FirstSigns(config))
         {
             Console.WriteLine("keyless: skipped, the first scheme signs, which the hmac feature does");
             return;
@@ -292,15 +318,17 @@ public class ConstructionTest
         }
 
         // The caller's own header under the scheme's name, its first letter upper
-        // case: where it went out, the refusal names no option.
-        var auth = (scheme != null && scheme.TryGetValue("auth", out var araw) &&
-                araw is Dictionary<string, object?> a ? a : null)
-            ?? (options.TryGetValue("auth", out var oaraw) && oaraw is Dictionary<string, object?> oa ? oa : null)
+        // case: where it went out, the refusal names no option. A set of several
+        // schemes has no one name.
+        var lone = null == First || 1 == SchemesOf(First).Count;
+        var auth = (null == First ? null : SchemesOf(First).FirstOrDefault()?.GetValueOrDefault("auth")
+                as Dictionary<string, object?>)
+            ?? options.GetValueOrDefault("auth") as Dictionary<string, object?>
             ?? new Dictionary<string, object?>();
         // The config omits the name where it is the default.
         var lower = (auth.GetValueOrDefault("name") as string ?? (0 < needs.Count ? "authorization" : "")).ToLowerInvariant();
         var where = auth.GetValueOrDefault("in") as string ?? "";
-        if (!("" == where || "header" == where) || "" == lower)
+        if (!lone || !("" == where || "header" == where) || "" == lower)
         {
             Console.WriteLine("keyless: 401 with the caller's own header: none, the scheme places no header");
             return;
@@ -628,17 +656,13 @@ public class ConstructionTest
         Console.WriteLine("construction: refused " + cases.Count + " value(s) given where a map is expected");
     }
 
+    // Each scheme a set sends alone, placing a credential.
     private static List<Dictionary<string, object?>> Schemes() =>
-        (SdkConfig.MakeConfig().GetValueOrDefault("schemes") as IList)?.Cast<object?>()
-            .OfType<Dictionary<string, object?>>().ToList() ?? new List<Dictionary<string, object?>>();
+        Sets.Select(SchemesOf).Where(schemes => 1 == schemes.Count).Select(schemes => schemes[0])
+            .Where(scheme => new[] { "apikey", "bearer", "basic" }.Contains(KindOf(scheme))).ToList();
 
     private static string Where(Dictionary<string, object?> scheme) =>
         StructUtils.GetProp(scheme.GetValueOrDefault("auth"), "in") as string ?? "header";
-
-    // Whether the binding test sends through a scheme: it places a credential
-    // where the primary scheme does.
-    private static bool Places(List<Dictionary<string, object?>> schemes, Dictionary<string, object?> scheme) =>
-        "hmac" != (scheme.GetValueOrDefault("kind") as string ?? "") && Where(schemes[0]) == Where(scheme);
 
     // xunit 2 skips a test only by the attribute it reads when it finds the
     // test, so the binding test's reason to skip is decided there.
@@ -646,26 +670,20 @@ public class ConstructionTest
     {
         public BindingFactAttribute()
         {
-            var schemes = Schemes();
-            if (0 == schemes.Count)
+            if (0 == Schemes().Count)
             {
-                Skip = "this SDK declares no scheme";
-            }
-            else if (!schemes.Any(scheme => Places(schemes, scheme)))
-            {
-                Skip = "no scheme of this SDK places a credential where its primary does";
+                Skip = "this SDK declares no scheme placing a credential that a set sends alone";
             }
         }
     }
 
     // The credential a caller sets at the options a scheme binds goes out as the
-    // scheme places it, for each scheme that places one where the primary does;
-    // with auth switched off, none goes out.
+    // scheme places it, for each scheme a set sends alone that places one, where
+    // that scheme declares it; with auth switched off, none goes out.
     [BindingFact]
     public void TheCredentialGoesWhereTheSchemeBindsIt()
     {
         var schemes = Schemes();
-        var primary = Where(schemes[0]);
         var urls = new List<string>();
         var sent = new List<Dictionary<string, string>>();
         var fetcher = (Context _, string fullurl, Dictionary<string, object?> fetchdef) =>
@@ -683,14 +701,10 @@ public class ConstructionTest
             return (object?)Answered();
         };
         var kinds = new List<string>();
-        for (var i = 0; i < schemes.Count; i++)
+        foreach (var scheme in schemes)
         {
-            var scheme = schemes[i];
-            var kind = scheme.GetValueOrDefault("kind") as string ?? "";
-            if (!Places(schemes, scheme))
-            {
-                continue;
-            }
+            var kind = KindOf(scheme);
+            var primary = Where(scheme);
             var opts = new Dictionary<string, object?>
             {
                 ["base"] = KeylessBase,
@@ -701,9 +715,9 @@ public class ConstructionTest
             {
                 TestRunner.Place(opts, slots[at], 0 == at ? "k1" : "p1");
             }
-            if (0 < i)
+            if ("" != NameOf(scheme))
             {
-                TestRunner.Place(opts, "auth.scheme", scheme.GetValueOrDefault("name"));
+                TestRunner.Place(opts, "auth.scheme", NameOf(scheme));
             }
             var auth = scheme.GetValueOrDefault("auth") as Dictionary<string, object?> ?? new Dictionary<string, object?>();
             var authName = auth.GetValueOrDefault("name") as string ?? "";
@@ -909,13 +923,13 @@ public class ConstructionTest
 
         // Where the scheme places its credential in a header, a call's own goes in its place.
         var config = SdkConfig.MakeConfig();
-        var scheme = config.GetValueOrDefault("schemes") is IList schemes && 0 < schemes.Count
-            ? schemes[0] as Dictionary<string, object?> : null;
+        var scheme = FirstScheme(config);
         var auth = scheme?.GetValueOrDefault("auth") as Dictionary<string, object?>
             ?? Configured(config).GetValueOrDefault("auth") as Dictionary<string, object?>;
         var where = auth?.GetValueOrDefault("in") as string ?? "";
         var key = SdkOption.OPTION[TestRunner.SlotIds(scheme).FirstOrDefault() ?? ""];
-        if (null == auth || Equals("hmac", scheme?.GetValueOrDefault("kind")) ||
+        // A first set of several schemes takes no auth.name.
+        if (null == auth || Equals("hmac", scheme?.GetValueOrDefault("kind")) || 1 < SchemesOf(First).Count ||
             !("" == where || "header" == where) || null == key || !key.Active)
         {
             Console.WriteLine("construction: no scheme sends a credential header, so a call's own goes unpinned");
@@ -941,6 +955,311 @@ public class ConstructionTest
         client = new ProjectNameSDK(TestRunner.AtPath(keyed));
         Call(new Dictionary<string, object?> { ["X-Probe-Key"] = "call-key-w2" });
         Assert.Equal(new List<string> { "x-probe-key=call-key-w2" }, sent);
+    }
+
+    // The options a client of this SDK's own config makes, at their paths. A
+    // base of its own leaves the set to the caller and the values.
+    private static Dictionary<string, object?> Chose(Dictionary<string, object?> options)
+    {
+        var client = ProjectNameSDK.TestSDK(null, null);
+        var utility = client.GetUtility();
+        var given = new Dictionary<string, object?> { ["base"] = KeylessBase };
+        foreach (var kv in options)
+        {
+            given[kv.Key] = kv.Value;
+        }
+        var ctx = utility.MakeContext(new Dictionary<string, object?>
+        {
+            ["client"] = client,
+            ["utility"] = utility,
+            ["options"] = TestRunner.AtPath(given),
+            ["config"] = SdkConfig.MakeConfig(),
+        }, client.GetRootCtx());
+        return utility.MakeOptions(ctx);
+    }
+
+    private static object? ChosenSet(Dictionary<string, object?> options) =>
+        SdkOption.Walk(Chose(options), TestRunner.PathOf("auth.scheme"));
+
+    private static void RefusedBy(Dictionary<string, object?> options, string code, params string[] words)
+    {
+        var err = Assert.Throws<ProjectNameError>(() => Chose(options));
+        Assert.True(code == err.Code, err.Code + ": " + err.Message);
+        foreach (var word in words)
+        {
+            Assert.True(err.Message.Contains(word), word + ": " + err.Message);
+        }
+    }
+
+    // These options with each key of the others set over them, a key at a time.
+    private static Dictionary<string, object?> With(Dictionary<string, object?> options,
+        params (string Key, object? Value)[] keys)
+    {
+        var out_ = new Dictionary<string, object?>(options);
+        foreach (var (key, value) in keys)
+        {
+            out_[key] = value;
+        }
+        return out_;
+    }
+
+    private static Dictionary<string, object?> SchemeNamed(object? name, params (string Key, object? Value)[] more)
+    {
+        var auth = new Dictionary<string, object?> { ["scheme"] = name };
+        foreach (var (key, value) in more)
+        {
+            auth[key] = value;
+        }
+        return auth;
+    }
+
+    private static bool HasFeature(string name) =>
+        null != StructUtils.GetProp(SdkConfig.MakeConfig().GetValueOrDefault("feature"), name);
+
+    private static bool SetSigns(Dictionary<string, object?> set) => SchemesOf(set).Any(s => "hmac" == KindOf(s));
+
+    // A value for each option a set's schemes read, and the signer on where the
+    // set signs and this SDK carries it.
+    private static Dictionary<string, object?> KeysOf(Dictionary<string, object?> set)
+    {
+        var keys = Holding(TestRunner.SetIds(set).Select(IdPath), "v1");
+        if (SetSigns(set) && HasFeature("hmac"))
+        {
+            TestRunner.Place(keys, TestRunner.PathOf("feature.hmac.active"), true);
+        }
+        return keys;
+    }
+
+    // The options with the secrets feature off, where this SDK carries it: a model
+    // that switches it on exempts every client from the refusal.
+    private static Dictionary<string, object?> Quietly(Dictionary<string, object?> options)
+    {
+        if (HasFeature("secrets"))
+        {
+            TestRunner.Place(options, TestRunner.PathOf("feature.secrets.active"), false);
+        }
+        return options;
+    }
+
+    // Whether a client of a set can be built outside test mode.
+    private static bool Buildable(Dictionary<string, object?> set) =>
+        !SetSigns(set) || HasFeature("hmac") || 0 == Strings(set.GetValueOrDefault("credential")).Count;
+
+    // The message of a request the server refused as unauthorized, for a client of these options.
+    private static string Answer401(Dictionary<string, object?> options)
+    {
+        var fetcher = (Context _, string _, Dictionary<string, object?> _) => (object?)new Dictionary<string, object?>
+        {
+            ["status"] = 401,
+            ["statusText"] = "Unauthorized",
+            ["headers"] = new Dictionary<string, object?> { ["content-type"] = "application/json" },
+            ["json"] = (Func<object?>)(() => new Dictionary<string, object?>()),
+            ["body"] = "{}",
+        };
+        var opts = new Dictionary<string, object?>
+        {
+            ["base"] = KeylessBase,
+            ["utility"] = new Dictionary<string, object?> { ["fetcher"] = fetcher },
+        };
+        foreach (var kv in options)
+        {
+            opts[kv.Key] = kv.Value;
+        }
+        var client = new ProjectNameSDK(TestRunner.AtPath(opts));
+        var utility = client.GetUtility();
+        var ctx = utility.MakeContext(new Dictionary<string, object?>
+        {
+            ["opname"] = "list",
+            ["point"] = Point(),
+        }, client.GetRootCtx());
+        utility.MakeSpec(ctx);
+        utility.MakeRequest(ctx);
+        utility.MakeResponse(ctx);
+        Assert.True(401 == ctx.Result?.Status, ctx.Result?.Err?.Message);
+        return ctx.Result!.Err?.Message ?? "";
+    }
+
+    // A set is named by its schemes' declared names joined by +, in any order; a
+    // set of one scheme by that name, or by a kind no other scheme has. A name no
+    // set sends alone, an unknown name and a shared kind are refused, listing the sets.
+    [Fact]
+    public void AuthSchemeNamesASet()
+    {
+        var named = Sets.Where(s => "" != NameOf(s) && Buildable(s)).ToList();
+        if (0 == named.Count)
+        {
+            Console.WriteLine("SKIP AuthSchemeNamesASet: this SDK declares no named set");
+            return;
+        }
+        var schemes = Sets.SelectMany(SchemesOf).GroupBy(NameOf).Select(g => g.First()).ToList();
+        var kinds = schemes.Select(KindOf).ToList();
+        var bykind = 0;
+        foreach (var set in named)
+        {
+            var names = SchemesOf(set).Select(NameOf).ToList();
+            foreach (var name in new[] { NameOf(set), string.Join("+", Enumerable.Reverse(names)) })
+            {
+                Assert.True(NameOf(set) == ChosenSet(With(KeysOf(set), ("auth", SchemeNamed(name)))) as string, name);
+            }
+            var kind = KindOf(SchemesOf(set)[0]);
+            if (1 == names.Count && 1 == kinds.Count(k => kind == k) && !schemes.Any(s => kind == NameOf(s)))
+            {
+                Assert.True(NameOf(set) == ChosenSet(With(KeysOf(set), ("auth", SchemeNamed(kind)))) as string, kind);
+                bykind++;
+            }
+        }
+        RefusedBy(new Dictionary<string, object?> { ["auth"] = SchemeNamed("zznoset") }, "scheme_unknown",
+            "'zznoset'", string.Join(", ", Sets.Select(NameOf)));
+        var alone = Sets.Select(SchemesOf).Where(set => 1 == set.Count).Select(set => NameOf(set[0])).ToHashSet();
+        var inner = schemes.FirstOrDefault(s => !alone.Contains(NameOf(s)));
+        if (null != inner)
+        {
+            RefusedBy(new Dictionary<string, object?> { ["auth"] = SchemeNamed(NameOf(inner)) }, "scheme_unknown",
+                "'" + NameOf(inner) + "'", NameOf(Sets.First(set => SchemesOf(set).Any(x => NameOf(inner) == NameOf(x)))));
+        }
+        var shared = kinds.FirstOrDefault(k => 1 < kinds.Count(x => k == x) && !schemes.Any(s => k == NameOf(s)));
+        if (null != shared)
+        {
+            RefusedBy(new Dictionary<string, object?> { ["auth"] = SchemeNamed(shared) }, "scheme_ambiguous",
+                "'" + shared + "'");
+        }
+        Console.WriteLine("sets: named " + named.Count + " set(s), " + bykind + " by kind, refused " +
+            (1 + (null == inner ? 0 : 1) + (null == shared ? 0 : 1)) + " name(s)");
+    }
+
+    // With none named, the server in use names the set; else the first set whose
+    // every option has a value; else the first, sent with what it has.
+    [Fact]
+    public void WithNoSetNamedTheFirstWhoseEveryOptionHasAValue()
+    {
+        var usable = Sets.Where(Buildable).ToList();
+        if (Sets.Count < 2 || usable.Count < 2)
+        {
+            Console.WriteLine("SKIP WithNoSetNamedTheFirstWhoseEveryOptionHasAValue: this SDK declares one set");
+            return;
+        }
+        var met = 0;
+        foreach (var set in usable)
+        {
+            var given = TestRunner.SetIds(set);
+            var expected = Sets.First(s => TestRunner.SetIds(s).All(id => given.Contains(id)));
+            Assert.True(NameOf(expected) == ChosenSet(KeysOf(set)) as string, NameOf(set));
+            if (ReferenceEquals(expected, set)) met++;
+        }
+        Assert.Equal(NameOf(First), ChosenSet(new Dictionary<string, object?>
+        {
+            ["test"] = new Dictionary<string, object?> { ["active"] = true },
+        }) as string);
+        var byserver = 0;
+        var servers = (SdkConfig.MakeConfig().GetValueOrDefault("servers") as IList)?.Cast<object?>()
+            .OfType<Dictionary<string, object?>>().Where(s => null != s.GetValueOrDefault("set")).ToList()
+            ?? new List<Dictionary<string, object?>>();
+        foreach (var server in servers)
+        {
+            var set = Sets.FirstOrDefault(s => Equals(server.GetValueOrDefault("set"), NameOf(s)));
+            if (null == set || !Buildable(set)) continue;
+            Assert.Equal(NameOf(set), ChosenSet(With(KeysOf(set),
+                ("server", new Dictionary<string, object?> { ["name"] = server.GetValueOrDefault("name") }))) as string);
+            byserver++;
+        }
+        Console.WriteLine("sets: chose " + met + " of " + usable.Count + " set(s) by their values, " +
+            byserver + " by the server");
+    }
+
+    // Where the project requires its credential, a client no set of which it can
+    // send is refused, naming every set that needs one, sets by or and options by
+    // and; a set the caller names is refused without its own options, by path.
+    [Fact]
+    public void RefusesAClientThatCanSendNoSetNamingEach()
+    {
+        var required = Sets.Where(s => 0 < Strings(s.GetValueOrDefault("credential")).Count).ToList();
+        var first = Strings(First?.GetValueOrDefault("credential"));
+        if (0 == required.Count || 0 == first.Count)
+        {
+            Console.WriteLine("SKIP RefusesAClientThatCanSendNoSetNamingEach: " +
+                "this SDK's project requires no credential of its first set");
+            return;
+        }
+        var words = 1 < required.Count
+            ? "set " + string.Join(", or ", required.Select(s => string.Join(" and ",
+                Strings(s.GetValueOrDefault("credential")).Select(id => "`" + IdPath(id) + "`"))))
+            : "set the " + string.Join(" and ", first.Select(IdPath)) + " option";
+        RefusedBy(Quietly(new Dictionary<string, object?>()), "auth_required", words,
+            "set " + TestRunner.PathOf("auth.active") + " to false");
+        var named = 0;
+        foreach (var set in required.Where(s => "" != NameOf(s) && Buildable(s)))
+        {
+            RefusedBy(With(Quietly(new Dictionary<string, object?>()), ("auth", SchemeNamed(NameOf(set)))),
+                "auth_required", "set the " + string.Join(" and ",
+                    Strings(set.GetValueOrDefault("credential")).Select(IdPath)) + " option");
+            Chose(With(Quietly(KeysOf(set)), ("auth", SchemeNamed(NameOf(set)))));
+            named++;
+        }
+        Console.WriteLine("sets: refused naming " + required.Count + " set(s), and " + named +
+            " named set(s) without their own options");
+    }
+
+    // auth.name and auth.prefix place the credential of a set of one scheme; a
+    // set of several places each where the API declares it, and refuses either.
+    [Fact]
+    public void ASetOfSeveralSchemesTakesNoAuthNameOrAuthPrefix()
+    {
+        var several = Sets.Where(s => 1 < SchemesOf(s).Count && Buildable(s)).ToList();
+        if (0 == several.Count)
+        {
+            Console.WriteLine("SKIP ASetOfSeveralSchemesTakesNoAuthNameOrAuthPrefix: every set of this SDK holds one scheme");
+            return;
+        }
+        foreach (var set in several)
+        {
+            foreach (var key in new[] { "name", "prefix" })
+            {
+                RefusedBy(With(KeysOf(set), ("auth", SchemeNamed(NameOf(set), (key, "zz")))), "set_placement",
+                    "'" + NameOf(set) + "'", TestRunner.PathOf("auth." + key));
+            }
+        }
+        Console.WriteLine("sets: refused auth.name and auth.prefix for " + several.Count +
+            " set(s) of several schemes");
+    }
+
+    // A set whose scheme needs a feature that is off, the signer or the secrets
+    // feature that buys a token the caller does not hold, constructs where the
+    // project does not require its credential, and an unauthorized answer names it.
+    [Fact]
+    public void A401NamesTheFeatureASetNeedsThatIsOff()
+    {
+        var needing = Sets.Where(s => SchemesOf(s).Any(x => null != x.GetValueOrDefault("feature")) &&
+            "" != NameOf(s)).ToList();
+        if (0 == needing.Count)
+        {
+            Console.WriteLine("SKIP A401NamesTheFeatureASetNeedsThatIsOff: no set of this SDK needs a feature");
+            return;
+        }
+        int named = 0, refused = 0;
+        foreach (var set in needing)
+        {
+            var signs = SetSigns(set);
+            var options = signs ? Holding(TestRunner.SetIds(set).Select(IdPath), "v1") : new Dictionary<string, object?>();
+            foreach (var scheme in SchemesOf(set).Where(x => x.GetValueOrDefault("feature") is string f && HasFeature(f)))
+            {
+                TestRunner.Place(options, TestRunner.PathOf("feature." + scheme["feature"] + ".active"), false);
+            }
+            options["auth"] = SchemeNamed(NameOf(set));
+            if (0 < Strings(set.GetValueOrDefault("credential")).Count)
+            {
+                RefusedBy(options, signs ? "hmac_inactive" : "auth_required");
+                refused++;
+                continue;
+            }
+            var said = Answer401(options);
+            foreach (var scheme in SchemesOf(set).Where(x => null != x.GetValueOrDefault("feature")))
+            {
+                Assert.True(said.Contains("the " + scheme["feature"] + " feature is not active"), said);
+            }
+            named++;
+        }
+        Console.WriteLine("features: " + named + " set(s) constructed with a feature off and a 401 named it, " +
+            refused + " refused");
     }
 
     // The SDK's name, as its errors begin.

@@ -58,15 +58,45 @@ class ConstructionTest {
   private fun quiet(opts: Map<String, Any?>): MutableMap<String, Any?> =
     LinkedHashMap(opts).apply { put("base", base); put("auth", off) }
 
+  // The sets of schemes a client chooses between, and the first.
+  private val sets: List<Map<String, Any?>> = RunnerSupport.sets()
+  private val first: Map<String, Any?>? = sets.firstOrNull()
+
+  private fun strings(list: Any?): List<String> = (list as? List<*>)?.map { it.toString() } ?: listOf()
+
+  private fun idPath(id: String): String = Option.OPTION[id]?.path ?: id
+
+  private fun schemesOf(set: Map<*, *>?): List<Map<String, Any?>> = Option.setSchemes(set)
+
+  private fun nameOf(node: Map<*, *>?): String = node?.get("name") as? String ?: ""
+
+  private fun kindOf(node: Map<*, *>?): String = node?.get("kind") as? String ?: ""
+
+  private fun firstScheme(config: Map<String, Any?>): Map<String, Any?>? =
+    (config["schemes"] as? List<*>)?.firstOrNull()?.let { Helpers.toMapAny(it) }
+
+  // What the first set is refused without, the options that set it, and
+  // whether it signs, by path.
+  private fun firstRequired(config: Map<String, Any?>): List<String> =
+    if (null != first) strings(first["credential"]).map { idPath(it) }
+    else strings(firstScheme(config)?.get("credential") ?: config["credential"])
+
+  private fun firstNeeds(config: Map<String, Any?>): List<String> =
+    if (null != first) strings(first["option"]).map { idPath(it) }
+    else strings(firstScheme(config)?.get("needs") ?: config["needs"])
+
+  private fun firstSigns(config: Map<String, Any?>): Boolean =
+    (if (null != first) schemesOf(first) else listOfNotNull(firstScheme(config))).any { "hmac" == kindOf(it) }
+
   @Test
   fun keyless() {
     val config = Config.makeConfig()
     val options = configured(config)
-    val scheme = (config["schemes"] as? List<*>)?.firstOrNull()?.let { Helpers.toMapAny(it) }
-    val credential = ((scheme?.get("credential") as? List<*>) ?: (config["credential"] as? List<*>)
-      ?: listOf<Any?>()).map { it.toString() }
-    val auth = Helpers.toMapAny(scheme?.get("auth")) ?: Helpers.toMapAny(options["auth"]) ?: linkedMapOf()
-    assumeFalse("hmac" == scheme?.get("kind"),
+    val credential = firstRequired(config)
+    val placing = (if (null != first) schemesOf(first)
+      else listOf(linkedMapOf<String, Any?>("auth" to (Helpers.toMapAny(options["auth"]) ?: linkedMapOf<String, Any?>()))))
+      .filter { "hmac" != kindOf(it) }
+    assumeFalse(firstSigns(config),
       "keyless: skipped, the first scheme signs, which the hmac feature does")
     assumeFalse(keyed(options), "keyless: skipped, this SDK's config sets a credential")
 
@@ -104,24 +134,27 @@ class ConstructionTest {
 
     val headers = sent[0]
     val seen = "${urls[0]} $headers"
-    val name = auth["name"] as? String ?: ""
-    val where = auth["in"] as? String ?: ""
-    val absent = mutableListOf("authorization", "cookie")
-    if (("" == where || "header" == where) && "" != name) {
-      absent.add(name.lowercase())
-    }
-    for (header in absent) {
-      assertFalse(headers.containsKey(header), "$header was sent: $seen")
+    for (scheme in placing) {
+      val auth = Helpers.toMapAny(scheme["auth"]) ?: linkedMapOf()
+      val name = auth["name"] as? String ?: ""
+      val where = auth["in"] as? String ?: ""
+      val absent = mutableListOf("authorization", "cookie")
+      if (("" == where || "header" == where) && "" != name) {
+        absent.add(name.lowercase())
+      }
+      for (header in absent) {
+        assertFalse(headers.containsKey(header), "$header was sent: $seen")
+      }
+      if ("query" == where && "" != name) {
+        for (pair in (URI.create(urls[0]).rawQuery ?: "").split("&").filter { "" != it }) {
+          val key = URLDecoder.decode(pair.split("=", limit = 2)[0], StandardCharsets.UTF_8)
+          assertFalse(name == key, "the credential parameter was sent: $seen")
+        }
+      }
     }
     val prefixed = Regex("^(basic|bearer)\\b", RegexOption.IGNORE_CASE)
     for (value in headers.values) {
       assertFalse(prefixed.containsMatchIn(value), "a credential header was sent: $seen")
-    }
-    if ("query" == where && "" != name) {
-      for (pair in (URI.create(urls[0]).rawQuery ?: "").split("&").filter { "" != it }) {
-        val key = URLDecoder.decode(pair.split("=", limit = 2)[0], StandardCharsets.UTF_8)
-        assertFalse(name == key, "the credential parameter was sent: $seen")
-      }
     }
     println("keyless: sent 1 request, no credential")
   }
@@ -134,12 +167,9 @@ class ConstructionTest {
   fun keyless401() {
     val config = Config.makeConfig()
     val options = configured(config)
-    val scheme = (config["schemes"] as? List<*>)?.firstOrNull()?.let { Helpers.toMapAny(it) }
-    val credential = ((scheme?.get("credential") as? List<*>) ?: (config["credential"] as? List<*>)
-      ?: listOf<Any?>()).map { it.toString() }
-    val needs = ((scheme?.get("needs") as? List<*>) ?: (config["needs"] as? List<*>)
-      ?: listOf<Any?>()).map { it.toString() }
-    assumeFalse("hmac" == scheme?.get("kind"),
+    val credential = firstRequired(config)
+    val needs = firstNeeds(config)
+    assumeFalse(firstSigns(config),
       "keyless: skipped, the first scheme signs, which the hmac feature does")
     assumeFalse(keyed(options), "keyless: skipped, this SDK's config sets a credential")
 
@@ -203,12 +233,15 @@ class ConstructionTest {
     }
 
     // The caller's own header under the scheme's name, its first letter upper
-    // case: where it went out, the refusal names no option.
-    val auth = Helpers.toMapAny(scheme?.get("auth")) ?: Helpers.toMapAny(options["auth"]) ?: linkedMapOf()
+    // case: where it went out, the refusal names no option. A set of several
+    // schemes has no one name.
+    val lone = null == first || 1 == schemesOf(first).size
+    val auth = (if (null == first) null else Helpers.toMapAny(schemesOf(first).firstOrNull()?.get("auth")))
+      ?: Helpers.toMapAny(options["auth"]) ?: linkedMapOf()
     // The config omits the name where it is the default.
     val lower = (auth["name"] as? String ?: if (needs.isEmpty()) "" else "authorization").lowercase()
     val where = (auth["in"] as? String).let { if (it.isNullOrEmpty()) "header" else it }
-    if ("header" != where || lower.isEmpty()) {
+    if (!lone || "header" != where || lower.isEmpty()) {
       println("keyless: 401 with the caller's own header: none, the scheme places no header")
       return
     }
@@ -488,15 +521,14 @@ class ConstructionTest {
   }
 
   // The credential a caller sets at the options a scheme binds goes out as the
-  // scheme places it, for each scheme that places one where the primary does;
-  // with auth switched off, none goes out.
+  // scheme places it, for each scheme a set sends alone that places one, where
+  // that scheme declares it; with auth switched off, none goes out.
   @Test
   fun theCredentialGoesWhereTheSchemeBindsIt() {
-    val config = Config.makeConfig()
-    val schemes = ((config["schemes"] as? List<*>) ?: listOf<Any?>()).mapNotNull { Helpers.toMapAny(it) }
-    assumeTrue(schemes.isNotEmpty(), "this SDK declares no scheme")
+    val schemes = sets.mapNotNull { schemesOf(it).singleOrNull() }
+      .filter { kindOf(it) in listOf("apikey", "bearer", "basic") }
+    assumeTrue(schemes.isNotEmpty(), "this SDK declares no scheme placing a credential that a set sends alone")
     val where = { scheme: Map<String, Any?> -> Helpers.toMapAny(scheme["auth"])?.get("in") as? String ?: "header" }
-    val primary = where(schemes[0])
     val urls = mutableListOf<String>()
     val sent = mutableListOf<Map<String, String>>()
     val fetcher: FetcherFn = { _, fullurl, fetchdef ->
@@ -510,15 +542,15 @@ class ConstructionTest {
         "json" to Supplier<Any?> { linkedMapOf<String, Any?>() })
     }
     val kinds = mutableListOf<String>()
-    for ((i, scheme) in schemes.withIndex()) {
-      val kind = scheme["kind"] as? String ?: ""
-      if ("hmac" == kind || primary != where(scheme)) continue
+    for (scheme in schemes) {
+      val kind = kindOf(scheme)
+      val primary = where(scheme)
       val slots = (Helpers.toMapAny(scheme["slot"]) ?: linkedMapOf()).entries
         .sortedBy { SLOTS.indexOf(it.key) }.map { it.value.toString() }
       val opts = linkedMapOf<String, Any?>("base" to base,
         "utility" to linkedMapOf<String, Any?>("fetcher" to fetcher))
       slots.forEachIndexed { at, id -> RunnerSupport.place(opts, id, if (0 == at) "k1" else "p1") }
-      if (0 < i) RunnerSupport.place(opts, "auth.scheme", scheme["name"])
+      if ("" != nameOf(scheme)) RunnerSupport.place(opts, "auth.scheme", nameOf(scheme))
       val auth = Helpers.toMapAny(scheme["auth"]) ?: linkedMapOf()
       val header = (auth["name"] as? String ?: "authorization").lowercase()
       val prefix = auth["prefix"] as? String ?: ""
@@ -550,9 +582,227 @@ class ConstructionTest {
       }
       kinds.add(kind)
     }
-    assumeTrue(kinds.isNotEmpty(), "no scheme of this SDK places a credential where its primary does")
     println("construction: a credential bound by " + kinds.joinToString(", ") +
       " goes where its scheme places it, and none with auth off")
+  }
+
+  // The options a client of this SDK's own config makes, at their paths. A
+  // base of its own leaves the set to the caller and the values.
+  private fun chose(options: Map<String, Any?>): MutableMap<String, Any?> {
+    val client = ProjectNameSDK.testSDK(null, null)
+    val utility = client.getUtility()
+    val given = linkedMapOf<String, Any?>("base" to base)
+    given.putAll(options)
+    val ctxmap = linkedMapOf<String, Any?>("client" to client, "utility" to utility,
+      "options" to RunnerSupport.atPath(given), "config" to Config.makeConfig())
+    return utility.makeOptions(utility.makeContext(ctxmap, client.getRootCtx()))
+  }
+
+  private fun chosenSet(options: Map<String, Any?>): Any? =
+    Option.walk(chose(options), RunnerSupport.pathOf("auth.scheme"))
+
+  private fun refusedBy(options: Map<String, Any?>, code: String, vararg words: String) {
+    val err = assertThrows(SdkError::class.java) { chose(options) }
+    assertEquals(code, err.code, err.msg)
+    for (word in words) {
+      assertTrue(err.msg.contains(word), "$word: ${err.msg}")
+    }
+  }
+
+  // These options with each of these keys set over them.
+  private fun over(options: Map<String, Any?>, vararg keys: Pair<String, Any?>): MutableMap<String, Any?> =
+    LinkedHashMap(options).apply { putAll(keys) }
+
+  private fun authOf(name: Any?, vararg more: Pair<String, Any?>): MutableMap<String, Any?> =
+    linkedMapOf<String, Any?>("scheme" to name).apply { putAll(more) }
+
+  private fun hasFeature(name: String): Boolean =
+    null != Helpers.toMapAny(Config.makeConfig()["feature"])?.get(name)
+
+  private fun setSigns(set: Map<String, Any?>): Boolean = schemesOf(set).any { "hmac" == kindOf(it) }
+
+  // A value for each option a set's schemes read, and the signer on where the
+  // set signs and this SDK carries it.
+  private fun keysOf(set: Map<String, Any?>): MutableMap<String, Any?> {
+    val keys = holding(RunnerSupport.setIds(set).map { idPath(it) }, "v1")
+    if (setSigns(set) && hasFeature("hmac")) {
+      RunnerSupport.place(keys, RunnerSupport.pathOf("feature.hmac.active"), true)
+    }
+    return keys
+  }
+
+  // The options with the secrets feature off, where this SDK carries it: a model
+  // that switches it on exempts every client from the refusal.
+  private fun quietly(options: MutableMap<String, Any?>): MutableMap<String, Any?> {
+    if (hasFeature("secrets")) {
+      RunnerSupport.place(options, RunnerSupport.pathOf("feature.secrets.active"), false)
+    }
+    return options
+  }
+
+  // Whether a client of a set can be built outside test mode.
+  private fun buildable(set: Map<String, Any?>): Boolean =
+    !setSigns(set) || hasFeature("hmac") || strings(set["credential"]).isEmpty()
+
+  // The message of a request the server refused as unauthorized, for a client of these options.
+  private fun answer401(options: Map<String, Any?>): String {
+    val fetcher: FetcherFn = { _, _, _ ->
+      linkedMapOf<String, Any?>("status" to 401, "statusText" to "Unauthorized",
+        "headers" to linkedMapOf<String, Any?>("content-type" to "application/json"),
+        "json" to Supplier<Any?> { linkedMapOf<String, Any?>() })
+    }
+    val opts = linkedMapOf<String, Any?>("base" to base,
+      "utility" to linkedMapOf<String, Any?>("fetcher" to fetcher))
+    opts.putAll(options)
+    val client = ProjectNameSDK(RunnerSupport.atPath(opts))
+    val utility = client.getUtility()
+    val point = linkedMapOf<String, Any?>("parts" to mutableListOf<Any?>(),
+      "args" to linkedMapOf<String, Any?>("params" to mutableListOf<Any?>()), "params" to mutableListOf<Any?>(),
+      "alias" to linkedMapOf<String, Any?>(), "transform" to linkedMapOf<String, Any?>())
+    val ctx = utility.makeContext(linkedMapOf<String, Any?>("opname" to "list", "point" to point),
+      client.getRootCtx())
+    utility.makeSpec(ctx)
+    utility.makeRequest(ctx)
+    utility.makeResponse(ctx)
+    val err = ctx.result?.err
+    assertEquals(401, ctx.result?.status, err.toString())
+    return (err as? SdkError)?.msg ?: err?.toString() ?: ""
+  }
+
+  // A set is named by its schemes' declared names joined by +, in any order; a
+  // set of one scheme by that name, or by a kind no other scheme has. A name no
+  // set sends alone, an unknown name and a shared kind are refused, listing the sets.
+  @Test
+  fun authSchemeNamesASet() {
+    val named = sets.filter { "" != nameOf(it) && buildable(it) }
+    assumeTrue(named.isNotEmpty(), "this SDK declares no named set")
+    val schemes = sets.flatMap { schemesOf(it) }.distinctBy { nameOf(it) }
+    val kinds = schemes.map { kindOf(it) }
+    var bykind = 0
+    for (set in named) {
+      val names = schemesOf(set).map { nameOf(it) }
+      for (name in listOf(nameOf(set), names.reversed().joinToString("+"))) {
+        assertEquals(nameOf(set), chosenSet(over(keysOf(set), "auth" to authOf(name))), name)
+      }
+      val kind = kindOf(schemesOf(set)[0])
+      if (1 == names.size && 1 == kinds.count { kind == it } && schemes.none { kind == nameOf(it) }) {
+        assertEquals(nameOf(set), chosenSet(over(keysOf(set), "auth" to authOf(kind))), kind)
+        bykind++
+      }
+    }
+    refusedBy(mapOf("auth" to authOf("zznoset")), "scheme_unknown", "'zznoset'",
+      sets.joinToString(", ") { nameOf(it) })
+    val alone = sets.mapNotNull { schemesOf(it).singleOrNull() }.map { nameOf(it) }.toSet()
+    val inner = schemes.firstOrNull { nameOf(it) !in alone }
+    if (null != inner) {
+      refusedBy(mapOf("auth" to authOf(nameOf(inner))), "scheme_unknown", "'" + nameOf(inner) + "'",
+        nameOf(sets.first { set -> schemesOf(set).any { nameOf(inner) == nameOf(it) } }))
+    }
+    val shared = kinds.firstOrNull { k -> 1 < kinds.count { k == it } && schemes.none { k == nameOf(it) } }
+    if (null != shared) {
+      refusedBy(mapOf("auth" to authOf(shared)), "scheme_ambiguous", "'$shared'")
+    }
+    println("sets: named ${named.size} set(s), $bykind by kind, refused " +
+      (1 + (if (null == inner) 0 else 1) + (if (null == shared) 0 else 1)) + " name(s)")
+  }
+
+  // With none named, the server in use names the set; else the first set whose
+  // every option has a value; else the first, sent with what it has.
+  @Test
+  fun withNoSetNamedTheFirstWhoseEveryOptionHasAValue() {
+    val usable = sets.filter { buildable(it) }
+    assumeFalse(sets.size < 2 || usable.size < 2, "this SDK declares one set")
+    var met = 0
+    for (set in usable) {
+      val given = RunnerSupport.setIds(set)
+      val expected = sets.first { s -> RunnerSupport.setIds(s).all { it in given } }
+      assertEquals(nameOf(expected), chosenSet(keysOf(set)), nameOf(set))
+      if (expected === set) met++
+    }
+    assertEquals(nameOf(first), chosenSet(mapOf("test" to linkedMapOf<String, Any?>("active" to true))))
+    var byserver = 0
+    val servers = ((Config.makeConfig()["servers"] as? List<*>) ?: listOf<Any?>())
+      .mapNotNull { Helpers.toMapAny(it) }.filter { null != it["set"] }
+    for (server in servers) {
+      val set = sets.firstOrNull { server["set"] == nameOf(it) }
+      if (null == set || !buildable(set)) continue
+      assertEquals(nameOf(set), chosenSet(over(keysOf(set),
+        "server" to linkedMapOf<String, Any?>("name" to server["name"]))))
+      byserver++
+    }
+    println("sets: chose $met of ${usable.size} set(s) by their values, $byserver by the server")
+  }
+
+  // Where the project requires its credential, a client no set of which it can
+  // send is refused, naming every set that needs one, sets by or and options by
+  // and; a set the caller names is refused without its own options, by path.
+  @Test
+  fun refusesAClientThatCanSendNoSetNamingEach() {
+    val required = sets.filter { strings(it["credential"]).isNotEmpty() }
+    val firstcred = strings(first?.get("credential"))
+    assumeFalse(required.isEmpty() || firstcred.isEmpty(),
+      "this SDK's project requires no credential of its first set")
+    val words = if (1 < required.size)
+      "set " + required.joinToString(", or ") { set ->
+        strings(set["credential"]).joinToString(" and ") { "`" + idPath(it) + "`" }
+      }
+    else "set the " + firstcred.joinToString(" and ") { idPath(it) } + " option"
+    refusedBy(quietly(linkedMapOf()), "auth_required", words,
+      "set " + RunnerSupport.pathOf("auth.active") + " to false")
+    var named = 0
+    for (set in required.filter { "" != nameOf(it) && buildable(it) }) {
+      refusedBy(over(quietly(linkedMapOf()), "auth" to authOf(nameOf(set))), "auth_required",
+        "set the " + strings(set["credential"]).joinToString(" and ") { idPath(it) } + " option")
+      chose(over(quietly(keysOf(set)), "auth" to authOf(nameOf(set))))
+      named++
+    }
+    println("sets: refused naming ${required.size} set(s), and $named named set(s) without their own options")
+  }
+
+  // auth.name and auth.prefix place the credential of a set of one scheme; a
+  // set of several places each where the API declares it, and refuses either.
+  @Test
+  fun aSetOfSeveralSchemesTakesNoAuthNameOrAuthPrefix() {
+    val several = sets.filter { 1 < schemesOf(it).size && buildable(it) }
+    assumeTrue(several.isNotEmpty(), "every set of this SDK holds one scheme")
+    for (set in several) {
+      for (key in listOf("name", "prefix")) {
+        refusedBy(over(keysOf(set), "auth" to authOf(nameOf(set), key to "zz")), "set_placement",
+          "'" + nameOf(set) + "'", RunnerSupport.pathOf("auth.$key"))
+      }
+    }
+    println("sets: refused auth.name and auth.prefix for ${several.size} set(s) of several schemes")
+  }
+
+  // A set whose scheme needs a feature that is off, the signer or the secrets
+  // feature that buys a token the caller does not hold, constructs where the
+  // project does not require its credential, and an unauthorized answer names it.
+  @Test
+  fun a401NamesTheFeatureASetNeedsThatIsOff() {
+    val needing = sets.filter { set -> schemesOf(set).any { null != it["feature"] } && "" != nameOf(set) }
+    assumeTrue(needing.isNotEmpty(), "no set of this SDK needs a feature")
+    var named = 0
+    var refused = 0
+    for (set in needing) {
+      val signs = setSigns(set)
+      val options = if (signs) holding(RunnerSupport.setIds(set).map { idPath(it) }, "v1") else linkedMapOf<String, Any?>()
+      for (scheme in schemesOf(set)) {
+        val feature = scheme["feature"] as? String ?: continue
+        if (hasFeature(feature)) RunnerSupport.place(options, RunnerSupport.pathOf("feature.$feature.active"), false)
+      }
+      options["auth"] = authOf(nameOf(set))
+      if (strings(set["credential"]).isNotEmpty()) {
+        refusedBy(options, if (signs) "hmac_inactive" else "auth_required")
+        refused++
+        continue
+      }
+      val said = answer401(options)
+      for (scheme in schemesOf(set).filter { null != it["feature"] }) {
+        assertTrue(said.contains("the " + scheme["feature"] + " feature is not active"), said)
+      }
+      named++
+    }
+    println("features: $named set(s) constructed with a feature off and a 401 named it, $refused refused")
   }
 
   // The SDK's name, as its errors begin.

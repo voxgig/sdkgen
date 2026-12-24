@@ -11,7 +11,7 @@ import {
 } from '@voxgig/apidef'
 
 
-import { swiftString, swiftTargetDir } from './utility_swift'
+import { swiftTargetDir } from './utility_swift'
 
 
 const PrepareAuth = cmp(async function PrepareAuth(props: any) {
@@ -19,19 +19,12 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const { model } = props.ctx$
   const authFact = fact(model.main[KIT], 'auth')
 
-  const suppressed = authFact.suppressed
-
-  const where = authFact.in
-
-  const resolvedName = authFact.name
-  const name = 'header' === where ? resolvedName.toLowerCase() : resolvedName
-
-  const prefix = authFact.prefix
-
-  // A scheme the caller may choose instead of the primary needs its branch too.
-  const schemes = fact(model.main[KIT], 'schemes')
-  const basic = authFact.basic || schemes.some((s: any) => 'basic' === s.kind)
-  const signed = schemes.some((s: any) => 'hmac' === s.kind)
+  // Every scheme a set names is placed as its entry says, so each placement
+  // one of them uses needs its code. A project's auth alone is the primary's.
+  const placed = fact(model.main[KIT], 'schemes').filter((s: any) => 'hmac' !== s.kind)
+  const wheres = [...new Set([authFact.in, ...placed.map((s: any) => s.in)])]
+  const basic = (authFact.basic && 'header' === authFact.in) ||
+    placed.some((s: any) => 'basic' === s.kind && 'header' === s.in)
 
   Folder({ name: 'Sources' }, () => {
     Folder({ name: swiftTargetDir(model) }, () => {
@@ -39,7 +32,9 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
         File({ name: 'PrepareAuth.' + target.ext }, () => {
           Content(render({
             Name: model.const.Name,
-            suppressed, where, name, prefix, basic, signed,
+            suppressed: authFact.suppressed,
+            wheres,
+            basic,
           }))
         })
       })
@@ -51,18 +46,19 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
 type AuthSpec = {
   Name: string
   suppressed: boolean
-  where: string
-  name: string
-  prefix: string
+  wheres: string[]
   basic: boolean
-  signed: boolean
 }
 
 
 function render(spec: AuthSpec): string {
+  const header = spec.wheres.includes('header')
+  const query = spec.wheres.includes('query')
+  const cookie = spec.wheres.includes('cookie')
+
   const head = `// ${spec.Name} SDK utility: prepareAuth - place the API credential.
 //
-// GENERATED, not templated: WHERE the credential goes - header, query or
+// GENERATED, not templated: WHERE each credential goes - header, query or
 // cookie, and under what name - is a fact about THIS API, and tm/ can only
 // hold one answer. Extracted from utility/Prepare.swift, which keeps the
 // seven prepare* functions that do not depend on the model. Bound by
@@ -89,297 +85,241 @@ func prepareAuthUtil(_ ctx: Context) throws -> Spec {
 `
   }
 
-  if ('query' === spec.where) return head + renderQuery(spec)
-  if ('cookie' === spec.where) return head + renderCookie(spec)
-
-  return head + renderHeader(spec)
+  return head + (cookie ? `
+private let cookieHeader = "cookie"
+` : '') + `
+// Where a credential goes is \`at\`: \`where\` is a keyword here.
+private struct AuthPlacement {
+  let at: String
+  let declared: String
+  let name: String
+  let prefix: String
 }
 
-
-function renderHeader(spec: AuthSpec): string {
-  return `
-private let headerAuth = ${swiftString(spec.name)}
-${authName('headerAuth', true)}${markHelper(true)}
-func prepareAuthUtil(_ ctx: Context) throws -> Spec {
-  guard let spec = ctx.spec else {
-    throw ctx.makeError("auth_no_spec", "Expected context spec property to be defined.")
-  }
-
-  let headers = spec.headers
-
-  // A call passing the credential header as an argument its operation
-  // declares sends that value, under the declared or the run-time name.
-  let declared = prepareAuthName(ctx)
-  let named = [headerAuth.lowercased(), declared]
-  var own = callArgs(ctx, "header")
-    .filter { !isNil($0.val) && named.contains($0.wire.lowercased()) }
-    .map { $0.val }
-  // A call's own header of that name is the caller's credential too.
-  for (key, val) in ctx.ctrl.headers?.entries ?? [:] where !isNil(val) {
-    if named.contains(key.lowercased()) { own.append(val) }
-  }
-  if !own.isEmpty {
-    // A redirect to another origin drops what the registry knows.
-    for val in own { ctx.utility!.cleanAdd(ctx, .string(stringify(val))) }
-    credentialMark(ctx, true)
-    return spec
-  }
-
-  // A client with auth switched off sends no credential.
-  if option(ctx, OPTION["auth.active"]) == .bool(false) {
-    headers.entries.removeValue(forKey: headerAuth)
-    credentialMark(ctx, false)
-    return spec
-  }
-
-  let scheme = authScheme(ctx)
-${signedBlock(spec, 'headers.entries.removeValue(forKey: headerAuth)')}
-  let name = declared
-
-  // A credential left under the declared name would travel beside the renamed one.
-  if name != headerAuth {
-    headers.entries.removeValue(forKey: headerAuth)
-  }
-
-  let cred = slotOption(ctx, scheme)
-  let skip = isNil(cred) || cred == .string("")
-${basicBlock(spec)}
-  if skip {
-    headers.entries.removeValue(forKey: name)
-  } else {
-    let authPrefix = option(ctx, OPTION["auth.prefix"]).asString ?? ""
-    let credVal = cred.asString ?? ""
-    // Empty prefix (raw apiKey credential) must not add a leading space.
-    headers.entries[name] = .string(authPrefix == "" ? credVal : authPrefix + " " + credVal)
-  }
-
-  credentialMark(ctx, !skip)
-  return spec
-}
-`
+private struct AuthName {
+  let at: String
+  let name: String
 }
 
+// Where a scheme sends its credential, and under what name. A set of one
+// scheme takes the client's auth.name and auth.prefix options, beneath which
+// make-options sets the scheme's own.
+private func placement(_ ctx: Context, _ scheme: VMap?, _ lone: Bool) -> AuthPlacement {
+  let auth = gp(scheme, "auth")
+  let at = gp(auth, "in").asString ?? "header"
+  let fold = { (name: String) -> String in "header" == at ? name.lowercased() : name }
+  let declared = fold(gp(auth, "name").asString ?? "")
+  let asked: Value = lone ? option(ctx, OPTION["auth.name"]) : .noval
+  let prefix: Value = lone ? option(ctx, OPTION["auth.prefix"]) : gp(auth, "prefix")
+  let name = (asked.asString ?? "").isEmpty ? declared : fold(asked.asString ?? "")
+  return AuthPlacement(at: at, declared: declared, name: name, prefix: prefix.asString ?? "")
+}
 
-// A signing scheme's credential is the signature the hmac feature writes on
-// each attempt, so nothing is placed here.
-function signedBlock(spec: AuthSpec, clear: string): string {
-  return !spec.signed ? '' : `
+// The names a scheme's credential may sit under: the declared one and the
+// client's own; a signature's header, which the hmac feature writes.
+private func authNames(_ ctx: Context, _ scheme: VMap?, _ lone: Bool) -> [AuthName] {
   if "hmac" == gp(scheme, "kind").asString {
-    ${clear}
-    return spec
+    guard let name = gpath(scheme, "hmac", "header").asString, !name.isEmpty else { return [] }
+    return [AuthName(at: "header", name: name.lowercased())]
   }
-`
+  let placed = placement(ctx, scheme, lone)
+  return [AuthName(at: placed.at, name: placed.declared), AuthName(at: placed.at, name: placed.name)]
 }
 
+// Sets the credential under a name, or with none removes it.
+private func authPlace(_ spec: Spec, _ at: String, _ name: String, _ value: String?) {
+` + (query ? `  if "query" == at {
+    if let value = value {
+      spec.query.entries[name] = .string(value)
+    } else {
+      spec.query.entries.removeValue(forKey: name)
+    }
+    return
+  }
+` : '') + (cookie ? `  // A cookie has no header of its own: its pair sits in the cookie header.
+  // NO PREFIX IN A COOKIE: it carries a bare \`name=value\` pair.
+  if "cookie" == at {
+    var kept = spec.headers.entries[cookieHeader]?.asString.map { cookieKeep($0, [name]) } ?? []
+    if let value = value {
+      kept.append(name + "=" + value)
+    }
+    if kept.isEmpty {
+      spec.headers.entries.removeValue(forKey: cookieHeader)
+    } else {
+      spec.headers.entries[cookieHeader] = .string(kept.joined(separator: "; "))
+    }
+    return
+  }
+` : '') + `  if let value = value {
+    spec.headers.entries[name] = .string(value)
+  } else {
+    spec.headers.entries.removeValue(forKey: name)
+  }
+}
 
-// HTTP Basic is header-only BY DEFINITION: the scheme is
-// `Authorization: Basic base64(user:pass)`. It cannot be expressed as a
-// query parameter or a cookie, so the branch is emitted only where it can
-// mean something — and only when the model says the scheme IS basic, so an
-// ordinary bearer SDK carries no dead code and regenerates unchanged.
-function basicBlock(spec: AuthSpec): string {
-  if (!spec.basic) return ''
-
-  return `
-  // HTTP Basic joins the user and the password, base64-encoded. The password
+// What a scheme sends, from the option of its record. Not the held value, as
+// in ts: the secrets feature resolves at the transport, after this step, and
+// places there what it holds.
+private func schemeCredential(_ ctx: Context, _ scheme: VMap) -> String? {
+` + (spec.basic ? `  // HTTP Basic joins the user and the password, base64-encoded. The password
   // may be empty (RFC 7617): Lob, for one, documents the key as the user with
   // a blank password (\`curl -u key:\`).
   if "basic" == gp(scheme, "kind").asString {
-    let pass = slotOption(ctx, scheme, "pass")
-
-    if skip {
-      headers.entries.removeValue(forKey: name)
-    } else {
-      let authPrefix = option(ctx, OPTION["auth.prefix"]).asString ?? ""
-      let joined = (cred.asString ?? "") + ":" + (pass.asString ?? "")
-      let b64 = Data(joined.utf8).base64EncodedString()
-      // The joined, encoded pair is a wire form neither credential's own
-      // registration covers.
-      ctx.utility!.cleanAdd(ctx, .string(b64))
-      // Empty prefix (raw credential) must not add a leading space.
-      headers.entries[name] = .string(authPrefix == "" ? b64 : authPrefix + " " + b64)
+    guard let user = slotOption(ctx, scheme, "user").asString, !user.isEmpty else {
+      return nil
     }
-
-    credentialMark(ctx, !skip)
-    return spec
+    let pass = slotOption(ctx, scheme, "pass").asString ?? ""
+    let b64 = Data((user + ":" + pass).utf8).base64EncodedString()
+    // The joined, encoded pair is a wire form neither credential's own
+    // registration covers.
+    ctx.utility!.cleanAdd(ctx, .string(b64))
+    return b64
   }
-`
+` : '') + `  return slotOption(ctx, scheme).asString
+}
+` + (header ? `
+// The header names of a set's schemes, declared and the client's own.
+private func authHeaderNames(_ ctx: Context, _ schemes: [VMap]) -> [String] {
+  schemes.flatMap { authNames(ctx, $0, 1 == schemes.count) }.filter { "header" == $0.at }.map { $0.name }
 }
 
-
-function renderQuery(spec: AuthSpec): string {
-  return `
-private let queryAuth = ${swiftString(spec.name)}
-${authName('queryAuth', false)}${markHelper(false)}
-func prepareAuthUtil(_ ctx: Context) throws -> Spec {
-  guard let spec = ctx.spec else {
-    throw ctx.makeError("auth_no_spec", "Expected context spec property to be defined.")
-  }
-
-  let query = spec.query
-
-  // A client with auth switched off sends no credential.
-  if option(ctx, OPTION["auth.active"]) == .bool(false) {
-    query.entries.removeValue(forKey: queryAuth)
-    credentialMark(ctx, false)
-    return spec
-  }
-
-  let scheme = authScheme(ctx)
-${signedBlock(spec, 'query.entries.removeValue(forKey: queryAuth)')}
-  let name = prepareAuthName(ctx)
-
-  // A credential left under the declared name would travel beside the renamed one.
-  if name != queryAuth {
-    query.entries.removeValue(forKey: queryAuth)
-  }
-
-  let cred = slotOption(ctx, scheme)
-  let skip = isNil(cred) || cred == .string("")
-
-  if skip {
-    query.entries.removeValue(forKey: name)
-  } else {
-    let credVal = cred.asString ?? ""
-    // NO PREFIX IN A QUERY STRING. \`?${spec.name}=Bearer%20abc\` is not a
-    // thing any API reads: the prefix is a header convention, so it is
-    // dropped here deliberately rather than silently concatenated.
-    query.entries[name] = .string(credVal)
-  }
-
-  credentialMark(ctx, !skip)
-  return spec
-}
-`
-}
-
-
-function renderCookie(spec: AuthSpec): string {
-  return `
-private let cookieHeader = "cookie"
-private let cookieAuth = ${swiftString(spec.name)}
-${authName('cookieAuth', false)}${markHelper(false)}
-// The cookie header minus the named pair, every other cookie untouched.
-private func cookiesWithoutCred(_ headers: VMap, _ name: String) -> String {
-  guard let existing = headers.entries[cookieHeader]?.asString, existing != "" else {
-    return ""
-  }
-
-  return cookieKeep(existing, [name]).joined(separator: "; ")
-}
-
-// Set (non-nil) or remove (nil) the named pair, leaving every other cookie
-// in place. Deleting the whole header to remove one pair would drop cookies
-// this SDK never set.
-private func applyCookie(_ headers: VMap, _ name: String, _ value: String?) {
-  let rest = cookiesWithoutCred(headers, name)
-
-  guard let value = value else {
-    if rest == "" {
-      headers.entries.removeValue(forKey: cookieHeader)
-    } else {
-      headers.entries[cookieHeader] = .string(rest)
+// A call's own header under a scheme's name is the caller's credential: each
+// is registered, since a redirect to another origin drops what the registry knows.
+private func ownHeaders(_ ctx: Context, _ schemes: [VMap]) -> [String] {
+  let named = authHeaderNames(ctx, schemes)
+  var own: [String] = []
+  func keep(_ name: String, _ val: Value) {
+    if !isNil(val) && named.contains(name) {
+      own.append(name)
+      ctx.utility!.cleanAdd(ctx, .string(stringify(val)))
     }
-    return
   }
-
-  let pair = name + "=" + value
-  headers.entries[cookieHeader] = .string(rest == "" ? pair : rest + "; " + pair)
+  for arg in callArgs(ctx, "header") {
+    keep(arg.wire.lowercased(), arg.val)
+  }
+  for (key, val) in ctx.ctrl.headers?.entries ?? [:] {
+    keep(key.lowercased(), val)
+  }
+  return own
 }
 
-func prepareAuthUtil(_ ctx: Context) throws -> Spec {
-  guard let spec = ctx.spec else {
-    throw ctx.makeError("auth_no_spec", "Expected context spec property to be defined.")
-  }
-
-  let headers = spec.headers
-
-  // A client with auth switched off sends no credential.
-  if option(ctx, OPTION["auth.active"]) == .bool(false) {
-    applyCookie(headers, cookieAuth, nil)
-    credentialMark(ctx, false)
-    return spec
-  }
-
-  let scheme = authScheme(ctx)
-${signedBlock(spec, 'applyCookie(headers, cookieAuth, nil)')}
-  let name = prepareAuthName(ctx)
-
-  // A credential left under the declared name would travel beside the renamed one.
-  if name != cookieAuth {
-    applyCookie(headers, cookieAuth, nil)
-  }
-
-  let cred = slotOption(ctx, scheme)
-  let skip = isNil(cred) || cred == .string("")
-
-  if skip {
-    applyCookie(headers, name, nil)
-  } else {
-    // NO PREFIX IN A COOKIE either - a cookie carries a bare \`name=value\`
-    // pair, not a header's scheme-prefixed credential.
-    applyCookie(headers, name, cred.asString ?? "")
-  }
-
-  credentialMark(ctx, !skip)
-  return spec
+// The header names the request carries before this step places a credential:
+// a caller's header under a scheme's name in another case is not cleared, and
+// goes out.
+private func carriedHeaders(_ ctx: Context) -> [String] {
+  (ctx.spec?.headers.entries.keys ?? []).map { $0.lowercased() }
 }
-`
-}
-
-
-function markHelper(header: boolean): string {
-  return (!header ? '' : `
-// A header the caller set under the scheme's name in another case is not
-// cleared, and goes out.
-private func ownSpelled(_ ctx: Context, _ headers: VMap?) -> Bool {
-  let named = [headerAuth.lowercased(), prepareAuthName(ctx)]
-  return headers?.entries.keys.contains { named.contains($0.lowercased()) } ?? false
-}
-`) + `
-// Whether a credential went onto this request under the scheme's name, kept on
-// the call's context for the error a 401 or 403 becomes. None where the secrets
-// or station feature places the credential, later and perhaps on another thread.
-private func credentialMark(_ ctx: Context, _ sent: Bool) {
+` : '') + `
+// Whether the set's credential went onto this request, kept on the call's
+// context for the error a 401 or 403 becomes, with the feature it needed and
+// lacked. A scheme this step did not place counts as sent where the caller's
+// own header carries it, and with every one so carried there is no mark. None
+// where the secrets or station feature places the credential, later and
+// perhaps on another thread.
+private func credentialMark(_ ctx: Context, _ set: VMap?, _ lacking: [VMap], _ carried: [String],
+                            _ feature: String?) {
   if secretsActive(ctx) {
     return
   }
-` + (!header ? '' : `  if !sent && ownSpelled(ctx, ctx.spec?.headers) {
+  let lone = 1 == setSchemes(set).count
+  let missing = lacking.filter { scheme in
+    !authNames(ctx, scheme, lone).contains(where: { "header" == $0.at && carried.contains($0.name) })
+  }
+  if missing.isEmpty {
+    if lacking.isEmpty {
+      ctx.out["credential"] = VMap([("sent", .bool(true))])
+    }
     return
   }
-`) + `  if sent {
-    ctx.out["credential"] = VMap([("sent", .bool(true))])
-    return
+  let needs = (gp(set, "option").asList?.items ?? []).compactMap { $0.asString }.map { optionPath($0) }
+  let theirs = missing.flatMap { scheme in
+    (gp(scheme, "slot").asMap?.entries.values ?? []).compactMap { $0.asString }.map { optionPath($0) }
   }
-  var needs = gp(authScheme(ctx), "needs")
-  if case .list = needs {} else { needs = gp(ctx.config, "needs") }
-  var copied: [Value] = []
-  if case .list(let listed) = needs { copied = listed.items }
-  let unset = copied.filter { need in
-    guard let value = optionAt(ctx, need.asString ?? "").asString else { return true }
-    return value.isEmpty
+  let unset = needs.filter { need in
+    theirs.contains(need) && (optionAt(ctx, need).asString ?? "").isEmpty
   }
-  ctx.out["credential"] = VMap([
+  let mark = VMap([
     ("sent", .bool(false)),
     ("off", .bool(option(ctx, OPTION["auth.active"]) == .bool(false))),
-    ("needs", .list(VList(copied))),
-    ("unset", .list(VList(unset))),
+    ("needs", .list(VList(needs.map { Value.string($0) }))),
+    ("unset", .list(VList(unset.map { Value.string($0) }))),
   ])
-}
-`
-}
-
-
-// The client's `auth.name` option, when set, replaces the declared name; a
-// header name travels lower-cased.
-function authName(declared: string, header: boolean): string {
-  return `
-// The client's auth.name option, when set, replaces the name the API declares.
-private func prepareAuthName(_ ctx: Context) -> String {
-  if let name = option(ctx, OPTION["auth.name"]).asString, name != "" {
-    return ${header ? 'name.lowercased()' : 'name'}
+  if let feature = feature {
+    mark.entries["feature"] = .string(feature)
   }
-  return ${declared}
+  ctx.out["credential"] = mark
+}
+
+func prepareAuthUtil(_ ctx: Context) throws -> Spec {
+  guard let spec = ctx.spec else {
+    throw ctx.makeError("auth_no_spec", "Expected context spec property to be defined.")
+  }
+
+  let set = declaredSet(ctx)
+  let schemes = setSchemes(set)
+  let lone = 1 == schemes.count
+  let off = option(ctx, OPTION["auth.active"]) == .bool(false)
+  let own: [String] = ${header ? 'ownHeaders(ctx, schemes)' : '[]'}
+
+  // Every name the API's first set and this set send under is this step's,
+  // and what it does not send there goes: a credential left under one would
+  // travel beside the set's.
+  let first = setSchemes(gp(ctx.config, "sets").asList?.items.first?.asMap)
+  for scheme in first + schemes {
+    let mine = lone && schemes.contains(where: { $0 === scheme })
+    for at in authNames(ctx, scheme, mine) where !own.contains(at.name) {
+      authPlace(spec, at.at, at.name, nil)
+    }
+  }
+
+  let carried: [String] = ${header ? 'carriedHeaders(ctx)' : '[]'}
+  // A call's own header under the scheme's name is its credential.
+  func ownCarries(_ scheme: VMap) -> Bool {
+    authNames(ctx, scheme, lone).contains(where: { "header" == $0.at && own.contains($0.name) })
+  }
+
+  // A client with auth switched off sends no credential, and is marked
+  // before its set is read.
+  var marked = off
+  var lacking: [VMap] = off ? schemes.filter { !ownCarries($0) } : []
+  var feature: String? = nil
+  for scheme in off ? [] : schemes {
+    if ownCarries(scheme) {
+      marked = true
+      continue
+    }
+
+    // The hmac feature writes the signature on each attempt, after this step.
+    if "hmac" == gp(scheme, "kind").asString {
+      if featureOption(ctx, "hmac", "active") != .bool(true) {
+        marked = true
+        lacking.append(scheme)
+        feature = feature ?? "hmac"
+      }
+      continue
+    }
+
+    marked = true
+    let placed = placement(ctx, scheme, lone)
+    guard let cred = schemeCredential(ctx, scheme), !cred.isEmpty else {
+      lacking.append(scheme)
+      // A token is bought by the secrets feature where the caller holds none.
+      if nil == feature && "secrets" == gp(scheme, "feature").asString {
+        feature = "secrets"
+      }
+      continue
+    }
+    // A raw credential (empty prefix, e.g. an apiKey scheme) goes in as-is;
+    // only a non-empty prefix (Bearer/Basic/OAuth) is space-joined. A query
+    // or a cookie takes no prefix.
+    authPlace(spec, placed.at, placed.name,
+      "header" == placed.at && !placed.prefix.isEmpty ? placed.prefix + " " + cred : cred)
+  }
+
+  if marked {
+    credentialMark(ctx, set, lacking, carried, feature)
+  }
+  return spec
 }
 `
 }

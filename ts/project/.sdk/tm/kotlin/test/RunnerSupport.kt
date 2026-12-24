@@ -474,18 +474,29 @@ object RunnerSupport {
 
   fun schemeNamed(name: Any?): Map<*, *>? = if (null == name) null else schemes().firstOrNull { name == it["name"] }
 
-  // The scheme a client of these options (at their paths) uses.
-  fun schemeOf(opts: Map<String, Any?>? = null): Map<*, *>? {
+  // The sets of schemes a client chooses between.
+  fun sets(): List<Map<String, Any?>> =
+    (Config.sharedConfig()["sets"] as? List<*> ?: listOf<Any?>()).mapNotNull { it as? Map<String, Any?> }
+
+  // The set a client of these options (at their paths) uses, and the scheme of
+  // a set of one. A set is chosen by the values its schemes' slots hold too.
+  fun setOf(opts: Map<String, Any?>? = null): Map<String, Any?>? {
     val scope = linkedMapOf<String, Any?>()
-    for (id in listOf("auth.active", "auth.scheme", "server.name", "base")) {
+    val slots = sets().flatMap { Option.setSchemes(it) }
+      .flatMap { (it["slot"] as? Map<*, *>)?.values?.filterIsInstance<String>() ?: listOf() }
+    for (id in (listOf("auth.active", "auth.scheme", "server.name", "base") + slots).distinct()) {
       val v = Option.walk(opts, pathOf(id))
       if (null != v) place(scope, pathOf(id), v)
     }
-    return schemeNamed(Option.walk(ProjectNameSDK.testSDK(null, scope).options(), pathOf("auth.scheme")))
+    val name = Option.walk(ProjectNameSDK.testSDK(null, scope).options(), pathOf("auth.scheme"))
+    return if (null == name) null else sets().firstOrNull { name == it["name"] }
   }
 
+  fun schemeOf(opts: Map<String, Any?>? = null): Map<*, *>? =
+    Option.setSchemes(setOf(opts)).singleOrNull()?.let { schemeNamed(it["name"]) }
+
   // Whether a client of these options would sign.
-  fun signs(opts: Map<String, Any?>?): Boolean = "hmac" == schemeOf(opts)?.get("kind")
+  fun signs(opts: Map<String, Any?>?): Boolean = Option.setSchemes(setOf(opts)).any { "hmac" == it["kind"] }
 
   // The kinds of scheme that place a credential, and those that send it as given.
   val PLACING = listOf("apikey", "bearer", "basic")
@@ -498,23 +509,32 @@ object RunnerSupport {
   const val UNRAW = "this SDK declares no scheme sending a key as given where its primary" +
     " places one"
 
-  // A test of where the credential goes needs a scheme of one of `kinds`.
-  // Options whose client would use another are pinned to the first declared
-  // scheme of those kinds placing it where the primary does, each credential
-  // moved to the option of the same slot there; null where there is none.
+  // A test of where the credential goes needs a scheme of one of `kinds`,
+  // sent alone. Options whose client would use another set, or that hold a
+  // credential only for a scheme of those kinds the client does not choose,
+  // are pinned to the first declared scheme of those kinds placing it where
+  // the primary does, each credential moved to the option of the same slot
+  // there; null where there is none.
   fun keyed(opts: Map<String, Any?>?, kinds: List<String> = PLACING): MutableMap<String, Any?>? {
     val given = copy(opts ?: mapOf<String, Any?>()) as MutableMap<String, Any?>
+    val set = setOf(given) ?: return given
     val chosen = schemeOf(given)
-    if (null == chosen || (chosen["kind"] as? String ?: "") in kinds) return given
+    val holds = { id: String -> null != Option.walk(given, Option.path(id)) }
+    val own = if (null == chosen) setIds(set) else slotIds(chosen)
+    val held = if (own.any(holds)) null else sets().flatMap { Option.setSchemes(it) }
+      .firstOrNull { (it["kind"] as? String ?: "") in kinds && slotIds(it).any(holds) }
+    if ((chosen?.get("kind") as? String ?: "") in kinds && null == held) return given
+    val alone = sets().mapNotNull { Option.setSchemes(it).singleOrNull()?.get("name") }
     val schemes = schemes()
     val where = { s: Map<*, *>? -> (s?.get("auth") as? Map<*, *>)?.get("in") ?: "header" }
-    val scheme = schemes.firstOrNull { (it["kind"] as? String ?: "") in kinds && where(it) == where(schemes.firstOrNull()) }
-      ?: return null
+    val scheme = schemes.firstOrNull {
+      it["name"] in alone && (it["kind"] as? String ?: "") in kinds && where(it) == where(schemes.firstOrNull())
+    } ?: return null
     val to = slotIds(scheme)
-    val values = slotIds(chosen).map { take(given, Option.OPTION.getValue(it).path.split(".")) }
+    val values = (if (null == held) own else slotIds(held)).map { take(given, Option.path(it).split(".")) }
     place(given, pathOf("auth.scheme"), scheme["name"])
     values.forEachIndexed { i, v ->
-      if (ABSENT !== v && i < to.size) place(given, Option.OPTION.getValue(to[i]).path, v)
+      if (ABSENT !== v && i < to.size) place(given, Option.path(to[i]), v)
     }
     return given
   }
@@ -547,14 +567,28 @@ object RunnerSupport {
   // Options this SDK hands back, where the generator sets them.
   fun atHome(opts: Map<String, Any?>): MutableMap<String, Any?> = moved(opts, TO_HOME)
 
-  // The option ids the first scheme binds, a key or user slot before a secret.
+  // The option ids the first set binds, a key or user slot before a secret.
   private val SLOTS = listOf("key", "token", "user", "id", "pass", "secret")
-  private val BOUND: List<String> = slotIds((Config.sharedConfig()["schemes"] as? List<*>)?.firstOrNull() as? Map<*, *>)
+  private val BOUND: List<String> = sets().firstOrNull()?.let { setIds(it) }
+    ?: slotIds((Config.sharedConfig()["schemes"] as? List<*>)?.firstOrNull() as? Map<*, *>)
 
   // A scheme's options by slot, the credential's slot first.
   fun slotIds(scheme: Map<*, *>?): List<String> =
     (scheme?.get("slot") as? Map<*, *>)?.entries
       ?.sortedBy { SLOTS.indexOf(it.key.toString()) }?.map { it.value.toString() } ?: listOf()
+
+  // A set's options, scheme by scheme; of a scheme that buys its token, the token.
+  fun setIds(set: Map<*, *>?): List<String> {
+    val ids = mutableListOf<String>()
+    for (scheme in Option.setSchemes(set)) {
+      val each = if ("client" == scheme["kind"] || "refresh" == scheme["kind"])
+        listOfNotNull((scheme["slot"] as? Map<*, *>)?.get("token") as? String) else slotIds(scheme)
+      for (id in each) {
+        if ("" != id && id !in ids) ids.add(id)
+      }
+    }
+    return ids
+  }
 
   // Each option by its id and by each path it was set at. An earlier path
   // several options list names the one the first scheme binds, else the first.

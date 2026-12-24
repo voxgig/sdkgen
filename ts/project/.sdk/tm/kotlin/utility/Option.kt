@@ -24,7 +24,7 @@ object Option {
   class Derived internal constructor(size: Int) {
     val featureorder = Slot(size)
     val testmode = Slot(size + 1)
-    val scheme = Slot(size + 2)
+    val set = Slot(size + 2)
     val allowmethod = Slot(size + 3) { options -> allowSet(given(options, OPTION["allow.method"])) }
     val allowop = Slot(size + 4) { options -> allowSet(given(options, OPTION["allow.op"])) }
   }
@@ -33,7 +33,10 @@ object Option {
 
   // The slot of a scheme's kind that carries its credential. Basic's password
   // is its `pass` slot, and a signing key's secret its `secret` slot.
-  private val CREDENTIAL_SLOT = mapOf("apikey" to "key", "bearer" to "token", "basic" to "user", "hmac" to "id")
+  private val CREDENTIAL_SLOT = mapOf(
+    "apikey" to "key", "bearer" to "token", "basic" to "user", "hmac" to "id",
+    "client" to "token", "refresh" to "token",
+  )
 
   // Each feature's options by the key its source reads.
   private val FEATURE: Map<String, Map<String, OptionEntry>> =
@@ -178,7 +181,7 @@ object Option {
     opts: Map<String, Any?>,
     featureorder: List<String>,
     testmode: Boolean,
-    scheme: Map<String, Any?>?,
+    set: Map<String, Any?>?,
     allowmethod: Set<String>,
     allowop: Set<String>,
   ): Array<Any?> {
@@ -188,7 +191,7 @@ object Option {
     }
     table[DERIVED.featureorder.slot] = featureorder
     table[DERIVED.testmode.slot] = testmode
-    table[DERIVED.scheme.slot] = scheme
+    table[DERIVED.set.slot] = set
     table[DERIVED.allowmethod.slot] = allowmethod
     table[DERIVED.allowop.slot] = allowop
     return table
@@ -265,26 +268,42 @@ object Option {
     return parent is Map<*, *> && parent.containsKey(path.substring(dot + 1))
   }
 
-  /**
-   * The scheme the client authenticates with: none where auth is off, and the
-   * primary for a context built by hand.
-   */
-  fun authScheme(ctx: Context?): Map<String, Any?>? {
-    if (false == option(ctx, OPTION["auth.active"])) {
+  /** The client's set of schemes: none where auth is off, and the first for a context built by hand. */
+  fun authSet(ctx: Context?): Map<String, Any?>? =
+    if (false == option(ctx, OPTION["auth.active"])) null else declaredSet(ctx)
+
+  /** The client's set whether or not auth is off: the first where it is. */
+  fun declaredSet(ctx: Context?): Map<String, Any?>? =
+    (option(ctx, DERIVED.set) as? Map<String, Any?>)
+      ?: ((ctx?.config?.get("sets") as? List<*>)?.firstOrNull() as? Map<String, Any?>)
+
+  /** A set's schemes. */
+  fun setSchemes(set: Any?): List<Map<String, Any?>> =
+    ((set as? Map<*, *>)?.get("scheme") as? List<*>)?.mapNotNull { it as? Map<String, Any?> } ?: listOf()
+
+  /** A credential's value: what the secrets feature resolved for its record, else the option's. */
+  fun heldOption(ctx: Context?, id: String?): Any? {
+    if (id == null) {
       return null
     }
-    return declaredScheme(ctx)
+    val held = ctx?.client?.secrets?.invoke(id)
+    return if (held is String && "" != held) held else option(ctx, OPTION[id])
   }
-
-  /** The client's scheme whether or not auth is off: the primary where it is. */
-  fun declaredScheme(ctx: Context?): Map<String, Any?>? =
-    (option(ctx, DERIVED.scheme) as? Map<String, Any?>)
-      ?: ((ctx?.config?.get("schemes") as? List<*>)?.firstOrNull() as? Map<String, Any?>)
 
   /** The id of the option a slot of a scheme reads; the credential's slot by default. */
   fun slotId(scheme: Map<String, Any?>?, slot: String? = null): String? {
     val name = slot ?: (scheme?.get("kind") as? String)?.let { CREDENTIAL_SLOT[it] } ?: return null
     return (scheme?.get("slot") as? Map<*, *>)?.get(name) as? String
+  }
+
+  /** Unused here, kept for a project's own code: the set's first scheme, from the API's schemes. */
+  fun authScheme(ctx: Context?): Map<String, Any?>? =
+    if (false == option(ctx, OPTION["auth.active"])) null else declaredScheme(ctx)
+
+  fun declaredScheme(ctx: Context?): Map<String, Any?>? {
+    val first = setSchemes(declaredSet(ctx)).firstOrNull()
+    return (ctx?.config?.get("schemes") as? List<*>)?.mapNotNull { it as? Map<String, Any?> }
+      ?.firstOrNull { first != null && first["name"] == it["name"] } ?: first
   }
 
   fun slotOption(ctx: Context?, scheme: Map<String, Any?>?, slot: String? = null): Any? {

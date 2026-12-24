@@ -37,14 +37,55 @@ final class ConstructionTest: XCTestCase {
     holding([path], value)
   }
 
+  // The sets of schemes a client chooses between, and the first.
+  private var sets: [VMap] { SdkRunner.sets().compactMap { $0.asMap } }
+  private var firstSet: VMap? { sets.first }
+
+  private func strings(_ list: Value) -> [String] {
+    (list.asList?.items ?? []).map { $0.asString ?? "\($0)" }
+  }
+
+  private func schemesOf(_ set: VMap?) -> [VMap] { setSchemes(set) }
+
+  private func nameOf(_ node: VMap?) -> String { gp(node, "name").asString ?? "" }
+
+  private func kindOf(_ node: VMap?) -> String { gp(node, "kind").asString ?? "" }
+
+  private func firstScheme(_ config: VMap) -> VMap? {
+    gp(config, "schemes").asList?.items.first?.asMap
+  }
+
+  // What the first set is refused without, the options that set it, and
+  // whether it signs, by path.
+  private func firstRequired(_ config: VMap) -> [String] {
+    if let first = firstSet {
+      return strings(gp(first, "credential")).map { optionPath($0) }
+    }
+    let list = firstScheme(config).flatMap { gp($0, "credential").asList } ?? gp(config, "credential").asList
+    return (list?.items ?? []).map { $0.asString ?? "\($0)" }
+  }
+
+  private func firstNeeds(_ config: VMap) -> [String] {
+    if let first = firstSet {
+      return strings(gp(first, "option")).map { optionPath($0) }
+    }
+    let list = firstScheme(config).flatMap { gp($0, "needs").asList } ?? gp(config, "needs").asList
+    return (list?.items ?? []).map { $0.asString ?? "\($0)" }
+  }
+
+  private func firstSigns(_ config: VMap) -> Bool {
+    let schemes: [VMap] = nil != firstSet ? schemesOf(firstSet) : (firstScheme(config).map { [$0] } ?? [])
+    return schemes.contains { "hmac" == kindOf($0) }
+  }
+
   func testKeyless() throws {
     let config = SdkConfig.makeConfig()
     let options = SdkRunner.atHome(gp(config, "options").asMap)
-    let scheme = gp(config, "schemes").asList?.items.first?.asMap
-    let list = scheme.flatMap { gp($0, "credential").asList } ?? gp(config, "credential").asList
-    let credential = (list?.items ?? []).map { $0.asString ?? "\($0)" }
-    let auth = scheme.flatMap { gp($0, "auth").asMap } ?? gp(options, "auth").asMap ?? VMap()
-    if let scheme = scheme, "hmac" == gp(scheme, "kind").asString {
+    let credential = firstRequired(config)
+    let placing: [VMap] = (nil == firstSet
+      ? [vm(("auth", .map(gp(options, "auth").asMap ?? VMap())))]
+      : schemesOf(firstSet)).filter { "hmac" != kindOf($0) }
+    if firstSigns(config) {
       throw XCTSkip("keyless: skipped, the first scheme signs, which the hmac feature does")
     }
     if setsCredential(options) {
@@ -98,25 +139,28 @@ final class ConstructionTest: XCTestCase {
 
     let headers = sent[0]
     let seen = "\(urls[0]) \(headers)"
-    let name = gp(auth, "name").asString ?? ""
-    let place = gp(auth, "in").asString ?? ""
-    var absent = ["authorization", "cookie"]
-    if ("" == place || "header" == place) && "" != name {
-      absent.append(name.lowercased())
-    }
-    for header in absent where nil != headers[header] {
-      return XCTFail("\(header) was sent: \(seen)")
+    for scheme in placing {
+      let auth = gp(scheme, "auth").asMap ?? VMap()
+      let name = gp(auth, "name").asString ?? ""
+      let place = gp(auth, "in").asString ?? ""
+      var absent = ["authorization", "cookie"]
+      if ("" == place || "header" == place) && "" != name {
+        absent.append(name.lowercased())
+      }
+      for header in absent where nil != headers[header] {
+        return XCTFail("\(header) was sent: \(seen)")
+      }
+      if "query" == place && "" != name {
+        let items = URLComponents(string: urls[0])?.queryItems ?? []
+        guard !items.contains(where: { name == $0.name }) else {
+          return XCTFail("the credential parameter was sent: \(seen)")
+        }
+      }
     }
     let prefixed = try NSRegularExpression(pattern: "^(basic|bearer)\\b", options: [.caseInsensitive])
     for value in headers.values
     where nil != prefixed.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)) {
       return XCTFail("a credential header was sent: \(seen)")
-    }
-    if "query" == place && "" != name {
-      let items = URLComponents(string: urls[0])?.queryItems ?? []
-      guard !items.contains(where: { name == $0.name }) else {
-        return XCTFail("the credential parameter was sent: \(seen)")
-      }
     }
     print("keyless: sent 1 request, no credential")
   }
@@ -128,14 +172,9 @@ final class ConstructionTest: XCTestCase {
   func testKeyless401() throws {
     let config = SdkConfig.makeConfig()
     let options = SdkRunner.atHome(gp(config, "options").asMap)
-    let scheme = gp(config, "schemes").asList?.items.first?.asMap
-    func listed(_ key: String) -> [String] {
-      let list = scheme.flatMap { gp($0, key).asList } ?? gp(config, key).asList
-      return (list?.items ?? []).map { $0.asString ?? "\($0)" }
-    }
-    let credential = listed("credential")
-    let needs = listed("needs")
-    if let scheme = scheme, "hmac" == gp(scheme, "kind").asString {
+    let credential = firstRequired(config)
+    let needs = firstNeeds(config)
+    if firstSigns(config) {
       throw XCTSkip("keyless: skipped, the first scheme signs, which the hmac feature does")
     }
     if setsCredential(options) {
@@ -205,12 +244,14 @@ final class ConstructionTest: XCTestCase {
     }
 
     // The caller's own header under the scheme's name, its first letter upper
-    // case: where it went out, the refusal names no option.
-    let auth = scheme.flatMap { gp($0, "auth").asMap } ?? gp(options, "auth").asMap ?? VMap()
+    // case: where it went out, the refusal names no option. A set of several
+    // schemes has no one name.
+    let lone = nil == firstSet || 1 == schemesOf(firstSet).count
+    let auth = schemesOf(firstSet).first.flatMap { gp($0, "auth").asMap } ?? gp(options, "auth").asMap ?? VMap()
     // The config omits the name where it is the default.
     let lower = (gp(auth, "name").asString ?? (needs.isEmpty ? "" : "authorization")).lowercased()
     let place = gp(auth, "in").asString ?? ""
-    if !(place.isEmpty || "header" == place) || lower.isEmpty {
+    if !lone || !(place.isEmpty || "header" == place) || lower.isEmpty {
       print("keyless: 401 with the caller's own header: none, the scheme places no header")
       return
     }
@@ -492,16 +533,21 @@ final class ConstructionTest: XCTestCase {
     print("construction: refused \(cases.count) value(s) given where a map is expected")
   }
 
+  // Each scheme a set sends alone, placing a credential.
+  private func aloneSchemes() -> [VMap] {
+    sets.map { schemesOf($0) }.filter { 1 == $0.count }.map { $0[0] }
+      .filter { ["apikey", "bearer", "basic"].contains(kindOf($0)) }
+  }
+
   // The credential a caller sets at the options a scheme binds goes out as the
-  // scheme places it, for each scheme that places one where the primary does;
-  // with auth switched off, none goes out.
+  // scheme places it, for each scheme a set sends alone that places one, where
+  // that scheme declares it; with auth switched off, none goes out.
   func testTheCredentialGoesWhereTheSchemeBindsIt() throws {
-    let schemes = (gp(SdkConfig.makeConfig(), "schemes").asList?.items ?? []).compactMap { $0.asMap }
-    guard let first = schemes.first else {
-      throw XCTSkip("this SDK declares no scheme")
+    let schemes = aloneSchemes()
+    if schemes.isEmpty {
+      throw XCTSkip("this SDK declares no scheme placing a credential that a set sends alone")
     }
     let placement = { (scheme: VMap) -> String in gpath(scheme, "auth", "in").asString ?? "header" }
-    let primary = placement(first)
     var urls: [String] = []
     var sent: [[String: String]] = []
     let fetcher: FetcherFunc = { _, fullurl, fetchdef in
@@ -514,17 +560,15 @@ final class ConstructionTest: XCTestCase {
       return answered()
     }
     var kinds: [String] = []
-    for (i, scheme) in schemes.enumerated() {
-      let kind = gp(scheme, "kind").asString ?? ""
-      if "hmac" == kind || primary != placement(scheme) {
-        continue
-      }
+    for scheme in schemes {
+      let kind = kindOf(scheme)
+      let primary = placement(scheme)
       let opts = vm(("base", .string(base)), ("utility", .map(vm(("fetcher", .nat(fetcher))))))
       for (at, id) in SdkRunner.slotIds(.map(scheme)).enumerated() {
         SdkRunner.place(opts, SdkRunner.pathOf(id), .string(0 == at ? "k1" : "p1"))
       }
-      if 0 < i {
-        SdkRunner.place(opts, SdkRunner.pathOf("auth.scheme"), gp(scheme, "name"))
+      if "" != nameOf(scheme) {
+        SdkRunner.place(opts, SdkRunner.pathOf("auth.scheme"), .string(nameOf(scheme)))
       }
       let auth = gp(scheme, "auth").asMap ?? VMap()
       let name = gp(auth, "name").asString ?? ""
@@ -561,9 +605,6 @@ final class ConstructionTest: XCTestCase {
         }
       }
       kinds.append(kind)
-    }
-    if kinds.isEmpty {
-      throw XCTSkip("no scheme of this SDK places a credential where its primary does")
     }
     print("construction: a credential bound by " + kinds.joined(separator: ", ")
       + " goes where its scheme places it, and none with auth off")
@@ -678,7 +719,9 @@ final class ConstructionTest: XCTestCase {
       ?? gp(SdkRunner.atHome(gp(config, "options").asMap), "auth").asMap
     let place = gp(auth, "in").asString ?? ""
     let slots = SdkRunner.slotIds(scheme.map { .map($0) })
-    guard nil != auth, "hmac" != gp(scheme, "kind").asString, place.isEmpty || "header" == place,
+    // A first set of several schemes takes no auth.name.
+    guard nil != auth, "hmac" != gp(scheme, "kind").asString, schemesOf(firstSet).count <= 1,
+      place.isEmpty || "header" == place,
       true == slots.first.flatMap({ OPTION[$0] })?.active else {
       print("construction: no scheme sends a credential header, so a call's own goes unpinned")
       return
@@ -697,6 +740,277 @@ final class ConstructionTest: XCTestCase {
     call(vm(("X-Probe-Key", .string("call-key-w2"))))
     XCTAssertEqual(["x-probe-key=call-key-w2"], sent, "a call's credential header goes in place of the client's")
     print("construction: a call's headers reach that call alone, its credential header in place of the client's")
+  }
+
+  // The options a client of this SDK's own config makes, at their paths. A
+  // base of its own leaves the set to the caller and the values.
+  private func chose(_ options: VMap) throws -> VMap {
+    let client = try ProjectNameSDK.testSDK(nil, nil)
+    let utility = client.getUtility()
+    let given = vm(("base", .string(base)))
+    for (key, value) in options.entries {
+      given.entries[key] = value
+    }
+    let ctx = utility.makeContext(["client": client, "utility": utility, "options": SdkRunner.atPath(given),
+      "config": SdkConfig.makeConfig()], client.getRootCtx())
+    return try utility.makeOptions(ctx)
+  }
+
+  private func chosenSet(_ options: VMap) throws -> Value {
+    optionWalk(.map(try chose(options)), SdkRunner.pathOf("auth.scheme"))
+  }
+
+  // Choosing a set for these options is refused with that code, in those words.
+  private func refusedBy(_ options: VMap, _ code: String, _ words: String...,
+                         file: StaticString = #filePath, line: UInt = #line) {
+    do {
+      _ = try chose(options)
+      XCTFail("expected " + code, file: file, line: line)
+    } catch let err as ProjectNameError {
+      XCTAssertEqual(code, err.code, err.message, file: file, line: line)
+      for word in words {
+        XCTAssertTrue(err.message.contains(word), word + ": " + err.message, file: file, line: line)
+      }
+    } catch {
+      XCTFail("not the SDK's own error: \(error)", file: file, line: line)
+    }
+  }
+
+  // These options with one key set over them.
+  private func with(_ options: VMap, _ key: String, _ value: Value) -> VMap {
+    let out = VMap(options.entries)
+    out.entries[key] = value
+    return out
+  }
+
+  private func schemeNamed(_ name: String, _ more: (String, Value)...) -> Value {
+    let auth = vm(("scheme", .string(name)))
+    for (key, value) in more {
+      auth.entries[key] = value
+    }
+    return .map(auth)
+  }
+
+  private func hasFeature(_ name: String) -> Bool {
+    nil != gp(SdkConfig.makeConfig(), "feature").asMap?.entries[name]
+  }
+
+  private func setSigns(_ set: VMap) -> Bool {
+    schemesOf(set).contains { "hmac" == kindOf($0) }
+  }
+
+  // A value for each option a set's schemes read, and the signer on where the
+  // set signs and this SDK carries it.
+  private func keysOf(_ set: VMap) -> VMap {
+    let keys = holding(SdkRunner.setIds(.map(set)).map { optionPath($0) }, .string("v1"))
+    if setSigns(set) && hasFeature("hmac") {
+      SdkRunner.place(keys, SdkRunner.pathOf("feature.hmac.active"), .bool(true))
+    }
+    return keys
+  }
+
+  // The options with the secrets feature off, where this SDK carries it: a model
+  // that switches it on exempts every client from the refusal.
+  private func quietly(_ options: VMap) -> VMap {
+    if hasFeature("secrets") {
+      SdkRunner.place(options, SdkRunner.pathOf("feature.secrets.active"), .bool(false))
+    }
+    return options
+  }
+
+  // Whether a client of a set can be built outside test mode.
+  private func buildable(_ set: VMap) -> Bool {
+    !setSigns(set) || hasFeature("hmac") || strings(gp(set, "credential")).isEmpty
+  }
+
+  private func point() -> VMap {
+    vm(("parts", .list(VList())), ("args", .map(vm(("params", .list(VList()))))),
+       ("params", .list(VList())), ("alias", .map(VMap())), ("transform", .map(VMap())))
+  }
+
+  // The message of a request the server refused as unauthorized, for a client of these options.
+  private func answer401(_ options: VMap) throws -> String {
+    let fetcher: FetcherFunc = { _, _, _ in
+      .map(vm(("status", .int(401)), ("statusText", .string("Unauthorized")),
+        ("headers", .map(vm(("content-type", .string("application/json"))))),
+        ("json", .nat({ () -> Value in .map(VMap()) } as NativeCall0))))
+    }
+    let opts = vm(("base", .string(base)), ("utility", .map(vm(("fetcher", .nat(fetcher))))))
+    for (key, value) in options.entries {
+      opts.entries[key] = value
+    }
+    let client = try ProjectNameSDK(SdkRunner.atPath(opts))
+    let utility = client.getUtility()
+    let ctx = utility.makeContext(["opname": "list", "point": point()], client.getRootCtx())
+    _ = try utility.makeSpec(ctx)
+    _ = try utility.makeRequest(ctx)
+    _ = try utility.makeResponse(ctx)
+    let said = (ctx.result?.err as? ProjectNameError)?.message ?? ""
+    XCTAssertEqual(401, ctx.result?.status, said)
+    return said
+  }
+
+  // A set is named by its schemes' declared names joined by +, in any order; a
+  // set of one scheme by that name, or by a kind no other scheme has. A name no
+  // set sends alone, an unknown name and a shared kind are refused, listing the sets.
+  func testAuthSchemeNamesASet() throws {
+    let sets = self.sets
+    let named = sets.filter { "" != nameOf($0) && buildable($0) }
+    if named.isEmpty {
+      throw XCTSkip("this SDK declares no named set")
+    }
+    var schemes: [VMap] = []
+    for scheme in sets.flatMap({ schemesOf($0) }) where !schemes.contains(where: { nameOf($0) == nameOf(scheme) }) {
+      schemes.append(scheme)
+    }
+    let kinds: [String] = schemes.map { kindOf($0) }
+    var bykind = 0
+    for set in named {
+      let names: [String] = schemesOf(set).map { nameOf($0) }
+      for name in [nameOf(set), names.reversed().joined(separator: "+")] {
+        XCTAssertEqual(Value.string(nameOf(set)), try chosenSet(with(keysOf(set), "auth", schemeNamed(name))), name)
+      }
+      let kind = kindOf(schemesOf(set)[0])
+      let alike = kinds.filter { kind == $0 }.count
+      if 1 == names.count && 1 == alike && !schemes.contains(where: { kind == nameOf($0) }) {
+        XCTAssertEqual(Value.string(nameOf(set)), try chosenSet(with(keysOf(set), "auth", schemeNamed(kind))), kind)
+        bykind += 1
+      }
+    }
+    refusedBy(vm(("auth", schemeNamed("zznoset"))), "scheme_unknown",
+              "'zznoset'", sets.map { nameOf($0) }.joined(separator: ", "))
+    let alone: [String] = sets.map { schemesOf($0) }.filter { 1 == $0.count }.map { nameOf($0[0]) }
+    let inner = schemes.first { !alone.contains(nameOf($0)) }
+    if let inner = inner {
+      let holder = sets.first { (set: VMap) -> Bool in
+        schemesOf(set).contains { (one: VMap) -> Bool in nameOf(inner) == nameOf(one) }
+      }
+      refusedBy(vm(("auth", schemeNamed(nameOf(inner)))), "scheme_unknown",
+                "'" + nameOf(inner) + "'", nameOf(holder))
+    }
+    let shared = kinds.first { (kind: String) -> Bool in
+      1 < kinds.filter({ kind == $0 }).count && !schemes.contains(where: { kind == nameOf($0) })
+    }
+    if let shared = shared {
+      refusedBy(vm(("auth", schemeNamed(shared))), "scheme_ambiguous", "'" + shared + "'")
+    }
+    let refused = 1 + (nil == inner ? 0 : 1) + (nil == shared ? 0 : 1)
+    print("sets: named \(named.count) set(s), \(bykind) by kind, refused \(refused) name(s)")
+  }
+
+  // With none named, the server in use names the set; else the first set whose
+  // every option has a value; else the first, sent with what it has.
+  func testWithNoSetNamedTheFirstWhoseEveryOptionHasAValue() throws {
+    let sets = self.sets
+    let usable = sets.filter { buildable($0) }
+    if sets.count < 2 || usable.count < 2 {
+      throw XCTSkip("this SDK declares one set")
+    }
+    var met = 0
+    for set in usable {
+      let given = SdkRunner.setIds(.map(set))
+      let expected = sets.first { (one: VMap) -> Bool in
+        SdkRunner.setIds(.map(one)).allSatisfy { given.contains($0) }
+      }
+      XCTAssertEqual(Value.string(nameOf(expected)), try chosenSet(keysOf(set)), nameOf(set))
+      if expected === set {
+        met += 1
+      }
+    }
+    let test = vm(("test", .map(vm(("active", .bool(true))))))
+    XCTAssertEqual(Value.string(nameOf(sets.first)), try chosenSet(test))
+    var byserver = 0
+    let servers = (gp(SdkConfig.makeConfig(), "servers").asList?.items ?? []).compactMap { $0.asMap }
+    for server in servers {
+      guard let named = gp(server, "set").asString,
+        let set = sets.first(where: { named == nameOf($0) }), buildable(set) else { continue }
+      let chosen = try chosenSet(with(keysOf(set), "server", .map(vm(("name", gp(server, "name"))))))
+      XCTAssertEqual(Value.string(nameOf(set)), chosen)
+      byserver += 1
+    }
+    print("sets: chose \(met) of \(usable.count) set(s) by their values, \(byserver) by the server")
+  }
+
+  // Where the project requires its credential, a client no set of which it can
+  // send is refused, naming every set that needs one, sets by or and options by
+  // and; a set the caller names is refused without its own options, by path.
+  func testRefusesAClientThatCanSendNoSetNamingEach() throws {
+    let sets = self.sets
+    let required = sets.filter { !strings(gp($0, "credential")).isEmpty }
+    let first = strings(gp(sets.first, "credential"))
+    if required.isEmpty || first.isEmpty {
+      throw XCTSkip("this SDK's project requires no credential of its first set")
+    }
+    let paths = { (set: VMap) -> [String] in self.strings(gp(set, "credential")).map { optionPath($0) } }
+    let words: String
+    if 1 < required.count {
+      let each: [String] = required.map { (set: VMap) -> String in
+        paths(set).map { "`" + $0 + "`" }.joined(separator: " and ")
+      }
+      words = "set " + each.joined(separator: ", or ")
+    } else {
+      words = "set the " + first.map { optionPath($0) }.joined(separator: " and ") + " option"
+    }
+    refusedBy(quietly(VMap()), "auth_required", words, "set " + SdkRunner.pathOf("auth.active") + " to false")
+    var named = 0
+    for set in required where "" != nameOf(set) && buildable(set) {
+      refusedBy(with(quietly(VMap()), "auth", schemeNamed(nameOf(set))), "auth_required",
+                "set the " + paths(set).joined(separator: " and ") + " option")
+      _ = try chose(with(quietly(keysOf(set)), "auth", schemeNamed(nameOf(set))))
+      named += 1
+    }
+    print("sets: refused naming \(required.count) set(s), and \(named) named set(s) without their own options")
+  }
+
+  // auth.name and auth.prefix place the credential of a set of one scheme; a
+  // set of several places each where the API declares it, and refuses either.
+  func testASetOfSeveralSchemesTakesNoAuthNameOrAuthPrefix() throws {
+    let several = sets.filter { 1 < schemesOf($0).count && buildable($0) }
+    if several.isEmpty {
+      throw XCTSkip("every set of this SDK holds one scheme")
+    }
+    for set in several {
+      for key in ["name", "prefix"] {
+        refusedBy(with(keysOf(set), "auth", schemeNamed(nameOf(set), (key, .string("zz")))), "set_placement",
+                  "'" + nameOf(set) + "'", SdkRunner.pathOf("auth." + key))
+      }
+    }
+    print("sets: refused auth.name and auth.prefix for \(several.count) set(s) of several schemes")
+  }
+
+  // A set whose scheme needs a feature that is off, the signer or the secrets
+  // feature that buys a token the caller does not hold, constructs where the
+  // project does not require its credential, and an unauthorized answer names it.
+  func testA401NamesTheFeatureASetNeedsThatIsOff() throws {
+    let needing = sets.filter { (set: VMap) -> Bool in
+      "" != nameOf(set) && schemesOf(set).contains { nil != gp($0, "feature").asString }
+    }
+    if needing.isEmpty {
+      throw XCTSkip("no set of this SDK needs a feature")
+    }
+    var named = 0
+    var refused = 0
+    for set in needing {
+      let signs = setSigns(set)
+      let options = signs ? holding(SdkRunner.setIds(.map(set)).map { optionPath($0) }, .string("v1")) : VMap()
+      for scheme in schemesOf(set) {
+        guard let feature = gp(scheme, "feature").asString, hasFeature(feature) else { continue }
+        SdkRunner.place(options, SdkRunner.pathOf("feature." + feature + ".active"), .bool(false))
+      }
+      options.entries["auth"] = schemeNamed(nameOf(set))
+      if !strings(gp(set, "credential")).isEmpty {
+        refusedBy(options, signs ? "hmac_inactive" : "auth_required")
+        refused += 1
+        continue
+      }
+      let said = try answer401(options)
+      for scheme in schemesOf(set) {
+        guard let feature = gp(scheme, "feature").asString else { continue }
+        XCTAssertTrue(said.contains("the " + feature + " feature is not active"), said)
+      }
+      named += 1
+    }
+    print("features: \(named) set(s) constructed with a feature off and a 401 named it, \(refused) refused")
   }
 
   // What construction throws for these options, if anything.

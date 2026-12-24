@@ -12,6 +12,7 @@ function cap(s: string): string {
 
 
 const errors: ErrorsWording = {
+  feature: true,
   entity: (x) => {
     const { v, factory, arg } = exampleParts(LANG, x)
     const method = x.op.charAt(0).toUpperCase() + x.op.slice(1)

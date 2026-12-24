@@ -717,10 +717,10 @@ public static class TestRunner
         return Moved(opts, ToHome);
     }
 
-    // The option ids the first scheme binds, a key or user slot before a secret.
+    // The option ids the first set binds, a key or user slot before a secret.
     private static readonly string[] Slots = { "key", "token", "user", "id", "pass", "secret" };
-    private static readonly List<string> Bound = SlotIds(
-        (SdkConfig.SharedConfig().GetValueOrDefault("schemes") as System.Collections.IList)?.Cast<object?>().FirstOrDefault());
+    private static readonly List<string> Bound = null != Sets().FirstOrDefault()
+        ? SetIds(Sets().First()) : SlotIds(Schemes().FirstOrDefault());
 
     // A scheme's options by slot, the credential's slot first.
     public static List<string> SlotIds(object? scheme)
@@ -729,6 +729,24 @@ public static class TestRunner
                 ?? new Dictionary<string, object?>())
             .OrderBy(kv => Array.IndexOf(Slots, kv.Key))
             .Select(kv => Convert.ToString(kv.Value) ?? "").ToList();
+    }
+
+    // A set's options, scheme by scheme; of a scheme that buys its token, the token.
+    public static List<string> SetIds(object? set)
+    {
+        var ids = new List<string>();
+        foreach (var scheme in SdkOption.SetSchemes(set))
+        {
+            var kind = scheme.GetValueOrDefault("kind") as string;
+            var each = "client" == kind || "refresh" == kind
+                ? new List<string> { StructUtils.GetPath(scheme, StructUtils.Jt("slot", "token")) as string ?? "" }
+                : SlotIds(scheme);
+            foreach (var id in each)
+            {
+                if ("" != id && !ids.Contains(id)) ids.Add(id);
+            }
+        }
+        return ids;
     }
 
     // Each option by its id and by each path it was set at. An earlier path
@@ -1159,26 +1177,41 @@ public static class TestRunner
         (StructUtils.GetProp(SdkConfig.SharedConfig(), "schemes") as System.Collections.IList)?
             .Cast<object?>().ToList() ?? new List<object?>();
 
+    // The sets of schemes a client chooses between.
+    public static List<object?> Sets() =>
+        (StructUtils.GetProp(SdkConfig.SharedConfig(), "sets") as System.Collections.IList)?
+            .Cast<object?>().ToList() ?? new List<object?>();
+
     public static object? SchemeNamed(object? name) =>
         null == name ? null : Schemes().FirstOrDefault(s => name.Equals(StructUtils.GetProp(s, "name")));
 
-    // The scheme a client of these options (at their paths) uses.
-    public static object? SchemeOf(Dictionary<string, object?>? opts = null)
+    // The set a client of these options (at their paths) uses, and the scheme of
+    // a set of one. A set is chosen by the values its schemes' slots hold too.
+    public static object? SetOf(Dictionary<string, object?>? opts = null)
     {
         var scope = new Dictionary<string, object?>();
-        foreach (var id in new[] { "auth.active", "auth.scheme", "server.name", "base" })
+        var slots = Sets().SelectMany(set => SdkOption.SetSchemes(set))
+            .SelectMany(s => (s.GetValueOrDefault("slot") as Dictionary<string, object?>
+                ?? new Dictionary<string, object?>()).Values.OfType<string>());
+        foreach (var id in new[] { "auth.active", "auth.scheme", "server.name", "base" }.Concat(slots).Distinct())
         {
             var val = SdkOption.Walk(opts, PathOf(id));
             if (null != val) Place(scope, PathOf(id), val);
         }
         var name = SdkOption.Walk(ProjectNameSDK.TestSDK(null, scope).Options(), PathOf("auth.scheme"));
-        return SchemeNamed(name);
+        return null == name ? null : Sets().FirstOrDefault(s => name.Equals(StructUtils.GetProp(s, "name")));
+    }
+
+    public static object? SchemeOf(Dictionary<string, object?>? opts = null)
+    {
+        var schemes = SdkOption.SetSchemes(SetOf(opts));
+        return 1 == schemes.Count ? SchemeNamed(schemes[0].GetValueOrDefault("name")) : null;
     }
 
     // Whether a client of these options would sign.
     public static bool Signs(Dictionary<string, object?>? opts)
     {
-        return "hmac".Equals(StructUtils.GetProp(SchemeOf(opts), "kind"));
+        return SdkOption.SetSchemes(SetOf(opts)).Any(s => "hmac".Equals(s.GetValueOrDefault("kind")));
     }
 
     // The kinds of scheme that place a credential, and those that send it as given.
@@ -1192,37 +1225,50 @@ public static class TestRunner
     public const string Unraw = "this SDK declares no scheme sending a key as given where its primary" +
         " places one";
 
-    // A test of where the credential goes needs a scheme of one of kinds.
-    // Options whose client would use another are pinned to the first declared
-    // scheme of those kinds placing it where the primary does, each credential
-    // moved to the option of the same slot there; null where there is none.
+    // A test of where the credential goes needs a scheme of one of kinds,
+    // sent alone. Options whose client would use another set, or that hold a
+    // credential only for a scheme of those kinds the client does not choose,
+    // are pinned to the first declared scheme of those kinds placing it where
+    // the primary does, each credential moved to the option of the same slot
+    // there; null where there is none.
     public static Dictionary<string, object?>? Keyed(Dictionary<string, object?>? opts, string[]? kinds = null)
     {
         kinds ??= Placing;
         var given = (Dictionary<string, object?>)Copy(opts ?? new Dictionary<string, object?>())!;
-        var chosen = SchemeOf(given);
-        if (null == chosen || kinds.Contains(StructUtils.GetProp(chosen, "kind") as string))
+        var set = SetOf(given);
+        if (null == set)
         {
             return given;
         }
+        var chosen = SchemeOf(given);
+        bool Holds(string id) => null != SdkOption.Walk(given, SdkOption.Path(id));
+        var own = null == chosen ? SetIds(set) : SlotIds(chosen);
+        var held = own.Any(Holds) ? null : Sets().SelectMany(s => SdkOption.SetSchemes(s))
+            .FirstOrDefault(s => kinds.Contains(s.GetValueOrDefault("kind") as string) && SlotIds(s).Any(Holds));
+        if (kinds.Contains(StructUtils.GetProp(chosen, "kind") as string) && null == held)
+        {
+            return given;
+        }
+        var alone = Sets().Select(s => SdkOption.SetSchemes(s)).Where(s => 1 == s.Count)
+            .Select(s => s[0].GetValueOrDefault("name")).ToList();
         var schemes = Schemes();
         static object Where(object? s) => StructUtils.GetPath(s, StructUtils.Jt("auth", "in")) ?? "header";
         var primary = Where(schemes.FirstOrDefault());
-        var scheme = schemes.FirstOrDefault(s => kinds.Contains(StructUtils.GetProp(s, "kind") as string)
-            && primary.Equals(Where(s)));
+        var scheme = schemes.FirstOrDefault(s => alone.Contains(StructUtils.GetProp(s, "name"))
+            && kinds.Contains(StructUtils.GetProp(s, "kind") as string) && primary.Equals(Where(s)));
         if (null == scheme)
         {
             return null;
         }
         var to = SlotIds(scheme);
-        var values = SlotIds(chosen).Select(id =>
-            Take(given, SdkOption.OPTION[id]!.Path.Split('.'), out var val) ? val : null).ToList();
+        var values = (null == held ? own : SlotIds(held)).Select(id =>
+            Take(given, SdkOption.Path(id).Split('.'), out var val) ? val : null).ToList();
         Place(given, PathOf("auth.scheme"), StructUtils.GetProp(scheme, "name"));
         for (var i = 0; i < values.Count; i++)
         {
             if (null != values[i] && i < to.Count)
             {
-                Place(given, SdkOption.OPTION[to[i]]!.Path, values[i]);
+                Place(given, SdkOption.Path(to[i]), values[i]);
             }
         }
         return given;

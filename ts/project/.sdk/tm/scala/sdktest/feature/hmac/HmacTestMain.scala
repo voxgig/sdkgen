@@ -16,6 +16,7 @@ import com.sun.net.httpserver.{HttpExchange, HttpServer}
 
 import SCALAPACKAGE.core._
 import SCALAPACKAGE.feature._
+import SCALAPACKAGE.utility.OptionUtility
 import SCALAPACKAGE.utility.struct.Struct
 
 object HmacTestMain {
@@ -110,6 +111,13 @@ object HmacTestMain {
 
   private lazy val HASHES: Boolean =
     (asList(FORMAT.get("sign")) ++ asList(FORMAT.get("value"))).contains("bodyhash")
+
+  // Whether the project requires the credential of the set the scheme is sent alone in.
+  private lazy val REQUIRED: Boolean = SCHEME != null && SdkTestSupport.sets().find(set =>
+    OptionUtility.setSchemes(set) match {
+      case List(one) => SCHEME.get("name") == one.get("name")
+      case _ => false
+    }).exists(set => asList(set.get("credential")).nonEmpty)
 
   private def hasFeature(name: String): Boolean = {
     val f = asMap(CONFIG.get("feature"))
@@ -537,14 +545,36 @@ object HmacTestMain {
   }
 
   // Switched off by name: an empty map keeps a model default that turns it on.
-  def aLiveClientOfTheSchemeWithoutTheFeatureIsRefused(): Unit = {
+  // Where the project requires the credential the client is refused; else it
+  // sends the request unsigned, and the refusal names the feature.
+  def aLiveClientOfTheSchemeWithoutTheFeatureIsRefusedOnlyWhereItsCredentialIsRequired(): Unit = {
     scheme()
     val off = jmap("hmac" -> jmap("active" -> java.lang.Boolean.FALSE))
-    val err = try { client(test = false, feature = off); null }
-      catch { case e: SdkError => e }
-    check(err != null, "the client was constructed")
-    check("hmac_inactive|signs every request".r.findFirstIn(err.code + " " + err.getMessage).isDefined,
-      err.getMessage)
+    if (REQUIRED) {
+      val err = try { client(test = false, feature = off); null }
+        catch { case e: SdkError => e }
+      check(err != null, "the client was constructed")
+      check("hmac_inactive|signs every request".r.findFirstIn(err.code + " " + err.getMessage).isDefined,
+        err.getMessage)
+      return
+    }
+    val (sdk, sent) = client(test = false, feature = off, statuses = List(401))
+    val utility = sdk.getUtility()
+    val point = jmap("parts" -> new ArrayList[Object](), "args" -> jmap("params" -> new ArrayList[Object]()),
+      "params" -> new ArrayList[Object](), "alias" -> jmap(), "transform" -> jmap())
+    val ctx = utility.makeContext(jmap("opname" -> "list", "point" -> point), sdk.getRootCtx())
+    utility.makeSpec(ctx)
+    utility.makeRequest(ctx)
+    utility.makeResponse(ctx)
+    same(1, sent.size, "requests sent")
+    same(null, sig(sent.get(0)), "signature")
+    same(401, ctx.result.status, "status")
+    val said = ctx.result.err match {
+      case e: SdkError => e.msg
+      case other => String.valueOf(other)
+    }
+    check(": the hmac feature is not active$".r.findFirstIn(said).isDefined, said)
+    println("hmac: a client without the feature constructed and its 401 named the feature")
   }
 
   def neitherACredentialNorASignatureReachesADiagnostic(): Unit = {
@@ -626,8 +656,8 @@ object HmacTestMain {
       "theTimeAndNonceOptionsAreReadInTestModeOnly" -> (() => theTimeAndNonceOptionsAreReadInTestModeOnly()),
       "aTestClientWithoutItsCredentialsIsSentUnsigned" ->
         (() => aTestClientWithoutItsCredentialsIsSentUnsigned()),
-      "aLiveClientOfTheSchemeWithoutTheFeatureIsRefused" ->
-        (() => aLiveClientOfTheSchemeWithoutTheFeatureIsRefused()),
+      "aLiveClientOfTheSchemeWithoutTheFeatureIsRefusedOnlyWhereItsCredentialIsRequired" ->
+        (() => aLiveClientOfTheSchemeWithoutTheFeatureIsRefusedOnlyWhereItsCredentialIsRequired()),
       "neitherACredentialNorASignatureReachesADiagnostic" ->
         (() => neitherACredentialNorASignatureReachesADiagnostic()),
     )

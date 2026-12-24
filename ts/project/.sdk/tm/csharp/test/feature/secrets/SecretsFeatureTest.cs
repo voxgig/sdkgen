@@ -85,6 +85,8 @@ internal class WireCall
     public object? Redirect;
     public string ContentType = "";
     public string Authorization = "";
+    // The headers as sent: a retry rewrites the request's own map.
+    public Dictionary<string, object?> Headers = new();
 }
 
 // The recording transport: `system.fetch` for a LIVE client. It scripts one
@@ -124,6 +126,7 @@ internal class Wire
                 hraw is Dictionary<string, object?> headers)
             {
                 call.Values = string.Join("\n", headers.Values);
+                call.Headers = new Dictionary<string, object?>(headers);
                 call.ContentType = headers.GetValueOrDefault("content-type") as string ?? "";
                 call.Authorization = headers.GetValueOrDefault("authorization") as string ?? "";
             }
@@ -356,7 +359,7 @@ public class SecretsFeatureTest
     // (the control leg refused before it reached the transport), and the
     // rule under test lives at the transport, downstream of the allow gate
     // either way.
-    private static ProjectNameSDK SecretsClient(Wire w, Dictionary<string, object?> extra)
+    private static ProjectNameSDK SecretsClient(Wire w, Dictionary<string, object?> extra, bool keyed = true)
     {
         return WithSecrets(extend =>
         {
@@ -384,7 +387,7 @@ public class SecretsFeatureTest
             {
                 opts["extend"] = new List<object?> { new SecretsFeature() };
             }
-            return TestRunner.ExtendedClient(Keyed(opts));
+            return TestRunner.ExtendedClient(keyed ? Keyed(opts) : opts);
         });
     }
 
@@ -645,7 +648,7 @@ public class SecretsFeatureTest
     {
         if (SkippedWithoutAuth()) return;
 
-        var probe = new ProbeProvider { Fn = _ => "CUSTOM01" };
+        var probe = new ProbeProvider { Fn = name => Key == name ? "CUSTOM01" : null };
 
         var w = new Wire();
         var client = SecretsClient(w, new Dictionary<string, object?>
@@ -656,7 +659,7 @@ public class SecretsFeatureTest
         DriveEntityOp(client, w);
 
         CredentialIs(w.Api()[0].Auth, "CUSTOM01");
-        Assert.Equal(Key, probe.Asked[0]);
+        Assert.Equal(TestRunner.SlotIds(Scheme), probe.Asked);
     }
 
     [Fact]
@@ -711,7 +714,7 @@ public class SecretsFeatureTest
         var ok = SecretsClient(control, new Dictionary<string, object?>
         {
             ["feature"] = ProviderOpts(
-                new ProbeProvider { Fn = _ => "CONTROL01" }, null),
+                new ProbeProvider { Fn = name => Key == name ? "CONTROL01" : null }, null),
         });
 
         DriveEntityOp(ok, control);
@@ -733,14 +736,14 @@ public class SecretsFeatureTest
         var calls = 0;
         var flaky = new ProbeProvider
         {
-            Fn = _ =>
+            Fn = name =>
             {
                 calls++;
                 if (1 == calls)
                 {
                     throw new SekretoError("vault unreachable");
                 }
-                return "RECOVERED01";
+                return Key == name ? "RECOVERED01" : null;
             },
         };
 
@@ -798,7 +801,7 @@ public class SecretsFeatureTest
         if (SkippedWithoutAuth()) return;
 
         var have = true;
-        var revocable = new ProbeProvider { Fn = _ => have ? "REVOCABLE01" : null };
+        var revocable = new ProbeProvider { Fn = name => have && Key == name ? "REVOCABLE01" : null };
 
         var w = new Wire();
         var client = SecretsClient(w, new Dictionary<string, object?>
@@ -837,8 +840,9 @@ public class SecretsFeatureTest
         var calls = 0;
         var late = new ProbeProvider
         {
-            Fn = _ =>
+            Fn = name =>
             {
+                if (Key != name) return null;
                 calls++;
                 return present ? "LATEKEY01" : null;
             },
@@ -878,8 +882,9 @@ public class SecretsFeatureTest
         var calls = 0;
         var counting = new ProbeProvider
         {
-            Fn = _ =>
+            Fn = name =>
             {
+                if (Key != name) return null;
                 calls++;
                 return "STABLEKEY01";
             },
@@ -907,8 +912,9 @@ public class SecretsFeatureTest
         var calls = 0;
         var counting = new ProbeProvider
         {
-            Fn = _ =>
+            Fn = name =>
             {
+                if (Key != name) return null;
                 calls++;
                 return "KEY" + calls;
             },
@@ -1061,9 +1067,15 @@ public class SecretsFeatureTest
 
         // Construction is where an unknown kind is refused, so the Sekreto
         // being built at all IS the second half of the check. The memory
-        // store comes FIRST so sekreto's first-hit rule answers from it and
-        // the vault is never contacted - the kind has to be DECLARABLE, not
-        // reachable.
+        // store comes FIRST and holds every record the set asks for, so
+        // sekreto's first-hit rule answers from it and the vault is never
+        // contacted - the kind has to be DECLARABLE, not reachable.
+        var ids = TestRunner.SlotIds(Scheme);
+        var held = new Dictionary<string, object?> { [Names.EnvKey(Key)] = "VOCAB01" };
+        for (var i = 1; i < ids.Count; i++)
+        {
+            held[Names.EnvKey(ids[i])] = "VOCAB0" + (i + 1);
+        }
 
         var w = new Wire();
         var client = SecretsClient(w, new Dictionary<string, object?>
@@ -1078,10 +1090,7 @@ public class SecretsFeatureTest
                         new Dictionary<string, object?>
                         {
                             ["kind"] = "memory",
-                            ["values"] = new Dictionary<string, object?>
-                            {
-                                [Names.EnvKey(Key)] = "VOCAB01",
-                            },
+                            ["values"] = held,
                         },
                         new Dictionary<string, object?>
                         {
@@ -1100,7 +1109,7 @@ public class SecretsFeatureTest
         });
 
         DriveEntityOp(client, w);
-        CredentialIs(w.Api()[0].Auth, "VOCAB01");
+        CredentialIs(w.Api()[0].Auth, "VOCAB01", 1 < ids.Count ? "VOCAB02" : "");
     }
 
 
@@ -1171,7 +1180,7 @@ public class SecretsFeatureTest
         var control = new Wire();
         var ok = SecretsClient(control, new Dictionary<string, object?>
         {
-            ["feature"] = ProviderOpts(new ProbeProvider { Fn = _ => "RAWKEY01" }, null),
+            ["feature"] = ProviderOpts(new ProbeProvider { Fn = name => Key == name ? "RAWKEY01" : null }, null),
         });
 
         var good = ok.Direct(new Dictionary<string, object?> { ["path"] = "/probe" });
@@ -1212,7 +1221,7 @@ public class SecretsFeatureTest
         var control = new Wire();
         var ok = SecretsClient(control, new Dictionary<string, object?>
         {
-            ["feature"] = ProviderOpts(new ProbeProvider { Fn = _ => "RAWKEY01" }, null),
+            ["feature"] = ProviderOpts(new ProbeProvider { Fn = name => Key == name ? "RAWKEY01" : null }, null),
         });
 
         var good = ok.Graphql("{ thing }", null);
@@ -1311,7 +1320,7 @@ public class SecretsFeatureTest
         var control = new Wire();
         var ok = SecretsClient(control, new Dictionary<string, object?>
         {
-            ["feature"] = ProviderOpts(new ProbeProvider { Fn = _ => "INITKEY01" }, null),
+            ["feature"] = ProviderOpts(new ProbeProvider { Fn = name => Key == name ? "INITKEY01" : null }, null),
         });
 
         DriveEntityOp(ok, control);
@@ -1351,7 +1360,7 @@ public class SecretsFeatureTest
         var control = new Wire();
         var ok = SecretsClient(control, new Dictionary<string, object?>
         {
-            ["feature"] = ProviderOpts(new ProbeProvider { Fn = _ => "INITKEY01" }, null),
+            ["feature"] = ProviderOpts(new ProbeProvider { Fn = name => Key == name ? "INITKEY01" : null }, null),
         });
 
         var good = ok.Direct(new Dictionary<string, object?> { ["path"] = "/probe" });
@@ -1391,7 +1400,7 @@ public class SecretsFeatureTest
         var control = new Wire();
         var ok = SecretsClient(control, new Dictionary<string, object?>
         {
-            ["feature"] = ProviderOpts(new ProbeProvider { Fn = _ => "INITKEY01" }, null),
+            ["feature"] = ProviderOpts(new ProbeProvider { Fn = name => Key == name ? "INITKEY01" : null }, null),
         });
 
         var good = ok.Graphql("{ thing }", null);
@@ -1704,10 +1713,11 @@ public class SecretsFeatureTest
         try
         {
             var w = new Wire();
+            // Pinned, since a scheme holding refresh buys where its definition says.
             var client = SecretsClient(w, new Dictionary<string, object?>
             {
                 ["refresh"] = "EXPLICIT01",
-                ["feature"] = ExchangeOpts(null),
+                ["feature"] = ExchangeOpts(new Dictionary<string, object?> { ["url"] = SecretsBase + "/auth/token" }),
             });
 
             client.Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
@@ -2076,9 +2086,11 @@ public class SecretsFeatureTest
                         {
                             ["active"] = true,
                             ["name"] = "refresh_token",
+                            // Pinned, since a scheme holding refresh buys where its definition says.
                             ["exchange"] = new Dictionary<string, object?>
                             {
                                 ["active"] = true,
+                                ["url"] = "http://127.0.0.1:" + port + "/api/auth/token",
                             },
                         },
                     },
@@ -2239,9 +2251,11 @@ public class SecretsFeatureTest
     {
         return WithSecrets(extend =>
         {
+            // Pinned, since a scheme holding refresh buys where its definition says.
             var exchange = new Dictionary<string, object?>
             {
                 ["active"] = true,
+                ["url"] = o.Base + "/auth/token",
             };
             if (null != redirect)
             {
@@ -2437,7 +2451,7 @@ public class SecretsFeatureTest
 
         var flaky = new ProbeProvider
         {
-            Fn = _ =>
+            Fn = name =>
             {
                 var m = Volatile.Read(ref mode);
                 if ("fail" == m)
@@ -2448,7 +2462,7 @@ public class SecretsFeatureTest
                 {
                     release.Wait(TimeSpan.FromSeconds(5));
                 }
-                return "FRESH01";
+                return Key == name ? "FRESH01" : null;
             },
         };
 
@@ -2500,6 +2514,11 @@ public class SecretsFeatureTest
     private const string ClientSecret = "S3CR:ET/01 x";
     private const string ClientPair = "CLIENT01:S3CR%3AET%2F01+x";
     private const string GrantForm = "grant_type=client_credentials";
+
+    // A value as a form encodes it: letters, digits and *-._ as they are, a space as +.
+    private static string FormValue(string value) => string.Concat(Encoding.UTF8.GetBytes(value).Select(b =>
+        char.IsAsciiLetterOrDigit((char)b) || "*-._".Contains((char)b) ? ((char)b).ToString()
+            : ' ' == b ? "+" : "%" + b.ToString("X2")));
 
     // A store of its own, so the options the caller set do not carry the pair.
     private static ProbeProvider ClientStore() => new()
@@ -2577,14 +2596,31 @@ public class SecretsFeatureTest
         bought += Granted(w, GrantForm, ClientPair);
         CredentialIs(w.Api()[1].Auth, "ACCESS01");
 
-        w = new Wire();
-        client = GrantClient(w, new Dictionary<string, object?>
+        var explicitPair = new Dictionary<string, object?>
         {
             ["id"] = "EXPLICITID01",
             ["secret"] = "EXPLICITSECRET01",
-        });
-        client.Direct(probe);
-        bought += Granted(w, GrantForm, "EXPLICITID01:EXPLICITSECRET01");
+        };
+        // The pair can meet a set whose scheme declares its own exchange: the purchase goes there.
+        var exchange = SdkOption.SetSchemes(TestRunner.SetOf(TestRunner.AtPath(new Dictionary<string, object?>
+        {
+            ["client"] = explicitPair,
+            ["base"] = SecretsBase,
+        }))).Select(s => s.GetValueOrDefault("exchange") as Dictionary<string, object?>)
+            .FirstOrDefault(x => null != x);
+        var exchangeUrl = exchange?.GetValueOrDefault("url") as string;
+        var exchangeScope = exchange?.GetValueOrDefault("scope") as string;
+        w = new Wire { TokenPath = null == exchange ? "auth/token" : TokenPathOf(exchange) };
+        client = GrantClient(w, explicitPair);
+        res = client.Direct(probe);
+        Assert.True(Equals(res["ok"], true), ErrMessage(res));
+        Assert.Single(w.Token());
+        if (null != exchangeUrl)
+        {
+            Assert.Equal(exchangeUrl, w.Token()[0].Url);
+        }
+        bought += Granted(w, GrantForm + (null == exchangeScope ? "" : "&scope=" + FormValue(exchangeScope)),
+            "EXPLICITID01:EXPLICITSECRET01");
         Assert.Equal("EXPLICITID01", SecretsOf(client)!.GetSekreto()!.GetFrom("options", "client.id"));
 
         w = new Wire { ApiStatus = new List<int> { 401, 200 } };
@@ -2814,5 +2850,389 @@ public class SecretsFeatureTest
 
         Console.WriteLine("secrets: 401 bare with a resolved credential: " + seen[0] +
             ", after a purchase: " + seen[1] + ", with none: " + seen[2]);
+    }
+
+
+    // --- sets of schemes ---------------------------------------------------
+
+    // The sets of schemes this SDK chooses between.
+    private static readonly List<Dictionary<string, object?>> Sets =
+        TestRunner.Sets().OfType<Dictionary<string, object?>>().ToList();
+
+    private static List<Dictionary<string, object?>> SchemesOf(Dictionary<string, object?>? set) =>
+        SdkOption.SetSchemes(set);
+
+    private static string KindOf(Dictionary<string, object?>? node) => node?.GetValueOrDefault("kind") as string ?? "";
+
+    private static string NameOf(Dictionary<string, object?>? node) => node?.GetValueOrDefault("name") as string ?? "";
+
+    private static string? SlotOf(Dictionary<string, object?> scheme, string slot) =>
+        StructUtils.GetPath(scheme, StructUtils.Jt("slot", slot)) as string;
+
+    // What a request carries under one scheme of a set, where that scheme places it.
+    private static string? Carried(WireCall call, Dictionary<string, object?> scheme)
+    {
+        var where = StructUtils.GetPath(scheme, StructUtils.Jt("auth", "in")) as string ?? "header";
+        var name = StructUtils.GetPath(scheme, StructUtils.Jt("auth", "name")) as string ?? "Authorization";
+        var found = new List<string>();
+        if ("query" == where)
+        {
+            var at = call.Url.IndexOf('?');
+            foreach (var pair in at < 0 ? Array.Empty<string>() : call.Url.Substring(at + 1).Split('&'))
+            {
+                var kv = pair.Split('=', 2);
+                if (name == Uri.UnescapeDataString(kv[0]))
+                {
+                    found.Add(Uri.UnescapeDataString(1 < kv.Length ? kv[1] : ""));
+                }
+            }
+        }
+        else if ("cookie" == where)
+        {
+            foreach (var piece in (call.Headers.GetValueOrDefault("cookie") as string ?? "").Split(';'))
+            {
+                var kv = piece.Trim().Split('=', 2);
+                if (name == kv[0])
+                {
+                    found.Add(1 < kv.Length ? kv[1] : "");
+                }
+            }
+        }
+        else
+        {
+            found.AddRange(call.Headers.Where(h => string.Equals(h.Key, name, StringComparison.OrdinalIgnoreCase))
+                .Select(h => h.Value as string ?? ""));
+        }
+        return 0 == found.Count ? null : string.Join(", ", found);
+    }
+
+    private static string Formed(Dictionary<string, object?> scheme, string value)
+    {
+        var prefix = "header" == (StructUtils.GetPath(scheme, StructUtils.Jt("auth", "in")) as string ?? "header")
+            ? StructUtils.GetPath(scheme, StructUtils.Jt("auth", "prefix")) as string ?? "" : "";
+        return "" == prefix ? value : prefix + " " + value;
+    }
+
+    private static string EnvOf(string id) => Names.EnvKey(id, EnvPrefix);
+
+    private static Dictionary<string, object?> HoldingIds(params (string? Id, string Value)[] entries)
+    {
+        var opts = new Dictionary<string, object?>();
+        foreach (var (id, value) in entries)
+        {
+            TestRunner.Place(opts, SdkOption.Path(id!), value);
+        }
+        return opts;
+    }
+
+    // What the set cases saw, for the lines the lanes read.
+    private sealed class SetsSeen
+    {
+        public int Records, Several, Basic, Signing, First, Refresh, Credname;
+    }
+
+    // xunit 2 has neither a runtime skip nor an after-all hook whose output the
+    // console logger shows, so the set cases run as steps of one test, each
+    // printing why it skips, and the counts print once every case has run.
+    [Fact]
+    public void TheSetsOfThisSdk()
+    {
+        if (SkippedWithoutAuth()) return;
+        var seen = new SetsSeen();
+        EachRecordOfASetOfSeveralSchemesIsAskedOfTheChainByItsOwnId(seen);
+        FeatureSecretsNameIsRefusedWhereTheChosenSetAsksForSeveralRecords();
+        ABasicSetAsksTheChainForItsUserAndItsPasswordByTheirIds(seen);
+        TheSignerAsksTheChainForItsKeyByEachRecordsId(seen);
+        AClientSchemeSpendsTheCallersTokenFirstThenBuysWithItsDeclaredExchange(seen);
+        ARefreshSchemeAsksTheChainForItsRefreshTokenByThatRecordsId(seen);
+        Console.WriteLine("secrets: sets asked the chain for " + seen.Records + " record(s) of " + seen.Several +
+            " set(s) of several schemes, " + seen.Basic + " Basic set(s) and " + seen.Signing +
+            " signing set(s), and spent the caller's token first in " + seen.First + " client set(s)");
+        Console.WriteLine("secrets: refresh sets asked the chain for the refresh token by its own id in " +
+            seen.Refresh + " set(s), and by the credential's name where that held none in " + seen.Credname);
+    }
+
+    private static void SetSkip(string why, [System.Runtime.CompilerServices.CallerMemberName] string test = "")
+    {
+        Console.WriteLine("SKIP " + test + ": " + why);
+    }
+
+    private static void EachRecordOfASetOfSeveralSchemesIsAskedOfTheChainByItsOwnId(SetsSeen seen)
+    {
+        var set = Sets.FirstOrDefault(s => 1 < SchemesOf(s).Count &&
+            SchemesOf(s).All(x => "apikey" == KindOf(x) || "bearer" == KindOf(x)));
+        if (null == set)
+        {
+            SetSkip("no set of this SDK sends several schemes that each place a key");
+            return;
+        }
+        var ids = TestRunner.SetIds(set);
+        for (var i = 0; i < ids.Count; i++)
+        {
+            Environment.SetEnvironmentVariable(EnvOf(ids[i]), "CHAINED0" + i);
+        }
+        try
+        {
+            var w = new Wire();
+            var client = SecretsClient(w, new Dictionary<string, object?>
+            {
+                ["auth"] = new Dictionary<string, object?> { ["scheme"] = NameOf(set) },
+                ["feature"] = SecretsOpts(null),
+            }, false);
+            var res = client.Direct(new Dictionary<string, object?> { ["path"] = "/probe" });
+            Assert.True(Equals(res["ok"], true), ErrMessage(res));
+            foreach (var scheme in SchemesOf(set))
+            {
+                var id = TestRunner.SlotIds(scheme)[0];
+                Assert.True(Formed(scheme, "CHAINED0" + ids.IndexOf(id)) == Carried(w.Api()[0], scheme), NameOf(scheme));
+            }
+            seen.Records += ids.Count;
+            seen.Several++;
+        }
+        finally
+        {
+            foreach (var id in ids)
+            {
+                Environment.SetEnvironmentVariable(EnvOf(id), null);
+            }
+        }
+    }
+
+    private static void FeatureSecretsNameIsRefusedWhereTheChosenSetAsksForSeveralRecords()
+    {
+        var set = Sets.FirstOrDefault(s => 1 < SchemesOf(s).Count);
+        if (null == set)
+        {
+            SetSkip("every set of this SDK holds one scheme");
+            return;
+        }
+        var err = Assert.Throws<ProjectNameError>(() => SecretsClient(new Wire(), new Dictionary<string, object?>
+        {
+            ["auth"] = new Dictionary<string, object?> { ["scheme"] = NameOf(set) },
+            ["feature"] = SecretsOpts(new Dictionary<string, object?> { ["name"] = "zzname" }),
+        }, false));
+        Assert.True("secrets_name" == err.Code, err.Message);
+        Assert.Contains("'" + NameOf(set) + "'", err.Message);
+    }
+
+    private static void ABasicSetAsksTheChainForItsUserAndItsPasswordByTheirIds(SetsSeen seen)
+    {
+        var set = Sets.FirstOrDefault(s => SchemesOf(s) is { Count: 1 } one && "basic" == KindOf(one[0]));
+        if (null == set)
+        {
+            SetSkip("no set of this SDK sends HTTP Basic alone");
+            return;
+        }
+        var scheme = SchemesOf(set)[0];
+        var slots = TestRunner.SlotIds(scheme);
+        Environment.SetEnvironmentVariable(EnvOf(slots[0]), "CHAINUSER01");
+        Environment.SetEnvironmentVariable(EnvOf(slots[1]), "CHAINPASS01");
+        try
+        {
+            var w = new Wire();
+            var client = SecretsClient(w, new Dictionary<string, object?>
+            {
+                ["auth"] = new Dictionary<string, object?> { ["scheme"] = NameOf(set) },
+                ["feature"] = SecretsOpts(null),
+            }, false);
+            var res = client.Direct(new Dictionary<string, object?> { ["path"] = "/probe" });
+            Assert.True(Equals(res["ok"], true), ErrMessage(res));
+            Assert.Equal(Formed(scheme, Convert.ToBase64String(Encoding.UTF8.GetBytes("CHAINUSER01:CHAINPASS01"))),
+                Carried(w.Api()[0], scheme));
+            seen.Records += 2;
+            seen.Basic++;
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(EnvOf(slots[0]), null);
+            Environment.SetEnvironmentVariable(EnvOf(slots[1]), null);
+        }
+    }
+
+    private static void TheSignerAsksTheChainForItsKeyByEachRecordsId(SetsSeen seen)
+    {
+        var set = Sets.FirstOrDefault(s => SchemesOf(s) is { Count: 1 } one && "hmac" == KindOf(one[0]));
+        if (null == set || null == StructUtils.GetProp(SdkConfig.SharedConfig().GetValueOrDefault("feature"), "hmac"))
+        {
+            SetSkip("no set of this SDK signs alone with the hmac feature generated");
+            return;
+        }
+        var scheme = SchemesOf(set)[0];
+        var slots = TestRunner.SlotIds(scheme);
+        var header = (StructUtils.GetPath(scheme, StructUtils.Jt("hmac", "header")) as string ?? "authorization")
+            .ToLowerInvariant();
+        string? SignedBy(Dictionary<string, object?> opts)
+        {
+            var sent = new List<Dictionary<string, object?>>();
+            Func<string, Dictionary<string, object?>, Dictionary<string, object?>> fetch = (_, fetchdef) =>
+            {
+                lock (sent)
+                {
+                    sent.Add(new Dictionary<string, object?>(
+                        fetchdef.GetValueOrDefault("headers") as Dictionary<string, object?> ?? new()));
+                }
+                return new Dictionary<string, object?>
+                {
+                    ["status"] = 200,
+                    ["statusText"] = "OK",
+                    ["headers"] = new Dictionary<string, object?> { ["content-type"] = "application/json" },
+                    ["json"] = (Func<object?>)(() => new Dictionary<string, object?>()),
+                };
+            };
+            var feature = opts.GetValueOrDefault("feature") is Dictionary<string, object?> given
+                ? new Dictionary<string, object?>(given) : new Dictionary<string, object?>();
+            feature["hmac"] = new Dictionary<string, object?> { ["active"] = true };
+            if (null != StructUtils.GetProp(SdkConfig.SharedConfig().GetValueOrDefault("feature"), "test"))
+            {
+                feature["test"] = new Dictionary<string, object?> { ["active"] = false };
+            }
+            var client = WithSecrets(extend =>
+            {
+                var all = new Dictionary<string, object?>(opts)
+                {
+                    ["test"] = new Dictionary<string, object?> { ["active"] = true },
+                    ["base"] = "http://sign.test",
+                    ["path"] = new Dictionary<string, object?> { ["prefix"] = "", ["suffix"] = "" },
+                    ["auth"] = new Dictionary<string, object?> { ["scheme"] = NameOf(set) },
+                    ["system"] = new Dictionary<string, object?>
+                    {
+                        ["fetch"] = fetch, ["now"] = 1664932648L, ["nonce"] = "n0",
+                    },
+                    ["feature"] = feature,
+                };
+                if (extend)
+                {
+                    all["extend"] = new List<object?> { new SecretsFeature() };
+                }
+                return TestRunner.ExtendedClient(all);
+            });
+            client.Direct(new Dictionary<string, object?> { ["method"] = "GET", ["path"] = "/thing" });
+            return 0 == sent.Count ? null : sent[0].Where(h => string.Equals(h.Key, header,
+                StringComparison.OrdinalIgnoreCase)).Select(h => h.Value as string).FirstOrDefault();
+        }
+
+        var givenSig = SignedBy(HoldingIds((slots[0], "SIGNID01"), (slots[1], "SIGNSECRET01")));
+        Environment.SetEnvironmentVariable(EnvOf(slots[0]), "SIGNID01");
+        Environment.SetEnvironmentVariable(EnvOf(slots[1]), "SIGNSECRET01");
+        try
+        {
+            var chained = SignedBy(new Dictionary<string, object?> { ["feature"] = SecretsOpts(null) });
+            Assert.True(!string.IsNullOrEmpty(givenSig), "the signer signed nothing with its key given");
+            Assert.Equal(givenSig, chained);
+            seen.Records += 2;
+            seen.Signing++;
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(EnvOf(slots[0]), null);
+            Environment.SetEnvironmentVariable(EnvOf(slots[1]), null);
+        }
+    }
+
+    // The path of the token endpoint a scheme's exchange declares, as the wire matches it.
+    private static string TokenPathOf(Dictionary<string, object?> exchange) =>
+        exchange.GetValueOrDefault("url") is string url ? new Uri(url).AbsolutePath.TrimStart('/') : "auth/token";
+
+    private static void AClientSchemeSpendsTheCallersTokenFirstThenBuysWithItsDeclaredExchange(SetsSeen seen)
+    {
+        var set = Sets.FirstOrDefault(s => SchemesOf(s) is { Count: 1 } one && "client" == KindOf(one[0]) &&
+            one[0].GetValueOrDefault("exchange") is Dictionary<string, object?>);
+        if (null == set)
+        {
+            SetSkip("no set of this SDK sends a client credentials scheme with a declared exchange");
+            return;
+        }
+        var scheme = SchemesOf(set)[0];
+        var exchange = (Dictionary<string, object?>)scheme["exchange"]!;
+        var w = new Wire { ApiStatus = new List<int> { 401, 200 }, TokenPath = TokenPathOf(exchange) };
+        var opts = HoldingIds((SlotOf(scheme, "token"), "CALLER01"), (SlotOf(scheme, "id"), "CLIENT01"),
+            (SlotOf(scheme, "secret"), "SECRET01"));
+        opts["base"] = "http://grant.test/api";
+        opts["auth"] = new Dictionary<string, object?> { ["scheme"] = NameOf(set) };
+        opts["feature"] = new Dictionary<string, object?>
+        {
+            ["secrets"] = new Dictionary<string, object?>
+            {
+                ["active"] = true,
+                ["providers"] = new List<object?>(),
+                ["exchange"] = new Dictionary<string, object?> { ["active"] = true },
+            },
+        };
+        var res = SecretsClient(w, opts, false).Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
+
+        Assert.True(Equals(res["ok"], true), ErrMessage(res));
+        var api = w.Api();
+        Assert.True(2 == api.Count, "expected the refused request and its retry: " + w.Report());
+        Assert.Equal(Formed(scheme, "CALLER01"), Carried(api[0], scheme));
+        Assert.Equal(Formed(scheme, "ACCESS01"), Carried(api[1], scheme));
+        var bought = w.Token();
+        Assert.True(1 == bought.Count, "expected one purchase, on the refusal: " + w.Report());
+        if (exchange.GetValueOrDefault("url") is string url)
+        {
+            Assert.Equal(url, bought[0].Url);
+        }
+        Assert.StartsWith("grant_type=client_credentials", bought[0].Body);
+        Assert.Equal("Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes("CLIENT01:SECRET01")),
+            bought[0].Authorization);
+        seen.First++;
+    }
+
+    private static void ARefreshSchemeAsksTheChainForItsRefreshTokenByThatRecordsId(SetsSeen seen)
+    {
+        var set = Sets.FirstOrDefault(s => SchemesOf(s) is { Count: 1 } one && "refresh" == KindOf(one[0]) &&
+            one[0].GetValueOrDefault("exchange") is Dictionary<string, object?> && null != SlotOf(one[0], "refresh"));
+        if (null == set)
+        {
+            SetSkip("no set of this SDK sends a refresh scheme with a declared exchange");
+            return;
+        }
+        var scheme = SchemesOf(set)[0];
+        var exchange = (Dictionary<string, object?>)scheme["exchange"]!;
+        var field = exchange.GetValueOrDefault("request") as string ?? "refresh_token";
+        var refreshname = EnvOf(SlotOf(scheme, "refresh")!);
+        var tokenname = EnvOf(SlotOf(scheme, "token")!);
+        string Bought(Wire w)
+        {
+            var opts = HoldingIds((SlotOf(scheme, "token"), "CALLER01"));
+            opts["base"] = "http://grant.test/api";
+            opts["auth"] = new Dictionary<string, object?> { ["scheme"] = NameOf(set) };
+            opts["feature"] = SecretsOpts(new Dictionary<string, object?>
+            {
+                ["exchange"] = new Dictionary<string, object?> { ["active"] = true },
+            });
+            var res = SecretsClient(w, opts, false).Direct(new Dictionary<string, object?> { ["path"] = "/thing" });
+            Assert.True(Equals(res["ok"], true), ErrMessage(res));
+            Assert.True(1 == w.Token().Count, "expected one purchase, on the refusal: " + w.Report());
+            var body = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(w.Token()[0].Body);
+            return null != body && body.TryGetValue(field, out var value) ? value.GetString() ?? "" : "";
+        }
+
+        Environment.SetEnvironmentVariable(refreshname, "CHAINREFRESH01");
+        Environment.SetEnvironmentVariable(tokenname, "WRONGREFRESH01");
+        try
+        {
+            var w = new Wire { ApiStatus = new List<int> { 401, 200 }, TokenPath = TokenPathOf(exchange) };
+            Assert.Equal("CHAINREFRESH01", Bought(w));
+            var api = w.Api();
+            Assert.True(2 == api.Count, "expected the refused request and its retry: " + w.Report());
+            Assert.Equal(Formed(scheme, "CALLER01"), Carried(api[0], scheme));
+            Assert.Equal(Formed(scheme, "ACCESS01"), Carried(api[1], scheme));
+            seen.Refresh++;
+
+            // Where the chain holds it under the credential's name alone, as 5.1.0
+            // asked for it, the exchange still finds it.
+            Environment.SetEnvironmentVariable(refreshname, null);
+            Environment.SetEnvironmentVariable(tokenname, "OLDREFRESH01");
+            Assert.Equal("OLDREFRESH01", Bought(new Wire
+            {
+                ApiStatus = new List<int> { 401, 200 }, TokenPath = TokenPathOf(exchange),
+            }));
+            seen.Credname++;
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(refreshname, null);
+            Environment.SetEnvironmentVariable(tokenname, null);
+        }
     }
 }
