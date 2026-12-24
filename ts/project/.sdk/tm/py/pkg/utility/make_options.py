@@ -150,14 +150,39 @@ def make_options_util(ctx: ProjectNameContext) -> dict[str, Any]:
             cfgfeature.get("test") is not None and not present(opts, testpath):
         _place(opts, testpath, True)
 
+    # The chosen set's auth options and exchange sit beneath the caller's, as
+    # the primary's do. A set of several schemes places each where the API
+    # declares it. `authset`, not `set`, which is Python's own.
+    authset, chosenby = _auth_set(ctx, cleanctx, config, given, opts, cfgopts, sdkname)
+    if authset is not None:
+        schemes = authset.get("scheme") or []
+        lone = schemes[0] if 1 == len(schemes) else None
+        placed = None if lone is not None else next(
+            (key for key in _SCHEME_AUTH if _read(given, "auth." + key) not in (None, "")), None)
+        if placed is not None:
+            err = ctx.make_error(
+                "set_placement", sdkname + ": the auth set '" + str(authset.get("name")) +
+                "' places each of its schemes where the API declares it, so it takes no " +
+                OPTION["auth." + placed]["path"] + " option")
+            clean_util(cleanctx, err)
+            raise err
+        secretname = _walk(opts, feature_path("secrets", "name"))
+        if lone is None and isinstance(cfgfeature, dict) and cfgfeature.get("secrets") is not None \
+                and isinstance(secretname, str) and "" != secretname:
+            err = ctx.make_error(
+                "secrets_name", sdkname + ": the auth set '" + str(authset.get("name")) +
+                "' asks the secrets feature for each of its credentials by its option's id, "
+                "so it takes no " + feature_path("secrets", "name") + " option")
+            clean_util(cleanctx, err)
+            raise err
+        if lone is None or isinstance(lone.get("auth"), dict):
+            cfgopts = _scheme_auth(cfgopts, (lone or {}).get("auth") or {})
+        config, cfgopts = _set_exchange(config, cfgopts, authset)
+        cfgfeature = config.get("feature")
+
     fdefaults = _feature_defaults(cfgfeature, _walk(opts, fpath))
     if fdefaults is not None:
         _place(opts, fpath, fdefaults)
-
-    # The chosen scheme's auth options sit beneath the caller's, as the primary's do.
-    scheme = _auth_scheme(ctx, cleanctx, config, given, sdkname)
-    if isinstance(scheme, dict) and isinstance(scheme.get("auth"), dict):
-        cfgopts = _scheme_auth(cfgopts, scheme["auth"])
 
     # A key naming a real utility member REPLACES it; anything else is
     # attached as a custom extra. This mirrors ts, where the utility is an
@@ -283,28 +308,37 @@ def make_options_util(ctx: ProjectNameContext) -> dict[str, Any]:
             clean_util(cleanctx, err)
             raise err
 
-    # Refused without the credential the scheme needs, unless auth is off,
-    # the client is in test mode, or the secrets or station feature supplies it later.
+    # Where the project requires its credential, a client is refused without
+    # the chosen set's, unless auth is off, the client is in test mode, or the
+    # secrets or station feature supplies it later. With none chosen, every set
+    # is named.
+    sets = config.get("sets")
+    required = [s for s in (sets if isinstance(sets, list) else [])
+                if isinstance(s, dict) and s.get("credential")]
     credential = config.get("credential")
-    if isinstance(scheme, dict) and isinstance(scheme.get("credential"), list):
-        credential = scheme["credential"]
+    if authset is not None:
+        credential = [_option_path(id) for id in authset.get("credential") or []]
     missing = [path for path in (credential if isinstance(credential, list) else [])
                if not isinstance(_walk(opts, path), str) or _walk(opts, path) == ""]
     if missing and not authoff and not testmode and not secrets_active(opts):
+        words = "set " + ", or ".join(
+            " and ".join("`" + _option_path(id) + "`" for id in s["credential"]) for s in required) \
+            if "first" == chosenby and 1 < len(required) else \
+            "set the " + " and ".join(missing) + " option" + ("s" if 1 < len(missing) else "")
         err = ctx.make_error(
-            "auth_required", sdkname + ": the API requires a credential: set the " +
-            " and ".join(missing) + " option" + ("s" if 1 < len(missing) else "") +
+            "auth_required", sdkname + ": the API requires a credential: " + words +
             ", or, for a client that calls only endpoints needing no credential, set " +
             OPTION["auth.active"]["path"] + " to false")
         clean_util(cleanctx, err)
         raise err
 
-    if scheme is not None and not authoff:
-        _place(opts, OPTION["auth.scheme"]["path"], scheme.get("name"))
-        if "hmac" == scheme.get("kind") and not testmode \
+    if authset is not None and not authoff:
+        _place(opts, OPTION["auth.scheme"]["path"], authset.get("name"))
+        signs = next((s for s in authset.get("scheme") or [] if "hmac" == s.get("kind")), None)
+        if authset.get("credential") and signs is not None and not testmode \
                 and _read(opts, "feature.hmac.active") is not True:
             err = ctx.make_error(
-                "hmac_inactive", sdkname + ": the auth scheme '" + str(scheme.get("name")) +
+                "hmac_inactive", sdkname + ": the auth scheme '" + str(signs.get("name")) +
                 "' signs every request, and the hmac feature that signs " +
                 ("is not active: set " + feature_path("hmac", "active") + ", or"
                  if "hmac" in generated else "is not in this SDK:") +
@@ -346,7 +380,7 @@ def make_options_util(ctx: ProjectNameContext) -> dict[str, Any]:
     # Last, once the options are final: each is read here, once, by its path.
     table = make_option_table(opts, {
         "featureorder": featureorder, "testmode": testmode,
-        "scheme": None if scheme is None or authoff else vs.clone(scheme),
+        "set": None if authset is None or authoff else vs.clone(authset),
         "allowmethod": allow_set(_read(opts, "allow.method")),
         "allowop": allow_set(_read(opts, "allow.op")),
     })
@@ -445,15 +479,16 @@ def _without(node: Any, keys: list[str]) -> Any:
     return out
 
 
-# The caller's scheme, else the named server's, else the default server's
-# where the caller gave no base, else the primary.
-def _auth_scheme(ctx: ProjectNameContext, cleanctx: _CleanCtx, config: Any, given: dict[str, Any],
-                 sdkname: str) -> dict[str, Any] | None:
-    declared = config.get("schemes") if isinstance(config, dict) else None
-    schemes: list[dict[str, Any]] = \
+# The set the caller names, else the server in use's, else the first whose
+# every credential has a value, else the first; and which of those it was.
+def _auth_set(ctx: ProjectNameContext, cleanctx: _CleanCtx, config: Any, given: dict[str, Any],
+              opts: dict[str, Any], cfgopts: dict[str, Any],
+              sdkname: str) -> tuple[dict[str, Any] | None, str | None]:
+    declared = config.get("sets") if isinstance(config, dict) else None
+    sets: list[dict[str, Any]] = \
         [s for s in declared if isinstance(s, dict)] if isinstance(declared, list) else []
-    if _read(given, "auth.active") is False or 0 == len(schemes):
-        return None
+    if _read(given, "auth.active") is False or 0 == len(sets):
+        return None, None
 
     servers = config.get("servers")
     servers = [s for s in servers if isinstance(s, dict)] if isinstance(servers, list) else []
@@ -466,43 +501,115 @@ def _auth_scheme(ctx: ProjectNameContext, cleanctx: _CleanCtx, config: Any, give
     else:
         server = None
     asked = _read(given, "auth.scheme")
+    served = server or {}
     name = asked if isinstance(asked, str) and "" != asked else \
-        (server or {}).get("scheme")
-    if name is None or "" == name:
-        return schemes[0]
+        served.get("set") if served.get("set") is not None else served.get("scheme")
+    if isinstance(name, str) and "" != name:
+        return _named_set(ctx, cleanctx, sets, name, sdkname), "name"
 
-    # A declared name, else a kind exactly one scheme has.
-    kinded = [s for s in schemes if name == s.get("kind")]
-    found: dict[str, Any] | None = next((s for s in schemes if name == s.get("name")), None)
-    if found is None and 1 == len(kinded):
-        found = kinded[0]
-    names = [str(s.get("name")) for s in schemes if "" != s.get("name")]
-    if found is None and 1 < len(kinded):
+    def value(id: Any) -> bool:
+        if not isinstance(id, str):
+            return False
+        val = _walk(opts, _option_path(id))
+        if val is None:
+            val = _walk(cfgopts, _option_path(id))
+        return isinstance(val, str) and "" != val
+
+    met = next((s for s in sets if all(_scheme_met(scheme, value)
+                                       for scheme in s.get("scheme") or [])), None)
+    return (met, "met") if met is not None else (sets[0], "first")
+
+
+# A scheme has what it sends with: every slot's credential, or for a kind
+# that buys its token, the token or what buys one.
+def _scheme_met(scheme: dict[str, Any], value: Any) -> bool:
+    slot = scheme.get("slot") if isinstance(scheme.get("slot"), dict) else {}
+    if "client" == scheme.get("kind"):
+        return value(slot.get("token")) or (value(slot.get("id")) and value(slot.get("secret")))
+    if "refresh" == scheme.get("kind"):
+        return value(slot.get("token")) or value(slot.get("refresh"))
+    return all(value(id) for id in slot.values())
+
+
+# A set by its name, its schemes' names joined by + in any order, else the
+# set a declared scheme, or a kind only one scheme has, is sent alone in.
+def _named_set(ctx: ProjectNameContext, cleanctx: _CleanCtx, sets: list[dict[str, Any]], name: str,
+               sdkname: str) -> dict[str, Any]:
+    def key(n: Any) -> str:
+        return "+".join(sorted(str(n).split("+")))
+
+    found = next((s for s in sets if key(name) == key(s.get("name"))), None)
+    if found is not None:
+        return found
+
+    schemes = [scheme for s in sets for scheme in s.get("scheme") or []]
+    kinded = list(dict.fromkeys(str(s.get("name")) for s in schemes if name == s.get("kind")))
+    scheme = name if any(name == s.get("name") for s in schemes) else \
+        kinded[0] if 1 == len(kinded) else None
+
+    def holding(names: list[str]) -> list[str]:
+        return [str(s.get("name")) for s in sets
+                if any(x.get("name") in names for x in s.get("scheme") or [])]
+
+    if scheme is not None:
+        alone = next((s for s in sets if 1 == len(s.get("scheme") or [])
+                      and scheme == s["scheme"][0].get("name")), None)
+        if alone is not None:
+            return alone
+        sending = holding([scheme])
+        err = ctx.make_error(
+            "scheme_unknown", sdkname + ": no set sends the auth scheme '" + scheme +
+            "' alone: name " + ("the set " if 1 == len(sending) else "one of the sets ") +
+            ", ".join("'" + n + "'" for n in sending))
+        clean_util(cleanctx, err)
+        raise err
+
+    if 1 < len(kinded):
         err = ctx.make_error(
             "scheme_ambiguous", sdkname + ": the API declares " + str(len(kinded)) + " '" +
-            name + "' schemes: name one of " + ", ".join(str(s.get("name")) for s in kinded))
-        clean_util(cleanctx, err)
-        raise err
-    if found is None:
-        err = ctx.make_error(
-            "scheme_unknown", sdkname + ": no auth scheme is named '" + name +
-            "': the API declares " + (", ".join(names) if names else "none"))
+            name + "' schemes: name one of " + ", ".join(holding(kinded)))
         clean_util(cleanctx, err)
         raise err
 
-    # prepare_auth places a credential where the primary scheme does, and nowhere else.
-    def where(auth: Any) -> str:
-        return (auth.get("in") if isinstance(auth, dict) else None) or "header"
-    primary = where(schemes[0].get("auth"))
-    if "hmac" != found.get("kind") and where(found.get("auth")) != primary:
-        err = ctx.make_error(
-            "scheme_placement", sdkname + ": the auth scheme '" + name +
-            "' sends its credential in the " + where(found.get("auth")) +
-            ", and this client places one in the " + str(primary))
-        clean_util(cleanctx, err)
-        raise err
+    names = [str(s.get("name")) for s in sets if "" != s.get("name")]
+    err = ctx.make_error(
+        "scheme_unknown", sdkname + ": no auth scheme is named '" + name +
+        "': the API declares " + (", ".join(names) if names else "none"))
+    clean_util(cleanctx, err)
+    raise err
 
-    return found
+
+# The chosen set's exchange in the feature's options, where the model's hold
+# the primary's. A key an option of its own carries goes to that option's path.
+def _set_exchange(config: dict[str, Any], cfgopts: dict[str, Any],
+                  authset: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    exchange = next((s["exchange"] for s in authset.get("scheme") or []
+                     if isinstance(s.get("exchange"), dict)), None)
+    secrets = vs.getprop(config.get("feature"), "secrets")
+    fopts = vs.getprop(secrets, "options")
+    if exchange is None or not isinstance(fopts, dict):
+        return config, cfgopts
+    block = feature_path("secrets", "exchange")
+    own: dict[str, Any] = {}
+    placed = cfgopts
+    for key, val in exchange.items():
+        at = feature_path("secrets", "exchange." + key)
+        if block + "." + key == at:
+            own[key] = vs.clone(val)
+        else:
+            if placed is cfgopts:
+                placed = vs.clone(cfgopts)
+            _place(placed, at, vs.clone(val))
+    given = fopts.get("exchange")
+    options = dict(fopts, exchange=_overlay(vs.clone(given if isinstance(given, dict) else {}), own))
+    feature = dict(config["feature"], secrets=dict(secrets, options=options))
+    return dict(config, feature=feature), placed
+
+
+# Where a caller sets an option, by its id.
+def _option_path(id: str) -> str:
+    entry = OPTION.get(id)
+    return entry["path"] if entry is not None else id
 
 
 # The model's options for a feature sit beneath the caller's.

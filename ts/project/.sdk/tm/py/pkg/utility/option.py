@@ -38,13 +38,14 @@ def _derive(id: str) -> Callable[[Any], set[str]]:
 DERIVED: dict[str, dict[str, Any]] = {
     "featureorder": {"slot": _SIZE},
     "testmode": {"slot": _SIZE + 1},
-    "scheme": {"slot": _SIZE + 2},
+    "set": {"slot": _SIZE + 2},
     "allowmethod": {"slot": _SIZE + 3, "derive": _derive("allow.method")},
     "allowop": {"slot": _SIZE + 4, "derive": _derive("allow.op")},
 }
 
 # The slot carrying a kind's credential: Basic's `user`, a signing key's `id`.
-_CREDENTIAL_SLOT = {"apikey": "key", "bearer": "token", "basic": "user", "hmac": "id"}
+_CREDENTIAL_SLOT = {"apikey": "key", "bearer": "token", "basic": "user", "hmac": "id",
+                    "client": "token", "refresh": "token"}
 
 # Each feature's options by the key its source reads.
 _FEATURE: dict[str, dict[str, dict[str, Any]]] = {}
@@ -165,7 +166,7 @@ def make_option_table(opts: dict[str, Any], derived: dict[str, Any]) -> list[Any
     """Each option read once at its path, or its default where it is off, then the derived values."""
     table = [vs.getpath(opts, entry["path"]) if entry["active"] is True
              else vs.clone(entry.get("default")) for entry in _ENTRIES]
-    table.extend([derived["featureorder"], derived["testmode"], derived["scheme"],
+    table.extend([derived["featureorder"], derived["testmode"], derived["set"],
                   derived["allowmethod"], derived["allowop"]])
     return table
 
@@ -245,20 +246,28 @@ def is_map(val: Any) -> bool:
     return isinstance(val, dict)
 
 
-def auth_scheme(ctx: Any) -> Any:
-    """The scheme the client authenticates with: none where auth is off, the primary by hand."""
+def auth_set(ctx: Any) -> Any:
+    """The client's set of schemes, none where auth is off; `declared_set` either way."""
     if option(ctx, OPTION["auth.active"]) is False:
         return None
-    return declared_scheme(ctx)
+    return declared_set(ctx)
 
 
-def declared_scheme(ctx: Any) -> Any:
-    """The client's scheme whether or not auth is off: the primary where it is."""
-    scheme = option(ctx, DERIVED["scheme"])
-    if scheme is not None:
-        return scheme
-    schemes = vs.getprop(getattr(ctx, "config", None), "schemes")
-    return schemes[0] if isinstance(schemes, list) and schemes else None
+def declared_set(ctx: Any) -> Any:
+    chosen = option(ctx, DERIVED["set"])
+    if chosen is not None:
+        return chosen
+    sets = vs.getprop(getattr(ctx, "config", None), "sets")
+    return sets[0] if isinstance(sets, list) and sets else None
+
+
+def held_option(ctx: Any, id: str | None) -> Any:
+    """A credential's value: what the secrets feature resolved, else the option's."""
+    if id is None:
+        return None
+    secrets = getattr(getattr(ctx, "client", None), "_secrets", None)
+    held = secrets.credential(id) if secrets is not None else None
+    return held if isinstance(held, str) and "" != held else option(ctx, OPTION.get(id))
 
 
 def slot_id(scheme: Any, slot: str | None = None) -> str | None:
@@ -267,6 +276,22 @@ def slot_id(scheme: Any, slot: str | None = None) -> str | None:
     name = slot if slot is not None else _CREDENTIAL_SLOT.get(str(vs.getprop(scheme, "kind")))
     id = vs.getprop(slots, name) if isinstance(slots, dict) and name is not None else None
     return id if isinstance(id, str) else None
+
+
+# Unused here, kept for a project's own code: the set's first scheme, a slot's option.
+def auth_scheme(ctx: Any) -> Any:
+    if option(ctx, OPTION["auth.active"]) is False:
+        return None
+    return declared_scheme(ctx)
+
+
+def declared_scheme(ctx: Any) -> Any:
+    chosen = declared_set(ctx)
+    first = (vs.getprop(chosen, "scheme") or [None])[0]
+    schemes = vs.getprop(getattr(ctx, "config", None), "schemes")
+    found = next((s for s in schemes if vs.getprop(first, "name") == vs.getprop(s, "name")), None) \
+        if isinstance(schemes, list) else None
+    return first if found is None else found
 
 
 def slot_option(ctx: Any, scheme: Any, slot: str | None = None) -> Any:

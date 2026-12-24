@@ -47,6 +47,7 @@ import contextlib
 import http.client
 import io
 import json
+import re
 import traceback
 from urllib.parse import quote
 
@@ -55,9 +56,11 @@ import pytest
 from ${pkg} import ${Name}SDK
 from ${pkg}.core.error import ${Name}Error
 from ${pkg}.feature.base_feature import ${Name}BaseFeature
+from ${pkg}.schema import OPTION
 from ${pkg}.utility import fetcher as _fetcher
 from test.feature_harness import has_feature
-from test.runner import at_home, at_path, credential, extended_client, scheme_of, slot_ids, walk
+from test.runner import (
+    at_home, at_path, credential, extended_client, path_of, place, set_ids, set_of, walk)
 
 
 # Generated: the credential's wire placement is fixed when the SDK is built.
@@ -95,6 +98,16 @@ FORMS = []
 for _v in CANARY.values():
     FORMS.extend([_v, _b64(_v), quote(_v, safe="")])
 FORMS.append(_b64(CANARY["credential"] + ":" + CANARY["secret"]))
+
+# Every other credential record holds a canary of its own, which the client
+# registers by the record's secret flag, wherever the model moves it.
+_FILLED = [id for id in OPTION
+           if walk(credential(CANARY["credential"], CANARY["secret"]), id) is not None]
+RECORDS = [(id, "CANARY-RECORD" + str(i) + "-" + re.sub(r"[^A-Za-z0-9]", "", id) + "-q7w3e1")
+           for i, id in enumerate(id for id in OPTION if OPTION[id]["active"] is True
+                                  and OPTION[id]["secret"] is True and id not in _FILLED)]
+for _id, _v in RECORDS:
+    FORMS.extend([_v, _b64(_v), quote(_v, safe="")])
 
 # The marker a body of bytes carries.
 CONTENT = "CANARY-CONTENT-b7n3v9x1c5"
@@ -336,12 +349,13 @@ def _construct(opts):
 def _signs():
     sdk = _construct(credential(CANARY["credential"], CANARY["secret"]))
     name = (at_home(sdk.options).get("auth") or {}).get("scheme")
-    schemes = (sdk.get_root_ctx().config or {}).get("schemes") or []
-    return "hmac" == next((s.get("kind") for s in schemes if name == s.get("name")), None)
+    sets = (sdk.get_root_ctx().config or {}).get("sets") or []
+    found = next((s for s in sets if name == s.get("name")), None)
+    return found is not None and all("hmac" == s.get("kind") for s in found.get("scheme") or [])
 
 
-# The options the client's scheme binds, its credential's first.
-KEYS = slot_ids(scheme_of())
+# The options the client's set binds, its credential's first.
+KEYS = set_ids(set_of())
 
 # The values a sweep's client registers. Where the client takes no
 # credential, nothing else registers the credential canary the scenarios quote.
@@ -390,6 +404,8 @@ def _make_sdk(respond, sinks, cleanopts=None, extra=None, auth=None):
         "extend": [_CaptureFeature(sinks)] + list(extra or []),
         "utility": {"fetcher": lambda ctx, url, fetchdef: respond(url, fetchdef)},
     }
+    for id, value in RECORDS:
+        place(opts, id, value)
     if auth is not None:
         opts["auth"] = auth
     return _construct(opts)
@@ -920,6 +936,8 @@ class TestClean:
         leaked = [(name, found) for name, found in leaked if 0 < len(found)]
 
         _say("clean: swept " + str(len(sinks)) + " surface(s), " + str(len(leaked)) + " leak(s)")
+        _say("clean: " + str(len(RECORDS)) + " other credential record(s) carried a canary" +
+             ("" if 0 == len(RECORDS) else ": " + ", ".join(path_of(id) for id, _v in RECORDS)))
 
         assert len(leaked) == 0, "credential leaked through: " + "; ".join(
             name + " [" + ", ".join(found) + "]" for name, found in leaked)
@@ -972,7 +990,7 @@ class TestClean:
 
         if not AUTH["suppressed"] and not SIGNS:
             text = json.dumps(_plain(err.spec), default=str)
-            assert CANARY["credential"] in text or \\
+            assert CANARY["credential"] in text or any(v in text for _id, v in RECORDS) or \\
                 _b64(CANARY["credential"] + ":" + CANARY["secret"]) in text, \\
                 "the raw spec should carry the credential when clean is off"
 

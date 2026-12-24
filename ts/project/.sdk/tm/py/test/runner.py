@@ -346,13 +346,31 @@ def slot_ids(scheme):
     return [id for _slot, id in sorted(slots.items(), key=lambda item: rank.get(item[0], -1))]
 
 
+def set_ids(found):
+    """A set's options, scheme by scheme; of a scheme that buys its token, the token."""
+    ids = []
+    for scheme in (found.get("scheme") if isinstance(found, dict) else None) or []:
+        each = [(scheme.get("slot") or {}).get("token")] \
+            if scheme.get("kind") in ("client", "refresh") else slot_ids(scheme)
+        for id in each:
+            if isinstance(id, str) and id not in ids:
+                ids.append(id)
+    return ids
+
+
+def _bound():
+    """The option ids the first set binds, a key or user slot before a secret."""
+    sets = _config().get("sets") or []
+    return set_ids(sets[0]) if sets else slot_ids((_config().get("schemes") or [None])[0])
+
+
 class _Names:
     """Each option by its id, and each active one by each path it was set at:
-    a former path several options list names the one the first scheme binds,
+    a former path several options list names the one the first set binds,
     else the first. Built on first use, as the config is."""
 
     def __init__(self):
-        bound = slot_ids((_config().get("schemes") or [None])[0])
+        bound = _bound()
         self.entries = [dict(entry, id=id) for id, entry in OPTION.items()]
         self.byname = {entry["id"]: entry for entry in self.entries}
         claimed = sorted(self.entries, key=lambda e: (0 if e["id"] in bound else 1, e["slot"]))
@@ -493,8 +511,8 @@ def walk(node, path):
 
 
 def credential(value, second=None, scheme=None):
-    """The options giving a scheme (the first by default) `value` and `second` by slot."""
-    ids = slot_ids((_config().get("schemes") or [None])[0] if scheme is None else scheme)
+    """The options giving a scheme (the first set's by default) `value` and `second` by slot."""
+    ids = _bound() if scheme is None else slot_ids(scheme)
     opts = {}
     for i, id in enumerate(ids[:2]):
         val = value if 0 == i else second
@@ -631,18 +649,31 @@ def extended_client(opts):
     return client
 
 
-def scheme_of(opts=None):
-    """The scheme a client of these options (at their paths) uses."""
+def set_of(opts=None):
+    """The set a client of these options (at their paths) uses. A set is
+    chosen by the values its schemes' slots hold too."""
     from projectname_sdk import ProjectNameSDK
 
     opts = {} if opts is None else opts
     scope = {}
-    for id in ("auth.active", "auth.scheme", "server.name", "base"):
+    slots = [id for found in _config().get("sets") or [] for s in found.get("scheme") or []
+             for id in (s.get("slot") or {}).values()]
+    for id in dict.fromkeys(["auth.active", "auth.scheme", "server.name", "base"] + slots):
         path = path_of(id)
         if _present(opts, path):
             place(scope, path, walk(opts, path))
     name = walk(ProjectNameSDK.test(None, scope).options, path_of("auth.scheme"))
-    return next((s for s in _config().get("schemes") or [] if name == s.get("name")), None)
+    return next((s for s in _config().get("sets") or [] if name == s.get("name")), None)
+
+
+def scheme_of(opts=None):
+    """The scheme of a set of one that a client of these options uses."""
+    found = set_of(opts)
+    schemes = (found or {}).get("scheme") or []
+    if 1 != len(schemes):
+        return None
+    return next((s for s in _config().get("schemes") or []
+                 if schemes[0].get("name") == s.get("name")), None)
 
 
 def _present(node, path):
@@ -655,7 +686,7 @@ def _present(node, path):
 
 def signs(opts=None):
     """Whether a client of these options would sign."""
-    return "hmac" == (scheme_of(opts) or {}).get("kind")
+    return any("hmac" == s.get("kind") for s in (set_of(opts) or {}).get("scheme") or [])
 
 
 # The kinds of scheme that place a credential, and those that send it as given.
@@ -664,31 +695,47 @@ RAW = ["apikey", "bearer"]
 
 
 def keyed(opts=None, kinds=None):
-    """A test of where the credential goes needs a scheme of one of `kinds`:
-    options whose client would use another are pinned to the first such scheme
-    placing it where the primary does, each credential at the option of its
-    slot; None where there is none."""
+    """A test of where the credential goes needs a scheme of one of `kinds`,
+    sent alone: options whose client would use another set, or that hold the
+    credential of another scheme only, are pinned to the first such scheme
+    placing it where the primary does, each credential at the option of the
+    same slot; None where there is none."""
     opts = {} if opts is None else opts
     kinds = PLACING if kinds is None else kinds
+    sets = _config().get("sets") or []
     schemes = _config().get("schemes") or []
-    chosen = scheme_of(opts)
-    if chosen is None or chosen.get("kind") in kinds:
+    found = set_of(opts)
+    if found is None:
         return opts
+    chosen = scheme_of(opts)
+    own = set_ids(found) if chosen is None else slot_ids(chosen)
+
+    def held(id):
+        value = walk(opts, OPTION[id]["path"])
+        return value is not None and "" != value
+
+    given = None
+    if not any(held(id) for id in own):
+        given = next((s for each in sets for s in each.get("scheme") or []
+                      if s.get("kind") in kinds and any(held(id) for id in slot_ids(s))), None)
+    if (chosen or {}).get("kind") in kinds and given is None:
+        return opts
+    alone = [s["scheme"][0].get("name") for s in sets if 1 == len(s.get("scheme") or [])]
 
     def where(s):
         return ((s or {}).get("auth") or {}).get("in") or "header"
 
-    scheme = next((s for s in schemes if s.get("kind") in kinds and where(s) == where(schemes[0])),
-                  None)
+    scheme = next((s for s in schemes if s.get("name") in alone and s.get("kind") in kinds
+                   and where(s) == where(schemes[0])), None)
     if scheme is None:
         return None
     out = _copy(opts)
-    frm = slot_ids(chosen)
+    frm = own if given is None else slot_ids(given)
     to = slot_ids(scheme)
     values = [_take(out, OPTION[id]["path"].split(".")) for id in frm]
     place(out, path_of("auth.scheme"), scheme.get("name"))
-    for i, (found, value) in enumerate(values):
-        if found and i < len(to):
+    for i, (present, value) in enumerate(values):
+        if present and i < len(to):
             place(out, OPTION[to[i]]["path"], value)
     return out
 

@@ -39,10 +39,11 @@ from projectname_sdk import ProjectNameSDK
 from projectname_sdk.config import shared_config
 from projectname_sdk.features import _has_feature
 from projectname_sdk.feature.secrets_feature import ProjectNameSecretsFeature
+from projectname_sdk.schema import OPTION
 
 from test.runner import (
-    at_home, at_path, credential as bound, extended_client, keyed, path_of, scheme_of, slot_ids,
-    walk, UNKEYED)
+    at_home, at_path, credential as bound, extended_client, keyed, path_of, place, scheme_of,
+    set_ids, slot_ids, walk, UNKEYED)
 
 
 ENVPREFIX = "PROJECTENV_TEST_SECRETS_"
@@ -216,7 +217,8 @@ def _redirect_sdk(o, exchange=None):
         "feature": {"secrets": {
             "active": True,
             "name": "refresh_token",
-            "exchange": dict({"active": True}, **(exchange or {})),
+            # Pinned, since a scheme holding `refresh` buys where its definition says.
+            "exchange": dict({"active": True, "url": o["base"] + "/auth/token"}, **(exchange or {})),
         }},
     })
 
@@ -250,8 +252,9 @@ class StubFetch:
     API by a script of statuses whose last repeats. Each call keeps a copy
     of its headers, since a retry rewrites them in place."""
 
-    def __init__(self, statuses=None, expires=None, tokenok=None):
+    def __init__(self, statuses=None, expires=None, tokenok=None, path="auth/token"):
         self.calls = []
+        self.path = "/" + path
         self.statuses = statuses or [200]
         self.tokens = ["ACCESS01", "ACCESS02", "ACCESS03"]
         self.issued = 0
@@ -265,7 +268,7 @@ class StubFetch:
         self.calls.append({"url": url, "headers": dict(fetchdef.get("headers") or {}),
                            "auth": placed(url, fetchdef.get("headers")),
                            "body": fetchdef.get("body"), "redirect": fetchdef.get("redirect")})
-        if url.endswith("/auth/token"):
+        if url.endswith(self.path):
             if self.tokenok is not None and self.tokenok <= self.issued:
                 return {"status": 500, "statusText": "X", "headers": {},
                         "json": lambda: {}, "body": ""}, None
@@ -282,10 +285,10 @@ class StubFetch:
                 "json": lambda: {"ok": status < 400}, "body": "{}"}, None
 
     def api(self):
-        return [c for c in self.calls if not c["url"].endswith("/auth/token")]
+        return [c for c in self.calls if not c["url"].endswith(self.path)]
 
     def token(self):
-        return [c for c in self.calls if c["url"].endswith("/auth/token")]
+        return [c for c in self.calls if c["url"].endswith(self.path)]
 
 
 @keying
@@ -393,7 +396,7 @@ class TestSecrets(unittest.TestCase):
 
         call = self._send(sdk, transport)
         self.assert_credential(call, "CUSTKEY01")
-        self.assertEqual([CREDID], asked)
+        self.assertEqual(slot_ids(SCHEME), asked)
 
     # --- miss vs error ---
 
@@ -441,6 +444,8 @@ class TestSecrets(unittest.TestCase):
         state = {"present": False, "calls": 0}
 
         def lookup(name):
+            if CREDID != name:
+                return None
             state["calls"] += 1
             return "LATEKEY01" if state["present"] else None
 
@@ -476,6 +481,8 @@ class TestSecrets(unittest.TestCase):
         state = {"calls": 0}
 
         def lookup(name):
+            if CREDID != name:
+                return None
             state["calls"] += 1
             return "STABLEKEY01"
 
@@ -563,13 +570,15 @@ class TestSecretsReviewPins(unittest.TestCase):
             # case, ordinary options, where the default transport must
             # carry the exchange. Only PreSpec runs, so no API call ever
             # leaves; the one HTTP request is the purchase.
+            base = "http://127.0.0.1:%d/api" % srv.server_port
             sdk = secrets_sdk({
-                "base": "http://127.0.0.1:%d/api" % srv.server_port,
+                "base": base,
                 "refresh": tricky,
                 "feature": {"secrets": {
                     "active": True,
                     "name": "refresh_token",
-                    "exchange": {"active": True},
+                    # Pinned, since a scheme holding `refresh` buys where its definition says.
+                    "exchange": {"active": True, "url": base + "/auth/token"},
                 }},
             })
 
@@ -913,7 +922,8 @@ class TestSecretsReviewPins(unittest.TestCase):
             "feature": {"secrets": {
                 "active": True,
                 "name": "refresh_token",
-                "exchange": {"active": True},
+                # Pinned, since a scheme holding `refresh` buys where its definition says.
+                "exchange": {"active": True, "url": "http://exchange.test/api/auth/token"},
             }},
         })
 
@@ -934,7 +944,7 @@ class TestSecretsReviewPins(unittest.TestCase):
         state = {"have": True}
 
         def lookup(name):
-            return "REVOCABLE01" if state["have"] else None
+            return "REVOCABLE01" if state["have"] and CREDID == name else None
 
         sdk, transport = self._pair({
             "feature": {"secrets": {
@@ -1305,3 +1315,256 @@ class TestSecretsRefusalReadsBare(unittest.TestCase):
         self.assertIsNone(stub.api()[0]["auth"],
                           "nothing resolved, yet a credential went out")
         TestSecretsRefusalReadsBare.seen["none"] += 1
+
+
+# The sets of schemes this SDK chooses between.
+SETS = shared_config().get("sets") or []
+
+
+def carried(fetchdef, scheme):
+    """What a request carries under one scheme of a set, where that scheme places it."""
+    auth = scheme.get("auth") or {}
+    where = auth.get("in") or "header"
+    name = str(auth.get("name") or "Authorization")
+    url = str((fetchdef or {}).get("url") or "")
+    headers = (fetchdef or {}).get("headers") or {}
+    found = []
+    if "query" == where:
+        query = url.partition("?")[2]
+        for pair in query.split("&") if "" != query else []:
+            key, _, val = pair.partition("=")
+            if name == urllib.parse.unquote(key):
+                found.append(urllib.parse.unquote(val))
+    elif "cookie" == where:
+        for piece in str(headers.get("cookie") or "").split(";"):
+            key, _, val = piece.strip().partition("=")
+            if name == key:
+                found.append(val)
+    elif name.lower() in headers:
+        found.append(str(headers[name.lower()]))
+    return ", ".join(found) if found else None
+
+
+def formed(scheme, value):
+    auth = scheme.get("auth") or {}
+    prefix = auth.get("prefix") if "header" == (auth.get("in") or "header") and \
+        isinstance(auth.get("prefix"), str) else ""
+    return value if "" == prefix else prefix + " " + value
+
+
+def env_of(id):
+    return ENVPREFIX + "_".join(id.split(".")).upper()
+
+
+def holding(entries):
+    opts = {}
+    for id, value in entries:
+        place(opts, OPTION[id]["path"], value)
+    return opts
+
+
+def exchange_path(exchange):
+    url = exchange.get("url")
+    return "auth/token" if url is None else urllib.parse.urlsplit(url).path.lstrip("/")
+
+
+@keying
+@placing
+class TestSecretsSets(unittest.TestCase):
+
+    seen = {"records": 0, "several": 0, "basic": 0, "signing": 0, "first": 0,
+            "refresh": 0, "credname": 0}
+
+    @classmethod
+    def tearDownClass(cls):
+        seen = cls.seen
+        print("secrets: sets asked the chain for %d record(s) of %d set(s) of several schemes, "
+              "%d Basic set(s) and %d signing set(s), and spent the caller's token first in "
+              "%d client set(s)" % (seen["records"], seen["several"], seen["basic"],
+                                    seen["signing"], seen["first"]))
+        print("secrets: refresh sets asked the chain for the refresh token by its own id in "
+              "%d set(s), and by the credential's name where that held none in %d" %
+              (seen["refresh"], seen["credname"]))
+
+    def test_each_record_of_a_set_of_several_schemes_is_asked_of_the_chain_by_its_own_id(self):
+        found = next((s for s in SETS if 1 < len(s["scheme"]) and
+                      all(x.get("kind") in ("apikey", "bearer") for x in s["scheme"])), None)
+        if found is None:
+            self.skipTest("no set of this SDK sends several schemes that each place a key")
+        ids = set_ids(found)
+        for i, id in enumerate(ids):
+            os.environ[env_of(id)] = "CHAINED0" + str(i)
+        try:
+            sdk = ProjectNameSDK.test(None, at_path(dict({"auth": {"scheme": found["name"]}},
+                                                         **envchain())))
+            fetchdef = sdk.prepare({"path": "/"})
+            for scheme in found["scheme"]:
+                id = slot_ids(scheme)[0]
+                self.assertEqual(formed(scheme, "CHAINED0" + str(ids.index(id))),
+                                 carried(fetchdef, scheme), scheme["name"])
+            TestSecretsSets.seen["records"] += len(ids)
+            TestSecretsSets.seen["several"] += 1
+        finally:
+            for id in ids:
+                os.environ.pop(env_of(id), None)
+
+    def test_feature_secrets_name_is_refused_where_the_chosen_set_asks_for_several_records(self):
+        found = next((s for s in SETS if 1 < len(s["scheme"])), None)
+        if found is None:
+            self.skipTest("every set of this SDK holds one scheme")
+        with self.assertRaises(Exception) as caught:
+            ProjectNameSDK.test(None, at_path(dict({"auth": {"scheme": found["name"]}},
+                                                   **envchain({"name": "zzname"}))))
+        self.assertEqual("secrets_name", getattr(caught.exception, "code", None),
+                         str(caught.exception))
+        self.assertIn("'" + found["name"] + "'", str(caught.exception))
+
+    def test_a_basic_set_asks_the_chain_for_its_user_and_its_password_by_their_ids(self):
+        found = next((s for s in SETS if 1 == len(s["scheme"]) and
+                      "basic" == s["scheme"][0].get("kind")), None)
+        if found is None:
+            self.skipTest("no set of this SDK sends HTTP Basic alone")
+        scheme = found["scheme"][0]
+        user, password = slot_ids(scheme)[:2]
+        os.environ[env_of(user)] = "CHAINUSER01"
+        os.environ[env_of(password)] = "CHAINPASS01"
+        try:
+            sdk = ProjectNameSDK.test(None, at_path(dict({"auth": {"scheme": found["name"]}},
+                                                         **envchain())))
+            fetchdef = sdk.prepare({"path": "/"})
+            self.assertEqual(
+                formed(scheme, base64.b64encode(b"CHAINUSER01:CHAINPASS01").decode("ascii")),
+                carried(fetchdef, scheme))
+            TestSecretsSets.seen["records"] += 2
+            TestSecretsSets.seen["basic"] += 1
+        finally:
+            os.environ.pop(env_of(user), None)
+            os.environ.pop(env_of(password), None)
+
+    def test_the_signer_asks_the_chain_for_its_key_by_each_records_id(self):
+        features = shared_config().get("feature") or {}
+        found = next((s for s in SETS if 1 == len(s["scheme"]) and
+                      "hmac" == s["scheme"][0].get("kind")), None)
+        if found is None or features.get("hmac") is None:
+            self.skipTest("no set of this SDK signs alone with the hmac feature generated")
+        scheme = found["scheme"][0]
+        id, secret = slot_ids(scheme)[:2]
+        header = str((scheme.get("hmac") or {}).get("header") or "authorization").lower()
+
+        def signed_by(opts):
+            sent = []
+
+            def fetch(url, fetchdef):
+                sent.append({str(k).lower(): v for k, v in (fetchdef.get("headers") or {}).items()})
+                return {"status": 200, "statusText": "OK",
+                        "headers": {"content-type": "application/json"},
+                        "json": lambda: {}, "body": "{}"}, None
+
+            feature = dict(opts.get("feature") or {}, hmac={"active": True})
+            if features.get("test") is not None:
+                feature["test"] = {"active": False}
+            sdk = ProjectNameSDK(at_path(dict(opts, **{
+                "test": {"active": True},
+                "base": "http://sign.test", "path": {"prefix": "", "suffix": ""},
+                "auth": {"scheme": found["name"]},
+                "system": {"fetch": fetch, "now": 1664932648, "nonce": "n0"},
+                "feature": feature,
+            })))
+            sdk.direct({"method": "GET", "path": "/thing"})
+            return sent[0].get(header) if sent else None
+
+        given = signed_by(holding([(id, "SIGNID01"), (secret, "SIGNSECRET01")]))
+        os.environ[env_of(id)] = "SIGNID01"
+        os.environ[env_of(secret)] = "SIGNSECRET01"
+        try:
+            chained = signed_by(envchain())
+            self.assertTrue(isinstance(given, str) and "" != given,
+                            "the signer signed nothing with its key given")
+            self.assertEqual(given, chained)
+            TestSecretsSets.seen["records"] += 2
+            TestSecretsSets.seen["signing"] += 1
+        finally:
+            os.environ.pop(env_of(id), None)
+            os.environ.pop(env_of(secret), None)
+
+    def test_a_client_scheme_spends_the_callers_token_first_then_buys_with_its_declared_exchange(self):
+        found = next((s for s in SETS if 1 == len(s["scheme"]) and
+                      "client" == s["scheme"][0].get("kind") and
+                      s["scheme"][0].get("exchange") is not None), None)
+        if found is None:
+            self.skipTest("no set of this SDK sends a client credentials scheme with a declared exchange")
+        scheme = found["scheme"][0]
+        exchange = scheme["exchange"]
+        stub = StubFetch([401, 200], path=exchange_path(exchange))
+        slot = scheme["slot"]
+        opts = {"base": "http://grant.test/api", "system": {"fetch": stub},
+                "auth": {"scheme": found["name"]}}
+        opts.update(holding([(slot["token"], "CALLER01"), (slot["id"], "CLIENT01"),
+                             (slot["secret"], "SECRET01")]))
+        opts["feature"] = {"secrets": {"active": True, "providers": [],
+                                       "exchange": {"active": True}}}
+        sdk = ProjectNameSDK(at_path(opts))
+
+        res = sdk.direct({"path": "/thing"})
+
+        self.assertTrue(res.get("ok"), repr(res.get("err") or res))
+        api = stub.api()
+        self.assertEqual(2, len(api), "expected the refused request and its retry")
+        self.assertEqual(formed(scheme, "CALLER01"), carried(api[0], scheme))
+        self.assertEqual(formed(scheme, "ACCESS01"), carried(api[1], scheme))
+        bought = stub.token()
+        self.assertEqual(1, len(bought), "expected one purchase, on the refusal")
+        if exchange.get("url") is not None:
+            self.assertEqual(exchange["url"], bought[0]["url"])
+        self.assertTrue(str(bought[0]["body"]).startswith("grant_type=client_credentials"),
+                        bought[0]["body"])
+        self.assertEqual("Basic " + base64.b64encode(b"CLIENT01:SECRET01").decode("ascii"),
+                         {str(k).lower(): v for k, v in bought[0]["headers"].items()}
+                         .get("authorization"))
+        TestSecretsSets.seen["first"] += 1
+
+    def test_a_refresh_scheme_asks_the_chain_for_its_refresh_token_by_that_records_id(self):
+        found = next((s for s in SETS if 1 == len(s["scheme"]) and
+                      "refresh" == s["scheme"][0].get("kind") and
+                      s["scheme"][0].get("exchange") is not None and
+                      isinstance((s["scheme"][0].get("slot") or {}).get("refresh"), str)), None)
+        if found is None:
+            self.skipTest("no set of this SDK sends a refresh scheme with a declared exchange")
+        scheme = found["scheme"][0]
+        exchange = scheme["exchange"]
+        path = exchange_path(exchange)
+        field = exchange["request"] if isinstance(exchange.get("request"), str) else "refresh_token"
+        refreshname = env_of(scheme["slot"]["refresh"])
+        tokenname = env_of(scheme["slot"]["token"])
+
+        def bought_with(stub):
+            opts = {"base": "http://grant.test/api", "system": {"fetch": stub},
+                    "auth": {"scheme": found["name"]}}
+            opts.update(holding([(scheme["slot"]["token"], "CALLER01")]))
+            opts.update(envchain({"exchange": {"active": True}}))
+            res = ProjectNameSDK(at_path(opts)).direct({"path": "/thing"})
+            self.assertTrue(res.get("ok"), repr(res.get("err") or res))
+            bought = stub.token()
+            self.assertEqual(1, len(bought), "expected one purchase, on the refusal")
+            return json.loads(str(bought[0]["body"]))[field]
+
+        os.environ[refreshname] = "CHAINREFRESH01"
+        os.environ[tokenname] = "WRONGREFRESH01"
+        try:
+            stub = StubFetch([401, 200], path=path)
+            self.assertEqual("CHAINREFRESH01", bought_with(stub))
+            api = stub.api()
+            self.assertEqual(2, len(api), "expected the refused request and its retry")
+            self.assertEqual(formed(scheme, "CALLER01"), carried(api[0], scheme))
+            self.assertEqual(formed(scheme, "ACCESS01"), carried(api[1], scheme))
+            TestSecretsSets.seen["refresh"] += 1
+
+            # Where the chain holds it under the credential's name alone, as 5.1.0
+            # asked for it, the exchange still finds it.
+            os.environ.pop(refreshname, None)
+            os.environ[tokenname] = "OLDREFRESH01"
+            self.assertEqual("OLDREFRESH01", bought_with(StubFetch([401, 200], path=path)))
+            TestSecretsSets.seen["credname"] += 1
+        finally:
+            os.environ.pop(refreshname, None)
+            os.environ.pop(tokenname, None)

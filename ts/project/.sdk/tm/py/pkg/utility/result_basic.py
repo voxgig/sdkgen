@@ -35,8 +35,9 @@ def result_basic_util(ctx: ProjectNameContext) -> ProjectNameResult | None:
 
 
 # A 401 or 403 to a request the auth step marked as sent without a
-# credential names the options the scheme takes that the client has not set,
-# or says auth is switched off. No mark, no hint.
+# credential names the options the set takes that the client has not set,
+# and the feature it needed that is off, or says auth is switched off. No
+# mark, no hint.
 def _credential_hint(ctx: ProjectNameContext, status: int) -> str:
     out = getattr(ctx, "out", None)
     mark = out.get("credential") if isinstance(out, dict) else None
@@ -44,12 +45,14 @@ def _credential_hint(ctx: ProjectNameContext, status: int) -> str:
     needs = mark.get("needs")
     needs = needs if isinstance(needs, list) else []
     unset = mark.get("unset")
-    unset = unset if isinstance(unset, list) else []
+    unset = [str(n) for n in unset] if isinstance(unset, list) else []
     if status not in (401, 403) or mark.get("sent") is not False or 0 == len(needs):
         return ""
     if mark.get("off") is True:
         return ": auth is switched off for this client"
-    if 0 == len(unset):
-        return ""
-    return ": the " + " and ".join(str(n) for n in unset) + (
-        " options are" if 1 < len(unset) else " option is") + " not set"
+    named = ", ".join(unset[:-1]) + " and " + unset[-1] if 2 < len(unset) else " and ".join(unset)
+    missing = ([] if 0 == len(unset) else
+               ["the " + named + (" options are" if 1 < len(unset) else " option is") + " not set"]) + \
+        (["the " + mark["feature"] + " feature is not active"]
+         if isinstance(mark.get("feature"), str) else [])
+    return "" if 0 == len(missing) else ": " + (", and " if 1 < len(unset) else " and ").join(missing)
