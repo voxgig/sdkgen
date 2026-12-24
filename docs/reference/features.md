@@ -1872,7 +1872,9 @@ exchange buys on a refusal, go where `prepareAuth` places a credential for
 the scheme the API declares: the header the scheme names, a parameter of the
 query, or a pair in the `cookie` header beside the request's other cookies.
 The request sent again after a refusal carries the new token there, and no
-longer the one refused.
+longer the one refused. A set whose every scheme signs has no place for a
+token, so with the exchange on, its client buys none, and the `hmac` feature
+signs each request.
 
 **Seam:** `PreSpec` (awaited), plus a transport wrapper installed only when
 `exchange.active`. Resolution is async and the auth header is built
