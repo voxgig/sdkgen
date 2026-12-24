@@ -1877,13 +1877,36 @@ typedef struct {
   int first;
   int refresh;
   int credname;
+  int given;
+  int scope;
+  int again;
 } SetsSeen;
+
+// The kinds of scheme that buy a token.
+static const char* const BUYING[] = { "client", "refresh", NULL };
 
 // The name a record is held under in an environment-keyed store. Malloc'd.
 static char* env_of(const char* id) {
   char* env = strdup(id);
   for (char* c = env; '\0' != *c; c++) *c = '.' == *c ? '_' : (char)toupper((unsigned char)*c);
   return env;
+}
+
+// Whether each record of a set has an environment name of its own.
+static bool env_apart(voxgig_value* set) {
+  const char* ids[CT_SET_IDS + 1];
+  size_t n = set_ids(set, ids);
+  bool apart = true;
+  for (size_t i = 0; apart && i < n; i++) {
+    char* one = env_of(ids[i]);
+    for (size_t j = i + 1; apart && j < n; j++) {
+      char* other = env_of(ids[j]);
+      apart = 0 != strcmp(one, other);
+      free(other);
+    }
+    free(one);
+  }
+  return apart;
 }
 
 // The feature's options: active, its chain a memory store holding each record
@@ -1994,8 +2017,9 @@ static bool keys_only(voxgig_value* set) {
 static void sets_several(SetsSeen* seen) {
   voxgig_value* set = NULL;
   voxgig_list* all = ct_sets();
+  // Records that meet as environment names are one variable there.
   for (size_t i = 0; NULL == set && NULL != all && i < all->len; i++) {
-    if (keys_only(all->items[i])) set = all->items[i];
+    if (keys_only(all->items[i]) && env_apart(all->items[i])) set = all->items[i];
   }
   if (NULL == set) {
     printf("SKIP [secrets]: no set of this SDK sends several schemes that each place a key\n");
@@ -2240,6 +2264,151 @@ static void sets_refresh(SetsSeen* seen) {
   seen->credname++;
 }
 
+// Each value given in code reaches its own scheme where records meet as
+// environment names.
+static void sets_given(SetsSeen* seen) {
+  voxgig_value* set = NULL;
+  voxgig_list* all = ct_sets();
+  for (size_t i = 0; NULL == set && NULL != all && i < all->len; i++) {
+    if (keys_only(all->items[i]) && !env_apart(all->items[i])) set = all->items[i];
+  }
+  if (NULL == set) {
+    printf("SKIP [secrets]: no set of this SDK sends two keys whose records meet as environment names\n");
+    return;
+  }
+  const char* ids[CT_SET_IDS + 1];
+  size_t n = set_ids(set, ids);
+  char held[CT_SET_IDS][16];
+  const char* values[CT_SET_IDS + 1];
+  for (size_t i = 0; i < n; i++) {
+    snprintf(held[i], sizeof(held[i]), "GIVEN0%zu", i);
+    values[i] = held[i];
+  }
+  values[n] = NULL;
+  Rec* r = rec_new();
+  PNError* err = NULL;
+  voxgig_value* fopts = cmap(2, "active", v_bool(true), "providers", v_list());
+  ProjectNameSDK* sdk = set_client(r, "http://api.test", set, holding(ids, values), fopts, &err);
+  CHECK(NULL != sdk, NULL != err ? err->msg : "sets: no client");
+  if (NULL == sdk || !sent_ok(sdk, "/")) return;
+  voxgig_list* schemes = ct_set_schemes(set);
+  for (size_t s = 0; s < schemes->len; s++) {
+    const char* each[7];
+    slot_ids(schemes->items[s], each);
+    size_t at = 0;
+    for (size_t i = 0; i < n; i++) {
+      if (NULL != each[0] && 0 == strcmp(ids[i], each[0])) at = i;
+    }
+    carried_is(r, api_call(r, 0), schemes->items[s], held[at], get_str(schemes->items[s], "name"));
+  }
+  seen->given += (int)n;
+}
+
+// One field of a form body, decoded. Malloc'd; NULL where the body has none.
+static char* form_value(const char* body, const char* key) {
+  if (NULL == body) return NULL;
+  size_t n = strlen(body);
+  char* query = (char*)malloc(n + 2);
+  query[0] = '?';
+  for (size_t i = 0; i <= n; i++) query[i + 1] = '+' == body[i] ? ' ' : body[i];
+  char* found = found_at(query, NULL, "query", key);
+  free(query);
+  return found;
+}
+
+// Each client scheme asks for its token with the scope its own exchange declares.
+static void sets_scope(SetsSeen* seen) {
+  voxgig_list* all = ct_sets();
+  int found = 0;
+  for (size_t i = 0; NULL != all && i < all->len; i++) {
+    voxgig_value* set = all->items[i];
+    voxgig_list* held = ct_set_schemes(set);
+    voxgig_value* scheme = NULL != held && 1 == held->len ? held->items[0] : NULL;
+    if (NULL == scheme || !v_str_eq(getp(scheme, "kind"), "client")) continue;
+    voxgig_value* exchange = getp(scheme, "exchange");
+    const char* declared = get_str(exchange, "scope");
+    if (NULL == declared || '\0' == declared[0]) continue;
+    found++;
+    voxgig_value* slot = getp(scheme, "slot");
+    char path[256];
+    Rec* r = rec_new();
+    r->tokenpath = token_path(exchange, path, sizeof(path));
+    const char* records[3] = { get_str(slot, "id"), get_str(slot, "secret"), NULL };
+    const char* values[3] = { "CLIENT01", "SECRET01", NULL };
+    voxgig_value* fopts = cmap(3, "active", v_bool(true), "providers", v_list(),
+      "exchange", cmap(1, "active", v_bool(true)));
+    PNError* err = NULL;
+    ProjectNameSDK* sdk = set_client(r, "http://grant.test/api", set, holding(records, values), fopts, &err);
+    CHECK(NULL != sdk, NULL != err ? err->msg : "sets: no client");
+    if (NULL == sdk || !sent_ok(sdk, "/thing")) continue;
+    CHECK_INT_EQ(r->token, 1, "sets: one purchase");
+    const char* body = get_str(call_fetchdef(r, token_call(r)), "body");
+    char* scope = form_value(body, "scope");
+    CHECK_STR_EQ(scope, declared, NULL == body ? "(no body)" : body);
+    free(scope);
+    seen->scope++;
+  }
+  if (0 == found) {
+    printf("SKIP [secrets]: no set of this SDK sends a client scheme whose exchange declares a scope\n");
+  }
+}
+
+// A set the chain resolves in part is asked again on the next request.
+static void sets_again(SetsSeen* seen) {
+  voxgig_list* all = ct_sets();
+  int found = 0;
+  for (size_t i = 0; NULL != all && i < all->len; i++) {
+    voxgig_value* set = all->items[i];
+    voxgig_list* held = ct_set_schemes(set);
+    voxgig_value* buyer = NULL;
+    voxgig_value* key = NULL;
+    bool buys = false;
+    for (size_t s = 0; NULL != held && 2 == held->len && s < held->len; s++) {
+      voxgig_value* scheme = held->items[s];
+      if (ct_kinded(scheme, BUYING)) {
+        buys = buys || exchanges(scheme);
+        if (NULL == buyer) buyer = scheme;
+      }
+      if (ct_kinded(scheme, RAW) && NULL == key) key = scheme;
+    }
+    if (!buys || NULL == key) continue;
+    found++;
+    const char* name = get_str(set, "name");
+    voxgig_value* slot = getp(buyer, "slot");
+    bool client = v_str_eq(getp(buyer, "kind"), "client");
+    const char* records[3] = {
+      client ? get_str(slot, "id") : get_str(slot, "refresh"), client ? get_str(slot, "secret") : NULL, NULL };
+    const char* values[3] = { client ? "CLIENT01" : "REFRESH01", client ? "SECRET01" : NULL, NULL };
+    // No environment here, as in the rest of this suite: a provider whose
+    // value changes between the requests stands in for it.
+    const char* each[7];
+    slot_ids(key, each);
+    Custom* late = custom_new(NULL, 0);
+    late->want = each[0];
+    char path[256];
+    Rec* r = rec_new();
+    r->tokenpath = token_path(getp(buyer, "exchange"), path, sizeof(path));
+    voxgig_value* fopts = cmap(3, "active", v_bool(true), "providers", clist(1, custom_spec(late, NULL)),
+      "exchange", cmap(1, "active", v_bool(true)));
+    PNError* err = NULL;
+    ProjectNameSDK* sdk = set_client(r, "http://grant.test/api", set, holding(records, values), fopts, &err);
+    CHECK(NULL != sdk, NULL != err ? err->msg : name);
+    if (NULL == sdk || !sent_ok(sdk, "/one")) continue;
+    late->value = "LATEKEY01";
+    if (!sent_ok(sdk, "/two")) continue;
+    CHECK_INT_EQ(r->api, 2, name);
+    char* first = carried(r, api_call(r, 0), key);
+    CHECK(NULL == first, NULL == first ? name : first);
+    free(first);
+    carried_is(r, api_call(r, 1), key, "LATEKEY01", name);
+    carried_is(r, api_call(r, 1), buyer, "ACCESS01", name);
+    seen->again++;
+  }
+  if (0 == found) {
+    printf("SKIP [secrets]: no set of this SDK sends a key beside a scheme that buys its token\n");
+  }
+}
+
 static void t_sets(void) {
   SetsSeen seen;
   memset(&seen, 0, sizeof(seen));
@@ -2249,12 +2418,18 @@ static void t_sets(void) {
   sets_signing(&seen);
   sets_client(&seen);
   sets_refresh(&seen);
+  sets_given(&seen);
+  sets_scope(&seen);
+  sets_again(&seen);
   printf("secrets: sets asked the chain for %d record(s) of %d set(s) of several schemes, %d Basic set(s) and "
          "%d signing set(s), and spent the caller's token first in %d client set(s)\n",
          seen.records, seen.several, seen.basic, seen.signing, seen.first);
   printf("secrets: refresh sets asked the chain for the refresh token by its own id in %d set(s), and by the "
          "credential's name where that held none in %d\n",
          seen.refresh, seen.credname);
+  printf("secrets: %d value(s) given in code reached their own scheme, %d token request(s) carried their "
+         "scheme's scope, and %d set(s) resolved in part were asked again\n",
+         seen.given, seen.scope, seen.again);
 }
 
 int main(void) {

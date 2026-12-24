@@ -227,7 +227,7 @@ std::vector<std::string> strings(const Value& val) {
 
 std::string joinOf(const std::vector<std::string>& parts, const std::string& sep) {
   std::string out;
-  for (const auto& part : parts) out += (out.empty() ? "" : sep) + part;
+  for (size_t i = 0; i < parts.size(); i++) out += (0 == i ? "" : sep) + parts[i];
   return out;
 }
 
@@ -380,12 +380,13 @@ Chosen authSet(const Value& config, const Value& given, const Value& opts, const
 }
 
 // The chosen set's exchange in the feature's options, where the model's hold
-// the primary's. A key an option of its own carries goes to that option's path.
+// the primary's. A key bound to an option of its own goes to that option.
 std::pair<Value, Value> setExchange(const Value& config, const Value& cfgopts, const Value& set) {
-  Value exchange = Value::undef();
+  Value scheme = Value::undef();
   for (const Value& s : listOf(getp(set, "scheme"))) {
-    if (!exchange.is_map() && getp(s, "exchange").is_map()) exchange = getp(s, "exchange");
+    if (!scheme.is_map() && getp(s, "exchange").is_map()) scheme = s;
   }
+  Value exchange = getp(scheme, "exchange");
   Value fopts = getp(getp(getp(config, "feature"), "secrets"), "options");
   if (!exchange.is_map() || !fopts.is_map()) return {config, cfgopts};
   std::string block = featurePath("secrets", "exchange");
@@ -393,7 +394,9 @@ std::pair<Value, Value> setExchange(const Value& config, const Value& cfgopts, c
   Value placed = cfgopts;
   bool copied = false;
   for (const auto& kv : *exchange.as_map()) {
-    std::string at = featurePath("secrets", "exchange." + kv.first);
+    Value bound = "scope" == kv.first ? getp(getp(scheme, "slot"), "scope") : Value::undef();
+    std::string at = bound.is_string() ? optionPath(bound.as_string()) :
+      featurePath("secrets", "exchange." + kv.first);
     if (block + "." + kv.first == at) {
       map_put(own, kv.first, Struct::clone(kv.second));
     } else {

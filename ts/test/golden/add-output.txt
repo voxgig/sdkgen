@@ -18,7 +18,7 @@ src/cmp/c/Language_c.ts 8967bd9e5ac9
 src/cmp/c/MainEntity_c.ts d6e780384b49
 src/cmp/c/Main_c.ts 103ac39ef3a9
 src/cmp/c/Package_c.ts e1fcd4b774ba
-src/cmp/c/PrepareAuth_c.ts 31f8c3ac0c7b
+src/cmp/c/PrepareAuth_c.ts 2c178890c43a
 src/cmp/c/ReadmeEntity_c.ts fb927aa53cfa
 src/cmp/c/ReadmeExamplesTest_c.ts 6243e4dfae2d
 src/cmp/c/ReadmeExplanation_c.ts 0f057bfd314d
@@ -69,7 +69,7 @@ tm/c/src/feature/base/.gitkeep e3b0c44298fc
 tm/c/src/feature/test/.gitkeep e3b0c44298fc
 tm/c/tests/codec_test.c a2628fe2cc41
 tm/c/tests/construction_test.c f0d52e05f72d
-tm/c/tests/ctest.h 231df53184f8
+tm/c/tests/ctest.h f2707f91d0b6
 tm/c/tests/feature_harness.h 9798df5837d3
 tm/c/tests/filecontent.h 9054e222270b
 tm/c/tests/filecontent_test.c a85140319d8e
@@ -103,7 +103,7 @@ tm/c/utility/jsonparse.c cffd3f2ac8b1
 tm/c/utility/make_context.c 615156796cbb
 tm/c/utility/make_error.c 6eb6430bf22a
 tm/c/utility/make_fetch_def.c 37f2725b8ec0
-tm/c/utility/make_options.c 194f7db68008
+tm/c/utility/make_options.c c4373a00f5bd
 tm/c/utility/make_point.c 954611a64580
 tm/c/utility/make_request.c 30553848dfb9
 tm/c/utility/make_response.c 5cb2535aec54
@@ -306,7 +306,7 @@ src/cmp/cpp/Language_cpp.ts a681403c00ef
 src/cmp/cpp/MainEntity_cpp.ts e419d3bb76ae
 src/cmp/cpp/Main_cpp.ts 961d39702327
 src/cmp/cpp/Package_cpp.ts e1fcd4b774ba
-src/cmp/cpp/PrepareAuth_cpp.ts 668044e2662e
+src/cmp/cpp/PrepareAuth_cpp.ts 27689698418d
 src/cmp/cpp/ReadmeEntity_cpp.ts 5b43e59b70a1
 src/cmp/cpp/ReadmeExamplesTest_cpp.ts 76378502fb3c
 src/cmp/cpp/ReadmeExplanation_cpp.ts 2be5cd038457
@@ -349,7 +349,7 @@ tm/cpp/src/feature/test/.gitkeep e3b0c44298fc
 tm/cpp/test/auth_credential.hpp 641c1fc7de45
 tm/cpp/test/codec_test.cpp 450e6a53955d
 tm/cpp/test/concurrency_test.cpp d8bf12788d47
-tm/cpp/test/construction_test.cpp 3be6f1dbe610
+tm/cpp/test/construction_test.cpp b961545ec146
 tm/cpp/test/custom_utility_test.cpp c3b95f676da0
 tm/cpp/test/exists_test.cpp 9e03ef43cc67
 tm/cpp/test/filecontent.hpp ae20441a10ee
@@ -365,7 +365,7 @@ tm/cpp/test/sdk-test-control.json acadc87764f6
 tm/cpp/test/server_variable_test.cpp 46b76d3ba135
 tm/cpp/test/shared_config_test.cpp cb50a762478b
 tm/cpp/test/struct_corpus_test.cpp 598d4eac49a4
-tm/cpp/test/testlib.hpp c8653c672015
+tm/cpp/test/testlib.hpp b61712f09df1
 tm/cpp/test/vendor/omni/json.hpp 73c93dec563e
 tm/cpp/test/vendor/omni/omni.hpp 032be93e3cc3
 tm/cpp/test/vendor/omni/util.hpp e92c4f4c4f16
@@ -395,7 +395,7 @@ tm/cpp/utility/make_error.cpp 4a8b5780ecb5
 tm/cpp/utility/make_error.hpp 8c70a7b0b3c6
 tm/cpp/utility/make_fetch_def.cpp 9a1c70f6dd53
 tm/cpp/utility/make_fetch_def.hpp a5773ef0a879
-tm/cpp/utility/make_options.cpp 4ecbe84b2e9c
+tm/cpp/utility/make_options.cpp 8c3c9825bf8d
 tm/cpp/utility/make_options.hpp 3ed89c1cf1c6
 tm/cpp/utility/make_point.cpp 240f200e7db5
 tm/cpp/utility/make_point.hpp 362c3580fed0
@@ -2046,7 +2046,7 @@ src/cmp/rust/Language_rust.ts 134f08b4c069
 src/cmp/rust/MainEntity_rust.ts cfab71599f0a
 src/cmp/rust/Main_rust.ts 5048f30cb006
 src/cmp/rust/Package_rust.ts 1a0e3430d99a
-src/cmp/rust/PrepareAuth_rust.ts 8b31cb85b871
+src/cmp/rust/PrepareAuth_rust.ts 72b78fbc9cef
 src/cmp/rust/ReadmeEntity_rust.ts 28cdf5e1befe
 src/cmp/rust/ReadmeExamplesTest_rust.ts eb1cfb7f1225
 src/cmp/rust/ReadmeExplanation_rust.ts 00734dc1959b
@@ -2100,7 +2100,7 @@ tm/rust/src/feature/base/.gitkeep e3b0c44298fc
 tm/rust/src/feature/test/.gitkeep e3b0c44298fc
 tm/rust/tests/client_lifetime_test.rs 108ba6f2cf2e
 tm/rust/tests/codec_test.rs b770fd43c4a9
-tm/rust/tests/common/mod.rs 33b6a837d084
+tm/rust/tests/common/mod.rs 430a8d8ed1fc
 tm/rust/tests/construction_test.rs 7fb0e350eca6
 tm/rust/tests/custom_utility_test.rs 4d8b6ad6db25
 tm/rust/tests/filecontent_test.rs d752c753e45d
@@ -2133,7 +2133,7 @@ tm/rust/utility/jsonparse.rs 17f7ee7b908a
 tm/rust/utility/make_context.rs 04f34b592c9c
 tm/rust/utility/make_error.rs ed9f553cc69c
 tm/rust/utility/make_fetch_def.rs f28484815042
-tm/rust/utility/make_options.rs 9dcd66e41a71
+tm/rust/utility/make_options.rs 7eec8400bbfe
 tm/rust/utility/make_point.rs 9840a9d74ead
 tm/rust/utility/make_request.rs 0419f2145e0a
 tm/rust/utility/make_response.rs 87ae886eda3b

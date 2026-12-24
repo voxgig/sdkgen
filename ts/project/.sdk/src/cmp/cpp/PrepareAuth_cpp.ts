@@ -363,7 +363,7 @@ SpecPtr prepareAuth(CtxPtr ctx) {
   for (const Value& scheme : schemes) each.push_back({scheme, true});
   for (const auto& item : each) {
     for (const auto& at : names(ctx, item.first, lone && item.second)) {
-      if (!contains(own, at.second)) place(spec, at.first, at.second, Value::undef());
+      if (!("header" == at.first && contains(own, at.second))) place(spec, at.first, at.second, Value::undef());
     }
   }
 

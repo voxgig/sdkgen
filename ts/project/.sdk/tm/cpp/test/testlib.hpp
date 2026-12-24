@@ -372,12 +372,18 @@ inline void placeAt(const sdk::Value& node, const std::string& path, const sdk::
   cur.as_map()->set(keys.back(), value);
 }
 
+inline std::string settingPath(const std::string& id) {
+  const sdk::OptionEntry* entry = sdk::util::OPTION(id);
+  if (nullptr == entry) return id;
+  return entry->home.empty() ? entry->path : entry->home;
+}
+
 // The options giving a scheme (the first set's where undef) value and second by slot.
 inline sdk::Value withCredential(const sdk::Value& opts, const char* value, const char* second = nullptr,
                                  const sdk::Value& scheme = sdk::Value::undef()) {
   std::vector<std::string> ids = scheme.is_map() ? slotIds(scheme) : bound();
-  if (nullptr != value && !ids.empty()) placeAt(opts, ids[0], sdk::Value(value));
-  if (nullptr != second && 1 < ids.size()) placeAt(opts, ids[1], sdk::Value(second));
+  if (nullptr != value && !ids.empty()) placeAt(opts, settingPath(ids[0]), sdk::Value(value));
+  if (nullptr != second && 1 < ids.size()) placeAt(opts, settingPath(ids[1]), sdk::Value(second));
   return opts;
 }
 

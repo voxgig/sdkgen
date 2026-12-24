@@ -635,18 +635,24 @@ fn named_set(sets: &[Value], name: &str, sdkname: &str) -> Result<Value, (&'stat
 }
 
 // The chosen set's exchange in the feature's options, where the model's hold
-// the primary's. A key an option of its own carries goes to that option's path.
+// the primary's. A key bound to an option of its own goes to that option.
 fn set_exchange(config: &Value, cfgopts: Value, set: &Value) -> (Value, Value) {
-    let exchange = list(set, "scheme").into_iter().map(|s| getp(&s, "exchange")).find(|x| matches!(x, Value::Map(_)));
+    let scheme = list(set, "scheme").into_iter().find(|s| matches!(getp(s, "exchange"), Value::Map(_)));
+    let exchange = scheme.as_ref().map(|s| getp(s, "exchange"));
     let fopts = getp(&getp(&getp(config, "feature"), "secrets"), "options");
     let (Some(Value::Map(exchange)), Value::Map(_)) = (exchange, &fopts) else {
         return (config.clone(), cfgopts);
     };
+    let slot = scheme.as_ref().map_or(Value::Noval, |s| getp(s, "slot"));
     let block = feature_path("secrets", "exchange");
     let own = Value::empty_map();
     let mut placed: Option<Value> = None;
     for (key, val) in exchange.borrow().iter() {
-        let at = feature_path("secrets", &format!("exchange.{}", key));
+        let bound = if "scope" == key { get_str(&slot, "scope") } else { None };
+        let at = match bound {
+            Some(bound) => path(&bound),
+            None => feature_path("secrets", &format!("exchange.{}", key)),
+        };
         if format!("{}.{}", block, key) == at {
             setp(&own, key, vs::clone(val));
         } else {

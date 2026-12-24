@@ -1191,7 +1191,7 @@ static Value naming(Value options, const std::string& set) {
 // set signs and this SDK carries it.
 static Value keysOf(const Value& set) {
   Value keys = vmap();
-  for (const std::string& id : sdktest::setIds(set)) sdktest::placeAt(keys, id, Value("v1"));
+  for (const std::string& id : sdktest::setIds(set)) sdktest::placeAt(keys, util::optionPath(id), Value("v1"));
   if (signing(set) && fh::fhHasFeature("hmac")) sdktest::placeAt(keys, "feature.hmac.active", Value(true));
   return keys;
 }
