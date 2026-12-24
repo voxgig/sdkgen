@@ -87,7 +87,7 @@ module ProjectNameUtilities
   # A set by its name, its schemes' names joined by + in any order, else the
   # set a declared scheme, or a kind only one scheme has, is sent alone in.
   def self.named_set(ctx, cleanctx, sets, name, sdkname)
-    key = ->(n) { n.to_s.split("+").sort.join("+") }
+    key = ->(n) { n.to_s.split("+", -1).sort.join("+") }
     found = sets.find { |set| key.(name) == key.(set["name"]) }
     return found unless found.nil?
 

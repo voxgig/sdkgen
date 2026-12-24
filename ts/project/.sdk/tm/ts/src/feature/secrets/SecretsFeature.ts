@@ -8,7 +8,7 @@ import {
 } from '../../utility/OptionUtility'
 import { cookieKeep } from '../../utility/PrepareHeadersUtility'
 import { escurl } from '../../utility/StructUtility'
-import { Sekreto, envkey } from './sekreto'
+import { Sekreto } from './sekreto'
 // The plugin DEFINITIONS the model selected for this feature, emitted by
 // Config generically from the catalogue's active `plugin.def` entries.
 // Upstream sekreto's contract since the registry was retired: a kind not
@@ -171,12 +171,12 @@ class SecretsFeature extends BaseFeature {
 
     const providers: any[] = []
 
-    const given: Record<string, string> = {}
+    const given: Record<string, string> = Object.create(null)
     const give = (name: string, value: any) => {
       if ('string' === typeof value && '' !== value) {
         this._register(value)
         if ('' !== name) {
-          given[envkey(name)] = value
+          given[name] = value
         }
       }
     }
@@ -216,7 +216,7 @@ class SecretsFeature extends BaseFeature {
     }
 
     if (0 < Object.keys(given).length) {
-      providers.push({ kind: 'memory', name: 'options', values: given })
+      providers.push({ lookup: (name: string) => given[name], describe: () => 'options' })
     }
 
     for (const p of ((fopts as any).providers || [])) {
@@ -322,7 +322,7 @@ class SecretsFeature extends BaseFeature {
     if (null != this._exchange && GRANT_CLIENT === this._exchange.grant) {
       this._clientid = await this._secret(this._clientnames[0])
       this._clientsecret = await this._secret(this._clientnames[1])
-      return this._hold()
+      return (await this._hold()) && hit
     }
 
     if (null == this._exchange) {
@@ -342,7 +342,7 @@ class SecretsFeature extends BaseFeature {
     // what gets to say whether it does.
     this._refresh = undefined === found ? undefined : String(found)
 
-    return this._hold()
+    return (await this._hold()) && hit
   }
 
 

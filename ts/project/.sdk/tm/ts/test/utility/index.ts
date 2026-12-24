@@ -152,9 +152,14 @@ function credential(value: any, second?: any, scheme?: any): any {
   const ids = null == scheme ? BOUND : slotIds(scheme)
   ids.forEach((id, i) => {
     const val = 0 === i ? value : 1 === i ? second : undefined
-    if (undefined !== val) { place(opts, id, val) }
+    if (undefined !== val) { place(opts, settingPath(id), val) }
   })
   return opts
+}
+
+function settingPath(id: string): string {
+  const entry: any = (OPTION as any)[id]
+  return entry?.home ?? entry?.path ?? id
 }
 
 

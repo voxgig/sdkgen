@@ -5500,6 +5500,52 @@ main: kit: config: auth: active: true
 
 const SET_REQUIRED = 'main: kit: config: auth: required: true\n'
 
+// A key of its own, keys bound to records that meet as environment names,
+// client schemes that each declare a scope, a key beside each kind that buys
+// its token, and a scheme whose name is another's with a `+` after it.
+const SET_BOUND = `
+main: kit: info: scheme: {
+  plain: { type: 'apiKey', in: 'query', name: 'key' }
+  one: { type: 'apiKey', in: 'header', name: 'X-One', prefix: '' }
+  two: { type: 'apiKey', in: 'header', name: 'X-Two', prefix: '' }
+  partner: {
+    type: 'oauth2', in: 'header', name: 'Authorization', prefix: 'Bearer'
+    exchange: {
+      grant: 'client_credentials', method: 'POST', response: 'access_token', scope: 'partner:read'
+      url: 'https://vault.example.com/oauth/partner'
+    }
+  }
+  vendor: {
+    type: 'oauth2', in: 'header', name: 'Authorization', prefix: 'Bearer'
+    exchange: {
+      grant: 'client_credentials', method: 'POST', response: 'access_token', scope: 'vendor:read'
+      url: 'https://vault.example.com/oauth/vendor'
+    }
+  }
+  renew: {
+    type: 'oauth2', in: 'header', name: 'Authorization', prefix: 'Bearer'
+    exchange: {
+      grant: 'refresh_token', method: 'POST', request: 'refresh_token', response: 'access_token'
+      url: 'https://vault.example.com/oauth/renew'
+    }
+  }
+  edge: { type: 'apiKey', in: 'header', name: 'X-Edge', prefix: '' }
+  'edge+': { type: 'apiKey', in: 'header', name: 'X-Edge-Plus', prefix: '' }
+}
+main: kit: info: requirement: [
+  [ 'plain' ], [ 'one', 'two' ], [ 'partner' ], [ 'vendor' ], [ 'one', 'vendor' ], [ 'one', 'renew' ],
+  [ 'edge' ], [ 'edge+' ]
+]
+main: kit: option: {
+  'key.one': { default: '', secret: true, group: 'credential', desc: 'The key sent as X-One.' }
+  key_one: { path: 'keyone', default: '', secret: true, group: 'credential', desc: 'The key sent as X-Two.' }
+}
+main: kit: config: auth: {
+  active: true
+  bind: { plain: { key: 'apikey' }, one: { key: 'key.one' }, two: { key: 'key_one' } }
+}
+`
+
 // Each model, and the lines its construction suite and, where it runs, its
 // secrets suite print once every case of the sets has run.
 const SET_MODELS: {
@@ -5590,6 +5636,16 @@ const SET_MODELS: {
     ],
     secrets: [
       /secrets: refresh sets asked the chain for the refresh token by its own id in 1 set\(s\), and by the credential's name where that held none in 1/,
+    ],
+  },
+  {
+    name: 'keys bound to records that meet as environment names, and two client schemes',
+    dir: 'bound',
+    extra: SET_BOUND,
+    features: ['test', 'secrets'],
+    construction: [],
+    secrets: [
+      /secrets: 2 value\(s\) given in code reached their own scheme, 2 token request\(s\) carried their scheme's scope, and 2 set\(s\) resolved in part were asked again/,
     ],
   },
 ]

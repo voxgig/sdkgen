@@ -211,6 +211,39 @@ const QUERY_CASES: AuthCase[] = [
 ]
 
 
+// PAIR: a set whose keys share one name, sent as a query parameter and as a
+// header. A call's own header of that name is kept, and the
+// parameter stays this step's to place or clear.
+const pairHeaders = { accept: 'application/json', key: 'OWN' }
+const pairStep = (options: any, query: Record<string, string>, own: boolean): AuthStep =>
+  ({ options, headers: { ...pairHeaders, ...(own ? {} : { key: 'H' }) }, query: { page: '2', ...query },
+    ...(own ? { reqmatch: { key: 'OWN' } } : {}) })
+
+const PAIR_CASES: AuthCase[] = [
+  {
+    name: 'a call header leaves a parameter of its name to this step',
+    headers: { ...pairHeaders },
+    query: { key: 'OLD', page: '2' },
+    point: { args: { header: [{ name: 'key' }] } },
+    steps: [
+      pairStep({ hkey: 'H' }, {}, true),
+      pairStep({ qkey: 'Q', hkey: 'H' }, { key: 'Q' }, true),
+      pairStep({ hkey: 'H' }, {}, true),
+      pairStep({ qkey: 'Q', hkey: 'H' }, { key: 'Q' }, false),
+    ],
+  },
+]
+
+const PAIR_MODEL = `
+main: kit: info: scheme: {
+  qkey: { type: 'apiKey', in: 'query', name: 'key', prefix: '' }
+  hkey: { type: 'apiKey', in: 'header', name: 'key', prefix: '' }
+}
+main: kit: info: requirement: [ [ 'qkey', 'hkey' ] ]
+main: kit: config: auth: active: true
+`
+
+
 const AUTH_MODELS: AuthModel[] = [
   {
     name: 'cookie',
@@ -231,6 +264,11 @@ const AUTH_MODELS: AuthModel[] = [
     name: 'session',
     extra: "main: kit: config: auth: { active: true, in: header, name: 'X-Session-ID', prefix: '' }",
     cases: SESSION_CASES,
+  },
+  {
+    name: 'pair',
+    extra: PAIR_MODEL,
+    cases: PAIR_CASES,
   },
 ]
 

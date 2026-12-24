@@ -1017,7 +1017,7 @@ src/cmp/js/Language_js.ts 3a5e80a6893c
 src/cmp/js/MainEntity_js.ts f00696d7bf80
 src/cmp/js/Main_js.ts c612326be525
 src/cmp/js/Package_js.ts e921fa4995c7
-src/cmp/js/PrepareAuth_js.ts 388c2b9301c0
+src/cmp/js/PrepareAuth_js.ts ae2e2c14f9a1
 src/cmp/js/ReadmeEntity_js.ts 88340ca8b9d8
 src/cmp/js/ReadmeExplanation_js.ts f7fd22a35f09
 src/cmp/js/ReadmeHowto_js.ts 1b21d12ec82c
@@ -1081,7 +1081,7 @@ tm/js/src/utility/GraphqlUtility.js b09988a208ce
 tm/js/src/utility/MakeContextUtility.js 85aaaf7549a1
 tm/js/src/utility/MakeErrorUtility.js 20fdebded025
 tm/js/src/utility/MakeFetchDefUtility.js 5407c9bbaad8
-tm/js/src/utility/MakeOptionsUtility.js 8495d5a736a4
+tm/js/src/utility/MakeOptionsUtility.js 4856699a8f85
 tm/js/src/utility/MakePointUtility.js 0a25458ea9be
 tm/js/src/utility/MakeRequestUtility.js 2d307907a1ff
 tm/js/src/utility/MakeResponseUtility.js 643560d88b96
@@ -1134,7 +1134,7 @@ tm/js/test/utility.js b5c8d83ad502
 tm/js/test/utility/Custom.test.js c64571cd29d9
 tm/js/test/utility/PrimaryUtility.test.js a6f0e37504aa
 tm/js/test/utility/StructUtility.test.js 5af8547cc9c4
-tm/js/test/utility/index.js 67c424ee1ca8
+tm/js/test/utility/index.js 9ab32cc12c77
 tm/js/test/vendor/omni/index.js 5a17f4edb719
 tm/js/test/vendor/omni/runner.js 1e7b75ee9bbb
 tm/js/test/vendor/omni/util.js 1bc77639bedf
@@ -1373,7 +1373,7 @@ tm/lua/utility/graphql.lua f3e3b77601c5
 tm/lua/utility/make_context.lua 453357de18e8
 tm/lua/utility/make_error.lua ee99c13d1324
 tm/lua/utility/make_fetch_def.lua 99a596297782
-tm/lua/utility/make_options.lua 41ec1a11725a
+tm/lua/utility/make_options.lua d087ac920085
 tm/lua/utility/make_point.lua 75c8b9374e5d
 tm/lua/utility/make_request.lua 6a5ecd7b5c1d
 tm/lua/utility/make_response.lua 3da76d967ae6
@@ -2003,7 +2003,7 @@ tm/rb/utility/graphql.rb 8a405ca79083
 tm/rb/utility/make_context.rb 9efb6a492727
 tm/rb/utility/make_error.rb c6355085dd54
 tm/rb/utility/make_fetch_def.rb 9caa59df6080
-tm/rb/utility/make_options.rb 0f29b6e08807
+tm/rb/utility/make_options.rb cccc843acf67
 tm/rb/utility/make_point.rb bd3def3d5be3
 tm/rb/utility/make_request.rb 36e6a0488bc5
 tm/rb/utility/make_response.rb 76b03558312e
@@ -2498,7 +2498,7 @@ src/cmp/ts/Language_ts.ts 447d4fcab641
 src/cmp/ts/MainEntity_ts.ts 98bad12cdf9e
 src/cmp/ts/Main_ts.ts 69bb60e6542f
 src/cmp/ts/Package_ts.ts a73d048b75ae
-src/cmp/ts/PrepareAuth_ts.ts 5713d654dc72
+src/cmp/ts/PrepareAuth_ts.ts 1be3fe662db0
 src/cmp/ts/ReadmeEntity_ts.ts 432d1da1e71f
 src/cmp/ts/ReadmeExampleTest_ts.ts 12829706c57a
 src/cmp/ts/ReadmeExamplesTest_ts.ts 4f99edcc5eb0
@@ -2565,7 +2565,7 @@ tm/ts/src/utility/GraphqlUtility.ts 21387434c5d4
 tm/ts/src/utility/MakeContextUtility.ts 67ca07cfaa14
 tm/ts/src/utility/MakeErrorUtility.ts d97cd55e7381
 tm/ts/src/utility/MakeFetchDefUtility.ts 41bb7c29ef81
-tm/ts/src/utility/MakeOptionsUtility.ts 7ad0085af5d7
+tm/ts/src/utility/MakeOptionsUtility.ts 2a679c43d765
 tm/ts/src/utility/MakePointUtility.ts c2d5eaa6b77e
 tm/ts/src/utility/MakeRequestUtility.ts 04b5e7e4bd1d
 tm/ts/src/utility/MakeResponseUtility.ts 0048e08c5db1
@@ -2620,7 +2620,7 @@ tm/ts/test/utility/Corpus.test.ts e7efaa88df0f
 tm/ts/test/utility/Custom.test.ts 393baf6dd541
 tm/ts/test/utility/PrimaryUtility.test.ts 6eb7de503e12
 tm/ts/test/utility/StructUtility.test.ts 63decac1f19d
-tm/ts/test/utility/index.ts 00a0be238b81
+tm/ts/test/utility/index.ts 61022378caf5
 tm/ts/test/vendor/omni/Runner.ts dde1d9809b3d
 tm/ts/test/vendor/omni/Util.ts fcee733e533a
 tm/ts/test/vendor/omni/index.ts 3f18929cc729

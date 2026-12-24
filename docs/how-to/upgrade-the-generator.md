@@ -5817,6 +5817,64 @@ them, reads what it read before. The generated config of an
 SDK carries `sets` beside `schemes`, and each server its `set` where it
 names one.
 
+## Upgrade to 5.4.1
+
+5.4.1 fixes six cases of the credential sets that 5.4.0 introduced, in every
+SDK target bundled with the generator. Each case needs an API that declares
+more than one scheme, or a project that binds a credential to an option of
+its own. [The safe path](#the-safe-path) is the whole upgrade.
+
+### Expect no credential from a set of two signing schemes
+
+The fact pass also drops a set that holds two schemes which each sign a
+request, since the `hmac` feature signs with one. 5.4.0 signed such a
+request with the first of the two alone. Generation warns of the set as
+`security-set-dropped`, as it does for the sets that
+[Expect no credential from a set the generator cannot send](#expect-no-credential-from-a-set-the-generator-cannot-send)
+describes, and where no set is left the SDK sends no credential.
+
+### Expect a call's own header to keep only that header
+
+Where a call passes a header of its own under a name that a scheme of the
+client's set sends as a header, 5.4.0 also left on the request a query
+parameter or a cookie of that name that a scheme of the API's first set, or
+of the client's set, sends. 5.4.1 keeps the call's header and removes the
+others, as 5.4.0 did for a call that passes no such header.
+
+### Expect each credential given in code under its own record
+
+The `secrets` feature asks for the credentials that a client is given in
+code before it asks its providers. 5.4.0 kept them under the names that an
+environment variable would take, so two records whose names differ only in
+`.` and `_` read one value. 5.4.1 keeps each under its record's own name.
+The records that the generator binds by default never met so; a project's
+own binding could.
+
+### Expect the declared scope in the chosen scheme's token request
+
+Where the client's set buys its token with a client credentials scheme
+whose scope has an option of its own, as a second such scheme's does, 5.4.0
+put the scope that the API declares at the `secrets` feature's
+`exchange.scope`, which that scheme does not read, and its token request
+went without a scope. 5.4.1 puts the declared scope at the scheme's own
+scope option, unless the caller set that option.
+
+### Expect a partial resolution to be asked again
+
+Where the client's set buys its token beside a credential that the
+providers supply, and the providers did not supply it, 5.4.0 kept the
+resolution while the feature's `cache` option was on, so the providers were
+not asked again. 5.4.1 keeps only a resolution that supplied every
+credential of the set, as 5.4.0 did for a set that buys no token.
+
+### Read the empty parts of a set's name in Ruby and Lua
+
+`auth.scheme` names a set by its schemes' names joined by `+`, in any
+order. Ruby dropped the empty parts at the end of such a name, and Lua
+dropped every empty part, so where a scheme's own name ends in `+`, the
+name of its set could choose another set. Every other target kept them
+already, and 5.4.1 keeps them in Ruby and Lua too.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

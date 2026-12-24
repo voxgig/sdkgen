@@ -380,7 +380,7 @@ end
 local function named_set(sets, name, refuse)
   local function key(n)
     local parts = {}
-    for part in string.gmatch(n, "[^+]+") do
+    for part in string.gmatch(n .. "+", "([^+]*)%+") do
       parts[#parts + 1] = part
     end
     table.sort(parts)
