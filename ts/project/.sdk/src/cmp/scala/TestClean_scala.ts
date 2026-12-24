@@ -629,7 +629,7 @@ object SdkCleanTestMain {
     // A name given at run time replaces the declared one: the match leaves
     // out whichever name prepareAuth placed. A set of several schemes takes
     // no name.
-    if (SdkTestSupport.setOf().forall(set => OptionUtility.setSchemes(set).size < 2)) {
+    if (OptionUtility.setSchemes(SdkTestSupport.setOf()).size < 2) {
       drive(makeSdk(SCENARIOS.head, sinks, null, auth = om("name" -> "zzcred")), target, null, sinks)
     }
 
