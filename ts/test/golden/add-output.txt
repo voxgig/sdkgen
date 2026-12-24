@@ -2247,7 +2247,7 @@ tm/scala/feature/ProxyFeature.scala 3e0ecaff7d19
 tm/scala/feature/RatelimitFeature.scala 98970f8a5feb
 tm/scala/feature/RbacFeature.scala 205d9053fb22
 tm/scala/feature/RetryFeature.scala 528fdbfa12c7
-tm/scala/feature/SecretsFeature.scala 4c89a86b10b4
+tm/scala/feature/SecretsFeature.scala ebe0444ea538
 tm/scala/feature/StreamingFeature.scala 7e5f982933ae
 tm/scala/feature/TelemetryFeature.scala 3d79542b9d77
 tm/scala/feature/TestFeature.scala 4e655f966258
@@ -2307,7 +2307,7 @@ tm/scala/sdktest/ServerVariableTest.scala 304a85ccb838
 tm/scala/sdktest/StructCorpus.scala c3748da821e3
 tm/scala/sdktest/feature/binary/BinaryTest.scala f87f4c0ac7f9
 tm/scala/sdktest/feature/hmac/HmacTestMain.scala 7fafd433a65f
-tm/scala/sdktest/feature/secrets/SecretsTestMain.scala 1a3dfc0fb2e0
+tm/scala/sdktest/feature/secrets/SecretsTestMain.scala 4bea800064a2
 tm/scala/sdktest/sdk-test-control.json acadc87764f6
 tm/scala/sdktest/vendor/omni/Json.scala 7ee999f86550
 tm/scala/sdktest/vendor/omni/Runner.scala a74768d64e08
