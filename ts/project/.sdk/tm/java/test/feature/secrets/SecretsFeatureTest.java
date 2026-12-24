@@ -1106,17 +1106,25 @@ public class SecretsFeatureTest {
 
     // Construction is where an unknown kind is REFUSED, so the Sekreto
     // being built at all IS the regression check. The memory store comes
-    // FIRST so sekreto's first-hit rule answers from it and the vault is
-    // never contacted - the kind has to be declarable, not reachable.
+    // FIRST and holds every record the set asks for, so sekreto's first-hit
+    // rule answers from it and the vault is never contacted - the kind has
+    // to be declarable, not reachable.
+    List<String> slots = RunnerSupport.slotIds(SCHEME);
+    List<String> ids = new ArrayList<>(List.of(CREDID));
+    ids.addAll(slots.subList(Math.min(1, slots.size()), slots.size()));
+    Map<String, Object> held = new LinkedHashMap<>();
+    for (int i = 0; i < ids.size(); i++) {
+      held.put(envOf(ids.get(i)), "VOCAB0" + (i + 1));
+    }
     Wire wire = new Wire();
     ProjectNameSDK client = liveClient(wire, secretsOpts(List.of(
-        map("kind", "memory", "values", map(CREDENV, "VOCAB01")),
+        map("kind", "memory", "values", held),
         map("kind", "hashicorp", "addr", "https://vault.test", "token", "x"))));
 
     Map<String, Object> res = client.direct(map("path", "/thing"));
     assertTrue(Boolean.TRUE.equals(res.get("ok")),
         "the chain naming a selected plugin kind must build: " + res.get("err"));
-    credentialIs(wire.api().get(0).auth, "VOCAB01");
+    credentialIs(wire.api().get(0).auth, "VOCAB01", 1 < ids.size() ? "VOCAB02" : "");
   }
 
   // ------------------------------------------------------------------
