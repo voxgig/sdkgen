@@ -834,6 +834,62 @@ class ConstructionTest < Minitest::Test
     puts "sets: refused auth.name and auth.prefix for #{several.length} set(s) of several schemes"
   end
 
+  # What one request carries under a scheme, where that scheme places it.
+  def carried(wire, scheme)
+    auth = scheme["auth"] || {}
+    where = auth["in"] || "header"
+    name = (auth["name"] || "Authorization").to_s
+    headers = wire["headers"] || {}
+    found = []
+    if "query" == where
+      found = URI.decode_www_form(URI.parse(wire["url"].to_s).query || "").select { |key, _| name == key }.map(&:last)
+    elsif "cookie" == where
+      headers["cookie"].to_s.split(";").each do |piece|
+        key, val = piece.strip.split("=", 2)
+        found << val.to_s if name == key
+      end
+    elsif headers.key?(name.downcase)
+      found << headers[name.downcase]
+    end
+    found.empty? ? nil : found.join(", ")
+  end
+
+  def formed(scheme, value)
+    auth = scheme["auth"] || {}
+    prefix = "header" == (auth["in"] || "header") && auth["prefix"].is_a?(String) ? auth["prefix"] : ""
+    prefix.empty? ? value : "#{prefix} #{value}"
+  end
+
+  # With no feature placing it, each scheme of a set of several sends its own
+  # options where the API declares it, whether the set is named or chosen by
+  # its values.
+  def test_construction_a_set_of_several_schemes_places_each_credential_where_its_scheme_declares_it
+    several = SETS.select do |s|
+      s["scheme"].length > 1 && s["scheme"].all? { |x| %w[apikey bearer basic].include?(x["kind"]) }
+    end
+    skip("this SDK declares no set of several schemes that each place a credential") if several.empty?
+    count = 0
+    several.each do |set|
+      own = set["scheme"].each_index.map { |i| ["ZZSET#{i}A", "ZZSET#{i}B"] }
+      keys = set["scheme"].each_with_index.map do |scheme, i|
+        RUNNER.credential(own[i][0], "basic" == scheme["kind"] ? own[i][1] : nil, scheme)
+      end.reduce({}, :merge)
+      ways = [keys.merge("auth" => { "scheme" => set["name"] })]
+      ways << keys if set["name"] == chosen(keys)
+      ways.each do |options|
+        wire = JSON.parse(sent(quietly(options)))
+        set["scheme"].each_with_index do |scheme, i|
+          value = "basic" == scheme["kind"] ? ["#{own[i][0]}:#{own[i][1]}"].pack("m0") : own[i][0]
+          assert_equal formed(scheme, value), carried(wire, scheme),
+            "#{set["name"]}: #{scheme["name"]}: #{JSON.generate(wire)}"
+          count += 1
+        end
+      end
+    end
+    puts "sets: placed #{count} credential(s) of #{several.length} set(s) of several schemes, " \
+      "each where its scheme declares it"
+  end
+
   # A set whose scheme needs a feature that is off, the signer or the secrets
   # feature that buys a token the caller does not hold, constructs where the
   # project does not require its credential, and an unauthorized answer names it.
