@@ -10546,6 +10546,7 @@ const CREDNAME_LANES: CredNameLane[] = [
         ran: new RegExp('primary prepareAuth: [1-9]\\d* case|' +
           '^(?=[\\s\\S]*\\b0\\/1 tests passed' + ZIG_ESC + ' \\(1 skipped\\))' +
           '(?=[\\s\\S]*^ {2}SKIP primary prepareAuth: ' + UNRAW_REASON + '$)', 'm'),
+        passed: /^ {2}primary prepareAuth: [1-9]\d* case\(s\)\r?$/m,
         public: /SKIP primary prepareAuth: this SDK's config declares no auth, so it places no credential/,
       },
       {
@@ -10573,6 +10574,7 @@ const CREDNAME_LANES: CredNameLane[] = [
         // A primary that encodes or signs the key a case sends as given skips, naming why, as ts's runner does.
         ran: new RegExp('^PRIMARY prepareAuth: CASES [1-9]\\d* |' +
           "^SKIP the prepareAuth corpus section, on this SDK's own credential: " + UNRAW_REASON + '$', 'm'),
+        passed: /^PRIMARY prepareAuth: CASES [1-9]\d* \(vendored omni\)\r?$/m,
         public: /^SKIP the prepareAuth corpus section, on this SDK's own credential: this SDK's config declares no auth, so it places no credential$/m,
       },
       {
