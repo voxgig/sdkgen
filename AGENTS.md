@@ -715,11 +715,12 @@ client with an option unset unless it is in test mode or its `secrets` or `stati
 meaning: each feature's `active` option where the option table puts it, the
 same entry that decides whether a feature a caller's `extend` supplies runs
 its `init`. Both place the credential after the auth step, `secrets` at the
-transport in seventeen targets and `station` in its transport wrap, and no
-feature or transport wrapper writes the mark: an attempt the `timeout`
-feature abandons keeps running with the caller's context, on another thread
-in nine targets, so a mark written there races what the caller reads
-(#655). `ts/test/credentialmark.test.ts` fails
+transport in seventeen targets and `station` in its transport wrap; under a
+scheme that signs station places nothing, and the README says only that
+such a client gets no ending. No feature or transport wrapper writes the
+mark: an attempt the `timeout` feature abandons keeps running with the
+caller's context, on another thread in nine targets, so a mark written
+there races what the caller reads (#655). `ts/test/credentialmark.test.ts` fails
 if one does. The mark records nothing that changes the request after the
 auth step: a credential a project's own hook adds, a caller-supplied transport,
 the paging follow under a query scheme, and a cross-origin redirect. A
