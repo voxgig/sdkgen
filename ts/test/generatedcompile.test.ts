@@ -11002,11 +11002,16 @@ main: kit: flow: BasicScanFlow: {
 // API declares none it is left out, saying why.
 const CLEAN_STREAMED = ['js', 'ts']
 
+// The targets whose sweep puts a canary in every other credential record.
+const CLEAN_RECORDS = ['js', 'ts']
+const CLEAN_RECORDS_LINE = /clean: (\d+) other credential record\(s\) carried a canary[^\n]*/
+
 // Two of the three also template the server URL on a variable the spec
 // gives no usable default, which the sweep's client must still be built with.
 const CLEAN_MODELS: {
   name: string, server: string, extra: string, features?: string[],
   mixed?: boolean, only?: (target: string) => boolean, dir?: string, unkeyed?: boolean,
+  records?: number,
 }[] = [
   {
     name: 'header',
@@ -11051,6 +11056,7 @@ main: kit: config: auth: { active: true, prefix: 'Bearer', in: 'header', name: '
     extra: PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n',
     features: [...CLEAN_FEATURES, 'hmac'],
     only: signs,
+    records: 2,
   },
   // The same API with the signer on for every client, the sweep's offline
   // ones included: the signer refuses a stream, which it would have to buffer.
@@ -11062,6 +11068,7 @@ main: kit: config: auth: { active: true, prefix: 'Bearer', in: 'header', name: '
     only: signs,
     dir: '-on',
     unkeyed: false,
+    records: 2,
   },
   {
     name: 'hmac',
@@ -11550,6 +11557,13 @@ describe('the canary sweep runs from a generated SDK', () => {
             strictEqual(out.includes(UNKEYED_REASON), auth.unkeyed, lane.target + ': the sweep ' +
               (auth.unkeyed ? 'did not say why it left the stream out' : 'left the stream out') +
               ':\n' + tail(out))
+          }
+          if (null != out && CLEAN_RECORDS.includes(lane.target)) {
+            const records = out.match(CLEAN_RECORDS_LINE)
+            ok(null != records, lane.target + ': the sweep did not report its record canaries:\n' +
+              tail(out))
+            strictEqual(Number(records![1]), auth.records ?? 0,
+              lane.target + ': other credential records with a canary:\n' + records![0])
           }
         })
     }

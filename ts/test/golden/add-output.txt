@@ -1031,7 +1031,7 @@ src/cmp/js/ReadmeTopQuick_js.ts 0e1f2fb2d1e8
 src/cmp/js/ReadmeTopTest_js.ts 4813b0f53c32
 src/cmp/js/Schema_js.ts 52476e326fbd
 src/cmp/js/SdkError_js.ts c3c526f2b624
-src/cmp/js/TestClean_js.ts 8450b84d65da
+src/cmp/js/TestClean_js.ts 5afe5fe14aef
 src/cmp/js/TestDefinition_js.ts 05356512934d
 src/cmp/js/TestDirect_js.ts 327cba0cde38
 src/cmp/js/TestEntity_js.ts 0dd8430cb9d6
@@ -2514,7 +2514,7 @@ src/cmp/ts/ReadmeTopQuick_ts.ts 2b1003f1af57
 src/cmp/ts/ReadmeTopTest_ts.ts d7f1b8f79b43
 src/cmp/ts/Schema_ts.ts 4e98a0fe4d69
 src/cmp/ts/SdkError_ts.ts 699cd45f2bf3
-src/cmp/ts/TestClean_ts.ts c228ed7a66a0
+src/cmp/ts/TestClean_ts.ts 749c5569b106
 src/cmp/ts/TestDefinition_ts.ts f4f9318061ae
 src/cmp/ts/TestDirect_ts.ts 45f2b1e4693d
 src/cmp/ts/TestEntity_ts.ts e4796f393ab1

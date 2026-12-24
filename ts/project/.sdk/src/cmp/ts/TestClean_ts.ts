@@ -73,7 +73,7 @@ const FILLED = Object.keys(OPTION).filter((id) =>
   undefined !== walk(credential(CANARY.credential, CANARY.secret), id))
 const RECORDS: [string, string][] = Object.keys(OPTION)
   .filter((id) => (OPTION as any)[id].active && (OPTION as any)[id].secret &&
-    'credential' === (OPTION as any)[id].group && !FILLED.includes(id))
+    !FILLED.includes(id))
   .map((id, i) => [id, 'CANARY-RECORD' + i + '-' + id.replace(/[^A-Za-z0-9]/g, '') + '-q7w3e1'])
 for (const [, v] of RECORDS) {
   FORMS.push(v, Buffer.from(v).toString('base64'), encodeURIComponent(v))
