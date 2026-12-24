@@ -21,14 +21,15 @@ object OptionUtility {
   object DERIVED {
     val featureorder: Slot = Slot(SIZE, null)
     val testmode: Slot = Slot(SIZE + 1, null)
-    val scheme: Slot = Slot(SIZE + 2, null)
+    val set: Slot = Slot(SIZE + 2, null)
     val allowmethod: Slot = Slot(SIZE + 3, options => allowSet(givenOption(options, OPTION.get("allow.method"))))
     val allowop: Slot = Slot(SIZE + 4, options => allowSet(givenOption(options, OPTION.get("allow.op"))))
   }
 
   // The slot of a scheme's kind that carries its credential. Basic's password
   // is its `pass` slot, and a signing key's secret its `secret` slot.
-  private val CREDENTIAL_SLOT = Map("apikey" -> "key", "bearer" -> "token", "basic" -> "user", "hmac" -> "id")
+  private val CREDENTIAL_SLOT = Map("apikey" -> "key", "bearer" -> "token", "basic" -> "user", "hmac" -> "id",
+    "client" -> "token", "refresh" -> "token")
 
   // Each feature's options by the key its source reads.
   private val FEATURE: JMap[String, JMap[String, OptionEntry]] = {
@@ -177,7 +178,7 @@ object OptionUtility {
 
   // Each option read once at its path, or its default where it is off, then the derived values.
   private[utility] def makeOptionTable(opts: JMap[String, Object], featureorder: JList[String],
-      testmode: Boolean, scheme: JMap[String, Object], allowmethod: JSet[String],
+      testmode: Boolean, set: JMap[String, Object], allowmethod: JSet[String],
       allowop: JSet[String]): Array[Object] = {
     val table = new Array[Object](SIZE + 5)
     for (entry <- ENTRIES) {
@@ -185,7 +186,7 @@ object OptionUtility {
     }
     table(DERIVED.featureorder.slot) = featureorder
     table(DERIVED.testmode.slot) = java.lang.Boolean.valueOf(testmode)
-    table(DERIVED.scheme.slot) = scheme
+    table(DERIVED.set.slot) = set
     table(DERIVED.allowmethod.slot) = allowmethod
     table(DERIVED.allowop.slot) = allowop
     table
@@ -263,25 +264,64 @@ object OptionUtility {
     }
   }
 
-  // The scheme the client authenticates with: none where auth is off, and the
-  // primary for a context built by hand.
-  def authScheme(ctx: Context): JMap[String, Object] =
+  // The client's set of schemes: none where auth is off, and the first for a
+  // context built by hand.
+  def authSet(ctx: Context): JMap[String, Object] =
     if (java.lang.Boolean.FALSE == option(ctx, OPTION.get("auth.active"))) null
-    else declaredScheme(ctx)
+    else declaredSet(ctx)
 
-  // The client's scheme whether or not auth is off: the primary where it is.
-  def declaredScheme(ctx: Context): JMap[String, Object] =
-    option(ctx, DERIVED.scheme) match {
-      case scheme: JMap[_, _] => scheme.asInstanceOf[JMap[String, Object]]
+  // The client's set whether or not auth is off: the first where it is.
+  def declaredSet(ctx: Context): JMap[String, Object] =
+    option(ctx, DERIVED.set) match {
+      case set: JMap[_, _] => set.asInstanceOf[JMap[String, Object]]
       case _ =>
-        (if (ctx == null || ctx.config == null) null else ctx.config.get("schemes")) match {
-          case schemes: JList[_] if !schemes.isEmpty => schemes.get(0) match {
+        (if (ctx == null || ctx.config == null) null else ctx.config.get("sets")) match {
+          case sets: JList[_] if !sets.isEmpty => sets.get(0) match {
             case first: JMap[_, _] => first.asInstanceOf[JMap[String, Object]]
             case _ => null
           }
           case _ => null
         }
     }
+
+  // A set's schemes.
+  def setSchemes(set: Object): List[JMap[String, Object]] = set match {
+    case m: JMap[_, _] => m.get("scheme") match {
+      case list: JList[_] => list.toArray.toList.collect {
+        case scheme: JMap[_, _] => scheme.asInstanceOf[JMap[String, Object]]
+      }
+      case _ => Nil
+    }
+    case _ => Nil
+  }
+
+  // A credential's value: what the secrets feature resolved for its record,
+  // else the option's.
+  def heldOption(ctx: Context, id: String): Object =
+    if (id == null) null
+    else {
+      val client = if (ctx == null) null else ctx.client
+      val held = if (client == null || client.secrets == null) null else client.secrets(id)
+      if (held != null && held.nonEmpty) held else option(ctx, OPTION.get(id))
+    }
+
+  // Unused here, kept for a project's own code: the set's first scheme, from
+  // the API's schemes.
+  def authScheme(ctx: Context): JMap[String, Object] =
+    if (java.lang.Boolean.FALSE == option(ctx, OPTION.get("auth.active"))) null
+    else declaredScheme(ctx)
+
+  def declaredScheme(ctx: Context): JMap[String, Object] = {
+    val first = setSchemes(declaredSet(ctx)).headOption.orNull
+    val named = (if (ctx == null || ctx.config == null) null else ctx.config.get("schemes")) match {
+      case schemes: JList[_] if first != null => schemes.toArray.collectFirst {
+        case scheme: JMap[_, _] if first.get("name") == scheme.get("name") =>
+          scheme.asInstanceOf[JMap[String, Object]]
+      }.orNull
+      case _ => null
+    }
+    if (named != null) named else first
+  }
 
   // The id of the option a slot of a scheme reads; the credential's slot by default.
   def slotId(scheme: JMap[String, Object], slot: String = null): String =

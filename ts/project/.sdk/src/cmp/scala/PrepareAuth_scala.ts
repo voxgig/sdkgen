@@ -1,4 +1,3 @@
-
 import {
   Content,
   File,
@@ -20,25 +19,23 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const { model } = props.ctx$
   const authFact = fact(model.main[KIT], 'auth')
 
-  const where = authFact.in
-
-  const resolved = authFact.name
-  const name = 'header' === where ? resolved.toLowerCase() : resolved
-
-  // A scheme the caller may choose instead of the primary needs its branch too.
-  const schemes = fact(model.main[KIT], 'schemes')
-  const basic = authFact.basic || schemes.some((s: any) => 'basic' === s.kind)
-  const signed = schemes.some((s: any) => 'hmac' === s.kind)
-
-  const prefix = authFact.prefix
-
-  const active = !authFact.suppressed
-
   const scalapackage = scalaPackage(model)
+
+  // Every scheme a set names is placed as its entry says, so each placement
+  // one of them uses needs its code. A project's auth alone is the primary's.
+  const placed = fact(model.main[KIT], 'schemes').filter((s: any) => 'hmac' !== s.kind)
+  const wheres = [...new Set([authFact.in, ...placed.map((s: any) => s.in)])]
+  const basic = (authFact.basic && 'header' === authFact.in) ||
+    placed.some((s: any) => 'basic' === s.kind && 'header' === s.in)
 
   Folder({ name: 'utility' }, () => {
     File({ name: 'PrepareAuth.' + target.ext }, () => {
-      Content(render({ scalapackage, active, where, name, prefix, basic, signed }))
+      Content(render({
+        scalapackage,
+        suppressed: authFact.suppressed,
+        wheres,
+        basic,
+      }))
     })
   })
 })
@@ -46,22 +43,22 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
 
 type AuthSpec = {
   scalapackage: string
-  active: boolean
-  where: string
-  name: string
-  prefix: string
+  suppressed: boolean
+  wheres: string[]
   basic: boolean
-  signed: boolean
 }
 
 
 function render(spec: AuthSpec): string {
-  const head = `package ${spec.scalapackage}.utility
+  const pkg = spec.scalapackage
+  const header = spec.wheres.includes('header')
+  const query = spec.wheres.includes('query')
+  const cookie = spec.wheres.includes('cookie')
 
-`
+  if (spec.suppressed) {
+    return `package ${pkg}.utility
 
-  if (!spec.active) {
-    return head + `import ${spec.scalapackage}.core.{Context, Spec}
+import ${pkg}.core.{Context, Spec}
 
 // This SDK is configured with authentication off, so there is no credential
 // to place. The object stays in the pipeline because Register binds
@@ -78,335 +75,230 @@ object PrepareAuth {
 `
   }
 
-  if ('query' === spec.where) return renderQuery(spec, head)
-  if ('cookie' === spec.where) return renderCookie(spec, head)
+  return `package ${pkg}.utility
 
-  return renderHeader(spec, head)
-}
-
-
-function renderHeader(spec: AuthSpec, head: string): string {
-  return head + `${spec.basic ? `import java.nio.charset.StandardCharsets
+` + (spec.basic ? `import java.nio.charset.StandardCharsets
 import java.util.Base64
+` : '') + `import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
 
-` : ''}import ${spec.scalapackage}.core.{Context, Spec}
-import ${spec.scalapackage}.utility.OptionUtility.{OPTION, authScheme, option, slotOption}
-import ${spec.scalapackage}.utility.struct.Struct
-
-// Places the credential as the \`${spec.name}\` request header.
-// GENERATED from the API's security scheme (main.kit.info.security:
-// in: header, name: ${spec.name}${spec.basic ? ', http basic' : ''}).
+import ${pkg}.core.{Context, Helpers, Spec}
+import ${pkg}.utility.OptionUtility.{OPTION, option}
+` + (header ? `import ${pkg}.utility.struct.Struct
+` : '') + `
 object PrepareAuth {
-  val CRED_NAME = "${scalastr(spec.name)}"
-${authName(true)}
-  def prepareAuth(ctx: Context): Spec = {
-    val spec = ctx.spec
-    if (spec == null) throw ctx.makeError("auth_no_spec", "Expected context spec property to be defined.")
+` + (cookie ? `  private val COOKIE_HEADER = "cookie"
 
-    val headers = spec.headers
+` : '') + `  private final case class Placement(where: String, declared: String, name: String, prefix: String)
 
-    // A call passing the credential header as an argument its operation
-    // declares sends that value, under the declared or the run-time name.
-    val named = Set(CRED_NAME.toLowerCase(java.util.Locale.ROOT), authName(ctx))
-    val own = scala.collection.mutable.ArrayBuffer[Object]()
-    Param.callArgs(ctx, "header").foreach { case (_, wire, v) =>
-      if (v != null && named.contains(wire.toLowerCase(java.util.Locale.ROOT))) own += v
-    }
-    // A call's own header of that name is the caller's credential too.
-    val call = if (ctx.ctrl == null) null else ctx.ctrl.headers
-    if (call != null) call.forEach((key, v) =>
-      if (v != null && named.contains(String.valueOf(key).toLowerCase(java.util.Locale.ROOT))) own += v)
-    if (own.nonEmpty) {
-      // A redirect to another origin drops what the registry knows.
-      if (ctx.utility != null && ctx.utility.cleanAdd != null) {
-        own.foreach(v => ctx.utility.cleanAdd(ctx, Struct.stringify(v)))
+  private final case class AuthName(where: String, name: String)
+
+  private def lower(s: String): String = s.toLowerCase(java.util.Locale.ROOT)
+
+  // Where a scheme sends its credential, and under what name. A set of one
+  // scheme takes the client's auth.name and auth.prefix options, beneath which
+  // make-options sets the scheme's own.
+  private def placement(ctx: Context, scheme: JMap[String, Object], lone: Boolean): Placement = {
+    val auth = if (scheme == null) null else Helpers.toMapAny(scheme.get("auth"))
+    val where = (if (auth == null) null else auth.get("in")) match { case s: String => s; case _ => "header" }
+    def fold(name: String): String = if ("header" == where) lower(name) else name
+    val declared = fold((if (auth == null) null else auth.get("name")) match { case s: String => s; case _ => "" })
+    val asked = if (lone) option(ctx, OPTION.get("auth.name")) else null
+    val prefix = if (lone) option(ctx, OPTION.get("auth.prefix")) else if (auth == null) null else auth.get("prefix")
+    Placement(where, declared, asked match { case s: String if s.nonEmpty => fold(s); case _ => declared },
+      prefix match { case s: String => s; case _ => "" })
+  }
+
+  // The names a scheme's credential may sit under: the declared one and the
+  // client's own; a signature's header, which the hmac feature writes.
+  private def authNames(ctx: Context, scheme: JMap[String, Object], lone: Boolean): List[AuthName] =
+    if (scheme != null && "hmac" == scheme.get("kind")) {
+      val hmac = Helpers.toMapAny(scheme.get("hmac"))
+      (if (hmac == null) null else hmac.get("header")) match {
+        case name: String if name.nonEmpty => List(AuthName("header", lower(name)))
+        case _ => Nil
       }
-      credentialMark(ctx, true)
-      return spec
-    }
-
-    // A client with auth switched off sends no credential.
-    if (java.lang.Boolean.FALSE == option(ctx, OPTION.get("auth.active"))) {
-      headers.remove(CRED_NAME)
-      credentialMark(ctx, false)
-      return spec
-    }
-
-    val scheme = authScheme(ctx)
-` + signedBlock(spec.signed, 'headers.remove(CRED_NAME)') + `
-    val name = authName(ctx)
-
-    // A credential left under the declared name would travel beside the renamed one.
-    if (name != CRED_NAME) {
-      headers.remove(CRED_NAME)
-    }
-
-    val cred = slotOption(ctx, scheme)
-${basicBlock(spec)}
-    val skip = cred == null || "" == cred
-
-    if (skip) {
-      headers.remove(name)
     } else {
-      var authPrefix = ""
-      option(ctx, OPTION.get("auth.prefix")) match { case s: String => authPrefix = s; case _ => }
-      val credVal = cred match { case s: String => s; case _ => "" }
-      // A raw credential (empty prefix, e.g. an apiKey scheme) must go in
-      // as-is; only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
-      if ("" == authPrefix) headers.put(name, credVal)
-      else headers.put(name, authPrefix + " " + credVal)
+      val at = placement(ctx, scheme, lone)
+      List(AuthName(at.where, at.declared), AuthName(at.where, at.name))
     }
 
-    credentialMark(ctx, !skip)
-    spec
-  }
-}
-`
-}
-
-
-// HTTP Basic is header-only by definition: the scheme is `Authorization:
-// Basic base64(user:pass)`. It cannot be expressed as a query parameter or
-// a cookie, so renderQuery and renderCookie never call this - and it is
-// emitted only when the model says the scheme IS basic, so an ordinary
-// bearer SDK carries no dead code and regenerates unchanged.
-function basicBlock(spec: AuthSpec): string {
-  if (!spec.basic) return ''
-
-  return `
-    // HTTP Basic joins the user and the password, base64-encoded. The password
-    // may be empty (RFC 7617): Lob, for one, documents the key as the user with
-    // a blank password (\`curl -u key:\`).
-    if (scheme != null && "basic" == scheme.get("kind")) {
-      val pass = slotOption(ctx, scheme, "pass")
-      val none = cred == null || "" == cred
-
-      if (none) {
-        headers.remove(name)
-      } else {
-        var basicPrefix = ""
-        option(ctx, OPTION.get("auth.prefix")) match { case s: String => basicPrefix = s; case _ => }
-        val b64 = Base64.getEncoder.encodeToString(
-          ((cred match { case s: String => s; case _ => "" }) + ":" +
-            (pass match { case s: String => s; case _ => "" })).getBytes(StandardCharsets.UTF_8))
-        // The joined, encoded pair is a wire form neither credential's own
-        // registration covers.
-        if (ctx.utility != null && ctx.utility.cleanAdd != null) ctx.utility.cleanAdd(ctx, b64)
-        if ("" == basicPrefix) headers.put(name, b64)
-        else headers.put(name, basicPrefix + " " + b64)
-      }
-
-      credentialMark(ctx, !none)
-      return spec
-    }
-`
-}
-
-
-function renderQuery(spec: AuthSpec, head: string): string {
-  return head + `import ${spec.scalapackage}.core.{Context, Spec}
-import ${spec.scalapackage}.utility.OptionUtility.{OPTION, authScheme, option, slotOption}
-import ${spec.scalapackage}.utility.struct.Struct
-
-// Places the credential as the \`${spec.name}\` query parameter.
-// GENERATED from the API's security scheme (main.kit.info.security:
-// in: query, name: ${spec.name}).
-object PrepareAuth {
-  val CRED_NAME = "${scalastr(spec.name)}"
-${authName(false)}
-  def prepareAuth(ctx: Context): Spec = {
-    val spec = ctx.spec
-    if (spec == null) throw ctx.makeError("auth_no_spec", "Expected context spec property to be defined.")
-
-    val query = spec.query
-
-    // A client with auth switched off sends no credential.
-    if (java.lang.Boolean.FALSE == option(ctx, OPTION.get("auth.active"))) {
-      query.remove(CRED_NAME)
-      credentialMark(ctx, false)
-      return spec
-    }
-
-    val scheme = authScheme(ctx)
-` + signedBlock(spec.signed, 'query.remove(CRED_NAME)') + `
-    val name = authName(ctx)
-
-    // A credential left under the declared name would travel beside the renamed one.
-    if (name != CRED_NAME) {
-      query.remove(CRED_NAME)
-    }
-
-    val cred = slotOption(ctx, scheme)
-
-    val skip = cred == null || "" == cred
-
-    if (skip) {
-      query.remove(name)
-    } else {
-      val credVal = cred match { case s: String => s; case _ => "" }
-      // NO PREFIX IN A QUERY STRING. \`?${spec.name}=Bearer%20abc\` is not a
-      // thing any API reads: the prefix is a header convention, so the
-      // options auth.prefix is dropped here deliberately rather than
-      // silently concatenated.
-      query.put(name, credVal)
-    }
-
-    credentialMark(ctx, !skip)
-    spec
-  }
-}
-`
-}
-
-
-function renderCookie(spec: AuthSpec, head: string): string {
-  return head + `import java.util.{Map => JMap}
-
-import ${spec.scalapackage}.core.{Context, Spec}
-import ${spec.scalapackage}.utility.OptionUtility.{OPTION, authScheme, option, slotOption}
-import ${spec.scalapackage}.utility.struct.Struct
-
-// Places the credential as the \`${spec.name}\` cookie.
-// GENERATED from the API's security scheme (main.kit.info.security:
-// in: cookie, name: ${spec.name}).
-object PrepareAuth {
-  val COOKIE_HEADER = "cookie"
-  val CRED_NAME = "${scalastr(spec.name)}"
-${authName(false)}
-  // The cookie header minus the named pair, every other cookie untouched.
-  private def without(headers: JMap[String, Object], name: String): String = {
-    val existing = headers.get(COOKIE_HEADER) match { case s: String => s; case _ => "" }
-    if ("" == existing) return ""
-
-    PrepareHeaders.cookieKeep(existing, Seq(name)).mkString("; ")
-  }
-
-  // Set (a value) or remove (null) the named pair, leaving the rest in place.
-  private def place(headers: JMap[String, Object], name: String, value: String): Unit = {
-    val rest = without(headers, name)
-
-    if (value == null) {
-      if ("" == rest) headers.remove(COOKIE_HEADER)
-      else headers.put(COOKIE_HEADER, rest)
+  // Sets the credential under a name, or with none removes it.
+  private def authPlace(spec: Spec, where: String, name: String, value: String): Unit = {
+` + (query ? `    if ("query" == where) {
+      if (value == null) spec.query.remove(name) else spec.query.put(name, value)
       return
     }
+` : '') + (cookie ? `    // A cookie has no header of its own: its pair sits in the cookie header.
+    // NO PREFIX IN A COOKIE: it carries a bare \`name=value\` pair.
+    if ("cookie" == where) {
+      val existing = spec.headers.get(COOKIE_HEADER) match { case s: String => s; case _ => "" }
+      val kept = (if ("" == existing) Nil else PrepareHeaders.cookieKeep(existing, Seq(name)).toList) ++
+        (if (value == null) Nil else List(name + "=" + value))
+      if (kept.isEmpty) spec.headers.remove(COOKIE_HEADER) else spec.headers.put(COOKIE_HEADER, kept.mkString("; "))
+      return
+    }
+` : '') + `    if (value == null) spec.headers.remove(name) else spec.headers.put(name, value)
+  }
 
-    val pair = name + "=" + value
-    if ("" == rest) headers.put(COOKIE_HEADER, pair)
-    else headers.put(COOKIE_HEADER, rest + "; " + pair)
+  // What a scheme sends, from the option of its record. Not the held value, as
+  // in ts: the secrets feature resolves at the transport, after this step, and
+  // places there what it holds.
+  private def schemeCredential(ctx: Context, scheme: JMap[String, Object]): String = {
+` + (spec.basic ? `    // HTTP Basic joins the user and the password, base64-encoded. The password
+    // may be empty (RFC 7617): Lob, for one, documents the key as the user with
+    // a blank password (\`curl -u key:\`).
+    if ("basic" == scheme.get("kind")) {
+      val user = OptionUtility.slotOption(ctx, scheme, "user") match { case s: String => s; case _ => "" }
+      if ("" == user) return null
+      val pass = OptionUtility.slotOption(ctx, scheme, "pass") match { case s: String => s; case _ => "" }
+      val b64 = Base64.getEncoder.encodeToString((user + ":" + pass).getBytes(StandardCharsets.UTF_8))
+      // The joined, encoded pair is a wire form neither credential's own
+      // registration covers.
+      if (ctx.utility != null && ctx.utility.cleanAdd != null) ctx.utility.cleanAdd(ctx, b64)
+      return b64
+    }
+` : '') + `    OptionUtility.slotOption(ctx, scheme) match { case s: String => s; case _ => null }
+  }
+` + (header ? `
+  // The header names of a set's schemes, declared and the client's own.
+  private def authHeaderNames(ctx: Context, schemes: List[JMap[String, Object]]): List[String] =
+    schemes.flatMap(s => authNames(ctx, s, 1 == schemes.size)).filter(_.where == "header").map(_.name)
+
+  // A call's own header under a scheme's name is the caller's credential: each
+  // is registered, since a redirect to another origin drops what the registry knows.
+  private def ownHeaders(ctx: Context, schemes: List[JMap[String, Object]]): List[String] = {
+    val named = authHeaderNames(ctx, schemes)
+    val own = scala.collection.mutable.ArrayBuffer[String]()
+    def keep(name: String, value: Object): Unit =
+      if (value != null && named.contains(name)) {
+        own += name
+        if (ctx.utility != null && ctx.utility.cleanAdd != null) ctx.utility.cleanAdd(ctx, Struct.stringify(value))
+      }
+    Param.callArgs(ctx, "header").foreach { case (_, wire, v) => keep(lower(wire), v) }
+    val call = if (ctx.ctrl == null) null else ctx.ctrl.headers
+    if (call != null) call.forEach((key, v) => keep(lower(String.valueOf(key)), v))
+    own.toList
+  }
+
+  // The header names the request carries before this step places a credential:
+  // a caller's header under a scheme's name in another case is not cleared, and
+  // goes out.
+  private def carriedHeaders(ctx: Context): List[String] =
+    if (ctx.spec == null || ctx.spec.headers == null) Nil
+    else ctx.spec.headers.keySet.toArray.toList.map(key => lower(String.valueOf(key)))
+` : '') + `
+  // Whether the set's credential went onto this request, kept on the call's
+  // context for the error a 401 or 403 becomes, with the feature it needed and
+  // lacked. A scheme this step did not place counts as sent where the caller's
+  // own header carries it, and with every one so carried there is no mark. None
+  // where the secrets or station feature places the credential, later and
+  // perhaps on another thread.
+  private def credentialMark(ctx: Context, set: JMap[String, Object], lacking: List[JMap[String, Object]],
+      carried: List[String], feature: String): Unit = {
+    if (ctx.out == null || OptionUtility.secretsActive(ctx)) return
+    val lone = 1 == OptionUtility.setSchemes(set).size
+    val missing = lacking.filter(scheme =>
+      !authNames(ctx, scheme, lone).exists(at => "header" == at.where && carried.contains(at.name)))
+    if (missing.isEmpty) {
+      if (lacking.isEmpty) {
+        val sent = new LinkedHashMap[String, Object]()
+        sent.put("sent", java.lang.Boolean.TRUE)
+        ctx.out.put("credential", sent)
+      }
+      return
+    }
+    val needs = (if (set == null) null else set.get("option")) match {
+      case l: JList[_] => l.toArray.toList.collect { case id: String => OptionUtility.path(id) }
+      case _ => Nil
+    }
+    val theirs = missing.flatMap(scheme => Helpers.toMapAny(scheme.get("slot")) match {
+      case null => Nil
+      case slot => slot.values.toArray.toList.collect { case id: String => OptionUtility.path(id) }
+    })
+    val mark = new LinkedHashMap[String, Object]()
+    mark.put("sent", java.lang.Boolean.FALSE)
+    mark.put("off", java.lang.Boolean.valueOf(java.lang.Boolean.FALSE == option(ctx, OPTION.get("auth.active"))))
+    val copy = new ArrayList[Object]()
+    needs.foreach(copy.add)
+    mark.put("needs", copy)
+    val unset = new ArrayList[Object]()
+    needs.filter(need => theirs.contains(need) && (OptionUtility.optionAt(ctx, need) match {
+      case value: String => value.isEmpty
+      case _ => true
+    })).foreach(unset.add)
+    mark.put("unset", unset)
+    if (feature != null) mark.put("feature", feature)
+    ctx.out.put("credential", mark)
   }
 
   def prepareAuth(ctx: Context): Spec = {
     val spec = ctx.spec
     if (spec == null) throw ctx.makeError("auth_no_spec", "Expected context spec property to be defined.")
 
-    val headers = spec.headers
+    val set = OptionUtility.declaredSet(ctx)
+    val schemes = OptionUtility.setSchemes(set)
+    val lone = 1 == schemes.size
+    val off = java.lang.Boolean.FALSE == option(ctx, OPTION.get("auth.active"))
+    val own: List[String] = ${header ? 'ownHeaders(ctx, schemes)' : 'Nil'}
 
-    // A client with auth switched off sends no credential.
-    if (java.lang.Boolean.FALSE == option(ctx, OPTION.get("auth.active"))) {
-      place(headers, CRED_NAME, null)
-      credentialMark(ctx, false)
-      return spec
+    // Every name the API's first set and this set send under is this step's,
+    // and what it does not send there goes: a credential left under one would
+    // travel beside the set's.
+    val first = OptionUtility.setSchemes((if (ctx.config == null) null else ctx.config.get("sets")) match {
+      case l: JList[_] if !l.isEmpty => l.get(0).asInstanceOf[Object]
+      case _ => null
+    })
+    for (scheme <- first ++ schemes; at <- authNames(ctx, scheme, lone && schemes.contains(scheme))) {
+      if (!own.contains(at.name)) authPlace(spec, at.where, at.name, null)
     }
 
-    val scheme = authScheme(ctx)
-` + signedBlock(spec.signed, 'place(headers, CRED_NAME, null)') + `
-    val name = authName(ctx)
+    val carried: List[String] = ${header ? 'carriedHeaders(ctx)' : 'Nil'}
+    // A call's own header under the scheme's name is its credential.
+    def ownCarries(scheme: JMap[String, Object]): Boolean =
+      authNames(ctx, scheme, lone).exists(at => "header" == at.where && own.contains(at.name))
 
-    // A credential left under the declared name would travel beside the renamed one.
-    if (name != CRED_NAME) {
-      place(headers, CRED_NAME, null)
+    // A client with auth switched off sends no credential, and is marked
+    // before its set is read.
+    var marked = off
+    val lacking = scala.collection.mutable.ArrayBuffer[JMap[String, Object]]()
+    if (off) lacking ++= schemes.filter(s => !ownCarries(s))
+    var feature: String = null
+    for (scheme <- if (off) Nil else schemes) {
+      if (ownCarries(scheme)) {
+        marked = true
+      }
+      // The hmac feature writes the signature on each attempt, after this step.
+      else if ("hmac" == scheme.get("kind")) {
+        if (java.lang.Boolean.TRUE != OptionUtility.featureOption(ctx, "hmac", "active")) {
+          marked = true
+          lacking += scheme
+          if (feature == null) feature = "hmac"
+        }
+      }
+      else {
+        marked = true
+        val at = placement(ctx, scheme, lone)
+        val cred = schemeCredential(ctx, scheme)
+        if (cred == null || "" == cred) {
+          lacking += scheme
+          // A token is bought by the secrets feature where the caller holds none.
+          if (feature == null && "secrets" == scheme.get("feature")) feature = "secrets"
+        }
+        else {
+          // A raw credential (empty prefix, e.g. an apiKey scheme) goes in
+          // as-is; only a non-empty prefix (Bearer/Basic/OAuth) is
+          // space-joined. A query or a cookie takes no prefix.
+          authPlace(spec, at.where, at.name,
+            if ("header" == at.where && "" != at.prefix) at.prefix + " " + cred else cred)
+        }
+      }
     }
 
-    val cred = slotOption(ctx, scheme)
-
-    val skip = cred == null || "" == cred
-
-    if (skip) {
-      place(headers, name, null)
-    } else {
-      val credVal = cred match { case s: String => s; case _ => "" }
-      // NO PREFIX IN A COOKIE either - a cookie carries a bare
-      // \`name=value\` pair, not a header's scheme-prefixed credential.
-      place(headers, name, credVal)
-    }
-
-    credentialMark(ctx, !skip)
+    if (marked) credentialMark(ctx, set, lacking.toList, carried, feature)
     spec
   }
 }
 `
-}
-
-
-// The client's `auth.name` option, when set, replaces the declared name; a
-// header name travels lower-cased.
-// A signing scheme's credential is the signature the hmac feature writes on
-// each attempt, so nothing is placed here.
-function signedBlock(signed: boolean, clear: string): string {
-  return !signed ? '' : `
-    // The hmac feature writes a signing scheme's credential on each attempt.
-    if (scheme != null && "hmac" == scheme.get("kind")) {
-      ${clear}
-      return spec
-    }
-`
-}
-
-
-function authName(header: boolean): string {
-  return `
-  // The client's auth.name option, when set, replaces the name the API declares.
-  private def authName(ctx: Context): String =
-    option(ctx, OPTION.get("auth.name")) match {
-      case s: String if "" != s => ${header ? 's.toLowerCase(java.util.Locale.ROOT)' : 's'}
-      case _ => CRED_NAME
-    }
-
-${!header ? '' : `  // A header the caller set under the scheme's name in another case is not
-  // cleared, and goes out.
-  private def ownSpelled(ctx: Context, headers: java.util.Map[String, Object]): Boolean = {
-    val declared = authName(ctx)
-    val named = Set(CRED_NAME.toLowerCase(java.util.Locale.ROOT), declared)
-    headers != null && headers.keySet.toArray.exists(key =>
-      named.contains(String.valueOf(key).toLowerCase(java.util.Locale.ROOT)))
-  }
-
-`}  // Whether a credential went onto this request under the scheme's name, kept on
-  // the call's context for the error a 401 or 403 becomes. None where the secrets
-  // or station feature places the credential, later and perhaps on another thread.
-  private def credentialMark(ctx: Context, sent: Boolean): Unit = {
-    if (ctx.out == null || OptionUtility.secretsActive(ctx)) return
-${!header ? '' : `    if (!sent && ctx.spec != null && ownSpelled(ctx, ctx.spec.headers)) return
-`}    val mark = new java.util.LinkedHashMap[String, Object]()
-    mark.put("sent", java.lang.Boolean.valueOf(sent))
-    if (!sent) {
-      val needs = Struct.getprop(authScheme(ctx), "needs") match {
-        case l: java.util.List[?] => l
-        case _ => if (ctx.config == null) null else ctx.config.get("needs") match {
-          case l: java.util.List[?] => l
-          case _ => null
-        }
-      }
-      val copy = new java.util.ArrayList[Object]()
-      if (needs != null) needs.toArray.foreach(one => copy.add(one))
-      val unset = new java.util.ArrayList[Object]()
-      copy.forEach(one => OptionUtility.optionAt(ctx, String.valueOf(one)) match {
-        case value: String if value.nonEmpty => ()
-        case _ => { unset.add(one); () }
-      })
-      mark.put("off", java.lang.Boolean.valueOf(java.lang.Boolean.FALSE == option(ctx, OPTION.get("auth.active"))))
-      mark.put("needs", copy)
-      mark.put("unset", unset)
-    }
-    ctx.out.put("credential", mark)
-  }
-`
-}
-
-
-function scalastr(s: string): string {
-  return String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"')
 }
 
 
