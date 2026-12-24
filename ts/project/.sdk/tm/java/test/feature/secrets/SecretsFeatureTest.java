@@ -2121,19 +2121,29 @@ public class SecretsFeatureTest {
       if (null != features.get("test")) {
         feature.put("test", map("active", false));
       }
-      directOk(setClient(wire, set, opts, map(
+      setClient(wire, set, opts, map(
           "test", map("active", true),
           "base", "http://sign.test",
           "path", map("prefix", "", "suffix", ""),
           "system", map("fetch", wire, "now", 1664932648L, "nonce", "n0"),
-          "feature", feature)));
+          "feature", feature)).direct(map("path", "/thing"));
+      if (wire.api().isEmpty()) {
+        return "";
+      }
       Object value = wire.api().get(0).headers.get(header);
       return value instanceof String ? (String) value : "";
     };
     String given = signedBy.apply(holding(new String[] {id, "SIGNID01"}, new String[] {secret, "SIGNSECRET01"}));
     String chained = signedBy.apply(chain(Map.of(id, "SIGNID01", secret, "SIGNSECRET01")));
+    // With the exchange on, the set has no scheme to place a bought token:
+    // it buys none, and its request goes out signed as before.
+    Map<String, Object> exchanging = holding(new String[] {id, "SIGNID01"}, new String[] {secret, "SIGNSECRET01"});
+    exchanging.put("refresh", "REFRESH01");
+    exchanging.put("feature", map("secrets", map("active", true, "exchange", map("active", true))));
+    String exchanged = signedBy.apply(exchanging);
     assertFalse("".equals(given), "the signer signed nothing with its key given");
     assertEquals(given, chained, "expected the chain's key to sign as the given key does");
+    assertEquals(given, exchanged, "with the exchange on, the signing set did not sign as without it");
     SEEN.records += 2;
     SEEN.signing++;
   }

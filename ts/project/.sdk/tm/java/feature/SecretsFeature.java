@@ -216,8 +216,9 @@ public class SecretsFeature extends BaseFeature {
         : this.lone && !named.isEmpty() ? named : refreshid;
     this.cache = FeatureOptions.foptBool(options, "cache", true);
 
+    // A set with no scheme to place a bought token buys none.
     Map<String, Object> xopts = FeatureOptions.foptMap(options, "exchange");
-    if (FeatureOptions.foptBool(xopts, "active", false)) {
+    if (null != target && FeatureOptions.foptBool(xopts, "active", false)) {
       SecretsExchange x = new SecretsExchange();
       x.grant = GRANT_CLIENT.equals(FeatureOptions.foptStr(xopts, "grant", ""))
           ? GRANT_CLIENT : "refresh_token";
