@@ -18,7 +18,7 @@ src/cmp/c/Language_c.ts 8967bd9e5ac9
 src/cmp/c/MainEntity_c.ts d6e780384b49
 src/cmp/c/Main_c.ts 103ac39ef3a9
 src/cmp/c/Package_c.ts e1fcd4b774ba
-src/cmp/c/PrepareAuth_c.ts 31f8c3ac0c7b
+src/cmp/c/PrepareAuth_c.ts 2c178890c43a
 src/cmp/c/ReadmeEntity_c.ts fb927aa53cfa
 src/cmp/c/ReadmeExamplesTest_c.ts 6243e4dfae2d
 src/cmp/c/ReadmeExplanation_c.ts 0f057bfd314d
@@ -69,7 +69,7 @@ tm/c/src/feature/base/.gitkeep e3b0c44298fc
 tm/c/src/feature/test/.gitkeep e3b0c44298fc
 tm/c/tests/codec_test.c a2628fe2cc41
 tm/c/tests/construction_test.c f0d52e05f72d
-tm/c/tests/ctest.h 231df53184f8
+tm/c/tests/ctest.h f2707f91d0b6
 tm/c/tests/feature_harness.h 9798df5837d3
 tm/c/tests/filecontent.h 9054e222270b
 tm/c/tests/filecontent_test.c a85140319d8e
@@ -103,7 +103,7 @@ tm/c/utility/jsonparse.c cffd3f2ac8b1
 tm/c/utility/make_context.c 615156796cbb
 tm/c/utility/make_error.c 6eb6430bf22a
 tm/c/utility/make_fetch_def.c 37f2725b8ec0
-tm/c/utility/make_options.c 194f7db68008
+tm/c/utility/make_options.c c4373a00f5bd
 tm/c/utility/make_point.c 954611a64580
 tm/c/utility/make_request.c 30553848dfb9
 tm/c/utility/make_response.c 5cb2535aec54

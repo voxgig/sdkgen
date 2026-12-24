@@ -7,8 +7,8 @@
 // credential given in code. This feature makes it ONE SOURCE among several
 // rather than the only one: when active, the credential is resolved through a
 // sekreto chain in which the explicit option (when set) is the FIRST
-// provider - a `memory` store named `options` - so an explicit value always
-// wins, by sekreto's own first-hit rule rather than by special-case logic.
+// provider - a store named `options` - so an explicit value always wins, by
+// sekreto's own first-hit rule rather than by special-case logic.
 //
 // MISS vs ERROR (sekreto's invariant): a provider MISS falls through - the
 // op proceeds, unauthenticated if nothing else supplies a credential. A
@@ -213,6 +213,20 @@ static sek_provider* custom_provider(sek_pool* pool, voxgig_value* fn) {
   d->fn = v_share(fn);
   d->pool = pool;
   return sek_provider_new(pool, custom_lookup, custom_describe, d);
+}
+
+// ---- the values given in code ----------------------------------------------
+
+static sek_err given_lookup(sek_provider* self, const char* name, char** out) {
+  sek_map* given = (sek_map*)self->data;
+  const char* found = sek_map_get(given, name);
+  *out = NULL == found ? NULL : sek_strdup(given->pool, found);
+  return NULL;
+}
+
+static const char* given_describe(sek_provider* self) {
+  (void)self;
+  return "options";
 }
 
 // ---- options map -> sek_spec ------------------------------------------------
@@ -867,7 +881,7 @@ static sek_err secrets_refuse(void* ctx, sek_pool* pool, const char* method, con
 // own cache is off with it); a FAILURE is never kept, so a transient vault
 // outage never poisons the client - the next request asks again. Answers
 // the provider's own message, or NULL.
-static const char* secrets_hold(SecretsFeature* f, Context* ctx);
+static const char* secrets_hold(SecretsFeature* f, Context* ctx, bool hit);
 
 // A value the chain resolved, held by the feature and registered.
 static void secrets_held(SecretsFeature* f, char** slot, const char* value) {
@@ -917,7 +931,7 @@ static const char* secrets_resolve(SecretsFeature* f, Context* ctx) {
     f->track.resolves++;
     secrets_held(f, &f->clientid, id);
     secrets_held(f, &f->clientsecret, secret);
-    return secrets_hold(f, ctx);
+    return secrets_hold(f, ctx, hit);
   }
 
   if (NULL == f->exchange) {
@@ -948,10 +962,10 @@ static const char* secrets_resolve(SecretsFeature* f, Context* ctx) {
   f->refresh = strdup(found ? found : "");
   if ('\0' != f->refresh[0]) clean_add_cfg(f->cleancfg, f->refresh);
 
-  return secrets_hold(f, ctx);
+  return secrets_hold(f, ctx, hit);
 }
 
-static const char* secrets_hold(SecretsFeature* f, Context* ctx) {
+static const char* secrets_hold(SecretsFeature* f, Context* ctx, bool hit) {
   if ('\0' == f->cred[0]) {
     // A starting access token supplied as the OPTION: read from the frozen
     // options map (no feature ever writes it).
@@ -961,13 +975,13 @@ static const char* secrets_hold(SecretsFeature* f, Context* ctx) {
   if ('\0' != f->cred[0]) {
     // Spend it: if it is stale the API answers with an expiry status and
     // the wrapper buys another, which is the same path expiry takes anyway.
-    f->resolved = true;
+    f->resolved = hit;
     return NULL;
   }
 
   const char* berr = secrets_buy(f, ctx);
   if (NULL != berr) return berr;
-  f->resolved = true;
+  f->resolved = hit;
   return NULL;
 }
 
@@ -1084,18 +1098,12 @@ static const char* secrets_name_of(SecretsFeature* f, const char* named, voxgig_
 
 // A value the caller set joins the first store under its name. Registered
 // even with no name to ask by, since it is a secret the SDK handles.
-static void secrets_give(SecretsFeature* f, sek_spec* seat, const char* name, const char* value) {
+static void secrets_give(SecretsFeature* f, sek_map** given, const char* name, const char* value) {
   if (NULL == value || '\0' == value[0]) return;
   clean_add_cfg(f->cleancfg, value);
   if (NULL == name || '\0' == name[0]) return;
-  char* key = NULL;
-  sek_err kerr = sek_envkey(f->pool, name, "", &key);
-  if (NULL != kerr) {
-    secrets_fail(f, kerr);
-    return;
-  }
-  if (NULL == seat->values) seat->values = sek_map_new(f->pool);
-  sek_map_set(seat->values, key, sek_own(f->pool, value));
+  if (NULL == *given) *given = sek_map_new(f->pool);
+  sek_map_set(*given, name, value);
 }
 
 // Init is sync by feature contract: build the chain, never look anything up
@@ -1197,8 +1205,7 @@ static void secrets_init(Feature* fb, Context* ctx, voxgig_value* options) {
   // record under the name the chain is asked for it by. Read DIRECTLY, not
   // through fopt_str, which answers its default for an empty string: an
   // explicitly EMPTY value means "defer to the chain".
-  sek_spec seat = sek_spec_new("memory");
-  seat.name = "options";
+  sek_map* given = NULL;
 
   // A scheme that buys its token is asked for that token alone, and with the
   // exchange on, the chain holds what buys it instead.
@@ -1227,7 +1234,7 @@ static void secrets_init(Feature* fb, Context* ctx, voxgig_value* options) {
       const char* name = secrets_name_of(f, named, scheme, id);
       f->ids[f->nnames] = id;
       f->names[f->nnames++] = name;
-      secrets_give(f, &seat, name, secrets_option(f, id));
+      secrets_give(f, &given, name, secrets_option(f, id));
       if (NULL != sends && 0 == strcmp(id, sends)) f->sends[f->nsends++] = id;
     }
   }
@@ -1240,9 +1247,9 @@ static void secrets_init(Feature* fb, Context* ctx, voxgig_value* options) {
     const char* secret = get_str(xslot, "secret");
     if (NULL != id) f->clientnames[0] = id;
     if (NULL != secret) f->clientnames[1] = secret;
-    secrets_give(f, &seat, f->clientnames[0],
+    secrets_give(f, &given, f->clientnames[0],
       NULL != id ? secrets_option(f, id) : get_str(xopts, "clientid"));
-    secrets_give(f, &seat, f->clientnames[1],
+    secrets_give(f, &given, f->clientnames[1],
       NULL != secret ? secrets_option(f, secret) : get_str(xopts, "clientsecret"));
     const char* scope = get_str(xslot, "scope");
     if (NULL != scope) {
@@ -1251,10 +1258,14 @@ static void secrets_init(Feature* fb, Context* ctx, voxgig_value* options) {
     }
   } else if (NULL != f->exchange) {
     const char* refresh = get_str(xslot, "refresh");
-    secrets_give(f, &seat, f->refreshname,
+    secrets_give(f, &given, f->refreshname,
       NULL != refresh ? secrets_option(f, refresh) : get_str(xopts, "refresh"));
   }
-  if (NULL != seat.values) SPEC_PUSH(seat);
+  if (NULL != given) {
+    sek_spec seat = sek_spec_new(NULL);
+    seat.provider = sek_provider_new(f->pool, given_lookup, given_describe, given);
+    SPEC_PUSH(seat);
+  }
 
   voxgig_value* providers = fopt_list(options, "providers");
   if (voxgig_is_list(providers)) {

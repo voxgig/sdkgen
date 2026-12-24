@@ -598,16 +598,20 @@ static bool mo_auth_set(voxgig_value* config, voxgig_value* given, voxgig_value*
 }
 
 /* The chosen set's exchange in the feature's options, where the model's hold
- * the primary's. A key an option of its own carries goes to that option's
- * path, in a copy of *cfgopts. Answers the config to read on: the one given
- * where the set has no exchange. */
+ * the primary's. A key bound to an option of its own goes to that option, in
+ * a copy of *cfgopts. Answers the config to read on: the one given where the
+ * set has no exchange. */
 static voxgig_value* mo_set_exchange(voxgig_value* config, voxgig_value** cfgopts,
     voxgig_value* set) {
   voxgig_value* exchange = NULL;
+  voxgig_value* scheme = NULL;
   voxgig_value* schemes = getp(set, "scheme");
   for (size_t i = 0; i < mo_len(schemes) && NULL == exchange; i++) {
     voxgig_value* x = getp(mo_item(schemes, i), "exchange");
-    if (v_is_map(x)) exchange = x;
+    if (v_is_map(x)) {
+      exchange = x;
+      scheme = mo_item(schemes, i);
+    }
   }
   voxgig_value* fopts = getpath3(config, "feature", "secrets", "options");
   if (NULL == exchange || !v_is_map(fopts)) return config;
@@ -618,10 +622,11 @@ static voxgig_value* mo_set_exchange(voxgig_value* config, voxgig_value** cfgopt
   voxgig_map* xm = voxgig_as_map(exchange);
   for (size_t i = 0; i < xm->len; i++) {
     const char* key = xm->entries[i].key;
+    const char* bound = 0 == strcmp("scope", key) ? get_str(getp(scheme, "slot"), "scope") : NULL;
     size_t klen = strlen("exchange.") + strlen(key) + 1;
     char* sub = (char*)malloc(klen);
     snprintf(sub, klen, "exchange.%s", key);
-    char* at = feature_path("secrets", sub);
+    char* at = NULL != bound ? strdup(option_path(bound)) : feature_path("secrets", sub);
     free(sub);
     if (0 == strncmp(at, block, blen) && '.' == at[blen] && 0 == strcmp(at + blen + 1, key)) {
       setp(own, key, voxgig_clone(xm->entries[i].value));
