@@ -5515,17 +5515,9 @@ const SET_MODELS: {
 // Why a set test of a secrets suite skips: this SDK has no such set.
 const SET_SKIP = /# SKIP (every set of this SDK holds one scheme|no set of this SDK [^\n]+)$/
 
-// The suites of the targets whose clients choose a set, as each runs them.
-const SET_SUITES: Record<string, { construction: string, secrets: string }> = {
-  ts: {
-    construction: Path.join('dist-test', 'construction.test.js'),
-    secrets: Path.join('dist-test', 'feature', 'secrets', 'Secrets.test.js'),
-  },
-  js: {
-    construction: Path.join('test', 'construction.test.js'),
-    secrets: Path.join('test', 'feature', 'secrets', 'Secrets.test.js'),
-  },
-}
+// The targets whose clients choose a set. Each runs the keyless construction
+// steps of its credential-name lane, and the suite of its secrets lane.
+const SET_TARGETS = ['ts', 'js']
 
 describe('a client chooses, refuses and marks by the set of schemes it sends', () => {
 
@@ -5539,28 +5531,48 @@ describe('a client chooses, refuses and marks by the set of schemes it sends', (
     if ('' !== tmp) removeTree(tmp)
   })
 
-  for (const target of Object.keys(SET_SUITES)) {
+  for (const target of SET_TARGETS) {
     for (const model of SET_MODELS) {
       test(target + ': the sets suites run, ' + model.name, async (t) => {
-        if ('ts' === target && !Fs.existsSync(TSC)) {
-          return t.skip('needs the local typescript (run `npm install`)')
-        }
+        // Read when the test runs: CREDNAME_LANES is declared further down.
+        const named = CREDNAME_LANES.find((lane) => target === lane.target)!
+        const secrets = SECRETS_SUITE_LANES.find((lane) => target === lane.target)!
+        const steps = named.steps.filter((step) => step.keyless || step.builds)
         const sdkroot = Path.join(tmp, target + '-' + model.dir)
         await generateTo(target, sdkroot, model.extra, model.features)
-        linkDeps(sdkroot)
-        if ('ts' === target) {
-          for (const tree of ['src', 'test']) {
-            const built = tsc(sdkroot, tree)
-            ok(built.ok, 'the generated ' + tree + ' does not compile:\n' + tail(built.out))
-          }
+
+        const cmds = steps.map((step) => step.cmd(sdkroot))
+        if (cmds.some((cmd) => null == cmd)) {
+          return t.skip('no usable ' + target + ' toolchain here (' + named.needs + ')')
         }
-        const suites: [string, RegExp[]][] = [[SET_SUITES[target].construction, model.construction]]
-        if (null != model.secrets) suites.push([SET_SUITES[target].secrets, model.secrets])
-        for (const [suite, lines] of suites) {
-          const ran = run(process.execPath, ['--test', '--test-reporter=tap', suite], sdkroot, nestedTestEnv())
-          ok(ran.ok, target + ': ' + suite + ' failed, ' + model.name + ':\n' + failureExcerpt(ran.out))
-          for (const line of lines) {
-            ok(line.test(ran.out), target + ': ' + suite + ' did not print ' + line + ':\n' + tail(ran.out))
+        const notready = null == named.prepare ? null : named.prepare(sdkroot)
+        if (null != notready) return t.skip(target + ': ' + notready)
+
+        let out = ''
+        for (const cmd of cmds) {
+          const ran = run(cmd!.bin, cmd!.args, sdkroot, cmd!.env)
+          if (ran.unlaunchable) {
+            return t.skip(target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+          }
+          const gap = unusable(ran.out)
+          if (null != gap && !ran.ok) {
+            return t.skip(target + ': toolchain present but not usable (' + gap + ')')
+          }
+          ok(ran.ok, target + ': the construction suite failed, ' + model.name + ':\n' +
+            failureExcerpt(ran.out))
+          out += ran.out
+        }
+        for (const line of model.construction) {
+          ok(line.test(out), target + ': the construction suite did not print ' + line + ':\n' +
+            tail(out))
+        }
+
+        if (null != model.secrets) {
+          const sout = secretsSuiteOut(t, secrets, sdkroot, model.name)
+          if (null == sout) return
+          for (const line of model.secrets) {
+            ok(line.test(sout), target + ': the secrets suite did not print ' + line + ':\n' +
+              tail(sout))
           }
         }
         removeTree(sdkroot)

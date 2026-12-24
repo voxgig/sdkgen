@@ -234,8 +234,7 @@ function prepareAuth(ctx: Context): Spec | Error {
   // Every name the API's first set and this set send under is this step's,
   // and what it does not send there goes: a credential left under one would
   // travel beside the set's.
-  const first = ctx.config?.sets?.[0]
-  for (const scheme of [...(first === set ? [] : first?.scheme ?? []), ...schemes]) {
+  for (const scheme of [...(ctx.config?.sets?.[0]?.scheme ?? []), ...schemes]) {
     for (const at of names(ctx, scheme, lone && schemes.includes(scheme))) {
       if (!own.includes(at.name)) {
         place(ctx, at.where, at.name, undefined)
