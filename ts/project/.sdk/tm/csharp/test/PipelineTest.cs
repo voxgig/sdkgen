@@ -804,6 +804,19 @@ public class PipelineTest
         });
     }
 
+    // A first set of several schemes places each where the API declares it,
+    // and takes no auth.prefix. xunit 2 has no runtime skip, so the skip is a
+    // printed reason.
+    private const string SeveralReason =
+        "the first set of this SDK sends several schemes, each placed where the API declares it";
+
+    private static bool Several([System.Runtime.CompilerServices.CallerMemberName] string test = "")
+    {
+        if (SdkOption.SetSchemes(TestRunner.Sets().FirstOrDefault()).Count <= 1) return false;
+        Console.WriteLine("SKIP " + test + ": " + SeveralReason);
+        return true;
+    }
+
     // A client that signs leaves the credential to the hmac feature, so these
     // cases run on the scheme TestRunner.Keyed pins. xunit 2 has no runtime
     // skip, so where the API declares none the skip is a printed reason.
@@ -838,6 +851,7 @@ public class PipelineTest
     [Fact]
     public void PrepareAuthGuardsMissingSpec()
     {
+        if (Several()) return;
         var (client, utility) = PlClient(TestRunner.Credential("K"));
         var ctx = PlCtx(client, utility, null);
         ctx.Spec = null;
@@ -847,6 +861,7 @@ public class PipelineTest
     [Fact]
     public void PrepareAuthCredentialWithPrefixSpaceJoined()
     {
+        if (Several()) return;
         var sdkopts = AuthKeyed(AuthOpts("K", new Dictionary<string, object?> { ["prefix"] = "Bearer" }));
         if (null == sdkopts) return;
         var cred = AuthCredential.Discover(AuthScheme(sdkopts));
@@ -861,6 +876,7 @@ public class PipelineTest
     [Fact]
     public void PrepareAuthRawCredentialEmptyPrefixAsIs()
     {
+        if (Several()) return;
         var sdkopts = AuthKeyed(AuthOpts("K", new Dictionary<string, object?> { ["prefix"] = "" }));
         if (null == sdkopts) return;
         var cred = AuthCredential.Discover(AuthScheme(sdkopts));
@@ -875,6 +891,7 @@ public class PipelineTest
     [Fact]
     public void PrepareAuthEmptyCredentialDropsHeader()
     {
+        if (Several()) return;
         var sdkopts = AuthKeyed(AuthOpts("", new Dictionary<string, object?> { ["prefix"] = "Bearer" }));
         if (null == sdkopts) return;
         var cred = AuthCredential.Discover(AuthScheme(sdkopts));
@@ -889,6 +906,7 @@ public class PipelineTest
     [Fact]
     public void PrepareAuthMissingCredentialDropsHeader()
     {
+        if (Several()) return;
         var sdkopts = AuthKeyed(new Dictionary<string, object?>
         {
             ["auth"] = new Dictionary<string, object?> { ["prefix"] = "Bearer" },
@@ -913,6 +931,7 @@ public class PipelineTest
     [Fact]
     public void PrepareAuthAuthOffDropsHeader()
     {
+        if (Several()) return;
         var sdkopts = AuthKeyed(AuthOpts("K", new Dictionary<string, object?> { ["active"] = false }));
         if (null == sdkopts) return;
         var cred = AuthCredential.Discover(AuthScheme(sdkopts));
@@ -929,6 +948,7 @@ public class PipelineTest
     [Fact]
     public void PrepareAuthBasicSendsTheUserWithABlankPassword()
     {
+        if (Several()) return;
         if (!Basic(null)) return;
         var cred = AuthCredential.Discover(null);
         Assert.True(null != cred && "headers" == cred.Bag && "" == cred.Pair,

@@ -234,18 +234,46 @@ public static partial class SdkUtility
             OptionPlace(opts, SdkOption.FeaturePath("test", "active"), true);
         }
 
+        // The chosen set's auth options and exchange sit beneath the caller's, as
+        // the primary's do. A set of several schemes places each where the API
+        // declares it.
+        var chosen = AuthSet(ctx, cleanctx, config, options, opts, cfgopts, sdkname);
+        var set = chosen?.Set;
+        if (null != set)
+        {
+            var schemes = SdkOption.SetSchemes(set);
+            var lone = 1 == schemes.Count ? schemes[0] : null;
+            var placed = null != lone ? null : SchemeAuthKeys.FirstOrDefault(key =>
+                OptionRead(options, "auth." + key) is not (null or ""));
+            if (null != placed)
+            {
+                throw (ProjectNameError)CleanUtil(cleanctx, new ProjectNameError("set_placement",
+                    sdkname + ": the auth set '" + StructUtils.GetProp(set, "name") + "' places each of its " +
+                    "schemes where the API declares it, so it takes no " + OptionPath("auth." + placed) +
+                    " option", ctx))!;
+            }
+            if (null == lone && null != StructUtils.GetPath(config, StructUtils.Jt("feature", "secrets")) &&
+                SdkOption.Walk(opts, SdkOption.FeaturePath("secrets", "name")) is string secretname &&
+                "" != secretname)
+            {
+                throw (ProjectNameError)CleanUtil(cleanctx, new ProjectNameError("secrets_name",
+                    sdkname + ": the auth set '" + StructUtils.GetProp(set, "name") + "' asks the secrets " +
+                    "feature for each of its credentials by its option's id, so it takes no " +
+                    SdkOption.FeaturePath("secrets", "name") + " option", ctx))!;
+            }
+            var loneauth = Helpers.ToMapAny(StructUtils.GetProp(lone, "auth"));
+            if (null == lone || null != loneauth)
+            {
+                cfgopts = OptionSchemeAuth(cfgopts, loneauth ?? new Dictionary<string, object?>());
+            }
+            (config, cfgopts) = SetExchange(config, cfgopts, set);
+        }
+
         var fdefaults = FeatureDefaults(StructUtils.GetProp(config, "feature"),
             StructUtils.GetProp(opts, "feature"));
         if (fdefaults != null)
         {
             opts["feature"] = fdefaults;
-        }
-
-        // The chosen scheme's auth options sit beneath the caller's, as the primary's do.
-        var scheme = AuthScheme(ctx, cleanctx, config, options, sdkname);
-        if (Helpers.ToMapAny(StructUtils.GetProp(scheme, "auth")) is { } authOfScheme)
-        {
-            cfgopts = OptionSchemeAuth(cfgopts, authOfScheme);
         }
 
         // A key naming a real utility member REPLACES it; anything else is
@@ -425,40 +453,37 @@ public static partial class SdkUtility
             }
         }
 
-        // Refused without the credential the scheme needs, unless auth is
-        // off, the client is in test mode, or the secrets or station feature supplies it
-        // later.
-        var missing = new List<string>();
-        if ((StructUtils.GetProp(scheme, "credential") ??
-            (config.TryGetValue("credential", out var credRaw) ? credRaw : null)) is IList credList)
-        {
-            foreach (var cred in credList)
-            {
-                if (cred is string credPath &&
-                    !(SdkOption.Walk(opts, credPath) is string cv && cv != ""))
-                {
-                    missing.Add(credPath);
-                }
-            }
-        }
+        // Where the project requires its credential, a client is refused without
+        // the chosen set's, unless auth is off, the client is in test mode, or the
+        // secrets or station feature supplies it later. With none chosen, every set
+        // is named.
+        var required = ConfigMaps(config, "sets").Where(s => StructUtils.GetProp(s, "credential") is IList
+            { Count: > 0 }).ToList();
+        var credential = null != set ? Ids(StructUtils.GetProp(set, "credential")).Select(OptionPath).ToList()
+            : Ids(config.GetValueOrDefault("credential"));
+        var missing = credential.Where(path => !(SdkOption.Walk(opts, path) is string cv && cv != "")).ToList();
         if (missing.Count > 0 && !authoff && !testmode && !SecretsActive(opts))
         {
             throw (ProjectNameError)CleanUtil(cleanctx, new ProjectNameError("auth_required",
-                sdkname + ": the API requires a credential: set the " + string.Join(" and ", missing) +
-                " option" + (missing.Count > 1 ? "s" : "") + ", or, for a client that calls only " +
-                "endpoints needing no credential, set " + OptionPath("auth.active") + " to false", ctx))!;
+                sdkname + ": the API requires a credential: " +
+                ("first" == chosen?.By && 1 < required.Count
+                    ? "set " + string.Join(", or ", required.Select(s => string.Join(" and ",
+                        Ids(StructUtils.GetProp(s, "credential")).Select(id => "`" + OptionPath(id) + "`"))))
+                    : "set the " + string.Join(" and ", missing) + " option" + (missing.Count > 1 ? "s" : "")) +
+                ", or, for a client that calls only endpoints needing no credential, set " +
+                OptionPath("auth.active") + " to false", ctx))!;
         }
 
-        if (scheme != null && !authoff)
+        if (null != set && !authoff)
         {
-            var schemeName = StructUtils.GetProp(scheme, "name") as string;
-            OptionPlace(opts, OptionPath("auth.scheme"), schemeName);
-            if ("hmac".Equals(StructUtils.GetProp(scheme, "kind")) && !testmode &&
+            OptionPlace(opts, OptionPath("auth.scheme"), StructUtils.GetProp(set, "name"));
+            var signs = SdkOption.SetSchemes(set).FirstOrDefault(s => "hmac".Equals(StructUtils.GetProp(s, "kind")));
+            if (StructUtils.GetProp(set, "credential") is IList { Count: > 0 } && null != signs && !testmode &&
                 OptionRead(opts, "feature.hmac.active") is not true)
             {
                 throw (ProjectNameError)CleanUtil(cleanctx, new ProjectNameError("hmac_inactive",
-                    sdkname + ": the auth scheme '" + schemeName + "' signs every request, and the " +
-                    "hmac feature that signs " + (generated.Contains("hmac")
+                    sdkname + ": the auth scheme '" + StructUtils.GetProp(signs, "name") + "' signs every request, " +
+                    "and the hmac feature that signs " + (generated.Contains("hmac")
                         ? "is not active: set " + SdkOption.FeaturePath("hmac", "active") + ", or"
                         : "is not in this SDK:") + " choose another scheme with " + OptionPath("auth.scheme"),
                     ctx))!;
@@ -506,7 +531,7 @@ public static partial class SdkUtility
 
         // Last, once the options are final: each is read here, once, by its path.
         ctx.Optable = SdkOption.MakeOptionTable(opts, featureorder, testmode,
-            null == scheme || authoff ? null : StructUtils.Clone(scheme),
+            null == set || authoff ? null : StructUtils.Clone(set),
             SdkOption.AllowSet(OptionRead(opts, "allow.method")), SdkOption.AllowSet(OptionRead(opts, "allow.op")));
 
         return opts;
@@ -604,66 +629,168 @@ public static partial class SdkUtility
         }
     }
 
-    // The caller's scheme, else the named server's, else the default server's
-    // where the caller gave no base, else the primary.
-    private static Dictionary<string, object?>? AuthScheme(Context ctx, Context cleanctx,
-        Dictionary<string, object?> config, Dictionary<string, object?> given, string sdkname)
+    // The set a client sends, and how it was chosen: by name, by the values its
+    // records hold, or as the first.
+    private sealed record ChosenSet(Dictionary<string, object?> Set, string By);
+
+    // The maps a config lists under a key.
+    private static List<Dictionary<string, object?>> ConfigMaps(object? config, string key) =>
+        (StructUtils.GetProp(config, key) as IList)?.Cast<object?>().Select(Helpers.ToMapAny)
+            .OfType<Dictionary<string, object?>>().ToList() ?? new List<Dictionary<string, object?>>();
+
+    // The option ids, or paths, a list holds.
+    private static List<string> Ids(object? list) =>
+        (list as IList)?.Cast<object?>().OfType<string>().ToList() ?? new List<string>();
+
+    // The caller's set, else the named server's, else the default server's
+    // where the caller gave no base; else the first set whose every scheme has
+    // what it sends with; else the first.
+    private static ChosenSet? AuthSet(Context ctx, Context cleanctx, Dictionary<string, object?> config,
+        Dictionary<string, object?> given, Dictionary<string, object?> opts, Dictionary<string, object?> cfgopts,
+        string sdkname)
     {
-        var schemes = (StructUtils.GetProp(config, "schemes") as IList)?.Cast<object?>()
-            .Select(Helpers.ToMapAny).OfType<Dictionary<string, object?>>().ToList()
-            ?? new List<Dictionary<string, object?>>();
-        if (OptionRead(given, "auth.active") is false || 0 == schemes.Count)
+        var sets = ConfigMaps(config, "sets");
+        if (OptionRead(given, "auth.active") is false || 0 == sets.Count)
         {
             return null;
         }
 
-        var servers = (StructUtils.GetProp(config, "servers") as IList)?.Cast<object?>()
-            .Select(Helpers.ToMapAny).OfType<Dictionary<string, object?>>().ToList()
-            ?? new List<Dictionary<string, object?>>();
-        var givenServer = OptionRead(given, "server.name");
+        var servers = ConfigMaps(config, "servers");
+        var named = OptionRead(given, "server.name");
         Dictionary<string, object?>? server =
-            givenServer is string gs ? servers.FirstOrDefault(s => gs.Equals(StructUtils.GetProp(s, "name"))) :
+            named is string gs ? servers.FirstOrDefault(s => gs.Equals(StructUtils.GetProp(s, "name"))) :
             !(OptionRead(given, "base") is string gb && "" != gb) ? servers.FirstOrDefault() : null;
         var asked = OptionRead(given, "auth.scheme");
-        var name = asked is string a && "" != a ? a : StructUtils.GetProp(server, "scheme") as string;
-        if (string.IsNullOrEmpty(name))
+        var name = asked is string a && "" != a ? a
+            : StructUtils.GetProp(server, "set") as string ?? StructUtils.GetProp(server, "scheme") as string;
+        if (!string.IsNullOrEmpty(name))
         {
-            return schemes[0];
+            return new ChosenSet(NamedSet(ctx, cleanctx, sets, name, sdkname), "name");
         }
 
-        // A declared name, else a kind exactly one scheme has.
-        var kinded = schemes.Where(s => name.Equals(StructUtils.GetProp(s, "kind"))).ToList();
-        var found = schemes.FirstOrDefault(s => name.Equals(StructUtils.GetProp(s, "name"))) ??
-            (1 == kinded.Count ? kinded[0] : null);
-        var names = schemes.Select(s => StructUtils.GetProp(s, "name") as string)
-            .Where(n => !string.IsNullOrEmpty(n)).ToList();
-        if (null == found && 1 < kinded.Count)
+        bool Value(object? id)
+        {
+            if (id is not string at)
+            {
+                return false;
+            }
+            var val = SdkOption.Walk(opts, OptionPath(at)) ?? SdkOption.Walk(cfgopts, OptionPath(at));
+            return val is string text && "" != text;
+        }
+        var met = sets.FirstOrDefault(s => SdkOption.SetSchemes(s).All(scheme => SchemeMet(scheme, Value)));
+        return null != met ? new ChosenSet(met, "met") : new ChosenSet(sets[0], "first");
+    }
+
+    // A scheme has what it sends with: every slot's credential, or for a kind
+    // that buys its token, the token or what buys one.
+    private static bool SchemeMet(Dictionary<string, object?> scheme, Func<object?, bool> value)
+    {
+        var slot = Helpers.ToMapAny(StructUtils.GetProp(scheme, "slot")) ?? new Dictionary<string, object?>();
+        var kind = StructUtils.GetProp(scheme, "kind") as string;
+        return "client" == kind
+            ? value(slot.GetValueOrDefault("token")) ||
+                (value(slot.GetValueOrDefault("id")) && value(slot.GetValueOrDefault("secret")))
+            : "refresh" == kind
+                ? value(slot.GetValueOrDefault("token")) || value(slot.GetValueOrDefault("refresh"))
+                : slot.Values.All(value);
+    }
+
+    // A set by its name, its schemes' names joined by + in any order, else the
+    // set a declared scheme, or a kind only one scheme has, is sent alone in.
+    private static Dictionary<string, object?> NamedSet(Context ctx, Context cleanctx,
+        List<Dictionary<string, object?>> sets, string name, string sdkname)
+    {
+        static string NameOf(object? node) => StructUtils.GetProp(node, "name") as string ?? "";
+        static string Key(string n) => string.Join("+", n.Split('+').OrderBy(part => part, StringComparer.Ordinal));
+        var found = sets.FirstOrDefault(s => Key(name) == Key(NameOf(s)));
+        if (null != found)
+        {
+            return found;
+        }
+
+        var schemes = sets.SelectMany(SdkOption.SetSchemes).ToList();
+        var kinded = schemes.Where(s => name.Equals(StructUtils.GetProp(s, "kind"))).Select(NameOf).Distinct()
+            .ToList();
+        var scheme = schemes.Any(s => name == NameOf(s)) ? name : 1 == kinded.Count ? kinded[0] : null;
+        List<string> Holding(List<string> names) => sets.Where(s => SdkOption.SetSchemes(s)
+            .Any(one => names.Contains(NameOf(one)))).Select(NameOf).ToList();
+
+        if (null != scheme)
+        {
+            var alone = sets.FirstOrDefault(s => SdkOption.SetSchemes(s) is { Count: 1 } only &&
+                scheme == NameOf(only[0]));
+            if (null != alone)
+            {
+                return alone;
+            }
+            var sending = Holding(new List<string> { scheme });
+            throw (ProjectNameError)CleanUtil(cleanctx, new ProjectNameError("scheme_unknown",
+                sdkname + ": no set sends the auth scheme '" + scheme + "' alone: name " +
+                (1 == sending.Count ? "the set " : "one of the sets ") +
+                string.Join(", ", sending.Select(n => "'" + n + "'")), ctx))!;
+        }
+
+        if (1 < kinded.Count)
         {
             throw (ProjectNameError)CleanUtil(cleanctx, new ProjectNameError("scheme_ambiguous",
                 sdkname + ": the API declares " + kinded.Count + " '" + name + "' schemes: name one of " +
-                string.Join(", ", kinded.Select(s => StructUtils.GetProp(s, "name"))), ctx))!;
-        }
-        if (null == found)
-        {
-            throw (ProjectNameError)CleanUtil(cleanctx, new ProjectNameError("scheme_unknown",
-                sdkname + ": no auth scheme is named '" + name + "': the API declares " +
-                (0 == names.Count ? "none" : string.Join(", ", names)), ctx))!;
+                string.Join(", ", Holding(kinded)), ctx))!;
         }
 
-        // PrepareAuth places a credential where the primary scheme does, and nowhere else.
-        static string Where(object? auth) =>
-            StructUtils.GetProp(auth, "in") is string w && "" != w ? w : "header";
-        var primary = Where(StructUtils.GetProp(schemes[0], "auth"));
-        if (!"hmac".Equals(StructUtils.GetProp(found, "kind")) &&
-            Where(StructUtils.GetProp(found, "auth")) != primary)
-        {
-            throw (ProjectNameError)CleanUtil(cleanctx, new ProjectNameError("scheme_placement",
-                sdkname + ": the auth scheme '" + name + "' sends its credential in the " +
-                Where(StructUtils.GetProp(found, "auth")) + ", and this client places one in the " +
-                primary, ctx))!;
-        }
+        var names = sets.Select(NameOf).Where(n => "" != n).ToList();
+        throw (ProjectNameError)CleanUtil(cleanctx, new ProjectNameError("scheme_unknown",
+            sdkname + ": no auth scheme is named '" + name + "': the API declares " +
+            (0 == names.Count ? "none" : string.Join(", ", names)), ctx))!;
+    }
 
-        return found;
+    // The chosen set's exchange in the feature's options, where the model's hold
+    // the primary's. A key an option of its own carries goes to that option's
+    // path. Copies: the config is the one every client starts from.
+    private static (Dictionary<string, object?>, Dictionary<string, object?>) SetExchange(
+        Dictionary<string, object?> config, Dictionary<string, object?> cfgopts, Dictionary<string, object?> set)
+    {
+        var exchange = SdkOption.SetSchemes(set).Select(s => Helpers.ToMapAny(StructUtils.GetProp(s, "exchange")))
+            .FirstOrDefault(x => null != x);
+        var feature = Helpers.ToMapAny(StructUtils.GetProp(config, "feature"));
+        var secrets = Helpers.ToMapAny(StructUtils.GetProp(feature, "secrets"));
+        var fopts = Helpers.ToMapAny(StructUtils.GetProp(secrets, "options"));
+        if (null == exchange || null == fopts)
+        {
+            return (config, cfgopts);
+        }
+        var block = SdkOption.FeaturePath("secrets", "exchange");
+        var own = new Dictionary<string, object?>();
+        var placed = cfgopts;
+        foreach (var kv in exchange)
+        {
+            var at = SdkOption.FeaturePath("secrets", "exchange." + kv.Key);
+            if (block + "." + kv.Key == at)
+            {
+                own[kv.Key] = StructUtils.Clone(kv.Value);
+            }
+            else
+            {
+                if (ReferenceEquals(placed, cfgopts))
+                {
+                    placed = StructUtils.Clone(cfgopts) as Dictionary<string, object?>
+                        ?? new Dictionary<string, object?>();
+                }
+                OptionPlace(placed, at, StructUtils.Clone(kv.Value));
+            }
+        }
+        var options = new Dictionary<string, object?>(fopts)
+        {
+            ["exchange"] = Overlay(StructUtils.Clone(fopts.GetValueOrDefault("exchange")
+                ?? new Dictionary<string, object?>()), own),
+        };
+        var withset = new Dictionary<string, object?>(config)
+        {
+            ["feature"] = new Dictionary<string, object?>(feature!)
+            {
+                ["secrets"] = new Dictionary<string, object?>(secrets!) { ["options"] = options },
+            },
+        };
+        return (withset, placed);
     }
 
     // The spec less the optional entries the options leave out, one per set:

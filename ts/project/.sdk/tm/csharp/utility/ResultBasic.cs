@@ -39,8 +39,8 @@ public static partial class SdkUtility
     }
 
     // A 401 or 403 to a request the auth step marked as sent without a
-    // credential names the options the scheme takes that the client has not
-    // set, or says auth is switched off. No mark, no hint.
+    // credential names the options the set takes that the client has not set,
+    // and the feature it lacked, or says auth is switched off. No mark, no hint.
     private static string CredentialHint(Context ctx, int status)
     {
         var mark = ctx.Out?.GetValueOrDefault("credential") as Dictionary<string, object?>
@@ -55,7 +55,19 @@ public static partial class SdkUtility
         {
             return ": auth is switched off for this client";
         }
-        return 0 == unset.Count ? "" : ": the " + string.Join(" and ", unset.Cast<object?>()) +
-            (1 < unset.Count ? " options are" : " option is") + " not set";
+        var names = unset.Cast<object?>().Select(name => Convert.ToString(name) ?? "").ToList();
+        var last = names.Count - 1;
+        var named = 1 < last ? string.Join(", ", names.Take(last)) + " and " + names[last]
+            : string.Join(" and ", names);
+        var missing = new List<string>();
+        if (0 < names.Count)
+        {
+            missing.Add("the " + named + (1 < names.Count ? " options are" : " option is") + " not set");
+        }
+        if (mark.GetValueOrDefault("feature") is string feature)
+        {
+            missing.Add("the " + feature + " feature is not active");
+        }
+        return 0 == missing.Count ? "" : ": " + string.Join(1 < names.Count ? ", and " : " and ", missing);
     }
 }
