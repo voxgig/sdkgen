@@ -130,7 +130,8 @@ function schemeKind(s: any, basic: boolean): string {
 
 
 // Why a set is not sent, or '': a name holding `+` whose set another shares
-// its name with, or a second exchange where the secrets feature holds one.
+// its name with, a second exchange where the secrets feature holds one, or a
+// second signing scheme where the hmac feature signs with one.
 function setDrop(names: string[], scheme: (name: string) => any, sets: string[][] = [names]): string {
   const joined = names.find((name) => name.includes('+'))
   const key = joinedKey(names)
@@ -142,6 +143,11 @@ function setDrop(names: string[], scheme: (name: string) => any, sets: string[][
   if (1 < exchanges.length) {
     return 'its schemes ' + exchanges.map((name) => '`' + name + '`').join(' and ') +
       ' each exchange a credential for a token, and the secrets feature holds one exchange'
+  }
+  const signers = names.filter((name) => 'hmac' === lower(scheme(name)?.type))
+  if (1 < signers.length) {
+    return 'its schemes ' + signers.map((name) => '`' + name + '`').join(' and ') +
+      ' each sign a request, and the hmac feature signs with one'
   }
   return ''
 }

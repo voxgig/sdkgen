@@ -239,19 +239,22 @@ let scheme_auth (cfgopts : value) (auth : value) : value =
   out
 
 (* The chosen set's exchange in the feature's options, where the model's hold
-   the primary's. A key an option of its own carries goes to that option's path. *)
+   the primary's. A key bound to an option of its own goes to that option. *)
 let set_exchange (cfgfeature : value) (cfgopts : value) (set : value) : value * value =
-  let exchange = List.find_map (fun s -> match getp s "exchange" with
-      | Map _ as x -> Some x
-      | _ -> None) (Sdk_option.schemes_of set) in
+  let scheme = List.find_opt (fun s -> match getp s "exchange" with
+      | Map _ -> true
+      | _ -> false) (Sdk_option.schemes_of set) in
   let secrets = getp cfgfeature "secrets" in
-  match exchange, getp secrets "options" with
-  | Some x, (Map _ as fopts) ->
+  match scheme, getp secrets "options" with
+  | Some scheme, (Map _ as fopts) ->
+    let x = getp scheme "exchange" in
     let block = Sdk_option.feature_path "secrets" "exchange" in
     let own = empty_map () in
     let placed = clone cfgopts in
     List.iter (fun key ->
-        let at = Sdk_option.feature_path "secrets" ("exchange." ^ key) in
+        let at = match key, getp (getp scheme "slot") "scope" with
+          | "scope", Str bound -> Sdk_option.path bound
+          | _ -> Sdk_option.feature_path "secrets" ("exchange." ^ key) in
         if at = block ^ "." ^ key then setp own key (clone (getprop_raw x key))
         else Sdk_option.place placed (String.split_on_char '.' at) (clone (getprop_raw x key)))
       (keysof x);

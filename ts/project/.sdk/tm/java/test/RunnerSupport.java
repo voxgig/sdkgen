@@ -703,10 +703,17 @@ public final class RunnerSupport {
     Map<String, Object> opts = new LinkedHashMap<>();
     for (int i = 0; i < ids.size(); i++) {
       if (i < values.length && null != values[i]) {
-        place(opts, ids.get(i), values[i]);
+        place(opts, settingPath(ids.get(i)), values[i]);
       }
     }
     return opts;
+  }
+
+  // Where a test sets an option by its id: the generator's path, which atPath
+  // moves to this SDK's, else the option's own path.
+  public static String settingPath(String id) {
+    OptionEntry entry = Option.OPTION.get(id);
+    return null == entry ? id : null != entry.home() ? entry.home() : entry.path();
   }
 
   // Sets a value at a dotted path, merged with a map already there unless it

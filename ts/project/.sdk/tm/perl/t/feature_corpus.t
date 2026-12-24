@@ -178,11 +178,34 @@ sub build_client {
   place($given, $_, $kase->{options}{$_}) for sort keys %{ $kase->{options} || {} };
   extended($given);
   $opts = { %$opts, %$given };
+  server_variables($opts);
   my $features = scripted($kase->{feature});
   place($opts, path_of('feature'), $features, 1) if defined $features;
   place($opts, path_of('utility'),
     { 'fetcher' => scripted_fetcher($kase->{res}, $sent, $at, $got) }, 1);
   return ProjectNameSDK->new($opts);
+}
+
+
+# A live client is refused without a server variable its base URL names and
+# the API leaves empty, so each one a case leaves out takes test mode's value.
+sub server_variables {
+  my ($opts) = @_;
+  my $at = sub {
+    my ($node, $path) = @_;
+    $node = Voxgig::Struct::ismap($node) ? $node->{$_} : undef for split /\./, $path;
+    return $node;
+  };
+  my $unset = sub { !defined $_[0] || '' eq $_[0] };
+  my $live = $at->($opts, path_of('test.active'));
+  return unless defined $live && !$live;
+  my $own = ProjectNameConfig::make_config()->{options} || {};
+  my $base = $at->($opts, path_of('base')) // $at->($own, path_of('base'));
+  for my $name ((defined $base && !ref $base ? $base : '') =~ /\{([A-Za-z0-9_]+)\}/g) {
+    my $path = path_of('server.variable') . '.' . $name;
+    place($opts, $path, 'test-' . $name)
+      if $unset->($at->($opts, $path)) && $unset->($at->($own, $path));
+  }
 }
 
 

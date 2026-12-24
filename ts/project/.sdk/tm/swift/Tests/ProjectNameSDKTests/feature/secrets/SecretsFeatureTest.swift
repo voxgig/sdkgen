@@ -4,7 +4,7 @@
 //
 // The contract under test: the `apikey` OPTION keeps its exact old meaning
 // and always wins, because SecretsFeature places it FIRST in the provider
-// chain (a `memory` store named `options`) - explicit-beats-lookup falls
+// chain (a provider named `options`) - explicit-beats-lookup falls
 // out of sekreto's first-hit rule rather than from special-case logic.
 // With the feature inactive nothing changes at all. With it active and the
 // option unset, the chain (a memory store, a custom provider, a vault)
@@ -1827,6 +1827,37 @@ final class SecretsFeatureTest: XCTestCase {
     var first = 0
     var refresh = 0
     var credname = 0
+    var given = 0
+    var scope = 0
+    var again = 0
+  }
+
+  // The kinds of scheme that send a key as given, and those that buy a token.
+  private var rawKinds: [String] { ["apikey", "bearer"] }
+  private var buying: [String] { ["client", "refresh"] }
+
+  // A set of several schemes that each send a key as given.
+  private func keysOf(_ set: VMap) -> Bool {
+    let schemes = schemesOf(set)
+    return 1 < schemes.count && schemes.allSatisfy { rawKinds.contains(kindOf($0)) }
+  }
+
+  // How many environment names a set's records take.
+  private func envNames(_ set: VMap) -> Int {
+    Set(SdkRunner.setIds(.map(set)).map { (try? envkey($0)) ?? $0 }).count
+  }
+
+  // A field of a form-encoded body.
+  private func formField(_ body: String, _ field: String) -> String? {
+    for pair in body.split(separator: "&") {
+      let kv = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+      let name = String(kv[0]).replacingOccurrences(of: "+", with: " ")
+      if field == (name.removingPercentEncoding ?? name) {
+        let raw = (1 < kv.count ? String(kv[1]) : "").replacingOccurrences(of: "+", with: " ")
+        return raw.removingPercentEncoding ?? raw
+      }
+    }
+    return nil
   }
 
   // The sets of schemes this SDK chooses between.
@@ -1946,17 +1977,22 @@ final class SecretsFeatureTest: XCTestCase {
     theSignerAsksTheChainForItsKeyByEachRecordsId(seen)
     aClientSchemeSpendsTheCallersTokenFirstThenBuysWithItsDeclaredExchange(seen)
     aRefreshSchemeAsksTheChainForItsRefreshTokenByThatRecordsId(seen)
+    eachValueGivenInCodeReachesItsOwnSchemeWhereTwoRecordsMeetAsEnvironmentNames(seen)
+    eachClientSchemeAsksForItsTokenWithTheScopeItsOwnExchangeDeclares(seen)
+    aSetTheChainResolvesInPartIsAskedAgainOnTheNextRequest(seen)
     print("secrets: sets asked the chain for \(seen.records) record(s) of \(seen.several) set(s) of several "
       + "schemes, \(seen.basic) Basic set(s) and \(seen.signing) signing set(s), and spent the caller's "
       + "token first in \(seen.first) client set(s)")
     print("secrets: refresh sets asked the chain for the refresh token by its own id in \(seen.refresh) "
       + "set(s), and by the credential's name where that held none in \(seen.credname)")
+    print("secrets: \(seen.given) value(s) given in code reached their own scheme, \(seen.scope) token "
+      + "request(s) carried their scheme's scope, and \(seen.again) set(s) resolved in part were asked again")
   }
 
   private func eachRecordOfASetOfSeveralSchemesIsAskedOfTheChainByItsOwnId(_ seen: SetsSeen) {
+    // Records that meet as environment names are one variable there.
     let keys = { (set: VMap) -> Bool in
-      let schemes = self.schemesOf(set)
-      return 1 < schemes.count && schemes.allSatisfy { ["apikey", "bearer"].contains(self.kindOf($0)) }
+      self.keysOf(set) && self.envNames(set) == SdkRunner.setIds(.map(set)).count
     }
     guard let set = sets.first(where: keys) else {
       return setSkip("no set of this SDK sends several schemes that each place a key")
@@ -2172,6 +2208,130 @@ final class SecretsFeatureTest: XCTestCase {
     XCTAssertEqual("OLDREFRESH01", named)
     if "OLDREFRESH01" == named {
       seen.credname += 1
+    }
+  }
+
+  // The values reach the wire through what the chain resolved, which the
+  // transport places; prepare shows the options as given.
+  private func eachValueGivenInCodeReachesItsOwnSchemeWhereTwoRecordsMeetAsEnvironmentNames(_ seen: SetsSeen) {
+    guard let set = sets.first(where: { keysOf($0) && envNames($0) < SdkRunner.setIds(.map($0)).count }) else {
+      return setSkip("no set of this SDK sends two keys whose records meet as environment names")
+    }
+    let ids = SdkRunner.setIds(.map(set))
+    var given: [(String?, String)] = []
+    for (i, id) in ids.enumerated() {
+      given.append((id, "GIVEN0\(i)"))
+    }
+    let secrets = vm(("active", .bool(true)), ("providers", .list([])))
+    let w = SecretsWire()
+    let client = secretsClient(w, [
+      ("auth", .map(vm(("scheme", .string(nameOf(set)))))),
+      ("feature", .map(vm(("secrets", .map(secrets))))),
+    ], creds: holdingIds(given), keyed: false)
+    let res = client.direct(vm(("path", .string("/probe"))))
+    XCTAssertEqual(.bool(true), res.entries["ok"], messageOf(errOf(res)))
+    var placed = 0
+    for scheme in schemesOf(set) {
+      let at = ids.firstIndex(of: SdkRunner.slotIds(.map(scheme)).first ?? "") ?? -1
+      let want = formed(scheme, "GIVEN0\(at)")
+      let got = carried(w.api().first, scheme)
+      XCTAssertEqual(want, got, nameOf(scheme))
+      if want == got {
+        placed += 1
+      }
+    }
+    if schemesOf(set).count == placed {
+      seen.given += ids.count
+    }
+  }
+
+  private func eachClientSchemeAsksForItsTokenWithTheScopeItsOwnExchangeDeclares(_ seen: SetsSeen) {
+    let scoped = sets.filter { !(gpath(aloneOf($0, "client"), "exchange", "scope").asString ?? "").isEmpty }
+    guard !scoped.isEmpty else {
+      return setSkip("no set of this SDK sends a client scheme whose exchange declares a scope")
+    }
+    for set in scoped {
+      let scheme = schemesOf(set)[0]
+      let exchange = scheme.entries["exchange"]?.asMap ?? VMap()
+      let w = SecretsWire()
+      w.tokenpath = tokenPathOf(exchange)
+      let secrets = vm(("active", .bool(true)), ("providers", .list([])),
+        ("exchange", .map(vm(("active", .bool(true))))))
+      let res = secretsClient(w, [
+        ("base", .string("http://grant.test/api")),
+        ("auth", .map(vm(("scheme", .string(nameOf(set)))))),
+        ("feature", .map(vm(("secrets", .map(secrets))))),
+      ], creds: holdingIds([(slotOf(scheme, "id"), "CLIENT01"), (slotOf(scheme, "secret"), "SECRET01")]),
+        keyed: false).direct(vm(("path", .string("/thing"))))
+
+      XCTAssertEqual(.bool(true), res.entries["ok"], nameOf(set) + ": " + messageOf(errOf(res)))
+      let bought = w.token()
+      XCTAssertEqual(1, bought.count, nameOf(set) + ": expected one purchase: " + w.wire())
+      guard let purchase = bought.first, 1 == bought.count else {
+        continue
+      }
+      let want = gp(exchange, "scope").asString
+      let got = formField(purchase.body, "scope")
+      XCTAssertEqual(want, got, nameOf(set) + ": " + purchase.body)
+      if want == got {
+        seen.scope += 1
+      }
+    }
+  }
+
+  private func aSetTheChainResolvesInPartIsAskedAgainOnTheNextRequest(_ seen: SetsSeen) {
+    let parted = sets.filter { set in
+      let schemes = schemesOf(set)
+      return 2 == schemes.count
+        && schemes.contains { buying.contains(kindOf($0)) && nil != $0.entries["exchange"]?.asMap }
+        && schemes.contains { rawKinds.contains(kindOf($0)) }
+    }
+    guard !parted.isEmpty else {
+      return setSkip("no set of this SDK sends a key beside a scheme that buys its token")
+    }
+    for set in parted {
+      let schemes = schemesOf(set)
+      guard let buyer = schemes.first(where: { buying.contains(kindOf($0)) }),
+        let key = schemes.first(where: { rawKinds.contains(kindOf($0)) }),
+        let keyid = SdkRunner.slotIds(.map(key)).first else {
+        continue
+      }
+      var given: [(String?, String)] = [(slotOf(buyer, "refresh"), "REFRESH01")]
+      if "client" == kindOf(buyer) {
+        given = [(slotOf(buyer, "id"), "CLIENT01"), (slotOf(buyer, "secret"), "SECRET01")]
+      }
+      // This suite's chains are memory stores, not the process environment,
+      // so the chain's later answer comes from a provider of the test's own.
+      var late: String? = nil
+      let chain = SecretsProbeProvider("late:test") { name in keyid == name ? late : nil }
+      let w = SecretsWire()
+      w.tokenpath = tokenPathOf(buyer.entries["exchange"]?.asMap ?? VMap())
+      let client = secretsClient(w, [
+        ("base", .string("http://grant.test/api")),
+        ("auth", .map(vm(("scheme", .string(nameOf(set)))))),
+        ("feature", chainOpts(.nat(chain), [("exchange", .map(vm(("active", .bool(true)))))])),
+      ], creds: holdingIds(given), keyed: false)
+
+      let first = client.direct(vm(("path", .string("/one"))))
+      late = "LATEKEY01"
+      let second = client.direct(vm(("path", .string("/two"))))
+
+      XCTAssertEqual(.bool(true), first.entries["ok"], nameOf(set) + ": " + messageOf(errOf(first)))
+      XCTAssertEqual(.bool(true), second.entries["ok"], nameOf(set) + ": " + messageOf(errOf(second)))
+      let api = w.api()
+      XCTAssertEqual(2, api.count, nameOf(set) + ": expected two requests: " + w.wire())
+      guard 2 == api.count else {
+        continue
+      }
+      XCTAssertNil(carried(api[0], key), nameOf(set) + ": " + w.wire())
+      XCTAssertEqual(formed(key, "LATEKEY01"), carried(api[1], key), nameOf(set) + ": the second request")
+      XCTAssertEqual(formed(buyer, "ACCESS01"), carried(api[1], buyer), nameOf(set))
+      let unkeyed = nil == carried(api[0], key)
+      let sentkey = formed(key, "LATEKEY01") == carried(api[1], key)
+      let renewed = formed(buyer, "ACCESS01") == carried(api[1], buyer)
+      if unkeyed && sentkey && renewed {
+        seen.again += 1
+      }
     }
   }
 }

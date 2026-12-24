@@ -380,7 +380,7 @@ end
 local function named_set(sets, name, refuse)
   local function key(n)
     local parts = {}
-    for part in string.gmatch(n, "[^+]+") do
+    for part in string.gmatch(n .. "+", "([^+]*)%+") do
       parts[#parts + 1] = part
     end
     table.sort(parts)
@@ -529,14 +529,15 @@ end
 
 
 -- The chosen set's exchange in the feature's options, where the model's hold
--- the primary's. A key an option of its own carries goes to that option's path.
+-- the primary's. A key bound to an option of its own goes to that option.
 local function set_exchange(config, cfgopts, set)
-  local exchange = nil
+  local scheme = nil
   for _, s in ipairs(schemes_of(set)) do
-    if exchange == nil and is_map(s.exchange) then
-      exchange = s.exchange
+    if scheme == nil and is_map(s.exchange) then
+      scheme = s
     end
   end
+  local exchange = scheme ~= nil and scheme.exchange or nil
   local secrets = type(config.feature) == "table" and config.feature.secrets or nil
   local fopts = type(secrets) == "table" and secrets.options or nil
   if exchange == nil or not is_map(fopts) then
@@ -546,7 +547,9 @@ local function set_exchange(config, cfgopts, set)
   local own = {}
   local placed = cfgopts
   for key, val in pairs(exchange) do
-    local at = option.feature_path("secrets", "exchange." .. key)
+    local bound = key == "scope" and is_map(scheme.slot) and scheme.slot.scope or nil
+    local at = type(bound) == "string" and option_path(bound)
+      or option.feature_path("secrets", "exchange." .. key)
     if block .. "." .. key == at then
       own[key] = vs.clone(val)
     else

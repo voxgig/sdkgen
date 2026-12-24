@@ -181,8 +181,9 @@ through success, a 404, a 500, a transport failure and a body that is not
 JSON, and searches every string that leaves for the canaries and their
 encoded forms. It reads each entity's match back raw, as a caller does, and
 searches that too. It also passes a credential of the wrong type to the
-constructor, renames the credential at run time through `auth.name`, adds
-feature hooks that fail while quoting the request, and fails a raw
+constructor, renames the credential at run time through `auth.name` unless
+the client's set sends more than one scheme, adds feature hooks that fail
+while quoting the request, and fails a raw
 `direct()` call. Where the SDK allows it, one hook fails in `PreUnexpected`,
 and streams fail part-way or succeed. Each explain record is read through
 the object the sweep passed. It then switches `clean` off and confirms the

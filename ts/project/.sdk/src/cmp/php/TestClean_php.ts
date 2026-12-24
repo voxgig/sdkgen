@@ -119,7 +119,7 @@ class CleanTest extends TestCase
         $out = [];
         foreach (${Name}Schema::option() as $id => $entry) {
             if (true === ($entry['active'] ?? null) && true === ($entry['secret'] ?? null)
-                && null === ${Name}TestRunner::walk($filled, (string)$id)) {
+                && null === ${Name}TestRunner::walk($filled, ${Name}TestRunner::settingPath((string)$id))) {
                 $out[(string)$id] = 'CANARY-RECORD' . count($out) . '-' .
                     preg_replace('/[^A-Za-z0-9]/', '', (string)$id) . '-q7w3e1';
             }
@@ -579,7 +579,7 @@ class CleanTest extends TestCase
             $opts['feature'] = $feature;
         }
         foreach (self::records() as $id => $value) {
-            ${Name}TestRunner::place($opts, $id, $value);
+            ${Name}TestRunner::place($opts, ${Name}TestRunner::settingPath($id), $value);
         }
         if (null !== $auth) {
             $opts['auth'] = $auth;
@@ -1018,9 +1018,12 @@ class CleanTest extends TestCase
         }
 
         // A name given at run time replaces the declared one: the match leaves
-        // out whichever name prepare_auth placed.
-        [$sdk, $watcher] = self::make_sdk(self::scenarios()['ok'], $sinks, null, [], ['name' => 'zzcred']);
-        self::drive($sdk, $watcher, $target, [], $sinks);
+        // out whichever name prepare_auth placed. A set of several schemes
+        // takes no name.
+        if (count(${Name}TestRunner::setOf()['scheme'] ?? []) < 2) {
+            [$sdk, $watcher] = self::make_sdk(self::scenarios()['ok'], $sinks, null, [], ['name' => 'zzcred']);
+            self::drive($sdk, $watcher, $target, [], $sinks);
+        }
 
         // A credential mistyped as a map is rejected by validation, whose
         // message quotes the value it rejected.

@@ -277,7 +277,7 @@ ${guard}
                 continue;
             }
             foreach (self::names($ctx, $scheme, $lone && in_array($scheme, $schemes, true)) as [$where, $name]) {
-                if (!in_array($name, $own, true)) {
+                if (!('header' === $where && in_array($name, $own, true))) {
                     self::place($ctx, $where, $name, null);
                 }
             }

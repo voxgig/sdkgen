@@ -225,13 +225,15 @@ class ProjectNameMakeOptions
     }
 
     // The chosen set's exchange in the feature's options, where the model's hold
-    // the primary's. A key an option of its own carries goes to that option's path.
+    // the primary's. A key bound to an option of its own goes to that option.
     private static function set_exchange(array $config, array $cfgopts, array $set): array
     {
+        $scheme = null;
         $exchange = null;
         foreach ($set['scheme'] ?? [] as $s) {
             if (self::is_map($s['exchange'] ?? null)) {
-                $exchange = self::to_array_deep($s['exchange']);
+                $scheme = self::to_array_deep($s);
+                $exchange = $scheme['exchange'];
                 break;
             }
         }
@@ -241,8 +243,11 @@ class ProjectNameMakeOptions
         }
         $block = ProjectNameOption::featurePath('secrets', 'exchange');
         $own = [];
+        $slot = is_array($scheme['slot'] ?? null) ? $scheme['slot'] : [];
         foreach ($exchange as $key => $val) {
-            $at = ProjectNameOption::featurePath('secrets', 'exchange.' . $key);
+            $bound = 'scope' === $key ? ($slot['scope'] ?? null) : null;
+            $at = is_string($bound) ? ProjectNameOption::path($bound)
+                : ProjectNameOption::featurePath('secrets', 'exchange.' . $key);
             if ($block . '.' . $key === $at) {
                 $own[$key] = $val;
             } else {

@@ -1509,6 +1509,8 @@ challenge is not something the SDK sends. The fact pass drops a set it cannot se
 generation warning names the set and the reason:
 
 - a set holding two schemes that each buy a token;
+- a set holding two schemes that each sign a request, since the `hmac`
+  feature signs with one;
 - a set holding a scheme whose own name holds `+`, which joins the names of
   a set, where another set has the same name once each name is split at
   `+`.

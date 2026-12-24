@@ -679,15 +679,16 @@ fn named_set(ctx: *Context, cleancfg: Value, list: []const Value, name: []const 
 const Exchanged = struct { feature: Value, cfgopts: Value };
 
 // The chosen set's exchange in the feature's options, where the model's hold
-// the primary's. A key an option of its own carries goes to that option's path.
+// the primary's. A key bound to an option of its own goes to that option.
 fn set_exchange(cfgfeature: Value, cfgopts: Value, set: Value) Exchanged {
-    var exchange: Value = h.vnull();
+    var scheme: Value = h.vnull();
     for (schemes_of(set)) |member| {
         if (h.getp(member, "exchange") == .object) {
-            exchange = h.getp(member, "exchange");
+            scheme = member;
             break;
         }
     }
+    const exchange = h.getp(scheme, "exchange");
     const secrets = h.getp(cfgfeature, "secrets");
     const fopts = h.getp(secrets, "options");
     if (exchange != .object or fopts != .object) return .{ .feature = cfgfeature, .cfgopts = cfgopts };
@@ -697,7 +698,11 @@ fn set_exchange(cfgfeature: Value, cfgopts: Value, set: Value) Exchanged {
     const placed = h.clone(cfgopts);
     var it = exchange.object.iterator();
     while (it.next()) |kv| {
-        const at = option.feature_path("secrets", fmt("exchange.{s}", .{kv.key_ptr.*}));
+        const bound: Value = if (std.mem.eql(u8, kv.key_ptr.*, "scope")) h.getpath(&.{ "slot", "scope" }, scheme) else h.vnull();
+        const at = if (bound == .string)
+            option.path(bound.string)
+        else
+            option.feature_path("secrets", fmt("exchange.{s}", .{kv.key_ptr.*}));
         if (std.mem.eql(u8, at, fmt("{s}.{s}", .{ block, kv.key_ptr.* }))) {
             h.setp(own, kv.key_ptr.*, h.clone(kv.value_ptr.*));
         } else {

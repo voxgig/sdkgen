@@ -14,7 +14,7 @@
  * explicit credential given in code. This feature makes it ONE SOURCE among
  * several rather than the only one: when active, each is resolved through a
  * sekreto chain, asked by its option's id, in which the explicit options
- * (when set) are the FIRST provider - a `memory` store named `options` - so
+ * (when set) are the FIRST provider - a store named `options` - so
  * an explicit value always wins, by sekreto's own first-hit rule rather than
  * by special-case logic.
  *
@@ -98,6 +98,11 @@ let grant_client = "client_credentials"
 (* An env store holds these as CLIENT_ID and CLIENT_SECRET. *)
 let client_id = "client.id"
 let client_secret = "client.secret"
+
+(* The kind of the store holding what the caller set, under each record's own
+ * name: a `memory` store keys it as an environment variable, where records can
+ * meet. *)
+let given_kind = "sdkgiven"
 
 (* Renewed a minute early, as sekreto renews its own tokens, and never within
  * a second of the purchase. No expires_in sets no expiry (zero). *)
@@ -626,8 +631,8 @@ let make ?(plugins : Defs.definition list = [])
           * chain now says no provider has the secret, so the resolved
           * value must not keep going out on the wire. (An explicit
           * credential OPTION is never lost here - it seats FIRST in the
-          * chain as a memory provider, so the chain HITS while one is
-          * set and the miss branch is unreachable.) *)
+          * chain, so the chain HITS while one is set and the miss branch
+          * is unreachable.) *)
          locked lock (fun () ->
              cred := (match !tokenid with
                  | Some id -> (match List.assoc_opt id !held with Some v -> v | None -> "")
@@ -733,8 +738,8 @@ let make ?(plugins : Defs.definition list = [])
       if f.f_active then begin
         let c = cc ctx in
         client := Some c;
-        (* prepare_auth and the hmac feature read what this feature holds,
-         * by record, without naming it. *)
+        (* The hmac feature reads what this feature holds, by record,
+         * without naming it. *)
         setp ctx.c_shared "secrets"
           (vfunc1 (fun id -> Str (credential (match id with Str one -> Some one | _ -> None))));
         let declared_auth = Sdk_option.config_option ctx (Sdk_option.entry "auth") in
@@ -848,20 +853,24 @@ let make ?(plugins : Defs.definition list = [])
         let specs : Provider.spec list ref = ref [] in
         let synthesized : Defs.definition list ref = ref [] in
 
-        let values = List.fold_left (fun values (name, explicit) ->
-            if "" = explicit then values
+        let given = List.fold_left (fun given (name, explicit) ->
+            if "" = explicit then given
             else begin
               register explicit;
-              if "" = name then values
-              else match Secret.envkey name with
-                (* A later value under the same key replaces the earlier. *)
-                | key -> List.remove_assoc key values @ [ (key, explicit) ]
+              if "" = name then given
+              else match Secret.checkname name with
+                (* A later value under the same name replaces the earlier. *)
+                | _ -> List.remove_assoc name given @ [ (name, explicit) ]
                 (* An invalid secret `name` is a misconfiguration, and sekreto's
                  * own message says which. Refused at the gate rather than skipped. *)
-                | exception e -> refuse (exn_message e); values
+                | exception e -> refuse (exn_message e); given
             end) [] seated in
-        if [] <> values then
-          specs := [ { Provider.nospec with Provider.kind = "memory"; name = "options"; values } ];
+        if [] <> given then begin
+          let store = { Secret.lookup = (fun name -> List.assoc_opt name given);
+                        describe = (fun () -> "options") } in
+          synthesized := [ Provider.providerplugin given_kind (fun _ -> store) ];
+          specs := [ { Provider.nospec with Provider.kind = given_kind; name = "options" } ]
+        end;
 
         (* The chain, entry by entry - see the header for the three shapes.
          * A list hole (Null) is refused like any other non-provider, so it

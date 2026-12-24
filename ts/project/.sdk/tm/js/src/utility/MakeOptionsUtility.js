@@ -516,7 +516,7 @@ function namedSet(ctx, cleanctx, sets, name, sdkname) {
 
 
 // The chosen set's exchange in the feature's options, where the model's hold
-// the primary's. A key an option of its own carries goes to that option's path.
+// the primary's. A key bound to an option of its own goes to that option.
 /**
  * @param {StructUtility} struct
  * @param {any} config
@@ -525,7 +525,8 @@ function namedSet(ctx, cleanctx, sets, name, sdkname) {
  * @returns {[any, any]}
  */
 function setExchange(struct, config, cfgopts, set) {
-  const exchange = set.scheme.find((/** @type {any} */ s) => isMap(s.exchange))?.exchange
+  const scheme = set.scheme.find((/** @type {any} */ s) => isMap(s.exchange))
+  const exchange = scheme?.exchange
   const fopts = config.feature?.secrets?.options
   if (null == exchange || !isMap(fopts)) {
     return [config, cfgopts]
@@ -535,7 +536,9 @@ function setExchange(struct, config, cfgopts, set) {
   const own = {}
   let placed = cfgopts
   for (const key of Object.keys(exchange)) {
-    const at = featurePath('secrets', 'exchange.' + key)
+    const bound = 'scope' === key ? scheme.slot?.scope : undefined
+    const at = 'string' === typeof bound ? OPTION[bound]?.path ?? bound :
+      featurePath('secrets', 'exchange.' + key)
     if (block + '.' + key === at) {
       own[key] = struct.clone(exchange[key])
     }

@@ -41,7 +41,8 @@ import { inspect } from 'node:util'
 import { SDK, BaseFeature } from '..'
 import { hasFeature } from './feature/harness'
 import {
-  atHome, atPath, credential, extendedClient, keyed, pathOf, place, setIds, setOf, walk,
+  atHome, atPath, credential, extendedClient, keyed, pathOf, place, setIds, setOf, settingPath,
+  walk,
   UNKEYED,
 } from './utility/index'
 import { OPTION } from '../dist/Schema'
@@ -70,7 +71,7 @@ FORMS.push(Buffer.from(CANARY.credential + ':' + CANARY.secret).toString('base64
 // Every other credential record holds a canary of its own, which the client
 // registers by the record's secret flag, wherever the model moves it.
 const FILLED = Object.keys(OPTION).filter((id) =>
-  undefined !== walk(credential(CANARY.credential, CANARY.secret), id))
+  undefined !== walk(credential(CANARY.credential, CANARY.secret), settingPath(id)))
 const RECORDS: [string, string][] = Object.keys(OPTION)
   .filter((id) => (OPTION as any)[id].active && (OPTION as any)[id].secret &&
     !FILLED.includes(id))
@@ -294,7 +295,7 @@ function makeSdk(scenario: Scenario, sinks: Sink[], cleanopts?: any, extra?: any
       fetcher: async (ctx: any, url: string, fetchdef: any) => scenario.respond(url, fetchdef, ctx),
     },
   }
-  for (const [id, value] of RECORDS) place(opts, id, value)
+  for (const [id, value] of RECORDS) place(opts, settingPath(id), value)
   // null builds the client with no clean block at all, as most callers do.
   if (null !== cleanopts) opts.clean = { values: VALUES, ...(cleanopts || {}) }
   if (null != auth) opts.auth = auth
@@ -616,9 +617,12 @@ describe('clean', () => {
     }
 
     // A name given at run time replaces the declared one: the match leaves
-    // out whichever name prepareAuth placed.
-    await drive(makeSdk(SCENARIOS[0], sinks, undefined, undefined, { name: 'zzcred' }),
-      target, {}, sinks)
+    // out whichever name prepareAuth placed. A set of several schemes
+    // takes no name.
+    if ((setOf()?.scheme?.length ?? 0) < 2) {
+      await drive(makeSdk(SCENARIOS[0], sinks, undefined, undefined, { name: 'zzcred' }),
+        target, {}, sinks)
+    }
 
     // A credential mistyped as an object is rejected by validation, whose
     // message quotes the value it rejected; with and without a clean block.

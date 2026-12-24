@@ -7,7 +7,7 @@ const {
 } = require('../../utility/OptionUtility')
 const { cookieKeep } = require('../../utility/PrepareHeadersUtility')
 const { escurl } = require('../../utility/StructUtility')
-const { Sekreto, envkey } = require('./sekreto')
+const { Sekreto } = require('./sekreto')
 
 
 // Secret access via a vendored @voxgig/sekreto provider chain, and the
@@ -17,8 +17,9 @@ const { Sekreto, envkey } = require('./sekreto')
 // credential given in code. This feature makes it ONE SOURCE among several
 // rather than the only one: when active, the credential is resolved through a
 // sekreto chain in which the explicit option (when set) is the FIRST
-// provider — a `memory` store named `options` — so an explicit value always
-// wins, by sekreto's own first-hit rule rather than by special-case logic.
+// provider — one named `options`, holding each value under its record's name —
+// so an explicit value always wins, by sekreto's own first-hit rule rather
+// than by special-case logic.
 // When the option is unset, the remaining providers (env, dotenv, a vault)
 // are asked in order, and moving a credential from code to a vault becomes
 // a configuration change.
@@ -250,12 +251,12 @@ class SecretsFeature extends BaseFeature {
     // the credential option is left to serve as the starting access token
     // (see resolve below). The client-credentials grant seats its client id
     // and secret there instead.
-    const given = {}
+    const given = Object.create(null)
     const give = (name, value) => {
       if ('string' === typeof value && '' !== value) {
         this._register(value)
         if ('' !== name) {
-          given[envkey(name)] = value
+          given[name] = value
         }
       }
     }
@@ -296,7 +297,7 @@ class SecretsFeature extends BaseFeature {
     }
 
     if (0 < Object.keys(given).length) {
-      providers.push({ kind: 'memory', name: 'options', values: given })
+      providers.push({ lookup: (name) => given[name], describe: () => 'options' })
     }
 
     for (const p of (fopts.providers || [])) {
@@ -445,7 +446,7 @@ class SecretsFeature extends BaseFeature {
     if (null != this._exchange && GRANT_CLIENT === this._exchange.grant) {
       this._clientid = await this._secret(this._clientnames[0])
       this._clientsecret = await this._secret(this._clientnames[1])
-      return this._hold()
+      return (await this._hold()) && hit
     }
 
     if (null == this._exchange) {
@@ -465,7 +466,7 @@ class SecretsFeature extends BaseFeature {
     // what gets to say whether it does.
     this._refresh = undefined === found ? undefined : String(found)
 
-    return this._hold()
+    return (await this._hold()) && hit
   }
 
 

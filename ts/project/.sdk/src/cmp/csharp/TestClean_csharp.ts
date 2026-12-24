@@ -115,7 +115,8 @@ public class CleanTest
     // Every other credential record holds a canary of its own, which the client
     // registers by the record's secret flag, wherever the model moves it.
     private static readonly List<string> FilledIds = SdkSchema.Option.Keys
-        .Where(id => null != SdkOption.Walk(TestRunner.Credential(CanaryCredential, CanarySecret), id))
+        .Where(id => null != SdkOption.Walk(TestRunner.Credential(CanaryCredential, CanarySecret),
+            TestRunner.SettingPath(id)))
         .ToList();
 
     private static readonly List<(string Id, string Value)> Records = SdkSchema.Option
@@ -595,7 +596,7 @@ ${cost ? `        if (Fh.HasFeature("cost"))
         var opts = TestRunner.Credential(CanaryCredential, CanarySecret);
         foreach (var (id, value) in Records)
         {
-            TestRunner.Place(opts, id, value);
+            TestRunner.Place(opts, TestRunner.SettingPath(id), value);
         }
         opts["headers"] = new Dictionary<string, object?> { ["X-Custom-Token"] = CanaryHeader };
         opts["clean"] = clean;
@@ -847,9 +848,13 @@ ${candidateLines}
         }
 
         // A name given at run time replaces the declared one: the match leaves
-        // out whichever name PrepareAuth placed.
-        Drive(MakeSdk(Scenarios[0], sinks, auth: new Dictionary<string, object?> { ["name"] = "zzcred" }),
-            target, new Dictionary<string, object?>(), sinks);
+        // out whichever name PrepareAuth placed. A set of several schemes
+        // takes no name.
+        if (SdkOption.SetSchemes(TestRunner.SetOf()).Count < 2)
+        {
+            Drive(MakeSdk(Scenarios[0], sinks, auth: new Dictionary<string, object?> { ["name"] = "zzcred" }),
+                target, new Dictionary<string, object?>(), sinks);
+        }
 
         // A credential mistyped as a map is rejected by validation, whose
         // message quotes the value it rejected.

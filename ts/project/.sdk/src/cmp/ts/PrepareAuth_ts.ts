@@ -249,7 +249,7 @@ function prepareAuth(ctx: Context): Spec | Error {
   // travel beside the set's.
   for (const scheme of [...(ctx.config?.sets?.[0]?.scheme ?? []), ...schemes]) {
     for (const at of names(ctx, scheme, lone && schemes.includes(scheme))) {
-      if (!own.includes(at.name)) {
+      if (!('header' === at.where && own.includes(at.name))) {
         place(ctx, at.where, at.name, undefined)
       }
     }

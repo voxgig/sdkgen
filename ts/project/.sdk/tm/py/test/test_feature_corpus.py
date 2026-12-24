@@ -163,10 +163,31 @@ def _client(kase, sent=None, at=None, got=None):
         place(given, key, val)
     _extended(given)
     opts.update(given)
+    _server_variables(opts)
     place(opts, path_of("feature"), _scripted(kase.get("feature")), True)
     place(opts, path_of("utility"),
           {"fetcher": _scripted_fetcher(kase.get("res"), sent, at, got)}, True)
     return ProjectNameSDK(opts)
+
+
+def _server_variables(opts):
+    """A live client is refused without a server variable its base URL names
+    and the API leaves empty, so each one a case leaves out takes test mode's
+    value."""
+    def at(node, path):
+        for key in path.split("."):
+            node = node.get(key) if isinstance(node, dict) else None
+        return node
+    if at(opts, path_of("test.active")) is not False:
+        return
+    own = shared_config().get("options") or {}
+    base = at(opts, path_of("base"))
+    if base is None:
+        base = at(own, path_of("base"))
+    for name in re.findall(r"\{([A-Za-z0-9_]+)\}", base if isinstance(base, str) else ""):
+        path = path_of("server.variable") + "." + name
+        if at(opts, path) in (None, "") and at(own, path) in (None, ""):
+            place(opts, path, "test-" + name)
 
 
 def _candidates(client):

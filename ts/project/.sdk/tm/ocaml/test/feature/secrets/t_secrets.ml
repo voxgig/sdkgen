@@ -2,7 +2,7 @@
  *
  * The contract under test: the credential OPTION, the one the client's
  * scheme binds, keeps its meaning and always wins, because the feature seats
- * it FIRST in the provider chain (a `memory` store named `options`) -
+ * it FIRST in the provider chain (a store named `options`) -
  * explicit-beats-lookup falls out of sekreto's first-hit rule rather than
  * from special-case logic. With the feature inactive nothing changes at all.
  * With it active and the option unset, the chain supplies the credential
@@ -1440,8 +1440,9 @@ let () =
 
 (* What the set tests asked of the chain, printed once every case has run:
  * records, sets of several schemes, Basic sets, signing sets, client sets,
- * refresh tokens by their own id and by the credential's name. *)
-let set_seen = Array.make 7 0
+ * refresh tokens by their own id and by the credential's name, values given
+ * in code, scopes sent and sets asked again. *)
+let set_seen = Array.make 10 0
 let saw (at : int) (n : int) : unit = set_seen.(at) <- set_seen.(at) + n
 
 (* A set test whose set this SDK lacks says so by name, and passes. *)
@@ -1452,6 +1453,30 @@ let alone (set : value) (kind : string) : bool =
 
 let exchanging (set : value) (kind : string) : bool =
   alone set kind && (match getp (List.hd (schemes_of set)) "exchange" with Map _ -> true | _ -> false)
+
+let raw_kinds = [Str "apikey"; Str "bearer"]
+let buying_kinds = [Str "client"; Str "refresh"]
+
+let several_keys (set : value) : bool =
+  let members = schemes_of set in
+  List.length members > 1 && List.for_all (fun m -> List.mem (getp m "kind") raw_kinds) members
+
+(* Whether each record of a set has an environment name of its own. *)
+let apart (set : value) : bool =
+  let keys = List.map env_key (set_ids set) in
+  List.length (List.sort_uniq compare keys) = List.length keys
+
+let index_in (ids : string list) (id : string) : int =
+  let rec at i = function [] -> -1 | x :: rest -> if x = id then i else at (i + 1) rest in
+  at 0 ids
+
+(* A field of a form body, decoded. *)
+let form_field (body : string) (key : string) : string option =
+  let decode s = pct_decode (String.map (fun c -> if '+' = c then ' ' else c) s) in
+  List.find_map (fun pair ->
+      let (k, v) = split_at '=' pair in
+      if decode k = key then Some (decode v) else None)
+    (String.split_on_char '&' body)
 
 let text_at (v : value) (path : string) : string = match getpath_s v path with Str s -> s | _ -> ""
 
@@ -1543,12 +1568,9 @@ let signed_by (set : value) (header : string) (opts : value) : value =
   !seen
 
 let () =
+  (* Records that meet as environment names share a variable there. *)
   test "sets.each_record_of_a_set_of_several_schemes_is_asked_by_its_own_id" (fun () ->
-      match List.find_opt (fun set ->
-          let members = schemes_of set in
-          List.length members > 1
-          && List.for_all (fun m -> List.mem (getp m "kind") [Str "apikey"; Str "bearer"]) members)
-          (sets ()) with
+      match List.find_opt (fun set -> several_keys set && apart set) (sets ()) with
       | None -> set_skip "no set of this SDK sends several schemes that each place a key"
       | Some set ->
         let ids = set_ids set in
@@ -1699,14 +1721,101 @@ let () =
         (* Where the chain holds it under the credential's name alone, as 5.1.0
          * asked for it, the exchange still finds it. *)
         check "refresh: else by the credential's name" (bought [(env_key tok, Str "OLDREFRESH01")] = Str "OLDREFRESH01");
-        saw 6 1)
+        saw 6 1);
+
+  (* The feature places what it resolved at the transport, so the wire is read. *)
+  test "sets.each_value_given_in_code_reaches_its_own_scheme_where_two_records_meet_as_environment_names" (fun () ->
+      match List.find_opt (fun set -> several_keys set && not (apart set)) (sets ()) with
+      | None -> set_skip "no set of this SDK sends two keys whose records meet as environment names"
+      | Some set ->
+        let ids = set_ids set in
+        let value_of id = "GIVEN0" ^ string_of_int (index_in ids id) in
+        let (r, fetch) = recorder () in
+        let opts = named_set set (List.map (fun id -> (id, value_of id)) ids) in
+        setp opts "feature" (secrets_on [("providers", ja [])]);
+        let res = direct (set_client fetch "http://secrets.test/api" opts) in
+        check ("ok: " ^ res_err res) (res_ok res);
+        (match api_calls r with
+         | call :: _ ->
+           List.iter (fun scheme ->
+               let want = formed scheme (value_of (List.hd (slot_ids scheme))) in
+               check ("each value: " ^ stringify (carried call scheme) ^ " for " ^ stringify (getp scheme "name"))
+                 (veq (carried call scheme) want)) (schemes_of set)
+         | [] -> failwith "each value: no request was sent");
+        saw 7 (List.length ids));
+
+  test "sets.each_client_scheme_asks_for_its_token_with_the_scope_its_own_exchange_declares" (fun () ->
+      match List.filter (fun set ->
+          alone set "client" && text_at (List.hd (schemes_of set)) "exchange.scope" <> "") (sets ()) with
+      | [] -> set_skip "no set of this SDK sends a client scheme whose exchange declares a scope"
+      | found ->
+        List.iter (fun set ->
+            let scheme = List.hd (schemes_of set) in
+            let exchange = getp scheme "exchange" in
+            let (r, fetch, buys) = grant_recorder [200] (exchange_path exchange) (exchange_field exchange) in
+            let opts = named_set set [(text_at scheme "slot.id", "CLIENT01"); (text_at scheme "slot.secret", "SECRET01")] in
+            setp opts "feature" (secrets_on [("providers", ja []); ("exchange", jo [("active", Bool true)])]);
+            let res = direct (set_client fetch "http://grant.test/api" opts) in
+            check ("ok: " ^ res_err res) (res_ok res);
+            (match List.filter buys !(r.calls) with
+             | [buy] ->
+               let body = match getp (getp buy "fetchdef") "body" with Str b -> b | _ -> "" in
+               check_str ("scope: " ^ text_at set "name" ^ ": " ^ body)
+                 (Option.value (form_field body "scope") ~default:"") (text_at exchange "scope")
+             | other -> failwith ("scope: expected one purchase, saw " ^ string_of_int (List.length other)));
+            saw 8 1) found);
+
+  test "sets.a_set_the_chain_resolves_in_part_is_asked_again_on_the_next_request" (fun () ->
+      match List.filter (fun set ->
+          let members = schemes_of set in
+          List.length members = 2
+          && List.exists (fun m -> List.mem (getp m "kind") buying_kinds
+                                   && (match getp m "exchange" with Map _ -> true | _ -> false)) members
+          && List.exists (fun m -> List.mem (getp m "kind") raw_kinds) members) (sets ()) with
+      | [] -> set_skip "no set of this SDK sends a key beside a scheme that buys its token"
+      | found ->
+        List.iter (fun set ->
+            let members = schemes_of set in
+            let buyer = List.find (fun m -> List.mem (getp m "kind") buying_kinds) members in
+            let key = List.find (fun m -> List.mem (getp m "kind") raw_kinds) members in
+            let exchange = getp buyer "exchange" in
+            let name = text_at set "name" in
+            let given = if getp buyer "kind" = Str "client"
+              then [(text_at buyer "slot.id", "CLIENT01"); (text_at buyer "slot.secret", "SECRET01")]
+              else [(text_at buyer "slot.refresh", "REFRESH01")] in
+            (* OCaml cannot unset an environment variable, so the chain's value
+             * changes between the requests in a provider of the case's own. *)
+            let late = ref Null in
+            let keyid = List.hd (slot_ids key) in
+            let provider = vfunc1 (fun asked -> if asked = Str keyid then !late else Null) in
+            let (r, fetch, buys) = grant_recorder [200] (exchange_path exchange) (exchange_field exchange) in
+            let opts = named_set set given in
+            setp opts "feature" (secrets_on [("providers", ja [provider]); ("exchange", jo [("active", Bool true)])]);
+            let client = set_client fetch "http://grant.test/api" opts in
+            let first = Sdk_client.direct client (jo [("path", Str "/one"); ("method", Str "GET")]) in
+            late := Str "LATEKEY01";
+            let second = Sdk_client.direct client (jo [("path", Str "/two"); ("method", Str "GET")]) in
+            check (name ^ ": ok: " ^ res_err first) (res_ok first);
+            check (name ^ ": ok: " ^ res_err second) (res_ok second);
+            (match List.filter (fun c -> not (buys c)) !(r.calls) with
+             | [one; two] ->
+               check (name ^ ": the first request carried no key: " ^ stringify (carried one key))
+                 (is_nullish (carried one key));
+               check (name ^ ": the second request: " ^ stringify (carried two key))
+                 (veq (carried two key) (formed key "LATEKEY01"));
+               check (name ^ ": the bought token: " ^ stringify (carried two buyer))
+                 (veq (carried two buyer) (formed buyer "ACCESS01"))
+             | other -> failwith (name ^ ": expected two requests, saw " ^ string_of_int (List.length other)));
+            saw 9 1) found)
 
 let () =
   if places_credential && not keyless then begin
     Printf.printf "secrets: sets asked the chain for %d record(s) of %d set(s) of several schemes, %d Basic set(s) and %d signing set(s), and spent the caller's token first in %d client set(s)\n"
       set_seen.(0) set_seen.(1) set_seen.(2) set_seen.(3) set_seen.(4);
     Printf.printf "secrets: refresh sets asked the chain for the refresh token by its own id in %d set(s), and by the credential's name where that held none in %d\n"
-      set_seen.(5) set_seen.(6)
+      set_seen.(5) set_seen.(6);
+    Printf.printf "secrets: %d value(s) given in code reached their own scheme, %d token request(s) carried their scheme's scope, and %d set(s) resolved in part were asked again\n"
+      set_seen.(7) set_seen.(8) set_seen.(9)
   end
 
 (* Printed from EXECUTIONS, for the generator's lane. *)

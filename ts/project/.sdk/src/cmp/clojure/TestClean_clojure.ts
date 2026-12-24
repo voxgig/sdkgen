@@ -116,7 +116,7 @@ function render(model: any, entity: any[], auth: {
   (let [filling (t/credential (:credential CANARY) (:secret CANARY))]
     (->> (keys core/OPTION)
          (filter (fn [id] (let [e (core/OPTION id)]
-                            (and (:active e) (:secret e) (nil? (t/walk filling id))))))
+                            (and (:active e) (:secret e) (nil? (t/walk filling (t/setting-path id)))))))
          (map-indexed (fn [i id] [id (str "CANARY-RECORD" i "-" (str/replace id #"[^A-Za-z0-9]" "") "-q7w3e1")]))
          vec)))
 
@@ -291,7 +291,7 @@ function render(model: any, entity: any[], auth: {
                          "feature" (diagnostics sinks)
                          "extend" (apply vs/jt (capture-feature sinks) extra)
                          "utility" (vs/jm "fetcher" (fn [_fctx url fd] ((:respond scenario) url fd))))]
-    (doseq [[id v] RECORDS] (t/place opts id v))
+    (doseq [[id v] RECORDS] (t/place opts (t/setting-path id) v))
     opts))
 
 ;; A set of signing schemes alone places no credential in the request: its
@@ -558,10 +558,14 @@ ${candidates(entity)}
               (swap! sinks into (forms "sdk" sdk))
               (swap! sinks conj {:name "sdk:slots" :text (pr-str (into {} sdk))})))
           ;; A name given at run time replaces the declared one: the match
-          ;; leaves out whichever name prepare-auth placed.
-          (let [opts (sdk-opts (first SCENARIOS) sinks nil nil)]
-            (.put ^java.util.Map opts "auth" (vs/jm "name" "zzcred"))
-            (drive (construct opts) target (vs/jm) sinks))
+          ;; leaves out whichever name prepare-auth placed. A set of several
+          ;; schemes takes no name.
+          (let [chosen (t/set-of)
+                listed (when (vs/ismap chosen) (vs/getprop chosen "scheme"))]
+            (when (< (if (vs/islist listed) (count (vec listed)) 0) 2)
+              (let [opts (sdk-opts (first SCENARIOS) sinks nil nil)]
+                (.put ^java.util.Map opts "auth" (vs/jm "name" "zzcred"))
+                (drive (construct opts) target (vs/jm) sinks))))
           ;; A credential mistyped as a map is rejected by validation, whose
           ;; message quotes the value it rejected.
           (when (seq @KEYS)

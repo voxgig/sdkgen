@@ -338,7 +338,7 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
     for ([_][]const Value{ schemes_of(first), schemes }, 0..) |list, i| {
         for (list) |scheme| {
             for (names(ctx, scheme, lone and 1 == i)) |at| {
-                if (!among(at.name, own)) place(spec, at.where, at.name, null);
+                if (!(std.mem.eql(u8, at.where, "header") and among(at.name, own))) place(spec, at.where, at.name, null);
             }
         }
     }

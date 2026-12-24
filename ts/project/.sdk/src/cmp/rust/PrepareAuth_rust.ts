@@ -338,7 +338,7 @@ pub fn prepare_auth_util(ctx: &Rc<Context>) -> Result<Rc<RefCell<Spec>>, ${spec.
     };
     for (scheme, mine) in first.iter().map(|s| (s, false)).chain(schemes.iter().map(|s| (s, true))) {
         for (place_in, name) in names(ctx, scheme, lone && mine) {
-            if !own.contains(&name) {
+            if !("header" == place_in && own.contains(&name)) {
                 place(&spec, &place_in, &name, None);
             }
         }

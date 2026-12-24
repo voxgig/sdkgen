@@ -610,9 +610,13 @@ ${candidates(Name, entity, model)}
       end)
 
     # A name given at run time replaces the declared one: the match leaves
-    # out whichever name prepare_auth placed.
+    # out whichever name prepare_auth placed. A set of several schemes takes
+    # no name.
     [{_ok, ok_respond} | _] = scenarios()
-    drive(make_sdk(ok_respond, sinks, [], [], S.jm(["name", "zzcred"])), target, S.jm([]), sinks)
+
+    if length(${Name}.Omni.schemes_of(${Name}.Omni.set_of())) < 2 do
+      drive(make_sdk(ok_respond, sinks, [], [], S.jm(["name", "zzcred"])), target, S.jm([]), sinks)
+    end
 
     # A credential mistyped as a map is rejected by validation, whose message
     # quotes the value it rejected.

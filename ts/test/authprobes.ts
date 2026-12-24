@@ -211,6 +211,39 @@ const QUERY_CASES: AuthCase[] = [
 ]
 
 
+// PAIR: a set whose keys share one name, sent as a query parameter and as a
+// header. A call's own header of that name is kept, and the
+// parameter stays this step's to place or clear.
+const pairHeaders = { accept: 'application/json', key: 'OWN' }
+const pairStep = (options: any, query: Record<string, string>, own: boolean): AuthStep =>
+  ({ options, headers: { ...pairHeaders, ...(own ? {} : { key: 'H' }) }, query: { page: '2', ...query },
+    ...(own ? { reqmatch: { key: 'OWN' } } : {}) })
+
+const PAIR_CASES: AuthCase[] = [
+  {
+    name: 'a call header leaves a parameter of its name to this step',
+    headers: { ...pairHeaders },
+    query: { key: 'OLD', page: '2' },
+    point: { args: { header: [{ name: 'key' }] } },
+    steps: [
+      pairStep({ hkey: 'H' }, {}, true),
+      pairStep({ qkey: 'Q', hkey: 'H' }, { key: 'Q' }, true),
+      pairStep({ hkey: 'H' }, {}, true),
+      pairStep({ qkey: 'Q', hkey: 'H' }, { key: 'Q' }, false),
+    ],
+  },
+]
+
+const PAIR_MODEL = `
+main: kit: info: scheme: {
+  qkey: { type: 'apiKey', in: 'query', name: 'key', prefix: '' }
+  hkey: { type: 'apiKey', in: 'header', name: 'key', prefix: '' }
+}
+main: kit: info: requirement: [ [ 'qkey', 'hkey' ] ]
+main: kit: config: auth: active: true
+`
+
+
 const AUTH_MODELS: AuthModel[] = [
   {
     name: 'cookie',
@@ -231,6 +264,11 @@ const AUTH_MODELS: AuthModel[] = [
     name: 'session',
     extra: "main: kit: config: auth: { active: true, in: header, name: 'X-Session-ID', prefix: '' }",
     cases: SESSION_CASES,
+  },
+  {
+    name: 'pair',
+    extra: PAIR_MODEL,
+    cases: PAIR_CASES,
   },
 ]
 
@@ -776,17 +814,20 @@ public static class AuthProbe
             {
                 var options = (Dictionary<string, object?>)s["options"]!;
                 options.TryGetValue("apikey", out var apikey);
-                // Construct with a valid key. A client's options are fixed at construction, so the
-                // raw missing/null values reach prepareAuth through a context with no option table.
-                var client = new DemoSDK(new(options)
-                    { ["apikey"] = apikey is string key && "" != key ? key : "PROBE-KEY" });
+                var keyed = SdkOption.OPTION["apikey"] is { Active: true };
+                // Construct with a valid key where the SDK takes one. A client's options are fixed at
+                // construction, so the raw missing/null values reach prepareAuth through a context with
+                // no option table.
+                var client = new DemoSDK(keyed
+                    ? new(options) { ["apikey"] = apikey is string key && "" != key ? key : "PROBE-KEY" }
+                    : new(options));
                 var ctx = new Context(new()
                 {
                     ["client"] = client, ["spec"] = spec, ["point"] = c.GetValueOrDefault("point"),
                     ["reqmatch"] = s.GetValueOrDefault("reqmatch"), ["reqdata"] = s.GetValueOrDefault("reqdata"),
                     ["options"] = options,
                 }, client.GetRootCtx()) { Optable = null };
-                if (!Equals(SdkOption.Option(ctx, SdkOption.OPTION["apikey"]), apikey))
+                if (keyed && !Equals(SdkOption.Option(ctx, SdkOption.OPTION["apikey"]), apikey))
                     throw new Exception("API key fixture was not applied: " + c["name"]);
                 var utility = client.GetUtility();
                 var secret = s.GetValueOrDefault("secret") as List<object?>;

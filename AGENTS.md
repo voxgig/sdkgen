@@ -689,12 +689,13 @@ none of them. `fact.schemes` also lists each scheme sent only beside another.
 5.1.0 bound (`credential-ids.json`, recorded with 5.1.0's own code); a shape
 it lacks is recorded the same way before a change relies on it. A mutual TLS
 scheme, and an HTTP scheme other than Basic and Bearer, keep the kind 5.1.0
-gave them. A set the generator cannot send (two exchange schemes, or a scheme
-whose name holds `+` where another set has the same name once each name is
-split at `+`) is dropped with `security-set-dropped`, and a first set that
-needs a feature the model leaves off is named by `security-set-feature`. A
-server whose scheme 5.1.0 took names no set (a join of declared schemes, the
-primary where it opens a set of several, a scheme only a dropped set holds):
+gave them. A set the generator cannot send (two exchange schemes, two signing
+schemes, or a scheme whose name holds `+` where another set has the same name
+once each name is split at `+`) is dropped with `security-set-dropped`, and a
+first set that needs a feature the model leaves off is named by
+`security-set-feature`. A server whose scheme 5.1.0 took names no set (a join
+of declared schemes, the primary where it opens a set of several, a scheme
+only a dropped set holds):
 it chooses none, keeps the scheme where a client can send it alone, and is
 named by `server-scheme-unchosen`. In every
 bundled SDK target `hmac_inactive` refuses only under the

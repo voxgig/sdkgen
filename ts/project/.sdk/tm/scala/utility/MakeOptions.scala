@@ -551,12 +551,12 @@ object MakeOptions {
   }
 
   // The chosen set's exchange in the feature's options, where the model's hold
-  // the primary's. A key an option of its own carries goes to that option's
-  // path. Copies: the config is the one every client starts from.
+  // the primary's. A key bound to an option of its own goes to that option.
+  // Copies: the config is the one every client starts from.
   private def setExchange(config: JMap[String, Object], cfgopts: JMap[String, Object],
       set: JMap[String, Object]): (JMap[String, Object], JMap[String, Object]) = {
-    val exchange = OptionUtility.setSchemes(set).map(s => Helpers.toMapAny(s.get("exchange")))
-      .find(_ != null).orNull
+    val scheme = OptionUtility.setSchemes(set).find(s => Helpers.toMapAny(s.get("exchange")) != null).orNull
+    val exchange = if (scheme == null) null else Helpers.toMapAny(scheme.get("exchange"))
     val feature = Helpers.toMapAny(config.get("feature"))
     val secrets = if (feature == null) null else Helpers.toMapAny(feature.get("secrets"))
     val fopts = if (secrets == null) null else Helpers.toMapAny(secrets.get("options"))
@@ -565,7 +565,14 @@ object MakeOptions {
     val own = new LinkedHashMap[String, Object]()
     var placed = cfgopts
     exchange.forEach((key, value) => {
-      val at = OptionUtility.featurePath("secrets", "exchange." + key)
+      val bound = if ("scope" != key) null else Helpers.toMapAny(scheme.get("slot")) match {
+        case null => null
+        case slot => slot.get("scope") match {
+          case id: String => id
+          case _ => null
+        }
+      }
+      val at = if (bound != null) path(bound) else OptionUtility.featurePath("secrets", "exchange." + key)
       if (block + "." + key == at) own.put(key, Struct.clone(value))
       else {
         if (placed eq cfgopts) placed = Struct.clone(cfgopts).asInstanceOf[JMap[String, Object]]

@@ -272,12 +272,16 @@ let construct (opts : value) : sdk_client =
     failwith ("clean harness: the client could not be constructed, so nothing was swept: "
               ^ Printexc.to_string e)
 
+(* The set a client of the canary credential uses. *)
+let client_set () : value option =
+  let c = construct (credential ~secret:true (empty_map ())) in
+  let name = getpath_s (at_home (client_options c)) "auth.scheme" in
+  List.find_opt (fun set -> veq (getp set "name") name) (sets ())
+
 (* A signing scheme places no credential in the request: its signature is
  * written on the transport's own copy, which no diagnostic reads. *)
 let signs () : bool =
-  let c = construct (credential ~secret:true (empty_map ())) in
-  let name = getpath_s (at_home (client_options c)) "auth.scheme" in
-  match List.find_opt (fun set -> veq (getp set "name") name) (sets ()) with
+  match client_set () with
   | Some set ->
     let members = schemes_of set in
     members <> [] && List.for_all (fun s -> getp s "kind" = Str "hmac") members
@@ -490,9 +494,11 @@ let () =
               (match getp ctrl "explain" with Map _ as ex -> explains := (key, ex) :: !explains | _ -> ());
               value_forms sinks "sdk" (client_to_value sdk)) variants) scenarios;
       (* A name given at run time replaces the declared one: the match
-       * leaves out whichever name prepare_auth placed. *)
-      ignore (drive (make_sdk ~auth:(jo [("name", Str "zzcred")]) (List.hd scenarios) sinks [])
-                target (empty_map ()) sinks);
+       * leaves out whichever name prepare_auth placed. A set of several
+       * schemes takes no name. *)
+      if (match client_set () with Some set -> List.length (schemes_of set) | None -> 0) < 2 then
+        ignore (drive (make_sdk ~auth:(jo [("name", Str "zzcred")]) (List.hd scenarios) sinks [])
+                  target (empty_map ()) sinks);
       (* A credential mistyped as a map is rejected by validation, whose
        * message quotes the value it rejected. *)
       (match credential_id () with

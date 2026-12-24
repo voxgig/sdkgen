@@ -627,10 +627,16 @@ class ProjectNameTestRunner
         foreach (array_slice($ids, 0, 2) as $i => $id) {
             $val = 0 === $i ? $value : $second;
             if (null !== $val) {
-                self::place($opts, $id, $val);
+                self::place($opts, self::settingPath($id), $val);
             }
         }
         return $opts;
+    }
+
+    public static function settingPath(string $id): string
+    {
+        $entry = ProjectNameSchema::option()[$id] ?? [];
+        return $entry['home'] ?? $entry['path'] ?? $id;
     }
 
     // An empty array is a list: JSON's empty map decodes to one too.

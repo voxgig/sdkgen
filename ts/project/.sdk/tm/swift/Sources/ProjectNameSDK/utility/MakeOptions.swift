@@ -501,10 +501,11 @@ private func namedSet(_ ctx: Context, _ cleanctx: Context, _ sets: [VMap], _ nam
 }
 
 // The chosen set's exchange in the feature's options, where the model's hold
-// the primary's. A key an option of its own carries goes to that option's
-// path. Copies: the config is the one every client starts from.
+// the primary's. A key bound to an option of its own goes to that option.
+// Copies: the config is the one every client starts from.
 private func setExchange(_ config: VMap, _ cfgopts: VMap, _ set: VMap) -> (VMap, VMap) {
-  guard let exchange = setSchemes(set).compactMap({ gp($0, "exchange").asMap }).first,
+  guard let scheme = setSchemes(set).first(where: { nil != gp($0, "exchange").asMap }),
+    let exchange = gp(scheme, "exchange").asMap,
     let secrets = gpath(config, "feature", "secrets").asMap,
     let fopts = gp(secrets, "options").asMap else {
     return (config, cfgopts)
@@ -513,7 +514,8 @@ private func setExchange(_ config: VMap, _ cfgopts: VMap, _ set: VMap) -> (VMap,
   let own = VMap()
   var placed = cfgopts
   for (key, val) in exchange.entries {
-    let at = featurePath("secrets", "exchange." + key)
+    let bound = "scope" == key ? gpath(scheme, "slot", "scope").asString : nil
+    let at = bound.map { optionPath($0) } ?? featurePath("secrets", "exchange." + key)
     if block + "." + key == at {
       own.entries[key] = clone(val)
     } else {
