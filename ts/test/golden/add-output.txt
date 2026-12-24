@@ -1156,7 +1156,7 @@ src/cmp/kotlin/Language_kotlin.ts 94689eaf66cc
 src/cmp/kotlin/MainEntity_kotlin.ts bca2e71d5f00
 src/cmp/kotlin/Main_kotlin.ts 4f524fd6e734
 src/cmp/kotlin/Package_kotlin.ts dd9a29060bd2
-src/cmp/kotlin/PrepareAuth_kotlin.ts 39da575b923b
+src/cmp/kotlin/PrepareAuth_kotlin.ts eeec236c5b49
 src/cmp/kotlin/ReadmeEntity_kotlin.ts 81e3d8efa148
 src/cmp/kotlin/ReadmeExamplesTest_kotlin.ts 538d99af98da
 src/cmp/kotlin/ReadmeExplanation_kotlin.ts a73771a590b8
@@ -1226,7 +1226,7 @@ tm/kotlin/test/OmniResolver.kt 1166ec11a972
 tm/kotlin/test/OmniSmokeTest.kt ec9e888beb69
 tm/kotlin/test/PipelineTest.kt df490992bc28
 tm/kotlin/test/PrimaryUtilityTest.kt 4de348d8fd5e
-tm/kotlin/test/RunnerSupport.kt ed8adf088d65
+tm/kotlin/test/RunnerSupport.kt e1cffccacb96
 tm/kotlin/test/ServerVariableTest.kt 5fc3677293a1
 tm/kotlin/test/SharedConfigTest.kt 11050d8009a3
 tm/kotlin/test/StructCorpusTest.kt cc4370482d3f
@@ -1248,7 +1248,7 @@ tm/kotlin/utility/Json.kt b9e11470b265
 tm/kotlin/utility/MakeContext.kt 9427aebf13c1
 tm/kotlin/utility/MakeError.kt 36ca236ed01e
 tm/kotlin/utility/MakeFetchDef.kt 57e711156ffc
-tm/kotlin/utility/MakeOptions.kt 377916911ae2
+tm/kotlin/utility/MakeOptions.kt e52c6b4fca54
 tm/kotlin/utility/MakePoint.kt 6c1ff7fcc40b
 tm/kotlin/utility/MakeRequest.kt 1bcbe47b942b
 tm/kotlin/utility/MakeResponse.kt 4dedf6097917
