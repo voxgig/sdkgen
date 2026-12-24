@@ -774,6 +774,90 @@ class ConstructionTest {
     println("sets: refused auth.name and auth.prefix for ${several.size} set(s) of several schemes")
   }
 
+  // What one request of a client of these options carried.
+  private fun sentWith(options: Map<String, Any?>): Map<String, Any?> {
+    val seen = mutableListOf<Map<String, Any?>>()
+    val fetcher: FetcherFn = { _, fullurl, fetchdef ->
+      val headers = linkedMapOf<String, String>()
+      for ((name, value) in (fetchdef["headers"] as? Map<*, *>) ?: mapOf<Any?, Any?>()) {
+        headers[name.toString().lowercase()] = value.toString()
+      }
+      seen.add(linkedMapOf<String, Any?>("url" to fullurl, "headers" to headers))
+      linkedMapOf<String, Any?>("status" to 200, "ok" to true,
+        "json" to Supplier<Any?> { linkedMapOf<String, Any?>() })
+    }
+    val res = ProjectNameSDK(RunnerSupport.atPath(over(options, "base" to base,
+      "utility" to linkedMapOf<String, Any?>("fetcher" to fetcher))))
+      .direct(linkedMapOf<String, Any?>("path" to "/probe", "method" to "GET"))
+    assertTrue(true == res["ok"] && seen.isNotEmpty(), "the request failed: ${res["err"]}")
+    return seen[0]
+  }
+
+  // What one request carries under a scheme, where that scheme places it.
+  private fun carried(wire: Map<String, Any?>, scheme: Map<String, Any?>): String? {
+    val auth = Helpers.toMapAny(scheme["auth"])
+    val name = (auth?.get("name") ?: "Authorization").toString()
+    val headers = wire["headers"] as? Map<*, *> ?: mapOf<Any?, Any?>()
+    val found = mutableListOf<String>()
+    when (auth?.get("in") ?: "header") {
+      "query" -> {
+        for (pair in (URI.create(wire["url"].toString()).rawQuery ?: "").split("&").filter { "" != it }) {
+          val kv = pair.split("=", limit = 2)
+          if (name == URLDecoder.decode(kv[0], StandardCharsets.UTF_8)) {
+            found.add(URLDecoder.decode(kv.getOrElse(1) { "" }, StandardCharsets.UTF_8))
+          }
+        }
+      }
+      "cookie" -> {
+        for (piece in (headers["cookie"] ?: "").toString().split(";")) {
+          val kv = piece.trim().split("=", limit = 2)
+          if (name == kv[0]) found.add(kv.getOrElse(1) { "" })
+        }
+      }
+      else -> headers[name.lowercase()]?.let { found.add(it.toString()) }
+    }
+    return if (found.isEmpty()) null else found.joinToString(", ")
+  }
+
+  private fun formed(scheme: Map<String, Any?>, value: String): String {
+    val auth = Helpers.toMapAny(scheme["auth"])
+    val prefix = if ("header" == (auth?.get("in") ?: "header")) auth?.get("prefix") as? String ?: "" else ""
+    return if ("" == prefix) value else "$prefix $value"
+  }
+
+  // With no feature placing it, each scheme of a set of several sends its own
+  // options where the API declares it, whether the set is named or chosen by
+  // its values.
+  @Test
+  fun aSetOfSeveralSchemesPlacesEachCredentialWhereItsSchemeDeclaresIt() {
+    val several = sets.filter { set ->
+      1 < schemesOf(set).size && schemesOf(set).all { kindOf(it) in listOf("apikey", "bearer", "basic") }
+    }
+    assumeTrue(several.isNotEmpty(), "this SDK declares no set of several schemes that each place a credential")
+    var count = 0
+    for (set in several) {
+      val own = schemesOf(set).indices.map { listOf("ZZSET${it}A", "ZZSET${it}B") }
+      val keys = linkedMapOf<String, Any?>()
+      schemesOf(set).forEachIndexed { i, scheme ->
+        keys.putAll(RunnerSupport.credential(own[i][0], if ("basic" == kindOf(scheme)) own[i][1] else null, scheme))
+      }
+      val ways = mutableListOf(over(keys, "auth" to authOf(nameOf(set))))
+      if (nameOf(set) == chosenSet(keys)) ways.add(keys)
+      for (options in ways) {
+        val wire = sentWith(quietly(options))
+        schemesOf(set).forEachIndexed { i, scheme ->
+          val value = if ("basic" == kindOf(scheme))
+            Base64.getEncoder().encodeToString((own[i][0] + ":" + own[i][1]).toByteArray(Charsets.UTF_8))
+          else own[i][0]
+          assertEquals(formed(scheme, value), carried(wire, scheme), "${nameOf(set)}: ${nameOf(scheme)}: $wire")
+          count++
+        }
+      }
+    }
+    println("sets: placed $count credential(s) of ${several.size} set(s) of several schemes, " +
+      "each where its scheme declares it")
+  }
+
   // A set whose scheme needs a feature that is off, the signer or the secrets
   // feature that buys a token the caller does not hold, constructs where the
   // project does not require its credential, and an unauthorized answer names it.
