@@ -3555,6 +3555,8 @@ int main(void) {
     refreshExpiry('swift', probe.out)
     exchangeUrl('swift', probe.out)
     refusalBare('swift', probe.out)
+    deepStrictEqual(otherSkips('swift', probe.out, sdkroot), [],
+      'swift: secrets cases skipped with auth on:\n' + tail(probe.out))
 
     // POSITIVE evidence the tests RAN. XCTest prints `Executed N tests,
     // with F failures (U unexpected)` per suite and then for the run; the
@@ -3710,6 +3712,8 @@ func TestTypesProbe(t *testing.T) {
     refreshExpiry('csharp', probe.out)
     exchangeUrl('csharp', probe.out)
     refusalBare('csharp', probe.out)
+    deepStrictEqual(otherSkips('csharp', probe.out, sdkroot), [],
+      'csharp: secrets cases skipped with auth on:\n' + tail(probe.out))
   })
 
 
@@ -5564,9 +5568,27 @@ const SET_MODELS: {
 // Why a set test of a secrets suite skips: this SDK has no such set.
 const SET_SKIP = /# SKIP (every set of this SDK holds one scheme|no set of this SDK [^\n]+)$/
 
+// The same reasons, as csharp, scala and swift print them (`SKIP <case>: <why>`)
+// and kotlin's JUnit report records them.
+const SET_SKIP_REASON = /^(every set of this SDK holds one scheme|no set of this SDK .+)$/
+
+// What a secrets suite skipped but a set case whose set this SDK lacks;
+// undefined for a target whose lane reads its skips otherwise. xunit 2 cannot
+// skip at run time, so csharp prints why, and swift's set cases print theirs
+// in one test, since the swift lane reads XCTest's tally where nothing skipped.
+function otherSkips(target: string, out: string, sdkroot: string): string[] | undefined {
+  const reasons = 'kotlin' === target
+    ? junitReport(sdkroot, 'SecretsTest').split('<skipped').slice(1)
+      .map((rest) => (/^[^>]*?message="([^"]*)"/.exec(rest)?.[1] ?? '').replace(/^Assumption failed: /, ''))
+    : ['csharp', 'scala', 'swift'].includes(target)
+      ? [...out.matchAll(/^\s*SKIP [\w.]+: (.*?)\s*$|Test skipped - (.*?)\s*$/gm)].map((m) => m[1] ?? m[2])
+      : undefined
+  return reasons?.filter((why) => !SET_SKIP_REASON.test(why))
+}
+
 // The targets whose clients choose a set. Each runs the corpus and keyless
 // construction steps of its credential-name lane, and the suite of its secrets lane.
-const SET_TARGETS = ['ts', 'js']
+const SET_TARGETS = ['ts', 'js', 'csharp', 'kotlin', 'scala', 'swift']
 
 describe('a client chooses, refuses and marks by the set of schemes it sends', () => {
 
@@ -5631,6 +5653,11 @@ describe('a client chooses, refuses and marks by the set of schemes it sends', (
         if (null != model.secrets) {
           const sout = secretsSuiteOut(t, secrets, sdkroot, model.name)
           if (null == sout) return
+          const skipped = otherSkips(target, sout, sdkroot)
+          if (null != skipped) {
+            deepStrictEqual(skipped, [], target + ': secrets cases skipped with auth on, ' + model.name +
+              ':\n' + tail(sout))
+          }
           for (const line of model.secrets) {
             ok(line.test(sout), target + ': the secrets suite did not print ' + line + ':\n' +
               tail(sout))
@@ -10442,6 +10469,8 @@ const CREDNAME_LANES: CredNameLane[] = [
         // sends as given skips, naming why, as ts's runner does.
         ran: new RegExp('(?<![\\s\\S])(?=[\\s\\S]*^\\s*Total tests: 1\\s*\\n\\s*Passed: 1\\s*$)' +
           '(?:(?![\\s\\S]*SKIP PrepareAuthBasic:)|(?=[\\s\\S]*SKIP PrepareAuthBasic: ' + UNRAW_REASON + '$))', 'm'),
+        // A case that skips passes too, so only with no skip line.
+        passed: /(?<![\s\S])(?![\s\S]*SKIP PrepareAuthBasic:)(?=[\s\S]*^\s*Total tests: 1\s*\n\s*Passed: 1\s*$)/m,
         public: /SKIP PrepareAuthBasic: this SDK's config declares no auth, so it places no credential/,
       },
       {
@@ -10472,6 +10501,7 @@ const CREDNAME_LANES: CredNameLane[] = [
         ran: new RegExp('<testsuite name="[^"]*\\.PrimaryUtilityTest" tests="1" skipped="0" failures="0" errors="0"|' +
           '^(?=[\\s\\S]*<testsuite name="[^"]*\\.PrimaryUtilityTest" tests="1" skipped="1" failures="0" errors="0")' +
           '(?=[\\s\\S]*' + UNRAW_REASON + ')'),
+        passed: /<testsuite name="[^"]*\.PrimaryUtilityTest" tests="1" skipped="0" failures="0" errors="0"/,
         public: /^(?=[\s\S]*<testsuite name="[^"]*\.PrimaryUtilityTest" tests="1" skipped="1" failures="0" errors="0")(?=[\s\S]*config declares no auth, so it places no credential)/,
       },
       {
@@ -10511,6 +10541,7 @@ const CREDNAME_LANES: CredNameLane[] = [
         // A primary that encodes or signs the key a case sends as given skips, naming why, as ts's runner does.
         ran: new RegExp('Executed 1 test, with 0 failures|^(?=[\\s\\S]*Executed 1 test, with 1 test skipped ' +
           'and 0 failures)(?=[\\s\\S]*' + UNRAW_REASON + ')'),
+        passed: /Executed 1 test, with 0 failures/,
         public: /^(?=[\s\S]*Executed 1 test, with 1 test skipped and 0 failures)(?=[\s\S]*this SDK's config declares no auth, so it places no credential)/,
       },
       {
@@ -11228,7 +11259,7 @@ main: kit: flow: BasicScanFlow: {
 const CLEAN_STREAMED = ['js', 'ts']
 
 // The targets whose sweep puts a canary in every other credential record.
-const CLEAN_RECORDS = ['js', 'ts']
+const CLEAN_RECORDS = ['js', 'ts', 'csharp', 'kotlin', 'scala', 'swift']
 const CLEAN_RECORDS_LINE = /clean: (\d+) other credential record\(s\) carried a canary[^\n]*/
 
 // Two of the three also template the server URL on a variable the spec
@@ -13976,6 +14007,10 @@ describe('the secrets suite runs from a generated SDK', () => {
       refreshExpiry(lane.target, ran.out)
       exchangeUrl(lane.target, ran.out)
       refusalBare(lane.target, ran.out)
+      const skipped = otherSkips(lane.target, ran.out, sdkroot)
+      if (null != skipped) {
+        deepStrictEqual(skipped, [], lane.target + ': secrets cases skipped with auth on:\n' + tail(ran.out))
+      }
     })
   }
 
