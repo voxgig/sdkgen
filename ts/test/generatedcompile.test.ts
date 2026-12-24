@@ -10161,6 +10161,7 @@ const CREDNAME_LANES: CredNameLane[] = [
         // A primary that encodes or signs the key a case sends as given skips, naming why, as ts's runner does.
         ran: new RegExp('1 passed|^(?=[\\s\\S]*\\b1 skipped\\b)' +
           '(?=[\\s\\S]*^SKIPPED \\[1\\] [^\\n]*: ' + UNRAW_REASON + '$)', 'm'),
+        passed: /^1 passed\b/m,
         public: /^SKIPPED \[1\] [^\n]*: this SDK's config declares no auth, so it places no credential$/m,
       },
       {
@@ -10189,6 +10190,7 @@ const CREDNAME_LANES: CredNameLane[] = [
           '^(?=[\\s\\S]*1 runs, \\d+ assertions, 0 failures, 0 errors, 1 skips)' +
           '(?=[\\s\\S]*Skipped:\\s*\\nPrimaryUtilityTest#test_prepare_auth_basic [^\\n]*\\n' +
           UNRAW_REASON + '$)', 'm'),
+        passed: /^PrimaryUtilityTest#test_prepare_auth_basic = [\d.]+ s = \.\r?$/m,
         public: /Skipped:\s*\nPrimaryUtilityTest#test_prepare_auth_basic [^\n]*\nthis SDK's config declares no auth, so it places no credential$/m,
       },
       {
@@ -10216,6 +10218,7 @@ const CREDNAME_LANES: CredNameLane[] = [
         // differently, so the test prints it. A primary that encodes or signs
         // the key a case sends as given skips, naming why, as ts's runner does.
         ran: new RegExp('OK \\(1 test|' + phpSkipped(UNRAW_REASON), 'm'),
+        passed: /^OK \(1 test, \d+ assertions?\)\r?$/m,
         public: new RegExp(phpSkipped("this SDK's config declares no auth, so it places no credential"), 'm'),
         unkeyed: new RegExp(phpSkipped(UNKEYED_REASON), 'm'),
       },
