@@ -10,6 +10,7 @@ const quoted = (v: string) => JSON.stringify(v)
 
 
 const errors: ErrorsWording = {
+  feature: true,
   entity: ({ call, op }) => `Entity operations return \`(value, err)\`. Check \`err\` before using
 the value:
 
