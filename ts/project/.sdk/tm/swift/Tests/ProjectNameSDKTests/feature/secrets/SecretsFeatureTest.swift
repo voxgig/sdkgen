@@ -1076,9 +1076,12 @@ final class SecretsFeatureTest: XCTestCase {
       let chosen = SdkRunner.schemeNamed(auth.entries["scheme"]) ?? secretsScheme
       let w = SecretsWire()
       w.apistatus = [401, 200]
+      // A set of one scheme asks the chain for its refresh token by the
+      // feature's name, whichever scheme it is.
       _ = secretsClient(w, [
         ("auth", .map(auth)),
-        ("feature", chainOpts(working("REFRESH01"), [exchangeOn()])),
+        ("feature", chainOpts(memorySpec("REFRESH_TOKEN", "REFRESH01"),
+          [("name", .string("refresh_token")), exchangeOn()])),
       ], creds: SdkRunner.credential(.noval, .string("PASS01"), chosen)).direct(vm(("path", .string("/thing"))))
 
       let opts = SdkRunner.credential(.string("ACCESS02"), .string("PASS01"), chosen)
