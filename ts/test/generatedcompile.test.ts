@@ -7083,6 +7083,137 @@ describe('the corpus runs from an SDK whose options moved', () => {
 })
 
 
+// Each kind of scheme as a set of its own, so each scheme token names one.
+const CREDENTIAL_KINDS = `
+main: kit: info: scheme: {
+  key: { type: 'apiKey', in: 'header', name: 'X-Corpus-Key', prefix: '' }
+  token: { type: 'http', http: 'bearer', in: 'header', name: 'Authorization', prefix: 'Bearer' }
+  login: { type: 'http', http: 'basic', in: 'header', name: 'Authorization', prefix: 'Basic' }
+  oauth: {
+    type: 'oauth2', in: 'header', name: 'Authorization', prefix: 'Bearer'
+    exchange: {
+      grant: 'client_credentials', method: 'POST', response: 'access_token', scope: 'corpus:read'
+      url: 'https://vault.example.com/oauth/token'
+    }
+  }
+  renew: {
+    type: 'oauth2', in: 'header', name: 'Authorization', prefix: 'Bearer'
+    exchange: {
+      grant: 'refresh_token', method: 'POST', request: 'refresh_token', response: 'access_token'
+      url: 'https://vault.example.com/oauth/token'
+    }
+  }
+  signer: {
+    type: 'hmac'
+    hmac: {
+      header: 'authorization'
+      value: 'Hmac id="{id}", nonce="{nonce}", timestamp="{timestamp}", response="{signature}"'
+      sign: '{method} {path}\\n{nonce}\\n{timestamp}\\n\\n{bodyhash}'
+      digest: 'sha256', key: 'utf8', output: 'hex'
+      body: { digest: 'sha256', output: 'hex' }
+      nonce: { bytes: 32, output: 'hex' }
+      time: 'unix', path: 'path'
+    }
+  }
+}
+main: kit: info: requirement: [ [ 'key' ], [ 'token' ], [ 'login' ], [ 'oauth' ], [ 'renew' ], [ 'signer' ] ]
+main: kit: config: auth: active: true
+`
+
+// The sections of the project corpus that hold the credential cases, and the
+// runners that read their fields and tokens.
+const CREDENTIAL_SECTIONS: [string, string][] = [['option', 'credential'], ['feature', 'secrets'],
+  ['feature', 'hmac']]
+const CREDENTIAL_TARGETS = ['ts', 'js']
+
+// A case with `required` runs only where the SDK requires its credential, or
+// only where it does not, and the runner names it in a skip line elsewhere.
+function credentialGate(kase: any): string {
+  return 'skip "' + kase.name + '": needs a credential the project ' +
+    (true === kase.required ? 'requires' : 'does not require') + ', which this SDK does not have'
+}
+
+describe('the credential corpus runs where a credential is required and where none is', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-credcorpus-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  for (const target of CREDENTIAL_TARGETS) {
+    for (const required of [true, false]) {
+      const sdk = required ? 'requires its credential' : 'requires none'
+      test(target + ': the credential corpus runs in an SDK that ' + sdk, async (t) => {
+        const corpus = projectCorpus()
+        if (null == corpus) {
+          return t.skip('no compiled corpus: set SDKGEN_CORPUS to a create-sdkgen ' +
+            '.sdk/test/test.json, or check create-sdkgen out beside this repository')
+        }
+        const spec = JSON.parse(Fs.readFileSync(corpus, 'utf8'))
+        const sections: any[][] = CREDENTIAL_SECTIONS.map(([family, name]) => spec[family]?.[name]?.basic?.set)
+        if (sections.every((set) => null == set)) {
+          return t.skip('the corpus predates the credential cases: ' + corpus)
+        }
+        ok(sections.every(Array.isArray), 'the corpus holds some credential sections and not others: ' +
+          CREDENTIAL_SECTIONS.filter((_, i) => !Array.isArray(sections[i])).map((s) => s.join('.')).join(', '))
+        const cases = sections.flat()
+        ok(cases.some((kase: any) => required === kase.required) &&
+          cases.some((kase: any) => !required === kase.required),
+        'the corpus gates no credential case on whether the SDK ' + sdk + ', so the lane proves nothing')
+
+        const lane = CORPUS_LANES.find((l) => target === l.target)!
+        const project = Path.join(tmp, target + (required ? '-required' : '-open'))
+        const sdkroot = Path.join(project, target)
+        const files = await generateTo(target, sdkroot, CREDENTIAL_KINDS + (required ? SET_REQUIRED : ''),
+          ['test', 'secrets', 'hmac'])
+        ok(null != files[lane.runner], target + ': the corpus runner was not generated into the SDK')
+        materialise({ '.sdk/test/test.json': Fs.readFileSync(corpus, 'utf8') }, project)
+
+        const cmd = lane.command()
+        if (null == cmd) return t.skip('no usable ' + target + ' toolchain here (' + lane.needs + ')')
+        const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+        ok(null == notready, target + ': ' + notready)
+
+        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+        if (ran.unlaunchable) {
+          return t.skip(target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+        }
+        const gap = unusable(ran.out)
+        if (null != gap && !ran.ok) {
+          return t.skip(target + ': toolchain present but not usable (' + gap.source + '):\n' + tail(ran.out))
+        }
+        ok(ran.ok, 'the credential corpus FAILED in the ' + target + ' SDK that ' + sdk + ':\n' +
+          failedTail(ran.out))
+
+        const out = ran.out.replace(/\\#/g, '#')
+        for (const [i, [family, name]] of CREDENTIAL_SECTIONS.entries()) {
+          const set: any[] = sections[i]
+          const runs: any[] = set.filter((kase: any) => null == kase.required || required === kase.required)
+          const counted = out.match(new RegExp(family + '\\.' + name + ': ran (\\d+) of (\\d+) case'))
+          ok(null != counted, target + ': the runner did not report running ' + family + '.' + name +
+            ' in the SDK that ' + sdk + ':\n' + tail(out))
+          t.diagnostic(target + ', ' + sdk + ': ' + counted![0])
+          strictEqual(counted![1] + ' of ' + counted![2], runs.length + ' of ' + set.length,
+            target + ': the runner did not run each ' + family + '.' + name + ' case the SDK that ' + sdk +
+            ' can drive:\n' + tail(out))
+          ok(0 < runs.length, target + ': ' + family + '.' + name + ' ran no case in the SDK that ' + sdk)
+          for (const kase of set.filter((k: any) => !runs.includes(k))) {
+            ok(out.includes(credentialGate(kase)), target + ': the runner did not skip "' + kase.name +
+              '" by name in the SDK that ' + sdk + ':\n' + tail(out))
+          }
+        }
+        removeTree(project)
+      })
+    }
+  }
+})
+
+
 type ProbeCmd = { bin: string, args: string[], env?: NodeJS.ProcessEnv, timeoutMs?: number }
 
 type ClosedOptionsLane = {
