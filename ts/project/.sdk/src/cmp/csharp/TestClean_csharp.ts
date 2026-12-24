@@ -114,12 +114,12 @@ public class CleanTest
 
     // Every other credential record holds a canary of its own, which the client
     // registers by the record's secret flag, wherever the model moves it.
-    private static readonly List<string> Filled = SdkSchema.Option.Keys
+    private static readonly List<string> FilledIds = SdkSchema.Option.Keys
         .Where(id => null != SdkOption.Walk(TestRunner.Credential(CanaryCredential, CanarySecret), id))
         .ToList();
 
     private static readonly List<(string Id, string Value)> Records = SdkSchema.Option
-        .Where(kv => kv.Value.Active && kv.Value.Secret && !Filled.Contains(kv.Key))
+        .Where(kv => kv.Value.Active && kv.Value.Secret && !FilledIds.Contains(kv.Key))
         .Select((kv, i) => (kv.Key,
             "CANARY-RECORD" + i + "-" + Regex.Replace(kv.Key, "[^A-Za-z0-9]", "") + "-q7w3e1"))
         .ToList();
