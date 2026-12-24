@@ -5822,7 +5822,9 @@ names one.
 5.4.1 fixes six cases of the credential sets that 5.4.0 introduced, in every
 SDK target bundled with the generator. Each case needs an API that declares
 more than one scheme, or a project that binds a credential to an option of
-its own. [The safe path](#the-safe-path) is the whole upgrade.
+its own. It also runs the credential cases of the feature corpus in an SDK
+whose base URL needs a server variable. [The safe path](#the-safe-path) is
+the whole upgrade.
 
 ### Expect no credential from a set of two signing schemes
 
@@ -5874,6 +5876,16 @@ order. Ruby dropped the empty parts at the end of such a name, and Lua
 dropped every empty part, so where a scheme's own name ends in `+`, the
 name of its set could choose another set. Every other target kept them
 already, and 5.4.1 keeps them in Ruby and Lua too.
+
+### Expect the credential cases to run where a server variable is required
+
+The feature corpus runners of `ts`, `js`, `go`, `py`, `rb`, `php`, `perl`
+and `java` build a live client for each case that sets `test.active` to
+`false`, as several credential cases in the corpus of create-sdkgen 0.41.0
+do. Where the API's base URL names a server variable with no default, 5.4.0
+built that client without the variable, so construction failed with
+`server_var_required` and the case failed. 5.4.1 gives such a client
+`test-<name>` for each variable that the case leaves out, as test mode does.
 
 ## Constructors in Go, Rust, Zig and C return an error
 
