@@ -1071,7 +1071,6 @@ final class SecretsFeatureTest: XCTestCase {
       SdkRunner.PLACING.contains(gp(scheme, "kind").asString ?? "") && placement(scheme) == placement(schemes.first) {
       auths.append(vm(("scheme", gp(scheme, "name"))))
     }
-    var replaced = 0
     for auth in auths {
       let chosen = SdkRunner.schemeNamed(auth.entries["scheme"]) ?? secretsScheme
       let w = SecretsWire()
@@ -1094,12 +1093,9 @@ final class SecretsFeatureTest: XCTestCase {
       if 2 == w.api().count {
         XCTAssertEqual(want, w.api()[1].auth,
           "auth \(stringify(.map(auth))): the re-placed token differs from prepareAuth's")
-        if "" != want && want == w.api()[1].auth {
-          replaced += 1
-        }
       }
     }
-    print("secrets: re-placed \(replaced) bought token(s) in the \(secretsCredIn) as prepareAuth places one")
+    print("secrets: re-placed \(auths.count) bought token(s) in the \(secretsCredIn) as prepareAuth places one")
   }
 
   // The refresh grant renews a token past its expires_in before it is sent,
