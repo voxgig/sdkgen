@@ -5574,7 +5574,7 @@ gives the `@voxgig/apidef` range the generator declares, from 8.25.0 up to
 11.0.0, which it excludes. apidef 11.0.0 is on npm and outside that range.
 [The safe path](#the-safe-path) is the whole upgrade.
 
-## Upgrade to NEXT
+## Upgrade to 5.3.0
 
 Two things change in how a client takes the options it is built with, in
 every target. Construction now refuses a value given where an option takes a
