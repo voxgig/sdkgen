@@ -465,7 +465,7 @@ func TestPrimaryUtility(t *testing.T) {
 			opts["base"] = apiURL
 			opts["auth"] = map[string]any{"active": false}
 			opts["clean"] = map[string]any{"active": cleanactive}
-			if 0 == len(slotIds(schemeOf(nil))) {
+			if 0 == len(setIds(setOf(nil))) {
 				opts["clean"] = map[string]any{"active": cleanactive, "values": []any{secret}}
 			}
 			liveClient := newClient(atPath(opts))

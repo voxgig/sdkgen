@@ -4,6 +4,7 @@ package testsupport
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -50,10 +51,17 @@ func AtHome(opts map[string]any) map[string]any {
 	return moved(opts, toHome)
 }
 
-// The option ids the first scheme binds, a key or user slot before a secret.
+// The option ids the first set binds, a key or user slot before a secret.
 var slots = []string{"key", "token", "user", "id", "pass", "secret"}
 
-var bound = SlotIds(schemeAt(0))
+var bound = firstBound()
+
+func firstBound() []string {
+	if sets := Sets(); 0 < len(sets) {
+		return SetIds(sets[0])
+	}
+	return SlotIds(schemeAt(0))
+}
 
 // One option of the table, by its id.
 type option struct {
@@ -557,11 +565,20 @@ func Walk(node any, path string) any {
 }
 
 func schemes() []map[string]any {
-	list, _ := sdk.MakeConfig()["schemes"].([]any)
+	return configList("schemes")
+}
+
+// Sets gives the sets of schemes this SDK's config declares.
+func Sets() []map[string]any {
+	return configList("sets")
+}
+
+func configList(key string) []map[string]any {
+	list, _ := sdk.MakeConfig()[key].([]any)
 	out := make([]map[string]any, 0, len(list))
 	for _, s := range list {
-		if scheme, ok := s.(map[string]any); ok {
-			out = append(out, scheme)
+		if item, ok := s.(map[string]any); ok {
+			out = append(out, item)
 		}
 	}
 	return out
@@ -574,18 +591,42 @@ func schemeAt(i int) map[string]any {
 	return nil
 }
 
-// SchemeOf gives the scheme a client of these options (at their paths) uses.
-func SchemeOf(opts map[string]any) map[string]any {
+// SetOf gives the set a client of these options (at their paths) uses. A set
+// is chosen by the values its schemes' slots hold too.
+func SetOf(opts map[string]any) map[string]any {
+	ids := []string{"auth.active", "auth.scheme", "server.name", "base"}
+	for _, set := range Sets() {
+		for _, scheme := range core.SetSchemes(set) {
+			for _, id := range core.ToMapAny(scheme["slot"]) {
+				if text, ok := id.(string); ok && !slices.Contains(ids, text) {
+					ids = append(ids, text)
+				}
+			}
+		}
+	}
 	scope := map[string]any{}
-	for _, id := range []string{"auth.active", "auth.scheme", "server.name", "base"} {
+	for _, id := range ids {
 		if val, has := core.OptionLookup(opts, PathOf(id)); has {
 			Place(scope, PathOf(id), val)
 		}
 	}
 	name, named := Walk(sdk.TestSDK(nil, scope).Options(), PathOf("auth.scheme")).(string)
-	for _, scheme := range schemes() {
-		if named && name == scheme["name"] {
-			return scheme
+	for _, set := range Sets() {
+		if named && name == set["name"] {
+			return set
+		}
+	}
+	return nil
+}
+
+// SchemeOf gives the scheme a client of these options uses, where its set
+// holds one.
+func SchemeOf(opts map[string]any) map[string]any {
+	if inset := core.SetSchemes(SetOf(opts)); 1 == len(inset) {
+		for _, scheme := range schemes() {
+			if inset[0]["name"] == scheme["name"] {
+				return scheme
+			}
 		}
 	}
 	return nil
@@ -593,7 +634,12 @@ func SchemeOf(opts map[string]any) map[string]any {
 
 // Signs tells whether a client of these options would sign.
 func Signs(opts map[string]any) bool {
-	return "hmac" == SchemeOf(opts)["kind"]
+	for _, scheme := range core.SetSchemes(SetOf(opts)) {
+		if "hmac" == scheme["kind"] {
+			return true
+		}
+	}
+	return false
 }
 
 // The kinds of scheme that place a credential, and those that send it as given.
@@ -624,11 +670,28 @@ func SlotIds(scheme map[string]any) []string {
 	return ids
 }
 
-// Keyed pins options to a scheme of one of `kinds` (by default, one that
-// places a credential), as a test of where the credential goes needs: options
-// whose client would use another are pinned to the first such scheme placing
-// it where the primary does, each credential at the option of its slot. Nil
-// where the API declares none.
+// SetIds gives a set's options, scheme by scheme; of a scheme that buys its
+// token, the token.
+func SetIds(set map[string]any) []string {
+	ids := []string{}
+	for _, scheme := range core.SetSchemes(set) {
+		each := SlotIds(scheme)
+		if "client" == scheme["kind"] || "refresh" == scheme["kind"] {
+			each = []string{core.SlotId(scheme, "token")}
+		}
+		for _, id := range each {
+			if "" != id && !slices.Contains(ids, id) {
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids
+}
+
+// Keyed pins options to the first lone scheme of one of `kinds` (by default,
+// one that places a credential) placing it where the primary does, moving each
+// value slot by slot, unless their client already uses such a scheme and
+// holds its values there. Nil where the API declares none.
 func Keyed(opts map[string]any, kinds ...string) map[string]any {
 	if nil == opts {
 		opts = map[string]any{}
@@ -636,9 +699,43 @@ func Keyed(opts map[string]any, kinds ...string) map[string]any {
 	if 0 == len(kinds) {
 		kinds = Placing
 	}
-	chosen := SchemeOf(opts)
-	if nil == chosen || kindIn(chosen, kinds) {
+	set := SetOf(opts)
+	if nil == set {
 		return opts
+	}
+	chosen := SchemeOf(opts)
+	own := SetIds(set)
+	if nil != chosen {
+		own = SlotIds(chosen)
+	}
+	holds := func(ids []string) bool {
+		for _, id := range ids {
+			if entry := core.OPTION[id]; nil != entry && nil != Walk(opts, entry.Path) {
+				return true
+			}
+		}
+		return false
+	}
+	// Where the client's own scheme holds no value, the values are those of
+	// the first scheme of such a kind that holds one.
+	var given map[string]any
+	if !holds(own) {
+		for _, each := range Sets() {
+			for _, scheme := range core.SetSchemes(each) {
+				if nil == given && kindIn(scheme, kinds) && holds(SlotIds(scheme)) {
+					given = scheme
+				}
+			}
+		}
+	}
+	if nil != chosen && kindIn(chosen, kinds) && nil == given {
+		return opts
+	}
+	alone := []any{}
+	for _, each := range Sets() {
+		if inset := core.SetSchemes(each); 1 == len(inset) {
+			alone = append(alone, inset[0]["name"])
+		}
 	}
 	where := func(scheme map[string]any) any {
 		if in, _ := core.ToMapAny(scheme["auth"])["in"].(string); "" != in {
@@ -648,13 +745,18 @@ func Keyed(opts map[string]any, kinds ...string) map[string]any {
 	}
 	primary := schemeAt(0)
 	for _, scheme := range schemes() {
-		if !kindIn(scheme, kinds) || where(scheme) != where(primary) {
+		if !slices.Contains(alone, scheme["name"]) || !kindIn(scheme, kinds) ||
+			where(scheme) != where(primary) {
 			continue
 		}
 		out := copyMap(opts)
 		to := SlotIds(scheme)
+		from := own
+		if nil != given {
+			from = SlotIds(given)
+		}
 		values := []any{}
-		for _, id := range SlotIds(chosen) {
+		for _, id := range from {
 			val, _ := take(out, strings.Split(core.OPTION[id].Path, "."))
 			values = append(values, val)
 		}

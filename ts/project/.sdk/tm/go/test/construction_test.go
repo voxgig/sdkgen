@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -79,7 +80,7 @@ func constructAt(options map[string]any, over map[string]any) (map[string]any, e
 		},
 	}
 	if nil != probeScheme {
-		config["schemes"] = []any{probeScheme}
+		config["credential"] = probeScheme["credential"]
 	}
 	for k, v := range over {
 		config[k] = v
@@ -662,10 +663,9 @@ func TestConstructionRefusesAValueGivenWhereAnOptionTakesAMap(t *testing.T) {
 	fmt.Printf("construction: refused %d value(s) given where a map is expected\n", len(cases))
 }
 
-// Each scheme that places a credential where the primary does sends it from
-// the options its slots bind, as the scheme's kind writes it.
+// Each scheme a set sends alone, placing a credential, sends it from the
+// options its slots bind, as the scheme's kind writes it.
 func TestConstructionACredentialIsSentThroughItsBinding(t *testing.T) {
-	schemes, _ := sdk.MakeConfig()["schemes"].([]any)
 	where := func(s map[string]any) string {
 		if in, _ := core.ToMapAny(s["auth"])["in"].(string); "" != in {
 			return in
@@ -673,13 +673,14 @@ func TestConstructionACredentialIsSentThroughItsBinding(t *testing.T) {
 		return "header"
 	}
 	kinds := []string{}
-	for i, one := range schemes {
-		s := core.ToMapAny(one)
-		if !placingKind(s["kind"]) || where(s) != where(core.ToMapAny(schemes[0])) {
+	for _, set := range configSets() {
+		inset := core.SetSchemes(set)
+		if 1 != len(inset) || !placingKind(inset[0]["kind"]) {
 			continue
 		}
+		s := inset[0]
 		opts := schemeCredential(s, "k1", "s1")
-		if name, _ := s["name"].(string); 0 < i && "" != name {
+		if name, _ := s["name"].(string); "" != name {
 			opts["auth"] = map[string]any{"scheme": name}
 		}
 		client := sdk.TestSDK(nil, atPath(opts))
@@ -727,7 +728,7 @@ func TestConstructionACredentialIsSentThroughItsBinding(t *testing.T) {
 		kinds = append(kinds, fmt.Sprint(s["kind"]))
 	}
 	if 0 == len(kinds) {
-		t.Skip("no scheme of this SDK places a credential")
+		t.Skip("this SDK declares no scheme placing a credential that a set sends alone")
 	}
 	if !t.Failed() {
 		fmt.Println("binding: a credential sent through " + strings.Join(kinds, ", "))
@@ -806,9 +807,9 @@ func TestConstructionAWriteIntoTheOptionsChangesNoRequest(t *testing.T) {
 	}
 }
 
-// Whether the config itself sets a credential the first scheme reads.
-func keylessConfigured(options map[string]any, scheme map[string]any) bool {
-	for _, id := range slotIds(scheme) {
+// Whether the config itself sets a credential the first set reads.
+func keylessConfigured(options map[string]any) bool {
+	for _, id := range credentialIds() {
 		if value, _ := walk(options, homeOf(pathOf(id))).(string); "" != value {
 			return true
 		}
@@ -821,28 +822,89 @@ type keylessRequest struct {
 	headers map[string]string
 }
 
+// The first set of schemes a client chooses between; none where the SDK
+// places no credential.
+func firstSet() map[string]any {
+	if sets := configSets(); 0 < len(sets) {
+		return sets[0]
+	}
+	return nil
+}
+
+// The options the first set reads, else the first scheme's.
+func credentialIds() []string {
+	if first := firstSet(); nil != first {
+		return setIds(first)
+	}
+	schemes, _ := sdk.MakeConfig()["schemes"].([]any)
+	if 0 < len(schemes) {
+		return slotIds(core.ToMapAny(schemes[0]))
+	}
+	return nil
+}
+
+// What the first set is refused without (`credential`) and the options that
+// set it (`option`), by path; with no set, the first scheme's, else the config's.
+func firstPaths(key string, legacy string) []string {
+	out := []string{}
+	if first := firstSet(); nil != first {
+		list, _ := first[key].([]any)
+		for _, id := range list {
+			out = append(out, core.OptionPath(fmt.Sprint(id)))
+		}
+		return out
+	}
+	config := sdk.MakeConfig()
+	list, has := []any{}, false
+	if schemes, _ := config["schemes"].([]any); 0 < len(schemes) {
+		list, has = core.ToMapAny(schemes[0])[legacy].([]any)
+	}
+	if !has {
+		list, _ = config[legacy].([]any)
+	}
+	for _, path := range list {
+		out = append(out, fmt.Sprint(path))
+	}
+	return out
+}
+
+// Whether the first set, else the first scheme, signs.
+func firstSigns() bool {
+	schemes := core.SetSchemes(firstSet())
+	if nil == firstSet() {
+		if list, _ := sdk.MakeConfig()["schemes"].([]any); 0 < len(list) {
+			schemes = []map[string]any{core.ToMapAny(list[0])}
+		}
+	}
+	for _, scheme := range schemes {
+		if "hmac" == scheme["kind"] {
+			return true
+		}
+	}
+	return false
+}
+
 // A client built with no credential, outside test mode, as this SDK's config
 // describes it: created, with its one request carrying none, unless the
 // project requires the credential, when construction is refused.
 func TestConstructionKeyless(t *testing.T) {
 	config := sdk.MakeConfig()
 	options := atHome(core.ToMapAny(config["options"]))
-	var scheme map[string]any
-	if schemes, _ := config["schemes"].([]any); 0 < len(schemes) {
-		scheme, _ = schemes[0].(map[string]any)
+	required := firstPaths("credential", "credential")
+	placingSchemes := []map[string]any{}
+	if first := firstSet(); nil != first {
+		for _, scheme := range core.SetSchemes(first) {
+			if "hmac" != scheme["kind"] {
+				placingSchemes = append(placingSchemes, scheme)
+			}
+		}
+	} else {
+		placingSchemes = append(placingSchemes, map[string]any{"auth": options["auth"]})
 	}
-	required, has := scheme["credential"].([]any)
-	if !has {
-		required, _ = config["credential"].([]any)
-	}
-	auth, has := scheme["auth"].(map[string]any)
-	if !has {
-		auth, _ = options["auth"].(map[string]any)
-	}
-	if "hmac" == scheme["kind"] {
+	if firstSigns() {
 		t.Skip("keyless: skipped, the first scheme signs, which the hmac feature does")
 	}
-	if keylessConfigured(options, scheme) {
+	if keylessConfigured(options) {
 		t.Skip("keyless: skipped, this SDK's config sets a credential")
 	}
 
@@ -861,10 +923,7 @@ func TestConstructionKeyless(t *testing.T) {
 	opts := map[string]any{"base": keylessBase, "utility": map[string]any{"fetcher": fetcher}}
 
 	if 0 < len(required) {
-		names := []string{}
-		for _, one := range required {
-			names = append(names, fmt.Sprint(one))
-		}
+		names := required
 		_, err := sdk.NewProjectNameSDK(atPath(opts))
 		perr, ok := err.(*sdk.ProjectNameError)
 		if !ok || "auth_required" != perr.Code {
@@ -897,26 +956,29 @@ func TestConstructionKeyless(t *testing.T) {
 	}
 
 	seen := fmt.Sprintf("%s %v", sent[0].url, sent[0].headers)
-	name, _ := auth["name"].(string)
-	where, _ := auth["in"].(string)
-	absent := []string{"authorization", "cookie"}
-	if "" == where || "header" == where {
-		absent = append(absent, strings.ToLower(name))
-	}
-	for _, header := range absent {
-		if _, has := sent[0].headers[header]; has && "" != header {
-			t.Errorf("%s was sent: %s", header, seen)
+	for _, scheme := range placingSchemes {
+		auth := core.ToMapAny(scheme["auth"])
+		name, _ := auth["name"].(string)
+		where, _ := auth["in"].(string)
+		absent := []string{"authorization", "cookie"}
+		if "" == where || "header" == where {
+			absent = append(absent, strings.ToLower(name))
+		}
+		for _, header := range absent {
+			if _, has := sent[0].headers[header]; has && "" != header {
+				t.Errorf("%s was sent: %s", header, seen)
+			}
+		}
+		if "query" == where && "" != name {
+			if parsed, err := url.Parse(sent[0].url); nil != err || parsed.Query().Has(name) {
+				t.Errorf("the credential parameter was sent: %s", seen)
+			}
 		}
 	}
 	prefixed := regexp.MustCompile(`(?i)^(basic|bearer)\b`)
 	for _, value := range sent[0].headers {
 		if prefixed.MatchString(value) {
 			t.Errorf("a credential header was sent: %s", seen)
-		}
-	}
-	if "query" == where && "" != name {
-		if parsed, err := url.Parse(sent[0].url); nil != err || parsed.Query().Has(name) {
-			t.Errorf("the credential parameter was sent: %s", seen)
 		}
 	}
 	if !t.Failed() {
@@ -931,22 +993,12 @@ func TestConstructionKeyless(t *testing.T) {
 func TestConstructionKeyless401(t *testing.T) {
 	config := sdk.MakeConfig()
 	options := atHome(core.ToMapAny(config["options"]))
-	var scheme map[string]any
-	if schemes, _ := config["schemes"].([]any); 0 < len(schemes) {
-		scheme, _ = schemes[0].(map[string]any)
-	}
-	required, has := scheme["credential"].([]any)
-	if !has {
-		required, _ = config["credential"].([]any)
-	}
-	needs, has := scheme["needs"].([]any)
-	if !has {
-		needs, _ = config["needs"].([]any)
-	}
-	if "hmac" == scheme["kind"] {
+	required := firstPaths("credential", "credential")
+	needs := firstPaths("option", "needs")
+	if firstSigns() {
 		t.Skip("keyless: skipped, the first scheme signs, which the hmac feature does")
 	}
-	if keylessConfigured(options, scheme) {
+	if keylessConfigured(options) {
 		t.Skip("keyless: skipped, this SDK's config sets a credential")
 	}
 
@@ -998,10 +1050,7 @@ func TestConstructionKeyless401(t *testing.T) {
 	}
 
 	bare := "request: 401: Unauthorized"
-	names := []string{}
-	for _, name := range needs {
-		names = append(names, fmt.Sprint(name))
-	}
+	names := needs
 	named := strings.Join(names, " and ")
 	unset := func(names []string) string {
 		if 1 < len(names) {
@@ -1065,9 +1114,15 @@ func TestConstructionKeyless401(t *testing.T) {
 	}
 
 	// The caller's own header under the scheme's name, its first letter upper
-	// case: where it went out, the refusal names no option.
-	auth, has := scheme["auth"].(map[string]any)
-	if !has {
+	// case: where it went out, the refusal names no option. A set of several
+	// schemes has no one name.
+	first := core.SetSchemes(firstSet())
+	lone := nil == firstSet() || 1 == len(first)
+	var auth map[string]any
+	if 0 < len(first) {
+		auth = core.ToMapAny(first[0]["auth"])
+	}
+	if nil == auth {
 		auth, _ = options["auth"].(map[string]any)
 	}
 	name, _ := auth["name"].(string)
@@ -1077,7 +1132,7 @@ func TestConstructionKeyless401(t *testing.T) {
 		name = "authorization"
 	}
 	lower := strings.ToLower(name)
-	if ("" != where && "header" != where) || "" == lower {
+	if !lone || ("" != where && "header" != where) || "" == lower {
 		fmt.Println("keyless: 401 with the caller's own header: none, the scheme places no header")
 		return
 	}
@@ -1107,4 +1162,402 @@ func TestConstructionKeyless401(t *testing.T) {
 		suffix = fmt.Sprintf(", removed %d", removed)
 	}
 	fmt.Printf("keyless: 401 with the caller's own header: sent %d, bare %d%s\n", sent, read, suffix)
+}
+
+// The options a client of this SDK's own config makes, where the generator
+// sets each. A base of its own leaves the set to the caller and the values.
+func chose(options map[string]any) (map[string]any, error) {
+	client := sdk.TestSDK(nil, nil)
+	utility := client.GetUtility()
+	given := atPath(merged(map[string]any{"base": keylessBase}, options))
+	ctx := utility.MakeContext(map[string]any{"options": given, "config": sdk.MakeConfig()}, nil)
+	ctx.Client = client
+	ctx.Utility = utility
+	opts, err := utility.MakeOptions(ctx)
+	return atHome(opts), err
+}
+
+func chosen(t *testing.T, options map[string]any) any {
+	t.Helper()
+	opts, err := chose(options)
+	if nil != err {
+		t.Fatalf("%v: expected a client, got %v", options, err)
+	}
+	return walk(opts, "auth.scheme")
+}
+
+func refusedBy(t *testing.T, options map[string]any, code string, words ...string) {
+	t.Helper()
+	_, err := chose(options)
+	refusedAs(t, options, err, code, words...)
+}
+
+// Options holding a value at each of these paths.
+func holding(paths []string, value string) map[string]any {
+	opts := map[string]any{}
+	for _, path := range paths {
+		place(opts, path, value)
+	}
+	return opts
+}
+
+func idPaths(ids []string) []string {
+	out := []string{}
+	for _, id := range ids {
+		out = append(out, core.OptionPath(id))
+	}
+	return out
+}
+
+func setSigns(set map[string]any) bool {
+	for _, scheme := range core.SetSchemes(set) {
+		if "hmac" == scheme["kind"] {
+			return true
+		}
+	}
+	return false
+}
+
+func generated(name string) bool {
+	_, has := core.ToMapAny(sdk.MakeConfig()["feature"])[name]
+	return has
+}
+
+func setList(set map[string]any, key string) []string {
+	list, _ := set[key].([]any)
+	out := []string{}
+	for _, item := range list {
+		out = append(out, fmt.Sprint(item))
+	}
+	return out
+}
+
+// A value for each option a set's schemes read, and the signer on where the
+// set signs and this SDK carries it.
+func keysOf(set map[string]any) map[string]any {
+	keys := holding(idPaths(setIds(set)), "v1")
+	if setSigns(set) && generated("hmac") {
+		place(keys, pathOf("feature.hmac.active"), true)
+	}
+	return keys
+}
+
+// The options with the secrets feature off, where this SDK carries it: a model
+// that switches it on exempts every client from the refusal.
+func quietly(options map[string]any) map[string]any {
+	if generated("secrets") {
+		place(options, pathOf("feature.secrets.active"), false)
+	}
+	return options
+}
+
+// The options naming a set.
+func naming(options map[string]any, name any) map[string]any {
+	place(options, "auth.scheme", name)
+	return options
+}
+
+// Whether a client of a set can be built outside test mode.
+func buildable(set map[string]any) bool {
+	return !setSigns(set) || generated("hmac") || 0 == len(setList(set, "credential"))
+}
+
+// The message of a request the server refused as unauthorized, for a client of these options.
+func answer401(t *testing.T, options map[string]any) string {
+	t.Helper()
+	fetcher := sdk.FetcherFunc(func(ctx *sdk.Context, fullurl string, fetchdef map[string]any) (any, error) {
+		return map[string]any{"status": 401, "statusText": "Unauthorized",
+			"headers": map[string]any{"content-type": "application/json"},
+			"json":    func() any { return map[string]any{} }}, nil
+	})
+	opts := merged(map[string]any{"base": keylessBase, "utility": map[string]any{"fetcher": fetcher}}, options)
+	client, err := sdk.NewProjectNameSDK(atPath(opts))
+	if nil != err {
+		t.Fatalf("%v: expected a client, got %v", options, err)
+	}
+	utility := client.GetUtility()
+	point := map[string]any{"parts": []any{}, "args": map[string]any{"params": []any{}},
+		"params": []any{}, "alias": map[string]any{}, "transform": map[string]any{}}
+	ctx := utility.MakeContext(map[string]any{"opname": "list", "point": point}, client.GetRootCtx())
+	if _, err := utility.MakeSpec(ctx); nil != err {
+		t.Fatal(err)
+	}
+	if _, err := utility.MakeRequest(ctx); nil != err {
+		t.Fatal(err)
+	}
+	if _, err := utility.MakeResponse(ctx); nil != err {
+		t.Fatal(err)
+	}
+	perr, _ := ctx.Result.Err.(*sdk.ProjectNameError)
+	if nil == perr || 401 != ctx.Result.Status {
+		t.Fatalf("%v: expected a 401, got %d %#v", options, ctx.Result.Status, ctx.Result.Err)
+	}
+	return perr.Msg
+}
+
+// A set is named by its schemes' declared names joined by +, in any order; a
+// set of one scheme by that name, or by a kind no other scheme has. A name no
+// set sends alone, an unknown name and a shared kind are refused, listing the sets.
+func TestConstructionAuthSchemeNamesASet(t *testing.T) {
+	sets := configSets()
+	named := []map[string]any{}
+	for _, set := range sets {
+		if "" != set["name"] && buildable(set) {
+			named = append(named, set)
+		}
+	}
+	if 0 == len(named) {
+		t.Skip("this SDK declares no named set")
+	}
+	schemes := []map[string]any{}
+	kinds := []any{}
+	for _, set := range sets {
+		for _, scheme := range core.SetSchemes(set) {
+			if !slices.ContainsFunc(schemes, func(s map[string]any) bool { return scheme["name"] == s["name"] }) {
+				schemes = append(schemes, scheme)
+				kinds = append(kinds, scheme["kind"])
+			}
+		}
+	}
+	count := func(kind any) int {
+		n := 0
+		for _, k := range kinds {
+			if kind == k {
+				n++
+			}
+		}
+		return n
+	}
+	isName := func(name any) bool {
+		return slices.ContainsFunc(schemes, func(s map[string]any) bool { return name == s["name"] })
+	}
+	bykind := 0
+	for _, set := range named {
+		names := []string{}
+		for _, scheme := range core.SetSchemes(set) {
+			names = append(names, fmt.Sprint(scheme["name"]))
+		}
+		reversed := slices.Clone(names)
+		slices.Reverse(reversed)
+		for _, name := range []any{set["name"], strings.Join(reversed, "+")} {
+			if got := chosen(t, naming(keysOf(set), name)); set["name"] != got {
+				t.Errorf("%v: chose %v, expected %v", name, got, set["name"])
+			}
+		}
+		kind := core.SetSchemes(set)[0]["kind"]
+		if 1 == len(names) && 1 == count(kind) && !isName(kind) {
+			if got := chosen(t, naming(keysOf(set), kind)); set["name"] != got {
+				t.Errorf("%v: chose %v, expected %v", kind, got, set["name"])
+			}
+			bykind++
+		}
+	}
+	all := []string{}
+	for _, set := range sets {
+		all = append(all, fmt.Sprint(set["name"]))
+	}
+	refusedBy(t, naming(map[string]any{}, "zznoset"), "scheme_unknown", "'zznoset'", strings.Join(all, ", "))
+	refusals := 1
+	alone := []any{}
+	for _, set := range sets {
+		if inset := core.SetSchemes(set); 1 == len(inset) {
+			alone = append(alone, inset[0]["name"])
+		}
+	}
+	for _, inner := range schemes {
+		if slices.Contains(alone, inner["name"]) {
+			continue
+		}
+		holder := ""
+		for _, set := range sets {
+			if slices.ContainsFunc(core.SetSchemes(set), func(s map[string]any) bool { return inner["name"] == s["name"] }) {
+				holder = fmt.Sprint(set["name"])
+				break
+			}
+		}
+		refusedBy(t, naming(map[string]any{}, inner["name"]), "scheme_unknown",
+			"'"+fmt.Sprint(inner["name"])+"'", holder)
+		refusals++
+		break
+	}
+	for _, kind := range kinds {
+		if 1 < count(kind) && !isName(kind) {
+			refusedBy(t, naming(map[string]any{}, kind), "scheme_ambiguous", "'"+fmt.Sprint(kind)+"'")
+			refusals++
+			break
+		}
+	}
+	fmt.Printf("sets: named %d set(s), %d by kind, refused %d name(s)\n", len(named), bykind, refusals)
+}
+
+// With none named, the server in use names the set; else the first set whose
+// every option has a value; else the first, sent with what it has.
+func TestConstructionWithNoSetNamedTheFirstWhoseEveryOptionHasAValue(t *testing.T) {
+	sets := configSets()
+	usable := []map[string]any{}
+	for _, set := range sets {
+		if buildable(set) {
+			usable = append(usable, set)
+		}
+	}
+	if len(sets) < 2 || len(usable) < 2 {
+		t.Skip("this SDK declares one set")
+	}
+	met := 0
+	for _, set := range usable {
+		given := setIds(set)
+		var expected map[string]any
+		for _, s := range sets {
+			if !slices.ContainsFunc(setIds(s), func(id string) bool { return !slices.Contains(given, id) }) {
+				expected = s
+				break
+			}
+		}
+		if got := chosen(t, keysOf(set)); expected["name"] != got {
+			t.Errorf("%v: chose %v, expected %v", set["name"], got, expected["name"])
+		}
+		if expected["name"] == set["name"] {
+			met++
+		}
+	}
+	if got := chosen(t, map[string]any{"test": map[string]any{"active": true}}); sets[0]["name"] != got {
+		t.Errorf("with nothing set: chose %v, expected %v", got, sets[0]["name"])
+	}
+	byserver := 0
+	servers, _ := sdk.MakeConfig()["servers"].([]any)
+	for _, one := range servers {
+		server := core.ToMapAny(one)
+		name, has := server["set"]
+		if !has {
+			continue
+		}
+		var set map[string]any
+		for _, s := range sets {
+			if name == s["name"] {
+				set = s
+			}
+		}
+		if nil == set || !buildable(set) {
+			continue
+		}
+		opts := keysOf(set)
+		place(opts, "server.name", server["name"])
+		if got := chosen(t, opts); set["name"] != got {
+			t.Errorf("server %v: chose %v, expected %v", server["name"], got, set["name"])
+		}
+		byserver++
+	}
+	fmt.Printf("sets: chose %d of %d set(s) by their values, %d by the server\n", met, len(usable), byserver)
+}
+
+// Where the project requires its credential, a client no set of which it can
+// send is refused, naming every set that needs one, sets by or and options by
+// and; a set the caller names is refused without its own options, by path.
+func TestConstructionRefusesAClientThatCanSendNoSetNamingEach(t *testing.T) {
+	sets := configSets()
+	required := []map[string]any{}
+	for _, set := range sets {
+		if 0 < len(setList(set, "credential")) {
+			required = append(required, set)
+		}
+	}
+	if 0 == len(required) || 0 == len(setList(sets[0], "credential")) {
+		t.Skip("this SDK's project requires no credential of its first set")
+	}
+	words := "set the " + strings.Join(idPaths(setList(sets[0], "credential")), " and ") + " option"
+	if 1 < len(required) {
+		each := []string{}
+		for _, set := range required {
+			quoted := []string{}
+			for _, path := range idPaths(setList(set, "credential")) {
+				quoted = append(quoted, "`"+path+"`")
+			}
+			each = append(each, strings.Join(quoted, " and "))
+		}
+		words = "set " + strings.Join(each, ", or ")
+	}
+	refusedBy(t, quietly(map[string]any{}), "auth_required", words, "set "+pathOf("auth.active")+" to false")
+	named := 0
+	for _, set := range required {
+		if "" == set["name"] || !buildable(set) {
+			continue
+		}
+		refusedBy(t, naming(quietly(map[string]any{}), set["name"]), "auth_required",
+			"set the "+strings.Join(idPaths(setList(set, "credential")), " and ")+" option")
+		chosen(t, naming(quietly(keysOf(set)), set["name"]))
+		named++
+	}
+	fmt.Printf("sets: refused naming %d set(s), and %d named set(s) without their own options\n",
+		len(required), named)
+}
+
+// auth.name and auth.prefix place the credential of a set of one scheme; a
+// set of several places each where the API declares it, and refuses either.
+func TestConstructionASetOfSeveralSchemesTakesNoAuthNameOrPrefix(t *testing.T) {
+	several := []map[string]any{}
+	for _, set := range configSets() {
+		if 1 < len(core.SetSchemes(set)) && buildable(set) {
+			several = append(several, set)
+		}
+	}
+	if 0 == len(several) {
+		t.Skip("every set of this SDK holds one scheme")
+	}
+	for _, set := range several {
+		for _, key := range []string{"name", "prefix"} {
+			opts := naming(keysOf(set), set["name"])
+			place(opts, "auth."+key, "zz")
+			refusedBy(t, opts, "set_placement", "'"+fmt.Sprint(set["name"])+"'", pathOf("auth."+key))
+		}
+	}
+	fmt.Printf("sets: refused auth.name and auth.prefix for %d set(s) of several schemes\n", len(several))
+}
+
+// A set whose scheme needs a feature that is off, the signer or the secrets
+// feature that buys a token the caller does not hold, constructs where the
+// project does not require its credential, and an unauthorized answer names it.
+func TestConstructionA401NamesTheFeatureASetNeedsThatIsOff(t *testing.T) {
+	needing := []map[string]any{}
+	for _, set := range configSets() {
+		needs := slices.ContainsFunc(core.SetSchemes(set), func(s map[string]any) bool { return nil != s["feature"] })
+		if needs && "" != set["name"] {
+			needing = append(needing, set)
+		}
+	}
+	if 0 == len(needing) {
+		t.Skip("no set of this SDK needs a feature")
+	}
+	named, refused := 0, 0
+	for _, set := range needing {
+		signs := setSigns(set)
+		options := map[string]any{}
+		if signs {
+			options = holding(idPaths(setIds(set)), "v1")
+		}
+		for _, scheme := range core.SetSchemes(set) {
+			if feature, ok := scheme["feature"].(string); ok && generated(feature) {
+				place(options, pathOf("feature."+feature+".active"), false)
+			}
+		}
+		naming(options, set["name"])
+		if 0 < len(setList(set, "credential")) {
+			code := "auth_required"
+			if signs {
+				code = "hmac_inactive"
+			}
+			refusedBy(t, options, code)
+			refused++
+			continue
+		}
+		said := answer401(t, options)
+		for _, scheme := range core.SetSchemes(set) {
+			if feature, ok := scheme["feature"].(string); ok &&
+				!strings.Contains(said, "the "+feature+" feature is not active") {
+				t.Errorf("%v: the refusal should name the %s feature: %s", set["name"], feature, said)
+			}
+		}
+		named++
+	}
+	fmt.Printf("features: %d set(s) constructed with a feature off and a 401 named it, %d refused\n",
+		named, refused)
 }

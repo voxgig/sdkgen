@@ -7,10 +7,12 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 
 import JAVAPACKAGE.core.Context;
+import JAVAPACKAGE.core.Feature;
 import JAVAPACKAGE.core.OptionEntry;
 import JAVAPACKAGE.core.Schema;
 import JAVAPACKAGE.core.SdkClient;
@@ -35,7 +37,7 @@ public final class Option {
   public static final class Derived {
     public final Slot featureorder = new Slot(SIZE, null);
     public final Slot testmode = new Slot(SIZE + 1, null);
-    public final Slot scheme = new Slot(SIZE + 2, null);
+    public final Slot set = new Slot(SIZE + 2, null);
     public final Slot allowmethod = new Slot(SIZE + 3,
         (options) -> allowSet(given(options, OPTION.get("allow.method"))));
     public final Slot allowop = new Slot(SIZE + 4,
@@ -46,9 +48,10 @@ public final class Option {
 
   public static final Derived DERIVED = new Derived();
 
-  // The slot carrying a kind's credential: Basic's `user`, a signing key's `id`.
-  private static final Map<String, String> CREDENTIAL_SLOT =
-      Map.of("apikey", "key", "bearer", "token", "basic", "user", "hmac", "id");
+  // The slot carrying a kind's credential: Basic's `user`, a signing key's `id`,
+  // the token of a kind that buys one.
+  private static final Map<String, String> CREDENTIAL_SLOT = Map.of("apikey", "key",
+      "bearer", "token", "basic", "user", "hmac", "id", "client", "token", "refresh", "token");
 
   // Each feature's options by the key its source reads.
   private static final Map<String, Map<String, OptionEntry>> FEATURE = new LinkedHashMap<>();
@@ -224,7 +227,7 @@ public final class Option {
 
   // Each option read once at its path, or its default where it is off, then the derived values.
   static Object[] makeOptionTable(Map<String, Object> opts, List<String> featureorder,
-      boolean testmode, Map<String, Object> scheme, Set<String> allowmethod,
+      boolean testmode, Map<String, Object> set, Set<String> allowmethod,
       Set<String> allowop) {
     Object[] table = new Object[SIZE + 5];
     for (OptionEntry entry : ENTRIES) {
@@ -232,7 +235,7 @@ public final class Option {
     }
     table[DERIVED.featureorder.slot()] = featureorder;
     table[DERIVED.testmode.slot()] = testmode;
-    table[DERIVED.scheme.slot()] = scheme;
+    table[DERIVED.set.slot()] = set;
     table[DERIVED.allowmethod.slot()] = allowmethod;
     table[DERIVED.allowop.slot()] = allowop;
     return table;
@@ -326,7 +329,62 @@ public final class Option {
         : val instanceof Boolean ? "boolean" : "other";
   }
 
-  /** The scheme the client authenticates with: none where auth is off, the primary by hand. */
+  /** The client's set of schemes, none where auth is off; {@code declaredSet} either way. */
+  public static Map<String, Object> authSet(Context ctx) {
+    if (Boolean.FALSE.equals(option(ctx, OPTION.get("auth.active")))) {
+      return null;
+    }
+    return declaredSet(ctx);
+  }
+
+  public static Map<String, Object> declaredSet(Context ctx) {
+    Object set = option(ctx, DERIVED.set);
+    if (set instanceof Map) {
+      return (Map<String, Object>) set;
+    }
+    Object sets = null == ctx || null == ctx.config ? null : ctx.config.get("sets");
+    return sets instanceof List<?> list && !list.isEmpty() && list.get(0) instanceof Map
+        ? (Map<String, Object>) list.get(0) : null;
+  }
+
+  /** A set's schemes, in order. */
+  public static List<Map<String, Object>> setSchemes(Map<String, Object> set) {
+    List<Map<String, Object>> out = new ArrayList<>();
+    Object list = null == set ? null : set.get("scheme");
+    if (list instanceof List<?> items) {
+      for (Object item : items) {
+        if (item instanceof Map) {
+          out.add((Map<String, Object>) item);
+        }
+      }
+    }
+    return out;
+  }
+
+  /** A credential's value: what the secrets feature resolved, else the option's. */
+  public static Object heldOption(Context ctx, String id) {
+    if (null == id) {
+      return null;
+    }
+    SdkClient client = null == ctx ? null : ctx.client;
+    // Read by name: the secrets feature is trimmed from an SDK without it.
+    for (Feature f : null == client || null == client.features ? List.<Feature>of() : client.features) {
+      if ("secrets".equals(f.getName())) {
+        try {
+          Object held = f.getClass().getMethod("credential", String.class).invoke(f, id);
+          if (held instanceof String text && !text.isEmpty()) {
+            return text;
+          }
+        }
+        catch (ReflectiveOperationException e) {
+          // A secrets feature of the project's own, with no such reader, holds none.
+        }
+      }
+    }
+    return option(ctx, OPTION.get(id));
+  }
+
+  // Unused here, kept for a project's own code: the set's first scheme, a slot's option.
   public static Map<String, Object> authScheme(Context ctx) {
     if (Boolean.FALSE.equals(option(ctx, OPTION.get("auth.active")))) {
       return null;
@@ -334,15 +392,20 @@ public final class Option {
     return declaredScheme(ctx);
   }
 
-  /** The client's scheme whether or not auth is off: the primary where it is. */
   public static Map<String, Object> declaredScheme(Context ctx) {
-    Object scheme = option(ctx, DERIVED.scheme);
-    if (scheme instanceof Map) {
-      return (Map<String, Object>) scheme;
+    List<Map<String, Object>> schemes = setSchemes(declaredSet(ctx));
+    if (schemes.isEmpty()) {
+      return null;
     }
-    Object schemes = null == ctx || null == ctx.config ? null : ctx.config.get("schemes");
-    return schemes instanceof List<?> list && !list.isEmpty() && list.get(0) instanceof Map
-        ? (Map<String, Object>) list.get(0) : null;
+    Object declared = null == ctx || null == ctx.config ? null : ctx.config.get("schemes");
+    if (declared instanceof List<?> list) {
+      for (Object item : list) {
+        if (item instanceof Map<?, ?> scheme && Objects.equals(schemes.get(0).get("name"), scheme.get("name"))) {
+          return (Map<String, Object>) scheme;
+        }
+      }
+    }
+    return schemes.get(0);
   }
 
   /** The id of the option a slot of a scheme reads; the credential's slot where slot is null. */
