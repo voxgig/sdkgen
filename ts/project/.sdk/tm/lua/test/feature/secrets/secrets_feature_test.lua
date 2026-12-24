@@ -1411,6 +1411,13 @@ describe("secrets", function()
         seen.bought = seen.bought + #w.token()
       end
 
+      -- A value as a form body carries it.
+      local function form(s)
+        return (string.gsub(string.gsub(s, "[^%w%*%-%._ ]", function(c)
+          return string.format("%%%02X", string.byte(c))
+        end), " ", "+"))
+      end
+
       local w = make_wire()
       local res = grant_client(w, nil, nil, { client = { scope = "payments:read accounts" } })
         :direct({ path = "/probe" })
@@ -1427,10 +1434,26 @@ describe("secrets", function()
       granted(w, GRANT, PAIR, "without a scope")
       assert_credential(w.api()[2].auth, "ACCESS01")
 
-      w = make_wire()
-      client = grant_client(w, nil, nil, { client = { id = "EXPLICITID01", secret = "EXPLICITSECRET01" } })
-      client:direct({ path = "/probe" })
-      granted(w, GRANT, "EXPLICITID01:EXPLICITSECRET01", "explicit options")
+      -- The pair can meet a set whose scheme declares its own exchange: the purchase goes there.
+      local function explicit() return { id = "EXPLICITID01", secret = "EXPLICITSECRET01" } end
+      local met = runner.set_of(runner.at_path({ client = explicit(), base = "http://secrets.test/api" }))
+      local exchange
+      for _, s in ipairs(met and type(met.scheme) == "table" and met.scheme or {}) do
+        if type(s) == "table" and s.exchange ~= nil then exchange = s.exchange break end
+      end
+      local xurl = exchange and exchange.url
+      local xpath = type(xurl) == "string"
+        and string.gsub(string.match(xurl, "^%a[%w+.-]*://[^/?#]*(/[^?#]*)") or "", "^/+", "") or ""
+      w = make_wire(xpath ~= "" and { path = xpath } or nil)
+      client = grant_client(w, nil, nil, { client = explicit() })
+      res = client:direct({ path = "/probe" })
+      assert.is_true(res.ok, tostring(res.err))
+      assert.are.equal(1, #w.token(), "explicit options: one purchase")
+      if xurl ~= nil then
+        assert.are.equal(xurl, w.token()[1].url, "explicit options: the declared exchange")
+      end
+      local scope = (exchange and exchange.scope ~= nil) and "&scope=" .. form(exchange.scope) or ""
+      granted(w, GRANT .. scope, "EXPLICITID01:EXPLICITSECRET01", "explicit options")
       assert.are.equal("EXPLICITID01",
         secrets_feature_of(client):sekreto():getfrom("options", "client.id"))
 

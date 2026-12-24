@@ -1547,6 +1547,15 @@ SKIP: {
     $seen{bought} += scalar @{ token_calls($stub) };
   };
 
+  # A value as a form body carries it.
+  my $form = sub {
+    my ($s) = @_;
+    utf8::encode($s) if utf8::is_utf8($s);
+    $s =~ s/([^A-Za-z0-9*\-._ ])/sprintf('%%%02X', ord $1)/ge;
+    $s =~ tr/ /+/;
+    return $s;
+  };
+
   my $stub = counting_fetch();
   $grant_sdk->($stub, {}, { 'client' => { 'scope' => 'payments:read accounts' } })
     ->direct({ 'path' => '/thing' });
@@ -1563,11 +1572,26 @@ SKIP: {
   $granted->($stub, $grant, undef, 'without a scope');
   credential_is(api_calls($stub)->[1]{auth}, 'ACCESS01', 'grant: the token serves the next request');
 
-  $stub = counting_fetch();
-  $sdk = $grant_sdk->($stub, {},
-    { 'client' => { 'id' => 'EXPLICITID01', 'secret' => 'EXPLICITSECRET01' } });
-  $sdk->direct({ 'path' => '/thing' });
-  $granted->($stub, $grant, MIME::Base64::encode_base64('EXPLICITID01:EXPLICITSECRET01', ''),
+  # The pair can meet a set whose scheme declares its own exchange: the
+  # purchase goes there.
+  my $explicit = sub { { 'id' => 'EXPLICITID01', 'secret' => 'EXPLICITSECRET01' } };
+  my $met = ProjectNameTestRunner::set_of(ProjectNameTestRunner::at_path(
+    { 'client' => $explicit->(), 'base' => 'http://grant.test/api' }));
+  my ($exchange) = map { $_->{exchange} } grep { 'HASH' eq ref $_ && defined $_->{exchange} }
+    @{ 'HASH' eq ref $met && 'ARRAY' eq ref $met->{scheme} ? $met->{scheme} : [] };
+  my $xurl = 'HASH' eq ref $exchange ? $exchange->{url} : undef;
+  my $xpath = defined $xurl && "$xurl" =~ m{^[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*/+([^?#]*)} ? $1 : '';
+  $stub = counting_fetch('' eq $xpath ? () : ('path' => $xpath));
+  $sdk = $grant_sdk->($stub, {}, { 'client' => $explicit->() });
+  my $paid = $sdk->direct({ 'path' => '/thing' });
+  is($paid->{ok}, 1, 'grant: explicit client credentials: the request succeeded')
+    or diag(defined $paid->{err} ? "$paid->{err}" : '');
+  is(scalar @{ token_calls($stub) }, 1, 'grant: explicit client credentials: one purchase');
+  is(token_calls($stub)->[0]{url}, $xurl, 'grant: explicit client credentials: the declared exchange')
+    if defined $xurl;
+  my $scope = 'HASH' eq ref $exchange && defined $exchange->{scope}
+    ? '&scope=' . $form->($exchange->{scope}) : '';
+  $granted->($stub, $grant . $scope, MIME::Base64::encode_base64('EXPLICITID01:EXPLICITSECRET01', ''),
     'explicit client credentials');
   is($sdk->{_secrets}->sekreto->getfrom('options', 'client.id'), 'EXPLICITID01',
     'grant: an explicit client id is the options store\'s');
