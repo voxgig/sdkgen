@@ -326,14 +326,21 @@ function setIds(set) {
 }
 
 // A test of where the credential goes needs a scheme of one of `kinds`, sent alone:
-// options whose client would use another set are pinned to the first such scheme
-// placing it where the primary does, each credential at the option of its slot;
-// undefined where none.
+// options whose client would use another set, or that give the credential at another
+// such scheme's options, are pinned to the first such scheme placing it where the
+// primary does, each credential at the option of its slot; undefined where none.
 function keyed(opts = {}, kinds = PLACING) {
   const schemes = config.schemes || []
   const set = setOf(opts)
   const chosen = schemeOf(opts)
-  if (null == set || kinds.includes(chosen?.kind)) {
+  if (null == set) {
+    return opts
+  }
+  const held = (ids) => ids.some((id) => undefined !== walk(opts, OPTION[id].path))
+  const own = null == chosen ? setIds(set) : slotIds(chosen)
+  const given = held(own) ? undefined : (config.sets || [])
+    .flatMap((s) => s.scheme).find((s) => kinds.includes(s.kind) && held(slotIds(s)))
+  if (kinds.includes(chosen?.kind) && null == given) {
     return opts
   }
   const alone = (config.sets || []).filter((s) => 1 === s.scheme.length)
@@ -345,7 +352,7 @@ function keyed(opts = {}, kinds = PLACING) {
     return undefined
   }
   const out = copy(opts)
-  const from = null == chosen ? setIds(set) : slotIds(chosen)
+  const from = null == given ? own : slotIds(given)
   const to = slotIds(scheme)
   const values = from.map((id) => take(out, OPTION[id].path.split('.')))
   place(out, pathOf('auth.scheme'), scheme.name)
