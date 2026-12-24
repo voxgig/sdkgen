@@ -5475,6 +5475,8 @@ const SET_REQUIRED = 'main: kit: config: auth: required: true\n'
 // secrets suite print once every case of the sets has run.
 const SET_MODELS: {
   name: string, dir: string, extra: string, features: string[], construction: RegExp[], secrets?: RegExp[],
+  // No set sends a key as given where the primary places one, so the corpus case skips.
+  unraw?: true,
 }[] = [
   {
     name: 'three sets whose credential the project requires',
@@ -5510,6 +5512,7 @@ const SET_MODELS: {
     dir: 'signing',
     extra: PAYCONEX_MODEL_9 + '\nmain: kit: config: auth: active: true\n',
     features: ['test', 'hmac', 'secrets'],
+    unraw: true,
     construction: [
       /sets: named 2 set\(s\), 1 by kind, refused 1 name\(s\)/,
       /sets: chose 2 of 2 set\(s\) by their values, 2 by the server/,
@@ -5524,6 +5527,7 @@ const SET_MODELS: {
     dir: 'signing-required',
     extra: PAYCONEX_MODEL_9 + '\nmain: kit: config: auth: active: true\n' + SET_REQUIRED,
     features: ['test', 'hmac', 'secrets'],
+    unraw: true,
     construction: [
       /sets: refused naming 2 set\(s\), and 2 named set\(s\) without their own options/,
       /features: 0 set\(s\) constructed with a feature off and a 401 named it, 1 refused/,
@@ -5565,8 +5569,8 @@ const SET_MODELS: {
 const SET_SKIP = /# SKIP (every set of this SDK holds one scheme|no set of this SDK [^\n]+)$/
 const ZIG_SET_SKIP = /^ {2}SKIP secrets: (every set of this SDK holds one scheme|no set of this SDK .+)$/gm
 
-// The targets whose clients choose a set. Each runs the keyless construction
-// steps of its credential-name lane, and the suite of its secrets lane.
+// The targets whose clients choose a set. Each runs the corpus and keyless
+// construction steps of its credential-name lane, and the suite of its secrets lane.
 const SET_TARGETS = ['ts', 'js', 'zig', 'elixir']
 
 describe('a client chooses, refuses and marks by the set of schemes it sends', () => {
@@ -5575,6 +5579,9 @@ describe('a client chooses, refuses and marks by the set of schemes it sends', (
 
   before(() => {
     tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-sets-'))
+    Fs.mkdirSync(Path.join(tmp, '.sdk', 'test'), { recursive: true })
+    Fs.writeFileSync(Path.join(tmp, '.sdk', 'test', 'test.json'),
+      JSON.stringify(CREDNAME_CORPUS, null, 2))
   })
 
   after(() => {
@@ -5587,7 +5594,7 @@ describe('a client chooses, refuses and marks by the set of schemes it sends', (
         // Read when the test runs: CREDNAME_LANES is declared further down.
         const named = CREDNAME_LANES.find((lane) => target === lane.target)!
         const secrets = SECRETS_SUITE_LANES.find((lane) => target === lane.target)!
-        const steps = named.steps.filter((step) => step.keyless || step.builds)
+        const steps = named.steps.filter((step) => step.keyless || step.builds || step.corpus)
         const sdkroot = Path.join(tmp, target + '-' + model.dir)
         await generateTo(target, sdkroot, model.extra, model.features)
 
@@ -5599,8 +5606,9 @@ describe('a client chooses, refuses and marks by the set of schemes it sends', (
         if (null != notready) return t.skip(target + ': ' + notready)
 
         let out = ''
-        for (const cmd of cmds) {
-          const ran = run(cmd!.bin, cmd!.args, sdkroot, cmd!.env)
+        for (let at = 0; at < steps.length; at++) {
+          const step = steps[at]
+          const ran = run(cmds[at]!.bin, cmds[at]!.args, sdkroot, cmds[at]!.env)
           if (ran.unlaunchable) {
             return t.skip(target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
           }
@@ -5608,8 +5616,15 @@ describe('a client chooses, refuses and marks by the set of schemes it sends', (
           if (null != gap && !ran.ok) {
             return t.skip(target + ': toolchain present but not usable (' + gap + ')')
           }
-          ok(ran.ok, target + ': the construction suite failed, ' + model.name + ':\n' +
+          ok(ran.ok, target + ': ' + step.name + ' failed, ' + model.name + ':\n' +
             failureExcerpt(ran.out))
+          if (step.corpus) {
+            ok(model.unraw ? ran.out.includes(UNRAW_REASON) : step.passed?.test(ran.out),
+              target + ': ' + step.name + (model.unraw
+                ? ' did not skip saying no scheme sends a key as given, '
+                : ' did not pass: its client sent a set that holds none of the case\'s credential, ') +
+              model.name + ':\n' + tail(ran.out))
+          }
           out += ran.out
         }
         for (const line of model.construction) {
@@ -9980,6 +9995,9 @@ type CredNameStep = {
   // A suite whose cases build a client of the SDK's own options, and so pin
   // the scheme the runner's keyed helper chooses where the primary signs.
   pinned?: boolean,
+  // What the corpus step prints only where its case passed, for the set lanes:
+  // `ran` also matches a skip that says why.
+  passed?: RegExp,
 }
 
 type CredNameLane = {
@@ -10031,6 +10049,7 @@ const CREDNAME_LANES: CredNameLane[] = [
           }
           : null,
         ran: /^\s*ok \d+ - auth-basic/m,
+        passed: /^\s*ok \d+ - auth-basic\r?$/m,
         public: /^\s*ok \d+ - auth-basic # SKIP this SDK's config declares no auth, so it places no credential$/m,
       },
       {
@@ -10074,6 +10093,7 @@ const CREDNAME_LANES: CredNameLane[] = [
           env: nestedTestEnv(),
         }),
         ran: /^\s*ok \d+ - auth-basic/m,
+        passed: /^\s*ok \d+ - auth-basic\r?$/m,
         public: /^\s*ok \d+ - auth-basic # SKIP this SDK's config declares no auth, so it places no credential$/m,
       },
       {
