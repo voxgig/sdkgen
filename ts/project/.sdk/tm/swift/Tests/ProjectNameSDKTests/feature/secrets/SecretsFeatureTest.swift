@@ -650,9 +650,16 @@ final class SecretsFeatureTest: XCTestCase {
       return
     }
 
+    // The memory store holds every record the set asks for, so the chain
+    // answers from it and the vault is never asked.
+    let ids: [String] = [secretsKey] + Array(SdkRunner.slotIds(secretsScheme).dropFirst())
+    let held = VMap()
+    for (i, id) in ids.enumerated() {
+      held.entries[id.split(separator: ".").joined(separator: "_").uppercased()] = .string("VOCAB0\(i + 1)")
+    }
     let w = SecretsWire()
     let client = secretsClient(w, [
-      ("feature", chainOpts(memorySpec(secretsKeyEnv, "VOCAB01"))),
+      ("feature", chainOpts(.map(vm(("kind", .string("memory")), ("values", .map(held)))))),
     ])
 
     let catalog = secretsOf(client)!.sekreto()!.catalog
@@ -666,7 +673,7 @@ final class SecretsFeatureTest: XCTestCase {
     }
 
     driveEntityOp(client, w)
-    credentialIs(w.api()[0].auth, "VOCAB01")
+    credentialIs(w.api()[0].auth, "VOCAB01", 1 < ids.count ? "VOCAB02" : "")
   }
 
   // ===================================================================
