@@ -191,28 +191,41 @@ function ownHeaders(ctx: Context, schemes: any[]): string[] {
 }
 
 
-// A header the caller set under a scheme's name in another case is not
-// cleared, and goes out.
-function ownSpelled(ctx: Context, schemes: any[]): boolean {
-  const named = headerNames(ctx, schemes)
-  return Object.keys(ctx.spec?.headers ?? {}).some((key) => named.includes(key.toLowerCase()))
+// The header names the request carries before this step places a credential:
+// a caller's header under a scheme's name in another case is not cleared, and
+// goes out.
+function carriedHeaders(ctx: Context): string[] {
+  return Object.keys(ctx.spec?.headers ?? {}).map((key) => key.toLowerCase())
 }
 ` : ''}
 
 // Whether the set's credential went onto this request, kept on the call's
 // context for the error a 401 or 403 becomes, with the feature it needed and
-// lacked. None where the secrets feature places the credential, later and
-// perhaps on another thread.
-function credentialMark(ctx: Context, set: any, sent: boolean, feature?: string): void {
-  if (null == ctx.out || secretsActive(ctx)${header ?
-      ' || (!sent && ownSpelled(ctx, set?.scheme ?? []))' : ''}) {
+// lacked. A scheme this step did not place counts as sent where the caller's
+// own header carries it, and with every one so carried there is no mark. None
+// where the secrets feature places the credential, later and perhaps on
+// another thread.
+function credentialMark(ctx: Context, set: any, lacking: any[], carried: string[],
+  feature?: string): void {
+  if (null == ctx.out || secretsActive(ctx)) {
     return
   }
-  const needs: string[] = (Array.isArray(set?.option) ? set.option : [])
-    .map((id: string) => OPTION[id]?.path ?? id)
-  ctx.out.credential = sent ? { sent } : {
-    sent, off: false === option(ctx, OPTION['auth.active']), needs,
-    unset: needs.filter((need) => 'string' !== typeof optionAt(ctx, need) || '' === optionAt(ctx, need)),
+  const lone = 1 === (Array.isArray(set?.scheme) ? set.scheme.length : 0)
+  const missing = lacking.filter((scheme) => !names(ctx, scheme, lone)
+    .some((at) => 'header' === at.where && carried.includes(at.name)))
+  if (0 === missing.length) {
+    if (0 === lacking.length) {
+      ctx.out.credential = { sent: true }
+    }
+    return
+  }
+  const path = (id: string) => OPTION[id]?.path ?? id
+  const needs: string[] = (Array.isArray(set?.option) ? set.option : []).map(path)
+  const theirs: string[] = missing.flatMap((scheme) => Object.values(scheme?.slot ?? {}).map(path))
+  ctx.out.credential = {
+    sent: false, off: false === option(ctx, OPTION['auth.active']), needs,
+    unset: needs.filter((need) => theirs.includes(need) &&
+      ('string' !== typeof optionAt(ctx, need) || '' === optionAt(ctx, need))),
     ...(null == feature ? {} : { feature }),
   }
 }
@@ -242,14 +255,18 @@ function prepareAuth(ctx: Context): Spec | Error {
     }
   }
 
+  const carried: string[] = ${header ? 'carriedHeaders(ctx)' : '[]'}
+  // A call's own header under the scheme's name is its credential.
+  const ownCarries = (scheme: any) =>
+    names(ctx, scheme, lone).some((at) => 'header' === at.where && own.includes(at.name))
+
   // A client with auth switched off sends no credential, and is marked
   // before its set is read.
   let marked = off
-  let sent = !off || 0 < own.length
+  const lacking: any[] = off ? schemes.filter((scheme) => !ownCarries(scheme)) : []
   let feature: string | undefined = undefined
   for (const scheme of off ? [] : schemes) {
-    // A call's own header under the scheme's name is its credential.
-    if (names(ctx, scheme, lone).some((at) => 'header' === at.where && own.includes(at.name))) {
+    if (ownCarries(scheme)) {
       marked = true
       continue
     }
@@ -258,7 +275,7 @@ function prepareAuth(ctx: Context): Spec | Error {
     if ('hmac' === scheme.kind) {
       if (true !== featureOption(ctx, 'hmac', 'active')) {
         marked = true
-        sent = false
+        lacking.push(scheme)
         feature = feature ?? 'hmac'
       }
       continue
@@ -268,7 +285,7 @@ function prepareAuth(ctx: Context): Spec | Error {
     const at = placement(ctx, scheme, lone)
     const cred = credential(ctx, scheme)
     if (null == cred || '' === cred) {
-      sent = false
+      lacking.push(scheme)
       // A token is bought by the secrets feature where the caller holds none.
       feature = feature ?? ('secrets' === scheme.feature ? 'secrets' : undefined)
     }
@@ -280,7 +297,7 @@ function prepareAuth(ctx: Context): Spec | Error {
   }
 
   if (marked) {
-    credentialMark(ctx, set, sent, feature)
+    credentialMark(ctx, set, lacking, carried, feature)
   }
   return spec
 }

@@ -5599,8 +5599,10 @@ scheme where the API declares one. Name it by its declared name, or by
 `scheme_unknown` and `scheme_ambiguous` list the sets by name. A scheme that
 the API sends only together with another is refused by its own name with
 `scheme_unknown`, naming the sets that hold it: name the set instead. A
-server in the guide whose `scheme` names such a scheme now fails generation,
-naming the sets, where 5.1.0 dropped that server's scheme without a warning.
+server in the guide whose `scheme` names such a scheme fails generation, as
+in 5.1.0, and the error now names the sets, unless the scheme is the one
+5.1.0 took as primary, as described under
+[Expect no credential from a set the generator cannot send](#expect-no-credential-from-a-set-the-generator-cannot-send).
 
 ### Expect each scheme of a set where the API declares it
 
@@ -5635,8 +5637,14 @@ request: 401: Unauthorized: the hmac feature is not active
 A test that expects the refusal from a project that does not require its
 credential expects a client instead. A set whose token the `secrets`
 feature buys gets the same kind of ending where the client holds no token
-and the feature is off, after the options that are not set. The README of a
-`ts` or `js` SDK says so where one of its sets signs or buys its token.
+and the feature is off, after the options that are not set. The README of
+a `ts` or `js` SDK says so where one of its sets signs or buys its token.
+Three or more options, which only a set of several schemes takes, read as a
+list:
+
+```text
+request: 401: Unauthorized: the key.id, key.secret and apikey options are not set, and the hmac feature is not active
+```
 
 ### Read the refusal that names every set
 
@@ -5674,17 +5682,26 @@ A scheme that buys its token reads its own `client.id`, `client.secret`
 and `client.scope` options, spends a `token` given in code before it buys
 one, and takes the exchange that the definition declares for it beneath the
 `exchange` options that the caller sets. Where an API declares one such
-scheme, those are the options 5.1.0 read.
+scheme, those are the options 5.1.0 read. A scheme that buys its token with
+a refresh token asks the chain for it by the id of its own `refresh`
+option, then, where the chain holds nothing under that id, by the name
+5.1.0 asked: the name of the credential.
 
-### Expect no credential from a scheme the generator cannot send
+### Expect no credential from a set the generator cannot send
 
-The fact pass drops a set that holds a scheme with no kind, such as HTTP
-Digest or mutual TLS, a set that holds two schemes which each buy a token,
-and a set that holds a scheme whose name holds `+`. Generation warns of
-each as `security-set-dropped`, in every target. 5.1.0 read a Digest scheme
-as a bearer token. Where no set is left, the SDK sends no credential, and a
-client given the `token` option it took before refuses it with
-`option_unused`: remove the option.
+The fact pass drops a set that holds two schemes which each buy a token,
+and a set that holds a scheme whose name holds `+` where another set has
+the same name once each name is split at `+`, since a client could not tell
+the two apart. Generation warns of each as `security-set-dropped`, in every
+target. Where no set is left, the SDK sends no credential. Unless its set
+is dropped so, every scheme 5.1.0 sent is still sent with the options it
+read. That includes a Digest scheme and a mutual TLS scheme.
+
+A server whose `scheme` names something 5.1.0 accepted and no set holds
+chooses no set: the primary scheme where it opens a set of several, a join
+of declared schemes that matches no set, or a scheme only a dropped set
+holds. Its clients choose as they would with no default there, and
+generation warns of it as `server-scheme-unchosen` rather than failing.
 
 Generation also warns, as `security-set-feature`, where the API's first set
 needs a feature that the project's model leaves off: `hmac` for a set that

@@ -19,9 +19,8 @@ type Binding = {
 };
 declare function primaryBasic(kit: any): boolean;
 declare function legacyKind(s: any, basic: boolean): string;
-declare function exchangeKind(s: any): string;
 declare function schemeKind(s: any, basic: boolean): string;
-declare function setDrop(names: string[], scheme: (name: string) => any): string;
+declare function setDrop(names: string[], scheme: (name: string) => any, sets?: string[][]): string;
 declare function kindFeature(kind: string): string;
 declare function bindCredentials(kit: any, listed: any[], records: OptionRecord[], every?: any[]): Binding;
 declare function primaryBinding(binding: Binding): {
@@ -33,4 +32,4 @@ declare function refuseRequiredCredentials(records: OptionRecord[], binding: Bin
 declare function slotPaths(records: OptionRecord[], kind: string, slots: Record<string, string>, takes: number, sent?: boolean): string[];
 declare function optionRead(id: string, exchange: boolean, bound: Set<string>): boolean;
 export type { Binding, };
-export { EXCHANGE_FEATURE, EXCHANGE_IDS, EXCHANGE_KINDS, KIND_SLOTS, ROLE_IDS, SIGN_FEATURE, STATIC_KINDS, applyBinding, bindCredentials, exchangeKind, kindFeature, legacyKind, optionRead, primaryBasic, primaryBinding, refuseRequiredCredentials, schemeKind, setDrop, slotPaths, };
+export { EXCHANGE_FEATURE, EXCHANGE_IDS, EXCHANGE_KINDS, KIND_SLOTS, ROLE_IDS, SIGN_FEATURE, STATIC_KINDS, applyBinding, bindCredentials, kindFeature, legacyKind, optionRead, primaryBasic, primaryBinding, refuseRequiredCredentials, schemeKind, setDrop, slotPaths, };

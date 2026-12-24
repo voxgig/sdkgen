@@ -424,6 +424,7 @@ describe('auth, server and environment facts', () => {
           refuses: required && 0 < NEEDS[label].length,
           renamed: [],
           dropped: [],
+          unchosen: [],
         }, label + (required ? ', required' : ''))
       }
     }
@@ -667,9 +668,60 @@ describe('security scheme facts', () => {
     strictEqual(warns.length, 1)
   })
 
-  test('a server naming a set the requirement does not hold fails, naming its sets', () => {
-    refused((info) => { info.servers[0].scheme = 'hmac+basicAuth' },
-      /Server "prod" uses the security scheme "hmac\+basicAuth", which names no set of the API: its sets are hmac, basicAuth\./)
+  // 5.1.0 took each of these: a join of declared schemes, the primary where
+  // it opens a set of several, and a scheme a dropped set holds alone.
+  test('a server naming what 5.1.0 took and no set holds chooses none, and is warned of', () => {
+    const warned = (edit: (info: any) => void, servers: string[][], unchosen: any[]) => {
+      const model = payconex9()
+      edit(model.main[KIT].info)
+      applyFacts(model)
+      deepStrictEqual(fact(model.main[KIT], 'servers').map((s: any) => [s.name, s.scheme, s.set]), servers)
+      deepStrictEqual(fact(model.main[KIT], 'auth').unchosen, unchosen)
+      const warns: any[] = []
+      warnServerSets(model, { warn: (e: any) => warns.push(e) })
+      deepStrictEqual(warns.map((w) => w.point), ['server-scheme-unchosen'])
+      ok(warns[0].note.includes('server "' + unchosen[0].server + '" defaults to "' +
+        unchosen[0].scheme + '"'), warns[0].note)
+    }
+    warned((info) => { info.servers[0].scheme = 'hmac+basicAuth' },
+      [['prod', '', ''], ['cert', 'basicAuth', 'basicAuth']], [{ server: 'prod', scheme: 'hmac+basicAuth' }])
+    warned((info) => {
+      info.requirement = [['hmac', 'basicAuth']]
+      info.servers[1].scheme = ''
+    }, [['prod', 'hmac', ''], ['cert', '', '']], [{ server: 'prod', scheme: 'hmac' }])
+    // `x+y` is also the pair's name, so its own set is dropped, and the
+    // server that names the scheme does not choose the pair.
+    warned((info) => {
+      const key = (name: string) => ({ type: 'apiKey', in: 'header', name, prefix: '' })
+      Object.assign(info.scheme, { 'x+y': key('X-XY'), x: key('X-X'), y: key('X-Y') })
+      info.requirement.push(['x+y'], ['x', 'y'])
+      info.servers[1].scheme = 'x+y'
+    }, [['prod', 'hmac', 'hmac'], ['cert', '', '']], [{ server: 'cert', scheme: 'x+y' }])
+  })
+
+  test('a server naming the scheme 5.1.0 took as primary, in a set now dropped, chooses none', () => {
+    const model = payconex9()
+    const kit = model.main[KIT]
+    const oauth = { type: 'oauth2', in: 'header', name: 'Authorization', prefix: 'Bearer',
+      exchange: { grant: 'client_credentials', url: 'https://vault.example.com/oauth/token' } }
+    Object.assign(kit.info.scheme, { o1: oauth, o2: oauth })
+    kit.info.requirement.unshift(['o1', 'o2'])
+    kit.info.servers[1].scheme = 'o1'
+    applyFacts(model)
+    deepStrictEqual(fact(kit, 'servers').map((s: any) => [s.name, s.scheme, s.set]),
+      [['prod', 'hmac', 'hmac'], ['cert', '', '']])
+    deepStrictEqual(fact(kit, 'auth').unchosen, [{ server: 'cert', scheme: 'o1' }])
+  })
+
+  test('a server naming a scheme whose name holds + chooses the set that holds it alone', () => {
+    const model = payconex9()
+    model.main[KIT].info.scheme['x+y'] = { type: 'apiKey', in: 'header', name: 'X-XY', prefix: '' }
+    model.main[KIT].info.requirement.push(['x+y'])
+    model.main[KIT].info.servers[1].scheme = 'x+y'
+    applyFacts(model)
+    deepStrictEqual(fact(model.main[KIT], 'servers').map((s: any) => [s.name, s.scheme, s.set]),
+      [['prod', 'hmac', 'hmac'], ['cert', 'x+y', 'x+y']])
+    deepStrictEqual(fact(model.main[KIT], 'auth').unchosen, [])
   })
 
   test('a server naming a scheme no set holds alone fails, naming the sets', () => {

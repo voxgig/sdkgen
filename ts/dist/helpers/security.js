@@ -44,7 +44,8 @@ function requiredSets(info) {
 // it pairs schemes.
 function infoSecurity(info) {
     const schemes = info?.scheme;
-    const sets = requiredSets(info).filter((set) => '' === (0, credential_1.setDrop)(set, (name) => schemes[name]));
+    const required = requiredSets(info);
+    const sets = required.filter((set) => '' === (0, credential_1.setDrop)(set, (name) => schemes[name], required));
     if (0 === sets.length) {
         return undefined;
     }

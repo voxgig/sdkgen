@@ -1942,12 +1942,14 @@ function holding(entries) {
 
 describe('secrets sets', { skip: NOAUTH || KEYLESS }, () => {
 
-  const seen = { records: 0, several: 0, basic: 0, signing: 0, first: 0 }
+  const seen = { records: 0, several: 0, basic: 0, signing: 0, first: 0, refresh: 0, credname: 0 }
 
   after(() => {
     console.log('secrets: sets asked the chain for ' + seen.records + ' record(s) of ' + seen.several +
       ' set(s) of several schemes, ' + seen.basic + ' Basic set(s) and ' + seen.signing +
       ' signing set(s), and spent the caller\'s token first in ' + seen.first + ' client set(s)')
+    console.log('secrets: refresh sets asked the chain for the refresh token by its own id in ' +
+      seen.refresh + ' set(s), and by the credential\'s name where that held none in ' + seen.credname)
   })
 
 
@@ -2092,6 +2094,68 @@ describe('secrets sets', { skip: NOAUTH || KEYLESS }, () => {
     assert.equal(bought[0].init.headers.authorization,
       'Basic ' + Buffer.from('CLIENT01:SECRET01').toString('base64'))
     seen.first++
+  })
+
+
+  test('a refresh scheme asks the chain for its refresh token by that record\'s id', async (t) => {
+    const set = SETS.find((s) => 1 === s.scheme.length && 'refresh' === s.scheme[0].kind &&
+      null != s.scheme[0].exchange && 'string' === typeof s.scheme[0].slot?.refresh)
+    if (null == set) {
+      return t.skip('no set of this SDK sends a refresh scheme with a declared exchange')
+    }
+    const scheme = set.scheme[0]
+    const exchange = scheme.exchange
+    const path = null == exchange.url ? 'auth/token' : new URL(exchange.url).pathname.replace(/^\/+/, '')
+    const stub = stubfetch({ apiStatus: [401, 200], path })
+    const tokenname = envOf(scheme.slot.token)
+    process.env[envOf(scheme.slot.refresh)] = 'CHAINREFRESH01'
+    process.env[tokenname] = 'WRONGREFRESH01'
+    try {
+      const chain = envchain({ exchange: { active: true } })
+      const sdk = new SDK(atPath({
+        base: 'http://grant.test/api',
+        system: { fetch: stub.fetch },
+        auth: { scheme: set.name },
+        ...holding([[scheme.slot.token, 'CALLER01']]),
+        ...chain,
+      }))
+
+      const res = await sdk.direct({ path: '/thing' })
+
+      assert.equal(res.ok, true, JSON.stringify(res.err?.message ?? res))
+      const api = stub.api()
+      assert.equal(api.length, 2, 'expected the refused request and its retry')
+      assert.equal(carried(api[0], scheme), formed(scheme, 'CALLER01'))
+      assert.equal(carried(api[1], scheme), formed(scheme, 'ACCESS01'))
+      const bought = stub.token()
+      assert.equal(bought.length, 1, 'expected one purchase, on the refusal')
+      const field = 'string' === typeof exchange.request ? exchange.request : 'refresh_token'
+      assert.equal(JSON.parse(String(bought[0].init.body))[field], 'CHAINREFRESH01', bought[0].init.body)
+      seen.refresh++
+
+      // Where the chain holds it under the credential's name alone, as 5.1.0
+      // asked for it, the exchange still finds it.
+      delete process.env[envOf(scheme.slot.refresh)]
+      process.env[tokenname] = 'OLDREFRESH01'
+      const stub2 = stubfetch({ apiStatus: [401, 200], path })
+      const sdk2 = new SDK(atPath({
+        base: 'http://grant.test/api',
+        system: { fetch: stub2.fetch },
+        auth: { scheme: set.name },
+        ...holding([[scheme.slot.token, 'CALLER01']]),
+        ...envchain({ exchange: { active: true } }),
+      }))
+      const res2 = await sdk2.direct({ path: '/thing' })
+      assert.equal(res2.ok, true, JSON.stringify(res2.err?.message ?? res2))
+      const bought2 = stub2.token()
+      assert.equal(bought2.length, 1, 'expected one purchase, on the refusal')
+      assert.equal(JSON.parse(String(bought2[0].init.body))[field], 'OLDREFRESH01', bought2[0].init.body)
+      seen.credname++
+    }
+    finally {
+      delete process.env[envOf(scheme.slot.refresh)]
+      delete process.env[tokenname]
+    }
   })
 
 })

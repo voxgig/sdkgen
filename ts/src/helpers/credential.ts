@@ -116,15 +116,9 @@ function legacyKind(s: any, basic: boolean): string {
 }
 
 
-// '' where no client can send the scheme. Only a declared grant gives an exchange kind.
+// Only a declared grant gives an exchange kind; every other scheme keeps its
+// static kind and its option, a mutual TLS or Digest scheme included.
 function exchangeKind(s: any): string {
-  if ('mutualtls' === lower(s?.type)) {
-    return ''
-  }
-  const word = lower(s?.http)
-  if ('http' === lower(s?.type) && '' !== word && 'basic' !== word && 'bearer' !== word) {
-    return ''
-  }
   return 'oauth2' === lower(s?.type) ? GRANT_KIND[lower(s?.exchange?.grant)] ?? 'static' : 'static'
 }
 
@@ -135,19 +129,14 @@ function schemeKind(s: any, basic: boolean): string {
 }
 
 
-// Why a set is not sent, or '': a name that holds the join, a scheme no client
-// sends, or a second exchange where the secrets feature holds one.
-function setDrop(names: string[], scheme: (name: string) => any): string {
+// Why a set is not sent, or '': a name holding `+` whose set another shares
+// its name with, or a second exchange where the secrets feature holds one.
+function setDrop(names: string[], scheme: (name: string) => any, sets: string[][] = [names]): string {
   const joined = names.find((name) => name.includes('+'))
-  if (null != joined) {
-    return 'the name of its scheme `' + joined + '` holds `+`, which joins the names of a set'
-  }
-  const kindless = names.find((name) => '' === exchangeKind(scheme(name)))
-  if (null != kindless) {
-    const s = scheme(kindless)
-    return 'its scheme `' + kindless + '` is ' + ('mutualtls' === lower(s?.type) ?
-      'a mutual TLS scheme' : 'an HTTP `' + text(s?.http) + '` scheme') +
-      ', which no client of this generator sends'
+  const key = joinedKey(names)
+  if (null != joined && 1 < sets.filter((other) => key === joinedKey(other)).length) {
+    return 'the name of its scheme `' + joined + '` holds `+`, which joins the names of a set, ' +
+      'so another set has its name'
   }
   const exchanges = names.filter((name) => EXCHANGE_KINDS.includes(exchangeKind(scheme(name))))
   if (1 < exchanges.length) {
@@ -155,6 +144,11 @@ function setDrop(names: string[], scheme: (name: string) => any): string {
       ' each exchange a credential for a token, and the secrets feature holds one exchange'
   }
   return ''
+}
+
+
+function joinedKey(names: string[]): string {
+  return names.flatMap((name) => name.split('+')).sort().join('+')
 }
 
 
@@ -187,8 +181,7 @@ function isStringRecord(rec: OptionRecord): boolean {
 }
 
 
-// `main.kit.config.auth.bind`: under a declared scheme, each slot and the id
-// of the active string option it reads.
+// `main.kit.config.auth.bind`: each slot of a declared scheme and its option's id.
 function projectBind(kit: any, every: any[], kinds: Map<string, string>,
   records: OptionRecord[]): Record<string, Record<string, string>> {
   const bind = kit?.config?.auth?.bind
@@ -383,8 +376,7 @@ function applyBinding(records: OptionRecord[], listed: any[], binding: Binding,
 }
 
 
-// That the API declares no credential, that the SDK sends none, or the
-// options it is set with.
+// That the API declares no credential, the SDK sends none, or its options.
 function unusedReason(records: OptionRecord[], bound: Set<string>, declared: boolean,
   suppressed: boolean): string {
   const paths = records.filter((rec) => rec.active && bound.has(rec.name))
@@ -465,7 +457,6 @@ export {
   STATIC_KINDS,
   applyBinding,
   bindCredentials,
-  exchangeKind,
   kindFeature,
   legacyKind,
   optionRead,

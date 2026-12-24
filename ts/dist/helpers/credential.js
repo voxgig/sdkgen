@@ -3,7 +3,6 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.STATIC_KINDS = exports.SIGN_FEATURE = exports.ROLE_IDS = exports.KIND_SLOTS = exports.EXCHANGE_KINDS = exports.EXCHANGE_IDS = exports.EXCHANGE_FEATURE = void 0;
 exports.applyBinding = applyBinding;
 exports.bindCredentials = bindCredentials;
-exports.exchangeKind = exchangeKind;
 exports.kindFeature = kindFeature;
 exports.legacyKind = legacyKind;
 exports.optionRead = optionRead;
@@ -98,34 +97,23 @@ function legacyKind(s, basic) {
     }
     return BEARER_TYPES.includes(type) && !declaresBasic(s) ? 'bearer' : 'apikey';
 }
-// '' where no client can send the scheme. Only a declared grant gives an exchange kind.
+// Only a declared grant gives an exchange kind; every other scheme keeps its
+// static kind and its option, a mutual TLS or Digest scheme included.
 function exchangeKind(s) {
-    if ('mutualtls' === lower(s?.type)) {
-        return '';
-    }
-    const word = lower(s?.http);
-    if ('http' === lower(s?.type) && '' !== word && 'basic' !== word && 'bearer' !== word) {
-        return '';
-    }
     return 'oauth2' === lower(s?.type) ? GRANT_KIND[lower(s?.exchange?.grant)] ?? 'static' : 'static';
 }
 function schemeKind(s, basic) {
     const kind = exchangeKind(s);
     return 'static' === kind ? legacyKind(s, basic) : kind;
 }
-// Why a set is not sent, or '': a name that holds the join, a scheme no client
-// sends, or a second exchange where the secrets feature holds one.
-function setDrop(names, scheme) {
+// Why a set is not sent, or '': a name holding `+` whose set another shares
+// its name with, or a second exchange where the secrets feature holds one.
+function setDrop(names, scheme, sets = [names]) {
     const joined = names.find((name) => name.includes('+'));
-    if (null != joined) {
-        return 'the name of its scheme `' + joined + '` holds `+`, which joins the names of a set';
-    }
-    const kindless = names.find((name) => '' === exchangeKind(scheme(name)));
-    if (null != kindless) {
-        const s = scheme(kindless);
-        return 'its scheme `' + kindless + '` is ' + ('mutualtls' === lower(s?.type) ?
-            'a mutual TLS scheme' : 'an HTTP `' + text(s?.http) + '` scheme') +
-            ', which no client of this generator sends';
+    const key = joinedKey(names);
+    if (null != joined && 1 < sets.filter((other) => key === joinedKey(other)).length) {
+        return 'the name of its scheme `' + joined + '` holds `+`, which joins the names of a set, ' +
+            'so another set has its name';
     }
     const exchanges = names.filter((name) => EXCHANGE_KINDS.includes(exchangeKind(scheme(name))));
     if (1 < exchanges.length) {
@@ -133,6 +121,9 @@ function setDrop(names, scheme) {
             ' each exchange a credential for a token, and the secrets feature holds one exchange';
     }
     return '';
+}
+function joinedKey(names) {
+    return names.flatMap((name) => name.split('+')).sort().join('+');
 }
 // The feature a scheme needs: hmac signs, and secrets buys an exchange kind's token.
 function kindFeature(kind) {
@@ -153,8 +144,7 @@ function refuse(msg) {
 function isStringRecord(rec) {
     return '`$STRING`' === rec.type || (undefined === rec.type && 'string' === typeof rec.default);
 }
-// `main.kit.config.auth.bind`: under a declared scheme, each slot and the id
-// of the active string option it reads.
+// `main.kit.config.auth.bind`: each slot of a declared scheme and its option's id.
 function projectBind(kit, every, kinds, records) {
     const bind = kit?.config?.auth?.bind;
     if (undefined === bind || null === bind) {
@@ -331,8 +321,7 @@ function applyBinding(records, listed, binding, features, suppressed = false) {
     }
     return added;
 }
-// That the API declares no credential, that the SDK sends none, or the
-// options it is set with.
+// That the API declares no credential, the SDK sends none, or its options.
 function unusedReason(records, bound, declared, suppressed) {
     const paths = records.filter((rec) => rec.active && bound.has(rec.name))
         .map((rec) => rec.path).sort();

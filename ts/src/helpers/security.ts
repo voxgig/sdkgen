@@ -52,7 +52,8 @@ function requiredSets(info: any): string[][] {
 // it pairs schemes.
 function infoSecurity(info: any): Record<string, any> | undefined {
   const schemes = info?.scheme
-  const sets = requiredSets(info).filter((set) => '' === setDrop(set, (name) => schemes[name]))
+  const required = requiredSets(info)
+  const sets = required.filter((set) => '' === setDrop(set, (name) => schemes[name], required))
   if (0 === sets.length) {
     return undefined
   }

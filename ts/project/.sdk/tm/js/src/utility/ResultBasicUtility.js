@@ -58,12 +58,14 @@ function credentialHint(ctx, status) {
   if (true === mark.off) {
     return ': auth is switched off for this client'
   }
+  const last = unset.length - 1
+  const named = 1 < last ? unset.slice(0, last).join(', ') + ' and ' + unset[last] : unset.join(' and ')
   const missing = [
     ...(0 === unset.length ? [] :
-      ['the ' + unset.join(' and ') + (1 < unset.length ? ' options are' : ' option is') + ' not set']),
+      ['the ' + named + (1 < unset.length ? ' options are' : ' option is') + ' not set']),
     ...('string' === typeof mark.feature ? ['the ' + mark.feature + ' feature is not active'] : []),
   ]
-  return 0 === missing.length ? '' : ': ' + missing.join(' and ')
+  return 0 === missing.length ? '' : ': ' + missing.join(1 < unset.length ? ', and ' : ' and ')
 }
 
 module.exports = {

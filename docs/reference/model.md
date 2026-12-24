@@ -1480,8 +1480,13 @@ differently from apidef 8:
 A server's `scheme` may name a set, its names joined by `+` in any order,
 or one scheme's name for the set that holds it alone. A client of that
 server sends the set unless its `auth.scheme` option names another. A name
-that matches no set fails generation, listing the sets, and so does a
-scheme's name where no set holds that scheme alone.
+holding a scheme the API does not declare fails generation, naming the
+schemes it declares, and so does the name of a scheme that no set holds
+alone, unless it is the primary scheme. A server that names the primary
+scheme where it opens a set of several, a join of declared schemes that
+matches no set, or a scheme only a dropped set holds, chooses no set: its
+clients choose as they would with no default there, and a generation warning
+names the server.
 
 ### Sets of schemes
 
@@ -1497,13 +1502,16 @@ lists every scheme that some set names, and the generated config carries
 A scheme's kind is the shape of what it sends: `apikey`, `bearer`, `basic`
 and `hmac`, as before, `client` for an `oauth2` scheme whose token the
 client buys with its own id and secret, and `refresh` for one whose token
-it buys with a refresh token. The fact pass drops a set it cannot send, and
-a generation warning names the set and the reason:
+it buys with a refresh token. A mutual TLS scheme keeps the kind and the
+options that earlier releases gave it, and so does an HTTP scheme other
+than Basic and Bearer, such as Digest, although a client certificate or a
+challenge is not something the SDK sends. The fact pass drops a set it cannot send, and a
+generation warning names the set and the reason:
 
-- a set holding a scheme with no kind, such as HTTP Digest or mutual TLS;
 - a set holding two schemes that each buy a token;
 - a set holding a scheme whose own name holds `+`, which joins the names of
-  a set.
+  a set, where another set has the same name once each name is split at
+  `+`.
 
 Where no set is left, the SDK sends no credential, and the warning says so.
 Each scheme of a set is placed where the API declares it, with its own

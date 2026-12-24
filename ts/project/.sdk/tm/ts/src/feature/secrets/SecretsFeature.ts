@@ -104,6 +104,7 @@ class SecretsFeature extends BaseFeature {
   _sends: Set<string> = new Set()
   _held: Record<string, string | undefined> = {}
   _secretname: string = ''
+  _refreshname: string = ''
   _clientnames: [string, string] = [CLIENT_ID, CLIENT_SECRET]
   _resolving?: Promise<void>
   _cache: boolean = true
@@ -149,6 +150,10 @@ class SecretsFeature extends BaseFeature {
       this._lone && null != named && id === slotId(scheme) ? named : id
     this._secretname = null == target || null == this._tokenid ? named ?? '' :
       nameOf(target, this._tokenid)
+    // A refresh token is asked for by its record's id, else the credential's name.
+    const refreshid = this.name === target?.feature ? target?.slot?.refresh : undefined
+    this._refreshname = 'string' !== typeof refreshid ? this._secretname :
+      this._lone && null != named ? named : refreshid
 
     const xopts = (fopts as any).exchange
     this._exchange = (null != xopts && true === xopts.active) ? {
@@ -207,7 +212,7 @@ class SecretsFeature extends BaseFeature {
       }
     }
     else if (null != this._exchange) {
-      give(this._secretname, null != slot.refresh ? value(slot.refresh) : xopts.refresh)
+      give(this._refreshname, null != slot.refresh ? value(slot.refresh) : xopts.refresh)
     }
 
     if (0 < Object.keys(given).length) {
@@ -325,7 +330,10 @@ class SecretsFeature extends BaseFeature {
       return hit
     }
 
-    const found = await this._sekreto.try(this._secretname)
+    let found = await this._sekreto.try(this._refreshname)
+    if (undefined === found && '' !== this._secretname && this._secretname !== this._refreshname) {
+      found = await this._sekreto.try(this._secretname)
+    }
     this._register(found)
 
     // Exchanging: what the chain resolved is the REFRESH token, kept for
@@ -429,8 +437,10 @@ class SecretsFeature extends BaseFeature {
     }
     else if (null == this._refresh || "" === this._refresh) {
       throw new Error(
-        "secrets: no refresh token: the provider chain has no '" +
-        this._secretname + "', and " + path(slot.refresh, 'exchange.refresh') + " is unset")
+        "secrets: no refresh token: the provider chain has no '" + this._refreshname +
+        ('' !== this._secretname && this._secretname !== this._refreshname ?
+          "' or '" + this._secretname : '') +
+        "', and " + path(slot.refresh, 'exchange.refresh') + " is unset")
     }
 
     const rootctx = this._client._rootctx

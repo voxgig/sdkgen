@@ -5435,6 +5435,21 @@ main: kit: info: requirement: [ [ 'key' ], [ 'oauth' ] ]
 main: kit: config: auth: active: true
 `
 
+const SET_REFRESH = `
+main: kit: info: scheme: {
+  key: { type: 'apiKey', in: 'query', name: 'key' }
+  renew: {
+    type: 'oauth2', in: 'header', name: 'Authorization', prefix: 'Bearer'
+    exchange: {
+      grant: 'refresh_token', method: 'POST', request: 'refresh_token', response: 'access_token'
+      url: 'https://vault.example.com/oauth/token'
+    }
+  }
+}
+main: kit: info: requirement: [ [ 'key' ], [ 'renew' ] ]
+main: kit: config: auth: active: true
+`
+
 const SET_REQUIRED = 'main: kit: config: auth: required: true\n'
 
 // Each model, and the lines its construction suite and, where it runs, its
@@ -5508,6 +5523,18 @@ const SET_MODELS: {
     ],
     secrets: [
       /secrets: sets asked the chain for 0 record\(s\) of 0 set\(s\) of several schemes, 0 Basic set\(s\) and 0 signing set\(s\), and spent the caller's token first in 1 client set\(s\)/,
+    ],
+  },
+  {
+    name: 'a key beside a refresh scheme',
+    dir: 'refresh',
+    extra: SET_REFRESH,
+    features: ['test', 'secrets'],
+    construction: [
+      /keyless: sent 1 request, no credential/,
+    ],
+    secrets: [
+      /secrets: refresh sets asked the chain for the refresh token by its own id in 1 set\(s\), and by the credential's name where that held none in 1/,
     ],
   },
 ]

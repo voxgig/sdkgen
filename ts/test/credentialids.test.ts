@@ -10,13 +10,6 @@ import { boundIds, credentialShapes, shapeModel } from './credentialshapes'
 const RECORDED = JSON.parse(Fs.readFileSync(
   Path.join(__dirname, '..', 'test', 'credential-ids.json'), 'utf8')).ids
 
-// Shapes whose only set holds a scheme no client sends, so the SDK declares no
-// security; 5.1.0 sent it as a bearer token.
-const DROPPED: Record<string, string[]> = {
-  'apidef security.tsv: http-digest-word': ['d'],
-}
-
-
 describe('credential ids: no record a 5.1.0 scheme read moves', () => {
 
   test('every shape has a record, and every record a shape', () => {
@@ -27,21 +20,13 @@ describe('credential ids: no record a 5.1.0 scheme read moves', () => {
     test(shape.name, () => {
       const was = RECORDED[shape.name]
       const now = boundIds(shapeModel(shape))
-      const dropped = DROPPED[shape.name] ?? []
       for (const [name, scheme] of Object.entries(was.schemes) as [string, any][]) {
-        if (dropped.includes(name)) {
-          ok(!Object.prototype.hasOwnProperty.call(now.schemes, name), name + ' is left out')
-          continue
-        }
         const kept = now.schemes[name]
         ok(null != kept && Object.prototype.hasOwnProperty.call(now.schemes, name),
           'scheme ' + name + ' is still sent')
         for (const [slot, id] of Object.entries(scheme.slot)) {
           strictEqual(kept.slot[slot], id, name + '.' + slot)
         }
-      }
-      if (0 < dropped.length) {
-        return
       }
       for (const [slot, id] of Object.entries(was.auth.slot)) {
         strictEqual(now.auth.slot[slot], id, 'the primary\'s ' + slot)

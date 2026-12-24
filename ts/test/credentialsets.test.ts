@@ -150,22 +150,45 @@ describe('credential sets', () => {
     }
   })
 
+  test('kind: mutual TLS and HTTP digest keep the kind 5.1.0 gave them, and no set is left out', () => {
+    const DIGEST = { type: 'http', http: 'digest', in: 'header', name: 'Authorization', prefix: 'Bearer' }
+    const cases: [any, string[][]][] = [
+      [{ scheme: { m: { type: 'mutualTLS' }, k: KEY }, requirement: [['m'], ['k']] },
+        [['m', 'apikey'], ['k', 'apikey']]],
+      [{ scheme: { d: DIGEST, k: KEY }, requirement: [['d'], ['k']] }, [['d', 'bearer'], ['k', 'apikey']]],
+    ]
+    for (const [info, kinds] of cases) {
+      const m = model(info)
+      deepStrictEqual(fact(m.main[KIT], 'schemes').map((s: any) => [s.scheme, s.kind]), kinds)
+      deepStrictEqual(fact(m.main[KIT], 'sets').map((s: any) => s.name), kinds.map(([name]) => name))
+      deepStrictEqual(warned(warnDroppedSets, m).notes, [])
+    }
+  })
+
+  test('a scheme whose name holds + is sent, where no other set has its name', () => {
+    const m = model({ scheme: { 'a+b': KEY, k: KEY }, requirement: [['a+b'], ['k']] })
+    deepStrictEqual(fact(m.main[KIT], 'sets').map((s: any) => [s.name, s.scheme]), [['a+b', ['a+b']], ['k', ['k']]])
+    deepStrictEqual(fact(m.main[KIT], 'schemes').map((s: any) => [s.scheme, s.primary]),
+      [['a+b', true], ['k', false]])
+    deepStrictEqual(warned(warnDroppedSets, m).notes, [])
+  })
+
   test('drop: a set no client sends is left out with a warning, and the rest are kept', () => {
-    const cases: [string, any, string][] = [
-      ['mutual TLS', { scheme: { m: { type: 'mutualTLS' }, k: KEY }, requirement: [['m'], ['k']] },
-        'the security set `m` is left out: its scheme `m` is a mutual TLS scheme'],
-      ['a name holding +', { scheme: { 'a+b': KEY, k: KEY }, requirement: [['a+b'], ['k']] },
-        'the security set `a+b` is left out: the name of its scheme `a+b` holds `+`'],
+    const cases: [string, any, string, string[], any[][]][] = [
+      ['a name holding + that another set has', {
+        scheme: { 'a+b': KEY, a: KEY, b: KEY, k: KEY }, requirement: [['a+b'], ['a', 'b'], ['k']],
+      }, 'the security set `a+b` is left out: the name of its scheme `a+b` holds `+`',
+      ['a+b', 'k'], [['a', true], ['k', false], ['b', false]]],
       ['two exchanges', {
         scheme: { o1: oauth(CC_EXCHANGE), o2: oauth(CC_EXCHANGE), k: KEY },
         requirement: [['o1', 'o2'], ['k']],
-      }, 'the security set `o1+o2` is left out: its schemes `o1` and `o2` each exchange'],
+      }, 'the security set `o1+o2` is left out: its schemes `o1` and `o2` each exchange', ['k'], [['k', true]]],
     ]
-    for (const [label, info, note] of cases) {
+    for (const [label, info, note, sets, schemes] of cases) {
       const m = model(info)
       const kit = m.main[KIT]
-      deepStrictEqual(fact(kit, 'sets').map((s: any) => s.name), ['k'], label)
-      deepStrictEqual(fact(kit, 'schemes').map((s: any) => [s.scheme, s.primary]), [['k', true]], label)
+      deepStrictEqual(fact(kit, 'sets').map((s: any) => s.name), sets, label)
+      deepStrictEqual(fact(kit, 'schemes').map((s: any) => [s.scheme, s.primary]), schemes, label)
       const { out, notes } = warned(warnDroppedSets, m)
       strictEqual(out.length, 1, label)
       strictEqual(notes.length, 1, label)
@@ -176,8 +199,8 @@ describe('credential sets', () => {
   })
 
   test('drop: with no set left, the SDK declares no security, and the warning says so', () => {
-    const m = model({ scheme: { d: { type: 'http', http: 'digest', in: 'header',
-      name: 'Authorization', prefix: 'Bearer' } }, requirement: [['d']] }, REQUIRED)
+    const m = model({ scheme: { o1: oauth(CC_EXCHANGE), o2: oauth(CC_EXCHANGE) },
+      requirement: [['o1', 'o2']] }, REQUIRED)
     const kit = m.main[KIT]
     deepStrictEqual(fact(kit, 'sets'), [])
     deepStrictEqual(fact(kit, 'schemes'), [])
@@ -185,7 +208,7 @@ describe('credential sets', () => {
     deepStrictEqual(fact(kit, 'auth').credential, [])
     const { notes } = warned(warnDroppedSets, m)
     strictEqual(notes.length, 1)
-    ok(notes[0].note.includes('its scheme `d` is an HTTP `digest` scheme'), notes[0].note)
+    ok(notes[0].note.includes('its schemes `o1` and `o2` each exchange'), notes[0].note)
     ok(notes[0].note.endsWith('No set is left, so the SDK declares no security'), notes[0].note)
     deepStrictEqual(warned(warnDroppedSets, model(TWO)).notes, [])
   })

@@ -663,12 +663,23 @@ the API's requirement in declared order, each with its `name` (the schemes'
 names joined by `+`), `scheme`, `option`, `credential` (empty unless the
 requirement is on) and `feature` (the features that stand in for a credential:
 `hmac` signs, `secrets` buys a token); the generated config carries them as
-`sets`. `main.kit.fact.schemes`, each scheme's `primary`, `needs` and
-`credential`, and `main.kit.fact.auth.needs` and `credential` keep their
-5.1.0 values, because the packs read them: a minor moves none of them. A set
-the generator cannot send (a kindless scheme, two exchange schemes, a `+` in a
-scheme's name) is dropped with `security-set-dropped`, and a first set that
-needs a feature the model leaves off is named by `security-set-feature`. In a
+`sets`. Each scheme's `kind`, `slot`, `primary`, `needs` and `credential`
+in `main.kit.fact.schemes`, `main.kit.fact.auth.needs` and `credential`, and
+the generated config's `schemes` (the primary and each scheme a set sends
+alone) keep their 5.1.0 values, because the packs read them: a minor moves
+none of them. `fact.schemes` also lists each scheme sent only beside another.
+`test/credentialids.test.ts` holds every record a 5.1.0 scheme read to what
+5.1.0 bound (`credential-ids.json`, recorded with 5.1.0's own code); a shape
+it lacks is recorded the same way before a change relies on it. A mutual TLS
+scheme, and an HTTP scheme other than Basic and Bearer, keep the kind 5.1.0
+gave them. A set the generator cannot send (two exchange schemes, or a scheme
+whose name holds `+` where another set has the same name once each name is
+split at `+`) is dropped with `security-set-dropped`, and a first set that
+needs a feature the model leaves off is named by `security-set-feature`. A
+server whose scheme 5.1.0 took names no set (a join of declared schemes, the
+primary where it opens a set of several, a scheme only a dropped set holds):
+it chooses none, keeps the scheme where a client can send it alone, and is
+named by `server-scheme-unchosen`. In a
 ported target (`ts` and `js` so far) `hmac_inactive` refuses only under the
 requirement, and a refusal across sets names each one ("set `apiemail` and
 `apikey`, or `token`"). Without the requirement a client whose set needs a

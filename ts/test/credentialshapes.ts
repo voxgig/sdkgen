@@ -34,6 +34,8 @@ const read = (file: string) =>
 
 const secured = (security: string) => `main: kit: info: security: ${security}\n`
 
+const MTLS = { type: 'mutualTLS', in: 'header', name: 'Authorization', prefix: '' }
+
 const GENERATOR: Shape[] = [
   { name: 'option: an apikey scheme', extra: secured(
     "{ scheme: 'key', type: 'apiKey', in: 'header', name: 'X-Key' }") },
@@ -65,6 +67,27 @@ main: kit: info: scheme: {
 }
 main: kit: info: requirement: [ [ 'basicAuth' ], [ 'keyA' ], [ 'keyB' ], [ 'keyQ' ] ]
 ` },
+  { name: 'option: a mutual TLS scheme, then a key', info: {
+    scheme: { mtls: MTLS, key: { type: 'apiKey', in: 'header', name: 'X-Key' } },
+    requirement: [['mtls'], ['key']] } },
+  { name: 'option: a key, then a mutual TLS scheme', info: {
+    scheme: { mtls: MTLS, key: { type: 'apiKey', in: 'header', name: 'X-Key' } },
+    requirement: [['key'], ['mtls']] } },
+  { name: 'option: a mutual TLS primary at apidef 8', extra: secured(
+    "{ scheme: 'mtls', type: 'mutualTLS', in: 'header', name: 'Authorization', prefix: '', alternatives: " +
+    "[[{ scheme: 'key', type: 'apiKey', in: 'header', name: 'X-Key' }]] }") },
+  { name: 'option: an HTTP digest scheme, then a key', info: {
+    scheme: {
+      digest: { type: 'http', http: 'digest', in: 'header', name: 'Authorization', prefix: 'Bearer' },
+      key: { type: 'apiKey', in: 'header', name: 'X-Key' },
+    },
+    requirement: [['digest'], ['key']] } },
+  { name: 'option: a scheme whose name holds +, then a key', info: {
+    scheme: { 'a+b': { type: 'apiKey', in: 'header', name: 'X-AB' },
+      key: { type: 'apiKey', in: 'header', name: 'X-Key' } },
+    requirement: [['a+b'], ['key']] } },
+  { name: 'option: a primary whose name holds + at apidef 8', extra: secured(
+    "{ scheme: 'a+b', type: 'http', in: 'header', name: 'Authorization', prefix: 'Bearer' }") },
   { name: 'construction: a signing scheme', features: ['test', 'log', 'hmac'], extra: `
 main: kit: info: scheme: hmac: {
   type: 'hmac'

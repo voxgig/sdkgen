@@ -85,7 +85,7 @@ function applyFacts(model) {
     // The credentials are bound before the rules run: the texts they escape
     // name the options the primary scheme reads.
     const options = (0, option_1.optionRecords)(model);
-    const binding = (0, credential_1.bindCredentials)(kit, schemes, options, everyDeclared(declared));
+    const binding = (0, credential_1.bindCredentials)(kit, schemes, options, everyDeclared(kit.info, declared));
     options.push(...(0, credential_1.applyBinding)(options, schemes, binding, mapOr(kit.feature), !(0, utility_1.isAuthActive)(model)));
     (0, credential_1.refuseRequiredCredentials)(options, binding, schemes);
     schemes.forEach((s, i) => { s.kind = binding.kind[i]; });
@@ -122,7 +122,8 @@ function applyFacts(model) {
     kit.fact.auth.dropped = declared.sets.filter((set) => '' !== set.drop)
         .map((set) => ({ set: set.names.join(SET_JOIN), reason: set.drop }));
     (0, sentArg_1.sentArgFacts)(kit);
-    kit.fact.servers = serverNames(servers, mapOr(out.servers), kit.fact.schemes, kit.fact.sets);
+    kit.fact.auth.unchosen = [];
+    kit.fact.servers = serverNames(servers, mapOr(out.servers), kit.fact.schemes, kit.fact.sets, declared, text(kit.info?.security?.scheme), kit.fact.auth.unchosen);
     kit.fact.env.entid = Object.fromEntries(Object.keys(entity).map((name) => [name, out.entity[name].fact.entid]));
     kit.fact.ops = entityOps(kit.entity);
     kit.fact.sharedOps = sharedOps(kit.entity, kit.fact.ops);
@@ -222,32 +223,45 @@ function declaredServers(info) {
         };
     });
 }
-// aontu cannot compare the members of a map, so a name servers share is made
-// unique here: the first keeps it, and each later one takes the lowest suffix
-// `_<n>` no server holds, so no server loses a name of its own. A server's
-// scheme names a set as `auth.scheme` does; `scheme` is the one scheme it
-// sends alone, for a client that reads no sets.
-function serverNames(servers, decided, schemes, sets) {
+// aontu cannot compare map members, so a shared server name is made unique:
+// the first keeps it, each later one the lowest free suffix `_<n>`. `scheme`
+// is what a client that reads no sets sends. A scheme accepted although it
+// names no set (the primary, a lone set's scheme, a join of declared schemes)
+// chooses none and is warned of.
+function serverNames(servers, decided, schemes, sets, declared, primary, unchosen) {
     const own = servers.map((_s, i) => String(decided[String(i)]?.fact?.name ?? i));
     const taken = new Set();
+    const every = [...declared.scheme.keys()];
     return servers.map((server, i) => {
         let name = own[i];
         for (let n = 2; taken.has(name) || (2 < n && own.includes(name)); n++) {
             name = own[i] + '_' + n;
         }
         taken.add(name);
-        const set = '' === server.scheme ? '' : namedSet(server.scheme, sets);
-        if (null == set) {
-            const declared = server.scheme.split(SET_JOIN)
-                .every((part) => schemes.some((s) => part === s.scheme));
-            throw new utility_1.SdkGenError('Server "' + name + '" uses the security scheme "' + server.scheme +
-                '", which ' + (!declared ? 'the API does not declare: it declares ' + schemeList(schemes) :
-                (server.scheme.includes(SET_JOIN) ? 'names no set of the API' :
-                    'no set of the API holds alone') + ': its sets are ' + setList(sets)) + '.');
+        const rule = { name, url: server.rule.url, description: server.rule.description,
+            variables: server.variables };
+        const named = every.includes(server.scheme);
+        const set = '' === server.scheme ? '' : named ?
+            sets.find((s) => 1 === s.scheme.length && server.scheme === s.scheme[0])?.name ?? null :
+            namedSet(server.scheme, sets);
+        if (null != set) {
+            const alone = sets.find((s) => set === s.name)?.scheme;
+            return { ...rule, scheme: 1 === alone?.length ? alone[0] : '', set };
         }
-        const alone = sets.find((s) => set === s.name)?.scheme;
-        return { name, url: server.rule.url, description: server.rule.description,
-            variables: server.variables, scheme: 1 === alone?.length ? alone[0] : '', set };
+        const parts = named ? [server.scheme] : server.scheme.split(SET_JOIN);
+        const known = parts.every((part) => every.includes(part));
+        const accepted = named ? primary === server.scheme || server.scheme === declared.sets[0]?.names[0] ||
+            declared.sets.some((s) => 1 === s.names.length && server.scheme === s.names[0]) :
+            known && 1 < parts.length;
+        if (!accepted) {
+            throw new utility_1.SdkGenError('Server "' + name + '" uses the security scheme "' + server.scheme +
+                '", which ' + (!known ? 'the API does not declare: it declares ' +
+                (0 === every.length ? 'none' : every.join(', ')) :
+                'no set of the API holds alone: its sets are ' + setList(sets)) + '.');
+        }
+        unchosen.push({ server: name, scheme: server.scheme });
+        const alone = named && schemes.some((s) => server.scheme === s.scheme);
+        return { ...rule, scheme: alone ? server.scheme : '', set: '' };
     });
 }
 const SET_JOIN = '+';
@@ -255,8 +269,11 @@ exports.SET_JOIN = SET_JOIN;
 // The set a name chooses: the schemes' names joined in any order, or one
 // scheme's name for the set that holds it alone.
 function namedSet(name, sets) {
-    const key = name.split(SET_JOIN).sort().join(SET_JOIN);
+    const key = setKey(name);
     return sets.find((s) => key === [...s.scheme].sort().join(SET_JOIN))?.name ?? null;
+}
+function setKey(name) {
+    return name.split(SET_JOIN).sort().join(SET_JOIN);
 }
 function setList(sets) {
     return 0 === sets.length ? 'none' : sets.map((s) => s.name).join(', ');
@@ -285,7 +302,7 @@ function declaredSets(info) {
             .filter((set) => Array.isArray(set) && 0 < set.length && set.every(isMap));
         const seen = new Set();
         for (const set of [[info.security], ...alternatives]) {
-            const key = set.map((s) => text(s.scheme)).sort().join(SET_JOIN);
+            const key = JSON.stringify(set.map((s) => text(s.scheme)).sort());
             if (!seen.has(key)) {
                 seen.add(key);
                 names.push(set.map((s) => text(s.scheme)));
@@ -294,15 +311,16 @@ function declaredSets(info) {
         }
     }
     return {
-        sets: names.map((set) => ({ names: set, drop: (0, credential_1.setDrop)(set, (name) => scheme.get(name)) })),
+        sets: names.map((set) => ({ names: set, drop: (0, credential_1.setDrop)(set, (name) => scheme.get(name), names) })),
         scheme,
     };
 }
-// Every scheme a set names, sent or not, the first named first: what the
-// binding counts.
-function everyDeclared(declared) {
+// Every scheme a set names, sent or not: what the binding counts. The primary
+// is the one `declaredSchemes` names, so each scheme counts in its own kind.
+function everyDeclared(info, declared) {
+    const primary = text(info?.security?.scheme);
     const names = [...new Set(declared.sets.flatMap((set) => set.names))];
-    return names.map((name, i) => ({ ...declared.scheme.get(name), scheme: name, primary: 0 === i }));
+    return names.map((name) => ({ ...declared.scheme.get(name), scheme: name, primary: name === primary }));
 }
 // The primary, then each scheme a set sends alone, then each sent only with
 // another, each once. `corrected` takes the project's 4.x keys of
@@ -415,10 +433,6 @@ function signingFormat(scheme, format) {
         refuse('declares a nonce of ' + JSON.stringify(format.nonce?.bytes) + ' bytes');
     }
     return format;
-}
-function schemeList(schemes) {
-    const names = schemes.map((s) => s.scheme).filter((name) => '' !== name);
-    return 0 === names.length ? 'none' : names.join(', ');
 }
 // The primary's: the options it reads (`needs`), and those construction is
 // refused without, none unless the project requires them (`credential`).
@@ -676,6 +690,16 @@ function warnServerSets(model, log) {
             point: 'server-scheme-set', sets,
             note: sets.join('; ') + '. A target whose client sends one scheme per server uses the' +
                 ' scheme the client is given there, else the API\'s own',
+        });
+    }
+    const unchosen = Array.isArray(kit?.fact?.auth?.unchosen) ? kit.fact.auth.unchosen : [];
+    if (0 < unchosen.length) {
+        log?.warn?.({
+            point: 'server-scheme-unchosen', unchosen,
+            note: unchosen.map((u) => `server "${u.server}" defaults to "${u.scheme}"`).join('; ') +
+                ', which names no set of the API a client can choose. A client that reads sets chooses' +
+                ' its set there as it would with no default; its sets are ' +
+                setList(Array.isArray(kit.fact.sets) ? kit.fact.sets : []),
         });
     }
     return sets;
