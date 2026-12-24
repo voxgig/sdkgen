@@ -345,6 +345,8 @@ scheme's own header name.
 
   // A client whose set needs a feature it has off is built, in a target that
   // answers the wording question, and an unauthorized answer names the feature.
+  // Every bundled target answers it; a target that supplies no wording module,
+  // as a pack's does before its own release, reads as 5.3.0 did.
   test('a set whose feature is off gets an ending naming it, where the target builds the client', async () => {
     const hmac = {
       header: 'authorization', value: 'Hmac id="{id}", response="{signature}"', sign: '{method} {path}',
@@ -358,9 +360,9 @@ scheme's own header name.
     const bound = (config: any, features: any) => {
       const model = makeModel(config, features, signs)
       return bindBundled({ ...model, main: { ...model.main, kit: { ...model.main.kit,
-        target: { ts: { name: 'ts' }, js: { name: 'js' }, go: { name: 'go' } } } } })
+        target: { ts: { name: 'ts' }, js: { name: 'js' }, go: { name: 'go' }, packed: { name: 'packed' } } } } })
     }
-    for (const [lang, built] of [['ts', true], ['js', true], ['go', false]] as [string, boolean][]) {
+    for (const [lang, built] of [['ts', true], ['js', true], ['go', true], ['packed', false]] as [string, boolean][]) {
       const out = await render(ReadmeErrors, lang, bound({ auth: { active: true } }, feature('hmac')))
       strictEqual(out.includes(ending), built, lang + ': ' + out)
       ok(!built || out.includes('Where the `hmac` feature is not active, a request of a set that signs'),
