@@ -45,6 +45,9 @@ Value allowSet(const Value& list);
 // The scheme the client authenticates with: none where auth is off, the
 // primary for a context built by hand.
 Value authScheme(const CtxPtr& ctx);
+// The client's scheme whether or not auth is off: the primary where it is.
+// Undef where the API declares none.
+Value declaredScheme(const CtxPtr& ctx);
 // The id of the option a slot of a scheme reads; the credential's slot where
 // slot is empty. Empty where the scheme has none.
 std::string slotId(const Value& scheme, const std::string& slot = "");

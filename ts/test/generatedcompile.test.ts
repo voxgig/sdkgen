@@ -4540,6 +4540,10 @@ function exchangeUrl(target: string, out: string) {
 const AUTHOFF_LINE =
   /secrets: auth off by (config|option): (\d+) request\(s\), (\d+) credential\(s\), (\d+) token\(s\)/
 
+// The clients the same case built with an exchange and no secret name: one
+// for the refresh grant, one for client credentials.
+const UNNAMED_LINE = /secrets: auth off with an unnamed exchange: (\d+) client\(s\) built/
+
 function authOff(target: string, out: string, by: 'config' | 'option') {
   const line = AUTHOFF_LINE.exec(out)
   ok(null != line, target + ': the secrets suite did not say what its auth-off case sent:\n' +
@@ -4548,6 +4552,10 @@ function authOff(target: string, out: string, by: 'config' | 'option') {
   ok(0 < Number(line![2]), target + ': the auth-off case sent no request')
   strictEqual(Number(line![3]), 0, target + ': a credential was sent with auth off')
   strictEqual(Number(line![4]), 0, target + ': a token was bought with auth off')
+  const unnamed = UNNAMED_LINE.exec(out)
+  ok(null != unnamed, target + ': the secrets suite did not say what an unnamed exchange ' +
+    'built with auth off:\n' + tail(out))
+  strictEqual(Number(unnamed![1]), 2, target + ': a client with an unnamed exchange was not built')
 }
 
 
@@ -9871,6 +9879,10 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
 const KEYLESS_SENT = /keyless: sent 1 request, no credential/
 const KEYLESS_REFUSED = /keyless: refused without username, password/
 
+// What the construction suite the same step runs prints once it has refused
+// each value given where an option takes a map, rather than filling defaults.
+const CONTAINER_REFUSED = /construction: refused [1-9]\d* value\(s\) given where a map is expected/
+
 // What the same test prints once a 401 has answered it: the options the keyless
 // client's error names, and with all but the first set, that only the first is;
 // that auth switched off says so; the keyed client's error, unchanged; and how
@@ -10514,7 +10526,7 @@ const CREDNAME_LANES: CredNameLane[] = [
       {
         name: 'the keyless construction test',
         keyless: true,
-        cmd: () => zigTest('construction keyless'),
+        cmd: () => zigTest('construction keyless', 'construction: refuses a value given where'),
         ran: KEYLESS_SENT,
       },
     ],
@@ -10648,12 +10660,12 @@ function zigAllPassed(out: string): boolean {
 }
 
 
-function zigTest(filter: string) {
+function zigTest(...filters: string[]) {
   const zig = toolchain('zig')
   if (null == zig) return null
   const version = run(zig, ['version'], process.cwd())
   return !version.ok || !/^0\.16\./.test(version.out.trim()) ? null
-    : { bin: zig, args: ['build', 'test', '-Dtest-filter=' + filter, '--summary', 'all'] }
+    : { bin: zig, args: ['build', 'test', ...filters.map((f) => '-Dtest-filter=' + f), '--summary', 'all'] }
 }
 
 
@@ -10874,6 +10886,9 @@ describe('generated auth tests discover the credential name', () => {
               ok(said.test(seen), lane.target + ': ' + step.name + ' did not report what a ' +
                 '401 to it says (' + said.source + '):\n' + tail(ran.out))
             }
+            ok(CONTAINER_REFUSED.test(seen), lane.target + ': ' + step.name + ' did not report ' +
+              'refusing a value given where an option takes a map (' + CONTAINER_REFUSED.source +
+              '):\n' + tail(ran.out))
             ok(!STATION_KEYLESS.includes(lane.target) || STATION_BARE.test(seen), lane.target + ': ' +
               step.name + ' did not report a 401 with station active (' + STATION_BARE.source + '):\n' +
               tail(ran.out))

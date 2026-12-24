@@ -422,12 +422,8 @@ local function refused_option(opts)
 end
 
 
--- The scheme the client authenticates with: none where auth is off, and the
--- primary for a context built by hand.
-local function auth_scheme(ctx)
-  if option(ctx, OPTION["auth.active"]) == false then
-    return nil
-  end
+-- The client's scheme whether or not auth is off: the primary where it is.
+local function declared_scheme(ctx)
   local scheme = option(ctx, DERIVED.scheme)
   if scheme ~= nil then
     return scheme
@@ -438,6 +434,16 @@ local function auth_scheme(ctx)
     return nil
   end
   return schemes[1]
+end
+
+
+-- The scheme the client authenticates with: none where auth is off, and the
+-- primary for a context built by hand.
+local function auth_scheme(ctx)
+  if option(ctx, OPTION["auth.active"]) == false then
+    return nil
+  end
+  return declared_scheme(ctx)
 end
 
 
@@ -468,6 +474,7 @@ return {
   allows = allows,
   auth_scheme = auth_scheme,
   config_option = config_option,
+  declared_scheme = declared_scheme,
   feature_option = feature_option,
   feature_options = feature_options,
   feature_path = feature_path,

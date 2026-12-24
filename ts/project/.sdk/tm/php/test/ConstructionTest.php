@@ -813,6 +813,59 @@ class ConstructionTest extends TestCase
             . " replaced whole\n");
     }
 
+    // Each map an option with a default sits in: an empty one is filled, and a
+    // value of another kind is refused, never replaced by the defaults. So is one
+    // in place of the feature map that test mode switches the mock on in.
+    public function test_construction_refuses_a_value_given_where_an_option_takes_a_map(): void
+    {
+        $typed = array_values(array_filter(self::entries(), fn (array $e): bool => true === ($e['active'] ?? null)
+            && array_key_exists('default', $e)));
+        $maps = [];
+        foreach ($typed as $entry) {
+            $keys = explode('.', $entry['path']);
+            for ($i = 1; $i < count($keys); $i++) {
+                $maps[implode('.', array_slice($keys, 0, $i))] = true;
+            }
+        }
+        $maps = array_keys($maps);
+        sort($maps);
+        $this->assertNotEmpty($maps, "this SDK's table has no option with a default inside a map");
+
+        foreach ($maps as $path) {
+            $given = self::placed($path, []);
+            Runner::place($given, Runner::pathOf('auth.active'), false);
+            $out = self::made($given);
+            foreach ($typed as $entry) {
+                if (str_starts_with($entry['path'], $path . '.')) {
+                    $this->assertEquals($entry['default'], Runner::walk($out, $entry['path']), $entry['path']);
+                }
+            }
+        }
+
+        $testmode = function (array $opts): array {
+            Runner::place($opts, ProjectNameSchema::option()['test.active']['path'], true);
+            return $opts;
+        };
+        $cases = [];
+        foreach ($maps as $path) {
+            foreach ([123, 'x'] as $value) {
+                $cases[] = self::placed($path, $value);
+            }
+        }
+        foreach ([ProjectNameSchema::option()['feature']['path'], Runner::pathOf('feature.test')] as $path) {
+            $cases[] = $testmode(self::placed($path, 5));
+        }
+        foreach ($cases as $opts) {
+            try {
+                self::made($opts);
+                $this->fail('expected an options_invalid error for ' . json_encode($opts));
+            } catch (ProjectNameError $err) {
+                $this->assertSame('options_invalid', $err->sdk_code, json_encode($opts) . ': ' . $err->getMessage());
+            }
+        }
+        fwrite(STDERR, 'construction: refused ' . count($cases) . " value(s) given where a map is expected\n");
+    }
+
     // What one request of a client of these options carried.
     private function sent(array $options): string
     {

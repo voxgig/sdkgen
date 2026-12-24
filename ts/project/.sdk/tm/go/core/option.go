@@ -336,6 +336,12 @@ func AuthScheme(ctx *Context) map[string]any {
 	if false == Option(ctx, OPTION["auth.active"]) {
 		return nil
 	}
+	return DeclaredScheme(ctx)
+}
+
+// DeclaredScheme is the client's scheme whether or not auth is off: the
+// primary where it is.
+func DeclaredScheme(ctx *Context) map[string]any {
 	if scheme := ToMapAny(Option(ctx, DERIVED.Scheme)); nil != scheme {
 		return scheme
 	}

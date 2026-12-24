@@ -5574,6 +5574,59 @@ gives the `@voxgig/apidef` range the generator declares, from 8.25.0 up to
 11.0.0, which it excludes. apidef 11.0.0 is on npm and outside that range.
 [The safe path](#the-safe-path) is the whole upgrade.
 
+## Upgrade to 5.3.0
+
+Two things change in how a client takes the options it is built with, in
+every target. Construction now refuses a value given where an option takes a
+map, where it used to put a map of defaults in its place and build the
+client: read
+[Pass a map where an option takes one](#pass-a-map-where-an-option-takes-one).
+With auth switched off, the `secrets` feature now names its secret as it does
+with auth on, so a client that exchanges a refresh token is built, as
+[Expect a client with auth off to name its secret](#expect-a-client-with-auth-off-to-name-its-secret)
+describes.
+
+### Pass a map where an option takes one
+
+`allow` and `clean` are maps that hold options with defaults: `allow.method`
+and `allow.op`, and `clean.keys` among others. A value of another kind given
+in place of such a map was replaced by a map of those defaults, so
+`allow: 123` built a client as if `allow` had not been given. Construction now
+refuses such a value where it used to accept it with defaults. The error is
+`options_invalid`, with the validation message that names the option:
+
+```text
+Expected field allow to be map, but found integer: 123.
+```
+
+The map that test mode switches the mock on in is held to the same rule.
+Beside `test: { active: true }`, a `feature` that is not a map, or a
+`feature.test` that is not one, was replaced by the switch, and is now refused
+as well.
+
+A map given there is read as before, an empty one included, and `null` still
+reads as an option left out. Where construction now refuses a value, pass the
+map the option takes, or leave the option out to take its defaults.
+
+### Expect a client with auth off to name its secret
+
+The `secrets` feature asks its provider chain for the credential by the id of
+the option the API's scheme reads it from, such as `apikey`, unless its `name`
+option gives another. With auth switched off it named that secret `''`, so it
+could not seat a refresh token given as the `refresh` option. A client built
+with the refresh grant, auth off and no `name` failed in one of three ways,
+by target: the constructor threw, as the `ts` one did with
+`sekreto: invalid name:`, the client refused every request, or the token was
+left out of the chain.
+
+The secret now has the same name with auth on or off. Auth off still means
+what it did: the feature asks the chain for nothing, buys no access token and
+retries no refusal. An SDK whose config declares no auth, as for an API whose
+spec declares none, has no scheme to name the secret by. There an empty `name`
+names no secret, construction goes ahead, and a `refresh` given in code stays
+out of the chain unless `name` is set, as
+[the `secrets` reference](../reference/features.md#secrets) describes.
+
 ## Upgrade to NEXT
 
 NEXT sends the schemes that an API declares together as one set, where

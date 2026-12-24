@@ -56,14 +56,16 @@ sub option_path {
   return defined $OPTION->{$id} ? $OPTION->{$id}{path} : $id;
 }
 
-# Sets a value at a path, making the maps on the way.
+# Sets a value at a path, making the maps absent on the way. A value on the
+# way that is not a map is left for validation to refuse.
 sub option_place {
   my ($map, $path, $value) = @_;
   my @keys = split /\./, $path;
   my $last = pop @keys;
   my $node = $map;
   for my $key (@keys) {
-    $node->{$key} = {} unless Voxgig::Struct::ismap($node->{$key});
+    $node->{$key} = {} unless defined $node->{$key};
+    return unless Voxgig::Struct::ismap($node->{$key});
     $node = $node->{$key};
   }
   $node->{$last} = $value;

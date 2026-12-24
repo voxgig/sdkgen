@@ -72,16 +72,23 @@ sub holding {
 # Set where the test writes them, as the generator places them, unless given as they stand.
 our $AS_GIVEN = 0;
 
-sub construct {
+# The options make_options makes of these under a config, each at its path.
+sub made {
   my ($options, $config) = @_;
   my $client = ProjectNameSDK->test(undef, undef);
   my $utility = $client->get_utility;
-  my $placed = $AS_GIVEN ? $options : ProjectNameTestRunner::at_path($options);
   my $ctx = $utility->{make_context}->(
-    { 'options' => $placed, 'config' => $config // $CONFIG }, undef);
+    { 'options' => $options, 'config' => $config // $CONFIG }, undef);
   $ctx->{client} = $client;
   $ctx->{utility} = $utility;
-  my $opts = ProjectNameTestRunner::at_home($utility->{make_options}->($ctx));
+  my $opts = $utility->{make_options}->($ctx);
+  return wantarray ? ($opts, $ctx) : $opts;
+}
+
+sub construct {
+  my ($options, $config) = @_;
+  my ($opts, $ctx) = made($AS_GIVEN ? $options : ProjectNameTestRunner::at_path($options), $config);
+  $opts = ProjectNameTestRunner::at_home($opts);
   return wantarray ? ($opts, $ctx) : $opts;
 }
 
@@ -316,6 +323,62 @@ for my $case (
     ['DELETE'], "a list replaces the project's own");
   is_deeply(construct($OFF, $config)->{allow}{method}, ['GET', 'POST', 'PUT'],
     "the project's own list stands where the caller sets none");
+}
+
+# Each map an option with a default sits in: an empty one is filled, and a
+# value of another kind is refused, never replaced by the defaults. So is one
+# in place of the feature map that test mode switches the mock on in.
+{
+  my @typed = grep {
+    $_->{active} && defined $_->{default} && !Voxgig::Struct::is_jnull($_->{default})
+  } ProjectNameOption::entries();
+  my %maps;
+  for my $entry (@typed) {
+    my @keys = split /\./, $entry->{path};
+    $maps{ join('.', @keys[0 .. $_]) } = 1 for 0 .. $#keys - 1;
+  }
+  my @maps = sort keys %maps;
+  ok(scalar @maps, "maps: this SDK's table has an option with a default inside a map");
+
+  for my $path (@maps) {
+    my $given = {};
+    ProjectNameTestRunner::place($given, $path, {});
+    ProjectNameTestRunner::place($given, ProjectNameTestRunner::path_of('auth.active'),
+      Voxgig::Struct::JFALSE());
+    my $out = eval { made($given) };
+    ok(defined $out, "maps: an empty $path takes the defaults") or diag("$@");
+    for my $entry (grep { 0 == index($_->{path}, "$path.") } @typed) {
+      is_deeply(ProjectNameTestRunner::walk($out, $entry->{path}), $entry->{default},
+        "maps: $entry->{path} takes its default");
+    }
+  }
+
+  my @cases;
+  for my $path (@maps) {
+    for my $value (123, 'x') {
+      my $opts = {};
+      ProjectNameTestRunner::place($opts, $path, $value);
+      push @cases, ["$path as $value", $opts];
+    }
+  }
+  for my $path ($ProjectNameOption::OPTION{feature}{path}, ProjectNameTestRunner::path_of('feature.test')) {
+    my $opts = {};
+    ProjectNameTestRunner::place($opts, $path, 5);
+    ProjectNameTestRunner::place($opts, $ProjectNameOption::OPTION{'test.active'}{path}, 1);
+    push @cases, ["$path as 5 in test mode", $opts];
+  }
+  my $passed = 1;
+  for my $case (@cases) {
+    my ($label, $opts) = @$case;
+    my $out = eval { made($opts) };
+    my $err = $@;
+    ok(!defined $out, "maps: $label is refused") or $passed = 0;
+    is(ref $err ? $err->{code} : '', 'options_invalid', "maps: $label is invalid") or do {
+      $passed = 0;
+      diag("$err");
+    };
+  }
+  note('construction: refused ' . scalar(@cases) . ' value(s) given where a map is expected') if $passed;
 }
 
 # Each scheme the client can choose sends its credential through the options

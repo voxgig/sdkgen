@@ -167,11 +167,12 @@ public class SecretsFeature : BaseFeature
         var inner = ctx.Utility!.Fetcher;
         ctx.Utility.Fetcher = (ctx2, url, fetchdef) => Transport(ctx2, url, fetchdef, inner);
 
-        // The provider chain is asked for the credential by its option's id.
+        // The provider chain is asked for the credential by its option's id, which
+        // the declared scheme names with auth on or off. An API with none names none.
         _secretname = FoptStr(options, "name", "");
         if ("" == _secretname)
         {
-            _secretname = SdkOption.SlotId(scheme) ?? "";
+            _secretname = SdkOption.SlotId(SdkOption.DeclaredScheme(ctx)) ?? "";
         }
         _cache = FoptBool(options, "cache", true);
 
@@ -241,6 +242,10 @@ public class SecretsFeature : BaseFeature
             }
 
             Register(seat);
+            if ("" == name)
+            {
+                continue;
+            }
 
             try
             {

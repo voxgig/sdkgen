@@ -649,8 +649,10 @@
 
     (when (st fa :active)
       (let [scheme (core/auth-scheme ctx)
-            ;; The provider chain is asked for the credential by its option's id.
-            secretname (sopt options "name" (or (core/slot-id scheme) ""))
+            ;; The provider chain is asked for the credential by its option's id,
+            ;; which the declared scheme names with auth on or off. An API with
+            ;; none names none.
+            secretname (sopt options "name" (or (core/slot-id (core/declared-scheme ctx)) ""))
             cache (not= false (vs/getprop options "cache"))
             exchange (read-exchange options)
             xopts (core/to-map (vs/getprop options "exchange"))
@@ -690,9 +692,10 @@
         ;; Sekreto, so the model's choice of plugin groups IS the SDK's
         ;; provider vocabulary.
         (try
-          (let [specs (into (if (seq seated)
+          (let [named (filterv (fn [[k _]] (seq k)) seated)
+                specs (into (if (seq named)
                               [{:kind "memory" :name "options"
-                                :values (into {} (map (fn [[k v]] [(sekreto/envkey k) v]) seated))}]
+                                :values (into {} (map (fn [[k v]] [(sekreto/envkey k) v]) named))}]
                               [])
                             (map (fn [p] (checkspec (spec-of p))) given))]
             (swap! fa assoc :sek (sekreto/sekreto specs {:plugins (st fa :plugins)

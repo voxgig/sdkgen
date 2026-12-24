@@ -682,7 +682,11 @@ let make ?(plugins : Defs.definition list = [])
         credname := (match Sdk_option.config_option ctx (Sdk_option.entry "auth.name") with
             | Str s when s <> "" -> s
             | _ -> "Authorization");
-        secretname := (let n = opt_str opts "name" ~default:"" in if "" = n then !credid else n);
+        (* The chain is asked for the credential by the option the declared
+         * scheme binds, with auth on or off. An API with none names none. *)
+        secretname := (let n = opt_str opts "name" ~default:"" in
+                       if "" <> n then n
+                       else Option.value (Sdk_option.slot_id (Sdk_option.declared_scheme ctx)) ~default:"");
         cache := (getp opts "cache" <> Bool false);
 
         (* Exchange config, normalised once. None when off, so every later
@@ -742,11 +746,12 @@ let make ?(plugins : Defs.definition list = [])
             if "" = explicit then None
             else begin
               register explicit;
-              match Secret.envkey name with
-              | key -> Some (key, explicit)
-              (* An invalid secret `name` is a misconfiguration, and sekreto's
-               * own message says which. Refused at the gate rather than skipped. *)
-              | exception e -> refuse (exn_message e); None
+              if "" = name then None
+              else match Secret.envkey name with
+                | key -> Some (key, explicit)
+                (* An invalid secret `name` is a misconfiguration, and sekreto's
+                 * own message says which. Refused at the gate rather than skipped. *)
+                | exception e -> refuse (exn_message e); None
             end) seated in
         if [] <> values then
           specs := [ { Provider.nospec with Provider.kind = "memory"; name = "options"; values } ];

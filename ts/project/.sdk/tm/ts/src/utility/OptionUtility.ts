@@ -290,7 +290,13 @@ function slotId(scheme: any, slot?: string): string | undefined {
 
 // Unused here, kept for a project's own code: the set's first scheme, a slot's option.
 function authScheme(ctx: Context): any {
-  const first = authSet(ctx)?.scheme?.[0]
+  return false === option(ctx, OPTION['auth.active']) ? undefined : declaredScheme(ctx)
+}
+
+
+// The declared set's first scheme whether or not auth is off.
+function declaredScheme(ctx: Context): any {
+  const first = declaredSet(ctx)?.scheme?.[0]
   return ctx.config?.schemes?.find((s: any) => first?.name === s?.name) ?? first
 }
 
@@ -323,6 +329,7 @@ export {
   authScheme,
   authSet,
   configOption,
+  declaredScheme,
   declaredSet,
   featureOption,
   featureOptions,

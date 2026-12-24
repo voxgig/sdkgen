@@ -401,6 +401,11 @@ pub fn auth_scheme(ctx: &Context) -> Value {
     if Value::Bool(false) == option(ctx, entry("auth.active")) {
         return Value::Noval;
     }
+    declared_scheme(ctx)
+}
+
+/// The client's scheme whether or not auth is off: the primary where it is.
+pub fn declared_scheme(ctx: &Context) -> Value {
     match option(ctx, &DERIVED.scheme) {
         scheme @ Value::Map(_) => scheme,
         _ => match child(&ctx.config.borrow(), "schemes") {

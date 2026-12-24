@@ -125,10 +125,11 @@ func (f *SecretsFeature) Init(ctx *core.Context, options map[string]any) {
 		return
 	}
 
-	// The provider chain is asked for the credential by its option's id.
+	// The provider chain is asked for the credential by its option's id, which
+	// the declared scheme names with auth on or off. An API with none names none.
 	f.secretname = foptStr(options, "name", "")
 	if "" == f.secretname {
-		f.secretname = core.SlotId(scheme, "")
+		f.secretname = core.SlotId(core.DeclaredScheme(ctx), "")
 	}
 	f.cache = foptBool(options, "cache", true)
 

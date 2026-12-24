@@ -470,15 +470,18 @@ func readOption(m any, id string) any {
 	return core.OptionWalk(m, core.OptionPath(id))
 }
 
-// Sets a value at a path, making the maps on the way.
+// Sets a value at a path, making the maps absent on the way. A value on the
+// way that is not a map is left for validation to refuse.
 func placeOption(m map[string]any, path string, value any) {
 	keys := strings.Split(path, ".")
 	node := m
 	for _, key := range keys[:len(keys)-1] {
+		if nil == node[key] {
+			node[key] = map[string]any{}
+		}
 		next, ok := node[key].(map[string]any)
 		if !ok {
-			next = map[string]any{}
-			node[key] = next
+			return
 		}
 		node = next
 	}

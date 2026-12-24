@@ -417,7 +417,17 @@ function slotId(scheme, slot) {
  * @returns {any}
  */
 function authScheme(ctx) {
-  const first = authSet(ctx)?.scheme?.[0]
+  return false === option(ctx, OPTION['auth.active']) ? undefined : declaredScheme(ctx)
+}
+
+
+/**
+ * The declared set's first scheme whether or not auth is off.
+ * @param {Context} ctx
+ * @returns {any}
+ */
+function declaredScheme(ctx) {
+  const first = declaredSet(ctx)?.scheme?.[0]
   return ctx.config?.schemes?.find((/** @type {any} */ s) => first?.name === s?.name) ?? first
 }
 
@@ -465,6 +475,7 @@ module.exports = {
   authScheme,
   authSet,
   configOption,
+  declaredScheme,
   declaredSet,
   featureOption,
   featureOptions,

@@ -1025,9 +1025,10 @@ static void secrets_init(Feature* fb, Context* ctx, voxgig_value* options) {
   wrapped->state = st;
   util->fetcher = wrapped;
 
-  // The provider chain is asked for the credential by its option's id.
+  // The provider chain is asked for the credential by its option's id, which
+  // the declared scheme names with auth on or off. An API with none names none.
   const char* named = fopt_str(options, "name", "");
-  const char* slotid = option_slot_id(scheme, NULL);
+  const char* slotid = option_slot_id(option_declared_scheme(ctx), NULL);
   f->secretname = '\0' != named[0] ? named : NULL == slotid ? "" : slotid;
   f->cache = fopt_bool(options, "cache", true);
   f->pool = sek_pool_new();
@@ -1104,7 +1105,7 @@ static void secrets_init(Feature* fb, Context* ctx, voxgig_value* options) {
   seat.name = "options";
   for (int i = 0; i < 2; i++) {
     const char* explicit = seatvalue[i];
-    if (NULL == explicit || '\0' == explicit[0]) continue;
+    if (NULL == explicit || '\0' == explicit[0] || '\0' == seatname[i][0]) continue;
     char* key = NULL;
     sek_err kerr = sek_envkey(f->pool, seatname[i], "", &key);
     if (NULL != kerr) {

@@ -1581,12 +1581,20 @@ class SecretsFeatureTest < Minitest::Test
     carries = ->(call) { call["has"] || secrets.any? { |s| "#{call["url"]}\n#{call["values"]}".include?(s) } }
     sent = []
     bought = 0
+    unnamed = 0
 
+    # An unnamed exchange names its secret as with auth on, by the scheme's
+    # credential option, or not at all where the API declares no scheme.
     scenarios = [
       ["a key the chain resolves", { CREDKEY => "OFFKEY01" }, {}, {}, [200]],
       ["an explicit credential", {}, ProjectNameTestRunner.credential("OFFKEY02"), {}, [200]],
       ["a refusal", { "REFRESH_TOKEN" => "OFFREFRESH01" }, {},
        { "name" => "refresh_token", "exchange" => { "active" => true } }, [401]],
+      ["an unnamed refresh exchange", {}, { "refresh" => "OFFREFRESH01" },
+       { "exchange" => { "active" => true } }, [401]],
+      ["an unnamed client credentials exchange", {},
+       { "client" => { "id" => "OFFKEY01", "secret" => "OFFKEY02" } },
+       { "exchange" => { "active" => true, "grant" => "client_credentials" } }, [401]],
     ]
 
     scenarios.each do |what, env, sdkopts, fopts, statuses|
@@ -1604,12 +1612,14 @@ class SecretsFeatureTest < Minitest::Test
 
       sent.concat(wire.api)
       bought += wire.token.length
+      unnamed += 1 if what.start_with?("an unnamed")
     ensure
       env.each_key { |k| clearenv(k) }
     end
 
     puts "secrets: auth off by #{by}: #{sent.length} request(s), " \
       "#{sent.count { |c| carries.call(c) }} credential(s), #{bought} token(s)"
+    puts "secrets: auth off with an unnamed exchange: #{unnamed} client(s) built"
   end
 
   # With the feature active the auth step leaves no mark, since the

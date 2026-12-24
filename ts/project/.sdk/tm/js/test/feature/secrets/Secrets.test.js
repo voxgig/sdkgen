@@ -1740,6 +1740,7 @@ describe('secrets with auth off', () => {
   const SECRETS = ['OFFKEY01', 'OFFKEY02', 'OFFREFRESH01', 'ACCESS01']
   const sent = []
   let bought = 0
+  let unnamed = 0
 
 
   beforeEach(() => {
@@ -1751,6 +1752,7 @@ describe('secrets with auth off', () => {
   after(() => {
     console.log('secrets: auth off by ' + AUTHOFF.by + ': ' + sent.length + ' request(s), ' +
       sent.filter(carries).length + ' credential(s), ' + bought + ' token(s)')
+    console.log('secrets: auth off with an unnamed exchange: ' + unnamed + ' client(s) built')
   })
 
 
@@ -1814,6 +1816,25 @@ describe('secrets with auth off', () => {
     assert.equal(stub.token().length, 0, 'a token was bought with auth off')
     assert.equal(stub.api().length, 1, 'a refusal was retried with auth off')
     assert.ok(!carries(stub.api()[0]), 'a credential was sent with auth off')
+  })
+
+
+  // The secret is named as with auth on, by the scheme's credential option, or
+  // not at all where the API declares no scheme: either way the client is built.
+  test('an unnamed exchange builds a client that sends no credential', async () => {
+    for (const [sdkopts, exchange] of [
+      [{ refresh: 'OFFREFRESH01' }, { active: true }],
+      [{ client: { id: 'OFFKEY01', secret: 'OFFKEY02' } },
+        { active: true, grant: 'client_credentials' }],
+    ]) {
+      const stub = stubfetch({ apiStatus: [401] })
+      await offsdk(stub, sdkopts, { exchange })
+      unnamed++
+
+      assert.equal(stub.token().length, 0, 'a token was bought with auth off')
+      assert.equal(stub.api().length, 1, 'a refusal was retried with auth off')
+      assert.ok(!carries(stub.api()[0]), 'a credential was sent with auth off')
+    }
   })
 
 })

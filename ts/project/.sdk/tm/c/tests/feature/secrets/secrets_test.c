@@ -1636,13 +1636,16 @@ static bool carries(Rec* r, int i) {
   return false;
 }
 
+// An unnamed exchange names its secret as with auth on, by the scheme's
+// credential option, or not at all where the API declares no scheme.
 static void t_auth_off(void) {
   bool declared = voxgig_is_map(getp(at_home(getp(shared_config(), "options")), "auth"));
   int sent = 0;
   int credentials = 0;
   int bought = 0;
+  int unnamed = 0;
 
-  for (int scenario = 0; scenario < 3; scenario++) {
+  for (int scenario = 0; scenario < 5; scenario++) {
     Rec* r = rec_new();
     voxgig_value* fopts = v_map();
     voxgig_value* extra = v_map();
@@ -1650,9 +1653,17 @@ static void t_auth_off(void) {
       fopts = providers1(memory(NULL, cred_env(), "OFFKEY01"));
     } else if (1 == scenario) {
       with_cred(extra, cred("OFFKEY02", NULL));
-    } else {
+    } else if (2 == scenario) {
       r->script[0] = 401;
       fopts = exchange_opts(clist(1, memory(NULL, cred_env(), "OFFREFRESH01")), v_undef());
+    } else if (3 == scenario) {
+      r->script[0] = 401;
+      fopts = exchange_opts(v_list(), v_undef());
+      setp(extra, "refresh", v_str("OFFREFRESH01"));
+    } else {
+      r->script[0] = 401;
+      fopts = exchange_opts(v_list(), cmap(1, "grant", v_str("client_credentials")));
+      setp(extra, "client", cmap(2, "id", v_str("OFFKEY01"), "secret", v_str("OFFKEY02")));
     }
     if (declared) setp(extra, "auth", cmap(1, "active", v_bool(false)));
 
@@ -1670,10 +1681,12 @@ static void t_auth_off(void) {
     }
     sent += r->api;
     bought += r->token;
+    if (3 <= scenario) unnamed++;
   }
 
   printf("secrets: auth off by %s: %d request(s), %d credential(s), %d token(s)\n",
          declared ? "option" : "config", sent, credentials, bought);
+  printf("secrets: auth off with an unnamed exchange: %d client(s) built\n", unnamed);
 }
 
 // A list call through the whole pipeline: the auth step, the secrets transport

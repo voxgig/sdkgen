@@ -242,9 +242,10 @@ public:
       return self->transport(ctx2, url, fetchdef, inner);
     };
 
-    // The provider chain is asked for the credential by its option's id.
+    // The provider chain is asked for the credential by its option's id, which
+    // the declared scheme names with auth on or off. An API with none names none.
     std::string named = fopt::foptStr(options, "name", "");
-    secretname_ = !named.empty() ? named : util::slotId(scheme);
+    secretname_ = !named.empty() ? named : util::slotId(util::declaredScheme(ctx));
     cache_ = fopt::foptBool(options, "cache", true);
 
     // Exchange config, normalised once. Null when off, so every later
@@ -303,6 +304,7 @@ public:
       if (!given.second.is_string() || given.second.as_string().empty()) continue;
       std::string explicitcred = given.second.as_string();
       registerSecret(explicitcred);
+      if (given.first.empty()) continue;
       try {
         seat.values.set(sekreto::envkey(given.first, ""), explicitcred);
         seats = true;

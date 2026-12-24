@@ -366,12 +366,20 @@ sub auth_off {
   };
   my @sent;
   my $bought = 0;
+  my $unnamed = 0;
 
+  # An unnamed exchange names its secret as with auth on, by the scheme's
+  # credential option, or not at all where the API declares no scheme.
   my @scenarios = (
     ['a key the chain resolves', { $CREDKEY => 'OFFKEY01' }, {}, envchain(), [200]],
     ['an explicit credential', {}, ProjectNameTestRunner::credential('OFFKEY02'), envchain(), [200]],
     ['a refusal', { 'REFRESH_TOKEN' => 'OFFREFRESH01' }, {},
       envchain('name' => 'refresh_token', 'exchange' => { 'active' => 1 }), [401]],
+    ['an unnamed refresh exchange', {}, { 'refresh' => 'OFFREFRESH01' },
+      envchain('exchange' => { 'active' => 1 }), [401]],
+    ['an unnamed client credentials exchange', {},
+      { 'client' => { 'id' => 'OFFKEY01', 'secret' => 'OFFKEY02' } },
+      envchain('exchange' => { 'active' => 1, 'grant' => 'client_credentials' }), [401]],
   );
 
   for my $scenario (@scenarios) {
@@ -391,11 +399,13 @@ sub auth_off {
 
     push @sent, @$api;
     $bought += scalar @{ token_calls($stub) };
+    $unnamed++ if 0 == index($what, 'an unnamed');
   }
   clear_env();
 
   print STDERR "secrets: auth off by $by: " . scalar(@sent) . ' request(s), '
     . scalar(grep { $carries->($_) } @sent) . " credential(s), $bought token(s)\n";
+  print STDERR "secrets: auth off with an unnamed exchange: $unnamed client(s) built\n";
 }
 
 

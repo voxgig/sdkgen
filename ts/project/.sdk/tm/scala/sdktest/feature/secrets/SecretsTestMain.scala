@@ -1433,7 +1433,10 @@ object SecretsTestMain {
     }
     val sent = ListBuffer.empty[JMap[String, Object]]
     var bought = 0
+    var unnamed = 0
 
+    // An unnamed exchange names its secret as with auth on, by the scheme's
+    // credential option, or not at all where the API declares no scheme.
     val scenarios: List[(String, List[(String, Object)], List[Int])] = List(
       ("a key the chain resolves",
         List("feature" -> secretsOpts(memchain(ENVKEY -> "OFFKEY01"))), List(200)),
@@ -1441,6 +1444,12 @@ object SecretsTestMain {
         cred("OFFKEY02") :+ ("feature" -> secretsOpts(jlist())), List(200)),
       ("a refusal", List("feature" -> secretsOpts(memchain("REFRESH_TOKEN" -> "OFFREFRESH01"),
         "name" -> "refresh_token", "exchange" -> jmap("active" -> java.lang.Boolean.TRUE))), List(401)),
+      ("an unnamed refresh exchange", List("refresh" -> "OFFREFRESH01",
+        "feature" -> secretsOpts(jlist(), "exchange" -> jmap("active" -> java.lang.Boolean.TRUE))), List(401)),
+      ("an unnamed client credentials exchange",
+        List("client" -> jmap("id" -> "OFFKEY01", "secret" -> "OFFKEY02"),
+          "feature" -> secretsOpts(jlist(), "exchange" -> jmap("active" -> java.lang.Boolean.TRUE,
+            "grant" -> "client_credentials"))), List(401)),
     )
 
     for ((what, opts, statuses) <- scenarios) {
@@ -1460,11 +1469,13 @@ object SecretsTestMain {
 
       sent ++= w.api()
       bought += w.token().length
+      if (what.startsWith("an unnamed")) unnamed += 1
     }
 
     println("secrets: auth off by " + (if (declared) "option" else "config") + ": " +
       sent.length + " request(s), " + sent.count(carries) + " credential(s), " +
       bought + " token(s)")
+    println("secrets: auth off with an unnamed exchange: " + unnamed + " client(s) built")
   }
 
   // =========================================================================

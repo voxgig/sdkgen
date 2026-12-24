@@ -382,7 +382,7 @@ function passed(path, value) {
 }
 
 
-// Sets a value at a path, making the maps on the way; undefined removes it.
+// Sets a value at a path unless a non-map is on the way; undefined removes it.
 /**
  * @param {any} map
  * @param {string} path
@@ -392,11 +392,14 @@ function place(map, path, value) {
   const keys = path.split('.')
   let node = map
   for (const key of keys.slice(0, -1)) {
-    if (null == node[key] || 'object' !== typeof node[key]) {
+    if (null == node[key]) {
       if (undefined === value) {
         return
       }
       node[key] = {}
+    }
+    else if (!isMap(node[key])) {
+      return
     }
     node = node[key]
   }

@@ -1847,7 +1847,12 @@ places one: the generated config declares auth, and the caller has not set
 `auth.active` to `false`. The config declares none for an API whose spec declares
 no authentication, unless the project switches auth on. Where auth is off,
 the feature asks the chain for nothing, buys no access token, and retries no
-refusal; `sdk.secrets()` still answers arbitrary lookups.
+refusal; `sdk.secrets()` still answers arbitrary lookups. The secret keeps its
+name: with `name` empty it is the id of the option the declared scheme reads,
+with auth on or off, so a `refresh` given in code is seated in the chain under
+it as usual. Where the config declares no auth, it declares no scheme either,
+and an empty `name` names no secret: construction goes ahead, and a `refresh`
+given in code stays out of the chain unless `name` is set.
 
 **The message of a refusal.** Where the feature is active, a `401` or `403`
 reads as the server sent it, with no ending added to the message. The
@@ -1946,7 +1951,7 @@ rather than hidden.
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
 | `providers` | `[]` | The chain, in first-hit order. Each entry is a sekreto `ProviderSpec` (`{ kind, name, ... }`) or a provider object. A kind outside the built-in four needs its plugin group activated too — see [Provider kinds](#provider-kinds-the-built-ins-and-the-plugin-groups). |
-| `name` | `''` | The secret to resolve. Empty asks for the credential by its option's id, such as `apikey` or `token`. Set to the refresh secret when exchanging with the refresh grant. Refused where the client's set holds several schemes, each of which is asked by its own option's id. |
+| `name` | `''` | The secret to resolve. Empty asks for the credential by its option's id, such as `apikey` or `token`, the name it keeps with auth off, and names none where the config declares no auth. Set to the refresh secret when exchanging with the refresh grant. Refused where the client's set holds several schemes, each of which is asked by its own option's id. |
 | `cache` | `true` | Off means every `resolve()` asks the chain again. |
 | `exchange.active` | `false` | Turn the access-token exchange on. Inert when off: the feature then behaves exactly as it always did. |
 | `exchange.grant` | `'refresh_token'` | The grant the exchange makes. `'refresh_token'`: the resolved refresh token, sent as JSON. `'client_credentials'`: the client's own id and secret, sent as HTTP Basic with a form-encoded body. |

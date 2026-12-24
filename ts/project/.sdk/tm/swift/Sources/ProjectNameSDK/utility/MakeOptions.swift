@@ -303,7 +303,8 @@ private func passed(_ path: String, _ value: String) -> String {
 }
 
 
-// Sets a value at a path, making the maps on the way; .noval removes it.
+// Sets a value at a path, making the maps absent on the way; .noval removes
+// it. A value on the way that is not a map is left for validation to refuse.
 private func place(_ map: VMap, _ path: String, _ value: Value) {
   let keys = path.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
   var node = map
@@ -312,7 +313,7 @@ private func place(_ map: VMap, _ path: String, _ value: Value) {
       node = next
       continue
     }
-    if value.isNoval {
+    if value.isNoval || !isNil(node.entries[key] ?? .noval) {
       return
     }
     let next = VMap()
