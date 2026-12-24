@@ -1050,6 +1050,7 @@ describe("construction", function()
   end)
 
 
+  -- What one request of a client of these options carried.
   local function sent_with(options)
     local seen = {}
     local fetcher = function(_ctx, fullurl, fetchdef)
@@ -1068,6 +1069,7 @@ describe("construction", function()
     return seen[1] or { url = "", headers = {} }
   end
 
+  -- What one request carries under a scheme, where that scheme places it.
   local function carried(wire, scheme)
     local auth = type(scheme.auth) == "table" and scheme.auth or {}
     local where = auth["in"] or "header"

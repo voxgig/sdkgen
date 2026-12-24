@@ -882,6 +882,7 @@ SKIP: {
 }
 
 
+# What one request of a client of these options carried.
 sub sent_with {
   my ($options) = @_;
   my @seen;
@@ -900,6 +901,7 @@ sub sent_with {
   return $seen[0] // { 'url' => '', 'headers' => {} };
 }
 
+# What one request carries under a scheme, where that scheme places it.
 sub carried {
   my ($wire, $scheme) = @_;
   my $auth = Voxgig::Struct::ismap($scheme->{auth}) ? $scheme->{auth} : {};

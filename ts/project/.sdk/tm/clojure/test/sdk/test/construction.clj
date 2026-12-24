@@ -319,6 +319,7 @@
       (t/is-eq (core/oget result :status) 401 (str said))
       (str said))))
 
+;; What one request of a client of these options carried.
 (defn- sent-with [options]
   (let [seen (atom [])
         fetch (fn [url fetchdef]
@@ -336,6 +337,7 @@
     (t/is-eq (vs/getprop res "ok") true (str "the request failed: " (core/err-msg (vs/getprop res "err"))))
     (or (first @seen) {:url "" :headers {}})))
 
+;; What one request carries under a scheme, where that scheme places it.
 (defn- carried [wire scheme]
   (let [auth (map-or (vs/getprop scheme "auth") (vs/jm))
         where (vs/getprop auth "in" "header")
