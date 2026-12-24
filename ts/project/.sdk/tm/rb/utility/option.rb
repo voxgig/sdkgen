@@ -134,7 +134,8 @@ module ProjectNameUtilities
   # @return [Boolean]
   def self.secrets_active?(ctx)
     ctx = OptionsOnly.new(ctx) unless ctx.respond_to?(:options)
-    feature_option(ctx, "secrets", "active") == true
+    feature_option(ctx, "secrets", "active") == true ||
+      feature_option(ctx, "station", "active") == true
   end
 
   # A context holding an options map and nothing else.

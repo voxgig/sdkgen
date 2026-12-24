@@ -212,6 +212,7 @@ end
 -- One predicate for the constructor's credential check and the mark a call carries.
 local function secrets_active(ctx)
   return feature_option(ctx, "secrets", "active") == true
+    or feature_option(ctx, "station", "active") == true
 end
 
 

@@ -157,6 +157,18 @@ public class ConstructionTest {
     return null != entry && entry.active();
   }
 
+  // Whether a caller can set an option: active, or one the SDK has no record of,
+  // which a feature an extend instance carries reads from the feature map.
+  static boolean settable(String id) {
+    OptionEntry entry = Option.OPTION.get(id);
+    return null == entry || entry.active();
+  }
+
+  static boolean extendRetired() {
+    OptionEntry extend = Option.OPTION.get("extend");
+    return null != extend && null != extend.retired();
+  }
+
   static List<String> probeIds() {
     Assumptions.assumeTrue(null != PROBE_SCHEME,
         "no credential to require: this SDK's first scheme places none");
@@ -191,6 +203,9 @@ public class ConstructionTest {
     if (hasOption("feature.secrets.active")) {
       refused(fhMap("feature", fhMap("secrets", fhMap("active", false))), "auth_required");
     }
+    if (settable("feature.station.active")) {
+      refused(fhMap("feature", fhMap("station", fhMap("active", false))), "auth_required");
+    }
     refused(fhMap("clean", fhMap("values", List.of("credential"))), "auth_required",
         "requires a [redacted]");
   }
@@ -212,6 +227,24 @@ public class ConstructionTest {
       constructed(options);
     }
     assertEquals(false, RunnerSupport.walk(constructed(authOff()), "auth.active"));
+  }
+
+  // Station places the credential at the transport, as secrets does: generated,
+  // or carried by an extend instance, which is how station adopts a client.
+  @Test
+  public void anActiveStationExemptsIt() {
+    probeIds();
+    Assumptions.assumeTrue(settable("feature.station.active"),
+        "this SDK's project switches the station option off");
+    Map<String, Object> on = fhMap("feature", fhMap("station", fhMap("active", true)));
+    Map<String, Object> stationed = fhMap("feature", fhMap("secrets", fhMap(), "station", fhMap(),
+        "test", fhMap()));
+    constructWith(on, stationed);
+    refusedWith(fhMap("feature", fhMap("station", fhMap("active", false))), stationed, "auth_required");
+    refused(on, "feature_unknown", "no feature is named 'station'");
+    if (!extendRetired()) {
+      constructed(merged(on, fhMap("extend", List.of(new BaseFeature("station", "0.0.0", true)))));
+    }
   }
 
   @Test
@@ -939,6 +972,14 @@ public class ConstructionTest {
     String keyed = answer.apply(keys);
     assertEquals(bare, keyed);
     System.out.println("keyless: 401 with a credential reads " + keyed);
+    // Station places the credential after the auth step, which leaves no mark.
+    Map<String, Object> generated = Helpers.toMapAny(config.get("feature"));
+    if (!extendRetired() && settable("feature.station.active")
+        && (null == generated || !generated.containsKey("station"))) {
+      assertEquals(bare, answer.apply(fhMap("feature", fhMap("station", fhMap("active", true)),
+          "extend", List.of(new BaseFeature("station", "0.0.0", true)))));
+      System.out.println("keyless: 401 with station active reads bare");
+    }
     if (!required.isEmpty()) {
       return;
     }

@@ -16,6 +16,7 @@ import pytest
 from projectname_data import auth, data
 from projectname_data.options import OPTION, feature_path, option_at, with_option
 from projectname_sdk.config import shared_config
+from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 
 
 # A base of its own, so the client takes the first scheme, not a server's.
@@ -182,3 +183,26 @@ def test_data_keyless_secrets(monkeypatch):
     request = send_one(ad, sent)
     assert carries(request, HELD), "the held credential was not sent: " + repr(request)
     print("keyless: secrets, sent 1 request with the credential it held")
+
+
+class _Station(ProjectNameBaseFeature):
+    def __init__(self):
+        super().__init__()
+        self.name = "station"
+
+
+# Station places the credential at the transport, as secrets does. An extend
+# instance carries it, as station's adopt() does; this one places nothing.
+def test_data_keyless_station(monkeypatch):
+    config, _credential, sdkauth = keyless_config()
+    if has_feature(config, "station"):
+        pytest.skip("keyless: skipped station, this SDK generates the feature")
+    if OPTION["extend"].get("retired") is not None:
+        pytest.skip("keyless: skipped station, this SDK takes no extend instance")
+    find_nothing(monkeypatch)
+    fetcher, sent = stub()
+    ad = data(base_url=KEYLESS_BASE, **placed((feature_path("station", "active"), True),
+                                              (OPTION["extend"]["path"], [_Station()]),
+                                              (OPTION["utility"]["path"], {"fetcher": fetcher})))
+    assert_no_credential(send_one(ad, sent), sdkauth)
+    print("keyless: station, sent 1 request, no credential")

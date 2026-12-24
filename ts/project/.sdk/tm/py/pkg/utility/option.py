@@ -118,7 +118,8 @@ def feature_path(name: str, key: str) -> str:
 
 def secrets_active(ctx: Any) -> bool:
     """One predicate for the constructor's credential check and the mark a call carries."""
-    return feature_option(ctx, "secrets", "active") is True
+    return (feature_option(ctx, "secrets", "active") is True
+            or feature_option(ctx, "station", "active") is True)
 
 
 def feature_options(ctx: Any, name: str) -> dict[str, Any]:

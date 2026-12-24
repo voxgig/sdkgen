@@ -202,7 +202,7 @@ func makeOptionsUtil(_ ctx: Context) throws -> VMap {
   }
 
   // Refused without the credential the scheme needs, unless auth is off,
-  // the client is in test mode, or the secrets feature supplies it later.
+  // the client is in test mode, or the secrets or station feature supplies it later.
   let credential = (scheme.flatMap { gp($0, "credential").asList }
     ?? gp(config, "credential").asList)?.items.compactMap { $0.asString } ?? []
   let missing = credential.filter { (optionWalk(.map(opts), $0).asString ?? "").isEmpty }
@@ -559,8 +559,8 @@ private func without(_ map: Value, _ path: String) -> Value {
 }
 
 
-// The secrets feature supplies the credential at the transport, after the
-// construction check and the auth step.
+// The secrets and station features supply the credential at the transport,
+// after the construction check and the auth step.
 func secretsActive(_ options: VMap) -> Bool {
   secretsActive(Context(["options": options], nil))
 }

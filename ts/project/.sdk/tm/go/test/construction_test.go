@@ -157,6 +157,13 @@ func hasOption(id string) bool {
 	return has && entry.Active
 }
 
+// Whether a caller can set an option: active, or one the SDK has no record of,
+// which a feature an extend instance carries reads from the feature map.
+func settable(id string) bool {
+	entry, has := core.OPTION[id]
+	return !has || entry.Active
+}
+
 func probeIds(t *testing.T) []string {
 	t.Helper()
 	if nil == probeScheme {
@@ -187,6 +194,10 @@ func TestConstructionRefusesAClientWithNoCredential(t *testing.T) {
 		constructRefused(t, map[string]any{"feature": map[string]any{"secrets": map[string]any{"active": false}}},
 			"auth_required")
 	}
+	if settable("feature.station.active") {
+		constructRefused(t, map[string]any{"feature": map[string]any{"station": map[string]any{"active": false}}},
+			"auth_required")
+	}
 	constructRefused(t, map[string]any{"clean": map[string]any{"values": []any{"credential"}}},
 		"auth_required", "requires a [redacted]")
 }
@@ -207,6 +218,29 @@ func TestConstructionExemptions(t *testing.T) {
 	}
 	if active := walk(constructed(t, authOff()), "auth.active"); false != active {
 		t.Fatalf("auth.active must stay false, got %v", active)
+	}
+}
+
+// Station places the credential at the transport, as secrets does: generated,
+// or carried by an extend instance, which is how station adopts a client.
+func TestConstructionAnActiveStationExemptsIt(t *testing.T) {
+	probeIds(t)
+	if !settable("feature.station.active") {
+		t.Skip("this SDK's project switches the station option off")
+	}
+	on := map[string]any{"feature": map[string]any{"station": map[string]any{"active": true}}}
+	stationed := map[string]any{"feature": map[string]any{"secrets": map[string]any{},
+		"station": map[string]any{}, "test": map[string]any{}}}
+	if _, err := constructWith(on, stationed); nil != err {
+		t.Fatalf("an active station should construct, got %v", err)
+	}
+	constructRefusedWith(t, map[string]any{"feature": map[string]any{"station": map[string]any{"active": false}}},
+		stationed, "auth_required")
+	constructRefused(t, on, "feature_unknown", "no feature is named 'station'")
+	if nil == core.OPTION["extend"].Retired {
+		carrier := sdk.NewBaseFeature()
+		carrier.Name = "station"
+		constructed(t, merged(on, map[string]any{"extend": []any{carrier}}))
 	}
 }
 
@@ -1015,6 +1049,17 @@ func TestConstructionKeyless401(t *testing.T) {
 		t.Fatalf("expected %q, got %q", bare, keyed)
 	}
 	fmt.Println("keyless: 401 with a credential reads " + keyed)
+	// Station places the credential after the auth step, which leaves no mark.
+	if _, generated := core.ToMapAny(config["feature"])["station"]; !generated &&
+		nil == core.OPTION["extend"].Retired && settable("feature.station.active") {
+		carrier := sdk.NewBaseFeature()
+		carrier.Name = "station"
+		if got := answer(map[string]any{"feature": map[string]any{"station": map[string]any{"active": true}},
+			"extend": []any{carrier}}); bare != got {
+			t.Fatalf("expected %q with station active, got %q", bare, got)
+		}
+		fmt.Println("keyless: 401 with station active reads bare")
+	}
 	if 0 < len(required) {
 		return
 	}

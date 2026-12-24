@@ -124,7 +124,7 @@ const RUST_FORMS: [string, RegExp][] = [
 const C_FORMS: [string, RegExp][] = [
   ['a derived value in the options map', /__derived__/],
   ['the options map on a context', /\b(ctx|rootctx)->options\b(?!\s*=[^=])/],
-  ['the copy sdk_options() hands a caller', /\bsdk_options\((?!ProjectNameSDK\*)/],
+  ['the copy sdk_options() hands a caller', /\bsdk_options\((?!ProjectNameSDK\*|\))/],
   ['the client\'s options map', /(?<!voxgig_clone\()\b(sdk|client(\([^)]*\))?)->_?options\b(?!\s*=[^=])/],
   ['a config default by its id', /\bget\w*\(\s*(ctx->)?config\s*,\s*"options"/],
   ['a credential key constant', /\bOPTION_(APIKEY|SECRET)\b/],
@@ -781,6 +781,7 @@ describe('options are read through the table', () => {
       '  rootctx->options = v_share(opts);',
       '  ctx->options = cs.options ? cs.options : (basectx ? basectx->options : voxgig_new_undef());',
       'voxgig_value* sdk_options(ProjectNameSDK* sdk) { return voxgig_clone(sdk->_options); }',
+      "  options: 'sdk_options()',",
       '  voxgig_value* sink = getp(af->options, "sink");',
       '    option_walk(shared_optspec(), option_path("limit.buffer")), MAX_BUFFER_DEFAULT, 0);',
     ]) {

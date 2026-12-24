@@ -201,7 +201,7 @@ function makeOptions(ctx) {
   }
 
   // Refused without the credential the scheme needs, unless auth is off,
-  // the client is in test mode, or the secrets feature supplies it later.
+  // the client is in test mode, or the secrets or station feature supplies it later.
   /** @type {string[]} */
   const credential = Array.isArray(scheme?.credential) ? scheme.credential :
     Array.isArray(config.credential) ? config.credential : []
@@ -562,8 +562,8 @@ function without(map, path) {
 }
 
 
-// The secrets feature supplies the credential at the transport, after the
-// construction check and the auth step.
+// The secrets and station features supply the credential at the transport,
+// after the construction check and the auth step.
 /** @param {Record<string, any>} options */
 function secretsActive(options) {
   return secretsPlace(/** @type {Context} */ (/** @type {unknown} */ ({ options })))

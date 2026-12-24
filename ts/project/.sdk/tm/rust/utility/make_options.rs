@@ -267,7 +267,7 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
     }
 
     // Refused without the credential the scheme needs, unless auth is off,
-    // the client is in test mode, or the secrets feature supplies it later.
+    // the client is in test mode, or the secrets or station feature supplies it later.
     let credential = match getp(&scheme, "credential") {
         Value::List(_) => getp(&scheme, "credential"),
         _ => getp(&config, "credential"),
@@ -368,8 +368,8 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
     Ok(opts)
 }
 
-/// The secrets feature supplies the credential at the transport, after the
-/// construction check and the auth step.
+/// The secrets and station features supply the credential at the transport,
+/// after the construction check and the auth step.
 pub fn secrets_active(options: &Value) -> bool {
     let ctx = Context::new(CtxSpec { options: Some(options.clone()), ..Default::default() }, None);
     option::secrets_active(&ctx)

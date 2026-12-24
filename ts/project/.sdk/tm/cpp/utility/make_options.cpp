@@ -581,7 +581,7 @@ Value makeOptions(CtxPtr ctx) {
   }
 
   // Refused without the credential the scheme needs, unless auth is off,
-  // the client is in test mode, or the secrets feature supplies it later.
+  // the client is in test mode, or the secrets or station feature supplies it later.
   std::string missing;
   int count = 0;
   Value credential = scheme.is_map() && getp(scheme, "credential").is_list()

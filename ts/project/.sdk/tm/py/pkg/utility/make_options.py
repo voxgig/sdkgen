@@ -284,7 +284,7 @@ def make_options_util(ctx: ProjectNameContext) -> dict[str, Any]:
             raise err
 
     # Refused without the credential the scheme needs, unless auth is off,
-    # the client is in test mode, or the secrets feature supplies it later.
+    # the client is in test mode, or the secrets or station feature supplies it later.
     credential = config.get("credential")
     if isinstance(scheme, dict) and isinstance(scheme.get("credential"), list):
         credential = scheme["credential"]
@@ -357,8 +357,8 @@ def make_options_util(ctx: ProjectNameContext) -> dict[str, Any]:
     return opts
 
 
-# The secrets feature supplies the credential at the transport, after the
-# construction check and the auth step.
+# The secrets and station features supply the credential at the transport,
+# after the construction check and the auth step.
 def secrets_active(options: Any) -> bool:
     return secrets_place(SimpleNamespace(options=options))
 

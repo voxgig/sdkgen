@@ -283,7 +283,8 @@ let own_spelled (ctx : ctx) (headers : value) : bool =
 (* Whether a credential went onto this request under the scheme's name, kept on
  * the call's context for the error a 401 or 403 becomes. c_out holds only the
  * pipeline's typed slots, so the mark is a scratch value. None where the
- * secrets feature places the credential, later and perhaps on another thread. *)
+ * secrets or station feature places the credential, later and perhaps on
+ * another thread. *)
 let credential_mark (ctx : ctx) (sent : bool) : unit =
   if Sdk_option.secrets_active ctx then ()
 ` + (!header ? '' : `  else if (not sent) && (match ctx.c_spec with

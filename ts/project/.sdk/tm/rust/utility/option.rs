@@ -199,6 +199,7 @@ pub fn feature_path(name: &str, key: &str) -> String {
 /// One predicate for the constructor's credential check and the mark a call carries.
 pub fn secrets_active(ctx: &Context) -> bool {
     Value::Bool(true) == feature_option(ctx, "secrets", "active")
+        || Value::Bool(true) == feature_option(ctx, "station", "active")
 }
 
 /// A feature's options by the keys its source reads, a dotted key as a member.

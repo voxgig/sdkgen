@@ -312,7 +312,7 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 	}
 
 	// Refused without the credential the scheme needs, unless auth is off,
-	// the client is in test mode, or the secrets feature supplies it later.
+	// the client is in test mode, or the secrets or station feature supplies it later.
 	missing := []string{}
 	credential, _ := config["credential"].([]any)
 	if sc, ok := scheme["credential"].([]any); ok {
@@ -778,8 +778,8 @@ func cleanOmitAt(m map[string]any, path []string) map[string]any {
 	return out
 }
 
-// The secrets feature supplies the credential at the transport, after the
-// construction check and the auth step.
+// The secrets and station features supply the credential at the transport,
+// after the construction check and the auth step.
 func secretsActive(options map[string]any) bool {
 	return core.SecretsActive(&core.Context{Options: options})
 }

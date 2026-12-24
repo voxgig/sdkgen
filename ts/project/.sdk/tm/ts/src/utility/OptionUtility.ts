@@ -101,7 +101,8 @@ function featurePath(name: string, key: string): string {
 
 // One predicate for the constructor's credential check and the mark a call carries.
 function secretsActive(ctx: Context): boolean {
-  return true === featureOption(ctx, 'secrets', 'active')
+  return true === featureOption(ctx, 'secrets', 'active') ||
+    true === featureOption(ctx, 'station', 'active')
 }
 
 

@@ -114,7 +114,8 @@ main: kit: fact: auth: {
   # Whether the client takes its credential as options, and whether one made without them is refused.
   takes: maybe($.main.kit.derive.auth.takes)
   refuses: match(maybe($.main.kit.fact.auth.required), true, match(maybe($.main.kit.derive.auth.takes), true,
-    match((*false | boolean) & maybe($.main.kit.feature.secrets.fact.on), true, false, true), false), false)
+    match((*false | boolean) & maybe($.main.kit.feature.secrets.fact.on), true, false,
+      match((*false | boolean) & maybe($.main.kit.feature.station.fact.on), true, false, true)), false), false)
 }
 
 # Every scheme the client can be told to use, the primary first, as the pass

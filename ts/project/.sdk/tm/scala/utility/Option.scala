@@ -120,7 +120,8 @@ object OptionUtility {
 
   // One predicate for the constructor's credential check and the mark a call carries.
   def secretsActive(ctx: Context): Boolean =
-    java.lang.Boolean.TRUE == featureOption(ctx, "secrets", "active")
+    java.lang.Boolean.TRUE == featureOption(ctx, "secrets", "active") ||
+      java.lang.Boolean.TRUE == featureOption(ctx, "station", "active")
 
   // A feature's options by the keys its source reads, a dotted key as a map
   // member, wherever the records place them.

@@ -36,6 +36,16 @@ my $CONFIG = {
   'credential' => \@BOUND,
 };
 
+# The same with station generated beside secrets.
+my $STATIONED = { %$CONFIG, 'feature' => { 'secrets' => {}, 'station' => {}, 'test' => {} } };
+
+# What station's adopt path passes where the SDK does not generate station.
+sub station {
+  my $f = ProjectNameBaseFeature->new;
+  $f->{name} = 'station';
+  return $f;
+}
+
 # The config's options where the generator sets them.
 my $CONFIGURED = do {
   my $options = ProjectNameConfig::make_config()->{options};
@@ -103,6 +113,7 @@ SKIP: {
     refused($empty, 'auth_required', 'an empty second', "set the $BOUND[1] option,");
   }
   refused({ 'feature' => { 'secrets' => { 'active' => 0 } } }, 'auth_required', 'secrets off');
+  refused({ 'feature' => { 'station' => { 'active' => 0 } } }, 'auth_required', 'station off');
 
   for my $case (
     [holding(\@BOUND, 'k1'), 'the credential'],
@@ -116,6 +127,23 @@ SKIP: {
   }
   refused({ 'clean' => { 'values' => ['credential'] } }, 'auth_required', 'a refusal, cleaned',
     'requires a [redacted]');
+}
+
+# Station places the credential at the transport, as secrets does: generated,
+# or carried by an extend instance, which is how station adopts a client.
+SKIP: {
+  skip 'station: this SDK binds no credential', 1 unless @BOUND;
+  my $opts = eval { construct({ 'feature' => { 'station' => { 'active' => 1 } } }, $STATIONED) };
+  ok(defined $opts, 'exempt: a generated station') or diag("$@");
+  $opts = eval { construct({ 'feature' => { 'station' => { 'active' => 0 } } }, $STATIONED) };
+  my $err = $@;
+  is(ref $err ? $err->{code} : '', 'auth_required', 'a generated station off is no exemption');
+  refused({ 'feature' => { 'station' => { 'active' => 1 } } }, 'feature_unknown',
+    'station neither generated nor carried', "no feature is named 'station'");
+  unless (defined ProjectNameSchema::option()->{extend}{retired}) {
+    $opts = eval { construct({ 'feature' => { 'station' => { 'active' => 1 } }, 'extend' => [station()] }) };
+    ok(defined $opts, 'exempt: a carried station') or diag("$@");
+  }
 }
 
 for my $case (
@@ -603,6 +631,13 @@ SKIP: {
   my $keyed = $answer->(@$needs ? holding($needs, 'k1') : ProjectNameTestRunner::credential('k1'));
   is($keyed, $bare, 'keyless 401: the error with a credential is the bare status')
     and note('keyless: 401 with a credential reads ' . $keyed);
+  # Station places the credential after the auth step, which leaves no mark.
+  if (!defined ProjectNameSchema::option()->{extend}{retired}
+    && !(Voxgig::Struct::ismap($config->{feature}) && exists $config->{feature}{station})) {
+    is($answer->({ 'feature' => { 'station' => { 'active' => 1 } }, 'extend' => [station()] }), $bare,
+      'keyless 401: the error with station active is the bare status')
+      and note('keyless: 401 with station active reads bare');
+  }
   last SKIP if @$credential;
 
   # The caller's own header under the scheme's name, its first letter upper

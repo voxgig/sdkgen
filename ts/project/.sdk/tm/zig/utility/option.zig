@@ -218,7 +218,8 @@ pub fn slot_id(of: Value, name: ?[]const u8) ?[]const u8 {
 
 /// One predicate for the constructor's credential check and the mark a call carries.
 pub fn secrets_active(ctx: *Context) bool {
-    return h.veq(feature_option(ctx, "secrets", "active"), h.vbool(true));
+    return h.veq(feature_option(ctx, "secrets", "active"), h.vbool(true)) or
+        h.veq(feature_option(ctx, "station", "active"), h.vbool(true));
 }
 
 /// A feature's options in the shape its own model declares, wherever a project sets them.

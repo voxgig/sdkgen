@@ -12,9 +12,11 @@ local sdk = require("project-name-_sdk")
 local vs = require("utility.struct.struct")
 local runner = require("test.runner")
 local schema = require("schema")
+local OPTION_EXTEND_RETIRED = schema.OPTION.extend.retired
 local optionmod = require("utility.option")
 local sha = require("utility.sha")
 local config = require("config_shared")()
+local BaseFeature = require("feature.base_feature")
 
 local SCHEMES = type(config.schemes) == "table" and config.schemes or {}
 
@@ -80,6 +82,16 @@ local CONFIG = {
   credential = BOUNDPATHS,
 }
 
+-- The same with station generated beside secrets.
+local STATIONED = with(CONFIG, { feature = { secrets = {}, station = {}, test = {} } })
+
+-- What station's adopt path passes where the SDK does not generate station.
+local function station()
+  local f = BaseFeature.new()
+  f.name = "station"
+  return f
+end
+
 -- The options make_options makes of these under a config, each at its path.
 local function made(options, cfg)
   local client = sdk.test(nil, nil)
@@ -130,6 +142,7 @@ describe("construction", function()
       refused(empty, "auth_required", "an empty second", { "set the " .. BOUNDPATHS[2] .. " option," })
     end
     refused({ feature = { secrets = { active = false } } }, "auth_required", "secrets off")
+    refused({ feature = { station = { active = false } } }, "auth_required", "station off")
 
     for _, case in ipairs({
       { holding(BOUND, "k1"), "the credential" },
@@ -143,6 +156,26 @@ describe("construction", function()
     end
     refused({ clean = { values = { "credential" } } }, "auth_required", "a refusal, cleaned",
       { "requires a [redacted]" })
+  end)
+
+
+  -- Station places the credential at the transport, as secrets does: generated,
+  -- or carried by an extend instance, which is how station adopts a client.
+  it("an active station exempts it", function()
+    if #BOUND == 0 then
+      pending("station: skipped, this SDK binds no credential")
+      return
+    end
+    local ok, err = pcall(construct, { feature = { station = { active = true } } }, STATIONED)
+    assert.is_true(ok, "exempt: a generated station: " .. (ok and "" or message(err)))
+    refused({ feature = { station = { active = false } } }, "auth_required", "a generated station off", nil,
+      STATIONED)
+    refused({ feature = { station = { active = true } } }, "feature_unknown", "station neither generated nor carried",
+      { "no feature is named 'station'" })
+    if OPTION_EXTEND_RETIRED == nil then
+      ok, err = pcall(construct, { feature = { station = { active = true } }, extend = { station() } })
+      assert.is_true(ok, "exempt: a carried station: " .. (ok and "" or message(err)))
+    end
   end)
 
 
@@ -570,6 +603,11 @@ describe("construction", function()
     local keyed = answer(#needs > 0 and holding(needs, "k1") or runner.credential("k1"))
     assert.are.equal(bare, keyed)
     print("keyless: 401 with a credential reads " .. keyed)
+    -- Station places the credential after the auth step, which leaves no mark.
+    if OPTION_EXTEND_RETIRED == nil and (type(config.feature) ~= "table" or config.feature.station == nil) then
+      assert.are.equal(bare, answer({ feature = { station = { active = true } }, extend = { station() } }))
+      print("keyless: 401 with station active reads bare")
+    end
     if #credential > 0 then
       return
     end

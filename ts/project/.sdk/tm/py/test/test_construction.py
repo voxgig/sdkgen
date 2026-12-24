@@ -14,6 +14,7 @@ import pytest
 
 from projectname_sdk import ProjectNameSDK
 from projectname_sdk.config import shared_config
+from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.schema import OPTION, OPTSPEC
 
 from test.runner import at_home, at_path, credential, path_of, place, slot_ids, walk
@@ -49,6 +50,9 @@ CONFIG = {
     ],
     "credential": [OPTION[oid]["path"] for oid in BOUND],
 }
+
+# The same with station generated beside secrets.
+STATIONED = dict(CONFIG, feature=dict(CONFIG["feature"], station={}))
 
 # The config's options where the generator sets them.
 CONFIGURED = at_home(shared_config().get("options") or {})
@@ -110,6 +114,7 @@ def test_construction_refuses_a_client_with_no_credential():
         place(some, paths[-1], "")
         refused(some, "auth_required", last)
     refused({"feature": {"secrets": {"active": False}}}, "auth_required")
+    refused({"feature": {"station": {"active": False}}}, "auth_required")
 
 
 def test_construction_exemptions():
@@ -123,6 +128,27 @@ def test_construction_exemptions():
         {"feature": {"secrets": {"active": True}}},
     ]:
         construct(options)
+
+
+class _Station(ProjectNameBaseFeature):
+    def __init__(self):
+        super().__init__()
+        self.name = "station"
+
+
+# Station places the credential at the transport, as secrets does: generated,
+# or carried by an extend instance, which is how station adopts a client.
+def test_construction_an_active_station_exempts_it():
+    if not BOUND:
+        pytest.skip("this SDK declares no scheme, so no credential is required")
+    on = {"active": True}
+    at_home(made(at_path({"feature": {"station": on}}), STATIONED))
+    with pytest.raises(Exception) as caught:
+        made(at_path({"feature": {"station": OFF}}), STATIONED)
+    assert "auth_required" == getattr(caught.value, "code", None), str(caught.value)
+    refused({"feature": {"station": on}}, "feature_unknown", "no feature is named 'station'")
+    if OPTION["extend"].get("retired") is None:
+        construct({"feature": {"station": on}, "extend": [_Station()]})
 
 
 def test_construction_names_a_server():
@@ -298,6 +324,10 @@ def test_construction_keyless_401():
     keyed = answer(holding(needs, "k1") if 0 < len(needs) else credential("k1"))
     assert keyed == bare
     print("keyless: 401 with a credential reads " + keyed)
+    # Station places the credential after the auth step, which leaves no mark.
+    if OPTION["extend"].get("retired") is None and "station" not in (config.get("feature") or {}):
+        assert answer({"feature": {"station": {"active": True}}, "extend": [_Station()]}) == bare
+        print("keyless: 401 with station active reads bare")
     if required:
         return
 

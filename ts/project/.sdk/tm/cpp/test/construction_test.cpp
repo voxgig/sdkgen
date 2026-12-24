@@ -155,6 +155,7 @@ static void credential_refusals() {
     refusedWith(holding(ids, {"k1", ""}), "auth_required", rest);
   }
   refusedWith(vmap({{"feature", vmap({{"secrets", active(false)}})}}), "auth_required", "");
+  refusedWith(vmap({{"feature", vmap({{"station", active(false)}})}}), "auth_required", "");
 }
 
 static void exemptions() {
@@ -163,6 +164,26 @@ static void exemptions() {
   constructs(vmap({{"test", active(true)}}), "the test option constructs");
   constructs(vmap({{"feature", vmap({{"test", active(true)}})}}), "the test feature constructs");
   constructs(vmap({{"feature", vmap({{"secrets", active(true)}})}}), "the secrets feature constructs");
+}
+
+// Station places the credential at the transport, as secrets does. This port
+// has no extend option, so only a generated station can be active.
+static void station_exemption() {
+  if (probeIds().empty()) {
+    std::cout << "station: skipped, this SDK takes no credential\n";
+    return;
+  }
+  auto stationed = []() {
+    Value config = constructConfig();
+    sdktest::placeAt(config, "feature.station", vmap(), true);
+    return config;
+  };
+  SdkErrorPtr err = refusalIn(stationed(), vmap({{"feature", vmap({{"station", active(true)}})}}));
+  ASSERT_FALSE((bool)err, "a generated station constructs: " + (err ? err->msg : std::string()));
+  err = refusalIn(stationed(), vmap({{"feature", vmap({{"station", active(false)}})}}));
+  ASSERT_TRUE((bool)err && "auth_required" == err->code, "a generated station off is no exemption");
+  refusedWith(vmap({{"feature", vmap({{"station", active(true)}})}}), "feature_unknown",
+    "no feature is named 'station'");
 }
 
 // An invalid option is refused with the struct port's own validation message,
@@ -1094,6 +1115,7 @@ static void headers_in_a_call_s_control_reach_that_call_alone() {
 int main() {
   T_RUN(credential_refusals);
   T_RUN(exemptions);
+  T_RUN(station_exemption);
   T_RUN(refuses_an_invalid_option);
   T_RUN(server_names);
   T_RUN(server_variables);

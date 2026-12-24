@@ -296,7 +296,8 @@ function refuseRequiredCredentials(records, binding, listed) {
                 'the security scheme `' + reads.get(rec.name) + '` reads it') + '.').join(' ') +
             ' A credential is required by one switch, main.kit.config.auth.required: true, which ' +
             'refuses a client made without the credential its scheme needs, outside test mode, ' +
-            'an active secrets feature and auth.active false. Remove the mark and set the switch.');
+            'an active secrets or station feature and auth.active false. Remove the mark and set ' +
+            'the switch.');
     }
 }
 // The paths of the records a scheme sends, its first `takes` slots; `sent`

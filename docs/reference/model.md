@@ -1300,7 +1300,7 @@ id except where the [records](#mainkitoptionid) say otherwise.
 
 | Path | Meaning |
 | --- | --- |
-| `apikey`, `token`, `username`, `password`, `key.id`, `key.secret` | Credentials: the options the API's schemes read, as [Credentials a scheme reads](#credentials-a-scheme-reads) describes, named for each scheme where several share a kind. `auth.active: false` switches auth off. A client is created with or without them, and one without sends no credential. Where the project sets [`main.kit.config.auth.required`](#mainkitconfig-from-apidef) and the API's scheme takes a credential at construction (HTTP Basic, a bearer token, an API key or an HMAC signature), a client without it is refused with `auth_required`, naming the missing option; HTTP Basic and HMAC need both. A client in test mode, one with the `secrets` feature on, and one with `auth.active` false construct without it there too. |
+| `apikey`, `token`, `username`, `password`, `key.id`, `key.secret` | Credentials: the options the API's schemes read, as [Credentials a scheme reads](#credentials-a-scheme-reads) describes, named for each scheme where several share a kind. `auth.active: false` switches auth off. A client is created with or without them, and one without sends no credential. Where the project sets [`main.kit.config.auth.required`](#mainkitconfig-from-apidef) and the API's scheme takes a credential at construction (HTTP Basic, a bearer token, an API key or an HMAC signature), a client without it is refused with `auth_required`, naming the missing option; HTTP Basic and HMAC need both. A client in test mode, one with the `secrets` or `station` feature on, and one with `auth.active` false construct without it there too. |
 | `base`, `path.prefix`, `path.suffix` | The API base URL and path affixes. |
 | `auth.active`, `auth.prefix` | Whether the client sends its credential, and the scheme word sent before it. |
 | `auth.scheme` | The security scheme the client uses, by the name the API declares it under, or by a kind only one scheme has: `apikey`, `bearer`, `basic` or `hmac`. Without it, the chosen server's scheme decides, else the API's primary one. An unknown name is refused at construction, listing the names, and so is a kind several schemes share. See [the `hmac` feature](features.md#hmac). |
@@ -1400,7 +1400,7 @@ speaks of the calls shown.
 | `key` | boolean | Whether the quick start sets the key, and the secret where the scheme sends one. |
 | `note` | string | `optional`, `unspecified` or `''`: the `main.kit.quickdoc` sentence that follows the example. |
 | `text` | map | That sentence, naming the options in `text.option` and the consumer's variables in `text.env`, each in the escaped forms every document text has; empty forms where `note` is `''`. |
-| `before` | map | The `main.kit.quickdoc.required` sentence, which goes before the steps, in the escaped forms every document text has; empty where construction refuses no client for want of a credential, as where the `secrets` feature is on by default. The consumers word their own. |
+| `before` | map | The `main.kit.quickdoc.required` sentence, which goes before the steps, in the escaped forms every document text has; empty where construction refuses no client for want of a credential, as where the `secrets` or `station` feature is on by default. The consumers word their own. |
 | `entity` | string | In `top` alone: the key, in `main.kit.entity`, of the entity the root README's examples call, or `''` where the model has no active entity. |
 
 `top.entity` is the first active entity with a `list`. Where none has one, it
@@ -1497,13 +1497,13 @@ credential. Set `true`, a client made outside test mode without the options
 its scheme reads, as [Credentials a scheme reads](#credentials-a-scheme-reads)
 describes, is refused with `auth_required`, naming each missing option. A
 client with `auth.active` false, one in test mode and one with the
-`secrets` feature active are still made. The generated config lists the options a
+`secrets` or `station` feature active are still made. The generated config lists the options a
 client is refused without in `credential`, and each scheme's in its own
 `credential`; both are empty unless the project sets the key. It lists the
 options that set the credential in `needs`, and each scheme's in its own
 `needs`, whether or not the project sets the key: a `401` or `403` to a
 request that carried no credential names them in its message, except where
-the client's `secrets` feature is active. Set it in the project's own
+the client's `secrets` or `station` feature is active. Set it in the project's own
 model:
 
 ```aontu

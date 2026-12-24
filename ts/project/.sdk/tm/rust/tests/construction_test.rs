@@ -138,6 +138,7 @@ fn construction_refuses_a_client_with_no_credential() {
         refused(holding(&ids, &["k1", ""], vec![]), "auth_required", &[rest.as_str()]);
     }
     refused(jo(vec![("feature", jo(vec![("secrets", active(false))]))]), "auth_required", &[]);
+    refused(jo(vec![("feature", jo(vec![("station", active(false))]))]), "auth_required", &[]);
 }
 
 #[test]
@@ -153,6 +154,27 @@ fn construction_exemptions() {
             panic!("expected a client, got {}", err.msg);
         }
     }
+}
+
+// Station places the credential at the transport, as secrets does. This port
+// has no extend option, so only a generated station can be active.
+#[test]
+fn construction_an_active_station_exempts_it() {
+    if probe_ids().is_empty() {
+        println!("station: skipped, this SDK takes no credential");
+        return;
+    }
+    let stationed = || {
+        let config = config();
+        place(&config, "feature.station", jo(vec![]), true);
+        config
+    };
+    let on = || jo(vec![("feature", jo(vec![("station", active(true))]))]);
+    if let Err(err) = construct_in(stationed(), on()) {
+        panic!("expected a client, got {}", err.msg);
+    }
+    refused_in(stationed(), jo(vec![("feature", jo(vec![("station", active(false))]))]), "auth_required", &[]);
+    refused(on(), "feature_unknown", &["no feature is named 'station'"]);
 }
 
 fn server(name: &str) -> Value {

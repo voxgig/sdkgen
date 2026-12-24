@@ -413,7 +413,7 @@
                       (str sdkname ": no feature is named '" unknown "': the SDK generates "
                            (if (seq generated) (str/join ", " generated) "none")))))
         ;; Refused without the credential the scheme needs, unless auth is
-        ;; off, the client is in test mode, or the secrets feature supplies it
+        ;; off, the client is in test mode, or the secrets or station feature supplies it
         ;; later.
         missing (let [listed (fn [v] (when (vs/islist v) v))
                       cred (or (listed (when scheme (vs/getprop scheme "credential")))

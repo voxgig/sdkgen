@@ -155,7 +155,8 @@ public static class SdkOption
     // One predicate for the constructor's credential check and the mark a call carries.
     public static bool SecretsActive(Context? ctx)
     {
-        return FeatureOption(ctx, "secrets", "active") is true;
+        return FeatureOption(ctx, "secrets", "active") is true
+            || FeatureOption(ctx, "station", "active") is true;
     }
 
     // A feature's options by the keys its source reads, a dotted key as a map

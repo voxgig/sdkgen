@@ -39,8 +39,8 @@ final class MakeOptions {
 
   private MakeOptions() {}
 
-  // The secrets feature supplies the credential at the transport, after the
-  // construction check and the auth step.
+  // The secrets and station features supply the credential at the transport,
+  // after the construction check and the auth step.
   static boolean secretsActive(Map<String, Object> options) {
     Map<String, Object> ctxmap = new LinkedHashMap<>();
     ctxmap.put("options", options);
@@ -398,7 +398,7 @@ final class MakeOptions {
     }
 
     // Refused without the credential the scheme needs, unless auth is off,
-    // the client is in test mode, or the secrets feature supplies it later.
+    // the client is in test mode, or the secrets or station feature supplies it later.
     List<String> missing = new ArrayList<>();
     Object credential = scheme != null && scheme.get("credential") instanceof List
         ? scheme.get("credential") : config.get("credential");

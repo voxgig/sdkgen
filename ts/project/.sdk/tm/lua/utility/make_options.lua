@@ -724,7 +724,7 @@ local function make_options_util(ctx)
   end
 
   -- Refused without the credential the scheme needs, unless auth is off, the
-  -- client is in test mode, or the secrets feature supplies it later.
+  -- client is in test mode, or the secrets or station feature supplies it later.
   local missing = {}
   local credential = config["credential"]
   if scheme ~= nil and type(scheme.credential) == "table" then

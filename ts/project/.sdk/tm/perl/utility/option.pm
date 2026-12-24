@@ -122,7 +122,8 @@ sub feature_path {
 # One predicate for the constructor's credential check and the mark a call carries.
 sub secrets_active {
   my ($ctx) = @_;
-  return ProjectNameHelpers::is_true(feature_option($ctx, 'secrets', 'active'));
+  return ProjectNameHelpers::is_true(feature_option($ctx, 'secrets', 'active'))
+    || ProjectNameHelpers::is_true(feature_option($ctx, 'station', 'active'));
 }
 
 # A feature's options by the keys its source reads, a dotted key as a map

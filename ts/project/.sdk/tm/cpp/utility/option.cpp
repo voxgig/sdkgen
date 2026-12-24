@@ -294,7 +294,8 @@ std::string featurePath(const std::string& name, const std::string& key) {
 
 // One predicate for the constructor's credential check and the mark a call carries.
 bool secretsActive(const CtxPtr& ctx) {
-  return is_true(featureOption(ctx, "secrets", "active"));
+  return is_true(featureOption(ctx, "secrets", "active")) ||
+         is_true(featureOption(ctx, "station", "active"));
 }
 
 // A feature's options by the keys its source reads, a dotted key as a member.
