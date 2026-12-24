@@ -1513,6 +1513,124 @@ func TestConstructionASetOfSeveralSchemesTakesNoAuthNameOrPrefix(t *testing.T) {
 	fmt.Printf("sets: refused auth.name and auth.prefix for %d set(s) of several schemes\n", len(several))
 }
 
+// What one request of a client of these options carried.
+func sentWith(t *testing.T, options map[string]any) keylessRequest {
+	t.Helper()
+	seen := []keylessRequest{}
+	fetcher := sdk.FetcherFunc(func(ctx *sdk.Context, fullurl string, fetchdef map[string]any) (any, error) {
+		headers := map[string]string{}
+		if given, ok := fetchdef["headers"].(map[string]any); ok {
+			for name, value := range given {
+				headers[strings.ToLower(name)] = fmt.Sprint(value)
+			}
+		}
+		seen = append(seen, keylessRequest{url: fullurl, headers: headers})
+		return map[string]any{"status": 200, "ok": true,
+			"json": func() (any, error) { return map[string]any{}, nil }}, nil
+	})
+	client, err := sdk.NewProjectNameSDK(atPath(merged(options,
+		map[string]any{"base": keylessBase, "utility": map[string]any{"fetcher": fetcher}})))
+	if nil != err {
+		t.Fatalf("%v: expected a client, got %v", options, err)
+	}
+	res, err := client.Direct(map[string]any{"path": "/probe", "method": "GET"})
+	if nil != err || true != res["ok"] || 0 == len(seen) {
+		t.Fatalf("the request failed: %v %v", err, res["err"])
+	}
+	return seen[0]
+}
+
+// What one request carries under a scheme, where that scheme places it.
+func carried(wire keylessRequest, scheme map[string]any) string {
+	auth := core.ToMapAny(scheme["auth"])
+	where, _ := auth["in"].(string)
+	name, named := auth["name"].(string)
+	if !named {
+		name = "Authorization"
+	}
+	found := []string{}
+	switch where {
+	case "query":
+		if parsed, err := url.Parse(wire.url); nil == err {
+			found = append(found, parsed.Query()[name]...)
+		}
+	case "cookie":
+		for _, piece := range strings.Split(wire.headers["cookie"], ";") {
+			if key, val, _ := strings.Cut(strings.TrimSpace(piece), "="); name == key {
+				found = append(found, val)
+			}
+		}
+	default:
+		if val, has := wire.headers[strings.ToLower(name)]; has {
+			found = append(found, val)
+		}
+	}
+	return strings.Join(found, ", ")
+}
+
+func formed(scheme map[string]any, value string) string {
+	auth := core.ToMapAny(scheme["auth"])
+	prefix, _ := auth["prefix"].(string)
+	if where, has := auth["in"].(string); has && "header" != where {
+		prefix = ""
+	}
+	if "" == prefix {
+		return value
+	}
+	return prefix + " " + value
+}
+
+// With no feature placing it, each scheme of a set of several sends its own
+// options where the API declares it, whether the set is named or chosen by
+// its values.
+func TestConstructionASetOfSeveralSchemesPlacesEachCredentialWhereItsSchemeDeclaresIt(t *testing.T) {
+	several := []map[string]any{}
+	for _, set := range configSets() {
+		schemes := core.SetSchemes(set)
+		if 1 < len(schemes) &&
+			!slices.ContainsFunc(schemes, func(s map[string]any) bool { return !placingKind(s["kind"]) }) {
+			several = append(several, set)
+		}
+	}
+	if 0 == len(several) {
+		t.Skip("this SDK declares no set of several schemes that each place a credential")
+	}
+	count := 0
+	for _, set := range several {
+		schemes := core.SetSchemes(set)
+		own := [][2]string{}
+		credentials := []map[string]any{}
+		for i, scheme := range schemes {
+			own = append(own, [2]string{fmt.Sprintf("ZZSET%dA", i), fmt.Sprintf("ZZSET%dB", i)})
+			var pass any
+			if "basic" == scheme["kind"] {
+				pass = own[i][1]
+			}
+			credentials = append(credentials, schemeCredential(scheme, own[i][0], pass))
+		}
+		keys := merged(credentials...)
+		ways := []map[string]any{merged(keys, map[string]any{"auth": map[string]any{"scheme": set["name"]}})}
+		if set["name"] == chosen(t, keys) {
+			ways = append(ways, keys)
+		}
+		for _, options := range ways {
+			wire := sentWith(t, quietly(options))
+			for i, scheme := range schemes {
+				value := own[i][0]
+				if "basic" == scheme["kind"] {
+					value = base64.StdEncoding.EncodeToString([]byte(own[i][0] + ":" + own[i][1]))
+				}
+				if got, want := carried(wire, scheme), formed(scheme, value); want != got {
+					t.Fatalf("%v: %v: expected %q, got %q: %+v", set["name"], scheme["name"], want, got, wire)
+				}
+				count++
+			}
+		}
+	}
+	fmt.Printf("sets: placed %d credential(s) of %d set(s) of several schemes, each where its scheme declares it\n",
+		count, len(several))
+}
+
 // A set whose scheme needs a feature that is off, the signer or the secrets
 // feature that buys a token the caller does not hold, constructs where the
 // project does not require its credential, and an unauthorized answer names it.
