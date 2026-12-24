@@ -319,43 +319,6 @@ static bool mo_require_known_features(voxgig_value* opts, voxgig_value* config,
   return false;
 }
 
-/* Refused without the credential the API's scheme needs, unless auth is off,
- * the client is in test mode, or the secrets or station feature supplies it later. */
-static bool mo_require_credential(voxgig_value* opts, voxgig_value* credential,
-    voxgig_value* cleancfg, const char* sdkname, bool exempt, PNError** err) {
-  if (exempt || !v_is_list(credential)) return true;
-
-  voxgig_list* cl = voxgig_as_list(credential);
-  size_t ml = 1;
-  size_t count = 0;
-  for (size_t i = 0; i < cl->len; i++) {
-    if (!voxgig_is_string(cl->items[i])) continue;
-    const char* path = voxgig_as_string(cl->items[i]);
-    if (!mo_filled(mo_at(opts, path))) {
-      ml += strlen(path) + 5;
-      count++;
-    }
-  }
-  if (0 == count) return true;
-
-  char* missing = (char*)malloc(ml);
-  missing[0] = '\0';
-  for (size_t i = 0; i < cl->len; i++) {
-    if (!voxgig_is_string(cl->items[i])) continue;
-    const char* path = voxgig_as_string(cl->items[i]);
-    if (!mo_filled(mo_at(opts, path))) {
-      if ('\0' != missing[0]) strcat(missing, " and ");
-      strcat(missing, path);
-    }
-  }
-  mo_refuse_fmt(cleancfg, "auth_required", err,
-    "%s: the API requires a credential: set the %s option%s, or, for a client"
-    " that calls only endpoints needing no credential, set %s to false",
-    sdkname, missing, 1 < count ? "s" : "", option_path("auth.active"));
-  free(missing);
-  return false;
-}
-
 static const char* mo_text(voxgig_value* val, const char* key) {
   const char* text = get_str(val, key);
   return NULL == text ? "" : text;
@@ -397,40 +360,203 @@ char* make_options_digest_refusal(const char* sdkname, const char* scheme, const
   return msg;
 }
 
-/* The schemes' names, comma separated: those of one kind, where a kind is given. */
-static char* mo_names(voxgig_list* list, const char* kind) {
-  size_t nl = 5;
-  for (size_t i = 0; i < list->len; i++) nl += strlen(mo_text(list->items[i], "name")) + 2;
-  char* names = (char*)malloc(nl);
-  names[0] = '\0';
-  for (size_t i = 0; i < list->len; i++) {
-    const char* name = mo_text(list->items[i], "name");
-    if ('\0' == name[0] || (NULL != kind && 0 != strcmp(kind, mo_text(list->items[i], "kind")))) {
-      continue;
+// A growing string: empty until something is added.
+typedef struct MoBuf {
+  char* s;
+  size_t len;
+  size_t cap;
+} MoBuf;
+
+static void mo_add(MoBuf* b, const char* s) {
+  if (NULL == b->s) {
+    b->cap = 64;
+    b->s = (char*)malloc(b->cap);
+    b->s[0] = '\0';
+    b->len = 0;
+  }
+  mo_append(&b->s, &b->len, &b->cap, s, strlen(s));
+}
+
+static const char* mo_str(MoBuf* b) {
+  return NULL == b->s ? "" : b->s;
+}
+
+static size_t mo_len(voxgig_value* list) {
+  return v_is_list(list) ? voxgig_as_list(list)->len : 0;
+}
+
+static voxgig_value* mo_item(voxgig_value* list, size_t i) {
+  return voxgig_as_list(list)->items[i];
+}
+
+// A new map holding the same values; the map is untouched.
+static voxgig_value* mo_shallow(voxgig_value* map) {
+  voxgig_value* out = v_map();
+  voxgig_map* m = v_is_map(map) ? voxgig_as_map(map) : NULL;
+  for (size_t i = 0; NULL != m && i < m->len; i++) setp(out, m->entries[i].key, m->entries[i].value);
+  return out;
+}
+
+// Whether the option a record names has a value, the caller's else the model's.
+static bool mo_valued(voxgig_value* opts, voxgig_value* cfgopts, voxgig_value* id) {
+  if (!voxgig_is_string(id)) return false;
+  const char* at = option_path(voxgig_as_string(id));
+  voxgig_value* val = mo_at(opts, at);
+  if (NULL == val || voxgig_is_null(val)) val = mo_at(cfgopts, at);
+  return mo_filled(val);
+}
+
+// A scheme has what it sends with: every slot's credential, or for a kind
+// that buys its token, the token or what buys one.
+static bool mo_scheme_met(voxgig_value* scheme, voxgig_value* opts, voxgig_value* cfgopts) {
+  voxgig_value* slot = getp(scheme, "slot");
+  const char* kind = mo_text(scheme, "kind");
+#define MO_MET(key) mo_valued(opts, cfgopts, getp(slot, key))
+  if (0 == strcmp("client", kind)) return MO_MET("token") || (MO_MET("id") && MO_MET("secret"));
+  if (0 == strcmp("refresh", kind)) return MO_MET("token") || MO_MET("refresh");
+#undef MO_MET
+  voxgig_map* m = v_is_map(slot) ? voxgig_as_map(slot) : NULL;
+  for (size_t i = 0; NULL != m && i < m->len; i++) {
+    if (!mo_valued(opts, cfgopts, m->entries[i].value)) return false;
+  }
+  return true;
+}
+
+// A set's name as its schemes' names joined by + in sorted order. Malloc'd.
+static char* mo_setkey(const char* name) {
+  char* copy = strdup(name);
+  size_t n = 1;
+  for (const char* c = name; '\0' != *c; c++) n += '+' == *c;
+  char** parts = (char**)malloc(n * sizeof(char*));
+  size_t k = 0;
+  parts[k++] = copy;
+  for (char* c = copy; '\0' != *c; c++) {
+    if ('+' == *c) {
+      *c = '\0';
+      parts[k++] = c + 1;
     }
-    if ('\0' != names[0]) strcat(names, ", ");
-    strcat(names, name);
   }
-  if ('\0' == names[0]) strcpy(names, "none");
-  return names;
+  qsort(parts, k, sizeof(char*), mo_cmp_cstr);
+  char* out = (char*)malloc(strlen(name) + 1);
+  out[0] = '\0';
+  for (size_t i = 0; i < k; i++) {
+    if (0 < i) strcat(out, "+");
+    strcat(out, parts[i]);
+  }
+  free(parts);
+  free(copy);
+  return out;
 }
 
-static const char* mo_place(voxgig_value* in) {
-  return voxgig_is_string(in) && '\0' != voxgig_as_string(in)[0] ? voxgig_as_string(in) : "header";
+// Whether a set holds a scheme of one of the names.
+static bool mo_holds(voxgig_value* set, const char** names, size_t count) {
+  voxgig_value* schemes = getp(set, "scheme");
+  for (size_t j = 0; j < mo_len(schemes); j++) {
+    const char* sn = mo_text(mo_item(schemes, j), "name");
+    for (size_t k = 0; k < count; k++) {
+      if (0 == strcmp(sn, names[k])) return true;
+    }
+  }
+  return false;
 }
 
-/* The caller's scheme, else the named server's, else the default server's
- * where the caller gave no base, else the primary. */
-static bool mo_auth_scheme(voxgig_value* config, voxgig_value* given,
-    voxgig_value* cleancfg, const char* sdkname, voxgig_value** scheme, PNError** err) {
-  *scheme = NULL;
-  voxgig_value* schemes = getp(config, "schemes");
+// The names of the sets holding a scheme of one of the names, comma
+// separated, each quoted where asked; answers how many there are.
+static size_t mo_holding(MoBuf* out, voxgig_value* sets, const char** names, size_t count,
+    bool quote) {
+  size_t held = 0;
+  for (size_t i = 0; i < mo_len(sets); i++) {
+    voxgig_value* set = mo_item(sets, i);
+    if (!mo_holds(set, names, count)) continue;
+    if (0 < held++) mo_add(out, ", ");
+    if (quote) mo_add(out, "'");
+    mo_add(out, mo_text(set, "name"));
+    if (quote) mo_add(out, "'");
+  }
+  return held;
+}
+
+/* A set by its name, its schemes' names joined by + in any order, else the
+ * set a declared scheme, or a kind only one scheme has, is sent alone in.
+ * NULL, with *err set, where none is. */
+static voxgig_value* mo_named_set(voxgig_value* sets, const char* name, voxgig_value* cleancfg,
+    const char* sdkname, PNError** err) {
+  char* want = mo_setkey(name);
+  for (size_t i = 0; i < mo_len(sets); i++) {
+    char* key = mo_setkey(mo_text(mo_item(sets, i), "name"));
+    bool same = 0 == strcmp(want, key);
+    free(key);
+    if (same) {
+      free(want);
+      return mo_item(sets, i);
+    }
+  }
+  free(want);
+
+  size_t total = 0;
+  for (size_t i = 0; i < mo_len(sets); i++) total += mo_len(getp(mo_item(sets, i), "scheme"));
+  const char** kinded = (const char**)calloc(total + 1, sizeof(char*));
+  size_t kinds = 0;
+  bool declared = false;
+  for (size_t i = 0; i < mo_len(sets); i++) {
+    voxgig_value* schemes = getp(mo_item(sets, i), "scheme");
+    for (size_t j = 0; j < mo_len(schemes); j++) {
+      voxgig_value* s = mo_item(schemes, j);
+      const char* sn = mo_text(s, "name");
+      if (0 == strcmp(name, sn)) declared = true;
+      if (0 != strcmp(name, mo_text(s, "kind"))) continue;
+      bool seen = false;
+      for (size_t k = 0; k < kinds && !seen; k++) seen = 0 == strcmp(kinded[k], sn);
+      if (!seen) kinded[kinds++] = sn;
+    }
+  }
+  const char* scheme = declared ? name : 1 == kinds ? kinded[0] : NULL;
+  MoBuf names = {0};
+
+  if (NULL != scheme) {
+    for (size_t i = 0; i < mo_len(sets); i++) {
+      voxgig_value* held = getp(mo_item(sets, i), "scheme");
+      if (1 == mo_len(held) && 0 == strcmp(scheme, mo_text(mo_item(held, 0), "name"))) {
+        free(kinded);
+        return mo_item(sets, i);
+      }
+    }
+    size_t sending = mo_holding(&names, sets, &scheme, 1, true);
+    mo_refuse_fmt(cleancfg, "scheme_unknown", err, "%s: no set sends the auth scheme '%s' alone: name %s%s",
+      sdkname, scheme, 1 == sending ? "the set " : "one of the sets ", mo_str(&names));
+  } else if (1 < kinds) {
+    mo_holding(&names, sets, kinded, kinds, false);
+    char count[24];
+    snprintf(count, sizeof(count), "%zu", kinds);
+    mo_refuse_fmt(cleancfg, "scheme_ambiguous", err,
+      "%s: the API declares %s '%s' schemes: name one of %s", sdkname, count, name, mo_str(&names));
+  } else {
+    for (size_t i = 0; i < mo_len(sets); i++) {
+      const char* sn = mo_text(mo_item(sets, i), "name");
+      if ('\0' == sn[0]) continue;
+      if (0 < names.len) mo_add(&names, ", ");
+      mo_add(&names, sn);
+    }
+    mo_refuse_fmt(cleancfg, "scheme_unknown", err,
+      "%s: no auth scheme is named '%s': the API declares %s%s", sdkname, name,
+      0 == names.len ? "none" : mo_str(&names), "");
+  }
+  free(names.s);
+  free(kinded);
+  return NULL;
+}
+
+/* The set the caller names, else the server in use's, else the first whose
+ * every credential has a value, else the first. *by says which: "name",
+ * "met" or "first". No set where auth is off or the API declares none. */
+static bool mo_auth_set(voxgig_value* config, voxgig_value* given, voxgig_value* opts,
+    voxgig_value* cfgopts, voxgig_value* cleancfg, const char* sdkname, voxgig_value** set,
+    const char** by, PNError** err) {
+  *set = NULL;
+  *by = NULL;
+  voxgig_value* sets = getp(config, "sets");
   voxgig_value* active = mo_read(given, "auth.active");
-  if ((voxgig_is_bool(active) && !voxgig_as_bool(active)) ||
-      !v_is_list(schemes) || 0 == voxgig_as_list(schemes)->len) {
-    return true;
-  }
-  voxgig_list* sl = voxgig_as_list(schemes);
+  if ((voxgig_is_bool(active) && !voxgig_as_bool(active)) || 0 == mo_len(sets)) return true;
 
   voxgig_value* servers = getp(config, "servers");
   voxgig_list* vl = v_is_list(servers) ? voxgig_as_list(servers) : NULL;
@@ -445,50 +571,132 @@ static bool mo_auth_scheme(voxgig_value* config, voxgig_value* given,
   }
   voxgig_value* asked = mo_read(given, "auth.scheme");
   const char* name = mo_filled(asked) ? voxgig_as_string(asked) : "";
-  if ('\0' == name[0] && NULL != server) name = mo_text(server, "scheme");
-  if ('\0' == name[0]) {
-    *scheme = sl->items[0];
-    return true;
+  if ('\0' == name[0] && NULL != server) {
+    name = mo_text(server, voxgig_is_string(getp(server, "set")) ? "set" : "scheme");
+  }
+  if ('\0' != name[0]) {
+    *set = mo_named_set(sets, name, cleancfg, sdkname, err);
+    *by = "name";
+    return NULL != *set;
   }
 
-  // A declared name, else a kind exactly one scheme has.
-  voxgig_value* found = NULL;
-  voxgig_value* kinded = NULL;
-  size_t kinds = 0;
-  for (size_t i = 0; i < sl->len; i++) {
-    if (NULL == found && 0 == strcmp(name, mo_text(sl->items[i], "name"))) found = sl->items[i];
-    if (0 == strcmp(name, mo_text(sl->items[i], "kind"))) {
-      kinds++;
-      if (NULL == kinded) kinded = sl->items[i];
+  for (size_t i = 0; i < mo_len(sets); i++) {
+    voxgig_value* schemes = getp(mo_item(sets, i), "scheme");
+    bool met = true;
+    for (size_t j = 0; j < mo_len(schemes) && met; j++) {
+      met = mo_scheme_met(mo_item(schemes, j), opts, cfgopts);
+    }
+    if (met) {
+      *set = mo_item(sets, i);
+      *by = "met";
+      return true;
     }
   }
-  if (NULL == found && 1 == kinds) found = kinded;
-  if (NULL == found) {
-    char* names = mo_names(sl, 1 < kinds ? name : NULL);
-    char count[24];
-    snprintf(count, sizeof(count), "%zu", kinds);
-    if (1 < kinds) {
-      mo_refuse_fmt(cleancfg, "scheme_ambiguous", err,
-        "%s: the API declares %s '%s' schemes: name one of %s", sdkname, count, name, names);
-    } else {
-      mo_refuse_fmt(cleancfg, "scheme_unknown", err,
-        "%s: no auth scheme is named '%s': the API declares %s%s", sdkname, name, names, "");
-    }
-    free(names);
-    return false;
-  }
-
-  // prepare_auth places a credential where the primary scheme does, and nowhere else.
-  const char* own = mo_place(getpath2(found, "auth", "in"));
-  const char* primary = mo_place(getpath2(sl->items[0], "auth", "in"));
-  if (0 != strcmp("hmac", mo_text(found, "kind")) && 0 != strcmp(own, primary)) {
-    return mo_refuse_fmt(cleancfg, "scheme_placement", err,
-      "%s: the auth scheme '%s' sends its credential in the %s, and this client places one in the %s",
-      sdkname, name, own, primary);
-  }
-
-  *scheme = found;
+  *set = mo_item(sets, 0);
+  *by = "first";
   return true;
+}
+
+/* The chosen set's exchange in the feature's options, where the model's hold
+ * the primary's. A key an option of its own carries goes to that option's
+ * path, in a copy of *cfgopts. Answers the config to read on: the one given
+ * where the set has no exchange. */
+static voxgig_value* mo_set_exchange(voxgig_value* config, voxgig_value** cfgopts,
+    voxgig_value* set) {
+  voxgig_value* exchange = NULL;
+  voxgig_value* schemes = getp(set, "scheme");
+  for (size_t i = 0; i < mo_len(schemes) && NULL == exchange; i++) {
+    voxgig_value* x = getp(mo_item(schemes, i), "exchange");
+    if (v_is_map(x)) exchange = x;
+  }
+  voxgig_value* fopts = getpath3(config, "feature", "secrets", "options");
+  if (NULL == exchange || !v_is_map(fopts)) return config;
+  char* block = feature_path("secrets", "exchange");
+  size_t blen = strlen(block);
+  voxgig_value* own = v_map();
+  bool copied = false;
+  voxgig_map* xm = voxgig_as_map(exchange);
+  for (size_t i = 0; i < xm->len; i++) {
+    const char* key = xm->entries[i].key;
+    size_t klen = strlen("exchange.") + strlen(key) + 1;
+    char* sub = (char*)malloc(klen);
+    snprintf(sub, klen, "exchange.%s", key);
+    char* at = feature_path("secrets", sub);
+    free(sub);
+    if (0 == strncmp(at, block, blen) && '.' == at[blen] && 0 == strcmp(at + blen + 1, key)) {
+      setp(own, key, voxgig_clone(xm->entries[i].value));
+    } else {
+      if (!copied) {
+        *cfgopts = voxgig_clone(*cfgopts);
+        copied = true;
+      }
+      option_place(*cfgopts, at, voxgig_clone(xm->entries[i].value));
+    }
+    free(at);
+  }
+  free(block);
+  voxgig_value* beneath = getp(fopts, "exchange");
+  voxgig_value* options = mo_shallow(fopts);
+  setp(options, "exchange", mo_overlay(v_is_map(beneath) ? voxgig_clone(beneath) : v_map(), own));
+  voxgig_value* secrets = mo_shallow(getpath2(config, "feature", "secrets"));
+  setp(secrets, "options", options);
+  voxgig_value* feature = mo_shallow(getp(config, "feature"));
+  setp(feature, "secrets", secrets);
+  voxgig_value* out = mo_shallow(config);
+  setp(out, "feature", feature);
+  return out;
+}
+
+/* Where the project requires its credential, a client is refused without the
+ * chosen set's, unless auth is off, the client is in test mode, or the
+ * secrets or station feature supplies it later. With none chosen, every set
+ * is named. */
+static bool mo_require_credential(voxgig_value* opts, voxgig_value* config, voxgig_value* set,
+    const char* by, voxgig_value* cleancfg, const char* sdkname, bool exempt, PNError** err) {
+  if (exempt) return true;
+  voxgig_value* ids = NULL == set ? getp(config, "credential") : getp(set, "credential");
+  MoBuf missing = {0};
+  size_t count = 0;
+  for (size_t i = 0; i < mo_len(ids); i++) {
+    voxgig_value* id = mo_item(ids, i);
+    if (!voxgig_is_string(id)) continue;
+    const char* path = NULL == set ? voxgig_as_string(id) : option_path(voxgig_as_string(id));
+    if (mo_filled(mo_at(opts, path))) continue;
+    if (0 < count++) mo_add(&missing, " and ");
+    mo_add(&missing, path);
+  }
+  if (0 == count) return true;
+
+  voxgig_value* sets = getp(config, "sets");
+  size_t required = 0;
+  for (size_t i = 0; i < mo_len(sets); i++) required += 0 < mo_len(getp(mo_item(sets, i), "credential"));
+  MoBuf words = {0};
+  if (NULL != by && 0 == strcmp("first", by) && 1 < required) {
+    mo_add(&words, "set ");
+    size_t named = 0;
+    for (size_t i = 0; i < mo_len(sets); i++) {
+      voxgig_value* cids = getp(mo_item(sets, i), "credential");
+      if (0 == mo_len(cids)) continue;
+      if (0 < named++) mo_add(&words, ", or ");
+      for (size_t j = 0; j < mo_len(cids); j++) {
+        voxgig_value* id = mo_item(cids, j);
+        if (0 < j) mo_add(&words, " and ");
+        mo_add(&words, "`");
+        mo_add(&words, voxgig_is_string(id) ? option_path(voxgig_as_string(id)) : "");
+        mo_add(&words, "`");
+      }
+    }
+  } else {
+    mo_add(&words, "set the ");
+    mo_add(&words, mo_str(&missing));
+    mo_add(&words, 1 < count ? " options" : " option");
+  }
+  mo_refuse_fmt(cleancfg, "auth_required", err,
+    "%s: the API requires a credential: %s, or, for a client that calls only endpoints needing"
+    " no credential, set %s to false%s", sdkname, mo_str(&words), option_path("auth.active"), "");
+  free(words.s);
+  free(missing.s);
+  return false;
 }
 
 /* A templated base URL takes each {name} from the server option. An empty
@@ -791,17 +999,51 @@ voxgig_value* make_options_util(Context* ctx, PNError** err) {
     option_place(opts, testswitch, voxgig_new_bool(true));
   }
 
-  mo_feature_defaults(opts, getp(config, "feature"));
-
-  // The chosen scheme's auth options sit beneath the caller's, as the primary's do.
-  voxgig_value* scheme = NULL;
-  if (!mo_auth_scheme(config, given, cleancfg, sdkname, &scheme, err)) {
+  // The chosen set's auth options and exchange sit beneath the caller's, as
+  // the primary's do. A set of several schemes places each where the API
+  // declares it.
+  voxgig_value* set = NULL;
+  const char* by = NULL;
+  if (!mo_auth_set(config, given, opts, cfgopts, cleancfg, sdkname, &set, &by, err)) {
     free(testswitch);
     return NULL;
   }
-  if (NULL != scheme && v_is_map(getp(scheme, "auth"))) {
-    cfgopts = mo_scheme_auth(cfgopts, getp(scheme, "auth"));
+  if (NULL != set) {
+    voxgig_value* held = getp(set, "scheme");
+    voxgig_value* lone = 1 == mo_len(held) ? mo_item(held, 0) : NULL;
+    for (size_t i = 0; NULL == lone && NULL != SCHEME_AUTH[i]; i++) {
+      voxgig_value* asked = mo_read(given, SCHEME_AUTH[i]);
+      if (NULL == asked || voxgig_is_null(asked) ||
+          (voxgig_is_string(asked) && '\0' == voxgig_as_string(asked)[0])) {
+        continue;
+      }
+      mo_refuse_fmt(cleancfg, "set_placement", err,
+        "%s: the auth set '%s' places each of its schemes where the API declares it, so it takes"
+        " no %s option%s", sdkname, mo_text(set, "name"), option_path(SCHEME_AUTH[i]), "");
+      free(testswitch);
+      return NULL;
+    }
+    char* namepath = feature_path("secrets", "name");
+    bool renamed = NULL == lone && v_is_map(getpath2(config, "feature", "secrets")) &&
+      mo_filled(mo_at(opts, namepath));
+    if (renamed) {
+      mo_refuse_fmt(cleancfg, "secrets_name", err,
+        "%s: the auth set '%s' asks the secrets feature for each of its credentials by its"
+        " option's id, so it takes no %s option%s", sdkname, mo_text(set, "name"), namepath, "");
+      free(namepath);
+      free(testswitch);
+      return NULL;
+    }
+    free(namepath);
+    if (NULL == lone) {
+      cfgopts = mo_scheme_auth(cfgopts, v_map());
+    } else if (v_is_map(getp(lone, "auth"))) {
+      cfgopts = mo_scheme_auth(cfgopts, getp(lone, "auth"));
+    }
+    config = mo_set_exchange(config, &cfgopts, set);
   }
+
+  mo_feature_defaults(opts, getp(config, "feature"));
 
   // C's utility is a struct of functions with no member a value can
   // replace, so each entry is kept in `custom`, as before.
@@ -904,15 +1146,19 @@ voxgig_value* make_options_util(Context* ctx, PNError** err) {
   if (!mo_resolve_base(opts, variables, cleancfg, sdkname, testmode, err)) return NULL;
   if (!mo_require_known_features(opts, config, cleancfg, sdkname, err)) return NULL;
   bool exempt = authoff || testmode || make_options_secrets_active(opts);
-  voxgig_value* credential = NULL == scheme || !v_is_list(getp(scheme, "credential"))
-    ? getp(config, "credential") : getp(scheme, "credential");
-  if (!mo_require_credential(opts, credential, cleancfg, sdkname, exempt, err)) return NULL;
+  if (!mo_require_credential(opts, config, set, by, cleancfg, sdkname, exempt, err)) return NULL;
 
-  if (NULL != scheme && !authoff) {
-    const char* name = mo_text(scheme, "name");
-    option_place(opts, option_path("auth.scheme"), v_str(name));
-    if (0 == strcmp("hmac", mo_text(scheme, "kind")) && !testmode) {
-      if (!mo_true(mo_read(opts, "feature.hmac.active"))) {
+  if (NULL != set && !authoff) {
+    option_place(opts, option_path("auth.scheme"), v_str(mo_text(set, "name")));
+    voxgig_value* signs = NULL;
+    voxgig_value* held = getp(set, "scheme");
+    for (size_t i = 0; i < mo_len(held) && NULL == signs; i++) {
+      if (0 == strcmp("hmac", mo_text(mo_item(held, i), "kind"))) signs = mo_item(held, i);
+    }
+    if (NULL != signs && !testmode) {
+      const char* name = mo_text(signs, "name");
+      bool hmacon = mo_true(mo_read(opts, "feature.hmac.active"));
+      if (!hmacon && 0 < mo_len(getp(set, "credential"))) {
         char* active = feature_path("hmac", "active");
         size_t wlen = strlen(active) + 32;
         char* which = (char*)malloc(wlen);
@@ -928,7 +1174,8 @@ voxgig_value* make_options_util(Context* ctx, PNError** err) {
         free(active);
         return NULL;
       }
-      const char* digest = make_options_uncarried_digest(scheme);
+      // Only a signer that signs needs the digest: the vendored crypto has SHA-256 alone.
+      const char* digest = hmacon ? make_options_uncarried_digest(signs) : NULL;
       if (NULL != digest) {
         char* msg = make_options_digest_refusal(sdkname, name, digest);
         if (err) *err = mo_refuse(cleancfg, "hmac_digest", msg);
@@ -952,7 +1199,7 @@ voxgig_value* make_options_util(Context* ctx, PNError** err) {
   ctx->optable = make_option_table(opts, (OptionDerived){
     .featureorder = feature_order,
     .testmode = voxgig_new_bool(testmode),
-    .scheme = NULL == scheme || authoff ? NULL : voxgig_clone(scheme),
+    .set = NULL == set || authoff ? NULL : voxgig_clone(set),
     .allowmethod = allow_set(mo_read(opts, "allow.method")),
     .allowop = allow_set(mo_read(opts, "allow.op")),
   });

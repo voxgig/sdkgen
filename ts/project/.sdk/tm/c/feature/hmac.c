@@ -76,11 +76,20 @@ static const char* header_value(voxgig_value* headers, const char* name) {
   return "";
 }
 
-// The chosen scheme's format; none where the client authenticates some other way.
+// The hmac scheme of the client's set; none where it signs with none.
+static voxgig_value* signing_scheme(Context* ctx) {
+  voxgig_value* schemes = getp(option_auth_set(ctx), "scheme");
+  for (size_t i = 0; v_is_list(schemes) && i < voxgig_as_list(schemes)->len; i++) {
+    voxgig_value* scheme = voxgig_as_list(schemes)->items[i];
+    if (v_str_eq(getp(scheme, "kind"), "hmac")) return scheme;
+  }
+  return NULL;
+}
+
+// The signing scheme's format, as the signer holds it.
 static voxgig_value* signing_format(Context* ctx) {
-  voxgig_value* scheme = option_auth_scheme(ctx);
-  if (!v_str_eq(getp(scheme, "kind"), "hmac")) return NULL;
-  return getp(scheme, "hmac");
+  voxgig_value* format = getp(signing_scheme(ctx), "hmac");
+  return v_is_map(format) ? format : NULL;
 }
 
 static PNError* refuse(HmacTrack* track, Context* ctx, const char* code, const char* why) {
@@ -357,14 +366,14 @@ static voxgig_value* sign(HmacState* st, Context* ctx, const char* url, voxgig_v
   voxgig_value* format = st->format;
   voxgig_value* mode = option_value(ctx, DERIVED.testmode);
   bool testmode = voxgig_is_bool(mode) && voxgig_as_bool(mode);
-  voxgig_value* scheme = option_auth_scheme(ctx);
+  voxgig_value* scheme = signing_scheme(ctx);
   const char* idpath = slot_path(scheme, "id");
   const char* secretpath = slot_path(scheme, "secret");
 
-  const char* held = get_str(getp(ctx->shared, "secrets"), "credential");
-  voxgig_value* given = option_slot_value(ctx, scheme, "id");
-  voxgig_value* secretv = option_slot_value(ctx, scheme, "secret");
-  const char* id = filled(held) ? held : voxgig_is_string(given) ? voxgig_as_string(given) : NULL;
+  // Each read as the secrets feature resolved it, where it is on.
+  voxgig_value* idv = option_held(ctx, option_slot_id(scheme, "id"));
+  voxgig_value* secretv = option_held(ctx, option_slot_id(scheme, "secret"));
+  const char* id = voxgig_is_string(idv) ? voxgig_as_string(idv) : NULL;
   const char* secret = voxgig_is_string(secretv) ? voxgig_as_string(secretv) : NULL;
   if (!filled(id) || !filled(secret)) {
     if (testmode) return v_share(fetchdef);

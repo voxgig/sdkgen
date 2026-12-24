@@ -220,12 +220,20 @@ inline std::string homeOf(const std::string& path) { return renamed(path, option
 
 // ---- options by name -------------------------------------------------------
 
-// The option ids a scheme binds, a key or user slot before a secret.
+// The option ids a scheme binds, a key or user slot before a secret, and a
+// slot of no such kind before either.
 inline std::vector<std::string> slotIds(const sdk::Value& scheme) {
+  static const std::vector<std::string> SLOTS = {"key", "token", "user", "id", "pass", "secret"};
   std::vector<std::string> ids;
   sdk::Value slots = scheme.is_map() ? sdk::mapget(scheme, "slot") : sdk::Value::undef();
-  for (const char* slot : {"key", "token", "user", "id", "pass", "secret"}) {
-    sdk::Value id = slots.is_map() ? sdk::mapget(slots, slot) : sdk::Value::undef();
+  if (!slots.is_map()) return ids;
+  for (const auto& kv : *slots.as_map()) {
+    if (kv.second.is_string() && SLOTS.end() == std::find(SLOTS.begin(), SLOTS.end(), kv.first)) {
+      ids.push_back(kv.second.as_string());
+    }
+  }
+  for (const std::string& slot : SLOTS) {
+    sdk::Value id = sdk::mapget(slots, slot);
     if (id.is_string()) ids.push_back(id.as_string());
   }
   return ids;
@@ -242,20 +250,53 @@ inline sdk::Value primary() {
   return all.empty() ? sdk::Value::undef() : all[0];
 }
 
+// The sets of schemes this SDK chooses between, the first the default.
+inline std::vector<sdk::Value> sets() {
+  sdk::Value all = sdk::mapget(sdk::sharedConfig(), "sets");
+  return all.is_list() ? *all.as_list() : std::vector<sdk::Value>{};
+}
+
+// A set's options, scheme by scheme; of a scheme that buys its token, the token.
+inline std::vector<std::string> setIds(const sdk::Value& set) {
+  std::vector<std::string> ids;
+  sdk::Value held = set.is_map() ? sdk::mapget(set, "scheme") : sdk::Value::undef();
+  if (!held.is_list()) return ids;
+  for (const sdk::Value& scheme : *held.as_list()) {
+    std::string kind = sdk::as_str(sdk::mapget(scheme, "kind"));
+    std::vector<std::string> each;
+    if ("client" == kind || "refresh" == kind) {
+      sdk::Value token = sdk::getp(sdk::mapget(scheme, "slot"), "token");
+      if (token.is_string()) each.push_back(token.as_string());
+    } else {
+      each = slotIds(scheme);
+    }
+    for (const std::string& id : each) {
+      if (ids.end() == std::find(ids.begin(), ids.end(), id)) ids.push_back(id);
+    }
+  }
+  return ids;
+}
+
+// The option ids the first set binds, a key or user slot before a secret.
+inline std::vector<std::string> bound() {
+  std::vector<sdk::Value> all = sets();
+  return all.empty() ? slotIds(primary()) : setIds(all[0]);
+}
+
 using OptionNames = std::vector<std::pair<std::string, const sdk::OptionEntry*>>;
 
 // Each option by its id, and each active one by each path it was set at. A
-// former path several options list names the one the first scheme binds, else
+// former path several options list names the one the first set binds, else
 // the first.
 inline const OptionNames& optionNames() {
   static const OptionNames names = [] {
     OptionNames out;
     const auto& entries = sdk::util::optionEntries();
     for (const sdk::OptionEntry* e : entries) out.push_back({e->id, e});
-    std::vector<std::string> bound = slotIds(primary());
+    std::vector<std::string> ids = bound();
     for (int claimed = 1; 0 <= claimed; claimed--) {
       for (const sdk::OptionEntry* e : entries) {
-        bool binds = bound.end() != std::find(bound.begin(), bound.end(), e->id);
+        bool binds = ids.end() != std::find(ids.begin(), ids.end(), e->id);
         if (binds != (1 == claimed) || !e->active) continue;
         for (const std::string& was : e->was) {
           auto held = std::find_if(out.begin(), out.end(), [&](const auto& n) { return n.first == was; });
@@ -331,10 +372,10 @@ inline void placeAt(const sdk::Value& node, const std::string& path, const sdk::
   cur.as_map()->set(keys.back(), value);
 }
 
-// The options giving a scheme (the first where undef) value and second by slot.
+// The options giving a scheme (the first set's where undef) value and second by slot.
 inline sdk::Value withCredential(const sdk::Value& opts, const char* value, const char* second = nullptr,
                                  const sdk::Value& scheme = sdk::Value::undef()) {
-  std::vector<std::string> ids = slotIds(scheme.is_map() ? scheme : primary());
+  std::vector<std::string> ids = scheme.is_map() ? slotIds(scheme) : bound();
   if (nullptr != value && !ids.empty()) placeAt(opts, ids[0], sdk::Value(value));
   if (nullptr != second && 1 < ids.size()) placeAt(opts, ids[1], sdk::Value(second));
   return opts;
@@ -558,10 +599,29 @@ inline std::string placed(const sdk::Value& scheme) {
   return at.empty() ? "header" : at;
 }
 
-// The scheme a client of these options uses; undef where none.
-inline sdk::Value schemeOf(const sdk::Value& opts) {
+// The schemes of a set.
+inline std::vector<sdk::Value> setSchemes(const sdk::Value& set) {
+  sdk::Value held = set.is_map() ? sdk::mapget(set, "scheme") : sdk::Value::undef();
+  return held.is_list() ? *held.as_list() : std::vector<sdk::Value>{};
+}
+
+// The set a client of these options uses; undef where none. A set is chosen by
+// the values its schemes' records hold too.
+inline sdk::Value setOf(const sdk::Value& opts) {
+  std::vector<std::string> ids = {"auth.active", "auth.scheme", "server.name", "base"};
+  for (const sdk::Value& set : sets()) {
+    for (const sdk::Value& scheme : setSchemes(set)) {
+      sdk::Value slot = sdk::mapget(scheme, "slot");
+      if (!slot.is_map()) continue;
+      for (const auto& kv : *slot.as_map()) {
+        if (kv.second.is_string() && ids.end() == std::find(ids.begin(), ids.end(), kv.second.as_string())) {
+          ids.push_back(kv.second.as_string());
+        }
+      }
+    }
+  }
   sdk::Value scope = sdk::vmap();
-  for (const char* id : {"auth.active", "auth.scheme", "server.name", "base"}) {
+  for (const std::string& id : ids) {
     std::string path = pathOf(id);
     sdk::Value val;
     if (lookupAt(opts, path, &val)) placeAt(scope, path, val);
@@ -569,35 +629,73 @@ inline sdk::Value schemeOf(const sdk::Value& opts) {
   sdk::Value held = sdk::ProjectNameSDK::testSDK(sdk::Value::undef(), scope)->options();
   sdk::Value name;
   if (!lookupAt(held, pathOf("auth.scheme"), &name) || !name.is_string()) return sdk::Value::undef();
+  for (const sdk::Value& set : sets()) {
+    if (sdk::as_str(sdk::mapget(set, "name")) == name.as_string()) return set;
+  }
+  return sdk::Value::undef();
+}
+
+// The scheme of the set of one scheme a client of these options uses; undef
+// where its set holds several, or none.
+inline sdk::Value schemeOf(const sdk::Value& opts) {
+  std::vector<sdk::Value> held = setSchemes(setOf(opts));
+  if (1 != held.size()) return sdk::Value::undef();
   for (const sdk::Value& scheme : schemes()) {
-    if (sdk::as_str(sdk::mapget(scheme, "name")) == name.as_string()) return scheme;
+    if (sdk::as_str(sdk::mapget(scheme, "name")) == sdk::as_str(sdk::mapget(held[0], "name"))) return scheme;
   }
   return sdk::Value::undef();
 }
 
 // Whether a client of these options would sign.
 inline bool signs(const sdk::Value& opts) {
-  return "hmac" == sdk::as_str(sdk::mapget(schemeOf(opts), "kind"));
+  for (const sdk::Value& scheme : setSchemes(setOf(opts))) {
+    if ("hmac" == sdk::as_str(sdk::mapget(scheme, "kind"))) return true;
+  }
+  return false;
 }
 
-// A test of where the credential goes needs a scheme of one of kinds: options
-// whose client would use another are pinned to the first such scheme placing it
-// where the primary does, each credential at the option of its slot; undef where none.
+// A test of where the credential goes needs a scheme of one of kinds, sent
+// alone: options whose client would use another set, or that hold no value its
+// scheme reads but one another scheme of those kinds reads, are pinned to the
+// first such scheme placing it where the primary does, each value moved by
+// position to the option of its slot; undef where none.
 inline sdk::Value keyed(const sdk::Value& opts, const std::vector<std::string>& kinds) {
   sdk::Value given = opts.is_map() ? sdk::Struct::clone(opts) : sdk::vmap();
+  sdk::Value set = setOf(given);
   sdk::Value chosen = schemeOf(given);
-  if (!chosen.is_map() || kinded(chosen, kinds)) return given;
+  if (!set.is_map()) return given;
+  std::vector<std::string> own = chosen.is_map() ? slotIds(chosen) : setIds(set);
+  auto holds = [&](const std::string& id) {
+    sdk::Value val;
+    return lookupAt(given, sdk::util::optionPath(id), &val) && !val.is_undef();
+  };
+  sdk::Value held = sdk::Value::undef();
+  if (std::none_of(own.begin(), own.end(), holds)) {
+    for (const sdk::Value& each : sets()) {
+      for (const sdk::Value& s : setSchemes(each)) {
+        std::vector<std::string> ids = slotIds(s);
+        if (!held.is_map() && kinded(s, kinds) && std::any_of(ids.begin(), ids.end(), holds)) held = s;
+      }
+    }
+  }
+  if (chosen.is_map() && kinded(chosen, kinds) && !held.is_map()) return given;
+  std::vector<std::string> alone;
+  for (const sdk::Value& each : sets()) {
+    std::vector<sdk::Value> held = setSchemes(each);
+    if (1 == held.size()) alone.push_back(sdk::as_str(sdk::mapget(held[0], "name")));
+  }
   std::vector<sdk::Value> all = schemes();
   std::string at = all.empty() ? "header" : placed(all[0]);
   sdk::Value scheme = sdk::Value::undef();
   for (const sdk::Value& s : all) {
-    if (kinded(s, kinds) && placed(s) == at) {
+    bool sent = alone.end() != std::find(alone.begin(), alone.end(), sdk::as_str(sdk::mapget(s, "name")));
+    if (sent && kinded(s, kinds) && placed(s) == at) {
       scheme = s;
       break;
     }
   }
   if (!scheme.is_map()) return sdk::Value::undef();
-  std::vector<std::string> from = slotIds(chosen);
+  std::vector<std::string> from = held.is_map() ? slotIds(held) : own;
   std::vector<std::string> to = slotIds(scheme);
   std::vector<sdk::Value> values;
   for (const std::string& id : from) values.push_back(takeAt(given, pathKeys(sdk::util::optionPath(id))));

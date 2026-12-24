@@ -645,16 +645,63 @@ fn a_test_client_without_its_credentials_is_sent_unsigned() {
     assert_eq!(record(&sdk), (0, 0));
 }
 
+// Whether the project requires the credential of the set the scheme is sent alone in.
+fn required() -> bool {
+    let name = get_str(&scheme(), "name");
+    let alone = |set: &Value| match getp(set, "scheme") {
+        Value::List(held) => 1 == held.borrow().len() && get_str(&held.borrow()[0], "name") == name,
+        _ => false,
+    };
+    match getp(&config(), "sets") {
+        Value::List(sets) => sets
+            .borrow()
+            .iter()
+            .find(|set| alone(set))
+            .is_some_and(|set| matches!(getp(set, "credential"), Value::List(ids) if !ids.borrow().is_empty())),
+        _ => false,
+    }
+}
+
 // Switched off by name: an empty map keeps a model default that turns it on.
+// Where the project requires the credential the client is refused; else it
+// sends the request unsigned, and the refusal names the feature.
 #[test]
-fn a_live_client_of_the_scheme_without_the_feature_is_refused() {
+fn a_live_client_of_the_scheme_without_the_feature_is_refused_only_where_its_credential_is_required() {
     if skipped(no_scheme()) {
         return;
     }
-    let off = jo(vec![("hmac", jo(vec![("active", Value::Bool(false))]))]);
-    let (sdk, _) = client(Over { test: false, feature: off, ..Over::default() });
-    let err = sdk.err().expect("refused");
-    assert!(err.contains("signs every request"), "{}", err);
+    let off = || jo(vec![("hmac", jo(vec![("active", Value::Bool(false))]))]);
+    if required() {
+        let (sdk, _) = client(Over { test: false, feature: off(), ..Over::default() });
+        let err = sdk.err().expect("refused");
+        assert!(err.contains("signs every request"), "{}", err);
+        return;
+    }
+    let (sdk, sent) = client(Over { test: false, feature: off(), statuses: vec![401], ..Over::default() });
+    let sdk = sdk.unwrap_or_else(|err| panic!("no client: {}", err));
+    let utility = sdk.get_utility();
+    let point = jo(vec![
+        ("parts", ja(vec![])),
+        ("args", jo(vec![("params", ja(vec![]))])),
+        ("params", ja(vec![])),
+        ("alias", jo(vec![])),
+        ("transform", jo(vec![])),
+    ]);
+    let ctx = utility.make_context(
+        CtxSpec { opname: Some("list".to_string()), point: Some(point), ..Default::default() },
+        Some(&sdk.get_root_ctx()),
+    );
+    utility.make_spec(&ctx).unwrap_or_else(|err| panic!("{}", err.msg));
+    utility.make_request(&ctx).unwrap_or_else(|err| panic!("{}", err.msg));
+    utility.make_response(&ctx).unwrap_or_else(|err| panic!("{}", err.msg));
+    assert_eq!(sent.borrow().len(), 1);
+    assert_eq!(sent.borrow()[0].header(&header()), None);
+    let result = ctx.result.borrow().clone().expect("a result");
+    let result = result.borrow();
+    assert_eq!(result.status, 401);
+    let said = result.err.as_ref().map(|err| err.msg.clone()).unwrap_or_default();
+    assert!(said.ends_with(": the hmac feature is not active"), "{}", said);
+    println!("hmac: a client without the feature constructed and its 401 named the feature");
 }
 
 #[test]

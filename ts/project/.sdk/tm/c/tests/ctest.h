@@ -294,16 +294,68 @@ static inline voxgig_value* ct_primary(void) {
   return NULL != l && 0 < l->len ? l->items[0] : NULL;
 }
 
-// A scheme's options by slot, the credential's slot first; NULL-terminated.
+// A scheme's options by slot, the credential's slot first, and a slot of no
+// such kind before either; NULL-terminated.
 static inline size_t slot_ids(voxgig_value* scheme, const char* ids[7]) {
   size_t n = 0;
   voxgig_value* slots = NULL == scheme ? NULL : getp(scheme, "slot");
-  for (size_t i = 0; v_is_map(slots) && NULL != CT_SLOTS[i]; i++) {
+  voxgig_map* sm = v_is_map(slots) ? voxgig_as_map(slots) : NULL;
+  for (size_t i = 0; NULL != sm && i < sm->len && n < 6; i++) {
+    bool known = false;
+    for (size_t k = 0; NULL != CT_SLOTS[k]; k++) known = known || 0 == strcmp(CT_SLOTS[k], sm->entries[i].key);
+    if (!known && voxgig_is_string(sm->entries[i].value)) ids[n++] = voxgig_as_string(sm->entries[i].value);
+  }
+  for (size_t i = 0; NULL != sm && NULL != CT_SLOTS[i] && n < 6; i++) {
     const char* id = get_str(slots, CT_SLOTS[i]);
     if (NULL != id) ids[n++] = id;
   }
   ids[n] = NULL;
   return n;
+}
+
+// The sets of schemes this SDK chooses between, the first the default.
+static inline voxgig_list* ct_sets(void) {
+  voxgig_value* sets = getp(shared_config(), "sets");
+  return v_is_list(sets) ? voxgig_as_list(sets) : NULL;
+}
+
+// The schemes of a set; NULL where none.
+static inline voxgig_list* ct_set_schemes(voxgig_value* set) {
+  voxgig_value* held = NULL == set ? NULL : getp(set, "scheme");
+  return v_is_list(held) ? voxgig_as_list(held) : NULL;
+}
+
+#define CT_SET_IDS 16
+
+// A set's options, scheme by scheme; of a scheme that buys its token, the
+// token. NULL-terminated.
+static inline size_t set_ids(voxgig_value* set, const char* ids[CT_SET_IDS + 1]) {
+  size_t n = 0;
+  voxgig_list* held = ct_set_schemes(set);
+  for (size_t s = 0; NULL != held && s < held->len; s++) {
+    voxgig_value* scheme = held->items[s];
+    const char* kind = get_str(scheme, "kind");
+    const char* each[7] = { NULL };
+    if (NULL != kind && (0 == strcmp(kind, "client") || 0 == strcmp(kind, "refresh"))) {
+      each[0] = get_str(getp(scheme, "slot"), "token");
+    } else {
+      slot_ids(scheme, each);
+    }
+    for (size_t i = 0; NULL != each[i] && n < CT_SET_IDS; i++) {
+      bool known = false;
+      for (size_t k = 0; k < n; k++) known = known || 0 == strcmp(ids[k], each[i]);
+      if (!known) ids[n++] = each[i];
+    }
+  }
+  ids[n] = NULL;
+  return n;
+}
+
+// The option ids the first set binds, a key or user slot before a secret.
+static inline size_t ct_bound(const char* ids[CT_SET_IDS + 1]) {
+  voxgig_list* sets = ct_sets();
+  if (NULL != sets && 0 < sets->len) return set_ids(sets->items[0], ids);
+  return slot_ids(ct_primary(), ids);
 }
 
 typedef struct {
@@ -322,7 +374,7 @@ static inline CtName* ct_name(const char* name) {
 }
 
 // Each option by its id, and each active one by each path it was set at. A
-// former path several options list names the one the first scheme binds, else
+// former path several options list names the one the first set binds, else
 // the first.
 static inline void ct_names(void) {
   if (NULL != CT_BYNAME) return;
@@ -334,8 +386,8 @@ static inline void ct_names(void) {
   for (size_t i = 0; i < OPTION_COUNT; i++) {
     CT_BYNAME[CT_NAMES++] = (CtName){ OPTION_ENTRIES[i].id, &OPTION_ENTRIES[i] };
   }
-  const char* bound[7];
-  slot_ids(ct_primary(), bound);
+  const char* bound[CT_SET_IDS + 1];
+  ct_bound(bound);
   for (int claimed = 1; 0 <= claimed; claimed--) {
     for (size_t i = 0; i < OPTION_COUNT; i++) {
       const OptionEntry* e = &OPTION_ENTRIES[i];
@@ -385,12 +437,13 @@ static inline void place(voxgig_value* node, const char* path, voxgig_value* val
   option_place(node, path, value);
 }
 
-// The options giving a scheme (the first where NULL) value and second by slot,
-// placed into opts, which is returned.
+// The options giving a scheme (the first set's where NULL) value and second by
+// slot, placed into opts, which is returned.
 static inline voxgig_value* with_credential(voxgig_value* opts, const char* value, const char* second,
                                             voxgig_value* scheme) {
-  const char* ids[7];
-  slot_ids(NULL == scheme ? ct_primary() : scheme, ids);
+  const char* ids[CT_SET_IDS + 1];
+  if (NULL == scheme) ct_bound(ids);
+  else slot_ids(scheme, ids);
   if (NULL != value && NULL != ids[0]) place(opts, ids[0], v_str(value), false);
   if (NULL != second && NULL != ids[0] && NULL != ids[1]) place(opts, ids[1], v_str(second), false);
   return opts;
@@ -642,8 +695,9 @@ static inline char* renamed_text(const char* text) {
   return out;
 }
 
-// The scheme a client of these options uses: borrowed, NULL where none.
-static inline voxgig_value* scheme_of(voxgig_value* opts) {
+// The set a client of these options uses: borrowed, NULL where none. A set is
+// chosen by the values its schemes' records hold too.
+static inline voxgig_value* set_of(voxgig_value* opts) {
   voxgig_value* scope = v_map();
   const char* ids[] = { "auth.active", "auth.scheme", "server.name", "base", NULL };
   for (size_t i = 0; NULL != ids[i]; i++) {
@@ -652,21 +706,52 @@ static inline voxgig_value* scheme_of(voxgig_value* opts) {
     if (option_lookup(opts, path, &val)) place(scope, path, val, false);
     free(path);
   }
+  voxgig_list* sets = ct_sets();
+  for (size_t i = 0; NULL != sets && i < sets->len; i++) {
+    voxgig_list* held = ct_set_schemes(sets->items[i]);
+    for (size_t s = 0; NULL != held && s < held->len; s++) {
+      voxgig_value* slot = getp(held->items[s], "slot");
+      voxgig_map* sm = v_is_map(slot) ? voxgig_as_map(slot) : NULL;
+      for (size_t k = 0; NULL != sm && k < sm->len; k++) {
+        if (!voxgig_is_string(sm->entries[k].value)) continue;
+        char* path = path_of(voxgig_as_string(sm->entries[k].value));
+        voxgig_value* val = NULL;
+        if (option_lookup(opts, path, &val)) place(scope, path, val, false);
+        free(path);
+      }
+    }
+  }
   voxgig_value* held = sdk_options(test_sdk(NULL, scope));
   char* spath = path_of("auth.scheme");
   voxgig_value* name = NULL;
   bool named = option_lookup(held, spath, &name) && voxgig_is_string(name);
   free(spath);
+  for (size_t i = 0; named && NULL != sets && i < sets->len; i++) {
+    if (v_str_eq(getp(sets->items[i], "name"), voxgig_as_string(name))) return sets->items[i];
+  }
+  return NULL;
+}
+
+// The scheme of the set of one scheme a client of these options uses:
+// borrowed, NULL where its set holds several, or none.
+static inline voxgig_value* scheme_of(voxgig_value* opts) {
+  voxgig_list* held = ct_set_schemes(set_of(opts));
+  if (NULL == held || 1 != held->len) return NULL;
   voxgig_list* all = ct_schemes();
-  for (size_t i = 0; named && NULL != all && i < all->len; i++) {
-    if (v_str_eq(getp(all->items[i], "name"), voxgig_as_string(name))) return all->items[i];
+  for (size_t i = 0; NULL != all && i < all->len; i++) {
+    const char* name = get_str(all->items[i], "name");
+    if (NULL != name && v_str_eq(getp(held->items[0], "name"), name)) return all->items[i];
   }
   return NULL;
 }
 
 // Whether a client of these options would sign.
 static inline bool signs(voxgig_value* opts) {
-  return v_str_eq(getp(scheme_of(opts), "kind"), "hmac");
+  voxgig_list* held = ct_set_schemes(set_of(opts));
+  for (size_t i = 0; NULL != held && i < held->len; i++) {
+    if (v_str_eq(getp(held->items[i], "kind"), "hmac")) return true;
+  }
+  return false;
 }
 
 // The kinds of scheme that place a credential, and those that send it as given.
@@ -686,35 +771,67 @@ static inline const char* ct_placed(voxgig_value* scheme) {
   return NULL == at || '\0' == at[0] ? "header" : at;
 }
 
-// A test of where the credential goes needs a scheme of one of kinds: options whose
-// client would use another are pinned to the first such scheme placing it where the
-// primary does, each credential at the option of its slot; NULL where none.
+static inline bool ct_holds(voxgig_value* opts, const char* id) {
+  voxgig_value* val = NULL;
+  return option_lookup(opts, option_path(id), &val) && NULL != val && !voxgig_is_undef(val);
+}
+
+// A test of where the credential goes needs a scheme of one of kinds, sent
+// alone: options whose client would use another set, or that hold no value its
+// scheme reads but one another scheme of those kinds reads, are pinned to the
+// first such scheme placing it where the primary does, each value moved by
+// position to the option of its slot; NULL where none.
 static inline voxgig_value* keyed(voxgig_value* opts, const char* const* kinds) {
   voxgig_value* given = voxgig_is_map(opts) ? v_clone(opts) : v_map();
+  voxgig_value* set = set_of(given);
   voxgig_value* chosen = scheme_of(given);
-  if (NULL == chosen || ct_kinded(chosen, kinds)) return given;
+  if (NULL == set) return given;
+  const char* own[CT_SET_IDS + 1];
+  if (NULL != chosen) slot_ids(chosen, own);
+  else set_ids(set, own);
+  bool held = false;
+  for (size_t i = 0; NULL != own[i] && !held; i++) held = ct_holds(given, own[i]);
+  voxgig_value* from = NULL;
+  voxgig_list* sets = ct_sets();
+  for (size_t i = 0; !held && NULL == from && NULL != sets && i < sets->len; i++) {
+    voxgig_list* schemes = ct_set_schemes(sets->items[i]);
+    for (size_t s = 0; NULL == from && NULL != schemes && s < schemes->len; s++) {
+      const char* ids[7];
+      slot_ids(schemes->items[s], ids);
+      bool holds = false;
+      for (size_t k = 0; NULL != ids[k] && !holds; k++) holds = ct_holds(given, ids[k]);
+      if (ct_kinded(schemes->items[s], kinds) && holds) from = schemes->items[s];
+    }
+  }
+  if (NULL != chosen && ct_kinded(chosen, kinds) && NULL == from) return given;
   voxgig_list* all = ct_schemes();
   const char* primary = NULL == all || 0 == all->len ? "header" : ct_placed(all->items[0]);
   voxgig_value* scheme = NULL;
   for (size_t i = 0; NULL == scheme && NULL != all && i < all->len; i++) {
-    if (ct_kinded(all->items[i], kinds) && 0 == strcmp(ct_placed(all->items[i]), primary)) {
+    bool alone = false;
+    for (size_t k = 0; !alone && NULL != sets && k < sets->len; k++) {
+      voxgig_list* schemes = ct_set_schemes(sets->items[k]);
+      alone = NULL != schemes && 1 == schemes->len &&
+        v_str_eq(getp(schemes->items[0], "name"), get_str(all->items[i], "name"));
+    }
+    if (alone && ct_kinded(all->items[i], kinds) && 0 == strcmp(ct_placed(all->items[i]), primary)) {
       scheme = all->items[i];
     }
   }
   if (NULL == scheme) return NULL;
-  const char* from[7];
+  const char* moved[CT_SET_IDS + 1];
   const char* to[7];
-  slot_ids(chosen, from);
+  if (NULL != from) slot_ids(from, moved);
+  else memcpy(moved, own, sizeof(moved));
   slot_ids(scheme, to);
-  voxgig_value* values[7] = { NULL };
-  for (size_t i = 0; NULL != from[i]; i++) {
-    const char* path = option_path(from[i]);
-    if (!ct_take(given, path, &values[i])) values[i] = NULL;
+  voxgig_value* values[CT_SET_IDS] = { NULL };
+  for (size_t i = 0; NULL != moved[i]; i++) {
+    if (!ct_take(given, option_path(moved[i]), &values[i])) values[i] = NULL;
   }
   char* spath = path_of("auth.scheme");
   place(given, spath, getp(scheme, "name"), false);
   free(spath);
-  for (size_t i = 0; NULL != from[i] && NULL != to[i]; i++) {
+  for (size_t i = 0; NULL != moved[i] && NULL != to[i]; i++) {
     if (NULL != values[i]) place(given, option_path(to[i]), values[i], false);
   }
   return given;

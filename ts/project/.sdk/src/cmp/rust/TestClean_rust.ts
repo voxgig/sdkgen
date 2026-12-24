@@ -176,8 +176,9 @@ mod common;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use common::{at_home, at_path, credential, fh_has_feature, place, scheme_of, slot_ids};
+use common::{at_home, at_path, credential, fh_has_feature, path_of, place, set_ids, set_of};
 use ${rustcrate}::core::helpers::{getp, getpath, jo, json_thunk, setp, vfn};
+use ${rustcrate}::core::schema::OPTION;
 use ${rustcrate}::core::response::Response;
 use ${rustcrate}::core::types::OutVal;
 use ${rustcrate}::utility::clean;
@@ -202,9 +203,24 @@ const CANARY_SECRET: &str = "CANARY-SECRET-w3e8r5t2y6";
 const CANARY_HEADER: &str = "CANARY-HEADER-z1x4c7v0b3";
 const CANARY_VALUE: &str = "CANARY-VALUE-n5m8b2v9c4";
 
-// The options the client's scheme binds, its credential's first.
+// The options the client's set binds, its credential's first.
 fn keys() -> Vec<String> {
-    slot_ids(&scheme_of(&Value::empty_map()))
+    set_ids(&set_of(&Value::empty_map()))
+}
+
+// Every other credential record holds a canary of its own, which the client
+// registers by the record's secret flag, wherever the model moves it.
+fn records() -> Vec<(String, String)> {
+    let filled = credential(Value::str(CANARY_APIKEY), Value::str(CANARY_SECRET), None);
+    OPTION
+        .iter()
+        .filter(|entry| entry.active && entry.secret && walk(&filled, entry.id).is_noval())
+        .enumerate()
+        .map(|(i, entry)| {
+            let bare: String = entry.id.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+            (entry.id.to_string(), format!("CANARY-RECORD{}-{}-q7w3e1", i, bare))
+        })
+        .collect()
 }
 
 // The values a sweep's client registers. Where the client takes no
@@ -287,6 +303,11 @@ fn forms() -> Vec<String> {
         out.push(pct(v));
     }
     out.push(b64(&format!("{}:{}", CANARY_APIKEY, CANARY_SECRET)));
+    for (_, v) in records() {
+        out.push(b64(&v));
+        out.push(pct(&v));
+        out.push(v);
+    }
     out
 }
 
@@ -545,10 +566,14 @@ fn offline(opts: Value) -> Value {
 fn signs() -> bool {
     let sdk = construct(with_credential(true, vec![]));
     let name = getpath(&["auth", "scheme"], &at_home(&sdk.options()));
-    let schemes = getp(&sdk.get_root_ctx().config.borrow(), "schemes");
-    let signs = match schemes {
-        Value::List(l) => l.borrow().iter().any(|s| {
-            name == getp(s, "name") && Value::str("hmac") == getp(s, "kind")
+    let sets = getp(&sdk.get_root_ctx().config.borrow(), "sets");
+    let signs = match sets {
+        Value::List(l) => l.borrow().iter().any(|set| {
+            name == getp(set, "name")
+                && match getp(set, "scheme") {
+                    Value::List(held) => held.borrow().iter().all(|s| Value::str("hmac") == getp(s, "kind")),
+                    _ => false,
+                }
         }),
         _ => false,
     };
@@ -643,6 +668,9 @@ fn sweep_options(fetch: Value, sinks: &Sinks, cleanopts: Option<Value>, auth: Op
         ("feature", feature),
         ("system", jo(vec![("fetch", fetch)])),
     ]);
+    for (id, value) in records() {
+        place(&opts, &id, Value::str(value), false);
+    }
     if let Some(auth) = auth {
         setp(&opts, "auth", auth);
     }
@@ -999,6 +1027,16 @@ fn clean_no_credential_leaves_the_sdk_in_any_form() {
         sinks.borrow().len(),
         leaked.len()
     );
+    let records = records();
+    println!(
+        "clean: {} other credential record(s) carried a canary{}",
+        records.len(),
+        if records.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", records.iter().map(|(id, _)| path_of(id)).collect::<Vec<String>>().join(", "))
+        }
+    );
 
     assert!(leaked.is_empty(), "credential leaked through: {}", leaked.join("; "));
 
@@ -1078,6 +1116,7 @@ fn clean_the_sweep_can_see_a_leak() {
         let text = vs::jsonify(&err.spec, None);
         assert!(
             text.contains(CANARY_APIKEY)
+                || records().iter().any(|(_, v)| text.contains(v.as_str()))
                 || text.contains(&b64(&format!("{}:{}", CANARY_APIKEY, CANARY_SECRET))),
             "the raw spec should carry the credential when clean is off"
         );
