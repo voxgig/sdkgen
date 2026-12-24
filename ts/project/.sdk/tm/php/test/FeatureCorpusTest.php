@@ -195,6 +195,7 @@ class FeatureCorpusTest extends TestCase
         foreach (is_array($kase['options'] ?? null) ? $kase['options'] : [] as $key => $val) {
             self::place($given, (string) $key, $val);
         }
+        self::extended($given);
         foreach ($given as $key => $val) {
             $opts[$key] = $val;
         }
@@ -466,26 +467,259 @@ class FeatureCorpusTest extends TestCase
     }
 
     /**
-     * #HMAC: a declared scheme that signs; where the case carries `format`,
-     * one that signs with exactly that compiled format.
+     * #HMAC: a declared scheme that signs, sent alone; where the case carries
+     * `format`, one that signs with exactly that compiled format.
      */
     private static function signingScheme($client, $format): ?array
     {
-        foreach ($client->get_root_ctx()->config['schemes'] ?? [] as $s) {
-            if ('hmac' === ($s['kind'] ?? null) && (null === $format || $s['hmac'] == $format)) {
+        $config = $client->get_root_ctx()->config;
+        $alone = null;
+        if (is_array($config['sets'] ?? null)) {
+            $alone = [];
+            foreach ($config['sets'] as $set) {
+                if (1 === count($set['scheme'] ?? [])) {
+                    $alone[] = $set['scheme'][0]['name'] ?? null;
+                }
+            }
+        }
+        foreach ($config['schemes'] ?? [] as $s) {
+            if ('hmac' === ($s['kind'] ?? null) && (null === $alone || in_array($s['name'] ?? null, $alone, true))
+                && (null === $format || $s['hmac'] == $format)) {
                 return $s;
             }
         }
         return null;
     }
 
+    // The other scheme tokens: the first declared scheme of the kind that a set
+    // sends alone, read from the sets, where a scheme that buys its token has
+    // its own kind.
+    private const KIND_TOKENS = ['#APIKEY' => 'apikey', '#BEARER' => 'bearer', '#BASIC' => 'basic',
+        '#CLIENT' => 'client', '#REFRESH' => 'refresh'];
+
+    private const SCHEME_TOKENS = ['#APIKEY', '#BEARER', '#BASIC', '#CLIENT', '#REFRESH', '#HMAC'];
+
+    private static function setsOf($client): array
+    {
+        $sets = $client->get_root_ctx()->config['sets'] ?? null;
+        return is_array($sets) ? $sets : [];
+    }
+
+    private static function schemeTokens($client, $format): array
+    {
+        $alone = [];
+        foreach (self::setsOf($client) as $set) {
+            if (1 === count($set['scheme'] ?? [])) {
+                $alone[] = $set['scheme'][0];
+            }
+        }
+        $tokens = [];
+        foreach (self::KIND_TOKENS as $tok => $kind) {
+            foreach ($alone as $scheme) {
+                if ($kind === ($scheme['kind'] ?? null)) {
+                    $tokens[$tok] = $scheme['name'];
+                    break;
+                }
+            }
+        }
+        $signing = self::signingScheme($client, $format);
+        if (null !== $signing) {
+            $tokens['#HMAC'] = $signing['name'];
+        }
+        return $tokens;
+    }
+
+    /** Every scheme a set sends, once. */
+    private static function declaredSchemes($client): array
+    {
+        $out = [];
+        foreach (self::setsOf($client) as $set) {
+            foreach ($set['scheme'] ?? [] as $scheme) {
+                $out[$scheme['name']] ??= $scheme;
+            }
+        }
+        return array_values($out);
+    }
+
+    /**
+     * A case's `credential` gives values by scheme token and slot, each set by
+     * the id of the option the slot binds; or names the first token whose
+     * scheme binds no option for a slot the case gives.
+     */
+    private static function credentialOptions($client, $credential, array $tokens): array
+    {
+        $options = [];
+        foreach (is_array($credential) ? $credential : [] as $tok => $slots) {
+            $scheme = null;
+            foreach (self::declaredSchemes($client) as $s) {
+                if (($tokens[$tok] ?? null) === $s['name']) {
+                    $scheme = $s;
+                    break;
+                }
+            }
+            foreach (is_array($slots) ? $slots : [] as $slot => $value) {
+                $id = $scheme['slot'][$slot] ?? null;
+                if (!is_string($id)) {
+                    return [$options, (string)$tok];
+                }
+                $options[$id] = $value;
+            }
+        }
+        return [$options, null];
+    }
+
+    /**
+     * A case with `required: true` runs only where a client made without its
+     * credential is refused: a set lists one, and no feature the model
+     * switches on supplies it later. With `required: false`, only where the
+     * sets list none.
+     */
+    private static function requiredLacking($client, array $kase): ?string
+    {
+        if (!is_bool($kase['required'] ?? null)) {
+            return null;
+        }
+        $config = $client->get_root_ctx()->config;
+        $sets = self::setsOf($client);
+        $listed = false;
+        foreach ($sets as $set) {
+            $listed = $listed || 0 < count($set['credential'] ?? []);
+        }
+        $supplied = true === ($config['feature']['secrets']['options']['active'] ?? null)
+            || true === ($config['feature']['station']['options']['active'] ?? null);
+        if ($kase['required']) {
+            return $listed && !$supplied ? null : 'a credential the project requires';
+        }
+        return 0 < count($sets) && !$listed ? null : 'a credential the project does not require';
+    }
+
+    private static function headerOf($headers, string $name)
+    {
+        foreach (is_array($headers) ? $headers : [] as $k => $v) {
+            if (strtolower((string)$k) === strtolower($name)) {
+                return $v;
+            }
+        }
+        return null;
+    }
+
+    // What a request carries where a scheme places its credential: a header,
+    // query parameter or cookie by name, or the header a signature goes in.
+    private static function carried(array $url, $headers, array $scheme): ?string
+    {
+        $signs = 'hmac' === ($scheme['kind'] ?? null);
+        $auth = is_array($scheme['auth'] ?? null) ? $scheme['auth'] : [];
+        $where = $signs ? 'header' : ($auth['in'] ?? 'header');
+        $name = (string)($signs ? ($scheme['hmac']['header'] ?? '') : ($auth['name'] ?? 'Authorization'));
+        $found = [];
+        if ('query' === $where) {
+            foreach (explode('&', $url['query'] ?? '') as $pair) {
+                $kv = explode('=', $pair, 2);
+                if ('' !== $pair && $name === urldecode($kv[0])) {
+                    $found[] = urldecode($kv[1] ?? '');
+                }
+            }
+        } elseif ('cookie' === $where) {
+            foreach (explode(';', (string)(self::headerOf($headers, 'cookie') ?? '')) as $piece) {
+                $piece = trim($piece);
+                if (str_starts_with($piece, $name . '=')) {
+                    $found[] = substr($piece, strlen($name) + 1);
+                }
+            }
+        } elseif (null !== self::headerOf($headers, $name)) {
+            $found[] = (string)self::headerOf($headers, $name);
+        }
+        $held = array_values(array_filter($found, fn ($value) => '' !== $value));
+        return [] === $held ? null : implode(', ', $held);
+    }
+
+    private static function formed(array $scheme, string $value): string
+    {
+        $auth = is_array($scheme['auth'] ?? null) ? $scheme['auth'] : [];
+        $prefix = 'header' === ($auth['in'] ?? 'header') && is_string($auth['prefix'] ?? null) ? $auth['prefix'] : '';
+        return '' === $prefix ? $value : $prefix . ' ' . $value;
+    }
+
+    // A body stated as a map is compared as the map the request's body
+    // encodes, by the content type it names. Keys are sorted, since PHP holds
+    // a map's order and the corpus does not promise one.
+    private static function decoded($headers, $body)
+    {
+        $text = is_string($body) ? $body : '';
+        if (1 === preg_match('#^application/x-www-form-urlencoded\b#i', (string)(self::headerOf($headers, 'content-type') ?? ''))) {
+            $map = [];
+            foreach (explode('&', $text) as $pair) {
+                if ('' !== $pair) {
+                    $kv = explode('=', $pair, 2);
+                    $map[urldecode($kv[0])] = urldecode($kv[1] ?? '');
+                }
+            }
+            return self::canonical($map);
+        }
+        $json = json_decode($text, true);
+        return null === $json && 'null' !== trim($text) ? $body : self::canonical($json);
+    }
+
+    private static function canonical($node)
+    {
+        if (!is_array($node)) {
+            return $node;
+        }
+        $node = array_map([self::class, 'canonical'], $node);
+        if (!array_is_list($node)) {
+            ksort($node);
+        }
+        return $node;
+    }
+
+    // A token endpoint scripted as the case's own `res` scripts the API. A
+    // feature asks it through system.fetch, beneath the transport.
+    private static function exchangeFetch($res, array &$sent, array &$got): callable
+    {
+        $at = [];
+        $answer = self::scriptedFetcher($res ?? [['status' => 200, 'body' => []]], $sent, $at, $got);
+        return fn (string $url, array $fetchdef): array => $answer(null, $url, $fetchdef);
+    }
+
+    // An `extend` entry a case names becomes a feature of that name whose
+    // stages do nothing, as an instance a caller extends the client with.
+    private static function extended(array &$given): void
+    {
+        $keys = explode('.', self::pathOf('extend'));
+        $last = array_pop($keys);
+        $holder = &$given;
+        foreach ($keys as $key) {
+            if (!is_array($holder[$key] ?? null)) {
+                return;
+            }
+            $holder = &$holder[$key];
+        }
+        if (!is_array($holder[$last] ?? null)) {
+            return;
+        }
+        foreach ($holder[$last] as $i => $entry) {
+            if (is_array($entry) && is_string($entry['name'] ?? null)) {
+                $feature = new ProjectNameBaseFeature();
+                $feature->version = '0.0.0';
+                // A PHP class takes only the properties it declares.
+                foreach ($entry as $key => $value) {
+                    if (is_string($key) && property_exists($feature, $key)) {
+                        $feature->$key = $value;
+                    }
+                }
+                $holder[$last][$i] = $feature;
+            }
+        }
+    }
+
     /**
      * Each request a case expects, in order: its path, its whole query, the
      * headers it names, matched in any case and null where one must be
-     * absent, and its body as the text sent. A path is compared without its
-     * leading slash, which an SDK with no base omits.
+     * absent, its body, and the credential each scheme it names places. A
+     * path is compared without its leading slash, which an SDK with no base
+     * omits.
      */
-    private function checkSent(array $sent, array $got, array $expect, string $label): void
+    private function checkSent(array $sent, array $got, array $expect, string $label, array $schemes = []): void
     {
         $this->assertCount(count($expect), $sent, "$label: requests sent: " . implode(' | ', $sent));
         foreach ($expect as $i => $want) {
@@ -518,7 +752,41 @@ class FeatureCorpusTest extends TestCase
                 $this->assertSame($hwant, $have, "$label: request $i header $hname");
             }
             if (isset($want['body'])) {
-                $this->assertSame($want['body'], $got[$i]['body'], "$label: request $i body");
+                if (is_string($want['body'])) {
+                    $this->assertSame($want['body'], $got[$i]['body'], "$label: request $i body");
+                } else {
+                    $this->assertSame(self::canonical($want['body']),
+                        self::decoded($got[$i]['headers'], $got[$i]['body']), "$label: request $i body");
+                }
+            }
+            if (array_key_exists('credential', $want)) {
+                // null: no declared scheme's place carries anything.
+                $each = [];
+                if (null === $want['credential']) {
+                    foreach ($schemes as $s) {
+                        $each[] = [$s['name'], null];
+                    }
+                } else {
+                    foreach ($want['credential'] as $sname => $value) {
+                        $each[] = [(string)$sname, $value];
+                    }
+                }
+                foreach ($each as [$sname, $value]) {
+                    $scheme = null;
+                    foreach ($schemes as $s) {
+                        if ($sname === $s['name']) {
+                            $scheme = $s;
+                        }
+                    }
+                    $this->assertNotNull($scheme, "$label: request $i: no declared scheme $sname");
+                    $has = self::carried(is_array($url) ? $url : [], $got[$i]['headers'], $scheme);
+                    if (true === $value) {
+                        $this->assertNotNull($has, "$label: request $i carries no credential for $sname");
+                    } else {
+                        $this->assertSame(null === $value ? null : self::formed($scheme, (string)$value), $has,
+                            "$label: request $i credential for $sname");
+                    }
+                }
             }
         }
     }
@@ -702,10 +970,14 @@ class FeatureCorpusTest extends TestCase
         return $client->$prop ?? null;
     }
 
-    // The first feature a case composes that this SDK does not generate.
-    // Such a case is skipped rather than failed.
+    // The first feature a case composes that this SDK neither generates nor is
+    // extended with by the case. Such a case is skipped rather than failed.
     private static function missingFeature(array $kase, array &$have): ?string
     {
+        $carried = [];
+        foreach (is_array($kase['options']['extend'] ?? null) ? $kase['options']['extend'] : [] as $f) {
+            $carried[] = is_array($f) ? ($f['name'] ?? null) : null;
+        }
         $spec = $kase['feature'] ?? null;
         $names = [];
         if (is_array($spec) && array_is_list($spec)) {
@@ -719,7 +991,7 @@ class FeatureCorpusTest extends TestCase
             sort($names);
         }
         foreach ($names as $name) {
-            if (!is_string($name)) {
+            if (!is_string($name) || in_array($name, $carried, true)) {
                 continue;
             }
             if (!array_key_exists($name, $have)) {
@@ -1006,8 +1278,16 @@ class FeatureCorpusTest extends TestCase
         $at = [];
         $got = [];
         $sunk = [];
+        $xsent = [];
+        $xgot = [];
         $kase['feature'] = self::sinks($kase['feature'] ?? null, $sunk);
+        if (isset($kase['exchange'])) {
+            $kase['options'] = is_array($kase['options'] ?? null) ? $kase['options'] : [];
+            self::place($kase['options'], self::pathOf('system.fetch'),
+                self::exchangeFetch($kase['exchange']['res'] ?? null, $xsent, $xgot));
+        }
         $client = self::buildClient($kase, $sent, $at, $got);
+        $schemes = self::declaredSchemes($client);
 
         // A case-level ctrl is one control every step shares. PHP passes
         // arrays by value, so the paging record is carried on by hand, as the
@@ -1056,7 +1336,10 @@ class FeatureCorpusTest extends TestCase
         }
 
         if (isset($kase['sent'])) {
-            $this->checkSent($sent, $got, $kase['sent'], $label);
+            $this->checkSent($sent, $got, $kase['sent'], $label, $schemes);
+        }
+        if (isset($kase['exchange']['sent'])) {
+            $this->checkSent($xsent, $xgot, $kase['exchange']['sent'], "$label: exchange", $schemes);
         }
         if (isset($kase['sink'])) {
             $this->subset($sunk, $kase['sink'], "$label: sink");
@@ -1226,6 +1509,12 @@ class FeatureCorpusTest extends TestCase
             $probe = self::buildClient([]);
             $ran = 0;
             foreach ($cases as $raw) {
+                $unmet = self::requiredLacking($probe, $raw);
+                if (null !== $unmet) {
+                    fwrite(STDERR, sprintf("skip \"%s\": needs %s, which this SDK does not have\n",
+                        $raw['name'] ?? '', $unmet));
+                    continue;
+                }
                 $need = self::tokensUsed($raw);
                 if ($need > count($ops)) {
                     fwrite(STDERR, sprintf("skip \"%s\": needs %d operations, this SDK offers %d\n",
@@ -1242,9 +1531,12 @@ class FeatureCorpusTest extends TestCase
                 }
 
                 $lacking = null;
+                $schemes = self::schemeTokens($probe, $raw['format'] ?? null);
                 $optional = ['#ITEM' => $item, '#OTHER' => $other, '#ACTION' => $action,
-                    '#ACTNAME' => $action, '#ALT' => $alt, '#ACCEPT' => $alt,
-                    '#HMAC' => self::signingScheme($probe, $raw['format'] ?? null)];
+                    '#ACTNAME' => $action, '#ALT' => $alt, '#ACCEPT' => $alt];
+                foreach (self::SCHEME_TOKENS as $tok) {
+                    $optional[$tok] = $schemes[$tok] ?? null;
+                }
                 foreach ($optional as $tok => $found) {
                     if (null === $found && 1 === preg_match('/' . $tok . '\b/', json_encode($raw))) {
                         $lacking = $tok;
@@ -1256,6 +1548,13 @@ class FeatureCorpusTest extends TestCase
                         $raw['name'] ?? '', $lacking));
                     continue;
                 }
+                [$credential, $unslotted] = self::credentialOptions($probe, $raw['credential'] ?? null, $schemes);
+                if (null !== $unslotted) {
+                    fwrite(STDERR, sprintf("skip \"%s\": needs %s, which this SDK cannot drive\n",
+                        $raw['name'] ?? '', $unslotted));
+                    continue;
+                }
+                $raw['options'] = array_merge(is_array($raw['options'] ?? null) ? $raw['options'] : [], $credential);
 
                 $missing = self::missingFeature($raw, $have);
                 if (null !== $missing) {
@@ -1293,10 +1592,7 @@ class FeatureCorpusTest extends TestCase
                     $tokens['#ALT'] = $alt[0]['key'];
                     $tokens['#ACCEPT'] = $alt[1];
                 }
-                $signing = self::signingScheme($probe, $raw['format'] ?? null);
-                if (null !== $signing) {
-                    $tokens['#HMAC'] = $signing['name'];
-                }
+                $tokens = array_merge($tokens, $schemes);
                 $kase = self::resolve(self::translated($raw), $tokens);
                 $label = (string)($kase['name'] ?? '');
                 $ran++;
@@ -1366,6 +1662,7 @@ class FeatureCorpusTest extends TestCase
         foreach ($ops as $o) {
             $byKey[$o['key']] = $o;
         }
+        $probe = self::buildClient([]);
         $names = array_keys(self::corpus()['option']);
         sort($names);
         foreach ($names as $name) {
@@ -1377,6 +1674,12 @@ class FeatureCorpusTest extends TestCase
             foreach ($cases as $raw) {
                 $text = json_encode($raw);
                 $need = self::tokensUsed($raw);
+                $unmet = self::requiredLacking($probe, $raw);
+                if (null !== $unmet) {
+                    fwrite(STDERR, sprintf("skip \"%s\": needs %s, which this SDK does not have\n",
+                        $raw['name'] ?? '', $unmet));
+                    continue;
+                }
                 $absent = null;
                 foreach (['#WAS', '#NOW', '#RETIRED', '#REQUIRED'] as $tok) {
                     if (!isset($options[$tok]) && 1 === preg_match('/' . $tok . '\b/', $text)) {
@@ -1390,6 +1693,22 @@ class FeatureCorpusTest extends TestCase
                     $lacking[] = $absent;
                     continue;
                 }
+                $schemes = self::schemeTokens($probe, $raw['format'] ?? null);
+                $undriven = null;
+                foreach (self::SCHEME_TOKENS as $tok) {
+                    if (!isset($schemes[$tok]) && 1 === preg_match('/' . $tok . '\b/', $text)) {
+                        $undriven = $tok;
+                        break;
+                    }
+                }
+                [$credential, $unslotted] = self::credentialOptions($probe, $raw['credential'] ?? null, $schemes);
+                $undriven ??= $unslotted;
+                if (null !== $undriven) {
+                    fwrite(STDERR, sprintf("skip \"%s\": needs %s, which this SDK cannot drive\n",
+                        $raw['name'] ?? '', $undriven));
+                    continue;
+                }
+                $raw['options'] = array_merge(is_array($raw['options'] ?? null) ? $raw['options'] : [], $credential);
                 if ($need > count($ops)) {
                     fwrite(STDERR, sprintf("skip \"%s\": needs %d operations, this SDK offers %d\n",
                         $raw['name'] ?? '', $need, count($ops)));
@@ -1409,7 +1728,7 @@ class FeatureCorpusTest extends TestCase
                     continue;
                 }
 
-                $tokens = $options;
+                $tokens = array_merge($options, $schemes);
                 for ($i = 0; $i < $need; $i++) {
                     $tokens['#OP' . ($i + 1)] = $ops[$i]['key'];
                 }
