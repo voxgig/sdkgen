@@ -821,8 +821,10 @@ class TestClean:
                 sinks.append(("sdk:vars", json.dumps(vars(sdk), default=repr)))
 
         # A name given at run time replaces the declared one: the match
-        # leaves out whichever name prepare_auth placed.
-        _drive(_make_sdk(SCENARIOS[0][1], sinks, auth={"name": "zzcred"}), target, {}, sinks)
+        # leaves out whichever name prepare_auth placed. A set of several
+        # schemes takes no name.
+        if len((set_of() or {}).get("scheme") or []) < 2:
+            _drive(_make_sdk(SCENARIOS[0][1], sinks, auth={"name": "zzcred"}), target, {}, sinks)
 
         # A credential mistyped as a map is rejected by validation, whose
         # message quotes the value it rejected.

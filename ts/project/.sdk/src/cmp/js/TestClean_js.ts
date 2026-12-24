@@ -604,9 +604,12 @@ describe('clean', () => {
     }
 
     // A name given at run time replaces the declared one: the match leaves
-    // out whichever name prepareAuth placed.
-    await drive(makeSdk(SCENARIOS[0], sinks, undefined, undefined, { name: 'zzcred' }),
-      target, {}, sinks)
+    // out whichever name prepareAuth placed. A set of several schemes
+    // takes no name.
+    if ((setOf()?.scheme?.length ?? 0) < 2) {
+      await drive(makeSdk(SCENARIOS[0], sinks, undefined, undefined, { name: 'zzcred' }),
+        target, {}, sinks)
+    }
 
     // A credential mistyped as an object is rejected by validation, whose
     // message quotes the value it rejected; with and without a clean block.

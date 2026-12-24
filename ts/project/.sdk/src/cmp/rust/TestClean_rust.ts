@@ -910,10 +910,17 @@ fn clean_no_credential_leaves_the_sdk_in_any_form() {
     }
 
     // A name given at run time replaces the declared one: the match leaves
-    // out whichever name prepare_auth placed.
-    let renamed = make_sdk_with(Scenario::Ok, &sinks, None, Vec::new(),
-        Some(jo(vec![("name", Value::str("zzcred"))])));
-    drive(&renamed, &target, Value::Noval, &sinks);
+    // out whichever name prepare_auth placed. A set of several schemes takes
+    // no name.
+    let several = match getp(&set_of(&Value::empty_map()), "scheme") {
+        Value::List(schemes) => 1 < schemes.borrow().len(),
+        _ => false,
+    };
+    if !several {
+        let renamed = make_sdk_with(Scenario::Ok, &sinks, None, Vec::new(),
+            Some(jo(vec![("name", Value::str("zzcred"))])));
+        drive(&renamed, &target, Value::Noval, &sinks);
+    }
 
     // A credential mistyped as a map is rejected by validation, whose message
     // quotes the value it rejected; with and without a clean block.

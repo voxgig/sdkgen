@@ -879,10 +879,13 @@ func TestCleanSweep(t *testing.T) {
 	}
 
 	// A name given at run time replaces the declared one: the match leaves
-	// out whichever name PrepareAuth placed.
-	renamed := cleanOptions(cleanScenarios[0], &sinks, nil)
-	renamed["auth"] = map[string]any{"name": "zzcred"}
-	cleanDrive(cleanNew(renamed), op, map[string]any{}, &sinks)
+	// out whichever name PrepareAuth placed. A set of several schemes
+	// takes no name.
+	if len(core.SetSchemes(setOf(nil))) < 2 {
+		renamed := cleanOptions(cleanScenarios[0], &sinks, nil)
+		renamed["auth"] = map[string]any{"name": "zzcred"}
+		cleanDrive(cleanNew(renamed), op, map[string]any{}, &sinks)
+	}
 
 	// A credential mistyped as a map is rejected by validation, whose message
 	// quotes the value it rejected; with and without a clean block.

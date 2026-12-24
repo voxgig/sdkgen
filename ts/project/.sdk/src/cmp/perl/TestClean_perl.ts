@@ -848,9 +848,13 @@ SKIP: {
   }
 
   # A name given at run time replaces the declared one: the match leaves out
-  # whichever name prepare_auth placed.
-  drive(make_sdk($SCENARIOS[0], \\@sinks, undef, undef, { 'name' => 'zzcred' }),
-    $target, {}, \\@sinks);
+  # whichever name prepare_auth placed. A set of several schemes takes no
+  # name.
+  my $chosen = ${Name}TestRunner::set_of() // {};
+  if (scalar(@{ $chosen->{scheme} // [] }) < 2) {
+    drive(make_sdk($SCENARIOS[0], \\@sinks, undef, undef, { 'name' => 'zzcred' }),
+      $target, {}, \\@sinks);
+  }
 
   # A credential mistyped as a map is rejected by validation, whose message
   # quotes the value it rejected.

@@ -544,8 +544,11 @@ class ${Name}CleanTest < Minitest::Test
     end
 
     # A name given at run time replaces the declared one: the match leaves
-    # out whichever name prepare_auth placed.
-    drive(make_sdk(SCENARIOS[0], sinks, nil, [], { "name" => "zzcred" }), target, {}, sinks)
+    # out whichever name prepare_auth placed. A set of several schemes
+    # takes no name.
+    if ((${Name}TestRunner.set_of || {})["scheme"] || []).length < 2
+      drive(make_sdk(SCENARIOS[0], sinks, nil, [], { "name" => "zzcred" }), target, {}, sinks)
+    end
 
     # A credential mistyped as a map is rejected by validation, whose
     # message quotes the value it rejected.

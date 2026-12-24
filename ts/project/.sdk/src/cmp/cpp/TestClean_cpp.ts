@@ -736,9 +736,12 @@ static void no_credential_leaves_the_sdk() {
   }
 
   // A name given at run time replaces the declared one: the match leaves out
-  // whichever name prepareAuth placed.
-  drive(*makeSdk(scenarios()[0], &sinks, Value::undef(), nullptr, vmap({{"name", Value("zzcred")}})),
-        cand, target, vmap(), sinks);
+  // whichever name prepareAuth placed. A set of several schemes takes no
+  // name.
+  if (sdktest::setSchemes(sdktest::setOf(vmap())).size() < 2) {
+    drive(*makeSdk(scenarios()[0], &sinks, Value::undef(), nullptr, vmap({{"name", Value("zzcred")}})),
+          cand, target, vmap(), sinks);
+  }
 
   // A credential mistyped as a map is rejected by validation, whose message
   // quotes the value it rejected; with and without a clean block.

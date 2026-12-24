@@ -964,8 +964,12 @@ ${capability}int main(void) {
   }
 
   // A name given at run time replaces the declared one: the match leaves
-  // out whichever name prepare_auth placed.
-  drive(make_sdk_with(SC_OK, NULL, NULL, cmap(1, "name", v_str("zzcred"))), op, NULL);
+  // out whichever name prepare_auth placed. A set of several schemes takes
+  // no name.
+  voxgig_list* chosen = ct_set_schemes(set_of(v_map()));
+  if (NULL == chosen || chosen->len < 2) {
+    drive(make_sdk_with(SC_OK, NULL, NULL, cmap(1, "name", v_str("zzcred"))), op, NULL);
+  }
 
   // A credential mistyped as a map is rejected by validation, whose message
   // quotes the value it rejected; with and without a clean block.

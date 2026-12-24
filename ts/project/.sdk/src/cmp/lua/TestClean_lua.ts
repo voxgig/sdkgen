@@ -1094,8 +1094,11 @@ describe("clean", function()
     end
 
     -- A name given at run time replaces the declared one: the match leaves
-    -- out whichever name prepare_auth placed.
-    drive(make_sdk(SCENARIOS[1], sinks, nil, nil, { name = "zzcred" }), target, {}, sinks)
+    -- out whichever name prepare_auth placed. A set of several schemes
+    -- takes no name.
+    if #((runner.set_of() or {}).scheme or {}) < 2 then
+      drive(make_sdk(SCENARIOS[1], sinks, nil, nil, { name = "zzcred" }), target, {}, sinks)
+    end
 
     -- A credential mistyped as a table is rejected by validation, whose
     -- message quotes the value it rejected.

@@ -868,10 +868,13 @@ ${candidateLines}
     }
 
     // A name given at run time replaces the declared one: the match leaves
-    // out whichever name prepareAuth placed.
-    _ = try ${Name}CleanTest.drive(
-      ${Name}CleanTest.makeSdk(${Name}CleanTest.scenarios[0], box, auth: vm(("name", .string("zzcred")))),
-      target, VMap(), box)
+    // out whichever name prepareAuth placed. A set of several schemes takes
+    // no name.
+    if setSchemes(SdkRunner.setOf()?.asMap).count < 2 {
+      _ = try ${Name}CleanTest.drive(
+        ${Name}CleanTest.makeSdk(${Name}CleanTest.scenarios[0], box, auth: vm(("name", .string("zzcred")))),
+        target, VMap(), box)
+    }
 
     // A credential mistyped as a map is refused by validation, whose message
     // quotes the value it refused; with and without a clean block.

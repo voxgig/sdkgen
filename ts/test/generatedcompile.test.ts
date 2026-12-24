@@ -11451,7 +11451,8 @@ main: kit: config: auth: { active: true, prefix: 'Bearer', in: 'header', name: '
     dir: '-only',
     unkeyed: true,
   },
-  // An API whose one set sends two keys: no run-time name applies to it.
+  // An API whose one set sends a key beside another: no run-time name
+  // applies to it.
   {
     name: 'pair',
     server: 'two keys sent together',

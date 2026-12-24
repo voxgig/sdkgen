@@ -1393,10 +1393,13 @@ public class CleanTest {
       }
 
       // A name given at run time replaces the declared one: the match leaves
-      // out whichever name prepareAuth placed.
-      Map<String, Object> renamed = makeOpts(SCENARIOS.get(0), sinks, null);
-      renamed.put("auth", jm("name", "zzcred"));
-      drive(construct(renamed), op, new LinkedHashMap<>(), sinks);
+      // out whichever name prepareAuth placed. A set of several schemes
+      // takes no name.
+      if (Option.setSchemes(RunnerSupport.setOf(null)).size() < 2) {
+        Map<String, Object> renamed = makeOpts(SCENARIOS.get(0), sinks, null);
+        renamed.put("auth", jm("name", "zzcred"));
+        drive(construct(renamed), op, new LinkedHashMap<>(), sinks);
+      }
 
       // No clean option at all: the schema defaults still apply.
       Map<String, Object> bareOpts = RunnerSupport.credential(CANARY_CREDENTIAL, CANARY_SECRET);
