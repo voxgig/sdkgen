@@ -738,8 +738,8 @@ let make ?(plugins : Defs.definition list = [])
       if f.f_active then begin
         let c = cc ctx in
         client := Some c;
-        (* prepare_auth and the hmac feature read what this feature holds,
-         * by record, without naming it. *)
+        (* The hmac feature reads what this feature holds, by record,
+         * without naming it. *)
         setp ctx.c_shared "secrets"
           (vfunc1 (fun id -> Str (credential (match id with Str one -> Some one | _ -> None))));
         let declared_auth = Sdk_option.config_option ctx (Sdk_option.entry "auth") in
