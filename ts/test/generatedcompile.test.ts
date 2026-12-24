@@ -3493,12 +3493,16 @@ int main(void) {
     const total = Number((tally as RegExpExecArray)[2])
     const annotation = (tally as RegExpExecArray)[4] || ''
 
+    // A set test skips, by name, where this SDK has no such set.
+    const setskips = (out.match(ZIG_SET_SKIP) || []).length
+    const skipped = Number(/(\d+) skipped/.exec(annotation)?.[1] ?? 0)
+
     ok(10 < total, 'zig: the secrets suite counted only ' + total +
       ' test(s) - it was trimmed, not run:\n' + tail(out))
-    strictEqual(passed, total,
+    strictEqual(passed + setskips, total,
       'zig: the secrets suite counted ' + total + ' test(s) but ' + passed +
       ' passed:\n' + failed.join('\n') + '\n' + tail(out))
-    ok(!/skipped/.test(annotation),
+    strictEqual(skipped, setskips,
       'zig: test(s) were SKIPPED (' + annotation + ') - the vault plugin ' +
       'group was not generated, so the plugin vocabulary went untested:\n' +
       tail(out))
@@ -5559,10 +5563,11 @@ const SET_MODELS: {
 
 // Why a set test of a secrets suite skips: this SDK has no such set.
 const SET_SKIP = /# SKIP (every set of this SDK holds one scheme|no set of this SDK [^\n]+)$/
+const ZIG_SET_SKIP = /^ {2}SKIP secrets: (every set of this SDK holds one scheme|no set of this SDK .+)$/gm
 
 // The targets whose clients choose a set. Each runs the keyless construction
 // steps of its credential-name lane, and the suite of its secrets lane.
-const SET_TARGETS = ['ts', 'js']
+const SET_TARGETS = ['ts', 'js', 'zig']
 
 describe('a client chooses, refuses and marks by the set of schemes it sends', () => {
 
@@ -10526,7 +10531,8 @@ const CREDNAME_LANES: CredNameLane[] = [
       {
         name: 'the keyless construction test',
         keyless: true,
-        cmd: () => zigTest('construction keyless', 'construction: refuses a value given where'),
+        cmd: () => zigTest('construction keyless', 'construction: refuses a value given where',
+          'construction sets'),
         ran: KEYLESS_SENT,
       },
     ],
@@ -11207,7 +11213,7 @@ main: kit: flow: BasicScanFlow: {
 const CLEAN_STREAMED = ['js', 'ts']
 
 // The targets whose sweep puts a canary in every other credential record.
-const CLEAN_RECORDS = ['js', 'ts']
+const CLEAN_RECORDS = ['js', 'ts', 'zig']
 const CLEAN_RECORDS_LINE = /clean: (\d+) other credential record\(s\) carried a canary[^\n]*/
 
 // Two of the three also template the server URL on a variable the spec

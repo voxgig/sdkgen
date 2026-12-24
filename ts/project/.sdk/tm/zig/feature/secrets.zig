@@ -128,6 +128,15 @@ const Exchange = struct {
     sameorigin: bool,
 };
 
+/// A record the chain is asked for: the option's id, the name asked, whether
+/// a scheme sends it, and what the chain resolved (null on a miss).
+const Named = struct {
+    id: []const u8,
+    name: []const u8,
+    sends: bool,
+    value: ?[]const u8 = null,
+};
+
 /// Everything the transport wrapper needs, heap-allocated once per feature
 /// so the wrapper's closure context and the feature share it.
 pub const State = struct {
@@ -136,19 +145,26 @@ pub const State = struct {
     /// the resolved options, READ-ONLY here - see the header note.
     rootctx: ?*Context = null,
 
-    /// What prepare_auth was generated from: the config declares auth only
-    /// where it places a credential, and the scheme the client sends decides
-    /// whether a credential is composed as Basic, and where it goes.
+    /// What prepare_auth places: the config declares auth only where it
+    /// places a credential, and the client's set gives each scheme's kind and
+    /// placement, with auth on or off. A bought token goes to the scheme that
+    /// buys one, else to the set's first that sends a credential.
     declared: bool = false,
-    basic: bool = false,
-    credin: []const u8 = "header",
+    set: Value = .{ .null = {} },
+    target: Value = .{ .null = {} },
+    lone: bool = true,
     credname: []const u8 = "Authorization",
 
-    /// The options the scheme's slots bind: the credential, and Basic's password.
-    credid: []const u8 = "",
-    passid: []const u8 = "",
+    /// The option the target's credential slot binds.
+    tokenid: ?[]const u8 = null,
+
+    /// Each record the chain is asked for, by its option's id, and what it
+    /// resolved.
+    names: std.ArrayList(Named) = .empty,
 
     secretname: []const u8 = "",
+    refreshname: []const u8 = "",
+    clientnames: [2][]const u8 = .{ CLIENT_ID, CLIENT_SECRET },
     cache: bool = true,
     exchange: ?Exchange = null,
 
@@ -216,6 +232,12 @@ pub const SecretsFeature = struct {
         return self.state.cred;
     }
 
+    /// What the chain resolved for a record, or the token held for the
+    /// target's credential; empty when none.
+    pub fn held(self: *SecretsFeature, id: []const u8) []const u8 {
+        return held_of(self.state, id) orelse "";
+    }
+
     /// The construction failure the gate is refusing on, if any.
     pub fn init_error(self: *SecretsFeature) ?[]const u8 {
         return self.state.initerr;
@@ -279,14 +301,20 @@ pub const SecretsFeature = struct {
         st.rootctx = ctx;
 
         st.declared = option.config_option(ctx, option.entry("auth")) == .object;
-        const scheme = option.scheme(ctx);
-        st.basic = std.mem.eql(u8, h.get_str(scheme, "kind") orelse "", "basic");
-        st.credid = option.slot_id(scheme, null) orelse st.credid;
-        if (st.basic) st.passid = option.slot_id(scheme, "pass") orelse st.passid;
-        const credin = h.get_str(h.getp(scheme, "auth"), "in") orelse "";
-        if (std.mem.eql(u8, credin, "query") or std.mem.eql(u8, credin, "cookie")) st.credin = credin;
-        const credname = str_of(option.config_option(ctx, option.entry("auth.name")));
+        st.set = option.declared_set(ctx);
+        const schemes = schemes_of(st.set);
+        var target: ?usize = null;
+        for (schemes, 0..) |each, i| {
+            if (null == target and std.mem.eql(u8, h.get_str(each, "feature") orelse "", self.name)) target = i;
+        }
+        for (schemes, 0..) |each, i| {
+            if (null == target and !std.mem.eql(u8, h.get_str(each, "kind") orelse "", "hmac")) target = i;
+        }
+        st.target = if (target) |i| schemes[i] else h.vnull();
+        st.lone = 1 == schemes.len;
+        const credname = h.get_str(h.getp(st.target, "auth"), "name") orelse "";
         if (0 != credname.len) st.credname = credname;
+        st.tokenid = option.slot_id(st.target, null);
 
         // Wrap the transport FIRST. The fail-closed gate needs the seam
         // whenever the feature is active - hooks cannot fail an operation
@@ -300,10 +328,17 @@ pub const SecretsFeature = struct {
         w.* = .{ .inner = util.fetcher, .state = st };
         util.fetcher = .{ .ctx = @ptrCast(w), .call = wrapCall };
 
-        // The chain is asked for the credential by the option the declared
-        // scheme binds, with auth on or off. An API with none names none.
+        // The chain is asked for each credential by its option's id, or for
+        // the one of a set of one scheme by the name the caller gives. An API
+        // with none names none.
         const named = sup.fopt_str(options, "name", "");
-        st.secretname = if (0 < named.len) named else option.slot_id(option.declared_scheme(ctx), null) orelse "";
+        st.secretname = if (st.tokenid) |id| name_of(st, named, st.target, id) else named;
+        // A refresh token is asked for by its record's id, else the credential's name.
+        const refreshid: ?[]const u8 = if (std.mem.eql(u8, h.get_str(st.target, "feature") orelse "", self.name))
+            h.get_str(h.getp(st.target, "slot"), "refresh")
+        else
+            null;
+        st.refreshname = if (refreshid) |id| (if (st.lone and 0 < named.len) named else id) else st.secretname;
         st.cache = sup.fopt_bool(options, "cache", true);
 
         const xopts = sup.fopt_map(options, "exchange");
@@ -330,48 +365,47 @@ pub const SecretsFeature = struct {
 
         const alloc = h.A();
 
-        // The explicit credential, when set, is the first store in the
-        // chain.
-        //
-        // WHICH option that is depends on the exchange. Without one, the
-        // secret being resolved IS the credential the transport sends, so
-        // the option the scheme binds is it. With one, the secret is a
-        // REFRESH token, or the client's own id and secret, and that option
-        // means the opposite thing - an access token the caller already
-        // holds - so the explicit seats belong to the exchange's options,
-        // and it is left alone to serve as the starting access token (see
-        // hold).
-        var seats: [2]sekreto.KeyValue = undefined;
-        var nseats: usize = 1;
-        if (st.exchange) |x| {
-            if (x.client) {
-                seats[0] = .{ .key = CLIENT_ID, .value = sup.fopt_str(xopts, "clientid", "") };
-                seats[1] = .{ .key = CLIENT_SECRET, .value = sup.fopt_str(xopts, "clientsecret", "") };
-                nseats = 2;
-            } else {
-                seats[0] = .{ .key = st.secretname, .value = sup.fopt_str(xopts, "refresh", "") };
-            }
-        } else {
-            seats[0] = .{ .key = st.secretname, .value = str_of(client_option(st, st.credid)) };
-        }
-
+        // What the caller set, when set, is the first store in the chain.
+        // A scheme that buys its token is asked for that token alone, and
+        // with the exchange on, the chain holds what buys it instead: the
+        // client's own id and secret, or a refresh token. The token option
+        // then means an access token the caller already holds, spent first
+        // (see hold).
         var specs: std.ArrayList(sekreto.ProviderSpec) = .empty;
         var seated: std.ArrayList(sekreto.KeyValue) = .empty;
+        const seats = Seats{ .st = st, .ctx = ctx, .seated = &seated };
 
-        for (seats[0..nseats]) |seat| {
-            if (0 == seat.value.len) continue;
-            // Every value this feature resolves or buys is a secret the SDK
-            // handles, and none arrives under an option key the intake
-            // registration saw.
-            util.clean_add(ctx, seat.value);
-            if (0 == seat.key.len) continue;
-            const keyed = sekreto.envkey(alloc, seat.key, "") catch
-                sekreto.Answer([]const u8){ .err = "secrets: out of memory" };
-            switch (keyed) {
-                .ok => |key| seated.append(alloc, .{ .key = key, .value = seat.value }) catch {},
-                .err => |message| {
-                    if (st.initerr == null) st.initerr = message;
-                },
+        for (schemes, 0..) |each, i| {
+            if (st.exchange != null and target == i) continue;
+            const own = option.slot_id(each, null);
+            if (std.mem.eql(u8, h.get_str(each, "feature") orelse "", self.name)) {
+                if (own) |id| seat_record(st, seats, named, each, id, true);
+                continue;
+            }
+            const slots = h.getp(each, "slot");
+            if (slots != .object) continue;
+            var it = slots.object.iterator();
+            while (it.next()) |kv| {
+                if (kv.value_ptr.* != .string) continue;
+                const id = kv.value_ptr.*.string;
+                seat_record(st, seats, named, each, id, if (own) |o| std.mem.eql(u8, o, id) else false);
+            }
+        }
+
+        // The exchange reads the records of the scheme it buys for, where the
+        // set has one, else the feature's own options.
+        const slot = buyer_slot(st);
+        if (st.exchange) |*x| {
+            if (x.client) {
+                const id = h.get_str(slot, "id");
+                const secret = h.get_str(slot, "secret");
+                st.clientnames = .{ id orelse CLIENT_ID, secret orelse CLIENT_SECRET };
+                seats.give(st.clientnames[0], if (id) |one| str_of(client_option(st, one)) else sup.fopt_str(xopts, "clientid", ""));
+                seats.give(st.clientnames[1], if (secret) |one| str_of(client_option(st, one)) else sup.fopt_str(xopts, "clientsecret", ""));
+                if (h.get_str(slot, "scope")) |scope| x.scope = str_of(client_option(st, scope));
+            } else {
+                const refresh = h.get_str(slot, "refresh");
+                seats.give(st.refreshname, if (refresh) |one| str_of(client_option(st, one)) else sup.fopt_str(xopts, "refresh", ""));
             }
         }
 
@@ -466,6 +500,76 @@ pub const SecretsFeature = struct {
         .dispatch = vdispatch,
     };
 };
+
+// ---- the set's records ---------------------------------------------------
+
+fn schemes_of(set: Value) []const Value {
+    const list = h.getp(set, "scheme");
+    return if (list == .array) list.array.data.items else &.{};
+}
+
+// The name the chain is asked for a record by: the caller's, for the
+// credential of a set of one scheme, else the record's id.
+fn name_of(st: *State, named: []const u8, scheme: Value, id: []const u8) []const u8 {
+    const own = option.slot_id(scheme, null) orelse return id;
+    return if (st.lone and 0 < named.len and std.mem.eql(u8, own, id)) named else id;
+}
+
+// The slots of the scheme the exchange buys for, where the set has one.
+fn buyer_slot(st: *State) Value {
+    if (!std.mem.eql(u8, h.get_str(st.target, "feature") orelse "", "secrets")) return h.vnull();
+    return h.getp(st.target, "slot");
+}
+
+fn held_of(st: *State, id: []const u8) ?[]const u8 {
+    if (st.tokenid) |token| {
+        if (std.mem.eql(u8, token, id)) return if (0 < st.cred.len) st.cred else null;
+    }
+    for (st.names.items) |n| {
+        if (std.mem.eql(u8, n.id, id)) return n.value;
+    }
+    return null;
+}
+
+// The values the caller set, seated in the chain's first store by the name
+// each is asked for. A value is a secret the SDK handles whatever its name,
+// and an empty name seats nothing.
+const Seats = struct {
+    st: *State,
+    ctx: *Context,
+    seated: *std.ArrayList(sekreto.KeyValue),
+
+    fn give(self: Seats, name: []const u8, value: []const u8) void {
+        if (0 == value.len) return;
+        self.ctx.util().clean_add(self.ctx, value);
+        if (0 == name.len) return;
+        const keyed = sekreto.envkey(h.A(), name, "") catch
+            sekreto.Answer([]const u8){ .err = "secrets: out of memory" };
+        switch (keyed) {
+            .ok => |key| {
+                for (self.seated.items) |*kv| {
+                    if (std.mem.eql(u8, kv.key, key)) {
+                        kv.value = value;
+                        return;
+                    }
+                }
+                self.seated.append(h.A(), .{ .key = key, .value = value }) catch {};
+            },
+            .err => |message| {
+                if (self.st.initerr == null) self.st.initerr = message;
+            },
+        }
+    }
+};
+
+fn seat_record(st: *State, seats: Seats, named: []const u8, scheme: Value, id: []const u8, sends: bool) void {
+    for (st.names.items) |n| {
+        if (std.mem.eql(u8, n.id, id)) return;
+    }
+    const name = name_of(st, named, scheme, id);
+    st.names.append(h.A(), .{ .id = id, .name = name, .sends = sends }) catch {};
+    seats.give(name, str_of(client_option(st, id)));
+}
 
 // ---- the environment -----------------------------------------------------
 
@@ -601,13 +705,18 @@ fn transport(st: *State, ctx: *Context, url: []const u8, fetchdef: Value, inner:
     try resolve(st, ctx);
     renew(st, ctx);
 
-    // Place the resolved credential on THIS request. What prepare_auth
-    // placed came from the credential option; the chain-resolved value lives in
-    // feature state instead, so the wrapper places it here - same
+    // Place each resolved credential of the set on THIS request. What
+    // prepare_auth placed came from the options; the chain-resolved values
+    // live in feature state instead, so the wrapper places them here - same
     // construction, same suppression rules - and the shared options map
-    // stays untouched. A MISS leaves whatever prepare_auth built, which is
-    // nothing.
-    const sent = if (0 != st.cred.len) reauth(st, url, fetchdef, st.cred) else url;
+    // stays untouched. A MISS leaves whatever prepare_auth built.
+    var sent = url;
+    for (schemes_of(st.set)) |scheme| {
+        if (std.mem.eql(u8, h.get_str(scheme, "kind") orelse "", "hmac")) continue;
+        const id = option.slot_id(scheme, null) orelse continue;
+        const value = held_of(st, id) orelse continue;
+        if (0 < value.len) sent = reauth(st, scheme, sent, fetchdef, value);
+    }
 
     if (st.exchange == null) return inner.invoke(ctx, sent, fetchdef);
 
@@ -642,15 +751,15 @@ fn resolve_once(st: *State, ctx: *Context) E!void {
     const s = st.sek orelse return;
     if (!auth_on(st)) return;
 
+    for (st.names.items) |*n| n.value = try lookup(st, ctx, s, n.name);
+
     if (st.exchange) |x| {
         if (x.client) {
-            st.clientid = (try lookup(st, ctx, s, CLIENT_ID)) orelse "";
-            st.clientsecret = (try lookup(st, ctx, s, CLIENT_SECRET)) orelse "";
+            st.clientid = (try lookup(st, ctx, s, st.clientnames[0])) orelse "";
+            st.clientsecret = (try lookup(st, ctx, s, st.clientnames[1])) orelse "";
             return hold(st, ctx);
         }
     }
-
-    const value = try lookup(st, ctx, s, st.secretname);
 
     if (st.exchange == null) {
         // An UNCACHED miss after an earlier hit is a revocation: the chain
@@ -659,7 +768,12 @@ fn resolve_once(st: *State, ctx: *Context) E!void {
         // never lost here - it seats FIRST in the chain as a memory
         // provider, so the chain HITS while one is set and the miss branch
         // is unreachable.)
-        st.cred = value orelse "";
+        st.cred = "";
+        if (st.tokenid) |token| {
+            for (st.names.items) |n| {
+                if (std.mem.eql(u8, n.id, token)) st.cred = n.value orelse "";
+            }
+        }
         return;
     }
 
@@ -667,7 +781,11 @@ fn resolve_once(st: *State, ctx: *Context) E!void {
     // every later purchase. A miss is not fatal here - an explicit credential
     // may already hold a usable access token, and the API is what gets to
     // say whether it does.
-    st.refresh = value orelse "";
+    var found = try lookup(st, ctx, s, st.refreshname);
+    if (found == null and 0 < st.secretname.len and !std.mem.eql(u8, st.secretname, st.refreshname)) {
+        found = try lookup(st, ctx, s, st.secretname);
+    }
+    st.refresh = found orelse "";
 
     return hold(st, ctx);
 }
@@ -699,7 +817,7 @@ fn hold(st: *State, ctx: *Context) E!void {
     if (0 == st.cred.len) {
         // A starting access token supplied as the OPTION: read from the
         // frozen option table (no feature ever writes it).
-        st.cred = str_of(client_option(st, st.credid));
+        if (st.tokenid) |token| st.cred = str_of(client_option(st, token));
     }
     if (0 != st.cred.len) {
         // A starting access token was supplied. Spend it: if it is stale
@@ -767,7 +885,7 @@ fn with_refresh(st: *State, ctx: *Context, url: []const u8, fetchdef: Value, inn
                 return res;
             };
 
-        sent = reauth(st, sent, fetchdef, token);
+        sent = reauth(st, st.target, sent, fetchdef, token);
         attempt += 1;
     }
 }
@@ -796,9 +914,12 @@ fn auth_on(st: *State) bool {
     return st.declared and !h.veq(client_option(st, "auth.active"), h.vbool(false));
 }
 
-// Under Basic the token is the user half: prepare_auth's pair.
-fn pair(st: *State, token: []const u8) []const u8 {
-    const secret = str_of(client_option(st, st.passid));
+// Under Basic the token is the user half: prepare_auth's pair, with the
+// password as the chain resolved it, else as the caller set it.
+fn pair(st: *State, scheme: Value, token: []const u8) []const u8 {
+    const passid = option.slot_id(scheme, "pass");
+    const resolved = if (passid) |id| held_of(st, id) orelse "" else "";
+    const secret = if (0 < resolved.len) resolved else if (passid) |id| str_of(client_option(st, id)) else "";
     const text = std.fmt.allocPrint(h.A(), "{s}:{s}", .{ token, secret }) catch return token;
     const enc = std.base64.standard.Encoder;
     const buf = h.A().alloc(u8, enc.calcSize(text.len)) catch return token;
@@ -807,23 +928,29 @@ fn pair(st: *State, token: []const u8) []const u8 {
     return out;
 }
 
-// Place the credential where prepare_auth places it for the declared scheme:
-// a header, the query of the URL sent, or the cookie. Answers the URL to send.
-fn reauth(st: *State, url: []const u8, fetchdef: Value, token: []const u8) []const u8 {
-    if (std.mem.eql(u8, st.credin, "header")) {
-        reheader(st, fetchdef, token);
-        return url;
-    }
-
-    const name: []const u8 = switch (client_option(st, "auth.name")) {
-        .string => |s| if (0 == s.len) st.credname else s,
+// Place a scheme's credential where prepare_auth places it: a header, the
+// query of the URL sent, or the cookie. The caller's auth.name and
+// auth.prefix apply to a set of one scheme alone. Answers the URL to send.
+fn reauth(st: *State, scheme: Value, url: []const u8, fetchdef: Value, token: []const u8) []const u8 {
+    const auth = h.getp(scheme, "auth");
+    const in = h.get_str(auth, "in") orelse "";
+    const where: []const u8 = if (std.mem.eql(u8, in, "query") or std.mem.eql(u8, in, "cookie")) in else "header";
+    const declared: []const u8 = switch (h.getp(auth, "name")) {
+        .string => |n| if (0 < n.len) n else st.credname,
         else => st.credname,
     };
+    const asked: []const u8 = if (st.lone) str_of(client_option(st, "auth.name")) else "";
+    const name = if (0 < asked.len) asked else declared;
+
+    if (std.mem.eql(u8, where, "header")) {
+        reheader(st, scheme, fetchdef, name, token);
+        return url;
+    }
 
     // Suppressed auth removes it, as it removes a header.
     const value: ?[]const u8 = if (auth_on(st)) token else null;
 
-    if (std.mem.eql(u8, st.credin, "query")) return requery(url, name, value);
+    if (std.mem.eql(u8, where, "query")) return requery(url, name, value);
 
     const headers = h.getp(fetchdef, "headers");
     if (headers == .object) recookie(headers, name, value);
@@ -873,15 +1000,12 @@ fn recookie(headers: Value, name: []const u8, token: ?[]const u8) void {
     h.setp(headers, "cookie", h.vstr(std.mem.join(h.A(), "; ", kept.items) catch return));
 }
 
-fn reheader(st: *State, fetchdef: Value, token: []const u8) void {
+fn reheader(st: *State, scheme: Value, fetchdef: Value, given: []const u8, token: []const u8) void {
     const headers = h.getp(fetchdef, "headers");
     if (headers != .object) return;
 
-    // The header prepare_auth writes: auth.name, lower-cased.
-    const name: []const u8 = switch (client_option(st, "auth.name")) {
-        .string => |s| if (s.len == 0) HEADER_AUTH else std.ascii.allocLowerString(h.A(), s) catch HEADER_AUTH,
-        else => HEADER_AUTH,
-    };
+    // The header prepare_auth writes, lower-cased.
+    const name = std.ascii.allocLowerString(h.A(), given) catch HEADER_AUTH;
 
     // Suppressed auth means NO header, the same answer prepare_auth gives.
     if (!auth_on(st)) {
@@ -889,9 +1013,12 @@ fn reheader(st: *State, fetchdef: Value, token: []const u8) void {
         return;
     }
 
-    const value = if (st.basic) pair(st, token) else token;
+    const value = if (std.mem.eql(u8, h.get_str(scheme, "kind") orelse "", "basic")) pair(st, scheme, token) else token;
 
-    const prefix = str_of(client_option(st, "auth.prefix"));
+    const prefix: []const u8 = if (st.lone)
+        str_of(client_option(st, "auth.prefix"))
+    else
+        h.get_str(h.getp(scheme, "auth"), "prefix") orelse "";
 
     // Empty prefix (a raw apiKey credential) must not add a leading space.
     if (0 == prefix.len) {
@@ -927,25 +1054,33 @@ fn buy(st: *State, ctx: *Context) E![]const u8 {
         return token;
     }
 
+    // Each named by the option the caller sets it with.
+    const slot = buyer_slot(st);
     if (x.client) {
         const held = [_][3][]const u8{
-            .{ st.clientid, CLIENT_ID, "exchange.clientid" },
-            .{ st.clientsecret, CLIENT_SECRET, "exchange.clientsecret" },
+            .{ st.clientid, st.clientnames[0], record_path(h.get_str(slot, "id"), "exchange.clientid") },
+            .{ st.clientsecret, st.clientnames[1], record_path(h.get_str(slot, "secret"), "exchange.clientsecret") },
         };
         for (held) |one| {
             if (0 == one[0].len) {
                 return ctx.fail(ERRCODE, std.fmt.allocPrint(
                     h.A(),
                     "secrets: no client credentials: the provider chain has no '{s}', and {s} is unset",
-                    .{ one[1], option.feature_path("secrets", one[2]) },
+                    .{ one[1], one[2] },
                 ) catch "secrets: no client credentials");
             }
         }
     } else if (0 == st.refresh.len) {
+        const also = 0 < st.secretname.len and !std.mem.eql(u8, st.secretname, st.refreshname);
         return ctx.fail(ERRCODE, std.fmt.allocPrint(
             h.A(),
-            "secrets: no refresh token: the provider chain has no '{s}', and {s} is unset",
-            .{ st.secretname, option.feature_path("secrets", "exchange.refresh") },
+            "secrets: no refresh token: the provider chain has no '{s}{s}{s}', and {s} is unset",
+            .{
+                st.refreshname,
+                if (also) "' or '" else "",
+                if (also) st.secretname else "",
+                record_path(h.get_str(slot, "refresh"), "exchange.refresh"),
+            },
         ) catch "secrets: no refresh token");
     }
 
@@ -1006,6 +1141,14 @@ fn buy(st: *State, ctx: *Context) E![]const u8 {
 
     st.cred = token;
     return token;
+}
+
+// Where the caller sets a record: its option's path, else the feature's own.
+fn record_path(id: ?[]const u8, key: []const u8) []const u8 {
+    if (id) |one| {
+        if (option.entry(one)) |e| return e.path;
+    }
+    return option.feature_path("secrets", key);
 }
 
 // RFC 6749 §2.3.1: each half form-encoded before the pair is joined.

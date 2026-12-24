@@ -45,56 +45,98 @@ pub fn auth_off() Value {
 
 /// Whether the options set a credential any scheme of the API binds.
 pub fn credentialed(opts: Value) bool {
-    const schemes = h.getp(sdk.make_config(), "schemes");
-    if (schemes != .array) return false;
-    for (schemes.array.data.items) |s| {
-        const slots = h.getp(s, "slot");
-        if (slots != .object) continue;
-        var it = slots.object.iterator();
-        while (it.next()) |kv| {
-            if (kv.value_ptr.* != .string) continue;
-            const set = sdk.option.walk(opts, id_home(kv.value_ptr.string));
-            if (set == .string and 0 < set.string.len) return true;
-        }
+    for (every_slot()) |id| {
+        const set = sdk.option.walk(opts, id_home(id));
+        if (set == .string and 0 < set.string.len) return true;
     }
     return false;
 }
 
-/// The scheme a client of these options sends its credential by, were its
-/// auth on: the one they choose, else the API's primary; null where the API
-/// declares none.
-pub fn scheme_of(opts: Value) Value {
-    const scope = h.omap();
-    if (opts == .object) {
-        for ([_][]const u8{ "auth", "server", "base" }) |key| {
-            if (opts.object.get(key)) |val| h.setp(scope, key, h.clone(val));
+/// The API's sets of schemes, none where it declares no auth.
+pub fn sets() []const Value {
+    const list = h.getp(sdk.make_config(), "sets");
+    return if (list == .array) list.array.data.items else &.{};
+}
+
+pub fn schemes_of(set: Value) []const Value {
+    const list = h.getp(set, "scheme");
+    return if (list == .array) list.array.data.items else &.{};
+}
+
+// Each option a slot of a scheme of the API binds, once.
+fn every_slot() []const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    const schemes = h.getp(sdk.make_config(), "schemes");
+    var lists: std.ArrayList([]const Value) = .empty;
+    if (schemes == .array) lists.append(h.A(), schemes.array.data.items) catch {};
+    for (sets()) |set| lists.append(h.A(), schemes_of(set)) catch {};
+    for (lists.items) |list| {
+        for (list) |scheme| {
+            const slots = h.getp(scheme, "slot");
+            if (slots != .object) continue;
+            var it = slots.object.iterator();
+            while (it.next()) |kv| {
+                if (kv.value_ptr.* == .string and !among(kv.value_ptr.string, out.items)) {
+                    out.append(h.A(), kv.value_ptr.string) catch {};
+                }
+            }
         }
     }
-    const auth = h.getp(scope, "auth");
-    if (auth == .object) h.del_prop(auth, h.vstr("active"));
-    return sdk.option.scheme(sdk.test_sdk(vnull(), at_path(scope)).get_root_ctx());
+    return out.items;
+}
+
+/// The set a client of these options sends, were its auth on: the one they
+/// name, else their server's, else the first whose every credential they set,
+/// else the first; null where the API declares none. Unlike the ts helper it
+/// ignores auth.active, which the cases here check themselves.
+pub fn set_of(opts: Value) Value {
+    const scope = h.omap();
+    var ids: std.ArrayList([]const u8) = .empty;
+    ids.appendSlice(h.A(), &.{ "auth.scheme", "server.name", "base" }) catch {};
+    for (every_slot()) |id| ids.append(h.A(), id) catch {};
+    for (ids.items) |id| {
+        const at = id_home(id);
+        if (sdk.option.lookup(opts, at)) |val| place(scope, at, h.clone(val), false);
+    }
+    const chosen = sdk.option.declared_set(sdk.test_sdk(vnull(), at_path(scope)).get_root_ctx());
+    for (sets()) |set| {
+        if (h.veq(h.getp(set, "name"), h.getp(chosen, "name"))) return set;
+    }
+    return vnull();
+}
+
+/// The scheme of the set a client of these options sends, where that set
+/// holds one, as the config's schemes list it; null otherwise.
+pub fn scheme_of(opts: Value) Value {
+    const members = schemes_of(set_of(opts));
+    if (1 != members.len) return vnull();
+    const schemes = h.getp(sdk.make_config(), "schemes");
+    if (schemes == .array) {
+        for (schemes.array.data.items) |s| {
+            if (h.veq(h.getp(s, "name"), h.getp(members[0], "name"))) return s;
+        }
+    }
+    return members[0];
 }
 
 pub fn kind_of(scheme: Value) []const u8 {
     return h.get_str(scheme, "kind") orelse "";
 }
 
-/// These options with `key` at the option the first slot of their scheme
-/// binds, and `pass` at a Basic password's or a signing secret's.
+/// These options with `key` at the first option of the set they send and
+/// `pass` at the second: a Basic password, a signing secret, or a second key.
 pub fn bound(opts: Value, key: ?[]const u8, pass: ?[]const u8) Value {
     const out = h.omap();
     if (opts == .object) {
         var it = opts.object.iterator();
         while (it.next()) |kv| h.setp(out, kv.key_ptr.*, kv.value_ptr.*);
     }
-    const scheme = scheme_of(out);
+    const ids = set_ids(set_of(out));
     if (key) |k| {
-        if (sdk.option.slot_id(scheme, null)) |id| sdk.option.place(out, id_home(id), h.vstr(k));
+        if (0 < ids.len) sdk.option.place(out, id_home(ids[0]), h.vstr(k));
     }
     if (pass) |p| {
-        if (sdk.option.slot_id(scheme, "pass") orelse sdk.option.slot_id(scheme, "secret")) |id| {
-            sdk.option.place(out, id_home(id), h.vstr(p));
-        }
+        if (1 < ids.len) sdk.option.place(out, id_home(ids[1]), h.vstr(p));
     }
     return out;
 }
@@ -301,6 +343,24 @@ pub fn slot_ids(scheme: Value) []const []const u8 {
     return out.items;
 }
 
+/// A set's options, scheme by scheme; of a scheme that buys its token, the token.
+pub fn set_ids(set: Value) []const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    for (schemes_of(set)) |scheme| {
+        const kind = kind_of(scheme);
+        const buys = std.mem.eql(u8, kind, "client") or std.mem.eql(u8, kind, "refresh");
+        const token = h.getp(h.getp(scheme, "slot"), "token");
+        const each: []const []const u8 = if (buys)
+            (if (token == .string) h.A().dupe([]const u8, &.{token.string}) catch &.{} else &.{})
+        else
+            slot_ids(scheme);
+        for (each) |id| {
+            if (!among(id, out.items)) out.append(h.A(), id) catch {};
+        }
+    }
+    return out.items;
+}
+
 const Entry = sdk.option.OptionEntry;
 
 const Names = struct {
@@ -331,7 +391,9 @@ fn option_names() *const Names {
     const a = h.A();
     var table: Names = .{};
     const schemes = h.getp(sdk.make_config(), "schemes");
-    const bound_ids: []const []const u8 = if (schemes == .array and 0 < schemes.array.data.items.len)
+    const bound_ids: []const []const u8 = if (0 < sets().len)
+        set_ids(sets()[0])
+    else if (schemes == .array and 0 < schemes.array.data.items.len)
         slot_ids(schemes.array.data.items[0])
     else
         &.{};
@@ -582,10 +644,13 @@ fn below(path: []const u8, at: []const u8) bool {
 
 // ---- feature presence guard (mirrors rust fh_present) -------------------
 
-// Whether a client of these options would sign: its scheme is one the hmac
-// feature signs with.
+// Whether a client of these options would sign: its set holds a scheme the
+// hmac feature signs with.
 pub fn signs(opts: Value) bool {
-    return std.mem.eql(u8, kind_of(scheme_of(opts)), "hmac");
+    for (schemes_of(set_of(opts))) |scheme| {
+        if (std.mem.eql(u8, kind_of(scheme), "hmac")) return true;
+    }
+    return false;
 }
 
 // Why a test of where the credential goes skips: no scheme places one where
@@ -608,22 +673,52 @@ pub fn keyed(opts: Value) ?Value {
     return keyed_by(opts, PLACING);
 }
 
-/// A test of where the credential goes needs a scheme of one of `kinds`:
-/// options whose client would use another are pinned to the first such scheme
-/// placing it where the primary does, each credential at the option of its
-/// slot; null where there is none.
+// Whether one of these options holds a value.
+fn holds_any(opts: Value, ids: []const []const u8) bool {
+    for (ids) |id| {
+        const v = sdk.option.walk(opts, id_home(id));
+        if (v != .null) return true;
+    }
+    return false;
+}
+
+/// A test of where the credential goes needs a scheme of one of `kinds`, sent
+/// alone. Where the options give no credential of the client's set, the first
+/// scheme of one of `kinds` whose credential they do give is the one they
+/// mean. Options whose client would use another scheme are pinned to the
+/// first such scheme placing it where the primary does, each credential at
+/// the option of the same slot; null where there is none.
 pub fn keyed_by(opts: Value, kinds: []const []const u8) ?Value {
     const given = if (opts == .object) h.clone(opts) else h.omap();
     const off = sdk.option.walk(given, id_home("auth.active"));
-    const chosen = if (off == .bool and !off.bool) vnull() else scheme_of(given);
-    if (chosen != .object or among(kind_of(chosen), kinds)) return given;
+    const set = if (off == .bool and !off.bool) vnull() else set_of(given);
+    if (set != .object) return given;
+    const chosen = scheme_of(given);
+    const own = if (chosen == .object) slot_ids(chosen) else set_ids(set);
+    var meant: Value = vnull();
+    if (!holds_any(given, own)) {
+        find: for (sets()) |each| {
+            for (schemes_of(each)) |s| {
+                if (among(kind_of(s), kinds) and holds_any(given, slot_ids(s))) {
+                    meant = s;
+                    break :find;
+                }
+            }
+        }
+    }
+    if (chosen == .object and among(kind_of(chosen), kinds) and meant != .object) return given;
     const schemes = h.getp(sdk.make_config(), "schemes");
     if (schemes != .array or 0 == schemes.array.data.items.len) return null;
+    var alone: std.ArrayList([]const u8) = .empty;
+    for (sets()) |each| {
+        const members = schemes_of(each);
+        if (1 == members.len) alone.append(h.A(), h.get_str(members[0], "name") orelse "") catch {};
+    }
     const primary = placement(h.getp(schemes.array.data.items[0], "auth"));
     for (schemes.array.data.items) |s| {
-        if (!among(kind_of(s), kinds)) continue;
+        if (!among(kind_of(s), kinds) or !among(h.get_str(s, "name") orelse "", alone.items)) continue;
         if (!std.mem.eql(u8, placement(h.getp(s, "auth")), primary)) continue;
-        const from = slot_ids(chosen);
+        const from = if (meant == .object) slot_ids(meant) else own;
         const to = slot_ids(s);
         var values: std.ArrayList(?Value) = .empty;
         for (from) |id| values.append(h.A(), take(given, id_home(id))) catch {};
