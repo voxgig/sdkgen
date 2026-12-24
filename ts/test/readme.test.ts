@@ -38,6 +38,12 @@ function shippedOptions(): any {
   return JSON.parse(JSON.stringify(_option))
 }
 
+const HMAC = {
+  header: 'authorization', value: 'Hmac id="{id}", response="{signature}"', sign: '{method} {path}',
+  digest: 'sha256', key: 'utf8', output: 'hex', body: { digest: 'sha256', output: 'hex' },
+  nonce: { bytes: 32, output: 'hex' }, time: 'unix', path: 'path',
+}
+
 function makeModel(config?: any, features: any = {}, info?: any) {
   return applyFacts({
     name: 'demo',
@@ -284,11 +290,7 @@ describe('ReadmeErrors', () => {
   // The hmac feature writes the signature after the auth step, so a request
   // under a scheme that signs is never marked.
   test('a scheme that signs gets no ending, and only auth switched off gets one where the primary signs', async () => {
-    const hmac = {
-      header: 'authorization', value: 'Hmac id="{id}", response="{signature}"', sign: '{method} {path}',
-      digest: 'sha256', key: 'utf8', output: 'hex', body: { digest: 'sha256', output: 'hex' },
-      nonce: { bytes: 32, output: 'hex' }, time: 'unix', path: 'path',
-    }
+    const hmac = HMAC
     const key = { scheme: 'apiKey', type: 'apiKey', in: 'header', name: 'X-Api-Key' }
     const signs = makeModel({ auth: { active: true } }, {}, { security: { scheme: 'hmac', type: 'hmac', hmac } })
     deepStrictEqual(signs.main.kit.fact.auth.needs, ['key.id', 'key.secret'], 'the signing scheme takes both options')
@@ -397,6 +399,17 @@ scheme's own header name.
       const either = await render(ReadmeErrors, lang, makeModel(required, both))
       ok(either.includes('option unset is refused unless its `secrets` or `station` feature\nis active'),
         lang + ': ' + either)
+      const signs = (features: any) => render(ReadmeErrors, lang,
+        makeModel({ auth: { active: true } }, features, { security: { scheme: 'hmac', type: 'hmac', hmac: HMAC } }))
+      for (const [label, features, says] of [
+        ['station', feature('station'), 'Nor does a client whose `station` feature is active.\n'],
+        ['both', both, 'Nor does a client whose `secrets` or `station` feature is active.\n'],
+        ['secrets', feature('secrets'), 'Nor does a client whose `secrets` feature is active, since the feature\nplaces'],
+      ] as [string, any, string][]) {
+        const out = await signs(features)
+        ok(out.includes(says), lang + ', signing, ' + label + ': ' + out)
+        strictEqual(out.includes('places its credential'), 'secrets' === label, lang + ', signing, ' + label)
+      }
     }
   })
 
@@ -541,10 +554,7 @@ describe('ReadmeStation', () => {
 
   // A signing scheme's key is the SDK's: station resolves no secret for it.
   test('under a signing scheme the README keeps the key with the SDK', async () => {
-    const hmac = { security: { scheme: 'hmac', type: 'hmac', hmac: {
-      header: 'authorization', value: 'Hmac id="{id}", response="{signature}"', sign: '{method} {path}',
-      digest: 'sha256', key: 'utf8', output: 'hex', body: { digest: 'sha256', output: 'hex' },
-      nonce: { bytes: 32, output: 'hex' }, time: 'unix', path: 'path' } } }
+    const hmac = { security: { scheme: 'hmac', type: 'hmac', hmac: HMAC } }
     for (const [name, options] of [['ts', 'options()'], ['go', 'Options()']]) {
       const out = flat(await stationOver({ auth: { active: true } }, name, hmac))
       ok(out.includes('### The signing key stays with the SDK'), name + ': ' + out)

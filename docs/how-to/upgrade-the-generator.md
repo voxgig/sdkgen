@@ -5545,11 +5545,14 @@ of the configuration is now declared as a record of `any`.
 ## Upgrade to 5.2.0
 
 An active `station` feature exempts a client as an active `secrets`
-feature does, since both place the credential after the auth step: a
-project that requires its credential makes the client without it, and the
-message of a `401` or `403` to its call ends at the status. That holds
-where a caller's `extend` supplies the feature, as station's `adopt()`
-does. In an SDK that carries the feature, the README says which ways of
+feature does: a project that requires its credential makes the client
+without it, and the message of a `401` or `403` to its call ends at the
+status. That holds where a caller's `extend` supplies the feature, as
+station's `adopt()` does. Station places the credential after the auth
+step, except under a scheme that signs, where it places nothing and the
+`hmac` feature refuses a call while the key is unset.
+
+In an SDK that carries the feature, the README says which ways of
 building the client keep the key out of its options, names
 `<instance>.secret` beside `<instance>.apikey` under HTTP Basic, and under
 a scheme that signs says the signing key stays with the SDK. Where the

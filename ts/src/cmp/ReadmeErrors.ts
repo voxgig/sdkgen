@@ -57,7 +57,10 @@ function unauthenticated(kit: any, placers: string[]): string {
   const signed = schemes.some((s) => s.primary && 'hmac' === s.kind)
   const required = 0 < (auth.credential as string[]).length
   const features = placers.map((name) => '`' + name + '`').join(' or ')
-  const placed = 0 === placers.length ? '' : 1 === placers.length ? `
+  // Station places nothing under a primary scheme that signs: the hmac feature does.
+  const unplaced = signed && placers.includes('station')
+  const placed = 0 === placers.length ? '' : unplaced ? `
+Nor does a client whose ${features} feature is active.` : 1 === placers.length ? `
 Nor does a client whose ${features} feature is active, since the feature
 places its credential after the step that decides the ending.` : `
 Nor does a client whose ${features} feature is active,
