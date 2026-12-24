@@ -1231,6 +1231,77 @@ class ConstructionTest extends TestCase
             . " set(s) of several schemes\n");
     }
 
+    // What one request carries under a scheme, where that scheme places it.
+    private static function carried(array $wire, array $scheme): ?string
+    {
+        $where = $scheme['auth']['in'] ?? 'header';
+        $name = (string)($scheme['auth']['name'] ?? 'Authorization');
+        $found = [];
+        if ('query' === $where) {
+            $query = (string)parse_url((string)($wire['url'] ?? ''), PHP_URL_QUERY);
+            foreach ('' === $query ? [] : explode('&', $query) as $pair) {
+                [$key, $val] = array_pad(explode('=', $pair, 2), 2, '');
+                if ($name === rawurldecode($key)) {
+                    $found[] = rawurldecode($val);
+                }
+            }
+        } elseif ('cookie' === $where) {
+            foreach (explode(';', (string)($wire['headers']['cookie'] ?? '')) as $piece) {
+                [$key, $val] = array_pad(explode('=', trim($piece), 2), 2, '');
+                if ($name === $key) {
+                    $found[] = $val;
+                }
+            }
+        } elseif (isset($wire['headers'][strtolower($name)])) {
+            $found[] = (string)$wire['headers'][strtolower($name)];
+        }
+        return [] === $found ? null : implode(', ', $found);
+    }
+
+    private static function formed(array $scheme, string $value): string
+    {
+        $prefix = 'header' === ($scheme['auth']['in'] ?? 'header') && is_string($scheme['auth']['prefix'] ?? null)
+            ? $scheme['auth']['prefix'] : '';
+        return '' === $prefix ? $value : $prefix . ' ' . $value;
+    }
+
+    // With no feature placing it, each scheme of a set of several sends its own
+    // options where the API declares it, whether the set is named or chosen by
+    // its values.
+    public function test_construction_a_set_of_several_schemes_places_each_credential_where_its_scheme_declares_it(): void
+    {
+        $several = array_values(array_filter(self::sets(), fn ($s) => 1 < count($s['scheme'] ?? [])
+            && [] === array_diff(array_column($s['scheme'], 'kind'), ['apikey', 'bearer', 'basic'])));
+        if ([] === $several) {
+            $this->markTestSkipped('this SDK declares no set of several schemes that each place a credential');
+        }
+        $count = 0;
+        foreach ($several as $set) {
+            $own = array_map(fn ($i) => ['ZZSET' . $i . 'A', 'ZZSET' . $i . 'B'], array_keys($set['scheme']));
+            $keys = [];
+            foreach ($set['scheme'] as $i => $scheme) {
+                $keys = array_merge($keys,
+                    Runner::credential($own[$i][0], 'basic' === $scheme['kind'] ? $own[$i][1] : null, $scheme));
+            }
+            $ways = [array_merge($keys, ['auth' => ['scheme' => $set['name']]])];
+            if ($set['name'] === self::chosen($keys)) {
+                $ways[] = $keys;
+            }
+            foreach ($ways as $options) {
+                $wire = json_decode($this->sent(self::quietly($options)), true);
+                foreach ($set['scheme'] as $i => $scheme) {
+                    $value = 'basic' === $scheme['kind']
+                        ? base64_encode($own[$i][0] . ':' . $own[$i][1]) : $own[$i][0];
+                    $this->assertSame(self::formed($scheme, $value), self::carried($wire, $scheme),
+                        $set['name'] . ': ' . $scheme['name'] . ': ' . json_encode($wire, JSON_UNESCAPED_SLASHES));
+                    $count++;
+                }
+            }
+        }
+        fwrite(STDERR, 'sets: placed ' . $count . ' credential(s) of ' . count($several)
+            . " set(s) of several schemes, each where its scheme declares it\n");
+    }
+
     // A set whose scheme needs a feature that is off, the signer or the secrets
     // feature that buys a token the caller does not hold, constructs where the
     // project does not require its credential, and an unauthorized answer names it.
