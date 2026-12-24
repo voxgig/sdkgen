@@ -19,7 +19,7 @@ import KOTLINPACKAGE.feature.secrets.sekreto.ProviderSpec
 import KOTLINPACKAGE.feature.secrets.sekreto.Refuse
 import KOTLINPACKAGE.feature.secrets.sekreto.Sekreto
 import KOTLINPACKAGE.feature.secrets.sekreto.SekretoError
-import KOTLINPACKAGE.feature.secrets.sekreto.envkey
+import KOTLINPACKAGE.feature.secrets.sekreto.checkname
 import KOTLINPACKAGE.feature.secrets.sekreto.specof
 import KOTLINPACKAGE.feature.secrets.sekreto.Json as SekJson
 import KOTLINPACKAGE.utility.cookieKeep
@@ -38,7 +38,7 @@ import KOTLINPACKAGE.utility.struct.Struct
 // credential given in code. This feature makes it ONE SOURCE among several
 // rather than the only one: when active, the credential is resolved through a
 // sekreto chain in which the explicit option (when set) is the FIRST
-// provider - a `memory` store named `options` - so an explicit value always
+// provider - one named `options` - so an explicit value always
 // wins, by sekreto's own first-hit rule rather than by special-case logic.
 // When the option is unset, the remaining providers (env, dotenv, a vault)
 // are asked in order, and moving a credential from code to a vault becomes
@@ -130,6 +130,14 @@ private fun recookie(headers: MutableMap<String, Any?>, name: String, token: Str
   } else {
     headers["cookie"] = kept.joinToString("; ")
   }
+}
+
+// The credentials given in code, each under its record's own name: a store
+// keyed as the environment would meet two records whose names differ in `.` and `_`.
+private class SecretsGiven(private val given: Map<String, String>) : Provider {
+  override fun lookup(name: String): String? = given[name]
+
+  override fun describe(): String = "options"
 }
 
 @Suppress("UNCHECKED_CAST")
@@ -328,7 +336,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
         return
       }
       try {
-        seated[envkey(seat)] = explicit
+        seated[checkname(seat)] = explicit
       } catch (err: RuntimeException) {
         this.initerr = this.initerr ?: err
       }
@@ -372,7 +380,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     }
 
     if (seated.isNotEmpty()) {
-      providers.add(ProviderSpec(kind = "memory", name = "options", values = seated))
+      providers.add(SecretsGiven(seated))
     }
 
     for (p in (FeatureOptions.foptList(options, "providers") ?: mutableListOf())) {
@@ -545,7 +553,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
         this.clientid = foundid
         this.clientsecret = foundsecret
       }
-      return hold()
+      return hold() && hit
     }
 
     if (null == this.exchange) {
@@ -553,7 +561,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
         // An UNCACHED miss after an earlier hit is a revocation: the chain
         // now says no provider has the secret, so the resolved value must
         // not keep going out on the wire. (An explicit credential OPTION is
-        // never lost here - it seats FIRST in the chain as a memory
+        // never lost here - it seats FIRST in the chain as the `options`
         // provider, so the chain HITS while one is set.)
         this.cred = this.tokenid?.let { this.held[it] } ?: ""
       }
@@ -572,7 +580,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     register(refresh)
     this.refresh = refresh ?: ""
 
-    return hold()
+    return hold() && hit
   }
 
   private fun secret(s: Sekreto, name: String): String {

@@ -132,7 +132,7 @@ private func percent(_ s: String) -> String {
 // registers by the record's secret flag, wherever the model moves it.
 private let FILLED: [String] = {
   let given = Value.map(SdkRunner.credential(.string(canaryCredential), .string(canarySecret)))
-  return OPTION_ENTRIES.map { $0.id }.filter { !optionWalk(given, $0).isNoval }
+  return OPTION_ENTRIES.map { $0.id }.filter { !optionWalk(given, SdkRunner.settingPath($0)).isNoval }
 }()
 
 // A record's canary: its place among them, and its id's letters and digits.
@@ -523,7 +523,7 @@ ${cost ? `    if hasFeature("cost") {
 
     let opts = SdkRunner.credential(.string(canaryCredential), .string(canarySecret))
     for record in RECORDS {
-      SdkRunner.place(opts, record.id, .string(record.value))
+      SdkRunner.place(opts, SdkRunner.settingPath(record.id), .string(record.value))
     }
     opts.entries["headers"] = .map(vm(("X-Custom-Token", .string(canaryHeader))))
     opts.entries["clean"] = .map(clean)

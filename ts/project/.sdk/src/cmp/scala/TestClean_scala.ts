@@ -96,7 +96,8 @@ object SdkCleanTestMain {
   // Every other credential record holds a canary of its own, which the client
   // registers by the record's secret flag, wherever the model moves it.
   private lazy val FILLED: List[String] = OptionUtility.OPTION.keySet.toArray.toList.map(String.valueOf)
-    .filter(id => OptionUtility.walk(SdkTestSupport.credential(CANARY_CREDENTIAL, CANARY_SECRET), id) != null)
+    .filter(id => OptionUtility.walk(SdkTestSupport.credential(CANARY_CREDENTIAL, CANARY_SECRET),
+      SdkTestSupport.settingPath(id)) != null)
 
   private lazy val RECORDS: List[(String, String)] = OptionUtility.OPTION.entrySet.toArray.toList
     .map(_.asInstanceOf[java.util.Map.Entry[String, OptionEntry]])
@@ -412,7 +413,7 @@ object SdkCleanTestMain {
       (_, url, fetchdef) => scenario.respond(url, fetchdef)
 
     val opts = SdkTestSupport.credential(CANARY_CREDENTIAL, CANARY_SECRET)
-    for ((id, value) <- RECORDS) SdkTestSupport.place(opts, id, value)
+    for ((id, value) <- RECORDS) SdkTestSupport.place(opts, SdkTestSupport.settingPath(id), value)
     opts.put("headers", om("X-Custom-Token" -> CANARY_HEADER))
     opts.put("clean", clean)
     opts.put("feature", feature)
@@ -628,7 +629,7 @@ object SdkCleanTestMain {
     // A name given at run time replaces the declared one: the match leaves
     // out whichever name prepareAuth placed. A set of several schemes takes
     // no name.
-    if (SdkTestSupport.setOf().forall(set => OptionUtility.setSchemes(set).size < 2)) {
+    if (OptionUtility.setSchemes(SdkTestSupport.setOf()).size < 2) {
       drive(makeSdk(SCENARIOS.head, sinks, null, auth = om("name" -> "zzcred")), target, null, sinks)
     }
 

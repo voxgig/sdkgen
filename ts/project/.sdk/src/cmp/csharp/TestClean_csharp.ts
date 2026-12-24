@@ -115,7 +115,8 @@ public class CleanTest
     // Every other credential record holds a canary of its own, which the client
     // registers by the record's secret flag, wherever the model moves it.
     private static readonly List<string> FilledIds = SdkSchema.Option.Keys
-        .Where(id => null != SdkOption.Walk(TestRunner.Credential(CanaryCredential, CanarySecret), id))
+        .Where(id => null != SdkOption.Walk(TestRunner.Credential(CanaryCredential, CanarySecret),
+            TestRunner.SettingPath(id)))
         .ToList();
 
     private static readonly List<(string Id, string Value)> Records = SdkSchema.Option
@@ -595,7 +596,7 @@ ${cost ? `        if (Fh.HasFeature("cost"))
         var opts = TestRunner.Credential(CanaryCredential, CanarySecret);
         foreach (var (id, value) in Records)
         {
-            TestRunner.Place(opts, id, value);
+            TestRunner.Place(opts, TestRunner.SettingPath(id), value);
         }
         opts["headers"] = new Dictionary<string, object?> { ["X-Custom-Token"] = CanaryHeader };
         opts["clean"] = clean;

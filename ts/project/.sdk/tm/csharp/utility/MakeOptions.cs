@@ -744,13 +744,14 @@ public static partial class SdkUtility
     }
 
     // The chosen set's exchange in the feature's options, where the model's hold
-    // the primary's. A key an option of its own carries goes to that option's
-    // path. Copies: the config is the one every client starts from.
+    // the primary's. A key bound to an option of its own goes to that option.
+    // Copies: the config is the one every client starts from.
     private static (Dictionary<string, object?>, Dictionary<string, object?>) SetExchange(
         Dictionary<string, object?> config, Dictionary<string, object?> cfgopts, Dictionary<string, object?> set)
     {
-        var exchange = SdkOption.SetSchemes(set).Select(s => Helpers.ToMapAny(StructUtils.GetProp(s, "exchange")))
-            .FirstOrDefault(x => null != x);
+        var scheme = SdkOption.SetSchemes(set)
+            .FirstOrDefault(s => null != Helpers.ToMapAny(StructUtils.GetProp(s, "exchange")));
+        var exchange = Helpers.ToMapAny(StructUtils.GetProp(scheme, "exchange"));
         var feature = Helpers.ToMapAny(StructUtils.GetProp(config, "feature"));
         var secrets = Helpers.ToMapAny(StructUtils.GetProp(feature, "secrets"));
         var fopts = Helpers.ToMapAny(StructUtils.GetProp(secrets, "options"));
@@ -763,7 +764,9 @@ public static partial class SdkUtility
         var placed = cfgopts;
         foreach (var kv in exchange)
         {
-            var at = SdkOption.FeaturePath("secrets", "exchange." + kv.Key);
+            var bound = "scope" == kv.Key
+                ? StructUtils.GetPath(scheme, StructUtils.Jt("slot", "scope")) as string : null;
+            var at = null != bound ? SdkOption.Path(bound) : SdkOption.FeaturePath("secrets", "exchange." + kv.Key);
             if (block + "." + kv.Key == at)
             {
                 own[kv.Key] = StructUtils.Clone(kv.Value);

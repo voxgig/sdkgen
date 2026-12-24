@@ -248,7 +248,7 @@ fun prepareAuth(ctx: Context): Spec {
   val first = Option.setSchemes((ctx.config?.get("sets") as? List<*>)?.firstOrNull())
   for (scheme in first + schemes) {
     for (at in authNames(ctx, scheme, lone && schemes.contains(scheme))) {
-      if (at.name !in own) {
+      if (!("header" == at.where && at.name in own)) {
         authPlace(spec, at.where, at.name, null)
       }
     }
