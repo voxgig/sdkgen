@@ -157,7 +157,7 @@ src/cmp/clojure/Language_clojure.ts 5140a42a0149
 src/cmp/clojure/MainEntity_clojure.ts 7c402f26036e
 src/cmp/clojure/Main_clojure.ts 94079b5b2b35
 src/cmp/clojure/Package_clojure.ts 12f70f2b5bdb
-src/cmp/clojure/PrepareAuth_clojure.ts 779b1da6163d
+src/cmp/clojure/PrepareAuth_clojure.ts 2a266e8678d8
 src/cmp/clojure/ReadmeEntity_clojure.ts bfd93f956f6b
 src/cmp/clojure/ReadmeExamplesTest_clojure.ts 25f229623930
 src/cmp/clojure/ReadmeExplanation_clojure.ts da41588af3a1
@@ -276,7 +276,7 @@ tm/clojure/test/sdk/test/construction.clj 2be1cfc59abd
 tm/clojure/test/sdk/test/feature.clj cb5abcc6cf35
 tm/clojure/test/sdk/test/feature/binary/binary_test.clj 96de4c2a32e9
 tm/clojure/test/sdk/test/feature/hmac.clj fd1eaa965004
-tm/clojure/test/sdk/test/feature/secrets.clj b5b582d7867f
+tm/clojure/test/sdk/test/feature/secrets.clj b6b7139b1719
 tm/clojure/test/sdk/test/netsim.clj 4c939263e8ff
 tm/clojure/test/sdk/test/omni.clj 7fa7c90b1bb7
 tm/clojure/test/sdk/test/omni_smoke.clj 8a48e55961c6
@@ -2307,7 +2307,7 @@ tm/scala/sdktest/ServerVariableTest.scala 304a85ccb838
 tm/scala/sdktest/StructCorpus.scala c3748da821e3
 tm/scala/sdktest/feature/binary/BinaryTest.scala f87f4c0ac7f9
 tm/scala/sdktest/feature/hmac/HmacTestMain.scala 7fafd433a65f
-tm/scala/sdktest/feature/secrets/SecretsTestMain.scala b70b003a98fc
+tm/scala/sdktest/feature/secrets/SecretsTestMain.scala f2a714bf08d0
 tm/scala/sdktest/sdk-test-control.json acadc87764f6
 tm/scala/sdktest/vendor/omni/Json.scala 7ee999f86550
 tm/scala/sdktest/vendor/omni/Runner.scala a74768d64e08
@@ -2780,7 +2780,7 @@ tm/zig/src/feature/validate/.gitkeep e3b0c44298fc
 tm/zig/test/codec_test.zig 231bba90afa4
 tm/zig/test/feature/binary/test_binary.zig b5c7f5189c6e
 tm/zig/test/feature/hmac/hmac_test.zig 72e4a04c8621
-tm/zig/test/feature/secrets/secrets_test.zig d245d5b5d976
+tm/zig/test/feature/secrets/secrets_test.zig d4a939af621b
 tm/zig/test/feature_test.zig b3ca21b75518
 tm/zig/test/fh.zig cdfafc09e238
 tm/zig/test/gotcha_test.zig 178e15e61c5b
@@ -2798,7 +2798,7 @@ tm/zig/utility/codec/multipart.zig cdf51af09502
 tm/zig/utility/codec/raw.zig f56952f6517e
 tm/zig/utility/jsonparse.zig 3bf825b60025
 tm/zig/utility/make_options.zig 4146da6df23c
-tm/zig/utility/option.zig 79c0857f3df6
+tm/zig/utility/option.zig f72bdb5955b2
 tm/zig/utility/session.zig 0fefd217890e
 tm/zig/utility/voxgigstruct/regex.zig 5faf4af6ec90
 tm/zig/utility/voxgigstruct/struct.zig 2c026c02bebe
