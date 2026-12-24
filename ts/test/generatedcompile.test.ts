@@ -5620,7 +5620,8 @@ function otherSkips(target: string, out: string, sdkroot: string): string[] | un
   const own = SECRETS_SKIP_LINE[target]
   const reasons = 'kotlin' === target
     ? junitReport(sdkroot, 'SecretsTest').split('<skipped').slice(1)
-      .map((rest) => (/^[^>]*?message="([^"]*)"/.exec(rest)?.[1] ?? '').replace(/^Assumption failed: /, ''))
+      .map((rest) => (/^[^>]*?message="([^"]*)"/.exec(rest)?.[1] ?? '')
+        .replace(/^(?:[\w.$]+: )?Assumption failed: /, ''))
     : ['csharp', 'scala', 'swift'].includes(target)
       ? [...out.matchAll(/^\s*SKIP [\w.]+: (.*?)\s*$|Test skipped - (.*?)\s*$/gm)].map((m) => m[1] ?? m[2])
       : null != own ? [...out.matchAll(own)].map((m) => m[1]) : undefined
