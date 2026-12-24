@@ -2,6 +2,8 @@
 
 import { KIT } from '@voxgig/apidef'
 
+import { setDrop } from './credential'
+
 
 // The one place that knows both model shapes; every reader takes `info.security`.
 
@@ -32,19 +34,25 @@ function describeScheme(name: string, scheme: any): Record<string, any> {
 }
 
 
-// The scheme the first set names first is the one a client sends alone; every
-// other set is an alternative, as is the first where it pairs schemes.
-function infoSecurity(info: any): Record<string, any> | undefined {
+// The sets of declared schemes a call can send, in declared order.
+function requiredSets(info: any): string[][] {
   const schemes = info?.scheme
   const requirement = info?.requirement
-  if (!isMap(schemes) || !Array.isArray(requirement) || 0 === requirement.length) {
-    return undefined
+  if (!isMap(schemes) || !Array.isArray(requirement)) {
+    return []
   }
-
   const known = (name: any) => 'string' === typeof name &&
     Object.prototype.hasOwnProperty.call(schemes, name) && isMap(schemes[name])
-  const sets: string[][] = requirement.filter((set: any) =>
-    Array.isArray(set) && 0 < set.length && set.every(known))
+  return requirement.filter((set: any) => Array.isArray(set) && 0 < set.length && set.every(known))
+}
+
+
+// The scheme the first set a client can send names first is the one a client
+// sends alone; every other such set is an alternative, as is the first where
+// it pairs schemes.
+function infoSecurity(info: any): Record<string, any> | undefined {
+  const schemes = info?.scheme
+  const sets = requiredSets(info).filter((set) => '' === setDrop(set, (name) => schemes[name]))
   if (0 === sets.length) {
     return undefined
   }
@@ -82,5 +90,6 @@ function deriveSecurity(model: any): any {
 export {
   deriveSecurity,
   infoSecurity,
+  requiredSets,
   withSecurity,
 }

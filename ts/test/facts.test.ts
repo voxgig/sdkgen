@@ -423,6 +423,7 @@ describe('auth, server and environment facts', () => {
           credential: required ? NEEDS[label] : [],
           refuses: required && 0 < NEEDS[label].length,
           renamed: [],
+          dropped: [],
         }, label + (required ? ', required' : ''))
       }
     }
@@ -647,20 +648,36 @@ describe('security scheme facts', () => {
     }
   })
 
-  test('a server naming a set of declared schemes takes none of its own, and is warned about', () => {
+  test('a server naming a set sends it, and is warned about for a client that sends one scheme', () => {
     const model = payconex9()
+    model.main[KIT].info.requirement.push(['basicAuth', 'hmac'])
     model.main[KIT].info.servers[0].scheme = 'hmac+basicAuth'
     applyFacts(model)
-    deepStrictEqual(fact(model.main[KIT], 'servers').map((s: any) => [s.name, s.scheme]),
-      [['prod', ''], ['cert', 'basicAuth']])
+    deepStrictEqual(fact(model.main[KIT], 'servers').map((s: any) => [s.name, s.scheme, s.set]),
+      [['prod', '', 'basicAuth+hmac'], ['cert', 'basicAuth', 'basicAuth']])
+    deepStrictEqual(configDefinition(model, 'ts').def.servers.map((s: any) => [s.scheme, s.set]),
+      [[undefined, 'basicAuth+hmac'], ['basicAuth', 'basicAuth']])
     const warns: any[] = []
     deepStrictEqual(warnServerSets(model, { warn: (e: any) => warns.push(e) }),
-      ['server "prod" names the set "hmac+basicAuth"'])
+      ['server "prod" defaults to the set "basicAuth+hmac"'])
     strictEqual(warns.length, 1)
     strictEqual(warns[0].point, 'server-scheme-set')
     ok(warns[0].note.includes('one scheme per server'), warns[0].note)
     deepStrictEqual(warnServerSets(payconex9(), { warn: (e: any) => warns.push(e) }), [])
     strictEqual(warns.length, 1)
+  })
+
+  test('a server naming a set the requirement does not hold fails, naming its sets', () => {
+    refused((info) => { info.servers[0].scheme = 'hmac+basicAuth' },
+      /Server "prod" uses the security scheme "hmac\+basicAuth", which names no set of the API: its sets are hmac, basicAuth\./)
+  })
+
+  test('a server naming a scheme no set holds alone fails, naming the sets', () => {
+    const model = payconex9()
+    model.main[KIT].info.requirement = [['hmac'], ['basicAuth', 'hmac']]
+    model.main[KIT].info.servers[1].scheme = 'basicAuth'
+    throws(() => applyFacts(model),
+      /Server "cert" uses the security scheme "basicAuth", which no set of the API holds alone: its sets are hmac, basicAuth\+hmac\./)
   })
 
   test('a server naming a set that holds an undeclared scheme fails', () => {

@@ -13,6 +13,7 @@ import { ReadmeExplanation, ReadmeErrors, applyFacts } from '../dist/sdkgen.js'
 import { ReadmeStation } from '../dist/cmp/ReadmeStation.js'
 import { PIPELINE_STAGES, pipelineLength } from '../dist/cmp/FeatureHook'
 import { generateDocs, TARGETS, SDK_TARGETS } from './textguard'
+import { bindBundled } from './generateharness'
 
 
 // A logger stub keeps the optional-component warning out of the test
@@ -280,9 +281,9 @@ describe('ReadmeErrors', () => {
     }
   })
 
-  // The hmac feature writes the signature after the auth step, so a request
-  // under a scheme that signs is never marked.
-  test('a scheme that signs gets no ending, and only auth switched off gets one where the primary signs', async () => {
+  // The hmac feature writes the signature after the auth step, so a signed
+  // request is never marked.
+  test('a signed request gets no ending, and only auth switched off gets one where the primary signs', async () => {
     const hmac = {
       header: 'authorization', value: 'Hmac id="{id}", response="{signature}"', sign: '{method} {path}',
       digest: 'sha256', key: 'utf8', output: 'hex', body: { digest: 'sha256', output: 'hex' },
@@ -296,7 +297,7 @@ describe('ReadmeErrors', () => {
     const required = makeModel({ auth: { active: true, required: true } }, {},
       { security: { scheme: 'hmac', type: 'hmac', hmac } })
     const plain = makeModel({ auth: { active: true } }, {}, { security: key })
-    const line = /A request under a scheme that signs gets neither ending\./
+    const line = /A signed request gets neither ending\./
     const answered = (out: string) => out.match(/An operation answered[^]*?\n\n/)?.[0]
     for (const lang of ['ts', 'go', 'c']) {
       const tail = `\`request: 401: Unauthorized: auth is switched off for this client\`.
@@ -305,7 +306,7 @@ reached the server, so a credential added another way, such as another
 header, a cookie, a hook or the caller's own transport, does not change
 it. A request gets no ending where the caller set the
 \`Authorization\` header in the \`headers\` option.
-A request under a scheme that signs gets no ending.
+A signed request gets no ending.
 
 `
       strictEqual(answered(await render(ReadmeErrors, lang, signs)),
@@ -337,6 +338,39 @@ carries a header the caller set in the \`headers\` option under the
 scheme's own header name.
 
 `, lang + ': no scheme signs')
+    }
+  })
+
+  // A client whose set needs a feature it has off is built, in a target that
+  // answers the wording question, and an unauthorized answer names the feature.
+  test('a set whose feature is off gets an ending naming it, where the target builds the client', async () => {
+    const hmac = {
+      header: 'authorization', value: 'Hmac id="{id}", response="{signature}"', sign: '{method} {path}',
+      digest: 'sha256', key: 'utf8', output: 'hex', body: { digest: 'sha256', output: 'hex' },
+      nonce: { bytes: 32, output: 'hex' }, time: 'unix', path: 'path',
+    }
+    const feature = (name: string) => ({ [name]: { active: true, name, title: name,
+      config: { options: { active: false } } } })
+    const signs = { security: { scheme: 'hmac', type: 'hmac', hmac } }
+    const ending = '`request: 401: Unauthorized: the hmac feature is not active`'
+    const bound = (config: any, features: any) => {
+      const model = makeModel(config, features, signs)
+      return bindBundled({ ...model, main: { ...model.main, kit: { ...model.main.kit,
+        target: { ts: { name: 'ts' }, js: { name: 'js' }, go: { name: 'go' } } } } })
+    }
+    for (const [lang, built] of [['ts', true], ['js', true], ['go', false]] as [string, boolean][]) {
+      const out = await render(ReadmeErrors, lang, bound({ auth: { active: true } }, feature('hmac')))
+      strictEqual(out.includes(ending), built, lang + ': ' + out)
+      ok(!built || out.includes('Where the `hmac` feature is not active, a request of a set that signs'),
+        lang + ': the SDK carries no secrets feature')
+      const both = await render(ReadmeErrors, lang, bound({ auth: { active: true } },
+        { ...feature('hmac'), ...feature('secrets') }))
+      ok(!built || both.includes('Where neither the `hmac` nor the `secrets` feature is active'), lang)
+      const without = await render(ReadmeErrors, lang, bound({ auth: { active: true } }, {}))
+      ok(!without.includes(ending), lang + ': the SDK carries no hmac feature')
+      const required = await render(ReadmeErrors, lang,
+        bound({ auth: { active: true, required: true } }, feature('hmac')))
+      ok(!required.includes(ending), lang + ': construction refuses where the credential is required')
     }
   })
 

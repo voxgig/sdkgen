@@ -2572,7 +2572,7 @@ main: kit: entity: mfa_type: {
 
 function makeModel(
   targetNames: string[], name?: string, extra?: string, features?: string[],
-  targetDir = 'target', api = API_MODEL,
+  targetDir = 'target', api = API_MODEL, prepare?: (model: any) => void,
 ): any {
   const src = [
     '@"@voxgig/apidef/model/apidef.aontu"',
@@ -2593,6 +2593,7 @@ function makeModel(
     'fixture model did not compile: ' +
     errs.map((e: any) => `[${e.why}] ${e.msg}`).join(' | '))
 
+  prepare?.(model)
   bindTargets(model, STAGE)
   return applyFacts(model)
 }

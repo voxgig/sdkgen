@@ -3,8 +3,10 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.deriveSecurity = deriveSecurity;
 exports.infoSecurity = infoSecurity;
+exports.requiredSets = requiredSets;
 exports.withSecurity = withSecurity;
 const apidef_1 = require("@voxgig/apidef");
+const credential_1 = require("./credential");
 // The one place that knows both model shapes; every reader takes `info.security`.
 function isMap(v) {
     return null != v && 'object' === typeof v && !Array.isArray(v);
@@ -26,17 +28,23 @@ function describeScheme(name, scheme) {
     }
     return out;
 }
-// The scheme the first set names first is the one a client sends alone; every
-// other set is an alternative, as is the first where it pairs schemes.
-function infoSecurity(info) {
+// The sets of declared schemes a call can send, in declared order.
+function requiredSets(info) {
     const schemes = info?.scheme;
     const requirement = info?.requirement;
-    if (!isMap(schemes) || !Array.isArray(requirement) || 0 === requirement.length) {
-        return undefined;
+    if (!isMap(schemes) || !Array.isArray(requirement)) {
+        return [];
     }
     const known = (name) => 'string' === typeof name &&
         Object.prototype.hasOwnProperty.call(schemes, name) && isMap(schemes[name]);
-    const sets = requirement.filter((set) => Array.isArray(set) && 0 < set.length && set.every(known));
+    return requirement.filter((set) => Array.isArray(set) && 0 < set.length && set.every(known));
+}
+// The scheme the first set a client can send names first is the one a client
+// sends alone; every other such set is an alternative, as is the first where
+// it pairs schemes.
+function infoSecurity(info) {
+    const schemes = info?.scheme;
+    const sets = requiredSets(info).filter((set) => '' === (0, credential_1.setDrop)(set, (name) => schemes[name]));
     if (0 === sets.length) {
         return undefined;
     }

@@ -1038,7 +1038,7 @@ src/cmp/js/TestEntity_js.ts 0dd8430cb9d6
 src/cmp/js/TestLive_js.ts 24215c4e0e95
 src/cmp/js/TestMain_js.ts 8b45d4d8db1a
 src/cmp/js/Test_js.ts 212a62b03e50
-src/cmp/js/Wording_js.ts 9e6c7c4e89dc
+src/cmp/js/Wording_js.ts da23cd7e6be2
 src/cmp/js/fileexample_js.ts d0d729830ecf
 src/cmp/js/fragment/Config.data.fragment.js 6fa799d1949c
 src/cmp/js/fragment/Config.fragment.js 913fc90a06ca
@@ -2521,7 +2521,7 @@ src/cmp/ts/TestEntity_ts.ts e4796f393ab1
 src/cmp/ts/TestLive_ts.ts 3a4e94dbd0b2
 src/cmp/ts/TestMain_ts.ts 8b45d4d8db1a
 src/cmp/ts/Test_ts.ts e5c125bcc0dd
-src/cmp/ts/Wording_ts.ts bb3ca0a4309e
+src/cmp/ts/Wording_ts.ts db621e21ba34
 src/cmp/ts/fileexample_ts.ts eb61cdc52968
 src/cmp/ts/fragment/Config.data.fragment.ts 8689b1457f2f
 src/cmp/ts/fragment/Config.fragment.ts e74268151c6e

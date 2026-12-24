@@ -14,6 +14,7 @@ import { ownPointFirst, pointGraphql } from './helpers/graphqlPoint'
 import { pointCredential } from './helpers/quickstart'
 import { packageVersion } from './helpers/packageMeta'
 import { fact } from './helpers/facts'
+import { EXCHANGE_KINDS, kindFeature } from './helpers/credential'
 import { placeDefaults } from './helpers/option'
 
 
@@ -428,12 +429,15 @@ function configOptions(model: any): any {
 }
 
 
-// A scheme the client can choose: its kind, the record each of its slots
-// reads, the credentials it is refused without, the options that set one, and
-// its placement. The primary's prefix and name are the config's own options.
+// A scheme a client that reads no sets can choose: its kind, the record each of
+// its slots reads, the credentials it is refused without, the options that set
+// one, and its placement. The primary's prefix and name are the config's own
+// options. An exchange kind is the bearer scheme such a client sends.
 function configScheme(scheme: any, primary: any): any {
+  const legacy = EXCHANGE_KINDS.includes(scheme.kind)
   const out: any = {
-    name: scheme.scheme, kind: scheme.kind, slot: { ...scheme.slot },
+    name: scheme.scheme, kind: legacy ? 'bearer' : scheme.kind,
+    slot: legacy ? { token: scheme.slot.token } : { ...scheme.slot },
     credential: [...scheme.credential], needs: [...scheme.needs],
   }
   if ('hmac' === scheme.kind) {
@@ -445,6 +449,37 @@ function configScheme(scheme: any, primary: any): any {
       { prefix: scheme.prefix, in: scheme.in, name: scheme.name }
   }
   return out
+}
+
+
+// A set a client can choose, with each of its schemes: its kind, the record
+// each slot reads, its placement or signing format, its exchange, and the
+// feature it needs where the caller holds no token.
+function configSet(set: any, schemes: any[]): any {
+  return {
+    name: set.name,
+    scheme: set.scheme.map((name: string) => {
+      const s = schemes.find((each: any) => name === each.scheme)
+      return {
+        name, kind: s.kind, slot: { ...s.slot },
+        ...('hmac' === s.kind ? { hmac: s.hmac } :
+          { auth: { prefix: s.prefix, in: s.in, name: s.name } }),
+        ...(null == s.exchange ? {} : { exchange: s.exchange }),
+        ...('' === kindFeature(s.kind) ? {} : { feature: kindFeature(s.kind) }),
+      }
+    }),
+    option: [...set.option],
+    credential: [...set.credential],
+  }
+}
+
+
+// The schemes a client that reads no sets chooses among: the primary, and each
+// scheme a set holds alone.
+function aloneSchemes(schemes: any[], sets: any[]): any[] {
+  const alone = new Set(sets.filter((set: any) => 1 === set.scheme.length)
+    .map((set: any) => set.scheme[0]))
+  return schemes.filter((s: any) => s.primary || alone.has(s.scheme))
 }
 
 
@@ -494,6 +529,7 @@ function configDefinition(model: any, targetname?: string): { def: any, json: st
         name: s.name, url: s.url,
         ...(0 < Object.keys(s.variables).length ? { variables: s.variables } : {}),
         ...('' === s.scheme ? {} : { scheme: s.scheme }),
+        ...('' === s.set ? {} : { set: s.set }),
       }))
     }
     const auth = fact(kit, 'auth')
@@ -504,11 +540,21 @@ function configDefinition(model: any, targetname?: string): { def: any, json: st
       def.needs = [...auth.needs]
     }
     const schemes = fact(kit, 'schemes')
+    const sets = fact(kit, 'sets')
     if (!auth.suppressed) {
-      def.schemes = (0 < schemes.length ? schemes : [{
+      def.schemes = (0 < schemes.length ? aloneSchemes(schemes, sets) : [{
         scheme: '', primary: true, kind: auth.kind, slot: auth.slot, in: auth.in,
         credential: auth.credential, needs: auth.needs,
       }]).map((s: any) => configScheme(s, options.auth))
+      def.sets = 0 < sets.length ? sets.map((set: any) => configSet(set, schemes)) : [{
+        name: '',
+        scheme: [{ name: '', kind: auth.kind, slot: { ...auth.slot },
+          auth: { prefix: auth.prefix, in: auth.in, name: auth.name } }],
+        option: Object.values(auth.slot).filter((id: any) =>
+          auth.needs.includes(kit.fact.option?.[id]?.path ?? id)),
+        credential: Object.values(auth.slot).filter((id: any) =>
+          auth.credential.includes(kit.fact.option?.[id]?.path ?? id)),
+      }]
     }
     placedDefaults(model, targetname, options, featureDefs)
   }

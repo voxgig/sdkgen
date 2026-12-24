@@ -514,6 +514,8 @@ function SdkGen(opts) {
         (0, opShape_1.warnUngeneratedOps)(model, log, (0, resolve_1.targetOrigins)(model));
         (0, facts_1.warnUnsignedDigests)(model, log);
         (0, facts_1.warnServerSets)(model, log);
+        (0, facts_1.warnDroppedSets)(model, log);
+        (0, facts_1.warnSetFeatures)(model, log);
         (0, facts_1.warnCredentialNames)(model, log);
         (0, facts_1.warnUnusedCredentials)(model, log);
         const jopts = {
