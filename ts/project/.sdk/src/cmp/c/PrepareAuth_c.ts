@@ -14,40 +14,35 @@ import {
 
 
 const PrepareAuth = cmp(async function PrepareAuth(props: any) {
-  const { target } = props
   const { model } = props.ctx$
   const authFact = fact(model.main[KIT], 'auth')
 
-  const active = !authFact.suppressed
-  const where = authFact.in
-  const name = authFact.name
-  const prefix = authFact.prefix
-  const schemes = fact(model.main[KIT], 'schemes')
-  const basic = authFact.basic || schemes.some((s: any) => 'basic' === s.kind)
-  const signed = schemes.some((s: any) => 'hmac' === s.kind)
+  // Every scheme a set names is placed as its entry says, so each placement
+  // one of them uses needs its code. A project's auth alone is the primary's.
+  const placed = fact(model.main[KIT], 'schemes').filter((s: any) => 'hmac' !== s.kind)
+  const wheres = [...new Set([authFact.in, ...placed.map((s: any) => s.in)])] as string[]
+  const basic = (authFact.basic && 'header' === authFact.in) ||
+    placed.some((s: any) => 'basic' === s.kind && 'header' === s.in)
 
   Folder({ name: 'utility' }, () => {
     File({ name: 'prepare_auth.c' }, () => {
-      Content(render({ active, where, name, prefix, basic, signed }))
+      Content(render({ suppressed: authFact.suppressed, wheres, basic }))
     })
   })
 })
 
 
 type AuthSpec = {
-  active: boolean
-  where: string
-  name: string
-  prefix: string
+  suppressed: boolean
+  wheres: string[]
   basic: boolean
-  signed: boolean
 }
 
 
 function render(spec: AuthSpec): string {
 
-  if (!spec.active) {
-    return `// prepare_auth utility (mirrors utility/prepare_auth.rs).
+  if (spec.suppressed) {
+    return `// prepare_auth utility (mirrors utility/PrepareAuthUtility.ts).
 //
 // GENERATED, not templated - see PrepareAuth_c.
 //
@@ -70,114 +65,250 @@ Spec* prepare_auth_util(Context* ctx, PNError** err) {
 `
   }
 
-  // HTTP Basic is header-only by definition: the scheme is
-  // `Authorization: Basic base64(user:pass)`. It cannot be expressed as a
-  // query parameter or a cookie, so the branch is emitted only where it can
-  // mean something. The encoder is the clean utility's, which needs it for
-  // the base64 form of every registered value.
-  const withBasic = spec.basic && 'header' === spec.where
+  const header = spec.wheres.includes('header')
+  const query = spec.wheres.includes('query')
+  const cookie = spec.wheres.includes('cookie')
 
-  const header = 'header' === spec.where
-  const cookie = 'cookie' === spec.where
-
-  const bag = bagName(spec.where)
-
-  const preamble = (joins: boolean) => `// prepare_auth utility (mirrors utility/prepare_auth.rs).
+  return `// prepare_auth utility (mirrors utility/PrepareAuthUtility.ts).
 //
-// GENERATED, not templated: where the credential goes - header, query or
+// GENERATED, not templated: where each credential goes - header, query or
 // cookie, and under what name - is a fact about THIS API, and tm/ can only
 // hold one answer. See PrepareAuth_c.
 
 #include "sdk.h"
 
-${joins ? `#include <stdio.h>
-` : ''}#include <stdlib.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
-
-#define CRED_NAME "${cstr(credLiteral(spec.where, spec.name))}"
-${cookie ? `#define COOKIE_HEADER "cookie"
+${cookie ? `
+#define COOKIE_HEADER "cookie"
 ` : ''}
-${header ? `// The client's auth.name option, when set, replaces the name the API
-// declares. A run-time name is lower-cased into *owned, which the caller
-// frees; NULL when that copy cannot be allocated.
-static const char* auth_name(Context* ctx, char** owned) {
-  *owned = NULL;
-  voxgig_value* v = option_value(ctx, option_entry("auth.name"));
-  const char* name = voxgig_is_string(v) ? voxgig_as_string(v) : NULL;
-  if (NULL == name || '\\0' == name[0]) return CRED_NAME;
-  size_t n = strlen(name);
-  char* lower = (char*)malloc(n + 1);
-  if (NULL == lower) return NULL;
-  // ASCII rules, as a field name is ASCII: tolower follows the C locale.
-  for (size_t i = 0; i <= n; i++) {
-    char c = name[i];
-    lower[i] = ('A' <= c && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+// Where a scheme sends its credential, and under what name; each name malloc'd.
+typedef struct Placement {
+  const char* where;
+  char* declared;
+  char* name;
+  char* prefix;
+} Placement;
+
+// A name a scheme's credential may sit under, malloc'd.
+typedef struct Named {
+  const char* where;
+  char* name;
+} Named;
+
+static const char* text(voxgig_value* val, const char* key) {
+  const char* found = get_str(val, key);
+  return NULL == found ? "" : found;
+}
+
+static size_t count_of(voxgig_value* list) {
+  return v_is_list(list) ? voxgig_as_list(list)->len : 0;
+}
+
+static voxgig_value* item_of(voxgig_value* list, size_t i) {
+  return voxgig_as_list(list)->items[i];
+}
+
+// ASCII rules, as a field name is ASCII: tolower follows the C locale. Malloc'd.
+static char* lowered(const char* s) {
+  char* out = strdup(s);
+  for (char* c = out; '\\0' != *c; c++) {
+    if ('A' <= *c && *c <= 'Z') *c = (char)(*c - 'A' + 'a');
   }
-  *owned = lower;
-  return lower;
-}` : `// The client's auth.name option, when set, replaces the name the API declares.
-static const char* auth_name(Context* ctx) {
-  voxgig_value* v = option_value(ctx, option_entry("auth.name"));
-  const char* name = voxgig_is_string(v) ? voxgig_as_string(v) : NULL;
-  return (NULL == name || '\\0' == name[0]) ? CRED_NAME : name;
-}`}
-${joins ? JOIN_HELPER : ''}${cookie ? COOKIE_HELPER : ''}${header ? OWN_HELPER : ''}${markHelper(header)}`
+  return out;
+}
 
-  const head = `
-// Places or clears the credential under name, the one in effect.
-static Spec* prepare_auth_as(Context* ctx, Spec* spec, voxgig_value* ${bag}, const char* name,
-                             voxgig_value* scheme, PNError** err) {
-  // A credential left under the declared name would travel beside the renamed one.
-  if (0 != strcmp(name, CRED_NAME)) {
-${clear(spec.where, 'CRED_NAME', 4)}
+static bool listed(char** list, size_t n, const char* name) {
+  for (size_t i = 0; i < n; i++) {
+    if (0 == strcmp(list[i], name)) return true;
   }
+  return false;
+}
 
-  voxgig_value* cred = option_slot_value(ctx, scheme, NULL);
-  bool skip = v_is_noval(cred) || v_is_null(cred) ||
-    (voxgig_is_string(cred) && '\\0' == voxgig_as_string(cred)[0]);
-`
+static void free_list(char** list, size_t n) {
+  for (size_t i = 0; NULL != list && i < n; i++) free(list[i]);
+  free(list);
+}
 
-  const basicBlock = !withBasic ? '' : `
+// a, sep and b joined, in a buffer allocated to fit.
+static char* auth_join(const char* a, const char* sep, const char* b) {
+  size_t n = strlen(a) + strlen(sep) + strlen(b) + 1;
+  char* out = (char*)malloc(n);
+  if (NULL != out) snprintf(out, n, "%s%s%s", a, sep, b);
+  return out;
+}
+
+// A set of one scheme takes the client's auth.name and auth.prefix options,
+// beneath which make_options sets the scheme's own.
+static Placement placement(Context* ctx, voxgig_value* scheme, bool lone) {
+  voxgig_value* auth = getp(scheme, "auth");
+  const char* in = text(auth, "in");
+  Placement at;
+  at.where = 0 == strcmp("query", in) ? "query" : 0 == strcmp("cookie", in) ? "cookie" : "header";
+  bool fold = 0 == strcmp("header", at.where);
+  at.declared = fold ? lowered(text(auth, "name")) : strdup(text(auth, "name"));
+  voxgig_value* asked = lone ? option_value(ctx, option_entry("auth.name")) : NULL;
+  voxgig_value* prefix = lone ? option_value(ctx, option_entry("auth.prefix")) : getp(auth, "prefix");
+  if (voxgig_is_string(asked) && '\\0' != voxgig_as_string(asked)[0]) {
+    at.name = fold ? lowered(voxgig_as_string(asked)) : strdup(voxgig_as_string(asked));
+  } else {
+    at.name = strdup(at.declared);
+  }
+  at.prefix = strdup(voxgig_is_string(prefix) ? voxgig_as_string(prefix) : "");
+  return at;
+}
+
+static void placement_free(Placement* at) {
+  free(at->declared);
+  free(at->name);
+  free(at->prefix);
+}
+
+// The names a scheme's credential may sit under: the declared one and the
+// client's own; a signature's header, which the hmac feature writes.
+static size_t names(Context* ctx, voxgig_value* scheme, bool lone, Named out[2]) {
+  if (0 == strcmp("hmac", text(scheme, "kind"))) {
+    const char* name = text(getp(scheme, "hmac"), "header");
+    if ('\\0' == name[0]) return 0;
+    out[0] = (Named){ "header", lowered(name) };
+    return 1;
+  }
+  Placement at = placement(ctx, scheme, lone);
+  out[0] = (Named){ at.where, at.declared };
+  out[1] = (Named){ at.where, at.name };
+  free(at.prefix);
+  return 2;
+}
+${cookie ? COOKIE_HELPER : ''}
+// Sets the credential under a name, or with none removes it. False only when
+// the cookie header could not be allocated.
+static bool place(Spec* spec, const char* where, const char* name, const char* value) {
+${query ? `  if (0 == strcmp("query", where)) {
+    if (NULL == value) {
+      voxgig_value* k = voxgig_new_string(name);
+      voxgig_delprop(spec->query, k);
+      voxgig_release(k);
+    } else {
+      setp(spec->query, name, v_str(value));
+    }
+    return true;
+  }
+` : ''}${cookie ? `  // A cookie has no header of its own: its pair sits in the cookie header.
+  if (0 == strcmp("cookie", where)) return auth_cookie_set(spec->headers, name, value);
+` : ''}${query || cookie ? '' : `  (void)where;
+`}  if (NULL == value) {
+    voxgig_value* k = voxgig_new_string(name);
+    voxgig_delprop(spec->headers, k);
+    voxgig_release(k);
+  } else {
+    setp(spec->headers, name, v_str(value));
+  }
+  return true;
+}
+
+// A record's option. Where ts reads the secrets feature's value first, here
+// the feature asks its chain at the transport, after this step, and places
+// what that resolves there: a value it held from an earlier call would
+// outlive the chain withdrawing it.
+static const char* given(Context* ctx, const char* id) {
+  voxgig_value* v = NULL == id ? NULL : option_value(ctx, option_entry(id));
+  return voxgig_is_string(v) && '\\0' != voxgig_as_string(v)[0] ? voxgig_as_string(v) : NULL;
+}
+
+// What a scheme sends, malloc'd; NULL where it has nothing to send.
+static char* credential(Context* ctx, voxgig_value* scheme) {${spec.basic ? `
   // HTTP Basic joins the user and the password, base64-encoded. The password
   // may be empty (RFC 7617): Lob, for one, documents the key as the user with
   // a blank password (\`curl -u key:\`).
-  if (v_str_eq(getp(scheme, "kind"), "basic")) {
-    voxgig_value* secret = option_slot_value(ctx, scheme, "pass");
+  if (0 == strcmp("basic", text(scheme, "kind"))) {
+    voxgig_value* slot = getp(scheme, "slot");
+    const char* user = given(ctx, get_str(slot, "user"));
+    if (NULL == user) return NULL;
+    const char* pass = given(ctx, get_str(slot, "pass"));
+    char* pair = auth_join(user, ":", NULL == pass ? "" : pass);
+    char* b64 = NULL == pair ? NULL : clean_base64(pair);
+    free(pair);
+    // The joined, encoded pair is a wire form neither credential's own
+    // registration covers.
+    if (NULL != b64) clean_add_util(ctx, b64);
+    return b64;
+  }
+` : ''}
+  const char* cred = given(ctx, option_slot_id(scheme, NULL));
+  return NULL == cred ? NULL : strdup(cred);
+}
+${header ? OWN_HELPER : ''}
+// A call's own header under the scheme's name is its credential.
+static bool own_carries(Context* ctx, voxgig_value* scheme, bool lone, char** own, size_t nown) {
+  Named at[2];
+  size_t k = names(ctx, scheme, lone, at);
+  bool carries = false;
+  for (size_t j = 0; j < k; j++) {
+    carries = carries || (0 == strcmp("header", at[j].where) && listed(own, nown, at[j].name));
+    free(at[j].name);
+  }
+  return carries;
+}
 
-    if (skip) {
-${clear(spec.where, 'name', 6)}
-    } else {
-      voxgig_value* prefix_v = option_value(ctx, option_entry("auth.prefix"));
-      const char* auth_prefix = voxgig_is_string(prefix_v) ? voxgig_as_string(prefix_v) : "";
-      const char* user = voxgig_is_string(cred) ? voxgig_as_string(cred) : "";
-      const char* pass = voxgig_is_string(secret) ? voxgig_as_string(secret) : "";
-      char* pair = auth_join(user, ":", pass);
-      if (NULL == pair) {
-        *err = context_make_error(ctx, "auth_alloc", "Could not allocate the credential.");
-        return NULL;
-      }
-      char* b64 = clean_base64(pair);
-      free(pair);
-      // The joined, encoded pair is a wire form neither credential's own
-      // registration covers.
-      clean_add_util(ctx, b64);
-${setHeader('b64', 6)}
+// Whether the set's credential went onto this request, kept on the call's
+// context for the error a 401 or 403 becomes, with the feature it needed and
+// lacked. A scheme this step did not place counts as sent where the caller's
+// own header carries it, and with every one so carried there is no mark. None
+// where the secrets or station feature places the credential, later and
+// perhaps on another thread.
+static void credential_mark(Context* ctx, voxgig_value* set, voxgig_value** lacking,
+                            size_t nlacking, char** carried, size_t ncarried, const char* feature) {
+  if (secrets_active(ctx)) return;
+  bool lone = 1 == count_of(getp(set, "scheme"));
+  voxgig_value** missing = (voxgig_value**)calloc(nlacking + 1, sizeof(voxgig_value*));
+  size_t nmissing = 0;
+  for (size_t i = 0; i < nlacking; i++) {
+    Named at[2];
+    size_t k = names(ctx, lacking[i], lone, at);
+    bool held = false;
+    for (size_t j = 0; j < k; j++) {
+      held = held || (0 == strcmp("header", at[j].where) && listed(carried, ncarried, at[j].name));
+      free(at[j].name);
     }
-
-    credential_mark(ctx, !skip);
-    return spec;
+    if (!held) missing[nmissing++] = lacking[i];
   }
-`
-
-  const body = head + basicBlock + `
-  if (skip) {
-${clear(spec.where, 'name', 4)}
-  } else {
-${place(spec.where)}
+  if (0 == nmissing) {
+    if (0 == nlacking) ctx_out_extra_set(ctx, "credential", cmap(1, "sent", v_bool(true)));
+    free(missing);
+    return;
   }
-
-  credential_mark(ctx, !skip);
-  return spec;
+  voxgig_value* ids = getp(set, "option");
+  voxgig_value* needs = v_list();
+  voxgig_value* unset = v_list();
+  for (size_t i = 0; i < count_of(ids); i++) {
+    voxgig_value* id = item_of(ids, i);
+    if (!voxgig_is_string(id)) continue;
+    const char* need = option_path(voxgig_as_string(id));
+    voxgig_list_push(voxgig_as_list(needs), v_str(need));
+    bool theirs = false;
+    for (size_t m = 0; m < nmissing && !theirs; m++) {
+      voxgig_value* slot = getp(missing[m], "slot");
+      voxgig_map* sm = v_is_map(slot) ? voxgig_as_map(slot) : NULL;
+      for (size_t e = 0; NULL != sm && e < sm->len && !theirs; e++) {
+        voxgig_value* sid = sm->entries[e].value;
+        theirs = voxgig_is_string(sid) && 0 == strcmp(need, option_path(voxgig_as_string(sid)));
+      }
+    }
+    voxgig_value* value = option_at(ctx, need);
+    if (theirs && (!voxgig_is_string(value) || '\\0' == voxgig_as_string(value)[0])) {
+      voxgig_list_push(voxgig_as_list(unset), v_str(need));
+    }
+  }
+  free(missing);
+  voxgig_value* active = option_value(ctx, option_entry("auth.active"));
+  voxgig_value* mark = cmap(4,
+    "sent", v_bool(false),
+    "off", v_bool(voxgig_is_bool(active) && !voxgig_as_bool(active)),
+    "needs", needs,
+    "unset", unset);
+  if (NULL != feature) setp(mark, "feature", v_str(feature));
+  ctx_out_extra_set(ctx, "credential", mark);
 }
 
 Spec* prepare_auth_util(Context* ctx, PNError** err) {
@@ -188,158 +319,160 @@ Spec* prepare_auth_util(Context* ctx, PNError** err) {
     return NULL;
   }
 
-  voxgig_value* ${bag} = spec->${bag};
-${header ? `  if (own_header(ctx)) {
-    credential_mark(ctx, true);
-    return spec;
-  }
-` : ''}
-  // A client with auth switched off sends no credential.
+  voxgig_value* set = option_declared_set(ctx);
+  voxgig_value* schemes = getp(set, "scheme");
+  size_t n = count_of(schemes);
+  bool lone = 1 == n;
   voxgig_value* active = option_value(ctx, option_entry("auth.active"));
-  if (voxgig_is_bool(active) && !voxgig_as_bool(active)) {
-${clear(spec.where, 'CRED_NAME', 4)}
-    credential_mark(ctx, false);
-    return spec;
-  }
+  bool off = voxgig_is_bool(active) && !voxgig_as_bool(active);
+  size_t nown = 0;
+  char** own = ${header ? 'own_headers(ctx, schemes, &nown)' : 'NULL'};
 
-  voxgig_value* scheme = option_auth_scheme(ctx);
-${signedBlock(spec)}${header ? `
-  char* owned = NULL;
-  const char* name = auth_name(ctx, &owned);
-  if (NULL == name) {
-    *err = context_make_error(ctx, "auth_alloc", "Could not allocate the credential name.");
-    return NULL;
-  }
-
-  Spec* out = prepare_auth_as(ctx, spec, ${bag}, name, scheme, err);
-  free(owned);
-  return out;` : `
-  return prepare_auth_as(ctx, spec, ${bag}, auth_name(ctx), scheme, err);`}
-}
-`
-
-  // Any placement but query and cookie takes the header branch, which joins
-  // a prefix, so the helper goes with its callers rather than with `header`.
-  return preamble(/\bauth_join\(/.test(body)) + body
-}
-
-
-// A signing scheme places no credential: the hmac feature signs each attempt.
-function signedBlock(spec: AuthSpec): string {
-  return !spec.signed ? '' : `
-  if (v_str_eq(getp(scheme, "kind"), "hmac")) {
-${clear(spec.where, 'CRED_NAME', 4)}
-    return spec;
-  }
-`
-}
-
-
-function markHelper(header: boolean): string {
-  return `
-// Whether a credential went onto this request under the scheme's name, kept on
-// the call's context for the error a 401 or 403 becomes. None where the secrets
-// or station feature places the credential, later and perhaps on another thread.
-static void credential_mark(Context* ctx, bool sent) {
-  if (secrets_active(ctx)) return;
-` + (!header ? '' : `  if (!sent && NULL != ctx->spec && own_spelled(ctx, ctx->spec->headers)) return;
-`) + `  if (sent) {
-    ctx_out_extra_set(ctx, "credential", cmap(1, "sent", v_bool(true)));
-    return;
-  }
-  voxgig_value* needs = getp(option_auth_scheme(ctx), "needs");
-  if (!v_is_list(needs)) needs = getp(ctx->config, "needs");
-  voxgig_value* active = option_value(ctx, option_entry("auth.active"));
-  voxgig_value* unset = v_list();
-  for (size_t i = 0; v_is_list(needs) && i < voxgig_as_list(needs)->len; i++) {
-    voxgig_value* need = voxgig_as_list(needs)->items[i];
-    const char* name = voxgig_is_string(need) ? voxgig_as_string(need) : "";
-    voxgig_value* value = option_at(ctx, name);
-    if (!voxgig_is_string(value) || 0 == voxgig_as_string(value)[0]) {
-      voxgig_list_push(voxgig_as_list(unset), v_str(name));
+  // Every name the API's first set and this set send under is this step's,
+  // and what it does not send there goes: a credential left under one would
+  // travel beside the set's.
+  voxgig_value* sets = getp(ctx->config, "sets");
+  voxgig_value* each[2] = { 0 < count_of(sets) ? getp(item_of(sets, 0), "scheme") : NULL, schemes };
+  for (int pass = 0; pass < 2; pass++) {
+    for (size_t i = 0; i < count_of(each[pass]); i++) {
+      Named at[2];
+      size_t k = names(ctx, item_of(each[pass], i), lone && 1 == pass, at);
+      for (size_t j = 0; j < k; j++) {
+        bool ok = listed(own, nown, at[j].name) || place(spec, at[j].where, at[j].name, NULL);
+        free(at[j].name);
+        if (!ok) {
+          *err = context_make_error(ctx, "auth_alloc", "Could not allocate the cookie header.");
+          return NULL;
+        }
+      }
     }
   }
-  ctx_out_extra_set(ctx, "credential", cmap(4,
-    "sent", v_bool(false),
-    "off", v_bool(voxgig_is_bool(active) && !voxgig_as_bool(active)),
-    "needs", v_is_list(needs) ? v_clone(needs) : v_list(),
-    "unset", unset));
+
+  size_t ncarried = 0;
+  char** carried = ${header ? 'carried_headers(spec, &ncarried)' : 'NULL'};
+
+  // A client with auth switched off sends no credential, and is marked
+  // before its set is read.
+  bool marked = off;
+  voxgig_value** lacking = (voxgig_value**)calloc(n + 1, sizeof(voxgig_value*));
+  size_t nlacking = 0;
+  const char* feature = NULL;
+  for (size_t i = 0; i < n; i++) {
+    voxgig_value* scheme = item_of(schemes, i);
+    bool carries = own_carries(ctx, scheme, lone, own, nown);
+    if (off) {
+      if (!carries) lacking[nlacking++] = scheme;
+      continue;
+    }
+    if (carries) {
+      marked = true;
+      continue;
+    }
+
+    // The hmac feature writes the signature on each attempt, after this step.
+    if (0 == strcmp("hmac", text(scheme, "kind"))) {
+      voxgig_value* on = feature_option(ctx, "hmac", "active");
+      if (!(voxgig_is_bool(on) && voxgig_as_bool(on))) {
+        marked = true;
+        lacking[nlacking++] = scheme;
+        if (NULL == feature) feature = "hmac";
+      }
+      continue;
+    }
+
+    marked = true;
+    Placement at = placement(ctx, scheme, lone);
+    char* cred = credential(ctx, scheme);
+    bool ok = true;
+    if (NULL == cred) {
+      lacking[nlacking++] = scheme;
+      // A token is bought by the secrets feature where the caller holds none.
+      if (NULL == feature && 0 == strcmp("secrets", text(scheme, "feature"))) feature = "secrets";
+    } else {
+      // A raw credential (empty prefix, e.g. an apiKey scheme) goes in as-is;
+      // only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
+      bool join = 0 == strcmp("header", at.where) && '\\0' != at.prefix[0];
+      char* value = join ? auth_join(at.prefix, " ", cred) : strdup(cred);
+      ok = NULL != value && place(spec, at.where, at.name, value);
+      free(value);
+      free(cred);
+    }
+    placement_free(&at);
+    if (!ok) {
+      *err = context_make_error(ctx, "auth_alloc", "Could not allocate the credential.");
+      return NULL;
+    }
+  }
+
+  if (marked) credential_mark(ctx, set, lacking, nlacking, carried, ncarried, feature);
+  free(lacking);
+  free_list(own, nown);
+  free_list(carried, ncarried);
+  return spec;
 }
 `
 }
 
 
 const OWN_HELPER = `
-static bool ascii_same(const char* a, const char* b) {
-  for (; *a && *b; a++, b++) {
-    char x = ('A' <= *a && *a <= 'Z') ? (char)(*a - 'A' + 'a') : *a;
-    char y = ('A' <= *b && *b <= 'Z') ? (char)(*b - 'A' + 'a') : *b;
-    if (x != y) return false;
+// The header names of a set's schemes, declared and the client's own; each malloc'd.
+static char** header_names(Context* ctx, voxgig_value* schemes, size_t* count) {
+  size_t n = count_of(schemes);
+  char** out = (char**)calloc(2 * n + 1, sizeof(char*));
+  *count = 0;
+  for (size_t i = 0; i < n; i++) {
+    Named at[2];
+    size_t k = names(ctx, item_of(schemes, i), 1 == n, at);
+    for (size_t j = 0; j < k; j++) {
+      if (0 == strcmp("header", at[j].where)) {
+        out[(*count)++] = at[j].name;
+      } else {
+        free(at[j].name);
+      }
+    }
   }
-  return *a == *b;
+  return out;
 }
 
-// A call passing the credential header as an argument its operation
-// declares, or in its own headers, sends that value, under the declared or
-// the run-time name.
-static bool own_header(Context* ctx) {
-  voxgig_value* rt = option_value(ctx, option_entry("auth.name"));
-  const char* runtime = voxgig_is_string(rt) && '\\0' != voxgig_as_string(rt)[0]
-    ? voxgig_as_string(rt) : NULL;
+// A call's own header under a scheme's name is the caller's credential: each
+// is registered, since a redirect to another origin drops what the registry knows.
+static char** own_headers(Context* ctx, voxgig_value* schemes, size_t* count) {
+  size_t nnamed = 0;
+  char** named = header_names(ctx, schemes, &nnamed);
   voxgig_value* hargs = call_args(ctx, "header");
   voxgig_list* hl = voxgig_as_list(hargs);
-  bool own = false;
-  for (size_t i = 0; i < hl->len; i++) {
-    voxgig_list* arg = voxgig_as_list(hl->items[i]);
-    voxgig_value* val = arg->items[2];
-    if (v_is_noval(val) || v_is_null(val)) continue;
-    const char* wire = voxgig_as_string(arg->items[1]);
-    if (!ascii_same(wire, CRED_NAME) && (NULL == runtime || !ascii_same(wire, runtime))) continue;
-    // A redirect to another origin drops what the registry knows.
-    char* text = voxgig_stringify(val, -1);
-    clean_add_util(ctx, text);
-    free(text);
-    own = true;
-  }
-  voxgig_release(hargs);
   voxgig_value* call = NULL == ctx->ctrl ? NULL : ctx->ctrl->headers;
   voxgig_map* cm = v_is_map(call) ? voxgig_as_map(call) : NULL;
-  for (size_t i = 0; NULL != cm && i < cm->len; i++) {
-    const char* key = cm->entries[i].key;
-    voxgig_value* val = cm->entries[i].value;
-    if (v_is_noval(val) || v_is_null(val)) continue;
-    if (!ascii_same(key, CRED_NAME) && (NULL == runtime || !ascii_same(key, runtime))) continue;
-    char* text = voxgig_stringify(val, -1);
-    clean_add_util(ctx, text);
-    free(text);
-    own = true;
+  char** own = (char**)calloc(hl->len + (NULL == cm ? 0 : cm->len) + 1, sizeof(char*));
+  *count = 0;
+  for (size_t i = 0; i < hl->len + (NULL == cm ? 0 : cm->len); i++) {
+    bool arg = i < hl->len;
+    voxgig_list* pair = arg ? voxgig_as_list(hl->items[i]) : NULL;
+    const char* wire = arg ? voxgig_as_string(pair->items[1]) : cm->entries[i - hl->len].key;
+    voxgig_value* val = arg ? pair->items[2] : cm->entries[i - hl->len].value;
+    char* name = lowered(wire);
+    if (v_is_noval(val) || v_is_null(val) || !listed(named, nnamed, name)) {
+      free(name);
+      continue;
+    }
+    own[(*count)++] = name;
+    char* shown = voxgig_stringify(val, -1);
+    clean_add_util(ctx, shown);
+    free(shown);
   }
+  voxgig_release(hargs);
+  free_list(named, nnamed);
   return own;
 }
 
-// A header the caller set under the scheme's name in another case is not
-// cleared, and goes out.
-static bool own_spelled(Context* ctx, voxgig_value* headers) {
-  if (!voxgig_is_map(headers)) return false;
-  voxgig_value* rt = option_value(ctx, option_entry("auth.name"));
-  const char* runtime = voxgig_is_string(rt) && '\\0' != voxgig_as_string(rt)[0]
-    ? voxgig_as_string(rt) : NULL;
-  voxgig_map* m = voxgig_as_map(headers);
-  for (size_t i = 0; i < m->len; i++) {
-    const char* key = m->entries[i].key;
-    if (ascii_same(key, CRED_NAME) || (NULL != runtime && ascii_same(key, runtime))) return true;
-  }
-  return false;
-}
-`
-
-
-const JOIN_HELPER = `
-// a, sep and b joined, in a buffer allocated to fit; NULL when it cannot be.
-static char* auth_join(const char* a, const char* sep, const char* b) {
-  size_t n = strlen(a) + strlen(sep) + strlen(b) + 1;
-  char* out = (char*)malloc(n);
-  if (NULL != out) snprintf(out, n, "%s%s%s", a, sep, b);
+// The header names the request carries before this step places a credential:
+// a caller's header under a scheme's name in another case is not cleared, and
+// goes out. Each malloc'd.
+static char** carried_headers(Spec* spec, size_t* count) {
+  voxgig_map* m = v_is_map(spec->headers) ? voxgig_as_map(spec->headers) : NULL;
+  char** out = (char**)calloc((NULL == m ? 0 : m->len) + 1, sizeof(char*));
+  *count = 0;
+  for (size_t i = 0; NULL != m && i < m->len; i++) out[(*count)++] = lowered(m->entries[i].key);
   return out;
 }
 `
@@ -389,80 +522,6 @@ static bool auth_cookie_set(voxgig_value* headers, const char* name, const char*
   return true;
 }
 `
-
-
-function credLiteral(where: string, name: string): string {
-  return 'header' === where ? String(name).toLowerCase() : String(name)
-}
-
-
-// The bag the credential lands in, per placement. It is both the local
-// variable name and the Spec field, which in c are spelled the same
-// (spec->headers / spec->query). Cookies ride the header bag because a
-// cookie IS a header.
-function bagName(where: string): string {
-  return 'query' === where ? 'query' : 'headers'
-}
-
-
-function clear(where: string, name: string, indent: number): string {
-  const pad = ' '.repeat(indent)
-  if ('cookie' === where) {
-    return cookieCall(name, 'NULL', pad)
-  }
-  return `${pad}voxgig_value* k = voxgig_new_string(${name});
-${pad}voxgig_delprop(${bagName(where)}, k);
-${pad}voxgig_release(k);`
-}
-
-
-function cookieCall(name: string, value: string, pad: string): string {
-  return `${pad}if (!auth_cookie_set(headers, ${name}, ${value})) {
-${pad}  *err = context_make_error(ctx, "auth_alloc", "Could not allocate the cookie header.");
-${pad}  return NULL;
-${pad}}`
-}
-
-
-// A raw credential (empty prefix, e.g. an apiKey scheme) goes in as-is;
-// only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
-function setHeader(value: string, indent: number): string {
-  const pad = ' '.repeat(indent)
-  return `${pad}if (auth_prefix[0] == '\\0') {
-${pad}  setp(headers, name, v_str(${value}));
-${pad}} else {
-${pad}  char* joined = auth_join(auth_prefix, " ", ${value});
-${pad}  if (NULL == joined) {
-${pad}    *err = context_make_error(ctx, "auth_alloc", "Could not allocate the credential.");
-${pad}    return NULL;
-${pad}  }
-${pad}  setp(headers, name, v_str(joined));
-${pad}  free(joined);
-${pad}}`
-}
-
-
-function place(where: string): string {
-  if ('query' === where) {
-    return `    const char* cred_val = voxgig_is_string(cred) ? voxgig_as_string(cred) : "";
-    setp(query, name, v_str(cred_val));`
-  }
-
-  if ('cookie' === where) {
-    return `    const char* cred_val = voxgig_is_string(cred) ? voxgig_as_string(cred) : "";
-${cookieCall('name', 'cred_val', '    ')}`
-  }
-
-  return `    voxgig_value* prefix_v = option_value(ctx, option_entry("auth.prefix"));
-    const char* auth_prefix = voxgig_is_string(prefix_v) ? voxgig_as_string(prefix_v) : "";
-    const char* cred_val = voxgig_is_string(cred) ? voxgig_as_string(cred) : "";
-${setHeader('cred_val', 4)}`
-}
-
-
-function cstr(s: string): string {
-  return String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"')
-}
 
 
 export {

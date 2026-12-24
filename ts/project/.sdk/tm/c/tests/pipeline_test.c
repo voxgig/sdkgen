@@ -825,19 +825,28 @@ int main(void) {
   RUN(test_feature_order_map_is_test_first);
   RUN(test_feature_order_array_is_explicit);
   RUN(test_feature_order_map_no_test_is_sorted);
-  RUN(test_prepare_auth_guards_missing_spec);
-  // A client that signs leaves the credential to the hmac feature, so the
-  // cases below run on the scheme keyed pins.
-  if (NULL == keyed(NULL, PLACING)) {
-    printf("SKIP [prepare_auth]: %s\n", UNKEYED);
+  // A first set of several schemes places each where the API declares it, and
+  // takes no auth.prefix.
+  voxgig_list* sets = ct_sets();
+  voxgig_list* firsts = NULL == sets || 0 == sets->len ? NULL : ct_set_schemes(sets->items[0]);
+  if (NULL != firsts && 1 < firsts->len) {
+    printf("SKIP [prepare_auth]: the first set of this SDK sends several schemes, each placed where the API "
+      "declares it\n");
   } else {
-    RUN(test_prepare_auth_probe_finds_the_credential_this_sdk_places);
-    RUN(test_prepare_auth_credential_placed_where_this_api_puts_it);
-    RUN(test_prepare_auth_raw_credential_empty_prefix_as_is);
-    RUN(test_prepare_auth_empty_credential_drops_it);
-    RUN(test_prepare_auth_switched_off_drops_the_credential);
-    RUN(test_prepare_auth_missing_credential_drops_it);
-    RUN(test_prepare_auth_basic_sends_the_user_with_a_blank_password);
+    RUN(test_prepare_auth_guards_missing_spec);
+    // A client that signs leaves the credential to the hmac feature, so the
+    // cases below run on the scheme keyed pins.
+    if (NULL == keyed(NULL, PLACING)) {
+      printf("SKIP [prepare_auth]: %s\n", UNKEYED);
+    } else {
+      RUN(test_prepare_auth_probe_finds_the_credential_this_sdk_places);
+      RUN(test_prepare_auth_credential_placed_where_this_api_puts_it);
+      RUN(test_prepare_auth_raw_credential_empty_prefix_as_is);
+      RUN(test_prepare_auth_empty_credential_drops_it);
+      RUN(test_prepare_auth_switched_off_drops_the_credential);
+      RUN(test_prepare_auth_missing_credential_drops_it);
+      RUN(test_prepare_auth_basic_sends_the_user_with_a_blank_password);
+    }
   }
   RUN(test_make_point_allow_entry_may_name_an_action);
 
