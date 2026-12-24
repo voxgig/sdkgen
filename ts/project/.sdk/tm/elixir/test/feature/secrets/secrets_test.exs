@@ -922,19 +922,26 @@ defmodule ProjectName.SecretsTest do
       if Code.ensure_loaded?(Sekreto.Plugins.Hashicorp) do
         # Construction is where an unknown kind is refused, so the chain
         # building at all IS the regression check. The memory store comes
-        # FIRST so sekreto's first-hit rule answers from it and the vault is
-        # never contacted - the kind has to be declarable, not reachable.
+        # FIRST and holds every record the set asks for, so sekreto's
+        # first-hit rule answers from it and the vault is never contacted -
+        # the kind has to be declarable, not reachable.
         r = recorder()
+        ids = [@credid | Enum.drop(@scheme.ids, 1)]
+
+        held =
+          ids
+          |> Enum.with_index(1)
+          |> Enum.flat_map(fn {id, i} -> [id |> String.replace(".", "_") |> String.upcase(), "VOCAB0#{i}"] end)
 
         client =
           sdk(r, [{"feature",
             secrets([{"providers", providers([
-              spec(["kind", "memory", "values", S.jm([@credkey, "VOCAB01"])]),
+              spec(["kind", "memory", "values", S.jm(held)]),
               spec(["kind", "hashicorp", "addr", "https://vault.test", "token", "x"])
             ])}])}])
 
         assert S.getprop(ProjectName.direct(client, S.jm(["path", "/thing"])), "ok") == true
-        auth_is(hd(api(r)), "VOCAB01")
+        auth_is(hd(api(r)), "VOCAB01", if(length(ids) > 1, do: "VOCAB02", else: ""))
       end
     end
 
