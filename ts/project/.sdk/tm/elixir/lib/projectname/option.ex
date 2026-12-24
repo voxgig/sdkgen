@@ -265,17 +265,18 @@ defmodule ProjectName.Option do
   # The scheme the client sends its credential by: none where auth is off, the
   # one it chose, else the API's primary.
   def scheme(ctx) do
-    if option(ctx, entry("auth.active")) == false do
-      nil
-    else
-      case option(ctx, derived("scheme")) do
-        nil ->
-          schemes = prop(prop(ctx, "config"), "schemes")
-          if S.islist(schemes) and S.size(schemes) > 0, do: S.getelem(schemes, 0)
+    if option(ctx, entry("auth.active")) == false, do: nil, else: declared_scheme(ctx)
+  end
 
-        chosen ->
-          chosen
-      end
+  # The client's scheme whether or not auth is off: the primary where it is.
+  def declared_scheme(ctx) do
+    case option(ctx, derived("scheme")) do
+      nil ->
+        schemes = prop(prop(ctx, "config"), "schemes")
+        if S.islist(schemes) and S.size(schemes) > 0, do: S.getelem(schemes, 0)
+
+      chosen ->
+        chosen
     end
   end
 

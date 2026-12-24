@@ -271,6 +271,12 @@ public func authScheme(_ ctx: Context?) -> VMap? {
   if option(ctx, OPTION["auth.active"]) == .bool(false) {
     return nil
   }
+  return declaredScheme(ctx)
+}
+
+// The client's scheme whether or not auth is off: the primary where it is.
+// Nil where the API declares none.
+public func declaredScheme(_ ctx: Context?) -> VMap? {
   return option(ctx, DERIVED.scheme).asMap
     ?? ctx?.config?.entries["schemes"]?.asList?.items.first?.asMap
 }

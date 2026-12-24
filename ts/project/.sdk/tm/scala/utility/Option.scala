@@ -266,7 +266,11 @@ object OptionUtility {
   // primary for a context built by hand.
   def authScheme(ctx: Context): JMap[String, Object] =
     if (java.lang.Boolean.FALSE == option(ctx, OPTION.get("auth.active"))) null
-    else option(ctx, DERIVED.scheme) match {
+    else declaredScheme(ctx)
+
+  // The client's scheme whether or not auth is off: the primary where it is.
+  def declaredScheme(ctx: Context): JMap[String, Object] =
+    option(ctx, DERIVED.scheme) match {
       case scheme: JMap[_, _] => scheme.asInstanceOf[JMap[String, Object]]
       case _ =>
         (if (ctx == null || ctx.config == null) null else ctx.config.get("schemes")) match {

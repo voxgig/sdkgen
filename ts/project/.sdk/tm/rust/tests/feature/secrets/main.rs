@@ -2608,7 +2608,10 @@ fn auth_off_places_no_credential_and_buys_no_token() {
     };
     let mut sent: Vec<Call> = Vec::new();
     let mut bought = 0;
+    let mut unnamed = 0;
 
+    // An unnamed exchange names its secret as with auth on, by the scheme's
+    // credential option, or not at all where the API declares no scheme.
     let scenarios: Vec<(&str, Vec<(&str, Value)>, Value, i64)> = vec![
         ("a key the chain resolves", vec![providers(vec![memory(&cred_env(), "OFFKEY01")])], Value::empty_map(), 200),
         ("an explicit credential", vec![], cred(Value::str("OFFKEY02"), Value::Noval), 200),
@@ -2620,6 +2623,18 @@ fn auth_off_places_no_credential_and_buys_no_token() {
                 exchange(vec![]),
             ],
             Value::empty_map(),
+            401,
+        ),
+        (
+            "an unnamed refresh exchange",
+            vec![exchange(vec![])],
+            jo(vec![("refresh", Value::str("OFFREFRESH01"))]),
+            401,
+        ),
+        (
+            "an unnamed client credentials exchange",
+            vec![exchange(vec![("grant", Value::str("client_credentials"))])],
+            jo(vec![("client", jo(vec![("id", Value::str("OFFKEY01")), ("secret", Value::str("OFFKEY02"))]))]),
             401,
         ),
     ];
@@ -2645,6 +2660,9 @@ fn auth_off_places_no_credential_and_buys_no_token() {
 
         sent.extend(wire.api());
         bought += wire.token().len();
+        if what.starts_with("an unnamed") {
+            unnamed += 1;
+        }
     }
 
     println!(
@@ -2654,6 +2672,7 @@ fn auth_off_places_no_credential_and_buys_no_token() {
         sent.iter().filter(|c| carries(c)).count(),
         bought
     );
+    println!("secrets: auth off with an unnamed exchange: {} client(s) built", unnamed);
 }
 
 // A list call through the whole pipeline: the auth step, the secrets transport

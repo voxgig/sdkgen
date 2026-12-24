@@ -159,15 +159,20 @@ let feature_path (name : string) (key : string) : string =
 (* One predicate for the constructor's credential check and the mark a call carries. *)
 let secrets_active (ctx : ctx) : bool = is_true (feature_option ctx "secrets" "active")
 
+(* The client's scheme whether or not auth is off: the one it chose, else the
+ * API's primary. Noval where the API declares none. *)
+let declared_scheme (ctx : ctx) : value =
+  match option ctx derived_scheme with
+  | Map _ as chosen -> chosen
+  | _ -> (match getp ctx.c_config "schemes" with
+      | List { contents = first :: _ } -> first
+      | _ -> Noval)
+
 (* The scheme the client sends its credential by: none where auth is off, the
  * one it chose, else the API's primary. *)
 let scheme (ctx : ctx) : value =
   if option ctx (entry "auth.active") = Bool false then Noval
-  else match option ctx derived_scheme with
-    | Map _ as chosen -> chosen
-    | _ -> (match getp ctx.c_config "schemes" with
-        | List { contents = first :: _ } -> first
-        | _ -> Noval)
+  else declared_scheme ctx
 
 (* The slot of each kind that holds the credential. *)
 let credential_slot = [("apikey", "key"); ("bearer", "token"); ("basic", "user"); ("hmac", "id")]

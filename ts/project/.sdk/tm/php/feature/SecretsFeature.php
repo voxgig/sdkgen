@@ -187,10 +187,11 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
             return;
         }
 
-        // The provider chain is asked for the credential by its option's id.
+        // The provider chain is asked for the credential by its option's id, which
+        // the declared scheme names with auth on or off. An API with none names none.
         $name = $options['name'] ?? null;
         $this->secretname = (is_string($name) && '' !== $name) ? $name
-            : (ProjectNameOption::slotId($scheme) ?? '');
+            : (ProjectNameOption::slotId(ProjectNameOption::declaredSchemeOf($ctx)) ?? '');
         $this->cache = ($options['cache'] ?? null) !== false;
 
         $xopts = is_array($options['exchange'] ?? null) ? $options['exchange'] : [];
@@ -252,7 +253,9 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
             foreach ($given as $name => $explicit) {
                 if (is_string($explicit) && '' !== $explicit) {
                     $this->_register($explicit);
-                    $values[\Voxgig\Sekreto\Name::envkey($name)] = $explicit;
+                    if ('' !== (string)$name) {
+                        $values[\Voxgig\Sekreto\Name::envkey($name)] = $explicit;
+                    }
                 }
             }
 

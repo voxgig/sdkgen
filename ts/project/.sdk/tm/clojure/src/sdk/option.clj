@@ -251,13 +251,17 @@
             (vreset! refused {:code "option_unused" :at at :text (str "is not used: " why)})))))
     @refused))
 
+;; The client's scheme whether or not auth is off: the primary where it is.
+(defn declared-scheme [ctx]
+  (or (option ctx (DERIVED "scheme"))
+      (let [schemes (when (instance? clojure.lang.IDeref ctx)
+                      (vs/getprop (oget ctx :config) "schemes"))]
+        (when (instance? java.util.List schemes) (first schemes)))))
+
 ;; The scheme the client authenticates with: none where auth is off, the primary by hand.
 (defn auth-scheme [ctx]
   (when-not (false? (option ctx (OPTION "auth.active")))
-    (or (option ctx (DERIVED "scheme"))
-        (let [schemes (when (instance? clojure.lang.IDeref ctx)
-                        (vs/getprop (oget ctx :config) "schemes"))]
-          (when (instance? java.util.List schemes) (first schemes))))))
+    (declared-scheme ctx)))
 
 ;; The id of the option a slot of a scheme reads; the credential's slot by default.
 (defn slot-id

@@ -264,6 +264,13 @@ sub is_map {
 sub auth_scheme {
   my ($ctx) = @_;
   return undef if ProjectNameHelpers::is_false(option($ctx, $OPTION{'auth.active'}));
+  return declared_scheme($ctx);
+}
+
+# The client's scheme whether or not auth is off: the primary where it is.
+# (ProjectNameContext $ctx) -> HashRef|undef
+sub declared_scheme {
+  my ($ctx) = @_;
   my $scheme = option($ctx, $DERIVED{scheme});
   return $scheme if Voxgig::Struct::ismap($scheme);
   my $config = hashed($ctx) ? $ctx->{config} : undef;

@@ -1494,14 +1494,20 @@ describe("secrets with auth off", function()
       end
       return false
     end
-    local sent, bought = {}, 0
+    local sent, bought, unnamed = {}, 0, 0
 
+    -- An unnamed exchange names its secret as with auth on, by the scheme's
+    -- credential option, or not at all where the API declares no scheme.
     local refresh = { kind = "memory", values = { REFRESH_TOKEN = "OFFREFRESH01" } }
     local scenarios = {
       { "a key the chain resolves", {}, chain({ memory("OFFKEY01") }), { 200 } },
       { "an explicit credential", runner.credential("OFFKEY02"), { secrets = { active = true } }, { 200 } },
       { "a refusal", {},
         chain({ refresh }, { name = "refresh_token", exchange = { active = true } }), { 401 } },
+      { "an unnamed refresh exchange", { refresh = "OFFREFRESH01" },
+        chain({ refresh }, { exchange = { active = true } }), { 401 } },
+      { "an unnamed client credentials exchange", { client = { id = "OFFKEY01", secret = "OFFKEY02" } },
+        chain({ refresh }, { exchange = { active = true, grant = "client_credentials" } }), { 401 } },
     }
 
     for _, scenario in ipairs(scenarios) do
@@ -1524,6 +1530,7 @@ describe("secrets with auth off", function()
 
       for _, call in ipairs(w.api()) do sent[#sent + 1] = call end
       bought = bought + #w.token()
+      if what:find("an unnamed", 1, true) == 1 then unnamed = unnamed + 1 end
     end
 
     local carried = 0
@@ -1532,5 +1539,6 @@ describe("secrets with auth off", function()
     end
     print("\nsecrets: auth off by " .. by .. ": " .. #sent .. " request(s), " ..
       carried .. " credential(s), " .. bought .. " token(s)")
+    print("secrets: auth off with an unnamed exchange: " .. unnamed .. " client(s) built")
   end)
 end)

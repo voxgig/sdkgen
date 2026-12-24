@@ -264,6 +264,12 @@ function authScheme(ctx: Context): any {
   if (false === option(ctx, OPTION['auth.active'])) {
     return undefined
   }
+  return declaredScheme(ctx)
+}
+
+
+// The client's scheme whether or not auth is off: the primary where it is.
+function declaredScheme(ctx: Context): any {
   return option(ctx, DERIVED.scheme) ?? ctx.config?.schemes?.[0]
 }
 
@@ -302,6 +308,7 @@ export {
   allows,
   authScheme,
   configOption,
+  declaredScheme,
   featureOption,
   featureOptions,
   featurePath,

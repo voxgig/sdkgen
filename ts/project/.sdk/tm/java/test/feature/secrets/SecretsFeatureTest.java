@@ -1757,7 +1757,10 @@ public class SecretsFeatureTest {
         || secrets.stream().anyMatch((s) -> call.values.contains(s) || call.url.contains(s));
     List<Call> sent = new ArrayList<>();
     int bought = 0;
+    int unnamed = 0;
 
+    // An unnamed exchange names its secret as with auth on, by the scheme's
+    // credential option, or not at all where the API declares no scheme.
     Object[][] scenarios = {
       {"a key the chain resolves", map(), secretsOpts(List.of(
           memoryStore("envlike", CREDENV, "OFFKEY01"))), List.of(200)},
@@ -1766,6 +1769,11 @@ public class SecretsFeatureTest {
       {"a refusal", map(), secretsOpts(List.of(
           memoryStore("envlike", "REFRESH_TOKEN", "OFFREFRESH01")),
           "name", "refresh_token", "exchange", map("active", true)), List.of(401)},
+      {"an unnamed refresh exchange", map("refresh", "OFFREFRESH01"), secretsOpts(List.of(),
+          "exchange", map("active", true)), List.of(401)},
+      {"an unnamed client credentials exchange",
+          map("client", map("id", "OFFKEY01", "secret", "OFFKEY02")), secretsOpts(List.of(),
+          "exchange", map("active", true, "grant", "client_credentials")), List.of(401)},
     };
 
     for (Object[] scenario : scenarios) {
@@ -1790,11 +1798,13 @@ public class SecretsFeatureTest {
 
       sent.addAll(wire.api());
       bought += wire.token().size();
+      unnamed += what.startsWith("an unnamed") ? 1 : 0;
     }
 
     System.out.println("secrets: auth off by " + (declared ? "option" : "config") + ": "
         + sent.size() + " request(s), " + sent.stream().filter(carries).count()
         + " credential(s), " + bought + " token(s)");
+    System.out.println("secrets: auth off with an unnamed exchange: " + unnamed + " client(s) built");
   }
 
   // With the feature active the auth step leaves no mark, since the

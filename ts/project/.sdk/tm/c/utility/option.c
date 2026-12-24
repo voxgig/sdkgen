@@ -438,6 +438,10 @@ voxgig_value* option_auth_scheme(Context* ctx) {
   bool off = voxgig_is_bool(active) && !voxgig_as_bool(active);
   voxgig_release(active);
   if (off) return NULL;
+  return option_declared_scheme(ctx);
+}
+
+voxgig_value* option_declared_scheme(Context* ctx) {
   voxgig_value* scheme = option_value(ctx, DERIVED.scheme);
   bool held = v_is_map(scheme);
   // Only the table yields a map, and it holds the scheme for the client's life.

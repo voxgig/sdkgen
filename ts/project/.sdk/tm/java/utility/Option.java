@@ -330,6 +330,11 @@ public final class Option {
     if (Boolean.FALSE.equals(option(ctx, OPTION.get("auth.active")))) {
       return null;
     }
+    return declaredScheme(ctx);
+  }
+
+  /** The client's scheme whether or not auth is off: the primary where it is. */
+  public static Map<String, Object> declaredScheme(Context ctx) {
     Object scheme = option(ctx, DERIVED.scheme);
     if (scheme instanceof Map) {
       return (Map<String, Object>) scheme;

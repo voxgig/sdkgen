@@ -300,8 +300,10 @@ pub const SecretsFeature = struct {
         w.* = .{ .inner = util.fetcher, .state = st };
         util.fetcher = .{ .ctx = @ptrCast(w), .call = wrapCall };
 
+        // The chain is asked for the credential by the option the declared
+        // scheme binds, with auth on or off. An API with none names none.
         const named = sup.fopt_str(options, "name", "");
-        st.secretname = if (0 < named.len) named else st.credid;
+        st.secretname = if (0 < named.len) named else option.slot_id(option.declared_scheme(ctx), null) orelse "";
         st.cache = sup.fopt_bool(options, "cache", true);
 
         const xopts = sup.fopt_map(options, "exchange");
@@ -362,6 +364,7 @@ pub const SecretsFeature = struct {
             // handles, and none arrives under an option key the intake
             // registration saw.
             util.clean_add(ctx, seat.value);
+            if (0 == seat.key.len) continue;
             const keyed = sekreto.envkey(alloc, seat.key, "") catch
                 sekreto.Answer([]const u8){ .err = "secrets: out of memory" };
             switch (keyed) {

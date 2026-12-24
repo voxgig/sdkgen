@@ -209,10 +209,11 @@ sub _build {
   my $o = $self->{options};
   my $scheme = ProjectNameOption::auth_scheme($ctx);
 
-  # The provider chain is asked for the credential by its option's id.
+  # The provider chain is asked for the credential by its option's id, which
+  # the declared scheme names with auth on or off. An API with none names none.
   my $name = $o->{name};
   $self->{secretname} = (defined $name && !ref $name && '' ne $name)
-    ? $name : ProjectNameOption::slot_id($scheme) // '';
+    ? $name : ProjectNameOption::slot_id(ProjectNameOption::declared_scheme($ctx)) // '';
 
   $self->{cache} = ProjectNameHelpers::is_false($o->{cache}) ? 0 : 1;
 
@@ -268,6 +269,7 @@ sub _build {
     my ($name, $explicit) = @$given;
     next unless defined $explicit && !ref $explicit && '' ne $explicit;
     $self->_register($explicit);
+    next if '' eq $name;
     my $key = eval { Voxgig::Sekreto::envkey($name, '') };
     return _trim("$@") if !defined $key;
     $values{$key} = "$explicit";

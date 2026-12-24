@@ -2688,7 +2688,10 @@ public class SecretsFeatureTest
             call.HasAuth || secrets.Any(s => call.Values.Contains(s) || call.Url.Contains(s));
         var sent = new List<WireCall>();
         var bought = 0;
+        var unnamed = 0;
 
+        // An unnamed exchange names its secret as with auth on, by the scheme's
+        // credential option, or not at all where the API declares no scheme.
         var scenarios = new (string What, string Env, string Value, Dictionary<string, object?> Opts, int Status)[]
         {
             ("a key the chain resolves", CredEnv, "OFFKEY01",
@@ -2697,6 +2700,26 @@ public class SecretsFeatureTest
                 new Dictionary<string, object?>(Cred("OFFKEY02")) { ["feature"] = SecretsOpts(null) }, 200),
             ("a refusal", EnvPrefix + "REFRESH_TOKEN", "OFFREFRESH01",
                 new Dictionary<string, object?> { ["feature"] = ExchangeOpts(null) }, 401),
+            ("an unnamed refresh exchange", "", "", new Dictionary<string, object?>
+            {
+                ["refresh"] = "OFFREFRESH01",
+                ["feature"] = SecretsOpts(new Dictionary<string, object?>
+                {
+                    ["exchange"] = new Dictionary<string, object?> { ["active"] = true },
+                }),
+            }, 401),
+            ("an unnamed client credentials exchange", "", "", new Dictionary<string, object?>
+            {
+                ["client"] = new Dictionary<string, object?> { ["id"] = "OFFKEY01", ["secret"] = "OFFKEY02" },
+                ["feature"] = SecretsOpts(new Dictionary<string, object?>
+                {
+                    ["exchange"] = new Dictionary<string, object?>
+                    {
+                        ["active"] = true,
+                        ["grant"] = "client_credentials",
+                    },
+                }),
+            }, 401),
         };
 
         foreach (var (what, env, value, opts, status) in scenarios)
@@ -2723,6 +2746,10 @@ public class SecretsFeatureTest
 
                 sent.AddRange(w.Api());
                 bought += w.Token().Count;
+                if (what.StartsWith("an unnamed"))
+                {
+                    unnamed++;
+                }
             }
             finally
             {
@@ -2736,6 +2763,7 @@ public class SecretsFeatureTest
         Console.WriteLine("secrets: auth off by " + (declared ? "option" : "config") + ": " +
             sent.Count + " request(s), " + sent.Count(Carries) + " credential(s), " +
             bought + " token(s)");
+        Console.WriteLine("secrets: auth off with an unnamed exchange: " + unnamed + " client(s) built");
     }
 
     // With the feature active the auth step leaves no mark, since the

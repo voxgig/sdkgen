@@ -384,6 +384,10 @@ std::string kindOf(const Value& val) {
 Value authScheme(const CtxPtr& ctx) {
   Value active = option(ctx, OPTION("auth.active"));
   if (active.is_bool() && !active.as_bool()) return Value::undef();
+  return declaredScheme(ctx);
+}
+
+Value declaredScheme(const CtxPtr& ctx) {
   Value scheme = option(ctx, DERIVED().scheme);
   if (scheme.is_map()) return scheme;
   Value schemes = ctx ? getp(ctx->config, "schemes") : Value::undef();

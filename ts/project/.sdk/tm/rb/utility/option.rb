@@ -269,6 +269,13 @@ module ProjectNameUtilities
   # @return [Hash, nil]
   def self.auth_scheme_of(ctx)
     return nil if option(ctx, OPTION["auth.active"]) == false
+    declared_scheme_of(ctx)
+  end
+
+  # The client's scheme whether or not auth is off: the primary where it is.
+  # @param ctx [ProjectNameContext]
+  # @return [Hash, nil]
+  def self.declared_scheme_of(ctx)
     scheme = option(ctx, DERIVED["scheme"])
     return scheme unless scheme.nil?
     config = ctx.respond_to?(:config) ? ctx.config : nil

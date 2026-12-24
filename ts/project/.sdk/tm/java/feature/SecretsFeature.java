@@ -182,10 +182,11 @@ public class SecretsFeature extends BaseFeature {
     this.credname = credname instanceof String && !"".equals(credname)
         ? (String) credname : "Authorization";
 
-    // The provider chain is asked for the credential by its option's id.
+    // The provider chain is asked for the credential by its option's id, which
+    // the declared scheme names with auth on or off. An API with none names none.
     this.secretname = FeatureOptions.foptStr(options, "name", "");
     if ("".equals(this.secretname)) {
-      String id = Option.slotId(scheme, null);
+      String id = Option.slotId(Option.declaredScheme(ctx), null);
       this.secretname = null == id ? "" : id;
     }
     this.cache = FeatureOptions.foptBool(options, "cache", true);

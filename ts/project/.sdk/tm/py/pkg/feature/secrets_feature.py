@@ -11,7 +11,8 @@ from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.feature.secrets.voxgig_sekreto import Sekreto, envkey
 from projectname_sdk.utility.fetcher import _getonly_refusal, fetcher_util
 from projectname_sdk.utility.option import (
-    OPTION, auth_scheme, config_option, feature_path, option, slot_id, slot_option)
+    OPTION, auth_scheme, config_option, declared_scheme, feature_path, option, slot_id,
+    slot_option)
 from projectname_sdk.utility.prepare_headers import cookie_keep
 from projectname_sdk.core.error import ProjectNameError
 # The plugin DEFINITIONS the model selected for this feature, emitted by
@@ -142,10 +143,11 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         self._credname = credname if isinstance(credname, str) and "" != credname \
             else "Authorization"
 
-        # The provider chain is asked for the credential by its option's id.
+        # The provider chain is asked for the credential by its option's id, which
+        # the declared scheme names with auth on or off. An API with none names none.
         name = fopts.get("name")
         self._secretname = name if isinstance(name, str) and "" != name \
-            else slot_id(scheme) or ""
+            else slot_id(declared_scheme(ctx)) or ""
 
         # Exchange config, normalised once. None when off, so every later
         # decision is a None check rather than a repeated active test.
@@ -195,7 +197,8 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         def give(name, value):
             if isinstance(value, str) and "" != value:
                 self._register(value)
-                given[envkey(name)] = value
+                if "" != name:
+                    given[envkey(name)] = value
 
         if self._exchange is None:
             give(self._secretname, slot_option(ctx, scheme))

@@ -4525,6 +4525,10 @@ function exchangeUrl(target: string, out: string) {
 const AUTHOFF_LINE =
   /secrets: auth off by (config|option): (\d+) request\(s\), (\d+) credential\(s\), (\d+) token\(s\)/
 
+// The clients the same case built with an exchange and no secret name: one
+// for the refresh grant, one for client credentials.
+const UNNAMED_LINE = /secrets: auth off with an unnamed exchange: (\d+) client\(s\) built/
+
 function authOff(target: string, out: string, by: 'config' | 'option') {
   const line = AUTHOFF_LINE.exec(out)
   ok(null != line, target + ': the secrets suite did not say what its auth-off case sent:\n' +
@@ -4533,6 +4537,10 @@ function authOff(target: string, out: string, by: 'config' | 'option') {
   ok(0 < Number(line![2]), target + ': the auth-off case sent no request')
   strictEqual(Number(line![3]), 0, target + ': a credential was sent with auth off')
   strictEqual(Number(line![4]), 0, target + ': a token was bought with auth off')
+  const unnamed = UNNAMED_LINE.exec(out)
+  ok(null != unnamed, target + ': the secrets suite did not say what an unnamed exchange ' +
+    'built with auth off:\n' + tail(out))
+  strictEqual(Number(unnamed![1]), 2, target + ': a client with an unnamed exchange was not built')
 }
 
 

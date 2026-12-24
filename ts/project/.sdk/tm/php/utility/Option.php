@@ -311,6 +311,12 @@ class ProjectNameOption
         if (false === self::option($ctx, self::entry('auth.active'))) {
             return null;
         }
+        return self::declaredSchemeOf($ctx);
+    }
+
+    // The client's scheme whether or not auth is off: the primary where it is.
+    public static function declaredSchemeOf(mixed $ctx): ?array
+    {
         $scheme = self::option($ctx, self::derived('scheme'));
         if (is_array($scheme)) {
             return $scheme;

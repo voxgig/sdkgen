@@ -272,9 +272,13 @@ object Option {
     if (false == option(ctx, OPTION["auth.active"])) {
       return null
     }
-    return (option(ctx, DERIVED.scheme) as? Map<String, Any?>)
-      ?: ((ctx?.config?.get("schemes") as? List<*>)?.firstOrNull() as? Map<String, Any?>)
+    return declaredScheme(ctx)
   }
+
+  /** The client's scheme whether or not auth is off: the primary where it is. */
+  fun declaredScheme(ctx: Context?): Map<String, Any?>? =
+    (option(ctx, DERIVED.scheme) as? Map<String, Any?>)
+      ?: ((ctx?.config?.get("schemes") as? List<*>)?.firstOrNull() as? Map<String, Any?>)
 
   /** The id of the option a slot of a scheme reads; the credential's slot by default. */
   fun slotId(scheme: Map<String, Any?>?, slot: String? = null): String? {

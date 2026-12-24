@@ -211,10 +211,11 @@ public final class SecretsFeature: BaseFeature {
     let held: () -> String = { [weak self] in self?.credential() ?? "" }
     ctx.shared?.entries["secrets"] = .nat(held)
 
-    // The provider chain is asked for the credential by its option's id.
+    // The provider chain is asked for the credential by its option's id, which
+    // the declared scheme names with auth on or off. An API with none names none.
     secretname = foptStr(options, "name", "")
     if secretname.isEmpty {
-      secretname = slotId(scheme) ?? ""
+      secretname = slotId(declaredScheme(ctx)) ?? ""
     }
     cache = foptBool(options, "cache", true)
 
@@ -278,6 +279,9 @@ public final class SecretsFeature: BaseFeature {
 
     for (seat, explicit) in seats where "" != explicit {
       register(explicit)
+      if seat.isEmpty {
+        continue
+      }
       do {
         seated.append((try envkey(seat), explicit))
       } catch {

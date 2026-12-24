@@ -2099,6 +2099,37 @@ func TestAuthOff(t *testing.T) {
 		}
 	})
 
+	// The secret is named as with auth on, by the scheme's credential option, or
+	// not at all where the API declares no scheme: either way the client is built.
+	unnamed := 0
+	t.Run("an unnamed exchange builds a client that sends no credential", func(t *testing.T) {
+		for _, c := range []struct {
+			sdkopts  map[string]any
+			exchange map[string]any
+		}{
+			{map[string]any{"refresh": "OFFREFRESH01"}, map[string]any{"active": true}},
+			{map[string]any{"client": map[string]any{"id": "OFFKEY01", "secret": "OFFKEY02"}},
+				map[string]any{"active": true, "grant": "client_credentials"}},
+		} {
+			w := makewire()
+			w.apistatus = []int{401}
+			client := offclient(w, c.sdkopts, map[string]any{"exchange": c.exchange})
+			driveEntityOp(t, client, w)
+			record(w)
+			unnamed++
+
+			if 0 != len(w.token()) {
+				t.Fatalf("a token was bought with auth off (%d purchases)", len(w.token()))
+			}
+			if 1 != len(w.api()) {
+				t.Fatalf("a refusal was retried with auth off (%d calls)", len(w.api()))
+			}
+			if carries(w.api()[0]) {
+				t.Fatalf("a credential was sent with auth off: %q", w.api()[0].values)
+			}
+		}
+	})
+
 	credentials := 0
 	for _, call := range sent {
 		if carries(call) {
@@ -2107,6 +2138,7 @@ func TestAuthOff(t *testing.T) {
 	}
 	fmt.Printf("secrets: auth off by %s: %d request(s), %d credential(s), %d token(s)\n",
 		by, len(sent), credentials, bought)
+	fmt.Printf("secrets: auth off with an unnamed exchange: %d client(s) built\n", unnamed)
 }
 
 // With the feature active the auth step leaves no mark, since the credential

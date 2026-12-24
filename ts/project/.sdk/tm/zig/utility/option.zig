@@ -178,6 +178,12 @@ pub fn feature_path(name: []const u8, key: []const u8) []const u8 {
 /// one it chose, else the API's primary.
 pub fn scheme(ctx: *Context) Value {
     if (h.veq(held(ctx, entry("auth.active")), h.vbool(false))) return h.vnull();
+    return declared_scheme(ctx);
+}
+
+/// The client's scheme whether or not auth is off: the one it chose, else the
+/// API's primary. Null where the API declares none.
+pub fn declared_scheme(ctx: *Context) Value {
     const chosen = held(ctx, &DERIVED.scheme);
     if (chosen == .object) return chosen;
     const schemes = child(ctx.config, "schemes");

@@ -1154,21 +1154,30 @@
                                               secrets))))
            tokenpath "auth/token"
            token? (fn [c] (str/ends-with? (str (:url c)) tokenpath))
+           ;; An unnamed exchange names its secret as with auth on, by the
+           ;; scheme's credential option, or not at all where the API declares
+           ;; no scheme.
            scenarios [["a key the chain resolves" nil
                        (sekopts "providers" (vs/jt (fixed-provider CREDID "OFFKEY01"))) 200]
                       ["an explicit credential" "OFFKEY02" (sekopts) 200]
                       ["a refusal" nil
                        (sekopts "name" "refresh_token"
                                 "providers" (vs/jt (fixed-provider "refresh_token" "OFFREFRESH01"))
-                                "exchange" (vs/jm "active" true)) 401]]
-           totals (atom {:sent [] :bought 0})]
-       (doseq [[what given secrets-opts status] scenarios]
+                                "exchange" (vs/jm "active" true)) 401]
+                      ["an unnamed refresh exchange" nil
+                       (sekopts "exchange" (vs/jm "active" true)) 401
+                       (vs/jm "refresh" "OFFREFRESH01")]
+                      ["an unnamed client credentials exchange" nil
+                       (sekopts "exchange" (vs/jm "active" true "grant" "client_credentials")) 401
+                       (vs/jm "client" (vs/jm "id" "OFFKEY01" "secret" "OFFKEY02"))]]
+           totals (atom {:sent [] :bought 0 :unnamed 0})]
+       (doseq [[what given secrets-opts status extra] scenarios]
          (let [stub (counting-fetch
                      (fn [_n url _fd]
                        (if (str/ends-with? url tokenpath)
                          [(response 200 (vs/jm "access_token" "ACCESS01")) nil]
                          [(response status (vs/jm "ok" (< status 400))) nil])))
-               sdk (live-sdk stub :credential given :auth-off declared :secrets secrets-opts)]
+               sdk (live-sdk stub :credential given :auth-off declared :secrets secrets-opts :extra extra)]
            (client/direct sdk (vs/jm "path" "/thing"))
            (let [calls (deref (:calls stub))
                  api (remove token? calls)
@@ -1177,11 +1186,13 @@
              (t/is-eq bought 0 (str what ": no token bought"))
              (t/is-true (not-any? carries api) (str what ": no credential sent: " (wire stub)))
              (t/is-eq (secrets/credential (secrets/of sdk)) "" (str what ": nothing resolved"))
-             (swap! totals (fn [t] (-> t (update :sent into api) (update :bought + bought)))))))
+             (swap! totals (fn [t] (-> t (update :sent into api) (update :bought + bought)
+                                       (update :unnamed + (if (str/starts-with? what "an unnamed") 1 0))))))))
        (println (str "secrets: auth off by " (if declared "option" "config") ": "
                      (count (:sent @totals)) " request(s), "
                      (count (filter carries (:sent @totals))) " credential(s), "
-                     (:bought @totals) " token(s)"))))))
+                     (:bought @totals) " token(s)"))
+       (println (str "secrets: auth off with an unnamed exchange: " (:unnamed @totals) " client(s) built"))))))
 
 
 ;; Read from the config, never from a probe: an SDK whose config declares no
