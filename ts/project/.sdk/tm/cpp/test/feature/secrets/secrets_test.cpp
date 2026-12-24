@@ -1934,8 +1934,15 @@ static void setsSigning(SetsSeen& seen) {
   Records records = {{ids[0], "SIGNID01"}, {ids[1], "SIGNSECRET01"}};
   std::string given = signedBy(set, header, holding(records), vmap({{"active", Value(false)}}));
   std::string chain = signedBy(set, header, vmap(), chained(records));
+  // With the exchange on, the set has no scheme to place a bought token: it
+  // buys none, and its request goes out signed as before.
+  Value keyed = holding(records);
+  map_put(keyed, "refresh", Value(std::string("REFRESH01")));
+  std::string exchanged = signedBy(set, header, keyed,
+                                   vmap({{"active", Value(true)}, {"exchange", vmap({{"active", Value(true)}})}}));
   ASSERT_TRUE(!given.empty(), "sets: the signer signed nothing with its key given");
   ASSERT_EQ(chain, given, "sets: the signature from the chain's key");
+  ASSERT_EQ(exchanged, given, "sets: with the exchange on, the signing set did not sign as without it");
   seen.records += 2;
   seen.signing++;
 }

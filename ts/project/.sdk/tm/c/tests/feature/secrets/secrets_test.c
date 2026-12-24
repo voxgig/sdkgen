@@ -2121,10 +2121,18 @@ static void sets_signing(SetsSeen* seen) {
   const char* values[3] = { "SIGNID01", "SIGNSECRET01", NULL };
   char* given = signed_by(set, header, holding(records, values), cmap(1, "active", v_bool(false)));
   char* from = signed_by(set, header, v_map(), chained(records, values));
+  // With the exchange on, the set has no scheme to place a bought token: it
+  // buys none, and its request goes out signed as before.
+  voxgig_value* keyed = holding(records, values);
+  setp(keyed, "refresh", v_str("REFRESH01"));
+  char* exchanged = signed_by(set, header, keyed,
+    cmap(2, "active", v_bool(true), "exchange", cmap(1, "active", v_bool(true))));
   CHECK(NULL != given && '\0' != given[0], "sets: the signer signed nothing with its key given");
   CHECK_STR_EQ(from, given, "sets: the signature from the chain's key");
+  CHECK_STR_EQ(exchanged, given, "sets: with the exchange on, the signing set did not sign as without it");
   free(given);
   free(from);
+  free(exchanged);
   seen->records += 2;
   seen->signing++;
 }

@@ -3043,8 +3043,17 @@ fn sets_signing(seen: &mut SetsSeen) {
         jo(vec![("active", Value::Bool(false))]));
     let records = vec![(ids[0].clone(), "SIGNID01".to_string()), (ids[1].clone(), "SIGNSECRET01".to_string())];
     let from_chain = signed_by(Value::empty_map(), chained(&records, vec![]));
+    // With the exchange on, the set has no scheme to place a bought token:
+    // it buys none, and its request goes out signed as before.
+    let keyed = holding(&[(ids[0].clone(), "SIGNID01"), (ids[1].clone(), "SIGNSECRET01")]);
+    RUSTCRATE::core::helpers::setp(&keyed, "refresh", Value::str("REFRESH01"));
+    let exchanged = signed_by(keyed, jo(vec![
+        ("active", Value::Bool(true)),
+        ("exchange", jo(vec![("active", Value::Bool(true))])),
+    ]));
     assert!(given.as_deref().is_some_and(|v| !v.is_empty()), "the signer signed nothing with its key given");
     assert_eq!(from_chain, given);
+    assert_eq!(exchanged, given, "with the exchange on, the signing set did not sign as without it");
     seen.records += 2;
     seen.signing += 1;
 }

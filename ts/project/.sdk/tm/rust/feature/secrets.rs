@@ -317,8 +317,9 @@ impl Feature for SecretsFeature {
         };
         state.cache = fopt_bool(options, "cache", true);
 
+        // A set with no scheme to place a bought token buys none.
         let xopts = fopt_map(options, "exchange");
-        if fopt_bool(&xopts, "active", false) {
+        if target.is_some() && fopt_bool(&xopts, "active", false) {
             let mut statuses: Vec<i64> = Vec::new();
             if let Value::List(l) = fopt_list(&xopts, "statuses") {
                 for v in l.borrow().iter() {
