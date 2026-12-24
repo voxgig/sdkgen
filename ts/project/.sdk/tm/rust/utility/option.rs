@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use crate::core::context::Context;
-use crate::core::helpers::setp;
+use crate::core::helpers::{call_vfn, getp, ja, setp};
 use crate::core::schema::OPTION;
 use crate::utility::jsonparse::json_parse;
 use crate::utility::voxgigstruct as vs;
@@ -73,7 +73,7 @@ const SIZE: usize = OPTION.len();
 pub struct DerivedEntries {
     pub featureorder: OptionEntry,
     pub testmode: OptionEntry,
-    pub scheme: OptionEntry,
+    pub set: OptionEntry,
     pub allowmethod: OptionEntry,
     pub allowop: OptionEntry,
 }
@@ -81,7 +81,7 @@ pub struct DerivedEntries {
 pub static DERIVED: DerivedEntries = DerivedEntries {
     featureorder: OptionEntry { slot: SIZE, ..OptionEntry::BLANK },
     testmode: OptionEntry { slot: SIZE + 1, ..OptionEntry::BLANK },
-    scheme: OptionEntry { slot: SIZE + 2, ..OptionEntry::BLANK },
+    set: OptionEntry { slot: SIZE + 2, ..OptionEntry::BLANK },
     allowmethod: OptionEntry { slot: SIZE + 3, derive: Some(derive_allowmethod), ..OptionEntry::BLANK },
     allowop: OptionEntry { slot: SIZE + 4, derive: Some(derive_allowop), ..OptionEntry::BLANK },
 };
@@ -98,7 +98,7 @@ fn derive_allowop(options: &Value) -> Value {
 pub struct OptionDerived {
     pub featureorder: Vec<String>,
     pub testmode: bool,
-    pub scheme: Value,
+    pub set: Value,
     pub allowmethod: Value,
     pub allowop: Value,
 }
@@ -269,7 +269,7 @@ pub fn make_option_table(opts: &Value, derived: OptionDerived) -> Vec<Value> {
         .collect();
     table.push(Value::list(derived.featureorder.into_iter().map(Value::str).collect()));
     table.push(Value::Bool(derived.testmode));
-    table.push(derived.scheme);
+    table.push(derived.set);
     table.push(derived.allowmethod);
     table.push(derived.allowop);
     table
@@ -389,14 +389,49 @@ pub fn kind_of(val: &Value) -> &'static str {
 fn credential_slot(kind: &str) -> Option<&'static str> {
     match kind {
         "apikey" => Some("key"),
-        "bearer" => Some("token"),
+        "bearer" | "client" | "refresh" => Some("token"),
         "basic" => Some("user"),
         "hmac" => Some("id"),
         _ => None,
     }
 }
 
-/// The scheme the client authenticates with: none where auth is off, the primary by hand.
+/// The client's set of schemes, none where auth is off; `declared_set` either way.
+pub fn auth_set(ctx: &Context) -> Value {
+    if Value::Bool(false) == option(ctx, entry("auth.active")) {
+        return Value::Noval;
+    }
+    declared_set(ctx)
+}
+
+// The table's own set, which the signer holds its format in.
+pub fn declared_set(ctx: &Context) -> Value {
+    match held(ctx, &DERIVED.set) {
+        set @ Value::Map(_) => set,
+        _ => match child(&ctx.config.borrow(), "sets") {
+            Value::List(sets) => sets.borrow().first().cloned().unwrap_or(Value::Noval),
+            _ => Value::Noval,
+        },
+    }
+}
+
+/// A credential's value: what the secrets feature resolved, else the option's.
+pub fn held_option(ctx: &Context, id: Option<&str>) -> Value {
+    let Some(id) = id else {
+        return Value::Noval;
+    };
+    let secrets = getp(&ctx.shared.borrow(), "secrets");
+    let held = match secrets {
+        Value::Func(_) => call_vfn(&secrets, &ja(vec![Value::str("credential"), Value::str(id)])),
+        _ => Value::Noval,
+    };
+    match held {
+        Value::Str(s) if !s.is_empty() => Value::Str(s),
+        _ => option(ctx, entry(id)),
+    }
+}
+
+/// Unused here, kept for a project's own code: the set's first scheme, a slot's option.
 pub fn auth_scheme(ctx: &Context) -> Value {
     if Value::Bool(false) == option(ctx, entry("auth.active")) {
         return Value::Noval;
@@ -404,14 +439,17 @@ pub fn auth_scheme(ctx: &Context) -> Value {
     declared_scheme(ctx)
 }
 
-/// The client's scheme whether or not auth is off: the primary where it is.
 pub fn declared_scheme(ctx: &Context) -> Value {
-    match option(ctx, &DERIVED.scheme) {
-        scheme @ Value::Map(_) => scheme,
-        _ => match child(&ctx.config.borrow(), "schemes") {
-            Value::List(schemes) => schemes.borrow().first().cloned().unwrap_or(Value::Noval),
-            _ => Value::Noval,
-        },
+    let first = match child(&declared_set(ctx), "scheme") {
+        Value::List(schemes) => schemes.borrow().first().cloned().unwrap_or(Value::Noval),
+        _ => Value::Noval,
+    };
+    let name = child(&first, "name");
+    match child(&ctx.config.borrow(), "schemes") {
+        Value::List(schemes) => {
+            schemes.borrow().iter().find(|s| name == child(s, "name")).cloned().unwrap_or(first)
+        }
+        _ => first,
     }
 }
 

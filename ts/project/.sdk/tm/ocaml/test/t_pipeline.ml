@@ -484,7 +484,16 @@ let () =
     | Some (k, v), _ -> Some (false, k, v, "")
     | None, Some (k, v) -> Some (true, k, v, "")
     | None, None -> None in
-  let cred = auth_probe (bound ~key:"K" (jo [("auth", auth_opts "Bearer")])) in
+  (* A first set of several schemes places each where the API declares it, and
+   * takes no auth.prefix. *)
+  let several = match sets () with
+    | first :: _ when List.length (schemes_of first) > 1 ->
+      Some "the first set of this SDK sends several schemes, each placed where the API declares it"
+    | _ -> None in
+  (match several with Some why -> print_endline ("SKIP pipeline prepare_auth: " ^ why) | None -> ());
+  let auth_test name f = if Option.is_none several then test name f in
+  let cred = if Option.is_some several then None
+    else auth_probe (bound ~key:"K" (jo [("auth", auth_opts "Bearer")])) in
 
   (* The first scheme decides what goes out: a key or a token as it is, HTTP
    * Basic the user and password joined and base64-encoded (RFC 7617). *)
@@ -507,14 +516,14 @@ let () =
   (* Without this every case below could pass on the public-API path. *)
   (* Every credential the scheme takes, a Basic password included, so
    * something lands unless the API is public. *)
-  test "prepare_auth.probe_finds_the_credential" (fun () ->
+  auth_test "prepare_auth.probe_finds_the_credential" (fun () ->
       let any = auth_probe (bound ~key:"K" ~pass:"S" (jo [("auth", auth_opts "Bearer")])) in
       check "probe" (Option.is_none cred = Option.is_none any);
       (* A primary scheme that places a credential leaves no public-API path. *)
       if List.mem (getp first_scheme "kind") [Str "apikey"; Str "bearer"; Str "basic"] then
         check "the probe finds the primary scheme's credential" (Option.is_some cred));
 
-  test "prepare_auth.credential_placed_where_this_api_puts_it" (fun () ->
+  auth_test "prepare_auth.credential_placed_where_this_api_puts_it" (fun () ->
       match cred with
       | None ->
         check "public API" (is_noval (auth_placed (bound ~key:"K" (jo [("auth", auth_opts "Bearer")])) None))
@@ -522,25 +531,25 @@ let () =
       (* A query parameter has nowhere to put a scheme name. *)
       | Some (query, _, v, _) -> check_vstr "placed" v (if query then "K" else "Bearer " ^ sent "K"));
 
-  test "prepare_auth.raw_credential" (fun () ->
+  auth_test "prepare_auth.raw_credential" (fun () ->
       let got = auth_placed (bound ~key:"K" (jo [("auth", auth_opts "")])) None in
       match cred with
       | None -> check "public API" (is_noval got)
       | Some (_, _, _, pair) -> check_vstr "raw" got (pair ^ sent "K"));
 
-  test "prepare_auth.empty_credential_drops_it" (fun () ->
+  auth_test "prepare_auth.empty_credential_drops_it" (fun () ->
       check "dropped"
         (is_noval (auth_placed (bound ~key:"" (jo [("auth", auth_opts "Bearer")])) (Some "stale"))));
 
-  test "prepare_auth.auth_off_drops_credential" (fun () ->
+  auth_test "prepare_auth.auth_off_drops_credential" (fun () ->
       check "dropped"
         (is_noval (auth_placed (bound ~key:"K" (jo [("auth", auth_off ())])) (Some "stale"))));
 
-  test "prepare_auth.missing_credential_drops_it" (fun () ->
+  auth_test "prepare_auth.missing_credential_drops_it" (fun () ->
       check "dropped" (is_noval (auth_placed (jo [("auth", auth_opts "Bearer")]) (Some "stale"))));
 
   (* HTTP Basic joins the user with a password, which may be empty (RFC 7617). *)
-  test "prepare_auth.basic_blank_password" (fun () ->
+  auth_test "prepare_auth.basic_blank_password" (fun () ->
       match cred with
       | Some (false, _, _, "") when basic ->
         let auth = jo [("prefix", Str "Basic")] in
@@ -551,38 +560,43 @@ let () =
         check "no user" (is_noval (placed ~pass:"S" "" (Some "stale")))
       | _ -> check "a Basic SDK's probe finds its credential in the header" (not basic));
 
-  (* Each scheme a client can choose reads its credential from the options its
-   * slots bind: a key or a token as it is, a Basic user and password encoded
-   * as a pair. A signing scheme places nothing here: the hmac feature signs,
-   * and a scheme placing it elsewhere than the primary cannot be chosen. *)
+  (* Each scheme a set sends alone, placing a credential, reads it from the
+   * options its slots bind: a key or a token as it is, a Basic user and
+   * password encoded as a pair. Auth off sends none. *)
   test "prepare_auth.each_scheme_sends_what_its_slots_bind" (fun () ->
-      let schemes = match getp (Sdk_config.make_config ()) "schemes" with List r -> !r | _ -> [] in
       let where auth = match getp auth "in" with Str s when s <> "" -> s | _ -> "header" in
-      let primary = match schemes with s :: _ -> where (getp s "auth") | [] -> "header" in
+      let placed opts =
+        let cl = Sdk_client.test_with Noval (at_path opts) in
+        let ctx = mk_ctx cl "load" in
+        let sp = auth_bags () in
+        ctx.c_spec <- Some sp;
+        ignore (cl.cl_utility.u_prepare_auth ctx);
+        let first bag = match bag with Map { entries = (_, v) :: _ } -> Some v | _ -> None in
+        match first sp.sp_headers with Some v -> Some v | None -> first sp.sp_query in
       let checked = ref 0 in
-      List.iter (fun scheme ->
-          let kind = match getp scheme "kind" with Str k -> k | _ -> "" in
-          let auth = getp scheme "auth" in
-          if kind <> "hmac" && where auth = primary then begin
-            let opts = bound ~key:"BOUND01" ~pass:"PASS01" (jo [("auth", jo [("scheme", getp scheme "name")])]) in
-            let cl = Sdk_client.test_with Noval (at_path opts) in
-            let ctx = mk_ctx cl "load" in
-            let sp = auth_bags () in
-            ctx.c_spec <- Some sp;
-            ignore (cl.cl_utility.u_prepare_auth ctx);
+      List.iter (fun set ->
+          match schemes_of set with
+          | [scheme] when List.mem (getp scheme "kind") [Str "apikey"; Str "bearer"; Str "basic"] ->
+            let kind = match getp scheme "kind" with Str k -> k | _ -> "" in
+            let label = "the " ^ kind ^ " scheme " ^ (match getp scheme "name" with Str n -> n | _ -> "") in
+            let auth = getp scheme "auth" in
+            let opts = bound ~key:"BOUND01" ~pass:"PASS01" (jo [("auth", jo [("scheme", getp set "name")])]) in
             let raw = if kind = "basic" then base64_encode "BOUND01:PASS01" else "BOUND01" in
             let text key = match getp auth key with Str s -> s | _ -> "" in
             let want = match where auth with
               | "query" -> raw
               | "cookie" -> text "name" ^ "=" ^ raw
               | _ -> if "" = text "prefix" then raw else text "prefix" ^ " " ^ raw in
-            let first bag = match bag with Map { entries = (_, v) :: _ } -> Some v | _ -> None in
-            (match first sp.sp_headers, first sp.sp_query with
-             | Some v, _ | None, Some v ->
-               check_vstr ("the " ^ kind ^ " scheme " ^ (match getp scheme "name" with Str n -> n | _ -> "")) v want
-             | None, None -> failwith ("the " ^ kind ^ " scheme placed nothing"));
+            (match placed opts with
+             | Some v -> check_vstr label v want
+             | None -> failwith (label ^ " placed nothing"));
+            let off = clone opts in
+            place off (id_home "auth.active") (Bool false);
+            check (label ^ " placed a credential with auth off") (Option.is_none (placed off));
+            Printf.printf "credential: %s through %s, none with auth off\n" kind
+              (String.concat ", " (slot_ids scheme));
             incr checked
-          end) schemes;
+          | _ -> ()) (sets ());
       Printf.printf "prepare_auth: %d scheme(s) send what their slots bind\n" !checked);
 
   test "result_headers.no_headers_empty_map" (fun () ->

@@ -118,15 +118,17 @@ main: kit: fact: auth: {
       match((*false | boolean) & maybe($.main.kit.feature.station.fact.on), true, false, true)), false), false)
 }
 
-# Every scheme the client can be told to use, the primary first, as the pass
-# lists them. A signing scheme's templates are split at their braces: literal
-# parts at even places, token names at odd.
+# Every scheme a set names, the primary first, as the pass lists them. The
+# project's 4.x keys of main.kit.config.auth place the first set's scheme where
+# it has one (`corrected`). A signing scheme's templates are split at their
+# braces: literal parts at even places, token names at odd.
 schemes: &: {
   type: *'' | top
   in: *'' | top
   name: *'' | top
   prefix: *false | top
   primary: *false | boolean
+  corrected: *false | boolean
   kind: *'' | string
   hmac: {
     digest: *'sha256' | string
@@ -139,11 +141,11 @@ schemes: &: {
   }
   fact: {
     kind: maybe(..kind)
-    in: match(maybe(..primary), true, maybe($.main.kit.fact.auth.in),
+    in: match(maybe(..corrected), true, maybe($.main.kit.fact.auth.in),
       match(maybe(..in), "", "header", lower(maybe(..in))))
-    name: match(maybe(..primary), true, maybe($.main.kit.fact.auth.name),
+    name: match(maybe(..corrected), true, maybe($.main.kit.fact.auth.name),
       match(maybe(..name), "", "Authorization", maybe(..name)))
-    prefix: match(maybe(..primary), true, maybe($.main.kit.fact.auth.prefix),
+    prefix: match(maybe(..corrected), true, maybe($.main.kit.fact.auth.prefix),
       match(maybe(..prefix), false, "Bearer", maybe(..prefix)))
     static: match(lower(maybe(..type)), "http", true, "basic", true, "apikey", true, "hmac", true, false)
     takes: match(maybe($.main.kit.fact.auth.suppressed), true, 0,

@@ -8,6 +8,7 @@ type EntityExample = ExampleInput & {
 type ErrorsWording = {
     entity?: (x: EntityExample) => string;
     direct: string | ((route: DirectRoute, model: any) => string);
+    feature?: boolean;
 };
 type StateExample = ExampleInput & {
     eName: string;

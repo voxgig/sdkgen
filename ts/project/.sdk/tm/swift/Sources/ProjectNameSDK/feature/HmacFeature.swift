@@ -60,11 +60,10 @@ public final class HmacFeature: BaseFeature {
                     _ format: VMap) throws -> VMap {
     let testmode = option(ctx, DERIVED.testmode) == .bool(true)
 
-    let scheme = authScheme(ctx)
-    let secret = slotOption(ctx, scheme, "secret").asString ?? ""
-
-    let held = (gp(ctx.shared, "secrets").asNative as? () -> String)?() ?? ""
-    let id = held.isEmpty ? (slotOption(ctx, scheme, "id").asString ?? "") : held
+    let scheme = hmacSigningScheme(ctx)
+    // Each read as the secrets feature resolved it, where it is on.
+    let secret = heldOption(ctx, slotId(scheme, "secret")).asString ?? ""
+    let id = heldOption(ctx, slotId(scheme, "id")).asString ?? ""
     if id.isEmpty || secret.isEmpty {
       if testmode { return fetchdef }
       throw refuse(ctx, "hmac_credential", "the hmac scheme signs with the "
@@ -150,10 +149,13 @@ public final class HmacFeature: BaseFeature {
   }
 }
 
-// The chosen scheme's format; none where the client authenticates some other way.
+// The chosen set's signing scheme; none where the client authenticates some other way.
+private func hmacSigningScheme(_ ctx: Context) -> VMap? {
+  setSchemes(authSet(ctx)).first(where: { "hmac" == gp($0, "kind").asString })
+}
+
 private func hmacSigningFormat(_ ctx: Context) -> VMap? {
-  let scheme = authScheme(ctx)
-  return "hmac" == gp(scheme, "kind").asString ? gp(scheme, "hmac").asMap : nil
+  gp(hmacSigningScheme(ctx), "hmac").asMap
 }
 
 // Where a caller sets the option a slot of the scheme reads.

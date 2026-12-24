@@ -182,6 +182,10 @@ defmodule ProjectName.SecretsTest do
         {:calls,
          cs ++
            [%{url: url, auth: auth, values: values, body: S.getprop(fetchdef, "body"),
+              headers:
+                if(S.ismap(headers),
+                  do: Map.new(S.keysof(headers), &{String.downcase(to_string(&1)), S.getprop(headers, &1)}),
+                  else: %{}),
               redirect: S.getprop(fetchdef, "redirect"),
               ctype: if(S.ismap(headers), do: S.getprop(headers, "content-type")),
               authz: if(S.ismap(headers), do: S.getprop(headers, "authorization"))}]})
@@ -347,6 +351,32 @@ defmodule ProjectName.SecretsTest do
     :ok
   end
 
+  # What the set tests asked of the chain, printed once every case has run.
+  setup_all do
+    seen = :counters.new(7, [])
+    :persistent_term.put({__MODULE__, :seen}, seen)
+
+    on_exit(fn ->
+      unless @noauth || @keyless do
+        c = &:counters.get(seen, &1)
+
+        IO.puts(
+          "\nsecrets: sets asked the chain for #{c.(1)} record(s) of #{c.(2)} set(s) of several schemes, " <>
+            "#{c.(3)} Basic set(s) and #{c.(4)} signing set(s), and spent the caller's token first in #{c.(5)} client set(s)"
+        )
+
+        IO.puts(
+          "secrets: refresh sets asked the chain for the refresh token by its own id in #{c.(6)} set(s), " <>
+            "and by the credential's name where that held none in #{c.(7)}"
+        )
+      end
+    end)
+
+    :ok
+  end
+
+  defp seen(at, n), do: :counters.add(:persistent_term.get({__MODULE__, :seen}), at, n)
+
   describe "secrets" do
     if @noauth, do: @describetag(skip: @noauth)
     if @keyless, do: @describetag(skip: @keyless)
@@ -452,7 +482,7 @@ defmodule ProjectName.SecretsTest do
         lookup: fn n ->
           [{:names, ns}] = :ets.lookup(asked, :names)
           :ets.insert(asked, {:names, ns ++ [n]})
-          "CUSTOM01"
+          if n == @credid, do: "CUSTOM01"
         end,
         describe: fn -> "custom:test" end
       }
@@ -465,7 +495,7 @@ defmodule ProjectName.SecretsTest do
       )
 
       auth_is(hd(api(r)), "CUSTOM01")
-      assert (:ets.lookup(asked, :names) |> hd() |> elem(1)) == [@credid]
+      assert (:ets.lookup(asked, :names) |> hd() |> elem(1)) == @scheme.ids
     end
 
     test "active: a miss everywhere leaves the header off and the request still goes" do
@@ -711,13 +741,13 @@ defmodule ProjectName.SecretsTest do
       n = :counters.new(1, [])
 
       flaky = %{
-        lookup: fn _ ->
+        lookup: fn name ->
           :counters.add(n, 1, 1)
 
           if :counters.get(n, 1) == 1 do
             raise Sekreto.Error, message: "vault unreachable"
           else
-            "RECOVERED01"
+            if name == @credid, do: "RECOVERED01"
           end
         end,
         describe: fn -> "flaky:test" end
@@ -742,9 +772,11 @@ defmodule ProjectName.SecretsTest do
       n = :counters.new(1, [])
 
       counting = %{
-        lookup: fn _ ->
-          :counters.add(n, 1, 1)
-          "KEY" <> Integer.to_string(:counters.get(n, 1))
+        lookup: fn name ->
+          if name == @credid do
+            :counters.add(n, 1, 1)
+            "KEY" <> Integer.to_string(:counters.get(n, 1))
+          end
         end,
         describe: fn -> "counting:test" end
       }
@@ -777,9 +809,11 @@ defmodule ProjectName.SecretsTest do
       present = :counters.new(1, [])
 
       late = %{
-        lookup: fn _ ->
-          :counters.add(n, 1, 1)
-          if :counters.get(present, 1) > 0, do: "LATEKEY01", else: nil
+        lookup: fn name ->
+          if name == @credid do
+            :counters.add(n, 1, 1)
+            if :counters.get(present, 1) > 0, do: "LATEKEY01", else: nil
+          end
         end,
         describe: fn -> "late:test" end
       }
@@ -808,7 +842,7 @@ defmodule ProjectName.SecretsTest do
     test "active: caching on asks the chain once" do
       n = :counters.new(1, [])
       counting = %{
-        lookup: fn _ -> :counters.add(n, 1, 1); "CACHED01" end,
+        lookup: fn name -> if name == @credid, do: (:counters.add(n, 1, 1); "CACHED01") end,
         describe: fn -> "counting:test" end
       }
 
@@ -821,6 +855,31 @@ defmodule ProjectName.SecretsTest do
       assert :counters.get(n, 1) == 1
       assert length(api(r)) == 2
       auth_is(Enum.at(api(r), 1), "CACHED01")
+    end
+
+    # An uncached miss after a hit is a revocation: the value must not keep going out.
+    test "active: an uncached miss after a hit retracts the credential" do
+      n = :counters.new(1, [])
+
+      revocable = %{
+        lookup: fn name ->
+          if name == @credid do
+            :counters.add(n, 1, 1)
+            if :counters.get(n, 1) == 1, do: "REVOCABLE01"
+          end
+        end,
+        describe: fn -> "revocable:test" end
+      }
+
+      r = recorder()
+      client = sdk(r, [{"feature", secrets([{"cache", false}, {"providers", providers([revocable])}])}])
+
+      ProjectName.direct(client, S.jm(["path", "/one"]))
+      ProjectName.direct(client, S.jm(["path", "/two"]))
+
+      assert length(api(r)) == 2
+      auth_is(Enum.at(api(r), 0), "REVOCABLE01")
+      assert Enum.at(api(r), 1).auth == nil, "the revoked credential kept going out"
     end
 
     test "active: the secret name is configurable" do
@@ -863,19 +922,26 @@ defmodule ProjectName.SecretsTest do
       if Code.ensure_loaded?(Sekreto.Plugins.Hashicorp) do
         # Construction is where an unknown kind is refused, so the chain
         # building at all IS the regression check. The memory store comes
-        # FIRST so sekreto's first-hit rule answers from it and the vault is
-        # never contacted - the kind has to be declarable, not reachable.
+        # FIRST and holds every record the set asks for, so sekreto's
+        # first-hit rule answers from it and the vault is never contacted -
+        # the kind has to be declarable, not reachable.
         r = recorder()
+        ids = [@credid | Enum.drop(@scheme.ids, 1)]
+
+        held =
+          ids
+          |> Enum.with_index(1)
+          |> Enum.flat_map(fn {id, i} -> [id |> String.replace(".", "_") |> String.upcase(), "VOCAB0#{i}"] end)
 
         client =
           sdk(r, [{"feature",
             secrets([{"providers", providers([
-              spec(["kind", "memory", "values", S.jm([@credkey, "VOCAB01"])]),
+              spec(["kind", "memory", "values", S.jm(held)]),
               spec(["kind", "hashicorp", "addr", "https://vault.test", "token", "x"])
             ])}])}])
 
         assert S.getprop(ProjectName.direct(client, S.jm(["path", "/thing"])), "ok") == true
-        auth_is(hd(api(r)), "VOCAB01")
+        auth_is(hd(api(r)), "VOCAB01", if(length(ids) > 1, do: "VOCAB02", else: ""))
       end
     end
 
@@ -985,7 +1051,10 @@ defmodule ProjectName.SecretsTest do
       System.put_env(@envprefix <> "REFRESH_TOKEN", "FROMCHAIN")
 
       r = recorder()
-      ProjectName.direct(exchange_sdk(r, [], [{"refresh", "EXPLICIT01"}]), S.jm(["path", "/thing"]))
+
+      # Pinned, since a scheme holding `refresh` buys where its definition says.
+      ProjectName.direct(exchange_sdk(r, [{"url", @base <> "/auth/token"}], [{"refresh", "EXPLICIT01"}]),
+        S.jm(["path", "/thing"]))
 
       assert S.getprop(ProjectName.Json.parse(hd(token(r)).body), "refresh_token") == "EXPLICIT01"
     end
@@ -1299,7 +1368,8 @@ defmodule ProjectName.SecretsTest do
                 "feature",
                 secrets([
                   {"name", "refresh_token"},
-                  {"exchange", S.jm(["active", true])}
+                  # Pinned, since a scheme holding `refresh` buys where its definition says.
+                  {"exchange", S.jm(["active", true, "url", base <> "/auth/token"])}
                 ])
               ])))
 
@@ -1374,7 +1444,8 @@ defmodule ProjectName.SecretsTest do
                 "feature",
                 secrets([
                   {"name", "refresh_token"},
-                  {"exchange", S.jm(["active", true, "redirect", "same-origin"])}
+                  # Pinned, since a scheme holding `refresh` buys where its definition says.
+                  {"exchange", S.jm(["active", true, "redirect", "same-origin", "url", base <> "/auth/token"])}
                 ])
               ])))
 
@@ -1523,6 +1594,25 @@ defmodule ProjectName.SecretsTest do
       length(token(r))
     end
 
+    # The exchange the set these options meet declares, from the first of its
+    # schemes that declares one; nil where none does.
+    defp declared_exchange(extra) do
+      meets = S.jm(["base", @base])
+      Enum.each(extra, fn {k, v} -> S.setpath(meets, k, v) end)
+
+      ProjectName.Omni.set_of(meets)
+      |> ProjectName.Omni.schemes_of()
+      |> Enum.map(&S.getprop(&1, "exchange"))
+      |> Enum.find(&S.ismap/1)
+    end
+
+    # A value as a form body writes it, by the rules URLSearchParams follows.
+    defp form(value) do
+      value
+      |> URI.encode(&(&1 in ?0..?9 or &1 in ?A..?Z or &1 in ?a..?z or &1 in ~c"*-._"))
+      |> String.replace("%20", "+")
+    end
+
     test "the grant buys a token with the client's own credentials, renewed on a refusal and on expiry" do
       path = S.jm(["path", "/thing"])
 
@@ -1542,10 +1632,19 @@ defmodule ProjectName.SecretsTest do
       bought = bought + granted(r, @grantform, @clientpair, "without a scope")
       auth_is(Enum.at(api(r), 1), "ACCESS01")
 
-      r = recorder()
-      client = grant_sdk(r, [], [{"client.id", "EXPLICITID01"}, {"client.secret", "EXPLICITSECRET01"}])
-      ProjectName.direct(client, path)
-      bought = bought + granted(r, @grantform, "EXPLICITID01:EXPLICITSECRET01", "explicit options")
+      explicit = [{"client.id", "EXPLICITID01"}, {"client.secret", "EXPLICITSECRET01"}]
+      # The pair can meet a set whose scheme declares its own exchange: the purchase goes there.
+      exchange = declared_exchange(explicit)
+      url = if exchange, do: S.getprop(exchange, "url")
+      r = recorder(%{path: token_path(url)})
+      client = grant_sdk(r, [], explicit)
+      res = ProjectName.direct(client, path)
+      assert S.getprop(res, "ok") == true, "explicit options: " <> err_message(res)
+      assert length(token(r)) == 1, "explicit options: one purchase"
+      if url != nil, do: assert(hd(token(r)).url == url)
+      scope = if exchange, do: S.getprop(exchange, "scope")
+      body = if is_binary(scope), do: @grantform <> "&scope=" <> form(scope), else: @grantform
+      bought = bought + granted(r, body, "EXPLICITID01:EXPLICITSECRET01", "explicit options")
       assert Sekreto.getfrom(Secrets.sekreto(client), "options", "client.id") == "EXPLICITID01"
 
       r = recorder(%{api: [401, 200]})
@@ -1758,6 +1857,321 @@ defmodule ProjectName.SecretsTest do
       IO.puts("secrets: auth off with an unnamed exchange: #{unnamed} client(s) built")
     end
   end
+
+  # ---- sets of schemes -----------------------------------------------------
+
+
+  # A set test whose set this SDK lacks says so by name, and passes.
+  defp set_skip(why), do: IO.puts("SKIP secrets: " <> why)
+
+  defp schemes_of(set), do: ProjectName.Omni.schemes_of(set)
+
+  defp alone?(set, kind) do
+    case schemes_of(set) do
+      [one] -> S.getprop(one, "kind") == kind
+      _ -> false
+    end
+  end
+
+  defp exchanging?(set, kind),
+    do: alone?(set, kind) and S.ismap(S.getprop(hd(schemes_of(set)), "exchange"))
+
+  # What a request carries under one scheme of a set, where that scheme places it.
+  defp carried(call, scheme) do
+    where = S.getpath(scheme, "auth.in") || "header"
+    name = to_string(S.getpath(scheme, "auth.name") || "Authorization")
+
+    found =
+      case where do
+        "query" ->
+          query =
+            case String.split(to_string(call.url), "?", parts: 2) do
+              [_, rest] -> String.split(rest, "&")
+              _ -> []
+            end
+
+          for pair <- query, [key | val] <- [String.split(pair, "=")], URI.decode(key) == name,
+              do: URI.decode(Enum.join(val, "="))
+
+        "cookie" ->
+          for piece <- String.split(to_string(Map.get(call.headers, "cookie")), ";"),
+              [key | val] <- [String.split(String.trim(piece), "=")],
+              key == name,
+              do: Enum.join(val, "=")
+
+        _ ->
+          List.wrap(Map.get(call.headers, String.downcase(name)))
+      end
+
+    if found == [], do: nil, else: Enum.join(found, ", ")
+  end
+
+  defp formed(scheme, value) do
+    prefix = S.getpath(scheme, "auth.prefix")
+    placed = S.getpath(scheme, "auth.in") || "header"
+    if placed == "header" and is_binary(prefix) and prefix != "", do: prefix <> " " <> value, else: value
+  end
+
+  defp env_of(id), do: @envprefix <> (id |> String.replace(".", "_") |> String.upcase())
+
+  # Options naming the set, with each value at its option.
+  defp named(set, entries \\ []) do
+    opts = S.jm(["auth", S.jm(["scheme", S.getprop(set, "name")])])
+    Enum.each(entries, fn {id, value} -> S.setpath(opts, ProjectName.Omni.id_home(id), value) end)
+    opts
+  end
+
+  # A live client of these options as written, sending through the recorder.
+  defp set_client(r, base, opts) do
+    S.setprop(opts, "base", base)
+    S.setprop(opts, "allow", S.jm(["op", allowed()]))
+    S.setprop(opts, "system", S.jm(["fetch", r.fetch]))
+    ProjectName.new(ProjectName.Omni.at_path(opts))
+  end
+
+  # The path of an exchange URL, as the recorder matches it.
+  defp token_path(nil), do: "auth/token"
+  defp token_path(url), do: String.trim_leading(URI.parse(url).path || "", "/")
+
+  describe "secrets sets" do
+    if @noauth, do: @describetag(skip: @noauth)
+    if @keyless, do: @describetag(skip: @keyless)
+
+    test "each record of a set of several schemes is asked of the chain by its own id" do
+      set =
+        Enum.find(ProjectName.Omni.sets(), fn set ->
+          members = schemes_of(set)
+          length(members) > 1 and Enum.all?(members, &(S.getprop(&1, "kind") in ["apikey", "bearer"]))
+        end)
+
+      if set == nil do
+        set_skip("no set of this SDK sends several schemes that each place a key")
+      else
+        ids = ProjectName.Omni.set_ids(set)
+        ids |> Enum.with_index() |> Enum.each(fn {id, i} -> System.put_env(env_of(id), "CHAINED0#{i}") end)
+
+        try do
+          r = recorder()
+          opts = named(set)
+          S.setprop(opts, "feature", envchain())
+          res = ProjectName.direct(set_client(r, @base, opts), S.jm(["path", "/thing"]))
+          assert S.getprop(res, "ok") == true, err_message(res)
+
+          for scheme <- schemes_of(set) do
+            id = hd(ProjectName.Omni.slot_ids(scheme))
+            want = formed(scheme, "CHAINED0#{Enum.find_index(ids, &(&1 == id))}")
+            assert carried(hd(api(r)), scheme) == want, S.getprop(scheme, "name")
+          end
+
+          seen(1, length(ids))
+          seen(2, 1)
+        after
+          Enum.each(ids, &System.delete_env(env_of(&1)))
+        end
+      end
+    end
+
+    test "feature.secrets.name is refused where the chosen set asks for several records" do
+      case Enum.find(ProjectName.Omni.sets(), &(length(schemes_of(&1)) > 1)) do
+        nil ->
+          set_skip("every set of this SDK holds one scheme")
+
+        set ->
+          opts = named(set)
+          S.setprop(opts, "feature", envchain([{"name", "zzname"}]))
+          err = assert_raise ProjectName.Error, fn -> ProjectName.test(nil, ProjectName.Omni.at_path(opts)) end
+          assert err.code == "secrets_name", Exception.message(err)
+          assert String.contains?(Exception.message(err), "'" <> S.getprop(set, "name") <> "'")
+      end
+    end
+
+    test "a Basic set asks the chain for its user and its password by their ids" do
+      case Enum.find(ProjectName.Omni.sets(), &alone?(&1, "basic")) do
+        nil ->
+          set_skip("no set of this SDK sends HTTP Basic alone")
+
+        set ->
+          [scheme] = schemes_of(set)
+          [user, pass | _] = ProjectName.Omni.slot_ids(scheme)
+          System.put_env(env_of(user), "CHAINUSER01")
+          System.put_env(env_of(pass), "CHAINPASS01")
+
+          try do
+            r = recorder()
+            opts = named(set)
+            S.setprop(opts, "feature", envchain())
+            res = ProjectName.direct(set_client(r, @base, opts), S.jm(["path", "/thing"]))
+            assert S.getprop(res, "ok") == true, err_message(res)
+            assert carried(hd(api(r)), scheme) == formed(scheme, Base.encode64("CHAINUSER01:CHAINPASS01"))
+            seen(1, 2)
+            seen(3, 1)
+          after
+            System.delete_env(env_of(user))
+            System.delete_env(env_of(pass))
+          end
+      end
+    end
+
+    test "the signer asks the chain for its key by each record's id" do
+      set = Enum.find(ProjectName.Omni.sets(), &alone?(&1, "hmac"))
+      hmac = S.getprop(S.getprop(ProjectName.Config.shared_config(), "feature"), "hmac")
+
+      if set == nil or hmac == nil do
+        set_skip("no set of this SDK signs alone with the hmac feature generated")
+      else
+        [scheme] = schemes_of(set)
+        [id, secret | _] = ProjectName.Omni.slot_ids(scheme)
+        header = String.downcase(to_string(S.getpath(scheme, "hmac.header") || "authorization"))
+        given = signed_by(set, header, named(set, [{id, "SIGNID01"}, {secret, "SIGNSECRET01"}]))
+        System.put_env(env_of(id), "SIGNID01")
+        System.put_env(env_of(secret), "SIGNSECRET01")
+
+        try do
+          withchain = named(set)
+          S.setprop(withchain, "feature", envchain())
+          chained = signed_by(set, header, withchain)
+          # With the exchange on, the set has no scheme to place a bought token:
+          # it buys none, and its request goes out signed as before.
+          exchanging = named(set, [{id, "SIGNID01"}, {secret, "SIGNSECRET01"}])
+          S.setprop(exchanging, "refresh", "REFRESH01")
+          S.setprop(exchanging, "feature", secrets([{"exchange", S.jm(["active", true])}]))
+          exchanged = signed_by(set, header, exchanging)
+
+          assert is_binary(given) and given != "", "the signer signed nothing with its key given"
+          assert chained == given
+          assert exchanged == given, "with the exchange on, the signing set did not sign as without it"
+          seen(1, 2)
+          seen(4, 1)
+        after
+          System.delete_env(env_of(id))
+          System.delete_env(env_of(secret))
+        end
+      end
+    end
+
+    test "a client scheme spends the caller's token first, then buys with its declared exchange" do
+      case Enum.find(ProjectName.Omni.sets(), &exchanging?(&1, "client")) do
+        nil ->
+          set_skip("no set of this SDK sends a client credentials scheme with a declared exchange")
+
+        set ->
+          [scheme] = schemes_of(set)
+          exchange = S.getprop(scheme, "exchange")
+          url = S.getprop(exchange, "url")
+          r = recorder(%{api: [401, 200], path: token_path(url), response: S.getprop(exchange, "response") || "access_token"})
+
+          opts =
+            named(set, [
+              {S.getpath(scheme, "slot.token"), "CALLER01"},
+              {S.getpath(scheme, "slot.id"), "CLIENT01"},
+              {S.getpath(scheme, "slot.secret"), "SECRET01"}
+            ])
+
+          S.setprop(opts, "feature", secrets([{"providers", providers([])}, {"exchange", S.jm(["active", true])}]))
+          res = ProjectName.direct(set_client(r, "http://grant.test/api", opts), S.jm(["path", "/thing"]))
+          assert S.getprop(res, "ok") == true, err_message(res)
+          sent = api(r)
+          assert length(sent) == 2, "expected the refused request and its retry: " <> wire(r)
+          assert carried(Enum.at(sent, 0), scheme) == formed(scheme, "CALLER01")
+          assert carried(Enum.at(sent, 1), scheme) == formed(scheme, "ACCESS01")
+          bought = token(r)
+          assert length(bought) == 1, "expected one purchase, on the refusal: " <> wire(r)
+          if url != nil, do: assert(hd(bought).url == url)
+          assert String.starts_with?(to_string(hd(bought).body), "grant_type=client_credentials"), inspect(hd(bought).body)
+          assert hd(bought).authz == "Basic " <> Base.encode64("CLIENT01:SECRET01")
+          seen(5, 1)
+      end
+    end
+
+    test "a refresh scheme asks the chain for its refresh token by that record's id" do
+      set =
+        Enum.find(ProjectName.Omni.sets(), fn set ->
+          exchanging?(set, "refresh") and is_binary(S.getpath(hd(schemes_of(set)), "slot.refresh"))
+        end)
+
+      if set == nil do
+        set_skip("no set of this SDK sends a refresh scheme with a declared exchange")
+      else
+        [scheme] = schemes_of(set)
+        exchange = S.getprop(scheme, "exchange")
+        path = token_path(S.getprop(exchange, "url"))
+        response = S.getprop(exchange, "response") || "access_token"
+        tok = S.getpath(scheme, "slot.token")
+        refresh = S.getpath(scheme, "slot.refresh")
+        field = S.getprop(exchange, "request") || "refresh_token"
+
+        bought = fn ->
+          r = recorder(%{api: [401, 200], path: path, response: response})
+          opts = named(set, [{tok, "CALLER01"}])
+          S.setprop(opts, "feature", envchain([{"exchange", S.jm(["active", true])}]))
+          res = ProjectName.direct(set_client(r, "http://grant.test/api", opts), S.jm(["path", "/thing"]))
+          assert S.getprop(res, "ok") == true, err_message(res)
+          sent = api(r)
+          assert length(sent) == 2, "expected the refused request and its retry: " <> wire(r)
+          assert carried(Enum.at(sent, 0), scheme) == formed(scheme, "CALLER01")
+          assert carried(Enum.at(sent, 1), scheme) == formed(scheme, "ACCESS01")
+          assert length(token(r)) == 1, "expected one purchase, on the refusal: " <> wire(r)
+          S.getprop(ProjectName.Json.parse(hd(token(r)).body), field)
+        end
+
+        System.put_env(env_of(refresh), "CHAINREFRESH01")
+        System.put_env(env_of(tok), "WRONGREFRESH01")
+
+        try do
+          assert bought.() == "CHAINREFRESH01"
+          seen(6, 1)
+
+          # Where the chain holds it under the credential's name alone, as 5.1.0
+          # asked for it, the exchange still finds it.
+          System.delete_env(env_of(refresh))
+          System.put_env(env_of(tok), "OLDREFRESH01")
+          assert bought.() == "OLDREFRESH01"
+          seen(7, 1)
+        after
+          System.delete_env(env_of(refresh))
+          System.delete_env(env_of(tok))
+        end
+      end
+    end
+  end
+
+  # The signature a client of the set sends, signing in test mode with the
+  # seams fixed.
+  defp signed_by(set, header, opts) do
+    sent = :ets.new(:signed_by, [:public, :duplicate_bag])
+
+    fetch = fn _url, fetchdef ->
+      headers = S.getprop(fetchdef, "headers")
+
+      if S.ismap(headers) do
+        for k <- S.keysof(headers), do: :ets.insert(sent, {String.downcase(to_string(k)), S.getprop(headers, k)})
+      end
+
+      {S.jm(["status", 200, "statusText", "OK", "headers", S.jm(["content-type", "application/json"]),
+             "json", fn -> S.jm([]) end]), nil}
+    end
+
+    feature = S.getprop(opts, "feature") || S.jm([])
+    S.setprop(feature, "hmac", S.jm(["active", true]))
+
+    if S.getprop(S.getprop(ProjectName.Config.shared_config(), "feature"), "test") != nil,
+      do: S.setprop(feature, "test", S.jm(["active", false]))
+
+    S.setprop(opts, "feature", feature)
+    S.setprop(opts, "test", S.jm(["active", true]))
+    S.setprop(opts, "base", "http://sign.test")
+    S.setprop(opts, "path", S.jm(["prefix", "", "suffix", ""]))
+    S.setpath(opts, "auth.scheme", S.getprop(set, "name"))
+    S.setprop(opts, "system", S.jm(["fetch", fetch, "now", 1_664_932_648, "nonce", "n0"]))
+    client = ProjectName.new(ProjectName.Omni.at_path(opts))
+    ProjectName.direct(client, S.jm(["method", "GET", "path", "/thing"]))
+
+    case :ets.lookup(sent, header) do
+      [{_, value} | _] -> value
+      [] -> nil
+    end
+  end
+
 
   defp listener(tag, route) do
     {:ok, listen} =

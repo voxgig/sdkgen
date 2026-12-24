@@ -12,6 +12,7 @@ const JS_MAP = {
 
 
 const errors: ErrorsWording = {
+  feature: true,
   entity: ({ call, op }) => `Entity operations reject on failure, so wrap them in \`try\` / \`catch\`:
 
 \`\`\`js

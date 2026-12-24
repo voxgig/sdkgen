@@ -18,10 +18,12 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.TreeMap;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -81,7 +83,7 @@ public class ConstructionTest {
                 "variables", fhMap("region", "eu")),
             fhMap("name", "sandbox", "url", "https://sandbox.example.test")));
     if (null != PROBE_SCHEME) {
-      config.put("schemes", List.of(PROBE_SCHEME));
+      config.put("credential", PROBE_SCHEME.get("credential"));
     }
     if (null != over) {
       config.putAll(over);
@@ -643,21 +645,19 @@ public class ConstructionTest {
     return in instanceof String && !"".equals(in) ? (String) in : "header";
   }
 
-  // Each scheme that places a credential where the primary does sends it from
-  // the options its slots bind, as the scheme's kind writes it.
+  // Each scheme a set sends alone, placing a credential, sends it from the
+  // options its slots bind, as the scheme's kind writes it.
   @Test
   public void aCredentialIsSentThroughItsBinding() {
-    Object list = Config.makeConfig().get("schemes");
-    List<Object> schemes = list instanceof List ? (List<Object>) list : List.of();
     List<String> kinds = new ArrayList<>();
-    for (int i = 0; i < schemes.size(); i++) {
-      Map<String, Object> s = Helpers.toMapAny(schemes.get(i));
-      if (!RunnerSupport.PLACING.contains(s.get("kind"))
-          || !where(s).equals(where(Helpers.toMapAny(schemes.get(0))))) {
+    for (Map<String, Object> set : RunnerSupport.sets()) {
+      List<Map<String, Object>> inset = Option.setSchemes(set);
+      if (1 != inset.size() || !RunnerSupport.PLACING.contains(inset.get(0).get("kind"))) {
         continue;
       }
+      Map<String, Object> s = inset.get(0);
       Map<String, Object> opts = RunnerSupport.schemeCredential(s, "k1", "s1");
-      if (0 < i && s.get("name") instanceof String name && !name.isEmpty()) {
+      if (s.get("name") instanceof String name && !name.isEmpty()) {
         opts.put("auth", fhMap("scheme", name));
       }
       ProjectNameSDK client = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(opts));
@@ -704,7 +704,8 @@ public class ConstructionTest {
       assertEquals(value, got, s.get("name") + " (" + s.get("kind") + ") at " + where(s) + " " + name);
       kinds.add(String.valueOf(s.get("kind")));
     }
-    Assumptions.assumeTrue(!kinds.isEmpty(), "no scheme of this SDK places a credential");
+    Assumptions.assumeTrue(!kinds.isEmpty(),
+        "this SDK declares no scheme placing a credential that a set sends alone");
     System.out.println("binding: a credential sent through " + String.join(", ", kinds));
   }
 
@@ -724,9 +725,9 @@ public class ConstructionTest {
     return options == null ? new LinkedHashMap<>() : options;
   }
 
-  // Whether the config itself sets a credential the first scheme reads.
-  static boolean keylessConfigured(Map<String, Object> options, Map<String, Object> scheme) {
-    for (String id : RunnerSupport.slotIds(scheme)) {
+  // Whether the config itself sets a credential the first set reads.
+  static boolean keylessConfigured(Map<String, Object> options) {
+    for (String id : credentialIds()) {
       Object value = RunnerSupport.walk(options, RunnerSupport.homeOf(RunnerSupport.pathOf(id)));
       if (value instanceof String && !"".equals(value)) {
         return true;
@@ -741,6 +742,49 @@ public class ConstructionTest {
         ? Helpers.toMapAny(((List<Object>) list).get(0)) : null;
   }
 
+  // The first set of schemes a client chooses between; none where the SDK
+  // places no credential.
+  static Map<String, Object> firstSet() {
+    List<Map<String, Object>> sets = RunnerSupport.sets();
+    return sets.isEmpty() ? null : sets.get(0);
+  }
+
+  // The options the first set reads, else the first scheme's.
+  static List<String> credentialIds() {
+    Map<String, Object> first = firstSet();
+    return null != first ? RunnerSupport.setIds(first)
+        : RunnerSupport.slotIds(firstScheme(Config.makeConfig()));
+  }
+
+  // What the first set is refused without (`credential`) and the options that
+  // set it (`option`), by path; with no set, the first scheme's, else the config's.
+  static List<String> firstPaths(String key, String legacy) {
+    Map<String, Object> first = firstSet();
+    if (null != first) {
+      List<String> out = new ArrayList<>();
+      for (Object id : first.get(key) instanceof List ? (List<Object>) first.get(key) : List.of()) {
+        out.add(Option.path(String.valueOf(id)));
+      }
+      return out;
+    }
+    Map<String, Object> config = Config.makeConfig();
+    return keylessNames(firstScheme(config), config, legacy);
+  }
+
+  // Whether the first set, else the first scheme, signs.
+  static boolean firstSigns() {
+    Map<String, Object> first = firstSet();
+    Map<String, Object> scheme = firstScheme(Config.makeConfig());
+    List<Map<String, Object>> schemes = null != first ? Option.setSchemes(first)
+        : null == scheme ? List.of() : List.of(scheme);
+    for (Map<String, Object> each : schemes) {
+      if ("hmac".equals(each.get("kind"))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   // A client built with no credential, outside test mode, as this SDK's config
   // describes it: created, with its one request carrying none, unless the
   // project requires the credential, when construction is refused.
@@ -748,16 +792,21 @@ public class ConstructionTest {
   public void keyless() {
     Map<String, Object> config = Config.makeConfig();
     Map<String, Object> options = configured(config);
-    Map<String, Object> scheme = firstScheme(config);
-    List<String> required = keylessNames(scheme, config, "credential");
-    Map<String, Object> auth = scheme != null && Helpers.toMapAny(scheme.get("auth")) != null
-        ? Helpers.toMapAny(scheme.get("auth")) : Helpers.toMapAny(options.get("auth"));
-    if (auth == null) {
-      auth = new LinkedHashMap<>();
+    List<String> required = firstPaths("credential", "credential");
+    List<Map<String, Object>> placing = new ArrayList<>();
+    if (null != firstSet()) {
+      for (Map<String, Object> scheme : Option.setSchemes(firstSet())) {
+        if (!"hmac".equals(scheme.get("kind"))) {
+          placing.add(scheme);
+        }
+      }
     }
-    Assumptions.assumeFalse(scheme != null && "hmac".equals(scheme.get("kind")),
+    else {
+      placing.add(fhMap("auth", options.get("auth")));
+    }
+    Assumptions.assumeFalse(firstSigns(),
         "keyless: skipped, the first scheme signs, which the hmac feature does");
-    Assumptions.assumeFalse(keylessConfigured(options, scheme),
+    Assumptions.assumeFalse(keylessConfigured(options),
         "keyless: skipped, this SDK's config sets a credential");
 
     List<String> urls = new ArrayList<>();
@@ -799,25 +848,31 @@ public class ConstructionTest {
 
     Map<String, String> headers = sent.get(0);
     String seen = urls.get(0) + " " + headers;
-    String name = auth.get("name") instanceof String ? (String) auth.get("name") : "";
-    String where = auth.get("in") instanceof String ? (String) auth.get("in") : "";
-    List<String> absent = new ArrayList<>(List.of("authorization", "cookie"));
-    if (("".equals(where) || "header".equals(where)) && !"".equals(name)) {
-      absent.add(name.toLowerCase(Locale.ROOT));
-    }
-    for (String header : absent) {
-      assertFalse(headers.containsKey(header), header + " was sent: " + seen);
+    for (Map<String, Object> scheme : placing) {
+      Map<String, Object> auth = Helpers.toMapAny(scheme.get("auth"));
+      if (auth == null) {
+        auth = new LinkedHashMap<>();
+      }
+      String name = auth.get("name") instanceof String ? (String) auth.get("name") : "";
+      String where = auth.get("in") instanceof String ? (String) auth.get("in") : "";
+      List<String> absent = new ArrayList<>(List.of("authorization", "cookie"));
+      if (("".equals(where) || "header".equals(where)) && !"".equals(name)) {
+        absent.add(name.toLowerCase(Locale.ROOT));
+      }
+      for (String header : absent) {
+        assertFalse(headers.containsKey(header), header + " was sent: " + seen);
+      }
+      if ("query".equals(where) && !"".equals(name)) {
+        String query = URI.create(urls.get(0)).getRawQuery();
+        for (String pair : null == query ? new String[0] : query.split("&")) {
+          String key = URLDecoder.decode(pair.split("=", 2)[0], StandardCharsets.UTF_8);
+          assertFalse(name.equals(key), "the credential parameter was sent: " + seen);
+        }
+      }
     }
     Pattern prefixed = Pattern.compile("^(basic|bearer)\\b", Pattern.CASE_INSENSITIVE);
     for (String value : headers.values()) {
       assertFalse(prefixed.matcher(value).find(), "a credential header was sent: " + seen);
-    }
-    if ("query".equals(where) && !"".equals(name)) {
-      String query = URI.create(urls.get(0)).getRawQuery();
-      for (String pair : null == query ? new String[0] : query.split("&")) {
-        String key = URLDecoder.decode(pair.split("=", 2)[0], StandardCharsets.UTF_8);
-        assertFalse(name.equals(key), "the credential parameter was sent: " + seen);
-      }
     }
     System.out.println("keyless: sent 1 request, no credential");
   }
@@ -898,12 +953,11 @@ public class ConstructionTest {
   public void keyless401() {
     Map<String, Object> config = Config.makeConfig();
     Map<String, Object> options = configured(config);
-    Map<String, Object> scheme = firstScheme(config);
-    List<String> required = keylessNames(scheme, config, "credential");
-    List<String> needs = keylessNames(scheme, config, "needs");
-    Assumptions.assumeFalse(scheme != null && "hmac".equals(scheme.get("kind")),
+    List<String> required = firstPaths("credential", "credential");
+    List<String> needs = firstPaths("option", "needs");
+    Assumptions.assumeFalse(firstSigns(),
         "keyless: skipped, the first scheme signs, which the hmac feature does");
-    Assumptions.assumeFalse(keylessConfigured(options, scheme),
+    Assumptions.assumeFalse(keylessConfigured(options),
         "keyless: skipped, this SDK's config sets a credential");
 
     // What the transport was given last, by lower-cased name.
@@ -985,9 +1039,14 @@ public class ConstructionTest {
     }
 
     // The caller's own header under the scheme's name, its first letter upper
-    // case: where it went out, the refusal names no option.
-    Map<String, Object> auth = scheme != null && Helpers.toMapAny(scheme.get("auth")) != null
-        ? Helpers.toMapAny(scheme.get("auth")) : Helpers.toMapAny(options.get("auth"));
+    // case: where it went out, the refusal names no option. A set of several
+    // schemes has no one name.
+    List<Map<String, Object>> first = Option.setSchemes(firstSet());
+    boolean lone = null == firstSet() || 1 == first.size();
+    Map<String, Object> auth = first.isEmpty() ? null : Helpers.toMapAny(first.get(0).get("auth"));
+    if (auth == null) {
+      auth = Helpers.toMapAny(options.get("auth"));
+    }
     if (auth == null) {
       auth = new LinkedHashMap<>();
     }
@@ -995,7 +1054,7 @@ public class ConstructionTest {
     String lower = auth.get("name") instanceof String ? ((String) auth.get("name")).toLowerCase(Locale.ROOT)
         : needs.isEmpty() ? "" : "authorization";
     String where = auth.get("in") instanceof String && !"".equals(auth.get("in")) ? (String) auth.get("in") : "header";
-    if (!"header".equals(where) || lower.isEmpty()) {
+    if (!lone || !"header".equals(where) || lower.isEmpty()) {
       System.out.println("keyless: 401 with the caller's own header: none, the scheme places no header");
       return;
     }
@@ -1020,5 +1079,374 @@ public class ConstructionTest {
     }
     System.out.println("keyless: 401 with the caller's own header: sent " + sent + ", bare " + read
         + (0 < removed ? ", removed " + removed : ""));
+  }
+  // The options a client of this SDK's own config makes, where the generator
+  // sets each. A base of its own leaves the set to the caller and the values.
+  static Map<String, Object> chose(Map<String, Object> options) {
+    ProjectNameSDK client = ProjectNameSDK.testSDK(null, null);
+    Utility utility = client.getUtility();
+    Map<String, Object> given = RunnerSupport.atPath(merged(fhMap("base", KEYLESS_BASE), options));
+    Context ctx = utility.makeContext.apply(fhMap("options", given, "config", Config.makeConfig()), null);
+    ctx.client = client;
+    ctx.utility = utility;
+    return RunnerSupport.atHome(utility.makeOptions.apply(ctx));
+  }
+
+  static Object chosen(Map<String, Object> options) {
+    return RunnerSupport.walk(chose(options), "auth.scheme");
+  }
+
+  static void refusedBy(Map<String, Object> options, String code, String... words) {
+    refusedAs(() -> chose(options), options, code, words);
+  }
+
+  // Options holding a value at each of these paths.
+  static Map<String, Object> holding(List<String> paths, String value) {
+    Map<String, Object> opts = new LinkedHashMap<>();
+    for (String path : paths) {
+      RunnerSupport.place(opts, path, value);
+    }
+    return opts;
+  }
+
+  static List<String> idPaths(List<String> ids) {
+    List<String> out = new ArrayList<>();
+    for (String id : ids) {
+      out.add(Option.path(id));
+    }
+    return out;
+  }
+
+  static boolean setSigns(Map<String, Object> set) {
+    for (Map<String, Object> scheme : Option.setSchemes(set)) {
+      if ("hmac".equals(scheme.get("kind"))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static boolean generated(String name) {
+    Map<String, Object> feature = Helpers.toMapAny(Config.makeConfig().get("feature"));
+    return null != feature && feature.containsKey(name);
+  }
+
+  static List<String> setList(Map<String, Object> set, String key) {
+    List<String> out = new ArrayList<>();
+    for (Object item : set.get(key) instanceof List ? (List<Object>) set.get(key) : List.of()) {
+      out.add(String.valueOf(item));
+    }
+    return out;
+  }
+
+  // A value for each option a set's schemes read, and the signer on where the
+  // set signs and this SDK carries it.
+  static Map<String, Object> keysOf(Map<String, Object> set) {
+    Map<String, Object> keys = holding(idPaths(RunnerSupport.setIds(set)), "v1");
+    if (setSigns(set) && generated("hmac")) {
+      RunnerSupport.place(keys, RunnerSupport.pathOf("feature.hmac.active"), true);
+    }
+    return keys;
+  }
+
+  // The options with the secrets feature off, where this SDK carries it: a model
+  // that switches it on exempts every client from the refusal.
+  static Map<String, Object> quietly(Map<String, Object> options) {
+    if (generated("secrets")) {
+      RunnerSupport.place(options, RunnerSupport.pathOf("feature.secrets.active"), false);
+    }
+    return options;
+  }
+
+  // The options naming a set.
+  static Map<String, Object> naming(Map<String, Object> options, Object name) {
+    RunnerSupport.place(options, "auth.scheme", name);
+    return options;
+  }
+
+  // Whether a client of a set can be built outside test mode.
+  static boolean buildable(Map<String, Object> set) {
+    return !setSigns(set) || generated("hmac") || setList(set, "credential").isEmpty();
+  }
+
+  static boolean holds(Map<String, Object> set, Object name) {
+    for (Map<String, Object> scheme : Option.setSchemes(set)) {
+      if (Objects.equals(name, scheme.get("name"))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // The message of a request the server refused as unauthorized, for a client of these options.
+  static String answer401(Map<String, Object> options) {
+    Utility.FetcherFn fetcher = (ctx, fullurl, fetchdef) -> {
+      Map<String, Object> res = new LinkedHashMap<>();
+      res.put("status", 401);
+      res.put("statusText", "Unauthorized");
+      res.put("headers", fhMap("content-type", "application/json"));
+      res.put("json", (Supplier<Object>) LinkedHashMap::new);
+      return res;
+    };
+    Map<String, Object> opts = merged(fhMap("base", KEYLESS_BASE, "utility", fhMap("fetcher", fetcher)),
+        options);
+    ProjectNameSDK client = new ProjectNameSDK(RunnerSupport.atPath(opts));
+    Utility utility = client.getUtility();
+    Map<String, Object> point = fhMap("parts", new ArrayList<>(), "args", fhMap("params", new ArrayList<>()),
+        "params", new ArrayList<>(), "alias", fhMap(), "transform", fhMap());
+    Context ctx = utility.makeContext.apply(fhMap("opname", "list", "point", point), client.getRootCtx());
+    utility.makeSpec.apply(ctx);
+    utility.makeRequest.apply(ctx);
+    utility.makeResponse.apply(ctx);
+    assertTrue(ctx.result.err instanceof SdkError, options + ": " + ctx.result.err);
+    assertEquals(401, ctx.result.status, String.valueOf(options));
+    return ctx.result.err.getMessage();
+  }
+
+  // A set is named by its schemes' declared names joined by +, in any order; a
+  // set of one scheme by that name, or by a kind no other scheme has. A name no
+  // set sends alone, an unknown name and a shared kind are refused, listing the sets.
+  @Test
+  public void authSchemeNamesASet() {
+    List<Map<String, Object>> sets = RunnerSupport.sets();
+    List<Map<String, Object>> named = new ArrayList<>();
+    for (Map<String, Object> set : sets) {
+      if (!"".equals(set.get("name")) && buildable(set)) {
+        named.add(set);
+      }
+    }
+    Assumptions.assumeTrue(!named.isEmpty(), "this SDK declares no named set");
+    List<Map<String, Object>> schemes = new ArrayList<>();
+    List<Object> kinds = new ArrayList<>();
+    List<Object> names = new ArrayList<>();
+    for (Map<String, Object> set : sets) {
+      for (Map<String, Object> scheme : Option.setSchemes(set)) {
+        if (!names.contains(scheme.get("name"))) {
+          schemes.add(scheme);
+          names.add(scheme.get("name"));
+          kinds.add(scheme.get("kind"));
+        }
+      }
+    }
+    int bykind = 0;
+    for (Map<String, Object> set : named) {
+      List<String> inset = new ArrayList<>();
+      for (Map<String, Object> scheme : Option.setSchemes(set)) {
+        inset.add(String.valueOf(scheme.get("name")));
+      }
+      List<String> reversed = new ArrayList<>(inset);
+      Collections.reverse(reversed);
+      for (Object name : List.of(set.get("name"), String.join("+", reversed))) {
+        assertEquals(set.get("name"), chosen(naming(keysOf(set), name)), String.valueOf(name));
+      }
+      Object kind = Option.setSchemes(set).get(0).get("kind");
+      if (1 == inset.size() && 1 == Collections.frequency(kinds, kind) && !names.contains(kind)) {
+        assertEquals(set.get("name"), chosen(naming(keysOf(set), kind)), String.valueOf(kind));
+        bykind++;
+      }
+    }
+    List<String> all = new ArrayList<>();
+    for (Map<String, Object> set : sets) {
+      all.add(String.valueOf(set.get("name")));
+    }
+    refusedBy(naming(new LinkedHashMap<>(), "zznoset"), "scheme_unknown", "'zznoset'", String.join(", ", all));
+    int refusals = 1;
+    List<Object> alone = new ArrayList<>();
+    for (Map<String, Object> set : sets) {
+      List<Map<String, Object>> inset = Option.setSchemes(set);
+      if (1 == inset.size()) {
+        alone.add(inset.get(0).get("name"));
+      }
+    }
+    for (Map<String, Object> inner : schemes) {
+      if (alone.contains(inner.get("name"))) {
+        continue;
+      }
+      String holder = "";
+      for (Map<String, Object> set : sets) {
+        if (holds(set, inner.get("name"))) {
+          holder = String.valueOf(set.get("name"));
+          break;
+        }
+      }
+      refusedBy(naming(new LinkedHashMap<>(), inner.get("name")), "scheme_unknown",
+          "'" + inner.get("name") + "'", holder);
+      refusals++;
+      break;
+    }
+    for (Object kind : kinds) {
+      if (1 < Collections.frequency(kinds, kind) && !names.contains(kind)) {
+        refusedBy(naming(new LinkedHashMap<>(), kind), "scheme_ambiguous", "'" + kind + "'");
+        refusals++;
+        break;
+      }
+    }
+    System.out.println("sets: named " + named.size() + " set(s), " + bykind + " by kind, refused "
+        + refusals + " name(s)");
+  }
+
+  // With none named, the server in use names the set; else the first set whose
+  // every option has a value; else the first, sent with what it has.
+  @Test
+  public void withNoSetNamedTheFirstWhoseEveryOptionHasAValue() {
+    List<Map<String, Object>> sets = RunnerSupport.sets();
+    List<Map<String, Object>> usable = new ArrayList<>();
+    for (Map<String, Object> set : sets) {
+      if (buildable(set)) {
+        usable.add(set);
+      }
+    }
+    Assumptions.assumeTrue(2 <= sets.size() && 2 <= usable.size(), "this SDK declares one set");
+    int met = 0;
+    for (Map<String, Object> set : usable) {
+      List<String> given = RunnerSupport.setIds(set);
+      Map<String, Object> expected = null;
+      for (Map<String, Object> s : sets) {
+        if (given.containsAll(RunnerSupport.setIds(s))) {
+          expected = s;
+          break;
+        }
+      }
+      Object expectedName = null == expected ? null : expected.get("name");
+      assertEquals(expectedName, chosen(keysOf(set)), String.valueOf(set.get("name")));
+      if (Objects.equals(expectedName, set.get("name"))) {
+        met++;
+      }
+    }
+    assertEquals(sets.get(0).get("name"), chosen(fhMap("test", fhMap("active", true))),
+        "with nothing set");
+    int byserver = 0;
+    Object servers = Config.makeConfig().get("servers");
+    for (Object one : servers instanceof List ? (List<Object>) servers : List.of()) {
+      Map<String, Object> server = Helpers.toMapAny(one);
+      if (null == server || !server.containsKey("set")) {
+        continue;
+      }
+      Map<String, Object> set = null;
+      for (Map<String, Object> s : sets) {
+        if (Objects.equals(server.get("set"), s.get("name"))) {
+          set = s;
+        }
+      }
+      if (null == set || !buildable(set)) {
+        continue;
+      }
+      Map<String, Object> opts = keysOf(set);
+      RunnerSupport.place(opts, "server.name", server.get("name"));
+      assertEquals(set.get("name"), chosen(opts), "server " + server.get("name"));
+      byserver++;
+    }
+    System.out.println("sets: chose " + met + " of " + usable.size() + " set(s) by their values, "
+        + byserver + " by the server");
+  }
+
+  // Where the project requires its credential, a client no set of which it can
+  // send is refused, naming every set that needs one, sets by or and options by
+  // and; a set the caller names is refused without its own options, by path.
+  @Test
+  public void refusesAClientThatCanSendNoSetNamingEach() {
+    List<Map<String, Object>> sets = RunnerSupport.sets();
+    List<Map<String, Object>> required = new ArrayList<>();
+    for (Map<String, Object> set : sets) {
+      if (!setList(set, "credential").isEmpty()) {
+        required.add(set);
+      }
+    }
+    Assumptions.assumeTrue(!required.isEmpty() && !setList(sets.get(0), "credential").isEmpty(),
+        "this SDK's project requires no credential of its first set");
+    String words = "set the " + String.join(" and ", idPaths(setList(sets.get(0), "credential"))) + " option";
+    if (1 < required.size()) {
+      List<String> each = new ArrayList<>();
+      for (Map<String, Object> set : required) {
+        List<String> quoted = new ArrayList<>();
+        for (String path : idPaths(setList(set, "credential"))) {
+          quoted.add("`" + path + "`");
+        }
+        each.add(String.join(" and ", quoted));
+      }
+      words = "set " + String.join(", or ", each);
+    }
+    refusedBy(quietly(new LinkedHashMap<>()), "auth_required", words,
+        "set " + RunnerSupport.pathOf("auth.active") + " to false");
+    int named = 0;
+    for (Map<String, Object> set : required) {
+      if ("".equals(set.get("name")) || !buildable(set)) {
+        continue;
+      }
+      refusedBy(naming(quietly(new LinkedHashMap<>()), set.get("name")), "auth_required",
+          "set the " + String.join(" and ", idPaths(setList(set, "credential"))) + " option");
+      chosen(naming(quietly(keysOf(set)), set.get("name")));
+      named++;
+    }
+    System.out.println("sets: refused naming " + required.size() + " set(s), and " + named
+        + " named set(s) without their own options");
+  }
+
+  // auth.name and auth.prefix place the credential of a set of one scheme; a
+  // set of several places each where the API declares it, and refuses either.
+  @Test
+  public void aSetOfSeveralSchemesTakesNoAuthNameOrPrefix() {
+    List<Map<String, Object>> several = new ArrayList<>();
+    for (Map<String, Object> set : RunnerSupport.sets()) {
+      if (1 < Option.setSchemes(set).size() && buildable(set)) {
+        several.add(set);
+      }
+    }
+    Assumptions.assumeTrue(!several.isEmpty(), "every set of this SDK holds one scheme");
+    for (Map<String, Object> set : several) {
+      for (String key : List.of("name", "prefix")) {
+        Map<String, Object> opts = naming(keysOf(set), set.get("name"));
+        RunnerSupport.place(opts, "auth." + key, "zz");
+        refusedBy(opts, "set_placement", "'" + set.get("name") + "'", RunnerSupport.pathOf("auth." + key));
+      }
+    }
+    System.out.println("sets: refused auth.name and auth.prefix for " + several.size()
+        + " set(s) of several schemes");
+  }
+
+  // A set whose scheme needs a feature that is off, the signer or the secrets
+  // feature that buys a token the caller does not hold, constructs where the
+  // project does not require its credential, and an unauthorized answer names it.
+  @Test
+  public void a401NamesTheFeatureASetNeedsThatIsOff() {
+    List<Map<String, Object>> needing = new ArrayList<>();
+    for (Map<String, Object> set : RunnerSupport.sets()) {
+      boolean needs = false;
+      for (Map<String, Object> scheme : Option.setSchemes(set)) {
+        needs = needs || null != scheme.get("feature");
+      }
+      if (needs && !"".equals(set.get("name"))) {
+        needing.add(set);
+      }
+    }
+    Assumptions.assumeTrue(!needing.isEmpty(), "no set of this SDK needs a feature");
+    int named = 0;
+    int refused = 0;
+    for (Map<String, Object> set : needing) {
+      boolean signs = setSigns(set);
+      Map<String, Object> options = signs
+          ? holding(idPaths(RunnerSupport.setIds(set)), "v1") : new LinkedHashMap<>();
+      for (Map<String, Object> scheme : Option.setSchemes(set)) {
+        if (scheme.get("feature") instanceof String feature && generated(feature)) {
+          RunnerSupport.place(options, RunnerSupport.pathOf("feature." + feature + ".active"), false);
+        }
+      }
+      naming(options, set.get("name"));
+      if (!setList(set, "credential").isEmpty()) {
+        refusedBy(options, signs ? "hmac_inactive" : "auth_required");
+        refused++;
+        continue;
+      }
+      String said = answer401(options);
+      for (Map<String, Object> scheme : Option.setSchemes(set)) {
+        if (scheme.get("feature") instanceof String feature) {
+          assertTrue(said.contains("the " + feature + " feature is not active"),
+              set.get("name") + ": the refusal should name the " + feature + " feature: " + said);
+        }
+      }
+      named++;
+    }
+    System.out.println("features: " + named + " set(s) constructed with a feature off and a 401 named it, "
+        + refused + " refused");
   }
 }

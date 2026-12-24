@@ -58,6 +58,17 @@ end
 
 local CASES = 0
 
+-- Whether the project requires the credential of the set the scheme is sent alone in.
+local function required()
+  local s = scheme()
+  for _, set in ipairs(type(CONFIG.sets) == "table" and CONFIG.sets or {}) do
+    if s ~= nil and type(set.scheme) == "table" and #set.scheme == 1 and set.scheme[1].name == s.name then
+      return type(set.credential) == "table" and #set.credential > 0
+    end
+  end
+  return false
+end
+
 local function no_scheme()
   return scheme() == nil and "this SDK's API declares no hmac scheme" or nil
 end
@@ -545,12 +556,33 @@ describe("hmac", function()
   end)
 
   -- Switched off by name: an empty table keeps a model default that turns it on.
-  it("refuses a live client without the feature at construction", function()
+  -- Where the project requires the credential the client is refused; else it
+  -- sends the request unsigned, and the refusal names the feature.
+  it("a live client of the scheme without the feature is refused only where its credential is required", function()
     if skipped(no_scheme()) then return end
-    local ok, err = pcall(client, { live = true, feature = { hmac = { active = false } } }, make_wire())
-    assert.is_false(ok)
+    local w = make_wire({ 401 })
+    if required() then
+      local ok, err = pcall(client, { live = true, feature = { hmac = { active = false } } }, w)
+      assert.is_false(ok)
+      local msg = type(err) == "table" and tostring(err.msg) or tostring(err)
+      assert.is_truthy(string.find(msg, "signs every request", 1, true), msg)
+      return
+    end
+    local c = client({ live = true, feature = { hmac = { active = false } } }, w)
+    local utility = c:get_utility()
+    local point = { parts = {}, args = { params = {} }, params = {}, alias = {}, transform = {} }
+    local ctx = utility.make_context({ opname = "list", point = point }, c:get_root_ctx())
+    for _, step in ipairs({ utility.make_spec, utility.make_request, utility.make_response }) do
+      local _, err = step(ctx)
+      if err ~= nil then error(err) end
+    end
+    assert.are.equal(1, #w.sent)
+    assert.is_nil(w.header(1, header()))
+    assert.are.equal(401, ctx.result.status)
+    local err = ctx.result.err
     local msg = type(err) == "table" and tostring(err.msg) or tostring(err)
-    assert.is_truthy(string.find(msg, "signs every request", 1, true), msg)
+    assert.is_truthy(string.find(msg, ": the hmac feature is not active$"), msg)
+    print("hmac: a client without the feature constructed and its 401 named the feature")
   end)
 
   it("lets nothing reach a diagnostic", function()

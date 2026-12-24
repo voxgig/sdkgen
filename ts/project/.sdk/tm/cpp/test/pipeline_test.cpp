@@ -694,6 +694,14 @@ int main() {
   T_RUN(featureOrder_mapIsTestFirst);
   T_RUN(featureOrder_arrayIsExplicit);
   T_RUN(featureOrder_mapNoTestSorted);
+  // A first set of several schemes places each where the API declares it, and
+  // takes no auth.prefix.
+  std::vector<Value> sets = sdktest::sets();
+  if (!sets.empty() && 1 < sdktest::setSchemes(sets[0]).size()) {
+    std::cout << "  SKIP [prepareAuth]: the first set of this SDK sends several schemes, each placed where the API "
+                 "declares it\n";
+    return sdktest::summary("pipeline_test");
+  }
   T_RUN(prepareAuth_guardsMissingSpec);
   // A client that signs leaves the credential to the hmac feature, so the
   // cases below run on the scheme keyed pins.

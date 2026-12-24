@@ -1386,6 +1386,7 @@ fn primary_prepare_auth_basic() {
         }
     }
     let auth_utility = auth_client.get_utility();
+    let cases = entrycount(&run.set(&["prepareAuth", "basic"]));
 
     runsection(&mut run, "prepareAuth", move |args| {
         let ctxmap = args[0].clone();
@@ -1406,6 +1407,7 @@ fn primary_prepare_auth_basic() {
 
         Ok(Value::Noval)
     });
+    println!("prepareAuth: {} case(s) passed", cases);
 }
 
 #[test]

@@ -112,20 +112,11 @@ defmodule ProjectName.Omni do
 
   # --- a client that places a key ------------------------------------------
   #
-  # Whether a client of these options would sign: its scheme is one the hmac
-  # feature signs with.
+  # Whether a client of these options would sign: its set holds a scheme the
+  # hmac feature signs with.
 
   def signs?(opts \\ nil) do
-    scope = S.jm([])
-
-    Enum.each(["auth", "server", "base"], fn key ->
-      if S.ismap(opts) and key in S.keysof(opts), do: S.setprop(scope, key, S.getprop(opts, key))
-    end)
-
-    found = S.getprop(ProjectName.Config.shared_config(), "schemes")
-    schemes = if S.islist(found), do: for(i <- 0..(S.size(found) - 1)//1, do: S.getelem(found, i)), else: []
-    name = S.getpath(at_home(ProjectName.options(ProjectName.test(nil, at_path(scope)))), "auth.scheme")
-    "hmac" == S.getprop(Enum.find(schemes, &(name == S.getprop(&1, "name"))), "kind")
+    Enum.any?(schemes_of(set_of(opts)), &(S.getprop(&1, "kind") == "hmac"))
   end
 
   # The kinds of scheme that place a credential, and those that send it as given.
@@ -145,38 +136,68 @@ defmodule ProjectName.Omni do
     do: "this SDK declares no scheme sending a key as given where its primary places one"
 
   @doc """
-  A test of where the credential goes needs a scheme of one of `kinds`:
-  options whose client would use another are pinned to the first such scheme
-  placing it where the primary does, each credential at the option of its
-  slot; nil where none.
+  A test of where the credential goes needs a scheme of one of `kinds`, sent
+  alone. Where the options give no credential of the client's set, the first
+  scheme of one of `kinds` whose credential they do give is the one they mean.
+  Options whose client would use another scheme are pinned to the first such
+  scheme placing it where the primary does, each credential at the option of
+  the same slot; nil where none.
   """
   def keyed(opts \\ nil, kinds \\ @placing) do
     given = if S.ismap(opts), do: S.clone(opts), else: S.jm([])
-    chosen = if false == S.getpath(given, id_home("auth.active")), do: nil, else: scheme_of(given)
+    set = if false == S.getpath(given, id_home("auth.active")), do: nil, else: set_of(given)
 
-    if chosen == nil or S.getprop(chosen, "kind") in kinds do
+    if set == nil do
       given
     else
-      schemes = schemes()
-      where = fn scheme -> placement(S.getprop(scheme, "auth")) end
+      chosen = scheme_of(given)
+      own = if chosen != nil, do: slot_ids(chosen), else: set_ids(set)
 
-      case Enum.find(schemes, &(S.getprop(&1, "kind") in kinds and where.(&1) == where.(List.first(schemes)))) do
-        nil ->
-          nil
+      meant =
+        if not holds_any?(given, own) do
+          sets()
+          |> Enum.flat_map(&schemes_of/1)
+          |> Enum.find(&(S.getprop(&1, "kind") in kinds and holds_any?(given, slot_ids(&1))))
+        end
 
-        scheme ->
-          values = Enum.map(slot_ids(chosen), &take(given, String.split(id_home(&1), ".")))
-          put(given, String.split(id_home("auth.scheme"), "."), S.getprop(scheme, "name"))
-
-          values
-          |> Enum.zip(slot_ids(scheme) ++ List.duplicate(nil, length(values)))
-          |> Enum.each(fn
-            {{:ok, value}, id} when id != nil -> put(given, String.split(id_home(id), "."), value)
-            _ -> nil
-          end)
-
-          given
+      if chosen != nil and S.getprop(chosen, "kind") in kinds and meant == nil do
+        given
+      else
+        pin(given, kinds, if(meant != nil, do: slot_ids(meant), else: own))
       end
+    end
+  end
+
+  # Whether one of these options holds a value.
+  defp holds_any?(opts, ids), do: Enum.any?(ids, &(ProjectName.Option.walk(opts, id_home(&1)) != nil))
+
+  # These options pinned to the first lone scheme of one of `kinds` placing
+  # where the primary does, the values at `from` moved to its slots in order.
+  defp pin(given, kinds, from) do
+    schemes = schemes()
+    alone = for set <- sets(), [one] <- [schemes_of(set)], do: S.getprop(one, "name")
+    where = fn scheme -> placement(S.getprop(scheme, "auth")) end
+
+    found =
+      Enum.find(schemes, fn scheme ->
+        S.getprop(scheme, "kind") in kinds and S.getprop(scheme, "name") in alone and
+          where.(scheme) == where.(List.first(schemes))
+      end)
+
+    if found == nil do
+      nil
+    else
+      values = Enum.map(from, &take(given, String.split(id_home(&1), ".")))
+      put(given, String.split(id_home("auth.scheme"), "."), S.getprop(found, "name"))
+
+      values
+      |> Enum.zip(slot_ids(found) ++ List.duplicate(nil, length(values)))
+      |> Enum.each(fn
+        {{:ok, value}, id} when id != nil -> put(given, String.split(id_home(id), "."), value)
+        _ -> nil
+      end)
+
+      given
     end
   end
 
@@ -212,44 +233,84 @@ defmodule ProjectName.Omni do
   @doc "Where a test sets the option of an id: the generator's path for it."
   def id_home(id), do: home_of(ProjectName.Option.path(id))
 
-  @doc """
-  The scheme a client of these options sends its credential by, were its auth
-  on: the one they choose, else the API's primary; nil where the API declares
-  none.
-  """
-  def scheme_of(opts \\ nil) do
-    scope = S.jm([])
+  @doc "The API's sets of schemes, none where it declares no auth."
+  def sets do
+    found = S.getprop(ProjectName.Config.shared_config(), "sets")
+    if S.islist(found), do: elements(found), else: []
+  end
 
-    Enum.each(["auth", "server", "base"], fn key ->
-      if S.ismap(opts) and key in S.keysof(opts), do: S.setprop(scope, key, S.clone(S.getprop(opts, key)))
+  @doc "The schemes of a set, in order."
+  def schemes_of(set) do
+    found = if S.ismap(set), do: S.getprop(set, "scheme")
+    if S.islist(found), do: elements(found), else: []
+  end
+
+  # Each option a slot of a scheme of the API binds, once.
+  defp every_slot do
+    (schemes() ++ Enum.flat_map(sets(), &schemes_of/1))
+    |> Enum.flat_map(fn scheme ->
+      slot = S.getprop(scheme, "slot")
+      if S.ismap(slot), do: Enum.filter(Enum.map(S.keysof(slot), &S.getprop(slot, &1)), &is_binary/1), else: []
     end)
-
-    if S.ismap(S.getprop(scope, "auth")), do: S.delprop(S.getprop(scope, "auth"), "active")
-    ProjectName.Option.scheme(ProjectName.get_root_ctx(ProjectName.test(nil, at_path(scope))))
+    |> Enum.uniq()
   end
 
   @doc """
-  These options with `key` at the option the first slot of their scheme binds,
-  and `pass` at a Basic password's or a signing secret's.
+  The set a client of these options sends, were its auth on: the one they
+  name, else their server's, else the first whose every credential they set,
+  else the first; nil where the API declares none.
+  """
+  def set_of(opts \\ nil) do
+    scope = S.jm([])
+
+    for id <- ["auth.scheme", "server.name", "base" | every_slot()],
+        at = id_home(id),
+        S.ismap(opts) and ProjectName.Option.present?(opts, at),
+        do: put(scope, String.split(at, "."), S.clone(ProjectName.Option.walk(opts, at)))
+
+    chosen = ProjectName.Option.declared_set(ProjectName.get_root_ctx(ProjectName.test(nil, at_path(scope))))
+    Enum.find(sets(), &(chosen != nil and S.getprop(&1, "name") == S.getprop(chosen, "name")))
+  end
+
+  @doc """
+  The scheme of the set a client of these options sends, where that set holds
+  one, as the config's schemes list it; nil otherwise.
+  """
+  def scheme_of(opts \\ nil) do
+    case schemes_of(set_of(opts)) do
+      [one] -> Enum.find(schemes(), &(S.getprop(&1, "name") == S.getprop(one, "name"))) || one
+      _ -> nil
+    end
+  end
+
+  @doc """
+  These options with `key` at the first option of the set they send and
+  `pass` at the second: a Basic password, a signing secret, or a second key.
   """
   def bound(opts, given \\ []) do
     out = if S.ismap(opts), do: S.clone(opts), else: S.jm([])
-    scheme = scheme_of(out)
-    set = fn id, value -> put(out, String.split(id_home(id), "."), value) end
+    ids = set_ids(set_of(out))
     key = Keyword.get(given, :key)
     pass = Keyword.get(given, :pass)
-    id = ProjectName.Option.slot_id(scheme)
-    if key != nil and id != nil, do: set.(id, key)
-
-    secret =
-      ProjectName.Option.slot_id(scheme, "pass") || ProjectName.Option.slot_id(scheme, "secret")
-
-    if pass != nil and secret != nil, do: set.(secret, pass)
+    if key != nil and ids != [], do: put(out, String.split(id_home(hd(ids)), "."), key)
+    if pass != nil and length(ids) > 1, do: put(out, String.split(id_home(Enum.at(ids, 1)), "."), pass)
     out
   end
 
-  @doc "The option the primary scheme binds its credential to; nil where none."
-  def credential_id, do: ProjectName.Option.slot_id(scheme_of(S.jm([])))
+  @doc "The first option the client's set binds; nil where none."
+  def credential_id, do: List.first(set_ids(set_of(S.jm([]))))
+
+  @doc "A set's options, scheme by scheme; of a scheme that buys its token, the token."
+  def set_ids(set) do
+    set
+    |> schemes_of()
+    |> Enum.flat_map(fn scheme ->
+      if S.getprop(scheme, "kind") in ["client", "refresh"],
+        do: Enum.filter([S.getpath(scheme, "slot.token")], &is_binary/1),
+        else: slot_ids(scheme)
+    end)
+    |> Enum.uniq()
+  end
 
   @slots ["key", "token", "user", "id", "pass", "secret"]
 
@@ -268,12 +329,9 @@ defmodule ProjectName.Omni do
     end
   end
 
-  @doc "Whether options where the generator sets them give the API's first scheme a credential."
+  @doc "Whether options where the generator sets them set a credential any scheme of the API binds."
   def credentialed?(opts) do
-    found = S.getprop(ProjectName.Config.shared_config(), "schemes")
-    first = if S.islist(found) and S.size(found) > 0, do: S.getelem(found, 0)
-
-    Enum.any?(slot_ids(first), fn id ->
+    Enum.any?(every_slot(), fn id ->
       value = ProjectName.Option.walk(opts, id_home(id))
       is_binary(value) and value != ""
     end)
@@ -463,7 +521,12 @@ defmodule ProjectName.Omni do
       |> Enum.sort_by(& &1["slot"])
 
     found = S.getprop(ProjectName.Config.shared_config(), "schemes")
-    bound = slot_ids(if S.islist(found) and S.size(found) > 0, do: S.getelem(found, 0))
+
+    bound =
+      case sets() do
+        [first | _] -> set_ids(first)
+        [] -> slot_ids(if S.islist(found) and S.size(found) > 0, do: S.getelem(found, 0))
+      end
     claims = fn entry -> if entry["id"] in bound, do: 0, else: 1 end
 
     byname =

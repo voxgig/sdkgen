@@ -86,13 +86,10 @@ func (f *HmacFeature) sign(ctx *core.Context, fullurl string,
 	fetchdef map[string]any) (map[string]any, error) {
 	format := f.Format
 	testmode := true == core.Option(ctx, core.DERIVED.TestMode)
-	scheme := core.AuthScheme(ctx)
-	secret, _ := core.SlotOption(ctx, scheme, "secret").(string)
-
-	id := f.held()
-	if "" == id {
-		id, _ = core.SlotOption(ctx, scheme, "id").(string)
-	}
+	scheme := signingScheme(ctx)
+	// Each read as the secrets feature resolved it, where it is on.
+	secret, _ := core.HeldOption(ctx, core.SlotId(scheme, "secret")).(string)
+	id, _ := core.HeldOption(ctx, core.SlotId(scheme, "id")).(string)
 	if "" == id || "" == secret {
 		if testmode {
 			return fetchdef, nil
@@ -184,19 +181,6 @@ func (f *HmacFeature) sign(ctx *core.Context, fullurl string,
 	return signed, nil
 }
 
-// The credential the secrets feature resolved, where it holds one.
-func (f *HmacFeature) held() string {
-	if f.client == nil {
-		return ""
-	}
-	for _, other := range f.client.Features {
-		if holder, ok := other.(interface{ Credential() string }); ok && "secrets" == other.GetName() {
-			return holder.Credential()
-		}
-	}
-	return ""
-}
-
 func (f *HmacFeature) refuse(ctx *core.Context, code string, why string) error {
 	f.track(&f.Refused)
 	return ctx.MakeError(code, why)
@@ -208,13 +192,19 @@ func (f *HmacFeature) track(counter *int) {
 	f.mu.Unlock()
 }
 
-// The chosen scheme's format; none where the client authenticates some other way.
-func signingFormat(ctx *core.Context) map[string]any {
-	scheme := core.AuthScheme(ctx)
-	if "hmac" != scheme["kind"] {
-		return nil
+// The client's set's signing scheme; none where it signs no request.
+func signingScheme(ctx *core.Context) map[string]any {
+	for _, scheme := range core.SetSchemes(core.AuthSet(ctx)) {
+		if "hmac" == scheme["kind"] {
+			return scheme
+		}
 	}
-	return core.ToMapAny(scheme["hmac"])
+	return nil
+}
+
+// The signing scheme's format; none where the client authenticates some other way.
+func signingFormat(ctx *core.Context) map[string]any {
+	return core.ToMapAny(signingScheme(ctx)["hmac"])
 }
 
 // Where a caller sets the option a slot of the scheme reads.

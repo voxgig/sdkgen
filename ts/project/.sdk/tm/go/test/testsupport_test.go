@@ -253,6 +253,9 @@ var (
 	renamedText    = testsupport.RenamedText
 	extendedClient = testsupport.ExtendedClient
 	schemeOf       = testsupport.SchemeOf
+	setOf          = testsupport.SetOf
+	setIds         = testsupport.SetIds
+	configSets     = testsupport.Sets
 	signs          = testsupport.Signs
 	slotIds        = testsupport.SlotIds
 	keyed          = testsupport.Keyed

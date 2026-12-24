@@ -29,14 +29,15 @@ sub derive_allow {
 our %DERIVED = (
   'featureorder' => { 'slot' => $SIZE },
   'testmode' => { 'slot' => $SIZE + 1 },
-  'scheme' => { 'slot' => $SIZE + 2 },
+  'set' => { 'slot' => $SIZE + 2 },
   'allowmethod' => { 'slot' => $SIZE + 3, 'derive' => derive_allow('allow.method') },
   'allowop' => { 'slot' => $SIZE + 4, 'derive' => derive_allow('allow.op') },
 );
 
 # The slot of a scheme's kind that carries its credential. Basic's password
 # is its `pass` slot, and a signing key's secret its `secret` slot.
-my %CREDENTIAL_SLOT = ('apikey' => 'key', 'bearer' => 'token', 'basic' => 'user', 'hmac' => 'id');
+my %CREDENTIAL_SLOT = ('apikey' => 'key', 'bearer' => 'token', 'basic' => 'user', 'hmac' => 'id',
+  'client' => 'token', 'refresh' => 'token');
 
 # Each feature's options by the key its source reads.
 my %FEATURE;
@@ -184,7 +185,7 @@ sub make_option_table {
     $_->{active} ? walk($opts, $_->{path})
       : Voxgig::Struct::is_jnull($_->{default}) ? undef : Voxgig::Struct::clone($_->{default})
   } @ENTRIES;
-  push @table, @{$derived}{qw(featureorder testmode scheme allowmethod allowop)};
+  push @table, @{$derived}{qw(featureorder testmode set allowmethod allowop)};
   return \@table;
 }
 
@@ -259,8 +260,39 @@ sub is_map {
   return ref $val eq 'HASH' ? 1 : 0;
 }
 
-# The scheme the client authenticates with: none where auth is off, and the
-# primary for a context built by hand.
+# The set of schemes the client authenticates with: none where auth is off,
+# the API's first for a context built by hand.
+# (ProjectNameContext $ctx) -> HashRef|undef
+sub auth_set {
+  my ($ctx) = @_;
+  return undef if ProjectNameHelpers::is_false(option($ctx, $OPTION{'auth.active'}));
+  return declared_set($ctx);
+}
+
+# The client's set whether or not auth is off: the API's first where it is.
+# (ProjectNameContext $ctx) -> HashRef|undef
+sub declared_set {
+  my ($ctx) = @_;
+  my $set = option($ctx, $DERIVED{set});
+  return $set if Voxgig::Struct::ismap($set);
+  my $config = hashed($ctx) ? $ctx->{config} : undef;
+  my $sets = Voxgig::Struct::ismap($config) ? $config->{sets} : undef;
+  return Voxgig::Struct::islist($sets) && Voxgig::Struct::ismap($sets->[0]) ? $sets->[0] : undef;
+}
+
+# A credential's value: what the secrets feature resolved, else the option's.
+# (ProjectNameContext $ctx, Str|undef $id) -> Any
+sub held_option {
+  my ($ctx, $id) = @_;
+  return undef unless defined $id;
+  my $client = hashed($ctx) ? $ctx->{client} : undef;
+  my $secrets = hashed($client) ? $client->{_secrets} : undef;
+  my $held = Scalar::Util::blessed($secrets) && $secrets->can('credential')
+    ? $secrets->credential($id) : undef;
+  return defined $held && !ref $held && '' ne $held ? $held : option($ctx, $OPTION{$id});
+}
+
+# Unused here, kept for a project's own code: the set's first scheme.
 # (ProjectNameContext $ctx) -> HashRef|undef
 sub auth_scheme {
   my ($ctx) = @_;
@@ -268,16 +300,20 @@ sub auth_scheme {
   return declared_scheme($ctx);
 }
 
-# The client's scheme whether or not auth is off: the primary where it is.
+# The declared set's first scheme whether or not auth is off.
 # (ProjectNameContext $ctx) -> HashRef|undef
 sub declared_scheme {
   my ($ctx) = @_;
-  my $scheme = option($ctx, $DERIVED{scheme});
-  return $scheme if Voxgig::Struct::ismap($scheme);
+  my $set = declared_set($ctx);
+  my $first = Voxgig::Struct::ismap($set) && Voxgig::Struct::islist($set->{scheme})
+    ? $set->{scheme}[0] : undef;
+  return undef unless Voxgig::Struct::ismap($first);
   my $config = hashed($ctx) ? $ctx->{config} : undef;
   my $schemes = Voxgig::Struct::ismap($config) ? $config->{schemes} : undef;
-  return Voxgig::Struct::islist($schemes) && Voxgig::Struct::ismap($schemes->[0])
-    ? $schemes->[0] : undef;
+  for my $scheme (Voxgig::Struct::islist($schemes) ? @$schemes : ()) {
+    return $scheme if Voxgig::Struct::ismap($scheme) && ($scheme->{name} // '') eq ($first->{name} // '');
+  }
+  return $first;
 }
 
 # The id of the option a slot of a scheme reads; the credential's slot by default.

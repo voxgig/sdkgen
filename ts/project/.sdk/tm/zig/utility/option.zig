@@ -5,6 +5,7 @@ const h = @import("../core/helpers.zig");
 const ctxmod = @import("../core/context.zig");
 const schema = @import("../core/schema.zig");
 const jsonparse = @import("jsonparse.zig");
+const sdkroot = @import("../root.zig");
 
 const Value = h.Value;
 const Context = ctxmod.Context;
@@ -52,7 +53,7 @@ const SIZE = schema.OPTION.len;
 pub const DERIVED = struct {
     pub const featureorder = OptionEntry{ .slot = SIZE };
     pub const testmode = OptionEntry{ .slot = SIZE + 1 };
-    pub const scheme = OptionEntry{ .slot = SIZE + 2 };
+    pub const set = OptionEntry{ .slot = SIZE + 2 };
     pub const allowmethod = OptionEntry{ .slot = SIZE + 3, .derive = derive_allowmethod };
     pub const allowop = OptionEntry{ .slot = SIZE + 4, .derive = derive_allowop };
 };
@@ -69,7 +70,7 @@ fn derive_allowop(options: Value) Value {
 pub const OptionDerived = struct {
     featureorder: Value,
     testmode: bool,
-    scheme: Value,
+    set: Value,
     allowmethod: Value,
     allowop: Value,
 };
@@ -174,26 +175,61 @@ pub fn feature_path(name: []const u8, key: []const u8) []const u8 {
     return std.fmt.allocPrint(h.A(), "{s}.{s}.{s}", .{ path("feature"), name, key }) catch key;
 }
 
-/// The scheme the client sends its credential by: none where auth is off, the
-/// one it chose, else the API's primary.
+/// The client's set of schemes, none where auth is off; `declared_set` either way.
+pub fn auth_set(ctx: *Context) Value {
+    if (h.veq(held(ctx, entry("auth.active")), h.vbool(false))) return h.vnull();
+    return declared_set(ctx);
+}
+
+/// The set the client chose, else the API's first; null where it declares none.
+pub fn declared_set(ctx: *Context) Value {
+    const chosen = held(ctx, &DERIVED.set);
+    if (chosen == .object) return chosen;
+    const sets = child(ctx.config, "sets");
+    if (sets != .array or 0 == sets.array.data.items.len) return h.vnull();
+    return sets.array.data.items[0];
+}
+
+/// A credential's value: what the secrets feature resolved, else the option's.
+/// The feature is reached by name because a trimmed SDK has no such type.
+pub fn held_option(ctx: *Context, id: ?[]const u8) Value {
+    const one = id orelse return h.vnull();
+    if (comptime @hasDecl(sdkroot, "SecretsFeature")) {
+        if (ctx.client) |client| {
+            for (client.features.items) |f| {
+                if (!std.mem.eql(u8, f.name(), "secrets") or !f.active()) continue;
+                const secrets: *sdkroot.SecretsFeature = @ptrCast(@alignCast(f.ptr));
+                const resolved = secrets.held(one);
+                if (0 < resolved.len) return h.vstr(resolved);
+            }
+        }
+    }
+    return held(ctx, entry(one));
+}
+
+/// Kept for a project's own code: the first scheme of the client's set.
 pub fn scheme(ctx: *Context) Value {
     if (h.veq(held(ctx, entry("auth.active")), h.vbool(false))) return h.vnull();
     return declared_scheme(ctx);
 }
 
-/// The client's scheme whether or not auth is off: the one it chose, else the
-/// API's primary. Null where the API declares none.
 pub fn declared_scheme(ctx: *Context) Value {
-    const chosen = held(ctx, &DERIVED.scheme);
-    if (chosen == .object) return chosen;
+    const list = child(declared_set(ctx), "scheme");
+    if (list != .array or 0 == list.array.data.items.len) return h.vnull();
+    const first = list.array.data.items[0];
     const schemes = child(ctx.config, "schemes");
-    if (schemes != .array or 0 == schemes.array.data.items.len) return h.vnull();
-    return schemes.array.data.items[0];
+    if (schemes == .array) {
+        for (schemes.array.data.items) |s| {
+            if (h.veq(child(s, "name"), child(first, "name"))) return s;
+        }
+    }
+    return first;
 }
 
 // The slot of each kind that holds the credential.
 const CREDENTIAL_SLOT = [_][2][]const u8{
-    .{ "apikey", "key" }, .{ "bearer", "token" }, .{ "basic", "user" }, .{ "hmac", "id" },
+    .{ "apikey", "key" },   .{ "bearer", "token" },  .{ "basic", "user" }, .{ "hmac", "id" },
+    .{ "client", "token" }, .{ "refresh", "token" },
 };
 
 /// The id of the option a scheme's slot binds; the credential's slot by default.
@@ -255,7 +291,7 @@ pub fn make_option_table(opts: Value, derived: OptionDerived) []const Value {
     }
     table[DERIVED.featureorder.slot] = derived.featureorder;
     table[DERIVED.testmode.slot] = h.vbool(derived.testmode);
-    table[DERIVED.scheme.slot] = derived.scheme;
+    table[DERIVED.set.slot] = derived.set;
     table[DERIVED.allowmethod.slot] = derived.allowmethod;
     table[DERIVED.allowop.slot] = derived.allowop;
     return table;

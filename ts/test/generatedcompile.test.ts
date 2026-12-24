@@ -47,7 +47,7 @@ import { test, describe } from './lanepart'
 import { heldLines } from './heldwords'
 import { unusable } from './unusable'
 import {
-  PAYCONEX_FORMAT, PAYCONEX_GET, PAYCONEX_MODEL, PAYCONEX_POST, PAYCONEX_SECURITY,
+  PAYCONEX_FORMAT, PAYCONEX_GET, PAYCONEX_MODEL, PAYCONEX_MODEL_9, PAYCONEX_POST, PAYCONEX_SECURITY,
 } from './hmacvectors'
 import {
   MEDIA_CASES, MEDIA_MODEL, MEDIA_PROBES, MEDIA_RAN, MEDIA_SERVER, UNSENT_CASES,
@@ -2746,8 +2746,11 @@ describe('auth off', () => {
     exchangeUrl('js', probe.out)
     refusalBare('js', probe.out)
 
-    // A suite that skips exits zero too, so with auth on none may.
-    ok(!/# SKIP/.test(probe.out), 'js: secrets tests were SKIPPED with auth on:\n' +
+    // A suite that skips exits zero too, so with auth on none may, but for a
+    // set test whose set this SDK lacks, which says so by name.
+    const skipped = probe.out.split(/\r?\n/)
+      .filter((l: string) => /# SKIP/.test(l) && !SET_SKIP.test(l))
+    deepStrictEqual(skipped, [], 'js: secrets tests were SKIPPED with auth on:\n' +
       tail(probe.out))
     const passed = /^# pass (\d+)$/m.exec(probe.out)
     ok(null != passed && 10 < Number(passed[1]),
@@ -2836,6 +2839,14 @@ describe('auth off', () => {
     refreshExpiry('lua', out)
     exchangeUrl('lua', out)
     refusalBare('lua', out)
+
+    // A set test is pending, by name, on an SDK with no such set, and the
+    // redirect cases are pending without LuaSocket; any other did not run.
+    const unran = [...out.matchAll(/^Pending -> [^\n]*\n([^\n]*)(?:\n([^\n]+))?/gm)]
+      .filter((m) => !/:\d+: (every set of this SDK holds one scheme|no set of this SDK .+)$/.test(m[2] ?? '') &&
+        !/a redirect (answering|on) the exchange/.test(m[1]))
+    ok(0 === unran.length, 'lua: the secrets suite left tests pending:\n' +
+      unran.map((m) => m[0]).join('\n\n'))
 
     // The redirect case listens through LuaSocket, and is pending without it.
     if (/^Pending -> [^\n]*\n[^\n]*a redirect answering the exchange/m.test(out)) {
@@ -3021,6 +3032,11 @@ abort("FAIL: a multi-segment envelope was not synthesised - #{n} of 3 records") 
       'c: the secrets suite made ' + (summary as RegExpExecArray)[1] +
       ' checks across ' + (ran as RegExpExecArray)[1] +
       ' cases - cases are exiting before they assert:\n' + tail(out))
+
+    // With auth on none may skip, but a set test whose set this SDK lacks,
+    // which says so by name.
+    deepStrictEqual(otherSkips('c', out, sdkroot), [], 'c: secrets tests were SKIPPED with auth on:\n' +
+      tail(out))
 
     ok(/^secrets: 2 plugin definition\(s\) selected by the model$/m.test(out),
       'c: feature_plugins("secrets") did not answer the vault group\'s two definitions:\n' +
@@ -3422,7 +3438,10 @@ int main(void) {
       tail(probe.out))
     const planned = Number((plan as RegExpExecArray)[1])
     const passed = lines.filter((l: string) => /^ok \d+/.test(l)).length
-    const skipped = lines.filter((l: string) => /^ok \d+ # skip/i.test(l))
+    // A set test whose set this SDK lacks skips by name, as the ts suite's do;
+    // any other skip fails the lane.
+    const skipped = lines.filter((l: string) => /^ok \d+ # skip/i.test(l) &&
+      !SET_SKIP.test(l.replace(/# skip /i, '# SKIP ')))
 
     ok(10 < planned, 'perl: the secrets suite planned only ' + planned +
       ' assertion(s) - it was trimmed, not run:\n' + tail(probe.out))
@@ -3490,12 +3509,16 @@ int main(void) {
     const total = Number((tally as RegExpExecArray)[2])
     const annotation = (tally as RegExpExecArray)[4] || ''
 
+    // A set test skips, by name, where this SDK has no such set.
+    const setskips = (out.match(ZIG_SET_SKIP) || []).length
+    const skipped = Number(/(\d+) skipped/.exec(annotation)?.[1] ?? 0)
+
     ok(10 < total, 'zig: the secrets suite counted only ' + total +
       ' test(s) - it was trimmed, not run:\n' + tail(out))
-    strictEqual(passed, total,
+    strictEqual(passed + setskips, total,
       'zig: the secrets suite counted ' + total + ' test(s) but ' + passed +
       ' passed:\n' + failed.join('\n') + '\n' + tail(out))
-    ok(!/skipped/.test(annotation),
+    strictEqual(skipped, setskips,
       'zig: test(s) were SKIPPED (' + annotation + ') - the vault plugin ' +
       'group was not generated, so the plugin vocabulary went untested:\n' +
       tail(out))
@@ -3552,6 +3575,8 @@ int main(void) {
     refreshExpiry('swift', probe.out)
     exchangeUrl('swift', probe.out)
     refusalBare('swift', probe.out)
+    deepStrictEqual(otherSkips('swift', probe.out, sdkroot), [],
+      'swift: secrets cases skipped with auth on:\n' + tail(probe.out))
 
     // POSITIVE evidence the tests RAN. XCTest prints `Executed N tests,
     // with F failures (U unexpected)` per suite and then for the run; the
@@ -3707,6 +3732,8 @@ func TestTypesProbe(t *testing.T) {
     refreshExpiry('csharp', probe.out)
     exchangeUrl('csharp', probe.out)
     refusalBare('csharp', probe.out)
+    deepStrictEqual(otherSkips('csharp', probe.out, sdkroot), [],
+      'csharp: secrets cases skipped with auth on:\n' + tail(probe.out))
   })
 
 
@@ -3780,6 +3807,11 @@ func TestTypesProbe(t *testing.T) {
 
     ok(/^secrets: 2 plugin definition\(s\) selected by the model$/m.test(out),
       'cpp: featurePlugins("secrets") did not answer the vault group\'s two definitions:\n' +
+      tail(out))
+
+    // With auth on none may skip, but a set test whose set this SDK lacks,
+    // which says so by name.
+    deepStrictEqual(otherSkips('cpp', out, sdkroot), [], 'cpp: secrets tests were SKIPPED with auth on:\n' +
       tail(out))
   })
 
@@ -4248,6 +4280,10 @@ echo get_class($client->ContactsField(null)), ' ',
       .filter((l: string) => /^FAIL /.test(l))
     ok(probe.ok, 'clojure secrets suite failed:\n' + failed.join('\n') +
       '\n' + tail(probe.out))
+    // A set test skips, by name, on an SDK with no such set; any other skip fails the lane.
+    const skipped = probe.out.split(/\r?\n/).filter((l: string) => /^SKIP secrets\b/.test(l) &&
+      !/^SKIP secrets: (every set of this SDK holds one scheme|no set of this SDK .+)$/.test(l))
+    ok(0 === skipped.length, 'clojure: the secrets suite skipped tests:\n' + skipped.join('\n'))
     exchangeRefused('clojure', probe.out)
     authOff('clojure', probe.out, 'option')
     clientGrant('clojure', probe.out)
@@ -4440,8 +4476,13 @@ function signs(target: string): boolean {
   return shippedProvides(target).includes('sign')
 }
 
+// Where a live client is refused without the signer only when the project
+// requires its credential, the corpus SDK requires it.
+const SIGNER_REQUIRED = ['ts', 'js', 'py', 'rb', 'php', 'perl', 'go', 'java']
+
 function corpusModel(target: string): string {
-  return CORPUS_MODEL + (signs(target) ? PAYCONEX_SECURITY + '\nmain: kit: config: auth: active: true\n' : '')
+  return CORPUS_MODEL + (signs(target) ? PAYCONEX_SECURITY + '\nmain: kit: config: auth: active: true\n' +
+    (SIGNER_REQUIRED.includes(target) ? 'main: kit: config: auth: required: true\n' : '') : '')
 }
 
 function corpusInert(target: string): string[] {
@@ -5401,6 +5442,272 @@ describe('a secrets suite places the key by the scheme it pins where the primary
           lane.target + ': the run did not print ' + lane.basic + ':\n' + tail(out))
         removeTree(sdkroot)
       })
+  }
+})
+
+
+// apidef's `two-scheme-first-entry` row: a token, a pair of keys sent
+// together and a key of its own, each a set, in declared order.
+const SET_TWO = `
+main: kit: info: scheme: {
+  api_email: { type: 'apiKey', in: 'header', name: 'X-Auth-Email', prefix: '' }
+  api_key: { type: 'apiKey', in: 'header', name: 'X-Auth-Key', prefix: '' }
+  api_token: { type: 'http', http: 'bearer', in: 'header', name: 'Authorization', prefix: 'Bearer' }
+  user_service_key: { type: 'apiKey', in: 'header', name: 'X-Auth-User-Service-Key', prefix: '' }
+}
+main: kit: info: requirement: [ [ 'api_token' ], [ 'api_email', 'api_key' ], [ 'user_service_key' ] ]
+main: kit: config: auth: active: true
+`
+
+// The same with a server naming each set.
+const SET_TWO_SERVED = SET_TWO + `
+main: kit: info: servers: [
+  { url: 'https://api.example.test', name: 'main', scheme: 'api_token' }
+  { url: 'https://pairs.example.test', name: 'pairs', scheme: 'api_email+api_key' }
+]
+`
+
+// A key, then an OAuth scheme that buys its token with the client's credentials.
+const SET_CLIENT = `
+main: kit: info: scheme: {
+  key: { type: 'apiKey', in: 'query', name: 'key' }
+  oauth: {
+    type: 'oauth2', in: 'header', name: 'Authorization', prefix: 'Bearer'
+    exchange: {
+      grant: 'client_credentials', method: 'POST', response: 'access_token', scope: 'widgets:read'
+      url: 'https://vault.example.com/oauth/token'
+    }
+  }
+}
+main: kit: info: requirement: [ [ 'key' ], [ 'oauth' ] ]
+main: kit: config: auth: active: true
+`
+
+const SET_REFRESH = `
+main: kit: info: scheme: {
+  key: { type: 'apiKey', in: 'query', name: 'key' }
+  renew: {
+    type: 'oauth2', in: 'header', name: 'Authorization', prefix: 'Bearer'
+    exchange: {
+      grant: 'refresh_token', method: 'POST', request: 'refresh_token', response: 'access_token'
+      url: 'https://vault.example.com/oauth/token'
+    }
+  }
+}
+main: kit: info: requirement: [ [ 'key' ], [ 'renew' ] ]
+main: kit: config: auth: active: true
+`
+
+const SET_REQUIRED = 'main: kit: config: auth: required: true\n'
+
+// Each model, and the lines its construction suite and, where it runs, its
+// secrets suite print once every case of the sets has run.
+const SET_MODELS: {
+  name: string, dir: string, extra: string, features: string[], construction: RegExp[], secrets?: RegExp[],
+  // No set sends a key as given where the primary places one, so the corpus case skips.
+  unraw?: true,
+}[] = [
+  {
+    name: 'three sets whose credential the project requires',
+    dir: 'two-required',
+    extra: SET_TWO + SET_REQUIRED,
+    features: ['test', 'secrets'],
+    construction: [
+      /sets: named 3 set\(s\), 1 by kind, refused 3 name\(s\)/,
+      /sets: chose 3 of 3 set\(s\) by their values, 0 by the server/,
+      /sets: refused naming 3 set\(s\), and 3 named set\(s\) without their own options/,
+      /sets: refused auth\.name and auth\.prefix for 1 set\(s\) of several schemes/,
+      /keyless: refused without token/,
+    ],
+  },
+  {
+    name: 'three sets, two of them named by a server',
+    dir: 'two-served',
+    extra: SET_TWO_SERVED,
+    features: ['test', 'secrets'],
+    construction: [
+      /sets: named 3 set\(s\), 1 by kind, refused 3 name\(s\)/,
+      /sets: chose 3 of 3 set\(s\) by their values, 2 by the server/,
+      /sets: refused auth\.name and auth\.prefix for 1 set\(s\) of several schemes/,
+      /keyless: sent 1 request, no credential/,
+      /keyless: 401 names token/,
+    ],
+    secrets: [
+      /secrets: sets asked the chain for 2 record\(s\) of 1 set\(s\) of several schemes, 0 Basic set\(s\) and 0 signing set\(s\), and spent the caller's token first in 0 client set\(s\)/,
+    ],
+  },
+  {
+    name: 'the signer beside HTTP Basic, the signer off',
+    dir: 'signing',
+    extra: PAYCONEX_MODEL_9 + '\nmain: kit: config: auth: active: true\n',
+    features: ['test', 'hmac', 'secrets'],
+    unraw: true,
+    construction: [
+      /sets: named 2 set\(s\), 1 by kind, refused 1 name\(s\)/,
+      /sets: chose 2 of 2 set\(s\) by their values, 2 by the server/,
+      /features: 1 set\(s\) constructed with a feature off and a 401 named it, 0 refused/,
+    ],
+    secrets: [
+      /secrets: sets asked the chain for 4 record\(s\) of 0 set\(s\) of several schemes, 1 Basic set\(s\) and 1 signing set\(s\), and spent the caller's token first in 0 client set\(s\)/,
+    ],
+  },
+  {
+    name: 'the signer beside HTTP Basic, whose credential the project requires',
+    dir: 'signing-required',
+    extra: PAYCONEX_MODEL_9 + '\nmain: kit: config: auth: active: true\n' + SET_REQUIRED,
+    features: ['test', 'hmac', 'secrets'],
+    unraw: true,
+    construction: [
+      /sets: refused naming 2 set\(s\), and 2 named set\(s\) without their own options/,
+      /features: 0 set\(s\) constructed with a feature off and a 401 named it, 1 refused/,
+    ],
+  },
+  {
+    name: 'a key beside a client credentials scheme',
+    dir: 'client',
+    extra: SET_CLIENT,
+    features: ['test', 'secrets'],
+    construction: [
+      /sets: named 2 set\(s\), 2 by kind, refused 1 name\(s\)/,
+      /sets: chose 2 of 2 set\(s\) by their values, 0 by the server/,
+      /features: 1 set\(s\) constructed with a feature off and a 401 named it, 0 refused/,
+      /keyless: sent 1 request, no credential/,
+    ],
+    secrets: [
+      /secrets: sets asked the chain for 0 record\(s\) of 0 set\(s\) of several schemes, 0 Basic set\(s\) and 0 signing set\(s\), and spent the caller's token first in 1 client set\(s\)/,
+    ],
+  },
+  {
+    name: 'a key beside a refresh scheme',
+    dir: 'refresh',
+    extra: SET_REFRESH,
+    features: ['test', 'secrets'],
+    construction: [
+      /sets: named 2 set\(s\), 2 by kind, refused 1 name\(s\)/,
+      /sets: chose 2 of 2 set\(s\) by their values, 0 by the server/,
+      /features: 1 set\(s\) constructed with a feature off and a 401 named it, 0 refused/,
+      /keyless: sent 1 request, no credential/,
+    ],
+    secrets: [
+      /secrets: refresh sets asked the chain for the refresh token by its own id in 1 set\(s\), and by the credential's name where that held none in 1/,
+    ],
+  },
+]
+
+// Why a set test of a secrets suite skips: this SDK has no such set.
+const SET_SKIP = /# SKIP (every set of this SDK holds one scheme|no set of this SDK [^\n]+)$/
+const ZIG_SET_SKIP = /^ {2}SKIP secrets: (every set of this SDK holds one scheme|no set of this SDK .+)$/gm
+
+// The same reasons, as csharp, scala and swift print them (`SKIP <case>: <why>`),
+// as c, cpp and rust print them in a skip line of their own, and as kotlin's
+// JUnit report records them.
+const SET_SKIP_REASON = /^(every set of this SDK holds one scheme|no set of this SDK .+)$/
+
+// The skip line a c, cpp or rust secrets suite prints of its own, its reason
+// captured. Under --nocapture rust's can share a line with libtest's
+// `test <name> ... `.
+const SECRETS_SKIP_LINE: Record<string, RegExp> = {
+  c: /^SKIP \[secrets\]: (.*)$/gm,
+  cpp: /^ {2}SKIP \[secrets\]: (.*)$/gm,
+  rust: /(?:^|\.\.\. )SKIP secrets: (.*)$/gm,
+}
+
+// What a secrets suite skipped but a set case whose set this SDK lacks;
+// undefined for a target whose lane reads its skips otherwise. xunit 2 cannot
+// skip at run time, so csharp prints why, and swift's set cases print theirs
+// in one test, since the swift lane reads XCTest's tally where nothing skipped.
+function otherSkips(target: string, out: string, sdkroot: string): string[] | undefined {
+  const own = SECRETS_SKIP_LINE[target]
+  const reasons = 'kotlin' === target
+    ? junitReport(sdkroot, 'SecretsTest').split('<skipped').slice(1)
+      .map((rest) => (/^[^>]*?message="([^"]*)"/.exec(rest)?.[1] ?? '')
+        .replace(/^(?:[\w.$]+: )?Assumption failed: /, ''))
+    : ['csharp', 'scala', 'swift'].includes(target)
+      ? [...out.matchAll(/^\s*SKIP [\w.]+: (.*?)\s*$|Test skipped - (.*?)\s*$/gm)].map((m) => m[1] ?? m[2])
+      : null != own ? [...out.matchAll(own)].map((m) => m[1]) : undefined
+  return reasons?.filter((why) => !SET_SKIP_REASON.test(why))
+}
+
+// The targets whose clients choose a set. Each runs the corpus and keyless
+// construction steps of its credential-name lane, and the suite of its secrets lane.
+const SET_TARGETS = ['ts', 'js', 'py', 'rb', 'php', 'perl', 'lua', 'clojure', 'go', 'java', 'csharp', 'kotlin', 'scala', 'swift', 'rust', 'c', 'cpp', 'zig', 'elixir', 'ocaml']
+
+describe('a client chooses, refuses and marks by the set of schemes it sends', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-sets-'))
+    Fs.mkdirSync(Path.join(tmp, '.sdk', 'test'), { recursive: true })
+    Fs.writeFileSync(Path.join(tmp, '.sdk', 'test', 'test.json'),
+      JSON.stringify(CREDNAME_CORPUS, null, 2))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  for (const target of SET_TARGETS) {
+    for (const model of SET_MODELS) {
+      test(target + ': the sets suites run, ' + model.name, async (t) => {
+        // Read when the test runs: CREDNAME_LANES is declared further down.
+        const named = CREDNAME_LANES.find((lane) => target === lane.target)!
+        const secrets = SECRETS_SUITE_LANES.find((lane) => target === lane.target)!
+        const steps = named.steps.filter((step) => step.keyless || step.builds || step.corpus)
+        const sdkroot = Path.join(tmp, target + '-' + model.dir)
+        await generateTo(target, sdkroot, model.extra, model.features)
+
+        const cmds = steps.map((step) => step.cmd(sdkroot))
+        if (cmds.some((cmd) => null == cmd)) {
+          return t.skip('no usable ' + target + ' toolchain here (' + named.needs + ')')
+        }
+        const notready = null == named.prepare ? null : named.prepare(sdkroot)
+        if (null != notready) return t.skip(target + ': ' + notready)
+
+        let out = ''
+        for (let at = 0; at < steps.length; at++) {
+          const step = steps[at]
+          const ran = run(cmds[at]!.bin, cmds[at]!.args, sdkroot, cmds[at]!.env)
+          if (ran.unlaunchable) {
+            return t.skip(target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+          }
+          const gap = unusable(ran.out)
+          if (null != gap && !ran.ok) {
+            return t.skip(target + ': toolchain present but not usable (' + gap + ')')
+          }
+          ok(true === step.byline || ran.ok, target + ': ' + step.name + ' failed, ' + model.name + ':\n' +
+            failureExcerpt(ran.out))
+          const seen = ran.out + (null == step.report ? '' : '\n' + step.report(sdkroot))
+          if (step.corpus) {
+            ok(model.unraw ? seen.includes(UNRAW_REASON) : step.passed?.test(seen),
+              target + ': ' + step.name + (model.unraw
+                ? ' did not skip saying no scheme sends a key as given, '
+                : ' did not pass: its client sent a set that holds none of the case\'s credential, ') +
+              model.name + ':\n' + tail(seen))
+          }
+          out += seen
+        }
+        for (const line of model.construction) {
+          ok(line.test(out), target + ': the construction suite did not print ' + line + ':\n' +
+            tail(out))
+        }
+
+        if (null != model.secrets) {
+          const sout = secretsSuiteOut(t, secrets, sdkroot, model.name)
+          if (null == sout) return
+          const skipped = otherSkips(target, sout, sdkroot)
+          if (null != skipped) {
+            deepStrictEqual(skipped, [], target + ': secrets cases skipped with auth on, ' + model.name +
+              ':\n' + tail(sout))
+          }
+          for (const line of model.secrets) {
+            ok(line.test(sout), target + ': the secrets suite did not print ' + line + ':\n' +
+              tail(sout))
+          }
+        }
+        removeTree(sdkroot)
+      })
+    }
   }
 })
 
@@ -6865,6 +7172,137 @@ describe('the corpus runs from an SDK whose options moved', () => {
         writeCorpus(tmp)
         return runCorpus(t, lane, sdkroot, files, OPTION_MOVED)
       })
+  }
+})
+
+
+// Each kind of scheme as a set of its own, so each scheme token names one.
+const CREDENTIAL_KINDS = `
+main: kit: info: scheme: {
+  key: { type: 'apiKey', in: 'header', name: 'X-Corpus-Key', prefix: '' }
+  token: { type: 'http', http: 'bearer', in: 'header', name: 'Authorization', prefix: 'Bearer' }
+  login: { type: 'http', http: 'basic', in: 'header', name: 'Authorization', prefix: 'Basic' }
+  oauth: {
+    type: 'oauth2', in: 'header', name: 'Authorization', prefix: 'Bearer'
+    exchange: {
+      grant: 'client_credentials', method: 'POST', response: 'access_token', scope: 'corpus:read'
+      url: 'https://vault.example.com/oauth/token'
+    }
+  }
+  renew: {
+    type: 'oauth2', in: 'header', name: 'Authorization', prefix: 'Bearer'
+    exchange: {
+      grant: 'refresh_token', method: 'POST', request: 'refresh_token', response: 'access_token'
+      url: 'https://vault.example.com/oauth/token'
+    }
+  }
+  signer: {
+    type: 'hmac'
+    hmac: {
+      header: 'authorization'
+      value: 'Hmac id="{id}", nonce="{nonce}", timestamp="{timestamp}", response="{signature}"'
+      sign: '{method} {path}\\n{nonce}\\n{timestamp}\\n\\n{bodyhash}'
+      digest: 'sha256', key: 'utf8', output: 'hex'
+      body: { digest: 'sha256', output: 'hex' }
+      nonce: { bytes: 32, output: 'hex' }
+      time: 'unix', path: 'path'
+    }
+  }
+}
+main: kit: info: requirement: [ [ 'key' ], [ 'token' ], [ 'login' ], [ 'oauth' ], [ 'renew' ], [ 'signer' ] ]
+main: kit: config: auth: active: true
+`
+
+// The sections of the project corpus that hold the credential cases, and the
+// runners that read their fields and tokens.
+const CREDENTIAL_SECTIONS: [string, string][] = [['option', 'credential'], ['feature', 'secrets'],
+  ['feature', 'hmac']]
+const CREDENTIAL_TARGETS = ['ts', 'js', 'py', 'rb', 'php', 'perl', 'go', 'java']
+
+// A case with `required` runs only where the SDK requires its credential, or
+// only where it does not, and the runner names it in a skip line elsewhere.
+function credentialGate(kase: any): string {
+  return 'skip "' + kase.name + '": needs a credential the project ' +
+    (true === kase.required ? 'requires' : 'does not require') + ', which this SDK does not have'
+}
+
+describe('the credential corpus runs where a credential is required and where none is', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-credcorpus-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) removeTree(tmp)
+  })
+
+  for (const target of CREDENTIAL_TARGETS) {
+    for (const required of [true, false]) {
+      const sdk = required ? 'requires its credential' : 'requires none'
+      test(target + ': the credential corpus runs in an SDK that ' + sdk, async (t) => {
+        const corpus = projectCorpus()
+        if (null == corpus) {
+          return t.skip('no compiled corpus: set SDKGEN_CORPUS to a create-sdkgen ' +
+            '.sdk/test/test.json, or check create-sdkgen out beside this repository')
+        }
+        const spec = JSON.parse(Fs.readFileSync(corpus, 'utf8'))
+        const sections: any[][] = CREDENTIAL_SECTIONS.map(([family, name]) => spec[family]?.[name]?.basic?.set)
+        if (sections.every((set) => null == set)) {
+          return t.skip('the corpus predates the credential cases: ' + corpus)
+        }
+        ok(sections.every(Array.isArray), 'the corpus holds some credential sections and not others: ' +
+          CREDENTIAL_SECTIONS.filter((_, i) => !Array.isArray(sections[i])).map((s) => s.join('.')).join(', '))
+        const cases = sections.flat()
+        ok(cases.some((kase: any) => required === kase.required) &&
+          cases.some((kase: any) => !required === kase.required),
+        'the corpus gates no credential case on whether the SDK ' + sdk + ', so the lane proves nothing')
+
+        const lane = CORPUS_LANES.find((l) => target === l.target)!
+        const project = Path.join(tmp, target + (required ? '-required' : '-open'))
+        const sdkroot = Path.join(project, target)
+        const files = await generateTo(target, sdkroot, CREDENTIAL_KINDS + (required ? SET_REQUIRED : ''),
+          ['test', 'secrets', 'hmac'])
+        ok(null != files[lane.runner], target + ': the corpus runner was not generated into the SDK')
+        materialise({ '.sdk/test/test.json': Fs.readFileSync(corpus, 'utf8') }, project)
+
+        const cmd = lane.command()
+        if (null == cmd) return t.skip('no usable ' + target + ' toolchain here (' + lane.needs + ')')
+        const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+        ok(null == notready, target + ': ' + notready)
+
+        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+        if (ran.unlaunchable) {
+          return t.skip(target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+        }
+        const gap = unusable(ran.out)
+        if (null != gap && !ran.ok) {
+          return t.skip(target + ': toolchain present but not usable (' + gap.source + '):\n' + tail(ran.out))
+        }
+        ok(ran.ok, 'the credential corpus FAILED in the ' + target + ' SDK that ' + sdk + ':\n' +
+          failedTail(ran.out))
+
+        const out = ran.out.replace(/\\#/g, '#')
+        for (const [i, [family, name]] of CREDENTIAL_SECTIONS.entries()) {
+          const set: any[] = sections[i]
+          const runs: any[] = set.filter((kase: any) => null == kase.required || required === kase.required)
+          const counted = out.match(new RegExp(family + '\\.' + name + ': ran (\\d+) of (\\d+) case'))
+          ok(null != counted, target + ': the runner did not report running ' + family + '.' + name +
+            ' in the SDK that ' + sdk + ':\n' + tail(out))
+          t.diagnostic(target + ', ' + sdk + ': ' + counted![0])
+          strictEqual(counted![1] + ' of ' + counted![2], runs.length + ' of ' + set.length,
+            target + ': the runner did not run each ' + family + '.' + name + ' case the SDK that ' + sdk +
+            ' can drive:\n' + tail(out))
+          ok(0 < runs.length, target + ': ' + family + '.' + name + ' ran no case in the SDK that ' + sdk)
+          for (const kase of set.filter((k: any) => !runs.includes(k))) {
+            ok(out.includes(credentialGate(kase)), target + ': the runner did not skip "' + kase.name +
+              '" by name in the SDK that ' + sdk + ':\n' + tail(out))
+          }
+        }
+        removeTree(project)
+      })
+    }
   }
 })
 
@@ -9379,8 +9817,10 @@ describe('prepareAuth compiles for a placement it does not recognise', () => {
 
     const sdkroot = Path.join(tmp, 'go')
     const files = await generateTo('go', sdkroot, PATH_AUTH)
-    ok(files['utility/prepare_auth.go'].includes('const credName = "token"'),
-      'the model did not reach prepare_auth.go')
+    // prepareAuth reads each scheme's name and placement from the config.
+    const config = files['core/config.go']
+    ok(config.includes('"in": "path"') && config.includes('"name": "token"'),
+      'the model did not reach the config')
 
     const built = run(go, ['build', './...'], sdkroot)
     ok(built.ok, 'go (in: path):\n' + tail(built.out))
@@ -9622,6 +10062,9 @@ type CredNameStep = {
   // A suite whose cases build a client of the SDK's own options, and so pin
   // the scheme the runner's keyed helper chooses where the primary signs.
   pinned?: boolean,
+  // What the corpus step prints only where its case passed, for the set lanes:
+  // `ran` also matches a skip that says why.
+  passed?: RegExp,
 }
 
 type CredNameLane = {
@@ -9673,6 +10116,7 @@ const CREDNAME_LANES: CredNameLane[] = [
           }
           : null,
         ran: /^\s*ok \d+ - auth-basic/m,
+        passed: /^\s*ok \d+ - auth-basic\r?$/m,
         public: /^\s*ok \d+ - auth-basic # SKIP this SDK's config declares no auth, so it places no credential$/m,
       },
       {
@@ -9716,6 +10160,7 @@ const CREDNAME_LANES: CredNameLane[] = [
           env: nestedTestEnv(),
         }),
         ran: /^\s*ok \d+ - auth-basic/m,
+        passed: /^\s*ok \d+ - auth-basic\r?$/m,
         public: /^\s*ok \d+ - auth-basic # SKIP this SDK's config declares no auth, so it places no credential$/m,
       },
       {
@@ -9759,6 +10204,7 @@ const CREDNAME_LANES: CredNameLane[] = [
         },
         // As ts, a raw-key case skips where the only scheme placing a key encodes it.
         ran: /--- PASS: TestPrimaryUtility\/prepareAuth-basic|^(?=[\s\S]*--- SKIP: TestPrimaryUtility\/prepareAuth-basic)(?=[\s\S]*: this SDK declares no scheme sending a key as given where its primary places one$)/m,
+        passed: /--- PASS: TestPrimaryUtility\/prepareAuth-basic \(/,
         public: /^(?=[\s\S]*--- SKIP: TestPrimaryUtility\/prepareAuth-basic)(?=[\s\S]*: this SDK's config declares no auth, so it places no credential$)/m,
       },
       {
@@ -9788,6 +10234,7 @@ const CREDNAME_LANES: CredNameLane[] = [
         // A primary that encodes or signs the key a case sends as given skips, naming why, as ts's runner does.
         ran: new RegExp('1 passed|^(?=[\\s\\S]*\\b1 skipped\\b)' +
           '(?=[\\s\\S]*^SKIPPED \\[1\\] [^\\n]*: ' + UNRAW_REASON + '$)', 'm'),
+        passed: /^1 passed\b/m,
         public: /^SKIPPED \[1\] [^\n]*: this SDK's config declares no auth, so it places no credential$/m,
       },
       {
@@ -9816,6 +10263,7 @@ const CREDNAME_LANES: CredNameLane[] = [
           '^(?=[\\s\\S]*1 runs, \\d+ assertions, 0 failures, 0 errors, 1 skips)' +
           '(?=[\\s\\S]*Skipped:\\s*\\nPrimaryUtilityTest#test_prepare_auth_basic [^\\n]*\\n' +
           UNRAW_REASON + '$)', 'm'),
+        passed: /^PrimaryUtilityTest#test_prepare_auth_basic = [\d.]+ s = \.\r?$/m,
         public: /Skipped:\s*\nPrimaryUtilityTest#test_prepare_auth_basic [^\n]*\nthis SDK's config declares no auth, so it places no credential$/m,
       },
       {
@@ -9843,6 +10291,7 @@ const CREDNAME_LANES: CredNameLane[] = [
         // differently, so the test prints it. A primary that encodes or signs
         // the key a case sends as given skips, naming why, as ts's runner does.
         ran: new RegExp('OK \\(1 test|' + phpSkipped(UNRAW_REASON), 'm'),
+        passed: /^OK \(1 test, \d+ assertions?\)\r?$/m,
         public: new RegExp(phpSkipped("this SDK's config declares no auth, so it places no credential"), 'm'),
         unkeyed: new RegExp(phpSkipped(UNKEYED_REASON), 'm'),
       },
@@ -9873,6 +10322,7 @@ const CREDNAME_LANES: CredNameLane[] = [
         ran: new RegExp('1 success \\/ 0 failures \\/ 0 errors|' +
           '^(?=[\\s\\S]*^0 successes \\/ 0 failures \\/ 0 errors \\/ 1 pending\\b)' +
           '(?=[\\s\\S]*: ' + UNRAW_REASON + '$)', 'm'),
+        passed: /^1 success \/ 0 failures \/ 0 errors \/ 0 pending\b/m,
         public: /^(?=[\s\S]*0 successes \/ 0 failures \/ 0 errors \/ 1 pending)(?=[\s\S]*this SDK's config declares no auth, so it places no credential)/,
       },
       {
@@ -9908,6 +10358,7 @@ const CREDNAME_LANES: CredNameLane[] = [
         },
         // A primary that encodes or signs the key a case sends as given skips, naming why, as ts's runner does.
         ran: new RegExp('^ok \\d+ - prepareAuth\\.basic|^ok \\d+ # skip ' + UNRAW_REASON + '$', 'm'),
+        passed: /^ok \d+ - prepareAuth\.basic\r?$/m,
         public: /^ok \d+ # skip this SDK's config declares no auth, so it places no credential$/m,
         byline: true,
       },
@@ -9939,6 +10390,7 @@ const CREDNAME_LANES: CredNameLane[] = [
         cmd: () => cargoTest(['--test', 'primary_utility_test', 'primary_prepare_auth_basic',
           '--', '--nocapture']),
         ran: /test result: ok\. 1 passed; 0 failed/,
+        passed: /^prepareAuth: [1-9]\d* case\(s\) passed\r?$/m,
         public: /^SKIP prepareAuth: this SDK's config declares no auth, so it places no credential$/m,
       },
       {
@@ -9986,6 +10438,7 @@ const CREDNAME_LANES: CredNameLane[] = [
         ran: new RegExp('^PRIMARY CORPUS: 1 cases in 1 sections, 0 section\\(s\\) FAILED$|' +
           '^(?=[\\s\\S]*^PRIMARY CORPUS: 0 cases in 0 sections, 0 section\\(s\\) FAILED$)' +
           '(?=[\\s\\S]*^PRIMARY-SKIP prepareAuth - ' + UNRAW_REASON + '$)', 'm'),
+        passed: /^PRIMARY CORPUS: [1-9]\d* cases in [1-9]\d* sections, 0 section\(s\) FAILED$/m,
         public: /^PRIMARY-SKIP prepareAuth - this SDK's config declares no auth, so it places no credential$/m,
       },
       {
@@ -10030,6 +10483,7 @@ const CREDNAME_LANES: CredNameLane[] = [
         ran: new RegExp('^primary_utility_test: 1 tests, [1-9]\\d* checks, 0 failures$|' +
           '^(?=[\\s\\S]*^primary_utility_test: 1 tests, 0 checks, 0 failures$)' +
           '(?=[\\s\\S]*^ {2}SKIP \\[prepareAuth\\]: ' + UNRAW_REASON + '$)', 'm'),
+        passed: /^primary_utility_test: 1 tests, [1-9]\d* checks, 0 failures$/m,
         public: /^ {2}SKIP \[prepareAuth\]: this SDK's config declares no auth, so it places no credential$/m,
       },
       {
@@ -10068,6 +10522,8 @@ const CREDNAME_LANES: CredNameLane[] = [
         // sends as given skips, naming why, as ts's runner does.
         ran: new RegExp('(?<![\\s\\S])(?=[\\s\\S]*^\\s*Total tests: 1\\s*\\n\\s*Passed: 1\\s*$)' +
           '(?:(?![\\s\\S]*SKIP PrepareAuthBasic:)|(?=[\\s\\S]*SKIP PrepareAuthBasic: ' + UNRAW_REASON + '$))', 'm'),
+        // A case that skips passes too, so only with no skip line.
+        passed: /(?<![\s\S])(?![\s\S]*SKIP PrepareAuthBasic:)(?=[\s\S]*^\s*Total tests: 1\s*\n\s*Passed: 1\s*$)/m,
         public: /SKIP PrepareAuthBasic: this SDK's config declares no auth, so it places no credential/,
       },
       {
@@ -10098,6 +10554,7 @@ const CREDNAME_LANES: CredNameLane[] = [
         ran: new RegExp('<testsuite name="[^"]*\\.PrimaryUtilityTest" tests="1" skipped="0" failures="0" errors="0"|' +
           '^(?=[\\s\\S]*<testsuite name="[^"]*\\.PrimaryUtilityTest" tests="1" skipped="1" failures="0" errors="0")' +
           '(?=[\\s\\S]*' + UNRAW_REASON + ')'),
+        passed: /<testsuite name="[^"]*\.PrimaryUtilityTest" tests="1" skipped="0" failures="0" errors="0"/,
         public: /^(?=[\s\S]*<testsuite name="[^"]*\.PrimaryUtilityTest" tests="1" skipped="1" failures="0" errors="0")(?=[\s\S]*config declares no auth, so it places no credential)/,
       },
       {
@@ -10137,6 +10594,7 @@ const CREDNAME_LANES: CredNameLane[] = [
         // A primary that encodes or signs the key a case sends as given skips, naming why, as ts's runner does.
         ran: new RegExp('Executed 1 test, with 0 failures|^(?=[\\s\\S]*Executed 1 test, with 1 test skipped ' +
           'and 0 failures)(?=[\\s\\S]*' + UNRAW_REASON + ')'),
+        passed: /Executed 1 test, with 0 failures/,
         public: /^(?=[\s\S]*Executed 1 test, with 1 test skipped and 0 failures)(?=[\s\S]*this SDK's config declares no auth, so it places no credential)/,
       },
       {
@@ -10168,12 +10626,14 @@ const CREDNAME_LANES: CredNameLane[] = [
         ran: new RegExp('primary prepareAuth: [1-9]\\d* case|' +
           '^(?=[\\s\\S]*\\b0\\/1 tests passed' + ZIG_ESC + ' \\(1 skipped\\))' +
           '(?=[\\s\\S]*^ {2}SKIP primary prepareAuth: ' + UNRAW_REASON + '$)', 'm'),
+        passed: /^ {2}primary prepareAuth: [1-9]\d* case\(s\)\r?$/m,
         public: /SKIP primary prepareAuth: this SDK's config declares no auth, so it places no credential/,
       },
       {
         name: 'the keyless construction test',
         keyless: true,
-        cmd: () => zigTest('construction keyless', 'construction: refuses a value given where'),
+        cmd: () => zigTest('construction keyless', 'construction: refuses a value given where',
+          'construction sets'),
         ran: KEYLESS_SENT,
       },
     ],
@@ -10194,6 +10654,7 @@ const CREDNAME_LANES: CredNameLane[] = [
         // A primary that encodes or signs the key a case sends as given skips, naming why, as ts's runner does.
         ran: new RegExp('^PRIMARY prepareAuth: CASES [1-9]\\d* |' +
           "^SKIP the prepareAuth corpus section, on this SDK's own credential: " + UNRAW_REASON + '$', 'm'),
+        passed: /^PRIMARY prepareAuth: CASES [1-9]\d* \(vendored omni\)\r?$/m,
         public: /^SKIP the prepareAuth corpus section, on this SDK's own credential: this SDK's config declares no auth, so it places no credential$/m,
       },
       {
@@ -10221,6 +10682,8 @@ const CREDNAME_LANES: CredNameLane[] = [
         ran: new RegExp('^PRIMARY CORPUS: PASS 1 {2}FAIL 0$|' +
           '^(?=[\\s\\S]*^PRIMARY CORPUS: PASS 0 {2}FAIL 0$)' +
           '(?=[\\s\\S]*^SKIP prepareAuth \\(' + UNRAW_REASON + '\\)$)', 'm'),
+        // The corpus these lanes write holds the one case, so its one pass is that case.
+        passed: /^PRIMARY CORPUS: PASS 1 {2}FAIL 0\r?$/m,
         public: /^SKIP prepareAuth \(this SDK's config declares no auth, so it places no credential\)$/m,
       },
       {
@@ -10250,6 +10713,7 @@ const CREDNAME_LANES: CredNameLane[] = [
         report: (sdkroot) => surefireReport(sdkroot, 'PrimaryUtilityTest'),
         // As ts, a raw-key case skips where the only scheme placing a key encodes it.
         ran: /Tests run: 1, Failures: 0, Errors: 0, Skipped: 0|^(?=[\s\S]*Tests run: 1, Failures: 0, Errors: 0, Skipped: 1)(?=[\s\S]*this SDK declares no scheme sending a key as given where its primary places one)/,
+        passed: /Tests run: 1, Failures: 0, Errors: 0, Skipped: 0|<testcase name="prepareAuthBasic"[^>]*\/>/,
         public: /^(?=[\s\S]*Tests run: 1, Failures: 0, Errors: 0, Skipped: 1)(?=[\s\S]*config declares no auth, so it places no credential)/,
       },
       {
@@ -10853,11 +11317,16 @@ main: kit: flow: BasicScanFlow: {
 // API declares none it is left out, saying why.
 const CLEAN_STREAMED = ['js', 'ts']
 
+// The targets whose sweep puts a canary in every other credential record.
+const CLEAN_RECORDS = ['js', 'ts', 'php', 'py', 'rb', 'perl', 'lua', 'clojure', 'go', 'java', 'csharp', 'kotlin', 'scala', 'swift', 'c', 'cpp', 'rust', 'elixir', 'ocaml', 'zig']
+const CLEAN_RECORDS_LINE = /clean: (\d+) other credential record\(s\) carried a canary[^\n]*/
+
 // Two of the three also template the server URL on a variable the spec
 // gives no usable default, which the sweep's client must still be built with.
 const CLEAN_MODELS: {
   name: string, server: string, extra: string, features?: string[],
   mixed?: boolean, only?: (target: string) => boolean, dir?: string, unkeyed?: boolean,
+  records?: number,
 }[] = [
   {
     name: 'header',
@@ -10902,6 +11371,7 @@ main: kit: config: auth: { active: true, prefix: 'Bearer', in: 'header', name: '
     extra: PAYCONEX_MODEL + '\nmain: kit: config: auth: active: true\n',
     features: [...CLEAN_FEATURES, 'hmac'],
     only: signs,
+    records: 2,
   },
   // The same API with the signer on for every client, the sweep's offline
   // ones included: the signer refuses a stream, which it would have to buffer.
@@ -10913,6 +11383,7 @@ main: kit: config: auth: { active: true, prefix: 'Bearer', in: 'header', name: '
     only: signs,
     dir: '-on',
     unkeyed: false,
+    records: 2,
   },
   {
     name: 'hmac',
@@ -11401,6 +11872,13 @@ describe('the canary sweep runs from a generated SDK', () => {
             strictEqual(out.includes(UNKEYED_REASON), auth.unkeyed, lane.target + ': the sweep ' +
               (auth.unkeyed ? 'did not say why it left the stream out' : 'left the stream out') +
               ':\n' + tail(out))
+          }
+          if (null != out && CLEAN_RECORDS.includes(lane.target)) {
+            const records = out.match(CLEAN_RECORDS_LINE)
+            ok(null != records, lane.target + ': the sweep did not report its record canaries:\n' +
+              tail(out))
+            strictEqual(Number(records![1]), auth.records ?? 0,
+              lane.target + ': other credential records with a canary:\n' + records![0])
           }
         })
     }
@@ -12009,7 +12487,7 @@ const OCAML_CONCURRENCY_LANE: ConcurrencyLane = {
     /^features: ran ([1-9]\d*) of \1$/m,
     /^test mode: kept ([1-9]\d*) of \1 records$/m,
     /^cache: max 0 answered 2 of 2 requests$/m,
-    /^signing: signed ([1-9]\d*) and resolved \1 of \1 requests, bought ([1-9]\d*) token\(s\) for \2 clients$/m,
+    /^signing: ([1-9]\d*) signing clients signed ([1-9]\d*) and resolved \2 of \2 requests and bought 0 token\(s\); \1 buying clients bought \1 token\(s\)$/m,
     /^purchase: ([1-9]\d*) of \1 first requests shared 1 failed purchase\(s\)$/m,
     /concurrency_test: 8 passed, 0 failed/,
   ],
@@ -12220,7 +12698,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /\* test the lock server outlives the application of the process that started it \(/,
       // ExUnit's trace prints a test's name and then what the test prints.
       /\bfeatures: ran ([1-9]\d*) of \1$/m,
-      /\bsigning: signed ([1-9]\d*) of \1 requests, bought ([1-9]\d*) token\(s\) for \2 clients$/m,
+      /\bsigning: ([1-9]\d*) signing clients signed ([1-9]\d*) of \2 requests and bought 0 token\(s\); \1 buying clients bought \1 token\(s\)$/m,
       /\bpurchase: ([1-9]\d*) of \1 first requests shared 1 failed purchase\(s\)$/m,
       /\block: the server outlived its starter's application$/m,
       exunitPassed('7'),
@@ -12263,7 +12741,7 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /^test mode: kept ([1-9]\d*) of \1 records$/m,
       /^cache: skipped, this SDK lacks the cache feature$/m,
       /^signing: skipped, this SDK lacks the hmac or the secrets feature$/m,
-      /^purchase: skipped, this SDK lacks the hmac or the secrets feature$/m,
+      /^purchase: skipped, this SDK lacks the secrets feature$/m,
       /concurrency_test: 8 passed, 0 failed/,
     ],
   },
@@ -13588,6 +14066,10 @@ describe('the secrets suite runs from a generated SDK', () => {
       refreshExpiry(lane.target, ran.out)
       exchangeUrl(lane.target, ran.out)
       refusalBare(lane.target, ran.out)
+      const skipped = otherSkips(lane.target, ran.out, sdkroot)
+      if (null != skipped) {
+        deepStrictEqual(skipped, [], lane.target + ': secrets cases skipped with auth on:\n' + tail(ran.out))
+      }
     })
   }
 

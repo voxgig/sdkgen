@@ -418,7 +418,7 @@ main: kit: option: {
   'auth.scheme': {
     default: *'' | top
     group: *'auth' | string
-    desc: *"The security scheme the client authenticates with, by the name the API declares or by a kind only one scheme has: apikey, bearer, basic or hmac. Empty is the scheme of the server the client uses, else the API's own." | string
+    desc: *"The security set the client authenticates with: the name the API declares for a scheme it sends alone, the names of a set sent together joined by `+`, or a kind only one scheme has: apikey, bearer, basic, hmac, client or refresh. Empty is the set of the server the client uses, else the first whose every credential is set, else the API's first." | string
   }
   'auth.name': {
     default: *'' | top

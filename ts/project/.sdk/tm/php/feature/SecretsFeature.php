@@ -7,6 +7,7 @@ require_once __DIR__ . '/BaseFeature.php';
 require_once __DIR__ . '/../utility/Fetcher.php';
 require_once __DIR__ . '/../utility/Option.php';
 require_once __DIR__ . '/../utility/PrepareHeaders.php';
+require_once __DIR__ . '/../utility/PrepareAuth.php';
 require_once __DIR__ . '/secrets/sekreto/src/Sekreto.php';
 
 // A custom provider given as a MAP of callables, adapted to the object
@@ -110,13 +111,29 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
     private array $options = [];
 
     // What prepare_auth places: the config declares auth only where it places
-    // a credential, and the client's scheme gives its kind and placement.
+    // a credential, and the client's set gives each scheme's kind and placement.
     private bool $declared = false;
+    private array $schemes = [];
+    private ?array $target = null;
+    private bool $lone = true;
     private bool $basic = false;
     private string $where = 'header';
     private string $credname = 'Authorization';
+    private string $prefix = '';
+    private ?string $tokenid = null;
+
+    // The chain's name for each record the set sends, by the record's id, and
+    // the records whose value a scheme sends as its credential.
+    /** @var array<string,string> */
+    private array $names = [];
+    /** @var array<int,string> */
+    private array $sends = [];
+    /** @var array<string,?string> */
+    private array $held = [];
 
     private string $secretname = '';
+    private string $refreshname = '';
+    private array $clientnames = [self::CLIENT_ID, self::CLIENT_SECRET];
     private bool $cache = true;
     private ?\Voxgig\Sekreto\Sekreto $sekreto = null;
     private ?\Throwable $initerr = null;
@@ -175,29 +192,50 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         $this->active = ($options['active'] ?? null) === true;
         $this->rootctx = $ctx;
 
-        $scheme = ProjectNameOption::authSchemeOf($ctx);
+        // With auth on or off. A bought token goes to the scheme that buys one,
+        // else to the set's first that sends a credential.
+        $set = ProjectNameOption::declaredSet($ctx);
+        $this->schemes = array_values(array_filter(is_array($set['scheme'] ?? null) ? $set['scheme'] : [],
+            'is_array'));
+        $this->target = null;
+        foreach ($this->schemes as $s) {
+            $this->target = $this->target ?? ($this->name === ($s['feature'] ?? null) ? $s : null);
+        }
+        foreach ($this->schemes as $s) {
+            $this->target = $this->target ?? ('hmac' !== ($s['kind'] ?? null) ? $s : null);
+        }
+        $this->lone = 1 === count($this->schemes);
         $this->declared = is_array(ProjectNameOption::configOption($ctx, ProjectNameOption::entry('auth')));
-        $this->basic = 'basic' === ($scheme['kind'] ?? null);
-        $where = $scheme['auth']['in'] ?? null;
+        $this->basic = 'basic' === ($this->target['kind'] ?? null);
+        $where = $this->target['auth']['in'] ?? null;
         $this->where = 'query' === $where || 'cookie' === $where ? $where : 'header';
-        $this->credname = self::str(
-            ProjectNameOption::configOption($ctx, ProjectNameOption::entry('auth.name')), 'Authorization');
+        $this->credname = self::str($this->target['auth']['name'] ?? null, 'Authorization');
+        $prefix = $this->target['auth']['prefix'] ?? null;
+        $this->prefix = is_string($prefix) ? $prefix : '';
+        $this->tokenid = ProjectNameOption::slotId($this->target);
 
         if (!$this->active) {
             return;
         }
 
-        // The provider chain is asked for the credential by its option's id, which
-        // the declared scheme names with auth on or off. An API with none names none.
-        $name = $options['name'] ?? null;
-        $this->secretname = (is_string($name) && '' !== $name) ? $name
-            : (ProjectNameOption::slotId(ProjectNameOption::declaredSchemeOf($ctx)) ?? '');
+        // The provider chain is asked for each credential by its option's id, or
+        // for the one of a set of one scheme by the name the caller gives.
+        $named = is_string($options['name'] ?? null) && '' !== $options['name'] ? $options['name'] : null;
+        $nameOf = fn (array $scheme, string $id): string =>
+            $this->lone && null !== $named && $id === ProjectNameOption::slotId($scheme) ? $named : $id;
+        $this->secretname = null === $this->target || null === $this->tokenid ? ($named ?? '')
+            : $nameOf($this->target, $this->tokenid);
+        // A refresh token is asked for by its record's id, else the credential's name.
+        $refreshid = $this->name === ($this->target['feature'] ?? null) ? ($this->target['slot']['refresh'] ?? null) : null;
+        $this->refreshname = !is_string($refreshid) ? $this->secretname
+            : ($this->lone && null !== $named ? $named : $refreshid);
         $this->cache = ($options['cache'] ?? null) !== false;
 
         $xopts = is_array($options['exchange'] ?? null) ? $options['exchange'] : [];
 
-        // Exchange config, normalised once.
-        if (($xopts['active'] ?? null) === true) {
+        // Exchange config, normalised once. A set with no scheme to place a
+        // bought token buys none.
+        if (null !== $this->target && ($xopts['active'] ?? null) === true) {
             $statuses = [];
             if (is_array($xopts['statuses'] ?? null)) {
                 foreach ($xopts['statuses'] as $s) {
@@ -224,40 +262,62 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
             ];
         }
 
-        // The explicit credential, when set, is the first store in the
+        // The explicit credentials, where set, are the first store in the
         // chain.
         //
-        // WHICH option that is depends on the exchange. Without one, the
-        // secret being resolved IS the credential the transport sends, so the
-        // scheme's credential option is it. With one, the secret is a REFRESH
-        // token and that option means the opposite thing - an access token
-        // the caller already holds - so the explicit seat belongs to
-        // `refresh`, and the credential option is left alone to serve as the
-        // starting access token (see resolve_once). The client grant seats
-        // its client id and secret there instead.
-        if (null === $this->exchange) {
-            $given = [$this->secretname => ProjectNameOption::slotOption($ctx, $scheme)];
-        } elseif (self::GRANT_CLIENT === $this->exchange['grant']) {
-            $given = [
-                self::CLIENT_ID => $xopts['clientid'] ?? null,
-                self::CLIENT_SECRET => $xopts['clientsecret'] ?? null,
-            ];
-        } else {
-            $given = [$this->secretname => $xopts['refresh'] ?? null];
+        // WHICH options those are depends on the exchange. Without one, each
+        // record of the set is resolved as the transport sends it. With one,
+        // the scheme that buys its token is asked for what buys it instead - a
+        // REFRESH token, or the client grant's id and secret - and its
+        // credential option is left alone to serve as the starting access
+        // token (see hold).
+        $values = [];
+        $give = function (string $name, mixed $value) use (&$values): void {
+            if (is_string($value) && '' !== $value) {
+                $this->_register($value);
+                if ('' !== $name) {
+                    $values[\Voxgig\Sekreto\Name::envkey($name)] = $value;
+                }
+            }
+        };
+        $value = fn (mixed $id): mixed =>
+            is_string($id) ? ProjectNameOption::option($ctx, ProjectNameOption::entry($id)) : null;
+
+        foreach ($this->schemes as $scheme) {
+            if (null !== $this->exchange && $scheme === $this->target) {
+                continue;
+            }
+            $ids = $this->name === ($scheme['feature'] ?? null) ? [ProjectNameOption::slotId($scheme)]
+                : array_values(is_array($scheme['slot'] ?? null) ? $scheme['slot'] : []);
+            foreach ($ids as $id) {
+                if (is_string($id) && !array_key_exists($id, $this->names)) {
+                    $this->names[$id] = $nameOf($scheme, $id);
+                    $give($nameOf($scheme, $id), $value($id));
+                    if ($id === ProjectNameOption::slotId($scheme)) {
+                        $this->sends[] = $id;
+                    }
+                }
+            }
+        }
+
+        // The exchange reads the records of the scheme it buys for, where the
+        // set has one, else the feature's own options.
+        $slot = $this->slot();
+        if (null !== $this->exchange && self::GRANT_CLIENT === $this->exchange['grant']) {
+            $this->clientnames = [$slot['id'] ?? self::CLIENT_ID, $slot['secret'] ?? self::CLIENT_SECRET];
+            $give($this->clientnames[0], isset($slot['id']) ? $value($slot['id']) : ($xopts['clientid'] ?? null));
+            $give($this->clientnames[1],
+                isset($slot['secret']) ? $value($slot['secret']) : ($xopts['clientsecret'] ?? null));
+            if (isset($slot['scope'])) {
+                $scope = $value($slot['scope']);
+                $this->exchange['scope'] = null === $scope ? '' : (string)$scope;
+            }
+        } elseif (null !== $this->exchange) {
+            $give($this->refreshname, isset($slot['refresh']) ? $value($slot['refresh']) : ($xopts['refresh'] ?? null));
         }
 
         try {
             $specs = [];
-
-            $values = [];
-            foreach ($given as $name => $explicit) {
-                if (is_string($explicit) && '' !== $explicit) {
-                    $this->_register($explicit);
-                    if ('' !== (string)$name) {
-                        $values[\Voxgig\Sekreto\Name::envkey($name)] = $explicit;
-                    }
-                }
-            }
 
             if (0 < count($values)) {
                 $specs[] = [
@@ -292,8 +352,8 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
             $this->sekreto = null;
         }
 
-        // Seam for callers wanting the live Sekreto without walking
-        // $sdk->features.
+        // What prepare_auth and the signer read through heldOption, and a seam
+        // for callers wanting the live Sekreto without walking $sdk->features.
         $ctx->client->_secrets = $this;
 
         // Wrap the transport UNCONDITIONALLY while active - including after
@@ -322,11 +382,12 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         return $this->sekreto;
     }
 
-    // The resolved credential (empty when none) - the state the transport
-    // injects. Tests and callers read it here rather than inferring it.
-    public function credential(): string
+    // What the chain resolved for a record, or the token the exchange holds
+    // (empty when none) - the state the transport injects. Tests and callers
+    // read it here rather than inferring it.
+    public function credential(?string $id = null): string
     {
-        return $this->cred;
+        return null === $id || $id === $this->tokenid ? $this->cred : ($this->held[$id] ?? '');
     }
 
     // Every value this feature resolves or buys is a secret the SDK handles,
@@ -358,13 +419,13 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
 
         $this->renew();
 
-        // Inject the resolved credential into THIS request, where
+        // Inject each resolved credential into THIS request, where
         // prepare_auth placed it, from the same options auth.prefix so the
         // two cannot drift. An EMPTY credential removes it: with the feature
         // active the chain is the authority, and an uncached miss after an
         // earlier hit (a revoked secret) must stop transmitting the value the
         // previous hit put there.
-        $url = $this->inject($url, $fetchdef, $this->cred);
+        $url = $this->place_all($ctx, $url, $fetchdef);
 
         if (null === $this->exchange) {
             return $inner($ctx, $url, $fetchdef);
@@ -419,32 +480,38 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
             return false;
         }
 
-        // The client-credentials grant asks the chain for the client's pair,
-        // not for `name`.
-        if (null !== $this->exchange && self::GRANT_CLIENT === $this->exchange['grant']) {
-            $this->clientid = $this->secret(self::CLIENT_ID);
-            $this->clientsecret = $this->secret(self::CLIENT_SECRET);
-            return $this->hold();
-        }
-
         // Miss-vs-error: `try` answers null for "no store has it" and
         // THROWS for "a store could not answer" - only the miss falls
-        // through.
-        $found = $this->sekreto->try($this->secretname);
-        if (!is_string($found)) {
-            $found = null;
+        // through. A credential each scheme sends decides the hit.
+        $hit = true;
+        foreach ($this->names as $id => $name) {
+            $this->held[(string)$id] = $this->secret($name);
+            if (in_array((string)$id, $this->sends, true) && null === $this->held[(string)$id]) {
+                $hit = false;
+            }
         }
-        $this->_register($found);
+
+        // The client-credentials grant asks the chain for the client's pair.
+        if (null !== $this->exchange && self::GRANT_CLIENT === $this->exchange['grant']) {
+            $this->clientid = $this->secret($this->clientnames[0]);
+            $this->clientsecret = $this->secret($this->clientnames[1]);
+            return $this->hold();
+        }
 
         if (null === $this->exchange) {
             // An UNCACHED miss after an earlier hit is a revocation: the
             // chain now says no provider has the secret, so the resolved
             // value must not keep going out on the wire. (An explicit
-            // apikey OPTION is never lost here - it seats FIRST in the
+            // credential OPTION is never lost here - it seats FIRST in the
             // chain as a memory provider, so the chain HITS while one is
             // set and the miss branch is unreachable.)
-            $this->setcred($found);
-            return null !== $found;
+            $this->setcred(null === $this->tokenid ? null : ($this->held[$this->tokenid] ?? null));
+            return $hit;
+        }
+
+        $found = $this->secret($this->refreshname);
+        if (null === $found && '' !== $this->secretname && $this->secretname !== $this->refreshname) {
+            $found = $this->secret($this->secretname);
         }
 
         // Exchanging: what the chain resolved is the REFRESH token, kept
@@ -470,8 +537,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
     {
         $cred = $this->cred;
         if ('' === $cred) {
-            $starting = ProjectNameOption::slotOption($this->rootctx,
-                ProjectNameOption::authSchemeOf($this->rootctx));
+            $starting = null === $this->tokenid ? null : $this->opt($this->tokenid);
             $cred = is_string($starting) ? $starting : '';
             if ('' !== $cred) {
                 $this->setcred($cred);
@@ -600,22 +666,29 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         $x = $this->exchange;
         $client = self::GRANT_CLIENT === $x['grant'];
 
+        // Each named by the option the caller sets it with.
+        $slot = $this->slot();
+        $path = function (mixed $id, string $key): string {
+            $entry = is_string($id) ? ProjectNameOption::entry($id) : null;
+            return null === $entry ? ProjectNameOption::featurePath('secrets', $key) : $entry['path'];
+        };
         if ($client) {
             foreach ([
-                [$this->clientid, self::CLIENT_ID, 'exchange.clientid'],
-                [$this->clientsecret, self::CLIENT_SECRET, 'exchange.clientsecret'],
-            ] as [$value, $name, $key]) {
+                [$this->clientid, $this->clientnames[0], $path($slot['id'] ?? null, 'exchange.clientid')],
+                [$this->clientsecret, $this->clientnames[1], $path($slot['secret'] ?? null, 'exchange.clientsecret')],
+            ] as [$value, $name, $at]) {
                 if (null === $value || '' === $value) {
                     throw new \Voxgig\Sekreto\SekretoError(
                         "secrets: no client credentials: the provider chain has no '" .
-                        $name . "', and " . ProjectNameOption::featurePath('secrets', $key) . ' is unset');
+                        $name . "', and " . $at . ' is unset');
                 }
             }
         } elseif (null === $this->refresh || '' === $this->refresh) {
             throw new \Voxgig\Sekreto\SekretoError(
-                "secrets: no refresh token: the provider chain has no '" .
-                $this->secretname . "', and " .
-                ProjectNameOption::featurePath('secrets', 'exchange.refresh') . ' is unset');
+                "secrets: no refresh token: the provider chain has no '" . $this->refreshname .
+                ('' !== $this->secretname && $this->secretname !== $this->refreshname
+                    ? "' or '" . $this->secretname : '') .
+                "', and " . $path($slot['refresh'] ?? null, 'exchange.refresh') . ' is unset');
         }
 
         // Without exchange.url the token endpoint is RELATIVE to the base, which
@@ -751,60 +824,107 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         $this->cred = is_string($value) ? $value : '';
     }
 
+    // The records of the scheme this feature buys a token for; none otherwise.
+    private function slot(): array
+    {
+        $slot = $this->name === ($this->target['feature'] ?? null) ? ($this->target['slot'] ?? null) : null;
+        return is_array($slot) ? $slot : [];
+    }
+
+    // Each credential of the set where prepare_auth places it, from what this
+    // feature holds: the token for the scheme that buys one, else the first
+    // that sends a credential, and each other scheme's own records. The hmac
+    // feature writes a signature after this, and a call's own header is the
+    // caller's: prepare_auth left it, and so does this.
+    private function place_all(ProjectNameContext $ctx, string $url, array &$fetchdef): string
+    {
+        $own = method_exists('ProjectNamePrepareAuth', 'ownHeaders')
+            ? ProjectNamePrepareAuth::ownHeaders($ctx, $this->schemes) : [];
+        foreach ($this->schemes as $scheme) {
+            if ('hmac' === ($scheme['kind'] ?? null)) {
+                continue;
+            }
+            foreach ([] === $own ? [] : ProjectNamePrepareAuth::names($this->rootctx, $scheme, $this->lone)
+                as [$where, $name]) {
+                if ('header' === $where && in_array($name, $own, true)) {
+                    continue 2;
+                }
+            }
+            $url = $scheme === $this->target ? $this->inject($url, $fetchdef, $this->cred)
+                : $this->inject_scheme($url, $fetchdef, $scheme);
+        }
+        return $url;
+    }
+
     // Rebuild the credential from the token where prepare_auth places it,
     // and exactly as it builds it: a header, the query of the URL it
-    // returns, or the cookie.
+    // returns, or the cookie. A set of one scheme takes the client's
+    // auth.name and auth.prefix, another its scheme's own.
     private function inject(string $url, array &$fetchdef, string $token): string
     {
-        if ('header' !== $this->where) {
-            $name = self::str($this->opt('auth.name'), $this->credname);
-            $value = $this->authon() && '' !== $token ? $token : null;
-            if ('query' === $this->where) {
-                return self::requery($url, $name, $value);
-            }
-            if (is_array($fetchdef['headers'] ?? null)) {
-                // As prepare_auth's applyCookie: another cookie the caller set survives.
-                $existing = $fetchdef['headers']['cookie'] ?? '';
-                $kept = is_string($existing)
-                    ? ProjectNamePrepareHeaders::cookieKeep($existing, [$name]) : [];
-                if (null !== $value) {
-                    $kept[] = $name . '=' . $value;
-                }
-                if ([] === $kept) {
-                    unset($fetchdef['headers']['cookie']);
-                } else {
-                    $fetchdef['headers']['cookie'] = implode('; ', $kept);
-                }
-            }
-            return $url;
-        }
+        $value = $this->authon() && '' !== $token ? ($this->basic ? $this->pair($token) : $token) : null;
+        $name = self::str($this->lone ? $this->opt('auth.name') : null, $this->credname);
+        $prefix = $this->lone ? $this->opt('auth.prefix') : $this->prefix;
+        return $this->put($url, $fetchdef, $this->where, $name, $prefix, $value);
+    }
 
+    // Another scheme of a set of several, from its own records.
+    private function inject_scheme(string $url, array &$fetchdef, array $scheme): string
+    {
+        $auth = is_array($scheme['auth'] ?? null) ? $scheme['auth'] : [];
+        $in = $auth['in'] ?? null;
+        $where = 'query' === $in || 'cookie' === $in ? $in : 'header';
+        $slot = is_array($scheme['slot'] ?? null) ? $scheme['slot'] : [];
+        $value = null;
+        if ($this->authon() && 'basic' === ($scheme['kind'] ?? null)) {
+            $user = ProjectNameOption::heldOption($this->rootctx, $slot['user'] ?? null);
+            if (is_string($user) && '' !== $user) {
+                $value = $this->basic_pair($user, ProjectNameOption::heldOption($this->rootctx, $slot['pass'] ?? null));
+            }
+        } elseif ($this->authon()) {
+            $held = ProjectNameOption::heldOption($this->rootctx, ProjectNameOption::slotId($scheme));
+            $value = is_string($held) && '' !== $held ? $held : null;
+        }
+        return $this->put($url, $fetchdef, $where, self::str($auth['name'] ?? null, 'Authorization'),
+            $auth['prefix'] ?? null, $value);
+    }
+
+    // Sets a credential under a name, or with none removes it.
+    private function put(string $url, array &$fetchdef, string $where, string $name, mixed $prefix,
+        ?string $value): string
+    {
+        if ('query' === $where) {
+            return self::requery($url, $name, $value);
+        }
         if (!is_array($fetchdef['headers'] ?? null)) {
             return $url;
         }
 
-        // The header prepare_auth writes: auth.name, lower-cased.
-        $name = $this->opt('auth.name');
-        $name = is_string($name) && '' !== $name
-            ? strtolower($name) : 'authorization';
-
-        // Suppressed auth means NO header, the same answer prepare_auth
-        // gives - and so does an empty credential.
-        if (!$this->authon() || '' === $token) {
-            unset($fetchdef['headers'][$name]);
+        if ('cookie' === $where) {
+            // As prepare_auth's: another cookie the caller set survives.
+            $existing = $fetchdef['headers']['cookie'] ?? '';
+            $kept = is_string($existing)
+                ? ProjectNamePrepareHeaders::cookieKeep($existing, [$name]) : [];
+            if (null !== $value) {
+                $kept[] = $name . '=' . $value;
+            }
+            if ([] === $kept) {
+                unset($fetchdef['headers']['cookie']);
+            } else {
+                $fetchdef['headers']['cookie'] = implode('; ', $kept);
+            }
             return $url;
         }
 
-        $value = $this->basic ? $this->pair($token) : $token;
-
-        $prefix = $this->opt('auth.prefix');
-        if (!is_string($prefix)) {
-            $prefix = '';
+        // The header prepare_auth writes: its name lower-cased.
+        if (null === $value) {
+            unset($fetchdef['headers'][strtolower($name)]);
+            return $url;
         }
+        $prefix = is_string($prefix) ? $prefix : '';
 
         // Empty prefix (raw apiKey credential) must not add a leading space.
-        $fetchdef['headers'][$name] = '' === $prefix
-            ? $value : $prefix . ' ' . $value;
+        $fetchdef['headers'][strtolower($name)] = '' === $prefix ? $value : $prefix . ' ' . $value;
         return $url;
     }
 
@@ -823,9 +943,13 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
     // Under Basic the token is the user half: prepare_auth's pair.
     private function pair(string $token): string
     {
-        $secret = ProjectNameOption::slotOption($this->rootctx,
-            ProjectNameOption::authSchemeOf($this->rootctx), 'pass');
-        $pair = base64_encode($token . ':' . (is_string($secret) ? $secret : ''));
+        return $this->basic_pair($token,
+            ProjectNameOption::heldOption($this->rootctx, $this->target['slot']['pass'] ?? null));
+    }
+
+    private function basic_pair(string $user, mixed $pass): string
+    {
+        $pair = base64_encode($user . ':' . (is_string($pass) ? $pass : ''));
         $this->_register($pair);
         return $pair;
     }

@@ -537,9 +537,18 @@ final class PipelineTest: XCTestCase {
 
   private func authBag(_ spec: Spec, _ query: Bool) -> VMap { query ? spec.query : spec.headers }
 
+  // A first set of several schemes places each where the API declares it, and
+  // takes no auth.prefix.
+  private func authSeveral() throws {
+    if 1 < setSchemes(SdkRunner.sets().first?.asMap).count {
+      throw XCTSkip("the first set of this SDK sends several schemes, each placed where the API declares it")
+    }
+  }
+
   // A client that signs leaves the credential to the hmac feature, so these
   // cases run on the scheme keyed pins, and skip where the API declares none.
   private func authKeyed() throws {
+    try authSeveral()
     if nil == SdkRunner.keyed(nil) { throw XCTSkip(SdkRunner.UNKEYED) }
   }
 
@@ -585,7 +594,8 @@ final class PipelineTest: XCTestCase {
     return authBag(spec, cred.query).entries[cred.name]
   }
 
-  func testPrepareAuthGuardsMissingSpec() {
+  func testPrepareAuthGuardsMissingSpec() throws {
+    try authSeveral()
     let (client, utility) = plClient(SdkRunner.credential(.string("K")))
     let ctx = plCtx(client, utility, nil)
     ctx.spec = nil
@@ -655,6 +665,7 @@ final class PipelineTest: XCTestCase {
   // HTTP Basic joins the user with a password, which may be empty (RFC 7617):
   // Lob documents its key as the user with a blank password.
   func testPrepareAuthBasicSendsTheUserWithABlankPassword() throws {
+    try authSeveral()
     let probe = authOpts("K", prefixed("Basic"))
     guard "basic" == SdkRunner.schemeOf(SdkRunner.atPath(probe)).flatMap({ gp($0, "kind").asString }) else {
       throw XCTSkip("this SDK's first scheme is not HTTP Basic")

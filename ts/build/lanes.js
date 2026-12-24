@@ -64,6 +64,7 @@ const EXPECTED_SKIPS = [
   /^needs a project corpus: SDKGEN_PROJECT_CORPUS=/,
   /^the example app's dependencies are not installed \(npm ci in /,
   /^HTTP::Tiny needs IO::Socket::SSL for https, and it is not installed here$/,
+  /^the corpus predates the credential cases: /,
 ]
 
 

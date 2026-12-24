@@ -7,7 +7,7 @@ import Fs from 'node:fs'
 import Path from 'node:path'
 
 import { fact } from '../dist/sdkgen.js'
-import { EXCHANGE_IDS, KIND_SLOTS } from '../dist/helpers/credential'
+import { EXCHANGE_IDS, KIND_SLOTS, STATIC_KINDS } from '../dist/helpers/credential'
 import { optionTable } from '../dist/helpers/optspec'
 import { makeModel, SCAFFOLD } from './generateharness'
 
@@ -82,8 +82,9 @@ type Migration = { moved: Moved[], retyped: Retyped[], retired: Retired[] }
 type MigrationCase = { name: string, opts: any, code?: string, at?: string, text?: string }
 
 
-const ROLE_KIND = new Map<string, string>(Object.entries(KIND_SLOTS)
-  .flatMap(([kind, slots]) => slots.map(([, id]) => [id, kind] as [string, string])))
+// The static kinds alone: an exchange kind reads its records where secrets buys a token.
+const ROLE_KIND = new Map<string, string>(STATIC_KINDS
+  .flatMap((kind) => KIND_SLOTS[kind].map(([, id]) => [id, kind] as [string, string])))
 
 
 function migrationModel(target: string): any {

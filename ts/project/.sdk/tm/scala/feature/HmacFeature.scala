@@ -57,11 +57,10 @@ class HmacFeature extends BaseFeature("hmac", "0.0.1", true) {
     val fmt = this.format
     val testmode = java.lang.Boolean.TRUE == option(ctx, DERIVED.testmode)
 
-    val scheme = OptionUtility.authScheme(ctx)
-    val secret = str(OptionUtility.slotOption(ctx, scheme, "secret"))
-
-    val held = this.held()
-    val id = if (filled(held)) held else str(OptionUtility.slotOption(ctx, scheme, "id"))
+    val scheme = signingScheme(ctx)
+    // Each read as the secrets feature resolved it, where it is on.
+    val secret = str(OptionUtility.heldOption(ctx, OptionUtility.slotId(scheme, "secret")))
+    val id = str(OptionUtility.heldOption(ctx, OptionUtility.slotId(scheme, "id")))
     if ("" == id || "" == secret) {
       if (testmode) return fetchdef
       throw refuse(ctx, "hmac_credential", "the hmac scheme signs with the " + slotPath(scheme, "id") +
@@ -130,31 +129,17 @@ class HmacFeature extends BaseFeature("hmac", "0.0.1", true) {
     }
     ctx.makeError(code, why)
   }
-
-  // The secrets feature, where this SDK carries it, holds what it resolved or
-  // bought; it is reached by name because a trimmed SDK has no such class.
-  private def held(): String = {
-    if (this.client == null) return null
-    val it = this.client.features.iterator()
-    while (it.hasNext) {
-      val f = it.next()
-      if ("secrets" == f.getName() && f.getActive()) {
-        return try f.getClass.getMethod("credential").invoke(f) match {
-          case s: String => s
-          case _ => null
-        } catch { case _: ReflectiveOperationException => null }
-      }
-    }
-    null
-  }
 }
 
 object HmacFeature {
 
-  // The chosen scheme's format; none where the client authenticates some other way.
+  // The chosen set's signing scheme; none where the client authenticates some other way.
+  def signingScheme(ctx: Context): JMap[String, Object] =
+    OptionUtility.setSchemes(OptionUtility.authSet(ctx)).find(s => "hmac" == s.get("kind")).orNull
+
   def signingFormat(ctx: Context): JMap[String, Object] = {
-    val scheme = OptionUtility.authScheme(ctx)
-    if (scheme == null || "hmac" != scheme.get("kind")) null else Maps.map(scheme.get("hmac"))
+    val scheme = signingScheme(ctx)
+    if (scheme == null) null else Maps.map(scheme.get("hmac"))
   }
 
   // Where a caller sets the option a slot of the scheme reads.

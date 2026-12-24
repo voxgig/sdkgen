@@ -1044,7 +1044,7 @@ extern const size_t OPTION_COUNT;
 typedef struct OptionDerivedEntries {
   const OptionEntry* featureorder;
   const OptionEntry* testmode;
-  const OptionEntry* scheme;
+  const OptionEntry* set;
   const OptionEntry* allowmethod;
   const OptionEntry* allowop;
 } OptionDerivedEntries;
@@ -1054,7 +1054,7 @@ extern const OptionDerivedEntries DERIVED;
 typedef struct OptionDerived {
   voxgig_value* featureorder;
   voxgig_value* testmode;
-  voxgig_value* scheme;
+  voxgig_value* set;
   voxgig_value* allowmethod;
   voxgig_value* allowop;
 } OptionDerived;
@@ -1088,11 +1088,16 @@ typedef struct OptionRefusal {
 bool refused_option(voxgig_value* opts, OptionRefusal* out);
 // A value's kind as the table's former forms name it.
 const char* option_kind(voxgig_value* val);
-// The scheme the client authenticates with, borrowed: NULL where auth is off,
-// the primary for a context built by hand.
+// The client's set of schemes, borrowed: NULL where auth is off, the first
+// for a context built by hand.
+voxgig_value* option_auth_set(Context* ctx);
+// The client's set whether or not auth is off, borrowed. NULL where the API
+// declares none.
+voxgig_value* option_declared_set(Context* ctx);
+// A credential's value, owned: what the secrets feature resolved, else the option's.
+voxgig_value* option_held(Context* ctx, const char* id);
+// Unused here, kept for a project's own code: the set's first scheme, borrowed.
 voxgig_value* option_auth_scheme(Context* ctx);
-// The client's scheme whether or not auth is off, borrowed: the primary where
-// it is. NULL where the API declares none.
 voxgig_value* option_declared_scheme(Context* ctx);
 // The id of the option a slot of a scheme reads, borrowed; the credential's
 // slot where slot is NULL. NULL where the scheme has none.

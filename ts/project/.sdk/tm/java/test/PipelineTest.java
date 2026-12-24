@@ -806,6 +806,16 @@ public class PipelineTest {
     return null;
   }
 
+  // A first set of several schemes places each where the API declares it, and
+  // takes no auth.prefix.
+  static final boolean SEVERAL = !RunnerSupport.sets().isEmpty()
+      && 1 < Option.setSchemes(RunnerSupport.sets().get(0)).size();
+
+  static void authSingle() {
+    Assumptions.assumeFalse(SEVERAL,
+        "the first set of this SDK sends several schemes, each placed where the API declares it");
+  }
+
   // A client that signs leaves the credential to the hmac feature, so these
   // cases run on the scheme keyed pins, and skip where the API declares none.
   static Map<String, Object> authKeyed(Map<String, Object> sdkopts) {
@@ -872,6 +882,7 @@ public class PipelineTest {
 
   @Test
   public void prepareAuth_guardsMissingSpec() {
+    authSingle();
     ProjectNameSDK client = plClient(RunnerSupport.credential("K"));
     Utility utility = client.getUtility();
     Context ctx = plCtx(client, utility, null);
@@ -883,6 +894,7 @@ public class PipelineTest {
   // probe misses: every one of them takes the public-API path instead.
   @Test
   public void prepareAuth_probeFindsTheCredentialThisSdkPlaces() {
+    authSingle();
     AuthCred cred = authCredential();
     assertEquals(null == cred, null == authAnyCredential(),
         "the probe missed a credential this SDK places, so every case "
@@ -893,6 +905,7 @@ public class PipelineTest {
 
   @Test
   public void prepareAuth_credentialPlacedWhereThisApiPutsIt() {
+    authSingle();
     AuthCred cred = authCredential();
     if (cred == null) {
       // A public API places nothing, and that is the whole assertion.
@@ -916,6 +929,7 @@ public class PipelineTest {
 
   @Test
   public void prepareAuth_rawCredentialEmptyPrefixAsIs() {
+    authSingle();
     Object[] got = authPlaced(authWith(List.of("K"), fhMap("auth", authBlock(""))), null);
     AuthCred cred = authCredential();
     if (cred == null) {
@@ -927,18 +941,21 @@ public class PipelineTest {
 
   @Test
   public void prepareAuth_emptyCredentialDropsIt() {
+    authSingle();
     Object[] got = authPlaced(authWith(List.of(""), fhMap("auth", authBlock("Bearer"))), "stale");
     assertFalse((Boolean) got[1], "expected the credential dropped");
   }
 
   @Test
   public void prepareAuth_authSwitchedOffDropsTheCredential() {
+    authSingle();
     Object[] got = authPlaced(authWith(List.of("K"), fhMap("auth", fhMap("active", false))), "stale");
     assertFalse((Boolean) got[1], "expected the credential dropped");
   }
 
   @Test
   public void prepareAuth_missingCredentialOptionDropsTheCredential() {
+    authSingle();
     Map<String, Object> sdkopts = fhMap("auth", authBlock("Bearer"));
     Map<String, Object> options = RunnerSupport.atHome(plClient(authKeyed(sdkopts)).options());
     for (String id : RunnerSupport.slotIds(RunnerSupport.schemeOf(null))) {
@@ -954,6 +971,7 @@ public class PipelineTest {
   // Lob documents its key as the user with a blank password.
   @Test
   public void prepareAuth_httpBasicSendsTheUserWithABlankPassword() {
+    authSingle();
     AuthCred cred = authCredential();
     assertFalse(authBasic() && null == cred,
         "the probe found no credential where the scheme is HTTP Basic");

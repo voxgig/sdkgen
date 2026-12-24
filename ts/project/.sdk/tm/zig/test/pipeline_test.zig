@@ -493,9 +493,20 @@ fn plAuthProbe(sdkopts: Value) ?PlCred {
     return null;
 }
 
+// A first set of several schemes places each where the API declares it, and
+// takes no auth.prefix.
+fn plOneFirst() !void {
+    const sets = fh.sets();
+    if (0 < sets.len and 1 < fh.schemes_of(sets[0]).len) {
+        std.debug.print("\n  SKIP pipeline prepare_auth: the first set of this SDK sends several schemes, each placed where the API declares it\n", .{});
+        return error.SkipZigTest;
+    }
+}
+
 // A client that signs leaves the credential to the hmac feature, so these
 // cases run on the scheme fh.keyed pins, and skip where the API declares none.
 fn plAuthKeyed() !void {
+    try plOneFirst();
     if (null == fh.keyed(vnull())) {
         std.debug.print("\n  SKIP pipeline prepare_auth: {s}\n", .{fh.UNKEYED});
         return error.SkipZigTest;
@@ -555,6 +566,7 @@ fn plAuthPlaced(sdkopts: Value, seed: ?[]const u8) ?Value {
 }
 
 test "pipeline prepare_auth: guards missing spec" {
+    try plOneFirst();
     const client = sdk.test_sdk(vnull(), fh.at_path(fh.bound(vnull(), "K", null)));
     const utility = client.get_utility();
     const ctx = plCtx(client, utility, null);
@@ -628,6 +640,7 @@ test "pipeline prepare_auth: auth switched off drops the credential" {
 // HTTP Basic joins the user with a password, which may be empty (RFC 7617).
 // Where the primary scheme is Basic, a probe that finds nothing fails here.
 test "pipeline prepare_auth: HTTP Basic sends the user with a blank password" {
+    try plOneFirst();
     if (!std.mem.eql(u8, plPrimaryKind(), "basic")) return;
     const cred = plAuthCredential();
     try testing.expect(cred != null and !cred.?.query and 0 == cred.?.pair.len);
@@ -638,22 +651,24 @@ test "pipeline prepare_auth: HTTP Basic sends the user with a blank password" {
     try testing.expect(null == plAuthPlaced(fh.bound(opts, "", "S"), "stale"));
 }
 
-// Each scheme a client can choose reads its credential from the options its
-// slots bind: a key or a token as it is, a Basic user and password encoded
-// as a pair. A signing scheme places nothing here: the hmac feature signs.
+// Each scheme a set sends alone, placing a credential, reads it from the
+// options its slots bind: a key or a token as it is, a Basic user and
+// password encoded as a pair. Auth off sends none.
 test "pipeline prepare_auth: each scheme sends the options its slots bind" {
-    const schemes = h.getp(sdk.make_config(), "schemes");
-    if (schemes != .array or 0 == schemes.array.data.items.len) {
+    if (0 == fh.sets().len) {
         std.debug.print("\n  SKIP pipeline prepare_auth binding: this SDK declares no scheme\n", .{});
         return error.SkipZigTest;
     }
-    const primary = fh.placement(h.getp(schemes.array.data.items[0], "auth"));
     var checked: usize = 0;
-    for (schemes.array.data.items) |scheme| {
+    for (fh.sets()) |set| {
+        const members = fh.schemes_of(set);
+        if (1 != members.len or !plPlaces(fh.kind_of(members[0]))) continue;
+        const scheme = members[0];
         const kind = fh.kind_of(scheme);
         const auth = h.getp(scheme, "auth");
-        if (std.mem.eql(u8, kind, "hmac") or !std.mem.eql(u8, fh.placement(auth), primary)) continue;
-        const opts = fh.bound(h.jo(&.{.{ "auth", h.jo(&.{.{ "scheme", h.getp(scheme, "name") }}) }}), "BOUND01", "PASS01");
+        const name = h.get_str(set, "name") orelse "";
+        const given = if (0 < name.len) h.jo(&.{.{ "auth", h.jo(&.{.{ "scheme", h.vstr(name) }}) }}) else h.omap();
+        const opts = fh.bound(given, "BOUND01", "PASS01");
         const cred = plAuthProbe(opts) orelse {
             std.debug.print("the {s} scheme '{s}' placed nothing\n", .{ kind, h.get_str(scheme, "name") orelse "" });
             return error.NothingPlaced;
@@ -667,7 +682,7 @@ test "pipeline prepare_auth: each scheme sends the options its slots bind" {
         const prefix = h.get_str(auth, "prefix") orelse "";
         const want: []const u8 = if (cred.query)
             raw
-        else if (std.mem.eql(u8, primary, "cookie"))
+        else if (std.mem.eql(u8, fh.placement(auth), "cookie"))
             try std.fmt.allocPrint(h.A(), "{s}={s}", .{ h.get_str(auth, "name") orelse "", raw })
         else if (0 < prefix.len)
             try std.fmt.allocPrint(h.A(), "{s} {s}", .{ prefix, raw })
@@ -675,6 +690,10 @@ test "pipeline prepare_auth: each scheme sends the options its slots bind" {
             raw;
         if (!h.veq(cred.value, h.vstr(want))) std.debug.print("{s}: {s}\n", .{ want, h.stringify(cred.value) });
         try testing.expect(h.veq(cred.value, h.vstr(want)));
+        const off = h.clone(opts);
+        sdk.option.place(off, fh.id_home("auth.active"), h.vbool(false));
+        try testing.expect(null == plAuthProbe(off));
+        std.debug.print("credential: {s} through {s}, none with auth off\n", .{ kind, try std.mem.join(h.A(), ", ", fh.slot_ids(scheme)) });
         checked += 1;
     }
     std.debug.print("pipeline prepare_auth: {d} scheme(s) send what their slots bind\n", .{checked});
@@ -843,17 +862,72 @@ fn keylessQueryHas(url: []const u8, name: []const u8) bool {
     return false;
 }
 
+// The first set of schemes; null where the API declares none.
+fn firstSet() Value {
+    const sets = fh.sets();
+    return if (0 < sets.len) sets[0] else h.vnull();
+}
+
+fn firstScheme() Value {
+    const schemes = h.getp(sdk.make_config(), "schemes");
+    return if (schemes == .array and 0 < schemes.array.data.items.len) schemes.array.data.items[0] else h.vnull();
+}
+
+fn strings(list: Value) []const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    if (list == .array) for (list.array.data.items) |item| {
+        if (item == .string) out.append(h.A(), item.string) catch {};
+    };
+    return out.items;
+}
+
+// Where this SDK sets the options of these ids.
+fn idPaths(ids: Value) []const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    for (strings(ids)) |id| out.append(h.A(), sdk.option.path(id)) catch {};
+    return out.items;
+}
+
+// What the first set is refused without, by path.
+fn firstRequired() []const []const u8 {
+    const first = firstSet();
+    if (first == .object) return idPaths(h.getp(first, "credential"));
+    const listed = h.getp(firstScheme(), "credential");
+    return strings(if (listed == .array) listed else h.getp(sdk.make_config(), "credential"));
+}
+
+// The options that set the first set, by path.
+fn firstNeeds() []const []const u8 {
+    const first = firstSet();
+    if (first == .object) return idPaths(h.getp(first, "option"));
+    const listed = h.getp(firstScheme(), "needs");
+    return strings(if (listed == .array) listed else h.getp(sdk.make_config(), "needs"));
+}
+
+fn firstSigns() bool {
+    const first = firstSet();
+    const members: []const Value = if (first == .object) fh.schemes_of(first) else if (firstScheme() == .object) &.{firstScheme()} else &.{};
+    for (members) |s| {
+        if (std.mem.eql(u8, fh.kind_of(s), "hmac")) return true;
+    }
+    return false;
+}
+
 // A client built with no credential, outside test mode, as this SDK's config
 // describes it: created, with its one request carrying none, unless the
 // project requires the credential, when construction is refused.
 test "construction keyless" {
     const config = sdk.make_config();
     const options = fh.at_home(h.getp(config, "options"));
-    const schemes = h.getp(config, "schemes");
-    const scheme = if (schemes == .array and schemes.array.data.items.len > 0) schemes.array.data.items[0] else h.vnull();
-    const credential = if (h.getp(scheme, "credential") == .array) h.getp(scheme, "credential") else h.getp(config, "credential");
-    const auth = if (h.getp(scheme, "auth") == .object) h.getp(scheme, "auth") else h.getp(options, "auth");
-    if (std.mem.eql(u8, h.get_str(scheme, "kind") orelse "", "hmac")) {
+    const required = firstRequired();
+    const first = firstSet();
+    var placing: std.ArrayList(Value) = .empty;
+    if (first == .object) {
+        for (fh.schemes_of(first)) |s| {
+            if (!std.mem.eql(u8, fh.kind_of(s), "hmac")) try placing.append(h.A(), h.getp(s, "auth"));
+        }
+    } else try placing.append(h.A(), h.getp(options, "auth"));
+    if (firstSigns()) {
         std.debug.print("keyless: skipped, the first scheme signs, which the hmac feature does\n", .{});
         return error.SkipZigTest;
     }
@@ -869,24 +943,19 @@ test "construction keyless" {
         .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(rec), KeylessFetch.call) }}) },
     });
 
-    const listed: []const Value = if (credential == .array) credential.array.data.items else &.{};
-    if (listed.len > 0) {
+    if (required.len > 0) {
         switch (sdk.SDK.new(fh.at_path(opts))) {
             .ok => return error.KeylessClientCreated,
             .err => |e| {
                 try testing.expectEqualStrings("auth_required", e.code);
-                var line: std.ArrayList(u8) = .empty;
-                try line.appendSlice(h.A(), "keyless: refused without ");
-                for (listed, 0..) |name, i| {
-                    const text: []const u8 = if (name == .string) name.string else "";
-                    try testing.expect(std.mem.indexOf(u8, e.msg, text) != null);
-                    if (i > 0) try line.appendSlice(h.A(), ", ");
-                    try line.appendSlice(h.A(), text);
+                for (required) |name| {
+                    if (std.mem.indexOf(u8, e.msg, name) == null) std.debug.print("{s}: {s}\n", .{ name, e.msg });
+                    try testing.expect(std.mem.indexOf(u8, e.msg, name) != null);
                 }
                 const off = try std.fmt.allocPrint(h.A(), "set {s} to false", .{fh.path_of("auth.active")});
                 try testing.expect(std.mem.indexOf(u8, e.msg, off) != null);
                 try testing.expectEqual(@as(usize, 0), rec.calls.items.len);
-                std.debug.print("{s}\n", .{line.items});
+                std.debug.print("keyless: refused without {s}\n", .{try std.mem.join(h.A(), ", ", required)});
             },
         }
         return;
@@ -908,27 +977,34 @@ test "construction keyless" {
         else => "",
     };
     const headers = h.getp(h.get_elem(rec.calls.items[0], h.vnum(1), h.vnull()), "headers");
-    const name: []const u8 = h.get_str(auth, "name") orelse "";
-    const where_in: []const u8 = h.get_str(auth, "in") orelse "";
-    const where: []const u8 = if (where_in.len == 0) "header" else where_in;
+    for (placing.items) |auth| {
+        const name: []const u8 = h.get_str(auth, "name") orelse "";
+        const where_in: []const u8 = h.get_str(auth, "in") orelse "";
+        const where: []const u8 = if (where_in.len == 0) "header" else where_in;
+        if (headers == .object) {
+            var it = headers.object.iterator();
+            while (it.next()) |kv| {
+                const header = kv.key_ptr.*;
+                const credential_header = std.ascii.eqlIgnoreCase(header, "authorization") or
+                    std.ascii.eqlIgnoreCase(header, "cookie") or
+                    (std.mem.eql(u8, where, "header") and name.len > 0 and std.ascii.eqlIgnoreCase(header, name));
+                if (credential_header) std.debug.print("keyless: the header {s} was sent\n", .{header});
+                try testing.expect(!credential_header);
+            }
+        }
+        if (std.mem.eql(u8, where, "query") and name.len > 0) {
+            try testing.expect(!keylessQueryHas(url, name));
+        }
+    }
     if (headers == .object) {
         var it = headers.object.iterator();
         while (it.next()) |kv| {
-            const header = kv.key_ptr.*;
-            const credential_header = std.ascii.eqlIgnoreCase(header, "authorization") or
-                std.ascii.eqlIgnoreCase(header, "cookie") or
-                (std.mem.eql(u8, where, "header") and name.len > 0 and std.ascii.eqlIgnoreCase(header, name));
-            if (credential_header) std.debug.print("keyless: the header {s} was sent\n", .{header});
-            try testing.expect(!credential_header);
             const value: []const u8 = switch (kv.value_ptr.*) {
                 .string => |s| s,
                 else => "",
             };
             try testing.expect(!keylessPrefixed(value));
         }
-    }
-    if (std.mem.eql(u8, where, "query") and name.len > 0) {
-        try testing.expect(!keylessQueryHas(url, name));
     }
     std.debug.print("keyless: sent 1 request, no credential\n", .{});
 }
@@ -990,11 +1066,9 @@ fn keylessAnswer(rec: *Keyless401Fetch, extra: []const h.Pair) ![]const u8 {
 test "construction keyless 401" {
     const config = sdk.make_config();
     const options = fh.at_home(h.getp(config, "options"));
-    const schemes = h.getp(config, "schemes");
-    const scheme = if (schemes == .array and schemes.array.data.items.len > 0) schemes.array.data.items[0] else h.vnull();
-    const credential = if (h.getp(scheme, "credential") == .array) h.getp(scheme, "credential") else h.getp(config, "credential");
-    const listed = if (h.getp(scheme, "needs") == .array) h.getp(scheme, "needs") else h.getp(config, "needs");
-    if (std.mem.eql(u8, h.get_str(scheme, "kind") orelse "", "hmac")) {
+    const required = firstRequired();
+    const needs = firstNeeds();
+    if (firstSigns()) {
         std.debug.print("keyless: skipped, the first scheme signs, which the hmac feature does\n", .{});
         return error.SkipZigTest;
     }
@@ -1003,34 +1077,22 @@ test "construction keyless 401" {
         return error.SkipZigTest;
     }
 
-    const needs: []const Value = if (listed == .array) listed.array.data.items else &.{};
-    const ncred: usize = if (credential == .array) credential.array.data.items.len else 0;
-    var joined: std.ArrayList(u8) = .empty;
-    for (needs, 0..) |name, i| {
-        if (i > 0) try joined.appendSlice(h.A(), " and ");
-        try joined.appendSlice(h.A(), if (name == .string) name.string else "");
-    }
+    const joined = try std.mem.join(h.A(), " and ", needs);
     const bare = "request: 401: Unauthorized";
     const rec = h.A().create(Keyless401Fetch) catch unreachable;
     rec.* = .{ .given = h.vnull() };
 
-    if (ncred == 0) {
-        const want: []const u8 = if (needs.len == 0) bare else try std.fmt.allocPrint(h.A(), "{s}: the {s} {s} not set", .{ bare, joined.items, if (needs.len > 1) "options are" else "option is" });
+    if (required.len == 0) {
+        const want: []const u8 = if (needs.len == 0) bare else try std.fmt.allocPrint(h.A(), "{s}: the {s} {s} not set", .{ bare, joined, if (needs.len > 1) "options are" else "option is" });
         try testing.expectEqualStrings(want, try keylessAnswer(rec, &.{}));
-        std.debug.print("keyless: 401 names {s}\n", .{if (needs.len == 0) "no option" else joined.items});
+        std.debug.print("keyless: 401 names {s}\n", .{if (needs.len == 0) "no option" else joined});
         if (needs.len > 1) {
             // Only the options the client has not set are named.
-            var others: std.ArrayList(u8) = .empty;
             var only: std.ArrayList(h.Pair) = .empty;
-            for (needs[1..], 0..) |name, i| {
-                if (i > 0) try others.appendSlice(h.A(), " and ");
-                try others.appendSlice(h.A(), if (name == .string) name.string else "");
-                try only.append(h.A(), .{ fh.home_of(if (name == .string) name.string else ""), h.vstr("k1") });
-            }
-            const first: []const u8 = if (needs[0] == .string) needs[0].string else "";
-            const one = try std.fmt.allocPrint(h.A(), "{s}: the {s} option is not set", .{ bare, first });
+            for (needs[1..]) |name| try only.append(h.A(), .{ fh.home_of(name), h.vstr("k1") });
+            const one = try std.fmt.allocPrint(h.A(), "{s}: the {s} option is not set", .{ bare, needs[0] });
             try testing.expectEqualStrings(one, try keylessAnswer(rec, only.items));
-            std.debug.print("keyless: 401 with {s} set names {s}\n", .{ others.items, first });
+            std.debug.print("keyless: 401 with {s} set names {s}\n", .{ try std.mem.join(h.A(), " and ", needs[1..]), needs[0] });
         }
     }
     if (needs.len > 0) {
@@ -1039,22 +1101,26 @@ test "construction keyless 401" {
     }
     var keyed_opts: std.ArrayList(h.Pair) = .empty;
     if (needs.len == 0) {
-        if (sdk.option.slot_id(scheme, null)) |id| try keyed_opts.append(h.A(), .{ fh.id_home(id), h.vstr("k1") });
+        if (sdk.option.slot_id(firstScheme(), null)) |id| try keyed_opts.append(h.A(), .{ fh.id_home(id), h.vstr("k1") });
     }
-    for (needs) |name| try keyed_opts.append(h.A(), .{ fh.home_of(if (name == .string) name.string else ""), h.vstr("k1") });
+    for (needs) |name| try keyed_opts.append(h.A(), .{ fh.home_of(name), h.vstr("k1") });
     const keyed = try keylessAnswer(rec, keyed_opts.items);
     try testing.expectEqualStrings(bare, keyed);
     std.debug.print("keyless: 401 with a credential reads {s}\n", .{keyed});
-    if (ncred > 0) return;
+    if (required.len > 0) return;
 
     // The caller's own header under the scheme's name, its first letter upper
-    // case: where it went out, the refusal names no option.
-    const auth = if (h.getp(scheme, "auth") == .object) h.getp(scheme, "auth") else h.getp(options, "auth");
+    // case: where it went out, the refusal names no option. A set of several
+    // schemes has no one name.
+    const first = firstSet();
+    const lone = first != .object or 1 == fh.schemes_of(first).len;
+    const declared_auth = if (first == .object) h.getp(fh.schemes_of(first)[0], "auth") else h.vnull();
+    const auth = if (declared_auth == .object) declared_auth else h.getp(options, "auth");
     // The config omits the name where it is the default.
     const declared: []const u8 = h.get_str(auth, "name") orelse "";
     const name: []const u8 = if (declared.len == 0 and needs.len > 0) "authorization" else declared;
     const where_in: []const u8 = h.get_str(auth, "in") orelse "";
-    if (!(where_in.len == 0 or std.mem.eql(u8, where_in, "header")) or name.len == 0) {
+    if (!lone or !(where_in.len == 0 or std.mem.eql(u8, where_in, "header")) or name.len == 0) {
         std.debug.print("keyless: 401 with the caller's own header: none, the scheme places no header\n", .{});
         return;
     }
@@ -1094,6 +1160,365 @@ fn keylessWent(headers: Value, name: []const u8) bool {
         if (std.ascii.eqlIgnoreCase(kv.key_ptr.*, name) and std.mem.eql(u8, value, "OWN01")) return true;
     }
     return false;
+}
+
+// ---- sets of schemes ----------------------------------------------------------
+
+fn setSkip(why: []const u8) error{SkipZigTest} {
+    std.debug.print("\n  SKIP construction sets: {s}\n", .{why});
+    return error.SkipZigTest;
+}
+
+fn setName(set: Value) []const u8 {
+    return h.get_str(set, "name") orelse "";
+}
+
+fn setSigns(set: Value) bool {
+    for (fh.schemes_of(set)) |s| {
+        if (std.mem.eql(u8, fh.kind_of(s), "hmac")) return true;
+    }
+    return false;
+}
+
+fn hasFeature(name: []const u8) bool {
+    return h.getp(h.getp(sdk.make_config(), "feature"), name) == .object;
+}
+
+fn setCredential(set: Value) []const []const u8 {
+    return strings(h.getp(set, "credential"));
+}
+
+// A value at each option a set's schemes read, and the signer on where the
+// set signs and this SDK carries it.
+fn keysOf(set: Value) Value {
+    const keys = h.omap();
+    for (fh.set_ids(set)) |id| sdk.option.place(keys, fh.id_home(id), h.vstr("v1"));
+    if (setSigns(set) and hasFeature("hmac")) sdk.option.place(keys, fh.home_of(fh.path_of("feature.hmac.active")), h.vbool(true));
+    return keys;
+}
+
+// The options with the secrets feature off, where this SDK carries it: a
+// model that switches it on exempts every client from the refusal.
+fn quietly(options: Value) Value {
+    if (hasFeature("secrets")) sdk.option.place(options, fh.home_of(fh.path_of("feature.secrets.active")), h.vbool(false));
+    return options;
+}
+
+// Whether a client of a set can be built outside test mode.
+fn buildable(set: Value) bool {
+    return !setSigns(set) or hasFeature("hmac") or 0 == setCredential(set).len;
+}
+
+fn withScheme(options: Value, name: []const u8) Value {
+    const out = if (options == .object) h.clone(options) else h.omap();
+    sdk.option.place(out, fh.id_home("auth.scheme"), h.vstr(name));
+    return out;
+}
+
+// A client of this SDK's own config built of these options. A base of its
+// own leaves the set to the caller and the values.
+fn setClient(options: Value) sdk.NewResult {
+    const given = if (options == .object) h.clone(options) else h.omap();
+    if (null == sdk.option.lookup(given, fh.id_home("base"))) sdk.option.place(given, fh.id_home("base"), h.vstr(KEYLESS_BASE));
+    return sdk.SDK.new(fh.at_path(given));
+}
+
+// The set a client of these options chose.
+fn chose(options: Value) ![]const u8 {
+    return switch (setClient(options)) {
+        .ok => |c| switch (sdk.option.walk(fh.at_home(c.options()), fh.id_home("auth.scheme"))) {
+            .string => |s| s,
+            else => "",
+        },
+        .err => |e| {
+            std.debug.print("{s}: {s}\n", .{ e.code, e.msg });
+            return error.SetClientRefused;
+        },
+    };
+}
+
+fn refusedBy(options: Value, code: []const u8, words: []const []const u8) !void {
+    switch (setClient(options)) {
+        .ok => {
+            std.debug.print("expected a {s} error\n", .{code});
+            return error.ClientCreated;
+        },
+        .err => |e| {
+            if (!std.mem.eql(u8, code, e.code)) std.debug.print("{s}: {s}\n", .{ e.code, e.msg });
+            try testing.expectEqualStrings(code, e.code);
+            for (words) |word| {
+                if (std.mem.indexOf(u8, e.msg, word) == null) std.debug.print("{s}: {s}\n", .{ word, e.msg });
+                try testing.expect(std.mem.indexOf(u8, e.msg, word) != null);
+            }
+        },
+    }
+}
+
+fn among(item: []const u8, list: []const []const u8) bool {
+    for (list) |x| {
+        if (std.mem.eql(u8, x, item)) return true;
+    }
+    return false;
+}
+
+// Every scheme of every set, once, by name.
+fn setSchemes() []const Value {
+    var out: std.ArrayList(Value) = .empty;
+    var seen: std.ArrayList([]const u8) = .empty;
+    for (fh.sets()) |set| {
+        for (fh.schemes_of(set)) |s| {
+            const name = h.get_str(s, "name") orelse "";
+            if (among(name, seen.items)) continue;
+            seen.append(h.A(), name) catch {};
+            out.append(h.A(), s) catch {};
+        }
+    }
+    return out.items;
+}
+
+fn kindCount(schemes: []const Value, kind: []const u8) usize {
+    var n: usize = 0;
+    for (schemes) |s| {
+        if (std.mem.eql(u8, fh.kind_of(s), kind)) n += 1;
+    }
+    return n;
+}
+
+fn schemeNamed(schemes: []const Value, name: []const u8) bool {
+    for (schemes) |s| {
+        if (std.mem.eql(u8, h.get_str(s, "name") orelse "", name)) return true;
+    }
+    return false;
+}
+
+// A set is named by its schemes' declared names joined by +, in any order; a
+// set of one scheme by that name, or by a kind no other scheme has. A name no
+// set sends alone, an unknown name and a shared kind are refused, listing the sets.
+test "construction sets: auth.scheme names a set" {
+    var picked: std.ArrayList(Value) = .empty;
+    for (fh.sets()) |set| {
+        if (0 < setName(set).len and buildable(set)) try picked.append(h.A(), set);
+    }
+    if (0 == picked.items.len) return setSkip("this SDK declares no named set");
+    const schemes = setSchemes();
+    var bykind: usize = 0;
+    for (picked.items) |set| {
+        var labels: std.ArrayList([]const u8) = .empty;
+        for (fh.schemes_of(set)) |s| try labels.append(h.A(), h.get_str(s, "name") orelse "");
+        std.mem.reverse([]const u8, labels.items);
+        for ([_][]const u8{ setName(set), try std.mem.join(h.A(), "+", labels.items) }) |name| {
+            try testing.expectEqualStrings(setName(set), try chose(withScheme(keysOf(set), name)));
+        }
+        const kind = fh.kind_of(fh.schemes_of(set)[0]);
+        if (1 == labels.items.len and 1 == kindCount(schemes, kind) and !schemeNamed(schemes, kind)) {
+            try testing.expectEqualStrings(setName(set), try chose(withScheme(keysOf(set), kind)));
+            bykind += 1;
+        }
+    }
+    var setnames: std.ArrayList([]const u8) = .empty;
+    for (fh.sets()) |set| try setnames.append(h.A(), setName(set));
+    try refusedBy(withScheme(h.omap(), "zznoset"), "scheme_unknown", &.{ "'zznoset'", try std.mem.join(h.A(), ", ", setnames.items) });
+    var refused: usize = 1;
+    var alone: std.ArrayList([]const u8) = .empty;
+    for (fh.sets()) |set| {
+        const members = fh.schemes_of(set);
+        if (1 == members.len) try alone.append(h.A(), h.get_str(members[0], "name") orelse "");
+    }
+    for (schemes) |inner| {
+        const name = h.get_str(inner, "name") orelse "";
+        if (among(name, alone.items)) continue;
+        var holder: []const u8 = "";
+        for (fh.sets()) |set| {
+            if (holder.len == 0 and schemeNamed(fh.schemes_of(set), name)) holder = setName(set);
+        }
+        try refusedBy(withScheme(h.omap(), name), "scheme_unknown", &.{ try std.fmt.allocPrint(h.A(), "'{s}'", .{name}), holder });
+        refused += 1;
+        break;
+    }
+    for (schemes) |s| {
+        const kind = fh.kind_of(s);
+        if (kindCount(schemes, kind) < 2 or schemeNamed(schemes, kind)) continue;
+        try refusedBy(withScheme(h.omap(), kind), "scheme_ambiguous", &.{try std.fmt.allocPrint(h.A(), "'{s}'", .{kind})});
+        refused += 1;
+        break;
+    }
+    std.debug.print("sets: named {d} set(s), {d} by kind, refused {d} name(s)\n", .{ picked.items.len, bykind, refused });
+}
+
+// With none named, the server in use names the set; else the first set whose
+// every option has a value; else the first, sent with what it has.
+test "construction sets: with no set named, the first whose every option has a value" {
+    const sets = fh.sets();
+    var usable: std.ArrayList(Value) = .empty;
+    for (sets) |set| {
+        if (buildable(set)) try usable.append(h.A(), set);
+    }
+    if (sets.len < 2 or usable.items.len < 2) return setSkip("this SDK declares one set");
+    var met: usize = 0;
+    for (usable.items) |set| {
+        const given = fh.set_ids(set);
+        var expected: Value = h.vnull();
+        for (sets) |s| {
+            var all = true;
+            for (fh.set_ids(s)) |id| {
+                if (!among(id, given)) all = false;
+            }
+            if (all) {
+                expected = s;
+                break;
+            }
+        }
+        try testing.expectEqualStrings(setName(expected), try chose(keysOf(set)));
+        if (h.veq(h.getp(expected, "name"), h.getp(set, "name"))) met += 1;
+    }
+    const testmode = h.omap();
+    sdk.option.place(testmode, fh.id_home("test.active"), h.vbool(true));
+    try testing.expectEqualStrings(setName(sets[0]), try chose(testmode));
+    var byserver: usize = 0;
+    const servers = h.getp(sdk.make_config(), "servers");
+    if (servers == .array) for (servers.array.data.items) |server| {
+        const setname = h.get_str(server, "set") orelse continue;
+        var found: Value = h.vnull();
+        for (sets) |s| {
+            if (std.mem.eql(u8, setname, setName(s))) found = s;
+        }
+        if (found != .object or !buildable(found)) continue;
+        const opts = keysOf(found);
+        sdk.option.place(opts, fh.id_home("server.name"), h.getp(server, "name"));
+        try testing.expectEqualStrings(setName(found), try chose(opts));
+        byserver += 1;
+    };
+    std.debug.print("sets: chose {d} of {d} set(s) by their values, {d} by the server\n", .{ met, usable.items.len, byserver });
+}
+
+// Where the project requires its credential, a client no set of which it can
+// send is refused, naming every set that needs one, sets by or and options by
+// and; a set the caller names is refused without its own options, by path.
+test "construction sets: refuses a client that can send no set, naming each" {
+    const sets = fh.sets();
+    var required: std.ArrayList(Value) = .empty;
+    for (sets) |set| {
+        if (0 < setCredential(set).len) try required.append(h.A(), set);
+    }
+    if (0 == required.items.len or 0 == setCredential(sets[0]).len) {
+        return setSkip("this SDK's project requires no credential of its first set");
+    }
+    const words: []const u8 = if (1 < required.items.len) blk: {
+        var each: std.ArrayList([]const u8) = .empty;
+        for (required.items) |set| {
+            var paths: std.ArrayList([]const u8) = .empty;
+            for (setCredential(set)) |id| try paths.append(h.A(), try std.fmt.allocPrint(h.A(), "`{s}`", .{sdk.option.path(id)}));
+            try each.append(h.A(), try std.mem.join(h.A(), " and ", paths.items));
+        }
+        break :blk try std.fmt.allocPrint(h.A(), "set {s}", .{try std.mem.join(h.A(), ", or ", each.items)});
+    } else try std.fmt.allocPrint(h.A(), "set the {s} option", .{try std.mem.join(h.A(), " and ", idPaths(h.getp(sets[0], "credential")))});
+    const off = try std.fmt.allocPrint(h.A(), "set {s} to false", .{fh.path_of("auth.active")});
+    try refusedBy(quietly(h.omap()), "auth_required", &.{ words, off });
+    var bynames: usize = 0;
+    for (required.items) |set| {
+        if (0 == setName(set).len or !buildable(set)) continue;
+        const own = try std.fmt.allocPrint(h.A(), "set the {s} option", .{try std.mem.join(h.A(), " and ", idPaths(h.getp(set, "credential")))});
+        try refusedBy(withScheme(quietly(h.omap()), setName(set)), "auth_required", &.{own});
+        _ = try chose(withScheme(quietly(keysOf(set)), setName(set)));
+        bynames += 1;
+    }
+    std.debug.print("sets: refused naming {d} set(s), and {d} named set(s) without their own options\n", .{ required.items.len, bynames });
+}
+
+// auth.name and auth.prefix place the credential of a set of one scheme; a
+// set of several places each where the API declares it, and refuses either.
+test "construction sets: a set of several schemes takes no auth.name or auth.prefix" {
+    var several: usize = 0;
+    for (fh.sets()) |set| {
+        if (fh.schemes_of(set).len < 2 or !buildable(set)) continue;
+        for ([_][]const u8{ "name", "prefix" }) |key| {
+            const id = try std.fmt.allocPrint(h.A(), "auth.{s}", .{key});
+            const opts = withScheme(keysOf(set), setName(set));
+            sdk.option.place(opts, fh.id_home(id), h.vstr("zz"));
+            try refusedBy(opts, "set_placement", &.{ try std.fmt.allocPrint(h.A(), "'{s}'", .{setName(set)}), fh.path_of(id) });
+        }
+        several += 1;
+    }
+    if (0 == several) return setSkip("every set of this SDK holds one scheme");
+    std.debug.print("sets: refused auth.name and auth.prefix for {d} set(s) of several schemes\n", .{several});
+}
+
+// The message of a request the server refused as unauthorized, for a client of these options.
+fn answer401(options: Value) ![]const u8 {
+    const rec = h.A().create(Keyless401Fetch) catch unreachable;
+    rec.* = .{ .given = h.vnull() };
+    const given = if (options == .object) h.clone(options) else h.omap();
+    sdk.option.place(given, fh.id_home("base"), h.vstr(KEYLESS_BASE));
+    h.setp(given, "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(rec), Keyless401Fetch.call) }}));
+    const client = switch (sdk.SDK.new(fh.at_path(given))) {
+        .ok => |c| c,
+        .err => |e| {
+            std.debug.print("a client for the 401 was refused: {s}: {s}\n", .{ e.code, e.msg });
+            return error.SetClientRefused;
+        },
+    };
+    const utility = client.get_utility();
+    const ctx = utility.make_context(sdk.CtxSpec{
+        .opname = "list",
+        .point = h.jo(&.{
+            .{ "parts", h.olist() },
+            .{ "args", h.jo(&.{.{ "params", h.olist() }}) },
+            .{ "params", h.olist() },
+            .{ "alias", h.omap() },
+            .{ "transform", h.omap() },
+        }),
+    }, client.get_root_ctx());
+    _ = try utility.make_spec(ctx);
+    _ = try utility.make_request(ctx);
+    _ = try utility.make_response(ctx);
+    const res = ctx.result orelse return error.SetNoResult;
+    const e = res.err orelse return error.SetNoError;
+    try testing.expectEqual(@as(i64, 401), res.status);
+    return e.msg;
+}
+
+// A set whose scheme needs a feature that is off, the signer or the secrets
+// feature that buys a token the caller does not hold, constructs where the
+// project does not require its credential, and an unauthorized answer names it.
+test "construction sets: a 401 names the feature a set needs that is off" {
+    var answered: usize = 0;
+    var refused: usize = 0;
+    var needing: usize = 0;
+    for (fh.sets()) |set| {
+        var needs = false;
+        for (fh.schemes_of(set)) |s| {
+            if (h.get_str(s, "feature") != null) needs = true;
+        }
+        if (!needs or 0 == setName(set).len) continue;
+        needing += 1;
+        const signs = setSigns(set);
+        const options = h.omap();
+        if (signs) {
+            for (fh.set_ids(set)) |id| sdk.option.place(options, fh.id_home(id), h.vstr("v1"));
+        }
+        for (fh.schemes_of(set)) |s| {
+            const feature = h.get_str(s, "feature") orelse continue;
+            if (!hasFeature(feature)) continue;
+            const at = try std.fmt.allocPrint(h.A(), "feature.{s}.active", .{feature});
+            sdk.option.place(options, fh.home_of(fh.path_of(at)), h.vbool(false));
+        }
+        const given = withScheme(options, setName(set));
+        if (0 < setCredential(set).len) {
+            try refusedBy(given, if (signs) "hmac_inactive" else "auth_required", &.{});
+            refused += 1;
+            continue;
+        }
+        const said = try answer401(given);
+        for (fh.schemes_of(set)) |s| {
+            const feature = h.get_str(s, "feature") orelse continue;
+            const words = try std.fmt.allocPrint(h.A(), "the {s} feature is not active", .{feature});
+            if (std.mem.indexOf(u8, said, words) == null) std.debug.print("{s}\n", .{said});
+            try testing.expect(std.mem.indexOf(u8, said, words) != null);
+        }
+        answered += 1;
+    }
+    if (0 == needing) return setSkip("no set of this SDK needs a feature");
+    std.debug.print("features: {d} set(s) constructed with a feature off and a 401 named it, {d} refused\n", .{ answered, refused });
 }
 
 // Each option the model moved, retired, finds unused or requires: set where

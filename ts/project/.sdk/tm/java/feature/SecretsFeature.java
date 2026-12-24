@@ -7,9 +7,13 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Locale;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.function.BiConsumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import JAVAPACKAGE.core.Config;
@@ -77,14 +81,27 @@ public class SecretsFeature extends BaseFeature {
   private SdkClient client;
 
   // What prepareAuth was generated from: the config declares auth only
-  // where it places a credential, and composes Basic where the primary or a
-  // scheme the caller may choose is Basic.
+  // where it places a credential.
   private boolean declared;
-  private boolean basic;
-  private String where = "header";
-  private String credname = "Authorization";
+
+  // The set's schemes; the one a bought or resolved token goes to, by its
+  // place among them, -1 for none; whether it is the set's only scheme.
+  private List<Map<String, Object>> schemes = List.of();
+  private int targetat = -1;
+  private boolean lone = true;
+  private String tokenid;
+  private Map<String, Object> slot = Map.of();
+
+  // The chain's name for each record the set asks for, in the order asked;
+  // the records a scheme sends; what the chain resolved for each, guarded by
+  // `lock`.
+  private final Map<String, String> names = new LinkedHashMap<>();
+  private final Set<String> sends = new LinkedHashSet<>();
+  private Map<String, String> held = Map.of();
 
   private String secretname = "";
+  private String refreshname = "";
+  private final String[] clientnames = {CLIENT_ID, CLIENT_SECRET};
   private boolean cache = true;
   private Sekreto sek;
 
@@ -171,28 +188,37 @@ public class SecretsFeature extends BaseFeature {
     this.active = true;
 
     // What PrepareAuth places: the config declares auth only where it places
-    // a credential, and the client's scheme gives its kind and placement.
-    Map<String, Object> scheme = Option.authScheme(ctx);
-    this.declared = Option.configOption(ctx, Option.OPTION.get("auth")) instanceof Map;
-    this.basic = null != scheme && "basic".equals(scheme.get("kind"));
-    Object sauth = null == scheme ? null : scheme.get("auth");
-    Object where = sauth instanceof Map ? ((Map<?, ?>) sauth).get("in") : null;
-    this.where = "query".equals(where) || "cookie".equals(where) ? (String) where : "header";
-    Object credname = Option.configOption(ctx, Option.OPTION.get("auth.name"));
-    this.credname = credname instanceof String && !"".equals(credname)
-        ? (String) credname : "Authorization";
-
-    // The provider chain is asked for the credential by its option's id, which
-    // the declared scheme names with auth on or off. An API with none names none.
-    this.secretname = FeatureOptions.foptStr(options, "name", "");
-    if ("".equals(this.secretname)) {
-      String id = Option.slotId(Option.declaredScheme(ctx), null);
-      this.secretname = null == id ? "" : id;
+    // a credential, and the client's set gives each scheme's kind and
+    // placement, with auth on or off. A bought token goes to the scheme that
+    // buys one, else to the set's first that sends a credential.
+    this.schemes = Option.setSchemes(Option.declaredSet(ctx));
+    for (int i = 0; i < this.schemes.size() && this.targetat < 0; i++) {
+      this.targetat = this.name.equals(this.schemes.get(i).get("feature")) ? i : -1;
     }
+    for (int i = 0; i < this.schemes.size() && this.targetat < 0; i++) {
+      this.targetat = "hmac".equals(this.schemes.get(i).get("kind")) ? -1 : i;
+    }
+    Map<String, Object> target = target();
+    this.lone = 1 == this.schemes.size();
+    this.declared = Option.configOption(ctx, Option.OPTION.get("auth")) instanceof Map;
+    this.tokenid = Option.slotId(target, null);
+    this.slot = null != target && this.name.equals(target.get("feature"))
+        && target.get("slot") instanceof Map ? (Map<String, Object>) target.get("slot") : Map.of();
+
+    // The provider chain is asked for each credential by its option's id, or
+    // for the one of a set of one scheme by the name the caller gives.
+    String named = FeatureOptions.foptStr(options, "name", "");
+    this.secretname = null != target && null != this.tokenid
+        ? nameOf(target, this.tokenid, named) : named;
+    // A refresh token is asked for by its record's id, else the credential's name.
+    String refreshid = slotid("refresh");
+    this.refreshname = null == refreshid ? this.secretname
+        : this.lone && !named.isEmpty() ? named : refreshid;
     this.cache = FeatureOptions.foptBool(options, "cache", true);
 
+    // A set with no scheme to place a bought token buys none.
     Map<String, Object> xopts = FeatureOptions.foptMap(options, "exchange");
-    if (FeatureOptions.foptBool(xopts, "active", false)) {
+    if (null != target && FeatureOptions.foptBool(xopts, "active", false)) {
       SecretsExchange x = new SecretsExchange();
       x.grant = GRANT_CLIENT.equals(FeatureOptions.foptStr(xopts, "grant", ""))
           ? GRANT_CLIENT : "refresh_token";
@@ -220,45 +246,87 @@ public class SecretsFeature extends BaseFeature {
       this.exchange = x;
     }
 
-    // The explicit credential, when set, is the first store in the chain.
+    // The explicit credentials, where set, are the first store in the chain.
     //
-    // WHICH option that is depends on the exchange. Without one, the
-    // secret being resolved IS the credential the transport sends, so the
-    // scheme's credential option is it. With one, the secret is a REFRESH
-    // token and that option means the opposite thing - an access token the
-    // caller already holds - so the explicit seat belongs to `refresh`, and
-    // the credential is left alone to serve as the starting access token (see
-    // resolveonce). The client grant seats its client id and secret there instead.
-    Map<String, String> seated = new LinkedHashMap<>();
-    if (this.exchange == null) {
-      Object raw = Option.slotOption(ctx, scheme, null);
-      seated.put(this.secretname, raw instanceof String ? (String) raw : "");
-    }
-    else if (GRANT_CLIENT.equals(this.exchange.grant)) {
-      seated.put(CLIENT_ID, FeatureOptions.foptStr(xopts, "clientid", ""));
-      seated.put(CLIENT_SECRET, FeatureOptions.foptStr(xopts, "clientsecret", ""));
-    }
-    else {
-      seated.put(this.secretname, FeatureOptions.foptStr(xopts, "refresh", ""));
-    }
-
-    List<Object> specs = new ArrayList<>();
-
+    // WHICH options those are depends on the exchange. Without one, each
+    // record being resolved IS a credential the transport sends. With one,
+    // the scheme that buys its token is asked for what buys it - a REFRESH
+    // token, or the client grant's id and secret - and its token option
+    // means the opposite thing: an access token the caller already holds,
+    // left alone to serve as the starting access token (see hold).
     Map<String, Object> values = new LinkedHashMap<>();
-    for (Map.Entry<String, String> entry : seated.entrySet()) {
-      String explicit = entry.getValue();
-      if ("".equals(explicit)) {
-        continue;
+    BiConsumer<String, String> give = (gname, explicit) -> {
+      if (null == explicit || explicit.isEmpty()) {
+        return;
       }
       register(explicit);
+      if (gname.isEmpty()) {
+        return;
+      }
       try {
-        values.put(Sekreto.envkey(entry.getKey(), null), explicit);
+        values.put(Sekreto.envkey(gname, null), explicit);
       }
       catch (RuntimeException err) {
         // A malformed secret name: the chain refuses it at lookup with the
         // same message, so seating a store keyed by nothing helps nobody.
       }
+    };
+    Function<String, String> value = (id) -> {
+      Object raw = null == id ? null : Option.option(ctx, Option.OPTION.get(id));
+      return raw instanceof String text ? text : "";
+    };
+
+    // A scheme that buys its token is asked for that token alone, and with
+    // the exchange on, the chain holds what buys it instead.
+    for (int i = 0; i < this.schemes.size(); i++) {
+      Map<String, Object> scheme = this.schemes.get(i);
+      if (null != this.exchange && i == this.targetat) {
+        continue;
+      }
+      List<Object> ids = new ArrayList<>();
+      if (this.name.equals(scheme.get("feature"))) {
+        ids.add(Option.slotId(scheme, null));
+      }
+      else if (scheme.get("slot") instanceof Map<?, ?> slots) {
+        ids.addAll(slots.values());
+      }
+      for (Object raw : ids) {
+        if (raw instanceof String id && !this.names.containsKey(id)) {
+          this.names.put(id, nameOf(scheme, id, named));
+          give.accept(nameOf(scheme, id, named), value.apply(id));
+          if (id.equals(Option.slotId(scheme, null))) {
+            this.sends.add(id);
+          }
+        }
+      }
     }
+
+    // The exchange reads the records of the scheme it buys for, where the
+    // set has one, else the feature's own options.
+    if (null != this.exchange && GRANT_CLIENT.equals(this.exchange.grant)) {
+      String[][] seats = {{"id", "clientid"}, {"secret", "clientsecret"}};
+      for (int i = 0; i < seats.length; i++) {
+        String id = slotid(seats[i][0]);
+        if (null != id) {
+          this.clientnames[i] = id;
+          give.accept(id, value.apply(id));
+        }
+        else {
+          give.accept(this.clientnames[i], FeatureOptions.foptStr(xopts, seats[i][1], ""));
+        }
+      }
+      String scopeid = slotid("scope");
+      if (null != scopeid) {
+        this.exchange.scope = value.apply(scopeid);
+      }
+    }
+    else if (null != this.exchange) {
+      String held = slotid("refresh");
+      give.accept(this.refreshname,
+          null != held ? value.apply(held) : FeatureOptions.foptStr(xopts, "refresh", ""));
+    }
+
+    List<Object> specs = new ArrayList<>();
     if (!values.isEmpty()) {
       Map<String, Object> spec = new LinkedHashMap<>();
       spec.put("kind", "memory");
@@ -345,6 +413,35 @@ public class SecretsFeature extends BaseFeature {
     }
   }
 
+  /** What the chain resolved for a record, or the token held for the record it goes to. */
+  public String credential(String id) {
+    if (null == id || id.equals(this.tokenid)) {
+      return credential();
+    }
+    synchronized (this.lock) {
+      String found = this.held.get(id);
+      return null == found ? "" : found;
+    }
+  }
+
+  // The scheme a bought or resolved token goes to; null in a set without one.
+  private Map<String, Object> target() {
+    return 0 <= this.targetat && this.targetat < this.schemes.size()
+        ? this.schemes.get(this.targetat) : null;
+  }
+
+  // The record a slot of the scheme this feature buys for reads; null where
+  // the target buys no token.
+  private String slotid(String key) {
+    return this.slot.get(key) instanceof String id ? id : null;
+  }
+
+  // The chain's name for a record: its option's id, or for the credential of a
+  // set of one scheme, the name the caller gives.
+  private String nameOf(Map<String, Object> scheme, String id, String named) {
+    return this.lone && !named.isEmpty() && id.equals(Option.slotId(scheme, null)) ? named : id;
+  }
+
   // transport wraps whatever transport was current at init.
   private Object transport(Context ctx, String url, Map<String, Object> fetchdef,
       Utility.FetcherFn inner) {
@@ -364,14 +461,12 @@ public class SecretsFeature extends BaseFeature {
     resolve();
     renew();
 
-    // Inject the resolved credential into THIS request, where prepareAuth
-    // placed the caller's credential; the chain-resolved value lives in feature
-    // state instead, so the wrapper writes it here - same construction, same
-    // suppression rules - and the shared options map stays untouched.
-    String token = credential();
-    if (!"".equals(token)) {
-      url = reauth(url, fetchdef, token);
-    }
+    // Inject the resolved credentials into THIS request, where prepareAuth
+    // placed the caller's; the chain-resolved values live in feature state
+    // instead (see `cred` and `held`), so the wrapper writes them here - same
+    // construction, same suppression rules - and the shared options map
+    // stays untouched.
+    url = place(url, fetchdef);
 
     if (this.exchange == null) {
       return inner.fetch(ctx, url, fetchdef);
@@ -452,22 +547,28 @@ public class SecretsFeature extends BaseFeature {
       return false;
     }
 
-    // The client-credentials grant asks the chain for the client's pair, not
-    // for `name`.
-    if (this.exchange != null && GRANT_CLIENT.equals(this.exchange.grant)) {
-      String id = this.sek.tryget(CLIENT_ID);
-      register(id);
-      String secret = this.sek.tryget(CLIENT_SECRET);
-      register(secret);
-      this.clientid = id == null ? "" : id;
-      this.clientsecret = secret == null ? "" : secret;
-      return hold();
+    // A miss after a hit, with caching off, withdraws the credential. A
+    // credential each scheme sends decides the hit.
+    boolean hit = true;
+    Map<String, String> resolved = new LinkedHashMap<>();
+    for (Map.Entry<String, String> entry : this.names.entrySet()) {
+      String found = secret(entry.getValue());
+      resolved.put(entry.getKey(), found);
+      if (this.sends.contains(entry.getKey()) && null == found) {
+        hit = false;
+      }
+    }
+    synchronized (this.lock) {
+      this.held = resolved;
     }
 
-    // tryget: null is a MISS (the chain had nothing), an exception is an
-    // ERROR and propagates to the gate above.
-    String found = this.sek.tryget(this.secretname);
-    register(found);
+    if (this.exchange != null && GRANT_CLIENT.equals(this.exchange.grant)) {
+      String id = secret(this.clientnames[0]);
+      String key = secret(this.clientnames[1]);
+      this.clientid = id == null ? "" : id;
+      this.clientsecret = key == null ? "" : key;
+      return hold();
+    }
 
     if (this.exchange == null) {
       synchronized (this.lock) {
@@ -477,9 +578,15 @@ public class SecretsFeature extends BaseFeature {
         // never lost here - it seats FIRST in the chain as a memory
         // provider, so the chain HITS while one is set and this branch is
         // unreachable.)
+        String found = null == this.tokenid ? null : resolved.get(this.tokenid);
         this.cred = found == null ? "" : found;
       }
-      return found != null;
+      return hit;
+    }
+
+    String found = secret(this.refreshname);
+    if (null == found && !this.secretname.isEmpty() && !this.secretname.equals(this.refreshname)) {
+      found = secret(this.secretname);
     }
 
     // Exchanging: what the chain resolved is the REFRESH token, kept for
@@ -491,11 +598,19 @@ public class SecretsFeature extends BaseFeature {
     return hold();
   }
 
+  // tryget: null is a MISS (the chain had nothing), an exception is an
+  // ERROR and propagates to the gate above.
+  private String secret(String name) {
+    String found = this.sek.tryget(name);
+    register(found);
+    return found;
+  }
+
   private boolean hold() {
     String given = credential();
-    if ("".equals(given)) {
+    if ("".equals(given) && null != this.tokenid) {
       // A starting access token supplied as the OPTION.
-      Object raw = Option.slotOption(this.rootctx, Option.authScheme(this.rootctx), null);
+      Object raw = Option.option(this.rootctx, Option.OPTION.get(this.tokenid));
       given = raw instanceof String ? (String) raw : "";
       synchronized (this.lock) {
         this.cred = given;
@@ -607,18 +722,51 @@ public class SecretsFeature extends BaseFeature {
     return false;
   }
 
-  // Where prepareAuth placed the credential the API refused: a header, the
-  // query of the URL sent again, or the cookie.
+  // Writes what the chain resolved into THIS request, where prepareAuth
+  // placed each scheme's credential: the token held for the scheme it goes
+  // to, each other scheme's record. The hmac feature reads a signing scheme's
+  // records itself, beneath this wrapper.
+  private String place(String url, Map<String, Object> fetchdef) {
+    for (int i = 0; i < this.schemes.size(); i++) {
+      Map<String, Object> scheme = this.schemes.get(i);
+      String token = i == this.targetat ? credential()
+          : "hmac".equals(scheme.get("kind")) ? "" : credential(Option.slotId(scheme, null));
+      if (!token.isEmpty()) {
+        url = reauthAt(url, fetchdef, scheme, token);
+      }
+    }
+    return url;
+  }
+
+  // Places a bought token where prepareAuth placed the credential the API refused.
   private String reauth(String url, Map<String, Object> fetchdef, String token) {
+    return reauthAt(url, fetchdef, target(), token);
+  }
+
+  // Where prepareAuth placed a scheme's credential: a header, the query of
+  // the URL sent again, or the cookie. A set of one scheme takes the
+  // client's auth.name and auth.prefix options.
+  private String reauthAt(String url, Map<String, Object> fetchdef, Map<String, Object> scheme,
+      String token) {
     // Suppressed auth means NO credential, the same answer prepareAuth gives.
     // Reached defensively - withrefresh does not retry at all when auth is
     // null - but this is the function that writes the credential, so it is
     // where the rule has to hold.
     boolean on = authon();
-    Object given = Option.option(this.rootctx, Option.OPTION.get("auth.name"));
-    String name = given instanceof String && !"".equals(given) ? (String) given : this.credname;
+    Object sauth = null == scheme ? null : scheme.get("auth");
+    Map<String, Object> auth = sauth instanceof Map ? (Map<String, Object>) sauth : Map.of();
+    String where = auth.get("in") instanceof String in ? in : "header";
+    String name = auth.get("name") instanceof String n && !n.isEmpty() ? n : "Authorization";
+    Object prefixRaw = auth.get("prefix");
+    if (this.lone) {
+      Object asked = Option.option(this.rootctx, Option.OPTION.get("auth.name"));
+      if (asked instanceof String a && !a.isEmpty()) {
+        name = a;
+      }
+      prefixRaw = Option.option(this.rootctx, Option.OPTION.get("auth.prefix"));
+    }
 
-    if ("query".equals(this.where)) {
+    if ("query".equals(where)) {
       return requery(url, name, on ? token : null);
     }
 
@@ -631,23 +779,20 @@ public class SecretsFeature extends BaseFeature {
     }
     Map<String, Object> headers = (Map<String, Object>) headersRaw;
 
-    if ("cookie".equals(this.where)) {
+    if ("cookie".equals(where)) {
       recookie(headers, name, on ? token : null);
       return url;
     }
 
+    // The header prepareAuth wrote, lower-cased.
+    String header = name.toLowerCase(java.util.Locale.ROOT);
     if (!on) {
-      headers.remove("authorization");
+      headers.remove(header);
       return url;
     }
 
-    // The header prepareAuth wrote: auth.name, lower-cased.
-    String header = given instanceof String && !"".equals(given)
-        ? ((String) given).toLowerCase(java.util.Locale.ROOT) : "authorization";
+    String value = null != scheme && "basic".equals(scheme.get("kind")) ? pair(scheme, token) : token;
 
-    String value = this.basic ? pair(token) : token;
-
-    Object prefixRaw = Option.option(this.rootctx, Option.OPTION.get("auth.prefix"));
     String prefix = prefixRaw instanceof String ? (String) prefixRaw : "";
 
     if ("".equals(prefix)) {
@@ -706,8 +851,8 @@ public class SecretsFeature extends BaseFeature {
   }
 
   // Under Basic the token is the user half: prepareAuth's pair.
-  private String pair(String token) {
-    Object pass = Option.slotOption(this.rootctx, Option.authScheme(this.rootctx), "pass");
+  private String pair(Map<String, Object> scheme, String token) {
+    Object pass = Option.heldOption(this.rootctx, Option.slotId(scheme, "pass"));
     String pair = Base64.getEncoder().encodeToString(
         (token + ":" + (pass instanceof String ? (String) pass : ""))
             .getBytes(StandardCharsets.UTF_8));
@@ -797,24 +942,26 @@ public class SecretsFeature extends BaseFeature {
     SecretsExchange x = this.exchange;
     boolean client = GRANT_CLIENT.equals(x.grant);
 
+    // Each named by the option the caller sets it with.
     if (client) {
       String[][] held = {
-        {this.clientid, CLIENT_ID, "exchange.clientid"},
-        {this.clientsecret, CLIENT_SECRET, "exchange.clientsecret"},
+        {this.clientid, this.clientnames[0], seatPath("id", "exchange.clientid")},
+        {this.clientsecret, this.clientnames[1], seatPath("secret", "exchange.clientsecret")},
       };
       for (String[] h : held) {
         if ("".equals(h[0])) {
           throw new Sekreto.SekretoError(
               "secrets: no client credentials: the provider chain has no '"
-              + h[1] + "', and " + Option.featurePath("secrets", h[2]) + " is unset");
+              + h[1] + "', and " + h[2] + " is unset");
         }
       }
     }
     else if ("".equals(this.refresh)) {
+      boolean both = !this.secretname.isEmpty() && !this.secretname.equals(this.refreshname);
       throw new Sekreto.SekretoError(
-          "secrets: no refresh token: the provider chain has no '"
-          + this.secretname + "', and " + Option.featurePath("secrets", "exchange.refresh")
-          + " is unset");
+          "secrets: no refresh token: the provider chain has no '" + this.refreshname
+          + (both ? "' or '" + this.secretname : "") + "', and "
+          + seatPath("refresh", "exchange.refresh") + " is unset");
     }
 
     // Without exchange.url the token endpoint is RELATIVE to the base, which
@@ -904,6 +1051,14 @@ public class SecretsFeature extends BaseFeature {
     }
 
     return token;
+  }
+
+  // Where a caller sets what buys a token: the option a slot of the scheme
+  // reads, else the feature's own.
+  private String seatPath(String key, String at) {
+    String id = slotid(key);
+    return null != id && null != Option.OPTION.get(id) ? Option.OPTION.get(id).path()
+        : Option.featurePath("secrets", at);
   }
 
   // RFC 6749 section 2.3.1: each half form-encoded before the pair is joined.

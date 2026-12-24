@@ -81,7 +81,9 @@ import { guardModel } from './helpers/guardModel'
 import { cdTarget, envLocalAt, readerDir } from './helpers/readerdir'
 import {
   applyFacts, fact, refuseRootPlan, unsignedDigests, warnCredentialNames,
+  warnDroppedSets,
   warnServerSets,
+  warnSetFeatures,
   warnUnsignedDigests,
   warnUnusedCredentials,
 } from './helpers/facts'
@@ -377,6 +379,8 @@ function SdkGen(opts: SdkGenOptions) {
     warnUngeneratedOps(model, log, targetOrigins(model))
     warnUnsignedDigests(model, log)
     warnServerSets(model, log)
+    warnDroppedSets(model, log)
+    warnSetFeatures(model, log)
     warnCredentialNames(model, log)
     warnUnusedCredentials(model, log)
 

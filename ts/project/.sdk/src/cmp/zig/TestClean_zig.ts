@@ -241,13 +241,38 @@ fn base64_std(text: []const u8) []const u8 {
 // Every form a canary can travel in.
 fn forms() [][]const u8 {
     var out: std.ArrayList([]const u8) = .empty;
-    for ([_][]const u8{ CANARY_CREDENTIAL, CANARY_SECRET, CANARY_HEADER, CANARY_VALUE }) |v| {
+    var canaries: std.ArrayList([]const u8) = .empty;
+    canaries.appendSlice(h.A(), &.{ CANARY_CREDENTIAL, CANARY_SECRET, CANARY_HEADER, CANARY_VALUE }) catch {};
+    for (canaryRecords()) |r| canaries.append(h.A(), r.value) catch {};
+    for (canaries.items) |v| {
         out.append(h.A(), v) catch {};
         out.append(h.A(), base64_std(v)) catch {};
         out.append(h.A(), h.esc_url(v)) catch {};
     }
     out.append(h.A(), base64_std(fmt("{s}:{s}", .{ CANARY_CREDENTIAL, CANARY_SECRET }))) catch {};
     return out.toOwnedSlice(h.A()) catch &.{};
+}
+
+const Record = struct { id: []const u8, value: []const u8 };
+
+var CANARY_RECORDS: ?[]const Record = null;
+
+// Every other credential record holds a canary of its own, which the client
+// registers by the record's secret flag, wherever the model moves it.
+fn canaryRecords() []const Record {
+    if (CANARY_RECORDS) |memo| return memo;
+    const filled = credential(h.omap(), true);
+    var out: std.ArrayList(Record) = .empty;
+    for (sdk.option.OPTION) |*e| {
+        if (!e.active or !e.secret or null != sdk.option.lookup(filled, fh.id_home(e.id))) continue;
+        var alnum: std.ArrayList(u8) = .empty;
+        for (e.id) |c| {
+            if (std.ascii.isAlphanumeric(c)) alnum.append(h.A(), c) catch {};
+        }
+        out.append(h.A(), .{ .id = e.id, .value = fmt("CANARY-RECORD{d}-{s}-q7w3e1", .{ out.items.len, alnum.items }) }) catch {};
+    }
+    CANARY_RECORDS = out.items;
+    return out.items;
 }
 
 const Surface = struct { name: []const u8, text: []const u8 };
@@ -546,14 +571,14 @@ const Transport = struct {
 fn signs() bool {
     const client = sdk.SDK.new(fh.at_path(credential(offline(h.omap()), true))).ok;
     const name = h.getpath(&.{ "auth", "scheme" }, fh.at_home(client.options()));
-    const schemes = h.getp(client.get_root_ctx().config, "schemes");
-    if (name != .string or schemes != .array) return false;
-    for (schemes.array.data.items) |s| {
-        const sn = h.getp(s, "name");
-        const kind = h.getp(s, "kind");
-        if (sn == .string and std.mem.eql(u8, sn.string, name.string)) {
-            return kind == .string and std.mem.eql(u8, kind.string, "hmac");
+    if (name != .string) return false;
+    for (fh.sets()) |set| {
+        if (!h.veq(h.getp(set, "name"), name)) continue;
+        const members = fh.schemes_of(set);
+        for (members) |s| {
+            if (!std.mem.eql(u8, fh.kind_of(s), "hmac")) return false;
         }
+        return 0 < members.len;
     }
     return false;
 }
@@ -575,8 +600,10 @@ fn credential(options: Value, secret: bool) Value {
     return fh.bound(options, CANARY_CREDENTIAL, if (secret) CANARY_SECRET else null);
 }
 
+// The first option the client's set binds.
 fn credentialId() ?[]const u8 {
-    return sdk.option.slot_id(fh.scheme_of(h.omap()), null);
+    const ids = fh.set_ids(fh.set_of(h.omap()));
+    return if (0 < ids.len) ids[0] else null;
 }
 
 // The values a sweep's client registers. Where the client takes no
@@ -632,6 +659,7 @@ fn makeSdkWith(scenario: Scenario, sinks: *Sinks, clean_active: bool, extra: ?sd
     }));
     if (auth == .object) h.setp(options, "auth", auth);
     const withcred = credential(options, true);
+    for (canaryRecords()) |r| sdk.option.place(withcred, fh.id_home(r.id), h.vstr(r.value));
 
     if (extra) |f| return fh.extended_client(withcred, &.{ CaptureFeature.make(sinks), f }).ok;
     return fh.extended_client(withcred, &.{CaptureFeature.make(sinks)}).ok;
@@ -1068,6 +1096,13 @@ test "clean: no credential leaves the SDK in any form" {
     }
 
     std.debug.print("clean: swept {d} surface(s), {d} leak(s)\\n", .{ sinks.items.items.len, leaked });
+    var paths: std.ArrayList([]const u8) = .empty;
+    for (canaryRecords()) |r| paths.append(h.A(), fh.path_of(r.id)) catch {};
+    std.debug.print("clean: {d} other credential record(s) carried a canary{s}{s}\\n", .{
+        paths.items.len,
+        if (0 < paths.items.len) ": " else "",
+        std.mem.join(h.A(), ", ", paths.items) catch "",
+    });
 
     try testing.expect(0 < sinks.items.items.len);
     try testing.expect(leaked == 0);
@@ -1120,7 +1155,11 @@ test "clean: the sweep can see a leak: clean switched off shows the credential" 
     if (!AUTH.suppressed and !signs()) {
         const text = h.jsonify_compact(err.?.spec);
         const basic = base64_std(fmt("{s}:{s}", .{ CANARY_CREDENTIAL, CANARY_SECRET }));
-        try testing.expect(std.mem.indexOf(u8, text, CANARY_CREDENTIAL) != null or
+        var record = false;
+        for (canaryRecords()) |r| {
+            if (std.mem.indexOf(u8, text, r.value) != null) record = true;
+        }
+        try testing.expect(std.mem.indexOf(u8, text, CANARY_CREDENTIAL) != null or record or
             std.mem.indexOf(u8, text, basic) != null);
     }
 

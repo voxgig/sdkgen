@@ -103,11 +103,13 @@ import ${jp}.core.Config;
 import ${jp}.core.Context;
 import ${jp}.core.Entity;
 import ${jp}.core.Helpers;
+import ${jp}.core.OptionEntry;
 import ${jp}.core.${sdk};
 import ${jp}.core.SdkEntity;
 import ${jp}.core.SdkError;
 import ${jp}.core.Utility;
 import ${jp}.feature.BaseFeature;
+import ${jp}.utility.Option;
 import ${jp}.utility.struct.Struct;
 
 @SuppressWarnings({"unchecked"})
@@ -124,8 +126,8 @@ public class CleanTest {
   static final String CANARY_HEADER = "CANARY-HEADER-z1x4c7v0b3";
   static final String CANARY_VALUE = "CANARY-VALUE-n5m8b2v9c4";
 
-  // The options the client's scheme binds, its credential's first.
-  static final List<String> KEYS = RunnerSupport.slotIds(RunnerSupport.schemeOf(null));
+  // The options the client's set binds, its credential's first.
+  static final List<String> KEYS = RunnerSupport.setIds(RunnerSupport.setOf(null));
 
   // The values a sweep's client registers. Where the client takes no
   // credential, nothing else registers the credential canary the scenarios quote.
@@ -134,9 +136,9 @@ public class CleanTest {
 
   static final String MASK = "[redacted]";
 
-  // A signing scheme places no credential in the request: its signature is
-  // written on the transport's own copy, which no diagnostic reads.
-  static final boolean SIGNS = RunnerSupport.signs(new LinkedHashMap<>());
+  // A set of signing schemes places no credential in the request: its
+  // signature is written on the transport's own copy, which no diagnostic reads.
+  static final boolean SIGNS = signsAlone();
 
   static final String NO_OP =
       "no operation of this SDK completes against a plain 200; nothing to sweep";
@@ -150,6 +152,10 @@ public class CleanTest {
   // Every form a canary can travel in.
   static final List<String> FORMS = new ArrayList<>();
 
+  // Every other credential record holds a canary of its own, which the client
+  // registers by the record's secret flag, wherever the model moves it.
+  static final List<String[]> RECORDS = records();
+
   static {
     for (String v : List.of(CANARY_CREDENTIAL, CANARY_SECRET, CANARY_HEADER, CANARY_VALUE)) {
       FORMS.add(v);
@@ -157,6 +163,47 @@ public class CleanTest {
       FORMS.add(URLEncoder.encode(v, StandardCharsets.UTF_8));
     }
     FORMS.add(base64(CANARY_CREDENTIAL + ":" + CANARY_SECRET));
+    for (String[] record : RECORDS) {
+      FORMS.add(record[1]);
+      FORMS.add(base64(record[1]));
+      FORMS.add(URLEncoder.encode(record[1], StandardCharsets.UTF_8));
+    }
+  }
+
+  static List<String[]> records() {
+    Map<String, Object> filled = RunnerSupport.credential(CANARY_CREDENTIAL, CANARY_SECRET);
+    List<String> ids = new ArrayList<>();
+    for (Map.Entry<String, OptionEntry> e : Option.OPTION.entrySet()) {
+      if (e.getValue().active() && e.getValue().secret()
+          && null == RunnerSupport.walk(filled, e.getKey())) {
+        ids.add(e.getKey());
+      }
+    }
+    java.util.Collections.sort(ids);
+    List<String[]> out = new ArrayList<>();
+    for (int i = 0; i < ids.size(); i++) {
+      out.add(new String[] {ids.get(i),
+          "CANARY-RECORD" + i + "-" + ids.get(i).replaceAll("[^A-Za-z0-9]", "") + "-q7w3e1"});
+    }
+    return out;
+  }
+
+  static boolean signsAlone() {
+    ${sdk} sdk = construct(RunnerSupport.credential(CANARY_CREDENTIAL, CANARY_SECRET));
+    Object name = RunnerSupport.walk(RunnerSupport.atHome(sdk.options()), "auth.scheme");
+    Object sets = sdk.getRootCtx().config.get("sets");
+    for (Object each : sets instanceof List ? (List<?>) sets : List.of()) {
+      Map<String, Object> set = Helpers.toMapAny(each);
+      if (null != set && null != name && name.equals(set.get("name"))) {
+        for (Map<String, Object> scheme : Option.setSchemes(set)) {
+          if (!"hmac".equals(scheme.get("kind"))) {
+            return false;
+          }
+        }
+        return true;
+      }
+    }
+    return false;
   }
 
   static String base64(String s) {
@@ -603,6 +650,9 @@ public class CleanTest {
     extend.addAll(Arrays.asList(extra));
 
     Map<String, Object> opts = RunnerSupport.credential(CANARY_CREDENTIAL, CANARY_SECRET);
+    for (String[] record : RECORDS) {
+      RunnerSupport.place(opts, record[0], record[1]);
+    }
     opts.put("headers", jm("X-Custom-Token", CANARY_HEADER));
     opts.put("clean", clean);
     opts.put("feature", feature);
@@ -1453,6 +1503,12 @@ public class CleanTest {
     }
 
     System.out.println("clean: swept " + sinks.size() + " surface(s), " + leaked.size() + " leak(s)");
+    List<String> paths = new ArrayList<>();
+    for (String[] record : RECORDS) {
+      paths.add(RunnerSupport.pathOf(record[0]));
+    }
+    System.out.println("clean: " + paths.size() + " other credential record(s) carried a canary"
+        + (paths.isEmpty() ? "" : ": " + String.join(", ", paths)));
 
     assertEquals(0, leaked.size(), "credential leaked through: " + String.join("; ", leaked));
 
@@ -1519,9 +1575,12 @@ public class CleanTest {
     if (!AUTH_SUPPRESSED && !SIGNS) {
       assertTrue(err instanceof SdkError, "expected the SDK error: " + err);
       String text = Struct.jsonify(plain(((SdkError) err).spec, 0, new IdentityHashMap<>()));
-      assertTrue(text.contains(CANARY_CREDENTIAL)
-          || text.contains(base64(CANARY_CREDENTIAL + ":" + CANARY_SECRET)),
-          "the raw spec should carry the credential when clean is off");
+      boolean carries = text.contains(CANARY_CREDENTIAL)
+          || text.contains(base64(CANARY_CREDENTIAL + ":" + CANARY_SECRET));
+      for (String[] record : RECORDS) {
+        carries = carries || text.contains(record[1]);
+      }
+      assertTrue(carries, "the raw spec should carry the credential when clean is off");
     }
   }
 

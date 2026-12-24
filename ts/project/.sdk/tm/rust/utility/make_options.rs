@@ -100,16 +100,45 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
         place(&opts, &testswitch, Value::Bool(true));
     }
 
+    // The chosen set's auth options and exchange sit beneath the caller's, as
+    // the primary's do. A set of several schemes places each where the API
+    // declares it.
+    let chosen = auth_set(&config, &options, &opts, &cfgopts, &sdkname).map_err(|(code, msg)| refuse(code, msg))?;
+    let (config, cfgopts) = match &chosen {
+        Some((set, _)) => {
+            let schemes = list(set, "scheme");
+            let lone = if 1 == schemes.len() { Some(schemes[0].clone()) } else { None };
+            let placed = SCHEME_AUTH.iter().find(|key| {
+                lone.is_none() && !matches!(read(&options, &format!("auth.{}", key)), Value::Noval | Value::Null)
+                    && Value::str("") != read(&options, &format!("auth.{}", key))
+            });
+            if let Some(key) = placed {
+                return Err(refuse("set_placement", format!(
+                    "{}: the auth set '{}' places each of its schemes where the API declares it, so it takes no {} option",
+                    sdkname, text(set, "name"), path(&format!("auth.{}", key)))));
+            }
+            let secretname = walk(&opts, &feature_path("secrets", "name"));
+            if lone.is_none() && !getp(&getp(&config, "feature"), "secrets").is_nullish()
+                && matches!(&secretname, Value::Str(name) if !name.is_empty())
+            {
+                return Err(refuse("secrets_name", format!(
+                    "{}: the auth set '{}' asks the secrets feature for each of its credentials by its option's id, \
+                     so it takes no {} option",
+                    sdkname, text(set, "name"), feature_path("secrets", "name"))));
+            }
+            let cfgopts = match &lone {
+                None => scheme_auth(&cfgopts, &Value::empty_map()),
+                Some(lone) if matches!(getp(lone, "auth"), Value::Map(_)) => scheme_auth(&cfgopts, &getp(lone, "auth")),
+                Some(_) => cfgopts,
+            };
+            set_exchange(&config, cfgopts, set)
+        }
+        None => (config, cfgopts),
+    };
+
     if let Some(fdefaults) = feature_defaults(&getp(&config, "feature"), &walk(&opts, &fpath)) {
         place(&opts, &fpath, fdefaults);
     }
-
-    // The chosen scheme's auth options sit beneath the caller's, as the primary's do.
-    let scheme = auth_scheme(&config, &options, &sdkname).map_err(|(code, msg)| refuse(code, msg))?;
-    let cfgopts = match getp(&scheme, "auth") {
-        Value::Map(_) => scheme_auth(&cfgopts, &getp(&scheme, "auth")),
-        _ => cfgopts,
-    };
 
     // No function the pipeline calls can be passed in options, so the
     // utility map is kept in `custom`, where a test or project reads it.
@@ -266,36 +295,42 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
         }
     }
 
-    // Refused without the credential the scheme needs, unless auth is off,
-    // the client is in test mode, or the secrets or station feature supplies it later.
-    let credential = match getp(&scheme, "credential") {
-        Value::List(_) => getp(&scheme, "credential"),
-        _ => getp(&config, "credential"),
+    // Where the project requires its credential, a client is refused without
+    // the chosen set's, unless auth is off, the client is in test mode, or the
+    // secrets or station feature supplies it later. With none chosen, every set
+    // is named.
+    let required: Vec<Value> =
+        list(&config, "sets").into_iter().filter(|s| !strings(&getp(s, "credential")).is_empty()).collect();
+    let credential: Vec<String> = match &chosen {
+        Some((set, _)) => strings(&getp(set, "credential")).iter().map(|id| path(id)).collect(),
+        None => strings(&getp(&config, "credential")),
     };
-    let mut missing: Vec<String> = Vec::new();
-    if let Value::List(cl) = credential {
-        for n in cl.borrow().iter() {
-            if let Value::Str(name) = n {
-                if !matches!(walk(&opts, name), Value::Str(ref v) if !v.is_empty()) {
-                    missing.push(name.clone());
-                }
-            }
-        }
-    }
+    let missing: Vec<String> = credential
+        .into_iter()
+        .filter(|name| !matches!(walk(&opts, name), Value::Str(ref v) if !v.is_empty()))
+        .collect();
     if !missing.is_empty() && !authoff && !testmode && !secrets_active(&opts) {
+        let words = if matches!(&chosen, Some((_, "first"))) && 1 < required.len() {
+            format!("set {}", required.iter().map(|s| strings(&getp(s, "credential")).iter()
+                .map(|id| format!("`{}`", path(id))).collect::<Vec<String>>().join(" and "))
+                .collect::<Vec<String>>().join(", or "))
+        } else {
+            format!("set the {} option{}", missing.join(" and "), if 1 < missing.len() { "s" } else { "" })
+        };
         return Err(refuse("auth_required", format!(
-            "{}: the API requires a credential: set the {} option{}, or, for a client \
-             that calls only endpoints needing no credential, set {} to false",
-            sdkname, missing.join(" and "), if 1 < missing.len() { "s" } else { "" },
-            path("auth.active"))));
+            "{}: the API requires a credential: {}, or, for a client that calls only endpoints \
+             needing no credential, set {} to false",
+            sdkname, words, path("auth.active"))));
     }
 
-    let mut derived_scheme = Value::Noval;
-    if let (Value::Map(_), false) = (&scheme, authoff) {
-        let name = get_str(&scheme, "name").unwrap_or_default();
-        place(&opts, &path("auth.scheme"), Value::str(&name));
-        if Some("hmac".to_string()) == get_str(&scheme, "kind") && !testmode {
-            if Value::Bool(true) != walk(&opts, &feature_path("hmac", "active")) {
+    let mut derived_set = Value::Noval;
+    if let (Some((set, _)), false) = (&chosen, authoff) {
+        place(&opts, &path("auth.scheme"), Value::str(text(set, "name")));
+        let signs = list(set, "scheme").into_iter().find(|s| "hmac" == text(s, "kind"));
+        if let (Some(signs), false) = (&signs, testmode) {
+            let name = text(signs, "name");
+            let hmacon = Value::Bool(true) == walk(&opts, &feature_path("hmac", "active"));
+            if !hmacon && !strings(&getp(set, "credential")).is_empty() {
                 let inside = matches!(getp(&getp(&config, "feature"), "hmac"), Value::Map(_));
                 return Err(refuse("hmac_inactive", format!(
                     "{}: the auth scheme '{}' signs every request, and the hmac feature that signs {} \
@@ -308,11 +343,12 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
                     },
                     path("auth.scheme"))));
             }
-            if let Some(digest) = uncarried_digest(&scheme) {
+            // Only a signer that signs needs the digest: the vendored crypto has SHA-256 alone.
+            if let (true, Some(digest)) = (hmacon, uncarried_digest(signs)) {
                 return Err(refuse("hmac_digest", digest_refusal(&sdkname, &name, &digest)));
             }
         }
-        derived_scheme = vs::clone(&scheme);
+        derived_set = vs::clone(set);
     }
 
     // Resolve the feature add-order: an explicit List order (above) wins, and
@@ -359,7 +395,7 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
     let table = make_option_table(&opts, OptionDerived {
         featureorder: feature_order,
         testmode,
-        scheme: derived_scheme,
+        set: derived_set,
         allowmethod: allow_set(&read(&opts, "allow.method")),
         allowop: allow_set(&read(&opts, "allow.op")),
     });
@@ -481,64 +517,180 @@ fn unplace(map: &Value, path: &str) {
     }
 }
 
-// The caller's scheme, else the named server's, else the default server's
-// where the caller gave no base, else the primary.
-fn auth_scheme(config: &Value, given: &Value, sdkname: &str)
-    -> Result<Value, (&'static str, String)> {
-    let list = |key: &str| match getp(config, key) {
-        Value::List(l) => l.borrow().clone(),
-        _ => Vec::new(),
-    };
-    let schemes = list("schemes");
-    if Value::Bool(false) == read(given, "auth.active") || schemes.is_empty() {
-        return Ok(Value::Noval);
+// The set the caller names, else the server in use's, else the first whose
+// every credential has a value, else the first.
+fn auth_set(config: &Value, given: &Value, opts: &Value, cfgopts: &Value, sdkname: &str)
+    -> Result<Option<(Value, &'static str)>, (&'static str, String)> {
+    let sets = list(config, "sets");
+    if Value::Bool(false) == read(given, "auth.active") || sets.is_empty() {
+        return Ok(None);
     }
 
-    let servers = list("servers");
+    let servers = list(config, "servers");
     let server = match read(given, "server.name") {
         Value::Str(named) => servers.iter().find(|s| text(s, "name") == named).cloned(),
         _ if read_text(given, "base").is_empty() => servers.first().cloned(),
         _ => None,
     };
     let asked = read_text(given, "auth.scheme");
-    let name = if asked.is_empty() { server.map(|s| text(&s, "scheme")).unwrap_or_default() } else { asked };
-    if name.is_empty() {
-        return Ok(schemes[0].clone());
+    let name = if asked.is_empty() {
+        server.map(|s| match getp(&s, "set") {
+            Value::Str(set) => set,
+            _ => text(&s, "scheme"),
+        }).unwrap_or_default()
+    } else {
+        asked
+    };
+    if !name.is_empty() {
+        return named_set(&sets, &name, sdkname).map(|set| Some((set, "name")));
     }
 
-    // A declared name, else a kind exactly one scheme has.
-    let kinded: Vec<&Value> = schemes.iter().filter(|s| text(s, "kind") == name).collect();
-    let found = schemes.iter().find(|s| text(s, "name") == name).cloned()
-        .or_else(|| if 1 == kinded.len() { Some(kinded[0].clone()) } else { None });
-    let found = match found {
-        Some(f) => f,
-        None if 1 < kinded.len() => {
-            let named: Vec<String> = kinded.iter().map(|s| text(s, "name")).collect();
-            return Err(("scheme_ambiguous", format!("{}: the API declares {} '{}' schemes: name one of {}",
-                sdkname, kinded.len(), name, named.join(", "))));
+    let value = |id: &Value| match id {
+        Value::Str(id) => {
+            let at = path(id);
+            let val = match walk(opts, &at) {
+                Value::Noval | Value::Null => walk(cfgopts, &at),
+                val => val,
+            };
+            matches!(val, Value::Str(s) if !s.is_empty())
         }
-        None => {
-            let names: Vec<String> =
-                schemes.iter().map(|s| text(s, "name")).filter(|n| !n.is_empty()).collect();
-            return Err(("scheme_unknown", format!("{}: no auth scheme is named '{}': the API declares {}",
-                sdkname, name, if names.is_empty() { "none".to_string() } else { names.join(", ") })));
-        }
+        _ => false,
     };
+    let met = sets.iter().find(|set| list(set, "scheme").iter().all(|s| scheme_met(s, &value)));
+    Ok(Some(match met {
+        Some(set) => (set.clone(), "met"),
+        None => (sets[0].clone(), "first"),
+    }))
+}
 
-    // prepare_auth places a credential where the primary scheme does, and nowhere else.
-    let placed = |s: &Value| match getp(&getp(s, "auth"), "in") {
-        Value::Str(s) if !s.is_empty() => s,
-        _ => "header".to_string(),
+// A scheme has what it sends with: every slot's credential, or for a kind
+// that buys its token, the token or what buys one.
+fn scheme_met(scheme: &Value, value: &dyn Fn(&Value) -> bool) -> bool {
+    let slot = getp(scheme, "slot");
+    match text(scheme, "kind").as_str() {
+        "client" => value(&getp(&slot, "token")) || (value(&getp(&slot, "id")) && value(&getp(&slot, "secret"))),
+        "refresh" => value(&getp(&slot, "token")) || value(&getp(&slot, "refresh")),
+        _ => match &slot {
+            Value::Map(ids) => ids.borrow().values().all(|id| value(id)),
+            _ => true,
+        },
+    }
+}
+
+// A set by its name, its schemes' names joined by + in any order, else the
+// set a declared scheme, or a kind only one scheme has, is sent alone in.
+fn named_set(sets: &[Value], name: &str, sdkname: &str) -> Result<Value, (&'static str, String)> {
+    let key = |n: &str| {
+        let mut parts: Vec<&str> = n.split('+').collect();
+        parts.sort();
+        parts.join("+")
     };
-    let own = placed(&found);
-    let primary = placed(&schemes[0]);
-    if "hmac" != text(&found, "kind") && own != primary {
-        return Err(("scheme_placement", format!(
-            "{}: the auth scheme '{}' sends its credential in the {}, and this client places one in the {}",
-            sdkname, name, own, primary)));
+    if let Some(found) = sets.iter().find(|set| key(name) == key(&text(set, "name"))) {
+        return Ok(found.clone());
     }
 
-    Ok(found)
+    let schemes: Vec<Value> = sets.iter().flat_map(|set| list(set, "scheme")).collect();
+    let mut kinded: Vec<String> = Vec::new();
+    for s in schemes.iter().filter(|s| text(s, "kind") == name) {
+        if !kinded.contains(&text(s, "name")) {
+            kinded.push(text(s, "name"));
+        }
+    }
+    let scheme = if schemes.iter().any(|s| text(s, "name") == name) {
+        Some(name.to_string())
+    } else if 1 == kinded.len() {
+        Some(kinded[0].clone())
+    } else {
+        None
+    };
+    let holding = |names: &[String]| -> Vec<String> {
+        sets.iter()
+            .filter(|set| list(set, "scheme").iter().any(|s| names.contains(&text(s, "name"))))
+            .map(|set| text(set, "name"))
+            .collect()
+    };
+
+    if let Some(scheme) = scheme {
+        let alone = sets.iter().find(|set| {
+            let held = list(set, "scheme");
+            1 == held.len() && text(&held[0], "name") == scheme
+        });
+        if let Some(alone) = alone {
+            return Ok(alone.clone());
+        }
+        let sending = holding(&[scheme.clone()]);
+        return Err(("scheme_unknown", format!("{}: no set sends the auth scheme '{}' alone: name {}{}",
+            sdkname, scheme, if 1 == sending.len() { "the set " } else { "one of the sets " },
+            sending.iter().map(|n| format!("'{}'", n)).collect::<Vec<String>>().join(", "))));
+    }
+
+    if 1 < kinded.len() {
+        return Err(("scheme_ambiguous", format!("{}: the API declares {} '{}' schemes: name one of {}",
+            sdkname, kinded.len(), name, holding(&kinded).join(", "))));
+    }
+
+    let names: Vec<String> = sets.iter().map(|set| text(set, "name")).filter(|n| !n.is_empty()).collect();
+    Err(("scheme_unknown", format!("{}: no auth scheme is named '{}': the API declares {}",
+        sdkname, name, if names.is_empty() { "none".to_string() } else { names.join(", ") })))
+}
+
+// The chosen set's exchange in the feature's options, where the model's hold
+// the primary's. A key an option of its own carries goes to that option's path.
+fn set_exchange(config: &Value, cfgopts: Value, set: &Value) -> (Value, Value) {
+    let exchange = list(set, "scheme").into_iter().map(|s| getp(&s, "exchange")).find(|x| matches!(x, Value::Map(_)));
+    let fopts = getp(&getp(&getp(config, "feature"), "secrets"), "options");
+    let (Some(Value::Map(exchange)), Value::Map(_)) = (exchange, &fopts) else {
+        return (config.clone(), cfgopts);
+    };
+    let block = feature_path("secrets", "exchange");
+    let own = Value::empty_map();
+    let mut placed: Option<Value> = None;
+    for (key, val) in exchange.borrow().iter() {
+        let at = feature_path("secrets", &format!("exchange.{}", key));
+        if format!("{}.{}", block, key) == at {
+            setp(&own, key, vs::clone(val));
+        } else {
+            place(placed.get_or_insert_with(|| vs::clone(&cfgopts)), &at, vs::clone(val));
+        }
+    }
+    let options = shallow(&fopts);
+    let beneath = match getp(&fopts, "exchange") {
+        given @ Value::Map(_) => vs::clone(&given),
+        _ => Value::empty_map(),
+    };
+    setp(&options, "exchange", overlay(beneath, &own));
+    let secrets = shallow(&getp(&getp(config, "feature"), "secrets"));
+    setp(&secrets, "options", options);
+    let feature = shallow(&getp(config, "feature"));
+    setp(&feature, "secrets", secrets);
+    let out = shallow(config);
+    setp(&out, "feature", feature);
+    (out, placed.unwrap_or(cfgopts))
+}
+
+// A new map holding the same values; the map is untouched.
+fn shallow(map: &Value) -> Value {
+    let out = Value::empty_map();
+    if let Value::Map(m) = map {
+        for (k, v) in m.borrow().iter() {
+            setp(&out, k, v.clone());
+        }
+    }
+    out
+}
+
+fn list(val: &Value, key: &str) -> Vec<Value> {
+    match getp(val, key) {
+        Value::List(items) => items.borrow().clone(),
+        _ => Vec::new(),
+    }
+}
+
+fn strings(val: &Value) -> Vec<String> {
+    match val {
+        Value::List(items) => items.borrow().iter().filter_map(|v| v.as_str().map(String::from)).collect(),
+        _ => Vec::new(),
+    }
 }
 
 // The spec less the optional entries the options leave out, one per set:

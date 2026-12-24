@@ -50,10 +50,17 @@ defmodule ProjectName.Feature.Hmac do
     nil
   end
 
-  # The chosen scheme's format; none where the client authenticates some other way.
+  # The scheme of the client's set that signs, and its format; none where the
+  # client authenticates some other way.
+  def signing_scheme(ctx) do
+    O.schemes(O.auth_set(ctx)) |> Enum.find(&(S.getprop(&1, "kind") == "hmac"))
+  end
+
   def signing_format(ctx) do
-    scheme = O.scheme(ctx)
-    if S.ismap(scheme) and S.getprop(scheme, "kind") == "hmac", do: S.getprop(scheme, "hmac"), else: nil
+    case signing_scheme(ctx) do
+      nil -> nil
+      scheme -> S.getprop(scheme, "hmac")
+    end
   end
 
   # Where a caller sets the option a slot of the scheme reads.
@@ -62,10 +69,10 @@ defmodule ProjectName.Feature.Hmac do
   defp sign(f, ctx, url, fetchdef) do
     format = S.getprop(f, "format")
     testmode = O.option(ctx, O.derived("testmode")) == true
-    scheme = O.scheme(ctx)
-    held = held(f)
-    id = if filled?(held), do: held, else: str(O.slot_option(ctx, scheme, "id"))
-    secret = str(O.slot_option(ctx, scheme, "secret"))
+    scheme = signing_scheme(ctx)
+    # Each read as the secrets feature resolved it, where it is on.
+    id = str(O.held_option(ctx, O.slot_id(scheme, "id")))
+    secret = str(O.held_option(ctx, O.slot_id(scheme, "secret")))
     sign_parts = list(S.getprop(format, "sign"))
     value_parts = list(S.getprop(format, "value"))
     hashed = "bodyhash" in sign_parts or "bodyhash" in value_parts
@@ -158,15 +165,6 @@ defmodule ProjectName.Feature.Hmac do
 
   # The secrets feature, where this SDK carries it, holds what it resolved or
   # bought; it is reached by name because a trimmed SDK has no such module.
-  defp held(f) do
-    secrets = ProjectName.Feature.Secrets
-
-    if Code.ensure_loaded?(secrets) and function_exported?(secrets, :credential, 1),
-      do: apply(secrets, :credential, [S.getprop(f, "client")]),
-      else: nil
-  end
-
-  defp filled?(v), do: is_binary(v) and v != ""
   defp str(v), do: if(is_binary(v), do: v, else: "")
   defp default("", d), do: d
   defp default(v, _), do: v

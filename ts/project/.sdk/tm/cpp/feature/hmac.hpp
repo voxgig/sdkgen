@@ -24,12 +24,6 @@
 #include "hmac/HmacCrypto.hpp"
 #include "options.hpp"
 
-// The secrets feature is trimmed with its source where the model leaves it off.
-#if __has_include("secrets.hpp")
-#include "secrets.hpp"
-#define SDK_HMAC_HELD_CREDENTIAL 1
-#endif
-
 namespace sdk {
 
 class HmacFeature : public BaseFeature {
@@ -84,15 +78,25 @@ public:
                                                         hmaccrypto::tobytes(data)));
   }
 
+  // The hmac scheme of the client's set; none where it signs with none.
+  static Value signingScheme(const CtxPtr& ctx) {
+    Value schemes = getp(util::authSet(ctx), "scheme");
+    if (schemes.is_list()) {
+      for (const Value& scheme : *schemes.as_list()) {
+        if ("hmac" == as_str(getp(scheme, "kind"))) return scheme;
+      }
+    }
+    return Value::undef();
+  }
+
+  // The signing scheme's format, as the signer holds it.
+  static Value signingFormat(const CtxPtr& ctx) {
+    Value format = getp(signingScheme(ctx), "hmac");
+    return format.is_map() ? format : Value::undef();
+  }
+
 private:
   Value format_ = Value::undef();
-
-  // The chosen scheme's format; none where the client authenticates some other way.
-  static Value signingFormat(const CtxPtr& ctx) {
-    Value scheme = util::authScheme(ctx);
-    if ("hmac" != as_str(getp(scheme, "kind"))) return Value::undef();
-    return getp(scheme, "hmac");
-  }
 
   // The path of the option a slot of the scheme reads.
   static std::string slotPath(const Value& scheme, const std::string& slot) {
@@ -104,12 +108,12 @@ private:
     const Value& format = format_;
     bool testmode = is_true(util::option(ctx, util::DERIVED().testmode));
 
-    Value scheme = util::authScheme(ctx);
+    Value scheme = signingScheme(ctx);
     std::string idpath = slotPath(scheme, "id");
     std::string secretpath = slotPath(scheme, "secret");
-    std::string id = held();
-    if (id.empty()) id = as_str(util::slotOption(ctx, scheme, "id"));
-    std::string secret = as_str(util::slotOption(ctx, scheme, "secret"));
+    // Each read as the secrets feature resolved it, where it is on.
+    std::string id = as_str(util::heldOption(ctx, util::slotId(scheme, "id")));
+    std::string secret = as_str(util::heldOption(ctx, util::slotId(scheme, "secret")));
     if (id.empty() || secret.empty()) {
       if (testmode) return fetchdef;
       refuse(ctx, "hmac_credential",
@@ -172,14 +176,6 @@ private:
 
     signedCount++;
     return withHeader(fetchdef, text(format, "header"), fill(valueParts, values));
-  }
-
-  std::string held() {
-#ifdef SDK_HMAC_HELD_CREDENTIAL
-    auto secrets = SecretsFeature::of(client);
-    if (secrets) return secrets->credential();
-#endif
-    return "";
   }
 
   [[noreturn]] void refuse(CtxPtr ctx, const std::string& code, const std::string& why) {

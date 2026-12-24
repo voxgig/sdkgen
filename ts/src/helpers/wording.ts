@@ -14,6 +14,9 @@ type EntityExample = ExampleInput & {
 type ErrorsWording = {
   entity?: (x: EntityExample) => string
   direct: string | ((route: DirectRoute, model: any) => string)
+  // The client is built where its set needs a feature that is off, and an
+  // unauthorized answer names the feature.
+  feature?: boolean
 }
 
 

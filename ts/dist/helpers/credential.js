@@ -1,34 +1,51 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.ROLE_IDS = exports.KIND_SLOTS = exports.EXCHANGE_IDS = exports.EXCHANGE_FEATURE = void 0;
+exports.STATIC_KINDS = exports.SIGN_FEATURE = exports.ROLE_IDS = exports.KIND_SLOTS = exports.EXCHANGE_KINDS = exports.EXCHANGE_IDS = exports.EXCHANGE_FEATURE = void 0;
 exports.applyBinding = applyBinding;
 exports.bindCredentials = bindCredentials;
-exports.everyScheme = everyScheme;
+exports.kindFeature = kindFeature;
+exports.legacyKind = legacyKind;
 exports.optionRead = optionRead;
 exports.primaryBasic = primaryBasic;
 exports.primaryBinding = primaryBinding;
 exports.refuseRequiredCredentials = refuseRequiredCredentials;
 exports.schemeKind = schemeKind;
+exports.setDrop = setDrop;
 exports.slotPaths = slotPaths;
 const utility_1 = require("../utility");
 // Each kind's slots, and the record a slot reads where the API declares one
-// scheme of the kind.
+// scheme of the kind. An exchange kind keeps the bearer token it read before it
+// had a kind of its own, and spends it before it buys one.
 const KIND_SLOTS = {
     apikey: [['key', 'apikey']],
     bearer: [['token', 'token']],
     basic: [['user', 'username'], ['pass', 'password']],
     hmac: [['id', 'key.id'], ['secret', 'key.secret']],
+    client: [['token', 'token'], ['id', 'client.id'], ['secret', 'client.secret'],
+        ['scope', 'client.scope']],
+    refresh: [['token', 'token'], ['refresh', 'refresh']],
 };
 exports.KIND_SLOTS = KIND_SLOTS;
-// Where a caller set a scheme's first and second slot in sdkgen 4.
+const STATIC_KINDS = ['apikey', 'bearer', 'basic', 'hmac'];
+exports.STATIC_KINDS = STATIC_KINDS;
+const EXCHANGE_KINDS = ['client', 'refresh'];
+exports.EXCHANGE_KINDS = EXCHANGE_KINDS;
+// Where a caller set a static kind's first and second slot in sdkgen 4.
 const SLOT_WAS = ['apikey', 'secret'];
-const ROLE_IDS = Object.values(KIND_SLOTS).flatMap((slots) => slots.map(([, id]) => id));
+const ROLE_IDS = STATIC_KINDS.flatMap((kind) => KIND_SLOTS[kind].map(([, id]) => id));
 exports.ROLE_IDS = ROLE_IDS;
 // The credentials the secrets feature's exchange reads.
 const EXCHANGE_IDS = ['client.id', 'client.secret', 'client.scope', 'refresh'];
 exports.EXCHANGE_IDS = EXCHANGE_IDS;
 const EXCHANGE_FEATURE = 'secrets';
 exports.EXCHANGE_FEATURE = EXCHANGE_FEATURE;
+const SIGN_FEATURE = 'hmac';
+exports.SIGN_FEATURE = SIGN_FEATURE;
+// The grant of a declared exchange, and the kind it gives an oauth2 scheme.
+const GRANT_KIND = {
+    client_credentials: 'client',
+    refresh_token: 'refresh',
+};
 const SLOT_DESC = {
     key: 'The API key the `{scheme}` security scheme sends.',
     token: 'The bearer token the `{scheme}` security scheme sends.',
@@ -36,6 +53,10 @@ const SLOT_DESC = {
     pass: 'The password the `{scheme}` security scheme sends with the user name.',
     id: 'The id of the key the `{scheme}` security scheme signs with.',
     secret: 'The secret the `{scheme}` security scheme signs with.',
+    'client.id': 'The client id the `{scheme}` security scheme exchanges for a token.',
+    'client.secret': 'The client secret the `{scheme}` security scheme exchanges for a token.',
+    'client.scope': 'The scope the `{scheme}` security scheme asks for in its exchange.',
+    'refresh.refresh': 'The refresh token the `{scheme}` security scheme exchanges for a token.',
 };
 const BEARER_TYPES = ['http', 'oauth2', 'openidconnect'];
 function isMap(v) {
@@ -63,9 +84,10 @@ function primaryIn(kit) {
     const declared = lower(kit?.info?.security?.in);
     return '' !== own ? own : '' !== declared ? declared : 'header';
 }
-// Basic joins user and password in the Authorization header, so a Basic
-// scheme placed anywhere else sends one credential, as a key.
-function schemeKind(s, basic) {
+// The static kind every scheme had before the exchange kinds. Basic joins user
+// and password in the Authorization header, so a Basic scheme placed anywhere
+// else sends one credential, as a key.
+function legacyKind(s, basic) {
     const type = lower(s?.type);
     if ('hmac' === type) {
         return 'hmac';
@@ -75,21 +97,41 @@ function schemeKind(s, basic) {
     }
     return BEARER_TYPES.includes(type) && !declaresBasic(s) ? 'bearer' : 'apikey';
 }
-// Every scheme the security alternatives name, the primary first, each once:
-// whether a kind is shared counts them all, sent or not.
-function everyScheme(info) {
-    const security = info?.security;
-    if (!isMap(security)) {
-        return [];
+// Only a declared grant gives an exchange kind; every other scheme keeps its
+// static kind and its option, a mutual TLS or Digest scheme included.
+function exchangeKind(s) {
+    return 'oauth2' === lower(s?.type) ? GRANT_KIND[lower(s?.exchange?.grant)] ?? 'static' : 'static';
+}
+function schemeKind(s, basic) {
+    const kind = exchangeKind(s);
+    return 'static' === kind ? legacyKind(s, basic) : kind;
+}
+// Why a set is not sent, or '': a name holding `+` whose set another shares
+// its name with, or a second exchange where the secrets feature holds one.
+function setDrop(names, scheme, sets = [names]) {
+    const joined = names.find((name) => name.includes('+'));
+    const key = joinedKey(names);
+    if (null != joined && 1 < sets.filter((other) => key === joinedKey(other)).length) {
+        return 'the name of its scheme `' + joined + '` holds `+`, which joins the names of a set, ' +
+            'so another set has its name';
     }
-    const sets = Array.isArray(security.alternatives) ? security.alternatives : [];
-    const seen = new Set();
-    return [{ ...security, primary: true }, ...sets.flat()].filter((s) => {
-        const name = text(s?.scheme);
-        const keep = isMap(s) && (true === s.primary || ('' !== name && !seen.has(name)));
-        seen.add(name);
-        return keep;
-    });
+    const exchanges = names.filter((name) => EXCHANGE_KINDS.includes(exchangeKind(scheme(name))));
+    if (1 < exchanges.length) {
+        return 'its schemes ' + exchanges.map((name) => '`' + name + '`').join(' and ') +
+            ' each exchange a credential for a token, and the secrets feature holds one exchange';
+    }
+    return '';
+}
+function joinedKey(names) {
+    return names.flatMap((name) => name.split('+')).sort().join('+');
+}
+// The feature a scheme needs: hmac signs, and secrets buys an exchange kind's token.
+function kindFeature(kind) {
+    return 'hmac' === kind ? SIGN_FEATURE : EXCHANGE_KINDS.includes(kind) ? EXCHANGE_FEATURE : '';
+}
+// The schemes counted for a slot: an exchange kind's token among the bearer ones.
+function slotFamily(kind, legacy, slotname) {
+    return EXCHANGE_KINDS.includes(kind) ? ('token' === slotname ? legacy : kind) : kind;
 }
 // A scheme's declared name as an option id: lower case, letters and digits.
 function wordName(name) {
@@ -102,8 +144,7 @@ function refuse(msg) {
 function isStringRecord(rec) {
     return '`$STRING`' === rec.type || (undefined === rec.type && 'string' === typeof rec.default);
 }
-// `main.kit.config.auth.bind`: under a declared scheme, each slot and the id
-// of the active string option it reads.
+// `main.kit.config.auth.bind`: each slot of a declared scheme and its option's id.
 function projectBind(kit, every, kinds, records) {
     const bind = kit?.config?.auth?.bind;
     if (undefined === bind || null === bind) {
@@ -119,7 +160,7 @@ function projectBind(kit, every, kinds, records) {
             refuse(at + ' names the security scheme `' + scheme + '`, which the API does not ' +
                 'declare: it declares ' + (0 === declared.length ? 'none' : declared.join(', ')) + '.');
         }
-        const slots = KIND_SLOTS[kinds.get(scheme)].map(([slot]) => slot);
+        const slots = (KIND_SLOTS[kinds.get(scheme)] ?? []).map(([slot]) => slot);
         if (!isMap(bind[scheme])) {
             refuse(at + '.' + scheme + ' is not a map of slots: its slots are ' + slots.join(', ') + '.');
         }
@@ -140,68 +181,82 @@ function projectBind(kit, every, kinds, records) {
     return bind;
 }
 // The records each listed scheme reads, by the default binding and the
-// project's own; a derived id another holds takes the next free number.
-function bindCredentials(kit, listed, records) {
+// project's own; a derived id another holds takes the next free number. Every
+// scheme a set names counts, sent or not, so a set sent later renames none.
+function bindCredentials(kit, listed, records, every = listed) {
     const basic = primaryBasic(kit) && 'header' === primaryIn(kit);
-    const every = everyScheme(kit?.info);
     const kinds = new Map(every.map((s) => [text(s.scheme), schemeKind(s, basic)]));
     const count = new Map();
-    for (const kind of kinds.values()) {
-        count.set(kind, (count.get(kind) ?? 0) + 1);
+    const counted = (family) => count.set(family, (count.get(family) ?? 0) + 1);
+    for (const s of every) {
+        const legacy = legacyKind(s, basic);
+        const kind = schemeKind(s, basic) || legacy;
+        new Set(KIND_SLOTS[kind].map(([slotname]) => slotFamily(kind, legacy, slotname)))
+            .forEach(counted);
     }
     const bind = projectBind(kit, every, kinds, records);
     const kind = listed.map((s) => schemeKind(s, basic));
+    const legacy = listed.map((s) => legacyKind(s, basic));
     const slot = listed.map(() => ({}));
     const assigned = new Set();
     const derive = [];
     listed.forEach((s, i) => {
         const name = text(s.scheme);
         const own = isMap(bind[name]) ? bind[name] : {};
-        const shared = 1 < (count.get(kind[i]) ?? 0);
-        const free = [];
-        KIND_SLOTS[kind[i]].forEach(([slotname, role], at) => {
+        const free = new Map();
+        KIND_SLOTS[kind[i]].forEach(([slotname, role]) => {
+            const family = slotFamily(kind[i], legacy[i], slotname);
             if ('string' === typeof own[slotname]) {
                 slot[i][slotname] = own[slotname];
             }
-            else if (!shared) {
+            else if (1 >= (count.get(family) ?? 0)) {
                 slot[i][slotname] = role;
             }
             else {
-                free.push([slotname, at]);
+                free.set(family, [...(free.get(family) ?? []), slotname]);
                 return;
             }
             assigned.add(slot[i][slotname]);
         });
-        if (0 < free.length) {
-            derive.push({ at: i, base: wordName(name), slots: free });
+        for (const [family, slots] of free) {
+            derive.push({ at: i, base: wordName(name), family, slots });
         }
     });
     // An id of any record but the kind's own is taken, and so is its first key.
+    // The static kinds derive first, so no exchange kind moves one of theirs.
     const taken = new Set(records.flatMap((rec) => [rec.name, rec.path.split('.')[0]]));
+    const heads = new Set();
     const renamed = [];
-    for (const { at, base, slots } of derive) {
-        const two = 1 < KIND_SLOTS[kind[at]].length;
+    const order = [...derive.filter((d) => STATIC_KINDS.includes(d.family)),
+        ...derive.filter((d) => !STATIC_KINDS.includes(d.family))];
+    for (const { at, base, family, slots } of order) {
+        const two = !STATIC_KINDS.includes(family) || 1 < KIND_SLOTS[family].length;
         const roles = KIND_SLOTS[kind[at]].map(([, role]) => role);
-        const ids = (b) => slots.map(([slotname]) => two ? b + '.' + slotname : b);
+        const late = !STATIC_KINDS.includes(family);
+        const ids = (b) => slots.map((slotname) => two ? b + '.' + slotname : b);
         const clash = (b) => '' === b || ids(b).some((id) => assigned.has(id) ||
+            (late && (heads.has(id) || assigned.has(id.split('.')[0]))) ||
             (!roles.includes(id) && (taken.has(id) || taken.has(id.split('.')[0]))));
         let chosen = base;
         for (let n = 2; clash(chosen); n++) {
-            chosen = ('' === base ? kind[at] : base) + n;
+            chosen = ('' === base ? family : base) + n;
         }
         if (chosen !== base) {
             renamed.push({ scheme: text(listed[at].scheme), from: '' === base ? '' : ids(base)[0],
                 to: ids(chosen)[0] });
         }
-        slots.forEach(([slotname]) => {
+        slots.forEach((slotname) => {
             const id = two ? chosen + '.' + slotname : chosen;
             slot[at][slotname] = id;
             assigned.add(id);
+            heads.add(id.split('.')[0]);
         });
     }
+    const ordered = slot.map((slots, i) => Object.fromEntries(KIND_SLOTS[kind[i]]
+        .map(([slotname]) => [slotname, slots[slotname]])));
     const implicit = 0 === listed.length && true === kit?.config?.auth?.active ?
         implicitKind(kit, basic) : '';
-    return { kind, slot, implicit, renamed };
+    return { kind, slot: ordered, legacy, implicit, renamed };
 }
 // With no scheme declared, the project's configuration is sent as the kind
 // whose shape it has: Basic, `Authorization: Bearer`, else a key.
@@ -210,9 +265,13 @@ function implicitKind(kit, basic) {
     return basic ? 'basic' : 'bearer' === lower(kit?.config?.auth?.prefix) &&
         'header' === primaryIn(kit) && ('' === name || 'authorization' === name) ? 'bearer' : 'apikey';
 }
-// The primary's kind and the records its slots read.
+// The primary's kind and the records its slots read, as a static kind.
 function primaryBinding(binding) {
-    return 0 < binding.kind.length ? { kind: binding.kind[0], slot: binding.slot[0] } :
+    return 0 < binding.kind.length ? {
+        kind: binding.legacy[0],
+        slot: Object.fromEntries(KIND_SLOTS[binding.legacy[0]]
+            .map(([slotname]) => [slotname, binding.slot[0][slotname]])),
+    } :
         '' === binding.implicit ? { kind: '', slot: {} } : {
             kind: binding.implicit,
             slot: Object.fromEntries(KIND_SLOTS[binding.implicit]),
@@ -225,16 +284,20 @@ function applyBinding(records, listed, binding, features, suppressed = false) {
     const byId = new Map(records.map((rec) => [rec.name, rec]));
     const added = [];
     binding.slot.forEach((slots, i) => {
-        KIND_SLOTS[binding.kind[i]].forEach(([slotname], at) => {
+        const kind = binding.kind[i];
+        KIND_SLOTS[kind].forEach(([slotname], at) => {
             const id = slots[slotname];
             if (byId.has(id)) {
                 return;
             }
+            const late = !STATIC_KINDS.includes(kind) && 'token' !== slotname;
+            const was = late ? undefined : SLOT_WAS[STATIC_KINDS.includes(kind) ? at : 0];
             const rec = {
                 name: id, active: true, path: id,
-                was: SLOT_WAS[at] === id ? [] : [SLOT_WAS[at]],
-                default: '', required: false, secret: true, group: 'credential',
-                desc: SLOT_DESC[slotname].replace('{scheme}', text(listed[i].scheme)),
+                was: null == was || was === id ? [] : [was],
+                default: '', required: false, secret: 'scope' !== slotname, group: 'credential',
+                desc: SLOT_DESC[late ? kind + '.' + slotname : slotname]
+                    .replace('{scheme}', text(listed[i].scheme)),
                 reason: '', target: [],
             };
             byId.set(id, rec);
@@ -258,8 +321,7 @@ function applyBinding(records, listed, binding, features, suppressed = false) {
     }
     return added;
 }
-// That the API declares no credential, that the SDK sends none, or the
-// options it is set with.
+// That the API declares no credential, the SDK sends none, or its options.
 function unusedReason(records, bound, declared, suppressed) {
     const paths = records.filter((rec) => rec.active && bound.has(rec.name))
         .map((rec) => rec.path).sort();

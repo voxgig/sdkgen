@@ -745,7 +745,16 @@ describe("pipeline", function()
   end)
 
 
+  -- A first set of several schemes places each where the API declares it, and
+  -- takes no auth.prefix.
+  local first_set = type(CONFIG.sets) == "table" and CONFIG.sets[1] or nil
+  local SEVERAL = type(first_set) == "table" and type(first_set.scheme) == "table" and #first_set.scheme > 1
+
   describe("prepareAuth", function()
+    if SEVERAL then
+      pending("the first set of this SDK sends several schemes, each placed where the API declares it")
+      return
+    end
 
     -- A cookie credential as prepare_auth writes it: `<scheme>=K` for the
     -- probe key, with no scheme prefix and nothing else in the bag.

@@ -804,83 +804,96 @@ sub auth_placed {
   return ($bag->{ $cred->{name} }, exists $bag->{ $cred->{name} } ? 1 : 0);
 }
 
-{
-  my $ctx = auth_ctx(with_credential('K', undef, 'auth' => { 'prefix' => '' }), undef);
-  my (undef, $err) = $utility->{prepare_auth}->($ctx);
-  is($err->{code}, 'auth_no_spec', 'prepare_auth guards a missing spec');
-}
+# A first set of several schemes places each where the API declares it, and
+# takes no auth.prefix.
+my $SEVERAL = do {
+  my $sets = $AUTH_CONFIG->{sets};
+  my $first = Voxgig::Struct::islist($sets) && Voxgig::Struct::ismap($sets->[0]) ? $sets->[0]{scheme} : undef;
+  Voxgig::Struct::islist($first) && 1 < @$first
+    ? 'the first set of this SDK sends several schemes, each placed where the API declares it' : '';
+};
 
-# Without this the cases below cannot fail for an SDK whose credential the
-# probe misses: every one of them takes the public-API path instead.
-{
-  is(defined auth_credential() ? 1 : 0, defined auth_any_credential() ? 1 : 0,
-    'prepare_auth probe finds the credential this SDK places');
-  ok(!$STATIC || defined auth_credential(),
-    'prepare_auth probe finds a credential where the first scheme is static and does not sign');
-}
-
-{
-  my $cred = auth_credential();
-  if (!defined $cred) {
-    # A public API places nothing, and that is the whole assertion.
-    my (undef, $has) = auth_placed(with_credential('K', undef, 'auth' => { 'prefix' => 'Bearer' }));
-    ok(!$has, 'prepare_auth places no credential for a public API');
-  }
-  elsif ('' ne $cred->{pair}) {
-    # A cookie credential is a `<scheme>=<key>` pair, and the scheme name
-    # leaves no room for the option's prefix.
-    ok(_is_cookie_pair($cred->{value}),
-      'prepare_auth places the credential as a cookie pair');
-  }
-  else {
-    ok('headers' eq $cred->{where} || 'query' eq $cred->{where},
-      'prepare_auth places the credential in headers or query');
-    # A header credential is prefix-joined; a query credential is the raw
-    # key, because a query parameter has nowhere to put a scheme name.
-    is($cred->{value}, 'query' eq $cred->{where} ? 'K' : 'Bearer ' . sent('K'),
-      'prepare_auth places the credential where this API puts it');
-  }
-}
-
-{
-  my ($value, $has) = auth_placed(with_credential('K', undef, 'auth' => { 'prefix' => '' }));
-  my $cred = auth_credential();
-  if (defined $cred) {
-    is($value, $cred->{pair} . sent('K'), 'prepare_auth a raw credential goes in as-is');
-  }
-  else {
-    ok(!$has, 'prepare_auth a raw credential places nothing for a public API');
-  }
-}
-
-{
-  my (undef, $has) = auth_placed(with_credential('', undef, 'auth' => { 'prefix' => 'Bearer' }), 'stale');
-  ok(!$has, 'prepare_auth an empty credential drops it');
-}
-
-{
-  my (undef, $has) = auth_placed(with_credential('K', undef, 'auth' => { 'active' => 0 }), 'stale');
-  ok(!$has, 'prepare_auth with auth switched off drops the credential');
-}
-
-{
-  my (undef, $has) = auth_placed({ 'auth' => { 'prefix' => 'Bearer' } }, 'stale');
-  ok(!$has, 'prepare_auth a missing credential option drops the credential');
-}
-
-# HTTP Basic joins the user with a password, which may be empty (RFC 7617):
-# Lob documents its key as the user with a blank password.
 SKIP: {
-  skip 'prepare_auth: the first scheme is not HTTP Basic', 4 unless $BASIC;
-  my $basic = { 'prefix' => 'Basic' };
-  is((auth_placed(with_credential('K', 'S', 'auth' => $basic)))[0], 'Basic ' . b64('K:S'),
-    'prepare_auth HTTP Basic joins the user and the password');
-  is((auth_placed(with_credential('K', undef, 'auth' => $basic)))[0], 'Basic ' . b64('K:'),
-    'prepare_auth HTTP Basic sends the user with no password');
-  is((auth_placed(with_credential('K', '', 'auth' => $basic)))[0], 'Basic ' . b64('K:'),
-    'prepare_auth HTTP Basic sends the user with an empty password');
-  my (undef, $has) = auth_placed(with_credential('', 'S', 'auth' => $basic), 'stale');
-  ok(!$has, 'prepare_auth HTTP Basic with no user drops the credential');
+  skip "prepare_auth: $SEVERAL", 1 if '' ne $SEVERAL;
+
+  {
+    my $ctx = auth_ctx(with_credential('K', undef, 'auth' => { 'prefix' => '' }), undef);
+    my (undef, $err) = $utility->{prepare_auth}->($ctx);
+    is($err->{code}, 'auth_no_spec', 'prepare_auth guards a missing spec');
+  }
+
+  # Without this the cases below cannot fail for an SDK whose credential the
+  # probe misses: every one of them takes the public-API path instead.
+  {
+    is(defined auth_credential() ? 1 : 0, defined auth_any_credential() ? 1 : 0,
+      'prepare_auth probe finds the credential this SDK places');
+    ok(!$STATIC || defined auth_credential(),
+      'prepare_auth probe finds a credential where the first scheme is static and does not sign');
+  }
+
+  {
+    my $cred = auth_credential();
+    if (!defined $cred) {
+      # A public API places nothing, and that is the whole assertion.
+      my (undef, $has) = auth_placed(with_credential('K', undef, 'auth' => { 'prefix' => 'Bearer' }));
+      ok(!$has, 'prepare_auth places no credential for a public API');
+    }
+    elsif ('' ne $cred->{pair}) {
+      # A cookie credential is a `<scheme>=<key>` pair, and the scheme name
+      # leaves no room for the option's prefix.
+      ok(_is_cookie_pair($cred->{value}),
+        'prepare_auth places the credential as a cookie pair');
+    }
+    else {
+      ok('headers' eq $cred->{where} || 'query' eq $cred->{where},
+        'prepare_auth places the credential in headers or query');
+      # A header credential is prefix-joined; a query credential is the raw
+      # key, because a query parameter has nowhere to put a scheme name.
+      is($cred->{value}, 'query' eq $cred->{where} ? 'K' : 'Bearer ' . sent('K'),
+        'prepare_auth places the credential where this API puts it');
+    }
+  }
+
+  {
+    my ($value, $has) = auth_placed(with_credential('K', undef, 'auth' => { 'prefix' => '' }));
+    my $cred = auth_credential();
+    if (defined $cred) {
+      is($value, $cred->{pair} . sent('K'), 'prepare_auth a raw credential goes in as-is');
+    }
+    else {
+      ok(!$has, 'prepare_auth a raw credential places nothing for a public API');
+    }
+  }
+
+  {
+    my (undef, $has) = auth_placed(with_credential('', undef, 'auth' => { 'prefix' => 'Bearer' }), 'stale');
+    ok(!$has, 'prepare_auth an empty credential drops it');
+  }
+
+  {
+    my (undef, $has) = auth_placed(with_credential('K', undef, 'auth' => { 'active' => 0 }), 'stale');
+    ok(!$has, 'prepare_auth with auth switched off drops the credential');
+  }
+
+  {
+    my (undef, $has) = auth_placed({ 'auth' => { 'prefix' => 'Bearer' } }, 'stale');
+    ok(!$has, 'prepare_auth a missing credential option drops the credential');
+  }
+
+  # HTTP Basic joins the user with a password, which may be empty (RFC 7617):
+  # Lob documents its key as the user with a blank password.
+  SKIP: {
+    skip 'prepare_auth: the first scheme is not HTTP Basic', 4 unless $BASIC;
+    my $basic = { 'prefix' => 'Basic' };
+    is((auth_placed(with_credential('K', 'S', 'auth' => $basic)))[0], 'Basic ' . b64('K:S'),
+      'prepare_auth HTTP Basic joins the user and the password');
+    is((auth_placed(with_credential('K', undef, 'auth' => $basic)))[0], 'Basic ' . b64('K:'),
+      'prepare_auth HTTP Basic sends the user with no password');
+    is((auth_placed(with_credential('K', '', 'auth' => $basic)))[0], 'Basic ' . b64('K:'),
+      'prepare_auth HTTP Basic sends the user with an empty password');
+    my (undef, $has) = auth_placed(with_credential('', 'S', 'auth' => $basic), 'stale');
+    ok(!$has, 'prepare_auth HTTP Basic with no user drops the credential');
+  }
 }
 
 

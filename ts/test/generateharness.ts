@@ -2572,7 +2572,7 @@ main: kit: entity: mfa_type: {
 
 function makeModel(
   targetNames: string[], name?: string, extra?: string, features?: string[],
-  targetDir = 'target', api = API_MODEL,
+  targetDir = 'target', api = API_MODEL, prepare?: (model: any) => void,
 ): any {
   const src = [
     '@"@voxgig/apidef/model/apidef.aontu"',
@@ -2593,6 +2593,7 @@ function makeModel(
     'fixture model did not compile: ' +
     errs.map((e: any) => `[${e.why}] ${e.msg}`).join(' | '))
 
+  prepare?.(model)
   bindTargets(model, STAGE)
   return applyFacts(model)
 }
@@ -2725,8 +2726,9 @@ type AuthShape = {
   call: { path: string, method: string, params?: Record<string, string> }
   // Where the definition places its credential, which the call must not carry.
   absent: { query?: string, header?: string }
-  // What construction is refused without, in a project requiring the credential.
+  // What a project requiring the credential is refused without, or the words naming each set.
   needs: string[]
+  either?: string
 }
 
 const AUTH_SHAPES: AuthShape[] = [
@@ -2744,6 +2746,7 @@ const AUTH_SHAPES: AuthShape[] = [
     file: 'mixed.ip-intelligence.json', slug: 'ip-intelligence',
     call: { path: '/api/{ip}', method: 'GET', params: { ip: '8.8.8.8' } },
     absent: { header: 'x-api-key' }, needs: ['apikeyauth'],
+    either: 'set `apikeyauth`, or `apikeyquery`, or',
   },
   {
     file: 'all-required.hq-live-sports.json', slug: 'hq-live-sports',

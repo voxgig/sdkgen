@@ -8,6 +8,7 @@ const SWIFT_SDK_TYPES = new Set<string>([
   'Context', 'Control', 'Entity', 'Operation', 'ParamDef', 'Point', 'Response',
   'Result', 'SdkConfig', 'SdkSchema', 'Spec', 'Utility',
   'OptionDerived', 'OptionEarlier', 'OptionEntry', 'OptionSlot',
+  'AuthName', 'AuthPlacement',
   'CondenseView', 'Injection', 'Injector', 'JSON', 'JSONParseError', 'Modify',
   'OrderedDictionary', 'Sentinel', 'StructError', 'Value', 'VList', 'VMap',
   'WalkApply',

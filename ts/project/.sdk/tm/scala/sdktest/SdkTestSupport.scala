@@ -137,9 +137,9 @@ object SdkTestSupport {
   // Options this SDK hands back, where the generator sets them.
   def atHome(opts: JMap[String, Object]): JMap[String, Object] = moved(opts, TO_HOME)
 
-  // The option ids the first scheme binds, a key or user slot before a secret.
+  // The option ids the first set binds, a key or user slot before a secret.
   private val SLOTS = List("key", "token", "user", "id", "pass", "secret")
-  private lazy val BOUND: List[String] = slotIds(schemes().headOption.orNull)
+  private lazy val BOUND: List[String] = sets().headOption.map(setIds).getOrElse(slotIds(schemes().headOption.orNull))
 
   private lazy val ENTRIES: List[(String, OptionEntry)] = OptionUtility.OPTION.asScala.toList
 
@@ -180,8 +180,8 @@ object SdkTestSupport {
 
   def homeOf(path: String): String = renamed(path, TO_HOME)
 
-  // The options that give a scheme, the first by default, a credential, at
-  // their ids: its first slot takes value, its second second.
+  // The options that give a scheme, the first set's by default, a credential,
+  // at their ids: its first slot takes value, its second second.
   def credential(value: Object, second: Object = null, scheme: JMap[String, Object] = null): JMap[String, Object] = {
     val opts = new LinkedHashMap[String, Object]()
     (if (scheme == null) BOUND else slotIds(scheme)).zipWithIndex.foreach { case (id, i) =>
@@ -449,6 +449,15 @@ object SdkTestSupport {
     case _ => Nil
   }
 
+  def schemeNamed(name: Object): JMap[String, Object] =
+    if (name == null) null else schemes().find(s => name == s.get("name")).orNull
+
+  // The sets of schemes a client chooses between.
+  def sets(): List[JMap[String, Object]] = Config.sharedConfig().get("sets") match {
+    case l: JList[_] => l.toArray.toList.collect { case m: JMap[_, _] => m.asInstanceOf[JMap[String, Object]] }
+    case _ => Nil
+  }
+
   // A scheme's options by slot, the credential's slot first.
   def slotIds(scheme: JMap[String, Object]): List[String] =
     (if (scheme == null) null else Helpers.toMapAny(scheme.get("slot"))) match {
@@ -456,22 +465,42 @@ object SdkTestSupport {
       case slots => slots.asScala.toList.sortBy(slot => SLOTS.indexOf(slot._1)).map(slot => String.valueOf(slot._2))
     }
 
-  // The scheme a client of these options (at their paths) uses.
-  def schemeOf(opts: JMap[String, Object] = null): JMap[String, Object] = {
+  // A set's options, scheme by scheme; of a scheme that buys its token, the token.
+  def setIds(set: JMap[String, Object]): List[String] =
+    OptionUtility.setSchemes(set).flatMap { scheme =>
+      if ("client" == scheme.get("kind") || "refresh" == scheme.get("kind"))
+        (if (Helpers.toMapAny(scheme.get("slot")) == null) null else Helpers.toMapAny(scheme.get("slot")).get("token")) match {
+          case id: String => List(id)
+          case _ => Nil
+        }
+      else slotIds(scheme)
+    }.filter(_.nonEmpty).distinct
+
+  // The set a client of these options (at their paths) uses, and the scheme of
+  // a set of one. A set is chosen by the values its schemes' slots hold too.
+  def setOf(opts: JMap[String, Object] = null): JMap[String, Object] = {
     val scope = new LinkedHashMap[String, Object]()
-    for (id <- List("auth.active", "auth.scheme", "server.name", "base")) {
+    val slots = sets().flatMap(OptionUtility.setSchemes).flatMap(s => Helpers.toMapAny(s.get("slot")) match {
+      case null => Nil
+      case slot => slot.values.toArray.toList.collect { case id: String => id }
+    })
+    for (id <- (List("auth.active", "auth.scheme", "server.name", "base") ++ slots).distinct) {
       val v = OptionUtility.walk(opts, pathOf(id))
       if (v != null) place(scope, pathOf(id), v)
     }
     val name = OptionUtility.walk(ProjectNameSDK.testSDK(null, scope).options(), pathOf("auth.scheme"))
-    if (name == null) null else schemes().find(s => name == s.get("name")).orNull
+    if (name == null) null else sets().find(s => name == s.get("name")).orNull
   }
 
+  def schemeOf(opts: JMap[String, Object] = null): JMap[String, Object] =
+    OptionUtility.setSchemes(setOf(opts)) match {
+      case List(one) => schemeNamed(one.get("name"))
+      case _ => null
+    }
+
   // Whether a client of these options would sign.
-  def signs(opts: JMap[String, Object]): Boolean = {
-    val scheme = schemeOf(opts)
-    scheme != null && "hmac" == scheme.get("kind")
-  }
+  def signs(opts: JMap[String, Object]): Boolean =
+    OptionUtility.setSchemes(setOf(opts)).exists(s => "hmac" == s.get("kind"))
 
   // The kinds of scheme that place a credential, and those that send it as given.
   val PLACING: List[String] = List("apikey", "bearer", "basic")
@@ -484,28 +513,38 @@ object SdkTestSupport {
   val UNRAW: String = "this SDK declares no scheme sending a key as given where its primary" +
     " places one"
 
-  // A test of where the credential goes needs a scheme of one of `kinds`.
-  // Options whose client would use another are pinned to the first declared
-  // scheme of those kinds placing it where the primary does, each credential
-  // moved to the option of the same slot there; null where there is none.
+  // A test of where the credential goes needs a scheme of one of `kinds`,
+  // sent alone. Options whose client would use another set, or that hold a
+  // credential only for a scheme of those kinds the client does not choose,
+  // are pinned to the first declared scheme of those kinds placing it where
+  // the primary does, each credential moved to the option of the same slot
+  // there; null where there is none.
   def keyed(opts: JMap[String, Object], kinds: List[String] = PLACING): JMap[String, Object] = {
     val out = copy(if (opts == null) new LinkedHashMap[String, Object]() else opts).asInstanceOf[JMap[String, Object]]
+    val set = setOf(out)
+    if (set == null) return out
     val chosen = schemeOf(out)
-    if (chosen == null || kinds.contains(chosen.get("kind"))) return out
+    def holds(id: String): Boolean = OptionUtility.walk(out, OptionUtility.path(id)) != null
+    val own = if (chosen == null) setIds(set) else slotIds(chosen)
+    val held = if (own.exists(holds)) None else sets().flatMap(OptionUtility.setSchemes)
+      .find(s => kinds.contains(s.get("kind")) && slotIds(s).exists(holds))
+    if (chosen != null && kinds.contains(chosen.get("kind")) && held.isEmpty) return out
+    val alone = sets().map(OptionUtility.setSchemes).collect { case List(one) => one.get("name") }
     val all = schemes()
     def where(scheme: JMap[String, Object]): Object =
       (if (scheme == null) null else Helpers.toMapAny(scheme.get("auth"))) match {
         case null => "header"
         case auth => Option(auth.get("in")).getOrElse("header")
       }
-    all.find(s => kinds.contains(s.get("kind")) && where(s) == where(all.headOption.orNull)) match {
+    all.find(s => alone.contains(s.get("name")) && kinds.contains(s.get("kind")) &&
+        where(s) == where(all.headOption.orNull)) match {
       case None => null
       case Some(scheme) =>
         val to = slotIds(scheme)
-        val values = slotIds(chosen).map(id => take(out, OptionUtility.OPTION.get(id).path.split("\\.", -1)))
+        val values = held.map(slotIds).getOrElse(own).map(id => take(out, OptionUtility.path(id).split("\\.", -1)))
         place(out, pathOf("auth.scheme"), scheme.get("name"))
         values.zipWithIndex.foreach { case (v, i) =>
-          if ((v ne ABSENT) && i < to.size) place(out, OptionUtility.OPTION.get(to(i)).path, v)
+          if ((v ne ABSENT) && i < to.size) place(out, OptionUtility.path(to(i)), v)
         }
         out
     }

@@ -275,9 +275,15 @@ static voxgig_value* named(const char* name, voxgig_value* opts) {
   return opts;
 }
 
-// The client signing with the format given in place of its API's.
+// The client signing with the format given in place of its API's: the
+// format of the hmac scheme of the set it chose, which the client holds.
 static void signing_as(ProjectNameSDK* sdk, voxgig_value* format) {
-  voxgig_value* held = getp(option_value(sdk->rootctx, DERIVED.scheme), "hmac");
+  voxgig_value* schemes = getp(option_value(sdk->rootctx, DERIVED.set), "scheme");
+  voxgig_list* sl = v_is_list(schemes) ? voxgig_as_list(schemes) : NULL;
+  voxgig_value* held = NULL;
+  for (size_t i = 0; NULL == held && NULL != sl && i < sl->len; i++) {
+    if (v_str_eq(getp(sl->items[i], "kind"), "hmac")) held = getp(sl->items[i], "hmac");
+  }
   voxgig_map* fm = voxgig_as_map(format);
   for (size_t i = 0; i < fm->len; i++) setp(held, fm->entries[i].key, fm->entries[i].value);
 }
@@ -850,7 +856,26 @@ static void t_test_client_unsigned(void) {
   CHECK_INT_EQ(r, 0, "unsigned: refused none");
 }
 
+// Whether the project requires the credential of the set the hmac scheme
+// is sent alone in.
+static bool required(void) {
+  voxgig_value* sets = getp(shared_config(), "sets");
+  voxgig_list* all = v_is_list(sets) ? voxgig_as_list(sets) : NULL;
+  for (size_t i = 0; NULL != all && i < all->len; i++) {
+    voxgig_value* held = getp(all->items[i], "scheme");
+    voxgig_list* hl = v_is_list(held) ? voxgig_as_list(held) : NULL;
+    if (NULL == hl || 1 != hl->len || !v_str_eq(getp(hl->items[0], "name"), get_str(scheme(), "name"))) {
+      continue;
+    }
+    voxgig_value* ids = getp(all->items[i], "credential");
+    return v_is_list(ids) && 0 < voxgig_as_list(ids)->len;
+  }
+  return false;
+}
+
 // Switched off by name: an empty map keeps a model default that turns it on.
+// Refused at construction only where the project requires the credential;
+// elsewhere the client is built and the server's 401 names the feature.
 static void t_live_without_feature_refused(void) {
   if (skipped(no_scheme())) return;
   Over o = over();
@@ -858,10 +883,41 @@ static void t_live_without_feature_refused(void) {
   o.feature = cmap(1, "hmac", cmap(1, "active", v_bool(false)));
   Wire w;
   PNError* err = NULL;
+  if (required()) {
+    ProjectNameSDK* sdk = client(o, &w, &err);
+    CHECK(NULL == sdk && NULL != err, "inactive: refused at construction");
+    CHECK(NULL != err && NULL != strstr(err->msg, "signs every request"),
+      NULL != err ? err->msg : "(no error)");
+    return;
+  }
+  o.statuses[0] = 401;
   ProjectNameSDK* sdk = client(o, &w, &err);
-  CHECK(NULL == sdk && NULL != err, "inactive: refused at construction");
-  CHECK(NULL != err && NULL != strstr(err->msg, "signs every request"),
-    NULL != err ? err->msg : "(no error)");
+  CHECK(NULL != sdk, NULL != err ? err->msg : "inactive: no client");
+  if (NULL == sdk) return;
+  CtxSpec cs;
+  memset(&cs, 0, sizeof(cs));
+  cs.opname = "list";
+  cs.point = cmap(5,
+    "parts", v_list(),
+    "args", cmap(1, "params", v_list()),
+    "params", v_list(),
+    "alias", v_map(),
+    "transform", v_map());
+  Context* ctx = make_context_util(cs, sdk_get_root_ctx(sdk));
+  if (NULL == make_spec_util(ctx, &err) || NULL == make_request_util(ctx, &err) ||
+      NULL == make_response_util(ctx, &err)) {
+    CHECK(false, NULL == err ? "inactive: a step failed" : err->msg);
+    return;
+  }
+  CHECK_INT_EQ(nsent(&w), 1, "inactive: one request sent");
+  CHECK(NULL == sent_header(&w, 0, header()), "inactive: the request went unsigned");
+  PNError* said = NULL == ctx->result ? NULL : ctx->result->err;
+  CHECK(NULL != said && 401 == ctx->result->status, "inactive: the request answered 401");
+  const char* ending = ": the hmac feature is not active";
+  size_t n = NULL == said || NULL == said->msg ? 0 : strlen(said->msg);
+  bool named = strlen(ending) <= n && 0 == strcmp(said->msg + n - strlen(ending), ending);
+  CHECK(named, NULL == said || NULL == said->msg ? "inactive: no message" : said->msg);
+  if (named) printf("hmac: a client without the feature constructed and its 401 named the feature\n");
 }
 
 static void t_nothing_reaches_a_diagnostic(void) {

@@ -1679,17 +1679,16 @@
         (oset! result :ok false)
         true))))
 
-;; WHERE THE CREDENTIAL GOES IS A FACT ABOUT THE API, so HEADER-AUTH and
-;; u-prepare-auth are GENERATED into src/sdk/prepare_auth.clj rather than
-;; written here.
+;; WHERE THE CREDENTIAL GOES IS A FACT ABOUT THE API, so u-prepare-auth is
+;; GENERATED into src/sdk/prepare_auth.clj rather than written here.
 ;;
 ;; apidef resolves the security scheme's `in` and `name` into
 ;; main.kit.info.security - joplin's says `in: "query", name: "token"` - and
 ;; this file used to hardcode an `authorization` HEADER, so an
 ;; apiKey-in-query API got a header it does not read and never got the query
-;; parameter it does. Header, query and cookie need three different bodies
-;; and a hand-written file has to pick one, so cmp/clojure/PrepareAuth_
-;; clojure.ts emits the branch the API actually uses and nothing else.
+;; parameter it does. cmp/clojure/PrepareAuth_clojure.ts emits the code for
+;; each placement the API's schemes use, header, query or cookie, and nothing
+;; else.
 ;;
 ;; `load`, NOT `require`: the generated file opens with `(in-ns 'sdk.core)`
 ;; and is read INTO THIS NAMESPACE, right here, where the defn used to be.
@@ -1697,8 +1696,7 @@
 ;; while base-utility-map below needs its u-prepare-auth -
 ;; a load cycle, which Clojure refuses. This is the idiom clojure.core itself
 ;; uses to split across files, every helper above is already in scope, and
-;; both `:prepare-auth u-prepare-auth` below and `core/HEADER-AUTH` (read by
-;; feature/secrets) go on resolving exactly as before.
+;; `:prepare-auth u-prepare-auth` below goes on resolving exactly as before.
 (load "prepare_auth")
 
 ;; Whether the call or its entity holds a select.exist key of a point: one of
@@ -2201,8 +2199,9 @@
                     [resp nil]))))))))
 
 ;; A 401 or 403 to a request the auth step marked as sent without a
-;; credential names the options the scheme takes that the client has not set,
-;; or says auth is switched off. No mark, no hint.
+;; credential names the options the set takes that the client has not set,
+;; then the feature it needs that is off, or says auth is switched off. No
+;; mark, no hint.
 (defn- credential-hint [ctx status]
   (let [mark (when (some-> (ctx-out ctx) deref) (out-get ctx "credential"))
         needs (vs/getprop mark "needs")
@@ -2213,9 +2212,16 @@
       (or (not (and (number? status) (or (== 401 status) (== 403 status))))
           (not= false (vs/getprop mark "sent")) (empty? needs)) ""
       (= true (vs/getprop mark "off")) ": auth is switched off for this client"
-      (empty? unset) ""
-      :else (str ": the " (str/join " and " unset)
-                 (if (< 1 (count unset)) " options are" " option is") " not set"))))
+      :else
+      (let [n (count unset)
+            named (if (< 2 n)
+                    (str (str/join ", " (butlast unset)) " and " (last unset))
+                    (str/join " and " unset))
+            feature (vs/getprop mark "feature")
+            missing (cond-> []
+                      (pos? n) (conj (str "the " named (if (< 1 n) " options are" " option is") " not set"))
+                      (string? feature) (conj (str "the " feature " feature is not active")))]
+        (if (empty? missing) "" (str ": " (str/join (if (< 1 n) ", and " " and ") missing)))))))
 
 (defn u-result-basic
   "Copies the status and error of the response onto the result. ctx: the

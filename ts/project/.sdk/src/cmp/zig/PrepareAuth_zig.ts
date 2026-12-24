@@ -19,14 +19,11 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
 
   const active = !authFact.suppressed
   const where = authFact.in
-  const name = authFact.name
-  const prefix = authFact.prefix
-  const schemes = fact(model.main[KIT], 'schemes')
-  const basic = 'basic' === authFact.kind || schemes.some((s: any) => 'basic' === s.kind)
-  const signed = schemes.some((s: any) => 'hmac' === s.kind)
+  const basic = (authFact.basic && 'header' === authFact.in) ||
+    fact(model.main[KIT], 'schemes').some((s: any) => 'basic' === s.kind && 'header' === s.in)
 
   File({ name: 'prepare_auth.' + target.ext }, () => {
-    Content(render({ active, where, name, prefix, basic, signed }))
+    Content(render({ active, where, basic }))
   })
 })
 
@@ -34,19 +31,18 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
 type AuthSpec = {
   active: boolean
   where: string
-  name: string
-  prefix: string
   basic: boolean
-  signed: boolean
 }
 
 
 const HEAD = `// prepare_auth — GENERATED from the model (src/cmp/zig/PrepareAuth_zig.ts),
-// not copied from tm/zig, because WHERE THE CREDENTIAL GOES IS A FACT ABOUT
-// THIS API. apidef resolves the security scheme's \`in\` and \`name\` into
-// main.kit.info.security; a template can hold only one answer, and the one it
-// held was an \`authorization\` header, so an apiKey-in-query API was sent a
-// header it does not read and never sent the query parameter it does.
+// not copied from tm/zig, because an SDK whose authentication the project
+// switched off sends no credential and carries none of the placing code.
+//
+// Each scheme of the client's set is placed as its own entry says: a header,
+// the query or the cookie, under its declared name. A set of one scheme takes
+// the client's auth.name and auth.prefix options, beneath which make_options
+// sets the scheme's own.
 //
 // This function used to live in core/utility.zig. It is re-exported from
 // there (\`pub const prepare_auth_util = @import("prepare_auth.zig")...\`), so
@@ -56,12 +52,7 @@ const HEAD = `// prepare_auth — GENERATED from the model (src/cmp/zig/PrepareA
 
 
 function render(spec: AuthSpec): string {
-  if (!spec.active) return renderInactive()
-
-  if ('query' === spec.where) return renderQuery(spec)
-  if ('cookie' === spec.where) return renderCookie(spec)
-
-  return renderHeader(spec)
+  return spec.active ? renderActive(spec) : renderInactive()
 }
 
 
@@ -87,319 +78,10 @@ pub fn prepare_auth_util(ctx: *Context) E!*Spec {
 }
 
 
-function renderHeader(spec: AuthSpec): string {
-  const withBasic = spec.basic
-
-  return HEAD + imports({ fmt: true }) +
-    facts(spec.where, withBasic, true) + `
-const CRED_NAME = ${zigstr(credLiteral(spec.where, spec.name))};
-` + authName(true) + markHelper(true) + (withBasic ? basicHelpers() : '') + `
-// A call passing the credential header as an argument its operation
-// declares sends that value, under the declared or the run-time name.
-// A redirect to another origin drops what the registry knows.
-fn own_header(ctx: *Context, declared: []const u8) bool {
-    const defs: Value = h.getpath(&.{ "args", "header" }, ctx.point);
-    if (defs != .array) return false;
-    var own = false;
-    for (defs.array.data.items) |ad| {
-        const name = h.getp(ad, "name");
-        if (name != .string or name.string.len == 0) continue;
-        const orig = h.getp(ad, "orig");
-        const wire: []const u8 = if (orig == .string and orig.string.len != 0) orig.string else name.string;
-        var val = h.getp(ctx.reqmatch, name.string);
-        if (h.is_noval(val)) val = h.getp(ctx.reqdata, name.string);
-        if (h.is_noval(val)) continue;
-        if (!std.ascii.eqlIgnoreCase(wire, CRED_NAME) and !std.ascii.eqlIgnoreCase(wire, declared)) continue;
-        ctx.util().clean_add(ctx, h.stringify(val));
-        own = true;
-    }
-    // A call's own header of that name is the caller's credential too.
-    const call = ctx.ctrl.headers;
-    if (call == .object) {
-        var it = call.object.iterator();
-        while (it.next()) |kv| {
-            if (h.is_noval(kv.value_ptr.*)) continue;
-            const key = kv.key_ptr.*;
-            if (!std.ascii.eqlIgnoreCase(key, CRED_NAME) and !std.ascii.eqlIgnoreCase(key, declared)) continue;
-            ctx.util().clean_add(ctx, h.stringify(kv.value_ptr.*));
-            own = true;
-        }
-    }
-    return own;
-}
-
-pub fn prepare_auth_util(ctx: *Context) E!*Spec {
-    const spec = ctx.spec orelse return ctx.fail("auth_no_spec", "Expected context spec property to be defined.");
-
-    const headers = spec.headers;
-    if (own_header(ctx, auth_name(ctx))) {
-        credential_mark(ctx, true);
-        return spec;
-    }
-
-    if (auth_off(ctx)) {
-        h.del_prop(headers, h.vstr(CRED_NAME));
-        credential_mark(ctx, false);
-        return spec;
-    }
-
-    const scheme = option.scheme(ctx);
-    const kind = h.get_str(scheme, "kind") orelse "";
-` + signedBlock(spec.signed, 'h.del_prop(headers, h.vstr(CRED_NAME));') + `
-    const name = auth_name(ctx);
-
-    // A credential left under the declared name would travel beside the renamed one.
-    if (!std.mem.eql(u8, name, CRED_NAME)) {
-        h.del_prop(headers, h.vstr(CRED_NAME));
-    }
-` + (withBasic ? basicBlock() : '') + `
-    const value = credential(ctx, scheme, token_slot(kind));
-    const skip = value.len == 0;
-
-    if (skip) {
-        h.del_prop(headers, h.vstr(name));
-    } else {
-        const auth_prefix: []const u8 = switch (option.held(ctx, option.entry("auth.prefix"))) {
-            .string => |s| s,
-            else => "",
-        };
-        // A raw credential (empty prefix, e.g. an apiKey scheme) must go in
-        // as-is; only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
-        if (auth_prefix.len == 0) {
-            h.setp(headers, name, h.vstr(value));
-        } else {
-            h.setp(headers, name, h.vstr(fmt("{s} {s}", .{ auth_prefix, value })));
-        }
-    }
-
-    credential_mark(ctx, !skip);
-    return spec;
-}
-`
-}
-
-
-function renderQuery(spec: AuthSpec): string {
-  return HEAD + imports({ fmt: false }) +
-    facts(spec.where, false, true) + `
-const CRED_NAME = ${zigstr(credLiteral(spec.where, spec.name))};
-` + authName(false) + markHelper(false) + `
-pub fn prepare_auth_util(ctx: *Context) E!*Spec {
-    const spec = ctx.spec orelse return ctx.fail("auth_no_spec", "Expected context spec property to be defined.");
-
-    const query = spec.query;
-
-    if (auth_off(ctx)) {
-        h.del_prop(query, h.vstr(CRED_NAME));
-        credential_mark(ctx, false);
-        return spec;
-    }
-
-    const scheme = option.scheme(ctx);
-    const kind = h.get_str(scheme, "kind") orelse "";
-` + signedBlock(spec.signed, 'h.del_prop(query, h.vstr(CRED_NAME));') + `
-    const name = auth_name(ctx);
-
-    // A credential left under the declared name would travel beside the renamed one.
-    if (!std.mem.eql(u8, name, CRED_NAME)) {
-        h.del_prop(query, h.vstr(CRED_NAME));
-    }
-
-    const value = credential(ctx, scheme, token_slot(kind));
-    const skip = value.len == 0;
-
-    if (skip) {
-        h.del_prop(query, h.vstr(name));
-    } else {
-        // NO PREFIX IN A QUERY STRING. \`?${spec.name}=Bearer%20abc\` is not a
-        // thing any API reads: the prefix is a header convention, so it is
-        // dropped here deliberately rather than silently concatenated. Nor is
-        // there an HTTP Basic branch - \`Authorization: Basic base64(u:p)\`
-        // cannot be a query parameter.
-        h.setp(query, name, h.vstr(value));
-    }
-
-    credential_mark(ctx, !skip);
-    return spec;
-}
-`
-}
-
-
-// COOKIE — a cookie IS a header, so the credential rides the header bag; but
-// the `cookie` header is SHARED with whatever cookies the caller set, so the
-// pair is spliced in and out rather than assigned over. Splicing is also what
-// makes this idempotent: a retried request cannot carry the credential twice.
-function renderCookie(spec: AuthSpec): string {
-  return HEAD + imports({ fmt: true }) +
-    facts(spec.where, false, true) + `
-const COOKIE_HEADER = "cookie";
-const CRED_NAME = ${zigstr(credLiteral(spec.where, spec.name))};
-` + authName(false) + markHelper(false) + `
-// The cookie header minus the named pair, every other cookie left alone.
-fn cookies_without_cred(headers: Value, name: []const u8) []const u8 {
-    const existing: []const u8 = switch (h.getp(headers, COOKIE_HEADER)) {
-        .string => |s| s,
-        else => "",
-    };
-    if (existing.len == 0) return "";
-
-    return std.mem.join(h.A(), "; ", h.cookie_keep(existing, &[_][]const u8{name})) catch "";
-}
-
-// Set (a value) or remove (null) the named pair, leaving every other cookie in place.
-fn apply_cookie(headers: Value, name: []const u8, value: ?[]const u8) void {
-    const rest = cookies_without_cred(headers, name);
-
-    if (value) |v| {
-        // NO PREFIX IN A COOKIE either - a cookie carries a bare \`name=value\`
-        // pair, not a header's scheme-prefixed credential.
-        const pair = fmt("{s}={s}", .{ name, v });
-        h.setp(headers, COOKIE_HEADER, h.vstr(if (rest.len == 0) pair else fmt("{s}; {s}", .{ rest, pair })));
-        return;
-    }
-
-    if (rest.len == 0) {
-        h.del_prop(headers, h.vstr(COOKIE_HEADER));
-    } else {
-        h.setp(headers, COOKIE_HEADER, h.vstr(rest));
-    }
-}
-
-pub fn prepare_auth_util(ctx: *Context) E!*Spec {
-    const spec = ctx.spec orelse return ctx.fail("auth_no_spec", "Expected context spec property to be defined.");
-
-    const headers = spec.headers;
-
-    if (auth_off(ctx)) {
-        apply_cookie(headers, CRED_NAME, null);
-        credential_mark(ctx, false);
-        return spec;
-    }
-
-    const scheme = option.scheme(ctx);
-    const kind = h.get_str(scheme, "kind") orelse "";
-` + signedBlock(spec.signed, 'apply_cookie(headers, CRED_NAME, null);') + `
-    const name = auth_name(ctx);
-
-    // A credential left under the declared name would travel beside the renamed one.
-    if (!std.mem.eql(u8, name, CRED_NAME)) {
-        apply_cookie(headers, CRED_NAME, null);
-    }
-
-    const value = credential(ctx, scheme, token_slot(kind));
-    const skip = value.len == 0;
-
-    if (skip) {
-        apply_cookie(headers, name, null);
-    } else {
-        apply_cookie(headers, name, value);
-    }
-
-    credential_mark(ctx, !skip);
-    return spec;
-}
-`
-}
-
-
-// A signing scheme's credential is the signature the hmac feature writes on
-// each attempt, so nothing is placed here.
-function signedBlock(signed: boolean, clear: string): string {
-  return !signed ? '' : `
-    if (std.mem.eql(u8, kind, "hmac")) {
-        ${clear}
-        return spec;
-    }
-`
-}
-
-
-function markHelper(header: boolean): string {
-  return (!header ? '' : `
-// A header the caller set under the scheme's name in another case is not
-// cleared, and goes out.
-fn own_spelled(ctx: *Context, headers: Value) bool {
-    if (headers != .object) return false;
-    const declared = auth_name(ctx);
-    var it = headers.object.iterator();
-    while (it.next()) |e| {
-        const key = e.key_ptr.*;
-        if (std.ascii.eqlIgnoreCase(key, CRED_NAME) or std.ascii.eqlIgnoreCase(key, declared)) return true;
-    }
-    return false;
-}
-`) + `
-// Whether a credential went onto this request under the scheme's name, kept on
-// the call's context for the error a 401 or 403 becomes. None where the secrets
-// or station feature places the credential, later and perhaps on another thread.
-fn credential_mark(ctx: *Context, sent: bool) void {
-    if (option.secrets_active(ctx)) return;
-` + (!header ? '' : `    if (!sent) {
-        if (ctx.spec) |spec| {
-            if (own_spelled(ctx, spec.headers)) return;
-        }
-    }
-`) + `    if (sent) {
-        ctx.out_set("credential", .{ .val = h.jo(&.{.{ "sent", h.vbool(true) }}) });
-        return;
-    }
-    var needs = h.getp(option.held(ctx, &option.DERIVED.scheme), "needs");
-    if (needs != .array) needs = h.getp(ctx.config, "needs");
-    const unset = h.olist();
-    if (needs == .array) {
-        for (needs.array.data.items) |need| {
-            const value = if (need == .string) option.option_at(ctx, need.string) else h.vnull();
-            if (value != .string or value.string.len == 0) unset.array.append(need) catch {};
-        }
-    }
-    ctx.out_set("credential", .{ .val = h.jo(&.{
-        .{ "sent", h.vbool(false) },
-        .{ "off", h.vbool(auth_off(ctx)) },
-        .{ "needs", if (needs == .array) h.clone(needs) else h.olist() },
-        .{ "unset", unset },
-    }) });
-}
-`
-}
-
-
-// The `auth.name` option replaces the declared name, lower-cased for a header;
-// beside it, the credential is read through the slots of the scheme it sends.
-function authName(header: boolean): string {
-  return `
-fn auth_off(ctx: *Context) bool {
-    const active = option.held(ctx, option.entry("auth.active"));
-    return active == .bool and !active.bool;
-}
-
-// The option a scheme's slot binds, where it is a string; empty otherwise.
-fn credential(ctx: *Context, scheme: Value, slot: []const u8) []const u8 {
-    const id = option.slot_id(scheme, slot) orelse return "";
-    return switch (option.held(ctx, option.entry(id))) {
-        .string => |s| s,
-        else => "",
-    };
-}
-
-// The slot of a scheme that sends one token.
-fn token_slot(kind: []const u8) []const u8 {
-    return if (std.mem.eql(u8, kind, "bearer")) "token" else "key";
-}
-
-// The client's auth.name option, when set, replaces the name the API declares.
-fn auth_name(ctx: *Context) []const u8 {
-    return switch (option.held(ctx, option.entry("auth.name"))) {
-        .string => |s| if (s.len == 0) CRED_NAME else ${header ? 'std.ascii.allocLowerString(h.A(), s) catch CRED_NAME' : 's'},
-        else => CRED_NAME,
-    };
-}
-`
-}
-
-
-function imports(need: { fmt: boolean }): string {
-  return `
+// The secrets feature resolves at the transport, after this step, and places
+// what it resolved there, so a credential here is the option's alone.
+function renderActive(spec: AuthSpec): string {
+  return HEAD + `
 const std = @import("std");
 const h = @import("helpers.zig");
 const ctxmod = @import("context.zig");
@@ -410,68 +92,304 @@ const Value = h.Value;
 const Context = ctxmod.Context;
 const Spec = spec_mod.Spec;
 const E = h.E;
-` + (need.fmt ? `
+
 fn fmt(comptime f: []const u8, args: anytype) []const u8 {
     return std.fmt.allocPrint(h.A(), f, args) catch "";
 }
-` : '')
+` + facts(spec.where, spec.basic, true) + `
+const COOKIE_HEADER = "cookie";
+
+/// Where a scheme sends its credential, and under what name.
+pub const Placement = struct {
+    where: []const u8,
+    declared: []const u8,
+    name: []const u8,
+    prefix: []const u8,
+};
+
+const At = struct { where: []const u8, name: []const u8 };
+
+fn among(name: []const u8, list: []const []const u8) bool {
+    for (list) |n| {
+        if (std.mem.eql(u8, n, name)) return true;
+    }
+    return false;
 }
 
-
-function basicHelpers(): string {
-  return `
-// Standard base64, arena-allocated - the encoding peer of sekreto's unbase64.
-fn base64_std(text: []const u8) []const u8 {
-    const enc = std.base64.standard.Encoder;
-    const buf = h.A().alloc(u8, enc.calcSize(text.len)) catch return "";
-    return enc.encode(buf, text);
-}
-`
+/// The schemes of a set, none where it has no list.
+pub fn schemes_of(set: Value) []const Value {
+    const list = h.getp(set, "scheme");
+    return if (list == .array) list.array.data.items else &.{};
 }
 
+fn fold(where: []const u8, name: []const u8) []const u8 {
+    if (!std.mem.eql(u8, where, "header")) return name;
+    return std.ascii.allocLowerString(h.A(), name) catch name;
+}
 
-// HTTP Basic is header-only BY DEFINITION: the scheme is
-// `Authorization: Basic base64(user:pass)`. It cannot be expressed as a query
-// parameter or a cookie, so this branch is emitted only where it can mean
-// something — and only when the model says the scheme IS basic.
-function basicBlock(): string {
-  return `
-    // True HTTP Basic Auth joins the two credentials, base64-encoded - a single
-    // token in the header (the branch below) can never authenticate against
-    // an API that actually checks \`Authorization: Basic base64(user:pass)\`.
-    // The password may be empty (RFC 7617): Lob, for one, documents the key as
-    // the user with a blank password (\`curl -u key:\`).
-    if (std.mem.eql(u8, kind, "basic")) {
-        const user = credential(ctx, scheme, "user");
-        const skip = user.len == 0;
+fn auth_off(ctx: *Context) bool {
+    const active = option.held(ctx, option.entry("auth.active"));
+    return active == .bool and !active.bool;
+}
 
-        if (skip) {
-            h.del_prop(headers, h.vstr(name));
+/// Where a scheme sends its credential, and under what name. A set of one
+/// scheme takes the client's auth.name and auth.prefix options.
+pub fn placement(ctx: *Context, scheme: Value, lone: bool) Placement {
+    const auth = h.getp(scheme, "auth");
+    const in = h.get_str(auth, "in") orelse "";
+    const where: []const u8 = if (0 == in.len) "header" else in;
+    const declared = fold(where, h.get_str(auth, "name") orelse "");
+    var name = declared;
+    var prefix: []const u8 = h.get_str(auth, "prefix") orelse "";
+    if (lone) {
+        const asked = option.held(ctx, option.entry("auth.name"));
+        if (asked == .string and 0 < asked.string.len) name = fold(where, asked.string);
+        prefix = switch (option.held(ctx, option.entry("auth.prefix"))) {
+            .string => |s| s,
+            else => "",
+        };
+    }
+    return .{ .where = where, .declared = declared, .name = name, .prefix = prefix };
+}
+
+// The names a scheme's credential may sit under: the declared one and the
+// client's own; a signature's header, which the hmac feature writes.
+fn names(ctx: *Context, scheme: Value, lone: bool) []const At {
+    if (std.mem.eql(u8, h.get_str(scheme, "kind") orelse "", "hmac")) {
+        const name = h.get_str(h.getp(scheme, "hmac"), "header") orelse "";
+        if (0 == name.len) return &.{};
+        return h.A().dupe(At, &.{.{ .where = "header", .name = fold("header", name) }}) catch &.{};
+    }
+    const at = placement(ctx, scheme, lone);
+    return h.A().dupe(At, &.{
+        .{ .where = at.where, .name = at.declared },
+        .{ .where = at.where, .name = at.name },
+    }) catch &.{};
+}
+
+/// Sets the credential under a name in a spec, or with none removes it.
+pub fn place(spec: *Spec, where: []const u8, name: []const u8, value: ?[]const u8) void {
+    if (std.mem.eql(u8, where, "query")) {
+        if (value) |v| h.setp(spec.query, name, h.vstr(v)) else h.del_prop(spec.query, h.vstr(name));
+        return;
+    }
+    // A cookie has no header of its own: its pair sits in the cookie header.
+    if (std.mem.eql(u8, where, "cookie")) {
+        var kept: std.ArrayList([]const u8) = .empty;
+        kept.appendSlice(h.A(), h.cookie_keep(h.get_str(spec.headers, COOKIE_HEADER) orelse "", &[_][]const u8{name})) catch {};
+        if (value) |v| kept.append(h.A(), fmt("{s}={s}", .{ name, v })) catch {};
+        if (0 == kept.items.len) {
+            h.del_prop(spec.headers, h.vstr(COOKIE_HEADER));
         } else {
-            const basic_prefix: []const u8 = switch (option.held(ctx, option.entry("auth.prefix"))) {
-                .string => |s| s,
-                else => "",
-            };
-            const b64 = base64_std(fmt("{s}:{s}", .{ user, credential(ctx, scheme, "pass") }));
-            // The joined, encoded pair is a wire form neither credential's own
-            // registration covers.
-            ctx.util().clean_add(ctx, b64);
-            if (basic_prefix.len == 0) {
-                h.setp(headers, name, h.vstr(b64));
-            } else {
-                h.setp(headers, name, h.vstr(fmt("{s} {s}", .{ basic_prefix, b64 })));
+            h.setp(spec.headers, COOKIE_HEADER, h.vstr(std.mem.join(h.A(), "; ", kept.items) catch ""));
+        }
+        return;
+    }
+    if (value) |v| h.setp(spec.headers, name, h.vstr(v)) else h.del_prop(spec.headers, h.vstr(name));
+}
+
+fn text(v: Value) []const u8 {
+    return if (v == .string) v.string else "";
+}
+${spec.basic ? `
+// Standard base64, arena-allocated - the encoding peer of sekreto's unbase64.
+fn base64_std(plain: []const u8) []const u8 {
+    const enc = std.base64.standard.Encoder;
+    const buf = h.A().alloc(u8, enc.calcSize(plain.len)) catch return "";
+    return enc.encode(buf, plain);
+}
+` : ''}
+// What a scheme sends, from the options its slots bind.
+fn credential(ctx: *Context, scheme: Value) []const u8 {${spec.basic ? `
+    // HTTP Basic joins the user and the password, base64-encoded. The password
+    // may be empty (RFC 7617): Lob, for one, documents the key as the user with
+    // a blank password (\`curl -u key:\`).
+    if (std.mem.eql(u8, h.get_str(scheme, "kind") orelse "", "basic")) {
+        const slots = h.getp(scheme, "slot");
+        const user = text(option.held(ctx, option.entry(h.get_str(slots, "user") orelse "")));
+        if (0 == user.len) return "";
+        const pass = text(option.held(ctx, option.entry(h.get_str(slots, "pass") orelse "")));
+        const b64 = base64_std(fmt("{s}:{s}", .{ user, pass }));
+        // The joined, encoded pair is a wire form neither credential's own
+        // registration covers.
+        ctx.util().clean_add(ctx, b64);
+        return b64;
+    }` : ''}
+    return text(option.held(ctx, option.entry(option.slot_id(scheme, null) orelse "")));
+}
+
+// A call's own header under a scheme's name is the caller's credential: each
+// is registered, since a redirect to another origin drops what the registry knows.
+fn own_headers(ctx: *Context, schemes: []const Value) []const []const u8 {
+    var named: std.ArrayList([]const u8) = .empty;
+    for (schemes) |scheme| {
+        for (names(ctx, scheme, 1 == schemes.len)) |at| {
+            if (std.mem.eql(u8, at.where, "header")) named.append(h.A(), at.name) catch {};
+        }
+    }
+    var own: std.ArrayList([]const u8) = .empty;
+    const defs: Value = h.getpath(&.{ "args", "header" }, ctx.point);
+    if (defs == .array) {
+        for (defs.array.data.items) |ad| {
+            const name = h.getp(ad, "name");
+            if (name != .string or name.string.len == 0) continue;
+            const orig = h.getp(ad, "orig");
+            const wire: []const u8 = if (orig == .string and orig.string.len != 0) orig.string else name.string;
+            var val = h.getp(ctx.reqmatch, name.string);
+            if (h.is_noval(val)) val = h.getp(ctx.reqdata, name.string);
+            if (h.is_noval(val)) continue;
+            const lower = fold("header", wire);
+            if (!among(lower, named.items)) continue;
+            own.append(h.A(), lower) catch {};
+            ctx.util().clean_add(ctx, h.stringify(val));
+        }
+    }
+    const call = ctx.ctrl.headers;
+    if (call == .object) {
+        var it = call.object.iterator();
+        while (it.next()) |kv| {
+            if (h.is_noval(kv.value_ptr.*)) continue;
+            const lower = fold("header", kv.key_ptr.*);
+            if (!among(lower, named.items)) continue;
+            own.append(h.A(), lower) catch {};
+            ctx.util().clean_add(ctx, h.stringify(kv.value_ptr.*));
+        }
+    }
+    return own.items;
+}
+
+// The header names the request carries before this step places a credential:
+// a caller's header under a scheme's name in another case is not cleared, and
+// goes out.
+fn carried_headers(spec: *Spec) []const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    if (spec.headers == .object) {
+        var it = spec.headers.object.iterator();
+        while (it.next()) |kv| out.append(h.A(), fold("header", kv.key_ptr.*)) catch {};
+    }
+    return out.items;
+}
+
+fn header_among(ats: []const At, list: []const []const u8) bool {
+    for (ats) |at| {
+        if (std.mem.eql(u8, at.where, "header") and among(at.name, list)) return true;
+    }
+    return false;
+}
+
+// Whether the set's credential went onto this request, kept on the call's
+// context for the error a 401 or 403 becomes, with the feature it needed and
+// lacked. A scheme this step did not place counts as sent where the caller's
+// own header carries it, and with every one so carried there is no mark. None
+// where the secrets or station feature places the credential, later and
+// perhaps on another thread.
+fn credential_mark(ctx: *Context, set: Value, lacking: []const Value, carried: []const []const u8, feature: ?[]const u8) void {
+    if (option.secrets_active(ctx)) return;
+    const lone = 1 == schemes_of(set).len;
+    var missing: std.ArrayList(Value) = .empty;
+    for (lacking) |scheme| {
+        if (!header_among(names(ctx, scheme, lone), carried)) missing.append(h.A(), scheme) catch {};
+    }
+    if (0 == missing.items.len) {
+        if (0 == lacking.len) ctx.out_set("credential", .{ .val = h.jo(&.{.{ "sent", h.vbool(true) }}) });
+        return;
+    }
+    const needs = h.olist();
+    const ids = h.getp(set, "option");
+    if (ids == .array) {
+        for (ids.array.data.items) |id| needs.array.append(h.vstr(option.path(text(id)))) catch {};
+    }
+    var theirs: std.ArrayList([]const u8) = .empty;
+    for (missing.items) |scheme| {
+        const slots = h.getp(scheme, "slot");
+        if (slots != .object) continue;
+        var it = slots.object.iterator();
+        while (it.next()) |kv| theirs.append(h.A(), option.path(text(kv.value_ptr.*))) catch {};
+    }
+    const unset = h.olist();
+    for (needs.array.data.items) |need| {
+        if (!among(need.string, theirs.items)) continue;
+        if (0 == text(option.option_at(ctx, need.string)).len) unset.array.append(need) catch {};
+    }
+    const mark = h.jo(&.{
+        .{ "sent", h.vbool(false) },
+        .{ "off", h.vbool(auth_off(ctx)) },
+        .{ "needs", needs },
+        .{ "unset", unset },
+    });
+    if (feature) |f| h.setp(mark, "feature", h.vstr(f));
+    ctx.out_set("credential", .{ .val = mark });
+}
+
+pub fn prepare_auth_util(ctx: *Context) E!*Spec {
+    const spec = ctx.spec orelse return ctx.fail("auth_no_spec", "Expected context spec property to be defined.");
+
+    const set = option.declared_set(ctx);
+    const schemes = schemes_of(set);
+    const lone = 1 == schemes.len;
+    const off = auth_off(ctx);
+    const own = own_headers(ctx, schemes);
+
+    // Every name the API's first set and this set send under is this step's,
+    // and what it does not send there goes: a credential left under one would
+    // travel beside the set's.
+    const sets = h.getp(ctx.config, "sets");
+    const first: Value = if (sets == .array and 0 < sets.array.data.items.len) sets.array.data.items[0] else h.vnull();
+    for ([_][]const Value{ schemes_of(first), schemes }, 0..) |list, i| {
+        for (list) |scheme| {
+            for (names(ctx, scheme, lone and 1 == i)) |at| {
+                if (!among(at.name, own)) place(spec, at.where, at.name, null);
             }
         }
-
-        credential_mark(ctx, !skip);
-        return spec;
     }
-`
+
+    const carried = carried_headers(spec);
+
+    // A client with auth switched off sends no credential, and is marked
+    // before its set is read.
+    var marked = off;
+    var lacking: std.ArrayList(Value) = .empty;
+    var feature: ?[]const u8 = null;
+    for (schemes) |scheme| {
+        // A call's own header under the scheme's name is its credential.
+        if (header_among(names(ctx, scheme, lone), own)) {
+            marked = true;
+            continue;
+        }
+        if (off) {
+            lacking.append(h.A(), scheme) catch {};
+            continue;
+        }
+
+        // The hmac feature writes the signature on each attempt, after this step.
+        if (std.mem.eql(u8, h.get_str(scheme, "kind") orelse "", "hmac")) {
+            if (!h.veq(option.feature_option(ctx, "hmac", "active"), h.vbool(true))) {
+                marked = true;
+                lacking.append(h.A(), scheme) catch {};
+                if (null == feature) feature = "hmac";
+            }
+            continue;
+        }
+
+        marked = true;
+        const at = placement(ctx, scheme, lone);
+        const cred = credential(ctx, scheme);
+        if (0 == cred.len) {
+            lacking.append(h.A(), scheme) catch {};
+            // A token is bought by the secrets feature where the caller holds none.
+            if (null == feature and std.mem.eql(u8, h.get_str(scheme, "feature") orelse "", "secrets")) feature = "secrets";
+        } else {
+            // A raw credential (empty prefix, e.g. an apiKey scheme) goes in
+            // as-is; only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
+            const header = std.mem.eql(u8, at.where, "header");
+            place(spec, at.where, at.name, if (header and 0 < at.prefix.len) fmt("{s} {s}", .{ at.prefix, cred }) else cred);
+        }
+    }
+
+    if (marked) credential_mark(ctx, set, lacking.items, carried, feature);
+    return spec;
 }
-
-
-function credLiteral(where: string, name: string): string {
-  return 'header' === where ? String(name).toLowerCase() : String(name)
+`
 }
 
 

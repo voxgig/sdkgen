@@ -131,6 +131,7 @@ class FeatureCorpusTest < Minitest::Test
     place(opts, path_of("test.active"), true)
     given = {}
     (kase["options"] || {}).each { |key, val| place(given, key, val) }
+    extended(given)
     opts.merge!(given)
     place(opts, path_of("feature"), scripted(kase["feature"]), true)
     place(opts, path_of("utility"), { "fetcher" => scripted_fetcher(kase["res"], sent, times, got) }, true)
@@ -322,19 +323,154 @@ class FeatureCorpusTest < Minitest::Test
     client.public_send(op["accessor"]).stream(op["op"], (args || {}).dup, { "ctrl" => ctrl }).count
   end
 
-  # #HMAC: a declared scheme that signs; where the case carries `format`, one
-  # that signs with exactly that compiled format.
+  # #HMAC: a declared scheme that signs, sent alone; where the case carries
+  # `format`, one that signs with exactly that compiled format.
   def signing_scheme(client, format)
-    (client.get_root_ctx.config["schemes"] || []).find do |s|
-      "hmac" == s["kind"] && (format.nil? || s["hmac"] == format)
+    config = client.get_root_ctx.config
+    sets = config["sets"]
+    alone = sets.is_a?(Array) ? sets.select { |s| (s["scheme"] || []).length == 1 }.map { |s| s["scheme"][0]["name"] } : nil
+    (config["schemes"] || []).find do |s|
+      "hmac" == s["kind"] && (alone.nil? || alone.include?(s["name"])) && (format.nil? || s["hmac"] == format)
+    end
+  end
+
+  # The other scheme tokens: the first declared scheme of the kind that a set
+  # sends alone, read from the sets, where a scheme that buys its token has
+  # its own kind.
+  KIND_TOKENS = { "#APIKEY" => "apikey", "#BEARER" => "bearer", "#BASIC" => "basic",
+                  "#CLIENT" => "client", "#REFRESH" => "refresh" }.freeze
+
+  SCHEME_TOKENS = (KIND_TOKENS.keys + ["#HMAC"]).freeze
+
+  def sets_of(client)
+    sets = client.get_root_ctx.config["sets"]
+    sets.is_a?(Array) ? sets : []
+  end
+
+  def scheme_tokens(client, format)
+    alone = sets_of(client).select { |s| (s["scheme"] || []).length == 1 }.map { |s| s["scheme"][0] }
+    tokens = {}
+    KIND_TOKENS.each do |tok, kind|
+      scheme = alone.find { |s| kind == s["kind"] }
+      tokens[tok] = scheme["name"] unless scheme.nil?
+    end
+    signing = signing_scheme(client, format)
+    tokens["#HMAC"] = signing["name"] unless signing.nil?
+    tokens
+  end
+
+  # Every scheme a set sends, once.
+  def declared_schemes(client)
+    sets_of(client).flat_map { |s| s["scheme"] || [] }.uniq { |s| s["name"] }
+  end
+
+  # A case's `credential` gives values by scheme token and slot, each set by
+  # the id of the option the slot binds; or names the first token whose scheme
+  # binds no option for a slot the case gives.
+  def credential_options(client, credential, tokens)
+    options = {}
+    (credential || {}).each do |tok, slots|
+      scheme = declared_schemes(client).find { |s| tokens[tok] == s["name"] }
+      (slots || {}).each do |slot, value|
+        id = ((scheme || {})["slot"] || {})[slot]
+        return [options, tok] unless id.is_a?(String)
+        options[id] = value
+      end
+    end
+    [options, nil]
+  end
+
+  # A case with `required: true` runs only where a client made without its
+  # credential is refused: a set lists one, and no feature the model switches
+  # on supplies it later. With `required: false`, only where the sets list
+  # none.
+  def required_lacking(client, kase)
+    return nil unless [true, false].include?(kase["required"])
+    config = client.get_root_ctx.config
+    sets = sets_of(client)
+    listed = sets.any? { |s| !(s["credential"] || []).empty? }
+    supplied = %w[secrets station].any? { |f| true == (config["feature"] || {}).dig(f, "options", "active") }
+    if kase["required"]
+      return listed && !supplied ? nil : "a credential the project requires"
+    end
+    !sets.empty? && !listed ? nil : "a credential the project does not require"
+  end
+
+  def header_of(headers, name)
+    pair = (headers || {}).find { |k, _| k.to_s.downcase == name.downcase }
+    pair.nil? ? nil : pair[1]
+  end
+
+  # What a request carries where a scheme places its credential: a header,
+  # query parameter or cookie by name, or the header a signature goes in.
+  def carried(url, headers, scheme)
+    signs = "hmac" == scheme["kind"]
+    auth = scheme["auth"].is_a?(Hash) ? scheme["auth"] : {}
+    where = signs ? "header" : (auth["in"].nil? ? "header" : auth["in"])
+    name = (signs ? (scheme["hmac"] || {})["header"] : (auth["name"].nil? ? "Authorization" : auth["name"])).to_s
+    found = if "query" == where
+              URI.decode_www_form(url.query || "").select { |k, _| k == name }.map { |_, v| v }
+            elsif "cookie" == where
+              header_of(headers, "cookie").to_s.split(";").map(&:strip)
+                .select { |piece| piece.start_with?(name + "=") }.map { |piece| piece[(name.length + 1)..] }
+            else
+              have = header_of(headers, name)
+              have.nil? ? [] : [have.to_s]
+            end
+    held = found.reject { |value| "" == value }
+    held.empty? ? nil : held.join(", ")
+  end
+
+  def formed(scheme, value)
+    auth = scheme["auth"].is_a?(Hash) ? scheme["auth"] : {}
+    where = auth["in"].nil? ? "header" : auth["in"]
+    prefix = "header" == where && auth["prefix"].is_a?(String) ? auth["prefix"] : ""
+    prefix.empty? ? value : "#{prefix} #{value}"
+  end
+
+  # A body stated as a map is compared as the map the request's body
+  # encodes, by the content type it names.
+  def decoded(headers, body)
+    text = body.is_a?(String) ? body : ""
+    if header_of(headers, "content-type").to_s.match?(%r{\Aapplication/x-www-form-urlencoded\b}i)
+      return URI.decode_www_form(text).to_h
+    end
+    JSON.parse(text)
+  rescue JSON::ParserError
+    body
+  end
+
+  # A token endpoint scripted as the case's own `res` scripts the API. A
+  # feature asks it through system.fetch, beneath the transport.
+  def exchange_fetch(res, sent, got)
+    answer = scripted_fetcher(res || [{ "status" => 200, "body" => {} }], sent, [], got)
+    ->(url, fetchdef) { answer.call(nil, url, fetchdef) }
+  end
+
+  # An `extend` entry a case names becomes a feature of that name whose stages
+  # do nothing, as an instance a caller extends the client with.
+  def extended(given)
+    keys = path_of("extend").split(".")
+    holder = keys[0...-1].reduce(given) { |node, key| node.is_a?(Hash) ? node[key] : nil }
+    list = holder.is_a?(Hash) ? holder[keys[-1]] : nil
+    return unless list.is_a?(Array)
+
+    holder[keys[-1]] = list.map do |entry|
+      next entry unless entry.is_a?(Hash) && entry["name"].is_a?(String)
+
+      feature = ProjectNameBaseFeature.new
+      feature.version = "0.0.0"
+      # Ruby has no open object: only the keys the base feature can hold.
+      entry.each { |key, value| feature.public_send("#{key}=", value) if feature.respond_to?("#{key}=") }
+      feature
     end
   end
 
   # Each request a case expects, in order: its path, its whole query, the
   # headers it names, matched in any case and nil where one must be absent,
-  # and its body as the text sent. A path is compared without its leading
-  # slash, which an SDK with no base omits.
-  def check_sent(sent, got, expect, label)
+  # its body, and the credential each scheme it names places. A path is
+  # compared without its leading slash, which an SDK with no base omits.
+  def check_sent(sent, got, expect, label, schemes = [])
     assert_equal expect.length, sent.length, "#{label}: requests sent: #{sent.join(' | ')}"
     expect.each_with_index do |want, i|
       url = URI.parse(sent[i])
@@ -356,7 +492,24 @@ class FeatureCorpusTest < Minitest::Test
         end
       end
       unless want["body"].nil?
-        assert_equal want["body"], got[i]["body"], "#{label}: request #{i} body"
+        body = want["body"].is_a?(String) ? got[i]["body"] : decoded(got[i]["headers"], got[i]["body"])
+        assert_equal want["body"], body, "#{label}: request #{i} body"
+      end
+      next unless want.key?("credential")
+
+      # nil: no declared scheme's place carries anything.
+      each = want["credential"].nil? ? schemes.map { |s| [s["name"], nil] } : want["credential"].to_a
+      each.each do |sname, value|
+        scheme = schemes.find { |s| sname == s["name"] }
+        refute_nil scheme, "#{label}: request #{i}: no declared scheme #{sname}"
+        has = carried(url, got[i]["headers"], scheme)
+        if true == value
+          refute_nil has, "#{label}: request #{i} carries no credential for #{sname}"
+        elsif value.nil?
+          assert_nil has, "#{label}: request #{i} credential for #{sname}"
+        else
+          assert_equal formed(scheme, value.to_s), has, "#{label}: request #{i} credential for #{sname}"
+        end
       end
     end
   end
@@ -530,8 +683,8 @@ class FeatureCorpusTest < Minitest::Test
     client.instance_variable_get(:"@_#{name}")
   end
 
-  # The first feature a case composes that this SDK does not generate. Such
-  # a case is skipped rather than failed.
+  # The first feature a case composes that this SDK neither generates nor is
+  # extended with by the case. Such a case is skipped rather than failed.
   def missing_feature(kase, have)
     spec = kase["feature"]
     names = if spec.is_a?(Array)
@@ -541,8 +694,11 @@ class FeatureCorpusTest < Minitest::Test
             else
               []
             end
+    extend = (kase["options"] || {})["extend"]
+    carried = extend.is_a?(Array) ? extend.map { |f| f.is_a?(Hash) ? f["name"] : nil } : []
     names.each do |name|
       next unless name.is_a?(String)
+      next if carried.include?(name)
 
       have[name] = generated?(name) unless have.key?(name)
       return name unless have[name]
@@ -757,7 +913,15 @@ class FeatureCorpusTest < Minitest::Test
     times = []
     got = []
     sunk = []
-    client = build_client(kase.merge("feature" => sinks(kase["feature"], sunk)), sent, times, got)
+    xsent = []
+    xgot = []
+    options = (kase["options"] || {}).dup
+    unless kase["exchange"].nil?
+      place(options, path_of("system.fetch"), exchange_fetch(kase["exchange"]["res"], xsent, xgot))
+    end
+    client = build_client(kase.merge("feature" => sinks(kase["feature"], sunk), "options" => options),
+                          sent, times, got)
+    schemes = declared_schemes(client)
 
     # A case-level ctrl is one control object every step shares.
     shared = kase["ctrl"]
@@ -789,7 +953,9 @@ class FeatureCorpusTest < Minitest::Test
              "#{label}: #{most} requests within #{pace['ms']} ms, want at most #{pace['max']}"
     end
 
-    check_sent(sent, got, kase["sent"], label) unless kase["sent"].nil?
+    check_sent(sent, got, kase["sent"], label, schemes) unless kase["sent"].nil?
+    xwant = (kase["exchange"] || {})["sent"]
+    check_sent(xsent, xgot, xwant, "#{label}: exchange", schemes) unless xwant.nil?
     subset(sunk, kase["sink"], "#{label}: sink") unless kase["sink"].nil?
     subset(record(client, feature), kase["out"], "#{label}: _#{feature}") unless feature.nil?
   end
@@ -863,6 +1029,11 @@ class FeatureCorpusTest < Minitest::Test
       probe = build_client({})
       ran = 0
       cases.each do |raw|
+        unmet = required_lacking(probe, raw)
+        unless unmet.nil?
+          puts "skip \"#{raw['name']}\": needs #{unmet}, which this SDK does not have"
+          next
+        end
         need = tokens_used(raw)
         if need > ops.length
           puts "skip \"#{raw['name']}\": needs #{need} operations, this SDK offers #{ops.length}"
@@ -874,15 +1045,21 @@ class FeatureCorpusTest < Minitest::Test
           puts "skip \"#{raw['name']}\": needs a read and a write of one entity, this SDK offers none"
           next
         end
-        lacking = [["#ITEM", item], ["#OTHER", other], ["#ACTION", action], ["#ACTNAME", action],
-                   ["#ALT", alt], ["#ACCEPT", alt],
-                   ["#HMAC", signing_scheme(probe, raw["format"])]].find do |tok, op|
+        schemes = scheme_tokens(probe, raw["format"])
+        lacking = ([["#ITEM", item], ["#OTHER", other], ["#ACTION", action], ["#ACTNAME", action],
+                    ["#ALT", alt], ["#ACCEPT", alt]] + SCHEME_TOKENS.map { |tok| [tok, schemes[tok]] }).find do |tok, op|
           op.nil? && JSON.generate(raw).match?(/#{tok}\b/)
         end
         unless lacking.nil?
           puts "skip \"#{raw['name']}\": needs #{lacking[0]}, which this SDK cannot drive"
           next
         end
+        credential, unslotted = credential_options(probe, raw["credential"], schemes)
+        unless unslotted.nil?
+          puts "skip \"#{raw['name']}\": needs #{unslotted}, which this SDK cannot drive"
+          next
+        end
+        raw = raw.merge("options" => (raw["options"] || {}).merge(credential))
 
         missing = missing_feature(raw, have)
         unless missing.nil?
@@ -906,8 +1083,7 @@ class FeatureCorpusTest < Minitest::Test
         end
         tokens["#ACTION"], tokens["#ACTNAME"] = action[0]["key"], action[1] unless action.nil?
         tokens["#ALT"], tokens["#ACCEPT"] = alt[0]["key"], alt[1] unless alt.nil?
-        signing = signing_scheme(probe, raw["format"])
-        tokens["#HMAC"] = signing["name"] unless signing.nil?
+        tokens.merge!(schemes)
         kase = resolve(translated(raw), tokens)
         label = kase["name"].to_s
         ran += 1
@@ -961,6 +1137,7 @@ class FeatureCorpusTest < Minitest::Test
     options = option_tokens
     ops = usable_ops(2)
     by_key = ops.each_with_object({}) { |o, h| h[o["key"]] = o }
+    probe = build_client({})
     sections.keys.sort.each do |name|
       section = sections[name] || {}
       cases = ((section["basic"] || {})["set"]) || []
@@ -972,12 +1149,26 @@ class FeatureCorpusTest < Minitest::Test
       cases.each do |raw|
         text = JSON.generate(raw)
         need = tokens_used(raw)
+        unmet = required_lacking(probe, raw)
+        unless unmet.nil?
+          puts "skip \"#{raw['name']}\": needs #{unmet}, which this SDK does not have"
+          next
+        end
         absent = %w[#WAS #NOW #RETIRED #REQUIRED].find { |tok| !options.key?(tok) && text.match?(/#{tok}\b/) }
         unless absent.nil?
           puts "skip \"#{raw['name']}\": needs #{absent}, which this SDK does not have"
           lacking << absent
           next
         end
+        schemes = scheme_tokens(probe, raw["format"])
+        unschemed = SCHEME_TOKENS.find { |tok| !schemes.key?(tok) && text.match?(/#{tok}\b/) }
+        credential, unslotted = credential_options(probe, raw["credential"], schemes)
+        undriven = unschemed || unslotted
+        unless undriven.nil?
+          puts "skip \"#{raw['name']}\": needs #{undriven}, which this SDK cannot drive"
+          next
+        end
+        raw = raw.merge("options" => (raw["options"] || {}).merge(credential))
         if need > ops.length
           puts "skip \"#{raw['name']}\": needs #{need} operations, this SDK offers #{ops.length}"
           next
@@ -994,7 +1185,7 @@ class FeatureCorpusTest < Minitest::Test
           next
         end
 
-        tokens = options.dup
+        tokens = options.merge(schemes)
         need.times { |i| tokens["#OP#{i + 1}"] = ops[i]["key"] }
         kase = resolve(translated(raw), tokens)
         label = kase["name"].to_s

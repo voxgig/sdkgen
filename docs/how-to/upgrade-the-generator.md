@@ -5627,6 +5627,196 @@ names no secret, construction goes ahead, and a `refresh` given in code stays
 out of the chain unless `name` is set, as
 [the `secrets` reference](../reference/features.md#secrets) describes.
 
+## Upgrade to 5.4.0
+
+5.4.0 sends the schemes that an API declares together as one set, where
+5.3.0 sent one scheme, and chooses among the sets where the client names
+none. The generator now needs apidef 9 or 10, as
+[Move apidef to 9 or 10 with the generator](#move-apidef-to-9-or-10-with-the-generator)
+describes. Then take [the safe path](#the-safe-path).
+
+A client of an API that declares one scheme sends what it sent before,
+unless that scheme signs, buys its token, or is one the generator cannot
+send. Where an API declares more than one way to authenticate, four things
+can change what a test of a client expects: the set a client sends where
+it names none, the end of `scheme_placement`, `hmac_inactive` only where
+the project requires its credential, and the words of `auth_required`
+where several sets carry a credential. The parts below describe each, with
+two new refusals and a new ending of the message of a `401`. Every SDK
+target bundled with the generator takes the change in this release. The
+language pack's dart, haskell and lean SDKs take it in the pack's first
+release that requires 5.4.0, and until then behave as in 5.3.0.
+
+### Move apidef to 9 or 10 with the generator
+
+The generator accepts `@voxgig/apidef` from 9.0.0 up to 11.0.0, which it
+excludes, where 5.3.0 accepted it from 8.25.0. `package update` raises a
+project's apidef 8 in the same install, as it raises any library that the
+release's range excludes, and the next `npm run generate` builds the model
+with it. A project that moves from apidef 8 reads
+[Move apidef to 9 with this release, not before](#move-apidef-to-9-with-this-release-not-before)
+first, since apidef 9 writes the API's schemes in another form.
+
+### Expect a client to send the set it holds a credential for
+
+5.3.0 sent the scheme of the server a client chose, else the API's primary
+scheme. A client now sends a set: the one its `auth.scheme`
+option names, else the chosen server's, else the first set whose every
+credential option holds a value, else the API's first set, with whatever
+the client holds. So a client that sets only the option of another scheme,
+such as `token` where the primary scheme reads `apikey`, sends the token,
+where 5.3.0 sent no credential. A set of several schemes sends each of
+them, where 5.3.0 sent the first by name. A client that names its scheme
+sends it as before. [Sets of schemes](../reference/model.md#sets-of-schemes)
+describes the sets.
+
+### Name a set, or a scheme by its new kind
+
+`auth.scheme` names a set: a scheme sent alone, by the name the API
+declares, as before; schemes sent together, by their names joined by `+`
+in any order; or a kind that only one scheme has. A name is matched before
+a kind. A server's `scheme` in the guide may name a set in the same way.
+
+Two kinds are new: `client`, for an `oauth2` scheme whose token the client
+buys with its own id and secret, and `refresh`, for one that buys it with a
+refresh token. 5.3.0 gave such a scheme the kind `bearer`, so a client that
+names it `bearer` is refused with `scheme_unknown`, or sends another bearer
+scheme where the API declares one. Name it by its declared name, or by
+`client`.
+
+`scheme_unknown` and `scheme_ambiguous` list the sets by name. A scheme that
+the API sends only together with another is refused by its own name with
+`scheme_unknown`, naming the sets that hold it: name the set instead. A
+server in the guide whose `scheme` names such a scheme fails generation, as
+in 5.3.0, and the error now names the sets, unless the scheme is the one
+5.3.0 took as primary, as described under
+[Expect no credential from a set the generator cannot send](#expect-no-credential-from-a-set-the-generator-cannot-send).
+
+### Expect each scheme of a set where the API declares it
+
+5.3.0 placed a credential where the primary scheme places it, and refused a
+client that chose a scheme placed elsewhere with `scheme_placement`. A
+client places each scheme where the API declares it, under the
+scheme's own name and with its own prefix, so that refusal is gone, and
+such a client sends its credential where the API reads it.
+
+`auth.name` and `auth.prefix` still apply to a set of one scheme. A client
+whose set holds several schemes, and that sets either option, is refused
+with `set_placement`, naming the set:
+
+```text
+<Name>: the auth set 'apiemail+apikey' places each of its schemes where the API declares it, so it takes no auth.name option
+```
+
+### Expect `hmac_inactive` only where the project requires its credential
+
+5.3.0 refused a client whose scheme signs while the `hmac` feature is off,
+outside test mode, with `hmac_inactive`, although the API can leave an
+operation open. A client is refused so only where the project
+sets `main.kit.config.auth.required`, and there whether or not its
+`secrets` or `station` feature is active. Elsewhere the client is built,
+sends its requests unsigned, and, unless one of those two features is
+active, the message of a `401` or `403` to one ends by naming the feature:
+
+```text
+request: 401: Unauthorized: the hmac feature is not active
+```
+
+A test that expects the refusal from a project that does not require its
+credential expects a client instead. A set whose token the `secrets`
+feature buys gets the same kind of ending where the client holds no token
+and the feature is off, after the options that are not set. The README of
+an SDK says so where one of its sets signs or buys its token.
+Three or more options, which only a set of several schemes takes, read as a
+list:
+
+```text
+request: 401: Unauthorized: the key.id, key.secret and apikey options are not set, and the hmac feature is not active
+```
+
+### Read the refusal that names every set
+
+Where the project requires its credential, a client that names
+no set and holds no set's credential is refused with `auth_required`. Where
+more than one set carries a credential, the refusal now names each of them
+in declared order, sets joined by "or" and options by "and", since any one
+of them would do:
+
+```text
+<Name>: the API requires a credential: set `apiemail` and `apikey`, or `token`, or, for a client that calls only endpoints needing no credential, set auth.active to false
+```
+
+A client that names a set, or whose server names one, gets the options of
+that set that hold no value, in the words of 5.3.0, and so does a client of
+an API with one such set. The exemptions are those of 5.3.0: auth switched
+off, test mode, and an active `secrets` or `station` feature.
+
+### Ask the `secrets` feature for each credential of a set
+
+A client asks the feature's chain for each option its set
+reads, by the option's id, and each scheme sends what the chain resolved for
+its own options, or the option where the chain holds none. A client whose
+set holds several schemes refuses `feature.secrets.name` with
+`secrets_name`, naming the set, since one name cannot stand for several
+options. In a set of one scheme, the name still replaces the id of the
+option that the scheme sends as its credential: an API key, a token, the
+user name of HTTP Basic or the key id of a signature.
+
+5.3.0 asked the chain for that one option alone. Where the chain also holds
+the password of HTTP Basic or the key of a signature, the client now sends
+what the chain holds, and the `hmac` feature signs with it.
+
+A scheme that buys its token reads its own `client.id`, `client.secret`
+and `client.scope` options, spends a `token` given in code before it buys
+one, and takes the exchange that the definition declares for it beneath the
+`exchange` options that the caller sets. Where an API declares one such
+scheme, those are the options 5.3.0 read. 5.3.0 took a declared exchange
+only from the API's primary scheme, though, and placed a bought token as
+that scheme places its credential. So where such a scheme is not the
+primary, a client that sets its `refresh` option, or its `client.id` and
+`client.secret`, now buys from the exchange the definition declares for it
+and sends the token as it declares, where 5.3.0 bought with the feature's
+own `exchange` options and sent the token as the primary scheme's
+credential. A scheme that buys its
+token with a refresh token asks the chain for it by the id of its own
+`refresh` option, then, where the chain holds nothing under that id, by the
+name 5.3.0 asked: the name of the credential.
+
+A set whose schemes all sign has no scheme to send a bought token, so with
+the exchange on, its client buys none, where 5.3.0 bought one, and each
+request goes out as the `hmac` feature signs it.
+
+### Expect no credential from a set the generator cannot send
+
+The fact pass drops a set that holds two schemes which each buy a token,
+and a set that holds a scheme whose name holds `+` where another set has
+the same name once each name is split at `+`, since a client could not tell
+the two apart. Generation warns of each as `security-set-dropped`, in every
+target. Where no set is left, the SDK sends no credential. Unless its set
+is dropped so, every scheme 5.3.0 sent is still sent with the options it
+read. That includes a Digest scheme and a mutual TLS scheme.
+
+A server whose `scheme` names something 5.3.0 accepted and no set holds
+chooses no set: the primary scheme where it opens a set of several, a join
+of declared schemes that matches no set, or a scheme only a dropped set
+holds. Its clients choose as they would with no default there, and
+generation warns of it as `server-scheme-unchosen` rather than failing.
+
+Generation also warns, as `security-set-feature`, where the API's first set
+needs a feature that the project's model leaves off: `hmac` for a set that
+signs, and `secrets` for one that buys its token. Neither warning stops
+generation.
+
+### Read the sets from the model
+
+`main.kit.fact.sets` lists the sets a client can send, in declared order,
+and each server's fact names its `set`. `main.kit.fact.schemes`, each
+scheme's `primary`, `needs` and `credential`, and `main.kit.fact.auth` keep
+their values from 5.3.0, so a component that reads them, a pack's among
+them, reads what it read before. The generated config of an
+SDK carries `sets` beside `schemes`, and each server its `set` where it
+names one.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

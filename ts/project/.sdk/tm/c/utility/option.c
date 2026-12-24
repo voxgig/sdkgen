@@ -12,7 +12,7 @@
 static const OptionEntry DERIVED_ENTRIES[] = {
   { .id = "featureorder", .derived = 1 },
   { .id = "testmode", .derived = 2 },
-  { .id = "scheme", .derived = 3 },
+  { .id = "set", .derived = 3 },
   { .id = "allowmethod", .derived = 4 },
   { .id = "allowop", .derived = 5 },
 };
@@ -298,7 +298,7 @@ voxgig_value* make_option_table(voxgig_value* opts, OptionDerived derived) {
       voxgig_list_push(l, NULL == entry->dflt ? voxgig_new_undef() : json_parse(entry->dflt));
     }
   }
-  voxgig_value* values[] = { derived.featureorder, derived.testmode, derived.scheme,
+  voxgig_value* values[] = { derived.featureorder, derived.testmode, derived.set,
     derived.allowmethod, derived.allowop };
   for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
     voxgig_list_push(l, NULL == values[i] ? voxgig_new_undef() : values[i]);
@@ -431,29 +431,67 @@ bool refused_option(voxgig_value* opts, OptionRefusal* out) {
 static const char* credential_slot(const char* kind) {
   if (NULL == kind) return NULL;
   if (0 == strcmp("apikey", kind)) return "key";
-  if (0 == strcmp("bearer", kind)) return "token";
+  if (0 == strcmp("bearer", kind) || 0 == strcmp("client", kind) || 0 == strcmp("refresh", kind)) {
+    return "token";
+  }
   if (0 == strcmp("basic", kind)) return "user";
   if (0 == strcmp("hmac", kind)) return "id";
   return NULL;
 }
 
-voxgig_value* option_auth_scheme(Context* ctx) {
+static bool auth_off(Context* ctx) {
   voxgig_value* active = option_value(ctx, option_entry("auth.active"));
   bool off = voxgig_is_bool(active) && !voxgig_as_bool(active);
   voxgig_release(active);
-  if (off) return NULL;
-  return option_declared_scheme(ctx);
+  return off;
+}
+
+voxgig_value* option_auth_set(Context* ctx) {
+  return auth_off(ctx) ? NULL : option_declared_set(ctx);
+}
+
+voxgig_value* option_declared_set(Context* ctx) {
+  voxgig_value* set = option_value(ctx, DERIVED.set);
+  bool held = v_is_map(set);
+  // Only the table yields a map, and it holds the set for the client's life.
+  voxgig_release(set);
+  if (held) return set;
+  voxgig_value* sets = NULL == ctx ? NULL : getp(ctx->config, "sets");
+  return v_is_list(sets) && 0 < voxgig_as_list(sets)->len ? voxgig_as_list(sets)->items[0] : NULL;
+}
+
+// The secrets feature is gated, so its state is read where it keeps it for
+// the signer: the client's shared map, `secrets: { credential, tokenid, held }`.
+voxgig_value* option_held(Context* ctx, const char* id) {
+  if (NULL == id || '\0' == id[0]) return voxgig_new_undef();
+  voxgig_value* shared = NULL == ctx ? NULL : ctx->shared;
+  if (!v_is_map(shared) && NULL != ctx && NULL != ctx->client && NULL != ctx->client->rootctx) {
+    shared = ctx->client->rootctx->shared;
+  }
+  voxgig_value* secrets = getp(shared, "secrets");
+  const char* tokenid = get_str(secrets, "tokenid");
+  const char* held = NULL != tokenid && 0 == strcmp(tokenid, id)
+    ? get_str(secrets, "credential") : get_str(getp(secrets, "held"), id);
+  if (NULL != held && '\0' != held[0]) return voxgig_new_string(held);
+  return option_value(ctx, option_entry(id));
+}
+
+voxgig_value* option_auth_scheme(Context* ctx) {
+  return auth_off(ctx) ? NULL : option_declared_scheme(ctx);
 }
 
 voxgig_value* option_declared_scheme(Context* ctx) {
-  voxgig_value* scheme = option_value(ctx, DERIVED.scheme);
-  bool held = v_is_map(scheme);
-  // Only the table yields a map, and it holds the scheme for the client's life.
-  voxgig_release(scheme);
-  if (held) return scheme;
+  voxgig_value* held = getp(option_declared_set(ctx), "scheme");
+  voxgig_value* first = v_is_list(held) && 0 < voxgig_as_list(held)->len
+    ? voxgig_as_list(held)->items[0] : NULL;
   voxgig_value* schemes = NULL == ctx ? NULL : getp(ctx->config, "schemes");
-  return v_is_list(schemes) && 0 < voxgig_as_list(schemes)->len
-    ? voxgig_as_list(schemes)->items[0] : NULL;
+  for (size_t i = 0; NULL != first && v_is_list(schemes) && i < voxgig_as_list(schemes)->len; i++) {
+    voxgig_value* s = voxgig_as_list(schemes)->items[i];
+    const char* a = get_str(s, "name");
+    const char* b = get_str(first, "name");
+    if (NULL != a && NULL != b && 0 == strcmp(a, b)) return s;
+  }
+  return first;
 }
 
 const char* option_slot_id(voxgig_value* scheme, const char* slot) {

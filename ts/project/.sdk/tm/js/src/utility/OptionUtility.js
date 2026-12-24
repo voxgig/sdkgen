@@ -19,7 +19,7 @@ const SIZE = ENTRIES.length
 const DERIVED = {
   featureorder: { slot: SIZE },
   testmode: { slot: SIZE + 1 },
-  scheme: { slot: SIZE + 2 },
+  set: { slot: SIZE + 2 },
   allowmethod: { slot: SIZE + 3,
     derive: (/** @type {any} */ options) => allowSet(given(options, OPTION['allow.method'])) },
   allowop: { slot: SIZE + 4,
@@ -29,7 +29,7 @@ const DERIVED = {
 // The slot carrying a kind's credential: Basic's `user`, a signing key's `id`.
 /** @type {Record<string, string>} */
 const CREDENTIAL_SLOT = {
-  apikey: 'key', bearer: 'token', basic: 'user', hmac: 'id',
+  apikey: 'key', bearer: 'token', basic: 'user', hmac: 'id', client: 'token', refresh: 'token',
 }
 
 // Each feature's options by the key its source reads.
@@ -227,7 +227,7 @@ function within(map, keys, val) {
 /**
  * Each option read once at its path, or its default where it is off, then the derived values.
  * @param {Record<string, any>} opts
- * @param {{ featureorder: string[], testmode: boolean, scheme: any,
+ * @param {{ featureorder: string[], testmode: boolean, set: any,
  *   allowmethod: Set<string>, allowop: Set<string> }} derived
  * @returns {any[]}
  */
@@ -237,7 +237,7 @@ function makeOptionTable(opts, derived) {
   for (const entry of ENTRIES) {
     table.push(entry.active ? getpath(opts, entry.path) : clone(entry.default))
   }
-  table.push(derived.featureorder, derived.testmode, derived.scheme,
+  table.push(derived.featureorder, derived.testmode, derived.set,
     derived.allowmethod, derived.allowop)
   return table
 }
@@ -364,26 +364,38 @@ function isMap(val) {
 
 
 /**
- * The scheme the client authenticates with: none where auth is off, and the
- * primary for a context built by hand.
+ * The set of schemes the client authenticates with: none where auth is off,
+ * the API's first for a context built by hand.
  * @param {Context} ctx
  * @returns {any}
  */
-function authScheme(ctx) {
-  if (false === option(ctx, OPTION['auth.active'])) {
-    return undefined
-  }
-  return declaredScheme(ctx)
+function authSet(ctx) {
+  return false === option(ctx, OPTION['auth.active']) ? undefined : declaredSet(ctx)
 }
 
 
 /**
- * The client's scheme whether or not auth is off: the primary where it is.
+ * The client's set whether or not auth is off: the API's first where it is.
  * @param {Context} ctx
  * @returns {any}
  */
-function declaredScheme(ctx) {
-  return option(ctx, DERIVED.scheme) ?? ctx.config?.schemes?.[0]
+function declaredSet(ctx) {
+  return option(ctx, DERIVED.set) ?? ctx.config?.sets?.[0]
+}
+
+
+/**
+ * A credential's value: what the secrets feature resolved, else the option's.
+ * @param {Context} ctx
+ * @param {string | undefined} id
+ * @returns {any}
+ */
+function heldOption(ctx, id) {
+  if (null == id) {
+    return undefined
+  }
+  const held = /** @type {any} */ (ctx.client)?._secrets?.credential?.(id)
+  return 'string' === typeof held && '' !== held ? held : option(ctx, OPTION[id])
 }
 
 
@@ -396,6 +408,27 @@ function declaredScheme(ctx) {
 function slotId(scheme, slot) {
   const id = scheme?.slot?.[slot ?? CREDENTIAL_SLOT[scheme?.kind]]
   return 'string' === typeof id ? id : undefined
+}
+
+
+/**
+ * Unused here, kept for a project's own code: the set's first scheme, a slot's option.
+ * @param {Context} ctx
+ * @returns {any}
+ */
+function authScheme(ctx) {
+  return false === option(ctx, OPTION['auth.active']) ? undefined : declaredScheme(ctx)
+}
+
+
+/**
+ * The declared set's first scheme whether or not auth is off.
+ * @param {Context} ctx
+ * @returns {any}
+ */
+function declaredScheme(ctx) {
+  const first = declaredSet(ctx)?.scheme?.[0]
+  return ctx.config?.schemes?.find((/** @type {any} */ s) => first?.name === s?.name) ?? first
 }
 
 
@@ -440,11 +473,14 @@ module.exports = {
   allowSet,
   allows,
   authScheme,
+  authSet,
   configOption,
   declaredScheme,
+  declaredSet,
   featureOption,
   featureOptions,
   featurePath,
+  heldOption,
   isMap,
   kindOf,
   makeOptionTable,

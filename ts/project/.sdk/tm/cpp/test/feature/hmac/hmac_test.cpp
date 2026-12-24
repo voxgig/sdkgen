@@ -239,7 +239,7 @@ static Value named(const std::string& name, Value opts) {
 
 // The client signing with the format given in place of its API's.
 static void signingAs(std::shared_ptr<ProjectNameSDK> sdk, const Value& format) {
-  Value held = getp(util::option(sdk->getRootCtx(), util::DERIVED().scheme), "hmac");
+  Value held = HmacFeature::signingFormat(sdk->getRootCtx());
   for (const auto& kv : *format.as_map()) map_put(held, kv.first, kv.second);
 }
 
@@ -540,20 +540,62 @@ static void t_test_client_unsigned() {
   ASSERT_EQ(refusedOf(sdk), 0, "unsigned: refused none");
 }
 
+// Whether the project requires the credential of the set the scheme is sent alone in.
+static bool required() {
+  std::string name = as_str(getp(scheme(), "name"));
+  Value sets = getp(sharedConfig(), "sets");
+  if (!sets.is_list()) return false;
+  for (const Value& set : *sets.as_list()) {
+    Value held = getp(set, "scheme");
+    if (!held.is_list() || 1 != held.as_list()->size() ||
+        name != as_str(getp((*held.as_list())[0], "name"))) {
+      continue;
+    }
+    Value ids = getp(set, "credential");
+    return ids.is_list() && !ids.as_list()->empty();
+  }
+  return false;
+}
+
 // Switched off by name: an empty map keeps a model default that turns it on.
-static void t_live_without_feature_refused() {
+// Where the project requires the credential the client is refused; else it
+// sends the request unsigned, and the refusal names the feature.
+static void t_live_without_feature_refused_only_where_required() {
   if (skipped(noScheme())) return;
   Over o;
   o.live = true;
   o.feature = vmap({{"hmac", vmap({{"active", Value(false)}})}});
-  std::string msg;
-  try {
-    client(o, std::make_shared<Wire>());
-  } catch (const SdkErrorPtr& e) {
-    msg = e->msg;
+  if (required()) {
+    std::string msg;
+    try {
+      client(o, std::make_shared<Wire>());
+    } catch (const SdkErrorPtr& e) {
+      msg = e->msg;
+    }
+    ASSERT_TRUE(!msg.empty(), "inactive: refused at construction");
+    ASSERT_TRUE(contains(msg, "signs every request"), msg.empty() ? "(no error)" : msg);
+    return;
   }
-  ASSERT_TRUE(!msg.empty(), "inactive: refused at construction");
-  ASSERT_TRUE(contains(msg, "signs every request"), msg.empty() ? "(no error)" : msg);
+  o.statuses = {401};
+  auto w = std::make_shared<Wire>();
+  auto sdk = client(o, w);
+  UtilityPtr utility = sdk->getUtility();
+  CtxSpec cs;
+  cs.setOpname("list");
+  cs.point = vmap({{"parts", vlist()}, {"args", vmap({{"params", vlist()}})}, {"params", vlist()},
+                   {"alias", vmap()}, {"transform", vmap()}});
+  CtxPtr ctx = utility->makeContext(cs, sdk->getRootCtx());
+  utility->makeSpec(ctx);
+  utility->makeRequest(ctx);
+  utility->makeResponse(ctx);
+  ASSERT_EQ(w->sent.size(), size_t(1), "inactive: one request sent");
+  ASSERT_FALSE(w->hasHeader(0, header()), "inactive: the request went unsigned");
+  ASSERT_EQ(ctx->result ? ctx->result->status : 0, 401, "inactive: the request answered 401");
+  std::string said = ctx->result && ctx->result->err ? ctx->result->err->getMessage() : "";
+  const std::string ending = ": the hmac feature is not active";
+  ASSERT_TRUE(said.size() >= ending.size() &&
+              0 == said.compare(said.size() - ending.size(), ending.size(), ending), said);
+  std::printf("hmac: a client without the feature constructed and its 401 named the feature\n");
 }
 
 static void t_nothing_reaches_a_diagnostic() {
@@ -596,7 +638,7 @@ int main() {
   RUN(t_multipart_refused);
   RUN(t_seam_in_test_mode_only);
   RUN(t_test_client_unsigned);
-  RUN(t_live_without_feature_refused);
+  RUN(t_live_without_feature_refused_only_where_required);
   RUN(t_nothing_reaches_a_diagnostic);
 
   // The generator's lane reads this line: a suite that RAN fewer cases than

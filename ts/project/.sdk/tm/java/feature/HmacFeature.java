@@ -20,7 +20,6 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
 import JAVAPACKAGE.core.Context;
-import JAVAPACKAGE.core.Feature;
 import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.utility.Option;
@@ -79,22 +78,10 @@ public class HmacFeature extends BaseFeature {
   private Map<String, Object> sign(Context ctx, String url, Map<String, Object> fetchdef) {
     Map<String, Object> fmt = this.format;
     boolean testmode = Boolean.TRUE.equals(Option.option(ctx, Option.DERIVED.testmode));
-    Map<String, Object> scheme = Option.authScheme(ctx);
-    Object secret = Option.slotOption(ctx, scheme, "secret");
-
-    // Read by name: the secrets feature is trimmed from an SDK without it.
-    Object held = null;
-    for (Feature f : this.client.features) {
-      if ("secrets".equals(f.getName())) {
-        try {
-          held = f.getClass().getMethod("credential").invoke(f);
-        }
-        catch (ReflectiveOperationException e) {
-          held = null;
-        }
-      }
-    }
-    Object ident = filled(held) ? held : Option.slotOption(ctx, scheme, "id");
+    Map<String, Object> scheme = signingScheme(ctx);
+    // Each read as the secrets feature resolved it, where it is on.
+    Object secret = Option.heldOption(ctx, Option.slotId(scheme, "secret"));
+    Object ident = Option.heldOption(ctx, Option.slotId(scheme, "id"));
     if (!filled(ident) || !filled(secret)) {
       if (testmode) {
         return fetchdef;
@@ -174,13 +161,20 @@ public class HmacFeature extends BaseFeature {
     return ctx.makeError(code, why);
   }
 
-  // The chosen scheme's format; null where the client authenticates some other way.
-  private static Map<String, Object> signingFormat(Context ctx) {
-    Map<String, Object> scheme = Option.authScheme(ctx);
-    if (null == scheme || !"hmac".equals(scheme.get("kind"))) {
-      return null;
+  // The client's set's signing scheme; null where it signs no request.
+  private static Map<String, Object> signingScheme(Context ctx) {
+    for (Map<String, Object> scheme : Option.setSchemes(Option.authSet(ctx))) {
+      if ("hmac".equals(scheme.get("kind"))) {
+        return scheme;
+      }
     }
-    Object hmac = scheme.get("hmac");
+    return null;
+  }
+
+  // The signing scheme's format; null where the client authenticates some other way.
+  private static Map<String, Object> signingFormat(Context ctx) {
+    Map<String, Object> scheme = signingScheme(ctx);
+    Object hmac = null == scheme ? null : scheme.get("hmac");
     return hmac instanceof Map ? (Map<String, Object>) hmac : null;
   }
 

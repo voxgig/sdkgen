@@ -36,7 +36,7 @@ module ProjectNameUtilities
   DERIVED = {
     "featureorder" => { "slot" => OPTION_SIZE },
     "testmode" => { "slot" => OPTION_SIZE + 1 },
-    "scheme" => { "slot" => OPTION_SIZE + 2 },
+    "set" => { "slot" => OPTION_SIZE + 2 },
     "allowmethod" => { "slot" => OPTION_SIZE + 3,
                        "derive" => ->(options) { allow_set(given(options, OPTION["allow.method"])) } },
     "allowop" => { "slot" => OPTION_SIZE + 4,
@@ -44,7 +44,8 @@ module ProjectNameUtilities
   }.freeze
 
   # The slot carrying a kind's credential: Basic's `user`, a signing key's `id`.
-  CREDENTIAL_SLOT = { "apikey" => "key", "bearer" => "token", "basic" => "user", "hmac" => "id" }.freeze
+  CREDENTIAL_SLOT = { "apikey" => "key", "bearer" => "token", "basic" => "user", "hmac" => "id",
+                      "client" => "token", "refresh" => "token" }.freeze
 
   # Each feature's options by the key its source reads.
   OPTION_FEATURE = OPTION_ENTRIES.each_with_object({}) do |entry, out|
@@ -193,7 +194,7 @@ module ProjectNameUtilities
       entry["active"] == true ? ProjectNameStruct.getpath(opts, entry["path"]) :
         ProjectNameStruct.clone(entry["default"])
     end
-    table.concat(derived.values_at("featureorder", "testmode", "scheme", "allowmethod", "allowop"))
+    table.concat(derived.values_at("featureorder", "testmode", "set", "allowmethod", "allowop"))
   end
 
   # The refusal for the deepest path a caller set in a former form or path,
@@ -265,7 +266,37 @@ module ProjectNameUtilities
     end
   end
 
-  # The scheme the client authenticates with: none where auth is off, the primary by hand.
+  # The client's set of schemes, none where auth is off; `declared_set` either way.
+  # @param ctx [ProjectNameContext]
+  # @return [Hash, nil]
+  def self.auth_set(ctx)
+    return nil if option(ctx, OPTION["auth.active"]) == false
+    declared_set(ctx)
+  end
+
+  # @param ctx [ProjectNameContext]
+  # @return [Hash, nil]
+  def self.declared_set(ctx)
+    chosen = option(ctx, DERIVED["set"])
+    return chosen unless chosen.nil?
+    config = ctx.respond_to?(:config) ? ctx.config : nil
+    sets = ProjectNameStruct.getprop(config, "sets")
+    sets.is_a?(Array) && !sets.empty? ? sets[0] : nil
+  end
+
+  # A credential's value: what the secrets feature resolved, else the option's.
+  # @param ctx [ProjectNameContext]
+  # @param id [String, nil]
+  # @return [Object]
+  def self.held_option(ctx, id)
+    return nil if id.nil?
+    client = ctx.respond_to?(:client) ? ctx.client : nil
+    secrets = client.nil? ? nil : client.instance_variable_get(:@_secrets)
+    held = secrets.respond_to?(:credential) ? secrets.credential(id) : nil
+    held.is_a?(String) && !held.empty? ? held : option(ctx, OPTION[id])
+  end
+
+  # Unused here, kept for a project's own code: the set's first scheme, a slot's option.
   # @param ctx [ProjectNameContext]
   # @return [Hash, nil]
   def self.auth_scheme_of(ctx)
@@ -273,15 +304,15 @@ module ProjectNameUtilities
     declared_scheme_of(ctx)
   end
 
-  # The client's scheme whether or not auth is off: the primary where it is.
   # @param ctx [ProjectNameContext]
   # @return [Hash, nil]
   def self.declared_scheme_of(ctx)
-    scheme = option(ctx, DERIVED["scheme"])
-    return scheme unless scheme.nil?
+    first = (ProjectNameStruct.getprop(declared_set(ctx), "scheme") || [])[0]
     config = ctx.respond_to?(:config) ? ctx.config : nil
     schemes = ProjectNameStruct.getprop(config, "schemes")
-    schemes.is_a?(Array) && !schemes.empty? ? schemes[0] : nil
+    found = schemes.is_a?(Array) ?
+      schemes.find { |s| ProjectNameStruct.getprop(first, "name") == ProjectNameStruct.getprop(s, "name") } : nil
+    found.nil? ? first : found
   end
 
   # The id of the option a slot of a scheme reads; the credential's slot by default.

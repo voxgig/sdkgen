@@ -170,14 +170,18 @@ another header, a cookie or a transport of its own, does not change it.
 
 The error keeps its code, its status, and its leading text. A call with no
 mark reads as before. The auth step leaves none for an API with no scheme,
-and for a spec that a `PreSpec` hook supplied. A scheme that signs gets no
-ending while auth is on: the `hmac` feature writes the signature on each attempt, after the
-auth step, so that step places nothing and decides nothing. The auth step
-leaves no mark for a client whose `secrets` or `station` feature is active
-either: each places the credential after the auth step, `secrets` at the
-transport in most targets and `station` in its transport wrap, and a mark
-written there could be wrong, since an attempt the `timeout` feature
-abandons can keep running with the caller's context on another thread. A
+and for a spec that a `PreSpec` hook supplied. A signed request gets no
+ending: the `hmac` feature writes the signature on each attempt, after the
+auth step, so that step places nothing and decides nothing. Where the scheme
+signs and the feature is off, the request goes unsigned and the message ends
+`the hmac feature is not active`, and a scheme whose token the `secrets`
+feature buys, with the feature off and no token set, names that feature in
+the same way. The auth step leaves no mark for a client whose `secrets` or
+`station` feature is active either: each places the credential after the
+auth step, `secrets` at the transport in most targets and `station` in its
+transport wrap, and a mark written there could be wrong, since an attempt
+the `timeout` feature abandons can keep running with the caller's context
+on another thread. A
 scheme that takes no option from the caller, such as a cookie the API sets
 itself or an `oauth2` scheme, reads as before too. `direct()` returns a
 `401` as a status with no error, so it carries no ending. Nor does the failure of a

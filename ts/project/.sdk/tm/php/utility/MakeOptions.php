@@ -82,17 +82,17 @@ class ProjectNameMakeOptions
         return $val instanceof \stdClass || (is_array($val) && [] !== $val && !array_is_list($val));
     }
 
-    // The caller's scheme, else the named server's, else the default server's
-    // where the caller gave no base, else the primary.
-    private static function auth_scheme(ProjectNameContext $ctx, ProjectNameContext $cleanctx,
-        array $config, mixed $given, string $sdkname): ?array
+    // The set the caller names, else the server in use's, else the first whose
+    // every credential has a value, else the first; and which of those it was.
+    private static function auth_set(ProjectNameContext $ctx, ProjectNameContext $cleanctx,
+        array $config, mixed $given, array $opts, array $cfgopts, string $sdkname): ?array
     {
         $maps = function (mixed $list): array {
             $list = self::to_array_deep($list);
             return array_values(array_filter(is_array($list) ? $list : [], 'is_array'));
         };
-        $schemes = $maps($config['schemes'] ?? null);
-        if (false === self::read($given, 'auth.active') || empty($schemes)) {
+        $sets = $maps($config['sets'] ?? null);
+        if (false === self::read($given, 'auth.active') || empty($sets)) {
             return null;
         }
 
@@ -111,54 +111,148 @@ class ProjectNameMakeOptions
             $server = $servers[0] ?? null;
         }
         $asked = self::read($given, 'auth.scheme');
-        $name = is_string($asked) && '' !== $asked ? $asked : ($server['scheme'] ?? null);
-        if (!is_string($name) || '' === $name) {
-            return $schemes[0];
+        $name = is_string($asked) && '' !== $asked ? $asked : ($server['set'] ?? $server['scheme'] ?? null);
+        if (is_string($name) && '' !== $name) {
+            return [self::named_set($ctx, $cleanctx, $sets, $name, $sdkname), 'name'];
         }
 
-        // A declared name, else a kind exactly one scheme has.
-        $found = null;
+        $value = function (mixed $id) use ($opts, $cfgopts): bool {
+            if (!is_string($id)) {
+                return false;
+            }
+            $path = ProjectNameOption::path($id);
+            $val = self::walk($opts, $path) ?? self::walk($cfgopts, $path);
+            return is_string($val) && '' !== $val;
+        };
+        foreach ($sets as $set) {
+            $met = true;
+            foreach ($set['scheme'] ?? [] as $scheme) {
+                $met = $met && self::scheme_met(is_array($scheme) ? $scheme : [], $value);
+            }
+            if ($met) {
+                return [$set, 'met'];
+            }
+        }
+        return [$sets[0], 'first'];
+    }
+
+    // A scheme has what it sends with: every slot's credential, or for a kind
+    // that buys its token, the token or what buys one.
+    private static function scheme_met(array $scheme, \Closure $value): bool
+    {
+        $slot = is_array($scheme['slot'] ?? null) ? $scheme['slot'] : [];
+        $kind = $scheme['kind'] ?? null;
+        if ('client' === $kind) {
+            return $value($slot['token'] ?? null)
+                || ($value($slot['id'] ?? null) && $value($slot['secret'] ?? null));
+        }
+        if ('refresh' === $kind) {
+            return $value($slot['token'] ?? null) || $value($slot['refresh'] ?? null);
+        }
+        foreach ($slot as $id) {
+            if (!$value($id)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // A set by its name, its schemes' names joined by + in any order, else the
+    // set a declared scheme, or a kind only one scheme has, is sent alone in.
+    private static function named_set(ProjectNameContext $ctx, ProjectNameContext $cleanctx,
+        array $sets, string $name, string $sdkname): array
+    {
+        $key = function (mixed $n): string {
+            $parts = explode('+', (string)$n);
+            sort($parts, SORT_STRING);
+            return implode('+', $parts);
+        };
+        foreach ($sets as $set) {
+            if ($key($name) === $key($set['name'] ?? '')) {
+                return $set;
+            }
+        }
+
         $kinded = [];
-        $names = [];
-        foreach ($schemes as $s) {
-            if (null === $found && $name === ($s['name'] ?? null)) {
-                $found = $s;
-            }
-            if ($name === ($s['kind'] ?? null)) {
-                $kinded[] = $s;
-            }
-            if ('' !== (string)($s['name'] ?? '')) {
-                $names[] = (string)$s['name'];
+        $declared = false;
+        foreach ($sets as $set) {
+            foreach ($set['scheme'] ?? [] as $s) {
+                if ($name === ($s['kind'] ?? null) && !in_array((string)($s['name'] ?? ''), $kinded, true)) {
+                    $kinded[] = (string)($s['name'] ?? '');
+                }
+                $declared = $declared || $name === ($s['name'] ?? null);
             }
         }
-        if (null === $found && 1 === count($kinded)) {
-            $found = $kinded[0];
+        $scheme = $declared ? $name : (1 === count($kinded) ? $kinded[0] : null);
+        $holding = function (array $names) use ($sets): array {
+            $out = [];
+            foreach ($sets as $set) {
+                foreach ($set['scheme'] ?? [] as $s) {
+                    if (in_array($s['name'] ?? null, $names, true)) {
+                        $out[] = (string)($set['name'] ?? '');
+                        break;
+                    }
+                }
+            }
+            return $out;
+        };
+
+        if (null !== $scheme) {
+            foreach ($sets as $set) {
+                $only = $set['scheme'] ?? [];
+                if (1 === count($only) && $scheme === ($only[0]['name'] ?? null)) {
+                    return $set;
+                }
+            }
+            $sending = $holding([$scheme]);
+            throw ProjectNameClean::call($cleanctx, $ctx->make_error('scheme_unknown',
+                $sdkname . ": no set sends the auth scheme '" . $scheme . "' alone: name " .
+                (1 === count($sending) ? 'the set ' : 'one of the sets ') .
+                implode(', ', array_map(fn ($n) => "'" . $n . "'", $sending))));
         }
-        if (null === $found && 1 < count($kinded)) {
+
+        if (1 < count($kinded)) {
             throw ProjectNameClean::call($cleanctx, $ctx->make_error('scheme_ambiguous',
                 $sdkname . ': the API declares ' . count($kinded) . " '" . $name .
-                "' schemes: name one of " . implode(', ', array_map(
-                    fn ($s) => (string)($s['name'] ?? ''), $kinded))));
-        }
-        if (null === $found) {
-            throw ProjectNameClean::call($cleanctx, $ctx->make_error('scheme_unknown',
-                $sdkname . ": no auth scheme is named '" . $name . "': the API declares " .
-                (empty($names) ? 'none' : implode(', ', $names))));
+                "' schemes: name one of " . implode(', ', $holding($kinded))));
         }
 
-        // prepare_auth places a credential where the primary scheme does, and nowhere else.
-        $where = function (mixed $auth): string {
-            $in = is_array($auth) ? ($auth['in'] ?? null) : null;
-            return is_string($in) && '' !== $in ? $in : 'header';
-        };
-        $primary = $where($schemes[0]['auth'] ?? null);
-        if ('hmac' !== ($found['kind'] ?? null) && $where($found['auth'] ?? null) !== $primary) {
-            throw ProjectNameClean::call($cleanctx, $ctx->make_error('scheme_placement',
-                $sdkname . ": the auth scheme '" . $name . "' sends its credential in the " .
-                $where($found['auth'] ?? null) . ', and this client places one in the ' . $primary));
-        }
+        $names = array_values(array_filter(array_map(fn ($set) => (string)($set['name'] ?? ''), $sets),
+            fn ($n) => '' !== $n));
+        throw ProjectNameClean::call($cleanctx, $ctx->make_error('scheme_unknown',
+            $sdkname . ": no auth scheme is named '" . $name . "': the API declares " .
+            (empty($names) ? 'none' : implode(', ', $names))));
+    }
 
-        return $found;
+    // The chosen set's exchange in the feature's options, where the model's hold
+    // the primary's. A key an option of its own carries goes to that option's path.
+    private static function set_exchange(array $config, array $cfgopts, array $set): array
+    {
+        $exchange = null;
+        foreach ($set['scheme'] ?? [] as $s) {
+            if (self::is_map($s['exchange'] ?? null)) {
+                $exchange = self::to_array_deep($s['exchange']);
+                break;
+            }
+        }
+        $fopts = self::to_array_deep($config['feature']['secrets']['options'] ?? null);
+        if (null === $exchange || !self::is_map($fopts)) {
+            return [$config, $cfgopts];
+        }
+        $block = ProjectNameOption::featurePath('secrets', 'exchange');
+        $own = [];
+        foreach ($exchange as $key => $val) {
+            $at = ProjectNameOption::featurePath('secrets', 'exchange.' . $key);
+            if ($block . '.' . $key === $at) {
+                $own[$key] = $val;
+            } else {
+                self::place($cfgopts, $at, $val);
+            }
+        }
+        $given = $fopts['exchange'] ?? [];
+        $fopts['exchange'] = self::overlay(is_array($given) ? $given : [], $own);
+        $config['feature']['secrets']['options'] = $fopts;
+        return [$config, $cfgopts];
     }
 
     // A copy of the config's options with the primary's auth options replaced by
@@ -362,16 +456,45 @@ class ProjectNameMakeOptions
             self::place($opts, $testpath, true);
         }
 
+        // The chosen set's auth options and exchange sit beneath the caller's, as
+        // the primary's do. A set of several schemes places each where the API
+        // declares it.
+        $config = is_array($config) ? $config : [];
+        $chosen = self::auth_set($ctx, $cleanctx, $config, $given, $opts, $cfgopts, $sdkname);
+        $set = $chosen[0] ?? null;
+        if (null !== $set) {
+            $schemes = is_array($set['scheme'] ?? null) ? $set['scheme'] : [];
+            $lone = 1 === count($schemes) ? $schemes[0] : null;
+            $placed = null;
+            foreach (null === $lone ? self::SCHEME_AUTH : [] as $key) {
+                $val = self::read($given, 'auth.' . $key);
+                if (null === $placed && null !== $val && '' !== $val) {
+                    $placed = $key;
+                }
+            }
+            if (null !== $placed) {
+                throw ProjectNameClean::call($cleanctx, $ctx->make_error('set_placement',
+                    $sdkname . ": the auth set '" . ($set['name'] ?? '') . "' places each of its " .
+                    'schemes where the API declares it, so it takes no ' .
+                    ProjectNameOption::path('auth.' . $placed) . ' option'));
+            }
+            $secretname = self::walk($opts, ProjectNameOption::featurePath('secrets', 'name'));
+            if (null === $lone && isset($config['feature']['secrets']) && is_string($secretname)
+                && '' !== $secretname) {
+                throw ProjectNameClean::call($cleanctx, $ctx->make_error('secrets_name',
+                    $sdkname . ": the auth set '" . ($set['name'] ?? '') . "' asks the secrets feature " .
+                    "for each of its credentials by its option's id, so it takes no " .
+                    ProjectNameOption::featurePath('secrets', 'name') . ' option'));
+            }
+            if (null === $lone || is_array($lone['auth'] ?? null)) {
+                $cfgopts = self::scheme_auth($cfgopts, is_array($lone['auth'] ?? null) ? $lone['auth'] : []);
+            }
+            [$config, $cfgopts] = self::set_exchange($config, $cfgopts, $set);
+        }
+
         $fdefaults = self::feature_defaults($config['feature'] ?? null, self::walk($opts, $fpath));
         if (null !== $fdefaults) {
             self::place($opts, $fpath, $fdefaults);
-        }
-
-        // The chosen scheme's auth options sit beneath the caller's, as the primary's do.
-        $scheme = self::auth_scheme($ctx, $cleanctx, is_array($config) ? $config : [],
-            $given, $sdkname);
-        if (is_array($scheme['auth'] ?? null)) {
-            $cfgopts = self::scheme_auth($cfgopts, $scheme['auth']);
         }
 
         // A key naming a real utility member REPLACES it; anything else is
@@ -522,11 +645,17 @@ class ProjectNameMakeOptions
             }
         }
 
-        // Refused without the credential the scheme needs, unless auth is off,
-        // the client is in test mode, or the secrets or station feature supplies it later.
-        $missing = [];
-        $credential = is_array($scheme['credential'] ?? null) ? $scheme['credential']
+        // Where the project requires its credential, a client is refused without
+        // the chosen set's, unless auth is off, the client is in test mode, or the
+        // secrets or station feature supplies it later. With none chosen, every set
+        // is named.
+        $required = array_values(array_filter(is_array($config['sets'] ?? null) ? $config['sets'] : [],
+            fn ($s) => is_array($s) && is_array($s['credential'] ?? null) && [] !== $s['credential']));
+        $credential = null !== $set
+            ? array_map(fn ($id) => ProjectNameOption::path((string)$id),
+                is_array($set['credential'] ?? null) ? $set['credential'] : [])
             : \Voxgig\Struct\Struct::getprop($config, 'credential');
+        $missing = [];
         foreach (is_array($credential) ? $credential : [] as $path) {
             $val = self::walk($opts, (string)$path);
             if (!is_string($val) || $val === '') {
@@ -534,22 +663,29 @@ class ProjectNameMakeOptions
             }
         }
         if (!empty($missing) && !$authoff && !$testmode && !self::secrets_active($opts)) {
+            $words = 'first' === ($chosen[1] ?? null) && 1 < count($required)
+                ? 'set ' . implode(', or ', array_map(fn ($s) => implode(' and ', array_map(
+                    fn ($id) => '`' . ProjectNameOption::path((string)$id) . '`', $s['credential'])), $required))
+                : 'set the ' . implode(' and ', $missing) . ' option' . (1 < count($missing) ? 's' : '');
             throw ProjectNameClean::call($cleanctx, $ctx->make_error('auth_required',
-                $sdkname . ': the API requires a credential: set the ' . implode(' and ', $missing) .
-                ' option' . (1 < count($missing) ? 's' : '') . ', or, for a client that calls ' .
-                'only endpoints needing no credential, set ' . ProjectNameOption::path('auth.active') .
+                $sdkname . ': the API requires a credential: ' . $words . ', or, for a client that ' .
+                'calls only endpoints needing no credential, set ' . ProjectNameOption::path('auth.active') .
                 ' to false'));
         }
 
-        if (null !== $scheme && !$authoff) {
-            self::place($opts, ProjectNameOption::path('auth.scheme'), $scheme['name'] ?? null);
-            if ('hmac' === ($scheme['kind'] ?? null) && !$testmode
+        if (null !== $set && !$authoff) {
+            self::place($opts, ProjectNameOption::path('auth.scheme'), $set['name'] ?? null);
+            $signs = null;
+            foreach (is_array($set['scheme'] ?? null) ? $set['scheme'] : [] as $s) {
+                $signs = $signs ?? ('hmac' === ($s['kind'] ?? null) ? $s : null);
+            }
+            if ([] !== ($set['credential'] ?? []) && null !== $signs && !$testmode
                 && true !== self::read($opts, 'feature.hmac.active')) {
                 $which = in_array('hmac', $generated, true)
                     ? 'is not active: set ' . ProjectNameOption::featurePath('hmac', 'active') . ', or'
                     : 'is not in this SDK:';
                 throw ProjectNameClean::call($cleanctx, $ctx->make_error('hmac_inactive',
-                    $sdkname . ": the auth scheme '" . ($scheme['name'] ?? '') . "' signs every " .
+                    $sdkname . ": the auth scheme '" . ($signs['name'] ?? '') . "' signs every " .
                     'request, and the hmac feature that signs ' . $which .
                     ' choose another scheme with ' . ProjectNameOption::path('auth.scheme')));
             }
@@ -590,7 +726,7 @@ class ProjectNameMakeOptions
         $ctx->optable = ProjectNameOption::makeOptionTable($opts, [
             'featureorder' => $featureorder,
             'testmode' => $testmode,
-            'scheme' => null === $scheme || $authoff ? null : $scheme,
+            'set' => null === $set || $authoff ? null : $set,
             'allowmethod' => ProjectNameOption::allowSet(self::read($opts, 'allow.method')),
             'allowop' => ProjectNameOption::allowSet(self::read($opts, 'allow.op')),
         ]);

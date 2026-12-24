@@ -5,7 +5,7 @@ import type { ProjectNameSDK } from '../../ProjectNameSDK'
 import { BaseFeature } from '../base/BaseFeature'
 import { headerValue, isStream } from '../../utility/MediaUtility'
 import {
-  DERIVED, OPTION, authScheme, option, slotId, slotOption,
+  DERIVED, OPTION, authSet, heldOption, option, slotId,
 } from '../../utility/OptionUtility'
 
 
@@ -64,11 +64,10 @@ class HmacFeature extends BaseFeature {
   async _sign(this: any, ctx: any, url: string, fetchdef: any): Promise<any> {
     const format = this._format
     const testmode = true === option(ctx, DERIVED.testmode)
-    const scheme = authScheme(ctx)
-    const secret = slotOption(ctx, scheme, 'secret')
-
-    const held = this._client?._secrets?.credential?.()
-    const id = filled(held) ? held : slotOption(ctx, scheme, 'id')
+    const scheme = signingScheme(ctx)
+    // Each read as the secrets feature resolved it, where it is on.
+    const secret = heldOption(ctx, slotId(scheme, 'secret'))
+    const id = heldOption(ctx, slotId(scheme, 'id'))
     if (!filled(id) || !filled(secret)) {
       return testmode ? fetchdef : this._refuse(ctx, 'hmac_credential',
         'the hmac scheme signs with the ' + slotPath(scheme, 'id') + ' and ' +
@@ -133,10 +132,16 @@ class HmacFeature extends BaseFeature {
 }
 
 
-// The chosen scheme's format; none where the client authenticates some other way.
+// The scheme of the client's set that signs, and its format; none where the
+// client authenticates some other way.
+function signingScheme(ctx: Context): any {
+  const set = authSet(ctx)
+  return (Array.isArray(set?.scheme) ? set.scheme : []).find((s: any) => 'hmac' === s.kind)
+}
+
+
 function signingFormat(ctx: Context): any {
-  const scheme = authScheme(ctx)
-  return 'hmac' !== scheme?.kind ? undefined : scheme.hmac
+  return signingScheme(ctx)?.hmac
 }
 
 

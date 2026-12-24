@@ -14,6 +14,7 @@ using Xunit;
 
 using ProjectNameSdk;
 using ProjectNameSdk.Feature;
+using ProjectNameSdk.Util;
 
 namespace ProjectNameSdk.Test.Hmac;
 
@@ -66,6 +67,12 @@ public class HmacFeatureTest
     private static readonly bool Hashes =
         ((Format.GetValueOrDefault("sign") as IList)?.Contains("bodyhash") ?? false) ||
         ((Format.GetValueOrDefault("value") as IList)?.Contains("bodyhash") ?? false);
+
+    // Whether the project requires the credential of the set the scheme is sent alone in.
+    private static readonly bool Required = TestRunner.Sets()
+        .FirstOrDefault(s => SdkOption.SetSchemes(s) is { Count: 1 } one && null != Scheme &&
+            Equals(Scheme.GetValueOrDefault("name"), one[0].GetValueOrDefault("name"))) is { } set &&
+        StructUtils.GetProp(set, "credential") is IList { Count: > 0 };
 
     // Numbers parse from the config as whichever type the JSON reader picks.
     private static string Canon(object? v) => StructUtils.Jsonify(v, 0);
@@ -659,16 +666,44 @@ public class HmacFeatureTest
     }
 
     // Switched off by name: an empty map keeps a model default that turns it on.
+    // Where the project requires the credential the client is refused; else it
+    // sends the request unsigned, and the refusal names the feature.
     [Fact]
-    public void ALiveClientOfTheSchemeWithoutTheFeatureIsRefused()
+    public void ALiveClientOfTheSchemeWithoutTheFeatureIsRefusedOnlyWhereItsCredentialIsRequired()
     {
         if (NoScheme()) return;
         var off = new Dictionary<string, object?>
         {
             ["hmac"] = new Dictionary<string, object?> { ["active"] = false },
         };
-        var err = Assert.Throws<ProjectNameError>(() => Client(off, test: false));
-        Assert.Matches("hmac_inactive|signs every request", err.Code + " " + err.Message);
+        if (Required)
+        {
+            var err = Assert.Throws<ProjectNameError>(() => Client(off, test: false));
+            Assert.Matches("hmac_inactive|signs every request", err.Code + " " + err.Message);
+            return;
+        }
+        var (sdk, sent) = Client(off, new List<int> { 401 }, test: false);
+        var utility = sdk.GetUtility();
+        var ctx = utility.MakeContext(new Dictionary<string, object?>
+        {
+            ["opname"] = "list",
+            ["point"] = new Dictionary<string, object?>
+            {
+                ["parts"] = new List<object?>(),
+                ["args"] = new Dictionary<string, object?> { ["params"] = new List<object?>() },
+                ["params"] = new List<object?>(),
+                ["alias"] = new Dictionary<string, object?>(),
+                ["transform"] = new Dictionary<string, object?>(),
+            },
+        }, sdk.GetRootCtx());
+        utility.MakeSpec(ctx);
+        utility.MakeRequest(ctx);
+        utility.MakeResponse(ctx);
+        Assert.Single(sent);
+        Assert.Null(sent[0].Headers.GetValueOrDefault(SignHeader));
+        Assert.Equal(401, ctx.Result?.Status);
+        Assert.Matches(": the hmac feature is not active$", ctx.Result?.Err?.Message ?? "");
+        Console.WriteLine("hmac: a client without the feature constructed and its 401 named the feature");
     }
 
     [Fact]

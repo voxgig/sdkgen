@@ -74,6 +74,11 @@ NO_VENDOR = NO_SCHEME or (None if SCHEME["hmac"] == VENDOR_FORMAT else
 
 HASHES = SCHEME is not None and "bodyhash" in SCHEME["hmac"]["sign"] + SCHEME["hmac"]["value"]
 
+# Whether the project requires the credential of the set the scheme is sent alone in.
+REQUIRED = SCHEME is not None and 0 < len(next(
+    (s for s in shared_config().get("sets") or [] if 1 == len(s.get("scheme") or [])
+     and SCHEME["name"] == s["scheme"][0].get("name")), {}).get("credential") or [])
+
 
 def without(*names):
     features = shared_config().get("feature") or {}
@@ -436,10 +441,27 @@ def test_a_test_client_without_its_credentials_is_sent_unsigned():
 
 
 # Switched off by name: an empty map keeps a model default that turns it on.
+# Where the project requires the credential the client is refused; else it
+# sends the request unsigned, and the refusal names the feature.
 @skip_unless(NO_SCHEME)
-def test_a_live_client_of_the_scheme_without_the_feature_is_refused():
-    with pytest.raises(Exception, match="hmac_inactive|signs every request"):
-        client(test=False, feature={"hmac": {"active": False}})
+def test_a_live_client_of_the_scheme_without_the_feature_is_refused_only_where_its_credential_is_required():
+    if REQUIRED:
+        with pytest.raises(Exception, match="hmac_inactive|signs every request"):
+            client(test=False, feature={"hmac": {"active": False}})
+        return
+    sdk, sent = client(test=False, feature={"hmac": {"active": False}}, statuses=[401])
+    utility = sdk.get_utility()
+    point = {"parts": [], "args": {"params": []}, "params": [], "alias": {}, "transform": {}}
+    ctx = utility.make_context({"opname": "list", "point": point}, sdk.get_root_ctx())
+    for step in (utility.make_spec, utility.make_request, utility.make_response):
+        _, err = step(ctx)
+        if err is not None:
+            raise err
+    assert 1 == len(sent)
+    assert SCHEME["hmac"]["header"].lower() not in [str(k).lower() for k in sent[0]["headers"]]
+    assert 401 == ctx.result.status
+    assert re.search(r": the hmac feature is not active$", str(ctx.result.err)), str(ctx.result.err)
+    print("hmac: a client without the feature constructed and its 401 named the feature")
 
 
 @skip_unless(NO_SCHEME)

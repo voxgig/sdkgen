@@ -144,6 +144,7 @@ class SecretsFeatureTest < Minitest::Test
           "auth" => auth,
           "has" => !auth.nil?,
           "values" => headers.values.map(&:to_s).join("\n"),
+          "headers" => headers.dup,
           "body" => fetchdef["body"],
           "redirect" => fetchdef["redirect"],
           "ctype" => headers["content-type"],
@@ -530,14 +531,14 @@ class SecretsFeatureTest < Minitest::Test
         "active" => true,
         "providers" => [CustomProvider.new { |name|
           asked << name
-          "CUSTOM01"
+          CREDID == name ? "CUSTOM01" : nil
         }],
       } },
     })
 
     drive_op(client, wire)
     assert_credential(wire.api[0]["auth"], "CUSTOM01")
-    assert_equal CREDID, asked[0]
+    assert_equal ProjectNameTestRunner.slot_ids(SCHEME), asked
   end
 
   def test_a_miss_everywhere_leaves_the_header_off
@@ -653,10 +654,10 @@ class SecretsFeatureTest < Minitest::Test
     client = secrets_client(wire, {
       "feature" => { "secrets" => {
         "active" => true,
-        "providers" => [CustomProvider.new { |_name|
+        "providers" => [CustomProvider.new { |name|
           calls += 1
           raise VoxgigSekreto::SekretoError, "vault unreachable" if calls == 1
-          "RECOVERED01"
+          CREDID == name ? "RECOVERED01" : nil
         }],
       } },
     })
@@ -680,8 +681,8 @@ class SecretsFeatureTest < Minitest::Test
       "feature" => { "secrets" => {
         "active" => true,
         "cache" => false,
-        "providers" => [CustomProvider.new { |_name|
-          have ? "REVOCABLE01" : nil
+        "providers" => [CustomProvider.new { |name|
+          have && CREDID == name ? "REVOCABLE01" : nil
         }],
       } },
     })
@@ -713,7 +714,8 @@ class SecretsFeatureTest < Minitest::Test
     client = secrets_client(wire, {
       "feature" => { "secrets" => {
         "active" => true,
-        "providers" => [CustomProvider.new { |_name|
+        "providers" => [CustomProvider.new { |name|
+          next nil unless CREDID == name
           calls += 1
           present ? "LATEKEY01" : nil
         }],
@@ -746,7 +748,8 @@ class SecretsFeatureTest < Minitest::Test
     client = secrets_client(wire, {
       "feature" => { "secrets" => {
         "active" => true,
-        "providers" => [CustomProvider.new { |_name|
+        "providers" => [CustomProvider.new { |name|
+          next nil unless CREDID == name
           calls += 1
           "STABLEKEY01"
         }],
@@ -1170,17 +1173,22 @@ class SecretsFeatureTest < Minitest::Test
     port = server.start
 
     begin
+      base = "http://127.0.0.1:#{port}/api"
       client = with_secrets do |extend_it|
         opts = {
-          "base" => "http://127.0.0.1:#{port}/api",
+          "base" => base,
           "allow" => { "op" => ["direct"] },
           "refresh" => tricky,
           "feature" => { "secrets" => {
             "active" => true,
             "name" => "refresh_token",
-            "exchange" => { "active" => true },
+            # Pinned, since a scheme holding `refresh` buys where its definition says.
+            "exchange" => { "active" => true, "url" => base + "/auth/token" },
           } },
         }
+        # The scheme the stub reads, which a refresh value alone would not choose
+        # where a scheme of its own holds it.
+        opts["auth"] = { "scheme" => SCHEME["name"] } unless SCHEME.nil?
         opts["extend"] = [ProjectNameSecretsFeature.new] if extend_it
         ProjectNameTestRunner.extended_client(keyed(opts))
       end
@@ -1277,7 +1285,8 @@ class SecretsFeatureTest < Minitest::Test
         "feature" => { "secrets" => {
           "active" => true,
           "name" => "refresh_token",
-          "exchange" => { "active" => true }.merge(exchange),
+          # Pinned, since a scheme holding `refresh` buys where its definition says.
+          "exchange" => { "active" => true, "url" => o["base"] + "/auth/token" }.merge(exchange),
         } },
       }
       opts["extend"] = [ProjectNameSecretsFeature.new] if extend_it
@@ -1474,12 +1483,21 @@ class SecretsFeatureTest < Minitest::Test
     granted.call(wire, grant)
     assert_credential(wire.api[1]["auth"], "ACCESS01")
 
-    # An explicit clientid and clientsecret win over the chain.
+    # An explicit clientid and clientsecret win over the chain. The pair can
+    # meet a set whose scheme declares its own exchange: the purchase goes there.
+    explicit = { "client" => { "id" => "EXPLICITID01", "secret" => "EXPLICITSECRET01" } }
+    base = "http://grant.test/api"
+    found = ProjectNameTestRunner.set_of(ProjectNameTestRunner.at_path(explicit.merge("base" => base)))
+    exchange = ((found || {})["scheme"] || []).map { |s| s["exchange"] }.compact.first || {}
     wire = Wire.new
-    client = grant_client.call(wire, {}, "http://grant.test/api",
-      { "client" => { "id" => "EXPLICITID01", "secret" => "EXPLICITSECRET01" } })
-    client.direct({ "path" => "/thing" })
-    granted.call(wire, grant, ["EXPLICITID01:EXPLICITSECRET01"].pack("m0"))
+    wire.tokenpath = SecretsFeatureTest.exchange_path(exchange)
+    client = grant_client.call(wire, {}, base, explicit)
+    res = client.direct({ "path" => "/thing" })
+    assert_equal true, res["ok"], res.inspect
+    assert_equal 1, wire.token.length, "expected one purchase"
+    assert_equal exchange["url"], wire.token[0]["url"] unless exchange["url"].nil?
+    scope = exchange["scope"].nil? ? "" : "&" + URI.encode_www_form("scope" => exchange["scope"])
+    granted.call(wire, grant + scope, ["EXPLICITID01:EXPLICITSECRET01"].pack("m0"))
     assert_equal "EXPLICITID01", secrets_feature_of(client).sekreto.getfrom("options", "client.id")
 
     # A 401 buys another token with the grant and retries the request.
@@ -1664,5 +1682,281 @@ class SecretsFeatureTest < Minitest::Test
   ensure
     clearenv(CREDKEY)
     clearenv("REFRESH_TOKEN")
+  end
+
+  # -------------------------------------------------------------------
+  # The sets of schemes this SDK chooses between. Requests go through
+  # `direct`, since resolution lives at the transport.
+
+  SETS = ProjectNameConfig.shared_config["sets"] || []
+
+  SEEN = { "records" => 0, "several" => 0, "basic" => 0, "signing" => 0, "first" => 0,
+           "refresh" => 0, "credname" => 0 }
+
+  Minitest.after_run do
+    puts "secrets: sets asked the chain for #{SEEN["records"]} record(s) of #{SEEN["several"]} " \
+      "set(s) of several schemes, #{SEEN["basic"]} Basic set(s) and #{SEEN["signing"]} signing " \
+      "set(s), and spent the caller's token first in #{SEEN["first"]} client set(s)"
+    puts "secrets: refresh sets asked the chain for the refresh token by its own id in " \
+      "#{SEEN["refresh"]} set(s), and by the credential's name where that held none in " \
+      "#{SEEN["credname"]}"
+  end
+
+  # What a request carries under one scheme of a set, where that scheme places it.
+  def self.carried(call, scheme)
+    auth = scheme["auth"].is_a?(Hash) ? scheme["auth"] : {}
+    where = auth["in"] || "header"
+    name = (auth["name"] || "Authorization").to_s
+    headers = call["headers"].is_a?(Hash) ? call["headers"] : {}
+    found = []
+    if "query" == where
+      call["url"].to_s.partition("?")[2].split("&").each do |pair|
+        key, val = pair.split("=", 2)
+        found << URI.decode_www_form_component(val.to_s) if name == URI.decode_www_form_component(key.to_s)
+      end
+    elsif "cookie" == where
+      headers["cookie"].to_s.split(";").each do |piece|
+        key, val = piece.strip.split("=", 2)
+        found << val.to_s if name == key
+      end
+    elsif headers.key?(name.downcase)
+      found << headers[name.downcase].to_s
+    end
+    found.empty? ? nil : found.join(", ")
+  end
+
+  def self.formed(scheme, value)
+    auth = scheme["auth"].is_a?(Hash) ? scheme["auth"] : {}
+    prefix = "header" == (auth["in"] || "header") && auth["prefix"].is_a?(String) ? auth["prefix"] : ""
+    prefix.empty? ? value : "#{prefix} #{value}"
+  end
+
+  # The env name of a record, beneath ENVPREFIX.
+  def self.env_of(id)
+    id.tr(".", "_").upcase
+  end
+
+  def self.holding(entries)
+    opts = {}
+    entries.each { |id, value| ProjectNameTestRunner.place(opts, ProjectNameUtilities::OPTION[id]["path"], value) }
+    opts
+  end
+
+  def self.exchange_path(exchange)
+    url = exchange["url"]
+    url.nil? ? "auth/token" : URI.parse(url).path.sub(%r{\A/+}, "")
+  end
+
+  def alone(kind)
+    SETS.find { |s| (s["scheme"] || []).length == 1 && kind == s["scheme"][0]["kind"] }
+  end
+
+  # A live client of the set named, its transport the recorder. Not pinned:
+  # the set is the subject.
+  def set_client(wire, found, opts)
+    with_secrets do |extend_it|
+      o = {
+        "base" => "http://sets.test/api",
+        "allow" => { "op" => ["direct"] },
+        "system" => { "fetch" => wire.fetch },
+        "auth" => { "scheme" => found["name"] },
+      }.merge(opts)
+      o["extend"] = [ProjectNameSecretsFeature.new] if extend_it
+      ProjectNameTestRunner.extended_client(o)
+    end
+  end
+
+  def test_each_record_of_a_set_of_several_schemes_is_asked_of_the_chain_by_its_own_id
+    found = SETS.find do |s|
+      (s["scheme"] || []).length > 1 && s["scheme"].all? { |x| %w[apikey bearer].include?(x["kind"]) }
+    end
+    skip("no set of this SDK sends several schemes that each place a key") if found.nil?
+    ids = ProjectNameTestRunner.set_ids(found)
+    ids.each_with_index { |id, i| setenv(SecretsFeatureTest.env_of(id), "CHAINED0#{i}") }
+
+    wire = Wire.new
+    res = set_client(wire, found, "feature" => secrets_opts).direct({ "path" => "/thing" })
+    assert res["ok"], "direct refused: #{res['err']}"
+    found["scheme"].each do |scheme|
+      id = ProjectNameTestRunner.slot_ids(scheme)[0]
+      assert_equal SecretsFeatureTest.formed(scheme, "CHAINED0#{ids.index(id)}"),
+        SecretsFeatureTest.carried(wire.api[0], scheme), scheme["name"]
+    end
+    SEEN["records"] += ids.length
+    SEEN["several"] += 1
+  ensure
+    (ids || []).each { |id| clearenv(SecretsFeatureTest.env_of(id)) }
+  end
+
+  def test_feature_secrets_name_is_refused_where_the_chosen_set_asks_for_several_records
+    found = SETS.find { |s| (s["scheme"] || []).length > 1 }
+    skip("every set of this SDK holds one scheme") if found.nil?
+    err = assert_raises(StandardError) do
+      ProjectNameSDK.test(nil, ProjectNameTestRunner.at_path({
+        "auth" => { "scheme" => found["name"] },
+        "feature" => secrets_opts("name" => "zzname"),
+      }))
+    end
+    assert_equal "secrets_name", (err.respond_to?(:code) ? err.code : nil), err.message
+    assert_includes err.message, "'#{found["name"]}'"
+  end
+
+  def test_a_basic_set_asks_the_chain_for_its_user_and_its_password_by_their_ids
+    found = alone("basic")
+    skip("no set of this SDK sends HTTP Basic alone") if found.nil?
+    scheme = found["scheme"][0]
+    user, pass = ProjectNameTestRunner.slot_ids(scheme)
+    setenv(SecretsFeatureTest.env_of(user), "CHAINUSER01")
+    setenv(SecretsFeatureTest.env_of(pass), "CHAINPASS01")
+
+    wire = Wire.new
+    res = set_client(wire, found, "feature" => secrets_opts).direct({ "path" => "/thing" })
+    assert res["ok"], "direct refused: #{res['err']}"
+    assert_equal SecretsFeatureTest.formed(scheme, ["CHAINUSER01:CHAINPASS01"].pack("m0")),
+      SecretsFeatureTest.carried(wire.api[0], scheme)
+    SEEN["records"] += 2
+    SEEN["basic"] += 1
+  ensure
+    [user, pass].compact.each { |id| clearenv(SecretsFeatureTest.env_of(id)) } unless found.nil?
+  end
+
+  def test_the_signer_asks_the_chain_for_its_key_by_each_records_id
+    features = ProjectNameConfig.shared_config["feature"] || {}
+    found = alone("hmac")
+    if found.nil? || features["hmac"].nil?
+      skip("no set of this SDK signs alone with the hmac feature generated")
+    end
+    scheme = found["scheme"][0]
+    id, secret = ProjectNameTestRunner.slot_ids(scheme)
+    header = ((scheme["hmac"] || {})["header"] || "authorization").to_s.downcase
+
+    # In test mode, so the time and nonce options are read; the test feature
+    # off, so this transport answers.
+    signed_by = lambda do |opts|
+      sent = []
+      fetch = lambda do |_url, fetchdef|
+        sent << (fetchdef["headers"] || {}).to_h { |k, v| [k.to_s.downcase, v] }
+        [{ "status" => 200, "statusText" => "OK", "headers" => { "content-type" => "application/json" },
+           "json" => -> { {} }, "body" => "{}" }, nil]
+      end
+      feature = (opts["feature"] || {}).merge("hmac" => { "active" => true })
+      feature["test"] = { "active" => false } unless features["test"].nil?
+      sdk = ProjectNameSDK.new(ProjectNameTestRunner.at_path(opts.merge(
+        "test" => { "active" => true },
+        "base" => "http://sign.test", "path" => { "prefix" => "", "suffix" => "" },
+        "allow" => { "op" => ["direct"] },
+        "auth" => { "scheme" => found["name"] },
+        "system" => { "fetch" => fetch, "now" => 1664932648, "nonce" => "n0" },
+        "feature" => feature,
+      )))
+      sdk.direct({ "method" => "GET", "path" => "/thing" })
+      sent.empty? ? nil : sent[0][header]
+    end
+
+    given = signed_by.call(SecretsFeatureTest.holding([[id, "SIGNID01"], [secret, "SIGNSECRET01"]]))
+    setenv(SecretsFeatureTest.env_of(id), "SIGNID01")
+    setenv(SecretsFeatureTest.env_of(secret), "SIGNSECRET01")
+    chained = signed_by.call("feature" => secrets_opts)
+    # With the exchange on, the set has no scheme to place a bought token:
+    # it buys none, and its request goes out signed as before.
+    exchanged = signed_by.call(SecretsFeatureTest.holding([[id, "SIGNID01"], [secret, "SIGNSECRET01"]]).merge(
+      "refresh" => "REFRESH01",
+      "feature" => { "secrets" => { "active" => true, "exchange" => { "active" => true } } },
+    ))
+    assert given.is_a?(String) && !given.empty?, "the signer signed nothing with its key given"
+    assert_equal given, chained
+    assert_equal given, exchanged, "with the exchange on, the signing set did not sign as without it"
+    SEEN["records"] += 2
+    SEEN["signing"] += 1
+  ensure
+    [id, secret].compact.each { |rid| clearenv(SecretsFeatureTest.env_of(rid)) } unless found.nil?
+  end
+
+  def test_a_client_scheme_spends_the_callers_token_first_then_buys_with_its_declared_exchange
+    found = SETS.find do |s|
+      (s["scheme"] || []).length == 1 && "client" == s["scheme"][0]["kind"] && !s["scheme"][0]["exchange"].nil?
+    end
+    skip("no set of this SDK sends a client credentials scheme with a declared exchange") if found.nil?
+    scheme = found["scheme"][0]
+    exchange = scheme["exchange"]
+    slot = scheme["slot"]
+    wire = Wire.new
+    wire.tokenpath = SecretsFeatureTest.exchange_path(exchange)
+    wire.apistatus = [401, 200]
+    opts = {
+      "base" => "http://grant.test/api",
+      "allow" => { "op" => ["direct"] },
+      "system" => { "fetch" => wire.fetch },
+      "auth" => { "scheme" => found["name"] },
+    }.merge(SecretsFeatureTest.holding([[slot["token"], "CALLER01"], [slot["id"], "CLIENT01"],
+      [slot["secret"], "SECRET01"]]))
+    opts["feature"] = { "secrets" => { "active" => true, "providers" => [], "exchange" => { "active" => true } } }
+
+    res = ProjectNameSDK.new(ProjectNameTestRunner.at_path(opts)).direct({ "path" => "/thing" })
+    assert res["ok"], "direct refused: #{res['err']}"
+    api = wire.api
+    assert_equal 2, api.length, "expected the refused request and its retry"
+    assert_equal SecretsFeatureTest.formed(scheme, "CALLER01"), SecretsFeatureTest.carried(api[0], scheme)
+    assert_equal SecretsFeatureTest.formed(scheme, "ACCESS01"), SecretsFeatureTest.carried(api[1], scheme)
+    bought = wire.token
+    assert_equal 1, bought.length, "expected one purchase, on the refusal"
+    assert_equal exchange["url"], bought[0]["url"] unless exchange["url"].nil?
+    assert bought[0]["body"].to_s.start_with?("grant_type=client_credentials"), bought[0]["body"].to_s
+    assert_equal "Basic " + ["CLIENT01:SECRET01"].pack("m0"), bought[0]["authz"]
+    SEEN["first"] += 1
+  end
+
+  def test_a_refresh_scheme_asks_the_chain_for_its_refresh_token_by_that_records_id
+    found = SETS.find do |s|
+      (s["scheme"] || []).length == 1 && "refresh" == s["scheme"][0]["kind"] &&
+        !s["scheme"][0]["exchange"].nil? && (s["scheme"][0]["slot"] || {})["refresh"].is_a?(String)
+    end
+    skip("no set of this SDK sends a refresh scheme with a declared exchange") if found.nil?
+    scheme = found["scheme"][0]
+    exchange = scheme["exchange"]
+    field = exchange["request"].is_a?(String) ? exchange["request"] : "refresh_token"
+    refreshname = SecretsFeatureTest.env_of(scheme["slot"]["refresh"])
+    tokenname = SecretsFeatureTest.env_of(scheme["slot"]["token"])
+
+    stub = lambda do
+      wire = Wire.new
+      wire.tokenpath = SecretsFeatureTest.exchange_path(exchange)
+      wire.apistatus = [401, 200]
+      wire
+    end
+    bought_with = lambda do |wire|
+      opts = {
+        "base" => "http://grant.test/api",
+        "allow" => { "op" => ["direct"] },
+        "system" => { "fetch" => wire.fetch },
+        "auth" => { "scheme" => found["name"] },
+      }.merge(SecretsFeatureTest.holding([[scheme["slot"]["token"], "CALLER01"]]))
+      opts["feature"] = secrets_opts("exchange" => { "active" => true })
+      res = ProjectNameSDK.new(ProjectNameTestRunner.at_path(opts)).direct({ "path" => "/thing" })
+      assert res["ok"], "direct refused: #{res['err']}"
+      bought = wire.token
+      assert_equal 1, bought.length, "expected one purchase, on the refusal"
+      JSON.parse(bought[0]["body"].to_s)[field]
+    end
+
+    setenv(refreshname, "CHAINREFRESH01")
+    setenv(tokenname, "WRONGREFRESH01")
+    wire = stub.call
+    assert_equal "CHAINREFRESH01", bought_with.call(wire)
+    api = wire.api
+    assert_equal 2, api.length, "expected the refused request and its retry"
+    assert_equal SecretsFeatureTest.formed(scheme, "CALLER01"), SecretsFeatureTest.carried(api[0], scheme)
+    assert_equal SecretsFeatureTest.formed(scheme, "ACCESS01"), SecretsFeatureTest.carried(api[1], scheme)
+    SEEN["refresh"] += 1
+
+    # Where the chain holds it under the credential's name alone, as 5.1.0
+    # asked for it, the exchange still finds it.
+    clearenv(refreshname)
+    setenv(tokenname, "OLDREFRESH01")
+    assert_equal "OLDREFRESH01", bought_with.call(stub.call)
+    SEEN["credname"] += 1
+  ensure
+    clearenv(refreshname) unless refreshname.nil?
+    clearenv(tokenname) unless tokenname.nil?
   end
 end

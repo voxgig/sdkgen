@@ -1058,6 +1058,18 @@ class PipelineTest extends TestCase
      */
     private const COOKIE_PAIR = '/^[^=;]+=K$/';
 
+    /**
+     * A first set of several schemes places each where the API declares it,
+     * and takes no auth.prefix. A group skips only per test, so each does.
+     */
+    private function several(): void
+    {
+        if (1 < count(((ProjectNameConfig::shared_config()['sets'] ?? [])[0] ?? [])['scheme'] ?? [])) {
+            $this->markTestSkipped('the first set of this SDK sends several schemes, '
+                . 'each placed where the API declares it');
+        }
+    }
+
     private static function basic(): bool
     {
         return 'basic' === ((ProjectNameConfig::shared_config()['schemes'] ?? [])[0]['kind'] ?? null);
@@ -1173,6 +1185,7 @@ class PipelineTest extends TestCase
 
     public function test_prepare_auth_guards_a_missing_spec(): void
     {
+        $this->several();
         $ctx = self::auth_ctx(['auth' => ['prefix' => '']] + self::cred('K'), null);
         [, $err] = ProjectNamePrepareAuth::call($ctx);
         $this->assertSame('auth_no_spec', self::code($err));
@@ -1184,6 +1197,7 @@ class PipelineTest extends TestCase
      */
     public function test_prepare_auth_probe_finds_the_credential_this_sdk_places(): void
     {
+        $this->several();
         $cred = self::auth_credential();
         $this->assertSame(null === $cred, null === self::auth_any_credential());
         $this->assertTrue(null !== $cred || !self::staticScheme(),
@@ -1192,6 +1206,7 @@ class PipelineTest extends TestCase
 
     public function test_prepare_auth_places_the_credential_where_this_api_puts_it(): void
     {
+        $this->several();
         $cred = self::auth_credential();
         if (null === $cred) {
             // A public API places nothing, and that is the whole assertion.
@@ -1217,6 +1232,7 @@ class PipelineTest extends TestCase
 
     public function test_prepare_auth_a_raw_credential_goes_in_as_is(): void
     {
+        $this->several();
         [$value, $has] = self::auth_placed(self::cred('K') + ['auth' => ['prefix' => '']]);
         $cred = self::auth_credential();
         if (null === $cred) {
@@ -1228,18 +1244,21 @@ class PipelineTest extends TestCase
 
     public function test_prepare_auth_an_empty_credential_drops_it(): void
     {
+        $this->several();
         [, $has] = self::auth_placed(self::cred('') + ['auth' => ['prefix' => 'Bearer']], 'stale');
         $this->assertFalse($has);
     }
 
     public function test_prepare_auth_auth_switched_off_drops_the_credential(): void
     {
+        $this->several();
         [, $has] = self::auth_placed(self::cred('K') + ['auth' => ['active' => false]], 'stale');
         $this->assertFalse($has);
     }
 
     public function test_prepare_auth_a_missing_credential_option_drops_the_credential(): void
     {
+        $this->several();
         [, $has] = self::auth_placed(['auth' => ['prefix' => 'Bearer']], 'stale');
         $this->assertFalse($has);
     }
@@ -1250,6 +1269,7 @@ class PipelineTest extends TestCase
      */
     public function test_prepare_auth_http_basic_sends_the_user_with_a_blank_password(): void
     {
+        $this->several();
         if (!self::basic()) {
             $this->assertTrue(true);
             return;

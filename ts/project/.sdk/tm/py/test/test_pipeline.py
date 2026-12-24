@@ -707,6 +707,13 @@ class TestFeatureOrdering:
         assert order == ["second", "first", "server"]
 
 
+# A first set of several schemes places each where the API declares it, and
+# takes no auth.prefix.
+SEVERAL = 1 < len(((shared_config().get("sets") or [{}])[0] or {}).get("scheme") or [None])
+
+
+@pytest.mark.skipif(SEVERAL, reason="the first set of this SDK sends several schemes, "
+                    "each placed where the API declares it")
 class TestPrepareAuth:
 
     # A cookie credential as prepare_auth writes it: `<scheme>=K` for the

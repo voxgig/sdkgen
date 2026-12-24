@@ -64,6 +64,18 @@ class ProjectNameHmacTest extends TestCase
         return null;
     }
 
+    // Whether the project requires the credential of the set the scheme is sent alone in.
+    private static function required(): bool
+    {
+        foreach (ProjectNameConfig::shared_config()['sets'] ?? [] as $set) {
+            if (1 === count($set['scheme'] ?? [])
+                && (self::scheme()['name'] ?? null) === ($set['scheme'][0]['name'] ?? null)) {
+                return [] !== ($set['credential'] ?? []);
+            }
+        }
+        return false;
+    }
+
     private static function noScheme(): ?string
     {
         return null === self::scheme() ? "this SDK's API declares no hmac scheme" : null;
@@ -528,19 +540,40 @@ class ProjectNameHmacTest extends TestCase
     }
 
     // Switched off by name: an empty map keeps a model default that turns it on.
-    public function testALiveClientOfTheSchemeWithoutTheFeatureIsRefused(): void
+    // Where the project requires the credential the client is refused; else it
+    // sends the request unsigned, and the refusal names the feature.
+    public function testALiveClientOfTheSchemeWithoutTheFeatureIsRefusedOnlyWhereItsCredentialIsRequired(): void
     {
         $this->skipUnless(self::noScheme());
-        try {
-            self::client(['hmac' => ['active' => false]], null, null, false);
-        } catch (\Throwable $e) {
-            // preg_match rather than assertMatchesRegularExpression, which
-            // PHPUnit 8 does not have.
-            $this->assertSame(1, preg_match('/hmac_inactive|signs every request/', $e->getMessage()),
-                $e->getMessage());
-            return;
+        if (self::required()) {
+            try {
+                self::client(['hmac' => ['active' => false]], null, null, false);
+            } catch (\Throwable $e) {
+                // preg_match rather than assertMatchesRegularExpression, which
+                // PHPUnit 8 does not have.
+                $this->assertSame(1, preg_match('/hmac_inactive|signs every request/', $e->getMessage()),
+                    $e->getMessage());
+                return;
+            }
+            $this->fail('the client was built');
         }
-        $this->fail('the client was built');
+        [$sdk, $sent] = self::client(['hmac' => ['active' => false]], [401], null, false);
+        $utility = $sdk->get_utility();
+        $point = ['parts' => [], 'args' => ['params' => []], 'params' => [], 'alias' => [], 'transform' => []];
+        $ctx = ($utility->make_context)(['opname' => 'list', 'point' => $point], $sdk->get_root_ctx());
+        foreach ([$utility->make_spec, $utility->make_request, $utility->make_response] as $step) {
+            [, $err] = $step($ctx);
+            if (null !== $err) {
+                throw $err;
+            }
+        }
+        $this->assertCount(1, $sent);
+        $this->assertNotContains(strtolower(self::scheme()['hmac']['header']),
+            array_map(fn ($k) => strtolower((string)$k), array_keys((array)$sent[0]['headers'])));
+        $this->assertSame(401, $ctx->result?->status);
+        $this->assertSame(1, preg_match('/: the hmac feature is not active$/', (string)($ctx->result?->err?->msg ?? '')),
+            (string)($ctx->result?->err?->msg ?? ''));
+        fwrite(STDERR, "hmac: a client without the feature constructed and its 401 named the feature\n");
     }
 
     public function testNeitherACredentialNorASignatureReachesADiagnostic(): void

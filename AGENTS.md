@@ -529,8 +529,8 @@ Rules:
   two.
 - **The corpus has three families.** `primary/` pins the utility functions;
   `feature/` pins FEATURE behaviour, and `option/` what a client does with its
-  own options (one named by its id, a required one, one moved or retired),
-  both driven through a real generated SDK by each target's
+  own options (one named by its id, a required one, one moved or retired, a
+  credential), both driven through a real generated SDK by each target's
   `test/feature/Corpus.test.*`. An option case names the option a project
   moved, retired or requires by a token (`#WAS` and `#NOW`, `#RETIRED`,
   `#REQUIRED`) the runner reads from the generated option table. A case that
@@ -561,9 +561,26 @@ Rules:
   `test` itself. A step with `direct` sends that raw request through
   `client.direct()` and fails unless it answers 2xx. An expected request may
   name `headers`, matched in any case and `null` where one must be absent,
-  and its `body` as the text sent. `#HMAC` is the name of a declared scheme
+  and its `body` as the text sent, or, written as a map, as the map that
+  text encodes by its content type. `#HMAC` is the name of a declared scheme
   that signs, or, with the case's `format`, of one that signs with exactly
   that compiled format; a case using it skips, by name, on an SDK with none.
+  `#APIKEY`, `#BEARER`, `#BASIC`, `#CLIENT` and `#REFRESH` are the names of
+  the first declared scheme of that kind that a set sends alone, read from
+  the config's `sets`, and skip the same way. A case's `credential` gives
+  values by scheme token and slot (`key`, `token`, `user`, `pass`, `id`,
+  `secret`, `scope`, `refresh`), each set at the option that slot of the
+  scheme binds, and an expected request's `credential` names, by scheme
+  token, the value it carries where that scheme places one (`true` any,
+  `null` none), or is `null` for nothing at any declared place. A case with
+  `required: true` runs only where a client made without its credential is
+  refused (a set lists one and no feature the model switches on supplies
+  it), and one with `required: false` only where a scheme is declared and
+  none is required; elsewhere each skips, by name. `exchange: { res, sent }`
+  scripts the token endpoint a feature reaches through `system.fetch`, and
+  an `extend` entry in a case's options becomes a feature of that name whose
+  stages do nothing, so the `station` exemption is an option case. All
+  eight runners read these credential fields and tokens.
   A section that runs but defers part
   of its subject says so with `partial:`, not `basic: pending:`. `ts`, `js`,
   `go`, `py`, `rb`, `php`, `perl` and `java` have runners; the other targets
@@ -658,6 +675,33 @@ false`, test mode and an active `secrets` or `station` feature are still
 exempt. A text that promises the refusal reads `main.kit.fact.auth.refuses`,
 which is false where the model switches `secrets` or `station` on by default.
 
+**A client sends a SET of schemes.** `main.kit.fact.sets` lists the sets of
+the API's requirement in declared order, each with its `name` (the schemes'
+names joined by `+`), `scheme`, `option`, `credential` (empty unless the
+requirement is on) and `feature` (the features that stand in for a credential:
+`hmac` signs, `secrets` buys a token); the generated config carries them as
+`sets`. Each scheme's `kind`, `slot`, `primary`, `needs` and `credential`
+in `main.kit.fact.schemes`, `main.kit.fact.auth.needs` and `credential`, and
+the generated config's `schemes` (the primary and each scheme a set sends
+alone) keep their 5.1.0 values, because the packs read them: a minor moves
+none of them. `fact.schemes` also lists each scheme sent only beside another.
+`test/credentialids.test.ts` holds every record a 5.1.0 scheme read to what
+5.1.0 bound (`credential-ids.json`, recorded with 5.1.0's own code); a shape
+it lacks is recorded the same way before a change relies on it. A mutual TLS
+scheme, and an HTTP scheme other than Basic and Bearer, keep the kind 5.1.0
+gave them. A set the generator cannot send (two exchange schemes, or a scheme
+whose name holds `+` where another set has the same name once each name is
+split at `+`) is dropped with `security-set-dropped`, and a first set that
+needs a feature the model leaves off is named by `security-set-feature`. A
+server whose scheme 5.1.0 took names no set (a join of declared schemes, the
+primary where it opens a set of several, a scheme only a dropped set holds):
+it chooses none, keeps the scheme where a client can send it alone, and is
+named by `server-scheme-unchosen`. In every
+bundled SDK target `hmac_inactive` refuses only under the
+requirement, and a refusal across sets names each one ("set `apiemail` and
+`apikey`, or `token`"). Without the requirement a client whose set needs a
+feature it has off is built, and its mark carries `feature`.
+
 Three things follow. Each is checked BEFORE a change is proposed.
 
 - **A declared scheme is not a required one.** `components.securitySchemes`
@@ -706,7 +750,15 @@ not about what reached the server. The names are
 in the generated config. No mark reads as before. The auth step leaves none
 for a signing scheme, since `hmac` writes the signature on each attempt,
 after the auth step, so that step places nothing and decides nothing; it
-marks a client with auth switched off before it reads the scheme. So the
+marks a client with auth switched off before it reads the scheme. In
+every bundled SDK target it marks a signing scheme whose `hmac` feature is off, and a
+scheme that buys its token with neither the token nor `secrets`, as sent
+without, with `feature` naming the feature, and the message ends
+`: the hmac feature is not active`, after any unset options. The signing
+corpus SDKs of the lanes set the requirement (`SIGNER_REQUIRED` in
+`generatedcompile.test.ts`), since the corpus case that expects
+`hmac_inactive` holds only there.
+So the
 README promises only the auth-off ending where the primary scheme signs, and
 where the project requires its credential, since construction then refuses a
 client with an option unset unless it is in test mode or its `secrets` or `station` feature is active. It leaves none for an API with no scheme, and for an older corpus. It leaves none where the client's

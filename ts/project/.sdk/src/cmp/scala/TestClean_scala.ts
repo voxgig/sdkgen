@@ -63,7 +63,7 @@ import java.util.function.{Consumer, Supplier}
 import javax.net.ssl.{SSLContext, SSLParameters, SSLSession}
 import java.util.logging.{Handler, Level, LogRecord, Logger}
 
-import ${scalapackage}.core.{Config, Context, Helpers, Response, Result, SdkEntity, SdkError, Spec, ${SDK}}
+import ${scalapackage}.core.{Config, Context, Helpers, OptionEntry, Response, Result, SdkEntity, SdkError, Spec, ${SDK}}
 import ${scalapackage}.feature.BaseFeature
 import ${scalapackage}.utility.OptionUtility
 import ${scalapackage}.utility.struct.Struct
@@ -80,8 +80,8 @@ object SdkCleanTestMain {
   private val CANARY_HEADER = "CANARY-HEADER-z1x4c7v0b3"
   private val CANARY_VALUE = "CANARY-VALUE-n5m8b2v9c4"
 
-  // The options the client's scheme binds, its credential's first.
-  private lazy val KEYS: List[String] = SdkTestSupport.slotIds(SdkTestSupport.schemeOf())
+  // The options the client's set binds, its credential's first.
+  private lazy val KEYS: List[String] = SdkTestSupport.setIds(SdkTestSupport.setOf())
 
   // The values a sweep's client registers. Where the client takes no
   // credential, nothing else registers the credential canary the scenarios quote.
@@ -93,9 +93,21 @@ object SdkCleanTestMain {
   private def b64(s: String): String =
     Base64.getEncoder.encodeToString(s.getBytes(StandardCharsets.UTF_8))
 
+  // Every other credential record holds a canary of its own, which the client
+  // registers by the record's secret flag, wherever the model moves it.
+  private lazy val FILLED: List[String] = OptionUtility.OPTION.keySet.toArray.toList.map(String.valueOf)
+    .filter(id => OptionUtility.walk(SdkTestSupport.credential(CANARY_CREDENTIAL, CANARY_SECRET), id) != null)
+
+  private lazy val RECORDS: List[(String, String)] = OptionUtility.OPTION.entrySet.toArray.toList
+    .map(_.asInstanceOf[java.util.Map.Entry[String, OptionEntry]])
+    .filter(e => e.getValue.active && e.getValue.secret && !FILLED.contains(e.getKey))
+    .zipWithIndex.map { case (e, i) =>
+      (e.getKey, "CANARY-RECORD" + i + "-" + e.getKey.replaceAll("[^A-Za-z0-9]", "") + "-q7w3e1")
+    }
+
   // Every form a canary can travel in.
-  private val FORMS: List[String] =
-    List(CANARY_CREDENTIAL, CANARY_SECRET, CANARY_HEADER, CANARY_VALUE)
+  private lazy val FORMS: List[String] =
+    (List(CANARY_CREDENTIAL, CANARY_SECRET, CANARY_HEADER, CANARY_VALUE) ++ RECORDS.map(_._2))
       .flatMap(v => List(v, b64(v), URLEncoder.encode(v, StandardCharsets.UTF_8))) :+
       b64(CANARY_CREDENTIAL + ":" + CANARY_SECRET)
 
@@ -357,12 +369,10 @@ object SdkCleanTestMain {
   private lazy val signs: Boolean = {
     val sdk = construct(SdkTestSupport.credential(CANARY_CREDENTIAL, CANARY_SECRET))
     val name = Struct.getpath(SdkTestSupport.atHome(sdk.options()), java.util.List.of("auth", "scheme"))
-    val schemes = sdk.getRootCtx().config.get("schemes") match {
-      case l: JList[_] => l.toArray.toList
-      case _ => Nil
+    SdkTestSupport.sets().find(s => name != null && name == s.get("name")) match {
+      case Some(set) => OptionUtility.setSchemes(set).forall(s => "hmac" == s.get("kind"))
+      case None => false
     }
-    schemes.exists(s => name != null && name == Struct.getprop(s, "name") &&
-      "hmac" == Struct.getprop(s, "kind"))
   }
 
   // Every diagnostic feature this SDK ships, each with a capturing sink.
@@ -402,6 +412,7 @@ object SdkCleanTestMain {
       (_, url, fetchdef) => scenario.respond(url, fetchdef)
 
     val opts = SdkTestSupport.credential(CANARY_CREDENTIAL, CANARY_SECRET)
+    for ((id, value) <- RECORDS) SdkTestSupport.place(opts, id, value)
     opts.put("headers", om("X-Custom-Token" -> CANARY_HEADER))
     opts.put("clean", clean)
     opts.put("feature", feature)
@@ -686,6 +697,8 @@ object SdkCleanTestMain {
     val leaked = all.map(s => (s.name, leaks(s.text))).filter(l => l._2.nonEmpty)
 
     println("clean: swept " + all.size + " surface(s), " + leaked.size + " leak(s)")
+    println("clean: " + RECORDS.size + " other credential record(s) carried a canary" +
+      (if (RECORDS.isEmpty) "" else ": " + RECORDS.map(r => SdkTestSupport.pathOf(r._1)).mkString(", ")))
 
     rep.check("clean.no-leak", leaked.isEmpty, "credential leaked through: " +
       leaked.map(l => l._1 + " [" + l._2.mkString(", ") + "]").mkString("; "))
@@ -757,7 +770,8 @@ object SdkCleanTestMain {
       case e: SdkError =>
         val text = Struct.jsonify(plain(e.spec))
         rep.check("clean.off.raw-spec",
-          text.contains(CANARY_CREDENTIAL) || text.contains(b64(CANARY_CREDENTIAL + ":" + CANARY_SECRET)),
+          text.contains(CANARY_CREDENTIAL) || RECORDS.exists(r => text.contains(r._2)) ||
+            text.contains(b64(CANARY_CREDENTIAL + ":" + CANARY_SECRET)),
           "the raw spec should carry the credential when clean is off")
       case _ =>
     }

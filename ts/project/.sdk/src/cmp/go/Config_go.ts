@@ -262,8 +262,8 @@ func makeFeature(name string) Feature {
 
 
 // The servers a caller names, the options a client is refused without, the
-// options that set its credential, and the security schemes it can choose
-// between.
+// options that set its credential, the security schemes it can choose
+// between, and the sets of them a request sends together.
 function constructEntries(configDef: any): string {
   return (null == configDef.servers ? '' :
     `\t\t"servers": ${templateSafe(LANG, formatGoMap(configDef.servers, 2))},\n`) +
@@ -272,7 +272,9 @@ function constructEntries(configDef: any): string {
     (null == configDef.needs ? '' :
       `\t\t"needs": ${formatGoMap(configDef.needs, 2)},\n`) +
     (null == configDef.schemes ? '' :
-      `\t\t"schemes": ${templateSafe(LANG, formatGoMap(configDef.schemes, 2))},\n`)
+      `\t\t"schemes": ${templateSafe(LANG, formatGoMap(configDef.schemes, 2))},\n`) +
+    (null == configDef.sets ? '' :
+      `\t\t"sets": ${templateSafe(LANG, formatGoMap(configDef.sets, 2))},\n`)
 }
 
 

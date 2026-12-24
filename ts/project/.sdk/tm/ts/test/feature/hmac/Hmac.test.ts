@@ -63,6 +63,10 @@ const NO_VENDOR = NO_SCHEME ||
 
 const HASHES = null != SCHEME && [...SCHEME.hmac.sign, ...SCHEME.hmac.value].includes('bodyhash')
 
+// Whether the project requires the credential of the set the scheme is sent alone in.
+const REQUIRED = 0 < (((config as any).sets || [])
+  .find((s: any) => 1 === s.scheme.length && SCHEME?.name === s.scheme[0].name)?.credential ?? []).length
+
 
 function without(name: string): string | false {
   return null == (config as any).feature?.[name] ?
@@ -403,10 +407,29 @@ describe('feature:hmac', () => {
 
 
   // Switched off by name: an empty map keeps a model default that turns it on.
-  test('a live client of the scheme without the feature is refused', { skip: NO_SCHEME }, () => {
-    assert.throws(() => client({ test: false, feature: { hmac: { active: false } } }),
-      /hmac_inactive|signs every request/)
-  })
+  // Where the project requires the credential the client is refused; else it
+  // sends the request unsigned, and the refusal names the feature.
+  test('a live client of the scheme without the feature is refused only where its credential is required',
+    { skip: NO_SCHEME }, async () => {
+      if (REQUIRED) {
+        assert.throws(() => client({ test: false, feature: { hmac: { active: false } } }),
+          /hmac_inactive|signs every request/)
+        return
+      }
+      const { sdk, sent } = client({ test: false, feature: { hmac: { active: false } }, statuses: [401] })
+      const utility = sdk.utility()
+      const point = { parts: [], args: { params: [] }, params: [], alias: {}, transform: {} }
+      const ctx = utility.makeContext({ opname: 'list', point }, sdk._rootctx)
+      for (const step of [utility.makeSpec, utility.makeRequest, utility.makeResponse]) {
+        const out = await step(ctx)
+        if (out instanceof Error) throw out
+      }
+      assert.equal(sent.length, 1)
+      assert.equal(sent[0].headers[SCHEME.hmac.header], undefined)
+      assert.equal(ctx.result?.status, 401)
+      assert.match(String(ctx.result?.err?.message), /: the hmac feature is not active$/)
+      console.log('hmac: a client without the feature constructed and its 401 named the feature')
+    })
 
 
   test('neither a credential nor a signature reaches a diagnostic', { skip: NO_SCHEME }, async () => {

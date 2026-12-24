@@ -197,6 +197,10 @@ object SecretsTestMain {
         call.put("redirect", fetchdef.get("redirect"))
         call.put("ctype", headers.get("content-type"))
         call.put("authz", headers.get("authorization"))
+        // The headers as sent, by lower-cased name.
+        val lowered = new LinkedHashMap[String, Object]()
+        headers.forEach((k, v) => lowered.put(k.toLowerCase(java.util.Locale.ROOT), String.valueOf(v)))
+        call.put("headers", lowered)
         calls.add(call)
 
         if (url.endsWith("/" + tokenpath)) {
@@ -494,8 +498,8 @@ object SecretsTestMain {
 
     check("chain.custom.drive", driveOneCall(client, w), "no entity op reached the transport")
     if (w.api().nonEmpty) credentialIs("chain.custom", w.authof(w.api().head), "CUSTOM01")
-    check("chain.custom.asked", !prov.asked.isEmpty && KEY == prov.asked.get(0),
-      "the custom provider was asked " + prov.asked)
+    check("chain.custom.asked", prov.asked.toArray.toList == SdkTestSupport.slotIds(SCHEME),
+      "the custom provider was asked " + prov.asked + ", want " + SdkTestSupport.slotIds(SCHEME))
   }
 
   // A spec given as a plain MAP - what a JSON config supplies. The scala
@@ -675,10 +679,10 @@ object SecretsTestMain {
   // poison the client permanently.
   private def testTransientRecovery(): Unit = {
     var calls = 0
-    val prov = new CodeProvider(_ => {
+    val prov = new CodeProvider(name => {
       calls += 1
       if (1 == calls) throw new com.voxgig.sekreto.SekretoError("vault unreachable")
-      Some("RECOVERED01")
+      if (KEY == name) Some("RECOVERED01") else None
     }, "flaky")
 
     val w = new Wire()
@@ -697,9 +701,12 @@ object SecretsTestMain {
   private def testUncachedMissRetracts(): Unit = {
     var have = true
     var calls = 0
-    val prov = new CodeProvider(_ => {
-      calls += 1
-      if (have) Some("REVOCABLE01") else None
+    val prov = new CodeProvider(name => {
+      if (KEY != name) None
+      else {
+        calls += 1
+        if (have) Some("REVOCABLE01") else None
+      }
     }, "revocable")
 
     val w = new Wire()
@@ -733,9 +740,12 @@ object SecretsTestMain {
   private def testCachedMissIsReasked(): Unit = {
     var present = false
     var calls = 0
-    val prov = new CodeProvider(_ => {
-      calls += 1
-      if (present) Some("LATEKEY01") else None
+    val prov = new CodeProvider(name => {
+      if (KEY != name) None
+      else {
+        calls += 1
+        if (present) Some("LATEKEY01") else None
+      }
     }, "late")
 
     val w = new Wire()
@@ -768,9 +778,12 @@ object SecretsTestMain {
   // the fix above must not turn every request into a chain walk.
   private def testCachedHitIsKept(): Unit = {
     var calls = 0
-    val prov = new CodeProvider(_ => {
-      calls += 1
-      Some("STABLEKEY01")
+    val prov = new CodeProvider(name => {
+      if (KEY != name) None
+      else {
+        calls += 1
+        Some("STABLEKEY01")
+      }
     }, "counting")
 
     val w = new Wire()
@@ -887,8 +900,12 @@ object SecretsTestMain {
         untabled.mkString(", ") + " - add them to PLUGINMODULES, and to a " +
         "`plugin` group in model/feature/secrets.aontu")
 
+    // The memory store holds every record the set asks for, so the chain
+    // answers from it and the vault is never asked.
+    val ids = KEY :: SdkTestSupport.slotIds(SCHEME).drop(1)
+    val held = ids.zipWithIndex.map { case (id, i) => com.voxgig.sekreto.envkey(id, None) -> ("VOCAB0" + (i + 1)) }
     val w = new Wire()
-    val client = secretsClient(w, "feature" -> secretsOpts(memchain(ENVKEY -> "VOCAB01")))
+    val client = secretsClient(w, "feature" -> secretsOpts(memchain(held*)))
     val sek = secretsFeatureOf(client).sekreto()
     check("vocabulary.live", null != sek, "no live Sekreto instance")
     if (null == sek) return
@@ -1013,44 +1030,45 @@ object SecretsTestMain {
     }
   }
 
-  // Whichever scheme placing a key where the primary does the client chose,
-  // the re-placed token is what prepareAuth places with it as the credential.
+  // Whichever scheme the client chose, the re-placed token is what
+  // prepareAuth places with it as the credential.
   private def testExchangeRePlacedAsPrepareAuth(): Unit = {
-    var replaced = 0
     val schemes = SCALAPACKAGE.core.Config.sharedConfig().get("schemes") match {
       case l: JList[_] => l.toArray.toList.collect { case m: JMap[_, _] => m.asInstanceOf[JMap[String, Object]] }
       case _ => Nil
     }
-    def where(scheme: JMap[String, Object]): String = scheme.get("auth") match {
+    def where(scheme: JMap[String, Object]): String = (if (null == scheme) null else scheme.get("auth")) match {
       case auth: JMap[_, _] => auth.get("in") match {
         case s: String if s.nonEmpty => s
         case _ => "header"
       }
       case _ => "header"
     }
-    for (scheme <- schemes.filter(s => "hmac" != s.get("kind") && CREDIN == where(s))) {
-      val failed = failures.size()
-      def chosen(opts: JMap[String, Object]): JMap[String, Object] = {
-        if (scheme ne schemes.head) opts.put("auth", jmap("scheme" -> scheme.get("name")))
-        opts
-      }
+    val auths = jmap() :: schemes.filter(s => "" != String.valueOf(s.get("name")) &&
+      (null == SCHEME || SCHEME.get("name") != s.get("name")) &&
+      SdkTestSupport.PLACING.contains(s.get("kind")) && where(s) == where(schemes.headOption.orNull))
+      .map(s => jmap("scheme" -> s.get("name")))
+    for (auth <- auths) {
+      val chosen = Option(SdkTestSupport.schemeNamed(auth.get("scheme"))).getOrElse(SCHEME)
+      val sdkopts = SdkTestSupport.credential(null, "PASS01", chosen)
+      sdkopts.put("auth", auth)
       val w = new Wire()
       w.apistatus = List(401, 200)
-      secretsClient(w, (pairs(chosen(SdkTestSupport.credential(null, "PASS01", scheme))) ++ List(
+      secretsClient(w, (pairs(sdkopts) ++ List(
         "allow" -> jmap("op" -> jlist("direct")), "feature" -> exchangeOpts()))*).direct(jmap("path" -> "/thing"))
 
-      val fetchdef = ProjectNameSDK.testSDK(null,
-        SdkTestSupport.atPath(keyed(chosen(SdkTestSupport.credential("ACCESS02", "PASS01", scheme)))))
-        .prepare(jmap("path" -> "/"))
+      val held = new LinkedHashMap[String, Object](sdkopts)
+      held.putAll(SdkTestSupport.credential("ACCESS02", "PASS01", chosen))
+      val fetchdef = ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(keyed(held))).prepare(jmap("path" -> "/"))
 
       eqi("exchange.replaced.retried", 2, w.api().length)
       if (2 <= w.api().length) {
-        eqs("exchange.replaced", String.valueOf(credentialOf(fetchdef).orNull), w.authof(w.api()(1)),
-          "scheme " + scheme.get("name") + ": the re-placed token differs from prepareAuth's")
+        // The wire records a request that carries no credential as "".
+        eqs("exchange.replaced", credentialOf(fetchdef).getOrElse(""), w.authof(w.api()(1)),
+          "auth " + auth + ": the re-placed token differs from prepareAuth's")
       }
-      if (failed == failures.size()) replaced += 1
     }
-    println("secrets: re-placed " + replaced + " bought token(s) in the " + CREDIN +
+    println("secrets: re-placed " + auths.length + " bought token(s) in the " + CREDIN +
       " as prepareAuth places one")
   }
 
@@ -1151,10 +1169,11 @@ object SecretsTestMain {
   private def testExchangeBodyIsJson(): Unit = {
     val tricky = "re\"fresh\\to\nken"
     val w = new Wire()
+    // Pinned, since a scheme holding `refresh` buys where its definition says.
     val client = secretsClient(w,
       "refresh" -> tricky,
       "allow" -> jmap("op" -> jlist("direct")),
-      "feature" -> exchangeOpts())
+      "feature" -> exchangeOpts("url" -> (BASE + "/auth/token")))
 
     client.direct(jmap("path" -> "/thing"))
 
@@ -1178,10 +1197,11 @@ object SecretsTestMain {
   // by sekreto's own first-hit rule.
   private def testExchangeExplicitRefreshWins(): Unit = {
     val w = new Wire()
+    // Pinned, since a scheme holding `refresh` buys where its definition says.
     val client = secretsClient(w,
       "refresh" -> "EXPLICIT01",
       "allow" -> jmap("op" -> jlist("direct")),
-      "feature" -> exchangeOpts())
+      "feature" -> exchangeOpts("url" -> (BASE + "/auth/token")))
 
     client.direct(jmap("path" -> "/thing"))
 
@@ -1303,7 +1323,8 @@ object SecretsTestMain {
 
   private def redirectClient(o: Origins, exchange: (String, Object)*): ProjectNameSDK =
     withSecrets { extend =>
-      val x = jmap("active" -> java.lang.Boolean.TRUE)
+      // Pinned, since a scheme holding `refresh` buys where its definition says.
+      val x = jmap("active" -> java.lang.Boolean.TRUE, "url" -> (o.base + "/auth/token"))
       for ((k, v) <- exchange) x.put(k, v)
       val opts = jmap(
         "base" -> o.base,
@@ -1558,10 +1579,25 @@ object SecretsTestMain {
     granted(w, GRANTFORM, CLIENTPAIR, "without a scope")
     if (2 <= w.api().length) credentialIs("grant.next", w.authof(w.api()(1)), "ACCESS01")
 
+    val explicit = Seq[(String, Object)]("id" -> "EXPLICITID01", "secret" -> "EXPLICITSECRET01")
+    // The pair can meet a set whose scheme declares its own exchange: the purchase goes there.
+    val exchanging = OptionUtility.setSchemes(SdkTestSupport.setOf(SdkTestSupport.atPath(jmap("client" -> jmap(explicit*), "base" -> BASE))))
+      .find(s => null != exchangeOf(s))
+    val exchange = exchanging.map(exchangeOf).orNull
+    val exchangeUrl = if (null == exchange) null else text(exchange.get("url"))
+    val exchangeScope = if (null == exchange) null else text(exchange.get("scope"))
     w = new Wire()
-    client = grant(w, clientStore(), "id" -> "EXPLICITID01", "secret" -> "EXPLICITSECRET01")
-    client.direct(probe)
-    granted(w, GRANTFORM, "EXPLICITID01:EXPLICITSECRET01", "explicit options")
+    exchanging.foreach(s => w.tokenpath = tokenPath(s))
+    client = grant(w, clientStore(), explicit*)
+    res = client.direct(probe)
+    check("grant.explicit.ok", java.lang.Boolean.TRUE == res.get("ok"), errof(res))
+    eqi("grant.explicit.one", 1, w.token().length)
+    if (null != exchangeUrl && w.token().nonEmpty) {
+      eqs("grant.explicit.url", exchangeUrl, String.valueOf(w.token().head.get("url")))
+    }
+    granted(w, GRANTFORM + (if (null == exchangeScope) "" else
+      "&scope=" + java.net.URLEncoder.encode(exchangeScope, StandardCharsets.UTF_8)),
+      "EXPLICITID01:EXPLICITSECRET01", "explicit options")
     eqs("grant.explicit", "EXPLICITID01",
       secretsFeatureOf(client).sekreto().getfrom("options", "client.id"))
 
@@ -1690,6 +1726,323 @@ object SecretsTestMain {
       ", after a purchase: " + seen(1) + ", with none: " + seen(2))
   }
 
+  // =========================================================================
+  // The sets of schemes this SDK chooses between: the chain is asked for each
+  // record of the chosen set by the record's id.
+
+  // What the set cases found: records asked, sets of several schemes, Basic
+  // sets, signing sets, client sets, and refresh tokens asked by their own id
+  // and by the credential's name.
+  private val setsSeen = Array(0, 0, 0, 0, 0, 0, 0)
+
+  private def setsSummary(): Unit = {
+    val n = setsSeen
+    println("secrets: sets asked the chain for " + n(0) + " record(s) of " + n(1) + " set(s) of several " +
+      "schemes, " + n(2) + " Basic set(s) and " + n(3) + " signing set(s), and spent the caller's token first " +
+      "in " + n(4) + " client set(s)")
+    println("secrets: refresh sets asked the chain for the refresh token by its own id in " + n(5) +
+      " set(s), and by the credential's name where that held none in " + n(6))
+  }
+
+  private def text(v: Object): String = v match { case s: String => s; case _ => null }
+
+  // A LIVE client of the set these options name, wired to the recorder and
+  // pinned to no other scheme.
+  private def setClient(w: Wire, opts: JMap[String, Object]): ProjectNameSDK =
+    withSecrets { extend =>
+      val all = jmap("base" -> BASE, "system" -> jmap("fetch" -> w.fetch))
+      all.putAll(opts)
+      if (extend) all.put("extend", jlist(new SecretsFeature()))
+      SdkTestSupport.extendedClient(all)
+    }
+
+  // What a request carries under one scheme of a set, where that scheme places it.
+  private def carried(call: JMap[String, Object], scheme: JMap[String, Object]): String = {
+    val auth = Helpers.toMapAny(scheme.get("auth"))
+    val where = Option(if (auth == null) null else text(auth.get("in"))).getOrElse("header")
+    val name = Option(if (auth == null) null else text(auth.get("name"))).getOrElse("Authorization")
+    val headers = Helpers.toMapAny(call.get("headers"))
+    val found = ListBuffer.empty[String]
+    if ("query" == where) {
+      val url = String.valueOf(call.get("url"))
+      val at = url.indexOf('?')
+      for (pair <- if (at < 0) Array.empty[String] else url.substring(at + 1).split("&")) {
+        val kv = pair.split("=", 2)
+        if (name == URLDecoder.decode(kv(0), StandardCharsets.UTF_8)) {
+          found += URLDecoder.decode(if (1 < kv.length) kv(1) else "", StandardCharsets.UTF_8)
+        }
+      }
+    }
+    else if ("cookie" == where) {
+      val cookie = if (headers == null) null else text(headers.get("cookie"))
+      for (piece <- if (cookie == null) Array.empty[String] else cookie.split(";")) {
+        val kv = piece.trim.split("=", 2)
+        if (name == kv(0)) found += (if (1 < kv.length) kv(1) else "")
+      }
+    }
+    else {
+      val lower = name.toLowerCase(java.util.Locale.ROOT)
+      if (headers != null && headers.containsKey(lower)) found += String.valueOf(headers.get(lower))
+    }
+    if (found.isEmpty) null else found.mkString(", ")
+  }
+
+  private def formed(scheme: JMap[String, Object], value: String): String = {
+    val auth = Helpers.toMapAny(scheme.get("auth"))
+    val where = Option(if (auth == null) null else text(auth.get("in"))).getOrElse("header")
+    val prefix = if ("header" == where && auth != null && text(auth.get("prefix")) != null)
+      text(auth.get("prefix")) else ""
+    if ("" == prefix) value else prefix + " " + value
+  }
+
+  // A store holding each of these records, under the name the chain asks for it by.
+  private def memory(entries: (String, String)*): JList[Object] =
+    jlist(jmap("kind" -> "memory", "values" -> jmap(entries.map { case (id, value) =>
+      com.voxgig.sekreto.envkey(id, None) -> (value: Object) }*)))
+
+  // Options holding each of these records, at its option's path.
+  private def holding(entries: (String, String)*): JMap[String, Object] = {
+    val opts = new LinkedHashMap[String, Object]()
+    for ((id, value) <- entries) SdkTestSupport.place(opts, OptionUtility.path(id), value)
+    opts
+  }
+
+  private def slotOf(scheme: JMap[String, Object], key: String): String =
+    text(Helpers.toMapAny(scheme.get("slot")).get(key))
+
+  private def exchangeOf(scheme: JMap[String, Object]): JMap[String, Object] =
+    Helpers.toMapAny(scheme.get("exchange"))
+
+  // The path of the endpoint a scheme's declared exchange buys at.
+  private def tokenPath(scheme: JMap[String, Object]): String =
+    Option(exchangeOf(scheme)).flatMap(x => Option(text(x.get("url"))))
+      .map(url => new java.net.URI(url).getPath.replaceAll("^/+", "")).getOrElse("auth/token")
+
+  private def allow(): JMap[String, Object] = jmap("op" -> jlist("direct", "graphql"))
+
+  private def bodyField(body: Object, field: String): String =
+    Json.parse(String.valueOf(body)) match {
+      case m: JMap[_, _] => text(m.asInstanceOf[JMap[String, Object]].get(field))
+      case _ => null
+    }
+
+  // A set of one scheme, of this kind and passing this test, where there is one.
+  private def alone(kind: String, test: JMap[String, Object] => Boolean = _ => true): JMap[String, Object] =
+    SdkTestSupport.sets().find(set => OptionUtility.setSchemes(set) match {
+      case List(one) => kind == one.get("kind") && test(one)
+      case _ => false
+    }).orNull
+
+  private def okOf(name: String, res: JMap[String, Object]): Unit =
+    check(name + ".ok", java.lang.Boolean.TRUE == res.get("ok"), "direct refused: " + (res.get("err") match {
+      case err: Throwable => errtext(err)
+      case other => String.valueOf(other)
+    }))
+
+  private def testSetRecordsByOwnId(): Unit = {
+    val set = SdkTestSupport.sets().find { s =>
+      val schemes = OptionUtility.setSchemes(s)
+      1 < schemes.length && schemes.forall(x => "apikey" == x.get("kind") || "bearer" == x.get("kind"))
+    }.orNull
+    if (null == set) return println("SKIP secrets: no set of this SDK sends several schemes that each place a key")
+    val ids = SdkTestSupport.setIds(set)
+    val failed = failures.size()
+    val w = new Wire()
+    val client = setClient(w, jmap("auth" -> jmap("scheme" -> set.get("name")), "allow" -> allow(),
+      "feature" -> secretsOpts(memory(ids.zipWithIndex.map { case (id, i) => id -> ("CHAINED0" + i) }*))))
+
+    val res = client.direct(jmap("path" -> "/thing"))
+
+    okOf("sets.records", res)
+    check("sets.records.sent", w.api().nonEmpty, "no request reached the transport")
+    if (w.api().nonEmpty) for (scheme <- OptionUtility.setSchemes(set)) {
+      val id = SdkTestSupport.slotIds(scheme).head
+      eqs("sets.records." + scheme.get("name"), formed(scheme, "CHAINED0" + ids.indexOf(id)),
+        carried(w.api().head, scheme))
+    }
+    if (failed == failures.size()) {
+      setsSeen(0) += ids.length
+      setsSeen(1) += 1
+    }
+  }
+
+  private def testSetNameRefused(): Unit = {
+    val set = SdkTestSupport.sets().find(s => 1 < OptionUtility.setSchemes(s).length).orNull
+    if (null == set) return println("SKIP secrets: every set of this SDK holds one scheme")
+    val err = try {
+      withSecrets { extend =>
+        val opts = jmap("auth" -> jmap("scheme" -> set.get("name")),
+          "feature" -> secretsOpts(memory(), "name" -> "zzname"))
+        if (extend) opts.put("extend", jlist(new SecretsFeature()))
+        SdkTestSupport.extendedClient(opts, o => ProjectNameSDK.testSDK(null, o))
+      }
+      null
+    } catch { case e: SdkError => e }
+    check("sets.name", err != null, "a name for a set of several schemes was not refused")
+    if (err != null) {
+      eqs("sets.name.code", "secrets_name", err.code)
+      check("sets.name.words", err.msg.contains("'" + set.get("name") + "'"), err.msg)
+    }
+  }
+
+  private def testSetBasicByIds(): Unit = {
+    val set = alone("basic")
+    if (null == set) return println("SKIP secrets: no set of this SDK sends HTTP Basic alone")
+    val scheme = OptionUtility.setSchemes(set).head
+    val slots = SdkTestSupport.slotIds(scheme)
+    val (user, pass) = (slots(0), slots(1))
+    val failed = failures.size()
+    val w = new Wire()
+    val client = setClient(w, jmap("auth" -> jmap("scheme" -> set.get("name")), "allow" -> allow(),
+      "feature" -> secretsOpts(memory(user -> "CHAINUSER01", pass -> "CHAINPASS01"))))
+
+    val res = client.direct(jmap("path" -> "/thing"))
+
+    okOf("sets.basic", res)
+    check("sets.basic.sent", w.api().nonEmpty, "no request reached the transport")
+    if (w.api().nonEmpty) eqs("sets.basic.carried", formed(scheme, Base64.getEncoder.encodeToString(
+      "CHAINUSER01:CHAINPASS01".getBytes(StandardCharsets.UTF_8))), carried(w.api().head, scheme))
+    if (failed == failures.size()) {
+      setsSeen(0) += 2
+      setsSeen(2) += 1
+    }
+  }
+
+  private def testSetSignerByIds(): Unit = {
+    val set = alone("hmac")
+    val features = Helpers.toMapAny(SCALAPACKAGE.core.Config.sharedConfig().get("feature"))
+    if (null == set || features == null || features.get("hmac") == null) {
+      return println("SKIP secrets: no set of this SDK signs alone with the hmac feature generated")
+    }
+    val scheme = OptionUtility.setSchemes(set).head
+    val slots = SdkTestSupport.slotIds(scheme)
+    val (id, secret) = (slots(0), slots(1))
+    val header = Option(Helpers.toMapAny(scheme.get("hmac"))).flatMap(h => Option(text(h.get("header"))))
+      .getOrElse("authorization").toLowerCase(java.util.Locale.ROOT)
+    def signedBy(opts: JMap[String, Object]): String = {
+      val sent = new ArrayList[JMap[String, Object]]()
+      val fetch: BiFunction[String, JMap[String, Object], Object] =
+        (_: String, fetchdef: JMap[String, Object]) => sent.synchronized {
+          val lowered = new LinkedHashMap[String, Object]()
+          Option(Helpers.toMapAny(fetchdef.get("headers"))).foreach(_.forEach((k, v) =>
+            lowered.put(k.toLowerCase(java.util.Locale.ROOT), String.valueOf(v))))
+          sent.add(lowered)
+          val json: Supplier[Object] = () => new LinkedHashMap[String, Object]()
+          jmap("status" -> java.lang.Integer.valueOf(200), "statusText" -> "OK",
+            "headers" -> jmap("content-type" -> "application/json"), "json" -> json)
+        }
+      val feature = new LinkedHashMap[String, Object]()
+      Option(Helpers.toMapAny(opts.get("feature"))).foreach(feature.putAll)
+      feature.put("hmac", jmap("active" -> java.lang.Boolean.TRUE))
+      if (features.get("test") != null) feature.put("test", jmap("active" -> java.lang.Boolean.FALSE))
+      val all = new LinkedHashMap[String, Object](opts)
+      all.putAll(jmap("test" -> jmap("active" -> java.lang.Boolean.TRUE), "base" -> "http://sign.test",
+        "path" -> jmap("prefix" -> "", "suffix" -> ""), "auth" -> jmap("scheme" -> set.get("name")),
+        "allow" -> allow(), "system" -> jmap("fetch" -> fetch, "now" -> java.lang.Long.valueOf(1664932648L),
+          "nonce" -> "n0"), "feature" -> feature))
+      new ProjectNameSDK(SdkTestSupport.atPath(all)).direct(jmap("method" -> "GET", "path" -> "/thing"))
+      sent.synchronized { if (sent.isEmpty) null else text(sent.get(0).get(header)) }
+    }
+
+    val failed = failures.size()
+    val signed = signedBy(holding(id -> "SIGNID01", secret -> "SIGNSECRET01"))
+    val chained = signedBy(jmap("feature" -> secretsOpts(memory(id -> "SIGNID01", secret -> "SIGNSECRET01"))))
+    check("sets.signer.given", signed != null && "" != signed, "the signer signed nothing with its key given")
+    eqs("sets.signer.chained", signed, chained)
+    if (failed == failures.size()) {
+      // With the exchange on, the set has no scheme to place a bought token:
+      // it buys none, and its request goes out signed as before.
+      val exchanging = holding(id -> "SIGNID01", secret -> "SIGNSECRET01")
+      exchanging.put("refresh", "REFRESH01")
+      exchanging.put("feature", jmap("secrets" -> jmap("active" -> java.lang.Boolean.TRUE,
+        "exchange" -> jmap("active" -> java.lang.Boolean.TRUE))))
+      eqs("sets.signer.exchanged", chained, signedBy(exchanging),
+        "with the exchange on, the signing set did not sign as without it")
+    }
+    if (failed == failures.size()) {
+      setsSeen(0) += 2
+      setsSeen(3) += 1
+    }
+  }
+
+  private def testSetClientTokenFirst(): Unit = {
+    val set = alone("client", scheme => exchangeOf(scheme) != null)
+    if (null == set) {
+      return println("SKIP secrets: no set of this SDK sends a client credentials scheme with a declared exchange")
+    }
+    val scheme = OptionUtility.setSchemes(set).head
+    val url = text(exchangeOf(scheme).get("url"))
+    val failed = failures.size()
+    val w = new Wire()
+    w.apistatus = List(401, 200)
+    w.tokenpath = tokenPath(scheme)
+    val opts = holding(slotOf(scheme, "token") -> "CALLER01", slotOf(scheme, "id") -> "CLIENT01",
+      slotOf(scheme, "secret") -> "SECRET01")
+    opts.putAll(jmap("auth" -> jmap("scheme" -> set.get("name")), "allow" -> allow(),
+      "feature" -> secretsOpts(jlist(), "exchange" -> jmap("active" -> java.lang.Boolean.TRUE))))
+    val client = setClient(w, opts)
+
+    val res = client.direct(jmap("path" -> "/thing"))
+
+    okOf("sets.client", res)
+    val api = w.api()
+    eqi("sets.client.calls", 2, api.length)
+    if (2 <= api.length) {
+      eqs("sets.client.first", formed(scheme, "CALLER01"), carried(api.head, scheme))
+      eqs("sets.client.retry", formed(scheme, "ACCESS01"), carried(api(1), scheme))
+    }
+    val bought = w.token()
+    eqi("sets.client.bought", 1, bought.length)
+    if (bought.nonEmpty) {
+      if (url != null) eqs("sets.client.url", url, text(bought.head.get("url")))
+      val body = Option(text(bought.head.get("body"))).getOrElse("")
+      check("sets.client.grant", body.startsWith("grant_type=client_credentials"), body)
+      eqs("sets.client.authz", "Basic " + Base64.getEncoder.encodeToString(
+        "CLIENT01:SECRET01".getBytes(StandardCharsets.UTF_8)), text(bought.head.get("authz")))
+    }
+    if (failed == failures.size()) setsSeen(4) += 1
+  }
+
+  private def testSetRefreshByOwnId(): Unit = {
+    val set = alone("refresh", scheme => exchangeOf(scheme) != null && slotOf(scheme, "refresh") != null)
+    if (null == set) {
+      return println("SKIP secrets: no set of this SDK sends a refresh scheme with a declared exchange")
+    }
+    val scheme = OptionUtility.setSchemes(set).head
+    val field = Option(text(exchangeOf(scheme).get("request"))).getOrElse("refresh_token")
+    val token = slotOf(scheme, "token")
+    val renew = slotOf(scheme, "refresh")
+    def bought(label: String, chain: (String, String)*): String = {
+      val w = new Wire()
+      w.apistatus = List(401, 200)
+      w.tokenpath = tokenPath(scheme)
+      val opts = holding(token -> "CALLER01")
+      opts.putAll(jmap("auth" -> jmap("scheme" -> set.get("name")), "allow" -> allow(),
+        "feature" -> secretsOpts(memory(chain*), "exchange" -> jmap("active" -> java.lang.Boolean.TRUE))))
+      val res = setClient(w, opts).direct(jmap("path" -> "/thing"))
+      okOf(label, res)
+      val api = w.api()
+      eqi(label + ".calls", 2, api.length)
+      if (2 <= api.length) {
+        eqs(label + ".first", formed(scheme, "CALLER01"), carried(api.head, scheme))
+        eqs(label + ".retry", formed(scheme, "ACCESS01"), carried(api(1), scheme))
+      }
+      eqi(label + ".bought", 1, w.token().length)
+      if (w.token().isEmpty) null else bodyField(w.token().head.get("body"), field)
+    }
+
+    var failed = failures.size()
+    eqs("sets.refresh.own", "CHAINREFRESH01", bought("sets.refresh.own", renew -> "CHAINREFRESH01",
+      token -> "WRONGREFRESH01"))
+    if (failed == failures.size()) setsSeen(5) += 1
+
+    // Where the chain holds it under the credential's name alone, as 5.1.0
+    // asked for it, the exchange still finds it.
+    failed = failures.size()
+    eqs("sets.refresh.credname", "OLDREFRESH01", bought("sets.refresh.credname", token -> "OLDREFRESH01"))
+    if (failed == failures.size()) setsSeen(6) += 1
+  }
+
   def main(args: Array[String]): Unit = {
     // Read from the config, never from a probe: an SDK whose config declares
     // no auth places no credential, and these tests assert on the one it places.
@@ -1734,6 +2087,12 @@ object SecretsTestMain {
       "exchangeRePlacedAsPrepareAuth" -> testExchangeRePlacedAsPrepareAuth,
       "clientCredentialsGrant" -> testClientCredentialsGrant,
       "refusalReadsBare" -> testRefusalReadsBare,
+      "setRecordsByOwnId" -> testSetRecordsByOwnId,
+      "setNameRefused" -> testSetNameRefused,
+      "setBasicByIds" -> testSetBasicByIds,
+      "setSignerByIds" -> testSetSignerByIds,
+      "setClientTokenFirst" -> testSetClientTokenFirst,
+      "setRefreshByOwnId" -> testSetRefreshByOwnId,
     )
     val cases: List[(String, () => Unit)] =
       (if (declared) placing else Nil) :+ ("authOff" -> (() => testAuthOff(declared)))
@@ -1746,6 +2105,8 @@ object SecretsTestMain {
       try body()
       catch { case err: Throwable => fail(name, "threw " + errtext(err)) }
     }
+    // As ts prints them, once the set cases ran, whether or not each skipped.
+    if (declared && !keyless) setsSummary()
 
     println("SECRETS PASS " + npass + " FAIL " + failures.size())
     val it = failures.iterator()

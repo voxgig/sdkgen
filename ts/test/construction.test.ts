@@ -118,7 +118,7 @@ describe('construction facts: each server is named once', () => {
       'production_server', 'sandbox_test_environment', '2', 'production_server_3', 'production_server_2'])
     deepStrictEqual(fact(model.main[KIT], 'servers')[2], {
       name: '2', url: 'https://{zone}.edge.example.test', description: '', variables: { zone: 'z1' },
-      scheme: '',
+      scheme: '', set: '',
     })
   })
 
@@ -242,7 +242,8 @@ for (const lang of ['ts', 'js'] as const) {
     test('a config that lists no credential constructs', () => {
       for (const credential of [[], undefined]) {
         const schemes = config.schemes.map((s: any) => ({ ...s, credential: [] }))
-        construct(makeOptions, {}, { ...config, credential, schemes })
+        const sets = config.sets.map((s: any) => ({ ...s, credential }))
+        construct(makeOptions, {}, { ...config, credential, schemes, sets })
       }
     })
 
@@ -445,9 +446,11 @@ for (const lang of ['ts', 'js'] as const) {
       }
     })
 
-    test('a scheme that places its credential elsewhere than the primary is refused', () => {
-      refused(() => make('keyQ'), 'scheme_placement',
-        "the auth scheme 'keyQ' sends its credential in the query, and this client places one in the header")
+    test('a scheme that places its credential elsewhere than the primary constructs', () => {
+      const opts = make('keyQ')
+      const entry = config.sets.find((s: any) => 'keyQ' === s.name).scheme[0].auth
+      strictEqual(entry.in, 'query')
+      deepStrictEqual([opts.auth.scheme, opts.auth.name, opts.auth.prefix], ['keyQ', 'key', entry.prefix])
     })
 
     test('a moved credential names every option it moved to', () => {
@@ -457,9 +460,9 @@ for (const lang of ['ts', 'js'] as const) {
   })
 
 
-  describe(lang + ' makeOptions: a signing scheme needs the hmac feature', () => {
-    const make = (features: string[]) => {
-      const { makeOptions, config } = shipped(lang, SIGNED, SECURED, features)
+  describe(lang + ' makeOptions: a signing scheme needs the hmac feature where the project requires it', () => {
+    const make = (features: string[], extra = REQUIRED) => {
+      const { makeOptions, config } = shipped(lang, SIGNED + extra, SECURED, features)
       return construct(makeOptions, { key: { id: 'i1', secret: 's1' } }, config)
     }
 
@@ -470,6 +473,11 @@ for (const lang of ['ts', 'js'] as const) {
 
     test('with the feature not generated, the refusal says the SDK lacks it', () => {
       refused(() => make(['test']), 'hmac_inactive', "'hmac'", 'is not in this SDK')
+    })
+
+    test('without the requirement, a client of the scheme constructs with the feature off', () => {
+      strictEqual(make(['test', 'hmac'], '').auth.scheme, 'hmac')
+      strictEqual(make(['test'], '').auth.scheme, 'hmac')
     })
   })
 

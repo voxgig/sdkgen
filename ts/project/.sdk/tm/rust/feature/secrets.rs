@@ -17,7 +17,7 @@ use crate::core::types::{Feature, FetcherFn};
 use crate::feature::support::{fopt_bool, fopt_int, fopt_list, fopt_map, fopt_str, fres_status};
 use crate::utility::fetcher::getonly_refusal;
 use crate::utility::option::{
-    auth_scheme, config_option, declared_scheme, entry, feature_path, option, slot_id, slot_option,
+    config_option, declared_set, entry, feature_path, held_option, option, path, slot_id,
 };
 use crate::utility::prepare_headers::cookie_keep;
 use crate::utility::voxgigstruct as vs;
@@ -73,7 +73,21 @@ const CLIENT_SECRET: &str = "client.secret";
 pub struct SecretsState {
     sek: Option<Sekreto>,
 
+    /// The scheme a bought token goes to, by its index in the set.
+    target: Option<usize>,
+    schemes: Vec<Value>,
+    lone: bool,
+    tokenid: Option<String>,
+
+    /// Each record's id and the name the chain is asked for it by, and the
+    /// ids a scheme sends, which decide a hit.
+    names: Vec<(String, String)>,
+    sends: Vec<String>,
+    held: BTreeMap<String, String>,
+
     secretname: String,
+    refreshname: String,
+    clientnames: (String, String),
     cache: bool,
     exchange: Option<SecretsExchange>,
 
@@ -83,12 +97,8 @@ pub struct SecretsState {
     rootctx: Weak<Context>,
 
     /// What prepare_auth was generated from: the config declares auth only
-    /// where it places a credential, and composes Basic where the primary or a
-    /// scheme the caller may choose is Basic.
+    /// where it places a credential.
     declared: bool,
-    basic: bool,
-    credin: String,
-    credname: String,
 
     cred: String,
     refresh: String,
@@ -116,16 +126,22 @@ impl SecretsState {
     fn empty() -> SecretsState {
         SecretsState {
             sek: None,
+            target: None,
+            schemes: Vec::new(),
+            lone: true,
+            tokenid: None,
+            names: Vec::new(),
+            sends: Vec::new(),
+            held: BTreeMap::new(),
             secretname: String::new(),
+            refreshname: String::new(),
+            clientnames: (CLIENT_ID.to_string(), CLIENT_SECRET.to_string()),
             cache: true,
             exchange: None,
             cleancfg: Value::Noval,
             mode: "live".to_string(),
             rootctx: Weak::new(),
             declared: false,
-            basic: false,
-            credin: "header".to_string(),
-            credname: "Authorization".to_string(),
             cred: String::new(),
             refresh: String::new(),
             clientid: String::new(),
@@ -257,30 +273,53 @@ impl Feature for SecretsFeature {
             .unwrap_or_else(|| "live".to_string());
         state.cleancfg = ctx.cleancfg.borrow().clone();
 
-        // What prepare_auth places: the config declares auth only where it
-        // places a credential, and the client's scheme gives its kind and placement.
-        let scheme = auth_scheme(ctx);
+        // What prepare_auth places: the config declares auth only where it places
+        // a credential, and the client's set gives each scheme's kind and
+        // placement, with auth on or off. A bought token goes to the scheme that
+        // buys one, else to the set's first that sends a credential.
+        let schemes = list(&declared_set(ctx), "scheme");
+        let target = schemes
+            .iter()
+            .position(|s| self.name == text(s, "feature"))
+            .or_else(|| schemes.iter().position(|s| "hmac" != text(s, "kind")));
+        let tscheme = target.map_or(Value::Noval, |i| schemes[i].clone());
+        state.lone = 1 == schemes.len();
         state.declared = matches!(config_option(ctx, entry("auth")), Value::Map(_));
-        state.basic = Value::str("basic") == getp(&scheme, "kind");
-        state.credin = match getp(&getp(&scheme, "auth"), "in") {
-            Value::Str(s) if "query" == s || "cookie" == s => s,
-            _ => "header".to_string(),
-        };
-        state.credname = match config_option(ctx, entry("auth.name")) {
-            Value::Str(s) if !s.is_empty() => s,
-            _ => "Authorization".to_string(),
-        };
+        state.tokenid = slot_id(&tscheme, None);
 
-        // The provider chain is asked for the credential by its option's id, which
-        // the declared scheme names with auth on or off. An API with none names none.
-        state.secretname = match fopt_str(options, "name", "") {
-            name if !name.is_empty() => name,
-            _ => slot_id(&declared_scheme(ctx), None).unwrap_or_default(),
+        // The provider chain is asked for each credential by its option's id, or
+        // for the one of a set of one scheme by the name the caller gives.
+        let named = match fopt_str(options, "name", "") {
+            name if !name.is_empty() => Some(name),
+            _ => None,
+        };
+        let lone = state.lone;
+        let name_of = |scheme: &Value, id: &str| -> String {
+            match &named {
+                Some(named) if lone && Some(id) == slot_id(scheme, None).as_deref() => named.clone(),
+                _ => id.to_string(),
+            }
+        };
+        state.secretname = match (&target, &state.tokenid) {
+            (Some(_), Some(id)) => name_of(&tscheme, id),
+            _ => named.clone().unwrap_or_default(),
+        };
+        // A refresh token is asked for by its record's id, else the credential's name.
+        let refreshid = if self.name == text(&tscheme, "feature") {
+            get_str(&getp(&tscheme, "slot"), "refresh")
+        } else {
+            None
+        };
+        state.refreshname = match (refreshid, &named) {
+            (None, _) => state.secretname.clone(),
+            (Some(_), Some(named)) if lone => named.clone(),
+            (Some(id), _) => id,
         };
         state.cache = fopt_bool(options, "cache", true);
 
+        // A set with no scheme to place a bought token buys none.
         let xopts = fopt_map(options, "exchange");
-        if fopt_bool(&xopts, "active", false) {
+        if target.is_some() && fopt_bool(&xopts, "active", false) {
             let mut statuses: Vec<i64> = Vec::new();
             if let Value::List(l) = fopt_list(&xopts, "statuses") {
                 for v in l.borrow().iter() {
@@ -312,41 +351,92 @@ impl Feature for SecretsFeature {
             });
         }
 
-        // The client grant seats its client id and secret where the
-        // refresh grant seats `exchange.refresh`.
-        let seated: Vec<(String, String)> = match &state.exchange {
-            None => vec![(
-                state.secretname.clone(),
-                match slot_option(ctx, &scheme, None) {
-                    Value::Str(s) => s,
-                    _ => String::new(),
-                },
-            )],
-            Some(x) if GRANT_CLIENT == x.grant => vec![
-                (CLIENT_ID.to_string(), fopt_str(&xopts, "clientid", "")),
-                (CLIENT_SECRET.to_string(), fopt_str(&xopts, "clientsecret", "")),
-            ],
-            Some(_) => vec![(state.secretname.clone(), fopt_str(&xopts, "refresh", ""))],
-        };
-
         let mut specs: Vec<ProviderSpec> = Vec::new();
 
         let mut values: BTreeMap<String, String> = BTreeMap::new();
-        for (name, explicit) in seated {
-            if explicit.is_empty() {
-                continue;
+        let mut give = |state: &mut SecretsState, name: &str, value: Value| {
+            let Value::Str(value) = value else {
+                return;
+            };
+            if value.is_empty() {
+                return;
             }
-            register(&state.cleancfg, &explicit);
+            register(&state.cleancfg, &value);
             if name.is_empty() {
-                continue;
+                return;
             }
-            match envkey(&name, "") {
+            match envkey(name, "") {
                 Ok(key) => {
-                    values.insert(key, explicit);
+                    values.insert(key, value);
                 }
                 Err(err) => state.initerr = Some(format!("{}", err)),
             }
+        };
+        let value = |id: Option<String>| match id {
+            Some(id) => option(ctx, entry(&id)),
+            None => Value::Noval,
+        };
+
+        // A scheme that buys its token is asked for that token alone, and with
+        // the exchange on, the chain holds what buys it instead.
+        for (i, scheme) in schemes.iter().enumerate() {
+            if state.exchange.is_some() && Some(i) == target {
+                continue;
+            }
+            let ids: Vec<String> = if self.name == text(scheme, "feature") {
+                slot_id(scheme, None).into_iter().collect()
+            } else {
+                match getp(scheme, "slot") {
+                    Value::Map(slot) => slot.borrow().values().filter_map(|id| id.as_str().map(String::from)).collect(),
+                    _ => Vec::new(),
+                }
+            };
+            for id in ids {
+                if state.names.iter().any(|(held, _)| *held == id) {
+                    continue;
+                }
+                let name = name_of(scheme, &id);
+                state.names.push((id.clone(), name.clone()));
+                give(&mut state, &name, value(Some(id.clone())));
+                if Some(&id) == slot_id(scheme, None).as_ref() {
+                    state.sends.push(id);
+                }
+            }
         }
+
+        // The exchange reads the records of the scheme it buys for, where the
+        // set has one, else the feature's own options.
+        let slot = if self.name == text(&tscheme, "feature") { getp(&tscheme, "slot") } else { Value::Noval };
+        let client = state.exchange.as_ref().map(|x| GRANT_CLIENT == x.grant);
+        if Some(true) == client {
+            let (id, secret) = (get_str(&slot, "id"), get_str(&slot, "secret"));
+            state.clientnames = (
+                id.clone().unwrap_or_else(|| CLIENT_ID.to_string()),
+                secret.clone().unwrap_or_else(|| CLIENT_SECRET.to_string()),
+            );
+            let names = state.clientnames.clone();
+            let given = if id.is_some() { value(id) } else { Value::str(fopt_str(&xopts, "clientid", "")) };
+            give(&mut state, &names.0, given);
+            let given = if secret.is_some() { value(secret) } else { Value::str(fopt_str(&xopts, "clientsecret", "")) };
+            give(&mut state, &names.1, given);
+            if let Some(scope) = get_str(&slot, "scope") {
+                let scope = match value(Some(scope)) {
+                    Value::Str(s) => s,
+                    _ => String::new(),
+                };
+                if let Some(x) = state.exchange.as_mut() {
+                    x.scope = scope;
+                }
+            }
+        } else if Some(false) == client {
+            let refresh = get_str(&slot, "refresh");
+            let given = if refresh.is_some() { value(refresh) } else { Value::str(fopt_str(&xopts, "refresh", "")) };
+            let name = state.refreshname.clone();
+            give(&mut state, &name, given);
+        }
+        state.schemes = schemes;
+        state.target = target;
+
         if !values.is_empty() {
             specs.push(ProviderSpec {
                 kind: "memory".to_string(),
@@ -448,7 +538,15 @@ fn secrets_call(state: &Rc<RefCell<SecretsState>>, arg: &Value) -> Value {
     let a2 = text(args.get(2));
 
     match op.as_str() {
-        "credential" => Value::str(state.borrow().cred.clone()),
+        // What the chain resolved for a record, or the token the exchange holds.
+        "credential" => {
+            let s = state.borrow();
+            if a1.is_empty() || Some(&a1) == s.tokenid.as_ref() {
+                Value::str(s.cred.clone())
+            } else {
+                s.held.get(&a1).map_or(Value::Noval, |v| Value::str(v.clone()))
+            }
+        }
 
         "resolve" => match resolve(state) {
             Ok(()) => Value::Null,
@@ -523,20 +621,35 @@ fn resolve(state: &Rc<RefCell<SecretsState>>) -> Result<(), ProjectNameError> {
 // the whole of what resolve needs to tell a cacheable HIT from a miss it
 // must not keep.
 fn resolve_once(state: &Rc<RefCell<SecretsState>>) -> Result<bool, ProjectNameError> {
-    let (name, client) = {
+    let (names, client, exchanging) = {
         let s = state.borrow();
         if s.sek.is_none() || !authon(&s) {
             return Ok(false);
         }
         let client = s.exchange.as_ref().map_or(false, |x| GRANT_CLIENT == x.grant);
-        (s.secretname.clone(), client)
+        (s.names.clone(), client, s.exchange.is_some())
     };
 
-    // The client-credentials grant asks the chain for the client's pair, not
-    // for `name`.
+    // A miss after a hit, with caching off, withdraws the credential. A
+    // credential each scheme sends decides the hit.
+    let mut hit = true;
+    for (id, name) in names {
+        let found = secret(state, &name)?;
+        let mut s = state.borrow_mut();
+        if found.is_none() && s.sends.contains(&id) {
+            hit = false;
+        }
+        match found {
+            Some(value) => s.held.insert(id, value),
+            None => s.held.remove(&id),
+        };
+    }
+
+    // The client-credentials grant asks the chain for the client's pair.
     if client {
-        let id = secret(state, CLIENT_ID)?.unwrap_or_default();
-        let clientsecret = secret(state, CLIENT_SECRET)?.unwrap_or_default();
+        let (idname, secretname) = state.borrow().clientnames.clone();
+        let id = secret(state, &idname)?.unwrap_or_default();
+        let clientsecret = secret(state, &secretname)?.unwrap_or_default();
         {
             let mut s = state.borrow_mut();
             s.clientid = id;
@@ -545,23 +658,26 @@ fn resolve_once(state: &Rc<RefCell<SecretsState>>) -> Result<bool, ProjectNameEr
         return hold(state);
     }
 
-    let found = secret(state, &name)?;
-
-    {
+    if !exchanging {
         let mut s = state.borrow_mut();
-
-        if s.exchange.is_none() {
-            let hit = found.is_some();
-            s.cred = found.unwrap_or_default();
-            return Ok(hit);
-        }
-
-        // Exchanging: what the chain resolved is the REFRESH token, kept
-        // for every later purchase. A miss is not fatal here - the credential
-        // the caller set may already be a usable access token, and the API is
-        // what gets to say whether it does.
-        s.refresh = found.unwrap_or_default();
+        s.cred = s.tokenid.as_ref().and_then(|id| s.held.get(id).cloned()).unwrap_or_default();
+        return Ok(hit);
     }
+
+    let (refreshname, secretname) = {
+        let s = state.borrow();
+        (s.refreshname.clone(), s.secretname.clone())
+    };
+    let mut found = secret(state, &refreshname)?;
+    if found.is_none() && !secretname.is_empty() && secretname != refreshname {
+        found = secret(state, &secretname)?;
+    }
+
+    // Exchanging: what the chain resolved is the REFRESH token, kept for every
+    // later purchase. A miss is not fatal here - the credential the caller set
+    // may already be a usable access token, and the API is what gets to say
+    // whether it does.
+    state.borrow_mut().refresh = found.unwrap_or_default();
 
     hold(state)
 }
@@ -596,8 +712,11 @@ fn hold(state: &Rc<RefCell<SecretsState>>) -> Result<bool, ProjectNameError> {
         let mut s = state.borrow_mut();
 
         if s.cred.is_empty() {
-            s.cred = match s.rootctx.upgrade().map(|ctx| slot_option(&ctx, &auth_scheme(&ctx), None)) {
-                Some(Value::Str(v)) => v,
+            s.cred = match (s.rootctx.upgrade(), &s.tokenid) {
+                (Some(ctx), Some(id)) => match option(&ctx, entry(id)) {
+                    Value::Str(v) => v,
+                    _ => String::new(),
+                },
                 _ => String::new(),
             };
         }
@@ -634,22 +753,54 @@ fn transport(
     resolve(state)?;
     renew(state);
 
-    let (token, exchanging) = {
-        let s = state.borrow();
-        (s.cred.clone(), s.exchange.is_some())
-    };
-
-    let sent = if token.is_empty() {
-        url.to_string()
-    } else {
-        reauth(state, url, fetchdef, &token)
-    };
+    let exchanging = state.borrow().exchange.is_some();
+    let sent = place(state, url, fetchdef);
 
     if !exchanging {
         return inner(ctx, &sent, fetchdef);
     }
 
     with_refresh(state, ctx, &sent, fetchdef, inner)
+}
+
+// prepare_auth runs before the chain is asked here, at the transport, so each
+// scheme of the set whose credential the chain resolved, or the exchange holds,
+// is placed again where prepare_auth places it. A signing scheme is the hmac
+// feature's, which reads the resolved key itself.
+fn place(state: &Rc<RefCell<SecretsState>>, url: &str, fetchdef: &Value) -> String {
+    let (schemes, target, exchanging, cred, held, rootctx, on) = {
+        let s = state.borrow();
+        (s.schemes.clone(), s.target, s.exchange.is_some(), s.cred.clone(), s.held.clone(),
+            s.rootctx.clone(), authon(&s))
+    };
+    if !on {
+        return url.to_string();
+    }
+
+    let mut sent = url.to_string();
+    for (i, scheme) in schemes.iter().enumerate() {
+        let token = if "hmac" == text(scheme, "kind") {
+            String::new()
+        } else if exchanging && Some(i) == target {
+            cred.clone()
+        } else if "basic" == text(scheme, "kind") {
+            let slot = getp(scheme, "slot");
+            let chained = ["user", "pass"].iter().any(|key| get_str(&slot, key).map_or(false, |id| held.contains_key(&id)));
+            match (chained, rootctx.upgrade()) {
+                (true, Some(ctx)) => match held_option(&ctx, get_str(&slot, "user").as_deref()) {
+                    Value::Str(user) => user,
+                    _ => String::new(),
+                },
+                _ => String::new(),
+            }
+        } else {
+            slot_id(scheme, None).and_then(|id| held.get(&id).cloned()).unwrap_or_default()
+        };
+        if !token.is_empty() {
+            sent = replace(state, &sent, fetchdef, scheme, &token);
+        }
+    }
+    sent
 }
 
 fn with_refresh(
@@ -738,25 +889,42 @@ fn authon(s: &SecretsState) -> bool {
     s.declared && Value::Bool(false) != client_option(&s.rootctx, "auth.active")
 }
 
-// Place the credential where prepare_auth places it for the declared scheme:
-// a header, the query of the URL sent, or the cookie. Answers the URL to send.
+// Where prepare_auth placed the credential the API refused, the target
+// scheme's: a header, the query of the URL sent again, or the cookie.
 fn reauth(state: &Rc<RefCell<SecretsState>>, url: &str, fetchdef: &Value, token: &str) -> String {
-    let (credin, credname, rootctx, on) = {
+    let target = {
         let s = state.borrow();
-        (s.credin.clone(), s.credname.clone(), s.rootctx.clone(), authon(&s))
+        s.target.map(|i| s.schemes[i].clone())
     };
-
-    if "header" == credin {
-        reheader(state, fetchdef, token);
-        return url.to_string();
+    match target {
+        Some(scheme) => replace(state, url, fetchdef, &scheme, token),
+        None => url.to_string(),
     }
+}
 
-    let name = match client_option(&rootctx, "auth.name") {
-        Value::Str(s) if !s.is_empty() => s,
-        _ => credname,
+// A scheme's credential where prepare_auth places it: a set of one scheme
+// takes the client's auth.name and auth.prefix options. Answers the URL to send.
+fn replace(state: &Rc<RefCell<SecretsState>>, url: &str, fetchdef: &Value, scheme: &Value, token: &str) -> String {
+    let (lone, rootctx, cleancfg, on) = {
+        let s = state.borrow();
+        (s.lone, s.rootctx.clone(), s.cleancfg.clone(), authon(&s))
     };
 
-    // Suppressed auth removes it, as it removes a header.
+    let auth = getp(scheme, "auth");
+    let credin = match get_str(&auth, "in") {
+        Some(s) if "query" == s || "cookie" == s => s,
+        _ => "header".to_string(),
+    };
+    let declared = match get_str(&auth, "name") {
+        Some(s) if !s.is_empty() => s,
+        _ => "Authorization".to_string(),
+    };
+    let name = match (lone, client_option(&rootctx, "auth.name")) {
+        (true, Value::Str(s)) if !s.is_empty() => s,
+        _ => declared,
+    };
+
+    // Suppressed auth removes it, as prepare_auth places none.
     let token = if on { Some(token) } else { None };
 
     if "query" == credin {
@@ -764,8 +932,38 @@ fn reauth(state: &Rc<RefCell<SecretsState>>, url: &str, fetchdef: &Value, token:
     }
 
     let headers = getp(fetchdef, "headers");
-    if matches!(headers, Value::Map(_)) {
+    if !matches!(headers, Value::Map(_)) {
+        return url.to_string();
+    }
+
+    if "cookie" == credin {
         recookie(&headers, &name, token);
+        return url.to_string();
+    }
+
+    let name = name.to_ascii_lowercase();
+    let Some(token) = token else {
+        vs::del_prop(headers, &Value::str(name.as_str()));
+        return url.to_string();
+    };
+
+    let value = if "basic" == text(scheme, "kind") {
+        pair(&rootctx, &cleancfg, scheme, token)
+    } else {
+        token.to_string()
+    };
+
+    let prefix = if lone { client_option(&rootctx, "auth.prefix") } else { getp(&auth, "prefix") };
+    let prefix = match prefix {
+        Value::Str(s) => s,
+        _ => String::new(),
+    };
+
+    // Empty prefix (a raw apiKey credential) must not add a leading space.
+    if prefix.is_empty() {
+        setp(&headers, &name, Value::str(value));
+    } else {
+        setp(&headers, &name, Value::str(format!("{} {}", prefix, value)));
     }
     url.to_string()
 }
@@ -816,50 +1014,9 @@ fn recookie(headers: &Value, name: &str, token: Option<&str>) {
     }
 }
 
-fn reheader(state: &Rc<RefCell<SecretsState>>, fetchdef: &Value, token: &str) {
-    let headers = getp(fetchdef, "headers");
-    if !matches!(headers, Value::Map(_)) {
-        return;
-    }
-
-    let (rootctx, cleancfg, on, basic) = {
-        let s = state.borrow();
-        (s.rootctx.clone(), s.cleancfg.clone(), authon(&s), s.basic)
-    };
-
-    let name = match client_option(&rootctx, "auth.name") {
-        Value::Str(s) if !s.is_empty() => s.to_ascii_lowercase(),
-        _ => "authorization".to_string(),
-    };
-
-    // Suppressed auth means NO header, the same answer prepare_auth gives.
-    if !on {
-        vs::del_prop(headers, &Value::str(name.as_str()));
-        return;
-    }
-
-    let value = if basic {
-        pair(&rootctx, &cleancfg, token)
-    } else {
-        token.to_string()
-    };
-
-    let prefix = match client_option(&rootctx, "auth.prefix") {
-        Value::Str(s) => s,
-        _ => String::new(),
-    };
-
-    // Empty prefix (a raw apiKey credential) must not add a leading space.
-    if prefix.is_empty() {
-        setp(&headers, &name, Value::str(value));
-    } else {
-        setp(&headers, &name, Value::str(format!("{} {}", prefix, value)));
-    }
-}
-
 // Under Basic the token is the user half: prepare_auth's pair.
-fn pair(rootctx: &Weak<Context>, cleancfg: &Value, token: &str) -> String {
-    let pass = match rootctx.upgrade().map(|ctx| slot_option(&ctx, &auth_scheme(&ctx), Some("pass"))) {
+fn pair(rootctx: &Weak<Context>, cleancfg: &Value, scheme: &Value, token: &str) -> String {
+    let pass = match rootctx.upgrade().map(|ctx| held_option(&ctx, get_str(&getp(scheme, "slot"), "pass").as_deref())) {
         Some(Value::Str(s)) => s,
         _ => String::new(),
     };
@@ -901,16 +1058,20 @@ fn register(cleancfg: &Value, value: &str) {
 }
 
 fn buy_once(state: &Rc<RefCell<SecretsState>>) -> Result<String, ProjectNameError> {
-    let (refresh, exchange, secretname, rootctx, clientid, clientsecret, cleancfg) = {
+    let (refresh, exchange, secretname, refreshname, clientnames, rootctx, clientid, clientsecret, cleancfg, slot) = {
         let s = state.borrow();
+        let target = s.target.map_or(Value::Noval, |i| s.schemes[i].clone());
         (
             s.refresh.clone(),
             s.exchange.clone(),
             s.secretname.clone(),
+            s.refreshname.clone(),
+            s.clientnames.clone(),
             s.rootctx.upgrade(),
             s.clientid.clone(),
             s.clientsecret.clone(),
             s.cleancfg.clone(),
+            if "secrets" == text(&target, "feature") { getp(&target, "slot") } else { Value::Noval },
         )
     };
 
@@ -921,24 +1082,34 @@ fn buy_once(state: &Rc<RefCell<SecretsState>>) -> Result<String, ProjectNameErro
 
     let client = GRANT_CLIENT == x.grant;
 
+    // Each named by the option the caller sets it with.
+    let at = |key: &str, slotkey: &str| match get_str(&slot, slotkey) {
+        Some(id) if entry(&id).is_some() => path(&id),
+        _ => feature_path("secrets", key),
+    };
     if client {
-        for (held, name, key) in [
-            (&clientid, CLIENT_ID, "exchange.clientid"),
-            (&clientsecret, CLIENT_SECRET, "exchange.clientsecret"),
+        for (held, name, at) in [
+            (&clientid, &clientnames.0, at("exchange.clientid", "id")),
+            (&clientsecret, &clientnames.1, at("exchange.clientsecret", "secret")),
         ] {
             if held.is_empty() {
                 return Err(fail(&format!(
                     "secrets: no client credentials: the provider chain has no '{}', \
                      and {} is unset",
-                    name, feature_path("secrets", key)
+                    name, at
                 )));
             }
         }
     } else if refresh.is_empty() {
+        let or = if !secretname.is_empty() && secretname != refreshname {
+            format!("' or '{}", secretname)
+        } else {
+            String::new()
+        };
         return Err(fail(&format!(
-            "secrets: no refresh token: the provider chain has no '{}', \
+            "secrets: no refresh token: the provider chain has no '{}{}', \
              and {} is unset",
-            secretname, feature_path("secrets", "exchange.refresh")
+            refreshname, or, at("exchange.refresh", "refresh")
         )));
     }
 
@@ -1101,5 +1272,17 @@ fn moved(url: &str, at: &str, res: &Value) -> Option<String> {
         Some(next.to_string())
     } else {
         None
+    }
+}
+
+
+fn text(val: &Value, key: &str) -> String {
+    get_str(val, key).unwrap_or_default()
+}
+
+fn list(val: &Value, key: &str) -> Vec<Value> {
+    match getp(val, key) {
+        Value::List(items) => items.borrow().clone(),
+        _ => Vec::new(),
     }
 }

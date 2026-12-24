@@ -54,6 +54,16 @@ private func noScheme() -> String? {
   nil == hmacScheme() ? "this SDK's API declares no hmac scheme" : nil
 }
 
+// Whether the project requires the credential of the set the scheme is sent alone in.
+private func hmacRequired() -> Bool {
+  guard let name = gp(hmacScheme(), "name").asString else { return false }
+  let alone = SdkRunner.sets().first { (set: Value) -> Bool in
+    let schemes = setSchemes(set.asMap)
+    return 1 == schemes.count && name == gp(schemes[0], "name").asString
+  }
+  return !(gp(alone?.asMap, "credential").asList?.items.isEmpty ?? true)
+}
+
 // Equal as data: a map's keys in any order, a list's items in its own.
 private func deepSame(_ a: Value, _ b: Value) -> Bool {
   if let am = a.asMap, let bm = b.asMap {
@@ -213,7 +223,9 @@ final class HmacFeatureTest: XCTestCase {
 
   // The client signing with the format given in place of its API's.
   private func signingAs(_ sdk: ProjectNameSDK, _ format: VMap) {
-    let held = gp(option(sdk.getRootCtx(), DERIVED.scheme), "hmac").asMap ?? VMap()
+    let signing = setSchemes(option(sdk.getRootCtx(), DERIVED.set).asMap)
+      .first { "hmac" == gp($0, "kind").asString }
+    let held = gp(signing, "hmac").asMap ?? VMap()
     for (k, v) in format.entries { held.entries[k] = v }
   }
 
@@ -566,17 +578,39 @@ final class HmacFeatureTest: XCTestCase {
   }
 
   // Switched off by name: an empty map keeps a model default that turns it on.
-  func testLiveWithoutFeatureRefused() throws {
+  // Where the project requires the credential the client is refused; else it
+  // sends the request unsigned, and the refusal names the feature.
+  func testLiveWithoutFeatureRefusedOnlyWhereItsCredentialIsRequired() throws {
     try skipped(noScheme())
     var o = HmacOver()
     o.live = true
     o.feature = .map(vm(("hmac", .map(vm(("active", .bool(false)))))))
-    XCTAssertThrowsError(try client(o, HmacWire())) { error in
-      let err = error as? ProjectNameError
-      XCTAssertEqual("hmac_inactive", err?.code, String(describing: error))
-      let why = err?.message ?? String(describing: error)
-      XCTAssertTrue(why.contains("signs every request"), why)
+    if hmacRequired() {
+      XCTAssertThrowsError(try client(o, HmacWire())) { error in
+        let err = error as? ProjectNameError
+        XCTAssertEqual("hmac_inactive", err?.code, String(describing: error))
+        let why = err?.message ?? String(describing: error)
+        XCTAssertTrue(why.contains("signs every request"), why)
+      }
+      return
     }
+    o.statuses = [401]
+    let w = HmacWire()
+    let sdk = try client(o, w)
+    let utility = sdk.getUtility()
+    let point = vm(
+      ("parts", .list(VList())), ("args", .map(vm(("params", .list(VList()))))),
+      ("params", .list(VList())), ("alias", .map(VMap())), ("transform", .map(VMap())))
+    let ctx = utility.makeContext(["opname": "list", "point": point], sdk.getRootCtx())
+    _ = try utility.makeSpec(ctx)
+    _ = try utility.makeRequest(ctx)
+    _ = try utility.makeResponse(ctx)
+    XCTAssertEqual(w.sent.count, 1, "unsigned: one request sent")
+    XCTAssertNil(w.header(0, header()), "unsigned: no signature")
+    XCTAssertEqual(401, ctx.result?.status)
+    let said = (ctx.result?.err as? ProjectNameError)?.message ?? ""
+    XCTAssertTrue(said.hasSuffix(": the hmac feature is not active"), said)
+    print("hmac: a client without the feature constructed and its 401 named the feature")
   }
 
   func testNothingReachesADiagnostic() throws {

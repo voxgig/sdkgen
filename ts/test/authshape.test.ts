@@ -100,9 +100,10 @@ describe('a real definition, generated: a client without its credential', () => 
         }
         throws(() => new SDK(), (err: any) => {
           strictEqual(err.code, 'auth_required', err.message)
-          for (const name of shape.needs) {
+          for (const name of null == shape.either ? shape.needs : []) {
             ok(err.message.includes('the ' + name + ' option'), err.message)
           }
+          ok(err.message.includes(shape.either ?? 'auth.active'), err.message)
           ok(err.message.includes('auth.active'), err.message)
           return true
         })
