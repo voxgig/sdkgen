@@ -1731,8 +1731,15 @@ describe("secrets", function()
       local given = signed_by(holding({ { ids[1], "SIGNID01" }, { ids[2], "SIGNSECRET01" } }))
       local chained = signed_by({ feature = { secrets = { active = true,
         providers = { store({ [ids[1]] = "SIGNID01", [ids[2]] = "SIGNSECRET01" }) } } } })
+      -- With the exchange on, the set has no scheme to place a bought token:
+      -- it buys none, and its request goes out signed as before.
+      local xopts = holding({ { ids[1], "SIGNID01" }, { ids[2], "SIGNSECRET01" } })
+      xopts.refresh = "REFRESH01"
+      xopts.feature = { secrets = { active = true, exchange = { active = true } } }
+      local exchanged = signed_by(xopts)
       assert.is_true(type(given) == "string" and given ~= "", "the signer signed nothing with its key given")
       assert.are.equal(given, chained)
+      assert.are.equal(given, exchanged, "with the exchange on, the signing set did not sign as without it")
       seen.records = seen.records + 2
       seen.signing = seen.signing + 1
     end)

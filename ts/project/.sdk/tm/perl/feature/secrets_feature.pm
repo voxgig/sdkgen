@@ -258,9 +258,10 @@ sub _build {
   $self->{cache} = ProjectNameHelpers::is_false($o->{cache}) ? 0 : 1;
 
   # Exchange config, normalised once. undef when off, so every later
-  # decision is a defined check rather than a repeated `active` test.
+  # decision is a defined check rather than a repeated `active` test. A
+  # set with no scheme to place a bought token buys none.
   my $xopts = ProjectNameHelpers::to_map($o->{exchange});
-  if ($xopts && ProjectNameHelpers::is_true($xopts->{active})) {
+  if (defined $target && $xopts && ProjectNameHelpers::is_true($xopts->{active})) {
     my @statuses;
     if (Voxgig::Struct::islist($xopts->{statuses})) {
       for my $s (@{ $xopts->{statuses} }) {

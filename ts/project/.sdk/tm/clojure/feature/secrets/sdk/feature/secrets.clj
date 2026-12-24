@@ -716,7 +716,8 @@
                               (and lone (some? named)) named
                               :else refreshid)
             cache (not= false (vs/getprop options "cache"))
-            exchange (read-exchange options)
+            ;; A set with no scheme to place a bought token buys none.
+            exchange (when (some? target) (read-exchange options))
             xopts (core/to-map (vs/getprop options "exchange"))
             value (fn [id] (when id (text (core/option ctx (core/OPTION id)))))
 
