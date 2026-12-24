@@ -1030,44 +1030,45 @@ object SecretsTestMain {
     }
   }
 
-  // Whichever scheme placing a key where the primary does the client chose,
-  // the re-placed token is what prepareAuth places with it as the credential.
+  // Whichever scheme the client chose, the re-placed token is what
+  // prepareAuth places with it as the credential.
   private def testExchangeRePlacedAsPrepareAuth(): Unit = {
-    var replaced = 0
     val schemes = SCALAPACKAGE.core.Config.sharedConfig().get("schemes") match {
       case l: JList[_] => l.toArray.toList.collect { case m: JMap[_, _] => m.asInstanceOf[JMap[String, Object]] }
       case _ => Nil
     }
-    def where(scheme: JMap[String, Object]): String = scheme.get("auth") match {
+    def where(scheme: JMap[String, Object]): String = (if (null == scheme) null else scheme.get("auth")) match {
       case auth: JMap[_, _] => auth.get("in") match {
         case s: String if s.nonEmpty => s
         case _ => "header"
       }
       case _ => "header"
     }
-    for (scheme <- schemes.filter(s => "hmac" != s.get("kind") && CREDIN == where(s))) {
-      val failed = failures.size()
-      def chosen(opts: JMap[String, Object]): JMap[String, Object] = {
-        if (scheme ne schemes.head) opts.put("auth", jmap("scheme" -> scheme.get("name")))
-        opts
-      }
+    val auths = jmap() :: schemes.filter(s => "" != String.valueOf(s.get("name")) &&
+      (null == SCHEME || SCHEME.get("name") != s.get("name")) &&
+      SdkTestSupport.PLACING.contains(s.get("kind")) && where(s) == where(schemes.headOption.orNull))
+      .map(s => jmap("scheme" -> s.get("name")))
+    for (auth <- auths) {
+      val chosen = Option(SdkTestSupport.schemeNamed(auth.get("scheme"))).getOrElse(SCHEME)
+      val sdkopts = SdkTestSupport.credential(null, "PASS01", chosen)
+      sdkopts.put("auth", auth)
       val w = new Wire()
       w.apistatus = List(401, 200)
-      secretsClient(w, (pairs(chosen(SdkTestSupport.credential(null, "PASS01", scheme))) ++ List(
+      secretsClient(w, (pairs(sdkopts) ++ List(
         "allow" -> jmap("op" -> jlist("direct")), "feature" -> exchangeOpts()))*).direct(jmap("path" -> "/thing"))
 
-      val fetchdef = ProjectNameSDK.testSDK(null,
-        SdkTestSupport.atPath(keyed(chosen(SdkTestSupport.credential("ACCESS02", "PASS01", scheme)))))
-        .prepare(jmap("path" -> "/"))
+      val held = new LinkedHashMap[String, Object](sdkopts)
+      held.putAll(SdkTestSupport.credential("ACCESS02", "PASS01", chosen))
+      val fetchdef = ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(keyed(held))).prepare(jmap("path" -> "/"))
 
       eqi("exchange.replaced.retried", 2, w.api().length)
       if (2 <= w.api().length) {
-        eqs("exchange.replaced", String.valueOf(credentialOf(fetchdef).orNull), w.authof(w.api()(1)),
-          "scheme " + scheme.get("name") + ": the re-placed token differs from prepareAuth's")
+        // The wire records a request that carries no credential as "".
+        eqs("exchange.replaced", credentialOf(fetchdef).getOrElse(""), w.authof(w.api()(1)),
+          "auth " + auth + ": the re-placed token differs from prepareAuth's")
       }
-      if (failed == failures.size()) replaced += 1
     }
-    println("secrets: re-placed " + replaced + " bought token(s) in the " + CREDIN +
+    println("secrets: re-placed " + auths.length + " bought token(s) in the " + CREDIN +
       " as prepareAuth places one")
   }
 

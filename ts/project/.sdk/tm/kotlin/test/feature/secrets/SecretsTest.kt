@@ -1302,7 +1302,9 @@ class SecretsTest {
       val fetchdef = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(keyed(held)))
         .prepare(map("path" to "/"))
 
-      assertEquals(credentialOf(fetchdef), w.api().getOrNull(1)?.auth,
+      // The wire records a request that carries no credential as "".
+      assertEquals(2, w.api().size, "auth $auth: expected the request to be retried once")
+      assertEquals(credentialOf(fetchdef) ?: "", w.api()[1].auth,
         "auth $auth: the re-placed token differs from prepareAuth's")
     }
     println("secrets: re-placed " + auths.size + " bought token(s) in the " + CREDIN +

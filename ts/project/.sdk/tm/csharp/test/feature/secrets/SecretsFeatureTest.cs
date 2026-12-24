@@ -1594,7 +1594,8 @@ public class SecretsFeatureTest
                 }
                 var fetchdef = ProjectNameSDK.TestSDK(null, TestRunner.AtPath(Keyed(held)))
                     .Prepare(new Dictionary<string, object?> { ["path"] = "/" });
-                var placed = CredentialOf(fetchdef);
+                // The wire records a request that carries no credential as "".
+                var placed = CredentialOf(fetchdef) ?? "";
 
                 Assert.True(2 == w.Api().Count,
                     "expected the request to be retried exactly once, got " + w.Api().Count);
