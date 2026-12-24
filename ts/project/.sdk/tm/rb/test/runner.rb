@@ -566,10 +566,7 @@ module ProjectNameTestRunner
     return opts if set.nil?
     chosen = scheme_of(opts)
     own = chosen.nil? ? set_ids(set) : slot_ids(chosen)
-    held = lambda do |id|
-      value = walk(opts, ProjectNameUtilities::OPTION[id]["path"])
-      !value.nil? && value != ""
-    end
+    held = ->(id) { present?(opts, ProjectNameUtilities::OPTION[id]["path"]) }
     given = nil
     unless own.any?(&held)
       given = sets.flat_map { |each| each["scheme"] || [] }

@@ -711,8 +711,7 @@ def keyed(opts=None, kinds=None):
     own = set_ids(found) if chosen is None else slot_ids(chosen)
 
     def held(id):
-        value = walk(opts, OPTION[id]["path"])
-        return value is not None and "" != value
+        return _present(opts, OPTION[id]["path"])
 
     given = None
     if not any(held(id) for id in own):

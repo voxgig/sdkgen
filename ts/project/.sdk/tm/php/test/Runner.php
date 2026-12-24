@@ -889,10 +889,7 @@ class ProjectNameTestRunner
         $chosen = self::schemeOf($opts);
         $own = null === $chosen ? self::setIds($set) : self::slotIds($chosen);
         $table = ProjectNameSchema::option();
-        $held = function (string $id) use ($opts, $table): bool {
-            $value = self::walk($opts, $table[$id]['path']);
-            return null !== $value && '' !== $value;
-        };
+        $held = fn (string $id): bool => self::present($opts, $table[$id]['path']);
         $given = null;
         if ([] === array_filter($own, $held)) {
             foreach ($config['sets'] ?? [] as $each) {
