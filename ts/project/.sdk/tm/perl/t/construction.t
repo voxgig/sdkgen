@@ -21,6 +21,44 @@ require(Cwd::abs_path("$FindBin::Bin/runner.pm"));
 # requiring its credential lists.
 my @BOUND = ProjectNameTestRunner::bound();
 
+# A base of its own, so the client takes the first set, not a server's.
+my $BASE = 'https://keyless.example.test';
+
+# This SDK's own config, the sets of schemes a client chooses between, and the first.
+my $REAL = ProjectNameConfig::make_config();
+my @SETS = grep { Voxgig::Struct::ismap($_) }
+  @{ Voxgig::Struct::islist($REAL->{sets}) ? $REAL->{sets} : [] };
+my $FIRST = $SETS[0];
+
+sub id_path {
+  my ($id) = @_;
+  my $entry = ProjectNameTestRunner::option_table()->{$id};
+  return Voxgig::Struct::ismap($entry) && defined $entry->{path} ? $entry->{path} : $id;
+}
+
+sub listed {
+  my ($node, $key) = @_;
+  return Voxgig::Struct::ismap($node) && Voxgig::Struct::islist($node->{$key}) ? $node->{$key} : undef;
+}
+
+sub schemes_of {
+  my ($set) = @_;
+  return grep { Voxgig::Struct::ismap($_) } @{ listed($set, 'scheme') // [] };
+}
+
+sub scheme_count { my @schemes = schemes_of($_[0]); return scalar @schemes }
+
+sub signing { return scalar grep { 'hmac' eq ($_->{kind} // '') } @_ }
+
+# What the first set is refused without, the options that set it, and whether
+# it signs, by path.
+my $PRIMARY = listed($REAL, 'schemes') && Voxgig::Struct::ismap($REAL->{schemes}[0]) ? $REAL->{schemes}[0] : undef;
+my @FIRST_REQUIRED = defined $FIRST ? map { id_path($_) } @{ listed($FIRST, 'credential') // [] }
+  : @{ listed($PRIMARY, 'credential') // listed($REAL, 'credential') // [] };
+my @FIRST_NEEDS = defined $FIRST ? map { id_path($_) } @{ listed($FIRST, 'option') // [] }
+  : @{ listed($PRIMARY, 'needs') // listed($REAL, 'needs') // [] };
+my $FIRST_SIGNS = signing(defined $FIRST ? schemes_of($FIRST) : grep { defined } $PRIMARY);
+
 my $CONFIG = {
   'main' => { 'name' => 'Probe' },
   'feature' => { 'secrets' => {}, 'test' => {} },
@@ -381,13 +419,11 @@ for my $case (
   note('construction: refused ' . scalar(@cases) . ' value(s) given where a map is expected') if $passed;
 }
 
-# Each scheme the client can choose sends its credential through the options
-# its slots bind, and none with auth switched off.
+# Each scheme a set sends alone, placing a credential, sends it through the
+# options its slots bind, wherever this SDK sets them, and none with auth off.
 {
-  my $config = ProjectNameConfig::make_config();
-  my $schemes = Voxgig::Struct::islist($config->{schemes}) ? $config->{schemes} : [];
-  my $where = sub { my ($s) = @_; (Voxgig::Struct::ismap($s->{auth}) ? $s->{auth}{in} : undef) || 'header' };
-  my $primary = @$schemes ? $where->($schemes->[0]) : 'header';
+  my @placing = grep { my $kind = $_->{kind} // ''; grep { $kind eq $_ } qw(apikey bearer basic) }
+    map { (schemes_of($_))[0] } grep { 1 == scheme_count($_) } @SETS;
   my $seen = sub {
     my ($options) = @_;
     my %req;
@@ -404,13 +440,13 @@ for my $case (
     return ref $res eq 'HASH' && $res->{ok} ? \%req : undef;
   };
   my @kinds;
-  for my $scheme (@$schemes) {
+  for my $scheme (@placing) {
     my $kind = $scheme->{kind} // '';
-    next if 'hmac' eq $kind || $where->($scheme) ne $primary || !Voxgig::Struct::ismap($scheme->{slot});
+    next unless Voxgig::Struct::ismap($scheme->{slot});
     my %slot = %{ $scheme->{slot} };
     my $user = $slot{key} // $slot{token} // $slot{user};
     next unless defined $user;
-    my $options = { 'auth' => { 'scheme' => $scheme->{name} } };
+    my $options = '' eq ($scheme->{name} // '') ? {} : { 'auth' => { 'scheme' => $scheme->{name} } };
     ProjectNameTestRunner::place($options, ProjectNameTestRunner::path_of($user), 'BIND01');
     ProjectNameTestRunner::place($options, ProjectNameTestRunner::path_of($slot{pass}), 'PASS01')
       if defined $slot{pass};
@@ -420,13 +456,13 @@ for my $case (
     my $text = defined $req ? join(' ', $req->{url}, map { "$_=$req->{headers}{$_}" }
       sort keys %{ $req->{headers} }) : '';
     like($text, qr/\Q$value\E/, "binding: the $scheme->{name} scheme sends its credential") or diag($text);
-    my $off = $seen->({ %$options, 'auth' => { %{ $options->{auth} }, 'active' => 0 } });
+    my $off = $seen->({ %$options, 'auth' => { %{ $options->{auth} // {} }, 'active' => 0 } });
     my $offtext = defined $off ? join(' ', $off->{url}, values %{ $off->{headers} }) : 'no request';
     unlike($offtext, qr/BIND01|\Q$value\E/, "binding: the $scheme->{name} scheme sends none with auth off");
     push @kinds, $kind;
   }
   SKIP: {
-    skip 'binding: no scheme of this SDK places a credential where its primary does', 1 unless @kinds;
+    skip 'binding: this SDK declares no scheme placing a credential that a set sends alone', 1 unless @kinds;
     note('binding: sent through ' . join(', ', @kinds));
   }
 }
@@ -498,16 +534,10 @@ for my $case (
 # describes it: created, with its one request carrying none, unless the
 # project requires the credential, when construction is refused.
 SKIP: {
-  my $config = ProjectNameConfig::make_config();
-  my $options = $CONFIGURED;
-  my $schemes = Voxgig::Struct::islist($config->{schemes}) ? $config->{schemes} : [];
-  my $scheme = Voxgig::Struct::ismap($schemes->[0]) ? $schemes->[0] : {};
-  my $credential = Voxgig::Struct::islist($scheme->{credential}) ? $scheme->{credential}
-    : Voxgig::Struct::islist($config->{credential}) ? $config->{credential} : [];
-  my $auth = Voxgig::Struct::ismap($scheme->{auth}) ? $scheme->{auth}
-    : Voxgig::Struct::ismap($options->{auth}) ? $options->{auth} : {};
-  skip 'keyless: skipped, the first scheme signs, which the hmac feature does', 1
-    if defined $scheme->{kind} && !ref $scheme->{kind} && 'hmac' eq $scheme->{kind};
+  my $credential = \@FIRST_REQUIRED;
+  my @placing = grep { 'hmac' ne ($_->{kind} // '') } defined $FIRST ? schemes_of($FIRST)
+    : ({ 'auth' => Voxgig::Struct::ismap($CONFIGURED->{auth}) ? $CONFIGURED->{auth} : {} });
+  skip 'keyless: skipped, the first scheme signs, which the hmac feature does', 1 if $FIRST_SIGNS;
   skip "keyless: skipped, this SDK's config sets a credential", 1 if $KEYED;
 
   my @sent;
@@ -519,7 +549,7 @@ SKIP: {
     return ({ 'status' => 200, 'statusText' => 'OK', 'headers' => {}, 'json' => sub { {} }, 'body' => '{}' },
       undef);
   };
-  my $opts = { 'base' => 'https://keyless.example.test', 'utility' => { 'fetcher' => $fetcher } };
+  my $opts = { 'base' => $BASE, 'utility' => { 'fetcher' => $fetcher } };
   my $passed = 1;
 
   if (@$credential) {
@@ -544,19 +574,22 @@ SKIP: {
 
     my $req = $sent[0] || { 'url' => '', 'headers' => {} };
     my $seen = join(' ', $req->{url}, map { "$_=$req->{headers}{$_}" } sort keys %{ $req->{headers} });
-    my $name = defined $auth->{name} && !ref $auth->{name} ? $auth->{name} : '';
-    my $where = defined $auth->{in} && !ref $auth->{in} && '' ne $auth->{in} ? $auth->{in} : 'header';
-    for my $header ('authorization', 'cookie', ('header' eq $where && '' ne $name ? lc $name : ())) {
-      ok(!exists $req->{headers}{$header}, "keyless: no $header header") or do { $passed = 0; diag($seen) };
+    for my $scheme (@placing) {
+      my $auth = Voxgig::Struct::ismap($scheme->{auth}) ? $scheme->{auth} : {};
+      my $name = defined $auth->{name} && !ref $auth->{name} ? $auth->{name} : '';
+      my $where = defined $auth->{in} && !ref $auth->{in} && '' ne $auth->{in} ? $auth->{in} : 'header';
+      for my $header ('authorization', 'cookie', ('header' eq $where && '' ne $name ? lc $name : ())) {
+        ok(!exists $req->{headers}{$header}, "keyless: no $header header") or do { $passed = 0; diag($seen) };
+      }
+      if ('query' eq $where && '' ne $name) {
+        my ($query) = $req->{url} =~ /\?([^#]*)/;
+        my @names = map { my $n = (split /=/, $_, 2)[0]; $n =~ s/%([0-9A-Fa-f]{2})/chr(hex($1))/ge; $n }
+          split /&/, (defined $query ? $query : '');
+        ok(!(grep { $_ eq $name } @names), 'keyless: no credential parameter') or do { $passed = 0; diag($seen) };
+      }
     }
     ok(!(grep { /^(basic|bearer)\b/i } values %{ $req->{headers} }), 'keyless: no credential header')
       or do { $passed = 0; diag($seen) };
-    if ('query' eq $where && '' ne $name) {
-      my ($query) = $req->{url} =~ /\?([^#]*)/;
-      my @names = map { my $n = (split /=/, $_, 2)[0]; $n =~ s/%([0-9A-Fa-f]{2})/chr(hex($1))/ge; $n }
-        split /&/, (defined $query ? $query : '');
-      ok(!(grep { $_ eq $name } @names), 'keyless: no credential parameter') or do { $passed = 0; diag($seen) };
-    }
     note('keyless: sent 1 request, no credential') if $passed;
   }
 }
@@ -567,16 +600,10 @@ SKIP: {
 # scheme takes that the client has not set, and only those. With auth
 # switched off it says that, and with a credential it reads as it always has.
 SKIP: {
-  my $config = ProjectNameConfig::make_config();
-  my $options = $CONFIGURED;
-  my $schemes = Voxgig::Struct::islist($config->{schemes}) ? $config->{schemes} : [];
-  my $scheme = Voxgig::Struct::ismap($schemes->[0]) ? $schemes->[0] : {};
-  my $credential = Voxgig::Struct::islist($scheme->{credential}) ? $scheme->{credential}
-    : Voxgig::Struct::islist($config->{credential}) ? $config->{credential} : [];
-  my $needs = Voxgig::Struct::islist($scheme->{needs}) ? $scheme->{needs}
-    : Voxgig::Struct::islist($config->{needs}) ? $config->{needs} : [];
-  skip 'keyless: skipped, the first scheme signs, which the hmac feature does', 1
-    if defined $scheme->{kind} && !ref $scheme->{kind} && 'hmac' eq $scheme->{kind};
+  my $config = $REAL;
+  my $credential = \@FIRST_REQUIRED;
+  my $needs = \@FIRST_NEEDS;
+  skip 'keyless: skipped, the first scheme signs, which the hmac feature does', 1 if $FIRST_SIGNS;
   skip "keyless: skipped, this SDK's config sets a credential", 1 if $KEYED;
 
   # What the transport was given last, by lower-cased name.
@@ -593,7 +620,7 @@ SKIP: {
   my $answer = sub {
     my ($set) = @_;
     my $client = ProjectNameSDK->new(ProjectNameTestRunner::at_path(
-      { 'base' => 'https://keyless.example.test', 'utility' => { 'fetcher' => $fetcher }, %$set }));
+      { 'base' => $BASE, 'utility' => { 'fetcher' => $fetcher }, %$set }));
     my $utility = $client->get_utility;
     my $ctx = $utility->{make_context}->({ 'opname' => 'list', 'point' => $point }, $client->get_root_ctx);
     for my $step (qw(make_spec make_request make_response)) {
@@ -641,13 +668,16 @@ SKIP: {
   last SKIP if @$credential;
 
   # The caller's own header under the scheme's name, its first letter upper
-  # case: where it went out, the refusal names no option.
-  my $auth = Voxgig::Struct::ismap($scheme->{auth}) ? $scheme->{auth}
-    : Voxgig::Struct::ismap($options->{auth}) ? $options->{auth} : {};
+  # case: where it went out, the refusal names no option. A set of several
+  # schemes has no one name.
+  my @first = defined $FIRST ? schemes_of($FIRST) : ();
+  my $lone = !defined $FIRST || 1 == @first;
+  my $auth = @first && Voxgig::Struct::ismap($first[0]{auth}) ? $first[0]{auth}
+    : Voxgig::Struct::ismap($CONFIGURED->{auth}) ? $CONFIGURED->{auth} : {};
   # The config omits the name where it is the default.
   my $lower = defined $auth->{name} && !ref $auth->{name} ? lc $auth->{name} : @$needs ? 'authorization' : '';
   my $where = defined $auth->{in} && !ref $auth->{in} && '' ne $auth->{in} ? $auth->{in} : 'header';
-  if ('header' ne $where || '' eq $lower) {
+  if (!$lone || 'header' ne $where || '' eq $lower) {
     note("keyless: 401 with the caller's own header: none, the scheme places no header");
     last SKIP;
   }
@@ -667,6 +697,221 @@ SKIP: {
   }
   note("keyless: 401 with the caller's own header: sent $sent, bare $read"
     . ($removed ? ", removed $removed" : '')) if $passed;
+}
+
+
+# The options a client of this SDK's own config makes, where the generator
+# sets each. A base of its own leaves the set to the caller and the values.
+sub chose {
+  my ($options) = @_;
+  my $opts = made(ProjectNameTestRunner::at_path({ 'base' => $BASE, %$options }), $REAL);
+  return ProjectNameTestRunner::at_home($opts);
+}
+
+sub refused_by {
+  my ($options, $code, $label, @words) = @_;
+  my $opts = eval { chose($options) };
+  my $err = $@;
+  ok(!defined $opts, "$label: construction fails");
+  is(ref $err ? $err->{code} : '', $code, "$label: the error carries $code") or diag("$err");
+  like("$err", qr/\Q$_\E/, "$label: the error names $_") for @words;
+  return;
+}
+
+sub has_feature {
+  my ($name) = @_;
+  return Voxgig::Struct::ismap($REAL->{feature}) && defined $REAL->{feature}{$name} ? 1 : 0;
+}
+
+# A value for each option a set's schemes read, and the signer on where the
+# set signs and this SDK carries it.
+sub keys_of {
+  my ($set) = @_;
+  my $keys = holding([map { id_path($_) } ProjectNameTestRunner::set_ids($set)], 'v1');
+  ProjectNameTestRunner::place($keys, ProjectNameTestRunner::path_of('feature.hmac.active'), 1)
+    if signing(schemes_of($set)) && has_feature('hmac');
+  return $keys;
+}
+
+# The options with the secrets feature off, where this SDK carries it: a model
+# that switches it on exempts every client from the refusal.
+sub quietly {
+  my ($options) = @_;
+  ProjectNameTestRunner::place($options, ProjectNameTestRunner::path_of('feature.secrets.active'),
+    Voxgig::Struct::JFALSE()) if has_feature('secrets');
+  return $options;
+}
+
+# Whether a client of a set can be built outside test mode.
+sub buildable {
+  my ($set) = @_;
+  return !signing(schemes_of($set)) || has_feature('hmac') || !@{ listed($set, 'credential') // [] };
+}
+
+# The message a request answered 401 fails with, for a client of these options.
+sub answer_401 {
+  my ($options) = @_;
+  my $fetcher = sub {
+    return ({ 'status' => 401, 'statusText' => 'Unauthorized',
+      'headers' => { 'content-type' => 'application/json' }, 'json' => sub { {} }, 'body' => '{}' }, undef);
+  };
+  my $client = ProjectNameSDK->new(ProjectNameTestRunner::at_path(
+    { 'base' => $BASE, 'utility' => { 'fetcher' => $fetcher }, %$options }));
+  my $utility = $client->get_utility;
+  my $point = { 'parts' => [], 'args' => { 'params' => [] }, 'params' => [], 'alias' => {}, 'transform' => {} };
+  my $ctx = $utility->{make_context}->({ 'opname' => 'list', 'point' => $point }, $client->get_root_ctx);
+  for my $step (qw(make_spec make_request make_response)) {
+    my (undef, $err) = $utility->{$step}->($ctx);
+    die $err if defined $err;
+  }
+  my $err = $ctx->{result} ? $ctx->{result}{err} : undef;
+  is($ctx->{result} ? $ctx->{result}{status} : undef, 401, 'a 401: the status is 401')
+    or diag(defined $err ? "$err" : 'no error');
+  return defined $err ? "$err" : '';
+}
+
+
+# A set is named by its schemes' declared names joined by +, in any order; a
+# set of one scheme by that name, or by a kind no other scheme has. A name no
+# set sends alone, an unknown name and a shared kind are refused, listing the sets.
+SKIP: {
+  my @named = grep { '' ne ($_->{name} // '') && buildable($_) } @SETS;
+  skip 'sets: this SDK declares no named set', 1 unless @named;
+  my %unique;
+  my @schemes = grep { !$unique{ $_->{name} // '' }++ } map { schemes_of($_) } @SETS;
+  my @kinds = map { $_->{kind} // '' } @schemes;
+  my $declared = sub { my ($name) = @_; scalar grep { $name eq ($_->{name} // '') } @schemes };
+  my $bykind = 0;
+  for my $set (@named) {
+    my @names = map { $_->{name} // '' } schemes_of($set);
+    for my $name ($set->{name}, join('+', reverse @names)) {
+      my $opts = eval { chose({ %{ keys_of($set) }, 'auth' => { 'scheme' => $name } }) };
+      is(ref $opts ? $opts->{auth}{scheme} : "$@", $set->{name}, "sets: '$name' names the set");
+    }
+    my ($head) = schemes_of($set);
+    my $kind = $head->{kind} // '';
+    if (1 == @names && 1 == (grep { $kind eq $_ } @kinds) && !$declared->($kind)) {
+      my $opts = eval { chose({ %{ keys_of($set) }, 'auth' => { 'scheme' => $kind } }) };
+      is(ref $opts ? $opts->{auth}{scheme} : "$@", $set->{name}, "sets: the kind '$kind' names the set");
+      $bykind++;
+    }
+  }
+  refused_by({ 'auth' => { 'scheme' => 'zznoset' } }, 'scheme_unknown', 'sets: an unknown name',
+    "'zznoset'", join(', ', map { $_->{name} // '' } @SETS));
+  my %alone = map { my ($only) = schemes_of($_); (($only->{name} // '') => 1) } grep { 1 == scheme_count($_) } @SETS;
+  my ($inner) = grep { !$alone{ $_->{name} // '' } } @schemes;
+  if (defined $inner) {
+    my ($holder) = grep { my $set = $_; grep { ($inner->{name} // '') eq ($_->{name} // '') } schemes_of($set) } @SETS;
+    refused_by({ 'auth' => { 'scheme' => $inner->{name} } }, 'scheme_unknown',
+      'sets: a scheme no set sends alone', "'$inner->{name}'", $holder->{name});
+  }
+  my ($shared) = grep { my $kind = $_; 1 < (grep { $kind eq $_ } @kinds) && !$declared->($kind) } @kinds;
+  if (defined $shared) {
+    refused_by({ 'auth' => { 'scheme' => $shared } }, 'scheme_ambiguous', 'sets: a shared kind', "'$shared'");
+  }
+  note('sets: named ' . scalar(@named) . " set(s), $bykind by kind, refused "
+    . (1 + (defined $inner ? 1 : 0) + (defined $shared ? 1 : 0)) . ' name(s)');
+}
+
+
+# With none named, the server in use names the set; else the first set whose
+# every option has a value; else the first, sent with what it has.
+SKIP: {
+  my @usable = grep { buildable($_) } @SETS;
+  skip 'sets: this SDK declares one set', 1 if @SETS < 2 || @usable < 2;
+  my $met = 0;
+  for my $set (@usable) {
+    my %given = map { ($_ => 1) } ProjectNameTestRunner::set_ids($set);
+    my ($expected) = grep { !grep { !$given{$_} } ProjectNameTestRunner::set_ids($_) } @SETS;
+    my $opts = eval { chose(keys_of($set)) };
+    is(ref $opts ? $opts->{auth}{scheme} : "$@", $expected->{name}, "sets: the options of '$set->{name}' choose a set");
+    $met++ if $expected == $set;
+  }
+  my $opts = eval { chose({ 'test' => { 'active' => 1 } }) };
+  is(ref $opts ? $opts->{auth}{scheme} : "$@", $FIRST->{name}, 'sets: with no values, the first');
+  my $byserver = 0;
+  for my $server (grep { Voxgig::Struct::ismap($_) && defined $_->{set} } @{ listed($REAL, 'servers') // [] }) {
+    my ($set) = grep { $server->{set} eq ($_->{name} // '') } @SETS;
+    next unless defined $set && buildable($set);
+    my $chosen = eval { chose({ %{ keys_of($set) }, 'server' => { 'name' => $server->{name} } }) };
+    is(ref $chosen ? $chosen->{auth}{scheme} : "$@", $set->{name}, "sets: the server '$server->{name}' names its set");
+    $byserver++;
+  }
+  note("sets: chose $met of " . scalar(@usable) . " set(s) by their values, $byserver by the server");
+}
+
+
+# Where the project requires its credential, a client no set of which it can
+# send is refused, naming every set that needs one, sets by or and options by
+# and; a set the caller names is refused without its own options, by path.
+SKIP: {
+  my @required = grep { @{ listed($_, 'credential') // [] } } @SETS;
+  skip "sets: this SDK's project requires no credential of its first set", 1
+    unless @required && defined $FIRST && @{ listed($FIRST, 'credential') // [] };
+  my $words = 1 < @required
+    ? 'set ' . join(', or ', map { my $set = $_; join(' and ', map { '`' . id_path($_) . '`' } @{ $set->{credential} }) }
+      @required)
+    : 'set the ' . join(' and ', map { id_path($_) } @{ $FIRST->{credential} }) . ' option';
+  refused_by(quietly({}), 'auth_required', 'sets: no set can be sent', $words,
+    'set ' . ProjectNameTestRunner::path_of('auth.active') . ' to false');
+  my $named = 0;
+  for my $set (grep { '' ne ($_->{name} // '') && buildable($_) } @required) {
+    refused_by({ %{ quietly({}) }, 'auth' => { 'scheme' => $set->{name} } }, 'auth_required',
+      "sets: '$set->{name}' named without its options",
+      'set the ' . join(' and ', map { id_path($_) } @{ $set->{credential} }) . ' option');
+    my $opts = eval { chose({ %{ quietly(keys_of($set)) }, 'auth' => { 'scheme' => $set->{name} } }) };
+    ok(defined $opts, "sets: '$set->{name}' named with its options constructs") or diag("$@");
+    $named++;
+  }
+  note('sets: refused naming ' . scalar(@required) . " set(s), and $named named set(s) without their own options");
+}
+
+
+# auth.name and auth.prefix place the credential of a set of one scheme; a
+# set of several places each where the API declares it, and refuses either.
+SKIP: {
+  my @several = grep { 1 < scheme_count($_) && buildable($_) } @SETS;
+  skip 'sets: every set of this SDK holds one scheme', 1 unless @several;
+  for my $set (@several) {
+    for my $key (qw(name prefix)) {
+      refused_by({ %{ keys_of($set) }, 'auth' => { 'scheme' => $set->{name}, $key => 'zz' } }, 'set_placement',
+        "sets: auth.$key for '$set->{name}'", "'$set->{name}'", ProjectNameTestRunner::path_of("auth.$key"));
+    }
+  }
+  note('sets: refused auth.name and auth.prefix for ' . scalar(@several) . ' set(s) of several schemes');
+}
+
+
+# A set whose scheme needs a feature that is off, the signer or the secrets
+# feature that buys a token the caller does not hold, constructs where the
+# project does not require its credential, and a 401 to it names the feature.
+SKIP: {
+  my @needing = grep { my $set = $_; '' ne ($set->{name} // '') && grep { defined $_->{feature} } schemes_of($set) }
+    @SETS;
+  skip 'features: no set of this SDK needs a feature', 1 unless @needing;
+  my ($named, $refused) = (0, 0);
+  for my $set (@needing) {
+    my $signs = signing(schemes_of($set));
+    my $keys = $signs ? holding([map { id_path($_) } ProjectNameTestRunner::set_ids($set)], 'v1') : {};
+    my $off = {};
+    for my $scheme (grep { defined $_->{feature} && has_feature($_->{feature}) } schemes_of($set)) {
+      ProjectNameTestRunner::place($off, ProjectNameTestRunner::path_of("feature.$scheme->{feature}.active"),
+        Voxgig::Struct::JFALSE());
+    }
+    my $options = { %$keys, %$off, 'auth' => { 'scheme' => $set->{name} } };
+    if (@{ listed($set, 'credential') // [] }) {
+      refused_by($options, $signs ? 'hmac_inactive' : 'auth_required', "features: '$set->{name}' with its feature off");
+      $refused++;
+      next;
+    }
+    my $said = answer_401($options);
+    for my $scheme (grep { defined $_->{feature} } schemes_of($set)) {
+      like($said, qr/\Qthe $scheme->{feature} feature is not active\E/,
+        "features: a 401 to '$set->{name}' names the $scheme->{feature} feature");
+    }
+    $named++;
+  }
+  note("features: $named set(s) constructed with a feature off and a 401 named it, $refused refused");
 }
 
 done_testing();
