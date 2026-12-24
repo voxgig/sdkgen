@@ -2096,6 +2096,12 @@ public class SecretsFeatureTest
                         },
                     },
                 };
+                // The suite's scheme, which `refresh` would otherwise move the client off
+                // where a set holding it comes first.
+                if (Scheme?.GetValueOrDefault("name") is string name && "" != name)
+                {
+                    opts["auth"] = new Dictionary<string, object?> { ["scheme"] = name };
+                }
                 if (extend)
                 {
                     opts["extend"] = new List<object?> { new SecretsFeature() };
