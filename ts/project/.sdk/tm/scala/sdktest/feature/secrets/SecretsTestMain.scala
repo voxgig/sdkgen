@@ -1940,10 +1940,10 @@ object SecretsTestMain {
     }
 
     val failed = failures.size()
-    val given = signedBy(holding(id -> "SIGNID01", secret -> "SIGNSECRET01"))
+    val signed = signedBy(holding(id -> "SIGNID01", secret -> "SIGNSECRET01"))
     val chained = signedBy(jmap("feature" -> secretsOpts(memory(id -> "SIGNID01", secret -> "SIGNSECRET01"))))
-    check("sets.signer.given", given != null && "" != given, "the signer signed nothing with its key given")
-    eqs("sets.signer.chained", given, chained)
+    check("sets.signer.given", signed != null && "" != signed, "the signer signed nothing with its key given")
+    eqs("sets.signer.chained", signed, chained)
     if (failed == failures.size()) {
       setsSeen(0) += 2
       setsSeen(3) += 1

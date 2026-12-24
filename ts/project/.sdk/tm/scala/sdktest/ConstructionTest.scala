@@ -774,10 +774,10 @@ object SdkConstructionTestMain {
   private def chose(options: JMap[String, Object]): JMap[String, Object] = {
     val client = ProjectNameSDK.testSDK(null, null)
     val utility = client.getUtility()
-    val given = om("base" -> BASE)
-    given.putAll(options)
+    val passed = om("base" -> BASE)
+    passed.putAll(options)
     val ctxmap = om("client" -> client, "utility" -> utility,
-      "options" -> SdkTestSupport.atPath(given), "config" -> Config.makeConfig())
+      "options" -> SdkTestSupport.atPath(passed), "config" -> Config.makeConfig())
     utility.makeOptions(utility.makeContext(ctxmap, client.getRootCtx()))
   }
 
@@ -912,8 +912,8 @@ object SdkConstructionTestMain {
     var byserver = 0
     rep.scope("sets.chosen") {
       for (set <- usable) {
-        val given = SdkTestSupport.setIds(set)
-        val expected = SETS.find(s => SdkTestSupport.setIds(s).forall(given.contains)).get
+        val ids = SdkTestSupport.setIds(set)
+        val expected = SETS.find(s => SdkTestSupport.setIds(s).forall(ids.contains)).get
         rep.eq("sets.chosen." + nameOf(set), nameOf(expected), chosenSet(keysOf(set)))
         if (expected eq set) met += 1
       }
