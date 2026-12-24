@@ -1332,15 +1332,21 @@ test "secrets exchange: a redirect answering the exchange is a failure, and noth
         const opts = h.jo(&.{
             .{ "base", h.vstr(base) },
             .{ "refresh", h.vstr("REFRESH01") },
-            .{ "feature", h.jo(&.{.{ "secrets", h.jo(&.{
-                .{ "active", h.vbool(true) },
-                .{ "name", h.vstr("refresh_token") },
-                // Pinned, since a scheme holding `refresh` buys where its definition says.
-                .{ "exchange", h.jo(&.{
-                    .{ "active", h.vbool(true) },
-                    .{ "url", h.vstr(try std.fmt.allocPrint(h.A(), "{s}/auth/token", .{base})) },
-                }) },
-            }) }}) },
+            .{
+                "feature",
+                h.jo(&.{.{
+                    "secrets",
+                    h.jo(&.{
+                        .{ "active", h.vbool(true) },
+                        .{ "name", h.vstr("refresh_token") },
+                        // Pinned, since a scheme holding `refresh` buys where its definition says.
+                        .{ "exchange", h.jo(&.{
+                            .{ "active", h.vbool(true) },
+                            .{ "url", h.vstr(try std.fmt.allocPrint(h.A(), "{s}/auth/token", .{base})) },
+                        }) },
+                    }),
+                }}),
+            },
         });
         const client = sdk.SDK.new_with(keyed_or(opts), &.{sdk.SecretsFeature.make()}).ok;
         const res = client.direct(h.jo(&.{.{ "path", h.vstr("/thing") }}));
@@ -1431,16 +1437,22 @@ test "secrets exchange: with the option, a redirect on the exchange's own origin
             .{ "base", h.vstr(base) },
             .{ "refresh", h.vstr("REFRESH01") },
             .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(m), Mover.call) }}) },
-            .{ "feature", h.jo(&.{.{ "secrets", h.jo(&.{
-                .{ "active", h.vbool(true) },
-                .{ "name", h.vstr("refresh_token") },
-                // Pinned, since a scheme holding `refresh` buys where its definition says.
-                .{ "exchange", h.jo(&.{
-                    .{ "active", h.vbool(true) },
-                    .{ "url", h.vstr(try std.fmt.allocPrint(h.A(), "{s}/auth/token", .{base})) },
-                    .{ "redirect", h.vstr("same-origin") },
-                }) },
-            }) }}) },
+            .{
+                "feature",
+                h.jo(&.{.{
+                    "secrets",
+                    h.jo(&.{
+                        .{ "active", h.vbool(true) },
+                        .{ "name", h.vstr("refresh_token") },
+                        // Pinned, since a scheme holding `refresh` buys where its definition says.
+                        .{ "exchange", h.jo(&.{
+                            .{ "active", h.vbool(true) },
+                            .{ "url", h.vstr(try std.fmt.allocPrint(h.A(), "{s}/auth/token", .{base})) },
+                            .{ "redirect", h.vstr("same-origin") },
+                        }) },
+                    }),
+                }}),
+            },
         });
         const client = sdk.SDK.new_with(keyed_or(opts), &.{sdk.SecretsFeature.make()}).ok;
         const res = client.direct(h.jo(&.{.{ "path", h.vstr("/thing") }}));

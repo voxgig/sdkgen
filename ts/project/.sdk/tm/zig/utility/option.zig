@@ -228,7 +228,7 @@ pub fn declared_scheme(ctx: *Context) Value {
 
 // The slot of each kind that holds the credential.
 const CREDENTIAL_SLOT = [_][2][]const u8{
-    .{ "apikey", "key" }, .{ "bearer", "token" }, .{ "basic", "user" }, .{ "hmac", "id" },
+    .{ "apikey", "key" },   .{ "bearer", "token" },  .{ "basic", "user" }, .{ "hmac", "id" },
     .{ "client", "token" }, .{ "refresh", "token" },
 };
 
