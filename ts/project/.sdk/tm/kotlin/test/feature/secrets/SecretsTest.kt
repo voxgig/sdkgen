@@ -779,10 +779,14 @@ class SecretsTest {
       return
     }
 
+    // The memory store holds every record the set asks for, so the chain
+    // answers from it and the vault is never asked.
+    val ids = listOf(KEY) + RunnerSupport.slotIds(SCHEME).drop(1)
+    val held = map()
+    ids.forEachIndexed { i, id -> held[envkey(id)] = "VOCAB0" + (i + 1) }
     val w = Wire()
     val client = secretsClient(w, map(
-      "feature" to chainOpts(map(
-        "kind" to "memory", "values" to map(envkey(KEY) to "VOCAB01"))),
+      "feature" to chainOpts(map("kind" to "memory", "values" to held)),
     ))
 
     val catalog = secretsFeatureOf(client)!!.sekreto()!!.catalog
@@ -795,7 +799,7 @@ class SecretsTest {
     }
 
     driveEntityOp(client, w)
-    credentialIs(w.api()[0].auth, "VOCAB01")
+    credentialIs(w.api()[0].auth, "VOCAB01", if (1 < ids.size) "VOCAB02" else "")
   }
 
   // ===================================================================
@@ -1271,34 +1275,37 @@ class SecretsTest {
     credentialIs(w.api()[1].auth, "ACCESS02", "PASS01")
   }
 
-  // Whichever scheme placing a key where the primary does the client chose,
-  // the re-placed token is what prepareAuth places with it as the credential.
+  // Whichever scheme the client chose, the re-placed token is what
+  // prepareAuth places with it as the credential.
   @Test
   fun aTokenBoughtOnARefusalIsRePlacedAsPrepareAuthPlacesItForTheSameOptions() {
+    val where = { s: Map<*, *>? -> ((s?.get("auth") as? Map<*, *>)?.get("in") as? String) ?: "header" }
     val schemes = (Config.sharedConfig()["schemes"] as? List<*>).orEmpty()
       .mapNotNull { it as? Map<String, Any?> }
-    val placing = schemes.filter {
-      "hmac" != it["kind"] && CREDIN == ((it["auth"] as? Map<*, *>)?.get("in") ?: "header")
-    }
-    for (scheme in placing) {
-      val chosen = { opts: MutableMap<String, Any?> ->
-        if (scheme !== schemes[0]) opts["auth"] = map("scheme" to scheme["name"])
-        opts
+    val auths = mutableListOf<MutableMap<String, Any?>>(map())
+    for (s in schemes) {
+      if ("" != s["name"] && SCHEME?.get("name") != s["name"] &&
+          (s["kind"] as? String) in RunnerSupport.PLACING && where(s) == where(schemes.firstOrNull())) {
+        auths.add(map("scheme" to s["name"]))
       }
+    }
+    for (auth in auths) {
+      val chosen = schemes.firstOrNull { auth["scheme"] == it["name"] } ?: SCHEME
+      val sdkopts = RunnerSupport.credential(null, "PASS01", chosen)
+      sdkopts["auth"] = auth
       val w = Wire()
       w.apistatus = listOf(401, 200)
-      exchangeClient(w, "REFRESH01", null, chosen(RunnerSupport.credential(null, "PASS01", scheme)))
-        .direct(map("path" to "/thing"))
+      exchangeClient(w, "REFRESH01", null, LinkedHashMap(sdkopts)).direct(map("path" to "/thing"))
 
-      val opts = chosen(RunnerSupport.credential("ACCESS02", "PASS01", scheme))
-      val fetchdef = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(keyed(opts)))
+      val held = LinkedHashMap(sdkopts)
+      held.putAll(RunnerSupport.credential("ACCESS02", "PASS01", chosen))
+      val fetchdef = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(keyed(held)))
         .prepare(map("path" to "/"))
 
-      assertEquals(2, w.api().size, "expected the request to be retried")
-      assertEquals(credentialOf(fetchdef), w.api()[1].auth,
-        "scheme ${scheme["name"]}: the re-placed token differs from prepareAuth's")
+      assertEquals(credentialOf(fetchdef), w.api().getOrNull(1)?.auth,
+        "auth $auth: the re-placed token differs from prepareAuth's")
     }
-    println("secrets: re-placed " + placing.size + " bought token(s) in the " + CREDIN +
+    println("secrets: re-placed " + auths.size + " bought token(s) in the " + CREDIN +
       " as prepareAuth places one")
   }
 

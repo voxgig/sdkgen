@@ -900,8 +900,12 @@ object SecretsTestMain {
         untabled.mkString(", ") + " - add them to PLUGINMODULES, and to a " +
         "`plugin` group in model/feature/secrets.aontu")
 
+    // The memory store holds every record the set asks for, so the chain
+    // answers from it and the vault is never asked.
+    val ids = KEY :: SdkTestSupport.slotIds(SCHEME).drop(1)
+    val held = ids.zipWithIndex.map { case (id, i) => com.voxgig.sekreto.envkey(id, None) -> ("VOCAB0" + (i + 1)) }
     val w = new Wire()
-    val client = secretsClient(w, "feature" -> secretsOpts(memchain(ENVKEY -> "VOCAB01")))
+    val client = secretsClient(w, "feature" -> secretsOpts(memchain(held*)))
     val sek = secretsFeatureOf(client).sekreto()
     check("vocabulary.live", null != sek, "no live Sekreto instance")
     if (null == sek) return
