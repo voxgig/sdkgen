@@ -1523,16 +1523,41 @@ fn basic_of(pair: []const u8) []const u8 {
 // Every purchase was the grant: this form body, and the client's own Basic
 // credentials. Answers how many there were.
 fn granted(w: *Wire, body: []const u8, pair: []const u8) !usize {
-    var n: usize = 0;
-    for (w.calls.items) |c| {
-        if (!std.mem.endsWith(u8, c.url, "/auth/token")) continue;
+    const bought = token_calls(w);
+    for (bought) |c| {
         try testing.expectEqualStrings("application/x-www-form-urlencoded", c.ctype orelse "");
         try testing.expectEqualStrings(basic_of(pair), c.authz orelse "");
         try testing.expectEqualStrings(body, c.body orelse "");
         try testing.expectEqualStrings("manual", c.redirect orelse "");
-        n += 1;
     }
-    return n;
+    return bought.len;
+}
+
+// The exchange the set these options meet declares, from the first of its
+// schemes that declares one; null where none does.
+fn declared_exchange(opts: Value) Value {
+    const meets = h.clone(opts);
+    h.setp(meets, "base", h.vstr(BASE));
+    for (fh.schemes_of(fh.set_of(meets))) |s| {
+        const exchange = h.getp(s, "exchange");
+        if (exchange == .object) return exchange;
+    }
+    return vnull();
+}
+
+// A value as a form body writes it, by the rules URLSearchParams follows.
+fn form(value: []const u8) []const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (value) |c| {
+        if (std.ascii.isAlphanumeric(c) or c == '*' or c == '-' or c == '.' or c == '_') {
+            out.append(h.A(), c) catch {};
+        } else if (c == ' ') {
+            out.append(h.A(), '+') catch {};
+        } else {
+            out.print(h.A(), "%{X:0>2}", .{c}) catch {};
+        }
+    }
+    return out.items;
 }
 
 test "secrets client credentials: the grant buys a token with the client's own credentials, renewed on a refusal and on expiry" {
@@ -1555,13 +1580,23 @@ test "secrets client credentials: the grant buys a token with the client's own c
     bought += try granted(w, GRANTFORM, CLIENTPAIR);
     try credential_is(w.api()[1].auth, "ACCESS01");
 
-    w = Wire.new();
-    client = secrets_client(w, h.jo(&.{.{ "client", h.jo(&.{
+    const explicit = h.jo(&.{.{ "client", h.jo(&.{
         .{ "id", h.vstr("EXPLICITID01") },
         .{ "secret", h.vstr("EXPLICITSECRET01") },
-    }) }}), grant_opts(vnull(), vnull()));
-    _ = direct_probe(client);
-    bought += try granted(w, GRANTFORM, "EXPLICITID01:EXPLICITSECRET01");
+    }) }});
+    // The pair can meet a set whose scheme declares its own exchange: the purchase goes there.
+    const exchange = declared_exchange(explicit);
+    w = Wire.new();
+    w.tokenpath = token_path(exchange);
+    client = secrets_client(w, explicit, grant_opts(vnull(), vnull()));
+    res = direct_probe(client);
+    if (!(h.get_bool(res, "ok") orelse false)) std.debug.print("{s}\n", .{h.jsonify_compact(res)});
+    try testing.expect(h.get_bool(res, "ok") orelse false);
+    const purchases = token_calls(w);
+    try testing.expectEqual(@as(usize, 1), purchases.len);
+    if (h.get_str(exchange, "url")) |url| try testing.expectEqualStrings(url, purchases[0].url);
+    const scope: []const u8 = if (h.get_str(exchange, "scope")) |sc| try std.fmt.allocPrint(h.A(), "&scope={s}", .{form(sc)}) else "";
+    bought += try granted(w, try std.fmt.allocPrint(h.A(), "{s}{s}", .{ GRANTFORM, scope }), "EXPLICITID01:EXPLICITSECRET01");
     const sf = secrets_of(client) orelse return error.TestUnexpectedResult;
     try testing.expectEqualStrings("EXPLICITID01", switch (sf.getfrom("options", "client.id")) {
         .ok => |v| v,
