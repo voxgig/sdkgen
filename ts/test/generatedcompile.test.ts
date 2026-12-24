@@ -5645,7 +5645,9 @@ const SET_MODELS: {
     dir: 'bound',
     extra: SET_BOUND,
     features: ['test', 'secrets'],
-    construction: [],
+    construction: [
+      /sets: placed 4 credential\(s\) of 1 set\(s\) of several schemes, each where its scheme declares it/,
+    ],
     secrets: [
       /secrets: 2 value\(s\) given in code reached their own scheme, 2 token request\(s\) carried their scheme's scope, and 2 set\(s\) resolved in part were asked again/,
     ],
