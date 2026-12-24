@@ -11451,6 +11451,19 @@ main: kit: config: auth: { active: true, prefix: 'Bearer', in: 'header', name: '
     dir: '-only',
     unkeyed: true,
   },
+  // An API whose one set sends two keys: no run-time name applies to it.
+  {
+    name: 'pair',
+    server: 'two keys sent together',
+    extra: `
+main: kit: info: scheme: {
+  api_email: { type: 'apiKey', in: 'header', name: 'X-Auth-Email', prefix: '' }
+  api_key: { type: 'apiKey', in: 'header', name: 'X-Auth-Key', prefix: '' }
+}
+main: kit: info: requirement: [ [ 'api_email', 'api_key' ] ]
+main: kit: config: auth: active: true
+`,
+  },
   // An API that declares no scheme: the client takes no credential option,
   // and its errors still quote the credential canary.
   {
