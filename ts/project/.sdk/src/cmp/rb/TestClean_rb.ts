@@ -82,9 +82,20 @@ class ${Name}CleanTest < Minitest::Test
     value.gsub(/[^A-Za-z0-9\\-_.!~*'()]/) { |c| c.bytes.map { |b| format("%%%02X", b) }.join }
   end
 
+  # Every other credential record holds a canary of its own, which the client
+  # registers by the record's secret flag, wherever the model moves it.
+  FILLED = ${Name}Utilities::OPTION.keys.reject do |id|
+    ${Name}TestRunner.walk(${Name}TestRunner.credential(CANARY["credential"], CANARY["secret"]), id).nil?
+  end.freeze
+  RECORDS = ${Name}Utilities::OPTION.keys
+    .select { |id| ${Name}Utilities::OPTION[id]["active"] == true && ${Name}Utilities::OPTION[id]["secret"] == true }
+    .reject { |id| FILLED.include?(id) }
+    .each_with_index.map { |id, i| [id, "CANARY-RECORD#{i}-#{id.gsub(/[^A-Za-z0-9]/, "")}-q7w3e1"] }.freeze
+
   # Every form a canary can travel in.
   FORMS = (CANARY.values.flat_map { |v| [v, [v].pack("m0"), pct(v)] } +
-    [["#{CANARY['credential']}:#{CANARY['secret']}"].pack("m0")]).freeze
+    [["#{CANARY['credential']}:#{CANARY['secret']}"].pack("m0")] +
+    RECORDS.flat_map { |_, v| [v, [v].pack("m0"), pct(v)] }).freeze
 
   # The marker a body of bytes carries.
   CONTENT = "CANARY-CONTENT-b7n3v9x1c5"
@@ -103,10 +114,13 @@ class ${Name}CleanTest < Minitest::Test
 
   # A signing scheme places no credential in the request: its signature is
   # written on the transport's own copy, which no diagnostic reads.
-  SIGNS = ${Name}TestRunner.signs
+  SIGNS = begin
+    set = ${Name}TestRunner.set_of(${Name}TestRunner.credential(CANARY["credential"], CANARY["secret"]))
+    !set.nil? && (set["scheme"] || []).all? { |s| "hmac" == s["kind"] }
+  end
 
-  # The options the client's scheme binds, its credential's first.
-  KEYS = ${Name}TestRunner.slot_ids(${Name}TestRunner.scheme_of)
+  # The options the client's set binds, its credential's first.
+  KEYS = ${Name}TestRunner.set_ids(${Name}TestRunner.set_of)
 
   # The values a sweep's client registers. Where the client takes no
   # credential, nothing else registers the credential canary the scenarios quote.
@@ -384,6 +398,7 @@ class ${Name}CleanTest < Minitest::Test
       "extend" => [CaptureFeature.new(sinks)] + extra,
       "utility" => { "fetcher" => ->(_ctx, url, fetchdef) { respond.call(url, fetchdef) } },
     )
+    RECORDS.each { |id, value| ${Name}TestRunner.place(opts, id, value) }
     opts["auth"] = auth unless auth.nil?
     construct(opts)
   end
@@ -647,6 +662,8 @@ class ${Name}CleanTest < Minitest::Test
       .reject { |_, found| found.empty? }
 
     Sweep.say "clean: swept #{sinks.length} surface(s), #{leaked.length} leak(s)"
+    Sweep.say "clean: #{RECORDS.length} other credential record(s) carried a canary" +
+      (RECORDS.empty? ? "" : ": " + RECORDS.map { |id, _| ${Name}TestRunner.path_of(id) }.join(", "))
 
     assert_equal 0, leaked.length, "credential leaked through: " +
       leaked.map { |name, found| "#{name} [#{found.join(', ')}]" }.join("; ")
@@ -704,8 +721,8 @@ class ${Name}CleanTest < Minitest::Test
       # every field.
       text = err.spec.inspect
       pair = ["#{CANARY['credential']}:#{CANARY['secret']}"].pack("m0")
-      assert text.include?(CANARY["credential"]) || text.include?(pair),
-        "the raw spec should carry the credential when clean is off"
+      assert text.include?(CANARY["credential"]) || RECORDS.any? { |_, v| text.include?(v) } ||
+        text.include?(pair), "the raw spec should carry the credential when clean is off"
     end
   end
 
