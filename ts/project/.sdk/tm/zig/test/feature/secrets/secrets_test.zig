@@ -522,13 +522,13 @@ test "secrets inactive: the credential option behaves exactly as before" {
     try paired_is(w.api()[0].auth, "OPTKEY01", "PASS01");
 }
 
+// prepare returns the fetchdef the transport would receive, in test mode,
+// which a project requiring its credential exempts.
 test "secrets inactive: no credential option means no credential" {
     if (!present() or !placesCredential()) return error.SkipZigTest;
-    const w = Wire.new();
-    const client = live_client(w, h.omap());
-    _ = direct_probe(client);
-    try testing.expect(w.api().len == 1);
-    try testing.expect(w.api()[0].auth == null);
+    const client = sdk.test_sdk(vnull(), keyed_or(h.omap()));
+    const fetchdef = try client.prepare(h.jo(&.{.{ "path", h.vstr("/") }}));
+    try testing.expect(placed(h.get_str(fetchdef, "url") orelse "", h.getp(fetchdef, "headers")) == null);
 }
 
 // ---- the chain ---------------------------------------------------------------
