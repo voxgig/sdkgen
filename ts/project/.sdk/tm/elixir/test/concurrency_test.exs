@@ -392,8 +392,24 @@ defmodule ProjectName.ConcurrencyTest do
     end
   end
 
-  # A live client that signs each request with the access token its secrets
-  # feature buys.
+  # The name of the first set without a signing scheme, which the secrets
+  # feature can buy a token for, or nil.
+  defp buying_set do
+    sets = S.getprop(ProjectName.Config.shared_config(), "sets")
+    n = if S.islist(sets), do: S.size(sets), else: 0
+
+    Enum.find_value(0..(n - 1)//1, fn i ->
+      set = S.getelem(sets, i)
+      schemes = S.getprop(set, "scheme")
+      m = if S.islist(schemes), do: S.size(schemes), else: 0
+      signs = Enum.any?(0..(m - 1)//1, &("hmac" == S.getprop(S.getelem(schemes, &1), "kind")))
+      if m > 0 and not signs, do: S.getprop(set, "name")
+    end)
+  end
+
+  # A live client that signs each request with the key and the secret its
+  # secrets feature resolves from its options. Its exchange is on, and its
+  # set has no scheme to place a bought token, so it buys none.
   defp signing_client(scheme, fetch) do
     exchange = S.jm(["active", true])
 
@@ -411,19 +427,45 @@ defmodule ProjectName.ConcurrencyTest do
               "secrets", S.jm(["active", true, "exchange", exchange])
             ])
           ]),
+          key: "concurrency-signing-id",
           pass: "concurrency-signing-key"
         )
       )
     )
   end
 
-  # Rounds of first requests at once, each on a new client: the requests of a
-  # client buy one token between them, and each is signed once.
+  # A live client whose secrets feature buys the credential its set sends,
+  # with the refresh token it is given.
+  defp buying_client(set, fetch) do
+    ProjectName.new(
+      ProjectName.Omni.at_path(
+        S.jm([
+          "refresh", "CONCURRENCY-REFRESH",
+          "auth", S.jm(["scheme", set]),
+          "base", "http://concurrency.test/api",
+          "system", S.jm(["fetch", fetch]),
+          "feature", S.jm(["secrets", S.jm(["active", true, "exchange", S.jm(["active", true])])])
+        ])
+      )
+    )
+  end
+
+  defp listed(client, entname) do
+    failed = list_on(client, entname)
+    if nil != failed, do: raise("a list failed: " <> inspect(failed))
+  end
+
+  # Rounds of first requests at once, each round on two new clients: the
+  # requests of one are each signed once and buy nothing, and those of the
+  # other buy one token between them. A bought token goes to a scheme that
+  # sends a credential and never to one that signs, so no one client does
+  # both.
   @tag timeout: 600_000
   test "concurrent first requests buy one token and are each signed once" do
     features = S.getprop(ProjectName.Config.shared_config(), "feature")
     entname = first_lister()
     scheme = hmac_scheme()
+    set = buying_set()
 
     cond do
       nil == S.getprop(features, "hmac") or nil == S.getprop(features, "secrets") ->
@@ -432,24 +474,24 @@ defmodule ProjectName.ConcurrencyTest do
       nil == scheme ->
         IO.puts("signing: skipped, this SDK declares no hmac scheme")
 
+      nil == set ->
+        IO.puts("signing: skipped, this SDK declares no set a bought token goes to")
+
       nil == entname ->
         IO.puts("signing: skipped, no entity of this SDK lists")
 
       true ->
         bought = :atomics.new(1, [])
+        unbought = :atomics.new(1, [])
         sent = :atomics.new(1, [])
 
         rounds =
           for _ <- 1..@signing_rounds do
-            client = signing_client(scheme, signing_fetch(bought, sent))
-
-            raised =
-              at_once(fn _n ->
-                failed = list_on(client, entname)
-                if nil != failed, do: raise("a list failed: " <> inspect(failed))
-              end)
-
-            hmac = Enum.find(S.getprop(client, "features"), &("hmac" == S.getprop(&1, "name")))
+            signer = signing_client(scheme, signing_fetch(unbought, sent))
+            buyer = buying_client(set, signing_fetch(bought, sent))
+            raised = at_once(fn _n -> listed(signer, entname) end)
+            raised = raised ++ at_once(fn _n -> listed(buyer, entname) end)
+            hmac = Enum.find(S.getprop(signer, "features"), &("hmac" == S.getprop(&1, "name")))
             {length(raised), S.getprop(hmac, "signed")}
           end
 
@@ -458,12 +500,14 @@ defmodule ProjectName.ConcurrencyTest do
         signed = rounds |> Enum.map(&elem(&1, 1)) |> Enum.sum()
         tokens = :atomics.get(bought, 1)
 
-        IO.puts("signing: signed #{signed} of #{total} requests, " <>
-                  "bought #{tokens} token(s) for #{@signing_rounds} clients")
+        IO.puts("signing: #{@signing_rounds} signing clients signed #{signed} of #{total} requests " <>
+                  "and bought #{:atomics.get(unbought, 1)} token(s); " <>
+                  "#{@signing_rounds} buying clients bought #{tokens} token(s)")
 
-        assert 0 == failed, "#{failed} of #{total} requests failed"
-        assert total == :atomics.get(sent, 1)
+        assert 0 == failed, "#{failed} of #{2 * total} requests failed"
+        assert 2 * total == :atomics.get(sent, 1)
         assert total == signed, "hmac.signed is #{signed} after #{total} requests"
+        assert 0 == :atomics.get(unbought, 1), "the signing clients bought #{:atomics.get(unbought, 1)} tokens"
         assert @signing_rounds == tokens, "#{@signing_rounds} clients bought #{tokens} tokens"
     end
   end
@@ -475,14 +519,14 @@ defmodule ProjectName.ConcurrencyTest do
   test "concurrent first requests share one failed purchase" do
     features = S.getprop(ProjectName.Config.shared_config(), "feature")
     entname = first_lister()
-    scheme = hmac_scheme()
+    set = buying_set()
 
     cond do
-      nil == S.getprop(features, "hmac") or nil == S.getprop(features, "secrets") ->
-        IO.puts("purchase: skipped, this SDK lacks the hmac or the secrets feature")
+      nil == S.getprop(features, "secrets") ->
+        IO.puts("purchase: skipped, this SDK lacks the secrets feature")
 
-      nil == scheme ->
-        IO.puts("purchase: skipped, this SDK declares no hmac scheme")
+      nil == set ->
+        IO.puts("purchase: skipped, this SDK declares no set a bought token goes to")
 
       nil == entname ->
         IO.puts("purchase: skipped, no entity of this SDK lists")
@@ -492,13 +536,8 @@ defmodule ProjectName.ConcurrencyTest do
         sent = :atomics.new(1, [])
         failing = :atomics.new(1, [])
         :atomics.put(failing, 1, 1)
-        client = signing_client(scheme, signing_fetch(made, sent, failing))
-
-        raised =
-          at_once(fn _n ->
-            failed = list_on(client, entname)
-            if nil != failed, do: raise(inspect(failed))
-          end)
+        client = buying_client(set, signing_fetch(made, sent, failing))
+        raised = at_once(fn _n -> listed(client, entname) end)
 
         shared =
           Enum.count(raised, &String.contains?(Exception.message(&1), "token exchange failed: 503"))

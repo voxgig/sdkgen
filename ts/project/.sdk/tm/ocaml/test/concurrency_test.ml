@@ -385,46 +385,90 @@ let signing_fetch ?(failing = Atomic.make false) (bought : int Atomic.t) : value
         ("headers", Sdk_helpers.jo [("content-type", Str "application/json")]);
         ("json", Sdk_helpers.json_thunk body)])
 
-(* A live client that signs each request with the access token its secrets
- * feature buys. *)
+(* The name of the first set without a signing scheme, which the secrets
+ * feature can buy a token for, if the SDK declares one. *)
+let buying_set () : string option =
+  match Sdk_helpers.getp (Sdk_config.shared_config ()) "sets" with
+  | List r ->
+    List.find_map (fun set ->
+        match Sdk_helpers.getp set "scheme", Sdk_helpers.getp set "name" with
+        | List schemes, Str name
+          when !schemes <> [] && not (List.exists (fun s -> Sdk_helpers.getp s "kind" = Str "hmac") !schemes) ->
+          Some name
+        | _ -> None) !r
+  | _ -> None
+
+(* A live client that signs each request with the key and the secret its
+ * secrets feature resolves from its options. Its exchange is on, and its set
+ * has no scheme to place a bought token, so it buys none. *)
 let signing_client (scheme : string) (fetch : value) : sdk_client =
   let exchange = Sdk_helpers.jo [("active", Bool true)] in
-  Sdk_client.make (Testutil.at_path (Testutil.bound ~pass:"concurrency-signing-key" (Sdk_helpers.jo [
+  let given = Sdk_helpers.jo [
       ("refresh", Str "CONCURRENCY-REFRESH");
       ("auth", Sdk_helpers.jo [("scheme", Str scheme)]);
       ("base", Str "http://concurrency.test/api");
       ("system", Sdk_helpers.jo [("fetch", fetch)]);
       ("feature", Sdk_helpers.jo [
           ("hmac", Sdk_helpers.jo [("active", Bool true)]);
-          ("secrets", Sdk_helpers.jo [("active", Bool true); ("exchange", exchange)])])])))
+          ("secrets", Sdk_helpers.jo [("active", Bool true); ("exchange", exchange)])])] in
+  Sdk_client.make (Testutil.at_path
+                     (Testutil.bound ~key:"concurrency-signing-id" ~pass:"concurrency-signing-key" given))
 
-(* Rounds of first requests at once, each on a new client: the requests of a
- * client buy one token between them, and each is resolved and signed once. *)
+(* A live client whose secrets feature buys the credential its set sends, with
+ * the refresh token it is given. *)
+let buying_client (set : string) (fetch : value) : sdk_client =
+  let exchange = Sdk_helpers.jo [("active", Bool true)] in
+  Sdk_client.make (Testutil.at_path (Sdk_helpers.jo [
+      ("refresh", Str "CONCURRENCY-REFRESH");
+      ("auth", Sdk_helpers.jo [("scheme", Str set)]);
+      ("base", Str "http://concurrency.test/api");
+      ("system", Sdk_helpers.jo [("fetch", fetch)]);
+      ("feature", Sdk_helpers.jo [
+          ("secrets", Sdk_helpers.jo [("active", Bool true); ("exchange", exchange)])])]))
+
+(* Rounds of first requests at once, each round on two new clients: the
+ * requests of one are each resolved and signed once and buy nothing, and those
+ * of the other buy one token between them. A bought token goes to a scheme
+ * that sends a credential and never to one that signs, so no one client does
+ * both. *)
 let () = test "concurrent first requests buy one token and are each signed once" (fun () ->
-    match first_lister (), hmac_scheme () with
+    match first_lister (), hmac_scheme (), buying_set () with
     | _ when not (generates "hmac" && generates "secrets") ->
       print_endline "signing: skipped, this SDK lacks the hmac or the secrets feature"
-    | _, None -> print_endline "signing: skipped, this SDK declares no hmac scheme"
-    | None, _ -> print_endline "signing: skipped, no entity of this SDK lists"
-    | Some entname, Some scheme ->
-      let bought = Atomic.make 0 in
+    | _, None, _ -> print_endline "signing: skipped, this SDK declares no hmac scheme"
+    | _, _, None -> print_endline "signing: skipped, this SDK declares no set a bought token goes to"
+    | None, _, _ -> print_endline "signing: skipped, no entity of this SDK lists"
+    | Some entname, Some scheme, Some set ->
+      let bought = Atomic.make 0 and unbought = Atomic.make 0 in
       let total = signing_clients * width * signing_each in
-      let paths = ["hmac.signed"; "secrets.resolves"; "secrets.buys"] in
-      let sums = Array.make (List.length paths) 0 and raised = ref [] in
+      let signed = ref 0 and resolved = ref 0 and buyer_resolved = ref 0 and buys = ref 0 in
+      let signer_buys = ref 0 in
+      let raised = ref [] in
+      let add sum cl path = sum := !sum + max 0 (recorded cl path) in
+      let lists cl = at_once (fun _ -> for _ = 1 to signing_each do ignore (list_on cl entname) done) in
       preempting (fun () ->
           for _ = 1 to signing_clients do
-            let cl = signing_client scheme (signing_fetch bought) in
-            raised := !raised @ at_once (fun _ ->
-                for _ = 1 to signing_each do ignore (list_on cl entname) done);
-            List.iteri (fun i path -> sums.(i) <- sums.(i) + max 0 (recorded cl path)) paths
+            let signer = signing_client scheme (signing_fetch unbought) in
+            let buyer = buying_client set (signing_fetch bought) in
+            let signing = lists signer in
+            let buying = lists buyer in
+            raised := !raised @ signing @ buying;
+            add signed signer "hmac.signed";
+            add resolved signer "secrets.resolves";
+            add signer_buys signer "secrets.buys";
+            add buyer_resolved buyer "secrets.resolves";
+            add buys buyer "secrets.buys"
           done);
-      Printf.printf "signing: signed %d and resolved %d of %d requests, bought %d token(s) for %d clients\n%!"
-        sums.(0) sums.(1) total (Atomic.get bought) signing_clients;
+      Printf.printf "signing: %d signing clients signed %d and resolved %d of %d requests and bought %d token(s); %d buying clients bought %d token(s)\n%!"
+        signing_clients !signed !resolved total (Atomic.get unbought) signing_clients (Atomic.get bought);
       check (Printf.sprintf "%d requests failed: %s" (List.length !raised)
                (match !raised with m :: _ -> m | [] -> "")) (!raised = []);
-      check_int "hmac.signed" sums.(0) total;
-      check_int "secrets.resolves" sums.(1) total;
-      check_int "secrets.buys" sums.(2) signing_clients;
+      check_int "hmac.signed" !signed total;
+      check_int "secrets.resolves" !resolved total;
+      check_int "secrets.buys of the signing clients" !signer_buys 0;
+      check_int "tokens the signing clients bought" (Atomic.get unbought) 0;
+      check_int "secrets.resolves of the buying clients" !buyer_resolved total;
+      check_int "secrets.buys" !buys signing_clients;
       check_int "tokens bought" (Atomic.get bought) signing_clients)
 
 let contains (text : string) (part : string) : bool =
@@ -436,14 +480,14 @@ let contains (text : string) (part : string) : bool =
  * make one purchase between them and each fails with its error, and the first
  * request after it buys again. *)
 let () = test "concurrent first requests share one failed purchase" (fun () ->
-    match first_lister (), hmac_scheme () with
-    | _ when not (generates "hmac" && generates "secrets") ->
-      print_endline "purchase: skipped, this SDK lacks the hmac or the secrets feature"
-    | _, None -> print_endline "purchase: skipped, this SDK declares no hmac scheme"
+    match first_lister (), buying_set () with
+    | _ when not (generates "secrets") ->
+      print_endline "purchase: skipped, this SDK lacks the secrets feature"
+    | _, None -> print_endline "purchase: skipped, this SDK declares no set a bought token goes to"
     | None, _ -> print_endline "purchase: skipped, no entity of this SDK lists"
-    | Some entname, Some scheme ->
+    | Some entname, Some set ->
       let made = Atomic.make 0 and failing = Atomic.make true in
-      let cl = signing_client scheme (signing_fetch ~failing made) in
+      let cl = buying_client set (signing_fetch ~failing made) in
       let raised = at_once (fun _ -> ignore (list_on cl entname)) in
       let shared = List.length (List.filter (fun m -> contains m "token exchange failed: 503") raised) in
       let first = Atomic.get made in
