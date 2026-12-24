@@ -1767,7 +1767,7 @@ src/cmp/py/Language_py.ts 836897f34795
 src/cmp/py/MainEntity_py.ts 853d7533f8fb
 src/cmp/py/Main_py.ts 602b45e1494d
 src/cmp/py/Package_py.ts 9e33965159f7
-src/cmp/py/PrepareAuth_py.ts bc3611bea1ab
+src/cmp/py/PrepareAuth_py.ts 62e75f179980
 src/cmp/py/ReadmeEntity_py.ts 7efe3c42f2a7
 src/cmp/py/ReadmeExamplesTest_py.ts 3a0eb9ec94c2
 src/cmp/py/ReadmeExplanation_py.ts 96d01b6f00b7
@@ -1831,7 +1831,7 @@ tm/py/pkg/utility/graphql.py db6ad0f162f0
 tm/py/pkg/utility/make_context.py 05aa638d104a
 tm/py/pkg/utility/make_error.py 4b1382bc6a50
 tm/py/pkg/utility/make_fetch_def.py 2fe6304a1d2d
-tm/py/pkg/utility/make_options.py 73f4fb22a0e8
+tm/py/pkg/utility/make_options.py 6fc000f6cc4a
 tm/py/pkg/utility/make_point.py 2ce5700ded6c
 tm/py/pkg/utility/make_request.py 8d81f448f806
 tm/py/pkg/utility/make_response.py 6fc497b9fa5c

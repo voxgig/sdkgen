@@ -3,7 +3,7 @@
 from __future__ import annotations
 import re
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.schema import OPTSPEC
 from projectname_sdk.utility.clean import (
@@ -522,8 +522,9 @@ def _auth_set(ctx: ProjectNameContext, cleanctx: _CleanCtx, config: Any, given: 
 
 # A scheme has what it sends with: every slot's credential, or for a kind
 # that buys its token, the token or what buys one.
-def _scheme_met(scheme: dict[str, Any], value: Any) -> bool:
-    slot = scheme.get("slot") if isinstance(scheme.get("slot"), dict) else {}
+def _scheme_met(scheme: dict[str, Any], value: Callable[[Any], bool]) -> bool:
+    found = scheme.get("slot")
+    slot: dict[str, Any] = found if isinstance(found, dict) else {}
     if "client" == scheme.get("kind"):
         return value(slot.get("token")) or (value(slot.get("id")) and value(slot.get("secret")))
     if "refresh" == scheme.get("kind"):
