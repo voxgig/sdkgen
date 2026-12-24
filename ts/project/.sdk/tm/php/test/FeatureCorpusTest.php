@@ -199,10 +199,39 @@ class FeatureCorpusTest extends TestCase
         foreach ($given as $key => $val) {
             $opts[$key] = $val;
         }
+        self::serverVariables($opts);
         self::place($opts, self::pathOf('feature'), self::scripted($kase['feature'] ?? null), true);
         self::place($opts, self::pathOf('utility'),
             ['fetcher' => self::scriptedFetcher($kase['res'] ?? null, $sent, $at, $got)], true);
         return new ProjectNameSDK($opts);
+    }
+
+    /**
+     * A live client is refused without a server variable its base URL names
+     * and the API leaves empty, so each one a case leaves out takes test
+     * mode's value.
+     */
+    private static function serverVariables(array &$opts): void
+    {
+        $at = function ($node, string $path) {
+            foreach (explode('.', $path) as $key) {
+                $node = is_array($node) && array_key_exists($key, $node) ? $node[$key] : null;
+            }
+            return $node;
+        };
+        if (false !== $at($opts, self::pathOf('test.active'))) {
+            return;
+        }
+        $own = ProjectNameConfig::shared_config()['options'] ?? [];
+        $base = $at($opts, self::pathOf('base')) ?? $at($own, self::pathOf('base'));
+        preg_match_all('/\{([A-Za-z0-9_]+)\}/', is_string($base) ? $base : '', $found);
+        foreach ($found[1] as $name) {
+            $path = self::pathOf('server.variable') . '.' . $name;
+            if (in_array($at($opts, $path), [null, ''], true) &&
+                in_array($at($own, $path), [null, ''], true)) {
+                self::place($opts, $path, 'test-' . $name);
+            }
+        }
     }
 
     /**

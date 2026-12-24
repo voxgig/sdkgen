@@ -7267,6 +7267,7 @@ main: kit: info: scheme: {
 }
 main: kit: info: requirement: [ [ 'key' ], [ 'token' ], [ 'login' ], [ 'oauth' ], [ 'renew' ], [ 'signer' ] ]
 main: kit: config: auth: active: true
+main: kit: info: servers: [{ url: 'https://api.example.test/{tenant}', variables: { tenant: { default: '' } } }]
 `
 
 // The sections of the project corpus that hold the credential cases, and the

@@ -194,6 +194,7 @@ public class FeatureCorpusTest {
     }
     extended(given);
     opts.putAll(given);
+    serverVariables(opts);
     Object feature = scripted(kase.get("feature"));
     if (feature != null) {
       place(opts, pathOf("feature"), feature, true);
@@ -202,6 +203,36 @@ public class FeatureCorpusTest {
     utility.put("fetcher", scriptedFetcher(kase.get("res"), sent, sentAt, got));
     place(opts, pathOf("utility"), utility, true);
     return new ProjectNameSDK(opts);
+  }
+
+  // A live client is refused without a server variable its base URL names and
+  // the API leaves empty, so each one a case leaves out takes test mode's value.
+  private static void serverVariables(Map<String, Object> opts) {
+    if (!Boolean.FALSE.equals(valueAt(opts, pathOf("test.active")))) {
+      return;
+    }
+    Object own = Config.sharedConfig().get("options");
+    Object base = valueAt(opts, pathOf("base"));
+    if (null == base) {
+      base = valueAt(own, pathOf("base"));
+    }
+    Matcher m = Pattern.compile("\\{([A-Za-z0-9_]+)\\}")
+        .matcher(base instanceof String ? (String) base : "");
+    while (m.find()) {
+      String path = pathOf("server.variable") + "." + m.group(1);
+      Object given = valueAt(opts, path);
+      Object dflt = valueAt(own, path);
+      if ((null == given || "".equals(given)) && (null == dflt || "".equals(dflt))) {
+        place(opts, path, "test-" + m.group(1), false);
+      }
+    }
+  }
+
+  private static Object valueAt(Object node, String path) {
+    for (String key : path.split("\\.", -1)) {
+      node = node instanceof Map ? ((Map<?, ?>) node).get(key) : null;
+    }
+    return node;
   }
 
   // Where this SDK sets an option a case names.

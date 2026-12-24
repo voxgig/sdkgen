@@ -188,11 +188,34 @@ func fcOptions(kase map[string]any, fetcher any) map[string]any {
 	for k, v := range given {
 		opts[k] = v
 	}
+	fcServerVariables(opts)
 	if f := fcScripted(kase["feature"]); nil != f {
 		place(opts, pathOf("feature"), f, true)
 	}
 	place(opts, pathOf("utility"), map[string]any{"fetcher": fetcher}, true)
 	return opts
+}
+
+var fcServerVarRe = regexp.MustCompile(`\{([A-Za-z0-9_]+)\}`)
+
+// A live client is refused without a server variable its base URL names and
+// the API leaves empty, so each one a case leaves out takes test mode's value.
+func fcServerVariables(opts map[string]any) {
+	if false != core.OptionWalk(opts, pathOf("test.active")) {
+		return
+	}
+	own := core.ToMapAny(sdk.MakeConfig()["options"])
+	base, given := core.OptionWalk(opts, pathOf("base")).(string)
+	if !given {
+		base, _ = core.OptionWalk(own, pathOf("base")).(string)
+	}
+	unset := func(val any) bool { return nil == val || "" == val }
+	for _, m := range fcServerVarRe.FindAllStringSubmatch(base, -1) {
+		path := pathOf("server.variable") + "." + m[1]
+		if unset(core.OptionWalk(opts, path)) && unset(core.OptionWalk(own, path)) {
+			place(opts, path, "test-"+m[1])
+		}
+	}
 }
 
 // A case's features, with the mock transport off where the case names no
