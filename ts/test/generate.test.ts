@@ -23,8 +23,9 @@ import {
   REQUEST_SHAPED_ENTITY, ownIdRoutes, matchSlotModel, exampleParams, wireNameParams, slashRoutes, getOnlyFlows, getOnlyBuildctx, multiRouteLoad, keylessLoad,
   directDiscovery, liveFallbacks, slugKeyed, liveIdentities, BASIC_TEMPLATED, BASIC_QUERY, offFeature,
   stageAlias, CREATE_ONLY_ENTITY, quotedRoute, QUOTED_SEGMENT, QUOTED_LIST_PATH, QUOTED_QUERY, QUOTED_EXAMPLE,
-  bundledLanguage, wideModel, WIDE_WIDTHS,
+  bundledLanguage, wideModel, WIDE_WIDTHS, TS_CONFIG_LITERAL, AUTH_REQUIRED, featureOptionRows,
 } from './generateharness'
+import { PAYCONEX_SECURITY } from './hmacvectors'
 import { supersededPaths } from '../dist/action/doctor.js'
 import { CODEC_MODEL, FILE_ALONE_MODEL } from './codeccases'
 import { optionUtility } from './featureharness'
@@ -1763,7 +1764,7 @@ describe('generate', () => {
 
     ok(/const CONFIG_DATA = "/.test(src), 'config was not emitted as data')
     ok(/JSON\.parse\(CONFIG_DATA\)/.test(src), 'data path does not parse the data')
-    ok(!/^\s*entity = \{/m.test(src), 'data path still emitted a class literal')
+    ok(!TS_CONFIG_LITERAL.test(src), 'data path still emitted a class literal')
 
     const parsed = parseTsConfigData(src)
     ok(null != parsed.entity, 'embedded config has no entity block')
@@ -1848,7 +1849,7 @@ describe('generate', () => {
   test('the same ts model pinned to literal emits a literal', async () => {
     const out = await generate(['ts'], undefined, "main: kit: config: repr: 'literal'")
     const src = tsConfigSrc(filesFor(out, 'ts'))
-    ok(/^\s*entity = \{/m.test(src), 'literal branch not emitted')
+    ok(TS_CONFIG_LITERAL.test(src), 'literal branch not emitted')
     ok(!/const CONFIG_DATA = /.test(src), 'literal path emitted data as well')
   })
 
@@ -2121,7 +2122,7 @@ main: kit: feature: station: {
 
   const L1_DATA: [string, RegExp, RegExp, RegExp][] = [
     ['go', /core\/config\.go$/, /const configJSON = "/, /return map\[string\]any\{/],
-    ['ts', /src\/Config\.ts$/, /const CONFIG_DATA = "/, /^\s*entity = \{/m],
+    ['ts', /src\/Config\.ts$/, /const CONFIG_DATA = "/, TS_CONFIG_LITERAL],
     ['js', /src\/Config\.js$/, /const CONFIG_DATA = "/, /^\s*entity = \{/m],
     // Anchored on the package root: the vendored secrets trees ship a
     // voxgig_plugin/config.py of their own (py has no generate-time
@@ -3242,6 +3243,17 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
           /^\| `([^`]+)` \|/), docs.map((f: any) => f.name), target + ': the REFERENCE feature table')
         deepStrictEqual(rows(out[target + '/README.md'], 'The SDK ships with built-in features:\n\n',
           /^- \*\*(\w+)Feature\*\*: /), docs.map((f: any) => f.Name), target + ': the README feature list')
+
+        // Each option where a client takes it, whatever the feature's source calls it.
+        const named = docs.map((f: any) => f.name)
+        const paths = Object.values(fact(model.main[KIT], 'option')).filter((rec: any) => rec.active &&
+          named.includes(rec.feature) && (0 === rec.target.length || rec.target.includes(target)))
+          .map((rec: any) => rec.path).sort()
+        for (const file of ['README.md', 'REFERENCE.md']) {
+          deepStrictEqual(featureOptionRows(out[target + '/' + file], named)
+            .map((row) => 'feature.' + row.feature + '.' + row.name).sort(), paths,
+            target + ': the options in the ' + file)
+        }
       }
 
       deepStrictEqual(rows(out['README.md'], '| Feature | Purpose |\n', /^\| \*\*(\w+)Feature\*\* \|/),
@@ -3420,7 +3432,7 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
 
 
   test('elixir: no empty argument in a singleton load example', async () => {
-    const out = await generate(['elixir'])
+    const out = await generate(['elixir'], undefined, entityOnly('', 'ambient'))
 
     // The ROOT readme — the one ReadmeTop writes, directly under the output
     // folder rather than inside the target directory.
@@ -3428,8 +3440,7 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
     ok(null != quick, 'elixir: no root readme was generated')
 
     ok(/Entity\.Ambient\.load\(/.test(quick),
-      'elixir: the root quickstart no longer shows the singleton load — rename ' +
-      'the fixture entities so `ambient` is again the first active entity by key')
+      'elixir: the root quickstart does not show the singleton load')
 
     let checked = 0
     for (const [path, content] of Object.entries(out)) {
@@ -4516,7 +4527,7 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
   })
 
 
-  // A quick start leads with the first active entity, so each model shows a
+  // A tutorial leads with the first active entity, so each model shows a
   // different operation. Each generation is kept for its documents alone.
   const DOC_PAGE = /^(?:README\.md|[^/]+\/(?:README|REFERENCE)\.md)$/
   const modelOut = new Map<string, Promise<Record<string, string>>>()
@@ -4577,18 +4588,20 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
   }
 
   // A quick start's or tutorial's problems: a load or list with no record read
-  // after it, and a comment on one that does not name the entity.
+  // after it, and a comment on one that does not name the entity. Its writes
+  // count as calls too; the `create()` that makes a C++ client does not.
   function quickProblems(target: string, block: string): { calls: number, wrong: string[] } {
-    const OP_CALL = /(?:\.|->|:|\/)(?:e_)?(?:load|list)\b/i
+    const OP_CALL = /(?:\.|->|(?<!SDK:?):|\/)(?:e_)?(load|list|create|update|patch|remove)\b/i
     const COMMENT = /^\s*(?:\/\/|#(?!include|!)|--|;;|\(\*)/
     const wrong: string[] = []
     const lines = block.split('\n')
-    const calls = lines
-      .map((l: string, i: number) =>
-        !COMMENT.test(l) && !/^\s*import\b/.test(l) && OP_CALL.test(l) ? i : -1)
-      .filter((i: number) => -1 < i)
-    calls.forEach((at: number, n: number) => {
-      if (!RECORD_ACCESSOR[target].test(lines.slice(at, calls[n + 1]).join('\n'))) {
+    const calls = lines.flatMap((l: string, at: number) => {
+      const op = COMMENT.test(l) || /^\s*import\b/.test(l) ? null : OP_CALL.exec(l)
+      return null == op ? [] : [{ at, op: op[1].toLowerCase() }]
+    })
+    const reads = calls.filter((c) => ['load', 'list'].includes(c.op))
+    reads.forEach(({ at }, n: number) => {
+      if (!RECORD_ACCESSOR[target].test(lines.slice(at, reads[n + 1]?.at).join('\n'))) {
         wrong.push('no record read after ' + lines[at].trim())
       }
     })
@@ -8074,6 +8087,36 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
 
     const nested = await generate(['go', 'go-mcp'], undefined, ROUTING_MODEL)
     ok(nested['go-mcp/tools.go'].includes('moon needs one naming the parent'), 'go-mcp: the nested list')
+  })
+
+
+  // Construction refuses a client without a credential the project requires,
+  // where no `secrets` feature is on. The hmac feature refuses before sending.
+  test('go-cli, go-mcp: each README names the unset variables after the refusal its client can meet', async () => {
+    const signs = PAYCONEX_SECURITY + '\nmain: kit: config: auth: active: true\n' +
+      'main: kit: feature: hmac: config: options: active: true\n'
+    const secrets = 'main: kit: feature: secrets: config: options: active: true\n'
+    for (const [label, extra, features, after] of [
+      ['HTTP Basic', BASIC_TEMPLATED, [], 'an answer'],
+      ['HTTP Basic, required', BASIC_TEMPLATED + AUTH_REQUIRED, [], 'construction'],
+      ['HTTP Basic, required, secrets on', BASIC_TEMPLATED + AUTH_REQUIRED + secrets, ['secrets'], 'an answer'],
+      ['a scheme that signs', signs, ['hmac'], 'none'],
+      ['a scheme that signs, required', signs + AUTH_REQUIRED, ['hmac'], 'construction'],
+      ['a scheme that signs, required, secrets on', signs + AUTH_REQUIRED + secrets, ['hmac', 'secrets'], 'none'],
+    ] as [string, string, string[], string][]) {
+      const out = await generate(['go', 'go-cli', 'go-mcp'], undefined, extra, undefined,
+        ['test', 'log', ...features])
+      for (const target of ['go-cli', 'go-mcp']) {
+        const readme = out[target + '/README.md']
+        const at = target + ', ' + label
+        strictEqual(readme.includes('`DEMO_APIKEY and DEMO_SECRET are not set'), 'none' !== after, at)
+        strictEqual(/refused with `401` or `403` while/.test(readme), 'an answer' === after, at)
+        strictEqual(readme.includes('refused before any request is sent'), 'construction' === after, at)
+        const vars = (out[target + '/main.go'] + (out[target + '/tools.go'] ?? '')).match(/var credentialVars = .*/)?.[0]
+        strictEqual(vars, 'var credentialVars = []string{' +
+          ('none' === after ? '' : '"DEMO_APIKEY", "DEMO_SECRET"') + '}', at)
+      }
+    }
   })
 
 

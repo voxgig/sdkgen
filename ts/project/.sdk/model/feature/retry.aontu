@@ -13,11 +13,11 @@ main: kit: feature: retry: {
     # Opt-in: enable per SDK via options.feature.retry.active = true
     options: {
       active: *false | boolean
-      retries: 2
-      minDelay: 50
-      maxDelay: 2000
-      factor: 2
-      statuses: [408, 425, 429, 500, 502, 503, 504]
+      retries: *2 | number
+      minDelay: *50 | number
+      maxDelay: *2000 | number
+      factor: *2 | number
+      statuses: *[408, 425, 429, 500, 502, 503, 504] | [&: number]
     }
   }
 

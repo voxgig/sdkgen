@@ -616,8 +616,11 @@ main: kit: option: {
 }
 
 
-# A quick start's sentence where its calls need no key, or nothing says; `{credential}` names the options.
+# A quick start's sentence where its calls need no key, or nothing says, and the
+# one above its steps where construction refuses a client without the credential.
+# `{credential}` names the options, or the variables they are read from.
 main: kit: quickdoc: {
   optional: *'The calls shown here need no credential, though the API also accepts one, as {credential}.' | string
   unspecified: *'The API takes a credential, but its definition does not record which calls need it, so the example sets {credential}; without it, the client sends none.' | string
+  required: *'Set {credential} first: making a client without its credential fails with the code `auth_required`.' | string
 }

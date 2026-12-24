@@ -170,9 +170,15 @@ function ocamlOptions(pairs: OptionPairs, indent?: string): string {
 }
 
 
+// Sys.getenv raises Not_found where the variable is unset, before any client is made.
+function ocamlEnv(name: string): string {
+  return `Str (Option.value (Sys.getenv_opt "${name}") ~default:"")`
+}
+
+
 // The constructor refuses a templated URL it has no value for.
 function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
-  const env = (name: string) => `Str (Sys.getenv "${envName(model)}_${name}")`
+  const env = (name: string) => ocamlEnv(envName(model) + '_' + name)
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
   const [credId, secretId] = credentialIds(model)
   const pairs = optionPairs(model, [
@@ -189,6 +195,7 @@ export {
   clean,
   entityModule,
   formatOcamlValue,
+  ocamlEnv,
   ocamlListMatch,
   ocamlOpField,
   ocamlOptions,

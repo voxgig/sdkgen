@@ -588,9 +588,9 @@ describe("pipeline", function()
 
     -- luasocket takes everything up to the first / as the host. The mock
     -- fetcher never parses the URL, so the built string is what is checked.
-    local function url_for(base, path, query)
+    local function url_for(base, path, query, followed)
       local ctx = base_ctx({})
-      ctx.spec = Spec.new({ base = base, path = path, query = query })
+      ctx.spec = Spec.new({ base = base, path = path, query = query, followed = followed })
       ctx.result = Result.new({})
       local url, err = ctx.utility.make_url(ctx)
       assert.is_nil(err)
@@ -607,6 +607,13 @@ describe("pipeline", function()
       assert.are.equal("https://api.test/v1?name=michael", url_for("https://api.test/v1", "", { name = "michael" }))
       assert.are.equal("https://api.test/pets", url_for("https://api.test", "pets"))
       assert.are.equal("base-/p", url_for("base-", "p"))
+    end)
+
+    -- With no origin in the base, a path that starts with // names a host.
+    it("sends a followed link as written, and names no host", function()
+      assert.are.equal("http://h/v1//a", url_for("http://h", "/v1//a", nil, true))
+      assert.are.equal("http://h//other.test/a", url_for("http://h", "//other.test/a", nil, true))
+      assert.are.equal("/other.test/a", url_for("", "//other.test/a", nil, true))
     end)
   end)
 

@@ -165,25 +165,28 @@ private func testBuildArgs(_ ctx: Context, _ op: Operation, _ args: VMap?) -> Va
       let ka = gp(op.alias, key)
 
       let qor = VList()
-      let qm1 = VMap()
-      qm1.entries[key] = v
-      qor.items.append(.map(qm1))
-      if let kas = ka.asString {
-        let qm2 = VMap()
-        qm2.entries[kas] = v
-        qor.items.append(.map(qm2))
-      }
-
-      // An alternative, never a replacement: a seed keeping the parameter
-      // flat is still found.
-      if let kf = getprop(idfrom, .string(key)).asString, kf != key {
-        var nest: Value = v
-        for seg in kf.split(separator: ".").reversed() {
-          let m = VMap()
-          m.entries[String(seg)] = nest
-          nest = .map(m)
+      // A record's id is its map key, so a number is also tried as its text.
+      for form in v.isNumber ? [v, .string(stringify(v))] : [v] {
+        let qm1 = VMap()
+        qm1.entries[key] = form
+        qor.items.append(.map(qm1))
+        if let kas = ka.asString {
+          let qm2 = VMap()
+          qm2.entries[kas] = form
+          qor.items.append(.map(qm2))
         }
-        qor.items.append(nest)
+
+        // An alternative, never a replacement: a seed keeping the parameter
+        // flat is still found.
+        if let kf = getprop(idfrom, .string(key)).asString, kf != key {
+          var nest: Value = form
+          for seg in kf.split(separator: ".").reversed() {
+            let m = VMap()
+            m.entries[String(seg)] = nest
+            nest = .map(m)
+          }
+          qor.items.append(nest)
+        }
       }
 
       let qorm = VMap()

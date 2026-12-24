@@ -2,7 +2,7 @@
 import * as Path from 'node:path'
 
 import {
-  cmp, each, deriveEntityNames, entityIdField, mcpTools, matchArg, listMatchArg, dataArg, idLiteral,
+  cmp, each, deriveEntityNames, entityIdField, mcpTools, matchArg, requiredItems, dataArg, idLiteral,
   consumedTarget, fact, targetFeatures, entitySlots,
   File, Content, Fragment, Slot, packageVersion, MCP_WRITE_OPS,
   credentialIds, optionPath, serverVariableOption, JSON_LANG,
@@ -108,7 +108,8 @@ function specOf(tool: McpTool, paging: boolean): ToolSpec {
   const spec = { ...TOOL_SPEC[tool.op] }
   const names = entityNames(tool)
   if ('list' === tool.op) {
-    const parented = tool.entities.filter((ent: any) => '{}' !== listMatchArg(JSON_LANG, ent))
+    const parented = tool.entities
+      .filter((ent: any) => requiredItems(ent, 'list').some((it: any) => null == it.wire))
       .map((ent: any) => String(ent.name).toLowerCase())
     const rest = paging ? 'omit it for the first page' : 'omit it to list without a filter'
     spec.optional = parented.length < names.length
@@ -194,11 +195,13 @@ function environment(model: any): Need[] {
 
 
 // The variables that set the options the scheme takes. None where the primary
-// scheme signs: the hmac feature refuses before sending while one is unset.
+// scheme signs, unless construction refuses a client without them: the hmac
+// feature refuses before sending while one is unset.
 function credentialNames(model: any): string[] {
   const kit = model.main[KIT]
   const env = fact(kit, 'env')
-  if ((fact(kit, 'schemes') as any[]).some((s) => s.primary && 'hmac' === s.kind)) {
+  if (!fact(kit, 'auth').refuses &&
+    (fact(kit, 'schemes') as any[]).some((s) => s.primary && 'hmac' === s.kind)) {
     return []
   }
   const byPath: Record<string, string> = {}
@@ -225,13 +228,6 @@ When ${what} is refused with \`401\` or \`403\` while ${phrase(names.map((name) 
 }
 
 
-// Whether the project requires its credential, so a client without it is
-// refused before any request.
-function requiresCredential(model: any): boolean {
-  return 0 < (fact(model.main[KIT], 'auth').credential as any[]).length
-}
-
-
 // The README's sentence on the line a refused client adds.
 function refusedText(names: string[], says: string, where: string): string {
   const line = 1 === names.length ? names[0] + ' is not set' : names.join(' and ') + ' are not set'
@@ -243,8 +239,8 @@ refused before any request is sent, and ${says} \`${line}\`${1 < names.length ?
 }
 
 
-// The variables the credential is read from, as a Go slice; empty for an API
-// with no scheme that takes an option, or whose primary scheme signs.
+// The variables the credential is read from, as a Go slice; empty where no
+// refusal names one.
 function credentialVars(model: any): string {
   const names = credentialNames(model)
   return `var credentialVars = []string{${names.map((name) => JSON.stringify(name)).join(', ')}}\n`
@@ -748,7 +744,7 @@ ${toolRef}${fileRef}### Transports & flags
 ${needs.map((need) => `| \`${need.name}\` | ${need.row} |\n`).join('')}| \`${baseEnv}\` | ${servered ?
     'The whole API base URL, in place of the server variables.' :
     'Optional override of the API base URL.'} |
-${requiresCredential(model)
+${fact(model.main[KIT], 'auth').refuses
   ? refusedText(credentialNames(model), 'the server logs the SDK\'s error, then', 'and exits')
   : unsetText(credentialNames(model), 'a tool call', 'the tool\'s error text ends with', 'on a line of its own', '.')}${smoke}
 ## Explanation

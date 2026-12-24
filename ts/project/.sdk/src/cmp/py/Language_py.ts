@@ -30,6 +30,7 @@ const LANG: Language = {
       ARRAY: 'list',
       OBJECT: 'dict',
       ANY: 'Any',
+      BINARY: 'bytes | bytearray | memoryview | BinarySourceBase | str',
     },
     any: 'Any',
     union: ' | ',

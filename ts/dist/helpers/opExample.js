@@ -55,20 +55,28 @@ function requiredItems(ent, op) {
     return (0, opShape_1.exampleRequired)(ent, op);
 }
 // Shape-ordered request members, required as requiredItems decides, so an example reaches a route.
+// A member the model only assumes is never shown as part of the request.
 function requestExampleItems(ent, op) {
-    const required = new Set(requiredItems(ent, op).map((it) => it.name));
-    return (0, opShape_1.opRequestShape)(ent, op).items.map((it) => ({ ...it, optional: !required.has(it.name) }));
+    const needed = requiredItems(ent, op);
+    const required = new Set(needed.map((it) => it.name));
+    return (0, opShape_1.withMore)((0, opShape_1.opRequestShape)(ent, op).items.filter((it) => !it.assumed)
+        .map((it) => ({ ...it, optional: !required.has(it.name) })), needed.filter(carried));
+}
+// Sent as a header or a cookie, so no part of a record.
+function carried(it) {
+    return null != it.wire;
 }
 function sendsId(ent, op, idF) {
     return null != idF && (0, opShape_1.opRequestShape)(ent, op).items.some((it) => it.name === idF);
 }
 // A load or remove example's members: requiredItems and the id, in shape order.
 function matchExampleItems(ent, op, idF) {
+    const needed = requiredItems(ent, op);
     const required = Object.create(null);
-    requiredItems(ent, op).forEach((it) => { required[it.name] = it; });
-    return (0, opShape_1.opRequestShape)(ent, op).items
+    needed.forEach((it) => { required[it.name] = it; });
+    return (0, opShape_1.withMore)((0, opShape_1.opRequestShape)(ent, op).items
         .filter((it) => null != required[it.name] || it.name === idF)
-        .map((it) => required[it.name] || it);
+        .map((it) => required[it.name] || it), needed.filter(carried));
 }
 function matchArg(language, ent, op, idF, idLit) {
     const ex = language.example ?? {};
@@ -90,7 +98,8 @@ function seededList(language, ent, idF, key) {
         .sort((a, b) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1));
     const lit = (it) => litFor(language, it.type, it.name === idF || 'id' === it.name ? key : 'example');
     const record = new Map(null == idF ? [] : [[idF, `"${key}"`]]);
-    items.forEach((it) => record.set(it.name, 'id' === it.name ? `"${key}"` : lit(it)));
+    items.filter((it) => !carried(it))
+        .forEach((it) => record.set(it.name, 'id' === it.name ? `"${key}"` : lit(it)));
     return {
         call: items.map((it) => litPair(language, it.name, lit(it))),
         record: [...record].map(([name, value]) => litPair(language, name, value)),
@@ -100,18 +109,21 @@ function seededList(language, ent, idF, key) {
 function dataItems(ent, op, idF) {
     const routed = new Set((0, opShape_1.opParams)(ent?.op?.[op]).map((p) => p.n));
     const addresses = (it) => it.name === idF || it.name === 'id' || routed.has(it.name);
-    const items = requestExampleItems(ent, op)
-        .filter((it) => (it.name !== idF && it.name !== 'id') || !it.optional);
+    const all = requestExampleItems(ent, op);
+    const items = all
+        .filter((it) => !carried(it) &&
+        ((it.name !== idF && it.name !== 'id') || !it.optional));
     const required = items.filter((it) => !it.optional);
     const changed = ('update' === op || 'patch' === op) && required.every(addresses) ?
         items.filter((it) => it.optional && !addresses(it)).slice(0, 1) : [];
-    return required.length ? [...required, ...changed] : items.slice(0, 3);
+    return [...(required.length ? [...required, ...changed] : items.slice(0, 3)), ...all.filter(carried)];
 }
 function dataArg(language, ent, op, idF) {
     const chosen = dataItems(ent, op, idF);
     const pairs = chosen.map((it) => litPair(language, it.name, litFor(language, it.type)));
     const [open, close] = language.example?.data ?? ['{ ', ' }'];
-    return open + pairs.join(', ') + close;
+    return 0 === pairs.length ? open.trimEnd() + close.trimStart() :
+        open + pairs.join(', ') + close;
 }
 // The members a primary-op example sends: those matchArg, listMatchArg and
 // dataArg write, each marked when it carries the entity's id.

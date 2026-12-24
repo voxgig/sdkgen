@@ -283,7 +283,7 @@ describe('ReadmeErrors', () => {
 
   // The hmac feature writes the signature after the auth step, so a request
   // under a scheme that signs is never marked.
-  test('a scheme that signs gets no ending, and the paragraph says so or is left out', async () => {
+  test('a scheme that signs gets no ending, and only auth switched off gets one where the primary signs', async () => {
     const hmac = {
       header: 'authorization', value: 'Hmac id="{id}", response="{signature}"', sign: '{method} {path}',
       digest: 'sha256', key: 'utf8', output: 'hex', body: { digest: 'sha256', output: 'hex' },
@@ -294,16 +294,36 @@ describe('ReadmeErrors', () => {
     deepStrictEqual(signs.main.kit.fact.auth.needs, ['key.id', 'key.secret'], 'the signing scheme takes both options')
     const either = makeModel({ auth: { active: true } }, {},
       { security: { ...key, alternatives: [[{ scheme: 'hmac', type: 'hmac', hmac }]] } })
+    const required = makeModel({ auth: { active: true, required: true } }, {},
+      { security: { scheme: 'hmac', type: 'hmac', hmac } })
     const plain = makeModel({ auth: { active: true } }, {}, { security: key })
     const line = /A request under a scheme that signs gets neither ending\./
+    const answered = (out: string) => out.match(/An operation answered[^]*?\n\n/)?.[0]
     for (const lang of ['ts', 'go', 'c']) {
-      const signed = await render(ReadmeErrors, lang, signs)
-      ok(!signed.includes('An operation answered'), lang + ': the primary scheme signs')
+      const tail = `\`request: 401: Unauthorized: auth is switched off for this client\`.
+The ending states a fact about the client's options, not about what
+reached the server, so a credential added another way, such as another
+header, a cookie, a hook or the caller's own transport, does not change
+it. A request gets no ending where the caller set the
+\`Authorization\` header in the \`headers\` option.
+A request under a scheme that signs gets no ending.
+
+`
+      strictEqual(answered(await render(ReadmeErrors, lang, signs)),
+        `An operation answered \`401\` or \`403\` fails with the code
+\`request_status\` and that status. Where the client has auth
+switched off, the message ends by saying so:
+` + tail, lang + ': the primary scheme signs')
+      strictEqual(answered(await render(ReadmeErrors, lang, required)),
+        `An operation answered \`401\` or \`403\` fails with the code
+\`request_status\` and that status. A client made with its
+\`key.id\` or \`key.secret\` option unset is refused, so outside test mode the one ending the message can gain
+is for a client with auth switched off:
+` + tail, lang + ': the primary scheme signs, and the project requires its credential')
       const chosen = await render(ReadmeErrors, lang, either)
       ok(chosen.includes('An operation answered'), lang + ': a key scheme is the primary')
       ok(line.test(chosen), lang + ': a scheme the caller may choose signs')
-      const paragraph = (await render(ReadmeErrors, lang, plain)).match(/An operation answered[^]*?\n\n/)?.[0]
-      strictEqual(paragraph, `An operation answered \`401\` or \`403\` fails with the code
+      strictEqual(answered(await render(ReadmeErrors, lang, plain)), `An operation answered \`401\` or \`403\` fails with the code
 \`request_status\` and that status. Where the client put no credential on
 the request and its \`apikey\` option is not set, the message ends by saying
 so:

@@ -302,8 +302,11 @@ describe('escaped text', () => {
     strictEqual(fact(kit.entity.moon, 'desc').raw, 'M | N')
     strictEqual(fact(kit.entity.moon, 'desc').vendor, true)
     strictEqual(fact(kit.feature.netsim, 'title').raw, kit.feature.netsim.title)
-    for (const name of Object.keys(kit.feature.netsim.config.options)) {
-      ok(null != fact(kit.feature.netsim, 'option')[name].value, name)
+    const own = Object.values(fact(kit, 'option'))
+      .filter((rec: any) => 'netsim' === rec.feature && undefined !== rec.default) as any[]
+    ok(0 < own.length)
+    for (const rec of own) {
+      ok(null != fact(kit.feature.netsim, 'option')[rec.path.slice('feature.netsim.'.length)].value, rec.path)
     }
   })
 
@@ -331,6 +334,19 @@ describe('escaped text', () => {
     strictEqual(option.tick.value.codecell, "`` 'a`b' ``")
     strictEqual(option.cb.type.cell, 'number \\| map')
     strictEqual(option.sep.type, undefined)
+  })
+
+  test('a feature option goes by the name a caller sets, and a secret one shows its type alone', () => {
+    const kit = applyFacts({ main: { [KIT]: {
+      feature: { f: { name: 'f', title: 'F', config: { options: { maxSize: 5, key: 'not-printed-1', old: 1 } },
+        option: { maxSize: { name: 'size.max' } } } },
+      option: { 'feature.f.key': { secret: true }, 'feature.f.old': { active: false } },
+    } } }).main[KIT]
+    const option = fact(kit.feature.f, 'option')
+    deepStrictEqual(Object.keys(option).sort(), ['key', 'size.max'])
+    strictEqual(option['size.max'].value.raw, '5')
+    deepStrictEqual(Object.keys(option.key), ['type'])
+    strictEqual(option.key.type.raw, 'string')
   })
 })
 
@@ -405,6 +421,7 @@ describe('auth, server and environment facts', () => {
           ...KINDS[label],
           needs: NEEDS[label],
           credential: required ? NEEDS[label] : [],
+          refuses: required && 0 < NEEDS[label].length,
           renamed: [],
         }, label + (required ? ', required' : ''))
       }

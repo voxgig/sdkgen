@@ -10,6 +10,7 @@ class EntityOperation {
 
   // EJECT-START
 
+  // #CallHeaders
   async remove(
     this: any, reqmatch?: EntityNameRemoveMatch, ctrl?: Control,
   ): Promise<EntyClass> {

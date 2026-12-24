@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityListVar } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityListVar, entityPrimaryOp, entityOpPhrase, exampleParts } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -29,9 +29,10 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
 
-  const exampleEntity = Object.values(entity).find((e: any) => e.active !== false) as any
+  const quick = fact(model.main[KIT], 'quick').top
+  const exampleEntity = entity[quick.entity]
 
-  const showKey = fact(model.main[KIT], 'quick').top.key
+  const showKey = quick.key
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
   const ctor = quickClient(model, showKey, showSecret)
 
@@ -44,7 +45,14 @@ let () =
   let client = ${ctor} in
 `)
 
-  if (exampleEntity) {
+  const primary = entityPrimaryOp(exampleEntity)
+
+  if (null == primary) {
+    // `let ... in` needs an expression after it.
+    Content(`  ignore client
+`)
+  }
+  else {
     const fn = ocamlVarName(exampleEntity.name)
     const opnames = entityOps(exampleEntity)
     // Model-driven id key: null when the entity has no id-like field, in which
@@ -73,6 +81,14 @@ let () =
       Content(`  (* Load a specific ${fn} (returns the ENTITY; raises on error) *)
   let ${fn} = (Sdk_client.${fn} client Noval).e_load (${loadArg}) Noval in
   print_endline (stringify (${fn}.e_data_get ()))
+`)
+    }
+
+    if ('list' !== primary && 'load' !== primary) {
+      const { v, factory, arg } = exampleParts(LANG, { model, ent: exampleEntity, op: primary, idF })
+      Content(`  (* ${entityOpPhrase(primary, fn)} (returns the ENTITY; raises on error) *)
+  let ${v} = ${factory}.e_${primary} ${arg} Noval in
+  print_endline (stringify (${v}.e_data_get ()))
 `)
     }
   }

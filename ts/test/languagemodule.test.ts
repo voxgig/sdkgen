@@ -68,8 +68,10 @@ describe('a target states its own language', () => {
   test('a target with no module reads as its origin did', () => {
     const copy = languageFor(modelOf({ gox: { name: 'gox', origname: 'go' } }), 'gox')
     const own = bundledLanguage('go')
+    // The frozen tables name no type for the content of a file, which reads as a string there.
+    const canon = Object.fromEntries(Object.entries(own.type!.canon!).filter(([key]) => 'BINARY' !== key))
     deepStrictEqual([copy.fence, copy.rank, copy.placeholders, copy.type?.canon],
-      [own.fence, own.rank, own.placeholders, own.type?.canon])
+      [own.fence, own.rank, own.placeholders, canon])
   })
 
   test('a target nobody has described reads the neutral form of every part', () => {

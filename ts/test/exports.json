@@ -131,6 +131,7 @@
     "entityMatchItems",
     "entityName",
     "entityNames",
+    "entityOpPhrase",
     "entityOpSpec",
     "entityOps",
     "entityPath",

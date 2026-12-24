@@ -435,17 +435,24 @@ func (f *TestFeature) buildArgs(ctx *core.Context, op *core.Operation, args map[
 			v := utility.ParamValue(ctx, ctx.Point, key)
 			ka := vs.GetProp(op.Alias, key)
 
-			qor := []any{map[string]any{key: v}}
-			if ka != nil {
-				if kas, ok := ka.(string); ok {
-					qor = append(qor, map[string]any{kas: v})
-				}
+			// A record's id is its map key, so a number is also tried as its text.
+			forms := []any{v}
+			if 0 != vs.T_number&vs.Typify(v) {
+				forms = append(forms, vs.Stringify(v))
 			}
 
-			// An alternative, never a replacement: a seed keeping the
-			// parameter flat is still found.
-			if kf, ok := idfrom[key].(string); ok && kf != key {
-				qor = append(qor, nestPath(kf, v))
+			qor := []any{}
+			for _, form := range forms {
+				qor = append(qor, map[string]any{key: form})
+				if kas, ok := ka.(string); ok {
+					qor = append(qor, map[string]any{kas: form})
+				}
+
+				// An alternative, never a replacement: a seed keeping the
+				// parameter flat is still found.
+				if kf, ok := idfrom[key].(string); ok && kf != key {
+					qor = append(qor, nestPath(kf, form))
+				}
 			}
 
 			qand = append(qand, map[string]any{"`$OR`": qor})

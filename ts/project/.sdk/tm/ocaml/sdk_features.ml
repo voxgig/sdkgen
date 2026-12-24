@@ -1949,7 +1949,7 @@ let proxy_feature () : feature =
       options := (match to_map opts with Map _ -> opts | _ -> empty_map ());
       f.f_active <- opt_active opts;
       if f.f_active then begin
-        purl := getp !options "url";
+        purl := (match getp !options "url" with Str "" -> Noval | v -> v);
         let np = getp !options "noProxy" in
         let np_list = ref (match np with
             | List r -> List.filter_map (function Str s -> Some s | _ -> None) !r
@@ -2430,15 +2430,19 @@ let test_feature () : feature =
         if is_id || is_reqd then begin
           let v = param_value ctx ctx.c_point key in
           let ka = (match op.op_alias with Map _ -> (match getp op.op_alias key with Str s -> Some s | _ -> None) | _ -> None) in
-          let qor = ref [jo [(key, v)]] in
-          (match ka with Some k -> qor := !qor @ [jo [(k, v)]] | None -> ());
-          (* An alternative, never a replacement: a seed keeping the parameter
-             flat is still found. *)
-          (match (match idfrom with Map _ -> getp idfrom key | _ -> Noval) with
-           | Str kf when kf <> key ->
-             qor := !qor @ [List.fold_right (fun seg acc -> jo [(seg, acc)]) (String.split_on_char '.' kf) v]
-           | _ -> ());
-          qand := !qand @ [jo [("`$OR`", ja !qor)]]
+          let kf = match idfrom with Map _ -> getp idfrom key | _ -> Noval in
+          (* A record's id is its map key, so a number is also tried as its text. *)
+          let forms = match v with Num _ -> [v; Str (vstring v)] | _ -> [v] in
+          let qor = List.concat_map (fun form ->
+              jo [(key, form)]
+              :: (match ka with Some k -> [jo [(k, form)]] | None -> [])
+              (* An alternative, never a replacement: a seed keeping the parameter
+                 flat is still found. *)
+              @ (match kf with
+                  | Str kf when kf <> key ->
+                    [List.fold_right (fun seg acc -> jo [(seg, acc)]) (String.split_on_char '.' kf) form]
+                  | _ -> [])) forms in
+          qand := !qand @ [jo [("`$OR`", ja qor)]]
         end) names;
     let q = jo [("`$AND`", ja !qand)] in
     (match ctx.c_ctrl.ctrl_explain with Map _ -> setp ctx.c_ctrl.ctrl_explain "test" (jo [("query", q)]) | _ -> ());

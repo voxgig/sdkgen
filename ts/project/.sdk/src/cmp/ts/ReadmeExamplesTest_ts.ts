@@ -79,7 +79,8 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
 //      drives \`client.\`) is rewritten to seeded test mode, transpiled to
 //      JS, and run offline. A programming error (undefined method,
 //      wrong-arg-count, bad symbol) fails the test; only an expected domain
-//      error (a 404 / "Not found" for an unseeded id) is tolerated. A block
+//      error (a 404 / "Not found" for an unseeded id) is tolerated, and none
+//      in a file example, whose record and content are seeded. A block
 //      that drives an upload session is type-checked only: the mock answers
 //      no session. Each \`new ${Name}SDK(...)\` the block runs is also built
 //      as written, outside test mode, and a client the SDK refuses with its
@@ -550,8 +551,9 @@ async function executeBlocks(blocks: string[]): Promise<string[]> {
       // Tolerate the one expected domain error: no fixture seeded for the
       // requested id (a 404 / "Not found" from test mode). A programming
       // error (undefined method/symbol, wrong arg count) is a real doc bug
-      // and is NOT tolerated.
-      if (/\\b(?:404|not found)\\b/i.test(msg)) {
+      // and is NOT tolerated. Nor is a 404 from a file example, whose record
+      // is seeded.
+      if (/\\b(?:404|not found)\\b/i.test(msg) && !/\\.binary\\(/.test(blocks[i])) {
         continue
       }
       failures.push('snippet ' + i + ' threw at runtime: ' + msg)

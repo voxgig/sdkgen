@@ -69,6 +69,11 @@ let () =
   print_endline (stringify (result.e_data_get ()))
 `)
   }
+  else {
+    // `let ... in` needs an expression after it.
+    Content(`  ignore client
+`)
+  }
 
   Content(`\`\`\`
 `)

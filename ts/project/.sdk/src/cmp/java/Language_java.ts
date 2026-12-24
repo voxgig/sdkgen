@@ -97,6 +97,7 @@ const LANG: Language = {
       ARRAY: 'List<Object>',
       OBJECT: 'Map<String, Object>',
       ANY: 'Object',
+      BINARY: 'byte[]',
     },
     any: 'Object',
   },

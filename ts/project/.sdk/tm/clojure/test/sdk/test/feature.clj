@@ -185,6 +185,30 @@
 (defn- rstatus [res] (core/oget (get res "result") :status))
 (defn- rcode [res] (:code (get res "error")))
 
+;; The proxy a call to http://api.test is given under these proxy options.
+(defn- routed-through [& options]
+  (let [[server calls] (recording-server nil)]
+    (h-op (make-harness [(apply fspec "proxy" options)] :server server))
+    (mget (vs/getprop (nth @calls 0) "fetchdef") "proxy")))
+
+(defn proxy-env-probe []
+  (mapv #(routed-through "fromEnv" true "url" "" "noProxy" %) [(vs/jt) (vs/jt "other.test")]))
+
+;; A JVM cannot set its own environment, so the probe runs in a child JVM.
+(defn- proxy-env-child []
+  (let [pb (ProcessBuilder. ^java.util.List
+            [(.orElse (.command (.info (java.lang.ProcessHandle/current))) "java")
+             (str "-Xmx" (quot (.maxMemory (Runtime/getRuntime)) 1048576) "m")
+             "-XX:+UseSerialGC" "-XX:TieredStopAtLevel=1"
+             "-cp" (System/getProperty "java.class.path") "clojure.main" "-e"
+             "(require 'sdk.test.feature) (pr (sdk.test.feature/proxy-env-probe)) (flush) (System/exit 0)"])
+        _ (.putAll (.environment pb) {"HTTPS_PROXY" "http://env-proxy:8080" "NO_PROXY" "api.test"})
+        _ (.redirectError pb java.lang.ProcessBuilder$Redirect/INHERIT)
+        proc (.start pb)
+        text (slurp (.getInputStream proc))]
+    (t/is-eq (.waitFor proc) 0 text)
+    text))
+
 (defn- cancelling []
   (let [finish (+ (System/currentTimeMillis) 50)]
     (vs/jm "signal" (fn [] (>= (System/currentTimeMillis) finish)))))
@@ -1223,6 +1247,10 @@
                           h2 (make-harness [(fspec "proxy")] :server server2)]
                       (h-op h2)
                       (t/is-nil (mget (vs/getprop (nth @calls2 0) "fetchdef") "proxy") "no proxy no url")))))
+    (check "proxy-from-env-fills-an-empty-option" "proxy"
+           (fn [] (t/is-eq (proxy-env-child) "[nil \"http://env-proxy:8080\"]" "noProxy empty, then listed")))
+    (check "proxy-an-empty-url-is-no-url" "proxy"
+           (fn [] (t/is-nil (routed-through "url" "" "noProxy" (vs/jt)) "no proxy")))
 
     ;; ---- composition ----
     (check "cache-plus-netsim-hit-skips-failure" "cache"

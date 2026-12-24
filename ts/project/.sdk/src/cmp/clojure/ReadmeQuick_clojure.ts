@@ -180,7 +180,7 @@ its record.
 `)
       if (opnames.includes('create')) {
         Content(`;; Create — returns the created entity
-(def created (e-${eLow}/create (api/${eLow} client nil) (vs/jm ${examplePairs('create').join(' ')}) nil))
+(def created (e-${eLow}/create (api/${eLow} client nil) (vs/jm${examplePairs('create').map((pair) => ' ' + pair).join('')}) nil))
 
 `)
       }

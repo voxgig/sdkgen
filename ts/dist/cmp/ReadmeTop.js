@@ -190,7 +190,7 @@ const ReadmeTopEntityModel = (0, component_1.cmp)(function ReadmeTopEntityModel(
         const seeEntities = inlineNames
             ? ''
             : ' See the [Entities](#entities) table below for the full list.';
-        const exEnt = activeEntities[0];
+        const exEnt = model.main[types_1.KIT].entity[(0, facts_1.fact)(model.main[types_1.KIT], 'quick').top.entity];
         const opList = (0, opShape_1.introOps)(model).map((o) => '`' + o + '`').join(', ');
         // In the language of the target whose rank is lowest among those that
         // write the example; with none, no example at all.
@@ -282,12 +282,17 @@ const ReadmeTopPackages = (0, component_1.cmp)(function ReadmeTopPackages(props)
 `);
     }
 });
+// What to set before the root README's quick starts, where anything must be.
+function setBefore(model) {
+    const { text } = (0, facts_1.fact)(model.main[types_1.KIT], 'quick').top.before;
+    return '' === text ? '' : text + '\n\n';
+}
 const ReadmeTopQuickstart = (0, component_1.cmp)(function ReadmeTopQuickstart(props) {
     const { model, ctx$, leadTarget } = props.s;
     if (leadTarget) {
         (0, jostraca_1.Content)(`## Quickstart
 
-### ${(0, facts_1.fact)(leadTarget, 'title')}
+${setBefore(model)}### ${(0, facts_1.fact)(leadTarget, 'title')}
 
 `);
         const LeadQuick = (0, optional_1.optionalComponent)(ctx$, leadTarget, 'ReadmeTopQuick');
@@ -415,12 +420,12 @@ own list above for exactly which it supports.
     }
 });
 const ReadmeTopOtherLanguages = (0, component_1.cmp)(function ReadmeTopOtherLanguages(props) {
-    const { ctx$, sdkTargets, leadTarget } = props.s;
+    const { model, ctx$, sdkTargets, leadTarget } = props.s;
     const otherTargets = sdkTargets.filter((t) => leadTarget && t.name !== leadTarget.name);
     if (otherTargets.length > 0) {
         (0, jostraca_1.Content)(`## Quickstart in other languages
 
-`);
+${setBefore(model)}`);
         otherTargets.forEach((tgt) => {
             const Quick = (0, optional_1.optionalComponent)(ctx$, tgt, 'ReadmeTopQuick');
             if (Quick) {

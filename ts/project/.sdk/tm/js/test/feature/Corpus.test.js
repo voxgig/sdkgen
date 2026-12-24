@@ -479,6 +479,38 @@ function missingFeature(probe, kase) {
 }
 
 
+// The first option a case sets that the model switched off: one retired, or a
+// feature's own, which validation refuses. The case is skipped too. It may name
+// the option by the key the feature's source reads.
+function missingOption(kase) {
+  const given = []
+  const visit = (node, prefix) => {
+    for (const key of Object.keys(node || {})) {
+      given.push(prefix + key)
+      if ('object' === typeof node[key]) { visit(node[key], prefix + key + '.') }
+    }
+  }
+  visit(kase.options, '')
+  for (const item of Array.isArray(kase.feature) ? kase.feature : []) {
+    visit(item, 'feature.' + item?.name + '.')
+  }
+  if (!Array.isArray(kase.feature)) { visit(kase.feature, 'feature.') }
+  return Object.keys(OPTION).sort().find((id) => {
+    const entry = OPTION[id]
+    return (null != entry.retired || (null != entry.feature && !entry.active)) &&
+      [id, entry.path, 'feature.' + entry.feature + '.' + entry.key].some((at) => given.includes(at))
+  })
+}
+
+
+// Every case of a section was skipped, each for the reason printed: this SDK
+// lacks what they need, which is no failure of it.
+function inert(t, section) {
+  t.diagnostic(`${section}: inert (this SDK can drive none of its cases)`)
+  return t.skip(`this SDK can drive no ${section} case`)
+}
+
+
 // A binary slot the corpus can drive: the first read slot, by entity then
 // slot name, whose entity can also write one. `#SLOT1` names it, and `#MEDIA`
 // is the media type its read declares.
@@ -751,8 +783,8 @@ describe('FeatureCorpus', () => {
   test('the corpus carries a feature section', (t) => {
     if (null == corpus.feature) {
       return t.skip(
-        'this project\'s test.json has no `feature` section - recompile the ' +
-        'corpus (create-sdkgen .sdk/test/feature/) to run these cases')
+        'this project\'s test.json has no `feature` section - re-scaffold the ' +
+        'project with the current create-sdkgen to add it')
     }
   })
 
@@ -798,6 +830,11 @@ describe('FeatureCorpus', () => {
           return t.skip('this SDK has no binary slot the corpus can drive')
         }
         for (const raw of cases) {
+          const off = missingOption(raw)
+          if (null != off) {
+            t.diagnostic(`skip "${raw.name}": needs the ${off} option, which this SDK does not have`)
+            continue
+          }
           const kase = resolve(translated(raw), { '#SLOT1': ref.slot, '#MEDIA': ref.media })
           ran++
           try {
@@ -808,9 +845,9 @@ describe('FeatureCorpus', () => {
             failed.push(msg.startsWith(kase.name) ? msg : kase.name + ': ' + msg)
           }
         }
+        if (0 === ran) { return inert(t, 'feature.binary') }
         t.diagnostic(`feature.binary: ran ${ran} of ${cases.length} case(s) against slot ` +
           JSON.stringify(ref.slot))
-        ok(0 < ran, 'every feature.binary case was skipped')
         deepStrictEqual(failed, [], `feature.binary: ${failed.length} case(s) failed`)
         return
       }
@@ -852,6 +889,11 @@ describe('FeatureCorpus', () => {
         if (null != missing) {
           t.diagnostic(`skip "${raw.name}": needs the ${missing} feature, ` +
             'which this SDK does not generate')
+          continue
+        }
+        const off = missingOption(raw)
+        if (null != off) {
+          t.diagnostic(`skip "${raw.name}": needs the ${off} option, which this SDK does not have`)
           continue
         }
 
@@ -896,6 +938,7 @@ describe('FeatureCorpus', () => {
           `does not generate: ${[...new Set(absent)].sort().join(', ')})`)
         return t.skip(`every ${name} case needs a feature this SDK was generated without`)
       }
+      if (0 === ran) { return inert(t, 'feature.' + name) }
 
       // Say how many ran. A partial run is legitimate (an SDK with one
       // operation skips the cases needing two) but it should be visible
@@ -904,7 +947,6 @@ describe('FeatureCorpus', () => {
       // language's runner.
       t.diagnostic(`feature.${name}: ran ${ran} of ${cases.length} ` +
         `case(s) against ${acting.length} operation(s)`)
-      ok(0 < ran, `every feature.${name} case was skipped`)
       deepStrictEqual(failed, [], `feature.${name}: ${failed.length} case(s) failed`)
     })
   }
@@ -912,8 +954,8 @@ describe('FeatureCorpus', () => {
 
   test('the corpus carries an option section', (t) => {
     if (null == corpus.option) {
-      return t.skip('this project\'s test.json has no `option` section - recompile the ' +
-        'corpus to run its cases')
+      return t.skip('this project\'s test.json has no `option` section - re-scaffold the ' +
+        'project with the current create-sdkgen to add it')
     }
   })
 
@@ -949,6 +991,11 @@ describe('FeatureCorpus', () => {
           t.diagnostic(`skip "${raw.name}": needs the ${missing} feature, which this SDK does not generate`)
           continue
         }
+        const off = missingOption(raw)
+        if (null != off) {
+          t.diagnostic(`skip "${raw.name}": needs the ${off} option, which this SDK does not have`)
+          continue
+        }
 
         const tokens = { ...options }
         for (let i = 0; i < need; i++) { tokens['#OP' + (i + 1)] = ops[i].key }
@@ -968,8 +1015,8 @@ describe('FeatureCorpus', () => {
           `have: ${[...new Set(lacking)].sort().join(', ')})`)
         return t.skip(`every option.${name} case needs an option this SDK does not have`)
       }
+      if (0 === ran) { return inert(t, 'option.' + name) }
       t.diagnostic(`option.${name}: ran ${ran} of ${cases.length} case(s)`)
-      ok(0 < ran, `every option.${name} case was skipped`)
       deepStrictEqual(failed, [], `option.${name}: ${failed.length} case(s) failed`)
     })
   }

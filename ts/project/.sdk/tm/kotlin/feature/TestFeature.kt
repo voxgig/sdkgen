@@ -705,20 +705,25 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
         val v = paramValue(ctx, ctx.point, key)
         val ka = Struct.getprop(op.alias, key)
 
-        val qor = Struct.jt(Struct.jm(key, v))
-        if (ka is String) {
-          qor.add(Struct.jm(ka, v))
-        }
-
-        // An alternative, never a replacement: a seed keeping the parameter
-        // flat is still found.
         val kf = Struct.getprop(idfrom, key)
-        if (kf is String && key != kf) {
-          var nest: Any? = v
-          for (seg in kf.split(".").reversed()) {
-            nest = Struct.jm(seg, nest)
+
+        val qor = Struct.jt()
+        // A record's id is its map key, so a number is also tried as its text.
+        for (form in if (v is Number) listOf(v, Struct.stringify(v)) else listOf(v)) {
+          qor.add(Struct.jm(key, form))
+          if (ka is String) {
+            qor.add(Struct.jm(ka, form))
           }
-          qor.add(nest)
+
+          // An alternative, never a replacement: a seed keeping the parameter
+          // flat is still found.
+          if (kf is String && key != kf) {
+            var nest: Any? = form
+            for (seg in kf.split(".").reversed()) {
+              nest = Struct.jm(seg, nest)
+            }
+            qor.add(nest)
+          }
         }
 
         qand.add(Struct.jm("`\$OR`", qor))

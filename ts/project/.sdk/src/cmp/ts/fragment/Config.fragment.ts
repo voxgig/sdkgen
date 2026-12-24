@@ -29,25 +29,26 @@ class Config {
   }
 
 
-  main = {
+  // Typed as any, or the package declares the whole model to a consumer's compiler.
+  main: Record<string, any> = {
     name: '$$const.Name$$',
     // #MainMeta
   }
 
 
-  feature = {
+  feature: Record<string, any> = {
     // #FeatureConfigs
   }
 
 
-  options = {
+  options: Record<string, any> = {
     base: 'BASEURL',
 
     'SERVERBLOCK''AUTHBLOCK'headers: 'HEADERS',
   }
 
 
-  entity = 'ENTITYMAP'
+  entity: Record<string, any> = 'ENTITYMAP'
   // #ConstructConfig
 }
 

@@ -28,12 +28,14 @@ function cljLit(type: any, placeholder: string): string {
 }
 
 
-// The record a file example addresses: what a slot's read is matched by, or
-// its write is sent with.
-function fileIdentity(ent: any, op: string, way: 'read' | 'write'): Item[] {
+// The record a file example addresses: what a slot's read is matched by, its
+// write is sent with, or a call takes. A handle sends no header and no cookie
+// from it.
+function fileIdentity(ent: any, op: string, way: 'read' | 'write' | 'call'): Item[] {
   const idF = entityIdField(ent)
-  const items = 'read' === way ? matchExampleItems(ent, op, idF) :
-    requestExampleItems(ent, op).filter((it: any) => !it.optional || it.name === idF)
+  const items = ('read' === way ? matchExampleItems(ent, op, idF) :
+    requestExampleItems(ent, op).filter((it: any) => !it.optional || it.name === idF))
+    .filter((it: any) => 'call' === way || null == it.wire)
   return items
     .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
     .map((it: any) => ({
@@ -228,7 +230,7 @@ function sessionExample(ent: any, eVar: string, ns: string, opened: string): str
   if (null == entitySession(ent) || null == ent.op?.create) {
     return undefined
   }
-  const items = fileIdentity(ent, 'create', 'write')
+  const items = fileIdentity(ent, 'create', 'call')
     .map((it) => 'size' === it.name ? { ...it, code: '4' } : it)
   return requires(ent) + opened +
     '(def content (api/binary-bytes (byte-array [1 2 3 4])))\n' +

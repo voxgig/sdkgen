@@ -44,7 +44,7 @@ class LogFeature extends BaseFeature("log", "0.0.1", true) {
 
   private def loghook(hook: String, ctx: Context, level: String): Unit = {
     val at = LogFeature.levelOf(level)
-    if (this.logger == null || at.intValue() < this.floor.intValue()) return
+    if (this.logger == null || at.intValue() < this.floor.intValue() || !this.logger.isLoggable(at)) return
 
     val msg = new StringBuilder("hook=" + hook)
     if (ctx.op != null) msg.append(" op=").append(ctx.op.name)

@@ -736,6 +736,22 @@ defmodule ProjectName.PipelineTest do
     assert ProjectName.Json.parse(text) == "\u{1F600} \uFFFD \uFFFD \uFFFDA \u00E9\u2603"
   end
 
+  # === make_url ===
+
+  # With no origin in the base, a path that starts with // names a host.
+  test "make_url sends a followed link as written, and names no host" do
+    for {base, path, url} <- [
+          {"http://h", "/v1//a", "http://h/v1//a"},
+          {"http://h", "//other.test/a", "http://h//other.test/a"},
+          {"", "//other.test/a", "/other.test/a"}
+        ] do
+      ctx = make_ctx(client())
+      S.setprop(ctx, "result", Result.new(S.jm([])))
+      S.setprop(ctx, "spec", spec_of(%{"base" => base, "path" => path, "followed" => true}))
+      assert Utility.make_url(ctx) == {url, nil}
+    end
+  end
+
   # === make_error + done ===
 
   test "done returns resdata on success" do

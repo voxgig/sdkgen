@@ -87,7 +87,8 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
 #      (NameError / AttributeError / TypeError / KeyError / IndexError /
 #      ImportError / SyntaxError / IndentationError) FAILS the test. ONLY a
 #      not-found / 404 domain error is tolerated (it proves the snippet is
-#      structurally valid Python that drives the SDK against an unseeded id).
+#      structurally valid Python that drives the SDK against an unseeded id),
+#      and none in a file example, whose record and content are seeded.
 #      Any other runtime error also FAILS. This surfaces real bugs — a snippet
 #      calling a method that does not exist raises AttributeError; indexing
 #      result["err"] on a direct() envelope with no err key raises KeyError.
@@ -669,11 +670,13 @@ def _build_exec_source(block):
     return None
 
 
-def _is_not_found_error(last):
+def _is_not_found_error(last, source):
     # The ONLY tolerated domain error: a not-found / 404 raised because a
     # referenced id was not seeded. Detected by the SDK error message text.
+    # A file example's record is seeded, so it has none to tolerate.
     low = last.lower()
-    return ("404" in last) or ("not found" in low) or ("notfound" in low)
+    return ".binary(" not in source and (
+        ("404" in last) or ("not found" in low) or ("notfound" in low))
 
 
 def _run_batch(items, label):
@@ -768,7 +771,7 @@ def _classify_batch_error(seg, source, label, index):
     )
     if exc_type in _PROGRAMMING_ERROR_NAMES:
         return "PROGRAMMING ERROR in " + detail
-    if _is_not_found_error(last):
+    if _is_not_found_error(last, source):
         return None
     return "RUNTIME ERROR in " + detail
 
@@ -810,7 +813,7 @@ def _run_source(source, label, index):
 
     if exc_type in _PROGRAMMING_ERROR_NAMES:
         return "PROGRAMMING ERROR in " + detail, proc.stdout
-    if _is_not_found_error(last):
+    if _is_not_found_error(last, source):
         return None, proc.stdout   # tolerated domain error
     return "UNEXPECTED (non not-found/404) ERROR in " + detail, proc.stdout
 

@@ -102,7 +102,7 @@ public class LogFeature extends BaseFeature {
 
   private void loghook(String hook, Context ctx, String level) {
     Level at = levelOf(level);
-    if (this.logger == null || at.intValue() < this.floor.intValue()) {
+    if (this.logger == null || at.intValue() < this.floor.intValue() || !this.logger.isLoggable(at)) {
       return;
     }
 

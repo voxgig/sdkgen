@@ -1122,6 +1122,12 @@ pub fn make_url_util(ctx: *Context) E![]const u8 {
         h.vstr(spec.path),
         h.vstr(spec.suffix),
     }), "/", true) catch "";
+    // join merges the // a followed link may hold; with no origin before it, a leading // names a host.
+    if (spec.followed) {
+        const lead: usize = if (std.mem.startsWith(u8, spec.path, "/")) 1 else 0;
+        const path = if (spec.base.len == 0) std.mem.trimStart(u8, spec.path, "/") else spec.path[lead..];
+        url = std.mem.concat(h.A(), u8, &.{ spec.base, "/", path }) catch url;
+    }
 
     // A route ending in a slash keeps it, as defined or as passed to direct(), for
     // Django, and a host with no path takes /, or luasocket reads a query as the host.

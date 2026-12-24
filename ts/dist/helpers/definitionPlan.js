@@ -29,6 +29,7 @@ function definitionPlan(ctx$) {
         (0, utility_1.resolveAuthName)(model) : null;
     const ownCookie = !(0, utility_1.isAuthSuppressed)(model) && 'cookie' === (0, utility_1.resolveAuthIn)(model) ?
         (0, utility_1.resolveAuthName)(model) : null;
+    const schemes = describedSchemes(model);
     // A model from before apidef recorded media types sends neither header.
     const recorded = recordsMedia(model);
     for (const entity of Object.values((0, opShape_1.entityCollection)(model))) {
@@ -136,7 +137,7 @@ function definitionPlan(ctx$) {
                     query: params.filter((p) => 'query' === p?.in).map((p) => p.name),
                     queryArgs,
                     ...(0 === bodyArgs.length ? {} : { bodyArgs }),
-                    auth: unchecked ? null : credentialSets(facts, own),
+                    auth: unchecked ? null : credentialSets(facts, schemes, own),
                     status: success?.status ?? 200,
                     sample: null != slot || null == media ? null :
                         boundedSample(fitting(sampleOf(media), media.schema)),
@@ -342,7 +343,7 @@ function boundedSample(sample) {
 // Alternatives of credentials, every one of a set needed together. Empty is a
 // public operation; null is one whose schemes no SDK option can express. Only
 // those the SDK's one scheme meets count, so Petstore's OAuth pets are null.
-function credentialSets(facts, own) {
+function credentialSets(facts, described, own) {
     const security = facts.security;
     if (!Array.isArray(security) || 0 === security.length)
         return [];
@@ -350,7 +351,7 @@ function credentialSets(facts, own) {
         return [];
     const reqs = 'string' === typeof own && '' !== own ?
         security.filter((req) => Object.keys(req).every((name) => name === own)) : security;
-    const schemes = facts.securitySchemes || {};
+    const schemes = { ...described, ...facts.securitySchemes };
     const sets = [];
     for (const req of reqs) {
         const set = Object.keys(req).map((name) => credentialOf(schemes[name]));
@@ -358,6 +359,14 @@ function credentialSets(facts, own) {
             sets.push(set);
     }
     return 0 === sets.length ? null : sets;
+}
+// A scheme only the guide declares is in the model, not the definition.
+function describedSchemes(model) {
+    const security = model?.main?.[apidef_1.KIT]?.info?.security;
+    const alternatives = Array.isArray(security?.alternatives) ? security.alternatives.flat() : [];
+    return Object.fromEntries([...alternatives, security]
+        .filter((scheme) => 'string' === typeof scheme?.scheme)
+        .map((scheme) => [scheme.scheme, { ...scheme, scheme: scheme.prefix }]));
 }
 function credentialOf(scheme) {
     const type = String(scheme?.type || '').toLowerCase();

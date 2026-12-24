@@ -256,14 +256,7 @@ const SPEC_FACTS = {
 };
 // The argument kinds a call routes outside the body.
 const ROUTED_KINDS = ['header', 'cookie', 'query'];
-// A list, load or remove takes a match, not data. Routed to a method that
-// carries a body, it sends the fields that body declares there.
 const MATCH_OPS = ['list', 'load', 'remove'];
-const BODY_METHODS = ['POST', 'PUT', 'PATCH'];
-function matchBodyFields(opname, pt) {
-    return MATCH_OPS.includes(opname) && BODY_METHODS.includes(String(pt.m).toUpperCase()) &&
-        Array.isArray(pt.bf) && 0 < pt.bf.length ? [...pt.bf] : undefined;
-}
 // The data fields that fill the path, less those the body declares or transforms.
 function pathFields(opname, pt, kept, alias) {
     if (MATCH_OPS.includes(opname) || 'graphql' === pt.k) {
@@ -315,7 +308,7 @@ function withPointParts(op, fields = [], entityName = '', ident) {
                     segments: pt.s, parts: (0, pointPath_1.pointParts)(pt), rename: pt.r,
                     transform: pt.t, args, select: pt.q, live: pt.li, credential: (0, quickstart_1.pointCredential)(pt),
                     graphql: (0, graphqlPoint_1.pointGraphql)(pt),
-                    body: pt.rb, response: pt.rs, alias, fields: matchBodyFields(opname, pt),
+                    body: pt.rb, response: pt.rs, alias, fields: (0, opShape_1.matchBodyFields)(opname, pt),
                 };
             }),
         };

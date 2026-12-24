@@ -1637,6 +1637,18 @@ if (has_feature('proxy')) {
       'proxy fromEnv reads HTTPS_PROXY');
   }
 
+  for my $case ([[], undef], [['other.test'], 'http://env-proxy:8080']) {
+    my ($no_proxy, $expected) = @$case;
+    local $ENV{HTTPS_PROXY} = 'http://env-proxy:8080';
+    local $ENV{NO_PROXY} = 'api.test';
+    my ($server, $calls) = recording_server();
+    my $h = harness([fspec('proxy', 'fromEnv' => 1, 'url' => '', 'noProxy' => $no_proxy)],
+      server => $server, base => 'http://api.test');
+    $h->op;
+    is($calls->[0]{fetchdef}{proxy}, $expected,
+      "proxy fromEnv fills an empty option, noProxy [@$no_proxy]");
+  }
+
   {
     my ($server, $calls) = recording_server();
     my $h = harness([fspec('proxy', 'active' => 0)], server => $server);
@@ -1649,6 +1661,11 @@ if (has_feature('proxy')) {
     my $h2 = harness([fspec('proxy')], server => $server2);
     $h2->op;
     ok(!defined $calls2->[0]{fetchdef}{proxy}, 'proxy without url is a no-op');
+
+    my ($server3, $calls3) = recording_server();
+    my $h3 = harness([fspec('proxy', 'url' => '', 'noProxy' => [])], server => $server3);
+    $h3->op;
+    ok(!defined $calls3->[0]{fetchdef}{proxy}, 'proxy with an empty url is a no-op');
   }
 }
 else { note('feature "proxy" not present in this SDK') }

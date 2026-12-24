@@ -166,7 +166,9 @@ write example. A per-language `ReadmeEntity` calls
 `ReadmeEntityFiles({ target, entity, lang })` for the first entity with a
 slot: the slots and one example. `lang` holds the target's own spelling: its
 code fence, the handle expression, a row per handle method, and the two
-examples. Both write nothing for an entity with no slot.
+examples. Both write nothing for an entity with no slot, except that `ReadmeRefFiles`
+first lists the header and cookie arguments of the entity's operations, other
+than a read of bytes.
 `fileMethods(model, target)` answers which handle methods the target's SDK
 carries, as `{ feature, plugins, methods }`: the two of core, then what the
 `binary` feature and its active plugins add.
@@ -529,6 +531,12 @@ result, from the variable for one of its items: `statusList`, or
 `status_list` or `status-list` where the language's `words` part says
 `snake` or `kebab`.
 
+### `entityOpPhrase(op, name) → string`
+
+What an example's call does to one record, for the comment over it:
+`entityOpPhrase('create', 'planet')` is `Create a new planet`, and any other
+operation reads as `Update a specific planet` does.
+
 ### Example helpers
 
 What a target's language and wording modules build an example from:
@@ -703,7 +711,9 @@ The typed-model subsystem (full picture:
   sentinel (`` `$STRING` ``, …, or the `['`$ONE`', [members]]` union
   form) to a concrete type name in `lang`, from the `type` part of its
   module. An unknown sentinel reads as the language's `type.any`, and a
-  language with no `type` part as `any`; it never throws.
+  language with no `type` part as `any`; it never throws. `` `$BINARY` ``,
+  which `opTypeShape` gives to the content of a file, reads as the language's
+  `STRING` where the module names none.
   **`canonKey(sentinel) → string`**
   normalizes a sentinel to its bare key (`'`$STRING`' → 'STRING'`).
 - **`OP_SUFFIX`** / **`opTypeName(Name, op) → string`** — the generated
@@ -712,7 +722,9 @@ The typed-model subsystem (full picture:
   members with the required/optional decision applied (the partiality
   policy). A body member that only some of the op's endpoints send is
   optional, and its `requiredBy` lists the endpoints that send and require
-  it, each as `METHOD /path`. **`opParams(op)`** is the underlying param
+  it, each as `METHOD /path`. Where the definition names no member of the
+  body, the entity's fields stand in for it, each optional and marked
+  `assumed`. **`opParams(op)`** is the underlying param
   merge (dedupe by name; required = intersection across points; `$action`
   points excluded). Where the routes differ in path and no parameter is
   required on all of them, both take the entity's own route alone: the one
@@ -726,10 +738,15 @@ The typed-model subsystem (full picture:
   it, and otherwise optional with `requiredBy` naming the routes that
   require it. Where routes give a parameter different types, it takes
   either, as a `$ONE` union. The members are `opRequestShape`'s, in its
-  order, then the parameters only other routes declare, so a member the
-  type had keeps its position. Where `opRequestShape` gives the entity's
+  order, then the parameters only other routes declare, then the body that a
+  list, load or remove sends, then the headers and cookies, so a member the
+  type had keeps its position. An item of that body, a header or a cookie
+  says where it goes (`in`), and the last two the name they have there
+  (`wire`). Where `opRequestShape` gives the entity's
   fields because the own route declares no parameter, the type keeps those
-  fields.
+  fields. `actions` holds the shape of each action of an op that has a plain
+  route beside them: its name (`action`), its `items`, and whether its body is
+  raw bytes (`raw`).
 - **`entityMatchItems(ent) → { name, types }[]`** — what an entity's match
   holds: each active field of its record, then each path parameter of its
   active points, with every type the name is given.

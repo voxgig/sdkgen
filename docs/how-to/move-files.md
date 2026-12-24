@@ -83,6 +83,9 @@ A source is built in your own code:
 `name` is sent as the multipart filename, base name only. A path source
 checks its file when it is built and sends exactly the size it found then.
 
+[File content](../reference/typed-models.md#file-content) lists the type that
+the request types of each language give a file.
+
 ## Read and write a slot
 
 With no feature at all, a slot answers `bytes()` and `put()` of content held

@@ -1525,6 +1525,45 @@ class FeatureTest {
     assertNull(rec.fetchdef(0)["proxy"], "expected noProxy bypass")
   }
 
+  // A JVM cannot set its own environment, so the probe runs in a child JVM.
+  @Test
+  fun proxy_fromEnvFillsAnEmptyOption() {
+    assumeFeatures("proxy")
+    val pb = ProcessBuilder(
+      ProcessHandle.current().info().command().orElse("java"),
+      "-Xmx${Runtime.getRuntime().maxMemory() / 1048576}m", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1",
+      "-cp", System.getProperty("java.class.path"), ProxyEnvProbe::class.java.name,
+    )
+    pb.environment()["HTTPS_PROXY"] = "http://env-proxy:8080"
+    pb.environment()["NO_PROXY"] = "api.test"
+    pb.redirectError(ProcessBuilder.Redirect.INHERIT)
+    val proc = pb.start()
+    val out = proc.inputStream.readAllBytes().toString(Charsets.UTF_8)
+    assertEquals(0, proc.waitFor(), out)
+    assertEquals("[] null\n[other.test] http://env-proxy:8080\n", out)
+  }
+
+  object ProxyEnvProbe {
+    @JvmStatic
+    fun main(args: Array<String>) {
+      for (noProxy in listOf(mutableListOf<Any?>(), mutableListOf<Any?>("other.test"))) {
+        val rec = FhRecorder()
+        val h = fhMake(rec::fetch, fhF(ProxyFeature(), fhMap("fromEnv", true, "url", "", "noProxy", noProxy)))
+        h.op(fhOp("load"))
+        print("$noProxy ${rec.fetchdef(0)["proxy"]}\n")
+      }
+    }
+  }
+
+  @Test
+  fun proxy_anEmptyUrlIsNoUrl() {
+    assumeFeatures("proxy")
+    val rec = FhRecorder()
+    val h = fhMake(rec::fetch, fhF(ProxyFeature(), fhMap("url", "", "noProxy", mutableListOf<Any?>())))
+    h.op(fhOp("load"))
+    assertNull(rec.fetchdef(0)["proxy"], "an empty url must not route")
+  }
+
   @Test
   fun proxy_noUrlIsNoop() {
     assumeFeatures("proxy")

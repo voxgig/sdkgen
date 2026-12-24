@@ -1486,6 +1486,25 @@ class FeatureTest < Minitest::Test
     end
   end
 
+  def test_proxy_from_env_fills_an_empty_option
+    skip_unless_feature("proxy")
+    vars = { "HTTPS_PROXY" => "http://env-proxy:8080", "NO_PROXY" => "api.test" }
+    prev = vars.to_h { |k, _| [k, ENV[k]] }
+    ENV.update(vars)
+    begin
+      [[[], nil], [["other.test"], "http://env-proxy:8080"]].each do |no_proxy, expected|
+        server, calls = H.recording_server
+        h = harness([fspec("proxy", "fromEnv" => true, "url" => "", "noProxy" => no_proxy)],
+          server: server, base: "http://api.test")
+        h.op
+        got = calls[0]["fetchdef"]["proxy"]
+        assert expected == got, "noProxy #{no_proxy.inspect}: #{got.inspect}"
+      end
+    ensure
+      prev.each { |k, v| ENV[k] = v }
+    end
+  end
+
   def test_proxy_inactive_or_without_url_is_a_no_op
     skip_unless_feature("proxy")
     server, calls = H.recording_server
@@ -1497,6 +1516,11 @@ class FeatureTest < Minitest::Test
     h2 = harness([fspec("proxy")], server: server2)
     h2.op
     assert_nil calls2[0]["fetchdef"]["proxy"]
+
+    server3, calls3 = H.recording_server
+    h3 = harness([fspec("proxy", "url" => "", "noProxy" => [])], server: server3)
+    h3.op
+    assert_nil calls3[0]["fetchdef"]["proxy"]
   end
 
 

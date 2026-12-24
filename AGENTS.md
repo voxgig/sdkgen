@@ -527,9 +527,16 @@ Rules:
   test-model` in a scaffolded project) and copy back only the changed
   sections — create-sdkgen's `test/corpus.test.ts` fails on drift between the
   two.
-- **The corpus has two families.** `primary/` pins the utility functions;
-  `feature/` pins FEATURE behaviour, driven through a real generated SDK by
-  each target's `test/feature/Corpus.test.*`. Feature cases use the ARRAY form
+- **The corpus has three families.** `primary/` pins the utility functions;
+  `feature/` pins FEATURE behaviour, and `option/` what a client does with its
+  own options (one named by its id, a required one, one moved or retired),
+  both driven through a real generated SDK by each target's
+  `test/feature/Corpus.test.*`. An option case names the option a project
+  moved, retired or requires by a token (`#WAS` and `#NOW`, `#RETIRED`,
+  `#REQUIRED`) the runner reads from the generated option table. A case that
+  needs what this SDK lacks (an operation, a feature, an option) skips, by
+  name, and a section left with none to run is inert, by name; neither fails.
+  Feature cases use the ARRAY form
   of `options.feature` (position is add-order, and add-order is nesting order),
   and the tokens `#OP1`/`#OP2` for two operations the runner discovers from
   the client — no case may name an entity. Where the feature's generated
@@ -648,7 +655,8 @@ ones. 4.63.0 made the refusal opt-in: a project sets
 empty and the constructor requires no credential. An SDK that opts in
 refuses exactly as #579 built it, with `auth_required`, and `auth.active:
 false`, test mode and an active `secrets` or `station` feature are still
-exempt.
+exempt. A text that promises the refusal reads `main.kit.fact.auth.refuses`,
+which is false where the model switches `secrets` on by default.
 
 Three things follow. Each is checked BEFORE a change is proposed.
 
@@ -697,11 +705,11 @@ not about what reached the server. The names are
 `main.kit.fact.auth.needs` (each scheme's `fact.needs`), carried as `needs`
 in the generated config. No mark reads as before. The auth step leaves none
 for a signing scheme, since `hmac` writes the signature on each attempt,
-after the auth step, so that step places nothing and decides nothing; the
-README leaves its paragraph on the message out where the primary scheme
-signs, and where the project requires its credential it promises only the
-auth-off ending, since construction refuses a client with an option unset
-unless it is in test mode or its `secrets` or `station` feature is active. It leaves none for an API with no scheme, and for an older corpus. It leaves none where the client's
+after the auth step, so that step places nothing and decides nothing; it
+marks a client with auth switched off before it reads the scheme. So the
+README promises only the auth-off ending where the primary scheme signs, and
+where the project requires its credential, since construction then refuses a
+client with an option unset unless it is in test mode or its `secrets` or `station` feature is active. It leaves none for an API with no scheme, and for an older corpus. It leaves none where the client's
 `secrets` or `station` feature is active, by the predicate the constructor's
 `auth_required` exemption uses, one function per target, so "active" has one
 meaning: each feature's `active` option where the option table puts it, the
@@ -747,7 +755,7 @@ shipped in 4.61.0), and the pull request says so in its first lines.
 | Change the base model schema | `ts/model/sdkgen.aontu` (authoritative) | `make check-model build test` |
 | Add a **fact** generated text or code depends on | a rule in `ts/model/fact.aontu` | components read it with `fact(node, name)`; see [Facts are computed once](#facts-are-computed-once-in-the-model-templates-only-read-them) |
 | Add or retype an **SDK client option** | its record under `main: kit: option` in `ts/model/sdkgen.aontu`: `type` and/or `default`, `desc`, `group`, and `path` where a caller sets it somewhere other than its id | one place, not twenty: the fact pass assembles the spec from the records (the `optspec` fact, read by `optionSpec`) and the generated `Schema` module carries it into every SDK target. No `make_options` template holds a spec of its own any more — if you find one, it is a regression. The record's `desc` is its one line of meaning, and `when.required.desc` the line a project that requires its credential prints instead: every REFERENCE's Client options table derives its rows from the records, so a new option gets a row with no other change. `main: kit: optspec` and `main: kit: optdoc` are refused from 5.0.0, the error naming the record to write for each entry; see [reference/model](./docs/reference/model.md#mainkitoptionid) for the fields and what the fact pass refuses |
-| Add or retype a **feature option** | that feature's `config.options` (with a default) or `config.optspec` (a type, for a callback or an option whose default understates it), plus its canonical `name` and `desc` in the feature's `option` block | the option spec, the README table and the REFERENCE table all derive from these two — see `ts/src/helpers/optspec.ts` and `ts/src/cmp/FeatureDocs.ts`; the fact pass derives the option's record, `feature.<name>.<canonical>`, from all three (`ts/src/helpers/option.ts`) |
+| Add or retype a **feature option** | that feature's `config.options` (with a default) or `config.optspec` (a type, for a callback or an option whose default understates it), plus its canonical `name` and `desc` in the feature's `option` block | the fact pass derives the option's record, `feature.<name>.<canonical>`, from all three (`ts/src/helpers/option.ts`); the option spec, the README table and the REFERENCE table read the records — see `ts/src/helpers/optspec.ts` and `ts/src/cmp/FeatureDocs.ts` — so a table names an option as a caller sets it, never as the feature's source reads it |
 | Add/remove a bundled target or feature | the trees above **and** `ts/project/sdkgen-package.json` | a guard test fails if the manifest and the directories disagree |
 | Change what an `add` writes | `ts/src/action/…` **and** `ts/src/action/doctor.ts` | a file add writes that doctor does not compare is a file the next add silently reverts; `remove` (`action/remove.ts`) plans from the same trees and refuses on doctor's findings, so it follows for free; the add must also pass its jostraca result to `recordCopies` (`action/copies.ts`), or doctor cannot tell its files outdated from edited |
 | Emit something new from a feature or a pipeline step (a log line, a sink record, a buffer entry, an error field) | pass it through `ctx.utility.clean(ctx, value)` first, in every language | the generated `test/clean.test.<ext>` canary sweep fails on the first raw credential, and `ts/test/cleancoverage.test.ts` scans each target's error, done, log and debug files for the call — see [explanation/secret-redaction](./docs/explanation/secret-redaction.md) and ADR-003 |
@@ -948,8 +956,8 @@ too. `test/lanes.test.ts` guards all of this and the workflows' wiring.
 The text guard regenerates the documentation, with a docs-only Root that
 follows the plan facts, under every single-switch variation of the model:
 each target, feature, entity and operation removed, the empty and lone state
-of each kind, each auth and server shape, each document phase off, a target
-at the root and one out of tree. The variations come from the compiled
+of each kind, the features on by default, each auth and server shape, each
+document phase off, a target at the root and one out of tree. The variations come from the compiled
 fixture; none is listed by hand, and the fixture's entity names are opaque
 tokens so a mention scan cannot mistake `console` or `record` for prose. It
 reports:
@@ -963,7 +971,8 @@ reports:
   and survives verbatim in a sibling's.
 - `marker`: a `$$path$$` that never fired, outside a code span.
 - `starts-off`: a sentence saying features start off ("inactive until",
-  "off by default", "opt-in") that covers a feature whose `fact.on` is true.
+  "off by default", "opt-in"), or telling the reader to switch one on ("to
+  enable"), that covers a feature whose `fact.on` is true.
   A sentence covers the features it names; with "other" or "rest", every
   feature but those its paragraph names as on; else those its heading names;
   else every feature the document's target carries.
@@ -1009,10 +1018,11 @@ emitted broken source reached the fleet unchallenged.
   emissions.
 - **Does NOT cover:** whether the generated source COMPILES. That still needs
   a real toolchain, i.e. the fleet regeneration lane.
-- Entity NAMES and ordering in the fixture are load-bearing: several
-  `ReadmeTopQuick_<lang>` components render only the first active entity by
-  key, so the singleton is named to sort first. Guards in the suite fail
-  loudly if that stops holding.
+- Entity NAMES and ordering in the fixture are load-bearing: each
+  `ReadmeQuick_<lang>` renders the first active entity by key, so the
+  singleton is named to sort first. Guards in the suite fail loudly if that
+  stops holding. A `ReadmeTopQuick_<lang>` renders the entity the
+  `quick.top.entity` fact names, the first with a list where one has one.
 - Known-benign placeholder mentions are PINNED in `PLACEHOLDER_PINNED`, not
   ignored — a new leak still fails.
 - The CONSUMER targets are out of the two broad loops (standalone they throw,
@@ -1320,7 +1330,9 @@ emitted broken source reached the fleet unchallenged.
   mock (`SDK.test()` seeds nothing), and the entity table shows the entity's
   own route — never a custom action folded into `create`. Custom actions are
   reachable only through `$action`, so `ReadmeRef` documents them; an
-  undocumented action is an endpoint no reader can call.
+  undocumented action is an endpoint no reader can call. A file example reads
+  what its README test seeds under the values the example passes (`fileSeed`),
+  so one that ends in a `404` fails that test.
 - **A documented example in c, cpp, rust, zig, ocaml, csharp, scala, swift
   or clojure must COMPILE.** Their ops return entity handles, so an example
   that treats the result as a record is a type error; a page that never
@@ -1329,7 +1341,8 @@ emitted broken source reached the fleet unchallenged.
   README suites only check structure. `generatedcompile.test.ts` compiles
   every block in those languages from the README, REFERENCE and root README
   against a generated SDK, under models that each lead with a different
-  entity, since a quick start shows the first. A section's numbered steps
+  entity, since a tutorial shows the first and the root README's quick start
+  the one the `quick.top.entity` fact names. A section's numbered steps
   compile as one program, and a block that calls a method the SDK lacks must
   fail each lane naming the method, so a lane that compiled nothing cannot
   pass. The lanes run where the toolchain is: csharp's on the push runners,

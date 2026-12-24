@@ -946,9 +946,10 @@ Example (`ts/project/.sdk/model/feature/log.aontu`):
 
 ```jsonic
 main: kit: feature: log: {
-  title: "Structured request and response logging"
+  title: "Logging"
+  description: "Structured request and response logging"
   active: true
-  config: options: active: true
+  config: options: active: *false | boolean
   hook: {
     PreRequest:  active: true
     PreResponse: active: true
@@ -956,6 +957,9 @@ main: kit: feature: log: {
   }
 }
 ```
+
+The two `active` keys differ. The first puts the feature in the generated SDK,
+and `config: options: active` says whether a client starts with it on.
 
 ### The `station` feature's options
 
@@ -1157,6 +1161,13 @@ A project changes such a record by its id, as it would a client option's:
 main: kit: option: 'feature.retry.jitter': active: false
 ```
 
+Its `default` is the exception, because the client starts from the feature's
+`config.options`. Set the default there:
+
+```aontu
+main: kit: feature: retry: config: options: retries: 5
+```
+
 A feature receives its options keyed as its source reads them, wherever a
 caller or the project sets them. The features section of each document
 reads the feature's model.
@@ -1347,17 +1358,19 @@ its `secret`.
 
 ## `main.kit.quickdoc`
 
-What a README's quick start says of the credential where the calls it makes
-do not need one, or where the definition does not say whether they do. Each
-entry is one sentence, and `{credential}` in it names the client's options,
-or the environment variables a consumer reads them from.
+What a README's quick start says of the credential: where the calls it makes
+do not need one, where the definition does not say whether they do, and,
+before its steps, where the project requires one. Each entry is one sentence,
+and `{credential}` in it names the client's options, or the environment
+variables they are read from.
 
 | Field | Type | Default | Said where |
 | --- | --- | --- | --- |
 | `optional` | string | `The calls shown here need no credential, though the API also accepts one, as {credential}.` | The quick start makes the client without the key, and at least one of its calls takes the credential as optional. |
 | `unspecified` | string | `The API takes a credential, but its definition does not record which calls need it, so the example sets {credential}; without it, the client sends none.` | The quick start sets the key, and none of its calls needs it, but nothing records whether at least one does: neither the definition nor the guide. The scheme may be the definition's or the guide's. |
+| `required` | string | ``Set {credential} first: making a client without its credential fails with the code `auth_required`.`` | Before the steps, where the project sets [`main.kit.config.auth.required`](#mainkitconfig-from-apidef) and the client takes the credential as options. It names the variables the example reads. |
 
-A project writes its own sentence for either in its own model.
+A project writes its own sentence for any of them in its own model.
 `ts/test/quickstart.test.ts` pins that.
 
 ### What a quick start shows of the credential
@@ -1367,7 +1380,7 @@ key and which sentence follows it, for each of four sets of calls:
 
 | Scope | The calls | Read by |
 | --- | --- | --- |
-| `top` | The root README's quick starts: the first active entity's `list`, `load` and primary operation, and the `load` of an entity nested in another. | `ReadmeTop` and every `ReadmeTopQuick_<t>` |
+| `top` | The root README's quick starts: the `list`, `load` and primary operation of the entity the fact's `entity` names, and the `load` of an entity nested in another. | `ReadmeTop` and every `ReadmeTopQuick_<t>` |
 | `readme` | A target README's tutorial: every operation of the first active entity, and the nested `load`. | `ReadmeQuick` and every `ReadmeQuick_<t>` |
 | `surface` | Every operation of every active entity, since a consumer sets its credential once for all of them. | The `go-cli` and `go-mcp` `Main` |
 | `data` | The `list` of the first active entity that has one, which the `py-data` notebook and README load their first table with. Where no active entity has a `list`, every operation of every active entity, as `surface`: the notebook then shows no call, and its credentials step serves whatever the reader calls next. | The `py-data` `Main`: the notebook's credentials step and the README's Credentials section |
@@ -1387,6 +1400,15 @@ speaks of the calls shown.
 | `key` | boolean | Whether the quick start sets the key, and the secret where the scheme sends one. |
 | `note` | string | `optional`, `unspecified` or `''`: the `main.kit.quickdoc` sentence that follows the example. |
 | `text` | map | That sentence, naming the options in `text.option` and the consumer's variables in `text.env`, each in the escaped forms every document text has; empty forms where `note` is `''`. |
+| `before` | map | The `main.kit.quickdoc.required` sentence, which goes before the steps, in the escaped forms every document text has; empty where construction refuses no client for want of a credential, as where the `secrets` feature is on by default. The consumers word their own. |
+| `entity` | string | In `top` alone: the key, in `main.kit.entity`, of the entity the root README's examples call, or `''` where the model has no active entity. |
+
+`top.entity` is the first active entity with a `list`. Where none has one, it
+is the first with a `load` that needs no parent's id, and then the first with
+any `load`. Where no entity reads, it is the first with a `create`, and then
+the first with any operation, so a quick start always shows a call where the
+API has one. `ts/test/quickentity.test.ts` pins that order, and that every
+SDK target's quick start makes the call.
 
 `key` is false where the SDK carries no credential code (`fact.auth.apikey`
 is false). It is true, with no sentence, where the client does not take the
@@ -1405,7 +1427,9 @@ without a sentence, as before. `ts/test/authshape.test.ts` pins each case
 over four public API definitions, in a default project, one that sets
 `required`, and one whose model records no `cr`, and
 `ts/test/quickstart.test.ts` pins a scheme with a secret and calls that
-differ between the scopes.
+differ between the scopes. Both check where the `before` sentence goes: after
+the root README's two quick start headings, and at the end of the paragraph
+that opens each tutorial.
 
 ## `main.kit.info` (from apidef)
 

@@ -49,7 +49,7 @@ const client = ${model.const.Name}SDK.test()
         .filter((it: any) => it.name !== idF && it.name !== 'id')
       const required = items.filter((it: any) => !it.optional)
       const chosen = required.length ? required : items.slice(0, 3)
-      arg = `{ ${chosen.map((it: any) =>
+      arg = 0 === chosen.length ? '{}' : `{ ${chosen.map((it: any) =>
         `${jsKey(it.name)}: ${exampleValue(exampleEntity, primaryOpDef, it.name, 'example_' + it.name)}`).join(', ')} }`
     }
     const one = exampleVarName(eName.toLowerCase(), LANG)

@@ -63,6 +63,7 @@ const LANG: Language = {
       ARRAY: 'List<Any?>?',
       OBJECT: 'Map<String, Any?>?',
       ANY: 'Any?',
+      BINARY: 'ByteArray?',
     },
     any: 'Any?',
   },

@@ -618,7 +618,7 @@ public class FeatureCorpusTest {
     assertEquals(expect.size(), sent.size(), label + ": requests sent: " + String.join(" | ", sent));
     for (int i = 0; i < expect.size(); i++) {
       Map<String, Object> want = (Map<String, Object>) expect.get(i);
-      String rest = sent.get(i).replaceFirst("(?i)^[a-z][a-z0-9+.-]*://[^/?#]*", "");
+      String rest = sent.get(i).replaceFirst("(?i)^(?:[a-z][a-z0-9+.-]*:)?//[^/?#]*", "");
       int mark = rest.indexOf('?');
       String path = mark < 0 ? rest : rest.substring(0, mark);
       String rawquery = mark < 0 ? "" : rest.substring(mark + 1);
@@ -918,6 +918,55 @@ public class FeatureCorpusTest {
       }
     }
     return null;
+  }
+
+  /**
+   * The first option a case sets that the model switched off: one retired, or a
+   * feature's own, which validation refuses. The case is skipped too. It may name
+   * the option by the key the feature's source reads.
+   */
+  private static String missingOption(Object kaseRaw) {
+    Map<String, Object> kase = kaseRaw instanceof Map ? (Map<String, Object>) kaseRaw : Map.of();
+    Object feature = kase.get("feature");
+    TreeSet<String> given = new TreeSet<>();
+    givenOptions(kase.get("options"), "", given);
+    givenOptions(feature, "feature.", given);
+    for (Object item : feature instanceof List ? (List<Object>) feature : List.of()) {
+      givenOptions(item, "feature." + ((Map<String, Object>) item).get("name") + ".", given);
+    }
+    for (Map.Entry<String, OptionEntry> e : new TreeMap<>(Option.OPTION).entrySet()) {
+      OptionEntry entry = e.getValue();
+      boolean off = null != entry.retired() || (null != entry.feature() && !entry.active());
+      String key = "feature." + entry.feature() + "." + entry.key();
+      if (off && (given.contains(e.getKey()) || given.contains(entry.path()) || given.contains(key))) {
+        return e.getKey();
+      }
+    }
+    return null;
+  }
+
+  private static void givenOptions(Object node, String prefix, TreeSet<String> given) {
+    if (node instanceof Map) {
+      for (Map.Entry<String, Object> e : ((Map<String, Object>) node).entrySet()) {
+        given.add(prefix + e.getKey());
+        givenOptions(e.getValue(), prefix + e.getKey() + ".", given);
+      }
+    }
+  }
+
+  // Every case of a section was skipped, each for the reason printed: this SDK
+  // lacks what they need, which is no failure of it.
+  private static void inert(String section) {
+    System.err.println(section + ": inert (this SDK can drive none of its cases)");
+  }
+
+  private static boolean lacksOption(Object rawCase, String rawName) {
+    String option = missingOption(rawCase);
+    if (null != option) {
+      System.err.println(String.format(
+          "skip \"%s\": needs the %s option, which this SDK does not have", rawName, option));
+    }
+    return null != option;
   }
 
   /** A binary slot the corpus can drive, and the path parameters its read needs. */
@@ -1266,6 +1315,9 @@ public class FeatureCorpusTest {
     tokens.put("#MEDIA", ref.media);
     int ran = 0;
     for (Object rawCase : cases) {
+      if (lacksOption(rawCase, String.valueOf(((Map<String, Object>) rawCase).get("name")))) {
+        continue;
+      }
       Map<String, Object> kase =
           (Map<String, Object>) resolve(translated((Map<String, Object>) rawCase), tokens);
       String label = String.valueOf(kase.get("name"));
@@ -1282,11 +1334,12 @@ public class FeatureCorpusTest {
         failed.add(msg.startsWith(label) ? msg : label + ": " + msg);
       }
     }
+    if (0 == ran) {
+      inert("feature.binary");
+      return;
+    }
     System.err.println(String.format("feature.binary: ran %d of %d case(s) against slot %s",
         ran, cases.size(), RunnerSupport.jsonStr(ref.slot)));
-    if (0 == ran) {
-      failed.add("every feature.binary case was skipped");
-    }
   }
 
   @Test
@@ -1299,8 +1352,8 @@ public class FeatureCorpusTest {
     // The strict check belongs where the corpus is CONTROLLED: sdkgen's own
     // end-to-end lane supplies one and requires the cases to actually run.
     assumeTrue(null != corpus().get("feature"),
-        "this project's test.json has no `feature` section - recompile the "
-            + "corpus (create-sdkgen .sdk/test/feature/) to run these cases");
+        "this project's test.json has no `feature` section - re-scaffold the "
+            + "project with the current create-sdkgen to add it");
     assertNotNull(corpus().get("feature"));
   }
 
@@ -1321,8 +1374,8 @@ public class FeatureCorpusTest {
     // and a test that passes having checked nothing is the false green the
     // corpus exists to prevent.
     assumeTrue(!features.isEmpty(),
-        "this project's test.json has no `feature` section - recompile the "
-            + "corpus (create-sdkgen .sdk/test/feature/) to run these cases");
+        "this project's test.json has no `feature` section - re-scaffold the "
+            + "project with the current create-sdkgen to add it");
 
     List<String> failed = new ArrayList<>();
     Map<String, Boolean> have = new LinkedHashMap<>();
@@ -1448,6 +1501,9 @@ public class FeatureCorpusTest {
               rawName, missing));
           continue;
         }
+        if (lacksOption(rawCase, rawName)) {
+          continue;
+        }
 
         Map<String, String> tokens = new LinkedHashMap<>();
         for (int i = 0; i < need; i++) {
@@ -1508,6 +1564,8 @@ public class FeatureCorpusTest {
               name, String.join(", ", absent)));
           continue;
         }
+        inert("feature." + name);
+        continue;
       }
 
       // Say how many ran. A partial run is legitimate (an SDK with one
@@ -1516,9 +1574,6 @@ public class FeatureCorpusTest {
       System.err.println(String.format(
           "feature.%s: ran %d of %d case(s) against %d operation(s)",
           name, ran, cases.size(), ops.size()));
-      if (0 == ran) {
-        failed.add("every feature." + name + " case was skipped");
-      }
     }
 
     if (!failed.isEmpty()) {
@@ -1565,7 +1620,8 @@ public class FeatureCorpusTest {
   @Test
   public void corpusCarriesAnOptionSection() {
     assumeTrue(null != corpus().get("option"),
-        "this project's test.json has no `option` section - recompile the corpus to run its cases");
+        "this project's test.json has no `option` section - re-scaffold the "
+            + "project with the current create-sdkgen to add it");
     assertNotNull(corpus().get("option"));
   }
 
@@ -1576,7 +1632,8 @@ public class FeatureCorpusTest {
     Map<String, Object> sections =
         (Map<String, Object>) corpus().getOrDefault("option", Map.of());
     assumeTrue(!sections.isEmpty(),
-        "this project's test.json has no `option` section - recompile the corpus to run its cases");
+        "this project's test.json has no `option` section - re-scaffold the "
+            + "project with the current create-sdkgen to add it");
 
     List<Op> ops = usableOps(2);
     Map<String, Op> byKey = new LinkedHashMap<>();
@@ -1626,6 +1683,9 @@ public class FeatureCorpusTest {
               rawName, missing));
           continue;
         }
+        if (lacksOption(rawCase, rawName)) {
+          continue;
+        }
 
         Map<String, String> tokens = new LinkedHashMap<>(options);
         for (int i = 0; i < need; i++) {
@@ -1649,10 +1709,11 @@ public class FeatureCorpusTest {
             name, String.join(", ", new TreeSet<>(lacking))));
         continue;
       }
-      System.err.println(String.format("option.%s: ran %d of %d case(s)", name, ran, cases.size()));
       if (0 == ran) {
-        failed.add("every option." + name + " case was skipped");
+        inert("option." + name);
+        continue;
       }
+      System.err.println(String.format("option.%s: ran %d of %d case(s)", name, ran, cases.size()));
     }
 
     if (!failed.isEmpty()) {

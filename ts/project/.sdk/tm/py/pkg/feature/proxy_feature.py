@@ -81,7 +81,7 @@ class ProjectNameProxyFeature(ProjectNameBaseFeature):
         utility.fetcher = proxy_fetcher
 
     def _route(self, url, fetchdef):
-        if self.url is None or self._bypass(url):
+        if not self.url or self._bypass(url):
             return fetchdef
 
         out = dict(fetchdef) if isinstance(fetchdef, dict) else {}

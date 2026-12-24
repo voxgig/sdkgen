@@ -206,6 +206,13 @@ function entityItemsPhrase(name: string): string {
 }
 
 
+// What an example's call does, as the comment over it says.
+function entityOpPhrase(op: string, name: string): string {
+  return op.charAt(0).toUpperCase() + op.slice(1) +
+    ('create' === op ? ' a new ' : ' a specific ') + name
+}
+
+
 // The variable holding a list result, from the variable for one of its items.
 function entityListVar(name: string, language: Language): string {
   const base = trimCharEnd(String(name), '_')
@@ -235,6 +242,7 @@ export {
   exampleVarName,
   fileExampleVarName,
   entityItemsPhrase,
+  entityOpPhrase,
   entityListVar,
   entityCacheField,
   entityNames,

@@ -549,6 +549,20 @@ describe('makeUrl', () => {
       deepStrictEqual(direct('lobby_group/', { suffix: '.json' }), 'https://api.test/lobby_group/.json')
     })
 
+    // With no origin in the base, a path that starts with // names a host.
+    test(lang + ': a followed link is sent as written, and names no host', () => {
+      const followed = (base: string, path: string) => makeUrl({
+        ...uctx('/items/', { base, path, followed: true, query: { page: 2 } }),
+        utility: { struct: { ...urlStruct, join: realJoin } },
+      })
+      deepStrictEqual(followed('https://api.test', '/v1//items'), 'https://api.test/v1//items?page=2')
+      deepStrictEqual(followed('https://api.test', '//other.test/items'),
+        'https://api.test//other.test/items?page=2')
+      deepStrictEqual(followed('', '//other.test/items'), '/other.test/items?page=2')
+      deepStrictEqual(followed('', '///other.test/items'), '/other.test/items?page=2')
+      deepStrictEqual(followed('', '/v1//items'), '/v1//items?page=2')
+    })
+
     // A URL resolver removes a dot segment, and `..` the segment before it too.
     test(lang + ': a path parameter that is a dot segment is refused', () => {
       for (const id of ['.', '..']) {
@@ -655,7 +669,7 @@ describe('makeUrl', () => {
     const missing: string[] = []
     for (const [lang, [rel, def]] of Object.entries(TEMPLATES)) {
       const src = readFileSync(Path.join(TM, rel), 'utf8')
-      const body = src.slice(src.indexOf(def), src.indexOf(def) + 3500)
+      const body = src.slice(src.indexOf(def), src.indexOf(def) + 4500)
       const from = body.indexOf('left in the route')
       const guard = -1 === from ? '' : body.slice(from, body.indexOf('url_param_missing', from))
       if (!/base/i.test(guard) || !TRIM.test(guard)) {
@@ -672,7 +686,7 @@ describe('makeUrl', () => {
       const src = readFileSync(Path.join(TM, rel), 'utf8')
       const at = src.indexOf(def)
       ok(-1 !== at, lang + ': no makeUrl definition in ' + rel)
-      const body = src.slice(at, at + 4000)
+      const body = src.slice(at, at + 4500)
       if (!/query/i.test(body) || !/["']\?["']/.test(body)) {
         missing.push(lang)
       }

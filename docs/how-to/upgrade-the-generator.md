@@ -306,8 +306,8 @@ A generated feature corpus runner that skipped every case of a section,
 because each composes a feature the SDK does not generate, failed the
 section. It now prints `feature.<name>: inert (every case needs a feature
 this SDK does not generate: <features>)` and skips it, so an SDK generated
-with `timeout` and without `netsim` passes its own suite. Running no case
-for any other reason still fails.
+with `timeout` and without `netsim` passes its own suite. Until 5.1.0,
+running no case for any other reason still failed.
 A section for a feature the SDK does not generate at all prints
 `feature.<name>: inert (this SDK does not generate the feature)` instead,
 and skips the same way.
@@ -859,9 +859,9 @@ step put none on the request. These keep the message they had:
 
 A scheme that signs gets no ending: the `hmac` feature writes the signature
 on each attempt, after the auth step, so that step places nothing and
-decides nothing. The README leaves its paragraph on the message out where
-the API's primary scheme signs, and, where a scheme the caller may choose
-signs, says that a request under it gets neither ending.
+decides nothing. Until 5.1.0 the README left its paragraph on the message
+out where the API's primary scheme signs. Where a scheme the caller may
+choose signs, it says that a request under it gets neither ending.
 
 The `secrets` feature places its credential after the auth step, at the
 transport in most targets, so where the feature is active the auth step
@@ -910,10 +910,11 @@ the tool's error text with `<NAME>_APIKEY is not set.` on a line of its
 own. Where a scheme takes two, the line names each that is unset. With the
 variables set, on any other status, and for an API whose scheme takes no
 option from the caller, neither adds anything. For an API whose primary
-scheme signs each request, neither adds anything. Where the project
-requires its credential, a client with a variable unset is refused before
-any request, and the line follows that refusal: the CLI prints it after
-the SDK's error, and the MCP server logs it after the error and exits. A
+scheme signs each request, neither adds anything after a `401` or `403`.
+Where the project requires its credential, a client with a variable unset
+is refused before any request, and the line follows that refusal: the CLI
+prints it after the SDK's error, and the MCP server logs it after the
+error and exits. Until 5.1.0 neither did where the primary scheme signs. A
 script that reads the error output of the CLI gets the line after the
 error. The `py-data` package's `data()` passes an operation's error on as
 the SDK made it, so it shows the ending with no change of its own. The
@@ -5086,7 +5087,462 @@ before it validates holds its code, the path and the words that follow:
 returns in `go` holds `Code`, `At` and `Text`, where it held `Entry`, `At`
 and `Moved`.
 
-## Upgrade to NEXT
+## Upgrade to 5.1.0
+
+5.1.0 types an operation by what its request takes. Up to 5.0.0 the record
+stood in for the request wherever the generator read no names from its body.
+What a call sends does not change, but for a file in a typed `go` call, which
+used to arrive corrupted. A typed call can need an edit, so compile the code
+that calls the SDK once you have taken [the safe path](#the-safe-path).
+
+The data of an upload holds the parts that the definition names and no field
+of the answer, as
+[Pass an upload its own parts](#pass-an-upload-its-own-parts) describes. A part
+that takes a file has the type of the file's content, as
+[Pass a file as its content](#pass-a-file-as-its-content) describes. A list
+or a load that sends a body takes the members of that body, as
+[Pass a search the body it sends](#pass-a-search-the-body-it-sends) describes.
+
+A header or a cookie that an operation declares is an argument of the typed
+call too, and a required one is required. A `ts` call that leaves one out
+compiles only with a control argument beside it: read
+[Pass a header or a cookie as an argument](#pass-a-header-or-a-cookie-as-an-argument).
+A `ts` call that selects an action no longer passes what the plain call
+requires, as
+[Call an action by what its own route takes](#call-an-action-by-what-its-own-route-takes)
+describes.
+
+Three things change in a running client. The `paging` feature asks
+for a followed link's path as the server wrote it, and a link can no longer
+name another host, as
+[Expect a followed link's path as the server wrote it](#expect-a-followed-links-path-as-the-server-wrote-it)
+describes. The `proxy` feature finds the proxy the environment names, as
+[Read the proxy from the environment in every target](#read-the-proxy-from-the-environment-in-every-target)
+describes. A list option set to an empty list names nothing, as
+[Expect an empty `methods` or `ops` list to name none](#expect-an-empty-methods-or-ops-list-to-name-none)
+describes.
+
+Your model can now replace any default of a bundled feature: read
+[Change a feature's defaults in your own model](#change-a-features-defaults-in-your-own-model)
+if it sets one already. The other parts cover the README, the REFERENCE, the
+tests that generation writes, the `logger` option in `zig`, and what `go-cli`
+and `go-mcp` print. None of them asks for a change to the code that calls the
+SDK.
+
+### Pass an upload its own parts
+
+A create whose body is a form or a multipart one took every field of its
+entity as its data. Where such a create answers with a shape of its own, the
+fields of the answer were arguments of the upload. The types required them,
+and the examples of every README and REFERENCE passed them:
+
+```ts
+const item = await client.Item().create({
+  box_id: 'example_box_id',
+  count: 1,
+  files: [],
+  items: [],
+  queued: [],
+})
+```
+
+The data now holds the parts that the definition names, beside the path and
+query parameters:
+
+```ts
+const item = await client.Item().create({
+  box_id: 'example_box_id',
+  files: [],
+})
+```
+
+The examples change in every target, and the types in each target that
+generates them. An update or a patch that sends a form follows the same rule.
+[The typed-models reference](../reference/typed-models.md) says when a part is
+required.
+
+Two calls that compiled before do not compile now:
+
+- A call that passes a field of the answer. The request carried the field as a
+  part that the definition does not have, so take it out of the call.
+- A call that passes a part by the model's name where the definition's is not
+  an identifier, such as `expand` for `expand[]`. The request carried the
+  model's name, so the server never saw the part it declares. Pass
+  `'expand[]'`.
+
+Code that builds the request type itself, as in `java` or `rust`, gives it the
+parts and nothing else.
+
+A body that the definition names no parts of, such as raw bytes, leaves the
+type nothing to hold, and so does a create that takes no body. Their types keep
+the fields of the record, each of them optional, and their examples pass none.
+
+The `validate` feature reads the same names. With it on, an upload that left
+out a required field of the answer was refused, and is now sent. With
+`strict: true`, it admits the parts that the definition names, and refuses a
+field of the answer.
+
+### Pass a file as its content
+
+A part that takes one file had the type of the record's field, which is a
+string. In `go` a typed call wrote that string through JSON, which replaces
+each byte that is not UTF-8, so an image reached the server corrupted and no
+error said so. Bytes in a list of files arrived as base64 text, and a source
+there arrived as a description of itself. A typed call now sends each file as it
+is, and the part has the type of the file's content:
+
+```go
+photos := client.Photo(nil).(*entity.PhotoEntity)
+photo, err := photos.CreateTyped(entity.PhotoCreateData{Title: "a", File: data}, nil)
+```
+
+What to change depends on the target:
+
+- In `go` the part is a `[]byte`, required or not, and a `string` does not
+  compile there any more. Pass `[]byte(text)` where the file is a text. A file
+  that needs a name or a media type goes through the untyped call, with a
+  source.
+- In `java`, `kotlin`, `scala`, `csharp`, `swift` and `rust`, code that builds
+  the request type gives the part the language's bytes. In `c` it gives a
+  `BinarySource`, which `binary_bytes` makes.
+- In `ts`, `js`, `py`, `lua` and `elixir` the part takes bytes or a source as
+  well as a string, so a call needs no change. Code that reads the member back
+  as a string narrows it first.
+
+The request type of every target now names the content of a raw body too, where
+only that of `ts` did. It is the optional `$body`, after every other member. In
+`go` it is the field `Body`. Code that builds such a type in `java` or `rust`
+passes one more value. In `kotlin`, `scala`, `csharp`, `cpp` and `php`, where
+`$body` is not an identifier, the type names it in a comment.
+
+The type of the record does not change, and neither does a file that a JSON
+body carries as text. [File content](../reference/typed-models.md#file-content)
+lists the type in each target.
+
+### Pass a search the body it sends
+
+A list, a load or a remove can send a body, as a search that a project routes
+to `POST` does. The call sent each member that the body declares, and the typed
+request had none of them, so a typed call needed a cast. The typed request now
+has them, in every target that generates one:
+
+```ts
+await client.Trace().list({ project_id, match: { kind: 'none' }, limit: 20 })
+```
+
+Each of them is optional, because the model names what the body holds and not
+what it requires. In a list each is of any type, since the record's field of
+that name is typed by the answer, which can differ from the request. In a load
+or a remove it takes the type of the record's field, where there is one.
+
+A `ts` call that compiled before still compiles. With `strict: true`, the
+`validate` feature admits these members, which it refused before.
+
+### Pass a header or a cookie as an argument
+
+A call could already pass a header or a cookie parameter of its operation, by
+its snake-cased name: `idempotency_key` for `Idempotency-Key`. The call sent
+it, but the typed request did not have it and no document named it. The typed
+request of every target now has it, and requires it where the definition does.
+The REFERENCE lists each one under the entity's "Headers and cookies", with
+the name it goes out as, and an example passes each one its operation requires:
+
+```ts
+await client.Thing().create({ name: 'a', idempotency_key: key })
+```
+
+A header that carries the client's own credential is no argument, because the
+client sends it. One that the model's `main: kit: config: headers` gives to
+every request is an optional one.
+
+In `ts`, a call without a header that its operation requires still compiles
+where it passes a control argument, so a call that gives the header there needs
+no change:
+
+```ts
+await client.Thing().create({ name: 'a' }, { headers: { 'Idempotency-Key': key } })
+```
+
+A call that leaves the header to the client's `headers` option, and passes no
+control argument, does not compile any more. Do one of these:
+
+- Pass the header as the argument, where each call has a value of its own.
+- Pass `{}` as the control argument, which leaves the header to the client.
+- Set the header in the project's `main: kit: config: headers`, where every
+  client sends the same value, which makes the argument optional.
+
+An action that requires a header takes it as the argument alone. The SDK
+refuses the call of an action that lacks an argument its route requires, and it
+does not look for the header elsewhere.
+
+A file is read and written through a handle, such as
+`entity.binary().bytes()`, and a handle takes none of these arguments. Give
+the header in the control object, which each method of a handle takes as its
+last argument, or in the client's `headers` option, as before.
+
+With `strict: true`, the `validate` feature admits these arguments, which it
+refused before.
+
+### Give a request type its new members
+
+In `java`, `kotlin`, `scala` and `rust`, code that builds a request type gives
+every member a value. A type that gains a search's body or a header needs one
+more value for each, which is `null` or `None` for an optional member. The new
+members come last, so a value passed by position keeps its place. In `go`,
+`csharp`, `c` and `cpp`, code that names the members it sets compiles as
+before.
+
+A search can also change the type of a member it had. Where the type held the
+fields of the record, one that the body names too is now of any type: `*any` in
+`go`, `Option<Value>` in `rust`. Code that builds the type passes it that way.
+
+In `py`, a type checker asks the data of a call for each header that its
+operation requires, even where the control argument holds the header. Pass it
+as the argument.
+
+### Call an action by what its own route takes
+
+An operation that has actions beside its plain route had one `ts` type for the
+plain call and for every action. A call that selected an action had to pass
+what the plain call requires, although its own route does not take it. The call
+now passes what the route of its action requires:
+
+```ts
+await client.Job().create({ box_id, $action: 'launch' })
+```
+
+The operation takes either of two types. `JobCreateData` is the type of the
+plain call and does not change, so an action given as a variable, a member of
+your own, and an interface that extends the type compile as before.
+`JobCreateAction` is new, and is a union with one type for each action, which
+holds the parameters, the headers and the body members of that action.
+
+The `validate` feature still checks the call of an action against the plain
+operation. With it on, a call that leaves out what the plain call requires is
+refused before it is sent, as it was.
+
+### Read the root README's example entity from the `quick.top.entity` fact
+
+The root README's quick starts, one per language, used to show the first
+active entity by key. Where that entity had neither a `list` nor a `load`,
+each stopped after the client it had made, and the `ocaml` one did not
+compile. They now show the first entity with a `list`, or failing that the
+first with a `load`. Where no entity reads, they show the first `create` with
+its required members, and then any other operation. Expect a different entity
+in the root README where your first one has no `list`.
+
+The new fact `main.kit.fact.quick.top.entity` names that entity, as
+[the model reference](../reference/model.md#what-a-quick-start-shows-of-the-credential)
+describes. The safe path brings the project's copies of the
+`ReadmeTopQuick_<target>` components up to the ones that read it. If you
+changed one of them, or keep a target of your own, take the entity from the
+fact. The sentence below the example says whether the calls need the
+credential, and it speaks of that entity alone.
+
+### Expect a quick start to say which variables to set first
+
+This affects a project that sets `main.kit.config.auth.required`. Its clients
+refuse to be made without the credential, and the quick starts made one from
+an environment variable without saying so. A C++ reader who had not set it
+saw the program abort, without the reason. The root README's quick starts and
+each target README's tutorial now say it before the steps, with your SDK's own
+variables: ``Set the `ACME_APIKEY` environment variable first: making a client
+without its credential fails with the code `auth_required`.``
+
+The sentence is [`main.kit.quickdoc.required`](../reference/model.md#mainkitquickdoc),
+which you can replace in your own model. In every project, the `ocaml` README
+now passes an unset variable on as the empty string. Its examples used to stop
+at the variable, with `Not_found`, before the client could say what was
+missing.
+
+### Read the auth-off ending in the README where your scheme signs
+
+This affects an SDK whose primary scheme signs each request. A client of it
+with auth switched off has had an ending on the message of a `401` or `403`
+since 4.65.0, and no target README mentioned it:
+`request: 401: Unauthorized: auth is switched off for this client`. The
+"Error handling" section of each target README now gives that ending, and
+says that a signed request gets none. The SDK itself does not change.
+
+### Read how to switch off a feature that is on by default
+
+This affects an SDK whose model switches a feature on by default, with
+`main: kit: feature: <name>: config: options: active: true`. The README told
+the reader to set `feature.<name>.active` to enable that feature, and the
+REFERENCE to set it to true. Both now say that the feature is on by default,
+and how to switch it off. The "Ordering" section of a REFERENCE that covers
+both `cost` and `cache` no longer prints a backslash before their names.
+
+### Read a feature's options by the names a client takes
+
+The option tables of each feature, in a target's README and its REFERENCE,
+listed 31 options in 5.0.0 under the names the feature's source reads, such
+as `retries` for `retry`, `onEntry` for `debug` and `pageParam` for `paging`.
+A client refuses each of those with `option_moved`. The tables now list the
+names a caller sets, here `count`, `sink` and `param.page`, where a dotted
+name is a key inside a block. An option your model moves is listed under its
+new name, with a sentence on where to set it where that is outside the
+feature's entry. One your model retires, or keeps from the target, is left
+out.
+
+A component of your own that calls `featureDocs`, or reads the `option` fact
+beside a feature, finds each option under the same names.
+
+### Expect test mode to find a record by a number
+
+A seed's keys are text, so in test mode a call with a number found no
+record. Where a route types its id as a number, `load({ id: 8 })` answered
+`404` for the record seeded under `8`. In PHP, which holds such a key as a
+number, the text `'8'` found none instead. Every SDK target's mock now also
+compares a number by its text. A test that relied on that `404` needs an id
+that no seed has.
+
+In TypeScript and JavaScript, the mock also wrote a record's key over the
+parameter that ends its route. It now leaves a seed's own value in place
+where the route takes `{id}` as well, as with `filename` in
+`/files/{id}/{filename}`. The other targets already did.
+
+### Expect a file example that ends in a 404 to fail the SDK's tests
+
+The README example tests of `go`, `lua`, `perl`, `php`, `py`, `rb` and `ts`
+run the file examples in the README and the REFERENCE against records they
+seed. They seeded none for a file whose route has no `{id}`, such as
+`GET /boxes/{box_id}/export`. The Go test failed with a `404`, and the other
+six passed without reading the file. Each example now has a record under the
+values it passes, and in all seven a file example that ends in a `404` fails
+the test. If a component of your own writes a file example, let it pass the
+values that the generated example passes.
+
+### Expect `go-cli` and `go-mcp` to name an unset variable where your scheme signs
+
+This affects a project that sets `main.kit.config.auth.required` and whose
+primary scheme signs each request. While a credential variable is unset, its
+`go-cli` and `go-mcp` exit with the SDK's `auth_required` error. They now add
+the line that they add under any other scheme, such as
+`ACME_SECRET is not set`, and the README of each describes it. The error
+itself does not change. A script that reads the error output gets one more
+line.
+
+In a project that requires its credential and has the `secrets` feature on by
+default, a client is made without those variables. Under a scheme that does
+not sign, the README of each said that the client is refused. It now
+describes the line that follows a `401` or `403`, which is what you get.
+
+### Read the proxy from the environment in every target
+
+With `env` on, the `proxy` feature reads `HTTPS_PROXY` or `HTTP_PROXY` where
+its `url` is empty, and `NO_PROXY` where its `bypass` is. Only `go`, `py`,
+`lua` and `elixir` read all three. The other targets took the defaults of
+those two options for a value the caller had set:
+
+| Target | Did not read |
+| --- | --- |
+| `ts`, `js`, `php`, `java`, `kotlin`, `scala`, `csharp`, `swift`, `rust`, `c`, `cpp`, `zig` | `NO_PROXY` |
+| `ocaml` | `HTTPS_PROXY` and `HTTP_PROXY` |
+| `rb`, `perl`, `clojure` | any of the three |
+
+So a client with `env` on now reaches a host that `NO_PROXY` names without the
+proxy, and in `rb`, `perl`, `clojure` and `ocaml` it finds the proxy the
+environment names. An option you set still comes before the environment.
+
+A client whose `proxy` feature is on and names no proxy now leaves each request
+as it is. In `ts`, `js`, `py`, `rb`, `perl`, `elixir`, `ocaml` and `clojure` it
+put an empty proxy on the request and called your `agent` function with an
+empty address.
+
+### Expect a followed link's path as the server wrote it
+
+A `Link` header or a body's next URL can name a path with a double slash in
+it, such as `/v1//items?page=2`. For one of those the `paging` feature asked
+for `/v1/items?page=2`, in every target but `java`, `kotlin` and `scala`. The
+request now keeps the path as the server wrote it.
+
+The change also keeps the request on the right host where the client's `base`
+names none, as `/api` does in a web page that calls its own server. A next URL
+of `/.//other.example/items` resolves to the path `//other.example/items`,
+which a browser reads as a URL on `other.example`, so the request went there
+with the client's credential. It now starts with one slash, and stays on the
+page's own host.
+
+### Expect an empty `methods` or `ops` list to name none
+
+Five feature options are lists that name what the feature acts on: `methods` of
+`cache`, `methods` and `ops` of `idempotency`, and `ops` of `paging` and
+`streaming`. In `go`, `py` and `elixir` an empty one was read as the option's
+default, so `methods: []` still cached each `GET`. It now names none, as in
+every other target. Leave the option out where you want its default.
+
+### Change a feature's defaults in your own model
+
+A project can now set any default of a bundled feature under
+`main: kit: feature: <name>: config: options:` in its own model, and a list
+it sets replaces the bundled list whole. Before, generation stopped with
+`Cannot unify values` on nearly every number, string and boolean set there,
+the `active` of `binary` included.
+
+A list was worse, because nothing said that it had no effect: one that
+matched the start of the bundled list was read as the bundled list. A model
+that sets `statuses: [408, 425]` for `retry`, for example, now retries those
+two alone. If your model sets a list for `cache`, `debug`, `idempotency`,
+`retry` or `secrets`, check that it names everything you want.
+
+### Pass a `logger` to the `log` feature in `zig`
+
+The `zig` target ignored the `log` feature's `logger` option and wrote its line
+to standard error. A function you pass as `logger` now receives each record
+instead, cleaned of secrets as the line is, and at every `level`, as in the
+other targets.
+
+In `java`, `kotlin` and `scala` the feature asks a logger you supply whether it
+writes the record's level before it builds the record, so a logger that you
+have turned down costs a call nothing.
+[The `log` feature's reference](../reference/features.md#log) lists what
+`logger` takes in each target.
+
+### Read a corpus section as inert where no case of it can run
+
+The feature corpus of `ts`, `js`, `go`, `py`, `rb`, `php`, `perl` and `java`
+failed in two kinds of SDK that have nothing wrong with them. One is an SDK
+whose every operation needs an argument, such as a path parameter, so the
+runner has no call to make. The other is an SDK whose project switched an
+option off that a case sets, as `main: kit: option: 'feature.retry.jitter':
+active: false` does. Such a case is now skipped with a line that names what it
+needs, and a section left with no case to run says so:
+
+```text
+skip "a transient failure is retried until the transport answers": needs the feature.retry.jitter option, which this SDK does not have
+feature.retry: inert (this SDK can drive none of its cases)
+```
+
+Where a project's compiled corpus has no `feature` or `option` section, the
+runner's skip now says how to get one: re-scaffold the project with the current
+create-sdkgen.
+
+### Expect the definition suite to check two more kinds of operation
+
+In `ts` and `js`, `test/definition.test.*` holds each operation to the API
+definition, as
+[How to check a generated SDK against its API definition](check-against-the-definition.md)
+describes. It now covers two kinds of operation that it did not:
+
+- **An operation whose security scheme only your guide declares.** The suite
+  expected no credential there, so nothing checked that the SDK sent one. It
+  now checks the credential as your model describes it, and can find a key
+  that goes out in the wrong place.
+- **A file whose endpoint takes a header or a cookie.** The suite reads and
+  writes a file through the entity's `binary(slot)` handle, and it left the
+  header out of the handle's call, so the test failed with `header parameter
+  not sent as a header`. It now gives each header and cookie to the call. If
+  your `test/sdk-test-control.json` skips such an operation, remove the skip.
+
+### Expect a short `Config.d.ts` in `ts`
+
+The declarations that a `ts` package publishes no longer spell out its whole
+configuration as a type, which took 232 KB in an SDK of 38 entities. The
+compiler of every project that installs the package reads that file. Each part
+of the configuration is now declared as a record of `any`.
+
+## Upgrade to 5.2.0
 
 An active `station` feature exempts a client as an active `secrets`
 feature does, since both place the credential after the auth step: a

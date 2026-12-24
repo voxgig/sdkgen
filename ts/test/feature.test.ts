@@ -2367,9 +2367,9 @@ describe('feature:file-transfer-joins', () => {
       const mod = 'ts' === lang ?
         sandboxLoad(Path.join(UTILITY_DIR, 'TransferUtility.ts'), {}) :
         require(Path.join(TM, 'js', 'src', 'utility', 'TransferUtility.js'))
-      ok(new RegExp('\\n\\s*connect: ' + mod.TRANSFER_CONNECT + '\\n').test(options),
+      ok(new RegExp('\\n\\s*connect: \\*' + mod.TRANSFER_CONNECT + ' \\| number\\n').test(options),
         lang + ': connect is not declared at ' + mod.TRANSFER_CONNECT)
-      ok(new RegExp('\\n\\s*idle: ' + mod.TRANSFER_IDLE + '\\n').test(options),
+      ok(new RegExp('\\n\\s*idle: \\*' + mod.TRANSFER_IDLE + ' \\| number\\n').test(options),
         lang + ': idle is not declared at ' + mod.TRANSFER_IDLE)
     }
     ok(/\n\s*hosts: \[\]\n/.test(options), 'hosts is not declared empty')

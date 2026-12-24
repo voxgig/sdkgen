@@ -63,7 +63,8 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
       .filter((it: any) => it.name !== idF && it.name !== 'id')
     const required = items.filter((it: any) => !it.optional)
     const chosen = required.length ? required : items.slice(0, 3)
-    testArg = `(vs/jm ${chosen.map((it: any) => `${cljString(it.name)} ${cljLit(it.type)}`).join(' ')})`
+    testArg = 0 === chosen.length ? '(vs/jm)' :
+      `(vs/jm ${chosen.map((it: any) => `${cljString(it.name)} ${cljLit(it.type)}`).join(' ')})`
   }
 
   // The op-driven test-mode line, shown only when the SDK has an entity op.

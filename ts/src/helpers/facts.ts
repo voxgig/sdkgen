@@ -14,7 +14,9 @@ import { providedBy, targetFeatures } from './applicability'
 import { titleFacts } from './title'
 import { termFacts } from './term'
 import { definitionKind } from './graphqlPoint'
-import { chooseOptionDescs, optionDocFacts, optionDocRows, optionDocTexts } from './optiondoc'
+import {
+  chooseOptionDescs, featureOptionTexts, optionDocFacts, optionDocRows, optionDocTexts,
+} from './optiondoc'
 import {
   assembleOptionSpec, legacyRoot, optionRecords, placeClientOptspec, shippedPath,
 } from './option'
@@ -24,10 +26,11 @@ import {
   refuseRequiredCredentials, slotPaths,
 } from './credential'
 import type { Binding } from './credential'
-import { quickCalls, quickCounts } from './quickstart'
+import { quickCalls, quickCounts, quickEntity } from './quickstart'
 import type { QuickScope } from './quickstart'
 import { deriveSecurity } from './security'
 import { entityDiagram } from './diagram'
+import { sentArgFacts } from './sentArg'
 
 
 // No fact rule reads these, and they are most of a large model. A model's
@@ -101,7 +104,7 @@ function applyFacts(model: any): any {
   input.optname = { apikey: named[0] ?? 'apikey', password: named[1] ?? 'password' }
 
   const optdoc = optionDocRows(model, options)
-  const texts = [...docTexts(model), ...optionDocTexts(kit, optdoc)]
+  const texts = [...docTexts(model), ...optionDocTexts(kit, optdoc), ...featureOptionTexts(kit, options)]
   const escape = Object.fromEntries(texts.map((t, i) => ['t' + i, { raw: t.raw, vendor: t.vendor }]))
 
   const path = factRulesFile()
@@ -129,6 +132,7 @@ function applyFacts(model: any): any {
   kit.fact.schemes = schemeFacts(schemes, mapOr(out.schemes), binding, options,
     true === kit.fact.auth.required)
   authNeeds(kit.fact.auth, kit.fact.schemes, binding, options)
+  sentArgFacts(kit)
   kit.fact.servers = serverNames(servers, mapOr(out.servers), kit.fact.schemes,
     securityNames(kit.info))
   kit.fact.env.entid = Object.fromEntries(Object.keys(entity).map((name) =>
@@ -148,6 +152,7 @@ function applyFacts(model: any): any {
   chooseOptionDescs(kit, optdoc)
   kit.fact.field = mapOr(kit.fact.field)
   kit.fact.quick = quickFacts(quick, out)
+  kit.fact.quick.top.entity = quickEntity(model)
   titleFacts(kit.target)
   kit.fact.external = externalTargets(model)
   place(kit, ['definitionKind'], definitionKind(model))
@@ -156,7 +161,7 @@ function applyFacts(model: any): any {
 
 
 const QUICK_SCOPES: QuickScope[] = ['top', 'readme', 'surface', 'data']
-const QUICK_NOTES = ['optional', 'unspecified']
+const QUICK_NOTES = ['optional', 'unspecified', 'required']
 const QUICK_FORMS = ['option', 'env']
 
 // Each quick-start sentence in each form, escaped by the rules: the credential
@@ -173,7 +178,8 @@ function quickTexts(kit: any): string {
 
 
 // What each quick start shows of the credential, the calls it was judged on,
-// and its sentence in each form, blank where it says nothing.
+// its sentence in each form, and the one above its steps, which names the
+// variables, each blank where it says nothing.
 function quickFacts(quick: ReturnType<typeof quickCalls>, out: any): Record<string, any> {
   return Object.fromEntries(QUICK_SCOPES.map((scope) => {
     const decided = out.quick[scope].fact
@@ -182,6 +188,7 @@ function quickFacts(quick: ReturnType<typeof quickCalls>, out: any): Record<stri
     return [scope, {
       calls: quick[scope].map(({ entity, op, credential }) => ({ entity, op, credential })),
       credential: decided.credential, key: decided.key, note: decided.note, text,
+      before: (decided.before && out.escape.quick_required_env) || out.escape.quick_blank,
     }]
   }))
 }

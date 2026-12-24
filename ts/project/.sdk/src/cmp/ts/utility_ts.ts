@@ -7,6 +7,7 @@ import {
   canonScalarKey,
   each,
   opParams,
+  opTypeShape,
   envName,
   fact,
   credentialIds,
@@ -39,7 +40,9 @@ function paramCanonType(entity: any, op: any, paramName: string): unknown {
   }
   const field = (entity && entity.fields ? each(entity.fields) : [])
     .find((f: any) => f && f.n === paramName) as any
-  return field && field.t
+  const opname = Object.keys(entity?.op ?? {}).find((name) => op === entity.op[name]) ?? ''
+  return field ? field.t :
+    opTypeShape(entity, opname).items.find((it: any) => paramName === it.name)?.type
 }
 
 

@@ -507,15 +507,20 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                 if op.alias is not None:
                     ka = vs.getprop(op.alias, key)
 
-                qor = [{key: v}]
-                if ka is not None and isinstance(ka, str):
-                    qor.append({ka: v})
-
-                # An alternative, never a replacement: a seed keeping the
-                # parameter flat is still found.
                 kf = idfrom.get(key)
-                if isinstance(kf, str) and kf != key:
-                    qor.append(_nest(kf, v))
+                numeric = isinstance(v, (int, float)) and not isinstance(v, bool)
+
+                qor = []
+                # A record's id is its map key, so a number is also tried as its text.
+                for form in [v, str(v)] if numeric else [v]:
+                    qor.append({key: form})
+                    if ka is not None and isinstance(ka, str):
+                        qor.append({ka: form})
+
+                    # An alternative, never a replacement: a seed keeping the
+                    # parameter flat is still found.
+                    if isinstance(kf, str) and kf != key:
+                        qor.append(_nest(kf, form))
 
                 qand.append({"`$OR`": qor})
 

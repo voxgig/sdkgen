@@ -768,6 +768,19 @@ function carried(rec: OptionRecord, target?: string): boolean {
 }
 
 
+// The options of its own a feature takes from a caller, each by the name it is
+// set under: its path in the feature's entry, else the whole path, where the
+// model sets it outside.
+function featureOptions(feat: any, records: OptionRecord[], target?: string): [string, OptionRecord][] {
+  const entry = 'feature.' + feat.name + '.'
+  const declared = isMap(feat.config?.options) && hasOwn(feat.config.options, 'active')
+  return records
+    .filter((rec) => feat.name === rec.feature && carried(rec, target) &&
+      ('active' !== rec.key || declared))
+    .map((rec) => [rec.path.startsWith(entry) ? rec.path.slice(entry.length) : rec.path, rec])
+}
+
+
 // A feature's own options: each record placed at its path in the feature,
 // every one optional, since a caller names only those to change, and so is
 // each map above one, so `{ delay: {} }` is a caller naming none.
@@ -1144,6 +1157,7 @@ export {
   activeFeatures,
   assembleOptionSpec,
   checkedSpec,
+  featureOptions,
   featureRecords,
   featureSpec,
   isOptionKey,

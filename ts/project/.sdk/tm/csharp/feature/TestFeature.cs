@@ -974,26 +974,34 @@ public class TestFeature : BaseFeature
                 var v = SdkUtility.ParamValue(ctx, ctx.Point, key);
                 var ka = StructUtils.GetProp(op.Alias, key);
 
-                var qor = new List<object?>
+                // A record's id is its map key, so a number is also tried as its text.
+                var forms = new List<object?> { v };
+                if (0 != (T.Number & StructUtils.Typify(v)))
                 {
-                    new Dictionary<string, object?> { [key] = v },
-                };
-                if (ka is string kas)
-                {
-                    qor.Add(new Dictionary<string, object?> { [kas] = v });
+                    forms.Add(StructUtils.Stringify(v));
                 }
 
-                // An alternative, never a replacement: a seed keeping the
-                // parameter flat is still found.
-                if (StructUtils.GetProp(idfrom, key) is string kf && kf != key)
+                var qor = new List<object?>();
+                foreach (var form in forms)
                 {
-                    object? nest = v;
-                    var segs = kf.Split('.');
-                    for (var i = segs.Length - 1; 0 <= i; i--)
+                    qor.Add(new Dictionary<string, object?> { [key] = form });
+                    if (ka is string kas)
                     {
-                        nest = new Dictionary<string, object?> { [segs[i]] = nest };
+                        qor.Add(new Dictionary<string, object?> { [kas] = form });
                     }
-                    qor.Add(nest);
+
+                    // An alternative, never a replacement: a seed keeping the
+                    // parameter flat is still found.
+                    if (StructUtils.GetProp(idfrom, key) is string kf && kf != key)
+                    {
+                        object? nest = form;
+                        var segs = kf.Split('.');
+                        for (var i = segs.Length - 1; 0 <= i; i--)
+                        {
+                            nest = new Dictionary<string, object?> { [segs[i]] = nest };
+                        }
+                        qor.Add(nest);
+                    }
                 }
 
                 qand.Add(new Dictionary<string, object?> { ["`$OR`"] = qor });

@@ -1,6 +1,6 @@
 import { each } from 'jostraca'
 import { canonScalarKey } from './canonType'
-import { opRequestShape, opParams, exampleRequired } from './opShape'
+import { opRequestShape, opParams, exampleRequired, withMore } from './opShape'
 import type { OpShapeItem } from './opShape'
 import { entityListVar, exampleVarName } from './naming'
 import { stringLiteral } from './sourcestring'
@@ -47,9 +47,18 @@ function requiredItems(ent: any, op: string): any[] {
 
 
 // Shape-ordered request members, required as requiredItems decides, so an example reaches a route.
+// A member the model only assumes is never shown as part of the request.
 function requestExampleItems(ent: any, op: string): OpShapeItem[] {
-  const required = new Set(requiredItems(ent, op).map((it: any) => it.name))
-  return opRequestShape(ent, op).items.map((it: OpShapeItem) => ({ ...it, optional: !required.has(it.name) }))
+  const needed = requiredItems(ent, op)
+  const required = new Set(needed.map((it: any) => it.name))
+  return withMore(opRequestShape(ent, op).items.filter((it: OpShapeItem) => !it.assumed)
+    .map((it: OpShapeItem) => ({ ...it, optional: !required.has(it.name) })), needed.filter(carried))
+}
+
+
+// Sent as a header or a cookie, so no part of a record.
+function carried(it: OpShapeItem): boolean {
+  return null != it.wire
 }
 
 
@@ -60,11 +69,12 @@ function sendsId(ent: any, op: string, idF: string | null): idF is string {
 
 // A load or remove example's members: requiredItems and the id, in shape order.
 function matchExampleItems(ent: any, op: string, idF: string | null): any[] {
+  const needed = requiredItems(ent, op)
   const required: Record<string, any> = Object.create(null)
-  requiredItems(ent, op).forEach((it: any) => { required[it.name] = it })
-  return opRequestShape(ent, op).items
+  needed.forEach((it: any) => { required[it.name] = it })
+  return withMore(opRequestShape(ent, op).items
     .filter((it: any) => null != required[it.name] || it.name === idF)
-    .map((it: any) => required[it.name] || it)
+    .map((it: any) => required[it.name] || it), needed.filter(carried))
 }
 
 
@@ -96,7 +106,8 @@ function seededList(language: Language, ent: any, idF: string | null, key: strin
   const lit = (it: any): string =>
     litFor(language, it.type, it.name === idF || 'id' === it.name ? key : 'example')
   const record = new Map<string, string>(null == idF ? [] : [[idF, `"${key}"`]])
-  items.forEach((it: any) => record.set(it.name, 'id' === it.name ? `"${key}"` : lit(it)))
+  items.filter((it: any) => !carried(it))
+    .forEach((it: any) => record.set(it.name, 'id' === it.name ? `"${key}"` : lit(it)))
   return {
     call: items.map((it: any) => litPair(language, it.name, lit(it))),
     record: [...record].map(([name, value]) => litPair(language, name, value)),
@@ -108,13 +119,14 @@ function seededList(language: Language, ent: any, idF: string | null, key: strin
 function dataItems(ent: any, op: string, idF: string | null): any[] {
   const routed = new Set(opParams(ent?.op?.[op]).map((p: any) => p.n))
   const addresses = (it: any) => it.name === idF || it.name === 'id' || routed.has(it.name)
-  const items = requestExampleItems(ent, op)
-    .filter((it: any) =>
-      (it.name !== idF && it.name !== 'id') || !it.optional)
+  const all = requestExampleItems(ent, op)
+  const items = all
+    .filter((it: any) => !carried(it) &&
+      ((it.name !== idF && it.name !== 'id') || !it.optional))
   const required = items.filter((it: any) => !it.optional)
   const changed = ('update' === op || 'patch' === op) && required.every(addresses) ?
     items.filter((it: any) => it.optional && !addresses(it)).slice(0, 1) : []
-  return required.length ? [...required, ...changed] : items.slice(0, 3)
+  return [...(required.length ? [...required, ...changed] : items.slice(0, 3)), ...all.filter(carried)]
 }
 
 
@@ -122,7 +134,8 @@ function dataArg(language: Language, ent: any, op: string, idF: string | null): 
   const chosen = dataItems(ent, op, idF)
   const pairs = chosen.map((it: any) => litPair(language, it.name, litFor(language, it.type)))
   const [open, close] = language.example?.data ?? ['{ ', ' }']
-  return open + pairs.join(', ') + close
+  return 0 === pairs.length ? open.trimEnd() + close.trimStart() :
+    open + pairs.join(', ') + close
 }
 
 
