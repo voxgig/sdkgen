@@ -633,7 +633,7 @@ class ProjectNameTestRunner
         return $opts;
     }
 
-    private static function settingPath(string $id): string
+    public static function settingPath(string $id): string
     {
         $entry = ProjectNameSchema::option()[$id] ?? [];
         return $entry['home'] ?? $entry['path'] ?? $id;

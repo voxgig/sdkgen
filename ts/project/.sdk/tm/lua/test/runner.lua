@@ -665,7 +665,7 @@ function runner.home_of(path)
   return renamed(path, TO_HOME)
 end
 
-local function setting_path(id)
+function runner.setting_path(id)
   local entry = OPTION[id]
   return type(entry) == "table" and (entry.home or entry.path) or id
 end
@@ -698,7 +698,7 @@ function runner.credential(value, second, scheme)
   for i, id in ipairs(ids) do
     local val = nil
     if i == 1 then val = value elseif i == 2 then val = second end
-    if val ~= nil then runner.place(opts, setting_path(id), val) end
+    if val ~= nil then runner.place(opts, runner.setting_path(id), val) end
   end
   return opts
 end

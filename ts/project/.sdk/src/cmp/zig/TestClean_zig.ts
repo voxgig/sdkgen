@@ -1008,13 +1008,16 @@ test "clean: no credential leaves the SDK in any form" {
     }
 
     // A name given at run time replaces the declared one: the match leaves
-    // out whichever name prepare_auth placed.
-    _ = drive(
-        makeSdkWith(.ok, &sinks, true, null, h.jo(&.{.{ "name", h.vstr("zzcred") }})),
-        target,
-        h.omap(),
-        &sinks,
-    );
+    // out whichever name prepare_auth placed. A set of several schemes takes
+    // no name.
+    if (fh.schemes_of(fh.set_of(h.omap())).len < 2) {
+        _ = drive(
+            makeSdkWith(.ok, &sinks, true, null, h.jo(&.{.{ "name", h.vstr("zzcred") }})),
+            target,
+            h.omap(),
+            &sinks,
+        );
+    }
 
     // A credential mistyped as a map is rejected by validation, whose message
     // quotes the value it rejected.

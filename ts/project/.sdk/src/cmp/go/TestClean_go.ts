@@ -98,7 +98,7 @@ var cleanRecords = func() [][2]string {
 	filled := credential(cleanCanary["credential"], cleanCanary["secret"])
 	ids := []string{}
 	for id, entry := range core.OPTION {
-		if entry.Active && entry.Secret && nil == walk(filled, id) {
+		if entry.Active && entry.Secret && nil == walk(filled, settingPath(id)) {
 			ids = append(ids, id)
 		}
 	}
@@ -552,7 +552,7 @@ func cleanOptions(scenario cleanScenario, sinks *[]cleanSink, cleanopts map[stri
 
 	opts := credential(cleanCanary["credential"], cleanCanary["secret"])
 	for _, record := range cleanRecords {
-		place(opts, record[0], record[1])
+		place(opts, settingPath(record[0]), record[1])
 	}
 	opts["headers"] = map[string]any{"X-Custom-Token": cleanCanary["header"]}
 	opts["clean"] = clean
@@ -879,10 +879,13 @@ func TestCleanSweep(t *testing.T) {
 	}
 
 	// A name given at run time replaces the declared one: the match leaves
-	// out whichever name PrepareAuth placed.
-	renamed := cleanOptions(cleanScenarios[0], &sinks, nil)
-	renamed["auth"] = map[string]any{"name": "zzcred"}
-	cleanDrive(cleanNew(renamed), op, map[string]any{}, &sinks)
+	// out whichever name PrepareAuth placed. A set of several schemes
+	// takes no name.
+	if len(core.SetSchemes(setOf(nil))) < 2 {
+		renamed := cleanOptions(cleanScenarios[0], &sinks, nil)
+		renamed["auth"] = map[string]any{"name": "zzcred"}
+		cleanDrive(cleanNew(renamed), op, map[string]any{}, &sinks)
+	}
 
 	// A credential mistyped as a map is rejected by validation, whose message
 	// quotes the value it rejected; with and without a clean block.

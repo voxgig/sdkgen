@@ -954,9 +954,12 @@ class CleanTest {
     }
 
     // A name given at run time replaces the declared one: the match leaves
-    // out whichever name prepareAuth placed.
-    drive(makeSdk(scenarios[0], sinks, null, auth = linkedMapOf<String, Any?>("name" to "zzcred")),
-      target, null, sinks)
+    // out whichever name prepareAuth placed. A set of several schemes takes
+    // no name.
+    if (Option.setSchemes(RunnerSupport.setOf()).size < 2) {
+      drive(makeSdk(scenarios[0], sinks, null, auth = linkedMapOf<String, Any?>("name" to "zzcred")),
+        target, null, sinks)
+    }
 
     // No clean option at all: the schema defaults still apply.
     val bareFetch: (Context, String, MutableMap<String, Any?>) -> Any? =

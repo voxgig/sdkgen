@@ -152,7 +152,7 @@ static std::vector<std::pair<std::string, std::string>> records() {
   Value filled = sdktest::credential(CANARY_APIKEY.c_str(), CANARY_SECRET.c_str());
   std::vector<std::pair<std::string, std::string>> out;
   for (const OptionEntry* e : util::optionEntries()) {
-    if (!e->active || !e->secret || sdktest::lookupAt(filled, e->id, nullptr)) continue;
+    if (!e->active || !e->secret || sdktest::lookupAt(filled, sdktest::settingPath(e->id), nullptr)) continue;
     std::string bare;
     for (char c : e->id) {
       if (std::isalnum(static_cast<unsigned char>(c))) bare += c;
@@ -448,7 +448,9 @@ static Value canaried(bool second, const Value& rest = Value::undef()) {
 
 // The same with every other credential record's canary.
 static Value recorded(const Value& opts) {
-  for (const auto& record : records()) sdktest::placeAt(opts, record.first, Value(record.second));
+  for (const auto& record : records()) {
+    sdktest::placeAt(opts, sdktest::settingPath(record.first), Value(record.second));
+  }
   return opts;
 }
 
@@ -736,9 +738,12 @@ static void no_credential_leaves_the_sdk() {
   }
 
   // A name given at run time replaces the declared one: the match leaves out
-  // whichever name prepareAuth placed.
-  drive(*makeSdk(scenarios()[0], &sinks, Value::undef(), nullptr, vmap({{"name", Value("zzcred")}})),
-        cand, target, vmap(), sinks);
+  // whichever name prepareAuth placed. A set of several schemes takes no
+  // name.
+  if (sdktest::setSchemes(sdktest::setOf(vmap())).size() < 2) {
+    drive(*makeSdk(scenarios()[0], &sinks, Value::undef(), nullptr, vmap({{"name", Value("zzcred")}})),
+          cand, target, vmap(), sinks);
+  }
 
   // A credential mistyped as a map is rejected by validation, whose message
   // quotes the value it rejected; with and without a clean block.

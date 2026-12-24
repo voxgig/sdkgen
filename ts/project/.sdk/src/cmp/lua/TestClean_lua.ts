@@ -136,7 +136,7 @@ do
   local ids = {}
   for id, entry in pairs(require("schema").OPTION) do
     if type(entry) == "table" and entry.active == true and entry.secret == true
-      and runner.walk(filling, id) == nil then
+      and runner.walk(filling, runner.setting_path(id)) == nil then
       ids[#ids + 1] = id
     end
   end
@@ -627,7 +627,7 @@ local function make_sdk(scenario, sinks, cleanopts, extra, auth)
     auth = auth,
   })
   for _, record in ipairs(RECORDS) do
-    runner.place(opts, record[1], record[2])
+    runner.place(opts, runner.setting_path(record[1]), record[2])
   end
   return construct(opts)
 end
@@ -1094,8 +1094,11 @@ describe("clean", function()
     end
 
     -- A name given at run time replaces the declared one: the match leaves
-    -- out whichever name prepare_auth placed.
-    drive(make_sdk(SCENARIOS[1], sinks, nil, nil, { name = "zzcred" }), target, {}, sinks)
+    -- out whichever name prepare_auth placed. A set of several schemes
+    -- takes no name.
+    if #((runner.set_of() or {}).scheme or {}) < 2 then
+      drive(make_sdk(SCENARIOS[1], sinks, nil, nil, { name = "zzcred" }), target, {}, sinks)
+    end
 
     -- A credential mistyped as a table is rejected by validation, whose
     -- message quotes the value it rejected.

@@ -847,9 +847,13 @@ ${candidateLines}
         }
 
         // A name given at run time replaces the declared one: the match leaves
-        // out whichever name PrepareAuth placed.
-        Drive(MakeSdk(Scenarios[0], sinks, auth: new Dictionary<string, object?> { ["name"] = "zzcred" }),
-            target, new Dictionary<string, object?>(), sinks);
+        // out whichever name PrepareAuth placed. A set of several schemes
+        // takes no name.
+        if (SdkOption.SetSchemes(TestRunner.SetOf()).Count < 2)
+        {
+            Drive(MakeSdk(Scenarios[0], sinks, auth: new Dictionary<string, object?> { ["name"] = "zzcred" }),
+                target, new Dictionary<string, object?>(), sinks);
+        }
 
         // A credential mistyped as a map is rejected by validation, whose
         // message quotes the value it rejected.
