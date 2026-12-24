@@ -4,8 +4,8 @@
 import Foundation
 
 // A 401 or 403 to a request the auth step marked as sent without a
-// credential names the options the scheme takes that the client has not set,
-// or says auth is switched off. No mark, no hint.
+// credential names the options the set takes that the client has not set,
+// and the feature it lacked, or says auth is switched off. No mark, no hint.
 func credentialHint(_ ctx: Context, _ status: Int) -> String {
   let mark = ctx.out["credential"] as? VMap
   var needs: [String] = []
@@ -18,10 +18,18 @@ func credentialHint(_ ctx: Context, _ status: Int) -> String {
   if case .bool(true) = gp(mark, "off") {
     return ": auth is switched off for this client"
   }
-  if unset.isEmpty {
-    return ""
+  let last = unset.count - 1
+  let named = 1 < last
+    ? unset[0..<last].joined(separator: ", ") + " and " + unset[last]
+    : unset.joined(separator: " and ")
+  var missing: [String] = []
+  if !unset.isEmpty {
+    missing.append("the " + named + (1 < unset.count ? " options are" : " option is") + " not set")
   }
-  return ": the " + unset.joined(separator: " and ") + (1 < unset.count ? " options are" : " option is") + " not set"
+  if case .string(let feature) = gp(mark, "feature") {
+    missing.append("the " + feature + " feature is not active")
+  }
+  return missing.isEmpty ? "" : ": " + missing.joined(separator: 1 < unset.count ? ", and " : " and ")
 }
 
 func resultBasicUtil(_ ctx: Context) -> Result {
