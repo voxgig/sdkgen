@@ -1155,9 +1155,10 @@ static void secrets_init(Feature* fb, Context* ctx, voxgig_value* options) {
   f->pool = sek_pool_new();
 
   // Exchange config, normalised once. NULL when off, so every later
-  // decision is a NULL check.
+  // decision is a NULL check. A set with no scheme to place a bought token
+  // buys none.
   voxgig_value* xopts = fopt_map(options, "exchange");
-  if (fopt_bool(xopts, "active", false)) {
+  if (0 <= f->target && fopt_bool(xopts, "active", false)) {
     SecretsExchange* x = (SecretsExchange*)calloc(1, sizeof(SecretsExchange));
     x->client = 0 == strcmp(SECRETS_GRANT_CLIENT, fopt_str(xopts, "grant", "refresh_token"));
     x->scope = fopt_str(xopts, "scope", "");

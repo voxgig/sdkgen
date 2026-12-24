@@ -264,9 +264,10 @@ public:
     cache_ = fopt::foptBool(options, "cache", true);
 
     // Exchange config, normalised once. Null when off, so every later
-    // decision is a null check.
+    // decision is a null check. A set with no scheme to place a bought token
+    // buys none.
     Value xopts = fopt::foptMap(options, "exchange");
-    if (fopt::foptBool(xopts, "active", false)) {
+    if (0 <= target_ && fopt::foptBool(xopts, "active", false)) {
       auto x = std::make_shared<Exchange>();
       x->client = GRANT_CLIENT == fopt::foptStr(xopts, "grant", "refresh_token");
       x->scope = as_str(getp(xopts, "scope"));
