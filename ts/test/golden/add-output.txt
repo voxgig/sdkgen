@@ -1294,7 +1294,7 @@ src/cmp/lua/Language_lua.ts 22dc4c214ab3
 src/cmp/lua/MainEntity_lua.ts 5dcd807504e4
 src/cmp/lua/Main_lua.ts 0f7240e4c959
 src/cmp/lua/Package_lua.ts b6674e17af29
-src/cmp/lua/PrepareAuth_lua.ts 724dfd2bede9
+src/cmp/lua/PrepareAuth_lua.ts 30311a50c469
 src/cmp/lua/ReadmeEntity_lua.ts 9018a06a89c3
 src/cmp/lua/ReadmeExamplesTest_lua.ts ccf2d9dd3204
 src/cmp/lua/ReadmeExplanation_lua.ts 92961440f875
@@ -1348,7 +1348,7 @@ tm/lua/test/omni.lua 751451c0685f
 tm/lua/test/omni_smoke_test.lua f889b585f462
 tm/lua/test/pipeline_test.lua 02b1a0a37ac2
 tm/lua/test/primary_utility_test.lua 8b674fe67c1b
-tm/lua/test/runner.lua 44b37b0c4176
+tm/lua/test/runner.lua 43dcab4b8ef3
 tm/lua/test/sdk-test-control.json da0a617f04f6
 tm/lua/test/shared_config_test.lua 407ad1618111
 tm/lua/test/struct_utility_test.lua 57c5a14bcd82
@@ -1373,7 +1373,7 @@ tm/lua/utility/graphql.lua f3e3b77601c5
 tm/lua/utility/make_context.lua 453357de18e8
 tm/lua/utility/make_error.lua ee99c13d1324
 tm/lua/utility/make_fetch_def.lua 99a596297782
-tm/lua/utility/make_options.lua d087ac920085
+tm/lua/utility/make_options.lua 5ab0b16ffa2c
 tm/lua/utility/make_point.lua 75c8b9374e5d
 tm/lua/utility/make_request.lua 6a5ecd7b5c1d
 tm/lua/utility/make_response.lua 3da76d967ae6
