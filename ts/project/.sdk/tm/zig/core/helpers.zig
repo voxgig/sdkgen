@@ -184,8 +184,8 @@ pub fn getpath(path: []const []const u8, store: Value) Value {
     return vs.getpath(A(), pl, store) catch vnull();
 }
 
-// Whether the secrets feature is on in an options map, wherever the model
-// places its switch.
+// Whether the secrets or station feature is on in an options map, wherever
+// the model places its switch.
 pub fn secrets_active(options: Value) bool {
     return @import("../utility/make_options.zig").secrets_active(options);
 }

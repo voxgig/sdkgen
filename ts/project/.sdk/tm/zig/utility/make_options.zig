@@ -293,7 +293,7 @@ pub fn make_options_util(ctx: *Context) E!Value {
     }
 
     // Refused without the credential the scheme needs, unless auth is off,
-    // the client is in test mode, or the secrets feature supplies it later.
+    // the client is in test mode, or the secrets or station feature supplies it later.
     var missing: std.ArrayList([]const u8) = .empty;
     const credential = if (h.getp(scheme, "credential") == .array) h.getp(scheme, "credential") else h.getp(config, "credential");
     if (credential == .array) {
@@ -391,8 +391,8 @@ pub fn make_options_util(ctx: *Context) E!Value {
     return opts;
 }
 
-/// The secrets feature supplies the credential at the transport, after the
-/// construction check and the auth step.
+/// The secrets and station features supply the credential at the transport,
+/// after the construction check and the auth step.
 pub fn secrets_active(opts: Value) bool {
     return option.secrets_active(Context.new(.{ .options = opts }, null));
 }

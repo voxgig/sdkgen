@@ -74,6 +74,8 @@ const station: StationWording = {
   registers: true,
   checkout: 'ruby',
   loader: (Name) => Name + '_sdk',
+  options: 'options',
+  prepare: 'prepare',
 }
 
 

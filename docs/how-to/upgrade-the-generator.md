@@ -1458,10 +1458,12 @@ next section first.
 
 ### Move apidef to 9 with this release, not before
 
-The generator accepts `@voxgig/apidef` from 8.25.0 up to 10.0.0, which it
-excludes. Each release from 4.66.0 to 4.67.0 accepts 8.x alone, so a project
-that installs one of them beside apidef 9 fails at `npm install` with a peer
-conflict. Move the generator first, or both in one change. A release from
+The generator accepts `@voxgig/apidef` from 8.25.0 up to 11.0.0, which it
+excludes, so apidef 11.0.0, published on npm, is outside the range. 4.68.0
+and 4.69.0 accept versions below 10.0.0 alone. Each release from 4.66.0 to
+4.67.0 accepts 8.x alone, so a project that installs one of them beside
+apidef 9 fails at `npm install` with a peer conflict. Move the generator
+first, or both in one change. A release from
 4.63.0 to 4.65.0 declares no upper bound, so it installs beside apidef 9
 and then cannot read the model: generation stops at a server that names a
 scheme, and without one the SDK is generated with no credential.
@@ -5540,10 +5542,42 @@ configuration as a type, which took 232 KB in an SDK of 38 entities. The
 compiler of every project that installs the package reads that file. Each part
 of the configuration is now declared as a record of `any`.
 
+## Upgrade to 5.2.0
+
+An active `station` feature exempts a client as an active `secrets`
+feature does: a project that requires its credential makes the client
+without it, and the message of a `401` or `403` to its call ends at the
+status. That holds where a caller's `extend` supplies the feature, as
+station's `adopt()` does. Station places the credential after the auth
+step, except under a scheme that signs, where it places nothing and the
+`hmac` feature refuses a call while the key is unset.
+
+In an SDK that carries the feature, the README says which ways of
+building the client keep the key out of its options, names
+`<instance>.secret` beside `<instance>.apikey` under HTTP Basic, and under
+a scheme that signs says the signing key stays with the SDK. Where the
+project requires its credential and switches `station` on by default, the
+quick start no longer says that a client made without it fails, and the
+README of `go-cli` and of `go-mcp` describes the line that follows a `401`
+or `403`, as it does with `secrets` on.
+
+Where a `ts` or `js` SDK writes its config as data, `new Config()` now
+builds the whole config, as it does where the config is a literal. The
+config is written as data where `main.kit.config.repr` is `'data'`, where
+it passes 256 KB of JSON and `repr` is not `'literal'`, and wherever the
+option records move or switch off a default it holds. The SDK's
+shared-config test then runs, where it skipped with `this SDK has no
+entity`.
+
+The [4.68.0 section](#move-apidef-to-9-with-this-release-not-before) now
+gives the `@voxgig/apidef` range the generator declares, from 8.25.0 up to
+11.0.0, which it excludes. apidef 11.0.0 is on npm and outside that range.
+[The safe path](#the-safe-path) is the whole upgrade.
+
 ## Upgrade to NEXT
 
 NEXT sends the schemes that an API declares together as one set, where
-5.1.0 sent one scheme, and chooses among the sets where the client names
+5.2.0 sent one scheme, and chooses among the sets where the client names
 none. The generator now needs apidef 9 or 10, as
 [Move apidef to 9 or 10 with the generator](#move-apidef-to-9-or-10-with-the-generator)
 describes. Then take [the safe path](#the-safe-path).
@@ -5556,13 +5590,13 @@ sends where it names none, the end of `scheme_placement`, `hmac_inactive`
 only where the project requires its credential, and the words of
 `auth_required` where several sets carry a credential. The parts below
 describe each, with two new refusals and a new ending of the message of a
-`401`. The other targets keep the behaviour of 5.1.0 until they take the
+`401`. The other targets keep the behaviour of 5.2.0 until they take the
 same change.
 
 ### Move apidef to 9 or 10 with the generator
 
 The generator accepts `@voxgig/apidef` from 9.0.0 up to 11.0.0, which it
-excludes, where 5.1.0 accepted it from 8.25.0. `package update` raises a
+excludes, where 5.2.0 accepted it from 8.25.0. `package update` raises a
 project's apidef 8 in the same install, as it raises any library that the
 release's range excludes, and the next `npm run generate` builds the model
 with it. A project that moves from apidef 8 reads
@@ -5571,14 +5605,14 @@ first, since apidef 9 writes the API's schemes in another form.
 
 ### Expect a client to send the set it holds a credential for
 
-5.1.0 sent the scheme of the server a client chose, else the API's primary
+5.2.0 sent the scheme of the server a client chose, else the API's primary
 scheme. A `ts` or `js` client now sends a set: the one its `auth.scheme`
 option names, else the chosen server's, else the first set whose every
 credential option holds a value, else the API's first set, with whatever
 the client holds. So a client that sets only the option of another scheme,
 such as `token` where the primary scheme reads `apikey`, sends the token,
-where 5.1.0 sent no credential. A set of several schemes sends each of
-them, where 5.1.0 sent the first by name. A client that names its scheme
+where 5.2.0 sent no credential. A set of several schemes sends each of
+them, where 5.2.0 sent the first by name. A client that names its scheme
 sends it as before. [Sets of schemes](../reference/model.md#sets-of-schemes)
 describes the sets.
 
@@ -5591,7 +5625,7 @@ a kind. A server's `scheme` in the guide may name a set in the same way.
 
 Two kinds are new: `client`, for an `oauth2` scheme whose token the client
 buys with its own id and secret, and `refresh`, for one that buys it with a
-refresh token. 5.1.0 gave such a scheme the kind `bearer`, so a client that
+refresh token. 5.2.0 gave such a scheme the kind `bearer`, so a client that
 names it `bearer` is refused with `scheme_unknown`, or sends another bearer
 scheme where the API declares one. Name it by its declared name, or by
 `client`.
@@ -5600,13 +5634,13 @@ scheme where the API declares one. Name it by its declared name, or by
 the API sends only together with another is refused by its own name with
 `scheme_unknown`, naming the sets that hold it: name the set instead. A
 server in the guide whose `scheme` names such a scheme fails generation, as
-in 5.1.0, and the error now names the sets, unless the scheme is the one
-5.1.0 took as primary, as described under
+in 5.2.0, and the error now names the sets, unless the scheme is the one
+5.2.0 took as primary, as described under
 [Expect no credential from a set the generator cannot send](#expect-no-credential-from-a-set-the-generator-cannot-send).
 
 ### Expect each scheme of a set where the API declares it
 
-5.1.0 placed a credential where the primary scheme places it, and refused a
+5.2.0 placed a credential where the primary scheme places it, and refused a
 client that chose a scheme placed elsewhere with `scheme_placement`. A `ts`
 or `js` client places each scheme where the API declares it, under the
 scheme's own name and with its own prefix, so that refusal is gone, and
@@ -5622,13 +5656,13 @@ with `set_placement`, naming the set:
 
 ### Expect `hmac_inactive` only where the project requires its credential
 
-5.1.0 refused a client whose scheme signs while the `hmac` feature is off,
+5.2.0 refused a client whose scheme signs while the `hmac` feature is off,
 outside test mode, with `hmac_inactive`, although the API can leave an
 operation open. A `ts` or `js` client is refused so only where the project
 sets `main.kit.config.auth.required`, and there whether or not its
-`secrets` feature is active. Elsewhere the client is built, sends its
-requests unsigned, and the message of a `401` or `403` to one ends by
-naming the feature:
+`secrets` or `station` feature is active. Elsewhere the client is built,
+sends its requests unsigned, and, unless one of those two features is
+active, the message of a `401` or `403` to one ends by naming the feature:
 
 ```text
 request: 401: Unauthorized: the hmac feature is not active
@@ -5659,9 +5693,9 @@ of them would do:
 ```
 
 A client that names a set, or whose server names one, gets the options of
-that set that hold no value, in the words of 5.1.0, and so does a client of
-an API with one such set. The exemptions are as before: auth switched off,
-test mode, and an active `secrets` feature.
+that set that hold no value, in the words of 5.2.0, and so does a client of
+an API with one such set. The exemptions are those of 5.2.0: auth switched
+off, test mode, and an active `secrets` or `station` feature.
 
 ### Ask the `secrets` feature for each credential of a set
 
@@ -5674,7 +5708,7 @@ options. In a set of one scheme, the name still replaces the id of the
 option that the scheme sends as its credential: an API key, a token, the
 user name of HTTP Basic or the key id of a signature.
 
-5.1.0 asked the chain for that one option alone. Where the chain also holds
+5.2.0 asked the chain for that one option alone. Where the chain also holds
 the password of HTTP Basic or the key of a signature, the client now sends
 what the chain holds, and the `hmac` feature signs with it.
 
@@ -5682,17 +5716,17 @@ A scheme that buys its token reads its own `client.id`, `client.secret`
 and `client.scope` options, spends a `token` given in code before it buys
 one, and takes the exchange that the definition declares for it beneath the
 `exchange` options that the caller sets. Where an API declares one such
-scheme, those are the options 5.1.0 read. 5.1.0 took a declared exchange
+scheme, those are the options 5.2.0 read. 5.2.0 took a declared exchange
 only from the API's primary scheme, though, and placed a bought token as
 that scheme places its credential. So where such a scheme is not the
 primary, a client that sets its `refresh` option, or its `client.id` and
 `client.secret`, now buys from the exchange the definition declares for it
-and sends the token as it declares, where 5.1.0 bought with the feature's
+and sends the token as it declares, where 5.2.0 bought with the feature's
 own `exchange` options and sent the token as the primary scheme's
 credential. A scheme that buys its
 token with a refresh token asks the chain for it by the id of its own
 `refresh` option, then, where the chain holds nothing under that id, by the
-name 5.1.0 asked: the name of the credential.
+name 5.2.0 asked: the name of the credential.
 
 ### Expect no credential from a set the generator cannot send
 
@@ -5701,10 +5735,10 @@ and a set that holds a scheme whose name holds `+` where another set has
 the same name once each name is split at `+`, since a client could not tell
 the two apart. Generation warns of each as `security-set-dropped`, in every
 target. Where no set is left, the SDK sends no credential. Unless its set
-is dropped so, every scheme 5.1.0 sent is still sent with the options it
+is dropped so, every scheme 5.2.0 sent is still sent with the options it
 read. That includes a Digest scheme and a mutual TLS scheme.
 
-A server whose `scheme` names something 5.1.0 accepted and no set holds
+A server whose `scheme` names something 5.2.0 accepted and no set holds
 chooses no set: the primary scheme where it opens a set of several, a join
 of declared schemes that matches no set, or a scheme only a dropped set
 holds. Its clients choose as they would with no default there, and
@@ -5720,7 +5754,7 @@ generation.
 `main.kit.fact.sets` lists the sets a client can send, in declared order,
 and each server's fact names its `set`. `main.kit.fact.schemes`, each
 scheme's `primary`, `needs` and `credential`, and `main.kit.fact.auth` keep
-their values from 5.1.0, so a component that reads them, a pack's among
+their values from 5.2.0, so a component that reads them, a pack's among
 them, reads what it read before. The generated config of a `ts` or `js`
 SDK carries `sets` beside `schemes`, and each server its `set` where it
 names one.

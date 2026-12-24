@@ -50,6 +50,9 @@ const CONFIG = {
   credential: BOUND.map((id) => OPTION[id].path),
 }
 
+// The same with station generated beside secrets.
+const STATIONED = { ...CONFIG, feature: { ...CONFIG.feature, station: {} } }
+
 // The config's options where the generator sets them.
 const CONFIGURED: any = atHome((config as any).options) ?? {}
 
@@ -128,6 +131,7 @@ test('construction: refuses a client with no credential', (t) => {
     refused(some, 'auth_required', last)
   }
   refused({ feature: { secrets: { active: false } } }, 'auth_required')
+  refused({ feature: { station: { active: false } } }, 'auth_required')
 })
 
 
@@ -143,6 +147,23 @@ test('construction: exemptions', (t) => {
     { feature: { secrets: { active: true } } },
   ]) {
     construct(options)
+  }
+})
+
+
+// Station places the credential at the transport, as secrets does: generated,
+// or carried by an extend instance, which is how station adopts a client.
+test('construction: an active station exempts it', (t) => {
+  if (0 === BOUND.length) {
+    return t.skip('this SDK declares no scheme, so no credential is required')
+  }
+  const on = { active: true }
+  atHome(made(atPath({ feature: { station: on } }), STATIONED))
+  throws(() => made(atPath({ feature: { station: OFF } }), STATIONED),
+    (err: any) => 'auth_required' === err.code)
+  refused({ feature: { station: on } }, 'feature_unknown', "no feature is named 'station'")
+  if (null == OPTION.extend.retired) {
+    construct({ feature: { station: on }, extend: [{ name: 'station' }] })
   }
 })
 
@@ -317,6 +338,12 @@ test('construction: keyless 401', async (t) => {
   const keyed = await answer(0 < needs.length ? holding(needs, 'k1') : credential('k1'))
   strictEqual(keyed, bare)
   console.log('keyless: 401 with a credential reads ' + keyed)
+  // Station places the credential after the auth step, which leaves no mark.
+  if (null == OPTION.extend.retired && !(config as any).hasFeature('station')) {
+    strictEqual(await answer({ feature: { station: { active: true } },
+      extend: [{ name: 'station', version: '0.0.0', active: true, init() { } }] }), bare)
+    console.log('keyless: 401 with station active reads bare')
+  }
   if (0 < required.length) {
     return
   }

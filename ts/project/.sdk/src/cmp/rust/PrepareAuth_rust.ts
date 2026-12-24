@@ -138,7 +138,7 @@ fn own_spelled(headers: &Value, ctx: &Context) -> bool {
 `}
 /// Whether a credential went onto this request under the scheme's name, kept on
 /// the call's context for the error a 401 or 403 becomes. None where the secrets
-/// feature places the credential, later and perhaps on another thread.
+/// or station feature places the credential, later and perhaps on another thread.
 fn credential_mark(ctx: &Rc<Context>, sent: bool) {
     if secrets_active(ctx) {
         return;

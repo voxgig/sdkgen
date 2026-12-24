@@ -214,7 +214,8 @@ function makeOptions(ctx: Context): Record<string, any> {
 
   // Where the project requires its credential, a client is refused without
   // the chosen set's, unless auth is off, the client is in test mode, or the
-  // secrets feature supplies it later. With none chosen, every set is named.
+  // secrets or station feature supplies it later. With none chosen, every set
+  // is named.
   const required: any[] = (Array.isArray(config.sets) ? config.sets : [])
     .filter((s: any) => 0 < (s.credential ?? []).length)
   const credential: string[] = null != set ? (set.credential ?? []).map(optionPath) :
@@ -565,8 +566,8 @@ function without(map: any, path: string): any {
 }
 
 
-// The secrets feature supplies the credential at the transport, after the
-// construction check and the auth step.
+// The secrets and station features supply the credential at the transport,
+// after the construction check and the auth step.
 function secretsActive(options: any): boolean {
   return secretsPlace({ options } as Context)
 }

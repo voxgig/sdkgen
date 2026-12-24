@@ -148,7 +148,8 @@ function featurePath(name, key) {
  * @returns {boolean}
  */
 function secretsActive(ctx) {
-  return true === featureOption(ctx, 'secrets', 'active')
+  return true === featureOption(ctx, 'secrets', 'active') ||
+    true === featureOption(ctx, 'station', 'active')
 }
 
 

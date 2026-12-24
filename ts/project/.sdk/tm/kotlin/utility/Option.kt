@@ -115,7 +115,8 @@ object Option {
     FEATURE[name]?.get(key)?.path ?: (path("feature") + "." + name + "." + key)
 
   /** One predicate for the constructor's credential check and the mark a call carries. */
-  fun secretsActive(ctx: Context?): Boolean = true == featureOption(ctx, "secrets", "active")
+  fun secretsActive(ctx: Context?): Boolean =
+    true == featureOption(ctx, "secrets", "active") || true == featureOption(ctx, "station", "active")
 
   /**
    * A feature's options by the keys its source reads, a dotted key as a map

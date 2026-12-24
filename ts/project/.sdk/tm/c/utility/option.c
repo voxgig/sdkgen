@@ -189,12 +189,16 @@ char* feature_path(const char* name, const char* key) {
   return path;
 }
 
-// One predicate for the constructor's credential check and the mark a call carries.
-bool secrets_active(Context* ctx) {
-  voxgig_value* active = feature_option(ctx, "secrets", "active");
+static bool feature_on(Context* ctx, const char* name) {
+  voxgig_value* active = feature_option(ctx, name, "active");
   bool on = voxgig_is_bool(active) && voxgig_as_bool(active);
   voxgig_release(active);
   return on;
+}
+
+// One predicate for the constructor's credential check and the mark a call carries.
+bool secrets_active(Context* ctx) {
+  return feature_on(ctx, "secrets") || feature_on(ctx, "station");
 }
 
 // A copy of a map without the value at a path, and without a map that held only it.

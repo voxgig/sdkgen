@@ -64,6 +64,21 @@ class ConstructionTest extends TestCase
         ];
     }
 
+    // The same with station generated beside secrets.
+    private static function stationed(): array
+    {
+        $config = self::config();
+        $config['feature']['station'] = [];
+        return $config;
+    }
+
+    private static function station(): ProjectNameBaseFeature
+    {
+        $station = new ProjectNameBaseFeature();
+        $station->name = 'station';
+        return $station;
+    }
+
     // The config's options where the generator sets them.
     private static function configured(): array
     {
@@ -156,6 +171,7 @@ class ConstructionTest extends TestCase
             $this->refused($some, 'auth_required', $last);
         }
         $this->refused(['feature' => ['secrets' => ['active' => false]]], 'auth_required');
+        $this->refused(['feature' => ['station' => ['active' => false]]], 'auth_required');
     }
 
     public function test_construction_exemptions(): void
@@ -171,6 +187,27 @@ class ConstructionTest extends TestCase
             ['feature' => ['secrets' => ['active' => true]]],
         ] as $options) {
             $this->assertIsArray(self::construct($options));
+        }
+    }
+
+    // Station places the credential at the transport, as secrets does: generated,
+    // or carried by an extend instance, which is how station adopts a client.
+    public function test_construction_an_active_station_exempts_it(): void
+    {
+        if ([] === self::bound()) {
+            $this->markTestSkipped('this SDK declares no scheme, so no credential is required');
+        }
+        $on = ['active' => true];
+        $this->assertIsArray(self::made(Runner::atPath(['feature' => ['station' => $on]]), self::stationed()));
+        try {
+            self::made(Runner::atPath(['feature' => ['station' => self::OFF]]), self::stationed());
+            $this->fail('expected an auth_required error for station off');
+        } catch (ProjectNameError $err) {
+            $this->assertSame('auth_required', $err->sdk_code, $err->getMessage());
+        }
+        $this->refused(['feature' => ['station' => $on]], 'feature_unknown', "no feature is named 'station'");
+        if (null === (ProjectNameSchema::option()['extend']['retired'] ?? null)) {
+            $this->assertIsArray(self::construct(['feature' => ['station' => $on], 'extend' => [self::station()]]));
         }
     }
 
@@ -390,6 +427,13 @@ class ConstructionTest extends TestCase
         $keyed = $answer(0 < count($needs) ? self::holding($needs, 'k1') : Runner::credential('k1'));
         $this->assertSame($bare, $keyed);
         fwrite(STDERR, 'keyless: 401 with a credential reads ' . $keyed . "\n");
+        // Station places the credential after the auth step, which leaves no mark.
+        if (null === (ProjectNameSchema::option()['extend']['retired'] ?? null)
+            && !array_key_exists('station', (array)($config['feature'] ?? []))) {
+            $this->assertSame($bare, $answer(['feature' => ['station' => ['active' => true]],
+                'extend' => [self::station()]]));
+            fwrite(STDERR, "keyless: 401 with station active reads bare\n");
+        }
         if (0 < count($credential)) {
             return;
         }

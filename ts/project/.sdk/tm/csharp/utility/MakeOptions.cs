@@ -11,8 +11,8 @@ namespace ProjectNameSdk.Util;
 
 public static partial class SdkUtility
 {
-    // The secrets feature supplies the credential at the transport, after the
-    // construction check and the auth step.
+    // The secrets and station features supply the credential at the transport,
+    // after the construction check and the auth step.
     internal static bool SecretsActive(Dictionary<string, object?> options) =>
         SdkOption.SecretsActive(new Context(new Dictionary<string, object?> { ["options"] = options }, null));
 
@@ -426,7 +426,7 @@ public static partial class SdkUtility
         }
 
         // Refused without the credential the scheme needs, unless auth is
-        // off, the client is in test mode, or the secrets feature supplies it
+        // off, the client is in test mode, or the secrets or station feature supplies it
         // later.
         var missing = new List<string>();
         if ((StructUtils.GetProp(scheme, "credential") ??

@@ -193,6 +193,8 @@ static void credential_refusals(void) {
   }
   refused(cmap(1, "feature", cmap(1, "secrets", active(false))), "auth_required", NULL, NULL,
     "the secrets feature off is no exemption");
+  refused(cmap(1, "feature", cmap(1, "station", active(false))), "auth_required", NULL, NULL,
+    "the station feature off is no exemption");
   free(offword);
   free(paths[0]);
   free(paths[1]);
@@ -207,6 +209,32 @@ static void exemptions(void) {
   constructs(cmap(1, "test", active(true)), "the test option constructs");
   constructs(cmap(1, "feature", cmap(1, "test", active(true))), "the test feature constructs");
   constructs(cmap(1, "feature", cmap(1, "secrets", active(true))), "the secrets feature constructs");
+}
+
+// The probe's config with station generated beside secrets.
+static voxgig_value* stationed(void) {
+  voxgig_value* config = construct_config();
+  setp(getp(config, "feature"), "station", v_map());
+  return config;
+}
+
+// Station places the credential at the transport, as secrets does. This port
+// has no extend option, so only a generated station can be active.
+static void station_exemption(void) {
+  const char* ids[3];
+  if (0 == probe_ids(ids)) {
+    printf("station: skipped, this SDK takes no credential\n");
+    return;
+  }
+  PNError* err = NULL;
+  char msg[1024];
+  voxgig_value* made = construct_in(stationed(), cmap(1, "feature", cmap(1, "station", active(true))), &err);
+  snprintf(msg, sizeof(msg), "a generated station constructs: %s", NULL == err ? "" : err->msg);
+  CHECK(NULL != made && NULL == err, msg);
+  refused_in(stationed(), cmap(1, "feature", cmap(1, "station", active(false))), "auth_required", NULL, NULL,
+    "a generated station off is no exemption");
+  refused(cmap(1, "feature", cmap(1, "station", active(true))), "feature_unknown",
+    "no feature is named 'station'", NULL, "a station the SDK does not generate is refused as unknown");
 }
 
 static voxgig_value* named(const char* name) {
@@ -1269,6 +1297,7 @@ int main(void) {
 
   credential_refusals();
   exemptions();
+  station_exemption();
   server_names();
   server_variables();
   feature_refusals();

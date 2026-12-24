@@ -143,7 +143,8 @@ class ProjectNameOption
     // One predicate for the constructor's credential check and the mark a call carries.
     public static function secretsActive(mixed $ctx): bool
     {
-        return true === self::featureOption($ctx, 'secrets', 'active');
+        return true === self::featureOption($ctx, 'secrets', 'active')
+            || true === self::featureOption($ctx, 'station', 'active');
     }
 
     // A feature's options by the keys its source reads, a dotted key as a member.

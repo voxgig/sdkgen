@@ -203,8 +203,8 @@ function carriedHeaders(ctx: Context): string[] {
 // context for the error a 401 or 403 becomes, with the feature it needed and
 // lacked. A scheme this step did not place counts as sent where the caller's
 // own header carries it, and with every one so carried there is no mark. None
-// where the secrets feature places the credential, later and perhaps on
-// another thread.
+// where the secrets or station feature places the credential, later and
+// perhaps on another thread.
 function credentialMark(ctx: Context, set: any, lacking: any[], carried: string[],
   feature?: string): void {
   if (null == ctx.out || secretsActive(ctx)) {

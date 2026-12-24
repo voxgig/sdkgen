@@ -131,7 +131,8 @@ func FeaturePath(name string, key string) string {
 // SecretsActive is one predicate for the constructor's credential check and
 // the mark a call carries.
 func SecretsActive(ctx *Context) bool {
-	return true == FeatureOption(ctx, "secrets", "active")
+	return true == FeatureOption(ctx, "secrets", "active") ||
+		true == FeatureOption(ctx, "station", "active")
 }
 
 // FeatureOptions gives a feature's options by the keys its source reads, a

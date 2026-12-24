@@ -2559,7 +2559,8 @@ Elsewhere such a client is built, and sends its requests unsigned.
 **The message of a refusal.** A `401` or `403` to a signed request reads as
 the server sent it: the feature writes the signature on each attempt, after
 the auth step, so that step places nothing and decides nothing. A request
-that went unsigned because the feature is off ends by naming it:
+that went unsigned because the feature is off ends by naming it, unless the
+client's `secrets` or `station` feature is active:
 `request: 401: Unauthorized: the hmac feature is not active`.
 
 **Seam:** transport, in the `sign` role (see

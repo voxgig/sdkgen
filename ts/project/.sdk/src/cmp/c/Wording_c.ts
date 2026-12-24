@@ -70,6 +70,8 @@ const station: StationWording = {
   envSecret: true,
   file: false,
   vendored: true,
+  options: 'sdk_options()',
+  prepare: 'sdk_prepare()',
 }
 
 

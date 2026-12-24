@@ -132,8 +132,9 @@
 ;; One predicate for the constructor's credential check and the mark a call
 ;; carries. Given an options map, it reads that map as make-options does.
 (defn secrets-active? [ctx]
-  (true? (feature-option (if (instance? clojure.lang.IDeref ctx) ctx (atom {:options ctx}))
-                         "secrets" "active")))
+  (let [ctx (if (instance? clojure.lang.IDeref ctx) ctx (atom {:options ctx}))]
+    (or (true? (feature-option ctx "secrets" "active"))
+        (true? (feature-option ctx "station" "active")))))
 
 ;; A copy of a map without the value at a path, and without a map that held only it.
 (defn- without-at [m ks]

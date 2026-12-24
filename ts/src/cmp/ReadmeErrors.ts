@@ -38,18 +38,31 @@ HTTP status (for error responses) and \`err\` holds the error.
 `,
 }
 
+// The features that place the credential after the auth step, so it leaves no mark.
+const PLACERS = ['secrets', 'station']
+
+
+function noneActive(names: string[]): string {
+  const quoted = names.map((name) => '`' + name + '`')
+  return 1 === quoted.length ? 'the ' + quoted[0] + ' feature is not active' :
+    2 === quoted.length ? 'neither the ' + quoted[0] + ' nor the ' + quoted[1] + ' feature is active' :
+    'none of the ' + quoted.slice(0, -1).join(', ') + ' and ' + quoted[quoted.length - 1] +
+    ' features is active'
+}
+
+
 // The endings of a request whose set needs a feature the client has off, where
 // the target builds such a client and the feature is the SDK's.
 function featureEndings(kit: any, carried: (name: string) => boolean, lang: ErrorsWording): string {
   const need = new Set((fact(kit, 'sets') as any[]).flatMap((s: any) => s.feature ?? []))
   const needed = (name: string) => true === lang.feature && carried(name) && need.has(name)
+  const placers = PLACERS.filter(carried)
   return (needed('hmac') ? `
-Where ${carried('secrets') ? 'neither the `hmac` nor the `secrets` feature is active' :
-    'the `hmac` feature is not active'}, a request of a set that signs goes
+Where ${noneActive(['hmac', ...placers])}, a request of a set that signs goes
 unsigned, and the message ends
 \`request: 401: Unauthorized: the hmac feature is not active\`.` : '') +
     (needed('secrets') ? `
-Where the \`secrets\` feature is not active and the client holds no token, a
+Where ${noneActive(placers)} and the client holds no token, a
 request of a set that buys its token goes without one, and the message ends
 by naming the option and the feature.` : '')
 }
@@ -58,7 +71,7 @@ by naming the option and the feature.` : '')
 // The paragraph on a 401 or 403 to a request sent without a credential. None
 // for a scheme that takes none from the caller.
 function unauthenticated(kit: any, carried: (name: string) => boolean, lang: ErrorsWording): string {
-  const secrets = carried('secrets')
+  const placers = PLACERS.filter(carried)
   const auth = fact(kit, 'auth')
   const needs: string[] = auth.needs
   if (0 === needs.length) {
@@ -71,18 +84,25 @@ function unauthenticated(kit: any, carried: (name: string) => boolean, lang: Err
   const signed = schemes.some((s) => s.primary && 'hmac' === s.kind)
   const required = 0 < (auth.credential as string[]).length
   const endings = required ? '' : featureEndings(kit, carried, lang)
-  const secretsLine = secrets ? `
-Nor does a client whose \`secrets\` feature is active, since the feature
-places its credential after the step that decides the ending.` : ''
+  const features = placers.map((name) => '`' + name + '`').join(' or ')
+  // Station places nothing under a primary scheme that signs: the hmac feature does.
+  const unplaced = signed && placers.includes('station')
+  const placed = 0 === placers.length ? '' : unplaced ? `
+Nor does a client whose ${features} feature is active.` : 1 === placers.length ? `
+Nor does a client whose ${features} feature is active, since the feature
+places its credential after the step that decides the ending.` : `
+Nor does a client whose ${features} feature is active,
+since either feature places its credential after the step that decides
+the ending.`
 
   // The one ending a client of the primary scheme can get: construction refuses
-  // one without a required credential, outside test mode and the secrets
-  // feature, and the auth step leaves no mark on a signed request.
+  // one without a required credential, outside test mode and the features that
+  // place it, and the auth step leaves no mark on a signed request.
   if (required || signed) {
     return `An operation answered \`401\` or \`403\` fails with the code
 \`request_status\` and that status. ${required ? `A client made with its
-${needs.map((need) => '`' + need + '`').join(' or ')} option unset is refused${secrets
-    ? ' unless its `secrets` feature\nis active' : ''}, so outside test mode the one ending the message can gain
+${needs.map((need) => '`' + need + '`').join(' or ')} option unset is refused${0 < placers.length
+    ? ' unless its ' + features + ' feature\nis active' : ''}, so outside test mode the one ending the message can gain
 is for a client with auth switched off:` : `Where the client has auth
 switched off, the message ends by saying so:`}
 \`request: 401: Unauthorized: auth is switched off for this client\`.
@@ -92,7 +112,7 @@ header, a cookie, a hook or the caller's own transport, does not change
 it. A request gets no ending where ${signed ? `the caller set the
 \`${auth.name}\` header in the \`headers\` option` : `it carries a header the caller set in
 the \`headers\` option under the scheme's own header name`}.${signs ? `
-A signed request gets no ending.` : ''}${secretsLine}${endings}
+A signed request gets no ending.` : ''}${placed}${endings}
 
 `
   }
@@ -113,7 +133,7 @@ change it. A request gets neither ending where the client put a credential
 on it, from its options or from a header the call passed, or where it
 carries a header the caller set in the \`headers\` option under the
 scheme's own header name.${signs ? `
-A signed request gets neither ending.` : ''}${secretsLine}${endings}
+A signed request gets neither ending.` : ''}${placed}${endings}
 
 `
 }

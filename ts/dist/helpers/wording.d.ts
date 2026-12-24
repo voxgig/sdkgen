@@ -35,6 +35,8 @@ type StationWording = {
     checkout?: string;
     loader?: null | ((Name: string) => string);
     bootstrap?: (pkg: string) => string;
+    options?: string;
+    prepare?: string;
 };
 type IntroExample = {
     model: any;

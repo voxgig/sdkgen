@@ -38,8 +38,8 @@ my $CLEAN_DEFAULTS = ProjectNameCleanSupport::clean_defaults();
 # The clean settings, wherever the model places them.
 my @CLEAN_PATHS = ('clean', map { option_path("clean.$_") } sort keys %$CLEAN_DEFAULTS);
 
-# The secrets feature supplies the credential at the transport, after the
-# construction check and the auth step.
+# The secrets and station features supply the credential at the transport,
+# after the construction check and the auth step.
 sub secrets_active {
   my ($options) = @_;
   return ProjectNameOption::secrets_active({ 'options' => $options });
@@ -510,7 +510,7 @@ $REGISTRY{make_options} = sub {
   }
 
   # Refused without the credential the scheme needs, unless auth is off, the
-  # client is in test mode, or the secrets feature supplies it later.
+  # client is in test mode, or the secrets or station feature supplies it later.
   my $credential = defined $scheme && Voxgig::Struct::islist($scheme->{credential})
     ? $scheme->{credential} : $config->{credential};
   my @missing = grep {

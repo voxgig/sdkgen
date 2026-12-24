@@ -56,6 +56,8 @@ const station: StationWording = {
   connect: true,
   registers: true,
   vendored: true,
+  options: 'options',
+  prepare: 'prepare',
 }
 
 
