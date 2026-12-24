@@ -294,7 +294,6 @@ function authScheme(ctx: Context): any {
 }
 
 
-// The declared set's first scheme whether or not auth is off.
 function declaredScheme(ctx: Context): any {
   const first = declaredSet(ctx)?.scheme?.[0]
   return ctx.config?.schemes?.find((s: any) => first?.name === s?.name) ?? first
