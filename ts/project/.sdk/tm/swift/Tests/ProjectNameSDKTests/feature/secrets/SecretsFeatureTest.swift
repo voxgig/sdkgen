@@ -1609,10 +1609,29 @@ final class SecretsFeatureTest: XCTestCase {
     granted(w, grantform, clientpair, "without a scope")
     credentialIs(w.api()[1].auth, "ACCESS01")
 
+    let explicit: [(String, Value)] = [("id", .string("EXPLICITID01")), ("secret", .string("EXPLICITSECRET01"))]
+    let explicitPair = VMap()
+    for (k, v) in explicit { explicitPair.entries[k] = v }
+    // The pair can meet a set whose scheme declares its own exchange: the purchase goes there.
+    let exchange = setSchemes(SdkRunner.setOf(SdkRunner.atPath(vm(("client", .map(explicitPair)),
+      ("base", .string(SecretsFeatureTest.BASE)))))?.asMap).compactMap { gp($0, "exchange").asMap }.first
     w = SecretsWire()
-    client = grant(w, [("id", .string("EXPLICITID01")), ("secret", .string("EXPLICITSECRET01"))])
-    _ = client.direct(probe)
-    granted(w, grantform, "EXPLICITID01:EXPLICITSECRET01", "explicit options")
+    if let exchange = exchange {
+      w.tokenpath = tokenPathOf(exchange)
+    }
+    client = grant(w, explicit)
+    res = client.direct(probe)
+    XCTAssertEqual(.bool(true), res.entries["ok"], messageOf(errOf(res)))
+    XCTAssertEqual(1, w.token().count, "explicit options: one purchase")
+    if let url = exchange.flatMap({ gp($0, "url").asString }), let first = w.token().first {
+      XCTAssertEqual(url, first.url, "explicit options: the declared url")
+    }
+    // Form-encoded as a browser encodes a form field: a space becomes a plus.
+    let form = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789*-._ ")
+    let scope = exchange.flatMap { gp($0, "scope").asString }.map {
+      "&scope=" + ($0.addingPercentEncoding(withAllowedCharacters: form) ?? $0).replacingOccurrences(of: " ", with: "+")
+    } ?? ""
+    granted(w, grantform + scope, "EXPLICITID01:EXPLICITSECRET01", "explicit options")
     XCTAssertEqual("EXPLICITID01", try secretsOf(client)?.sekreto()?.getfrom("options", "client.id"))
 
     w = SecretsWire()

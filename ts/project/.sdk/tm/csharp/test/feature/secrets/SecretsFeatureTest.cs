@@ -2515,6 +2515,11 @@ public class SecretsFeatureTest
     private const string ClientPair = "CLIENT01:S3CR%3AET%2F01+x";
     private const string GrantForm = "grant_type=client_credentials";
 
+    // A value as a form encodes it: letters, digits and *-._ as they are, a space as +.
+    private static string FormValue(string value) => string.Concat(Encoding.UTF8.GetBytes(value).Select(b =>
+        char.IsAsciiLetterOrDigit((char)b) || "*-._".Contains((char)b) ? ((char)b).ToString()
+            : ' ' == b ? "+" : "%" + b.ToString("X2")));
+
     // A store of its own, so the options the caller set do not carry the pair.
     private static ProbeProvider ClientStore() => new()
     {
@@ -2591,14 +2596,31 @@ public class SecretsFeatureTest
         bought += Granted(w, GrantForm, ClientPair);
         CredentialIs(w.Api()[1].Auth, "ACCESS01");
 
-        w = new Wire();
-        client = GrantClient(w, new Dictionary<string, object?>
+        var explicitPair = new Dictionary<string, object?>
         {
             ["id"] = "EXPLICITID01",
             ["secret"] = "EXPLICITSECRET01",
-        });
-        client.Direct(probe);
-        bought += Granted(w, GrantForm, "EXPLICITID01:EXPLICITSECRET01");
+        };
+        // The pair can meet a set whose scheme declares its own exchange: the purchase goes there.
+        var exchange = SdkOption.SetSchemes(TestRunner.SetOf(TestRunner.AtPath(new Dictionary<string, object?>
+        {
+            ["client"] = explicitPair,
+            ["base"] = SecretsBase,
+        }))).Select(s => s.GetValueOrDefault("exchange") as Dictionary<string, object?>)
+            .FirstOrDefault(x => null != x);
+        var exchangeUrl = exchange?.GetValueOrDefault("url") as string;
+        var exchangeScope = exchange?.GetValueOrDefault("scope") as string;
+        w = new Wire { TokenPath = null == exchange ? "auth/token" : TokenPathOf(exchange) };
+        client = GrantClient(w, explicitPair);
+        res = client.Direct(probe);
+        Assert.True(Equals(res["ok"], true), ErrMessage(res));
+        Assert.Single(w.Token());
+        if (null != exchangeUrl)
+        {
+            Assert.Equal(exchangeUrl, w.Token()[0].Url);
+        }
+        bought += Granted(w, GrantForm + (null == exchangeScope ? "" : "&scope=" + FormValue(exchangeScope)),
+            "EXPLICITID01:EXPLICITSECRET01");
         Assert.Equal("EXPLICITID01", SecretsOf(client)!.GetSekreto()!.GetFrom("options", "client.id"));
 
         w = new Wire { ApiStatus = new List<int> { 401, 200 } };

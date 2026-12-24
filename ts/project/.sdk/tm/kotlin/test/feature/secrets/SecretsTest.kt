@@ -1535,10 +1535,20 @@ class SecretsTest {
     granted(w, GRANTFORM, CLIENTPAIR, "without a scope")
     credentialIs(w.api()[1].auth, "ACCESS01")
 
+    val explicit = mapOf("id" to "EXPLICITID01", "secret" to "EXPLICITSECRET01")
+    // The pair can meet a set whose scheme declares its own exchange: the purchase goes there.
+    val exchanging = Option.setSchemes(RunnerSupport.setOf(RunnerSupport.atPath(map("client" to explicit, "base" to BASE))))
+      .firstOrNull { null != it["exchange"] }
+    val exchange = exchanging?.get("exchange") as? Map<*, *>
     w = Wire()
-    client = grant(w, mapOf("id" to "EXPLICITID01", "secret" to "EXPLICITSECRET01"))
-    client.direct(probe)
-    granted(w, GRANTFORM, "EXPLICITID01:EXPLICITSECRET01", "explicit options")
+    if (null != exchanging) w.tokenpath = tokenPath(exchanging)
+    client = grant(w, explicit)
+    res = client.direct(probe)
+    assertEquals(true, res["ok"], messageOf(res["err"] as? Throwable))
+    assertEquals(1, w.token().size, "explicit options: one purchase")
+    (exchange?.get("url") as? String)?.let { assertEquals(it, w.token()[0].url, "explicit options: the declared url") }
+    val scope = (exchange?.get("scope") as? String)?.let { "&scope=" + java.net.URLEncoder.encode(it, Charsets.UTF_8) }
+    granted(w, GRANTFORM + (scope ?: ""), "EXPLICITID01:EXPLICITSECRET01", "explicit options")
     assertEquals("EXPLICITID01", secretsFeatureOf(client)!!.sekreto()!!.getfrom("options", "client.id"))
 
     w = Wire()

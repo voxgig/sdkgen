@@ -1574,10 +1574,25 @@ object SecretsTestMain {
     granted(w, GRANTFORM, CLIENTPAIR, "without a scope")
     if (2 <= w.api().length) credentialIs("grant.next", w.authof(w.api()(1)), "ACCESS01")
 
+    val explicit = Seq[(String, Object)]("id" -> "EXPLICITID01", "secret" -> "EXPLICITSECRET01")
+    // The pair can meet a set whose scheme declares its own exchange: the purchase goes there.
+    val exchanging = OptionUtility.setSchemes(SdkTestSupport.setOf(SdkTestSupport.atPath(jmap("client" -> jmap(explicit*), "base" -> BASE))))
+      .find(s => null != exchangeOf(s))
+    val exchange = exchanging.map(exchangeOf).orNull
+    val exchangeUrl = if (null == exchange) null else text(exchange.get("url"))
+    val exchangeScope = if (null == exchange) null else text(exchange.get("scope"))
     w = new Wire()
-    client = grant(w, clientStore(), "id" -> "EXPLICITID01", "secret" -> "EXPLICITSECRET01")
-    client.direct(probe)
-    granted(w, GRANTFORM, "EXPLICITID01:EXPLICITSECRET01", "explicit options")
+    exchanging.foreach(s => w.tokenpath = tokenPath(s))
+    client = grant(w, clientStore(), explicit*)
+    res = client.direct(probe)
+    check("grant.explicit.ok", java.lang.Boolean.TRUE == res.get("ok"), errof(res))
+    eqi("grant.explicit.one", 1, w.token().length)
+    if (null != exchangeUrl && w.token().nonEmpty) {
+      eqs("grant.explicit.url", exchangeUrl, String.valueOf(w.token().head.get("url")))
+    }
+    granted(w, GRANTFORM + (if (null == exchangeScope) "" else
+      "&scope=" + java.net.URLEncoder.encode(exchangeScope, StandardCharsets.UTF_8)),
+      "EXPLICITID01:EXPLICITSECRET01", "explicit options")
     eqs("grant.explicit", "EXPLICITID01",
       secretsFeatureOf(client).sekreto().getfrom("options", "client.id"))
 
