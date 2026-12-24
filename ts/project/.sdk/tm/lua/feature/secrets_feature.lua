@@ -373,9 +373,10 @@ function SecretsFeature:init(ctx, options)
   self._cache = (self.options["cache"] ~= false)
 
   -- Exchange config, normalised once. Nil when off, so every later
-  -- decision is a nil check.
+  -- decision is a nil check. A set with no scheme to place a bought
+  -- token buys none.
   local xopts = helpers.to_map(self.options["exchange"])
-  if xopts ~= nil and xopts["active"] == true then
+  if target ~= nil and xopts ~= nil and xopts["active"] == true then
     local statuses = {}
     if type(xopts["statuses"]) == "table" then
       for _, s in ipairs(xopts["statuses"]) do

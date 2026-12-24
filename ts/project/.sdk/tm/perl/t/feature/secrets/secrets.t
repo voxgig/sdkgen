@@ -1914,8 +1914,16 @@ sub token_path {
     $ENV{ env_of($id) } = 'SIGNID01';
     $ENV{ env_of($secret) } = 'SIGNSECRET01';
     my $chained = $signed_by->({ 'feature' => { 'secrets' => { 'active' => 1, %{ envchain() } } } });
+    # With the exchange on, the set has no scheme to place a bought token:
+    # it buys none, and its request goes out signed as before.
+    my $exchanged = $signed_by->({
+      %{ holding([$id, 'SIGNID01'], [$secret, 'SIGNSECRET01']) },
+      'refresh' => 'REFRESH01',
+      'feature' => { 'secrets' => { 'active' => 1, 'exchange' => { 'active' => 1 } } },
+    });
     ok(defined $given && '' ne $given, 'sets: the signer signed with its key given');
     is($chained, $given, "sets: the signer asks the chain for its key by each record's id");
+    is($exchanged, $given, 'sets: with the exchange on, the signing set signs as without it');
     $seen{records} += 2;
     $seen{signing}++;
     delete $ENV{ env_of($_) } for $id, $secret;

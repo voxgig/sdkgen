@@ -197,7 +197,7 @@ tm/clojure/feature/binary/sdk/feature/binary/plugin/resume/resume.clj 7926285c47
 tm/clojure/feature/binary/sdk/feature/binary/plugin/session_rufh/rufh.clj e3ef9ef58d17
 tm/clojure/feature/binary/sdk/feature/binary/plugin/session_tus/tus.clj cf3a7a8ff314
 tm/clojure/feature/binary/sdk/feature/binary/plugin/stream/stream.clj f86ed8450a58
-tm/clojure/feature/secrets/sdk/feature/secrets.clj afba4aea9477
+tm/clojure/feature/secrets/sdk/feature/secrets.clj 2825c48d9c45
 tm/clojure/feature/secrets/voxgig/plugin.clj 07ea8e3913b1
 tm/clojure/feature/secrets/voxgig/plugin/capability.clj 06a10247c21a
 tm/clojure/feature/secrets/voxgig/plugin/catalog.clj 6e3950bfab13
@@ -276,7 +276,7 @@ tm/clojure/test/sdk/test/construction.clj 2be1cfc59abd
 tm/clojure/test/sdk/test/feature.clj cb5abcc6cf35
 tm/clojure/test/sdk/test/feature/binary/binary_test.clj 96de4c2a32e9
 tm/clojure/test/sdk/test/feature/hmac.clj fd1eaa965004
-tm/clojure/test/sdk/test/feature/secrets.clj b6b7139b1719
+tm/clojure/test/sdk/test/feature/secrets.clj eae0c29650ea
 tm/clojure/test/sdk/test/netsim.clj 4c939263e8ff
 tm/clojure/test/sdk/test/omni.clj 7fa7c90b1bb7
 tm/clojure/test/sdk/test/omni_smoke.clj 8a48e55961c6

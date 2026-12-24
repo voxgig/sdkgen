@@ -1339,9 +1339,14 @@
                                (client/direct (client/make-sdk (t/at-path opts)) (vs/jm "method" "GET" "path" "/thing"))
                                (first @sent)))
                  given (signed-by [[id "SIGNID01"] [secret "SIGNSECRET01"]] nil)
-                 chained (signed-by [] (chain [[id "SIGNID01"] [secret "SIGNSECRET01"]]))]
+                 chained (signed-by [] (chain [[id "SIGNID01"] [secret "SIGNSECRET01"]]))
+                 ;; With the exchange on, the set has no scheme to place a bought
+                 ;; token: it buys none, and its request goes out signed as before.
+                 exchanged (signed-by [[id "SIGNID01"] [secret "SIGNSECRET01"] ["refresh" "REFRESH01"]]
+                                      (vs/jm "active" true "exchange" (vs/jm "active" true)))]
              (t/is-true (and (string? given) (not= "" given)) "the signer signed nothing with its key given")
              (t/is-eq chained given "the chain's key signs as the given one")
+             (t/is-eq exchanged given "with the exchange on, the signing set did not sign as without it")
              (count! :records 2 :signing 1))))))
 
     (t/run-check
