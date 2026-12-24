@@ -1819,7 +1819,10 @@ class SecretsTest {
     }
     val sent = mutableListOf<Call>()
     var bought = 0
+    var unnamed = 0
 
+    // An unnamed exchange names its secret as with auth on, by the scheme's
+    // credential option, or not at all where the API declares no scheme.
     val refresh = TestProvider({ name -> if ("refresh_token" == name) "OFFREFRESH01" else null })
     val scenarios = listOf(
       Triple("a key the chain resolves", map("feature" to chainOpts(working("OFFKEY01"))), listOf(200)),
@@ -1828,6 +1831,12 @@ class SecretsTest {
       }, listOf(200)),
       Triple("a refusal", map("feature" to chainOpts(refresh, map(
         "name" to "refresh_token", "exchange" to map("active" to true)))), listOf(401)),
+      Triple("an unnamed refresh exchange", map("refresh" to "OFFREFRESH01",
+        "feature" to chainOpts(refresh, map("exchange" to map("active" to true)))), listOf(401)),
+      Triple("an unnamed client credentials exchange",
+        map("client" to map("id" to "OFFKEY01", "secret" to "OFFKEY02"),
+          "feature" to chainOpts(refresh, map("exchange" to map("active" to true,
+            "grant" to "client_credentials")))), listOf(401)),
     )
 
     for ((what, sdkopts, statuses) in scenarios) {
@@ -1850,11 +1859,13 @@ class SecretsTest {
 
       sent.addAll(w.api())
       bought += w.token().size
+      if (what.startsWith("an unnamed")) unnamed++
     }
 
     println("secrets: auth off by " + (if (declared) "option" else "config") + ": " +
       sent.size + " request(s), " + sent.count(carries) + " credential(s), " +
       bought + " token(s)")
+    println("secrets: auth off with an unnamed exchange: $unnamed client(s) built")
   }
 
   // With the feature active the auth step leaves no mark, since the

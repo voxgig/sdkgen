@@ -661,6 +661,33 @@ for (const lang of ['ts', 'js'] as const) {
       deepStrictEqual(make({}, cfg).allow.method, ['GET', 'POST', 'PUT'])
     })
   })
+
+
+  // A value of another kind where an option takes a map stays the caller's,
+  // for validation to refuse: the defaults fill a map, or no value at all.
+  describe(lang + ' makeOptions: a value given where a map is expected', () => {
+    const { makeOptions, config } = shipped(lang, BASIC + SERVERS, SECURED, ['test', 'retry'])
+    const make = (options: any) =>
+      construct(makeOptions, { auth: { active: false }, ...options }, config)
+    const methods = make({}).allow.method
+
+    test('is refused, not replaced by the defaults', () => {
+      const testmode = { test: { active: true } }
+      for (const opts of [{ allow: 123 }, { allow: 'x' }, { clean: 7 }, { clean: 'x' },
+        { ...testmode, feature: 5 }, { ...testmode, feature: 'x' },
+        { ...testmode, feature: { test: 5 } }]) {
+        refused(() => make(opts), 'options_invalid')
+      }
+    })
+
+    test('no value, null and a map take the defaults', () => {
+      for (const allow of [undefined, null, {}]) {
+        deepStrictEqual(make({ allow }).allow.method, methods)
+      }
+      strictEqual(make({ test: { active: true } }).feature.test.active, true)
+      strictEqual(make({ test: { active: true }, feature: {} }).feature.test.active, true)
+    })
+  })
 }
 
 

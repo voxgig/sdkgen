@@ -397,7 +397,8 @@ private fun addSecrets(cleancfg: CleanConfig, opts: Map<String, Any?>) {
 private fun passed(path: String, value: String): String =
   path.split(".").foldRight(value) { key, inner -> "{ $key: $inner }" }
 
-// Sets a value at a path, making the maps on the way.
+// Sets a value at a path, making the maps absent on the way. A value on the
+// way that is not a map is left for validation to refuse.
 @Suppress("UNCHECKED_CAST")
 private fun place(map: MutableMap<String, Any?>, path: String, value: Any?) {
   val keys = path.split(".")
@@ -407,7 +408,8 @@ private fun place(map: MutableMap<String, Any?>, path: String, value: Any?) {
     node = when (next) {
       is MutableMap<*, *> -> next as MutableMap<String, Any?>
       is Map<*, *> -> LinkedHashMap(next as Map<String, Any?>).also { node[key] = it }
-      else -> linkedMapOf<String, Any?>().also { node[key] = it }
+      null -> linkedMapOf<String, Any?>().also { node[key] = it }
+      else -> return
     }
   }
   node[keys.last()] = value

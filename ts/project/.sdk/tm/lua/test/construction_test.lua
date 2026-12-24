@@ -92,15 +92,20 @@ local function station()
   return f
 end
 
--- Set where the test writes them, as the generator places them, unless given as they stand.
-local function construct(options, cfg, given)
+-- The options make_options makes of these under a config, each at its path.
+local function made(options, cfg)
   local client = sdk.test(nil, nil)
   local utility = client:get_utility()
-  local placed = given and options or runner.at_path(options)
-  local ctx = utility.make_context({ options = placed, config = cfg or CONFIG }, nil)
+  local ctx = utility.make_context({ options = options, config = cfg or CONFIG }, nil)
   ctx.client = client
   ctx.utility = utility
-  return runner.at_home(utility.make_options(ctx)), ctx
+  return utility.make_options(ctx), ctx
+end
+
+-- Set where the test writes them, as the generator places them, unless given as they stand.
+local function construct(options, cfg, given)
+  local opts, ctx = made(given and options or runner.at_path(options), cfg)
+  return runner.at_home(opts), ctx
 end
 
 -- The error construction fails with, and its message.
@@ -323,6 +328,64 @@ describe("construction", function()
     assert.are.same({ "DELETE" },
       construct(with(off(), { allow = { method = { "DELETE" } } }), cfg).allow.method)
     assert.are.same({ "GET", "POST", "PUT" }, construct(off(), cfg).allow.method)
+  end)
+
+
+  -- Each map an option with a default sits in: an empty one is filled, and a
+  -- value of another kind is refused, never replaced by the defaults. So is one
+  -- in place of the feature map that test mode switches the mock on in.
+  it("refuses a value given where an option takes a map", function()
+    local typed, seen, maps = {}, {}, {}
+    for _, entry in ipairs(optionmod.ENTRIES) do
+      if entry.active == true and entry.default ~= nil then
+        typed[#typed + 1] = entry
+        local keys = {}
+        for key in string.gmatch(entry.path, "[^.]+") do keys[#keys + 1] = key end
+        for i = 1, #keys - 1 do
+          local path = table.concat(keys, ".", 1, i)
+          if not seen[path] then
+            seen[path] = true
+            maps[#maps + 1] = path
+          end
+        end
+      end
+    end
+    table.sort(maps)
+    assert.is_true(#maps > 0, "this SDK's table has no option with a default inside a map")
+
+    for _, path in ipairs(maps) do
+      local given = {}
+      runner.place(given, path, {})
+      runner.place(given, runner.path_of("auth.active"), false)
+      local out = made(given)
+      for _, entry in ipairs(typed) do
+        if string.sub(entry.path, 1, #path + 1) == path .. "." then
+          assert.are.same(entry.default, runner.walk(out, entry.path), entry.path)
+        end
+      end
+    end
+
+    local cases = {}
+    for _, path in ipairs(maps) do
+      for _, value in ipairs({ 123, "x" }) do
+        local opts = {}
+        runner.place(opts, path, value)
+        cases[#cases + 1] = { path .. " as " .. tostring(value), opts }
+      end
+    end
+    for _, path in ipairs({ optionmod.OPTION.feature.path, runner.path_of("feature.test") }) do
+      local opts = {}
+      runner.place(opts, path, 5)
+      runner.place(opts, optionmod.OPTION["test.active"].path, true)
+      cases[#cases + 1] = { path .. " as 5 in test mode", opts }
+    end
+    for _, case in ipairs(cases) do
+      local ok, err = pcall(made, case[2])
+      assert.is_false(ok, case[1] .. ": construction succeeded")
+      assert.are.equal("options_invalid", type(err) == "table" and err.code or nil,
+        case[1] .. ": " .. message(err))
+    end
+    print("construction: refused " .. #cases .. " value(s) given where a map is expected")
   end)
 
 

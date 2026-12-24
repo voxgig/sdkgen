@@ -249,6 +249,11 @@ def auth_scheme(ctx: Any) -> Any:
     """The scheme the client authenticates with: none where auth is off, the primary by hand."""
     if option(ctx, OPTION["auth.active"]) is False:
         return None
+    return declared_scheme(ctx)
+
+
+def declared_scheme(ctx: Any) -> Any:
+    """The client's scheme whether or not auth is off: the primary where it is."""
     scheme = option(ctx, DERIVED["scheme"])
     if scheme is not None:
         return scheme

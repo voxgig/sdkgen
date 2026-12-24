@@ -178,6 +178,12 @@ pub fn feature_path(name: []const u8, key: []const u8) []const u8 {
 /// one it chose, else the API's primary.
 pub fn scheme(ctx: *Context) Value {
     if (h.veq(held(ctx, entry("auth.active")), h.vbool(false))) return h.vnull();
+    return declared_scheme(ctx);
+}
+
+/// The client's scheme whether or not auth is off: the one it chose, else the
+/// API's primary. Null where the API declares none.
+pub fn declared_scheme(ctx: *Context) Value {
     const chosen = held(ctx, &DERIVED.scheme);
     if (chosen == .object) return chosen;
     const schemes = child(ctx.config, "schemes");
@@ -392,7 +398,8 @@ pub fn walk(node: Value, at: []const u8) Value {
     return lookup(node, at) orelse h.vnull();
 }
 
-/// Sets a value at a dotted path, making the maps on the way.
+/// Sets a value at a dotted path, making the maps absent on the way. A value
+/// on the way that is not a map is left for validation to refuse.
 pub fn place(node: Value, at: []const u8, value: Value) void {
     var cur = node;
     var keys = std.mem.splitScalar(u8, at, '.');
@@ -400,6 +407,7 @@ pub fn place(node: Value, at: []const u8, value: Value) void {
     while (keys.next()) |next| {
         var inner = child(cur, key);
         if (inner != .object) {
+            if (inner != .null) return;
             inner = h.omap();
             h.setp(cur, key, inner);
         }

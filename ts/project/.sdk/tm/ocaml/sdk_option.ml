@@ -56,17 +56,18 @@ let rec walk (node : value) (keys : string list) : value =
 let is_set (node : value) (keys : string list) : bool =
   match walk node keys with Noval -> false | _ -> true
 
-(* Sets a value at a path, making the maps on the way. *)
+(* Sets a value at a path, making the maps absent on the way. A value on the
+   way that is not a map is left for validation to refuse. *)
 let place (node : value) (keys : string list) (v : value) : unit =
   let rec go node keys =
     match keys with
     | [] -> ()
     | [last] -> setp node last v
     | key :: rest ->
-      let next = match getprop_raw node key with
-        | Map _ as m -> m
-        | _ -> let m = empty_map () in setp node key m; m in
-      go next rest in
+      match getprop_raw node key with
+      | Map _ as m -> go m rest
+      | Noval | Null -> let m = empty_map () in setp node key m; go m rest
+      | _ -> () in
   match node with Map _ -> go node keys | _ -> ()
 
 (* Removes the value at a path, where there is one. *)
@@ -160,15 +161,20 @@ let secrets_active (ctx : ctx) : bool =
   is_true (feature_option ctx "secrets" "active")
   || is_true (feature_option ctx "station" "active")
 
+(* The client's scheme whether or not auth is off: the one it chose, else the
+ * API's primary. Noval where the API declares none. *)
+let declared_scheme (ctx : ctx) : value =
+  match option ctx derived_scheme with
+  | Map _ as chosen -> chosen
+  | _ -> (match getp ctx.c_config "schemes" with
+      | List { contents = first :: _ } -> first
+      | _ -> Noval)
+
 (* The scheme the client sends its credential by: none where auth is off, the
  * one it chose, else the API's primary. *)
 let scheme (ctx : ctx) : value =
   if option ctx (entry "auth.active") = Bool false then Noval
-  else match option ctx derived_scheme with
-    | Map _ as chosen -> chosen
-    | _ -> (match getp ctx.c_config "schemes" with
-        | List { contents = first :: _ } -> first
-        | _ -> Noval)
+  else declared_scheme ctx
 
 (* The slot of each kind that holds the credential. *)
 let credential_slot = [("apikey", "key"); ("bearer", "token"); ("basic", "user"); ("hmac", "id")]

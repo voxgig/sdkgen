@@ -390,6 +390,51 @@ let () =
         let says = "Expected field " ^ path_of "headers" ^ " to be map, but found string" in
         check ("options: the struct port's message: " ^ e.err_msg) (starts_with e.err_msg says))
 
+(* Each map an option with a default sits in: an empty one is filled, and a
+ * value of another kind is refused, never replaced by the defaults. So is one
+ * in place of the feature map that test mode switches the mock on in. *)
+let () =
+  test "construction.refuses a value given where an option takes a map" (fun () ->
+      let typed = List.filter (fun (e : option_entry) -> e.oe_active && e.oe_default <> Noval)
+          (Array.to_list Sdk_option.entries) in
+      let maps = List.sort_uniq compare (List.concat_map (fun (e : option_entry) ->
+          let rec above acc = function
+            | [] | [_] -> []
+            | key :: rest -> let here = acc @ [key] in here :: above here rest in
+          above [] e.oe_keys) typed) in
+      check "options: this SDK's table has no option with a default inside a map" (maps <> []);
+      List.iter (fun keys ->
+          let label = String.concat "." keys in
+          let given = empty_map () in
+          Sdk_option.place given (Sdk_option.entry "base").oe_keys (Str keyless_base);
+          Sdk_option.place given keys (empty_map ());
+          Sdk_option.place given (Sdk_option.entry "auth.active").oe_keys (Bool false);
+          match Sdk_client.make given with
+          | exception Sdk_error_exc e -> failwith ("options: an empty " ^ label ^ " is refused: " ^ e.err_msg)
+          | client ->
+            let opts = client_options client in
+            let depth = List.length keys in
+            List.iter (fun (e : option_entry) ->
+                if depth < List.length e.oe_keys && List.filteri (fun i _ -> i < depth) e.oe_keys = keys then
+                  check ("options: " ^ e.oe_path ^ " holds its default beneath an empty " ^ label)
+                    (veq (Sdk_option.walk opts e.oe_keys) e.oe_default)) typed) maps;
+      let cases = List.concat_map (fun keys ->
+          List.map (fun v ->
+              let given = empty_map () in
+              Sdk_option.place given keys v;
+              (String.concat "." keys, given)) [Num 123.; Str "x"]) maps
+        @ List.map (fun path ->
+            let given = empty_map () in
+            Sdk_option.place given (String.split_on_char '.' path) (Num 5.);
+            Sdk_option.place given (Sdk_option.entry "test.active").oe_keys (Bool true);
+            (path, given)) [Sdk_option.path "feature"; path_of "feature.test"] in
+      List.iter (fun (label, given) ->
+          match Sdk_client.make given with
+          | _ -> failwith ("options: " ^ label ^ ": a client was made")
+          | exception Sdk_error_exc e ->
+            check_str ("options: " ^ label ^ ": " ^ e.err_msg) e.err_code "options_invalid") cases;
+      Printf.printf "construction: refused %d value(s) given where a map is expected\n" (List.length cases))
+
 let refused_with (given : value) (code : string) (said : string) : unit =
   match Sdk_client.make given with
   | _ -> failwith ("options: no " ^ code ^ " error: " ^ said)

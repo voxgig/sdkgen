@@ -3,7 +3,7 @@ const { BaseFeature } = require('../base/BaseFeature')
 const { fetcher, getOnlyRefusal } = require('../../utility/FetcherUtility')
 const { cancelBody } = require('../../utility/TransferUtility')
 const {
-  OPTION, authScheme, configOption, featurePath, option, slotId, slotOption,
+  OPTION, authScheme, configOption, declaredScheme, featurePath, option, slotId, slotOption,
 } = require('../../utility/OptionUtility')
 const { cookieKeep } = require('../../utility/PrepareHeadersUtility')
 const { escurl } = require('../../utility/StructUtility')
@@ -185,9 +185,10 @@ class SecretsFeature extends BaseFeature {
     const credname = configOption(ctx, OPTION['auth.name'])
     this._credname = 'string' === typeof credname && '' !== credname ? credname : 'Authorization'
 
-    // The provider chain is asked for the credential by its option's id.
+    // The provider chain is asked for the credential by its option's id, which
+    // the declared scheme names with auth on or off. An API with none names none.
     this._secretname = 'string' === typeof fopts.name &&
-      '' !== fopts.name ? fopts.name : slotId(scheme) ?? ''
+      '' !== fopts.name ? fopts.name : slotId(declaredScheme(ctx)) ?? ''
 
     // Exchange config, normalised once. Null when off, so every later
     // decision is a null check rather than a repeated `true === ...active`.
@@ -221,7 +222,9 @@ class SecretsFeature extends BaseFeature {
     const give = (name, value) => {
       if ('string' === typeof value && '' !== value) {
         this._register(value)
-        given[envkey(name)] = value
+        if ('' !== name) {
+          given[envkey(name)] = value
+        }
       }
     }
 

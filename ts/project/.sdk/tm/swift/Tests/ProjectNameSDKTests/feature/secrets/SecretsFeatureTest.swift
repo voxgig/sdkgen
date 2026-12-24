@@ -1681,6 +1681,8 @@ final class SecretsFeatureTest: XCTestCase {
       "and \(expiry) on expiry, refused \(getonly) under GET-only, \(leaks.count) leak(s)")
   }
 
+  // An unnamed exchange names its secret as with auth on, by the scheme's
+  // credential option, or not at all where the API declares no scheme.
   func testAuthOffPlacesNoCredentialAndBuysNoToken() {
     let declared = nil != SdkRunner.atHome(gp(SdkConfig.sharedConfig(), "options").asMap).entries["auth"]
     let secrets = ["OFFKEY01", "OFFKEY02", "OFFREFRESH01", "ACCESS01"]
@@ -1689,11 +1691,21 @@ final class SecretsFeatureTest: XCTestCase {
     }
     var sent: [SecretsWire.Call] = []
     var bought = 0
+    var unnamed = 0
 
     let scenarios: [(String, [(String, Value)], Int)] = [
       ("a key the chain resolves", [("feature", chainOpts(working("OFFKEY01")))], 200),
       ("an explicit credential", [("feature", .map(vm(("secrets", .map(vm(("active", .bool(true))))))))], 200),
       ("a refusal", [("feature", chainOpts(working("OFFREFRESH01"), [exchangeOn()]))], 401),
+      ("an unnamed refresh exchange", [
+        ("refresh", .string("OFFREFRESH01")),
+        ("feature", .map(vm(("secrets", .map(vm(("active", .bool(true)), exchangeOn())))))),
+      ], 401),
+      ("an unnamed client credentials exchange", [
+        ("client", .map(vm(("id", .string("OFFKEY01")), ("secret", .string("OFFKEY02"))))),
+        ("feature", .map(vm(("secrets", .map(vm(("active", .bool(true)),
+          exchangeOn([("grant", .string("client_credentials"))]))))))),
+      ], 401),
     ]
 
     let off: [(String, Value)] = declared ? [("auth", authOff)] : []
@@ -1715,10 +1727,14 @@ final class SecretsFeatureTest: XCTestCase {
 
       sent += w.api()
       bought += w.token().count
+      if what.hasPrefix("an unnamed") {
+        unnamed += 1
+      }
     }
 
     print("secrets: auth off by \(declared ? "option" : "config"): \(sent.count) request(s), " +
       "\(sent.filter(carries).count) credential(s), \(bought) token(s)")
+    print("secrets: auth off with an unnamed exchange: \(unnamed) client(s) built")
   }
 
   // With the feature active the auth step leaves no mark, since the

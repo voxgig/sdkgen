@@ -1651,15 +1651,18 @@ fn carries(c: Call) bool {
     return false;
 }
 
+// An unnamed exchange names its secret as with auth on, by the scheme's
+// credential option, or not at all where the API declares no scheme.
 test "auth off: the feature places no credential and buys no token" {
     if (!present()) return error.SkipZigTest;
     const declared = h.getp(fh.at_home(h.getp(sdk.make_config(), "options")), "auth") == .object;
     var sent: usize = 0;
     var credentials: usize = 0;
     var bought: usize = 0;
+    var unnamed: usize = 0;
 
     var scenario: usize = 0;
-    while (scenario < 3) : (scenario += 1) {
+    while (scenario < 5) : (scenario += 1) {
         const w = Wire.new();
         const sdkopts = h.omap();
         if (declared) h.setp(sdkopts, "auth", fh.auth_off());
@@ -1669,9 +1672,21 @@ test "auth off: the feature places no credential and buys no token" {
         } else if (1 == scenario) {
             if (0 < cred_id().len) sdk.option.place(sdkopts, fh.id_home(cred_id()), h.vstr("OFFKEY02"));
             fopts = secrets_opts(h.ja(&.{}), vnull());
-        } else {
+        } else if (2 == scenario) {
             w.apistatus = &.{401};
             fopts = exchange_opts(h.ja(&.{Scripted.new("OFFREFRESH01", null).fn_val()}), vnull());
+        } else if (3 == scenario) {
+            w.apistatus = &.{401};
+            sdk.option.place(sdkopts, fh.id_home("refresh"), h.vstr("OFFREFRESH01"));
+            fopts = secrets_opts(h.ja(&.{}), h.jo(&.{.{ "exchange", h.jo(&.{.{ "active", h.vbool(true) }}) }}));
+        } else {
+            w.apistatus = &.{401};
+            sdk.option.place(sdkopts, fh.id_home("client.id"), h.vstr("OFFKEY01"));
+            sdk.option.place(sdkopts, fh.id_home("client.secret"), h.vstr("OFFKEY02"));
+            fopts = secrets_opts(h.ja(&.{}), h.jo(&.{.{ "exchange", h.jo(&.{
+                .{ "active", h.vbool(true) },
+                .{ "grant", h.vstr("client_credentials") },
+            }) }}));
         }
         const client = secrets_client(w, sdkopts, fopts);
         _ = direct_probe(client);
@@ -1687,11 +1702,13 @@ test "auth off: the feature places no credential and buys no token" {
         }
         sent += w.api().len;
         bought += w.token_calls();
+        if (3 <= scenario) unnamed += 1;
     }
 
     std.debug.print("\nsecrets: auth off by {s}: {d} request(s), {d} credential(s), {d} token(s)\n", .{
         if (declared) "option" else "config", sent, credentials, bought,
     });
+    std.debug.print("secrets: auth off with an unnamed exchange: {d} client(s) built\n", .{unnamed});
 }
 
 fn bare(msg: []const u8) bool {

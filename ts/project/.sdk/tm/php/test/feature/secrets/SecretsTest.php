@@ -1714,12 +1714,20 @@ ROUTER;
         };
         $sent = [];
         $bought = 0;
+        $unnamed = 0;
 
+        // An unnamed exchange names its secret as with auth on, by the scheme's
+        // credential option, or not at all where the API declares no scheme.
         $scenarios = [
             ['a key the chain resolves', [self::credkey() => 'OFFKEY01'], [], [], [200]],
             ['an explicit credential', [], ProjectNameTestRunner::credential('OFFKEY02'), [], [200]],
             ['a refusal', ['REFRESH_TOKEN' => 'OFFREFRESH01'], [],
                 ['name' => 'refresh_token', 'exchange' => ['active' => true]], [401]],
+            ['an unnamed refresh exchange', [], ['refresh' => 'OFFREFRESH01'],
+                ['exchange' => ['active' => true]], [401]],
+            ['an unnamed client credentials exchange', [],
+                ['client' => ['id' => 'OFFKEY01', 'secret' => 'OFFKEY02']],
+                ['exchange' => ['active' => true, 'grant' => 'client_credentials']], [401]],
         ];
 
         foreach ($scenarios as [$what, $env, $sdkopts, $fopts, $statuses]) {
@@ -1741,6 +1749,7 @@ ROUTER;
 
             $sent = array_merge($sent, $wire->api());
             $bought += count($wire->token());
+            $unnamed += str_starts_with($what, 'an unnamed') ? 1 : 0;
             foreach ($env as $name => $value) {
                 $this->clearenv($name);
             }
@@ -1748,6 +1757,7 @@ ROUTER;
 
         print("\nsecrets: auth off by " . $by . ': ' . count($sent) . ' request(s), ' .
             count(array_filter($sent, $carries)) . ' credential(s), ' . $bought . " token(s)\n");
+        print('secrets: auth off with an unnamed exchange: ' . $unnamed . " client(s) built\n");
     }
 
     // With the feature active the auth step leaves no mark, since the

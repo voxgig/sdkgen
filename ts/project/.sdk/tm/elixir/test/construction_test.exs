@@ -534,6 +534,51 @@ defmodule ProjectName.ConstructionTest do
     refute String.contains?(ProjectName.Utility.clean(root, "zzvalue-q1w2e3"), "zzvalue-q1w2e3")
   end
 
+  # Each map an option with a default sits in: an empty one is filled, and a
+  # value of another kind is refused, never replaced by the defaults. So is one
+  # in place of the feature map that test mode switches the mock on in.
+  test "a value given where an option takes a map is refused" do
+    typed = Enum.filter(O.entries(), &(&1["active"] == true and Map.has_key?(&1, "default")))
+
+    maps =
+      typed
+      |> Enum.flat_map(fn entry ->
+        keys = String.split(entry["path"], ".")
+        for n <- 1..(length(keys) - 1)//1, do: Enum.join(Enum.take(keys, n), ".")
+      end)
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    assert [] != maps, "this SDK's table has no option with a default inside a map"
+
+    for path <- maps do
+      given = S.jm([])
+      S.setpath(given, Omni.path_of("base"), @keyless_base)
+      S.setpath(given, path, S.jm([]))
+      S.setpath(given, Omni.path_of("auth.active"), false)
+      held = ProjectName.options(ProjectName.new(given))
+
+      for entry <- typed, String.starts_with?(entry["path"], path <> ".") do
+        got = S.getpath(held, entry["path"])
+        assert entry["default"] == if(S.islist(got), do: listed(got), else: got), entry["path"]
+      end
+    end
+
+    cases =
+      (for path <- maps, value <- [123, "x"], do: {path, value, false}) ++
+        for path <- [O.path("feature"), Omni.path_of("feature.test")], do: {path, 5, true}
+
+    for {path, value, testmode} <- cases do
+      given = S.jm([])
+      S.setpath(given, path, value)
+      if testmode, do: S.setpath(given, O.path("test.active"), true)
+      err = assert_raise ProjectName.Error, fn -> ProjectName.new(given) end
+      assert "options_invalid" == err.code, "#{path}: #{Exception.message(err)}"
+    end
+
+    IO.puts("construction: refused #{length(cases)} value(s) given where a map is expected")
+  end
+
   # With auth switched off a client is built without a credential even where
   # the project requires one, and its requests carry none.
   test "auth.active false builds a client that sends no credential" do

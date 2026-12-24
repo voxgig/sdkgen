@@ -602,6 +602,37 @@ def test_construction_a_list_replaces_its_default_whole():
     print("lists: " + ", ".join(entry["path"] for entry in lists) + " replaced whole")
 
 
+# Each map an option with a default sits in: an empty one is filled, and a
+# value of another kind is refused, never replaced by the defaults. So is one
+# in place of the feature map that test mode switches the mock on in.
+def test_construction_refuses_a_value_given_where_an_option_takes_a_map():
+    typed = [entry for entry in ENTRIES if entry["active"] is True and "default" in entry]
+    keys = [entry["path"].split(".") for entry in typed]
+    maps = sorted({".".join(k[:i + 1]) for k in keys for i in range(len(k) - 1)})
+    assert maps, "this SDK's table has no option with a default inside a map"
+
+    for path in maps:
+        given = placed(path, {})
+        place(given, path_of("auth.active"), False)
+        out = made(given)
+        for entry in typed:
+            if entry["path"].startswith(path + "."):
+                assert entry["default"] == walk(out, entry["path"]), entry["path"]
+
+    def testmode(opts):
+        place(opts, OPTION["test.active"]["path"], True)
+        return opts
+
+    cases = [placed(path, value) for path in maps for value in (123, "x")] + \
+        [testmode(placed(path, 5)) for path in (OPTION["feature"]["path"], path_of("feature.test"))]
+    for opts in cases:
+        with pytest.raises(Exception) as caught:
+            made(opts)
+        assert "options_invalid" == getattr(caught.value, "code", None), \
+            json.dumps(opts) + ": " + str(caught.value)
+    print("construction: refused %d value(s) given where a map is expected" % len(cases))
+
+
 def _sent(options):
     """What one request of a client of these options carried."""
     seen = []

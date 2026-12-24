@@ -1159,6 +1159,7 @@ class TestSecretsAuthOff(unittest.TestCase):
     SECRETS = ["OFFKEY01", "OFFKEY02", "OFFREFRESH01", "ACCESS01"]
     sent = []
     bought = 0
+    unnamed = 0
 
     def setUp(self):
         os.environ.pop(CREDENV, None)
@@ -1171,6 +1172,7 @@ class TestSecretsAuthOff(unittest.TestCase):
         print("secrets: auth off by %s: %d request(s), %d credential(s), %d token(s)"
               % (AUTHOFF[0], len(cls.sent),
                  len([c for c in cls.sent if cls.carries(c)]), cls.bought))
+        print("secrets: auth off with an unnamed exchange: %d client(s) built" % cls.unnamed)
 
     @classmethod
     def carries(cls, call):
@@ -1217,6 +1219,21 @@ class TestSecretsAuthOff(unittest.TestCase):
         self.assertEqual(0, len(stub.token()), "a token was bought with auth off")
         self.assertEqual(1, len(stub.api()), "a refusal was retried with auth off")
         self.assertFalse(self.carries(stub.api()[0]), "a credential was sent with auth off")
+
+    # The secret is named as with auth on, by the scheme's credential option, or
+    # not at all where the API declares no scheme: either way the client is built.
+    def test_an_unnamed_exchange_builds_a_client_that_sends_no_credential(self):
+        for sdkopts, exchange in (
+                ({"refresh": "OFFREFRESH01"}, {"active": True}),
+                ({"client": {"id": "OFFKEY01", "secret": "OFFKEY02"}},
+                 {"active": True, "grant": "client_credentials"})):
+            stub = StubFetch([401])
+            self._offsdk(stub, sdkopts, {"exchange": exchange})
+            TestSecretsAuthOff.unnamed += 1
+
+            self.assertEqual(0, len(stub.token()), "a token was bought with auth off")
+            self.assertEqual(1, len(stub.api()), "a refusal was retried with auth off")
+            self.assertFalse(self.carries(stub.api()[0]), "a credential was sent with auth off")
 
 
 @keying

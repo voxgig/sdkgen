@@ -119,8 +119,9 @@ defmodule ProjectName.Feature.Secrets do
       S.setprop(f, "_where", if(where in ["query", "cookie"], do: where, else: "header"))
       S.setprop(f, "_credname", H.str_or(O.config_option(ctx, O.entry("auth.name")), "Authorization"))
 
-      # The provider chain is asked for the credential by its option's id.
-      name = H.str_or(S.getprop(options, "name"), O.slot_id(scheme) || "")
+      # The provider chain is asked for the credential by its option's id, which
+      # the declared scheme names with auth on or off. An API with none names none.
+      name = H.str_or(S.getprop(options, "name"), O.slot_id(O.declared_scheme(ctx)) || "")
       S.setprop(f, "_secretname", name)
       S.setprop(f, "_cache", S.getprop(options, "cache") != false)
       S.setprop(f, "_cred", "")
@@ -258,11 +259,9 @@ defmodule ProjectName.Feature.Secrets do
           [{name, S.getprop(xopts, "refresh")}]
       end
 
-    seated =
-      for {key, value} <- given, is_binary(value) and value != "" do
-        register(f, value)
-        {Sekreto.envkey(key), value}
-      end
+    filled = for {key, value} <- given, is_binary(value) and value != "", do: {key, value}
+    Enum.each(filled, fn {_key, value} -> register(f, value) end)
+    seated = for {key, value} <- filled, key != "", do: {Sekreto.envkey(key), value}
 
     first =
       if seated != [] do

@@ -16,7 +16,9 @@ use crate::core::helpers::{
 use crate::core::types::{Feature, FetcherFn};
 use crate::feature::support::{fopt_bool, fopt_int, fopt_list, fopt_map, fopt_str, fres_status};
 use crate::utility::fetcher::getonly_refusal;
-use crate::utility::option::{auth_scheme, config_option, entry, feature_path, option, slot_id, slot_option};
+use crate::utility::option::{
+    auth_scheme, config_option, declared_scheme, entry, feature_path, option, slot_id, slot_option,
+};
 use crate::utility::prepare_headers::cookie_keep;
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::{JsonFlags, Value};
@@ -269,10 +271,11 @@ impl Feature for SecretsFeature {
             _ => "Authorization".to_string(),
         };
 
-        // The provider chain is asked for the credential by its option's id.
+        // The provider chain is asked for the credential by its option's id, which
+        // the declared scheme names with auth on or off. An API with none names none.
         state.secretname = match fopt_str(options, "name", "") {
             name if !name.is_empty() => name,
-            _ => slot_id(&scheme, None).unwrap_or_default(),
+            _ => slot_id(&declared_scheme(ctx), None).unwrap_or_default(),
         };
         state.cache = fopt_bool(options, "cache", true);
 
@@ -334,6 +337,9 @@ impl Feature for SecretsFeature {
                 continue;
             }
             register(&state.cleancfg, &explicit);
+            if name.is_empty() {
+                continue;
+            }
             match envkey(&name, "") {
                 Ok(key) => {
                     values.insert(key, explicit);

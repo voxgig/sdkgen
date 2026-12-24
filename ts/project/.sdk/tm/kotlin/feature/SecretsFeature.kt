@@ -249,8 +249,10 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
       return
     }
 
-    // The provider chain is asked for the credential by its option's id.
-    this.secretname = FeatureOptions.foptStr(options, "name", "").ifEmpty { Option.slotId(scheme) ?: "" }
+    // The provider chain is asked for the credential by its option's id, which
+    // the declared scheme names with auth on or off. An API with none names none.
+    this.secretname = FeatureOptions.foptStr(options, "name", "")
+      .ifEmpty { Option.slotId(Option.declaredScheme(ctx)) ?: "" }
     this.cache = FeatureOptions.foptBool(options, "cache", true)
 
     val xopts = FeatureOptions.foptMap(options, "exchange")
@@ -306,6 +308,9 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
         continue
       }
       register(explicit)
+      if ("" == seat) {
+        continue
+      }
       try {
         seated[envkey(seat)] = explicit
       } catch (err: RuntimeException) {

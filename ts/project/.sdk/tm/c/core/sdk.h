@@ -1091,6 +1091,9 @@ const char* option_kind(voxgig_value* val);
 // The scheme the client authenticates with, borrowed: NULL where auth is off,
 // the primary for a context built by hand.
 voxgig_value* option_auth_scheme(Context* ctx);
+// The client's scheme whether or not auth is off, borrowed: the primary where
+// it is. NULL where the API declares none.
+voxgig_value* option_declared_scheme(Context* ctx);
 // The id of the option a slot of a scheme reads, borrowed; the credential's
 // slot where slot is NULL. NULL where the scheme has none.
 const char* option_slot_id(voxgig_value* scheme, const char* slot);

@@ -412,12 +412,15 @@ def _passed(path: str, value: str) -> str:
     return value
 
 
-# Sets a value at a path, making the maps on the way.
+# Sets a value at a path, making the maps absent on the way. A value on the
+# way that is not a map is left for validation to refuse.
 def _place(node: dict[str, Any], path: str, value: Any) -> None:
     keys = path.split(".")
     for key in keys[:-1]:
-        if not isinstance(node.get(key), dict):
+        if node.get(key) is None:
             node[key] = {}
+        elif not isinstance(node[key], dict):
+            return
         node = node[key]
     node[keys[-1]] = value
 

@@ -410,18 +410,20 @@ fn read_text(map: &Value, id: &str) -> String {
     }
 }
 
-// Sets a value at a path, making the maps on the way.
+// Sets a value at a path, making the maps absent on the way. A value on the
+// way that is not a map is left for validation to refuse.
 fn place(map: &Value, path: &str, value: Value) {
     let keys: Vec<&str> = path.split('.').collect();
     let mut node = map.clone();
     for key in &keys[..keys.len() - 1] {
         let next = match getp(&node, key) {
             next @ Value::Map(_) => next,
-            _ => {
+            absent if absent.is_nullish() => {
                 let next = Value::empty_map();
                 setp(&node, key, next.clone());
                 next
             }
+            _ => return,
         };
         node = next;
     }

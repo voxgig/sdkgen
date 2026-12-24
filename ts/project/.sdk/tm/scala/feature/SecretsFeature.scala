@@ -165,9 +165,10 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
 
     if (!this.active) return
 
-    // The provider chain is asked for the credential by its option's id.
+    // The provider chain is asked for the credential by its option's id, which
+    // the declared scheme names with auth on or off. An API with none names none.
     this.secretname = FeatureOptions.foptStr(options, "name", "") match {
-      case "" => Option(OptionUtility.slotId(scheme)).getOrElse("")
+      case "" => Option(OptionUtility.slotId(OptionUtility.declaredScheme(ctx))).getOrElse("")
       case named => named
     }
     this.docache = FeatureOptions.foptBool(options, "cache", true)

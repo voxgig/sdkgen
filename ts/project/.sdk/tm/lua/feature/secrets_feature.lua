@@ -301,8 +301,10 @@ function SecretsFeature:init(ctx, options)
     return
   end
 
-  -- The provider chain is asked for the credential by its option's id.
-  self._secretname = optstr(self.options, "name", optionmod.slot_id(scheme) or "")
+  -- The provider chain is asked for the credential by its option's id, which
+  -- the declared scheme names with auth on or off. An API with none names none.
+  self._secretname = optstr(self.options, "name",
+    optionmod.slot_id(optionmod.declared_scheme(ctx)) or "")
   self._cache = (self.options["cache"] ~= false)
 
   -- Exchange config, normalised once. Nil when off, so every later
@@ -371,14 +373,16 @@ function SecretsFeature:init(ctx, options)
     local explicit = seat[2]
     if type(explicit) == "string" and explicit ~= "" then
       self:_register(explicit)
-      local ok, key = pcall(sekreto.envkey, seat[1], "")
-      if ok then
-        seated = seated or {}
-        seated[key] = explicit
-      else
-        -- An invalid secret `name` is a misconfiguration, and sekreto's own
-        -- message says which. Refused at the gate rather than skipped.
-        self._initerr = self._initerr or key
+      if seat[1] ~= "" then
+        local ok, key = pcall(sekreto.envkey, seat[1], "")
+        if ok then
+          seated = seated or {}
+          seated[key] = explicit
+        else
+          -- An invalid secret `name` is a misconfiguration, and sekreto's own
+          -- message says which. Refused at the gate rather than skipped.
+          self._initerr = self._initerr or key
+        end
       end
     end
   end

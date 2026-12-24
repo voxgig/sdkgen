@@ -600,6 +600,68 @@ func TestConstructionAListReplacesItsDefault(t *testing.T) {
 	}
 }
 
+// Each map an option with a default sits in: an empty one is filled, and a
+// value of another kind is refused, never replaced by the defaults. So is one
+// in place of the feature map that test mode switches the mock on in.
+func TestConstructionRefusesAValueGivenWhereAnOptionTakesAMap(t *testing.T) {
+	typed := []*core.OptionEntry{}
+	seen := map[string]bool{}
+	maps := []string{}
+	for _, entry := range core.OPTION {
+		if !entry.Active || nil == entry.Default {
+			continue
+		}
+		typed = append(typed, entry)
+		keys := strings.Split(entry.Path, ".")
+		for i := 1; i < len(keys); i++ {
+			if path := strings.Join(keys[:i], "."); !seen[path] {
+				seen[path] = true
+				maps = append(maps, path)
+			}
+		}
+	}
+	sort.Strings(maps)
+	if 0 == len(maps) {
+		t.Fatal("this SDK's table has no option with a default inside a map")
+	}
+
+	for _, path := range maps {
+		given := map[string]any{}
+		place(given, path, map[string]any{})
+		place(given, pathOf("auth.active"), false)
+		opts, err := constructAt(given, nil)
+		if nil != err {
+			t.Fatalf("%v: expected a client, got %v", given, err)
+		}
+		for _, entry := range typed {
+			if strings.HasPrefix(entry.Path, path+".") &&
+				fmt.Sprint(entry.Default) != fmt.Sprint(walk(opts, entry.Path)) {
+				t.Errorf("%s: the default was not filled: %v", entry.Path, walk(opts, entry.Path))
+			}
+		}
+	}
+
+	cases := []map[string]any{}
+	for _, path := range maps {
+		for _, value := range []any{123, "x"} {
+			given := map[string]any{}
+			place(given, path, value)
+			cases = append(cases, given)
+		}
+	}
+	for _, path := range []string{core.OPTION["feature"].Path, pathOf("feature.test")} {
+		given := map[string]any{}
+		place(given, path, 5)
+		place(given, core.OPTION["test.active"].Path, true)
+		cases = append(cases, given)
+	}
+	for _, given := range cases {
+		_, err := constructAt(given, nil)
+		refusedAs(t, given, err, "options_invalid")
+	}
+	fmt.Printf("construction: refused %d value(s) given where a map is expected\n", len(cases))
+}
+
 // Each scheme that places a credential where the primary does sends it from
 // the options its slots bind, as the scheme's kind writes it.
 func TestConstructionACredentialIsSentThroughItsBinding(t *testing.T) {

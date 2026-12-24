@@ -336,9 +336,13 @@ public static class SdkOption
         {
             return null;
         }
-        return Option(ctx, DERIVED.Scheme) as Dictionary<string, object?>
-            ?? Helpers.ToMapAny((Prop(ctx?.Config, "schemes") as IList)?.Cast<object?>().FirstOrDefault());
+        return DeclaredScheme(ctx);
     }
+
+    // The client's scheme whether or not auth is off: the primary where it is.
+    public static Dictionary<string, object?>? DeclaredScheme(Context? ctx) =>
+        Option(ctx, DERIVED.Scheme) as Dictionary<string, object?>
+            ?? Helpers.ToMapAny((Prop(ctx?.Config, "schemes") as IList)?.Cast<object?>().FirstOrDefault());
 
     // The id of the option a slot of a scheme reads; the credential's slot by default.
     public static string? SlotId(Dictionary<string, object?>? scheme, string? slot = null)

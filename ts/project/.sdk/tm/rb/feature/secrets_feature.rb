@@ -182,8 +182,10 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
 
     return unless @active
 
-    # The provider chain is asked for the credential by its option's id.
-    @secretname = _str(@options["name"], ProjectNameUtilities.slot_id(scheme) || "")
+    # The provider chain is asked for the credential by its option's id, which
+    # the declared scheme names with auth on or off. An API with none names none.
+    @secretname = _str(@options["name"],
+      ProjectNameUtilities.slot_id(ProjectNameUtilities.declared_scheme_of(ctx)) || "")
     @cache = @options["cache"] != false
 
     xopts = @options["exchange"]
@@ -234,7 +236,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
       given.each do |name, explicit|
         next unless explicit.is_a?(String) && !explicit.empty?
         _register(explicit)
-        values[VoxgigSekreto.envkey(name)] = explicit
+        values[VoxgigSekreto.envkey(name)] = explicit unless name.empty?
       end
 
       unless values.empty?

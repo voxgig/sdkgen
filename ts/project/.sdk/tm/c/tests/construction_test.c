@@ -908,6 +908,78 @@ static int path_cmp(const void* a, const void* b) {
   return strcmp(*(const char* const*)a, *(const char* const*)b);
 }
 
+// Each map an option with a default sits in: an empty one is filled, and a
+// value of another kind is refused, never replaced by the defaults. So is one
+// in place of the feature map that test mode switches the mock on in.
+static void map_refusals(void) {
+  int fails = CT_FAILS;
+  char* maps[64];
+  size_t nmaps = 0;
+  for (size_t i = 0; i < OPTION_COUNT; i++) {
+    const OptionEntry* e = &OPTION_ENTRIES[i];
+    if (!e->active || NULL == e->dflt) continue;
+    for (const char* dot = strchr(e->path, '.'); NULL != dot; dot = strchr(dot + 1, '.')) {
+      size_t n = (size_t)(dot - e->path);
+      bool seen = false;
+      for (size_t k = 0; k < nmaps && !seen; k++) seen = n == strlen(maps[k]) && 0 == strncmp(maps[k], e->path, n);
+      if (seen || nmaps == sizeof(maps) / sizeof(maps[0])) continue;
+      maps[nmaps] = (char*)malloc(n + 1);
+      memcpy(maps[nmaps], e->path, n);
+      maps[nmaps++][n] = '\0';
+    }
+  }
+  qsort(maps, nmaps, sizeof(maps[0]), path_cmp);
+  CHECK(0 < nmaps, "this SDK's table has no option with a default inside a map");
+
+  char* offpath = path_of("auth.active");
+  char msg[512];
+  for (size_t k = 0; k < nmaps; k++) {
+    voxgig_value* given = v_map();
+    option_place(given, maps[k], v_map());
+    option_place(given, offpath, v_bool(false));
+    PNError* err = NULL;
+    voxgig_value* made = construct_raw_in(construct_config(), given, &err);
+    snprintf(msg, sizeof(msg), "an empty %s: %s", maps[k], NULL == err ? "" : err->msg);
+    CHECK(NULL != made, msg);
+    size_t n = strlen(maps[k]);
+    for (size_t i = 0; NULL != made && i < OPTION_COUNT; i++) {
+      const OptionEntry* e = &OPTION_ENTRIES[i];
+      if (!e->active || NULL == e->dflt || 0 != strncmp(e->path, maps[k], n) || '.' != e->path[n]) continue;
+      CHECK(voxgig_equals(at(made, e->path), json_parse(e->dflt)), e->path);
+    }
+  }
+  free(offpath);
+
+  const OptionEntry* feature = option_entry("feature");
+  const OptionEntry* testactive = option_entry("test.active");
+  char* ftest = path_of("feature.test");
+  const char* tested[2] = { NULL == feature ? NULL : feature->path, ftest };
+  size_t ncases = 0;
+  for (size_t k = 0; k < nmaps + 1; k++) {
+    for (int v = 0; v < 2; v++) {
+      voxgig_value* given = v_map();
+      const char* path = k < nmaps ? maps[k] : tested[v];
+      if (NULL == path || NULL == testactive) continue;
+      if (k < nmaps) {
+        option_place(given, path, 0 == v ? v_num(123) : v_str("x"));
+      } else {
+        option_place(given, path, v_num(5));
+        option_place(given, testactive->path, v_bool(true));
+      }
+      PNError* err = NULL;
+      voxgig_value* made = construct_raw_in(construct_config(), given, &err);
+      snprintf(msg, sizeof(msg), "%s: %s", path, NULL == err ? "a client was made" : err->msg);
+      CHECK(NULL == made && NULL != err && 0 == strcmp(err->code, "options_invalid"), msg);
+      ncases++;
+    }
+  }
+  free(ftest);
+  for (size_t k = 0; k < nmaps; k++) free(maps[k]);
+  if (fails == CT_FAILS) {
+    printf("construction: refused %zu value(s) given where a map is expected\n", ncases);
+  }
+}
+
 // Why a caller who sets a path no scheme reads is refused: the first option in
 // the table that no scheme reads and that sits there.
 static const char* unused_at(const char* at) {
@@ -1303,6 +1375,7 @@ int main(void) {
   feature_refusals();
   test_switch();
   list_replaces();
+  map_refusals();
   binding();
 
   PNError* invalid = NULL;

@@ -4,7 +4,7 @@ import { BaseFeature } from '../base/BaseFeature'
 import { fetcher, getOnlyRefusal } from '../../utility/FetcherUtility'
 import { cancelBody } from '../../utility/TransferUtility'
 import {
-  OPTION, authScheme, configOption, featurePath, option, slotId, slotOption,
+  OPTION, authScheme, configOption, declaredScheme, featurePath, option, slotId, slotOption,
 } from '../../utility/OptionUtility'
 import { cookieKeep } from '../../utility/PrepareHeadersUtility'
 import { escurl } from '../../utility/StructUtility'
@@ -124,9 +124,10 @@ class SecretsFeature extends BaseFeature {
     const credname = configOption(ctx, OPTION['auth.name'])
     this._credname = 'string' === typeof credname && '' !== credname ? credname : 'Authorization'
 
-    // The provider chain is asked for the credential by its option's id.
+    // The provider chain is asked for the credential by its option's id, which
+    // the declared scheme names with auth on or off. An API with none names none.
     this._secretname = 'string' === typeof (fopts as any).name &&
-      '' !== (fopts as any).name ? (fopts as any).name : slotId(scheme) ?? ''
+      '' !== (fopts as any).name ? (fopts as any).name : slotId(declaredScheme(ctx)) ?? ''
 
     const xopts = (fopts as any).exchange
     this._exchange = (null != xopts && true === xopts.active) ? {
@@ -148,7 +149,9 @@ class SecretsFeature extends BaseFeature {
     const give = (name: string, value: any) => {
       if ('string' === typeof value && '' !== value) {
         this._register(value)
-        given[envkey(name)] = value
+        if ('' !== name) {
+          given[envkey(name)] = value
+        }
       }
     }
 

@@ -1319,7 +1319,9 @@ let () =
 
 (* Off by the config where it declares no auth, else by `auth.active: false`:
  * either way the feature places no credential, buys no token and retries
- * nothing. *)
+ * nothing. An unnamed exchange names its secret as with auth on, by the
+ * scheme's credential option, or not at all where the API declares no
+ * scheme. *)
 let () =
   Testutil.test "secrets.auth_off.places_no_credential_and_buys_no_token" (fun () ->
       let off = if places_credential then [("auth", auth_off ())] else [] in
@@ -1334,7 +1336,7 @@ let () =
                        | _ -> []) in
         not (absent (getp c "auth"))
         || List.exists (fun v -> List.exists (contains v) secrets) held in
-      let sent = ref [] and bought = ref 0 in
+      let sent = ref [] and bought = ref 0 and unnamed = ref 0 in
       let refresh = ("providers", ja [memory ~name:"refresh" [("REFRESH_TOKEN", Str "OFFREFRESH01")]]) in
       List.iter (fun (what, sdkopts, fopts, status) ->
           let (r, fetch) = recorder () in
@@ -1347,14 +1349,21 @@ let () =
           check_int (what ^ ": no token bought") (List.length (token_calls r)) 0;
           check (what ^ ": no credential sent") (not (List.exists carries (api_calls r)));
           sent := !sent @ api_calls r;
-          bought := !bought + List.length (token_calls r))
+          bought := !bought + List.length (token_calls r);
+          if String.starts_with ~prefix:"an unnamed" what then incr unnamed)
         [ ("a key the chain resolves", [], [("providers", ja [working "OFFKEY01"])], 200);
           ("an explicit credential", with_cred ~key:"OFFKEY02" [], [], 200);
           ("a refusal", [], [refresh; ("name", Str "refresh_token");
-                             ("exchange", jo [("active", Bool true)])], 401) ];
+                             ("exchange", jo [("active", Bool true)])], 401);
+          ("an unnamed refresh exchange", [("refresh", Str "OFFREFRESH01")],
+           [("exchange", jo [("active", Bool true)])], 401);
+          ("an unnamed client credentials exchange",
+           [("client", jo [("id", Str "OFFKEY01"); ("secret", Str "OFFKEY02")])],
+           [("exchange", jo [("active", Bool true); ("grant", Str "client_credentials")])], 401) ];
       Printf.printf "secrets: auth off by %s: %d request(s), %d credential(s), %d token(s)\n"
         (if places_credential then "option" else "config")
-        (List.length !sent) (List.length (List.filter carries !sent)) !bought)
+        (List.length !sent) (List.length (List.filter carries !sent)) !bought;
+      Printf.printf "secrets: auth off with an unnamed exchange: %d client(s) built\n" !unnamed)
 
 (* Printed from EXECUTIONS, for the generator's lane. *)
 let () = Printf.printf "feature.secrets: ran %d check(s)\n" !ran

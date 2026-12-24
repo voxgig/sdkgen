@@ -15,8 +15,9 @@ const CONSUMER_TARGETS = ['go-cli', 'go-mcp', 'py-data']
 // say it for their prepareAuth section.
 const REASON = "this SDK's config declares no auth, so it places no credential"
 
-// The line each suite's auth-off case prints, whose counts the lanes read.
+// The lines each suite's auth-off case prints, whose counts the lanes read.
 const AUTHOFF = 'secrets: auth off by '
+const UNNAMED = 'secrets: auth off with an unnamed exchange: '
 
 // The secret every suite's Basic cases pass beside the credential.
 const SECRET = 'PASS01'
@@ -235,6 +236,8 @@ describe('secrets suites and an SDK that places no credential', () => {
       const src = readFileSync(Path.join(TM, suite.file), 'utf8')
       strictEqual(src.split(AUTHOFF).length - 1, 1,
         target + ': the auth-off case does not print its line once')
+      strictEqual(src.split(UNNAMED).length - 1, 1,
+        target + ': the auth-off case does not build a client with an unnamed exchange')
       ok(src.includes(SECRET), target + ': no case passes a secret beside the credential')
     })
   }

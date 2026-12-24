@@ -39,14 +39,15 @@ std::vector<std::string> keysOf(const std::string& path) {
   }
 }
 
-// Sets a value at a path, making the maps on the way; undef removes it.
+// Sets a value at a path, making the maps absent on the way; undef removes it.
+// A value on the way that is not a map is left for validation to refuse.
 void place(const Value& map, const std::string& path, const Value& value) {
   std::vector<std::string> keys = keysOf(path);
   Value node = map;
   for (size_t i = 0; i + 1 < keys.size(); i++) {
     Value next = mapget(node, keys[i]);
     if (!next.is_map()) {
-      if (value.is_undef()) return;
+      if (value.is_undef() || !is_nullish(next)) return;
       next = vmap();
       map_put(node, keys[i], next);
     }

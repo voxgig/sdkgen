@@ -1536,13 +1536,16 @@ static bool carries(const Rec& rec, size_t i) {
   return false;
 }
 
+// An unnamed exchange names its secret as with auth on, by the scheme's
+// credential option, or not at all where the API declares no scheme.
 static void t_auth_off() {
   bool declared = getp(sdktest::atHome(getp(sharedConfig(), Value("options"))), Value("auth")).is_map();
   int sent = 0;
   int credentials = 0;
   int bought = 0;
+  int unnamed = 0;
 
-  for (int scenario = 0; scenario < 3; scenario++) {
+  for (int scenario = 0; scenario < 5; scenario++) {
     auto rec = std::make_shared<Rec>();
     Value fopts = secretsOpts(Value::undef());
     Value extra = vmap();
@@ -1550,10 +1553,18 @@ static void t_auth_off() {
       fopts = secretsOpts(vlist({memoryProvider(credEnv(), "OFFKEY01")}));
     } else if (1 == scenario) {
       withCred(extra, cred("OFFKEY02"));
-    } else {
+    } else if (2 == scenario) {
       rec->script = {401};
       fopts = secretsOpts(vlist({memoryProvider(credEnv(), "OFFREFRESH01")}),
                           vmap({{"exchange", exchangeOn()}}));
+    } else if (3 == scenario) {
+      rec->script = {401};
+      fopts = secretsOpts(vlist(), vmap({{"exchange", exchangeOn()}}));
+      map_put(extra, "refresh", Value("OFFREFRESH01"));
+    } else {
+      rec->script = {401};
+      fopts = secretsOpts(vlist(), vmap({{"exchange", exchangeOn(vmap({{"grant", Value("client_credentials")}}))}}));
+      map_put(extra, "client", vmap({{"id", Value("OFFKEY01")}, {"secret", Value("OFFKEY02")}}));
     }
     if (declared) map_put(extra, "auth", vmap({{"active", Value(false)}}));
 
@@ -1572,10 +1583,12 @@ static void t_auth_off() {
     }
     sent += rec->api;
     bought += rec->token;
+    if (3 <= scenario) unnamed++;
   }
 
   std::printf("secrets: auth off by %s: %d request(s), %d credential(s), %d token(s)\n",
               declared ? "option" : "config", sent, credentials, bought);
+  std::printf("secrets: auth off with an unnamed exchange: %d client(s) built\n", unnamed);
 }
 
 // A list call through the whole pipeline: the auth step, the secrets transport

@@ -1717,11 +1717,20 @@ defmodule ProjectName.SecretsTest do
           id -> [{ProjectName.Omni.id_home(id), "OFFKEY02"}]
         end
 
+      home = &ProjectName.Omni.id_home/1
+
+      # An unnamed exchange names its secret as with auth on, by the scheme's
+      # credential option, or not at all where the API declares no scheme.
       scenarios = [
         {"a key the chain resolves", [{@credkey, "OFFKEY01"}], [], [], [200]},
         {"an explicit credential", [], bound, [], [200]},
         {"a refusal", [{"REFRESH_TOKEN", "OFFREFRESH01"}], [],
-         [{"name", "refresh_token"}, {"exchange", S.jm(["active", true])}], [401]}
+         [{"name", "refresh_token"}, {"exchange", S.jm(["active", true])}], [401]},
+        {"an unnamed refresh exchange", [], [{home.("refresh"), "OFFREFRESH01"}],
+         [{"exchange", S.jm(["active", true])}], [401]},
+        {"an unnamed client credentials exchange", [],
+         [{home.("client.id"), "OFFKEY01"}, {home.("client.secret"), "OFFKEY02"}],
+         [{"exchange", S.jm(["active", true, "grant", "client_credentials"])}], [401]}
       ]
 
       {sent, bought} =
@@ -1744,6 +1753,9 @@ defmodule ProjectName.SecretsTest do
         "\nsecrets: auth off by " <> if(@noauth, do: "config", else: "option") <> ": " <>
           "#{length(sent)} request(s), #{Enum.count(sent, carries)} credential(s), #{bought} token(s)"
       )
+
+      unnamed = Enum.count(scenarios, fn {what, _, _, _, _} -> String.starts_with?(what, "an unnamed") end)
+      IO.puts("secrets: auth off with an unnamed exchange: #{unnamed} client(s) built")
     end
   end
 
