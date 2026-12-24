@@ -19,12 +19,15 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const { target } = props
   const { model } = props.ctx$
   const authFact = fact(model.main[KIT], 'auth')
+  const basic = (authFact.basic && 'header' === authFact.in) ||
+    fact(model.main[KIT], 'schemes').some((s: any) => 'basic' === s.kind && 'header' === s.in)
 
   Folder({ name: elixirApp(model, target) }, () => {
     File({ name: 'prepare_auth.' + target.ext }, () => {
       Content(render({
         Name: model.const.Name,
         active: !authFact.suppressed,
+        basic,
       }))
     })
   })
@@ -34,6 +37,7 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
 type AuthSpec = {
   Name: string
   active: boolean
+  basic: boolean
 }
 
 
@@ -215,10 +219,11 @@ end
 
   # What a scheme sends from its options. The secrets feature resolves at the
   # transport and places what it resolved there, so a value it held for an
-  # earlier call is not read here. HTTP Basic joins the user and the password,
-  # base64-encoded. The password may be empty (RFC 7617): Lob, for one,
-  # documents the key as the user with a blank password (\`curl -u key:\`).
-  defp credential(ctx, scheme) do
+  # earlier call is not read here.
+  defp credential(ctx, scheme) do${spec.basic ? `
+    # HTTP Basic joins the user and the password, base64-encoded. The password
+    # may be empty (RFC 7617): Lob, for one, documents the key as the user with
+    # a blank password (\`curl -u key:\`).
     if "basic" == S.getprop(scheme, "kind") do
       case text(O.slot_option(ctx, scheme, "user")) do
         "" ->
@@ -234,7 +239,8 @@ end
       end
     else
       text(O.slot_option(ctx, scheme))
-    end
+    end` : `
+    text(O.slot_option(ctx, scheme))`}
   end
 
   defp text(value) when is_binary(value), do: value

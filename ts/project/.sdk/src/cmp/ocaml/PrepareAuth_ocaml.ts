@@ -18,9 +18,11 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const authFact = fact(model.main[KIT], 'auth')
 
   const active = !authFact.suppressed
+  const basic = (authFact.basic && 'header' === authFact.in) ||
+    fact(model.main[KIT], 'schemes').some((s: any) => 'basic' === s.kind && 'header' === s.in)
 
   File({ name: 'sdk_prepare_auth.' + target.ext }, () => {
-    Content(render({ project: model.const.Name, active }))
+    Content(render({ project: model.const.Name, active, basic }))
   })
 })
 
@@ -28,6 +30,7 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
 type AuthSpec = {
   project: string
   active: boolean
+  basic: boolean
 }
 
 
@@ -66,11 +69,12 @@ let prepare_auth_util (ctx : ctx) : (spec option * sdk_error option) =
 `
   }
 
-  return head + ACTIVE
+  return head + activeBody(spec.basic)
 }
 
 
-const ACTIVE = `
+function activeBody(basic: boolean): string {
+  return `
 let cookie_header = "cookie"
 
 let text (v : value) : string = match v with Str s -> s | _ -> ""
@@ -128,24 +132,12 @@ let place (spec : spec) (where : string) (name : string) (v : string option) : u
 
 (* What a scheme sends from its options. The secrets feature resolves at the
  * transport and places what it resolved there, so a value it held for an
- * earlier call is not read here. HTTP Basic joins the user and the password,
- * base64-encoded. The password may be empty (RFC 7617): Lob, for one,
- * documents the key as the user with a blank password (\`curl -u key:\`). *)
+ * earlier call is not read here. *)
 let slot_text (ctx : ctx) (id : string option) : string =
   match id with Some one -> text (Sdk_option.option ctx (Sdk_option.entry one)) | None -> ""
 
 let credential (ctx : ctx) (scheme : value) : string =
-  if getp scheme "kind" = Str "basic" then
-    match slot_text ctx (Sdk_option.slot_id ~name:"user" scheme) with
-    | "" -> ""
-    | user ->
-      let pass = slot_text ctx (Sdk_option.slot_id ~name:"pass" scheme) in
-      let joined = base64_encode (user ^ ":" ^ pass) in
-      (* The joined, encoded pair is a wire form neither credential's own
-       * registration covers. *)
-      (cu ctx).u_clean_add ctx joined;
-      joined
-  else slot_text ctx (Sdk_option.slot_id scheme)
+${basic ? BASIC : '  '}slot_text ctx (Sdk_option.slot_id scheme)
 
 (* A call's own header under a scheme's name is the caller's credential: each
  * is registered, since a redirect to another origin drops what the registry knows. *)
@@ -277,6 +269,23 @@ let prepare_auth_util (ctx : ctx) : (spec option * sdk_error option) =
     if marked then credential_mark ctx set lacking carried feature;
     (Some spec, None)
 `
+}
+
+
+const BASIC = `  (* HTTP Basic joins the user and the password, base64-encoded. The password
+   * may be empty (RFC 7617): Lob, for one, documents the key as the user with
+   * a blank password (\`curl -u key:\`). *)
+  if getp scheme "kind" = Str "basic" then
+    match slot_text ctx (Sdk_option.slot_id ~name:"user" scheme) with
+    | "" -> ""
+    | user ->
+      let pass = slot_text ctx (Sdk_option.slot_id ~name:"pass" scheme) in
+      let joined = base64_encode (user ^ ":" ^ pass) in
+      (* The joined, encoded pair is a wire form neither credential's own
+       * registration covers. *)
+      (cu ctx).u_clean_add ctx joined;
+      joined
+  else `
 
 
 export {

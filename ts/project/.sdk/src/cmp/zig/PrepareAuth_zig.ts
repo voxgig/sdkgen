@@ -19,7 +19,8 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
 
   const active = !authFact.suppressed
   const where = authFact.in
-  const basic = 'basic' === authFact.kind
+  const basic = (authFact.basic && 'header' === authFact.in) ||
+    fact(model.main[KIT], 'schemes').some((s: any) => 'basic' === s.kind && 'header' === s.in)
 
   File({ name: 'prepare_auth.' + target.ext }, () => {
     Content(render({ active, where, basic }))
@@ -190,21 +191,21 @@ pub fn place(spec: *Spec, where: []const u8, name: []const u8, value: ?[]const u
 fn text(v: Value) []const u8 {
     return if (v == .string) v.string else "";
 }
-
+${spec.basic ? `
 // Standard base64, arena-allocated - the encoding peer of sekreto's unbase64.
 fn base64_std(plain: []const u8) []const u8 {
     const enc = std.base64.standard.Encoder;
     const buf = h.A().alloc(u8, enc.calcSize(plain.len)) catch return "";
     return enc.encode(buf, plain);
 }
-
-// What a scheme sends, from the options its slots bind. HTTP Basic joins the
-// user and the password, base64-encoded. The password may be empty (RFC
-// 7617): Lob, for one, documents the key as the user with a blank password
-// (\`curl -u key:\`).
-fn credential(ctx: *Context, scheme: Value) []const u8 {
-    const slots = h.getp(scheme, "slot");
+` : ''}
+// What a scheme sends, from the options its slots bind.
+fn credential(ctx: *Context, scheme: Value) []const u8 {${spec.basic ? `
+    // HTTP Basic joins the user and the password, base64-encoded. The password
+    // may be empty (RFC 7617): Lob, for one, documents the key as the user with
+    // a blank password (\`curl -u key:\`).
     if (std.mem.eql(u8, h.get_str(scheme, "kind") orelse "", "basic")) {
+        const slots = h.getp(scheme, "slot");
         const user = text(option.held(ctx, option.entry(h.get_str(slots, "user") orelse "")));
         if (0 == user.len) return "";
         const pass = text(option.held(ctx, option.entry(h.get_str(slots, "pass") orelse "")));
@@ -213,7 +214,7 @@ fn credential(ctx: *Context, scheme: Value) []const u8 {
         // registration covers.
         ctx.util().clean_add(ctx, b64);
         return b64;
-    }
+    }` : ''}
     return text(option.held(ctx, option.entry(option.slot_id(scheme, null) orelse "")));
 }
 
