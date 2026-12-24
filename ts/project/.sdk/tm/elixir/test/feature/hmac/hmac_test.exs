@@ -75,6 +75,21 @@ defmodule ProjectName.HmacTest do
 
   defp has_feature(name), do: S.getprop(S.getprop(ProjectName.Config.shared_config(), "feature"), name) != nil
 
+  # Whether the project requires the credential of the set the scheme is sent alone in.
+  defp required? do
+    set =
+      S.getprop(ProjectName.Config.shared_config(), "sets")
+      |> elems()
+      |> Enum.find(fn set ->
+        case elems(S.getprop(set, "scheme")) do
+          [one] -> S.getprop(one, "name") == S.getprop(scheme(), "name")
+          _ -> false
+        end
+      end)
+
+    set != nil and elems(S.getprop(set, "credential")) != []
+  end
+
   # Decided as this file compiles, so ExUnit can skip and say why.
   @noscheme if(nil == (S.getprop(ProjectName.Config.shared_config(), "schemes") |> then(fn v ->
                  if S.islist(v) and S.size(v) > 0,
@@ -573,10 +588,39 @@ defmodule ProjectName.HmacTest do
     end
 
     # Switched off by name: an empty map keeps a model default that turns it on.
-    test "a live client of the scheme without the feature is refused" do
+    # Where the project requires the credential the client is refused; else it
+    # sends the request unsigned, and the refusal names the feature.
+    test "a live client of the scheme without the feature is refused only where its credential is required" do
       off = S.jm(["hmac", S.jm(["active", false])])
-      err = assert_raise ProjectName.Error, fn -> client(test: false, feature: off) end
-      assert Regex.match?(~r/hmac_inactive|signs every request/, "#{err.code} #{Exception.message(err)}")
+
+      if required?() do
+        err = assert_raise ProjectName.Error, fn -> client(test: false, feature: off) end
+        assert Regex.match?(~r/hmac_inactive|signs every request/, "#{err.code} #{Exception.message(err)}")
+      else
+        {sdk, sent} = client(test: false, feature: off, statuses: [401])
+        utility = ProjectName.get_utility(sdk)
+
+        point =
+          S.jm(["parts", S.jt([]), "args", S.jm(["params", S.jt([])]), "params", S.jt([]),
+                "alias", S.jm([]), "transform", S.jm([])])
+
+        ctx = S.getprop(utility, "make_context").(S.jm(["opname", "list", "point", point]), ProjectName.get_root_ctx(sdk))
+
+        for step <- ["make_spec", "make_request", "make_response"] do
+          {_, err} = S.getprop(utility, step).(ctx)
+          if err != nil, do: raise(err)
+        end
+
+        assert length(sent.()) == 1
+        assert sig(hd(sent.())) == nil
+        result = S.getprop(ctx, "result")
+        assert S.getprop(result, "status") == 401
+        err = S.getprop(result, "err")
+        assert is_struct(err, ProjectName.Error) and String.ends_with?(err.msg, ": the hmac feature is not active"),
+               inspect(err)
+
+        IO.puts("hmac: a client without the feature constructed and its 401 named the feature")
+      end
     end
 
     test "neither a credential nor a signature reaches a diagnostic" do

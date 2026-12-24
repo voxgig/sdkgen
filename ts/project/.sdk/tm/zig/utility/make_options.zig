@@ -109,9 +109,43 @@ pub fn make_options_util(ctx: *Context) E!Value {
     if (is_true(read(opts, "test.active")) and h.getp(h.getp(config, "feature"), "test") != .null and
         null == option.lookup(opts, testpath)) place(opts, testpath, h.vbool(true));
 
-    // The chosen scheme's auth options sit beneath the caller's, as the primary's do.
-    const scheme = try auth_scheme(ctx, cleancfg, config, options, sdkname);
-    if (h.getp(scheme, "auth") == .object) cfgopts = scheme_auth(cfgopts, h.getp(scheme, "auth"));
+    // The chosen set's auth options and exchange sit beneath the caller's, as
+    // the primary's do. A set of several schemes places each where the API
+    // declares it.
+    const chosen = try auth_set(ctx, cleancfg, config, options, opts, cfgopts, sdkname);
+    const set: Value = if (chosen) |c| c.set else h.vnull();
+    var cfgfeature = h.getp(config, "feature");
+    if (set == .object) {
+        const members = schemes_of(set);
+        const lone: Value = if (1 == members.len) members[0] else h.vnull();
+        const setname = h.scalar_str(h.getp(set, "name"));
+        if (lone == .null) {
+            inline for (SCHEME_AUTH) |key| {
+                const given = read(options, "auth." ++ key);
+                if (!(given == .null or (given == .string and 0 == given.string.len))) {
+                    return ctx.fail("set_placement", clean_text(cleancfg, fmt(
+                        "{s}: the auth set '{s}' places each of its schemes where the API declares " ++
+                            "it, so it takes no {s} option",
+                        .{ sdkname, setname, option.path("auth." ++ key) },
+                    )));
+                }
+            }
+            const secretname = option.walk(opts, option.feature_path("secrets", "name"));
+            if (h.getp(cfgfeature, "secrets") != .null and secretname == .string and 0 < secretname.string.len) {
+                return ctx.fail("secrets_name", clean_text(cleancfg, fmt(
+                    "{s}: the auth set '{s}' asks the secrets feature for each of its credentials " ++
+                        "by its option's id, so it takes no {s} option",
+                    .{ sdkname, setname, option.feature_path("secrets", "name") },
+                )));
+            }
+        }
+        if (lone == .null or h.getp(lone, "auth") == .object) {
+            cfgopts = scheme_auth(cfgopts, if (lone == .null) h.omap() else h.getp(lone, "auth"));
+        }
+        const exchanged = set_exchange(cfgfeature, cfgopts, set);
+        cfgfeature = exchanged.feature;
+        cfgopts = exchanged.cfgopts;
+    }
 
     // No function the pipeline calls can be passed in options, so the
     // utility map is kept in `custom`, where a test or project reads it.
@@ -130,7 +164,7 @@ pub fn make_options_util(ctx: *Context) E!Value {
     // caller's: maps merge key by key, and anything else replaces, so a list
     // is never merged by index.
     const layers = h.omap();
-    place(layers, fpath, feature_layer(h.getp(config, "feature"), option.walk(opts, fpath)));
+    place(layers, fpath, feature_layer(cfgfeature, option.walk(opts, fpath)));
     const merged = overlay(overlay(h.clone(cfgopts), layers), opts);
     for (&schema.OPTION) |*entry| {
         if (entry.active and null != entry.default and null == option.lookup(merged, entry.path)) {
@@ -292,34 +326,65 @@ pub fn make_options_util(ctx: *Context) E!Value {
         }
     }
 
-    // Refused without the credential the scheme needs, unless auth is off,
-    // the client is in test mode, or the secrets or station feature supplies it later.
-    var missing: std.ArrayList([]const u8) = .empty;
-    const credential = if (h.getp(scheme, "credential") == .array) h.getp(scheme, "credential") else h.getp(config, "credential");
-    if (credential == .array) {
-        for (credential.array.data.items) |item| {
-            if (item != .string) continue;
-            const have = switch (option.walk(opts, item.string)) {
-                .string => |v| 0 < v.len,
-                else => false,
-            };
-            if (!have) missing.append(h.A(), item.string) catch {};
+    // Where the project requires its credential, a client is refused without
+    // the chosen set's, unless auth is off, the client is in test mode, or the
+    // secrets or station feature supplies it later. With none chosen, every set
+    // is named.
+    var required: std.ArrayList(Value) = .empty;
+    const sets = h.getp(config, "sets");
+    if (sets == .array) {
+        for (sets.array.data.items) |each| {
+            if (0 < ids_of(each, "credential").len) required.append(h.A(), each) catch {};
         }
     }
+    var credential: std.ArrayList([]const u8) = .empty;
+    if (set == .object) {
+        for (ids_of(set, "credential")) |id| credential.append(h.A(), option.path(id)) catch {};
+    } else {
+        for (ids_of(config, "credential")) |at| credential.append(h.A(), at) catch {};
+    }
+    var missing: std.ArrayList([]const u8) = .empty;
+    for (credential.items) |at| {
+        const have = switch (option.walk(opts, at)) {
+            .string => |v| 0 < v.len,
+            else => false,
+        };
+        if (!have) missing.append(h.A(), at) catch {};
+    }
     if (0 < missing.items.len and !auth_off and !testmode and !secrets_active(opts)) {
+        const first = if (chosen) |c| std.mem.eql(u8, c.by, "first") else false;
+        var what: []const u8 = undefined;
+        if (first and 1 < required.items.len) {
+            var parts: std.ArrayList([]const u8) = .empty;
+            for (required.items) |each| {
+                var named: std.ArrayList([]const u8) = .empty;
+                for (ids_of(each, "credential")) |id| named.append(h.A(), fmt("`{s}`", .{option.path(id)})) catch {};
+                parts.append(h.A(), join(named.items, " and ")) catch {};
+            }
+            what = fmt("set {s}", .{join(parts.items, ", or ")});
+        } else {
+            what = fmt("set the {s} option{s}", .{ join(missing.items, " and "), if (1 < missing.items.len) "s" else "" });
+        }
         return ctx.fail("auth_required", clean_text(cleancfg, fmt(
-            "{s}: the API requires a credential: set the {s} option{s}, or, for a " ++
-                "client that calls only endpoints needing no credential, set {s} to false",
-            .{ sdkname, join(missing.items, " and "), if (1 < missing.items.len) "s" else "", option.path("auth.active") },
+            "{s}: the API requires a credential: {s}, or, for a client that calls only " ++
+                "endpoints needing no credential, set {s} to false",
+            .{ sdkname, what, option.path("auth.active") },
         )));
     }
 
-    var derived_scheme = h.vnull();
-    if (scheme == .object) {
-        const name = h.scalar_str(h.getp(scheme, "name"));
-        place(opts, option.path("auth.scheme"), h.getp(scheme, "name"));
-        const signs = std.mem.eql(u8, h.get_str(scheme, "kind") orelse "", "hmac");
-        if (signs and !testmode and !is_true(option.walk(opts, option.feature_path("hmac", "active")))) {
+    var derived_set = h.vnull();
+    if (set == .object and !auth_off) {
+        place(opts, option.path("auth.scheme"), h.getp(set, "name"));
+        var signs: Value = h.vnull();
+        for (schemes_of(set)) |member| {
+            if (std.mem.eql(u8, h.get_str(member, "kind") orelse "", "hmac")) {
+                signs = member;
+                break;
+            }
+        }
+        if (0 < ids_of(set, "credential").len and signs != .null and !testmode and
+            !is_true(option.walk(opts, option.feature_path("hmac", "active"))))
+        {
             const why: []const u8 = if (h.getp(genv, "hmac") == .object)
                 fmt("is not active: set {s}, or", .{option.feature_path("hmac", "active")})
             else
@@ -327,10 +392,10 @@ pub fn make_options_util(ctx: *Context) E!Value {
             return ctx.fail("hmac_inactive", clean_text(cleancfg, fmt(
                 "{s}: the auth scheme '{s}' signs every request, and the hmac feature " ++
                     "that signs {s} choose another scheme with {s}",
-                .{ sdkname, name, why, option.path("auth.scheme") },
+                .{ sdkname, h.scalar_str(h.getp(signs, "name")), why, option.path("auth.scheme") },
             )));
         }
-        derived_scheme = h.clone(scheme);
+        derived_set = h.clone(set);
     }
 
     // Names an explicit list order leaves out follow it test-first, then
@@ -383,7 +448,7 @@ pub fn make_options_util(ctx: *Context) E!Value {
     ctx.optable = option.make_option_table(opts, .{
         .featureorder = feature_order,
         .testmode = testmode,
-        .scheme = derived_scheme,
+        .set = derived_set,
         .allowmethod = option.allow_set(read(opts, "allow.method")),
         .allowop = option.allow_set(read(opts, "allow.op")),
     });
@@ -444,12 +509,33 @@ fn scheme_auth(cfgopts: Value, auth: Value) Value {
     return out;
 }
 
-// The caller's scheme, else the named server's, else the default server's
-// where the caller gave no base, else the primary.
-fn auth_scheme(ctx: *Context, cleancfg: Value, config: Value, given: Value, sdkname: []const u8) E!Value {
-    const schemes = h.getp(config, "schemes");
-    if (schemes != .array or 0 == schemes.array.data.items.len) return h.vnull();
-    if (is_false(read(given, "auth.active"))) return h.vnull();
+const Chosen = struct { set: Value, by: []const u8 };
+
+/// The schemes of a set, none where it has no list.
+fn schemes_of(set: Value) []const Value {
+    const list = h.getp(set, "scheme");
+    return if (list == .array) list.array.data.items else &.{};
+}
+
+// The strings of a list a map holds at a key.
+fn ids_of(of: Value, key: []const u8) []const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    const list = h.getp(of, key);
+    if (list == .array) {
+        for (list.array.data.items) |item| {
+            if (item == .string) out.append(h.A(), item.string) catch {};
+        }
+    }
+    return out.items;
+}
+
+// The set the caller names, else the server in use's, else the first whose
+// every credential has a value, else the first.
+fn auth_set(ctx: *Context, cleancfg: Value, config: Value, given: Value, opts: Value, cfgopts: Value, sdkname: []const u8) E!?Chosen {
+    const sets = h.getp(config, "sets");
+    if (sets != .array or 0 == sets.array.data.items.len) return null;
+    if (is_false(read(given, "auth.active"))) return null;
+    const list = sets.array.data.items;
 
     var server: Value = h.vnull();
     const servers = h.getp(config, "servers");
@@ -469,57 +555,169 @@ fn auth_scheme(ctx: *Context, cleancfg: Value, config: Value, given: Value, sdkn
     }
 
     const asked = read(given, "auth.scheme");
-    const name: []const u8 = if (asked == .string and 0 < asked.string.len)
-        asked.string
-    else
-        h.get_str(server, "scheme") orelse "";
-    if (0 == name.len) return schemes.array.data.items[0];
-
-    // A declared name, else a kind exactly one scheme has.
-    var found: ?Value = null;
-    var kinded: std.ArrayList(Value) = .empty;
-    var names: std.ArrayList([]const u8) = .empty;
-    for (schemes.array.data.items) |sc| {
-        const sn = h.get_str(sc, "name") orelse "";
-        if (null == found and std.mem.eql(u8, sn, name)) found = sc;
-        if (std.mem.eql(u8, h.get_str(sc, "kind") orelse "", name)) kinded.append(h.A(), sc) catch {};
-        if (0 < sn.len) names.append(h.A(), sn) catch {};
-    }
-    if (null == found and 1 == kinded.items.len) found = kinded.items[0];
-    if (null == found and 1 < kinded.items.len) {
-        var choices: std.ArrayList([]const u8) = .empty;
-        for (kinded.items) |sc| choices.append(h.A(), h.scalar_str(h.getp(sc, "name"))) catch {};
-        return ctx.fail("scheme_ambiguous", clean_text(cleancfg, fmt(
-            "{s}: the API declares {d} '{s}' schemes: name one of {s}",
-            .{ sdkname, kinded.items.len, name, join(choices.items, ", ") },
-        )));
-    }
-    const sc = found orelse {
-        const declared: []const u8 = if (0 == names.items.len) "none" else join(names.items, ", ");
-        return ctx.fail("scheme_unknown", clean_text(cleancfg, fmt(
-            "{s}: no auth scheme is named '{s}': the API declares {s}",
-            .{ sdkname, name, declared },
-        )));
+    const name: []const u8 = if (asked == .string and 0 < asked.string.len) asked.string else switch (h.getp(server, "set")) {
+        .string => |named| named,
+        else => h.get_str(server, "scheme") orelse "",
     };
+    if (0 < name.len) return .{ .set = try named_set(ctx, cleancfg, list, name, sdkname), .by = "name" };
 
-    // prepare_auth places a credential where the primary scheme does, and nowhere else.
-    const own = placement(sc);
-    const primary = placement(schemes.array.data.items[0]);
-    const signs = std.mem.eql(u8, h.get_str(sc, "kind") orelse "", "hmac");
-    if (!signs and !std.mem.eql(u8, own, primary)) {
-        return ctx.fail("scheme_placement", clean_text(cleancfg, fmt(
-            "{s}: the auth scheme '{s}' sends its credential in the {s}, " ++
-                "and this client places one in the {s}",
-            .{ sdkname, name, own, primary },
-        )));
+    for (list) |each| {
+        var met = true;
+        for (schemes_of(each)) |member| {
+            if (!scheme_met(member, opts, cfgopts)) met = false;
+        }
+        if (met) return .{ .set = each, .by = "met" };
     }
-
-    return sc;
+    return .{ .set = list[0], .by = "first" };
 }
 
-fn placement(scheme: Value) []const u8 {
-    const in = h.get_str(h.getp(scheme, "auth"), "in") orelse "";
-    return if (0 < in.len) in else "header";
+// Whether the caller's options, else the config's, give the record a value.
+fn valued(id: ?[]const u8, opts: Value, cfgopts: Value) bool {
+    const one = id orelse return false;
+    const at = option.path(one);
+    const own = option.walk(opts, at);
+    const val = if (own == .null) option.walk(cfgopts, at) else own;
+    return val == .string and 0 < val.string.len;
+}
+
+// A scheme has what it sends with: every slot's credential, or for a kind
+// that buys its token, the token or what buys one.
+fn scheme_met(scheme: Value, opts: Value, cfgopts: Value) bool {
+    const slot = h.getp(scheme, "slot");
+    const kind = h.get_str(scheme, "kind") orelse "";
+    if (std.mem.eql(u8, kind, "client")) {
+        return valued(h.get_str(slot, "token"), opts, cfgopts) or
+            (valued(h.get_str(slot, "id"), opts, cfgopts) and valued(h.get_str(slot, "secret"), opts, cfgopts));
+    }
+    if (std.mem.eql(u8, kind, "refresh")) {
+        return valued(h.get_str(slot, "token"), opts, cfgopts) or valued(h.get_str(slot, "refresh"), opts, cfgopts);
+    }
+    if (slot != .object) return true;
+    var it = slot.object.iterator();
+    while (it.next()) |kv| {
+        if (!valued(if (kv.value_ptr.* == .string) kv.value_ptr.*.string else null, opts, cfgopts)) return false;
+    }
+    return true;
+}
+
+// The schemes' names of a set name, sorted, so a name matches in any order.
+fn set_key(name: []const u8) []const u8 {
+    var parts: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitScalar(u8, name, '+');
+    while (it.next()) |part| parts.append(h.A(), part) catch {};
+    std.mem.sort([]const u8, parts.items, {}, str_less);
+    return join(parts.items, "+");
+}
+
+// The names of the sets holding any of these schemes.
+fn holding(list: []const Value, names: []const []const u8) []const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    for (list) |each| {
+        for (schemes_of(each)) |member| {
+            if (has(names, h.scalar_str(h.getp(member, "name")))) {
+                out.append(h.A(), h.scalar_str(h.getp(each, "name"))) catch {};
+                break;
+            }
+        }
+    }
+    return out.items;
+}
+
+// A set by its name, its schemes' names joined by + in any order, else the
+// set a declared scheme, or a kind only one scheme has, is sent alone in.
+fn named_set(ctx: *Context, cleancfg: Value, list: []const Value, name: []const u8, sdkname: []const u8) E!Value {
+    const key = set_key(name);
+    for (list) |each| {
+        if (std.mem.eql(u8, key, set_key(h.scalar_str(h.getp(each, "name"))))) return each;
+    }
+
+    var named = false;
+    var kinded: std.ArrayList([]const u8) = .empty;
+    for (list) |each| {
+        for (schemes_of(each)) |member| {
+            const sn = h.scalar_str(h.getp(member, "name"));
+            if (std.mem.eql(u8, sn, name)) named = true;
+            if (std.mem.eql(u8, h.get_str(member, "kind") orelse "", name) and !has(kinded.items, sn)) {
+                kinded.append(h.A(), sn) catch {};
+            }
+        }
+    }
+    const scheme: ?[]const u8 = if (named) name else if (1 == kinded.items.len) kinded.items[0] else null;
+
+    if (scheme) |sn| {
+        for (list) |each| {
+            const members = schemes_of(each);
+            if (1 == members.len and std.mem.eql(u8, sn, h.scalar_str(h.getp(members[0], "name")))) return each;
+        }
+        const sending = holding(list, &.{sn});
+        var quoted: std.ArrayList([]const u8) = .empty;
+        for (sending) |n| quoted.append(h.A(), fmt("'{s}'", .{n})) catch {};
+        return ctx.fail("scheme_unknown", clean_text(cleancfg, fmt(
+            "{s}: no set sends the auth scheme '{s}' alone: name {s}{s}",
+            .{ sdkname, sn, if (1 == sending.len) "the set " else "one of the sets ", join(quoted.items, ", ") },
+        )));
+    }
+
+    if (1 < kinded.items.len) {
+        return ctx.fail("scheme_ambiguous", clean_text(cleancfg, fmt(
+            "{s}: the API declares {d} '{s}' schemes: name one of {s}",
+            .{ sdkname, kinded.items.len, name, join(holding(list, kinded.items), ", ") },
+        )));
+    }
+
+    var names: std.ArrayList([]const u8) = .empty;
+    for (list) |each| {
+        const n = h.scalar_str(h.getp(each, "name"));
+        if (0 < n.len) names.append(h.A(), n) catch {};
+    }
+    return ctx.fail("scheme_unknown", clean_text(cleancfg, fmt(
+        "{s}: no auth scheme is named '{s}': the API declares {s}",
+        .{ sdkname, name, if (0 == names.items.len) "none" else join(names.items, ", ") },
+    )));
+}
+
+const Exchanged = struct { feature: Value, cfgopts: Value };
+
+// The chosen set's exchange in the feature's options, where the model's hold
+// the primary's. A key an option of its own carries goes to that option's path.
+fn set_exchange(cfgfeature: Value, cfgopts: Value, set: Value) Exchanged {
+    var exchange: Value = h.vnull();
+    for (schemes_of(set)) |member| {
+        if (h.getp(member, "exchange") == .object) {
+            exchange = h.getp(member, "exchange");
+            break;
+        }
+    }
+    const secrets = h.getp(cfgfeature, "secrets");
+    const fopts = h.getp(secrets, "options");
+    if (exchange != .object or fopts != .object) return .{ .feature = cfgfeature, .cfgopts = cfgopts };
+
+    const block = option.feature_path("secrets", "exchange");
+    const own = h.omap();
+    const placed = h.clone(cfgopts);
+    var it = exchange.object.iterator();
+    while (it.next()) |kv| {
+        const at = option.feature_path("secrets", fmt("exchange.{s}", .{kv.key_ptr.*}));
+        if (std.mem.eql(u8, at, fmt("{s}.{s}", .{ block, kv.key_ptr.* }))) {
+            h.setp(own, kv.key_ptr.*, h.clone(kv.value_ptr.*));
+        } else {
+            place(placed, at, h.clone(kv.value_ptr.*));
+        }
+    }
+    const was = h.getp(fopts, "exchange");
+    const options = h.omap();
+    var oit = fopts.object.iterator();
+    while (oit.next()) |kv| h.setp(options, kv.key_ptr.*, kv.value_ptr.*);
+    h.setp(options, "exchange", overlay(if (was == .object) h.clone(was) else h.omap(), own));
+    const feature = h.omap();
+    var fit = cfgfeature.object.iterator();
+    while (fit.next()) |kv| h.setp(feature, kv.key_ptr.*, kv.value_ptr.*);
+    const declared = h.omap();
+    var sit = secrets.object.iterator();
+    while (sit.next()) |kv| h.setp(declared, kv.key_ptr.*, kv.value_ptr.*);
+    h.setp(declared, "options", options);
+    h.setp(feature, "secrets", declared);
+    return .{ .feature = feature, .cfgopts = placed };
 }
 
 // The spec less the optional entries the options leave out, one per set:

@@ -44,6 +44,17 @@ let scheme =
 
 let header = match getpath_s scheme "hmac.header" with Str h -> h | _ -> ""
 
+(* Whether the project requires the credential of the set the scheme is sent alone in. *)
+let required =
+  match getp config "sets" with
+  | List r ->
+    List.exists (fun set ->
+        (match Sdk_option.schemes_of set with
+         | [one] -> veq (getp one "name") (getp scheme "name")
+         | _ -> false)
+        && (match getp set "credential" with List c -> !c <> [] | _ -> false)) !r
+  | _ -> false
+
 let contains (hay : string) (needle : string) : bool =
   let lh = String.length hay and ln = String.length needle in
   let rec at i = i + ln <= lh && (String.sub hay i ln = needle || at (i + 1)) in
@@ -165,8 +176,12 @@ let named name opts = setp opts "name" (Str name); opts
 let signing_as (c : sdk_client) (format : value) : unit =
   match c.cl_rootctx with
   | Some root ->
-    let held = getp (Sdk_option.option root Sdk_option.derived_scheme) "hmac" in
-    List.iter (fun k -> setp held k (getp format k)) (keysof format)
+    (match List.find_opt (fun s -> getp s "kind" = Str "hmac")
+             (Sdk_option.schemes_of (Sdk_option.option root Sdk_option.derived_set)) with
+     | Some signs ->
+       let held = getp signs "hmac" in
+       List.iter (fun k -> setp held k (getp format k)) (keysof format)
+     | None -> ())
   | None -> ()
 
 let field_of (value : string) (name : string) : string =
@@ -378,14 +393,42 @@ let () =
       check_int "unsigned: signed none" (record c "signed") 0;
       check_int "unsigned: refused none" (record c "refused") 0);
 
-  (* Switched off by name: an empty map keeps a model default that turns it on. *)
-  case "a live client without the feature is refused" no_scheme (fun () ->
+  (* Switched off by name: an empty map keeps a model default that turns it on.
+   * Where the project requires the credential the client is refused; else it
+   * sends the request unsigned, and the refusal names the feature. *)
+  case "a live client without the feature is refused only where its credential is required" no_scheme
+    (fun () ->
       let off = jo [("hmac", jo [("active", Bool false)])] in
-      let msg =
-        try ignore (client { (over ()) with live = true; feature = off }); ""
-        with Sdk_error_exc e -> e.err_msg in
-      check "inactive: refused at construction" (msg <> "");
-      check ("inactive: " ^ msg) (contains msg "signs every request"));
+      if required then begin
+        let msg =
+          try ignore (client { (over ()) with live = true; feature = off }); ""
+          with Sdk_error_exc e -> e.err_msg in
+        check "inactive: refused at construction" (msg <> "");
+        check ("inactive: " ^ msg) (contains msg "signs every request")
+      end
+      else begin
+        let c, w = client { (over ()) with live = true; feature = off; statuses = [401] } in
+        let u = c.cl_utility in
+        let point = jo [("parts", ja []); ("args", jo [("params", ja [])]); ("params", ja []);
+                        ("alias", jo []); ("transform", jo [])] in
+        let cs = { (Sdk_make_context.default_ctxspec ()) with
+                   cs_opname = Some "list"; cs_point = Some point } in
+        let ctx = u.u_make_context cs c.cl_rootctx in
+        let step (_, err) = match err with Some e -> failwith e.err_msg | None -> () in
+        step (u.u_make_spec ctx);
+        step (u.u_make_request ctx);
+        step (u.u_make_response ctx);
+        check_int "inactive: one request" (List.length !(w.sent)) 1;
+        check "inactive: unsigned" (sent_header w 0 header = Noval);
+        let ending = ": the hmac feature is not active" in
+        (match ctx.c_result with
+         | Some { rt_err = Some e; rt_status; _ } ->
+           check_int "inactive: the status" rt_status 401;
+           let n = String.length e.err_msg and k = String.length ending in
+           check ("inactive: " ^ e.err_msg) (n >= k && String.sub e.err_msg (n - k) k = ending)
+         | _ -> failwith "inactive: a 401 gave no error");
+        print_endline "hmac: a client without the feature constructed and its 401 named the feature"
+      end);
 
   case "nothing secret reaches a diagnostic" no_scheme (fun () ->
       let canary = ["CANARY-ID-r4t7y1u3i9"; "CANARY-SECRET-o2p5a8s1d4"] in

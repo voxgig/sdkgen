@@ -106,6 +106,20 @@ fn hashes() bool {
     return false;
 }
 
+// Whether the project requires the credential of the set the scheme is sent alone in.
+fn required() bool {
+    const sets = h.getp(sdk.make_config(), "sets");
+    if (sets != .array) return false;
+    for (sets.array.data.items) |set| {
+        const members = h.getp(set, "scheme");
+        if (members != .array or 1 != members.array.data.items.len) continue;
+        if (!h.veq(h.getp(members.array.data.items[0], "name"), h.getp(scheme(), "name"))) continue;
+        const credential = h.getp(set, "credential");
+        return credential == .array and 0 < credential.array.data.items.len;
+    }
+    return false;
+}
+
 fn need(name: []const u8) bool {
     if (h.getp(h.getp(sdk.make_config(), "feature"), name) == .object) return true;
     std.debug.print("\n  SKIP hmac: this SDK was generated without the {s} feature\n", .{name});
@@ -322,9 +336,18 @@ fn strs(items: []const []const u8) Value {
     return h.ja(vals.items);
 }
 
+// The format the client's set signs with, which the signer reads.
+fn held_format(c: Client) Value {
+    const members = h.getp(sdk.option.auth_set(c.sdk.get_root_ctx()), "scheme");
+    if (members == .array) for (members.array.data.items) |s| {
+        if (str_is(h.getp(s, "kind"), "hmac")) return h.getp(s, "hmac");
+    };
+    return vnull();
+}
+
 // The client signing with the vendor's format, its sign and decode given.
 fn signing_as(c: Client, sign: []const []const u8, decode: []const u8) void {
-    const held = h.getp(sdk.option.held(c.sdk.get_root_ctx(), &sdk.option.DERIVED.scheme), "hmac");
+    const held = held_format(c);
     h.setp(held, "header", h.vstr("authorization"));
     h.setp(held, "value", strs(&VENDOR_VALUE));
     h.setp(held, "sign", strs(sign));
@@ -730,17 +753,45 @@ test "a test client without its credentials is sent unsigned" {
 }
 
 // Switched off by name: an empty map keeps a model default that turns it on.
-test "a live client of the scheme without the feature is refused" {
+// Where the project requires the credential the client is refused; else it
+// sends the request unsigned, and the refusal names the feature.
+test "a live client of the scheme without the feature is refused only where its credential is required" {
     if (!has_scheme()) return error.SkipZigTest;
     const off = h.jo(&.{.{ "hmac", h.jo(&.{.{ "active", h.vbool(false) }}) }});
-    switch (build(.{ .testmode = false, .feature = off })) {
-        .ok => return error.TestUnexpectedResult,
-        .err => |e| {
-            const text = std.fmt.allocPrint(h.A(), "{s} {s}", .{ e.code, e.msg }) catch "";
-            try testing.expect(std.mem.indexOf(u8, text, "hmac_inactive") != null or
-                std.mem.indexOf(u8, text, "signs every request") != null);
-        },
+    if (required()) {
+        switch (build(.{ .testmode = false, .feature = off })) {
+            .ok => return error.TestUnexpectedResult,
+            .err => |e| {
+                const text = std.fmt.allocPrint(h.A(), "{s} {s}", .{ e.code, e.msg }) catch "";
+                try testing.expect(std.mem.indexOf(u8, text, "hmac_inactive") != null or
+                    std.mem.indexOf(u8, text, "signs every request") != null);
+            },
+        }
+        return;
     }
+    const c = try client(.{ .testmode = false, .feature = off, .statuses = &.{401} });
+    const utility = c.sdk.get_utility();
+    const ctx = utility.make_context(sdk.CtxSpec{
+        .opname = "list",
+        .point = h.jo(&.{
+            .{ "parts", h.olist() },
+            .{ "args", h.jo(&.{.{ "params", h.olist() }}) },
+            .{ "params", h.olist() },
+            .{ "alias", h.omap() },
+            .{ "transform", h.omap() },
+        }),
+    }, c.sdk.get_root_ctx());
+    _ = try utility.make_spec(ctx);
+    _ = try utility.make_request(ctx);
+    _ = try utility.make_response(ctx);
+    try testing.expectEqual(@as(usize, 1), c.wire.sent.items.len);
+    try testing.expect(c.wire.sent.items[0].header(sign_header()) == null);
+    const res = ctx.result orelse return error.TestUnexpectedResult;
+    try testing.expectEqual(@as(i64, 401), res.status);
+    const e = res.err orelse return error.TestUnexpectedResult;
+    if (!std.mem.endsWith(u8, e.msg, ": the hmac feature is not active")) std.debug.print("{s}\n", .{e.msg});
+    try testing.expect(std.mem.endsWith(u8, e.msg, ": the hmac feature is not active"));
+    std.debug.print("hmac: a client without the feature constructed and its 401 named the feature\n", .{});
 }
 
 test "neither a credential nor a signature reaches a diagnostic" {

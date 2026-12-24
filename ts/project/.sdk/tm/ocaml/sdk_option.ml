@@ -14,7 +14,7 @@ let size = Array.length entries
 
 let derived_featureorder = { blank_option with oe_slot = size }
 let derived_testmode = { blank_option with oe_slot = size + 1 }
-let derived_scheme = { blank_option with oe_slot = size + 2 }
+let derived_set = { blank_option with oe_slot = size + 2 }
 let derived_allowmethod = { blank_option with oe_slot = size + 3 }
 let derived_allowop = { blank_option with oe_slot = size + 4 }
 
@@ -161,23 +161,57 @@ let secrets_active (ctx : ctx) : bool =
   is_true (feature_option ctx "secrets" "active")
   || is_true (feature_option ctx "station" "active")
 
-(* The client's scheme whether or not auth is off: the one it chose, else the
- * API's primary. Noval where the API declares none. *)
-let declared_scheme (ctx : ctx) : value =
-  match option ctx derived_scheme with
+(* The set the client chose, else the API's first; Noval where it declares none. *)
+let declared_set (ctx : ctx) : value =
+  match option ctx derived_set with
   | Map _ as chosen -> chosen
-  | _ -> (match getp ctx.c_config "schemes" with
+  | _ -> (match getp ctx.c_config "sets" with
       | List { contents = first :: _ } -> first
       | _ -> Noval)
 
-(* The scheme the client sends its credential by: none where auth is off, the
- * one it chose, else the API's primary. *)
+(* The client's set of schemes, none where auth is off; declared_set either way. *)
+let auth_set (ctx : ctx) : value =
+  if option ctx (entry "auth.active") = Bool false then Noval
+  else declared_set ctx
+
+(* The schemes of a set, none where it has no list. *)
+let schemes_of (set : value) : value list =
+  match getp set "scheme" with
+  | List r -> List.filter (fun s -> match s with Map _ -> true | _ -> false) !r
+  | _ -> []
+
+(* Kept for a project's own code: the first scheme of the client's set, as the
+ * config's schemes list it. *)
+let declared_scheme (ctx : ctx) : value =
+  match schemes_of (declared_set ctx) with
+  | [] -> Noval
+  | first :: _ ->
+    (match getp ctx.c_config "schemes" with
+     | List r ->
+       (match List.find_opt (fun s -> getp s "name" = getp first "name") !r with
+        | Some s -> s
+        | None -> first)
+     | _ -> first)
+
 let scheme (ctx : ctx) : value =
   if option ctx (entry "auth.active") = Bool false then Noval
   else declared_scheme ctx
 
 (* The slot of each kind that holds the credential. *)
-let credential_slot = [("apikey", "key"); ("bearer", "token"); ("basic", "user"); ("hmac", "id")]
+let credential_slot = [("apikey", "key"); ("bearer", "token"); ("basic", "user"); ("hmac", "id");
+                       ("client", "token"); ("refresh", "token")]
+
+(* A scheme's slots in the order the generator declares them. *)
+let slot_order = ["key"; "token"; "user"; "id"; "pass"; "secret"; "refresh"; "scope"]
+
+(* The option ids a scheme's slots bind, in slot order. *)
+let slot_ids (of_scheme : value) : string list =
+  let slots = getp of_scheme "slot" in
+  let rank k = let rec at i = function
+      | [] -> List.length slot_order
+      | x :: rest -> if x = k then i else at (i + 1) rest in at 0 slot_order in
+  List.filter_map (fun k -> match getp slots k with Str id when id <> "" -> Some id | _ -> None)
+    (List.stable_sort (fun a b -> compare (rank a) (rank b)) (keysof slots))
 
 (* The id of the option a scheme's slot binds; the credential's slot by default. *)
 let slot_id ?name (of_scheme : value) : string option =
@@ -186,6 +220,16 @@ let slot_id ?name (of_scheme : value) : string option =
   match one with
   | Some one -> (match getp (getp of_scheme "slot") one with Str id when id <> "" -> Some id | _ -> None)
   | None -> None
+
+(* A credential's value: what the secrets feature resolved, else the option's.
+ * The feature answers through the context's shared map, compiled after this. *)
+let held_option (ctx : ctx) (id : string option) : value =
+  match id with
+  | None -> Noval
+  | Some one ->
+    (match call_vfn (getp ctx.c_shared "secrets") (Str one) with
+     | Str s when s <> "" -> Str s
+     | _ -> option ctx (entry one))
 
 (* A feature's options in the shape its own model declares, wherever a project sets them. *)
 let feature_options (ctx : ctx) (name : string) : value =
@@ -213,10 +257,10 @@ let feature_options (ctx : ctx) (name : string) : value =
 
 (* Each option read once at its path, or its default where it is off, then the derived values. *)
 let make_option_table (opts : value) ~(featureorder : string list) ~(testmode : bool)
-    ~(scheme : value) ~(allowmethod : value) ~(allowop : value) : value array =
+    ~(set : value) ~(allowmethod : value) ~(allowop : value) : value array =
   Array.append
     (Array.map (fun e -> if e.oe_active then walk opts e.oe_keys else clone e.oe_default) entries)
-    [| lst (List.map (fun s -> Str s) featureorder); Bool testmode; scheme; allowmethod; allowop |]
+    [| lst (List.map (fun s -> Str s) featureorder); Bool testmode; set; allowmethod; allowop |]
 
 (* An option a caller set in a form or at a path the client no longer takes:
  * refused with rf_code, as "the <rf_at> option <rf_text>". *)

@@ -65,16 +65,52 @@ let query_has (url : string) (name : string) : bool =
     String.split_on_char '&' (String.sub url (q + 1) (String.length url - q - 1))
     |> List.exists (fun pair -> List.hd (String.split_on_char '=' pair) = name)
 
+let texts (v : value) : string list = match v with List r -> List.map text !r | _ -> []
+
+(* Where this SDK sets the options of these ids. *)
+let id_paths (v : value) : string list = List.map Sdk_option.path (texts v)
+
+(* The first set of schemes; None where the API declares none. *)
+let first_set () : value option = match sets () with first :: _ -> Some first | [] -> None
+
+let first_scheme () : value = match config_list "schemes" with first :: _ -> first | [] -> Noval
+
+(* What the first set is refused without, by path. *)
+let first_required () : string list =
+  match first_set () with
+  | None ->
+    (match getp (first_scheme ()) "credential" with
+     | List _ as l -> texts l
+     | _ -> texts (getp (Sdk_config.make_config ()) "credential"))
+  | Some set -> id_paths (getp set "credential")
+
+(* The options that set the first set, by path. *)
+let first_needs () : string list =
+  match first_set () with
+  | None ->
+    (match getp (first_scheme ()) "needs" with
+     | List _ as l -> texts l
+     | _ -> texts (getp (Sdk_config.make_config ()) "needs"))
+  | Some set -> id_paths (getp set "option")
+
+let first_signs () : bool =
+  let members = match first_set () with
+    | Some set -> schemes_of set
+    | None -> (match first_scheme () with Map _ as s -> [s] | _ -> []) in
+  List.exists (fun s -> text (getp s "kind") = "hmac") members
+
 let () =
   test "construction.keyless" (fun () ->
       let config = Sdk_config.make_config () in
       let options = at_home (getp config "options") in
-      let scheme = match getp config "schemes" with
-        | List r when !r <> [] -> List.hd !r | _ -> Noval in
-      let credential = match getp scheme "credential" with
-        | List _ as l -> l | _ -> getp config "credential" in
-      let auth = match getp scheme "auth" with Map _ as m -> m | _ -> getp options "auth" in
-      if text (getp scheme "kind") = "hmac" then
+      let placing = match first_set () with
+        | None -> [getp options "auth"]
+        | Some set ->
+          List.filter_map (fun s ->
+              if text (getp s "kind") = "hmac" then None
+              else Some (match getp s "auth" with Map _ as m -> m | _ -> empty_map ()))
+            (schemes_of set) in
+      if first_signs () then
         print_endline "keyless: skipped, the first scheme signs, which the hmac feature does"
       else if credentialed options then
         print_endline "keyless: skipped, this SDK's config sets a credential"
@@ -88,7 +124,7 @@ let () =
                 ("headers", jo [("content-type", Str "application/json")]);
                 ("json", json_thunk (empty_map ()))]) in
         let opts () = jo [("base", Str keyless_base); ("system", jo [("fetch", fetch)])] in
-        let names = match credential with List r -> List.map text !r | _ -> [] in
+        let names = first_required () in
         if names <> [] then begin
           (match Sdk_client.make (at_path (opts ())) with
            | _ -> failwith "keyless: a client built without its credential was created"
@@ -106,16 +142,18 @@ let () =
           check ("keyless: the request failed: " ^ stringify res) (getp res "ok" = Bool true);
           check_int "keyless: one request" (List.length !sent) 1;
           let (url, headers) = List.hd !sent in
-          let name = text (getp auth "name") in
-          let where = match text (getp auth "in") with "" -> "header" | w -> w in
-          List.iter (fun (header, value) ->
-              check ("keyless: the header " ^ header ^ " was sent")
-                (not (header = "authorization" || header = "cookie"
-                      || (where = "header" && name <> "" && header = String.lowercase_ascii name)));
-              check ("keyless: the header " ^ header ^ " carries a credential") (not (prefixed value)))
-            headers;
-          if where = "query" && name <> "" then
-            check ("keyless: the credential parameter was sent: " ^ url) (not (query_has url name));
+          List.iter (fun auth ->
+              let name = text (getp auth "name") in
+              let where = match text (getp auth "in") with "" -> "header" | w -> w in
+              List.iter (fun (header, value) ->
+                  check ("keyless: the header " ^ header ^ " was sent")
+                    (not (header = "authorization" || header = "cookie"
+                          || (where = "header" && name <> "" && header = String.lowercase_ascii name)));
+                  check ("keyless: the header " ^ header ^ " carries a credential") (not (prefixed value)))
+                headers;
+              if where = "query" && name <> "" then
+                check ("keyless: the credential parameter was sent: " ^ url) (not (query_has url name)))
+            placing;
           print_endline "keyless: sent 1 request, no credential"
         end
       end)
@@ -128,14 +166,9 @@ let () =
   test "construction.keyless 401" (fun () ->
       let config = Sdk_config.make_config () in
       let options = at_home (getp config "options") in
-      let scheme = match getp config "schemes" with
-        | List r when !r <> [] -> List.hd !r | _ -> Noval in
-      let listed key = match getp scheme key with
-        | List r -> List.map text !r
-        | _ -> (match getp config key with List r -> List.map text !r | _ -> []) in
-      let credential = listed "credential" in
-      let needs = listed "needs" in
-      if text (getp scheme "kind") = "hmac" then
+      let credential = first_required () in
+      let needs = first_needs () in
+      if first_signs () then
         print_endline "keyless: skipped, the first scheme signs, which the hmac feature does"
       else if credentialed options then
         print_endline "keyless: skipped, this SDK's config sets a credential"
@@ -189,20 +222,28 @@ let () =
           print_endline "keyless: 401 with auth off says so"
         end;
         let keyed = answer (if needs <> [] then List.map (fun name -> (home_of name, Str "k1")) needs
-                            else match Sdk_option.slot_id scheme with
+                            else match Sdk_option.slot_id (first_scheme ()) with
                               | Some id -> [(id_home id, Str "k1")]
                               | None -> []) in
         check_str "keyless: the error with a credential" keyed bare;
         print_endline ("keyless: 401 with a credential reads " ^ keyed);
         (* The caller's own header under the scheme's name, its first letter
-         * upper case: where it went out, the refusal names no option. *)
-        let auth = match getp scheme "auth" with Map _ as m -> m | _ -> getp options "auth" in
+         * upper case: where it went out, the refusal names no option. A set
+         * of several schemes has no one name. *)
+        let lone, declared = match first_set () with
+          | None -> (true, Noval)
+          | Some set ->
+            (match schemes_of set with
+             | [one] -> (true, getp one "auth")
+             | first :: _ -> (false, getp first "auth")
+             | [] -> (true, Noval)) in
+        let auth = match declared with Map _ as m -> m | _ -> getp options "auth" in
         (* The config omits the name where it is the default. *)
         let lower = match String.lowercase_ascii (text (getp auth "name")) with
           | "" when needs <> [] -> "authorization" | n -> n in
         let where = match text (getp auth "in") with "" -> "header" | w -> w in
         if credential <> [] then ()
-        else if where <> "header" || lower = "" then
+        else if not lone || where <> "header" || lower = "" then
           print_endline "keyless: 401 with the caller's own header: none, the scheme places no header"
         else begin
           let own = String.capitalize_ascii lower in
@@ -617,3 +658,247 @@ let () =
           check ("auth off: the key was sent: " ^ seen) (not (substr_contains seen "OFFKEY-z9x8"));
           check ("auth off: the password was sent: " ^ seen) (not (substr_contains seen "OFFPASS-z9x8")))
         !sent)
+
+(* ---- sets of schemes ---- *)
+
+let set_skip (why : string) : unit = print_endline ("SKIP construction sets: " ^ why)
+
+let set_name (set : value) : string = text (getp set "name")
+
+let set_signs (set : value) : bool = List.exists (fun s -> text (getp s "kind") = "hmac") (schemes_of set)
+
+let has_feature (name : string) : bool =
+  match getp (getp (Sdk_config.make_config ()) "feature") name with Map _ -> true | _ -> false
+
+let set_credential (set : value) : string list = texts (getp set "credential")
+
+(* A value at each option a set's schemes read, and the signer on where the
+ * set signs and this SDK carries it. *)
+let keys_of (set : value) : value =
+  let keys = empty_map () in
+  List.iter (fun id -> place keys (id_home id) (Str "v1")) (set_ids set);
+  if set_signs set && has_feature "hmac" then place keys (home_of (path_of "feature.hmac.active")) (Bool true);
+  keys
+
+(* The options with the secrets feature off, where this SDK carries it: a
+ * model that switches it on exempts every client from the refusal. *)
+let quietly (options : value) : value =
+  if has_feature "secrets" then place options (home_of (path_of "feature.secrets.active")) (Bool false);
+  options
+
+(* Whether a client of a set can be built outside test mode. *)
+let buildable (set : value) : bool = not (set_signs set) || has_feature "hmac" || set_credential set = []
+
+let with_scheme (options : value) (name : string) : value =
+  let out = match options with Map _ -> clone options | _ -> empty_map () in
+  place out (id_home "auth.scheme") (Str name);
+  out
+
+(* A client of this SDK's own config built of these options. A base of its
+ * own leaves the set to the caller and the values. *)
+let set_client (options : value) : sdk_client =
+  let given = match options with Map _ -> clone options | _ -> empty_map () in
+  (match getpath_s given (id_home "base") with
+   | Str _ -> ()
+   | _ -> place given (id_home "base") (Str keyless_base));
+  Sdk_client.make (at_path given)
+
+(* The set a client of these options chose. *)
+let chose (options : value) : string =
+  text (getpath_s (at_home (client_options (set_client options))) (id_home "auth.scheme"))
+
+let refused_by ?(words = []) (options : value) (code : string) : unit =
+  match set_client options with
+  | _ -> failwith ("sets: expected a " ^ code ^ " error")
+  | exception Sdk_error_exc e ->
+    check_str ("sets: " ^ e.err_msg) e.err_code code;
+    List.iter (fun word -> check (word ^ ": " ^ e.err_msg) (substr_contains e.err_msg word)) words
+
+(* Every scheme of every set, once, by name. *)
+let set_schemes () : value list =
+  List.fold_left (fun found s ->
+      if List.exists (fun f -> text (getp f "name") = text (getp s "name")) found then found
+      else found @ [s]) [] (List.concat_map schemes_of (sets ()))
+
+let kinds_count (schemes : value list) (kind : string) : int =
+  List.length (List.filter (fun s -> text (getp s "kind") = kind) schemes)
+
+let scheme_named (schemes : value list) (name : string) : bool =
+  List.exists (fun s -> text (getp s "name") = name) schemes
+
+(* A set is named by its schemes' declared names joined by +, in any order; a
+ * set of one scheme by that name, or by a kind no other scheme has. A name no
+ * set sends alone, an unknown name and a shared kind are refused, listing the sets. *)
+let () =
+  test "construction.sets: auth.scheme names a set" (fun () ->
+      let named = List.filter (fun set -> set_name set <> "" && buildable set) (sets ()) in
+      match named with
+      | [] -> set_skip "this SDK declares no named set"
+      | _ ->
+        let schemes = set_schemes () in
+        let bykind = List.length (List.filter (fun set ->
+            let names = List.map (fun s -> text (getp s "name")) (schemes_of set) in
+            List.iter (fun name ->
+                check_str ("sets: " ^ name) (chose (with_scheme (keys_of set) name)) (set_name set))
+              [set_name set; String.concat "+" (List.rev names)];
+            let kind = text (getp (List.hd (schemes_of set)) "kind") in
+            if List.length names = 1 && kinds_count schemes kind = 1 && not (scheme_named schemes kind)
+            then (check_str ("sets: " ^ kind) (chose (with_scheme (keys_of set) kind)) (set_name set); true)
+            else false) named) in
+        let setnames = String.concat ", " (List.map set_name (sets ())) in
+        refused_by ~words:["'zznoset'"; setnames] (with_scheme (empty_map ()) "zznoset") "scheme_unknown";
+        let alone = List.filter_map (fun set ->
+            match schemes_of set with [one] -> Some (text (getp one "name")) | _ -> None) (sets ()) in
+        let inner = List.find_opt (fun s -> not (List.mem (text (getp s "name")) alone)) schemes in
+        (match inner with
+         | Some s ->
+           let name = text (getp s "name") in
+           let holder = List.find (fun set -> scheme_named (schemes_of set) name) (sets ()) in
+           refused_by ~words:["'" ^ name ^ "'"; set_name holder] (with_scheme (empty_map ()) name) "scheme_unknown"
+         | None -> ());
+        let shared = List.find_opt (fun k -> kinds_count schemes k > 1 && not (scheme_named schemes k))
+            (List.map (fun s -> text (getp s "kind")) schemes) in
+        (match shared with
+         | Some k -> refused_by ~words:["'" ^ k ^ "'"] (with_scheme (empty_map ()) k) "scheme_ambiguous"
+         | None -> ());
+        let refused = 1 + (if Option.is_none inner then 0 else 1) + (if Option.is_none shared then 0 else 1) in
+        Printf.printf "sets: named %d set(s), %d by kind, refused %d name(s)\n" (List.length named) bykind refused)
+
+(* With none named, the server in use names the set; else the first set whose
+ * every option has a value; else the first, sent with what it has. *)
+let () =
+  test "construction.sets: with no set named, the first whose every option has a value" (fun () ->
+      let all = sets () in
+      let usable = List.filter buildable all in
+      if List.length all < 2 || List.length usable < 2 then set_skip "this SDK declares one set"
+      else begin
+        let met = List.length (List.filter (fun set ->
+            let given = set_ids set in
+            let expected = List.find (fun s -> List.for_all (fun id -> List.mem id given) (set_ids s)) all in
+            check_str ("sets: " ^ set_name set) (chose (keys_of set)) (set_name expected);
+            set_name expected = set_name set) usable) in
+        let testmode = empty_map () in
+        place testmode (id_home "test.active") (Bool true);
+        check_str "sets: a client of no values takes the first set" (chose testmode) (set_name (List.hd all));
+        let byserver = List.length (List.filter (fun server ->
+            match getp server "set" with
+            | Str name ->
+              (match List.find_opt (fun set -> set_name set = name) all with
+               | Some set when buildable set ->
+                 let opts = keys_of set in
+                 place opts (id_home "server.name") (getp server "name");
+                 check_str ("sets: the server " ^ text (getp server "name")) (chose opts) name;
+                 true
+               | _ -> false)
+            | _ -> false) (config_list "servers")) in
+        Printf.printf "sets: chose %d of %d set(s) by their values, %d by the server\n"
+          met (List.length usable) byserver
+      end)
+
+(* Where the project requires its credential, a client no set of which it can
+ * send is refused, naming every set that needs one, sets by or and options by
+ * and; a set the caller names is refused without its own options, by path. *)
+let () =
+  test "construction.sets: refuses a client that can send no set, naming each" (fun () ->
+      let all = sets () in
+      let required = List.filter (fun set -> set_credential set <> []) all in
+      match required, all with
+      | [], _ | _, [] -> set_skip "this SDK's project requires no credential of its first set"
+      | _, first :: _ when set_credential first = [] ->
+        set_skip "this SDK's project requires no credential of its first set"
+      | _, first :: _ ->
+        let words =
+          if List.length required > 1 then
+            "set " ^ String.concat ", or " (List.map (fun set ->
+                String.concat " and " (List.map (fun id -> "`" ^ Sdk_option.path id ^ "`") (set_credential set)))
+                required)
+          else "set the " ^ String.concat " and " (id_paths (getp first "credential")) ^ " option" in
+        refused_by ~words:[words; "set " ^ path_of "auth.active" ^ " to false"] (quietly (empty_map ()))
+          "auth_required";
+        let bynames = List.length (List.filter (fun set ->
+            if set_name set <> "" && buildable set then begin
+              let own = "set the " ^ String.concat " and " (id_paths (getp set "credential")) ^ " option" in
+              refused_by ~words:[own] (with_scheme (quietly (empty_map ())) (set_name set)) "auth_required";
+              ignore (chose (with_scheme (quietly (keys_of set)) (set_name set)));
+              true
+            end
+            else false) required) in
+        Printf.printf "sets: refused naming %d set(s), and %d named set(s) without their own options\n"
+          (List.length required) bynames)
+
+(* auth.name and auth.prefix place the credential of a set of one scheme; a
+ * set of several places each where the API declares it, and refuses either. *)
+let () =
+  test "construction.sets: a set of several schemes takes no auth.name or auth.prefix" (fun () ->
+      match List.filter (fun set -> List.length (schemes_of set) > 1 && buildable set) (sets ()) with
+      | [] -> set_skip "every set of this SDK holds one scheme"
+      | several ->
+        List.iter (fun set ->
+            List.iter (fun key ->
+                let opts = with_scheme (keys_of set) (set_name set) in
+                place opts (id_home ("auth." ^ key)) (Str "zz");
+                refused_by ~words:["'" ^ set_name set ^ "'"; path_of ("auth." ^ key)] opts "set_placement")
+              ["name"; "prefix"]) several;
+        Printf.printf "sets: refused auth.name and auth.prefix for %d set(s) of several schemes\n"
+          (List.length several))
+
+(* The message of a request the server refused as unauthorized, for a client of these options. *)
+let answer401 (options : value) : string =
+  let fetch = Func (fun _ _ _ _ ->
+      jo [("status", Num 401.); ("statusText", Str "Unauthorized");
+          ("headers", jo [("content-type", Str "application/json")]);
+          ("body", Str "{}");
+          ("json", json_thunk (empty_map ()))]) in
+  let given = match options with Map _ -> clone options | _ -> empty_map () in
+  place given (id_home "base") (Str keyless_base);
+  place given "system" (jo [("fetch", fetch)]);
+  let client = Sdk_client.make (at_path given) in
+  let u = client.cl_utility in
+  let point = jo [("parts", ja []); ("args", jo [("params", ja [])]); ("params", ja []);
+                  ("alias", jo []); ("transform", jo [])] in
+  let cs = { (Sdk_make_context.default_ctxspec ()) with cs_opname = Some "list"; cs_point = Some point } in
+  let ctx = u.u_make_context cs client.cl_rootctx in
+  let step (_, err) = match err with Some e -> failwith e.err_msg | None -> () in
+  step (u.u_make_spec ctx);
+  step (u.u_make_request ctx);
+  step (u.u_make_response ctx);
+  match ctx.c_result with
+  | Some { rt_err = Some e; rt_status; _ } ->
+    check_int ("features: the status of " ^ e.err_msg) rt_status 401;
+    e.err_msg
+  | _ -> failwith "features: a 401 gave no error"
+
+(* A set whose scheme needs a feature that is off, the signer or the secrets
+ * feature that buys a token the caller does not hold, constructs where the
+ * project does not require its credential, and an unauthorized answer names it. *)
+let () =
+  test "construction.sets: a 401 names the feature a set needs that is off" (fun () ->
+      let feature_of s = match getp s "feature" with Str f -> Some f | _ -> None in
+      let needing = List.filter (fun set ->
+          set_name set <> "" && List.exists (fun s -> Option.is_some (feature_of s)) (schemes_of set)) (sets ()) in
+      match needing with
+      | [] -> set_skip "no set of this SDK needs a feature"
+      | _ ->
+        let answered = ref 0 and refused = ref 0 in
+        List.iter (fun set ->
+            let signs = set_signs set in
+            let options = empty_map () in
+            if signs then List.iter (fun id -> place options (id_home id) (Str "v1")) (set_ids set);
+            List.iter (fun s -> match feature_of s with
+                | Some feature when has_feature feature ->
+                  place options (home_of (path_of ("feature." ^ feature ^ ".active"))) (Bool false)
+                | _ -> ()) (schemes_of set);
+            let given = with_scheme options (set_name set) in
+            if set_credential set <> [] then begin
+              refused_by given (if signs then "hmac_inactive" else "auth_required");
+              incr refused
+            end
+            else begin
+              let said = answer401 given in
+              List.iter (fun s -> match feature_of s with
+                  | Some feature -> check said (substr_contains said ("the " ^ feature ^ " feature is not active"))
+                  | None -> ()) (schemes_of set);
+              incr answered
+            end) needing;
+        Printf.printf "features: %d set(s) constructed with a feature off and a 401 named it, %d refused\n"
+          !answered !refused)
