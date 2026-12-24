@@ -480,7 +480,7 @@ src/cmp/csharp/ReadmeTopQuick_csharp.ts 00ba54c7df53
 src/cmp/csharp/ReadmeTopTest_csharp.ts 1719680896a3
 src/cmp/csharp/Schema_csharp.ts d3c3139a827b
 src/cmp/csharp/SdkError_csharp.ts 1cd61a4cfec7
-src/cmp/csharp/TestClean_csharp.ts d90c846fa5e5
+src/cmp/csharp/TestClean_csharp.ts abcc529c8bfb
 src/cmp/csharp/TestDirect_csharp.ts a10041fd74b9
 src/cmp/csharp/TestEntity_csharp.ts b039c135814a
 src/cmp/csharp/Test_csharp.ts 9d23015c6e02
@@ -2296,7 +2296,7 @@ tm/scala/feature/secrets/sekreto/plugins/Secretspec.scala cb432ba2dfde
 tm/scala/feature/secrets/sekreto/plugins/Sigv4.scala 8c2ff827f092
 tm/scala/sdktest/CodecTest.scala 7beca1e49f3d
 tm/scala/sdktest/ConcurrencyTest.scala 4db2e1564052
-tm/scala/sdktest/ConstructionTest.scala 9951f545c3d4
+tm/scala/sdktest/ConstructionTest.scala c9aaa13b9d30
 tm/scala/sdktest/FileContentTest.scala c0320bfeffa1
 tm/scala/sdktest/OmniResolver.scala 2bbd5639ca7c
 tm/scala/sdktest/OmniSmoke.scala 5c22c83fb51f
@@ -2307,7 +2307,7 @@ tm/scala/sdktest/ServerVariableTest.scala 304a85ccb838
 tm/scala/sdktest/StructCorpus.scala c3748da821e3
 tm/scala/sdktest/feature/binary/BinaryTest.scala f87f4c0ac7f9
 tm/scala/sdktest/feature/hmac/HmacTestMain.scala 7fafd433a65f
-tm/scala/sdktest/feature/secrets/SecretsTestMain.scala 3f8363d5ec02
+tm/scala/sdktest/feature/secrets/SecretsTestMain.scala b70b003a98fc
 tm/scala/sdktest/sdk-test-control.json acadc87764f6
 tm/scala/sdktest/vendor/omni/Json.scala 7ee999f86550
 tm/scala/sdktest/vendor/omni/Runner.scala a74768d64e08
