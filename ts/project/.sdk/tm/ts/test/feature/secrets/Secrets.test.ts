@@ -1711,7 +1711,7 @@ function spellings(name: string): string[] {
 // The caller's own header under the credential's name. One that a call passes
 // is kept, and one of the client's headers option gives way to a credential
 // the client holds. A query or cookie credential has no header to set.
-describe('secrets beside a caller\'s header', { skip: NOAUTH || KEYLESS }, () => {
+describe('secrets beside a header the caller set', { skip: NOAUTH || KEYLESS }, () => {
 
   const BASE = 'http://own.test/api'
   const OWNED = 'header' === CREDIN ? spellings(CREDNAME) : []

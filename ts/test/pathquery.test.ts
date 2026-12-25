@@ -431,7 +431,7 @@ describe('prepareHeaders', () => {
     for (const [lang, [rel, def]] of Object.entries(TEMPLATES)) {
       const src = readFileSync(Path.join(TM, rel), 'utf8')
       const body = src.slice(src.indexOf(def), src.indexOf(def) + 2500)
-      if (!/\bdelete\b|\bdel\b|delete_if|[Rr]emove|erase|unset|delprop|=\s*nil\b/.test(body)) {
+      if (!/[Dd]rop_?[Hh]eaders?|\bdelete\b|\bdel\b|delete_if|[Rr]emove|erase|unset|delprop|=\s*nil\b/.test(body)) {
         missing.push(lang)
       }
     }
