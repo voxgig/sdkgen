@@ -30,6 +30,7 @@ object SdkConstructionTestMain {
     val rep = new SdkTestReport()
     keyless(rep)
     keyless401(rep)
+    station(rep)
     refusals(rep)
     earlierForms(rep)
     deepest(rep)
@@ -116,6 +117,25 @@ object SdkConstructionTestMain {
   private def client(opts: JMap[String, Object]): ProjectNameSDK =
     new ProjectNameSDK(SdkTestSupport.atPath(opts))
 
+  // The active feature that resolves the credential, in these options.
+  private def resolver(options: JMap[String, Object]): Option[String] =
+    List("secrets", "station").find(name =>
+      java.lang.Boolean.TRUE == OptionUtility.walk(options, OptionUtility.featurePath(name, "active")))
+
+  // Why a config that starts such a feature leaves the keyless tests nothing to prove.
+  private def resolved(): Option[String] =
+    resolver(client(om("base" -> BASE, "auth" -> authOff())).options())
+      .map(name => "keyless: skipped, the " + name + " feature resolves the credential")
+
+  private def station(rep: SdkTestReport): Unit = {
+    def at(active: java.lang.Boolean) =
+      SdkTestSupport.atPath(om("feature" -> om("station" -> om("active" -> active))))
+    rep.check("station.resolver", resolver(at(java.lang.Boolean.TRUE)).contains("station"),
+      "an active station resolves nothing")
+    rep.check("station.off", resolver(at(java.lang.Boolean.FALSE)).isEmpty,
+      "a station switched off resolves the credential")
+  }
+
   // The error construction gives these options, or null for a client.
   private def refusal(opts: JMap[String, Object]): SdkError =
     try { new ProjectNameSDK(opts); null }
@@ -142,6 +162,12 @@ object SdkConstructionTestMain {
     if (firstSigns(config)) {
       println("keyless: skipped, the first scheme signs, which the hmac feature does")
       return
+    }
+    resolved() match {
+      case Some(why) =>
+        println(why)
+        return
+      case None =>
     }
     if (keyed(options)) {
       println("keyless: skipped, this SDK's config sets a credential")
@@ -221,6 +247,12 @@ object SdkConstructionTestMain {
     if (firstSigns(config)) {
       println("keyless: skipped, the first scheme signs, which the hmac feature does")
       return
+    }
+    resolved() match {
+      case Some(why) =>
+        println(why)
+        return
+      case None =>
     }
     if (keyed(options)) {
       println("keyless: skipped, this SDK's config sets a credential")
@@ -820,12 +852,11 @@ object SdkConstructionTestMain {
     keys
   }
 
-  // The options with the secrets feature off, where this SDK carries it: a model
-  // that switches it on exempts every client from the refusal.
+  // The options with the secrets and station features off, where this SDK carries
+  // them: a model that switches one on exempts every client from the refusal.
   private def quietly(options: JMap[String, Object]): JMap[String, Object] = {
-    if (hasFeature("secrets")) {
-      SdkTestSupport.place(options, SdkTestSupport.pathOf("feature.secrets.active"), java.lang.Boolean.FALSE)
-    }
+    List("secrets", "station").filter(hasFeature).foreach(name =>
+      SdkTestSupport.place(options, SdkTestSupport.pathOf("feature." + name + ".active"), java.lang.Boolean.FALSE))
     options
   }
 

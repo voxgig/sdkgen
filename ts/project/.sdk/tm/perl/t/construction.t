@@ -99,6 +99,23 @@ my $KEYED = grep {
 my $AUTHOFF = 'set ' . ProjectNameTestRunner::path_of('auth.active') . ' to false';
 my $OFF = { 'auth' => { 'active' => Voxgig::Struct::JFALSE() } };
 
+# The active feature that resolves the credential, in these options.
+sub resolver {
+  my ($options) = @_;
+  my ($name) = grep {
+    ProjectNameHelpers::is_true(
+      Voxgig::Struct::getpath($options, ProjectNameTestRunner::path_of("feature.$_.active")))
+  } qw(secrets station);
+  return $name;
+}
+
+# Why a config that starts such a feature leaves the keyless tests nothing to prove.
+sub resolved {
+  my $name = resolver(ProjectNameSDK->new(
+    ProjectNameTestRunner::at_path({ 'base' => 'https://keyless.example.test', %$OFF }))->options());
+  return defined $name ? "keyless: skipped, the $name feature resolves the credential" : undef;
+}
+
 # Options holding a value at each of these paths.
 sub holding {
   my ($paths, $value) = @_;
@@ -182,6 +199,10 @@ SKIP: {
     $opts = eval { construct({ 'feature' => { 'station' => { 'active' => 1 } }, 'extend' => [station()] }) };
     ok(defined $opts, 'exempt: a carried station') or diag("$@");
   }
+  is(resolver(ProjectNameTestRunner::at_path({ 'feature' => { 'station' => { 'active' => 1 } } })), 'station',
+    'an active station resolves the credential');
+  is(resolver(ProjectNameTestRunner::at_path({ 'feature' => { 'station' => { 'active' => 0 } } })), undef,
+    'a station switched off resolves nothing');
 }
 
 for my $case (
@@ -538,6 +559,8 @@ SKIP: {
   my @placing = grep { 'hmac' ne ($_->{kind} // '') } defined $FIRST ? schemes_of($FIRST)
     : ({ 'auth' => Voxgig::Struct::ismap($CONFIGURED->{auth}) ? $CONFIGURED->{auth} : {} });
   skip 'keyless: skipped, the first scheme signs, which the hmac feature does', 1 if $FIRST_SIGNS;
+  my $why = resolved();
+  skip $why, 1 if defined $why;
   skip "keyless: skipped, this SDK's config sets a credential", 1 if $KEYED;
 
   my @sent;
@@ -604,6 +627,8 @@ SKIP: {
   my $credential = \@FIRST_REQUIRED;
   my $needs = \@FIRST_NEEDS;
   skip 'keyless: skipped, the first scheme signs, which the hmac feature does', 1 if $FIRST_SIGNS;
+  my $why = resolved();
+  skip $why, 1 if defined $why;
   skip "keyless: skipped, this SDK's config sets a credential", 1 if $KEYED;
 
   # What the transport was given last, by lower-cased name.
@@ -733,12 +758,12 @@ sub keys_of {
   return $keys;
 }
 
-# The options with the secrets feature off, where this SDK carries it: a model
-# that switches it on exempts every client from the refusal.
+# The options with the secrets and station features off, where this SDK carries
+# them: a model that switches one on exempts every client from the refusal.
 sub quietly {
   my ($options) = @_;
-  ProjectNameTestRunner::place($options, ProjectNameTestRunner::path_of('feature.secrets.active'),
-    Voxgig::Struct::JFALSE()) if has_feature('secrets');
+  ProjectNameTestRunner::place($options, ProjectNameTestRunner::path_of("feature.$_.active"),
+    Voxgig::Struct::JFALSE()) for grep { has_feature($_) } qw(secrets station);
   return $options;
 }
 

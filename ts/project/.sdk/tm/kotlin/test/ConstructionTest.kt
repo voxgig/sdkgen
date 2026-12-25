@@ -88,6 +88,27 @@ class ConstructionTest {
   private fun firstSigns(config: Map<String, Any?>): Boolean =
     (if (null != first) schemesOf(first) else listOfNotNull(firstScheme(config))).any { "hmac" == kindOf(it) }
 
+  // The active feature that resolves the credential, in these options.
+  private fun resolver(options: Map<String, Any?>): String? =
+    listOf("secrets", "station").find { true == Option.walk(options, Option.featurePath(it, "active")) }
+
+  // A config that starts such a feature leaves the keyless tests nothing to prove.
+  // gradle names no reason for a skip, so the test prints it.
+  private fun skipResolved() {
+    val name = resolver(ProjectNameSDK(RunnerSupport.atPath(quiet(mapOf()))).options())
+    val why = "keyless: skipped, the $name feature resolves the credential"
+    if (null != name) println(why)
+    assumeTrue(null == name, why)
+  }
+
+  @Test
+  fun anActiveStationResolvesTheCredential() {
+    fun station(active: Boolean) =
+      RunnerSupport.atPath(mapOf("feature" to mapOf("station" to mapOf("active" to active))))
+    assertEquals("station", resolver(station(true)))
+    assertEquals(null, resolver(station(false)))
+  }
+
   @Test
   fun keyless() {
     val config = Config.makeConfig()
@@ -98,6 +119,7 @@ class ConstructionTest {
       .filter { "hmac" != kindOf(it) }
     assumeFalse(firstSigns(config),
       "keyless: skipped, the first scheme signs, which the hmac feature does")
+    skipResolved()
     assumeFalse(keyed(options), "keyless: skipped, this SDK's config sets a credential")
 
     val urls = mutableListOf<String>()
@@ -171,6 +193,7 @@ class ConstructionTest {
     val needs = firstNeeds(config)
     assumeFalse(firstSigns(config),
       "keyless: skipped, the first scheme signs, which the hmac feature does")
+    skipResolved()
     assumeFalse(keyed(options), "keyless: skipped, this SDK's config sets a credential")
 
     // What the transport was given last, by lower-cased name.
@@ -631,11 +654,11 @@ class ConstructionTest {
     return keys
   }
 
-  // The options with the secrets feature off, where this SDK carries it: a model
-  // that switches it on exempts every client from the refusal.
+  // The options with the secrets and station features off, where this SDK carries
+  // them: a model that switches one on exempts every client from the refusal.
   private fun quietly(options: MutableMap<String, Any?>): MutableMap<String, Any?> {
-    if (hasFeature("secrets")) {
-      RunnerSupport.place(options, RunnerSupport.pathOf("feature.secrets.active"), false)
+    for (name in listOf("secrets", "station").filter { hasFeature(it) }) {
+      RunnerSupport.place(options, RunnerSupport.pathOf("feature.$name.active"), false)
     }
     return options
   }

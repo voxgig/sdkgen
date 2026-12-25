@@ -77,6 +77,15 @@
 
 (defn- with-off [opts] (doto (vs/jm) (.putAll ^java.util.Map opts) (.putAll ^java.util.Map (off))))
 
+;; The active feature that resolves the credential, in these options.
+(defn- resolver [options]
+  (some #(when (true? (t/walk options (t/path-of (str "feature." % ".active")))) %) ["secrets" "station"]))
+
+;; Why a config that starts such a feature leaves the keyless tests nothing to prove.
+(defn- resolved []
+  (when-let [feature (resolver (client/options (client/make-sdk (t/at-path (with-off (vs/jm "base" keyless-base))))))]
+    (str "keyless: skipped, the " feature " feature resolves the credential")))
+
 (defn- probe-config []
   (vs/jm "main" (vs/jm "name" "Probe")
          "feature" (vs/jm "secrets" (vs/jm) "test" (vs/jm))
@@ -279,10 +288,11 @@
     (when (and (signing? s) (carried? "hmac")) (t/place keys "feature.hmac.active" true))
     keys))
 
-;; The options with the secrets feature off, where this SDK carries it: a model
-;; that switches it on exempts every client from the refusal.
+;; The options with the secrets and station features off, where this SDK carries
+;; them: a model that switches one on exempts every client from the refusal.
 (defn- quietly [options]
-  (when (carried? "secrets") (t/place options "feature.secrets.active" false))
+  (doseq [feature ["secrets" "station"] :when (carried? feature)]
+    (t/place options (str "feature." feature ".active") false))
   options)
 
 ;; Whether a client of a set can be built outside test mode.
@@ -394,6 +404,9 @@
           signs
           (println "keyless: skipped, the first scheme signs, which the hmac feature does")
 
+          (resolved)
+          (println (resolved))
+
           (some #(let [v (t/walk options %)] (and (string? v) (seq v))) (t/bound-ids))
           (println "keyless: skipped, this SDK's config sets a credential")
 
@@ -416,6 +429,9 @@
         (cond
           signs
           (println "keyless: skipped, the first scheme signs, which the hmac feature does")
+
+          (resolved)
+          (println (resolved))
 
           (some #(let [v (t/walk options %)] (and (string? v) (seq v))) (t/bound-ids))
           (println "keyless: skipped, this SDK's config sets a credential")
@@ -462,7 +478,10 @@
           (when-not (extend-retired?)
             (t/is-true (map? (try (construct (doto (on) (.put "extend" (vs/jt (station))))) {}
                                   (catch Throwable e (t/fail! (str "exempt: a carried station: " e)))))
-                       "exempt: a carried station"))))))
+                       "exempt: a carried station"))
+          (t/is-eq (resolver (t/at-path (on))) "station" "an active station resolves the credential")
+          (t/is-eq (resolver (t/at-path (vs/jm "feature" (vs/jm "station" (vs/jm "active" false))))) nil
+                   "a station switched off resolves nothing")))))
 
   ;; A server named by the caller gives the base, unless the caller gave one.
   (t/run-check rec "construction-chooses-a-server"

@@ -5961,6 +5961,24 @@ its call from that copy, so two habits need a change:
 - An object it keeps on `out` and changes in the wrapper is the same object in
   the copy and in the call, so change it under a lock.
 
+### The keyless tests skip where a feature supplies the credential
+
+Two tests of each target's construction suite build a client with no credential.
+One checks that its request carries none, or that construction refuses it, and
+the other reads what a `401` to it says. Where your project's model starts the
+`secrets` feature, or a `station` feature, that feature supplies the credential,
+so both tests could fail on an SDK with nothing wrong in it. They skip there,
+and each names the feature:
+
+```text
+keyless: skipped, the secrets feature resolves the credential
+```
+
+`test_data_keyless`, in the `test/test_keyless.py` of `py-data`, skips the same
+way. A test of the suite that needs a client the SDK refuses switches both
+features off for that client. If your project changed its copy of a construction
+test to get past this, take the change out.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

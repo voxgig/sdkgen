@@ -218,6 +218,22 @@ static voxgig_value* stationed(void) {
   return config;
 }
 
+// The features that resolve a credential.
+static const char* const RESOLVERS[] = { "secrets", "station" };
+
+// The one these options hold active, or NULL.
+static const char* resolver(voxgig_value* options) {
+  for (size_t i = 0; i < 2; i++) {
+    char id[64];
+    snprintf(id, sizeof(id), "feature.%s.active", RESOLVERS[i]);
+    char* path = path_of(id);
+    voxgig_value* held = at(options, path);
+    free(path);
+    if (voxgig_is_bool(held) && voxgig_as_bool(held)) return RESOLVERS[i];
+  }
+  return NULL;
+}
+
 // Station places the credential at the transport, as secrets does. This port
 // has no extend option, so only a generated station can be active.
 static void station_exemption(void) {
@@ -235,6 +251,10 @@ static void station_exemption(void) {
     "a generated station off is no exemption");
   refused(cmap(1, "feature", cmap(1, "station", active(true))), "feature_unknown",
     "no feature is named 'station'", NULL, "a station the SDK does not generate is refused as unknown");
+  CHECK_STR_EQ(resolver(at_path(cmap(1, "feature", cmap(1, "station", active(true))))), "station",
+    "an active station resolves the credential");
+  CHECK(NULL == resolver(at_path(cmap(1, "feature", cmap(1, "station", active(false))))),
+    "a station switched off resolves nothing");
 }
 
 static voxgig_value* named(const char* name) {
@@ -637,6 +657,20 @@ static bool first_signs(void) {
   return false;
 }
 
+// Whether the config starts a feature that resolves the credential, which
+// leaves the keyless tests nothing to prove.
+static bool resolved_config(void) {
+  PNError* err = NULL;
+  ProjectNameSDK* client = projectname_sdk_new(at_path(cmap(2,
+    "base", v_str(KEYLESS_BASE),
+    "auth", active(false))), &err);
+  CHECK(NULL != client && NULL == err, "keyless: a client with auth switched off is created");
+  const char* name = NULL == client ? NULL : resolver(sdk_options(client));
+  if (NULL == name) return false;
+  printf("keyless: skipped, the %s feature resolves the credential\n", name);
+  return true;
+}
+
 // A client built with no credential, outside test mode, as this SDK's config
 // describes it: created, with its one request carrying none, unless the
 // project requires the credential, when construction is refused.
@@ -663,6 +697,7 @@ static void keyless(void) {
     printf("keyless: skipped, the first scheme signs, which the hmac feature does\n");
     return;
   }
+  if (resolved_config()) return;
   if (keyed_config(options)) {
     printf("keyless: skipped, this SDK's config sets a credential\n");
     return;
@@ -795,6 +830,7 @@ static void keyless_401(void) {
     printf("keyless: skipped, the first scheme signs, which the hmac feature does\n");
     return;
   }
+  if (resolved_config()) return;
   if (keyed_config(options)) {
     printf("keyless: skipped, this SDK's config sets a credential\n");
     return;
@@ -1476,11 +1512,14 @@ static voxgig_value* keys_of(voxgig_value* set) {
   return keys;
 }
 
-// The options with the secrets feature off, where this SDK carries it: a model
-// that switches it on exempts every client from the refusal.
+// The options with the secrets and station features off, where this SDK carries
+// them: a model that switches one on exempts every client from the refusal.
 static voxgig_value* quietly(voxgig_value* options) {
-  if (has_feature("secrets")) {
-    char* path = path_of("feature.secrets.active");
+  for (size_t i = 0; i < 2; i++) {
+    if (!has_feature(RESOLVERS[i])) continue;
+    char id[64];
+    snprintf(id, sizeof(id), "feature.%s.active", RESOLVERS[i]);
+    char* path = path_of(id);
     place(options, path, v_bool(false), false);
     free(path);
   }

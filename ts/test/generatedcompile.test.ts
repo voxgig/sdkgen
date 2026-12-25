@@ -9936,11 +9936,28 @@ const CREDNAME_UNKEYED = 'a signing primary with no other scheme, the signer on'
 const CREDNAME_UNKEYED_LANES = ['ts', 'js', 'go', 'py', 'rb', 'php', 'perl', 'lua', 'java',
   'kotlin', 'rust', 'c', 'elixir', 'ocaml']
 
+// A project whose config starts the secrets feature: the provider's variable
+// is set, so a client built with no credential sends one, or, where the project
+// requires it, is built all the same. The keyless test has nothing to prove
+// there and skips, saying why. Only its step runs.
+const CREDNAME_RESOLVED = 'an API whose project requires the credential, and starts the secrets feature'
+const CREDNAME_RESOLVED_ENV = { DEMO_APIKEY: 'ENVKEY01' }
+
+// Where that step runs the construction suite alone: ocaml's and clojure's run
+// every suite of the SDK.
+const CREDNAME_RESOLVED_LANES = ['ts', 'js', 'go', 'py', 'rb', 'php', 'perl', 'lua', 'java',
+  'kotlin', 'scala', 'rust', 'c', 'cpp', 'csharp', 'swift', 'zig', 'elixir']
+
+const credNameResolved = (required: string) => `
+main: kit: config: auth: { active: true, prefix: '', in: 'header', name: 'X-Api-Key'${required} }
+main: kit: feature: secrets: config: options: { active: true, providers: [{ kind: 'env', prefix: 'DEMO_' }] }
+`
+
 // `names` is what the keyless client's error names after a 401: the options
 // that set the credential, or `no option` where the scheme takes none.
 const CREDNAME_MODELS: {
   name: string, extra: string, names: string, lanes?: string[], public?: boolean, required?: boolean,
-  features?: string[], signs?: boolean, unkeyed?: boolean,
+  features?: string[], signs?: boolean, unkeyed?: boolean, resolved?: boolean,
 }[] = [
   {
     name: 'a credential named by the API, not `authorization`',
@@ -10018,6 +10035,22 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
     unkeyed: true,
     lanes: CREDNAME_UNKEYED_LANES,
   },
+  {
+    name: CREDNAME_RESOLVED,
+    extra: credNameResolved(', required: true'),
+    names: 'apikey',
+    features: ['test', 'log', 'secrets'],
+    resolved: true,
+    lanes: CREDNAME_RESOLVED_LANES,
+  },
+  {
+    name: 'an API whose project starts the secrets feature',
+    extra: credNameResolved(''),
+    names: 'apikey',
+    features: ['test', 'log', 'secrets'],
+    resolved: true,
+    lanes: ['ts', 'js', 'go', 'py'],
+  },
 ]
 
 // What each SDK's keyless construction test prints once it has passed: the
@@ -10030,6 +10063,14 @@ const KEYLESS_REFUSED = /keyless: refused without username, password/
 // What the construction suite the same step runs prints once it has refused
 // each value given where an option takes a map, rather than filling defaults.
 const CONTAINER_REFUSED = /construction: refused [1-9]\d* value\(s\) given where a map is expected/
+
+// What it and the 401 test print in place of all that where the config starts
+// the secrets feature, and nothing of what they print once passed.
+const KEYLESS_RESOLVED = /keyless: skipped, the secrets feature resolves the credential/g
+
+function keylessResolved(seen: string): boolean {
+  return 2 <= (seen.match(KEYLESS_RESOLVED) ?? []).length && !/keyless: (sent|refused|401)\b/.test(seen)
+}
 
 // What the same test prints once a 401 has answered it: the options the keyless
 // client's error names, and with all but the first set, that only the first is;
@@ -10301,7 +10342,7 @@ const CREDNAME_LANES: CredNameLane[] = [
       {
         name: 'the keyless construction test',
         keyless: true,
-        cmd: () => pytest(['test/test_construction.py', '-q', '-s']),
+        cmd: () => pytest(['test/test_construction.py', '-q', '-s', '-rs']),
         ran: KEYLESS_SENT,
       },
     ],
@@ -10789,7 +10830,7 @@ const CREDNAME_LANES: CredNameLane[] = [
   {
     target: 'scala',
     needs: 'scala-cli (which resolves the Scala compiler from the network)',
-    only: KEYLESS_MODELS,
+    only: [...KEYLESS_MODELS, CREDNAME_RESOLVED],
     steps: [
       {
         name: 'the keyless construction test',
@@ -10997,7 +11038,8 @@ describe('generated auth tests discover the credential name', () => {
       if (null != model.lanes && !model.lanes.includes(lane.target)) continue
       if (null != lane.only && !lane.only.includes(model.name)) continue
       const steps = lane.steps.filter((step) => !(model.public && null === step.public) &&
-        !(model.signs && !step.corpus && !step.builds && !step.pinned))
+        !(model.signs && !step.corpus && !step.builds && !step.pinned) &&
+        !(model.resolved && !step.keyless && !step.builds))
       if (model.signs && !steps.some((step) => step.corpus || step.pinned)) continue
 
     test(lane.target + ': ' + model.name,
@@ -11022,7 +11064,8 @@ describe('generated auth tests discover the credential name', () => {
         for (let at = 0; at < steps.length; at++) {
           const step = steps[at]
           const cmd = cmds[at]!
-          const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+          const ran = run(cmd.bin, cmd.args, sdkroot, !model.resolved ? cmd.env
+            : { ...(cmd.env ?? process.env), ...CREDNAME_RESOLVED_ENV })
 
           if (ran.unlaunchable) {
             return t.skip(lane.target + ': the toolchain could not be started ' +
@@ -11049,6 +11092,11 @@ describe('generated auth tests discover the credential name', () => {
             ' compares with nil through assert_equal for ' + model.name + ':\n' + tail(ran.out))
 
           const seen = ran.out + (null == step.report ? '' : '\n' + step.report(sdkroot))
+          if (step.keyless && model.resolved) {
+            ok(keylessResolved(seen), lane.target + ': ' + step.name + ' did not skip its two ' +
+              'tests, saying that the secrets feature resolves the credential:\n' + tail(ran.out))
+            continue
+          }
           if (step.keyless) {
             const line = model.required ? KEYLESS_REFUSED : KEYLESS_SENT
             ok(line.test(seen), lane.target + ': ' + step.name + ' did not report ' +
@@ -11258,24 +11306,32 @@ describe('data() without a credential, as the SDK it wraps', () => {
   before(() => { tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-pydata-keyless-')) })
   after(() => { if ('' !== tmp) removeTree(tmp) })
 
-  for (const model of CREDNAME_MODELS.filter((m) => KEYLESS_MODELS.includes(m.name) || m.public)) {
+  for (const model of CREDNAME_MODELS.filter((m) =>
+    KEYLESS_MODELS.includes(m.name) || m.public || m.resolved)) {
     test('py-data: data() without a credential, ' + model.name, async (t) => {
       const cmd = pytest(['test/test_keyless.py', '-q', '-s', '-rs'])
       if (null == cmd) return t.skip('no python with pytest here')
       if (!probeOk(cmd.bin, ['-c', 'import pandas'])) return t.skip('no pandas for this python here')
 
-      const root = Path.join(tmp, model.required ? 'required' : model.public ? 'public' : 'open')
-      removeTree(root)
+      const root = Path.join(tmp, String(CREDNAME_MODELS.indexOf(model)))
       await generateBeside(['py', 'py-data'], root, model.extra, ['test', 'log', 'secrets'])
-      const ran = run(cmd.bin, cmd.args, Path.join(root, 'py-data'), cmd.env)
+      const ran = run(cmd.bin, cmd.args, Path.join(root, 'py-data'), !model.resolved ? cmd.env
+        : { ...(cmd.env ?? process.env), ...CREDNAME_RESOLVED_ENV })
       ok(ran.ok, 'py-data: the keyless data() test FAILED for ' + model.name + ':\n' + tail(ran.out))
-      const line = model.required ? KEYLESS_REFUSED : KEYLESS_SENT
       for (const said of ran.out.match(/keyless: [^\n]*/g) ?? ['no keyless line']) {
         t.diagnostic('py-data: ' + said)
       }
-      ok(line.test(ran.out), 'py-data: data() did not report ' +
-        (model.required ? 'refusing' : 'sending no credential for') +
-        ' a client built without one (' + line.source + '):\n' + tail(ran.out))
+      if (model.resolved) {
+        ok(1 === (ran.out.match(KEYLESS_RESOLVED) ?? []).length && !/keyless: (sent|refused)\b/.test(ran.out),
+          'py-data: data() without a credential did not skip, saying that the secrets feature ' +
+          'resolves it:\n' + tail(ran.out))
+      }
+      else {
+        const line = model.required ? KEYLESS_REFUSED : KEYLESS_SENT
+        ok(line.test(ran.out), 'py-data: data() did not report ' +
+          (model.required ? 'refusing' : 'sending no credential for') +
+          ' a client built without one (' + line.source + '):\n' + tail(ran.out))
+      }
       for (const exempt of dataExempt(model)) {
         ok(exempt.test(ran.out), 'py-data: data() did not report ' + exempt.source + ':\n' + tail(ran.out))
       }

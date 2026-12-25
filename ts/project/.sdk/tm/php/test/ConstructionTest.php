@@ -154,6 +154,30 @@ class ConstructionTest extends TestCase
         return false;
     }
 
+    // The active feature that resolves the credential, in these options.
+    private static function resolver(array $options): ?string
+    {
+        foreach (['secrets', 'station'] as $name) {
+            if (true === Runner::walk($options, Runner::pathOf('feature.' . $name . '.active'))) {
+                return $name;
+            }
+        }
+        return null;
+    }
+
+    // A config that starts such a feature leaves the keyless tests nothing to prove.
+    // phpunit shows a skip's reason only under a flag its versions spell differently.
+    private function skipResolved(): void
+    {
+        $client = new ProjectNameSDK(Runner::atPath(['base' => self::KEYLESS_BASE, 'auth' => self::OFF]));
+        $name = self::resolver($client->options);
+        if (null !== $name) {
+            $why = 'keyless: skipped, the ' . $name . ' feature resolves the credential';
+            fwrite(STDERR, $why . "\n");
+            $this->markTestSkipped($why);
+        }
+    }
+
     // Options holding a value at each of these paths.
     private static function holding(array $paths, mixed $value): array
     {
@@ -265,6 +289,8 @@ class ConstructionTest extends TestCase
         if (null === (ProjectNameSchema::option()['extend']['retired'] ?? null)) {
             $this->assertIsArray(self::construct(['feature' => ['station' => $on], 'extend' => [self::station()]]));
         }
+        $this->assertSame('station', self::resolver(Runner::atPath(['feature' => ['station' => $on]])));
+        $this->assertNull(self::resolver(Runner::atPath(['feature' => ['station' => self::OFF]])));
     }
 
     public function test_construction_names_a_server(): void
@@ -354,6 +380,7 @@ class ConstructionTest extends TestCase
         if (self::firstSigns()) {
             $this->markTestSkipped('keyless: skipped, the first scheme signs, which the hmac feature does');
         }
+        $this->skipResolved();
         if (self::keyed()) {
             $this->markTestSkipped("keyless: skipped, this SDK's config sets a credential");
         }
@@ -424,6 +451,7 @@ class ConstructionTest extends TestCase
         if (self::firstSigns()) {
             $this->markTestSkipped('keyless: skipped, the first scheme signs, which the hmac feature does');
         }
+        $this->skipResolved();
         if (self::keyed()) {
             $this->markTestSkipped("keyless: skipped, this SDK's config sets a credential");
         }
@@ -1020,12 +1048,14 @@ class ConstructionTest extends TestCase
         return $keys;
     }
 
-    // The options with the secrets feature off, where this SDK carries it: a
-    // model that switches it on exempts every client from the refusal.
+    // The options with the secrets and station features off, where this SDK carries
+    // them: a model that switches one on exempts every client from the refusal.
     private static function quietly(array $options): array
     {
-        if (self::carries('secrets')) {
-            Runner::place($options, Runner::pathOf('feature.secrets.active'), false);
+        foreach (['secrets', 'station'] as $name) {
+            if (self::carries($name)) {
+                Runner::place($options, Runner::pathOf('feature.' . $name . '.active'), false);
+            }
         }
         return $options;
     }

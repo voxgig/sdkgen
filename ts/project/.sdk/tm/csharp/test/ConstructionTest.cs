@@ -54,6 +54,33 @@ public class ConstructionTest
         return new Dictionary<string, object?>(opts) { ["base"] = KeylessBase, ["auth"] = Off() };
     }
 
+    // The active feature that resolves the credential, in these options.
+    private static string? Resolver(Dictionary<string, object?>? options) =>
+        new[] { "secrets", "station" }.FirstOrDefault(name =>
+            Equals(true, SdkOption.Walk(options, SdkOption.FeaturePath(name, "active"))));
+
+    // Why a config that starts such a feature leaves the keyless tests nothing to prove.
+    private static string? Resolved()
+    {
+        var client = new ProjectNameSDK(TestRunner.AtPath(Quiet(new Dictionary<string, object?>())));
+        var name = Resolver(client.Options());
+        return null == name ? null : "keyless: skipped, the " + name + " feature resolves the credential";
+    }
+
+    [Fact]
+    public void AnActiveStationResolvesTheCredential()
+    {
+        static Dictionary<string, object?>? Station(bool active) => TestRunner.AtPath(new()
+        {
+            ["feature"] = new Dictionary<string, object?>
+            {
+                ["station"] = new Dictionary<string, object?> { ["active"] = active },
+            },
+        });
+        Assert.Equal("station", Resolver(Station(true)));
+        Assert.Null(Resolver(Station(false)));
+    }
+
     private static Dictionary<string, object?> Answered()
     {
         return new Dictionary<string, object?>
@@ -125,6 +152,11 @@ public class ConstructionTest
         if (FirstSigns(config))
         {
             Console.WriteLine("keyless: skipped, the first scheme signs, which the hmac feature does");
+            return;
+        }
+        if (Resolved() is string why)
+        {
+            Console.WriteLine(why);
             return;
         }
         if (Keyed(options))
@@ -232,6 +264,11 @@ public class ConstructionTest
         if (FirstSigns(config))
         {
             Console.WriteLine("keyless: skipped, the first scheme signs, which the hmac feature does");
+            return;
+        }
+        if (Resolved() is string why)
+        {
+            Console.WriteLine(why);
             return;
         }
         if (Keyed(options))
@@ -1030,13 +1067,13 @@ public class ConstructionTest
         return keys;
     }
 
-    // The options with the secrets feature off, where this SDK carries it: a model
-    // that switches it on exempts every client from the refusal.
+    // The options with the secrets and station features off, where this SDK carries
+    // them: a model that switches one on exempts every client from the refusal.
     private static Dictionary<string, object?> Quietly(Dictionary<string, object?> options)
     {
-        if (HasFeature("secrets"))
+        foreach (var name in new[] { "secrets", "station" }.Where(HasFeature))
         {
-            TestRunner.Place(options, TestRunner.PathOf("feature.secrets.active"), false);
+            TestRunner.Place(options, TestRunner.PathOf("feature." + name + ".active"), false);
         }
         return options;
     }

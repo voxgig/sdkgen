@@ -787,6 +787,10 @@ Each bundled target's keyless construction test pins the words, each
 secrets suite prints `secrets: 401 bare with a resolved credential: N, after
 a purchase: N, with none: N`, and the lanes read both; the shared corpus
 cases follow in voxgig/create-sdkgen#85.
+Where the project's own config starts `secrets` or `station`, the client
+those tests build has a credential, so they skip, printing `keyless: skipped,
+the <feature> feature resolves the credential`; a test of that suite that
+needs a refused client switches both features off for it.
 
 A change that makes an existing example, README or test need an edit to
 keep working is a breaking change, whatever it is called. It gets a section

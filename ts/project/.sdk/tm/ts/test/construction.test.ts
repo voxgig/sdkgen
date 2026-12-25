@@ -66,6 +66,17 @@ function idPath(id: string): string {
   return OPTION[id]?.path ?? id
 }
 
+// The active feature that resolves the credential, in these options.
+function resolver(options: any): string | undefined {
+  return ['secrets', 'station'].find((name) => true === walk(options, pathOf('feature.' + name + '.active')))
+}
+
+// Why a config that starts such a feature leaves the keyless tests nothing to prove.
+function resolved(): string | undefined {
+  const name = resolver((new ProjectNameSDK(atPath({ base: BASE, auth: OFF })) as any).options())
+  return null == name ? undefined : 'keyless: skipped, the ' + name + ' feature resolves the credential'
+}
+
 // Options holding a value at each of these paths.
 function holding(paths: string[], value: string): any {
   const opts: any = {}
@@ -165,6 +176,8 @@ test('construction: an active station exempts it', (t) => {
   if (null == OPTION.extend.retired) {
     construct({ feature: { station: on }, extend: [{ name: 'station' }] })
   }
+  strictEqual(resolver(atPath({ feature: { station: on } })), 'station')
+  strictEqual(resolver(atPath({ feature: { station: OFF } })), undefined)
 })
 
 
@@ -236,6 +249,10 @@ test('construction: keyless', async (t) => {
   if (FIRST_SIGNS) {
     return t.skip('keyless: skipped, the first scheme signs, which the hmac feature does')
   }
+  const why = resolved()
+  if (null != why) {
+    return t.skip(why)
+  }
   if (KEYED) {
     return t.skip("keyless: skipped, this SDK's config sets a credential")
   }
@@ -292,6 +309,10 @@ test('construction: keyless 401', async (t) => {
   const needs = FIRST_NEEDS
   if (FIRST_SIGNS) {
     return t.skip('keyless: skipped, the first scheme signs, which the hmac feature does')
+  }
+  const why = resolved()
+  if (null != why) {
+    return t.skip(why)
   }
   if (KEYED) {
     return t.skip("keyless: skipped, this SDK's config sets a credential")
@@ -725,10 +746,12 @@ function keysOf(set: any): any {
   return keys
 }
 
-// The options with the secrets feature off, where this SDK carries it: a model
-// that switches it on exempts every client from the refusal.
+// The options with the secrets and station features off, where this SDK carries
+// them: a model that switches one on exempts every client from the refusal.
 function quietly(options: any): any {
-  if (null != (config as any).feature?.secrets) place(options, pathOf('feature.secrets.active'), false)
+  for (const name of ['secrets', 'station']) {
+    if (null != (config as any).feature?.[name]) place(options, pathOf('feature.' + name + '.active'), false)
+  }
   return options
 }
 

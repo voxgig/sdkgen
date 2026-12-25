@@ -99,6 +99,24 @@ let first_signs () : bool =
     | None -> (match first_scheme () with Map _ as s -> [s] | _ -> []) in
   List.exists (fun s -> text (getp s "kind") = "hmac") members
 
+(* The active feature that resolves the credential, in these options. *)
+let resolver (options : value) : string option =
+  List.find_opt (fun name ->
+      Sdk_option.walk options (String.split_on_char '.' (path_of ("feature." ^ name ^ ".active"))) = Bool true)
+    ["secrets"; "station"]
+
+(* Why a config that starts such a feature leaves the keyless tests nothing to prove. *)
+let resolved () : string option =
+  let client = Sdk_client.make (at_path (jo [("base", Str keyless_base); ("auth", auth_off ())])) in
+  Option.map (fun name -> "keyless: skipped, the " ^ name ^ " feature resolves the credential")
+    (resolver (client_options client))
+
+let () =
+  test "construction.an active station resolves the credential" (fun () ->
+      let station on = at_path (jo [("feature", jo [("station", jo [("active", Bool on)])])]) in
+      check "station: an active one resolves it" (resolver (station true) = Some "station");
+      check "station: one switched off does not" (resolver (station false) = None))
+
 let () =
   test "construction.keyless" (fun () ->
       let config = Sdk_config.make_config () in
@@ -112,6 +130,8 @@ let () =
             (schemes_of set) in
       if first_signs () then
         print_endline "keyless: skipped, the first scheme signs, which the hmac feature does"
+      else if resolved () <> None then
+        Option.iter print_endline (resolved ())
       else if credentialed options then
         print_endline "keyless: skipped, this SDK's config sets a credential"
       else begin
@@ -170,6 +190,8 @@ let () =
       let needs = first_needs () in
       if first_signs () then
         print_endline "keyless: skipped, the first scheme signs, which the hmac feature does"
+      else if resolved () <> None then
+        Option.iter print_endline (resolved ())
       else if credentialed options then
         print_endline "keyless: skipped, this SDK's config sets a credential"
       else begin
@@ -680,10 +702,12 @@ let keys_of (set : value) : value =
   if set_signs set && has_feature "hmac" then place keys (home_of (path_of "feature.hmac.active")) (Bool true);
   keys
 
-(* The options with the secrets feature off, where this SDK carries it: a
- * model that switches it on exempts every client from the refusal. *)
+(* The options with the secrets and station features off, where this SDK carries
+ * them: a model that switches one on exempts every client from the refusal. *)
 let quietly (options : value) : value =
-  if has_feature "secrets" then place options (home_of (path_of "feature.secrets.active")) (Bool false);
+  List.iter (fun name ->
+      if has_feature name then place options (home_of (path_of ("feature." ^ name ^ ".active"))) (Bool false))
+    ["secrets"; "station"];
   options
 
 (* Whether a client of a set can be built outside test mode. *)

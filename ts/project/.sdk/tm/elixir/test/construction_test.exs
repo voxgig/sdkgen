@@ -31,6 +31,9 @@ defmodule ProjectName.ConstructionTest do
       first_signs?() ->
         IO.puts("keyless: skipped, the first scheme signs, which the hmac feature does")
 
+      why = resolved() ->
+        IO.puts(why)
+
       configured ->
         IO.puts("keyless: skipped, this SDK's config sets a credential")
 
@@ -40,6 +43,24 @@ defmodule ProjectName.ConstructionTest do
       true ->
         sends(placing)
     end
+  end
+
+  # The active feature that resolves the credential, in these options.
+  defp resolver(options) do
+    Enum.find(["secrets", "station"], &(true == O.walk(options, Omni.path_of("feature." <> &1 <> ".active"))))
+  end
+
+  # Why a config that starts such a feature leaves the keyless tests nothing to prove.
+  defp resolved do
+    client = ProjectName.new(Omni.at_path(S.jm(["base", @keyless_base, "auth", Omni.auth_off()])))
+    name = resolver(ProjectName.options(client))
+    name && "keyless: skipped, the #{name} feature resolves the credential"
+  end
+
+  test "an active station resolves the credential" do
+    station = fn active -> Omni.at_path(S.jm(["feature", S.jm(["station", S.jm(["active", active])])])) end
+    assert "station" == resolver(station.(true))
+    assert nil == resolver(station.(false))
   end
 
   # The keyless client's request answered 401, through the steps an operation
@@ -102,6 +123,9 @@ defmodule ProjectName.ConstructionTest do
     cond do
       first_signs?() ->
         IO.puts("keyless: skipped, the first scheme signs, which the hmac feature does")
+
+      why = resolved() ->
+        IO.puts(why)
 
       configured ->
         IO.puts("keyless: skipped, this SDK's config sets a credential")
@@ -611,10 +635,12 @@ defmodule ProjectName.ConstructionTest do
     keys
   end
 
-  # The options with the secrets feature off, where this SDK carries it: a
-  # model that switches it on exempts every client from the refusal.
+  # The options with the secrets and station features off, where this SDK carries
+  # them: a model that switches one on exempts every client from the refusal.
   defp quietly(options) do
-    if has_feature?("secrets"), do: S.setpath(options, Omni.home_of(Omni.path_of("feature.secrets.active")), false)
+    for name <- ["secrets", "station"], has_feature?(name),
+      do: S.setpath(options, Omni.home_of(Omni.path_of("feature." <> name <> ".active")), false)
+
     options
   end
 

@@ -85,6 +85,20 @@ KEYED = any(isinstance(walk(CONFIGURED, oid), str) and "" != walk(CONFIGURED, oi
             for oid in (set_ids(FIRST) if FIRST is not None else BOUND)[:1])
 
 
+def resolver(options):
+    """The active feature that resolves the credential, in these options."""
+    for name in ["secrets", "station"]:
+        if walk(options, path_of("feature." + name + ".active")) is True:
+            return name
+    return None
+
+
+def resolved():
+    """Why a config that starts such a feature leaves the keyless tests nothing to prove."""
+    name = resolver(ProjectNameSDK(at_path({"base": KEYLESS_BASE, "auth": OFF})).options)
+    return None if name is None else "keyless: skipped, the " + name + " feature resolves the credential"
+
+
 def holding(paths, value):
     """Options holding a value at each of these paths."""
     opts = {}
@@ -172,6 +186,8 @@ def test_construction_an_active_station_exempts_it():
     refused({"feature": {"station": on}}, "feature_unknown", "no feature is named 'station'")
     if OPTION["extend"].get("retired") is None:
         construct({"feature": {"station": on}, "extend": [_Station()]})
+    assert "station" == resolver(at_path({"feature": {"station": on}}))
+    assert resolver(at_path({"feature": {"station": OFF}})) is None
 
 
 def test_construction_names_a_server():
@@ -237,6 +253,8 @@ def test_construction_keyless():
                if "hmac" != s.get("kind")]
     if FIRST_SIGNS:
         pytest.skip("keyless: skipped, the first scheme signs, which the hmac feature does")
+    if resolved() is not None:
+        pytest.skip(resolved())
     if KEYED:
         pytest.skip("keyless: skipped, this SDK's config sets a credential")
 
@@ -291,6 +309,8 @@ def test_construction_keyless_401():
     needs = FIRST_NEEDS
     if FIRST_SIGNS:
         pytest.skip("keyless: skipped, the first scheme signs, which the hmac feature does")
+    if resolved() is not None:
+        pytest.skip(resolved())
     if KEYED:
         pytest.skip("keyless: skipped, this SDK's config sets a credential")
 
@@ -715,10 +735,11 @@ def keys_of(found):
 
 
 def quietly(options):
-    """The options with the secrets feature off, where this SDK carries it: a
-    model that switches it on exempts every client from the refusal."""
-    if _carries("secrets"):
-        place(options, path_of("feature.secrets.active"), False)
+    """The options with the secrets and station features off, where this SDK carries
+    them: a model that switches one on exempts every client from the refusal."""
+    for name in ["secrets", "station"]:
+        if _carries(name):
+            place(options, path_of("feature." + name + ".active"), False)
     return options
 
 

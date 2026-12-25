@@ -23,6 +23,27 @@ final class ConstructionTest: XCTestCase {
     }
   }
 
+  // The active feature that resolves the credential, in these options.
+  private func resolver(_ options: VMap) -> String? {
+    ["secrets", "station"].first { .bool(true) == optionWalk(.map(options), featurePath($0, "active")) }
+  }
+
+  // A config that starts such a feature leaves the keyless tests nothing to prove.
+  private func skipResolved() throws {
+    let client = try ProjectNameSDK(SdkRunner.atPath(vm(("base", .string(base)), ("auth", off))))
+    if let name = resolver(client.options()) {
+      throw XCTSkip("keyless: skipped, the \(name) feature resolves the credential")
+    }
+  }
+
+  func testAnActiveStationResolvesTheCredential() {
+    func station(_ active: Bool) -> VMap {
+      SdkRunner.atPath(vm(("feature", .map(vm(("station", .map(vm(("active", .bool(active))))))))))
+    }
+    XCTAssertEqual("station", resolver(station(true)))
+    XCTAssertNil(resolver(station(false)))
+  }
+
   // Options holding a value at each of these paths.
   private func holding(_ paths: [String], _ value: Value) -> VMap {
     let opts = VMap()
@@ -88,6 +109,7 @@ final class ConstructionTest: XCTestCase {
     if firstSigns(config) {
       throw XCTSkip("keyless: skipped, the first scheme signs, which the hmac feature does")
     }
+    try skipResolved()
     if setsCredential(options) {
       throw XCTSkip("keyless: skipped, this SDK's config sets a credential")
     }
@@ -177,6 +199,7 @@ final class ConstructionTest: XCTestCase {
     if firstSigns(config) {
       throw XCTSkip("keyless: skipped, the first scheme signs, which the hmac feature does")
     }
+    try skipResolved()
     if setsCredential(options) {
       throw XCTSkip("keyless: skipped, this SDK's config sets a credential")
     }
@@ -809,11 +832,11 @@ final class ConstructionTest: XCTestCase {
     return keys
   }
 
-  // The options with the secrets feature off, where this SDK carries it: a model
-  // that switches it on exempts every client from the refusal.
+  // The options with the secrets and station features off, where this SDK carries
+  // them: a model that switches one on exempts every client from the refusal.
   private func quietly(_ options: VMap) -> VMap {
-    if hasFeature("secrets") {
-      SdkRunner.place(options, SdkRunner.pathOf("feature.secrets.active"), .bool(false))
+    for name in ["secrets", "station"] where hasFeature(name) {
+      SdkRunner.place(options, SdkRunner.pathOf("feature.\(name).active"), .bool(false))
     }
     return options
   }

@@ -822,8 +822,10 @@ test "pipeline helpers: allow_list_has and secrets_active" {
     // Station places the credential at the transport, as secrets does.
     const station = fh.at_path(h.jo(&.{.{ "feature", h.jo(&.{.{ "station", h.jo(&.{.{ "active", h.vbool(true) }}) }}) }}));
     try testing.expect(h.secrets_active(station));
+    try testing.expectEqualStrings("station", resolver(station) orelse "none");
     const off = fh.at_path(h.jo(&.{.{ "feature", h.jo(&.{.{ "station", h.jo(&.{.{ "active", h.vbool(false) }}) }}) }}));
     try testing.expect(!h.secrets_active(off));
+    try testing.expect(resolver(off) == null);
 }
 
 // ---- construction: a client built with no credential --------------------
@@ -913,6 +915,31 @@ fn firstSigns() bool {
     return false;
 }
 
+// The active feature that resolves the credential, in these options.
+fn resolver(options: Value) ?[]const u8 {
+    if (h.veq(sdk.option.walk(options, fh.path_of("feature.secrets.active")), h.vbool(true))) return "secrets";
+    if (h.veq(sdk.option.walk(options, fh.path_of("feature.station.active")), h.vbool(true))) return "station";
+    return null;
+}
+
+// Whether the config starts such a feature, which leaves the keyless tests
+// nothing to prove.
+fn keylessResolved() !bool {
+    const client = switch (sdk.SDK.new(fh.at_path(h.jo(&.{
+        .{ "base", h.vstr(KEYLESS_BASE) },
+        .{ "auth", fh.auth_off() },
+    })))) {
+        .ok => |c| c,
+        .err => |e| {
+            std.debug.print("no client with auth switched off: {s}\n", .{e.msg});
+            return error.NoClient;
+        },
+    };
+    const name = resolver(client.options()) orelse return false;
+    std.debug.print("keyless: skipped, the {s} feature resolves the credential\n", .{name});
+    return true;
+}
+
 // A client built with no credential, outside test mode, as this SDK's config
 // describes it: created, with its one request carrying none, unless the
 // project requires the credential, when construction is refused.
@@ -931,6 +958,7 @@ test "construction keyless" {
         std.debug.print("keyless: skipped, the first scheme signs, which the hmac feature does\n", .{});
         return error.SkipZigTest;
     }
+    if (try keylessResolved()) return error.SkipZigTest;
     if (fh.credentialed(options)) {
         std.debug.print("keyless: skipped, this SDK's config sets a credential\n", .{});
         return error.SkipZigTest;
@@ -1072,6 +1100,7 @@ test "construction keyless 401" {
         std.debug.print("keyless: skipped, the first scheme signs, which the hmac feature does\n", .{});
         return error.SkipZigTest;
     }
+    if (try keylessResolved()) return error.SkipZigTest;
     if (fh.credentialed(options)) {
         std.debug.print("keyless: skipped, this SDK's config sets a credential\n", .{});
         return error.SkipZigTest;
@@ -1197,10 +1226,11 @@ fn keysOf(set: Value) Value {
     return keys;
 }
 
-// The options with the secrets feature off, where this SDK carries it: a
-// model that switches it on exempts every client from the refusal.
+// The options with the secrets and station features off, where this SDK carries
+// them: a model that switches one on exempts every client from the refusal.
 fn quietly(options: Value) Value {
     if (hasFeature("secrets")) sdk.option.place(options, fh.home_of(fh.path_of("feature.secrets.active")), h.vbool(false));
+    if (hasFeature("station")) sdk.option.place(options, fh.home_of(fh.path_of("feature.station.active")), h.vbool(false));
     return options;
 }
 

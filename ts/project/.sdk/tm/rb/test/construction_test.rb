@@ -77,6 +77,17 @@ class ConstructionTest < Minitest::Test
     val.is_a?(String) && !val.empty?
   end
 
+  # The active feature that resolves the credential, in these options.
+  def resolver(options)
+    %w[secrets station].find { |name| true == RUNNER.walk(options, RUNNER.path_of("feature.#{name}.active")) }
+  end
+
+  # A config that starts such a feature leaves the keyless tests nothing to prove.
+  def skip_resolved
+    name = resolver(ProjectNameSDK.new(RUNNER.at_path({ "base" => KEYLESS_BASE, "auth" => OFF })).options)
+    skip("keyless: skipped, the #{name} feature resolves the credential") unless name.nil?
+  end
+
   # Options holding a value at each of these paths.
   def holding(paths, value)
     paths.each_with_object({}) { |path, opts| RUNNER.place(opts, path, value) }
@@ -153,6 +164,8 @@ class ConstructionTest < Minitest::Test
     if ProjectNameUtilities::OPTION["extend"]["retired"].nil?
       assert_kind_of Hash, construct({ "feature" => { "station" => on }, "extend" => [Station.new] })
     end
+    assert_equal "station", resolver(RUNNER.at_path({ "feature" => { "station" => on } }))
+    assert_nil resolver(RUNNER.at_path({ "feature" => { "station" => OFF } }))
   end
 
   def test_construction_names_a_server
@@ -221,6 +234,7 @@ class ConstructionTest < Minitest::Test
     placing = (FIRST.nil? ? [{ "auth" => CONFIGURED["auth"] || {} }] : (FIRST["scheme"] || []))
       .reject { |s| "hmac" == s["kind"] }
     skip("keyless: skipped, the first scheme signs, which the hmac feature does") if FIRST_SIGNS
+    skip_resolved
     skip("keyless: skipped, this SDK's config sets a credential") if KEYED
 
     sent = []
@@ -271,6 +285,7 @@ class ConstructionTest < Minitest::Test
     credential = FIRST_REQUIRED
     needs = FIRST_NEEDS
     skip("keyless: skipped, the first scheme signs, which the hmac feature does") if FIRST_SIGNS
+    skip_resolved
     skip("keyless: skipped, this SDK's config sets a credential") if KEYED
 
     # What the transport was given last, by lower-cased name.
@@ -711,10 +726,12 @@ class ConstructionTest < Minitest::Test
     keys
   end
 
-  # The options with the secrets feature off, where this SDK carries it: a
-  # model that switches it on exempts every client from the refusal.
+  # The options with the secrets and station features off, where this SDK carries
+  # them: a model that switches one on exempts every client from the refusal.
   def quietly(options)
-    RUNNER.place(options, RUNNER.path_of("feature.secrets.active"), false) if carries?("secrets")
+    %w[secrets station].each do |name|
+      RUNNER.place(options, RUNNER.path_of("feature.#{name}.active"), false) if carries?(name)
+    end
     options
   end
 

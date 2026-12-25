@@ -158,6 +158,13 @@ fn construction_exemptions() {
     }
 }
 
+// The active feature that resolves the credential, in these options.
+fn resolver(options: &Value) -> Option<&'static str> {
+    ["secrets", "station"]
+        .into_iter()
+        .find(|name| walk(options, &path_of(&format!("feature.{}.active", name))) == Value::Bool(true))
+}
+
 // Station places the credential at the transport, as secrets does. This port
 // has no extend option, so only a generated station can be active.
 #[test]
@@ -177,6 +184,8 @@ fn construction_an_active_station_exempts_it() {
     }
     refused_in(stationed(), jo(vec![("feature", jo(vec![("station", active(false))]))]), "auth_required", &[]);
     refused(on(), "feature_unknown", &["no feature is named 'station'"]);
+    assert_eq!(resolver(&at_path(&on())), Some("station"));
+    assert_eq!(resolver(&at_path(&jo(vec![("feature", jo(vec![("station", active(false))]))]))), None);
 }
 
 fn server(name: &str) -> Value {
@@ -558,6 +567,9 @@ fn construction_keyless() {
         println!("keyless: skipped, the first scheme signs, which the hmac feature does");
         return;
     }
+    if resolved_config() {
+        return;
+    }
     if keyed_config(&options) {
         println!("keyless: skipped, this SDK's config sets a credential");
         return;
@@ -647,6 +659,21 @@ fn first_signs() -> bool {
     }
 }
 
+// Whether the config starts a feature that resolves the credential, which
+// leaves the keyless tests nothing to prove.
+fn resolved_config() -> bool {
+    let opts = at_path(&jo(vec![("base", Value::str(KEYLESS_BASE)), ("auth", off())]));
+    let client = match ProjectNameSDK::new(opts) {
+        Ok(client) => client,
+        Err(err) => panic!("no client with auth switched off: {}", err.msg),
+    };
+    let name = resolver(&client.options());
+    if let Some(name) = name {
+        println!("keyless: skipped, the {} feature resolves the credential", name);
+    }
+    name.is_some()
+}
+
 // The keyless client's request answered 401, through the steps an operation
 // takes from its point to its response: the error names the options the
 // scheme takes that the client has not set, and only those. With auth
@@ -659,6 +686,9 @@ fn construction_keyless_401() {
     let needs = first_named("needs");
     if first_signs() {
         println!("keyless: skipped, the first scheme signs, which the hmac feature does");
+        return;
+    }
+    if resolved_config() {
         return;
     }
     if keyed_config(&options) {
@@ -1146,11 +1176,11 @@ fn keys_of(set: &Value) -> Value {
     keys
 }
 
-// The options with the secrets feature off, where this SDK carries it: a model
-// that switches it on exempts every client from the refusal.
+// The options with the secrets and station features off, where this SDK carries
+// them: a model that switches one on exempts every client from the refusal.
 fn quietly(options: Value) -> Value {
-    if fh_has_feature("secrets") {
-        place(&options, &path_of("feature.secrets.active"), Value::Bool(false), false);
+    for name in ["secrets", "station"].into_iter().filter(|name| fh_has_feature(name)) {
+        place(&options, &path_of(&format!("feature.{}.active", name)), Value::Bool(false), false);
     }
     options
 }

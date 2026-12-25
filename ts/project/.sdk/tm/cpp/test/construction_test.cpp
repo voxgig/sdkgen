@@ -166,6 +166,14 @@ static void exemptions() {
   constructs(vmap({{"feature", vmap({{"secrets", active(true)}})}}), "the secrets feature constructs");
 }
 
+// The active feature that resolves the credential, in these options, or "".
+static std::string resolver(const Value& options) {
+  for (const std::string name : {"secrets", "station"}) {
+    if (is_true(util::optionWalk(options, sdktest::pathOf("feature." + name + ".active")))) return name;
+  }
+  return "";
+}
+
 // Station places the credential at the transport, as secrets does. This port
 // has no extend option, so only a generated station can be active.
 static void station_exemption() {
@@ -184,6 +192,10 @@ static void station_exemption() {
   ASSERT_TRUE((bool)err && "auth_required" == err->code, "a generated station off is no exemption");
   refusedWith(vmap({{"feature", vmap({{"station", active(true)}})}}), "feature_unknown",
     "no feature is named 'station'");
+  ASSERT_EQ(resolver(sdktest::atPath(vmap({{"feature", vmap({{"station", active(true)}})}}))), std::string("station"),
+    "an active station resolves the credential");
+  ASSERT_EQ(resolver(sdktest::atPath(vmap({{"feature", vmap({{"station", active(false)}})}}))), std::string(),
+    "a station switched off resolves nothing");
 }
 
 // An invalid option is refused with the struct port's own validation message,
@@ -400,6 +412,17 @@ static bool firstSigns() {
   return false;
 }
 
+// Whether the config starts a feature that resolves the credential, which
+// leaves the keyless tests nothing to prove.
+static bool resolvedConfig() {
+  auto client = std::make_shared<ProjectNameSDK>(
+    sdktest::atPath(vmap({{"base", Value(KEYLESS_BASE)}, {"auth", off()}})));
+  std::string name = resolver(client->options());
+  if (name.empty()) return false;
+  std::cout << "keyless: skipped, the " << name << " feature resolves the credential\n";
+  return true;
+}
+
 // A client built with no credential, outside test mode, as this SDK's config
 // describes it: created, with its one request carrying none, unless the
 // project requires the credential, when construction is refused.
@@ -422,6 +445,7 @@ static void keyless() {
     std::cout << "keyless: skipped, the first scheme signs, which the hmac feature does\n";
     return;
   }
+  if (resolvedConfig()) return;
   if (keyedConfig(options)) {
     std::cout << "keyless: skipped, this SDK's config sets a credential\n";
     return;
@@ -504,6 +528,7 @@ static void keyless_401() {
     std::cout << "keyless: skipped, the first scheme signs, which the hmac feature does\n";
     return;
   }
+  if (resolvedConfig()) return;
   if (keyedConfig(options)) {
     std::cout << "keyless: skipped, this SDK's config sets a credential\n";
     return;
@@ -1196,10 +1221,12 @@ static Value keysOf(const Value& set) {
   return keys;
 }
 
-// The options with the secrets feature off, where this SDK carries it: a model
-// that switches it on exempts every client from the refusal.
+// The options with the secrets and station features off, where this SDK carries
+// them: a model that switches one on exempts every client from the refusal.
 static Value quietly(Value options) {
-  if (fh::fhHasFeature("secrets")) sdktest::placeAt(options, "feature.secrets.active", Value(false));
+  for (const std::string name : {"secrets", "station"}) {
+    if (fh::fhHasFeature(name)) sdktest::placeAt(options, "feature." + name + ".active", Value(false));
+  }
   return options;
 }
 

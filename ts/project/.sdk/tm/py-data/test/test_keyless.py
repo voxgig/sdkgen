@@ -124,6 +124,10 @@ def carries(request, key):
 def test_data_keyless(monkeypatch):
     _config, credential, sdkauth = keyless_config()
     find_nothing(monkeypatch)
+    off = data(base_url=KEYLESS_BASE, **placed((OPTION["auth.active"]["path"], False)))
+    for name in ["secrets", "station"]:
+        if option_at(off.sdk.options, feature_path(name, "active")) is True:
+            pytest.skip("keyless: skipped, the " + name + " feature resolves the credential")
     fetcher, sent = stub()
 
     if credential:
@@ -192,7 +196,8 @@ class _Station(ProjectNameBaseFeature):
 
 
 # Station places the credential at the transport, as secrets does. An extend
-# instance carries it, as station's adopt() does; this one places nothing.
+# instance carries it, as station's adopt() does; this one places nothing, and
+# secrets is off, where a config that starts it would place one.
 def test_data_keyless_station(monkeypatch):
     config, _credential, sdkauth = keyless_config()
     if has_feature(config, "station"):
@@ -201,8 +206,9 @@ def test_data_keyless_station(monkeypatch):
         pytest.skip("keyless: skipped station, this SDK takes no extend instance")
     find_nothing(monkeypatch)
     fetcher, sent = stub()
+    quiet = [(feature_path("secrets", "active"), False)] if has_feature(config, "secrets") else []
     ad = data(base_url=KEYLESS_BASE, **placed((feature_path("station", "active"), True),
                                               (OPTION["extend"]["path"], [_Station()]),
-                                              (OPTION["utility"]["path"], {"fetcher": fetcher})))
+                                              (OPTION["utility"]["path"], {"fetcher": fetcher}), *quiet))
     assert_no_credential(send_one(ad, sent), sdkauth)
     print("keyless: station, sent 1 request, no credential")

@@ -243,6 +243,13 @@ func TestConstructionAnActiveStationExemptsIt(t *testing.T) {
 		carrier.Name = "station"
 		constructed(t, merged(on, map[string]any{"extend": []any{carrier}}))
 	}
+	if name := resolver(atPath(on)); "station" != name {
+		t.Fatalf("an active station should resolve the credential, got %q", name)
+	}
+	off := map[string]any{"feature": map[string]any{"station": map[string]any{"active": false}}}
+	if name := resolver(atPath(off)); "" != name {
+		t.Fatalf("a station switched off should resolve nothing, got %q", name)
+	}
 }
 
 func TestConstructionNamesAServer(t *testing.T) {
@@ -817,6 +824,29 @@ func keylessConfigured(options map[string]any) bool {
 	return false
 }
 
+// The active feature that resolves the credential, in these options, or "".
+func resolver(options map[string]any) string {
+	for _, name := range []string{"secrets", "station"} {
+		if true == core.OptionWalk(options, pathOf("feature."+name+".active")) {
+			return name
+		}
+	}
+	return ""
+}
+
+// A config that starts such a feature leaves the keyless tests nothing to prove.
+func skipResolved(t *testing.T) {
+	t.Helper()
+	client, err := sdk.NewProjectNameSDK(atPath(map[string]any{"base": keylessBase,
+		"auth": map[string]any{"active": false}}))
+	if nil != err {
+		t.Fatal(err)
+	}
+	if name := resolver(client.Options()); "" != name {
+		t.Skip("keyless: skipped, the " + name + " feature resolves the credential")
+	}
+}
+
 type keylessRequest struct {
 	url     string
 	headers map[string]string
@@ -904,6 +934,7 @@ func TestConstructionKeyless(t *testing.T) {
 	if firstSigns() {
 		t.Skip("keyless: skipped, the first scheme signs, which the hmac feature does")
 	}
+	skipResolved(t)
 	if keylessConfigured(options) {
 		t.Skip("keyless: skipped, this SDK's config sets a credential")
 	}
@@ -998,6 +1029,7 @@ func TestConstructionKeyless401(t *testing.T) {
 	if firstSigns() {
 		t.Skip("keyless: skipped, the first scheme signs, which the hmac feature does")
 	}
+	skipResolved(t)
 	if keylessConfigured(options) {
 		t.Skip("keyless: skipped, this SDK's config sets a credential")
 	}
@@ -1242,11 +1274,13 @@ func keysOf(set map[string]any) map[string]any {
 	return keys
 }
 
-// The options with the secrets feature off, where this SDK carries it: a model
-// that switches it on exempts every client from the refusal.
+// The options with the secrets and station features off, where this SDK carries
+// them: a model that switches one on exempts every client from the refusal.
 func quietly(options map[string]any) map[string]any {
-	if generated("secrets") {
-		place(options, pathOf("feature.secrets.active"), false)
+	for _, name := range []string{"secrets", "station"} {
+		if generated(name) {
+			place(options, pathOf("feature."+name+".active"), false)
+		}
 	}
 	return options
 }

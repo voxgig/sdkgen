@@ -7,6 +7,7 @@ package JAVAPACKAGE.sdktest;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -247,6 +248,8 @@ public class ConstructionTest {
     if (!extendRetired()) {
       constructed(merged(on, fhMap("extend", List.of(new BaseFeature("station", "0.0.0", true)))));
     }
+    assertEquals("station", resolver(RunnerSupport.atPath(on)));
+    assertNull(resolver(RunnerSupport.atPath(fhMap("feature", fhMap("station", fhMap("active", false))))));
   }
 
   @Test
@@ -736,6 +739,24 @@ public class ConstructionTest {
     return false;
   }
 
+  // The active feature that resolves the credential, in these options, or null.
+  static String resolver(Map<String, Object> options) {
+    for (String name : List.of("secrets", "station")) {
+      if (Boolean.TRUE.equals(RunnerSupport.walk(options, RunnerSupport.pathOf("feature." + name + ".active")))) {
+        return name;
+      }
+    }
+    return null;
+  }
+
+  // A config that starts such a feature leaves the keyless tests nothing to prove.
+  static void skipResolved() {
+    ProjectNameSDK client = new ProjectNameSDK(RunnerSupport.atPath(fhMap("base", KEYLESS_BASE,
+        "auth", fhMap("active", false))));
+    String name = resolver(client.options());
+    Assumptions.assumeTrue(null == name, "keyless: skipped, the " + name + " feature resolves the credential");
+  }
+
   static Map<String, Object> firstScheme(Map<String, Object> config) {
     Object list = config.get("schemes");
     return list instanceof List && !((List<Object>) list).isEmpty()
@@ -806,6 +827,7 @@ public class ConstructionTest {
     }
     Assumptions.assumeFalse(firstSigns(),
         "keyless: skipped, the first scheme signs, which the hmac feature does");
+    skipResolved();
     Assumptions.assumeFalse(keylessConfigured(options),
         "keyless: skipped, this SDK's config sets a credential");
 
@@ -957,6 +979,7 @@ public class ConstructionTest {
     List<String> needs = firstPaths("option", "needs");
     Assumptions.assumeFalse(firstSigns(),
         "keyless: skipped, the first scheme signs, which the hmac feature does");
+    skipResolved();
     Assumptions.assumeFalse(keylessConfigured(options),
         "keyless: skipped, this SDK's config sets a credential");
 
@@ -1149,11 +1172,13 @@ public class ConstructionTest {
     return keys;
   }
 
-  // The options with the secrets feature off, where this SDK carries it: a model
-  // that switches it on exempts every client from the refusal.
+  // The options with the secrets and station features off, where this SDK carries
+  // them: a model that switches one on exempts every client from the refusal.
   static Map<String, Object> quietly(Map<String, Object> options) {
-    if (generated("secrets")) {
-      RunnerSupport.place(options, RunnerSupport.pathOf("feature.secrets.active"), false);
+    for (String name : List.of("secrets", "station")) {
+      if (generated(name)) {
+        RunnerSupport.place(options, RunnerSupport.pathOf("feature." + name + ".active"), false);
+      }
     }
     return options;
   }

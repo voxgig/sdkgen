@@ -87,6 +87,20 @@ local FIRST_NEEDS = FIRST ~= nil and paths(listed(FIRST, "option"))
   or listed(PRIMARY, "needs") or listed(config, "needs") or {}
 local FIRST_SIGNS = signing(FIRST ~= nil and schemes_of(FIRST) or { PRIMARY })
 
+-- The active feature that resolves the credential, in these options.
+local function resolver(options)
+  for _, name in ipairs({ "secrets", "station" }) do
+    if true == vs.getpath(options, runner.path_of("feature." .. name .. ".active")) then return name end
+  end
+  return nil
+end
+
+-- Why a config that starts such a feature leaves the keyless tests nothing to prove.
+local function resolved()
+  local name = resolver(sdk.new(runner.at_path({ base = KEYLESS_BASE, auth = { active = false } })):options())
+  return name ~= nil and "keyless: skipped, the " .. name .. " feature resolves the credential" or nil
+end
+
 
 -- The options of each map, a later one's winning.
 local function with(...)
@@ -222,6 +236,8 @@ describe("construction", function()
       ok, err = pcall(construct, { feature = { station = { active = true } }, extend = { station() } })
       assert.is_true(ok, "exempt: a carried station: " .. (ok and "" or message(err)))
     end
+    assert.are.equal("station", resolver(runner.at_path({ feature = { station = { active = true } } })))
+    assert.is_nil(resolver(runner.at_path({ feature = { station = { active = false } } })))
   end)
 
 
@@ -506,6 +522,11 @@ describe("construction", function()
       pending("keyless: skipped, the first scheme signs, which the hmac feature does")
       return
     end
+    local why = resolved()
+    if why ~= nil then
+      pending(why)
+      return
+    end
     if KEYED then
       pending("keyless: skipped, this SDK's config sets a credential")
       return
@@ -588,6 +609,11 @@ describe("construction", function()
     local needs = FIRST_NEEDS
     if FIRST_SIGNS then
       pending("keyless: skipped, the first scheme signs, which the hmac feature does")
+      return
+    end
+    local why = resolved()
+    if why ~= nil then
+      pending(why)
       return
     end
     if KEYED then
@@ -823,11 +849,13 @@ describe("construction", function()
     return keys
   end
 
-  -- The options with the secrets feature off, where this SDK carries it: a model
-  -- that switches it on exempts every client from the refusal.
+  -- The options with the secrets and station features off, where this SDK carries
+  -- them: a model that switches one on exempts every client from the refusal.
   local function quietly(options)
-    if has_feature("secrets") then
-      runner.place(options, runner.path_of("feature.secrets.active"), false)
+    for _, name in ipairs({ "secrets", "station" }) do
+      if has_feature(name) then
+        runner.place(options, runner.path_of("feature." .. name .. ".active"), false)
+      end
     end
     return options
   end
