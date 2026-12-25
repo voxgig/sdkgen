@@ -3489,7 +3489,7 @@ int main(void) {
     }
     if (probe.timedOut) return t.skip('zig: ' + probe.out)
 
-    const out = probe.out.replace(/\r\n/g, '\n')
+    const out = probe.out.replace(/\r\n/g, '\n').replace(/\x1b\[[0-9;]*m/g, '')
 
     const failed = out.split('\n')
       .filter((l: string) => /^error: '.*' failed/.test(l))
