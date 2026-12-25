@@ -77,12 +77,14 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
 #   1. SYNTAX - every block compiles in this process, as the body of a sub
 #      nothing calls (SDK lib on \@INC).
 #   2. RUN    - every RUNNABLE block (constructs the SDK, drives \$client, or
-#      performs an entity op) is EXECUTED offline in seeded test mode
-#      (${sdkClass}->test) against the real SDK. Captured output is scanned for
+#      performs an entity op) is EXECUTED offline in test mode against the real
+#      SDK. A mock client the block makes itself, ${sdkClass}->test(...), runs
+#      as printed; any other is seeded. Captured output is scanned for
 #      a real perl-level error (undefined subroutine, no such method, ...)
 #      REGARDLESS of exit code, so a bug an example's own eval swallows and
 #      prints cannot slip through. Expected not-found domain errors are
-#      tolerated, except in a file example, whose record and content are
+#      tolerated, except in a block that makes its own mock client, which must
+#      seed what it loads, or in a file example, whose record and content are
 #      seeded. Each block runs in a directory of its own, removed after,
 #      since a file example writes where it runs. A block that drives an
 #      upload session is syntax-checked only: the mock answers no session.
@@ -90,9 +92,9 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
 #      test mode, and a client the SDK refuses with its own error FAILS the
 #      block: a reader running it would get that error. An environment
 #      variable the block reads, unset here, and a credential option it passes
-#      empty, hold a placeholder for that build. A construction whose one
-#      argument is a name the block never assigns is a signature, and runs
-#      seeded only; one whose arguments cannot be evaluated here, or that
+#      empty, hold a placeholder for that build. A construction whose
+#      arguments are all names the block never assigns is a signature, and
+#      runs seeded only; one whose arguments cannot be evaluated here, or that
 #      fails with any other error, is not judged.
 #   3. COMPLETENESS - every block is partitioned into exactly one of
 #      {executed, syntaxchecked-nonrunnable, syntaxchecked-session,
@@ -176,7 +178,8 @@ my $FATAL = qr/Can't locate object method|Can't locate \\S+ in \\@INC|Undefined 
 my $NOT_FOUND = qr/\\b404\\b|not found/i;
 
 # A file's handle, not the client's builder of the same name. A file example's
-# record is seeded, so a not-found there fails.
+# record is seeded, so a not-found there fails, as it does in a block that
+# makes its own mock client.
 my $FILE_HANDLE = qr/(?<!\\$client)->binary\\b/;
 
 my $FENCE = chr(96) x 3;
@@ -321,49 +324,59 @@ sub fixtures_literal {
 
 
 # Rewrite a runnable block into an executable offline test-mode program: the
-# SDK lib is put on \\@INC by absolute path; any real ->new/->test constructor,
-# its argument list matched to the parenthesis that balances it, becomes
+# SDK lib is put on \\@INC by absolute path; a mock client the block makes
+# itself, ->test, stays as printed; any ->new or signature, its argument list
+# matched to the parenthesis that balances it, becomes
 # ${sdkClass}->test(<fixtures>), each ->new but a signature built as written
 # first; a block that only uses \\$client gets such a constructor prepended.
-# Answers the program and how many signatures it holds.
+# Answers the program, and how many signatures and mock clients of its own it
+# holds.
 sub to_runner {
   my ($block) = @_;
   my $fixtures = fixtures_literal($block);
   my $seeded = "$SDK_CLASS->test($fixtures$SDK_OPTS)";
-  my $signatures = 0;
+  my %held = (signatures => 0, mocks => 0);
   my $body;
   if ($block =~ /\\Q$SDK_CLASS\\E->(?:new|test)\\b/) {
     ($body = $block) =~ s{\\Q$SDK_CLASS\\E->(?<how>new|test)(?:\\s*(?<args>\\((?:[^()]++|(?&args))*\\)))?}
-      {constructor($+{how}, $+{args} // '()', $block, $seeded, \\$signatures)}ge;
+      {constructor($&, $+{how}, $+{args} // '()', $block, $seeded, \\%held)}ge;
   }
   else {
     $body = "my \\$client = $seeded;\\n" . $block;
   }
-  return ("use lib '$LIB';\\nuse $SDK_CLASS;\\n" . as_written($block, $seeded) . $body, $signatures);
+  return ("use lib '$LIB';\\nuse $SDK_CLASS;\\n" . as_written($block, $seeded) . $body, \\%held);
 }
 
 
-# A constructor as the runner calls it: seeded for ->test and a signature,
-# else built as written over a thunk of its own arguments.
+# A constructor as the runner calls it: seeded for a signature, as printed for
+# any other ->test, else built as written over a thunk of its own arguments.
 sub constructor {
-  my ($how, $args, $block, $seeded, $signatures) = @_;
+  my ($call, $how, $args, $block, $seeded, $held) = @_;
   my $inner = substr($args, 1, -1);
-  return $seeded if 'test' eq $how;
   if (signature($inner, $block)) {
-    $$signatures++;
+    $held->{signatures}++ if 'new' eq $how;
     return $seeded;
+  }
+  if ('test' eq $how) {
+    $held->{mocks}++;
+    return $call;
   }
   return '$::readme_as_written->(sub { (' . $inner . ') })';
 }
 
 
-# A construction whose whole argument list is one name the block never
-# assigns is a signature, the parameter named under its heading.
+# A construction whose arguments are all names the block never assigns is a
+# signature, the parameters named under its heading.
 sub signature {
   my ($inner, $block) = @_;
-  return 0 unless $inner =~ /\\A\\s*([\\$%@]?)([A-Za-z_]\\w*)\\s*\\z/ && 'undef' ne $2;
-  my $name = quotemeta($1 . $2);
-  return $block !~ /$name\\s*=(?![=~>])|\\b(?:my|our|local|state)\\s*\\(?[^;=]*$name\\b|\\bforeach?\\s+(?:my\\s+)?$name\\b/;
+  my @args = split /,/, $inner, -1;
+  return 0 unless @args;
+  for my $arg (@args) {
+    return 0 unless $arg =~ /\\A\\s*([\\$%@]?)([A-Za-z_]\\w*)\\s*\\z/ && 'undef' ne $2;
+    my $name = quotemeta($1 . $2);
+    return 0 if $block =~ /$name\\s*=(?![=~>])|\\b(?:my|our|local|state)\\s*\\(?[^;=]*$name\\b|\\bforeach?\\s+(?:my\\s+)?$name\\b/;
+  }
+  return 1;
 }
 
 
@@ -500,7 +513,8 @@ ok(scalar(@BLOCKS) > 0, 'docs contain perl examples');
 
 # 2. RUN gate: every runnable perl block executes offline without a FATAL
 # perl-level error (even one an example's eval swallows and prints), and dies
-# of nothing but a not-found, and no file example of that.
+# of nothing but a not-found, and no file example or block with a mock client of
+# its own of that.
 {
   my $ran = 0;
   my %tally = (built => 0, signatures => 0, unjudged => 0);
@@ -508,8 +522,8 @@ ok(scalar(@BLOCKS) > 0, 'docs contain perl examples');
   for my $blk (@BLOCKS) {
     next unless runnable($blk->{code});
     $ran++;
-    my ($program, $signatures) = to_runner($blk->{code});
-    $tally{signatures} += $signatures;
+    my ($program, $held) = to_runner($blk->{code});
+    $tally{signatures} += $held->{signatures};
     my $path = write_temp($program);
     # A file example writes where it runs: a directory of its own.
     my $home = Cwd::getcwd();
@@ -520,7 +534,8 @@ ok(scalar(@BLOCKS) > 0, 'docs contain perl examples');
     chdir $home or die "cannot return to $home: $!";
     File::Path::remove_tree($run);
     $? = $status;
-    my $uncaught = 0 != $? && ($out !~ $NOT_FOUND || $blk->{code} =~ $FILE_HANDLE);
+    my $uncaught = 0 != $? &&
+      ($out !~ $NOT_FOUND || $held->{mocks} || $blk->{code} =~ $FILE_HANDLE);
     if ($out =~ $FATAL || $uncaught) {
       push @failures, "$blk->{doc} #$blk->{n} (exit @{[ $? >> 8 ]}):\\n$out\\n$blk->{code}";
     }

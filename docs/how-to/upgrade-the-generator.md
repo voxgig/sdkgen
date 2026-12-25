@@ -5914,6 +5914,46 @@ which a client refuses where the project's model moves that option to
 another path, so the test failed before it searched anything. 5.4.1 sets
 each canary at the path the client reads.
 
+## Upgrade to 5.5.0
+
+5.5.0 corrects documents of a generated SDK that did not do what they print.
+[The safe path](#the-safe-path) is the whole upgrade.
+
+### Expect a test-mode example to seed the record it loads
+
+The example under "Use test mode" in each SDK target's README, and the one
+under "Offline unit testing" in the root README, now seed the mock client
+with the record that they load:
+
+```ts
+const client = DemoSDK.test({
+  entity: {
+    planet: {
+      '1': { id: 1 },
+    },
+  },
+})
+const planet = await client.Planet().load({ id: 1 })
+```
+
+In 5.4.1 most of them made a mock client that holds no record, and the
+TypeScript one in the root README seeded another id than the one it loads,
+so as printed they ended in a `404`. An id has the type that the model gives
+it, and the key of a record is text, as
+[the `test` feature](../reference/features.md#test) says.
+
+### Expect a README test to run a mock client as printed
+
+The README example tests of `go`, `lua`, `perl`, `php`, `py`, `rb` and `ts`
+put a seeded client in the place of a mock client that a block makes, and
+took a `404` for a pass. They now run such a block as it is printed, and a
+`404` fails it. `go` used to compile the block without running it. A project
+whose own README component prints a block that makes a mock client, and
+loads a record that the block does not seed, now has a failing README test,
+which quotes the block. Seed the record there, as the generated examples do.
+A block that uses the `client` a page made before it still runs against a
+seeded client, where a `404` passes.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

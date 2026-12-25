@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral, credentialIds, optionPairs, optionPath } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, pickExampleEntity, envLocalAt, cdTarget, fact, directRoute, stringLiteral, credentialIds, optionPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,20 +8,9 @@ import {
 } from '@voxgig/apidef'
 
 import { LANG, luaKey } from './Language_lua'
-import { luaObject } from './utility_lua'
+import { luaObject, testExample } from './utility_lua'
 
 const lit = (text: any): string => stringLiteral(LANG, String(text))
-
-
-// A type-correct Lua literal for a field's canonical type.
-function luaLit(type: any): string {
-  const k = canonScalarKey(type)
-  if ('NULL' === k) return 'nil'
-  if ('INTEGER' === k || 'NUMBER' === k) return '1'
-  if ('BOOLEAN' === k) return 'true'
-  if ('ARRAY' === k || 'OBJECT' === k) return '{}'
-  return '"example"'
-}
 
 
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
@@ -44,31 +33,15 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // only when NO entity exposes any op (a direct()-only SDK).
   const { entity: exampleEntity, primaryOp } = pickExampleEntity(entity)
   const eName = exampleEntity ? nom(exampleEntity, 'Name') : 'Entity'
-  // Model-driven id key: null when the entity has no id-like field.
-  const idF = exampleEntity ? entityIdField(exampleEntity) : null
-  const isMatchOp = 'load' === primaryOp || 'remove' === primaryOp
-  let testCallArg = ''
-  if (exampleEntity && (isMatchOp || ('list' === primaryOp && 0 < requiredItems(exampleEntity, 'list').length))) {
-    const items = (isMatchOp ? matchExampleItems(exampleEntity, primaryOp, idF) : requiredItems(exampleEntity, 'list'))
-      .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
-    testCallArg = 0 < items.length
-      ? `{ ${items.map((it: any) => `${luaKey(it.name)} = ${isMatchOp && it.name === idF ? '"test01"' : luaLit(it.type)}`).join(', ')} }`
-      : ''
-  } else if (exampleEntity && ('create' === primaryOp || 'update' === primaryOp || 'patch' === primaryOp)) {
-    const items = requestExampleItems(exampleEntity, primaryOp)
-      .filter((it: any) => it.name !== idF && it.name !== 'id')
-    const required = items.filter((it: any) => !it.optional)
-    const chosen = required.length ? required : items.slice(0, 3)
-    testCallArg = 0 === chosen.length ? '{}' :
-      `{ ${chosen.map((it: any) => `${luaKey(it.name)} = ${luaLit(it.type)}`).join(', ')} }`
-  }
+  const test = testExample(model, exampleEntity, primaryOp)
 
   // The op-driven test-mode line, shown only when the SDK has an entity op.
   // A direct()-only SDK (no ops anywhere) shows a direct() call instead.
   const testModeExample = primaryOp
-    ? `local result, err = client:${eName}():${primaryOp}(${testCallArg})
+    ? `local result, err = client:${eName}():${primaryOp}(${test.arg})
+if err then error(err) end
 -- ${'list' === primaryOp ? 'result is an array of entities, one per mock record'
-    : 'result is the entity; data_get() reads its mock record'}; err is set on failure`
+    : 'result is the entity; data_get() reads its mock record'}`
     : `local result, err = client:direct({ path = "/api/resource", method = "GET" })
 -- result holds ok, status, headers, data and text; err is set on failure`
 
@@ -121,10 +94,11 @@ print(fetchdef["headers"])
 
 ### Use test mode
 
-Create a mock client for unit testing — no server required:
+Create a mock client for unit testing — no server required${test.seeded ? `. Seed fixture
+data via the \`entity\` option so offline calls resolve without a live server` : ''}:
 
 \`\`\`lua
-local client = sdk.test()
+local client = ${test.client}
 
 ${testModeExample}
 \`\`\`

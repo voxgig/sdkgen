@@ -14,13 +14,15 @@ import {
   optionPairs,
   requiredItems,
   serverVariableOption,
+  exampleValue,
+  mockExample,
 } from '@voxgig/sdkgen'
 
 import type { OptionPairs } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
 
-import { jvmStringChunks } from './Language_clojure'
+import { LANG, jvmStringChunks } from './Language_clojure'
 
 
 function projectPath(suffix?: string): string {
@@ -230,6 +232,21 @@ function quickClient(model: any, showKey: boolean, showSecret: boolean): string 
 }
 
 
+// A test-mode example: the mock client, seeded with the record its call reads, and what the
+// call sends.
+function testExample(model: any, ent: any, op: string | null):
+  { client: string, arg: string, seeded: boolean } {
+  const { key, record, call } = mockExample(ent, op,
+    (it) => exampleValue(LANG.call!.grammar, it.type, it.text))
+  const seed = null == record ? 'nil' : cljOptions([['entity', [[ent.name, [[key, record]]]]]])
+  return {
+    client: `(api/test-sdk ${seed} nil)`,
+    arg: null == call ? 'nil' : 0 === call.length ? '(vs/jm)' : cljOptions(call),
+    seeded: null != record,
+  }
+}
+
+
 export {
   cljListMatch,
   cljOptions,
@@ -239,4 +256,5 @@ export {
   cljString,
   projectPath,
   quickClient,
+  testExample,
 }

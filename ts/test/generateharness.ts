@@ -2074,6 +2074,40 @@ function seedableList(): string {
 }
 
 
+// An entity with one op alone, reached by its own id, of the given type, under a parent whose id
+// is text.
+function soleOp(op: string, type: string = 'INTEGER'): string {
+  const method: Record<string, string> =
+    { list: 'GET', load: 'GET', create: 'POST', update: 'PUT', patch: 'PATCH', remove: 'DELETE' }
+  const own = 'list' !== op && 'create' !== op
+  const param = (n: string, t: string) => `{ k: "param", n: "${n}", or: "${n}", r: true, t: "\`$${t}\`" }`
+  return entityOnly(`
+main: kit: entity: leaf: {
+  alias: field: {}
+  name: "leaf"
+  id: { field: "id", name: "id" }
+  relations: ancestors: [[{ kind: "param", entity: path($.main.kit.entity.planet) }]]
+  fields: {
+    "colour": { h: 'Colour', n: "colour", r: true, t: "\`$STRING\`" }
+    "id": { h: 'Id', n: "id", r: true, t: "\`$${type}\`" }
+    "planet_id": { h: 'PlanetId', n: "planet_id", r: true, t: "\`$STRING\`" }
+  }
+  op: ${op}: { name: "${op}", points: [ {
+    g: { params: [ ${param('planet_id', 'STRING')}${own ? ', ' + param('id', type) : ''} ] }
+    m: "${method[op]}", o: "/planet/{planet_id}/leaf${own ? '/{id}' : ''}"
+    s: [{ lit: "planet" }, { var: "planet_id" }, { lit: "leaf" }${own ? ', { var: "id" }' : ''}]
+    t: { req: "\`reqdata\`", res: "\`body\`" }
+  } ] }
+}
+
+main: kit: flow: BasicLeafFlow: {
+  entity: "leaf", kind: "basic", name: "BasicLeafFlow"
+  step: [ { o: "${op}", i: { ref: "leaf_ref01", srcdatavar: "leaf_ref01_data", suffix: "_dt0" } } ]
+}
+`)
+}
+
+
 function gqlPoint(field: string, opname: string, args: [string, string, boolean][],
   page: boolean, exist?: string): string {
   const doc = 'query Issue' + opname[0].toUpperCase() + opname.slice(1) +
@@ -3378,6 +3412,7 @@ export {
   namedFieldEntity,
   retypedList,
   seedableList,
+  soleOp,
   graphqlOnly,
   entityOnly,
   entityTestData,

@@ -118,9 +118,9 @@ import type { McpTool } from './helpers/mcpTools'
 import { consumedTarget } from './helpers/consumer'
 import type { Consumed } from './helpers/consumer'
 import {
-  idLiteral, introCall, requiredItems, requestExampleItems, sendsId, matchExampleItems,
+  idLiteral, introCall, mockExample, requiredItems, requestExampleItems, sendsId, matchExampleItems,
 } from './helpers/opExample'
-import type { PrimaryCall, ArgItem } from './helpers/opExample'
+import type { PrimaryCall, ArgItem, MockExample, MockItem } from './helpers/opExample'
 import type { ExampleInput, ExampleParts, Grammar } from './helpers/exampleCall'
 import { entityName, exampleValue } from './helpers/exampleCall'
 import {
@@ -1069,6 +1069,8 @@ export type {
   ExampleInput,
   ExampleParts,
   Grammar,
+  MockExample,
+  MockItem,
   PrimaryCall,
   Language,
   LanguageCall,
@@ -1385,6 +1387,7 @@ export {
   liveExcludedSummary,
   idLiteral,
   introCall,
+  mockExample,
   entityName,
   exampleValue,
   requiredItems,

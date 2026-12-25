@@ -11,6 +11,8 @@ import {
   fact,
   optionPairs,
   serverVariableOption,
+  exampleValue,
+  mockExample,
 } from '@voxgig/sdkgen'
 
 import type { OptionPairs } from '@voxgig/sdkgen'
@@ -21,6 +23,8 @@ import {
   clone,
   walk,
 } from '@voxgig/struct'
+
+import { LANG } from './Language_swift'
 
 
 function projectPath(suffix?: string): string {
@@ -227,6 +231,22 @@ function quickClient(model: any, options: OptionPairs): string {
 }
 
 
+// A test-mode example: the mock client, seeded with the record its call reads, and what the
+// call sends.
+function testExample(model: any, ent: any, op: string | null):
+  { client: string, arg: string, seeded: boolean } {
+  const { key, record, call } = mockExample(ent, op,
+    (it) => exampleValue(LANG.call!.grammar, it.type, it.text))
+  const seed = null == record ? 'nil' :
+    `VMap([\n    ("entity", .map(${swiftOptionMap([[ent.name, [[key, record]]]])})),\n])`
+  return {
+    client: `${model.const.Name}SDK.testSDK(${seed}, nil)`,
+    arg: null == call ? 'nil' : swiftOptionMap(call),
+    seeded: null != record,
+  }
+}
+
+
 export {
   quickClient,
   quickOptions,
@@ -243,4 +263,5 @@ export {
   swiftTestDir,
   swiftVarName,
   swiftString,
+  testExample,
 }

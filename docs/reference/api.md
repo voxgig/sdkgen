@@ -555,6 +555,15 @@ What a target's language and wording modules build an example from:
   first example makes on the entity `x.entity`, as `{ expr, resultVar,
   isVoid }`, or `null` where `x.op` is not `list`, `load`, `create`,
   `update` or `patch`.
+- **`mockExample(ent, op, lit, more?) → { key, record, call }`** — a
+  test-mode example of the operation `op`: the `record` it seeds under `key`
+  and what its `call` sends to find that record, each a list of `[name,
+  literal]` pairs. `lit` writes the literal of one member, `{ name, type, id,
+  text }`, where `id` says that the member holds the key and `text` is what a
+  string holds; it returns `null` to leave the member out. `record` is `null`
+  for a `create`, which reads no record, and `call` is `null` where the call
+  takes no argument. `more` adds that many of the fields a create requires to
+  the record.
 - **`optionMap(pairs, spell) → string`** — the option pairs that
   `optionPairs` returns as one map literal, nested as they are. `spell`
   gives the `open`, `close` and `sep` text and the functions `key` and

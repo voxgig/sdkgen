@@ -10,6 +10,8 @@ import {
   credentialIds,
   envName,
   fact,
+  litFor,
+  mockExample,
   optionPairs,
   serverVariableOption,
 } from '@voxgig/sdkgen'
@@ -18,7 +20,7 @@ import type { OptionPairs } from '@voxgig/sdkgen'
 
 import { KIT } from '@voxgig/apidef'
 
-import { luaKey, luaString } from './Language_lua'
+import { LANG, luaKey, luaString } from './Language_lua'
 
 
 function projectPath(suffix?: string): string {
@@ -167,6 +169,21 @@ function quickClient(model: any, showKey: boolean, showSecret: boolean): string 
 }
 
 
+// A test-mode example: the mock client, seeded with the record its call reads, and what the
+// call sends.
+function testExample(model: any, ent: any, op: string | null):
+  { client: string, arg: string, seeded: boolean } {
+  const { key, record, call } = mockExample(ent, op, (it) => litFor(LANG, it.type, it.text))
+  const seed = null == record ? '' :
+    luaObject([['entity', luaObject([[ent.name, [[key, record]]]])]], '')
+  return {
+    client: `sdk.test(${seed})`,
+    arg: null == call ? '' : 0 === call.length ? '{}' : luaObject(call),
+    seeded: null != record,
+  }
+}
+
+
 export {
   luaLongString,
   clean,
@@ -175,4 +192,5 @@ export {
   luaObject,
   projectPath,
   quickClient,
+  testExample,
 }

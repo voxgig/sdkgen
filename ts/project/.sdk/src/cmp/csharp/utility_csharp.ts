@@ -13,6 +13,8 @@ import {
   fact,
   optionPairs,
   serverVariableOption,
+  exampleValue,
+  mockExample,
 } from '@voxgig/sdkgen'
 
 import type { OptionPairs } from '@voxgig/sdkgen'
@@ -23,6 +25,8 @@ import {
   clone,
   walk,
 } from '@voxgig/struct'
+
+import { LANG } from './Language_csharp'
 
 
 function projectPath(suffix?: string): string {
@@ -277,6 +281,23 @@ function quickClient(model: any, options: OptionPairs): string {
 }
 
 
+// A test-mode example: the mock client, seeded with the record its call reads, and what the
+// call sends.
+function testExample(model: any, ent: any, op: string | null):
+  { client: string, arg: string, seeded: boolean } {
+  const { key, record, call } = mockExample(ent, op,
+    (it) => exampleValue(LANG.call!.grammar, it.type, it.text))
+  const seed = null == record ? 'null' :
+    csOptionMap([['entity', [[ent.name, [[key, record]]]]]], 0, (block) => record === block)
+  return {
+    client: `${model.const.Name}SDK.TestSDK(${seed}, null)`,
+    arg: null == call ? 'null' : 0 === call.length ? 'new Dictionary<string, object?>()' :
+      csOptionMap(call, 0, () => true),
+    seeded: null != record,
+  }
+}
+
+
 export {
   csListMatch,
   csOptionMap,
@@ -292,4 +313,5 @@ export {
   formatCsString,
   projectPath,
   xmlText,
+  testExample,
 }
