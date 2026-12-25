@@ -594,6 +594,13 @@ final class PipelineTest: XCTestCase {
     return authBag(spec, cred.query).entries[cred.name]
   }
 
+  // Where no credential is placed, a header under the scheme's name is the
+  // caller's and goes out; a query or cookie credential is dropped.
+  private func authLeft() -> Value? {
+    guard let cred = authCredential(), !cred.query, "" == cred.pair else { return nil }
+    return .string("stale")
+  }
+
   func testPrepareAuthGuardsMissingSpec() throws {
     try authSeveral()
     let (client, utility) = plClient(SdkRunner.credential(.string("K")))
@@ -639,12 +646,12 @@ final class PipelineTest: XCTestCase {
     XCTAssertEqual(placed, .string(sent(sdkopts, "K")))
   }
 
-  func testPrepareAuthEmptyCredentialDropsCredential() throws {
+  func testPrepareAuthEmptyCredentialPlacesNone() throws {
     try authKeyed()
-    XCTAssertNil(authPlaced(authOpts("", prefixed("Bearer")), "stale"))
+    XCTAssertEqual(authPlaced(authOpts("", prefixed("Bearer")), "stale"), authLeft())
   }
 
-  func testPrepareAuthMissingCredentialDropsCredential() throws {
+  func testPrepareAuthMissingCredentialPlacesNone() throws {
     try authKeyed()
     let sdkopts = vm(("auth", .map(prefixed("Bearer"))))
     let (client, _) = plClient(pinned(sdkopts))
@@ -654,12 +661,12 @@ final class PipelineTest: XCTestCase {
       return "" != (optionWalk(.map(client.options()), entry.path).asString ?? "")
     }
     if held { return }
-    XCTAssertNil(authPlaced(sdkopts, "stale"))
+    XCTAssertEqual(authPlaced(sdkopts, "stale"), authLeft())
   }
 
-  func testPrepareAuthAuthOffDropsCredential() throws {
+  func testPrepareAuthAuthOffPlacesNoCredential() throws {
     try authKeyed()
-    XCTAssertNil(authPlaced(authOpts("K", vm(("active", .bool(false)))), "stale"))
+    XCTAssertEqual(authPlaced(authOpts("K", vm(("active", .bool(false)))), "stale"), authLeft())
   }
 
   // HTTP Basic joins the user with a password, which may be empty (RFC 7617):
@@ -679,6 +686,6 @@ final class PipelineTest: XCTestCase {
     XCTAssertEqual(placed("K", "S", nil), .string("Basic " + sent(probe, "K", "S")))
     XCTAssertEqual(placed("K", nil, nil), .string("Basic " + sent(probe, "K")))
     XCTAssertEqual(placed("K", "", nil), .string("Basic " + sent(probe, "K")))
-    XCTAssertNil(placed("", "S", "stale"))
+    XCTAssertEqual(placed("", "S", "stale"), authLeft())
   }
 }

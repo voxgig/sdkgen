@@ -160,8 +160,9 @@ public final class ProjectNameSDK {
     specmap.entries["step"] = .string("start")
     ctx.spec = ProjectNameSdk.Spec(specmap)
 
-    // Merge user-provided headers.
+    // These replace the client's of the same name, whatever its case.
     if let uhm = gp(fetchargs, "headers").asMap {
+      dropHeaders(ctx.spec!.headers, uhm.entries.keys)
       for (k, v) in uhm.entries {
         ctx.spec!.headers.entries[k] = v
       }

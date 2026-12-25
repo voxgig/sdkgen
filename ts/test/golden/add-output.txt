@@ -2374,11 +2374,11 @@ src/cmp/swift/EntityOperation_swift.ts fbacfffd3076
 src/cmp/swift/EntityTypes_swift.ts 77d2f7751309
 src/cmp/swift/Entity_swift.ts 9f5b217e7d24
 src/cmp/swift/Gitignore_swift.ts 335a862c06a8
-src/cmp/swift/Language_swift.ts 575bca98efca
+src/cmp/swift/Language_swift.ts 2891ad7b7303
 src/cmp/swift/MainEntity_swift.ts a077a33118e1
 src/cmp/swift/Main_swift.ts 319b795b5a11
 src/cmp/swift/Package_swift.ts 3867408088b4
-src/cmp/swift/PrepareAuth_swift.ts 3e205dbb569f
+src/cmp/swift/PrepareAuth_swift.ts a64a4df6ae83
 src/cmp/swift/ReadmeEntity_swift.ts effc219be01f
 src/cmp/swift/ReadmeExamplesTest_swift.ts cc471fcab010
 src/cmp/swift/ReadmeExplanation_swift.ts a82c92acc625
@@ -2407,7 +2407,7 @@ src/cmp/swift/fragment/EntityLoadOp.fragment.swift c16476c536cc
 src/cmp/swift/fragment/EntityPatchOp.fragment.swift abcd6512f979
 src/cmp/swift/fragment/EntityRemoveOp.fragment.swift 4e69dd17d00d
 src/cmp/swift/fragment/EntityUpdateOp.fragment.swift a4e849adaa27
-src/cmp/swift/fragment/Main.fragment.swift ea5820362c74
+src/cmp/swift/fragment/Main.fragment.swift 898851330e45
 src/cmp/swift/fragment/SdkError.fragment.swift e5e450dde396
 src/cmp/swift/tsconfig.json 720a3f229019
 src/cmp/swift/utility_swift.ts c8af3733dfd8
@@ -2451,7 +2451,7 @@ tm/swift/Sources/ProjectNameSDK/utility/MakeOptions.swift 04e9c8d86d12
 tm/swift/Sources/ProjectNameSDK/utility/Media.swift a5758f96c39c
 tm/swift/Sources/ProjectNameSDK/utility/OpKey.swift 2ee72744a436
 tm/swift/Sources/ProjectNameSDK/utility/Option.swift 1d03dff2334f
-tm/swift/Sources/ProjectNameSDK/utility/Prepare.swift e4736cb647aa
+tm/swift/Sources/ProjectNameSDK/utility/Prepare.swift c1f2951894bd
 tm/swift/Sources/ProjectNameSDK/utility/Register.swift 759b5cf9141a
 tm/swift/Sources/ProjectNameSDK/utility/ResultUtil.swift c9663cd21b83
 tm/swift/Sources/ProjectNameSDK/utility/Transfer.swift c74a4afc53a8
@@ -2462,13 +2462,13 @@ tm/swift/Sources/ProjectNameSDK/utility/codec/RawCodec.swift b144d182818c
 tm/swift/Tests/ProjectNameSDKTests/ClientLifetimeTest.swift f8e0fb369878
 tm/swift/Tests/ProjectNameSDKTests/CodecTest.swift 403a35ba5112
 tm/swift/Tests/ProjectNameSDKTests/ConcurrencyTest.swift 9adfa858314d
-tm/swift/Tests/ProjectNameSDKTests/ConstructionTest.swift 9c4c0b9084d0
+tm/swift/Tests/ProjectNameSDKTests/ConstructionTest.swift f0d872795c5e
 tm/swift/Tests/ProjectNameSDKTests/CustomUtilityTest.swift 3a3350bd2df0
 tm/swift/Tests/ProjectNameSDKTests/ExistsTest.swift 1358a4214686
 tm/swift/Tests/ProjectNameSDKTests/NetsimTest.swift aabd21ee46a5
 tm/swift/Tests/ProjectNameSDKTests/OmniResolver.swift 2f94c20b966e
 tm/swift/Tests/ProjectNameSDKTests/OmniSmokeTest.swift 17f74831eca6
-tm/swift/Tests/ProjectNameSDKTests/PipelineTest.swift cbc98d44cecb
+tm/swift/Tests/ProjectNameSDKTests/PipelineTest.swift 9963813fc4b3
 tm/swift/Tests/ProjectNameSDKTests/PrimaryUtilityTest.swift fb6e6d2d9ca1
 tm/swift/Tests/ProjectNameSDKTests/Runner.swift 56d0f57c15a8
 tm/swift/Tests/ProjectNameSDKTests/ServerVariableTest.swift f2f84cddb309
