@@ -17083,6 +17083,89 @@ function swiftExample(block: DocBlock, i: number, imports: string[]): string {
     ''].join('\n')
 }
 
+// One Java class per block, so no import reaches another block: the page's
+// first imports and the block's own, which are valid at file scope only.
+function javaExample(block: DocBlock, i: number, imports: string[]): string {
+  const isImport = (l: string) => /^import\s+[\w.]+;\s*$/.test(l)
+  const lines = block.code.split('\n')
+  const body = lines.filter((l) => !isImport(l))
+  const given = givenNames(body.join('\n'),
+    (name) => new RegExp('^\\s*[\\w.<>?,\\[\\] ]+\\s' + name + '\\s*=', 'm'))
+  return ['package readme;', '', ...new Set([...imports, ...lines.filter(isImport)]), '',
+    '// ' + block.doc + ':' + block.line,
+    'final class ' + docKey(block.doc) + 'Example' + i + ' {',
+    '  static void run() {',
+    ...given.map((name) => '    ' + ('client' === name
+      ? 'DemoSDK client = DemoSDK.testSDK(null, null);'
+      : 'java.util.Map<String, Object> ' + name + ' = null;')),
+    ...body,
+    '  }',
+    '}',
+    ''].join('\n')
+}
+
+// One Kotlin file per block, as for java.
+function kotlinExample(block: DocBlock, i: number, imports: string[]): string {
+  const isImport = (l: string) => /^import\s+[\w.]+\s*$/.test(l)
+  const lines = block.code.split('\n')
+  const body = lines.filter((l) => !isImport(l))
+  const given = givenNames(body.join('\n'), (name) => new RegExp('\\b(?:val|var)\\s+' + name + '\\b'))
+  return ['package readme', '', ...new Set([...imports, ...lines.filter(isImport)]), '',
+    '// ' + block.doc + ':' + block.line,
+    'fun ' + docKey(block.doc).toLowerCase() + 'Example' + i + '() {',
+    ...given.map((name) => '    ' + ('client' === name
+      ? 'val client = DemoSDK.testSDK(null, null)'
+      : 'val ' + name + ': MutableMap<String, Any?>? = null')),
+    ...body,
+    '}',
+    ''].join('\n')
+}
+
+// A go block's import statements, of one line or a group, and the rest of it.
+function goImports(code: string): { specs: string[], body: string[] } {
+  const specs: string[] = []
+  const body: string[] = []
+  let group = false
+  for (const line of code.split('\n')) {
+    const text = line.trim()
+    if (group) {
+      group = ')' !== text
+      if (group && '' !== text) specs.push(text)
+    }
+    else if (/^import\s/.test(line)) {
+      group = 'import (' === text
+      if (!group) specs.push(text.replace(/^import\s+/, ''))
+    }
+    else {
+      body.push(line)
+    }
+  }
+  return { specs, body }
+}
+
+// go refuses an unused import and an unused variable, so a block that shows no
+// import takes those of its page that it uses, and what a block declares at
+// its top level is kept used.
+function goExample(block: DocBlock, i: number, page: string[]): string {
+  const { specs, body } = goImports(block.code)
+  const code = body.map((l) => l.replace(/\/\/.*$/, '')).join('\n')
+  const used = (spec: string) =>
+    new RegExp('\\b' + /(\w+)"?$/.exec(spec.split(' ')[0])![1] + '\\.').test(code)
+  const imports = 0 < specs.length ? specs : page.filter(used)
+  const declared = [...new Set([...code.matchAll(/^(\w+(?:, \w+)*) :=/gm)]
+    .flatMap((m) => m[1].split(', ')).filter((name) => '_' !== name))]
+  return ['package readme', '',
+    ...(0 === imports.length ? [] : ['import (', ...imports.map((spec) => '    ' + spec), ')', '']),
+    '// ' + block.doc + ':' + block.line,
+    'func ' + docKey(block.doc).toLowerCase() + 'Example' + i + '() {',
+    ...givenNames(code, (name) => new RegExp('^[\\w, ]*\\b' + name + '\\b[\\w, ]* :=', 'm'))
+      .map((name) => '    ' + ('client' === name ? 'client := given()' : 'var ' + name + ' map[string]any')),
+    ...body,
+    ...declared.map((name) => '    _ = ' + name),
+    '}',
+    ''].join('\n')
+}
+
 // A clojure block's top-level forms, each with the comments and blank lines
 // before it, so the forms that load code can be run ahead of the rest.
 function clojureForms(code: string): { lead: string, form: string }[] {
@@ -17168,7 +17251,8 @@ const DOC_LANES: {
   target: string,
   fence: string,
   needs: string,
-  // A build.zig.zon entry is shown in a zig block, and is not zig source.
+  // A block in the language that is no program: a build.zig.zon entry in a
+  // zig block, or go's signature of a function.
   manifest?: (block: DocBlock) => boolean,
   // How the steps of one section join into one program.
   join?: string,
@@ -17458,6 +17542,95 @@ const DOC_LANES: {
       }]
     },
   },
+  {
+    target: 'java',
+    fence: 'java',
+    needs: 'javac',
+    bogus: 'client.noSuchMethod();',
+    handle: /\b(?!client\b)\w+\.binary\(/,
+    compile: (sdkroot, blocks) => {
+      const javac = toolchain('javac')
+      if (null == javac) return null
+      const dir = Path.join(sdkroot, '_readme')
+      Fs.mkdirSync(dir, { recursive: true })
+      for (const doc of DOC_PAGES) {
+        const imports = pageImports(blocks, doc, /^import\s/)
+        blocks.filter((b) => b.doc === doc).forEach((block, i) => {
+          Fs.writeFileSync(Path.join(dir, docKey(doc) + 'Example' + i + '.java'), javaExample(block, i, imports))
+        })
+      }
+      const sources = listFiles(sdkroot, '.java').map((f) => Path.relative(sdkroot, f).split(Path.sep))
+        .filter((parts) => 'test' !== parts[0]).map((parts) => parts.join('/'))
+      Fs.writeFileSync(Path.join(dir, 'sources'), sources.join('\n'))
+      return [{
+        label: 'every java example', bin: javac,
+        args: ['-Xmaxerrs', '1000', '-d', '_readme/classes', '@_readme/sources'],
+      }]
+    },
+  },
+  {
+    target: 'kotlin',
+    fence: 'kotlin',
+    // gradle hangs on windows rather than failing, as the other kotlin lanes note.
+    needs: 'usable gradle',
+    bogus: 'client.noSuchMethod()',
+    handle: /\b(?!client\b)\w+\.binary\(/,
+    compile: (sdkroot, blocks) => {
+      const gradle = toolchain('gradle')
+      if ('win32' === process.platform || null == gradle) return null
+      const dir = Path.join(sdkroot, '_readme')
+      Fs.mkdirSync(dir, { recursive: true })
+      for (const doc of DOC_PAGES) {
+        const imports = pageImports(blocks, doc, /^import\s/)
+        blocks.filter((b) => b.doc === doc).forEach((block, i) => {
+          Fs.writeFileSync(Path.join(dir, docKey(doc) + 'Example' + i + '.kt'), kotlinExample(block, i, imports))
+        })
+      }
+      Fs.appendFileSync(Path.join(sdkroot, 'build.gradle.kts'),
+        '\nsourceSets["main"].kotlin.srcDir("_readme")\n')
+      return [{
+        label: 'every kotlin example', bin: gradle, timeoutMs: 15 * 60 * 1000,
+        args: ['--console=plain', 'compileKotlin'],
+      }]
+    },
+  },
+  {
+    target: 'go',
+    fence: 'go',
+    needs: 'go',
+    manifest: (block) => /^func [^{]*$/.test(block.code.trim()),
+    bogus: 'client.NoSuchMethod()',
+    handle: /\w+\.Binary\(/,
+    compile: (sdkroot, blocks) => {
+      const go = toolchain('go')
+      if (null == go) return null
+      const module = /^module (.+)$/m.exec(Fs.readFileSync(Path.join(sdkroot, 'go.mod'), 'utf8'))![1]
+      const packages = ['./_readme/examples']
+      const write = (name: string, source: string) => {
+        const file = Path.join(sdkroot, '_readme', name)
+        Fs.mkdirSync(Path.dirname(file), { recursive: true })
+        Fs.writeFileSync(file, source)
+      }
+      write('examples/given.go', ['package readme', '', 'import sdk "' + module + '"', '',
+        'func given() *sdk.DemoSDK { return sdk.TestSDK(nil, nil) }', ''].join('\n'))
+      for (const doc of DOC_PAGES) {
+        const own = blocks.filter((b) => b.doc === doc)
+        const page = own.map((b) => goImports(b.code).specs).find((specs) => 0 < specs.length) || []
+        own.forEach((block, i) => {
+          const name = docKey(doc).toLowerCase() + '_' + i
+          if (/^package main$/m.test(block.code)) {
+            packages.push('./_readme/' + name)
+            write(name + '/main.go', block.code + '\n')
+          }
+          // Imports alone are the page's, compiled in each example that uses them.
+          else if ('' !== goImports(block.code).body.join('').trim()) {
+            write('examples/' + name + '.go', goExample(block, i, page))
+          }
+        })
+      }
+      return [{ label: 'every go example', bin: go, args: ['build', '-gcflags=-e', ...packages] }]
+    },
+  },
 ]
 
 
@@ -17494,7 +17667,8 @@ function docFileBlocks(lane: typeof DOC_LANES[number], blocks: DocBlock[]): void
 }
 
 
-describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift and clojure examples compile', () => {
+describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift, clojure, java, kotlin and go ' +
+  'examples compile', () => {
 
   let tmp = ''
 

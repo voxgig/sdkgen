@@ -58,3 +58,59 @@ describe('the seed of the README file examples', () => {
     })
   }
 })
+
+
+// ts alone types what data() takes, as the record's own fields.
+describe('the ts example that writes a slot', () => {
+  const { fileLang } = require(Path.join(STAGE, '.sdk', 'dist', 'cmp', 'ts', 'fileexample_ts.js'))
+
+  const address = (extra: string, name: string): string => {
+    const model = makeModel(['ts'], undefined, extra)
+    const write = fileLang(model, model.main[KIT].entity[name], model.main[KIT].target.ts).write
+    return /^\w+(\.(?:data|match)\(.*\))$/m.exec(write)?.[1] ?? write
+  }
+
+  const label = (args: string) => `
+main: kit: entity: label: {
+  alias: field: {}
+  name: "label"
+  id: { field: "id", name: "id" }
+  fields: {
+    "id": { h: 'Id', n: "id", r: false, t: "\`$STRING\`" }
+    "text": { h: 'Text', n: "text", r: false, t: "\`$STRING\`" }
+  }
+  op: load: {
+    name: "load"
+    points: [ {
+      g: { params: [ { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`" } ] }
+      m: "GET", o: "/label/{id}", s: [ { lit: "label" }, { var: "id" } ]
+      t: { req: "\`reqdata\`", res: "\`body\`" }
+    } ]
+  }
+  op: update: {
+    name: "update"
+    points: [ {
+      g: { params: [ { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`" } ]${args} }
+      m: "PUT", o: "/label/{id}/print", s: [ { lit: "label" }, { var: "id" }, { lit: "print" } ]
+      q: { "$action": "print", exist: [ "id" ] }
+      rb: { kind: "raw", media: "application/pdf", binary: true }
+      t: { req: "\`reqdata\`", res: "\`body\`" }
+    } ]
+  }
+}
+`
+
+  test('names in data() a record whose fields are what the route takes', () => {
+    strictEqual(address(label(''), 'label'), ".data({ id: 'label_id' })")
+  })
+
+  test('names in match() a parent the record does not declare, or an id the route types otherwise', () => {
+    strictEqual(address(matchSlotModel(), 'photo'), ".match({ id: 'photo_id', album_id: 'album_id' })")
+    strictEqual(address(matchSlotModel(), 'project'), ".match({ id: 'project_id' })")
+  })
+
+  test('leaves out a query argument, which neither holds', () => {
+    const dpi = ', query: [ { k: "query", n: "dpi", or: "dpi", r: true, t: "`$INTEGER`" } ]'
+    strictEqual(address(label(dpi), 'label'), ".match({ id: 'label_id' })")
+  })
+})

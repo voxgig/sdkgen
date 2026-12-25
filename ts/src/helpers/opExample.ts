@@ -1,8 +1,8 @@
 import { each } from 'jostraca'
 import { canonScalarKey } from './canonType'
 import {
-  activeArgs, entityDataIdField, entityIdField, exampleRequired, opParams, opRequestShape, ownPoint,
-  selectablePoints, withMore,
+  activeArgs, entityDataIdField, entityIdField, exampleReach, exampleRequired, opParams, opRequestShape,
+  ownPoint, selectablePoints, withMore,
 } from './opShape'
 import type { OpShapeItem } from './opShape'
 import { pointSegments, pointTerminalParam } from './pointPath'
@@ -86,13 +86,33 @@ function matchExampleItems(ent: any, op: string, idF: string | null): any[] {
 function matchArg(
   language: Language, ent: any, op: string, idF: string | null, idLit: string
 ): string {
-  const ex = language.example ?? {}
   const items = requiredItems(ent, op)
-  if (0 === items.length) return ex.noMatch ?? ''
-  const pairs = items.map((it: any) =>
-    litPair(language, it.name, it.name === idF ? idLit : litFor(language, it.type)))
-  const [open, close] = ex.match ?? ['{ ', ' }']
-  return open + pairs.join(', ') + close
+  return 0 === items.length ? language.example?.noMatch ?? '' :
+    matchLiteral(language, items.map((it: any) =>
+      [it.name, it.name === idF ? idLit : litFor(language, it.type)]))
+}
+
+
+function matchLiteral(language: Language, pairs: OptionPairs): string {
+  const [open, close] = language.example?.match ?? ['{ ', ' }']
+  return open + pairs.map(([name, value]) => litPair(language, name, value)).join(', ') + close
+}
+
+
+// What an entity's match holds after the call matchArg writes, null where that is nothing: a
+// query parameter by the name it is sent under, and no null, header or cookie.
+function heldMatch(
+  language: Language, ent: any, op: string, idF: string | null, idLit: string
+): string | null {
+  const { params = [], query = [] } = activeArgs(exampleReach(ent, op).pt?.g)
+  const inPath = params.map((p: any) => p.n)
+  const wire = new Map<string, string>(query.filter((q: any) => !inPath.includes(q.n))
+    .map((q: any) => [q.n, q.or || q.n]))
+  const pairs = requiredItems(ent, op)
+    .filter((it: OpShapeItem) => null == it.in && 'NULL' !== canonScalarKey(it.type))
+    .map((it: OpShapeItem): [string, string] =>
+      [wire.get(it.name) ?? it.name, it.name === idF ? idLit : litFor(language, it.type)])
+  return 0 === pairs.length ? null : matchLiteral(language, pairs)
 }
 
 
@@ -334,6 +354,7 @@ export {
   sendsId,
   matchExampleItems,
   matchArg,
+  heldMatch,
   listMatchArg,
   seededList,
   dataArg,

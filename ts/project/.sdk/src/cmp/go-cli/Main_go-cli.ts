@@ -84,17 +84,27 @@ function phrase(items: string[]): string {
 
 type Need = { kind: string, name: string, value: string, note: string, row: string, help: string }
 
+// Whether the primary scheme signs each request: its secret is never sent.
+function signs(kit: any): boolean {
+  return (fact(kit, 'schemes') as any[]).some((s) => s.primary && 'hmac' === s.kind)
+}
+
+
 // What a run reads from the environment beyond the base URL: the credential
 // and each server variable the API requires, with an example value each.
 function environment(model: any): Need[] {
   const kit = model.main[KIT]
   const auth = fact(kit, 'auth')
   const env = fact(kit, 'env')
+  const signed = signs(kit)
   return [
     ...(auth.apikey ? [{ kind: 'apikey', name: env.apikey, value: 'apikey_xxx', note: 'API key',
-      row: 'API key sent with every request.', help: 'api key' }] : []),
+      row: signed ? 'Id of the key each request is signed with.' : 'API key sent with every request.',
+      help: 'api key' }] : []),
     ...(auth.secret ? [{ kind: 'secret', name: env.secret, value: 'secret_xxx', note: 'API secret',
-      row: 'Secret sent with the API key, as HTTP Basic credentials.', help: 'api secret' }] : []),
+      row: signed ? 'Secret each request is signed with. It is never sent.' :
+        'Secret sent with the API key, as HTTP Basic credentials.',
+      help: 'api secret' }] : []),
     ...(fact(kit, 'server') as any[]).filter((v: any) => v.required).map((v: any) => ({
       kind: 'server', name: env.server[v.name],
       value: 'your-' + v.name.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
@@ -112,8 +122,7 @@ function environment(model: any): Need[] {
 function credentialNames(model: any): string[] {
   const kit = model.main[KIT]
   const env = fact(kit, 'env')
-  if (!fact(kit, 'auth').refuses &&
-    (fact(kit, 'schemes') as any[]).some((s) => s.primary && 'hmac' === s.kind)) {
+  if (!fact(kit, 'auth').refuses && signs(kit)) {
     return []
   }
   const byPath: Record<string, string> = {}

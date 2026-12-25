@@ -831,14 +831,20 @@ func stripGoComments(s string) string {
 	return b.String()
 }
 
-// stripImportLines drops any single-line \`import ...\` statement from a
-// fragment. Quick-start fragments carry their own import line (e.g.
-// \`import sdk "..."\`), which is illegal inside the function wrapper; the
-// wrapper re-adds the correct imports itself.
+// stripImportLines drops a fragment's import statements, of one line or a
+// group. An import is illegal inside the function wrapper, which adds those the
+// fragment uses itself.
 func stripImportLines(block string) string {
 	var kept []string
+	group := false
 	for _, line := range strings.Split(block, "\\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "import ") {
+		text := strings.TrimSpace(line)
+		if group {
+			group = ")" != text
+			continue
+		}
+		if strings.HasPrefix(text, "import ") {
+			group = "import (" == text
 			continue
 		}
 		kept = append(kept, line)

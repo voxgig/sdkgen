@@ -3453,6 +3453,34 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
   })
 
 
+  // The elixir compiler warns of an alias nothing uses, which fails a project that takes no warning.
+  test('elixir: a module states no alias that nothing in it uses, with a credential or without', async () => {
+    const features = readdirSync(Path.join(STAGE, '.sdk', 'model', 'feature'))
+      .filter((file) => file.endsWith('.aontu') && 'feature-index.aontu' !== file)
+      .map((file) => file.replace(/\.aontu$/, ''))
+    const ALIAS = /^[ \t]*alias ([\w.]+)(?:\.\{([^}]*)\}|, as: (\w+))?[ \t]*$/gm
+
+    for (const auth of ['', 'main: kit: config: auth: active: false', BASIC_TEMPLATED]) {
+      const sources = filesFor(await generate(['elixir'], undefined, auth, undefined, features), 'elixir')
+        .filter(([path]) => /\.exs?$/.test(path))
+      const unused: string[] = []
+      let aliases = 0
+      for (const [path, source] of sources) {
+        const code = source.replace(/^\s*#.*$/gm, '')
+        for (const [, module, several, as] of code.matchAll(ALIAS)) {
+          const names = several?.split(',') ?? [as ?? module]
+          aliases += names.length
+          unused.push(...names.map((name) => name.trim().split('.').pop()!)
+            .filter((name) => !new RegExp('(?<![\\w.])' + name + '\\b').test(code.replace(ALIAS, '')))
+            .map((name) => path + ': ' + name))
+        }
+      }
+      ok(sources.length < aliases, 'elixir: only ' + aliases + ' aliases read in ' + sources.length + ' files')
+      deepStrictEqual(unused, [], 'elixir: with ' + (auth || 'the default credential'))
+    }
+  })
+
+
   // cpp: the stream test drives the `list` op. For an entity without one,
   // stream("list") throws at runtime — so the test must not be emitted.
   test('cpp: stream test only for an entity with a list op', async () => {
@@ -8090,11 +8118,28 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
   })
 
 
+  const SIGNS = PAYCONEX_SECURITY + '\nmain: kit: config: auth: active: true\n' +
+    'main: kit: feature: hmac: config: options: active: true\n'
+
+  test('go-cli, go-mcp: each README says how the client uses its key and its secret', async () => {
+    for (const [extra, features, apikey, secret] of [
+      [BASIC_TEMPLATED, [], 'API key sent with every request.',
+        'Secret sent with the API key, as HTTP Basic credentials.'],
+      [SIGNS, ['hmac'], 'Id of the key each request is signed with.',
+        'Secret each request is signed with. It is never sent.'],
+    ] as [string, string[], string, string][]) {
+      const out = await generate(['go', 'go-cli', 'go-mcp'], undefined, extra, undefined, ['test', ...features])
+      for (const target of ['go-cli', 'go-mcp']) {
+        const rows = out[target + '/README.md'].split('\n').filter((line) => /^\| `DEMO_(APIKEY|SECRET)` \|/.test(line))
+        deepStrictEqual(rows, ['| `DEMO_APIKEY` | ' + apikey + ' |', '| `DEMO_SECRET` | ' + secret + ' |'], target)
+      }
+    }
+  })
+
+
   // Construction refuses a client without a credential the project requires,
   // where no `secrets` or `station` feature is on. The hmac feature refuses before sending.
   test('go-cli, go-mcp: each README names the unset variables after the refusal its client can meet', async () => {
-    const signs = PAYCONEX_SECURITY + '\nmain: kit: config: auth: active: true\n' +
-      'main: kit: feature: hmac: config: options: active: true\n'
     const secrets = 'main: kit: feature: secrets: config: options: active: true\n'
     const station = stationFeature(['go']).replace('options: { active: false', 'options: { active: true')
     for (const [label, extra, features, after] of [
@@ -8102,10 +8147,10 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       ['HTTP Basic, required', BASIC_TEMPLATED + AUTH_REQUIRED, [], 'construction'],
       ['HTTP Basic, required, secrets on', BASIC_TEMPLATED + AUTH_REQUIRED + secrets, ['secrets'], 'an answer'],
       ['HTTP Basic, required, station on', BASIC_TEMPLATED + AUTH_REQUIRED + station, [], 'an answer'],
-      ['a scheme that signs', signs, ['hmac'], 'none'],
-      ['a scheme that signs, required', signs + AUTH_REQUIRED, ['hmac'], 'construction'],
-      ['a scheme that signs, required, secrets on', signs + AUTH_REQUIRED + secrets, ['hmac', 'secrets'], 'none'],
-      ['a scheme that signs, required, station on', signs + AUTH_REQUIRED + station, ['hmac'], 'none'],
+      ['a scheme that signs', SIGNS, ['hmac'], 'none'],
+      ['a scheme that signs, required', SIGNS + AUTH_REQUIRED, ['hmac'], 'construction'],
+      ['a scheme that signs, required, secrets on', SIGNS + AUTH_REQUIRED + secrets, ['hmac', 'secrets'], 'none'],
+      ['a scheme that signs, required, station on', SIGNS + AUTH_REQUIRED + station, ['hmac'], 'none'],
     ] as [string, string, string[], string][]) {
       const out = await generate(['go', 'go-cli', 'go-mcp'], undefined, extra, undefined,
         ['test', 'log', ...features])

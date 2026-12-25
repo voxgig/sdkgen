@@ -173,6 +173,19 @@ than a read of bytes.
 carries, as `{ feature, plugins, methods }`: the two of core, then what the
 `binary` feature and its active plugins add.
 
+#### `ReadmeRefFieldUse`
+
+```ts
+ReadmeRefFieldUse({ entity })
+```
+
+The table of an entity's section of `REFERENCE.md` that marks, for each field,
+the operations whose call takes it, which each per-language `ReadmeRef` writes
+after the field table. It says nothing of what an operation returns, since the
+model does not record that. An entity gets the table where one of its fields
+has a type or a need of its own in some operation, and where some operation
+takes a field.
+
 #### `ReadmeRefServers`
 
 The servers section of a target's `REFERENCE.md`, which each per-language

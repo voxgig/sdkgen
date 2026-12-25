@@ -3289,17 +3289,36 @@ main: kit: flow: BasicQuirkFlow: {
 // Slots an example reaches through match(): under a parent route with and
 // without an id of its own, by an id typed otherwise than the record's, by a
 // number, by an id a later parameter follows, by a code, and by a record's
-// declared id field.
+// declared id field. The first two of those are written too, where data()
+// declares neither the parent nor the id as the route types it.
 function matchSlotModel(): string {
   const param = (n: string, t: string) =>
     `{ k: "param", n: "${n}", or: "${n}", r: true, t: "\`$${t}\`" }`
   const entity = (name: string, idType: string, route: [string, string, string?][], action: string,
-    idField = 'id') => {
+    idField = 'id', written = false) => {
     const path = route.map(([seg, p]) => '/' + seg + (p ? '/{' + p + '}' : '')).join('')
     const segs = route.flatMap(([seg, p]) => p ? [`{ lit: "${seg}" }`, `{ var: "${p}" }`] :
       [`{ lit: "${seg}" }`])
     const params = route.filter(([, p]) => p).map(([, p, t]) => param(p, t ?? 'STRING')).join(', ')
     const exist = route.filter(([, p]) => p).map(([, p]) => '"' + p + '"').join(', ')
+    const op = (opname: string, method: string, body: string) => `
+    ${opname}: {
+      name: "${opname}"
+      points: [
+        {
+          g: { params: [ ${params} ] }
+          m: "${method}", o: "${path}", s: [${segs.join(', ')}]
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }
+        {
+          g: { params: [ ${params} ] }
+          m: "${method}", o: "${path}/${action}", s: [${segs.join(', ')}, { lit: "${action}" }]
+          q: { "$action": "${action}", exist: [${exist}] }
+          ${body}: { kind: "raw", media: "application/octet-stream", binary: true }
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }
+      ]
+    }`
     return `
 main: kit: entity: ${name}: {
   alias: field: {}
@@ -3313,24 +3332,7 @@ main: kit: entity: ${name}: {
     "${idField}": { h: 'Id', n: "${idField}", r: false, t: "\`$${idType}\`" }
     "title": { h: 'Title', n: "title", r: false, t: "\`$STRING\`" }
   }
-  op: {
-    load: {
-      name: "load"
-      points: [
-        {
-          g: { params: [ ${params} ] }
-          m: "GET", o: "${path}", s: [${segs.join(', ')}]
-          t: { req: "\`reqdata\`", res: "\`body\`" }
-        }
-        {
-          g: { params: [ ${params} ] }
-          m: "GET", o: "${path}/${action}", s: [${segs.join(', ')}, { lit: "${action}" }]
-          q: { "$action": "${action}", exist: [${exist}] }
-          rs: { kind: "raw", media: "application/octet-stream", binary: true }
-          t: { req: "\`reqdata\`", res: "\`body\`" }
-        }
-      ]
-    }
+  op: {${op('load', 'GET', 'rs')}${written ? op('update', 'PUT', 'rb') : ''}
   }
 }
 
@@ -3340,8 +3342,8 @@ main: kit: flow: Basic${name.replace(/(^|_)(.)/g, (_m, _u, c) => c.toUpperCase()
 }
 `
   }
-  return entity('project', 'INTEGER', [['project', 'id']], 'snapshot') +
-    entity('photo', 'STRING', [['album', 'album_id'], ['photo', 'id']], 'image') +
+  return entity('project', 'INTEGER', [['project', 'id']], 'snapshot', 'id', true) +
+    entity('photo', 'STRING', [['album', 'album_id'], ['photo', 'id']], 'image', 'id', true) +
     entity('item_page', 'STRING',
       [['box', 'box_id'], ['item', 'item_id'], ['page', 'page_number', 'INTEGER']], 'image') +
     entity('export_job', 'STRING', [['box', 'box_id'], ['export', '']], 'download') +

@@ -276,6 +276,7 @@ merge to resolve. These are the keys that exist for that purpose:
 | `main.kit.test.live.strict` | Whether a live test that does not succeed fails or skips. |
 | `main.kit.http.useragent` | The User-Agent a request carries when the caller sets none. The default is browser-shaped, which several content delivery networks require; some APIs refuse it and others ask for an agent that names the client and a contact. |
 | `main.kit.target.<t>.module.path` / `.package` / `.goversion` | Go-family module identity and the `go` directive. The Go targets' own model files declare these slots. |
+| `main.kit.config.headers` | The headers that every client sends, such as the version of the API it was generated for (see [below](#mainkitconfig-from-apidef)). |
 | `main.kit.config.docs_order` | The order the root documents list the languages in, as a list of target names. Unset, each target's own rank decides (see [below](#mainkitconfig-from-apidef)). |
 | `main.kit.target.<t>.output.path` / `.repo` / `.create` | Generate this target into ANOTHER repo and optionally require that repo to exist already (see [below](#generating-outside-the-sdk-repo-output)). |
 | `main.kit.target.<t>.active` | Whether the target is generated. `false` keeps it in the model, where a target wrapping it can still read it. |
@@ -1557,6 +1558,21 @@ model:
 # .sdk/model/project.aontu
 main: kit: config: auth: required: true
 ```
+
+`config.headers` is the project's to set too: a map of header names to the
+values that every generated client sends with each request. The scaffold's
+`config.aontu` sets `content-type`, and a project adds its own:
+
+```aontu
+# .sdk/model/project.aontu
+main: kit: config: headers: 'x-api-version': '2025-01-01'
+```
+
+The map is the default of the client's `headers` option, and the REFERENCE
+prints it there. A client made with a `headers` option adds to the map, and
+replaces a header that it spells the same way. A header parameter that the map
+names, in any case, is an optional argument of its operation, and the value a
+call gives it replaces the map's.
 
 `config.docs_order` is the project's to set too: a list of target names, in
 the order the root README, the changelog, and the security policy list the

@@ -10,7 +10,7 @@ import { KIT, getModelPath } from '@voxgig/apidef'
 
 import { exampleValue, goObject } from './utility_go'
 
-import { LANG } from './Language_go'
+import { LANG, goModule } from './Language_go'
 
 
 // The names the file examples declare or call, which the entity's variable must not take.
@@ -71,13 +71,18 @@ function fileLang(model: any, ent: any, target: any): FileLang {
   const buffer = optionPath(model, 'limit.buffer')
   const within = null == buffer ? '' : ', within `' + buffer + '`'
   const instance = eVar + ' := client.' + ent.Name + '(nil).(*entity.' + cls + ')\n'
+  const gomodule = goModule(model, target.name)
+  // An example's own standard packages, then the SDK's: go refuses one it does not use.
+  const imports = (...std: string[]) => 'import (\n' +
+    [...std.map((name) => JSON.stringify(name)), ...(feature ? [`sdk "${gomodule}"`] : []),
+      `"${gomodule}/entity"`].map((spec) => '    ' + spec + '\n').join('') + ')\n\n'
   const digest = plugins.includes('digest')
   const base = Name + 'EntityBase'
 
   const reader = slots.find((s: any) => null != s.read)
   const writer = slots.find((s: any) => null != s.write)
 
-  const read = null == reader ? undefined : opened + instance +
+  const read = null == reader ? undefined : imports('context', 'fmt') + opened + instance +
     eVar + '.Match(' + mapLiteral(fileIdentity(ent, String(reader.read), 'read')) + ')\n\n' +
     (feature ?
       'handle := ' + handle(reader.name) + '\n' +
@@ -90,7 +95,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
       'fmt.Println(len(content))')
 
   const writeType = null == writer ? undefined : slotMedia(ent, writer).write
-  const write = null == writer ? undefined : opened + instance +
+  const write = null == writer ? undefined : imports('context') + opened + instance +
     eVar + '.Data(' + mapLiteral(fileIdentity(ent, String(writer.write), 'write')) + ')\n\n' +
     'source := client.Binary.Bytes([]byte{1, 2, 3, 4}, ' +
     (null == writeType ? 'nil' : 'map[string]any{"type": ' + litString(LANG, writeType) + '}') + ')\n' +
@@ -100,7 +105,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     '}'
 
   const file = litString(LANG, ent.name + '.bin')
-  const resume = null == reader ? undefined : opened + instance +
+  const resume = null == reader ? undefined : imports('context', 'errors') + opened + instance +
     eVar + '.Match(' + mapLiteral(fileIdentity(ent, String(reader.read), 'read')) + ')\n\n' +
     'handle := ' + handle(reader.name) + '\n' +
     'if _, err := handle.Save(context.Background(), ' + file +
@@ -135,7 +140,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     },
     resume,
     session: sessionMethods(cls),
-    sessionExample: sessionExample(model, ent, eVar, cls, opened),
+    sessionExample: sessionExample(model, ent, eVar, cls, imports('context') + opened),
     methods: {
       bytes: {
         name: '`Bytes()`',

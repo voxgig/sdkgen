@@ -8,6 +8,7 @@ exports.requestExampleItems = requestExampleItems;
 exports.sendsId = sendsId;
 exports.matchExampleItems = matchExampleItems;
 exports.matchArg = matchArg;
+exports.heldMatch = heldMatch;
 exports.listMatchArg = listMatchArg;
 exports.seededList = seededList;
 exports.dataArg = dataArg;
@@ -82,13 +83,25 @@ function matchExampleItems(ent, op, idF) {
         .map((it) => required[it.name] || it), needed.filter(carried));
 }
 function matchArg(language, ent, op, idF, idLit) {
-    const ex = language.example ?? {};
     const items = requiredItems(ent, op);
-    if (0 === items.length)
-        return ex.noMatch ?? '';
-    const pairs = items.map((it) => litPair(language, it.name, it.name === idF ? idLit : litFor(language, it.type)));
-    const [open, close] = ex.match ?? ['{ ', ' }'];
-    return open + pairs.join(', ') + close;
+    return 0 === items.length ? language.example?.noMatch ?? '' :
+        matchLiteral(language, items.map((it) => [it.name, it.name === idF ? idLit : litFor(language, it.type)]));
+}
+function matchLiteral(language, pairs) {
+    const [open, close] = language.example?.match ?? ['{ ', ' }'];
+    return open + pairs.map(([name, value]) => litPair(language, name, value)).join(', ') + close;
+}
+// What an entity's match holds after the call matchArg writes, null where that is nothing: a
+// query parameter by the name it is sent under, and no null, header or cookie.
+function heldMatch(language, ent, op, idF, idLit) {
+    const { params = [], query = [] } = (0, opShape_1.activeArgs)((0, opShape_1.exampleReach)(ent, op).pt?.g);
+    const inPath = params.map((p) => p.n);
+    const wire = new Map(query.filter((q) => !inPath.includes(q.n))
+        .map((q) => [q.n, q.or || q.n]));
+    const pairs = requiredItems(ent, op)
+        .filter((it) => null == it.in && 'NULL' !== (0, canonType_1.canonScalarKey)(it.type))
+        .map((it) => [wire.get(it.name) ?? it.name, it.name === idF ? idLit : litFor(language, it.type)]);
+    return 0 === pairs.length ? null : matchLiteral(language, pairs);
 }
 // A list's required route and query parameters.
 function listMatchArg(language, ent) {

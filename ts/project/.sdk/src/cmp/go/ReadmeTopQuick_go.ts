@@ -25,8 +25,18 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
   const showSecret = showKey && fact(model.main[KIT], 'auth').secret
   const ctor = quickClient(model, showKey, showSecret, '')
 
+  const primary = entityPrimaryOp(exampleEntity)
+  // Only what the block uses, since go refuses any other.
+  const imports = [
+    ...(null == primary ? [] : ['"fmt"']),
+    ...(ctor.includes('os.Getenv(') ? ['"os"'] : []),
+    `sdk "${gomodule}"`,
+  ]
+
   Content(`\`\`\`go
-import sdk "${gomodule}"
+import (
+${imports.map((spec: string) => '    ' + spec).join('\n')}
+)
 
 client, err := ${ctor}
 if err != nil {
@@ -39,7 +49,6 @@ if err != nil {
     const eName = nom(exampleEntity, 'Name')
     const eVar = goVarName(exampleEntity.name)
     const opnames = entityOps(exampleEntity)
-    const primary = entityPrimaryOp(exampleEntity)
 
     if (opnames.includes('list')) {
       Content(`// List all ${entityItemsPhrase(eName)} (one entity per record; err is non-nil on failure)

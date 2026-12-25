@@ -31,8 +31,10 @@ exports.modelRawBody = modelRawBody;
 exports.entityPath = entityPath;
 exports.directRoute = directRoute;
 exports.opRequestShape = opRequestShape;
+exports.opTakes = opTakes;
 exports.opTypeShape = opTypeShape;
 exports.pointRequestShape = pointRequestShape;
+exports.exampleReach = exampleReach;
 exports.exampleRequired = exampleRequired;
 exports.entityIdField = entityIdField;
 exports.entityDataIdField = entityDataIdField;
@@ -669,6 +671,15 @@ function rawItems(ent, opname) {
     const rb = 'Data' === OP_SUFFIX[opname] ? (0, media_1.opRawBody)(ent?.op?.[opname]) : undefined;
     return null == rb ? [] :
         [{ name: media_1.RAW_BODY, type: true === rb.binary ? BINARY : STRING, optional: true }];
+}
+// The names a call of the operation sends, less those the model only assumes.
+function opTakes(ent, opname) {
+    const op = ent?.op?.[opname];
+    const body = 'Data' === OP_SUFFIX[opname] ?
+        bodyItems(op, opname, ent.fields ? (0, jostraca_1.each)(ent.fields) : [], true)
+            .filter((it) => !it.assumed) : matchBodyItems(ent, opname);
+    return [...opTypeParams(op).map(paramItem), ...body, ...carriedItems(selectablePoints(op))]
+        .map((it) => it.name);
 }
 // The type of an operation's request: opRequestShape's members in its order,
 // each as every route decides it, then what else a route takes, so an added

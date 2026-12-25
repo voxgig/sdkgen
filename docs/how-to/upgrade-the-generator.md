@@ -5956,6 +5956,28 @@ which quotes the block. Seed the record there, as the generated examples do.
 A block that uses the `client` a page made before it still runs against a
 seeded client, where a `404` passes.
 
+### Read the corrected documents
+
+These parts of a generated SDK's documents did not say what its code does. The
+code is the same, and the documents now agree with it:
+
+- **`REFERENCE.md`, "Field Usage by Operation"** marks each operation whose
+  call takes the field. It used to mark only an operation that gives the field a
+  type or a need of its own, so a field that every create requires showed `-`.
+- **`REFERENCE.md`, "Features"** switches on the features that start off, and
+  no other. Where every feature starts on, it has no such example.
+- **`REFERENCE.md` of `go`, `java`, `js`, `kotlin` and `ts`** shows the imports
+  that its examples use, and so does the root README's quick start in `go` and
+  `java`.
+- **The README of `ts` and `js`, "Entity instances are stateful"**, shows a
+  match that holds the id of the entity's parent too.
+- **`REFERENCE.md` of `ts`, an example that writes a file,** names the record
+  with `match()` where the record has no field for a parameter of the route.
+  With `data()`, as it was, the example did not compile.
+- **The README of `go-cli` and `go-mcp`** says of each credential variable what
+  the API's scheme does with it. Where the scheme signs a request, the secret is
+  the signing key and is never sent.
+
 ### Name a type of the `js` SDK by its import
 
 The JSDoc types of the `js` SDK, in `src/DemoTypes.js`, belong to a module now.
