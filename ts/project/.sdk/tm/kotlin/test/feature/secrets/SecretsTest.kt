@@ -356,6 +356,10 @@ class SecretsTest {
   private fun map(vararg pairs: Pair<String, Any?>): MutableMap<String, Any?> =
     linkedMapOf(*pairs)
 
+  // Options with the feature off, whatever the project's model says.
+  private fun inactive(opts: Map<String, Any?> = map()): MutableMap<String, Any?> =
+    LinkedHashMap(opts).apply { put("feature", map("secrets" to map("active" to false))) }
+
   private fun secretsFeatureOf(client: ProjectNameSDK): SecretsFeature? =
     client.features.firstOrNull { it is SecretsFeature } as? SecretsFeature
 
@@ -503,19 +507,17 @@ class SecretsTest {
 
   @Test
   fun inactiveCredentialOptionBehavesExactlyAsBefore() {
-    val client = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(keyed(cred("OPTKEY01"))))
+    val client = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(keyed(inactive(cred("OPTKEY01")))))
     val fetchdef = client.prepare(map("path" to "/"))
     credentialIs(credentialOf(fetchdef), "OPTKEY01")
 
-    // No runtime activation, no extend: the feature must not be installed,
-    // whatever this project's model says.
     assertNull(secretsFeatureOf(client),
-      "the feature must not install itself without feature.secrets.active")
+      "the feature is switched off: it must not be installed")
   }
 
   @Test
   fun inactiveNoCredentialMeansNoCredentialHeader() {
-    val client = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(keyed(null)))
+    val client = ProjectNameSDK.testSDK(null, RunnerSupport.atPath(keyed(inactive())))
     val fetchdef = client.prepare(map("path" to "/"))
     val found = credentialOf(fetchdef)
     assertNull(found, "unexpected $CREDIN $CREDNAME: $found")

@@ -1018,6 +1018,8 @@ describe('dotnet test failure reports', () => {
 const SECRETS_MODEL = 'main: kit: feature: secrets: { active: true plugin: vault: active: true }\n' +
   'main: kit: config: auth: active: true'
 
+const SECRETS_STARTED = 'main: kit: feature: secrets: config: options: active: true'
+
 
 // Vendored zig that zig fmt would change, by its path in a generated SDK. Each
 // is fixed upstream and arrives with the next checkpoint.
@@ -5813,8 +5815,17 @@ function replaced(target: string, out: string, place: string) {
 
 
 const SECRETS_PLACE_MODELS = [
-  { place: 'query', extra: "main: kit: config: auth: { active: true, prefix: '', in: 'query', name: 'token' }" },
-  { place: 'cookie', extra: "main: kit: config: auth: { active: true, prefix: '', in: 'cookie', name: 'session' }" },
+  {
+    place: 'query',
+    where: 'with the credential in the query',
+    extra: "main: kit: config: auth: { active: true, prefix: '', in: 'query', name: 'token' }",
+  },
+  {
+    place: 'cookie',
+    where: 'with the credential in the cookie',
+    extra: "main: kit: config: auth: { active: true, prefix: '', in: 'cookie', name: 'session' }",
+  },
+  { place: 'header', where: 'where the project starts the feature', extra: SECRETS_STARTED },
 ]
 
 describe('a secrets suite re-places a bought token where the scheme carries the credential', () => {
@@ -5830,8 +5841,8 @@ describe('a secrets suite re-places a bought token where the scheme carries the 
   })
 
   for (const lane of SECRETS_SUITE_LANES) {
-    for (const { place, extra } of SECRETS_PLACE_MODELS) {
-      test(lane.target + ': the secrets suite passes with the credential in the ' + place,
+    for (const { place, where, extra } of SECRETS_PLACE_MODELS) {
+      test(lane.target + ': the secrets suite passes ' + where,
         async (t) => {
           const sdkroot = Path.join(tmp, lane.target + '-' + place)
           await generateTo(lane.target, sdkroot, SECRETS_MODEL + '\n' + extra,
@@ -5839,7 +5850,7 @@ describe('a secrets suite re-places a bought token where the scheme carries the 
           ok(Fs.existsSync(Path.join(sdkroot, lane.suite)),
             lane.target + ': the gated secrets suite was not generated')
 
-          const out = secretsSuiteOut(t, lane, sdkroot, 'with the credential in the ' + place)
+          const out = secretsSuiteOut(t, lane, sdkroot, where)
           if (undefined === out) return
           replaced(lane.target, out, place)
           removeTree(sdkroot)
@@ -11529,8 +11540,7 @@ main: kit: config: auth: active: true
     server: 'the secrets feature started by the project',
     extra: `
 main: kit: config: auth: { active: true, prefix: '', in: 'header', name: 'X-Api-Key' }
-main: kit: feature: secrets: config: options: active: true
-`,
+` + SECRETS_STARTED,
     features: [...CLEAN_FEATURES, 'secrets'],
     dir: '-secrets',
     records: 3,

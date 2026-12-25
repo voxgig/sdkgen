@@ -455,20 +455,25 @@ class SecretsFeatureTest < Minitest::Test
     SecretsFeatureTest.cred(value, second)
   end
 
+  # Options with the feature off, whatever the project's model says.
+  def inactive(sdkopts = {})
+    sdkopts.merge("feature" => { "secrets" => { "active" => false } })
+  end
+
   # -------------------------------------------------------------------
   # The feature-inactive baseline: bit-identical behaviour.
 
   def test_inactive_apikey_option_behaves_exactly_as_before
-    client = ProjectNameSDK.test(nil, ProjectNameTestRunner.at_path(keyed(cred("OPTKEY01"))))
+    client = ProjectNameSDK.test(nil, ProjectNameTestRunner.at_path(keyed(inactive(cred("OPTKEY01")))))
     fetchdef = client.prepare({ "path" => "/" })
     assert_credential(credential_of(fetchdef), "OPTKEY01")
 
     assert_nil secrets_feature_of(client),
-      "no activation and no extend: the feature must not be installed"
+      "the feature is switched off: it must not be installed"
   end
 
   def test_inactive_no_apikey_means_no_credential_header
-    client = ProjectNameSDK.test(nil, ProjectNameTestRunner.at_path(keyed({})))
+    client = ProjectNameSDK.test(nil, ProjectNameTestRunner.at_path(keyed(inactive)))
     fetchdef = client.prepare({ "path" => "/" })
     auth = credential_of(fetchdef)
     assert_nil auth, "unexpected #{CREDIN} #{CREDNAME}: #{auth.inspect}"

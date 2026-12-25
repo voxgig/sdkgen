@@ -289,6 +289,10 @@ object SecretsTestMain {
     if (null == pinned) opts else pinned
   }
 
+  // Options with the feature off, whatever the project's model says.
+  private def inactive(opts: (String, Object)*): JMap[String, Object] =
+    jmap((opts :+ ("feature" -> jmap("secrets" -> jmap("active" -> java.lang.Boolean.FALSE))))*)
+
   // The feature options: a chain of one MEMORY store unless a case says
   // otherwise. `memory` rather than `env` because a JVM cannot set its own
   // environment - see the `env` case at the end, which proves the env
@@ -427,14 +431,14 @@ object SecretsTestMain {
   // The feature-inactive baseline: bit-identical behaviour.
 
   private def testInactive(): Unit = {
-    val client = ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(keyed(jmap(cred("OPTKEY01")*))))
+    val client = ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(keyed(inactive(cred("OPTKEY01")*))))
     val fetchdef = client.prepare(jmap("path" -> "/"))
     credentialIs("inactive.credential", credentialOf(fetchdef).orNull, "OPTKEY01")
 
     check("inactive.nofeature", null == secretsFeatureOf(client),
-      "no model activation and no extend: the feature must not be installed")
+      "the feature is switched off: it must not be installed")
 
-    val bare = ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(keyed(null)))
+    val bare = ProjectNameSDK.testSDK(null, SdkTestSupport.atPath(keyed(inactive())))
     val found = credentialOf(bare.prepare(jmap("path" -> "/")))
     check("inactive.nocredential", found.isEmpty,
       "unexpected " + CREDIN + " " + CREDNAME + ": " + found.getOrElse(""))

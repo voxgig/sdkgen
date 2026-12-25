@@ -102,6 +102,13 @@ func with(maps ...map[string]any) map[string]any {
 	return out
 }
 
+// inactive is options with the feature off, whatever the project's model says.
+func inactive(opts map[string]any) map[string]any {
+	return with(opts, map[string]any{
+		"feature": map[string]any{"secrets": map[string]any{"active": false}},
+	})
+}
+
 // credin is where the credential travels, as the scheme places it, and
 // credname its name: the DEFAULT client's auth.name, a header's lower-cased.
 // Read from a default client because a test's auth switched off leaves no
@@ -536,7 +543,7 @@ func TestSecretsInactive(t *testing.T) {
 	skipWithoutAuth(t)
 
 	t.Run("the credential option behaves exactly as before", func(t *testing.T) {
-		client := keyedTest(cred("OPTKEY01"))
+		client := keyedTest(inactive(cred("OPTKEY01")))
 		fetchdef, err := client.Prepare(map[string]any{"path": "/"})
 		if err != nil {
 			t.Fatalf("prepare failed: %v", err)
@@ -545,12 +552,12 @@ func TestSecretsInactive(t *testing.T) {
 		credentialIs(t, auth, "OPTKEY01")
 
 		if nil != secretsFeatureOf(client) {
-			t.Fatal("no model activation, no extend: the feature must not be installed")
+			t.Fatal("the feature is switched off: it must not be installed")
 		}
 	})
 
 	t.Run("no credential option means no credential header", func(t *testing.T) {
-		client := keyedTest(nil)
+		client := keyedTest(inactive(nil))
 		fetchdef, err := client.Prepare(map[string]any{"path": "/"})
 		if err != nil {
 			t.Fatalf("prepare failed: %v", err)

@@ -394,6 +394,11 @@ fn secrets_client(w: *Wire, sdkopts: Value, feature_opts: Value) *sdk.SDK {
     return live_client(w, opts);
 }
 
+// The feature switched off, whatever the project's model says.
+fn off() Value {
+    return h.jo(&.{.{ "active", h.vbool(false) }});
+}
+
 fn secrets_of(client: *sdk.SDK) ?*sdk.SecretsFeature {
     for (client.features.items) |f| {
         if (std.mem.eql(u8, f.name(), "secrets")) return @ptrCast(@alignCast(f.ptr));
@@ -513,9 +518,9 @@ fn direct_probe(client: *sdk.SDK) Value {
 test "secrets inactive: the credential option behaves exactly as before" {
     if (!present() or !placesCredential()) return error.SkipZigTest;
     const w = Wire.new();
-    const client = live_client(w, with_cred(h.omap(), "OPTKEY01", "PASS01"));
-    // No feature options, no install: `extend` hands the feature in, but an
-    // inactive feature installs nothing on the transport.
+    // `extend` hands the feature in, but an inactive feature installs nothing
+    // on the transport.
+    const client = secrets_client(w, with_cred(h.omap(), "OPTKEY01", "PASS01"), off());
     const res = direct_probe(client);
     try testing.expect(h.get_bool(res, "ok") orelse false);
     try testing.expect(w.api().len == 1);
@@ -526,7 +531,8 @@ test "secrets inactive: the credential option behaves exactly as before" {
 // which a project requiring its credential exempts.
 test "secrets inactive: no credential option means no credential" {
     if (!present() or !placesCredential()) return error.SkipZigTest;
-    const client = sdk.test_sdk(vnull(), keyed_or(h.omap()));
+    const opts = h.jo(&.{.{ "feature", h.jo(&.{.{ "secrets", off() }}) }});
+    const client = sdk.test_sdk(vnull(), keyed_or(opts));
     const fetchdef = try client.prepare(h.jo(&.{.{ "path", h.vstr("/") }}));
     try testing.expect(placed(h.get_str(fetchdef, "url") orelse "", h.getp(fetchdef, "headers")) == null);
 }

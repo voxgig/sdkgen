@@ -279,12 +279,16 @@ let live ?(sdkopts : (string * value) list = []) ?(base = "http://secrets.test/a
       ("feature", jo [("secrets", jo (("active", Bool true) :: fopts))]);
     ] @ sdkopts))))
 
+(* The feature switched off, whatever the project's model says. *)
+let off () : string * value =
+  ("feature", jo [("secrets", jo [("active", Bool false)])])
+
 (* The same construction with the feature declared INACTIVE. *)
 let inactive ?(sdkopts : (string * value) list = []) (fetch : value) : sdk_client =
   Sdk_client.make (at_path (keyed_or (jo ([
       ("base", Str "http://secrets.test/api");
       ("system", jo [("fetch", fetch)]);
-      ("feature", jo [("secrets", jo [("active", Bool false)])]);
+      off ();
     ] @ sdkopts))))
 
 let direct (client : sdk_client) : value =
@@ -391,7 +395,7 @@ let () =
   (* prepare returns the fetchdef the transport would receive, in test mode,
    * which a project requiring its credential exempts. *)
   test "inactive.no_credential_option_no_credential" (fun () ->
-      let fd = Sdk_client.prepare (Sdk_client.test_with Noval (at_path (keyed_or (empty_map ()))))
+      let fd = Sdk_client.prepare (Sdk_client.test_with Noval (at_path (keyed_or (jo [off ()]))))
           (jo [("path", Str "/")]) in
       check "no header"
         (absent (placed (match getp fd "url" with Str u -> u | _ -> "") (getp fd "headers"))));

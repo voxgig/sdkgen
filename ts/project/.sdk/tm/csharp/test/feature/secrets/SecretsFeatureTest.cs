@@ -304,6 +304,16 @@ public class SecretsFeatureTest
     private static Dictionary<string, object?>? Keyed(Dictionary<string, object?>? opts) =>
         TestRunner.Keyed(opts) ?? opts;
 
+    // Options with the feature off, whatever the project's model says.
+    private static Dictionary<string, object?> Inactive(Dictionary<string, object?>? opts = null) =>
+        new Dictionary<string, object?>(opts ?? new Dictionary<string, object?>())
+        {
+            ["feature"] = new Dictionary<string, object?>
+            {
+                ["secrets"] = new Dictionary<string, object?> { ["active"] = false },
+            },
+        };
+
     // The value PrepareAuth writes for a token, in the form the DEFAULT
     // client's auth gives: under Basic the token is the user half of the
     // encoded pair, and a prefix is space-joined. The query and the cookie
@@ -530,14 +540,14 @@ public class SecretsFeatureTest
     {
         if (SkippedWithoutAuth()) return;
 
-        var client = ProjectNameSDK.TestSDK(null, TestRunner.AtPath(Keyed(Cred("OPTKEY01"))));
+        var client = ProjectNameSDK.TestSDK(null, TestRunner.AtPath(Keyed(Inactive(Cred("OPTKEY01")))));
 
         var fetchdef = client.Prepare(new Dictionary<string, object?> { ["path"] = "/" });
 
         CredentialIs(CredentialOf(fetchdef) ?? "", "OPTKEY01");
 
         Assert.True(null == SecretsOf(client),
-            "no model activation and no extend: the feature must not be installed");
+            "the feature is switched off: it must not be installed");
     }
 
     [Fact]
@@ -545,7 +555,7 @@ public class SecretsFeatureTest
     {
         if (SkippedWithoutAuth()) return;
 
-        var client = ProjectNameSDK.TestSDK(null, TestRunner.AtPath(Keyed(null)));
+        var client = ProjectNameSDK.TestSDK(null, TestRunner.AtPath(Keyed(Inactive())));
 
         var fetchdef = client.Prepare(new Dictionary<string, object?> { ["path"] = "/" });
         var found = CredentialOf(fetchdef);

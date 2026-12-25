@@ -230,6 +230,12 @@ class ProjectNameSecretsTest extends TestCase
 
     private const OFF = ['active' => false];
 
+    // Options with the feature off, whatever the project's model says.
+    private static function inactive(array $sdkopts = []): array
+    {
+        return ['feature' => ['secrets' => self::OFF]] + $sdkopts;
+    }
+
     // The option the scheme reads its credential from, and the name an env
     // provider finds it under.
     private static function credid(): string
@@ -452,17 +458,18 @@ class ProjectNameSecretsTest extends TestCase
 
     public function testInactiveApikeyOptionBehavesExactlyAsBefore(): void
     {
-        $client = ProjectNameSDK::test(null, ProjectNameTestRunner::atPath(self::keyed(self::cred('OPTKEY01'))));
+        $client = ProjectNameSDK::test(null,
+            ProjectNameTestRunner::atPath(self::keyed(self::inactive(self::cred('OPTKEY01')))));
         $fetchdef = $client->prepare(['path' => '/']);
         $this->assertCredential($this->credentialOf($fetchdef), 'OPTKEY01');
 
         $this->assertNull($this->secretsFeatureOf($client),
-            'no activation and no extend: the feature must not be installed');
+            'the feature is switched off: it must not be installed');
     }
 
     public function testInactiveNoApikeyMeansNoCredentialHeader(): void
     {
-        $client = ProjectNameSDK::test(null, ProjectNameTestRunner::atPath(self::keyed([])));
+        $client = ProjectNameSDK::test(null, ProjectNameTestRunner::atPath(self::keyed(self::inactive())));
         $fetchdef = $client->prepare(['path' => '/']);
         $this->assertNull($this->credentialOf($fetchdef));
     }

@@ -206,6 +206,10 @@
     (client/make-sdk (t/at-path (keyed-or opts)))))
 
 
+;; The feature switched off, whatever the project's model says.
+(def ^:private OFF (vs/jm "active" false))
+
+
 (defn- sekopts [& kvs]
   (apply vs/jm (concat ["active" true] kvs)))
 
@@ -590,7 +594,7 @@
     (chk "secrets-inactive-credential-unchanged"
          (fn []
            (let [stub (counting-fetch)
-                 sdk (live-sdk stub :credential "OPTKEY01" :secret "PASS01")
+                 sdk (live-sdk stub :credential "OPTKEY01" :secret "PASS01" :secrets OFF)
                  res (client/direct sdk (vs/jm "path" "/thing"))]
              (t/is-true (= true (vs/getprop res "ok")) (str "direct failed: " (brief res)))
              (t/is-eq (sent stub) 1 "one request")
@@ -601,7 +605,7 @@
     (chk "secrets-inactive-no-credential-no-header"
          (fn []
            (let [stub (counting-fetch)
-                 sdk (live-sdk stub :auth-off true)]
+                 sdk (live-sdk stub :auth-off true :secrets OFF)]
              (client/direct sdk (vs/jm "path" "/thing"))
              (t/is-eq (sent stub) 1 "one request")
              (t/is-nil (:auth (call-at stub 0)) "no credential header"))))

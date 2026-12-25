@@ -252,6 +252,9 @@ defmodule ProjectName.SecretsTest do
 
   defp allowed, do: S.jt(["direct", "graphql", "list", "load"])
 
+  # The feature switched off, whatever the project's model says.
+  defp inactive, do: S.jm(["secrets", S.jm(["active", false])])
+
   # Options at this SDK's model paths, pinned to a scheme placing a key.
   defp keyed(opts), do: ProjectName.Omni.at_path(ProjectName.Omni.keyed(opts) || opts)
 
@@ -396,7 +399,7 @@ defmodule ProjectName.SecretsTest do
 
     test "inactive: the credential option behaves exactly as before" do
       r = recorder()
-      client = sdk(r, cred("OPTKEY01", "PASS01"))
+      client = sdk(r, cred("OPTKEY01", "PASS01") ++ [{"feature", inactive()}])
 
       assert S.getprop(ProjectName.direct(client, S.jm(["path", "/thing"])), "ok") == true
       assert length(api(r)) == 1
@@ -410,7 +413,8 @@ defmodule ProjectName.SecretsTest do
     # prepare/2 returns the fetchdef the transport would receive, in test
     # mode, which a project requiring its credential exempts.
     test "inactive: no credential option means no credential header" do
-      fetchdef = ProjectName.prepare(ProjectName.test(nil, keyed(S.jm([]))), S.jm(["path", "/"]))
+      client = ProjectName.test(nil, keyed(S.jm(["feature", inactive()])))
+      fetchdef = ProjectName.prepare(client, S.jm(["path", "/"]))
       assert placed(S.getprop(fetchdef, "url"), S.getprop(fetchdef, "headers")) == nil
     end
 

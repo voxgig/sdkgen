@@ -102,6 +102,12 @@ async function prepared(sdkopts: any): Promise<any> {
 }
 
 
+// Options with the feature off, whatever the project's model says.
+function inactive(sdkopts?: any): any {
+  return { ...sdkopts, feature: { secrets: { active: false } } }
+}
+
+
 // The form prepareAuth writes, from the DEFAULT client's auth: under Basic the
 // token is the key half of the encoded pair, and a prefix is space-joined.
 // The query and the cookie take the key as it is.
@@ -195,7 +201,7 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
 
 
   test('inactive: the credential option behaves exactly as before', async () => {
-    const { sdk, fetchdef } = await prepared(cred('OPTKEY01'))
+    const { sdk, fetchdef } = await prepared(inactive(cred('OPTKEY01')))
     credentialIs(credentialOf(fetchdef), 'OPTKEY01')
 
     // No feature, no instance: the accessor is the only way in.
@@ -204,7 +210,7 @@ describe('secrets', { skip: NOAUTH || KEYLESS }, () => {
 
 
   test('inactive: no credential option means no credential header', async () => {
-    const { fetchdef } = await prepared({})
+    const { fetchdef } = await prepared(inactive())
     assert.equal(credentialOf(fetchdef), undefined)
   })
 

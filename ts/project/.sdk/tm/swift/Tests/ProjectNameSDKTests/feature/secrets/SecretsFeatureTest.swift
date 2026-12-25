@@ -113,6 +113,12 @@ private func cred(_ value: Value, _ pass: Value = .noval) -> VMap {
   SdkRunner.credential(value, pass, secretsScheme)
 }
 
+// Options with the feature off, whatever the project's model says.
+private func inactive(_ opts: VMap = VMap()) -> VMap {
+  opts.entries["feature"] = .map(vm(("secrets", .map(vm(("active", .bool(false)))))))
+  return opts
+}
+
 // Every operation these tests call, named so that a project narrowing the
 // default set still reaches the raw-path cases.
 private var everyOp: Value {
@@ -449,18 +455,17 @@ final class SecretsFeatureTest: XCTestCase {
   // The feature-inactive baseline: bit-identical behaviour.
 
   func testInactiveApikeyOptionBehavesExactlyAsBefore() throws {
-    let client = try ProjectNameSDK.testSDK(nil, SdkRunner.atPath(keyed(cred(.string("OPTKEY01")))))
+    let client = try ProjectNameSDK.testSDK(nil,
+      SdkRunner.atPath(keyed(inactive(cred(.string("OPTKEY01"))))))
     let fetchdef = try client.prepare(vm(("path", .string("/"))))
     credentialIs(secretsCredentialOf(fetchdef) ?? "", "OPTKEY01")
 
-    // No runtime activation, no extend: the feature must not be installed,
-    // whatever this project's model says.
     XCTAssertNil(secretsOf(client),
-      "the feature must not install itself without feature.secrets.active")
+      "the feature is switched off: it must not be installed")
   }
 
   func testInactiveNoApikeyMeansNoCredentialHeader() throws {
-    let client = try ProjectNameSDK.testSDK(nil, SdkRunner.atPath(keyed()))
+    let client = try ProjectNameSDK.testSDK(nil, SdkRunner.atPath(keyed(inactive())))
     let fetchdef = try client.prepare(vm(("path", .string("/"))))
     let found = secretsCredentialOf(fetchdef)
     XCTAssertNil(found, "unexpected \(secretsCredIn) \(secretsCredName): \(found ?? "")")

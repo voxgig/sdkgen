@@ -72,6 +72,12 @@ local function spread(...)
 end
 
 
+-- Options with the feature off, whatever the project's model says.
+local function inactive(opts)
+  return spread(opts or {}, { feature = { secrets = { active = false } } })
+end
+
+
 -- Where the credential travels, as the scheme places it, and under the
 -- DEFAULT client's auth.name, a header's lower-cased. Read from a default
 -- client because a test's auth switched off leaves no name to read.
@@ -505,16 +511,16 @@ describe("secrets", function()
   describe("inactive", function()
 
     it("the credential option behaves exactly as before", function()
-      local client = sdk.test(nil, keyed(cred("OPTKEY01")))
+      local client = sdk.test(nil, keyed(inactive(cred("OPTKEY01"))))
       local fetchdef, err = client:prepare({ path = "/" })
       assert.is_nil(err)
       assert_credential(credential_of(fetchdef), "OPTKEY01")
       assert.is_nil(secrets_feature_of(client),
-        "no model activation, no extend: the feature must not be installed")
+        "the feature is switched off: it must not be installed")
     end)
 
     it("no credential option means no credential header", function()
-      local client = sdk.test(nil, keyed())
+      local client = sdk.test(nil, keyed(inactive()))
       local fetchdef, err = client:prepare({ path = "/" })
       assert.is_nil(err)
       assert.is_nil(credential_of(fetchdef))

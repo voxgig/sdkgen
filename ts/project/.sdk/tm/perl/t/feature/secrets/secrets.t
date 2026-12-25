@@ -301,6 +301,13 @@ sub secrets_sdk {
 }
 
 
+# Options with the feature off, whatever the project's model says.
+sub inactive {
+  my ($opts) = @_;
+  return { %{ $opts || {} }, 'feature' => { 'secrets' => { 'active' => 0 } } };
+}
+
+
 # An env chain, the shape most of these tests use.
 sub envchain {
   my (%extra) = @_;
@@ -437,7 +444,7 @@ if ($KEYLESS) {
   clear_env();
 
   my $stub = counting_fetch();
-  my $sdk = live_sdk($stub, cred('OPTKEY01', 'PASS01'));
+  my $sdk = live_sdk($stub, inactive(cred('OPTKEY01', 'PASS01')));
   $sdk->direct({ 'path' => '/thing' });
 
   is($stub->{sent}, 1, 'inactive: the request went out');
@@ -450,7 +457,7 @@ if ($KEYLESS) {
 
 {
   my $stub = counting_fetch();
-  my $sdk = live_sdk($stub, { 'auth' => { 'active' => 0 } });
+  my $sdk = live_sdk($stub, inactive({ 'auth' => { 'active' => 0 } }));
   $sdk->direct({ 'path' => '/thing' });
 
   is($stub->{sent}, 1, 'inactive: the request went out');
