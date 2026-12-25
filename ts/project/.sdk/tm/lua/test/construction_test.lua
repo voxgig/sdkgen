@@ -1050,6 +1050,103 @@ describe("construction", function()
   end)
 
 
+  -- What one request of a client of these options carried.
+  local function sent_with(options)
+    local seen = {}
+    local fetcher = function(_ctx, fullurl, fetchdef)
+      local headers = {}
+      for k, v in pairs((fetchdef or {}).headers or {}) do
+        headers[string.lower(tostring(k))] = tostring(v)
+      end
+      seen[#seen + 1] = { url = tostring(fullurl), headers = headers }
+      return { status = 200, statusText = "OK", headers = {},
+        json = function() return {} end, body = "{}" }, nil
+    end
+    local client = sdk.new(runner.at_path(with(options, { base = KEYLESS_BASE, utility = { fetcher = fetcher } })))
+    local res = client:direct({ path = "/probe", method = "GET" })
+    assert.is_true(type(res) == "table" and res.ok == true,
+      "the request failed: " .. (type(res) == "table" and message(res.err) or tostring(res)))
+    return seen[1] or { url = "", headers = {} }
+  end
+
+  -- What one request carries under a scheme, where that scheme places it.
+  local function carried(wire, scheme)
+    local auth = type(scheme.auth) == "table" and scheme.auth or {}
+    local where = auth["in"] or "header"
+    local name = tostring(auth.name or "Authorization")
+    local function decoded(text)
+      return (string.gsub(text, "%%(%x%x)", function(hex) return string.char(tonumber(hex, 16)) end))
+    end
+    local found = {}
+    if where == "query" then
+      for pair in string.gmatch(string.match(wire.url, "%?(.*)$") or "", "[^&]+") do
+        local key, val = string.match(pair, "^([^=]*)=?(.*)$")
+        if name == decoded(key) then found[#found + 1] = decoded(val) end
+      end
+    elseif where == "cookie" then
+      for piece in string.gmatch(wire.headers.cookie or "", "[^;]+") do
+        local key, val = string.match(string.match(piece, "^%s*(.-)%s*$"), "^([^=]*)=?(.*)$")
+        if name == key then found[#found + 1] = val end
+      end
+    elseif wire.headers[string.lower(name)] ~= nil then
+      found[#found + 1] = wire.headers[string.lower(name)]
+    end
+    if #found == 0 then return nil end
+    return table.concat(found, ", ")
+  end
+
+  local function formed(scheme, value)
+    local auth = type(scheme.auth) == "table" and scheme.auth or {}
+    local prefix = ""
+    if (auth["in"] or "header") == "header" and type(auth.prefix) == "string" then prefix = auth.prefix end
+    if prefix == "" then return value end
+    return prefix .. " " .. value
+  end
+
+  -- With no feature placing it, each scheme of a set of several sends its own
+  -- options where the API declares it, whether the set is named or chosen by
+  -- its values.
+  it("a set of several schemes places each credential where its scheme declares it", function()
+    local placing = { apikey = true, bearer = true, basic = true }
+    local several = {}
+    for _, set in ipairs(SETS) do
+      local schemes = schemes_of(set)
+      local each = #schemes > 1
+      for _, scheme in ipairs(schemes) do
+        if not placing[scheme.kind or ""] then each = false end
+      end
+      if each then several[#several + 1] = set end
+    end
+    if #several == 0 then
+      pending("sets: this SDK declares no set of several schemes that each place a credential")
+      return
+    end
+    local count = 0
+    for _, set in ipairs(several) do
+      local schemes = schemes_of(set)
+      local own = {}
+      local keys = {}
+      for i, scheme in ipairs(schemes) do
+        own[i] = { "ZZSET" .. i .. "A", "ZZSET" .. i .. "B" }
+        keys = with(keys, runner.credential(own[i][1], scheme.kind == "basic" and own[i][2] or nil, scheme))
+      end
+      local ways = { with(keys, { auth = { scheme = set.name } }) }
+      if set.name == chosen_set(keys) then ways[#ways + 1] = keys end
+      for _, options in ipairs(ways) do
+        local wire = sent_with(quietly(options))
+        for i, scheme in ipairs(schemes) do
+          local value = scheme.kind == "basic" and sha.base64(own[i][1] .. ":" .. own[i][2]) or own[i][1]
+          assert.are.equal(formed(scheme, value), carried(wire, scheme),
+            set.name .. ": " .. tostring(scheme.name) .. ": " .. vs.jsonify(wire))
+          count = count + 1
+        end
+      end
+    end
+    print("sets: placed " .. count .. " credential(s) of " .. #several ..
+      " set(s) of several schemes, each where its scheme declares it")
+  end)
+
+
   -- A set whose scheme needs a feature that is off, the signer or the secrets
   -- feature that buys a token the caller does not hold, constructs where the
   -- project does not require its credential, and a 401 to it names the feature.

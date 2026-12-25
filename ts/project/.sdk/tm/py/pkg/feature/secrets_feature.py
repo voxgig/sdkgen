@@ -8,7 +8,7 @@ import urllib.parse
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
-from projectname_sdk.feature.secrets.voxgig_sekreto import Sekreto, envkey
+from projectname_sdk.feature.secrets.voxgig_sekreto import Sekreto
 from projectname_sdk.utility.fetcher import _getonly_refusal, fetcher_util
 from projectname_sdk.utility.option import (
     OPTION, config_option, declared_set, feature_path, held_option, option, slot_id)
@@ -59,7 +59,7 @@ def _provider_entry(p):
 # credential given in code. This feature makes it ONE SOURCE among several
 # rather than the only one: when active, the apikey is resolved through a
 # sekreto chain in which the explicit option (when set) is the FIRST
-# provider - a `memory` store named 'options' - so an explicit value
+# provider - a provider named 'options' - so an explicit value
 # always wins, by sekreto's own first-hit rule rather than by special-case
 # logic. When the option is unset, the remaining providers (env, dotenv, a
 # vault) are asked in order, and moving a credential from code to a vault
@@ -227,7 +227,7 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
             if isinstance(value, str) and "" != value:
                 self._register(value)
                 if "" != name:
-                    given[envkey(name)] = value
+                    given[name] = value
 
         def value(id):
             return None if id is None else option(ctx, OPTION.get(id))
@@ -266,7 +266,7 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
                  value(slot["refresh"]) if slot.get("refresh") is not None else xopts.get("refresh"))
 
         if given:
-            providers.append({"kind": "memory", "name": "options", "values": given})
+            providers.append(_LiveProvider({"lookup": given.get, "describe": lambda: "options"}))
 
         for p in (fopts.get("providers") or []):
             providers.append(_provider_entry(p))
@@ -383,7 +383,7 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         if self._exchange is not None and _GRANT_CLIENT == self._exchange["grant"]:
             self._clientid = self._secret(self._clientnames[0])
             self._clientsecret = self._secret(self._clientnames[1])
-            return self._hold()
+            return self._hold() and hit
 
         if self._exchange is None:
             self._cred = None if self._tokenid is None else self._held.get(self._tokenid)
@@ -400,7 +400,7 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         # what gets to say whether it does.
         self._refresh = None if found is None else str(found)
 
-        return self._hold()
+        return self._hold() and hit
 
     def _secret(self, name):
         found = self._sekreto.try_(name)

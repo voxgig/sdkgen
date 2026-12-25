@@ -248,6 +248,7 @@ var (
 	homeOf         = testsupport.HomeOf
 	credential     = testsupport.Credential
 	place          = testsupport.Place
+	settingPath    = testsupport.SettingPath
 	walk           = testsupport.Walk
 	translated     = testsupport.Translated
 	renamedText    = testsupport.RenamedText

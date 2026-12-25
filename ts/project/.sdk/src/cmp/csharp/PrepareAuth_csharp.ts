@@ -271,7 +271,7 @@ ${header ? `
         {
             foreach (var at in AuthNames(ctx, scheme, lone && schemes.Contains(scheme)))
             {
-                if (!own.Contains(at.Name))
+                if (!("header" == at.Where && own.Contains(at.Name)))
                 {
                     AuthPlace(spec, at.Where, at.Name, null);
                 }

@@ -5,7 +5,7 @@
 --
 -- The contract under test: the credential OPTION keeps its exact old meaning
 -- and always wins, because the feature places it FIRST in the provider
--- chain (a `memory` store named `options`) - explicit-beats-lookup falls
+-- chain (a store named `options`) - explicit-beats-lookup falls
 -- out of sekreto's first-hit rule rather than from special-case logic.
 -- With the feature inactive nothing changes at all. With it active and the
 -- option unset, the chain (a memory store, a custom provider, a vault)
@@ -421,6 +421,39 @@ end
 local function token_path(exchange)
   if type(exchange) ~= "table" or type(exchange.url) ~= "string" then return "auth/token" end
   return string.match(exchange.url, "^%a[%w+.-]*://[^/?#]*/*([^?#]*)") or ""
+end
+
+-- The kinds of scheme that send a key as given, and those that buy a token.
+local RAWKINDS = { apikey = true, bearer = true }
+local BUYING = { client = true, refresh = true }
+
+-- A set of several schemes that each send a key as given.
+local function raw(set)
+  if #set.scheme < 2 then return false end
+  for _, scheme in ipairs(set.scheme) do
+    if not RAWKINDS[scheme.kind] then return false end
+  end
+  return true
+end
+
+local function distinct(set)
+  local envkey = require("feature.secrets.sekreto.name").envkey
+  local ids, keys, count = runner.set_ids(set), {}, 0
+  for _, id in ipairs(ids) do
+    if keys[envkey(id)] == nil then count = count + 1 end
+    keys[envkey(id)] = true
+  end
+  return count == #ids
+end
+
+-- A field of a form-encoded body.
+local function form_field(body, name)
+  local function decode(text) return unescape((string.gsub(text, "%+", " "))) end
+  for pair in string.gmatch(tostring(body or "") .. "&", "([^&]*)&") do
+    local key, val = string.match(pair, "^([^=]*)=?(.*)$")
+    if decode(key) == name then return decode(val) end
+  end
+  return nil
 end
 
 -- The first set of one scheme of this kind that passes the test.
@@ -942,6 +975,22 @@ describe("secrets", function()
       assert.are.equal(2, #w.api())
       assert.are.equal(1, asked, "the chain must be asked once while caching")
       assert_credential(w.api()[2].auth, "V1")
+    end)
+
+    it("a MISS is re-asked, so a late secret is picked up", function()
+      local value = nil
+      local w = make_wire()
+      local client = secrets_client(w, {
+        feature = chain({
+          custom_provider(function(name) return CREDID == name and value or nil end),
+        }),
+      })
+      client:direct({ path = "/a" })
+      assert.is_false(w.api()[1].has, "the first resolve missed, so no credential should go out")
+
+      value = "LATEKEY01"
+      client:direct({ path = "/b" })
+      assert_credential(w.api()[2].auth, "LATEKEY01")
     end)
 
     it("cache = false asks the chain once per request", function()
@@ -1608,7 +1657,10 @@ describe("secrets", function()
 
   describe("sets", function()
 
-    local seen = { records = 0, several = 0, basic = 0, signing = 0, first = 0, refresh = 0, credname = 0 }
+    local seen = {
+      records = 0, several = 0, basic = 0, signing = 0, first = 0, refresh = 0, credname = 0,
+      given = 0, scope = 0, again = 0,
+    }
 
     teardown(function()
       print("\nsecrets: sets asked the chain for " .. seen.records .. " record(s) of " .. seen.several ..
@@ -1616,17 +1668,17 @@ describe("secrets", function()
         " signing set(s), and spent the caller's token first in " .. seen.first .. " client set(s)")
       print("secrets: refresh sets asked the chain for the refresh token by its own id in " ..
         seen.refresh .. " set(s), and by the credential's name where that held none in " .. seen.credname)
+      print("secrets: " .. seen.given .. " value(s) given in code reached their own scheme, " ..
+        seen.scope .. " token request(s) carried their scheme's scope, and " .. seen.again ..
+        " set(s) resolved in part were asked again")
     end)
 
 
     it("each record of a set of several schemes is asked of the chain by its own id", function()
+      -- Records that meet as environment names are one key in a memory store.
       local set = nil
       for _, s in ipairs(SETS) do
-        local each = #s.scheme > 1
-        for _, scheme in ipairs(s.scheme) do
-          if scheme.kind ~= "apikey" and scheme.kind ~= "bearer" then each = false end
-        end
-        if set == nil and each then set = s end
+        if set == nil and raw(s) and distinct(s) then set = s end
       end
       if set == nil then
         pending("no set of this SDK sends several schemes that each place a key")
@@ -1811,6 +1863,110 @@ describe("secrets", function()
       -- asked for it, the exchange still finds it.
       assert.are.equal("OLDREFRESH01", (bought_with({ [slot.token] = "OLDREFRESH01" })))
       seen.credname = seen.credname + 1
+    end)
+
+
+    it("each value given in code reaches its own scheme where two records meet as environment names", function()
+      local set = nil
+      for _, s in ipairs(SETS) do
+        if set == nil and raw(s) and not distinct(s) then set = s end
+      end
+      if set == nil then
+        pending("no set of this SDK sends two keys whose records meet as environment names")
+        return
+      end
+      local ids = runner.set_ids(set)
+      local entries, given = {}, {}
+      for i, id in ipairs(ids) do
+        entries[#entries + 1] = { id, "GIVEN0" .. (i - 1) }
+        given[id] = "GIVEN0" .. (i - 1)
+      end
+      local w = make_wire()
+      local res = set_client(w, set, { providers = {} }, holding(entries)):direct({ path = "/thing" })
+      assert.is_true(res.ok, tostring(res.err))
+      for _, scheme in ipairs(set.scheme) do
+        assert.are.equal(formed(scheme, given[runner.slot_ids(scheme)[1]]), carried(w.api()[1], scheme), scheme.name)
+      end
+      seen.given = seen.given + #ids
+    end)
+
+
+    it("each client scheme asks for its token with the scope its own exchange declares", function()
+      local sets = {}
+      for _, s in ipairs(SETS) do
+        local scheme = s.scheme[1]
+        if #s.scheme == 1 and scheme.kind == "client" and type(scheme.exchange) == "table"
+          and type(scheme.exchange.scope) == "string" and scheme.exchange.scope ~= "" then
+          sets[#sets + 1] = s
+        end
+      end
+      if #sets == 0 then
+        pending("no set of this SDK sends a client scheme whose exchange declares a scope")
+        return
+      end
+      for _, set in ipairs(sets) do
+        local scheme = set.scheme[1]
+        local slot = scheme.slot
+        local w = make_wire({ path = token_path(scheme.exchange) })
+        local res = set_client(w, set, { providers = {}, exchange = { active = true } },
+          spread({ base = "http://grant.test/api" },
+            holding({ { slot.id, "CLIENT01" }, { slot.secret, "SECRET01" } }))):direct({ path = "/thing" })
+
+        assert.is_true(res.ok, set.name .. ": " .. tostring(res.err))
+        local bought = w.token()
+        assert.are.equal(1, #bought, set.name .. ": expected one purchase")
+        assert.are.equal(scheme.exchange.scope, form_field(bought[1].body, "scope"),
+          set.name .. ": " .. tostring(bought[1].body))
+        seen.scope = seen.scope + 1
+      end
+    end)
+
+
+    it("a set the chain resolves in part is asked again on the next request", function()
+      local sets = {}
+      for _, s in ipairs(SETS) do
+        local buys, keys = false, false
+        for _, scheme in ipairs(s.scheme) do
+          if BUYING[scheme.kind] and type(scheme.exchange) == "table" then buys = true end
+          if RAWKINDS[scheme.kind] then keys = true end
+        end
+        if #s.scheme == 2 and buys and keys then sets[#sets + 1] = s end
+      end
+      if #sets == 0 then
+        pending("no set of this SDK sends a key beside a scheme that buys its token")
+        return
+      end
+      for _, set in ipairs(sets) do
+        local buyer, key = nil, nil
+        for _, scheme in ipairs(set.scheme) do
+          if BUYING[scheme.kind] then buyer = scheme elseif RAWKINDS[scheme.kind] then key = scheme end
+        end
+        local keyid = runner.slot_ids(key)[1]
+        local given = buyer.kind == "client"
+          and { { buyer.slot.id, "CLIENT01" }, { buyer.slot.secret, "SECRET01" } }
+          or { { buyer.slot.refresh, "REFRESH01" } }
+        -- Lua cannot set an environment variable, so the key reaches the
+        -- chain through a provider of the test's own between the requests.
+        local late = nil
+        local w = make_wire({ path = token_path(buyer.exchange) })
+        local client = set_client(w, set, {
+          providers = { custom_provider(function(name) return name == keyid and late or nil end, "late") },
+          exchange = { active = true },
+        }, spread({ base = "http://grant.test/api" }, holding(given)))
+
+        local first = client:direct({ path = "/one" })
+        late = "LATEKEY01"
+        local second = client:direct({ path = "/two" })
+
+        assert.is_true(first.ok, set.name .. ": " .. tostring(first.err))
+        assert.is_true(second.ok, set.name .. ": " .. tostring(second.err))
+        local api = w.api()
+        assert.are.equal(2, #api, set.name .. ": expected two requests")
+        assert.is_nil(carried(api[1], key), set.name)
+        assert.are.equal(formed(key, "LATEKEY01"), carried(api[2], key), set.name .. ": the second request")
+        assert.are.equal(formed(buyer, "ACCESS01"), carried(api[2], buyer), set.name)
+        seen.again = seen.again + 1
+      end
     end)
   end)
 end)

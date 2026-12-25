@@ -44,6 +44,7 @@ object SdkConstructionTestMain {
     setChosen(rep)
     setRefused(rep)
     setPlacement(rep)
+    setPlaced(rep)
     setFeature(rep)
     rep.finish("CONSTRUCTION")
   }
@@ -983,6 +984,84 @@ object SdkConstructionTestMain {
     }
     if (fails == rep.failures.size()) {
       println("sets: refused auth.name and auth.prefix for " + several.size + " set(s) of several schemes")
+    }
+  }
+
+  // What one request of a client of these options carried.
+  private def sentWith(rep: SdkTestReport, options: JMap[String, Object]): (String, JMap[String, String]) = {
+    val sent = new ArrayList[(String, JMap[String, String])]()
+    val opts = new LinkedHashMap[String, Object](options)
+    opts.put("base", BASE)
+    opts.put("utility", om("fetcher" -> recording(sent)))
+    val res = client(opts).direct(om("path" -> "/probe", "method" -> "GET"))
+    rep.check("sentWith.ok", java.lang.Boolean.TRUE == res.get("ok"), "the request failed: " + res.get("err"))
+    if (sent.isEmpty) ("", new LinkedHashMap[String, String]()) else sent.get(0)
+  }
+
+  // What one request carries under a scheme, where that scheme places it.
+  private def carried(wire: (String, JMap[String, String]), scheme: JMap[String, Object]): String = {
+    val auth = Option(map(scheme.get("auth"))).getOrElse(om())
+    val name = auth.get("name") match { case s: String => s; case _ => "Authorization" }
+    val (url, headers) = wire
+    val found: List[String] = auth.get("in") match {
+      case "query" =>
+        Option(URI.create(url).getRawQuery).getOrElse("").split("&").filter(_.nonEmpty).toList
+          .map(_.split("=", 2)).filter(kv => name == URLDecoder.decode(kv(0), StandardCharsets.UTF_8))
+          .map(kv => URLDecoder.decode(if (1 < kv.length) kv(1) else "", StandardCharsets.UTF_8))
+      case "cookie" =>
+        Option(headers.get("cookie")).getOrElse("").split(";").toList.map(_.trim.split("=", 2))
+          .filter(kv => name == kv(0)).map(kv => if (1 < kv.length) kv(1) else "")
+      case _ => Option(headers.get(name.toLowerCase(java.util.Locale.ROOT))).toList
+    }
+    if (found.isEmpty) null else found.mkString(", ")
+  }
+
+  private def formed(scheme: JMap[String, Object], value: String): String = {
+    val auth = Option(map(scheme.get("auth"))).getOrElse(om())
+    val where = auth.get("in") match { case s: String => s; case _ => "header" }
+    val prefix = auth.get("prefix") match { case s: String if "header" == where => s; case _ => "" }
+    if (prefix.isEmpty) value else prefix + " " + value
+  }
+
+  // With no feature placing it, each scheme of a set of several sends its own
+  // options where the API declares it, whether the set is named or chosen by
+  // its values.
+  private def setPlaced(rep: SdkTestReport): Unit = {
+    val several = SETS.filter(s => 1 < schemesOf(s).size &&
+      schemesOf(s).forall(x => List("apikey", "bearer", "basic").contains(kindOf(x))))
+    if (several.isEmpty) {
+      println("SKIP sets: this SDK declares no set of several schemes that each place a credential")
+      return
+    }
+    val fails = rep.failures.size()
+    var count = 0
+    rep.scope("sets.placed") {
+      for (set <- several) {
+        val schemes = schemesOf(set)
+        val own = schemes.indices.map(i => List("ZZSET" + i + "A", "ZZSET" + i + "B")).toList
+        val keys = om()
+        for ((scheme, i) <- schemes.zipWithIndex) {
+          keys.putAll(SdkTestSupport.credential(own(i)(0), if ("basic" == kindOf(scheme)) own(i)(1) else null, scheme))
+        }
+        val ways = over(keys, "auth" -> authOf(nameOf(set))) ::
+          (if (nameOf(set) == chosenSet(keys)) List(keys) else Nil)
+        for (options <- ways) {
+          val wire = sentWith(rep, quietly(options))
+          for ((scheme, i) <- schemes.zipWithIndex) {
+            val value = if ("basic" == kindOf(scheme))
+              Base64.getEncoder.encodeToString((own(i)(0) + ":" + own(i)(1)).getBytes(StandardCharsets.UTF_8))
+            else own(i)(0)
+            val got = carried(wire, scheme)
+            rep.check("sets.placed." + nameOf(scheme), formed(scheme, value) == got,
+              nameOf(set) + ": " + nameOf(scheme) + ": sent " + got + ": " + wire)
+            count += 1
+          }
+        }
+      }
+    }
+    if (fails == rep.failures.size()) {
+      println("sets: placed " + count + " credential(s) of " + several.size +
+        " set(s) of several schemes, each where its scheme declares it")
     }
   }
 

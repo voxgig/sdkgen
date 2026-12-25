@@ -882,6 +882,92 @@ SKIP: {
 }
 
 
+# What one request of a client of these options carried.
+sub sent_with {
+  my ($options) = @_;
+  my @seen;
+  my $fetcher = sub {
+    my (undef, $fullurl, $fetchdef) = @_;
+    my $headers = ref $fetchdef eq 'HASH' && ref $fetchdef->{headers} eq 'HASH' ? $fetchdef->{headers} : {};
+    push @seen, { 'url' => "$fullurl", 'headers' => { map { (lc $_ => "$headers->{$_}") } keys %$headers } };
+    return ({ 'status' => 200, 'statusText' => 'OK', 'headers' => {}, 'json' => sub { {} }, 'body' => '{}' },
+      undef);
+  };
+  my $client = ProjectNameSDK->new(ProjectNameTestRunner::at_path(
+    { %$options, 'base' => $BASE, 'utility' => { 'fetcher' => $fetcher } }));
+  my $res = $client->direct({ 'path' => '/probe', 'method' => 'GET' });
+  ok(ref $res eq 'HASH' && $res->{ok}, 'sets: the request succeeds')
+    or diag(ref $res eq 'HASH' ? "$res->{err}" : 'no result');
+  return $seen[0] // { 'url' => '', 'headers' => {} };
+}
+
+# What one request carries under a scheme, where that scheme places it.
+sub carried {
+  my ($wire, $scheme) = @_;
+  my $auth = Voxgig::Struct::ismap($scheme->{auth}) ? $scheme->{auth} : {};
+  my $where = $auth->{in} // 'header';
+  my $name = $auth->{name} // 'Authorization';
+  my $decoded = sub { (my $text = $_[0] // '') =~ s/%([0-9A-Fa-f]{2})/chr(hex($1))/ge; return $text };
+  my @found;
+  if ('query' eq $where) {
+    my ($query) = $wire->{url} =~ /\?(.*)/s;
+    for my $pair (split /&/, $query // '') {
+      my ($key, $val) = split /=/, $pair, 2;
+      push @found, $decoded->($val) if $name eq $decoded->($key);
+    }
+  }
+  elsif ('cookie' eq $where) {
+    for my $piece (split /;/, $wire->{headers}{cookie} // '') {
+      (my $pair = $piece) =~ s/^\s+|\s+$//g;
+      my ($key, $val) = split /=/, $pair, 2;
+      push @found, $val // '' if $name eq ($key // '');
+    }
+  }
+  elsif (defined $wire->{headers}{lc $name}) {
+    push @found, $wire->{headers}{lc $name};
+  }
+  return @found ? join(', ', @found) : undef;
+}
+
+sub formed {
+  my ($scheme, $value) = @_;
+  my $auth = Voxgig::Struct::ismap($scheme->{auth}) ? $scheme->{auth} : {};
+  my $prefix = 'header' eq ($auth->{in} // 'header') && defined $auth->{prefix} && !ref $auth->{prefix}
+    ? $auth->{prefix} : '';
+  return '' eq $prefix ? $value : "$prefix $value";
+}
+
+# With no feature placing it, each scheme of a set of several sends its own
+# options where the API declares it, whether the set is named or chosen by
+# its values.
+SKIP: {
+  my %placing = map { ($_ => 1) } qw(apikey bearer basic);
+  my @several = grep { 1 < scheme_count($_) && !grep { !$placing{ $_->{kind} // '' } } schemes_of($_) } @SETS;
+  skip 'sets: this SDK declares no set of several schemes that each place a credential', 1 unless @several;
+  my $count = 0;
+  for my $set (@several) {
+    my @schemes = schemes_of($set);
+    my @own = map { ["ZZSET${_}A", "ZZSET${_}B"] } 0 .. $#schemes;
+    my $keys = { map { %{ ProjectNameTestRunner::credential($own[$_][0],
+      'basic' eq ($schemes[$_]{kind} // '') ? $own[$_][1] : undef, $schemes[$_]) } } 0 .. $#schemes };
+    my @ways = ({ %$keys, 'auth' => { 'scheme' => $set->{name} } });
+    push @ways, $keys if $set->{name} eq (chose($keys)->{auth}{scheme} // '');
+    for my $options (@ways) {
+      my $wire = sent_with(quietly($options));
+      for my $i (0 .. $#schemes) {
+        my $value = 'basic' eq ($schemes[$i]{kind} // '')
+          ? MIME::Base64::encode_base64("$own[$i][0]:$own[$i][1]", '') : $own[$i][0];
+        is(carried($wire, $schemes[$i]), formed($schemes[$i], $value), "sets: '$set->{name}' places $schemes[$i]{name}")
+          or diag(Voxgig::Struct::jsonify($wire));
+        $count++;
+      }
+    }
+  }
+  note("sets: placed $count credential(s) of " . scalar(@several)
+    . ' set(s) of several schemes, each where its scheme declares it');
+}
+
+
 # A set whose scheme needs a feature that is off, the signer or the secrets
 # feature that buys a token the caller does not hold, constructs where the
 # project does not require its credential, and a 401 to it names the feature.

@@ -978,6 +978,91 @@ final class ConstructionTest: XCTestCase {
     print("sets: refused auth.name and auth.prefix for \(several.count) set(s) of several schemes")
   }
 
+  // What one request of a client of these options carried.
+  private func sentWith(_ options: VMap) throws -> (url: String, headers: [String: String]) {
+    var seen: [(url: String, headers: [String: String])] = []
+    let fetcher: FetcherFunc = { _, fullurl, fetchdef in
+      var headers: [String: String] = [:]
+      for (name, value) in gp(fetchdef, "headers").asMap?.entries ?? [:] {
+        headers[name.lowercased()] = value.asString ?? "\(value)"
+      }
+      seen.append((url: fullurl, headers: headers))
+      return answered()
+    }
+    let opts = VMap(options.entries)
+    opts.entries["base"] = .string(base)
+    opts.entries["utility"] = .map(vm(("fetcher", .nat(fetcher))))
+    let res = try ProjectNameSDK(SdkRunner.atPath(opts))
+      .direct(vm(("path", .string("/probe")), ("method", .string("GET"))))
+    XCTAssertEqual(Value.bool(true), res.entries["ok"], "the request failed: \(res.entries["err"] ?? .null)")
+    return seen.first ?? (url: "", headers: [:])
+  }
+
+  // What one request carries under a scheme, where that scheme places it.
+  private func carried(_ wire: (url: String, headers: [String: String]), _ scheme: VMap) -> String? {
+    let name = gpath(scheme, "auth", "name").asString ?? "Authorization"
+    let found: [String]
+    switch gpath(scheme, "auth", "in").asString ?? "header" {
+    case "query":
+      found = (URLComponents(string: wire.url)?.queryItems ?? []).filter { name == $0.name }.map { $0.value ?? "" }
+    case "cookie":
+      found = (wire.headers["cookie"] ?? "").split(separator: ";")
+        .map { $0.trimmingCharacters(in: .whitespaces) }
+        .filter { $0.hasPrefix(name + "=") }
+        .map { String($0.dropFirst(name.count + 1)) }
+    default:
+      found = wire.headers[name.lowercased()].map { [$0] } ?? []
+    }
+    return found.isEmpty ? nil : found.joined(separator: ", ")
+  }
+
+  private func formed(_ scheme: VMap, _ value: String) -> String {
+    let prefix = "header" == (gpath(scheme, "auth", "in").asString ?? "header")
+      ? (gpath(scheme, "auth", "prefix").asString ?? "") : ""
+    return prefix.isEmpty ? value : prefix + " " + value
+  }
+
+  // With no feature placing it, each scheme of a set of several sends its own
+  // options where the API declares it, whether the set is named or chosen by
+  // its values.
+  func testASetOfSeveralSchemesPlacesEachCredentialWhereItsSchemeDeclaresIt() throws {
+    let several = sets.filter { (set: VMap) -> Bool in
+      1 < schemesOf(set).count && schemesOf(set).allSatisfy { ["apikey", "bearer", "basic"].contains(kindOf($0)) }
+    }
+    if several.isEmpty {
+      throw XCTSkip("this SDK declares no set of several schemes that each place a credential")
+    }
+    var count = 0
+    for set in several {
+      let schemes = schemesOf(set)
+      let own: [[String]] = schemes.indices.map { ["ZZSET\($0)A", "ZZSET\($0)B"] }
+      let keys = VMap()
+      for (i, scheme) in schemes.enumerated() {
+        let given = SdkRunner.credential(.string(own[i][0]),
+          "basic" == kindOf(scheme) ? Value.string(own[i][1]) : .noval, Value.map(scheme))
+        for (key, value) in given.entries {
+          keys.entries[key] = value
+        }
+      }
+      var ways = [with(keys, "auth", schemeNamed(nameOf(set)))]
+      let chosen = try chosenSet(keys)
+      if Value.string(nameOf(set)) == chosen {
+        ways.append(keys)
+      }
+      for options in ways {
+        let wire = try sentWith(quietly(options))
+        for (i, scheme) in schemes.enumerated() {
+          let value = "basic" == kindOf(scheme)
+            ? Data((own[i][0] + ":" + own[i][1]).utf8).base64EncodedString() : own[i][0]
+          XCTAssertEqual(formed(scheme, value), carried(wire, scheme), nameOf(set) + ": " + nameOf(scheme) + ": \(wire)")
+          count += 1
+        }
+      }
+    }
+    print("sets: placed \(count) credential(s) of \(several.count) set(s) of several schemes,"
+      + " each where its scheme declares it")
+  }
+
   // A set whose scheme needs a feature that is off, the signer or the secrets
   // feature that buys a token the caller does not hold, constructs where the
   // project does not require its credential, and an unauthorized answer names it.

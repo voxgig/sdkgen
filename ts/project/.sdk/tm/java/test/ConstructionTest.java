@@ -1404,6 +1404,114 @@ public class ConstructionTest {
         + " set(s) of several schemes");
   }
 
+  // What one request of a client of these options carried.
+  static Map<String, Object> sentWith(Map<String, Object> options) {
+    List<Map<String, Object>> seen = new ArrayList<>();
+    Utility.FetcherFn fetcher = (ctx, fullurl, fetchdef) -> {
+      Map<String, String> headers = new LinkedHashMap<>();
+      if (fetchdef.get("headers") instanceof Map) {
+        for (Map.Entry<String, Object> header : ((Map<String, Object>) fetchdef.get("headers")).entrySet()) {
+          headers.put(header.getKey().toLowerCase(Locale.ROOT), String.valueOf(header.getValue()));
+        }
+      }
+      seen.add(fhMap("url", fullurl, "headers", headers));
+      Map<String, Object> res = new LinkedHashMap<>();
+      res.put("status", 200);
+      res.put("ok", true);
+      res.put("json", (Supplier<Object>) LinkedHashMap::new);
+      return res;
+    };
+    Map<String, Object> res = new ProjectNameSDK(RunnerSupport.atPath(merged(options,
+        fhMap("base", KEYLESS_BASE, "utility", fhMap("fetcher", fetcher)))))
+        .direct(fhMap("path", "/probe", "method", "GET"));
+    assertTrue(Boolean.TRUE.equals(res.get("ok")) && !seen.isEmpty(), "the request failed: " + res.get("err"));
+    return seen.get(0);
+  }
+
+  // What one request carries under a scheme, where that scheme places it.
+  static String carried(Map<String, Object> wire, Map<String, Object> scheme) {
+    Map<String, Object> auth = Helpers.toMapAny(scheme.get("auth"));
+    Object named = null == auth ? null : auth.get("name");
+    String name = null == named ? "Authorization" : String.valueOf(named);
+    Map<String, String> headers = (Map<String, String>) wire.get("headers");
+    List<String> found = new ArrayList<>();
+    if ("query".equals(where(scheme))) {
+      String query = URI.create(String.valueOf(wire.get("url"))).getRawQuery();
+      for (String pair : null == query ? new String[0] : query.split("&")) {
+        String[] kv = pair.split("=", 2);
+        if (name.equals(URLDecoder.decode(kv[0], StandardCharsets.UTF_8))) {
+          found.add(2 == kv.length ? URLDecoder.decode(kv[1], StandardCharsets.UTF_8) : "");
+        }
+      }
+    }
+    else if ("cookie".equals(where(scheme))) {
+      for (String piece : headers.getOrDefault("cookie", "").split(";")) {
+        String[] kv = piece.trim().split("=", 2);
+        if (name.equals(kv[0])) {
+          found.add(2 == kv.length ? kv[1] : "");
+        }
+      }
+    }
+    else if (headers.containsKey(name.toLowerCase(Locale.ROOT))) {
+      found.add(headers.get(name.toLowerCase(Locale.ROOT)));
+    }
+    return found.isEmpty() ? null : String.join(", ", found);
+  }
+
+  static String formed(Map<String, Object> scheme, String value) {
+    Map<String, Object> auth = Helpers.toMapAny(scheme.get("auth"));
+    String prefix = "header".equals(where(scheme)) && null != auth && auth.get("prefix") instanceof String p
+        ? p : "";
+    return prefix.isEmpty() ? value : prefix + " " + value;
+  }
+
+  // With no feature placing it, each scheme of a set of several sends its own
+  // options where the API declares it, whether the set is named or chosen by
+  // its values.
+  @Test
+  public void aSetOfSeveralSchemesPlacesEachCredentialWhereItsSchemeDeclaresIt() {
+    List<Map<String, Object>> several = new ArrayList<>();
+    for (Map<String, Object> set : RunnerSupport.sets()) {
+      List<Map<String, Object>> schemes = Option.setSchemes(set);
+      if (1 < schemes.size() && schemes.stream().allMatch((s) -> RunnerSupport.PLACING.contains(s.get("kind")))) {
+        several.add(set);
+      }
+    }
+    Assumptions.assumeTrue(!several.isEmpty(),
+        "this SDK declares no set of several schemes that each place a credential");
+    int count = 0;
+    for (Map<String, Object> set : several) {
+      List<Map<String, Object>> schemes = Option.setSchemes(set);
+      List<String[]> own = new ArrayList<>();
+      Map<String, Object> keys = new LinkedHashMap<>();
+      for (int i = 0; i < schemes.size(); i++) {
+        own.add(new String[] {"ZZSET" + i + "A", "ZZSET" + i + "B"});
+        keys.putAll(RunnerSupport.schemeCredential(schemes.get(i), own.get(i)[0],
+            "basic".equals(schemes.get(i).get("kind")) ? own.get(i)[1] : null));
+      }
+      List<Map<String, Object>> ways = new ArrayList<>();
+      ways.add(merged(keys, fhMap("auth", fhMap("scheme", set.get("name")))));
+      if (Objects.equals(set.get("name"), chosen(keys))) {
+        ways.add(keys);
+      }
+      for (Map<String, Object> options : ways) {
+        Map<String, Object> wire = sentWith(quietly(options));
+        for (int i = 0; i < schemes.size(); i++) {
+          Map<String, Object> scheme = schemes.get(i);
+          String value = "basic".equals(scheme.get("kind"))
+              ? Base64.getEncoder().encodeToString((own.get(i)[0] + ":" + own.get(i)[1])
+                  .getBytes(StandardCharsets.UTF_8))
+              : own.get(i)[0];
+          assertEquals(formed(scheme, value), carried(wire, scheme),
+              set.get("name") + ": " + scheme.get("name") + ": " + wire);
+          count++;
+        }
+      }
+    }
+    System.out.println("sets: placed " + count + " credential(s) of " + several.size()
+        + " set(s) of several schemes, each where its scheme declares it");
+  }
+
   // A set whose scheme needs a feature that is off, the signer or the secrets
   // feature that buys a token the caller does not hold, constructs where the
   // project does not require its credential, and an unauthorized answer names it.

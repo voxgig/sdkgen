@@ -145,7 +145,8 @@ class CleanTest {
   // Every other credential record holds a canary of its own, which the client
   // registers by the record's secret flag, wherever the model moves it.
   private val filled: List<String> = Option.OPTION.keys
-    .filter { null != Option.walk(RunnerSupport.credential(canaryCredential, canarySecret), it) }
+    .filter { null != Option.walk(RunnerSupport.credential(canaryCredential, canarySecret),
+      RunnerSupport.settingPath(it)) }
 
   private val records: List<Pair<String, String>> = Option.OPTION.entries
     .filter { it.value.active && it.value.secret && it.key !in filled }
@@ -465,7 +466,7 @@ class CleanTest {
       { _, url, fetchdef -> scenario.respond(url, fetchdef) }
 
     val opts = RunnerSupport.credential(canaryCredential, canarySecret)
-    for ((id, value) in records) RunnerSupport.place(opts, id, value)
+    for ((id, value) in records) RunnerSupport.place(opts, RunnerSupport.settingPath(id), value)
     opts["headers"] = linkedMapOf<String, Any?>("X-Custom-Token" to canaryHeader)
     opts["clean"] = clean
     opts["feature"] = feature
@@ -954,9 +955,12 @@ class CleanTest {
     }
 
     // A name given at run time replaces the declared one: the match leaves
-    // out whichever name prepareAuth placed.
-    drive(makeSdk(scenarios[0], sinks, null, auth = linkedMapOf<String, Any?>("name" to "zzcred")),
-      target, null, sinks)
+    // out whichever name prepareAuth placed. A set of several schemes takes
+    // no name.
+    if (Option.setSchemes(RunnerSupport.setOf()).size < 2) {
+      drive(makeSdk(scenarios[0], sinks, null, auth = linkedMapOf<String, Any?>("name" to "zzcred")),
+        target, null, sinks)
+    }
 
     // No clean option at all: the schema defaults still apply.
     val bareFetch: (Context, String, MutableMap<String, Any?>) -> Any? =

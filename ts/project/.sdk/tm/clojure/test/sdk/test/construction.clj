@@ -275,7 +275,7 @@
 ;; A value for each option a set's schemes read, and the signer on where the
 ;; set signs and this SDK carries it.
 (defn- keys-of [s]
-  (let [keys (t/holding (t/set-ids s) "v1")]
+  (let [keys (t/holding (map id-path (t/set-ids s)) "v1")]
     (when (and (signing? s) (carried? "hmac")) (t/place keys "feature.hmac.active" true))
     keys))
 
@@ -318,6 +318,47 @@
           said (core/err-msg (core/oget result :err))]
       (t/is-eq (core/oget result :status) 401 (str said))
       (str said))))
+
+;; What one request of a client of these options carried.
+(defn- sent-with [options]
+  (let [seen (atom [])
+        fetch (fn [url fetchdef]
+                (let [given (vs/getprop fetchdef "headers")
+                      headers (if (vs/ismap given)
+                                (into {} (map (fn [k] [(str/lower-case (str k)) (str (vs/getprop given k))])
+                                              (vs/keysof given)))
+                                {})]
+                  (swap! seen conj {:url (str url) :headers headers})
+                  [(vs/jm "status" 200 "statusText" "OK" "headers" (vs/jm) "body" "{}" "json" (fn [] (vs/jm)))
+                   nil]))
+        opts (doto (vs/jm) (.putAll ^java.util.Map options)
+               (.put "base" keyless-base) (.put "system" (vs/jm "fetch" fetch)))
+        res (client/direct (client/make-sdk (t/at-path opts)) (vs/jm "path" "/probe" "method" "GET"))]
+    (t/is-eq (vs/getprop res "ok") true (str "the request failed: " (core/err-msg (vs/getprop res "err"))))
+    (or (first @seen) {:url "" :headers {}})))
+
+;; What one request carries under a scheme, where that scheme places it.
+(defn- carried [wire scheme]
+  (let [auth (map-or (vs/getprop scheme "auth") (vs/jm))
+        where (vs/getprop auth "in" "header")
+        name (str (vs/getprop auth "name" "Authorization"))
+        decoded #(java.net.URLDecoder/decode ^String % "UTF-8")
+        found (case where
+                "query" (for [pair (str/split (or (second (re-find #"\?(.*)" (:url wire))) "") #"&")
+                              :let [[k v] (str/split pair #"=" 2)]
+                              :when (= name (decoded k))]
+                          (decoded (or v "")))
+                "cookie" (for [piece (str/split (get (:headers wire) "cookie" "") #";")
+                               :let [[k v] (str/split (str/trim piece) #"=" 2)]
+                               :when (= name k)]
+                           (or v ""))
+                (some-> (get (:headers wire) (str/lower-case name)) vector))]
+    (when (seq found) (str/join ", " found))))
+
+(defn- formed [scheme value]
+  (let [auth (map-or (vs/getprop scheme "auth") (vs/jm))
+        prefix (when (= "header" (vs/getprop auth "in" "header")) (vs/getprop auth "prefix"))]
+    (if (and (string? prefix) (not= "" prefix)) (str prefix " " value) value)))
 
 (defn run [rec]
   ;; Every client reads the one config, and each keeps its own options.
@@ -394,7 +435,7 @@
                        [(str "set the " (second bound) " option,")]))
             (refusal (vs/jm "feature" (vs/jm "secrets" (vs/jm "active" false))) "auth_required" "secrets off" [])
             (refusal (vs/jm "feature" (vs/jm "station" (vs/jm "active" false))) "auth_required" "station off" [])
-            (doseq [[opts label] [[(t/holding (scheme-bound-ids) "k1") "the credential"]
+            (doseq [[opts label] [[(t/holding (map t/setting-path (scheme-bound-ids)) "k1") "the credential"]
                                   [(off) "auth switched off"]
                                   [(vs/jm "test" (vs/jm "active" true)) "the test option"]
                                   [(vs/jm "feature" (vs/jm "test" (vs/jm "active" true))) "the test feature"]
@@ -792,6 +833,46 @@
               (println (str "sets: refused auth.name and auth.prefix for " (count several)
                             " set(s) of several schemes")))))))
 
+  ;; With no feature placing it, each scheme of a set of several sends its own
+  ;; options where the API declares it, whether the set is named or chosen by
+  ;; its values.
+  (t/run-check rec "construction-a-set-of-several-schemes-places-each-credential-where-its-scheme-declares-it"
+    (fn []
+      (let [several (filterv #(and (< 1 (count (schemes-of %)))
+                                   (every? (fn [x] (contains? #{"apikey" "bearer" "basic"} (vs/getprop x "kind")))
+                                           (schemes-of %)))
+                             (sets))]
+        (if (empty? several)
+          (do (println (str "SKIP construction-a-set-of-several-schemes-places-each-credential-where-its-scheme-declares-it: "
+                            "this SDK declares no set of several schemes that each place a credential"))
+              :skipped)
+          (let [placed (atom 0)]
+            (doseq [s several
+                    :let [schemes (schemes-of s)
+                          own (mapv #(vector (str "ZZSET" % "A") (str "ZZSET" % "B")) (range (count schemes)))
+                          keys (reduce (fn [^java.util.Map acc [i scheme]]
+                                         (doto acc
+                                           (.putAll ^java.util.Map
+                                                    (t/credential (first (own i))
+                                                                  (when (= "basic" (vs/getprop scheme "kind"))
+                                                                    (second (own i)))
+                                                                  scheme))))
+                                       (vs/jm) (map-indexed vector schemes))
+                          ways (cond-> [(naming (doto (vs/jm) (.putAll ^java.util.Map keys)) (set-name s))]
+                                 (= (set-name s) (chosen-name (chose keys))) (conj keys))]
+                    options ways
+                    :let [wire (sent-with (quietly options))]
+                    [i scheme] (map-indexed vector schemes)]
+              (let [value (if (= "basic" (vs/getprop scheme "kind"))
+                            (.encodeToString (java.util.Base64/getEncoder)
+                                             (.getBytes (str (first (own i)) ":" (second (own i))) "UTF-8"))
+                            (first (own i)))]
+                (t/is-eq (carried wire scheme) (formed scheme value)
+                         (str (set-name s) ": " (vs/getprop scheme "name") ": " (pr-str wire)))
+                (swap! placed inc)))
+            (println (str "sets: placed " @placed " credential(s) of " (count several)
+                          " set(s) of several schemes, each where its scheme declares it")))))))
+
   ;; A set whose scheme needs a feature that is off, the signer or the secrets
   ;; feature that buys a token the caller does not hold, constructs where the
   ;; project does not require its credential, and an unauthorized answer names it.
@@ -806,7 +887,7 @@
           (let [tally (reduce
                        (fn [tally s]
                          (let [signs (signing? s)
-                               options (if signs (t/holding (t/set-ids s) "v1") (vs/jm))]
+                               options (if signs (t/holding (map id-path (t/set-ids s)) "v1") (vs/jm))]
                            (doseq [x (schemes-of s)
                                    :let [f (vs/getprop x "feature")]
                                    :when (and (string? f) (carried? f))]

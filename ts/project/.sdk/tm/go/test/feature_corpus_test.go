@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"reflect"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"sort"
 	"strconv"
@@ -188,11 +189,34 @@ func fcOptions(kase map[string]any, fetcher any) map[string]any {
 	for k, v := range given {
 		opts[k] = v
 	}
+	fcServerVariables(opts)
 	if f := fcScripted(kase["feature"]); nil != f {
 		place(opts, pathOf("feature"), f, true)
 	}
 	place(opts, pathOf("utility"), map[string]any{"fetcher": fetcher}, true)
 	return opts
+}
+
+var fcServerVarRe = regexp.MustCompile(`\{([A-Za-z0-9_]+)\}`)
+
+// A live client is refused without a server variable its base URL names and
+// the API leaves empty, so each one a case leaves out takes test mode's value.
+func fcServerVariables(opts map[string]any) {
+	if false != core.OptionWalk(opts, pathOf("test.active")) {
+		return
+	}
+	own := core.ToMapAny(sdk.MakeConfig()["options"])
+	base, given := core.OptionWalk(opts, pathOf("base")).(string)
+	if !given {
+		base, _ = core.OptionWalk(own, pathOf("base")).(string)
+	}
+	unset := func(val any) bool { return nil == val || "" == val }
+	for _, m := range fcServerVarRe.FindAllStringSubmatch(base, -1) {
+		path := pathOf("server.variable") + "." + m[1]
+		if unset(core.OptionWalk(opts, path)) && unset(core.OptionWalk(own, path)) {
+			place(opts, path, "test-"+m[1])
+		}
+	}
 }
 
 // A case's features, with the mock transport off where the case names no
@@ -1756,6 +1780,7 @@ func fcExchangeFetch(res []any, sent *fcSent) func(string, map[string]any) (map[
 func fcRunCase(t *testing.T, resolved map[string]any, byKey map[string]fcOp, feature string) {
 	t.Helper()
 	label, _ := resolved["name"].(string)
+	defer fcRecover(t, label)
 	if _, refused := resolved["refused"]; refused {
 		fcRefusal(t, resolved, label)
 		return
@@ -1859,6 +1884,14 @@ func fcRunCase(t *testing.T, resolved map[string]any, byKey map[string]fcOp, fea
 
 // The feature and option sections run under one test, as in ts, so skipping
 // TestFeatureCorpus skips both.
+// newClient panics where construction refuses a client, and a panic stops
+// the whole package: this fails only the case or section it reached.
+func fcRecover(t *testing.T, what string) {
+	if r := recover(); r != nil {
+		t.Errorf("%s: panicked: %v\n%s", what, r, debug.Stack())
+	}
+}
+
 func TestFeatureCorpus(t *testing.T) {
 	spec := loadTestSpec(t)
 	t.Run("feature", func(t *testing.T) { fcFeatureSections(t, spec) })
@@ -1866,6 +1899,7 @@ func TestFeatureCorpus(t *testing.T) {
 }
 
 func fcFeatureSections(t *testing.T, spec map[string]any) {
+	defer fcRecover(t, "feature")
 	featureSection := getSpec(spec, "feature")
 	if featureSection == nil {
 		t.Skip("this project's test.json has no `feature` section - re-scaffold the project with the current create-sdkgen to add it")
@@ -1903,6 +1937,7 @@ func fcFeatureSections(t *testing.T, spec map[string]any) {
 	for _, name := range featureCorpusNames {
 		name := name
 		t.Run(name, func(t *testing.T) {
+			defer fcRecover(t, "feature."+name)
 			section, _ := featureSection[name].(map[string]any)
 			if section == nil {
 				t.Skipf("no corpus section for %s", name)
@@ -2124,6 +2159,7 @@ func fcOptionTokens() map[string]string {
 // A case needing an option this SDK does not have (#WAS, #RETIRED,
 // #REQUIRED) skips by name, and a section whose every case does is inert.
 func fcOptionSections(t *testing.T, spec map[string]any) {
+	defer fcRecover(t, "option")
 	optionSection := getSpec(spec, "option")
 	if optionSection == nil {
 		t.Skip("this project's test.json has no `option` section - re-scaffold the project with the current create-sdkgen to add it")
@@ -2139,6 +2175,7 @@ func fcOptionSections(t *testing.T, spec map[string]any) {
 	for _, name := range fcKeys(optionSection) {
 		name := name
 		t.Run(name, func(t *testing.T) {
+			defer fcRecover(t, "option."+name)
 			section, _ := optionSection[name].(map[string]any)
 			basic, _ := section["basic"].(map[string]any)
 			cases, _ := basic["set"].([]any)

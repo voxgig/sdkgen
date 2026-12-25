@@ -32,6 +32,10 @@ const oauth = (exchange: any) =>
 
 const KEY = { type: 'apiKey', in: 'header', name: 'X-Key' }
 
+const HMAC = (header: string) => ({ type: 'hmac', hmac: {
+  header, value: '{signature}', sign: '{method} {path}', digest: 'sha256', key: 'utf8', output: 'hex',
+} })
+
 function model(info: any, extra = '', features?: string[]) {
   return shapeModel({ name: 'sets', info, extra, features })
 }
@@ -183,6 +187,10 @@ describe('credential sets', () => {
         scheme: { o1: oauth(CC_EXCHANGE), o2: oauth(CC_EXCHANGE), k: KEY },
         requirement: [['o1', 'o2'], ['k']],
       }, 'the security set `o1+o2` is left out: its schemes `o1` and `o2` each exchange', ['k'], [['k', true]]],
+      ['two signing schemes', {
+        scheme: { h1: HMAC('x-sig-a'), h2: HMAC('x-sig-b'), k: KEY },
+        requirement: [['h1', 'h2'], ['k']],
+      }, 'the security set `h1+h2` is left out: its schemes `h1` and `h2` each sign', ['k'], [['k', true]]],
     ]
     for (const [label, info, note, sets, schemes] of cases) {
       const m = model(info)

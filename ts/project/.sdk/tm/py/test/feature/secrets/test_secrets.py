@@ -2,7 +2,7 @@
 #
 # The contract under test: the credential OPTION keeps its exact old meaning
 # and always wins, because the secrets feature places it FIRST in the
-# provider chain (a `memory` store named 'options') - explicit-beats-lookup
+# provider chain (a provider named 'options') - explicit-beats-lookup
 # falls out of sekreto's first-hit rule rather than from special-case
 # logic. With the feature inactive nothing changes at all. With it active
 # and the option unset, the chain (env, dotenv, a custom provider, a
@@ -1380,12 +1380,17 @@ def exchange_path(exchange):
     return "auth/token" if url is None else urllib.parse.urlsplit(url).path.lstrip("/")
 
 
+# The kinds of scheme that send a key as given, and those that buy a token.
+RAWKINDS = ("apikey", "bearer")
+BUYING = ("client", "refresh")
+
+
 @keying
 @placing
 class TestSecretsSets(unittest.TestCase):
 
     seen = {"records": 0, "several": 0, "basic": 0, "signing": 0, "first": 0,
-            "refresh": 0, "credname": 0}
+            "refresh": 0, "credname": 0, "given": 0, "scope": 0, "again": 0}
 
     @classmethod
     def tearDownClass(cls):
@@ -1397,10 +1402,15 @@ class TestSecretsSets(unittest.TestCase):
         print("secrets: refresh sets asked the chain for the refresh token by its own id in "
               "%d set(s), and by the credential's name where that held none in %d" %
               (seen["refresh"], seen["credname"]))
+        print("secrets: %d value(s) given in code reached their own scheme, %d token request(s) "
+              "carried their scheme's scope, and %d set(s) resolved in part were asked again" %
+              (seen["given"], seen["scope"], seen["again"]))
 
     def test_each_record_of_a_set_of_several_schemes_is_asked_of_the_chain_by_its_own_id(self):
+        # Records that meet as environment names are one variable there.
         found = next((s for s in SETS if 1 < len(s["scheme"]) and
-                      all(x.get("kind") in ("apikey", "bearer") for x in s["scheme"])), None)
+                      all(x.get("kind") in RAWKINDS for x in s["scheme"]) and
+                      len({env_of(id) for id in set_ids(s)}) == len(set_ids(s))), None)
         if found is None:
             self.skipTest("no set of this SDK sends several schemes that each place a key")
         ids = set_ids(found)
@@ -1588,3 +1598,83 @@ class TestSecretsSets(unittest.TestCase):
         finally:
             os.environ.pop(refreshname, None)
             os.environ.pop(tokenname, None)
+
+    def test_each_value_given_in_code_reaches_its_own_scheme_where_two_records_meet_as_environment_names(self):
+        found = next((s for s in SETS if 1 < len(s["scheme"]) and
+                      all(x.get("kind") in RAWKINDS for x in s["scheme"]) and
+                      len({env_of(id) for id in set_ids(s)}) < len(set_ids(s))), None)
+        if found is None:
+            self.skipTest("no set of this SDK sends two keys whose records meet as environment names")
+        ids = set_ids(found)
+        opts = {"auth": {"scheme": found["name"]}}
+        opts.update(holding([(id, "GIVEN0" + str(i)) for i, id in enumerate(ids)]))
+        opts["feature"] = {"secrets": {"active": True, "providers": []}}
+        sdk = ProjectNameSDK.test(None, at_path(opts))
+        fetchdef = sdk.prepare({"path": "/"})
+        for scheme in found["scheme"]:
+            self.assertEqual(formed(scheme, "GIVEN0" + str(ids.index(slot_ids(scheme)[0]))),
+                             carried(fetchdef, scheme), scheme["name"])
+        TestSecretsSets.seen["given"] += len(ids)
+
+    def test_each_client_scheme_asks_for_its_token_with_the_scope_its_own_exchange_declares(self):
+        sets = [s for s in SETS if 1 == len(s["scheme"]) and "client" == s["scheme"][0].get("kind") and
+                isinstance((s["scheme"][0].get("exchange") or {}).get("scope"), str) and
+                "" != s["scheme"][0]["exchange"]["scope"]]
+        if not sets:
+            self.skipTest("no set of this SDK sends a client scheme whose exchange declares a scope")
+        for found in sets:
+            scheme = found["scheme"][0]
+            stub = StubFetch(path=exchange_path(scheme["exchange"]))
+            opts = {"base": "http://grant.test/api", "system": {"fetch": stub},
+                    "auth": {"scheme": found["name"]}}
+            opts.update(holding([(scheme["slot"]["id"], "CLIENT01"),
+                                 (scheme["slot"]["secret"], "SECRET01")]))
+            opts["feature"] = {"secrets": {"active": True, "providers": [],
+                                           "exchange": {"active": True}}}
+
+            res = ProjectNameSDK(at_path(opts)).direct({"path": "/thing"})
+
+            self.assertTrue(res.get("ok"), found["name"] + ": " + repr(res.get("err") or res))
+            bought = stub.token()
+            self.assertEqual(1, len(bought), found["name"] + ": expected one purchase")
+            self.assertEqual(scheme["exchange"]["scope"],
+                             (urllib.parse.parse_qs(str(bought[0]["body"])).get("scope") or [None])[0],
+                             found["name"] + ": " + str(bought[0]["body"]))
+            TestSecretsSets.seen["scope"] += 1
+
+    def test_a_set_the_chain_resolves_in_part_is_asked_again_on_the_next_request(self):
+        sets = [s for s in SETS if 2 == len(s["scheme"]) and
+                any(x.get("kind") in BUYING and x.get("exchange") is not None for x in s["scheme"]) and
+                any(x.get("kind") in RAWKINDS for x in s["scheme"])]
+        if not sets:
+            self.skipTest("no set of this SDK sends a key beside a scheme that buys its token")
+        for found in sets:
+            buyer = next(x for x in found["scheme"] if x.get("kind") in BUYING)
+            key = next(x for x in found["scheme"] if x.get("kind") in RAWKINDS)
+            keyenv = env_of(slot_ids(key)[0])
+            given = [(buyer["slot"]["id"], "CLIENT01"), (buyer["slot"]["secret"], "SECRET01")] \
+                if "client" == buyer["kind"] else [(buyer["slot"]["refresh"], "REFRESH01")]
+            stub = StubFetch(path=exchange_path(buyer["exchange"]))
+            os.environ.pop(keyenv, None)
+            try:
+                opts = {"base": "http://grant.test/api", "system": {"fetch": stub},
+                        "auth": {"scheme": found["name"]}}
+                opts.update(holding(given))
+                opts.update(envchain({"exchange": {"active": True}}))
+                sdk = ProjectNameSDK(at_path(opts))
+
+                first = sdk.direct({"path": "/one"})
+                os.environ[keyenv] = "LATEKEY01"
+                second = sdk.direct({"path": "/two"})
+
+                self.assertTrue(first.get("ok"), found["name"] + ": " + repr(first.get("err") or first))
+                self.assertTrue(second.get("ok"), found["name"] + ": " + repr(second.get("err") or second))
+                api = stub.api()
+                self.assertEqual(2, len(api), found["name"] + ": expected two requests")
+                self.assertIsNone(carried(api[0], key), found["name"])
+                self.assertEqual(formed(key, "LATEKEY01"), carried(api[1], key),
+                                 found["name"] + ": the second request")
+                self.assertEqual(formed(buyer, "ACCESS01"), carried(api[1], buyer), found["name"])
+                TestSecretsSets.seen["again"] += 1
+            finally:
+                os.environ.pop(keyenv, None)

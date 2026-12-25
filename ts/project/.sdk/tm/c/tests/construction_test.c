@@ -463,35 +463,6 @@ static voxgig_value* bound_fetch(void* ud, voxgig_value* args) {
     "json", json_thunk(v_map()));
 }
 
-// What went out last under the scheme's name: a header's value, its name in
-// any case, or a query parameter's, its name exactly. Malloc'd; NULL where none.
-static char* credential_sent(const char* where, const char* name) {
-  if (0 == strcmp(where, "query")) {
-    const char* q = NULL == BOUND_URL ? NULL : strchr(BOUND_URL, '?');
-    size_t n = strlen(name);
-    while (NULL != q) {
-      q++;
-      if (0 == strncmp(q, name, n) && '=' == q[n]) {
-        const char* end = strchr(q + n + 1, '&');
-        size_t len = NULL == end ? strlen(q + n + 1) : (size_t)(end - (q + n + 1));
-        char* out = (char*)malloc(len + 1);
-        memcpy(out, q + n + 1, len);
-        out[len] = '\0';
-        return out;
-      }
-      q = strchr(q, '&');
-    }
-    return NULL;
-  }
-  voxgig_map* hm = v_is_map(BOUND_HEADERS) ? voxgig_as_map(BOUND_HEADERS) : NULL;
-  for (size_t i = 0; NULL != hm && i < hm->len; i++) {
-    if (0 == strcasecmp(hm->entries[i].key, name) && voxgig_is_string(hm->entries[i].value)) {
-      return strdup(voxgig_as_string(hm->entries[i].value));
-    }
-  }
-  return NULL;
-}
-
 // What one request of a client of these options carried: its URL and every
 // header. Malloc'd; NULL where the client was not made or the request failed.
 static char* sent_with(voxgig_value* options, const char* label) {
@@ -1763,6 +1734,163 @@ static void a_set_of_several_schemes_takes_no_auth_name_or_auth_prefix(void) {
   }
 }
 
+static int hex_digit(char c) {
+  if ('0' <= c && c <= '9') return c - '0';
+  if ('a' <= c && c <= 'f') return c - 'a' + 10;
+  if ('A' <= c && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+static char* pct_decode(const char* text, size_t n) {
+  char* out = (char*)malloc(n + 1);
+  size_t len = 0;
+  for (size_t i = 0; i < n; i++) {
+    if ('%' == text[i] && i + 2 < n && 0 <= hex_digit(text[i + 1]) && 0 <= hex_digit(text[i + 2])) {
+      out[len++] = (char)(hex_digit(text[i + 1]) * 16 + hex_digit(text[i + 2]));
+      i += 2;
+    } else {
+      out[len++] = text[i];
+    }
+  }
+  out[len] = '\0';
+  return out;
+}
+
+static void found_add(char** found, const char* text, size_t n) {
+  size_t have = NULL == *found ? 0 : strlen(*found) + 2;
+  char* next = (char*)realloc(*found, have + n + 1);
+  if (0 < have) memcpy(next + have - 2, ", ", 2);
+  memcpy(next + have, text, n);
+  next[have + n] = '\0';
+  *found = next;
+}
+
+static const char* header_of(voxgig_value* headers, const char* name) {
+  const char* value = NULL;
+  voxgig_map* hm = v_is_map(headers) ? voxgig_as_map(headers) : NULL;
+  for (size_t i = 0; NULL != hm && i < hm->len; i++) {
+    if (0 == strcasecmp(hm->entries[i].key, name) && voxgig_is_string(hm->entries[i].value)) {
+      value = voxgig_as_string(hm->entries[i].value);
+    }
+  }
+  return value;
+}
+
+// What one request carries under a scheme, where that scheme places it.
+// Malloc'd; NULL where none.
+static char* carried(const char* url, voxgig_value* headers, voxgig_value* scheme) {
+  voxgig_value* auth = getp(scheme, "auth");
+  const char* where = get_str(auth, "in");
+  const char* name = get_str(auth, "name");
+  if (NULL == where) where = "header";
+  if (NULL == name) name = "Authorization";
+  char* found = NULL;
+  if (0 == strcmp(where, "query")) {
+    const char* at_ = NULL == url ? NULL : strchr(url, '?');
+    for (const char* pair = NULL == at_ ? NULL : at_ + 1; NULL != pair;) {
+      size_t plen = strcspn(pair, "&");
+      size_t klen = strcspn(pair, "=&");
+      char* key = pct_decode(pair, klen);
+      if (0 == strcmp(key, name)) {
+        size_t from = klen < plen ? klen + 1 : plen;
+        char* value = pct_decode(pair + from, plen - from);
+        found_add(&found, value, strlen(value));
+        free(value);
+      }
+      free(key);
+      pair = '\0' == pair[plen] ? NULL : pair + plen + 1;
+    }
+  } else if (0 == strcmp(where, "cookie")) {
+    for (const char* piece = header_of(headers, "cookie"); NULL != piece;) {
+      size_t plen = strcspn(piece, ";");
+      size_t from = 0;
+      while (from < plen && isspace((unsigned char)piece[from])) from++;
+      size_t to = plen;
+      while (from < to && isspace((unsigned char)piece[to - 1])) to--;
+      size_t klen = strcspn(piece + from, "=;");
+      if (klen > to - from) klen = to - from;
+      if (strlen(name) == klen && 0 == strncmp(piece + from, name, klen)) {
+        size_t vfrom = from + klen < to ? from + klen + 1 : to;
+        found_add(&found, piece + vfrom, to - vfrom);
+      }
+      piece = '\0' == piece[plen] ? NULL : piece + plen + 1;
+    }
+  } else {
+    const char* value = header_of(headers, name);
+    if (NULL != value) found_add(&found, value, strlen(value));
+  }
+  return found;
+}
+
+static char* formed(voxgig_value* scheme, const char* value) {
+  voxgig_value* auth = getp(scheme, "auth");
+  const char* where = get_str(auth, "in");
+  const char* prefix = NULL == where || 0 == strcmp(where, "header") ? get_str(auth, "prefix") : NULL;
+  if (NULL == prefix || '\0' == prefix[0]) return strdup(value);
+  size_t len = strlen(prefix) + strlen(value) + 2;
+  char* out = (char*)malloc(len);
+  snprintf(out, len, "%s %s", prefix, value);
+  return out;
+}
+
+// With no feature placing it, each scheme of a set of several sends its own
+// options where the API declares it, whether the set is named or chosen by
+// its values.
+static void a_set_of_several_schemes_places_each_credential_where_its_scheme_declares_it(void) {
+  int fails = CT_FAILS;
+  voxgig_list* all = ct_sets();
+  size_t several = 0;
+  int count = 0;
+  char msg[4096];
+  for (size_t i = 0; NULL != all && i < all->len; i++) {
+    voxgig_value* set = all->items[i];
+    voxgig_list* held = ct_set_schemes(set);
+    bool placing = NULL != held && 1 < held->len;
+    for (size_t k = 0; placing && k < held->len; k++) placing = ct_kinded(held->items[k], PLACING);
+    if (!placing) continue;
+    several++;
+    voxgig_value* keys = v_map();
+    for (size_t k = 0; k < held->len; k++) {
+      char value[32], second[32];
+      snprintf(value, sizeof(value), "ZZSET%zuA", k);
+      snprintf(second, sizeof(second), "ZZSET%zuB", k);
+      with_credential(keys, value, v_str_eq(getp(held->items[k], "kind"), "basic") ? second : NULL, held->items[k]);
+    }
+    voxgig_value* ways[2] = { naming(v_clone(keys), name_of(set)), NULL };
+    if (0 == strcmp(name_of(set), chosen(keys))) ways[1] = keys;
+    for (int w = 0; w < 2 && NULL != ways[w]; w++) {
+      char* wire = sent_with(quietly(ways[w]), name_of(set));
+      if (NULL == wire) continue;
+      for (size_t k = 0; k < held->len; k++) {
+        voxgig_value* scheme = held->items[k];
+        char value[32], pair[80];
+        snprintf(value, sizeof(value), "ZZSET%zuA", k);
+        snprintf(pair, sizeof(pair), "%s:ZZSET%zuB", value, k);
+        char* encoded = v_str_eq(getp(scheme, "kind"), "basic") ? clean_base64(pair) : NULL;
+        char* got = carried(BOUND_URL, BOUND_HEADERS, scheme);
+        char* want = formed(scheme, NULL == encoded ? value : encoded);
+        snprintf(msg, sizeof(msg), "%s: %s: %s", name_of(set), name_of(scheme), wire);
+        CHECK_STR_EQ(got, want, msg);
+        count++;
+        free(got);
+        free(want);
+        free(encoded);
+      }
+      free(wire);
+    }
+    voxgig_release(ways[0]);
+    voxgig_release(keys);
+  }
+  if (0 == several) {
+    printf("sets: skipped, this SDK declares no set of several schemes that each place a credential\n");
+    return;
+  }
+  if (fails == CT_FAILS) {
+    printf("sets: placed %d credential(s) of %zu set(s) of several schemes, each where its scheme declares it\n",
+      count, several);
+  }
+}
+
 // The message of a request the server refused as unauthorized, for a client
 // of these options. Malloc'd; NULL where none.
 static char* answer_401(voxgig_value* options) {
@@ -1891,6 +2019,7 @@ int main(void) {
   with_no_set_named_the_first_whose_every_option_has_a_value();
   refuses_a_client_that_can_send_no_set_naming_each();
   a_set_of_several_schemes_takes_no_auth_name_or_auth_prefix();
+  a_set_of_several_schemes_places_each_credential_where_its_scheme_declares_it();
   a_401_names_the_feature_a_set_needs_that_is_off();
 
   TEST_SUMMARY("construction_test");

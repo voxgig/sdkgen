@@ -774,13 +774,14 @@ func namedSet(ctx *core.Context, cleanctx *core.Context, sets []any, name string
 }
 
 // The chosen set's exchange in the feature's options, where the model's hold
-// the primary's. A key an option of its own carries goes to that option's
-// path. The config is shared by every client, so the maps on the way are copied.
+// the primary's. A key bound to an option of its own goes to that option. The
+// config is shared by every client, so the maps on the way are copied.
 func setExchange(config map[string]any, cfgopts map[string]any,
 	set map[string]any) (map[string]any, map[string]any) {
-	var exchange map[string]any
-	for _, scheme := range core.SetSchemes(set) {
-		if exchange = core.ToMapAny(scheme["exchange"]); nil != exchange {
+	var scheme, exchange map[string]any
+	for _, one := range core.SetSchemes(set) {
+		if exchange = core.ToMapAny(one["exchange"]); nil != exchange {
+			scheme = one
 			break
 		}
 	}
@@ -796,6 +797,9 @@ func setExchange(config map[string]any, cfgopts map[string]any,
 	copied := false
 	for _, key := range vs.KeysOf(exchange) {
 		at := core.FeaturePath("secrets", "exchange."+key)
+		if bound, ok := core.ToMapAny(scheme["slot"])["scope"].(string); "scope" == key && ok {
+			at = core.OptionPath(bound)
+		}
 		if block+"."+key == at {
 			own[key] = vs.Clone(exchange[key])
 		} else {

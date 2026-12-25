@@ -120,10 +120,26 @@ function makeClient(kase, sent = [], at = [], got = []) {
   for (const key of Object.keys(kase.options || {})) { place(given, key, kase.options[key]) }
   extended(given)
   for (const key of Object.keys(given)) { define(opts, key, given[key]) }
+  serverVariables(opts)
   place(opts, pathOf('feature'), scripted(kase.feature), true)
   place(opts, pathOf('utility'),
     { fetcher: scriptedFetcher(kase.res || [{ status: 200, body: {} }], sent, at, got) }, true)
   return new SDK(opts)
+}
+
+
+// A live client is refused without a server variable its base URL names and
+// the API leaves empty, so each one a case leaves out takes test mode's value.
+function serverVariables(opts) {
+  const at = (node, path) => path.split('.').reduce((here, key) => here?.[key], node)
+  const unset = (val) => [undefined, null, ''].includes(val)
+  const own = config.options
+  if (false !== at(opts, pathOf('test.active'))) { return }
+  const base = at(opts, pathOf('base')) ?? at(own, pathOf('base'))
+  for (const [, name] of ('string' === typeof base ? base : '').matchAll(/\{([A-Za-z0-9_]+)\}/g)) {
+    const path = pathOf('server.variable') + '.' + name
+    if (unset(at(opts, path)) && unset(at(own, path))) { place(opts, path, 'test-' + name) }
+  }
 }
 
 

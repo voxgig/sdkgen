@@ -133,9 +133,25 @@ class FeatureCorpusTest < Minitest::Test
     (kase["options"] || {}).each { |key, val| place(given, key, val) }
     extended(given)
     opts.merge!(given)
+    server_variables(opts)
     place(opts, path_of("feature"), scripted(kase["feature"]), true)
     place(opts, path_of("utility"), { "fetcher" => scripted_fetcher(kase["res"], sent, times, got) }, true)
     ProjectNameSDK.new(opts)
+  end
+
+  # A live client is refused without a server variable its base URL names and
+  # the API leaves empty, so each one a case leaves out takes test mode's value.
+  def server_variables(opts)
+    at = ->(node, path) { path.split(".").reduce(node) { |here, key| here.is_a?(Hash) ? here[key] : nil } }
+    return unless false == at.(opts, path_of("test.active"))
+    own = ProjectNameConfig.shared_config["options"] || {}
+    base = at.(opts, path_of("base"))
+    base = at.(own, path_of("base")) if base.nil?
+    (base.is_a?(String) ? base : "").scan(/\{([A-Za-z0-9_]+)\}/).each do |(name)|
+      path = path_of("server.variable") + "." + name
+      next unless [nil, ""].include?(at.(opts, path)) && [nil, ""].include?(at.(own, path))
+      place(opts, path, "test-" + name)
+    end
   end
 
   # Every operation this SDK declares, in a stable order.

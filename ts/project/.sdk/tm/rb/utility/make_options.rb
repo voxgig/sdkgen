@@ -87,7 +87,7 @@ module ProjectNameUtilities
   # A set by its name, its schemes' names joined by + in any order, else the
   # set a declared scheme, or a kind only one scheme has, is sent alone in.
   def self.named_set(ctx, cleanctx, sets, name, sdkname)
-    key = ->(n) { n.to_s.split("+").sort.join("+") }
+    key = ->(n) { n.to_s.split("+", -1).sort.join("+") }
     found = sets.find { |set| key.(name) == key.(set["name"]) }
     return found unless found.nil?
 
@@ -121,10 +121,11 @@ module ProjectNameUtilities
   end
 
   # The chosen set's exchange in the feature's options, where the model's hold
-  # the primary's. A key an option of its own carries goes to that option's path.
+  # the primary's. A key bound to an option of its own goes to that option.
   # @return [Array(Hash, Hash)]
   def self.set_exchange(config, cfgopts, set)
-    exchange = (set["scheme"] || []).map { |s| s["exchange"] }.find { |x| x.is_a?(Hash) }
+    scheme = (set["scheme"] || []).find { |s| s["exchange"].is_a?(Hash) }
+    exchange = scheme.nil? ? nil : scheme["exchange"]
     secrets = ProjectNameStruct.getprop(config["feature"], "secrets")
     fopts = ProjectNameStruct.getprop(secrets, "options")
     return [config, cfgopts] if exchange.nil? || !fopts.is_a?(Hash)
@@ -132,7 +133,8 @@ module ProjectNameUtilities
     own = {}
     placed = cfgopts
     exchange.each do |key, val|
-      at = feature_path("secrets", "exchange.#{key}")
+      bound = "scope" == key ? ProjectNameStruct.getprop(scheme["slot"], "scope") : nil
+      at = bound.is_a?(String) ? option_path(bound) : feature_path("secrets", "exchange.#{key}")
       if "#{block}.#{key}" == at
         own[key] = ProjectNameStruct.clone(val)
       else

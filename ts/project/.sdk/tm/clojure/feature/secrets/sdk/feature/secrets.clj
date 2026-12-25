@@ -9,9 +9,8 @@
 ;; an explicit credential given in code. This feature makes it ONE SOURCE
 ;; among several rather than the only one: when active, the credential is
 ;; resolved through a sekreto chain in which the explicit option (when set)
-;; is the FIRST provider - a `memory` store named `options` - so an explicit
-;; value always wins, by sekreto's own first-hit rule rather than by
-;; special-case logic.
+;; is the FIRST provider - one named `options` - so an explicit value always
+;; wins, by sekreto's own first-hit rule rather than by special-case logic.
 ;;
 ;; WHERE THIS NAMESPACE LIVES. `feature/secrets/sdk/feature/secrets.clj`,
 ;; not `src/feature/...`: Clojure resolves a namespace to a file searched
@@ -443,9 +442,9 @@
     ;; Each record is asked of the chain by its id. An UNCACHED miss after an
     ;; earlier hit is a revocation: the chain now says no provider has the
     ;; secret, so the value must not keep going out on the wire. (An explicit
-    ;; credential OPTION is never lost here - it seats FIRST in the chain as a
-    ;; memory store, so the chain HITS while one is set.) A credential each
-    ;; scheme sends decides the hit.
+    ;; credential OPTION is never lost here - it seats FIRST in the chain, so
+    ;; the chain HITS while one is set.) A credential each scheme sends
+    ;; decides the hit.
     (let [held (into {} (map (fn [[id secret-name]] [id (secret! fa s secret-name)])) (st fa :names))
           hit (every? #(some? (get held %)) (st fa :sends))
           x (st fa :exchange)]
@@ -456,7 +455,7 @@
           (swap! fa assoc
                  :clientid (or (secret! fa s idname) "")
                  :clientsecret (or (secret! fa s secretname) ""))
-          (hold! fa))
+          (and (hold! fa) hit))
 
         (nil? x)
         (do
@@ -474,7 +473,7 @@
               found (or (secret! fa s asked)
                         (when (and (not= "" named) (not= named asked)) (secret! fa s named)))]
           (swap! fa assoc :refresh (or found ""))
-          (hold! fa))))
+          (and (hold! fa) hit))))
     false))
 
 
@@ -783,9 +782,13 @@
         ;; provider vocabulary.
         (try
           (let [named (filterv (fn [[k _]] (seq k)) seated)
+                ;; Each value under its record's own name: keyed as
+                ;; environment variables, two records could meet under one key.
+                values (into {} named)
                 specs (into (if (seq named)
-                              [{:kind "memory" :name "options"
-                                :values (into {} (map (fn [[k v]] [(sekreto/envkey k) v])) named)}]
+                              [(reify provider/Provider
+                                 (lookup [_ n] (get values n))
+                                 (describe [_] "options"))]
                               [])
                             (map (fn [p] (checkspec (spec-of p))) given))]
             (swap! fa assoc :sek (sekreto/sekreto specs {:plugins (st fa :plugins)

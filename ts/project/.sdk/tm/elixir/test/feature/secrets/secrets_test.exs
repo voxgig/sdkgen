@@ -2,7 +2,7 @@
 #
 # The contract under test: the credential OPTION the scheme binds keeps its
 # exact old meaning and always wins, because ProjectName.Feature.Secrets
-# places it FIRST in the provider chain (a `memory` store named `options`) -
+# places it FIRST in the provider chain (a store named `options`) -
 # explicit-beats-lookup falls out of sekreto's first-hit rule rather than
 # from special-case logic.
 # With the feature inactive nothing changes at all. With it active and the
@@ -353,7 +353,7 @@ defmodule ProjectName.SecretsTest do
 
   # What the set tests asked of the chain, printed once every case has run.
   setup_all do
-    seen = :counters.new(7, [])
+    seen = :counters.new(10, [])
     :persistent_term.put({__MODULE__, :seen}, seen)
 
     on_exit(fn ->
@@ -368,6 +368,12 @@ defmodule ProjectName.SecretsTest do
         IO.puts(
           "secrets: refresh sets asked the chain for the refresh token by its own id in #{c.(6)} set(s), " <>
             "and by the credential's name where that held none in #{c.(7)}"
+        )
+
+        IO.puts(
+          "secrets: #{c.(8)} value(s) given in code reached their own scheme, " <>
+            "#{c.(9)} token request(s) carried their scheme's scope, " <>
+            "and #{c.(10)} set(s) resolved in part were asked again"
         )
       end
     end)
@@ -1861,10 +1867,24 @@ defmodule ProjectName.SecretsTest do
   # ---- sets of schemes -----------------------------------------------------
 
 
+  @rawkinds ["apikey", "bearer"]
+  @buying ["client", "refresh"]
+
   # A set test whose set this SDK lacks says so by name, and passes.
   defp set_skip(why), do: IO.puts("SKIP secrets: " <> why)
 
   defp schemes_of(set), do: ProjectName.Omni.schemes_of(set)
+
+  defp several_keys?(set) do
+    members = schemes_of(set)
+    length(members) > 1 and Enum.all?(members, &(S.getprop(&1, "kind") in @rawkinds))
+  end
+
+  # Whether each record of a set has an environment name of its own.
+  defp apart?(set) do
+    ids = ProjectName.Omni.set_ids(set)
+    length(Enum.uniq(Enum.map(ids, &env_of/1))) == length(ids)
+  end
 
   defp alone?(set, kind) do
     case schemes_of(set) do
@@ -1937,12 +1957,9 @@ defmodule ProjectName.SecretsTest do
     if @noauth, do: @describetag(skip: @noauth)
     if @keyless, do: @describetag(skip: @keyless)
 
+    # Records that meet as environment names share a variable there.
     test "each record of a set of several schemes is asked of the chain by its own id" do
-      set =
-        Enum.find(ProjectName.Omni.sets(), fn set ->
-          members = schemes_of(set)
-          length(members) > 1 and Enum.all?(members, &(S.getprop(&1, "kind") in ["apikey", "bearer"]))
-        end)
+      set = Enum.find(ProjectName.Omni.sets(), &(several_keys?(&1) and apart?(&1)))
 
       if set == nil do
         set_skip("no set of this SDK sends several schemes that each place a key")
@@ -2130,6 +2147,109 @@ defmodule ProjectName.SecretsTest do
         after
           System.delete_env(env_of(refresh))
           System.delete_env(env_of(tok))
+        end
+      end
+    end
+
+    # The feature places what it resolved at the transport, so the wire is read.
+    test "each value given in code reaches its own scheme where two records meet as environment names" do
+      set = Enum.find(ProjectName.Omni.sets(), &(several_keys?(&1) and not apart?(&1)))
+
+      if set == nil do
+        set_skip("no set of this SDK sends two keys whose records meet as environment names")
+      else
+        ids = ProjectName.Omni.set_ids(set)
+        r = recorder()
+        opts = named(set, ids |> Enum.with_index() |> Enum.map(fn {id, i} -> {id, "GIVEN0#{i}"} end))
+        S.setprop(opts, "feature", secrets([{"providers", providers([])}]))
+        res = ProjectName.direct(set_client(r, @base, opts), S.jm(["path", "/thing"]))
+        assert S.getprop(res, "ok") == true, err_message(res)
+
+        for scheme <- schemes_of(set) do
+          id = hd(ProjectName.Omni.slot_ids(scheme))
+          want = formed(scheme, "GIVEN0#{Enum.find_index(ids, &(&1 == id))}")
+          assert carried(hd(api(r)), scheme) == want, S.getprop(scheme, "name")
+        end
+
+        seen(8, length(ids))
+      end
+    end
+
+    test "each client scheme asks for its token with the scope its own exchange declares" do
+      sets =
+        Enum.filter(ProjectName.Omni.sets(), fn set ->
+          scope = if alone?(set, "client"), do: S.getpath(hd(schemes_of(set)), "exchange.scope")
+          is_binary(scope) and scope != ""
+        end)
+
+      if sets == [] do
+        set_skip("no set of this SDK sends a client scheme whose exchange declares a scope")
+      else
+        for set <- sets do
+          [scheme] = schemes_of(set)
+          exchange = S.getprop(scheme, "exchange")
+          r = recorder(%{path: token_path(S.getprop(exchange, "url")), response: S.getprop(exchange, "response") || "access_token"})
+          opts = named(set, [{S.getpath(scheme, "slot.id"), "CLIENT01"}, {S.getpath(scheme, "slot.secret"), "SECRET01"}])
+          S.setprop(opts, "feature", secrets([{"providers", providers([])}, {"exchange", S.jm(["active", true])}]))
+          res = ProjectName.direct(set_client(r, "http://grant.test/api", opts), S.jm(["path", "/thing"]))
+          assert S.getprop(res, "ok") == true, err_message(res)
+          bought = token(r)
+          assert length(bought) == 1, S.getprop(set, "name") <> ": " <> wire(r)
+          body = to_string(hd(bought).body)
+          assert URI.decode_query(body)["scope"] == S.getprop(exchange, "scope"), S.getprop(set, "name") <> ": " <> body
+          seen(9, 1)
+        end
+      end
+    end
+
+    test "a set the chain resolves in part is asked again on the next request" do
+      sets =
+        Enum.filter(ProjectName.Omni.sets(), fn set ->
+          members = schemes_of(set)
+
+          length(members) == 2 and
+            Enum.any?(members, &(S.getprop(&1, "kind") in @buying and S.ismap(S.getprop(&1, "exchange")))) and
+            Enum.any?(members, &(S.getprop(&1, "kind") in @rawkinds))
+        end)
+
+      if sets == [] do
+        set_skip("no set of this SDK sends a key beside a scheme that buys its token")
+      else
+        for set <- sets do
+          members = schemes_of(set)
+          buyer = Enum.find(members, &(S.getprop(&1, "kind") in @buying))
+          key = Enum.find(members, &(S.getprop(&1, "kind") in @rawkinds))
+          keyenv = env_of(hd(ProjectName.Omni.slot_ids(key)))
+          exchange = S.getprop(buyer, "exchange")
+          name = S.getprop(set, "name")
+
+          given =
+            if S.getprop(buyer, "kind") == "client",
+              do: [{S.getpath(buyer, "slot.id"), "CLIENT01"}, {S.getpath(buyer, "slot.secret"), "SECRET01"}],
+              else: [{S.getpath(buyer, "slot.refresh"), "REFRESH01"}]
+
+          r = recorder(%{path: token_path(S.getprop(exchange, "url")), response: S.getprop(exchange, "response") || "access_token"})
+          System.delete_env(keyenv)
+
+          try do
+            opts = named(set, given)
+            S.setprop(opts, "feature", envchain([{"exchange", S.jm(["active", true])}]))
+            client = set_client(r, "http://grant.test/api", opts)
+            first = ProjectName.direct(client, S.jm(["path", "/one"]))
+            System.put_env(keyenv, "LATEKEY01")
+            second = ProjectName.direct(client, S.jm(["path", "/two"]))
+
+            assert S.getprop(first, "ok") == true, name <> ": " <> err_message(first)
+            assert S.getprop(second, "ok") == true, name <> ": " <> err_message(second)
+            sent = api(r)
+            assert length(sent) == 2, name <> ": expected two requests: " <> wire(r)
+            assert carried(Enum.at(sent, 0), key) == nil, name
+            assert carried(Enum.at(sent, 1), key) == formed(key, "LATEKEY01"), name <> ": the second request"
+            assert carried(Enum.at(sent, 1), buyer) == formed(buyer, "ACCESS01"), name
+            seen(10, 1)
+          after
+            System.delete_env(keyenv)
+          end
         end
       end
     end

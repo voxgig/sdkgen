@@ -437,6 +437,14 @@ static inline void place(voxgig_value* node, const char* path, voxgig_value* val
   option_place(node, path, value);
 }
 
+static inline const char* ct_setting_path(const char* id) {
+  for (size_t i = 0; i < OPTION_COUNT; i++) {
+    const OptionEntry* e = &OPTION_ENTRIES[i];
+    if (0 == strcmp(e->id, id)) return NULL != e->home ? e->home : e->path;
+  }
+  return id;
+}
+
 // The options giving a scheme (the first set's where NULL) value and second by
 // slot, placed into opts, which is returned.
 static inline voxgig_value* with_credential(voxgig_value* opts, const char* value, const char* second,
@@ -444,8 +452,10 @@ static inline voxgig_value* with_credential(voxgig_value* opts, const char* valu
   const char* ids[CT_SET_IDS + 1];
   if (NULL == scheme) ct_bound(ids);
   else slot_ids(scheme, ids);
-  if (NULL != value && NULL != ids[0]) place(opts, ids[0], v_str(value), false);
-  if (NULL != second && NULL != ids[0] && NULL != ids[1]) place(opts, ids[1], v_str(second), false);
+  if (NULL != value && NULL != ids[0]) place(opts, ct_setting_path(ids[0]), v_str(value), false);
+  if (NULL != second && NULL != ids[0] && NULL != ids[1]) {
+    place(opts, ct_setting_path(ids[1]), v_str(second), false);
+  }
   return opts;
 }
 

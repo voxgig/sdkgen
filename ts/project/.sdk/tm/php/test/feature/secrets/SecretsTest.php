@@ -6,7 +6,7 @@ declare(strict_types=1);
 //
 // The contract under test: the credential OPTION keeps its exact old meaning
 // and always wins, because the feature places it FIRST in the provider
-// chain (a `memory` store named 'options') - explicit-beats-lookup falls
+// chain (a provider named 'options') - explicit-beats-lookup falls
 // out of sekreto's first-hit rule rather than from special-case logic. With
 // the feature inactive nothing changes at all. With it active and the
 // option unset, the chain (env, a custom provider, a vault) supplies the
@@ -1844,7 +1844,11 @@ ROUTER;
     // `direct`, since resolution lives at the transport.
 
     private static array $seen = ['records' => 0, 'several' => 0, 'basic' => 0, 'signing' => 0,
-        'first' => 0, 'refresh' => 0, 'credname' => 0];
+        'first' => 0, 'refresh' => 0, 'credname' => 0, 'given' => 0, 'scope' => 0, 'again' => 0];
+
+    // The kinds of scheme that send a key as given, and those that buy a token.
+    private const RAWKINDS = ['apikey', 'bearer'];
+    private const BUYING = ['client', 'refresh'];
 
     // Printed only where a set test ran: a test run in a process of its own
     // tears its class down there too.
@@ -1861,6 +1865,9 @@ ROUTER;
             . " signing set(s), and spent the caller's token first in " . $seen['first'] . " client set(s)\n");
         print('secrets: refresh sets asked the chain for the refresh token by its own id in ' . $seen['refresh']
             . " set(s), and by the credential's name where that held none in " . $seen['credname'] . "\n");
+        print('secrets: ' . $seen['given'] . ' value(s) given in code reached their own scheme, ' . $seen['scope']
+            . " token request(s) carried their scheme's scope, and " . $seen['again']
+            . " set(s) resolved in part were asked again\n");
     }
 
     private static function sets(): array
@@ -1930,6 +1937,19 @@ ROUTER;
         return $opts;
     }
 
+    // A set of several schemes, each of which sends a key as given.
+    private static function keysOnly(array $set): bool
+    {
+        return 1 < count($set['scheme'] ?? []) && [] === array_filter($set['scheme'],
+            fn ($x) => !in_array($x['kind'] ?? null, self::RAWKINDS, true));
+    }
+
+    private static function meetAsEnv(array $set): bool
+    {
+        $ids = ProjectNameTestRunner::setIds($set);
+        return count(array_unique(array_map(fn ($id) => self::envOf($id), $ids))) < count($ids);
+    }
+
     private static function exchangePath(array $exchange): string
     {
         $url = $exchange['url'] ?? null;
@@ -1955,10 +1975,10 @@ ROUTER;
 
     public function testEachRecordOfASetOfSeveralSchemesIsAskedOfTheChainByItsOwnId(): void
     {
+        // Records that meet as environment names are one variable there.
         $set = null;
         foreach (self::sets() as $s) {
-            if (null === $set && 1 < count($s['scheme'] ?? []) && [] === array_filter($s['scheme'],
-                fn ($x) => !in_array($x['kind'] ?? null, ['apikey', 'bearer'], true))) {
+            if (null === $set && self::keysOnly($s) && !self::meetAsEnv($s)) {
                 $set = $s;
             }
         }
@@ -2157,6 +2177,107 @@ ROUTER;
         $this->setenv(self::envOf($scheme['slot']['token']), 'OLDREFRESH01');
         $bought('OLDREFRESH01');
         self::$seen['credname']++;
+    }
+
+    public function testEachValueGivenInCodeReachesItsOwnSchemeWhereTwoRecordsMeetAsEnvironmentNames(): void
+    {
+        $set = null;
+        foreach (self::sets() as $s) {
+            if (null === $set && self::keysOnly($s) && self::meetAsEnv($s)) {
+                $set = $s;
+            }
+        }
+        if (null === $set) {
+            $this->markTestSkipped('no set of this SDK sends two keys whose records meet as environment names');
+        }
+        $ids = ProjectNameTestRunner::setIds($set);
+        $wire = new ProjectNameSecretsWire();
+        $res = $this->setClient($wire, $set, array_merge(
+            self::holding(array_map(fn ($id, $i) => [$id, 'GIVEN0' . $i], $ids, array_keys($ids))),
+            ['feature' => ['secrets' => ['active' => true, 'providers' => []]]]))->direct(['path' => '/thing']);
+        $this->assertTrue(true === ($res['ok'] ?? null), 'direct refused: ' . (string)($res['err'] ?? ''));
+        foreach ($set['scheme'] as $scheme) {
+            $id = ProjectNameTestRunner::slotIds($scheme)[0];
+            $this->assertSame(self::formed($scheme, 'GIVEN0' . array_search($id, $ids, true)),
+                self::carried($wire->api()[0], $scheme), (string)$scheme['name']);
+        }
+        self::$seen['given'] += count($ids);
+    }
+
+    public function testEachClientSchemeAsksForItsTokenWithTheScopeItsOwnExchangeDeclares(): void
+    {
+        $sets = array_values(array_filter(self::sets(), fn ($s) => 1 === count($s['scheme'] ?? [])
+            && 'client' === ($s['scheme'][0]['kind'] ?? null)
+            && is_string($s['scheme'][0]['exchange']['scope'] ?? null)
+            && '' !== $s['scheme'][0]['exchange']['scope']));
+        if ([] === $sets) {
+            $this->markTestSkipped('no set of this SDK sends a client scheme whose exchange declares a scope');
+        }
+        foreach ($sets as $set) {
+            $scheme = $set['scheme'][0];
+            $wire = new ProjectNameSecretsWire();
+            $wire->tokenpath = self::exchangePath($scheme['exchange']);
+            $client = $this->setClient($wire, $set, array_merge(
+                ['base' => 'http://grant.test/api'],
+                self::holding([[$scheme['slot']['id'], 'CLIENT01'], [$scheme['slot']['secret'], 'SECRET01']]),
+                ['feature' => ['secrets' => ['active' => true, 'providers' => [], 'exchange' => ['active' => true]]]]));
+
+            $res = $client->direct(['path' => '/thing']);
+
+            $this->assertTrue(true === ($res['ok'] ?? null),
+                $set['name'] . ': direct refused: ' . (string)($res['err'] ?? ''));
+            $bought = $wire->token();
+            $this->assertCount(1, $bought, $set['name'] . ': expected one purchase');
+            parse_str((string)$bought[0]['body'], $form);
+            $this->assertSame($scheme['exchange']['scope'], $form['scope'] ?? null,
+                $set['name'] . ': ' . (string)$bought[0]['body']);
+            self::$seen['scope']++;
+        }
+    }
+
+    public function testASetTheChainResolvesInPartIsAskedAgainOnTheNextRequest(): void
+    {
+        $sets = array_values(array_filter(self::sets(), fn ($s) => 2 === count($s['scheme'] ?? [])
+            && [] !== array_filter($s['scheme'], fn ($x) => in_array($x['kind'] ?? null, self::BUYING, true)
+                && isset($x['exchange']))
+            && [] !== array_filter($s['scheme'], fn ($x) => in_array($x['kind'] ?? null, self::RAWKINDS, true))));
+        if ([] === $sets) {
+            $this->markTestSkipped('no set of this SDK sends a key beside a scheme that buys its token');
+        }
+        foreach ($sets as $set) {
+            $buyer = array_values(array_filter($set['scheme'],
+                fn ($x) => in_array($x['kind'] ?? null, self::BUYING, true)))[0];
+            $key = array_values(array_filter($set['scheme'],
+                fn ($x) => in_array($x['kind'] ?? null, self::RAWKINDS, true)))[0];
+            $keyenv = self::envOf(ProjectNameTestRunner::slotIds($key)[0]);
+            $given = 'client' === $buyer['kind']
+                ? [[$buyer['slot']['id'], 'CLIENT01'], [$buyer['slot']['secret'], 'SECRET01']]
+                : [[$buyer['slot']['refresh'], 'REFRESH01']];
+            $wire = new ProjectNameSecretsWire();
+            $wire->tokenpath = self::exchangePath($buyer['exchange']);
+            $this->clearenv($keyenv);
+            $client = $this->setClient($wire, $set, array_merge(
+                ['base' => 'http://grant.test/api'],
+                self::holding($given),
+                ['feature' => $this->secretsOpts(['exchange' => ['active' => true]])]));
+
+            $first = $client->direct(['path' => '/one']);
+            $this->setenv($keyenv, 'LATEKEY01');
+            $second = $client->direct(['path' => '/two']);
+
+            $this->assertTrue(true === ($first['ok'] ?? null),
+                $set['name'] . ': direct refused: ' . (string)($first['err'] ?? ''));
+            $this->assertTrue(true === ($second['ok'] ?? null),
+                $set['name'] . ': direct refused: ' . (string)($second['err'] ?? ''));
+            $api = $wire->api();
+            $this->assertCount(2, $api, $set['name'] . ': expected two requests');
+            $this->assertNull(self::carried($api[0], $key), (string)$set['name']);
+            $this->assertSame(self::formed($key, 'LATEKEY01'), self::carried($api[1], $key),
+                $set['name'] . ': the second request');
+            $this->assertSame(self::formed($buyer, 'ACCESS01'), self::carried($api[1], $buyer),
+                (string)$set['name']);
+            self::$seen['again']++;
+        }
     }
 }
 

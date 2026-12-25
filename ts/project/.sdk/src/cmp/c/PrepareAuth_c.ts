@@ -338,7 +338,8 @@ Spec* prepare_auth_util(Context* ctx, PNError** err) {
       Named at[2];
       size_t k = names(ctx, item_of(each[pass], i), lone && 1 == pass, at);
       for (size_t j = 0; j < k; j++) {
-        bool ok = listed(own, nown, at[j].name) || place(spec, at[j].where, at[j].name, NULL);
+        bool ok = (0 == strcmp("header", at[j].where) && listed(own, nown, at[j].name)) ||
+          place(spec, at[j].where, at[j].name, NULL);
         free(at[j].name);
         if (!ok) {
           *err = context_make_error(ctx, "auth_alloc", "Could not allocate the cookie header.");

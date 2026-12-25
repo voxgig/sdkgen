@@ -26,7 +26,7 @@ import voxgig.plugin.{Definition, VBool, VList, VMap, VNull, VNum, VStr, Value}
 // credential given in code. This feature makes it ONE SOURCE among several
 // rather than the only one: when active, the credential is resolved through a
 // sekreto chain in which the explicit option (when set) is the FIRST
-// provider - a `memory` store named `options` - so an explicit value always
+// provider - one named `options` - so an explicit value always
 // wins, by sekreto's own first-hit rule rather than by special-case logic.
 //
 // WHY THE CREDENTIAL LIVES IN FEATURE STATE, as in every port. The options
@@ -240,18 +240,12 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     val entries = ListBuffer.empty[Any]
     var seated = ListMap.empty[String, String]
 
+    // An unusable secret NAME is not refused here: the chain is asked for it,
+    // where checkname raises it and the transport gate turns it into a refusal.
     def give(seat: String, explicit: Object): Unit = explicit match {
       case value: String if value.nonEmpty =>
         register(value)
-        if ("" != seat) {
-          try seated = seated.updated(com.voxgig.sekreto.envkey(seat, None), value)
-          catch {
-            // An unusable secret NAME. Not fatal here: the same name is about to
-            // be asked of the chain, where checkname raises it again and the
-            // transport gate turns it into a refusal.
-            case _: RuntimeException =>
-          }
-        }
+        if ("" != seat) seated = seated.updated(seat, value)
       case _ =>
     }
     def value(id: String): Object = if (id == null) null else OptionUtility.option(ctx, OPTION.get(id))
@@ -292,7 +286,7 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     }
 
     if (seated.nonEmpty) {
-      entries += ProviderSpec(kind = "memory", name = Some("options"), values = Some(seated))
+      entries += SecretsFeature.givenStore(seated)
     }
 
     val plist = FeatureOptions.foptList(options, "providers")
@@ -436,14 +430,14 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     if (this.xactive && this.xclient) {
       this.clientid = secret(this.clientnames._1)
       this.clientsecret = secret(this.clientnames._2)
-      return hold()
+      return hold() && hit
     }
 
     if (!this.xactive) {
       // An UNCACHED miss after an earlier hit is a revocation: the chain now
       // says no provider has the secret, so the resolved value must not keep
       // going out on the wire. (An explicit credential OPTION is never lost
-      // here - it seats FIRST in the chain as a memory provider, so the
+      // here - it seats FIRST in the chain as the `options` provider, so the
       // chain HITS while one is set.)
       this.cred = if (this.tokenid == null) "" else this.held.getOrElse(this.tokenid, "")
       return hit
@@ -461,7 +455,7 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
     register(found.orNull)
     this.refresh = found.getOrElse("")
 
-    hold()
+    hold() && hit
   }
 
   private def secret(name: String): String = {
@@ -861,6 +855,13 @@ object SecretsFeature {
   // An env store holds these as CLIENT_ID and CLIENT_SECRET.
   private val CLIENT_ID = "client.id"
   private val CLIENT_SECRET = "client.secret"
+
+  // The credentials given in code, each under its record's own name: a store
+  // keyed as the environment would meet two records whose names differ in `.` and `_`.
+  private def givenStore(values: ListMap[String, String]): Provider = new Provider {
+    def lookup(name: String): Option[String] = values.get(name)
+    def describe(): String = "options"
+  }
 
   // Renewed a minute early, as sekreto renews its own tokens, and never
   // within a second of the purchase. A response without expires_in sets no

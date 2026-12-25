@@ -330,7 +330,7 @@ func prepareAuthUtil(ctx *core.Context) (*core.Spec, error) {
 	}
 	for i, scheme := range append(first, schemes...) {
 		for _, at := range namesOf(ctx, scheme, lone && len(first) <= i) {
-			if !slices.Contains(own, at.name) {
+			if !("header" == at.where && slices.Contains(own, at.name)) {
 				place(ctx, at.where, at.name, nil)
 			}
 		}

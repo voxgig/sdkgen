@@ -267,7 +267,7 @@ func prepareAuthUtil(_ ctx: Context) throws -> Spec {
   let first = setSchemes(gp(ctx.config, "sets").asList?.items.first?.asMap)
   for scheme in first + schemes {
     let mine = lone && schemes.contains(where: { $0 === scheme })
-    for at in authNames(ctx, scheme, mine) where !own.contains(at.name) {
+    for at in authNames(ctx, scheme, mine) where !("header" == at.at && own.contains(at.name)) {
       authPlace(spec, at.at, at.name, nil)
     }
   }

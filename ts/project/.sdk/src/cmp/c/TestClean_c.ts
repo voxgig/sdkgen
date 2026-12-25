@@ -231,7 +231,7 @@ static void build_records(void) {
   voxgig_value* filled = credential(CANARY_APIKEY, CANARY_SECRET, NULL);
   for (size_t i = 0; i < OPTION_COUNT && NRECORDS < MAX_RECORDS; i++) {
     const OptionEntry* e = &OPTION_ENTRIES[i];
-    if (!e->active || !e->secret || option_lookup(filled, e->id, NULL)) continue;
+    if (!e->active || !e->secret || option_lookup(filled, ct_setting_path(e->id), NULL)) continue;
     char bare[128];
     size_t n = 0;
     for (const char* c = e->id; '\\0' != *c && n + 1 < sizeof(bare); c++) {
@@ -247,7 +247,9 @@ static void build_records(void) {
 
 // The same options with every other credential record's canary.
 static voxgig_value* recorded(voxgig_value* opts) {
-  for (size_t i = 0; i < NRECORDS; i++) place(opts, RECORD_IDS[i], v_str(RECORDS[i]), false);
+  for (size_t i = 0; i < NRECORDS; i++) {
+    place(opts, ct_setting_path(RECORD_IDS[i]), v_str(RECORDS[i]), false);
+  }
   return opts;
 }
 
@@ -964,8 +966,12 @@ ${capability}int main(void) {
   }
 
   // A name given at run time replaces the declared one: the match leaves
-  // out whichever name prepare_auth placed.
-  drive(make_sdk_with(SC_OK, NULL, NULL, cmap(1, "name", v_str("zzcred"))), op, NULL);
+  // out whichever name prepare_auth placed. A set of several schemes takes
+  // no name.
+  voxgig_list* chosen = ct_set_schemes(set_of(v_map()));
+  if (NULL == chosen || chosen->len < 2) {
+    drive(make_sdk_with(SC_OK, NULL, NULL, cmap(1, "name", v_str("zzcred"))), op, NULL);
+  }
 
   // A credential mistyped as a map is rejected by validation, whose message
   // quotes the value it rejected; with and without a clean block.

@@ -815,6 +815,104 @@ defmodule ProjectName.ConstructionTest do
     end
   end
 
+  # What one request of a client of these options carried.
+  defp sent_with(options) do
+    {:ok, sent} = Agent.start_link(fn -> [] end)
+    given = if S.ismap(options), do: S.clone(options), else: S.jm([])
+    S.setpath(given, Omni.id_home("base"), @keyless_base)
+    S.setprop(given, "utility", S.getprop(keyless_opts(sent), "utility"))
+    client = ProjectName.new(Omni.at_path(given))
+    res = ProjectName.direct(client, S.jm(["path", "/probe", "method", "GET"]))
+    assert true == S.getprop(res, "ok"), "the request failed: " <> inspect(S.getprop(res, "err"))
+    hd(Agent.get(sent, & &1))
+  end
+
+  # What one request carries under a scheme, where that scheme places it.
+  defp carried(wire, scheme) do
+    auth = map_or(S.getprop(scheme, "auth"), S.jm([]))
+    where = S.getprop(auth, "in")
+    where = if is_binary(where) and where != "", do: where, else: "header"
+    name = if is_binary(S.getprop(auth, "name")), do: S.getprop(auth, "name"), else: "Authorization"
+
+    found =
+      case where do
+        "query" ->
+          case String.split(wire.url, "?", parts: 2) do
+            [_, query] ->
+              for pair <- String.split(query, "&"), [key | val] = String.split(pair, "="), name == URI.decode(key),
+                do: URI.decode(Enum.join(val, "="))
+
+            _ ->
+              []
+          end
+
+        "cookie" ->
+          for piece <- String.split(Map.get(wire.headers, "cookie", ""), ";"),
+              [key | val] = String.split(String.trim(piece), "="),
+              name == key,
+              do: Enum.join(val, "=")
+
+        _ ->
+          List.wrap(Map.get(wire.headers, String.downcase(name)))
+      end
+
+    if found == [], do: nil, else: Enum.join(found, ", ")
+  end
+
+  defp formed(scheme, value) do
+    auth = map_or(S.getprop(scheme, "auth"), S.jm([]))
+    where = S.getprop(auth, "in")
+    where = if is_binary(where) and where != "", do: where, else: "header"
+    prefix = if "header" == where and is_binary(S.getprop(auth, "prefix")), do: S.getprop(auth, "prefix"), else: ""
+    if prefix == "", do: value, else: prefix <> " " <> value
+  end
+
+  # With no feature placing it, each scheme of a set of several sends its own
+  # options where the API declares it, whether the set is named or chosen by
+  # its values.
+  test "construction sets: a set of several schemes places each credential where its scheme declares it" do
+    several =
+      Enum.filter(Omni.sets(), fn set ->
+        schemes = Omni.schemes_of(set)
+        length(schemes) > 1 and Enum.all?(schemes, &(S.getprop(&1, "kind") in ["apikey", "bearer", "basic"]))
+      end)
+
+    if several == [] do
+      set_skip("this SDK declares no set of several schemes that each place a credential")
+    else
+      count =
+        Enum.reduce(several, 0, fn set, count ->
+          schemes = Omni.schemes_of(set)
+          own = for {_, i} <- Enum.with_index(schemes), do: {"ZZSET#{i}A", "ZZSET#{i}B"}
+          keys = S.jm([])
+
+          for {scheme, {key, pass}} <- Enum.zip(schemes, own), [first | rest] <- [Omni.slot_ids(scheme)] do
+            S.setpath(keys, Omni.id_home(first), key)
+            if "basic" == S.getprop(scheme, "kind") and rest != [], do: S.setpath(keys, Omni.id_home(hd(rest)), pass)
+          end
+
+          ways = [with_scheme(keys, S.getprop(set, "name"))]
+          ways = if S.getprop(set, "name") == chose(keys), do: ways ++ [keys], else: ways
+
+          Enum.reduce(ways, count, fn options, count ->
+            wire = sent_with(quietly(options))
+
+            Enum.reduce(Enum.zip(schemes, own), count, fn {scheme, {key, pass}}, count ->
+              value = if "basic" == S.getprop(scheme, "kind"), do: Base.encode64(key <> ":" <> pass), else: key
+
+              assert formed(scheme, value) == carried(wire, scheme),
+                     "#{S.getprop(set, "name")}: #{S.getprop(scheme, "name")}: #{inspect(wire)}"
+
+              count + 1
+            end)
+          end)
+        end)
+
+      IO.puts("sets: placed #{count} credential(s) of #{length(several)} set(s) of several schemes, " <>
+                "each where its scheme declares it")
+    end
+  end
+
   # The message of a request the server refused as unauthorized, for a client of these options.
   defp answer401(options) do
     fetcher = fn _ctx, _url, _fetchdef ->

@@ -132,7 +132,7 @@ private func percent(_ s: String) -> String {
 // registers by the record's secret flag, wherever the model moves it.
 private let FILLED: [String] = {
   let given = Value.map(SdkRunner.credential(.string(canaryCredential), .string(canarySecret)))
-  return OPTION_ENTRIES.map { $0.id }.filter { !optionWalk(given, $0).isNoval }
+  return OPTION_ENTRIES.map { $0.id }.filter { !optionWalk(given, SdkRunner.settingPath($0)).isNoval }
 }()
 
 // A record's canary: its place among them, and its id's letters and digits.
@@ -523,7 +523,7 @@ ${cost ? `    if hasFeature("cost") {
 
     let opts = SdkRunner.credential(.string(canaryCredential), .string(canarySecret))
     for record in RECORDS {
-      SdkRunner.place(opts, record.id, .string(record.value))
+      SdkRunner.place(opts, SdkRunner.settingPath(record.id), .string(record.value))
     }
     opts.entries["headers"] = .map(vm(("X-Custom-Token", .string(canaryHeader))))
     opts.entries["clean"] = .map(clean)
@@ -868,10 +868,13 @@ ${candidateLines}
     }
 
     // A name given at run time replaces the declared one: the match leaves
-    // out whichever name prepareAuth placed.
-    _ = try ${Name}CleanTest.drive(
-      ${Name}CleanTest.makeSdk(${Name}CleanTest.scenarios[0], box, auth: vm(("name", .string("zzcred")))),
-      target, VMap(), box)
+    // out whichever name prepareAuth placed. A set of several schemes takes
+    // no name.
+    if setSchemes(SdkRunner.setOf()?.asMap).count < 2 {
+      _ = try ${Name}CleanTest.drive(
+        ${Name}CleanTest.makeSdk(${Name}CleanTest.scenarios[0], box, auth: vm(("name", .string("zzcred")))),
+        target, VMap(), box)
+    }
 
     // A credential mistyped as a map is refused by validation, whose message
     // quotes the value it refused; with and without a clean block.

@@ -842,6 +842,61 @@ def test_construction_a_set_of_several_schemes_takes_no_auth_name_or_auth_prefix
     print("sets: refused auth.name and auth.prefix for %d set(s) of several schemes" % len(several))
 
 
+def carried(wire, scheme):
+    """What one request carries under a scheme, where that scheme places it."""
+    auth = scheme.get("auth") or {}
+    where = auth.get("in") or "header"
+    name = str(auth.get("name") or "Authorization")
+    headers = wire.get("headers") or {}
+    found = []
+    if "query" == where:
+        found = parse_qs(urlparse(str(wire.get("url") or "")).query, keep_blank_values=True).get(name, [])
+    elif "cookie" == where:
+        for piece in str(headers.get("cookie") or "").split(";"):
+            key, _, val = piece.strip().partition("=")
+            if name == key:
+                found.append(val)
+    elif name.lower() in headers:
+        found.append(headers[name.lower()])
+    return None if not found else ", ".join(found)
+
+
+def formed(scheme, value):
+    auth = scheme.get("auth") or {}
+    prefix = auth["prefix"] if "header" == (auth.get("in") or "header") and \
+        isinstance(auth.get("prefix"), str) else ""
+    return value if "" == prefix else prefix + " " + value
+
+
+# With no feature placing it, each scheme of a set of several sends its own
+# options where the API declares it, whether the set is named or chosen by
+# its values.
+def test_construction_a_set_of_several_schemes_places_each_credential_where_its_scheme_declares_it():
+    several = [s for s in SETS if 1 < len(s["scheme"]) and
+               all(x.get("kind") in ("apikey", "bearer", "basic") for x in s["scheme"])]
+    if not several:
+        pytest.skip("this SDK declares no set of several schemes that each place a credential")
+    count = 0
+    for found in several:
+        own = [("ZZSET%dA" % i, "ZZSET%dB" % i) for i in range(len(found["scheme"]))]
+        keys = {}
+        for i, scheme in enumerate(found["scheme"]):
+            keys.update(credential(own[i][0], own[i][1] if "basic" == scheme["kind"] else None, scheme))
+        ways = [dict(keys, auth={"scheme": found["name"]})]
+        if found["name"] == chosen(keys):
+            ways.append(keys)
+        for options in ways:
+            wire = json.loads(_sent(quietly(options)))
+            for i, scheme in enumerate(found["scheme"]):
+                value = base64.b64encode((own[i][0] + ":" + own[i][1]).encode()).decode() \
+                    if "basic" == scheme["kind"] else own[i][0]
+                assert formed(scheme, value) == carried(wire, scheme), \
+                    found["name"] + ": " + scheme["name"] + ": " + json.dumps(wire)
+                count += 1
+    print("sets: placed %d credential(s) of %d set(s) of several schemes, each where its scheme declares it" %
+          (count, len(several)))
+
+
 # A set whose scheme needs a feature that is off, the signer or the secrets
 # feature that buys a token the caller does not hold, constructs where the
 # project does not require its credential, and an unauthorized answer names it.

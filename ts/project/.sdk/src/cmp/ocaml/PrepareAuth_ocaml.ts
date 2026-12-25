@@ -234,7 +234,7 @@ let prepare_auth_util (ctx : ctx) : (spec option * sdk_error option) =
     List.iter (fun (list, mine) ->
         List.iter (fun scheme ->
             List.iter (fun (where, name) ->
-                if not (List.mem name own) then place spec where name None)
+                if not ("header" = where && List.mem name own) then place spec where name None)
               (names ctx scheme (lone && mine))) list)
       [(first, false); (schemes, true)];
     let carried = carried_headers spec in

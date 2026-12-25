@@ -210,16 +210,20 @@
             (if met [met "met"] [(first sets) "first"])))))))
 
 ;; The chosen set's exchange in the feature's options, where the model's hold
-;; the primary's. A key an option of its own carries goes to that option's path.
+;; the primary's. A key bound to an option of its own goes to that option.
 (defn- set-exchange [config cfgopts set]
-  (let [exchange (some #(let [x (vs/getprop % "exchange")] (when (vs/ismap x) x)) (set-schemes set))
+  (let [scheme (some #(when (vs/ismap (vs/getprop % "exchange")) %) (set-schemes set))
+        exchange (when scheme (vs/getprop scheme "exchange"))
         fopts (vs/getpath config "feature.secrets.options")]
     (if (or (nil? exchange) (not (vs/ismap fopts)))
       [config cfgopts]
       (let [block (feature-path "secrets" "exchange")
             own (vs/jm)
             placed (reduce (fn [placed k]
-                             (let [at (feature-path "secrets" (str "exchange." k))
+                             (let [bound (when (= "scope" k) (vs/getpath scheme "slot.scope"))
+                                   at (if (string? bound)
+                                        (or (:path (OPTION bound)) bound)
+                                        (feature-path "secrets" (str "exchange." k)))
                                    v (vs/clone (vs/getprop exchange k))]
                                (if (= (str block "." k) at)
                                  (do (.put ^java.util.Map own k v) placed)

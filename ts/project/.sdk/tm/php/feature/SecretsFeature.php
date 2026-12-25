@@ -64,7 +64,7 @@ class ProjectNameSecretsMapProvider implements \Voxgig\Sekreto\Provider
 // credential given in code. This feature makes it ONE SOURCE among several
 // rather than the only one: when active, the apikey is resolved through a
 // sekreto chain in which the explicit option (when set) is the FIRST
-// provider - a `memory` store named 'options' - so an explicit value always
+// provider - a provider named 'options' - so an explicit value always
 // wins, by sekreto's own first-hit rule rather than by special-case logic.
 // When the option is unset, the remaining providers (env, dotenv, a vault)
 // are asked in order, and moving a credential from code to a vault becomes
@@ -276,7 +276,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
             if (is_string($value) && '' !== $value) {
                 $this->_register($value);
                 if ('' !== $name) {
-                    $values[\Voxgig\Sekreto\Name::envkey($name)] = $value;
+                    $values[$name] = $value;
                 }
             }
         };
@@ -320,11 +320,10 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
             $specs = [];
 
             if (0 < count($values)) {
-                $specs[] = [
-                    'kind' => 'memory',
-                    'name' => 'options',
-                    'values' => $values,
-                ];
+                $specs[] = new ProjectNameSecretsMapProvider([
+                    'lookup' => fn (string $name): ?string => $values[$name] ?? null,
+                    'describe' => fn (): string => 'options',
+                ]);
             }
 
             $providers = $options['providers'] ?? null;
@@ -495,7 +494,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         if (null !== $this->exchange && self::GRANT_CLIENT === $this->exchange['grant']) {
             $this->clientid = $this->secret($this->clientnames[0]);
             $this->clientsecret = $this->secret($this->clientnames[1]);
-            return $this->hold();
+            return $this->hold() && $hit;
         }
 
         if (null === $this->exchange) {
@@ -503,8 +502,8 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
             // chain now says no provider has the secret, so the resolved
             // value must not keep going out on the wire. (An explicit
             // credential OPTION is never lost here - it seats FIRST in the
-            // chain as a memory provider, so the chain HITS while one is
-            // set and the miss branch is unreachable.)
+            // chain, so the chain HITS while one is set and the miss branch
+            // is unreachable.)
             $this->setcred(null === $this->tokenid ? null : ($this->held[$this->tokenid] ?? null));
             return $hit;
         }
@@ -520,7 +519,7 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
         // what gets to say whether it does.
         $this->refresh = $found;
 
-        return $this->hold();
+        return $this->hold() && $hit;
     }
 
     private function secret(string $name): ?string
