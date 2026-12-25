@@ -234,7 +234,10 @@ class SecretsFeature extends BaseFeature {
         getOnlyRefusal(this._client._rootctx, url, { method }),
     })
 
-    ;(client as any)._secrets = this
+    // It holds what the chain resolved: a spread of the client leaves it out.
+    Object.defineProperty(client, '_secrets', {
+      value: this, enumerable: false, writable: true, configurable: true
+    })
 
     if (null != this._exchange) {
       const self = this

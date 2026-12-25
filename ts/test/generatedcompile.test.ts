@@ -11533,6 +11533,19 @@ main: kit: info: requirement: [ [ 'api_email', 'api_key' ] ]
 main: kit: config: auth: active: true
 `,
   },
+  // A project that starts the secrets feature: what its chain resolved stays
+  // on the feature, which a client of some targets holds by name.
+  {
+    name: 'header',
+    server: 'the secrets feature started by the project',
+    extra: `
+main: kit: config: auth: { active: true, prefix: '', in: 'header', name: 'X-Api-Key' }
+main: kit: feature: secrets: config: options: active: true
+`,
+    features: [...CLEAN_FEATURES, 'secrets'],
+    dir: '-secrets',
+    records: 3,
+  },
   // An API that declares no scheme: the client takes no credential option,
   // and its errors still quote the credential canary.
   {

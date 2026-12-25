@@ -315,8 +315,12 @@ class SecretsFeature extends BaseFeature {
     })
 
     // Seam for ProjectNameSDK.prepare() (no feature hooks on that path)
-    // and for the public secrets() accessor.
-    client._secrets = this
+    // and for the public secrets() accessor. It holds what the chain
+    // resolved, so a spread or a logger walking the client's own properties
+    // must not reach it.
+    Object.defineProperty(client, '_secrets', {
+      value: this, enumerable: false, writable: true, configurable: true
+    })
 
     // Wrap the transport ONLY when there is an exchange to defend. A spent
     // access token is discovered from the response, and this is the one

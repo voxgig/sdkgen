@@ -811,6 +811,11 @@
                       (fn [fctx furl ffd] (transport fa fctx furl ffd inner))))))))
 
 
+;; A client's slots print this atom, which holds what the chain resolved.
+(defmethod print-method ::secrets [_ ^java.io.Writer w]
+  (.write w "#sdk/secrets {\"name\":\"secrets\"}"))
+
+
 ;; The feature atom. `plugins` is the vector of voxgig/plugin definitions
 ;; the generated sdk.config selected for this feature.
 (defn secrets-feature
@@ -825,7 +830,8 @@
                    :cache true :sek nil
                    :exchange nil :refresh "" :clientid "" :clientsecret "" :renewat nil
                    :cred "" :initerr nil :resolved false
-                   :lock (Object.) :buylock (Object.)})]
+                   :lock (Object.) :buylock (Object.)}
+                  :meta {:type ::secrets})]
      (swap! fa assoc
             "init" (fn [ctx options] (init! fa ctx options))
             ;; What core/held-option reads for a record's id.
