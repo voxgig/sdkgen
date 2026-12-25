@@ -82,7 +82,6 @@ $REGISTRY{prepare_auth} = sub {
 
 function renderActive(spec: AuthSpec): string {
   const Name = spec.Name
-  const header = spec.wheres.includes('header')
   const query = spec.wheres.includes('query')
   const cookie = spec.wheres.includes('cookie')
 
@@ -99,7 +98,8 @@ BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/option.pm"));
-${cookie ? 'require(Cwd::abs_path("$__dir/prepare_headers.pm"));\n' : ''}${header ? 'require(Cwd::abs_path("$__dir/param.pm"));\n' : ''}
+require(Cwd::abs_path("$__dir/prepare_headers.pm"));
+
 package ${Name}Utilities;
 
 our %REGISTRY;
@@ -119,12 +119,6 @@ my $present = sub {
     || (!ref $v && '' eq $v));
 };
 
-my $schemes_of = sub {
-  my ($set) = @_;
-  return grep { Voxgig::Struct::ismap($_) }
-    @{ Voxgig::Struct::ismap($set) && Voxgig::Struct::islist($set->{scheme}) ? $set->{scheme} : [] };
-};
-
 
 # Where a scheme sends its credential, and under what name. A set of one
 # scheme takes the client's auth.name and auth.prefix options, beneath which
@@ -142,20 +136,6 @@ my $placement = sub {
     'name' => defined $asked ? $fold->($asked) : $declared,
     'prefix' => defined $prefix && !ref $prefix ? "$prefix" : '',
   };
-};
-
-
-# The names a scheme's credential may sit under, each [where, name]: the
-# declared one and the client's own; a signature's header, which the hmac
-# feature writes.
-my $names = sub {
-  my ($ctx, $scheme, $lone) = @_;
-  if ('hmac' eq ($scheme->{kind} // '')) {
-    my $name = Voxgig::Struct::ismap($scheme->{hmac}) ? $text->($scheme->{hmac}{header}) : undef;
-    return defined $name ? (['header', lc $name]) : ();
-  }
-  my $at = $placement->($ctx, $scheme, $lone);
-  return ([$at->{where}, $at->{declared}], [$at->{where}, $at->{name}]);
 };
 
 
@@ -192,12 +172,8 @@ ${cookie ? `
     return;
   }
 ` : ''}
-  if (defined $value) {
-    $headers->{$name} = $value;
-  }
-  else {
-    delete $headers->{$name};
-  }
+  drop_headers($headers, $name);
+  $headers->{$name} = $value if defined $value;
   return;
 };
 
@@ -227,44 +203,14 @@ ${spec.basic ? `
 ` : ''}
   return ${Name}Option::slot_option($ctx, $scheme);
 };
-${header ? `
 
-# The header names of a set's schemes, declared and the client's own.
-my $header_names = sub {
-  my ($ctx, $schemes) = @_;
-  my $lone = 1 == @$schemes;
-  return map { $_->[1] } grep { 'header' eq $_->[0] } map { $names->($ctx, $_, $lone) } @$schemes;
+
+# Whether a call's or a caller's headers hold the one a scheme sends its credential in.
+my $carries = sub {
+  my ($ctx, $scheme, $lone, $held) = @_;
+  return scalar grep { $held->{$_} } scheme_headers($ctx, [$scheme], $lone);
 };
 
-
-# A call's own header under a scheme's name is the caller's credential: each
-# is registered, since a redirect to another origin drops what the registry knows.
-my $own_headers = sub {
-  my ($ctx, $schemes) = @_;
-  my %named = map { ($_ => 1) } $header_names->($ctx, $schemes);
-  my @own;
-  my $keep = sub {
-    my ($name, $val) = @_;
-    return unless defined $val && !Voxgig::Struct::is_jnull($val) && $named{$name};
-    push @own, $name;
-    $ctx->{utility}{clean_add}->($ctx, Voxgig::Struct::stringify($val));
-  };
-  $keep->(lc $_->[1], $_->[2]) for call_args($ctx, 'header');
-  my $call = ref $ctx->{ctrl} ? $ctx->{ctrl}{headers} : undef;
-  $keep->(lc $_, $call->{$_}) for Voxgig::Struct::ismap($call) ? sort keys %$call : ();
-  return @own;
-};
-
-
-# The header names the request carries before this step places a credential:
-# a caller's header under a scheme's name in another case is not cleared, and
-# goes out.
-my $carried_headers = sub {
-  my ($ctx) = @_;
-  my $headers = ref $ctx->{spec} ? $ctx->{spec}{headers} : undef;
-  return Voxgig::Struct::ismap($headers) ? map { lc } keys %$headers : ();
-};
-` : ''}
 
 # Whether the set's credential went onto this request, kept on the call's
 # context for the error a 401 or 403 becomes, with the feature it needed and
@@ -276,11 +222,8 @@ my $credential_mark = sub {
   my ($ctx, $set, $lacking, $carried, $feature) = @_;
   return unless ref($ctx->{out}) eq 'HASH';
   return if ${Name}Option::secrets_active($ctx);
-  my $lone = 1 == (() = $schemes_of->($set));
-  my %carried = map { ($_ => 1) } @$carried;
-  my @missing = grep {
-    !grep { 'header' eq $_->[0] && $carried{ $_->[1] } } $names->($ctx, $_, $lone)
-  } @$lacking;
+  my $lone = 1 == @{ set_schemes($set) } ? 1 : 0;
+  my @missing = grep { !$carries->($ctx, $_, $lone, $carried) } @$lacking;
   if (!@missing) {
     $ctx->{out}{credential} = { 'sent' => Voxgig::Struct::JTRUE() } unless @$lacking;
     return;
@@ -314,54 +257,48 @@ $REGISTRY{prepare_auth} = sub {
     'Expected context spec property to be defined.')) unless $spec;
 
   my $set = ${Name}Option::declared_set($ctx);
-  my @schemes = $schemes_of->($set);
+  my @schemes = @{ set_schemes($set) };
   my $lone = 1 == @schemes ? 1 : 0;
   my $off = ${Name}Helpers::is_false(${Name}Option::option($ctx, $OPTION->{'auth.active'})) ? 1 : 0;
-  my %own = map { ($_ => 1) } ${header ? '$own_headers->($ctx, \\@schemes)' : '()'};
-
-  # Every name the API's first set and this set send under is this step's,
-  # and what it does not send there goes: a credential left under one would
-  # travel beside the set's.
-  my $sets = Voxgig::Struct::ismap($ctx->{config}) ? $ctx->{config}{sets} : undef;
-  my @first = $schemes_of->(Voxgig::Struct::islist($sets) ? $sets->[0] : undef);
-  for my $each ([\\@first, 0], [\\@schemes, $lone]) {
+  my %own = map { ($_ => 1) } own_headers($ctx);
+  register_headers($ctx);
+${query || cookie ? `
+  # Every query parameter and cookie the API's first set and this set send
+  # under is this step's, and what it does not send there goes: a credential
+  # left under one would travel beside the set's.
+  for my $each ([set_schemes((config_sets($ctx))[0]), 0], [\\@schemes, $lone]) {
     my ($list, $alone) = @$each;
-    for my $scheme (@$list) {
-      for my $at ($names->($ctx, $scheme, $alone)) {
-        $place->($ctx, @$at, undef) unless 'header' eq $at->[0] && $own{ $at->[1] };
-      }
+    for my $at (map { $placement->($ctx, $_, $alone) } @$list) {
+      next if 'header' eq $at->{where};
+      $place->($ctx, $at->{where}, $_, undef) for $at->{declared}, $at->{name};
     }
   }
-
-  my @carried = ${header ? '$carried_headers->($ctx)' : '()'};
-  # A call's own header under the scheme's name is its credential.
-  my $own_carries = sub {
-    my ($scheme) = @_;
-    return scalar grep { 'header' eq $_->[0] && $own{ $_->[1] } } $names->($ctx, $scheme, $lone);
-  };
-
+` : ''}
   # A client with auth switched off sends no credential, and is marked
   # before its set is read.
   my $marked = $off;
-  my @lacking = $off ? grep { !$own_carries->($_) } @schemes : ();
+  my $signed = 0;
+  my @sends;
+  my @lacking = $off ? grep { !$carries->($ctx, $_, $lone, \\%own) } @schemes : ();
   my $feature;
   for my $scheme ($off ? () : @schemes) {
-    if ($own_carries->($scheme)) {
-      $marked = 1;
-      next;
-    }
-
+    my $signs = 'hmac' eq ($scheme->{kind} // '');
     # The hmac feature writes the signature on each attempt, after this step.
-    if ('hmac' eq ($scheme->{kind} // '')) {
-      if (!${Name}Helpers::is_true(${Name}Option::feature_option($ctx, 'hmac', 'active'))) {
-        $marked = 1;
-        push @lacking, $scheme;
-        $feature //= 'hmac';
-      }
+    if ($signs && ${Name}Helpers::is_true(${Name}Option::feature_option($ctx, 'hmac', 'active'))) {
+      $signed = 1;
       next;
     }
 
     $marked = 1;
+    # A call's own header under the scheme's name is its credential.
+    next if $carries->($ctx, $scheme, $lone, \\%own);
+
+    if ($signs) {
+      push @lacking, $scheme;
+      $feature //= 'hmac';
+      next;
+    }
+
     my $at = $placement->($ctx, $scheme, $lone);
     my $cred = $credential->($ctx, $scheme);
     if (!$present->($cred)) {
@@ -373,11 +310,15 @@ $REGISTRY{prepare_auth} = sub {
     my $value = !ref $cred ? "$cred" : '';
     # A raw credential (empty prefix, e.g. an apiKey scheme) goes in as-is;
     # only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
-    $place->($ctx, $at->{where}, $at->{name},
-      'header' eq $at->{where} && '' ne $at->{prefix} ? "$at->{prefix} $value" : $value);
+    push @sends, [$at, 'header' eq $at->{where} && '' ne $at->{prefix} ? "$at->{prefix} $value" : $value];
   }
 
-  $credential_mark->($ctx, $set, \\@lacking, \\@carried, $feature) if $marked;
+  drop_caller_headers($ctx, $spec->{headers}, [keys %own], \\@lacking) if $signed || @sends;
+  # What the caller's own headers carry, read before the credentials go in.
+  my %carried = map { (lc $_ => 1) } Voxgig::Struct::ismap($spec->{headers}) ? keys %{ $spec->{headers} } : ();
+  $place->($ctx, $_->[0]{where}, $_->[0]{name}, $_->[1]) for @sends;
+
+  $credential_mark->($ctx, $set, \\@lacking, \\%carried, $feature) if $marked;
   return ($spec, undef);
 };
 
