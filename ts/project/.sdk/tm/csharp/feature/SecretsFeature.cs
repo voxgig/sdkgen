@@ -92,10 +92,6 @@ public class SecretsFeature : BaseFeature
     private bool _declared;
     private Dictionary<string, object?>? _target;
     private bool _lone = true;
-    private bool _basic;
-    private string _where = "header";
-    private string _credname = "Authorization";
-    private string _prefix = "";
     private string? _tokenid;
 
     // Each record the chain is asked for, by its option's id, in the set's
@@ -164,13 +160,6 @@ public class SecretsFeature : BaseFeature
             ?? schemes.FirstOrDefault(s => !"hmac".Equals(StructUtils.GetProp(s, "kind")));
         _lone = 1 == schemes.Count;
         _declared = SdkOption.ConfigOption(ctx, SdkOption.OPTION["auth"]) is Dictionary<string, object?>;
-        _basic = "basic".Equals(StructUtils.GetProp(_target, "kind"));
-        var auth = StructUtils.GetProp(_target, "auth");
-        var authin = StructUtils.GetProp(auth, "in") as string;
-        _where = authin is "query" or "cookie" ? authin : "header";
-        var credname = StructUtils.GetProp(auth, "name") as string;
-        _credname = string.IsNullOrEmpty(credname) ? "Authorization" : credname;
-        _prefix = StructUtils.GetProp(auth, "prefix") as string ?? "";
         _tokenid = SdkOption.SlotId(_target);
 
         if (!Active)
@@ -649,6 +638,15 @@ public class SecretsFeature : BaseFeature
     private object? Transport(Context ctx, string url,
         Dictionary<string, object?> fetchdef, FetcherFunc inner)
     {
+        // A call that passes the client's one credential itself needs nothing
+        // resolved or bought for it.
+        var own = SdkUtility.OwnHeaders(ctx);
+        var owned = Owns(own, _target);
+        if (_lone && owned && null == _initerr)
+        {
+            return inner(ctx, url, fetchdef);
+        }
+
         // Fail-closed, at the ONE seam every wire path crosses. Entity ops,
         // Direct, Graphql and the exchange retries all come through this
         // wrapper. Resolve() is shared and cached: concurrent callers join
@@ -664,14 +662,10 @@ public class SecretsFeature : BaseFeature
         // lives in feature state instead, so the wrapper writes it here -
         // same construction, same suppression rules - and the shared options
         // map stays untouched.
-        var token = Credential();
-        if ("" != token)
-        {
-            url = Reauth(url, fetchdef, token);
-        }
-        url = Replace(url, fetchdef);
+        url = Place(own, url, fetchdef);
 
-        if (null == _exchange)
+        // A refusal of the call's own credential is not one of an expired token.
+        if (null == _exchange || owned)
         {
             return inner(ctx, url, fetchdef);
         }
@@ -767,7 +761,7 @@ public class SecretsFeature : BaseFeature
                 }
             }
 
-            url = Reauth(url, fetchdef, token);
+            url = Reauth(url, fetchdef, _target, token);
 
             attempt++;
         }
@@ -796,53 +790,92 @@ public class SecretsFeature : BaseFeature
         return _declared && SdkOption.Option(_rootctx, SdkOption.OPTION["auth.active"]) is not false;
     }
 
-    // Where PrepareAuth placed the credential the API refused: a header, the
-    // query of the URL sent again, or the cookie. A set of one scheme takes the
-    // client's auth.name and auth.prefix options; several, the scheme's own.
-    private string Reauth(string url, Dictionary<string, object?>? fetchdef, string token)
+    // Puts what the chain resolved, and the exchange bought, where PrepareAuth
+    // placed each scheme's credential: the token held for the scheme it goes
+    // to, each other scheme's record. The hmac feature reads a signing scheme's
+    // records itself, beneath this wrapper.
+    private string Place(List<string> own, string url, Dictionary<string, object?>? fetchdef)
+    {
+        var signing = SdkOption.FeatureOption(_rootctx, "hmac", "active") is true;
+        var tokens = new List<(Dictionary<string, object?> Scheme, string Token)>();
+        var lacking = new List<Dictionary<string, object?>>();
+        foreach (var scheme in SdkOption.SetSchemes(SdkOption.DeclaredSet(_rootctx)))
+        {
+            var signs = "hmac".Equals(StructUtils.GetProp(scheme, "kind"));
+            if ((signs && signing) || Owns(own, scheme))
+            {
+                continue;
+            }
+            var token = Equals(StructUtils.GetProp(scheme, "name"), StructUtils.GetProp(_target, "name"))
+                ? Credential() : signs ? "" : Held(SdkOption.SlotId(scheme));
+            if ("" == token)
+            {
+                lacking.Add(scheme);
+            }
+            else
+            {
+                tokens.Add((scheme, token));
+            }
+        }
+
+        if (0 < tokens.Count && AuthOn() && fetchdef?.GetValueOrDefault("headers") is Dictionary<string, object?> headers)
+        {
+            SdkUtility.DropCallerHeaders(_rootctx, headers, own, lacking);
+        }
+        foreach (var (scheme, token) in tokens)
+        {
+            url = Reauth(url, fetchdef, scheme, token);
+        }
+        return url;
+    }
+
+    // Whether a call's own headers hold the one a scheme's credential goes in.
+    private bool Owns(List<string> own, Dictionary<string, object?>? scheme) =>
+        null != scheme && SdkUtility.SchemeHeaders(_rootctx, new[] { scheme }, _lone).Any(own.Contains);
+
+    // A scheme's credential where PrepareAuth places it: a header, the query of
+    // the URL sent, or the cookie. A set of one scheme takes the client's
+    // auth.name and auth.prefix options; several, the scheme's own.
+    private string Reauth(string url, Dictionary<string, object?>? fetchdef, Dictionary<string, object?>? scheme,
+        string token)
     {
         // Auth off means NO credential, the same answer PrepareAuth gives.
         // Reached defensively - WithRefresh does not retry at all with auth
         // off - but this is the function that writes the credential, so it
         // is where the rule has to hold.
         var on = AuthOn();
-        var given = _lone ? SdkOption.Option(_rootctx, SdkOption.OPTION["auth.name"]) as string : null;
-        var name = string.IsNullOrEmpty(given) ? _credname : given;
-        var prefix = _lone ? SdkOption.Option(_rootctx, SdkOption.OPTION["auth.prefix"]) as string ?? "" : _prefix;
-        return Place(url, fetchdef, _where, name, prefix, on ? (_basic ? Pair(token) : token) : null);
-    }
+        var auth = StructUtils.GetProp(scheme, "auth");
+        var name = _lone ? SdkOption.Option(_rootctx, SdkOption.OPTION["auth.name"]) as string : null;
+        if (string.IsNullOrEmpty(name))
+        {
+            name = StructUtils.GetProp(auth, "name") as string;
+        }
+        if (string.IsNullOrEmpty(name))
+        {
+            name = "Authorization";
+        }
+        var prefix = (_lone ? SdkOption.Option(_rootctx, SdkOption.OPTION["auth.prefix"])
+            : StructUtils.GetProp(auth, "prefix")) as string ?? "";
+        var value = !on ? null : "basic".Equals(StructUtils.GetProp(scheme, "kind")) ? Pair(scheme, token) : token;
 
-    // The set's other credentials the chain resolved, placed as PrepareAuth
-    // places each: it placed the options' values, before this resolution.
-    private string Replace(string url, Dictionary<string, object?>? fetchdef)
-    {
-        if (_lone || !AuthOn())
+        var where = StructUtils.GetProp(auth, "in") as string;
+        if ("query" == where)
+        {
+            return Requery(url, name, value);
+        }
+        if (fetchdef?.GetValueOrDefault("headers") is not Dictionary<string, object?> headers)
         {
             return url;
         }
-        foreach (var scheme in SdkOption.SetSchemes(SdkOption.AuthSet(_rootctx)))
+        if ("cookie" == where)
         {
-            if ("hmac".Equals(StructUtils.GetProp(scheme, "kind")) ||
-                Equals(StructUtils.GetProp(scheme, "name"), StructUtils.GetProp(_target, "name")))
-            {
-                continue;
-            }
-            var value = Held(SdkOption.SlotId(scheme));
-            if ("" == value)
-            {
-                continue;
-            }
-            if ("basic".Equals(StructUtils.GetProp(scheme, "kind")))
-            {
-                var pass = SdkOption.HeldOption(_rootctx, SdkOption.SlotId(scheme, "pass")) as string ?? "";
-                value = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(value + ":" + pass));
-                Register(value);
-            }
-            var auth = StructUtils.GetProp(scheme, "auth");
-            var where = StructUtils.GetProp(auth, "in") as string;
-            url = Place(url, fetchdef, where is "query" or "cookie" ? where : "header",
-                StructUtils.GetProp(auth, "name") as string ?? "", StructUtils.GetProp(auth, "prefix") as string ?? "",
-                value);
+            Recookie(headers, name, value);
+        }
+        else if (null != value)
+        {
+            // The header PrepareAuth wrote, lower-cased.
+            SdkUtility.DropHeaders(headers, new[] { name });
+            headers[name.ToLowerInvariant()] = "" == prefix ? value : prefix + " " + value;
         }
         return url;
     }
@@ -853,41 +886,6 @@ public class SecretsFeature : BaseFeature
         {
             return null == id ? "" : _held.GetValueOrDefault(id) ?? "";
         }
-    }
-
-    // A credential where PrepareAuth places one, or with none, removed: a header,
-    // lower-cased and with any prefix space-joined, the query, or the cookie.
-    private static string Place(string url, Dictionary<string, object?>? fetchdef, string where, string name,
-        string prefix, string? value)
-    {
-        if ("query" == where)
-        {
-            return Requery(url, name, value);
-        }
-
-        if (null == fetchdef ||
-            !fetchdef.TryGetValue("headers", out var hraw) ||
-            hraw is not Dictionary<string, object?> headers)
-        {
-            return url;
-        }
-
-        if ("cookie" == where)
-        {
-            Recookie(headers, name, value);
-            return url;
-        }
-
-        var header = name.ToLowerInvariant();
-        if (null == value)
-        {
-            headers.Remove(header);
-        }
-        else
-        {
-            headers[header] = "" == prefix ? value : prefix + " " + value;
-        }
-        return url;
     }
 
     // The URL with the credential's pair in its query, as MakeUrl writes one,
@@ -930,9 +928,9 @@ public class SecretsFeature : BaseFeature
     }
 
     // Under Basic the token is the user half: PrepareAuth's pair.
-    private string Pair(string token)
+    private string Pair(Dictionary<string, object?>? scheme, string token)
     {
-        var pass = SdkOption.HeldOption(_rootctx, SdkOption.SlotId(_target, "pass")) as string ?? "";
+        var pass = SdkOption.HeldOption(_rootctx, SdkOption.SlotId(scheme, "pass")) as string ?? "";
         var pair = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(token + ":" + pass));
         Register(pair);
         return pair;
