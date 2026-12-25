@@ -835,8 +835,9 @@ public class TestFeature : BaseFeature
     {
         if (ctx.Ctrl?.Explain is { } explain)
         {
-            var test = explain.GetValueOrDefault("test") as Dictionary<string, object?> ??
-                new Dictionary<string, object?>();
+            var test = explain.GetValueOrDefault("test") is Dictionary<string, object?> held
+                ? new Dictionary<string, object?>(held)
+                : new Dictionary<string, object?>();
             test["slot"] = DescribeSlot(stored);
             explain["test"] = test;
         }

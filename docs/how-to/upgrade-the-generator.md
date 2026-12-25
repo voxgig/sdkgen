@@ -5914,6 +5914,53 @@ which a client refuses where the project's model moves that option to
 another path, so the test failed before it searched anything. 5.4.1 sets
 each canary at the path the client reads.
 
+## Upgrade to 5.5.0
+
+Take [the safe path](#the-safe-path). The parts below say what a regenerated
+SDK does differently.
+
+### A timed out call is charged to its operation
+
+The `cost` feature priced an attempt when its answer arrived. The `timeout`
+feature gives up on an attempt before that, so a call that timed out ended with
+nothing spent. Its attempt was charged when it landed, as a second call filed
+under `_.direct`, and an attempt that never landed was not charged at all. In
+`elixir` and `rb`, where the deadline ends the attempt, no timed out attempt was
+charged.
+
+An attempt that is still running when its operation ends is now charged at that
+moment, to that operation, at the price in `rates` or at `unit`. An answer that
+arrives later changes nothing. You can notice this where calls time out:
+
+- `total`, `ops` and `actors` hold the spend as soon as the call has failed,
+  and one request counts as one call.
+- `_.direct` holds the calls of `direct()` and `graphql()` alone.
+- With `overrun: 'deny'` a timed out call uses up its share of the budget, so
+  the next call can be refused where it was sent before.
+
+`py`, `php`, `perl`, `lua`, `rust`, `zig`, `c` and `ocaml` charged a timed out
+attempt to its operation already.
+
+### A timed out call holds nothing its attempt wrote
+
+In `go`, `java`, `kotlin`, `scala`, `csharp`, `swift`, `cpp` and `clojure` the
+`timeout` feature runs each attempt on another thread. An attempt that it gave
+up on went on writing to the call while your code read the error. The attempt
+now works on a copy of the call, and the call takes what it wrote only where
+the answer arrived in time.
+
+So the `explain` record of a call that timed out no longer holds what a feature
+inside the deadline wrote there, such as its `netsim` entry, and the headers on
+the error's request are the ones the call was prepared with.
+
+A feature of your own that wraps the transport in one of these targets reads
+its call from that copy, so two habits need a change:
+
+- State it finds by the context object itself is not there, because the copy is
+  another object. Keep it on the call's `out`, which the copy carries.
+- An object it keeps on `out` and changes in the wrapper is the same object in
+  the copy and in the call, so change it under a lock.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

@@ -3,7 +3,7 @@ package JAVAPACKAGE.core;
 import java.util.Map;
 
 /** Per-call control state: throw behaviour, explain capture, actor, paging. */
-public class Control {
+public class Control implements Cloneable {
 
   // Tri-state: null (default: throw), TRUE, or FALSE (return fallback data).
   public Boolean throwing;
@@ -35,4 +35,15 @@ public class Control {
 
   // Headers for this call alone, over the client's headers option.
   public Map<String, Object> headers;
+
+  // Field for field: what a field holds is shared.
+  @Override
+  public Control clone() {
+    try {
+      return (Control) super.clone();
+    }
+    catch (CloneNotSupportedException e) {
+      throw new AssertionError(e);
+    }
+  }
 }

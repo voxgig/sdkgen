@@ -34,10 +34,13 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntConsumer;
@@ -391,6 +394,48 @@ public class FeatureTest {
     assumeFeatures("timeout");
     FhHarness h = fhMake(null, fhF(new TimeoutFeature(), fhMap("ms", 0)));
     FhOpResult res = h.op(fhOp("load"));
+    assertTrue(res.ok, "expected success: " + res.err);
+  }
+
+  // The attempt the deadline gave up on is priced with no answer to read.
+  @Test
+  public void timeout_costNamesTheSourceOfAnAnsweredAttempt() {
+    assumeFeatures("timeout", "cost", "retry");
+    CountDownLatch release = new CountDownLatch(1);
+    AtomicInteger sent = new AtomicInteger();
+    CostFeature f = new CostFeature();
+    FhHarness h = fhMake(
+        (ctx, url, fetchdef) -> {
+          if (1 == sent.incrementAndGet()) {
+            try {
+              release.await();
+            }
+            catch (InterruptedException e) {
+              Thread.currentThread().interrupt();
+            }
+          }
+          return fhResponse(200, fhMap("ok", true), fhMap("x-cost", "2"));
+        },
+        fhF(f, fhMap("header", "x-cost", "perUnit", 1, "unit", 5)),
+        fhF(new TimeoutFeature(), fhMap("ms", 250)),
+        fhF(new RetryFeature(), fhMap("retries", 1, "minDelay", 0)));
+    try {
+      FhOpResult res = h.op(fhOp("load"));
+      assertTrue(res.ok, "expected the second attempt to answer: " + res.err);
+      assertEquals("header 7.0 2",
+          f.last.get("source") + " " + f.last.get("amount") + " " + f.last.get("attempts"));
+    }
+    finally {
+      release.countDown();
+    }
+  }
+
+  @Test
+  public void timeout_leavesAnExplainMapNoTransportWrote() {
+    assumeFeatures("timeout");
+    FhHarness h = fhMake(null, fhF(new TimeoutFeature(), fhMap("ms", 1000)));
+    FhOpResult res = h.op(fhOp("load").ctrl(
+        fhMap("explain", Collections.unmodifiableMap(fhMap("mark", 1)))));
     assertTrue(res.ok, "expected success: " + res.err);
   }
 

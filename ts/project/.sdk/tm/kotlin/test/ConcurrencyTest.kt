@@ -24,7 +24,10 @@ import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.core.Operation
 import KOTLINPACKAGE.core.ProjectNameSDK
 import KOTLINPACKAGE.core.SdkEntity
+import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.core.Utility
+import KOTLINPACKAGE.feature.BaseFeature
+import KOTLINPACKAGE.utility.Option
 
 class ConcurrencyTest {
 
@@ -399,4 +402,151 @@ class ConcurrencyTest {
     } catch (err: RuntimeException) {
       err
     }
+
+  private val abandonedRounds = 10
+
+  // Sits between timeout and cost, and holds an attempt until the test lets it
+  // go: before it is sent where early, else, by the transport, once it is. The
+  // attempt then writes on its call, as a wrapper does.
+  class HeldFeature(val early: Boolean) : BaseFeature("held", "0.0.1", true) {
+
+    val sent = CountDownLatch(1)
+    val released = CountDownLatch(1)
+    private val ended = CountDownLatch(1)
+    private var call: Context? = null
+    private val mark = "x-held"
+
+    override fun init(ctx: Context, options: MutableMap<String, Any?>) {
+      val inner = ctx.utility!!.fetcher
+      ctx.utility!!.fetcher = { own, url, fetchdef ->
+        if (early) {
+          released.await()
+        }
+        try {
+          inner(own, url, fetchdef)
+        } finally {
+          written(own, fetchdef["headers"]).forEach { it!![mark] = "1" }
+          ended.countDown()
+        }
+      }
+    }
+
+    // The caller comes here with its own call once it has an answer or has
+    // given up, and goes on once the attempt is sent, unless that is held.
+    override fun preResponse(ctx: Context) {
+      call = ctx
+      if (!early) {
+        sent.await()
+      }
+    }
+
+    private fun written(ctx: Context, headers: Any?) =
+      listOf(ctx.out, ctx.ctrl.explain, Helpers.toMapAny(headers))
+
+    // How much of what the attempt wrote the caller's call holds.
+    fun marks() = written(call!!, call!!.spec!!.headers).count { it!!.containsKey(mark) }
+
+    // Lets an attempt the deadline gave up on finish.
+    fun land() {
+      released.countDown()
+      ended.await()
+      assertEquals("timeout", (call!!.ctrl.err as SdkError).code)
+    }
+  }
+
+  // An entity accessor that lists, on an SDK that takes a feature of the test's
+  // own and these options.
+  private fun heldLister(vararg options: String): String {
+    for (id in listOf("extend", *options)) {
+      val entry = Option.OPTION[id]
+      assumeTrue(null != entry && null == entry.retired, "this SDK takes no $id option")
+    }
+    val plain = concurrentFeatureClient(null, ConcurrentFeature())
+    val accessor = accessors().firstOrNull { null == concurrentList(plain, it) }
+    assumeTrue(null != accessor, "no entity of this SDK lists")
+    return accessor!!
+  }
+
+  // Lists once on a new client whose attempt held holds, and returns the client.
+  private fun heldList(
+    held: HeldFeature, accessor: String, ms: Int, cost: Map<String, Any?>? = null,
+  ): ProjectNameSDK {
+    val fetch = BiFunction<String, MutableMap<String, Any?>, MutableMap<String, Any?>> { url, def ->
+      held.sent.countDown()
+      held.released.await()
+      concurrentFetch("").apply(url, def)
+    }
+    val client = ProjectNameSDK(RunnerSupport.atPath(linkedMapOf<String, Any?>(
+      "auth" to mapOf("active" to false),
+      "base" to "http://concurrency.test/api",
+      "system" to linkedMapOf<String, Any?>("fetch" to fetch),
+      "feature" to listOfNotNull(
+        cost,
+        linkedMapOf<String, Any?>("name" to "held", "active" to true),
+        linkedMapOf<String, Any?>("name" to "timeout", "active" to true, "ms" to ms),
+      ),
+      "extend" to listOf(held),
+    )))
+    entity(client, accessor).list(
+      null, linkedMapOf("explain" to linkedMapOf<String, Any?>(), "throw" to false))
+    return client
+  }
+
+  // An attempt the deadline gave up on runs on, on a thread of its own, and
+  // nothing it writes then reaches the caller. What an attempt taken in time
+  // wrote does.
+  @Test
+  fun concurrentAbandonedAttemptLeavesItsCallAlone() {
+    val accessor = heldLister("feature.timeout.ms")
+    var seen = 0
+    repeat(abandonedRounds) { round ->
+      val held = HeldFeature(1 == round % 2)
+      heldList(held, accessor, 5)
+      held.land()
+      seen += held.marks()
+    }
+    println("timeout: $abandonedRounds abandoned attempt(s), $seen write(s) seen by the caller")
+    assertEquals(0, seen, "write(s) of an abandoned attempt on its caller's call")
+
+    val held = HeldFeature(false)
+    held.released.countDown()
+    heldList(held, accessor, 60000)
+    assertEquals(3, held.marks(), "of the 3 writes of an attempt taken in time")
+  }
+
+  // The attempts the client's cost feature charged, at a price of 1 each: those
+  // filed under an operation, then those under _.direct.
+  private fun chargedAttempts(client: ProjectNameSDK): Pair<Int, Int> {
+    val cost = client.features.first { "cost" == it.name }
+    val ops = cost.javaClass.getMethod("getOps").invoke(cost) as Map<*, *>
+    val (direct, own) = ops.entries.partition { "_.direct" == it.key }
+    fun amount(filed: List<Map.Entry<*, *>>) = filed.sumOf { (_, bucket) ->
+      (bucket!!.javaClass.getMethod("getAmount").invoke(bucket) as Number).toInt()
+    }
+    return amount(own) to amount(direct)
+  }
+
+  // cost files an attempt the deadline gave up on once, under the operation
+  // that sent it, whether it was sent before the deadline or after.
+  @Test
+  fun concurrentAbandonedAttemptIsChargedToItsOperation() {
+    val accessor = heldLister("feature.timeout.ms", "feature.cost.unit")
+    var charged = 0
+    var direct = 0
+    repeat(abandonedRounds) { round ->
+      val held = HeldFeature(1 == round % 2)
+      val client = heldList(held, accessor, 5, linkedMapOf("name" to "cost", "active" to true, "unit" to 1))
+      val early = chargedAttempts(client).first
+      held.land()
+      assertEquals(if (held.early) 0 else 1, early, "attempt(s) charged as the caller gave up on one")
+      assertEquals(1, concurrentCount(client, "cost", "total.calls"), "call(s) for one request")
+      val (own, other) = chargedAttempts(client)
+      charged += own
+      direct += other
+    }
+    println("cost: $abandonedRounds timed out request(s) charged $charged attempt(s) " +
+      "to their operation, $direct to _.direct")
+    assertEquals(abandonedRounds, charged, "attempt(s) charged to their operation")
+    assertEquals(0, direct, "attempt(s) filed under _.direct")
+  }
 }

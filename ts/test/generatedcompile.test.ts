@@ -12356,6 +12356,14 @@ type ConcurrencyLane = {
 
 type SuiteRun = { build?: 'tsan' | 'race' | 'plain', why?: string, ran: Run }
 
+// What each suite prints of requests whose deadline passed with the attempt
+// still open: the caller sees nothing that attempt wrote, and its cost is
+// charged to the operation that sent it.
+const ABANDONED_WRITES =
+  /\btimeout: [1-9]\d* abandoned attempt\(s\), 0 write\(s\) seen by the caller\s*$/m
+const ABANDONED_COST =
+  /\bcost: ([1-9]\d*) timed out request\(s\) charged \1 attempt\(s\) to their operation, 0 to _\.direct\s*$/m
+
 // Room for a report's access, location, mutex and thread-creation stacks.
 const RACE_REPORT_LINES = 200
 
@@ -12544,10 +12552,12 @@ const CPP_CONCURRENCY_LANE: ConcurrencyLane = {
   },
   every: true,
   ran: [
-    /concurrency_test: 7 tests, 7 checks, 0 failures/,
+    /concurrency_test: 9 tests, 14 checks, 0 failures/,
     /concurrency_test: ([1-9]\d*) of \1 requests carried the Basic pair/,
     /concurrency_test: test mode: ([1-9]\d*) of \1 loads of \w+ succeeded/,
     /concurrency_test: features: ran ([1-9]\d*) of \1$/m,
+    ABANDONED_WRITES,
+    ABANDONED_COST,
   ],
   race: CPP_TSAN_REPORT,
 }
@@ -12605,8 +12615,12 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentRequestsSurviveRegistration\b/m,
       /^\s*Passed \S*\.ConcurrencyTestModeTest\.ConcurrentTestModeRequests\b/m,
       /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentFeatures\b/m,
-      /^\s*Total tests: 6\b/m,
+      /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentAbandonedAttemptLeavesItsCallAlone\b/m,
+      /^\s*Passed \S*\.ConcurrencyTest\.ConcurrentAbandonedAttemptIsChargedToItsOperation\b/m,
+      /^\s*Total tests: 8\b/m,
       /^\s*features: ran ([1-9]\d*) of \1\s*$/m,
+      ABANDONED_WRITES,
+      ABANDONED_COST,
     ],
   },
   {
@@ -12628,7 +12642,11 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /^--- PASS: TestConcurrentTestModeRequests /m,
       /^--- PASS: TestConcurrentStreams /m,
       /^--- PASS: TestConcurrentFeatures /m,
+      /^--- PASS: TestConcurrentAbandonedAttempt /m,
+      /^--- PASS: TestConcurrentAbandonedCost /m,
       /: features: ran ([1-9]\d*) of \1$/m,
+      ABANDONED_WRITES,
+      ABANDONED_COST,
     ],
     race: GO_RACE_REPORT,
   },
@@ -12646,8 +12664,10 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     },
     every: true,
     ran: [
-      /Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: .* in [\w.]*\.ConcurrencyTest$/m,
+      /Tests run: 8, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: .* in [\w.]*\.ConcurrencyTest$/m,
       /^features: ran ([1-9]\d*) of \1$/m,
+      ABANDONED_WRITES,
+      ABANDONED_COST,
     ],
   },
   {
@@ -12663,8 +12683,10 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     },
     every: true,
     ran: [
-      /<testsuite name="[^"]*ConcurrencyTest" tests="6" skipped="0" failures="0" errors="0"/,
+      /<testsuite name="[^"]*ConcurrencyTest" tests="8" skipped="0" failures="0" errors="0"/,
       /^\s*features: ran ([1-9]\d*) of \1$/m,
+      ABANDONED_WRITES,
+      ABANDONED_COST,
     ],
     report: (sdkroot) => {
       const dir = Path.join(sdkroot, 'build', 'test-results', 'test')
@@ -12686,7 +12708,12 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     every: true,
     // The concurrency checks, and the shared config check that ends every
     // report.
-    ran: [/CONCURRENCY PASS 7 {2}FAIL 0/, /^features: ran ([1-9]\d*) of \1$/m],
+    ran: [
+      /CONCURRENCY PASS 10 {2}FAIL 0/,
+      /^features: ran ([1-9]\d*) of \1$/m,
+      ABANDONED_WRITES,
+      ABANDONED_COST,
+    ],
   },
   CPP_CONCURRENCY_LANE,
   // Where no scheme takes the user and the pass, neither is registered. Not a
@@ -12698,10 +12725,12 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     extra: undefined,
     exec: cppConcurrencyPlain,
     ran: [
-      /concurrency_test: 7 tests, 7 checks, 0 failures/,
+      /concurrency_test: 9 tests, 14 checks, 0 failures/,
       /concurrency_test: 0 of [1-9]\d* requests carried the Basic pair/,
       /concurrency_test: test mode: ([1-9]\d*) of \1 loads of \w+ succeeded/,
       /concurrency_test: features: ran ([1-9]\d*) of \1$/m,
+      ABANDONED_WRITES,
+      ABANDONED_COST,
     ],
     race: /^ {2}FAIL \[/,
   },
@@ -12749,8 +12778,10 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
     },
     every: true,
     ran: [
-      /^concurrency: 5 check\(s\), 0 failed$/m,
+      /^concurrency: 7 check\(s\), 0 failed$/m,
       /^features: ran ([1-9]\d*) of \1$/m,
+      ABANDONED_WRITES,
+      ABANDONED_COST,
     ],
   },
   {
@@ -12779,12 +12810,16 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /\* test concurrent first requests buy one token and are each signed once \(/,
       /\* test concurrent first requests share one failed purchase \(/,
       /\* test the lock server outlives the application of the process that started it \(/,
+      /\* test concurrent: an abandoned attempt leaves its call alone \(/,
+      /\* test concurrent: an abandoned attempt is charged to its operation \(/,
       // ExUnit's trace prints a test's name and then what the test prints.
       /\bfeatures: ran ([1-9]\d*) of \1$/m,
       /\bsigning: ([1-9]\d*) signing clients signed ([1-9]\d*) of \2 requests and bought 0 token\(s\); \1 buying clients bought \1 token\(s\)$/m,
       /\bpurchase: ([1-9]\d*) of \1 first requests shared 1 failed purchase\(s\)$/m,
       /\block: the server outlived its starter's application$/m,
-      exunitPassed('7'),
+      ABANDONED_WRITES,
+      ABANDONED_COST,
+      exunitPassed('9'),
     ],
   },
   {
@@ -12807,7 +12842,9 @@ const CONCURRENCY_LANES: ConcurrencyLane[] = [
       /Test Case '[^']*testConcurrentFeaturesCountEachRequestOnce[^']*' passed/,
       /Test Case '[^']*testConcurrentTestModeRequestsSucceed[^']*' passed/,
       /^features: ran ([1-9]\d*) of \1$/m,
-      /Executed 5 tests, with 0 failures/,
+      ABANDONED_WRITES,
+      ABANDONED_COST,
+      /Executed 7 tests, with 0 failures/,
     ],
   },
   OCAML_CONCURRENCY_LANE,
@@ -12918,7 +12955,7 @@ describe('the cpp concurrency lane', () => {
   const RACE = 'WARNING: ThreadSanitizer: data race (pid=8672)'
   const ASLR = 'WARNING: ThreadSanitizer: memory layout is incompatible, possibly due to ' +
     'high-entropy ASLR.'
-  const PASSED = 'concurrency_test: 7 tests, 7 checks, 0 failures'
+  const PASSED = 'concurrency_test: 9 tests, 14 checks, 0 failures'
   const FAILED = 'the concurrency test FAILED against the generated cpp SDK:'
   const failed = (out: string): Run => ({ ok: false, out, unlaunchable: false, timedOut: false })
   const cpp = CONCURRENCY_LANES.find((lane) => 'cpp' === lane.target)!
@@ -13891,6 +13928,8 @@ describe('the feature suite runs from a generated SDK', () => {
       }
       strictEqual(tapRan(ran.out, 'abort'), FEATURE_SUITE_ABORT_TESTS,
         lane.target + ': not every abort test ran in the generated feature suite:\n' + tail(ran.out))
+      ok(ABANDONED_COST.test(ran.out), lane.target +
+        ': no timed out request was charged to its operation:\n' + tail(ran.out))
       strictEqual(tapRan(ran.out, 'action-keys'), FEATURE_SUITE_ACTION_KEY_TESTS,
         lane.target + ': not every action-key test ran in the generated feature suite:\n' +
         tail(ran.out))

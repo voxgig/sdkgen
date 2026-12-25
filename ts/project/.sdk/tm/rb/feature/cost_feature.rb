@@ -116,20 +116,24 @@ class ProjectNameCostFeature < ProjectNameBaseFeature
     err
   end
 
+  # A rejecting transport still costs an attempt. Without this, a run of
+  # connection-level failures under "retry" (which rescues and tries again)
+  # would be charged nothing at all, and an onBudget "deny" ceiling could
+  # never stop it. So does an attempt that "timeout" interrupts: Ruby raises
+  # nothing there that a rescue of StandardError sees.
   def charge(ctx, url, fetchdef, inner)
-    # A rejecting transport still costs an attempt. Without this, a run of
-    # connection-level failures under "retry" (which rescues and tries again)
-    # would be charged nothing at all, and an onBudget "deny" ceiling could
-    # never stop it.
-    threw = nil
+    res = nil
     begin
       res, err = inner.call(ctx, url, fetchdef)
-    rescue StandardError => ex
-      threw = ex
-      res = nil
-      err = ex
+    ensure
+      _tally(ctx, res)
     end
 
+    return res, err
+  end
+
+  # Prices one attempt and files it. `res` is nil for one that got no answer.
+  def _tally(ctx, res)
     amount, source = _price(ctx, res)
 
     entry = @pending[ctx]
@@ -163,10 +167,6 @@ class ProjectNameCostFeature < ProjectNameBaseFeature
       _commit(ctx, entry, { "key" => "_.direct", "entity" => "_", "op" => "direct" })
       @pending.delete(ctx)
     end
-
-    raise threw unless threw.nil?
-
-    return res, err
   end
 
   def _new_pending

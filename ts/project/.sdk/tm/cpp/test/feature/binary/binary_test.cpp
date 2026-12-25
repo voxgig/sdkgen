@@ -1276,14 +1276,14 @@ struct Mocked {
 };
 
 Mocked mock(const std::shared_ptr<ProjectNameSDK>& sdk, const Slot& s, const std::string& opname,
-            const Value& headers, const Value& body = Value::undef()) {
+            const Value& headers, const Value& body = Value::undef(), const Value& explain = vmap()) {
   CtxSpec cs;
   cs.setOpname(opname);
   bool write = "load" != opname;
   if (write) cs.reqdata = params(s.point);
   else cs.reqmatch = params(s.point);
   cs.ctrl = std::make_shared<Control>();
-  cs.ctrl->explain = vmap();
+  cs.ctrl->explain = explain;
   CtxPtr ctx = sdk->getUtility()->makeContext(cs, sdk->getRootCtx());
   ctx->op = std::make_shared<Operation>(vmap({ { "entity", Value(s.entity) }, { "name", Value(opname) },
     { "input", Value(write ? "data" : "match") } }));
@@ -1332,6 +1332,16 @@ void mockTable(const Slot& s) {
   expect(slot.is_map() && 3 == slot.as_map()->size() && 10 == getp(slot, "size").as_int(),
     "test.slot describes the slot");
   expect(std::string::npos == vs::jsonify(desc.explained, 0).find("0123456789"), "the explain holds the bytes");
+
+  // A route with no parameter keeps the explain record it finds, whose map the
+  // caller may be reading.
+  Slot routed = s;
+  routed.point = Value(std::make_shared<vs::Map>(*s.point.as_map()));
+  map_put(routed.point, "parts", vlist({ Value("one") }));
+  Value earlier = vmap({ { "query", Value("q") } });
+  Mocked next = mock(sdk, routed, "load", vmap(), Value::undef(), vmap({ { "test", earlier } }));
+  expect(200 == next.status && 1 == earlier.as_map()->size() && 2 == next.explained.as_map()->size(),
+    "the earlier explain record");
   Value slots = testFeature(sdk)->slots();
   expect(std::string::npos == vs::jsonify(slots, 0).find("0123456789") &&
     3 == getp(getp(getp(slots, s.entity), "p1"), keyOf(s)).as_map()->size(), "slots()");

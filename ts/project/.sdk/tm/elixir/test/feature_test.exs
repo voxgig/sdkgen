@@ -473,6 +473,33 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
+  # The attempt the deadline ended is priced with no answer to read.
+  test "timeout: cost names the source of an answered attempt" do
+    if has?("timeout") and has?("cost") and has?("retry") do
+      sent = :counters.new(1, [])
+
+      server = fn _fctx, _u, _fd ->
+        :counters.add(sent, 1, 1)
+        if :counters.get(sent, 1) == 1, do: :timer.sleep(5000)
+        {FH.make_response(200, H.deep(%{"ok" => true}), H.deep(%{"x-cost" => "2"})), nil}
+      end
+
+      h =
+        harness(
+          [
+            fspec("cost", %{"header" => "x-cost", "perUnit" => 1, "unit" => 5}),
+            fspec("timeout", %{"ms" => 250}),
+            fspec("retry", %{"retries" => 1, "minDelay" => 0})
+          ],
+          %{server: server}
+        )
+
+      assert FH.op(h, %{}).ok == true
+      last = S.getprop(track(h, "_cost"), "last")
+      assert {S.getprop(last, "source"), S.getprop(last, "amount"), S.getprop(last, "attempts")} == {"header", 7, 2}
+    end
+  end
+
   test "timeout inactive does not wrap" do
     if has?("timeout") do
       h = harness([fspec("timeout", %{"active" => false})])

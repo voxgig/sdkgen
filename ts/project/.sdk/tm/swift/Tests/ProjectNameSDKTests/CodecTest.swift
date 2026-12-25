@@ -722,6 +722,26 @@ final class CodecTest: XCTestCase {
             try check(got == expected, "\(headers): \(got), expected \(expected)")
           }
 
+          // A route with no parameter keeps the explain record it finds, whose
+          // map the caller may be reading.
+          let held = vm((ename, .map(vm(("p1", .map(needs(point)))))))
+          let store = try ProjectNameSDK.testSDK(
+            vm(("entity", .map(held)), ("binary", .map(seed("0123456789")))), nil)
+          let earlier = vm(("query", .string("q")))
+          let explained = vm(("test", .map(earlier)))
+          let ctx = store.getUtility().makeContext(
+            ["opname": "load", "ctrl": vm(("explain", .map(explained)))], store.getRootCtx())
+          ctx.op = Operation(vm(("entity", .string(ename)), ("name", .string("load")), ("input", .string("match"))))
+          let routed = VMap(point.entries)
+          routed.entries["parts"] = .list(VList([.string("one")]))
+          ctx.point = routed
+          let answered = try store.getUtility().fetcher(ctx, "http://mock.test/",
+            vm(("method", .string("GET")), ("headers", .map(VMap()))))
+          try check(gp(answered, "status").asInt == 200, "the route with no parameter did not answer")
+          try check(Array(earlier.entries.keys) == ["query"], "the earlier explain record changed")
+          try check(CodecTest.sorted(Array(gp(explained, "test").asMap?.entries.keys ?? [])) == ["query", "slot"],
+            "the explain record holds " + jsonify(.map(explained), indent: 0))
+
           guard writePoint != nil else {
             return
           }

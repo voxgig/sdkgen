@@ -1056,6 +1056,8 @@ struct CtxOut {
   // Per-call feature state that must end with the call (the c port's
   // ctx_out_extra).
   std::map<std::string, Value> extra;
+  // The same, by feature, for a record a Value cannot hold.
+  std::map<std::string, std::shared_ptr<void>> held;
 };
 
 // ---- Context ----------------------------------------------------------

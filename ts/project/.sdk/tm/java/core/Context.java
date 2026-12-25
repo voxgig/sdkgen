@@ -11,7 +11,7 @@ import JAVAPACKAGE.utility.struct.Struct;
 
 /** Per-operation context threaded through the pipeline and feature hooks. */
 @SuppressWarnings({"unchecked"})
-public class Context {
+public class Context implements Cloneable {
 
   public String id;
   public Map<String, Object> out = new LinkedHashMap<>();
@@ -320,6 +320,17 @@ public class Context {
     // the Operation stored first.
     Operation stored = this.opmap.putIfAbsent(cacheKey, op);
     return null == stored ? op : stored;
+  }
+
+  // Field for field: what a field holds is shared.
+  @Override
+  public Context clone() {
+    try {
+      return (Context) super.clone();
+    }
+    catch (CloneNotSupportedException e) {
+      throw new AssertionError(e);
+    }
   }
 
   public SdkError makeError(String code, String msg) {

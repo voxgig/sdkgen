@@ -498,6 +498,33 @@ final class FeatureTimeoutTest: XCTestCase {
     XCTAssertTrue(h.op(FhOpSpec(op: "load")).ok)
   }
 
+  // The attempt the deadline gave up on is priced with no answer to read.
+  func testCostNamesTheSourceOfAnAnsweredAttempt() {
+    if Fh.skipWithout("timeout", "cost", "retry") { return }
+    let release = DispatchSemaphore(value: 0)
+    let lock = NSLock()
+    var sent = 0
+    let server: FetcherFunc = { _, _, _ in
+      lock.lock()
+      sent += 1
+      let held = 1 == sent
+      lock.unlock()
+      if held { release.wait() }
+      return Fh.response(200, mapv(("ok", .bool(true))), vm(("x-cost", .string("2"))))
+    }
+    let f = CostFeature()
+    let h = Fh.make(server,
+      (f, vm(("header", .string("x-cost")), ("perUnit", .int(1)), ("unit", .int(5)))),
+      (TimeoutFeature(), vm(("ms", .int(250)))),
+      (RetryFeature(), vm(("retries", .int(1)), ("minDelay", .int(0)))))
+    let res = h.op(FhOpSpec(op: "load"))
+    release.signal()
+    XCTAssertTrue(res.ok, "expected the second attempt to answer")
+    XCTAssertEqual(f.last?.source, "header")
+    XCTAssertEqual(f.last?.amount, 7)
+    XCTAssertEqual(f.last?.attempts, 2)
+  }
+
   func testInactiveDoesNotWrap() {
     if Fh.skipWithout("timeout") { return }
     let h = Fh.make(nil, (TimeoutFeature(), vm(("active", .bool(false)))))

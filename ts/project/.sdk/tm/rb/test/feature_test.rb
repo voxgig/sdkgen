@@ -590,6 +590,24 @@ class FeatureTest < Minitest::Test
     assert_equal "timeout", h.op["error"].code
   end
 
+  # The interrupt is no StandardError, and the attempt was sent all the same.
+  def test_timeout_an_interrupted_attempt_is_charged_to_its_operation
+    skip_unless_feature("timeout")
+    skip_unless_feature("cost")
+    server = ->(_fctx, _u, _fd) { sleep(5) }
+    h = harness([fspec("cost", "unit" => 1), fspec("timeout", "ms" => 10)], server: server)
+    assert_equal "timeout", h.op["error"].code
+    cost = h.track(:@_cost)
+    assert_equal({ "widget.load" => { "calls" => 1, "amount" => 1 } }, cost["ops"])
+    assert_equal [1, 1, 1], cost["total"].values_at("calls", "attempts", "amount")
+
+    # No hook ends a direct call: its attempt is charged as it goes.
+    direct = h.utility.make_context.call({ "opname" => "direct", "ctrl" => {} }, h.rootctx)
+    _res, err = h.utility.fetcher.call(direct, "http://api.test/x", { "method" => "GET", "headers" => {} })
+    assert_equal "timeout", err.code
+    assert_equal({ "calls" => 1, "amount" => 1 }, cost["ops"]["_.direct"])
+  end
+
   def test_timeout_inactive_does_not_wrap
     skip_unless_feature("timeout")
     h = harness([fspec("timeout", "active" => false)])

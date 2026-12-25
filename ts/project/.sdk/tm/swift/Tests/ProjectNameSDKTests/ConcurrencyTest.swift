@@ -414,4 +414,190 @@ final class ConcurrencyTest: XCTestCase {
       XCTFail(first)
     }
   }
+
+  private static let abandonedRounds = 10
+
+  // Opened once, and waited for by any number of threads.
+  private final class Latch: @unchecked Sendable {
+    private let gate = NSCondition()
+    private var opened = false
+
+    func open() {
+      gate.lock()
+      opened = true
+      gate.broadcast()
+      gate.unlock()
+    }
+
+    func wait() {
+      gate.lock()
+      while !opened {
+        gate.wait()
+      }
+      gate.unlock()
+    }
+  }
+
+  // Sits between timeout and cost, and holds an attempt until the test lets it
+  // go: before it is sent where early, else, by the transport, once it is. The
+  // attempt then writes on its call, as a wrapper does.
+  private final class HeldFeature: BaseFeature {
+    private static let mark = "x-held"
+
+    let early: Bool
+    let sent = Latch()
+    let released = Latch()
+    private let ended = Latch()
+    private var call: Context?
+
+    init(early: Bool) {
+      self.early = early
+      super.init()
+      name = "held"
+    }
+
+    override func initFeature(_ ctx: Context, _ options: VMap) {
+      let inner = ctx.utility!.fetcher!
+      ctx.utility!.fetcher = { [early, released, ended] own, url, fetchdef in
+        if early {
+          released.wait()
+        }
+        defer {
+          own.out[HeldFeature.mark] = "1"
+          own.ctrl.explain?.entries[HeldFeature.mark] = .string("1")
+          fetchdef.entries["headers"]?.asMap?.entries[HeldFeature.mark] = .string("1")
+          ended.open()
+        }
+        return try inner(own, url, fetchdef)
+      }
+    }
+
+    // The caller comes here with its own call once it has an answer or has
+    // given up, and goes on once the attempt is sent, unless that is held.
+    override func preResponse(_ ctx: Context) {
+      call = ctx
+      if !early {
+        sent.wait()
+      }
+    }
+
+    // How much of what the attempt wrote the caller's call holds.
+    func marks() -> Int {
+      let mark = HeldFeature.mark
+      return (true == call?.out.keys.contains(mark) ? 1 : 0)
+        + (nil == call?.ctrl.explain?.entries[mark] ? 0 : 1)
+        + (nil == call?.spec?.headers.entries[mark] ? 0 : 1)
+    }
+
+    // Lets an attempt the deadline gave up on finish.
+    func land() {
+      released.open()
+      // Read as the attempt writes, for a race detector to judge.
+      _ = marks()
+      ended.wait()
+      XCTAssertEqual((call?.ctrl.err as? ProjectNameError)?.code, "timeout")
+    }
+  }
+
+  // An entity that lists, on an SDK that takes a feature of the test's own and
+  // these options.
+  private static func heldLister(_ options: String...) throws -> (ProjectNameSDK) -> ProjectNameEntityBase {
+    for id in ["extend"] + options {
+      guard let entry = OPTION[id], nil == entry.retired else {
+        throw XCTSkip("this SDK takes no \(id) option")
+      }
+    }
+    guard let make = try lister(featureClient("", FeatureRun())) else {
+      throw XCTSkip("no entity of this SDK lists")
+    }
+    return make
+  }
+
+  // Lists once on a new client whose attempt held holds, and returns the client.
+  private static func heldList(
+    _ held: HeldFeature, _ make: (ProjectNameSDK) -> ProjectNameEntityBase, _ ms: Int, _ cost: VMap? = nil
+  ) throws -> ProjectNameSDK {
+    let fetch: SystemFetch = { [sent = held.sent, released = held.released] url, fetchdef in
+      sent.open()
+      released.wait()
+      return featureFetch("")(url, fetchdef)
+    }
+    let features: [VMap] = (cost.map { [$0] } ?? []) + [
+      vm(("name", .string("held")), ("active", .bool(true))),
+      vm(("name", .string("timeout")), ("active", .bool(true)), ("ms", .int(Int64(ms)))),
+    ]
+    let client = try ProjectNameSDK(SdkRunner.atPath(vm(
+      ("auth", .map(vm(("active", .bool(false))))),
+      ("base", .string("http://concurrency.test/api")),
+      ("system", .map(vm(("fetch", .nat(fetch))))),
+      ("feature", .list(VList(features.map { .map($0) }))),
+      ("extend", .list(VList([.nat(held)]))))))
+    _ = try make(client).list(nil, vm(("explain", .map(VMap())), ("throw", .bool(false))))
+    return client
+  }
+
+  // An attempt the deadline gave up on runs on, on a queue of its own, and
+  // nothing it writes then reaches the caller. What an attempt taken in time
+  // wrote does.
+  func testConcurrentAbandonedAttemptLeavesItsCallAlone() throws {
+    let make = try ConcurrencyTest.heldLister("feature.timeout.ms")
+    let rounds = ConcurrencyTest.abandonedRounds
+    var seen = 0
+    for round in 0..<rounds {
+      let held = HeldFeature(early: 1 == round % 2)
+      _ = try ConcurrencyTest.heldList(held, make, 5)
+      held.land()
+      seen += held.marks()
+    }
+    print("timeout: \(rounds) abandoned attempt(s), \(seen) write(s) seen by the caller")
+    XCTAssertEqual(seen, 0, "write(s) of an abandoned attempt on its caller's call")
+
+    let held = HeldFeature(early: false)
+    held.released.open()
+    _ = try ConcurrencyTest.heldList(held, make, 60000)
+    XCTAssertEqual(held.marks(), 3, "of the 3 writes of an attempt taken in time")
+  }
+
+  // The attempts the client's cost feature charged, at a price of 1 each:
+  // those filed under an operation, and those under _.direct.
+  private static func chargedAttempts(_ client: ProjectNameSDK) -> (own: Int, direct: Int) {
+    var charged = (own: 0, direct: 0)
+    guard let ops = property(client, "cost", "ops") else {
+      return charged
+    }
+    for op in Mirror(reflecting: ops).children {
+      let entry = Mirror(reflecting: op.value).children.map { $0.value }
+      let amount = Mirror(reflecting: entry[1]).children.first { $0.label == "amount" }?.value as? Double
+      if entry[0] as? String == "_.direct" {
+        charged.direct += Int(amount ?? -1)
+      } else {
+        charged.own += Int(amount ?? -1)
+      }
+    }
+    return charged
+  }
+
+  // cost files an attempt the deadline gave up on once, under the operation
+  // that sent it, whether it was sent before the deadline or after.
+  func testConcurrentAbandonedAttemptIsChargedToItsOperation() throws {
+    let make = try ConcurrencyTest.heldLister("feature.timeout.ms", "feature.cost.unit")
+    let rounds = ConcurrencyTest.abandonedRounds
+    var charged = (own: 0, direct: 0)
+    for round in 0..<rounds {
+      let held = HeldFeature(early: 1 == round % 2)
+      let client = try ConcurrencyTest.heldList(
+        held, make, 5, vm(("name", .string("cost")), ("active", .bool(true)), ("unit", .int(1))))
+      let early = ConcurrencyTest.chargedAttempts(client).own
+      held.land()
+      XCTAssertEqual(early, held.early ? 0 : 1, "attempt(s) charged as the caller gave up on one")
+      XCTAssertEqual(ConcurrencyTest.property(client, "cost", "total.calls") as? Int, 1,
+        "call(s) for one request")
+      let filed = ConcurrencyTest.chargedAttempts(client)
+      charged = (charged.own + filed.own, charged.direct + filed.direct)
+    }
+    print("cost: \(rounds) timed out request(s) charged \(charged.own) attempt(s) "
+      + "to their operation, \(charged.direct) to _.direct")
+    XCTAssertEqual(charged.own, rounds, "attempt(s) charged to their operation")
+    XCTAssertEqual(charged.direct, 0, "attempt(s) filed under _.direct")
+  }
 }

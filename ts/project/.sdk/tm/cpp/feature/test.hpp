@@ -377,12 +377,10 @@ private:
 
   static void explainSlot(const CtxPtr& ctx, const StoredSlot& s) {
     if (!ctx->ctrl || !ctx->ctrl->explain.is_map()) return;
-    Value test = getp(ctx->ctrl->explain, "test");
-    if (!test.is_map()) {
-      test = vmap();
-      map_put(ctx->ctrl->explain, "test", test);
-    }
+    const Value held = getp(ctx->ctrl->explain, "test");
+    const Value test = held.is_map() ? Value(std::make_shared<vs::Map>(*held.as_map())) : vmap();
     map_put(test, "slot", describe(s));
+    map_put(ctx->ctrl->explain, "test", test);
   }
 
   Value notFound(CtxPtr ctx) {

@@ -179,9 +179,7 @@ feature buys, with the feature off and no token set, names that feature in
 the same way. The auth step leaves no mark for a client whose `secrets` or
 `station` feature is active either: each places the credential after the
 auth step, `secrets` at the transport in most targets and `station` in its
-transport wrap, and a mark written there could be wrong, since an attempt
-the `timeout` feature abandons can keep running with the caller's context
-on another thread. A
+transport wrap, and neither writes a mark of its own. A
 scheme that takes no option from the caller, such as a cookie the API sets
 itself or an `oauth2` scheme, reads as before too. `direct()` returns a
 `401` as a status with no error, so it carries no ending. Nor does the failure of a
