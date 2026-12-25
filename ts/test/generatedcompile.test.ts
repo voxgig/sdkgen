@@ -23133,7 +23133,7 @@ const WHOLE_SUITE_LANES: WholeLane[] = [
     needs: 'elixir + mix',
     command: () => mixTest([]),
     twice: true,
-    ran: /^(?:\d+ doctests?, )?[1-9]\d* tests?, 0 failures\b/m,
+    ran: exunitPassed(),
   },
   {
     target: 'ocaml',
