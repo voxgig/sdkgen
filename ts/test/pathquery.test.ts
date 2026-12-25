@@ -397,7 +397,7 @@ describe('prepareHeaders', () => {
       const body = src.slice(at, at + 2500)
       const reads = callsArgs('header').test(body) ||
         (/\bargs\b\W{1,12}header\b/.test(body) && /\borig\b/.test(body))
-      if (!reads || !/lower|downcase|\blc\b/i.test(body)) {
+      if (!reads || !/lower|downcase|\blc\b|\bfold\b/i.test(body)) {
         missing.push(lang)
       }
     }

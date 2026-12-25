@@ -48,12 +48,7 @@ local function prepare_headers_util(ctx)
   if type(call) == "table" then
     cleanmod.clean_add_sensitive(ctx, { headers = call })
     for name, val in pairs(call) do
-      local lower = string.lower(tostring(name))
-      for key in pairs(out) do
-        if type(key) == "string" and string.lower(key) == lower then
-          out[key] = nil
-        end
-      end
+      helpers.drop_headers(out, { helpers.fold(name) })
       if val ~= false then
         out[name] = val
       end
@@ -65,12 +60,8 @@ local function prepare_headers_util(ctx)
   -- A header argument replaces a default of the same name, whatever its case.
   for _, arg in ipairs(helpers.call_args(ctx, "header")) do
     if arg.val ~= nil then
-      local wire = string.lower(arg.wire)
-      for key in pairs(out) do
-        if type(key) == "string" and string.lower(key) == wire then
-          out[key] = nil
-        end
-      end
+      local wire = helpers.fold(arg.wire)
+      helpers.drop_headers(out, { wire })
       out[wire] = vs.stringify(arg.val)
     end
   end
@@ -97,7 +88,7 @@ local function prepare_headers_util(ctx)
     end
     local kept = {}
     for key, given in pairs(out) do
-      if type(key) == "string" and string.lower(key) == "cookie" then
+      if helpers.fold(key) == "cookie" then
         if type(given) == "string" then
           for _, cookie in ipairs(helpers.cookie_keep(given, names)) do
             kept[#kept + 1] = cookie
