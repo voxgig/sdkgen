@@ -5917,7 +5917,9 @@ each canary at the path the client reads.
 ## Upgrade to 5.5.0
 
 5.5.0 corrects documents of a generated SDK that did not do what they print.
-[The safe path](#the-safe-path) is the whole upgrade.
+Most projects need do nothing beyond [the safe path](#the-safe-path). A README
+component of a project's own that prints a mock client can need a seed, and a
+JavaScript file that names a type of the `js` SDK bare needs the new name.
 
 ### Expect a test-mode example to seed the record it loads
 
@@ -5953,6 +5955,22 @@ loads a record that the block does not seed, now has a failing README test,
 which quotes the block. Seed the record there, as the generated examples do.
 A block that uses the `client` a page made before it still runs against a
 seeded client, where a `404` passes.
+
+### Name a type of the `js` SDK by its import
+
+The JSDoc types of the `js` SDK, in `src/DemoTypes.js`, belong to a module now.
+They used to be global to a project that checks the SDK's JavaScript, so an
+entity named `Blob` met the browser's own `Blob`. A file that named a type bare,
+as `{Planet}`, names it by the file that holds it:
+
+```js
+/** @type {import('@voxgig-sdk/demo-sdk-js/src/DemoTypes').Planet} */
+const planet = { id: 'p1', title: 'Mars' }
+```
+
+A list field is typed `Array<*>`, since TypeScript 7 refuses a plain `Array` in
+a checked file. The argument of `patch()` has the type of a patch, where it had
+the type of an update.
 
 ## Constructors in Go, Rust, Zig and C return an error
 

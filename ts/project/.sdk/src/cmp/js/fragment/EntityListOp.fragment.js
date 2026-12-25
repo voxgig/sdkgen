@@ -5,7 +5,7 @@ class EntityOperation {
   // EJECT-START
 
   /**
-   * @param {EntityNameListMatch} [reqmatch]
+   * @param {import('../ProjectNameTypes').EntityNameListMatch} [reqmatch]
    * @param {Object} [ctrl]
    * @returns {Promise<EntyClass[]>}
    */
