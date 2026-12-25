@@ -47,7 +47,6 @@ type AuthSpec = {
 
 
 function render(spec: AuthSpec): string {
-  const header = spec.wheres.includes('header')
   const query = spec.wheres.includes('query')
   const cookie = spec.wheres.includes('cookie')
 
@@ -92,22 +91,23 @@ use crate::core::helpers::{getp, ja, jo, setp};
 use crate::core::spec::Spec;
 use crate::core::types::OutVal;
 ` + (spec.basic ? `use crate::utility::clean::{base64_encode, clean_add};
-` : header ? `use crate::utility::clean::clean_add;
-` : '') + (header ? `use crate::utility::param::call_args;
-` : '') + (cookie ? `use crate::utility::prepare_headers::cookie_keep;
 ` : '') + `use crate::utility::option::{
     declared_set, entry, feature_option, option, option_at, path, secrets_active, slot_id,
 };
-use crate::utility::voxgigstruct as vs;
-use crate::utility::voxgigstruct::Value;
+use crate::utility::prepare_headers::{
+    ${cookie ? 'cookie_keep, ' : ''}drop_caller_headers, drop_headers,${query || cookie ? ' first_schemes,' : ''} own_headers, register_headers,
+    scheme_headers, set_schemes,
+};
+${query || cookie ? `use crate::utility::voxgigstruct as vs;
+` : ''}use crate::utility::voxgigstruct::Value;
 ${cookie ? `
 const COOKIE_HEADER: &str = "cookie";
 ` : ''}
 // \`where\` is a keyword in Rust, so the placement's field is \`place_in\`.
 struct Placement {
     place_in: String,
-    declared: String,
-    name: String,
+${query || cookie ? `    declared: String,
+` : ''}    name: String,
     prefix: String,
 }
 
@@ -126,30 +126,17 @@ fn placement(ctx: &Context, scheme: &Value, lone: bool) -> Placement {
     let prefix = if lone { option(ctx, entry("auth.prefix")) } else { getp(&auth, "prefix") };
     let name = match asked {
         Value::Str(s) if !s.is_empty() => fold(s),
-        _ => declared.clone(),
+        _ => declared${query || cookie ? '.clone()' : ''},
     };
     Placement {
         place_in,
-        declared,
-        name,
+${query || cookie ? `        declared,
+` : ''}        name,
         prefix: match prefix {
             Value::Str(s) => s,
             _ => String::new(),
         },
     }
-}
-
-// The names a scheme's credential may sit under: the declared one and the
-// client's own; a signature's header, which the hmac feature writes.
-fn names(ctx: &Context, scheme: &Value, lone: bool) -> Vec<(String, String)> {
-    if "hmac" == text(scheme, "kind") {
-        return match getp(&getp(scheme, "hmac"), "header") {
-            Value::Str(name) if !name.is_empty() => vec![("header".to_string(), name.to_lowercase())],
-            _ => vec![],
-        };
-    }
-    let at = placement(ctx, scheme, lone);
-    vec![(at.place_in.clone(), at.declared), (at.place_in, at.name)]
 }
 
 // Sets the credential under a name, or with none removes it.
@@ -185,11 +172,9 @@ ${query ? `
         return;
     }
 ` : ''}
-    match value {
-        None => {
-            vs::del_prop(headers, &Value::str(name));
-        }
-        Some(value) => setp(&headers, name, Value::str(value)),
+    drop_headers(&headers, &[name.to_string()]);
+    if let Some(value) = value {
+        setp(&headers, name, Value::str(value));
     }
 }
 
@@ -219,50 +204,12 @@ fn credential(ctx: &Rc<Context>, scheme: &Value) -> Option<String> {${spec.basic
 ` : ''}
     filled(given(ctx, slot_id(scheme, None).as_deref()))
 }
-${header ? `
-// The header names of a set's schemes, declared and the client's own.
-fn header_names(ctx: &Context, schemes: &[Value]) -> Vec<String> {
-    schemes
-        .iter()
-        .flat_map(|scheme| names(ctx, scheme, 1 == schemes.len()))
-        .filter(|(place_in, _)| "header" == place_in)
-        .map(|(_, name)| name)
-        .collect()
+
+// Whether a call's or a caller's headers hold the one a scheme sends its credential in.
+fn carries(ctx: &Context, scheme: &Value, lone: bool, held: &[String]) -> bool {
+    scheme_headers(ctx, std::slice::from_ref(scheme), lone).iter().any(|name| held.contains(name))
 }
 
-// A call's own header under a scheme's name is the caller's credential: each
-// is registered, since a redirect to another origin drops what the registry knows.
-fn own_headers(ctx: &Rc<Context>, schemes: &[Value]) -> Vec<String> {
-    let named = header_names(ctx, schemes);
-    let mut own: Vec<String> = Vec::new();
-    let mut keep = |name: String, val: &Value| {
-        if !(val.is_noval() || val.is_null()) && named.contains(&name) {
-            clean_add(ctx, &vs::stringify(val, None, false));
-            own.push(name);
-        }
-    };
-    for (_, wire, val) in call_args(ctx, "header") {
-        keep(wire.to_lowercase(), &val);
-    }
-    let call = ctx.ctrl.borrow().borrow().headers.clone();
-    if let Value::Map(call) = call {
-        for (key, val) in call.borrow().iter() {
-            keep(key.to_lowercase(), val);
-        }
-    }
-    own
-}
-
-// The header names the request carries before this step places a credential:
-// a caller's header under a scheme's name in another case is not cleared, and
-// goes out.
-fn carried_headers(spec: &Rc<RefCell<Spec>>) -> Vec<String> {
-    match &spec.borrow().headers {
-        Value::Map(m) => m.borrow().keys().map(|key| key.to_lowercase()).collect(),
-        _ => Vec::new(),
-    }
-}
-` : ''}
 // Whether the set's credential went onto this request, kept on the call's
 // context for the error a 401 or 403 becomes, with the feature it needed and
 // lacked. A scheme this step did not place counts as sent where the caller's
@@ -274,20 +221,19 @@ fn credential_mark(ctx: &Rc<Context>, set: &Value, lacking: &[Value], carried: &
     if secrets_active(ctx) {
         return;
     }
-    let lone = 1 == list(set, "scheme").len();
-    let missing: Vec<&Value> = lacking
-        .iter()
-        .filter(|scheme| {
-            !names(ctx, scheme, lone).iter().any(|(place_in, name)| "header" == place_in && carried.contains(name))
-        })
-        .collect();
+    let lone = 1 == set_schemes(set).len();
+    let missing: Vec<&Value> =
+        lacking.iter().filter(|scheme| !carries(ctx, scheme, lone, carried)).collect();
     if missing.is_empty() {
         if lacking.is_empty() {
             ctx.out_set("credential", OutVal::Val(jo(vec![("sent", Value::Bool(true))])));
         }
         return;
     }
-    let needs: Vec<String> = list(set, "option").iter().filter_map(|id| id.as_str().map(path)).collect();
+    let needs: Vec<String> = match getp(set, "option") {
+        Value::List(ids) => ids.borrow().iter().filter_map(|id| id.as_str().map(path)).collect(),
+        _ => Vec::new(),
+    };
     let theirs: Vec<String> = missing
         .iter()
         .flat_map(|scheme| match getp(scheme, "slot") {
@@ -324,56 +270,58 @@ pub fn prepare_auth_util(ctx: &Rc<Context>) -> Result<Rc<RefCell<Spec>>, ${spec.
     })?;
 
     let set = declared_set(ctx);
-    let schemes = list(&set, "scheme");
+    let schemes = set_schemes(&set);
     let lone = 1 == schemes.len();
     let off = Value::Bool(false) == option(ctx, entry("auth.active"));
-    let own: Vec<String> = ${header ? 'own_headers(ctx, &schemes)' : 'Vec::new()'};
-
-    // Every name the API's first set and this set send under is this step's,
-    // and what it does not send there goes: a credential left under one would
-    // travel beside the set's.
-    let first = match getp(&ctx.config.borrow(), "sets") {
-        Value::List(sets) => sets.borrow().first().map(|first| list(first, "scheme")).unwrap_or_default(),
-        _ => Vec::new(),
-    };
+    let own = own_headers(ctx);
+    register_headers(ctx);
+${query || cookie ? `
+    // Every query parameter and cookie the API's first set and this set send
+    // under is this step's, and what it does not send there goes: a credential
+    // left under one would travel beside the set's.
+    let first = first_schemes(ctx);
     for (scheme, mine) in first.iter().map(|s| (s, false)).chain(schemes.iter().map(|s| (s, true))) {
-        for (place_in, name) in names(ctx, scheme, lone && mine) {
-            if !("header" == place_in && own.contains(&name)) {
-                place(&spec, &place_in, &name, None);
-            }
+        let at = placement(ctx, scheme, lone && mine);
+        if "header" != at.place_in {
+            place(&spec, &at.place_in, &at.declared, None);
+            place(&spec, &at.place_in, &at.name, None);
         }
     }
-
-    let carried: Vec<String> = ${header ? 'carried_headers(&spec)' : 'Vec::new()'};
-    // A call's own header under the scheme's name is its credential.
-    let own_carries = |scheme: &Value| {
-        names(ctx, scheme, lone).iter().any(|(place_in, name)| "header" == place_in && own.contains(name))
-    };
-
+` : ''}
     // A client with auth switched off sends no credential, and is marked
     // before its set is read.
     let mut marked = off;
-    let mut lacking: Vec<Value> =
-        if off { schemes.iter().filter(|scheme| !own_carries(*scheme)).cloned().collect() } else { Vec::new() };
+    let mut signed = false;
+    let mut sends: Vec<(Placement, String)> = Vec::new();
+    let mut lacking: Vec<Value> = Vec::new();
     let mut feature: Option<&str> = None;
-    let todo: &[Value] = if off { &[] } else { &schemes };
-    for scheme in todo {
-        if own_carries(scheme) {
-            marked = true;
+    for scheme in &schemes {
+        // A call's own header under the scheme's name is its credential.
+        let owned = carries(ctx, scheme, lone, &own);
+        if off {
+            if !owned {
+                lacking.push(scheme.clone());
+            }
             continue;
         }
 
         // The hmac feature writes the signature on each attempt, after this step.
-        if "hmac" == text(scheme, "kind") {
-            if Value::Bool(true) != feature_option(ctx, "hmac", "active") {
-                marked = true;
-                lacking.push(scheme.clone());
-                feature = feature.or(Some("hmac"));
-            }
+        let signs = "hmac" == text(scheme, "kind");
+        if signs && Value::Bool(true) == feature_option(ctx, "hmac", "active") {
+            signed = true;
             continue;
         }
 
         marked = true;
+        if owned {
+            continue;
+        }
+        if signs {
+            lacking.push(scheme.clone());
+            feature = feature.or(Some("hmac"));
+            continue;
+        }
+
         let at = placement(ctx, scheme, lone);
         match credential(ctx, scheme) {
             None => {
@@ -386,9 +334,22 @@ pub fn prepare_auth_util(ctx: &Rc<Context>) -> Result<Rc<RefCell<Spec>>, ${spec.
                 // only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
                 let value =
                     if "header" == at.place_in && !at.prefix.is_empty() { format!("{} {}", at.prefix, cred) } else { cred };
-                place(&spec, &at.place_in, &at.name, Some(&value));
+                sends.push((at, value));
             }
         }
+    }
+
+    let headers = spec.borrow().headers.clone();
+    if signed || !sends.is_empty() {
+        drop_caller_headers(ctx, &headers, &own, &lacking);
+    }
+    // What the caller's own headers carry, read before the credentials go in.
+    let carried: Vec<String> = match &headers {
+        Value::Map(m) => m.borrow().keys().map(|key| key.to_lowercase()).collect(),
+        _ => Vec::new(),
+    };
+    for (at, value) in &sends {
+        place(&spec, &at.place_in, &at.name, Some(value));
     }
 
     if marked {
@@ -401,13 +362,6 @@ fn text(val: &Value, key: &str) -> String {
     match getp(val, key) {
         Value::Str(s) => s,
         _ => String::new(),
-    }
-}
-
-fn list(val: &Value, key: &str) -> Vec<Value> {
-    match getp(val, key) {
-        Value::List(items) => items.borrow().clone(),
-        _ => Vec::new(),
     }
 }
 

@@ -884,27 +884,33 @@ fn pipeline_prepare_auth_raw_credential_empty_prefix_as_is() {
     }
 }
 
+// Where no credential is placed, a header under the scheme's name is the
+// caller's and goes out; a query or cookie credential is dropped.
+fn pl_auth_left() -> Option<Value> {
+    pl_auth_credential().filter(|cred| !cred.query && cred.pair.is_empty()).map(|_| Value::str("stale"))
+}
+
 #[test]
-fn pipeline_prepare_auth_empty_credential_drops_it() {
+fn pipeline_prepare_auth_empty_credential_places_none() {
     if !pl_auth_keyed() {
         return;
     }
     let placed = pl_auth_placed(pl_opts(Some(""), None, pl_auth("Bearer")), Some("stale"));
-    assert!(placed.is_none(), "expected the credential dropped, got {:?}", placed);
+    assert_eq!(placed, pl_auth_left());
 }
 
 #[test]
-fn pipeline_prepare_auth_switched_off_drops_the_credential() {
+fn pipeline_prepare_auth_switched_off_places_no_credential() {
     if !pl_auth_keyed() {
         return;
     }
     let off = jo(vec![("active", Value::Bool(false))]);
     let placed = pl_auth_placed(pl_opts(Some("K"), None, off), Some("stale"));
-    assert!(placed.is_none(), "expected the credential dropped, got {:?}", placed);
+    assert_eq!(placed, pl_auth_left());
 }
 
 #[test]
-fn pipeline_prepare_auth_missing_credential_drops_it() {
+fn pipeline_prepare_auth_missing_credential_places_none() {
     if !pl_auth_keyed() {
         return;
     }
@@ -918,7 +924,7 @@ fn pipeline_prepare_auth_missing_credential_drops_it() {
         return;
     }
     let placed = pl_auth_placed(sdkopts, Some("stale"));
-    assert!(placed.is_none(), "expected the credential dropped, got {:?}", placed);
+    assert_eq!(placed, pl_auth_left());
 }
 
 // HTTP Basic joins the user with a password, which may be empty (RFC 7617).
@@ -944,7 +950,7 @@ fn pipeline_prepare_auth_basic_sends_the_user_with_a_blank_password() {
     assert_eq!(pl_auth_placed(pl_opts(Some("K"), Some("S"), basic()), None), encoded("K:S"), "{}", cred.name);
     assert_eq!(pl_auth_placed(pl_opts(Some("K"), None, basic()), None), encoded("K:"));
     assert_eq!(pl_auth_placed(pl_opts(Some("K"), Some(""), basic()), None), encoded("K:"));
-    assert_eq!(pl_auth_placed(pl_opts(Some(""), Some("S"), basic()), Some("stale")), None);
+    assert_eq!(pl_auth_placed(pl_opts(Some(""), Some("S"), basic()), Some("stale")), pl_auth_left());
 }
 
 // (get_str used by the auth guards above)

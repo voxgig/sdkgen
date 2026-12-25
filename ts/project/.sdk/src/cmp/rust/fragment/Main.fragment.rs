@@ -11,6 +11,7 @@ use crate::core::spec::Spec;
 use crate::core::types::{FeatureRef, FetcherFn};
 use crate::core::utility_type::Utility;
 use crate::utility::option::{allow_text, allows, entry, feature_option, feature_path, option, path, DERIVED};
+use crate::utility::prepare_headers::drop_headers;
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
@@ -214,9 +215,10 @@ impl ProjectNameSDK {
         let spec = Rc::new(RefCell::new(Spec::new(&specmap)));
         *ctx.spec.borrow_mut() = Some(spec.clone());
 
-        // Merge user-provided headers.
+        // These replace the client's of the same name, whatever its case.
         if let Value::Map(uh) = getp(&fetchargs, "headers") {
             let spec_headers = spec.borrow().headers.clone();
+            drop_headers(&spec_headers, &uh.borrow().keys().cloned().collect::<Vec<String>>());
             for (k, v) in uh.borrow().iter() {
                 setp(&spec_headers, k, v.clone());
             }
