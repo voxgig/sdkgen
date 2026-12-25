@@ -842,19 +842,25 @@ class TestPrepareAuth:
         expected = None if cred is None else cred["pair"] + self._sent("K")
         assert self._placed(client, {**credential("K"), "auth": {"prefix": ""}}) == expected
 
-    def test_an_empty_credential_drops_it(self):
-        client = _client()
-        assert self._placed(
-            client, {**credential(""), "auth": {"prefix": "Bearer"}}, "stale") is None
+    # Where no credential is placed, a header under the scheme's name is the
+    # caller's and goes out; a query or cookie credential is dropped.
+    def _left(self, client):
+        cred = self._credential(client)
+        return "stale" if cred is not None and "headers" == cred["where"] and "" == cred["pair"] else None
 
-    def test_auth_switched_off_drops_the_credential(self):
+    def test_an_empty_credential_places_none(self):
         client = _client()
-        assert self._placed(
-            client, {**credential("K"), "auth": {"active": False}}, "stale") is None
+        assert self._left(client) == self._placed(
+            client, {**credential(""), "auth": {"prefix": "Bearer"}}, "stale")
 
-    def test_a_missing_credential_option_drops_the_credential(self):
+    def test_auth_switched_off_places_no_credential(self):
         client = _client()
-        assert self._placed(client, {"auth": {"prefix": "Bearer"}}, "stale") is None
+        assert self._left(client) == self._placed(
+            client, {**credential("K"), "auth": {"active": False}}, "stale")
+
+    def test_a_missing_credential_option_places_no_credential(self):
+        client = _client()
+        assert self._left(client) == self._placed(client, {"auth": {"prefix": "Bearer"}}, "stale")
 
     # HTTP Basic joins the user with a password, which may be empty (RFC
     # 7617): Lob documents its key as the user with a blank password.
@@ -871,7 +877,7 @@ class TestPrepareAuth:
         assert self._placed(client, {**credential("K"), "auth": basic}) == "Basic " + self._b64("K:")
         assert self._placed(client, {**credential("K", ""), "auth": basic}) == \
             "Basic " + self._b64("K:")
-        assert self._placed(client, {**credential("", "S"), "auth": basic}, "stale") is None
+        assert self._placed(client, {**credential("", "S"), "auth": basic}, "stale") == "stale"
 
 
 class TestResultHelpers:

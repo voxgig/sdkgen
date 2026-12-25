@@ -99,6 +99,21 @@ def placed(path, value):
     return opts
 
 
+def spellings(name):
+    """A header name in lower case, and with its first letter upper case."""
+    return [name.lower(), name[:1].upper() + name[1:].lower()]
+
+
+def spelled(fetchdef):
+    """A request's headers as spelled."""
+    return [(str(k), str(v)) for k, v in ((fetchdef or {}).get("headers") or {}).items()]
+
+
+def values_of(given, name):
+    """The values a request carries under a header name, however it is spelled."""
+    return [value for key, value in given if name.lower() == key.lower()]
+
+
 def made(options, config=None):
     """The options make_options makes of these under a config, each at its path."""
     client = ProjectNameSDK.test(None, None)
@@ -294,12 +309,11 @@ def test_construction_keyless_401():
     if KEYED:
         pytest.skip("keyless: skipped, this SDK's config sets a credential")
 
-    # What the transport was given last, by lower-cased name.
-    given = {}
+    # The headers the transport was given last, as spelled.
+    given = []
 
     def fetcher(ctx, fullurl, fetchdef):
-        given.clear()
-        given.update({str(k).lower(): str(v) for k, v in ((fetchdef or {}).get("headers") or {}).items()})
+        given[:] = spelled(fetchdef)
         return {"status": 401, "statusText": "Unauthorized",
                 "headers": {"content-type": "application/json"},
                 "json": lambda: {}, "body": "{}"}, None
@@ -334,7 +348,8 @@ def test_construction_keyless_401():
     if 0 < len(needs):
         assert answer({"auth": OFF}) == bare + ": auth is switched off for this client"
         print("keyless: 401 with auth off says so")
-    keyed = answer(holding(needs, "k1") if 0 < len(needs) else credential("k1"))
+    keys = holding(needs, "k1") if 0 < len(needs) else credential("k1")
+    keyed = answer(keys)
     assert keyed == bare
     print("keyless: 401 with a credential reads " + keyed)
     # Station places the credential after the auth step, which leaves no mark.
@@ -344,9 +359,10 @@ def test_construction_keyless_401():
     if required:
         return
 
-    # The caller's own header under the scheme's name, its first letter upper
-    # case: where it went out, the refusal names no option. A set of several
-    # schemes has no one name.
+    # The caller's own header under the scheme's name, in lower case and with its
+    # first letter upper case: it goes out where the client places no credential
+    # and gives way to the one it places, one header either way, and the refusal
+    # names no option. A set of several schemes has no one name.
     lone = FIRST is None or 1 == len(FIRST.get("scheme") or [])
     auth = ((FIRST.get("scheme") or [{}])[0] if FIRST is not None else {}).get("auth")
     if not isinstance(auth, dict):
@@ -357,19 +373,23 @@ def test_construction_keyless_401():
     if not lone or "header" != (auth.get("in") or "header") or "" == lower:
         print("keyless: 401 with the caller's own header: none, the scheme places no header")
         return
-    own = lower[:1].upper() + lower[1:]
-    sent = read = removed = 0
-    for off in ({}, {"auth": OFF}):
-        said = answer(dict({"headers": {own: "OWN01"}}, **off))
-        if "OWN01" == given.get(lower):
-            sent += 1
-            assert said == bare, own + " went out, yet the refusal reads: " + said
+    sent = replaced = read = 0
+    for own in spellings(lower):
+        for opts in ({}, {"auth": OFF}, keys):
+            which = own + " with " + json.dumps(opts) + ": "
+            said = answer(dict({"headers": {own: "OWN01"}}, **opts))
+            values = values_of(given, lower)
+            assert 1 == len(values), which + repr(given)
+            if opts is keys:
+                assert "OWN01" != values[0], which + "not replaced by the credential"
+                replaced += 1
+            else:
+                assert "OWN01" == values[0], which + repr(given)
+                sent += 1
+            assert said == bare, which + said
             read += 1
-        else:
-            removed += 1
-            assert 0 == len(needs) or said.startswith(bare + ": "), said
-    print("keyless: 401 with the caller's own header: sent %d, bare %d%s" %
-          (sent, read, ", removed %d" % removed if removed else ""))
+    print("keyless: 401 with the caller's own header: sent %d, replaced %d, bare %d" %
+          (sent, replaced, read))
 
 
 # client.options copies the map the client reads: a write into the copy, at
@@ -728,9 +748,12 @@ def buildable(found):
         0 == len(found.get("credential") or [])
 
 
-def answer401(options):
+def answer401(options, given=None):
     """The message of a request the server refused as unauthorized, for a client of these options."""
+    given = [] if given is None else given
+
     def fetcher(ctx, fullurl, fetchdef):
+        given[:] = spelled(fetchdef)
         return {"status": 401, "statusText": "Unauthorized",
                 "headers": {"content-type": "application/json"},
                 "json": lambda: {}, "body": "{}"}, None
@@ -897,15 +920,121 @@ def test_construction_a_set_of_several_schemes_places_each_credential_where_its_
           (count, len(several)))
 
 
+def headers_of(options, args=None):
+    """A client of these options, and the headers of its one request as spelled."""
+    seen = []
+
+    def fetcher(ctx, fullurl, fetchdef):
+        seen.append(spelled(fetchdef))
+        return {"status": 200, "statusText": "OK", "headers": {},
+                "json": lambda: {}, "body": "{}"}, None
+
+    client = ProjectNameSDK(at_path(dict(options, base=KEYLESS_BASE, utility={"fetcher": fetcher})))
+    res = client.direct(dict({"path": "/probe", "method": "GET"}, **(args or {})))
+    assert res.get("ok") is True, "the request failed: %r" % (res.get("err"),)
+    assert 1 == len(seen), "one request"
+    return client, seen[0]
+
+
+def declared_header(scheme):
+    auth = scheme.get("auth") or {}
+    return str(auth.get("name") or "Authorization") \
+        if "hmac" != scheme.get("kind") and "header" == (auth.get("in") or "header") else ""
+
+
+# auth.name moves the credential of a set of one scheme. The caller's header
+# under either name goes out where the client places none, and is a value to
+# clean; both names give way to a credential the client places.
+def test_construction_a_callers_header_under_a_renamed_credential():
+    declared = declared_header(FIRST["scheme"][0]) \
+        if FIRST is not None and 1 == len(FIRST["scheme"]) else ""
+    if "" == declared or KEYED:
+        pytest.skip("the first set of this SDK places no one header a client could rename")
+    renamed = "X-App-Id"
+    without = [{"auth": {"name": renamed, "active": False}}]
+    if not FIRST_REQUIRED:
+        without.append({"auth": {"name": renamed}})
+    sent = replaced = 0
+    for own in spellings(declared) + spellings(renamed):
+        headers = {own: "RENAMED01"}
+        for options in without:
+            client, given = headers_of(dict(options, headers=headers))
+            assert [(own, "RENAMED01")] == [each for each in given if "RENAMED01" == each[1]], given
+            cleaned = json.dumps(client.get_utility().clean(client.get_root_ctx(), {"probe": "RENAMED01"}))
+            assert "RENAMED01" not in cleaned, own + " went out unregistered: " + cleaned
+            sent += 1
+        _, given = headers_of(dict(holding(FIRST_NEEDS, "KEYED01"), headers=headers, auth={"name": renamed}))
+        assert "RENAMED01" not in repr(given), own + " went out beside the credential: " + repr(given)
+        assert 1 == len(values_of(given, renamed)), given
+        replaced += 1
+    print("renamed: the caller's header went out %d time(s) and gave way %d time(s)" % (sent, replaced))
+
+
+# A direct call's headers replace the client's of the same name, so one goes out.
+def test_construction_a_direct_calls_header_replaces_the_clients_whatever_its_case():
+    names = {"x-probe-a", declared_header(FIRST["scheme"][0]) if FIRST is not None else ""} - {""}
+    for lower, upper in [spellings(name) for name in sorted(names)]:
+        for own, call in ((lower, upper), (upper, lower)):
+            _, given = headers_of({"auth": OFF, "headers": {own: "CLIENT01"}}, {"headers": {call: "CALL01"}})
+            assert ["CALL01"] == values_of(given, lower), given
+
+
+# In a set of several, the caller's header stands in for the scheme it names
+# and goes out beside the credentials of the others. Under the first set's
+# name it gives way to another set, and goes out where that one sends nothing.
+def test_construction_a_callers_header_beside_a_set():
+    def raw(found):
+        return not found.get("credential") and \
+            all(x.get("kind") in ("apikey", "bearer", "basic") for x in found["scheme"])
+
+    several = [s for s in SETS if 1 < len(s["scheme"]) and raw(s)]
+    first = [name for name in map(declared_header, FIRST["scheme"] if FIRST is not None else []) if "" != name]
+    lowered = [name.lower() for name in first]
+    others = [s for s in SETS[1:] if raw(s) and first and
+              not any(declared_header(x).lower() in lowered for x in s["scheme"])]
+    if not several and not others:
+        pytest.skip("no set of this SDK leaves a header for the caller to set")
+    given = []
+
+    def send(found, own, keys):
+        return answer401(dict(keys, auth={"scheme": found["name"]}, headers={own: "CALLER01"}), given)
+
+    beside = dropped = kept = 0
+    for found in several:
+        for scheme in [x for x in found["scheme"] if "" != declared_header(x)]:
+            rest = [x for x in found["scheme"] if x is not scheme]
+            keys = {}
+            for other in rest:
+                keys.update(credential("SETKEY01", None, other))
+            for own in spellings(declared_header(scheme)):
+                said = send(found, own, keys)
+                assert ["CALLER01"] == values_of(given, own), found["name"] + ": " + repr(given)
+                for other in [x for x in rest if "" != declared_header(x)]:
+                    assert 1 == len(values_of(given, declared_header(other))), given
+                assert "request: 401: Unauthorized" == said, found["name"] + ": " + own
+                beside += 1
+    for found in others:
+        for own in [each for name in first for each in spellings(name)]:
+            send(found, own, keys_of(found))
+            assert [] == values_of(given, own), found["name"] + ": " + repr(given)
+            dropped += 1
+            send(found, own, {})
+            assert ["CALLER01"] == values_of(given, own), found["name"] + ": " + repr(given)
+            kept += 1
+    print("sets: the caller's header went out beside %d credential(s), gave way to %d other set(s), "
+          "and went out for %d that sent none" % (beside, dropped, kept))
+
+
 # A set whose scheme needs a feature that is off, the signer or the secrets
 # feature that buys a token the caller does not hold, constructs where the
 # project does not require its credential, and an unauthorized answer names it.
+# The caller's own header under the scheme's name goes out in its place.
 def test_construction_a_401_names_the_feature_a_set_needs_that_is_off():
     needing = [s for s in SETS if any(x.get("feature") is not None for x in s["scheme"])
                and "" != s.get("name")]
     if not needing:
         pytest.skip("no set of this SDK needs a feature")
-    named = refused = 0
+    named = refused = stood = 0
     for found in needing:
         signs = any("hmac" == x.get("kind") for x in found["scheme"])
         options = holding([id_path(id) for id in set_ids(found)], "v1") if signs else {}
@@ -920,5 +1049,13 @@ def test_construction_a_401_names_the_feature_a_set_needs_that_is_off():
         for scheme in [x for x in found["scheme"] if x.get("feature") is not None]:
             assert "the " + scheme["feature"] + " feature is not active" in said, said
         named += 1
-    print("features: %d set(s) constructed with a feature off and a 401 named it, %d refused" %
-          (named, refused))
+        one = found["scheme"][0]
+        header = str((one.get("hmac") or {}).get("header") or "") if signs else declared_header(one)
+        for own in spellings(header) if 1 == len(found["scheme"]) and "" != header else []:
+            given = []
+            assert "request: 401: Unauthorized" == \
+                answer401(dict(options, headers={own: "CALLER01"}), given), own
+            assert ["CALLER01"] == values_of(given, own), given
+            stood += 1
+    print("features: %d set(s) constructed with a feature off and a 401 named it, %d refused, "
+          "the caller's header sent for one on %d request(s)" % (named, refused, stood))
