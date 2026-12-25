@@ -5,6 +5,7 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.Locale;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -22,6 +23,7 @@ import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.utility.Fetcher;
 import JAVAPACKAGE.utility.Option;
+import JAVAPACKAGE.utility.PrepareHeaders;
 import JAVAPACKAGE.utility.struct.Struct;
 import JAVAPACKAGE.feature.secrets.plugin.Definition;
 import JAVAPACKAGE.feature.secrets.sekreto.Json;
@@ -459,6 +461,14 @@ public class SecretsFeature extends BaseFeature {
     if (this.initerr != null) {
       throw this.initerr;
     }
+
+    // A call that passes the client's one credential itself needs nothing
+    // resolved or bought for it.
+    List<String> own = PrepareHeaders.ownHeaders(ctx);
+    boolean owned = owns(own, target());
+    if (this.lone && owned) {
+      return inner.fetch(ctx, url, fetchdef);
+    }
     resolve();
     renew();
 
@@ -467,9 +477,10 @@ public class SecretsFeature extends BaseFeature {
     // instead (see `cred` and `held`), so the wrapper writes them here - same
     // construction, same suppression rules - and the shared options map
     // stays untouched.
-    url = place(url, fetchdef);
+    url = place(own, url, fetchdef);
 
-    if (this.exchange == null) {
+    // A refusal of the call's own credential is not one of an expired token.
+    if (this.exchange == null || owned) {
       return inner.fetch(ctx, url, fetchdef);
     }
 
@@ -726,16 +737,48 @@ public class SecretsFeature extends BaseFeature {
   // placed each scheme's credential: the token held for the scheme it goes
   // to, each other scheme's record. The hmac feature reads a signing scheme's
   // records itself, beneath this wrapper.
-  private String place(String url, Map<String, Object> fetchdef) {
-    for (int i = 0; i < this.schemes.size(); i++) {
+  private String place(List<String> own, String url, Map<String, Object> fetchdef) {
+    boolean signing = Boolean.TRUE.equals(Option.featureOption(this.rootctx, "hmac", "active"));
+    String[] tokens = new String[this.schemes.size()];
+    List<Map<String, Object>> lacking = new ArrayList<>();
+    boolean placed = false;
+    for (int i = 0; i < tokens.length; i++) {
       Map<String, Object> scheme = this.schemes.get(i);
-      String token = i == this.targetat ? credential()
-          : "hmac".equals(scheme.get("kind")) ? "" : credential(Option.slotId(scheme, null));
-      if (!token.isEmpty()) {
-        url = reauthAt(url, fetchdef, scheme, token);
+      boolean signs = "hmac".equals(scheme.get("kind"));
+      tokens[i] = "";
+      if ((signs && signing) || owns(own, scheme)) {
+        continue;
+      }
+      if (i == this.targetat) {
+        tokens[i] = credential();
+      }
+      else if (!signs) {
+        tokens[i] = credential(Option.slotId(scheme, null));
+      }
+      if (tokens[i].isEmpty()) {
+        lacking.add(scheme);
+      }
+      else {
+        placed = true;
+      }
+    }
+
+    Object headers = fetchdef == null ? null : fetchdef.get("headers");
+    if (placed && authon() && headers instanceof Map) {
+      PrepareHeaders.dropCallerHeaders(this.rootctx, (Map<String, Object>) headers, own, lacking);
+    }
+    for (int i = 0; i < tokens.length; i++) {
+      if (!tokens[i].isEmpty()) {
+        url = reauthAt(url, fetchdef, this.schemes.get(i), tokens[i]);
       }
     }
     return url;
+  }
+
+  // Whether a call's own headers hold the one a scheme's credential goes in.
+  private boolean owns(List<String> own, Map<String, Object> scheme) {
+    return scheme != null && !Collections.disjoint(
+        PrepareHeaders.schemeHeaders(this.rootctx, List.of(scheme), this.lone), own);
   }
 
   // Places a bought token where prepareAuth placed the credential the API refused.
@@ -784,12 +827,13 @@ public class SecretsFeature extends BaseFeature {
       return url;
     }
 
-    // The header prepareAuth wrote, lower-cased.
-    String header = name.toLowerCase(java.util.Locale.ROOT);
     if (!on) {
-      headers.remove(header);
       return url;
     }
+
+    // The header prepareAuth wrote, lower-cased.
+    String header = name.toLowerCase(java.util.Locale.ROOT);
+    PrepareHeaders.dropHeaders(headers, List.of(header));
 
     String value = null != scheme && "basic".equals(scheme.get("kind")) ? pair(scheme, token) : token;
 

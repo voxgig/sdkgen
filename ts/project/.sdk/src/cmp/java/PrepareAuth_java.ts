@@ -68,7 +68,6 @@ final class PrepareAuth {
 `
   }
 
-  const header = spec.wheres.includes('header')
   const query = spec.wheres.includes('query')
   const cookie = spec.wheres.includes('cookie')
 
@@ -78,6 +77,7 @@ final class PrepareAuth {
       'import java.util.ArrayList;',
       'import java.util.Base64;',
     ] : ['import java.util.ArrayList;']),
+    'import java.util.Collections;',
     'import java.util.LinkedHashMap;',
     'import java.util.List;',
     'import java.util.Locale;',
@@ -90,8 +90,7 @@ ${imports}
 
 import ${jp}.core.Context;
 import ${jp}.core.Spec;
-${header ? `import ${jp}.utility.struct.Struct;
-` : ''}
+
 @SuppressWarnings({"unchecked"})
 final class PrepareAuth {
 
@@ -101,7 +100,7 @@ ${cookie ? `
 ` : ''}
   record Placement(String where, String declared, String name, String prefix) {}
 
-  record Placed(String where, String name) {}
+  record Send(Placement at, String value) {}
 
   // Where a scheme sends its credential, and under what name. A set of one
   // scheme takes the client's auth.name and auth.prefix options, beneath which
@@ -125,19 +124,6 @@ ${cookie ? `
 
   private static String fold(String where, String name) {
     return "header".equals(where) ? name.toLowerCase(Locale.ROOT) : name;
-  }
-
-  // The names a scheme's credential may sit under: the declared one and the
-  // client's own; a signature's header, which the hmac feature writes.
-  static List<Placed> namesOf(Context ctx, Map<String, Object> scheme, boolean lone) {
-    if ("hmac".equals(scheme.get("kind"))) {
-      Object hmac = scheme.get("hmac");
-      Object name = hmac instanceof Map ? ((Map<String, Object>) hmac).get("header") : null;
-      return name instanceof String n && !n.isEmpty()
-          ? List.of(new Placed("header", n.toLowerCase(Locale.ROOT))) : List.of();
-    }
-    Placement at = placement(ctx, scheme, lone);
-    return List.of(new Placed(at.where(), at.declared()), new Placed(at.where(), at.name()));
   }
 
   // Sets the credential under a name, or with none removes it.
@@ -171,10 +157,8 @@ ${query ? `
       return;
     }
 ` : ''}
-    if (null == value) {
-      spec.headers.remove(name);
-    }
-    else {
+    PrepareHeaders.dropHeaders(spec.headers, List.of(name));
+    if (null != value) {
       spec.headers.put(name, value);
     }
   }
@@ -206,55 +190,13 @@ ${query ? `
     Object value = null == id ? null : Option.option(ctx, Option.OPTION.get(id));
     return value instanceof String text ? text : "";
   }
-${header ? `
-  // The header names of a set's schemes, declared and the client's own.
-  static List<String> headerNames(Context ctx, List<Map<String, Object>> schemes) {
-    List<String> out = new ArrayList<>();
-    for (Map<String, Object> scheme : schemes) {
-      for (Placed at : namesOf(ctx, scheme, 1 == schemes.size())) {
-        if ("header".equals(at.where())) {
-          out.add(at.name());
-        }
-      }
-    }
-    return out;
+
+  // Whether a call's or a caller's headers hold the one a scheme sends its credential in.
+  private static boolean carries(Context ctx, Map<String, Object> scheme, boolean lone,
+      List<String> held) {
+    return !Collections.disjoint(PrepareHeaders.schemeHeaders(ctx, List.of(scheme), lone), held);
   }
 
-  // A call's own header under a scheme's name is the caller's credential: each
-  // is registered, since a redirect to another origin drops what the registry knows.
-  static List<String> ownHeaders(Context ctx, List<Map<String, Object>> schemes) {
-    List<String> named = headerNames(ctx, schemes);
-    List<String> own = new ArrayList<>();
-    for (Param.CallArg arg : Param.callArgs(ctx, "header")) {
-      keep(ctx, named, own, arg.wire().toLowerCase(Locale.ROOT), arg.val());
-    }
-    Map<String, Object> call = null == ctx.ctrl ? null : ctx.ctrl.headers;
-    if (null != call) {
-      for (Map.Entry<String, Object> e : call.entrySet()) {
-        keep(ctx, named, own, String.valueOf(e.getKey()).toLowerCase(Locale.ROOT), e.getValue());
-      }
-    }
-    return own;
-  }
-
-  private static void keep(Context ctx, List<String> named, List<String> own, String name, Object val) {
-    if (null != val && named.contains(name)) {
-      own.add(name);
-      ctx.utility.cleanAdd.apply(ctx, Struct.stringify(val));
-    }
-  }
-
-  // The header names the request carries before this step places a credential:
-  // a caller's header under a scheme's name in another case is not cleared, and
-  // goes out.
-  static List<String> carriedHeaders(Context ctx) {
-    List<String> out = new ArrayList<>();
-    for (String key : ctx.spec.headers.keySet()) {
-      out.add(String.valueOf(key).toLowerCase(Locale.ROOT));
-    }
-    return out;
-  }
-` : ''}
   // Whether the set's credential went onto this request, kept on the call's
   // context for the error a 401 or 403 becomes, with the feature it needed and
   // lacked. A scheme this step did not place counts as sent where the caller's
@@ -269,11 +211,7 @@ ${header ? `
     boolean lone = 1 == Option.setSchemes(set).size();
     List<Map<String, Object>> missing = new ArrayList<>();
     for (Map<String, Object> scheme : lacking) {
-      boolean held = false;
-      for (Placed at : namesOf(ctx, scheme, lone)) {
-        held = held || ("header".equals(at.where()) && carried.contains(at.name()));
-      }
-      if (!held) {
+      if (!carries(ctx, scheme, lone, carried)) {
         missing.add(scheme);
       }
     }
@@ -330,55 +268,57 @@ ${header ? `
     List<Map<String, Object>> schemes = Option.setSchemes(set);
     boolean lone = 1 == schemes.size();
     boolean off = Boolean.FALSE.equals(Option.option(ctx, Option.OPTION.get("auth.active")));
-    List<String> own = ${header ? 'ownHeaders(ctx, schemes)' : 'new ArrayList<>()'};
-
-    // Every name the API's first set and this set send under is this step's,
-    // and what it does not send there goes: a credential left under one would
-    // travel beside the set's.
-    Object sets = null == ctx.config ? null : ctx.config.get("sets");
-    List<Map<String, Object>> first = sets instanceof List<?> list && !list.isEmpty()
-        && list.get(0) instanceof Map ? Option.setSchemes((Map<String, Object>) list.get(0)) : List.of();
+    List<String> own = PrepareHeaders.ownHeaders(ctx);
+    PrepareHeaders.registerHeaders(ctx);
+${query || cookie ? `
+    // Every query parameter and cookie the API's first set and this set send
+    // under is this step's, and what it does not send there goes: a credential
+    // left under one would travel beside the set's.
+    List<Map<String, Object>> first = PrepareHeaders.firstSchemes(ctx);
     List<Map<String, Object>> each = new ArrayList<>(first);
     each.addAll(schemes);
     for (int i = 0; i < each.size(); i++) {
-      for (Placed at : namesOf(ctx, each.get(i), lone && first.size() <= i)) {
-        if (!("header".equals(at.where()) && own.contains(at.name()))) {
-          place(ctx, at.where(), at.name(), null);
-        }
+      Placement at = placement(ctx, each.get(i), lone && first.size() <= i);
+      if (!"header".equals(at.where())) {
+        place(ctx, at.where(), at.declared(), null);
+        place(ctx, at.where(), at.name(), null);
       }
     }
-
-    List<String> carried = ${header ? 'carriedHeaders(ctx)' : 'new ArrayList<>()'};
-
+` : ''}
     // A client with auth switched off sends no credential, and is marked
     // before its set is read.
     boolean marked = off;
+    boolean signed = false;
+    List<Send> sends = new ArrayList<>();
     List<Map<String, Object>> lacking = new ArrayList<>();
     String feature = null;
     for (Map<String, Object> scheme : schemes) {
+      // A call's own header under the scheme's name is its credential.
+      boolean owned = carries(ctx, scheme, lone, own);
       if (off) {
-        if (!ownCarries(ctx, scheme, lone, own)) {
+        if (!owned) {
           lacking.add(scheme);
         }
-        continue;
-      }
-
-      if (ownCarries(ctx, scheme, lone, own)) {
-        marked = true;
         continue;
       }
 
       // The hmac feature writes the signature on each attempt, after this step.
-      if ("hmac".equals(scheme.get("kind"))) {
-        if (!Boolean.TRUE.equals(Option.featureOption(ctx, "hmac", "active"))) {
-          marked = true;
-          lacking.add(scheme);
-          feature = null == feature ? "hmac" : feature;
-        }
+      boolean signs = "hmac".equals(scheme.get("kind"));
+      if (signs && Boolean.TRUE.equals(Option.featureOption(ctx, "hmac", "active"))) {
+        signed = true;
         continue;
       }
 
       marked = true;
+      if (owned) {
+        continue;
+      }
+      if (signs) {
+        lacking.add(scheme);
+        feature = null == feature ? "hmac" : feature;
+        continue;
+      }
+
       Placement at = placement(ctx, scheme, lone);
       String cred = credential(ctx, scheme);
       if (cred.isEmpty()) {
@@ -388,31 +328,30 @@ ${header ? `
           feature = "secrets";
         }
       }
-      else if ("header".equals(at.where()) && !at.prefix().isEmpty()) {
+      else {
         // A raw credential (empty prefix, e.g. an apiKey scheme) goes in as-is;
         // only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
-        place(ctx, at.where(), at.name(), at.prefix() + " " + cred);
+        boolean joined = "header".equals(at.where()) && !at.prefix().isEmpty();
+        sends.add(new Send(at, joined ? at.prefix() + " " + cred : cred));
       }
-      else {
-        place(ctx, at.where(), at.name(), cred);
-      }
+    }
+
+    if (signed || !sends.isEmpty()) {
+      PrepareHeaders.dropCallerHeaders(ctx, spec.headers, own, lacking);
+    }
+    // What the caller's own headers carry, read before the credentials go in.
+    List<String> carried = new ArrayList<>();
+    for (String name : spec.headers.keySet()) {
+      carried.add(String.valueOf(name).toLowerCase(Locale.ROOT));
+    }
+    for (Send send : sends) {
+      place(ctx, send.at().where(), send.at().name(), send.value());
     }
 
     if (marked) {
       credentialMark(ctx, set, lacking, carried, feature);
     }
     return spec;
-  }
-
-  // A call's own header under the scheme's name is its credential.
-  private static boolean ownCarries(Context ctx, Map<String, Object> scheme, boolean lone,
-      List<String> own) {
-    for (Placed at : namesOf(ctx, scheme, lone)) {
-      if ("header".equals(at.where()) && own.contains(at.name())) {
-        return true;
-      }
-    }
-    return false;
   }
 }
 `
