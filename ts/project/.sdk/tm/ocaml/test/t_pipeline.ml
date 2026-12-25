@@ -537,16 +537,22 @@ let () =
       | None -> check "public API" (is_noval got)
       | Some (_, _, _, pair) -> check_vstr "raw" got (pair ^ sent "K"));
 
-  auth_test "prepare_auth.empty_credential_drops_it" (fun () ->
-      check "dropped"
-        (is_noval (auth_placed (bound ~key:"" (jo [("auth", auth_opts "Bearer")])) (Some "stale"))));
+  (* Where no credential is placed, a header under the scheme's name is the
+   * caller's and goes out; a query or cookie credential is dropped. *)
+  let none_placed opts =
+    let left = auth_placed opts (Some "stale") in
+    match cred with
+    | Some (false, _, _, "") -> check_vstr "the caller's header" left "stale"
+    | _ -> check "dropped" (is_noval left) in
 
-  auth_test "prepare_auth.auth_off_drops_credential" (fun () ->
-      check "dropped"
-        (is_noval (auth_placed (bound ~key:"K" (jo [("auth", auth_off ())])) (Some "stale"))));
+  auth_test "prepare_auth.empty_credential_places_none" (fun () ->
+      none_placed (bound ~key:"" (jo [("auth", auth_opts "Bearer")])));
 
-  auth_test "prepare_auth.missing_credential_drops_it" (fun () ->
-      check "dropped" (is_noval (auth_placed (jo [("auth", auth_opts "Bearer")]) (Some "stale"))));
+  auth_test "prepare_auth.auth_off_places_no_credential" (fun () ->
+      none_placed (bound ~key:"K" (jo [("auth", auth_off ())])));
+
+  auth_test "prepare_auth.missing_credential_places_none" (fun () ->
+      none_placed (jo [("auth", auth_opts "Bearer")]));
 
   (* HTTP Basic joins the user with a password, which may be empty (RFC 7617). *)
   auth_test "prepare_auth.basic_blank_password" (fun () ->
@@ -557,7 +563,7 @@ let () =
         check_vstr "user and password" (placed ~pass:"S" "K" None) ("Basic " ^ base64_encode "K:S");
         check_vstr "user alone" (placed "K" None) ("Basic " ^ base64_encode "K:");
         check_vstr "blank password" (placed ~pass:"" "K" None) ("Basic " ^ base64_encode "K:");
-        check "no user" (is_noval (placed ~pass:"S" "" (Some "stale")))
+        check_vstr "no user" (placed ~pass:"S" "" (Some "stale")) "stale"
       | _ -> check "a Basic SDK's probe finds its credential in the header" (not basic));
 
   (* Each scheme a set sends alone, placing a credential, reads it from the
