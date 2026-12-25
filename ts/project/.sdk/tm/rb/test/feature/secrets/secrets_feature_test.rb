@@ -1685,13 +1685,121 @@ class SecretsFeatureTest < Minitest::Test
   end
 
   # -------------------------------------------------------------------
+  # The caller's own header under the credential's name. One that a call
+  # passes is kept, and one of the client's headers option gives way to a
+  # credential the client holds. A query or cookie credential has no header
+  # to set.
+
+  # A header name in lower case, and with its first letter upper case.
+  def self.spellings(name)
+    [name.downcase, name.capitalize]
+  end
+
+  # The values a request carries under a header name, however it is spelled.
+  def self.values_of(call, name)
+    call["headers"].select { |key, _| name.casecmp?(key.to_s) }.values.map(&:to_s)
+  end
+
+  OWNED = "header" == CREDIN ? spellings(CREDNAME) : []
+
+  # A refused client, by what its chain resolves: the feature off, or on with
+  # nothing, the key, or a refresh token that buys one.
+  def with_chain(state, sdkopts = {})
+    setenv(CREDKEY, "CHAINKEY01") if "key" == state
+    setenv("REFRESH_TOKEN", "REFRESH01") if "token" == state
+    wire = Wire.new
+    wire.apistatus = [401]
+    feature = case state
+    when "off" then { "secrets" => OFF }
+    when "token" then secrets_opts("name" => "refresh_token", "exchange" => { "active" => true })
+    else secrets_opts
+    end
+    yield wire, secrets_client(wire, sdkopts.merge("feature" => feature))
+  ensure
+    clearenv(CREDKEY)
+    clearenv("REFRESH_TOKEN")
+  end
+
+  # A call giving the header as an argument that its operation declares.
+  def call_by_argument(client, name)
+    utility = client.get_utility
+    ctx = utility.make_context.call({
+      "opname" => "load",
+      "point" => { "args" => { "header" => [{ "name" => "own", "orig" => name }] } },
+      "reqmatch" => { "own" => "OWN01" },
+    }, client.get_root_ctx)
+    _, err = utility.fetcher.call(ctx, "http://secrets.test/api/thing",
+      { "method" => "GET", "headers" => { name => "OWN01" } })
+    assert_nil err
+  end
+
+  def test_a_calls_own_header_goes_out_as_passed_and_its_refusal_buys_nothing
+    own = kept = 0
+    %w[off empty key token].product(OWNED).each do |state, name|
+      with_chain(state) do |wire, client|
+        client.direct({ "path" => "/thing", "ctrl" => { "headers" => { name => "OWN01" } } })
+        call_by_argument(client, name)
+
+        assert_empty wire.token, "#{state}: a token was bought"
+        assert_equal 2, wire.api.length, "#{state}: a refusal was retried"
+        own += wire.api.length
+        wire.api.each do |call|
+          assert_equal ["OWN01"], SecretsFeatureTest.values_of(call, name), "#{state}: #{name}"
+          kept += 1
+        end
+      end
+    end
+    puts "secrets: the call's own header kept on #{kept} of #{own} request(s)"
+  end
+
+  def test_the_clients_header_gives_way_to_a_credential_the_feature_holds_and_to_nothing_else
+    seen = { true => 0, false => 0 }
+    [{}, { "auth" => OFF }].product(%w[off empty key token], OWNED).each do |auth, state, name|
+      with_chain(state, auth.merge("headers" => { name => "OWN01" })) do |wire, client|
+        client.direct({ "path" => "/thing" })
+
+        held = auth.empty? && %w[key token].include?(state)
+        refused = held && "token" == state
+        which = "#{auth} #{state}: #{name}"
+        assert_equal refused ? 2 : 0, wire.token.length, which
+        assert_equal refused ? 2 : 1, wire.api.length, which
+        wire.api.each_with_index do |call, i|
+          value = held ? credential(refused ? "ACCESS0#{1 + i}" : "CHAINKEY01") : "OWN01"
+          assert_equal [value], SecretsFeatureTest.values_of(call, name), which
+          seen[held] += 1
+        end
+      end
+    end
+    puts "secrets: the client's header sent on #{seen[false]} request(s), replaced on #{seen[true]}"
+  end
+
+  # An uncached chain that no longer has the value: the header that gave way
+  # to it goes out again.
+  def test_the_clients_header_goes_out_again_where_an_uncached_chain_stops_answering
+    OWNED.each do |name|
+      value = "REVOCABLE01"
+      wire = Wire.new
+      client = secrets_client(wire, "headers" => { name => "OWN01" }, "feature" => { "secrets" => {
+        "active" => true, "cache" => false, "providers" => [CustomProvider.new { |id| CREDID == id ? value : nil }],
+      } })
+      client.direct({ "path" => "/thing" })
+      value = nil
+      2.times { client.direct({ "path" => "/thing" }) }
+
+      assert_equal [[credential("REVOCABLE01")], ["OWN01"], ["OWN01"]],
+        wire.api.map { |call| SecretsFeatureTest.values_of(call, name) }, name
+    end
+  end
+
+  # -------------------------------------------------------------------
   # The sets of schemes this SDK chooses between. Requests go through
   # `direct`, since resolution lives at the transport.
 
   SETS = ProjectNameConfig.shared_config["sets"] || []
 
   SEEN = { "records" => 0, "several" => 0, "basic" => 0, "signing" => 0, "first" => 0,
-           "refresh" => 0, "credname" => 0, "given" => 0, "scope" => 0, "again" => 0 }
+           "refresh" => 0, "credname" => 0, "given" => 0, "scope" => 0, "again" => 0,
+           "beside" => 0, "gave" => 0, "alone" => 0 }
 
   # The kinds of scheme that send a key as given, and those that buy a token.
   RAWKINDS = %w[apikey bearer].freeze
@@ -1707,6 +1815,8 @@ class SecretsFeatureTest < Minitest::Test
     puts "secrets: #{SEEN["given"]} value(s) given in code reached their own scheme, " \
       "#{SEEN["scope"]} token request(s) carried their scheme's scope, and #{SEEN["again"]} " \
       "set(s) resolved in part were asked again"
+    puts "secrets: the caller's header went out beside #{SEEN["beside"]} set(s) resolved in part, " \
+      "gave way to #{SEEN["gave"]} other set(s), and went out for #{SEEN["alone"]} that resolved none"
   end
 
   # What a request carries under one scheme of a set, where that scheme places it.
@@ -1839,13 +1949,14 @@ class SecretsFeatureTest < Minitest::Test
     scheme = found["scheme"][0]
     id, secret = ProjectNameTestRunner.slot_ids(scheme)
     header = ((scheme["hmac"] || {})["header"] || "authorization").to_s.downcase
+    signed = []
 
     # In test mode, so the time and nonce options are read; the test feature
     # off, so this transport answers.
     signed_by = lambda do |opts|
       sent = []
       fetch = lambda do |_url, fetchdef|
-        sent << (fetchdef["headers"] || {}).to_h { |k, v| [k.to_s.downcase, v] }
+        sent << (fetchdef["headers"] || {}).map { |k, v| [k.to_s.downcase, v.to_s] }
         [{ "status" => 200, "statusText" => "OK", "headers" => { "content-type" => "application/json" },
            "json" => -> { {} }, "body" => "{}" }, nil]
       end
@@ -1860,7 +1971,8 @@ class SecretsFeatureTest < Minitest::Test
         "feature" => feature,
       )))
       sdk.direct({ "method" => "GET", "path" => "/thing" })
-      sent.empty? ? nil : sent[0][header]
+      signed.concat(sent)
+      sent.empty? ? nil : sent[0].to_h[header]
     end
 
     given = signed_by.call(SecretsFeatureTest.holding([[id, "SIGNID01"], [secret, "SIGNSECRET01"]]))
@@ -1876,10 +1988,67 @@ class SecretsFeatureTest < Minitest::Test
     assert given.is_a?(String) && !given.empty?, "the signer signed nothing with its key given"
     assert_equal given, chained
     assert_equal given, exchanged, "with the exchange on, the signing set did not sign as without it"
+    beside = signed.flatten(1).select do |name, val|
+      name != header && ("authorization" == name || val.match?(/SIGNID01|SIGNSECRET01|ACCESS/))
+    end
+    assert_equal 3, signed.length, "expected one request of each client"
+    assert_empty beside, "a header beside the signature carried a credential"
+    puts "secrets: signed #{signed.length} request(s) in #{header}, #{beside.length} credential header(s) beside it"
     SEEN["records"] += 2
     SEEN["signing"] += 1
   ensure
     [id, secret].compact.each { |rid| clearenv(SecretsFeatureTest.env_of(rid)) } unless found.nil?
+  end
+
+  # As the auth step has it for the options' own credentials: the caller's
+  # header stands in for the scheme it names, and under the first set's name
+  # gives way to another set the chain resolves.
+  def test_the_callers_header_goes_out_beside_a_set_the_chain_resolves_in_part_and_not_beside_another
+    named = lambda do |scheme|
+      auth = scheme["auth"] || {}
+      "hmac" != scheme["kind"] && "header" == (auth["in"] || "header") ? (auth["name"] || "Authorization").to_s : ""
+    end
+    raw = SETS.select do |s|
+      ids = ProjectNameTestRunner.set_ids(s)
+      s["scheme"].all? { |x| RAWKINDS.include?(x["kind"]) } &&
+        ids.map { |id| SecretsFeatureTest.env_of(id) }.uniq.length == ids.length
+    end
+    several = raw.select { |s| 1 < s["scheme"].length }
+    first = (SETS.empty? ? [] : SETS[0]["scheme"]).map(&named).reject(&:empty?)
+    others = first.empty? ? [] : raw.reject do |s|
+      s.equal?(SETS[0]) || s["scheme"].any? { |x| first.any? { |name| name.casecmp?(named.call(x)) } }
+    end
+    skip("no set of this SDK leaves a header for the caller to set") if several.empty? && others.empty?
+
+    send = lambda do |found, own, ids|
+      ids.each { |id| setenv(SecretsFeatureTest.env_of(id), "CHAINED01") }
+      wire = Wire.new
+      set_client(wire, found, "headers" => { own => "CALLER01" }, "feature" => secrets_opts).direct({ "path" => "/thing" })
+      ids.each { |id| clearenv(SecretsFeatureTest.env_of(id)) }
+      assert_equal 1, wire.api.length, found["name"]
+      wire.api[0]
+    end
+
+    several.each do |found|
+      found["scheme"].reject { |x| named.call(x).empty? }.each do |scheme|
+        rest = found["scheme"].reject { |x| x.equal?(scheme) }
+        SecretsFeatureTest.spellings(named.call(scheme)).each do |own|
+          call = send.call(found, own, rest.flat_map { |x| ProjectNameTestRunner.slot_ids(x) })
+          assert_equal ["CALLER01"], SecretsFeatureTest.values_of(call, own), found["name"]
+          rest.each do |x|
+            assert_equal SecretsFeatureTest.formed(x, "CHAINED01"), SecretsFeatureTest.carried(call, x), x["name"]
+          end
+          SEEN["beside"] += 1
+        end
+      end
+    end
+    others.product(first.flat_map { |name| SecretsFeatureTest.spellings(name) }).each do |found, own|
+      ids = ProjectNameTestRunner.set_ids(found)
+      assert_empty SecretsFeatureTest.values_of(send.call(found, own, ids), own), found["name"]
+      SEEN["gave"] += 1
+      assert_equal ["CALLER01"], SecretsFeatureTest.values_of(send.call(found, own, []), own), found["name"]
+      SEEN["alone"] += 1
+    end
   end
 
   def test_a_client_scheme_spends_the_callers_token_first_then_buys_with_its_declared_exchange

@@ -36,13 +36,12 @@ type AuthSpec = { Name: string, active: boolean, wheres: string[], basic: boolea
 
 
 function render(spec: AuthSpec): string {
-  const header = spec.wheres.includes('header')
   const query = spec.wheres.includes('query')
   const cookie = spec.wheres.includes('cookie')
 
   const head = `# ${spec.Name} SDK utility: prepare_auth
 require_relative 'struct/voxgig_struct'
-${spec.active ? "require_relative 'option'\n" : ''}${spec.active && cookie ? "require_relative 'prepare_headers'\n" : ''}${spec.active && header ? "require_relative 'param'\n" : ''}module ${spec.Name}Utilities
+${spec.active ? "require_relative 'option'\nrequire_relative 'prepare_headers'\n" : ''}module ${spec.Name}Utilities
 `
 
   const guard = `  # @param ctx [${spec.Name}Context]
@@ -87,17 +86,6 @@ end
       "prefix" => prefix.is_a?(String) ? prefix : "" }
   end
 
-  # The names a scheme's credential may sit under: the declared one and the
-  # client's own; a signature's header, which the hmac feature writes.
-  def self.auth_scheme_names(ctx, scheme, lone)
-    if "hmac" == ${N}Struct.getprop(scheme, "kind")
-      name = ${N}Struct.getprop(${N}Struct.getprop(scheme, "hmac"), "header")
-      return name.is_a?(String) && !name.empty? ? [["header", name.downcase]] : []
-    end
-    at = auth_placement(ctx, scheme, lone)
-    [[at["where"], at["declared"]], [at["where"], at["name"]]]
-  end
-
   # Sets the credential under a name, or with none removes it.
   def self.auth_place(ctx, where, name, value)
     spec = ctx.spec
@@ -124,11 +112,8 @@ end
       return
     end
 ` : '') + `
-    if value.nil?
-      spec.headers.delete(name)
-    else
-      spec.headers[name] = value
-    end
+    drop_headers(spec.headers, [name.downcase])
+    spec.headers[name] = value unless value.nil?
   end
 
   # What a scheme sends: the secrets feature's value for its record, else the option's.
@@ -152,37 +137,7 @@ end
 ` : '') + `    held_option(ctx, slot_id(scheme))
   end
 
-` + (header ? `  # The header names of a set's schemes, declared and the client's own.
-  def self.auth_header_names(ctx, schemes)
-    schemes.flat_map { |scheme| auth_scheme_names(ctx, scheme, 1 == schemes.length) }
-      .select { |at| "header" == at[0] }.map { |at| at[1] }
-  end
-
-  # A call's own header under a scheme's name is the caller's credential: each
-  # is registered, since a redirect to another origin drops what the registry knows.
-  def self.auth_own_headers(ctx, schemes)
-    named = auth_header_names(ctx, schemes)
-    own = []
-    keep = ->(name, val) {
-      return if val.nil? || !named.include?(name)
-      own << name
-      ctx.utility.clean_add.call(ctx, ${N}Struct.stringify(val))
-    }
-    call_args(ctx, "header").each { |arg| keep.(arg[1].downcase, arg[2]) }
-    call = ctx.respond_to?(:ctrl) && ctx.ctrl.respond_to?(:headers) ? ctx.ctrl.headers : nil
-    call.each { |key, val| keep.(key.to_s.downcase, val) } if call.is_a?(Hash)
-    own
-  end
-
-  # The header names the request carries before this step places a credential:
-  # a caller's header under a scheme's name in another case is not cleared, and
-  # goes out.
-  def self.auth_carried_headers(ctx)
-    headers = ctx.spec&.headers
-    headers.is_a?(Hash) ? headers.keys.map { |key| key.to_s.downcase } : []
-  end
-
-` : '') + `  # Whether the set's credential went onto this request, kept on the call's
+  # Whether the set's credential went onto this request, kept on the call's
   # context for the error a 401 or 403 becomes, with the feature it needed and
   # lacked. A scheme this step did not place counts as sent where the caller's
   # own header carries it, and with every one so carried there is no mark. None
@@ -191,11 +146,8 @@ end
   def self.credential_mark(ctx, set, lacking, carried, feature = nil)
     return unless ctx.respond_to?(:out) && ctx.out.is_a?(Hash)
     return if secrets_active?(ctx)
-    schemes = ${N}Struct.getprop(set, "scheme")
-    lone = schemes.is_a?(Array) && 1 == schemes.length
-    missing = lacking.reject do |scheme|
-      auth_scheme_names(ctx, scheme, lone).any? { |at| "header" == at[0] && carried.include?(at[1]) }
-    end
+    lone = 1 == set_schemes(set).length
+    missing = lacking.reject { |scheme| (scheme_headers(ctx, [scheme], lone) & carried).any? }
     if missing.empty?
       ctx.out["credential"] = { "sent" => true } if lacking.empty?
       return
@@ -218,52 +170,48 @@ end
 
 ` + guard + `
     set = declared_set(ctx)
-    schemes = ${N}Struct.getprop(set, "scheme")
-    schemes = [] unless schemes.is_a?(Array)
+    schemes = set_schemes(set)
     lone = 1 == schemes.length
     off = option(ctx, OPTION["auth.active"]) == false
-    own = ${header ? 'auth_own_headers(ctx, schemes)' : '[]'}
-
-    # Every name the API's first set and this set send under is this step's,
-    # and what it does not send there goes: a credential left under one would
-    # travel beside the set's.
-    sets = ${N}Struct.getprop(ctx.config, "sets")
-    first = sets.is_a?(Array) && !sets.empty? ? ${N}Struct.getprop(sets[0], "scheme") : nil
-    ((first.is_a?(Array) ? first : []) + schemes).each do |scheme|
-      auth_scheme_names(ctx, scheme, lone && schemes.any? { |s| s.equal?(scheme) }).each do |where, name|
-        auth_place(ctx, where, name, nil) unless "header" == where && own.include?(name)
-      end
+    own = own_headers(ctx)
+    register_headers(ctx)
+${query || cookie ? `
+    # Every query parameter and cookie the API's first set and this set send
+    # under is this step's, and what it does not send there goes: a credential
+    # left under one would travel beside the set's.
+    (set_schemes(${N}Struct.getpath(ctx.config, "sets.0")) + schemes).each do |scheme|
+      at = auth_placement(ctx, scheme, lone && schemes.any? { |s| s.equal?(scheme) })
+      next if "header" == at["where"]
+      auth_place(ctx, at["where"], at["declared"], nil)
+      auth_place(ctx, at["where"], at["name"], nil)
     end
-
-    carried = ${header ? 'auth_carried_headers(ctx)' : '[]'}
-
+` : ''}
     # A call's own header under the scheme's name is its credential.
-    own_carries = ->(scheme) {
-      auth_scheme_names(ctx, scheme, lone).any? { |at| "header" == at[0] && own.include?(at[1]) }
-    }
+    own_carries = ->(scheme) { (scheme_headers(ctx, [scheme], lone) & own).any? }
 
     # A client with auth switched off sends no credential, and is marked
     # before its set is read.
     marked = off
+    signed = false
+    sends = []
     lacking = off ? schemes.reject { |scheme| own_carries.(scheme) } : []
     feature = nil
     (off ? [] : schemes).each do |scheme|
-      if own_carries.(scheme)
-        marked = true
-        next
-      end
-
       # The hmac feature writes the signature on each attempt, after this step.
-      if "hmac" == ${N}Struct.getprop(scheme, "kind")
-        if feature_option(ctx, "hmac", "active") != true
-          marked = true
-          lacking << scheme
-          feature ||= "hmac"
-        end
+      if "hmac" == ${N}Struct.getprop(scheme, "kind") && feature_option(ctx, "hmac", "active") == true
+        signed = true
         next
       end
 
       marked = true
+      next if own_carries.(scheme)
+
+      if "hmac" == ${N}Struct.getprop(scheme, "kind")
+        lacking << scheme
+        feature ||= "hmac"
+        next
+      end
+
       at = auth_placement(ctx, scheme, lone)
       cred = auth_credential(ctx, scheme)
       if cred.nil? || cred == ""
@@ -273,10 +221,14 @@ end
       else
         # A raw credential (empty prefix, e.g. an apiKey scheme) goes in as-is;
         # only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
-        auth_place(ctx, at["where"], at["name"],
-          "header" == at["where"] && !at["prefix"].empty? ? "#{at["prefix"]} #{cred}" : cred)
+        sends << [at, "header" == at["where"] && !at["prefix"].empty? ? "#{at["prefix"]} #{cred}" : cred]
       end
     end
+
+    drop_caller_headers(ctx, spec.headers, own, lacking) if signed || !sends.empty?
+    # What the caller's own headers carry, read before the credentials go in.
+    carried = spec.headers.is_a?(Hash) ? spec.headers.keys.map { |key| key.to_s.downcase } : []
+    sends.each { |at, value| auth_place(ctx, at["where"], at["name"], value) }
 
     credential_mark(ctx, set, lacking, carried, feature) if marked
     return spec, nil
