@@ -3078,26 +3078,30 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
       getprop: (o: any, k: string, alt?: any) => (null != o && undefined !== o[k] ? o[k] : alt),
       setprop: (o: any, k: string, v: any) => { o[k] = v },
       delprop: (o: any, k: string) => { delete o[k] },
+      stringify: (v: any) => String(v),
     }
     const b64 = (s: string) => Buffer.from(s).toString('base64')
 
-    for (const [lang, file] of [
-      ['ts', 'ts/src/utility/PrepareAuthUtility.ts'],
-      ['js', 'js/src/utility/PrepareAuthUtility.js'],
-    ]) {
-      const src = out[file]
-      ok(null != src, lang + ': no ' + file)
-      const js = 'ts' === lang
-        ? sucrase.transform(src, { transforms: ['typescript', 'imports'] }).code
-        : src
-      const mod: any = { exports: {} }
-      new Function('exports', 'require', 'module', js)(mod.exports,
-        (path: string) => path.endsWith('ParamUtility') ? { callArgs: () => [] } :
-          path.endsWith('OptionUtility') ? optionUtility(lang as 'ts' | 'js') : {}, mod)
+    for (const lang of ['ts', 'js'] as const) {
+      const load = (name: string): any => {
+        const file = lang + '/src/utility/' + name + '.' + lang
+        const src = out[file]
+        ok(null != src, lang + ': no ' + file)
+        const js = 'ts' === lang
+          ? sucrase.transform(src, { transforms: ['typescript', 'imports'] }).code
+          : src
+        const mod: any = { exports: {} }
+        new Function('exports', 'require', 'module', js)(mod.exports,
+          (path: string) => path.endsWith('ParamUtility') ? { callArgs: () => [] } :
+            path.endsWith('OptionUtility') ? optionUtility(lang) :
+              path.endsWith('PrepareHeadersUtility') ? load('PrepareHeadersUtility') : {}, mod)
+        return mod.exports
+      }
+      const { prepareAuth } = load('PrepareAuthUtility')
 
       const header = (options: any) => {
         const spec: any = { headers: {} }
-        mod.exports.prepareAuth({
+        prepareAuth({
           utility: { struct, cleanAdd() { } }, client: { options: () => options }, config, spec })
         return spec.headers.authorization
       }
@@ -3112,7 +3116,7 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
       // The Basic pair travels under a run-time name, and the declared header goes.
       const spec: any = { headers: { authorization: 'Basic OLD', accept: 'application/json' } }
       const renamed = { username: 'K', password: 'S', auth: { ...basic, name: 'X-Basic' } }
-      mod.exports.prepareAuth({
+      prepareAuth({
         utility: { struct, cleanAdd() { } }, client: { options: () => renamed }, config, spec })
       deepStrictEqual(spec.headers,
         { accept: 'application/json', 'x-basic': 'Basic ' + b64('K:S') }, lang + ': renamed')

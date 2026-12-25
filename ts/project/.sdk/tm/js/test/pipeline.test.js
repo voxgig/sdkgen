@@ -654,16 +654,20 @@ describe('pipeline:prepareAuth', { skip: SEVERAL }, () => {
     strictEqual(placed({ ...credential('K'), auth: { prefix: '' } }), raw)
   })
 
-  test('an empty credential drops it', () => {
-    strictEqual(placed({ ...credential(''), auth: { prefix: 'Bearer' } }, 'stale'), undefined)
+  // Where no credential is placed, a header under the scheme's name is the
+  // caller's and goes out; a query or cookie credential is dropped.
+  const left = null == CRED || 'headers' !== CRED.where || '' !== CRED.pair ? undefined : 'stale'
+
+  test('an empty credential places none', () => {
+    strictEqual(placed({ ...credential(''), auth: { prefix: 'Bearer' } }, 'stale'), left)
   })
 
-  test('auth switched off drops the credential', () => {
-    strictEqual(placed({ ...credential('K'), auth: { active: false } }, 'stale'), undefined)
+  test('auth switched off places no credential', () => {
+    strictEqual(placed({ ...credential('K'), auth: { active: false } }, 'stale'), left)
   })
 
-  test('a missing credential option drops the credential', () => {
-    strictEqual(placed({ auth: { prefix: 'Bearer' } }, 'stale'), undefined)
+  test('a missing credential option places no credential', () => {
+    strictEqual(placed({ auth: { prefix: 'Bearer' } }, 'stale'), left)
   })
 
   // HTTP Basic joins the user with a password, which may be empty (RFC 7617):
@@ -676,7 +680,7 @@ describe('pipeline:prepareAuth', { skip: SEVERAL }, () => {
     strictEqual(placed({ ...credential('K', 'S'), auth: basic }), 'Basic ' + b64('K:S'))
     strictEqual(placed({ ...credential('K'), auth: basic }), 'Basic ' + b64('K:'))
     strictEqual(placed({ ...credential('K', ''), auth: basic }), 'Basic ' + b64('K:'))
-    strictEqual(placed({ ...credential('', 'S'), auth: basic }, 'stale'), undefined)
+    strictEqual(placed({ ...credential('', 'S'), auth: basic }, 'stale'), 'stale')
   })
 })
 

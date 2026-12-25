@@ -8,6 +8,7 @@ const { headerValue, isBinaryResponse } = require('./utility/MediaUtility')
 const { abortError } = require('./utility/MakeRequestUtility')
 const { DERIVED, OPTION, allows, featureOption, featurePath, option } = require('./utility/OptionUtility')
 const { directParams } = require('./utility/ParamUtility')
+const { dropHeaders } = require('./utility/PrepareHeadersUtility')
 const { BinarySource, binary, makeBinary } = require('./utility/BinaryUtility')
 const { ProjectNameEntityBase } = require('./ProjectNameEntityBase')
 
@@ -167,10 +168,11 @@ class ProjectNameSDK {
 
     ctx.spec = spec
 
-    // Merge user-provided headers over SDK defaults.
+    // These replace the client's of the same name, whatever its case.
     if (fetchargs.headers) {
       const uheaders = fetchargs.headers
       for (let key in uheaders) {
+        dropHeaders(spec.headers, [key.toLowerCase()])
         spec.headers[key] = uheaders[key]
       }
     }
