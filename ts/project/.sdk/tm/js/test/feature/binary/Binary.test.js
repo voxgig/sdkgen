@@ -2443,6 +2443,30 @@ describe('binary: hardening', { skip: SKIP || lacking('hardening', ANY) }, () =>
         ok(cancelled, 'the caller\'s stream was not cancelled')
       })
 
+      add('a read that lands after its call has ended is not reported', async () => {
+        let land = undefined
+        const held = new Promise((done) => { land = done })
+        const sdk = via(scripted(async (_u, def) => {
+          const reader = def.body.getReader()
+          await reader.read()
+          reader.read()
+          return answer(413, { 'content-type': 'application/json' }, '{}')
+        }).fetch)
+        const source = sdk.binary.stream((async function* () {
+          yield new Uint8Array(1024)
+          await held
+          yield new Uint8Array(1024)
+        })())
+        let reports = 0
+        await refused(handle(sdk, write).h.put(source, undefined, { progress: () => { reports++ } }))
+        const during = reports
+        // Reports come at most ten a second.
+        await new Promise((r) => setTimeout(r, 150))
+        land()
+        await new Promise((r) => setTimeout(r, 10))
+        deepStrictEqual([during, reports], [1, 1])
+      })
+
       add('H19: a slow transport holds the upload back', async () => {
         let produced = 0
         let seen = -1

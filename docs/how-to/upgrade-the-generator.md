@@ -5979,6 +5979,14 @@ way. A test of the suite that needs a client the SDK refuses switches both
 features off for that client. If your project changed its copy of a construction
 test to get past this, take the change out.
 
+### An upload reports nothing after its call has ended
+
+A server can answer an upload before it has read all of it, with a `413` for
+example, and a transfer can be cancelled or run out of time while the transport
+is reading its source. That last read landed after the call had returned, and
+in `ts`, `js`, `go`, `java`, `kotlin`, `scala`, `swift` and `clojure` it was
+still counted, so `progress` could be called once more. It now changes nothing.
+
 ## Constructors in Go, Rust, Zig and C return an error
 
 From 4.48.0, a Go, Rust, Zig or C client reports a missing value for a

@@ -579,31 +579,40 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
         }
         long last = 0;
         var progress = ctrl?.GetValueOrDefault("progress") as Action<Dictionary<string, object?>>;
-        transfer["tick"] = (Action<bool>)(final =>
+        // The progress report due now: its numbers are taken at once, and
+        // running it calls the caller.
+        Action Due(bool final)
         {
             var now = Environment.TickCount64;
-            if (progress != null && (final || ProgressInterval <= now - last))
+            if (progress == null || !(final || ProgressInterval <= now - last))
             {
-                last = now;
+                return () => { };
+            }
+            last = now;
+            var state = new Dictionary<string, object?>
+            {
+                ["slot"] = transfer["slot"],
+                ["direction"] = transfer["direction"],
+                ["count"] = Long(transfer, "count"),
+                ["total"] = transfer.GetValueOrDefault("total"),
+                ["attempt"] = Long(transfer, "attempt"),
+                ["restarted"] = transfer.GetValueOrDefault("restarted") is bool restarted
+                    ? restarted : 1 < Long(transfer, "attempt"),
+            };
+            return () =>
+            {
                 // A report to the caller never changes the transfer it reports on.
                 try
                 {
-                    progress(new Dictionary<string, object?>
-                    {
-                        ["slot"] = transfer["slot"],
-                        ["direction"] = transfer["direction"],
-                        ["count"] = Long(transfer, "count"),
-                        ["total"] = transfer.GetValueOrDefault("total"),
-                        ["attempt"] = Long(transfer, "attempt"),
-                        ["restarted"] = transfer.GetValueOrDefault("restarted") is bool restarted
-                            ? restarted : 1 < Long(transfer, "attempt"),
-                    });
+                    progress(state);
                 }
                 catch (Exception)
                 {
                 }
-            }
-        });
+            };
+        }
+        transfer["due"] = (Func<bool, Action>)Due;
+        transfer["tick"] = (Action<bool>)(final => Due(final)());
         _mine.AddOrUpdate(transfer, true);
         return transfer;
     }

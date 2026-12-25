@@ -19,6 +19,7 @@ import KOTLINPACKAGE.core.SdkEntity
 import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.feature.binary.BinarySessions
 import KOTLINPACKAGE.feature.binary.sessionAnswer
+import KOTLINPACKAGE.utility.BodyPlan
 import KOTLINPACKAGE.utility.Option
 import KOTLINPACKAGE.utility.Sources
 import KOTLINPACKAGE.utility.Transfer
@@ -176,25 +177,27 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
   private inner class Tick(
     val transfer: MutableMap<String, Any?>,
     val progress: ((Map<String, Any?>) -> Unit)?,
-  ) : (Boolean) -> Unit {
+  ) : BodyPlan.Tick {
     private var last = 0L
 
     val owner: BinaryFeature get() = this@BinaryFeature
 
-    override fun invoke(final: Boolean) {
+    override fun due(last: Boolean): () -> Unit {
       val now = System.currentTimeMillis()
-      val progress = this.progress ?: return
-      if (final || PROGRESS_INTERVAL <= now - this.last) {
-        this.last = now
+      val progress = this.progress
+      if (progress == null || !(last || PROGRESS_INTERVAL <= now - this.last)) return {}
+      this.last = now
+      val p = linkedMapOf(
+        "slot" to transfer["slot"], "direction" to transfer["direction"],
+        "count" to transfer["count"], "total" to transfer["total"],
+        "attempt" to transfer["attempt"],
+        "restarted" to ((transfer["restarted"] as? Boolean)
+          ?: (1 < (transfer["attempt"] as Number).toInt())),
+      )
+      return {
         // A report to the caller never changes the transfer it reports on.
         try {
-          progress(linkedMapOf(
-            "slot" to transfer["slot"], "direction" to transfer["direction"],
-            "count" to transfer["count"], "total" to transfer["total"],
-            "attempt" to transfer["attempt"],
-            "restarted" to ((transfer["restarted"] as? Boolean)
-              ?: (1 < (transfer["attempt"] as Number).toInt())),
-          ))
+          progress(p)
         } catch (err: RuntimeException) {
           // Ignored.
         }

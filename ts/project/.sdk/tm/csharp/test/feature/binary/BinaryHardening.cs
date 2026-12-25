@@ -1658,6 +1658,51 @@ public partial class BinaryTest
                     Check(caller.Seen().Closed, "the caller's stream was left open");
                 });
 
+                Add("a read that lands after its call has ended is not reported", () =>
+                {
+                    using var asked = new ManualResetEventSlim();
+                    using var land = new ManualResetEventSlim();
+                    IEnumerable<byte[]> Held()
+                    {
+                        yield return new byte[1024];
+                        asked.Set();
+                        land.Wait(30_000);
+                        yield return new byte[1024];
+                    }
+                    Task? reading = null;
+                    var s = new Script((_, def, _) =>
+                    {
+                        var body = (Stream)def["body"]!;
+                        reading = Task.Run(() =>
+                        {
+                            var buf = new byte[1024];
+                            body.Read(buf, 0, buf.Length);
+                            try
+                            {
+                                body.Read(buf, 0, buf.Length);
+                            }
+                            catch (Exception)
+                            {
+                                // The call was over.
+                            }
+                        });
+                        asked.Wait(30_000);
+                        return JsonAnswer(413, "{}");
+                    });
+                    var sdk = Via(s);
+                    var (_, h) = HandleOf(sdk, write);
+                    var reports = 0;
+                    Check(413 == Refused(() => h.Put(BinarySource.Stream(sdk, Held()), null,
+                        Progress(_ => Interlocked.Increment(ref reports)))).Status, "413");
+                    var during = Volatile.Read(ref reports);
+                    // Reports come at most ten a second.
+                    Thread.Sleep(150);
+                    land.Set();
+                    reading!.Wait(30_000);
+                    Check(1 == during && 1 == Volatile.Read(ref reports),
+                        during + " report(s) by the end of the call, " + reports + " in all");
+                });
+
                 Add("H19: a slow transport holds the upload back", () =>
                 {
                     var caller = new Endless();

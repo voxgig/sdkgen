@@ -2238,8 +2238,10 @@ on the transfer and never changes it: one that throws, or returns a promise
 that rejects, is ignored, and the transfer goes on and ends as it would
 have. The SDK never awaits it, and a transfer is cancelled only through the
 `signal`. The last report comes after `info()` holds the transfer's answer.
-`send()` on an upload session takes the same callback by the same rule. A
-cancelled or failed `save` removes its partial file.
+An upload reports nothing once its call has ended, even where the transport
+still had a read of the source under way. `send()` on an upload session takes
+the same callback by the same rule. A cancelled or failed `save` removes its
+partial file.
 
 `stream()` and `open()` complete the operation when the headers arrive and
 hand the body to the caller: `audit`, `metrics` and the explain record see

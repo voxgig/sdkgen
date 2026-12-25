@@ -1683,6 +1683,36 @@
                   c (via f)]
               (refused #(handle-put (h c w) (client/binary-stream c in)))
               (t/is-true @closed "the caller's stream was not let go")))]
+         ["a read that lands after its call has ended is not reported"
+          (fn []
+            (let [asked (promise)
+                  land (promise)
+                  reads (atom 0)
+                  held (proxy [java.io.InputStream] []
+                         (read ([] (throw (UnsupportedOperationException.)))
+                           ([b] (.read ^java.io.InputStream this b 0 (alength ^bytes b)))
+                           ([b off len]
+                            (when (= 2 (swap! reads inc))
+                              (deliver asked true)
+                              (deref land 30000 nil))
+                            (min (long len) 1024))))
+                  reading (atom nil)
+                  [f _] (quiet (fn [_ def _]
+                                 (let [^java.io.InputStream b (vs/getprop def "body")]
+                                   (reset! reading (future (try (.readNBytes b 2048) (catch Throwable _ nil)))))
+                                 (deref asked 30000 nil)
+                                 (json-answer 413 "{}")))
+                  c (via f)
+                  reports (atom 0)
+                  e (refused #(handle-put (h c w) (client/binary-stream c held) nil
+                                          {"progress" (fn [_] (swap! reports inc))}))
+                  during @reports]
+              (t/is-eq (:status e) 413 "status")
+              ;; Reports come at most ten a second.
+              (Thread/sleep 150)
+              (deliver land true)
+              (deref @reading 30000 nil)
+              (t/is-eq [during @reports] [1 1] "reports")))]
          ["H19: a slow transport holds the upload back"
           (fn []
             (let [made (atom 0)

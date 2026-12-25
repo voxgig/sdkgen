@@ -562,24 +562,30 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     }
     let progress = ctrl?.entries["progress"]?.asNative as? ((VMap) -> Void)
     var last = 0.0
-    let tick: (Bool) -> Void = { [weak transfer] final in
+    // The progress report due now, or nil: its numbers are taken at once, and
+    // running it calls the caller.
+    let due: (Bool) -> (() -> Void)? = { [weak transfer] final in
       guard let transfer = transfer, let progress = progress else {
-        return
+        return nil
       }
       let now = Date().timeIntervalSince1970
-      if final || BinaryFeature.progressInterval <= now - last {
-        last = now
-        let attempt = transfer.entries["attempt"]?.asInt ?? 0
-        let restarted = transfer.entries["restarted"]?.asBool ?? (1 < attempt)
-        progress(vm(
-          ("slot", transfer.entries["slot"] ?? .noval),
-          ("direction", transfer.entries["direction"] ?? .noval),
-          ("count", transfer.entries["count"] ?? .int(0)),
-          ("total", transfer.entries["total"] ?? .noval),
-          ("attempt", .int(attempt)),
-          ("restarted", .bool(restarted))))
+      guard final || BinaryFeature.progressInterval <= now - last else {
+        return nil
       }
+      last = now
+      let attempt = transfer.entries["attempt"]?.asInt ?? 0
+      let restarted = transfer.entries["restarted"]?.asBool ?? (1 < attempt)
+      let state = vm(
+        ("slot", transfer.entries["slot"] ?? .noval),
+        ("direction", transfer.entries["direction"] ?? .noval),
+        ("count", transfer.entries["count"] ?? .int(0)),
+        ("total", transfer.entries["total"] ?? .noval),
+        ("attempt", .int(attempt)),
+        ("restarted", .bool(restarted)))
+      return { progress(state) }
     }
+    let tick: (Bool) -> Void = { final in due(final)?() }
+    transfer.entries["due"] = .nat(due)
     transfer.entries["tick"] = .nat(tick)
     transfer.entries["mark$"] = .nat(Mark(self))
     return transfer

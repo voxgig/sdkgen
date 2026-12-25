@@ -59,8 +59,9 @@
 ;; A body that streams from its sources, read part by part per attempt: the
 ;; literal bytes and the sources in wire order. Only a source of the binary
 ;; feature's plugins makes one. `failure` holds what a source threw while
-;; the transport read it.
-(deftype BodyPlan [parts type failure]
+;; the transport read it. `attempt` names the attempt whose reads count: one
+;; that lands after its request is over changes nothing.
+(deftype BodyPlan [parts type failure attempt]
   Object
   (toString [this] (str "#sdk/plan " (vs/jsonify (describe-plan this) (vs/jm "indent" 0)))))
 
@@ -68,7 +69,7 @@
 
 (defn plan? [v] (instance? BodyPlan v))
 
-(defn body-plan [parts type] (BodyPlan. (vec parts) type (atom nil)))
+(defn body-plan [parts type] (BodyPlan. (vec parts) type (atom nil) (atom 0)))
 
 (defn plan-size [^BodyPlan plan]
   (reduce (fn [acc part]
@@ -89,29 +90,41 @@
     (when (some? (.-type plan)) (.put ^java.util.Map desc "type" (.-type plan)))
     desc))
 
-(defn- guarded [s failure]
+(defn- guarded [s failed]
   (lazy-seq
    (try
-     (when-let [s (seq s)] (cons (first s) (guarded (rest s) failure)))
-     (catch Throwable e (reset! failure e) (throw e)))))
+     (when-let [s (seq s)] (cons (first s) (guarded (rest s) failed)))
+     (catch Throwable e (failed e) (throw e)))))
+
+;; The plan's request is over.
+(defn plan-over [^BodyPlan plan] (locking plan (swap! (.-attempt plan) inc)))
 
 ;; One attempt's body, at constant memory: counted into the transfer, which
 ;; it ticks for progress. `ctx` is the pipeline's atom.
 (defn plan-open [^BodyPlan plan ctx]
-  (let [^java.util.Map transfer (:transfer @ctx)]
-    (when (instance? java.util.Map transfer)
-      (.put transfer "attempt" (inc (long (or (.get transfer "attempt") 0))))
-      (.put transfer "count" 0))
+  (let [^java.util.Map transfer (:transfer @ctx)
+        attempt (.-attempt plan)
+        failure (.-failure plan)
+        mine (locking plan
+               (when (instance? java.util.Map transfer)
+                 (.put transfer "attempt" (inc (long (or (.get transfer "attempt") 0))))
+                 (.put transfer "count" 0))
+               (swap! attempt inc))
+        counted (fn [^bytes chunk]
+                  (let [report (locking plan
+                                 (when (and (instance? java.util.Map transfer) (= mine @attempt))
+                                   (.put transfer "count" (+ (long (.get transfer "count")) (alength chunk)))
+                                   (let [due (.get transfer "due")] (when (fn? due) (due false)))))]
+                    ;; The caller's callback runs outside the lock: one that
+                    ;; waits never holds up the call.
+                    (when report (report)))
+                  chunk)]
     (guarded
      (->> (.-parts plan)
           (mapcat (fn [part] (if (source? part) (open-source part ctx) [part])))
           (remove #(zero? (alength ^bytes %)))
-          (map (fn [^bytes chunk]
-                 (when (instance? java.util.Map transfer)
-                   (.put transfer "count" (+ (long (.get transfer "count")) (alength chunk)))
-                   (let [tick (.get transfer "tick")] (when (fn? tick) (tick false))))
-                 chunk)))
-     (.-failure plan))))
+          (map counted))
+     (fn [e] (locking plan (when (= mine @attempt) (reset! failure e)))))))
 
 ;; A seq of byte arrays read as an InputStream, one chunk in memory.
 (defn chunks-stream ^java.io.InputStream [chunks]

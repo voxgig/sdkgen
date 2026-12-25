@@ -2171,7 +2171,9 @@
                                                                 (vary-meta (make-error-obj "fetch_transport"
                                                                                            (str "The request failed (" (.getSimpleName (class e)) ")."))
                                                                            assoc :cause e))])
-                                                     (finally (release-sources! ctx))))
+                                                     (finally
+                                                       (when (binary/plan? (oget spec :body)) (binary/plan-over (oget spec :body)))
+                                                       (release-sources! ctx))))
                         ;; A source that failed while the transport read it
                         ;; says why; the transport's own report names only itself.
                         plan (oget spec :body)

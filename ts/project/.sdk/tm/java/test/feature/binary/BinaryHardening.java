@@ -339,6 +339,15 @@ final class BinaryHardening {
     return f.get(target);
   }
 
+  private static void await(CountDownLatch latch) {
+    try {
+      latch.await(30, TimeUnit.SECONDS);
+    }
+    catch (InterruptedException err) {
+      Thread.currentThread().interrupt();
+    }
+  }
+
   // A local listener that sends a file's headers and part of it, then holds.
   private static String stallBase(String media) throws Exception {
     CountDownLatch release = new CountDownLatch(1);
@@ -351,12 +360,7 @@ final class BinaryHardening {
       OutputStream os = ex.getResponseBody();
       os.write(new byte[1000]);
       os.flush();
-      try {
-        release.await(30, TimeUnit.SECONDS);
-      }
-      catch (InterruptedException e) {
-        Thread.currentThread().interrupt();
-      }
+      await(release);
       ex.close();
     });
     server.start();
@@ -960,6 +964,51 @@ final class BinaryHardening {
           assertEquals(413, BinaryTest.refused(() -> new BinaryTest.H(quick, write).put(source,
               null, null)).status);
           assertTrue(caller.closed.get(), "the caller's stream was not closed");
+        });
+
+        add.apply("a read that lands after its call has ended is not reported", () -> {
+          CountDownLatch asked = new CountDownLatch(1);
+          CountDownLatch land = new CountDownLatch(1);
+          InputStream held = new InputStream() {
+            private int reads = 0;
+
+            public int read() {
+              throw new UnsupportedOperationException();
+            }
+
+            public int read(byte[] buf, int off, int len) throws IOException {
+              if (2 == ++this.reads) {
+                asked.countDown();
+                await(land);
+              }
+              return Math.min(len, 1024);
+            }
+          };
+          List<CompletableFuture<Void>> reading = new ArrayList<>();
+          BiFunction<String, Map<String, Object>, Object> early = (url, def) -> {
+            InputStream body = (InputStream) def.get("body");
+            reading.add(CompletableFuture.runAsync(() -> {
+              try {
+                body.readNBytes(2048);
+              }
+              catch (IOException err) {
+                // The call was over.
+              }
+            }));
+            await(asked);
+            return answer(413, map("content-type", "application/json"), "{}");
+          };
+          ProjectNameSDK sdk = at("http://api.test", Map.of(), map("system", map("fetch", early)));
+          AtomicInteger reports = new AtomicInteger();
+          Consumer<Map<String, Object>> progress = (p) -> reports.incrementAndGet();
+          assertEquals(413, BinaryTest.refused(() -> new BinaryTest.H(sdk, write).put(
+              sdk.binary.stream(held), null, map("progress", progress))).status);
+          int during = reports.get();
+          // Reports come at most ten a second.
+          Thread.sleep(150);
+          land.countDown();
+          reading.get(0).get(30, TimeUnit.SECONDS);
+          assertEquals("1, 1", during + ", " + reports.get());
         });
 
         add.apply("H19: a slow transport holds the upload back", () -> {
