@@ -238,10 +238,11 @@ func (sdk *ProjectNameSDK) Prepare(fetchargs map[string]any) (map[string]any, er
 		"step":    "start",
 	})
 
-	// Merge user-provided headers.
+	// These replace the client's of the same name, whatever its case.
 	if uh := vs.GetProp(fetchargs, "headers"); uh != nil {
 		if uhm, ok := uh.(map[string]any); ok {
 			for k, v := range uhm {
+				DropHeaders(ctx.Spec.Headers, strings.ToLower(k))
 				ctx.Spec.Headers[k] = v
 			}
 		}

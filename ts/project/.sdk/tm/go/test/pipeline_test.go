@@ -1065,20 +1065,28 @@ func TestPipelinePrepareAuth(t *testing.T) {
 		}
 	})
 
-	t.Run("empty-credential-drops-it", func(t *testing.T) {
-		if _, has := placed(t, plKeyed([]any{""}, map[string]any{"auth": plAuth("Bearer")}), "stale"); has {
-			t.Errorf("expected the credential dropped")
+	// Where no credential is placed, a header under the scheme's name is the
+	// caller's and goes out; a query or cookie credential is dropped.
+	var left any
+	if nil != cred && "headers" == cred.where && "" == cred.pair {
+		left = "stale"
+	}
+
+	t.Run("empty-credential-places-none", func(t *testing.T) {
+		value, _ := placed(t, plKeyed([]any{""}, map[string]any{"auth": plAuth("Bearer")}), "stale")
+		if left != value {
+			t.Errorf("expected %v, got %v", left, value)
 		}
 	})
 
-	t.Run("auth-switched-off-drops-the-credential", func(t *testing.T) {
+	t.Run("auth-switched-off-places-no-credential", func(t *testing.T) {
 		off := plKeyed([]any{"K"}, map[string]any{"auth": map[string]any{"active": false}})
-		if _, has := placed(t, off, "stale"); has {
-			t.Errorf("expected the credential dropped")
+		if value, _ := placed(t, off, "stale"); left != value {
+			t.Errorf("expected %v, got %v", left, value)
 		}
 	})
 
-	t.Run("missing-credential-option-drops-the-credential", func(t *testing.T) {
+	t.Run("missing-credential-option-places-no-credential", func(t *testing.T) {
 		sdkopts := map[string]any{"auth": plAuth("Bearer")}
 		client, _ := plClient(t, keyed(sdkopts))
 		options := atHome(client.Options())
@@ -1087,8 +1095,8 @@ func TestPipelinePrepareAuth(t *testing.T) {
 				t.Skip("SDK options carry a configured credential; case not reproducible here")
 			}
 		}
-		if _, has := placed(t, sdkopts, "stale"); has {
-			t.Errorf("expected the credential dropped")
+		if value, _ := placed(t, sdkopts, "stale"); left != value {
+			t.Errorf("expected %v, got %v", left, value)
 		}
 	})
 
@@ -1114,8 +1122,8 @@ func TestPipelinePrepareAuth(t *testing.T) {
 				t.Errorf("%v: expected %q, got %v", c.values, c.want, value)
 			}
 		}
-		if _, has := placed(t, plKeyed([]any{"", "S"}, auth), "stale"); has {
-			t.Errorf("a blank user should drop the credential")
+		if value, _ := placed(t, plKeyed([]any{"", "S"}, auth), "stale"); left != value {
+			t.Errorf("a blank user should place no credential, got %v", value)
 		}
 	})
 }

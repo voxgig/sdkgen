@@ -2253,6 +2253,143 @@ func TestSecretsRefusalReadsBare(t *testing.T) {
 		resolved, purchased, none)
 }
 
+// The values a request carries under a header name, however it is spelled.
+func valuesOf(headers map[string]any, name string) []string {
+	found := []string{}
+	for key, value := range headers {
+		if strings.EqualFold(key, name) {
+			found = append(found, fmt.Sprint(value))
+		}
+	}
+	return found
+}
+
+// A header name in lower case, and with its first letter upper case.
+func spellings(name string) []string {
+	lower := strings.ToLower(name)
+	return []string{lower, strings.ToUpper(lower[:1]) + lower[1:]}
+}
+
+// The caller's own header under the credential's name. One that a call passes
+// is kept, and one of the client's headers option gives way to a credential
+// the client holds. A query or cookie credential has no header to set.
+func TestSecretsBesideACallersHeader(t *testing.T) {
+	skipWithoutAuth(t)
+	const base = "http://own.test/api"
+	owned := []string{}
+	if "header" == credin {
+		owned = spellings(credname)
+	}
+	states := []string{"off", "empty", "key", "token"}
+
+	// The feature off, or on with a chain that resolves nothing, the key, or a
+	// refresh token that buys one.
+	chained := func(t *testing.T, state string) map[string]any {
+		t.Setenv(credenv, "")
+		t.Setenv(envprefix+"REFRESH_TOKEN", "")
+		os.Unsetenv(credenv)
+		os.Unsetenv(envprefix + "REFRESH_TOKEN")
+		switch state {
+		case "off":
+			return map[string]any{}
+		case "key":
+			os.Setenv(credenv, "CHAINKEY01")
+		case "token":
+			os.Setenv(envprefix+"REFRESH_TOKEN", "REFRESH01")
+			return map[string]any{"feature": secretsOpts(map[string]any{
+				"name": "refresh_token", "exchange": map[string]any{"active": true}})}
+		}
+		return map[string]any{"feature": secretsOpts(nil)}
+	}
+
+	// A call giving the header as an argument that its operation declares.
+	byArgument := func(t *testing.T, client *sdk.ProjectNameSDK, name string) {
+		t.Helper()
+		utility := client.GetUtility()
+		ctx := utility.MakeContext(map[string]any{
+			"opname": "load",
+			"point": map[string]any{"args": map[string]any{
+				"header": []any{map[string]any{"name": "own", "orig": name}}}},
+			"reqmatch": map[string]any{"own": "OWN01"},
+		}, client.GetRootCtx())
+		if _, err := utility.Fetcher(ctx, base+"/thing",
+			map[string]any{"method": "GET", "headers": map[string]any{name: "OWN01"}}); nil != err {
+			t.Fatal(err)
+		}
+	}
+
+	own, kept := 0, 0
+	t.Run("a call's own header goes out as passed, and its refusal buys nothing", func(t *testing.T) {
+		for _, state := range states {
+			for _, name := range owned {
+				w := makewire()
+				w.apistatus = []int{401}
+				client := secretsClient(w, with(chained(t, state), map[string]any{"base": base}))
+				client.Direct(map[string]any{"path": "/thing",
+					"ctrl": map[string]any{"headers": map[string]any{name: "OWN01"}}})
+				byArgument(t, client, name)
+
+				if api := w.api(); 0 != len(w.token()) || 2 != len(api) {
+					t.Fatalf("%s: expected no purchase and two calls, got %d and %d", state, len(w.token()), len(api))
+				}
+				for _, call := range w.api() {
+					own++
+					if values := valuesOf(call.headers, name); 1 != len(values) || "OWN01" != values[0] {
+						t.Fatalf("%s: %s: %v", state, name, call.headers)
+					}
+					kept++
+				}
+			}
+		}
+	})
+
+	sent, replaced := 0, 0
+	t.Run("the client's header gives way to a credential the feature holds, and to nothing else", func(t *testing.T) {
+		for _, auth := range []map[string]any{{}, {"auth": map[string]any{"active": false}}} {
+			for _, state := range states {
+				for _, name := range owned {
+					w := makewire()
+					w.apistatus = []int{401}
+					client := secretsClient(w, with(auth, chained(t, state),
+						map[string]any{"base": base, "headers": map[string]any{name: "OWN01"}}))
+					client.Direct(map[string]any{"path": "/thing"})
+
+					held := 0 == len(auth) && ("key" == state || "token" == state)
+					purchases, calls := 0, 1
+					if held && "token" == state {
+						purchases, calls = 2, 2
+					}
+					which := fmt.Sprintf("%v %s: %s", auth, state, name)
+					if purchases != len(w.token()) || calls != len(w.api()) {
+						t.Fatalf("%s: expected %d purchase(s) and %d call(s), got %d and %d",
+							which, purchases, calls, len(w.token()), len(w.api()))
+					}
+					for i, call := range w.api() {
+						values := valuesOf(call.headers, name)
+						if 1 != len(values) {
+							t.Fatalf("%s: %v", which, call.headers)
+						}
+						switch {
+						case 2 == calls:
+							credentialIs(t, values[0], "ACCESS0"+strconv.Itoa(1+i))
+							replaced++
+						case held:
+							credentialIs(t, values[0], "CHAINKEY01")
+							replaced++
+						case "OWN01" != values[0]:
+							t.Fatalf("%s: %v", which, call.headers)
+						default:
+							sent++
+						}
+					}
+				}
+			}
+		}
+	})
+
+	fmt.Printf("secrets: the call's own header kept on %d of %d request(s)\n", kept, own)
+	fmt.Printf("secrets: the client's header sent on %d request(s), replaced on %d\n", sent, replaced)
+}
 
 // ---------------------------------------------------------------------
 // The sets of schemes this SDK chooses between.
@@ -2417,7 +2554,7 @@ func TestSecretsSets(t *testing.T) {
 
 	seen := struct {
 		records, several, basic, signing, first, refresh, credname int
-		given, scope, again                                        int
+		given, scope, again, beside, gave, alone                   int
 	}{}
 
 	t.Run("each record of a set of several schemes is asked of the chain by its own id", func(t *testing.T) {
@@ -2508,6 +2645,7 @@ func TestSecretsSets(t *testing.T) {
 			header = "authorization"
 		}
 		header = strings.ToLower(header)
+		signed, beside := 0, 0
 		signedBy := func(opts map[string]any) string {
 			w := makewire()
 			feature := map[string]any{"hmac": map[string]any{"active": true}}
@@ -2525,6 +2663,17 @@ func TestSecretsSets(t *testing.T) {
 				"feature": feature,
 			})
 			client.Direct(map[string]any{"path": "/thing"})
+			signed += len(w.api())
+			for _, call := range w.api() {
+				for name, value := range call.headers {
+					lower := strings.ToLower(name)
+					if header != lower && ("authorization" == lower ||
+						slices.ContainsFunc([]string{"SIGNID01", "SIGNSECRET01", "ACCESS"},
+							func(held string) bool { return strings.Contains(fmt.Sprint(value), held) })) {
+						beside++
+					}
+				}
+			}
 			if 0 == len(w.api()) {
 				return ""
 			}
@@ -2551,8 +2700,111 @@ func TestSecretsSets(t *testing.T) {
 		if exchanged != given {
 			t.Fatalf("with the exchange on, the signing set did not sign as without it: %q, got %q", given, exchanged)
 		}
+		if 3 != signed || 0 != beside {
+			t.Fatalf("expected one request of each client and no credential beside its signature, got %d and %d", signed, beside)
+		}
+		fmt.Printf("secrets: signed %d request(s) in %s, %d credential header(s) beside it\n", signed, header, beside)
 		seen.records += 2
 		seen.signing++
+	})
+
+	// As the auth step has it for the options' own credentials: the caller's
+	// header stands in for the scheme it names, and under the first set's name
+	// gives way to another set the chain resolves.
+	t.Run("the caller's header goes out beside a set the chain resolves in part, and not beside another", func(t *testing.T) {
+		raw := func(set map[string]any) bool {
+			return !slices.ContainsFunc(schemesOf(set), func(s map[string]any) bool { return !kindIn(s, rawKinds) }) &&
+				!meetAsEnv(testsupport.SetIds(set))
+		}
+		named := func(scheme map[string]any) string {
+			auth := core.ToMapAny(scheme["auth"])
+			where, _ := auth["in"].(string)
+			if "hmac" == scheme["kind"] || ("" != where && "header" != where) {
+				return ""
+			}
+			if name, _ := auth["name"].(string); "" != name {
+				return name
+			}
+			return "Authorization"
+		}
+		first := []string{}
+		if 0 < len(sets) {
+			for _, scheme := range schemesOf(sets[0]) {
+				if name := named(scheme); "" != name {
+					first = append(first, name)
+				}
+			}
+		}
+		several, others := []map[string]any{}, []map[string]any{}
+		for i, set := range sets {
+			if raw(set) && 1 < len(schemesOf(set)) {
+				several = append(several, set)
+			}
+			shares := slices.ContainsFunc(schemesOf(set), func(s map[string]any) bool {
+				return slices.ContainsFunc(first, func(name string) bool { return strings.EqualFold(name, named(s)) })
+			})
+			if 0 < i && raw(set) && 0 < len(first) && !shares {
+				others = append(others, set)
+			}
+		}
+		if 0 == len(several)+len(others) {
+			t.Skip("no set of this SDK leaves a header for the caller to set")
+		}
+		send := func(set map[string]any, own string, ids []string) wirecall {
+			t.Helper()
+			for _, id := range ids {
+				os.Setenv(envOf(id), "CHAINED01")
+				defer os.Unsetenv(envOf(id))
+			}
+			w := makewire()
+			directOk(t, setClient(t, w, set, map[string]any{
+				"headers": map[string]any{own: "CALLER01"}, "feature": secretsOpts(nil)}))
+			if 1 != len(w.api()) {
+				t.Fatalf("%v: expected one request, got %d", set["name"], len(w.api()))
+			}
+			return w.api()[0]
+		}
+		stays := func(set map[string]any, own string, call wirecall) {
+			t.Helper()
+			if values := valuesOf(call.headers, own); 1 != len(values) || "CALLER01" != values[0] {
+				t.Fatalf("%v: %s: %v", set["name"], own, call.headers)
+			}
+		}
+
+		for _, set := range several {
+			for i, scheme := range schemesOf(set) {
+				if "" == named(scheme) {
+					continue
+				}
+				rest := slices.Delete(slices.Clone(schemesOf(set)), i, i+1)
+				ids := []string{}
+				for _, other := range rest {
+					ids = append(ids, slotIds(other)...)
+				}
+				for _, own := range spellings(named(scheme)) {
+					call := send(set, own, ids)
+					stays(set, own, call)
+					for _, other := range rest {
+						if got, want := carried(call, other), formed(other, "CHAINED01"); want != got {
+							t.Fatalf("%v: %v: expected %q, got %q", set["name"], other["name"], want, got)
+						}
+					}
+					seen.beside++
+				}
+			}
+		}
+		for _, set := range others {
+			for _, name := range first {
+				for _, own := range spellings(name) {
+					if call := send(set, own, testsupport.SetIds(set)); 0 != len(valuesOf(call.headers, own)) {
+						t.Fatalf("%v: %s beside the set: %v", set["name"], own, call.headers)
+					}
+					seen.gave++
+					stays(set, own, send(set, own, nil))
+					seen.alone++
+				}
+			}
+		}
 	})
 
 	t.Run("a client scheme spends the caller's token first, then buys with its declared exchange", func(t *testing.T) {
@@ -2794,4 +3046,6 @@ func TestSecretsSets(t *testing.T) {
 		"and by the credential's name where that held none in %d\n", seen.refresh, seen.credname)
 	fmt.Printf("secrets: %d value(s) given in code reached their own scheme, %d token request(s) carried "+
 		"their scheme's scope, and %d set(s) resolved in part were asked again\n", seen.given, seen.scope, seen.again)
+	fmt.Printf("secrets: the caller's header went out beside %d set(s) resolved in part, gave way to "+
+		"%d other set(s), and went out for %d that resolved none\n", seen.beside, seen.gave, seen.alone)
 }
