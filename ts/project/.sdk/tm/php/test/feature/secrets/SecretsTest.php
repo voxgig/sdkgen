@@ -1840,11 +1840,144 @@ ROUTER;
     }
 
     // -----------------------------------------------------------------
+    // The caller's own header under the credential's name. One that a call
+    // passes is kept, and one of the client's headers option gives way to a
+    // credential the client holds. A query or cookie credential has no header
+    // to set.
+
+    // A header name in lower case, and with its first letter upper case.
+    private static function spellings(string $name): array
+    {
+        return [strtolower($name), ucfirst(strtolower($name))];
+    }
+
+    // The values a request carries under a header name, however it is spelled.
+    private static function valuesOf(array $call, string $name): array
+    {
+        return array_values(array_filter($call['headers'],
+            fn ($key): bool => 0 === strcasecmp((string)$key, $name), ARRAY_FILTER_USE_KEY));
+    }
+
+    private static function ownNames(): array
+    {
+        return 'header' === ProjectNameSecretsWire::credin()
+            ? self::spellings(ProjectNameSecretsWire::credname()) : [];
+    }
+
+    // A refused client, by what its chain resolves: the feature off, or on with
+    // nothing, the key, or a refresh token that buys one.
+    private function chained(string $state, array $sdkopts = []): array
+    {
+        $this->clearenv(self::credkey());
+        $this->clearenv('REFRESH_TOKEN');
+        if ('key' === $state) {
+            $this->setenv(self::credkey(), 'CHAINKEY01');
+        } elseif ('token' === $state) {
+            $this->setenv('REFRESH_TOKEN', 'REFRESH01');
+        }
+        $wire = new ProjectNameSecretsWire();
+        $wire->apistatus = [401];
+        $feature = 'off' === $state ? ['secrets' => self::OFF]
+            : $this->secretsOpts('token' === $state
+                ? ['name' => 'refresh_token', 'exchange' => ['active' => true]] : []);
+        return [$wire, $this->secretsClient($wire, array_merge($sdkopts, ['feature' => $feature]))];
+    }
+
+    // A call giving the header as an argument that its operation declares.
+    private function callByArgument($client, string $name): void
+    {
+        $utility = $client->get_utility();
+        $ctx = ($utility->make_context)([
+            'opname' => 'load',
+            'point' => ['args' => ['header' => [['name' => 'own', 'orig' => $name]]]],
+            'reqmatch' => ['own' => 'OWN01'],
+        ], $client->get_root_ctx());
+        [, $err] = ($utility->fetcher)($ctx, 'http://secrets.test/api/thing',
+            ['method' => 'GET', 'headers' => [$name => 'OWN01']]);
+        $this->assertNull($err);
+    }
+
+    public function testACallsOwnHeaderGoesOutAsPassedAndItsRefusalBuysNothing(): void
+    {
+        $own = $kept = 0;
+        foreach (['off', 'empty', 'key', 'token'] as $state) {
+            foreach (self::ownNames() as $name) {
+                [$wire, $client] = $this->chained($state);
+                $client->direct(['path' => '/thing', 'ctrl' => ['headers' => [$name => 'OWN01']]]);
+                $this->callByArgument($client, $name);
+
+                $this->assertSame([], $wire->token(), $state . ': a token was bought');
+                $this->assertCount(2, $wire->api(), $state . ': a refusal was retried');
+                $own += count($wire->api());
+                foreach ($wire->api() as $call) {
+                    $this->assertSame(['OWN01'], self::valuesOf($call, $name), $state . ': ' . $name);
+                    $kept++;
+                }
+            }
+        }
+        $this->assertSame($own, $kept);
+        print("\nsecrets: the call's own header kept on " . $kept . ' of ' . $own . " request(s)\n");
+    }
+
+    public function testTheClientsHeaderGivesWayToACredentialTheFeatureHoldsAndToNothingElse(): void
+    {
+        $sent = $replaced = 0;
+        foreach ([[], ['auth' => self::OFF]] as $auth) {
+            foreach (['off', 'empty', 'key', 'token'] as $state) {
+                foreach (self::ownNames() as $name) {
+                    [$wire, $client] = $this->chained($state, array_merge($auth, ['headers' => [$name => 'OWN01']]));
+                    $client->direct(['path' => '/thing']);
+
+                    $held = [] === $auth && in_array($state, ['key', 'token'], true);
+                    $refused = $held && 'token' === $state;
+                    $which = json_encode($auth) . ' ' . $state . ': ' . $name;
+                    $this->assertCount($refused ? 2 : 0, $wire->token(), $which);
+                    $this->assertCount($refused ? 2 : 1, $wire->api(), $which);
+                    foreach ($wire->api() as $i => $call) {
+                        $value = $held ? $this->credential($refused ? 'ACCESS0' . (1 + $i) : 'CHAINKEY01') : 'OWN01';
+                        $this->assertSame([$value], self::valuesOf($call, $name), $which);
+                        $held ? $replaced++ : $sent++;
+                    }
+                }
+            }
+        }
+        $this->assertSame(2 * $replaced, $sent);
+        print("\nsecrets: the client's header sent on " . $sent . ' request(s), replaced on ' . $replaced . "\n");
+    }
+
+    // An uncached chain that no longer has the value: the header that gave way
+    // to it goes out again.
+    public function testTheClientsHeaderGoesOutAgainWhereAnUncachedChainStopsAnswering(): void
+    {
+        $names = self::ownNames();
+        foreach ($names as $name) {
+            $value = 'REVOCABLE01';
+            $wire = new ProjectNameSecretsWire();
+            $client = $this->secretsClient($wire, ['headers' => [$name => 'OWN01'], 'feature' => ['secrets' => [
+                'active' => true,
+                'cache' => false,
+                'providers' => [$this->customProvider(function (string $id) use (&$value) {
+                    return self::credid() === $id ? $value : null;
+                })],
+            ]]]);
+            $client->direct(['path' => '/thing']);
+            $value = null;
+            $client->direct(['path' => '/thing']);
+            $client->direct(['path' => '/thing']);
+
+            $this->assertSame([[$this->credential('REVOCABLE01')], ['OWN01'], ['OWN01']],
+                array_map(fn ($call) => self::valuesOf($call, $name), $wire->api()), $name);
+        }
+        $this->assertCount('header' === ProjectNameSecretsWire::credin() ? 2 : 0, $names);
+    }
+
+    // -----------------------------------------------------------------
     // The sets of schemes this SDK chooses between. Requests go through
     // `direct`, since resolution lives at the transport.
 
     private static array $seen = ['records' => 0, 'several' => 0, 'basic' => 0, 'signing' => 0,
-        'first' => 0, 'refresh' => 0, 'credname' => 0, 'given' => 0, 'scope' => 0, 'again' => 0];
+        'first' => 0, 'refresh' => 0, 'credname' => 0, 'given' => 0, 'scope' => 0, 'again' => 0,
+        'beside' => 0, 'gave' => 0, 'alone' => 0];
 
     // The kinds of scheme that send a key as given, and those that buy a token.
     private const RAWKINDS = ['apikey', 'bearer'];
@@ -1868,6 +2001,8 @@ ROUTER;
         print('secrets: ' . $seen['given'] . ' value(s) given in code reached their own scheme, ' . $seen['scope']
             . " token request(s) carried their scheme's scope, and " . $seen['again']
             . " set(s) resolved in part were asked again\n");
+        print("secrets: the caller's header went out beside " . $seen['beside'] . ' set(s) resolved in part, gave way to '
+            . $seen['gave'] . ' other set(s), and went out for ' . $seen['alone'] . " that resolved none\n");
     }
 
     private static function sets(): array
@@ -2054,10 +2189,12 @@ ROUTER;
         $scheme = $set['scheme'][0];
         [$id, $secret] = ProjectNameTestRunner::slotIds($scheme);
         $header = strtolower((string)($scheme['hmac']['header'] ?? 'authorization'));
-        $signedBy = function (array $opts) use ($set, $header, $features): ?string {
+        $signed = [];
+        $signedBy = function (array $opts) use ($set, $header, $features, &$signed): ?string {
             $sent = new \ArrayObject();
-            $fetch = function (string $url, array $fetchdef) use ($sent): array {
+            $fetch = function (string $url, array $fetchdef) use ($sent, &$signed): array {
                 $sent[] = array_change_key_case(is_array($fetchdef['headers'] ?? null) ? $fetchdef['headers'] : []);
+                $signed[] = $fetchdef['headers'] ?? [];
                 return [['status' => 200, 'statusText' => 'OK', 'headers' => ['content-type' => 'application/json'],
                     'json' => fn () => [], 'body' => '{}'], null];
             };
@@ -2096,8 +2233,77 @@ ROUTER;
         $this->assertTrue(is_string($given) && '' !== $given, 'the signer signed nothing with its key given');
         $this->assertSame($given, $chained);
         $this->assertSame($given, $exchanged, 'with the exchange on, the signing set did not sign as without it');
+        $beside = [];
+        foreach ($signed as $headers) {
+            foreach ($headers as $name => $value) {
+                if ($header !== strtolower((string)$name) && ('authorization' === strtolower((string)$name)
+                    || 1 === preg_match('/SIGNID01|SIGNSECRET01|ACCESS/', (string)$value))) {
+                    $beside[] = $name;
+                }
+            }
+        }
+        $this->assertCount(3, $signed, 'expected one request of each client');
+        $this->assertSame([], $beside, 'a header beside the signature carried a credential');
+        print("\nsecrets: signed " . count($signed) . ' request(s) in ' . $header . ', ' . count($beside)
+            . " credential header(s) beside it\n");
         self::$seen['records'] += 2;
         self::$seen['signing']++;
+    }
+
+    // As the auth step has it for the options' own credentials: the caller's
+    // header stands in for the scheme it names, and under the first set's name
+    // gives way to another set the chain resolves.
+    public function testTheCallersHeaderGoesOutBesideASetTheChainResolvesInPartAndNotBesideAnother(): void
+    {
+        $named = fn (array $x): string => 'hmac' === ($x['kind'] ?? null) || 'header' !== ($x['auth']['in'] ?? 'header')
+            ? '' : strtolower((string)($x['auth']['name'] ?? 'Authorization'));
+        $names = fn (array $schemes): array => array_values(array_filter(array_map($named, $schemes)));
+        $raw = array_values(array_filter(self::sets(), fn ($s) => !self::meetAsEnv($s)
+            && [] === array_diff(array_column($s['scheme'], 'kind'), self::RAWKINDS)));
+        $several = array_filter($raw, fn ($s) => 1 < count($s['scheme']));
+        $first = $names(self::sets()[0]['scheme'] ?? []);
+        $others = [] === $first ? [] : array_filter($raw,
+            fn ($s) => $s !== self::sets()[0] && [] === array_intersect($first, $names($s['scheme'])));
+        if ([] === $several && [] === $others) {
+            $this->markTestSkipped('no set of this SDK leaves a header for the caller to set');
+        }
+        $send = function (array $set, string $own, array $ids): array {
+            foreach ($ids as $id) {
+                $this->setenv(self::envOf($id), 'CHAINED01');
+            }
+            $wire = new ProjectNameSecretsWire();
+            $this->setClient($wire, $set, ['headers' => [$own => 'CALLER01'], 'feature' => $this->secretsOpts()])
+                ->direct(['path' => '/thing']);
+            foreach ($ids as $id) {
+                $this->clearenv(self::envOf($id));
+            }
+            $this->assertCount(1, $wire->api(), (string)$set['name']);
+            return $wire->api()[0];
+        };
+
+        foreach ($several as $set) {
+            foreach (array_filter($set['scheme'], fn ($x) => '' !== $named($x)) as $scheme) {
+                $rest = array_filter($set['scheme'], fn ($x) => $x !== $scheme);
+                $ids = array_merge(...array_map(fn ($x) => ProjectNameTestRunner::slotIds($x), array_values($rest)));
+                foreach (self::spellings($named($scheme)) as $own) {
+                    $call = $send($set, $own, $ids);
+                    $this->assertSame(['CALLER01'], self::valuesOf($call, $own), (string)$set['name']);
+                    foreach ($rest as $x) {
+                        $this->assertSame(self::formed($x, 'CHAINED01'), self::carried($call, $x), (string)$x['name']);
+                    }
+                    self::$seen['beside']++;
+                }
+            }
+        }
+        foreach ($others as $set) {
+            foreach (array_merge(...array_map(fn ($name) => self::spellings($name), $first)) as $own) {
+                $this->assertSame([], self::valuesOf($send($set, $own, ProjectNameTestRunner::setIds($set)), $own),
+                    (string)$set['name']);
+                self::$seen['gave']++;
+                $this->assertSame(['CALLER01'], self::valuesOf($send($set, $own, []), $own), (string)$set['name']);
+                self::$seen['alone']++;
+            }
+        }
     }
 
     public function testAClientSchemeSpendsTheCallersTokenFirstThenBuysWithItsDeclaredExchange(): void

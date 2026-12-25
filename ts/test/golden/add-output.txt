@@ -1648,7 +1648,7 @@ src/cmp/php/Language_php.ts dafa1acc4592
 src/cmp/php/MainEntity_php.ts f27183c0b6ce
 src/cmp/php/Main_php.ts 47a8de7f58af
 src/cmp/php/Package_php.ts 8eb0037c3e3e
-src/cmp/php/PrepareAuth_php.ts 4776d21aec7b
+src/cmp/php/PrepareAuth_php.ts 08262345051d
 src/cmp/php/ReadmeEntity_php.ts c512066a9acf
 src/cmp/php/ReadmeExamplesTest_php.ts db8bd4d41b12
 src/cmp/php/ReadmeExplanation_php.ts 7fe26ca80832
@@ -1675,7 +1675,7 @@ src/cmp/php/fragment/EntityLoadOp.fragment.php 71724bf59043
 src/cmp/php/fragment/EntityPatchOp.fragment.php 166a154da72d
 src/cmp/php/fragment/EntityRemoveOp.fragment.php 26421642d8fc
 src/cmp/php/fragment/EntityUpdateOp.fragment.php 41bb224ad3a1
-src/cmp/php/fragment/Main.fragment.php 40ac3ae99066
+src/cmp/php/fragment/Main.fragment.php 58ba1d30a379
 src/cmp/php/fragment/MainStation.fragment.php b26393055d95
 src/cmp/php/tsconfig.json 720a3f229019
 src/cmp/php/utility_php.ts 452519295de6
@@ -1695,14 +1695,14 @@ tm/php/src/feature/README.md 74fc01b8a34f
 tm/php/src/feature/base/.gitkeep e3b0c44298fc
 tm/php/src/feature/test/.gitkeep e3b0c44298fc
 tm/php/test/CodecTest.php 6f08268c8c68
-tm/php/test/ConstructionTest.php ad891caf20e8
+tm/php/test/ConstructionTest.php e8e94959270d
 tm/php/test/FeatureCorpusTest.php 4b4b3d5900bf
 tm/php/test/FeatureTest.php afe17acdcd90
 tm/php/test/FileContentTest.php dc06f07d556f
 tm/php/test/NetsimTest.php 5fac5c3737cc
 tm/php/test/Omni.php d7f82c29bdf2
 tm/php/test/OmniSmokeTest.php cad939a73897
-tm/php/test/PipelineTest.php ee3d2ac29730
+tm/php/test/PipelineTest.php 68a060aab2b2
 tm/php/test/PrimaryUtilityTest.php 24bdbea08e14
 tm/php/test/Runner.php c5076d8a1a0c
 tm/php/test/StructUtilityTest.php cc1147675c82
@@ -1733,7 +1733,7 @@ tm/php/utility/OpKey.php d635980d9ee9
 tm/php/utility/Option.php deb28989a429
 tm/php/utility/Param.php a14c25a56228
 tm/php/utility/PrepareBody.php bb288ee528e4
-tm/php/utility/PrepareHeaders.php 2aa2ce4c608c
+tm/php/utility/PrepareHeaders.php 0f85f3b52f7c
 tm/php/utility/PrepareMethod.php f3720caeaa32
 tm/php/utility/PrepareParams.php aad2cc0ed2a8
 tm/php/utility/PreparePath.php 895f6c05c5de

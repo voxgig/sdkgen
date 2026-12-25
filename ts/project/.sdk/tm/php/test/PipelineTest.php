@@ -1242,25 +1242,31 @@ class PipelineTest extends TestCase
         $this->assertSame($cred['pair'] . self::auth_sent('K'), $value);
     }
 
-    public function test_prepare_auth_an_empty_credential_drops_it(): void
+    // Where no credential is placed, a header under the scheme's name is the
+    // caller's and goes out; a query or cookie credential is dropped.
+    private function assertNonePlaced(array $options): void
     {
-        $this->several();
-        [, $has] = self::auth_placed(self::cred('') + ['auth' => ['prefix' => 'Bearer']], 'stale');
-        $this->assertFalse($has);
+        $cred = self::auth_credential();
+        $header = null !== $cred && 'headers' === $cred['where'] && '' === $cred['pair'];
+        $this->assertSame($header ? ['stale', true] : [null, false], self::auth_placed($options, 'stale'));
     }
 
-    public function test_prepare_auth_auth_switched_off_drops_the_credential(): void
+    public function test_prepare_auth_an_empty_credential_places_none(): void
     {
         $this->several();
-        [, $has] = self::auth_placed(self::cred('K') + ['auth' => ['active' => false]], 'stale');
-        $this->assertFalse($has);
+        $this->assertNonePlaced(self::cred('') + ['auth' => ['prefix' => 'Bearer']]);
     }
 
-    public function test_prepare_auth_a_missing_credential_option_drops_the_credential(): void
+    public function test_prepare_auth_auth_switched_off_places_no_credential(): void
     {
         $this->several();
-        [, $has] = self::auth_placed(['auth' => ['prefix' => 'Bearer']], 'stale');
-        $this->assertFalse($has);
+        $this->assertNonePlaced(self::cred('K') + ['auth' => ['active' => false]]);
+    }
+
+    public function test_prepare_auth_a_missing_credential_option_places_no_credential(): void
+    {
+        $this->several();
+        $this->assertNonePlaced(['auth' => ['prefix' => 'Bearer']]);
     }
 
     /**
@@ -1281,7 +1287,7 @@ class PipelineTest extends TestCase
         $this->assertSame('Basic ' . base64_encode('K:S'), self::auth_placed(self::cred('K', 'S') + $basic)[0]);
         $this->assertSame('Basic ' . base64_encode('K:'), self::auth_placed(self::cred('K') + $basic)[0]);
         $this->assertSame('Basic ' . base64_encode('K:'), self::auth_placed(self::cred('K', '') + $basic)[0]);
-        $this->assertFalse(self::auth_placed(self::cred('', 'S') + $basic, 'stale')[1]);
+        $this->assertSame('stale', self::auth_placed(self::cred('', 'S') + $basic, 'stale')[0]);
     }
 
 

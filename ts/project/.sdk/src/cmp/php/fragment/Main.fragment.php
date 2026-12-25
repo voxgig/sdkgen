@@ -204,10 +204,11 @@ class ProjectNameSDK implements \JsonSerializable
             "step" => "start",
         ]);
 
-        // Merge user-provided headers.
+        // These replace the client's of the same name, whatever its case.
         $uh = Struct::getprop($fetchargs, "headers");
         if (is_array($uh)) {
             foreach ($uh as $k => $v) {
+                ProjectNamePrepareHeaders::dropHeaders($ctx->spec->headers, [strtolower((string)$k)]);
                 $ctx->spec->headers[$k] = $v;
             }
         }
